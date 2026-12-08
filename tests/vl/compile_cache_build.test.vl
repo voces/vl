@@ -1,0 +1,555 @@
+// The whole-compile file cache (opt-in, `VL_COMPILE_CACHE=1`): stage S1 of
+// docs/internals/incremental-compilation-design.md, gates 2 and 3 of its §4.2, for `vl build` and
+// `vl test`.
+//
+//   1. A hit serves what a cold compile wrote: an `-O` build `cmp`-equal, each pooled `vl test`
+//      file's report unchanged, and an edit to one file missing for it alone.
+//   2. A MUTATION MATRIX: changing any one input class makes the next lookup MISS: the entry, a
+//      file at a recorded-absent path, a flag, a keyed variable, the seed, the cwd, the entry's
+//      spelling, the colour.
+//   3. Controls: an INERT variable must still HIT (a matrix that always missed would pass without
+//      it), and a BYPASS variable neither hits nor stores.
+//   4. A forged result that differs from a cold compile exits 71 under verify mode.
+//   5. Stage S2, the `-O` chain (`-O hit`, `-O miss`, ... in the trace): a hit writes the module a
+//      cold run wrote.
+//
+// Evidence is `VL_COMPILE_CACHE_TRACE=1`'s stderr lines and the files on disk, never timing. Every
+// case gets a private `VL_CACHE_DIR`. The population is one two-module program and two test files;
+// it is a check over those programs, not a claim about all of them. Each case is the only one some
+// planted defect in the host's cache reds; a case that only re-caught another's was removed.
+
+import { fail, it, itSkip } from "std:test"
+import { IoError, readFile, writeFile } from "std:fs"
+import { EnvOverride } from "std:process"
+import { decodeHex, encodeHex } from "std:bytes"
+import { insert } from "std:array"
+import { sha256 } from "std:hash"
+import {
+  endsWith,
+  indexOfFrom,
+  join,
+  split,
+  startsWith,
+  trim,
+  trimEnd,
+} from "std:str"
+import { env, readOrFail, writeOrFail } from "./support/harness"
+import {
+  must,
+  privateSeedCache,
+  readBytes,
+  same,
+  sameBytes,
+  set,
+} from "./support/cache"
+import {
+  ARGS,
+  BUILD,
+  CRan,
+  NONE,
+  TEST_B,
+  cc,
+  ccFiles,
+  firstFile,
+  realWasmOpt,
+  setupCc,
+  shownCc,
+} from "./support/ccache"
+
+function show(xs: string[]): string { return "[" + join(xs, " | ") + "]" }
+
+function eqList(what: string, got: string[], want: string[]) {
+  if !same(got, want) {
+    fail("\{what}\n  want \{show(want)}\n  got  \{show(got)}")
+  }
+}
+
+function eqStr(what: string, got: string, want: string) {
+  if got != want { fail("\{what}\n  want \"\{want}\"\n  got  \"\{got}\"") }
+}
+
+function eqNum(what: string, got: i32, want: i32) {
+  if got != want { fail("\{what}\n  want \{want}\n  got  \{got}") }
+}
+
+function sortedCopy(xs: string[]): string[] {
+  const out: string[] = []
+  for n in xs {
+    let at = out.length
+    while at > 0 && n < out[at - 1] { at = at - 1 }
+    out.insert(at, n)
+  }
+  return out
+}
+
+function put(path: string, bytes: u8[]) {
+  const w = writeFile(path, bytes)
+  if w is IoError { fail("could not write " + path + ": " + w.msg) }
+}
+
+function enc(s: string): u8[] { return s.bytes() }
+
+// `VLCR0001`, the sha256 of the payload, then the payload: a result file as the host writes it.
+function resultEnvelope(payload: u8[]): u8[] {
+  const out = enc("VLCR0001")
+  for b in sha256(payload) { out.push(b) }
+  for b in payload { out.push(b) }
+  return out
+}
+
+// `payload` with its last byte flipped: a stand-in for a stale result.
+function forge(payload: u8[]): u8[] {
+  const forged = payload.slice(0, payload.length)
+  forged[forged.length - 1] = (forged[forged.length - 1] ^ 255) as% u8
+  return forged
+}
+
+function hasOpt(): boolean { return realWasmOpt() != "" }
+
+function itOpt(name: string, body: () => void) {
+  if hasOpt() { it(name, body) } else { itSkip(name, body) }
+}
+
+itOpt(
+  "native compile cache: an -O hit is byte-identical to its cold build",
+  () => {
+    // `-O` is a second action (S2), the host's chain on the served bytes; a hit writes them.
+    const s = setupCc("opt-hit")
+    const o1 = cc(["build", "main.vl", "-O", "-o", "o1.wasm"], s.p, NONE)
+    const o2 = cc(["build", "main.vl", "-O", "-o", "o2.wasm"], s.p, NONE)
+    eqList("-O cold", o1.trace, ["miss", "stored", "-O miss", "-O stored"])
+    eqList("-O hit", o2.trace, ["hit", "-O hit"])
+    if !sameBytes(readBytes(s.p + "/o1.wasm"), readBytes(s.p + "/o2.wasm")) {
+      fail("-O bytes differ")
+    }
+  },
+)
+
+it(
+  "native compile cache: TRACE=log appends each line to <cache>/compile/trace.log, and stats counts them",
+  () => {
+    // The trial week's counts (docs/internals/incremental-compilation-design.md): a log that
+    // outlives the session's commands, read by scripts/compile-cache-stats.sh. Nothing reaches
+    // stderr, so no command's output changes.
+    const s = setupCc("trace-log")
+    const e = [set("VL_COMPILE_CACHE_TRACE", "log")]
+    const a = cc(BUILD, s.p, e)
+    const b = cc(BUILD, s.p, e)
+    if a.code != 0
+      || b.code != 0
+      || a.trace.length != 0
+      || b.trace.length != 0 {
+      fail("no stderr trace under =log: got \{show(a.trace)} \{show(b.trace)}")
+    }
+    const log = split(
+      trim(readOrFail(s.tmp + "/cache/compile/trace.log")),
+      "\n",
+    )
+    const events: string[] = []
+    for l in log {
+      const sp = indexOfFrom(l, " ", 0)
+      if sp <= 0 { fail("each line starts with its unix second: " + show(log)) }
+      for i in 0 until sp {
+        if l[i] < 48 || l[i] > 57 {
+          fail("each line starts with its unix second: " + show(log))
+        }
+      }
+      const ev = l.slice(sp + 1, l.length)
+      if !startsWith(ev, ARGS) { events.push(ev) }
+    }
+    eqList("the logged compile events", events, ["miss", "stored", "hit"])
+    const stats = split(
+      must(
+        "bash",
+        [
+          "scripts/compile-cache-stats.sh",
+          s.tmp + "/cache/compile/trace.log",
+        ],
+      ),
+      "\n",
+    )
+    const lines: string[] = []
+    for l in stats { lines.push(trim(l)) }
+    for want in ["compile hit 1", "compile miss 1", "compile stored 1"] {
+      let found = false
+      for l in lines {
+        if l == want { found = true }
+      }
+      if !found { fail("stats must print \"\{want}\"\n  got " + show(lines)) }
+    }
+  },
+)
+
+it(
+  "native compile cache: vl test: each pooled file hits on an unchanged rerun, with the same report",
+  () => {
+    const s = setupCc("vl-test")
+    const cold = cc(["test", "."], s.p, NONE)
+    if cold.code != 0 { fail("cold run: rc \{cold.code}\n" + cold.err) }
+    eqList("cold run", cold.trace, ["miss", "miss", "stored", "stored"])
+    const hit = cc(["test", "."], s.p, NONE)
+    if hit.code != 0 { fail("warm run: rc \{hit.code}") }
+    eqList("warm run", hit.trace, ["hit", "hit"])
+    eqStr("warm run's report", hit.out, cold.out)
+    // An edit to one test file misses for that file alone.
+    writeOrFail(s.p + "/b.test.vl", TEST_B + "// edited\n")
+    const edit = cc(["test", "."], s.p, NONE)
+    eqList("one file edited", sortedCopy(edit.trace), ["hit", "miss", "stored"])
+    eqStr("one file edited, report", edit.out, cold.out)
+  },
+)
+
+it(
+  "native compile cache: vl build --dts: a warm cache is not consulted, and the declaration is written",
+  () => {
+    const s = setupCc("dts")
+    eqList("warm build", cc(BUILD, s.p, NONE).trace, ["miss", "stored"])
+    const withDts = [
+      BUILD[0],
+      BUILD[1],
+      BUILD[2],
+      BUILD[3],
+      "--dts",
+      "out.d.ts",
+    ]
+    const d = cc(withDts, s.p, NONE)
+    if d.code != 0 { fail("--dts build after a warm one: rc \{d.code}") }
+    eqList(
+      "--dts build after a warm one",
+      d.trace,
+      ["off (the build reads the compiler instance)"],
+    )
+    const decl = readOrFail(s.p + "/out.d.ts")
+    if !decl.includes("export interface VlImports {") {
+      fail("want a declaration in out.d.ts, got:\n" + decl)
+    }
+    // The --dts build stored nothing, so the plain build still hits its own entry.
+    eqList("plain build after --dts", cc(BUILD, s.p, NONE).trace, ["hit"])
+  },
+)
+
+// Warm `args` in `cwd`, apply `mutate`, and return the next lookup's trace.
+type After = { args: string[], cwd: string, edits: EnvOverride[] }
+
+function afterMutation(s: string, args: string[], m: After): string[] {
+  cc(args, s, NONE)
+  const warm = cc(args, s, NONE).trace
+  let allHit = warm.length > 0
+  for t in warm {
+    if t != "hit" { allHit = false }
+  }
+  if !allHit {
+    fail("warm before mutation (\{join(args, " ")}): " + show(warm))
+  }
+  return cc(m.args, m.cwd, m.edits).trace
+}
+
+it("native compile cache: the mutation matrix: each input class misses", () => {
+  const s = setupCc("matrix")
+  const whats = [
+    "a keyed variable set", "a BINARYEN_* variable set", "the cwd changed",
+    "the entry spelled ./main.vl",
+  ]
+  for what in whats {
+    let m: After = { args: BUILD, cwd: s.p, edits: NONE }
+    if what == "a keyed variable set" {
+      m.edits = [set("VL_OPT_NO_FLAT", "1")]
+    } else if what == "a BINARYEN_* variable set" {
+      m.edits = [set("BINARYEN_CORES", "3")]
+    } else if what == "the cwd changed" {
+      const q = s.tmp + "/q"
+      must("mkdir", ["-p", q])
+      writeOrFail(q + "/lib.vl", readOrFail(s.p + "/lib.vl"))
+      writeOrFail(q + "/main.vl", readOrFail(s.p + "/main.vl"))
+      m.cwd = q
+    } else {
+      m.args = ["build", "./main.vl", "-o", "out.wasm"]
+    }
+    const t = afterMutation(s.p, BUILD, m)
+    if t.length == 0 || t[0] != "miss" {
+      fail("\{what}: want a miss, got " + show(t))
+    }
+  }
+  // The colour reaches a pooled `vl test` file as its synthetic `--color=` argument.
+  const color = afterMutation(
+    s.p,
+    ["test", ".", "--color=never"],
+    { args: ["test", ".", "--color=always"], cwd: s.p, edits: NONE },
+  )
+  let misses = 0
+  for t in color {
+    if t == "miss" { misses = misses + 1 }
+  }
+  eqNum("colour: both files miss", misses, 2)
+})
+
+it(
+  "native compile cache: the token after -o is still a flag: `-o --names` and `-o --initial-memory=` miss",
+  () => {
+    // Flags are scanned anywhere, so that token is both the output path and a staged flag; a key
+    // built from a filtered argv served the plain build's bytes to it.
+    const s = setupCc("o-flag")
+    cc(BUILD, s.p, NONE)
+    for flag in ["--names", "--initial-memory=2MiB"] {
+      const t = cc(
+        ["build", "main.vl", "-o", flag],
+        s.p,
+        [set("VL_COMPILE_CACHE_VERIFY", "1")],
+      )
+      if t.code != 0 || t.trace.length == 0 || t.trace[0] != "miss" {
+        fail(
+          "-o \{flag}: want rc 0 and a miss, got rc \{t.code} \{show(t.trace)}",
+        )
+      }
+    }
+  },
+)
+
+it("native compile cache: the seed's bytes are keyed, not its path", () => {
+  // The seed is copied (its compiled forms are keyed by content, so they still apply), and then
+  // overwritten in place: the path and every variable stay the same. The lookup runs before the
+  // seed loads, so a seed that cannot load still shows the miss. It is named by `--compiler`, so
+  // the tree's own seed still parses the command line.
+  const s = setupCc("seed")
+  const seed = s.tmp + "/seed.wasm"
+  must("cp", [env("VL_COMPILER_WASM"), seed])
+  const e = [set("VL_SEED_CACHE_DIR", privateSeedCache(s.tmp + "/seed-cache"))]
+  const build = ["build", "main.vl", "-o", "out.wasm", "--compiler", seed]
+  eqList("cold", cc(build, s.p, e).trace, ["miss", "stored"])
+  eqList("warm", cc(build, s.p, e).trace, ["hit"])
+  put(seed, [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])
+  const t = cc(build, s.p, e).trace
+  if t.length == 0 || t[0] != "miss" {
+    fail("the seed overwritten: want a miss, got " + show(t))
+  }
+})
+
+function hexOf(b: u8[]): string { return encodeHex(b) }
+
+function unhex(s: string): u8[] {
+  const d = decodeHex(s)
+  if d is IoError || !(d is u8[]) { fail("bad hex: " + s) }
+  return d
+}
+
+it(
+  "native compile cache: a file appearing at a recorded-absent path misses",
+  () => {
+    // No successful compile in this population probes an absent path, so the transcript carrying one
+    // is written by hand from the real one: same manifest key, the real reads plus `ghost.vl`
+    // absent, and the real result under the result key that transcript names.
+    const s = setupCc("ghost")
+    cc(BUILD, s.p, NONE)
+    const dir = s.tmp + "/cache/compile"
+    const m = firstFile(s.tmp, ".m")
+    const r = firstFile(s.tmp, ".r")
+    const lines = split(trimEnd(readOrFail(dir + "/" + m)), "\n")
+    // The dependency's read, and the project-root query of each module (D5760).
+    eqList(
+      "the manifest holds one three-read transcript",
+      [lines[0], lines[1]],
+      ["VLCM1", "T 3"],
+    )
+    const transcript = "T 4\n"
+      + join([lines[2], lines[3], lines[4]], "\n")
+      + "\n- "
+      + hexOf(enc("ghost.vl"))
+      + "\n"
+    const keyBytes = unhex(m.slice(0, 64))
+    for b in enc(transcript) { keyBytes.push(b) }
+    const rkey = hexOf(sha256(keyBytes))
+    writeOrFail(dir + "/" + m, "VLCM1\n" + transcript)
+    must("cp", [dir + "/" + r, dir + "/" + rkey + ".r"])
+    eqList(
+      "ghost.vl absent: the forged transcript replays",
+      cc(BUILD, s.p, NONE).trace,
+      ["hit"],
+    )
+    writeOrFail(s.p + "/ghost.vl", "")
+    eqList("ghost.vl present", cc(BUILD, s.p, NONE).trace, ["miss", "stored"])
+  },
+)
+
+it(
+  "native compile cache: controls: an inert variable hits, a bypass variable neither hits nor stores",
+  () => {
+    const s = setupCc("controls")
+    const off = cc(BUILD, s.p, [set("VL_FUEL", "1")])
+    if off.code != 0 || ccFiles(s.tmp).length != 0 {
+      fail(
+        "bypass on a cold cache: rc \{off.code}, files \{show(ccFiles(s.tmp))}",
+      )
+    }
+    eqList("bypass on a cold cache", off.trace, ["off (bypass VL_FUEL)"])
+    cc(BUILD, s.p, NONE)
+    eqList(
+      "inert variable",
+      cc(BUILD, s.p, [set("VL_COMPILE_CACHE_MAX_MB", "64")]).trace,
+      ["hit"],
+    )
+    eqList(
+      "VL_JOBS is inert",
+      cc(BUILD, s.p, [set("VL_JOBS", "1")]).trace,
+      ["hit"],
+    )
+    const n = ccFiles(s.tmp).length
+    const warm = cc(BUILD, s.p, [set("VL_GC_STATS", "1")])
+    eqList("bypass on a warm cache", warm.trace, ["off (bypass VL_GC_STATS)"])
+    eqNum("bypass on a warm cache, files", ccFiles(s.tmp).length, n)
+    // On by default outside CI; `$CI` turns it off unless asked for by name.
+    eqList(
+      "turned off by name",
+      cc(BUILD, s.p, [set("VL_COMPILE_CACHE", "0")]).trace,
+      ["off (VL_COMPILE_CACHE=0)"],
+    )
+    eqList(
+      "default, not CI",
+      cc(BUILD, s.p, [set("VL_COMPILE_CACHE", null), set("CI", null)]).trace,
+      ["hit"],
+    )
+    eqList(
+      "default in CI",
+      cc(BUILD, s.p, [set("VL_COMPILE_CACHE", null), set("CI", "true")]).trace,
+      ["off (CI)"],
+    )
+    eqList(
+      "CI=false",
+      cc(BUILD, s.p, [set("VL_COMPILE_CACHE", null), set("CI", "false")]).trace,
+      ["hit"],
+    )
+    eqList(
+      "VL_COMPILE_CACHE=1 in CI",
+      cc(BUILD, s.p, [set("CI", "true")]).trace,
+      ["hit"],
+    )
+  },
+)
+
+it(
+  "native compile cache: controls: a planted compiler trap is keyed, so a warm cache never replays it away",
+  () => {
+    // `$VL_TEST_COMPILER_TRAP=1` changes what a compile does. Warm the cache on a program with a
+    // record type, then arm the trap: the armed run must miss, trap (exit 70) and store nothing, and
+    // the unarmed run must still hit its own result.
+    const s = setupCc("planted-trap")
+    writeOrFail(
+      s.p + "/rec.vl",
+      "type P = { x: i32 }\nconst q: P = { x: 1 }\nprint(q.x)\n",
+    )
+    const REC = ["build", "rec.vl", "-o", "rec.wasm"]
+    eqList("cold, unarmed", cc(REC, s.p, NONE).trace, ["miss", "stored"])
+    const n = ccFiles(s.tmp).length
+    const armed = cc(REC, s.p, [set("VL_TEST_COMPILER_TRAP", "1")])
+    eqList("armed on a warm cache: a miss", armed.trace, ["miss"])
+    if armed.code != 70 || ccFiles(s.tmp).length != n {
+      fail(
+        "armed on a warm cache: want rc 70 and nothing stored, got rc \{armed.code}, \{ccFiles(s.tmp).length} files (was \{n})",
+      )
+    }
+    let site = false
+    for l in split(armed.err, "\n") {
+      if startsWith(l, " ")
+        && trim(l) != ""
+        && endsWith(l, "rec.vl:1 (P)")
+        && indexOfFrom(l, "while compiling ", 0) >= 0 {
+        site = true
+      }
+    }
+    if !site { fail("the armed run should report its trap site\n" + armed.err) }
+    eqList("unarmed again: its own result", cc(REC, s.p, NONE).trace, ["hit"])
+  },
+)
+
+it(
+  "native compile cache: verify mode exits 71 when a stored result differs from a cold compile",
+  () => {
+    const s = setupCc("verify-71")
+    cc(BUILD, s.p, NONE)
+    const dir = s.tmp + "/cache/compile"
+    const r = firstFile(s.tmp, ".r")
+    const real = readBytes(dir + "/" + r)
+    put(dir + "/" + r, resultEnvelope(forge(real.slice(40, real.length))))
+    const v = cc(BUILD, s.p, [set("VL_COMPILE_CACHE_VERIFY", "1")])
+    if v.code != 71 || v.trace.length == 0 || v.trace[0] != "hit" {
+      fail(
+        "verify mismatch: want rc 71 and a hit, got rc \{v.code} \{show(v.trace)}",
+      )
+    }
+    if !v.err.includes("compile cache MISMATCH") {
+      fail("no mismatch message:\n" + v.err)
+    }
+  },
+)
+
+it(
+  "native compile cache: a refused compile hits with the cold run's text and exit code: build, a test file",
+  () => {
+    // `vl run`'s refusal is tests/vl/run_cache.test.vl's. The refusal reads an absent `./missing`,
+    // so the file appearing must miss it.
+    const s = setupCc("refused")
+    writeOrFail(
+      s.p + "/gone.vl",
+      "import { gone } from \"./missing\"\nprint(gone)\n",
+    )
+    writeOrFail(s.p + "/c.test.vl", TEST_B + "let n: i32 = \"s\"\n")
+    const argsets = [
+      ["build", "gone.vl", "-o", "gone.wasm"],
+      ["test", "a.test.vl", "c.test.vl"],
+    ]
+    for args in argsets {
+      const what = join(args, " ")
+      const cold = cc(args, s.p, NONE)
+      let stored = false
+      for t in cold.trace {
+        if t == "stored" { stored = true }
+      }
+      if !stored { fail("\{what}: want a store, got " + show(cold.trace)) }
+      const hit = cc(args, s.p, NONE)
+      if hit.trace.length == 0 { fail("\{what}: warm: no trace") }
+      for t in hit.trace {
+        if t != "hit" {
+          fail("\{what}: warm: want only hits, got " + show(hit.trace))
+        }
+      }
+      eqList(
+        "\{what}: the hit shows what the cold run showed",
+        shownCc(hit),
+        shownCc(cold),
+      )
+      const v = cc(args, s.p, [set("VL_COMPILE_CACHE_VERIFY", "1")])
+      if v.code != cold.code {
+        fail("\{what}: verify agrees: rc \{v.code} vs \{cold.code}")
+      }
+      eqList("\{what}: verify agrees", shownCc(v), shownCc(cold))
+    }
+    const GONE_BUILD = ["build", "gone.vl", "-o", "gone.wasm"]
+    const bad = cc(GONE_BUILD, s.p, NONE)
+    if bad.code != 1 || !bad.err.includes("[ERROR]: ") {
+      fail("the refusal should exit 1 with its error\n" + bad.err)
+    }
+    writeOrFail(s.p + "/missing.vl", "export const gone = 7\n")
+    const fixed = cc(GONE_BUILD, s.p, NONE)
+    if fixed.code != 0 { fail("./missing written: rc \{fixed.code}") }
+    eqList("./missing written", fixed.trace, ["miss", "stored"])
+    // With a backtrace the text is a function of where the error was made: not stored.
+    const bt = cc(
+      ["build", "main.vl", "-o", "x.wasm"],
+      s.p,
+      [set("RUST_LIB_BACKTRACE", "1")],
+    )
+    writeOrFail(s.p + "/missing.vl", "")
+    const n = ccFiles(s.tmp).length
+    const btBad = cc(GONE_BUILD, s.p, [set("RUST_LIB_BACKTRACE", "1")])
+    eqList("a backtrace is keyed", bt.trace, ["miss", "stored"])
+    eqList(
+      "a refusal printed with a backtrace is not stored",
+      btBad.trace,
+      ["miss"],
+    )
+    if btBad.code != 1 || ccFiles(s.tmp).length != n {
+      fail(
+        "a refusal printed with a backtrace is not stored: rc \{btBad.code}, \{ccFiles(s.tmp).length} files (was \{n})",
+      )
+    }
+  },
+)

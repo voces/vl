@@ -31,7 +31,8 @@ define an instance.
   key of the instantiation that seeded it, innermost first: a call's argument and the callee value
   it reads take the variables that call instantiates from the instance it reaches, and the
   enclosing frame's key binds what remains. A call whose template type is open is the result of
-  the instance it reaches. A storage-parametric declaration's readonly function-list parameter
+  the instance it reaches. A function value no instance reaches binds its own variables at the
+  default it is built at (`elabHoleFnClosed`, T9.5), which `elabOutTyVia` reads. A storage-parametric declaration's readonly function-list parameter
   `i` is typed in its body at `readonly $E[]`, where `$E` is a type variable of the body bounded by
   the declared element. The checker decides every use of a `$E` value at that bound: the
   constraints the body records on it are adjudicated at the bound once the body is checked, as a
@@ -50,8 +51,11 @@ define an instance.
   `let` of a join the checker keeps apart (`tpIfJoinAt`) or a copy of one, at the box the instance
   holds it in) is the template's variable for its own type: a read of it is the meet of that
   binding and the read's narrowing. A read through an element or a field of such a read, or of
-  a narrowed read, is that slot of the read at the instance, met with the read's own template
-  type, so a field of a narrowed read follows the record the instance holds. A read an `is` test narrows records that test: at an instance
+  a narrowed read (a one-variable `for`'s variable included), is that slot of the read at the
+  instance, met with the read's own template type, so a field of a narrowed read follows the record
+  the instance holds; a read that is a union has at each slot the union of its members' slots. A
+  capture's template type is not the binding's: a read inside a capturing function is decided by
+  the binding all the same. A read an `is` test narrows records that test: at an instance
   it is the checker's then-arm decision (`isThenCase`) applied to the instance's type of the test's
   operand and the test substituted, so an enclosing test on the same place narrows first; its
   storage there is the storage substituted (or the storage entry's binding). A node's

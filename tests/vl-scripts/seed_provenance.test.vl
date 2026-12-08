@@ -1,0 +1,236 @@
+// A grade is a statement about the compiler the seed was built from, not about the tree.
+//
+// `build/vl-compiler.wasm` is the compiler's own codegen of itself, so `check-filed-witnesses.vl`
+// and `survey-regrade.vl` grade against whatever source that artifact came from. `gate.sh`
+// refreshes the seed first; a hand run after a branch switch does not, and graded rows MOVED
+// against a compiler that did not have their fixes. The guard is an identity, not a timestamp:
+// `refresh-compiler.sh` records the FOLD of the sources it compiled and `scripts/seed-provenance.vl`
+// recomputes it. The first test drives its `--self-test` (a specimen per verdict, with the
+// comparison sabotaged to prove the specimens would notice). The second holds the fold, the
+// sidecar and every verdict line over a fixed four-file tree to fixed values, so the identity
+// cannot drift silently. The rest cover the recorder script and the graders' wiring.
+
+import { fail, it } from "std:test"
+import { IoError, ensureDir, readTextFile, removeTree } from "std:fs"
+import { EnvOverride, ProcessOutput, runProgramWith } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { split } from "std:str"
+import {
+  build,
+  env,
+  readOrFail,
+  runIn,
+  scratchDir,
+  writeOrFail,
+} from "../vl/support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+let builtModule = ""
+
+// The module `scripts/seed-provenance.vl` builds to, built once per file.
+function provenanceModule(): string {
+  if builtModule == "" {
+    builtModule = build(
+      "scripts/seed-provenance.vl",
+      scratchDir("seed-provenance-built") + "/seed-provenance.wasm",
+      [],
+    )
+  }
+  return builtModule
+}
+
+type Res = { code: i32, out: string }
+
+// `scripts/seed-provenance.vl <argv>` from `cwd` (it resolves every path against the cwd).
+function provenance(args: string[], cwd: string): Res {
+  const argv = [env("VL_BIN"), "run", provenanceModule(), "--"]
+  for a in args { argv.push(a) }
+  const r = runIn(cwd, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+it(
+  "seed provenance: every verdict fires on a specimen that must produce it",
+  () => {
+    const r = provenance(["--self-test"], root())
+    if r.code != 0 {
+      fail("seed-provenance.vl --self-test failed (rc \{r.code}):\n" + r.out)
+    }
+    // The summary has to name what was proved, or a self-test that stopped testing reads the same.
+    for want in ["match passes", "refresh-compiler.sh", "MOVED"] {
+      if !r.out.includes(want) {
+        fail("the self-test summary must mention \"\{want}\"; got:\n" + r.out)
+      }
+    }
+  },
+)
+
+// The fixed tree: byte-order sorting (`B` before `a`), a multi-byte source (the fold feeds the BYTE
+// length), an empty source, and a non-`.vl` file the fold must skip.
+const FOLD = "589354f9bc116d5f"
+const FOLD_AFTER_EDIT = "225cf8e641f0b95c"
+
+function expectLine(what: string, got: Res, rc: i32, line: string) {
+  if got.code != rc || got.out != line + "\n" {
+    fail(
+      "\{what}: want rc \{rc} and \"\{line}\", got rc \{got.code} and \"\{got.out}\"",
+    )
+  }
+}
+
+it(
+  "seed provenance: the fold, the sidecar and each verdict line over a fixed tree",
+  () => {
+    const dir = scratchDir("seed-provenance-tree")
+    ensureDir(dir + "/compiler")
+    ensureDir(dir + "/build")
+    writeOrFail(dir + "/compiler/a.vl", "const a = 1\n")
+    writeOrFail(dir + "/compiler/B.vl", "// é ü — multi-byte\n")
+    writeOrFail(dir + "/compiler/empty.vl", "")
+    writeOrFail(dir + "/compiler/notes.md", "not folded\n")
+    expectLine(
+      "no sidecar",
+      provenance([], dir),
+      1,
+      "seed provenance: UNKNOWN (no build/vl-compiler.wasm.src) · compiler/*.vl is \{FOLD} over 3 files",
+    )
+    expectLine(
+      "--write",
+      provenance(["--write"], dir),
+      0,
+      "wrote build/vl-compiler.wasm.src (\{FOLD} over 3 files)",
+    )
+    const written = readOrFail(dir + "/build/vl-compiler.wasm.src")
+    const want = FOLD
+      + "\n# fnv1a-64 over 3 compiler/*.vl, `std_hash`'s fold; written by scripts/refresh-compiler.sh\n"
+    if written != want { fail("sidecar: want \"\{want}\", got \"\{written}\"") }
+    expectLine(
+      "match",
+      provenance([], dir),
+      0,
+      "seed provenance: \{FOLD} · compiler/*.vl \{FOLD} over 3 files — match",
+    )
+    writeOrFail(dir + "/compiler/a.vl", "const a = 1\nchanged\n")
+    expectLine(
+      "one source changed",
+      provenance([], dir),
+      1,
+      "seed provenance: \{FOLD} · compiler/*.vl \{FOLD_AFTER_EDIT} over 3 files — DIFFER",
+    )
+  },
+)
+
+type Recorded = { code: i32, out: string, sidecar: string | null }
+
+// Run the recorder against a throwaway seed path; its rc, output and sidecar state.
+function record(compiler: string, name: string): Recorded {
+  const dir = scratchDir("seed-provenance-record-" + name)
+  const seed = dir + "/seed.wasm"
+  writeOrFail(seed, "")
+  // A sidecar left by an earlier seed: a refusal must clear it, a success rewrite it.
+  writeOrFail(seed + ".src", "stale\n")
+  const edits: EnvOverride[] = [
+    { name: "COMPILER", value: compiler },
+    { name: "VL", value: env("VL_BIN") },
+  ]
+  const r = runProgramWith(
+    "bash",
+    [root() + "/scripts/record-seed-provenance.sh", seed],
+    { cwd: root(), stdin: null, env: edits },
+  )
+  if r is IoError { fail("could not start bash: " + r.msg) }
+  const side = readTextFile(seed + ".src")
+  const sidecar = if side is IoError { null } else { side }
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+    sidecar,
+  }
+}
+
+function isHex16Line(s: string | null): boolean {
+  if s is null { return false }
+  if s.length < 17 || s[16] != 10 { return false }
+  for i in 0 until 16 {
+    const c = s[i]
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false }
+  }
+  return true
+}
+
+it(
+  "seed provenance: the recorder writes a 16-hex identity through a working compiler",
+  () => {
+    const r = record(env("VL_COMPILER_WASM"), "ok")
+    if r.code != 0 { fail("want rc 0, got \{r.code}:\n" + r.out) }
+    if !isHex16Line(r.sidecar) {
+      fail(
+        "want a 16-hex identity as the sidecar's first line, got:\n"
+          + (r.sidecar ?? "(none)"),
+      )
+    }
+  },
+)
+
+it(
+  "seed provenance: with a compiler that cannot run it REFUSES and leaves no sidecar",
+  () => {
+    // The control this guard would otherwise never be watched refuse. A stale sidecar would be worse
+    // than none, since a grader reads it as THIS seed's identity, so the refusal must clear it.
+    // `/bin/false` stands in for a compiler that cannot start: same observable, rc != 0.
+    const r = record("/bin/false", "refuse")
+    if r.code == 0 { fail("want a non-zero refusal, got rc 0:\n" + r.out) }
+    if r.sidecar != null {
+      fail("the refusal left a sidecar behind:\n" + (r.sidecar ?? ""))
+    }
+    if !r.out.includes("COMPILER") {
+      fail(
+        "the refusal must name COMPILER so the fix is in the message; got:\n"
+          + r.out,
+      )
+    }
+  },
+)
+
+it(
+  "seed provenance: refresh-compiler.sh does not degrade the miss to a note",
+  () => {
+    // The step once ran with `|| echo note:`, so a seed with no recorded identity shipped while the
+    // refresh reported success. Assert the wiring, not trust.
+    const src = readOrFail(root() + "/scripts/refresh-compiler.sh")
+    if !src.includes("record-seed-provenance.sh") {
+      fail(
+        "refresh-compiler.sh must record the seed's provenance through scripts/record-seed-provenance.sh, which fails loud when the recorder cannot run",
+      )
+    }
+    for l in split(src, "\n") {
+      if l.includes("record-seed-provenance.sh") && l.includes("||") {
+        fail(
+          "refresh-compiler.sh swallows the provenance step's failure with `||`: "
+            + l,
+        )
+      }
+    }
+  },
+)
+
+it("seed provenance: the graders consult it", () => {
+  // The guard is worthless if nobody calls it. Assert the wiring rather than trusting it.
+  const names = ["check-filed-witnesses.vl", "survey-regrade.vl"]
+  const calls = ["provenance(reported)", "= provenance("]
+  for i in 0 until names.length {
+    const src = readOrFail(root() + "/scripts/" + names[i])
+    if !src.includes(calls[i]) {
+      fail(
+        "scripts/\{names[i]} does not call \{calls[i]}: a grade would be reported without saying which compiler produced it",
+      )
+    }
+  }
+})

@@ -1,0 +1,607 @@
+// The whole-compile file cache, part 2: what its key is made of, and how it behaves under load.
+//
+//   * `vl run`, `vl build`, `vl seed` and `vl std` parse their command line in the seed; that parse
+//     is its own action (`args ...` in the trace), keyed on the cwd and the seed's bytes.
+//   * Each seed rung (`$VL_COMPILER_WASM`, `./build/vl-compiler.wasm`, `<tree>/build/...`) is keyed
+//     by the bytes it supplies, and `$VL_STD` by the variable and the std modules under it.
+//   * The host build id is the hash of every host source the binary was built from; the harness's
+//     own variables are inert, and the host never reads one.
+//   * `verify sample:N` verifies the hits its day selector picks, and says which.
+//   * Concurrent processes on one cache dir each write a cold result, under pruning.
+//
+// Evidence is `VL_COMPILE_CACHE_TRACE=1`'s stderr lines and the files on disk, never timing.
+
+import { fail, it } from "std:test"
+import { IoError, listDir, readFile } from "std:fs"
+import { ProcessOutput, runProgram, runProgramWith } from "std:process"
+import { encodeHexI64, i64le } from "std:bytes"
+import { insert } from "std:array"
+import { sha256 } from "std:hash"
+import { endsWith, indexOfFrom, join, split, startsWith, trim } from "std:str"
+import { env, readOrFail, scratchDir, writeOrFail } from "./support/harness"
+import {
+  names,
+  readBytes,
+  runBin,
+  same,
+  sameBytes,
+  set,
+  text,
+} from "./support/cache"
+import { privateSeedCache } from "./support/cache"
+import {
+  BUILD,
+  CRan,
+  NONE,
+  PREFIX,
+  altSeed,
+  cc,
+  dropAltSeed,
+  firstFile,
+  setupCc,
+  shownCc,
+} from "./support/ccache"
+import { encodeHex } from "std:bytes"
+import { writeFile } from "std:fs"
+
+function show(xs: string[]): string { return "[" + join(xs, " | ") + "]" }
+
+function eqList(what: string, got: string[], want: string[]) {
+  if !same(got, want) {
+    fail("\{what}\n  want \{show(want)}\n  got  \{show(got)}")
+  }
+}
+
+function first(xs: string[]): string {
+  return if xs.length == 0 { "" } else { xs[0] }
+}
+
+function put(path: string, bytes: u8[]) {
+  const w = writeFile(path, bytes)
+  if w is IoError { fail("could not write " + path + ": " + w.msg) }
+}
+
+it(
+  "native compile cache: args: the command-line parse is an action; each flag family misses, a hit replays it",
+  () => {
+    // Each row is a new key (a miss that stores) whose rerun hits and prints what the cold run
+    // printed with its exit code; a parse that asked the host about a file stores nothing.
+    const s = setupCc("args")
+    const alt = altSeed()
+    writeOrFail(s.p + "/built.wasm", "")
+    const rows = [
+      ["run: a file", "run main.vl"],
+      ["run: a program argument", "run main.vl a"],
+      ["run: arguments after --", "run main.vl -- -x"],
+      ["run: -e", "run -e print(1)"],
+      ["run: --engine", "run main.vl --engine wasmtime"],
+      ["run: --color=", "run main.vl --color=never"],
+      ["run: --extern", "run main.vl --extern k=1"],
+      ["build: -o", "build main.vl -o a.wasm"],
+      ["build: --names", "build main.vl -o a.wasm --names"],
+      ["build: --wat", "build main.vl -o a.wat --wat"],
+      ["build: a usage error", "build"],
+      ["std", "std --help"],
+      ["help", "help run"],
+      ["an unknown command", "frobnicate"],
+    ]
+    for row in rows {
+      const argv = split(row[1], " ")
+      // `-e`'s program is one argument with a space in it.
+      const a = if row[0] == "run: -e" { ["run", "-e", "print(1)"] } else { argv }
+      const cold = cc(a, s.p, NONE)
+      eqList(row[0] + ": cold", cold.args, ["miss", "stored"])
+      const warm = cc(a, s.p, NONE)
+      eqList(row[0] + ": warm", warm.args, ["hit"])
+      if warm.code != cold.code
+        || warm.out != cold.out
+        || !same(shownCc(warm), shownCc(cold)) {
+        fail(
+          row[0] + ": warm replays the cold run: rc \{warm.code} vs \{cold.code}",
+        )
+      }
+    }
+    // The cwd and the seed that parses (`$VL_COMPILER_WASM`'s bytes) are keyed.
+    must1("mkdir", [s.p + "/sub"])
+    eqList(
+      "another cwd",
+      cc(["run", "../main.vl"], s.p + "/sub", NONE).args,
+      ["miss", "stored"],
+    )
+    const seed = s.tmp + "/seed.wasm"
+    must1("cp", [env("VL_COMPILER_WASM"), seed])
+    const viaEnv = [set("VL_COMPILER_WASM", seed)]
+    eqList(
+      "a seed copy, cold",
+      cc(["run", "main.vl"], s.p, viaEnv).args,
+      ["miss", "stored"],
+    )
+    eqList(
+      "a seed copy, warm",
+      cc(["run", "main.vl"], s.p, viaEnv).args,
+      ["hit"],
+    )
+    put(seed, alt.bytes)
+    eqList(
+      "the seed overwritten",
+      [first(cc(["run", "main.vl"], s.p, viaEnv).args)],
+      ["miss"],
+    )
+    // A parse that asked the host about a file stores nothing: an unknown flag (its realpath words
+    // the error) and a memory flag on a file (its bytes are read for the wasm magic).
+    const refused = ["miss", "not stored (the parse asked the host)"]
+    const bad = [
+      ["run", "--bogus"],
+      ["run", "built.wasm", "--initial-memory=65536"],
+    ]
+    for argv in bad {
+      eqList(
+        join(argv, " ") + ": not stored",
+        cc(argv, s.p, NONE).args,
+        refused,
+      )
+      eqList(
+        join(argv, " ") + ": still a miss",
+        cc(argv, s.p, NONE).args,
+        refused,
+      )
+    }
+    // Any request at all refuses the store, so a host request a later seed's parse adds is refused
+    // too: `$VL_TEST_ARGS_REQUEST=1` counts one on a parse that asked nothing.
+    for i in 0 until 2 {
+      eqList(
+        "a faked request",
+        cc(["run", "main.vl"], s.p, [set("VL_TEST_ARGS_REQUEST", "1")]).args,
+        refused,
+      )
+    }
+    // Controls: an inert variable hits, a keyed one misses, a bypass one is off, and verify mode
+    // covers the kind.
+    const argv = ["run", "main.vl"]
+    eqList(
+      "inert",
+      cc(argv, s.p, [set("VL_COMPILE_CACHE_MAX_MB", "64")]).args,
+      ["hit"],
+    )
+    eqList(
+      "keyed",
+      cc(argv, s.p, [set("VL_OPT_NO_FLAT", "1")]).args,
+      ["miss", "stored"],
+    )
+    eqList(
+      "bypass",
+      cc(argv, s.p, [set("VL_FUEL", "1")]).args,
+      ["off (bypass VL_FUEL)"],
+    )
+    eqList(
+      "verify",
+      cc(argv, s.p, [set("VL_COMPILE_CACHE_VERIFY", "1")]).args,
+      ["hit", "verified"],
+    )
+    dropAltSeed(alt)
+  },
+)
+
+function must1(prog: string, args: string[]) {
+  const r = runProgram(prog, args)
+  if r is IoError { fail("could not start " + prog + ": " + r.msg) }
+  if r.code != 0 { fail(prog + " exited \{r.code}: " + text(r.stderr)) }
+}
+
+it(
+  "native compile cache: each seed rung is keyed by the bytes it supplies",
+  () => {
+    // Each rung warms on the tree's seed's bytes; the same file then takes another seed's bytes, with
+    // every path and variable unchanged. The embedded rung is `sha256` of the baked bytes, the same
+    // function; it has no row because a test cannot rebuild the host with a seed in it.
+    const s = setupCc("rungs")
+    const alt = altSeed()
+    const seed = s.tmp + "/seed.wasm"
+    // `$VL_COMPILER_WASM`.
+    must1("cp", [env("VL_COMPILER_WASM"), seed])
+    const viaEnv = [set("VL_COMPILER_WASM", seed)]
+    cc(BUILD, s.p, viaEnv)
+    eqList("$VL_COMPILER_WASM warm", cc(BUILD, s.p, viaEnv).trace, ["hit"])
+    put(seed, alt.bytes)
+    eqList(
+      "$VL_COMPILER_WASM's bytes",
+      cc(BUILD, s.p, viaEnv).trace,
+      ["miss", "stored"],
+    )
+    // `./build/vl-compiler.wasm`, with `$VL_COMPILER_WASM` removed so the ladder reaches it.
+    must1("mkdir", [s.p + "/build"])
+    must1("cp", [env("VL_COMPILER_WASM"), s.p + "/build/vl-compiler.wasm"])
+    const noEnv = [set("VL_COMPILER_WASM", null)]
+    cc(BUILD, s.p, noEnv)
+    eqList("./build warm", cc(BUILD, s.p, noEnv).trace, ["hit"])
+    put(s.p + "/build/vl-compiler.wasm", alt.bytes)
+    eqList("./build's bytes", cc(BUILD, s.p, noEnv).trace, ["miss", "stored"])
+    must1("rm", ["-rf", s.p + "/build"])
+    // `<tree>/build/vl-compiler.wasm`: a copy of the binary in a tree of its own.
+    const tree = s.tmp + "/tree"
+    must1("mkdir", ["-p", tree + "/compiler", tree + "/build"])
+    writeOrFail(tree + "/compiler/entry.vl", "")
+    must1("ln", ["-s", env("VL_STD"), tree + "/std"])
+    must1("cp", [env("VL_BIN"), tree + "/vl"])
+    must1("chmod", ["755", tree + "/vl"])
+    must1("cp", [env("VL_COMPILER_WASM"), tree + "/build/vl-compiler.wasm"])
+    const inTree = (): string[] => {
+      const edits = [
+        set("VL_COMPILE_CACHE", "1"),
+        set("VL_NO_COMPILE_CACHE", "0"),
+        set("VL_COMPILE_CACHE_TRACE", "1"),
+        set("VL_COMPILE_CACHE_VERIFY", "0"),
+        set("VL_COMPILER_WASM", null),
+      ]
+      const r = runBin(tree + "/vl", BUILD, s.p, s.tmp + "/cache", edits)
+      const out: string[] = []
+      for l in split(text(r.stderr), "\n") {
+        if startsWith(l, PREFIX) && !startsWith(l, PREFIX + "args ") {
+          out.push(l.slice(PREFIX.length, l.length))
+        }
+      }
+      return out
+    }
+    inTree()
+    eqList("<tree>/build warm", inTree(), ["hit"])
+    put(tree + "/build/vl-compiler.wasm", alt.bytes)
+    eqList("<tree>/build's bytes", inTree(), ["miss", "stored"])
+    dropAltSeed(alt)
+  },
+)
+
+it(
+  "native compile cache: $VL_STD: the variable is keyed, and an edited std module under it misses",
+  () => {
+    const s = setupCc("std")
+    const std = s.tmp + "/std"
+    must1("mkdir", ["-p", std])
+    must1("cp", ["-r", env("VL_STD") + "/.", std])
+    writeOrFail(
+      s.p + "/s.vl",
+      "import { startsWith } from \"std:str\"\nprint(startsWith(\"ab\", \"a\"))\n",
+    )
+    const S = ["build", "s.vl", "-o", "s.wasm"]
+    cc(S, s.p, NONE)
+    const e = [set("VL_STD", std)]
+    eqList("$VL_STD moved", [first(cc(S, s.p, e).trace)], ["miss"])
+    eqList("$VL_STD warm", cc(S, s.p, e).trace, ["hit"])
+    writeOrFail(std + "/str.vl", readOrFail(std + "/str.vl") + "\n")
+    eqList("std:str edited", [first(cc(S, s.p, e).trace)], ["miss"])
+  },
+)
+
+const FNV_PRIME: i64 = 1099511628211
+const FNV_BASIS: i64 = -3750763034362895579
+
+// The host's FNV-1a in build.rs `stamp_host_build_id`: each part's bytes, then its length.
+function fnvPart(h0: i64, part: u8[]): i64 {
+  let h = h0
+  for b in part { h = (h ^ (b as i64)) * FNV_PRIME }
+  for i in 0 until 8 {
+    h = (h ^ (((part.length as i64) >>> (8 * i)) & 255)) * FNV_PRIME
+  }
+  return h
+}
+
+function bytesOrEmpty(path: string): u8[] {
+  const b = readFile(path)
+  if b is IoError { return [] }
+  return b
+}
+
+it(
+  "native compile cache: the host build id is the hash of every host source the binary was built from",
+  () => {
+    // Every result is keyed on this id, so a host edit misses only if the id moves with it.
+    // Re-deriving it from the tree also catches a stale id (build.rs not re-run after an edit). A
+    // binary older than this tree's host sources reds here: rebuild it.
+    const root = env("VL_STD").slice(0, env("VL_STD").length - 4)
+    const dir = root + "/scripts/vl-host"
+    const pairs: string[] = []
+    const paths: string[] = []
+    for n in names(dir + "/src", "") {
+      pairs.push(n)
+      paths.push(dir + "/src/" + n)
+    }
+    for n in ["build.rs", "Cargo.toml", "Cargo.lock"] {
+      pairs.push(n)
+      paths.push(dir + "/" + n)
+    }
+    pairs.push("check_intrinsics.vl")
+    paths.push(root + "/compiler/check_intrinsics.vl")
+    pairs.push("loader.js")
+    paths.push(root + "/runtime/loader.js")
+    const v = runProgram(env("VL_BIN"), ["--version"])
+    if v is IoError { fail("could not run vl --version: " + v.msg) }
+    let line = ""
+    for l in split(text(v.stdout), "\n") {
+      if line == "" && startsWith(l, "host:") { line = l }
+    }
+    // `host: <16 hex> (features: <list>)`.
+    const open = indexOfFrom(line, " (features: ", 0)
+    if line == "" || open < 0 || !endsWith(line, ")") {
+      fail("no host line in vl --version: " + line)
+    }
+    const want = trim(line.slice(5, open))
+    const featureText = line.slice(open + 12, line.length - 1)
+    let h = FNV_BASIS
+    for i in 0 until pairs.length {
+      h = fnvPart(h, pairs[i].bytes())
+      h = fnvPart(h, bytesOrEmpty(paths[i]))
+    }
+    if featureText != "none" {
+      for f in split(featureText, ",") { h = fnvPart(h, f.bytes()) }
+    }
+    const got = encodeHexI64(h)
+    if got != want {
+      fail("the host id re-derived from the tree: want \{want}, got \{got}")
+    }
+  },
+)
+
+// The entry count of a wasm module's import section (id 2), read from the bytes: 0 when the module
+// has none.
+function importCount(b: u8[]): i32 {
+  let at = 8
+  while at < b.length {
+    const id = b[at] as i32
+    at = at + 1
+    let size = 0
+    let shift = 0
+    while true {
+      const byte = b[at] as i32
+      at = at + 1
+      size = size + (byte & 127) * (1 << shift)
+      shift = shift + 7
+      if (byte & 128) == 0 { break }
+    }
+    if id == 2 {
+      let v = 0
+      let sh = 0
+      while true {
+        const byte = b[at] as i32
+        at = at + 1
+        v = v + (byte & 127) * (1 << sh)
+        sh = sh + 7
+        if (byte & 128) == 0 { break }
+      }
+      return v
+    }
+    at = at + size
+  }
+  return 0
+}
+
+it(
+  "native compile cache: the harness's own variables are inert, and the host never reads one",
+  () => {
+    // `scripts/vl-test.sh` mints a fresh `$VL_TEST_TMP` per run, so keying it would make two runs
+    // share nothing. It is safe only while no host source reads it.
+    const s = setupCc("harness-vars")
+    cc(BUILD, s.p, NONE)
+    const t = cc(
+      BUILD,
+      s.p,
+      [
+        set("VL_TEST_TMP", s.tmp + "/x1"),
+        set("VL_BIN", s.tmp + "/vl"),
+        set("VL_BINARYEN", s.tmp + "/bin"),
+      ],
+    )
+    eqList("harness variables changed", t.trace, ["hit"])
+    // Nor can the guest: the seed imports nothing, so it reaches the environment only through the
+    // host's export calls and commands classified in the host, none of which forwards a variable; and
+    // no compiler or std source names one.
+    const seedImports = importCount(readBytes(env("VL_COMPILER_WASM")))
+    if seedImports != 0 {
+      fail("the seed's imports: want 0, got \{seedImports}")
+    }
+    const root = env("VL_STD").slice(0, env("VL_STD").length - 4)
+    const cache = readOrFail(root + "/scripts/vl-host/src/compile_cache.rs")
+    const head = "const HARNESS: &[&str] = &["
+    const a = indexOfFrom(cache, head, 0)
+    if a < 0 { fail("no HARNESS list in compile_cache.rs") }
+    const list = cache.slice(
+      a + head.length,
+      indexOfFrom(cache, "]", a + head.length),
+    )
+    const vars: string[] = []
+    for part in split(list, "\"") {
+      if part.length > 0
+        && part[0] >= 65
+        && part[0] <= 90
+        && !part.includes(",")
+        && !part.includes(" ") {
+        vars.push(part)
+      }
+    }
+    eqList("the HARNESS list", vars, ["VL_BIN", "VL_BINARYEN", "VL_TEST_TMP"])
+    const l = listDir(root + "/scripts/vl-host/src")
+    if l is IoError { fail("could not list the host sources: " + l.msg) }
+    for n in l {
+      if n == "compile_cache.rs" { continue }
+      const src = readOrFail(root + "/scripts/vl-host/src/" + n)
+      for v in vars {
+        if src.includes("\"" + v + "\"") {
+          fail("\{n} reads \{v}, which the compile cache treats as inert")
+        }
+      }
+    }
+    for v in vars {
+      const g = runProgram(
+        "grep",
+        ["-rlF", "--include=*.vl", v, root + "/compiler", root + "/std"],
+      )
+      if g is IoError { fail("could not run grep: " + g.msg) }
+      if g.code != 1 {
+        fail(
+          "a compiler or std source names \{v}, which the compile cache treats as inert: "
+            + text(g.stdout),
+        )
+      }
+    }
+  },
+)
+
+it(
+  "native compile cache: verify sample:N verifies the hits its day selector picks, and says which",
+  () => {
+    // A forged result (one byte flipped) stands in for a stale entry: a selected hit exits 71, a
+    // skipped one is served. The selector is H(result key || day) mod N, re-derived here.
+    const s = setupCc("sample")
+    cc(BUILD, s.p, NONE)
+    const dir = s.tmp + "/cache/compile"
+    const r = firstFile(s.tmp, ".r")
+    const real = readBytes(dir + "/" + r)
+    const payload = real.slice(40, real.length)
+    const forged = payload.slice(0, payload.length)
+    forged[forged.length - 1] = (forged[forged.length - 1] ^ 255) as% u8
+    const env2 = "VLCR0001".bytes()
+    for b in sha256(forged) { env2.push(b) }
+    for b in forged { env2.push(b) }
+    put(dir + "/" + r, env2)
+    const key = r.slice(0, 64)
+    const rkey = hexBytes(key)
+    const pick = (day: i32): boolean => {
+      const input = rkey.slice(0, rkey.length)
+      for b in ("\{day}").bytes() { input.push(b) }
+      const d = sha256(input)
+      return (i64le(d, 0) & 1) == 0
+    }
+    let sel = -1
+    let skip = -1
+    let day = 20000
+    while sel < 0 || skip < 0 {
+      if pick(day) {
+        if sel < 0 { sel = day }
+      } else if skip < 0 {
+        skip = day
+      }
+      day = day + 1
+    }
+    // Served unverified: the forged module is written, and the build's validation refuses it.
+    const sk = cc(
+      BUILD,
+      s.p,
+      [set("VL_COMPILE_CACHE_VERIFY", "sample:2@\{skip}")],
+    )
+    eqList(
+      "a skipped hit is served unverified",
+      sk.trace,
+      ["hit", "verify sample:2@\{skip} skips result \{key}"],
+    )
+    if sk.code != 70 {
+      fail("a skipped hit is served unverified: want rc 70, got \{sk.code}")
+    }
+    const out = readBytes(s.p + "/out.wasm")
+    if !sameBytes(out, forged.slice(1, forged.length)) {
+      fail(
+        "a skipped hit is served unverified: out.wasm is not the forged module",
+      )
+    }
+    const v = cc(
+      BUILD,
+      s.p,
+      [set("VL_COMPILE_CACHE_VERIFY", "sample:2@\{sel}")],
+    )
+    eqList(
+      "a selected hit is verified",
+      [v.trace[0], v.trace[1]],
+      ["hit", "verify sample:2@\{sel} selects result \{key}"],
+    )
+    if v.code != 71 {
+      fail("a selected hit is verified: want rc 71, got \{v.code}")
+    }
+    const all = cc(BUILD, s.p, [set("VL_COMPILE_CACHE_VERIFY", "sample:1")])
+    if all.code != 71 {
+      fail("sample:1 is every hit: want rc 71, got \{all.code}")
+    }
+  },
+)
+
+function hexBytes(s: string): u8[] {
+  const out: u8[] = []
+  let i = 0
+  while i + 1 < s.length {
+    out.push(((hexVal(s[i]) << 4) | hexVal(s[i + 1])) as% u8)
+    i = i + 2
+  }
+  return out
+}
+
+function hexVal(c: i32): i32 {
+  if c >= 48 && c <= 57 { return c - 48 }
+  return c - 87
+}
+
+it(
+  "native compile cache: concurrent processes on one cache dir: every result is a cold one, under pruning",
+  () => {
+    // Agents share one cache dir. Twelve builds race: six of one key, six of keys of their own, with a
+    // prune target of 0 MiB so a prune deletes every entry but the writer's own. Each must write its
+    // cold bytes, a verified rerun must agree, and no temp file may be left behind.
+    const s = setupCc("race")
+    const N = 6
+    for i in 0 until N { writeOrFail(s.p + "/p\{i}.vl", "print(\{i})\n") }
+    const srcs = ["main"]
+    for i in 0 until N { srcs.push("p\{i}") }
+    const colds: u8[][] = []
+    for src in srcs {
+      cc(
+        ["build", src + ".vl", "-o", "cold-" + src + ".wasm"],
+        s.p,
+        [set("VL_COMPILE_CACHE", "0")],
+      )
+      colds.push(readBytes(s.p + "/cold-" + src + ".wasm"))
+    }
+    // Twelve backgrounded builds from one shell: six of `main.vl` and one per `p<i>.vl` twice over.
+    let script = "cd \"$1\"\npids=\"\"\n"
+    for i in 0 until N {
+      script = script
+        + "\"$VL_BIN\" build main.vl -o m\{i}.wasm 2>/dev/null &\npids=\"$pids $!\"\n"
+    }
+    for i in 0 until N {
+      script = script
+        + "\"$VL_BIN\" build p\{i}.vl -o p\{i}.wasm 2>/dev/null &\npids=\"$pids $!\"\n"
+    }
+    script = script
+      + "rc=0\nfor p in $pids; do wait $p || rc=1; done\nexit $rc\n"
+    const race = (verify: boolean) => {
+      const edits = [
+        set("VL_COMPILE_CACHE", "1"),
+        set("VL_NO_COMPILE_CACHE", "0"),
+        set(
+          "VL_COMPILE_CACHE_VERIFY",
+          if verify { "1" } else { "0" },
+        ),
+        set("VL_COMPILE_CACHE_MAX_MB", "0"),
+        set("RUST_LIB_BACKTRACE", "0"),
+        set("NO_COLOR", "1"),
+      ]
+      const r = runBin(
+        "bash",
+        ["-c", script, "race", s.p],
+        null,
+        s.tmp + "/cache",
+        edits,
+      )
+      if r.code != 0 {
+        fail(
+          "every build exits 0 (verify \{verify}): rc \{r.code} " + text(r.stderr),
+        )
+      }
+      for i in 0 until N {
+        if !sameBytes(readBytes(s.p + "/m\{i}.wasm"), colds[0]) {
+          fail("m\{i}.wasm is main's cold bytes")
+        }
+        if !sameBytes(readBytes(s.p + "/p\{i}.wasm"), colds[i + 1]) {
+          fail("p\{i}.wasm is p\{i}'s cold bytes")
+        }
+      }
+    }
+    race(false)
+    race(true)
+    eqList("no temp file left", names(s.tmp + "/cache/compile", ".tmp"), [])
+  },
+)

@@ -1,0 +1,361 @@
+// `vl run` of a source file through the compile cache (opt-in, `VL_COMPILE_CACHE=1`): the `run`
+// action kind. An unchanged re-run skips the check, the emit and, through the module cache, the
+// Cranelift compile.
+//
+//   1. A hit prints what the cold run printed, with the same exit code, a trapping program
+//      included, and its module comes out of the module cache: the run compiles nothing. A miss
+//      compiles the module once, not once to decide the store and again to run it.
+//   2. A MUTATION MATRIX: changing any one input class makes the next lookup MISS: the entry, a
+//      module it imports, a std module it imports, a keyed variable, the seed, the cwd, the
+//      entry's spelling.
+//   3. Controls: an INERT variable must still HIT (a matrix that always missed would pass without
+//      it), a BYPASS variable neither hits nor stores, `VL_NO_COMPILE_CACHE` turns it off, and a
+//      refused compile is stored and a hit prints its diagnostics and exit code.
+//   4. A damaged result is rejected, the run compiles cold and is correct, and the entry is
+//      rewritten.
+//
+// Evidence is the trace lines and the files on disk, never timing. Every case gets a private
+// `VL_CACHE_DIR`. The population is one two-module program and the variants named here. See
+// docs/internals/cli-design.md.
+
+import { fail, it } from "std:test"
+import { IoError, listDir, writeFile } from "std:fs"
+import { EnvOverride, runProgram } from "std:process"
+import { endsWith, join, startsWith } from "std:str"
+import { env, readOrFail, scratchDir, writeOrFail } from "./support/harness"
+import {
+  dropPath,
+  must,
+  names,
+  prefixed,
+  privateSeedCache,
+  readBytes,
+  runVl,
+  same,
+  sameBytes,
+  set,
+  text,
+} from "./support/cache"
+
+const PREFIX = "vl: compile cache "
+const MODULE = "vl: module cache "
+
+type Ran = {
+  code: i32,
+  out: string,
+  err: string,
+  trace: string[],
+  module: string[],
+}
+
+const NONE: EnvOverride[] = []
+
+// `vl <args>` from `cwd` with both caches traced and the compile cache on, caching under `cache`.
+function vl(
+  args: string[],
+  cwd: string,
+  cache: string,
+  extra: EnvOverride[],
+): Ran {
+  const edits = [
+    set("VL_COMPILE_CACHE", "1"),
+    set("VL_NO_COMPILE_CACHE", "0"),
+    set("VL_COMPILE_CACHE_TRACE", "1"),
+    set("VL_COMPILE_CACHE_VERIFY", "0"),
+    set("VL_CACHE_TRACE", "1"),
+    set("NO_COLOR", "1"),
+  ]
+  for e in extra { edits.push(e) }
+  const r = runVl(args, cwd, cache, edits)
+  const err = text(r.stderr)
+  const lines = prefixed(err, "")
+  const rest: string[] = []
+  for l in lines {
+    if !startsWith(l, PREFIX) && !startsWith(l, MODULE) { rest.push(l) }
+  }
+  // The command-line parse's own action (`args ...`) is not the compile this file grades.
+  const trace: string[] = []
+  for l in prefixed(err, PREFIX) {
+    if !startsWith(l, "args ") { trace.push(l) }
+  }
+  const module: string[] = []
+  for l in prefixed(err, MODULE) { module.push(dropPath(l)) }
+  return {
+    code: r.code,
+    out: text(r.stdout),
+    err: join(rest, "\n"),
+    trace,
+    module,
+  }
+}
+
+function show(xs: string[]): string { return "[" + join(xs, " | ") + "]" }
+
+// `got` must equal `want`.
+function eqList(what: string, got: string[], want: string[]) {
+  if !same(got, want) {
+    fail("\{what}\n  want \{show(want)}\n  got  \{show(got)}")
+  }
+}
+
+function eqStr(what: string, got: string, want: string) {
+  if got != want { fail("\{what}\n  want \"\{want}\"\n  got  \"\{got}\"") }
+}
+
+const LIB = "export function twice(x: i32): i32 { return x * 2 }\n"
+const MAIN = "import { twice } from \"./lib\"\nprint(twice(21))\n"
+const RUN = ["run", "main.vl"]
+
+type Setup = { tmp: string, p: string, cache: string }
+
+// `<tmp>/p` holds the program; `<tmp>/cache` is the cache root.
+function setup(name: string): Setup {
+  const tmp = scratchDir("run-cache-" + name)
+  const p = tmp + "/p"
+  must("mkdir", ["-p", p])
+  writeOrFail(p + "/lib.vl", LIB)
+  writeOrFail(p + "/main.vl", MAIN)
+  return { tmp, p, cache: tmp + "/cache" }
+}
+
+function files(cache: string): string[] {
+  const out: string[] = []
+  for n in names(cache + "/compile", "") {
+    if endsWith(n, ".m") || endsWith(n, ".r") { out.push(n) }
+  }
+  return out
+}
+
+// Everything a user sees of a run: exit code, stdout, and stderr without the traces.
+function shown(r: Ran): string[] { return ["\{r.code}", r.out, r.err] }
+
+it(
+  "native run cache: a hit prints what the cold run printed, and compiles nothing",
+  () => {
+    const s = setup("hit")
+    const off = vl(
+      RUN,
+      s.p,
+      s.cache,
+      [set("VL_COMPILE_CACHE", "0"), set("VL_NO_CACHE", "1")],
+    )
+    eqList("uncached", shown(off), ["0", "42\n", ""])
+    const cold = vl(RUN, s.p, s.cache, NONE)
+    eqList("cold trace", cold.trace, ["miss", "stored"])
+    eqList("cold module", cold.module, ["miss"])
+    eqList("cold", shown(cold), shown(off))
+    const hit = vl(RUN, s.p, s.cache, NONE)
+    eqList("warm trace", hit.trace, ["hit"])
+    eqList("warm module", hit.module, ["hit"])
+    eqList("warm", shown(hit), shown(off))
+    const ver = vl(RUN, s.p, s.cache, [set("VL_COMPILE_CACHE_VERIFY", "1")])
+    eqList("verify trace", ver.trace, ["hit", "verified"])
+    eqList("verify", shown(ver), shown(off))
+    // The two caches are independent: without the module cache a hit still skips the compile of the
+    // program and only the Cranelift compile runs.
+    const noModule = vl(RUN, s.p, s.cache, [set("VL_NO_CACHE", "1")])
+    eqList("VL_NO_CACHE trace", noModule.trace, ["hit"])
+    eqList("VL_NO_CACHE module", noModule.module, ["off"])
+    eqList("VL_NO_CACHE", shown(noModule), shown(off))
+  },
+)
+
+it(
+  "native run cache: a trapping program reports the same trap on a hit",
+  () => {
+    // A compile that succeeded is stored whatever the run then does; the trap's report reads the
+    // served module's own source map.
+    const s = setup("trap")
+    writeOrFail(
+      s.p + "/main.vl",
+      "import { twice } from \"./lib\"\nconst a: i32[] = []\nprint(twice(a[3]))\n",
+    )
+    const off = vl(RUN, s.p, s.cache, [set("VL_COMPILE_CACHE", "0")])
+    if off.code == 0 { fail("the control did not trap: " + off.out) }
+    const cold = vl(RUN, s.p, s.cache, NONE)
+    eqList("cold trace", cold.trace, ["miss", "stored"])
+    eqList("cold", shown(cold), shown(off))
+    const hit = vl(RUN, s.p, s.cache, NONE)
+    eqList("warm trace", hit.trace, ["hit"])
+    eqList("warm", shown(hit), shown(off))
+  },
+)
+
+// One input class the matrix changes: `args` and `cwd` (or "" for the same) and `edits`.
+type Mutation = { args: string[], cwd: string, edits: EnvOverride[] }
+
+it("native run cache: the mutation matrix: each input class misses", () => {
+  const s = setup("matrix")
+  const whats = [
+    "main.vl edited",
+    "lib.vl edited",
+    "a keyed variable set",
+    "the cwd changed",
+    "the entry spelled ./main.vl",
+  ]
+  for what in whats {
+    vl(RUN, s.p, s.cache, NONE)
+    eqList("warm before: " + what, vl(RUN, s.p, s.cache, NONE).trace, ["hit"])
+    const m: Mutation = { args: RUN, cwd: s.p, edits: NONE }
+    if what == "main.vl edited" {
+      writeOrFail(
+        s.p + "/main.vl",
+        "import { twice } from \"./lib\"\nprint(twice(20))\n",
+      )
+    } else if what == "lib.vl edited" {
+      writeOrFail(
+        s.p + "/lib.vl",
+        "export function twice(x: i32): i32 { return x * 3 }\n",
+      )
+    } else if what == "a keyed variable set" {
+      m.edits = [set("VL_OPT_NO_FLAT", "1")]
+    } else if what == "the cwd changed" {
+      const q = s.tmp + "/q"
+      must("mkdir", ["-p", q])
+      writeOrFail(q + "/lib.vl", readOrFail(s.p + "/lib.vl"))
+      writeOrFail(q + "/main.vl", readOrFail(s.p + "/main.vl"))
+      m.cwd = q
+    } else {
+      m.args = ["run", "./main.vl"]
+    }
+    const offEdits = [set("VL_COMPILE_CACHE", "0")]
+    for e in m.edits { offEdits.push(e) }
+    const off = vl(m.args, m.cwd, s.cache, offEdits)
+    const after = vl(m.args, m.cwd, s.cache, m.edits)
+    eqList(what + " trace", after.trace, ["miss", "stored"])
+    eqList(what, shown(after), shown(off))
+  }
+  // The edits are real: the program now prints twice(20) at three times.
+  eqStr(
+    "both edits reached the output",
+    vl(RUN, s.p, s.cache, NONE).out,
+    "60\n",
+  )
+})
+
+it(
+  "native run cache: an edited std module the program imports misses; one it does not import hits",
+  () => {
+    const s = setup("std")
+    const std = s.tmp + "/std"
+    must("mkdir", ["-p", std])
+    const stdDir = env("VL_STD")
+    const l = listDir(stdDir)
+    if l is IoError { fail("could not list " + stdDir + ": " + l.msg) }
+    for n in l {
+      if endsWith(n, ".vl") {
+        writeOrFail(std + "/" + n, readOrFail(stdDir + "/" + n))
+      }
+    }
+    writeOrFail(
+      s.p + "/main.vl",
+      "import { padStart } from \"std:str\"\nprint(padStart(\"7\", 3, \"0\"))\n",
+    )
+    const e = [set("VL_STD", std)]
+    vl(RUN, s.p, s.cache, e)
+    const warm = vl(RUN, s.p, s.cache, e)
+    eqList("warm trace", warm.trace, ["hit"])
+    eqStr("warm out", warm.out, "007\n")
+    writeOrFail(
+      std + "/json.vl",
+      readOrFail(std + "/json.vl") + "\n// edited\n",
+    )
+    eqList("std/json.vl edited", vl(RUN, s.p, s.cache, e).trace, ["hit"])
+    writeOrFail(std + "/str.vl", readOrFail(std + "/str.vl") + "\n// edited\n")
+    eqList(
+      "std/str.vl edited",
+      vl(RUN, s.p, s.cache, e).trace,
+      ["miss", "stored"],
+    )
+  },
+)
+
+it("native run cache: the seed's bytes are keyed, not its path", () => {
+  // Copied (its compiled forms are keyed by content, so they still apply), then overwritten in
+  // place. The lookup runs before the seed loads, so a seed that cannot load still shows the miss.
+  // It is named by `--compiler`, so the tree's own seed still parses the command line.
+  const s = setup("seed")
+  const seed = s.tmp + "/seed.wasm"
+  must("cp", [env("VL_COMPILER_WASM"), seed])
+  const e = [set("VL_SEED_CACHE_DIR", privateSeedCache(s.tmp + "/seed-cache"))]
+  const run = ["run", "main.vl", "--compiler", seed]
+  eqList("cold", vl(run, s.p, s.cache, e).trace, ["miss", "stored"])
+  eqList("warm", vl(run, s.p, s.cache, e).trace, ["hit"])
+  const w = writeFile(seed, [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])
+  if w is IoError { fail("could not overwrite the seed: " + w.msg) }
+  const t = vl(run, s.p, s.cache, e).trace
+  if t.length == 0 || t[0] != "miss" {
+    fail("the seed overwritten: want a miss, got " + show(t))
+  }
+})
+
+it(
+  "native run cache: controls: inert hits, bypass and opt-out store nothing, a refused compile hits with its text",
+  () => {
+    const s = setup("controls")
+    const bypass = vl(RUN, s.p, s.cache, [set("VL_FUEL", "1")])
+    eqList("bypass, cold trace", bypass.trace, ["off (bypass VL_FUEL)"])
+    eqStr("bypass, cold out", bypass.out, "42\n")
+    eqList("bypass, cold files", files(s.cache), [])
+    const optOut = vl(RUN, s.p, s.cache, [set("VL_NO_COMPILE_CACHE", "1")])
+    eqList("opt-out trace", optOut.trace, ["off (VL_NO_COMPILE_CACHE)"])
+    eqStr("opt-out out", optOut.out, "42\n")
+    eqList("opt-out files", files(s.cache), [])
+    vl(RUN, s.p, s.cache, NONE)
+    eqList(
+      "inert variable",
+      vl(RUN, s.p, s.cache, [set("VL_COMPILE_CACHE_MAX_MB", "64")]).trace,
+      ["hit"],
+    )
+    const n = files(s.cache).length
+    const warm = vl(RUN, s.p, s.cache, [set("VL_GC_STATS", "1")])
+    eqList("bypass, warm trace", warm.trace, ["off (bypass VL_GC_STATS)"])
+    if files(s.cache).length != n {
+      fail("bypass, warm: the entry count moved")
+    }
+    writeOrFail(
+      s.p + "/main.vl",
+      "import { twice } from \"./lib\"\nprint(twice(\"x\"))\n",
+    )
+    const off = vl(RUN, s.p, s.cache, [set("VL_COMPILE_CACHE", "0")])
+    if off.code == 0 || !off.err.includes("error") {
+      fail("the control compiled: " + off.err)
+    }
+    const cold = vl(RUN, s.p, s.cache, NONE)
+    eqList("refused, cold trace", cold.trace, ["miss", "stored"])
+    eqList("refused, cold", shown(cold), shown(off))
+    if files(s.cache).length != n + 2 {
+      fail("refused, cold: want \{n + 2} files, got \{files(s.cache).length}")
+    }
+    const hit = vl(RUN, s.p, s.cache, NONE)
+    eqList("refused, warm trace", hit.trace, ["hit"])
+    eqList("refused, warm", shown(hit), shown(off))
+  },
+)
+
+it(
+  "native run cache: a damaged result is rejected, compiled cold, and rewritten",
+  () => {
+    const s = setup("damaged")
+    vl(RUN, s.p, s.cache, NONE)
+    let r = ""
+    for n in files(s.cache) {
+      if endsWith(n, ".r") && r == "" { r = n }
+    }
+    const path = s.cache + "/compile/" + r
+    const good = readBytes(path)
+    const bad = good.slice(0, good.length)
+    bad[bad.length - 1] = (bad[bad.length - 1] ^ 255) as% u8
+    const w = writeFile(path, bad)
+    if w is IoError { fail("could not damage " + path + ": " + w.msg) }
+    const after = vl(RUN, s.p, s.cache, NONE)
+    eqList(
+      "damaged trace",
+      after.trace,
+      ["rejected (corrupt result)", "miss", "stored"],
+    )
+    eqList("damaged", shown(after), ["0", "42\n", ""])
+    if !sameBytes(readBytes(path), good) { fail("the entry is not rewritten") }
+    eqList("the next run hits", vl(RUN, s.p, s.cache, NONE).trace, ["hit"])
+  },
+)

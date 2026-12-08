@@ -376,21 +376,22 @@ import {
   narHoleListDeliveryNote,
   operandDeclaredTy,
   pinOpenReadFromDest,
-  popScope,
   retireNarrowingsForWrite,
   scWrEnter,
   scWrLeave,
   scWrNote,
+  skipRegionClose,
+  skipRegionOpen,
   tyMembersMeet,
   writeBarredErr,
   writeLeavesLoopEntry,
   writeStorageTy,
 } from "./check_narrow_flow"
 import {
+  ArmPaths,
   crIsObj,
   crIsObjSet,
   narGuardSlot,
-  pushScope,
   writeBarredByLoop,
 } from "./check_narrow_paths"
 import { armLit } from "./check_nj_join"
@@ -821,8 +822,9 @@ function checkLogicalBinNode(n: BinExpr, ix: i32): i32 {
   }
   const npBase = npKeys.length
   // The right side may not run, so its own writes narrow only inside its scope; the arm it
-  // decides takes them back through `scWrFacts` (D2451).
-  pushScope(-1)
+  // decides takes them back through `scWrFacts` (D2451), and below they meet the path that
+  // skipped it (spec N4.2).
+  const region = skipRegionOpen(ix)
   if cnames.length > 0 { applyNarrows(cnames, ctys) }
   scWrEnter(ix)
   const crt = checkNodeHook(n.binRight)
@@ -830,7 +832,7 @@ function checkLogicalBinNode(n: BinExpr, ix: i32): i32 {
   if cnames.length > 0 {
     crNoteRhsRetired(ix, n.binRight, cnames, ctys, npBase)
   }
-  popScope()
+  skipRegionClose(region)
   if !assignable(clt, TY_BOOL) || !assignable(crt, TY_BOOL) {
     // The void operand, when one is, is the side named, so its note describes that side.
     const vOp = if isVoidTy(clt) { n.binLeft } else if isVoidTy(crt) { n.binRight } else { -1 }
@@ -2683,10 +2685,11 @@ function checkBinExprNodeReal(n: BinExpr, ix: i32, ltOut: i32[]) {
     return TY_BOOL
   }
   ltOut.push(lt)
-  // A `??` default may not run, so a write in it narrows nothing after the operator (D2451).
-  if op == "??" { pushScope(-1) }
+  // A `??` default may not run, so a write in it meets the path that skipped it (spec N4.2).
+  let region: ArmPaths | null = null
+  if op == "??" { region = skipRegionOpen(ix) }
   const rt = binCheckRightOperand(n, ix, op, lt, savedLbiTgt)
-  if op == "??" { popScope() }
+  if region != null { skipRegionClose(region) }
   // `never` is a bottom: an operator over an operand no value has has none (D16006, D14420). A
   // short-circuit operator's right operand may not run, and a string concatenation already takes
   // `never` as a string, so neither is one.
