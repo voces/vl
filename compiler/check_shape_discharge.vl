@@ -36,12 +36,15 @@ import {
 } from "./check_bind_rows"
 import { quietEnter, quietLeave } from "./check_cursor"
 import { ikKeyIn } from "./check_inst_keys"
-import { cwIxBuild } from "./check_write_scan"
-import { i32ListHas, strListHas } from "./listutil"
+import { cwEnclosingFnOf, cwIxBuild } from "./check_write_scan"
+import { decodeStr, strToCps } from "./emit_base"
+import { i32ListHas } from "./listutil"
+import { cpAccNew, cpAccPush, cpAccString } from "./strutil"
 import {
   TT_COVERED,
   substTyDeep,
   tErr,
+  tErrReraise,
   tyTestMemberFit,
   tyTestMembers,
 } from "./check_relate_core"
@@ -52,6 +55,7 @@ import {
   shapeSubjSlotOf,
 } from "./check_shape_decl"
 import {
+  shapeArmAt,
   shapeArmSet,
   shapeKeyDecl,
   shapeKeyIntern,
@@ -62,6 +66,7 @@ import {
 import { topFnOwnerOf } from "./check_subst"
 import {
   T,
+  TDiag,
   TY_NEVER,
   TyArray,
   TyErr,
@@ -116,17 +121,19 @@ function nameOrder(names: string[]): i32[] {
   return out
 }
 
-// Discharges every closed call to a shape function, once at the end of the settled pass, so
-// each callee's obligations are recorded. A call is closed by `inst`'s own closure of its
-// per-call vector (`check_inst_keys.vl:ikKeyIn`), over every spelling that writes one.
+// Discharges every outermost closed call to a shape function, once at the end of the settled
+// pass. A call is closed by `inst`'s own closure of its vector (`check_inst_keys.vl:ikKeyIn`); one
+// directly in a shape function's body is reached only through that body's walk, under its arm.
 export function shapeDischargeRun() {
-  if shapeFnsAll().length == 0 { return 0 }
+  const fns = shapeFnsAll()
+  if fns.length == 0 { return 0 }
   cwIxBuild()
   const n = instVecCount()
   let r = 0
   while r < n {
     const d = instVecCalleeAt(r)
-    if shapeDischargeable(d) {
+    if shapeDischargeable(d)
+      && !i32ListHas(fns, cwEnclosingFnOf(instVecIxAt(r))) {
       const ns: string[] = []
       const ts: i32[] = []
       const ky = ikKeyIn(r, -1, [], [], 0, ns, ts, [])
@@ -200,16 +207,14 @@ function walk(ix: i32, at: Step): boolean {
   if n is IfStmt {
     const c = unwrapParen(n.ifCond)
     if shapeRowOf(c, SHAPE_TEST) >= 0 {
-      const taken = testTaken(c, k)
-      shapeArmSet(c, k, taken)
+      const taken = armDecided(c, k, testTaken(c, k))
       const body = if taken == 0 { n.ifThen } else { n.ifElse }
       if body < 0 { return false }
       return walkArm(body, at)
     }
   }
   if n is MatchExpr && shapeRowOf(ix, SHAPE_MATCH) >= 0 {
-    const taken = matchTaken(n, ix, k)
-    shapeArmSet(ix, k, taken)
+    const taken = armDecided(ix, k, matchTaken(n, ix, k))
     if taken < 0 {
       if subjTy(ix, SHAPE_MATCH, k) == TY_NEVER {
         refuseAt(
@@ -224,6 +229,15 @@ function walk(ix: i32, at: Step): boolean {
   childCalls(ix, at)
   for c in nodeChildren(ix) { walk(c, at) }
   return stmtAlwaysExits(ix)
+}
+
+// The arm test `test` takes at key `k`: the one recorded, else `arm`, recorded. An arm decided
+// at a key is the same from every call that reaches it.
+function armDecided(test: i32, k: i32, arm: i32): i32 {
+  const was = shapeArmAt(test, k)
+  if was >= 0 { return was }
+  shapeArmSet(test, k, arm)
+  return arm
 }
 
 // Walks taken arm `body` at step `at`: a `refuse` refuses the call, else its rows are asked and
@@ -242,7 +256,11 @@ function walkArm(body: i32, at: Step): boolean {
 // The message of a `refuse` that is arm body `body` or the whole of its block, else "".
 function refuseMsg(body: i32): string {
   if body < 0 { return "" }
-  if shapeRowOf(body, SHAPE_REFUSE) >= 0 { return unquote(refuseText(body)) }
+  if shapeRowOf(body, SHAPE_REFUSE) >= 0 {
+    const a = cpAccNew()
+    for cp in decodeStr(strToCps(refuseText(body))) { cpAccPush(a, cp) }
+    return cpAccString(a)
+  }
   const b = nodeAt(body)
   return if b is Block && b.blkStmts.length == 1 { refuseMsg(b.blkStmts[0]) } else { "" }
 }
@@ -251,13 +269,6 @@ function refuseMsg(body: i32): string {
 function refuseText(ix: i32): string {
   const f = nodeAt(ix)
   return if f is ShapeForm { f.shName } else { "" }
-}
-
-function unquote(s: string): string {
-  if s.length >= 2 && s[0] == '"' && s[s.length - 1] == '"' {
-    return s.slice(1, s.length - 1)
-  }
-  return s
 }
 
 // The subject's type at key `k` for the type test or match `ix` (row kind `kind`), or -1 when it
@@ -302,7 +313,7 @@ function matchTaken(n: MatchExpr, ix: i32, k: i32): i32 {
 
 // Whether type `t` fits pattern node `pat` at key `k` (T9.11): `x is X` holds for every `x` of
 // `t`, by the one member rule `is`, `as` and `match` share (`tyTestMemberFit`), except that a
-// `new` type fits only `_` and a pattern naming it, `record`, `function` and a list or map pattern
+// `new` type fits only `_` and a pattern naming it (it, or a union with it as a member), `record`, `function` and a list or map pattern
 // fit one such type and no union of them, and `never` fits nothing.
 function fits(t: i32, pat: i32, k: i32): boolean {
   if t == TY_NEVER { return false }
@@ -317,7 +328,13 @@ function fits(t: i32, pat: i32, k: i32): boolean {
   const p0 = shapePatTyOf(pat)
   if p0 < 0 { return false }
   const x = substTyDeep(p0, shapeKeyNames(k), shapeKeyTys(k))
-  if brand { return tyCanonBranded(t) == tyCanonBranded(x) }
+  if brand {
+    const id = tyCanonBranded(t)
+    for xm in tyTestMembers(x) {
+      if tyCanonBranded(xm) == id { return true }
+    }
+    return false
+  }
   const xt = tyAt(unMemPeelAliasWrapper(x))
   if (xt is TyArray || xt is TyMap) && one != SK_COLLECTION { return false }
   if ms.length == 0 { return false }
@@ -373,14 +390,14 @@ function askRows(arm: i32, at: Step) {
   const q = quietEnter()
   ifaceSolveAt(sa, SS_BIN, SS_UFCS)
   quietLeave(q)
-  const msgs: string[] = []
+  const got: TDiag[] = []
   while T.diags.length > d0 {
     const g = T.diags.pop()
-    if g != null && !strListHas(msgs, g.tmsg) { msgs.push(g.tmsg) }
+    if g != null { got.push(g) }
   }
-  let i = msgs.length - 1
+  let i = got.length - 1
   while i >= 0 {
-    tErr(msgs[i], at.call)
+    tErrReraise(got[i], at.call)
     i = i - 1
   }
   return 0

@@ -701,7 +701,6 @@ print(width("s")) // prints 0
 ```
 
 ```vl
-// diverges: D18835
 function tag<T>(x: T): string {
   return match T {
     string => "s"
@@ -757,7 +756,6 @@ print(names(["a"])[0]) // prints text
 ```
 
 ```vl
-// diverges: D18835
 function tag<T>(x: T): string {
   return match T {
     string => "s"

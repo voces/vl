@@ -65,7 +65,8 @@ an index, never by a spelling.
 - `compiler/emit_rep.vl:hcReset`: resets the id space with the symbol space.
 - `compiler/emit_ty_seal.vl:tyCanonSet`: the id under set equality (member order erased).
 - `compiler/emit_ty_seal.vl:tyCanonBranded`: `tyCanonSet`'s id with a `new` type kept apart from
-  its base on every kind, not only a record or a leaf; a shape function's instance key reads it
+  its base as the type itself and inside a list, map, record or function (a branded union that is
+  a member of a union is flattened); a shape function's instance key reads it
   ([`shape-walk`](proposals/shape-walk.md)).
 - `compiler/check_program.vl:canonEmitTypeNames`: rewrites annotations into canonical spelling.
 - `compiler/check_canon_raw.vl:canonRestoreSpellings`: puts the author's spellings back.

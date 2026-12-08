@@ -132,12 +132,14 @@ Complete programs, their output, the refusals and what each call compiles to:
   `compiler/check_shape_discharge.vl:shapeKeyOf`, over the declaration's own type and hole
   parameters only (no `inst` key entry such as `$rep.<i>`), each type keyed by
   `compiler/emit_ty_seal.vl:tyCanonBranded`: [`ty-canon`](../ty-canon.md)'s `tySameSet` id with a
-  brand kept on every kind it stands on. The key keeps brands: a `new` type takes a different arm
+  `new` type kept apart from its base as the type itself and inside a list, map, record or
+  function; a branded union that is a member of a union is flattened. The key keeps brands: a `new` type takes a different arm
   from its base (T9.11), and its module may declare its own codec. Aliases are erased, because an
   alias is the type it names ([T10.1](../../spec/functions.md#t10-1)).
   - The fit is `is`'s own member rule (`compiler/check_relate_core.vl:tyTestMemberFit`, covered for
     every member), never `assignable`, which widens. T9.11's own clauses (a `new` type, `record`,
-    `function`, a collection pattern, `never`) are the discharge's. Each pattern's type is resolved
+    `function`, a collection pattern, `never`) are the discharge's. A pattern names a `new` type
+    when it is that type or a union with it as a member. Each pattern's type is resolved
     once at the template, in the declaration's scope, and banked in the record.
   - The discharge runs from an end-of-pass worklist, so a call checked before its callee's body
     waits for the callee's obligations. Its seeds and each child's vector are `inst`'s own closure
@@ -149,7 +151,9 @@ Complete programs, their output, the refusals and what each call compiles to:
     arm is a row owner two readers learn: `bndNextRow` gives it its own rows only, and
     `compiler/check_at_call.vl:declWho`/`atCallWhereAs` name its function.
   - The arm decided at a key is memoized; the report is not, so every outermost call that reaches
-    a refusing key is refused at its own position.
+    a refusing key is refused at its own position. A call directly in a shape function's body is
+    reached only through that body's walk, under the arm it sits in, so a shape function nothing
+    calls raises nothing from its body.
   - It refuses only on the settled pass: a type argument solved from the result settles in the
     `tyArg` pin rounds, which already re-check.
   - Refusals belong to the check, so `vl check` reports them. Each names the call chain and the step
@@ -258,7 +262,9 @@ construct it cannot build, and each goes with the slice named:
   on `x: T` there is a hole demand the arm owns, an obligation, rather than resolved through the
   pattern as T9.11's upper bound; the discharge asks it at the arm a call takes. A value of `T`
   returned from an arm keeps `T`, so a match's join over a `string` arm and a `T` arm is not
-  `string` at the call. A pattern whose type does not resolve fits no instance, and its
+  `string` at the call, and a call that takes another arm can be refused by a function-owned row
+  that the untaken arm's value reached (`return match T { string => x * 2, _ => 0 }` at
+  `boolean`). A pattern whose type does not resolve fits no instance, and its
   undeclared name (`if T is Nope`) is reported nowhere.
 - **What the discharge does not seed yet.** A call through a function value (an arrow row or a
   set call), and a hole-parameter shape function whose vector `inst`'s closure leaves open
