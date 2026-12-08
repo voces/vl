@@ -46,7 +46,6 @@ FUEL_WARM=8
 # max and not the mean. A self-sharded file's row is its whole cost, and each shard is charged
 # 1/n of it.
 WEIGHTS='
-vl_invalid_module_types_test.ts 37
 selfhost_native_align_test.ts 29.6
 vl_distilled_tools_test.ts 24
 vl_capability_probes_port_test.ts 19
