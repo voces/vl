@@ -124,6 +124,10 @@ the same rows. A template and each instance over a box answer alike.
   `A`'s own field-name set: over an arm of another one, `is A` runs by the emitter's set test
   where the box holds a row of `A`'s set, whether or not `A` has a row, and is refused at emit
   where it holds none, and `match A` and `as A` are refused;
+- a tested union mixing a record with a non-record is not read through the set per member: the
+  checker answers it from the union, so `is B | null` over a union whose member fits `B` only by a
+  field test folds false (annotated), and a hole instance refuses it at emit
+  (`testedRecordMembers` takes only all-record tests);
 - the run-time tag ladder over a union operand that mixes a member a brand keeps apart with one the
   test admits reads a brand's tag as its base's, so a base member holds as the brand;
 - a literal-typed operand is re-answered after the decided rung, without the relation;
