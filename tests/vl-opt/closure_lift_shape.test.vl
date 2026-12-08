@@ -1,0 +1,447 @@
+// A local function called only directly builds no closure (SP-037).
+//
+// A `const` bound to a lambda, or a block-local `function`, whose every use is a direct call in
+// the frame that declares it is lambda-lifted: its captures travel as parameters after the env,
+// so the frame allocates no environment and calls through no table. The fixtures under
+// `tests/cases/closures/lift-*` grade what such programs PRINT; this suite grades the lowering,
+// which a correct print cannot show: a program that still builds its closure prints the same.
+// Each program is built without optimisation (binaryen would hide an allocation the emitter still
+// writes), disassembled, and its host function is held to: no `struct.new`, no `call_indirect`. A
+// control whose closure escapes must keep both, so a scan that stopped seeing the opcodes cannot
+// pass quietly.
+
+import { fail, it } from "std:test"
+import { join, startsWith, startsWithAt } from "std:str"
+import {
+  binaryen,
+  build,
+  mustRun,
+  readOrFail,
+  scratchDir,
+  writeOrFail,
+} from "../vl/support/harness"
+import { count } from "./support/dis"
+import { Fn, functionsOf } from "./support/fns"
+
+// Builds `src` (beside any sibling modules in `libs`, as name and text pairs) and disassembles it.
+function disassemble(
+  tag: string,
+  src: string,
+  libNames: string[],
+  libTexts: string[],
+): Fn[] {
+  const dir = scratchDir("closure-lift-" + tag)
+  writeOrFail(dir + "/p.vl", src)
+  for i in 0 until libNames.length {
+    writeOrFail(dir + "/" + libNames[i], libTexts[i])
+  }
+  const out = build(dir + "/p.vl", dir + "/p.wasm", ["--names"])
+  return functionsOf(mustRun(binaryen("wasm-dis"), [out]))
+}
+
+function plain(tag: string, lines: string[]): Fn[] {
+  return disassemble(tag, join(lines, "\n"), [], [])
+}
+
+function isDigit(c: i32): boolean { return c >= 48 && c <= 57 }
+
+// Whether `name` is `prefix@...`, or `prefix$m<N>@...` (a multi-module build suffixes each name
+// with its module).
+function isOwn(name: string, prefix: string): boolean {
+  if !startsWith(name, prefix) { return false }
+  let i = prefix.length
+  if startsWithAt(name, "$m", i) {
+    let j = i + 2
+    while j < name.length && isDigit(name[j]) { j = j + 1 }
+    if j > i + 2 { i = j }
+  }
+  return startsWithAt(name, "@", i)
+}
+
+// The body of the one function whose name starts with `prefix@`.
+function bodyOf(fns: Fn[], prefix: string): string {
+  const hits: string[] = []
+  let body = ""
+  for f in fns {
+    if isOwn(f.name, prefix) {
+      hits.push(f.name)
+      body = f.body
+    }
+  }
+  if hits.length != 1 {
+    fail("want one function \{prefix}@..., got [" + join(hits, ", ") + "]")
+  }
+  return body
+}
+
+type Lifted = { name: string, lines: string[], fns: string[] }
+
+const LIFTED: Lifted[] = [
+  {
+    name: "a lambda capturing a loop-local const (SP-037's own shape)",
+    lines: [
+      "export function sum(n: i32): i32 {",
+      "  let s = 0",
+      "  for i in 0 until n {",
+      "    const o = i * 64",
+      "    const f = (k: i32): i32 => o + k * 4",
+      "    s += f(0) + f(1) + f(3)",
+      "  }",
+      "  return s",
+      "}",
+    ],
+    fns: ["sum"],
+  },
+  {
+    name: "a recursive block-local function capturing a const",
+    lines: [
+      "export function host(p: i32): i32 {",
+      "  const base = p * 2",
+      "  function g(n: i32): i32 { return if n <= 0 { base } else { 1 + g(n - 1) } }",
+      "  return g(3)",
+      "}",
+    ],
+    fns: ["host", "g"],
+  },
+  {
+    name: "a lifted lambda inside a lifted lambda",
+    lines: [
+      "export function host(p: i32): i32 {",
+      "  const c = p * 2",
+      "  const outer = (x: i32): i32 => {",
+      "    const inner = (y: i32): i32 => y + x + c",
+      "    return inner(1) + inner(2)",
+      "  }",
+      "  return outer(1) + outer(2)",
+      "}",
+    ],
+    fns: ["host", "outer"],
+  },
+  {
+    name: "a lambda assigning a captured let (D3664)",
+    lines: [
+      "export function count(n: i32): i32 {",
+      "  let k = 0",
+      "  const bump = (d: i32) => { k += d }",
+      "  for i in 0 until n { bump(i) }",
+      "  return k",
+      "}",
+    ],
+    fns: ["count", "bump"],
+  },
+  {
+    name: "two captured lets one lambda assigns, read between calls (D3664)",
+    lines: [
+      "export function host(p: i32): i32 {",
+      "  let a = 0",
+      "  let b: f64 = 1.0",
+      "  const go = (d: i32): i32 => {",
+      "    a += d",
+      "    b = b * 2.0",
+      "    return a",
+      "  }",
+      "  return go(p) + a + go(1) + (b as! i32)",
+      "}",
+    ],
+    fns: ["host", "go"],
+  },
+  {
+    name: "a recursive block-local function assigning a captured let (D3664)",
+    lines: [
+      "export function host(n: i32): i32 {",
+      "  let k = 0",
+      "  function go(m: i32): i32 {",
+      "    if m == 0 { return k }",
+      "    k += 1",
+      "    return go(m - 1)",
+      "  }",
+      "  return go(n)",
+      "}",
+    ],
+    fns: ["host", "go"],
+  },
+]
+
+for c in LIFTED {
+  it("closure lift shape: \{c.name}", () => {
+    const all = plain("lifted", c.lines)
+    for fn in c.fns {
+      const body = bodyOf(all, fn)
+      const allocs = count(body, "struct.new")
+      const indirect = count(body, "call_indirect")
+      if allocs != 0 || indirect != 0 {
+        fail(
+          "\{fn}: want 0 struct.new and 0 call_indirect, got \{allocs} and \{indirect}\n"
+            + body,
+        )
+      }
+    }
+  })
+}
+
+it(
+  "closure lift shape: an escaping closure keeps its environment (control)",
+  () => {
+    const all = plain(
+      "escape",
+      [
+        "function apply(g: (i32) => i32, v: i32): i32 { return g(v) }",
+        "export function host(p: i32): i32 {",
+        "  const c = p * 2",
+        "  const f = (x: i32): i32 => x + c",
+        "  return apply(f, 1) + f(2)",
+        "}",
+      ],
+    )
+    const host = bodyOf(all, "host")
+    const allocs = count(host, "struct.new")
+    const indirect = count(host, "call_indirect")
+    if allocs == 0 || indirect == 0 {
+      fail(
+        "want the escaping closure built and called through the table, got \{allocs} struct.new and \{indirect} call_indirect\n"
+          + host,
+      )
+    }
+  },
+)
+
+// The write-back keeps a self call in tail position a tail call, so deep recursion that assigns a
+// capture does not grow the stack (D3664).
+it(
+  "closure lift shape: a self tail call that assigns a capture stays return_call",
+  () => {
+    const all = plain(
+      "tail",
+      [
+        "export function host(n: i32): i32 {",
+        "  let k = 0",
+        "  function go(m: i32): i32 {",
+        "    if m == 0 { return k }",
+        "    k += 1",
+        "    return go(m - 1)",
+        "  }",
+        "  return go(n)",
+        "}",
+      ],
+    )
+    const go = bodyOf(all, "go")
+    if count(go, "return_call") != 1 { fail("go: want one return_call\n" + go) }
+  },
+)
+
+it(
+  "closure lift shape: a captured let an escaping closure shares keeps its cell (control)",
+  () => {
+    const all = plain(
+      "shared-cell",
+      [
+        "function apply(g: () => i32): i32 { return g() }",
+        "export function host(): i32 {",
+        "  let k = 0",
+        "  const bump = () => { k += 1 }",
+        "  const get = (): i32 => k",
+        "  bump()",
+        "  return apply(get)",
+        "}",
+      ],
+    )
+    const host = bodyOf(all, "host")
+    if count(host, "struct.new") == 0 {
+      fail("want the shared cell built in host\n" + host)
+    }
+  },
+)
+
+// The output fixtures, built as written: `lift-written-capture.vl`'s hosts make no cell (each made
+// one before D3664), and `lift-cloned-host-keeps-cell.vl`'s hosts, which a later pass clones, still
+// do, since their capturers cannot be relied on to lift.
+function fixture(name: string): string {
+  return readOrFail("tests/cases/closures/" + name)
+}
+
+it(
+  "closure lift shape: lift-written-capture.vl's hosts build no cell (D3664)",
+  () => {
+    const all = disassemble(
+      "written",
+      fixture("lift-written-capture.vl"),
+      [],
+      [],
+    )
+    const hosts = [
+      "count", "writeThenRead", "callerWrites", "inArguments", "recurse",
+      "tailDeep", "twoWriters", "multiWritten", "reenter", "widths",
+    ]
+    for fn in hosts {
+      const body = bodyOf(all, fn)
+      if count(body, "struct.new") != 0 {
+        fail("\{fn}: want 0 struct.new\n" + body)
+      }
+    }
+    if count(bodyOf(all, "escapes"), "struct.new") == 0 {
+      fail("escapes: want the shared cell its escaping closure needs")
+    }
+  },
+)
+
+// Whether `name` is `prefix`, `prefix$...` or `prefix@...`.
+function isInstanceOf(name: string, prefix: string): boolean {
+  if name == prefix { return true }
+  return startsWithAt(name, "$", prefix.length) && startsWith(name, prefix)
+    || startsWithAt(name, "@", prefix.length) && startsWith(name, prefix)
+}
+
+it(
+  "closure lift shape: a host a later pass clones keeps its cell (control)",
+  () => {
+    const all = disassemble(
+      "cloned",
+      fixture("lift-cloned-host-keeps-cell.vl"),
+      [],
+      [],
+    )
+    for fn in ["optFn", "recFn"] {
+      if count(bodyOf(all, fn), "struct.new") == 0 {
+        fail("\{fn}: want the cell kept")
+      }
+    }
+    // The un-annotated hosts are instances, one per pin, named after their origin.
+    for prefix in ["unann", "unannLocalFn", "mixed"] {
+      let hits = 0
+      for f in all {
+        if isInstanceOf(f.name, prefix) {
+          hits = hits + 1
+          if count(f.body, "struct.new") == 0 {
+            fail("\{f.name}: want the cell kept\n" + f.body)
+          }
+        }
+      }
+      if hits == 0 { fail("no function \{prefix}...") }
+    }
+  },
+)
+
+// A host taking a function-typed parameter is specialised per callback, and the specialisations
+// share its statements, so a local function there must not be lifted in one frame and built as a
+// value in another (D3713). Each program must BUILD; a frame with no callback parameter, in the
+// same program, still lifts. The second case puts the host in an imported module.
+// The host's body, after its `function host(...)` line.
+const HOST_BODY = [
+  "  const drawn = (k: i32) => k + m > 4",
+  "  let s = 0",
+  "  let k = 0",
+  "  while k < 4 && !drawn(k) {",
+  "    s = s + f(k)",
+  "    k = k + 1",
+  "  }",
+  "  return s",
+  "}",
+]
+const HOST_HEAD = "function host(f: (n: i32) => i32, m: i32): i32 {\n"
+const PLAIN_TAIL = [
+  "function twice(n: i32) { return n * 2 }",
+  "export function plain(p: i32): i32 {",
+  "  const c = p * 2",
+  "  const g = (x: i32): i32 => x + c",
+  "  return g(1) + g(2)",
+  "}",
+  "export function run(): i32 { return host(twice, 3) + host((n: i32) => n + 1, 2) }",
+]
+
+function specialised(
+  tag: string,
+  src: string,
+  libNames: string[],
+  libTexts: string[],
+) {
+  const all = disassemble(tag, src, libNames, libTexts)
+  const p = bodyOf(all, "plain")
+  const allocs = count(p, "struct.new")
+  const indirect = count(p, "call_indirect")
+  if allocs != 0 || indirect != 0 {
+    fail(
+      "plain: want 0 struct.new and 0 call_indirect, got \{allocs} and \{indirect}\n"
+        + p,
+    )
+  }
+}
+
+it(
+  "closure lift shape: a callback-specialised host builds (one module)",
+  () => {
+    specialised(
+      "spec-one",
+      HOST_HEAD + join(HOST_BODY, "\n") + "\n" + join(PLAIN_TAIL, "\n"),
+      [],
+      [],
+    )
+  },
+)
+
+it(
+  "closure lift shape: a callback-specialised host builds (the host in an imported module)",
+  () => {
+    const head = "import { host } from \"./lib\"\n"
+    specialised(
+      "spec-lib",
+      head + join(PLAIN_TAIL, "\n"),
+      ["lib.vl"],
+      ["export " + HOST_HEAD + join(HOST_BODY, "\n")],
+    )
+  },
+)
+
+// AN EXPORTED FUNCTION READS ITS PARAMETER: the chain walk takes an exported function's parameter
+// as unknown, since a caller outside the program can hand it a value no call here shows, so the
+// field read through it stays a read of the record (`struct.get`). The call that follows
+// dispatches over the field's tag set, here `{id}`; that set is the tag layer's, not this walk's.
+// The un-exported twin is the control: its read is renamed to `id` and the record is never read.
+function readsParam(exported: boolean): string {
+  const kw = if exported { "export " } else { "" }
+  return join(
+    [
+      "function id<T>(x: T): T { return x }",
+      kw + "function run(f) {",
+      // The record sits in a list, so scalar replacement leaves it built and its field read stays.
+      "  const o = { g: f }",
+      "  const box = [o]",
+      "  return box[0].g(1)",
+      "}",
+      "print(run(id))",
+    ],
+    "\n",
+  )
+}
+
+function runOf(exported: boolean): string {
+  const fns = disassemble(
+    if exported { "reads-exp" } else { "reads-ctl" },
+    readsParam(exported),
+    [],
+    [],
+  )
+  for f in fns {
+    if f.name == "run" || startsWith(f.name, "run@") { return f.body }
+  }
+  fail("want a function run")
+}
+
+it(
+  "closure lift shape: an exported function reads its parameter's field, never renames it",
+  () => {
+    const ctl = runOf(false)
+    if count(ctl, "struct.get") != 0 {
+      fail(
+        "control: want the un-exported run's read renamed (no struct.get), got\n"
+          + ctl,
+      )
+    }
+    const exp = runOf(true)
+    if count(exp, "struct.get") == 0 {
+      fail(
+        "want the exported run to read its parameter's field (struct.get), got\n"
+          + exp,
+      )
+    }
+  },
+)
