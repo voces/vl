@@ -26,6 +26,10 @@ define an instance.
   (`compiler/check_assignable.vl:instAllocBound`), and substitution reads the entry where the
   template's type is that allocation's, as it reads a type variable's binding. A call an instance
   makes gets its own copy. The row binds the entry once the call's solve closes the copy.
+- **A union under substitution.** A union's join mark is written only by the join that formed
+  it and records that join's rule (1 re-folds its members at each instance, 2 keeps them apart);
+  a union no join formed, a declared type or its substitution, carries none. Substitution re-joins
+  a union only by its mark, and otherwise merges two members only when they are one type.
 - **The node types.** The template is checked once. Every node's type at an instance is its
   template type under the key's substitution. A variable in a node's template type is bound by the
   key of the instantiation that seeded it, innermost first: a call's argument and the callee value
@@ -119,6 +123,15 @@ diagnostics, reported under the gate its re-check's are.
     is delivered at in the template (`genValueDstTy`; over a union, the one function arm it fits),
     which `tyAt` substitutes at the instance before any other arm; written only by the template's
     own check, never by a call's replay of its bounds or a re-check.
+  - `compiler/check_relate_core.vl:joinTysRule`'s mark-minting arms: a union's join mark, the
+    rule its caller asked for (`joinTysAcc` reads it once at entry), which every arm records and
+    every nested join (a field, an element, a result) inherits. A declared union is no deferred
+    join (`compiler/check_tp_join.vl:tyIsDeferredJoin`), so no collapse mints one over it.
+    Beside it, joins that mint their own mark: a written union of parameters kept apart
+    (`compiler/check_tp_join.vl:keptParamUnion`), a join of runtime parameter values
+    (`compiler/check_fit_rules.vl:openParamJoinOf`), and `compiler/check_relate_core.vl:paramNullJoin`,
+    which takes its operands' wider mark; and one re-marker, `compiler/check_tp_join.vl:markTpJoinApart`
+    (gap below).
   - `compiler/check_relate_core.vl:linkedHoleTyAt`, read by substitution
     (`compiler/check_relate_core.vl:substHoleTyReal`) and by `compiler/check_relate_core.vl:linkedRowsAt`
     under `compiler/emit_elab.vl:elabEnqueueOne`: a hole lambda's parameter under an enclosing
@@ -161,6 +174,8 @@ diagnostics, reported under the gate its re-check's are.
     `elabDeliveredAt` the delivery fact).
   - `compiler/inst_ty.vl:tyAt` and `compiler/inst_ty.vl:tyAtIn`: the one reader, with and without
     a mono frame.
+  - `compiler/check_relate_core.vl:substUnionTy`: a union's members at an instance, re-joined by
+    the mark alone and otherwise merged only when one type (`substMembersOne`).
   - `compiler/check_node_tys.vl:nodeTyIxAtFrame`: a node's type at a frame other than the current
     one, through the installed reader, which derives the frame's instance only where its answer
     depends on it.
@@ -206,6 +221,12 @@ storage; and, at an
 instance key, an instance holding a union two of whose members share a run-time representation; and a
 decision about which arms run that the template derived from a binding narrowing an instance
 keeps only as a path fact.
+type, or a join over every instance; and a template node whose type a parameter decides recorded
+at a default that substitution cannot correct, such as a literal operand's width; at an
+instance key, an instance holding a union two of whose members share a run-time representation;
+a decision about which arms run that the template derived from a binding narrowing an
+instance keeps only as a path fact; and a declared union, or a join of runtime values, read at an
+instance as the numeric or structural join of its substituted members.
 
 ## Status and gaps
 
@@ -392,6 +413,17 @@ instance's (legacy below); its open work list is
   `const`s and calls; elsewhere one instance delivered at two results shares one closure. The
   delivered result belongs in the key, I3's substitution, which deletes the fallback, the twins,
   `fvaHoleInstTy` and the slot walk's read of `fvaAdaptedFrom`.
+- An `if` or `match` value under a declared union destination is typed at the fieldwise value join
+  of its arms (`{f: i32 | T}` for `{f: i32} | {f: T}`), not at the destination: a join over runtime
+  values that records the fold rule; removed by [value-join](../proposals/value-join.md), which
+  types such a value at its destination. The flow merge of a place's narrowings
+  (`compiler/check_narrow_flow.vl:narJoinTys`) joins them as values the place holds: apart, each
+  record a member.
+- `compiler/check_tp_join.vl:markTpJoinApart` re-marks a return join and an arm join apart after
+  they are formed, at their top level only: a second writer of the mark. Deleted once every caller
+  asks its join for the rule (`joinTysRule`) instead.
+- The caller's rule still enters `joinTysAcc` through the one-shot `njApart` global, which it reads
+  once; inside, the rule is a parameter. Removed when each caller passes the rule.
 - An unwritten empty list has no "none yet" element type, so a key cannot tell a defaulted type
   parameter from one bound by such a list, and `is K[]` on it is decided per instance.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the

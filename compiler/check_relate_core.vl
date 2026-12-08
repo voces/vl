@@ -177,7 +177,6 @@ import {
   softenBareLitTy,
   storageTyLeafFail,
   subWordTyOfName,
-  substListTwin,
   substNullableOver,
 } from "./check_leaf_steps"
 import {
@@ -1723,32 +1722,40 @@ function litSoleHolderIn(u: i32, lit: i32): boolean {
 
 export function subtractTy(ty: i32, removed: i32) {
   if ty < 0 || removed < 0 { return -1 }
-  const drop: i32[] = []
-  flattenVariantsInto(removed, drop)
-  const vars: i32[] = []
-  flattenVariantsInto(ty, vars)
+  return subtractEach(ty, [removed])
+}
+
+// `subtractTy` of each of `removed` in turn, minting only the residual: -1 where one removes
+// nothing from what the earlier left, or nothing remains.
+export function subtractEach(ty: i32, removed: i32[]) {
+  if ty < 0 { return -1 }
   const kept: i32[] = []
-  let i = 0
-  while i < vars.length {
-    const v = vars[i]
-    let hit = false
-    let j = 0
-    while j < drop.length {
-      if sameVariantTy(v, drop[j]) { hit = true }
-      j = j + 1
+  flattenVariantsInto(ty, kept)
+  for r in removed {
+    if r < 0 { return -1 }
+    const drop: i32[] = []
+    flattenVariantsInto(r, drop)
+    let n = 0
+    let i = 0
+    while i < kept.length {
+      let hit = false
+      for d in drop {
+        if sameVariantTy(kept[i], d) { hit = true }
+      }
+      if !hit {
+        kept[n] = kept[i]
+        n = n + 1
+      }
+      i = i + 1
     }
-    if !hit { kept.push(v) }
-    i = i + 1
+    if n == kept.length || n == 0 { return -1 }
+    while kept.length > n { kept.pop() }
   }
-  if kept.length == vars.length { return -1 }
-  if kept.length == 0 { return -1 }
   // Reassemble the residual: a surviving `null` folds back into a nullable.
   let hasNull = false
   const core: i32[] = []
-  let k = 0
-  while k < kept.length {
-    if isNullTy(kept[k]) { hasNull = true } else { core.push(kept[k]) }
-    k = k + 1
+  for v in kept {
+    if isNullTy(v) { hasNull = true } else { core.push(v) }
   }
   if core.length == 0 { return TY_NULL }
   let res = core[0]
@@ -2487,7 +2494,7 @@ function asPinHolds(from: i32, to: i32): boolean {
 // The join of `a` and `b` when one is a join kept apart over a type parameter and the other a
 // union holding one too: the side holding every member of the other, or their union kept
 // apart. -1 otherwise.
-function gradualUnionJoin(a: i32, b: i32): i32 {
+function gradualUnionJoin(a: i32, b: i32, apart: boolean): i32 {
   if !tyJoinMinted { return -1 }
   const ta = tyJoinMark(a) > 0
   const tb = tyJoinMark(b) > 0
@@ -2500,7 +2507,10 @@ function gradualUnionJoin(a: i32, b: i32): i32 {
   if isNullTy(a) || isNullTy(b) || a == TY_VOID || b == TY_VOID { return -1 }
   if tyMembersWithin(b, a) { return a }
   if tyMembersWithin(a, b) { return b }
-  const tc = tyJoinMarked(joinVariantTys(a, b), 1)
+  const tc = tyJoinMarked(
+    joinVariantGo(jaNone, a, b, apart),
+    joinRuleMark(apart),
+  )
   // A join of runtime arms beside a concrete type keeps its members apart at the pin, the other
   // folding into them (`paramLitRejoin`, D3534).
   if concreteBeside {
@@ -2566,6 +2576,17 @@ export function joinTys(a: i32, b: i32) { return joinTysAcc(jaNone, a, b) }
 function joinTysAcc(acc: JoinAcc, a: i32, b: i32): i32 {
   const apart = njApart
   njApartSet(false)
+  return joinTysRule(acc, a, b, apart)
+}
+
+// The join mark a join under rule `apart` records: 2 keeps its members apart at each pin, 1
+// re-folds them.
+function joinRuleMark(apart: boolean): i32 { return if apart { 2 } else { 1 } }
+
+// `joinTysAcc` under the caller's rule `apart`, which every mark it mints records and every join
+// it nests (a field, an element, a result) inherits.
+function joinTysRule(acc: JoinAcc, a: i32, b: i32, apart: boolean): i32 {
+  const jm = joinRuleMark(apart)
   const fixA = njFixA
   const fixB = njFixB
   njFixSet(false, false)
@@ -2604,7 +2625,7 @@ function joinTysAcc(acc: JoinAcc, a: i32, b: i32): i32 {
   const aVar = tyAt(a) is TyVar
   const bVar = tyAt(b) is TyVar
   if (aVar || bVar) && (tyParamBesideBare(a, b) || tyParamBesideBare(b, a)) {
-    const tc = tyJoinMarked(joinVariantTys(a, b), 1)
+    const tc = tyJoinMarked(joinVariantGo(jaNone, a, b, apart), jm)
     noteHoleTpJoin(tc)
     return tc
   }
@@ -2613,34 +2634,34 @@ function joinTysAcc(acc: JoinAcc, a: i32, b: i32): i32 {
   const npb = nullParamBesideBare(b, a)
   if npa >= 0 || npb >= 0 {
     const tn = tyJoinMarked(
-      if npa >= 0 { joinVariantTys(npa, b) } else { joinVariantTys(a, npb) },
-      1,
+      if npa >= 0 { joinVariantGo(jaNone, npa, b, apart) } else { joinVariantGo(jaNone, a, npb, apart) },
+      jm,
     )
     noteHoleTpJoin(tn)
-    return mkJoinNullableTy(tn, 1)
+    return mkJoinNullableTy(tn, jm)
   }
   if (
     aVar
     && bVar
     && (tyParamBesideDerived(a, b) || tyParamBesideDerived(b, a))
   ) {
-    const td = tyJoinMarked(joinVariantTys(a, b), 1)
+    const td = tyJoinMarked(joinVariantGo(jaNone, a, b, apart), jm)
     noteHoleTpJoin(td)
     return td
   }
   // A written union of declared parameters beside a concrete type keeps the two apart (D3618).
   if !aVar && !bVar {
-    const pw = paramUnionBesideConcrete(a, b)
+    const pw = paramUnionBesideConcrete(a, b, apart)
     if pw >= 0 { return pw }
-    const mw = mixedParamUnionBesideConcrete(a, b)
+    const mw = mixedParamUnionBesideConcrete(a, b, apart)
     if mw >= 0 { return mw }
-    const hw = heldMixedParamJoin(a, b)
+    const hw = heldMixedParamJoin(a, b, apart)
     if hw >= 0 { return hw }
   }
   // Such a union absorbs only its own members: its parameter member is assignable from
   // anything, which would fold `T | string` beside `T | i32` to the first (D3212).
   if tyJoinMinted && !aVar && !bVar {
-    const gj = gradualUnionJoin(a, b)
+    const gj = gradualUnionJoin(a, b, apart)
     if gj >= 0 { return gj }
   }
   // A declared parameter beside such a union joins into it, as a member or kept apart: the
@@ -2652,7 +2673,7 @@ function joinTysAcc(acc: JoinAcc, a: i32, b: i32): i32 {
     ) {
       if aVar && tyVarMemberOf(a, b) { return b }
       if bVar && tyVarMemberOf(b, a) { return a }
-      const tv = tyJoinMarked(joinVariantTys(a, b), 1)
+      const tv = tyJoinMarked(joinVariantGo(jaNone, a, b, apart), jm)
       noteHoleTpJoin(tv)
       return tv
     }
@@ -2665,14 +2686,14 @@ function joinTysAcc(acc: JoinAcc, a: i32, b: i32): i32 {
     || tyParamArmAbsorbs(a, b)
     || tyParamArmAbsorbs(b, a)
   ) {
-    const tj = tyJoinMarked(joinVariantTys(a, b), 1)
+    const tj = tyJoinMarked(joinVariantGo(jaNone, a, b, apart), jm)
     return tj
   }
   // A type parameter beside a union holding it joins as that union: inside the body the
   // parameter is assignable to either, and taking it alone drops the union's other members (D2876).
   if tyVarMemberOf(a, b) { return b }
   if tyVarMemberOf(b, a) { return a }
-  const oj = tpOpenJoin(a, b)
+  const oj = tpOpenJoin(a, b, apart)
   if oj >= 0 { return oj }
   if apart {
     const nj = numApartJoin(a, b)
@@ -2687,7 +2708,7 @@ function joinTysAcc(acc: JoinAcc, a: i32, b: i32): i32 {
   }
   const cf = holeFnBesideClosedJoin(a, b)
   if cf >= 0 { return cf }
-  const sj = fnSetResultJoin(acc, a, b)
+  const sj = fnSetResultJoin(acc, a, b, apart)
   if sj >= 0 { return sj }
   if (
     assignable(b, a)
@@ -2714,9 +2735,9 @@ function joinTysAcc(acc: JoinAcc, a: i32, b: i32): i32 {
   ) {
     return b
   }
-  if !fixA && !fixB { return joinVariantGo(acc, a, b) }
+  if !fixA && !fixB { return joinVariantGo(acc, a, b, apart) }
   njNoFieldwise = true
-  const kept = joinVariantGo(acc, a, b)
+  const kept = joinVariantGo(acc, a, b, apart)
   njNoFieldwise = false
   return kept
 }
@@ -2795,7 +2816,7 @@ function joinAccFits(acc: JoinAcc, a: i32): boolean {
 
 // The join of a written union of declared parameters and a concrete type, kept apart; -1 for
 // any other pair.
-function paramUnionBesideConcrete(a: i32, b: i32): i32 {
+function paramUnionBesideConcrete(a: i32, b: i32, apart: boolean): i32 {
   let u = a
   let c = b
   if !paramOnlyUnion(a) {
@@ -2806,7 +2827,10 @@ function paramUnionBesideConcrete(a: i32, b: i32): i32 {
   if tyHasTyVar(c) || isNullTy(c) || c == TY_VOID || tyBearsNull(c) {
     return -1
   }
-  const tc = tyJoinMarked(joinVariantTys(u, c), 1)
+  const tc = tyJoinMarked(
+    joinVariantGo(jaNone, u, c, apart),
+    joinRuleMark(apart),
+  )
   tpParamLitJoins[tc] = u
   noteHoleTpJoin(tc)
   return tc
@@ -2815,9 +2839,12 @@ function paramUnionBesideConcrete(a: i32, b: i32): i32 {
 // The join of a written union of a declared parameter and concrete members with a concrete type
 // those members do not take, kept apart: the parameter takes anything inside the body, which would
 // fold `A | i32` beside `string` to the union and drop `string` at each pin (D17446). -1 otherwise.
-function mixedParamUnionBesideConcrete(a: i32, b: i32): i32 {
+function mixedParamUnionBesideConcrete(a: i32, b: i32, apart: boolean): i32 {
   if !mixedParamApart(a, b) { return -1 }
-  const tc = tyJoinMarked(joinVariantTys(a, b), 1)
+  const tc = tyJoinMarked(
+    joinVariantGo(jaNone, a, b, apart),
+    joinRuleMark(apart),
+  )
   noteHoleTpJoin(tc)
   return tc
 }
@@ -2860,26 +2887,28 @@ function mixedParamUnion(t: i32): boolean {
 // The join of two same-field records, or two lists, one of whose field or element pairs is kept
 // apart by `mixedParamApart`, joined fieldwise: the record's own fit would fold the pair through
 // the parameter as the bare pair would (D17446). -1 otherwise.
-function heldMixedParamJoin(a: i32, b: i32): i32 {
+function heldMixedParamJoin(a: i32, b: i32, apart: boolean): i32 {
   if a < 0 || b < 0 || a >= T.tys.length || b >= T.tys.length { return -1 }
   if !heldMixedParamApart(a, b, false, []) { return -1 }
-  const lj = heldMixedListJoin(a, b)
+  const lj = heldMixedListJoin(a, b, apart)
   if lj >= 0 { return lj }
-  return heldMixedObjJoin(a, b)
+  return heldMixedObjJoin(a, b, apart)
 }
 
 // Two lists joined at the join of their elements; -1 unless both are lists.
-function heldMixedListJoin(a: i32, b: i32): i32 {
+function heldMixedListJoin(a: i32, b: i32, apart: boolean): i32 {
   const ta = tyAt(a)
   const tb = tyAt(b)
   if ta is TyArray {
-    if tb is TyArray { return mkArrayTy(joinTys(tyElemOf(ta), tyElemOf(tb))) }
+    if tb is TyArray {
+      return mkArrayTy(joinTysRule(jaNone, tyElemOf(ta), tyElemOf(tb), apart))
+    }
   }
   return -1
 }
 
 // Two same-field records joined field by field; -1 unless both are records.
-function heldMixedObjJoin(a: i32, b: i32): i32 {
+function heldMixedObjJoin(a: i32, b: i32, apart: boolean): i32 {
   const ta = tyAt(a)
   const tb = tyAt(b)
   if ta is TyObj {
@@ -2889,7 +2918,9 @@ function heldMixedObjJoin(a: i32, b: i32): i32 {
       let i = 0
       while i < ta.objFieldNames.length {
         names.push(ta.objFieldNames[i])
-        tys.push(joinTys(ta.objFieldTypes[i], objPairedTy(ta, tb, i)))
+        tys.push(
+          joinTysRule(jaNone, ta.objFieldTypes[i], objPairedTy(ta, tb, i), apart),
+        )
         i = i + 1
       }
       recordJoinMintedSet(true)
@@ -2978,7 +3009,7 @@ function holeFnBesideClosedJoin(a: i32, b: i32): i32 {
 // The join of two function values each of a known set, at one parameter list, whose results
 // differ: one function type at the join of the results, so a call through it dispatches on the
 // member and has their join (D15791); `joinArmTys` gives it both sets. -1 for any other pair.
-function fnSetResultJoin(acc: JoinAcc, a: i32, b: i32): i32 {
+function fnSetResultJoin(acc: JoinAcc, a: i32, b: i32, apart: boolean): i32 {
   if a < 0 || b < 0 || a >= T.tys.length || b >= T.tys.length { return -1 }
   const x = tyAt(a)
   const y = tyAt(b)
@@ -3005,7 +3036,7 @@ function fnSetResultJoin(acc: JoinAcc, a: i32, b: i32): i32 {
     i = i + 1
   }
   if x.fnRet < 0 || y.fnRet < 0 || tySame(x.fnRet, y.fnRet) { return -1 }
-  return mkFuncTy(x.fnParamTypes, joinTysAcc(acc, x.fnRet, y.fnRet))
+  return mkFuncTy(x.fnParamTypes, joinTysRule(acc, x.fnRet, y.fnRet, apart))
 }
 
 // Set while a position whose operands no T8.3 adapter reaches joins: there two functions of
@@ -3333,12 +3364,12 @@ export function luElemTy(ms: i32[]): i32 {
 // The join of `a` and `b` as distinct variants: a flattened, deduped union, with nullability
 // folding back into a `?` wrapper.
 export function joinVariantTys(a: i32, b: i32) {
-  return joinVariantGo(jaNone, a, b)
+  return joinVariantGo(jaNone, a, b, false)
 }
 
 // `joinVariantTys`, where `acc` may vouch for `a`'s members (`joinAccFits`): those are kept as
 // they are and only `b`'s are compared. A caller's `acc` records the join it built.
-function joinVariantGo(acc: JoinAcc, a: i32, b: i32): i32 {
+function joinVariantGo(acc: JoinAcc, a: i32, b: i32, apart: boolean): i32 {
   const fits = joinAccFits(acc, a)
   const vars: i32[] = []
   const kept: i32[] = []
@@ -3366,7 +3397,7 @@ function joinVariantGo(acc: JoinAcc, a: i32, b: i32): i32 {
         if kept[j] == v { dup = true }
         if sameVariantTy(kept[j], v) { dup = true }
         if !dup && !njNoFieldwise {
-          const fw = joinObjFieldwise(kept[j], v)
+          const fw = joinObjFieldwise(kept[j], v, apart)
           if fw >= 0 {
             kept[j] = fw
             dup = true
@@ -3403,7 +3434,7 @@ function joinVariantRes(kept: i32[], hasNull: boolean): i32 {
 
 // Two records sharing a field-name set that D1023 would refuse as union arms join as one
 // record of per-field joins, the type the annotated spelling names (D2731); -1 otherwise.
-function joinObjFieldwise(a: i32, b: i32): i32 {
+function joinObjFieldwise(a: i32, b: i32, apart: boolean): i32 {
   if a < 0 || b < 0 || a >= T.tys.length || b >= T.tys.length { return -1 }
   const ta = tyAt(a)
   const tb = tyAt(b)
@@ -3428,7 +3459,9 @@ function joinObjFieldwise(a: i32, b: i32): i32 {
       let i = 0
       while i < ta.objFieldNames.length {
         names.push(ta.objFieldNames[i])
-        tys.push(joinTys(ta.objFieldTypes[i], objPairedTy(ta, tb, i)))
+        tys.push(
+          joinTysRule(jaNone, ta.objFieldTypes[i], objPairedTy(ta, tb, i), apart),
+        )
         i = i + 1
       }
       recordJoinMintedSet(true)
@@ -11233,9 +11266,10 @@ function rebaseHoleUnder(
   return out
 }
 
-// Whether `ty` reads, directly or through field reads and operator results off it, the remainder
-// of an `is` test that the pin `bNames`/`bTys` leaves empty: a demand recorded there sits in an arm
-// the instance at that pin never runs, whose diagnostics the elaboration drops too (D16006).
+// Whether `ty` is derived, through derivations computed from their base alone, from the remainder
+// of a test that the pin `bNames`/`bTys` leaves empty: a demand recorded there sits in an arm the
+// instance at that pin never runs, whose diagnostics the elaboration drops too. A join brings in a
+// value from elsewhere, so it is live.
 export function gnotDeadAtPin(ty: i32, bNames: string[], bTys: i32[]): boolean {
   let t = ty
   let d = 0
@@ -11243,42 +11277,38 @@ export function gnotDeadAtPin(ty: i32, bNames: string[], bTys: i32[]): boolean {
     const row = hdRowOf(t)
     if row < 0 { return false }
     const k = hdKind[row]
-    if k == HD_GNOT {
-      const nAlt = hdAlt[row]
-      if nAlt < 0 { return false }
-      const nPin = substHoleTy(hdBase[row], bNames, bTys)
-      if nPin < 0 || tyIsHole(nPin) || tyHasTyVar(nPin) { return false }
-      const vars: i32[] = []
-      flattenVariantsInto(nPin, vars)
-      if vars.length == 0 { return false }
-      for v in vars {
-        if !assignable(v, nAlt) { return false }
-      }
-      return true
+    if k == HD_GNOT && gnotEmptyAtPin(row, bNames, bTys) { return true }
+    if (
+      k == HD_COAL
+      || k == HD_COALD
+      || k == HD_ARMJ
+      || k == HD_LITJ
+      || k == HD_LITW
+      || k == HD_TVW
+      || k == HD_HWR
+    ) {
+      return false
     }
-    // A field or an operator's answer reads through to its base; any other derivation is no
-    // remainder this pin can empty.
-    if k == HD_RET { return false }
-    if k == HD_ELEM { return false }
-    if k == HD_GALT { return false }
-    if k == HD_COAL { return false }
-    if k == HD_ELEMV { return false }
-    if k == HD_PARAM { return false }
-    if k == HD_COALD { return false }
-    if k == HD_TVW { return false }
-    if k == HD_HWR { return false }
-    if k == HD_OFLD { return false }
-    if k == HD_ITER1 { return false }
-    if k == HD_ITER2 { return false }
-    if k == HD_DISC { return false }
-    if k == HD_ARMJ { return false }
-    if k == HD_LITW { return false }
-    if k == HD_LITJ { return false }
-    if k == HD_FLD { t = hdBase[row] }
-    if k == HD_BINOP { t = hdBase[row] }
+    t = hdBase[row]
     d = d + 1
   }
   return false
+}
+
+// Whether the `HD_GNOT` remainder at derivation row `row` is empty at the pin: every variant its
+// base pins to is the alternative the test took away.
+function gnotEmptyAtPin(row: i32, bNames: string[], bTys: i32[]): boolean {
+  const nAlt = hdAlt[row]
+  if nAlt < 0 { return false }
+  const nPin = substHoleTy(hdBase[row], bNames, bTys)
+  if nPin < 0 || tyIsHole(nPin) || tyHasTyVar(nPin) { return false }
+  const vars: i32[] = []
+  flattenVariantsInto(nPin, vars)
+  if vars.length == 0 { return false }
+  for v in vars {
+    if !assignable(v, nAlt) { return false }
+  }
+  return true
 }
 
 // `substHoleTyReal`, banking the answer for a DERIVED hole under its own name the way the
@@ -13277,20 +13307,17 @@ function substUnionTy(
   return substUnionRebuild(kms, kout)
 }
 
-// Whether two substituted members are two records of one shape, which are one type (D3870):
-// `T | B` at `T := A`, with `type A = {x: i32}` and `type B = {x: i32}`, is `A`.
-function substRecordTwin(a: i32, b: i32): boolean {
+// Whether two substituted members are one list, record or map type at two arena indices: `T[] |
+// i32[]` at `T := i32` (D2818), `T | B` at `T := A` for `type A = {x: i32}`, `type B = {x: i32}`
+// (D3870). One type, never two that assign: `{f: i32} | {f: T}` at `T := f64` keeps both.
+function substMembersOne(a: i32, b: i32): boolean {
   if a < 0 || b < 0 || a >= T.tys.length || b >= T.tys.length { return false }
-  if !(tyAt(a) is TyObj) || !(tyAt(b) is TyObj) { return false }
-  return sameVariantTy(a, b)
-}
-
-// Whether two substituted members are one map type at two arena indices:
-// `{[string]: V} | {[string]: string}` at `V := string` is one map.
-function substMapTwin(a: i32, b: i32): boolean {
-  if a < 0 || b < 0 || a >= T.tys.length || b >= T.tys.length { return false }
-  if !(tyAt(a) is TyMap) || !(tyAt(b) is TyMap) { return false }
-  return tySame(a, b)
+  const ta = tyAt(a)
+  const tb = tyAt(b)
+  const kin = (ta is TyArray && tb is TyArray)
+    || (ta is TyObj && tb is TyObj)
+    || (ta is TyMap && tb is TyMap)
+  return kin && tyEq(a, b)
 }
 
 // Whether every member of `ms` is a literal or a literal union over one common base, at least
@@ -13375,10 +13402,7 @@ function substUnionRebuild(ms: i32[], out3: i32[]): i32 {
     let w = 0
     while w < uniq.length {
       if uniq[w] == dms[q] { seen = true }
-      // `T[] | i32[]` at `T := i32` is one list; the substituted `T[]` is a fresh index (D2818).
-      if substListTwin(uniq[w], dms[q]) { seen = true }
-      if substRecordTwin(uniq[w], dms[q]) { seen = true }
-      if substMapTwin(uniq[w], dms[q]) { seen = true }
+      if substMembersOne(uniq[w], dms[q]) { seen = true }
       w = w + 1
     }
     if !seen { uniq.push(dms[q]) }
