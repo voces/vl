@@ -176,7 +176,7 @@
     remove it. It stops at the first error and keeps what it removed; the floor answers one
     errno, so the message names only the root. `ENOTEMPTY` is named but not exported: only
     another writer filling the tree mid-walk produces it.
-  - Every engine agrees byte for byte (`tests/vl_engine_test.ts`). The JS shim passes these two
+  - Every engine agrees byte for byte (`tests/vl/engine.test.vl`). The JS shim passes these two
     a string path: Deno's `mkdirSync`/`rmSync` take no `Buffer`, and a std path is UTF-8.
   - The floor refuses on its own, in every engine and whatever std checked, a directory that
     resolves (`.`, `..`, links) to a filesystem root, the home directory, or a strict ancestor of
