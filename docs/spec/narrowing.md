@@ -432,11 +432,13 @@ if x is i64 {
 > Status: a write of `null` does not yet narrow the place to `null` (D18722).
 
 <a id="n4-2"></a>**N4.2** After a construct with more than one path, a place reads at the join of the types
-each path through it left it at. The constructs are an `if`, a `match`, whose arms are its paths,
-and the operators `&&`, `||` and `??`, whose right operand runs on one path only. A path that
-always exits contributes nothing. A path that runs none of the construct's arms keeps the place
-as it was before the construct: an `if` with no `else` has one, and so does each of the three
-operators. The rule holds wherever the construct stands, as a statement or inside an expression.
+each path through it left it at. Such a construct is any that may choose or skip code: an `if`;
+a `match`, whose arms are its paths; the right operand of `&&`, `||` and `??` and the rest of a
+`?.` chain, each of which runs on one path only; a labelled block a `break` may leave early; and a
+loop body, which may run zero times. A path that always exits contributes nothing. A path that
+runs none of the construct's code keeps the place as it was before the construct, as the path
+past an `if` with no `else` does. The rule holds wherever the construct stands, as a statement or
+inside an expression.
 
 ```vl
 function f(s: string | null): i32 {
@@ -462,7 +464,9 @@ function f(c: boolean): boolean {
 function g(a: i32, c: boolean): i32 {
   let t = null
   match a {
-    9 => { t = 5 }
+    9 => {
+      t = 5
+    }
     _ => {}
   }
   c && (t = 7) > 0
@@ -476,7 +480,9 @@ print(g(1, false)) // prints -1
 > Why: One general rule replaces special cases such as `if x == null { x = 0 }`: each path
 > through the construct carries its own facts and the place reads at their meet afterwards. A
 > `match` is an `if` chain over its arms and a short circuit an `if` with no `else`, so a rule
-> for `if` alone would leave a write in either reading as if it had run on every path, or on none. A fact a
+> for `if` alone would leave a write in either reading as if it had run on every path, or on none.
+> The door is one-way: a `match` whose every arm writes `t` an `i32` lets `t + 1` compile below
+> it, which would break if a path's write stopped reaching the join. A fact a
 > call or alias write may have ended on any path stays ended after the join, which is sound and
 > deliberately imprecise.
 
