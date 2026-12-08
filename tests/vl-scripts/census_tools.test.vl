@@ -10,36 +10,23 @@ import { fail, it } from "std:test"
 import { sort } from "std:array"
 import { encodeHex } from "std:bytes"
 import { sha256 } from "std:hash"
-import {
-  IoError,
-  ensureDir,
-  listDir,
-  readFile,
-  readTextFile,
-  writeTextFile,
-} from "std:fs"
+import { IoError, listDir, readFile } from "std:fs"
 import { Json, JsonError, parseJson, toJson } from "std:json"
 import { endsWith, join, split, startsWith, trim } from "std:str"
 import { decodeUtf8Lossy, encodeUtf8 } from "std:utf8"
-import { env, runIn, scratchDir, vlIn } from "../vl/support/harness"
+import {
+  env,
+  makeDir,
+  readOrFail,
+  runIn,
+  scratchDir,
+  vlIn,
+  writeOrFail,
+} from "../vl/support/harness"
 
 function root(): string {
   const s = env("VL_STD")
   return s.slice(0, s.length - 4)
-}
-
-function text(path: string): string {
-  const t = readTextFile(path)
-  if t is IoError { fail("could not read " + path) }
-  return t
-}
-
-function write(path: string, t: string) {
-  if writeTextFile(path, t) is IoError { fail("could not write " + path) }
-}
-
-function mkdir(path: string) {
-  if ensureDir(path) is IoError { fail("could not make " + path) }
 }
 
 function names(dir: string): string[] {
@@ -70,7 +57,7 @@ function jsonText(j: Json): string {
 }
 
 function readJson(path: string): { [string]: Json } {
-  const j = parseJson(text(path))
+  const j = parseJson(readOrFail(path))
   if j is JsonError { fail(path + " is not JSON: " + j.msg) }
   return object(j, path)
 }
@@ -121,7 +108,7 @@ function pinCases(
   const bad: string[] = []
   for c in cases {
     const r = run(cwd, wasm, c.args)
-    const want = text(pins + "/" + c.name + ".txt")
+    const want = readOrFail(pins + "/" + c.name + ".txt")
     if r.code != c.code || r.out != want {
       bad.push(
         "[\{c.name}] want exit \{c.code}:\n"
@@ -142,15 +129,18 @@ it("census readers: delta and mkset print what their Python printed", () => {
   const dirs = object(field(input, "dirs"), "dirs")
   for d in dirs.keys() {
     const b = object(dirs.get(d), d)
-    mkdir(dir + "/" + d)
-    write(dir + "/" + d + "/manifest.json", jsonText(field(b, "manifest")))
+    makeDir(dir + "/" + d)
+    writeOrFail(
+      dir + "/" + d + "/manifest.json",
+      jsonText(field(b, "manifest")),
+    )
     const sources = object(field(b, "sources"), d + ".sources")
     for n in sources.keys() {
-      write("\{dir}/\{d}/\{n}.vl", str(sources.get(n), n))
+      writeOrFail("\{dir}/\{d}/\{n}.vl", str(sources.get(n), n))
     }
   }
   const files = object(field(input, "files"), "files")
-  for f in files.keys() { write(dir + "/" + f, jsonText(files.get(f))) }
+  for f in files.keys() { writeOrFail(dir + "/" + f, jsonText(files.get(f))) }
   const delta = built("silent-sweep/census/delta.vl", "census-readers-delta")
   const mkset = built("silent-sweep/census/mkset.vl", "census-readers-mkset")
   const bad = pinCases(
@@ -183,8 +173,8 @@ it("census readers: delta and mkset print what their Python printed", () => {
     bad.push(b)
   }
   if bad.length > 0 { fail(join(bad, "\n\n")) }
-  const manifest = text(dir + "/out/manifest.json")
-  const wantManifest = text(fix + "/mkset-manifest.json")
+  const manifest = readOrFail(dir + "/out/manifest.json")
+  const wantManifest = readOrFail(fix + "/mkset-manifest.json")
   if manifest != wantManifest {
     fail("[mkset manifest] want:\n" + wantManifest + "\ngot:\n" + manifest)
   }
@@ -197,7 +187,7 @@ it("census readers: delta and mkset print what their Python printed", () => {
     "cells",
   )
   for n in set.keys() {
-    if text(dir + "/out/" + n + ".vl") != str(grid.get(n), n) {
+    if readOrFail(dir + "/out/" + n + ".vl") != str(grid.get(n), n) {
       bad.push("[mkset copy] \{n}.vl differs from the grid's")
     }
   }
@@ -268,9 +258,9 @@ it(
   () => {
     const fix = root() + "/tests/fixtures/ladder-census"
     const dir = scratchDir("ladder-census")
-    mkdir(dir + "/compiler")
+    makeDir(dir + "/compiler")
     for n in names(fix + "/compiler") {
-      write(dir + "/compiler/" + n, text(fix + "/compiler/" + n))
+      writeOrFail(dir + "/compiler/" + n, readOrFail(fix + "/compiler/" + n))
     }
     const lc = built("ladder-census.vl", "ladder-census-lc")
     const rc = built("rep-classifier-census.vl", "ladder-census-rc")

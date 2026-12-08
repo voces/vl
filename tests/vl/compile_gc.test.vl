@@ -1,0 +1,209 @@
+// The compiler compiles under the copying collector by default (docs/internals/profiling-the-compiler.md).
+//
+//   * an unset `$VL_COMPILE_GC` and `auto` are copying, for a tiny entry file and a large one;
+//   * the override wins both ways, and an unknown value is refused, not ignored;
+//   * the two collectors emit the SAME module bytes, on a real program as well as a pad;
+//   * a null-collector compile that traps on `allocation size too large` names the escape.
+//
+// `$VL_COMPILE_GC_TRACE=1` makes the host name its choice on stderr. The sources are a comment
+// pad, so each build is lexing and nothing else.
+
+import { fail, it } from "std:test"
+import { IoError, readFile } from "std:fs"
+import { EnvOverride, ProcessOutput, runProgramWith } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { repeat } from "std:str"
+import { env, scratchDir, writeOrFail } from "./support/harness"
+
+// Past the 1.5 MiB entry-file threshold that picked the collector until 2026-10-07.
+const LARGE = 2000000
+
+// `vl <args>` with `$VL_COMPILE_GC` set to `gc` (`null` removes it, so the caller's cannot leak
+// in) and the host's choice traced.
+function vl(args: string[], gc: string | null): ProcessOutput {
+  const argv: string[] = []
+  for a in args { argv.push(a) }
+  argv.push("--compiler")
+  argv.push(env("VL_COMPILER_WASM"))
+  const edits: EnvOverride[] = [
+    { name: "VL_NO_COMPILE_CACHE", value: "1" },
+    { name: "VL_COMPILE_GC_TRACE", value: "1" },
+    { name: "VL_COMPILE_GC", value: gc },
+  ]
+  const r = runProgramWith(
+    env("VL_BIN"),
+    argv,
+    { cwd: null, stdin: null, env: edits },
+  )
+  if r is ProcessOutput { return r }
+  fail("could not start vl: " + r.msg)
+}
+
+function show(r: ProcessOutput): string {
+  const out = decodeUtf8Lossy(r.stdout)
+  const err = decodeUtf8Lossy(r.stderr)
+  return "rc \{r.code}\nstdout: \{out.slice(0, min(out.length, 400))}\nstderr: \{err.slice(0, min(err.length, 1000))}"
+}
+
+function min(a: i32, b: i32): i32 {
+  if a < b { return a }
+  return b
+}
+
+// A program of exactly `bytes` UTF-8 bytes: `print(7)` after a comment pad.
+function sourceOf(bytes: i32): string {
+  const tail = "print(7)\n"
+  const line = "// " + repeat("x", 96) + "\n"
+  let pad = repeat(line, (bytes - tail.length) / line.length)
+  const rest = bytes - tail.length - pad.length
+  if rest > 0 {
+    if rest > 1 {
+      pad = pad + repeat("/", rest - 1) + "\n"
+    } else {
+      pad = pad + " "
+    }
+  }
+  const src = pad + tail
+  if src.length != bytes { fail("fixture drifted: wanted \{bytes} bytes") }
+  return src
+}
+
+function bytesOf(path: string): u8[] {
+  const b = readFile(path)
+  if b is IoError { fail("could not read " + path + ": " + b.msg) }
+  return b
+}
+
+function same(a: u8[], b: u8[]): boolean {
+  if a.length != b.length { return false }
+  for i in 0 until a.length {
+    if a[i] != b[i] { return false }
+  }
+  return true
+}
+
+// Build `bytes` of source under `gc`; assert the named collector; the module.
+function buildWith(
+  dir: string,
+  bytes: i32,
+  gc: string | null,
+  want: string,
+): u8[] {
+  const prog = "\{dir}/p\{bytes}.vl"
+  const out = "\{dir}/p\{bytes}-\{gc ?? "auto"}.wasm"
+  writeOrFail(prog, sourceOf(bytes))
+  const r = vl(["build", prog, "-o", out], gc ?? "auto")
+  const line = "vl: compile collector: \{want} (entry file \{bytes} bytes)"
+  if r.code != 0 || !decodeUtf8Lossy(r.stderr).includes(line) {
+    fail(
+      "build \{bytes} B, VL_COMPILE_GC=\{gc ?? "auto"}: want rc 0 and \"\{line}\", got "
+        + show(r),
+    )
+  }
+  return bytesOf(out)
+}
+
+it(
+  "vl-compile-gc: an unset VL_COMPILE_GC and auto pick copying, for a tiny entry file and a large one",
+  () => {
+    const dir = scratchDir("compile-gc-auto")
+    const out = dir + "/unset.wasm"
+    writeOrFail(dir + "/unset.vl", sourceOf(64))
+    const r = vl(["build", dir + "/unset.vl", "-o", out], null)
+    const line = "vl: compile collector: copying (entry file 64 bytes)"
+    if r.code != 0 || !decodeUtf8Lossy(r.stderr).includes(line) {
+      fail(
+        "build 64 B, VL_COMPILE_GC unset: want rc 0 and \"\{line}\", got "
+          + show(r),
+      )
+    }
+    const unset = bytesOf(out)
+    const tiny = buildWith(dir, 64, "auto", "copying")
+    const large = buildWith(dir, LARGE, "auto", "copying")
+    if !same(unset, tiny) || !same(tiny, large) {
+      fail("the pads differ only in a comment: want identical modules")
+    }
+  },
+)
+
+it(
+  "vl-compile-gc: VL_COMPILE_GC overrides auto both ways, with identical output",
+  () => {
+    const dir = scratchDir("compile-gc-override")
+    const copying = buildWith(dir, LARGE, "auto", "copying")
+    const pinned = buildWith(dir, LARGE, "null", "null")
+    const small = buildWith(dir, 64, "copying", "copying")
+    const smallNull = buildWith(dir, 64, "null", "null")
+    if (
+      !same(copying, pinned)
+      || !same(copying, small)
+      || !same(copying, smallNull)
+    ) {
+      fail("a collector changed the emitted module: want identical bytes")
+    }
+  },
+)
+
+it("vl-compile-gc: an unknown VL_COMPILE_GC is refused, not ignored", () => {
+  const dir = scratchDir("compile-gc-unknown")
+  writeOrFail(dir + "/p.vl", "print(7)\n")
+  const r = vl(["build", dir + "/p.vl", "-o", dir + "/p.wasm"], "tracing")
+  if (
+    r.code == 0
+    || !decodeUtf8Lossy(r.stderr).includes("unknown $VL_COMPILE_GC `tracing`")
+  ) {
+    fail("want a refusal naming the value, got " + show(r))
+  }
+})
+
+// A real program: two function-typed union arms, five nominal types, closures, strings.
+const REAL = "tests/cases/closures/is-two-function-arms-both-directions.vl"
+
+it(
+  "vl-compile-gc: null and copying emit identical bytes for a real program",
+  () => {
+    const dir = scratchDir("compile-gc-real")
+    const outs: u8[][] = []
+    for gc in ["null", "copying"] {
+      const out = dir + "/real-" + gc + ".wasm"
+      const r = vl(["build", REAL, "-o", out], gc)
+      if (
+        r.code != 0
+        || !decodeUtf8Lossy(r.stderr).includes("vl: compile collector: " + gc + " ")
+      ) {
+        fail(
+          "build under \{gc}: want rc 0 naming the collector, got " + show(r),
+        )
+      }
+      outs.push(bytesOf(out))
+    }
+    if outs[0].length < 1000 || !same(outs[0], outs[1]) {
+      fail(
+        "want identical non-trivial modules, got \{outs[0].length} / \{outs[1].length} bytes",
+      )
+    }
+  },
+)
+
+it(
+  "vl-compile-gc: a null-collector compiler trap on allocation size names VL_COMPILE_GC=copying",
+  () => {
+    // An entry file past the null collector's 64 MiB object cap: the guest holds the source as one
+    // byte array, so the trap does not depend on any compiler defect staying open.
+    const dir = scratchDir("compile-gc-trap")
+    writeOrFail(dir + "/main.vl", sourceOf(70 * 1024 * 1024))
+    const r = vl(["build", dir + "/main.vl", "-o", dir + "/main.wasm"], "null")
+    const err = decodeUtf8Lossy(r.stderr)
+    if (
+      r.code != 70
+      || !err.includes("vl: compile collector: null ")
+      || !err.includes("an allocation larger than the GC heap can ever hold")
+      || !err.includes("`VL_COMPILE_GC=copying` compiles under a collecting one")
+    ) {
+      fail(
+        "want exit 70 under null, the oversized allocation and the escape named, got "
+          + show(r),
+      )
+    }
+  },
+)

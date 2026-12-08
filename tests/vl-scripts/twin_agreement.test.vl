@@ -9,37 +9,22 @@
 // Python's `--keep` left behind.
 
 import { fail, it } from "std:test"
-import {
-  IoError,
-  ensureDir,
-  listDir,
-  readTextFile,
-  removeTree,
-  writeTextFile,
-} from "std:fs"
+import { IoError, listDir, removeTree } from "std:fs"
 import { Json, parseJson } from "std:json"
 import { ProcessOutput, runProgram, runProgramWith } from "std:process"
 import { join, replaceAll } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
-import { env, scratchDir } from "../vl/support/harness"
+import {
+  env,
+  makeDir,
+  readOrFail,
+  scratchDir,
+  writeOrFail,
+} from "../vl/support/harness"
 
 function root(): string {
   const s = env("VL_STD")
   return s.slice(0, s.length - 4)
-}
-
-function text(path: string): string {
-  const t = readTextFile(path)
-  if t is IoError { fail("could not read " + path) }
-  return t
-}
-
-function mkdir(path: string) {
-  if ensureDir(path) is IoError { fail("could not make " + path) }
-}
-
-function put(path: string, body: string) {
-  if writeTextFile(path, body) is IoError { fail("could not write " + path) }
 }
 
 // The stand-in `vl`: a probe build succeeds, and a program build prints `canned/<name>.txt`
@@ -74,12 +59,12 @@ function members(v: Json, what: string): { [string]: Json } {
 
 // The file tree `v` (name to text) written under `dir`.
 function writeTree(dir: string, v: Json) {
-  mkdir(dir)
+  makeDir(dir)
   const m = members(v, dir)
   for k in m.keys() {
     const body = m.get(k)
     if !(body is string) { fail(dir + "/" + k + " is not a string") }
-    put(dir + "/" + k, body)
+    writeOrFail(dir + "/" + k, body)
   }
 }
 
@@ -89,21 +74,21 @@ function materialise(dir: string, input: { [string]: Json }) {
   writeTree(dir + "/unanchored", input.get("unanchored"))
   const list = input.get("list")
   if !(list is string) { fail("input.json: list is not a string") }
-  put(dir + "/list.txt", list)
+  writeOrFail(dir + "/list.txt", list)
   const bin = dir + "/scripts/vl-host/target/release"
-  mkdir(bin + "/canned")
+  makeDir(bin + "/canned")
   const canned = members(input.get("canned"), "canned")
   for k in canned.keys() {
     const body = canned.get(k)
     if !(body is string) { fail("canned/" + k + " is not a string") }
-    put(bin + "/canned/" + k + ".txt", body)
+    writeOrFail(bin + "/canned/" + k + ".txt", body)
   }
-  put(bin + "/vl", FAKE_VL)
+  writeOrFail(bin + "/vl", FAKE_VL)
   const c = runProgram("chmod", ["755", bin + "/vl"])
   if !(c is ProcessOutput) || c.code != 0 {
     fail("could not chmod the stand-in vl")
   }
-  mkdir(dir + "/tmp")
+  makeDir(dir + "/tmp")
 }
 
 // Whether the files of `dir` are exactly the members of `want`, naming the first difference.
@@ -114,7 +99,9 @@ function sameTree(dir: string, want: { [string]: Json }): string {
   for f in names {
     n = n + 1
     if !want.has(f) { return "unexpected file " + f }
-    if want.get(f) != text(dir + "/" + f) { return "file " + f + " differs" }
+    if want.get(f) != readOrFail(dir + "/" + f) {
+      return "file " + f + " differs"
+    }
   }
   const total = want.keys().length
   if n != total { return "want \{total} files, got \{n}" }
@@ -124,7 +111,7 @@ function sameTree(dir: string, want: { [string]: Json }): string {
 it("twin-agreement: every case prints what its Python printed", () => {
   const dir = scratchDir("twin-agreement")
   const input = members(
-    parseJson(text(fixture() + "/input.json")) as! Json,
+    parseJson(readOrFail(fixture() + "/input.json")) as! Json,
     "input.json",
   )
   materialise(dir, input)
@@ -165,7 +152,7 @@ it("twin-agreement: every case prints what its Python printed", () => {
       const scratch = dir + "/tmp/" + left[0]
       out = replaceAll(out, scratch, "<scratch>")
       const wantTree = members(
-        parseJson(text(fixture() + "/instrumented.json")) as! Json,
+        parseJson(readOrFail(fixture() + "/instrumented.json")) as! Json,
         "instrumented.json",
       )
       const diff = sameTree(scratch + "/compiler", wantTree)
@@ -176,7 +163,7 @@ it("twin-agreement: every case prints what its Python printed", () => {
         "[" + c.name + "] want no scratch tree left, got " + join(left, ","),
       )
     }
-    const want = text(fixture() + "/" + c.name + ".txt")
+    const want = readOrFail(fixture() + "/" + c.name + ".txt")
     if r.code != c.code || out != want {
       bad.push(
         "[\{c.name}] want exit \{c.code}:\n\{want}got exit \{r.code}:\n\{out}",
