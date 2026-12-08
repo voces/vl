@@ -155,8 +155,9 @@ diagnostics, reported under the gate its re-check's are.
     a `match` type arm, flagging its declaration and recording the tested type as written.
 - **Readers** (consume it):
   - `compiler/check_relate_core.vl:substTyDeep`: an allocation entry, through `instAllocName`.
-  - `compiler/emit_elab.vl:elabNodeTyAt`: the emitter's per-frame read, by substitution alone
-    (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet;
+  - `compiler/emit_elab.vl:elabNodeTyAt`: the emitter's per-frame read, by substitution except
+    where the template's type is not every instance's (`compiler/emit_elab.vl:elabRecordDecides`,
+    legacy below) (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet;
     `elabDeliveredAt` the delivery fact).
   - `compiler/inst_ty.vl:tyAt` and `compiler/inst_ty.vl:tyAtIn`: the one reader, with and without
     a mono frame.
@@ -172,7 +173,8 @@ diagnostics, reported under the gate its re-check's are.
     `compiler/check_elab_cap.vl:elabLayoutOpenAt`: whether the template decides which arms of a
     test run, read by the checker's dead-arm and dead-test producers; and
     `compiler/check_elab_cap.vl:tplTyAnswers`, whether a closed template type is every
-    instance's, read by `compiler/emit_ty_canon.vl:nodeTyInOf`.
+    instance's, read by `compiler/emit_ty_canon.vl:nodeTyInOf`; `elabLayoutOpenAt` is also read by
+    `compiler/emit_elab.vl:elabRecordDecides`.
 
 ## Entry points
 
@@ -208,7 +210,8 @@ keeps only as a path fact.
 ## Status and gaps
 
 Partial: one reader exists. On the integration branch `claude/integ-subst` (#12409) the emitter's
-read (`elabNodeTyAt`) answers from substitution alone; its open work list is
+read (`elabNodeTyAt`) answers from substitution, except where the template's type is not every
+instance's (legacy below); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
 - A call whose solve leaves its allocation copy open (closed later, or closed only to its frame's
   own variable) carries no `$al` entry and reads the template's type; the program's end pushes the
@@ -255,7 +258,7 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
   integration branch. The record still decides a literal's width
   where the template records the default ([`hole-infer`](../hole-infer/README.md) names those
   positions). On the branch it still types a node whose template type is a hole derived from a
-  call's result (`compiler/emit_elab.vl:elabRetHoleRecGate`): a handed-back lambda's own holes are
+  call's result (`compiler/emit_elab.vl:elabRetHoleRecGate`, through `elabRecordDecides`): a handed-back lambda's own holes are
   bound only at the value call through it, and that call instances nothing for a value holding one
   lambda. Removed by the F3 producer that instances a handed-back lambda at the value call calling
   it, under its maker's instance. A node of a nested hole lambda read at its header's key is open under
@@ -284,8 +287,14 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
   impossible-test finding, for any test in it, a closed operand's included; a test checked before
   the flagging one is still decided by the template. Removed with the legacy reader below.
 - Legacy: in a test decided per instance a node's type is its instance's re-check record
-  (`compiler/emit_ty_canon.vl:nodeTyInOf` through `compiler/check_elab_cap.vl:tplTyAnswers`,
-  `compiler/emit_classify.vl:readTypeVerdictGo`); removed by INST I3.
+  (`compiler/emit_elab.vl:elabRecordDecides`, `compiler/emit_ty_canon.vl:nodeTyInOf` through
+  `compiler/check_elab_cap.vl:tplTyAnswers`,
+  `compiler/emit_classify.vl:readTypeVerdictGo`); where the instance recorded none, or a pass
+  retyped the node since, the read takes substitution as master's reader takes the column.
+  Removed by INST I3.
+- A `match` type arm's binding in a declaration holding a test decided per instance is read at the
+  type as written, where an `is` keeps the binding: a `match u { B => ... }` on a hole `u` called
+  with an `A` traps on the branch and prints a wrong value on master.
 - Legacy: a list `map` or `filter` loop over a callback value is keyed at the value's built type
   (`compiler/ir_build.vl:mfLoopSig`), but its plan still reads legacy's per-node key
   (`compiler/wasmEmit.vl:mapFilterPlanOf`): its refusal when that key is not interned, the null-unit
