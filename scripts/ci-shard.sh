@@ -57,7 +57,6 @@ vl_render_parse_budget_test.ts 3.4
 vl_budget_mode_test.ts 3.2
 vl_capability_matrix_port_test.ts 3.2
 vl_shared_memory_test.ts 3.1
-selfhost_native_opt_test.ts 3
 vl_perf_tools_test.ts 3
 vl_check_dir_test.ts 2
 vl_seed_memo_test.ts 2
