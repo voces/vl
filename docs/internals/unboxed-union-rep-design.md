@@ -914,7 +914,7 @@ consults `VL_WASM_OPT` and then `PATH`; this tree ships binaryen under
 UNOPTIMIZED module. A first benchmark round read A = 382 ms / B = 381 ms — a clean,
 plausible, entirely false null result, because both artifacts were unoptimized and both
 therefore allocate twice per trip. The tell was structural, not temporal: the artifact
-still had the box's `struct.new` in it. `selfhost_native_release_test.ts` sets
+still had the box's `struct.new` in it. `tests/vl-opt/release_standalone.test.vl` sets
 `VL_WASM_OPT`/`VL_WASM_DIS` explicitly for exactly this reason. **Any A/B of an optimizer
 effect must assert that the optimizer RAN** — count allocation sites in the timed
 artifact, never trust the flag.
