@@ -58,8 +58,8 @@ import {
   shapeArmAt,
   shapeArmSet,
   shapeKeyDecl,
-  shapeKeyIntern,
   shapeKeyNames,
+  shapeKeyOf,
   shapeKeyTys,
   shapePatTyOf,
 } from "./check_shape_record"
@@ -85,41 +85,6 @@ import {
 } from "./check_types"
 import { tyCanonBranded } from "./emit_ty_seal"
 import { unMemPeelAliasWrapper } from "./tyquery"
-
-// The key of shape function `decl` at bindings `names`/`tys`, the one key either side computes:
-// its type and hole parameters only (no `inst` entry such as `$rep.<i>`), by name, each type
-// keyed by `tyCanonBranded` (aliases and function storage erased, a `new` type kept apart).
-export function shapeKeyOf(decl: i32, names: string[], tys: i32[]): i32 {
-  const ns: string[] = []
-  const ts: i32[] = []
-  const ids: i32[] = []
-  for o in nameOrder(names) {
-    const nm = names[o]
-    if o < tys.length && nm.length > 0 && nm[0] != '$' && nm[0] != '#' {
-      ns.push(nm)
-      ts.push(tys[o])
-      ids.push(tyCanonBranded(tys[o]))
-    }
-  }
-  return shapeKeyIntern(decl, ns, ts, ids)
-}
-
-// Indices of `names` in name order.
-function nameOrder(names: string[]): i32[] {
-  const out: i32[] = []
-  let i = 0
-  while i < names.length {
-    out.push(i)
-    let at = out.length - 1
-    while at > 0 && names[out[at - 1]] > names[i] {
-      out[at] = out[at - 1]
-      at = at - 1
-    }
-    out[at] = i
-    i = i + 1
-  }
-  return out
-}
 
 // Discharges every outermost closed call to a shape function, once at the end of the settled
 // pass. A call is closed by `inst`'s own closure of its vector (`check_inst_keys.vl:ikKeyIn`); one
@@ -208,6 +173,7 @@ function walk(ix: i32, at: Step): boolean {
     const c = unwrapParen(n.ifCond)
     if shapeRowOf(c, SHAPE_TEST) >= 0 {
       const taken = armDecided(c, k, testTaken(c, k))
+      if taken < 0 { return false }
       const body = if taken == 0 { n.ifThen } else { n.ifElse }
       if body < 0 { return false }
       return walkArm(body, at)
@@ -289,10 +255,12 @@ function subjTy(ix: i32, kind: i32, k: i32): i32 {
   return -1
 }
 
-// A type test's branch at key `k`: 0 when its type fits the pattern, else 1.
+// A type test's branch at key `k`: 0 when its type fits the pattern, else 1; -1, recording no
+// arm, when its subject is no type parameter of the key's declaration.
 function testTaken(test: i32, k: i32): i32 {
   const t = subjTy(test, SHAPE_TEST, k)
-  return if t >= 0 && fits(t, test, k) { 0 } else { 1 }
+  if t < 0 { return -1 }
+  return if fits(t, test, k) { 0 } else { 1 }
 }
 
 // The first arm of type match `n` whose pattern the subject's type at key `k` fits, else -1.

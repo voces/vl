@@ -7,7 +7,9 @@ formats, a shape function is found and its declaration checked, and every refere
 refused as not built yet. The record under construction over a closed record type is checked
 (slice 1b) and lowered by the IR builder (slice 1b-2). A shape function whose own constructs
 are type matches and type tests over an unbounded type parameter is checked at its template, and
-discharged at each closed call (slice 1c-1, the check side). The staging paths, and the slice that
+discharged at each closed call (slice 1c-1, the check side); the per-instance re-check and the IR
+builder read the arm it records, though no instance reaches them while every reference is
+refused (1c-1, the emit side). The staging paths, and the slice that
 removes each, are under [Staging](#staging).
 
 **Invariant.** Every per-call fact a shape function's instances depend on (the arm or branch a
@@ -129,7 +131,8 @@ Complete programs, their output, the refusals and what each call compiles to:
 
   The record (`compiler/check_shape_record.vl`) is keyed by the solved type-argument vector with
   function storage erased, since storage is decided after the check. The key's one producer is
-  `compiler/check_shape_discharge.vl:shapeKeyOf`, over the declaration's own type and hole
+  `compiler/check_shape_record.vl:shapeKeyOf`, in the record's leaf module so the elaboration
+  reaches it without an import cycle, over the declaration's own type and hole
   parameters only (no `inst` key entry such as `$rep.<i>`), each type keyed by
   `compiler/emit_ty_seal.vl:tyCanonBranded`: [`ty-canon`](../ty-canon.md)'s `tySameSet` id with a
   `new` type kept apart from its base as the type itself and inside a list, map, record or
@@ -168,9 +171,18 @@ Complete programs, their output, the refusals and what each call compiles to:
   call, and the value is that instance's function. Only a use that leaves a type parameter open
   is refused (T9.11).
 - **Instances.** A call to a shape function is an `inst` instance keyed by its solved vector, as
-  any generic call is (`compiler/emit_elab.vl:elabRun`). `elabRun` reads the discharge's record at
-  `shapeKeyOf` of the instance (`shapeArmAt(test, key)`) and decides none of it; a miss there is a
-  compiler fault, not a fallback to the re-check's arm.
+  any generic call is (`compiler/emit_elab.vl:elabRun`). The instance's key reaches the re-check and the IR
+  builder through `compiler/check_shape_record.vl:shapeElabKeyFn`, which `elabRun` installs as
+  `elabShapeKey`: `shapeKeyOf` of the key, the instance's own or its nearest enclosing one, whose
+  declaration is the one the test's subject resolves to (`shapeSubjDeclOf`). Each reads
+  `shapeArmAt(test, key)` and decides none of it; a miss is a compiler fault, never a fallback.
+  - The re-check (`compiler/check_shape_tpl.vl:shapeArmNow`) marks a type test always or never
+    true, so `checkIfHead` leaves the other branch dead, and enters every other arm of a type
+    match as dead; an arm not taken joins nothing, so the match's type at the instance is its
+    taken arm's.
+  - The IR builder lowers a type test to its constant, a type match to its taken arm (as a value,
+    delivered at the match's rep; as a statement), and cuts the rest of a block after a chain
+    whose recorded path always exits (`shapeChainExits`), never through mono's static guard.
   - A walk copy is a key entry, `$walk.<n>=<i>`, scoped to the walk body. It binds `F` in `inst`'s
     substitution reader, which INST I3 builds. It keys the slots and the call rows inside the walk
     body at (instance, entry), and it does not split the declaration's instance.
@@ -217,7 +229,7 @@ Complete programs, their output, the refusals and what each call compiles to:
   (`shapeArmEnter`); the arm loop itself is the match's own (`check_match.vl:checkShapeMatchArms`).
 - `compiler/check_cstr_rows.vl:bndOwnerNow`: the owner of a deferred row, a function or an arm.
 - `compiler/check_shape_discharge.vl:shapeDischargeRun`: the discharge, once at `checkProgram`'s
-  one exit; `shapeKeyOf` is its key, the one either side computes.
+  one exit; `compiler/check_shape_record.vl:shapeKeyOf` is its key, the one either side computes.
 - `compiler/check_shape_record.vl:shapeArmAt`: the arm a type match or test takes at a key, the
   fact the per-instance readers read.
 - `compiler/check_rec_cons.vl:recConsDeclare`: a record under construction, at its `let`; its
@@ -270,12 +282,17 @@ construct it cannot build, and each goes with the slice named:
   set call), and a hole-parameter shape function whose vector `inst`'s closure leaves open
   (`function log(v) { print(show(v)) }`), are not followed, so their refusals are not raised.
   The rows' rules run with no hole arguments of the reaching call.
-- **The per-instance re-check types every arm** at each instance (`compiler/emit_elab.vl:elabRun`,
-  the re-check's dead-arm entry `elabCapDeadEnter`), a co-producer of the arm choice until the
-  emit-side half of 1c-1 reads the discharge's record there (`shapeArmAt`, at `shapeKeyOf` of the
-  instance). Only the not-built refusal keeps it from running; that refusal survives a pin
-  restart, which keeps the detach's findings (its refusals, the shape functions, each row's
-  subject) across its reset (`compiler/check_core_state.vl:checkRestart`).
+- **The not-built refusal survives a pin restart**, which keeps the detach's findings (its
+  refusals, the shape functions, each row's subject) across its reset
+  (`compiler/check_core_state.vl:checkRestart`).
+- **Declarations in a type-match arm.** A `let` or `const` inside a type-match arm has no local
+  slot: the legacy slot collector (`compiler/emit_collect.vl`) meets no `MatchExpr`, since a value
+  match is lowered to a chain before it. Removed by lowering the type match to a chain after the
+  discharge, each link's test reading `shapeArmAt`. A declaration in a type test's branch has its
+  slot.
+- **A type match as a `print` operand whose arms differ in type** is refused: the print plan
+  (`printArmOf`) reads the node's template type, not its instance's. Removed with INST I3's
+  per-instance node types.
 - **A second reader of type names**, removed by 1c: a bound is read as a union through the
   program's `type N = …` declarations by name (`shapeAliases`), where 1c reads the bound type
   the check resolved.

@@ -2,6 +2,8 @@
 // declaration and its closed type arguments, checked once, with each body node's type at the
 // instance. Roots are the generic pass's closed calls; an instance's own closed calls enqueue.
 
+import { shapeDischargeable, shapeSubjDeclOf } from "./check_shape_decl"
+import { shapeElabKeyFnSet, shapeKeyOf } from "./check_shape_record"
 import { brandKeyMark } from "./check_call_brands"
 import {
   elabCallSetSolved,
@@ -157,6 +159,8 @@ import {
   Paren,
   Program,
   RetStmt,
+  SHAPE_MATCH,
+  SHAPE_TEST,
   ShapeForm,
   Spread,
   StrLit,
@@ -178,12 +182,12 @@ import {
   nodeContains,
   nodeSpineChildren,
   ovPickFns,
+  shapeRowOf,
 } from "./ast"
 import {
   elabRelayWrittenSigOf,
   fvaAliasConflictAt,
   fvaRetRowsNote,
-  instFreshSwap,
   monoRecheckBegin,
 } from "./check_assignable"
 import { deliveredSlotTyOf, stubValueAt } from "./check_side_rows"
@@ -270,6 +274,7 @@ import {
   elabCallN,
   elabCallT,
   elabCalleeTargets,
+  elabCapApartLet,
   elabCapAtomSrc,
   elabCapBegin,
   elabCapBox,
@@ -2071,6 +2076,7 @@ function elabCanon(
         || elabSigReads(decl, nm)
         || elabIsRowEntry(nm)
         || elabIsRepEntry(nm)
+        || nm.slice(0, 4) == "$al."
         || openArgEntryName(nm))
     ) {
       if !elabTyClosed(tys0[i0]) { return false }
@@ -4713,8 +4719,6 @@ function elabOneAt(k: i32) {
     elabSnapDeclare(snap)
   }
   const savedKey = elabCapKey
-  // The instance builds its body's allocations at the copies the check read its call at (D16976).
-  const savedFresh = instFreshSwap(elabKeyCalls[k] ?? [], Map())
   elabCapKeySet(k)
   const savedEntries = elabCapEntryParamsSwap(entryParams)
   elabCapBegin(quietDepth + 1)
@@ -4760,7 +4764,6 @@ function elabOneAt(k: i32) {
     elabErrorNote(T.diags[ed0])
   }
   if sv != null { monoRecheckEnd(sv) }
-  instFreshSwap([], savedFresh)
   checkRollback(em, RB_ALL)
   cbExpTruncate(cbm)
   elabCapKeySet(savedKey)
@@ -4780,20 +4783,21 @@ function elabOneAt(k: i32) {
     elabRowNote(elabTyRowCol, ix)
   }
   // A `let` the decision typed at a function set where its template has a variable it shares with
-  // its seed, whole or in a slot, is keyed by that type in this instance; a structural type is not.
+  // its seed, whole or in a slot, is keyed by that type in this instance; a structural type is not,
+  // except the box of a join the checker keeps apart (`elabCapApartLet`).
   for ix in elabCapTy.keys() {
     const g = if ix < elabGenTy.length && nodeAt(ix) is LetDecl { elabGenTy[ix] } else { -1 }
     const lt = if g >= 0 { elabCapTy[ix] ?? -1 } else { -1 }
-    if elabSetAtVar(g, lt, 4) { elabLetSets[elabSlotKey(ix, k)] = lt }
+    if elabCapApartLet(ix, elabSetAtVar(g, lt, 4)) {
+      elabLetSets[elabSlotKey(ix, k)] = lt
+    }
   }
   // A parameter a storage entry keys is the storage itself in this instance (D17816).
-  let rk = 0
-  while rk < names.length && rk < tys.length {
-    const rp = elabRepEntryParam(names[rk])
-    if rp >= 0 && rp < dn.fnParams.length {
+  for nm, rk in names {
+    const rp = elabRepEntryParam(nm)
+    if rp >= 0 && rp < dn.fnParams.length && rk < tys.length {
       elabNodeTyFill(dn.fnParams[rp], k, tys[rk])
     }
-    rk = rk + 1
   }
   // A stamp that only repeats the literal's own anonymous type there names no destination: not
   // banked; a named or generic-application record is a row of its own.
@@ -13357,9 +13361,23 @@ function elabArmHandsSet(a: i32, ad: i32): boolean {
   return false
 }
 
+// The discharge's key at instance `k` for type match or test `test`: that of the key, `k` or its
+// nearest enclosing one, that instances the declaration the test's subject resolves to.
+function elabShapeKey(k0: i32, test: i32): i32 {
+  let r = shapeRowOf(test, SHAPE_TEST)
+  if r < 0 { r = shapeRowOf(test, SHAPE_MATCH) }
+  const subj = shapeSubjDeclOf(r)
+  if subj < 0 || !shapeDischargeable(subj) { return -1 }
+  let k = k0
+  while k >= 0 && k < ekDecl.length && ekDecl[k] != subj { k = ekParent[k] }
+  if k < 0 || k >= ekDecl.length { return -1 }
+  return shapeKeyOf(ekDecl[k], ekNames[k], ekTys[k])
+}
+
 // Runs the worklist from the generic pass's closed calls.
 export function elabRun() {
   elabCallDemandFn = elabCallDemand
+  shapeElabKeyFnSet(elabShapeKey)
   elabDemanded = Map()
   elabDemandChain = []
   elabDemandInProgress = 0

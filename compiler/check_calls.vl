@@ -147,8 +147,9 @@ import {
   holeLambdaDefers,
   holeLambdaSeedTy,
   ifaceSolveAt,
-  instFreshEnter,
-  instFreshSwap,
+  instAllocBound,
+  instAllocSolvedNote,
+  instAllocStripped,
   lamRetFreshFn,
   moveElemArgCstrs,
   solvePlain,
@@ -215,8 +216,6 @@ import {
 } from "./check_elab_cap"
 import { builtinMethodNamesOf } from "./check_callee"
 import {
-  coalDefHole,
-  coalPinTy,
   hdFldName,
   mkDerivedHole,
   noteCastArgDest,
@@ -2189,7 +2188,6 @@ function noteLateArgCstr(
   hb: HoleBinds,
 ) {
   let at = inferRetTyOf(arg, nodeTyOf(arg))
-  if coalDefHole.length > 0 { at = coalPinTy(arg, at) }
   if !tyIsHole(at) && !tyIsDeclaredParam(at) { return 0 }
   const names: string[] = []
   const tys: i32[] = []
@@ -2865,7 +2863,6 @@ function callFtyNoteArgCstr(
   // substituted argument types — without this, `function f(x) { g(x) }` with `g(n: i32)`
   // type-checks `f("s")` clean and dies at wasm validation. Recorded on the argument's uncollapsed type, since a join's collapsed arm can later prove unreachable.
   let atCstr = inferRetTyOf(args[i], at)
-  if coalDefHole.length > 0 { atCstr = coalPinTy(args[i], atCstr) }
   if (
     tyIsHole(atCstr)
     || tyIsDeferredJoin(atCstr)
@@ -3590,10 +3587,14 @@ function callFtyPinCstrs(
   let eDecl = if namedFn >= 0 { namedFn } else { opFn }
   if eDecl < 0 { eDecl = elabCalleeFnId(n.callFn) }
   elabCallDeclNote(ix, eDecl)
-  callBindNote(ix, vNames, vTys)
-  const pinFresh = instFreshEnter(cstrCallee, ix)
-  pinBmCstrElems(vNames, vTys, ix, cstrCallee, args)
-  instFreshSwap([], pinFresh)
+  const sNames: string[] = []
+  const sTys: i32[] = []
+  instAllocStripped(vNames, vTys, sNames, sTys)
+  callBindNote(ix, sNames, sTys)
+  const aNames = sNames.slice(0)
+  const aTys = sTys.slice(0)
+  instAllocBound(cstrCallee, ix, aNames, aTys)
+  pinBmCstrElems(aNames, aTys, ix, cstrCallee, args)
   if fsbName.length > 0 {
     fsbNoteCall(
       ix,
@@ -3645,6 +3646,7 @@ function callFtyPinCstrs(
   withUnboundAsNever(namedFn, cNames, cTys, rNames, rTys)
   instVecNote(ix, IV_CALL, ix, namedFn, rNames, rTys)
   ifaceSolveAt(at, SS_BIN, SS_UFCS)
+  instAllocSolvedNote(cstrCallee, ix)
   // After the pins above, which can leave an argument's element open (`cnhPinBmElem`).
   if !inferQuiet {
     let oa = 0
