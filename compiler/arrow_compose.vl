@@ -420,7 +420,9 @@ function acInstFacts(q: i32) {
       if cd0 >= 0 && (acSeedsWider[cd0] ?? false) {
         for m in fnTagMembers(fnTagSetOfTy(ct)) { acLostMs.push(m) }
       }
-      if acHoldsClosure(parenPeelIx(hn.callFn)) {
+      // A callee held as a closure runs it; one whose type under the binding carries no set
+      // calls members no fact follows.
+      if acHoldsClosure(parenPeelIx(hn.callFn)) || st < 0 && !acClosureTy(ct) {
         st = 0 - 1
         for m in acHeldNoClo(parenPeelIx(hn.callFn)) { acLostMs.push(m) }
       }
@@ -703,6 +705,12 @@ function acModBuild(rootIx: i32) {
   return 0
 }
 
+// Set `s`'s members, as a list of the caller's own.
+function acMembersCopy(s: i32): i32[] {
+  const ms = fnTagMembers(s)
+  return ms.slice(0, ms.length)
+}
+
 function acMapCopy(m: {[i32]: i32[]}): {[i32]: i32[]} {
   const out: {[i32]: i32[]} = Map()
   for k, v in m { out[k] = v.slice(0, v.length) }
@@ -735,7 +743,8 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
   acJoinedH = Map()
   acJoinedE = Map()
   // Each parameter holds its type under the binding: a hole's entry, or its declared type with
-  // the type parameters substituted.
+  // the type parameters substituted. The join grows its lists in place, so each is a copy of the
+  // set's members, never the interned list itself.
   let j = 0
   while f is FuncDecl && j < ps.length {
     const nm = arrowHolePrefix(f, d) + i32ToStr(j)
@@ -748,20 +757,20 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
     const hs = fnTagSetOfTy(t)
     const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
     const es = if tt is TyArray { fnTagSetOfTy(tyElemOf(tt)) } else if tt is TyMap { fnTagSetOfTy(tyValOf(tt)) } else { -1 }
-    if hs >= 0 { acHeld[ps[j]] = fnTagMembers(hs) }
+    if hs >= 0 { acHeld[ps[j]] = acMembersCopy(hs) }
     // A record parameter's fields hold their types' sets.
     if tt is TyObj {
       let fj = 0
       while fj < tt.objFieldNames.length && fj < tt.objFieldTypes.length {
         const fs0 = fnTagSetOfTy(tt.objFieldTypes[fj])
         const sl = acFieldSlot(ps[j], tt.objFieldNames[fj])
-        if fs0 >= 0 && sl != 0 - 1 { acHeld[sl] = fnTagMembers(fs0) }
+        if fs0 >= 0 && sl != 0 - 1 { acHeld[sl] = acMembersCopy(fs0) }
         fj = fj + 1
       }
     }
     // A closure at a closed signature is no set's member: a binding it joins stores closures.
     if hs < 0 && tt is TyFunc && !tyHasTyVar(t) { acHeld[ps[j]] = [AC_CLO] }
-    if es >= 0 { acElem[ps[j]] = fnTagMembers(es) }
+    if es >= 0 { acElem[ps[j]] = acMembersCopy(es) }
     j = j + 1
   }
   const xs: i32[] = [body]
@@ -1220,8 +1229,12 @@ function acCalleeLost(x: i32): boolean {
 }
 
 // The type value `x` has under the instance in hand: the set its binding or its list's elements
-// hold where the join is followed, else `t`.
+// hold where the join is followed, else `t`. A value the check types at a closed function type
+// carrying no set is stored as a closure, whatever was written to it.
 function acHeldTyOf(x: i32, t: i32): i32 {
+  if acClosureTy(t) { return t }
+  const tt0 = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if tt0 is TyArray && acClosureTy(tyElemOf(tt0)) { return t }
   const n = acAt(x)
   let ms: i32[] = []
   let elem = false
@@ -1251,6 +1264,12 @@ function acHeldTyOf(x: i32, t: i32): i32 {
   const sty = elabFnSetTyMint(base, arrowSortedIds(ms))
   if fnTagSetOfTy(sty) < 0 { return t }
   return if elem { mkArrayTy(sty) } else { sty }
+}
+
+// Whether `t` is a closed function type carrying no set: a closure's.
+function acClosureTy(t: i32): boolean {
+  if t < 0 || t >= T.tys.length || !(tyAt(t) is TyFunc) { return false }
+  return fnTagSetOfTy(t) < 0 && !tyHasTyVar(t)
 }
 
 // Signature `args` to `ret` spelled structurally.
