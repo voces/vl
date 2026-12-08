@@ -1,0 +1,248 @@
+// `-O`/`-O3` LIST BOUNDS-CHECK ELIMINATION (compiler/ir_bce.vl): a list guard whose index the IR
+// proves in bounds is not written, and every other guard still traps.
+//
+// `proven` is the positive case: a `while i < xs.length` loop and a repeated read of one pair.
+// Its optimised builds carry no guard, and print what the plain build prints. Each other fixture
+// is a case the pass must refuse: an off-by-one head, a pop between the head and the read, a loop
+// variable set to a value the head cannot bound below, and a repeated read with a write between.
+// They read into the backing's spare capacity, which the engine's own array check does not catch,
+// so only the guard can trap there: each must print the plain build's lines and then trap, at
+// every rung. `index-written`'s first bad read is negative, which the engine catches anyway, so it
+// is also pinned by shape: its optimised builds keep a guard.
+//
+// A guard is an `i32.ge_u` / `i32.le_u` compare in the disassembly; these fixtures have no other.
+
+import { fail, it } from "std:test"
+import { endsWith, indexOfFrom, join, split, startsWith } from "std:str"
+import { binaryen, mustRun, scratchDir } from "../vl/support/harness"
+import { count } from "./support/dis"
+import { same, show } from "./support/calls"
+import { root, vlRun } from "./support/release"
+
+const DIR = root() + "/tests/fixtures/opt-bce"
+const RUNGS = ["", "-O", "-O3"]
+
+// A guard expectation: unset, no guard anywhere, or at least one.
+const ANY = 0
+const NONE = 1
+const SOME = 2
+
+type Case = {
+  fx: string,
+  out: string[],
+  traps: boolean,
+  // At `-O`/`-O3` only.
+  guardsAtO: i32,
+  // The exact guard count at `-O`/`-O3` (the store's read is proven, the control's kept); -1
+  // when not pinned.
+  dropsAtO: i32,
+  // At every rung, plain included: `irBce` runs at all of them.
+  guardsAll: i32,
+  // Two functions whose loops, element reads and guards must match in the plain `--names`
+  // build; empty when not pinned.
+  sameShape: string[],
+  // Functions left rolled (one loop each in the plain `--names` build): no copy could be proven.
+  rolled: string[],
+}
+
+function trapping(fx: string, guardsAll: i32, guardsAtO: i32, dropsAtO: i32, out: string[]): Case {
+  return {
+    fx: fx,
+    out: out,
+    traps: true,
+    guardsAtO: guardsAtO,
+    dropsAtO: dropsAtO,
+    guardsAll: guardsAll,
+    sameShape: [],
+    rolled: [],
+  }
+}
+
+function clean(fx: string, guardsAll: i32, guardsAtO: i32, out: string[]): Case {
+  return {
+    fx: fx,
+    out: out,
+    traps: false,
+    guardsAtO: guardsAtO,
+    dropsAtO: -1,
+    guardsAll: guardsAll,
+    sameShape: [],
+    rolled: [],
+  }
+}
+
+function cases(): Case[] {
+  const cs: Case[] = []
+  cs.push(clean("proven", ANY, NONE, ["2000000"]))
+  cs.push(trapping("off-by-one", ANY, ANY, -1, ["1"]))
+  cs.push(trapping("length-written", ANY, ANY, -1, ["1"]))
+  cs.push(trapping("index-written", ANY, SOME, -1, ["499500"]))
+  cs.push(trapping("dup-written", ANY, ANY, -1, ["21"]))
+  cs.push(clean("bound-proven", ANY, NONE, ["1000000"]))
+  cs.push(trapping("bound-resized", ANY, SOME, -1, ["1"]))
+  cs.push(clean("range-proven", ANY, NONE, ["1250000"]))
+  cs.push(trapping("range-resized", ANY, SOME, -1, ["1"]))
+  cs.push(trapping("range-call", ANY, SOME, -1, ["1"]))
+  cs.push(trapping("kill-element-store", ANY, SOME, 4, ["14"]))
+  cs.push(trapping("kill-field-store", ANY, SOME, 3, ["14"]))
+  cs.push(trapping("kill-global-store", ANY, SOME, 3, ["14"]))
+  cs.push(trapping("kill-memory-write", ANY, SOME, 3, ["14"]))
+  cs.push(trapping("kill-cell-store", ANY, SOME, -1, ["14"]))
+  const unrolled = clean("while-unrolled", NONE, ANY, ["1507509", "1507509"])
+  unrolled.sameShape = ["rng", "wh"]
+  cs.push(unrolled)
+  cs.push(clean("slack-hand", NONE, ANY, ["500500"]))
+  const refused = clean(
+    "unroll-refused",
+    ANY,
+    ANY,
+    ["499500", "4950", "4950", "4950", "990"],
+  )
+  refused.rolled = ["wide", "bytes", "unrelated", "twoLists"]
+  cs.push(refused)
+  cs.push(trapping("slack-over", SOME, ANY, -1, ["1"]))
+  cs.push(clean("fill-proven", NONE, ANY, ["1498500", "0"]))
+  for fx in [
+    "fill-break",
+    "fill-continue",
+    "fill-step",
+    "fill-start",
+    "fill-pop",
+    "fill-bound-written",
+  ] {
+    cs.push(trapping(fx, SOME, ANY, -1, ["1"]))
+  }
+  cs.push(clean("pair-proven", NONE, ANY, ["166167000", "72", "true", "false"]))
+  for fx in [
+    "pair-start",
+    "pair-rise",
+    "pair-pop",
+    "pair-reassign",
+    "pair-alias",
+    "pair-call",
+    "pair-lo",
+  ] {
+    cs.push(trapping(fx, SOME, ANY, -1, ["1"]))
+  }
+  return cs
+}
+
+function disasm(wasm: string): string {
+  return mustRun(binaryen("wasm-dis"), [wasm])
+}
+
+// A guard is a line that ends opening an `i32.ge_u` / `i32.le_u` compare.
+function guardLines(text: string): i32 {
+  let n = 0
+  for line in split(text, "\n") {
+    if endsWith(line, "(i32.ge_u") || endsWith(line, "(i32.le_u") { n = n + 1 }
+  }
+  return n
+}
+
+// Function `name`'s loops, element reads and guards in a `--names` build's text.
+function shapeOf(wat: string, name: string): string {
+  const lines = split(wat, "\n")
+  const head = " (func $" + name + "@"
+  let at = -1
+  for i in 0 until lines.length {
+    if at < 0 && startsWith(lines[i], head) { at = i }
+  }
+  if at < 0 { fail("want function " + name + " in the --names build, got none") }
+  let end = lines.length
+  let i = at + 1
+  while i < lines.length {
+    if startsWith(lines[i], " (func ") {
+      end = i
+      i = lines.length
+    }
+    i = i + 1
+  }
+  const body = lines.slice(at, end).join("\n")
+  return "loops \{count(body, "(loop")} reads \{count(body, "array.get")} guards \{guardLines(body)}"
+}
+
+for c in cases() {
+  for rung in RUNGS {
+    const label = if rung == "" { "plain" } else { rung }
+    it("list bounds-check elimination: \{c.fx} \{label}", () => {
+      const dir = scratchDir("release-bce-" + c.fx + label)
+      const out = dir + "/m.wasm"
+      const args = ["build", DIR + "/" + c.fx + ".vl"]
+      if rung != "" { args.push(rung) }
+      args.push("-o")
+      args.push(out)
+      const b = vlRun(args, [])
+      if b.code != 0 {
+        fail(c.fx + " " + rung + ": vl build failed: " + b.err)
+      }
+      const r = vlRun(["run", out], [])
+      const got: string[] = []
+      for l in split(r.out, "\n") {
+        if l.length > 0 { got.push(l) }
+      }
+      if !same(got, c.out) {
+        fail(
+          c.fx + " " + rung + ": stdout\n  want " + show(c.out) + "\n  got  "
+            + show(got),
+        )
+      }
+      if c.traps {
+        if r.code == 0 { fail(c.fx + " " + rung + ": want a trap, got exit 0") }
+        if indexOfFrom(r.err, "wasm trap: out of bounds array access", 0) < 0 {
+          fail(c.fx + " " + rung + ": want the bounds trap, got " + r.err)
+        }
+      } else if r.code != 0 {
+        fail(c.fx + " " + rung + ": want exit 0, got \{r.code}: " + r.err)
+      }
+      if c.guardsAll != ANY {
+        const g = guardLines(disasm(out))
+        if c.guardsAll == NONE && g != 0 {
+          fail(c.fx + " " + label + ": want no list guard, got \{g}")
+        }
+        if c.guardsAll == SOME && g == 0 {
+          fail(c.fx + " " + label + ": want its guard kept, got none")
+        }
+      }
+      if rung == "" && (c.sameShape.length > 0 || c.rolled.length > 0) {
+        const named = dir + "/n.wasm"
+        const nb = vlRun(
+          ["build", DIR + "/" + c.fx + ".vl", "--names", "-o", named],
+          [],
+        )
+        if nb.code != 0 { fail(c.fx + ": --names build failed: " + nb.err) }
+        const wat = disasm(named)
+        for f in c.rolled {
+          const sh = shapeOf(wat, f)
+          if !startsWith(sh, "loops 1 ") {
+            fail(c.fx + ": want " + f + " rolled (loops 1), got " + sh)
+          }
+        }
+        if c.sameShape.length == 2 {
+          const x = shapeOf(wat, c.sameShape[0])
+          const y = shapeOf(wat, c.sameShape[1])
+          if x != y {
+            fail(
+              c.fx + ": want " + c.sameShape[0] + " and " + c.sameShape[1]
+                + " alike\n  " + x + "\n  " + y,
+            )
+          }
+        }
+      }
+      if rung != "" && c.guardsAtO != ANY {
+        const g = guardLines(disasm(out))
+        if c.guardsAtO == NONE && g != 0 {
+          fail(c.fx + " " + rung + ": want no list guard, got \{g}")
+        }
+        if c.guardsAtO == SOME && g == 0 {
+          fail(c.fx + " " + rung + ": want its guard kept, got none")
+        }
+        if c.dropsAtO >= 0 && g != c.dropsAtO {
+          fail(
+            c.fx + " " + rung + ": want \{c.dropsAtO} list guards, got \{g}",
+          )
+        }
+      }
+    })
+  }
+}
