@@ -1,0 +1,452 @@
+// The discharge (functions.md T9.11): at each outermost closed call to a shape function, the arm
+// each type match and type test takes at the call's type arguments, the taken arms' obligations
+// asked, and each shape call inside followed at its own vector. One record, keyed by
+// `shapeKeyOf`, is the one producer of these facts; the per-instance readers read it.
+import {
+  Block,
+  FuncDecl,
+  Ident,
+  IfStmt,
+  IsExpr,
+  MatchExpr,
+  P,
+  SHAPE_MATCH,
+  SHAPE_REFUSE,
+  SHAPE_TEST,
+  ShapeForm,
+  nodeAt,
+  nodeChildren,
+  shapeRowOf,
+  stmtAlwaysExits,
+  unwrapParen,
+} from "./ast"
+import {
+  SS_ALL,
+  SS_BIN,
+  SS_IS,
+  SS_UFCS,
+  SolveAt,
+  ifaceSolveAt,
+} from "./check_assignable"
+import {
+  instVecCalleeAt,
+  instVecCount,
+  instVecIxAt,
+  instVecRowsOf,
+} from "./check_bind_rows"
+import { quietEnter, quietLeave } from "./check_cursor"
+import { ikKeyIn } from "./check_inst_keys"
+import { cwIxBuild } from "./check_write_scan"
+import { i32ListHas, strListHas } from "./listutil"
+import {
+  TT_COVERED,
+  substTyDeep,
+  tErr,
+  tyTestMemberFit,
+  tyTestMembers,
+} from "./check_relate_core"
+import {
+  shapeDischargeable,
+  shapeFnsAll,
+  shapeSubjDeclOf,
+  shapeSubjSlotOf,
+} from "./check_shape_decl"
+import {
+  shapeArmSet,
+  shapeKeyDecl,
+  shapeKeyIntern,
+  shapeKeyNames,
+  shapeKeyTys,
+  shapePatTyOf,
+} from "./check_shape_record"
+import { topFnOwnerOf } from "./check_subst"
+import {
+  T,
+  TY_NEVER,
+  TyArray,
+  TyErr,
+  TyFunc,
+  TyLit,
+  TyMap,
+  TyNeg,
+  TyNullable,
+  TyObj,
+  TyPrim,
+  TyUnion,
+  TyVar,
+  nomNameOfTy,
+  tyAt,
+  tyToStrUser,
+} from "./check_types"
+import { tyCanonBranded } from "./emit_ty_seal"
+import { unMemPeelAliasWrapper } from "./tyquery"
+
+// The key of shape function `decl` at bindings `names`/`tys`, the one key either side computes:
+// its type and hole parameters only (no `inst` entry such as `$rep.<i>`), by name, each type
+// keyed by `tyCanonBranded` (aliases and function storage erased, a `new` type kept apart).
+export function shapeKeyOf(decl: i32, names: string[], tys: i32[]): i32 {
+  const ns: string[] = []
+  const ts: i32[] = []
+  const ids: i32[] = []
+  for o in nameOrder(names) {
+    const nm = names[o]
+    if o < tys.length && nm.length > 0 && nm[0] != '$' && nm[0] != '#' {
+      ns.push(nm)
+      ts.push(tys[o])
+      ids.push(tyCanonBranded(tys[o]))
+    }
+  }
+  return shapeKeyIntern(decl, ns, ts, ids)
+}
+
+// Indices of `names` in name order.
+function nameOrder(names: string[]): i32[] {
+  const out: i32[] = []
+  let i = 0
+  while i < names.length {
+    out.push(i)
+    let at = out.length - 1
+    while at > 0 && names[out[at - 1]] > names[i] {
+      out[at] = out[at - 1]
+      at = at - 1
+    }
+    out[at] = i
+    i = i + 1
+  }
+  return out
+}
+
+// Discharges every closed call to a shape function, once at the end of the settled pass, so
+// each callee's obligations are recorded. A call is closed by `inst`'s own closure of its
+// per-call vector (`check_inst_keys.vl:ikKeyIn`), over every spelling that writes one.
+export function shapeDischargeRun() {
+  if shapeFnsAll().length == 0 { return 0 }
+  cwIxBuild()
+  const n = instVecCount()
+  let r = 0
+  while r < n {
+    const d = instVecCalleeAt(r)
+    if shapeDischargeable(d) {
+      const ns: string[] = []
+      const ts: i32[] = []
+      const ky = ikKeyIn(r, -1, [], [], 0, ns, ts, [])
+      if ky != "" && ky[0] != '?' {
+        // Each outermost call reports its own refusals; the arm decided at a key is the same.
+        const done: {[i32]: boolean} = Map()
+        const ix = instVecIxAt(r)
+        dischargeKey(shapeKeyOf(d, ns, ts), ix, ix, [], 0, done)
+      }
+    }
+    r = r + 1
+  }
+  return 0
+}
+
+// Discharges key `k`, reached by call `step` from outermost call `call` through the keys in
+// `chain`, `depth` instances deep; `done` holds the keys this outermost call has reached.
+function dischargeKey(
+  k: i32,
+  call: i32,
+  step: i32,
+  chain: i32[],
+  depth: i32,
+  done: {[i32]: boolean},
+) {
+  if done[k] ?? false { return 0 }
+  done[k] = true
+  const d = shapeKeyDecl(k)
+  const fd = nodeAt(d)
+  if !(fd is FuncDecl) { return 0 }
+  const here: i32[] = []
+  for c in chain { here.push(c) }
+  here.push(k)
+  const at: Step = {
+    k: k,
+    call: call,
+    step: step,
+    chain: here,
+    depth: depth,
+    done: done,
+  }
+  walk(fd.fnBody, at)
+  return 0
+}
+
+// One step of a discharge: the key, the outermost call every refusal stands at, the call that
+// reached the key, the keys from the outermost on, how many instances deep it is, and the keys
+// that outermost call has reached.
+type Step = {
+  k: i32,
+  call: i32,
+  step: i32,
+  chain: i32[],
+  depth: i32,
+  done: {[i32]: boolean},
+}
+
+// Walks node `ix` of the body at step `at` as its instance runs it; whether control never passes
+// it.
+function walk(ix: i32, at: Step): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  const n = nodeAt(ix)
+  if n is FuncDecl { return false }
+  if n is Block {
+    for s in n.blkStmts {
+      if walk(s, at) { return true }
+    }
+    return false
+  }
+  const k = at.k
+  if n is IfStmt {
+    const c = unwrapParen(n.ifCond)
+    if shapeRowOf(c, SHAPE_TEST) >= 0 {
+      const taken = testTaken(c, k)
+      shapeArmSet(c, k, taken)
+      const body = if taken == 0 { n.ifThen } else { n.ifElse }
+      if body < 0 { return false }
+      return walkArm(body, at)
+    }
+  }
+  if n is MatchExpr && shapeRowOf(ix, SHAPE_MATCH) >= 0 {
+    const taken = matchTaken(n, ix, k)
+    shapeArmSet(ix, k, taken)
+    if taken < 0 {
+      if subjTy(ix, SHAPE_MATCH, k) == TY_NEVER {
+        refuseAt(
+          "no arm of `" + declName(shapeKeyDecl(k)) + "`'s match accepts `never`",
+          at,
+        )
+      }
+      return true
+    }
+    return walkArm(n.matchBodies[taken], at)
+  }
+  childCalls(ix, at)
+  for c in nodeChildren(ix) { walk(c, at) }
+  return stmtAlwaysExits(ix)
+}
+
+// Walks taken arm `body` at step `at`: a `refuse` refuses the call, else its rows are asked and
+// its body followed. Whether control never passes it.
+function walkArm(body: i32, at: Step): boolean {
+  const msg = refuseMsg(body)
+  if msg != "" {
+    refuseAt(msg, at)
+    return true
+  }
+  askRows(body, at)
+  const exits = walk(body, at)
+  return exits || stmtAlwaysExits(body)
+}
+
+// The message of a `refuse` that is arm body `body` or the whole of its block, else "".
+function refuseMsg(body: i32): string {
+  if body < 0 { return "" }
+  if shapeRowOf(body, SHAPE_REFUSE) >= 0 { return unquote(refuseText(body)) }
+  const b = nodeAt(body)
+  return if b is Block && b.blkStmts.length == 1 { refuseMsg(b.blkStmts[0]) } else { "" }
+}
+
+// The message lexeme of `refuse` node `ix`, which its row marks.
+function refuseText(ix: i32): string {
+  const f = nodeAt(ix)
+  return if f is ShapeForm { f.shName } else { "" }
+}
+
+function unquote(s: string): string {
+  if s.length >= 2 && s[0] == '"' && s[s.length - 1] == '"' {
+    return s.slice(1, s.length - 1)
+  }
+  return s
+}
+
+// The subject's type at key `k` for the type test or match `ix` (row kind `kind`), or -1 when it
+// names no type parameter of the key's declaration.
+function subjTy(ix: i32, kind: i32, k: i32): i32 {
+  const r = shapeRowOf(ix, kind)
+  if r < 0 || shapeSubjDeclOf(r) != shapeKeyDecl(k) { return -1 }
+  const fd = nodeAt(shapeKeyDecl(k))
+  if !(fd is FuncDecl) { return -1 }
+  const slot = shapeSubjSlotOf(r)
+  if slot < 0 || slot >= fd.fnTyParams.length { return -1 }
+  const nm = fd.fnTyParams[slot]
+  let i = 0
+  while i < shapeKeyNames(k).length {
+    if shapeKeyNames(k)[i] == nm { return shapeKeyTys(k)[i] }
+    i = i + 1
+  }
+  return -1
+}
+
+// A type test's branch at key `k`: 0 when its type fits the pattern, else 1.
+function testTaken(test: i32, k: i32): i32 {
+  const t = subjTy(test, SHAPE_TEST, k)
+  return if t >= 0 && fits(t, test, k) { 0 } else { 1 }
+}
+
+// The first arm of type match `n` whose pattern the subject's type at key `k` fits, else -1.
+function matchTaken(n: MatchExpr, ix: i32, k: i32): i32 {
+  const t = subjTy(ix, SHAPE_MATCH, k)
+  if t < 0 { return -1 }
+  let a = 0
+  while a < n.matchArmStart.length {
+    let p = n.matchArmStart[a]
+    while p < n.matchArmStart[a] + n.matchArmCount[a] {
+      if fits(t, n.matchPats[p], k) { return a }
+      p = p + 1
+    }
+    a = a + 1
+  }
+  return -1
+}
+
+// Whether type `t` fits pattern node `pat` at key `k` (T9.11): `x is X` holds for every `x` of
+// `t`, by the one member rule `is`, `as` and `match` share (`tyTestMemberFit`), except that a
+// `new` type fits only `_` and a pattern naming it, `record`, `function` and a list or map pattern
+// fit one such type and no union of them, and `never` fits nothing.
+function fits(t: i32, pat: i32, k: i32): boolean {
+  if t == TY_NEVER { return false }
+  const pn = nodeAt(pat)
+  if pn is Ident { return pn.identName == "_" }
+  if !(pn is IsExpr) { return false }
+  const brand = nomNameOfTy(t) != ""
+  const ms = tyTestMembers(unMemPeelAliasWrapper(t))
+  const one = soleKind(ms)
+  if pn.isVariant == "record" { return !brand && one == SK_RECORD }
+  if pn.isVariant == "function" { return !brand && one == SK_FUNCTION }
+  const p0 = shapePatTyOf(pat)
+  if p0 < 0 { return false }
+  const x = substTyDeep(p0, shapeKeyNames(k), shapeKeyTys(k))
+  if brand { return tyCanonBranded(t) == tyCanonBranded(x) }
+  const xt = tyAt(unMemPeelAliasWrapper(x))
+  if (xt is TyArray || xt is TyMap) && one != SK_COLLECTION { return false }
+  if ms.length == 0 { return false }
+  for m in ms {
+    if tyTestMemberFit(m, x) != TT_COVERED { return false }
+  }
+  return true
+}
+
+const SK_NONE = 0
+const SK_RECORD = 1
+const SK_FUNCTION = 2
+const SK_COLLECTION = 3
+
+// The kind of the one member `ms` holds, for the patterns that fit one type of a kind; `SK_NONE`
+// for a union or any other kind.
+function soleKind(ms: i32[]): i32 {
+  if ms.length != 1 { return SK_NONE }
+  const t = tyAt(unMemPeelAliasWrapper(ms[0]))
+  return match t {
+    TyObj => SK_RECORD
+    TyFunc => SK_FUNCTION
+    TyArray | TyMap => SK_COLLECTION
+    TyPrim | TyErr | TyUnion | TyNullable | TyVar | TyLit | TyNeg => SK_NONE
+  }
+}
+
+// Asks the rows arm `arm` owns at step `at`, for their refusals only, through the call solve's own
+// rules at the call that reached the key; each refusal stands at the outermost call. A quiet level
+// keeps the rules' per-call notes from recording, so no template node is typed per key, and the
+// `is` step, whose notes are the test-at-key fact, is not asked.
+function askRows(arm: i32, at: Step) {
+  const k = at.k
+  const d = shapeKeyDecl(k)
+  const owner = topFnOwnerOf(d)
+  const sa: SolveAt = {
+    bNames: shapeKeyNames(k),
+    bTys: shapeKeyTys(k),
+    rNames: [],
+    rTys: [],
+    ix: at.step,
+    callee: arm,
+    who: declName(d),
+    hNames: [],
+    hArgNo: [],
+    hArgNode: [],
+    kinds: SS_ALL & ~(1 << SS_IS),
+    toggles: true,
+    selfOwner: owner,
+    argOwner: owner,
+  }
+  const d0 = T.diags.length
+  const q = quietEnter()
+  ifaceSolveAt(sa, SS_BIN, SS_UFCS)
+  quietLeave(q)
+  const msgs: string[] = []
+  while T.diags.length > d0 {
+    const g = T.diags.pop()
+    if g != null && !strListHas(msgs, g.tmsg) { msgs.push(g.tmsg) }
+  }
+  let i = msgs.length - 1
+  while i >= 0 {
+    tErr(msgs[i], at.call)
+    i = i - 1
+  }
+  return 0
+}
+
+// Follows each call to a shape function at node `ix` of the body at step `at`, at the key `inst`'s
+// closure gives it inside that instance.
+function childCalls(ix: i32, at: Step) {
+  const k = at.k
+  const d = shapeKeyDecl(k)
+  for r in instVecRowsOf(ix) {
+    const cd = instVecCalleeAt(r)
+    if shapeDischargeable(cd) {
+      const ns: string[] = []
+      const ts: i32[] = []
+      const ky = ikKeyIn(
+        r,
+        d,
+        shapeKeyNames(k),
+        shapeKeyTys(k),
+        at.depth,
+        ns,
+        ts,
+        [],
+      )
+      if ky != "" && ky[0] != '?' {
+        const ck = shapeKeyOf(cd, ns, ts)
+        if !i32ListHas(at.chain, ck) {
+          dischargeKey(ck, at.call, ix, at.chain, at.depth + 1, at.done)
+        }
+      }
+    }
+  }
+  return 0
+}
+
+// Refuses the outermost call of step `at` with `msg`, naming the body of its key, each call of
+// the chain that reached it, and the key's bindings.
+function refuseAt(msg: string, at: Step) {
+  const k = at.k
+  let s = msg + " (the body of `" + declName(shapeKeyDecl(k)) + "`"
+  let i = at.chain.length - 2
+  while i >= 0 {
+    s = s + ", called from `" + declName(shapeKeyDecl(at.chain[i])) + "`"
+    i = i - 1
+  }
+  let sep = "; "
+  const fd = nodeAt(shapeKeyDecl(k))
+  if fd is FuncDecl {
+    for tp in fd.fnTyParams {
+      let j = 0
+      while j < shapeKeyNames(k).length {
+        if shapeKeyNames(k)[j] == tp {
+          s = s + sep + tp + " = " + tyToStrUser(shapeKeyTys(k)[j])
+          sep = ", "
+        }
+        j = j + 1
+      }
+    }
+  }
+  tErr(s + ")", at.call)
+  return 0
+}
+
+function declName(d: i32): string {
+  if d < 0 || d >= P.nodes.length { return "" }
+  const fd = nodeAt(d)
+  return if fd is FuncDecl { fd.fnName } else { "" }
+}
