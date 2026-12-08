@@ -1070,9 +1070,17 @@ function armKeyOpen(
     t.ty.push(if fk[p] >= 0 { a.factTy[fk[p]] } else { ent })
     p = p + 1
   }
+  // A place with no entry type (a path under a root its test narrows) meets only where every
+  // path that falls through carries its own fact.
+  let factEach = cond
+  p = 0
+  while p < n {
+    if !a.exits[p] && fk[p] < 0 { factEach = false }
+    p = p + 1
+  }
   t.ent.push(ent)
   t.cond.push(cond)
-  t.ok.push(ent >= 0 && !crCondRetired(a.condIx, pl))
+  t.ok.push((ent >= 0 || factEach) && !crCondRetired(a.condIx, pl))
   t.ret.push(0)
   t.lastSeen.push(false)
   return k
@@ -1207,6 +1215,7 @@ function narJoinPaths(
       // which counts the path where none of its arms ran (D2627).
       let chainEnd = -1
       if t.lastSeen[k] { chainEnd = narChainEndTy(ix, nm) }
+      const lastStart = t.ty[b + n - 1]
       if chainEnd >= 0 { t.ty[b + n - 1] = chainEnd }
       // A kill on any surviving path survives the meet. The last path first, so a one-armed
       // join renders in the declaration's own order (`i64 | boolean`, not `boolean | i64`) — the
@@ -1245,6 +1254,24 @@ function narJoinPaths(
         jt = e
       }
       narNoteChainEnd(ix, nm, jt)
+      // Outside an instance's re-check a place no path can hold is not installed as `never`: it
+      // keeps the facts its surviving paths started from, before the test that emptied it.
+      if jt == TY_NEVER && !elabCapLive() {
+        jt = -1
+        p = 0
+        while p < n {
+          let st = if p == n - 1 { lastStart } else { t.ty[b + p] }
+          if st == TY_NEVER { st = t.ent[k] }
+          if a.exits[p] || st < 0 || st == NAR_UNKNOWN {
+            // Adds nothing.
+          } else if jt < 0 {
+            jt = st
+          } else {
+            jt = narJoinTys(jt, st)
+          }
+          p = p + 1
+        }
+      }
       if jt >= 0 {
         sumPlaces.push(pl)
         sumTys.push(jt)
