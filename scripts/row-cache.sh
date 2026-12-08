@@ -44,7 +44,7 @@ key=$({
 dir="$CACHE/$key"; mkdir -p "$CACHE"
 
 # The directory prefixes the trace skips: scratch, the kernel's views, and the caches that derive from
-# the key's own inputs (compiled forms of the seed, the deno transpile cache).
+# the key's own inputs (compiled forms of the seed, the deno transpile cache). Paths inside the repo are never skipped.
 SKIP_RE="^(/proc|/dev|/sys|/run|/tmp|${TMPDIR:-/tmp}|$CACHE|$HOME/.cache|$HOME/.deno|$HOME/.npm)(/|\$)"
 
 # split <paths> into the three NUL lists (repo content, toolchain stat, directory listings).
@@ -66,7 +66,7 @@ sig_of() {
   split_sets "$d/reads.txt" "$d/lists.txt" "$d"
   { xargs -0 -r sha256sum < "$d/repo.0" 2>&1
     xargs -0 -r stat -L -c '%n|%F|%s|%Y' < "$d/tool.0" 2>&1
-    xargs -0 -r find -mindepth 1 -maxdepth 1 -printf '%p\n' < "$d/lists.0" 2>&1 | LC_ALL=C sort
+    xargs -0 -r sh -c 'find "$@" -mindepth 1 -maxdepth 1 -printf "%p\n"' _ < "$d/lists.0" 2>&1 | LC_ALL=C sort
   }
 }
 
@@ -178,7 +178,7 @@ git ls-files -z | tr '\0' '\n' | sed "s|^|$ROOT/|" | LC_ALL=C sort > "$work/trac
 tw=$(LC_ALL=C comm -12 "$work/writes.txt" "$work/tracked.txt" | head -1)
 [ -z "$tw" ] || refuse "the row writes a tracked file: $tw"
 # Paths to sign: read or listed, not written by the row, not scratch.
-LC_ALL=C comm -23 "$work/all.txt" "$work/writes.txt" | grep -Ev "$SKIP_RE" > "$work/reads.txt"
+LC_ALL=C comm -23 "$work/all.txt" "$work/writes.txt" | awk -v root="$ROOT/" -v re="$SKIP_RE" 'index($0, root) == 1 || $0 !~ re' > "$work/reads.txt"
 LC_ALL=C comm -12 "$work/lists.all" "$work/reads.txt" > "$work/lists.txt"
 # A tracked source modified after the row started was not the version it read.
 newer=$(xargs -d '\n' -r find -L -maxdepth 0 -type f -newermt "@$t0" < "$work/reads.txt" 2>/dev/null | grep -v "^$ROOT/\(node_modules\|build\|scripts/vl-host/target\|\.git\)/" | head -1)

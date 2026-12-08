@@ -4,7 +4,7 @@
 
 import { fail, it } from "std:test"
 import { decodeUtf8Lossy } from "std:utf8"
-import { includes } from "std:str"
+import { indexOfFrom } from "std:str"
 import { env, runIn, scratchDir } from "../vl/support/harness"
 
 // A git repo holding a copy of row-cache.sh; `$RC name -- cmd` runs a row, `ran` counts executions.
@@ -22,46 +22,83 @@ function fixture(name: string): string {
 
 // Run `body` (shell) in the fixture with ROW_CACHE_DIR inside it; the combined output.
 function sh(dir: string, body: string): string {
-  const pre = "export ROW_CACHE_DIR=" + dir + "/.rc TMPDIR=" + dir + "\nRC() { bash scripts/row-cache.sh \"$@\"; }\n"
+  const pre = "export ROW_CACHE_DIR="
+    + dir
+    + "/.rc TMPDIR="
+    + dir
+    + "\nRC() { bash scripts/row-cache.sh \"$@\"; }\n"
   const r = runIn(dir, ["bash", "-c", pre + body])
   return decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)
 }
 
 function mustContain(got: string, want: string, why: string) {
-  if !includes(got, want) { fail(why + ": want \"" + want + "\" in\n" + got) }
+  if indexOfFrom(got, want, 0) < 0 {
+    fail(why + ": want \"" + want + "\" in\n" + got)
+  }
 }
 function mustNotContain(got: string, bad: string, why: string) {
-  if includes(got, bad) { fail(why + ": \"" + bad + "\" in\n" + got) }
+  if indexOfFrom(got, bad, 0) >= 0 {
+    fail(why + ": \"" + bad + "\" in\n" + got)
+  }
 }
 
-it("row-cache: a second run of an unchanged row is a hit and does not run it", () => {
-  const dir = fixture("hit")
-  const row = "RC r -- sh -c 'cat data/in.txt >/dev/null; ls data/dir >/dev/null; echo x >> ran.txt'\n"
-  const got = sh(dir, row + row + "wc -l < ran.txt")
-  mustContain(got, "row-cache: HIT r", "second run")
-  mustContain(got, "\n1\n", "the row ran once")
-})
+it(
+  "row-cache: a second run of an unchanged row is a hit and does not run it",
+  () => {
+    const dir = fixture("hit")
+    const row = "RC r -- sh -c 'cat data/in.txt >/dev/null; ls data/dir >/dev/null; echo x >> ran.txt'\n"
+    const got = sh(dir, row + row + "wc -l < ran.txt")
+    mustContain(got, "row-cache: HIT r", "second run")
+    mustContain(got, "\n1\n", "the row ran once")
+  },
+)
 
-it("row-cache: a changed read file, a new entry in a listed directory and a probed path each miss", () => {
-  const dir = fixture("miss")
-  const row = "RC r -- sh -c 'cat data/in.txt >/dev/null; ls data/dir >/dev/null; test -e data/probe; echo x >> ran.txt'\n"
-  const got = sh(dir, row + "echo changed > data/in.txt\n" + row + "touch data/dir/two.txt\n" + row + "touch data/probe\n" + row
-    + "wc -l < ran.txt")
-  mustNotContain(got, "HIT", "no run after a change may hit")
-  mustContain(got, "\n4\n", "all four ran")
-})
+it(
+  "row-cache: a changed read file, a new entry in a listed directory and a probed path each miss",
+  () => {
+    const dir = fixture("miss")
+    const row = "RC r -- sh -c 'cat data/in.txt >/dev/null; ls data/dir >/dev/null; test -e data/probe; echo x >> ran.txt'\n"
+    const got = sh(
+      dir,
+      row
+        + "echo changed > data/in.txt\n"
+        + row
+        + "touch data/dir/two.txt\n"
+        + row
+        + "touch data/probe\n"
+        + row
+        + "wc -l < ran.txt",
+    )
+    mustNotContain(got, "HIT", "no run after a change may hit")
+    mustContain(got, "\n4\n", "all four ran")
+  },
+)
 
 it("row-cache: a path the row wrote is an intermediate, not an input", () => {
   const dir = fixture("intermediate")
   const row = "RC r -- sh -c 'echo $RANDOM > scratch.out; cat scratch.out >/dev/null; echo x >> ran.txt'\n"
-  mustContain(sh(dir, row + row), "row-cache: HIT r", "rewriting its own output")
+  mustContain(
+    sh(dir, row + row),
+    "row-cache: HIT r",
+    "rewriting its own output",
+  )
 })
 
-it("row-cache: a failing row and a row that writes a tracked file are not stored", () => {
-  const dir = fixture("refused")
-  const got = sh(dir, "RC bad -- sh -c 'cat data/in.txt >/dev/null; echo x >> ran.txt; exit 3'\n"
-    + "RC bad -- sh -c 'cat data/in.txt >/dev/null; echo x >> ran.txt; exit 3'\n"
-    + "RC w -- sh -c 'echo z >> data/in.txt'\nRC w -- sh -c 'echo z >> data/in.txt'\nwc -l < ran.txt")
-  mustNotContain(got, "HIT", "neither may hit")
-  mustContain(got, "the row writes a tracked file", "the tracked write is named")
-})
+it(
+  "row-cache: a failing row and a row that writes a tracked file are not stored",
+  () => {
+    const dir = fixture("refused")
+    const got = sh(
+      dir,
+      "RC bad -- sh -c 'cat data/in.txt >/dev/null; echo x >> ran.txt; exit 3'\n"
+        + "RC bad -- sh -c 'cat data/in.txt >/dev/null; echo x >> ran.txt; exit 3'\n"
+        + "RC w -- sh -c 'echo z >> data/in.txt'\nRC w -- sh -c 'echo z >> data/in.txt'\nwc -l < ran.txt",
+    )
+    mustNotContain(got, "HIT", "neither may hit")
+    mustContain(
+      got,
+      "the row writes a tracked file",
+      "the tracked write is named",
+    )
+  },
+)
