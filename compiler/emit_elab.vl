@@ -20670,6 +20670,12 @@ function elabTplTyAt(ix: i32, fnIx: i32): i32 {
   }
   if k >= 0 { t = elabSubstOpen(t, k) } else { t = elabStorageVarsDeclared(t) }
   if t >= 0 && elabTyClosed(t) && !tyHasHole(t) { return t }
+  // A callee value the frame leaves open has the variables the instance its call reaches binds:
+  // that instance's signature.
+  const vs = elabCalleeSigAt(ix, k)
+  if vs >= 0 && (t < 0 || elabTyShapeAlike(t, vs)) { return vs }
+  const bs = elabBindingCalleeSigAt(ix, k)
+  if bs >= 0 && (t < 0 || elabTyShapeAlike(t, bs)) { return bs }
   const sd = elabSeededAt(ix, t, fnIx)
   if sd >= 0 { return sd }
   // A value's own open variables (a hole or generic function, an empty literal) are instantiated
@@ -20678,6 +20684,71 @@ function elabTplTyAt(ix: i32, fnIx: i32): i32 {
   if d >= 0 && (t < 0 || elabTyShapeAlike(t, d)) { return d }
   return if t >= 0 && elabTyClosed(t) { t } else { -1 }
 }
+
+// The signature of the instance the call node `ix` is the callee value of reaches from frame key
+// `k`: its parameters and result under that instance; -1 for another node or where one stays open.
+function elabCalleeSigAt(ix: i32, k: i32): i32 {
+  const x = parenPeelIx(ix)
+  const c = elabCallOwnerOf(x)
+  if c < 0 { return -1 }
+  const cn = nodeAt(c)
+  if !(cn is Call) { return -1 }
+  const cf = parenPeelIx(cn.callFn)
+  if cf != x && cf != nodeSrcOf(x) { return -1 }
+  const kc = elabCallKeyAt(c, k)
+  if kc < 0 { return -1 }
+  const memo = elabCalleeSig.get(kc) ?? -2
+  if memo != -2 { return memo }
+  let sig = -1
+  const dn = nodeAt(ekDecl[kc])
+  if dn is FuncDecl {
+    const ps: i32[] = []
+    for p in dn.fnParams {
+      const b = elabRepBindingOf(kc, p)
+      const pt = if b >= 0 { b } else { elabSubstClosed(elabGenTyOf(p), kc) }
+      if pt >= 0 && !tyHasHole(pt) { ps.push(pt) }
+    }
+    const r = elabResultOf(kc)
+    if ps.length == dn.fnParams.length && r >= 0 && elabTyClosed(r) && !tyHasHole(r) {
+      sig = mkFuncTy(ps, r)
+    }
+  }
+  elabCalleeSig[kc] = sig
+  return sig
+}
+
+// The one signature every call through `const` binding `ix` (or a read of one) reaches from frame
+// key `k` (`elabCalleeSigAt` at each read that is a callee); -1 where a read is no callee, or they
+// differ or stay open.
+function elabBindingCalleeSigAt(ix: i32, k: i32): i32 {
+  const x = parenPeelIx(ix)
+  if x < 0 || x >= P.nodes.length { return -1 }
+  const xn = nodeAt(x)
+  const d = if xn is LetDecl { x } else if xn is Ident { identDeclOf(x) } else { -1 }
+  if d < 0 || d >= P.nodes.length { return -1 }
+  const dn = nodeAt(d)
+  if !(dn is LetDecl) || dn.letKw != "const" || dn.letType >= 0 { return -1 }
+  const f = cwEnclosingFnOf(d)
+  const fd = if f >= 0 { nodeAt(f) } else { null }
+  if !(fd is FuncDecl) { return -1 }
+  let sig = -1
+  const stack: i32[] = [fd.fnBody]
+  while stack.length > 0 {
+    const y = stack.pop() ?? -1
+    if y >= 0 && y < P.nodes.length {
+      if nodeAt(y) is Ident && identDeclOf(y) == d {
+        const s = elabCalleeSigAt(y, k)
+        if s < 0 || sig >= 0 && !tySameSealed(sig, s) { return -1 }
+        sig = s
+      }
+      for ch in nodeChildren(y) { stack.push(ch) }
+    }
+  }
+  return sig
+}
+
+// `elabCalleeSigAt`'s answer by instance, for the program being emitted.
+let elabCalleeSig: {[i32]: i32} = Map()
 
 // Node `ix`, whose type `t` the frame leaves open, read at what seeded its variables there: an
 // un-annotated binding nothing reassigns, typed by copying its initializer, is that initializer;
@@ -20770,6 +20841,7 @@ let elabCallParent: {[i32]: i32} = Map()
 
 // Drops the call-owner tables and the census's read log, for the next compile's.
 export function elabCallOwnersReset() {
+  elabCalleeSig = Map()
   elabIsMemo = Map()
   elabIsMemoSt = Map()
   elabCallOwner = []
