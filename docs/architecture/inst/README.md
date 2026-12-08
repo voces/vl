@@ -182,8 +182,10 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
   ([`fn-param-key`](../proposals/fn-param-key.md), `compiler/fn_param_key.vl:elabFsEntries`); removed
   by FNREP R4. An untagged set and a call inside an instance still key at the argument's own open
   type.
-- Legacy: a `let` whose instance's tag decision types it at a function set carries that set as a
-  storage entry of the instance key, outside the key's identity (`compiler/emit_elab.vl:elabLetSets`,
+- Legacy: a `let` whose template type is a variable it shares with its seed (an un-annotated copy
+  of a parameter, or an annotation another value overrides), and whose instance's tag decision
+  types it at a function set, carries that set as a storage entry of the instance key, outside the
+  key's identity (`compiler/emit_elab.vl:elabLetSets`,
   written where `elabOneAt` banks the instance's types); removed by FNREP R4 with `$fs`. A read
   through one of its slots (`r[0]`, `o.f`) has no entry and reads the template's open type.
 - A copy of a declaration that binds nothing has no key where no root walk keyed a call to it,
