@@ -350,16 +350,24 @@ Deno.test({
   fn: async () => {
     await withDir(async (dir) => {
       const file = `${dir}/emit.vl`;
-      // A live emit-side refusal: `vl check` accepts it and the builder refuses the narrowed read
-      // of a record parameter's function field handed a function.
+      // The harness's emit-side refusal (`--test-emit-refusal`): `vl check` accepts the program and
+      // the builder refuses the hook's call, so no capability fix turns it into a program that runs.
       await Deno.writeTextFile(
         file,
-        "function inc(x) { return x + 1 }\n" +
-          "function ap(h, v) { return h(v) }\n" +
-          "function run(r, g) { return r.f(g, 3) }\n" +
-          "print(run({ f: ap }, inc))\n",
+        "function __vl_test_emit_refusal__() {}\n" +
+          "function take(a) {\n" +
+          "  __vl_test_emit_refusal__()\n" +
+          "  print(a)\n" +
+          "}\n" +
+          "take(1)\n",
       );
-      const { code, out } = await run(["check", "--codegen", file, "--json"]);
+      const { code, out } = await run([
+        "check",
+        "--codegen",
+        file,
+        "--json",
+        "--test-emit-refusal",
+      ]);
       if (code === 0) throw new Error(`expected a refusal, got exit 0: ${out}`);
       const d = parseDiags(out).find((x) => x.severity === "error");
       if (!d) throw new Error(`expected an error diagnostic: ${out}`);
