@@ -94,7 +94,7 @@ lands the value on another.
   `compiler/emit_elab.vl:readNarrowedStoreAt` (wrapped by
   `compiler/emit_capture_frames.vl:readNarrowedTyAt`), and the proven last link of a chain
   (`compiler/wasmEmit.vl:ifLinkExhausts`). At an instance, a decided test is this page's fact under
-  [`inst`](../inst/README.md)'s substitution.
+  [`inst`](../inst/README.md)'s substitution, except a test inst decides per instance.
 - **Readers (null-handling findings):** `dead-coalesce-default`, `dead-coalesce-left` and
   `dead-optional-chain` read the operand's type at the read, narrowing included, and none exempts a
   narrowed place (`compiler/check_operators.vl:checkCoalesceBinNode`,
@@ -149,8 +149,9 @@ holding side is the fact reaching it. `stmtAlwaysExits` reads that mark as it re
 `compiler/wasmEmit.vl:narrowReadsName` recompute by name and syntax where a test dominates, and
 `compiler/emit_base.vl:placeNarrowKeyOf` is a second place keyer.
 `compiler/emit_classify.vl:placeReadIsNarrowed` decides "narrowed" by comparing variant counts, and
-`compiler/emit_plan_union.vl:monoStaticIsResult` decides a test from the instance's operand type.
-Each is deleted onto `readNarrowedStoreAt`, and every other emitter narrowing check
+`compiler/emit_plan_union.vl:monoStaticIsResult` decides a test from the instance's operand type,
+which a test decided per instance keeps ([`inst`](../inst/README.md)). Each other is deleted onto
+`readNarrowedStoreAt`, and every other emitter narrowing check
 (`compiler/emit_classify.vl:asgReadNarrowTy`, `compiler/emit_local_scope.vl:narrowedArmTyAt` and
 their kind) reads it.
 
