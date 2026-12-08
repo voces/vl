@@ -32,7 +32,12 @@ define an instance.
   operand and the test substituted, so an enclosing test on the same place narrows first; its
   storage there is the storage substituted (or the storage entry's binding). A node's
   template type is the column the elaboration took, or the type a pass rewrote it to since; a
-  node minted with no template carries the type its minting gave it. Nothing re-checks the body per instance, so a reader
+  node minted with no template carries the type its minting gave it. Where the frame leaves a
+  node open, what seeded its variables there binds them: an un-annotated binding nothing reassigns,
+  whose template type is its initializer's own (the checker copied it; a binding an adoption retyped
+  is not followed), is a term over that initializer, read in the function that declares it; and a
+  root hole a direct child is typed at binds to that child's read, where every such child agrees
+  (`compiler/emit_elab.vl:elabSeededAt`). Nothing re-checks the body per instance, so a reader
   that asks the template and a reader that asks an instance cannot disagree, and narrowing in an
   instance is the template's narrowing under the substitution.
 
@@ -151,7 +156,10 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
 - An unwritten list's vacuous pass of a list test (`isThenCase`'s open row) reads the template's
   arm, not the list's own row: the nodes the template typed from the read (an element read, a
   `for`'s variable) keep the template's element type, and only the read itself would move.
-  Removed when a node typed from a narrowed read is itself a term over it.
+  Removed when a node typed from a narrowed read is itself a term over it. The same holds of a
+  node derived from a binding term: only a direct child's root hole is seeded, so `(v + 1) * 2.0`
+  and `v + u` with `v` and `u` at two widths stay open; removed when a derivation row is evaluated
+  at each operand's own instance type, as `isThenCase` is.
 - T10.2's brand rule at an instance key is reported only once the program otherwise checks, since
   the keys are enumerated at elaboration. A key judges a union only where its chain of enclosing instances binds every parameter it names,
   so a nested generic called through a value that escapes its encloser is not judged. A declared generic's default key at an unwritten empty list is a guess, which
