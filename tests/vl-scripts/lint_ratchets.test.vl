@@ -15,30 +15,23 @@
 // defects it exists for (docs/internals/sentinel-index-lint.md).
 
 import { fail, it } from "std:test"
-import { IoError, ensureDir, readTextFile, writeTextFile } from "std:fs"
 import { Json, JsonError, parseJson } from "std:json"
 import { sort } from "std:array"
 import { endsWith, join, split, trim } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
-import { env, runIn, scratchDir, vlIn } from "../vl/support/harness"
+import {
+  env,
+  makeDir,
+  readOrFail,
+  runIn,
+  scratchDir,
+  vlIn,
+  writeOrFail,
+} from "../vl/support/harness"
 
 function root(): string {
   const s = env("VL_STD")
   return s.slice(0, s.length - 4)
-}
-
-function text(path: string): string {
-  const t = readTextFile(path)
-  if t is IoError { fail("could not read " + path) }
-  return t
-}
-
-function put(path: string, body: string) {
-  if writeTextFile(path, body) is IoError { fail("could not write " + path) }
-}
-
-function mkdir(path: string) {
-  if ensureDir(path) is IoError { fail("could not make " + path) }
 }
 
 type Out = { code: i32, out: string }
@@ -94,10 +87,10 @@ it(
   () => {
     const wasm = built("scripts/dead-exports.vl", "lint-ratchets-dead-bin")
     const dir = scratchDir("lint-ratchets-dead")
-    mkdir(dir + "/compiler")
-    mkdir(dir + "/tests")
-    put(dir + "/compiler/mod.vl", MOD)
-    put(dir + "/compiler/user.vl", USER)
+    makeDir(dir + "/compiler")
+    makeDir(dir + "/tests")
+    writeOrFail(dir + "/compiler/mod.vl", MOD)
+    writeOrFail(dir + "/compiler/user.vl", USER)
     const run = (args: string[]): string => {
       const argv = [env("VL_BIN"), "run", wasm, "--"]
       for a in args { argv.push(a) }
@@ -162,7 +155,7 @@ it(
     }
 
     // A reference from `tests/` is a reference: the same tree with one line added goes quiet.
-    put(
+    writeOrFail(
       dir + "/tests/uses_orphan_test.ts",
       "// names orphan once, from outside compiler/\n",
     )
@@ -172,8 +165,8 @@ it(
     }
 
     // The reachability arm fires on a cluster the word count calls live ...
-    put(dir + "/compiler/pair.vl", PAIR)
-    put(dir + "/compiler/namer.vl", NAMER)
+    writeOrFail(dir + "/compiler/pair.vl", PAIR)
+    writeOrFail(dir + "/compiler/namer.vl", NAMER)
     const third = join(nonEmptyLines(run(["--root", dir, "--list"])), "\n")
     const wantPair = "compiler/pair.vl:1  function ping\ncompiler/pair.vl:2  function pong"
     if third != wantPair {
@@ -186,7 +179,7 @@ it(
       )
     }
     // ... and a top-level call clears it.
-    put(dir + "/compiler/namer.vl", NAMER + "print(ping(2))\n")
+    writeOrFail(dir + "/compiler/namer.vl", NAMER + "print(ping(2))\n")
     const fourth = trim(run(["--root", dir, "--list"]))
     if fourth != "" {
       fail("a top-level call must clear the cluster, got [" + fourth + "]")
@@ -200,7 +193,7 @@ function obj(j: Json | JsonError, what: string): { [string]: Json } {
 }
 
 function json(path: string): { [string]: Json } {
-  const j = parseJson(text(path))
+  const j = parseJson(readOrFail(path))
   if j is { [string]: Json } { return j }
   fail(path + ": not a JSON object")
 }
@@ -320,8 +313,8 @@ it("sentinel-index: the lint and the ratchet script agree, both codes", () => {
   const wasm = built("scripts/sentinel-census.vl", "lint-ratchets-census-bin")
   const fix = root() + "/tests/fixtures/sentinel-index/"
   const dir = scratchDir("lint-ratchets-sentinel")
-  mkdir(dir + "/compiler")
-  for line in split(text(fix + "manifest.tsv"), "\n") {
+  makeDir(dir + "/compiler")
+  for line in split(readOrFail(fix + "manifest.tsv"), "\n") {
     if line == "" { continue }
     // name, deps, unguarded hits, strict hits, the code a message is pinned for, its text.
     const f = split(line, "\t")
@@ -329,11 +322,11 @@ it("sentinel-index: the lint and the ratchet script agree, both codes", () => {
     const stem = (n: string): string => n.slice(0, n.length - 3)
     if f[1] != "" {
       for d in split(f[1], ",") {
-        put(dir + "/compiler/" + d, text(fix + stem(d) + ".src"))
+        writeOrFail(dir + "/compiler/" + d, readOrFail(fix + stem(d) + ".src"))
       }
     }
     const path = dir + "/compiler/" + name
-    put(path, text(fix + stem(name) + ".src"))
+    writeOrFail(path, readOrFail(fix + stem(name) + ".src"))
     const s = census(wasm, path)
     const l = lint(dir, name)
     for c in CODES {

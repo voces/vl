@@ -208,3 +208,32 @@ for an element-level variable:
 - `{ fs: q }`;
 - `[...q]`;
 - `() => q[0](3)`, which must bind `$E` from the encloser's key.
+
+## FNREP R4's acceptance set from F3 (INST-13, 2026-12-08, head 63d7e36e54)
+
+Coordinator ruling, 2026-12-08: these cells close with FNREP R4, not with an inst reader. Each runs
+on master and refuses loudly on the branch. The cause is function storage: a function value whose
+type the branch closes is held at a tag, and `fn-param-key` defers that case to R4.
+
+- **A1 (open-arrow keys).** Closing a key's open arrow from the member instances run through the
+  parameter types a literal of tag-stored parameters at a closed arrow. The literal is then built at
+  closure storage, and 26 running cells build invalid wasm (architecture-reviewer: PER-ROW, the fact
+  is `fn-param-key`'s).
+  - `lt_r2c_026` and `lt_r2c_028`: `fwd([g, h], "u")`. The list of parameters `[g, h]` is typed
+    `((_) => _)[]` at the key `?runJoined.0=(_) => _`, so its element storage is unsup.
+  - `late_round_hole_list_handed_on_whole_or_through_const`: the same shape, at `fwd([g, h], 7)`.
+- **F4d, delivery at a closed arrow.** F1 types an argument at its callee's closed bind-row arrow
+  (census `rd`: new=`(i32) => i32`, elab=`(_) => _`). The callee key carries no `$fs` entry, because
+  the call is inside an instance. The IR then wants a closure where the value is a tag. Master builds
+  every one of these Direct or Tag (each parameter is `i32`).
+  - `a3_f2_fn_arg`, `lt_r2a_051`, `lt_r2a_052`: `convert i32 -> closure` at `k(id)`.
+  - `lt_r2a_050`: `call of a non-declaration` at `g("abc")`.
+- **The holder `let` (worklist F4).** `dord024`, `lt_r2d_016`,
+  `late_round_written_let_handed_only_to_open_param_at_two_types`: "the reassigned function binding
+  is called at more than one argument type".
+
+F3 keeps one open item: `a4_f4e_unkeyed_param` (`const h = g(1); h(2)`, where `g` holds a maker).
+The elaboration records no value call from `h(2)` to the lambda instance `{?#L6.0=i32, ?mk.0=i32}`,
+because `elabSetCallRows` skips a lone lambda member called by value. The fact it lacks is a maker's
+returned lambda, keyed per call. It stays an F3 item until it shows as a family with more than this
+one cell.

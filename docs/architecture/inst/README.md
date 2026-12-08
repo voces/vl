@@ -49,15 +49,22 @@ define an instance.
   entry keys (a union-annotated parameter's `$rep.<i>`, a `let`'s function set, an un-annotated
   `let` of a join the checker keeps apart (`tpIfJoinAt`) or a copy of one, at the box the instance
   holds it in) is the template's variable for its own type: a read of it is the meet of that
-  binding and the read's narrowing, and a read through one of its elements or fields (a one-variable
-  `for`'s variable included) is that slot of the binding, met with the read's template type; a binding
-  that is a union has at each slot the union of its members' slots. A capture's template type is not
-  the binding's: a read inside a capturing function is decided by the binding all the same. A read an `is` test narrows records that test: at an instance
+  binding and the read's narrowing. A read through an element or a field of such a read, or of
+  a narrowed read (a one-variable `for`'s variable included), is that slot of the read at the
+  instance, met with the read's own template type, so a field of a narrowed read follows the record
+  the instance holds; a read that is a union has at each slot the union of its members' slots. A
+  capture's template type is not the binding's: a read inside a capturing function is decided by
+  the binding all the same. A read an `is` test narrows records that test: at an instance
   it is the checker's then-arm decision (`isThenCase`) applied to the instance's type of the test's
   operand and the test substituted, so an enclosing test on the same place narrows first; its
   storage there is the storage substituted (or the storage entry's binding). A node's
   template type is the column the elaboration took, or the type a pass rewrote it to since; a
-  node minted with no template carries the type its minting gave it. Nothing re-checks the body per instance, so a reader
+  node minted with no template carries the type its minting gave it. Where the frame leaves a
+  node open, what seeded its variables there binds them: an un-annotated binding nothing reassigns,
+  whose template type is its initializer's own (the checker copied it; a binding an adoption retyped
+  is not followed), is a term over that initializer, read in the function that declares it; and a
+  root hole a direct child is typed at binds to that child's read, where every such child agrees
+  (`compiler/emit_elab.vl:elabSeededAt`). Nothing re-checks the body per instance, so a reader
   that asks the template and a reader that asks an instance cannot disagree, and narrowing in an
   instance is the template's narrowing under the substitution.
 
@@ -202,9 +209,15 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
   unnarrowed where `elabIsReadAt` gives the arm out of the union, and reading the latter refuses the
   read. Removed when the two agree.
 - An unwritten list's vacuous pass of a list test (`isThenCase`'s open row) reads the template's
-  arm, not the list's own row: the nodes the template typed from the read (an element read, a
-  `for`'s variable) keep the template's element type, and only the read itself would move.
-  Removed when a node typed from a narrowed read is itself a term over it.
+  arm, not the list's own row: a `for`'s variable over the read keeps the template's element
+  type (an element or field read follows the read), and only the read itself would move. A slot
+  read of any other read (a capture cell's minted element read, a binding term) keeps its
+  template's slot; widening the projection to every object read moves a capture cell's refusal
+  (`generic-captured-hole-lambda-two-instances.vl`).
+  Removed when a node typed from a narrowed read is itself a term over it. The same holds of a
+  node derived from a binding term: only a direct child's root hole is seeded, so `(v + 1) * 2.0`
+  and `v + u` with `v` and `u` at two widths stay open; removed when a derivation row is evaluated
+  at each operand's own instance type, as `isThenCase` is.
 - T10.2's brand rule at an instance key is reported only once the program otherwise checks, since
   the keys are enumerated at elaboration. A key judges a union only where its chain of enclosing instances binds every parameter it names,
   so a nested generic called through a value that escapes its encloser is not judged. A declared generic's default key at an unwritten empty list is a guess, which
