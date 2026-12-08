@@ -83,3 +83,123 @@ fails, rerun it with `COMPILER=<master seed>`. The census follows
 [`inst-i3-census-2026-12-03.md`](inst-i3-census-2026-12-03.md) §Reproducing over the same 28,460
 programs. The corpus shards run one at a time (`deno test -A --no-check tests/cases_wasm_<k>_test.ts`),
 because four in parallel exceeded this container's memory.
+
+## The retyped-column read: the acceptance set for its deletion
+
+The reader takes a template node's column where an emitter pass rewrote it after the elaboration
+settled (`elabTplTyOf`). It stays whole until a later step deletes it (coordinator ruling,
+2026-12-08). Deleting it at 197519af1d lost these 74 `regress.vl` classes that run with it; they
+are that step's acceptance set. `d17101_*` (function-valued generic or set values) goes to F3;
+the emitter rewrites (capture cells, lifted bindings) stay unowned until F3 lands. The 65
+`d3079_*` / `mty_*maparr` classes run without it (#12418 writes their fact).
+
+```
+d15221_get_dbl d15221_get_half d15221_getb_dbl d15221_getb_half d15221_rebget_dbl 
+d15221_rebget_half d17101_list_result_argument_unann 
+d17101_list_result_called_open_alias_called_beside_ann 
+d17101_list_result_called_open_alias_called_beside_unann 
+d17101_list_result_called_open_argument_ann d17101_list_result_called_open_argument_unann 
+d17101_list_result_called_open_array_element_ann 
+d17101_list_result_called_open_array_element_assign_ann 
+d17101_list_result_called_open_array_element_assign_unann 
+d17101_list_result_called_open_array_element_unann d17101_list_result_called_open_array_push_ann 
+d17101_list_result_called_open_array_push_unann d17101_list_result_called_open_binding_ann 
+d17101_list_result_called_open_binding_unann d17101_list_result_called_open_block_bare_ann 
+d17101_list_result_called_open_block_bare_capture_ann 
+d17101_list_result_called_open_block_bare_capture_unann 
+d17101_list_result_called_open_block_bare_unann d17101_list_result_called_open_block_if_ann 
+d17101_list_result_called_open_block_if_capture_ann 
+d17101_list_result_called_open_block_if_capture_unann 
+d17101_list_result_called_open_block_if_unann d17101_list_result_called_open_block_while_ann 
+d17101_list_result_called_open_block_while_capture_ann 
+d17101_list_result_called_open_block_while_capture_unann 
+d17101_list_result_called_open_block_while_unann 
+d17101_list_result_called_open_called_directly_ann 
+d17101_list_result_called_open_called_directly_unann 
+d17101_list_result_called_open_closure_capture_ann 
+d17101_list_result_called_open_closure_capture_unann d17101_list_result_called_open_fn_body_ann 
+d17101_list_result_called_open_fn_body_capture_ann 
+d17101_list_result_called_open_fn_body_capture_unann d17101_list_result_called_open_fn_body_unann 
+d17101_list_result_called_open_global_assign_ann 
+d17101_list_result_called_open_global_assign_unann d17101_list_result_called_open_global_init_ann 
+d17101_list_result_called_open_global_init_unann d17101_list_result_called_open_local_assign_ann 
+d17101_list_result_called_open_local_assign_unann d17101_list_result_called_open_map_set_ann 
+d17101_list_result_called_open_map_set_unann d17101_list_result_called_open_map_value_ann 
+d17101_list_result_called_open_map_value_unann 
+d17101_list_result_called_open_struct_field_assign_ann 
+d17101_list_result_called_open_struct_field_assign_unann 
+d17101_list_result_called_open_struct_field_init_ann 
+d17101_list_result_called_open_struct_field_init_unann 
+d17101_list_result_called_open_through_ap_ann d17101_list_result_called_open_through_ap_unann 
+d17101_list_result_through_ap_unann d17881_identity_called_open_alias_called_beside_ann 
+d17881_identity_called_open_through_ap_ann 
+d17893_choice_of_hole_fns_delivery_positions_kept_running 
+d17893_choice_of_hole_fns_handed_through_generic_identity d18424_result_pushed_bool_control 
+d18424_result_pushed_f64 d18424_result_pushed_string d18424_two_calls_two_types 
+d18676_recursive_member_hole_param d3469_closure_field d3469_nonnull_closure d3469_set_body 
+d3469_witness dord004 dord010 lt_r2c_021 lt_r2c_104 lt_r2c_105 
+```
+
+## F1 closed, 2026-12-08 (head ee26c824b6)
+
+Every F1 regress cell runs. That covers d17974, d17997, d17679, d15221, d18022 and d18037, and
+`lt_r2a_045/066/067/053/054/055`. The mechanism is in [`inst`](../architecture/inst/README.md), How
+it works. `regress.vl` loses 44 classes (was 121). Two of them are clause 1: `lt_r2a_002/009`,
+function identity through a type parameter, which is F3. The corpus oracle fails on 86 cases
+(was 250).
+
+Still open: `a4_f4a`/`a4_f4e` are a hole lambda returned by a call and keyed only by a later
+call through its binding (F3). `d16279_witness`/`d16279_bound_index` run on F1 alone and refuse
+in `monomorphize` once FNREP R3a is merged; that is an interaction, unowned. Reads derived from a
+`$rep.` storage parameter (`q[0]` typed at the declared element, `closures/readonly-fn-list-*`)
+are unowned.
+
+## F1b: reads derived from a covariant storage parameter (open; design reviewed)
+
+**The defect.** A readonly function-list parameter of a storage-parametric function (D17816) is
+instanced per argument storage (`$rep.<i>`). The branch reader binds the parameter and its plain
+reads (`elabRepReadTy`), but every node the checker derived from its declared type keeps that
+type: an element read, a call of an element, `for h in q`, an alias. The emitter then builds
+invalid wasm or a trapping indirect call.
+
+**The probes.** Each runs on master and fails on the branch (bbf12ddb4f). The shared prelude is
+`function inc(a: i32) { return a + 1 }`, `type W = (x: i32) => i32 | f64`, `const b = [inc]`.
+
+| probe | body | branch |
+|---|---|---|
+| p7 | `function take(q: readonly W[]) { const v = q[0](3); if v is i32 { print(v + 1) } else { print(v) } }` `take(b)` | trap: indirect call type mismatch |
+| p13 | `function t(q: readonly W[], i: i32) { const w = q[i](3); return w }` `print(t(b, 0))` | trap |
+| p10 | `take(q) { print(q[0](3)) }`; in `f()`: `const c = [inc]`, `const y: readonly W[] = c`, `take(y)`, `print(y[0](2))` | trap |
+| p1 | `take(q) { for h in q { print(h(3)) } }` | refused (narrowed read) |
+| p2 | `take(q) { const r = q; print(r[0](3)) }` | refused (convert list -> list) |
+| p3, p6, p8 | `const g: W = q[0]`, `ap(q[0])`, `const h = q[0]` | refused (convert closure -> closure) |
+| corpus | `closures/readonly-fn-list-alias-held-at-its-storage.vl`, `closures/readonly-fn-list-param-wide-call-first.vl` | invalid wasm |
+
+**The design.** The architecture-reviewer's verdict is BY CONSTRUCTION WITH NOTED DEVIATIONS,
+for an element-level variable:
+
+1. In `check_fn_decl.vl:fnDeclDeclareParams`, a parameter for which `fnStorageParametric(fd)` and
+   `roFnListTy` hold is bound in the body scope at `readonly $E[]`. `$E` is a `TyVar` (binder: the
+   declaration; index: the parameter, the slot `$rep.<i>` names). The signature keeps
+   `readonly W[]`.
+2. A value of type `$E` used anywhere but itself, a call included, is delivered at its bound
+   through the existing seam (`fvaAdapt` → `fvaAdaptCovRead`). `fvaCovRead`'s Index/Ident
+   spelling test becomes the type test "`srcTy` is a storage variable", so its arms are deleted.
+3. One rule in `elabSubstOpen`: `$E` takes the element of the key's `$rep.<i>` entry, else the
+   declared element (the root frame too).
+4. Union-annotated parameters and unwritten rows keep the meet (`elabRepReadTy`): their binding
+   is a type the template names.
+
+**Page edits owed** (`inst`):
+- How it works: the sentence from item 4.
+- The gap bullet "The instance key carries storage and delivered-rep entries…" says that
+  covariant storage is a template variable.
+- Interface: add `fnDeclDeclareParams` and `elabSubstOpen`.
+- Prevents by construction: a node derived from a storage-keyed parameter typed at its declared
+  type while its operand is built at the storage.
+
+**Predicted neighbours:**
+- `q.map((h) => h(3))` (already fails on master);
+- `{ fs: q }`;
+- `[...q]`;
+- `() => q[0](3)`, which must bind `$E` from the encloser's key.

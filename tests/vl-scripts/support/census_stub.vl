@@ -1,0 +1,165 @@
+// A stand-in `vl` for the census graders' tests (`$VL`): it answers `check`, `check --batch
+// --json`, `run`, `run --batch --out-dir` and `build` for a cell from `//! key: value` lines in
+// the cell itself, so no graded outcome depends on a live compiler defect. Keys: `check-err`
+// (a check error message), `run-out`, `run-err`, `run-rc`, `built: 1` (a `vl build` writes a
+// module) and `cached: 1` (a batch run under `VL_CACHE_TRACE=1`, seen here as `$STUB_TRACE`, traces a module-cache hit, else
+// a miss). A literal `\n` in a value is a newline.
+//
+// VL has no stderr sink and no raw stdout write, so this program appends its stdout to
+// `$STUB_OUT` and its stderr to `$STUB_ERR`; the shell wrapper the test writes replays both.
+
+import {
+  IoError,
+  appendTextFile,
+  readTextFile,
+  writeFile,
+  writeTextFile,
+} from "std:fs"
+import { getEnv } from "std:env"
+import { programArgs } from "std:args"
+import { exit } from "std:process"
+import { Json, toJson } from "std:json"
+import { includes } from "std:array"
+import {
+  indexOfFrom,
+  lastIndexOf,
+  replaceAll,
+  split,
+  startsWith,
+} from "std:str"
+
+function envOr(name: string): string {
+  const v = getEnv(name)
+  if v is string { return v }
+  return ""
+}
+
+function out(s: string) { appendTextFile(envOr("STUB_OUT"), s) }
+
+function err(s: string) { appendTextFile(envOr("STUB_ERR"), s) }
+
+// The `//! key: value` lines of `file`, as `key\u0000value` pairs.
+function directive(file: string, key: string): string | null {
+  const t = readTextFile(file)
+  if t is IoError { return null }
+  for l in split(t, "\n") {
+    if !startsWith(l, "//! ") { continue }
+    const at = indexOfFrom(l, ": ", 0)
+    if at < 0 { continue }
+    if l.slice(4, at) == key {
+      return replaceAll(l.slice(at + 2, l.length), "\\n", "\n")
+    }
+  }
+  return null
+}
+
+function dirOr(file: string, key: string, dflt: string): string {
+  const v = directive(file, key)
+  if v is string { return v }
+  return dflt
+}
+
+function asInt(s: string): i32 {
+  let n = 0
+  let neg = false
+  let i = 0
+  if s.length > 0 && s[0] == 45 {
+    neg = true
+    i = 1
+  }
+  while i < s.length {
+    n = n * 10 + (s[i] - 48)
+    i = i + 1
+  }
+  if neg { return 0 - n }
+  return n
+}
+
+function main() {
+  const a = programArgs()
+  if !(a is string[]) { exit(64) }
+  const args: string[] = a
+  if args.length == 0 { exit(64) }
+  const files: string[] = []
+  let k = 1
+  while k < args.length {
+    if args[k].length > 3
+      && args[k].slice(args[k].length - 3, args[k].length) == ".vl" {
+      files.push(args[k])
+    }
+    k = k + 1
+  }
+  const batch = includes(args, "--batch")
+  if args[0] == "check" && batch {
+    for f in files {
+      const m = directive(f, "check-err")
+      if m is string {
+        const msg: Json = m
+        const q = toJson(msg)
+        if q is string {
+          out(
+            "{\"exit\":1,\"diagnostics\":[{\"severity\":\"error\",\"message\":"
+              + q
+              + "}]}\n",
+          )
+        }
+      } else {
+        out("{\"exit\":0,\"diagnostics\":[]}\n")
+      }
+    }
+    return
+  }
+  if args[0] == "check" {
+    const m = directive(args[1], "check-err")
+    if m is string {
+      out("[ERROR]: " + m + "\n")
+      exit(1)
+    }
+    out("Checked 1 file, no errors.\n")
+    return
+  }
+  if args[0] == "run" && batch {
+    let od = ""
+    let j = 0
+    while j < args.length {
+      if args[j] == "--out-dir" && j + 1 < args.length { od = args[j + 1] }
+      j = j + 1
+    }
+    for f in files {
+      const n = od + "/" + f.slice(lastIndexOf(f, "/") + 1, f.length)
+      writeTextFile(n + ".out", dirOr(f, "run-out", ""))
+      if asInt(dirOr(f, "run-rc", "0")) != 0 {
+        writeTextFile(n + ".err", dirOr(f, "run-err", ""))
+      }
+      if envOr("STUB_TRACE") == "1" {
+        if dirOr(f, "cached", "") == "1" {
+          err("vl: module cache hit: " + n + "\n")
+        } else {
+          err("vl: module cache miss: " + n + "\n")
+        }
+      }
+    }
+    return
+  }
+  if args[0] == "run" {
+    out(dirOr(args[1], "run-out", ""))
+    err(dirOr(args[1], "run-err", ""))
+    exit(asInt(dirOr(args[1], "run-rc", "0")))
+  }
+  if args[0] == "build" {
+    if dirOr(args[1], "built", "") == "1" {
+      let o = ""
+      let j = 0
+      while j < args.length {
+        if args[j] == "-o" && j + 1 < args.length { o = args[j + 1] }
+        j = j + 1
+      }
+      const bytes: u8[] = [0, 97, 115, 109]
+      writeFile(o, bytes)
+    }
+    return
+  }
+  exit(64)
+}
+
+main()
