@@ -440,6 +440,22 @@ export function litTreeAdoptDst(ix: i32, dstTy: i32): i32 {
   return litTreeAdopt(ix, ty)
 }
 
+// The width an `i32` literal tree `ix` takes beside an operand of type `peer`: 64 bits beside an
+// `i64` or `f64` (D2709, D16390); -1 where it keeps its own.
+export function litTreePeerWidth(ix: i32, peer: i32): i32 {
+  if peer != TY_I64 && primNameOf(peer) != "f64" { return -1 }
+  return litTreeWideTy(ix, peer)
+}
+
+// `litTreePeerWidth`, adopted: every node of the tree typed at that width. Answers the adopted
+// type, or -1; a speculative check answers without recording.
+export function litTreeAdoptPeer(ix: i32, peer: i32): i32 {
+  if ix < 0 { return -1 }
+  const ty = litTreePeerWidth(ix, peer)
+  if ty < 0 || adoptUnrecorded() { return ty }
+  return litTreeAdopt(ix, ty)
+}
+
 // A float tree the fold kept whole (`1.0 / 0.0`) at an `f32` use computes there in IEEE `f32`
 // arithmetic, as the same expression runs (E9.1, D16541). Answers the adopted type, or -1; a
 // speculative check answers without recording.
@@ -757,10 +773,7 @@ export function numLitAdoptPeer(ix: i32, peer: i32, holeInScope: boolean) {
 // a destination, `tree` a literal tree beside a peer): the rule the concrete adoption applies
 // there; -1 where it keeps its own.
 export function numLitWidthAtPin(rule: string, root: i32, pin: i32): i32 {
-  // A literal tree beside a peer computes at 64 bits beside an `i64` or `f64` (D2709, D16390).
-  if rule == "tree" {
-    return if pin == TY_I64 || primNameOf(pin) == "f64" { litTreeWideTy(root, pin) } else { -1 }
-  }
+  if rule == "tree" { return litTreePeerWidth(root, pin) }
   if rule == "op" {
     const p = numLitPeerPrim(pin)
     return if p < 0 { -1 } else { numLitTailsTy(root, p) }
@@ -913,7 +926,8 @@ export function litTreeHoleNote(tree: i32, hole: i32): boolean {
   return numLitHoleNote(tree, hole, "tree")
 }
 
-// The nodes `litTreeAdopt` types for the literal tree at `ix`, into `out`.
+// The nodes `litTreeAdopt` types for the literal tree at `ix`, into `out`: a shift's count only
+// where it is a literal, as `litTreeAdopt` types it.
 function litTreeNodesInto(ix: i32, out: i32[]) {
   out.push(ix)
   const e = nodeAt(ix)
@@ -929,7 +943,10 @@ function litTreeNodesInto(ix: i32, out: i32[]) {
   if e is Unary { return litTreeNodesInto(e.unArg, out) }
   if e is BinExpr {
     litTreeNodesInto(e.binLeft, out)
-    return litTreeNodesInto(e.binRight, out)
+    if !binShiftOp(e.binOp) { return litTreeNodesInto(e.binRight, out) }
+    if numLitOwnTy(e.binRight) >= 0 {
+      for n in numLitChain(e.binRight) { out.push(n) }
+    }
   }
   return 0
 }
