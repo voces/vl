@@ -142,16 +142,20 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   const d0 = T.diags.length
   let r = 0
   while r < instVecCount() {
-    const cx = instVecIxAt(r)
-    const e = cwEnclosingFnOf(cx)
+    const e = acOwnerOf(instVecIxAt(r))
     const rs = acRowsIn[e] ?? []
     rs.push(r)
     acRowsIn[e] = rs
     r = r + 1
   }
-  // Module-scope rows bind closed types, or none: they seed the composition.
+  // The module scope is an instance with no binding, run first: its rows seed the composition.
+  acRoot = rootIx
   acModBuild(rootIx)
-  for r0 in acRowsIn[0 - 1] ?? [] { acRowCompose(r0, [], []) }
+  acWork.push(acDecl.length)
+  acDecl.push(0 - 1)
+  acNames.push([])
+  acTys.push([])
+  arrowComposedInstNote(0 - 1, "#module")
   // A named function no hole or type parameter opens has one instance, whoever calls it.
   let fd = 0
   while fd < P.nodes.length {
@@ -329,14 +333,15 @@ function acAdd(d: i32, rn: string[], out: i32[]) {
 // the parameter's bound type gives the callee there.
 function acInstFacts(q: i32) {
   const d = acDecl[q]
-  const f = nodeAt(d)
-  if !(f is FuncDecl) || f.fnBody < 0 { return 0 }
+  const f = if d >= 0 { nodeAt(d) } else { null }
+  if d >= 0 && (!(f is FuncDecl) || f.fnBody < 0) { return 0 }
+  const body = if f is FuncDecl { f.fnBody } else { acRoot }
   // Per set, the first signature called through it here: a value of the set has one storage, so
   // a second signature in one instance is no closure's.
   const sigAt: {[string]: string} = Map()
   // A lambda's body is typed under its encloser's binding: a call there at closed argument types
   // is this instance's; one at its own parameters' is its own instance's.
-  const xs: i32[] = [f.fnBody]
+  const xs: i32[] = [body]
   const inner: boolean[] = [false]
   while xs.length > 0 {
     const x = xs.pop()
@@ -482,6 +487,13 @@ function acHeldBuild(q: i32) {
   acLostH = acFlagCopy(acModLostH)
   acLostE = acFlagCopy(acModLostE)
   const d = acDecl[q]
+  if d < 0 {
+    acHeld = acMapCopy(acModAll)
+    acElem = acMapCopy(acModAllE)
+    acLostH = acFlagCopy(acModAllLostH)
+    acLostE = acFlagCopy(acModAllLostE)
+    return 0
+  }
   const f = nodeAt(d)
   if !(f is FuncDecl) || f.fnBody < 0 { return 0 }
   return acHeldJoin(d, f.fnBody, f.fnParams, acNames[q], acTys[q])
@@ -494,12 +506,37 @@ let acModElem: {[i32]: i32[]} = Map()
 let acModLostH: {[i32]: boolean} = Map()
 let acModLostE: {[i32]: boolean} = Map()
 
+// The module scope's whole join, which its own instance reads.
+let acModAll: {[i32]: i32[]} = Map()
+let acModAllE: {[i32]: i32[]} = Map()
+let acModAllLostH: {[i32]: boolean} = Map()
+let acModAllLostE: {[i32]: boolean} = Map()
+let acRoot = 0 - 1
+
+// The declaration whose instance a node is composed in: its innermost named function, a lambda
+// read as part of its encloser; -1 for the module scope.
+function acOwnerOf(x: i32): i32 {
+  let e = cwEnclosingFnOf(x)
+  let guard = 0
+  while e >= 0 && guard < 4096 {
+    const en = nodeAt(e)
+    if en is FuncDecl && en.fnName != "" { return e }
+    e = cwEnclosingFnOf(e)
+    guard = guard + 1
+  }
+  return 0 - 1
+}
+
 function acModBuild(rootIx: i32) {
   acHeld = Map()
   acElem = Map()
   acLostH = Map()
   acLostE = Map()
   if rootIx >= 0 { acHeldJoin(0 - 1, rootIx, [], [], []) }
+  acModAll = acMapCopy(acHeld)
+  acModAllE = acMapCopy(acElem)
+  acModAllLostH = acFlagCopy(acLostH)
+  acModAllLostE = acFlagCopy(acLostE)
   acModHeld = Map()
   acModElem = Map()
   acModLostH = Map()
@@ -990,13 +1027,35 @@ function acSpell(t: i32, depth: i32): string {
   return elabCanonStr(t, [])
 }
 
+// Results `rs` spelled as a key.
+function acRsKey(rs: i32[]): string {
+  let o = ""
+  for r in rs { o = o + elabCanonStr(r, []) + "," }
+  return o
+}
+
+// Whether node `x` lies in a lambda, or at module scope outside any named function.
+function acInLambda(x: i32): boolean {
+  const e = cwEnclosingFnOf(x)
+  const en = if e >= 0 && e < P.nodes.length { nodeAt(e) } else { null }
+  return !(en is FuncDecl) || en.fnName == ""
+}
+
 // Whether each instance call the elaboration noted through a set the check decided from the
 // composed facts meets a composed fact at its instance key, call and set, at the same results.
 export function arrowComposeVerify(): boolean {
   if ftComposeDecided.length == 0 { return true }
   const have: {[string]: i32} = Map()
+  // A call in a lambda is held at its call, set and results alone: the elaboration keys a
+  // lambda's instance by its own binding, which the composition reads as its encloser's.
+  const lamHave: {[string]: boolean} = Map()
   for k in arrowComposedFacts() {
     if i32ListHas(ftComposeDecided, arrowComposedSetOf(k)) {
+      lamHave[i32ToStr(idCanon(arrowComposedCallOf(k)))
+        + "#"
+        + i32ToStr(arrowComposedSetOf(k))
+        + "#"
+        + acRsKey(arrowComposedRsOf(k))] = true
       have[arrowComposedKeyOf(k)
         + "#"
         + acNodeCanon(arrowComposedCallOf(k), arrowComposedFnOf(k))
@@ -1010,7 +1069,18 @@ export function arrowComposeVerify(): boolean {
     let nn = ""
     for x in mintScopeNamesOf(sc0) { nn = nn + x + "," }
     elabLateExtra.push("DBG mint call=" + i32ToStr(mintFactCallOf(r)) + " s=" + i32ToStr(s) + " fn=" + i32ToStr(mintScopeFnOf(sc0)) + " names=" + nn + " rs=" + acRsStr(mintFactRsOf(r)))
-    if i32ListHas(ftComposeDecided, s) {
+    const inLam = acInLambda(mintFactCallOf(r))
+    if inLam
+      && i32ListHas(ftComposeDecided, s)
+      && !(lamHave[i32ToStr(idCanon(mintFactCallOf(r)))
+        + "#"
+        + i32ToStr(s)
+        + "#"
+        + acRsKey(mintFactRsOf(r))] ?? false) {
+      elabLateExtra.push("DBG lammiss call=" + i32ToStr(mintFactCallOf(r)) + " s=" + i32ToStr(s))
+      return false
+    }
+    if !inLam && i32ListHas(ftComposeDecided, s) {
       const sc = mintFactScopeOf(r)
       const key = acKeyNoFs(
         mintScopeFnOf(sc),
@@ -1025,6 +1095,13 @@ export function arrowComposeVerify(): boolean {
         ?? -1
       if k < 0 || !i32ListEq(arrowComposedRsOf(k), mintFactRsOf(r)) {
         elabLateExtra.push("DBG miss " + key + "#" + acNodeCanon(mintFactCallOf(r), mintScopeFnOf(sc)) + "#" + i32ToStr(s) + " k=" + i32ToStr(k) + " mint=" + acRsStr(mintFactRsOf(r)) + " comp=" + (if k >= 0 { acRsStr(arrowComposedRsOf(k)) } else { "-" }))
+        let raw = ""
+        let ri = 0
+        while ri < mintScopeNamesOf(sc).length {
+          raw = raw + mintScopeNamesOf(sc)[ri] + "=" + elabCanonStr(mintScopeTysOf(sc)[ri], []) + ";"
+          ri = ri + 1
+        }
+        elabLateExtra.push("DBG raw " + raw)
         const md = mintScopeFnOf(sc)
         const mdn = nodeAt(md)
         elabLateExtra.push("DBG mdecl " + i32ToStr(md) + " name=" + (if mdn is FuncDecl { mdn.fnName } else { "?" }) + " tpl=" + i32ToStr(instTemplateOf(md)) + " canon=" + i32ToStr(idCanon(md)) + " src=" + i32ToStr(nodeSrcOf(md)))
