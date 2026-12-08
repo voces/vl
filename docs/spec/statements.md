@@ -722,7 +722,11 @@ print(v) // prints 5
 
 <a id="s7-1"></a>**S7.1** `match s { p => e, … }` runs the first arm whose pattern matches `s`. There is no
 fallthrough. Arms are separated by a comma or a newline. An arm's body is an expression or
-a block. `s` is evaluated once.
+a block. `s` is evaluated once. In an arm, `s` reads at the facts of its patterns matching and of
+every earlier arm's failing, as an `if` chain testing them in order gives them: a literal pattern
+`p` as `s == p` ([narrowing.md §N2.3](narrowing.md#n2-3)), a type pattern `T` as `s is T`
+([narrowing.md §N2.2](narrowing.md#n2-2)), and `_` the earlier arms' failing alone. Where `s` is
+a record's literal-typed field, the record narrows with it ([narrowing.md §N2.4](narrowing.md#n2-4)).
 
 ```vl
 let n = 0
@@ -732,6 +736,20 @@ match next() {
   _ => print("other")
 }
 print(n) // prints one, 1
+```
+
+```vl
+type M = { kind: "m", x: i32 }
+type Q = { kind: "q" }
+type R = { kind: "r", y: i32 }
+function f(c: M | Q | R): i32 {
+  return match c.kind {
+    "m" => c.x
+    "q" => 0
+    _ => c.y
+  }
+}
+print(f({ kind: "r", y: 7 })) // prints 7
 ```
 
 <a id="s7-2"></a>**S7.2** The scrutinee is a union, an integer, a string or a `boolean` ([types.md §T3.2](types.md#t3-2)). A

@@ -351,6 +351,10 @@ function checkMatchIntArms(
   const nArms = n.matchArmStart.length
   let ai = 0
   while ai < nArms {
+    const prior: boolean[] = []
+    for k in setKeys { prior.push(claimed.has(k)) }
+    const nulPrior = nulCovered
+    const badPrior = sawBadPat
     let pj = 0
     while pj < n.matchArmCount[ai] {
       const patIx = n.matchPats[n.matchArmStart[ai] + pj]
@@ -399,18 +403,21 @@ function checkMatchIntArms(
       )
     }
     const body = n.matchBodies[ai]
-    // Over a literal set the `_` arm sees the scrutinee narrowed to the members left (D5284).
     const restNm: i32[] = []
     const restTy: i32[] = []
-    if setKeys.length > 0 && ai == wildArm && n.matchArmCount[ai] == 1 {
-      const consumed: i32[] = []
-      let si = 0
-      while si < setKeys.length {
-        if claimed.has(setKeys[si]) { consumed.push(setTys[si]) }
-        si = si + 1
-      }
-      if nulCovered { consumed.push(TY_NULL) }
-      matchRestNarrows(n.matchScrut, consumed, restNm, restTy)
+    if setKeys.length > 0 && sawBadPat == badPrior {
+      const now: boolean[] = []
+      for k in setKeys { now.push(claimed.has(k)) }
+      const removed = matchArmRemoved(
+        setTys,
+        prior,
+        now,
+        ai == wildArm,
+        setNul,
+        nulPrior,
+        nulCovered,
+      )
+      matchRestNarrows(n.matchScrut, removed, restNm, restTy)
     }
     let restEnt: i32[] = []
     if restNm.length > 0 {
@@ -1547,18 +1554,33 @@ function matchWildLastAt(n: MatchExpr, ai: i32, wildArm: i32) {
   }
 }
 
-// The types the arms before the `_` consumed: each member `covered` marks, and `null` when
-// `nulCovered`. The `_` arm's scrutinee is narrowed to what remains (D5284).
-function matchConsumedTys(st: i32, covered: i32[], nulCovered: boolean): i32[] {
+// The members of literal set `memTys` an arm's path does not take, which its fact removes from the
+// scrutinee (spec S7.4): those an earlier arm took (`prior`) and, but for a `_` arm, those it does
+// not name (`now`); `null` alike where `nul`. Empty when the arm takes nothing.
+function matchArmRemoved(
+  memTys: i32[],
+  prior: boolean[],
+  now: boolean[],
+  wild: boolean,
+  nul: boolean,
+  nulPrior: boolean,
+  nulNow: boolean,
+): i32[] {
   const out: i32[] = []
-  const tys = matchLitSetTys(st, "str")
+  let took = false
   let i = 0
-  while i < tys.length && i < covered.length {
-    if covered[i] == 1 { out.push(tys[i]) }
+  while i < memTys.length && i < prior.length {
+    if !prior[i] && (wild || now[i]) {
+      took = true
+    } else {
+      out.push(memTys[i])
+    }
     i = i + 1
   }
-  if nulCovered { out.push(TY_NULL) }
-  return out
+  if nul {
+    if !nulPrior && (wild || nulNow) { took = true } else { out.push(TY_NULL) }
+  }
+  return if took { out } else { [] }
 }
 
 // A literal union's arms: each pattern is a member string, `null` on a nullable set, a
@@ -1590,6 +1612,10 @@ function checkMatchLitUnionArms(
   const join = matchJoinBegin(ix)
   let ai = 0
   while ai < n.matchArmStart.length {
+    const prior: boolean[] = []
+    for c in covered { prior.push(c == 1) }
+    const nulPrior = nulCovered
+    const badPrior = sawBadPat
     // Patterns of arm `ai`.
     let pj = 0
     while pj < n.matchArmCount[ai] {
@@ -1653,9 +1679,19 @@ function checkMatchLitUnionArms(
     const body = n.matchBodies[ai]
     const restNm: i32[] = []
     const restTy: i32[] = []
-    if ai == wildArm && n.matchArmCount[ai] == 1 {
-      const consumed = matchConsumedTys(st, covered, nulCovered)
-      matchRestNarrows(n.matchScrut, consumed, restNm, restTy)
+    if sawBadPat == badPrior {
+      const now: boolean[] = []
+      for c in covered { now.push(c == 1) }
+      const removed = matchArmRemoved(
+        matchLitSetTys(st, "str"),
+        prior,
+        now,
+        ai == wildArm,
+        nulLit,
+        nulPrior,
+        nulCovered,
+      )
+      matchRestNarrows(n.matchScrut, removed, restNm, restTy)
     }
     let restEnt: i32[] = []
     if restNm.length > 0 {
