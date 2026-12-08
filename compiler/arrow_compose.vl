@@ -355,7 +355,11 @@ function acInstFacts(q: i32) {
         acNames[q],
         acTys[q],
       )
-      const st = fnTagSetOfTy(acHeldTyOf(parenPeelIx(hn.callFn), ct))
+      const st = acStorageSet(
+        parenPeelIx(hn.callFn),
+        fnTagSetOfTy(acHeldTyOf(parenPeelIx(hn.callFn), ct)),
+        fnTagSetOfTy(ct),
+      )
       if st >= 0 && acCalleeLost(parenPeelIx(hn.callFn)) {
         for m in fnTagMembers(st) { acLostMs.push(m) }
       }
@@ -369,7 +373,7 @@ function acInstFacts(q: i32) {
           if a < 0 || !arrowKeyClosed(a, []) { closed = false }
         }
         const rs = if !closed { [] } else if arrowNamedMembers(st) { acRsAt(st, args) } else { acLamRsAt(st, args, q) }
-        elabLateExtra.push("DBG fact q=" + i32ToStr(q) + " d=" + i32ToStr(d) + " call=" + i32ToStr(x) + " st=" + i32ToStr(st) + " closed=" + (if closed { "y" } else { "n" }) + " rs=" + acRsStr(rs))
+        elabLateExtra.push("DBG fact ctset=" + i32ToStr(fnTagSetOfTy(ct)) + " q=" + i32ToStr(q) + " d=" + i32ToStr(d) + " call=" + i32ToStr(x) + " st=" + i32ToStr(st) + " closed=" + (if closed { "y" } else { "n" }) + " rs=" + acRsStr(rs))
         if inLam && !closed {
         } else if rs.length > 0 {
           arrowComposedFactNote(q, idCanon(x), st, rs)
@@ -411,6 +415,25 @@ function acRsAt(s: i32, args: i32[]): i32[] {
     rs.push(r)
   }
   return rs
+}
+
+// The set a call through callee `x` dispatches on: `held`, what the join holds there, where `x`
+// reads a parameter, which the elaboration binds per instance; else the check's storage set
+// `own`, which must hold every member the join does, or the call is left open (-1).
+function acStorageSet(x: i32, held: i32, own: i32): i32 {
+  if held < 0 || own < 0 || held == own { return held }
+  const n = nodeAt(x)
+  const root = if n is Index { parenPeelIx(n.idxArr) } else { x }
+  const rd = if nodeAt(root) is Ident { identDeclOf(root) } else { -1 }
+  if rd >= 0 && nodeAt(rd) is Param { return held }
+  for m in fnTagMembers(held) {
+    if !i32ListHas(fnTagMembers(own), m) {
+      arrowComposedOpenNote(held)
+      arrowComposedOpenNote(own)
+      return 0 - 1
+    }
+  }
+  return own
 }
 
 // Lambda set `s`'s results at closed argument types `args` in instance `q`, whose binding types
@@ -669,10 +692,34 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
     }
     for c in nodeChildren(x) { xs.push(c) }
   }
+  // A parameter that is one value of a binding or list holding two or more values holds what
+  // that binding or list holds, as the elaboration retypes it at the wider set (kinds 3 and 4: the
+  // value is a binding, its whole or its elements).
+  const nv: {[string]: i32} = Map()
+  let i = 0
+  while i < ek.length {
+    const nk = acEdgeKey(ek[i], eb[i])
+    nv[nk] = (nv[nk] ?? 0) + 1
+    i = i + 1
+  }
+  const ne = ek.length
+  const own: {[i32]: i32[]} = Map()
+  for p0 in ps { own[p0] = acHeld[p0] ?? [] }
+  i = 0
+  while i < ne {
+    const v = ev[i]
+    const pd = if ek[i] != 2 && v >= 0 && v < P.nodes.length && nodeAt(v) is Ident { identDeclOf(v) } else { -1 }
+    if i32ListHas(ps, pd) && (nv[acEdgeKey(ek[i], eb[i])] ?? 0) >= 2 {
+      ek.push(if ek[i] == 0 { 3 } else { 4 })
+      eb.push(pd)
+      ev.push(eb[i])
+    }
+    i = i + 1
+  }
   // A binding with an edge holds what its edges join; one with none, and no seed, is not followed.
   let e0 = 0
   while e0 < ek.length {
-    if ek[e0] == 0 { acJoinedH[eb[e0]] = true } else { acJoinedE[eb[e0]] = true }
+    if acHeldEdge(ek[e0]) { acJoinedH[eb[e0]] = true } else { acJoinedE[eb[e0]] = true }
     e0 = e0 + 1
   }
   // To a fixpoint: members and lost bindings only grow, so it ends.
@@ -682,21 +729,22 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
     let i = 0
     while i < ek.length {
       const b = eb[i]
-      const isLost = if ek[i] == 0 { lostH[b] ?? false } else { lostE[b] ?? false }
+      const held = acHeldEdge(ek[i])
+      const isLost = if held { lostH[b] ?? false } else { lostE[b] ?? false }
       if !isLost {
-        const ms = if ek[i] == 2 { acValueElems(ev[i]) } else { acValueMembers(ev[i]) }
+        const ms = acEdgeMembers(ek[i], ev[i])
         if ms.length == 1 && ms[0] < 0 {
-          if ek[i] == 0 { lostH[b] = true } else { lostE[b] = true }
+          if held { lostH[b] = true } else { lostE[b] = true }
           grew = true
         } else {
-          const cur = if ek[i] == 0 { acHeld[b] ?? [] } else { acElem[b] ?? [] }
+          const cur = if held { acHeld[b] ?? [] } else { acElem[b] ?? [] }
           for m in ms {
             if !i32ListHas(cur, m) {
               cur.push(m)
               grew = true
             }
           }
-          if ek[i] == 0 { acHeld[b] = cur } else { acElem[b] = cur }
+          if held { acHeld[b] = cur } else { acElem[b] = cur }
         }
       }
       i = i + 1
@@ -710,21 +758,14 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
     acElem.delete(b)
     acLostE[b] = true
   }
-  // A parameter that is one value of a binding or list holding two or more is its seed.
-  const nv: {[string]: i32} = Map()
-  let i = 0
-  while i < ek.length {
-    const nk = acEdgeKey(ek[i], eb[i])
-    nv[nk] = (nv[nk] ?? 0) + 1
-    i = i + 1
-  }
+  // Such a parameter is the binding's seed.
   i = 0
-  while i < ek.length {
+  while i < ne {
     const v = ev[i]
     const pd = if v >= 0 && v < P.nodes.length && nodeAt(v) is Ident { identDeclOf(v) } else { -1 }
     const pj = if ek[i] == 2 { 0 - 1 } else { i32ListIndexOf(ps, pd) }
     const ms = if ek[i] == 0 { acHeld[eb[i]] ?? [] } else { acElem[eb[i]] ?? [] }
-    const hs = acHeld[pd] ?? []
+    const hs = own[pd] ?? []
     if pj >= 0 && ms.length > 0 && hs.length > 0 && (nv[acEdgeKey(ek[i], eb[i])] ?? 0) >= 2 {
       const ws = fnTagSetOfMembers(arrowSortedIds(ms))
       // The parameter holds, per call, that call's argument set.
@@ -756,6 +797,17 @@ function acValueMembers(v: i32): i32[] {
   if n is ArrayLit { return [] }
   if n is Call { return acCallMembers(n) }
   return [0 - 1]
+}
+
+// Whether an edge of kind `k` writes its binding whole (else its elements).
+function acHeldEdge(k: i32): boolean { return k == 0 || k == 3 || k == 4 }
+
+// The members edge value `v` of kind `k` carries under the instance in hand.
+function acEdgeMembers(k: i32, v: i32): i32[] {
+  if k == 2 { return acValueElems(v) }
+  if k == 3 { return acSoFar(v, false) }
+  if k == 4 { return acSoFar(v, true) }
+  return acValueMembers(v)
 }
 
 // The count key of an edge of kind `k` into binding `b`: the binding, or its elements.
