@@ -1,0 +1,742 @@
+// `-O`/`-O3` STORE A NEVER-WRITTEN SMALL RECORD INLINE IN ITS PARENT'S FIELDS (sunpa SP-039;
+// docs/internals/inline-records-design.md, slice S1).
+//
+// The inline-record step (the compiler's `optInlineRewrite`) replaces a struct field holding
+// a record nobody writes with the record's own fields. Pinned here, per fixture at `-O`, by
+// OUTPUT: every optimized module prints the fixture's `@log` lines, because a field index that
+// shifted wrongly can still validate. `-O3` changes only binaryen's passes after the step, so it
+// rebuilds only the `melts` kinds, whose allocation count is binaryen's to keep. The
+// `$VL_INLINE_EXPLAIN` reasons in EXPLAIN are read off the builds below. And per fixture kind:
+//
+// * `melts`: `struct.new` sites left in function bodies equal the fixture's `@allocs`, and its
+//   CONTROL, the same rung with the step off (`$VL_OPT_NO_INLINE`), has more;
+// * `grid`: proof rows (a read is a copy taken at the read, stores through every position,
+//   width-subtyped parents). Also built with `$VL_INLINE_REBOX` (inline even where a read
+//   re-boxes) and with `$VL_INLINE_SPILL` too (take every store apart at the store), and in
+//   those the step must have inlined something, so the re-box and spill paths are graded;
+// * `kept`: a disqualifier (a write, a nullable field, a subtype, an export's signature naming
+//   the record) leaves the step nothing to do, even with `$VL_INLINE_REBOX`;
+// * `stable`: the record reaches an export only through a field, an element or a union box,
+//   which JS cannot read: inlined by default (with `$VL_INLINE_REBOX`, so a whole read does not
+//   decide it), and kept under `--stable-layout` (owner ruling 2026-10-05,
+//   inline-records-design.md §6 Q2).
+//
+// Slice S2 (D3681) flattens a LIST of such records into one array of their fields, and its
+// kinds read `$VL_OPT_FLAT_DUMP` where S1's read `$VL_OPT_INLINE_DUMP`:
+//
+// * `flat-melts`: as `melts`, with the control `$VL_OPT_NO_FLAT` (`flat-held-locals`: whole
+//   reads held in locals the multi-value step scalarizes, D3736);
+// * `flat-grid`: every list op, forced by `$VL_INLINE_REBOX` and then `$VL_INLINE_SPILL`;
+// * `flat-kept`: a disqualifier (a null element, a written field, a `filled` list) leaves every
+//   list boxed, even with `$VL_INLINE_REBOX`;
+// * `flat-stable`: an export hands JS the list: flattened by default, kept under
+//   `--stable-layout`;
+// * `flat-costly`: the cost rule keeps a list read far more than it is written boxed, or one
+//   whose held reads the multi-value step would not take apart (D3736), and
+//   `$VL_INLINE_REBOX` flattens it.
+//
+
+import { fail, it } from "std:test"
+import { IoError, pathExists, readFile } from "std:fs"
+import { EnvOverride } from "std:process"
+import { endsWith, split, startsWith } from "std:str"
+import { includes } from "std:array"
+import { binaryen, mustRun, scratchDir } from "../vl/support/harness"
+import { count } from "./support/dis"
+import { findGlob } from "./support/glob"
+import { listAfter, same, show } from "./support/calls"
+import { Ran, logsOf, readText, root, vlRun } from "./support/release"
+
+const DIR = root() + "/tests/fixtures/opt-inline"
+
+type Fixture = { name: string, kind: string }
+
+const FIXTURES: Fixture[] = [
+  { name: "stored-fields", kind: "melts" },
+  { name: "global-initializer", kind: "melts" },
+  { name: "proof-rows", kind: "grid" },
+  { name: "width-subtyped", kind: "grid" },
+  { name: "global-initializer-aliases", kind: "grid" },
+  { name: "kept-identity-module-scope", kind: "grid" },
+  { name: "kept-written", kind: "kept" },
+  { name: "kept-nullable", kind: "kept" },
+  { name: "kept-subtype", kind: "kept" },
+  { name: "kept-component-written", kind: "kept" },
+  { name: "kept-identity", kind: "kept" },
+  { name: "kept-export", kind: "kept" },
+  { name: "kept-export-nullable", kind: "kept" },
+  { name: "stable-reached-export", kind: "stable" },
+  {
+    name: "stable-export-union-parent",
+    kind: "stable",
+  },
+  {
+    name: "stable-export-union-record",
+    kind: "stable",
+  },
+  { name: "stable-export-union-list", kind: "stable" },
+  {
+    name: "stable-export-union-holder",
+    kind: "stable",
+  },
+  { name: "stable-export-union-map", kind: "stable" },
+  {
+    name: "stable-export-union-beside-prefix-root",
+    kind: "stable",
+  },
+  { name: "flat-melts", kind: "flat-melts" },
+  { name: "flat-held-locals", kind: "flat-melts" },
+  { name: "flat-grid", kind: "flat-grid" },
+  { name: "flat-kept-nullable", kind: "flat-kept" },
+  { name: "flat-kept-written", kind: "flat-kept" },
+  { name: "flat-kept-filled", kind: "flat-kept" },
+  { name: "flat-stable-export", kind: "flat-stable" },
+  { name: "flat-costly", kind: "flat-costly" },
+  {
+    name: "flat-costly-unscalarized",
+    kind: "flat-costly",
+  },
+  {
+    name: "flat-costly-self-copy",
+    kind: "flat-costly",
+  },
+  { name: "flat-costly-replan", kind: "flat-costly" },
+]
+
+// `$VL_INLINE_EXPLAIN` names, per record and per field, why it was or was not inlined: the
+// reason a fixture's `-O` build gives, keyed `<fixture>` for its default build and
+// `<fixture> --stable-layout` for its `--stable-layout` one. `#` stands for digits, `~` for
+// any run of text on the line (`support/glob.vl`). A record with a width subtype is no
+// candidate at all (the scan's `hasSub`), so `kept-subtype` finds nothing to decide; at module
+// scope the closure captures only globals, so `kept-identity-module-scope` is kept by its
+// whole reads rather than its identity.
+type Reason = { key: string, pat: string }
+
+const EXPLAIN: Reason[] = [
+  {
+    key: "stored-fields",
+    pat: "type # field # (type #): inlined; 2 store(s)",
+  },
+  {
+    key: "global-initializer",
+    pat: "type # field 1 (type #): inlined; 1 store(s) (1 taken apart at the producer",
+  },
+  {
+    key: "kept-written",
+    pat: "refused: its fields are written (struct.set",
+  },
+  {
+    key: "kept-component-written",
+    pat: "refused: type #, in its subtyping component, is written (struct.set",
+  },
+  {
+    key: "kept-subtype",
+    pat: "step skipped: no struct field or array element holds a leaf record",
+  },
+  {
+    key: "kept-nullable",
+    pat: "not inlined: a value whose type admits null is stored into it",
+  },
+  {
+    key: "kept-identity",
+    pat: "refused: its identity is observable (ref.eq or extern.convert_any in ",
+  },
+  {
+    key: "kept-identity-module-scope",
+    pat: "not inlined: 1 of its 2 read(s) take the whole record",
+  },
+  {
+    key: "kept-export",
+    pat: "refused: a value of it can cross the module boundary (export ",
+  },
+  {
+    key: "kept-export-nullable",
+    pat: "refused: a value of it can cross the module boundary (export origin)",
+  },
+  {
+    key: "stable-reached-export --stable-layout",
+    pat: "refused: a value of it can cross the module boundary (it is stored as an abstract reference ~ export either)",
+  },
+  {
+    key: "stable-export-union-record",
+    pat: "type # field # (type #): inlined",
+  },
+  {
+    key: "stable-export-union-beside-prefix-root",
+    pat: "type # field # (type #): inlined",
+  },
+  {
+    key: "stable-export-union-beside-prefix-root --stable-layout",
+    pat: "refused: a value of it can cross the module boundary (it is stored as an abstract reference ~ export either)",
+  },
+  {
+    key: "stable-export-union-parent --stable-layout",
+    pat: "can cross the module boundary (it is stored as an abstract reference",
+  },
+  {
+    key: "stable-export-union-record --stable-layout",
+    pat: "refused: a value of it can cross the module boundary (it is stored as an abstract reference",
+  },
+  {
+    key: "proof-rows",
+    pat: "not inlined: # of its # read(s) take the whole record",
+  },
+  {
+    key: "flat-melts",
+    pat: "array type # (of type #): flattened; 3 store(s) (3 taken apart at the producer",
+  },
+  {
+    key: "flat-kept-nullable",
+    pat: "array type # (of type #): not flattened: a value whose type admits null is stored into it (array.set",
+  },
+  {
+    key: "flat-kept-written",
+    pat: "not flattened: its element type # is refused: its fields are written",
+  },
+  {
+    key: "flat-kept-filled",
+    pat: "not flattened: an array.new fills it from one shared value",
+  },
+  {
+    key: "flat-stable-export --stable-layout",
+    pat: "not flattened: its element type # is refused: a value of it can cross the module boundary (export grab)",
+  },
+  {
+    key: "flat-costly",
+    pat: "not flattened: its reads (14 of a field, 0 of a whole element) are more than 6 whole elements' worth per store",
+  },
+  {
+    key: "flat-costly-replan",
+    pat: "not flattened: 1 of its 1 element read(s) take the whole element ~(the multi-value step would not take its held reads apart)",
+  },
+  {
+    key: "flat-grid",
+    pat: "not flattened: # of its # element read(s) take the whole element",
+  },
+]
+
+// The kinds whose fixtures are built under `--stable-layout`.
+const STABLE_BUILT = ["stable", "flat-stable"]
+
+function reasonFor(spec: string): string | null {
+  for r in EXPLAIN {
+    if r.key == spec { return r.pat }
+  }
+  return null
+}
+
+// `struct.new` sites in function bodies: a global's initializer runs once and is not counted.
+function allocations(wat: string): i32 {
+  let inFunc = false
+  let n = 0
+  for line in split(wat, "\n") {
+    if startsWith(line, " (") { inFunc = startsWith(line, " (func ") }
+    if inFunc { n = n + count(line, "(struct.new") }
+  }
+  return n
+}
+
+function linesOf(out: string): string[] {
+  const lines = split(out, "\n")
+  if lines.length > 0 && lines[lines.length - 1] == "" { lines.pop() }
+  return lines
+}
+
+// The `// @allocs <n>` of a fixture, -1 when it names none.
+function allocsOf(src: string): i32 {
+  for line in split(src, "\n") {
+    if startsWith(line, "// @allocs ") {
+      let n = 0
+      for i in 11 until line.length { n = n * 10 + (line[i] - 48) }
+      return n
+    }
+  }
+  return -1
+}
+
+function features(): string[] {
+  return listAfter(
+    readText(root() + "/scripts/vl-host/src/main.rs"),
+    "const BINARYEN_FEATURES: &[&str] = &[",
+  )
+}
+
+function exists(path: string): boolean {
+  const e = pathExists(path)
+  return e is boolean && e
+}
+
+function bytesOf(path: string): u8[] {
+  const b = readFile(path)
+  if b is IoError { fail("could not read " + path + ": " + b.msg) }
+  return b
+}
+
+function sameBytes(a: u8[], b: u8[]): boolean {
+  if a.length != b.length { return false }
+  for i in 0 until a.length {
+    if a[i] != b[i] { return false }
+  }
+  return true
+}
+
+function set(name: string, value: string): EnvOverride {
+  return { name: name, value: value }
+}
+
+// Whether some line of `text` starts with `prefix`.
+function hasLine(text: string, prefix: string): boolean {
+  for line in split(text, "\n") {
+    if startsWith(line, prefix) { return true }
+  }
+  return false
+}
+
+// What a build left: the module it wrote, and whether each step wrote its dump.
+type Built = { out: string, inlined: boolean, flat: boolean }
+
+// Whether the unoptimized build still prints the `@log` lines, which tells a stale fixture
+// from a wrong step; asked only once an optimized module prints something else.
+function plainSays(src: string, dir: string, logs: string[]): string {
+  const plain = dir + "/plain.wasm"
+  const b0 = vlRun(["build", src, "-o", plain], [])
+  if b0.code != 0 { return "the plain vl build fails too: " + b0.err }
+  const r0 = vlRun(["run", plain], [])
+  const got0 = linesOf(r0.out)
+  if r0.code == 0 && same(got0, logs) {
+    return "the unoptimized build prints the @log lines"
+  }
+  return "the unoptimized build prints "
+    + show(got0)
+    + " rc=\{r0.code}: the fixture is stale"
+}
+
+// One build of `fx` at `rung` under `env` and `flags`: graded by output, and by its EXPLAIN
+// reason if it has one; reports whether each step wrote its module.
+function built(
+  fx: string,
+  src: string,
+  dir: string,
+  logs: string[],
+  rung: string,
+  tag: string,
+  env: EnvOverride[],
+  flags: string[],
+): Built {
+  let spec = fx
+  if flags.includes("--stable-layout") { spec = fx + " --stable-layout" }
+  const out = dir + "/m" + rung + "-" + tag + ".wasm"
+  const dump = dir + "/step" + rung + "-" + tag + ".wasm"
+  const flatDump = dir + "/flat" + rung + "-" + tag + ".wasm"
+  let explain: string | null = null
+  if rung == "-O" && (tag == "step" || tag == "stable") {
+    explain = reasonFor(spec)
+  }
+  const args = ["build", src, rung]
+  for f in flags { args.push(f) }
+  args.push("-o")
+  args.push(out)
+  const edits = [
+    set("VL_OPT_INLINE_DUMP", dump),
+    set("VL_OPT_FLAT_DUMP", flatDump),
+  ]
+  if explain is string { edits.push(set("VL_INLINE_EXPLAIN", "1")) }
+  for e in env { edits.push(e) }
+  const b = vlRun(args, edits)
+  if b.code != 0 {
+    fail(fx + " " + rung + " " + tag + ": vl build failed: " + b.err)
+  }
+  if explain is string && !findGlob(b.err, explain) {
+    fail(
+      spec + ": VL_INLINE_EXPLAIN\n  want: " + explain + "\n  got:  " + b.err,
+    )
+  }
+  const r = vlRun(["run", out], [])
+  const got = linesOf(r.out)
+  if r.code != 0 || !same(got, logs) {
+    fail(
+      fx
+        + " "
+        + rung
+        + " "
+        + tag
+        + ": the optimized module prints something else\n"
+        + "  want: "
+        + show(logs)
+        + "\n  got:  "
+        + show(got)
+        + " rc=\{r.code} "
+        + r.err
+        + "\n  "
+        + plainSays(src, dir, logs),
+    )
+  }
+  return { out: out, inlined: exists(dump), flat: exists(flatDump) }
+}
+
+// `struct.new` sites left in a built module's function bodies.
+function countOf(b: Built): i32 {
+  const args = [b.out]
+  for f in features() { args.push(f) }
+  return allocations(mustRun(binaryen("wasm-dis"), args))
+}
+
+const REBOX = [set("VL_INLINE_REBOX", "1")]
+const SPILL = [set("VL_INLINE_REBOX", "1"), set("VL_INLINE_SPILL", "1")]
+
+for f in FIXTURES {
+  it(
+    "native-release: a never-written record is stored inline — \{f.name}",
+    () => {
+      const fx = f.name
+      const want = f.kind
+      const src = DIR + "/" + fx + ".vl"
+      const text = readText(src)
+      const logs = logsOf(text)
+      const allocs = allocsOf(text)
+      const dir = scratchDir("release-inline-" + fx)
+      const none: string[] = []
+      if want == "melts" || want == "flat-melts" {
+        const o3 = built(fx, src, dir, logs, "-O3", "step", [], none)
+        if !(if want == "melts" { o3.inlined } else { o3.flat }) {
+          fail(fx + " -O3: the step left the module")
+        }
+        const n = countOf(o3)
+        if n != allocs {
+          fail(
+            fx + " -O3: \{n} struct.new left in function bodies, want \{allocs}",
+          )
+        }
+      }
+      const rung = "-O"
+      const step = built(fx, src, dir, logs, rung, "step", [], none)
+      if want == "melts" {
+        if !step.inlined {
+          fail(fx + " " + rung + ": the step inlined no field")
+        }
+        const n = countOf(step)
+        if n != allocs {
+          fail(
+            fx
+              + " "
+              + rung
+              + ": \{n} struct.new left in function bodies\n"
+              + "  want: \{allocs} — every store and read here is of a record held inline",
+          )
+        }
+        const off = built(
+          fx,
+          src,
+          dir,
+          logs,
+          rung,
+          "off",
+          [set("VL_OPT_NO_INLINE", "1")],
+          none,
+        )
+        const offN = countOf(off)
+        if offN <= n {
+          fail(
+            fx
+              + " "
+              + rung
+              + ": with the step off \{offN} struct.new are left, not more than "
+              + "with it (\{n}): the fixture no longer exercises the step",
+          )
+        }
+      }
+      if want == "grid" {
+        if !built(fx, src, dir, logs, rung, "rebox", REBOX, none).inlined {
+          fail(fx + " " + rung + " rebox: the step inlined no field")
+        }
+        if !built(fx, src, dir, logs, rung, "spill", SPILL, none).inlined {
+          fail(fx + " " + rung + " spill: the step inlined no field")
+        }
+      }
+      if want == "kept" {
+        const forced = built(fx, src, dir, logs, rung, "rebox", REBOX, none)
+        if step.inlined || forced.inlined {
+          fail(
+            fx
+              + " "
+              + rung
+              + ": the step inlined a field a disqualifier should keep boxed",
+          )
+        }
+      }
+      if want == "stable" {
+        const open = built(fx, src, dir, logs, rung, "rebox", REBOX, none)
+        if !open.inlined {
+          fail(
+            fx
+              + " "
+              + rung
+              + ": the step inlined no field, though no signature names the record",
+          )
+        }
+        const stable = built(
+          fx,
+          src,
+          dir,
+          logs,
+          rung,
+          "stable",
+          [],
+          ["--stable-layout"],
+        )
+        if stable.inlined {
+          fail(
+            fx
+              + " "
+              + rung
+              + ": under --stable-layout the step inlined a field an export reaches",
+          )
+        }
+      }
+      if want == "flat-melts" {
+        if !step.flat { fail(fx + " " + rung + ": the step flattened no list") }
+        const n = countOf(step)
+        if n != allocs {
+          fail(
+            fx
+              + " "
+              + rung
+              + ": \{n} struct.new left in function bodies\n"
+              + "  want: \{allocs} — every list here holds its elements' fields",
+          )
+        }
+        const off = built(
+          fx,
+          src,
+          dir,
+          logs,
+          rung,
+          "off",
+          [set("VL_OPT_NO_FLAT", "1")],
+          none,
+        )
+        const offN = countOf(off)
+        if offN <= n {
+          fail(
+            fx
+              + " "
+              + rung
+              + ": with no list flattened \{offN} struct.new are left, not "
+              + "more than with it (\{n}): the fixture no longer exercises the step",
+          )
+        }
+      }
+      if want == "flat-grid" {
+        if !built(fx, src, dir, logs, rung, "rebox", REBOX, none).flat {
+          fail(fx + " " + rung + " rebox: the step flattened no list")
+        }
+        if !built(fx, src, dir, logs, rung, "spill", SPILL, none).flat {
+          fail(fx + " " + rung + " spill: the step flattened no list")
+        }
+      }
+      if want == "flat-kept" {
+        const forced = built(fx, src, dir, logs, rung, "rebox", REBOX, none)
+        if step.flat || forced.flat {
+          fail(
+            fx
+              + " "
+              + rung
+              + ": the step flattened a list a disqualifier should keep boxed",
+          )
+        }
+      }
+      if want == "flat-stable" {
+        if !step.flat {
+          fail(
+            fx
+              + " "
+              + rung
+              + ": the step flattened no list, though no signature names the record",
+          )
+        }
+        const stable = built(
+          fx,
+          src,
+          dir,
+          logs,
+          rung,
+          "stable",
+          [],
+          ["--stable-layout"],
+        )
+        if stable.flat {
+          fail(
+            fx
+              + " "
+              + rung
+              + ": under --stable-layout the step flattened a list an export reaches",
+          )
+        }
+      }
+      if want == "flat-costly" {
+        const forced = built(fx, src, dir, logs, rung, "rebox", REBOX, none)
+        if step.flat || !forced.flat {
+          fail(
+            fx
+              + " "
+              + rung
+              + ": want the list boxed by the cost rule and flattened under "
+              + "VL_INLINE_REBOX; got \{step.flat} and \{forced.flat}",
+          )
+        }
+      }
+    },
+  )
+}
+
+// Every EXPLAIN reason names a build the fixtures make: a fixture in FIXTURES, and the
+// `--stable-layout` build only of a kind that has one.
+it(
+  "native-release: every VL_INLINE_EXPLAIN reason names a fixture build",
+  () => {
+    for r in EXPLAIN {
+      const parts = split(r.key, " ")
+      let kind = "none"
+      for f in FIXTURES {
+        if f.name == parts[0] { kind = f.kind }
+      }
+      let ok = kind != "none"
+      if parts.length == 2 {
+        ok = ok && parts[1] == "--stable-layout" && STABLE_BUILT.includes(kind)
+      } else if parts.length != 1 {
+        ok = false
+      }
+      if !ok {
+        fail(
+          "EXPLAIN \"" + r.key + "\": want a fixture build, got kind " + kind,
+        )
+      }
+    }
+  },
+)
+
+// The compiler's census (`optInline`, docs/internals/optimizer-in-vl.md rung R6a) decides,
+// from the type and name sections, that a module holds nothing to inline. `$VL_INLINE_FAULT=1`,
+// which makes the census skip every module, is the control that it is consulted: a fixture
+// the step inlines is then left alone.
+it(
+  "native-release: the compiler's census skips a module with nothing to inline",
+  () => {
+    const dir = scratchDir("release-inline-census")
+    const skip = "inline-explain: step skipped: no struct field or array element holds a leaf record"
+    const plain = root() + "/tests/cases/arith/float-remainder-f32.vl"
+    const b = vlRun(
+      ["build", plain, "-O", "-o", dir + "/out.wasm"],
+      [set("VL_INLINE_EXPLAIN", "1")],
+    )
+    if b.code != 0 || !hasLine(b.err, skip) {
+      fail(plain + ": want the census's skip line, got: " + b.err)
+    }
+    const faulted = vlRun(
+      [
+        "build",
+        DIR + "/stored-fields.vl",
+        "-O",
+        "-o",
+        dir + "/out.wasm",
+      ],
+      [set("VL_INLINE_EXPLAIN", "1"), set("VL_INLINE_FAULT", "1")],
+    )
+    if faulted.code != 0
+      || !hasLine(faulted.err, skip)
+      || count(faulted.err, ": inlined;") > 0 {
+      fail("VL_INLINE_FAULT=1: want the step skipped, got: " + faulted.err)
+    }
+  },
+)
+
+// A build of `src` at `-O` with the explain log and the step's dump at `dump`, under `fault`.
+function faultBuild(
+  src: string,
+  out: string,
+  dump: string,
+  dumpVar: string,
+  fault: string | null,
+): Ran {
+  const edits = [set("VL_INLINE_EXPLAIN", "1"), set(dumpVar, dump)]
+  if fault is string { edits.push(set("VL_INLINE_FAULT", fault)) }
+  return vlRun(["build", src, "-O", "-o", out], edits)
+}
+
+// The compiler's record-field step (`optInlineRewrite`, rungs R6b to R6d) decides which fields
+// to inline and writes the module. `$VL_INLINE_FAULT=2`, which refuses every field, is the
+// control that the decision is consulted, and 3, which ends each rewritten body's locals with
+// an empty entry (a valid module with other bytes), that the module written is the compiler's.
+it(
+  "native-release: the compiler's inline-record rewrite is the module written",
+  () => {
+    const dir = scratchDir("release-inline-rewrite")
+    const src = DIR + "/stored-fields.vl"
+    const out = dir + "/out.wasm"
+    const dv = "VL_OPT_INLINE_DUMP"
+    const faulted = faultBuild(src, out, dir + "/refused.wasm", dv, "2")
+    if faulted.code != 0
+      || count(faulted.err, ": inlined;") > 0
+      || !findGlob(faulted.err, "not inlined: refused by $VL_INLINE_FAULT") {
+      fail("VL_INLINE_FAULT=2: want every field refused, got: " + faulted.err)
+    }
+    const plain = faultBuild(src, out, dir + "/plain.wasm", dv, null)
+    if plain.code != 0 || !exists(dir + "/plain.wasm") {
+      fail("stored-fields: want the step's module, got: " + plain.err)
+    }
+    const regrouped = faultBuild(src, out, dir + "/regrouped.wasm", dv, "3")
+    const logs = logsOf(readText(src))
+    if regrouped.code != 0 {
+      fail(
+        "VL_INLINE_FAULT=3: want the fields inlined, got \{regrouped.code}: "
+          + regrouped.err,
+      )
+    }
+    const ran = vlRun(["run", out], [])
+    if ran.code != 0
+      || count(regrouped.err, ": inlined;") == 0
+      || !same(linesOf(ran.out), logs) {
+      fail(
+        "VL_INLINE_FAULT=3: want the fields inlined and the @log lines, got \{regrouped.code}: "
+          + regrouped.err
+          + "\n  ran: "
+          + ran.out,
+      )
+    }
+    if sameBytes(bytesOf(dir + "/plain.wasm"), bytesOf(dir + "/regrouped.wasm")) {
+      fail(
+        "VL_INLINE_FAULT=3: want the step's module to differ from the unfaulted one",
+      )
+    }
+  },
+)
+
+// The compiler's list-flattening step (`optInlineFlatStep`, rung R7) writes the module a
+// flattened list leaves. `$VL_INLINE_FAULT=4`, which ends each rewritten body's locals with an
+// empty entry (a valid module with other bytes), is the control that the module is the compiler's.
+it(
+  "native-release: the compiler's list-flattening step is the module written",
+  () => {
+    const dir = scratchDir("release-inline-flatten")
+    const src = DIR + "/flat-melts.vl"
+    const out = dir + "/out.wasm"
+    const dv = "VL_OPT_FLAT_DUMP"
+    const plain = faultBuild(src, out, dir + "/plain.wasm", dv, null)
+    const padded = faultBuild(src, out, dir + "/padded.wasm", dv, "4")
+    if plain.code != 0 || count(plain.err, ": flattened;") == 0 {
+      fail("plain: want a list flattened, got: " + plain.err)
+    }
+    if padded.code != 0 || count(padded.err, ": flattened;") == 0 {
+      fail("VL_INLINE_FAULT=4: want a list flattened, got: " + padded.err)
+    }
+    const ran = vlRun(["run", out], [])
+    if ran.code != 0 || !same(linesOf(ran.out), logsOf(readText(src))) {
+      fail("VL_INLINE_FAULT=4: want the @log lines, got: " + ran.out)
+    }
+    if sameBytes(bytesOf(dir + "/plain.wasm"), bytesOf(dir + "/padded.wasm")) {
+      fail(
+        "VL_INLINE_FAULT=4: want the step's module to differ from the unfaulted one",
+      )
+    }
+  },
+)
