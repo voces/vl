@@ -306,7 +306,7 @@ changed is a build the second side refused. Every build is `-O` unless noted:
 | a generated plumb tail unit and its main, and `compiler/entry.vl` | 3 | 3 | 0 | 2 | 1 | 0 | 0 |
 
 The control, `VL_OPT_ROUNDTRIP=1` against `fault` over tests/cases/closures, differs on 511 of
-611: every program that builds. `tests/selfhost_native_opt_test.ts` holds both on three
+611: every program that builds. `tests/vl-opt/native_opt.test.vl` holds both on three
 fixtures at both rungs.
 
 The seed grew by 1.0%, from 5,309,038 to 5,363,983 bytes, and the self-compile's guest fuel

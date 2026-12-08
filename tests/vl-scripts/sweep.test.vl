@@ -1,0 +1,582 @@
+// `scripts/sweep.vl`, the proof sweep: `diff` blocks exactly on a lost `runs` or a new compiler
+// trap and reports every other movement, `merge` refuses a recording that does not cover the
+// population, and `record` writes one line per program of its shard.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { IoError } from "std:fs"
+import { EnvOverride, runProgramWith } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { encodeHex } from "std:bytes"
+import { sha256 } from "std:hash"
+import { split, startsWith, trim } from "std:str"
+import {
+  build,
+  env,
+  readOrFail,
+  scratchDir,
+  writeOrFail,
+} from "../vl/support/harness"
+
+type Out = { code: i32, out: string }
+
+let builtSweep = ""
+let fileCount = 0
+
+// The script is built once per file and the module run per case.
+function sweepModule(): string {
+  if builtSweep == "" {
+    builtSweep = build(
+      "scripts/sweep.vl",
+      scratchDir("sweep-built") + "/sweep.wasm",
+      [],
+    )
+  }
+  return builtSweep
+}
+
+function sweep(argv: string[]): Out {
+  const args = ["run", sweepModule(), "--"]
+  for a in argv { args.push(a) }
+  const edits: EnvOverride[] = [{ name: "JOBS", value: "2" }]
+  const r = runProgramWith(
+    env("VL_BIN"),
+    args,
+    { cwd: null, stdin: null, env: edits },
+  )
+  if r is IoError { fail("could not start vl: " + r.msg) }
+  return { code: r.code, out: decodeUtf8Lossy(r.stdout) }
+}
+
+// One recording line's fields; unset ones take the defaults the TS had.
+type Rec = {
+  outcome: string,
+  exit: i32,
+  stdout: string,
+  module: string,
+  msg: string,
+  said: string | null,
+}
+
+function rec(outcome: string): Rec {
+  return { outcome, exit: 0, stdout: "s", module: "m", msg: "", said: null }
+}
+
+function line(cell: string, r: Rec): string {
+  let s = "{\"cell\":"
+    + quote(cell)
+    + ",\"exit\":\{r.exit},\"module\":"
+    + quote(r.module)
+    + ",\"msg\":"
+    + quote(r.msg)
+    + ",\"outcome\":"
+    + quote(r.outcome)
+    + ",\"stdout\":"
+    + quote(r.stdout)
+  if r.said is string { s = s + ",\"said\":" + quote(r.said) }
+  return s + "}\n"
+}
+
+function quote(s: string): string {
+  let out = "\""
+  for i in 0 until s.length {
+    const c = s[i]
+    if c == 34 { out = out + "\\\"" }
+    else if c == 92 { out = out + "\\\\" }
+    else { out = out + s.slice(i, i + 1) }
+  }
+  return out + "\""
+}
+
+type Cell = { key: string, r: Rec }
+
+// A recording file under a fresh name in `dir`.
+function write(dir: string, name: string, cells: Cell[]): string {
+  fileCount = fileCount + 1
+  const p = dir + "/" + "\{fileCount}" + "-" + name
+  let text = ""
+  for c in cells { text = text + line(c.key, c.r) }
+  writeOrFail(p, text)
+  return p
+}
+
+function cell(key: string, r: Rec): Cell { return { key, r } }
+
+function file(dir: string, name: string, text: string): string {
+  const p = dir + "/" + name
+  writeOrFail(p, text)
+  return p
+}
+
+// `out` holds a row `  <row>` followed by whitespace and the count `n`, alone on its line.
+function want(out: string, row: string, n: i32) {
+  let got = "no such row"
+  for l in split(out, "\n") {
+    const head = "  " + row
+    if startsWith(l, head)
+      && l.length > head.length
+      && (l[head.length] == 32 || l[head.length] == 9) {
+      const tail = trim(l.slice(head.length, l.length))
+      let digits = tail.length > 0
+      for c in tail.bytes() {
+        if c < 48 || c > 57 { digits = false }
+      }
+      if digits { got = tail }
+    }
+  }
+  if got != "\{n}" { fail("want \"\{row}\" \{n}, got \{got}:\n" + out) }
+}
+
+function exits(what: string, r: Out, code: i32) {
+  if r.code != code {
+    fail("\{what}: want exit \{code}, got \{r.code}:\n\{r.out}")
+  }
+}
+
+const UNREACHABLE = "wasm trap: wasm `unreachable` instruction executed"
+
+it(
+  "sweep diff: counts each kind of mover and blocks only on lost runs and new traps",
+  () => {
+    const dir = scratchDir("sweep-movers")
+    const same = rec("runs")
+    const bytesA = rec("runs")
+    bytesA.module = "a"
+    const bytesB = rec("runs")
+    bytesB.module = "b"
+    const printA = rec("runs")
+    printA.stdout = "a"
+    const printB = rec("runs")
+    printB.stdout = "b"
+    const loudX = rec("check_reject")
+    loudX.msg = "x"
+    const loudY = rec("check_reject")
+    loudY.msg = "y"
+    const base = write(
+      dir,
+      "base.jsonl",
+      [
+        cell("same", same),
+        cell("bytes", bytesA),
+        cell("printed", printA),
+        cell("loud", loudX),
+        cell("gone", same),
+      ],
+    )
+    const quiet = write(
+      dir,
+      "quiet.jsonl",
+      [
+        cell("same", same),
+        cell("bytes", bytesB),
+        cell("printed", printB),
+        cell("loud", loudY),
+        cell("added", same),
+      ],
+    )
+    // An explicit empty list, so the repo's own scripts/sweep-owed.txt does not leak in.
+    const noOwed = file(dir, "owed.txt", "")
+    const qd = sweep(["diff", base, quiet, "--owed", noOwed])
+    exits("quiet diff", qd, 0)
+    want(qd.out, "same", 1)
+    want(qd.out, "bytes-only movers", 1)
+    want(qd.out, "output movers", 2)
+    want(qd.out, "only in base", 1)
+    want(qd.out, "only in candidate", 1)
+    if !qd.out.includes("    printed  stdout a -> b") {
+      fail("want the stdout mover listed by key, got:\n" + qd.out)
+    }
+
+    const trapped = rec("trap")
+    trapped.exit = 1
+    const ctrap = rec("compiler_trap")
+    ctrap.exit = 70
+    const lost = write(
+      dir,
+      "lost.jsonl",
+      [cell("same", trapped), cell("loud", ctrap)],
+    )
+    const l = sweep(["diff", base, lost, "--owed", noOwed])
+    exits("lost diff", l, 1)
+    want(l.out, "runs -> not-runs  (blocking)", 1)
+    want(l.out, "new compiler traps  (blocking)", 1)
+  },
+)
+
+it(
+  "sweep diff: an owed refusal passes only for a listed clause-1 row's witness refused at check",
+  () => {
+    const dir = scratchDir("sweep-owed-refusal")
+    const runs = rec("runs")
+    const refusal = rec("check_reject")
+    refusal.exit = 1
+    refusal.msg = "x"
+    const base = write(
+      dir,
+      "base.jsonl",
+      [
+        cell("owed", runs),
+        cell("trapped", runs),
+        cell("unlisted", runs),
+        cell("still", runs),
+      ],
+    )
+    const refused = write(
+      dir,
+      "refused.jsonl",
+      [
+        cell("owed", refusal),
+        cell("trapped", runs),
+        cell("unlisted", runs),
+        cell("still", runs),
+      ],
+    )
+    const owed = (lines: string) => { return file(dir, "owed.txt", lines) }
+
+    // D10042 is a clause-1 row: its listed witness may stop running into a check refusal.
+    const ok = sweep(["diff", base, refused, "--owed", owed("owed D10042\n")])
+    exits("listed", ok, 0)
+    want(ok.out, "runs -> not-runs  (blocking)", 0)
+    want(ok.out, "owed refusals accepted", 1)
+
+    // Negated controls, each of which must still block. The same move with no list entry is a
+    // lost run.
+    const none = sweep(["diff", base, refused, "--owed", owed("")])
+    exits("unlisted", none, 1)
+    want(none.out, "runs -> not-runs  (blocking)", 1)
+    // A listed key whose row is not clause 1 (D10010 is clause 2) is refused.
+    exits(
+      "clause 2",
+      sweep(["diff", base, refused, "--owed", owed("owed D10010\n")]),
+      1,
+    )
+    // A listed key that moves into anything but a check refusal is still lost.
+    const trapOut = rec("trap")
+    trapOut.exit = 1
+    const trap = write(
+      dir,
+      "trap.jsonl",
+      [
+        cell("owed", trapOut),
+        cell("trapped", runs),
+        cell("unlisted", runs),
+        cell("still", runs),
+      ],
+    )
+    const t = sweep(["diff", base, trap, "--owed", owed("owed D10042\n")])
+    exits("trap", t, 1)
+    want(t.out, "runs -> not-runs  (blocking)", 1)
+    // A listed key that did not move is stale.
+    const stale = sweep(
+      [
+        "diff",
+        base,
+        refused,
+        "--owed",
+        owed("owed D10042\nstill D10042\n"),
+      ],
+    )
+    exits("stale", stale, 1)
+    if !stale.out.includes("still  (listed, but it did not move") {
+      fail("want the stale entry named, got:\n" + stale.out)
+    }
+    // Once the fix is in the base, the entry is inert until the fold clears it.
+    exits(
+      "landed",
+      sweep(["diff", refused, refused, "--owed", owed("owed D10042\n")]),
+      0,
+    )
+  },
+)
+
+it(
+  "sweep diff: an owed trap passes only for a listed clause-1 witness's __trap__ with its sentence",
+  () => {
+    const dir = scratchDir("sweep-owed-trap")
+    const SAYS = "`u` read before it is assigned"
+    const runs = rec("runs")
+    const trapRec = (msg: string, said: string | null): Rec => {
+      const r = rec("trap")
+      r.exit = 1
+      r.msg = msg
+      r.said = said
+      return r
+    }
+    const recording = (owedRec: Rec): string => {
+      return write(dir, "y.jsonl", [cell("owed", owedRec), cell("still", runs)])
+    }
+    const base = write(
+      dir,
+      "base.jsonl",
+      [cell("owed", runs), cell("still", runs)],
+    )
+    const designed = recording(trapRec(UNREACHABLE, SAYS))
+    const owed = (lines: string) => { return file(dir, "owed.txt", lines) }
+    const ENTRY = "owed D10042 trap: read before it is assigned\n"
+    const diff = (y: string, list: string): Out => {
+      return sweep(["diff", base, y, "--owed", owed(list)])
+    }
+
+    // The listed clause-1 witness stops at the `__trap__` that prints its sentence.
+    const ok = diff(designed, ENTRY)
+    exits("designed", ok, 0)
+    want(ok.out, "runs -> not-runs  (blocking)", 0)
+    want(ok.out, "owed refusals accepted", 1)
+
+    // Negated controls, each of which must still block.
+    exits(
+      "another sentence",
+      diff(recording(trapRec(UNREACHABLE, "index 9 out of range")), ENTRY),
+      1,
+    )
+    exits(
+      "a bare unreachable",
+      diff(recording(trapRec(UNREACHABLE, null)), ENTRY),
+      1,
+    )
+    exits(
+      "another wasm trap",
+      diff(
+        recording(trapRec("wasm trap: out of bounds memory access", SAYS)),
+        ENTRY,
+      ),
+      1,
+    )
+    exits("unlisted", diff(designed, ""), 1)
+    exits("listed as a check refusal", diff(designed, "owed D10042\n"), 1)
+    const stale = diff(
+      designed,
+      ENTRY + "still D10042 trap: read before it is assigned\n",
+    )
+    if stale.code != 1
+      || !stale.out.includes("still  (listed, but it did not move") {
+      fail(
+        "stale: want exit 1 naming the entry, got \{stale.code}:\n" + stale.out,
+      )
+    }
+    // Once the fix is in the base, the entry is inert until the fold clears it.
+    exits(
+      "landed",
+      sweep(["diff", designed, designed, "--owed", owed(ENTRY)]),
+      0,
+    )
+  },
+)
+
+it(
+  "sweep diff: an owed as!-trap passes only where the oracle traps and the line holds an as!",
+  () => {
+    const dir = scratchDir("sweep-owed-as")
+    // The cell key is the program's path, whose line 2 holds the `as!`.
+    const key = dir + "/miss.vl"
+    writeOrFail(key, "const u: i32 | string = \"s\"\nprint(u as! i32)\n")
+    const runs = rec("runs")
+    const base = write(
+      dir,
+      "base.jsonl",
+      [cell(key, runs), cell("still", runs)],
+    )
+    const recOf = (r: Rec): string => {
+      return write(dir, "y.jsonl", [cell(key, r), cell("still", runs)])
+    }
+    const bareRec = rec("trap")
+    bareRec.exit = 1
+    bareRec.msg = UNREACHABLE
+    const bare = recOf(bareRec)
+    const ENTRY = key + " D10042 as!-trap: 2\n"
+    const traps = file(dir, "traps.txt", key + "\n")
+    const diff = (y: string, list: string, oracle: string | null): Out => {
+      const argv = ["diff", base, y, "--owed", file(dir, "owed.txt", list)]
+      if oracle is string {
+        argv.push("--oracle-traps")
+        argv.push(oracle)
+      }
+      return sweep(argv)
+    }
+
+    // The listed `as!` miss traps bare, and the oracle traps on the same program.
+    const ok = diff(bare, ENTRY, traps)
+    exits("listed", ok, 0)
+    want(ok.out, "runs -> not-runs  (blocking)", 0)
+    want(ok.out, "owed refusals accepted", 1)
+
+    // Negated controls, each of which must still block. The seeded kill: a bare trap the oracle
+    // does NOT trap still vetoes.
+    exits(
+      "the oracle does not trap",
+      diff(bare, ENTRY, file(dir, "none.txt", "other\n")),
+      1,
+    )
+    exits("no oracle verdicts", diff(bare, ENTRY, null), 1)
+    exits(
+      "a line with no as!",
+      diff(bare, key + " D10042 as!-trap: 1\n", traps),
+      1,
+    )
+    const oob = rec("trap")
+    oob.exit = 1
+    oob.msg = "wasm trap: out of bounds memory access"
+    exits("another wasm trap", diff(recOf(oob), ENTRY, traps), 1)
+    exits("unlisted", diff(bare, "", traps), 1)
+    exits(
+      "a line that is no number",
+      diff(bare, key + " D10042 as!-trap: x\n", traps),
+      1,
+    )
+  },
+)
+
+it(
+  "sweep diff: an owed refused-wrong passes only where the base printed other than the oracle",
+  () => {
+    const dir = scratchDir("sweep-owed-wrong")
+    const key = "witness#D13201"
+    const MSG = "emitProgram: a value delivered at `A` is held as a record"
+    // The oracle's stdout, and its hash as a recording writes one (sha256, 16 hex digits).
+    const oracleFile = file(dir, "oracle-stdout.txt", "A\n")
+    const oracleHash = encodeHex(sha256("A\n".bytes())).slice(0, 16)
+    const oracleOut = file(
+      dir,
+      "oracle-out.txt",
+      key + "\t" + oracleFile + "\n",
+    )
+    const runs = rec("runs")
+    const base = (stdout: string): string => {
+      const r = rec("runs")
+      r.stdout = stdout
+      return write(dir, "b.jsonl", [cell(key, r), cell("still", runs)])
+    }
+    const head = (r: Rec): string => {
+      return write(dir, "h.jsonl", [cell(key, r), cell("still", runs)])
+    }
+    const rejection = (msg: string): Rec => {
+      const r = rec("emit_reject")
+      r.exit = 1
+      r.stdout = ""
+      r.msg = msg
+      return r
+    }
+    const refused = head(rejection(MSG + " ..."))
+    const ENTRY = key
+      + " D13201 refused-wrong: emitProgram: a value delivered at\n"
+    const diff = (b: string, h: string, list: string, out: string | null): Out => {
+      const argv = ["diff", b, h, "--owed", file(dir, "owed.txt", list)]
+      if out is string {
+        argv.push("--oracle-out")
+        argv.push(out)
+      }
+      return sweep(argv)
+    }
+
+    // The base ran and printed `B`, which the oracle does not: the refusal closes it.
+    const ok = diff(base("bbbbbbbbbbbbbbbb"), refused, ENTRY, oracleOut)
+    exits("listed", ok, 0)
+    want(ok.out, "runs -> not-runs  (blocking)", 0)
+    want(ok.out, "owed refusals accepted", 1)
+
+    // The seeded kill: a refusal of a program whose base printed the oracle's answer still vetoes.
+    exits(
+      "the base printed the oracle's answer",
+      diff(base(oracleHash), refused, ENTRY, oracleOut),
+      1,
+    )
+    exits(
+      "no oracle output",
+      diff(base("bbbbbbbbbbbbbbbb"), refused, ENTRY, null),
+      1,
+    )
+    exits(
+      "another refusal message",
+      diff(
+        base("bbbbbbbbbbbbbbbb"),
+        head(rejection("emitProgram: something else")),
+        ENTRY,
+        oracleOut,
+      ),
+      1,
+    )
+    const trapNotRefusal = rec("trap")
+    trapNotRefusal.exit = 1
+    trapNotRefusal.msg = MSG + " ..."
+    exits(
+      "a trap, not a refusal",
+      diff(base("bbbbbbbbbbbbbbbb"), head(trapNotRefusal), ENTRY, oracleOut),
+      1,
+    )
+    exits(
+      "a row whose status names no refusal",
+      diff(
+        base("bbbbbbbbbbbbbbbb"),
+        refused,
+        key + " D10042 refused-wrong: emitProgram: a value delivered at\n",
+        oracleOut,
+      ),
+      1,
+    )
+    exits("unlisted", diff(base("bbbbbbbbbbbbbbbb"), refused, "", oracleOut), 1)
+  },
+)
+
+it(
+  "sweep record writes one line per program of its shard, and merge refuses a gap",
+  () => {
+    const dir = scratchDir("sweep-record")
+    const out = dir + "/rec.jsonl"
+    const r = sweep(
+      [
+        "record",
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+        "--population",
+        "distilled",
+        "--shard",
+        "1/1000",
+        "--out",
+        out,
+      ],
+    )
+    exits("record", r, 0)
+    // `recorded <n> of <total> distilled programs`.
+    const tag = " distilled programs"
+    const at = r.out.indexOf("recorded ")
+    const endAt = r.out.indexOf(tag)
+    if at < 0 || endAt < 0 { fail("want the record summary, got:\n" + r.out) }
+    const nums = split(r.out.slice(at + 9, endAt), " of ")
+    const done = parseCount(nums[0])
+    const total = parseCount(nums[1])
+    const lines: string[] = []
+    for l in split(readOrFail(out), "\n") {
+      if l != "" { lines.push(l) }
+    }
+    const wantN = (total + 999) / 1000
+    if lines.length != done || lines.length != wantN {
+      fail("want \{wantN} lines, got \{lines.length} (summary \{done})")
+    }
+    for l in lines {
+      for k in ["cell", "exit", "module", "msg", "outcome", "stdout"] {
+        if !l.includes("\"" + k + "\":") { fail("want field \{k} in \{l}") }
+      }
+    }
+    const g = sweep(
+      [
+        "merge",
+        "--out",
+        dir + "/m.jsonl",
+        "--population",
+        "distilled",
+        out,
+      ],
+    )
+    if g.code != 1 || !g.out.includes("missing") {
+      fail(
+        "merge of one shard: want exit 1 naming what is missing, got \{g.code}:\n"
+          + g.out,
+      )
+    }
+  },
+)
+
+function parseCount(s: string): i32 {
+  let n = 0
+  for c in trim(s).bytes() { n = n * 10 + (c as i32 - 48) }
+  return n
+}

@@ -734,7 +734,7 @@ uncached (`rejected (unsafe dir)`) and the embedded seed's cache is skipped with
 An entry is an envelope — magic, SHA-256 of the wasm, the engine tag, SHA-256 of the
 artifact, its length, the artifact — and every field is checked before
 `Module::deserialize` runs. A failing entry is recompiled and rewritten; writes are
-temp-file + rename. `tests/vl_module_cache_test.ts` pins hit, each rejection, opt-out,
+temp-file + rename. `tests/vl/module_cache.test.vl` pins hit, each rejection, opt-out,
 pruning order and throttle.
 
 `Module::deserialize` is safe only on unmodified `serialize` output, so every entry is an envelope

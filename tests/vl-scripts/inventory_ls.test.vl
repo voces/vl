@@ -1,0 +1,367 @@
+// The inventory queue, pinned: `scripts/inventory/ls.vl` on a fixture checkout.
+//
+// `ls.vl` lists filed rows in id order with their declared outcome, filters them by `--status`,
+// and hands out the next free id while skipping every range `reserved/` holds. It resolves every
+// path, `reserved/` included, against the working directory, so this runs it in a temporary
+// directory shaped like a checkout: the real tree's reservations are never touched.
+
+import { fail, it } from "std:test"
+import { IoError, ensureDir, pathExists } from "std:fs"
+import { runProgram } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { startsWith, trim } from "std:str"
+import {
+  build,
+  env,
+  readOrFail,
+  runIn,
+  scratchDir,
+  writeOrFail,
+} from "../vl/support/harness"
+
+type Out = { code: i32, out: string, err: string }
+
+let builtLs = ""
+
+// The script is built once and the build run per case: each case is then one instantiation.
+function lsModule(): string {
+  if builtLs == "" {
+    builtLs = build(
+      "scripts/inventory/ls.vl",
+      scratchDir("inventory-ls-built") + "/ls.wasm",
+      [],
+    )
+  }
+  return builtLs
+}
+
+function ls(cwd: string, args: string[]): Out {
+  const argv = [env("VL_BIN"), "run", lsModule(), "--"]
+  for a in args { argv.push(a) }
+  const r = runIn(cwd, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function check(label: string, got: Out, code: i32, out: string, err: string) {
+  if got.code != code || got.out != out || got.err != err {
+    fail(
+      "\{label}: want exit \{code}, stdout:\n\{out}stderr:\n\{err}\ngot exit \{got.code}, stdout:\n\{got.out}stderr:\n\{got.err}",
+    )
+  }
+}
+
+// `ls.vl` stamps a reservation with `date +%F`, so the expectation asks the same.
+function today(): string {
+  const r = runProgram("date", ["+%F"])
+  if r is IoError { fail("could not run date: " + r.msg) }
+  return trim(decodeUtf8Lossy(r.stdout))
+}
+
+it(
+  "inventory ls: listing, filters, --next and reservations on a fixture checkout",
+  () => {
+    const dir = scratchDir("inventory-ls-main")
+    const inv = dir + "/docs/internals/inventory"
+    ensureDir(inv)
+    ensureDir(dir + "/docs/internals/inventory-2")
+    writeOrFail(inv + "/D2.md", "### D2 — a closed row\n**closed · runs**\n")
+    writeOrFail(
+      inv + "/D10.md",
+      "### D10 — a silent row\n**check-clean invalid wasm**\n",
+    )
+    writeOrFail(inv + "/D3.md", "### D3 — a loud row\n**loud emit reject**\n")
+    writeOrFail(
+      inv + "/D7.md",
+      "### D7 — a negated status\n**not closed by D2**\n",
+    )
+    writeOrFail(inv + "/D4.md", "### D4 — a trap\n**loads then traps**\n")
+    writeOrFail(
+      inv + "/D5.md",
+      "### D5 — a design close\n**now a loud check reject, closed by lane x**\n",
+    )
+    writeOrFail(
+      inv + "/D6.md",
+      "### D6 — a half fixed\n**loud emit reject · lane y fixed the other half**\n",
+    )
+    writeOrFail(
+      dir + "/docs/internals/inventory-2/D1.md",
+      "### D1 — the second inventory\n**closed**\n",
+    )
+    // No `reserved/` yet: the first --reserve must create it.
+    const reserved = inv + "/reserved/D11-D12.md"
+
+    // Id order across both default targets, D2 before D10; a negated status files "?".
+    check(
+      "no arguments",
+      ls(dir, []),
+      0,
+      "D1   runs                   the second inventory\n"
+        + "D2   runs                   a closed row\n"
+        + "D3   emit_reject            a loud row\n"
+        + "D4   trap_loads             a trap\n"
+        + "D5   check_reject           a design close\n"
+        + "D6   emit_reject            a half fixed\n"
+        + "D7   ?                      a negated status\n"
+        + "D10  silent_invalid_wasm    a silent row\n\n"
+        + "8 of 8 rows · docs/internals/inventory, docs/internals/inventory-2\n",
+      "",
+    )
+    check(
+      "--status silent",
+      ls(dir, ["--status", "silent", "docs/internals/inventory"]),
+      0,
+      "D10  silent_invalid_wasm    a silent row\n\n1 of 7 rows · --status silent · docs/internals/inventory\n",
+      "",
+    )
+    check(
+      "--status open --tail 2",
+      ls(dir, ["--status", "open", "--tail", "2", "docs/internals/inventory"]),
+      0,
+      "D7   ?                      a negated status\n"
+        + "D10  silent_invalid_wasm    a silent row\n\n"
+        + "2 of 7 rows · --status open · docs/internals/inventory\n",
+      "",
+    )
+    // A status whose first clause says closed is not open, whatever outcome it files; a later clause
+    // crediting a half does not close the row.
+    check(
+      "--status open",
+      ls(dir, ["--status", "open", "docs/internals/inventory"]),
+      0,
+      "D3   emit_reject            a loud row\n"
+        + "D4   trap_loads             a trap\n"
+        + "D6   emit_reject            a half fixed\n"
+        + "D7   ?                      a negated status\n"
+        + "D10  silent_invalid_wasm    a silent row\n\n"
+        + "5 of 7 rows · --status open · docs/internals/inventory\n",
+      "",
+    )
+    check(
+      "--status closed",
+      ls(dir, ["--status", "closed", "docs/internals/inventory"]),
+      0,
+      "D2   runs                   a closed row\n"
+        + "D5   check_reject           a design close\n\n"
+        + "2 of 7 rows · --status closed · docs/internals/inventory\n",
+      "",
+    )
+
+    // --next is one past the highest id in the first inventory, skipping reservations.
+    check("--next", ls(dir, ["--next"]), 0, "D11\n", "")
+    const date = today()
+    check(
+      "--reserve",
+      ls(dir, ["--reserve", "D11-D12", "a holder", "a note, with commas"]),
+      0,
+      "reserved D11-D12\n",
+      "",
+    )
+    const line = "D11-D12  a holder  \{date}  a note, with commas\n"
+    const after = readOrFail(reserved)
+    if after != line {
+      fail("--reserve: want \{reserved} to hold\n\{line}got:\n\{after}")
+    }
+    check(
+      "--next past a reservation",
+      ls(dir, ["--next"]),
+      0,
+      "D13\n",
+      "  skipped D11-D12 — a holder, \{date}, a note, with commas\n",
+    )
+    check(
+      "--reserve over a held range",
+      ls(dir, ["--reserve", "D12-D14", "me"]),
+      1,
+      "ls.vl: D12-D14 overlaps D11-D12, held by a holder since \{date} (a note, with commas)\n",
+      "",
+    )
+    check(
+      "--release of a range not held exactly",
+      ls(dir, ["--release", "D11-D13"]),
+      2,
+      "ls.vl: no reservation exactly D11-D13 to release\n",
+      "",
+    )
+    check(
+      "--release",
+      ls(dir, ["--release", "D11-D12"]),
+      0,
+      "released D11-D12\n",
+      "",
+    )
+    if pathExists(reserved) == true {
+      fail("--release: want \{reserved} deleted")
+    }
+    check(
+      "a malformed range",
+      ls(dir, ["--reserve", "D12-X", "me"]),
+      2,
+      "ls.vl: range must read D<lo>-D<hi>, got 'D12-X'\n",
+      "",
+    )
+    check(
+      "a backwards range",
+      ls(dir, ["--reserve", "D20-D10", "me"]),
+      2,
+      "ls.vl: D20-D10 runs backwards\n",
+      "",
+    )
+    const usage = ls(dir, ["--bogus"])
+    if usage.code != 2 || !startsWith(usage.out, "usage:") {
+      fail(
+        "an unknown flag: want exit 2 and the usage, got \{usage.code}:\n\{usage.out}",
+      )
+    }
+  },
+)
+
+// A fixture clone whose remote has unmerged branches: `--next` and `--reserve` skip every id a
+// branch adds a row or a reservation for beside `origin/master`, and ignore a claim whose work has
+// landed (an id in it is filed on master). A filed row is taken with or without a reservation.
+function git(cwd: string, args: string[]) {
+  const argv = [
+    "git", "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+    "init.defaultBranch=master",
+  ]
+  for a in args { argv.push(a) }
+  const r = runIn(cwd, argv)
+  if r.code != 0 { fail("git \{args[0]}: " + decodeUtf8Lossy(r.stderr)) }
+}
+
+it(
+  "inventory ls: --next and --reserve skip ids an unmerged remote branch claims",
+  () => {
+    const dir = scratchDir("inventory-ls-remote")
+    const src = dir + "/src"
+    const inv = "docs/internals/inventory"
+    ensureDir(src + "/" + inv + "/reserved")
+    ensureDir(src + "/docs/internals/inventory-2")
+    writeOrFail(
+      src + "/docs/internals/inventory-2/D1.md",
+      "### D1 — a row\n**closed**\n",
+    )
+    for id in ["D2", "D5", "D10"] {
+      writeOrFail("\{src}/\{inv}/\{id}.md", "### \{id} — a row\n**closed**\n")
+    }
+    git(dir, ["init", "-q", src])
+    git(src, ["add", "-A"])
+    git(src, ["commit", "-q", "-m", "master"])
+    // A live branch: a reservation and a row past master's top.
+    git(src, ["checkout", "-q", "-b", "lane-x"])
+    writeOrFail("\{src}/\{inv}/reserved/D11-D12.md", "D11-D12  x  2026-11-15\n")
+    writeOrFail("\{src}/\{inv}/D13.md", "### D13 — a row\n**open**\n")
+    git(src, ["add", "-A"])
+    git(src, ["commit", "-q", "-m", "lane-x"])
+    // A landed branch: its reservation holds D5, which master files.
+    git(src, ["checkout", "-q", "master"])
+    git(src, ["checkout", "-q", "-b", "lane-old"])
+    ensureDir("\{src}/\{inv}/reserved")
+    writeOrFail("\{src}/\{inv}/reserved/D5-D9.md", "D5-D9  old  2026-11-01\n")
+    git(src, ["add", "-A"])
+    git(src, ["commit", "-q", "-m", "lane-old"])
+    git(src, ["checkout", "-q", "master"])
+    const co = dir + "/co"
+    git(dir, ["clone", "-q", src, co])
+
+    check(
+      "--next past a remote branch's claims",
+      ls(co, ["--next"]),
+      0,
+      "D14\n",
+      "  skipped D11-D12 — on origin/lane-x\n  skipped D13 — on origin/lane-x\n",
+    )
+    check(
+      "--reserve over a remote branch's row",
+      ls(co, ["--reserve", "D13-D15", "me"]),
+      1,
+      "ls.vl: D13-D15 overlaps D13, touched by origin/lane-x, not yet on origin/master\n",
+      "",
+    )
+    check(
+      "--reserve beside a landed branch's stale range",
+      ls(co, ["--reserve", "D6-D7", "me"]),
+      0,
+      "reserved D6-D7\n",
+      "",
+    )
+    check(
+      "--reserve over a row master files with no reservation",
+      ls(co, ["--reserve", "D9-D11", "me"]),
+      1,
+      "ls.vl: D9-D11 overlaps D10, already filed\n",
+      "",
+    )
+    // Master files a row after the clone, with no reservation: once fetched, it is taken.
+    writeOrFail("\{src}/\{inv}/D20.md", "### D20 — a row\n**closed**\n")
+    git(src, ["add", "-A"])
+    git(src, ["commit", "-q", "-m", "master files D20"])
+    git(co, ["fetch", "-q"])
+    check(
+      "--next past a row a fetched origin/master files",
+      ls(co, ["--next"]),
+      0,
+      "D21\n",
+      "",
+    )
+    check(
+      "--reserve over a row a fetched origin/master files",
+      ls(co, ["--reserve", "D19-D21", "me"]),
+      1,
+      "ls.vl: D19-D21 overlaps D20, already filed\n",
+      "",
+    )
+    // An id a merged commit cites stays used though no row files it (a row filed, then dropped).
+    git(
+      src,
+      ["commit", "-q", "--allow-empty", "-m", "file D21, then drop its row"],
+    )
+    git(co, ["fetch", "-q"])
+    check(
+      "--next past an id a commit on origin/master cites",
+      ls(co, ["--next"]),
+      0,
+      "D22\n",
+      "  skipped D21 — cited by a commit on origin/master or under tests/\n",
+    )
+    // So does one a test under tests/ cites.
+    ensureDir(co + "/tests")
+    writeOrFail(co + "/tests/pin.ts", "// pins D22\n")
+    git(co, ["add", "tests/pin.ts"])
+    check(
+      "--next past an id a test cites",
+      ls(co, ["--next"]),
+      0,
+      "D23\n",
+      "  skipped D21 — cited by a commit on origin/master or under tests/\n  skipped D22 — cited by a commit on origin/master or under tests/\n",
+    )
+    // A reservation pushed after this clone last fetched is seen: --next fetches origin itself.
+    git(src, ["checkout", "-q", "-b", "lane-late"])
+    ensureDir("\{src}/\{inv}/reserved")
+    writeOrFail(
+      "\{src}/\{inv}/reserved/D23-D24.md",
+      "D23-D24  late  2026-11-27\n",
+    )
+    git(src, ["add", "-A"])
+    git(src, ["commit", "-q", "-m", "lane-late"])
+    git(src, ["checkout", "-q", "master"])
+    const late = ls(co, ["--next"])
+    if late.code != 0 || late.out != "D25\n" {
+      fail(
+        "--next past a reservation pushed since the last fetch: want D25, got \{late.code} \{late.out}\{late.err}",
+      )
+    }
+    // A fetch that fails is an error, not a stale answer.
+    git(co, ["remote", "set-url", "origin", dir + "/no-such-remote"])
+    const dead = ls(co, ["--next"])
+    if dead.code != 1 || !dead.out.includes("git fetch origin failed") {
+      fail(
+        "--next with an unreachable origin: want exit 1 naming the fetch, got \{dead.code} \{dead.out}\{dead.err}",
+      )
+    }
+    // Outside a git checkout there is no remote to ask: the first test's fixture covers that.
+  },
+)

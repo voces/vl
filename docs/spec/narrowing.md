@@ -288,7 +288,9 @@ before it failing.
 
 <a id="n3-2"></a>**N3.2** When a branch always exits, by `return`, `break`, `continue` or a call that never
 returns ([statements.md §S8.2](statements.md#s8-2)), the facts of the other branch hold after the `if`, to the end
-of the enclosing block. Successive guards add up.
+of the enclosing block. Successive guards add up. Every construct of [N4.2](#n4-2) is read the
+same way: past it, a place reads at the join of the types the paths that fall through leave it at,
+a path starting from the facts its test or arm pattern gives it.
 
 ```vl
 type A = { kind: "a", n: i32 }
@@ -314,6 +316,38 @@ print(f(2)) // prints 2
 
 > Status: a guard whose test leaves the place no member does not make it `never` past the `if`,
 > so a read after it is checked at the facts before the guard and refused (D18664).
+
+```vl
+function g(x: i32 | null): i32 {
+  match x {
+    null => {
+      return 0
+    }
+    _ => {}
+  }
+  return x + 1
+}
+print(g(4)) // prints 5
+```
+
+```vl
+function h(x: i32 | null, c: boolean): i32 {
+  match x {
+    null => {
+      if c { return 0 }
+    }
+    _ => {}
+  }
+  return x + 1 // refused: operator '+' is not defined for i32 | null and i32
+}
+```
+
+> Status: a short circuit whose right operand never returns, `x != null || panic("no")` or
+> `x ?? panic("no")`, does not yet narrow the code after it (D18958); the `if` spelling does.
+
+> Why: a `match` is an `if` chain over its arms ([N4.2](#n4-2)), so it reads past an exiting
+> arm as the `if` does past an exiting branch. The door is one-way: `g` above compiles, and would
+> be refused if an exiting arm stopped dropping out of the join.
 
 ```vl
 const xs: (i32 | null)[] = [1, null, 3]
@@ -431,9 +465,14 @@ if x is i64 {
 
 > Status: a write of `null` does not yet narrow the place to `null` (D18722).
 
-<a id="n4-2"></a>**N4.2** After an `if`, a place reads at the join of the types each path through the `if`
-left it at. A path that always exits contributes nothing. An `if` with no `else` has a path
-that skips its branch, and that path keeps the place as it was before the `if`.
+<a id="n4-2"></a>**N4.2** After a construct with more than one path, a place reads at the join of the types
+each path through it left it at. Such a construct is any that may choose or skip code: an `if`;
+a `match`, whose arms are its paths; the right operand of `&&`, `||` and `??` and the rest of a
+`?.` chain, each of which runs on one path only; a labelled block a `break` may leave early; and a
+loop body, which may run zero times. A path that always exits contributes nothing. A path that
+runs none of the construct's code keeps the place as it was before the construct, as the path
+past an `if` with no `else` does. The rule holds wherever the construct stands, as a statement or
+inside an expression.
 
 ```vl
 function f(s: string | null): i32 {
@@ -455,8 +494,29 @@ function f(c: boolean): boolean {
 }
 ```
 
+```vl
+function g(a: i32, c: boolean): i32 {
+  let t = null
+  match a {
+    9 => {
+      t = 5
+    }
+    _ => {}
+  }
+  c && (t = 7) > 0
+  return t ?? -1
+}
+print(g(9, false)) // prints 5
+print(g(1, true)) // prints 7
+print(g(1, false)) // prints -1
+```
+
 > Why: One general rule replaces special cases such as `if x == null { x = 0 }`: each path
-> through the `if` carries its own facts and the place reads at their meet afterwards. A fact a
+> through the construct carries its own facts and the place reads at their meet afterwards. A
+> `match` is an `if` chain over its arms and a short circuit an `if` with no `else`, so a rule
+> for `if` alone would leave a write in either reading as if it had run on every path, or on none.
+> The door is one-way: a `match` whose every arm writes `t` an `i32` lets `t + 1` compile below
+> it, which would break if a path's write stopped reaching the join. A fact a
 > call or alias write may have ended on any path stays ended after the join, which is sound and
 > deliberately imprecise.
 

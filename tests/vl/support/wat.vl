@@ -1,0 +1,77 @@
+// A built module read through binaryen's `wasm-dis`: the text, its top-level forms, and the import
+// and export entries a test names. A form's kind is the word after its name: `(func`, `(memory`,
+// `(global`, `(table` or `(tag`.
+
+import { fail } from "std:test"
+import { indexOfFrom, split, startsWith } from "std:str"
+import { binaryen, mustRun } from "./harness"
+
+export type WatEntry = { module: string, name: string, kind: string }
+
+// The disassembly of `wasm`, one entry per line.
+export function dis(wasm: string): string[] {
+  return split(
+    mustRun(
+      binaryen("wasm-dis"),
+      [
+        "--enable-reference-types",
+        "--enable-gc",
+        "--enable-bulk-memory",
+        "--enable-tail-call",
+        wasm,
+      ],
+    ),
+    "\n",
+  )
+}
+
+// The module's top-level lines that start with `head` (for example `(import `).
+export function tops(wat: string[], head: string): string[] {
+  const out: string[] = []
+  for l in wat {
+    if startsWith(l, " " + head) { out.push(l) }
+  }
+  return out
+}
+
+// The kind word after the last `(` that opens the entry's descriptor: `func`, `memory`, ...
+function kindOf(line: string, fromQuote: i32): string {
+  const open = indexOfFrom(line, "(", fromQuote)
+  if open < 0 { fail("no descriptor in " + line) }
+  let e = open + 1
+  while e < line.length && line[e] != 32 && line[e] != 41 { e = e + 1 }
+  return line.slice(open + 1, e)
+}
+
+// The `(import "m" "n" (kind ...))` entries.
+export function importsOf(wat: string[]): WatEntry[] {
+  const out: WatEntry[] = []
+  for l in tops(wat, "(import ") {
+    const q = split(l, "\"")
+    out.push(
+      {
+        module: q[1],
+        name: q[3],
+        kind: kindOf(l, q[0].length + q[1].length + q[2].length + q[3].length + 4),
+      },
+    )
+  }
+  return out
+}
+
+// The `(export "n" (kind ...))` entries; their `module` is "".
+export function exportsOf(wat: string[]): WatEntry[] {
+  const out: WatEntry[] = []
+  for l in tops(wat, "(export ") {
+    const q = split(l, "\"")
+    out.push(
+      { module: "", name: q[1], kind: kindOf(l, q[0].length + q[1].length + 2) },
+    )
+  }
+  return out
+}
+
+// Whether the module has a top-level form that starts `(head`.
+export function hasForm(wat: string[], head: string): boolean {
+  return tops(wat, "(" + head).length > 0
+}

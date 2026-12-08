@@ -11,18 +11,7 @@ import { SparseTable, sparseGet, sparseNew } from "./sparse_table"
 import { declTyOf } from "./check_nar_store"
 import { inferRetRowOf } from "./check_infer_ret"
 import { fnDeclIx } from "./check_write_scan"
-import {
-  BinExpr,
-  Block,
-  FuncDecl,
-  IfStmt,
-  LetDecl,
-  OptMember,
-  P,
-  i32ToStr,
-  nodeAt,
-  unwrapParen,
-} from "./ast"
+import { Block, FuncDecl, IfStmt, OptMember, P, i32ToStr, nodeAt } from "./ast"
 import { rcoal } from "./check_state"
 import { i32ListHas } from "./listutil"
 import { optPendingAt } from "./check_coal"
@@ -42,7 +31,6 @@ import {
   tyToStrUser,
 } from "./check_types"
 import { parenPeelIx, placeKeyOf } from "./check_places"
-import { crRows } from "./check_capture_rows"
 import {
   nhOpen,
   nullableInnerOrNone,
@@ -56,8 +44,6 @@ import {
   ESC_I64,
   elemStoreClassOf,
 } from "./check_ty_rep"
-import { placeRootOf } from "./check_write_effects"
-import { placeText } from "./check_place_ids"
 import { colAt, nodeTyIx } from "./check_node_tys"
 import { dJoinNode, dJoinTy } from "./check_tp_join"
 import { jwSetGenTokStart, jwTokIsGenerated } from "./check_sym_occ"
@@ -149,63 +135,6 @@ function notePendingNulIn(ty: i32, nested: boolean, seen: i32[]) {
 export let nhLinkA: i32[] = []
 
 export let nhLinkB: i32[] = []
-
-// The joins of a value-position `if` waiting for their statement to end, innermost last.
-export let narDefStmt: i32[] = []
-export function narDefStmtPop() {
-  narDefStmt.pop()
-  return 0
-}
-
-export let narDefKey: i32[] = []
-export function narDefKeyPop(): i32 | null { return narDefKey.pop() }
-
-export let narDefTy: i32[] = []
-export function narDefTyPop() {
-  narDefTy.pop()
-  return 0
-}
-
-export let narDefChain: boolean[] = []
-export function narDefChainPop() {
-  narDefChain.pop()
-  return 0
-}
-
-// The `if` a statement evaluates unconditionally as its whole value — a `let`'s initializer or
-// an assignment's right side — or -1.
-function narStmtValueIf(st: i32): i32 {
-  const s = nodeAt(st)
-  let v = -1
-  if s is LetDecl { v = s.letInit }
-  if s is BinExpr {
-    if s.binOp == "=" { v = s.binRight }
-  }
-  if v < 0 { return -1 }
-  v = unwrapParen(v)
-  if v < 0 || v >= P.nodes.length { return -1 }
-  if nodeAt(v) is IfStmt { return v }
-  return -1
-}
-
-// Hold the join of place `key` at the value-position `if` at `ix` for its statement's end, when the
-// statement is this function's and its whole value is that `if`; drop it otherwise.
-export function narDeferJoin(ix: i32, key: i32, jt: i32, viaChain: boolean) {
-  const top = crRows.stmtIxs.length - 1
-  if top < 0 || crRows.stmtFns[top] != crRows.fnBases.length { return 0 }
-  const st = crRows.stmtIxs[top]
-  if narStmtValueIf(st) != ix { return 0 }
-  // The binding the statement itself declares is not the one the key names.
-  const sn = nodeAt(st)
-  if sn is LetDecl {
-    if placeRootOf(placeText(key)) == sn.letName { return 0 }
-  }
-  narDefStmt.push(st)
-  narDefKey.push(key)
-  narDefTy.push(jt)
-  narDefChain.push(viaChain)
-  return 0
-}
 
 // Link two open null holes, one written into the other, so that one fill fills both and a
 // later write that disagrees is refused at the type the first fill chose (D2506).
@@ -969,9 +898,8 @@ export function recordPgResidualVoid(ix: i32) {
   return 0
 }
 
-// The first arm-join row of the `if` at node `ix`, or -1. The emitter walks the chain with
-// `joinRowNext` and pushes each name at `joinRowTy`, so the reads below the `if` lower at the
-// join the checker typed them with (D1846).
+// The first arm-join row of the construct at node `ix`, or -1; the chain continues by
+// `joinRowNext`, and the emitter's rewrites keep each row's name in step with its reads.
 export function joinHeadOf(ix: i32) { return sparseGet(joinHead, ix) }
 
 export function joinRowName(r: i32) {
@@ -1121,11 +1049,7 @@ export function sideRowsReset() {
   pendArgMapAts = []
   pendArgMapInline = []
   nhLinkA = []
-  nhLinkB = []
-  narDefStmt = []
-  narDefKey = []
-  narDefTy = []
-  return narDefChain = []
+  return nhLinkB = []
 }
 
 // The key type a read (`has`, `get`, `delete`, `m[k]`) looks up in each map row whose key is
