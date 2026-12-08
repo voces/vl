@@ -57,7 +57,7 @@ const INERT: &[&str] = &[
 
 /// Variables a test harness hands to the programs it runs (`scripts/vl-test.sh`), which the
 /// host never reads: a fresh `$VL_TEST_TMP` per run would otherwise key every compile apart.
-/// tests/vl_compile_cache_test.ts fails if any host source other than this file names one.
+/// tests/vl/compile_cache_*.test.vl fails if any host source other than this file names one.
 const HARNESS: &[&str] = &["VL_BIN", "VL_BINARYEN", "VL_TEST_TMP"];
 
 /// A variable that exists to OBSERVE a compile: a hit would skip the thing measured, and a

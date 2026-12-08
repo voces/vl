@@ -4,7 +4,8 @@ A test such as `x != null` or `x is T` gives `x` a narrower type in the code tha
 when the test held, and in the code that runs only when it failed. This chapter says which
 tests narrow, where the narrower type holds, and what ends it. The `is` operator itself is
 in [types.md](types.md) [§T3.4](types.md#t3-4), and the `match` arm types in [statements.md](statements.md)
-[§S7.4](statements.md#s7-4). A `match` narrows its scrutinee in each arm as that section says. VL has no `?:`
+[§S7.4](statements.md#s7-4). A `match` narrows its scrutinee in each arm as
+[statements.md §S7.1](statements.md#s7-1) says. VL has no `?:`
 conditional operator; an `if` with an `else` is an expression and narrows as [N3.1](#n3-1) says.
 
 ```vl
@@ -213,7 +214,8 @@ the `dead-test` warning ([expressions.md §E3.1](expressions.md#e3-1)).
 > does not would be a trap.
 
 <a id="n2-4"></a>**N2.4** A compare of a record's literal-typed field with a literal, `c.kind == "m"`, narrows
-`c` to the members of its union whose field can hold that literal.
+`c` to the members of its union whose field can hold that literal, and where it fails, to the
+members whose field can hold another value.
 
 ```vl
 type M = { kind: "m", x: i32 }
@@ -342,8 +344,16 @@ function h(x: i32 | null, c: boolean): i32 {
 }
 ```
 
-> Status: a short circuit whose right operand never returns, `x != null || panic("no")` or
-> `x ?? panic("no")`, does not yet narrow the code after it (D18958); the `if` spelling does.
+```vl
+import { panic } from "std:panic"
+
+function k(x: i32 | null, y: string | null): i32 {
+  x != null || panic("no")
+  y ?? panic("no")
+  return x + y.length
+}
+print(k(1, "ab")) // prints 3
+```
 
 > Why: a `match` is an `if` chain over its arms ([N4.2](#n4-2)), so it reads past an exiting
 > arm as the `if` does past an exiting branch. The door is one-way: `g` above compiles, and would
@@ -615,9 +625,12 @@ function f(x: i32 | null): i32 {
 }
 ```
 
-<a id="n5-3"></a>**N5.3** A closure keeps the facts it captured only while it is used locally by name. A
-closure that escapes, by being returned, stored, or passed to a function, loses every
-captured fact about a field path, and every captured fact about a name assigned anywhere.
+<a id="n5-3"></a>**N5.3** A closure used locally by name keeps the facts it captured. A closure that
+escapes, by being returned, stored, or passed to a function, loses every captured fact about a
+field, element or map-value path, and every captured fact about a name assigned anywhere. A
+record, list or map narrowed by `is` ([N1.2](#n1-2)) is narrowed by what its fields, elements or
+values hold, whether or not the two types store alike, so an escaping closure loses that
+narrowing as it loses their paths.
 
 ```vl
 type O = { v: i32 | null }
@@ -641,9 +654,35 @@ function f(o: O): () => i32 {
 }
 ```
 
+```vl
+type A = { n: i32 | string }
+type B = { n: string }
+function f(u: A): string {
+  if u is B {
+    const g = (): string => u.n
+    return g()
+  }
+  return "no"
+}
+print(f({ n: "s" })) // prints s
+```
+
+```vl
+type A = { n: i32 | string }
+type B = { n: string }
+function f(u: A): () => string {
+  if u is B {
+    return (): string => u.n // refused: 'u' is not narrowed inside the function on line 5
+  }
+  return (): string => "no"
+}
+```
+
 > Why: An escaped closure may run after the function that made it has returned, when any holder
 > of the object may have written a captured path, so no analysis of that function bounds it. A
-> closure used locally by name runs while that analysis still holds.
+> closure used locally by name runs while that analysis still holds. `u is B` above proves only
+> that `u.n` holds a string, which a write through another reference to `u` undoes, so the name
+> is lost as the path `u.n` is.
 
-> Status: without the `: i32` annotation, the escaping lambda above is reported with two
+> Status: without the `: i32` annotation, the escaping `o.v` lambda above is reported with two
 > more errors, which name `<error>` and `''` (D4060).

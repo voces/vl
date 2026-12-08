@@ -1,0 +1,347 @@
+// `vl check --budget` holds and writes the interp ratchet.
+//
+// The interp ratchet has no script: `vl check --budget scripts/interp-budget-baseline.json` is its
+// gate row and `--write-baseline` its writer. This holds the verbs to one answer:
+//
+//   1. A fresh write keeps the committed header and writes one line per entry, and `--budget-why`
+//      over it finds every entry where the write put it.
+//   2. On a doctored copy (one file's count lowered, one entry dropped, one invented), `--budget`
+//      must red with exactly the doctored file's line and `--budget-why` must move a name both ways.
+//
+// Every verb runs over a NARROWED population: the verbs do not depend on its size, and the
+// committed baseline over the real tree is ci.yml's "Interpolation budget" step. Each invocation
+// here is the only one a planted defect in the budget mode reds.
+
+import { fail, it } from "std:test"
+import { IoError, readTextFile, writeTextFile } from "std:fs"
+import { Json, parseJson, toJson } from "std:json"
+import { decodeUtf8Lossy } from "std:utf8"
+import { dirname } from "std:path"
+import { endsWith, join, split, startsWith } from "std:str"
+import {
+  env,
+  makeDir,
+  readOrFail,
+  runIn,
+  scratchDir,
+  writeOrFail,
+} from "../vl/support/harness"
+
+type Obj = { [string]: Json }
+
+const CODE = "prefer-interpolation"
+const NARROW = ["std", "scripts/seed-size.vl"]
+const DOCTORED_FILE = "std/fs.vl"
+// The sentinel write's population: one fixture file in a temp tree, since the committed baseline is
+// at zero. The committed baseline over the whole tree is lint-self.sh's hold; this test owns the
+// writer's layout and sentences.
+const SENTINEL_FIXTURE = "compiler/holes.vl"
+const SENTINEL_FIXTURE_SRC = "let tys: i32[] = []\n\ntype Row = { inner: i32 }\n\nfunction ok(t: Row): i32 {\n  if t.inner < 0 { return 0 }\n  return tys[t.inner]\n}\n\nfunction bad(t: Row): i32 {\n  return tys[t.inner]\n}\n\nfunction worse(t: Row): i32 {\n  return tys[t.inner] + 1\n}\n"
+
+type Run = { code: i32, out: string, err: string }
+
+function root(): string { return dirname(env("VL_STD")) }
+
+// `vl check <args> --compiler <seed>` from `cwd`.
+function vlCheck(args: string[], cwd: string): Run {
+  const argv: string[] = [env("VL_BIN"), "check"]
+  for a in args { argv.push(a) }
+  argv.push("--compiler")
+  argv.push(env("VL_COMPILER_WASM"))
+  const r = runIn(cwd, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function eqStr(what: string, want: string, got: string) {
+  if want != got { fail(what + "\n  want: " + want + "\n  got:  " + got) }
+}
+
+function eqNum(what: string, want: i32, got: i32) {
+  if want != got { fail(what + "\n  want: \{want}\n  got:  \{got}") }
+}
+
+function parsed(path: string): Json {
+  const j = parseJson(readOrFail(path))
+  if j is Json { return j }
+  fail("could not parse " + path)
+}
+
+function obj(j: Json): Obj {
+  if j is Obj { return j }
+  fail("want a JSON object, got " + toStr(j))
+}
+
+function arr(j: Json): Json[] {
+  if j is Json[] { return j }
+  fail("want a JSON array, got " + toStr(j))
+}
+
+function num(j: Json): f64 {
+  if j is f64 { return j }
+  fail("want a JSON number, got " + toStr(j))
+}
+
+function str(j: Json): string {
+  if j is string { return j }
+  fail("want a JSON string, got " + toStr(j))
+}
+
+function toStr(j: Json): string {
+  const t = toJson(j)
+  if t is string { return t }
+  return "(unrenderable)"
+}
+
+function writeJson(path: string, j: Json) {
+  const t = toJson(j)
+  if t is string {
+    writeOrFail(path, t)
+  } else {
+    fail("could not render " + path)
+  }
+}
+
+// A code's total: the sum of its file rows, which is all a baseline stores.
+function totalOf(base: Obj, code: string): i32 {
+  let n = 0
+  const files = obj(base["files"])
+  for f in files.keys() {
+    const row = obj(files[f])
+    if row.has(code) { n = n + (num(row[code]) as! i32) }
+  }
+  return n
+}
+
+function lines(s: string): string[] { return split(s, "\n") }
+
+it("vl check --budget writes, holds and explains the interp baseline", () => {
+  const dir = scratchDir("budget-mode")
+  const baseline = root() + "/scripts/interp-budget-baseline.json"
+  // 1. A fresh write.
+  const full = dir + "/full.json"
+  writeOrFail(full, readOrFail(baseline))
+  const w = vlCheck(
+    ["--budget", full, "--write-baseline", NARROW[0], NARROW[1]],
+    root(),
+  )
+  if w.code != 0 { fail("--write-baseline: \{w.code}\n" + w.out + w.err) }
+  const text = readOrFail(full)
+  const base = obj(parsed(full))
+  const total = totalOf(base, CODE)
+  if total <= 0 {
+    fail("the tree carries no " + CODE + " finding, so this check is vacuous")
+  }
+  eqStr(
+    "--write-baseline: stdout",
+    "wrote " + full + ": \{total} " + CODE + "\n",
+    w.out,
+  )
+  const committed = obj(parsed(baseline))
+  for k in ["label", "targets", "exclude"] {
+    eqStr("--write-baseline keeps " + k, toStr(committed[k]), toStr(base[k]))
+  }
+  eqNum(
+    "one entry line per entry",
+    arr(base["entries"]).length + 1,
+    split(text, "\n[\"").length,
+  )
+  // 2. A doctored baseline.
+  const doc = obj(parsed(full))
+  const files = obj(doc["files"])
+  const row = obj(files[DOCTORED_FILE])
+  const was = num(row[CODE])
+  if was < 1 { fail(DOCTORED_FILE + " has no " + CODE + " finding to doctor") }
+  row[CODE] = was - 1
+  const kept: Json[] = []
+  let dropped = false
+  for e in arr(doc["entries"]) {
+    if !dropped && startsWith(str(arr(e)[1]), DOCTORED_FILE + ": ") {
+      dropped = true
+    } else {
+      kept.push(e)
+    }
+  }
+  if !dropped { fail("no entry of " + DOCTORED_FILE + " to drop") }
+  const invented: Json[] = [CODE, DOCTORED_FILE + ": an entry no tree has", 2]
+  kept.push(invented)
+  doc["entries"] = kept
+  const doctored = dir + "/doctored.json"
+  writeJson(doctored, doc)
+  const why = vlCheck(["--budget-why", full, NARROW[0], NARROW[1]], root())
+  const vc = vlCheck(["--budget", doctored, NARROW[0], NARROW[1]], root())
+  const vw = vlCheck(["--budget-why", doctored, NARROW[0], NARROW[1]], root())
+  eqNum("--budget-why on a fresh write: exit", 0, why.code)
+  for want in ["  (the same entries, by name)", "Nothing moved by name."] {
+    if why.out.indexOf(want) < 0 {
+      fail("--budget-why did not find the written names:\n" + why.out)
+    }
+  }
+  eqNum("doctored --budget: exit", 1, vc.code)
+  const regressed: string[] = []
+  for l in lines(vc.out) {
+    if l.indexOf("REGRESSED") >= 0
+      || (startsWith(l, "  ") && l.indexOf(CODE + ": ") >= 0) {
+      regressed.push(l)
+    }
+  }
+  const wasN = was as! i32
+  eqStr(
+    "doctored --budget: the regressed lines",
+    join(
+      [
+        "interp budget REGRESSED — a file may only go down or stay:",
+        "  " + DOCTORED_FILE + "  " + CODE + ": \{wasN} (baseline \{wasN - 1})",
+      ],
+      "\n",
+    ),
+    join(regressed, "\n"),
+  )
+  if vc.out.indexOf("vl check --budget " + doctored + " --write-baseline") < 0 {
+    fail("the doctored --budget names no writer:\n" + vc.out)
+  }
+  eqNum("doctored --budget-why: exit", 0, vw.code)
+  if vw.out.indexOf("  ENTERED  ") < 0 || vw.out.indexOf("  LEFT     ") < 0 {
+    fail("the doctored --budget-why moved no name both ways:\n" + vw.out)
+  }
+})
+
+// THE SENTINEL RATCHET RIDES THE SAME MODE, WITH ITS OWN SENTENCES. Its baseline names an `ok`
+// template and a `remedy` paragraph. The committed baseline is at zero, so the write's population is
+// a fixture tree of its own: two unguarded reads in one `compiler/` file.
+it(
+  "vl check --budget holds the sentinel-index baseline with its own sentences",
+  () => {
+    const path = root() + "/scripts/sentinel-budget-baseline.json"
+    const committed = obj(parsed(path))
+    const dir = scratchDir("budget-sentinel")
+    makeDir(dir + "/compiler")
+    writeOrFail(dir + "/" + SENTINEL_FIXTURE, SENTINEL_FIXTURE_SRC)
+    const full = dir + "/full.json"
+    writeOrFail(full, readOrFail(path))
+    const w = vlCheck(
+      ["--budget", full, "--write-baseline", SENTINEL_FIXTURE],
+      dir,
+    )
+    const ex = vlCheck(["--budget", path, "--exempt-codes"], root())
+    eqNum("--write-baseline: exit", 0, w.code)
+    const u = "sentinel-index-unguarded"
+    const s = "sentinel-index-strict-untested"
+    const owing: string[] = []
+    for c in arr(committed["codes"]) {
+      if totalOf(committed, str(c)) > 0 { owing.push(str(c)) }
+    }
+    eqStr("--exempt-codes", join(owing, " ") + "\n", ex.out)
+    // A write keeps the committed header byte for byte (ok, remedy and its escapes, targets) and
+    // writes one count line and one entry line per finding.
+    const want = lines(readOrFail(path))
+    const got = lines(readOrFail(full))
+    eqStr(
+      "a write keeps the header",
+      join(header(want), "\n"),
+      join(header(got), "\n"),
+    )
+    const own: string[] = []
+    for l in got {
+      if l.indexOf("\"" + SENTINEL_FIXTURE) >= 0 {
+        own.push(if endsWith(l, ",") { l.slice(0, l.length - 1) } else { l })
+      }
+    }
+    eqStr(
+      "a write's own lines",
+      join(
+        [
+          "\"" + SENTINEL_FIXTURE + "\": {\"" + u + "\": 2, \"" + s + "\": 0}",
+          "[\"" + u + "\", \"" + SENTINEL_FIXTURE + ": return tys[t.inner]\", 1]",
+          "[\"" + u + "\", \"" + SENTINEL_FIXTURE + ": return tys[t.inner] + 1\", 1]",
+        ],
+        "\n",
+      ),
+      join(own, "\n"),
+    )
+    let codesLine = "(none)"
+    let totalLine = "(none)"
+    for l in got {
+      if startsWith(l, "\"codes\"") && codesLine == "(none)" { codesLine = l }
+      if startsWith(l, "\"total\"") && totalLine == "(none)" { totalLine = l }
+    }
+    eqStr(
+      "a write names its codes, and stores no total",
+      "\"codes\": [\"" + u + "\", \"" + s + "\"],|(none)",
+      codesLine + "|" + totalLine,
+    )
+    // The hold reads a report at exactly the written baseline: the walk is the write's to prove.
+    const atBaseline = dir + "/at-baseline.json"
+    writeOrFail(
+      atBaseline,
+      "["
+        + finding(SENTINEL_FIXTURE, u, 1)
+        + ","
+        + finding(SENTINEL_FIXTURE, u, 2)
+        + "]",
+    )
+    const check = vlCheck(["--budget", full, "--findings", atBaseline], root())
+    eqNum("--budget: exit", 0, check.code)
+    eqStr(
+      "--budget: the baseline's own ok sentence",
+      "sentinel-index budget ok — 2 unguarded reads, 0 untested strict reads (baseline or below)\n",
+      check.out,
+    )
+  },
+)
+
+// The lines of a baseline before its `"codes"` line, minus the `"commit"` stamp.
+function header(ls: string[]): string[] {
+  const out: string[] = []
+  for l in ls {
+    if startsWith(l, "\"codes\"") { return out }
+    if !startsWith(l, "\"commit\"") { out.push(l) }
+  }
+  return out
+}
+
+function finding(file: string, code: string, line: i32): string {
+  return "{\"file\":\""
+    + file
+    + "\",\"code\":\""
+    + code
+    + "\",\"line\":\{line},\"col\":1}"
+}
+
+// `--findings` COUNTS A `--json` REPORT INSTEAD OF WALKING. A report at a file's baseline passes and
+// an out-of-target file is ignored; the red path is the doctored walk's above. A finding names its
+// entry only through an optional `text`, so `--budget-why` refuses a report without one rather than
+// naming every entry by its file alone.
+it("vl check --budget --findings counts a report, not a walk", () => {
+  const code = "sentinel-index-unguarded"
+  const dir = scratchDir("budget-findings")
+  // The committed baseline is at zero; a copy owing three reads in one file is the hold.
+  const base = obj(parsed(root() + "/scripts/sentinel-budget-baseline.json"))
+  const file = "compiler/emit_mono.vl"
+  const was = 3
+  const row: Obj = Map()
+  row[code] = was
+  row["sentinel-index-strict-untested"] = 0
+  const files = obj(base["files"])
+  files[file] = row
+  const baselinePath = dir + "/baseline.json"
+  writeJson(baselinePath, base)
+  const ok = dir + "/ok.json"
+  const fs: string[] = []
+  for i in 0 until was { fs.push(finding(file, code, i + 1)) }
+  for i in 0 until 5 { fs.push(finding("std/fs.vl", code, i + 1)) }
+  writeOrFail(ok, "[" + join(fs, ",") + "]")
+  const good = vlCheck(["--budget", baselinePath, "--findings", ok], root())
+  const refused = vlCheck(
+    ["--budget-why", baselinePath, "--findings", ok],
+    root(),
+  )
+  eqNum("at baseline: exit", 0, good.code)
+  eqNum("--budget-why refuses findings with no `text`", 2, refused.code)
+  if (refused.out + refused.err).indexOf("carry no `text`") < 0 {
+    fail("the refusal says why:\n" + refused.out + refused.err)
+  }
+})
