@@ -55,7 +55,6 @@ selfhost_native_release_bce_test.ts 16.8
 vl_capability_matrix_test.ts 15.7
 vl_ratchet_hold_test.ts 15.1
 vl_compile_cache_test.ts 13.6
-selfhost_native_release_multivalue_test.ts 12.6
 vl_plumb_shape_port_test.ts 10
 vl_check_fix_test.ts 6.6
 vl_memarg_offset_test.ts 6.3
