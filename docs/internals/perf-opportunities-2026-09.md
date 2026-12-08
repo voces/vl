@@ -74,7 +74,7 @@ cannot attribute anything. Load 24.4 → 43.8. **53 files: 151.3 s wall, 288.5 s
 | --- | ---: | ---: | ---: |
 | `selfhost_native_align_test.ts` (2,691 cases) | 15.0 s | **129.6 s** | 44.9% |
 | `vl_buffer_view_bounds_shape_test.ts` (19) | **39.6 s** | 51.3 s | 17.8% |
-| `selfhost_native_release_test.ts` (36) | 33.4 s | 39.8 s | 13.8% |
+| `tests/vl-opt/release_standalone.test.vl` (36) | 33.4 s | 39.8 s | 13.8% |
 | `vl_check_codegen_test.ts` (11) | 32.0 s | 31.7 s | 11.0% |
 | the other 49 files (≤4.6 s each) | | 36.1 s | 12.5% |
 
@@ -1213,11 +1213,11 @@ Per-file A/B, alternating, median of three (load 16 → 111):
 
 | file | before wall / user | after wall / user | tests |
 | --- | ---: | ---: | ---: |
-| `selfhost_native_release_test.ts` → 4 files | 64.73 s / 63.84 s | **20.92 s** / 51.77 s | 36 = 36 |
+| `tests/vl-opt/release_standalone.test.vl` → 4 files | 64.73 s / 63.84 s | **20.92 s** / 51.77 s | 36 = 36 |
 | `vl_buffer_view_bounds_shape_test.ts` → 2 files | 18.81 s / 32.93 s | **14.02 s** / 36.34 s | 19 = 19 |
 
 `per-file-time.sh` over both trees back to back (load 156 → 115, so read the RANKING, not
-the absolutes): `selfhost_native_release_test.ts` was the #2 file at 63.8 s wall / 59.4 s
+the absolutes): `tests/vl-opt/release_standalone.test.vl` was the #2 file at 63.8 s wall / 59.4 s
 user and its four successors are 22.2 / 23.3 / 20.9 / 2.5 s; `vl_buffer_view_bounds_shape`
 was #3 at 31.0 s / 51.5 s and is now 16.3 s + 5.2 s. Neither is in the top three any more.
 
