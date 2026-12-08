@@ -20579,8 +20579,57 @@ export function elabNodeTyAt(ix: i32, fnIx: i32): i32 {
   if gen < 0 { return -1 }
   const now = if fnIx >= 0 { nodeTyInstOf(fnIx) } else { -2 }
   const k = if fnIx < 0 { -1 } else if now != -2 { now } else { elabKeyAt(fnIx) }
-  if k >= 0 { return elabSubstClosed(gen, k) }
+  if k >= 0 {
+    const rep = elabRepReadTy(ix, gen, k)
+    return if rep >= 0 { rep } else { elabSubstClosed(gen, k) }
+  }
   return if elabTyClosed(gen) { gen } else { -1 }
+}
+
+// A parameter a storage entry keys (`$rep.<i>`, on `k`'s chain) is the template's variable for its
+// own type: the parameter, and each read of it whose template type `gen` holds the binding (the
+// declared type, or a narrowing that keeps the bound member), read at the binding; else -1.
+function elabRepReadTy(ix: i32, gen: i32, k: i32): i32 {
+  const x = parenPeelIx(ix)
+  if x < 0 || x >= P.nodes.length { return -1 }
+  const xn = nodeAt(x)
+  const d = if xn is Param { x } else if xn is Ident { identDeclOf(x) } else { -1 }
+  if d < 0 || d >= P.nodes.length || !(nodeAt(d) is Param) { return -1 }
+  let kk = k
+  while kk >= 0 && kk < ekDecl.length {
+    const b = elabRepBindingOf(kk, d)
+    if b >= 0 { return if elabRepHolds(gen, elabGenTyOf(d), b) { b } else { -1 } }
+    kk = ekParent[kk]
+  }
+  return -1
+}
+
+// The storage key `k` binds parameter `d` of its declaration at; -1 for none.
+function elabRepBindingOf(k: i32, d: i32): i32 {
+  const dn = nodeAt(ekDecl[k])
+  if !(dn is FuncDecl) { return -1 }
+  const names = ekNames[k]
+  const tys = ekTys[k]
+  let i = 0
+  while i < names.length && i < tys.length {
+    const rp = elabRepEntryParam(names[i])
+    if rp >= 0 && rp < dn.fnParams.length && dn.fnParams[rp] == d { return tys[i] }
+    i = i + 1
+  }
+  return -1
+}
+
+// Whether template type `g` holds binding `b` of a parameter declared at `pt`: the declared type,
+// the binding itself, or a union with `b` a member.
+function elabRepHolds(g: i32, pt: i32, b: i32): boolean {
+  if g < 0 || g >= T.tys.length { return false }
+  if g == pt || tySameSealed(g, b) || pt >= 0 && tySameSealed(g, pt) { return true }
+  const gt = tyAt(g)
+  if !(gt is TyUnion) { return false }
+  for m in gt.uMembers {
+    if tySameSealed(m, b) { return true }
+  }
+  return false
 }
 
 // Whether annotation `ann` is the literal solve's pin of an open hole, which names no type of
