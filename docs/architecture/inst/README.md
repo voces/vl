@@ -69,7 +69,10 @@ define an instance.
   whose template type is its initializer's own (the checker copied it; a binding an adoption retyped
   is not followed), is a term over that initializer, read in the function that declares it; and a
   root hole a direct child is typed at binds to that child's read, where every such child agrees
-  (`compiler/emit_elab.vl:elabSeededAt`). Nothing re-checks the body per instance, so a reader
+  (`compiler/emit_elab.vl:elabSeededAt`). Where neither closes it, a direct argument is read at
+  the parameter it is delivered to under the instance its call reaches (`compiler/emit_elab.vl:elabDeliveredAt`), when that type is
+  closed given the tag decision (`compiler/check_fn_tag_facts.vl:tyClosedGivenTags`): a tagged
+  set's value is its member's id whatever closes its signature. Nothing re-checks the body per instance, so a reader
   that asks the template and a reader that asks an instance cannot disagree, and narrowing in an
   instance is the template's narrowing under the substitution.
 
@@ -145,7 +148,8 @@ diagnostics, reported under the gate its re-check's are.
 - **Readers** (consume it):
   - `compiler/check_relate_core.vl:substTyDeep`: an allocation entry, through `instAllocName`.
   - `compiler/emit_elab.vl:elabNodeTyAt`: the emitter's per-frame read, by substitution alone
-    (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet).
+    (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet;
+    `elabDeliveredAt` the delivery fact).
   - `compiler/inst_ty.vl:tyAt` and `compiler/inst_ty.vl:tyAtIn`: the one reader, with and without
     a mono frame.
   - `compiler/check_node_tys.vl:nodeTyIxAtFrame`: a node's type at a frame other than the current
@@ -239,7 +243,11 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
   record (`compiler/emit_elab.vl:elabNodeTy`); removed by INST I3, whose reader is on the
   integration branch. The record still decides a literal's width
   where the template records the default ([`hole-infer`](../hole-infer/README.md) names those
-  positions). A node of a nested hole lambda read at its header's key is open under
+  positions). On the branch it still types a node whose template type is a hole derived from a
+  call's result (`compiler/emit_elab.vl:elabRetHoleRecGate`): a handed-back lambda's own holes are
+  bound only at the value call through it, and that call instances nothing for a value holding one
+  lambda. Removed by the F3 producer that instances a handed-back lambda at the value call calling
+  it, under its maker's instance. A node of a nested hole lambda read at its header's key is open under
   substitution: it is typed only at the lambda's own key. That key's parameter rows come from the
   header's key only where the lambda is delivered at a hole that closes to a function type there;
   elsewhere they fall back to the lambda's own call demands (a curried inner lambda, a nullable or

@@ -50,7 +50,9 @@ once the entry is the type.
 - **Readers:** the instance's substitution binds the parameter at
   `compiler/check_elab_cap.vl:elabFnSetTyMint` of the type and the `$fs` set: closed, and carrying
   the set every legacy storage reader (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged` and its
-  readers in mono and the classifiers) reads off the type, so no storage reader changes. Mono's
+  readers in mono and the classifiers) reads off the type. Mono's argument coercion
+  (`compiler/emit_mono.vl:monoCoerceAtValueParams`) coerces a function value only at a parameter
+  type that carries no tagged set; at one that does, the argument keeps the set's storage. Mono's
   frame reads the key attached to the call (`compiler/emit_mono.vl:monoMakeInstanceGo` through
   `elabWalkKeyOf`). The check's shadow key (`compiler/check_inst_keys.vl:ikKeyIn`) gains the same
   `$fs` entry, so the census compares like with like.
