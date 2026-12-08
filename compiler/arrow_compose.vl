@@ -82,7 +82,7 @@ import {
   fnTagSetOfMembers,
   fnTagSetOfTy,
 } from "./check_elab_cap"
-import { cwEnclosingFnOf, cwLetWrittenInClosure } from "./check_write_scan"
+import { cwEnclosingFnOf, cwIxParent, cwLetWrittenInClosure } from "./check_write_scan"
 import { valueJoinArmValues } from "./emit_ty_canon"
 import { collectRetValues } from "./check_nj_join"
 import {
@@ -844,114 +844,16 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
     if es >= 0 { acElem[ps[j]] = acMembersCopy(es) }
     j = j + 1
   }
-  const xs: i32[] = [body]
-  while xs.length > 0 {
-    const x = xs.pop()
-    if x < 0 || x >= P.nodes.length { continue }
-    const n = nodeAt(x)
-    // A binding written whole holds the value, and its elements the value's elements: a list
-    // literal's each, another list's (kind 2), so a re-pointed list joins every list written.
-    let wb = 0 - 1
-    let wv = 0 - 1
-    if n is LetDecl && n.letInit >= 0 {
-      wb = x
-      wv = n.letInit
+  if d < 0 {
+    acModEdges(body, ek, eb, ev)
+  } else {
+    const xs: i32[] = [body]
+    while xs.length > 0 {
+      const x = xs.pop()
+      if x < 0 || x >= P.nodes.length { continue }
+      acEdgesAt(x, d, ek, eb, ev)
+      for c in nodeChildren(x) { xs.push(c) }
     }
-    if n is BinExpr
-      && n.binOp == "="
-      && nodeAt(parenPeelIx(n.binLeft)) is Ident {
-      wb = identDeclOf(parenPeelIx(n.binLeft))
-      wv = n.binRight
-    }
-    // A binding of a primitive type holds no function: no edge of it is ever read.
-    if wb >= 0 && !acPrimHeld(wb, false) && acEdgeOwned(d, wb) {
-      const v = parenPeelIx(wv)
-      const vn = acAt(v)
-      ek.push(0)
-      eb.push(wb)
-      ev.push(v)
-      const vt = nodeTyIxOf(v)
-      if vn is ArrayLit {
-        if !acElem.has(wb) { acElem[wb] = [] }
-        for e in vn.arrElems {
-          ek.push(1)
-          eb.push(wb)
-          ev.push(parenPeelIx(e))
-        }
-      } else if vt >= 0 && vt < T.tys.length && tyAt(vt) is TyArray {
-        ek.push(2)
-        eb.push(wb)
-        ev.push(v)
-      }
-      // A record written whole: each field's slot holds the field's value, or the copied
-      // record's field (kind 3, the value a slot).
-      if vn is ObjLit {
-        for fi in vn.objFields {
-          const fn0 = nodeAt(fi)
-          const sl = if fn0 is FieldInit { acFieldSlot(wb, fn0.fiName) } else { 0 - 1 }
-          if fn0 is FieldInit && sl != 0 - 1 {
-            ek.push(0)
-            eb.push(sl)
-            ev.push(parenPeelIx(fn0.fiValue))
-          }
-        }
-      } else if vn is Ident
-        && vt >= 0
-        && vt < T.tys.length
-        && tyAt(vt) is TyObj {
-        const vo = tyAt(vt)
-        for nm in if vo is TyObj { vo.objFieldNames } else { [] } {
-          const sl = acFieldSlot(wb, nm)
-          const sv = acFieldSlot(identDeclOf(v), nm)
-          if sl != 0 - 1 && sv != 0 - 1 {
-            ek.push(3)
-            eb.push(sl)
-            ev.push(sv)
-          }
-        }
-      }
-    }
-    if n is BinExpr && n.binOp == "=" {
-      const l = parenPeelIx(n.binLeft)
-      const ln = acAt(l)
-      const v = parenPeelIx(n.binRight)
-      if ln is Index
-        && nodeAt(parenPeelIx(ln.idxArr)) is Ident
-        && !acPrimHeld(identDeclOf(parenPeelIx(ln.idxArr)), true)
-        && acEdgeOwned(d, identDeclOf(parenPeelIx(ln.idxArr))) {
-        ek.push(1)
-        eb.push(identDeclOf(parenPeelIx(ln.idxArr)))
-        ev.push(v)
-      }
-      if ln is Member
-        && nodeAt(parenPeelIx(ln.memObj)) is Ident
-        && acEdgeOwned(d, identDeclOf(parenPeelIx(ln.memObj))) {
-        const sl = acFieldSlot(identDeclOf(parenPeelIx(ln.memObj)), ln.memProp)
-        if sl != 0 - 1 {
-          ek.push(0)
-          eb.push(sl)
-          ev.push(v)
-        }
-      }
-    }
-    // A push, or a map's `set`, writes its last argument into the container's elements.
-    if n is Call && n.callArgs.length >= 1 {
-      const cf = parenPeelIx(n.callFn)
-      const cm = acAt(cf)
-      if (
-        cm is Member
-        && (cm.memProp == "push" && n.callArgs.length == 1
-          || cm.memProp == "set" && n.callArgs.length == 2)
-        && nodeAt(parenPeelIx(cm.memObj)) is Ident
-        && !acPrimHeld(identDeclOf(parenPeelIx(cm.memObj)), true)
-        && acEdgeOwned(d, identDeclOf(parenPeelIx(cm.memObj)))
-      ) {
-        ek.push(1)
-        eb.push(identDeclOf(parenPeelIx(cm.memObj)))
-        ev.push(parenPeelIx(n.callArgs[n.callArgs.length - 1]))
-      }
-    }
-    for c in nodeChildren(x) { xs.push(c) }
   }
   // A parameter that is one value of a binding or list holding two or more values is its seed.
   const nv: {[string]: i32} = Map()
@@ -1079,6 +981,158 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
     pj2 = pj2 + 1
   }
   return 0
+}
+
+// The edges node `x` writes in the join of declaration `d` (`acHeldJoin`), pushed to `ek`/`eb`/`ev`.
+function acEdgesAt(x: i32, d: i32, ek: i32[], eb: i32[], ev: i32[]) {
+  const n = nodeAt(x)
+  // A binding written whole holds the value, and its elements the value's elements: a list
+  // literal's each, another list's (kind 2), so a re-pointed list joins every list written.
+  let wb = 0 - 1
+  let wv = 0 - 1
+  if n is LetDecl && n.letInit >= 0 {
+    wb = x
+    wv = n.letInit
+  }
+  if n is BinExpr
+    && n.binOp == "="
+    && nodeAt(parenPeelIx(n.binLeft)) is Ident {
+    wb = identDeclOf(parenPeelIx(n.binLeft))
+    wv = n.binRight
+  }
+  // A binding of a primitive type holds no function: no edge of it is ever read.
+  if wb >= 0 && !acPrimHeld(wb, false) && acKeep(d, wb, x) {
+    const v = parenPeelIx(wv)
+    const vn = acAt(v)
+    ek.push(0)
+    eb.push(wb)
+    ev.push(v)
+    const vt = nodeTyIxOf(v)
+    if vn is ArrayLit {
+      if !acElem.has(wb) { acElem[wb] = [] }
+      for e in vn.arrElems {
+        ek.push(1)
+        eb.push(wb)
+        ev.push(parenPeelIx(e))
+      }
+    } else if vt >= 0 && vt < T.tys.length && tyAt(vt) is TyArray {
+      ek.push(2)
+      eb.push(wb)
+      ev.push(v)
+    }
+    // A record written whole: each field's slot holds the field's value, or the copied
+    // record's field (kind 3, the value a slot).
+    if vn is ObjLit {
+      for fi in vn.objFields {
+        const fn0 = nodeAt(fi)
+        const sl = if fn0 is FieldInit { acFieldSlot(wb, fn0.fiName) } else { 0 - 1 }
+        if fn0 is FieldInit && sl != 0 - 1 {
+          ek.push(0)
+          eb.push(sl)
+          ev.push(parenPeelIx(fn0.fiValue))
+        }
+      }
+    } else if vn is Ident
+      && vt >= 0
+      && vt < T.tys.length
+      && tyAt(vt) is TyObj {
+      const vo = tyAt(vt)
+      for nm in if vo is TyObj { vo.objFieldNames } else { [] } {
+        const sl = acFieldSlot(wb, nm)
+        const sv = acFieldSlot(identDeclOf(v), nm)
+        if sl != 0 - 1 && sv != 0 - 1 {
+          ek.push(3)
+          eb.push(sl)
+          ev.push(sv)
+        }
+      }
+    }
+  }
+  if n is BinExpr && n.binOp == "=" {
+    const l = parenPeelIx(n.binLeft)
+    const ln = acAt(l)
+    const v = parenPeelIx(n.binRight)
+    if ln is Index
+      && nodeAt(parenPeelIx(ln.idxArr)) is Ident
+      && !acPrimHeld(identDeclOf(parenPeelIx(ln.idxArr)), true)
+      && acKeep(d, identDeclOf(parenPeelIx(ln.idxArr)), x) {
+      ek.push(1)
+      eb.push(identDeclOf(parenPeelIx(ln.idxArr)))
+      ev.push(v)
+    }
+    if ln is Member
+      && nodeAt(parenPeelIx(ln.memObj)) is Ident
+      && acKeep(d, identDeclOf(parenPeelIx(ln.memObj)), x) {
+      const sl = acFieldSlot(identDeclOf(parenPeelIx(ln.memObj)), ln.memProp)
+      if sl != 0 - 1 {
+        ek.push(0)
+        eb.push(sl)
+        ev.push(v)
+      }
+    }
+  }
+  // A push, or a map's `set`, writes its last argument into the container's elements.
+  if n is Call && n.callArgs.length >= 1 {
+    const cf = parenPeelIx(n.callFn)
+    const cm = acAt(cf)
+    if (
+      cm is Member
+      && (cm.memProp == "push" && n.callArgs.length == 1
+        || cm.memProp == "set" && n.callArgs.length == 2)
+      && nodeAt(parenPeelIx(cm.memObj)) is Ident
+      && !acPrimHeld(identDeclOf(parenPeelIx(cm.memObj)), true)
+      && acKeep(d, identDeclOf(parenPeelIx(cm.memObj)), x)
+    ) {
+      ek.push(1)
+      eb.push(identDeclOf(parenPeelIx(cm.memObj)))
+      ev.push(parenPeelIx(n.callArgs[n.callArgs.length - 1]))
+    }
+  }
+  return 0
+}
+
+// The module scope's edges: each write node under `root`, found by kind rather than by walking
+// every node, since only a binding, assignment or writing call has one.
+function acModEdges(root: i32, ek: i32[], eb: i32[], ev: i32[]) {
+  acScanRoot = root
+  let x = 0
+  while x < P.nodes.length {
+    const n = nodeAt(x)
+    if n is LetDecl || n is BinExpr || n is Call { acEdgesAt(x, 0 - 1, ek, eb, ev) }
+    x = x + 1
+  }
+  acScanRoot = 0 - 1
+  acUnderX = 0 - 1
+  return 0
+}
+
+// The root the module scope's scan keeps edges under, -1 outside the scan; the last node asked.
+let acScanRoot = 0 - 1
+let acUnderX = 0 - 1
+let acUnderV = false
+
+// Whether the join of `d` keeps the edge node `x` writes into binding `b`: an owned binding's, and
+// in the module scope's scan only from a node under its root.
+function acKeep(d: i32, b: i32, x: i32): boolean {
+  if !acEdgeOwned(d, b) { return false }
+  if d >= 0 || acScanRoot < 0 { return true }
+  if acUnderX != x {
+    acUnderX = x
+    acUnderV = acUnder(x, acScanRoot)
+  }
+  return acUnderV
+}
+
+// Whether node `x` lies under `root`, by the index's parents.
+function acUnder(x: i32, root: i32): boolean {
+  let cur = x
+  let guard = 0
+  while cur >= 0 && guard < 100000 {
+    if cur == root { return true }
+    cur = if cur < cwIxParent.length { cwIxParent[cur] } else { 0 - 1 }
+    guard = guard + 1
+  }
+  return false
 }
 
 // The members value `v` holds under the instance in hand; [-1] where it is not followed.
