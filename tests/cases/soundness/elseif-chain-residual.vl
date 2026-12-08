@@ -4,54 +4,10 @@
 // @log 1
 // @log int
 // @log 42
-// Was `xfail-false-reject-elseif-chain-residual.vl` (ROADMAP A5 flow narrowing) — a SOUND
-// program the compiler refused with `expected i32, got string | i32`. CLOSED; the file keeps
-// the diagnosis because the part that took the longest to see is where the fix had to STOP.
-//
-// THE GAP. Post-guard residual narrowing fired for a bare SEQUENCE of divergent guard-clauses
-// — `if x is string { return … }` then a plain `return x` narrows `x` to the complement `i32`
-// — but the gate carried "…and only a SINGLE-arm `if` with NO `else`", inherited verbatim from
-// the deleted TS host's `postGuardNarrowings`. So an `if`/`else if` chain post-narrowed
-// nothing: every arm `return`ed, and below the chain `x` was still the full `string | i32`.
-//
-// THE RULE THAT REPLACED IT. When the THEN branch diverges, reaching the code after the `if`
-// means the ELSE path ran — so the condition was false there, and the false narrowings hold
-// exactly as they do with no `else`. Whether there is an `else` was never the question; whether
-// the then-branch exits always was.
-//
-// WHERE IT STOPS, AND WHY THAT IS THE SOUNDNESS ARGUMENT. Only BARE NAMES post-narrow past an
-// `else`. A bare name's narrowing is a shadowing `declare`, and writes to it inside the else are
-// checked against the NARROWED type — `else { x = "s" }` under an `i32` narrowing is a type
-// error (`guard-else-narrowed-write-reject.vl`), so nothing the else body can legally do
-// falsifies the fact. A property PATH's narrowing is an `npKeys` overlay entry that a call or an
-// aliasing write RETIRES IN PLACE, and the else arm's entry is popped with the else's scope — so
-// re-deriving one after the `if` would resurrect a narrowing the else already invalidated. That
-// was measured, not assumed: `if b.v is string { return 0 } else { set(b) }` compiled and
-// TRAPPED on the cast, reading a string through an `i32` view. Paths keep the no-`else` gate
-// (`guard-else-path-alias-write-reject.vl`).
-//
-// EMIT MOVED WITH CHECK. `emit_classify.pushPostGuardNarrow` had the same `s.ifElse < 0` gate,
-// and relaxing only the checker made these programs check-clean INVALID WASM ("expected i32,
-// found (ref $type)") — the block below read a boxed union the checker had already unboxed. The
-// bare-name restriction rides one choke point there (`pushNarrowRep`), so every narrowing
-// channel declines paths together.
-//
-// THE MULTI-STEP CHAIN IS CLOSED TOO — `elseif-chain-multistep.vl`. This note used to end
-// "STILL OPEN", and the diagnosis it left is the one that turned out to be right: not the
-// subtraction COUNT (that was `seq-guard-residual.vl`, and this shape did not move an inch when
-// it closed) but SCOPE. An `else if` arm's own subtraction was a shadowing `declare` and it went
-// into whatever scope happened to be open — the parent's else-arm narrowing scope, which
-// `popScope` unwound with the arm.
-//
-// What the note did NOT see is that the same line was unsound in the other direction whenever
-// the parent pushed no scope at all: the arm's `declare` then landed in the enclosing block and
-// applied on the parent's then-path too (`elseif-chain-nondiverging-arm-reject.vl`). So the fix
-// is not a hoist. A chain link has no enclosing block of its own, so it BANKS its complement
-// (`pgUpKeys`) and the head of the chain applies the bank — only when the head's own then
-// diverges, and dropping any link's subtree when that link falls through.
-//
-// The three files now split as: this one is the `else` GATE, `seq-guard-residual.vl` is the
-// subtraction COUNT, `elseif-chain-multistep.vl` is the chain HAND-UP. All three closed.
+// Past an `if` whose then exits, the else path's facts hold below, with or without an
+// `else` and down an `else if` chain (spec N3.2); past a chain whose links all exit no path
+// reaches the code below, and the place reads `never`.
+// `elseif-chain-multistep.vl` covers longer chains, `seq-guard-residual.vl` sequences.
 function f(x: string | i32): i32 {
   if x is string { return 0 }
   else if x is i32 { return 1 }
