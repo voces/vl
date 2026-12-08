@@ -45,8 +45,11 @@ of its holes.
    closed: `x.s`, `true` and `x.m * 2` are three members at every pin. Two bare parameter holes
    are the hole-union view's, a lambda's two included (`compiler/check_tp_join.vl:tpOpenJoin`,
    `lambdaOwnHole`). In an arm join (`if`, `match`, a list literal's elements) a lambda's hole is
-   an implicit type parameter of that lambda, apart from a distinct hole or a closed type at the
-   top and under a constructor (`compiler/check_type_shape.vl:tyParamsPart`). Two reads through the two sides of one `is` test are the guard
+   an implicit type parameter of that lambda, apart from a closed type at the top and from a
+   distinct hole at the top and under a list or record constructor
+   (`compiler/check_type_shape.vl:tyParamsPart`). Not yet: a record a tail `if` joins (D18920), a
+   function type's result (D18945), and a hole beside a closed type under a constructor, whose
+   kept-apart union emit does not yet lower for a declared function either. Two reads through the two sides of one `is` test are the guard
    view's (`readsOneTest`).
    The field demand of a read off a record `is` remainder goes to the hole the remainder narrows,
    so the call's argument check sees it member by member.
