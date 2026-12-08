@@ -673,6 +673,7 @@ import {
   tyOfMembers,
 } from "./check_union_mint"
 import { isWideLitJoin } from "./check_wide_lits"
+import { allLitMembers } from "./check_lit_never_msgs"
 import {
   CW_UP_CALLEE,
   covarRootName,
@@ -1699,6 +1700,27 @@ function sameVariantGo(a: i32, b: i32): boolean {
 // narrowing of `if x is A { … } else { … }`, where `x` is `U − A`. Returns -1 both when nothing
 // concrete is removed (open-world negation is not tracked) and when nothing remains, a dead branch
 // the caller does not overlay.
+// Whether `x == lit` narrows a value of type `base`: `base` is made only of literals, or `lit` is a
+// member no other member admits (`"a"` in `"a" | i32`, not in `"a" | string`), and is no wide join.
+export function litEqNarrows(base: i32, lit: i32): boolean {
+  return (allLitMembers(base) || litSoleHolderIn(base, lit))
+    && !isWideLitJoin(base)
+}
+
+function litSoleHolderIn(u: i32, lit: i32): boolean {
+  if !(tyAt(lit) is TyLit) { return false }
+  const ut = tyAt(u)
+  const rl = litRegularTy(lit)
+  let found = false
+  if ut is TyUnion {
+    for m in ut.uMembers {
+      if litRegularTy(m) == rl { found = true }
+      else if !isNullTy(m) && assignable(lit, m) { return false }
+    }
+  }
+  return found
+}
+
 export function subtractTy(ty: i32, removed: i32) {
   if ty < 0 || removed < 0 { return -1 }
   const drop: i32[] = []
@@ -11523,6 +11545,10 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     const nPin = substHoleTy(hdBase[row], bNames, bTys)
     if nPin < 0 { return -1 }
     if tyIsHole(nPin) { return rebaseHoleUnder(row, nPin, bNames, bTys) }
+    // A literal's remainder is the concrete `!=` fact's: none where another member admits it.
+    if tyAt(nAlt) is TyLit && !litEqNarrows(nonNullTy(nPin), nAlt) {
+      return nPin
+    }
     if elseFaceEmpty(nPin, nAlt) { return TY_NEVER }
     const nRest = subtractTy(nPin, nAlt)
     if nRest >= 0 { return nRest }
