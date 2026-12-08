@@ -11,12 +11,11 @@
 # outside every job's list (a doc, a tool no job runs) skips. ci.yml runs the job's steps only on
 # `true`, and the job stays green either way, so CI's inherit and tree verdicts still see it.
 set -euo pipefail
-job=${1:?usage: scripts/ci-needs.sh <l2|engine|release|sweep> < changed-paths}
+job=${1:?usage: scripts/ci-needs.sh <l2|engine|sweep> < changed-paths}
 shared='^(compiler/|std/|scripts/vl-host/|scripts/lib/|scripts/ci-needs\.sh$|scripts/(refresh-compiler|optimize-seed|fetch-binaryen|fetch-seed|warm-seed|fixpoint-seed|seed-cache-trim)\.sh$|\.github/workflows/ci\.yml$|\.github/actions/|deno\.(json|lock)$|\.dvmrc$|package(-lock)?\.json$|tests/support/)'
 case "$job" in
   l2) own='^(scripts/self-compile|scripts/alloc-census\.ts$)' ;;
   engine) own='^(tests/cases/|scripts/engine-parity|tests/vl_engine_test\.ts$)' ;;
-  release) own='^(tests/selfhost_native_(opt|release)|tests/vl_(buffer_view_bounds|getter_body|closure_lift)_shape_test\.ts$|tests/fixtures/|tests/cases/|scripts/ci-shard\.sh$)' ;;
   sweep) own='^(\.github/workflows/sweep\.yml$|tests/cases/|tests/vl-heavy/|tests/node/|tests/vl-scripts/capability_matrix\.test\.vl$|scripts/(sweep|matrix-select|capability-|silent-sweep/|oracle/|shared-instance-diff|row-fit|fnrep|tooling-surface|registration-census|vl-test\.sh)|docs/internals/inventory)' ;;
   *) echo "ci-needs: unknown job $job" >&2; exit 2 ;;
 esac
