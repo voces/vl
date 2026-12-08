@@ -70,14 +70,21 @@ const CF_SPELLED = 1
 const CF_EQ = 2
 const CF_LAYOUT = 3
 const CF_SAME = 4
+// `CF_SET`'s, with a brand kept on every kind it stands on, not only a record or a leaf.
+const CF_KEY = 5
 
 // The ids, shared by both equalities and across compiles: an id names content, never a row.
 const canonTab: Interner = internNew()
+// The id of kind `k` over argument ids `args`.
+function canonId(k: i32, args: i32[]): i32 {
+  return internIdIn(canonTab, k, args, 0)
+}
+
 // A string's id, for a name or a literal's text inside a key.
 const canonStrIds: {[string]: i32} = Map()
 
 // Each row's id per equality, valid while the arena's generations match the stamp.
-let canonMemo: i32[][] = [[], [], [], [], []]
+let canonMemo: i32[][] = [[], [], [], [], [], []]
 let canonEpoch = -1
 let canonRenames = -1
 // The rows being keyed, outermost first, with the equality each is keyed under, and per row the
@@ -93,6 +100,10 @@ export function tyCanonSet(ty: i32): i32 { return canonOf(ty, CF_SET) }
 
 // The id of type `ty` up to `tySameSpelled`: union members in order, a Set as its boolean map.
 export function tyCanonSpelled(ty: i32): i32 { return canonOf(ty, CF_SPELLED) }
+
+// The id of type `ty` up to `tySameSet`, a `new` type kept apart from its base wherever it stands:
+// an instance key's (aliases erased, brands kept, function storage left out).
+export function tyCanonBranded(ty: i32): i32 { return canonOf(ty, CF_KEY) }
 
 // A key two types share only when they are one type up to `tySameSet` and are stored alike: set id,
 // rep id (provisional before the variant shapes are primed) and function-leaf tagging. A fold of
@@ -158,7 +169,7 @@ function canonSync() {
   if canonEpoch == tyEmitEpoch && canonRenames == tyVarRenames { return 0 }
   canonEpoch = tyEmitEpoch
   canonRenames = tyVarRenames
-  canonMemo = [[], [], [], [], []]
+  canonMemo = [[], [], [], [], [], []]
   return 0
 }
 
@@ -179,7 +190,7 @@ function canonMemoPut(ty: i32, fl: i32, id: i32) {
 }
 
 function canonOf(ty: i32, fl: i32): i32 {
-  if ty < 0 { return internIdIn(canonTab, CK_NEG, [ty], 0) }
+  if ty < 0 { return canonId(CK_NEG, [ty]) }
   if canonWalk.length == 0 { canonSync() }
   const hit = canonMemoAt(ty, fl)
   if hit >= 0 { return hit }
@@ -192,13 +203,13 @@ function canonOf(ty: i32, fl: i32): i32 {
         if at < canonOpenAt[k] { canonOpenAt[k] = at }
         k = k + 1
       }
-      return internIdIn(canonTab, CK_BACK, [canonWalk.length - at], 0)
+      return canonId(CK_BACK, [canonWalk.length - at])
     }
     at = at - 1
   }
   const nom = canonNomName(ty)
   if nom != "" && tyReachesSelf(ty) {
-    const nid = internIdIn(canonTab, CK_NOM, [canonStr(nom)], 0)
+    const nid = canonId(CK_NOM, [canonStr(nom)])
     canonMemoPut(ty, fl, nid)
     return nid
   }
@@ -227,29 +238,35 @@ function canonNomName(ty: i32): string {
 }
 
 function canonOfGo(ty: i32, fl: i32): i32 {
+  const nom = if fl == CF_KEY { nomNameOfTy(ty) } else { "" }
+  if nom != "" && !(tyAt(ty) is TyObj) {
+    return canonId(CK_BRAND, [canonStr(nom), canonOfGoAs(ty, fl)])
+  }
+  return canonOfGoAs(ty, fl)
+}
+
+function canonOfGoAs(ty: i32, fl: i32): i32 {
   const xs: i32[] = []
   flattenVariantsInto(unMemPeelAliasWrapper(ty), xs)
   if xs.length > 1 { return canonUnion(xs, fl) }
   const x = xs[0]
-  if x < 0 { return internIdIn(canonTab, CK_NEG, [x], 0) }
+  if x < 0 { return canonId(CK_NEG, [x]) }
   if x != ty { return canonOf(x, fl) }
   const t = tyAt(x)
   match t {
     TyMap => {
       const k = canonOf(tyKeyOf(t), fl)
       if fl == CF_SPELLED && t.mSet == 1 {
-        return internIdIn(
-          canonTab,
+        return canonId(
           CK_MAP,
           [0, k, internIdIn(canonTab, CK_PRIM, [canonStr("boolean")], 0)],
-          0,
         )
       }
       const v = canonOf(tyValOf(t), fl)
-      return internIdIn(canonTab, CK_MAP, [t.mSet, k, v], 0)
+      return canonId(CK_MAP, [t.mSet, k, v])
     }
     TyArray => {
-      return internIdIn(canonTab, CK_LIST, [canonOf(tyElemOf(t), fl)], 0)
+      return canonId(CK_LIST, [canonOf(tyElemOf(t), fl)])
     }
     TyObj => {
       return canonObj(x, t, fl)
@@ -273,7 +290,7 @@ function canonObj(x: i32, t: TyObj, fl: i32): i32 {
     args.push(canonOf(t.objFieldTypes[f], fl))
     f = f + 1
   }
-  return internIdIn(canonTab, CK_OBJ, args, 0)
+  return canonId(CK_OBJ, args)
 }
 
 // Row `x`'s id up to `tyEq`: a newtype brand over its structure, a union's members flattened and
@@ -285,7 +302,7 @@ function canonEqGo(x: i32): i32 {
   const base = canonEqKind(x, t)
   const nom = nomNameOfTy(x)
   if nom == "" { return base }
-  return internIdIn(canonTab, CK_BRAND, [canonStr(nom), base], 0)
+  return canonId(CK_BRAND, [canonStr(nom), base])
 }
 
 function canonEqKind(x: i32, t: Ty): i32 {
@@ -296,52 +313,40 @@ function canonEqKind(x: i32, t: Ty): i32 {
       if ms.length == 1 { return canonOf(ms[0], CF_EQ) }
       const ids: i32[] = []
       for m in ms { ids.push(canonOf(m, CF_EQ)) }
-      return internIdIn(canonTab, CK_SEQ, ids, 0)
+      return canonId(CK_SEQ, ids)
     }
     TyNullable => {
-      return internIdIn(canonTab, CK_NULLABLE, [canonOf(t.nInner, CF_EQ)], 0)
+      return canonId(CK_NULLABLE, [canonOf(t.nInner, CF_EQ)])
     }
     TyArray => {
-      return internIdIn(
-        canonTab,
-        CK_LIST,
-        [canonOf(tyElemOf(t), CF_EQ), t.aRead],
-        0,
-      )
+      return canonId(CK_LIST, [canonOf(tyElemOf(t), CF_EQ), t.aRead])
     }
     TyMap => {
-      return internIdIn(
-        canonTab,
+      return canonId(
         CK_MAP,
         [t.mSet, canonOf(tyKeyOf(t), CF_EQ), canonOf(tyValOf(t), CF_EQ)],
-        0,
       )
     }
     TyFunc => {
       const ids: i32[] = [canonOf(t.fnRet, CF_EQ)]
       for p in t.fnParamTypes { ids.push(canonOf(p, CF_EQ)) }
-      return internIdIn(canonTab, CK_FN, ids, 0)
+      return canonId(CK_FN, ids)
     }
     TyNeg => {
-      return internIdIn(canonTab, CK_NEGATE, [canonOf(t.negTy, CF_EQ)], 0)
+      return canonId(CK_NEGATE, [canonOf(t.negTy, CF_EQ)])
     }
     TyPrim => {
-      return internIdIn(canonTab, CK_PRIM, [canonStr(t.primName)], 0)
+      return canonId(CK_PRIM, [canonStr(t.primName)])
     }
     TyErr => {
-      return internIdIn(canonTab, CK_ERR, [], 0)
+      return canonId(CK_ERR, [])
     }
     TyVar => {
-      if t.tvName[0] == '?' { return internIdIn(canonTab, CK_HOLE, [], 0) }
-      return internIdIn(canonTab, CK_PARAM, [canonStr(t.tvName)], 0)
+      if t.tvName[0] == '?' { return canonId(CK_HOLE, []) }
+      return canonId(CK_PARAM, [canonStr(t.tvName)])
     }
     TyLit => {
-      return internIdIn(
-        canonTab,
-        CK_LIT,
-        [canonStr(t.litKind), canonStr(t.litText)],
-        0,
-      )
+      return canonId(CK_LIT, [canonStr(t.litKind), canonStr(t.litText)])
     }
     TyObj => {
       return canonObj(x, t, CF_EQ)
@@ -361,39 +366,29 @@ function canonLayoutGo(x: i32): i32 {
       for m in t.uMembers { canonLayoutMembersInto(m, ms) }
       const ids: i32[] = []
       for m in ms { ids.push(canonOf(m, CF_LAYOUT)) }
-      base = internIdIn(canonTab, CK_SEQ, ids, 0)
+      base = canonId(CK_SEQ, ids)
     }
     TyNullable => {
-      base = internIdIn(
-        canonTab,
-        CK_NULLABLE,
-        [canonOf(t.nInner, CF_LAYOUT)],
-        0,
-      )
+      base = canonId(CK_NULLABLE, [canonOf(t.nInner, CF_LAYOUT)])
     }
     TyArray => {
-      base = internIdIn(
-        canonTab,
-        CK_LIST,
-        [canonOf(tyElemOf(t), CF_LAYOUT), t.aRead],
-        0,
-      )
+      base = canonId(CK_LIST, [canonOf(tyElemOf(t), CF_LAYOUT), t.aRead])
     }
     TyMap => {
       const k = canonOf(tyKeyOf(t), CF_LAYOUT)
-      let v = internIdIn(canonTab, CK_PRIM, [canonStr("boolean")], 0)
+      let v = canonId(CK_PRIM, [canonStr("boolean")])
       if t.mSet != 1 { v = canonOf(tyValOf(t), CF_LAYOUT) }
-      base = internIdIn(canonTab, CK_MAP, [0, k, v], 0)
+      base = canonId(CK_MAP, [0, k, v])
     }
     TyFunc => {
       // A tagged function type stores its set's tag, not a closure.
       const tag = if fnTagTyIsTagged(x) { 1 } else { 0 }
       const ids: i32[] = [tag, canonOf(t.fnRet, CF_LAYOUT)]
       for p in t.fnParamTypes { ids.push(canonOf(p, CF_LAYOUT)) }
-      base = internIdIn(canonTab, CK_FN, ids, 0)
+      base = canonId(CK_FN, ids)
     }
     TyNeg => {
-      base = internIdIn(canonTab, CK_NEGATE, [canonOf(t.negTy, CF_LAYOUT)], 0)
+      base = canonId(CK_NEGATE, [canonOf(t.negTy, CF_LAYOUT)])
     }
     // A record carries its brand in its own key; a leaf takes `tyEq`'s id, brand included.
     TyObj => {
@@ -404,10 +399,10 @@ function canonLayoutGo(x: i32): i32 {
     }
   }
   const al = unionAliasDeclNameOfTy(x)
-  if al != "" { base = internIdIn(canonTab, CK_ALIAS, [canonStr(al), base], 0) }
+  if al != "" { base = canonId(CK_ALIAS, [canonStr(al), base]) }
   const nom = nomNameOfTy(x)
   if nom == "" { return base }
-  return internIdIn(canonTab, CK_BRAND, [canonStr(nom), base], 0)
+  return canonId(CK_BRAND, [canonStr(nom), base])
 }
 
 // Row `x`'s id up to `tySame`: a union's members flattened and in order (one member stands for
@@ -422,45 +417,43 @@ function canonSameGo(x: i32): i32 {
       if ms.length == 1 { return canonOf(ms[0], CF_SAME) }
       const ids: i32[] = []
       for m in ms { ids.push(canonOf(m, CF_SAME)) }
-      return internIdIn(canonTab, CK_SEQ, ids, 0)
+      return canonId(CK_SEQ, ids)
     }
     TyNullable => {
-      return internIdIn(canonTab, CK_NULLABLE, [canonOf(t.nInner, CF_SAME)], 0)
+      return canonId(CK_NULLABLE, [canonOf(t.nInner, CF_SAME)])
     }
     TyArray => {
-      return internIdIn(canonTab, CK_LIST, [canonOf(tyElemOf(t), CF_SAME)], 0)
+      return canonId(CK_LIST, [canonOf(tyElemOf(t), CF_SAME)])
     }
     TyMap => {
-      return internIdIn(
-        canonTab,
+      return canonId(
         CK_MAP,
         [
           t.mSet,
           canonOf(tyKeyOf(t), CF_SAME),
           canonOf(tyValOf(t), CF_SAME),
         ],
-        0,
       )
     }
     TyFunc => {
       const ids: i32[] = [canonOf(t.fnRet, CF_SAME)]
       for p in t.fnParamTypes { ids.push(canonOf(p, CF_SAME)) }
-      return internIdIn(canonTab, CK_FN, ids, 0)
+      return canonId(CK_FN, ids)
     }
     TyObj => {
       return canonSameObj(t)
     }
     TyPrim => {
-      return internIdIn(canonTab, CK_PRIM, [canonStr(t.primName)], 0)
+      return canonId(CK_PRIM, [canonStr(t.primName)])
     }
     TyVar => {
       if t.tvKind == "param" && t.tvBinder >= 0 {
-        return internIdIn(canonTab, CK_BINDER, [t.tvBinder, t.tvIdx], 0)
+        return canonId(CK_BINDER, [t.tvBinder, t.tvIdx])
       }
-      return internIdIn(canonTab, CK_ROW, [x], 0)
+      return canonId(CK_ROW, [x])
     }
     TyErr | TyLit | TyNeg => {
-      return internIdIn(canonTab, CK_ROW, [x], 0)
+      return canonId(CK_ROW, [x])
     }
   }
 }
@@ -493,7 +486,7 @@ function canonSameObj(t: TyObj): i32 {
     args.push(ids[i])
     i = i + 1
   }
-  return internIdIn(canonTab, CK_OBJ, args, 0)
+  return canonId(CK_OBJ, args)
 }
 
 // Union member `ty` flattened into `out` as the layout sees it: a nested union is inlined unless
@@ -548,7 +541,7 @@ function canonUnion(xs: i32[], fl: i32): i32 {
     i = i + 1
   }
   if ids.length == 1 { return ids[0] }
-  return internIdIn(canonTab, CK_UNION, ids, 0)
+  return canonId(CK_UNION, ids)
 }
 
 // `tySame` for an emit-side caller.
