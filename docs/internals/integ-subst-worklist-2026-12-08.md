@@ -83,3 +83,59 @@ fails, rerun it with `COMPILER=<master seed>`. The census follows
 [`inst-i3-census-2026-12-03.md`](inst-i3-census-2026-12-03.md) §Reproducing over the same 28,460
 programs. The corpus shards run one at a time (`deno test -A --no-check tests/cases_wasm_<k>_test.ts`),
 because four in parallel exceeded this container's memory.
+
+## The retyped-column read: the acceptance set for its deletion
+
+The reader takes a template node's column where an emitter pass rewrote it after the elaboration
+settled (`elabTplTyOf`). It stays whole until a later step deletes it (coordinator ruling,
+2026-12-08). Deleting it at 197519af1d lost these 74 `regress.vl` classes that run with it; they
+are that step's acceptance set. `d17101_*` (function-valued generic or set values) goes to F3;
+the emitter rewrites (capture cells, lifted bindings) stay unowned until F3 lands. The 65
+`d3079_*` / `mty_*maparr` classes run without it (#12418 writes their fact).
+
+```
+d15221_get_dbl d15221_get_half d15221_getb_dbl d15221_getb_half d15221_rebget_dbl 
+d15221_rebget_half d17101_list_result_argument_unann 
+d17101_list_result_called_open_alias_called_beside_ann 
+d17101_list_result_called_open_alias_called_beside_unann 
+d17101_list_result_called_open_argument_ann d17101_list_result_called_open_argument_unann 
+d17101_list_result_called_open_array_element_ann 
+d17101_list_result_called_open_array_element_assign_ann 
+d17101_list_result_called_open_array_element_assign_unann 
+d17101_list_result_called_open_array_element_unann d17101_list_result_called_open_array_push_ann 
+d17101_list_result_called_open_array_push_unann d17101_list_result_called_open_binding_ann 
+d17101_list_result_called_open_binding_unann d17101_list_result_called_open_block_bare_ann 
+d17101_list_result_called_open_block_bare_capture_ann 
+d17101_list_result_called_open_block_bare_capture_unann 
+d17101_list_result_called_open_block_bare_unann d17101_list_result_called_open_block_if_ann 
+d17101_list_result_called_open_block_if_capture_ann 
+d17101_list_result_called_open_block_if_capture_unann 
+d17101_list_result_called_open_block_if_unann d17101_list_result_called_open_block_while_ann 
+d17101_list_result_called_open_block_while_capture_ann 
+d17101_list_result_called_open_block_while_capture_unann 
+d17101_list_result_called_open_block_while_unann 
+d17101_list_result_called_open_called_directly_ann 
+d17101_list_result_called_open_called_directly_unann 
+d17101_list_result_called_open_closure_capture_ann 
+d17101_list_result_called_open_closure_capture_unann d17101_list_result_called_open_fn_body_ann 
+d17101_list_result_called_open_fn_body_capture_ann 
+d17101_list_result_called_open_fn_body_capture_unann d17101_list_result_called_open_fn_body_unann 
+d17101_list_result_called_open_global_assign_ann 
+d17101_list_result_called_open_global_assign_unann d17101_list_result_called_open_global_init_ann 
+d17101_list_result_called_open_global_init_unann d17101_list_result_called_open_local_assign_ann 
+d17101_list_result_called_open_local_assign_unann d17101_list_result_called_open_map_set_ann 
+d17101_list_result_called_open_map_set_unann d17101_list_result_called_open_map_value_ann 
+d17101_list_result_called_open_map_value_unann 
+d17101_list_result_called_open_struct_field_assign_ann 
+d17101_list_result_called_open_struct_field_assign_unann 
+d17101_list_result_called_open_struct_field_init_ann 
+d17101_list_result_called_open_struct_field_init_unann 
+d17101_list_result_called_open_through_ap_ann d17101_list_result_called_open_through_ap_unann 
+d17101_list_result_through_ap_unann d17881_identity_called_open_alias_called_beside_ann 
+d17881_identity_called_open_through_ap_ann 
+d17893_choice_of_hole_fns_delivery_positions_kept_running 
+d17893_choice_of_hole_fns_handed_through_generic_identity d18424_result_pushed_bool_control 
+d18424_result_pushed_f64 d18424_result_pushed_string d18424_two_calls_two_types 
+d18676_recursive_member_hole_param d3469_closure_field d3469_nonnull_closure d3469_set_body 
+d3469_witness dord004 dord010 lt_r2c_021 lt_r2c_104 lt_r2c_105 
+```

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Landing gate: prints LAND-OK <sha> only when the PR head is green, mergeable, and the tree
 # master+PR would produce typechecks and, where master's compiler/ moved since the PR's merge base,
-# builds and keeps every distilled cell running. Its last line is then the `READY #<pr> <sha>` a
+# builds and keeps every distilled cell running (that build is also the merged tree's typecheck, so
+# `vl check` runs only where compiler/ did not move). Its last line is then the `READY #<pr> <sha>` a
 # lane sends the coordinator, who merges. Usage: scripts/land-check.sh <pr-number>
 # Kind: ci
 set -euo pipefail
@@ -62,19 +63,36 @@ runs=$(gh api "repos/voces/vl/actions/runs?head_sha=$sha&event=pull_request" --p
 git fetch -q origin master "refs/pull/$pr/head"
 tree=$(git merge-tree --write-tree origin/master "$sha") || { echo "LAND-NO: conflicts with master"; exit 1; }
 git archive "$tree" compiler std | tar -x -C "$d"
-out=$(VL_STD="$d/std" "$d/host/vl" check "$d/compiler/entry.vl" --compiler "$d/host/seed.wasm" 2>&1) || true
+base=$(git merge-base origin/master "$sha")
+moved=0; git diff --quiet "$base" origin/master -- compiler/ || moved=1
+typecheck() { VL_STD="$d/std" "$d/host/vl" check "$d/compiler/entry.vl" --compiler "$d/host/seed.wasm" 2>&1 || true; }
+out=""; [ "$moved" = 1 ] || out=$(typecheck)
 if ! cmp -s "$vl" "$d/host/vl" || ! cmp -s "$seed" "$d/host/seed.wasm"; then
   echo "LAND-RETRY: $seed or $vl changed during the check; re-run"
   exit 2
 fi
 # The lines of log `$2` matching `$1`, or its tail when none does (a step that died before its rows).
 excerpt() { { grep -E "$1" "$2" || tail -n 10 "$2"; } | head -10 | sed 's/^/  /'; }
-if printf '%s\n' "$out" | grep -q "Found 0 errors"; then
+# The LAND-NO block for a merged tree that does not typecheck, from `vl check`'s output `$1`.
+typecheck_no() {
+  # A seed that cannot check master either is stale, not evidence against the PR.
+  local m="$d/master-src"; mkdir -p "$m"; git archive origin/master compiler std | tar -x -C "$m"
+  if ! VL_STD="$m/std" "$d/host/vl" check "$m/compiler/entry.vl" --compiler "$d/host/seed.wasm" 2>&1 \
+      | grep -q "Found 0 errors"; then
+    echo "LAND-NO: the seed checks neither master nor the merged tree (stale seed: run refresh-compiler.sh)"
+    exit 1
+  fi
+  echo "LAND-NO: master+PR does not typecheck:"
+  # Each error block (its message and source lines, not the warnings), then the summary line.
+  printf '%s\n' "$1" | awk '/^\[ERROR\]/ { e = 1 } /^\[WARNING\]/ { e = 0 } e' | head -20 | sed 's/^/  /'
+  printf '%s\n' "$1" | grep -E '^Found [0-9]+ error|^Error: ' | tail -2 | sed 's/^/  /'
+  exit 1
+}
+if [ "$moved" = 1 ] || printf '%s\n' "$out" | grep -q "Found 0 errors"; then
   # Two PRs green against an older master can still meet in the merged compiler. Where master's
   # compiler/ moved after the PR's merge base, the merged tree's compiler is built with this seed
   # and graded on the distilled corpus, which reds on a lost run or a holdout no longer refused.
-  base=$(git merge-base origin/master "$sha")
-  if ! git diff --quiet "$base" origin/master -- compiler/; then
+  if [ "$moved" = 1 ]; then
     # A worktree, so the corpus and its baseline are the merged tree's; removed on exit.
     t="$d/tree"
     git worktree add -q --detach "$t" "$(git commit-tree "$tree" -p origin/master -m land-check)"
@@ -95,6 +113,8 @@ if printf '%s\n' "$out" | grep -q "Found 0 errors"; then
         echo "LAND-NO: the host could not build the merged tree's compiler (a host older than this tree's? run scripts/fetch-host.sh): $he"
         exit 1
       fi
+      out=$(typecheck)
+      printf '%s\n' "$out" | grep -q "Found 0 errors" || typecheck_no "$out"
       echo "LAND-NO: the merged tree's compiler does not build:"; tail -5 "$d/build.log" | sed 's/^/  /'
       exit 1
     fi
@@ -122,16 +142,5 @@ if printf '%s\n' "$out" | grep -q "Found 0 errors"; then
   echo "LAND-OK $sha"
   echo "READY #$pr $sha"
 else
-  # A seed that cannot check master either is stale, not evidence against the PR.
-  m="$d/master-src"; mkdir -p "$m"; git archive origin/master compiler std | tar -x -C "$m"
-  if ! VL_STD="$m/std" "$d/host/vl" check "$m/compiler/entry.vl" --compiler "$d/host/seed.wasm" 2>&1 \
-      | grep -q "Found 0 errors"; then
-    echo "LAND-NO: the seed checks neither master nor the merged tree (stale seed: run refresh-compiler.sh)"
-    exit 1
-  fi
-  echo "LAND-NO: master+PR does not typecheck:"
-  # Each error block (its message and source lines, not the warnings), then the summary line.
-  printf '%s\n' "$out" | awk '/^\[ERROR\]/ { e = 1 } /^\[WARNING\]/ { e = 0 } e' | head -20 | sed 's/^/  /'
-  printf '%s\n' "$out" | grep -E '^Found [0-9]+ error|^Error: ' | tail -2 | sed 's/^/  /'
-  exit 1
+  typecheck_no "$out"
 fi
