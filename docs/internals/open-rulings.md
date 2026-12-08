@@ -639,7 +639,7 @@ ratchets still share the line, so this is not one script's problem: it is the sh
 and `"scripts/seed-size-baseline.json"` as literals resolved against the WORKING DIRECTORY, with
 its header saying so and naming this ruling. `gate.sh` and `ci.yml` both run it from the
 checkout root, so the gate is correct — but a developer running
-`vl run scripts/seed-size.vl -- --check` from a subdirectory gets a silently wrong answer (the
+`vl run scripts/seed-size.vl` from a subdirectory gets a silently wrong answer (the
 absent baseline reads as a missing file) rather than a refusal, and nothing in the language lets
 the script tell the difference.
 

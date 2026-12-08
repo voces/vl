@@ -46,8 +46,42 @@ import {
   UnionDecl,
   WhileStmt,
   nodeAt,
+  unwrapParen,
 } from "./ast"
 export { unwrapParen as parenPeelIx } from "./ast"
+
+// The operand null test `p` reads, parentheses peeled, or -1: `x == null` or `x != null` either
+// way round, `x is null`, or a `match` over `x` whose patterns are only `null` and `_`. Such a
+// read reads no member of `x`'s value.
+export function nullTestOperandOf(p: i32): i32 {
+  if p < 0 || p >= P.nodes.length { return -1 }
+  const n = nodeAt(p)
+  match n {
+    BinExpr => {
+      if n.binOp != "==" && n.binOp != "!=" { return -1 }
+      const l = unwrapParen(n.binLeft)
+      const r = unwrapParen(n.binRight)
+      if r >= 0 && nodeAt(r) is NullLit { return l }
+      if l >= 0 && nodeAt(l) is NullLit { return r }
+    }
+    IsExpr => {
+      if n.isVariant == "null" { return unwrapParen(n.isObj) }
+    }
+    MatchExpr => {
+      for q in n.matchPats {
+        const pn = if q >= 0 { nodeAt(q) } else { null }
+        const ok = pn is NullLit
+          || pn is IsExpr && pn.isVariant == "null"
+          || pn is Ident && pn.identName == "_"
+        if !ok { return -1 }
+      }
+      return unwrapParen(n.matchScrut)
+    }
+    // no other node tests against null
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | Paren | Call | Member | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | AsExpr | ForRange | ForIn | ImportDecl | Spread | LoopVar | ShapeForm => {}
+  }
+  return -1
+}
 
 // The member reads the checker resolved to a getter, keyed by the `Member` node, and read by
 // `checkProgramEndGetters`, which rewrites each into a call before the emitter runs.

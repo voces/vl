@@ -78,7 +78,13 @@ lands the value on another.
   (`compiler/check_narrow_flow.vl:applyNarrows`).
 - **Path ends:** `compiler/ast.vl:stmtAlwaysExits`, reading `compiler/ast.vl:callIsNever` and the
   chain-exhaustion mark. `compiler/ast.vl:markNeverCallsByDecl` fills a subset of `callIsNever` for
-  lint, which therefore reads a subset of the checker's answer.
+  lint, which therefore reads a subset of the checker's answer. `compiler/ast.vl:exprExits` is
+  that answer for an operand, read by the short circuit's checker and its lowering
+  (`compiler/ir_build.vl:shortCircuit`, which closes an operand's arm with a trap where the
+  lowering's last node does not end it). The lowering also ends a path at an instance's `never`
+  call (`compiler/ir_build.vl:callNeverHere`), which is wider and so safe; the `??` default's
+  lowering (`compiler/ir_build.vl:coalNeverDefault`) tests only for a call until it reads
+  `exprExits`.
 - **Readers:** read typing (`compiler/check_nar_store.vl:identTyOf`,
   `compiler/check_narrow_flow.vl:narrowedPathTy`); `match` coverage and the dead `_`
   (`compiler/check_match.vl:checkMatchTypeArms`, `compiler/check_match.vl:checkMatchLitUnionArms`,
@@ -89,7 +95,7 @@ lands the value on another.
   `compiler/emit_elab.vl:readNarrowedStoreAt` (wrapped by
   `compiler/emit_capture_frames.vl:readNarrowedTyAt`), and the proven last link of a chain
   (`compiler/wasmEmit.vl:ifLinkExhausts`). At an instance, a decided test is this page's fact under
-  [`inst`](../inst/README.md)'s substitution.
+  [`inst`](../inst/README.md)'s substitution, except a test inst decides per instance.
 - **Readers (null-handling findings):** `dead-coalesce-default`, `dead-coalesce-left` and
   `dead-optional-chain` read the operand's type at the read, narrowing included, and none exempts a
   narrowed place (`compiler/check_operators.vl:checkCoalesceBinNode`,
@@ -130,7 +136,7 @@ test the facts alone make redundant warns and is never refused. Over an open mem
 already folds that residue and becomes the one fold. It deletes the member bitmaps
 (`compiler/check_match.vl:matchPatCover`, `compiler/check_match.vl:matchValPatCover`,
 `compiler/check_match.vl:matchStrPatCover`, `compiler/check_match.vl:matchTypeExhaustive`,
-`compiler/check_match.vl:matchLitUnionExhaustive`, `compiler/check_match.vl:matchConsumedTys`) and
+`compiler/check_match.vl:matchLitUnionExhaustive`, `compiler/check_match.vl:matchArmRemoved`) and
 `compiler/check_narrow_flow.vl:matchRestNarrows`.
 
 **Chain exhaustion is the residue.** `compiler/check_narrow_flow.vl:ifChainExhausts` recounts
@@ -144,8 +150,9 @@ holding side is the fact reaching it. `stmtAlwaysExits` reads that mark as it re
 `compiler/wasmEmit.vl:narrowReadsName` recompute by name and syntax where a test dominates, and
 `compiler/emit_base.vl:placeNarrowKeyOf` is a second place keyer.
 `compiler/emit_classify.vl:placeReadIsNarrowed` decides "narrowed" by comparing variant counts, and
-`compiler/emit_plan_union.vl:monoStaticIsResult` decides a test from the instance's operand type.
-Each is deleted onto `readNarrowedStoreAt`, and every other emitter narrowing check
+`compiler/emit_plan_union.vl:monoStaticIsResult` decides a test from the instance's operand type,
+which a test decided per instance keeps ([`inst`](../inst/README.md)). Each other is deleted onto
+`readNarrowedStoreAt`, and every other emitter narrowing check
 (`compiler/emit_classify.vl:asgReadNarrowTy`, `compiler/emit_local_scope.vl:narrowedArmTyAt` and
 their kind) reads it.
 
@@ -169,14 +176,21 @@ checker of its own. Its acceptance set is the else-less chain spellings the resi
 Gap: the failing side of a null test does not narrow to `null`, so the null-only findings are
 silent there; the one test rule (side as a parameter) closes it.
 
+Gap: a literal-set `match` arm's fact ([S7.1](../../spec/statements.md#s7-1)) is produced from the
+coverage bitmaps (`compiler/check_match.vl:matchArmRemoved`,
+`compiler/check_narrow_flow.vl:matchRestNarrows`), not by the test rule over the arm's test; the
+residue fold deletes both, and the arm's fact becomes the test rule's holding side after the
+earlier tests' failing sides. The test rule's `||` holding side gives no discriminant fact, so a
+multi-pattern arm is narrower than its `if` spelling until the one test rule composes `||`.
+
 Gap: an `if` keeps its post-guard leg (`compiler/check_node_rules.vl:ifTailApplyGuards`) as a
 second producer of the facts past an exiting path, selected by `ArmPaths.guarded`. The step routes
 an `if`'s paths through `compiler/check_narrow_flow.vl:narJoinPaths` like every other construct,
 then deletes `guarded` and `ifTailApplyGuards`.
 
-Gap: a `match` arm that names literals (`"b" => {}`, `"a" | "b" => {}`) records no fact of its own,
-so its path enters the join at the entry type; `compiler/check_match.vl:matchArmNarrow`
-producing the literal fact for it closes it.
+Gap: a `?.` call's argument region never ends its path, and the path that skips it carries no
+receiver-null fact, because the region also holds the receiver's evaluation; splitting the receiver
+out of the region closes it.
 
 ## Open questions
 

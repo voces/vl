@@ -63,7 +63,7 @@ The shim ships inside the `vl` binary, as the seed does, and is written to the c
 | `--extern` globals | written into the module's globals | the same, by `WebAssembly.Global` before instantiation | none for scalar globals |
 
 The 17 rows are `FS_FLOOR` in `compiler/check_intrinsics.vl`, the one list of the floor. The shim
-implements each by name; `tests/vl_engine_test.ts` fails when its set and `FS_FLOOR`'s differ.
+implements each by name; `tests/vl/engine.test.vl` fails when its set and `FS_FLOOR`'s differ.
 
 ### The one real gap: `u8[]` cannot cross into JavaScript, and how it is closed
 
@@ -79,7 +79,7 @@ value the shim hands in is therefore one the module allocated, as an `-O3` build
 `--closed-world` assumes. No second module is involved, and nothing depends on the engine
 canonicalising types across modules. The shim reaches the helpers through the JS loader
 (`runtime/loader.js`, written beside it), whose handle offers `u8In` and `u8Out`.
-`tests/vl_engine_test.ts` pins this with a program whose types include a self-recursive record, a
+`tests/vl/engine.test.vl` pins this with a program whose types include a self-recursive record, a
 mutually recursive pair and several rec groups, and with a program that only writes through the
 floor, on every installed engine.
 
@@ -101,7 +101,7 @@ floor's rows need, derived from the module's imports: `--allow-read` for any `__
 runs with no permission at all. `$VL_DENO_FLAGS` replaces the derived set for a user who wants less.
 If Deno then refuses a call, the shim does not stub it. It exits 1 naming the row and the
 permission: `vl run --engine=deno: \`__proc_run__\` needs --allow-run, which $VL_DENO_FLAGS
-withholds` (pinned in `tests/vl_engine_test.ts`). The shim itself reads and writes only its own
+withholds` (pinned in `tests/vl/engine.test.vl`). The shim itself reads and writes only its own
 scratch directory, which it is granted by path.
 
 ### Not supported on a JS engine, refused at launch
@@ -128,7 +128,7 @@ makes a missing engine a failure in CI; locally it is a printed skip.
   are the two browser engines a game client meets, and they are the review's item 22, a second and
   third engine in CI.
 - Deno is V8 too, so in CI it would repeat Node at a higher cost. It stays a supported `--engine`,
-  pinned by `tests/vl_engine_test.ts`: the floor program, the trap, the permission refusal and a
+  pinned by `tests/vl/engine.test.vl`: the floor program, the trap, the permission refusal and a
   batch.
 
 **Measured, 2026-11-29**, 4 cores, `VL_JOBS=4`, both faces of every case:

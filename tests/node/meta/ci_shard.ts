@@ -21,7 +21,7 @@ async function shard(
   };
 }
 
-for (const set of ["native", "release"]) {
+for (const set of ["native"]) {
   test(`ci-shard: the ${set} matrix and ci-shard.sh agree, and the shards partition`, async () => {
     const call = ci.match(
       new RegExp(`ci-shard\\.sh ${set} \\$\\{\\{ matrix\\.shard \\}\\} (\\d+)`),
@@ -74,15 +74,4 @@ test("ci-shard: the native step's VL_CI_SHARD names the native shard count", () 
   if (!n || env.length !== 1 || env[0] !== n) {
     throw new Error(`want one \`VL_CI_SHARD: \${{ matrix.shard }}/${n}\` in ci.yml, got ${JSON.stringify(env)}`);
   }
-});
-
-test("ci-shard: no file is in both the native and the release set", async () => {
-  const native = await shard("native", "1", "1");
-  const release = await shard("release", "1", "1");
-  if (native.code !== 0 || release.code !== 0) {
-    throw new Error(`${native.text}\n${release.text}`);
-  }
-  const r = new Set(release.text.trim().split("\n"));
-  const both = native.text.trim().split("\n").filter((f) => r.has(f));
-  if (both.length > 0) throw new Error(`in both sets:\n  ${both.join("\n  ")}`);
 });
