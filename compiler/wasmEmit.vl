@@ -6518,6 +6518,16 @@ function recNeverFitsArm(arm: i32, rcv: i32): boolean {
   return isArmSetKind(arm, rcv) == 0
 }
 
+// The members of tested type `t` when each is a record, else none.
+function testedRecordMembers(t: i32): i32[] {
+  const ms: i32[] = []
+  if t >= 0 { flattenVariantsInto(t, ms) }
+  for m in ms {
+    if m < 0 || !tyIsRecord(m) { return [] }
+  }
+  return ms
+}
+
 // After a box: whether its tag is variant `vi`'s.
 export function variantTagTail(vi: i32) {
   fbStructGet(uBoxIdx, 0)
@@ -6528,11 +6538,13 @@ export function variantTagTail(vi: i32) {
 
 // How the variant rung tests `recv is V` past its plain tag: at `V`'s tested row (`row`,
 // `isTestedRowOf`, into `tags`), else a record the receiver always is (`recordTrue`), the tag chain
-// of a union alias arm, its tags into `tags` (`tagChain`), a pin whose join holds no such arm
+// of a union alias arm, its tags into `tags` (`tagChain`), records with no row whose arm sets hold
+// a row the box does (`crossRows`, `crossTagFitRows`), a pin whose join holds no such arm
 // (`pinFalse`), or none (`noArm`). The constant arms evaluate the receiver and drop it.
 export type VariantIsArm = "row"
   | "recordTrue"
   | "tagChain"
+  | "crossRows"
   | "pinFalse"
   | "noArm"
 export function variantIsArmOf(
@@ -6574,6 +6586,16 @@ export function variantIsArmOf(
     if chainOk {
       for t in isTags { tags.push(t) }
       return "tagChain"
+    }
+  }
+  // A record, or a union of records, with no row is tested at the rows of each member's arm set
+  // the box holds (is-width).
+  if exprUnion(nd.isObj, fnIx) {
+    for m in testedRecordMembers(isVarTyIxOf(isIx)) {
+      const rows: i32[] = []
+      const kinds: i32[] = []
+      crossTagFitRows(-1, m, nd.isObj, rows, kinds, fnIx)
+      if rows.length > 0 { return "crossRows" }
     }
   }
   // A record no union of the program has as a variant is in no box, so a box's test of it is
@@ -6680,10 +6702,18 @@ export function variantRowChainTail(
   vi: i32,
   ctSlot: i32,
 ): i32 {
-  if vi < 0 || vi >= uVarTyIx.length {
+  if vi < -1 || vi >= uVarTyIx.length {
     return emitFail(
       "emitProgram: internal: the variant rung lost its tested row",
     )
+  }
+  // A tested type with no row is only its members' arm sets' rows (`crossRows`).
+  if vi == -1 {
+    fbI32Const(0)
+    for m in testedRecordMembers(isVarTyIxOf(isIx)) {
+      if emitCrossTagFits(nd.isObj, -1, m, fnIx, ctSlot) < 0 { return -1 }
+    }
+    return 0
   }
   const shared = armRowSharedAtRecv(nd.isObj, vi)
     || isArmSetKind(isVarTyIxOf(isIx), uVarTyIx[vi]) == 2
