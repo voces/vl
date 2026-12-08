@@ -27,8 +27,13 @@ define an instance.
   `i` is typed in its body at `readonly $E[]`, where `$E` is a type variable of the body: an
   instance binds it at the element of its `$rep.<i>` entry, else at the declared element (the root
   too), so every node the body derives from the parameter (an element, its call, a loop variable,
-  an alias) is typed at the storage. The signature keeps the declared type, and a type leaving the
-  body (an inferred result) reads `$E` at the declared element. Any other declaration a storage
+  an alias) is typed at the storage. `$E` is bounded by the declared element: every question the
+  checker asks of it (a call's arity and arguments, assignability, `print`, `==`, a join, a
+  rendering) is answered at the bound, and a call of it is typed at the per-instance result, so a
+  narrower storage's element is called at its own signature with no adapter. The
+  signature keeps the declared type; an inferred result leaves its body (a lambda's too) at the
+  bound, and each value naming `$E` is delivered to it, as any `$E` value delivered at a closed
+  function type is, through an adapter. Any other declaration a storage
   entry keys (a union-annotated parameter's `$rep.<i>`, a `let`'s function set) is the template's
   variable for its own type, and a read of it is the meet of that binding and the read's narrowing
   (the binding is a type the template names). A node's
@@ -81,8 +86,12 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/emit_elab.vl:elabResultOf`: the result of an instance, the one producer of a
     call's type where its template is open.
   - `compiler/check_fn_decl.vl:fnDeclDeclareParams` (`fnDeclPushStorageVars`): a storage
-    parameter's body type `readonly $E[]`; `compiler/emit_elab.vl:elabSubstOpen`
-    (`elabStorageVarBinds`) binds `$E` at an instance's storage entry.
+    parameter's body type `readonly $E[]`, `$E` bounded by the declared element
+    (`compiler/check_types.vl:tvStorageBoundOf`); `compiler/emit_elab.vl:elabSubstOpen`
+    (`elabStorageVarBinds`) binds `$E` at an instance's storage entry, and the root read
+    (`elabStorageVarsDeclared`) at the bound.
+  - `compiler/check_inferred_return.vl:finishInferredReturn`: an inferred result read at `$E`'s
+    bound (`compiler/check_rec_rows.vl:storageVarsDeclaredIn`), the one producer of the result.
 - **Readers** (consume it):
   - `compiler/emit_elab.vl:elabNodeTyAt`: the emitter's per-frame read, by substitution alone
     (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet).
@@ -189,8 +198,11 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
   and a parameter's annotation fallback (`compiler/ir_build.vl:paramCheckedTy`), which reads as
   legacy's valtype does. A frame of -1 means the current frame.
 - The instance key carries storage and delivered-rep entries beside the solved types, so storage
-  can split or merge instances. Covariant storage is a template variable (`$E`, above); a list
-  holding it is handed on at its storage, never copied through adapters. A union-member copy is keyed by a `$rep.<i>` entry at its member
+  can split or merge instances. Covariant storage of a readonly function list is a template
+  variable (`$E`, above); a list of `$E` handed to a storage parameter is handed on at its storage,
+  and copied through adapters anywhere else. The storage alias of a list
+  (`compiler/check_assignable.vl:fvaCovRead`'s `recCovArgOf` arm) is still read by spelling. A
+  union-member copy is keyed by a `$rep.<i>` entry at its member
   (`compiler/emit_elab.vl:elabStorageEntries`, from `compiler/check_union_inst.vl:unionInstNote`'s
   per-argument note); its re-check decides tests of that parameter as it does a type variable's.
 - Legacy: a parameter a root call hands a tagged function set keys at the closed arrow the call's
