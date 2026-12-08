@@ -189,17 +189,27 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   }
   // An instance runs again when a call hands one of its parameters a set it had not seen, so the
   // seeds it notes are every caller's.
-  let w = 0
-  while w < acWork.length && w < AC_MAX {
-    const q = acWork[w]
-    const d = acDecl[q]
-    acCurQ = q
-    acHeldBuild(q)
-    for r1 in acRowsIn[d] ?? [] { acRowCompose(r1, acNames[q], acTys[q]) }
-    acInstFacts(q)
-    acDone[q] = true
-    w = w + 1
+  let w = acRunWork(0)
+  // A module function no call reaches is instanced at its default binding, as the elaboration
+  // instances it; its calls compose like any other.
+  let fu = 0
+  while fu < P.nodes.length {
+    const un = nodeAt(fu)
+    if (
+      un is FuncDecl
+      && un.fnBody >= 0
+      && un.fnName != ""
+      && un.fnName.indexOf("$") < 0
+      && cwEnclosingFnOf(fu) < 0
+      && nodeSrcOf(fu) < 0
+      && instTemplateOf(fu) < 0
+      && !i32ListHas(acDecl, fu)
+    ) {
+      acAdd(fu, [], [])
+    }
+    fu = fu + 1
   }
+  w = acRunWork(w)
   acCurQ = 0 - 1
   let dd = "DBG rejects=" + i32ToStr(acRejects) + " insts"
   for x in acDecl { dd = dd + " " + i32ToStr(x) }
@@ -218,6 +228,22 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   }
   while T.diags.length > d0 { T.diags.pop() }
   return acDecl.length
+}
+
+// Runs the work list from `w` to its end; where it ended.
+function acRunWork(w0: i32): i32 {
+  let w = w0
+  while w < acWork.length && w < AC_MAX {
+    const q = acWork[w]
+    const d = acDecl[q]
+    acCurQ = q
+    acHeldBuild(q)
+    for r1 in acRowsIn[d] ?? [] { acRowCompose(r1, acNames[q], acTys[q]) }
+    acInstFacts(q)
+    acDone[q] = true
+    w = w + 1
+  }
+  return w
 }
 
 // Whether every parameter of `f` is annotated.
@@ -373,7 +399,9 @@ function acInstFacts(q: i32) {
     const inLam = inner.pop() ?? false
     if x < 0 || x >= P.nodes.length { continue }
     const hn = nodeAt(x)
-    if hn is FuncDecl && x != d && hn.fnName != "" { continue }
+    // The module's own functions are instances of their own; a function nested in a body is
+    // typed under its encloser's binding, as a lambda is.
+    if hn is FuncDecl && x != d && d < 0 && hn.fnName != "" { continue }
     if hn is Call && identFnDeclOf(parenPeelIx(hn.callFn)) < 0 {
       const ct = acSubst(
         nodeTyIxOf(fnTagEtaValue(parenPeelIx(hn.callFn))),
@@ -603,14 +631,14 @@ let acModAllLostH: {[i32]: boolean} = Map()
 let acModAllLostE: {[i32]: boolean} = Map()
 let acRoot = 0 - 1
 
-// The declaration whose instance a node is composed in: its innermost named function, a lambda
-// read as part of its encloser; -1 for the module scope.
+// The declaration whose instance a node is composed in: its module-level function, a lambda or
+// nested function read as part of its encloser; -1 for the module scope.
 function acOwnerOf(x: i32): i32 {
   let e = cwEnclosingFnOf(x)
   let guard = 0
   while e >= 0 && guard < 4096 {
     const en = nodeAt(e)
-    if en is FuncDecl && en.fnName != "" { return e }
+    if en is FuncDecl && en.fnName != "" && cwEnclosingFnOf(e) < 0 { return e }
     e = cwEnclosingFnOf(e)
     guard = guard + 1
   }
@@ -1254,12 +1282,21 @@ function acNameCanon(nm: string, d: i32): string {
   return out
 }
 
-// Type `t` spelled with every function type, at any list depth, as `F`.
+// Type `t` spelled with every function type, in any list or record, as `F`.
 function acSpell(t: i32, depth: i32): string {
   if t < 0 || t >= T.tys.length || depth > 8 { return elabCanonStr(t, []) }
   const tt = tyAt(t)
   if fnTagSetOfTy(t) >= 0 || tt is TyFunc { return "F" }
   if tt is TyArray { return acSpell(tyElemOf(tt), depth + 1) + "[]" }
+  if tt is TyObj {
+    let o = "{"
+    let i = 0
+    while i < tt.objFieldNames.length && i < tt.objFieldTypes.length {
+      o = o + tt.objFieldNames[i] + ":" + acSpell(tt.objFieldTypes[i], depth + 1) + ","
+      i = i + 1
+    }
+    return o + "}"
+  }
   return elabCanonStr(t, [])
 }
 
@@ -1270,11 +1307,11 @@ function acRsKey(rs: i32[]): string {
   return o
 }
 
-// Whether node `x` lies in a lambda, or at module scope outside any named function.
+// Whether node `x` lies in a lambda or a nested function, or at module scope.
 function acInLambda(x: i32): boolean {
   const e = cwEnclosingFnOf(x)
   const en = if e >= 0 && e < P.nodes.length { nodeAt(e) } else { null }
-  return !(en is FuncDecl) || en.fnName == ""
+  return !(en is FuncDecl) || en.fnName == "" || cwEnclosingFnOf(e) >= 0
 }
 
 // Whether each instance call the elaboration noted through a set the check decided from the
