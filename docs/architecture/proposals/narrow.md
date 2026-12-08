@@ -122,8 +122,7 @@ keyed by spelling are deleted for `placeOf`: the `.length` store
 `compiler/check_narrow_ends.vl:neAssigned`) and the push producer
 (`compiler/check_narrow_ends.vl:nePushSeen`, `compiler/check_narrow_ends.vl:nePushStmt`), whose
 facts become rows of the one store retired by
-`compiler/check_narrow_flow.vl:callMayWrite` like any fact, a `pop()` being a write; and the
-pre-subtraction bank below.
+`compiler/check_narrow_flow.vl:callMayWrite` like any fact, a `pop()` being a write.
 
 **Coverage is the residue.** A `match` is total when the scrutinee's fact after every arm fails is
 `never`; an arm is unreachable when its holding side is `never` under the facts reaching it; a `_`
@@ -139,9 +138,10 @@ already folds that residue and becomes the one fold. It deletes the member bitma
 `compiler/check_narrow_flow.vl:matchRestNarrows`.
 
 **Chain exhaustion is the residue.** `compiler/check_narrow_flow.vl:ifChainExhausts` recounts
-coverage over declared members, for a bare name under `is` or `==` only, a nullable always open,
-reading a pre-subtraction bank to undo the narrowing it duplicates. It,
-`compiler/check_narrow_flow.vl:markChainLastArmProven` and the bank are deleted: a chain is
+coverage over the members of the head operand's recorded type (`nodeTyIxOf`), for a bare name
+under `is` or `==` only, a nullable always open; `compiler/check_match_desugar.vl:ifCondIsDiscriminating`
+and `compiler/check_node_rules.vl:checkTrailingChainTotal` read the same. It and
+`compiler/check_narrow_flow.vl:markChainLastArmProven` are deleted: a chain is
 exhausted when its last failing side leaves the place `never`, its last test proven when the
 holding side is the fact reaching it. `stmtAlwaysExits` reads that mark as it reads a `never` call.
 
