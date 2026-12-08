@@ -464,6 +464,7 @@ import {
 } from "./check_obj_shape"
 import { parenPeelIx } from "./check_places"
 import {
+  fnStorageParametric,
   recCovArgNote,
   recCovArgOf,
   recOwnPend,
@@ -5070,8 +5071,9 @@ export function fvaListSetCopy(site: i32, srcTy: i32, de: i32): boolean {
   if !(sa is TyArray) || tyElemOf(sa) == de || fvaListHoldsLetAlias(site) {
     return false
   }
-  // A storage-parametric body's own list is handed on at its storage (D17816).
-  if storageVarIs(tyElemOf(sa)) { return false }
+  // A storage-parametric body's own list handed to another storage parameter is handed on at its
+  // storage, keying the callee's instance (D17816).
+  if storageVarIs(tyElemOf(sa)) && fvaStorageParamArg(site) { return false }
   // A value already built at the destination's list needs no copy (D17753).
   if fvaListBuiltAt(site, de) { return false }
   // A set's elements, or a hole parameter's, which an instance binds to one.
@@ -5110,6 +5112,16 @@ export function fvaListSetCopy(site: i32, srcTy: i32, de: i32): boolean {
   }
   const lam = luAt(addNode(fvaLambda(ps, rt, body, site, pos)), site)
   return listSiteMapCopy(site, lam, pos)
+}
+
+// Whether `site` is an argument of a call to a storage-parametric declaration.
+function fvaStorageParamArg(site: i32): boolean {
+  const x = parenPeelIx(site)
+  if x < 0 || !cwIxCovers(x) || cwIxUpKind[x] != CW_UP_ARG { return false }
+  const c = nodeAt(cwIxUp[x])
+  return c is Call
+    && c.callFn >= 0
+    && fnStorageParametric(identBoundFnDeclOf(c.callFn))
 }
 
 // Whether list value `site`, or the literal the binding it reads is built from, is built at a list
@@ -6700,7 +6712,7 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   if fvaAdaptCoalesce(srcExpr, dstTy) { return true }
   // An element read of a storage-keyed holder is delivered through an adapter at a closed function
   // type even at its own type: a narrower storage's instance calls the element at its own (D17816).
-  if fvaCovRead(srcExpr, dstTy) {
+  if fvaCovRead(srcExpr, srcTy, dstTy) {
     return fvaAdaptCovRead(srcExpr, srcTy, dstTy)
   }
   // A storage alias handed to a readonly-list parameter hands its storage (D17816).
@@ -7090,23 +7102,19 @@ function fvaAliasStorageOf(srcExpr: i32): i32 {
   return recCovArgOf(identDeclOf(x))
 }
 
-// Whether `srcExpr` reads an element of a holder whose storage can differ from its declared type
-// (a readonly function-list parameter of a storage-parametric function, or a storage alias of a
-// list), delivered at closed
-// function type `dstTy`: decided by the declaration, never by a caller (D17816).
-function fvaCovRead(srcExpr: i32, dstTy: i32): boolean {
+// Whether `srcExpr`, of type `srcTy`, holds a function whose storage can differ from its type,
+// delivered at closed function type `dstTy`: a value of a storage element variable, or an element
+// read of a storage alias of a list (D17816).
+function fvaCovRead(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
+  const dt = if dstTy >= 0 && dstTy < T.tys.length { tyAt(dstTy) } else { null }
+  if !(dt is TyFunc) || tyHasTyVar(dstTy) || tyHoldsHole(dstTy) { return false }
+  if storageVarIs(srcTy) { return true }
   const x = parenPeelIx(srcExpr)
   const xn = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
   if !(xn is Index) { return false }
   const a = parenPeelIx(xn.idxArr)
   const an = if a >= 0 && a < P.nodes.length { nodeAt(a) } else { null }
-  if !(an is Ident) { return false }
-  const d = identDeclOf(a)
-  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  const param = dn is Param && dn.parType >= 0 && roFnListTy(nodeTyIxOf(d))
-  if !param && recCovArgOf(d) < 0 { return false }
-  const dt = if dstTy >= 0 && dstTy < T.tys.length { tyAt(dstTy) } else { null }
-  return dt is TyFunc && !tyHasTyVar(dstTy) && !tyHoldsHole(dstTy)
+  return an is Ident && recCovArgOf(identDeclOf(a)) >= 0
 }
 
 // Rewrites element read `srcExpr` into `if true { const $fv = srcExpr; (ps) => $fv(ps) }` at

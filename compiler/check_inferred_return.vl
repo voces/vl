@@ -9,7 +9,7 @@ import { noteOpenUnionRows } from "./check_hole_links"
 import { openMemberRows } from "./check_leaf_steps"
 import { declTyOf } from "./check_nar_store"
 import { parenPeelIx } from "./check_places"
-import { recPend } from "./check_rec_rows"
+import { recPend, storageVarsDeclaredIn } from "./check_rec_rows"
 import { declDepthOf, declareDecl } from "./check_scopes"
 import {
   ArrayLit,
@@ -1322,14 +1322,20 @@ function inferRetPublish(
 function retTailsWidenAdapt(body: i32, ret: i32) {
   if ret < 0 || ret >= T.tys.length { return 0 }
   const rf = tyAt(ret)
-  if !(rf is TyFunc) || rf.fnRet < 0 { return 0 }
   const rets: i32[] = []
   collectRetValues(body, rets)
   for r in rets {
     const t = nodeTyIxOf(r)
     if t < 0 || t == ret || t >= T.tys.length { continue }
     const tf = tyAt(t)
-    if tf is TyFunc && tf.fnRet >= 0 && !tyEq(tf.fnRet, rf.fnRet) {
+    // A tail naming a storage element variable the result reads at its bound (D17816).
+    if storageVarsDeclaredIn(-1, t) != t {
+      fvaAdapt(r, t, ret)
+    } else if rf is TyFunc
+      && rf.fnRet >= 0
+      && tf is TyFunc
+      && tf.fnRet >= 0
+      && !tyEq(tf.fnRet, rf.fnRet) {
       fvaAdapt(r, t, ret)
     }
   }
@@ -1470,6 +1476,9 @@ export function finishInferredReturn(
   ) {
     inferred = openParamJoinOf(inferred)
   }
+  // A result a body derived from a storage element variable leaves it at the declared element;
+  // each tail naming the variable is delivered to it below (D17816).
+  inferred = storageVarsDeclaredIn(-1, inferred)
   ret = inferred
   if stampsStand() { adoptRetLits(n, inferred) }
   inferRetPublish(n, fnIx, paramTys, inferred, objRetAdopted)

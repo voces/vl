@@ -7,6 +7,7 @@ import {
   recInferRetPend,
   roFnListTy,
   storageVarName,
+  storageVarNames,
   storageVarNote,
   storageVarOf,
   storageVarsDeclaredIn,
@@ -83,6 +84,7 @@ import { collectRetValues } from "./check_nj_join"
 import {
   assignableExpr,
   fsbRecheckFrom,
+  fvaAdapt,
   fvaDeliveredTy,
 } from "./check_assignable"
 import {
@@ -256,7 +258,13 @@ import {
   refuseOpenElemRet,
   rtpRefusals,
 } from "./check_node_rules"
-import { nodeTyIx, nodeTyOf, nodeTySet, nodeTySetGrow } from "./check_node_tys"
+import {
+  nodeTyIx,
+  nodeTyIxOf,
+  nodeTyOf,
+  nodeTySet,
+  nodeTySetGrow,
+} from "./check_node_tys"
 import { lbiPinnedReads } from "./check_num_lit_state"
 import { inlayHole, joinTypedByWant } from "./check_redundant_annot"
 import { recordRedundantRet } from "./check_redundant_ret"
@@ -333,6 +341,7 @@ import {
   mkArrayViewTy,
   mkFuncTy,
   nestParentOfPut,
+  tvSlotSet,
   tyAt,
   tyBearsNull,
   tyElemOf,
@@ -1066,6 +1075,7 @@ function fnDeclLeaveBody(
   cstrOwnerPushed: boolean,
   savedClob: NarClobLedger,
 ) {
+  if n.fnRet < 0 { fnDeclStorageTailsAdapt(n) }
   fnDeclLeaveBodyFrame(savedFrame)
   daLeaveFrame(daSavedUnassigned)
   // A write after a call in source order (a loop's back edge) is re-asked here, inside this body,
@@ -1114,7 +1124,7 @@ function fnDeclInferredRet(
   saved: FnDeclSaved,
   bodyTotalForRet: boolean,
 ): i32 {
-  const ret0 = finishInferredReturn(
+  const ret = finishInferredReturn(
     n,
     fnIx,
     paramTys,
@@ -1126,9 +1136,6 @@ function fnDeclInferredRet(
     bodyTotalForRet,
   )
   inferObservedLitSet(saved.observedLit)
-  // A result derived from a storage element variable reads at its declared element outside the
-  // body: the signature keeps the declared parameter.
-  const ret = storageVarsDeclaredIn(fnIx, ret0)
   // Inferred non-void after all: the tail's value arms return (`clearTailVerdict`).
   if ret >= 0 && !isVoidTy(ret) && ret != TY_ERR {
     clearTailVerdict(blockLastStmt(n.fnBody))
@@ -1655,6 +1662,8 @@ function fnDeclPushStorageVars(fnIx: i32, paramTys: i32[]) {
         tv = mkTyVarSlot("param", fnIx, i, nm)
         storageVarNote(fnIx, i, tv, tyElemOf(a))
       }
+      // A diagnostic names the declared element, not the variable.
+      tvSlotSet(declKeyOf(fnIx), i, tyElemOf(a), true)
       tpEnvPush(nm, tv, declKeyOf(fnIx))
       tpBoundNamesPush(nm)
       tpBoundAnnsPush(-1)
@@ -1663,6 +1672,23 @@ function fnDeclPushStorageVars(fnIx: i32, paramTys: i32[]) {
     i = i + 1
   }
   return storageVarsPushed.push(pushed)
+}
+
+// Delivers each value of `n`'s inferred return that names a storage element variable to the
+// result read at its bound, inside the body's scope: the result leaves the body at the declared
+// element, and a narrower storage's value is adapted to it (D17816).
+function fnDeclStorageTailsAdapt(n: FuncDecl) {
+  const obs = inferObserved
+  if obs < 0 || storageVarNames.length == 0 { return 0 }
+  const ret = storageVarsDeclaredIn(-1, obs)
+  if ret == obs { return 0 }
+  const rets: i32[] = []
+  collectRetValues(n.fnBody, rets)
+  for r in rets {
+    const t = nodeTyIxOf(r)
+    if t >= 0 && storageVarsDeclaredIn(-1, t) != t { fvaAdapt(r, t, ret) }
+  }
+  return 0
 }
 
 // Pops the rows the matching `fnDeclPushStorageVars` pushed.
