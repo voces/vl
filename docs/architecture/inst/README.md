@@ -25,7 +25,8 @@ define an instance.
   it reads take the variables that call instantiates from the instance it reaches, and the
   enclosing frame's key binds what remains. A call whose template type is open is the result of
   the instance it reaches. A declaration a storage entry keys (a parameter's `$rep.<i>`, a `let`'s
-  function set) is the template's variable for its own type: a read of it is the meet of that
+  function set, an un-annotated `let` of a join the checker keeps apart (D2832) or a copy of one,
+  at the box the instance holds it in) is the template's variable for its own type: a read of it is the meet of that
   binding and the read's narrowing, and a read through one of its elements or fields is that
   slot of the binding, met with the read's template type. A read an `is` test narrows records that test: at an instance
   it is the checker's then-arm decision (`isThenCase`) applied to the instance's type of the test's
