@@ -25,7 +25,7 @@ const NOT_READERS: Record<string, string> = {
   "tests/vl_scaling_shape_test.ts": "message",
   "tests/vl-opt/seed_gc_headroom.test.vl": "message",
   "tests/vl_inventory_ls_test.ts": "fixture",
-  "tests/vl_seed_provenance_test.ts": "fixture",
+  "tests/vl-scripts/seed_provenance.test.vl": "fixture",
   "tests/vl_survey_regrade_port_test.ts": "fixture",
   "tests/node/meta/ci_docs_only.ts":
     "this guard: reads only the list and ci.yml",
