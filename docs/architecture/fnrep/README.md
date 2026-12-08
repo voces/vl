@@ -129,11 +129,14 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: the late redecide re-runs that decision after the elaboration
   (`compiler/check_fn_tag.vl:fnTagRedecide`, looped by `compiler/emit_sections.vl:elabPrepare`
   through `compiler/elab_arm_reach.vl:elabRedecide`). An arm it builds takes the reach its walk
-  would take: from each instance its dispatching call was reached from, the one instance that call
-  reached for the arm's member (`emit_elab.vl:elabArmKeyFrom`, which the walk also reads). Only an
-  arm with no such instance asks for another round, so the elaboration walks it. A value arm (`fnTagValueArmsAtSet`) asks for none: it pins a member at a
-  delivery's closed signature, which the elaboration keys from the delivery's own row. Arms are built only where a call lacks them for its set's members, and they
-  live for the whole compile, so a round that builds none ends the loop. Removed by FNREP R3.
+  would take (`compiler/emit_elab.vl:elabArmKeyFrom`, the rule the walk reads, inst's arm key).
+  Only an arm with no such instance asks for another round, so the elaboration walks it. The arm's
+  walk records nothing else a reader needs where that instance exists: its row entries only extend
+  the binding an arm with none is keyed at, and its argument rows are the dispatching call's, at the
+  same argument nodes. A value arm (`fnTagValueArmsAtSet`) asks for none: it pins a member at a
+  delivery's closed signature, which the elaboration keys from the delivery's own row. Arms are
+  built only where a call lacks them for its set's members, and they live for the whole compile,
+  so a round that builds none ends the loop. Removed by FNREP R3.
 - Legacy: the decision is written back through the tag channels so the tag query agrees
   (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`); removed by FNREP R4.

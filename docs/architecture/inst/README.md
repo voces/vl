@@ -28,6 +28,10 @@ call's solved vector. The emitter enumerates instances as `(declaration, TyId[])
 builds each from the template under its substitution, and every typed read in emission goes
 through one reader that applies it.
 
+An arm of a call through a tagged set is keyed at the one instance its dispatching call reached for
+the arm's member from the same instance (`compiler/emit_elab.vl:elabArmKeyFrom`); with none or two,
+at the root, or for a member handed off the instance's chain, at its own arguments by a walk.
+
 T10.2's brand rule holds of every union a template spells with a type parameter, at each instance
 key: a consequence of the invariant, since the instance's union is that template union under the
 key's substitution. It is judged at each key the elaboration enumerates, under its enclosing
