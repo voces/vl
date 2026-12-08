@@ -40,6 +40,15 @@ current contents, so delivering it at that type is refused only when a later wri
 wider type can reach the delivered value (`compiler/check_narrow_flow.vl:narListDeliveryErr` and
 its record twin), asked of the same write summaries.
 
+**Captures.** A nested function that may run outside the call that makes it, by being
+returned, stored or handed on, loses every captured path narrowing
+(`compiler/check_narrow_flow.vl:crPathCaptureLost`), since no write summary of its maker bounds
+what runs before it (spec [N5.3](../spec/narrowing.md#n5-3)). A name narrowed by `is` from its
+contents is lost when any of its own field, element or value entries
+(`compiler/check_narrow_flow.vl:narFitCompanions`) is lost
+(`compiler/check_narrow_flow.vl:crCaptureLosesNarrowing`), so the name rule reads the path rule
+and cannot disagree with it.
+
 **Other summaries.** The per-instance effect summary of the getter contract and hover
 (`compiler/check_program.vl:esRowFor`) records first write, allocation, host calls and a step
 cost. The IR passes use a local per-op effect class
@@ -58,6 +67,9 @@ This mechanism may merge with the planned reach-writes mechanism once that has a
 - **Reads** the write sites of [`write-sites`](proposals/write-sites.md): an intrinsic's write is
   `compiler/check_write_effects.vl:weIntrinsicShape`, over
   `compiler/check_intrinsics.vl:intrinsicWrittenArg`.
+- **Producer** of the capture loss: `compiler/check_narrow_flow.vl:crPathCaptureLost`; its
+  readers are `compiler/check_narrow_flow.vl:crCaptureLosesNarrowing` and
+  `compiler/check_narrow_paths.vl:crNoteLostName` (the note).
 - **Readers** (consume it): `compiler/check_narrow_flow.vl:callMayWrite` (the narrowing kill);
   `compiler/check_narrow_flow.vl:narListDeliveryErr` (narrowed deliveries); `compiler/ir_dce.vl:irDce`,
   `compiler/ir_bce.vl:irBce` and the other IR passes (what may be deleted or moved).
@@ -97,6 +109,11 @@ involved and the delivery check does not ask them at all.
 - Three summaries answer "what may this call write" (the narrowing-kill summaries, the
   per-instance effect rows and the IR's per-op class) and nothing ties them together.
 - The IR passes do not read callee summaries, so every call ends a cached fact.
+- Two capture rules decide names apart from `crPathCaptureLost`: the `crElemNarrowLive` arm of
+  `compiler/check_narrow_flow.vl:crCaptureWiden` widens a list name's element narrowing in any
+  closure that is not a callback, escaping or not; and
+  `compiler/check_capture_widen.vl:crRootLoses` decides a module binding a top-level function
+  reads without asking its entries. Each folds into the one rule, entries first.
 
 ## Detail
 
