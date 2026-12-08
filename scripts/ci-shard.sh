@@ -89,7 +89,6 @@ vl_module_gate_test.ts 1
 vl_closure_lift_shape_test.ts 0.9
 vl_compiler_trap_banner_test.ts 0.9
 vl_paren_newline_test.ts 0.9
-selfhost_native_release_runonce_test.ts 0.8
 vl_list_walk_hoist_test.ts 0.7
 vl_extern_test.ts 0.6
 selfhost_native_release_test.ts 0.5
