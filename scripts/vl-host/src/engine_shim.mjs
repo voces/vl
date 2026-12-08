@@ -102,7 +102,7 @@ function errnoOf(row, e) {
 
 // The directory `__fs_rmtree__` may remove for `p`, or the errno it answers instead: ENOTDIR for a
 // file or link; EINVAL for a filesystem root, the home directory or a strict ancestor of the cwd,
-// each compared once `.`, `..` and links are resolved. Removes nothing; tests/vl_engine_test.ts
+// each compared once `.`, `..` and links are resolved. Removes nothing; tests/node/engine_shim_rmtree.ts
 // runs it from this text.
 function rmtreeRoot(p) {
   // A trailing `/` makes lstat follow a link at the root.
