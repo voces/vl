@@ -1,0 +1,522 @@
+// The survey re-grader's report, pinned.
+//
+// `scripts/survey-regrade.vl` is held to `tests/fixtures/survey-regrade/golden.json`: the report
+// of the Python it replaced, run from one fixture checkout (the scripts, a `compiler/` of three
+// sources, a survey document, three profiles). The fixture reaches every column it was built for:
+// holds, stale-live, stale-closed, one-sided `dir:` rows, an exemption, every NOT RE-RUNNABLE
+// reason, `%g` at both precisions across fixed and exponential spellings, titles with a hyphen,
+// an em dash and none, three profile spellings (`stringArray`, `stringTable`,
+// `shared.stringArray`) with a recursive stack, a `$m2` suffix and a null sample, the seed's
+// provenance as match, DIFFER and unknown, `--json` (the written file too), `--strict`,
+// `--require-profile` and `--self-test`. A one-word mutation of the port, made in place, must
+// leave the golden.
+//
+// Where the two could not agree, pinned as the port's own behaviour: no document argument prints
+// a short usage and exits 2; a loud failure (a missing document or profile) prints one line on
+// stdout and exits 1, because VL has no stderr sink; `--self-test` names its temp directory,
+// compared with it masked. Not exercised, by construction: a shell row running past 600 s,
+// `float()` spellings with digit separators, and a non-ASCII letter next to a `### row N` number.
+
+import { fail, it } from "std:test"
+import { ensureDir } from "std:fs"
+import { runProgram } from "std:process"
+import { Json, parseJson } from "std:json"
+import { decodeUtf8Lossy } from "std:utf8"
+import { indexOfFrom, join, split, startsWith, trim } from "std:str"
+import {
+  env,
+  readOrFail,
+  runIn,
+  scratchDir,
+  writeOrFail,
+} from "../vl/support/harness"
+
+type Out = { code: i32, out: string }
+
+function ind(lines: string[]): string {
+  const out: string[] = []
+  for l in lines { out.push("    " + l) }
+  return join(out, "\n")
+}
+
+// One `### row` section: `block` null is prose only, else a `Measure:` block.
+function row(n: string, title: string, block: string[] | null): string {
+  const body = if block is null { "Prose only.\n" } else { "Measure:\n\n" + ind(block) + "\n" }
+  return "### row " + n + title + "\n\n" + body + "\n"
+}
+
+function sh(
+  cmd: string,
+  filed: string,
+  tol: string,
+  extra: string[],
+): string[] {
+  const out = ["kind: shell", "cmd: " + cmd, "filed: " + filed, "tol: " + tol]
+  for e in extra { out.push(e) }
+  return out
+}
+
+function docText(): string {
+  const none: string[] = []
+  let d = "# Fixture survey\n\n"
+  d = d + row("1", " — holds", sh("echo 42", "42", "0", none))
+  d = d + row("2", " - grown (hyphen)", sh("echo 99", "10", "1", none))
+  d = d + row("3", "", sh("echo 1", "30.29", "2", none))
+  d = d
+    + row(
+    "4",
+    " —   spaced   title  ",
+    sh("echo 7", "7", "0", ["dir: at-most"]),
+  )
+  d = d
+    + row(
+    "5",
+    " — at-most fell, still holds",
+    sh("echo 1", "7", "0", ["dir: at-most"]),
+  )
+  d = d + row("6", " — at-most grew", sh("echo 9", "7", "0", ["dir: at-most"]))
+  d = d
+    + row(
+    "7",
+    " — at-least grew, still holds",
+    sh("echo 9", "7", "0", ["dir: at-least"]),
+  )
+  d = d
+    + row("8", " — at-least fell", sh("echo 1", "7", "0", ["dir: at-least"]))
+  d = d + row("9", " — a bad dir", sh("echo 1", "7", "0", ["dir: sideways"]))
+  d = d + row("10", " — no block", null)
+  d = d + row("11", " — a bogus kind", ["kind: guess", "filed: 1"])
+  d = d + row("12", " — none without why", ["kind: none"])
+  d = d
+    + row(
+    "13",
+    " — none with a long ünïcode why",
+    [
+      "kind: none",
+      "why: the figure is a readability claim — not a number, and this sentence runs on past the cut",
+    ],
+  )
+  d = d
+    + row("14", " — filed missing", ["kind: shell", "cmd: echo 1", "tol: 0"])
+  d = d
+    + row(
+    "15",
+    " — tol not a number",
+    ["kind: shell", "cmd: echo 1", "filed: 1", "tol: lots"],
+  )
+  d = d + row("16", " — no cmd", ["kind: shell", "filed: 1", "tol: 0"])
+  d = d
+    + row(
+    "17",
+    " — a failing command",
+    sh("echo oops >&2; exit 3", "1", "0", none),
+  )
+  d = d
+    + row(
+    "18",
+    " — a failing command, stdout only",
+    sh("echo 'out only'; exit 4", "1", "0", none),
+  )
+  d = d
+    + row(
+    "19",
+    " — no number printed",
+    sh("printf 'no digits\\nhere \\\\ there'", "1", "0", none),
+  )
+  d = d
+    + row(
+    "20",
+    " — quote in output",
+    sh("printf \"it's text\"", "1", "0", none),
+  )
+  d = d
+    + row(
+    "21",
+    " — the last number wins",
+    sh("echo '5 then 6 then -2.5 7.'", "7", "0", none),
+  )
+  d = d
+    + row(
+    "22",
+    " — a minus and a fraction",
+    sh("echo -3.25", "-3.25", "0", none),
+  )
+  d = d + row("23", " — zero", sh("echo 0", "0", "0", none))
+  d = d
+    + row(
+    "24",
+    " — exponent spelled out",
+    sh("echo 12345.678", "12345.678", "0", none),
+  )
+  d = d + row("25", " — tiny", sh("echo 0.00001234", "0.00001234", "0", none))
+  d = d
+    + row("26", " — rounds up a digit", sh("echo 9.9996", "9.9996", "0", none))
+  d = d
+    + row(
+    "27",
+    " — rounds into the exponent",
+    sh("echo 99999.5", "99999.5", "0", none),
+  )
+  d = d + row("28", " — four digits", sh("echo 999.95", "999.95", "0", none))
+  d = d + row("29", " — big moved", sh("echo 1234568", "1234567", "0", none))
+  d = d + row("30", " — power of ten", sh("echo 10000", "10000", "0", none))
+  d = d
+    + row(
+    "31",
+    " — filed spellings",
+    ["kind: shell", "cmd: echo 3", "filed: +.5", "tol: 5."],
+  )
+  d = d
+    + row(
+    "32",
+    " — an inherited variable",
+    sh("[ -n \"$HOME\" ] && echo 7", "7", "0", none),
+  )
+  d = d
+    + row(
+    "33",
+    " — a duplicate key and a bare key",
+    [
+      "kind: shell",
+      "cmd: echo 1",
+      "filed: 5",
+      "filed: 1",
+      "tol: 0",
+      "stray",
+    ],
+  )
+  d = d
+    + row(
+    "34",
+    " — an inclusive share",
+    ["kind: profile-incl", "what: mid", "filed: 62.5", "tol: 0"],
+  )
+  d = d
+    + row(
+    "35",
+    " — a self share with a suffixed name",
+    ["kind: profile-self", "what: mid", "filed: 30", "tol: 1"],
+  )
+  d = d
+    + row(
+    "36",
+    " — the root",
+    ["kind: profile-incl", "what: root", "filed: 87.5", "tol: 0"],
+  )
+  d = d
+    + row(
+    "37",
+    " — a vanished function",
+    ["kind: profile-self", "what: gone", "filed: 1", "tol: 0"],
+  )
+  d = d
+    + row(
+    "38",
+    " — a share with no what",
+    ["kind: profile-incl", "filed: 1", "tol: 0"],
+  )
+  d = d
+    + row(
+    "39",
+    " — dir on a share",
+    [
+      "kind: profile-self",
+      "what: leaf",
+      "filed: 80",
+      "tol: 0",
+      "dir: at-least",
+    ],
+  )
+  d = d
+    + "\n### row 40: not a row heading\n\nMeasure:\n\n    kind: shell\n    cmd: echo 1\n    filed: 1\n\n"
+  d = d
+    + "#### row 41 — four hashes\n\n### row 42x — a word byte after the number\n\n###row 43 — no space\n\n"
+  d = d
+    + "### row 44 — two blocks\nMeasure:\n    kind: shell\n    cmd: echo 3\n    filed: 3\n    tol: 0\n\n"
+  d = d + "Measure:\n\n    kind: shell\n    cmd: echo 4\n    filed: 9\n\n"
+  d = d
+    + "The block ends at the first line that is neither indented nor blank.\n"
+  return d
+}
+
+// A profile in the profiler's JSON: `strings` names its string table, `shared` is the optional
+// `shared` object, and the stacks are fixed (a recursive one, a `$m2` suffix and a null sample).
+function prof(strings: string, shared: string): string {
+  const head = if shared == "" { "{" } else { "{\"shared\":" + shared + "," }
+  return head
+    + "\"threads\":[{"
+    + strings
+    + ",\"funcTable\":{\"name\":[0,1,2,3,4]},\"frameTable\":{\"func\":[0,1,2,3,1,4]},"
+    + "\"stackTable\":{\"frame\":[0,1,2,3,4,5],\"prefix\":[null,0,1,2,3,0]},"
+    + "\"samples\":{\"stack\":[2,3,4,4,5,null,0,2]}}]}"
+}
+
+const NAMES = "[\"root\",\"mid\",\"leaf\",\"mid$m2\",\"other\"]"
+const SRC = "export function f(): i32 { return 1 }\n"
+
+// The golden report for `label`.
+function golden(all: { [string]: Json }, label: string): Out {
+  const g = all.get(label)
+  if g is { [string]: Json } {
+    const c = g.get("code")
+    const o = g.get("out")
+    if c is f64 && o is string { return { code: c as! i32, out: o } }
+  }
+  fail("\{label}: no golden row in tests/fixtures/survey-regrade/golden.json")
+}
+
+// `s` with each path that ends in `/profile.json` or `/survey.md` shortened to `<T>/<file>`.
+function untemp(s: string): string {
+  let out = ""
+  let at = 0
+  while at < s.length {
+    // The next occurrence of either file name.
+    const a = indexOfFrom(s, "/profile.json", at)
+    const b = indexOfFrom(s, "/survey.md", at)
+    let k = -1
+    let nameLen = 0
+    if a >= 0 && (b < 0 || a < b) { k = a; nameLen = 13 }
+    else if b >= 0 { k = b; nameLen = 10 }
+    if k < 0 { out = out + s.slice(at, s.length); break }
+    // Back over the non-space run that leads to it.
+    let st = k
+    while st > at && s[st - 1] != 32 && s[st - 1] != 10 && s[st - 1] != 9 {
+      st = st - 1
+    }
+    out = out + s.slice(at, st) + "<T>" + s.slice(k, k + nameLen)
+    at = k + nameLen
+  }
+  return out
+}
+
+it("survey-regrade: the port prints the golden report, byte for byte", () => {
+  const parsed = parseJson(
+    readOrFail("tests/fixtures/survey-regrade/golden.json"),
+  )
+  if !(parsed is { [string]: Json }) { fail("golden.json is not an object") }
+  const all = parsed
+  const dir = scratchDir("survey-regrade")
+  const seed = env("VL_COMPILER_WASM")
+  const spawn = (args: string[]): Out => {
+    const argv = [env("VL_BIN")]
+    for a in args { argv.push(a) }
+    const r = runIn(dir, argv)
+    return {
+      code: r.code,
+      out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+    }
+  }
+  ensureDir(dir + "/scripts/lib")
+  ensureDir(dir + "/compiler")
+  ensureDir(dir + "/build")
+  for f in [
+    "survey-regrade.vl", "seed-provenance.vl", "lib/common.vl",
+    "lib/seed-identity.vl",
+  ] {
+    writeOrFail(dir + "/scripts/" + f, readOrFail("scripts/" + f))
+  }
+  // Sorted order matters to the fold: a name that sorts before `a.vl` by byte but after it by
+  // locale would be hashed differently.
+  writeOrFail(dir + "/compiler/b.vl", SRC)
+  writeOrFail(dir + "/compiler/C.vl", SRC + "// upper\n")
+  writeOrFail(dir + "/compiler/a_x.vl", "// ünï\n" + SRC)
+  writeOrFail(dir + "/compiler/notes.txt", "not a source\n")
+  writeOrFail(dir + "/survey.md", docText())
+  writeOrFail(dir + "/empty.md", "# nothing here\n")
+  writeOrFail(
+    dir + "/second.md",
+    row("1", " — second doc", sh("echo 5", "5", "0", [])),
+  )
+  writeOrFail(dir + "/p-array.json", prof("\"stringArray\":" + NAMES, ""))
+  writeOrFail(dir + "/p-table.json", prof("\"stringTable\":" + NAMES, ""))
+  writeOrFail(
+    dir + "/p-shared.json",
+    prof("\"stringArray\":[]", "{\"stringArray\":" + NAMES + "}"),
+  )
+
+  // The port is compiled once and every pinned case runs that module; the must-red control below
+  // runs its mutated source instead.
+  const built = spawn(
+    [
+      "build",
+      "scripts/survey-regrade.vl",
+      "-o",
+      dir + "/port.wasm",
+      "--compiler",
+      seed,
+    ],
+  )
+  if built.code != 0 { fail("building survey-regrade.vl:\n" + built.out) }
+  const port = (argv: string[]): Out => {
+    const a = ["run", dir + "/port.wasm", "--"]
+    for x in argv { a.push(x) }
+    return spawn(a)
+  }
+  const pinned = (label: string, argv: string[], want: i32): string => {
+    const v = port(argv)
+    const out = untemp(v.out)
+    const g = golden(all, label)
+    if g.code != v.code || g.out != out {
+      fail(
+        "\{label}: the port left the golden report.\nwant exit \{g.code}:\n\{g.out}\ngot exit \{v.code}:\n\{out}",
+      )
+    }
+    if want >= 0 && v.code != want {
+      fail("\{label}: want exit \{want}, got \{v.code}:\n\{out}")
+    }
+    return out
+  }
+  const sidecar = (text: string | null) => {
+    const path = dir + "/build/vl-compiler.wasm.src"
+    if text is null {
+      runProgram("rm", ["-f", path])
+    } else {
+      writeOrFail(path, text)
+    }
+  }
+
+  // The fixture compiler's source identity, as the recorder writes it beside a seed.
+  const rec = spawn(
+    [
+      "run",
+      "scripts/seed-provenance.vl",
+      "--compiler",
+      seed,
+      "--",
+      "--write",
+      "--seed",
+      "build/id.wasm",
+    ],
+  )
+  const hash = trim(split(readOrFail(dir + "/build/id.wasm.src"), "\n")[0])
+  let hex = hash.length == 16
+  for c in hash.bytes() {
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { hex = false }
+  }
+  if !hex { fail("no source identity: " + rec.out) }
+
+  // Provenance: unknown with a MOVED row refuses, match passes, DIFFER refuses.
+  const unknown = pinned("unknown seed, rows moved", ["survey.md"], 2)
+  for v in ["UNKNOWN", "REFUSING to report"] {
+    if !unknown.includes(v) { fail("the fixture must reach \{v}:\n" + unknown) }
+  }
+  sidecar("# a comment\n\n" + hash + " extra words\n")
+  const full = pinned(
+    "a matching seed",
+    ["survey.md", "--profile", "p-array.json"],
+    1,
+  )
+  if !full.includes("— match") { fail("no provenance match:\n" + full) }
+  pinned(
+    "a matching seed, strict",
+    ["--strict", "survey.md", "--profile", "p-table.json"],
+    1,
+  )
+  pinned(
+    "a profile in shared.stringArray",
+    ["--profile", "p-shared.json", "survey.md"],
+    1,
+  )
+  const reached = [
+    "holds", "stale-live", "stale-closed", "not measurable", "NOT RE-RUNNABLE",
+    "1.235e+04", "1.234e-05", "1e+05", "1.23457e+06", "62.5", "37.5", "87.5",
+    "command exited 3: oops", "command exited 4: out only",
+    "command printed no number: ", "no frame named 'gone'", "dir is 'sideways'",
+    "kind is 'guess'",
+  ]
+  for v in reached {
+    if !full.includes(v) { fail("the fixture must reach `\{v}`:\n" + full) }
+  }
+  pinned("no profile", ["survey.md"], 1)
+  pinned("--require-profile without one", ["--require-profile", "survey.md"], 1)
+  pinned("two documents", ["survey.md", "./second.md"], 1)
+  pinned("a clean document", ["second.md"], 0)
+  pinned(
+    "a clean document, strict",
+    ["--strict", "--require-profile", "second.md"],
+    0,
+  )
+  // A moved row with nothing else wrong: exit 0, and 1 only under `--strict`.
+  writeOrFail(
+    dir + "/moved.md",
+    row("1", " — moved", sh("echo 6", "5", "0", [])),
+  )
+  const movedArgs = [["moved.md"], ["--strict", "moved.md"]]
+  const movedWant = [0, 1]
+  for i in 0 until 2 {
+    const v = port(movedArgs[i])
+    if v.code != movedWant[i] || !v.out.includes("stale-") {
+      fail(
+        "\{join(movedArgs[i], " ")}: want exit \{movedWant[i]} and a moved row, got \{v.code}:\n\{v.out}",
+      )
+    }
+  }
+  pinned("the profile argument is missing", ["survey.md", "--profile"], 2)
+  pinned("no headings", ["empty.md"], 2)
+  pinned("no headings, two docs", ["empty.md", "empty.md"], 2)
+  pinned("--self-test", ["--self-test"], 0)
+  // `--json`: the report line and the written document.
+  pinned(
+    "--json",
+    ["--json", "out.json", "survey.md", "--profile", "p-array.json"],
+    -1,
+  )
+  const written = readOrFail(dir + "/out.json")
+  const wantJson = golden(all, "--json file").out
+  if written != wantJson {
+    fail(
+      "--json wrote a different document.\nwant:\n\{wantJson}\ngot:\n\{written}",
+    )
+  }
+
+  sidecar("0123456789abcdef\n")
+  const differ = pinned("a DIFFER seed", ["second.md"], 2)
+  if !differ.includes("DIFFER") { fail("no DIFFER:\n" + differ) }
+  sidecar(null)
+  pinned("an unknown seed, nothing moved", ["second.md"], 0)
+
+  // No document argument: a usage line, exit 2.
+  const vu = port([])
+  if vu.code != 2 || !startsWith(vu.out, "usage:") {
+    fail(
+      "no-argument usage: want exit 2 and a usage line, got \{vu.code}:\n\{vu.out}",
+    )
+  }
+  // A loud failure, on stdout in the port.
+  const bads = [["absent.md"], ["second.md", "--profile", "absent.json"]]
+  for bad in bads {
+    const vb = port(bad)
+    if vb.code != 1 || trim(vb.out) == "" {
+      fail(
+        "loud failure on \{join(bad, " ")}: want exit 1 and a line, got \{vb.code}:\n\{vb.out}",
+      )
+    }
+  }
+
+  // The must-red control: one verdict word changed in the port, in place.
+  const srcPath = dir + "/scripts/survey-regrade.vl"
+  const src = readOrFail(srcPath)
+  const needle = "verdict = \"stale-closed\""
+  const at = indexOfFrom(src, needle, 0)
+  if at < 0 { fail("the mutation did not apply") }
+  writeOrFail(
+    srcPath,
+    src.slice(0, at)
+      + "verdict = \"stale-closd\""
+      + src.slice(at + needle.length, src.length),
+  )
+  const m = spawn(
+    [
+      "run",
+      "scripts/survey-regrade.vl",
+      "--compiler",
+      seed,
+      "--",
+      "survey.md",
+    ],
+  )
+  writeOrFail(srcPath, src)
+  if untemp(m.out) == golden(all, "unknown seed, rows moved").out {
+    fail("a mutated port must leave the golden, and printed:\n" + m.out)
+  }
+})
