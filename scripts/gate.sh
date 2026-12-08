@@ -210,8 +210,9 @@ if [ "$(date +%N)" != N ]; then now() { date +%s.%N; }
 else now() { perl -MTime::HiRes=time -e 'printf "%.6f\n", time'; }; fi
 # `--fast` only: a heavy row whose inputs the trace can name is replayed from scripts/row-cache.sh when none changed
 # (`--cold` or ROW_CACHE=0 turns it off; the full gate and CI never use it). Not cached: a row that times, or
-# whose command is a function (its body is not in the command line).
-CACHED_ROWS="|deno task test|oracle cases|late demands|node tests|node meta tests|vl tests|vl scripts tests|vl opt tests|row fit|lint-self + fmt|typed generator|tsc|deno lint|"
+# whose command is a function (its body is not in the command line), or that writes a tracked file (`vl scripts tests`
+# rewrites CHANGELOG.md; row-cache.sh refuses such a row).
+CACHED_ROWS="|deno task test|oracle cases|late demands|node tests|node meta tests|vl tests|vl opt tests|row fit|lint-self + fmt|typed generator|tsc|deno lint|"
 run() { if [ "$FAST" = 1 ] && [[ "$SLOW_ROWS" == *"|$1|"* ]]; then SKIPPED+=("$1"); return 0; fi
         local n="$1"; NAMES+=("$n"); MEMS+=("$(row_mem "$n")"); shift
         if [ "$FAST" = 1 ] && [ "${ROW_CACHE:-1}" != 0 ] && [[ "$CACHED_ROWS" == *"|$n|"* ]]; then
