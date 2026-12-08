@@ -25,8 +25,9 @@ define an instance.
   it reads take the variables that call instantiates from the instance it reaches, and the
   enclosing frame's key binds what remains. A call whose template type is open is the result of
   the instance it reaches. A declaration a storage entry keys (a parameter's `$rep.<i>`, a `let`'s
-  function set) is the template's variable for its own type, and a read of it is the meet of that
-  binding and the read's narrowing. A read an `is` test narrows records that test: at an instance
+  function set) is the template's variable for its own type: a read of it is the meet of that
+  binding and the read's narrowing, and a read through one of its elements or fields is that
+  slot of the binding, met with the read's template type. A read an `is` test narrows records that test: at an instance
   it is the checker's then-arm decision (`isThenCase`) applied to the instance's type of the test's
   operand and the test substituted, so an enclosing test on the same place narrows first; its
   storage there is the storage substituted (or the storage entry's binding). A node's
@@ -219,12 +220,17 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
   ([`fn-param-key`](../proposals/fn-param-key.md), `compiler/fn_param_key.vl:elabFsEntries`); removed
   by FNREP R4. An untagged set and a call inside an instance still key at the argument's own open
   type.
-- Legacy: a `let` whose template type is a variable it shares with its seed (an un-annotated copy
-  of a parameter, or an annotation another value overrides), and whose instance's tag decision
-  types it at a function set, carries that set as a storage entry of the instance key, outside the
-  key's identity (`compiler/emit_elab.vl:elabLetSets`,
-  written where `elabOneAt` banks the instance's types); removed by FNREP R4 with `$fs`. A read
-  through one of its slots (`r[0]`, `o.f`) has no entry and reads the template's open type.
+- Legacy: a `let` whose instance's tag decision types it at a function set where its template has
+  a variable it shares with its seed, there or under it through a nullable's inner type, an
+  element, a map value or a field, four levels at most (an un-annotated copy of a parameter, a
+  literal over one, or an annotation another value overrides), carries its instance type as a
+  storage entry of the instance key, outside the key's identity (`compiler/emit_elab.vl:elabLetSets`,
+  written where `elabOneAt` banks the instance's types); removed by FNREP R4 with `$fs`. A binding
+  typed structurally (a hole function's own type), or whose variable sits above the set (`let r =
+  a` with `a` holding a record of a set), has no variable at the set and takes no entry; a union is
+  not walked. The slot facts (`compiler/emit_elab.vl:elabSlotTys`, read by `elabSlotTyAt`, an
+  instance's fact else the program's) are a second producer of a `let`'s closed type at an instance
+  for the legacy emitters; they go with the holder storage tables in FNREP R4.
 - A copy of a declaration that binds nothing has no key where no root walk keyed a call to it,
   and its slot builds mono's clone. Keying it waits on lifting mono's copy decision
   (`compiler/emit_mono.vl:monoMakeInstanceGo`, which reads pins under the instance being walked)
