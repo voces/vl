@@ -77,6 +77,9 @@ import {
   ekNames,
   ekTys,
   elabDeadAt,
+  elabFrameKeyOf,
+  elabReadLog,
+  elabReadLogArm,
   elabGenTyOf,
   elabIsHoleFn,
   elabIsTyIn,
@@ -89,6 +92,8 @@ import {
 } from "./emit_elab"
 
 let tcRows: string[] = []
+// The tooling compiler logs every read the reader answers, for `tcReadRows`.
+const tcReadArmed = elabReadLogArm()
 let tcCounts: {[string]: i32} = Map()
 let tcOrder: string[] = []
 
@@ -168,6 +173,7 @@ export function tyCensusBuild(): i32 {
       )
     }
   }
+  tcReadRows(detail)
   for c in tcOrder {
     tcRows.push("sum\t" + c + "\t" + i32ToStr(tcCounts.get(c) ?? 0))
   }
@@ -502,6 +508,62 @@ function tcIsTyAtGrade(ix: i32, t: i32, k: i32) {
         + "\ttyat="
         + tcTy(a),
     )
+  }
+  return 0
+}
+
+// Grades each read the reader answered (`elabReadLog`) against the elaboration's derivation at the
+// frame's key (`elabNodeTy`; at the root, the column where it is closed): an `rd` row for a read
+// that misses (-1 where the elaboration closes) or differs, and a count of each outcome.
+function tcReadRows(detail: string[]) {
+  let i = 0
+  while i + 2 < elabReadLog.length {
+    const ix = elabReadLog[i]
+    const fnIx = elabReadLog[i + 1]
+    const t = elabReadLog[i + 2]
+    i = i + 3
+    if ix < 0 || ix >= P.nodes.length { continue }
+    const k = elabFrameKeyOf(fnIx)
+    const col = nodeTyIxOf(ix)
+    const e = if k >= 0 { elabNodeTy(ix, k) } else if col >= 0 && !tcOpen(col) { col } else { -1 }
+    const out = if t < 0 && e < 0 {
+      "none"
+    } else if t < 0 {
+      "miss"
+    } else if e < 0 {
+      "extra"
+    } else if tcCmp(t, e) == "=" {
+      "agree"
+    } else {
+      "diff"
+    }
+    tcCount("read " + out + (if k < 0 { " root" } else { "" }))
+    if out == "miss" || out == "diff" {
+      const fd = if fnIx >= 0 && fnIx < P.nodes.length { nodeAt(fnIx) } else { null }
+      const t0 = nodeSrcOr(ix)
+      detail.push(
+        "rd\t"
+          + out
+          + "\t"
+          + tcKindName(t0)
+          + "\t"
+          + (if fd is FuncDecl { fd.fnName } else { "<root>" })
+          + "\tL"
+          + i32ToStr(nodeLineOf(t0))
+          + "\tn"
+          + i32ToStr(ix)
+          + "\tk"
+          + i32ToStr(k)
+          + "\t"
+          + tcKeyStr(k)
+          + "\tnew="
+          + tcTy(t)
+          + "\telab="
+          + tcTy(e)
+          + "\tgen="
+          + tcTy(elabGenTyOf(t0)),
+      )
+    }
   }
   return 0
 }

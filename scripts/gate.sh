@@ -102,9 +102,17 @@ build_from_pair() {
   VL="$VL" scripts/warm-seed.sh "$SEED" && VL="$VL" scripts/record-seed-provenance.sh "$SEED" || return 1
   echo "built $SEED ($(wc -c < "$SEED") bytes) as the self-compile pair's stage 4"
 }
+# `--fast` skips the `self-compile pair` row, so the pair's two self-compiles buy it nothing: it
+# builds the seed with refresh-compiler.sh, whose compile cache (keyed on the seed, the sources and
+# every file the compile read) makes a rebuild of the seed a lane just refreshed one compile, not
+# two plus a cold warm-up. The rows below stay cold (VL_NO_COMPILE_CACHE above).
+FAST=0
+for a in "$@"; do [ "$a" = --fast ] && FAST=1; done
 if [ "${1:-}" != "--no-build" ]; then
   echo "== building the seed (everything below reads it) =="
-  if build_from_pair > "$LOGS/build.log" 2>&1; then
+  if [ "$FAST" = 1 ] && env -u VL_NO_COMPILE_CACHE bash scripts/refresh-compiler.sh > "$LOGS/build.log" 2>&1; then
+    :
+  elif [ "$FAST" = 0 ] && build_from_pair > "$LOGS/build.log" 2>&1; then
     export SELF_COMPILE_PAIR="$LOGS/pair"
   elif ! bash scripts/refresh-compiler.sh >> "$LOGS/build.log" 2>&1; then
     echo "SEED BUILD FAILED — nothing else can be trusted; see $LOGS/build.log"; tail -20 "$LOGS/build.log"; exit 1
@@ -136,11 +144,11 @@ NAMES=(); PIDS=(); STARTS=(); MEMS=(); CMDS=()
 # children's user+sys — the whole row's process tree, which the box cannot inflate.
 # `GATE_MAX_PAR` caps how many rows run at once (0: no cap), for a box shared with a
 # foreground user. A row's WALL starts when it launches, not while it queues. The default is
-# twice the core count, which is every row on a 24-thread box; on Windows it is 6, where
+# the core count (every row on a 24-thread box, 4 at once on 4 cores); on Windows it is 6, where
 # running every row at once loses to contention (README, "Developing on Windows").
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) : "${GATE_MAX_PAR:=6}" ;; esac
 NPROC=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 0)
-GATE_MAX_PAR="${GATE_MAX_PAR:-$((2 * NPROC))}"; GATE_MAX_PAR="${GATE_MAX_PAR//[!0-9]/}"; GATE_MAX_PAR="${GATE_MAX_PAR:-0}"
+GATE_MAX_PAR="${GATE_MAX_PAR:-$NPROC}"; GATE_MAX_PAR="${GATE_MAX_PAR//[!0-9]/}"; GATE_MAX_PAR="${GATE_MAX_PAR:-0}"
 # THE MEMORY BUDGET. Rows are admitted while the peak-RSS estimates (`row_mem`, MiB) of the
 # rows running fit in what the box had free at launch, less earlyoom's 10% and 1 GiB. A row
 # that alone exceeds the budget still runs once nothing else does. On a 15 GiB box all at
@@ -155,7 +163,11 @@ mem_budget_mb() {
   if [ -r /sys/fs/cgroup/memory.max ] && cg=$(cat /sys/fs/cgroup/memory.max) && [ "$cg" != max ]; then
     cg=$(( (cg - $(cat /sys/fs/cgroup/memory.current)) / 1048576 )); [ "$cg" -lt "$avail" ] && avail=$cg
   fi
-  local b=$(( avail - total / 10 - 1024 )); [ "$b" -gt 0 ] || b=1
+  local b=$(( avail - total / 10 - 1024 )) cap=$(( total * 56 / 100 ))
+  # The row estimates (`row_mem`) are peaks of a row alone; rows launched together peak above their sum
+  # (a 15 GiB box admitted 12.9 GiB of estimates and the kernel killed a row), so no more than 56% of RAM.
+  [ "$b" -le "$cap" ] || b=$cap
+  [ "$b" -gt 0 ] || b=1
   echo "$b"
 }
 # Peak RSS of each row's whole process tree with the row running alone, on 4 cores and 15 GiB,
@@ -187,8 +199,6 @@ GATE_MEM_BUDGET_MB="${GATE_MEM_BUDGET_MB:-0}"
 # `--fast`: a local pre-push check, NOT the merge gate. It skips the rows whose cost is the
 # slow tail of the gate (whole-corpus grades, timing measurements, the fixpoints, the full
 # native suite) and ends with a line no merge tooling reads as a pass.
-FAST=0
-for a in "$@"; do [ "$a" = --fast ] && FAST=1; done
 SLOW_ROWS="|ci-native|scaling shape|filed witnesses|distilled corpus|baseline freshness|self-compile pair|rep-fuzz|plumb-shape cost|vl instruments tests|vl seed tests|"
 SKIPPED=()
 # A queued row polls the finish stamps rather than `wait -n`, which bash 3.2 (macOS) lacks and
