@@ -1,0 +1,803 @@
+// The position-matrix harness, graded against its own controls.
+//
+// `scripts/capability-matrix.vl` generates one program per delivery POSITION x FACE from a
+// single template. An instrument nobody validates measures nothing, so this runs it on templates
+// whose answers are already known: D1042's generic-pinned union (every position runs, the
+// inferred return too since D1194), D1197's narrowed nullable ref, D1244's module-scope block at
+// two reps (D1244 closed: all run), D1500's `local_assign`, the lead-guard staging positions, and
+// four harness controls (an emit refusal's reason, a program trap, a whole-output want, a blind
+// template) plus a missing host. The compiler-trap half of the exit contract is in
+// `tests/vl_capability_matrix_port_test.ts`, on a stub.
+//
+// Each template is run once per file and its table parsed; a test reads cells by position/face.
+
+import { fail, it } from "std:test"
+import { includes } from "std:array"
+import { endsWith, indexOfFrom, join, split, startsWith } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, runIn, scratchDir, writeOrFail } from "../vl/support/harness"
+
+const BLOCKS = "block_if,block_if_capture,block_while,block_while_capture,block_bare,block_bare_capture"
+
+// The vocabulary `scripts/lib/probe-grade.vl` grades on. A verdict outside it means the two
+// scripts have drifted.
+const VERDICTS = [
+  "RUNS",
+  "WRONG",
+  "skipped",
+  "check refuses",
+  "emit refuses",
+  "SILENT",
+  "COMPILER TRAP",
+  "COMPILER FAULT",
+  "TRAP (program)",
+  "TIMEOUT",
+]
+
+type Cell = { position: string, face: string, grade: string }
+type Run = { code: i32, cells: Cell[], out: string }
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function verdictOf(grade: string): string {
+  for v in VERDICTS {
+    if grade == v || startsWith(grade, v + ":") || startsWith(grade, v + " ") {
+      return v
+    }
+  }
+  fail("grade \"" + grade + "\" is outside the probe-grade vocabulary")
+}
+
+// The matrix script, built once for the file.
+const BUILT: string[] = []
+
+function matrixWasm(): string {
+  if BUILT.length > 0 { return BUILT[0] }
+  const dir = scratchDir("cm-build")
+  const wasm = dir + "/capability-matrix.wasm"
+  const r = runIn(
+    root(),
+    [
+      env("VL_BIN"),
+      "build",
+      "scripts/capability-matrix.vl",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+      "-o",
+      wasm,
+    ],
+  )
+  if r.code != 0 {
+    fail(
+      "vl build capability-matrix.vl: exit \{r.code}\n"
+        + decodeUtf8Lossy(r.stderr),
+    )
+  }
+  BUILT.push(wasm)
+  return wasm
+}
+
+// `vl run <matrix.wasm> -- <argv>` from the checkout root; its exit code and merged output.
+function matrixRaw(argv: string[]): Run {
+  const args = [
+    "env",
+    "NO_COLOR=1",
+    "VL_NO_COMPILE_CACHE=1",
+    env("VL_BIN"),
+    "run",
+    matrixWasm(),
+    "--",
+  ]
+  for a in argv { args.push(a) }
+  const r = runIn(root(), args)
+  return {
+    code: r.code,
+    cells: [],
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// A table row `| `position` | face | grade |`.
+function cellsOf(out: string): Cell[] {
+  const cells: Cell[] = []
+  for raw in split(out, "\n") {
+    let line = raw
+    if endsWith(line, "\r") { line = line.slice(0, line.length - 1) }
+    if !startsWith(line, "| `") || !endsWith(line, " |") { continue }
+    const p = indexOfFrom(line, "` | ", 3)
+    if p < 0 { continue }
+    const rest = line.slice(p + 4, line.length - 2)
+    const q = indexOfFrom(rest, " | ", 0)
+    if q < 0 { continue }
+    cells.push(
+      {
+        position: line.slice(3, p),
+        face: rest.slice(0, q),
+        grade: rest.slice(q + 3, rest.length),
+      },
+    )
+  }
+  return cells
+}
+
+const MEMO_KEYS: string[] = []
+const MEMO: Run[] = []
+
+// The matrix over `template` (a file under the matrix directory, or an absolute path), narrowed
+// to the comma-separated positions in `only`; memoised, since the harness is the thing under
+// test, not the seed's throughput.
+function runMatrix(template: string, only: string, extra: string[]): Run {
+  const key = template + "#" + only + "#" + join(extra, "#")
+  let i = 0
+  while i < MEMO_KEYS.length {
+    if MEMO_KEYS[i] == key { return MEMO[i] }
+    i = i + 1
+  }
+  let t = template
+  if !startsWith(template, "/") {
+    t = root() + "/scripts/capability-probes/matrix/" + template
+  }
+  const argv = [t, "--compiler", env("VL_COMPILER_WASM"), "--vl", env("VL_BIN")]
+  if only != "" {
+    argv.push("--only")
+    argv.push(only)
+  }
+  for e in extra { argv.push(e) }
+  const raw = matrixRaw(argv)
+  const cells = cellsOf(raw.out)
+  if cells.length == 0 {
+    fail(template + ": no table rows parsed from:\n" + raw.out)
+  }
+  const run: Run = { code: raw.code, cells: cells, out: raw.out }
+  MEMO_KEYS.push(key)
+  MEMO.push(run)
+  return run
+}
+
+function gradeOf(cells: Cell[], position: string, face: string): string {
+  for c in cells {
+    if c.position == position && c.face == face { return c.grade }
+  }
+  fail("no cell for " + position + "/" + face)
+}
+
+function wantVerdict(
+  cells: Cell[],
+  position: string,
+  face: string,
+  want: string,
+  why: string,
+) {
+  const grade = gradeOf(cells, position, face)
+  const got = verdictOf(grade)
+  if got != want {
+    fail(
+      position
+        + "/"
+        + face
+        + ": want "
+        + want
+        + " ("
+        + why
+        + "), got "
+        + got
+        + " — full grade: "
+        + grade,
+    )
+  }
+}
+
+const FACES = ["annotated", "un-annotated"]
+
+it(
+  "every grade is in the probe-grade vocabulary, and both faces are generated",
+  () => {
+    const run = runMatrix("orerr-generic-pin.matrix.vl", "", [])
+    for c in run.cells { verdictOf(c.grade) }
+    const positions: string[] = []
+    const faces: string[] = []
+    for c in run.cells {
+      if !includes(positions, c.position) { positions.push(c.position) }
+      if !includes(faces, c.face) { faces.push(c.face) }
+    }
+    // The standard list. A position dropped from the matrix is a position no brief will grade
+    // again, which is how D965 lost global assignment in the first place.
+    for p in [
+      "binding",
+      "return_inferred",
+      "return_annotated",
+      "argument",
+      "struct_field_init",
+      "struct_field_assign",
+      "array_element",
+      "array_element_assign",
+      "array_push",
+      "local_assign",
+      "global_init",
+      "global_assign",
+      "map_value",
+      "closure_capture",
+      "is_in_if",
+      "is_in_while",
+      "is_in_and",
+      "is_in_not",
+      "else_if",
+      "early_return_guard",
+      "two_instances",
+      // The `block_*` six (D1244): a module-scope BLOCK is a scope none of the twenty above opens.
+      "block_if",
+      "block_if_capture",
+      "block_while",
+      "block_while_capture",
+      "block_bare",
+      "block_bare_capture",
+      // The `*_place` three (D1729): every position above binds the delivery to `v`, so the
+      // receiver each proof presents is an Ident; D1719 and D1729 are narrowed reads at a
+      // non-Ident receiver.
+      "array_element_place",
+      "map_value_place",
+      "struct_field_place",
+    ] {
+      if !includes(positions, p) {
+        fail("capability-matrix.vl no longer generates the " + p + " position")
+      }
+    }
+    if !includes(faces, "annotated") || !includes(faces, "un-annotated") {
+      fail("want both faces, got " + join(faces, ", "))
+    }
+    if run.cells.length != positions.length * 2 {
+      fail(
+        "want 2 cells per position, got \{run.cells.length} for \{positions.length}",
+      )
+    }
+  },
+)
+
+it("D1042's template runs everywhere, the INFERRED return too (D1194)", () => {
+  const run = runMatrix("orerr-generic-pin.matrix.vl", "", [])
+  for face in FACES {
+    wantVerdict(run.cells, "binding", face, "RUNS", "D1042 closed 2026-09-02")
+    wantVerdict(
+      run.cells,
+      "array_push",
+      face,
+      "RUNS",
+      "D1042 closed 2026-09-02",
+    )
+    wantVerdict(
+      run.cells,
+      "global_assign",
+      face,
+      "RUNS",
+      "D965's missed position",
+    )
+    wantVerdict(
+      run.cells,
+      "two_instances",
+      face,
+      "RUNS",
+      "two pins of one generic in a module",
+    )
+    wantVerdict(
+      run.cells,
+      "return_inferred",
+      face,
+      "RUNS",
+      "D1194 closed 2026-10-03",
+    )
+    // The block family reaches this template too: the generic-pinned box was check-clean
+    // invalid wasm when captured out of a module-scope block.
+    wantVerdict(
+      run.cells,
+      "block_if",
+      face,
+      "RUNS",
+      "the plain read inside the block is fine",
+    )
+    wantVerdict(
+      run.cells,
+      "block_if_capture",
+      face,
+      "RUNS",
+      "D1244 closed: the module block is a frame",
+    )
+  }
+  if run.code != 0 {
+    fail("want exit 0 once D1244's block cells run, got \{run.code}")
+  }
+})
+
+it(
+  "D1197's `.push` cell runs, and D1370's four annotated captures run too",
+  () => {
+    const run = runMatrix("narrowed-nullable-ref-push.matrix.vl", "", [])
+    for face in FACES {
+      wantVerdict(
+        run.cells,
+        "array_push",
+        face,
+        "RUNS",
+        "D1197 closed: `.push` asks `nulNicheRecoverOwed` like its siblings",
+      )
+      wantVerdict(
+        run.cells,
+        "binding",
+        face,
+        "RUNS",
+        "D1197's matrix: eight positions run",
+      )
+      wantVerdict(
+        run.cells,
+        "argument",
+        face,
+        "RUNS",
+        "D1197's matrix: eight positions run",
+      )
+      wantVerdict(
+        run.cells,
+        "return_annotated",
+        face,
+        "RUNS",
+        "D1197's matrix: eight positions run",
+      )
+      // A GUARDed template cannot nest a module global's initialiser, and the harness says so
+      // rather than reporting a refusal it manufactured itself.
+      wantVerdict(
+        run.cells,
+        "global_init",
+        face,
+        "skipped",
+        "a global init cannot nest in a guard",
+      )
+    }
+    // D1370 closed (D1632): `captureValKind` types the env field from the LOCAL, so all four run.
+    // The face stays part of the pin: a fix that moved only one face would show here.
+    for p in [
+      "closure_capture", "block_if_capture", "block_while_capture",
+      "block_bare_capture",
+    ] {
+      wantVerdict(
+        run.cells,
+        p,
+        "annotated",
+        "RUNS",
+        "D1370 closed: the env field matches the local",
+      )
+      wantVerdict(
+        run.cells,
+        p,
+        "un-annotated",
+        "RUNS",
+        "D1370's un-annotated face always ran",
+      )
+    }
+    const silent: string[] = []
+    for c in run.cells {
+      if verdictOf(c.grade) == "SILENT" {
+        silent.push(c.position + "/" + c.face)
+      }
+    }
+    if silent.length != 0 {
+      fail(
+        "want 0 SILENT cells once D1370 closes, got \{silent.length}: "
+          + join(silent, ", "),
+      )
+    }
+    if run.code != 0 {
+      fail("want exit 0 once D1370's four cells run, got \{run.code}")
+    }
+  },
+)
+
+// The `block_*` family against D1244, the row the harness could not see: only the six block
+// positions run (`--only`), because three more 52-cell sweeps would cost the gate more than
+// they say.
+it(
+  "D1244 CLOSED: a captured struct in a module-scope block, three block kinds",
+  () => {
+    const run = runMatrix("module-block-capture-struct.matrix.vl", BLOCKS, [])
+    for face in FACES {
+      // The controls: a PLAIN read of the same local in the same block runs.
+      wantVerdict(
+        run.cells,
+        "block_if",
+        face,
+        "RUNS",
+        "D1244: the capture is the ingredient",
+      )
+      wantVerdict(
+        run.cells,
+        "block_while",
+        face,
+        "RUNS",
+        "D1244: the capture is the ingredient",
+      )
+      for p in ["block_if_capture", "block_while_capture", "block_bare_capture"] {
+        wantVerdict(
+          run.cells,
+          p,
+          face,
+          "RUNS",
+          "D1244 closed 2026-09-03: the module block is a frame",
+        )
+      }
+      wantVerdict(run.cells, "block_bare", face, "RUNS", "D1253 closed")
+    }
+    if run.code != 0 {
+      fail("want exit 0 with no silent cell, got \{run.code}")
+    }
+  },
+)
+
+it(
+  "D1244 CLOSED at the `i32[]` rep too: the two silent cells and D1253's price",
+  () => {
+    const run = runMatrix("module-block-capture-list.matrix.vl", BLOCKS, [])
+    for face in FACES {
+      wantVerdict(
+        run.cells,
+        "block_if",
+        face,
+        "RUNS",
+        "the plain read of the list is fine",
+      )
+      wantVerdict(
+        run.cells,
+        "block_if_capture",
+        face,
+        "RUNS",
+        "D1244 closed 2026-09-03",
+      )
+      wantVerdict(
+        run.cells,
+        "block_while_capture",
+        face,
+        "RUNS",
+        "D1244 closed 2026-09-03",
+      )
+      wantVerdict(
+        run.cells,
+        "block_bare_capture",
+        face,
+        "RUNS",
+        "D1253's price, repaid by D1244",
+      )
+      wantVerdict(run.cells, "block_bare", face, "RUNS", "D1253 closed")
+    }
+    if run.code != 0 {
+      fail("want exit 0 once the ref reps run, got \{run.code}")
+    }
+  },
+)
+
+// D1500: the `local_assign` position, the control for the POSITION (`emitAssign`'s `local.set`
+// arm), not a second sweep of the value.
+it(
+  "D1500's `local_assign` position exists and its own template runs there",
+  () => {
+    const run = runMatrix(
+      "index-read-into-local-assign.matrix.vl",
+      "local_assign",
+      [],
+    )
+    for face in FACES {
+      wantVerdict(
+        run.cells,
+        "local_assign",
+        face,
+        "RUNS",
+        "D1500 closed 2026-09-03",
+      )
+    }
+    if run.cells.length != 2 {
+      fail("want the 2 local_assign cells, got \{run.cells.length}")
+    }
+  },
+)
+
+// Staging asserts stay unreached: a check-clean spelling that reaches an internal-compiler-error
+// assert grades COMPILER FAULT and fails the matrix. The gate runs the lead-guard positions a
+// fused read and a valued `if` reach; the Sweep's `staging-matrix` job runs all fourteen.
+it(
+  "staging asserts: the lead-guard positions run, and none is a COMPILER FAULT",
+  () => {
+    const templates = [
+      "lead-guard-fused-get.matrix.vl", "lead-guard-valued-if.matrix.vl",
+    ]
+    const onlys = [
+      "map_set,map_value,array_push,struct_field_assign,field_after",
+      "map_set,array_push,arg_after,record_compare",
+    ]
+    let i = 0
+    while i < templates.length {
+      const t = templates[i]
+      const only = onlys[i]
+      const run = runMatrix(t, only, [])
+      const faults: string[] = []
+      const notRuns: string[] = []
+      for c in run.cells {
+        if verdictOf(c.grade) == "COMPILER FAULT" {
+          faults.push(c.position + "/" + c.face)
+        }
+        if verdictOf(c.grade) != "RUNS" {
+          notRuns.push(c.position + "/" + c.face + " " + c.grade)
+        }
+      }
+      if faults.length > 0 {
+        fail(t + ": want 0 COMPILER FAULT cells, got " + join(faults, ", "))
+      }
+      if notRuns.length > 0 || run.code != 0 {
+        fail(
+          t
+            + ": want every cell RUNS and exit 0, got exit \{run.code}: "
+            + join(notRuns, "; ")
+            + "\n"
+            + run.out.slice(run.out.length - 400, run.out.length),
+        )
+      }
+      const want = split(only, ",").length * 2
+      if run.cells.length != want {
+        fail(t + ": want \{want} cells, got \{run.cells.length}")
+      }
+      i = i + 1
+    }
+  },
+)
+
+// A program's trap is not the compiler's: a check-clean cell whose built program trapped is
+// TRAP (program), clause 1, and the matrix exits 1. The control is a proof that reads past a
+// list's end. The compiler-trap half is in `tests/vl_capability_matrix_port_test.ts`, on a stub.
+const PROGRAM_TRAP_TEMPLATE = join(
+  [
+    "// An out-of-bounds read as the proof.",
+    "// @@PRELUDE@@",
+    "function __show(x) { const l = [x]; print(l[3]) }",
+    "const __v0: string | null = null",
+    "// @@VALUE@@",
+    "__v0",
+    "// @@TYPE@@",
+    "string | null",
+    "// @@PROOF@@",
+    "__show(v)",
+    "// @@WANT@@",
+    "null",
+    "",
+  ],
+  "\n",
+)
+
+// An emit refusal's reason is the refusal's own text, not the check's `(std: modules not linted
+// ...)` note. The control imports std through interpolation and is refused at emit by the test
+// hook.
+const EMIT_REASON_TEMPLATE = join(
+  [
+    "// An emit refusal past a clean check, with std imported: the harness's own hook, which",
+    "// `--test-emit-refusal` refuses at emit, so no capability fix moves it.",
+    "// @@PRELUDE@@",
+    "function __vl_test_emit_refusal__() {}",
+    "__vl_test_emit_refusal__()",
+    "print(\"\\{1}\")",
+    "// @@VALUE@@",
+    "1",
+    "// @@TYPE@@",
+    "i32",
+    "// @@PROOF@@",
+    "print(\"\\{v}\")",
+    "// @@WANT@@",
+    "1",
+    "",
+  ],
+  "\n",
+)
+
+it("an emit refusal's reason is the refusal text, not a check note", () => {
+  const dir = scratchDir("cm-reason")
+  const t = dir + "/emit-reason.matrix.vl"
+  writeOrFail(t, EMIT_REASON_TEMPLATE)
+  const run = runMatrix(t, "binding,argument", ["--test-emit-refusal"])
+  for face in FACES {
+    for p in ["binding", "argument"] {
+      const grade = gradeOf(run.cells, p, face)
+      if verdictOf(grade) != "emit refuses" {
+        fail(
+          p
+            + "/"
+            + face
+            + ": the control no longer reaches an emit refusal, so this guard measures nothing: `--test-emit-refusal` no longer refuses the hook call. Got: "
+            + grade,
+        )
+      }
+      if !grade.includes("test-only refusal") || grade.includes("not linted") {
+        fail(
+          p
+            + "/"
+            + face
+            + ": want the refusal's own text as the reason, got "
+            + grade,
+        )
+      }
+    }
+  }
+})
+
+it("a check-clean program that traps is TRAP (program) and exits 1", () => {
+  const dir = scratchDir("cm-trap")
+  const t = dir + "/program-trap.matrix.vl"
+  writeOrFail(t, PROGRAM_TRAP_TEMPLATE)
+  const run = runMatrix(t, "binding,argument", [])
+  for face in FACES {
+    for p in ["binding", "argument"] {
+      wantVerdict(
+        run.cells,
+        p,
+        face,
+        "TRAP (program)",
+        "check rc 0, then the program traps",
+      )
+      const grade = gradeOf(run.cells, p, face)
+      if !grade.includes("wasm trap: out of bounds array access") {
+        fail(p + "/" + face + ": want the trap named, got " + grade)
+      }
+    }
+  }
+  if !run.out.includes("-> program trap   4") {
+    fail("want the summary to count 4 program traps, got:\n" + run.out)
+  }
+  if run.code != 1 {
+    fail("want exit 1 on a program trap (clause 1), got \{run.code}")
+  }
+})
+
+// The control for the output contract: a want that is only a substring of what ran, a `twice`
+// that printed once, and a line beside the wanted one are each WRONG, never RUNS.
+it("a cell's want is its whole output, each line compared exactly", () => {
+  const dir = scratchDir("cm-want")
+  const path = dir + "/want-exact.matrix.vl"
+  writeOrFail(
+    path,
+    join(
+      [
+        "// @@VALUE@@",
+        "1",
+        "// @@TYPE@@",
+        "i32",
+        "// @@WANT@@",
+        "1",
+        "// @@PROOF@@",
+        "print(v)",
+        "// @@CELL_substring@@",
+        "// want: 2147483648",
+        "print(-2147483648)",
+        "// @@CELL_twice_once@@",
+        "// want: 7 twice",
+        "print(7)",
+        "// @@CELL_extra_line@@",
+        "// want: true",
+        "print(\"noise\")",
+        "print(true)",
+        "// @@CELL_exact@@",
+        "// want: 5",
+        "print(5)",
+        "// @@CELL_twice@@",
+        "// want: 7 twice",
+        "print(7)",
+        "print(7)",
+        "// @@CELL_lines@@",
+        "// want: noise then true",
+        "print(\"noise\")",
+        "print(true)",
+        "",
+      ],
+      "\n",
+    ),
+  )
+  const run = runMatrix(
+    path,
+    "substring,twice_once,extra_line,exact,twice,lines",
+    [],
+  )
+  for face in FACES {
+    for p in ["substring", "twice_once", "extra_line"] {
+      wantVerdict(
+        run.cells,
+        p,
+        face,
+        "WRONG",
+        "the output is not exactly the want",
+      )
+    }
+    for p in ["exact", "twice", "lines"] {
+      wantVerdict(run.cells, p, face, "RUNS", "the output is exactly the want")
+    }
+  }
+  // A WRONG cell ran check-clean and printed another value: clause 1, so the matrix exits 1.
+  if !run.out.includes("-> wrong value    6") {
+    fail("want the summary to count 6 wrong cells, got:\n" + run.out)
+  }
+  if run.code != 1 {
+    fail("want exit 1 on a WRONG cell (clause 1), got \{run.code}")
+  }
+})
+
+// A template every graded cell of which refuses at check measures nothing, so it is red (a BLIND
+// TEMPLATE) unless it declares the refusal owed. Every built-in position but `binding` is
+// skipped, which keeps the full grade the guard needs to two cells.
+function blindTemplate(dir: string, owed: boolean): string {
+  const list = matrixRaw(["--list-positions"])
+  const lines = [
+    "// @@VALUE@@",
+    "__never_declared",
+    "// @@TYPE@@",
+    "i32",
+    "// @@WANT@@",
+    "1",
+    "// @@PROOF@@",
+    "print(v)",
+    "// @@SKIP@@",
+  ]
+  for l in split(list.out, "\n") {
+    const sp = indexOfFrom(l, " ", 0)
+    let p = l
+    if sp >= 0 { p = l.slice(0, sp) }
+    if p != "" && p != "binding" {
+      lines.push(p + ": the guard's test grades only `binding`")
+    }
+  }
+  if owed {
+    lines.push("// @@OWED@@")
+    lines.push("undeclared identifier")
+  }
+  let name = "blind"
+  if owed { name = "owed" }
+  const path = dir + "/" + name + ".matrix.vl"
+  writeOrFail(path, join(lines, "\n") + "\n")
+  return path
+}
+
+it(
+  "a template every cell of which refuses at check is BLIND and exits 1, unless owed",
+  () => {
+    const dir = scratchDir("cm-blind")
+    const blind = runMatrix(blindTemplate(dir, false), "", [])
+    if !blind.out.includes(
+        "BLIND TEMPLATE blind.matrix.vl: every graded cell refuses at check",
+      ) {
+      fail("want the blind template named, got:\n" + blind.out)
+    }
+    if blind.code != 1 {
+      fail("want exit 1 on a blind template, got \{blind.code}")
+    }
+    const owed = runMatrix(blindTemplate(dir, true), "", [])
+    if owed.out.includes("BLIND TEMPLATE") {
+      fail("want an owed template not called blind, got:\n" + owed.out)
+    }
+    if !owed.out.includes("2 owed refusals") {
+      fail("want both binding cells graded owed, got:\n" + owed.out)
+    }
+    if owed.code != 0 {
+      fail("want exit 0 on an all-owed template, got \{owed.code}")
+    }
+  },
+)
+
+// A `--vl` that names no host must stop the matrix before it grades a cell: run through
+// `timeout`, a missing host refused every cell at check and read as a BLIND TEMPLATE.
+it("a missing host fails loudly before any cell is graded", () => {
+  const missing = root() + "/no-such-dir/vl"
+  const r = matrixRaw(
+    [
+      root()
+        + "/scripts/capability-probes/matrix/lk-null-first-join-f64.matrix.vl",
+      "--vl",
+      missing,
+    ],
+  )
+  if r.code != 2
+    || !r.out.includes("no host at " + missing)
+    || r.out.includes("BLIND TEMPLATE") {
+    fail("want exit 2 naming the missing host, got \{r.code}:\n" + r.out)
+  }
+})

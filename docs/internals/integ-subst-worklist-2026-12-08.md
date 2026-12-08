@@ -140,6 +140,8 @@ d18676_recursive_member_hole_param d3469_closure_field d3469_nonnull_closure d34
 d3469_witness dord004 dord010 lt_r2c_021 lt_r2c_104 lt_r2c_105 
 ```
 
+Six corpus cases join the set: `closures/hole-fn-list-param-arm-{alias,alias-and-direct-call,constant-index,direct-call,members-return-closed,runtime-index}`. Each one's call through a list element, `v[ix](inc5)`, reads a source template of `_` while its instance copy's column holds `(i32) => i32` (INTEG-F4's probe at 406c2a0336).
+
 ## F1 closed, 2026-12-08 (head ee26c824b6)
 
 Every F1 regress cell runs. That covers d17974, d17997, d17679, d15221, d18022 and d18037, and
@@ -152,7 +154,10 @@ Still open: `a4_f4a`/`a4_f4e` are a hole lambda returned by a call and keyed onl
 call through its binding (F3). `d16279_witness`/`d16279_bound_index` run on F1 alone and refuse
 in `monomorphize` once FNREP R3a is merged; that is an interaction, unowned. Reads derived from a
 `$rep.` storage parameter (`q[0]` typed at the declared element, `closures/readonly-fn-list-*`)
-are unowned.
+are unowned. `closures/hole-fn-list-param-arm-one-member` is a value call through a one-member
+list that reaches its member's instance. `elabDeliveredAt` instantiates the hole-function argument
+at that instance's parameter (`(i32) => i32`), while the storage keeps the argument's identity,
+and the result is a loud `rep unsup` (one cell; no mechanism added for it).
 
 ## F1b: reads derived from a covariant storage parameter (open; design reviewed)
 
@@ -203,3 +208,32 @@ for an element-level variable:
 - `{ fs: q }`;
 - `[...q]`;
 - `() => q[0](3)`, which must bind `$E` from the encloser's key.
+
+## FNREP R4's acceptance set from F3 (INST-13, 2026-12-08, head 63d7e36e54)
+
+Coordinator ruling, 2026-12-08: these cells close with FNREP R4, not with an inst reader. Each runs
+on master and refuses loudly on the branch. The cause is function storage: a function value whose
+type the branch closes is held at a tag, and `fn-param-key` defers that case to R4.
+
+- **A1 (open-arrow keys).** Closing a key's open arrow from the member instances run through the
+  parameter types a literal of tag-stored parameters at a closed arrow. The literal is then built at
+  closure storage, and 26 running cells build invalid wasm (architecture-reviewer: PER-ROW, the fact
+  is `fn-param-key`'s).
+  - `lt_r2c_026` and `lt_r2c_028`: `fwd([g, h], "u")`. The list of parameters `[g, h]` is typed
+    `((_) => _)[]` at the key `?runJoined.0=(_) => _`, so its element storage is unsup.
+  - `late_round_hole_list_handed_on_whole_or_through_const`: the same shape, at `fwd([g, h], 7)`.
+- **F4d, delivery at a closed arrow.** F1 types an argument at its callee's closed bind-row arrow
+  (census `rd`: new=`(i32) => i32`, elab=`(_) => _`). The callee key carries no `$fs` entry, because
+  the call is inside an instance. The IR then wants a closure where the value is a tag. Master builds
+  every one of these Direct or Tag (each parameter is `i32`).
+  - `a3_f2_fn_arg`, `lt_r2a_051`, `lt_r2a_052`: `convert i32 -> closure` at `k(id)`.
+  - `lt_r2a_050`: `call of a non-declaration` at `g("abc")`.
+- **The holder `let` (worklist F4).** `dord024`, `lt_r2d_016`,
+  `late_round_written_let_handed_only_to_open_param_at_two_types`: "the reassigned function binding
+  is called at more than one argument type".
+
+F3 keeps one open item: `a4_f4e_unkeyed_param` (`const h = g(1); h(2)`, where `g` holds a maker).
+The elaboration records no value call from `h(2)` to the lambda instance `{?#L6.0=i32, ?mk.0=i32}`,
+because `elabSetCallRows` skips a lone lambda member called by value. The fact it lacks is a maker's
+returned lambda, keyed per call. It stays an F3 item until it shows as a family with more than this
+one cell.

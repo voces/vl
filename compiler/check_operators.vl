@@ -2,6 +2,7 @@
 // operator function), `in`, unary operators, `as` casts and `is` tests.
 
 import { checkShapeTest } from "./check_shape_tpl"
+import { shapePatNote, shapePatWord } from "./check_shape_record"
 import { emptyPinListRefuse, emptyPinMapRefuse } from "./check_empty_pin_raise"
 import {
   KIND_INTEGER,
@@ -154,9 +155,15 @@ import {
   oerIsPending,
   oerNodes,
 } from "./check_asg_rows"
-import { assignableExpr, eqAtomListCopy, fitsExpr } from "./check_assignable"
+import {
+  assignableExpr,
+  eqAtomListCopy,
+  fitsExpr,
+  storageHolderSlot,
+  storePinTy,
+} from "./check_assignable"
 import { recOriginExpr } from "./check_rec_fresh"
-import { recPend } from "./check_rec_rows"
+import { recPend, storageVarsDeclaredIn } from "./check_rec_rows"
 import {
   opBinSiteTook,
   opIdxParamTy,
@@ -167,11 +174,10 @@ import { opIdxDeclared, opPickFnNote } from "./check_callee"
 import { crRows } from "./check_capture_rows"
 import { castBoundDecide, numCastDomainName } from "./check_cast_bound"
 import {
-  coalDefNote,
+  coalDefHole,
   coalGradualRead,
   coalHoleDeferOk,
   coalParkedHoleCast,
-  coalPinTy,
   mkCoalHole,
   mkDerivedHole,
   noteCastClobber,
@@ -234,7 +240,6 @@ import {
   castMissNullDeliver,
   castPropagationFits,
   cnhNullNote,
-  cnhPinTy,
   holeDemandOk,
   jsonDeepIsSite,
   noteCallInvalidations,
@@ -915,7 +920,7 @@ function checkAssignStore(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   } else {
     asgBarred = writeBarredByLoop(n.binLeft)
   }
-  asgPinOpenListElem(n.binLeft, asgLt, rt)
+  asgPinOpenListElem(n.binLeft, n.binRight, asgLt, rt)
   // A plain assignment pins the source's open holes, exactly as an annotated let-init, call
   // argument, or typed return already does — runs before `assignableExpr` so the pin applies first.
   constrainEmptyExpr(n.binRight, rt, asgLt)
@@ -961,9 +966,9 @@ function checkAssignStore(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     // `xs[0] = e`) — records the pair for the pin using `asgLt`, the storage type actually asked.
     const asgIdx = nodeAt(n.binLeft)
     if asgIdx is Index && ctnBindingDeclOf(asgIdx.idxArr) >= 0 {
-      noteElemLetCstr(coalPinTy(n.binRight, rt), asgLt, n.binRight, "")
+      noteElemLetCstr(rt, asgLt, n.binRight, "")
     } else {
-      noteLetCstr(coalPinTy(n.binRight, rt), asgLt, n.binRight, "")
+      noteLetCstr(rt, asgLt, n.binRight, "")
     }
     if nodeAt(n.binLeft) is Ident {
       wrDstDeclPut(n.binRight, identDeclOf(n.binLeft))
@@ -1081,18 +1086,20 @@ function asgLitIsPlaceRecord(rhs: i32, rt: i32, placeTy: i32): boolean {
   return tyAt(pt) is TyObj && tyAt(rt) is TyObj
 }
 
-// Pins the open element of the `[]` or `[] | null` storage `place` of a name or field `tgt` to
-// the element of the list `rt` written into it, as a push would: the first write decides
-// (D2225). A source whose element is itself open, or a place whose element is known, is left alone.
-function asgPinOpenListElem(tgt: i32, place: i32, rt: i32) {
-  if place < 0 || rt < 0 || tyHasHole(rt) { return 0 }
+// Pins the open element of the `[]` or `[] | null` storage `place` of name or field `tgt` at the
+// element of list `rt` written into it, as a push would: the first write decides (D2225); an open
+// source element or a known place element is left alone. A slot never names a storage element
+// variable: value `v` is delivered at its bound (`storageHolderSlot`).
+function asgPinOpenListElem(tgt: i32, v: i32, place: i32, rt: i32) {
+  if place < 0 || rt < 0 { return 0 }
   const t = nodeAt(parenPeelIx(tgt))
   if !(t is Ident || t is Member) { return 0 }
   const pl = tyAt(nonNullTy(place))
-  const src = tyAt(nonNullTy(rt))
-  if pl is TyArray && src is TyArray {
-    if tyElemOpen(pl) && !tyElemOpen(src) && pl.aRead != 1 {
-      tyPinElem(pl, widenLitTy(tyElemOf(src)))
+  const src0 = tyAt(nonNullTy(rt))
+  if pl is TyArray && src0 is TyArray {
+    if tyElemOpen(pl) && !tyElemOpen(src0) && pl.aRead != 1 {
+      storageHolderSlot(v, rt)
+      tyPinElem(pl, widenLitTy(storageVarsDeclaredIn(-1, tyElemOf(src0))))
     }
   }
   return 0
@@ -1206,7 +1213,14 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
       if tyElemOpen(arrT0) {
         tyPinElem(
           arrT0,
-          cnhPinTy(nullReadHoleTy(n.binRight, rt), ix, tgt.idxArr, false, false),
+          storePinTy(
+            n.binRight,
+            nullReadHoleTy(n.binRight, rt),
+            ix,
+            tgt.idxArr,
+            false,
+            false,
+          ),
         )
       } else {
         cnhFill(tyElemOf(arrT0), nullReadHoleTy(n.binRight, rt))
@@ -1242,7 +1256,14 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
         const dmd = isHoleMapDemandTy(arrTy0)
         tyPinVal(
           arrT0,
-          cnhPinTy(nullReadHoleTy(n.binRight, rt), ix, tgt.idxArr, true, dmd),
+          storePinTy(
+            n.binRight,
+            nullReadHoleTy(n.binRight, rt),
+            ix,
+            tgt.idxArr,
+            true,
+            dmd,
+          ),
         )
       } else {
         cnhFill(tyValOf(arrT0), nullReadHoleTy(n.binRight, rt))
@@ -1399,16 +1420,17 @@ function coalJoinTys(a: i32, b: i32): i32 {
   return j
 }
 
-// The `??` result over left `lt` and default `rt` when a member of `lt` is an inference hole,
-// else -1: each hole member defers to its pin (`HD_COAL`), which strips its null there; the other
-// non-null members join the default as the tail below does (types.md T5.2).
-function coalHoleFaceJoin(n: BinExpr, lt: i32, rt: i32): i32 {
+// The `??` result over left `lt` and default `rt` when a member of `lt` is an inference hole (or,
+// with `vars`, any type variable), else -1: each such member defers to its pin (`HD_COAL`) as a
+// bare one does, which strips its null there; the other non-null members join the default as the
+// tail below does (types.md T5.2).
+function coalHoleFaceJoin(n: BinExpr, lt: i32, rt: i32, vars: boolean): i32 {
   const ms: i32[] = []
   flattenVariantsInto(lt, ms)
   const out: i32[] = []
   const rest: i32[] = []
   for m in ms {
-    if tyIsParamHole(m) {
+    if tyIsParamHole(m) || vars && m >= 0 && tyAt(m) is TyVar {
       const cd = coalPinHole(n, rt, m)
       noteCoalResultHole(cd)
       out.push(cd)
@@ -1421,14 +1443,33 @@ function coalHoleFaceJoin(n: BinExpr, lt: i32, rt: i32): i32 {
   return tyOfMembers(out)
 }
 
+// Whether default type `rt` fits the non-null members of `lt` other than its type variables;
+// true when `lt` has no type-variable member.
+function coalFitsClosedMembers(lt: i32, rt: i32): boolean {
+  const ms: i32[] = []
+  flattenVariantsInto(lt, ms)
+  const rest: i32[] = []
+  let vars = false
+  for m in ms {
+    if m >= 0 && tyAt(m) is TyVar { vars = true }
+    else if !isNullTy(m) { rest.push(m) }
+  }
+  return !vars || rest.length > 0 && assignable(rt, tyOfMembers(rest))
+}
+
 // The `HD_COAL` derivation of `??` `n` over hole `base` with default `rt`. The default is kept
 // unwidened, so a pin whose non-null face is a literal union holding it answers that union.
 function coalPinHole(n: BinExpr, rt: i32, base: i32): i32 {
   let cdDft = litTyOfExpr(n.binRight)
   if cdDft < 0 { cdDft = rt }
-  const cdFix = (if recJoinFixed(n.binLeft) { "l" } else { "" })
+  return mkCoalHole(cdDft, isF32AdoptingLitExpr(n.binRight), coalFixOf(n), base)
+}
+
+// The operands of `??` `n` that may be a record that already exists, as "l" and "r": a pin's
+// join keeps each such one as a member (`njFixSet`), as the concrete `??` does.
+function coalFixOf(n: BinExpr): string {
+  return (if recJoinFixed(n.binLeft) { "l" } else { "" })
     + (if recJoinFixed(n.binRight) { "r" } else { "" })
-  return mkCoalHole(cdDft, isF32AdoptingLitExpr(n.binRight), cdFix, base)
 }
 
 function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
@@ -1465,7 +1506,7 @@ function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
       }
     }
     const innerFull = face
-    const hj = coalHoleFaceJoin(n, lt, rt)
+    const hj = coalHoleFaceJoin(n, lt, rt, false)
     if hj >= 0 { return hj }
     // A literal default re-encodes at f32, so keep the result f32 — else `joinTys` widens
     // `f32 + f64`/`f32 + i32` and a downstream f32 slot rejects the demote.
@@ -1480,7 +1521,6 @@ function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
         if assignable(dl, innerFull) { return innerFull }
       }
     }
-    if tyIsHole(rt) && !tyIsHole(innerFull) { coalDefNote(ix, innerFull, rt) }
     // A runtime default of another number type joins apart, as the `if` it spells does.
     const apart = coalJoinApart(innerFull, rt, n.binRight)
     if apart >= 0 { return apart }
@@ -1511,6 +1551,15 @@ function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
       return sj
     }
     if !dMisfit && assignableExpr(n.binRight, rt, innerFull) {
+      // A hole default fits the face only vacuously: the `??` is its derivation (`HD_COALD`),
+      // which each pin answers as the concrete `??` types it.
+      const cdh = if tyIsHole(rt) && !tyIsHole(innerFull) { coalDefHole(innerFull, rt, coalFixOf(n)) } else { -1 }
+      if cdh >= 0 { return cdh }
+      // So does a default that fits only a type-variable member of the face: each such member is
+      // decided at its pin (`HD_COAL`), and the rest join the default.
+      if !coalFitsClosedMembers(lt, rt) {
+        return coalHoleFaceJoin(n, lt, rt, true)
+      }
       return innerFull
     }
     // An existing record on either side is never widened in place: the join keeps it as a
@@ -4259,7 +4308,12 @@ function isClosedRecord(t: i32): boolean {
 }
 
 export function checkIsExprNode(n: IsExpr, ix: i32) {
-  if shapeTyTestAt(ix) { return checkShapeTest() }
+  if shapeTyTestAt(ix) {
+    if !shapePatWord(n.isVariant) {
+      shapePatNote(ix, isTypeTy(n.isVariant, ix))
+    }
+    return checkShapeTest(ix)
+  }
   const d0 = T.diags.length
   const r = checkIsExprAt(n, ix)
   if T.diags.length > d0 { isDeadByFlowWarn(n, ix, d0) }

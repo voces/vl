@@ -1,0 +1,370 @@
+// The plumb-shape cost ratchet's outcomes, pinned: `scripts/plumb-shape-cost.vl` against a stub
+// `vl` and a do-nothing native `wasm-opt`, each outcome held to its exit code and the line that
+// names it: `--write-baseline`, a pass, a fuel rise (the must-red control), an RSS rise, both
+// rung facts changed, a changed unit, CPU graded on a busy box, another host, another
+// `wasm-opt`, a host without `$VL_FUEL` with and without `--require-fuel`, one predating D2336,
+// `--samples`, a missing baseline, one without a tail unit and a missing host.
+//
+// Readings are not reproducible (CPU and RSS are never the same twice), so the pins are the
+// exit code and one line per outcome, not whole reports. The re-baseline command a message
+// names is `vl run scripts/plumb-shape-cost.vl -- --write-baseline`, and a bad argument exits 2
+// with a usage line.
+
+import { fail, it } from "std:test"
+import { IoError, readTextFile } from "std:fs"
+import { Json, parseJson, toJson } from "std:json"
+import { indexOfFrom, split, startsWith, trim } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  env,
+  mustRun,
+  readOr,
+  runIn,
+  scratchDir,
+  writeOrFail,
+} from "../vl/support/harness"
+import { getEnv } from "std:env"
+
+const REWRITE = "  vl run scripts/plumb-shape-cost.vl -- --write-baseline"
+
+type Out = { code: i32, out: string }
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// A stand-in for `vl`: writes a unit, prints a fuel line, and calls `$VL_WASM_OPT` the way the
+// host's `-O` does (an escape call, then the rung with or without `--skip-pass`).
+function stub(skipLiteral: string): string {
+  return "#!/bin/sh\n"
+    + "case \"$1\" in\n"
+    + "run)\n"
+    + "  case \"$2\" in *.wasm)\n"
+    + "    if [ -n \"$STUB_BURN\" ]; then\n"
+    + "      n=$(($(cat \"$STUB_BURN.n\" 2>/dev/null || echo 0) + 1))\n"
+    + "      echo $n > \"$STUB_BURN.n\"\n"
+    + "      case \" $STUB_BURN_AT \" in *\" $n \"*)\n"
+    + "        i=0; while [ $i -lt 300000 ]; do i=$((i + 1)); done ;;\n"
+    + "      esac\n"
+    + "    fi\n"
+    + "    exit 0 ;;\n"
+    + "  esac\n"
+    + "  out=\"\"; shape=main\n"
+    + "  while [ $# -gt 0 ]; do\n"
+    + "    case \"$1\" in -o) out=\"$2\"; shift ;; --shape) shape=\"$2\"; shift ;; esac\n"
+    + "    shift\n"
+    + "  done\n"
+    + "  printf 'unit %s %s\\n' \"${STUB_GEN:-a}\" \"$shape\" > \"$out\"\n"
+    + "  ;;\n"
+    + "build)\n"
+    + "  if [ \"$2\" != unit.vl ]; then\n"
+    + "    for a; do last=\"$a\"; done\n"
+    + "    : > \"$last\"\n"
+    + "    exit 0\n"
+    + "  fi\n"
+    + "  shape=$(cut -d' ' -f3 unit.vl)\n"
+    + "  if [ \"$VL_FUEL\" = 1 ] && [ \"${STUB_FUEL:-5000}\" != none ]; then\n"
+    + "    f=${STUB_FUEL:-5000}\n"
+    + "    if [ \"$shape\" = tail ]; then f=$((f / 2)); fi\n"
+    + "    echo \"[fuel] guest: $f\" >&2\n"
+    + "  fi\n"
+    + "  : > in.wasm\n"
+    + "  i=0\n"
+    + "  while [ $i -lt \"${STUB_IFS:-0}\" ]; do printf '\\101\\001\\004\\100' >> in.wasm; i=$((i + 1)); done\n"
+    + "  printf 'x' >> in.wasm\n"
+    + "  \"$VL_WASM_OPT\" in.wasm --strip -o esc.wasm || exit $?\n"
+    + "  if [ \"$shape\" = tail ] && [ \"${STUB_SKIP:-1}\" = 1 ]; then\n"
+    + "    \"$VL_WASM_OPT\" in.wasm -O "
+    + skipLiteral
+    + " -o unit.wasm || exit $?\n"
+    + "  else\n"
+    + "    \"$VL_WASM_OPT\" in.wasm -O -o unit.wasm || exit $?\n"
+    + "  fi\n"
+    + "  ;;\n"
+    + "esac\n"
+}
+
+// As the script reads it: "unknown" where there is no `/proc/cpuinfo` (macOS).
+function cpuModel(): string {
+  const t = readTextFile("/proc/cpuinfo")
+  if t is IoError { return "unknown" }
+  for l in split(t, "\n") {
+    if startsWith(l, "model name") {
+      const parts = split(l, ":")
+      if parts.length > 1 { return trim(parts[1]) }
+    }
+  }
+  return "unknown"
+}
+
+function object(j: Json, what: string): { [string]: Json } {
+  if j is { [string]: Json } { return j }
+  fail(what + " is not a JSON object")
+}
+
+function parse(t: string): Json {
+  const j = parseJson(t)
+  if j is Json { return j }
+  fail("not JSON: " + t)
+}
+
+function render(j: Json): string {
+  const s = toJson(j)
+  if s is string { return s }
+  fail("could not render JSON")
+}
+
+// A baseline the port grades CPU against, every run quiet and every bar met. RSS is set far
+// above the stub's ~2 MB, which varies by 10% between runs on its own. `edit` then changes the
+// top-level record (a `tail` member is the nested unit).
+function doctor(row: string, edit: (({ [string]: Json }) => void)): string {
+  const r = object(parse(row), "baseline")
+  const units: { [string]: Json }[] = [r]
+  const tl = r.get("tail")
+  if tl is { [string]: Json } { units.push(tl) }
+  for u in units {
+    u.set("control_cpu", 100.0)
+    u.set("compile_cpu", 100.0)
+    u.set("opt_cpu", 100.0)
+    u.set("rss_mb", 100.0)
+  }
+  edit(r)
+  return render(r) + "\n"
+}
+
+function pathEnv(): string {
+  const p = getEnv("PATH")
+  if p is string { return p }
+  return ""
+}
+
+function expect(label: string, o: Out, code: i32, needle: string) {
+  if o.code != code || !o.out.includes(needle) {
+    fail(
+      label
+        + ": want exit \{code} and `"
+        + needle
+        + "`, got exit \{o.code}:\n"
+        + o.out,
+    )
+  }
+}
+
+it("each outcome's exit code and the line that names it", () => {
+  const dir = scratchDir("psp")
+  const base = dir + "/scripts/plumb-shape-baseline.json"
+  const port = (argv: string[], extra: string[]): Out => {
+    const args = [
+      "env",
+      "NO_COLOR=1",
+      "VL_NO_COMPILE_CACHE=1",
+      "PATH=" + dir + "/bin:" + pathEnv(),
+      "VL=" + dir + "/vl",
+      "SEED=" + dir + "/seed.wasm",
+      "PLUMB_SHAPE_RUNS=2",
+    ]
+    for e in extra { args.push(e) }
+    args.push(env("VL_BIN"))
+    args.push("run")
+    args.push(dir + "/port.wasm")
+    args.push("--")
+    for a in argv { args.push(a) }
+    const r = runIn(dir, args)
+    return {
+      code: r.code,
+      out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+    }
+  }
+  // The port against a fresh copy of `baseline` (none when "").
+  const outcome = (argv: string[], extra: string[], baseline: string): Out => {
+    if baseline == "" {
+      mustRun("rm", ["-f", base])
+    } else {
+      writeOrFail(base, baseline)
+    }
+    return port(argv, extra)
+  }
+  mustRun("mkdir", ["-p", dir + "/scripts/perf", dir + "/bin"])
+  writeOrFail(dir + "/scripts/perf/gen-plumb-shape.vl", "")
+  writeOrFail(dir + "/scripts/plumb-shape-cost.vl", "")
+  writeOrFail(dir + "/seed.wasm", "")
+  // A native `wasm-opt` that does nothing: an ELF file, so the port does not skip it.
+  mustRun("cp", ["/usr/bin/true", dir + "/bin/wasm-opt"])
+  mustRun("chmod", ["755", dir + "/bin/wasm-opt"])
+  writeOrFail(dir + "/vl", stub("--skip-pass=ssa-nomerge"))
+  writeOrFail(dir + "/vl-old", stub("\"--skip-pass=ssa-\"nomerge"))
+  mustRun("chmod", ["755", dir + "/vl", dir + "/vl-old"])
+  const b = runIn(
+    root(),
+    [
+      env("VL_BIN"),
+      "build",
+      root() + "/scripts/plumb-shape-cost.vl",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+      "-o",
+      dir + "/port.wasm",
+    ],
+  )
+  if b.code != 0 { fail("the port must build:\n" + decodeUtf8Lossy(b.stderr)) }
+
+  const w = outcome(["--write-baseline"], [], "")
+  expect("--write-baseline", w, 0, "wrote scripts/plumb-shape-baseline.json")
+  const written = readOr(base, "<absent>")
+  const row = object(parse(written), "the written baseline")
+  const rowTail = row.get("tail")
+  let skipSsa = false
+  if rowTail is { [string]: Json } {
+    const s = rowTail.get("skip_ssa")
+    if s is boolean { skipSsa = s }
+  }
+  const host = row.get("cpu_host")
+  if !(host is string) || host != cpuModel() || !skipSsa {
+    fail("the written baseline is not this host's:\n" + written)
+  }
+  const none = (_r: { [string]: Json }) => {}
+  const ok = doctor(written, none)
+  expect("a pass", outcome(["--check"], [], ok), 0, "plumb-shape cost ok")
+  const fuelRise = outcome(
+    ["--check"],
+    [],
+    doctor(written, (r: { [string]: Json }) => { r.set("fuel", 4000.0) }),
+  )
+  expect("a fuel rise (the must-red control)", fuelRise, 1, "main fuel        ")
+  // The re-baseline command the port names is its own.
+  expect("a fuel rise names the port", fuelRise, 1, REWRITE)
+  expect(
+    "an RSS rise",
+    outcome(
+      ["--check"],
+      [],
+      doctor(written, (r: { [string]: Json }) => {
+        r.set("rss_mb", 0.5)
+        const t = r.get("tail")
+        if t is { [string]: Json } { t.set("rss_mb", 0.5) }
+      }),
+    ),
+    1,
+    "COST REGRESSION (main peak RSS, tail peak RSS)",
+  )
+  expect(
+    "both rung facts",
+    outcome(["--check"], ["STUB_IFS=2", "STUB_SKIP=0"], ok),
+    1,
+    "tail skips ssa-nomerge False against True CHANGED",
+  )
+  expect(
+    "a changed unit",
+    outcome(["--check"], ["STUB_GEN=b"], ok),
+    1,
+    "PLUMB-SHAPE UNIT CHANGED",
+  )
+  // The port's 1st control call warms it; its 2nd and 4th (main's runs 0 and 2) burn.
+  mustRun("rm", ["-f", dir + "/burn.n"])
+  const busy = outcome(
+    ["--check"],
+    [
+      "STUB_BURN=" + dir + "/burn",
+      "STUB_BURN_AT=2 4",
+      "PLUMB_SHAPE_RUNS=3",
+    ],
+    doctor(written, (r: { [string]: Json }) => { r.set("control_cpu", 0.05) }),
+  )
+  expect("a busy box", busy, 0, "box busy — 1 of 3 runs")
+  expect("a busy box", busy, 0, "(1 quiet of 3 runs")
+  // The stub's child CPU is real, so the reading is 0.00s or 0.01s depending on load.
+  expect("a quiet unit", busy, 0, "tail compile ")
+  if !nearZeroTail(busy.out) {
+    fail("a quiet unit: want a near-zero `tail compile` CPU line:\n" + busy.out)
+  }
+  expect(
+    "another host",
+    outcome(
+      ["--check"],
+      [],
+      doctor(written, (r: { [string]: Json }) => { r.set("cpu_host", "Other") }),
+    ),
+    0,
+    "the baseline's `Other`",
+  )
+  expect(
+    "another wasm-opt",
+    outcome(
+      ["--check"],
+      [],
+      doctor(written, (r: { [string]: Json }) => { r.set("wasm_opt", "w 1") }),
+    ),
+    0,
+    "the baseline's `w 1`",
+  )
+  expect(
+    "no fuel line",
+    outcome(["--check"], ["STUB_FUEL=none"], ok),
+    0,
+    "predates $VL_FUEL",
+  )
+  expect(
+    "no fuel line, required",
+    outcome(["--check", "--require-fuel"], ["STUB_FUEL=none"], ok),
+    1,
+    "--require-fuel was given",
+  )
+  expect(
+    "a host before D2336",
+    outcome(["--check"], ["VL=" + dir + "/vl-old"], ok),
+    0,
+    "predates D2336",
+  )
+  expect("--samples", outcome(["--samples"], [], ok), 0, "  run 1: control")
+  expect(
+    "no baseline",
+    outcome(["--check"], [], ""),
+    1,
+    "No such file or directory",
+  )
+  expect(
+    "no tail unit",
+    outcome(
+      ["--check"],
+      [],
+      doctor(written, (r: { [string]: Json }) => { r.delete("tail") }),
+    ),
+    1,
+    "has no tail unit",
+  )
+  expect(
+    "no host",
+    outcome(["--check"], ["VL=" + dir + "/nope"], ok),
+    1,
+    "plumb-shape: missing",
+  )
+  // A bad argument.
+  const vu = port(["--bogus"], [])
+  if vu.code != 2 || !startsWith(vu.out, "usage:") {
+    fail(
+      "a bad argument: want exit 2 and a usage line, got \{vu.code}:\n" + vu.out,
+    )
+  }
+})
+
+// Whether `out` has a `tail compile` line whose CPU reading is `0.0N s against`.
+function nearZeroTail(out: string): boolean {
+  let from = 0
+  while true {
+    const at = indexOfFrom(out, "tail compile", from)
+    if at < 0 { return false }
+    let j = at + 12
+    if j < out.length && out[j] == 32 {
+      while j < out.length && out[j] == 32 { j = j + 1 }
+      if out.slice(j, j + 3) == "0.0"
+        && j + 3 < out.length
+        && out[j + 3] >= 48
+        && out[j + 3] <= 57
+        && out.slice(j + 4, j + 13) == "s against" {
+        return true
+      }
+    }
+    from = at + 12
+  }
+}

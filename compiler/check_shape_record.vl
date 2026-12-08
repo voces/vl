@@ -1,0 +1,162 @@
+// The discharge's record (functions.md T9.11), the one producer of a shape function's per-call
+// facts: the arm each type match and type test takes per instance key, and each pattern's type
+// as the template resolved it. Written by the
+// template check and `check_shape_discharge.vl`; read by the per-instance re-check and the IR
+// builder. Depends only on `ast` and the type ids of `emit_ty_seal`.
+import { i32ToStr } from "./ast"
+import { tyCanonBranded } from "./emit_ty_seal"
+
+// The keys: per key, its declaration and its bindings sorted by name, closed.
+let skIndex: {[string]: i32} = Map()
+let skDecl: i32[] = []
+let skNames: string[][] = []
+let skTys: i32[][] = []
+// Per test node, per key, the arm taken: a match's arm index, or 0 for a test's branch and 1 for
+// its `else`; -1 where none fits.
+let sdArm: {[i32]: {[i32]: i32}} = Map()
+// Per pattern node of a type match or type test, the type it names as the template resolved it,
+// in the declaration's scope; absent for `_`, `record` and `function`.
+let sdPatTy: {[i32]: i32} = Map()
+// Per link of a type match lowered to a chain, the match and the arm whose test it is.
+let sdLinkMatch: {[i32]: i32} = Map()
+let sdLinkArm: {[i32]: i32} = Map()
+
+// The key, at elaboration instance `k`, of the shape function that declares the subject of type
+// match or test `test`; installed by the emitter for its run (`emit_elab.vl:elabRun`), so a
+// re-check and the IR builder read the record at the instance; -1 by default.
+export let shapeElabKeyFn: (k: i32, test: i32) => i32 = shapeElabKeyNone
+
+function shapeElabKeyNone(_k: i32, _test: i32): i32 { return -1 }
+
+export function shapeElabKeyFnSet(f: (k: i32, test: i32) => i32) {
+  shapeElabKeyFn = f
+  return 0
+}
+
+export function shapeRecordReset() {
+  shapeElabKeyFn = shapeElabKeyNone
+  skIndex = Map()
+  skDecl = []
+  skNames = []
+  skTys = []
+  sdArm = Map()
+  sdPatTy = Map()
+  sdLinkMatch = Map()
+  sdLinkArm = Map()
+  return 0
+}
+
+// Whether pattern spelling `v` is a word the discharge reads itself rather than a type to resolve.
+export function shapePatWord(v: string): boolean {
+  return v == "record" || v == "function" || v == "_"
+}
+
+// Banks pattern node `pat`'s resolved type `ty`.
+export function shapePatNote(pat: i32, ty: i32) {
+  sdPatTy[pat] = ty
+  return 0
+}
+
+// Pattern node `pat`'s banked type, or -1 when the template resolved none.
+export function shapePatTyOf(pat: i32): i32 { return sdPatTy[pat] ?? -1 }
+
+// The key of declaration `decl` whose bindings, in name order, are `names`/`tys` and whose type
+// ids are `ids`, made on first use. `shapeKeyOf` is the one caller that computes `ids`.
+function shapeKeyIntern(
+  decl: i32,
+  names: string[],
+  tys: i32[],
+  ids: i32[],
+): i32 {
+  let s = i32ToStr(decl) + "|"
+  let i = 0
+  while i < names.length && i < ids.length {
+    s = s + names[i] + "=" + i32ToStr(ids[i]) + ";"
+    i = i + 1
+  }
+  const k = skIndex[s] ?? -1
+  if k >= 0 { return k }
+  const nk = skDecl.length
+  skIndex[s] = nk
+  skDecl.push(decl)
+  skNames.push(names)
+  skTys.push(tys)
+  return nk
+}
+
+// The declaration key `k` instances, -1 for no key.
+export function shapeKeyDecl(k: i32): i32 {
+  return if k >= 0 && k < skDecl.length { skDecl[k] } else { -1 }
+}
+
+// Key `k`'s bindings, in name order, and their closed types.
+export function shapeKeyNames(k: i32): string[] {
+  return if k >= 0 && k < skNames.length { skNames[k] } else { [] }
+}
+
+export function shapeKeyTys(k: i32): i32[] {
+  return if k >= 0 && k < skTys.length { skTys[k] } else { [] }
+}
+
+// The arm type match or type test `test` takes at key `k`: a match's arm index, or 0 for a test's
+// branch and 1 for its `else`; -1 where the discharge reached no such test at `k` or no arm fits.
+// A link of a lowered match takes its branch when the match takes the link's arm.
+export function shapeArmAt(test: i32, k: i32): i32 {
+  const lm = sdLinkMatch[test] ?? -1
+  if lm >= 0 {
+    const a = shapeArmAt(lm, k)
+    return if a < 0 { -1 } else if a == (sdLinkArm[test] ?? -1) { 0 } else { 1 }
+  }
+  const m = sdArm.get(test)
+  if m == null { return -1 }
+  return m.get(k) ?? -1
+}
+
+export function shapeArmSet(test: i32, k: i32, arm: i32) {
+  const m = sdArm.get(test) ?? Map()
+  m[k] = arm
+  sdArm[test] = m
+  return 0
+}
+
+// Marks type test `link` as the test for arm `arm` of type match `mt`, which it replaces.
+export function shapeLinkSet(link: i32, mt: i32, arm: i32) {
+  sdLinkMatch[link] = mt
+  sdLinkArm[link] = arm
+  return 0
+}
+
+// The key of shape function `decl` at bindings `names`/`tys`, the one key either side computes:
+// its type and hole parameters only (no `inst` entry such as `$rep.<i>`), by name, each type
+// keyed by `tyCanonBranded` (aliases and function storage erased, a `new` type kept apart).
+export function shapeKeyOf(decl: i32, names: string[], tys: i32[]): i32 {
+  const ns: string[] = []
+  const ts: i32[] = []
+  const ids: i32[] = []
+  for o in nameOrder(names) {
+    const nm = names[o]
+    if o < tys.length && nm.length > 0 && nm[0] != '$' && nm[0] != '#' {
+      ns.push(nm)
+      ts.push(tys[o])
+      ids.push(tyCanonBranded(tys[o]))
+    }
+  }
+  return shapeKeyIntern(decl, ns, ts, ids)
+}
+
+// Indices of `names` in name order.
+function nameOrder(names: string[]): i32[] {
+  const out: i32[] = []
+  let i = 0
+  while i < names.length {
+    out.push(i)
+    let at = out.length - 1
+    while at > 0 && names[out[at - 1]] > names[i] {
+      out[at] = out[at - 1]
+      at = at - 1
+    }
+    out[at] = i
+    i = i + 1
+  }
+  return out
+}

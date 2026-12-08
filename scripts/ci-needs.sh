@@ -17,7 +17,7 @@ case "$job" in
   l2) own='^(scripts/self-compile|scripts/alloc-census\.ts$)' ;;
   engine) own='^(tests/cases/|scripts/engine-parity|tests/vl_engine_test\.ts$)' ;;
   release) own='^(tests/selfhost_native_(opt|release)|tests/vl_(buffer_view_bounds|getter_body|closure_lift)_shape_test\.ts$|tests/fixtures/|tests/cases/|scripts/ci-shard\.sh$)' ;;
-  sweep) own='^(\.github/workflows/sweep\.yml$|tests/cases/|tests/vl-heavy/|tests/node/|tests/vl_capability_matrix_test\.ts$|scripts/(sweep|matrix-select|capability-|silent-sweep/|oracle/|shared-instance-diff|row-fit|fnrep|tooling-surface|registration-census|vl-test\.sh)|docs/internals/inventory)' ;;
+  sweep) own='^(\.github/workflows/sweep\.yml$|tests/cases/|tests/vl-heavy/|tests/node/|tests/vl-scripts/capability_matrix\.test\.vl$|scripts/(sweep|matrix-select|capability-|silent-sweep/|oracle/|shared-instance-diff|row-fit|fnrep|tooling-surface|registration-census|vl-test\.sh)|docs/internals/inventory)' ;;
   *) echo "ci-needs: unknown job $job" >&2; exit 2 ;;
 esac
 paths=$(cat)

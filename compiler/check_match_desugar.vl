@@ -441,19 +441,19 @@ export function matchElseArmOf(pats: i32[], armStart: i32[], armCount: i32[]) {
   return nArms - 1
 }
 
-// Lowers the checked, exhaustive `MatchExpr` at `ix` to an if/else chain, overwriting the
-// arena slot in place, so lint and emit see only if-chains, and returns the one node it built
-// that the checker has not seen (a lone block arm's `else` trap), or -1. The wildcard arm (or the
-// last arm) becomes the bare `else`; a zero-arm `match` is already reported non-exhaustive.
-export function desugarMatchAt(ix: i32): i32 {
+// Lowers the checked, exhaustive `MatchExpr` at `ix` in place to an if/else chain, so lint and
+// emit see only if-chains; returns the node built that the checker has not seen (a lone block
+// arm's `else` trap), or -1. The wildcard (or last) arm is the bare `else`. `links`, when not
+// empty, is each arm's test (a type match's); a zero-arm `match` is already reported.
+export function desugarMatchAt(ix: i32, links: i32[]): i32 {
   const n = nodeAt(ix)
   if n is MatchExpr {
     const scrut = n.matchScrut
-    if scrut >= 0 { noteMatchScrut(scrut) }
+    if scrut >= 0 && links.length == 0 { noteMatchScrut(scrut) }
     const pats = n.matchPats
     for p in pats {
       const pn = nodeAt(p)
-      if pn is IsExpr { noteMatchScrut(pn.isObj) }
+      if pn is IsExpr && links.length == 0 { noteMatchScrut(pn.isObj) }
     }
     const armStart = n.matchArmStart
     const armCount = n.matchArmCount
@@ -464,10 +464,11 @@ export function desugarMatchAt(ix: i32): i32 {
       const elseArm = matchElseArmOf(pats, armStart, armCount)
       const elseBinds = matchArmBindsOf(n, elseArm)
       // A lone arm tests nothing, so its body is the value itself (D5711). A block has no
-      // value form of its own, so it becomes `if true { body } else { __trap__() }` (D5713).
+      // value form of its own, so it becomes `if true { body } else { __trap__() }` (D5713);
+      // a lone type-match arm is `if` its test, which the instance decides.
       if nArms == 1 {
         const b = nodeAt(bodies[0])
-        if elseBinds < 0 && !(b is Block) {
+        if elseBinds < 0 && !(b is Block) && links.length == 0 {
           arenaReplaceNode(ix, mkParen(bodies[0], mpos))
           return -1
         }
@@ -479,7 +480,12 @@ export function desugarMatchAt(ix: i32): i32 {
         tl.push(trap)
         arenaReplaceNode(
           ix,
-          mkIf(mkBool(1, mpos), only, mkBlock(tl, mpos), mpos),
+          mkIf(
+            if links.length > 0 { links[0] } else { mkBool(1, mpos) },
+            only,
+            mkBlock(tl, mpos),
+            mpos,
+          ),
         )
         return trap
       }
@@ -487,7 +493,7 @@ export function desugarMatchAt(ix: i32): i32 {
       let k = nArms - 1
       while k >= 0 {
         if k != elseArm {
-          const cond = matchArmCond(scrut, pats, armStart, armCount, k, mpos)
+          const cond = if links.length > 0 { links[k] } else { matchArmCond(scrut, pats, armStart, armCount, k, mpos) }
           const thenB = matchArmBlockOf(bodies[k], matchArmBindsOf(n, k))
           chain = mkIf(cond, thenB, chain, mpos)
         }

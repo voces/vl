@@ -171,8 +171,10 @@ derivation.
   removed by INST I3.
 - A derived hole's answer at a pin (`compiler/check_relate_core.vl:substHoleTyReal`) restates the
   checker's rule per derivation kind. `HD_GNOT` and `HD_HWR` read the checker's predicates
-  (`elseFaceEmpty`, `tyIsMapCellRecv`) and a coverage fact recorded at the mint; `HD_COAL`,
-  `HD_DISC` and `HD_TVW` still restate theirs, and `HD_OFLD` restates T5.2: its read at a pin that
+  (`elseFaceEmpty`, `tyIsMapCellRecv`) and a coverage fact recorded at the mint; `HD_COAL` and
+  `HD_COALD` share one restatement (`compiler/check_relate_core.vl:coalJoinAtPin`) of the concrete
+  `??` tail, which omits its container-read delivery and list-storage steps; `HD_DISC` and
+  `HD_TVW` still restate theirs, and `HD_OFLD` restates T5.2: its read at a pin that
   is only `null` is `null` (`compiler/check_relate_core.vl:optFieldAtPin`), as is a call off it,
   and its call result otherwise (`compiler/check_relate_core.vl:optCallPinRet`) is the pinned
   function's return, nullable where the receiver's pin admits `null`,

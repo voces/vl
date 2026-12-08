@@ -5,8 +5,9 @@
 **Status:** partial
 
 **Invariant.** A node's type at an instance is `subst(templateTy(node), inst.args)`, and an
-instance key is the solved `TyId` vector. A narrowed read's template is a term, its storage and
-its test, which substitution evaluates by the checker's own narrowing.
+instance key is the solved `TyId` vector of its declaration's variables and of its frame's open
+allocations. A narrowed read's template is a term, its storage and its test, which substitution
+evaluates by the checker's own narrowing.
 
 ## How it works
 
@@ -19,19 +20,48 @@ define an instance.
   the types enters the key. A template holding a per-instance pick keys instances by its pins'
   checker types, because two same-shape records from different modules can carry different
   type-bound members.
+- **Allocations.** An empty `[]`, `Map()` or `Set()` the frame allocates with its element still
+  open is a new value per call, so each call solves it apart: the call's vector binds it as an
+  entry `$al.<node>` to a copy only that call's deliveries pin
+  (`compiler/check_assignable.vl:instAllocBound`), and substitution reads the entry where the
+  template's type is that allocation's, as it reads a type variable's binding. A call an instance
+  makes gets its own copy. The row binds the entry once the call's solve closes the copy.
 - **The node types.** The template is checked once. Every node's type at an instance is its
   template type under the key's substitution. A variable in a node's template type is bound by the
   key of the instantiation that seeded it, innermost first: a call's argument and the callee value
   it reads take the variables that call instantiates from the instance it reaches, and the
   enclosing frame's key binds what remains. A call whose template type is open is the result of
-  the instance it reaches. A declaration a storage entry keys (a parameter's `$rep.<i>`, a `let`'s
-  function set) is the template's variable for its own type, and a read of it is the meet of that
-  binding and the read's narrowing. A read an `is` test narrows records that test: at an instance
+  the instance it reaches. A storage-parametric declaration's readonly function-list parameter
+  `i` is typed in its body at `readonly $E[]`, where `$E` is a type variable of the body bounded by
+  the declared element. The checker decides every use of a `$E` value at that bound: the
+  constraints the body records on it are adjudicated at the bound once the body is checked, as a
+  call binding a declared parameter adjudicates them. An instance binds `$E` at the element of its
+  `$rep.<i>` entry, else at the declared element (the root too), so every node the body derives
+  from the parameter is typed at the storage, and a call of a `$E` value is typed at the
+  per-instance result, with no adapter. The signature keeps the declared type. An inferred result
+  reads `$E` at the bound, and a holder's slot (a list element, a record field, a map value) never
+  names `$E`: each value naming it is delivered to the bound. A `$E`
+  value delivered at a closed function type goes through an adapter whatever its spelling, and a
+  list of `$E` handed to another storage parameter is handed on at its storage. A variable rather
+  than the meet, because a derived node has no declaration a storage entry can key; `$E` borrows
+  its declaration's type-parameter slot at the parameter's index, sound because a
+  storage-parametric declaration declares no type parameters. Any other declaration a storage
+  entry keys (a union-annotated parameter's `$rep.<i>`, a `let`'s function set, an un-annotated
+  `let` of a join the checker keeps apart (`tpIfJoinAt`) or a copy of one, at the box the instance
+  holds it in) is the template's variable for its own type: a read of it is the meet of that
+  binding and the read's narrowing. A read through an element or a field of such a read, or of
+  a narrowed read, is that slot of the read at the instance, met with the read's own template
+  type, so a field of a narrowed read follows the record the instance holds. A read an `is` test narrows records that test: at an instance
   it is the checker's then-arm decision (`isThenCase`) applied to the instance's type of the test's
   operand and the test substituted, so an enclosing test on the same place narrows first; its
   storage there is the storage substituted (or the storage entry's binding). A node's
   template type is the column the elaboration took, or the type a pass rewrote it to since; a
-  node minted with no template carries the type its minting gave it. Nothing re-checks the body per instance, so a reader
+  node minted with no template carries the type its minting gave it. Where the frame leaves a
+  node open, what seeded its variables there binds them: an un-annotated binding nothing reassigns,
+  whose template type is its initializer's own (the checker copied it; a binding an adoption retyped
+  is not followed), is a term over that initializer, read in the function that declares it; and a
+  root hole a direct child is typed at binds to that child's read, where every such child agrees
+  (`compiler/emit_elab.vl:elabSeededAt`). Nothing re-checks the body per instance, so a reader
   that asks the template and a reader that asks an instance cannot disagree, and narrowing in an
   instance is the template's narrowing under the substitution.
 
@@ -61,6 +91,9 @@ diagnostics, reported under the gate its re-check's are.
 - **Producers** (write the fact):
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
+  - `compiler/check_assignable.vl:instAllocBound`, `instAllocPinFrom` and `instAllocSolvedNote`:
+    a call's copy of each allocation, pinned by the body's deliveries at that call, and its entry
+    in the call's row once closed.
   - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
     the column and, where the template adopted it too, in an instance's record.
   - `compiler/check_assignable.vl:genFnValueCstrsAt`: the type a declared generic read as a value
@@ -78,6 +111,18 @@ diagnostics, reported under the gate its re-check's are.
     instance a call reaches from a frame's key, which binds the variables that call seeds.
   - `compiler/emit_elab.vl:elabResultOf`: the result of an instance, the one producer of a
     call's type where its template is open.
+  - `compiler/check_fn_decl.vl:fnDeclDeclareParams` (`fnDeclPushStorageVars`): a storage
+    parameter's body type `readonly $E[]`, `$E` bounded by the declared element
+    (`compiler/check_types.vl:tvStorageBoundOf`); `compiler/emit_elab.vl:elabSubstOpen`
+    (`elabStorageVarBinds`) binds `$E` at an instance's storage entry, and the root read
+    (`elabStorageVarsDeclared`) at the bound.
+  - `compiler/check_inferred_return.vl:finishInferredReturn`: an inferred result read at `$E`'s
+    bound (`compiler/check_rec_rows.vl:storageVarsDeclaredIn`), the one producer of the result;
+    `compiler/check_fn_decl.vl:fnDeclStorageTailsAdapt` delivers each tail naming `$E` to it.
+  - `compiler/check_assignable.vl:storageVarCstrsAtBound`: the bound's adjudication of the
+    constraints the body records on `$E`; `storageHolderSlot`: a holder slot minted at the bound.
+  - `compiler/check_assignable.vl:storePinTy`: an open slot's pin from a store (`storageHolderSlot`,
+    then `cnhPinTy`).
   - `compiler/check_node_tys.vl:narrowedTestOf` (written by `compiler/check_narrow_flow.vl:noteNarrowedRead`
     from the test `collectThenNarrowsRaw` last narrowed the place by) and
     `compiler/check_narrow_flow.vl:isThenCase`, the then-arm decision the checker's flow and the
@@ -88,6 +133,7 @@ diagnostics, reported under the gate its re-check's are.
     `narrowedStructArmVi`, gap below), and graded by the census
     (`compiler/inst_ty_census.vl:tcGrade`).
 - **Readers** (consume it):
+  - `compiler/check_relate_core.vl:substTyDeep`: an allocation entry, through `instAllocName`.
   - `compiler/emit_elab.vl:elabNodeTyAt`: the emitter's per-frame read, by substitution alone
     (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet).
   - `compiler/inst_ty.vl:tyAt` and `compiler/inst_ty.vl:tyAtIn`: the one reader, with and without
@@ -125,7 +171,9 @@ type, or a join over every instance; a delivery or result position read at the f
 a variable its call instantiates; and a template node whose type a parameter decides recorded
 at a default that substitution cannot correct, such as a literal operand's width; a narrowed read
 at an instance typed at the narrowing of the template's open storage where the instance's closed
-storage narrows otherwise; and, at an
+storage narrows otherwise; a node derived
+from a storage-keyed parameter typed at its declared type while its operand is built at the
+storage; and, at an
 instance key, an instance holding a union two of whose members share a run-time representation.
 
 ## Status and gaps
@@ -133,6 +181,16 @@ instance key, an instance holding a union two of whose members share a run-time 
 Partial: one reader exists. On the integration branch `claude/integ-subst` (#12409) the emitter's
 read (`elabNodeTyAt`) answers from substitution alone; its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
+- A call whose solve leaves its allocation copy open (closed later, or closed only to its frame's
+  own variable) carries no `$al` entry and reads the template's type; the program's end pushes the
+  template's default onto every copy (`defaultOpenHoles`, `calleeWritePin`) rather than asking
+  whether each call solved it, and `flushUnfixedReads`, `flushOpenArgMaps` and `flushNullOnlyLits`
+  read the template alone. Removed when an entry binds every copy and the enclosing key
+  substitutes it.
+- An allocation held in a record literal stays the template's (`recordHeldInto`), until record
+  literals build at the instance; an allocation's copy is pinned only by a write, a builtin
+  method's argument or a call's argument, so a returned allocation is the template's; and a callee
+  body not yet typed when another body first calls it gets no copy at that call.
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
   `==` or `!=` test, a `match` arm, a write's re-narrowing or a list-union rewrite types is read by
   substitution of its arm (over a hole, the `HD_GNOT` remainder) or, at a storage entry, at the
@@ -148,9 +206,15 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
   unnarrowed where `elabIsReadAt` gives the arm out of the union, and reading the latter refuses the
   read. Removed when the two agree.
 - An unwritten list's vacuous pass of a list test (`isThenCase`'s open row) reads the template's
-  arm, not the list's own row: the nodes the template typed from the read (an element read, a
-  `for`'s variable) keep the template's element type, and only the read itself would move.
-  Removed when a node typed from a narrowed read is itself a term over it.
+  arm, not the list's own row: a `for`'s variable over the read keeps the template's element
+  type (an element or field read follows the read), and only the read itself would move. A slot
+  read of any other read (a capture cell's minted element read, a binding term) keeps its
+  template's slot; widening the projection to every object read moves a capture cell's refusal
+  (`generic-captured-hole-lambda-two-instances.vl`).
+  Removed when a node typed from a narrowed read is itself a term over it. The same holds of a
+  node derived from a binding term: only a direct child's root hole is seeded, so `(v + 1) * 2.0`
+  and `v + u` with `v` and `u` at two widths stay open; removed when a derivation row is evaluated
+  at each operand's own instance type, as `isThenCase` is.
 - T10.2's brand rule at an instance key is reported only once the program otherwise checks, since
   the keys are enumerated at elaboration. A key judges a union only where its chain of enclosing instances binds every parameter it names,
   so a nested generic called through a value that escapes its encloser is not judged. A declared generic's default key at an unwritten empty list is a guess, which
@@ -211,20 +275,42 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
   and a parameter's annotation fallback (`compiler/ir_build.vl:paramCheckedTy`), which reads as
   legacy's valtype does. A frame of -1 means the current frame.
 - The instance key carries storage and delivered-rep entries beside the solved types, so storage
-  can split or merge instances. A union-member copy is keyed by a `$rep.<i>` entry at its member
+  can split or merge instances. A
+  union-member copy is keyed by a `$rep.<i>` entry at its member
   (`compiler/emit_elab.vl:elabStorageEntries`, from `compiler/check_union_inst.vl:unionInstNote`'s
   per-argument note); its re-check decides tests of that parameter as it does a type variable's.
+- The checker reads `$E`'s bound directly at assignability, a join, the `print` and `==` operands,
+  a bounded callee's bound and rendering; every other use is a constraint adjudicated at the bound
+  after the body (`compiler/check_assignable.vl:storageVarCstrsAtBound`). A cast of an element read
+  (`q[0] as i32`) records no constraint, as for a declared type parameter, and is refused only at
+  emit. Removed when a cast of any operand records its constraint.
+- The slot rule (a slot never names `$E`) runs at each store position
+  (`compiler/check_assignable.vl:storePinTy` at push, `.set`, `xs[i] = v`, `m[k] = v`;
+  `storageHolderSlot` at a list literal's element and spread, a push's spread, a record field, and
+  a list assignment's first write), not at the slot's one writer (`compiler/check_types.vl:tyPinElem`,
+  `tyPinVal`). A body's write into a list a call hands it (`compiler/check_demands.vl`'s callee-write
+  pin), a store into a nested slot already minted (`cnhFill`) and a compound store
+  (`compiler/check_narrow_flow.vl:asgReadElemPin`) pin without it. Removed when the one writer
+  refuses a pin naming a storage element variable, and each store delivers its value at the bound.
+- Legacy: a storage alias's element read is still recognised by its spelling
+  (`compiler/check_assignable.vl:fvaCovRead`'s `recCovArgOf` arm). Removed when a storage alias is
+  typed at `$E` as the parameter is.
 - Legacy: a parameter a root call hands a tagged function set keys at the closed arrow the call's
   bind row solves, and the set legacy storage is decided from is a `$fs.<i>` entry beside it
   ([`fn-param-key`](../proposals/fn-param-key.md), `compiler/fn_param_key.vl:elabFsEntries`); removed
   by FNREP R4. An untagged set and a call inside an instance still key at the argument's own open
   type.
-- Legacy: a `let` whose template type is a variable it shares with its seed (an un-annotated copy
-  of a parameter, or an annotation another value overrides), and whose instance's tag decision
-  types it at a function set, carries that set as a storage entry of the instance key, outside the
-  key's identity (`compiler/emit_elab.vl:elabLetSets`,
-  written where `elabOneAt` banks the instance's types); removed by FNREP R4 with `$fs`. A read
-  through one of its slots (`r[0]`, `o.f`) has no entry and reads the template's open type.
+- Legacy: a `let` whose instance's tag decision types it at a function set where its template has
+  a variable it shares with its seed, there or under it through a nullable's inner type, an
+  element, a map value or a field, four levels at most (an un-annotated copy of a parameter, a
+  literal over one, or an annotation another value overrides), carries its instance type as a
+  storage entry of the instance key, outside the key's identity (`compiler/emit_elab.vl:elabLetSets`,
+  written where `elabOneAt` banks the instance's types); removed by FNREP R4 with `$fs`. A binding
+  typed structurally (a hole function's own type), or whose variable sits above the set (`let r =
+  a` with `a` holding a record of a set), has no variable at the set and takes no entry; a union is
+  not walked. The slot facts (`compiler/emit_elab.vl:elabSlotTys`, read by `elabSlotTyAt`, an
+  instance's fact else the program's) are a second producer of a `let`'s closed type at an instance
+  for the legacy emitters; they go with the holder storage tables in FNREP R4.
 - A copy of a declaration that binds nothing has no key where no root walk keyed a call to it,
   and its slot builds mono's clone. Keying it waits on lifting mono's copy decision
   (`compiler/emit_mono.vl:monoMakeInstanceGo`, which reads pins under the instance being walked)

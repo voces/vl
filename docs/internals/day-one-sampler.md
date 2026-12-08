@@ -241,7 +241,7 @@ the same fault as a probe validated against no failing control, one layer up.
 Validated the way any control must be, against a sabotage that MUST fire: changing
 `synthetic/wrong`'s expected output so the pair agrees makes the suite print
 `synthetic/wrong … NOT SPEAKING` and exit 1, naming the want and the got.
-`tests/vl_day_one_sampler_test.ts` runs all eleven on every gate, and additionally requires at
+`tests/vl-scripts/day_one_sampler.test.vl` runs all eleven on every gate, and additionally requires at
 least three SYNTHETIC controls to be grading a disagreement — a suite of agree-pins alone
 passes on an instrument that has stopped speaking entirely.
 
@@ -733,7 +733,7 @@ feature grid, which these five show composes.
     vl run scripts/day-one/sample.vl -- --imports-report run.jsonl
 
 **The big sample is a DISCOVERY run, not a gate.** What is in the gate is
-`tests/vl_day_one_sampler_test.ts`: a fixed-seed 40-program sample plus the eleven controls,
+`tests/vl-scripts/day_one_sampler.test.vl`: a fixed-seed 40-program sample plus the eleven controls,
 reached by `gate.sh`'s ci-native row and by CI's `tests/vl_*_test.ts` glob. It
 asserts four things, none of which is a hit count — the grade vocabulary (so `sample.vl`
 and `capability-probes.vl` cannot drift), that every axis the grammar declares was

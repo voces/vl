@@ -1,0 +1,252 @@
+// The day-one sampler, graded against its own control.
+//
+// `scripts/day-one/sample.vl` generates ordinary programs in PAIRS (two spellings of one program,
+// one axis apart) and reports agree/disagree rather than runs/refuses. It is a discovery
+// instrument, so what belongs in the gate is not a hit count but the three things whose breakage
+// would make a future zero meaningless: the vocabulary, the axis coverage, and the positive
+// control.
+//
+// The liveness controls are SYNTHETIC, each resting on a rule the design will always enforce (a
+// type error, a bounds-checked index, an exact output contract), and the closed rows are AGREE
+// controls, which pin the fix rather than the bug. Axis coverage is asserted against the
+// grammar's own list, so adding an axis nothing can generate fails here. `modules_split` needs an
+// assertion of its own: its faces differ by the NUMBER OF FILES, which axis coverage cannot see.
+
+import { fail, it } from "std:test"
+import { includes } from "std:array"
+import { IoError, writeTextFile } from "std:fs"
+import { Json, parseJson } from "std:json"
+import { join, split, startsWith, trim } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, runIn, scratchDir } from "../vl/support/harness"
+
+type Run = { code: i32, out: string }
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+const BUILT_KEYS: string[] = []
+const BUILT: string[] = []
+
+// `vl build <script>` from the checkout root, once per script for the file.
+function built(script: string): string {
+  let i = 0
+  while i < BUILT_KEYS.length {
+    if BUILT_KEYS[i] == script { return BUILT[i] }
+    i = i + 1
+  }
+  const dir = scratchDir("dos-build")
+  const wasm = dir + "/" + "w\{BUILT.length}.wasm"
+  const r = runIn(
+    root(),
+    [
+      env("VL_BIN"),
+      "build",
+      script,
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+      "-o",
+      wasm,
+    ],
+  )
+  if r.code != 0 {
+    fail(
+      "vl build " + script + ": exit \{r.code}\n" + decodeUtf8Lossy(r.stderr),
+    )
+  }
+  BUILT_KEYS.push(script)
+  BUILT.push(wasm)
+  return wasm
+}
+
+function vlRun(script: string, args: string[]): Run {
+  const argv = [
+    "env",
+    "NO_COLOR=1",
+    "VL_NO_COMPILE_CACHE=1",
+    env("VL_BIN"),
+    "run",
+    built(script),
+    "--",
+  ]
+  for a in args { argv.push(a) }
+  argv.push("--compiler")
+  argv.push(env("VL_COMPILER_WASM"))
+  const r = runIn(root(), argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function sampleRun(args: string[]): Run {
+  return vlRun("scripts/day-one/sample.vl", args)
+}
+
+// ONE 12-pair run for every assertion below. The sampler covers each axis once before it draws
+// at random, so one pair per axis and a spare is all the axis assertion needs.
+const SUMMARY: { [string]: Json }[] = []
+
+function summary(): { [string]: Json } {
+  if SUMMARY.length > 0 { return SUMMARY[0] }
+  const r = sampleRun(
+    ["--seed", "4242", "--count", "24", "--jobs", "4", "--json"],
+  )
+  if r.code != 0 { fail("sample.vl --json exited \{r.code}:\n" + r.out) }
+  const lines = split(trim(r.out), "\n")
+  const j = parseJson(lines[lines.length - 1])
+  if !(j is Json) {
+    fail("sample.vl --json did not print JSON, got:\n" + r.out)
+  }
+  if !(j is { [string]: Json }) {
+    fail("sample.vl --json did not print an object, got:\n" + r.out)
+  }
+  SUMMARY.push(j)
+  return j
+}
+
+function strings(j: Json, what: string): string[] {
+  const out: string[] = []
+  if !(j is Json[]) { fail(what + " is not a list") }
+  for x in j {
+    if x is string { out.push(x) } else { fail(what + " holds a non-string") }
+  }
+  return out
+}
+
+function keys(j: Json, what: string): string[] {
+  if !(j is { [string]: Json }) { fail(what + " is not an object") }
+  return j.keys()
+}
+
+function field(s: { [string]: Json }, k: string): Json {
+  if !s.has(k) { fail("the summary has no `" + k + "`") }
+  return s.get(k)
+}
+
+it(
+  "24 programs is 12 pairs, and every grade is in the declared vocabulary",
+  () => {
+    const s = summary()
+    const pairs = field(s, "pairs")
+    if !(pairs is f64) || pairs != 12.0 {
+      fail("want 12 pairs from --count 24, got another count")
+    }
+    const gv = strings(field(s, "grade_vocabulary"), "grade_vocabulary")
+    for g in keys(field(s, "grades"), "grades") {
+      if !includes(gv, g) {
+        fail(
+          "grade \""
+            + g
+            + "\" is outside the vocabulary ["
+            + join(gv, ", ")
+            + "] — sample.vl and scripts/capability-probes.vl have drifted",
+        )
+      }
+    }
+    const vv = strings(field(s, "verdict_vocabulary"), "verdict_vocabulary")
+    for v in keys(field(s, "verdicts"), "verdicts") {
+      if !includes(vv, v) {
+        fail("verdict \"" + v + "\" is outside [" + join(vv, ", ") + "]")
+      }
+    }
+  },
+)
+
+it("the fixed-seed sample varies EVERY axis the grammar declares", () => {
+  const s = summary()
+  const axes = strings(field(s, "axes"), "axes")
+  const missing: string[] = []
+  for a in strings(field(s, "grammar_axes"), "grammar_axes") {
+    if !includes(axes, a) { missing.push(a) }
+  }
+  if missing.length > 0 {
+    fail(
+      "want every axis varied at least once, got ["
+        + join(axes, ", ")
+        + "] — never reached: ["
+        + join(missing, ", ")
+        + "]. An axis no sample exercises makes its zero unreadable: it cannot be told from an axis that found nothing.",
+    )
+  }
+})
+
+it("the modules_split axis really writes TWO files", () => {
+  // The axis table cannot say this: a `modules_split` pair whose split face silently stopped
+  // carrying a second `// file:` section would still count as an exercised axis, and both its
+  // faces would then be the same single-module program.
+  const mf = field(summary(), "multi_file")
+  if !(mf is f64) || mf < 1.0 {
+    fail(
+      "want at least one multi-module program in the fixed-seed sample. The modules_split axis is declared and varied, so its split face is rendering as a single file — see scripts/day-one/modules.vl's renderModules.",
+    )
+  }
+})
+
+it(
+  "every control speaks: synthetic disagreements and closed-row agreements",
+  () => {
+    const r = sampleRun(["--control"])
+    if r.code != 0 {
+      fail(
+        "want every control speaking, got rc \{r.code}:\n"
+          + r.out
+          + "\nA synthetic control failing means the GRADER can no longer see or classify a disagreement; an agree control failing means a closed row regressed. Read which line says NOT SPEAKING.",
+      )
+    }
+    // The liveness half must not be quietly deleted, leaving only agree pins.
+    let synthetic = 0
+    for l in split(r.out, "\n") {
+      if startsWith(trim(l), "synthetic/")
+        && (l.includes("DISAGREE") || l.includes("RUNS-WRONG")) {
+        synthetic = synthetic + 1
+      }
+    }
+    if synthetic < 3 {
+      fail(
+        "want at least 3 SYNTHETIC controls grading a disagreement, got \{synthetic}:\n"
+          + r.out,
+      )
+    }
+  },
+)
+
+it(
+  "minimise cuts a line the refusal does not need and keeps a called declaration",
+  () => {
+    // `unused` is a free cut; `helper` is still called by the surviving `print`, so the context
+    // guard must keep it even though removing it would still refuse.
+    const dir = scratchDir("dos-min")
+    const file = dir + "/w.vl"
+    const src = [
+      "function helper(x: i32): i32 { return x + 1 }",
+      "const unused = 5",
+      "const k: i32 = \"oops\"",
+      "print(helper(k))",
+      "",
+    ]
+    if writeTextFile(file, join(src, "\n")) is IoError {
+      fail("could not write " + file)
+    }
+    const r = vlRun(
+      "scripts/day-one/minimise.vl",
+      ["--file", file, "--want", "3"],
+    )
+    const want = join([src[0], src[2], src[3]], "\n")
+    const lines = split(r.out, "\n")
+    const ok = r.code == 0
+      && startsWith(lines[0], "check refuses: ")
+      && join(lines.slice(2, 5), "\n") == want
+      && !r.out.includes("unused")
+    if !ok {
+      fail(
+        "want rc 0, a check refusal and the witness\n"
+          + want
+          + "\ngot rc \{r.code}:\n"
+          + r.out,
+      )
+    }
+  },
+)
