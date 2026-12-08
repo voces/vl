@@ -419,6 +419,7 @@ import {
   npSettlePop,
   npSettlePush,
   npSettleSetAt,
+  npSnapRow,
   npStamp,
   npTys,
   npTysPop,
@@ -600,7 +601,6 @@ import {
   pendTysSet,
   readOnlyDefaultRows,
   readOnlyKeyRows,
-  recordArmJoin,
   recordDeadTest,
 } from "./check_side_rows"
 import { symEnabled, symMemGetter, symMemGetterDecl } from "./check_state"
@@ -986,7 +986,12 @@ export function armPathsClose(a: ArmPaths) {
   const sumTys: i32[] = []
   const sumPrev: i32[] = []
   const sumRet: i32[] = []
-  if narClobPlace.length > a.clobMark || a.factPlace.length > 0 {
+  // With no row, only a path that exits gives a fact a key to carry below (spec N3.2).
+  let exits = false
+  for e in a.exits {
+    if e { exits = true }
+  }
+  if narClobPlace.length > a.clobMark || (exits && a.factPlace.length > 0) {
     narJoinPaths(a, sumPlaces, sumTys, sumPrev, sumRet)
   }
   return narCompactIf(a.clobMark, sumPlaces, sumTys, sumPrev, sumRet)
@@ -1247,7 +1252,7 @@ function narJoinPaths(
         sumRet.push(t.ret[k])
         // A chain link's code below is its parent's, which joins it through `chainEnd`. Any
         // other construct installs where it ends, in a statement or inside an expression.
-        if !a.isLink { narInstallJoin(ix, pl, jt, chainEnd >= 0) }
+        if !a.isLink { narInstallJoin(ix, pl, jt) }
       }
     }
     k = k + 1
@@ -1256,9 +1261,8 @@ function narJoinPaths(
 }
 
 // Install the join `jt` of place `p` for the code below the construct at `ix`, in the scope
-// holding it, and bank it at `ix`.
-function narInstallJoin(ix: i32, p: i32, jt: i32, viaChain: boolean) {
-  const key = placeText(p)
+// holding it.
+function narInstallJoin(ix: i32, p: i32, jt: i32) {
   // A place no surviving path can hold reads `never` below only in an instance's re-check; the
   // fall-through past a covering chain is the exhaustiveness check's (`ifChainExhausts`).
   if jt == TY_NEVER && !elabCapLive() { return 0 }
@@ -1276,7 +1280,6 @@ function narInstallJoin(ix: i32, p: i32, jt: i32, viaChain: boolean) {
       npSettlePush(-2)
       npCapByPush(-1)
       npAsgPush(0)
-      recordArmJoin(ix, key, placeDecl(p), jt)
     }
     return 0
   }
@@ -1298,10 +1301,6 @@ function narInstallJoin(ix: i32, p: i32, jt: i32, viaChain: boolean) {
     noteNarShadow(s, NAR_KIND_POSTGUARD)
     narLayerNote(s, T.frames.length - 1, jt)
     narFitCompanions(p, cur, jt)
-    recordArmJoin(ix, key, placeDecl(p), jt)
-  } else if viaChain {
-    // The `else if` chain's join reaches the emitter only at this statement (D2627).
-    recordArmJoin(ix, key, placeDecl(p), jt)
   }
   return 0
 }
@@ -3612,7 +3611,7 @@ export function crPathCallRetire(slot: i32, callIx: i32) {
 // a call there has written the path.
 export function crNoteCaptureRead(p: i32) {
   const slot = narrowedPathIx(p)
-  if slot < 0 || slot >= crFnNpBase() { return 0 }
+  if slot < 0 || slot >= crFnNpBase() || npSnapRow(slot) { return 0 }
   const key = npKeys[slot]
   // An in-place `map`/`filter` callback of the function that made the narrowing has run by the
   // time any later call does.
@@ -3686,6 +3685,8 @@ export function crNoteLostRead(p: i32, ix: i32) {
 // the slot belongs to an enclosing function, and a function between the two escapes — it may run
 // after that function returns, when any holder of the object may have written the path (D2407).
 function crPathCaptureLost(slot: i32, key: string): boolean {
+  // A snapshot's row is one the declaration whose body an instance re-checks keeps.
+  if npSnapRow(slot) { return false }
   if (
     slot >= 0
     && slot < npAsg.length
@@ -3707,16 +3708,47 @@ function crPathCaptureLost(slot: i32, key: string): boolean {
 function crFnEscapesAt(lv: i32, p: i32, key: string): boolean {
   const fnIx = crRows.fnIxs[lv]
   // A top-level function is its own root, and any code of the module may call it.
-  const isRoot = crRows.fnRoots[lv] == fnIx
-  if isRoot { return true }
+  if crRows.fnRoots[lv] == fnIx { return true }
+  return crNestEscapes(
+    fnIx,
+    if lv >= 1 { crRows.fnIxs[lv - 1] } else { -1 },
+    p,
+    key,
+  )
+}
+
+// `crFnEscapesAt` for nested function `fnIx` made in the body of `parent` (-1: the program's).
+function crNestEscapes(fnIx: i32, parent: i32, p: i32, key: string): boolean {
   const h = crLambdaHandle(fnIx)
   if h < 0 { return !crCallbackKeeps(fnIx, p, key) }
   let body = crRows.progRoot
-  if lv >= 1 {
-    const pf = nodeAt(crRows.fnIxs[lv - 1])
+  if parent >= 0 {
+    const pf = nodeAt(parent)
     if pf is FuncDecl { body = pf.fnBody }
   }
   return crEscapesIn(body, h)
+}
+
+// The path narrowings nested declaration `decl`, declared here, keeps in its body, oldest first,
+// as `places` and `tys`: each live guard row `crPathCaptureLost` will not drop once it is entered.
+export function crNestKeptPathRows(decl: i32, places: i32[], tys: i32[]) {
+  const top = crRows.fnIxs.length - 1
+  const parent = if top >= 0 { crRows.fnIxs[top] } else { -1 }
+  let i = 0
+  while i < npKeys.length {
+    if (
+      npKind[i] < 0
+      && npInvBy[i] < 0
+      && npAsg[i] == 0
+      && !crPathCaptureLost(i, npKeys[i])
+      && !crNestEscapes(decl, parent, npPlace[i], npKeys[i])
+    ) {
+      places.push(npPlace[i])
+      tys.push(npTys[i])
+    }
+    i = i + 1
+  }
+  return 0
 }
 
 // A call that ends a path narrowing a nested function already read under is refused: that
@@ -5407,8 +5439,14 @@ export function pathInvalidatedErr(p: i32, byIx: i32, at: i32) {
   return TY_ERR
 }
 
-// The `_` arm's fact over a literal-union `match`: the scrutinee `scrut` holds what is left once
-// the earlier arms' members `removed` are taken out, as the `else` of `==` does (D5284).
+// Whether a `match` over `scrut` can narrow it: a place reached with no `?.` hop.
+export function matchScrutNarrows(scrut: i32): boolean {
+  const place = asgTestedPlace(scrut)
+  return place >= 0 && !placeHasOptionalHop(place) && placeOf(place) >= 0
+}
+
+// A literal-set `match` arm's fact (spec S7.1): the scrutinee `scrut` holds what is left once the
+// members `removed` the arm does not take are taken out.
 export function matchRestNarrows(
   scrut: i32,
   removed: i32[],
@@ -5423,7 +5461,9 @@ export function matchRestNarrows(
     if cur < 0 { return 0 }
     cur = subtractTy(cur, r)
   }
-  return pushNarrowFact(place, cur, places, tys)
+  pushNarrowFact(place, cur, places, tys)
+  // A scrutinee that is a union's tag narrows the union as the `if` test of it does (spec N2.4).
+  return pushDiscrimParentFact(place, cur, places, tys, "intersect")
 }
 
 // The type the target `ix` of a plain `=`, spelled `name` and read `ty`, is recorded at: the
@@ -5681,7 +5721,7 @@ function pushDiscrimParentFact(
       // the literal. An arm whose tag is a wider set survives, since it can hold something else.
       // That asymmetry is why this is not the intersect test negated.
       if !assignable(ft, fieldTy) { kept.push(ms[i]) }
-    } else if assignable(fieldTy, ft) || assignable(ft, fieldTy) {
+    } else if tysOverlap(fieldTy, ft) {
       kept.push(ms[i])
     }
     i = i + 1
@@ -5691,6 +5731,39 @@ function pushDiscrimParentFact(
   let res = kept[0]
   if kept.length > 1 { res = mkUnionTy(kept) }
   return pushNarrowFact(n.memObj, res, places, tys)
+}
+
+// Whether some value may fit both `a` and `b`: a member of one fits the other or is fitted by
+// it, or is a remainder or open type the test cannot rule out. A tag `"a" | "c"` overlaps a fact
+// `"b" | "c"`, though neither fits the other.
+function tysOverlap(a: i32, b: i32): boolean {
+  if assignable(a, b) || assignable(b, a) { return true }
+  if !tyIsMulti(a) && !tyIsMulti(b) {
+    return tyOverlapOpen(a) || tyOverlapOpen(b)
+  }
+  const am: i32[] = []
+  const bm: i32[] = []
+  flattenVariantsInto(a, am)
+  flattenVariantsInto(b, bm)
+  for x in am {
+    for y in bm {
+      if tyOverlapOpen(x) || tyOverlapOpen(y) { return true }
+      if assignable(x, y) || assignable(y, x) { return true }
+    }
+  }
+  return false
+}
+
+// Whether `t` has more than one member to compare.
+function tyIsMulti(t: i32): boolean {
+  if t < 0 { return false }
+  const u = tyAt(t)
+  return u is TyUnion || u is TyNullable
+}
+
+// Whether `t` is a remainder or open type no member comparison can rule out.
+function tyOverlapOpen(t: i32): boolean {
+  return t < 0 || tyAt(t) is TyNeg || tyHasHole(t)
 }
 
 // For a guard on an optional chain (`x?.y is T`), the truthy branch also implies every `?.`

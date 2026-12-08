@@ -246,5 +246,5 @@ No gate of its own. The checks live in these test files:
   - a module compiled once and posted to Workers (`shared_memory*.ts`, the guide's `workers.md`);
   - a module VL did not build;
   - a bundle of the loader.
-- `tests/vl_engine_test.ts` covers the shim on the loader, with a program that only writes
+- `tests/vl/engine.test.vl` covers the shim on the loader, with a program that only writes
   through the floor (`__fs_write__`).

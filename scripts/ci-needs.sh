@@ -15,7 +15,7 @@ job=${1:?usage: scripts/ci-needs.sh <l2|engine|sweep> < changed-paths}
 shared='^(compiler/|std/|scripts/vl-host/|scripts/lib/|scripts/ci-needs\.sh$|scripts/(refresh-compiler|optimize-seed|fetch-binaryen|fetch-seed|warm-seed|fixpoint-seed|seed-cache-trim)\.sh$|\.github/workflows/ci\.yml$|\.github/actions/|deno\.(json|lock)$|\.dvmrc$|package(-lock)?\.json$|tests/support/)'
 case "$job" in
   l2) own='^(scripts/self-compile|scripts/alloc-census\.ts$)' ;;
-  engine) own='^(tests/cases/|scripts/engine-parity|tests/vl_engine_test\.ts$)' ;;
+  engine) own='^(tests/cases/|scripts/engine-parity|tests/vl/engine\.test\.vl$|tests/fixtures/engine/|tests/node/engine_shim_rmtree\.ts$)' ;;
   sweep) own='^(\.github/workflows/sweep\.yml$|tests/cases/|tests/vl-heavy/|tests/node/|tests/vl-scripts/capability_matrix\.test\.vl$|scripts/(sweep|matrix-select|capability-|silent-sweep/|oracle/|shared-instance-diff|row-fit|fnrep|tooling-surface|registration-census|vl-test\.sh)|docs/internals/inventory)' ;;
   *) echo "ci-needs: unknown job $job" >&2; exit 2 ;;
 esac
