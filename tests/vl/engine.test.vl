@@ -1,0 +1,351 @@
+// `vl run --engine=node|bun|deno` (docs/internals/js-engine-executor-design.md): the program runs
+// on a JavaScript engine with the host imports wasmtime gives it. Pins the two refusals (a missing
+// engine, a permission Deno withholds), the launch-time refusals, `--batch` on an engine, a floor
+// program's stdout and exit code against wasmtime's on every engine installed, and a trap's source
+// line on V8. An engine that is not installed is a printed skip, never a pass, unless
+// `$VL_ENGINE_REQUIRE` (comma-separated) names it: then it fails. The corpus-wide parity gate is
+// `ci-engine` in ci.yml, which runs this file with all three engines required.
+// The shim's `rmtreeRoot` check evaluates JS and lives in tests/node/engine_shim_rmtree.ts.
+
+import { fail, it } from "std:test"
+import { getEnv } from "std:env"
+import { IoError, pathExists } from "std:fs"
+import { EnvOverride, ProcessOutput, runProgramWith } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { dirname } from "std:path"
+import { sorted } from "std:array"
+import { endsWith, join, split, startsWith, trim } from "std:str"
+import { env, makeDir, readOrFail, scratchDir, writeOrFail } from "./support/harness"
+
+type Ran = { code: i32, out: string, err: string }
+
+function set(name: string, value: string | null): EnvOverride {
+  return { name, value }
+}
+
+// The checkout root: the parent of `$VL_STD` (scripts/vl-test.sh sets it to `<root>/std`).
+function root(): string { return dirname(env("VL_STD")) }
+
+function fixture(name: string): string { return root() + "/tests/fixtures/engine/" + name }
+
+function run(args: string[], edits: EnvOverride[]): Ran {
+  const all: EnvOverride[] = [
+    set("RUST_BACKTRACE", "0"),
+    set("NO_COLOR", "1"),
+    set("VL_STD", env("VL_STD")),
+  ]
+  for e in edits { all.push(e) }
+  const r = runProgramWith(env("VL_BIN"), args, { cwd: null, stdin: null, env: all })
+  if r is IoError { fail("could not start " + env("VL_BIN") + ": " + r.msg) }
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// The engines, in the order the suite visits them, with the variable that points `vl run` at each.
+const ENGINES: string[] = ["node", "bun", "deno"]
+
+function engineVar(engine: string): string {
+  if engine == "node" { return "VL_NODE" }
+  if engine == "bun" { return "VL_BUN" }
+  return "VL_DENO"
+}
+
+// The path of `name` on `$PATH` (bun also under `$HOME/.bun/bin`), or null.
+function onPath(name: string): string | null {
+  const dirs: string[] = []
+  const p = getEnv("PATH")
+  if p is string { for d in split(p, ":") { dirs.push(d) } }
+  const home = getEnv("HOME")
+  if name == "bun" && home is string { dirs.push(home + "/.bun/bin") }
+  for d in dirs {
+    if d != "" && pathExists(d + "/" + name) == true { return d + "/" + name }
+  }
+  return null
+}
+
+function required(engine: string): boolean {
+  const r = getEnv("VL_ENGINE_REQUIRE")
+  if r is string {
+    for e in split(r, ",") {
+      if e == engine { return true }
+    }
+  }
+  return false
+}
+
+// Calls `body(engine, bin)` for each installed engine; one that is not installed fails when
+// required and is a printed skip otherwise.
+function eachEngine(row: string, body: (engine: string, bin: string) => void) {
+  for engine in ENGINES {
+    const bin = onPath(engine)
+    if bin is string {
+      body(engine, bin)
+    } else if required(engine) {
+      fail(engine + " is required ($VL_ENGINE_REQUIRE) and is not installed")
+    } else {
+      print("[vl-engine] " + engine + " is not installed — its " + row + " row is skipped, not passed")
+    }
+  }
+}
+
+function expectEq<T>(what: string, got: T, want: T) {
+  if got != want { fail(what + ": want " + toStr(want) + ", got " + toStr(got)) }
+}
+
+function toStr<T>(v: T): string { return "\{v}" }
+
+function expectHas(what: string, text: string, part: string) {
+  if text.indexOf(part) < 0 {
+    fail(what + ": want text containing `" + part + "`, got:\n" + text)
+  }
+}
+
+const DIRS_WANT: string = "0\n0\n20\n54\n54\n54\n54\n44\n28\n0\ntrue\ntrue\ntrue\nin-out\n\ntrue\n" + "44\ntrue\n54\ntrue\n44\nfalse\n0\n"
+
+it("vl run --engine: ensureDir, removeTree and runProgramWith answer as on wasmtime, on each engine", () => {
+  const dir = scratchDir("engine-dirs")
+  const go = (engine: string, edits: EnvOverride[]): Ran => {
+    const work = dir + "/work-" + engine
+    makeDir(work)
+    return run(
+      ["run", "--engine=" + engine, fixture("dirs.vl"), "--compiler", env("VL_COMPILER_WASM"), "--", work],
+      edits,
+    )
+  }
+  const want = go("wasmtime", [])
+  expectEq("wasmtime stdout (stderr: " + want.err + ")", want.out, DIRS_WANT)
+  eachEngine("dirs", (engine: string, bin: string) => {
+    const got = go(engine, [set(engineVar(engine), bin)])
+    expectEq(engine + " stdout (stderr: " + got.err + ")", got.out, want.out)
+    expectEq(engine + " exit code", got.code, want.code)
+  })
+})
+
+// The names the FS_FLOOR table holds: each row starts a line with `<indent>"__name__",`.
+function floorRows(block: string): string[] {
+  const out: string[] = []
+  for l in split(block, "\n") {
+    const t = trim(l)
+    const close = t.indexOf("\",")
+    if startsWith(t, "\"__") && close > 4 {
+      const name = t.slice(1, close)
+      if endsWith(name, "__") { out.push(name) }
+    }
+  }
+  return sorted(out, (a: string, b: string) => a < b)
+}
+
+// The names the shim's `floor` table defines: each line is two spaces then `__name__: `.
+function shimRows(block: string): string[] {
+  const out: string[] = []
+  for l in split(block, "\n") {
+    if startsWith(l, "  __") && !startsWith(l, "   ") {
+      const colon = l.indexOf("__: ")
+      if colon > 0 { out.push(l.slice(2, colon + 2)) }
+    }
+  }
+  return sorted(out, (a: string, b: string) => a < b)
+}
+
+function between(text: string, from: string, until: string): string {
+  const at = text.indexOf(from)
+  if at < 0 { fail("no `" + from + "`") }
+  const rest = text.slice(at, text.length)
+  const stop = rest.indexOf(until)
+  if stop < 0 { fail("no `" + until + "` after `" + from + "`") }
+  return rest.slice(0, stop)
+}
+
+it("vl run --engine: the shim implements exactly the floor rows FS_FLOOR lists", () => {
+  const table = readOrFail(root() + "/compiler/check_intrinsics.vl")
+  const shim = readOrFail(root() + "/scripts/vl-host/src/engine_shim.mjs")
+  const want = floorRows(between(table, "const FS_FLOOR", "\n]"))
+  const got = shimRows(between(shim, "const floor = {", "\n};"))
+  if want.length < 10 { fail("parsed too few FS_FLOOR rows: \{want.length}") }
+  expectEq("the shim's floor rows", join(got, " "), join(want, " "))
+})
+
+it("vl run --engine: a missing engine is refused, naming the binary and its override", () => {
+  const dir = scratchDir("engine-missing")
+  writeOrFail(dir + "/p.vl", "print(1)\n")
+  const r = run(
+    ["run", "--engine=bun", dir + "/p.vl", "--compiler", env("VL_COMPILER_WASM")],
+    [set("PATH", dir), set("HOME", dir)],
+  )
+  expectEq("exit code", r.code, 2)
+  expectHas(
+    "stderr",
+    r.err,
+    "vl run --engine=bun: no `bun` on PATH (install Bun, or set $VL_BUN to its path)",
+  )
+  const v = run(
+    ["run", "--engine=node", dir + "/p.vl", "--compiler", env("VL_COMPILER_WASM")],
+    [set("VL_NODE", dir + "/no-such-node")],
+  )
+  expectEq("exit code", v.code, 2)
+  expectHas(
+    "stderr",
+    v.err,
+    "$VL_NODE is `" + dir + "/no-such-node`, which is not an executable file",
+  )
+})
+
+it("vl run --engine=deno: a withheld permission is refused by name, never stubbed", () => {
+  const deno = onPath("deno")
+  if deno is string {
+    const dir = scratchDir("engine-perm")
+    writeOrFail(
+      dir + "/p.vl",
+      "import { readTextFile } from \"std:fs\"\nprint(readTextFile(\"/etc/hostname\") is string)\n",
+    )
+    const r = run(
+      ["run", "--engine=deno", dir + "/p.vl", "--compiler", env("VL_COMPILER_WASM")],
+      [set("VL_DENO", deno), set("VL_DENO_FLAGS", "")],
+    )
+    expectEq("exit code", r.code, 1)
+    expectEq("stdout", r.out, "")
+    expectHas("stderr", r.err, "`__fs_read__` needs --allow-read, which $VL_DENO_FLAGS withholds")
+  } else if required("deno") {
+    fail("deno is required ($VL_ENGINE_REQUIRE) and is not installed")
+  } else {
+    print("[vl-engine] deno is not installed — its permission row is skipped, not passed")
+  }
+})
+
+it("vl run --engine: --shared-memory and an unknown engine are refused at launch", () => {
+  const dir = scratchDir("engine-launch")
+  writeOrFail(dir + "/p.vl", "print(1)\n")
+  const flags: string[][] = [["--engine=node", "--shared-memory=2"], ["--engine=rhino"]]
+  const wants: string[] = [
+    "`--shared-memory` builds a module that runs on wasmtime only",
+    "--engine takes wasmtime, node, bun, deno or js",
+  ]
+  for i in 0 until flags.length {
+    const args: string[] = ["run"]
+    for f in flags[i] { args.push(f) }
+    args.push(dir + "/p.vl")
+    args.push("--compiler")
+    args.push(env("VL_COMPILER_WASM"))
+    const r = run(args, [])
+    expectEq("exit code of " + join(flags[i], " "), r.code, 2)
+    expectHas("stderr of " + join(flags[i], " "), r.err, wants[i])
+  }
+})
+
+it("vl run --engine: a floor program prints and exits as it does on wasmtime, on each engine", () => {
+  const dir = scratchDir("engine-floor")
+  const go = (engine: string, edits: EnvOverride[]): Ran => {
+    const work = dir + "/work-" + engine
+    makeDir(work)
+    const all: EnvOverride[] = [set("VL_ENGINE_TEST", "yes")]
+    for e in edits { all.push(e) }
+    return run(
+      [
+        "run", "--engine=" + engine, "--extern", "seed=42", "--extern", "ratio=0.25",
+        fixture("floor.vl"), "--compiler", env("VL_COMPILER_WASM"), "--", work,
+      ],
+      all,
+    )
+  }
+  const want = go("wasmtime", [])
+  expectEq("wasmtime exit code", want.code, 3)
+  eachEngine("parity", (engine: string, bin: string) => {
+    const got = go(engine, [set(engineVar(engine), bin)])
+    expectEq(engine + " stdout (stderr: " + got.err + ")", got.out, want.out)
+    expectEq(engine + " exit code", got.code, want.code)
+  })
+})
+
+it("vl run --engine=deno: a trap prints wasmtime's cause and the source line that trapped", () => {
+  const deno = onPath("deno")
+  if deno is string {
+    const dir = scratchDir("engine-trap")
+    writeOrFail(
+      dir + "/trap.vl",
+      "function boom(xs: i32[], i: i32): i32 {\n  return xs[i]\n}\nprint(1)\nprint(boom([1, 2], 5))\n",
+    )
+    const r = run(
+      ["run", "--engine=deno", dir + "/trap.vl", "--compiler", env("VL_COMPILER_WASM")],
+      [set("VL_DENO", deno)],
+    )
+    expectEq("exit code", r.code, 1)
+    expectEq("stdout", r.out, "1\n")
+    expectHas("stderr", r.err, "wasm trap: out of bounds array access")
+    expectHas("stderr", r.err, "trap.vl:2:10  in `boom`")
+  } else if required("deno") {
+    fail("deno is required ($VL_ENGINE_REQUIRE) and is not installed")
+  } else {
+    print("[vl-engine] deno is not installed — its trap row is skipped, not passed")
+  }
+})
+
+it("vl run --engine: a program with recursive types crosses u8[] on each engine", () => {
+  const dir = scratchDir("engine-rec")
+  eachEngine("recursive-types", (engine: string, bin: string) => {
+    const r = run(
+      [
+        "run", "--engine=" + engine, fixture("recursive.vl"), "--compiler",
+        env("VL_COMPILER_WASM"), "--", dir + "/" + engine + ".txt",
+      ],
+      [set(engineVar(engine), bin)],
+    )
+    expectEq(engine + " stdout (stderr: " + r.err + ")", r.out, "false\nrec 6 3\n")
+    expectEq(engine + " exit code", r.code, 0)
+  })
+})
+
+// A program whose floor rows only take a `u8[]` (no row hands one back) still has the helpers the
+// JS loader reads a `u8[]` through: the trigger reads parameters as well as results.
+it("vl run --engine: a program that only writes through the floor runs on each engine", () => {
+  const dir = scratchDir("engine-write")
+  eachEngine("write-only", (engine: string, bin: string) => {
+    const out = dir + "/" + engine + "-w.txt"
+    writeOrFail(
+      dir + "/w.vl",
+      "import { writeTextFile, IoError } from \"std:fs\"\nprint(writeTextFile(\"" + out + "\", \"w\") is IoError)\n",
+    )
+    const r = run(
+      ["run", "--engine=" + engine, dir + "/w.vl", "--compiler", env("VL_COMPILER_WASM")],
+      [set(engineVar(engine), bin)],
+    )
+    expectEq(engine + " stdout (stderr: " + r.err + ")", r.out, "false\n")
+    expectEq(engine + " exit code", r.code, 0)
+    expectEq(engine + " file", readOrFail(out), "w")
+  })
+})
+
+it("vl run --batch --engine=deno: each case's .out and .err agree with wasmtime's batch", () => {
+  const deno = onPath("deno")
+  if deno is string {
+    const dir = scratchDir("engine-batch")
+    writeOrFail(dir + "/a.vl", "print(1)\nprint(\"two\")\n")
+    writeOrFail(dir + "/b.vl", "const xs: i32[] = [1]\nprint(0)\nprint(xs[3])\n")
+    for face in ["wasmtime", "deno"] {
+      const r = run(
+        [
+          "run", "--batch", "--engine=" + face, "--out-dir", dir + "/" + face,
+          dir + "/a.vl", dir + "/b.vl", "--compiler", env("VL_COMPILER_WASM"),
+        ],
+        [set("VL_DENO", deno)],
+      )
+      expectEq(face + " batch exit code (stderr: " + r.err + ")", r.code, 0)
+    }
+    for name in ["a.vl", "b.vl"] {
+      expectEq(name + ".out", readOrFail(dir + "/deno/" + name + ".out"), readOrFail(dir + "/wasmtime/" + name + ".out"))
+      expectEq(
+        name + ".err exists",
+        pathExists(dir + "/deno/" + name + ".err") == true,
+        pathExists(dir + "/wasmtime/" + name + ".err") == true,
+      )
+    }
+    expectEq("b.vl traps", pathExists(dir + "/deno/b.vl.err") == true, true)
+    expectHas("b.vl.err", readOrFail(dir + "/deno/b.vl.err"), "wasm trap: out of bounds array access")
+  } else if required("deno") {
+    fail("deno is required ($VL_ENGINE_REQUIRE) and is not installed")
+  } else {
+    print("[vl-engine] deno is not installed — its batch row is skipped, not passed")
+  }
+})
