@@ -273,7 +273,7 @@ import {
 import { recHeldDecl, recInferredFnOf } from "./check_rec_fresh"
 import { recSolePinArg } from "./check_record_origins"
 import { recFnValueLeaves } from "./check_type_shape"
-import { parenPeelIx } from "./check_places"
+import { nullTestOperandOf, parenPeelIx } from "./check_places"
 import { tyClosedGivenTags } from "./check_fn_tag_facts"
 import {
   elabCallD,
@@ -336,6 +336,7 @@ import {
   elabSnapDeclare,
   elabSnapIx,
   elabSnapKey,
+  elabSnapUndeclare,
   elabTyClosed,
   elabUnboundCallD,
   elabUnboundCallFrom,
@@ -4371,6 +4372,7 @@ function elabSubtreeReads(ix: i32, name: string): boolean {
   let cur = ix
   while cur >= 0 {
     if tyMentionsTyVarNamed(nodeTyIxOf(cur), name) { return true }
+    if tyMentionsTyVarNamed(narrowedFromTyOf(cur), name) { return true }
     const row = callBindRowOf(cur)
     if row >= 0 {
       for t in callBindTysAt(row) {
@@ -4722,10 +4724,8 @@ function elabOneAt(k: i32) {
     // An encloser that is only a hole has its view keyed apart (`elabNestNote`).
     if snap < 0 { snap = elabSnapIx.get(elabSnapKey(-2, decl)) ?? -1 }
   }
-  if snap >= 0 {
-    pushScope(-1)
-    elabSnapDeclare(snap)
-  }
+  if snap >= 0 { pushScope(-1) }
+  elabSnapDeclare(snap)
   const savedKey = elabCapKey
   elabCapKeySet(k)
   const savedEntries = elabCapEntryParamsSwap(entryParams)
@@ -4776,6 +4776,7 @@ function elabOneAt(k: i32) {
   cbExpTruncate(cbm)
   elabCapKeySet(savedKey)
   elabCapEntryParamsSwap(savedEntries)
+  elabSnapUndeclare()
   if snap >= 0 { popScope() }
   cstrOwnerStack.pop()
   curFnDeclIx = savedFn
@@ -7727,11 +7728,12 @@ function elabEnclOwning(decl: i32, pd: i32): i32 {
 function elabMintHandedIn(ix: i32, p: i32, decl: i32, k: i32, sc: i32) {
   if ix < 0 || ix >= P.nodes.length { return 0 }
   const xn = nodeAt(ix)
-  // A list's length reads no element.
+  // A list's length, or a test against `null`, reads no member.
   const pn = if p >= 0 { nodeAt(p) } else { nodeAt(ix) }
   if xn is Ident && pn is Member && pn.memObj == ix && pn.memProp == "length" {
     return 0
   }
+  if xn is Ident && p >= 0 && nullTestOperandOf(p) == ix { return 0 }
   if xn is Ident {
     const pd = identDeclOf(ix)
     const dn = nodeAt(decl)

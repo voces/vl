@@ -1,0 +1,421 @@
+// Every emitted getter body keeps the contract the checker promised (property-access-design.md
+// §D3a-contract).
+//
+// The checker admits a getter body by reading its SOURCE; the promise is about its LOWERING. The
+// two drifted three times in the first review (D2061, D2062, D2063). This suite builds every
+// run-fixture under `tests/cases/getters/` and a program reading std:simd's four lane getters,
+// disassembles each module, and holds each getter's function body, and every body it reaches
+// through direct calls, to the promise: no `loop`, no `struct.new`/`array.new*`, no
+// `array.copy`/`array.fill` or `memory.copy`/`memory.fill` (their work scales with the length), no
+// indirect call, no call of a host import, and no call back into a function already on the path. A
+// getter may call ordinary functions whose summary qualifies (D2136), so the helpers are held to
+// the same scan; a leaf the contract admits (`__str_eq__`, which the checker charges a literal's
+// length) is not entered. A control program's method is held to the same scan and must be flagged,
+// directly and through the helper it calls, so a scan that stopped seeing an opcode or a call edge
+// cannot pass quietly.
+//
+// What it cannot see: HOW LONG a `__str_eq__` call walks; the step cost of a string compare is
+// graded only by the checker fixtures. A trap arm (a `then` that prints the trap message through
+// `__print_*` helpers and ends in `unreachable`) is stripped before the scan: a getter may trap.
+
+import { fail, it } from "std:test"
+import { IoError, listDir } from "std:fs"
+import { sorted } from "std:array"
+import {
+  endsWith,
+  indexOfFrom,
+  join,
+  startsWith,
+  startsWithAt,
+  trimEnd,
+} from "std:str"
+import {
+  binaryen,
+  build,
+  mustRun,
+  readOrFail,
+  scratchDir,
+  writeOrFail,
+} from "../vl/support/harness"
+import { Fn, bodyOf, functionsOf, isSpace, nonSpaceEnd } from "./support/fns"
+
+const CASES = "tests/cases/getters"
+
+// The helpers a getter body may call: each is bounded by what the checker charged for it.
+function isLeaf(fn: string): boolean { return fn == "__str_eq__" }
+
+const SIMD_PROGRAM = "import { f32x4 } from \"std:simd\"\nconst v = f32x4(1.0, 2.0, 3.0, 4.0)\nprint(v.x + v.y + v.z + v.w)\n"
+
+// A method that loops, allocates and calls a user function that loops: the scan must flag the
+// method's loop and allocation, and the helper's loop through the call edge.
+const CONTROL_PROGRAM = "type P = { a: i32 }\ntype C = new i32\nfunction helper(n: i32): i32 {\n  let k = n\n  while k > 9 { k = k - 1 }\n  return k\n}\nfunction spin(self: C): i32 {\n  let s = 0\n  while s < (self as! i32) { s = s + 1 }\n  const p: P = { a: helper(s) }\n  return p.a\n}\nprint((3 as! C).spin())\n"
+
+type Getter = { recv: string, prop: string }
+
+function isWord(c: i32): boolean {
+  return (c >= 48 && c <= 57)
+    || (c >= 65 && c <= 90)
+    || (c >= 97 && c <= 122)
+    || c == 95
+}
+
+function skipSpace(s: string, at: i32): i32 {
+  let i = at
+  while i < s.length && isSpace(s[i]) { i = i + 1 }
+  return i
+}
+
+function wordEnd(s: string, at: i32): i32 {
+  let i = at
+  while i < s.length && isWord(s[i]) { i = i + 1 }
+  return i
+}
+
+// The `(receiver, property)` pairs a source declares with `get p(self: T)`.
+function gettersOf(src: string): Getter[] {
+  const out: Getter[] = []
+  let from = 0
+  while true {
+    const k = indexOfFrom(src, "get", from)
+    if k < 0 { break }
+    from = k + 1
+    if k > 0 && isWord(src[k - 1]) { continue }
+    let i = skipSpace(src, k + 3)
+    if i == k + 3 { continue }
+    const pe = wordEnd(src, i)
+    if pe == i { continue }
+    const prop = src.slice(i, pe)
+    i = skipSpace(src, pe)
+    if !startsWithAt(src, "(", i) { continue }
+    i = skipSpace(src, i + 1)
+    if !startsWithAt(src, "self", i) { continue }
+    i = skipSpace(src, i + 4)
+    if !startsWithAt(src, ":", i) { continue }
+    i = skipSpace(src, i + 1)
+    const re = wordEnd(src, i)
+    if re == i { continue }
+    const recv = src.slice(i, re)
+    i = skipSpace(src, re)
+    if !startsWithAt(src, ")", i) { continue }
+    out.push({ recv, prop })
+  }
+  return out
+}
+
+// The function names that are getter `T.p`'s instances: `T.p` then `@` or `$`.
+function isGetterFn(fn: string, getters: Getter[]): boolean {
+  for g in getters {
+    const head = g.recv + "." + g.prop
+    if startsWith(fn, head + "@") || startsWith(fn, head + "$") { return true }
+  }
+  return false
+}
+
+// The names a `(call $name` form calls in `s` (a plain call only, the name running to the next
+// space), in order.
+function plainCalls(s: string): string[] {
+  const out: string[] = []
+  let at = indexOfFrom(s, "(call $", 0)
+  while at >= 0 {
+    out.push(s.slice(at + 7, nonSpaceEnd(s, at + 7)))
+    at = indexOfFrom(s, "(call $", at + 7)
+  }
+  return out
+}
+
+function isReason(c: string): boolean {
+  return startsWith(c, "__print_") || c == "__as_fail__"
+}
+
+// `body` with every trap arm removed: a `(then ...)` whose last form is `(unreachable)` and whose
+// only calls are to the `__print_*` trap-message helpers or `__as_fail__`, or one whose only call
+// is `__as_fail__` (an integral `as!`, which then traps at its conversion).
+function stripTrapArms(body: string): string {
+  let out = body
+  let from = 0
+  while true {
+    const at = indexOfFrom(out, "(then", from)
+    if at < 0 { return out }
+    let depth = 0
+    let end = at
+    while end < out.length {
+      if out[end] == 40 {
+        depth = depth + 1
+      } else if out[end] == 41 {
+        depth = depth - 1
+        if depth == 0 { break }
+      }
+      end = end + 1
+    }
+    const arm = out.slice(at, end + 1)
+    const inner = trimEnd(arm.slice(0, arm.length - 1))
+    const calls = plainCalls(arm)
+    let allReason = true
+    for c in calls {
+      if !isReason(c) { allReason = false }
+    }
+    const asFailOnly = calls.length == 1 && calls[0] == "__as_fail__"
+    if (endsWith(inner, "(unreachable)") && allReason) || asFailOnly {
+      out = out.slice(0, at) + out.slice(end + 1, out.length)
+    } else {
+      from = at + 1
+    }
+  }
+}
+
+// The first of `needles` in `s` as an index and the needle, `-1` for none (the leftmost wins).
+function firstOf(s: string, needles: string[]): i32 {
+  let best = -1
+  for n in needles {
+    const k = indexOfFrom(s, n, 0)
+    if k >= 0 && (best < 0 || k < best) { best = k }
+  }
+  return best
+}
+
+function hasWord(s: string, head: string): boolean {
+  let at = indexOfFrom(s, head, 0)
+  while at >= 0 {
+    const e = at + head.length
+    if e >= s.length || !isWord(s[e]) { return true }
+    at = indexOfFrom(s, head, at + 1)
+  }
+  return false
+}
+
+// What a body does that the contract forbids, one entry per fact.
+function violations(body: string): string[] {
+  const bad: string[] = []
+  if hasWord(body, "(loop") { bad.push("a loop") }
+  const a = firstOf(body, ["(struct.new", "(array.new"])
+  if a >= 0 {
+    const head = if startsWithAt(body, "(struct.new", a) { "(struct.new" } else { "(array.new" }
+    const e = wordEnd(body, a + head.length)
+    bad.push("an allocation (" + body.slice(a + 1, e) + ")")
+  }
+  // One instruction each, but their work scales with the length operand.
+  let bulk = -1
+  let bulkHead = ""
+  for h in ["(array.copy", "(array.fill", "(memory.copy", "(memory.fill"] {
+    let at = indexOfFrom(body, h, 0)
+    while at >= 0 {
+      const e = at + h.length
+      if e >= body.length || !isWord(body[e]) {
+        if bulk < 0 || at < bulk {
+          bulk = at
+          bulkHead = h
+        }
+        break
+      }
+      at = indexOfFrom(body, h, at + 1)
+    }
+  }
+  if bulk >= 0 {
+    bad.push("a length-scaled " + bulkHead.slice(1, bulkHead.length))
+  }
+  const ind = firstOf(
+    body,
+    [
+      "(call_ref", "(call_indirect", "(return_call_ref",
+      "(return_call_indirect",
+    ],
+  )
+  if ind >= 0 {
+    let e = ind + 1
+    while e < body.length && (isWord(body[e])) { e = e + 1 }
+    // The alternation stops at `call_ref` or `call_indirect`, whatever follows.
+    let name = body.slice(ind + 1, e)
+    if startsWith(name, "return_call_ref") {
+      name = "return_call_ref"
+    } else if startsWith(name, "return_call_indirect") {
+      name = "return_call_indirect"
+    } else if startsWith(name, "call_ref") {
+      name = "call_ref"
+    } else if startsWith(name, "call_indirect") {
+      name = "call_indirect"
+    }
+    bad.push("an indirect call (" + name + ")")
+  }
+  return bad
+}
+
+// The functions a body calls directly; a tail call (`return_call`) is still a direct call.
+function directCalls(body: string): string[] {
+  const out: string[] = []
+  let i = 0
+  while i < body.length {
+    if body[i] == 40 {
+      if startsWithAt(body, "(call $", i) {
+        const e = nonSpaceEnd(body, i + 7)
+        out.push(body.slice(i + 7, e))
+        i = e
+        continue
+      }
+      if startsWithAt(body, "(return_call $", i) {
+        const e = nonSpaceEnd(body, i + 14)
+        out.push(body.slice(i + 14, e))
+        i = e
+        continue
+      }
+    }
+    i = i + 1
+  }
+  return out
+}
+
+function hasName(xs: string[], x: string): boolean {
+  for y in xs {
+    if y == x { return true }
+  }
+  return false
+}
+
+// Every violation in function `start` and in each function it reaches through direct calls,
+// prefixed by the path that reached it. A callee that is not a function of the module is a host
+// import; a callee already on the path is recursion.
+function visit(
+  fn: string,
+  path: string[],
+  fns: Fn[],
+  done: string[],
+  bad: string[],
+) {
+  const nodes = path.slice(0, path.length)
+  nodes.push("$" + fn)
+  const where = join(nodes, " → ")
+  const body = bodyOf(fns, fn)
+  if body is null {
+    bad.push(where + ": a call of a host import")
+    return
+  }
+  if hasName(done, fn) { return }
+  done.push(fn)
+  const stripped = stripTrapArms(body)
+  for v in violations(stripped) { bad.push(where + ": " + v) }
+  for callee in directCalls(stripped) {
+    if isLeaf(callee) { continue }
+    if callee == fn || hasName(path, "$" + callee) {
+      bad.push(where + ": a call back to $" + callee)
+      continue
+    }
+    visit(callee, nodes, fns, done, bad)
+  }
+}
+
+function reachViolations(start: string, fns: Fn[]): string[] {
+  const bad: string[] = []
+  visit(start, [], fns, [], bad)
+  return bad
+}
+
+// The `wasm-dis` listing of `src` built with names.
+function disOf(dir: string, src: string, name: string): string {
+  const out = build(src, dir + "/" + name + ".wasm", ["--names"])
+  return mustRun(binaryen("wasm-dis"), [out])
+}
+
+// Builds `src` and counts the getter functions it holds and every violation they carry.
+type Scan = { seen: i32, bad: string[] }
+
+function scan(src: string, name: string, getters: Getter[]): Scan {
+  const dir = scratchDir("getter-shape-" + name)
+  const fns = functionsOf(disOf(dir, src, name))
+  let seen = 0
+  const bad: string[] = []
+  for f in fns {
+    if !isGetterFn(f.name, getters) { continue }
+    seen = seen + 1
+    for v in reachViolations(f.name, fns) { bad.push(v) }
+  }
+  return { seen, bad }
+}
+
+function runFixtures(): string[] {
+  const names = listDir(CASES)
+  if names is IoError { fail("could not list " + CASES + ": " + names.msg) }
+  const out: string[] = []
+  for n in sorted(names, less) {
+    if endsWith(n, ".vl")
+      && startsWith(readOrFail(CASES + "/" + n), "// @run") {
+      out.push(n)
+    }
+  }
+  return out
+}
+
+function less(a: string, b: string): boolean { return a < b }
+
+for name in runFixtures() {
+  it("getter body shape: \{name}", () => {
+    const path = CASES + "/" + name
+    const getters = gettersOf(readOrFail(path))
+    const r = scan(path, name.slice(0, name.length - 3), getters)
+    if getters.length > 0 && r.seen == 0 {
+      fail("\{name}: declares \{getters.length} getter(s) and none was found")
+    }
+    if r.bad.length > 0 {
+      fail("\{name}: a getter body breaks the contract:\n" + join(r.bad, "\n"))
+    }
+  })
+}
+
+it("getter body shape: std:simd lane getters", () => {
+  const dir = scratchDir("getter-simd")
+  writeOrFail(dir + "/simd.vl", SIMD_PROGRAM)
+  const getters = gettersOf(readOrFail("std/simd.vl"))
+  const r = scan(dir + "/simd.vl", "simd", getters)
+  if r.seen != 4 {
+    fail("std:simd: want the 4 lane getters emitted, saw \{r.seen}")
+  }
+  if r.bad.length > 0 {
+    fail("std:simd: a lane getter breaks the contract:\n" + join(r.bad, "\n"))
+  }
+})
+
+// Strips a trailing ` (...)` from a violation, as the control compares the plain claims.
+function plain(v: string): string {
+  const at = indexOfFrom(v, " (", 0)
+  if at >= 0 && endsWith(v, ")") { return v.slice(0, at) }
+  return v
+}
+
+it(
+  "getter body shape: the scan flags a looping, allocating, calling body (control)",
+  () => {
+    const dir = scratchDir("getter-control")
+    writeOrFail(dir + "/control.vl", CONTROL_PROGRAM)
+    // Scan `spin` as though it were a getter of `C`.
+    const fns = functionsOf(disOf(dir, dir + "/control.vl", "control"))
+    let spin = ""
+    for f in fns {
+      if spin == "" && startsWith(f.name, "spin") { spin = f.name }
+    }
+    if spin == "" { fail("control: no $spin function") }
+    const got: string[] = []
+    for v in reachViolations(spin, fns) { got.push(plain(v)) }
+    for want in ["a loop", "an allocation"] {
+      if !hasName(got, "$" + spin + ": " + want) {
+        fail(
+          "control: want \"\{want}\" flagged in $spin, got ["
+            + join(got, " | ")
+            + "]",
+        )
+      }
+    }
+    let helperLoop = false
+    for v in got {
+      const k = indexOfFrom(v, "→ $helper", 0)
+      if k >= 0 && endsWith(v, ": a loop") {
+        const mid = v.slice(k + 9, v.length - 8)
+        if nonSpaceEnd(mid, 0) == mid.length { helperLoop = true }
+      }
+    }
+    if !helperLoop {
+      fail(
+        "control: want helper's loop flagged through the call, got ["
+          + join(got, " | ")
+          + "]",
+      )
+    }
+  },
+)

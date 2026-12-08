@@ -30,8 +30,10 @@ hunks=$(git diff -U0 "$base" "$head" -- 'compiler/*.vl' | grep -E '^[-+]' | grep
 while IFS=$'\t' read -r pre hre glob; do
   case "$pre" in ''|'#'*) continue ;; esac
   hit=0
-  if [ "$pre" != - ] && printf '%s\n' "$paths" | grep -qE "$pre"; then hit=1; fi
-  if [ "$hre" != - ] && [ -n "$hunks" ] && printf '%s\n' "$hunks" | grep -qE "$hre"; then hit=1; fi
+  # A here-string, not a pipe: under pipefail `grep -q` quitting early SIGPIPEs the writer and
+  # reads as a miss.
+  if [ "$pre" != - ] && grep -qE "$pre" <<<"$paths"; then hit=1; fi
+  if [ "$hre" != - ] && [ -n "$hunks" ] && grep -qE "$hre" <<<"$hunks"; then hit=1; fi
   [ "$hit" = 1 ] || continue
   for t in "$dir"/$glob.matrix.vl; do
     [ -e "$t" ] && stems=$(printf '%s\n%s' "$stems" "$(basename "$t" .matrix.vl)")
