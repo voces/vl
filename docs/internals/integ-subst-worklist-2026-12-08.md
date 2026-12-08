@@ -139,3 +139,17 @@ d18424_result_pushed_f64 d18424_result_pushed_string d18424_two_calls_two_types
 d18676_recursive_member_hole_param d3469_closure_field d3469_nonnull_closure d3469_set_body 
 d3469_witness dord004 dord010 lt_r2c_021 lt_r2c_104 lt_r2c_105 
 ```
+
+## F1 closed, 2026-12-08 (head ee26c824b6)
+
+Every F1 regress cell runs. That covers d17974, d17997, d17679, d15221, d18022 and d18037, and
+`lt_r2a_045/066/067/053/054/055`. The mechanism is in [`inst`](../architecture/inst/README.md), How
+it works. `regress.vl` loses 44 classes (was 121). Two of them are clause 1: `lt_r2a_002/009`,
+function identity through a type parameter, which is F3. The corpus oracle fails on 86 cases
+(was 250).
+
+Still open: `a4_f4a`/`a4_f4e` are a hole lambda returned by a call and keyed only by a later
+call through its binding (F3). `d16279_witness`/`d16279_bound_index` run on F1 alone and refuse
+in `monomorphize` once FNREP R3a is merged; that is an interaction, unowned. Reads derived from a
+`$rep.` storage parameter (`q[0]` typed at the declared element, `closures/readonly-fn-list-*`)
+are unowned.
