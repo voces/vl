@@ -561,6 +561,7 @@ function repKeyMemoSync() {
     // so the two can never disagree about which generation they are in.
     hcCanonMemo = []
     hcRowMemo = []
+    hcStoreMemo = []
   }
   return 0
 }
@@ -594,17 +595,17 @@ function repFieldLitAsSet(ty: i32): i32[] {
   return out
 }
 
-// Which equivalence a rep key renders: `canon` the full structural key; `elem` the ref-list
-// element key (leaf lists folded to one token each, a declared struct nominal); `mv` the
-// map-value key, structural with no leaf fold and an integer literal union as its base; `row`
-// is `canon` with every function type keyed as its one closure cell, a struct row's identity.
-type RepKeyMode = "canon" | "elem" | "mv" | "row"
+// Which equivalence a rep key renders: `canon` structural; `elem` the ref-list element key; `mv`
+// the map-value key; `row` a struct row's identity, a closure keyed as one cell; `store` is
+// `canon` but a tagged set's function keys as its stored `i32` id, as `row` and `mv` key it, so a
+// row's list and map fields key by storage at every depth.
+type RepKeyMode = "canon" | "elem" | "mv" | "row" | "store"
 
 // Whether `mode` is the full structural key: it expands a declared struct, softens a
 // literal-union field to its base, and keys a bare literal as its base scalar.
 function repKeyIsCanon(mode: RepKeyMode): boolean {
   match mode {
-    "canon" | "row" => {
+    "canon" | "row" | "store" => {
       return true
     }
     "elem" | "mv" => {
@@ -617,7 +618,7 @@ function repKeyIsCanon(mode: RepKeyMode): boolean {
 // whose slot is named by the map a Set value is stored as.
 function repKeyFoldsSet(mode: RepKeyMode): boolean {
   match mode {
-    "canon" | "row" | "mv" => {
+    "canon" | "row" | "mv" | "store" => {
       return true
     }
     "elem" => {
@@ -632,7 +633,7 @@ function repKeyFoldsLeafList(mode: RepKeyMode): boolean {
     "elem" => {
       return true
     }
-    "canon" | "mv" | "row" => {
+    "canon" | "mv" | "row" | "store" => {
       return false
     }
   }
@@ -781,7 +782,7 @@ function repKeyOf(ty: i32, mode: RepKeyMode): string {
 
 function repKeyStackOf(mode: RepKeyMode): i32[] {
   match mode {
-    "canon" => {
+    "canon" | "store" => {
       return repKeyStack
     }
     "elem" => {
@@ -809,7 +810,7 @@ function repKeyMemoGet(ty: i32, mode: RepKeyMode): string {
       if ty < repElemMemo.length { return repElemMemo[ty] }
       return ""
     }
-    "mv" | "row" => {
+    "mv" | "row" | "store" => {
       return ""
     }
   }
@@ -825,7 +826,7 @@ function repKeyMemoPut(ty: i32, mode: RepKeyMode, s: string) {
       while repElemMemo.length <= ty { repElemMemo.push("") }
       repElemMemo[ty] = s
     }
-    "mv" | "row" => {}
+    "mv" | "row" | "store" => {}
   }
   return 0
 }
@@ -1513,6 +1514,7 @@ export function hcReset() {
   // holds them as indices; both would index the previous space's rows if not cleared here.
   hcCanonMemo = []
   hcRowMemo = []
+  hcStoreMemo = []
   hcElemMemo = []
   hcMvMemo = []
   hcImpure = 0
@@ -1572,6 +1574,8 @@ let hcMvMemo: i32[] = []
 const hcMvStack: i32[] = []
 let hcRowMemo: i32[] = []
 const hcRowStack: i32[] = []
+let hcStoreMemo: i32[] = []
+const hcStoreStack: i32[] = []
 
 export function repCanonId(ty: i32): i32 { return repIdOf(ty, "canon") }
 
@@ -1579,6 +1583,11 @@ export function repCanonId(ty: i32): i32 { return repIdOf(ty, "canon") }
 // it is stored as, so records apart only in a function field's type share one row. The row's
 // reader takes that field's type from the position, never from the row.
 export function repRowId(ty: i32): i32 { return repIdOf(ty, "row") }
+
+// Whether types `a` and `b` are one struct row identity, so one storage.
+export function repRowIdSame(a: i32, b: i32): boolean {
+  return repRowId(a) == repRowId(b)
+}
 
 // The order-free key behind `repRowId`: equal keys are one struct row identity.
 export function repRowKey(ty: i32): string { return repKeyOf(ty, "row") }
@@ -1669,6 +1678,9 @@ function hcStackOf(mode: RepKeyMode): i32[] {
     "row" => {
       return hcRowStack
     }
+    "store" => {
+      return hcStoreStack
+    }
   }
 }
 
@@ -1696,6 +1708,11 @@ function hcMemoGet(ty: i32, mode: RepKeyMode): i32 {
       if ty < hcRowMemo.length { return hcRowMemo[ty] }
       return -1
     }
+    "store" => {
+      repKeyMemoSync()
+      if ty < hcStoreMemo.length { return hcStoreMemo[ty] }
+      return -1
+    }
   }
 }
 
@@ -1717,6 +1734,10 @@ function hcMemoPut(ty: i32, mode: RepKeyMode, r: i32) {
       while hcRowMemo.length <= ty { hcRowMemo.push(-1) }
       hcRowMemo[ty] = r
     }
+    "store" => {
+      while hcStoreMemo.length <= ty { hcStoreMemo.push(-1) }
+      hcStoreMemo[ty] = r
+    }
   }
   return 0
 }
@@ -1731,7 +1752,7 @@ function repIdGo(ty: i32, mode: RepKeyMode): i32 {
       return hcPrimId(t.primName)
     }
     TyObj => {
-      if repKeyIsCanon(mode) { return hcCanonObjId(t, mode, false) }
+      if repKeyIsCanon(mode) { return hcCanonObjId(t, mode) }
       const ds = if mode == "mv" { -1 } else { repSlotOfElemTy(ty, mode) }
       if ds >= 0 {
         const a: i32[] = []
@@ -1790,9 +1811,13 @@ function repIdGo(ty: i32, mode: RepKeyMode): i32 {
       return hcUnionId(t.uMembers, mode)
     }
     TyFunc => {
+      // A tagged set's function is stored as its member's `i32` id: so a map value holds it,
+      // and so a row keys it at every depth.
+      const stored = mode == "mv" || mode == "row" || mode == "store"
+      if stored && fnTagTyIsTagged(ty) && fnTagSetOfTy(ty) >= 0 {
+        return hcPrimId("i32")
+      }
       if mode == "row" { return internId(HC_FUNC, hcNoArgs, 2) }
-      // A map value holding a tagged set's ids stores them as i32s, the slot its spelling names.
-      if mode == "mv" && fnTagTyIsTagged(ty) { return hcPrimId("i32") }
       // `"(" + join(",", params) + ")=>" + ret` — ONE for the open paren; the closer is
       // inside the `")=>"` added below, so starting at 2 double-counts it.
       const a: i32[] = []
@@ -1847,7 +1872,7 @@ function repIdGo(ty: i32, mode: RepKeyMode): i32 {
 // `{a: i32, b: string}` and `{b: string, a: i32}` are one type and keying them by declaration
 // order minted two heap types for one shape. Field names are unique, so ordering by sid is a
 // bijection: it can merge twins and never collide distinct types.
-function hcCanonObjId(t: TyObj, mode: RepKeyMode, foldTagged: boolean): i32 {
+function hcCanonObjId(t: TyObj, mode: RepKeyMode): i32 {
   const sortedSid: i32[] = []
   const sortedIx: i32[] = []
   let si2 = 0
@@ -1877,23 +1902,13 @@ function hcCanonObjId(t: TyObj, mode: RepKeyMode, foldTagged: boolean): i32 {
     const ft = hcRowFieldTy(repCanonFieldTy(t.objFieldTypes[fx]), mode)
     const asSet = repFieldLitAsSet(ft)
     const fm = hcRowFieldMode(ft, mode)
-    const c = if asSet.length > 0 { hcUnionId(asSet, fm) } else if foldTagged && hcHoldsTaggedLeaf(ft) { hcHeapLeafId(ft) } else if mode == "row" { hcRowHeldId(ft, fm) } else { repIdOf(ft, fm) }
+    const c = if asSet.length > 0 { hcUnionId(asSet, fm) } else { repIdOf(ft, fm) }
     a.push(sortedSid[i])
     a.push(c)
     len = len + t.objFieldNames[fx].length + 1 + internLen(c) + 1
     i = i + 1
   }
   return internId(HC_OBJ, a, len)
-}
-
-// A row field's id: a tagged function leaf, under list and nullable layers, keys as the `i32` id
-// it is stored as, so a row's identity is its storage and never names a set group. Any other
-// field is `repIdOf` in `fm`.
-function hcRowHeldId(ft: i32, fm: RepKeyMode): i32 {
-  if ft < 0 || ft >= T.tys.length || !hcHoldsTaggedLeaf(ft) {
-    return repIdOf(ft, fm)
-  }
-  return hcHeapLeafId(ft)
 }
 
 // The type a pin takes for a value of type `valTyIn` (-1 for none) at a row's type `rt`. A
@@ -1952,54 +1967,11 @@ function repTySetGroupsOf(tys: i32[], open: string, path: i32[]): string {
   return o
 }
 
-// `hcRowHeldId`'s storage twin: the tagged function leaf keys as the `i32` id it is stored as.
-function hcHeapLeafId(ft: i32): i32 {
-  const t = tyAt(ft)
-  if t is TyArray {
-    const a: i32[] = []
-    a.push(hcHeapLeafId(tyElemOf(t)))
-    return internId(HC_ARRAY, a, internLen(a[0]) + 2)
-  }
-  if t is TyNullable {
-    const a: i32[] = []
-    a.push(hcHeapLeafId(t.nInner))
-    return internId(HC_NUL, a, internLen(a[0]) + 1)
-  }
-  return hcPrimId("i32")
-}
-
-// A struct row type's heap identity: `repRowId`, with each tagged function leaf keyed as its
+// A struct row type's heap identity: `repRowId`, which keys each tagged function leaf as its
 // `i32` id, so rows apart only in the set group they hold share one heap type.
 function repHeapId(ty: i32): i32 {
   if ty < 0 || ty >= T.tys.length { return -1 }
-  const t = tyAt(ty)
-  if t is TyObj {
-    for f in t.objFieldTypes {
-      if hcHoldsTaggedLeaf(repCanonFieldTy(f)) {
-        return hcCanonObjId(t, "row", true)
-      }
-    }
-  }
   return repRowId(ty)
-}
-
-// Whether `ft` is a tagged function type under list and non-union nullable layers.
-function hcHoldsTaggedLeaf(ft: i32): boolean {
-  let c = ft
-  while c >= 0 && c < T.tys.length {
-    const t = tyAt(c)
-    if t is TyFunc { return fnTagTyIsTagged(c) && fnTagSetOfTy(c) >= 0 }
-    if t is TyArray {
-      c = tyElemOf(t)
-    } else if t is TyNullable
-      && !nhInnerOpen(t.nInner)
-      && !(tyAt(t.nInner) is TyUnion) {
-      c = t.nInner
-    } else {
-      return false
-    }
-  }
-  return false
 }
 
 // The type a record field is keyed by: a row keys a nullable record field as the record, since
@@ -2016,12 +1988,12 @@ function hcRowFieldTy(ft: i32, mode: RepKeyMode): i32 {
 }
 
 // The mode a record field is keyed in: a row keys its own fields, and a nested record's or a
-// union's, as a row, but a list's or a map's element by its canonical type, since a container's
-// value slot is interned per element type.
+// union's, as a row, but a list's or a map's element by its stored type (`store`), since a
+// container's value slot is interned per element type.
 function hcRowFieldMode(ft: i32, mode: RepKeyMode): RepKeyMode {
   if mode != "row" || ft < 0 || ft >= T.tys.length { return mode }
   const t = tyAt(ft)
-  if t is TyArray || t is TyMap { return "canon" }
+  if t is TyArray || t is TyMap { return "store" }
   return mode
 }
 

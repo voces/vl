@@ -210,6 +210,7 @@ import {
   repCanonId,
   repOfNodeAt,
   repOfTy,
+  repRowIdSame,
   repRowOfTyStruct,
   repSigKindOfTy,
   repSigSlotTokOfKind,
@@ -342,7 +343,7 @@ import {
   variantRowFieldTysSame,
   variantTagKey,
 } from "./emit_variant_sig"
-import { i32ListHas, strListIndexOf } from "./listutil"
+import { i32ListHas } from "./listutil"
 import { recordRowClassOf } from "./record_rows"
 import {
   memoKeyClear,
@@ -2429,7 +2430,7 @@ export function rlSlotOfRowTy(et: i32): i32 {
   let i = 0
   while i < rlElemTyIx.length {
     const ri = rlElemTyIx[i]
-    if tySameSealed(ri, et) || tyEqSealed(ri, et) && fnTagRepAgree(ri, et, []) {
+    if tySameSealed(ri, et) || tyEqSealed(ri, et) && repRowIdSame(ri, et) {
       return i
     }
     i = i + 1
@@ -2437,62 +2438,6 @@ export function rlSlotOfRowTy(et: i32): i32 {
   // A mixed-width integer literal union is stored at the row of its members' bases (D6460).
   const bases = intLitUnionBasesOf(et)
   return if bases.length > 1 { rlSlotOfUnionMembers(bases) } else { -1 }
-}
-
-// Whether types `a` and `b`, equal but for their function sets, agree at every function position
-// on whether it holds a tagged set's id or a closure, so one row's rep stores both (D15563).
-// `path` holds the types of `a`'s side it is inside: a recursive type met again agrees there.
-function fnTagRepAgree(a: i32, b: i32, path: i32[]): boolean {
-  if (
-    a < 0
-    || b < 0
-    || a >= T.tys.length
-    || b >= T.tys.length
-    || tyPathCycles(a, path)
-  ) {
-    return true
-  }
-  return fnTagRepAgreeAt(a, b, tyPathWith(a, path))
-}
-
-// One step of `fnTagRepAgree`.
-function fnTagRepAgreeAt(a: i32, b: i32, path: i32[]): boolean {
-  const x = tyAt(a)
-  const y = tyAt(b)
-  match x {
-    TyFunc => {
-      return fnTagTyIsTagged(a) == fnTagTyIsTagged(b)
-    }
-    TyArray => {
-      return y is TyArray && fnTagRepAgree(tyElemOf(x), tyElemOf(y), path)
-    }
-    TyNullable => {
-      return y is TyNullable && fnTagRepAgree(x.nInner, y.nInner, path)
-    }
-    TyMap => {
-      return y is TyMap && fnTagRepAgree(tyValOf(x), tyValOf(y), path)
-    }
-    TyObj => {
-      if !(y is TyObj) { return true }
-      let k = 0
-      while k < x.objFieldNames.length && k < x.objFieldTypes.length {
-        const j = strListIndexOf(y.objFieldNames, x.objFieldNames[k])
-        if (
-          j >= 0
-          && j < y.objFieldTypes.length
-          && !fnTagRepAgree(x.objFieldTypes[k], y.objFieldTypes[j], path)
-        ) {
-          return false
-        }
-        k = k + 1
-      }
-      return true
-    }
-    // A scalar, union or open type holds no set position this compares.
-    TyPrim | TyErr | TyUnion | TyVar | TyLit | TyNeg => {
-      return true
-    }
-  }
 }
 
 // Element type `et` at the type its ref-list row is minted under: a closure at its row's
@@ -3360,7 +3305,8 @@ function wsrKeyOf(ty: i32): string {
 }
 
 // The first struct row named by a whole record shape whose type is the record `ty` as `tyEq`
-// compares it, or -1. A literal field counts: a row stores it as the atom, `string` as a string.
+// compares it and whose storage is its (`repRowIdSame`), or -1. A literal field counts: a row stores
+// it as the atom, `string` as a string.
 export function wholeShapeRowOf(ty: i32): i32 {
   if wsrMut != tyEmitEpoch || wsrRen != tyVarRenames { wsrClear() }
   let lim = sNames.length
@@ -3386,7 +3332,7 @@ export function wholeShapeRowOf(ty: i32): i32 {
   }
   let r = wsrHead[wsrKeyOf(ty)] ?? -1
   while r >= 0 {
-    if tyEqSealed(sTyIx[r], ty) { return r }
+    if tyEqSealed(sTyIx[r], ty) && repRowIdSame(sTyIx[r], ty) { return r }
     r = wsrNext[r]
   }
   return -1

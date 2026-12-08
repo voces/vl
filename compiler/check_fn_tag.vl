@@ -281,7 +281,6 @@ import {
   fnTagArmsAtSet,
   fnTagArmsBoundIs,
   fnTagArmsBoundNote,
-  fnTagArmsBuilt,
   fnTagBindNote,
   fnTagCallArms,
   fnTagCallMsgAtOf,
@@ -452,14 +451,13 @@ export function fnTagDecide(rootIx: i32) {
   if !ftLate {
     ftRetryRefused = []
     ftFactDecided = []
-    ftNeverTagged = []
     ftLateRan = false
     ftCheckTagged = []
     ftFrozen = []
-    ftRecsCheck = 0
   }
   ftDecideRoot = rootIx
-  fnTagUndecide()
+  // A tag is never taken back: after the elaboration a decision only adds sets and arms.
+  if !ftLate { fnTagUndecide() }
   ftNestedJoinsFollow()
   ftLeafTys = Map()
   ftShapeBuilt = false
@@ -490,17 +488,12 @@ export function fnTagDecide(rootIx: i32) {
   // Sets of two or more first: a one-member set whose member is a leaf of one of their joins
   // follows that set's decision.
   const seen: i32[] = []
-  // After the elaboration, a set the check tagged keeps the check's plan, applied at the round's
-  // instance calls; a set a later round tagged is decided again each round.
+  // After the elaboration, a set an earlier decision tagged keeps its plan; only its arms are
+  // built, at the round's instance calls.
   if ftLate {
-    while ftRecs.length > ftRecsCheck { ftRecs.pop() }
-    const recs = ftRecs.slice(0, ftRecs.length)
-    for r in recs {
-      if r.s.length > 0 && !fnTagSetIsTagged(r.s[0]) {
-        for s0 in r.s { seen.push(s0) }
-        ftP = r
-        ftApply(rootIx, calls, mint)
-      }
+    for r in ftRecs {
+      for s0 in r.s { seen.push(s0) }
+      ftArmsAtInstances(r, mint)
     }
   }
   if !ftLate { ftRecs = [] }
@@ -832,6 +825,27 @@ export function fnTagDecide(rootIx: i32) {
   return 0
 }
 
+// Builds the arms of each set plan `r` tagged at the instance calls `mint` notes through it, and
+// its value arms.
+function ftArmsAtInstances(r: FtRec, mint: i32[]) {
+  let k = 0
+  while k < r.s.length {
+    const s = r.s[k]
+    const ds = fnTagMembers(s)
+    ftLeafTys[s] = r.leafTy[k]
+    for fr in mint {
+      if ftFactSetOf(fr) == s {
+        ftBuildArmsAt(ftFactCallOf(fr), s, ds, r.leafTy[k], ftFactRsOf(fr))
+      }
+    }
+    for vc in fnTagValueSites() {
+      ftBuildValueArms(vc, fnTagValueDstOf(vc), s, ds, r.leafTy[k])
+    }
+    k = k + 1
+  }
+  return 0
+}
+
 // The deliveries and their types the last decision saw.
 export let ftEscLast: i32[] = []
 export let ftEscTyLast: i32[] = []
@@ -840,56 +854,36 @@ export let ftEscDstLast: i32[] = []
 // Whether the decision is the one after the elaboration, and the sets the check's had tagged.
 export let ftLate = false
 export let ftWas: i32[] = []
-// The late tags a later round kept over a set it found partial.
+// The late tags a later round found partial; they stand, since a tag is never taken back (D17956).
 export let ftFrozen: i32[] = []
 
-// Decides again once the elaboration has noted each instance's calls through a set (`elabMintFacts`),
-// the check's sets kept: 0 when it tags no more sets, 1 when it tags more or builds arms, 10 more when it tags a
-// set the check refused with every call's facts (a second decider), 20 when an instance call
-// through a tagged set lacks an arm, 40 when one meets a key the check's facts lacked.
+// Decides the untagged sets again once the elaboration has noted each instance's calls through a
+// set (`elabMintFacts`), and builds the tagged sets' arms there: 0 when it tags no more sets, 1
+// when it does, 10 more when it tags a set the check refused with every call's facts (a second
+// decider), 20 when an instance call through a tagged set lacks an arm, 40 when one meets a key
+// the check's facts lacked. It only adds, so the elaboration's rounds converge.
 export function fnTagRedecide(rootIx: i32): i32 {
   ftWas = fnTagTaggedSets()
-  const never0 = ftNeverTagged.length
   if !ftLateRan {
     ftCheckTagged = ftWas
-    ftRecsCheck = ftRecs.length
     ftLateRan = true
   }
   ftLate = true
   const d0 = T.diags.length
-  const armed0 = fnTagArmsBuilt
   fnTagDecide(rootIx)
   ftLate = false
   while T.diags.length > d0 { T.diags.pop() }
-  const now = fnTagTaggedSets()
-  // A set the last round keyed tagged that this decision leaves a closure is never tagged again, so
-  // the next round keys it as the program ends with it, and the rounds cannot oscillate.
   for w in ftWas {
-    if !i32ListHas(now, w) { ftNeverTag(w, FT_NEVER_UNTAGGED) }
+    if mintSetPartial(w)
+      && !i32ListHas(ftCheckTagged, w)
+      && !i32ListHas(ftFrozen, w) {
+      ftFrozen.push(w)
+    }
   }
   if !ftFactsCoverInstances(mintFactRows()) { return 40 }
   if !ftArmsCovered(mintFactRows()) { return 20 }
   const second = if ftLateOutsideExclusions() >= 0 { 10 } else { 0 }
-  const fresh = ftNeverTagged.length > never0
-  // Arms this decision built for an instance's calls are walked, and their reach recorded, by the
-  // next elaboration.
-  const armed = fnTagArmsBuilt > armed0
-  return second
-    + (if now.length > ftWas.length || fresh || armed { 1 } else { 0 })
-}
-
-// Why a set is never tagged: the decision after an elaboration untagged it.
-const FT_NEVER_UNTAGGED = 1
-
-// The sets no later decision tags, each with the reason its producer gave; a fact only grows within
-// one compile, so the elaboration's rounds converge.
-export let ftNeverTagged: i32[] = []
-
-// Records that no decision tags set `s` again, for reason `why`; the one writer every producer calls.
-function ftNeverTag(s: i32, why: i32) {
-  if s < 0 || why <= 0 || i32ListHas(ftNeverTagged, s) { return 0 }
-  ftNeverTagged.push(s)
-  return 0
+  return second + (if fnTagTaggedSets().length > ftWas.length { 1 } else { 0 })
 }
 
 // The sets the check decided from the arrow rule's facts.
@@ -940,7 +934,7 @@ export let ftLateRan = false
 // One row per set the decisions after the elaboration tagged beyond the check's:
 // `tag <class> <members> why=<gate>`, the class `setBindTryClass`'s and the gate `ftRetryGate`'s,
 // read `fnrep …` where FNREP's re-type tagged it; then `freeze …` alike per such tag a later round
-// kept over a set it found partial.
+// found partial.
 export function fnTagLateRows(): string[] {
   const out: string[] = []
   if !ftLateRan { return out }
@@ -951,9 +945,7 @@ export function fnTagLateRows(): string[] {
       out.push(kind + ftLateRowOf(s))
     }
   }
-  for s in ftFrozen {
-    if i32ListHas(now, s) { out.push("freeze " + ftLateRowOf(s)) }
-  }
+  for s in ftFrozen { out.push("freeze " + ftLateRowOf(s)) }
   return out
 }
 
@@ -1121,7 +1113,7 @@ function ftTryWith(rootIx: i32, s: i32, calls: i32[], mint: i32[]) {
 }
 
 // A plan in progress, then one that tagged its sets, kept so the decision after the elaboration
-// applies the check's plans at the round's instance calls instead of planning their sets again.
+// builds their arms at the round's instance calls instead of planning them again.
 type FtRec = {
   // One planned set per row: its leaves and their ids, each member's leaf type, the joins
   // re-typed to it, the `let`s it is held by, and the list literals and `let`s it is held by.
@@ -1184,8 +1176,6 @@ export function ftRecNew(): FtRec {
 
 export let ftP: FtRec = ftRecNew()
 export let ftRecs: FtRec[] = []
-// How many of `ftRecs` the check's decision made.
-export let ftRecsCheck = 0
 
 // Tags the planned sets, builds their arms at `calls` and the instance calls of `mint`, and
 // stamps every holder and literal the plan wrote.
@@ -1980,14 +1970,7 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
   const ds = fnTagMembers(s)
   // A set tried for a holder called at two signatures holds ids only where no value of it is
   // delivered at a closed function type; a set the check tagged has its value arms from the check.
-  if (
-    ftLate
-    && mintMultiSigHas(s)
-    && !i32ListHas(ftCheckTagged, s)
-    && ftValueSiteOfSet(s)
-  ) {
-    return false
-  }
+  if (ftLate && mintMultiSigHas(s) && ftValueSiteOfSet(s)) { return false }
   // A member the elaboration closed at its delivery is built as a closure, so no id stands for it.
   if ftLate {
     for d in ds {
@@ -2156,13 +2139,8 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
     if ftFactSetOf(r) == s && !ftMintComplete(r, s) { return ftFactRefusal() }
   }
   // After the elaboration, a set the check left a closure is tagged only where every instance
-  // of a function calling through it binds it there. An earlier round's tag stands; one that
-  // stands over a set this round finds partial is a frozen decision (`fnTagLateRows`).
-  if ftLate && mintSetPartial(s) && !i32ListHas(ftCheckTagged, s) {
-    if !i32ListHas(ftWas, s) { return false }
-    if !i32ListHas(ftFrozen, s) { ftFrozen.push(s) }
-  }
-  if i32ListHas(ftNeverTagged, s) { return false }
+  // of a function calling through it binds it there.
+  if ftLate && mintSetPartial(s) { return false }
   ftP.s.push(s)
   ftP.leaves.push(leaves)
   ftP.ids.push(ids)

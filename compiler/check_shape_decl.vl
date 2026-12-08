@@ -2,8 +2,9 @@
 // which functions are shape functions, the form of each shape construct, and the detach that
 // keeps a shape body from every later pass. `shapeDeclsDetach` runs once per check, before any
 // pass reads a body: it binds the program once so a shape body's names resolve, resolves each
-// construct's subject, records its refusals, gives each function with a match, test or walk of
-// its own a stub body, and lowers every other shape construct to a recovery leaf.
+// construct's subject, records its refusals, gives a function with a walk, an `infer` pattern
+// or a bounded subject of its own a stub body (the others are checked at their template), and
+// lowers every shape construct but `finish` and `refuse` to a recovery leaf.
 // `shapeRefsRefuse` raises them on each pass. The parser's shape rows are the input, so a
 // program without one pays a length test. The per-instance expansion is not built (D18835).
 import {
@@ -76,9 +77,12 @@ const EMPTY_PAT_MSG = "`{}` is not a type pattern: use `record`"
 const WALK_FN_MSG = "a field walk's body holds no lambda or nested function"
 const NOT_BUILT_MSG = "shape functions are not built yet (D18835)"
 
-// The functions with a match, test or walk of their own (detached), and the generic functions
-// that pass their own type parameter to a shape function (kept, and checked as written).
+// The functions with a match, test or walk of their own, and the generic functions that pass
+// their own type parameter to a shape function (kept, and checked as written).
 let shapeFns: i32[] = []
+// The shape functions whose body this slice does not check yet: a walk, an `infer` pattern or a
+// bounded subject of their own keeps them detached, behind a stub body.
+let shapeStubbed: i32[] = []
 let shapePassers: i32[] = []
 // Per node, whether a detached body holds it, so the first bind's facts there are not read.
 let shapeDetached: boolean[] = []
@@ -88,6 +92,7 @@ let shapeDetached: boolean[] = []
 let shapeSubjDecl: i32[] = []
 let shapeSubjSlot: i32[] = []
 // The refusals found, in order, which `compiler/check_program.vl:shapeDeclRefusals` raises.
+export type ShapeRefusals = { msgs: string[], ats: i32[] }
 export let shapeErrMsg: string[] = []
 export let shapeErrAt: i32[] = []
 // Per shape row, whether a shape function's walk accounted for it.
@@ -107,6 +112,7 @@ let rsSlots: i32[] = []
 
 export function shapeDeclReset() {
   shapeFns = []
+  shapeStubbed = []
   shapePassers = []
   shapeDetached = []
   shapeSubjDecl = []
@@ -132,9 +138,9 @@ function shapeErr(msg: string, at: i32) {
 }
 
 // Finds every shape function, checks its declaration and the form of each shape construct, and
-// refuses each reference to a shape function. A function with a match, test or walk of its own
-// gets a stub body (`shapeStubBody`); every shape construct left outside one is refused where
-// it stands, and it and every `ShapeForm` are lowered to a recovery leaf.
+// refuses each reference to a shape function. One `shapeTplChecked` declines gets a stub body
+// (`shapeStubBody`); every shape construct left outside one is refused where it stands, and it
+// and every `ShapeForm` but a kept `finish` or `refuse` are lowered to a recovery leaf.
 export function shapeDeclsDetach(rootIx: i32) {
   shapeDeclReset()
   if shapeRowNode.length == 0 { return 0 }
@@ -176,7 +182,10 @@ export function shapeDeclsDetach(rootIx: i32) {
     const n = nodeAt(i)
     if n is FuncDecl && !shapeDetached[i] {
       if (ownRow[i] ?? -1) >= 0 {
-        shapeMarkDetached(n.fnBody)
+        if !shapeTplChecked(n.fnBody) {
+          shapeMarkDetached(n.fnBody)
+          shapeStubbed.push(i)
+        }
         shapeDeclCheck(n, i, ownRow)
         shapeFns.push(i)
       } else {
@@ -194,7 +203,7 @@ export function shapeDeclsDetach(rootIx: i32) {
   shapeUnownedRows()
   shapeRefsFind(refs, callOf)
   shapeFormsLower()
-  for f in shapeFns {
+  for f in shapeStubbed {
     const fd = nodeAt(f)
     if fd is FuncDecl {
       const value = shapeReturnsValue(fd)
@@ -207,6 +216,19 @@ export function shapeDeclsDetach(rootIx: i32) {
     }
   }
   return rootIx
+}
+
+// The refusals found, as messages then positions, kept across a restart's reset
+// (`shapeRefusalsRestore`): the detach that found them does not run again.
+export function shapeRefusalsHeld(): ShapeRefusals {
+  const r: ShapeRefusals = { msgs: shapeErrMsg, ats: shapeErrAt }
+  return r
+}
+
+export function shapeRefusalsRestore(r: ShapeRefusals) {
+  shapeErrMsg = r.msgs
+  shapeErrAt = r.ats
+  return 0
 }
 
 // The refusals `shapeDeclsDetach` found; returns how many the check raises.
@@ -315,6 +337,40 @@ function shapeResolve(ix: i32): i32 {
     return shapeResolve(n.ifElse)
   }
   for c in nodeChildren(ix) { shapeResolve(c) }
+  return 0
+}
+
+// Whether the shape function whose body is `body` is checked at its template in this slice: its
+// own constructs are type matches and tests over an unbounded type parameter, and `refuse`.
+function shapeTplChecked(body: i32): boolean {
+  const inBody: {[i32]: boolean} = Map()
+  shapeSubtreeMark(body, inBody)
+  let r = 0
+  while r < shapeRowNode.length {
+    if inBody[shapeRowNode[r]] ?? false {
+      const k = shapeRowKind[r]
+      if k == SHAPE_WALK
+        || k == SHAPE_REC
+        || k == SHAPE_FIELD
+        || k == SHAPE_INFER {
+        return false
+      }
+      const subj = k == SHAPE_MATCH || k == SHAPE_TEST
+      if subj
+        && shapeSubjSlot[r] >= 0
+        && fnTpBoundOf(shapeSubjDecl[r], shapeSubjSlot[r]) >= 0 {
+        return false
+      }
+    }
+    r = r + 1
+  }
+  return true
+}
+
+function shapeSubtreeMark(ix: i32, seen: {[i32]: boolean}): i32 {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  seen[ix] = true
+  for k in nodeChildren(ix) { shapeSubtreeMark(k, seen) }
   return 0
 }
 
@@ -731,7 +787,9 @@ function shapeFormsLower() {
     const at = shapeRowNode[r]
     if at >= 0 && at < P.nodes.length && nodeAt(at) is ShapeForm {
       const detached = at < shapeDetached.length && shapeDetached[at]
-      if shapeRowKind[r] != SHAPE_FINISH || detached { shapeLower(at) }
+      const kept = shapeRowKind[r] == SHAPE_FINISH
+        || shapeRowKind[r] == SHAPE_REFUSE
+      if !kept || detached { shapeLower(at) }
     }
     r = r + 1
   }

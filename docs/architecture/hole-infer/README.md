@@ -43,7 +43,15 @@ of its holes.
    over a kept-apart union, a recursion partner's call included, is checked at each pin. Beside a
    closed type, a join an earlier arm kept apart or another read off a parameter's hole counts as
    closed: `x.s`, `true` and `x.m * 2` are three members at every pin. Two bare parameter holes
-   are the hole-union view's, and two reads through the two sides of one `is` test are the guard
+   are the hole-union view's, a lambda's two included (`compiler/check_tp_join.vl:tpOpenJoin`,
+   `lambdaOwnHole`). In an arm join (`if`, `match`, a list literal's elements) a lambda's hole is
+   an implicit type parameter of that lambda, apart from a closed type at the top and from a
+   distinct hole at the top and under a list or record constructor
+   (`compiler/check_type_shape.vl:tyParamsPart`); outside an arm join (a record's field join, a
+   return set) a join of only a lambda's own holes is kept apart too (`tpOpenJoin`). Not yet: at a
+   brand and its base, a record field or a closure result the return set joins still reads as the
+   first binding at the pin, which emit then refuses; and a hole beside a closed type under a
+   constructor, whose kept-apart union emit does not yet lower for a declared function either. Two reads through the two sides of one `is` test are the guard
    view's (`readsOneTest`).
    The field demand of a read off a record `is` remainder goes to the hole the remainder narrows,
    so the call's argument check sees it member by member.
@@ -142,10 +150,14 @@ still answer part of a hole's type.
   literal holds its value there, else the pin joined with the literals' own type. Each literal
   takes its width at that join (`HD_LITW`, `dst`); the join reads its hole arm's value as a place
   read does, so a closed arm beside it is kept apart; in a return tail it stands for the arm
-  values seeded below it as one seed. A declared type parameter beside a literal is their written
-  union instead. Not yet one: a join whose non-literal values are two holes, such a join beside a
-  second hole arm, beside a recursive call's result, and the `??`, list and multi-`return` joins T3.6 also names; removed by
-  L2 S5's one join rule.
+  values seeded below it as one seed. A declared type parameter beside literals is their written
+  union of the parameter and each literal's width at it (`HD_LITW`, `dst`,
+  `compiler/check_num_adopt.vl:numLitParamJoin`), which re-joins at each pin as T3.6 joins the
+  literal there; a list literal of one parameter and bare numeric literals is written so. Not yet
+  one: a join whose non-literal values are two holes, such a join beside a second hole arm, beside
+  a recursive call's result; a declared parameter's value `if`, `match`, `??` and multi-`return`
+  joins with a literal, a list of two parameters and a literal, and a list element that is itself
+  a join of literals, which keep the literal's default member; removed by L2 S5's one join rule.
 - An operator's result over a literal operand is decided at the pin by its own derivation
   (`HD_BINOP`, `HD_COAL`) beside the literal's, from the literal's default type; the two agree on
   every width a corpus program reaches; removed by L2 C2b, which reads the result off the literal's

@@ -39,7 +39,10 @@ once the entry is the type.
   `$fs.<i>` for parameter `<i>`, spelled by the set's function ids (`elabFnIdsStr`), never parsed
   back; a parameter with a `$fs` entry is spelled by its type alone (`elabFsBound`). The target is
   one record of a key's member set: `elabBindSetOf` reads `$fs`, and `ekBindSetTy` is derived
-  from it (an open question).
+  from it (an open question). Inside an instance, a call's set entry for a binding is the set the
+  caller's substitution binds for the type variable the argument's checked type is
+  (`compiler/emit_elab.vl:elabArgSetSrc`, reading `elabBindSetOf`); a parameter is the case where
+  the binding is the parameter.
 - **Readers:** the instance's substitution binds the parameter at
   `compiler/check_elab_cap.vl:elabFnSetTyMint` of the type and the `$fs` set: closed, and carrying
   the set every legacy storage reader (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged` and its
@@ -105,6 +108,11 @@ the handed function's nodes; no program's printed output moves.
 - `ekBindSetTy` stays the record `elabBindSetOf` reads: it also holds sets nested in a list or a
   record and the ambiguous -2, which `$fs` (a top-level set's key spelling) does not. Whether it
   is derived from `$fs` before R4 deletes both.
+
+- `ekBindSetTy` records a set only on the instance whose declaration declares the variable, not on
+  the children that inherit it in their substitution, so `elabArgSetSrc` walks to the declarer
+  (`elabDeclaresTyVar`) and `elabSetTwin` reads -1 for an inherited name. Removed by carrying the
+  set with the inherited binding (`elabEnqueue`), or by FNREP R4.
 
 - A hole row whose call is -1 joins the set over every call that binds the declaration, and is
   ambiguous where two calls disagree: whether such a row keys at all once every call key carries

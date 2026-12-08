@@ -78,6 +78,7 @@ import {
   tyAt,
   tyElemOf,
   tyIsDeclaredParam,
+  tyJoinMarked,
   tyMapMinted,
   tyNumScalarBaseName,
   tySame,
@@ -834,6 +835,49 @@ export function numLitJoinHole(hole: i32, j: i32, litTy: i32): i32 {
     }
   }
   return h
+}
+
+// The written union of type parameter `p` with the numeric literal leaves `lits`: each literal
+// typed its width at `p`'s pin (`HD_LITW`, `dst`), and the union of `p` and those widths, which
+// re-joins at each pin as T3.6 joins the literal there. -1 where a literal cannot take one.
+export function numLitParamJoin(p: i32, lits: i32[]): i32 {
+  if !stampsStand() || elabCapLive() || litPinN.length > 0 || lits.length == 0 {
+    return -1
+  }
+  for lf in lits {
+    for n in numLitChain(lf) {
+      const pre = nodeTyOf(n)
+      if pre < 0 || tyHasTyVar(pre) { return -1 }
+    }
+  }
+  const ms: i32[] = [p]
+  for lf in lits {
+    const w = numLitHoleMintFn(7, nodeTyOf(lf), lf, p)
+    if w < 0 { return -1 }
+    for n in numLitChain(lf) {
+      const nw = if n == lf { w } else { numLitHoleMintFn(7, nodeTyOf(n), lf, p) }
+      if nw >= 0 { nodeTySet(n, nw) }
+    }
+    if !i32ListHas(ms, w) { ms.push(w) }
+  }
+  return tyJoinMarked(mkUnionTy(ms), 1)
+}
+
+// The element type of list literal `elems` (typed `ets`) whose elements are one declared type
+// parameter and numeric literals, as `numLitParamJoin` writes it; -1 for any other.
+export function numLitListParamJoin(elems: i32[], ets: i32[]): i32 {
+  let p = -1
+  const lits: i32[] = []
+  let k = 0
+  while k < elems.length && k < ets.length {
+    const t = ets[k]
+    if numLitOwnTy(elems[k]) >= 0 { lits.push(elems[k]) }
+    else if tyIsDeclaredParam(t) && (p < 0 || p == t) { p = t }
+    else { return -1 }
+    k = k + 1
+  }
+  if p < 0 { return -1 }
+  return numLitParamJoin(p, lits)
 }
 
 // The join `j` of a hole arm typed `h` with an arm of numeric literals typed `lt`, as one

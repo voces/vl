@@ -1,0 +1,203 @@
+// The release suite's STANDALONE rows: the binaryen feature-enable lists, `-O3` outranking
+// `-O`, and the two no-wasm-opt arms. The table-driven rows live in `release_shape`,
+// `release_melt` and `release_loops`.
+
+import { fail, it } from "std:test"
+import { IoError, fileSize } from "std:fs"
+import { EnvOverride, runProgram, runProgramWith } from "std:process"
+import { includes } from "std:array"
+import { indexOfFrom, join, trim } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { binaryen, env, scratchDir } from "../vl/support/harness"
+import { listAfter } from "./support/calls"
+import {
+  allocSites,
+  buildAndCount,
+  readText,
+  root,
+  vlRun,
+} from "./support/release"
+
+const MELT = root() + "/tests/fixtures/opt-melt"
+
+function features(): string[] {
+  return listAfter(
+    readText(root() + "/scripts/vl-host/src/main.rs"),
+    "const BINARYEN_FEATURES: &[&str] = &[",
+  )
+}
+
+type Sh = { code: i32, out: string, err: string }
+
+// `bin args`; fails the test when it cannot start.
+function sh(bin: string, args: string[]): Sh {
+  const r = runProgram(bin, args)
+  if r is IoError { fail("could not start " + bin + ": " + r.msg) }
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function withFeatures(head: string[], tail: string[]): string[] {
+  const args: string[] = []
+  for a in head { args.push(a) }
+  for f in features() { args.push(f) }
+  for a in tail { args.push(a) }
+  return args
+}
+
+it(
+  "native-release: the feature enables accept a return_call module at BOTH rungs",
+  () => {
+    const feats = features()
+    if !feats.includes("--enable-tail-call") {
+      fail(
+        "BINARYEN_FEATURES is missing --enable-tail-call.\n"
+          + "  Without it `wasm-opt` exits 1 on any module containing `return_call`\n"
+          + "  and writes NO output file, so `vl build -O`/`-O3` bail on every\n"
+          + "  tail-recursive program. See opt-profile-design.md §8.",
+      )
+    }
+    const wat = root() + "/tests/fixtures/opt-tailcall/tailcall.wat"
+    const dir = scratchDir("release-standalone-tailcall")
+    const base = dir + "/tc.wasm"
+    const asm = sh(binaryen("wasm-as"), withFeatures([wat], ["-o", base]))
+    if asm.code != 0 { fail("wasm-as rejected the fixture: " + trim(asm.err)) }
+    const optScan = readText(root() + "/compiler/opt_scan.vl")
+    for label in ["-O", "-O3"] {
+      const passes = listAfter(
+        optScan,
+        if label == "-O" { "const OPT_PASSES = [" } else { "const RELEASE_PASSES = [" },
+      )
+      const out = dir + "/opt" + label + ".wasm"
+      const head = [base]
+      for p in passes { head.push(p) }
+      const r = sh(binaryen("wasm-opt"), withFeatures(head, ["-o", out]))
+      if r.code != 0 {
+        fail(
+          label
+            + " ("
+            + join(passes, " ")
+            + ") rejected a return_call module: "
+            + trim(r.err)
+            + "\n"
+            + "  wasm-opt writes no output on a validation failure, so this is a hard\n"
+            + "  build failure for every tail-recursive program, not a lost optimization.",
+        )
+      }
+      // The opcode must SURVIVE: an optimizer that silently rewrote it back to a plain `call`
+      // would pass the exit-status check while undoing the 2.0x.
+      const dis = sh(binaryen("wasm-dis"), withFeatures([out], []))
+      if dis.code != 0 { fail(label + ": wasm-dis failed: " + trim(dis.err)) }
+      if indexOfFrom(dis.out, "return_call", 0) < 0 {
+        fail(label + " removed the return_call (the tail call did not survive)")
+      }
+      const run = vlRun(["run", out], [])
+      if run.code != 0 || trim(run.out) != "5050" {
+        fail(label + ": optimized module printed \{run.out}, want \"5050\"")
+      }
+    }
+  },
+)
+
+// `-O3` outranks `-O` when both are passed: the release profile is a superset of `-O`'s effect
+// on every measured shape, so running the shrink rung first would only buy a process spawn.
+it("native-release: -O3 wins over -O when both are given", () => {
+  const src = MELT + "/union-box-call.vl"
+  const dir = scratchDir("release-standalone-o3")
+  const both = buildAndCount(src, ["-O", "-O3"], dir)
+  const only = buildAndCount(src, ["-O3"], dir)
+  const bothSites = allocSites(both.wat)
+  const onlySites = allocSites(only.wat)
+  if bothSites != onlySites || bothSites != 0 {
+    fail(
+      "-O -O3 did not take the release path (sites: both=\{bothSites}, -O3 alone=\{onlySites}, want 0)",
+    )
+  }
+})
+
+// `vl <args> --compiler <seed>` with no PATH and no `$VL_WASM_OPT` / `$VL_WASM_DIS`, so neither
+// can find a binaryen; the tree pins (`$VL_STD`, `$VL_COMPILER_WASM`) stay.
+function vlWithoutBinaryen(args: string[]): Sh {
+  const argv: string[] = []
+  for a in args { argv.push(a) }
+  argv.push("--compiler")
+  argv.push(env("VL_COMPILER_WASM"))
+  const edits: EnvOverride[] = [
+    { name: "PATH", value: "" },
+    { name: "VL_WASM_OPT", value: null },
+    { name: "VL_WASM_DIS", value: null },
+  ]
+  const r = runProgramWith(
+    env("VL_BIN"),
+    argv,
+    { cwd: null, stdin: null, env: edits },
+  )
+  if r is IoError { fail("could not start vl: " + r.msg) }
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// A missing `wasm-opt` must FAIL both rungs, identically. `-O` / `-O3` are never implied, so
+// reaching the optimizer means the caller asked for it, and handing back an unoptimized module
+// at exit 0 makes every downstream check believe it got an optimized one. The error must name
+// the flag and say how to get binaryen. A plain `vl build` never shells out to wasm-opt, so a
+// toolchain without binaryen still builds everything that did not ask to be optimized.
+it(
+  "native-release: -O/-O3 FAIL LOUDLY with no wasm-opt (never a silent no-op)",
+  () => {
+    const src = MELT + "/union-box-call.vl"
+    const dir = scratchDir("release-standalone-noopt")
+    for flag in ["-O", "-O3"] {
+      const r = vlWithoutBinaryen(
+        ["build", src, flag, "-o", dir + "/none" + flag + ".wasm"],
+      )
+      if r.code == 0 {
+        fail(
+          flag
+            + " without wasm-opt exited 0 — a silently unoptimized module is exactly "
+            + "the failure this test exists to prevent; stderr was:\n"
+            + r.err,
+        )
+      }
+      if indexOfFrom(r.err, flag, 0) < 0
+        || indexOfFrom(r.err, "wasm-opt", 0) < 0 {
+        fail(
+          flag
+            + " without wasm-opt must name the flag AND wasm-opt in its error; stderr was:\n"
+            + r.err,
+        )
+      }
+      if indexOfFrom(r.err, "VL_WASM_OPT", 0) < 0 {
+        fail(
+          flag
+            + " without wasm-opt must tell the user how to point at a binaryen; stderr was:\n"
+            + r.err,
+        )
+      }
+    }
+  },
+)
+
+// The INVERTED control for the test above: a plain `vl build` — no optimizer flag — must still
+// succeed in the same wasm-opt-less environment. Without this, making the optimizer strict
+// could have broken every build on a toolchain lacking binaryen and the test above would still
+// be green.
+it("native-release: a plain `vl build` still succeeds with no wasm-opt", () => {
+  const src = MELT + "/union-box-call.vl"
+  const dir = scratchDir("release-standalone-plain")
+  const out = dir + "/plain.wasm"
+  const r = vlWithoutBinaryen(["build", src, "-o", out])
+  if r.code != 0 {
+    fail("plain build without wasm-opt exited \{r.code}: " + trim(r.err))
+  }
+  const size = fileSize(out)
+  if size is IoError || size <= 0 {
+    fail("plain build without wasm-opt left no module at " + out)
+  }
+})

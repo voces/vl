@@ -58,6 +58,10 @@
 # (docs/internals/genesis-design.md). VL_SEED_PLAIN=1 refuses the flag's work
 # loudly on a machine without binaryen and keeps the plain seed, never silently.
 #
+# --quick: warm only the copying engine tag (scripts/warm-seed.sh --copying), the one the edit loop
+# (`vl check`/`run`/`build`/`test`) uses; the null and fuel tags JIT on first use, which a gate or a cost
+# row pays once. For a refresh a gate does not follow; CI and `--prove-fixpoint` keep the full set.
+#
 # --fuel-stash=<dir>: also warm the two `$VL_FUEL=1` sidecars of the seed that SHIPS, and leave
 # them in <dir> rather than in the seed cache, so a cache of the seed alone stays lean. Each rung's
 # candidate is warmed in the background while the next compile runs (single-threaded past its
@@ -82,6 +86,7 @@ FALLBACK=1
 ALLOW_REFETCH=0
 PROVE=0
 WARM_FUEL=--fuel
+WARM_ONLY=""
 FUEL_STASH=""
 OPTIMIZED=0
 for arg in "$@"; do
@@ -90,9 +95,10 @@ for arg in "$@"; do
     --allow-refetch) ALLOW_REFETCH=1 ;;
     --prove-fixpoint) PROVE=1 ;;
     --no-fuel-sidecars) WARM_FUEL="" ;;
+    --quick) WARM_FUEL=""; WARM_ONLY=--copying ;;
     --fuel-stash=*) FUEL_STASH="${arg#--fuel-stash=}" ;;
     --optimized) OPTIMIZED=1 ;;
-    *) echo "usage: refresh-compiler.sh [--no-fallback] [--allow-refetch] [--prove-fixpoint] [--no-fuel-sidecars] [--fuel-stash=<dir>] [--optimized]" >&2; exit 2 ;;
+    *) echo "usage: refresh-compiler.sh [--no-fallback] [--allow-refetch] [--prove-fixpoint] [--no-fuel-sidecars] [--quick] [--fuel-stash=<dir>] [--optimized]" >&2; exit 2 ;;
   esac
 done
 # The fixpoint ladder observes each compile, so none is served from the compile cache.
@@ -341,7 +347,7 @@ fi
 # sidecar, and a cold one at the start of a parallel suite has every worker re-JIT the seed
 # (docs/internals/perf-opportunities-2026-09.md §A5, item 3). scripts/warm-seed.sh owns the list.
 # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
-VL="$VL" scripts/warm-seed.sh $WARM_FUEL "$OUT"
+VL="$VL" scripts/warm-seed.sh $WARM_ONLY $WARM_FUEL "$OUT"
 # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
 if [ "$OPTIMIZED" = 1 ]; then VL="$VL" scripts/warm-seed.sh $WARM_FUEL "$FIX"; fi
 if [ -n "$FUEL_STASH" ]; then
