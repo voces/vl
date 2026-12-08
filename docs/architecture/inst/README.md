@@ -141,6 +141,10 @@ diagnostics, reported under the gate its re-check's are.
     call demands key it (gap below).
   - `compiler/emit_elab.vl:elabCallInstFrom` (from `elabCallKeys`) and `elabValCalls`: the
     instance a call reaches from a frame's key, which binds the variables that call seeds.
+  - `compiler/emit_elab.vl:elabReturnCredits`: a lambda an open function's instance returns,
+    keyed under that instance at the pins a call through the returned value gives its holes (the
+    value read directly or through a binding nothing reassigns), at each instance of the function
+    holding the call; a read of that value there is that instance's signature.
   - `compiler/emit_elab.vl:elabResultOf`: the result of an instance, the one producer of a
     call's type where its template is open.
   - `compiler/check_fn_decl.vl:fnDeclDeclareParams` (`fnDeclPushStorageVars`): a storage
@@ -278,11 +282,7 @@ instance's (legacy below); its open work list is
   record (`compiler/emit_elab.vl:elabNodeTy`); removed by INST I3, whose reader is on the
   integration branch. The record still decides a literal's width
   where the template records the default ([`hole-infer`](../hole-infer/README.md) names those
-  positions). On the branch it still types a node whose template type is a hole derived from a
-  call's result (`compiler/emit_elab.vl:elabRetHoleRecGate`, through `elabRecordDecides`): a handed-back lambda's own holes are
-  bound only at the value call through it, and that call instances nothing for a value holding one
-  lambda. Removed by the F3 producer that instances a handed-back lambda at the value call calling
-  it, under its maker's instance. A node of a nested hole lambda read at its header's key is open under
+  positions). A node of a nested hole lambda read at its header's key is open under
   substitution: it is typed only at the lambda's own key. That key's parameter rows come from the
   header's key only where the lambda is delivered at a hole that closes to a function type there;
   elsewhere they fall back to the lambda's own call demands (a curried inner lambda, a nullable or

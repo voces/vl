@@ -414,13 +414,7 @@ import {
   listElemUnbound,
   tyHoldsUnwrittenRow,
 } from "./check_leaf_steps"
-import {
-  HD_RET,
-  hdBase,
-  hdKind,
-  hdRowOf,
-  holePinHeldSet,
-} from "./check_hole_pins"
+import { hdRowOf, holePinHeldSet } from "./check_hole_pins"
 import { elabUnkeyedLitDefaults } from "./hole_lit_defaults"
 import { a20RetWalk } from "./check_nj_gate"
 import { collectRetValues, njFnIx, njFnIxSet } from "./check_nj_join"
@@ -13449,6 +13443,8 @@ export function elabRun() {
   ekSpecPs = Map()
   ekSpecDs = Map()
   ekByDecl = Map()
+  elabCreditCall = Map()
+  elabCreditSig = Map()
   ekIndex = Map()
   ekRetWide = Map()
   elabExactMemo = Map()
@@ -14798,44 +14794,70 @@ function elabHeldFnLitInstFacts() {
   return 0
 }
 
+// A read of a handed-back lambda `elabReturnCredits` credits (the callee, its binding, the call
+// producing it): the call through it, whose instance at a frame types the read there.
+let elabCreditCall: {[i32]: i32} = Map()
+// Each credited lambda instance's signature, minted once.
+let elabCreditSig: {[i32]: i32} = Map()
+
 // Keys each per-instance lambda an open function's instance returns under that instance, at the
-// pins the call through the returned value gives its holes: the call `f(x)(y)` pins the lambda
-// `f`'s instance returned, which no instance's own body pins (per-instance-identity-2026-11.md, M5).
+// pins a call through the returned value gives its holes: `f(x)(y)`, or `g(y)` through a binding
+// nothing reassigns of `f(x)`, at each instance of the function holding the call, since no
+// instance's own body pins them (per-instance-identity-2026-11.md, M5).
 function elabReturnCredits() {
   for c in elabCalls {
     const cn = nodeAt(c)
     if !(cn is Call) { continue }
-    const inner = parenPeelIx(cn.callFn)
+    const callee = parenPeelIx(cn.callFn)
+    const inner = if callee >= 0 && callee < P.nodes.length && nodeAt(callee) is Call { callee } else { elabKeyValueSource(callee) }
     if inner < 0 || inner >= P.nodes.length || !(nodeAt(inner) is Call) {
       continue
     }
-    const ik = elabCallInstFrom(inner, -1)
-    if ik < 0 || ik >= ekDecl.length || !declOpen(ekDecl[ik]) { continue }
-    const lam = elabReturnedLam(ekDecl[ik])
-    const lt = if lam >= 0 { nodeTyIxOf(lam) } else { -1 }
-    const lf = if lt >= 0 && lt < T.tys.length { tyAt(lt) } else { null }
-    const ln = if lam >= 0 { nodeAt(lam) } else { null }
-    if !(lf is TyFunc) || !(ln is FuncDecl) { continue }
-    const names: string[] = []
-    const tys: i32[] = []
-    let i = 0
-    while i < ln.fnParams.length && i < cn.callArgs.length {
-      const pn = nodeAt(ln.fnParams[i])
-      const at = nodeTyIxOf(cn.callArgs[i])
-      // The parameter's checker type may be another declaration's variable, unified with this one.
-      if (
-        pn is Param
-        && pn.parType < 0
-        && at >= 0
-        && elabTyClosed(at)
-        && i < lf.fnParamTypes.length
-      ) {
-        bindGenWalk(lf.fnParamTypes[i], widenLitTy(at), names, tys)
-      }
-      i = i + 1
+    const frames: i32[] = [-1]
+    const fn = cwEnclosingFnOf(c)
+    if fn >= 0 && cwEnclosingFnOf(inner) == fn {
+      for fk in ekByDecl[fn] ?? [] { frames.push(fk) }
     }
-    if names.length > 0 {
-      elabReachNote(ik, elabEnqueue(lam, names, tys, ik, tys), c)
+    for fk in frames {
+      const ik = if fk < 0 { elabCallInstFrom(inner, -1) } else { elabCallKeyAt(inner, fk) }
+      if ik < 0 || ik >= ekDecl.length || !declOpen(ekDecl[ik]) { continue }
+      const lam = elabReturnedLam(ekDecl[ik])
+      const lt = if lam >= 0 { nodeTyIxOf(lam) } else { -1 }
+      const lf = if lt >= 0 && lt < T.tys.length { tyAt(lt) } else { null }
+      const ln = if lam >= 0 { nodeAt(lam) } else { null }
+      if !(lf is TyFunc) || !(ln is FuncDecl) { continue }
+      const names: string[] = []
+      const tys: i32[] = []
+      let i = 0
+      while i < ln.fnParams.length && i < cn.callArgs.length {
+        const pn = nodeAt(ln.fnParams[i])
+        const a = cn.callArgs[i]
+        const at = if fk < 0 { nodeTyIxOf(a) } else { elabNodeTy(parenPeelIx(a), fk) }
+        // The parameter's checker type may be another declaration's variable, unified with this one.
+        if (
+          pn is Param
+          && pn.parType < 0
+          && at >= 0
+          && elabTyClosed(at)
+          && i < lf.fnParamTypes.length
+        ) {
+          bindGenWalk(lf.fnParamTypes[i], widenLitTy(at), names, tys)
+        }
+        i = i + 1
+      }
+      if names.length > 0 {
+        elabReachNote(
+          if fk < 0 { ik } else { fk },
+          elabEnqueue(lam, names, tys, ik, tys),
+          c,
+        )
+        if fk >= 0 {
+          elabCreditCall[callee] = c
+          elabCreditCall[inner] = c
+          const d = identDeclOf(callee)
+          if d >= 0 { elabCreditCall[d] = c }
+        }
+      }
     }
   }
   elabSettle(0)
@@ -20639,26 +20661,9 @@ function elabTplTyOf(ix: i32): i32 {
   return if cur >= 0 && cur != settled { cur } else { snap }
 }
 
-// Whether node `ix`, of template type `t`, reads its frame's own closed record: where the template's
-// type is not every instance's. In a declaration holding a test decided per instance each re-check
-// narrows on its own; legacy until the F3 producer (D18988), a hole derived from a call's result is
-// bound only at the value call through a handed-back lambda, which instances nothing.
-function elabRecordDecides(ix: i32, t: i32): boolean {
-  return elabLayoutOpenAt(ix) || elabRetHoleRecGate(t)
-}
-
-// Whether `t` is a hole derived from a call's result; an unwritten list's `?ret` key entry takes
-// the list's default. The bound guards a malformed row.
-function elabRetHoleRecGate(t: i32): boolean {
-  let r = hdRowOf(t)
-  let n = 0
-  while r >= 0 && n < 16 {
-    if hdKind[r] == HD_RET { return true }
-    r = hdRowOf(hdBase[r])
-    n = n + 1
-  }
-  return false
-}
+// Whether node `ix` reads its frame's own closed record: where the template's type is not every
+// instance's. In a declaration holding a test decided per instance each re-check narrows on its own.
+function elabRecordDecides(ix: i32): boolean { return elabLayoutOpenAt(ix) }
 
 // The instance key emitted function `fnIx` is read under: its explicit instance, else the key its
 // position derives; -1 at the root.
@@ -20677,7 +20682,7 @@ function elabTplTyAt(ix: i32, fnIx: i32): i32 {
   const gen = elabTplTyOf(ix)
   if gen < 0 { return -1 }
   const k = elabFrameKeyOf(fnIx)
-  if k >= 0 && elabRecordDecides(ix, gen) {
+  if k >= 0 && elabRecordDecides(ix) {
     const r = elabTyIn(ix, k)
     if r >= 0 && elabTyClosed(r) { return r }
   }
@@ -20710,7 +20715,17 @@ function elabTplTyAt(ix: i32, fnIx: i32): i32 {
   // at the parameter it is delivered to.
   const d = elabDeliveredAt(ix, k)
   if d >= 0 && (t < 0 || elabTyShapeAlike(t, d)) { return d }
-  return if t >= 0 && elabTyClosed(t) { t } else { -1 }
+  if t >= 0 && elabTyClosed(t) { return t }
+  // A handed-back lambda read where a call through it instanced it at this frame is that instance.
+  const cc = if k >= 0 { elabCreditCall[parenPeelIx(ix)] ?? -1 } else { -1 }
+  if cc < 0 { return -1 }
+  const kc = elabCallKeyAt(cc, k)
+  if kc < 0 { return -1 }
+  const memo = elabCreditSig[kc] ?? -1
+  if memo >= 0 { return memo }
+  const sig = elabKeySig(kc)
+  if sig >= 0 { elabCreditSig[kc] = sig }
+  return sig
 }
 
 // Node `ix`, whose type `t` the frame leaves open, read at what seeded its variables there: an
