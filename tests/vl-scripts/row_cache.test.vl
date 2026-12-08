@@ -31,6 +31,16 @@ function sh(dir: string, body: string): string {
   return decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)
 }
 
+// True when this test itself runs under a tracer (gate.sh --fast traces this row), where ptrace
+// cannot nest and row-cache.sh runs its command plain by design.
+function underTracer(dir: string): boolean {
+  const r = runIn(
+    dir,
+    ["sh", "-c", "grep -q '^TracerPid:[[:space:]]*0' /proc/self/status"],
+  )
+  return r.code != 0
+}
+
 function mustContain(got: string, want: string, why: string) {
   if indexOfFrom(got, want, 0) < 0 {
     fail(why + ": want \"" + want + "\" in\n" + got)
@@ -46,6 +56,7 @@ it(
   "row-cache: a second run of an unchanged row is a hit and does not run it",
   () => {
     const dir = fixture("hit")
+    if underTracer(dir) { return }
     const row = "RC r -- sh -c 'cat data/in.txt >/dev/null; ls data/dir >/dev/null; echo x >> ran.txt'\n"
     const got = sh(dir, row + row + "wc -l < ran.txt")
     mustContain(got, "row-cache: HIT r", "second run")
@@ -57,6 +68,7 @@ it(
   "row-cache: a changed read file, a new entry in a listed directory and a probed path each miss",
   () => {
     const dir = fixture("miss")
+    if underTracer(dir) { return }
     const row = "RC r -- sh -c 'cat data/in.txt >/dev/null; ls data/dir >/dev/null; test -e data/probe; echo x >> ran.txt'\n"
     const got = sh(
       dir,
@@ -76,6 +88,7 @@ it(
 
 it("row-cache: a path the row wrote is an intermediate, not an input", () => {
   const dir = fixture("intermediate")
+  if underTracer(dir) { return }
   const row = "RC r -- sh -c 'echo $RANDOM > scratch.out; cat scratch.out >/dev/null; echo x >> ran.txt'\n"
   mustContain(
     sh(dir, row + row),
@@ -88,6 +101,7 @@ it(
   "row-cache: a failing row and a row that writes a tracked file are not stored",
   () => {
     const dir = fixture("refused")
+    if underTracer(dir) { return }
     const got = sh(
       dir,
       "RC bad -- sh -c 'cat data/in.txt >/dev/null; echo x >> ran.txt; exit 3'\n"
