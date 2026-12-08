@@ -119,9 +119,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 - After the rebuild, every call site's expected type must equal its callee's, or the build fails
   as an internal compiler error. `tests/vl/fnrep_flip_verify.test.vl` injects faults that the rule
   and this assert must refuse.
-- `compiler/arrow_compose.vl:arrowComposeVerify`: every instance call the elaboration makes
-  through a set the check decided from the composed facts meets a composed fact at its instance
-  key, call and set, with the same member results, or the build fails as an internal error.
+- `compiler/arrow_compose.vl:arrowComposeVerify`: every instance call the elaboration's mint
+  routes record through a set the check decided from the composed facts meets a composed fact at
+  its instance key, call and set, with the same member results, or the build fails as an internal
+  error.
 - `scripts/fnrep-flip-check.sh` runs every `@run` case with the decision on and off and fails on
   any difference outside `scripts/fnrep-shadow/flip-allow.txt`.
 - `scripts/fnrep-holds-check.sh` ratchets held classes by reason against the change's base; `scripts/late-demands.vl` ratchets late tag rows; and
@@ -156,13 +157,18 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   later one keeps its tag. Removed by FNREP R3b, which decides these sets at the check from the
   composed facts.
 - Legacy: the arrow facts (`compiler/check_arrow_facts.vl`) are a second producer of the same fact
-  at the check, asked for a set the composed facts leave undecided; removed by FNREP R3b once the
-  composition follows every call they do.
+  at the check, asked for a set the composed facts leave undecided; removed by the R3b step
+  after the `viaMint` deletion, once the composition follows every call they do.
 - Legacy: the decision after the elaboration retries each set an instance's mint fact names
   (`viaMint` in `compiler/check_fn_tag.vl:fnTagDecide`); removed by the R3b follow-up that deletes
   it.
 - A set the composition cannot follow (a lost member, an argument with a pending part, a callee
   the binding types at no set) is left open and decided after the elaboration.
+- The verifier holds only the calls a mint route records: a call through a holder of a set with a
+  lambda member, through a binding written more than once, or at arguments that do not close is
+  not held to the composed facts; the decision after the elaboration still builds its arms.
+- The check-time key routine shares `elabCanon` with the elaboration and writes tables `elabRun`
+  resets before it reads them (`elabSetRepSeen`, `ekDecl`, `elabStoredDefaultKeys`).
 - Legacy: the decision is written back through the tag channels so the tag query agrees
   (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`); removed by FNREP R4.
