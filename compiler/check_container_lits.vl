@@ -5,6 +5,7 @@ import { inferQuiet } from "./check_cursor"
 import { monoRecheckDepth } from "./check_list_union"
 import { recOpenHolePath, unresolvedHole } from "./check_leaf_steps"
 import { notePendingLit } from "./check_side_rows"
+import { nodeTyIxOf } from "./check_node_tys"
 import {
   ArrayLit,
   FieldInit,
@@ -186,17 +187,7 @@ function checkArrayLitNodeGo(n: ArrayLit, _ix: i32) {
       elemTy = tyElemOf(rt)
     }
   }
-  const eb = storageVarsDeclaredIn(-1, elemTy)
-  if eb != elemTy {
-    let ek = 0
-    while ek < elems.length {
-      if storageVarsDeclaredIn(-1, ets[ek]) != ets[ek] {
-        ets[ek] = storageHolderSlot(elems[ek], ets[ek])
-      }
-      ek = ek + 1
-    }
-    elemTy = eb
-  }
+  elemTy = litElemAtBound(elems, ets, elemTy)
   // Each element is delivered to the element type the list joins to. An existing record of
   // another layout is held to that delivery's width floor, as a binding of it is (D15872).
   let k = 0
@@ -250,6 +241,7 @@ function listElemDropsLayout(el: i32, et: i32, elemTy: i32) {
 // pinned by its destination like any other empty one.
 function checkSpreadArrayLit(elems: i32[], ix: i32) {
   let elemTy = -1
+  const ets: i32[] = []
   let ei = 0
   while ei < elems.length {
     let et = -1
@@ -261,11 +253,13 @@ function checkSpreadArrayLit(elems: i32[], ix: i32) {
         et = TY_ERR
       }
     }
+    ets.push(et)
     if et >= 0 {
       if elemTy < 0 { elemTy = et } else { elemTy = joinTys(elemTy, et) }
     }
     ei = ei + 1
   }
+  elemTy = litElemAtBound(elems, ets, elemTy)
   // A `u8` source joined with any other element, `null` included (D16391), names no list.
   if elemTy >= 0 {
     const u = tyAt(elemTy)
@@ -285,6 +279,27 @@ function checkSpreadArrayLit(elems: i32[], ix: i32) {
     recListLits.push(ix)
   }
   return mkArrayTy(elemTy)
+}
+
+// The element a list literal joining `elemTy` from elements `elems` (types `ets`) is minted at: a
+// slot never names a storage element variable, so its bound, each element naming one delivered
+// there (a spread's source list at the bound's list) (D17816).
+function litElemAtBound(elems: i32[], ets: i32[], elemTy: i32): i32 {
+  const eb = storageVarsDeclaredIn(-1, elemTy)
+  if eb == elemTy { return elemTy }
+  let ek = 0
+  while ek < elems.length && ek < ets.length {
+    if storageVarsDeclaredIn(-1, ets[ek]) != ets[ek] {
+      const src = spreadArgOf(elems[ek])
+      if src >= 0 {
+        storageHolderSlot(src, nodeTyIxOf(src))
+      } else {
+        ets[ek] = storageHolderSlot(elems[ek], ets[ek])
+      }
+    }
+    ek = ek + 1
+  }
+  return eb
 }
 
 // Stamps each literal element of a list literal, and of a spread list literal, with the list's
