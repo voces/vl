@@ -615,12 +615,12 @@ function f(x: i32 | null): i32 {
 }
 ```
 
-<a id="n5-3"></a>**N5.3** A closure keeps the facts it captured only while it is used locally by name. A
-closure that escapes, by being returned, stored, or passed to a function, loses every
-captured fact about a field path, and every captured fact about a name assigned anywhere. A
-name's narrowing by `is` to a type its declared type stores narrower fields than, which holds
-only while those fields hold their values, is a fact about those fields, and an escaping closure
-loses it with them.
+<a id="n5-3"></a>**N5.3** A closure used locally by name keeps the facts it captured. A closure that
+escapes, by being returned, stored, or passed to a function, loses every captured fact about a
+field, element or map-value path, and every captured fact about a name assigned anywhere. A
+record, list or map narrowed by `is` ([N1.2](#n1-2)) is narrowed by what its fields, elements or
+values hold, whether or not the two types store alike, so an escaping closure loses that
+narrowing as it loses their paths.
 
 ```vl
 type O = { v: i32 | null }
@@ -642,6 +642,19 @@ function f(o: O): () => i32 {
   }
   return (): i32 => 0
 }
+```
+
+```vl
+type A = { n: i32 | string }
+type B = { n: string }
+function f(u: A): string {
+  if u is B {
+    const g = (): string => u.n
+    return g()
+  }
+  return "no"
+}
+print(f({ n: "s" })) // prints s
 ```
 
 ```vl
