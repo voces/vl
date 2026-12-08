@@ -288,7 +288,9 @@ before it failing.
 
 <a id="n3-2"></a>**N3.2** When a branch always exits, by `return`, `break`, `continue` or a call that never
 returns ([statements.md §S8.2](statements.md#s8-2)), the facts of the other branch hold after the `if`, to the end
-of the enclosing block. Successive guards add up.
+of the enclosing block. Successive guards add up. A `match` whose arms exit is read the same way:
+below it a place reads at the meet of the facts of the arms that fall through
+([N4.2](#n4-2)).
 
 ```vl
 type A = { kind: "a", n: i32 }
@@ -314,6 +316,19 @@ print(f(2)) // prints 2
 
 > Status: a guard whose test leaves the place no member does not make it `never` past the `if`,
 > so a read after it is checked at the facts before the guard and refused (D18664).
+
+```vl
+function g(x: i32 | null): i32 {
+  match x {
+    null => {
+      return 0
+    }
+    _ => {}
+  }
+  return x + 1
+}
+print(g(4)) // prints 5
+```
 
 ```vl
 const xs: (i32 | null)[] = [1, null, 3]
