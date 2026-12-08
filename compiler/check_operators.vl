@@ -167,11 +167,10 @@ import { opIdxDeclared, opPickFnNote } from "./check_callee"
 import { crRows } from "./check_capture_rows"
 import { castBoundDecide, numCastDomainName } from "./check_cast_bound"
 import {
-  coalDefNote,
+  coalDefHole,
   coalGradualRead,
   coalHoleDeferOk,
   coalParkedHoleCast,
-  coalPinTy,
   mkCoalHole,
   mkDerivedHole,
   noteCastClobber,
@@ -959,9 +958,9 @@ function checkAssignStore(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     // `xs[0] = e`) — records the pair for the pin using `asgLt`, the storage type actually asked.
     const asgIdx = nodeAt(n.binLeft)
     if asgIdx is Index && ctnBindingDeclOf(asgIdx.idxArr) >= 0 {
-      noteElemLetCstr(coalPinTy(n.binRight, rt), asgLt, n.binRight, "")
+      noteElemLetCstr(rt, asgLt, n.binRight, "")
     } else {
-      noteLetCstr(coalPinTy(n.binRight, rt), asgLt, n.binRight, "")
+      noteLetCstr(rt, asgLt, n.binRight, "")
     }
     if nodeAt(n.binLeft) is Ident {
       wrDstDeclPut(n.binRight, identDeclOf(n.binLeft))
@@ -1424,9 +1423,14 @@ function coalHoleFaceJoin(n: BinExpr, lt: i32, rt: i32): i32 {
 function coalPinHole(n: BinExpr, rt: i32, base: i32): i32 {
   let cdDft = litTyOfExpr(n.binRight)
   if cdDft < 0 { cdDft = rt }
-  const cdFix = (if recJoinFixed(n.binLeft) { "l" } else { "" })
+  return mkCoalHole(cdDft, isF32AdoptingLitExpr(n.binRight), coalFixOf(n), base)
+}
+
+// The operands of `??` `n` that may be a record that already exists, as "l" and "r": a pin's
+// join keeps each such one as a member (`njFixSet`), as the concrete `??` does.
+function coalFixOf(n: BinExpr): string {
+  return (if recJoinFixed(n.binLeft) { "l" } else { "" })
     + (if recJoinFixed(n.binRight) { "r" } else { "" })
-  return mkCoalHole(cdDft, isF32AdoptingLitExpr(n.binRight), cdFix, base)
 }
 
 function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
@@ -1478,7 +1482,6 @@ function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
         if assignable(dl, innerFull) { return innerFull }
       }
     }
-    if tyIsHole(rt) && !tyIsHole(innerFull) { coalDefNote(ix, innerFull, rt) }
     // A runtime default of another number type joins apart, as the `if` it spells does.
     const apart = coalJoinApart(innerFull, rt, n.binRight)
     if apart >= 0 { return apart }
@@ -1509,7 +1512,10 @@ function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
       return sj
     }
     if !dMisfit && assignableExpr(n.binRight, rt, innerFull) {
-      return innerFull
+      // A hole default fits the face only vacuously: the `??` is its derivation (`HD_COALD`),
+      // which each pin answers as the concrete `??` types it.
+      const cdh = if tyIsHole(rt) && !tyIsHole(innerFull) { coalDefHole(innerFull, rt, coalFixOf(n)) } else { -1 }
+      return if cdh >= 0 { cdh } else { innerFull }
     }
     // An existing record on either side is never widened in place: the join keeps it as a
     // member (record covariance A).
