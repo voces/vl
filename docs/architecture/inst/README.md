@@ -5,7 +5,8 @@
 **Status:** partial
 
 **Invariant.** A node's type at an instance is `subst(templateTy(node), inst.args)`, and an
-instance key is the solved `TyId` vector.
+instance key is the solved `TyId` vector of its declaration's variables and of its frame's open
+allocations.
 
 ## How it works
 
@@ -18,6 +19,13 @@ define an instance.
   the types enters the key. A template holding a per-instance pick keys instances by its pins'
   checker types, because two same-shape records from different modules can carry different
   type-bound members.
+- **Allocations.** An empty `[]`, `Map()` or `Set()` the frame allocates with its element still
+  open is a new value per call, so each call solves it apart: the call's vector binds it as an
+  entry `$al.<node>` to a copy only that call's deliveries pin
+  (`compiler/check_assignable.vl:instAllocBound`), and substitution reads the entry where the
+  template's type is that allocation's, as it reads a type variable's binding. A call an instance
+  makes composes its own copy; the program's end closes each call's copy where it closes the
+  template's, so an allocation is solved at every call.
 - **The node types.** The template is checked once. Every node's type at an instance is its
   template type under the key's substitution. A variable in a node's template type is bound by the
   key of the instantiation that seeded it, innermost first: a call's argument and the callee value
