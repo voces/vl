@@ -138,6 +138,7 @@ import {
   fvaAdapt,
   fvaAdaptEnclosing,
   genFnValueCstrs,
+  genSigBindsAt,
   holeChoiceArmCstrsAt,
   holeChoiceArmCstrsIn,
   holeDeclCstrsAt,
@@ -183,15 +184,18 @@ import {
   elabDefaultRowNote,
   elabEarlyCallNote,
   elabFnFieldWidened,
+  elabFnSetOf,
   elabFnSetWidenSource,
   elabHoleDeclOf,
   elabHolePinNote,
   elabHoleRowCut,
   elabHoleRowDropDecl,
   elabHoleRowMark,
+  elabLiveTyOf,
   elabParamUnreadNote,
   elabPinBindingIs,
   elabPinCallSet,
+  elabTyClosed,
   elabUnboundCallKeyNote,
   elabValueRowNote,
   fnLetOpenHandNote,
@@ -3174,9 +3178,9 @@ function nullForNeverFields(ty: i32, t: TyObj): i32 {
 }
 
 // A call of a generic that binds none of its type parameters is the instance at their default
-// (D4551, D12581): banked so the elaboration checks it. A type parameter that is a bare member of
-// a union parameter takes that argument's own type, as the instance builds it, and one in
-// `hNames` the type in `hTys` a held list's row settled at.
+// (D4551, D12581), or at the closed type a callee value carrying its set has: banked so the
+// elaboration checks it. A bare member of a union parameter takes that argument's own type, and
+// one in `hNames` the type in `hTys` a held list's row settled at.
 function elabUnboundCallNote(n: Call, ix: i32, hNames: string[], hTys: i32[]) {
   const callFn = n.callFn
   const cf = parenPeelIx(callFn)
@@ -3187,12 +3191,21 @@ function elabUnboundCallNote(n: Call, ix: i32, hNames: string[], hTys: i32[]) {
   if d < 0 || d >= P.nodes.length { return 0 }
   const f = nodeAt(d)
   if !(f is FuncDecl) || f.fnTyParams.length == 0 { return 0 }
+  // A callee value carrying a set at a closed type is called at that type: the member's
+  // signature binds each type parameter there (`genSigBindsAt`), never the default.
+  const vNames: string[] = []
+  const vTys: i32[] = []
+  const ct = nonNullTy(elabLiveTyOf(callFn))
+  if elabTyClosed(ct) && elabFnSetOf(ct).length > 0 {
+    genSigBindsAt(d, ct, vNames, vTys)
+  }
   const tys: i32[] = []
   let byDefault = false
   let k = 0
   for tp in f.fnTyParams {
     const hi = strListIndexOf(hNames, tp)
-    let t = if hi >= 0 { hTys[hi] } else if elabNullOnlyTp(f, n, tp) { elabNullOnlyPin(d, k, tp) } else { elabUnionArgPin(f, n, tp) }
+    const vi = strListIndexOf(vNames, tp)
+    let t = if hi >= 0 { hTys[hi] } else if vi >= 0 { vTys[vi] } else if elabNullOnlyTp(f, n, tp) { elabNullOnlyPin(d, k, tp) } else { elabUnionArgPin(f, n, tp) }
     if t < 0 { t = callArmWritePin(n, ix, d, tp) }
     if t < 0 { byDefault = true }
     tys.push(if t < 0 { TY_I32 } else { t })
