@@ -6,6 +6,7 @@
 import {
   ArrayLit,
   BinExpr,
+  FieldInit,
   Call,
   FuncDecl,
   ForIn,
@@ -16,6 +17,7 @@ import {
   Index,
   MatchExpr,
   Member,
+  ObjLit,
   fnDeclIsNamedPlainAt,
   P,
   Param,
@@ -30,6 +32,7 @@ import {
   TyArray,
   TyFunc,
   TyMap,
+  TyObj,
   mkArrayTy,
   mkFuncTy,
   tyAt,
@@ -689,6 +692,16 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
     const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
     const es = if tt is TyArray { fnTagSetOfTy(tyElemOf(tt)) } else if tt is TyMap { fnTagSetOfTy(tyValOf(tt)) } else { -1 }
     if hs >= 0 { acHeld[ps[j]] = fnTagMembers(hs) }
+    // A record parameter's fields hold their types' sets.
+    if tt is TyObj {
+      let fj = 0
+      while fj < tt.objFieldNames.length && fj < tt.objFieldTypes.length {
+        const fs0 = fnTagSetOfTy(tt.objFieldTypes[fj])
+        const sl = acFieldSlot(ps[j], tt.objFieldNames[fj])
+        if fs0 >= 0 && sl != 0 - 1 { acHeld[sl] = fnTagMembers(fs0) }
+        fj = fj + 1
+      }
+    }
     // A closure at a closed signature is no set's member: a binding it joins stores closures.
     if hs < 0 && tt is TyFunc && !tyHasTyVar(t) { acHeld[ps[j]] = [AC_CLO] }
     if es >= 0 { acElem[ps[j]] = fnTagMembers(es) }
@@ -730,6 +743,30 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
         eb.push(wb)
         ev.push(v)
       }
+      // A record written whole: each field's slot holds the field's value, or the copied
+      // record's field (kind 3, the value a slot).
+      if vn is ObjLit {
+        for fi in vn.objFields {
+          const fn0 = nodeAt(fi)
+          const sl = if fn0 is FieldInit { acFieldSlot(wb, fn0.fiName) } else { 0 - 1 }
+          if fn0 is FieldInit && sl != 0 - 1 {
+            ek.push(0)
+            eb.push(sl)
+            ev.push(parenPeelIx(fn0.fiValue))
+          }
+        }
+      } else if vn is Ident && vt >= 0 && vt < T.tys.length && tyAt(vt) is TyObj {
+        const vo = tyAt(vt)
+        for nm in if vo is TyObj { vo.objFieldNames } else { [] } {
+          const sl = acFieldSlot(wb, nm)
+          const sv = acFieldSlot(identDeclOf(v), nm)
+          if sl != 0 - 1 && sv != 0 - 1 {
+            ek.push(3)
+            eb.push(sl)
+            ev.push(sv)
+          }
+        }
+      }
     }
     if n is BinExpr && n.binOp == "=" {
       const l = parenPeelIx(n.binLeft)
@@ -739,6 +776,14 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
         ek.push(1)
         eb.push(identDeclOf(parenPeelIx(ln.idxArr)))
         ev.push(v)
+      }
+      if ln is Member && nodeAt(parenPeelIx(ln.memObj)) is Ident {
+        const sl = acFieldSlot(identDeclOf(parenPeelIx(ln.memObj)), ln.memProp)
+        if sl != 0 - 1 {
+          ek.push(0)
+          eb.push(sl)
+          ev.push(v)
+        }
       }
     }
     // A push, or a map's `set`, writes its last argument into the container's elements.
@@ -865,6 +910,9 @@ function acValueMembers(v: i32): i32[] {
   }
   if n is ArrayLit { return [] }
   if n is Call { return acCallMembers(n) }
+  if n is Member && nodeAt(parenPeelIx(n.memObj)) is Ident {
+    return acSoFar(acFieldSlot(identDeclOf(parenPeelIx(n.memObj)), n.memProp), false)
+  }
   // An `if` or `match` in value position holds each arm's value.
   if n is IfStmt || n is MatchExpr {
     const arms = valueJoinArmValues(v)
@@ -881,12 +929,25 @@ function acValueMembers(v: i32): i32[] {
   return [0 - 1]
 }
 
+// The slot standing for field `name` of record binding `b` in the join: a negative id below -9,
+// so no node; -1 where there is none.
+let acFieldNames: string[] = []
+function acFieldSlot(b: i32, name: string): i32 {
+  if b < 0 || b >= P.nodes.length { return 0 - 1 }
+  let fi = 0
+  while fi < acFieldNames.length && acFieldNames[fi] != name { fi = fi + 1 }
+  if fi == acFieldNames.length { acFieldNames.push(name) }
+  if fi >= 1024 { return 0 - 1 }
+  return 0 - 10 - b * 1024 - fi
+}
+
 // Whether an edge of kind `k` writes its binding whole (else its elements).
-function acHeldEdge(k: i32): boolean { return k == 0 }
+function acHeldEdge(k: i32): boolean { return k == 0 || k == 3 }
 
 // The members edge value `v` of kind `k` carries under the instance in hand.
 function acEdgeMembers(k: i32, v: i32): i32[] {
   if k == 2 { return acValueElems(v) }
+  if k == 3 { return acSoFar(v, false) }
   return acValueMembers(v)
 }
 
@@ -916,7 +977,7 @@ let acJoinedE: {[i32]: boolean} = Map()
 // What binding `b` (its elements under `elem`) holds so far in the join in hand: [-1] where it is
 // lost or nothing joins into it, [] where its edges have joined nothing yet.
 function acSoFar(b: i32, elem: boolean): i32[] {
-  if b < 0 { return [0 - 1] }
+  if b == 0 - 1 { return [0 - 1] }
   if elem {
     if (acCurLostE[b] ?? false) || (acLostE[b] ?? false) { return [0 - 1] }
     return acElem[b] ?? (if acJoinedE[b] ?? false { [] } else { [0 - 1] })
@@ -1009,6 +1070,9 @@ function acCalleeLost(x: i32): boolean {
   if n is Index && nodeAt(parenPeelIx(n.idxArr)) is Ident {
     return acLostE[identDeclOf(parenPeelIx(n.idxArr))] ?? false
   }
+  if n is Member && nodeAt(parenPeelIx(n.memObj)) is Ident {
+    return acLostH[acFieldSlot(identDeclOf(parenPeelIx(n.memObj)), n.memProp)] ?? false
+  }
   return false
 }
 
@@ -1029,6 +1093,9 @@ function acHeldTyOf(x: i32, t: i32): i32 {
   }
   if n is Index && nodeAt(parenPeelIx(n.idxArr)) is Ident {
     ms = acElem[identDeclOf(parenPeelIx(n.idxArr))] ?? []
+  }
+  if n is Member && nodeAt(parenPeelIx(n.memObj)) is Ident {
+    ms = acHeld[acFieldSlot(identDeclOf(parenPeelIx(n.memObj)), n.memProp)] ?? []
   }
   // A list literal holds its elements' members.
   if n is ArrayLit {
