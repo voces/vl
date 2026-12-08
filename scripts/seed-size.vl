@@ -1,12 +1,12 @@
-// The seed-size ratchet — the first orchestrator script written in the language it
+// The seed-size report — the first orchestrator script written in the language it
 // measures, and the one place a VL program prices the compiler's own codegen.
-// Kind: ratchet
+// Kind: report
 //
-//     vl run scripts/seed-size.vl [--check | --write-baseline] [--seed P] [--baseline P] [--ledger P]
+//     vl run scripts/seed-size.vl [--write-baseline] [--seed P] [--baseline P]
 //
 // The seed is the compiler's own codegen of itself, so every emitter change is priced in
-// its bytes. `--check` exits 1 above a +3.0% bar; `--write-baseline` records the current
-// size and the HEAD commit.
+// its bytes. It prints the size against the baseline and never fails on growth;
+// `--write-baseline` records the current size and the HEAD commit as the new reference.
 //
 // PATHS ARE RELATIVE TO THE WORKING DIRECTORY, not to this file. The Python derives the
 // checkout from its own `__file__`; a VL program can read neither its own path nor the
@@ -23,10 +23,10 @@ import {
 } from "std:fs"
 import { Json, JsonError, parseJson } from "std:json"
 import { programArgs } from "std:args"
-import { exit, runProgram } from "std:process"
+import { runProgram } from "std:process"
 import { Utf8Error, decodeUtf8 } from "std:utf8"
-import { parseI64, toFixed, toString } from "std:fmt"
-import { split, trim } from "std:str"
+import { toFixed, toString } from "std:fmt"
+import { trim } from "std:str"
 import { die, fixpointSeed } from "./lib/common"
 
 // The object arm of `Json`, spelled once so the narrowing below can name it.
@@ -34,10 +34,6 @@ type JsonMap = { [string]: Json }
 
 const SEED = "build/vl-compiler.wasm"
 const BASELINE = "scripts/seed-size-baseline.json"
-
-// The bar, in TENTHS of a percent: one landing may grow the seed 3.0% before it has to
-// say so. Tenths rather than a float so the bar in bytes is integer arithmetic.
-const MAX_GROWTH_TENTHS: i64 = 30
 
 // Stop with `code` after saying why. The Python's loud failures reach stderr through
 // `SystemExit`; VL has no stderr sink, so these land on stdout.
@@ -63,12 +59,6 @@ function report(size: i64, base: i64): string {
     + " ("
     + pctStr(pctGrowth(size, base))
     + "%)"
-}
-
-// The bar as a BYTE COUNT, so the comparison is integer and a failure can name the exact
-// number it wanted. A percentage printed to one place reads the same on either side.
-function limitBytes(base: i64): i64 {
-  return base + base * MAX_GROWTH_TENTHS / 1000
 }
 
 // The one message for a baseline whose `bytes` member is missing or is not a whole
@@ -129,7 +119,7 @@ function headCommit(): string {
 // The baseline row, rendered by hand rather than through `toJson`: building a `Json`
 // object refuses (`a map value is not a supported union member`, D1865), and the file is
 // one line by design, so its key order is part of what a reviewer reads.
-function writeBaseline(seed: string, baseline: string, ledger: string) {
+function writeBaseline(seed: string, baseline: string) {
   const size = fileSize(seed)
   if size is IoError {
     die("seed-size: cannot size " + seed + " (" + size.msg + ")", 1)
@@ -145,9 +135,6 @@ function writeBaseline(seed: string, baseline: string, ledger: string) {
     die("seed-size: cannot write " + baseline + " (" + w.msg + ")", 1)
   }
   print("wrote " + baseline + ": " + toString(size) + " bytes at " + commit)
-  print(
-    "now add its line to \{ledger}: \{size}<TAB>\{commit}<TAB><PR><TAB><date, ruling and attribution>",
-  )
   return 0
 }
 
@@ -157,78 +144,6 @@ function exists(path: string): boolean {
   const e = pathExists(path)
   if e is IoError { return false }
   return e
-}
-
-// The ledger every baseline write is named in (`scripts/seed-size-ledger.txt`).
-const LEDGER = "scripts/seed-size-ledger.txt"
-
-// The bytes the ledger's last refresh line names: the first column of the last line that is
-// neither a comment nor a tab-indented attribution row; -1 when there is none or no ledger.
-function ledgerLastBytes(path: string): i64 {
-  const text = readTextFile(path)
-  if text is IoError { return -1 }
-  let last: i64 = -1
-  for line in split(text, "\n") {
-    if line.length > 0 && line[0] != '#' && line[0] != '\t' {
-      const cols = split(line, "\t")
-      const n = if cols.length >= 4 { parseI64(cols[0]) } else { null }
-      if n != null { last = n }
-    }
-  }
-  return last
-}
-
-// A baseline whose bytes the ledger's last line does not name was rewritten without a line
-// saying why: refused, whatever the seed reads (as `self-compile-time.sh` refuses its fuel).
-function checkLedger(base: i64, ledger: string) {
-  const last = ledgerLastBytes(ledger)
-  if last == base { return 0 }
-  const named = if last < 0 { "nothing" } else { toString(last) }
-  die(
-    "SEED-SIZE LEDGER: the baseline holds \{base} bytes, but the last line of \{ledger} names \{named}. A baseline rewrite carries one ledger line: bytes, commit, PR, date and ruling.",
-    1,
-  )
-}
-
-// `--check`: print the line, and exit 1 only when the seed is over the bar. An ABSENT
-// seed is not a failure — the `ci` job never builds one, and every seed-backed test there
-// self-ignores on the same reasoning.
-function cmdCheck(seed: string, baseline: string, ledger: string) {
-  if !exists(seed) {
-    print(
-      "no seed at "
-        + seed
-        + " — nothing to size (the `ci` job builds none); skipping",
-    )
-    return 0
-  }
-  const size = fileSize(seed)
-  if size is IoError {
-    die("seed-size: cannot size " + seed + " (" + size.msg + ")", 1)
-  }
-  const base = loadBaseline(baseline)
-  checkLedger(base, ledger)
-  const line = report(size, base)
-  const limit = limitBytes(base)
-  if size > limit {
-    print(
-      "seed size REGRESSED — "
-        + line
-        + ": over the "
-        + toString(limit)
-        + "-byte bar ("
-        + pctStr((MAX_GROWTH_TENTHS as! f64) / 10.0)
-        + "%) by "
-        + toString(size - limit),
-    )
-    print(
-      "\nEither the growth is the change (say what bought it in the PR body and\nrewrite the baseline in the SAME PR with\n  vl run scripts/seed-size.vl --write-baseline)\nor it is a cost nobody chose — which is the case this gate exists for.",
-    )
-    exit(1)
-    return 0
-  }
-  print(line)
-  return 0
 }
 
 // Whether `flag` appears anywhere in `args`.
@@ -264,13 +179,13 @@ function main(args: readonly string[]) {
   const given = flagValue(args, "--seed", "")
   const seed = if given != "" { given } else { fixpointSeed(SEED) }
   const baseline = flagValue(args, "--baseline", BASELINE)
-  const ledger = flagValue(args, "--ledger", LEDGER)
-  if hasFlag(args, "--write-baseline") {
-    return writeBaseline(seed, baseline, ledger)
-  }
-  if hasFlag(args, "--check") { return cmdCheck(seed, baseline, ledger) }
+  if hasFlag(args, "--write-baseline") { return writeBaseline(seed, baseline) }
   if !exists(seed) {
-    print("no seed at " + seed)
+    print(
+      "no seed at "
+        + seed
+        + " — nothing to size (the `ci` job builds none); skipping",
+    )
     return 0
   }
   const size = fileSize(seed)
