@@ -75,6 +75,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     of a lambda or named function it creates, by the node's source.
   - `compiler/ir_fnrep.vl:irFnrepConvNote` (`compiler/fnrep_state.vl:fnrepConvSet`): the
     conversion entry a Closure creation stores when its class calls it at another signature.
+  - `compiler/arrow_compose.vl:arrowComposeBuild`: the composed facts, at the check: each instance
+    the check closes, keyed by the elaboration's key routine (`emit_elab.vl:elabKeyBinding`), and
+    per instance each call it makes through a set with each member's result there, into
+    `compiler/check_arrow_facts.vl`'s composed table. A set it cannot follow is left open
+    (`arrowComposedOpenNote`).
 - **Readers** (consume it):
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain.
   - `compiler/fnrep_state.vl:fnrepParamTyOf`: the IR builder's parameter type
@@ -92,6 +97,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/ir_fnrep.vl:irFnrepPlaceStorage`: a place's storage answer, read by
     `compiler/ir_rep.vl:placeRepAt`: -1 where no function can be held there, -2 where the place
     holds a function and the decision does not serve it yet.
+  - `compiler/check_fn_tag.vl:fnTagDecide`, through `ftTryComposed`: the check's tag decision of a
+    set the composed facts name and leave closed.
 
 ## Entry points
 
@@ -112,6 +119,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 - After the rebuild, every call site's expected type must equal its callee's, or the build fails
   as an internal compiler error. `tests/vl/fnrep_flip_verify.test.vl` injects faults that the rule
   and this assert must refuse.
+- `compiler/arrow_compose.vl:arrowComposeVerify`: every instance call the elaboration makes
+  through a set the check decided from the composed facts meets a composed fact at its instance
+  key, call and set, with the same member results, or the build fails as an internal error.
 - `scripts/fnrep-flip-check.sh` runs every `@run` case with the decision on and off and fails on
   any difference outside `scripts/fnrep-shadow/flip-allow.txt`.
 - `scripts/fnrep-holds-check.sh` ratchets held classes by reason against the change's base; `scripts/late-demands.vl` ratchets late tag rows; and
@@ -144,7 +154,15 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   from the delivery's own row. A tagged set's plan is not checked again against a later round's
   calls (as a check-tagged set's never was); a set tagged in one round and found partial in a
   later one keeps its tag. Removed by FNREP R3b, which decides these sets at the check from the
-  arrow facts.
+  composed facts.
+- Legacy: the arrow facts (`compiler/check_arrow_facts.vl`) are a second producer of the same fact
+  at the check, asked for a set the composed facts leave undecided; removed by FNREP R3b once the
+  composition follows every call they do.
+- Legacy: the decision after the elaboration retries each set an instance's mint fact names
+  (`viaMint` in `compiler/check_fn_tag.vl:fnTagDecide`); removed by the R3b follow-up that deletes
+  it.
+- A set the composition cannot follow (a lost member, an argument with a pending part, a callee
+  the binding types at no set) is left open and decided after the elaboration.
 - Legacy: the decision is written back through the tag channels so the tag query agrees
   (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`); removed by FNREP R4.

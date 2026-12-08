@@ -269,7 +269,7 @@ import {
   fnTagFnrepMarked,
   fnTagMembersWithin,
   fnTagRecHoldsListOfLists,
-  fnTagSetCount,
+  fnTagSetIds,
   fnTagSetSplits,
   fnTagValueDstOf,
   fnTagValueSites,
@@ -1039,11 +1039,13 @@ function ftStoredAt(v: i32, s: i32): boolean {
 // tagged or neither, since the store hands the smaller set's id on as one of `s`.
 function ftTry(rootIx: i32, s: i32, calls: i32[], mint: i32[]) {
   ftTryWith(rootIx, s, calls, mint)
-  // Before the elaboration, a set its own reading leaves undecided is asked again with the
-  // arrow rule's facts, which stand for the instances' calls the elaboration has not yet made.
-  // Where an instance the check closes calls through `s` past every arrow fact, the composed
-  // facts are asked first; the arrow facts only where they leave it undecided.
-  if ftComposedPastArrow(s) { ftTryComposed(rootIx, s, calls) }
+  // Before the elaboration, a set its own reading leaves undecided is asked again with facts that
+  // stand for the instances' calls the elaboration has not yet made: the composed facts alone for
+  // a set they name and leave closed, else the arrow rule's.
+  if ftComposedOwns(s) {
+    ftTryComposed(rootIx, s, calls)
+    return 0
+  }
   const handed = i32ListHas(setBindHandedSets(), s)
   if (
     !ftLate
@@ -1069,7 +1071,6 @@ function ftTry(rootIx: i32, s: i32, calls: i32[], mint: i32[]) {
       ftRetryRefused.push(s)
     }
   }
-  ftTryComposed(rootIx, s, calls)
   return 0
 }
 
@@ -1127,30 +1128,24 @@ function ftFirstMember(s: i32): i32 {
   return m
 }
 
-// Whether every member of set `s` is a function with annotated parameters and no type parameter:
-// each has one signature, so a closure holds it and the composed facts decide nothing for it.
+// Whether every member of set `s` is a function the check types at a closed signature: each has
+// one, so a closure holds it and the composed facts decide nothing for it.
 function ftMembersClosed(s: i32): boolean {
   for d in fnTagMembers(s) {
     const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-    if !(f is FuncDecl) || f.fnTyParams.length > 0 { return false }
-    for p in f.fnParams {
-      const pn = nodeAt(p)
-      if !(pn is Param) || pn.parType < 0 { return false }
-    }
+    const t = nodeTyIxOf(d)
+    if !(f is FuncDecl) || t < 0 || tyHasTyVar(t) || tyHoldsHole(t) { return false }
   }
   return true
 }
 
-// Whether an instance the check closes calls through set `s` where no arrow fact stands: the arrow
-// facts follow no call through a set, so they are not every call's, and the composed facts decide.
-function ftComposedPastArrow(s: i32): boolean {
-  for f in arrowComposedFacts() {
-    if arrowComposedSetOf(f) == s
-      && arrowFactAt(arrowComposedCallOf(f), s) < 0 {
-      return true
-    }
-  }
-  return false
+// Whether the composed facts decide set `s` at the check: they name it, leave it closed, and it has
+// a member of more than one signature.
+function ftComposedOwns(s: i32): boolean {
+  return !ftLate
+    && i32ListHas(arrowComposedSets(), s)
+    && !arrowComposedSetOpen(s)
+    && !ftMembersClosed(s)
 }
 
 // `ftTry` reading facts `mint`.
@@ -8262,8 +8257,7 @@ export function handBackCalledWiderIx(d: i32, call: i32, st: i32): i32 {
     if r < 0 { return -1 }
     rets.push(r)
   }
-  let k = 0
-  while k < fnTagSetCount() {
+  for k in fnTagSetIds() {
     if (
       k != as
       && fnTagMembers(k).length > ms.length
@@ -8273,7 +8267,6 @@ export function handBackCalledWiderIx(d: i32, call: i32, st: i32): i32 {
         if !fnTagMemberFillsRecord(m, pts, rets) { return i }
       }
     }
-    k = k + 1
   }
   return -1
 }
