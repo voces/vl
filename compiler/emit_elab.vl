@@ -4,17 +4,6 @@
 
 import { brandKeyMark } from "./check_call_brands"
 import {
-  acFail,
-  arrowComposedCallOf,
-  arrowComposedInsts,
-  arrowComposedRows,
-  arrowComposedCount,
-  arrowComposedDeclOf,
-  arrowComposedNamesOf,
-  arrowComposedSetOf,
-  arrowComposedTysOf,
-} from "./check_arrow_facts"
-import {
   elabCallSetSolved,
   elabCallSetSolvedIn,
   elabFsBound,
@@ -474,10 +463,6 @@ import {
   mintRetNote,
   mintRetParamsOf,
   mintScopeAt,
-  mintFactScopeOf,
-  mintFactRows,
-  mintFactCallOf,
-  mintFactSetOf,
   mintScopeFnOf,
   mintScopeNamesOf,
   mintScopeRows,
@@ -796,7 +781,7 @@ export function elabTyParamValueOnly(decl: i32, tp: string): boolean {
 function elabValueEntryName(i: i32): string { return "#v." + i32ToStr(i) }
 
 // Whether binding name `nm` is a delivered-row entry (`#r.<param>`), keyed by its record's row class.
-function elabIsRowEntry(nm: string): boolean {
+export function elabIsRowEntry(nm: string): boolean {
   return nm.length > 3 && nm.slice(0, 3) == "#r."
 }
 
@@ -1226,7 +1211,7 @@ function elabFnIdsStr(fds: i32[]): string {
 
 // Type `t` spelled structurally with every union's members sorted, so two orders of one union
 // spell alike; past `depth` levels, its plain structural spelling.
-function elabCanonStr(t: i32, tys: i32[]): string {
+export function elabCanonStr(t: i32, tys: i32[]): string {
   if t < 0 || t >= T.tys.length || i32ListHas(tys, t) {
     return tyToStructStr(t)
   }
@@ -2045,6 +2030,26 @@ function elabSigReads(decl: i32, name: string): boolean {
 
 // The canonical binding of `decl` from `names0`/`tys0`: its own names and the ones its signature
 // reads, each once, first binding kept, plus the D4551 defaults; false when one of them is open.
+// Whether `elabCanon` runs for a reader that mints nothing (`elabKeyBinding`).
+let elabKeyQuiet = false
+
+// The binding `decl` is instanced at for call binding `names0`/`tys0`, without its `$fs.*`
+// entries, into `names`/`tys`: the instance key's routine, minting nothing; false when it does not
+// close.
+export function elabKeyBinding(
+  decl: i32,
+  names0: string[],
+  tys0: i32[],
+  names: string[],
+  tys: i32[],
+): boolean {
+  if decl < 0 || decl >= P.nodes.length || !(nodeAt(decl) is FuncDecl) { return false }
+  elabKeyQuiet = true
+  const ok = elabCanon(decl, names0, elabHandBackDefaultTys(decl, names0, tys0), names, tys)
+  elabKeyQuiet = false
+  return ok
+}
+
 function elabCanon(
   decl: i32,
   names0: string[],
@@ -2295,6 +2300,8 @@ let elabLateNames: string[] = []
 // The late list the host reads: `elabLateNames`, then the tag decision's late rows, which carry a
 // space where a declaration name cannot (`fnTagLateRows`). `elabLateCount` builds it.
 let elabLateList: string[] = []
+// PROBE: rows another module adds to the late list.
+export let elabLateExtra: string[] = []
 
 // How many keys the elaboration minted after `elabRun` returned, plus the late tag rows; the
 // `i`th's text is read through `elabLateLen` and `elabLateAt`.
@@ -2303,68 +2310,8 @@ export function elabLateCount(): i32 {
   for n in elabLateNames { elabLateList.push(n) }
   for r in fnTagLateRows() { elabLateList.push(r) }
   for r in elabSetGapRows() { elabLateList.push(r) }
-  for r in acProbeRows() { elabLateList.push(r) }
+  for r in elabLateExtra { elabLateList.push(r) }
   return elabLateList.length
-}
-
-// PROBE: mint facts covered by composed arrow facts, at the key with no `$fs` entries.
-function acKeyNoFs(decl: i32, names0: string[], tys0: i32[]): string {
-  if decl < 0 || decl >= P.nodes.length || !(nodeAt(decl) is FuncDecl) { return "" }
-  const n1: string[] = []
-  const t1: i32[] = []
-  let i = 0
-  while i < names0.length && i < tys0.length {
-    if !elabIsFsEntry(names0[i]) {
-      n1.push(names0[i])
-      t1.push(tys0[i])
-    }
-    i = i + 1
-  }
-  const names: string[] = []
-  const tys: i32[] = []
-  if !elabCanon(decl, n1, t1, names, tys) { return "" }
-  let k = i32ToStr(decl)
-  for o in elabNameOrder(names) {
-    if o < tys.length && !elabIsFsEntry(names[o]) && !elabIsRowEntry(names[o]) && names[o].indexOf("$") != 0 {
-      const t = tys[o]
-      const fnish = t >= 0 && t < T.tys.length && (fnTagSetOfTy(t) >= 0 || tyAt(t) is TyFunc)
-      k = k + ";" + names[o] + "=" + (if fnish { "F" } else { elabCanonStr(t, []) })
-    }
-  }
-  return k
-}
-
-function acProbeRows(): string[] {
-  const have: {[string]: boolean} = Map()
-  let k = 0
-  while k < arrowComposedCount() {
-    const key = acKeyNoFs(arrowComposedDeclOf(k), arrowComposedNamesOf(k), arrowComposedTysOf(k))
-    have[key + "#" + i32ToStr(arrowComposedCallOf(k)) + "#" + i32ToStr(arrowComposedSetOf(k))] = true
-    k = k + 1
-  }
-  let tot = 0
-  let cov = 0
-  let lt = 0
-  let lcov = 0
-  const miss: string[] = []
-  for r in mintFactRows() {
-    const sc = mintFactScopeOf(r)
-    const d = mintScopeFnOf(sc)
-    const key = acKeyNoFs(d, mintScopeNamesOf(sc), mintScopeTysOf(sc))
-    const s = mintFactSetOf(r)
-    const ok = have[key + "#" + i32ToStr(idCanon(mintFactCallOf(r))) + "#" + i32ToStr(s)] ?? false
-    const late = fnTagSetIsTagged(s) && !fnTagCheckTaggedHas(s)
-    tot = tot + 1
-    if ok { cov = cov + 1 }
-    if late { lt = lt + 1 }
-    if late && ok { lcov = lcov + 1 }
-    if !ok && miss.length < 3 { miss.push(key) }
-  }
-  const out: string[] = []
-  out.push("accover " + i32ToStr(cov) + "/" + i32ToStr(tot) + " late " + i32ToStr(lcov) + "/" + i32ToStr(lt) + " composed " + i32ToStr(arrowComposedCount()) + " insts " + i32ToStr(arrowComposedInsts()) + " rows " + i32ToStr(arrowComposedRows()))
-  for m in miss { out.push("acmiss " + m) }
-  for c, n in acFail { out.push("acfail " + c + " " + i32ToStr(n)) }
-  return out
 }
 
 // One `setgap <declaration>` row per instance minted at a set's rep with no set stated
@@ -4377,7 +4324,7 @@ export function elabInstSpelling(k: i32): string {
 }
 
 // The indices of `names` in sorted order.
-function elabNameOrder(names: string[]): i32[] {
+export function elabNameOrder(names: string[]): i32[] {
   const ord: i32[] = []
   let i = 0
   while i < names.length {
@@ -11706,6 +11653,7 @@ function elabSetOneRep(s: i32): i32 {
 
 // Notes the set binding `t` holds, if any, with its storage as the round keys it.
 function elabSetMintNote(t: i32) {
+  if elabKeyQuiet { return 0 }
   const s = fnTagSetOfTy(t)
   if s >= 0 && !i32ListHas(elabSetMintSets, s) {
     elabSetMintSets.push(s)
