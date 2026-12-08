@@ -140,6 +140,8 @@ d18676_recursive_member_hole_param d3469_closure_field d3469_nonnull_closure d34
 d3469_witness dord004 dord010 lt_r2c_021 lt_r2c_104 lt_r2c_105 
 ```
 
+Six corpus cases join the set: `closures/hole-fn-list-param-arm-{alias,alias-and-direct-call,constant-index,direct-call,members-return-closed,runtime-index}`. Each one's call through a list element, `v[ix](inc5)`, reads a source template of `_` while its instance copy's column holds `(i32) => i32` (INTEG-F4's probe at 406c2a0336).
+
 ## F1 closed, 2026-12-08 (head ee26c824b6)
 
 Every F1 regress cell runs. That covers d17974, d17997, d17679, d15221, d18022 and d18037, and
@@ -152,7 +154,10 @@ Still open: `a4_f4a`/`a4_f4e` are a hole lambda returned by a call and keyed onl
 call through its binding (F3). `d16279_witness`/`d16279_bound_index` run on F1 alone and refuse
 in `monomorphize` once FNREP R3a is merged; that is an interaction, unowned. Reads derived from a
 `$rep.` storage parameter (`q[0]` typed at the declared element, `closures/readonly-fn-list-*`)
-are unowned.
+are unowned. `closures/hole-fn-list-param-arm-one-member` is a value call through a one-member
+list that reaches its member's instance. `elabDeliveredAt` instantiates the hole-function argument
+at that instance's parameter (`(i32) => i32`), while the storage keeps the argument's identity,
+and the result is a loud `rep unsup` (one cell; no mechanism added for it).
 
 ## F1b: reads derived from a covariant storage parameter (open; design reviewed)
 

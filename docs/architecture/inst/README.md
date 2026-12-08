@@ -6,7 +6,8 @@
 
 **Invariant.** A node's type at an instance is `subst(templateTy(node), inst.args)`, and an
 instance key is the solved `TyId` vector of its declaration's variables and of its frame's open
-allocations.
+allocations. A narrowed read's template is a term, its storage and its test, which substitution
+evaluates by the checker's own narrowing.
 
 ## How it works
 
@@ -32,8 +33,12 @@ define an instance.
   it reads take the variables that call instantiates from the instance it reaches, and the
   enclosing frame's key binds what remains. A call whose template type is open is the result of
   the instance it reaches. A declaration a storage entry keys (a parameter's `$rep.<i>`, a `let`'s
-  function set) is the template's variable for its own type, and a read of it is the meet of that
-  binding and the read's narrowing. A node's
+  function set) is the template's variable for its own type: a read of it is the meet of that
+  binding and the read's narrowing, and a read through one of its elements or fields is that
+  slot of the binding, met with the read's template type. A read an `is` test narrows records that test: at an instance
+  it is the checker's then-arm decision (`isThenCase`) applied to the instance's type of the test's
+  operand and the test substituted, so an enclosing test on the same place narrows first; its
+  storage there is the storage substituted (or the storage entry's binding). A node's
   template type is the column the elaboration took, or the type a pass rewrote it to since; a
   node minted with no template carries the type its minting gave it. Nothing re-checks the body per instance, so a reader
   that asks the template and a reader that asks an instance cannot disagree, and narrowing in an
@@ -82,6 +87,15 @@ diagnostics, reported under the gate its re-check's are.
     instance a call reaches from a frame's key, which binds the variables that call seeds.
   - `compiler/emit_elab.vl:elabResultOf`: the result of an instance, the one producer of a
     call's type where its template is open.
+  - `compiler/check_node_tys.vl:narrowedTestOf` (written by `compiler/check_narrow_flow.vl:noteNarrowedRead`
+    from the test `collectThenNarrowsRaw` last narrowed the place by) and
+    `compiler/check_narrow_flow.vl:isThenCase`, the then-arm decision the checker's flow and the
+    instance share: a narrowed read's term.
+  - `compiler/emit_elab.vl:elabIsReadAt`: a narrowed read's arm and storage at an instance; read by
+    `elabNodeTyAt`,
+    `compiler/emit_local_scope.vl:narrowedArmTyAt` (not yet `readNarrowedStoreAt` or
+    `narrowedStructArmVi`, gap below), and graded by the census
+    (`compiler/inst_ty_census.vl:tcGrade`).
 - **Readers** (consume it):
   - `compiler/emit_elab.vl:elabNodeTyAt`: the emitter's per-frame read, by substitution alone
     (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet).
@@ -118,7 +132,9 @@ diagnostics, reported under the gate its re-check's are.
 A reader of a node's type at an instance getting the template's open type, another instance's
 type, or a join over every instance; a delivery or result position read at the frame's binding of
 a variable its call instantiates; and a template node whose type a parameter decides recorded
-at a default that substitution cannot correct, such as a literal operand's width; and, at an
+at a default that substitution cannot correct, such as a literal operand's width; a narrowed read
+at an instance typed at the narrowing of the template's open storage where the instance's closed
+storage narrows otherwise; and, at an
 instance key, an instance holding a union two of whose members share a run-time representation.
 
 ## Status and gaps
@@ -126,6 +142,24 @@ instance key, an instance holding a union two of whose members share a run-time 
 Partial: one reader exists. On the integration branch `claude/integ-subst` (#12409) the emitter's
 read (`elabNodeTyAt`) answers from substitution alone; its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
+- A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
+  `==` or `!=` test, a `match` arm, a write's re-narrowing or a list-union rewrite types is read by
+  substitution of its arm (over a hole, the `HD_GNOT` remainder) or, at a storage entry, at the
+  meet of the binding and the arm (`elabRepReadTy`); where the instance narrows otherwise, the
+  read is open or differs (census group C7). A test whose operand an instance types with no fact
+  (an `else` remainder) takes the read's storage. Removed when each narrowing records its term as
+  the `is` test does.
+- `narrowedArmTyAt` falls back to the elaboration's re-check bank (`elabNarrowArmAt`) for a read
+  with no recorded test; removed with the previous gap. `readNarrowedStoreAt` and
+  `compiler/emit_local_scope.vl:narrowedStructArmVi` still read the bank (`elabNarrowedFromAt`) for
+  every read: over a `const` bound to a field of a hole (`const h = z.h; if h is A { h.v }`) and
+  over a union holding a function arm (`a is (x: i32) => i32`), the bank records the read
+  unnarrowed where `elabIsReadAt` gives the arm out of the union, and reading the latter refuses the
+  read. Removed when the two agree.
+- An unwritten list's vacuous pass of a list test (`isThenCase`'s open row) reads the template's
+  arm, not the list's own row: the nodes the template typed from the read (an element read, a
+  `for`'s variable) keep the template's element type, and only the read itself would move.
+  Removed when a node typed from a narrowed read is itself a term over it.
 - T10.2's brand rule at an instance key is reported only once the program otherwise checks, since
   the keys are enumerated at elaboration. A key judges a union only where its chain of enclosing instances binds every parameter it names,
   so a nested generic called through a value that escapes its encloser is not judged. A declared generic's default key at an unwritten empty list is a guess, which
@@ -194,12 +228,17 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
   ([`fn-param-key`](../proposals/fn-param-key.md), `compiler/fn_param_key.vl:elabFsEntries`); removed
   by FNREP R4. An untagged set and a call inside an instance still key at the argument's own open
   type.
-- Legacy: a `let` whose template type is a variable it shares with its seed (an un-annotated copy
-  of a parameter, or an annotation another value overrides), and whose instance's tag decision
-  types it at a function set, carries that set as a storage entry of the instance key, outside the
-  key's identity (`compiler/emit_elab.vl:elabLetSets`,
-  written where `elabOneAt` banks the instance's types); removed by FNREP R4 with `$fs`. A read
-  through one of its slots (`r[0]`, `o.f`) has no entry and reads the template's open type.
+- Legacy: a `let` whose instance's tag decision types it at a function set where its template has
+  a variable it shares with its seed, there or under it through a nullable's inner type, an
+  element, a map value or a field, four levels at most (an un-annotated copy of a parameter, a
+  literal over one, or an annotation another value overrides), carries its instance type as a
+  storage entry of the instance key, outside the key's identity (`compiler/emit_elab.vl:elabLetSets`,
+  written where `elabOneAt` banks the instance's types); removed by FNREP R4 with `$fs`. A binding
+  typed structurally (a hole function's own type), or whose variable sits above the set (`let r =
+  a` with `a` holding a record of a set), has no variable at the set and takes no entry; a union is
+  not walked. The slot facts (`compiler/emit_elab.vl:elabSlotTys`, read by `elabSlotTyAt`, an
+  instance's fact else the program's) are a second producer of a `let`'s closed type at an instance
+  for the legacy emitters; they go with the holder storage tables in FNREP R4.
 - A copy of a declaration that binds nothing has no key where no root walk keyed a call to it,
   and its slot builds mono's clone. Keying it waits on lifting mono's copy decision
   (`compiler/emit_mono.vl:monoMakeInstanceGo`, which reads pins under the instance being walked)

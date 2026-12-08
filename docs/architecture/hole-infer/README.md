@@ -129,13 +129,17 @@ still answer part of a hole's type.
 - Legacy: a quiet body probe solves a top-level hole from its first concrete destination
   (`compiler/check_fn_decl.vl:solveUnannotParams`); removed by L2 S7.
 - A literal's width is a derived hole only where the shared adoption writer
-  (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`) meets a hole that derives from
+  (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`, and `litTreeHoleNote` beside
+  an operand, which types every node of a literal tree as the tree's width at the pin, rule `tree`,
+  decided by `litTreePeerWidth` as the concrete operator decides it) meets a hole that derives from
   a parameter of the body being checked, or of the lambda whose body holds the literal
   (`compiler/check_program.vl:litHoleKeyed`): an operator
   operand, a match pattern and a delivery that reaches the writer. These still record the default,
   and the instance's re-check decides them: a literal argument to a hole callee, a list element, a
   method argument, an intrinsic's argument
-  (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32`, a literal in
+  (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32` delivered to a
+  destination, a literal tree whose shift count is typed a hole, a literal tree in a lambda's own
+  body, a literal in
   a nested lambda beside an enclosing lambda's parameter, a literal beside the parameter of a lambda
   no instance keys (one stored uncalled, or a callback a method types), which gets its default back
   once the elaboration settles (`compiler/hole_lit_defaults.vl:elabUnkeyedLitDefaults`; removed by
@@ -167,8 +171,10 @@ derivation.
   removed by INST I3.
 - A derived hole's answer at a pin (`compiler/check_relate_core.vl:substHoleTyReal`) restates the
   checker's rule per derivation kind. `HD_GNOT` and `HD_HWR` read the checker's predicates
-  (`elseFaceEmpty`, `tyIsMapCellRecv`) and a coverage fact recorded at the mint; `HD_COAL`,
-  `HD_DISC` and `HD_TVW` still restate theirs, and `HD_OFLD` restates T5.2: its read at a pin that
+  (`elseFaceEmpty`, `tyIsMapCellRecv`) and a coverage fact recorded at the mint; `HD_COAL` and
+  `HD_COALD` share one restatement (`compiler/check_relate_core.vl:coalJoinAtPin`) of the concrete
+  `??` tail, which omits its container-read delivery and list-storage steps; `HD_DISC` and
+  `HD_TVW` still restate theirs, and `HD_OFLD` restates T5.2: its read at a pin that
   is only `null` is `null` (`compiler/check_relate_core.vl:optFieldAtPin`), as is a call off it,
   and its call result otherwise (`compiler/check_relate_core.vl:optCallPinRet`) is the pinned
   function's return, nullable where the receiver's pin admits `null`,
