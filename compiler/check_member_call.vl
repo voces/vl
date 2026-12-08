@@ -33,7 +33,7 @@ import { recFnValueLeaves } from "./check_type_shape"
 import { recLitOnlyDeclOf } from "./check_rec_fresh"
 import { declTyOf } from "./check_nar_store"
 import { ctnWrRecvPut } from "./check_decl_scan"
-import { recOwnPend } from "./check_rec_rows"
+import { recOwnPend, storageVarsDeclaredIn } from "./check_rec_rows"
 import { lmReadAt } from "./check_access"
 import { lmCallRetTy } from "./check_annot_resolve"
 import { lmMembersAt, luOwnRecv } from "./check_list_union"
@@ -1288,7 +1288,11 @@ function checkListPushArgs(
     if spd >= 0 {
       const set = spreadElemTy(margs[mi])
       if tyElemOpen(rt) {
-        if set >= 0 { tyPinElem(rt, set) }
+        // A slot never names a storage element variable: the source is delivered at its bound.
+        if set >= 0 {
+          storageHolderSlot(spd, nodeTyIxOf(spd))
+          tyPinElem(rt, storageVarsDeclaredIn(-1, set))
+        }
       } else if set < 0 && emptyArrayLitAt(spd) {
         // An empty literal spread appends nothing; it is typed at the list it appends to.
         const lt = mkArrayTy(tyElemOf(rt))
@@ -1300,8 +1304,10 @@ function checkListPushArgs(
       } else if set >= 0 && pushSpreadFreshList(spd, ix, rt) {
         // A spread binding of a fresh list is delivered whole as the list (D15287).
       } else if set >= 0 {
-        if !bmArgOk(BM_PUSH, "push", set, tyElemOf(rt), recvTy, spd) {
-          const pm = explainMemberArg(BM_PUSH, "push", spd, set, tyElemOf(rt))
+        // The element is asked at the bound its source is delivered at (the slot rule, below).
+        const setB = storageVarsDeclaredIn(-1, set)
+        if !bmArgOk(BM_PUSH, "push", setB, tyElemOf(rt), recvTy, spd) {
+          const pm = explainMemberArg(BM_PUSH, "push", spd, setB, tyElemOf(rt))
           if (
             !emptyPinListRefuse(
               pm,
@@ -1319,8 +1325,12 @@ function checkListPushArgs(
         // pushed value is, through its adapter when the element is a closed function (D15067).
         const sl = nodeAt(unwrapParen(spd))
         // A list of a function set is copied element by element through adapters (D15131).
-        if !(sl is ArrayLit) {
-          fvaListSetCopy(spd, nodeTyIxOf(spd), tyElemOf(rt))
+        // A source naming a storage element variable is delivered at its bound (the slot rule).
+        const sst = nodeTyIxOf(spd)
+        if !(sl is ArrayLit) && storageVarsDeclaredIn(-1, sst) != sst {
+          storageHolderSlot(spd, sst)
+        } else if !(sl is ArrayLit) {
+          fvaListSetCopy(spd, sst, tyElemOf(rt))
         }
         if sl is ArrayLit && tyMayHoldFn(tyElemOf(rt)) {
           const lt = mkArrayTy(tyElemOf(rt))
@@ -1372,11 +1382,8 @@ function checkListPushArgs(
           && pv is TyArray
           && !tyElemOpen(pv)
         ) {
-          const pb = tyAt(storageHolderSlot(margs[mi], pat))
-          tyPinElem(
-            slot,
-            if pb is TyArray { tyElemOf(pb) } else { tyElemOf(pv) },
-          )
+          storageHolderSlot(margs[mi], pat)
+          tyPinElem(slot, storageVarsDeclaredIn(-1, tyElemOf(pv)))
         }
         // The pushed value's own open holes pin from the element slot — the same rule
         // `.set` / `m[k] = v` / `xs = e` apply at their own store positions.

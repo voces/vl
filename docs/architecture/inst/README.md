@@ -115,6 +115,8 @@ diagnostics, reported under the gate its re-check's are.
     `compiler/check_fn_decl.vl:fnDeclStorageTailsAdapt` delivers each tail naming `$E` to it.
   - `compiler/check_assignable.vl:storageVarCstrsAtBound`: the bound's adjudication of the
     constraints the body records on `$E`; `storageHolderSlot`: a holder slot minted at the bound.
+  - `compiler/check_assignable.vl:storePinTy`: an open slot's pin from a store (`storageHolderSlot`,
+    then `cnhPinTy`).
   - `compiler/check_node_tys.vl:narrowedTestOf` (written by `compiler/check_narrow_flow.vl:noteNarrowedRead`
     from the test `collectThenNarrowsRaw` last narrowed the place by) and
     `compiler/check_narrow_flow.vl:isThenCase`, the then-arm decision the checker's flow and the
@@ -270,6 +272,14 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
   after the body (`compiler/check_assignable.vl:storageVarCstrsAtBound`). A cast of an element read
   (`q[0] as i32`) records no constraint, as for a declared type parameter, and is refused only at
   emit. Removed when a cast of any operand records its constraint.
+- The slot rule (a slot never names `$E`) runs at each store position
+  (`compiler/check_assignable.vl:storePinTy` at push, `.set`, `xs[i] = v`, `m[k] = v`;
+  `storageHolderSlot` at a list literal's element and spread, a push's spread, a record field, and
+  a list assignment's first write), not at the slot's one writer (`compiler/check_types.vl:tyPinElem`,
+  `tyPinVal`). A body's write into a list a call hands it (`compiler/check_demands.vl`'s callee-write
+  pin), a store into a nested slot already minted (`cnhFill`) and a compound store
+  (`compiler/check_narrow_flow.vl:asgReadElemPin`) pin without it. Removed when the one writer
+  refuses a pin naming a storage element variable, and each store delivers its value at the bound.
 - Legacy: a storage alias's element read is still recognised by its spelling
   (`compiler/check_assignable.vl:fvaCovRead`'s `recCovArgOf` arm). Removed when a storage alias is
   typed at `$E` as the parameter is.
