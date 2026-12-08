@@ -59,8 +59,7 @@ spawn and nothing else.
 Seven per-tick-scratch fixtures, `tests/fixtures/opt-melt/*.vl`. Each is a loop that
 allocates and consumes scratch and stores nothing. The number is **allocation
 sites (`struct.new*` / `array.new*`) surviving in the module**, read out of
-`vl build --wat`. Pinned as goldens by `tests/selfhost_native_release_test.ts`
-(`tests/vl-opt/release_melt.test.vl`), which is the authority — this table is a reading of it.
+`vl build --wat`. Pinned as goldens by `tests/vl-opt/release_melt.test.vl`, which is the authority — this table is a reading of it.
 
 | fixture | what it is | (none) | `-O` | `-O3` |
 |---|---|---|---|---|
@@ -304,7 +303,7 @@ either flag set. §7.
 - `compiler/opt_scan.vl` — `RELEASE_PASSES` (the flag set), `OPT_PASSES`, and `optRungArgv`,
   which builds the rung's whole argv and prefixes both rungs with a
   `--no-inline=<f>` per hot callee of run-once code (optimizer-in-vl.md gives the reason;
-  pinned by `tests/selfhost_native_release_runonce_test.ts` over
+  pinned by `tests/vl-opt/release_runonce.test.vl` over
   `tests/fixtures/opt-runonce/`). `RELEASE_PASSES` also sets binaryen's flexible inline size to
   40: `-O3` is the speed profile and accepts that module-size cost, and `-O` does not take it,
   since binaryen honours that size only at optimize level 3.
@@ -313,7 +312,7 @@ either flag set. §7.
   `optimize_in_place`.
 - `tests/fixtures/opt-melt/*.vl` — the melt fixtures.
 - `tests/fixtures/opt-loop/*.vl` — the loop-shape fixtures (§7).
-- `tests/selfhost_native_release_test.ts` — the melt table and the loop-shape table
+- `tests/vl-opt/release_standalone.test.vl` — the melt table and the loop-shape table
   as goldens, behaviour preservation, `-O3` beating `-O`, and the
   missing-`wasm-opt` soft no-op. Env-gated like the `-O` suite
   (`SELFHOST_NATIVE_ALIGN=1` + the binaries).
@@ -497,7 +496,7 @@ proxy**:
 
 ### 7.7 The gate, and why its proxy is stable
 
-`tests/selfhost_native_release_test.ts` pins, per fixture in
+`tests/vl-opt/release_standalone.test.vl` pins, per fixture in
 `tests/fixtures/opt-loop/` and per rung, the triple **(loops, rotated, carried)**:
 how many `(loop` headers the module has, how many are in the rotated shape, and the
 largest set of distinct locals written inside one loop.
@@ -602,7 +601,7 @@ had not landed yet:
   default, and the module executes correctly unoptimized and at both rungs.
 
 Pinned by `tests/fixtures/opt-tailcall/tailcall.wat` and its case in
-`tests/selfhost_native_release_test.ts`. Two deliberate choices there:
+`tests/vl-opt/release_standalone.test.vl`. Two deliberate choices there:
 
 1. **The fixture is `.wat`, not `.vl`.** A tail-recursive `.vl` program compiles to
    a plain `call` until the emitter slice lands, so it would pass with or without

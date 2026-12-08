@@ -112,7 +112,7 @@ a release profile needs answered. Adding the `-O` column is the fix, and it is c
 - **Do not chase a count into an allocation regression.** This compiler is WasmGC-allocation-bound
   and its own self-compile is in the gate; report the compiler's byte delta and self-compile time,
   not only benchmark wins.
-- **The loop-shape gate counts loops MODULE-WIDE** (`tests/selfhost_native_release_test.ts`) and will
+- **The loop-shape gate counts loops MODULE-WIDE** (`tests/vl-opt/release_standalone.test.vl`) and will
   fire on inlining. Get per-function counts before touching a golden — see `perf-landscape.md`.
 - Correctness grid an inliner needs: unused result, trapping callee, closures in and out, early
   `return` inside a branch, indirect recursion (A→B→A), and function-value `==` identity (VL closures

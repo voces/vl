@@ -670,7 +670,7 @@ stack[i].tt          // i32.load at offset + i*16 + 8
 > (`tests/fixtures/opt-melt/`), each a loop that allocates and consumes scratch
 > and stores nothing. The number is allocation SITES (`struct.new*` / `array.new*`)
 > surviving in the module, read out of `vl build --wat` and pinned as goldens by
-> `tests/selfhost_native_release_test.ts`:
+> `tests/vl-opt/release_standalone.test.vl`:
 >
 > | fixture | (none) | `-O` | `-O3` |
 > |---|---|---|---|
