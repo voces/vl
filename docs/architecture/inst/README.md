@@ -50,8 +50,11 @@ define an instance.
   `let` of a join the checker keeps apart (`tpIfJoinAt`) or a copy of one, at the box the instance
   holds it in) is the template's variable for its own type: a read of it is the meet of that
   binding and the read's narrowing. A read through an element or a field of such a read, or of
-  a narrowed read, is that slot of the read at the instance, met with the read's own template
-  type, so a field of a narrowed read follows the record the instance holds. A read an `is` test narrows records that test: at an instance
+  a narrowed read (a one-variable `for`'s variable included), is that slot of the read at the
+  instance, met with the read's own template type, so a field of a narrowed read follows the record
+  the instance holds; a read that is a union has at each slot the union of its members' slots. A
+  capture's template type is not the binding's: a read inside a capturing function is decided by
+  the binding all the same. A read an `is` test narrows records that test: at an instance
   it is the checker's then-arm decision (`isThenCase`) applied to the instance's type of the test's
   operand and the test substituted, so an enclosing test on the same place narrows first; its
   storage there is the storage substituted (or the storage entry's binding). A node's
