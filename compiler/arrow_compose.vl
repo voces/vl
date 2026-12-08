@@ -24,10 +24,12 @@ import {
 import {
   T,
   TY_NEVER,
+  TY_VOID,
   TyArray,
   TyFunc,
   TyMap,
   mkArrayTy,
+  mkFuncTy,
   tyAt,
   tyElemOf,
 } from "./check_types"
@@ -64,8 +66,9 @@ import {
   fnTagSetOfTy,
 } from "./check_elab_cap"
 import { cwEnclosingFnOf } from "./check_write_scan"
+import { collectRetValues } from "./check_nj_join"
 import { setBindWrittenJoin } from "./check_set_bind"
-import { substTyDeepUnbanked } from "./check_relate_core"
+import { setMemberRetAt, substTyDeepUnbanked } from "./check_relate_core"
 import {
   instVecCalleeAt,
   instVecCount,
@@ -309,7 +312,8 @@ function acInstFacts(q: i32) {
         for a in args {
           if a < 0 || !arrowKeyClosed(a, []) { closed = false }
         }
-        const rs = if !closed { [] } else if arrowNamedMembers(st) { arrowRsAt(st, args) } else { arrowLamRsAt(st, args) }
+        const rs = if !closed { [] } else if arrowNamedMembers(st) { acRsAt(st, args) } else { arrowLamRsAt(st, args) }
+        elabLateExtra.push("DBG fact q=" + i32ToStr(q) + " d=" + i32ToStr(d) + " call=" + i32ToStr(x) + " st=" + i32ToStr(st) + " closed=" + (if closed { "y" } else { "n" }) + " rs=" + acRsStr(rs))
         if rs.length > 0 {
           arrowComposedFactNote(q, idCanon(x), st, rs)
           const pk = acPlaceKey(parenPeelIx(hn.callFn))
@@ -333,6 +337,44 @@ function acInstFacts(q: i32) {
     for c in nodeChildren(x) { xs.push(c) }
   }
   return 0
+}
+
+// Named set `s`'s results at closed argument types `args`, a member returning a function set
+// returning that set; [] where one has none.
+function acRsAt(s: i32, args: i32[]): i32[] {
+  const ft = mkFuncTy(args, TY_VOID)
+  const rs: i32[] = []
+  for m in fnTagMembers(s) {
+    const r = acRetSet(m, setMemberRetAt(m, ft))
+    if r < 0 { return [] }
+    rs.push(r)
+  }
+  return rs
+}
+
+// Result `r0` of member `m`, or where it is open, its signature's: a function type holds the set of the functions `m` returns,
+// where each value it returns is one; -1 where one is not.
+function acRetSet(m: i32, r0: i32): i32 {
+  const sig = nodeTyIxOf(m)
+  const sf = if r0 < 0 && sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+  const r = if sf is TyFunc { sf.fnRet } else { r0 }
+  if r < 0 || r >= T.tys.length || !(tyAt(r) is TyFunc) { return r0 }
+  if fnTagSetOfTy(r) >= 0 { return r }
+  const f = nodeAt(m)
+  if !(f is FuncDecl) || f.fnBody < 0 { return 0 - 1 }
+  const vs: i32[] = []
+  collectRetValues(f.fnBody, vs)
+  const ms: i32[] = []
+  for v in vs {
+    const vx = parenPeelIx(v)
+    const vn = if vx >= 0 && vx < P.nodes.length { nodeAt(vx) } else { null }
+    const fd = if vn is FuncDecl { vx } else if vn is Ident { identFnDeclOf(vx) } else { -1 }
+    if fd < 0 { return 0 - 1 }
+    if !i32ListHas(ms, fd) { ms.push(fd) }
+  }
+  if ms.length == 0 { return 0 - 1 }
+  const sty = elabFnSetTyMint(r, arrowSortedIds(ms))
+  return if fnTagSetOfTy(sty) >= 0 { sty } else { 0 - 1 }
 }
 
 // Per binding of the instance in hand (a parameter, `let` or `const`), the members it holds, and
@@ -409,6 +451,8 @@ function acFlagCopy(m: {[i32]: boolean}): {[i32]: boolean} {
 // parameters `ps` bound by `names`/`tys`, every value written anywhere under `body`, nested
 // functions included, since a closure's write reaches the binding too.
 function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
+  acCurNames = names
+  acCurTys = tys
   const f = if d >= 0 { nodeAt(d) } else { null }
   // Each edge: kind (0 the binding, 1 its elements), binding, value; -1 kind values hold
   // nothing a dispatch reads.
@@ -417,21 +461,22 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
   const ev: i32[] = []
   const lostH: {[i32]: boolean} = Map()
   const lostE: {[i32]: boolean} = Map()
+  // Each parameter holds its type under the binding: a hole's entry, or its declared type with
+  // the type parameters substituted.
   let j = 0
   while f is FuncDecl && j < ps.length {
     const nm = arrowHolePrefix(f, d) + i32ToStr(j)
+    let t = acSubst(nodeTyIxOf(ps[j]), names, tys)
     let k = 0
     while k < names.length && k < tys.length {
-      if names[k] == nm {
-        const t = tys[k]
-        const hs = fnTagSetOfTy(t)
-        const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-        const es = if tt is TyArray { fnTagSetOfTy(tyElemOf(tt)) } else { -1 }
-        if hs >= 0 { acHeld[ps[j]] = fnTagMembers(hs) }
-        if es >= 0 { acElem[ps[j]] = fnTagMembers(es) }
-      }
+      if names[k] == nm { t = tys[k] }
       k = k + 1
     }
+    const hs = fnTagSetOfTy(t)
+    const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+    const es = if tt is TyArray { fnTagSetOfTy(tyElemOf(tt)) } else { -1 }
+    if hs >= 0 { acHeld[ps[j]] = fnTagMembers(hs) }
+    if es >= 0 { acElem[ps[j]] = fnTagMembers(es) }
     j = j + 1
   }
   const xs: i32[] = [body]
@@ -565,7 +610,45 @@ function acValueMembers(v: i32): i32[] {
     return acElem[identDeclOf(parenPeelIx(n.idxArr))] ?? [0 - 1]
   }
   if n is ArrayLit { return [] }
+  if n is Call { return acCallMembers(n) }
   return [0 - 1]
+}
+
+// The binding the join in hand runs under.
+let acCurNames: string[] = []
+let acCurTys: i32[] = []
+
+// The members call `c` returns under the instance in hand: each callee's result at the call's
+// argument types, where each is a function set; [-1] where one is not.
+function acCallMembers(c: Call): i32[] {
+  const cf = parenPeelIx(c.callFn)
+  const args: i32[] = []
+  for a in c.callArgs {
+    const ax = parenPeelIx(a)
+    const t = acHeldTyOf(ax, acSubst(nodeTyIxOf(ax), acCurNames, acCurTys))
+    if t < 0 || !arrowKeyClosed(t, []) { return [0 - 1] }
+    args.push(t)
+  }
+  const fd = identFnDeclOf(cf)
+  const cs = if fd >= 0 {
+    [fd]
+  } else {
+    const st = fnTagSetOfTy(
+      acHeldTyOf(cf, acSubst(nodeTyIxOf(fnTagEtaValue(cf)), acCurNames, acCurTys)),
+    )
+    if st >= 0 { fnTagMembers(st) } else { [0 - 1] }
+  }
+  const ft = mkFuncTy(args, TY_VOID)
+  const out: i32[] = []
+  for m in cs {
+    if m < 0 { return [0 - 1] }
+    const st = fnTagSetOfTy(acRetSet(m, setMemberRetAt(m, ft)))
+    if st < 0 { return [0 - 1] }
+    for x in fnTagMembers(st) {
+      if !i32ListHas(out, x) { out.push(x) }
+    }
+  }
+  return out
 }
 
 // The binding a `for` variable's loop iterates, where it names its elements (a list's value, a
@@ -813,7 +896,7 @@ export function arrowComposeVerify(): boolean {
         + i32ToStr(s)]
         ?? -1
       if k < 0 || !i32ListEq(arrowComposedRsOf(k), mintFactRsOf(r)) {
-        elabLateExtra.push("DBG miss " + key + "#" + acNodeCanon(mintFactCallOf(r), mintScopeFnOf(sc)) + "#" + i32ToStr(s) + " k=" + i32ToStr(k))
+        elabLateExtra.push("DBG miss " + key + "#" + acNodeCanon(mintFactCallOf(r), mintScopeFnOf(sc)) + "#" + i32ToStr(s) + " k=" + i32ToStr(k) + " mint=" + acRsStr(mintFactRsOf(r)) + " comp=" + (if k >= 0 { acRsStr(arrowComposedRsOf(k)) } else { "-" }))
         const md = mintScopeFnOf(sc)
         const mdn = nodeAt(md)
         elabLateExtra.push("DBG mdecl " + i32ToStr(md) + " name=" + (if mdn is FuncDecl { mdn.fnName } else { "?" }) + " tpl=" + i32ToStr(instTemplateOf(md)) + " canon=" + i32ToStr(idCanon(md)) + " src=" + i32ToStr(nodeSrcOf(md)))
@@ -823,4 +906,10 @@ export function arrowComposeVerify(): boolean {
     }
   }
   return true
+}
+
+function acRsStr(rs: i32[]): string {
+  let o = ""
+  for r in rs { o = o + i32ToStr(r) + ":" + elabCanonStr(r, []) + " set=" + i32ToStr(fnTagSetOfTy(r)) + " | " }
+  return o
 }
