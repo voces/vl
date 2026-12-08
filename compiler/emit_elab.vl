@@ -13413,6 +13413,10 @@ export function elabRun() {
   elabHandedK = []
   elabReadsMemo = Map()
   elabCallKeys = Map()
+  elabCallOwner = Map()
+  elabCallParent = Map()
+  elabReadLog = []
+  elabReadSeen = Map()
   erRowAt = Map()
   elabValCalls = Map()
   elabValueKeys = Map()
@@ -20569,21 +20573,131 @@ export function luOvTyOf(ix: i32): i32 {
 // elaboration took) under that instance's binding, or the template's own type at the root; -1
 // where that does not close. A missing template fact reads -1, never another source's answer.
 export function elabNodeTyAt(ix: i32, fnIx: i32): i32 {
+  const t = elabTplTyAt(ix, fnIx)
+  if elabReadLogOn { elabReadNote(ix, fnIx, t) }
+  return t
+}
+
+// The tooling census's log of the reads `elabNodeTyAt` answers, one entry per (node, frame):
+// `[node, frame, answer, …]`. Armed only by the tooling compiler (`inst_ty_census.vl`).
+export let elabReadLogOn = false
+export let elabReadLog: i32[] = []
+let elabReadSeen: {[string]: boolean} = Map()
+
+export function elabReadLogArm() {
+  elabReadLogOn = true
+  return 0
+}
+
+function elabReadNote(ix: i32, fnIx: i32, t: i32) {
+  const key = i32ToStr(ix) + "," + i32ToStr(fnIx)
+  if elabReadSeen.has(key) { return 0 }
+  elabReadSeen[key] = true
+  elabReadLog.push(ix)
+  elabReadLog.push(fnIx)
+  elabReadLog.push(t)
+  return 0
+}
+
+// Node `ix`'s template type: the column the elaboration took for it or for the template node it
+// copies; for a node minted after (a pass's annotation or rewrite), the type its minting gave it.
+function elabTplTyOf(ix: i32): i32 {
+  const own = elabGenTyOf(ix)
+  if own >= 0 { return own }
+  const src = nodeSrcOf(ix)
+  const st = if src >= 0 && src != ix { elabGenTyOf(src) } else { -1 }
+  return if st >= 0 { st } else { elabCheckedTyOf(ix) }
+}
+
+// The instance key emitted function `fnIx` is read under: its explicit instance, else the key its
+// position derives; -1 at the root.
+export function elabFrameKeyOf(fnIx: i32): i32 {
+  if fnIx < 0 { return -1 }
+  const now = nodeTyInstOf(fnIx)
+  return if now != -2 { now } else { elabKeyAt(fnIx) }
+}
+
+function elabTplTyAt(ix: i32, fnIx: i32): i32 {
   if luOvOn != 0 {
     const ov = luOvTyOf(ix)
     if ov >= 0 { return ov }
   }
   if ix < 0 { return -1 }
-  const own = elabGenTyOf(ix)
-  const gen = if own >= 0 { own } else { elabGenTyOf(nodeSrcOf(ix)) }
+  const gen = elabTplTyOf(ix)
   if gen < 0 { return -1 }
-  const now = if fnIx >= 0 { nodeTyInstOf(fnIx) } else { -2 }
-  const k = if fnIx < 0 { -1 } else if now != -2 { now } else { elabKeyAt(fnIx) }
+  const k = elabFrameKeyOf(fnIx)
   if k >= 0 {
     const rep = elabRepReadTy(ix, gen, k)
-    return if rep >= 0 { rep } else { elabSubstClosed(gen, k) }
+    if rep >= 0 { return rep }
   }
-  return if elabTyClosed(gen) { gen } else { -1 }
+  // A variable is bound by the key of the instantiation that seeded it, innermost call first; the
+  // frame's key binds what remains. A call's own type is the result of the instance it reaches.
+  let t = gen
+  let c = elabCallOwnerOf(ix)
+  while c >= 0 {
+    const kc = elabCallKeyAt(c, k)
+    if kc >= 0 {
+      if c == parenPeelIx(ix) || c == nodeSrcOf(parenPeelIx(ix)) { return elabResultOf(kc) }
+      t = elabSubstOpen(t, kc)
+    }
+    c = elabCallParent.get(c) ?? -1
+  }
+  if k >= 0 { t = elabSubstOpen(t, k) }
+  return if t >= 0 && elabTyClosed(t) { t } else { -1 }
+}
+
+// Each node to the innermost call whose callee expression or arguments hold it (a call to itself),
+// within one function body; each call to the call holding it. Built once the elaboration settles.
+let elabCallOwner: {[i32]: i32} = Map()
+let elabCallParent: {[i32]: i32} = Map()
+
+export function elabCallOwnersBuild(root: i32) {
+  elabCallOwner = Map()
+  elabCallParent = Map()
+  elabCallOwnWalk(root, -1)
+  return 0
+}
+
+function elabCallOwnWalk(ix: i32, owner: i32) {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  const n = nodeAt(ix)
+  let o = owner
+  if n is FuncDecl {
+    o = -1
+  } else if n is Call {
+    if owner >= 0 { elabCallParent[ix] = owner }
+    elabCallOwner[ix] = ix
+    o = ix
+  } else if owner >= 0 {
+    elabCallOwner[ix] = owner
+  }
+  for ch in nodeChildren(ix) { elabCallOwnWalk(ch, o) }
+  return 0
+}
+
+// The call owning node `ix` (or the template node it copies), or -1.
+function elabCallOwnerOf(ix: i32): i32 {
+  const x = parenPeelIx(ix)
+  const own = elabCallOwner.get(x) ?? -1
+  return if own >= 0 { own } else { elabCallOwner.get(nodeSrcOf(x)) ?? -1 }
+}
+
+// The instance call `c` reaches from frame key `k`: its keyed callee, else the one instance every
+// value call entry of `c` under `k` names; -1 for none or several.
+function elabCallKeyAt(c: i32, k: i32): i32 {
+  const d = elabCallInstFrom(c, k)
+  if d >= 0 { return d }
+  let r = -1
+  const vc = elabValCalls[k] ?? []
+  let v = 0
+  while v + 1 < vc.length {
+    if vc[v] == c {
+      if r >= 0 && r != vc[v + 1] && !elabOwnBindsAlike(r, vc[v + 1]) { return -1 }
+      if r < 0 { r = vc[v + 1] }
+    }
+    v = v + 2
+  }
+  return r
 }
 
 // A parameter a storage entry keys (`$rep.<i>`, on `k`'s chain) is the template's variable for its
@@ -20625,11 +20739,15 @@ function elabRepBindingOf(k: i32, d: i32): i32 {
 }
 
 // Whether template type `g` holds binding `b` of a parameter declared at `pt`: the declared type,
-// the binding itself, or a union with `b` a member.
+// the binding itself, a union with `b` a member, or any list where `b` is an unwritten one.
 function elabRepHolds(g: i32, pt: i32, b: i32): boolean {
   if g < 0 || g >= T.tys.length { return false }
   if g == pt || tySameSealed(g, b) || pt >= 0 && tySameSealed(g, pt) { return true }
   const gt = tyAt(g)
+  // A list nothing writes passes every list test (D16047).
+  if gt is TyArray && b >= 0 && b < T.tys.length && tyAt(b) is TyArray && tyHoldsUnwrittenRow(b, []) {
+    return true
+  }
   if !(gt is TyUnion) { return false }
   for m in gt.uMembers {
     if tySameSealed(m, b) { return true }
