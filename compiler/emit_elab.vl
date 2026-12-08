@@ -593,6 +593,10 @@ let elabNodeIsPats: {[i32]: i32[]} = Map()
 // node the emitter has since retyped, or minted, reads none.
 let elabGenTy: i32[] = []
 
+// Instance key and `let` declaration → the function set the instance's tag decision typed the
+// binding at: a storage entry of the key, as `$rep.<i>` is a parameter's, outside its identity.
+let elabLetSets: {[string]: i32} = Map()
+
 // Node `ix`'s `elabGenTy` entry; -1 for a node minted after the elaboration took the column.
 export function elabGenTyOf(ix: i32): i32 {
   return if ix >= 0 && ix < elabGenTy.length { elabGenTy[ix] } else { -1 }
@@ -4759,6 +4763,11 @@ function elabOneAt(k: i32) {
     ps.push(elabCapValueTy(ix, elabCapTy[ix] ?? -1))
     elabNodeTys[ix] = ps
     elabRowNote(elabTyRowCol, ix)
+  }
+  // A `let` the decision typed at a function set is keyed by that set in this instance.
+  for ix in elabCapTy.keys() {
+    const lt = if ix < elabGenTy.length && nodeAt(ix) is LetDecl { elabCapTy[ix] ?? -1 } else { -1 }
+    if fnTagSetOfTy(lt) >= 0 { elabLetSets[elabSlotKey(ix, k)] = lt }
   }
   // A parameter a storage entry keys is the storage itself in this instance (D17816).
   let rk = 0
@@ -13477,6 +13486,7 @@ export function elabRun() {
   elabNodeIsTys = Map()
   elabNodeIsPats = Map()
   elabGenTy = []
+  elabLetSets = Map()
   elabArmAltTys = Map()
   elabDeadKs = Map()
   let g = 0
@@ -20712,15 +20722,16 @@ function elabCallKeyAt(c: i32, k: i32): i32 {
   return r
 }
 
-// A parameter a storage entry keys (`$rep.<i>`, on `k`'s chain) is the template's variable for its
-// own type: the parameter and each read of it read at the meet of the binding and the template's
-// type `gen` (the binding where `gen` holds it, `never` where a narrowing excludes it); else -1.
+// A declaration a storage entry keys (a parameter's `$rep.<i>`, a `let`'s function set, on `k`'s
+// chain) is the template's variable for its own type: it and each read of it read at the meet of
+// the binding and the template's type `gen` (the binding where `gen` holds it, `never` where a
+// narrowing excludes it); else -1.
 function elabRepReadTy(ix: i32, gen: i32, k: i32): i32 {
   const x = parenPeelIx(ix)
   if x < 0 || x >= P.nodes.length { return -1 }
   const xn = nodeAt(x)
-  const d = if xn is Param { x } else if xn is Ident { identDeclOf(x) } else { -1 }
-  if d < 0 || d >= P.nodes.length || !(nodeAt(d) is Param) { return -1 }
+  const d = if xn is Param || xn is LetDecl { x } else if xn is Ident { identDeclOf(x) } else { -1 }
+  if d < 0 || d >= P.nodes.length || !(nodeAt(d) is Param || nodeAt(d) is LetDecl) { return -1 }
   let kk = k
   while kk >= 0 && kk < ekDecl.length {
     const b = elabRepBindingOf(kk, d)
@@ -20735,8 +20746,13 @@ function elabRepReadTy(ix: i32, gen: i32, k: i32): i32 {
   return -1
 }
 
-// The storage key `k` binds parameter `d` of its declaration at; -1 for none.
+// The storage key `k` binds declaration `d` at: a parameter of its declaration's, or a `let` of
+// its body's; -1 for none.
 function elabRepBindingOf(k: i32, d: i32): i32 {
+  if nodeAt(d) is LetDecl {
+    const hs = nodeSrcOf(d)
+    return elabLetSets[elabSlotKey(if hs >= 0 { hs } else { d }, k)] ?? -1
+  }
   const dn = nodeAt(ekDecl[k])
   if !(dn is FuncDecl) { return -1 }
   const names = ekNames[k]

@@ -23,8 +23,9 @@ define an instance.
   key of the instantiation that seeded it, innermost first: a call's argument and the callee value
   it reads take the variables that call instantiates from the instance it reaches, and the
   enclosing frame's key binds what remains. A call whose template type is open is the result of
-  the instance it reaches. A parameter a storage entry keys (`$rep.<i>`) is the template's variable
-  for its own type, and a read of it is the meet of that binding and the read's narrowing. A node's
+  the instance it reaches. A declaration a storage entry keys (a parameter's `$rep.<i>`, a `let`'s
+  function set) is the template's variable for its own type, and a read of it is the meet of that
+  binding and the read's narrowing. A node's
   template type is the column the elaboration took, or the type a pass rewrote it to since; a
   node minted with no template carries the type its minting gave it. Nothing re-checks the body per instance, so a reader
   that asks the template and a reader that asks an instance cannot disagree, and narrowing in an
@@ -181,6 +182,10 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
   ([`fn-param-key`](../proposals/fn-param-key.md), `compiler/fn_param_key.vl:elabFsEntries`); removed
   by FNREP R4. An untagged set and a call inside an instance still key at the argument's own open
   type.
+- Legacy: a `let` whose instance's tag decision types it at a function set carries that set as a
+  storage entry of the instance key, outside the key's identity (`compiler/emit_elab.vl:elabLetSets`,
+  written where `elabOneAt` banks the instance's types); removed by FNREP R4 with `$fs`. A read
+  through one of its slots (`r[0]`, `o.f`) has no entry and reads the template's open type.
 - A copy of a declaration that binds nothing has no key where no root walk keyed a call to it,
   and its slot builds mono's clone. Keying it waits on lifting mono's copy decision
   (`compiler/emit_mono.vl:monoMakeInstanceGo`, which reads pins under the instance being walked)
