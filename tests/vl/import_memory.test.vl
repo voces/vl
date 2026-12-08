@@ -1,0 +1,174 @@
+// `vl build --import-memory` and the `std:buffer` heap window: what the build writes.
+//
+// The flag exists so separately compiled units can share ONE linear memory: each unit imports
+// `env.memory` instead of defining (and exporting) its own, a linker merges them, and one host
+// supplies the memory. This file pins the module shape, the window flags' refusals and warnings,
+// and `vl run`'s refusal of the link flags. A host-owned memory, the heap window at run time and
+// two merged units sharing one memory are `tests/node/import_memory.ts`. The module is read
+// through `wasm-dis`: a memory import is an `(import ... (memory`, a memory export an
+// `(export ... (memory`, and a defined section a top-level `(memory`, `(global` or `(data` form.
+// docs/internals/cli-design.md carries the rationale.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { IoError, readFile } from "std:fs"
+import { ProcessOutput } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join, split } from "std:str"
+import { env, scratchDir, vl, writeOrFail } from "./support/harness"
+import { dis, exportsOf, hasForm, importsOf } from "./support/wat"
+
+// A transliterated unit: pure code over guest addresses, no strings, no allocator.
+const CODE_ONLY = "export function add32(p: i32, q: i32, dst: i32) {\n  __store_i32__(dst, __load_i32__(p) + __load_i32__(q))\n}\n"
+const WRITER = "import { Buffer, storeI32 } from \"std:buffer\"\nexport function put(v: i32): i32 {\n  const b = Buffer(16)\n  b.storeI32(0, v)\n  return b.base\n}\n"
+
+// `vl build <src> -o <out> --compiler <seed> <flags>`.
+function buildRaw(src: string, out: string, flags: string[]): ProcessOutput {
+  const args = ["build", src, "-o", out, "--compiler", env("VL_COMPILER_WASM")]
+  for f in flags { args.push(f) }
+  return vl(args)
+}
+
+// Build `src` with `flags` in a directory of its own; the module's wasm path. Fails on a failed build.
+function buildIn(name: string, src: string, flags: string[]): string {
+  const dir = scratchDir("import-memory-" + name)
+  writeOrFail(dir + "/t.vl", src)
+  const r = buildRaw(dir + "/t.vl", dir + "/t.wasm", flags)
+  if r.code != 0 {
+    fail("vl build \{join(flags, " ")} failed: " + decodeUtf8Lossy(r.stderr))
+  }
+  return dir + "/t.wasm"
+}
+
+// The `<module>.<name>` of each memory import and the name of each memory export.
+function memoryShape(wat: string[]): string {
+  const imports: string[] = []
+  for e in importsOf(wat) {
+    if e.kind == "memory" { imports.push(e.module + "." + e.name) }
+  }
+  const exports: string[] = []
+  for e in exportsOf(wat) {
+    if e.kind == "memory" { exports.push(e.name) }
+  }
+  return "imports=["
+    + join(imports, ",")
+    + "] exports=["
+    + join(exports, ",")
+    + "]"
+}
+
+// Whether the two files hold the same bytes.
+function sameBytes(a: string, b: string): boolean {
+  const x = readFile(a)
+  const y = readFile(b)
+  if x is IoError || y is IoError { fail("could not read " + a + " or " + b) }
+  if x.length != y.length { return false }
+  for i in 0 until x.length {
+    if x[i] != y[i] { return false }
+  }
+  return true
+}
+
+// ── 1. the module shape ──────────────────────────────────────────────────────
+
+it(
+  "import-memory: a memory-using module imports env.memory and neither defines nor exports one",
+  () => {
+    const plain = memoryShape(dis(buildIn("plain", WRITER, [])))
+    expect(plain).toEqual("imports=[] exports=[memory]")
+    const imported = memoryShape(
+      dis(buildIn("flag", WRITER, ["--import-memory"])),
+    )
+    expect(imported).toEqual("imports=[env.memory] exports=[]")
+  },
+)
+
+it(
+  "import-memory: a module that touches no linear memory is byte-identical with or without the flag",
+  () => {
+    const src = "export function add(a: i32, b: i32): i32 { return a + b }\n"
+    const a = buildIn("free-a", src, [])
+    const b = buildIn("free-b", src, ["--import-memory"])
+    if !sameBytes(a, b) { fail("the flag changed a memory-free module") }
+  },
+)
+
+it(
+  "import-memory: a code-only unit is pure code over the imported memory: no globals, no data",
+  () => {
+    const wat = dis(buildIn("code-only", CODE_ONLY, ["--import-memory"]))
+    expect(memoryShape(wat)).toEqual("imports=[env.memory] exports=[]")
+    for what in ["memory ", "global ", "data "] {
+      if hasForm(wat, what) {
+        fail("a code-only unit carries a \{what}section")
+      }
+    }
+    // The window globals ride only on a unit that reads them.
+    if !hasForm(dis(buildIn("writer-g", WRITER, ["--import-memory"])), "global ") {
+      fail("an allocating unit has no global section to carry its heap window")
+    }
+  },
+)
+
+it("import-memory: `vl run` refuses the link flags with exit 2", () => {
+  for flag in ["--import-memory", "--heap-base=0x1000"] {
+    const r = vl(["run", flag, "-e", "print(1)"])
+    expect(r.code).toEqual(2)
+    const name = split(flag, "=")[0]
+    if !decodeUtf8Lossy(r.stderr).includes(name) {
+      fail(
+        "vl run \{flag}: the refusal does not name the flag:\n"
+          + decodeUtf8Lossy(r.stderr),
+      )
+    }
+  }
+})
+
+// ── 2. the heap window ───────────────────────────────────────────────────────
+
+it("heap window: malformed or inconsistent windows are usage errors", () => {
+  const dir = scratchDir("import-memory-bad")
+  writeOrFail(dir + "/t.vl", WRITER)
+  const bads = [
+    ["--heap-base=0"],
+    ["--heap-base=12"],
+    ["--heap-base=0x2000", "--heap-limit=0x1000"],
+    ["--heap-base=0x1000", "--heap-limit=0x1004"],
+    ["--heap-base=lots"],
+    ["--heap-limt=0x100"],
+    ["--heap-base", "0x10000"],
+    ["--import-memory=foo"],
+    ["--import-memory", "--import-memory"],
+    ["--heap-base=0x1000", "--heap-base=0x2000"],
+  ]
+  for bad in bads {
+    const r = buildRaw(dir + "/t.vl", dir + "/t.wasm", bad)
+    if r.code != 2 {
+      fail("vl build \{join(bad, " ")}: exit code want 2, got \{r.code}")
+    }
+  }
+})
+
+// Whether `vl build src flags` (which must exit 0) warned.
+function warned(name: string, src: string, flags: string[]): boolean {
+  const dir = scratchDir("import-memory-warn-" + name)
+  writeOrFail(dir + "/t.vl", src)
+  const r = buildRaw(dir + "/t.vl", dir + "/t.wasm", flags)
+  if r.code != 0 {
+    fail("vl build \{join(flags, " ")} exit code want 0, got \{r.code}")
+  }
+  return decodeUtf8Lossy(r.stderr).includes("warning")
+}
+
+it(
+  "heap window: an allocating unit under --import-memory with no --heap-base is warned about",
+  () => {
+    expect(warned("alloc-nowin", WRITER, ["--import-memory"])).toEqual(true)
+    expect(
+      warned("alloc-win", WRITER, ["--import-memory", "--heap-base=0x10000"]),
+    ).toEqual(
+      false,
+    )
+    expect(warned("code-only", CODE_ONLY, ["--import-memory"])).toEqual(false)
+    expect(warned("no-flag", WRITER, [])).toEqual(false)
+  },
+)

@@ -1,7 +1,7 @@
 // `extern` AGAINST A JS EMBEDDER — the half of the extern contract only a JS host can state:
 // a JS function or `WebAssembly.Global` provided as the import, and one instance's exports
 // handed to the next as its `extern` imports. The import/export sections, the merged-module
-// links and the native host's refusals are `tests/vl_extern_test.ts`,
+// links and the native host's refusals are `tests/vl/extern.test.vl`,
 // `tests/vl/extern_global.test.vl` and `tests/vl/extern_link.test.vl`.
 //
 //   1. A `: void` extern is a result-less import (D1997): every call position reaches the

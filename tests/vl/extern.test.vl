@@ -1,0 +1,253 @@
+// `extern function` against the native host: the facts the corpus fixtures cannot assert, because
+// a `tests/cases/` fixture is graded on its `@log` lines alone.
+//
+//   1. The import section is the manifest: declarations fold to one import per NAME, in the
+//      `extern` namespace and not `imports`, the split a host uses to tell a user extern from a
+//      std intrinsic.
+//   2. An `export extern` publishes a VL name, never a wasm one.
+//   3. A module-private extern is unreachable from another module, by either route.
+//   4. An unprovided extern is a load error, exit 1, naming the function.
+//   5. `vl check` needs no provider: checking a program never instantiates it.
+//
+// A JS embedder's half is `tests/node/extern.ts`. The module is read through `wasm-dis`.
+
+import { fail, it } from "std:test"
+import { ProcessOutput } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { join, startsWith } from "std:str"
+import { env, scratchDir, vl, writeOrFail } from "./support/harness"
+import { WatEntry, dis, exportsOf, importsOf } from "./support/wat"
+
+const CASES = "tests/cases/extern"
+
+// `vl <args> --compiler <seed>`.
+function vlc(args: string[]): ProcessOutput {
+  const argv: string[] = []
+  for a in args { argv.push(a) }
+  argv.push("--compiler")
+  argv.push(env("VL_COMPILER_WASM"))
+  return vl(argv)
+}
+
+function err(r: ProcessOutput): string { return decodeUtf8Lossy(r.stderr) }
+function all(r: ProcessOutput): string {
+  return decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)
+}
+
+// `module.name (kind)` per entry, for a failure message that names what it found.
+function show(xs: WatEntry[]): string {
+  const parts: string[] = []
+  for i in xs { parts.push(i.module + "." + i.name + " (" + i.kind + ")") }
+  return join(parts, ", ")
+}
+
+// The entry's `extern`-namespace imports, all its imports and its exports.
+type Sections = {
+  externs: WatEntry[],
+  imports: WatEntry[],
+  exports: WatEntry[],
+}
+
+function sections(name: string, entry: string): Sections {
+  const dir = scratchDir("extern-" + name)
+  const out = dir + "/entry.wasm"
+  const built = vlc(["build", entry, "-o", out])
+  if built.code != 0 {
+    fail("`vl build \{entry}` exited \{built.code}\n" + err(built))
+  }
+  const wat = dis(out)
+  const imports = importsOf(wat)
+  const externs: WatEntry[] = []
+  for i in imports {
+    if i.module == "extern" { externs.push(i) }
+  }
+  return { externs, imports, exports: exportsOf(wat) }
+}
+
+function hasExtern(xs: WatEntry[], name: string): boolean {
+  for i in xs {
+    if i.name == name && i.kind == "func" { return true }
+  }
+  return false
+}
+
+it(
+  "extern: two modules declaring one extern emit ONE import, in the `extern` namespace",
+  () => {
+    const s = sections("two", CASES + "/two-modules/entry.vl")
+    if s.externs.length != 1 {
+      fail(
+        "want exactly 1 `extern` import, got \{s.externs.length}: "
+          + show(s.externs),
+      )
+    }
+    if s.externs[0].name != "nowMillis" || s.externs[0].kind != "func" {
+      fail("want `extern.nowMillis (func)`, got " + show(s.externs))
+    }
+    // The std intrinsics keep their own namespace, which is the point of the split. The fs floor and
+    // the print family are `imports`, and nothing dunder is an `extern`.
+    for i in s.externs {
+      if startsWith(i.name, "__") {
+        fail("a std intrinsic leaked into `extern`: " + show([i]))
+      }
+    }
+    let printed = false
+    for i in s.imports {
+      if i.module == "imports" && i.name == "__print_i64__" { printed = true }
+    }
+    if !printed {
+      fail(
+        "`__print_i64__` is missing, so the extern's i64 result was not seen by the print-import scan: "
+          + show(s.imports),
+      )
+    }
+  },
+)
+
+it(
+  "extern: `export extern` in one module gives every importer ONE import, and no wasm export",
+  () => {
+    const s = sections(
+      "exported",
+      CASES + "/exported-from-host-module/entry.vl",
+    )
+    // Three declarations across four modules (two exported and taken by an importer each, one
+    // module-private), so three imports, and not one more per importing module.
+    const want = ["nowMillis", "hostEcho", "hostPrivate"]
+    if s.externs.length != want.length {
+      fail(
+        "want \{want.length} `extern` imports, got \{s.externs.length}: "
+          + show(s.externs),
+      )
+    }
+    for name in want {
+      if !hasExtern(s.externs, name) {
+        fail("no `extern.\{name} (func)` entry: " + show(s.externs))
+      }
+    }
+    // An `export extern` publishes a VL name, never a wasm one: an alias row would name a local
+    // function the merge never defines, so the export section stays empty.
+    if s.exports.length != 0 {
+      fail(
+        "an exported extern leaked into the wasm export section: "
+          + show(s.exports),
+      )
+    }
+  },
+)
+
+it("extern: a module-private extern is unreachable from another module", () => {
+  const dir = scratchDir("extern-private")
+  writeOrFail(
+    dir + "/host.vl",
+    "extern function hostPrivate(x: i32): i32\nexport function twice(x: i32) { return hostPrivate(x) }\n",
+  )
+  // Spelling it directly: the merge mangled the declaration, so the name is not in scope.
+  writeOrFail(
+    dir + "/spell.vl",
+    "import { twice } from \"./host\"\nprint(twice(1) + hostPrivate(2))\n",
+  )
+  const spelled = vlc(["check", dir + "/spell.vl"])
+  if spelled.code == 0
+    || !err(spelled).includes("undeclared identifier 'hostPrivate'") {
+    fail(
+      "want `undeclared identifier 'hostPrivate'`, got rc \{spelled.code}\n"
+        + all(spelled),
+    )
+  }
+  // Importing it: the module does not export the name, so the import resolution says so.
+  writeOrFail(
+    dir + "/imp.vl",
+    "import { hostPrivate } from \"./host\"\nprint(hostPrivate(2))\n",
+  )
+  const imported = vlc(["check", dir + "/imp.vl"])
+  if imported.code == 0
+    || !err(imported).includes("\"hostPrivate\" is not exported by \"./host\"") {
+    fail(
+      "want `\"hostPrivate\" is not exported by \"./host\"`, got rc \{imported.code}\n"
+        + all(imported),
+    )
+  }
+})
+
+it(
+  "extern: an unprovided extern is a load error naming the function, exit 1",
+  () => {
+    const dir = scratchDir("extern-unprovided")
+    writeOrFail(
+      dir + "/unprovided.vl",
+      "extern function frobnicate(x: i32): i32\nprint(frobnicate(1))\n",
+    )
+    const ran = vlc(["run", dir + "/unprovided.vl"])
+    if ran.code != 1 {
+      fail(
+        "want exit 1 (the program failed to load), got \{ran.code}\n" + err(ran),
+      )
+    }
+    const want = "extern function `frobnicate` is declared but this host does not provide it"
+    if !err(ran).includes(want) {
+      fail("want stderr to contain:\n  \{want}\ngot:\n" + err(ran))
+    }
+  },
+)
+
+it(
+  "extern: `vl test` stubs an unprovided extern, failing only the test that calls it",
+  () => {
+    const dir = scratchDir("extern-test-stub")
+    writeOrFail(
+      dir + "/host.vl",
+      "extern function send(who: i32, n: i32): void\nexport function double(n: i32): i32 { return n * 2 }\nexport function tell(n: i32) { send(1, n) }\n",
+    )
+    writeOrFail(
+      dir + "/host.test.vl",
+      "import { describe, it, expect, toEqual } from \"std:test\"\nimport { double, tell } from \"./host\"\ndescribe(\"host\", () => {\n  it(\"doubles\", () => { expect(double(2)).toEqual(4) })\n  it(\"tells\", () => { tell(3) })\n})\n",
+    )
+    const ran = vlc(["test", dir + "/host.test.vl"])
+    const out = all(ran)
+    for w in [
+      "1 passed", "1 failed",
+      "extern function `send` was called, but `vl test` does not provide it",
+    ] {
+      if !out.includes(w) {
+        fail("want output to contain:\n  \{w}\ngot (rc \{ran.code}):\n" + out)
+      }
+    }
+  },
+)
+
+it(
+  "extern: `vl check` needs no provider: the same program checks clean",
+  () => {
+    const dir = scratchDir("extern-check")
+    writeOrFail(
+      dir + "/unprovided.vl",
+      "extern function frobnicate(x: i32): i32\nprint(frobnicate(1))\n",
+    )
+    const ran = vlc(["check", dir + "/unprovided.vl"])
+    if ran.code != 0 {
+      fail(
+        "want exit 0 (checking a program never instantiates it), got \{ran.code}\n"
+          + all(ran),
+      )
+    }
+  },
+)
+
+it(
+  "extern: a declared signature the host does not implement is refused by name",
+  () => {
+    // The registry entry exists; the DECLARATION disagrees with it. wasmtime would refuse this too,
+    // with a message naming neither the function nor the two signatures.
+    const dir = scratchDir("extern-wrongsig")
+    writeOrFail(
+      dir + "/wrongsig.vl",
+      "extern function nowMillis(): i32\nprint(nowMillis())\n",
+    )
+    const ran = vlc(["run", dir + "/wrongsig.vl"])
+    if ran.code != 1 { fail("want exit 1, got \{ran.code}\n" + err(ran)) }
+    if !err(ran).includes("extern function `nowMillis` is declared") {
+      fail("want a signature refusal naming nowMillis, got:\n" + err(ran))
+    }
+  },
+)

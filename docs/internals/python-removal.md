@@ -37,7 +37,7 @@ the oracle of its `tests/vl_*_port_test.ts` and goes with that test's oracle hal
 | 5 | `render-parse budget` | done: `render-parse-census.vl` plus `vl check --budget --findings` | - |
 | 6 | `splice scan` | done: `inventory/splice-scan.vl`; `inventory/{rows,ls,split,selftest}.py` deleted, the row grammar is `scripts/lib/inventory.vl` | - |
 | 7 | `lint-self.sh` (`matrix.py`) | done: `scripts/capability-matrix.vl`, `matrix.py` deleted | - |
-| 8 | `refresh-compiler.sh` | done: `seed-provenance.vl` (via `record-seed-provenance.sh`); `seed_provenance.py` is deleted and `tests/vl_seed_provenance_test.ts` holds the VL fold to the values the Python printed on a fixed tree | - |
+| 8 | `refresh-compiler.sh` | done: `seed-provenance.vl` (via `record-seed-provenance.sh`); `seed_provenance.py` is deleted and `tests/vl-scripts/seed_provenance.test.vl` holds the VL fold to the values the Python printed on a fixed tree | - |
 | 9 | `python preflight` | none | done: the row and `python-preflight.sh` are deleted |
 | - | `plumb-shape cost`, `filed witnesses`, `capability probes`, `distilled corpus`, `baseline freshness`, `survey measurements`, `interp budget`, `sentinel-index budget` | ported on master; `plumb-shape-cost.py`, `survey-regrade.py`, `check-filed-witnesses.py` and `distilled/{regress,index,redistil}.py` (+ `gradecensus.py`) deleted | done: `distilled/cellmap.py` is deleted (`loadCells`/`dumpCells`), and `corpuscmp.py`, `grade.py` and `profile-rank.py` are deleted for their VL ports (rows below) |
 
@@ -62,7 +62,7 @@ sed and awk, and `seed-sections.sh` calls `scripts/perf/seed-sections.vl`.
 | File | Lines | Class | Reached by | Planned VL replacement |
 | --- | --- | --- | --- | --- |
 | `scripts/capability-probes/run.py` | 274 | G | .github/workflows/ci.yml scripts/gate.sh | done: `scripts/capability-probes.vl`; the `.py` is deleted and its port test pins goldens |
-| `scripts/seed_provenance.py` | 223 | I | tests/vl_seed_provenance_test.ts (oracle only) | done: deleted; the test pins `seed-provenance.vl` to the Python's fold, sidecar and verdict lines over a fixed tree |
+| `scripts/seed_provenance.py` | 223 | I | tests/vl-scripts/seed_provenance.test.vl (oracle only) | done: deleted; the test pins `seed-provenance.vl` to the Python's fold, sidecar and verdict lines over a fixed tree |
 | `scripts/silent-sweep/distilled/regress.py` | 177 | G | scripts/lint-self.sh | deleted: `regress.vl` runs the gate rows |
 
 ### T: tests
@@ -84,7 +84,7 @@ sed and awk, and `seed-sections.sh` calls `scripts/perf/seed-sections.vl`.
 | `scripts/silent-sweep/distilled/cellmap.py` | 35 | I | none | done: deleted; `loadCells`/`dumpCells` in `scripts/lib/corpus.vl` round-trip its files byte for byte |
 | `scripts/silent-sweep/distilled/index.py` | 157 | T | tests/vl_regress_port_test.ts | deleted: `distilled/index.vl` |
 | `scripts/silent-sweep/grade.py` | 165 | T | docs/internals/inventory/README.md (the test reach was `survey-regrade.py` matching as a substring; it is D) | done: deleted; `scripts/silent-sweep/grade.vl` matched its stdout and csv byte for byte on two real sweeps, and `tests/vl_grade_test.ts` pins every column and the two named disagreements |
-| `scripts/survey-regrade.py` | 463 | T | tests/vl_seed_provenance_test.ts tests/vl_survey_measure_test.ts (+1) | done: deleted; `scripts/survey-regrade.vl` runs the gate row, its port test holds it to the Python's frozen reports |
+| `scripts/survey-regrade.py` | 463 | T | tests/vl-scripts/seed_provenance.test.vl tests/vl_survey_measure_test.ts (+1) | done: deleted; `scripts/survey-regrade.vl` runs the gate row, its port test holds it to the Python's frozen reports |
 | `scripts/wasm-runner-census.py` | 172 | T | tests/cases_wasm_0_test.ts tests/cases_wasm_1_test.ts (+3) | done: `scripts/wasm-runner-census.vl`, the `.py` deleted; `tests/vl-scripts/census_tools.test.vl` runs the port |
 
 ### I: imported
