@@ -599,7 +599,7 @@ A getter body is refused unless it is:
   offers the method. A cycle costs its back edge 0 and is refused by the recursion rule.
 
 The checker reads the SOURCE and promises something about the LOWERING, so
-`tests/vl_getter_body_shape_test.ts` holds the two together: it builds every getter run-fixture
+`tests/vl-opt/getter_body_shape.test.vl` holds the two together: it builds every getter run-fixture
 and std:simd's lane getters, disassembles them, and refuses a getter body, or any body it reaches
 through direct calls, with a `loop`, a `struct.new`/`array.new*`, an indirect call, a host
 import, or a call back into the path (`__str_eq__` is a leaf and not entered). Its first run found `is "ab"` allocating the literal (fixed in `collectStrPool`,
