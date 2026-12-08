@@ -159,6 +159,7 @@ import {
   assignableExpr,
   eqAtomListCopy,
   fitsExpr,
+  storageHolderSlot,
   storePinTy,
 } from "./check_assignable"
 import { recOriginExpr } from "./check_rec_fresh"
@@ -920,7 +921,7 @@ function checkAssignStore(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   } else {
     asgBarred = writeBarredByLoop(n.binLeft)
   }
-  asgPinOpenListElem(n.binLeft, asgLt, rt)
+  asgPinOpenListElem(n.binLeft, n.binRight, asgLt, rt)
   // A plain assignment pins the source's open holes, exactly as an annotated let-init, call
   // argument, or typed return already does — runs before `assignableExpr` so the pin applies first.
   constrainEmptyExpr(n.binRight, rt, asgLt)
@@ -1088,16 +1089,20 @@ function asgLitIsPlaceRecord(rhs: i32, rt: i32, placeTy: i32): boolean {
 
 // Pins the open element of the `[]` or `[] | null` storage `place` of a name or field `tgt` to
 // the element of the list `rt` written into it, as a push would: the first write decides
-// (D2225). A source whose element is itself open, or a place whose element is known, is left alone.
-function asgPinOpenListElem(tgt: i32, place: i32, rt: i32) {
-  if place < 0 || rt < 0 || tyHasHole(rt) { return 0 }
+// (D2225). A source whose element is itself open, or a place whose element is known, is left alone;
+// a source whose element a hole resolves (a generic call's `T[]`) pins at it. A slot never names a
+// storage element variable: value `v` is delivered at its bound (`storageHolderSlot`).
+function asgPinOpenListElem(tgt: i32, v: i32, place: i32, rt: i32) {
+  if place < 0 || rt < 0 { return 0 }
   const t = nodeAt(parenPeelIx(tgt))
   if !(t is Ident || t is Member) { return 0 }
   const pl = tyAt(nonNullTy(place))
-  const src = tyAt(nonNullTy(rt))
-  if pl is TyArray && src is TyArray {
-    if tyElemOpen(pl) && !tyElemOpen(src) && pl.aRead != 1 {
-      tyPinElem(pl, widenLitTy(tyElemOf(src)))
+  const src0 = tyAt(nonNullTy(rt))
+  if pl is TyArray && src0 is TyArray {
+    if tyElemOpen(pl) && !tyElemOpen(src0) && pl.aRead != 1 {
+      const src = tyAt(nonNullTy(storageHolderSlot(v, rt)))
+      const el = if src is TyArray { tyElemOf(src) } else { tyElemOf(src0) }
+      tyPinElem(pl, widenLitTy(el))
     }
   }
   return 0
