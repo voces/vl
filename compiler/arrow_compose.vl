@@ -445,6 +445,13 @@ function acInstFacts(q: i32) {
           arrowComposedOpenNote(hs0)
         }
       }
+      // A field or element read the join does not follow is answered by its type alone, which
+      // names no write into it: its set stays open.
+      const cx = parenPeelIx(hn.callFn)
+      if st >= 0 && (acAt(cx) is Member || acAt(cx) is Index) && !acFollowed(cx) {
+        arrowComposedOpenNote(st)
+        st = 0 - 1
+      }
       if st >= 0 && acCalleeLost(parenPeelIx(hn.callFn)) {
         for m in fnTagMembers(st) { acLostMs.push(m) }
       }
@@ -801,7 +808,8 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
       wb = identDeclOf(parenPeelIx(n.binLeft))
       wv = n.binRight
     }
-    if wb >= 0 {
+    // A binding of a primitive type holds no function: no edge of it is ever read.
+    if wb >= 0 && !acPrimHeld(wb, false) {
       const v = parenPeelIx(wv)
       const vn = acAt(v)
       ek.push(0)
@@ -852,7 +860,9 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
       const l = parenPeelIx(n.binLeft)
       const ln = acAt(l)
       const v = parenPeelIx(n.binRight)
-      if ln is Index && nodeAt(parenPeelIx(ln.idxArr)) is Ident {
+      if ln is Index
+        && nodeAt(parenPeelIx(ln.idxArr)) is Ident
+        && !acPrimHeld(identDeclOf(parenPeelIx(ln.idxArr)), true) {
         ek.push(1)
         eb.push(identDeclOf(parenPeelIx(ln.idxArr)))
         ev.push(v)
@@ -875,6 +885,7 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
         && (cm.memProp == "push" && n.callArgs.length == 1
           || cm.memProp == "set" && n.callArgs.length == 2)
         && nodeAt(parenPeelIx(cm.memObj)) is Ident
+        && !acPrimHeld(identDeclOf(parenPeelIx(cm.memObj)), true)
       ) {
         ek.push(1)
         eb.push(identDeclOf(parenPeelIx(cm.memObj)))
@@ -1222,6 +1233,26 @@ function acHeldNoClo(x: i32): i32[] {
   return acNoClo(
     if pl[1] == 1 { acElem[pl[0]] ?? [] } else { acHeld[pl[0]] ?? [] },
   )
+}
+
+// Whether binding `b` (its elements, `elem`) is of a primitive or literal type, so holds no function.
+function acPrimHeld(b: i32, elem: boolean): boolean {
+  let t = nodeTyIxOf(b)
+  if t < 0 || t >= T.tys.length { return false }
+  if elem {
+    const c = tyAt(t)
+    t = if c is TyArray { tyElemOf(c) } else if c is TyMap { tyValOf(c) } else { 0 - 1 }
+    if t < 0 || t >= T.tys.length { return false }
+  }
+  const e = tyAt(t)
+  return e is TyPrim || e is TyLit
+}
+
+// Whether the join holds what value `x` is read from: a binding, field slot or list it follows.
+function acFollowed(x: i32): boolean {
+  const pl = acPlace(x)
+  if pl[0] == 0 - 1 { return false }
+  return if pl[1] == 1 { acElem.has(pl[0]) } else { acHeld.has(pl[0]) }
 }
 
 // Whether callee `x` is read off a binding, or a list's elements, that stores a closure.
