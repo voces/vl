@@ -71,7 +71,8 @@ lands the value on another.
   (`compiler/check_narrow_flow.vl:armPathEnd`), and one join,
   `compiler/check_narrow_flow.vl:narJoinPaths`, merges the place facts of the paths that fall
   through, using [`value-join`](value-join.md)'s `join` as the type operator, where the construct
-  ends. A loop's zero-trip path and a labelled block a `break` leaves early are not yet paths of
+  ends. A path's start fact is its arm's narrowing; past a path that exits, the surviving
+  paths' facts meet below the construct. A loop's zero-trip path and a labelled block a `break` leaves early are not yet paths of
   this join; they reach a sound type through the loop and break walks today. Places are
   named by `compiler/check_place_ids.vl:placeOf` alone. Facts are rows of one store
   (`compiler/check_narrow_flow.vl:applyNarrows`).
@@ -167,6 +168,15 @@ checker of its own. Its acceptance set is the else-less chain spellings the resi
 
 Gap: the failing side of a null test does not narrow to `null`, so the null-only findings are
 silent there; the one test rule (side as a parameter) closes it.
+
+Gap: an `if` keeps its post-guard leg (`compiler/check_node_rules.vl:ifTailApplyGuards`) as a
+second producer of the facts past an exiting path, selected by `ArmPaths.guarded`. The step routes
+an `if`'s paths through `compiler/check_narrow_flow.vl:narJoinPaths` like every other construct,
+then deletes `guarded` and `ifTailApplyGuards`.
+
+Gap: a `match` arm that names literals (`"b" => {}`, `"a" | "b" => {}`) records no fact of its own,
+so its path enters the join at the entry type; `compiler/check_match.vl:matchArmNarrow`
+producing the literal fact for it closes it.
 
 ## Open questions
 

@@ -866,6 +866,7 @@ export function applyArmJoins(
   armPathAdd(a, f.thenLo, f.thenHi, f.thenOwnDepth, thenDiverges)
   armPathAdd(a, f.elseLo, elseHi, f.elseOwnDepth, elseDiverges)
   a.isLink = f.isElseArm
+  a.guarded = true
   armPathFacts(a, 0, f.tnPlaces, f.tnTys, f.tnEnt)
   armPathFacts(a, 1, f.enPlaces, f.enTys, f.enEnt)
   return narJoinPaths(a, sumPlaces, sumTys, sumPrev, sumRet)
@@ -899,6 +900,7 @@ function armPathsOpen(
     factEnt: [],
     openLo: -1,
     openIp: -1,
+    guarded: false,
     isLink: false,
     condIx: condIx,
   }
@@ -965,28 +967,15 @@ export function skipRegionClose(a: ArmPaths) {
 // brings back what it retired in place, and the construct's rows compact to one per place joined.
 export function armPathsClose(a: ArmPaths) {
   let p = 0
-  let exits = false
   while p < a.undoLo.length {
-    if a.exits[p] {
-      exits = true
-    } else {
-      narIpRedoArm(a.undoLo[p], a.undoHi[p])
-    }
+    if !a.exits[p] { narIpRedoArm(a.undoLo[p], a.undoHi[p]) }
     p = p + 1
-  }
-  // A path's fact beside a path that exits is a post-guard rule's, which only an `if` has, so the
-  // paths start at the entry instead.
-  if exits {
-    a.factPath = []
-    a.factPlace = []
-    a.factTy = []
-    a.factEnt = []
   }
   const sumPlaces: i32[] = []
   const sumTys: i32[] = []
   const sumPrev: i32[] = []
   const sumRet: i32[] = []
-  if narClobPlace.length > a.clobMark {
+  if narClobPlace.length > a.clobMark || a.factPlace.length > 0 {
     narJoinPaths(a, sumPlaces, sumTys, sumPrev, sumRet)
   }
   return narCompactIf(a.clobMark, sumPlaces, sumTys, sumPrev, sumRet)
@@ -1010,6 +999,73 @@ export function armPathFacts(
   return 0
 }
 
+// The paths' tables for each place the arm join meets, one entry per key and `n` types per key
+// in `ty`, what each path left it at.
+type ArmKeys = {
+  keys: i32[],
+  slot: {[i32]: i32},
+  ent: i32[],
+  ty: i32[],
+  cond: boolean[],
+  ok: boolean[],
+  ret: i32[],
+  lastSeen: boolean[],
+}
+
+// The key of place `pl` in `t`, opened at its entry if new: a place a path's fact names starts that
+// path at the fact, from the entry the head saw. Any other place enters every path at what it held
+// on entry (or at `prev`, the row's own), which a row inside a path's narrowing cannot tell (D4198).
+function armKeyOpen(
+  a: ArmPaths,
+  t: ArmKeys,
+  pl: i32,
+  prev: i32,
+  live: i32,
+): i32 {
+  const known = t.slot[pl] ?? -1
+  if known >= 0 { return known }
+  const n = a.lo.length
+  const k = t.keys.length
+  t.slot[pl] = k
+  t.keys.push(pl)
+  let ent = narHeadTy(a, pl)
+  if ent < 0 { ent = prev }
+  const fk: i32[] = []
+  let p = 0
+  while p < n {
+    fk.push(-1)
+    p = p + 1
+  }
+  let cond = false
+  let fi = 0
+  while fi < a.factPath.length {
+    if a.factPlace[fi] == pl {
+      fk[a.factPath[fi]] = fi
+      cond = true
+    }
+    fi = fi + 1
+  }
+  if cond {
+    p = 0
+    while fk[p] < 0 { p = p + 1 }
+    ent = a.factEnt[fk[p]]
+  }
+  p = 0
+  while p < n {
+    t.ty.push(if fk[p] >= 0 { a.factTy[fk[p]] } else { ent })
+    p = p + 1
+  }
+  t.ent.push(ent)
+  t.cond.push(cond)
+  // An `if`'s condition fact over a path one arm leaves is its post-guard rule's, not this join's.
+  t.ok.push(
+    ent >= 0 && !crCondRetired(a.condIx, pl) && !(a.guarded && cond && live < n),
+  )
+  t.ret.push(0)
+  t.lastSeen.push(false)
+  return k
+}
+
 // The flow-narrowing join at the end of a branching construct (spec N4.2). Each path starts at its
 // fact for a key, or at the key's entry type, and folds its own ledger rows; the key reads at the
 // meet of the paths that do not exit, below the construct.
@@ -1028,75 +1084,40 @@ function narJoinPaths(
   // Every path exiting leaves no code below to describe.
   if live == 0 { return 0 }
   const ix = a.ix
-  const keys: i32[] = []
-  const slot: {[i32]: i32} = Map()
-  const kEnt: i32[] = []
-  // `n` per key: what each path left it at.
-  const kTy: i32[] = []
-  const kCond: boolean[] = []
-  const kOk: boolean[] = []
-  const kRet: i32[] = []
-  const kLastSeen: boolean[] = []
+  const t: ArmKeys = {
+    keys: [],
+    slot: Map(),
+    ent: [],
+    ty: [],
+    cond: [],
+    ok: [],
+    ret: [],
+    lastSeen: [],
+  }
+  // A construct with no post-guard rule of its own carries its paths' facts past an exiting path:
+  // each place a fact names reads below at the meet of the surviving paths' facts.
+  if !a.guarded && live < n {
+    for pl in a.factPlace { armKeyOpen(a, t, pl, -1, live) }
+  }
   // One pass over the subtree's rows, in order, folding each into its key's paths.
   let i = a.clobMark
   const end = narClobPlace.length
   while i < end {
     const pl = narClobPlace[i]
-    let k = slot[pl] ?? -1
-    if k < 0 {
-      k = keys.length
-      slot[pl] = k
-      keys.push(pl)
-      // A key the condition tests starts each path at that path's fact, from the entry the head
-      // saw. Any other key enters every path at what it held on entry, which a row inside a
-      // path's own narrowing cannot tell (D4198).
-      let ent = narHeadTy(a, pl)
-      if ent < 0 { ent = narClobPrev[i] }
-      const fk: i32[] = []
-      let p = 0
-      while p < n {
-        fk.push(-1)
-        p = p + 1
-      }
-      let cond = false
-      let fi = 0
-      while fi < a.factPath.length {
-        if a.factPlace[fi] == pl {
-          fk[a.factPath[fi]] = fi
-          cond = true
-        }
-        fi = fi + 1
-      }
-      if cond {
-        p = 0
-        while fk[p] < 0 { p = p + 1 }
-        ent = a.factEnt[fk[p]]
-      }
-      p = 0
-      while p < n {
-        kTy.push(if fk[p] >= 0 { a.factTy[fk[p]] } else { ent })
-        p = p + 1
-      }
-      kEnt.push(ent)
-      kCond.push(cond)
-      // A condition fact over a path one arm leaves is the post-guard rule's, not this join's.
-      kOk.push(ent >= 0 && !crCondRetired(a.condIx, pl) && !(cond && live < n))
-      kRet.push(0)
-      kLastSeen.push(false)
-    }
+    const k = armKeyOpen(a, t, pl, narClobPrev[i], live)
     // A call that can write the place leaves it unknown, and a merged entry would hand the
     // fact back (D1849).
     const r = narClobRetired[i]
-    if r == 1 { kRet[k] = 1 }
+    if r == 1 { t.ret[k] = 1 }
     const b = k * n
     if i < a.lo[0] {
       // A write in the head may or may not have run on any path.
-      if kCond[k] || r == 2 {
-        kOk[k] = false
+      if t.cond[k] || r == 2 {
+        t.ok[k] = false
       } else {
         let p = 0
         while p < n {
-          kTy[b + p] = narJoinTys(kTy[b + p], narClobTys[i])
+          t.ty[b + p] = narJoinTys(t.ty[b + p], narClobTys[i])
           p = p + 1
         }
       }
@@ -1104,15 +1125,15 @@ function narJoinPaths(
       let p = 0
       while p < n && !(i >= a.lo[p] && i < a.hi[p]) { p = p + 1 }
       if p < n {
-        kTy[b + p] = narFoldRow(kTy[b + p], i, a.depth[p])
-        if p == n - 1 { kLastSeen[k] = true }
+        t.ty[b + p] = narFoldRow(t.ty[b + p], i, a.depth[p])
+        if p == n - 1 { t.lastSeen[k] = true }
       }
     }
     i = i + 1
   }
   let k = 0
-  while k < keys.length {
-    const pl = keys[k]
+  while k < t.keys.length {
+    const pl = t.keys[k]
     const nm = placeText(pl)
     const b = k * n
     // This pass's answer replaces an earlier check's, which may have been at other types.
@@ -1125,48 +1146,48 @@ function narJoinPaths(
     let nNul = 0
     let nHole = 0
     let nOther = 0
-    let holeAny = tyHasHole(kEnt[k])
+    let holeAny = tyHasHole(t.ent[k])
     // A key whose paths all end at one identical type joins there, at every pin alike.
-    let same = kTy[b] >= 0
+    let same = t.ty[b] >= 0
     let moved = true
     let p = 0
     while p < n {
-      const t = kTy[b + p]
-      if tyHasHole(t) {
+      const pt = t.ty[b + p]
+      if tyHasHole(pt) {
         nHole = nHole + 1
         holeAny = true
-      } else if isNullTy(t) {
+      } else if isNullTy(pt) {
         nNul = nNul + 1
       } else {
         nOther = nOther + 1
       }
-      if !tySame(kTy[b], t) { same = false }
-      if t == kEnt[k] { moved = false }
+      if !tySame(t.ty[b], pt) { same = false }
+      if pt == t.ent[k] { moved = false }
       p = p + 1
     }
     const nulOpen = nNul > 0 && nHole > 0 && nOther == 0
     if holeAny && !nulOpen && !same {
-      kOk[k] = false
+      t.ok[k] = false
       // Over an inference hole the condition tests, or that every path moved off its entry, the
       // facts meet at each pin (`HD_ARMJ`); a path that kept the entry keeps the decline.
-      const e = kEnt[k]
+      const e = t.ent[k]
       if (
-        (kCond[k] || moved)
+        (t.cond[k] || moved)
         && e >= 0
         && e != NAR_UNKNOWN
         && tyIsHole(e)
         && !tyIsDeclaredParam(e)
       ) {
         armBase = e
-        kOk[k] = true
+        t.ok[k] = true
       }
     }
-    if kOk[k] {
+    if t.ok[k] {
       // An `else if` link has no block of its own: its end type is its own chain's join,
       // which counts the path where none of its arms ran (D2627).
       let chainEnd = -1
-      if kLastSeen[k] { chainEnd = narChainEndTy(ix, nm) }
-      if chainEnd >= 0 { kTy[b + n - 1] = chainEnd }
+      if t.lastSeen[k] { chainEnd = narChainEndTy(ix, nm) }
+      if chainEnd >= 0 { t.ty[b + n - 1] = chainEnd }
       // A kill on any surviving path survives the meet. The last path first, so a one-armed
       // join renders in the declaration's own order (`i64 | boolean`, not `boolean | i64`) — the
       // diagnostic below reads it.
@@ -1174,17 +1195,17 @@ function narJoinPaths(
       let unknown = false
       p = n - 1
       while p >= 0 {
-        const t = kTy[b + p]
+        const pt = t.ty[b + p]
         if a.exits[p] {
           // Adds nothing.
-        } else if t == NAR_UNKNOWN {
+        } else if pt == NAR_UNKNOWN {
           unknown = true
         } else if jt < 0 {
-          jt = t
+          jt = pt
         } else if armBase >= 0 {
-          jt = mkDerivedHole(HD_ARMJ, "", t, jt, armBase)
+          jt = mkDerivedHole(HD_ARMJ, "", pt, jt, armBase)
         } else {
-          jt = narJoinTys(jt, t)
+          jt = narJoinTys(jt, pt)
         }
         p = p - 1
       }
@@ -1193,8 +1214,8 @@ function narJoinPaths(
       if jt >= 0 {
         sumPlaces.push(pl)
         sumTys.push(jt)
-        sumPrev.push(kEnt[k])
-        sumRet.push(kRet[k])
+        sumPrev.push(t.ent[k])
+        sumRet.push(t.ret[k])
         // A chain link's code below is its parent's, which joins it through `chainEnd`. Any
         // other construct installs where it ends, in a statement or inside an expression.
         if !a.isLink { narInstallJoin(ix, pl, jt, chainEnd >= 0) }
