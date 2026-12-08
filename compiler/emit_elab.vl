@@ -17347,16 +17347,7 @@ function elabTyAtPath(t0: i32, path: string[]): i32 {
   for p in path {
     if t < 0 || t >= T.tys.length { return -1 }
     const o = tyAt(t)
-    if (p == "e" || p == "v") && o is TyUnion {
-      // A union of containers (a join the checker keeps apart) holds each member's slot.
-      const ms: i32[] = []
-      for m in o.uMembers {
-        const s = elabTyAtPath(m, [p])
-        if s < 0 { return -1 }
-        if !i32ListHas(ms, s) { ms.push(s) }
-      }
-      t = tyOfMembers(ms)
-    } else if p == "e" && o is TyArray {
+    if p == "e" && o is TyArray {
       t = tyElemOf(o)
     } else if p == "v" && o is TyMap {
       t = tyValOf(o)
@@ -20820,12 +20811,15 @@ function elabRepReadTy(ix: i32, gen: i32, k: i32): i32 {
   const x = parenPeelIx(ix)
   if x < 0 || x >= P.nodes.length { return -1 }
   const xn = nodeAt(x)
-  // A read through an element or a field of a keyed declaration reads its slot there.
-  const o = if xn is Index { parenPeelIx(xn.idxArr) } else if xn is Member { parenPeelIx(xn.memObj) } else { -1 }
+  // A read through an element or a field of a keyed declaration reads its slot there, as does a
+  // one-variable `for` over a list of it, whose variable is each element.
+  const lo = elabListLoopIterOf(x)
+  const o = if xn is Index { parenPeelIx(xn.idxArr) } else if xn is Member { parenPeelIx(xn.memObj) } else { lo }
   if o >= 0 {
     const ot = elabTplTyOf(o)
+    if o == lo && !(ot >= 0 && tyAt(ot) is TyArray) { return -1 }
     const st = if xn is Member { "f." + xn.memProp } else if ot >= 0 && tyAt(ot) is TyMap { "v" } else { "e" }
-    const ob = elabTyAtPath(elabRepReadTy(o, ot, k), [st])
+    const ob = elabReadSlotTy(elabRepReadTy(o, ot, k), st)
     return if ob >= 0 && elabRepHolds(gen, elabTyAtPath(ot, [st]), ob) { ob } else { -1 }
   }
   const d = if xn is Param || xn is LetDecl { x } else if xn is Ident { identDeclOf(x) } else { -1 }
@@ -20843,6 +20837,33 @@ function elabRepReadTy(ix: i32, gen: i32, k: i32): i32 {
     return if narrowedFromTyOf(x) >= 0 && elabTyClosed(gen) { TY_NEVER } else { -1 }
   }
   return -1
+}
+
+// The list a one-variable `for` walks, where `x` is that loop's variable or a read of it; else -1.
+function elabListLoopIterOf(x: i32): i32 {
+  const xn = nodeAt(x)
+  const d = if xn is Ident { identDeclOf(x) } else { x }
+  const lv = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(lv is LoopVar) || lv.lvSlot != 0 { return -1 }
+  const ln = if lv.lvLoop >= 0 && lv.lvLoop < P.nodes.length { nodeAt(lv.lvLoop) } else { null }
+  return if ln is ForIn && ln.fiVar2 == "" { parenPeelIx(ln.fiIter) } else { -1 }
+}
+
+// Slot `p` (`elabTyAtPath`'s step) of binding `t` as a read reads it: a union's (a join the checker
+// keeps apart) is the union of its members' slots, flattened; -1 where a member has none.
+function elabReadSlotTy(t: i32, p: string): i32 {
+  const u = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(u is TyUnion) { return elabTyAtPath(t, [p]) }
+  const ms: i32[] = []
+  for m in u.uMembers {
+    const s = elabReadSlotTy(m, p)
+    if s < 0 { return -1 }
+    const st = tyAt(s)
+    for x in if st is TyUnion { st.uMembers } else { [s] } {
+      if !i32ListHas(ms, x) { ms.push(x) }
+    }
+  }
+  return tyOfMembers(ms)
 }
 
 // The storage key `k` binds declaration `d` at: a parameter of its declaration's (or the template
