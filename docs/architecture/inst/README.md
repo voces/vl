@@ -63,6 +63,11 @@ diagnostics, reported under the gate its re-check's are.
     rule its caller asked for (`joinTysAcc` reads it once at entry), which every arm records and
     every nested join (a field, an element, a result) inherits. A declared union is no deferred
     join (`compiler/check_tp_join.vl:tyIsDeferredJoin`), so no collapse mints one over it.
+    Beside it, joins that mint their own mark: a written union of parameters kept apart
+    (`compiler/check_tp_join.vl:keptParamUnion`), a join of runtime parameter values
+    (`compiler/check_fit_rules.vl:openParamJoinOf`), and `compiler/check_relate_core.vl:paramNullJoin`,
+    which takes its operands' wider mark; and one re-marker, `compiler/check_tp_join.vl:markTpJoinApart`
+    (gap below).
   - `compiler/check_relate_core.vl:linkedHoleTyAt`, read by substitution
     (`compiler/check_relate_core.vl:substHoleTyReal`) and by `compiler/check_relate_core.vl:linkedRowsAt`
     under `compiler/emit_elab.vl:elabEnqueueOne`: a hole lambda's parameter under an enclosing
@@ -213,7 +218,12 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   or `match` value under a declared union destination is typed at the fieldwise value join of its
   arms (`{f: i32 | T}` for `{f: i32} | {f: T}`), not at the destination; removed by
   [value-join](../proposals/value-join.md), which types such a value at its destination. And the flow merge
-  of a reassigned place's narrowings after an `if`, `match` arm or loop back-edge (D18983).
+  of a reassigned place's narrowings after an `if`, `match` arm or loop back-edge.
+- `compiler/check_tp_join.vl:markTpJoinApart` re-marks a return join and an arm join apart after
+  they are formed, at their top level only: a second writer of the mark. Deleted once every caller
+  asks its join for the rule (`joinTysRule`) instead.
+- The caller's rule still enters `joinTysAcc` through the one-shot `njApart` global, which it reads
+  once; inside, the rule is a parameter. Removed when each caller passes the rule.
 - An unwritten empty list has no "none yet" element type, so a key cannot tell a defaulted type
   parameter from one bound by such a list, and `is K[]` on it is decided per instance.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the
