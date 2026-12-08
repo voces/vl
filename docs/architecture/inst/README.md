@@ -283,7 +283,11 @@ instance's (legacy below); its open work list is
   record (`compiler/emit_elab.vl:elabNodeTy`); removed by INST I3, whose reader is on the
   integration branch. The record still decides a literal's width
   where the template records the default ([`hole-infer`](../hole-infer/README.md) names those
-  positions). A node of a nested hole lambda read at its header's key is open under
+  positions). On the branch it still types a node whose template type is a hole derived from a
+  call's result that `compiler/emit_elab.vl:elabReturnCredits` does not credit
+  (`compiler/emit_elab.vl:elabRetHoleRecGate`, through `elabRecordDecides`): a hole function a
+  set's call hands back, whose call through it reaches no one instance. Removed by a producer that
+  keys such a function at the call through it. A node of a nested hole lambda read at its header's key is open under
   substitution: it is typed only at the lambda's own key. That key's parameter rows come from the
   header's key only where the lambda is delivered at a hole that closes to a function type there;
   elsewhere they fall back to the lambda's own call demands (a curried inner lambda, a nullable or
