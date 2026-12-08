@@ -175,7 +175,7 @@ an `if`'s paths through `compiler/check_narrow_flow.vl:narJoinPaths` like every 
 then deletes `guarded` and `ifTailApplyGuards`.
 
 Gap: a `match` arm that names literals (`"b" => {}`, `"a" | "b" => {}`) records no fact of its own,
-so its path enters the join at the entry type (D18957); `compiler/check_match.vl:matchArmNarrow`
+so its path enters the join at the entry type; `compiler/check_match.vl:matchArmNarrow`
 producing the literal fact for it closes it.
 
 ## Open questions

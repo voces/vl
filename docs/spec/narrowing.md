@@ -345,8 +345,9 @@ function h(x: i32 | null, c: boolean): i32 {
 > Status: a short circuit whose right operand never returns, `x != null || panic("no")` or
 > `x ?? panic("no")`, does not yet narrow the code after it (D18958); the `if` spelling does.
 
-> Why: the door is one-way: `g` above compiles, and would be refused if an exiting arm stopped
-> dropping out of the join.
+> Why: a `match` is an `if` chain over its arms ([N4.2](#n4-2)), so it reads past an exiting
+> arm as the `if` does past an exiting branch. The door is one-way: `g` above compiles, and would
+> be refused if an exiting arm stopped dropping out of the join.
 
 ```vl
 const xs: (i32 | null)[] = [1, null, 3]
