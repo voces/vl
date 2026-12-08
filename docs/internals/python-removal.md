@@ -78,7 +78,7 @@ sed and awk, and `seed-sections.sh` calls `scripts/perf/seed-sections.vl`.
 | `scripts/inventory/ls.py` | 200 | T | tests/vl-scripts/inventory_rows.test.vl | deleted: `scripts/inventory/ls.vl`, graded beside it flag by flag |
 | `scripts/ladder-census.py` | 884 | T | tests/node/lsp_ratchet_hold.ts tests/vl_kind_ladder_test.ts | done: `scripts/ladder-census.vl` over `scripts/lib/ladder-walk.vl`, the `.py` deleted; `tests/vl-scripts/census_tools.test.vl` pins the Python's output on a fixture tree |
 | `scripts/memo-generation-probe.py` | 403 | T | tests/vl-scripts/memo_generation.test.vl | done: `scripts/memo-generation-probe.vl`, rows in `scripts/memo-generation-rows.json`; the `.py` is deleted |
-| `scripts/plumb-shape-cost.py` | 397 | T | tests/vl_plumb_shape_port_test.ts | done: deleted; `scripts/plumb-shape-cost.vl` runs the gate row and the port test pins its outcomes |
+| `scripts/plumb-shape-cost.py` | 397 | T | tests/vl-scripts/plumb_shape_port.test.vl | done: deleted; `scripts/plumb-shape-cost.vl` runs the gate row and the port test pins its outcomes |
 | `scripts/sentinel-census.py` | 481 | T | tests/vl_budget_mode_test.ts tests/vl_sentinel_index_test.ts | done: `scripts/sentinel-census.vl`, the `.py` deleted; `tests/vl_sentinel_index_test.ts` runs the port |
 | `scripts/silent-sweep/census/gradecensus.py` | 217 | T | tests/vl_regress_port_test.ts | deleted: `census/gradecensus.vl`, grading shared with `regress.vl` through `scripts/lib/census-grade.vl` |
 | `scripts/silent-sweep/distilled/cellmap.py` | 35 | I | none | done: deleted; `loadCells`/`dumpCells` in `scripts/lib/corpus.vl` round-trip its files byte for byte |
