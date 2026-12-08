@@ -10,15 +10,7 @@
 // stale seed fails with that sentence rather than as a report diff.
 
 import { fail, it } from "std:test"
-import {
-  IoError,
-  ensureDir,
-  listDir,
-  readFile,
-  readTextFile,
-  writeFile,
-  writeTextFile,
-} from "std:fs"
+import { IoError, listDir, readFile, writeFile } from "std:fs"
 import { Json, parseJson } from "std:json"
 import {
   endsWith,
@@ -32,7 +24,15 @@ import {
 } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
 import { monotonicNanos } from "std:time"
-import { env, runIn, scratchDir, vlIn } from "../vl/support/harness"
+import {
+  env,
+  makeDir,
+  readOrFail,
+  runIn,
+  scratchDir,
+  vlIn,
+  writeOrFail,
+} from "../vl/support/harness"
 
 const SCRIPT = "scripts/check-filed-witnesses.vl"
 const PROV = "seed provenance: <seed> · compiler/*.vl <seed> over <n> files — match"
@@ -44,20 +44,6 @@ function root(): string {
 
 function fix(name: string): string {
   return root() + "/tests/fixtures/check-filed-witnesses/" + name
-}
-
-function text(path: string): string {
-  const t = readTextFile(path)
-  if t is IoError { fail("could not read " + path) }
-  return t
-}
-
-function mkdir(path: string) {
-  if ensureDir(path) is IoError { fail("could not make " + path) }
-}
-
-function put(path: string, body: string) {
-  if writeTextFile(path, body) is IoError { fail("could not write " + path) }
 }
 
 // Four spaces before every non-empty line: a Repro or Want block's body.
@@ -205,7 +191,7 @@ function str(j: Json | null): string {
 
 // The `--json` file's rows.
 function jsonRows(path: string): { [string]: Json }[] {
-  const j = parseJson(text(path))
+  const j = parseJson(readOrFail(path))
   const out: { [string]: Json }[] = []
   if j is Json[] {
     for r in j { out.push(obj(r, path)) }
@@ -246,25 +232,28 @@ const ALL_IDS = [
 it("check-filed-witnesses: the report is pinned in every input form", () => {
   const dir = scratchDir("cfw-report")
   const mono = dir + "/inventory.md"
-  put(mono, text(fix("inventory.txt")))
+  writeOrFail(mono, readOrFail(fix("inventory.txt")))
   const splitDir = dir + "/split"
-  mkdir(splitDir)
+  makeDir(splitDir)
   for id in SPLIT_IDS {
-    put(splitDir + "/" + id + ".md", text(fix("rows/" + id + ".row")))
+    writeOrFail(
+      splitDir + "/" + id + ".md",
+      readOrFail(fix("rows/" + id + ".row")),
+    )
   }
   const fallback = dir + "/fallback"
-  mkdir(fallback)
-  put(
+  makeDir(fallback)
+  writeOrFail(
     fallback + "/README.md",
     "# rows\n\n<!-- inventory-split: source " + mono + " -->\n",
   )
-  const lenient = text(fix("lenient.txt"))
+  const lenient = readOrFail(fix("lenient.txt"))
   expectReport(
     dir,
     "--strict on the monolith",
     ["--strict", mono],
     1,
-    text(fix("strict.txt")),
+    readOrFail(fix("strict.txt")),
   )
   expectReport(dir, "the monolith, non-strict", [mono], 1, lenient)
   expectReport(dir, "a README fallback directory", [fallback], 1, lenient)
@@ -273,14 +262,14 @@ it("check-filed-witnesses: the report is pinned in every input form", () => {
     "a split directory, in id order",
     ["--strict", splitDir + "/"],
     1,
-    text(fix("split.txt")),
+    readOrFail(fix("split.txt")),
   )
   expectReport(
     dir,
     "a single row file",
     [splitDir + "/D9.md"],
     0,
-    text(fix("single.txt")),
+    readOrFail(fix("single.txt")),
   )
   expectReport(
     dir,
@@ -293,7 +282,7 @@ it("check-filed-witnesses: the report is pinned in every input form", () => {
   const rows = jsonRows(dir + "/out.json")
   const got: string[] = []
   for r in rows { got.push(brief(r)) }
-  const want = text(fix("json-rows.txt"))
+  const want = readOrFail(fix("json-rows.txt"))
   if join(got, "\n") + "\n" != want {
     fail("--json rows:\nwant:\n" + want + "got:\n" + join(got, "\n"))
   }
@@ -375,9 +364,12 @@ it(
   () => {
     const dir = scratchDir("cfw-shard")
     const docs = dir + "/rows"
-    mkdir(docs)
+    makeDir(docs)
     for id in ALL_IDS {
-      put(docs + "/" + id + ".md", text(fix("rows/" + id + ".row")))
+      writeOrFail(
+        docs + "/" + id + ".md",
+        readOrFail(fix("rows/" + id + ".row")),
+      )
     }
     const graded = (extra: string[], out: string): Map<string, string> => {
       const argv = ["--json", out]
@@ -447,7 +439,7 @@ it(
       + "const t = readTextFile(\""
       + fifo
       + "\")\nprint(t is string)"
-    put(
+    writeOrFail(
       doc,
       "### D1 — a witness that never finishes\n**check-clean invalid wasm**\n\nRepro:\n\n"
         + ind(src)
@@ -528,7 +520,7 @@ it(
   () => {
     const dir = scratchDir("cfw-cache")
     const doc = dir + "/rows.md"
-    put(
+    writeOrFail(
       doc,
       join(
         [
@@ -579,7 +571,7 @@ it(
     if kept.length != 2 || !has67 || !hasNope || recText.includes("std:fs") {
       fail("cold: want D1 and D2 kept and D3 not, got " + join(kept, " | "))
     }
-    const hints = text(cache + "/hints.rec")
+    const hints = readOrFail(cache + "/hints.rec")
     if !hints.includes("nope") || hints.includes("6 * 7") {
       fail("cold: want D2 hinted and D1 not, got " + hints)
     }
@@ -591,7 +583,7 @@ it(
 
     const poisoned = replaceAll(recText, "12:check_reject", "4:runs")
     if poisoned == recText { fail("the record holds no check_reject") }
-    put(recPath, poisoned)
+    writeOrFail(recPath, poisoned)
     const hit = run([])
     let moved = false
     for l in split(hit.out, "\n") {
@@ -621,7 +613,7 @@ it(
     }
 
     const fresh = dir + "/hinted"
-    mkdir(fresh)
+    makeDir(fresh)
     let body = field("check-filed-witnesses hints 1")
     for w in kept {
       body = body
@@ -631,7 +623,7 @@ it(
         + field("")
         + field("0")
     }
-    put(fresh + "/hints.rec", body)
+    writeOrFail(fresh + "/hints.rec", body)
     const routed = port(
       ["--strict", doc],
       ["WITNESS_CACHE=" + fresh, "TMPDIR=/tmp"],
@@ -651,7 +643,7 @@ it(
     const dir = scratchDir("cfw-batch")
     const doc = dir + "/rows.md"
     const before = "// file: batch-a.vl\nconst x: i32 = \"nope\"\nprint(x)\n// file: main.vl\n"
-    put(
+    writeOrFail(
       doc,
       join(
         [
@@ -677,7 +669,10 @@ it(
   () => {
     const dir = scratchDir("cfw-seed")
     const doc = dir + "/rows.md"
-    put(doc, "### D1 — runs\n**closed**\n\nRepro:\n\n" + ind("print(1)") + "\n")
+    writeOrFail(
+      doc,
+      "### D1 — runs\n**closed**\n\nRepro:\n\n" + ind("print(1)") + "\n",
+    )
     // Another seed that still loads, since the seed also reads `vl run`'s own command line: the
     // working one with a custom section appended, so its bytes differ.
     const other = dir + "/other.wasm"
@@ -713,8 +708,8 @@ function row7(id: string, want: string, status: string): string {
 // A directory `<dir>/<name>` holding one `<id>.md` per pair.
 function docsOf(dir: string, name: string, rows: string[][]): string {
   const d = dir + "/" + name
-  mkdir(d)
-  for r in rows { put(d + "/" + r[0] + ".md", r[1]) }
+  makeDir(d)
+  for r in rows { writeOrFail(d + "/" + r[0] + ".md", r[1]) }
   return d
 }
 
@@ -808,8 +803,8 @@ it(
   "check-filed-witnesses: a missing host fails loudly before any row is graded",
   () => {
     const dir = scratchDir("cfw-nohost")
-    mkdir(dir + "/inv")
-    put(
+    makeDir(dir + "/inv")
+    writeOrFail(
       dir + "/inv/D1.md",
       "### D1 — a check reject\n**loud check reject**\n\nRepro:\n\n    print(1 + \"a\")\n",
     )

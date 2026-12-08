@@ -16,11 +16,18 @@
 
 import { fail, it } from "std:test"
 import { includes } from "std:array"
-import { IoError, readTextFile, writeTextFile } from "std:fs"
 import { getEnv } from "std:env"
 import { join, repeat, replace, replaceAll } from "std:str"
 import { decodeUtf8Lossy } from "std:utf8"
-import { env, mustRun, runIn, scratchDir } from "../vl/support/harness"
+import {
+  env,
+  makeDir,
+  mustRun,
+  readOr,
+  runIn,
+  scratchDir,
+  writeOrFail,
+} from "../vl/support/harness"
 
 const P = "scripts/capability-probes"
 const SLOW = "3"
@@ -32,18 +39,6 @@ function root(): string {
   const s = env("VL_STD")
   return s.slice(0, s.length - 4)
 }
-
-function write(path: string, t: string) {
-  if writeTextFile(path, t) is IoError { fail("could not write " + path) }
-}
-
-function textOr(path: string, dflt: string): string {
-  const t = readTextFile(path)
-  if t is string { return t }
-  return dflt
-}
-
-function mkdir(path: string) { mustRun("mkdir", ["-p", path]) }
 
 // The stub `vl`: `<cmd> <probe> --compiler <seed>`, answered from the probe's `//! <cmd>-...:`
 // lines. `@F@` is the probe's path, `@C@` the seed and `@S@` `$VL_STD`, so the report also
@@ -317,10 +312,10 @@ function allSites(): string {
 // A checkout holding the runner, its libraries, the stub `vl` and the given probes.
 function tree(dir: string, names: string[], timeouts: boolean) {
   const r = root()
-  mkdir(dir + "/" + P)
-  mkdir(dir + "/compiler")
-  mkdir(dir + "/scripts/vl-host/target/release")
-  mkdir(dir + "/scripts/lib")
+  makeDir(dir + "/" + P)
+  makeDir(dir + "/compiler")
+  makeDir(dir + "/scripts/vl-host/target/release")
+  makeDir(dir + "/scripts/lib")
   mustRun("cp", [r + "/" + P + ".vl", dir + "/" + P + ".vl"])
   for l in ["common.vl", "corpus.vl", "probe-grade.vl"] {
     mustRun("cp", [r + "/scripts/lib/" + l, dir + "/scripts/lib/" + l])
@@ -328,26 +323,26 @@ function tree(dir: string, names: string[], timeouts: boolean) {
   mustRun("ln", ["-s", r + "/std", dir + "/std"])
   mustRun("ln", ["-s", r + "/build", dir + "/build"])
   const stub = dir + "/scripts/vl-host/target/release/vl"
-  write(stub, STUB)
+  writeOrFail(stub, STUB)
   mustRun("chmod", ["755", stub])
   if timeouts {
-    write(
+    writeOrFail(
       dir + "/" + P + "/o-timeout-run.vl",
       "// Should print 1.\n//! run-sleep: 600\n",
     )
-    write(
+    writeOrFail(
       dir + "/" + P + "/p-timeout-check.vl",
       "//! run-rc: 1\n//! run-out: partial\\n\n//! check-sleep: 600\n",
     )
   }
-  for n in names { write(dir + "/" + P + "/" + n, probe(n)) }
-  write(dir + "/" + P + "/live-sites.json", allSites())
+  for n in names { writeOrFail(dir + "/" + P + "/" + n, probe(n)) }
+  writeOrFail(dir + "/" + P + "/live-sites.json", allSites())
   // Every literal but the GONE one is in the compiler's source, quoted, across two files.
-  write(
+  writeOrFail(
     dir + "/compiler/a.vl",
     "emitFail(\"" + SITE_LITS[0] + "\")\nemitFail(\"" + SITE_LITS[1] + "\")\n",
   )
-  write(
+  writeOrFail(
     dir + "/compiler/b.vl",
     "x = \""
       + SITE_LITS[2]
@@ -357,7 +352,7 @@ function tree(dir: string, names: string[], timeouts: boolean) {
       + SITE_LITS[5]
       + "\"\n",
   )
-  write(dir + "/compiler/c.txt", "\"" + SITE_LITS[3] + "\"\n")
+  writeOrFail(dir + "/compiler/c.txt", "\"" + SITE_LITS[3] + "\"\n")
 }
 
 // The seed cache every spawn shares: a private `$VL_CACHE_DIR` would otherwise make each worker
@@ -426,7 +421,7 @@ function agree(
   argv: string[],
   want: i32,
 ): string {
-  const gold = textOr(
+  const gold = readOr(
     root()
       + "/tests/fixtures/capability-probes-port/"
       + slug
@@ -558,29 +553,29 @@ it(
     // The must-red control: one verdict word changed in the grader, in place, because the
     // fan-out's workers are built from that path.
     const lib = dir + "/scripts/lib/probe-grade.vl"
-    const src = textOr(lib, "")
+    const src = readOr(lib, "")
     const bad = replace(
       src,
       "let where = \"emit refuses\"",
       "let where = \"emit refused\"",
     )
     if bad == src { fail("the mutation did not apply") }
-    write(lib, bad)
+    writeOrFail(lib, bad)
     const m = port(dir, FAST, [])
-    write(lib, src)
+    writeOrFail(lib, src)
     if m.out == all {
       fail("a mutated port must disagree, and printed:\n" + m.out)
     }
 
     // Green: every red probe gone, so the in-process path grades what is left.
     for n in RED { mustRun("rm", ["-f", dir + "/" + P + "/" + n]) }
-    write(
+    writeOrFail(
       dir + "/" + P + "/live-sites.json",
       "{\"sites\":["
         + siteJson("emitProgram: a DRIFT literal", "c-then.vl")
         + "]}",
     )
-    write(
+    writeOrFail(
       dir + "/" + P + "/c-then.vl",
       C_THEN + "//! run-rc: 3\n//! run-err: emitProgram: a DRIFT literal\\n\n",
     )
@@ -592,7 +587,7 @@ it(
       ["--live-sites"],
       0,
     )
-    write(dir + "/" + P + "/c-then.vl", C_THEN)
+    writeOrFail(dir + "/" + P + "/c-then.vl", C_THEN)
     ag(dir, dirT, "a green report", "a-green-report", [], 0)
     ag(dir, dirT, "a green --floor", "a-green-floor", ["--floor"], 0)
     for n in NAMES {
