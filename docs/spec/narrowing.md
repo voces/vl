@@ -674,5 +674,5 @@ function f(u: A): () => string {
 > that `u.n` holds a string, which a write through another reference to `u` undoes, so the name
 > is lost as the path `u.n` is.
 
-> Status: without the `: i32` annotation, the escaping lambda above is reported with two
+> Status: without the `: i32` annotation, the escaping `o.v` lambda above is reported with two
 > more errors, which name `<error>` and `''` (D4060).
