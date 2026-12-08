@@ -63,8 +63,7 @@ lands the value on another.
   own statement walk is not hooked, since it does not check statements in source order.
 - **Producer (region and join):** the check walk installs a side where it dominates
   (`compiler/check_statements.vl:checkIfHead`, `compiler/check_statements.vl:checkWhileStmtNode`,
-  `compiler/check_operators.vl:checkLogicalBinNode`, and after an arm that ends its path,
-  `compiler/check_node_rules.vl:ifTailApplyGuards`); a `match` arm in its own scope
+  `compiler/check_operators.vl:checkLogicalBinNode`); a `match` arm in its own scope
   (`compiler/check_match.vl:matchArmBodyTy`). Every construct that chooses between arms or skips
   code (an `if`, a `match`, the right operand of `&&`, `||` and `??`, and a `?.` call's
   arguments) records each path's ledger rows
@@ -182,10 +181,14 @@ residue fold deletes both, and the arm's fact becomes the test rule's holding si
 earlier tests' failing sides. The test rule's `||` holding side gives no discriminant fact, so a
 multi-pattern arm is narrower than its `if` spelling until the one test rule composes `||`.
 
-Gap: an `if` keeps its post-guard leg (`compiler/check_node_rules.vl:ifTailApplyGuards`) as a
-second producer of the facts past an exiting path, selected by `ArmPaths.guarded`. The step routes
-an `if`'s paths through `compiler/check_narrow_flow.vl:narJoinPaths` like every other construct,
-then deletes `guarded` and `ifTailApplyGuards`.
+Gap: a join that leaves a place no member (`never`) is installed only in an instance's re-check
+(`compiler/check_narrow_flow.vl:narInstallJoin`, `elabCapLive`). In a template the place keeps the
+facts before the construct, for every construct alike, and a covering `if` chain's fall-through
+is left to the exhaustiveness check (`ifChainExhausts`) (D18664).
+
+Gap: `compiler/check_narrow_flow.vl:narInstallJoin` writes the `pgPre` bank for an `if`: what the
+place read before the join, for the exhaustiveness check after a trailing chain. That check is a
+second reader of the place's type, and the residue step removes it.
 
 Gap: a `?.` call's argument region never ends its path, and the path that skips it carries no
 receiver-null fact, because the region also holds the receiver's evaluation; splitting the receiver
