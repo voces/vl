@@ -17,9 +17,7 @@ import {
 import { isBlockBody } from "./block_body"
 import { arrowSetJoinSig, arrowSiteEntries } from "./arrow_sites"
 import { unionInstArgMemberOf, unionPinReadTy } from "./check_union_inst"
-import {
-  instSrcReset,
-} from "./inst_src"
+import { instSrcReset } from "./inst_src"
 import { handBackCalledWiderIx } from "./check_fn_tag"
 import {
   regionCandidates,
@@ -181,7 +179,6 @@ import {
   elabRelayWrittenSigOf,
   fvaAliasConflictAt,
   fvaRetRowsNote,
-  instFreshSwap,
   monoRecheckBegin,
 } from "./check_assignable"
 import { deliveredSlotTyOf, stubValueAt } from "./check_side_rows"
@@ -894,6 +891,12 @@ export function elabAliasStorageTy(d: i32): i32 { return recCovArgOf(d) }
 // storage entry keys it (D17816); else -1.
 export function elabParamStorageTy(par: i32, fnIx: i32): i32 {
   return elabRepBindingOf(elabKeyAt(fnIx), par)
+}
+
+// Whether binding name `nm` is an allocation entry (`$al.<node>`): the call's own solution of a
+// container its callee's body allocates (`instAllocBound`).
+function elabIsAllocEntry(nm: string): boolean {
+  return nm.length > 4 && nm.slice(0, 4) == "$al."
 }
 
 // Whether `nm` names a storage entry: `$rep.<i>` binds parameter `i` at the storage its argument
@@ -2041,6 +2044,7 @@ function elabCanon(
         || elabSigReads(decl, nm)
         || elabIsRowEntry(nm)
         || elabIsRepEntry(nm)
+        || elabIsAllocEntry(nm)
         || openArgEntryName(nm))
     ) {
       if !elabTyClosed(tys0[i0]) { return false }
@@ -4683,8 +4687,6 @@ function elabOneAt(k: i32) {
     elabSnapDeclare(snap)
   }
   const savedKey = elabCapKey
-  // The instance builds its body's allocations at the copies the check read its call at (D16976).
-  const savedFresh = instFreshSwap(elabKeyCalls[k] ?? [], Map())
   elabCapKeySet(k)
   const savedEntries = elabCapEntryParamsSwap(entryParams)
   elabCapBegin(quietDepth + 1)
@@ -4730,7 +4732,6 @@ function elabOneAt(k: i32) {
     elabErrorNote(T.diags[ed0])
   }
   if sv != null { monoRecheckEnd(sv) }
-  instFreshSwap([], savedFresh)
   checkRollback(em, RB_ALL)
   cbExpTruncate(cbm)
   elabCapKeySet(savedKey)
@@ -20672,7 +20673,9 @@ function elabTyShapeAlike(a: i32, b: i32): boolean {
   if a < 0 || b < 0 || a >= T.tys.length || b >= T.tys.length { return false }
   const x = tyAt(a)
   const y = tyAt(b)
-  return x is TyFunc && y is TyFunc || x is TyArray && y is TyArray || x is TyMap && y is TyMap
+  return x is TyFunc && y is TyFunc
+    || x is TyArray && y is TyArray
+    || x is TyMap && y is TyMap
     || x is TyObj && y is TyObj
 }
 
@@ -20820,7 +20823,9 @@ function elabRepBindingOf(k: i32, d: i32): i32 {
   let i = 0
   while i < names.length && i < tys.length {
     const rp = elabRepEntryParam(names[i])
-    if rp >= 0 && rp < dn.fnParams.length && (dn.fnParams[rp] == d || dn.fnParams[rp] == nodeSrcOf(d)) {
+    if rp >= 0
+      && rp < dn.fnParams.length
+      && (dn.fnParams[rp] == d || dn.fnParams[rp] == nodeSrcOf(d)) {
       return tys[i]
     }
     i = i + 1
@@ -20832,10 +20837,16 @@ function elabRepBindingOf(k: i32, d: i32): i32 {
 // the binding itself, a union with `b` a member, or any list where `b` is an unwritten one.
 function elabRepHolds(g: i32, pt: i32, b: i32): boolean {
   if g < 0 || g >= T.tys.length { return false }
-  if g == pt || tySameSealed(g, b) || pt >= 0 && tySameSealed(g, pt) { return true }
+  if g == pt || tySameSealed(g, b) || pt >= 0 && tySameSealed(g, pt) {
+    return true
+  }
   const gt = tyAt(g)
   // A list nothing writes passes every list test (D16047).
-  if gt is TyArray && b >= 0 && b < T.tys.length && tyAt(b) is TyArray && tyHoldsUnwrittenRow(b, []) {
+  if gt is TyArray
+    && b >= 0
+    && b < T.tys.length
+    && tyAt(b) is TyArray
+    && tyHoldsUnwrittenRow(b, []) {
     return true
   }
   if !(gt is TyUnion) { return false }

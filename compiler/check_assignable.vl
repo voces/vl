@@ -203,6 +203,7 @@ import { covarWriteThrough } from "./check_covar_write"
 import { cstrCandAny } from "./check_cstr_probe"
 import {
   ELAB_MAKER_PER_TWIN,
+  elabCapKey,
   elabCapLive,
   elabDeadRestClose,
   elabDeadRestOpen,
@@ -489,8 +490,9 @@ import {
   holeLetWritesDisagree,
   holeLetWritesDisagreeAtCall,
   holeSlotDeliveryJudge,
-  instFreshSet,
-  instFreshTy,
+  instAllocCopiesPrune,
+  instAllocCopyNote,
+  instAllocNameNote,
   joinLitsFitAt,
   litLeafFitting,
   substTyDeep,
@@ -618,6 +620,9 @@ import {
   tyOpen,
   tyPathCycles,
   tyPathWith,
+  tyPinElem,
+  tyPinKey,
+  tyPinVal,
   tyReachesBrand,
   tyReachesEmptyHole,
   tyReachesUnion,
@@ -1573,12 +1578,12 @@ export type SolveAt = {
 // Re-asks the callee's bounds for steps `from` to `to` of `at`, in step order; the steps whose kind
 // has a rule are walked together in body order at the first of them (`solveRules`).
 export function ifaceSolveAt(at: SolveAt, from: i32, to: i32) {
-  const fresh = instFreshOf(at.callee, at.ix)
-  if fresh.length > 0 { instFreshSet(fresh) }
+  at.bNames = at.bNames.slice(0)
+  at.bTys = at.bTys.slice(0)
+  instAllocBound(at.callee, at.ix, at.bNames, at.bTys)
   ifaceSolveDepth = ifaceSolveDepth + 1
   ifaceSolveSteps(at, from, to)
   ifaceSolveDepth = ifaceSolveDepth - 1
-  if fresh.length > 0 { instFreshSet(Map()) }
   return 0
 }
 
@@ -1593,11 +1598,15 @@ function tplOwnDelivery(): boolean {
     && ifaceSolveDepth == 0
 }
 
-// The empty lists callee `fn`'s body allocates still open when its first call is solved, and the
-// first call's ix. Keyed by callee, per arena.
-type InstAllocs = { first: i32, tys: i32[] }
-let instAllocs: Map<i32, InstAllocs> = Map()
-let instFreshByCall: Map<i32, Map<i32, i32>> = Map()
+// The containers callee `fn`'s own frame allocates still open when its first call is solved, by
+// node. Keyed by callee, per arena.
+let instAllocs: Map<i32, i32[]> = Map()
+// By call, and by the instance whose re-check makes it: the binding entries its callee's
+// allocations are solved under (`instAllocBound`). An instance's call composes its own copies.
+type InstFresh = { names: string[], tys: i32[] }
+let instFreshByCall: Map<string, InstFresh> = Map()
+// The fresh copies `instFreshByCall` holds, by type index.
+let instFreshCopies: Map<i32, boolean> = Map()
 // By node: the type a declared generic function read as a value is delivered at, which names its
 // instance at each instance of the reading body (`tyAtValueDst`).
 export let genValueDstTy: Map<i32, i32> = Map()
@@ -1610,6 +1619,7 @@ let instArenaLen = 0
 export function checkAssignableStateReset() {
   instAllocs = Map()
   instFreshByCall = Map()
+  instFreshCopies = Map()
   instArenaLen = 0
   genValueDstTy = Map()
   ifaceSolveDepth = 0
@@ -1624,84 +1634,124 @@ export function checkAssignableStateReset() {
   return 0
 }
 
-// The fresh copies call `ix` of `fn` reads its body's containers at: none at the first call, which
-// keeps the template's own, and one fresh open list per allocation at every later call.
-function instFreshOf(fn: i32, ix: i32): Map<i32, i32> {
-  const none: Map<i32, i32> = Map()
+// Appends to `names`/`tys` the binding entries call `ix` of `fn` solves its body's allocations
+// under: one `$al.<node>` per open container the frame allocates, bound to a fresh open copy only
+// this call's pins write, so the call's solved vector carries the allocation's solution.
+export function instAllocBound(fn: i32, ix: i32, names: string[], tys: i32[]) {
+  const fr = instFreshOf(fn, ix)
+  let i = 0
+  while i < fr.names.length {
+    const j = strListIndexOf(names, fr.names[i])
+    if j >= 0 && j < tys.length {
+      tys[j] = fr.tys[i]
+    } else {
+      names.push(fr.names[i])
+      tys.push(fr.tys[i])
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Pins call copy `lg` (`instAllocBound`) from closed destination `lw` a body delivery (a write, a
+// builtin method's argument, a call's argument) hands it to: that is the allocation's type here.
+function instAllocPinFrom(lg: i32, lw: i32) {
+  if !instFreshCopies.has(lg) || lw < 0 || lw >= T.tys.length || tyHasHole(lw) {
+    return 0
+  }
+  const g = tyAt(lg)
+  const w = tyAt(lw)
+  if g is TyArray && w is TyArray && tyElemOpen(g) && !tyElemOpen(w) {
+    tyPinElem(g, tyElemOf(w))
+  } else if g is TyMap && w is TyMap && g.mSet == w.mSet {
+    if tyKeyOpen(g) && !tyKeyOpen(w) { tyPinKey(g, tyKeyOf(w)) }
+    if tyValOpen(g) && !tyValOpen(w) { tyPinVal(g, tyValOf(w)) }
+  }
+  return 0
+}
+
+function instFreshOf(fn: i32, ix: i32): InstFresh {
+  const none: InstFresh = { names: [], tys: [] }
   if fn < 0 || fn >= P.nodes.length || ix < 0 || !(nodeAt(fn) is FuncDecl) {
     return none
   }
-  if T.tys.length < instArenaLen {
-    instAllocs = Map()
-    instFreshByCall = Map()
-  }
+  if T.tys.length < instArenaLen { instFreshPrune(T.tys.length) }
   instArenaLen = T.tys.length
-  const a = instAllocs.get(fn)
-  if a == null {
-    const na = instAllocsOf(fn, ix)
-    instAllocs.set(fn, na)
-    return none
+  let a = instAllocs.get(fn) ?? []
+  if !instAllocs.has(fn) {
+    a = []
+    // A body not typed yet is asked again at the next call.
+    if !instAllocsOf(fn, a) { return none }
+    instAllocs.set(fn, a)
   }
-  if a.first == ix || a.tys.length == 0 { return none }
-  const had = instFreshByCall.get(ix)
+  if a.length == 0 { return none }
+  const ck = i32ToStr(ix)
+    + (if elabCapLive() { "@" + i32ToStr(elabCapKey) } else { "" })
+  const had = instFreshByCall.get(ck)
   if had != null { return had }
-  const m: Map<i32, i32> = Map()
-  for t in a.tys { m.set(t, instFreshCopy(t)) }
-  instFreshByCall.set(ix, m)
+  const m: InstFresh = { names: [], tys: [] }
+  for n in a {
+    m.names.push(instAllocEntryName(n))
+    const c = instFreshCopy(nodeTyIxOf(n))
+    instFreshCopies.set(c, true)
+    instAllocCopyNote(nodeTyIxOf(n), c)
+    m.tys.push(c)
+  }
+  instFreshByCall.set(ck, m)
   return m
 }
 
-// Installs the fresh copies call `ix` of `fn` reads its body's allocations at, and returns the
-// copies it replaced (`instFreshSwap([], ...)` restores them): a pin step before the call's solve
-// writes into this call's copies, not the template's.
-export function instFreshEnter(fn: i32, ix: i32): Map<i32, i32> {
-  const was = instFreshTy
-  const fresh = instFreshOf(fn, ix)
-  if fresh.length > 0 { instFreshSet(fresh) }
-  return was
-}
-
-// Installs the fresh copies the check solved the first of `calls` that has any at, or `back` when
-// `calls` is empty, and returns the copies it replaced: an instance re-check of those calls' callee
-// builds its allocations at the rows the check read them at.
-export function instFreshSwap(
-  calls: i32[],
-  back: Map<i32, i32>,
-): Map<i32, i32> {
-  const was = instFreshTy
-  if calls.length == 0 {
-    instFreshSet(back)
-    return was
-  }
-  for c in calls {
-    const m = instFreshByCall.get(c)
-    if m != null && m.length > 0 {
-      instFreshSet(m)
-      return was
+// Drops the copies a rollback truncated the arena below (`len`), and the calls holding one.
+function instFreshPrune(len: i32) {
+  const keep: Map<string, InstFresh> = Map()
+  for ck in instFreshByCall.keys() {
+    const m = instFreshByCall.get(ck)
+    let live = m != null
+    for t in m?.tys ?? [] {
+      if t >= len { live = false }
     }
+    if live && m != null { keep.set(ck, m) }
   }
-  return was
+  instFreshByCall = keep
+  const cs: Map<i32, boolean> = Map()
+  for c in instFreshCopies.keys() {
+    if c < len { cs.set(c, true) }
+  }
+  instFreshCopies = cs
+  return instAllocCopiesPrune(len)
 }
 
-// Every open empty `[]`, `Map()` or `Set()` in `fn`'s own frame: each later call reads it at a fresh
-// copy the instance re-check builds at too (`instFreshSwap`, D16976). One held in a record literal
-// stays shared: the emitter builds it from the template until record literals build at
-// `tyAt(node, inst)` (INST I1b+).
-function instAllocsOf(fn: i32, first: i32): InstAllocs {
-  const r: InstAllocs = { first: first, tys: [] }
+// The binding name of the container node `n` allocates.
+export function instAllocEntryName(n: i32): string {
+  return "$al." + i32ToStr(n)
+}
+
+// Every open empty `[]`, `Map()` or `Set()` in `fn`'s own frame onto `out`, each noted under its
+// binding name (`instAllocNameNote`); false while an empty `[]` there is not typed a list yet. One
+// held in a record literal stays shared: the emitter builds it from the template until record
+// literals build at `tyAt(node, inst)` (INST I1b+).
+function instAllocsOf(fn: i32, out: i32[]): boolean {
   const f = nodeAt(fn)
-  if !(f is FuncDecl) { return r }
+  if !(f is FuncDecl) { return true }
   const own = instFrameNodes(f)
   const held: i32[] = []
   for ix in own {
-    if nodeAt(ix) is ObjLit { recordHeldInto(ix, held) }
-  }
-  for ix in own {
-    if instOpenEmptyList(ix) && !i32ListHas(held, ix) {
-      r.tys.push(nodeTyIxOf(ix))
+    const n = nodeAt(ix)
+    if n is ObjLit { recordHeldInto(ix, held) }
+    const t = nodeTyIxOf(ix)
+    if (
+      n is ArrayLit
+      && n.arrElems.length == 0
+      && (t < 0 || t >= T.tys.length || !(tyAt(t) is TyArray))
+    ) {
+      return false
     }
   }
-  return r
+  for ix in own {
+    if instOpenEmptyList(ix) && !i32ListHas(held, ix) { out.push(ix) }
+  }
+  for ix in out { instAllocNameNote(nodeTyIxOf(ix), instAllocEntryName(ix)) }
+  return true
 }
 
 // The nodes record literal `ix` holds through field initialisers, list literals and parentheses,
@@ -3355,6 +3405,7 @@ function argJudgeRow(
   cvNow = cvPick(CV_ARG, ci, cvWas)
   const rat = substTyDeep(bndAt(BND_ARG, ci).on, bNames, bTys)
   const rexp = substTyDeep(bndAt(BND_ARG, ci).a, bNames, bTys)
+  instAllocPinFrom(rat, rexp)
   // Two type parameters an outer generic's own parameters substitute to stay apart for its pin.
   if (
     calleeFn >= 0
@@ -4082,6 +4133,7 @@ export function letRule(
     cvNow = cvPick(CV_LET, ci, cvWas)
     const lg = substTyDeep(row.on, bNames, bTys)
     const lw = substTyDeep(row.a, bNames, bTys)
+    instAllocPinFrom(lg, lw)
     // Re-records only when the callee is named, for the same ownership reason
     // `retRule` gates on; also gated on either side holding a hole.
     if (
@@ -4367,6 +4419,7 @@ export function bmRule(
     cvNow = cvPick(CV_BM, ci, cvWas)
     const bg = substTyDeep(row.on, bNames, bTys)
     const bw = substTyDeep(row.a, bNames, bTys)
+    instAllocPinFrom(bg, bw)
     let bc = row.b
     if bc >= 0 { bc = substTyDeep(bc, bNames, bTys) }
     // Re-records only when the callee is named — an unnamed call cannot reassign
