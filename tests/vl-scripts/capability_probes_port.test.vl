@@ -1,0 +1,615 @@
+// The capability-probe runner's report, pinned. Each golden under
+// `tests/fixtures/capability-probes-port/` is the stdout, stderr and exit code of
+// `scripts/capability-probes.vl` on a small checkout whose `vl` is a STUB answering from
+// directives in each probe, which is what reaches the outcomes no healthy seed produces on
+// demand: every verdict (RUNS, WRONG, check refuses, emit refuses, SILENT, COMPILER TRAP,
+// TIMEOUT before and after the check), every `--live-sites` row (LIVE, FELL, DRIFT, GONE,
+// NOPROBE), red and green, the fan-out and in-process paths, a named `--compiler` and an empty
+// probe directory. The goldens write this test's temp dirs and `std/` as `@D@`, `@T@` and `@S@`.
+// A one-word mutation of the grader must red.
+//
+// The two TIMEOUT probes grade in a tree of their own under a 3 s bound; the rest under 60 s,
+// which only a starved machine could reach, so load cannot turn an answering probe into one.
+//
+// An argument error exits 2 with the usage text on stdout, because VL has no stderr sink, and
+// the usage and error lines name `capability-probes.vl`.
+
+import { fail, it } from "std:test"
+import { includes } from "std:array"
+import { IoError, readTextFile, writeTextFile } from "std:fs"
+import { getEnv } from "std:env"
+import { join, repeat, replace, replaceAll } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, mustRun, runIn, scratchDir } from "../vl/support/harness"
+
+const P = "scripts/capability-probes"
+const SLOW = "3"
+const FAST = "60"
+
+type Out = { code: i32, out: string }
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function write(path: string, t: string) {
+  if writeTextFile(path, t) is IoError { fail("could not write " + path) }
+}
+
+function textOr(path: string, dflt: string): string {
+  const t = readTextFile(path)
+  if t is string { return t }
+  return dflt
+}
+
+function mkdir(path: string) { mustRun("mkdir", ["-p", path]) }
+
+// The stub `vl`: `<cmd> <probe> --compiler <seed>`, answered from the probe's `//! <cmd>-...:`
+// lines. `@F@` is the probe's path, `@C@` the seed and `@S@` `$VL_STD`, so the report also
+// shows that both runners hand the child the same three.
+const STUB = join(
+  [
+    "#!/usr/bin/env bash",
+    "cmd=$1; f=$2; c=$4",
+    "d() { sed -n \"s|^//! $1: ||p\" \"$f\" | head -1; }",
+    "s=$(d \"$cmd-sleep\"); [ -n \"$s\" ] && exec sleep \"$s\"",
+    "sub() { local t=${1//@F@/$f}; t=${t//@C@/$c}; printf '%b' \"${t//@S@/$VL_STD}\"; }",
+    "o=$(d \"$cmd-out\"); e=$(d \"$cmd-err\"); rc=$(d \"$cmd-rc\")",
+    "[ -n \"$o\" ] && sub \"$o\"",
+    "[ -n \"$e\" ] && sub \"$e\" >&2",
+    "exit ${rc:-0}",
+    "",
+  ],
+  "\n",
+)
+
+const CHECKED = "//! check-out: Checked 1 file, no errors.\\n"
+// "emitProgram: ü" is 14 code units; the line is 84 long.
+const LONG = "emitProgram: ü"
+  + repeat("x", 70)
+  + " — the late LIVE literal is here"
+
+const NAMES = [
+  "a-runs.vl",
+  "b-twice.vl",
+  "c-then.vl",
+  "d-noheader.vl",
+  "e-wrong.vl",
+  "f-check.vl",
+  "g-emit-phrase.vl",
+  "h-emit-plain.vl",
+  "i-emit-empty.vl",
+  "j-silent-inv.vl",
+  "k-silent-tm.vl",
+  "l-silent-none.vl",
+  "m-trap.vl",
+  "n-trap-inv.vl",
+  "n2-trap-program.vl",
+  "n3-trap-banner.vl",
+  "n4-ice.vl",
+  "q-scenery.vl",
+  "r-live.vl",
+  "s-drift.vl",
+]
+
+const C_THEN = "// A contract.\n// Should print 1 then 0\n//! run-out: 1\\r\\n 0 \\n\n"
+
+// A probe's source, by name.
+function probe(name: string): string {
+  if name == "a-runs.vl" {
+    return "// Should print 42.\n//! run-out: 42\\n\nprint(42)\n"
+  }
+  if name == "b-twice.vl" {
+    return "// Should print 7 twice.   \n//! run-out: 7\\n7\\n\n"
+  }
+  if name == "c-then.vl" { return C_THEN }
+  if name == "d-noheader.vl" {
+    return "// Nothing to compare against.\n//! run-out: anything @S@\\n\n"
+  }
+  if name == "e-wrong.vl" {
+    return "// Should print 5 then 6.\n//! run-out: it's \"q\" ü\\t\\x01 @C@\\n\n"
+  }
+  if name == "f-check.vl" {
+    return join(
+      [
+        "// Should print 1.",
+        "//! run-rc: 1",
+        "//! run-err: @F@:3:1: [ERROR]: cannot lower\\n",
+        "//! check-rc: 1",
+        "//! check-out: [HINT] use const\\n@F@:3:1:  [ERROR]: type mismatch in argument\\n  context\\nFound 1 error.\\n",
+        "",
+      ],
+      "\n",
+    )
+  }
+  if name == "g-emit-phrase.vl" {
+    return join(
+      [
+        "//! run-rc: 1",
+        "//! run-err: Error: emit error\\n@F@:1:1: emitProgram: `==` over f64[] has no lowering for \"quoted\" and a tail that runs far past the fifty-four\\n",
+        CHECKED,
+        "",
+      ],
+      "\n",
+    )
+  }
+  if name == "h-emit-plain.vl" {
+    return join(
+      [
+        "//! run-rc: 1",
+        "//! run-err: [WARNING] unused\\n" + LONG + "\\n",
+        CHECKED,
+        "",
+      ],
+      "\n",
+    )
+  }
+  if name == "i-emit-empty.vl" { return "//! run-rc: 1\n" }
+  if name == "j-silent-inv.vl" {
+    return join(
+      [
+        "//! run-rc: 1",
+        "//! run-err: [wasm] Invalid input WebAssembly code at offset 1234: type mismatch: expected (ref $type), found (ref null $type) and more\\n",
+        CHECKED,
+        "",
+      ],
+      "\n",
+    )
+  }
+  if name == "k-silent-tm.vl" {
+    return join(
+      [
+        "//! run-rc: 1",
+        "//! run-err: failed to parse WebAssembly module\\nfunc 3: type mismatch: expected i32, found i64 ü with a long continuation\\n",
+        "",
+      ],
+      "\n",
+    )
+  }
+  if name == "l-silent-none.vl" {
+    return join(
+      [
+        "//! run-rc: 1",
+        "//! run-err: WebAssembly translation error\\n   indented\\nthe last line\\n",
+        "",
+      ],
+      "\n",
+    )
+  }
+  if name == "m-trap.vl" {
+    return join(
+      [
+        "//! run-rc: 70",
+        "//! run-err: error: wasm trap: out of bounds\\nwasm backtrace:\\n    0: 0x1 - <unknown>\\n",
+        CHECKED,
+        "",
+      ],
+      "\n",
+    )
+  }
+  if name == "n-trap-inv.vl" {
+    return join(
+      [
+        "//! run-rc: 1",
+        "//! run-err: call stack exhausted\\nInvalid input WebAssembly code\\n",
+        "",
+      ],
+      "\n",
+    )
+  }
+  if name == "n2-trap-program.vl" {
+    return join(
+      [
+        "//! run-rc: 1",
+        "//! run-err: Error: error while executing at wasm backtrace:\\n    0: 0x1 - vl!f\\n\\nCaused by:\\n    wasm trap: null reference\\n",
+        CHECKED,
+        "",
+      ],
+      "\n",
+    )
+  }
+  if name == "n3-trap-banner.vl" {
+    return join(
+      [
+        "//! run-rc: 70",
+        "//! run-err: vl: the compiler itself trapped while compiling x.vl. This is a bug in vl, not in your program.\\nError: wasm trap: out of bounds array access\\n",
+        CHECKED,
+        "",
+      ],
+      "\n",
+    )
+  }
+  if name == "n4-ice.vl" {
+    return join(
+      [
+        "//! run-rc: 1",
+        "//! run-err: Error: emit error\\n@F@:1:1: internal compiler error: a lead below a statement no stage holds (a site)\\n",
+        CHECKED,
+        "",
+      ],
+      "\n",
+    )
+  }
+  if name == "q-scenery.vl" {
+    return join(
+      [
+        "//! run-rc: 1",
+        "//! run-err: Error: emit error  \\nChecked 3 files, no errors.\\nFound 2 errors.\\n[ERROR]:\\nfoo.vl:1:2:   the real cause\\n",
+        "",
+      ],
+      "\n",
+    )
+  }
+  if name == "r-live.vl" {
+    return join(
+      ["//! run-rc: 1", "//! run-err: " + LONG + "\\n", CHECKED, ""],
+      "\n",
+    )
+  }
+  if name == "s-drift.vl" {
+    return join(
+      [
+        "//! run-rc: 1",
+        "//! run-err: emitProgram: some other refusal\\n",
+        CHECKED,
+        "",
+      ],
+      "\n",
+    )
+  }
+  fail("no probe " + name)
+}
+
+// Probes no green run can hold: dropped for the green cases.
+const RED = [
+  "e-wrong.vl",
+  "f-check.vl",
+  "g-emit-phrase.vl",
+  "h-emit-plain.vl",
+  "i-emit-empty.vl",
+  "j-silent-inv.vl",
+  "k-silent-tm.vl",
+  "l-silent-none.vl",
+  "m-trap.vl",
+  "n-trap-inv.vl",
+  "n2-trap-program.vl",
+  "n3-trap-banner.vl",
+  "n4-ice.vl",
+  "q-scenery.vl",
+  "r-live.vl",
+  "s-drift.vl",
+]
+
+const LIVE_LIT = "the late LIVE literal is here"
+const SITE_LITS = [
+  LIVE_LIT,
+  "emitProgram: a FELL literal whose witness runs",
+  "emitProgram: a DRIFT literal",
+  "emitProgram: a GONE literal that left the compiler",
+  "emitProgram: a NOPROBE literal",
+  "emitProgram: ü a literal long enough that the sixty-four code point cut shows "
+    + LIVE_LIT,
+]
+const SITE_PROBES = [
+  "r-live.vl", "a-runs.vl", "s-drift.vl", "r-live.vl", "no-such-probe.vl",
+  "h-emit-plain.vl",
+]
+
+function siteJson(lit: string, probeName: string): string {
+  return "{\"literal\":\""
+    + lit
+    + "\",\"probe\":\""
+    + probeName
+    + "\",\"row\":\"D0\"}"
+}
+
+function allSites(): string {
+  const rows: string[] = []
+  let i = 0
+  while i < SITE_LITS.length {
+    rows.push(siteJson(SITE_LITS[i], SITE_PROBES[i]))
+    i = i + 1
+  }
+  return "{\"sites\":[" + join(rows, ",") + "]}"
+}
+
+// A checkout holding the runner, its libraries, the stub `vl` and the given probes.
+function tree(dir: string, names: string[], timeouts: boolean) {
+  const r = root()
+  mkdir(dir + "/" + P)
+  mkdir(dir + "/compiler")
+  mkdir(dir + "/scripts/vl-host/target/release")
+  mkdir(dir + "/scripts/lib")
+  mustRun("cp", [r + "/" + P + ".vl", dir + "/" + P + ".vl"])
+  for l in ["common.vl", "corpus.vl", "probe-grade.vl"] {
+    mustRun("cp", [r + "/scripts/lib/" + l, dir + "/scripts/lib/" + l])
+  }
+  mustRun("ln", ["-s", r + "/std", dir + "/std"])
+  mustRun("ln", ["-s", r + "/build", dir + "/build"])
+  const stub = dir + "/scripts/vl-host/target/release/vl"
+  write(stub, STUB)
+  mustRun("chmod", ["755", stub])
+  if timeouts {
+    write(
+      dir + "/" + P + "/o-timeout-run.vl",
+      "// Should print 1.\n//! run-sleep: 600\n",
+    )
+    write(
+      dir + "/" + P + "/p-timeout-check.vl",
+      "//! run-rc: 1\n//! run-out: partial\\n\n//! check-sleep: 600\n",
+    )
+  }
+  for n in names { write(dir + "/" + P + "/" + n, probe(n)) }
+  write(dir + "/" + P + "/live-sites.json", allSites())
+  // Every literal but the GONE one is in the compiler's source, quoted, across two files.
+  write(
+    dir + "/compiler/a.vl",
+    "emitFail(\"" + SITE_LITS[0] + "\")\nemitFail(\"" + SITE_LITS[1] + "\")\n",
+  )
+  write(
+    dir + "/compiler/b.vl",
+    "x = \""
+      + SITE_LITS[2]
+      + "\"\nx = \""
+      + SITE_LITS[4]
+      + "\"\nx = \""
+      + SITE_LITS[5]
+      + "\"\n",
+  )
+  write(dir + "/compiler/c.txt", "\"" + SITE_LITS[3] + "\"\n")
+}
+
+// The seed cache every spawn shares: a private `$VL_CACHE_DIR` would otherwise make each worker
+// recompile the seed.
+function seedCache(): string {
+  const set = getEnv("VL_SEED_CACHE_DIR")
+  if set is string && set != "" { return set }
+  const xdg = getEnv("XDG_CACHE_HOME")
+  if xdg is string && xdg != "" { return xdg + "/vl/seed" }
+  const home = getEnv("HOME")
+  if home is string { return home + "/.cache/vl/seed" }
+  fail("no seed cache: set $VL_SEED_CACHE_DIR")
+}
+
+function port(cwd: string, bound: string, argv: string[]): Out {
+  const wasm = cwd + "/capability-probes.wasm"
+  const built = runIn(
+    cwd,
+    [
+      env("VL_BIN"),
+      "build",
+      P + ".vl",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+      "-o",
+      wasm,
+    ],
+  )
+  if built.code != 0 {
+    fail(
+      "vl build "
+        + P
+        + ".vl: exit \{built.code}\n"
+        + decodeUtf8Lossy(built.stderr),
+    )
+  }
+  const args = [
+    "env",
+    "NO_COLOR=1",
+    "JOBS=2",
+    "VL_NO_COMPILE_CACHE=1",
+    "VL_SEED_CACHE_DIR=" + seedCache(),
+    "VL=" + env("VL_BIN"),
+    "VL_PROBE_TIMEOUT=" + bound,
+    env("VL_BIN"),
+    "run",
+    wasm,
+    "--",
+  ]
+  for a in argv { args.push(a) }
+  const r = runIn(cwd, args)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// The report of `argv` against the golden `<slug>.txt`, normalising the temp dirs and `std/`.
+function agree(
+  cwd: string,
+  bound: string,
+  dir: string,
+  dirT: string,
+  label: string,
+  slug: string,
+  argv: string[],
+  want: i32,
+): string {
+  const gold = textOr(
+    root()
+      + "/tests/fixtures/capability-probes-port/"
+      + slug
+      + ".txt",
+    "<absent>",
+  )
+  const v = port(cwd, bound, argv)
+  const norm = replaceAll(
+    replaceAll(replaceAll(v.out, dirT, "@T@"), dir, "@D@"),
+    env("VL_STD"),
+    "@S@",
+  )
+  const got = "exit \{v.code}\n" + norm
+  if got != gold {
+    fail(
+      label
+        + ": the runner disagrees with its pinned report ("
+        + slug
+        + ".txt).\nwant:\n"
+        + gold
+        + "\ngot:\n"
+        + got,
+    )
+  }
+  if v.code != want {
+    fail(label + ": want exit \{want}, got \{v.code}:\n" + v.out)
+  }
+  return v.out
+}
+
+function ag(
+  dir: string,
+  dirT: string,
+  label: string,
+  slug: string,
+  argv: string[],
+  want: i32,
+): string {
+  return agree(dir, FAST, dir, dirT, label, slug, argv, want)
+}
+
+function reach(report: string, needles: string[], what: string) {
+  for v in needles {
+    if !report.includes(v) {
+      fail(what + " must reach `" + v + "`; the report is:\n" + report)
+    }
+  }
+}
+
+it("the probes that never answer time out, before and after the check", () => {
+  const dirT = scratchDir("cpp-t")
+  const dir = "<unused>"
+  tree(dirT, [], true)
+  const slow = agree(
+    dirT,
+    SLOW,
+    dir,
+    dirT,
+    "the timeouts",
+    "the-timeouts",
+    [],
+    1,
+  )
+  reach(
+    slow,
+    [
+      "TIMEOUT: no answer in " + SLOW + "s",
+      "TIMEOUT: check gave no answer in " + SLOW + "s",
+    ],
+    "the fixture",
+  )
+})
+
+it(
+  "the runner prints its pinned report for every verdict and live-sites row",
+  () => {
+    const dir = scratchDir("cpp-main")
+    const dirT = "<unused>"
+    tree(dir, NAMES, false)
+    const all = ag(dir, dirT, "the report", "the-report", [], 1)
+    reach(
+      all,
+      [
+        "RUNS  a-runs.vl",
+        "RUNS  d-noheader.vl",
+        "RUNS but output",
+        "check refuses: ",
+        "emit refuses: has no lowering",
+        "SILENT (check rc 0): Invalid input",
+        "SILENT (check rc 0): type mismatch: expected i32",
+        "SILENT (check rc 0): the last line",
+        "COMPILER TRAP (check rc 0): wasm trap: out of bounds",
+        "TRAP (program): wasm trap: null reference",
+        "emit refuses: the real cause",
+      ],
+      "the fixture",
+    )
+    ag(dir, dirT, "--floor", "floor", ["--floor"], 1)
+    const live = ag(
+      dir,
+      dirT,
+      "--live-sites",
+      "live-sites",
+      ["--live-sites"],
+      1,
+    )
+    for v in ["LIVE ", "FELL ", "DRIFT ", "GONE ", "NOPROBE "] {
+      if !live.includes("  " + v) {
+        fail("--live-sites must reach " + v + "; it printed:\n" + live)
+      }
+    }
+    ag(
+      dir,
+      dirT,
+      "a named --compiler",
+      "a-named-compiler",
+      ["--compiler", dir + "/other.wasm"],
+      1,
+    )
+    ag(
+      dir,
+      dirT,
+      "--compiler=",
+      "compiler",
+      ["--floor", "--compiler=" + dir + "/x.wasm"],
+      1,
+    )
+
+    // The must-red control: one verdict word changed in the grader, in place, because the
+    // fan-out's workers are built from that path.
+    const lib = dir + "/scripts/lib/probe-grade.vl"
+    const src = textOr(lib, "")
+    const bad = replace(
+      src,
+      "let where = \"emit refuses\"",
+      "let where = \"emit refused\"",
+    )
+    if bad == src { fail("the mutation did not apply") }
+    write(lib, bad)
+    const m = port(dir, FAST, [])
+    write(lib, src)
+    if m.out == all {
+      fail("a mutated port must disagree, and printed:\n" + m.out)
+    }
+
+    // Green: every red probe gone, so the in-process path grades what is left.
+    for n in RED { mustRun("rm", ["-f", dir + "/" + P + "/" + n]) }
+    write(
+      dir + "/" + P + "/live-sites.json",
+      "{\"sites\":["
+        + siteJson("emitProgram: a DRIFT literal", "c-then.vl")
+        + "]}",
+    )
+    write(
+      dir + "/" + P + "/c-then.vl",
+      C_THEN + "//! run-rc: 3\n//! run-err: emitProgram: a DRIFT literal\\n\n",
+    )
+    ag(
+      dir,
+      dirT,
+      "a green --live-sites",
+      "a-green-live-sites",
+      ["--live-sites"],
+      0,
+    )
+    write(dir + "/" + P + "/c-then.vl", C_THEN)
+    ag(dir, dirT, "a green report", "a-green-report", [], 0)
+    ag(dir, dirT, "a green --floor", "a-green-floor", ["--floor"], 0)
+    for n in NAMES {
+      if !includes(RED, n) { mustRun("rm", ["-f", dir + "/" + P + "/" + n]) }
+    }
+    ag(dir, dirT, "no probes", "no-probes", [], 1)
+
+    // An argument error, on stdout, naming the VL script.
+    const vu = port(dir, FAST, ["--nope"])
+    const wantU = "usage: capability-probes.vl [-h] [--compiler COMPILER] [--live-sites] [--floor]\ncapability-probes.vl: error: unrecognized arguments: --nope\n"
+    if vu.code != 2 || vu.out != wantU {
+      fail(
+        "an unknown flag: want exit 2 and\n"
+          + wantU
+          + "got exit \{vu.code}:\n"
+          + vu.out,
+      )
+    }
+  },
+)

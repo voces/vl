@@ -120,7 +120,11 @@ import { asExprNumCastDomain } from "./emit_union_casts"
 import { litAtomMark, litAtomRollback } from "./emit_lit_atoms"
 import { popRecvIsList, rangeConstIs, rangeConstVal } from "./emit_plan_list"
 import { blockHasContinueFor, globalIsNonConst } from "./emit_query"
-import { narrowedArmTyAt, narrowedStructArmVi } from "./emit_local_scope"
+import {
+  asgUnwidenPrim,
+  narrowedArmTyAt,
+  narrowedStructArmVi,
+} from "./emit_local_scope"
 import {
   cboxIsWriteLet,
   optCallCalleeOfMember,
@@ -16665,12 +16669,15 @@ function coalesce(
   if arm == "deadJoin" {
     return coalAsBuilt(b, coalDeadJoinIfOf(n, ix, ibFnIx), rep, arm)
   }
-  // A `null`-typed operand runs for its effect alone, then the default is the value.
+  // A `null`-typed operand runs for its effect alone, then the default is the value, delivered at
+  // the `??`'s rep as the `if` it spells delivers its arm.
   if arm == "nulnone" {
     const effs: Opnd[] = []
     const e = nulNoneEffect(b, n.binLeft, ix, effs)
     if ibMiss != "" { return e }
-    const d = coalAsBuilt(b, n.binRight, rep, arm)
+    const d = deliver(b, n.binRight, rep, nodeTyAt(ix, ibFnIx))
+    if ibMiss != "" { return d }
+    if irBOpRep(d) != rep { return irBMiss("coalesce " + arm + " rep") }
     if ibMiss != "" || effs.length == 0 { return d }
     // The left's effects are written where the value is read, as legacy writes the whole `??`.
     return irBLetTemp(b, { aeEff: effs, aeV: d, aeAt: ix }, ix, rep)
@@ -20485,10 +20492,33 @@ function assignValue(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
     if uw >= 0 {
       return irBLetTemp(b, { uwV: rv, uwOp: uw, uwAt: ix }, ix, rep)
     }
-    return irConvert(b, got ?? rv, rep, heldTy(nodeTyAt(ix, ibFnIx)), ix)
+    return rcStoredValue(b, got ?? rv, ix, rep)
   }
   if nodeAt(n.binLeft) is Ident { ibStubRhs = unwrapParen(n.binRight) }
   return assignValueGo(b, n, ix, rep)
+}
+
+// A record under construction's store `ix` read back as its value, at that value's rep `rep`
+// (E7.1), from `v`, its right side as stored: past the field's null (`readNonNull`), then narrowed
+// from the field's wider scalar (`asgUnwidenPrim`) or unboxed to its record arm (`RBoxNarrow`).
+function rcStoredValue(b: i32[], v: Opnd, ix: i32, rep: i32): Opnd {
+  const vt = heldTy(nodeTyAt(ix, ibFnIx))
+  const nul = repNodeAt(irBOpRep(v)) is RNullable
+    && !(repNodeAt(rep) is RNullable)
+  const nn = if nul { readNonNull(b, v, ix) } else { v }
+  if ibMiss != "" { return nn }
+  const nt = if nn is OVar && nn.ov >= 0 && nn.ov < ib.irVars.length { ib.irVars[nn.ov].vTy } else { repTyOf(irBOpRep(nn)) }
+  const op = asgUnwidenPrim(vt, nt)
+  if op >= 0 { return irBLetTemp(b, { uwV: nn, uwOp: op, uwAt: ix }, ix, rep) }
+  if repNodeAt(irBOpRep(nn)) is RBox && repNodeAt(rep) is RRecord {
+    return irBLetTemp(
+      b,
+      { bnV: nn, bnAt: ix, bnRep: rep, bnAtom: -1, bnCon: -1 },
+      ix,
+      rep,
+    )
+  }
+  return irConvert(b, nn, rep, vt, ix)
 }
 
 function assignValueHeld(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {

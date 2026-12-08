@@ -1,0 +1,848 @@
+// The distilled-corpus tools, pinned: `regress.vl`, `index.vl`, `redistil.vl` and
+// `census/gradecensus.vl`.
+//
+// Each reads its corpus at a fixed path under the working directory, so this builds a small
+// checkout of its own: the tools and `scripts/lib` copied, `std/`, `build/` and `scripts/vl-host`
+// linked. The grading fixture has a cell in every class the grader tells apart (runs, wrong value
+// with quotes and a non-ASCII letter in its message, loud check reject, loud emit reject,
+// check-clean invalid wasm, trap_loads, compiler trap) in both `cells/` and `named/`, and `$VL` is
+// a STUB (`support/census_stub.vl`, behind a shell wrapper) answering each cell from its own
+// `//! key: value` lines, so a compiler fix cannot turn this red. Grading runs with `JOBS=2`. The
+// redistil fixture is a census history synthesised on disk.
+//
+// Differences from the Python these tools replaced, pinned below rather than left as prose:
+//   1. The fix hints of an incomplete index name `index.vl`, `redistil.vl` and `regress.vl`.
+//   2. A tool given no argument prints a usage text.
+//   3. What the Python wrote to stderr (redistil's `SKIP` lines) is on stdout, because VL has no
+//      stderr sink.
+//   4. A history where every block is skipped exits 1 with a sentence.
+//   5. A stored message erases a backtrace frame's module offset (`0: 0xN - `) and a
+//      `<wasm function N>` index, which move with any emitter change.
+
+import { fail, it } from "std:test"
+import { includes, sort } from "std:array"
+import {
+  IoError,
+  listDir,
+  pathExists,
+  readTextFile,
+  writeTextFile,
+} from "std:fs"
+import { Json, parseJson } from "std:json"
+import {
+  endsWith,
+  indexOfFrom,
+  join,
+  padStart,
+  repeat,
+  replace,
+  replaceAll,
+  split,
+  startsWith,
+  trim,
+} from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { getEnv } from "std:env"
+import { env, mustRun, runIn, scratchDir } from "../vl/support/harness"
+
+const D = "scripts/silent-sweep/distilled"
+const CENSUS = "scripts/silent-sweep/census"
+
+type Out = { code: i32, out: string }
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function write(path: string, t: string) {
+  if writeTextFile(path, t) is IoError { fail("could not write " + path) }
+}
+
+function mkdir(path: string) { mustRun("mkdir", ["-p", path]) }
+
+function exists(path: string): boolean {
+  const e = pathExists(path)
+  if e is boolean { return e }
+  return false
+}
+
+// One cell per class, as (directives, expected stdout). Names sort in the order listed.
+const CELL_IDS = [
+  "a000001",
+  "a000002",
+  "a000003",
+  "a000004",
+  "a000005",
+  "a000006",
+  "a000007",
+]
+const CELL_SRC = [
+  "run-out: 42\ncached: 1\n",
+  "check-err: type mismatch: expected i32, found string",
+  "run-rc: 1\nrun-err: [ERROR]: emitProgram: a range step of i32's minimum has no negation\\n  at f.vl:1:1\\nFound 1 error. (emit error)\\n",
+  "run-out: it's \"q\" ü\\n",
+  "run-rc: 70\nrun-err: error: wasm trap: out of bounds array access\\n    0:    0x14b - vl!inner\\n\nbuilt: 1",
+  "run-rc: 1\nrun-err: [wasm] Invalid input WebAssembly code at offset 77: type mismatch\\n",
+  "run-rc: 70\nrun-err: error: wasm trap: unreachable\\n    0:   0x2a - <wasm function 12>\\n",
+]
+const CELL_WANT = ["42", "s", "10", "x", "2", "7", "8"]
+const NAMED_IDS = ["fx_runs", "fx_reject", "fx_wrong"]
+const NAMED_SRC = [
+  "run-out: é\\n\ncached: 1",
+  "check-err: undefined name `undefinedName`",
+  "run-out: 1\\n2\\n",
+]
+const NAMED_WANT = ["é", "", "1"]
+const REPRESENTS = [60, 7, 1200, 3, 45, 5, 2]
+
+// The baseline the fixture grades to.
+const BASELINE_LINES = [
+  "{\"cell\": \"a000001\", \"class\": \"runs\", \"msg\": \"\"}",
+  "{\"cell\": \"a000002\", \"class\": \"loud check reject\", \"msg\": \"[ERROR]: type mismatch: expected i32, found string\"}",
+  "{\"cell\": \"a000003\", \"class\": \"loud emit reject\", \"msg\": \"[ERROR]: emitProgram: a range step of i32's minimum has no negation\"}",
+  "{\"cell\": \"a000004\", \"class\": \"runs but wrong value\", \"msg\": \"want 'x' got 'it\\\\'s \\\"q\\\" \\u00fc'\"}",
+  "{\"cell\": \"a000005\", \"class\": \"trap_loads\", \"msg\": \"error: wasm trap: out of bounds array access 0: 0xN - vl!inner\"}",
+  "{\"cell\": \"a000006\", \"class\": \"check-clean invalid wasm\", \"msg\": \"[wasm] Invalid input WebAssembly code at offset N: type mismatch\"}",
+  "{\"cell\": \"a000007\", \"class\": \"compiler trap\", \"msg\": \"error: wasm trap: unreachable 0: 0xN - <wasm function N>\"}",
+  "{\"cell\": \"fx_reject\", \"class\": \"loud check reject\", \"msg\": \"[ERROR]: undefined name `undefinedName`\"}",
+  "{\"cell\": \"fx_runs\", \"class\": \"runs\", \"msg\": \"\"}",
+  "{\"cell\": \"fx_wrong\", \"class\": \"runs but wrong value\", \"msg\": \"want '1' got '1\\\\n2'\"}",
+]
+const BASELINE = join(BASELINE_LINES, "\n") + "\n"
+
+// The cells whose class is clause-1: regress.vl refuses to record them and reds a baseline that does.
+const CLAUSE1 = ["a000004", "a000005", "a000006", "a000007", "fx_wrong"]
+
+function isClause1(line: string): boolean {
+  for c in CLAUSE1 {
+    if startsWith(line, "{\"cell\": \"" + c + "\"") { return true }
+  }
+  return false
+}
+
+// The baseline without them, which the diff runs read.
+function clean(): string {
+  const keep: string[] = []
+  for l in BASELINE_LINES {
+    if !isClause1(l) { keep.push(l) }
+  }
+  return join(keep, "\n") + "\n"
+}
+
+const CLAUSE1_LIST = "      a000004 (runs but wrong value)\n      a000005 (trap_loads)\n      a000006 (check-clean invalid wasm)\n      a000007 (compiler trap)\n      fx_wrong (runs but wrong value)\n"
+
+function clause1(what: string): string {
+  return "distilled: CLAUSE-1 "
+    + what
+    + " — 5 cell(s) record a wrong value, a trap or an invalid module; fix each cell's defect or remove the cell:\n"
+    + CLAUSE1_LIST
+}
+
+const REFUSED = clause1("OUTCOME, baseline not written")
+const SUMMARY = "distilled corpus: 7 representatives standing for 1325 census cells, plus 3 curated cells from named regression sets\n"
+// The batch run's eight check-clean cells; the stub traces a hit for the two marked `cached`.
+const HEAD = SUMMARY + "  module cache: reused 2 of 8 compiled cell modules\n"
+const QUIET = HEAD
+  + "  runs -> NOT-RUNS  (blocking)    0 classes  (     0 of 1325 census cells)\n  floor -> SILENT  (blocking)     0 classes  (     0 of 1325 census cells)\n  -> silent  (report)             0 classes  (     0 of 1325 census cells)\n  other movement                  0 classes  (     0 of 1325 census cells)\n  no cell changed class ✅\n\n"
+const RED = HEAD
+  + "  runs -> NOT-RUNS  (blocking)    1 classes  (     7 of 1325 census cells)\n      a000002  runs -> loud check reject   [7 cells]\n  floor -> SILENT  (blocking)     0 classes  (     0 of 1325 census cells)\n  -> silent  (report)             1 classes  (    45 of 1325 census cells)\n      a000005  loud emit reject -> trap_loads   [45 cells]\n  other movement                  1 classes  (     1 of 1325 census cells)\n      fx_reject  loud check reject -> loud check reject   [1 cells]\n\ndistilled: REGRESSION — 1 behavioural class(es) stopped running\n"
+const INCOMPLETE = "distilled: THE CORPUS INDEX IS INCOMPLETE — expected.d does not describe the cells this run would grade, and grading anyway means defaulting an answer nobody computed.\n"
+const FIX_NO_EXPECT = "  1 cell(s) with no expectation, which the grader never runs: fx_new\n    fix: write each cell's correct stdout to `named/<cell>.out`, or under `expect` in `cells/manifest.json`.\n"
+const NO_ROW = INCOMPLETE
+  + "  1 cell(s) on disk with NO row: fx_new\n    fix: vl run scripts/silent-sweep/distilled/index.vl -- --set <named-set> --missing   (a curated set),\n         or vl run scripts/silent-sweep/distilled/redistil.vl                        (a derived cell),\n         or regress.vl -- <seed.wasm> --write-baseline --set <named-set> in one move.\n"
+  + FIX_NO_EXPECT
+// An indexed cell its manifest names no expected stdout for: the grader would skip it unseen.
+const NO_EXPECT = INCOMPLETE + FIX_NO_EXPECT
+const NO_CELL = INCOMPLETE
+  + "  1 row(s) with NO cell: fx_new\n    fix: vl run scripts/silent-sweep/distilled/index.vl -- --prune, or restore the missing `.vl`.\n"
+// A manifest expectation with no cell: the grader would grade a program that does not exist.
+const NO_CELL_EXPECT = "  1 expectation(s) with NO cell: fx_new\n    fix: delete the `<cell>.out` or the `expect` entry, or restore the missing `.vl`.\n"
+
+function want(label: string, got: Out, code: i32, out: string) {
+  if got.code != code || got.out != out {
+    fail(
+      label
+        + ":\nwant exit \{code}:\n"
+        + out
+        + "\ngot exit \{got.code}:\n"
+        + got.out,
+    )
+  }
+}
+
+function cellOfRow(line: string): string {
+  const head = "{\"cell\": \""
+  const at = indexOfFrom(line, head, 0)
+  const from = at + head.length
+  const to = indexOfFrom(line, "\"", from)
+  return line.slice(from, to)
+}
+
+function textOr(path: string, dflt: string): string {
+  const t = readTextFile(path)
+  if t is string { return t }
+  return dflt
+}
+
+function less(a: string, b: string): boolean { return a < b }
+
+// A cellmap's text: a `.d` directory is one `<cell>.json` per cell, read back as the lines of a
+// file sorted by cell; any other path is the file itself. "<absent>" when it is not there.
+function readCells(path: string): string {
+  if !endsWith(path, ".d") { return textOr(path, "<absent>") }
+  const names = listDir(path)
+  if names is IoError { return "<absent>" }
+  const cells: string[] = []
+  for n in names { cells.push(n.slice(0, n.length - 5)) }
+  sort(cells, less)
+  let text = ""
+  for c in cells { text = text + textOr(path + "/" + c + ".json", "") }
+  return text
+}
+
+function writeCells(path: string, text: string) {
+  mustRun("rm", ["-rf", path])
+  mkdir(path)
+  for line in split(text, "\n") {
+    if trim(line) == "" { continue }
+    write(path + "/" + cellOfRow(line) + ".json", line + "\n")
+  }
+}
+
+function sameFile(label: string, path: string, body: string) {
+  const got = readCells(path)
+  if got != body {
+    fail(label + ": " + path + "\nwant:\n" + body + "\ngot:\n" + got)
+  }
+}
+
+// A scratch checkout holding the four tools and their libraries.
+function checkout(dir: string) {
+  const r = root()
+  for d in [D + "/cells", D + "/named", CENSUS, "scripts/lib"] {
+    mkdir(dir + "/" + d)
+  }
+  for f in ["regress.vl", "index.vl", "redistil.vl"] {
+    mustRun("cp", [r + "/" + D + "/" + f, dir + "/" + D + "/" + f])
+  }
+  mustRun(
+    "cp",
+    [r + "/" + CENSUS + "/gradecensus.vl", dir + "/" + CENSUS + "/gradecensus.vl"],
+  )
+  for f in ["common.vl", "corpus.vl", "census-grade.vl", "holdouts.vl"] {
+    mustRun("cp", [r + "/scripts/lib/" + f, dir + "/scripts/lib/" + f])
+  }
+  mustRun("ln", ["-s", r + "/std", dir + "/std"])
+  mustRun("ln", ["-s", r + "/build", dir + "/build"])
+  mustRun("ln", ["-s", r + "/scripts/vl-host", dir + "/scripts/vl-host"])
+}
+
+// The stub's wasm, built once per fixture, and the wrapper that replays its stdout and stderr.
+// A tool's own build and its grading worker go to the real binary.
+function writeStub(dir: string) {
+  const wasm = dir + "/stub.wasm"
+  mustRun(
+    env("VL_BIN"),
+    [
+      "build",
+      root() + "/tests/vl-scripts/support/census_stub.vl",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+      "-o",
+      wasm,
+    ],
+  )
+  const real = env("VL_BIN")
+  write(
+    dir + "/stubvl",
+    "#!/bin/sh\ncase \"$2\" in *regress.vl|*gradecensus.vl|*grader.wasm) exec \""
+      + real
+      + "\" \"$@\";; esac\nt=$(mktemp -d) || exit 70\nSTUB_OUT=\"$t/o\" STUB_ERR=\"$t/e\" STUB_TRACE=\"$VL_CACHE_TRACE\" VL_CACHE_TRACE= \""
+      + real
+      + "\" run \""
+      + wasm
+      + "\" -- \"$@\"\nrc=$?\ncat \"$t/o\" 2>/dev/null\ncat \"$t/e\" >&2 2>/dev/null\nrm -rf \"$t\"\nexit $rc\n",
+  )
+  mustRun("chmod", ["755", dir + "/stubvl"])
+}
+
+function prefixed(src: string): string {
+  const out: string[] = []
+  for l in split(src, "\n") { out.push("//! " + l) }
+  return join(out, "\n") + "\n"
+}
+
+function part(
+  dir: string,
+  name: string,
+  ids: string[],
+  srcs: string[],
+  wants: string[],
+  omit: string[],
+) {
+  let expect = ""
+  let i = 0
+  while i < ids.length {
+    const c = ids[i]
+    if !omit.includes(c) {
+      write(dir + "/" + D + "/" + name + "/" + c + ".vl", prefixed(srcs[i]))
+      if expect != "" { expect = expect + "," }
+      expect = expect + "\"" + c + "\":\"" + wants[i] + "\""
+      // A curated cell carries its expectation beside it; a generated directory, a manifest.
+      if name == "named" {
+        write(dir + "/" + D + "/" + name + "/" + c + ".out", wants[i] + "\n")
+      }
+    }
+    i = i + 1
+  }
+  if name != "named" {
+    write(
+      dir + "/" + D + "/" + name + "/manifest.json",
+      "{\"block\":\"" + name + "\",\"expect\":{" + expect + "}}",
+    )
+  }
+}
+
+// The grading fixture: both corpus halves, their index rows and the stub `vl`.
+function gradingFixture(dir: string, omit: string[]) {
+  checkout(dir)
+  writeStub(dir)
+  part(dir, "cells", CELL_IDS, CELL_SRC, CELL_WANT, omit)
+  part(dir, "named", NAMED_IDS, NAMED_SRC, NAMED_WANT, omit)
+  const rows: string[] = []
+  let i = 0
+  while i < CELL_IDS.length {
+    if !omit.includes(CELL_IDS[i]) {
+      rows.push(
+        "{\"cell\": \""
+          + CELL_IDS[i]
+          + "\", \"block\": \"A\", \"represents\": \{REPRESENTS[i]}}",
+      )
+    }
+    i = i + 1
+  }
+  for c in NAMED_IDS {
+    if !omit.includes(c) {
+      rows.push(
+        "{\"cell\": \"" + c + "\", \"block\": \"fx-set\", \"represents\": 1}",
+      )
+    }
+  }
+  sort(rows, less)
+  writeCells(dir + "/" + D + "/expected.d", join(rows, "\n") + "\n")
+  mkdir(dir + "/" + D + "/named/sources.d")
+  write(dir + "/" + D + "/named/sources.d/fx-set.txt", "this test\n")
+}
+
+// A tool built once from `dir`, run as `vl run <wasm> -- argv` with the stub as `$VL`.
+function buildTool(dir: string, tool: string): string {
+  const wasm = dir + "/" + replaceAll(tool, "/", "_") + ".wasm"
+  if !exists(wasm) {
+    const r = runIn(
+      dir,
+      [
+        env("VL_BIN"),
+        "build",
+        tool,
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+        "-o",
+        wasm,
+      ],
+    )
+    if r.code != 0 {
+      fail(
+        "vl build " + tool + ": exit \{r.code}\n" + decodeUtf8Lossy(r.stderr),
+      )
+    }
+  }
+  return wasm
+}
+
+// The seed cache every spawn shares: `$VL_SEED_CACHE_DIR`, else the host's default. A tool's
+// private `$VL_CACHE_DIR` would otherwise make each worker recompile the seed.
+function seedCache(): string {
+  const set = getEnv("VL_SEED_CACHE_DIR")
+  if set is string && set != "" { return set }
+  const xdg = getEnv("XDG_CACHE_HOME")
+  if xdg is string && xdg != "" { return xdg + "/vl/seed" }
+  const home = getEnv("HOME")
+  if home is string { return home + "/.cache/vl/seed" }
+  fail("no seed cache: set $VL_SEED_CACHE_DIR")
+}
+
+function tool(
+  dir: string,
+  script: string,
+  argv: string[],
+  extra: string[],
+): Out {
+  const args = [
+    "env",
+    "NO_COLOR=1",
+    "JOBS=2",
+    "VL_NO_COMPILE_CACHE=1",
+    "VL_SEED_CACHE_DIR=" + seedCache(),
+    "VL=" + dir + "/stubvl",
+    "VL_DISTILLED_CACHE=" + dir + "/module-cache",
+  ]
+  for e in extra { args.push(e) }
+  args.push(env("VL_BIN"))
+  args.push("run")
+  args.push(buildTool(dir, script))
+  args.push("--")
+  for a in argv { args.push(a) }
+  const r = runIn(dir, args)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function regress(dir: string, argv: string[], extra: string[]): Out {
+  return tool(dir, D + "/regress.vl", argv, extra)
+}
+
+function object(j: Json, what: string): { [string]: Json } {
+  if j is { [string]: Json } { return j }
+  fail(what + " is not a JSON object")
+}
+
+function str(j: Json): string {
+  if j is string { return j }
+  return "<not a string>"
+}
+
+function parse(t: string): Json {
+  const j = parseJson(t)
+  if j is Json { return j }
+  fail("not JSON: " + t)
+}
+
+it(
+  "regress.vl and gradecensus.vl grade the fixture and report as pinned",
+  () => {
+    const dir = scratchDir("dt-grade")
+    const seed = env("VL_COMPILER_WASM")
+    gradingFixture(dir, [])
+    // The fixture holds a cell of every class, so --write-baseline refuses its clause-1 ones and
+    // writes nothing: the refusal's own control. The grade itself still reaches --json.
+    want(
+      "--write-baseline refuses a clause-1 outcome",
+      regress(
+        dir,
+        [
+          seed,
+          "--write-baseline",
+          "--baseline",
+          dir + "/b.jsonl",
+          "--json",
+          dir + "/g.json",
+        ],
+        [],
+      ),
+      1,
+      REFUSED,
+    )
+    sameFile(
+      "--write-baseline refuses a clause-1 outcome",
+      dir + "/b.jsonl",
+      "<absent>",
+    )
+    const graded = object(parse(textOr(dir + "/g.json", "")), "g.json")
+    for l in BASELINE_LINES {
+      const r = object(parse(l), "baseline row")
+      const cell = str(r.get("cell"))
+      if !graded.has(cell) { fail("--json: " + cell + " missing") }
+      const g = object(graded.get(cell), cell)
+      if str(g.get("class")) != str(r.get("class"))
+        || str(g.get("msg")) != str(r.get("msg")) {
+        fail("--json: " + cell + " want " + l)
+      }
+    }
+    // gradecensus.vl is the same grader over one directory: its file is the `cells` half.
+    const cellsHalf = textOr(dir + "/g.json.cells", "<absent>")
+    const gc = tool(
+      dir,
+      CENSUS + "/gradecensus.vl",
+      [D + "/cells", seed, dir + "/gc.json"],
+      [],
+    )
+    want(
+      "gradecensus.vl",
+      gc,
+      0,
+      dir
+        + "/gc.json  cells=7  seed="
+        + seed
+        + "\n  check-clean invalid wasm        1\n  compiler trap                   1\n  loud check reject               1\n  loud emit reject                1\n  runs                            1\n  runs but wrong value            1\n  trap_loads                      1\n  SILENT TOTAL                    4\n",
+    )
+    sameFile("gradecensus.vl", dir + "/gc.json", cellsHalf)
+
+    // A committed baseline that records a clause-1 class reds before anything is graded.
+    writeCells(dir + "/" + D + "/baseline.d", BASELINE)
+    want(
+      "a clause-1 baseline",
+      regress(dir, [seed], []),
+      1,
+      clause1("BASELINE (" + D + "/baseline.d)"),
+    )
+    writeCells(dir + "/" + D + "/baseline.d", clean())
+    want(
+      "a clean diff",
+      regress(dir, [seed], []),
+      0,
+      QUIET + "distilled: no runs lost ✅\n",
+    )
+    want(
+      "a fresh --verify-fresh",
+      regress(dir, [seed, "--verify-fresh"], []),
+      0,
+      QUIET + "distilled: baseline is fresh for this seed ✅\n",
+    )
+    // A per-cell grade reads the same report a batch run writes, so nothing moves.
+    want(
+      "a per-cell grade",
+      regress(dir, [seed], ["GRADE_BATCH=0"]),
+      0,
+      replace(QUIET, "reused 2 of 8", "reused 0 of 0")
+        + "distilled: no runs lost ✅\n",
+    )
+
+    let red = clean()
+      + "\n{\"cell\": \"a000005\", \"class\": \"loud emit reject\", \"msg\": \"\"}"
+    red = replace(
+      red,
+      "\"a000002\", \"class\": \"loud check reject\"",
+      "\"a000002\", \"class\": \"runs\"",
+    )
+    red = replace(
+      red,
+      "{\"cell\": \"fx_reject\", \"class\": \"loud check reject\", \"msg\": \"",
+      "{\"cell\": \"fx_reject\", \"class\": \"loud check reject\", \"msg\": \"was ",
+    )
+    write(dir + "/red.jsonl", red)
+    // A lost `runs` cell exits on the regression, before `--verify-fresh` is read.
+    want(
+      "a lost runs cell under --verify-fresh",
+      regress(dir, [seed, "--verify-fresh", "--baseline", dir + "/red.jsonl"], []),
+      1,
+      RED,
+    )
+    // A moved cell that was not `runs` is no regression, and still a stale baseline.
+    const stale = replace(
+      clean(),
+      "{\"cell\": \"fx_reject\", \"class\": \"loud check reject\", \"msg\": \"",
+      "{\"cell\": \"fx_reject\", \"class\": \"loud check reject\", \"msg\": \"was ",
+    )
+    write(dir + "/stale.jsonl", stale)
+    want(
+      "a stale --verify-fresh",
+      regress(
+        dir,
+        [seed, "--verify-fresh", "--baseline", dir + "/stale.jsonl"],
+        [],
+      ),
+      1,
+      HEAD
+        + "  runs -> NOT-RUNS  (blocking)    0 classes  (     0 of 1325 census cells)\n  floor -> SILENT  (blocking)     0 classes  (     0 of 1325 census cells)\n  -> silent  (report)             0 classes  (     0 of 1325 census cells)\n  other movement                  1 classes  (     1 of 1325 census cells)\n      fx_reject  loud check reject -> loud check reject   [1 cells]\n\ndistilled: STALE BASELINE — 1 cell(s) disagree with this seed. The committed baseline does not describe the committed compiler; re-run with --write-baseline and commit the result.\n",
+    )
+
+    // The index: a cell with no row, refused, then repaired by `--set`; then an orphan row.
+    const index = dir + "/" + D + "/expected.d"
+    const rows = readCells(index)
+    write(dir + "/" + D + "/named/fx_new.vl", "print(3)\n")
+    want("a cell with no index row", regress(dir, [seed], []), 2, NO_ROW)
+    want(
+      "--write-baseline with no --set",
+      regress(dir, [seed, "--write-baseline"], []),
+      2,
+      NO_ROW,
+    )
+    want(
+      "an unknown --set",
+      regress(dir, [seed, "--write-baseline", "--set", "nosuchset"], []),
+      1,
+      "index: `nosuchset` has no `named/sources.d/<set>.txt` entry. A curated set carries its provenance there — what named it and what it cost — before it carries index rows.\n",
+    )
+    // A new cell is graded only once its `.out` names its stdout, so the one-move add writes that
+    // first; the baseline then holds the cell.
+    const outPath = dir + "/" + D + "/named/fx_new.out"
+    write(outPath, "3\n")
+    write(dir + "/" + D + "/named/fx_new.vl", "//! run-out: 3\\n\n")
+    want(
+      "--write-baseline --set",
+      regress(
+        dir,
+        [
+          seed,
+          "--write-baseline",
+          "--set",
+          "fx-set",
+          "--baseline",
+          dir + "/b2.jsonl",
+        ],
+        [],
+      ),
+      1,
+      "distilled: index — wrote 1 curated row(s) at block fx-set\n" + REFUSED,
+    )
+    const withNew = replace(
+      rows,
+      "{\"cell\": \"fx_reject\"",
+      "{\"cell\": \"fx_new\", \"block\": \"fx-set\", \"represents\": 1}\n{\"cell\": \"fx_reject\"",
+    )
+    sameFile("--write-baseline --set", index, withNew)
+    sameFile("--write-baseline --set", dir + "/b2.jsonl", "<absent>")
+    mustRun("rm", ["-f", dir + "/" + D + "/named/fx_new.vl"])
+    want(
+      "an orphan row whose expectation outlived its cell",
+      regress(dir, [seed], []),
+      2,
+      NO_CELL + NO_CELL_EXPECT,
+    )
+    mustRun("rm", ["-f", outPath])
+    want("an orphan row", regress(dir, [seed], []), 2, NO_CELL)
+    want(
+      "--write-baseline prunes an orphan",
+      regress(
+        dir,
+        [seed, "--write-baseline", "--baseline", dir + "/b3.jsonl"],
+        [],
+      ),
+      1,
+      "distilled: index — pruned 1 row(s) whose cell is gone\n" + REFUSED,
+    )
+    sameFile("--write-baseline prunes an orphan", index, rows)
+  },
+)
+
+it("regress.vl writes the baseline of a corpus with no clause-1 cell", () => {
+  const dir = scratchDir("dt-clean")
+  gradingFixture(dir, CLAUSE1)
+  const seed = env("VL_COMPILER_WASM")
+  want(
+    "--write-baseline",
+    regress(dir, [seed, "--write-baseline", "--baseline", dir + "/b.jsonl"], []),
+    0,
+    "distilled: wrote baseline for 5 cells from " + seed + "\n",
+  )
+  sameFile("--write-baseline", dir + "/b.jsonl", clean())
+})
+
+it("index.vl checks, prunes and writes the corpus index as pinned", () => {
+  const dir = scratchDir("dt-index")
+  gradingFixture(dir, [])
+  const idx = (argv: string[]) => tool(dir, D + "/index.vl", argv, [])
+  const index = dir + "/" + D + "/expected.d"
+  const rows = readCells(index)
+  want(
+    "--check",
+    idx(["--check"]),
+    0,
+    "index: 10 rows — 7 derived, 3 curated over 1 named sets ✅\n",
+  )
+  want(
+    "--prune with nothing to prune",
+    idx(["--prune"]),
+    0,
+    "index: pruned 0 row(s) with no cell\n",
+  )
+  write(dir + "/" + D + "/named/fx_new.vl", "print(3)\n")
+  const noRow = idx(["--check"])
+  if noRow.code != 2
+    || !noRow.out.includes("1 cell(s) on disk with NO row: fx_new") {
+    fail(
+      "--check of an unindexed cell: want exit 2 naming it, got \{noRow.code}:\n"
+        + noRow.out,
+    )
+  }
+  want(
+    "an empty --set",
+    idx(["--set", "fx-set"]),
+    1,
+    "index: --set names no cells. An empty write is not a no-op, it is a command that did nothing and said it worked.\n",
+  )
+  want(
+    "--set --missing",
+    idx(["--set", "fx-set", "--missing"]),
+    0,
+    "index: wrote 1 row(s) at block fx-set\n",
+  )
+  want(
+    "--check of an indexed cell with no expectation",
+    idx(["--check"]),
+    2,
+    NO_EXPECT,
+  )
+  mustRun("rm", ["-f", dir + "/" + D + "/named/fx_new.vl"])
+  want(
+    "--prune",
+    idx(["--prune"]),
+    0,
+    "index: pruned 1 row(s) with no cell: fx_new\n",
+  )
+  sameFile("--prune", index, rows)
+  const usage = idx([])
+  if usage.code != 2 || !startsWith(usage.out, "usage:") {
+    fail(
+      "no argument: want exit 2 and a usage text, got \{usage.code}:\n"
+        + usage.out,
+    )
+  }
+})
+
+// One snapshot of `cells` classified `k<i % by>`, each message padded long.
+function snap(path: string, cells: string[], by: i32) {
+  const pad = repeat("x", 2100)
+  const parts: string[] = []
+  let i = 0
+  while i < cells.length {
+    parts.push(
+      "\""
+        + cells[i]
+        + "\":{\"class\":\"k\{i % by}\",\"msg\":\"m\{i % by} "
+        + pad
+        + "\"}",
+    )
+    i = i + 1
+  }
+  write(path, "{" + join(parts, ",") + "}")
+}
+
+it(
+  "redistil.vl collapses a census history into one representative per class",
+  () => {
+    const dir = scratchDir("dt-redistil")
+    const redistil = (argv: string[]) => tool(dir, D + "/redistil.vl", argv, [])
+    checkout(dir)
+    const census = dir + "/.claude/worktrees/x/scratch-silent/census"
+    mkdir(census + "/cellsA")
+    mkdir(census + "/g1")
+    // 104 cells; two snapshots classify cell i by i % 2 and i % 3, so the classes are i % 6.
+    const ids: string[] = []
+    const coords: string[] = []
+    const expect: string[] = []
+    let i = 0
+    while i < 104 {
+      const c = "a" + padStart("\{i + 1}", 6, "0")
+      ids.push(c)
+      write(census + "/cellsA/" + c + ".vl", "print(\{i + 1})\n")
+      coords.push("\"" + c + "\":[\{i + 1}]")
+      expect.push("\"" + c + "\":\"out " + c + "\"")
+      i = i + 1
+    }
+    write(
+      census + "/cellsA/manifest.json",
+      "{\"coords\":{"
+        + join(coords, ",")
+        + "},\"expect\":{"
+        + join(expect, ",")
+        + "}}",
+    )
+    snap(census + "/g1/a.json", ids, 2)
+    snap(census + "/g1/a3.json", ids, 3)
+    snap(census + "/g1/partial.json", ids.slice(1, ids.length), 5) // covers too little
+    const bIds: string[] = []
+    for c in ids { bIds.push("b" + c.slice(1, c.length)) }
+    snap(census + "/g1/b.json", bIds, 2) // no cellsB
+    write(dir + "/" + D + "/cells/stale.vl", "print(0)\n")
+    write(dir + "/" + D + "/named/fx_one.vl", "print(1)\n")
+    writeCells(
+      dir + "/" + D + "/expected.d",
+      "{\"cell\": \"fx_one\", \"block\": \"fx-set\", \"represents\": 1}\n{\"cell\": \"stale\", \"block\": \"A\", \"represents\": 9}\n",
+    )
+    const summary = "block A: 104 cells, 2 snapshots -> 6 representatives (94.23% redundant)\nblock B: no generated cell directory on disk — SKIP\n\nTOTAL: 104 cells -> 6 representatives (94.23% redundant, 17x)\n"
+    want(
+      "--dry-run",
+      redistil(["--dry-run"]),
+      0,
+      summary + "--dry-run: nothing written\n",
+    )
+    if !exists(dir + "/" + D + "/cells/stale.vl") {
+      fail("--dry-run removed cells/")
+    }
+    want(
+      "a rebuild",
+      redistil([]),
+      0,
+      summary
+        + "wrote "
+        + dir
+        + "/"
+        + D
+        + "/cells/*.vl (6 cells), cells/manifest.json and expected.d (6 derived rows re-derived, 1 curated rows carried over)\nnamed/ left untouched: 1 curated cells\nnow re-baseline:  vl run scripts/silent-sweep/distilled/regress.vl -- <seed.wasm> --write-baseline\n",
+    )
+    const reps = ids.slice(0, 6)
+    const names = listDir(dir + "/" + D + "/cells")
+    if names is IoError { fail("no cells/") }
+    const listed = names.slice(0, names.length)
+    sort(listed, less)
+    const wantListed: string[] = []
+    for c in reps { wantListed.push(c + ".vl") }
+    wantListed.push("manifest.json")
+    sort(wantListed, less)
+    if join(listed, ",") != join(wantListed, ",") {
+      fail(
+        "cells/: want " + join(wantListed, ", ") + ", got " + join(listed, ", "),
+      )
+    }
+    let derived = ""
+    let r = 0
+    while r < reps.length {
+      let n = 17
+      if r < 2 { n = 18 }
+      derived = derived
+        + "{\"cell\": \""
+        + reps[r]
+        + "\", \"block\": \"A\", \"represents\": \{n}}\n"
+      r = r + 1
+    }
+    sameFile(
+      "a rebuild",
+      dir + "/" + D + "/expected.d",
+      derived
+        + "{\"cell\": \"fx_one\", \"block\": \"fx-set\", \"represents\": 1}\n",
+    )
+    const exp: string[] = []
+    for c in reps { exp.push("  \"" + c + "\": \"out " + c + "\"") }
+    sameFile(
+      "a rebuild",
+      dir + "/" + D + "/cells/manifest.json",
+      "{\n \"block\": \"distilled\",\n \"expect\": {\n"
+        + join(exp, ",\n")
+        + "\n },\n \"generated\": 6,\n \"meta\": {\n  \"note\": \"one representative per behavioural equivalence class of the census; rebuilt by redistil.vl\"\n }\n}",
+    )
+    // One of the two snapshots that formed block A's six classes splits it only in two: the corpus
+    // would lose representatives, so the rebuild is refused unless it is asked for.
+    const fewer = "block A: 104 cells, 1 snapshots -> 2 representatives (98.08% redundant)\n\nTOTAL: 104 cells -> 2 representatives (98.08% redundant, 52x)\nblock A: 2 representatives where the corpus has 6: these snapshots cover fewer runs than formed its classes\n"
+    want(
+      "a re-distil from fewer snapshots",
+      redistil(["--snapshots", census + "/g1/a.json"]),
+      1,
+      fewer
+        + "redistil: REFUSED: 1 block(s) would lose representatives. Re-distil only with the covering snapshots the classes were formed from; grade a single new snapshot with regress.vl. --allow-fewer overrides.\n",
+    )
+    want(
+      "--allow-fewer",
+      redistil(
+        ["--snapshots", census + "/g1/a.json", "--allow-fewer", "--dry-run"],
+      ),
+      0,
+      fewer + "--dry-run: nothing written\n",
+    )
+    want(
+      "every block skipped",
+      redistil(["--snapshots", census + "/g1/b.json"]),
+      1,
+      "block B: no generated cell directory on disk — SKIP\n\nTOTAL: no block had both a cell directory and a covering snapshot\n",
+    )
+    want(
+      "no snapshot",
+      redistil(["--snapshots", dir + "/nowhere/*.json"]),
+      1,
+      "no graded snapshots matched " + dir + "/nowhere/*.json\n",
+    )
+  },
+)

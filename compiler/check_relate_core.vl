@@ -534,6 +534,7 @@ import {
 import {
   RET_PENDING,
   T,
+  TDiag,
   TY_BOOL,
   TY_ERR,
   TY_F64,
@@ -2322,6 +2323,29 @@ function tErrPushNodeSpan(msg: string, at: i32, code: string, data: string) {
   const last = nodeLastTok(at)
   if last >= 0 { return tErrPushTok(msg, at, last, code, data) }
   return tErrPush(msg, at, 0, 0, -1, code, data)
+}
+
+// Raises diagnostic `d`, already noted, again at node `at`'s whole span: its message, code and
+// data as they stand, with no note added; an exact repeat there is dropped.
+export function tErrReraise(d: TDiag, at: i32) {
+  for e in T.diags {
+    if e.tat == at && e.tmsg == d.tmsg { return 0 }
+  }
+  const first = nodeStartTok(at)
+  let end = nodeLastTok(at)
+  if end < first { end = first }
+  T.diags.push(
+    {
+      tmsg: d.tmsg,
+      tat: at,
+      tline: if first >= 0 { P.toks[first].line } else { 0 },
+      tcol: if first >= 0 { P.toks[first].col } else { 0 },
+      tendTok: end,
+      tcode: d.tcode,
+      tdata: d.tdata,
+    },
+  )
+  return 0
 }
 
 // Raise `msg` spanning exactly token `tk` — the caller has already decided the token is the
@@ -11360,8 +11384,12 @@ export function discrimKeepTy(
 // default typed `cDft` (-1 or a hole when unknown): the concrete `??`'s own typing.
 export function coalJoinAtPin(row: i32, cPin: i32, cDft: i32): i32 {
   const cInner = nonNullTy(cPin)
-  // A pin that is only ever `null` always takes the default, as the concrete `??` types it.
-  if isNullTy(cPin) && cDft >= 0 && !tyHasHole(cDft) { return widenLitTy(cDft) }
+  // A pin that is only ever `null` always takes the default at its own type, as the concrete `??`
+  // types it: a literal default's type is its base, as the literal is checked alone.
+  if isNullTy(cPin) && cDft >= 0 && !tyHasHole(cDft) {
+    const nDt = tyAt(cDft)
+    return if nDt is TyLit { litBaseTy(nDt) } else { widenLitTy(cDft) }
+  }
   // A literal default an `f32` face adopts keeps the result `f32`, as the concrete `??` does.
   if hdAltAdopts[row] && primNameOf(cInner) == "f32" { return cInner }
   if cDft < 0 || tyHasHole(cDft) { return cInner }

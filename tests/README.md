@@ -75,7 +75,7 @@ The authoritative list and rules are the headers of `tests/support/casesWasmOrac
 | What | Where | How to run | `gate.sh` row | `ci.yml` |
 | --- | --- | --- | --- | --- |
 | Capability probes: one program per capability gap | `scripts/capability-probes/*.vl` | `vl run scripts/capability-probes.vl -- --live-sites` or `--floor` | `capability probes` | `checks`, "Capability probes (live sites + clause-1 floor)" |
-| Matrix templates: one template becomes a position x face grid | `scripts/capability-probes/matrix/*.matrix.vl` | `vl run scripts/capability-matrix.vl -- <template>` | none (graded by `tests/vl_capability_matrix_test.ts`) | none |
+| Matrix templates: one template becomes a position x face grid | `scripts/capability-probes/matrix/*.matrix.vl` | `vl run scripts/capability-matrix.vl -- <template>` | none (graded by `tests/vl-scripts/capability_matrix.test.vl`) | none |
 | Inventory witnesses: each row's `Repro:` program | `docs/internals/inventory/`, `inventory-2/` | `vl run scripts/check-filed-witnesses.vl -- --strict <dirs>` | `filed witnesses`, `inventory refs` | `inventory refs` only, inside `ci-native` |
 | Distilled corpus | `scripts/silent-sweep/distilled/` | `vl run scripts/silent-sweep/distilled/regress.vl -- build/vl-compiler.wasm` | `distilled corpus` | none |
 | `.vl` test files for `vl test` | `*.test.vl` | `vl test <path>` | none | none |

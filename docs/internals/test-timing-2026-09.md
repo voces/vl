@@ -119,10 +119,10 @@ whole process tree (`deno` plus every `vl`, `python3` and `wasm-opt` it spawns):
 | --- | ---: | ---: |
 | `selfhost_native_align_test.ts` | **150.6** | 38.1% |
 | `vl_buffer_view_bounds_shape_test.ts` | 45.4 | 11.5% |
-| `selfhost_native_release_shape_test.ts` | 44.2 | 11.2% |
-| `selfhost_native_release_melt_test.ts` | 18.4 | 4.7% |
+| `tests/vl-opt/release_shape.test.vl` | 44.2 | 11.2% |
+| `tests/vl-opt/release_melt.test.vl` | 18.4 | 4.7% |
 | `vl_buffer_view_bounds_contract_test.ts` | 18.4 | 4.6% |
-| `selfhost_native_release_loops_test.ts` | 15.8 | 4.0% |
+| `tests/vl-opt/release_loops.test.vl` | 15.8 | 4.0% |
 | `vl_scaling_shape_test.ts` | 13.0 | 3.3% |
 | `selfhost_native_opt_test.ts` | 6.8 | 1.7% |
 | everything else (107 files) | 83.0 | 21.0% |
@@ -134,7 +134,7 @@ scheduling slack to reclaim — the only lever is doing less work.
 
 ### 4a · 153 CPU-seconds of that runs in no CI job at all
 
-`selfhost_native_opt`, the four `selfhost_native_release_*` files and the two
+`selfhost_native_opt`, the `tests/vl-opt/release_*.test.vl` files and the two
 `vl_buffer_view_bounds_*` files gate on `wasm-opt`/`wasm-dis`, which live in
 `node_modules/.bin`. The `ci` job installs node deps but has no seed; `ci-native` has the
 seed but deliberately runs no `npm ci`. So both gates fail and both jobs skip them. From
