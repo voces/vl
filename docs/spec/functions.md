@@ -676,7 +676,6 @@ It exists so that a function directed by its argument's type, such as a codec, a
 path for one type, can be written in VL.
 
 ```vl
-// diverges: D18835
 function kind<T>(x: T): string {
   return match T {
     string => "text " + x
@@ -690,7 +689,6 @@ print(kind(true)) // prints other
 ```
 
 ```vl
-// diverges: D18835
 function width<T>(x: T): i32 {
   if T is i32 { return 4 }
   else if T is f64 { return 8 }
@@ -731,7 +729,6 @@ const k: "b" = dflt() // refused: return: expected "b", got "" (the body of `dfl
 ```
 
 ```vl
-// diverges: D18835
 function put<T>(x: T, out: string[]) {
   if T is string { out.push(x) } else { out.push("?") }
 }
@@ -756,7 +753,6 @@ print(names(["a"])[0]) // prints text
 ```
 
 ```vl
-// diverges: D18835
 function tag<T>(x: T): string {
   return match T {
     string => "s"
@@ -768,7 +764,6 @@ print(wrap("a")) // prints [s]
 ```
 
 ```vl
-// diverges: D18835
 function keep<T>(x: T): T {
   return match T {
     i32 | string => x
@@ -835,10 +830,12 @@ function g<T>(x: f64): T | null {
 print(g<Meters>(1.0) == null) // prints true
 ```
 
-> Status: not built (D18835). Today a type parameter as a `match` scrutinee or on the left of `is`
-> is refused as an undeclared identifier, `refuse "…"` as an arm body is a parse error, and an
-> `infer` pattern is refused as a pattern that is not a type. A value named like a type parameter
-> is matched as a value today; [T9.11](#t9-11) refuses that name where a match or test reads it.
+> Status: partly built (D18835). A type match or type test over an unbounded type parameter is
+> built, with `refuse`, at a call and through a generic that passes its type parameter on. Not built:
+> an `infer` pattern, a bounded subject ([T9.13](#t9-13)), a shape function or a passer that holds a
+> lambda or nested function, a call whose vector a hole parameter or a hole-typed lambda leaves
+> open, and a shape function as a value; each is refused as not built yet. A record literal in an
+> arm no instance takes can still fail to build.
 
 > Cost: an untaken arm is not built, so a match costs nothing at run time. In an arm with several
 > members (`i32 | f64 => x * 2`), an operator on a value of the scrutinee's type resolves through
