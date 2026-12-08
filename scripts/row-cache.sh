@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Runs one gate row through a read-set cache; used by `gate.sh --fast` only (the full gate and CI run cold).
 # Kind: ci
+# Siblings: scripts/ci-proof.sh lists the rows CI proves, and scripts/compile-cache-stats.sh reads the compile cache; this
+# one caches a gate row's whole result, keyed on the files its trace read, and only for `gate.sh --fast`.
 #
 #   scripts/row-cache.sh <row name> -- <command...>
 #
@@ -10,7 +12,7 @@
 # the same key replays the stored result when the signature still holds, and otherwise runs cold and
 # stores a new one. The signature is the content hash of every repo file read, the entry list of every
 # directory listed, the absence of every path probed, and (size, mtime) of toolchain files (node_modules,
-# the host's target/, build/, .git, files outside the repo). A path the row opened for writing is an
+# the host's target/, .git, files outside the repo; the seed in build/ is content-hashed). A path the row opened for writing is an
 # intermediate and is left out; a row that writes a tracked file, a path the trace cannot spell, or a
 # file modified while it ran is not stored. No strace, or no ptrace permission: the row runs plain.
 #
@@ -25,7 +27,7 @@ cd "$ROOT"
 plain() { exec "$@"; }
 [ "${ROW_CACHE:-1}" = 0 ] && plain "$@"
 command -v strace >/dev/null && command -v sha256sum >/dev/null || plain "$@"
-strace -qq -o /dev/null -e trace=openat true 2>/dev/null || plain "$@"
+strace -qq -o /dev/null -e trace=openat true 2>/dev/null || { echo "row-cache: strace cannot trace here; running $name plain" >&2; plain "$@"; }
 
 CACHE="${ROW_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/vl/gate-rows}"
 VL="${VL:-$ROOT/scripts/vl-host/target/release/vl}"
@@ -53,7 +55,7 @@ split_sets() {
   awk -v root="$ROOT"  \
     'BEGIN { RS = "\n" } {
        p = $0
-       if (index(p, root "/") == 1 && p !~ "^" root "/(node_modules|scripts/vl-host/target|build|[.]git)(/|$)") printf "%s%c", p, 0 > (w "/repo.0")
+       if (index(p, root "/") == 1 && p !~ "^" root "/(node_modules|scripts/vl-host/target|[.]git)(/|$)") printf "%s%c", p, 0 > (w "/repo.0")
        else printf "%s%c", p, 0 > (w "/tool.0")
      }' w="$w" "$reads"
   awk -v w="$w" '{ printf "%s%c", $0, 0 > (w "/lists.0") }' "$lists"
@@ -65,7 +67,7 @@ sig_of() {
   : > "$d/repo.0"; : > "$d/tool.0"; : > "$d/lists.0"
   split_sets "$d/reads.txt" "$d/lists.txt" "$d"
   { xargs -0 -r sha256sum < "$d/repo.0" 2>&1
-    xargs -0 -r stat -L -c '%n|%F|%s|%Y' < "$d/tool.0" 2>&1
+    xargs -0 -r stat -L -c "%n|%F|%s|%Y" < "$d/tool.0" 2>&1 | awk -F"|" '$2 == "directory" { print $1 "|" $2; next } { print }'
     xargs -0 -r sh -c 'find "$@" -mindepth 1 -maxdepth 1 -printf "%p\n"' _ < "$d/lists.0" 2>&1 | LC_ALL=C sort
   }
 }
@@ -158,7 +160,7 @@ function strings(args, max,   rest, s) {
 AWK
 awk -v root="$ROOT" "$AWKPROG" < "$work/fifo" > "$work/raw.txt" &
 apid=$!
-t0=$(date +%s)
+t0=$(date +%s.%N)
 strace -f -qq -y -s 4096 --seccomp-bpf -o "$work/fifo" \
   -e trace=openat,open,openat2,creat,stat,lstat,newfstatat,statx,access,faccessat,faccessat2,readlink,readlinkat,statfs,execve,execveat,getdents,getdents64,chdir,fchdir,clone,clone3,fork,vfork,mkdir,mkdirat,rmdir,unlink,unlinkat,rename,renameat,renameat2,symlink,symlinkat,link,linkat,truncate,chmod,fchmodat,utimensat \
   "$@" > "$work/out.txt" 2>&1
