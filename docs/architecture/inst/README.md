@@ -144,7 +144,8 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/emit_elab.vl:elabReturnCredits`: a lambda an open function's instance returns,
     keyed under that instance at the pins a call through the returned value gives its holes (the
     value read directly or through a binding nothing reassigns), at each instance of the function
-    holding the call; a read of that value there is that instance's signature.
+    holding the call; the callee read, its binding and the producing call are read there at that
+    instance's signature, where every call through it reaches one instance.
   - `compiler/emit_elab.vl:elabResultOf`: the result of an instance, the one producer of a
     call's type where its template is open.
   - `compiler/check_fn_decl.vl:fnDeclDeclareParams` (`fnDeclPushStorageVars`): a storage
@@ -426,6 +427,12 @@ instance's (legacy below); its open work list is
   once; inside, the rule is a parameter. Removed when each caller passes the rule.
 - An unwritten empty list has no "none yet" element type, so a key cannot tell a defaulted type
   parameter from one bound by such a list, and `is K[]` on it is decided per instance.
+- A handed-back lambda is typed only at the three reads `elabReturnCredits` credits, in the
+  function holding both calls. Refused today, each removed by keying the credit by the value
+  rather than by node position: a read captured by a nested lambda (`() => f(x)`), a `let` of it
+  reassigned on a branch, one value called at two types, and the value returned to a caller that
+  calls it. Two instances of the holding function at two maker instances key both lambdas, but
+  the second closure signature does not reach the `$fnsig` pool.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the
   substitution shadow reports where it fails.
 

@@ -14796,9 +14796,18 @@ function elabHeldFnLitInstFacts() {
 
 // A read of a handed-back lambda `elabReturnCredits` credits (the callee, its binding, the call
 // producing it): the call through it, whose instance at a frame types the read there.
-let elabCreditCall: {[i32]: i32} = Map()
+let elabCreditCall: {[i32]: i32[]} = Map()
 // Each credited lambda instance's signature, minted once.
 let elabCreditSig: {[i32]: i32} = Map()
+
+// Credits read `x` to call `c` through the value it reads.
+function elabCreditNote(x: i32, c: i32) {
+  if x < 0 { return 0 }
+  const cs = elabCreditCall[x] ?? []
+  if !i32ListHas(cs, c) { cs.push(c) }
+  elabCreditCall[x] = cs
+  return 0
+}
 
 // Keys each per-instance lambda an open function's instance returns under that instance, at the
 // pins a call through the returned value gives its holes: `f(x)(y)`, or `g(y)` through a binding
@@ -14852,10 +14861,9 @@ function elabReturnCredits() {
           c,
         )
         if fk >= 0 {
-          elabCreditCall[callee] = c
-          elabCreditCall[inner] = c
-          const d = identDeclOf(callee)
-          if d >= 0 { elabCreditCall[d] = c }
+          elabCreditNote(callee, c)
+          elabCreditNote(inner, c)
+          elabCreditNote(identDeclOf(callee), c)
         }
       }
     }
@@ -20717,9 +20725,14 @@ function elabTplTyAt(ix: i32, fnIx: i32): i32 {
   if d >= 0 && (t < 0 || elabTyShapeAlike(t, d)) { return d }
   if t >= 0 && elabTyClosed(t) { return t }
   // A handed-back lambda read where a call through it instanced it at this frame is that instance.
-  const cc = if k >= 0 { elabCreditCall[parenPeelIx(ix)] ?? -1 } else { -1 }
-  if cc < 0 { return -1 }
-  const kc = elabCallKeyAt(cc, k)
+  if k < 0 { return -1 }
+  // Every call through it reaches one instance at this frame, or the read stays open.
+  let kc = -1
+  for cc in elabCreditCall[parenPeelIx(ix)] ?? [] {
+    const kq = elabCallKeyAt(cc, k)
+    if kq < 0 || !elabCallKeyJoin(kc, kq) { return -1 }
+    kc = kq
+  }
   if kc < 0 { return -1 }
   const memo = elabCreditSig[kc] ?? -1
   if memo >= 0 { return memo }
