@@ -174,6 +174,10 @@ second producer of the facts past an exiting path, selected by `ArmPaths.guarded
 an `if`'s paths through `compiler/check_narrow_flow.vl:narJoinPaths` like every other construct,
 then deletes `guarded` and `ifTailApplyGuards`.
 
+Gap: a `?.` call's argument region never ends its path, and the path that skips it carries no
+receiver-null fact, because the region also holds the receiver's evaluation; splitting the receiver
+out of the region closes it.
+
 Gap: a `match` arm that names literals (`"b" => {}`, `"a" | "b" => {}`) records no fact of its own,
 so its path enters the join at the entry type; `compiler/check_match.vl:matchArmNarrow`
 producing the literal fact for it closes it.

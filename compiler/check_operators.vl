@@ -87,6 +87,7 @@ import {
   WhileStmt,
   callHasTyArgs,
   castSiteNote,
+  exprExits,
   hasNamedArgs,
   i32ToStr,
   mkBinary,
@@ -103,7 +104,6 @@ import {
   nodeToks,
   optChainLinkSyntaxAt,
   shapeTyTestAt,
-  stmtAlwaysExits,
   valueIfAdd,
 } from "./ast"
 import { nodeLastTok } from "./fmt_util"
@@ -323,7 +323,6 @@ import {
   noteHoleFlow,
   noteLitElemCstrs,
   nullTestOp,
-  pushNarrowFact,
   tvPlaceWrite,
   tvWriteTy,
 } from "./check_leaf_steps"
@@ -373,6 +372,7 @@ import {
   isFloatIntLitTest,
   isOperandAtStorage,
   narHoleListDeliveryNote,
+  nonNullThenFacts,
   operandDeclaredTy,
   pinOpenReadFromDest,
   retireNarrowingsForWrite,
@@ -837,7 +837,7 @@ function checkLogicalBinNode(n: BinExpr, ix: i32): i32 {
   if cnames.length > 0 {
     crNoteRhsRetired(ix, n.binRight, cnames, ctys, npBase)
   }
-  skipRegionClose(region, stmtAlwaysExits(n.binRight), snames, stys)
+  skipRegionClose(region, exprExits(n.binRight), snames, stys)
   if !assignable(clt, TY_BOOL) || !assignable(crt, TY_BOOL) {
     // The void operand, when one is, is the side named, so its note describes that side.
     const vOp = if isVoidTy(clt) { n.binLeft } else if isVoidTy(crt) { n.binRight } else { -1 }
@@ -2646,15 +2646,18 @@ function checkBinExprNodeReal(n: BinExpr, ix: i32, ltOut: i32[]) {
   }
   ltOut.push(lt)
   // A `??` default may not run, so a write in it meets the path that skipped it (spec N4.2).
+  // The path that skips it holds a left operand that is not null.
   let region: ArmPaths | null = null
-  if op == "??" { region = skipRegionOpen(ix) }
+  const snames: i32[] = []
+  const stys: i32[] = []
+  if op == "??" {
+    const lp = asgTestedPlace(n.binLeft)
+    if lp >= 0 { nonNullThenFacts(lp, false, snames, stys) }
+    region = skipRegionOpen(ix)
+  }
   const rt = binCheckRightOperand(n, ix, op, lt, savedLbiTgt)
   if region != null {
-    // The path that skips the default holds a left operand that is not null.
-    const snames: i32[] = []
-    const stys: i32[] = []
-    pushNarrowFact(asgTestedPlace(n.binLeft), nonNullNarrowTy(lt), snames, stys)
-    skipRegionClose(region, stmtAlwaysExits(n.binRight), snames, stys)
+    skipRegionClose(region, exprExits(n.binRight), snames, stys)
   }
   // `never` is a bottom: an operator over an operand no value has has none (D16006, D14420). A
   // short-circuit operator's right operand may not run, and a string concatenation already takes

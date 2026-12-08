@@ -239,6 +239,7 @@ import {
   blockTailIsDead,
   callIsNever,
   condLitTrue,
+  exprExits,
   fnNameIsLambda,
   hasNamedArgs,
   i32ToStr,
@@ -6721,9 +6722,9 @@ function shortCircuit(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const t = irVarNew(ib, rep, ty, "local", -1)
   const rhsBody: i32[] = []
   const rd = unwrapParen(n.binRight)
-  if rhsLive && rd >= 0 && callNeverHere(rd) {
-    // A right side that never returns stores nothing: its path ends at the call.
-    neverCallArm(rhsBody, rd)
+  if rhsLive && rd >= 0 && (exprExits(rd) || callNeverHere(rd)) {
+    // A right side that never returns stores nothing: its path ends in it.
+    exitingArm(rhsBody, rd)
     if ibMiss != "" { return irBMiss(ibMiss) }
   } else if rhsLive {
     const r = irBExpr(rhsBody, n.binRight)
@@ -17096,18 +17097,19 @@ function coalNeverDefault(nb: i32[], dIx: i32, rep: i32, t: i32): boolean {
     irBNode(nb, { asDst: t, asSrc: w }, -1, ibNoValue, dIx)
     return true
   }
-  return neverCallArm(nb, d)
+  return exitingArm(nb, d)
 }
 
-// Builds `d`, a call that never returns, onto `body` as its statement, which ends that path; a
-// lowering that does not end it is refused.
-function neverCallArm(body: i32[], d: i32): boolean {
+// Builds `d`, an expression that never returns, onto `body` as its statement, which ends that
+// path: a lowering whose last node does not say so (an `if` or `match` every arm of which exits)
+// is closed by a trap no run reaches.
+function exitingArm(body: i32[], d: i32): boolean {
   stmtNode(body, d, NO_SIBS, -1)
   if (
     ibMiss == ""
     && (body.length == 0 || !irNodeEndsPath(ib.irNodes[body[body.length - 1]]))
   ) {
-    irBMiss("never call arm")
+    irBNode(body, { tpWhy: 0 }, -1, ibNoValue, d)
   }
   return true
 }
