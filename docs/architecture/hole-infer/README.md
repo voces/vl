@@ -47,9 +47,10 @@ of its holes.
    `lambdaOwnHole`). In an arm join (`if`, `match`, a list literal's elements) a lambda's hole is
    an implicit type parameter of that lambda, apart from a closed type at the top and from a
    distinct hole at the top and under a list or record constructor
-   (`compiler/check_type_shape.vl:tyParamsPart`). Not yet: a record a tail `if` joins (D18920), a
-   function type's result (D18945), and a hole beside a closed type under a constructor, whose
-   kept-apart union emit does not yet lower for a declared function either. Two reads through the two sides of one `is` test are the guard
+   (`compiler/check_type_shape.vl:tyParamsPart`). Not yet: a record a tail `if` joins, whose pin answers
+   the view at its first hole; a function type's result, which the part test does not walk; and a
+   hole beside a closed type under a constructor, whose kept-apart union emit does not yet lower
+   for a declared function either. Two reads through the two sides of one `is` test are the guard
    view's (`readsOneTest`).
    The field demand of a read off a record `is` remainder goes to the hole the remainder narrows,
    so the call's argument check sees it member by member.
