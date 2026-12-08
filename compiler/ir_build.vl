@@ -20470,10 +20470,22 @@ function siteBuilt(n0: i32, ix: i32): boolean {
 // target's read. A guarded global's read misses, so the guard-off context
 // legacy re-reads in reads it as the builder's own does.
 function assignValue(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
-  const rv = if recConsKindAt(ix) != 0 { rcAssign(b, n, ix) } else { null }
+  // A record under construction's store yields its right side (E7.1): the field local narrowed
+  // back where the store widened it (`asgReadUnwidenOp`), else captured as its store builds it.
+  const at = unwrapParen(n.binRight)
+  const rc = recConsKindAt(ix) != 0
+  const uw = if rc { asgReadUnwidenOp(ix, ibFnIx) } else { -1 }
+  if rc && uw < 0 { ibAsgCapWant[at] = true }
+  const rv = if rc { rcAssign(b, n, ix) } else { null }
+  ibAsgCapWant.delete(at)
+  const got = ibAsgCapGot[at] ?? null
+  ibAsgCapGot.delete(at)
   if rv != null {
     if ibMiss != "" { return rv }
-    return irConvert(b, rv, rep, heldTy(nodeTyAt(ix, ibFnIx)), ix)
+    if uw >= 0 {
+      return irBLetTemp(b, { uwV: rv, uwOp: uw, uwAt: ix }, ix, rep)
+    }
+    return irConvert(b, got ?? rv, rep, heldTy(nodeTyAt(ix, ibFnIx)), ix)
   }
   if nodeAt(n.binLeft) is Ident { ibStubRhs = unwrapParen(n.binRight) }
   return assignValueGo(b, n, ix, rep)
