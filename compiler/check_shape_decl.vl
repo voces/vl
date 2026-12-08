@@ -76,7 +76,7 @@ const READ_ONLY_MSG = "`x.[f]` on a value only reads; assign the fields of a rec
 const REFUSE_PLACE_MSG = "`refuse` is an arm's body in a type match, or the whole block of a type test's branch"
 const EMPTY_PAT_MSG = "`{}` is not a type pattern: use `record`"
 const WALK_FN_MSG = "a field walk's body holds no lambda or nested function"
-const NOT_BUILT_MSG = "shape functions are not built yet (D18835)"
+export const NOT_BUILT_MSG = "shape functions are not built yet (D18835)"
 
 // The functions with a match, test or walk of their own, and the generic functions that pass
 // their own type parameter to a shape function (kept, and checked as written).
@@ -399,10 +399,13 @@ function shapeResolve(ix: i32): i32 {
 }
 
 // Whether the shape function whose body is `body` is checked at its template in this slice: its
-// own constructs are type matches and tests over an unbounded type parameter, and `refuse`.
+// own constructs are type matches and tests over an unbounded type parameter, and `refuse`, none
+// inside a nested function, whose capture of the subject is not built.
 function shapeTplChecked(body: i32): boolean {
   const inBody: {[i32]: boolean} = Map()
   shapeSubtreeMark(body, inBody)
+  const nested: {[i32]: boolean} = Map()
+  shapeNestedMark(body, nested)
   let r = 0
   while r < shapeRowNode.length {
     if inBody[shapeRowNode[r]] ?? false {
@@ -414,6 +417,7 @@ function shapeTplChecked(body: i32): boolean {
         return false
       }
       const subj = k == SHAPE_MATCH || k == SHAPE_TEST
+      if subj && (nested[shapeRowNode[r]] ?? false) { return false }
       if subj
         && shapeSubjSlot[r] >= 0
         && fnTpBoundOf(shapeSubjDecl[r], shapeSubjSlot[r]) >= 0 {
@@ -423,6 +427,14 @@ function shapeTplChecked(body: i32): boolean {
     r = r + 1
   }
   return true
+}
+
+// Marks in `seen` every node inside a function nested under `ix`.
+function shapeNestedMark(ix: i32, seen: {[i32]: boolean}): i32 {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  if nodeAt(ix) is FuncDecl { return shapeSubtreeMark(ix, seen) }
+  for k in nodeChildren(ix) { shapeNestedMark(k, seen) }
+  return 0
 }
 
 function shapeSubtreeMark(ix: i32, seen: {[i32]: boolean}): i32 {
@@ -877,6 +889,12 @@ function shapePassersFind(fns: i32[]) {
   return 0
 }
 
+// Whether `d` is a shape function with a match, test or walk of its own, whose result a value
+// return must annotate.
+export function shapeOwnsConstruct(d: i32): boolean {
+  return i32ListHas(shapeFns, d)
+}
+
 function shapeIsFn(d: i32): boolean {
   return i32ListHas(shapeFns, d) || i32ListHas(shapePassers, d)
 }
@@ -1118,26 +1136,24 @@ function tsNamesAny(t: i32, names: string[], shadow: string[]): boolean {
   return false
 }
 
-// Each reference to a shape function outside a detached body is refused (at its call when it
-// is called); a function with a match, test or walk of its own that none references is refused
-// at its declaration. `refs` are the `Ident`s and method calls the bind resolved.
+// Each reference outside a detached body to a shape function not checked at its template is
+// refused (at its call when it is called), as is one to any shape function as a value; a stubbed
+// function none references is refused at its declaration. `refs` are the `Ident`s and method calls
+// the bind resolved.
 function shapeRefsFind(refs: i32[], callOf: {[i32]: i32}) {
   const reached: i32[] = []
   for x in refs {
     if !shapeDetached[x] {
       const xn = nodeAt(x)
       const d = if xn is Ident { identDeclOf(x) } else { memberDeclOf(x) }
-      if shapeIsFn(d) {
-        if xn is Ident {
-          shapeErr(NOT_BUILT_MSG, callOf[x] ?? x)
-        } else {
-          shapeErr(NOT_BUILT_MSG, x)
-        }
-        reached.push(d)
+      const call = if xn is Ident { callOf[x] ?? -1 } else { x }
+      if shapeIsFn(d) && (call < 0 || i32ListHas(shapeStubbed, d)) {
+        shapeErr(NOT_BUILT_MSG, if call >= 0 { call } else { x })
       }
+      if shapeIsFn(d) { reached.push(d) }
     }
   }
-  for f in shapeFns {
+  for f in shapeStubbed {
     if !i32ListHas(reached, f) { shapeErr(NOT_BUILT_MSG, f) }
   }
   return 0

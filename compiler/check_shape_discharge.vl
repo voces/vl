@@ -52,6 +52,7 @@ import {
   tyTestMembers,
 } from "./check_relate_core"
 import {
+  NOT_BUILT_MSG,
   shapeDischargeable,
   shapeFnsAll,
   shapeRowLike,
@@ -183,6 +184,26 @@ function dischargeKey(
     done: done,
   }
   walk(fd.fnBody, at)
+  recordRest(fd.fnBody, k)
+  return 0
+}
+
+// Records the arm at key `k` of every type test and match under `ix` whose subject is `k`'s
+// declaration and that the walk did not reach: an untaken arm's, or a nested function's. Each is
+// a fact of the key alone, so a reader building any part of the instance finds it; nothing is asked.
+function recordRest(ix: i32, k: i32) {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  const n = nodeAt(ix)
+  const d = shapeKeyDecl(k)
+  const tr = shapeRowOf(ix, SHAPE_TEST)
+  if n is IsExpr && tr >= 0 && shapeSubjDeclOf(tr) == d {
+    armDecided(ix, k, testTaken(ix, k))
+  }
+  const mr = shapeRowOf(ix, SHAPE_MATCH)
+  if n is MatchExpr && mr >= 0 && shapeSubjDeclOf(mr) == d {
+    armDecided(ix, k, matchTaken(n, ix, k))
+  }
+  for c in nodeChildren(ix) { recordRest(c, k) }
   return 0
 }
 
@@ -203,7 +224,11 @@ type Step = {
 function walk(ix: i32, at: Step): boolean {
   if ix < 0 || ix >= P.nodes.length { return false }
   const n = nodeAt(ix)
-  if n is FuncDecl { return false }
+  // A nested function's calls run in the instance; its exits are its own.
+  if n is FuncDecl {
+    walk(n.fnBody, at)
+    return false
+  }
   if n is Block {
     for s in n.blkStmts {
       if walk(s, at) { return true }
@@ -433,6 +458,8 @@ function childCalls(ix: i32, at: Step) {
         ts,
         [],
       )
+      // A vector `inst`'s closure leaves open names no key the instance can read.
+      if ky == "" || ky[0] == '?' { refuseAt(NOT_BUILT_MSG, at) }
       if ky != "" && ky[0] != '?' {
         const ck = shapeKeyOf(cd, ns, ts)
         if !i32ListHas(at.chain, ck) {
