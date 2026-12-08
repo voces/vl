@@ -4,7 +4,8 @@ A test such as `x != null` or `x is T` gives `x` a narrower type in the code tha
 when the test held, and in the code that runs only when it failed. This chapter says which
 tests narrow, where the narrower type holds, and what ends it. The `is` operator itself is
 in [types.md](types.md) [§T3.4](types.md#t3-4), and the `match` arm types in [statements.md](statements.md)
-[§S7.4](statements.md#s7-4). A `match` narrows its scrutinee in each arm as that section says. VL has no `?:`
+[§S7.4](statements.md#s7-4). A `match` narrows its scrutinee in each arm as
+[statements.md §S7.1](statements.md#s7-1) says. VL has no `?:`
 conditional operator; an `if` with an `else` is an expression and narrows as [N3.1](#n3-1) says.
 
 ```vl
@@ -213,7 +214,8 @@ the `dead-test` warning ([expressions.md §E3.1](expressions.md#e3-1)).
 > does not would be a trap.
 
 <a id="n2-4"></a>**N2.4** A compare of a record's literal-typed field with a literal, `c.kind == "m"`, narrows
-`c` to the members of its union whose field can hold that literal.
+`c` to the members of its union whose field can hold that literal, and where it fails, to the
+members whose field can hold another value.
 
 ```vl
 type M = { kind: "m", x: i32 }

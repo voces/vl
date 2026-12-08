@@ -724,7 +724,8 @@ print(v) // prints 5
 fallthrough. Arms are separated by a comma or a newline. An arm's body is an expression or
 a block. `s` is evaluated once. In an arm, `s` reads at the facts of its patterns matching and of
 every earlier arm's failing, as an `if` chain testing them in order gives them: a literal pattern
-`p` as `s == p` ([narrowing.md §N2.3](narrowing.md#n2-3)), a type pattern `T` as `s is T`
+`p` as `s == p` ([narrowing.md §N2.3](narrowing.md#n2-3)), `null` as `s == null`
+([narrowing.md §N2.1](narrowing.md#n2-1)), a type pattern `T` as `s is T`
 ([narrowing.md §N2.2](narrowing.md#n2-2)), and `_` the earlier arms' failing alone. Where `s` is
 a record's literal-typed field, the record narrows with it ([narrowing.md §N2.4](narrowing.md#n2-4)).
 
@@ -751,6 +752,22 @@ function f(c: M | Q | R): i32 {
 }
 print(f({ kind: "r", y: 7 })) // prints 7
 ```
+
+```vl
+type M = { kind: "m", x: i32 }
+type Q = { kind: "q" }
+type R = { kind: "r", y: i32 }
+function f(c: M | Q | R): i32 {
+  return match c.kind {
+    "m" => c.x
+    _ => c.y // refused: field 'y' is not on every member of Q | R
+  }
+}
+```
+
+> Why: a `match` is an `if` chain over its arms ([narrowing.md §N4.2](narrowing.md#n4-2)), so an
+> arm reads what the matching `if` branch would. The door is one-way: the second example compiles,
+> and would be refused if an arm stopped reading the earlier arms' failing.
 
 <a id="s7-2"></a>**S7.2** The scrutinee is a union, an integer, a string or a `boolean` ([types.md §T3.2](types.md#t3-2)). A
 float scrutinee is refused. Over an integer or a string the patterns are literals of its type, compared by
@@ -817,8 +834,8 @@ function f(k: K): i32 {
 ```
 
 <a id="s7-4"></a>**S7.4** Over a union of types the patterns are type names, and `null` for a nullable
-scrutinee. In an arm, the scrutinee is narrowed as `x is T` narrows it, to the members that fit
-the arm's type ([narrowing.md §N2.2](narrowing.md#n2-2)). `T{a, b: c}` reads
+scrutinee. An arm narrows the scrutinee as [S7.1](#s7-1) says; a type pattern `T` narrows it to the
+members that fit `T`. `T{a, b: c}` reads
 fields into arm-local constants: `a` binds field `a`, and `c` binds field `b`.
 
 ```vl

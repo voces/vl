@@ -130,7 +130,7 @@ test the facts alone make redundant warns and is never refused. Over an open mem
 already folds that residue and becomes the one fold. It deletes the member bitmaps
 (`compiler/check_match.vl:matchPatCover`, `compiler/check_match.vl:matchValPatCover`,
 `compiler/check_match.vl:matchStrPatCover`, `compiler/check_match.vl:matchTypeExhaustive`,
-`compiler/check_match.vl:matchLitUnionExhaustive`, `compiler/check_match.vl:matchConsumedTys`) and
+`compiler/check_match.vl:matchLitUnionExhaustive`, `compiler/check_match.vl:matchArmRemoved`) and
 `compiler/check_narrow_flow.vl:matchRestNarrows`.
 
 **Chain exhaustion is the residue.** `compiler/check_narrow_flow.vl:ifChainExhausts` recounts
@@ -168,6 +168,12 @@ checker of its own. Its acceptance set is the else-less chain spellings the resi
 
 Gap: the failing side of a null test does not narrow to `null`, so the null-only findings are
 silent there; the one test rule (side as a parameter) closes it.
+
+Gap: a literal-set `match` arm's fact ([S7.1](../../spec/statements.md#s7-1)) is produced from the
+coverage bitmaps (`compiler/check_match.vl:matchArmRemoved`,
+`compiler/check_narrow_flow.vl:matchRestNarrows`), not by the test rule over the arm's test; the
+residue fold deletes both, and the arm's fact becomes the test rule's holding side after the
+earlier tests' failing sides.
 
 Gap: an `if` keeps its post-guard leg (`compiler/check_node_rules.vl:ifTailApplyGuards`) as a
 second producer of the facts past an exiting path, selected by `ArmPaths.guarded`. The step routes
