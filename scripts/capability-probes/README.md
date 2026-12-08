@@ -14,7 +14,7 @@ clause-2 violation with a name.
         --compiler build/vl-compiler.wasm --        # the gate rows run this
 
 It replaced `run.py` and prints its report byte for byte; the beside-run is pinned as
-goldens in `tests/vl_capability_probes_port_test.ts`.
+goldens in `tests/vl-scripts/capability_probes_port.test.vl`.
 
 Exit 0 when every probe runs and prints what its header says. Non-zero names the ones that
 still refuse — which today is the point of the directory, so **it is not a merge gate.** It is
