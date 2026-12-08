@@ -68,7 +68,12 @@ import {
 import { cwEnclosingFnOf } from "./check_write_scan"
 import { collectRetValues } from "./check_nj_join"
 import { setBindWrittenJoin } from "./check_set_bind"
-import { setMemberRetAt, substTyDeepUnbanked } from "./check_relate_core"
+import {
+  bindGenWalk,
+  setMemberRetAt,
+  substTyDeep,
+  substTyDeepUnbanked,
+} from "./check_relate_core"
 import {
   instVecCalleeAt,
   instVecCount,
@@ -386,19 +391,32 @@ function acRsAt(s: i32, args: i32[]): i32[] {
   const ft = mkFuncTy(args, TY_VOID)
   const rs: i32[] = []
   for m in fnTagMembers(s) {
-    const r = acRetSet(m, setMemberRetAt(m, ft))
+    const r = acRetSet(m, setMemberRetAt(m, ft), ft)
     if r < 0 { return [] }
     rs.push(r)
   }
   return rs
 }
 
-// Result `r0` of member `m`, or where it is open, its signature's: a function type holds the set of the functions `m` returns,
+// Result `r0` of member `m` at call type `ft`, or where it is open, its signature's: a function
+// type holds the set of the functions `m` returns,
 // where each value it returns is one; -1 where one is not.
-function acRetSet(m: i32, r0: i32): i32 {
+function acRetSet(m: i32, r0: i32, ft: i32): i32 {
   const sig = nodeTyIxOf(m)
   const sf = if r0 < 0 && sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
-  const r = if sf is TyFunc { sf.fnRet } else { r0 }
+  const pc = if ft >= 0 && ft < T.tys.length { tyAt(ft) } else { null }
+  let r = r0
+  if sf is TyFunc {
+    // The signature's result with its type parameters bound at the call's argument types.
+    const hN: string[] = []
+    const hT: i32[] = []
+    let k = 0
+    while pc is TyFunc && k < sf.fnParamTypes.length && k < pc.fnParamTypes.length {
+      bindGenWalk(sf.fnParamTypes[k], pc.fnParamTypes[k], hN, hT)
+      k = k + 1
+    }
+    r = substTyDeep(sf.fnRet, hN, hT)
+  }
   if r < 0 || r >= T.tys.length || !(tyAt(r) is TyFunc) { return r0 }
   if fnTagSetOfTy(r) >= 0 { return r }
   const f = nodeAt(m)
@@ -711,7 +729,7 @@ function acCallMembers(c: Call): i32[] {
   const out: i32[] = []
   for m in cs {
     if m < 0 { return [0 - 1] }
-    const st = fnTagSetOfTy(acRetSet(m, setMemberRetAt(m, ft)))
+    const st = fnTagSetOfTy(acRetSet(m, setMemberRetAt(m, ft), ft))
     if st < 0 { return [0 - 1] }
     for x in fnTagMembers(st) {
       if !i32ListHas(out, x) { out.push(x) }
