@@ -11204,9 +11204,10 @@ function rebaseHoleUnder(
   return out
 }
 
-// Whether `ty` reads, directly or through field reads and operator results off it, the remainder
-// of an `is` test that the pin `bNames`/`bTys` leaves empty: a demand recorded there sits in an arm
-// the instance at that pin never runs, whose diagnostics the elaboration drops too (D16006).
+// Whether `ty` is derived, through derivations computed from their base alone, from the remainder
+// of a test that the pin `bNames`/`bTys` leaves empty: a demand recorded there sits in an arm the
+// instance at that pin never runs, whose diagnostics the elaboration drops too. A join brings in a
+// value from elsewhere, so it is live.
 export function gnotDeadAtPin(ty: i32, bNames: string[], bTys: i32[]): boolean {
   let t = ty
   let d = 0
@@ -11214,42 +11215,38 @@ export function gnotDeadAtPin(ty: i32, bNames: string[], bTys: i32[]): boolean {
     const row = hdRowOf(t)
     if row < 0 { return false }
     const k = hdKind[row]
-    if k == HD_GNOT {
-      const nAlt = hdAlt[row]
-      if nAlt < 0 { return false }
-      const nPin = substHoleTy(hdBase[row], bNames, bTys)
-      if nPin < 0 || tyIsHole(nPin) || tyHasTyVar(nPin) { return false }
-      const vars: i32[] = []
-      flattenVariantsInto(nPin, vars)
-      if vars.length == 0 { return false }
-      for v in vars {
-        if !assignable(v, nAlt) { return false }
-      }
-      return true
+    if k == HD_GNOT && gnotEmptyAtPin(row, bNames, bTys) { return true }
+    if (
+      k == HD_COAL
+      || k == HD_COALD
+      || k == HD_ARMJ
+      || k == HD_LITJ
+      || k == HD_LITW
+      || k == HD_TVW
+      || k == HD_HWR
+    ) {
+      return false
     }
-    // A field or an operator's answer reads through to its base; any other derivation is no
-    // remainder this pin can empty.
-    if k == HD_RET { return false }
-    if k == HD_ELEM { return false }
-    if k == HD_GALT { return false }
-    if k == HD_COAL { return false }
-    if k == HD_ELEMV { return false }
-    if k == HD_PARAM { return false }
-    if k == HD_COALD { return false }
-    if k == HD_TVW { return false }
-    if k == HD_HWR { return false }
-    if k == HD_OFLD { return false }
-    if k == HD_ITER1 { return false }
-    if k == HD_ITER2 { return false }
-    if k == HD_DISC { return false }
-    if k == HD_ARMJ { return false }
-    if k == HD_LITW { return false }
-    if k == HD_LITJ { return false }
-    if k == HD_FLD { t = hdBase[row] }
-    if k == HD_BINOP { t = hdBase[row] }
+    t = hdBase[row]
     d = d + 1
   }
   return false
+}
+
+// Whether the `HD_GNOT` remainder at derivation row `row` is empty at the pin: every variant its
+// base pins to is the alternative the test took away.
+function gnotEmptyAtPin(row: i32, bNames: string[], bTys: i32[]): boolean {
+  const nAlt = hdAlt[row]
+  if nAlt < 0 { return false }
+  const nPin = substHoleTy(hdBase[row], bNames, bTys)
+  if nPin < 0 || tyIsHole(nPin) || tyHasTyVar(nPin) { return false }
+  const vars: i32[] = []
+  flattenVariantsInto(nPin, vars)
+  if vars.length == 0 { return false }
+  for v in vars {
+    if !assignable(v, nAlt) { return false }
+  }
+  return true
 }
 
 // `substHoleTyReal`, banking the answer for a DERIVED hole under its own name the way the
