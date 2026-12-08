@@ -85,6 +85,7 @@ import {
   instVecTysAt,
 } from "./check_bind_rows"
 import { nodeTyIxOf } from "./check_node_tys"
+import { RB_ALL, quietRunDrop, quietRunEnd, quietRunOpen } from "./check_rollback"
 import { tyHasTyVar } from "./tyquery"
 import { identFnDeclOf } from "./check_scopes"
 import { parenPeelIx } from "./check_places"
@@ -362,6 +363,13 @@ function acInstFacts(q: i32) {
         fnTagSetOfTy(acHeldTyOf(parenPeelIx(hn.callFn), ct)),
         fnTagSetOfTy(nodeTyIxOf(fnTagEtaValue(parenPeelIx(hn.callFn)))),
       )
+      // A parameter whose type carries no set calls what each caller handed it with no fact.
+      if st < 0 && f is FuncDecl {
+        const pj = i32ListIndexOf(f.fnParams, identDeclOf(parenPeelIx(hn.callFn)))
+        for hs0 in if pj >= 0 { acArgSets[i32ToStr(q) + "|" + i32ToStr(pj)] ?? [] } else { [] } {
+          arrowComposedOpenNote(hs0)
+        }
+      }
       if st >= 0 && acCalleeLost(parenPeelIx(hn.callFn)) {
         for m in fnTagMembers(st) { acLostMs.push(m) }
       }
@@ -415,7 +423,7 @@ function acRsAt(s: i32, args: i32[]): i32[] {
   const ft = mkFuncTy(args, TY_VOID)
   const rs: i32[] = []
   for m in fnTagMembers(s) {
-    const r = acRetSet(m, setMemberRetAt(m, ft), ft)
+    const r = acRetSet(m, acQuietRet(m, ft, [], [], false), ft)
     if r < 0 { return [] }
     rs.push(r)
   }
@@ -449,6 +457,19 @@ function acStorageSet(x: i32, held: i32, own: i32): i32 {
   return own
 }
 
+// What member `m` returns at call type `ft` (a lambda under binding `names`/`tys`), asked in a
+// quiet run rolled back whole, so the ask leaves no diagnostic or judgement behind; -1 where it
+// records one.
+function acQuietRet(m: i32, ft: i32, names: string[], tys: i32[], lam: boolean): i32 {
+  const qr = quietRunOpen()
+  const d0 = T.diags.length
+  const r = if lam { holeLamRetAt(m, ft, names, tys) } else { setMemberRetAt(m, ft) }
+  const typed = T.diags.length == d0
+  quietRunEnd(qr)
+  quietRunDrop(qr, RB_ALL, "arrow-compose")
+  return if typed { r } else { 0 - 1 }
+}
+
 // Lambda set `s`'s results at closed argument types `args` in instance `q`, whose binding types
 // what a body reads of its encloser; [] where one is not closed.
 function acLamRsAt(s: i32, args: i32[], q: i32): i32[] {
@@ -457,7 +478,7 @@ function acLamRsAt(s: i32, args: i32[], q: i32): i32[] {
   const ft = mkFuncTy(args, TY_VOID)
   const rs: i32[] = []
   for m in fnTagMembers(s) {
-    const r0 = holeLamRetAt(m, ft, acNames[q], acTys[q])
+    const r0 = acQuietRet(m, ft, acNames[q], acTys[q], true)
     const r = if r0 == HOLE_RET_VOID { TY_VOID } else { r0 }
     if r < 0 || !arrowKeyClosed(r, []) { return [] }
     rs.push(r)
@@ -871,7 +892,7 @@ function acCallMembers(c: Call): i32[] {
   const out: i32[] = []
   for m in cs {
     if m < 0 { return [0 - 1] }
-    const st = fnTagSetOfTy(acRetSet(m, setMemberRetAt(m, ft), ft))
+    const st = fnTagSetOfTy(acRetSet(m, acQuietRet(m, ft, [], [], false), ft))
     if st < 0 { return [0 - 1] }
     for x in fnTagMembers(st) {
       if !i32ListHas(out, x) { out.push(x) }
@@ -964,7 +985,8 @@ function acMemberAt(m: i32, args: i32[]) {
 }
 
 // The instance key the composed facts and the elaboration's facts are matched at: `decl`'s
-// binding from `names0`/`tys0` with no `$fs` or row entries, a function-typed entry spelled `F`.
+// binding from `names0`/`tys0` with no `$fs`, row or result-hole entries (a result hole is its
+// call's result at the parameters' binding), a function-typed entry spelled `F`.
 function acKeyNoFs(decl: i32, names0: string[], tys0: i32[]): string {
   if decl < 0 || decl >= P.nodes.length || !(nodeAt(decl) is FuncDecl) {
     return ""
@@ -987,7 +1009,8 @@ function acKeyNoFs(decl: i32, names0: string[], tys0: i32[]): string {
   while o < names.length && o < tys.length {
     if !elabIsFsEntry(names[o])
       && !elabIsRowEntry(names[o])
-      && names[o].indexOf("$") != 0 {
+      && names[o].indexOf("$") != 0
+      && names[o].indexOf("?ret@") != 0 {
       es.push(acNameCanon(names[o], decl) + "=" + acSpell(tys[o], 0))
     }
     o = o + 1
