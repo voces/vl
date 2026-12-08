@@ -127,9 +127,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: the check-time tag decision decides storage for every held class
   (`compiler/check_fn_tag.vl:fnTagDecide`); removed by FNREP R2.
 - Legacy: the late redecide re-runs that decision after the elaboration
-  (`compiler/check_fn_tag.vl:fnTagRedecide`, looped by `compiler/emit_sections.vl:elabPrepare`); it
-  also asks for another round when it builds a call's arms, so the elaboration walks them and
-  records their reach. A value arm (`fnTagValueArmsAtSet`) asks for none: it pins a member at a
+  (`compiler/check_fn_tag.vl:fnTagRedecide`, looped by `compiler/emit_sections.vl:elabPrepare`
+  through `compiler/elab_arm_reach.vl:elabRedecide`). An arm it builds takes the reach its walk
+  would take: from each instance its dispatching call was reached from, the one instance that call
+  reached for the arm's member (`emit_elab.vl:elabArmKeyFrom`, which the walk also reads). Only an
+  arm with no such instance asks for another round, so the elaboration walks it. A value arm (`fnTagValueArmsAtSet`) asks for none: it pins a member at a
   delivery's closed signature, which the elaboration keys from the delivery's own row. Arms are built only where a call lacks them for its set's members, and they
   live for the whole compile, so a round that builds none ends the loop. Removed by FNREP R3.
 - Legacy: the decision is written back through the tag channels so the tag query agrees
