@@ -739,6 +739,7 @@ print(out.length) // prints 2
 ```
 
 ```vl
+// diverges: D18835
 function kind<T>(x: T): string {
   return match T {
     string => "text"
@@ -831,9 +832,10 @@ print(g<Meters>(1.0) == null) // prints true
 
 > Status: partly built (D18835). A type match or type test over an unbounded type parameter is
 > built, with `refuse`, at a call and through a generic that passes its type parameter on. Not built:
-> an `infer` pattern, a bounded subject ([T9.13](#t9-13)), a match or test inside a nested function,
-> a call whose hole argument's type a caller passes on, and a shape function as a value; each is
-> refused as not built yet.
+> an `infer` pattern, a bounded subject ([T9.13](#t9-13)), a shape function or a passer that holds a
+> lambda or nested function, a call whose vector a hole parameter or a hole-typed lambda leaves
+> open, and a shape function as a value; each is refused as not built yet. A record literal in an
+> arm no instance takes can still fail to build.
 
 > Cost: an untaken arm is not built, so a match costs nothing at run time. In an arm with several
 > members (`i32 | f64 => x * 2`), an operator on a value of the scrutinee's type resolves through

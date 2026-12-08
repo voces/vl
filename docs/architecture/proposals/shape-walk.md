@@ -152,10 +152,9 @@ Complete programs, their output, the refusals and what each call compiles to:
     `is` step, whose notes are the test-at-key fact. Each refusal stands at the outermost call. An
     arm is a row owner two readers learn: `bndNextRow` gives it its own rows only, and
     `compiler/check_at_call.vl:declWho`/`atCallWhereAs` name its function.
-  - The walk enters a nested function's body, whose calls run in the instance, and the arm of
-    every type test and match of the key's declaration it does not reach (an untaken arm's) is
-    recorded too, a fact of the key alone with nothing asked, so a reader building any part of
-    the instance finds it.
+  - The arm of every type test and match of the key's declaration the walk does not reach (an
+    untaken arm's) is recorded too, a fact of the key alone with nothing asked, so a reader
+    building any part of the instance finds it.
   - The arm decided at a key is memoized; the report is not, so every outermost call that reaches
     a refusing key is refused at its own position. A call directly in a shape function's body is
     reached only through that body's walk, under the arm it sits in, so a shape function nothing
@@ -263,13 +262,21 @@ construct it cannot build, and each goes with the slice named:
   - every `ShapeForm`, detached or not, is lowered to a recovery leaf once checked, except
     `finish` and `refuse` outside a detached body, which the check types.
 - **The "not built yet" refusals**, removed by 1c-2, the T9.13 PR and the value slice: each
-  reference to a shape function whose body is detached, and a detached one nothing references;
-  a shape function named as a value (`compiler/check_shape_decl.vl:shapeRefsFind`); a type match
-  or test inside a nested function, which detaches its body, since a nested function is built
-  once for every instance of the one around it and would read one key's arm for all; and a call
-  the discharge reaches whose vector `inst`'s closure leaves open
-  (`function log(v) { print(show(v)) }`), whose instance has no key to read. The discharge's own
+  reference to a shape function whose body is detached, and a detached one nothing references; a
+  shape function or passer that holds a lambda or nested function
+  (`compiler/check_shape_decl.vl:shapeBuilt`); a shape function named as a value
+  (`shapeRefsFind`); and a call the discharge reaches whose vector `inst`'s closure leaves open,
+  as a hole parameter's passed on (`function log(v) { print(show(v)) }`) or a hole-typed lambda's
+  (`(v) => kind(v)`), whose instance has no key to read. A nested function is instanced by its own
+  signature and captures, so one whose body names the enclosing type parameter only through a
+  type test or a call is built under no key of the enclosing instance, and would read one
+  instance's arm for all. Removed by keying a nested function's instance under the enclosing
+  one's (`ekParent`) where its body names an enclosing type parameter. The discharge's own
   refusals stand beside them at a call.
+- **An untaken arm's contents are still met by whole-body emit passes.** The IR builder builds
+  only the recorded arm, but the record-shape interning reads every arm, so a record literal of
+  the subject in an arm no instance takes (`string => …, _ => { b: x.a }` at `string`) is a loud
+  emit reject. Removed by those passes reading liveness from the record.
 - **What the record under construction does not build yet.** The check keeps per-field definite
   assignment, the refusals and `finish r : R | null`, and records each operation
   (`compiler/check_rec_cons.vl`); the IR builder lowers it as the Readers bullet says

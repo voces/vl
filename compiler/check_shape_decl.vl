@@ -253,6 +253,14 @@ export function shapeDetachRestore(r: ShapeHeld) {
   return 0
 }
 
+// Whether shape function `d` is built: its template is checked, and a passer holds no nested
+// function, whose instance is not keyed under the passer's.
+function shapeBuilt(d: i32): boolean {
+  if i32ListHas(shapeStubbed, d) { return false }
+  const fd = nodeAt(d)
+  return !(fd is FuncDecl) || !shapeHasNestedFn(fd.fnBody)
+}
+
 // Whether `d` is a shape function the discharge reads: one whose template is checked, a stub
 // body standing for none.
 export function shapeDischargeable(d: i32): boolean {
@@ -399,13 +407,12 @@ function shapeResolve(ix: i32): i32 {
 }
 
 // Whether the shape function whose body is `body` is checked at its template in this slice: its
-// own constructs are type matches and tests over an unbounded type parameter, and `refuse`, none
-// inside a nested function, whose capture of the subject is not built.
+// own constructs are type matches and tests over an unbounded type parameter, and `refuse`, and
+// it holds no nested function, whose instance is not keyed under its own.
 function shapeTplChecked(body: i32): boolean {
+  if shapeHasNestedFn(body) { return false }
   const inBody: {[i32]: boolean} = Map()
   shapeSubtreeMark(body, inBody)
-  const nested: {[i32]: boolean} = Map()
-  shapeNestedMark(body, nested)
   let r = 0
   while r < shapeRowNode.length {
     if inBody[shapeRowNode[r]] ?? false {
@@ -417,7 +424,6 @@ function shapeTplChecked(body: i32): boolean {
         return false
       }
       const subj = k == SHAPE_MATCH || k == SHAPE_TEST
-      if subj && (nested[shapeRowNode[r]] ?? false) { return false }
       if subj
         && shapeSubjSlot[r] >= 0
         && fnTpBoundOf(shapeSubjDecl[r], shapeSubjSlot[r]) >= 0 {
@@ -429,12 +435,17 @@ function shapeTplChecked(body: i32): boolean {
   return true
 }
 
-// Marks in `seen` every node inside a function nested under `ix`.
-function shapeNestedMark(ix: i32, seen: {[i32]: boolean}): i32 {
-  if ix < 0 || ix >= P.nodes.length { return 0 }
-  if nodeAt(ix) is FuncDecl { return shapeSubtreeMark(ix, seen) }
-  for k in nodeChildren(ix) { shapeNestedMark(k, seen) }
-  return 0
+// Whether a function is nested under `ix`.
+function shapeHasNestedFn(ix: i32): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  for k in nodeChildren(ix) {
+    if k >= 0
+      && k < P.nodes.length
+      && (nodeAt(k) is FuncDecl || shapeHasNestedFn(k)) {
+      return true
+    }
+  }
+  return false
 }
 
 function shapeSubtreeMark(ix: i32, seen: {[i32]: boolean}): i32 {
@@ -1136,7 +1147,7 @@ function tsNamesAny(t: i32, names: string[], shadow: string[]): boolean {
   return false
 }
 
-// Each reference outside a detached body to a shape function not checked at its template is
+// Each reference outside a detached body to a shape function not built (`shapeBuilt`) is
 // refused (at its call when it is called), as is one to any shape function as a value; a stubbed
 // function none references is refused at its declaration. `refs` are the `Ident`s and method calls
 // the bind resolved.
@@ -1147,7 +1158,7 @@ function shapeRefsFind(refs: i32[], callOf: {[i32]: i32}) {
       const xn = nodeAt(x)
       const d = if xn is Ident { identDeclOf(x) } else { memberDeclOf(x) }
       const call = if xn is Ident { callOf[x] ?? -1 } else { x }
-      if shapeIsFn(d) && (call < 0 || i32ListHas(shapeStubbed, d)) {
+      if shapeIsFn(d) && (call < 0 || !shapeBuilt(d)) {
         shapeErr(NOT_BUILT_MSG, if call >= 0 { call } else { x })
       }
       if shapeIsFn(d) { reached.push(d) }
