@@ -475,6 +475,7 @@ import {
   narWriteStorage,
   narrowedPathIx,
   narrowedPathTyRaw,
+  nfNames,
   nfNamesPop,
   nfNamesPush,
   nfSlots,
@@ -1233,7 +1234,8 @@ function narJoinPaths(
         p = p - 1
       }
       if unknown { jt = -1 }
-      // A join holding just what the place held on entry keeps the entry's own spelling.
+      // A join holding just the entry's members, in any order, keeps the entry's own spelling.
+      // Two types each assignable to the other may still differ: `i32` widens to `i64` (D18968).
       const e = t.ent[k]
       if (
         jt >= 0
@@ -1242,8 +1244,7 @@ function narJoinPaths(
         && armBase < 0
         && !tyHasHole(e)
         && !tyHasHole(jt)
-        && assignable(jt, e)
-        && assignable(e, jt)
+        && narSameMembers(jt, e)
       ) {
         jt = e
       }
@@ -1261,6 +1262,28 @@ function narJoinPaths(
     k = k + 1
   }
   return 0
+}
+
+// Whether `a` and `b` hold the same members in any order: each member of one is the same type
+// as a member of the other.
+function narSameMembers(a: i32, b: i32): boolean {
+  if tySame(a, b) { return true }
+  const xs: i32[] = []
+  flattenVariantsInto(a, xs)
+  const ys: i32[] = []
+  flattenVariantsInto(b, ys)
+  return narMembersIn(xs, ys) && narMembersIn(ys, xs)
+}
+
+function narMembersIn(xs: i32[], ys: i32[]): boolean {
+  for x in xs {
+    let hit = false
+    for y in ys {
+      if !hit && tySame(x, y) { hit = true }
+    }
+    if !hit { return false }
+  }
+  return true
 }
 
 // Install the join `jt` of place `p` for the code below its construct, in the scope holding it.
@@ -4526,16 +4549,25 @@ function crCaptureMayGoStale(fnIx: i32, s: i32): boolean {
   return crNameAssigned(s)
 }
 
-// Whether a captured narrowing of slot `s` cannot outlive the capture: the nested function `fnIx`
-// may run after a write that may store `null`, and its body then reads the storage at the
-// declared type (D2529). A guard's narrowing refuses such a write under it, and a callback run
-// inside the call it is handed to runs before any later write, so both are left to D2402.
+// Whether a captured narrowing of slot `s` cannot outlive the nested function `fnIx`: it loses a
+// path that decides the name's `is` narrowing, or may run after a write that may store `null`
+// (D2529). Otherwise a guard refuses such a write under it, and a callback runs before any later
+// write, so both are left to D2402.
 function crCaptureLosesNarrowing(
   fnIx: i32,
   s: i32,
   kind: i32,
   wide: i32,
 ): boolean {
+  // A record test its fields' values decide narrows the name only while those fields hold, so the
+  // name is lost with any of them (N5.3).
+  if crFitCompanionLost(s) {
+    crRows.capFitLossBank[fnIx] = i32ListWith(
+      crRows.capFitLossBank[fnIx] ?? crNoSlots,
+      s,
+    )
+    return true
+  }
   if kind == NAR_KIND_GUARD { return false }
   const name = slotNameOf(s)
   if crCallbackKeeps(fnIx, placeBare(s), name) { return false }
@@ -4548,6 +4580,26 @@ function crCaptureLosesNarrowing(
   }
   // A shared cell of a scalar box is read at the box, so any later write ends it there (D2555).
   return crCaptureByRef(crSlotFrame(s), s, anyWrite)
+}
+
+// Whether the nested function being checked loses a field entry of the name `s`'s own narrowing
+// (`narFitCompanions` of the bare name, not of a path rooted at it).
+function crFitCompanionLost(s: i32): boolean {
+  const name = slotNameOf(s)
+  let k = 0
+  while k < nfSlots.length {
+    const i = nfSlots[k]
+    if (
+      i >= 0
+      && i < npPlace.length
+      && nfNames[k] == name
+      && placeDecl(npPlace[i]) == s
+    ) {
+      if crPathCaptureLost(i, npKeys[i]) { return true }
+    }
+    k = k + 1
+  }
+  return false
 }
 
 // Whether running the nested function `fnIx` may itself write slot `s`.
