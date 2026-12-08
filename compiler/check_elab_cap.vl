@@ -106,7 +106,7 @@ import {
   tyValOf,
   tyValOpen,
 } from "./check_types"
-import { declTyOf } from "./check_nar_store"
+import { declTyOf, npKeys, npPathRowPush, npSnapEndSet } from "./check_nar_store"
 import {
   ArrayLit,
   BinExpr,
@@ -1202,13 +1202,15 @@ export let elabSnapIx: {[string]: i32} = Map()
 export let elabSnapTys: i32[][] = []
 export let elabSnapSlot: i32[][] = []
 let elabSnapStore: i32[][] = []
+let elabSnapPaths: i32[][] = []
+let elabSnapPathTys: i32[][] = []
 
 export function elabSnapKey(k: i32, decl: i32): string {
   return i32ToStr(k) + "|" + i32ToStr(decl)
 }
 
 // Notes nested declaration `decl` (checked under `enclDecl`), and when its signature `paramTys`
-// or its type parameters are open, the bindings visible around it.
+// or its type parameters are open, the bindings visible around it: the snapshot's index, or -1.
 export function elabNestNote(
   decl: i32,
   enclDecl: i32,
@@ -1216,7 +1218,7 @@ export function elabNestNote(
   paramTys: i32[],
 ) {
   const live = elabCapLive()
-  if !live && inferQuiet { return 0 }
+  if !live && inferQuiet { return -1 }
   if !live { elabEncl[decl] = enclDecl }
   let open = nTyParams > 0
   for p in paramTys {
@@ -1243,7 +1245,7 @@ export function elabNestNote(
   // An encloser with an un-annotated parameter is built per instance even where a pin has closed
   // its signature, so a declaration nested in it reads its names; that alone opens no instance.
   const holeOnly = !open && unannotatedEncloser(enclDecl)
-  if !open && !holeOnly { return 0 }
+  if !open && !holeOnly { return -1 }
   // A hole-only snapshot outside a walk is keyed apart (-2), which opens no instance of its own.
   const key = elabSnapKey(
     if live { elabCapKey } else if holeOnly { -2 } else { -1 },
@@ -1259,18 +1261,24 @@ export function elabNestNote(
     if nt >= 0 { tys[si] = nt }
     si = si + 1
   }
+  const paths: i32[] = []
+  const pathTys: i32[] = []
   const have = elabSnapIx[key] ?? -1
   if have >= 0 {
     elabSnapTys[have] = tys
     elabSnapSlot[have] = slots
     elabSnapStore[have] = stores
-    return 0
+    elabSnapPaths[have] = paths
+    elabSnapPathTys[have] = pathTys
+    return have
   }
   elabSnapIx[key] = elabSnapSlot.length
   elabSnapTys.push(tys)
   elabSnapSlot.push(slots)
   elabSnapStore.push(stores)
-  return 0
+  elabSnapPaths.push(paths)
+  elabSnapPathTys.push(pathTys)
+  return elabSnapIx[key] ?? -1
 }
 
 // Whether declaration `d`, or one enclosing it, has a parameter written with no type.
@@ -1291,14 +1299,28 @@ function unannotatedEncloser(d: i32): boolean {
   return false
 }
 
-// Declares snapshot `s` into the innermost frame.
+// Gives snapshot `s` the paths narrowed where its declaration is, which its body keeps.
+export function elabSnapPathsSet(s: i32, paths: i32[], tys: i32[]) {
+  if s < 0 { return 0 }
+  elabSnapPaths[s] = paths
+  elabSnapPathTys[s] = tys
+  return 0
+}
+
+// Declares snapshot `s` into the innermost frame; the narrowing store's prior snapshot end, which
+// the caller restores when it pops the frame.
 export function elabSnapDeclare(s: i32) {
   let i = 0
   while i < elabSnapSlot[s].length {
     restoreSlot(elabSnapSlot[s][i], elabSnapTys[s][i], elabSnapStore[s][i])
     i = i + 1
   }
-  return 0
+  i = 0
+  while i < elabSnapPaths[s].length {
+    npPathRowPush(elabSnapPaths[s][i], elabSnapPathTys[s][i])
+    i = i + 1
+  }
+  return npSnapEndSet(npKeys.length)
 }
 
 // The declaration whose parameter hole `name` is, or -1 (`paramHoleName`'s three spellings).
@@ -4818,6 +4840,8 @@ export function fnTyFactsReset() {
   elabSnapTys = []
   elabSnapSlot = []
   elabSnapStore = []
+  elabSnapPaths = []
+  elabSnapPathTys = []
   return 0
 }
 
@@ -6041,6 +6065,8 @@ export function elabCapReset() {
   elabSnapTys = []
   elabSnapSlot = []
   elabSnapStore = []
+  elabSnapPaths = []
+  elabSnapPathTys = []
   elabHoleRowDecl = []
   elabHoleRowFrom = []
   elabHoleRowCall = []
