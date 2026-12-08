@@ -141,11 +141,12 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
   declaration reads an encloser's hole through a read narrowed out of storage that names it
   (`compiler/emit_elab.vl:elabSubtreeReads`), so it is keyed under the encloser's instance (a test
   decided per instance, above). Removed by INST I3.
-- A refusal the template derives from a per-instance narrowing still stands: a write `u.n = 3`
-  after `u is B`, or a `match` over `u.n`'s narrowed type, in an un-annotated function called
-  with an `A` (`{ n: i32 | string }`). And a field read of a binding an instance narrows by name to
-  another layout is read at that layout (`narrowed read`), the branch's union-of-slots read.
-  Removed when the checker's narrowing is keyed per instance (INST I3).
+- A refusal the template derives from a per-instance narrowing still stands: a `match` over a
+  field read narrowed by a layout `is`, in an un-annotated function called with an `A`
+  (`{ n: i32 | string }`) whose closure loses the field (D18974). And a field read of a binding
+  one instance narrows by name to another layout is read at that layout (`narrowed read`, D18964),
+  the integration branch's union-of-slots read. Removed when the checker's narrowing is keyed per
+  instance (INST I3).
 - Legacy: a list `map` or `filter` loop over a callback value is keyed at the value's built type
   (`compiler/ir_build.vl:mfLoopSig`), but its plan still reads legacy's per-node key
   (`compiler/wasmEmit.vl:mapFilterPlanOf`): its refusal when that key is not interned, the null-unit
