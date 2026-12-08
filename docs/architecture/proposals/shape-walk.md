@@ -243,8 +243,8 @@ construct it cannot build, and each goes with the slice named:
 - **The per-instance re-check types every arm** at each instance (`compiler/emit_elab.vl:elabRun`,
   the re-check's dead-arm entry `elabCapDeadEnter`), a co-producer of the arm choice until the
   emit-side half of 1c-1 reads the discharge's record there (`shapeArmAt`). Only the not-built
-  refusal keeps it from running; that refusal survives a pin restart, since the detach's state is
-  reset by the detach alone.
+  refusal keeps it from running; that refusal survives a pin restart, which keeps the detach's
+  refusals across its reset (`compiler/check_core_state.vl:checkRestart`).
 - **A second reader of type names**, removed by 1c: a bound is read as a union through the
   program's `type N = …` declarations by name (`shapeAliases`), where 1c reads the bound type
   the check resolved.
