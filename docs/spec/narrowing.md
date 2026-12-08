@@ -288,9 +288,9 @@ before it failing.
 
 <a id="n3-2"></a>**N3.2** When a branch always exits, by `return`, `break`, `continue` or a call that never
 returns ([statements.md §S8.2](statements.md#s8-2)), the facts of the other branch hold after the `if`, to the end
-of the enclosing block. Successive guards add up. A `match` whose arms exit is read the same way:
-below it a place reads at the meet of the facts of the arms that fall through
-([N4.2](#n4-2)).
+of the enclosing block. Successive guards add up. Every construct of [N4.2](#n4-2) is read the
+same way: past it, a place reads at the join of the types the paths that fall through leave it at,
+a path starting from the facts its test or arm pattern gives it.
 
 ```vl
 type A = { kind: "a", n: i32 }
@@ -329,6 +329,24 @@ function g(x: i32 | null): i32 {
 }
 print(g(4)) // prints 5
 ```
+
+```vl
+function h(x: i32 | null, c: boolean): i32 {
+  match x {
+    null => {
+      if c { return 0 }
+    }
+    _ => {}
+  }
+  return x + 1 // refused: operator '+' is not defined for i32 | null and i32
+}
+```
+
+> Status: a short circuit whose right operand never returns, `x != null || panic("no")` or
+> `x ?? panic("no")`, does not yet narrow the code after it (D18958); the `if` spelling does.
+
+> Why: the door is one-way: `g` above compiles, and would be refused if an exiting arm stopped
+> dropping out of the join.
 
 ```vl
 const xs: (i32 | null)[] = [1, null, 3]
