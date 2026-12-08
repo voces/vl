@@ -31,8 +31,9 @@ define an instance.
   call binding a declared parameter adjudicates them. An instance binds `$E` at the element of its
   `$rep.<i>` entry, else at the declared element (the root too), so every node the body derives
   from the parameter is typed at the storage, and a call of a `$E` value is typed at the
-  per-instance result, with no adapter. The signature keeps the declared type. An inferred result,
-  and a record field, read `$E` at the bound, and each value naming `$E` is delivered to it. A `$E`
+  per-instance result, with no adapter. The signature keeps the declared type. An inferred result
+  reads `$E` at the bound, and a holder's slot (a list element, a record field, a map value) never
+  names `$E`: each value naming it is delivered to the bound. A `$E`
   value delivered at a closed function type goes through an adapter whatever its spelling, and a
   list of `$E` handed to another storage parameter is handed on at its storage. A variable rather
   than the meet, because a derived node has no declaration a storage entry can key; `$E` borrows
@@ -101,6 +102,8 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/check_inferred_return.vl:finishInferredReturn`: an inferred result read at `$E`'s
     bound (`compiler/check_rec_rows.vl:storageVarsDeclaredIn`), the one producer of the result;
     `compiler/check_fn_decl.vl:fnDeclStorageTailsAdapt` delivers each tail naming `$E` to it.
+  - `compiler/check_assignable.vl:storageVarCstrsAtBound`: the bound's adjudication of the
+    constraints the body records on `$E`; `storageHolderSlot`: a holder slot minted at the bound.
   - `compiler/check_node_tys.vl:narrowedTestOf` (written by `compiler/check_narrow_flow.vl:noteNarrowedRead`
     from the test `collectThenNarrowsRaw` last narrowed the place by) and
     `compiler/check_narrow_flow.vl:isThenCase`, the then-arm decision the checker's flow and the
