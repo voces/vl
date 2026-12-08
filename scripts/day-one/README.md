@@ -86,7 +86,7 @@ sample's spec, times `vl build` on each, and flags a pair above 3× the sum.
 
 Add a record to `VALUES`, `SOURCES`, `POSITIONS`, `SCOPES` or `SCENERY` — or to `modules.vl`'s
 `UNITS` / `REPORTS`, or to `imports.vl`'s `MODULES` — nothing else needs touching, and
-`tests/vl_day_one_sampler_test.ts`
+`tests/vl-scripts/day_one_sampler.test.vl`
 will tell you if an axis you add cannot be generated. Weight toward what a TUTORIAL would contain: the 1-in-20 rate came
 from programs written to be ordinary, and the hit was the most textbook shape in the
 batch. A grammar that optimises for coverage of the type lattice drifts exotic and the
