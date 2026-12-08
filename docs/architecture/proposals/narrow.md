@@ -64,9 +64,15 @@ lands the value on another.
 - **Producer (region and join):** the check walk installs a side where it dominates
   (`compiler/check_statements.vl:checkIfHead`, `compiler/check_statements.vl:checkWhileStmtNode`,
   `compiler/check_operators.vl:checkLogicalBinNode`, and after an arm that ends its path,
-  `compiler/check_node_rules.vl:ifTailApplyGuards`); a `match` arm through its desugared chain
-  (`compiler/check_match_desugar.vl:desugarMatchAt`). At a join it merges the place facts of the
-  incoming paths, using [`value-join`](value-join.md)'s `join` as the type operator. Places are
+  `compiler/check_node_rules.vl:ifTailApplyGuards`); a `match` arm in its own scope
+  (`compiler/check_match.vl:matchArmBodyTy`). Every construct that chooses between arms or skips
+  code (an `if`, a `match`, the right operand of `&&`, `||` and `??`, and a `?.` call's
+  arguments) records each path's ledger rows
+  (`compiler/check_narrow_flow.vl:armPathEnd`), and one join,
+  `compiler/check_narrow_flow.vl:narJoinPaths`, merges the place facts of the paths that fall
+  through, using [`value-join`](value-join.md)'s `join` as the type operator, where the construct
+  ends. A loop's zero-trip path and a labelled block a `break` leaves early are not yet paths of
+  this join; they reach a sound type through the loop and break walks today. Places are
   named by `compiler/check_place_ids.vl:placeOf` alone. Facts are rows of one store
   (`compiler/check_narrow_flow.vl:applyNarrows`).
 - **Path ends:** `compiler/ast.vl:stmtAlwaysExits`, reading `compiler/ast.vl:callIsNever` and the
