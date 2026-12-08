@@ -423,6 +423,7 @@ import { collectRetValues, njFnIx, njFnIxSet } from "./check_nj_join"
 import {
   narrowedFromTyOf,
   narrowedTestOf,
+  nodeTyFrameRead,
   nodeTyFreeze,
   nodeTyFrozenOf,
   nodeTyInstOf,
@@ -18545,21 +18546,10 @@ function elabSettle(k0: i32) {
   return 0
 }
 
-// The type instance `k` recorded for node `ix` (or for the node it copies), -1 when
-// none, -2 when the emitter has retyped the node since.
+// The type instance `k` recorded for node `ix` (or for the node it copies), -1 when none.
 export function elabTyIn(ix: i32, k: i32): i32 {
-  let src = ix
-  let ps = elabNodeTys[ix] ?? []
-  if ps.length == 0 {
-    src = nodeSrcOf(ix)
-    ps = elabNodeTys[src] ?? []
-  }
-  if (
-    ps.length > 0
-    && (src < 0 || src >= elabGenTy.length || elabGenTy[src] != elabCheckedTyOf(ix))
-  ) {
-    return -2
-  }
+  const own = elabNodeTys[ix] ?? []
+  const ps = if own.length > 0 { own } else { elabNodeTys[nodeSrcOf(ix)] ?? [] }
   let i = 0
   while i + 1 < ps.length {
     if ps[i] == k { return ps[i + 1] }
@@ -20604,13 +20594,12 @@ function elabTplTyOf(ix: i32): i32 {
   const base = if elabGenTyOf(ix) >= 0 || src < 0 { ix } else { src }
   const re = elabTplRe.get(base) ?? -1
   const snap = if re >= 0 { re } else { elabGenTyOf(base) }
-  if snap < 0 { return elabCheckedTyOf(ix) }
-  return if elabRetHoleRecGate(snap) { elabRetHoleRec(base, snap) } else { snap }
+  return if snap >= 0 { snap } else { elabCheckedTyOf(ix) }
 }
 
 // The gate on the one read the substitution does not yet cover (D18750): a node typed by a hole
-// derived from a call's result reads its frame's own record, because the key's `?ret` entry for an
-// unwritten list the body then writes takes the list's default. The bound guards a malformed row.
+// derived from a call's result reads its instance's own record, because the key's `?ret` entry for
+// an unwritten list the body then writes takes the list's default. The bound guards a malformed row.
 function elabRetHoleRecGate(t: i32): boolean {
   let r = hdRowOf(t)
   let n = 0
@@ -20620,11 +20609,6 @@ function elabRetHoleRecGate(t: i32): boolean {
     n = n + 1
   }
   return false
-}
-
-function elabRetHoleRec(base: i32, snap: i32): i32 {
-  const cur = nodeTyIxOf(base)
-  return if cur >= 0 && elabTyClosed(cur) { cur } else { snap }
 }
 
 // The instance key emitted function `fnIx` is read under: its explicit instance, else the key its
@@ -20648,6 +20632,10 @@ export function elabNodeTyAtKey(ix: i32, k: i32): i32 {
   if ix < 0 { return -1 }
   const gen = elabTplTyOf(ix)
   if gen < 0 { return -1 }
+  if k >= 0 && elabRetHoleRecGate(gen) {
+    const r = elabTyIn(ix, k)
+    if r >= 0 && elabTyClosed(r) { return r }
+  }
   if k >= 0 {
     const nar = elabIsReadAt(ix, k)
     if nar >= 0 { return widenLitTy(nar) }
