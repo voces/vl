@@ -1,0 +1,179 @@
+// A list walk reads its header once when the body cannot move it, and a range up to `xs.length`
+// indexes without a guard (`emitForInStmt` reads the header once; `irBce`'s range fact drops
+// the guard). Each program is built, disassembled with `wasm-dis`, and the `struct.get`s and
+// index guards INSIDE its loops are counted, in both directions: an optimisation that stopped
+// firing and one that fired on a body that can push are each caught. Every output is asserted.
+//
+// A guard is counted by its out-of-range read: `(i32.const -1)`, or index 0 of the shared empty
+// backing (`global.get`, then `i32.const 0`) in a plain build, so the count reads one guard per
+// index whichever form.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { split, startsWith, trim } from "std:str"
+import {
+  binaryen,
+  build,
+  mustRun,
+  runLogs,
+  scratchDir,
+  writeOrFail,
+} from "../vl/support/harness"
+import { count } from "./support/dis"
+
+// `gets` is the struct.get count the loops must hold: `exact` is it, or at least it when `atLeast`.
+type Spec = {
+  name: string,
+  src: string,
+  gets: i32,
+  atLeast: boolean,
+  guards: i32,
+  out: string,
+}
+
+const SPECS: Spec[] = [
+  // The consumer's shape: a byte sum over a call-free body, header read once.
+  {
+    name: "u8_for_in",
+    src: "function f(xs: u8[]): i32 {\n  let s = 0\n  for b in xs { s += b }\n  return s\n}\nprint(f([1, 2, 250]))\n",
+    gets: 0,
+    atLeast: false,
+    guards: 0,
+    out: "253",
+  },
+  {
+    name: "f64_for_in",
+    src: "function f(xs: f64[]): f64 {\n  let s = 0.0\n  for x in xs { s += x }\n  return s\n}\nprint(f([1.5, 2.25]))\n",
+    gets: 0,
+    atLeast: false,
+    guards: 0,
+    out: "3.75",
+  },
+  // A body that calls `push` keeps the per-step read, so the pushed elements are walked.
+  {
+    name: "push_in_body",
+    src: "function f(xs: i32[]): i32 {\n  let s = 0\n  for x in xs {\n    if x < 3 { xs.push(x + 10) }\n    s += x\n  }\n  return s\n}\nprint(f([1, 2, 3]))\n",
+    gets: 2,
+    atLeast: true,
+    guards: 0,
+    out: "29",
+  },
+  {
+    name: "range_until_len",
+    src: "function f(xs: u8[]): i32 {\n  let s = 0\n  for i in 0 until xs.length { s += xs[i] }\n  return s\n}\nprint(f([4, 5, 6]))\n",
+    gets: 0,
+    atLeast: false,
+    guards: 0,
+    out: "15",
+  },
+  {
+    name: "range_to_len_minus_one",
+    src: "function f(xs: i32[]): i32 {\n  let s = 0\n  for i in 0 to xs.length - 1 { s += xs[i] }\n  return s\n}\nprint(f([4, 5, 6]))\n",
+    gets: 0,
+    atLeast: false,
+    guards: 0,
+    out: "15",
+  },
+  // Not proofs: an inclusive `to xs.length`, a bound that is not the receiver's length, and a
+  // loop variable the body reassigns. In `range_to_len` the `to n` loop stays rolled with its one
+  // guard; the inclusive loop unrolls under `xs.length`, its copies 0-2 proven and copy 3 (which
+  // can read `xs[xs.length]`) and the rolled rest guarded.
+  {
+    name: "range_to_len",
+    src: "function f(xs: i32[], n: i32): i32 {\n  let s = 0\n  for i in 0 to n { s += xs[i] }\n  for i in 0 to xs.length { if i < n { s += xs[i] } }\n  return s\n}\nprint(f([4, 5, 6], 2))\n",
+    gets: 0,
+    atLeast: false,
+    guards: 3,
+    out: "24",
+  },
+  {
+    name: "range_rebound",
+    src: "function f(xs: i32[]): i32 {\n  let s = 0\n  for i in 0 until xs.length {\n    i = i + 1\n    s += xs[i]\n  }\n  return s\n}\nprint(f([4, 5, 6, 7]))\n",
+    gets: 0,
+    atLeast: false,
+    guards: 1,
+    out: "12",
+  },
+]
+
+// The leading whitespace of `l`.
+function indentOf(l: string): string {
+  let i = 0
+  while i < l.length && (l[i] == 32 || l[i] == 9) { i = i + 1 }
+  return l.slice(0, i)
+}
+
+// Lines inside every `(loop` of the module, each loop's body taken up to its closing paren.
+function loopLines(wat: string): string[] {
+  const lines = split(wat, "\n")
+  const inside: string[] = []
+  for i in 0 until lines.length {
+    const ind = indentOf(lines[i])
+    const rest = lines[i].slice(ind.length, lines[i].length)
+    // `(loop` as a whole word: the next byte is not an identifier byte.
+    if !startsWith(rest, "(loop") { continue }
+    if rest.length > 5 {
+      const c = rest[5]
+      if (c >= 48 && c <= 57)
+        || (c >= 65 && c <= 90)
+        || (c >= 97 && c <= 122)
+        || c == 95 {
+        continue
+      }
+    }
+    const close = ind + ")"
+    let j = i + 1
+    while j < lines.length && lines[j] != close {
+      inside.push(lines[j])
+      j = j + 1
+    }
+  }
+  return inside
+}
+
+for spec in SPECS {
+  it(
+    "list walks: \{spec.name}: header reads, index guards and output inside its loops",
+    () => {
+      const dir = scratchDir("list-walk-" + spec.name)
+      const src = dir + "/" + spec.name + ".vl"
+      writeOrFail(src, spec.src)
+      const wasm = build(src, dir + "/" + spec.name + ".wasm", [])
+      const out = runLogs(wasm)
+      const wat = mustRun(
+        binaryen("wasm-dis"),
+        [
+          "--enable-reference-types",
+          "--enable-gc",
+          "--enable-bulk-memory",
+          "--enable-tail-call",
+          wasm,
+        ],
+      )
+      const body = loopLines(wat)
+      let gets = 0
+      let guards = 0
+      for i in 0 until body.length {
+        const l = trim(body[i])
+        if count(l, "struct.get") > 0 { gets = gets + 1 }
+        if l == "(i32.const -1)" { guards = guards + 1 }
+        if l == "(i32.const 0)"
+          && i > 0
+          && startsWith(trim(body[i - 1]), "(global.get ") {
+          guards = guards + 1
+        }
+      }
+      const getsOk = if spec.atLeast { gets >= spec.gets } else { gets == spec.gets }
+      if !getsOk {
+        fail(
+          "\{spec.name}: unexpected struct.get count inside loops: \{gets} (want \{if spec.atLeast { ">= " } else { "" }}\{spec.gets})",
+        )
+      }
+      if guards != spec.guards {
+        fail(
+          "\{spec.name}: want \{spec.guards} index guard(s) inside loops, got \{guards}",
+        )
+      }
+      expect(out).toEqual([spec.out])
+    },
+  )
+}

@@ -1,0 +1,133 @@
+// A dense integer `match` lowers to one `br_table`; a sparse one keeps the compare chain
+// (docs/internals/match-design.md, "A dense integer match is a `br_table`"). Each program is
+// built, disassembled with `wasm-dis`, and its `br_table` count compared with the rule's answer,
+// in BOTH directions, so a heuristic that stopped firing and one that fired on a sparse set are
+// each caught. Every output is asserted too: a table that dispatches to the wrong arm still
+// counts one.
+
+import { expect, fail, it, toEqual } from "std:test"
+import { split } from "std:str"
+import {
+  binaryen,
+  build,
+  mustRun,
+  runLogs,
+  scratchDir,
+  writeOrFail,
+} from "../vl/support/harness"
+import { count } from "./support/dis"
+
+type Spec = { name: string, src: string, want: i32, out: string[] }
+
+// A `match` over `x` with one arm per value in `vals`, arm `k` yielding `k`, `_` yielding -1.
+function matchFn(vals: i32[], scrutTy: string): string {
+  let arms = ""
+  for k in 0 until vals.length { arms = arms + "    \{vals[k]} => \{k}\n" }
+  return "function f(x: \{scrutTy}) {\n  return match x {\n\{arms}    _ => -1\n  }\n}\n"
+}
+
+function thousand(): i32[] {
+  const xs: i32[] = []
+  for i in 0 until 1000 { xs.push(i) }
+  return xs
+}
+
+const SPECS: Spec[] = [
+  // The consumer's own witness: a dispatch loop over a mutated state local.
+  {
+    name: "plumb_witness",
+    src: "function f1() {\n  let b = 0\n  while true {\n    match b {\n      0 => { b = 1 }\n      1 => { b = 2 }\n      2 => { return }\n      _ => { __trap__() }\n    }\n  }\n}\nf1()\nprint(\"done\")\n",
+    want: 1,
+    out: ["done"],
+  },
+  {
+    name: "dense_1000",
+    src: matchFn(thousand(), "i32")
+      + "print(f(0))\nprint(f(999))\nprint(f(1000))\nprint(f(-1))\n",
+    want: 1,
+    out: ["0", "999", "-1", "-1"],
+  },
+  {
+    name: "offset_i64",
+    src: matchFn([100, 101, 102, 104], "i64")
+      + "print(f(101))\nprint(f(103))\nprint(f(4294967397))\n",
+    want: 1,
+    out: ["1", "-1", "-1"],
+  },
+  {
+    name: "sparse",
+    src: matchFn([1, 1000, 100000], "i32") + "print(f(1000))\nprint(f(2))\n",
+    want: 0,
+    out: ["1", "-1"],
+  },
+  {
+    name: "two_arms",
+    src: matchFn([0, 1], "i32") + "print(f(1))\nprint(f(2))\n",
+    want: 0,
+    out: ["1", "-1"],
+  },
+  // A scrutinee that is not a plain variable is bound to a temp once (D1991), so the match over
+  // the temp is table-eligible like any other.
+  {
+    name: "computed_scrutinee",
+    src: "function g(x: i32) {\n  return match x % 7 {\n    0 => 10\n    1 => 11\n    2 => 12\n    _ => 19\n  }\n}\nprint(g(8))\nprint(g(6))\n",
+    want: 1,
+    out: ["11", "19"],
+  },
+  // D1991's witness as a table: the call runs once, so the arm is the one its first value picks.
+  {
+    name: "side_effecting_scrutinee",
+    src: "let n = 5\nfunction next() {\n  n = n + 1\n  return n\n}\nconst r = match next() {\n  5 => \"five\"\n  6 => \"six\"\n  7 => \"seven\"\n  _ => \"other\"\n}\nprint(\"\\{r} \\{n}\")\n",
+    want: 1,
+    out: ["six 6"],
+  },
+  // `const` arms (D3271) are read by value, so a dense set spelled as module, local and negative
+  // constants beside a literal is a table exactly as its literal spelling is.
+  {
+    name: "const_arms",
+    src: "const A = 1\nconst B = 2\nconst C = -3\nfunction dense(k: i32) {\n  const D = 4\n  return match k {\n    A => 10\n    B => 20\n    C => 30\n    D => 40\n    5 => 50\n    _ => 0\n  }\n}\nprint(dense(1))\nprint(dense(-3))\nprint(dense(9))\n",
+    want: 1,
+    out: ["10", "30", "0"],
+  },
+  // Only a chain a `match` built is marked; a hand-written dense `else if` chain over the same
+  // literals keeps its compares.
+  {
+    name: "hand_written_chain",
+    src: "function h(x: i32) {\n  if x == 0 {\n    return 10\n  } else if x == 1 {\n    return 11\n  } else if x == 2 {\n    return 12\n  } else if x == 3 {\n    return 13\n  } else {\n    return 19\n  }\n}\nprint(h(2))\nprint(h(7))\n",
+    want: 0,
+    out: ["12", "19"],
+  },
+]
+
+for spec in SPECS {
+  it(
+    "integer `match`: \{spec.name}: \{spec.want} br_table(s) and the right output",
+    () => {
+      const dir = scratchDir("match-br-" + spec.name)
+      const src = dir + "/" + spec.name + ".vl"
+      writeOrFail(src, spec.src)
+      const wasm = build(src, dir + "/" + spec.name + ".wasm", [])
+      const out = runLogs(wasm)
+      const wat = mustRun(
+        binaryen("wasm-dis"),
+        [
+          "--enable-reference-types",
+          "--enable-gc",
+          "--enable-bulk-memory",
+          "--enable-tail-call",
+          wasm,
+        ],
+      )
+      let tables = 0
+      for l in split(wat, "\n") {
+        if count(l, "br_table") > 0 { tables = tables + 1 }
+      }
+      if tables != spec.want {
+        fail(
+          "\{spec.name}: want \{spec.want} br_table(s) in the module, got \{tables}",
+        )
+      }
+      expect(out).toEqual(spec.out)
+    },
+  )
+}
