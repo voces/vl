@@ -3,7 +3,6 @@ import { quietEnterFlat, quietLeaveFlat } from "./check_cursor"
 import { isFnArmNodes, isVarTyIxOf } from "./check_list_union"
 import {
   setBindHandedSets,
-  setBindParamDeclsOf,
   setBindReadSets,
   setBindSetPartial,
   setBindSetsOf,
@@ -181,7 +180,6 @@ import { parenPeelIx } from "./check_places"
 import { nonNullTy, tyHasTyVar, tyHoldsHole } from "./tyquery"
 import { lpExitsOf } from "./check_if_value"
 import {
-  i32ListEq,
   i32ListHas,
   i32ListIndexOf,
   strListHas,
@@ -233,25 +231,6 @@ import {
   arrowComposedSetOpen,
   arrowComposedSets,
   arrowComposedTakesSets,
-  arrowFactArgsSettled,
-  arrowFactAt,
-  arrowFactCallOf,
-  arrowFactFnOf,
-  arrowFactRsOf,
-  arrowFactSetOf,
-  arrowFacts,
-  arrowFactsBuild,
-  arrowParamSeen,
-  arrowParamTakes,
-  arrowParamTakesSets,
-  arrowSeedBindsOf,
-  arrowSeedHeldOf,
-  arrowSeedsEstablished,
-  arrowSetOneShape,
-  arrowSetOpen,
-  arrowSetRowOpen,
-  arrowSetScalarArgs,
-  arrowSetSplit,
 } from "./check_arrow_facts"
 import { fnDeclParent } from "./check_decl_scan"
 import {
@@ -464,8 +443,6 @@ export function fnTagDecide(rootIx: i32) {
   ftLetRefs = Map()
   ftLetElemCalls = Map()
   if !ftLate {
-    ftRetryRefused = []
-    ftFactDecided = []
     ftComposeDecided = []
     ftLateRan = false
     ftCheckTagged = []
@@ -482,15 +459,6 @@ export function fnTagDecide(rootIx: i32) {
   const sbTry = if ftLate { [] } else { setBindTrySets(P.nodes.length) }
   // Read after `setBindTrySets` built the rows `setBindReadSets` reads.
   const isMixed = if ftLate { [] } else { ftIsMixedSets() }
-  // The arrow rule's facts read the set-binding rows `setBindTrySets` just built.
-  ftCheckFacts = []
-  ftCheckFactSets = Map()
-  if !ftLate {
-    ftRetryGate = Map()
-    arrowFactsBuild()
-    ftCheckFacts = arrowFacts()
-    for f in ftCheckFacts { ftCheckFactSets[arrowFactSetOf(f)] = true }
-  }
   // The decision after the elaboration sees the deliveries the check's decision took.
   // A delivery is noted at its site; an eta adapter built there is read as that delivery, its
   // value at `fnTagEtaValue`.
@@ -562,35 +530,6 @@ export function fnTagDecide(rootIx: i32) {
         if !i32ListHas(seen, s) {
           seen.push(s)
           ftTryComposed(rootIx, s, calls)
-        }
-      }
-    }
-    // The check's retry also asks every set an arrow fact names whose facts are complete.
-    if !ftLate {
-      for f in ftCheckFacts {
-        const s = arrowFactSetOf(f)
-        const one = fnTagMembers(s).length == 1
-        let complete = true
-        for g in ftCheckFacts {
-          if (
-            arrowFactSetOf(g) == s
-            && !arrowSeedsEstablished(arrowFactFnOf(g))
-          ) {
-            complete = false
-          }
-          if arrowFactSetOf(g) == s && !arrowFactArgsSettled(g) {
-            complete = false
-          }
-          if arrowFactSetOf(g) == s && ftCalleeJoined(arrowFactCallOf(g)) {
-            complete = false
-          }
-        }
-        if arrowSetOpen(s) || arrowSetSplit(s) { complete = false }
-        if ftValueArmless(s) { complete = false }
-        if !ftRetryGate.has(s) { ftRetryGate[s] = ftRetryGateOf(s) }
-        if s >= 0 && complete && one == (pass == 1) && !i32ListHas(seen, s) {
-          seen.push(s)
-          ftTry(rootIx, s, calls, mint)
         }
       }
     }
@@ -681,41 +620,11 @@ export function fnTagDecide(rootIx: i32) {
     // (`check_set_bind.vl`).
     for s in sbTry {
       const one = fnTagMembers(s).length == 1
-      // A partial set is tried only on the arrow rule's facts, every call closed, and only where
-      // no parameter it reaches belongs to a function called through a set.
+      // A partial set is left to the composed facts and the decision after the elaboration.
       const openP = setBindSetPartial(s)
-        && (arrowSetOpen(s)
-        || !(ftCheckFactSets[s] ?? false)
-        || ftParamOwnerCalledThroughSet(s))
       if s >= 0 && !openP && one == (pass == 1) && !i32ListHas(seen, s) {
         seen.push(s)
         ftTry(rootIx, s, calls, mint)
-      }
-    }
-    // A set the facts of every call row reaching it close, all agreeing (STORE B2a).
-    if !ftLate {
-      for f in ftCheckFacts {
-        const s = arrowFactSetOf(f)
-        const one = fnTagMembers(s).length == 1
-        // A set reaching a stored parameter (S, B2b's), handed by a set's members (V) or
-        // delivered as a closure (C) is left as before.
-        const cls = setBindTryClass(s)
-        const kept = cls.indexOf("S") >= 0
-          || cls.indexOf("V") >= 0
-          || cls.indexOf("C") >= 0
-          || cls.indexOf("G") >= 0 && !arrowSetOneShape(s)
-          || ftParamOwnerCalledThroughSet(s)
-        if (
-          s >= 0
-          && one == (pass == 1)
-          && !kept
-          && !arrowSetOpen(s)
-          && !arrowSetRowOpen(s)
-          && !i32ListHas(seen, s)
-        ) {
-          seen.push(s)
-          ftTry(rootIx, s, calls, mint)
-        }
       }
     }
     // After the elaboration, a set every instance binds a parameter to, which a copy of it may
@@ -907,26 +816,8 @@ export function fnTagRedecide(rootIx: i32): i32 {
       ftFrozen.push(w)
     }
   }
-  if !ftFactsCoverInstances(mintFactRows()) { return 40 }
   if !ftArmsCovered(mintFactRows()) { return 20 }
-  const second = if ftLateOutsideExclusions() >= 0 { 10 } else { 0 }
-  return second + (if fnTagTaggedSets().length > ftWas.length { 1 } else { 0 })
-}
-
-// The sets the check decided from the arrow rule's facts.
-export let ftFactDecided: i32[] = []
-
-// Whether each instance call through a set the check decided from the arrow facts meets the fact
-// the check read for its source call, at the same member results: else the check lacked its key.
-function ftFactsCoverInstances(mint: i32[]): boolean {
-  for r in mint {
-    const s = mintFactSetOf(r)
-    if s >= 0 && i32ListHas(ftFactDecided, s) {
-      const f = arrowFactAt(mintFactCallOf(r), s)
-      if f < 0 || !i32ListEq(arrowFactRsOf(f), mintFactRsOf(r)) { return false }
-    }
-  }
-  return true
+  return if fnTagTaggedSets().length > ftWas.length { 1 } else { 0 }
 }
 
 // Whether each instance call through a tagged set has an arm per member (`ftBuildArmsAt`).
@@ -959,7 +850,7 @@ export function fnTagCheckTaggedHas(s: i32): boolean {
 export let ftLateRan = false
 
 // One row per set the decisions after the elaboration tagged beyond the check's:
-// `tag <class> <members> why=<gate>`, the class `setBindTryClass`'s and the gate `ftRetryGate`'s,
+// `tag <class> <members> why=<gate>`, the class `setBindTryClass`'s and the gate `ftLateWhy`'s,
 // read `fnrep …` where FNREP's re-type tagged it; then `freeze …` alike per such tag a later round
 // found partial.
 export function fnTagLateRows(): string[] {
@@ -987,43 +878,14 @@ function ftLateRowOf(s: i32): string {
     + " {"
     + names
     + "} why="
-    + (ftRetryGate[s] ?? "nofact")
+    + ftLateWhy(s)
 }
 
-// Per set an arrow fact names at the check, the first condition the check's fact retry found
-// unmet (`ftRetryGateOf`); a late tag row of a set with none reads `nofact`.
-export let ftRetryGate: {[i32]: string} = Map()
-
-// The first unmet condition of the check's fact retry for set `s`, in the retry's order, or
-// `complete` when every one holds.
-function ftRetryGateOf(s: i32): string {
-  for g in ftCheckFacts {
-    if arrowFactSetOf(g) == s {
-      if !arrowSeedsEstablished(arrowFactFnOf(g)) { return "seeds" }
-      if !arrowFactArgsSettled(g) { return "args" }
-      if ftCalleeJoined(arrowFactCallOf(g)) { return "joined" }
-    }
-  }
-  if arrowSetOpen(s) { return "open" }
-  if arrowSetSplit(s) { return "split" }
-  if ftValueArmless(s) { return "armless" }
-  return "complete"
-}
-
-// Whether a declaration a parameter of which takes set `s` is itself a member of a set some call
-// goes through: the rows do not follow those calls, so other values may reach that parameter.
-function ftParamOwnerCalledThroughSet(s: i32): boolean {
-  const ds = setBindParamDeclsOf(s)
-  if ds.length == 0 { return false }
-  for c in fnTagCalls() {
-    const cs = fnTagCallSetOf(c)
-    if cs >= 0 {
-      for m in fnTagMembers(cs) {
-        if i32ListHas(ds, m) { return true }
-      }
-    }
-  }
-  return false
+// Why the check left set `s` to the decision after the elaboration: the composed facts left it
+// open, named it without deciding it, or hold no fact of it.
+export function ftLateWhy(s: i32): string {
+  if arrowComposedSetOpen(s) { return "open" }
+  return if i32ListHas(arrowComposedSets(), s) { "composed" } else { "nofact" }
 }
 
 // Whether, after the elaboration, record literal `v` is written into a binding an instance holds
@@ -1042,36 +904,15 @@ function ftStoredAt(v: i32, s: i32): boolean {
 function ftTry(rootIx: i32, s: i32, calls: i32[], mint: i32[]) {
   ftTryWith(rootIx, s, calls, mint)
   // Before the elaboration, a set its own reading leaves undecided is asked again with facts that
-  // stand for the instances' calls the elaboration has not yet made: the composed facts alone for
-  // a set they name and leave closed, else the arrow rule's.
+  // stand for the instances' calls the elaboration has not yet made: the composed facts, for a set
+  // they name and leave closed.
   if ftComposedOwns(s) {
     ftTryComposed(rootIx, s, calls)
-    return 0
-  }
-  const handed = i32ListHas(setBindHandedSets(), s)
-  if (
-    !ftLate
-    && !fnTagSetIsTagged(s)
-    && ((ftCheckFactSets[s] ?? false) || handed)
-  ) {
+  } else if !ftLate && i32ListHas(setBindHandedSets(), s) {
+    // A set handed to a parameter is asked again as the check's retry, with no call facts.
     ftUseArrow = true
-    ftFactRefused = false
-    ftTryWith(rootIx, s, calls, ftCheckFacts)
+    ftTryWith(rootIx, s, calls, [])
     ftUseArrow = false
-    if fnTagSetIsTagged(s) {
-      for x in ftP.s { ftFactDecided.push(x) }
-    }
-    // Refused by the facts themselves, with every call's in hand: the late decision must leave it
-    // too, or the two deciders disagree about the same set.
-    if (
-      ftFactRefused
-      && !fnTagSetIsTagged(s)
-      && !arrowSetOpen(s)
-      && !arrowSetSplit(s)
-      && !i32ListHas(ftRetryRefused, s)
-    ) {
-      ftRetryRefused.push(s)
-    }
   }
   return 0
 }
@@ -1085,6 +926,13 @@ function ftTryComposed(rootIx: i32, s: i32, calls: i32[]) {
     || ftMembersClosed(s) {
     return 0
   }
+  ftTryComposedWith(rootIx, s, calls)
+  return 0
+}
+
+// `ftTryWith` reading the composed facts; a set it tags is held to them (`arrowComposeVerify`).
+function ftTryComposedWith(rootIx: i32, s: i32, calls: i32[]) {
+  if fnTagSetIsTagged(s) { return 0 }
   ftUseArrow = true
   ftUseCompose = true
   ftTryWith(rootIx, s, calls, arrowComposedFacts())
@@ -1524,49 +1372,6 @@ function ftCommit(rootIx: i32, k: i32, calls: i32[], mint: i32[]) {
     ftBuildValueArms(vc, fnTagValueDstOf(vc), s, ds, leafTy)
   }
   return 0
-}
-
-// Whether call `c`'s callee is read out of a join (`??`, `||`, `if`, `match`) or a list or record
-// literal, walked back through bindings, reads and method calls. A shape gate: the join's own set is
-// built after the check, and a value outside the row's set is held there as a closure (D18021).
-function ftCalleeJoined(c: i32): boolean {
-  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
-  if !(cn is Call) { return false }
-  let v = parenPeelIx(cn.callFn)
-  let n = 0
-  while n < 32 && v >= 0 && v < P.nodes.length {
-    n = n + 1
-    const vn = nodeAt(v)
-    if vn is BinExpr && (vn.binOp == "??" || vn.binOp == "||") { return true }
-    if vn is IfStmt || vn is MatchExpr || vn is ArrayLit || vn is ObjLit {
-      return true
-    }
-    if vn is Member {
-      v = parenPeelIx(vn.memObj)
-    } else if vn is Index {
-      v = parenPeelIx(vn.idxArr)
-    } else if vn is Call {
-      v = parenPeelIx(vn.callFn)
-    } else if vn is Ident {
-      const d = identDeclOf(v)
-      const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-      if !(dn is LetDecl) || dn.letInit < 0 { return false }
-      v = parenPeelIx(dn.letInit)
-    } else {
-      return false
-    }
-  }
-  return false
-}
-
-// Whether a member of set `s` has type parameters while a value of `s` is delivered at a closed
-// function type (`ftValueSiteOfSet`): `ftBuildValueArms` builds no value arm for such a member.
-function ftValueArmless(s: i32): boolean {
-  for m in fnTagMembers(s) {
-    const mf = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
-    if mf is FuncDecl && mf.fnTyParams.length > 0 { return ftValueSiteOfSet(s) }
-  }
-  return false
 }
 
 // Whether the check recorded a delivery of a value of set `s` at a closed function type: a holder
@@ -2071,9 +1876,6 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
   // Before the elaboration, a set some call reaches at open argument types, or at results that
   // differ by caller, has no fact to build that call's arms from.
   if ftUseCompose && arrowComposedSetOpen(s) { return false }
-  if ftUseArrow && !ftUseCompose && (arrowSetOpen(s) || arrowSetSplit(s)) {
-    return false
-  }
   if !ftScan(rootIx, s, ds, leaves, ids) { return false }
   // A function a member's tail returns into `s` returns each member it names as `s`'s id, though
   // nothing calls it (D15457).
@@ -2219,11 +2021,11 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
       ftFactSetOf(r) == s
       && !ftPlainArgsIn(ftFactCallOf(r), once, false, s)
     ) {
-      return ftFactRefusal()
+      return false
     }
   }
   for r in mint {
-    if ftFactSetOf(r) == s && !ftMintComplete(r, s) { return ftFactRefusal() }
+    if ftFactSetOf(r) == s && !ftMintComplete(r, s) { return false }
   }
   // After the elaboration, a set the check left a closure is tagged only where every instance
   // of a function calling through it binds it there.
@@ -2593,49 +2395,15 @@ function ftArmBind(
 }
 
 // Whether lambda `x` of set `s` stands at `p` as a list element, a binding's initializer, or an
-// argument its callee does not hand back, of a call through a set or of a declared function, so
-// each call reaching it is an arm the arrow facts give.
+// argument its callee does not hand back, of a call through a set, so each call reaching it is an
+// arm the facts give.
 function ftLamPlainAt(x: i32, p: i32, s: i32): boolean {
   const pn = if p >= 0 && p < P.nodes.length { nodeAt(p) } else { null }
   if pn is ArrayLit || pn is LetDecl { return true }
   if !(pn is Call) || !i32ListHas(pn.callArgs, x) || ftArgHandedBack(pn, x) {
     return false
   }
-  if fnTagSetOfTy(nodeTyIxOf(parenPeelIx(pn.callFn))) >= 0 { return true }
-  // A declared callee's un-annotated parameter is bound per call, so its calls are arms the facts
-  // give, when they are at one signature: a lambda called at two is one closure per signature.
-  const d = ftNamedFn(pn.callFn)
-  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  const i = i32ListIndexOf(pn.callArgs, x)
-  if !(f is FuncDecl) || i >= f.fnParams.length { return false }
-  const pr = nodeAt(f.fnParams[i])
-  if !(pr is Param) || pr.parType >= 0 { return false }
-  // At several signatures each call is its own arm, so only a parameter read as nothing but a
-  // callee at scalar arguments: one handed on or stored is a slot, one closure per signature (D3975).
-  return arrowSetOneShape(s)
-    || arrowSetScalarArgs(s) && ftParamOnlyCalled(f, f.fnParams[i])
-}
-
-// Whether every read of parameter `par` in `f`'s body, nested functions included, is the callee
-// of a call.
-function ftParamOnlyCalled(f: FuncDecl, par: i32): boolean {
-  const todo: i32[] = [f.fnBody]
-  while todo.length > 0 {
-    const x = todo.pop() ?? -1
-    if x >= 0 && x < P.nodes.length {
-      const n = nodeAt(x)
-      if n is Call {
-        const cf = parenPeelIx(n.callFn)
-        if cf >= 0 && nodeAt(cf) is Ident && identDeclOf(cf) == par {
-          for a in n.callArgs { todo.push(a) }
-          continue
-        }
-      }
-      if n is Ident && identDeclOf(x) == par { return false }
-      nodeChildrenPush(x, todo)
-    }
-  }
-  return true
+  return fnTagSetOfTy(nodeTyIxOf(parenPeelIx(pn.callFn))) >= 0
 }
 
 // Whether call `c`'s arguments may be emitted in each member call of set `s`: allocating literals
@@ -2859,12 +2627,12 @@ function ftLateHandToBinder(x: i32, p: i32, s: i32): boolean {
 }
 
 // The written bindings a parameter seeds that hold set `s`, and the sets those parameters hold: the
-// elaboration's after it, the composed facts' or the arrow rows' at the check.
+// elaboration's after it, the composed facts' at the check.
 function ftSeedBindsOf(s: i32): i32[] {
-  return if ftLate { mintSeedBindsOf(s) } else if ftUseCompose { arrowComposedSeedBindsOf(s) } else { arrowSeedBindsOf(s) }
+  return if ftLate { mintSeedBindsOf(s) } else { arrowComposedSeedBindsOf(s) }
 }
 function ftSeedHeldOf(s: i32): i32[] {
-  return if ftLate { mintSeedHeldOf(s) } else if ftUseCompose { arrowComposedSeedHeldOf(s) } else { arrowSeedHeldOf(s) }
+  return if ftLate { mintSeedHeldOf(s) } else { arrowComposedSeedHeldOf(s) }
 }
 
 // Whether an instance calls through a holder of set `s` at two signatures (D18011): the composed
@@ -3954,9 +3722,6 @@ function ftNodeOk(
       // A call that hands its argument straight back gives the set that argument holds (D17099).
       const hb = handBackArgOf(x)
       if hb >= 0 && ftIsS(hb, s) { return true }
-      // In the retry, a callee the check's facts say hands a parameter back, yet not this set's,
-      // is the facts refusing.
-      if ftUseArrow && d >= 0 && ftRetParamsOf(d).length > 0 { ftFactRefusal() }
       const ld = if d >= 0 { d } else { ftConstFnOf(n.callFn) }
       // A method call on a holder of the set, standing as a statement, hands its value nowhere.
       if ld < 0 && ftDiscardedAt(p, x) && ftMethodRecvHolds(x, s) {
@@ -5906,14 +5671,14 @@ function ftLateArgOfSet(c: Call, x: i32, s: i32): boolean {
   // A member that never reads the parameter takes any id, as `ftLateParamTakes` lets it (D15038).
   for d in ds {
     if !ftParamTakes(d, i, s) && !ftParamUnread(d, i) {
-      // A parameter the set-binding rows bring `s` to, which arrow rows reach yet none with `s`,
-      // is the facts refusing; otherwise the facts are missing, not refusing.
+      // A parameter the set-binding rows bring `s` to, which composed calls reach yet none with
+      // `s`, is the facts refusing; otherwise the facts are missing, not refusing.
       if (
         ftUseArrow
-        && arrowParamSeen(d, i)
+        && arrowComposedTakesSets(d, i).length > 0
         && i32ListHas(setBindSetsOf(d, i), s)
       ) {
-        return ftFactRefusal()
+        return false
       }
       return false
     }
@@ -7145,17 +6910,6 @@ function ftHoldCtxOk(x: i32, p: i32, g: i32, fn: i32, s: i32): boolean {
         || xn is Index
         || xn is Call && ftNamedCallOf(xp)
       if ok && place && !i32ListHas(ftHeldCur, x) { ftHeldCur.push(x) }
-      // In the retry, a literal handed to a hole parameter is read at the call's binding; a
-      // refusal there is the facts refusing, unless the callee hands it back (`ftArgDstTy`).
-      if (
-        !ok
-        && ftUseArrow
-        && ftLiteralArg(x)
-        && ftHoleArg(pn, x)
-        && !ftArgHandedBack(pn, x)
-      ) {
-        ftFactRefusal()
-      }
       return ok
     }
     BinExpr => {
@@ -7232,8 +6986,8 @@ function ftHoldCtxOk(x: i32, p: i32, g: i32, fn: i32, s: i32): boolean {
 }
 
 // Whether `x`, handed to a hole parameter, is a holder the parameter's instance binds as it binds
-// a name of it: a binding, a named call, a literal (after the elaboration, or on the arrow rule's
-// facts), or a value `if` or `match` each of whose tails is one.
+// a name of it: a binding, a named call, a literal (after the elaboration, or on the check's
+// retry), or a value `if` or `match` each of whose tails is one.
 function ftHandedHolder(x: i32): boolean {
   const v = parenPeelIx(x)
   if v < 0 || v >= P.nodes.length { return false }
@@ -8041,20 +7795,8 @@ function ftLocalAliasedFn(d: i32): i32 {
   return if f >= 0 && f < P.nodes.length && nodeAt(f) is FuncDecl { f } else { d }
 }
 
-// The check's facts (`check_arrow_facts.vl`), and whether the plan reads them in place of the
-// elaboration's mint facts: only on a retry of a set the check's own reading left undecided.
-export let ftCheckFacts: i32[] = []
-// The sets the check's retry refused with complete facts (none open, none split).
-export let ftRetryRefused: i32[] = []
-// Whether the retry in progress met a refusal that reads the facts.
-export let ftFactRefused = false
-
-// Notes, during the retry, that a test reading the facts refused; false, for the caller to return.
-function ftFactRefusal(): boolean {
-  if ftUseArrow { ftFactRefused = true }
-  return false
-}
-export let ftCheckFactSets: {[i32]: boolean} = Map()
+// Whether the plan reads the composed facts in place of the elaboration's mint facts: only on a
+// retry of a set the check's own reading left undecided.
 export let ftUseArrow = false
 // Whether the check's retry in progress reads the composed facts (`arrowComposedFacts`): per
 // instance the check closes, not per call.
@@ -8065,53 +7807,43 @@ export let ftComposeDecided: i32[] = []
 
 // Fact `r`'s set.
 function ftFactSetOf(r: i32): i32 {
-  return if ftUseCompose { arrowComposedSetOf(r) } else if ftUseArrow { arrowFactSetOf(r) } else { mintFactSetOf(r) }
+  return if ftUseCompose { arrowComposedSetOf(r) } else { mintFactSetOf(r) }
 }
 
 // Fact `r`'s call node.
 function ftFactCallOf(r: i32): i32 {
-  return if ftUseCompose { arrowComposedCallOf(r) } else if ftUseArrow { arrowFactCallOf(r) } else { mintFactCallOf(r) }
+  return if ftUseCompose { arrowComposedCallOf(r) } else { mintFactCallOf(r) }
 }
 
 // What each member of fact `r`'s set returns at its call.
 function ftFactRsOf(r: i32): i32[] {
-  return if ftUseCompose { arrowComposedRsOf(r) } else if ftUseArrow { arrowFactRsOf(r) } else { mintFactRsOf(r) }
+  return if ftUseCompose { arrowComposedRsOf(r) } else { mintFactRsOf(r) }
 }
 
 // The declared function of fact `r`'s call.
 function ftFactFnOf(r: i32): i32 {
-  return if ftUseCompose { arrowComposedFnOf(r) } else if ftUseArrow { arrowFactFnOf(r) } else { mintFactFnOf(r) }
+  return if ftUseCompose { arrowComposedFnOf(r) } else { mintFactFnOf(r) }
 }
 
 // The fact standing for call `at` where fact `r` stands: in its instance after the elaboration,
 // through its set before it, since an instance is keyed by the set.
 function ftFactInScope(r: i32, at: i32): i32 {
-  return if ftUseCompose { arrowComposedInScope(r, at) } else if ftUseArrow { arrowFactAt(at, arrowFactSetOf(r)) } else { mintFactInScope(r, at) }
+  return if ftUseCompose { arrowComposedInScope(r, at) } else { mintFactInScope(r, at) }
 }
 
 // Whether some call through parameter `i` of `decl` goes through set `s`.
 function ftParamTakes(decl: i32, i: i32, s: i32): boolean {
-  return if ftUseCompose { i32ListHas(arrowComposedTakesSets(decl, i), s) } else if ftUseArrow { arrowParamTakes(decl, i, s) } else { mintParamTakes(decl, i, s) }
+  return if ftUseCompose { i32ListHas(arrowComposedTakesSets(decl, i), s) } else { mintParamTakes(decl, i, s) }
 }
 
 // Every set `ftParamTakes` finds parameter `i` of `decl` taking.
 function ftParamTakesSets(decl: i32, i: i32): i32[] {
-  return if ftUseCompose { arrowComposedTakesSets(decl, i) } else if ftUseArrow { arrowParamTakesSets(decl, i) } else { mintParamTakesSets(decl, i) }
+  return if ftUseCompose { arrowComposedTakesSets(decl, i) } else { mintParamTakesSets(decl, i) }
 }
 
 // The sets calls through parameter `i` of `decl` go through.
 function ftParamSetsOf(decl: i32, i: i32): i32[] {
-  return if ftUseCompose { arrowComposedTakesSets(decl, i) } else if ftUseArrow { arrowParamTakesSets(decl, i) } else { mintParamSetsOf(decl, i) }
-}
-
-// A set the decision after the elaboration tagged though the check refused it with every call's
-// facts in hand, or -1. The late decision admits only the sets the facts exclude (open argument
-// types, a lambda or generic body, a lambda member, split results); any other is a second decider.
-function ftLateOutsideExclusions(): i32 {
-  for s in ftRetryRefused {
-    if fnTagSetIsTagged(s) { return s }
-  }
-  return -1
+  return if ftUseCompose { arrowComposedTakesSets(decl, i) } else { mintParamSetsOf(decl, i) }
 }
 
 // The parameters declaration `d` hands back: the elaboration's after it, the check's own reading

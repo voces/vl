@@ -156,9 +156,6 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   calls (as a check-tagged set's never was); a set tagged in one round and found partial in a
   later one keeps its tag. Removed by FNREP R3b, which decides these sets at the check from the
   composed facts.
-- Legacy: the arrow facts (`compiler/check_arrow_facts.vl`) are a second producer of the same fact
-  at the check, asked for a set the composed facts leave undecided; removed by the R3b step
-  after the `viaMint` deletion, once the composition follows every call they do.
 - Legacy: the decision after the elaboration retries each set an instance's mint fact names
   (`viaMint` in `compiler/check_fn_tag.vl:fnTagDecide`); removed by the R3b follow-up that deletes
   it.
