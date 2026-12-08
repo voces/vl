@@ -1,0 +1,238 @@
+// A module the engine refuses for a heap-type mismatch names the two types, on all three
+// channels (`vl run`, `vl build`, `vl check --codegen`), and names the function as the source
+// spells it.
+//
+// No witness is a live compiler defect: `$VL_FAULT_INJECT=wrong-ref:<type>[:<body>]` rewrites one
+// emitted body to hand `ref.null $type` to a `struct.get` of another struct type, so the
+// validator's sentence is the production one over a valid program. Which type index is the
+// record, the string or the map, and which body is `f`, is the emitter's layout, so each case
+// sweeps the index until the namer's output names what the case is about, then checks all three
+// channels at that index.
+
+import { fail, it } from "std:test"
+import { indexOfFrom } from "std:str"
+import { parseI32 } from "std:fmt"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, runIn, scratchDir, writeIn } from "./support/harness"
+
+const EXIT_COMPILER_BUG = 70
+
+type Run = { code: i32, out: string }
+
+// `vl <args> --compiler <seed>` from `dir` with `$VL_FAULT_INJECT` set to `fault`.
+function run(dir: string, args: string[], fault: string): Run {
+  const argv = [
+    "env",
+    "RUST_BACKTRACE=0",
+    "NO_COLOR=1",
+    "VL_FAULT_INJECT=" + fault,
+    env("VL_BIN"),
+  ]
+  for a in args { argv.push(a) }
+  argv.push("--compiler")
+  argv.push(env("VL_COMPILER_WASM"))
+  const r = runIn(dir, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+type Sweep = "type" | "body"
+
+type Case = {
+  name: string,
+  files: string[][],
+  entry: string,
+  sweep: Sweep,
+  // Text whose presence makes a faulted run the one the case is about.
+  hit: string,
+  // Each text must appear on every channel.
+  want: string[],
+  // Text no channel may print.
+  never: string[],
+}
+
+const CASES: Case[] = [
+  {
+    name: "a record arriving where another type is expected names the record",
+    files: [
+      [
+        "r.vl",
+        "type A = { r: i32 }\nfunction mk(): A[] { return [{ r: 1 }] }\nprint(mk().length)\n",
+      ],
+    ],
+    entry: "r.vl",
+    sweep: "type",
+    hit: "is `A`, struct {mut i32}",
+    want: ["failed to validate inside `mk`", "is `A`, struct {mut i32}"],
+    never: ["$type"],
+  },
+  {
+    name: "a string where another type is expected names `string` and its shape",
+    files: [
+      [
+        "s.vl",
+        "function f(k: i32): string { return \"a\" }\nprint(f(1))\n",
+      ],
+    ],
+    entry: "s.vl",
+    sweep: "type",
+    hit: "is `string`, struct {",
+    want: ["failed to validate inside", "is `string`, struct {"],
+    never: ["$type"],
+  },
+  {
+    name: "a canonical type id is a module index, and a merged function its source name",
+    files: [
+      // A loop, so `f` is neither inlined away nor too short for the fault to rewrite.
+      [
+        "s.vl",
+        "export function f(k: i32): string {\n  let s = \"a\"\n  for i in 0 to k {\n    s = s + \"b\"\n  }\n  return s\n}\n",
+      ],
+      [
+        "main.vl",
+        "import { f } from \"./s\"\nfunction d(x: i32) {\n  print(f(x))\n}\nd(1)\n",
+      ],
+    ],
+    entry: "main.vl",
+    sweep: "body",
+    hit: "inside `f`",
+    want: [
+      "failed to validate inside `f`",
+      "type mismatch: expected (ref null $",
+    ],
+    never: ["(id ", "f$m", "d$m0", "$type"],
+  },
+  // The string-keyed map struct is one heap type for every string-keyed map and set, so it is
+  // named by its rep: a `Set<string>` must not be called `{[string]: i32}`.
+  {
+    name: "a heap type several VL types share is named by its rep, not by one of them",
+    files: [
+      [
+        "s.vl",
+        "const a: Set<string> = Set()\na.add(\"x\")\nprint(a.length)\n",
+      ],
+    ],
+    entry: "s.vl",
+    sweep: "type",
+    hit: "is `string-keyed map or set`, struct {",
+    want: ["is `string-keyed map or set`, struct {"],
+    never: ["$type", "{[string]: i32}"],
+  },
+]
+
+// The fault for index `i`. A body sweep's `ref.null` type is any type other than the struct the
+// fault reads: type 0 unless the fault says otherwise (`bodyTy`).
+function faultOf(c: Case, i: i32, bodyTy: i32): string {
+  if c.sweep == "type" { return "wrong-ref:\{i}" }
+  return "wrong-ref:\{bodyTy}:\{i}"
+}
+
+// The `N` of the first `has N <word>` in `out`, or -1.
+function countIn(out: string, word: string): i32 {
+  let from = 0
+  while true {
+    const at = indexOfFrom(out, "has ", from)
+    if at < 0 { return -1 }
+    let j = at + 4
+    while j < out.length && out[j] >= 48 && out[j] <= 57 { j = j + 1 }
+    if j > at + 4 && out.slice(j, j + 1 + word.length) == " " + word {
+      const n = parseI32(out.slice(at + 4, j))
+      if n is i32 { return n }
+    }
+    from = at + 4
+  }
+}
+
+// How many types (or bodies) the emitted module has: the fault's own refusal says. Returns the
+// count and the `ref.null` type a body sweep must use.
+function countOf(c: Case, dir: string): i32[] {
+  let bodyTy = 0
+  if c.sweep == "body" {
+    const r0 = run(dir, ["check", "--codegen", c.entry], faultOf(c, 100000, 0))
+    if r0.out.includes("other than type 0") { bodyTy = 1 }
+  }
+  const r = run(
+    dir,
+    ["check", "--codegen", c.entry],
+    faultOf(c, 100000, bodyTy),
+  )
+  const word = if c.sweep == "type" { "types" } else { "bodies" }
+  const n = countIn(r.out, word)
+  if n < 0 { fail("the fault did not report a count:\n" + r.out) }
+  return [n, bodyTy]
+}
+
+function checkCase(c: Case, tag: string) {
+  const dir = scratchDir("imt-" + tag)
+  for f in c.files { writeIn(dir, f[0], f[1]) }
+  // The control: with no fault the program is valid and runs.
+  const chk = run(dir, ["check", c.entry], "")
+  const clean = run(dir, ["run", c.entry], "")
+  if chk.code != 0 || clean.code != 0 {
+    fail("the program must check and run clean:\n" + chk.out + clean.out)
+  }
+  const nb = countOf(c, dir)
+  const n = nb[0]
+  const bodyTy = nb[1]
+  let at = -1
+  let i = 0
+  while i < n && at < 0 {
+    const o = run(dir, ["check", "--codegen", c.entry], faultOf(c, i, bodyTy))
+    if o.out.includes(c.hit) { at = i }
+    i = i + 1
+  }
+  if at < 0 { fail("none of the \{n} faulted \{c.sweep}s satisfied the case") }
+  const channels = [
+    ["run", "run", c.entry],
+    ["build", "build", c.entry, "-o", dir + "/out.wasm"],
+    ["check --codegen", "check", "--codegen", c.entry],
+  ]
+  for ch in channels {
+    const what = ch[0]
+    const r = run(dir, ch.slice(1, ch.length), faultOf(c, at, bodyTy))
+    if r.code != EXIT_COMPILER_BUG {
+      fail("\{what}: want exit \{EXIT_COMPILER_BUG}, got \{r.code}\n" + r.out)
+    }
+    for w in c.want {
+      if !r.out.includes(w) { fail("\{what}: want `\{w}`, got:\n" + r.out) }
+    }
+    for x in c.never {
+      if r.out.includes(x) { fail("\{what}: must not print `\{x}`:\n" + r.out) }
+    }
+  }
+}
+
+it(CASES[0].name, () => { checkCase(CASES[0], "0") })
+it(CASES[1].name, () => { checkCase(CASES[1], "1") })
+it(CASES[2].name, () => { checkCase(CASES[2], "2") })
+it(CASES[3].name, () => { checkCase(CASES[3], "3") })
+
+// `array.new_fixed`'s element count is read off the module, so a corrupt count must not size the
+// namer's allocation: 2^32-1 aborted the host with `memory allocation of ... failed`. The fault
+// rewrites real emitted bytes between emission and validation.
+it("a corrupt array.new_fixed count is reported, not allocated", () => {
+  const dir = scratchDir("imt-huge")
+  writeIn(
+    dir,
+    "l.vl",
+    "function first(xs: string[]): string { return xs[0] }\nconst xs: string[] = [\"a\", \"b\"]\nprint(first(xs))\n",
+  )
+  const channels = [
+    ["build", "build", "l.vl", "-o", dir + "/out.wasm"],
+    ["check --codegen", "check", "--codegen", "l.vl"],
+  ]
+  for ch in channels {
+    const what = ch[0]
+    const r = run(dir, ch.slice(1, ch.length), "huge-array-new-fixed")
+    if r.code != EXIT_COMPILER_BUG {
+      fail("\{what}: want exit \{EXIT_COMPILER_BUG}, got \{r.code}\n" + r.out)
+    }
+    const want = "failed to validate inside `first`"
+    if !r.out.includes(want) { fail("\{what}: want `\{want}`, got:\n" + r.out) }
+    if r.out.includes("memory allocation") {
+      fail("\{what}: the host sized an allocation off the module:\n" + r.out)
+    }
+  }
+})
