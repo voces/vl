@@ -26,6 +26,7 @@ import {
   elabKeySig,
   elabMemberKeyAtTys,
   elabNodeTy,
+  elabNodeTyAtKey,
   elabNodeTys,
   elabSubstClosed,
   elabTyIn,
@@ -246,11 +247,8 @@ export function tyAtElabOpen(ix: i32, inst: i32): boolean {
 }
 
 // The elaboration's record of node `ix` at instance `inst`, at the node or the template node a
-// clone copies; -1 for none or one the emitter has retyped the node past (`elabTyIn`).
-function tyAtElabRec(ix: i32, inst: i32): i32 {
-  const r = elabTyIn(ix, inst)
-  return if r >= 0 { r } else { -1 }
-}
+// clone copies; -1 for none (`elabTyIn`).
+function tyAtElabRec(ix: i32, inst: i32): i32 { return elabTyIn(ix, inst) }
 
 // INST (b)'s reader of node `ix` in frame `fx` of instance `inst`, which B0's shadow installs: in a
 // declared instance, the elaboration's closed record, else its derivation; a node neither closes
@@ -271,14 +269,11 @@ export function instTyIn(ix: i32, inst0: i32, fx: i32): i32 {
     const g = instOptGuardCall(ix, inst, fx)
     if g >= 0 { return instTyIn(g, inst, fx) }
   } else {
-    const held = instTyRetypedOpen(ix, inst)
-    if held >= 0 { return held }
     const bound = instTyParamBinding(ix, inst)
     if bound >= 0 { return bound }
   }
-  const e = tyAtElab(ix, inst)
-  const s = if e >= 0 { e } else { tyAtSubst(ix, inst) }
-  if s >= 0 { return s }
+  const s = elabNodeTyAtKey(ix, inst)
+  if s >= 0 && !tyHasTyVar(s) { return s }
   // A node minted after check at the type of the checked node it copies reads as that node; the
   // source is older than its copy, so the chain descends and ends.
   const cs = if hole { tyCarrySrcOf(ix) } else { -1 }
@@ -355,28 +350,8 @@ export function instTyElabIn(ix: i32, inst: i32): i32 {
   const named = ix < 0 || ix >= P.nodes.length || nodeAt(ix) is Ident
   const own = if instParamPin.length > 0 && !named { instParamPin.get(ix) ?? -1 } else { -1 }
   if own >= 0 { return own }
-  const held = instTyRetypedOpen(ix, inst)
-  if held >= 0 { return held }
-  const e = tyAtElab(ix, inst)
+  const e = elabNodeTyAtKey(ix, inst)
   return if e >= 0 { e } else { elabNodeTy(ix, inst) }
-}
-
-// Instance `inst`'s own record of node `ix` (or the template node a clone copies) where the
-// emitter retyped the node past its elaboration and that record is still open: the template's
-// closed checked type then settled at another instance, so the open record is the answer; else -1.
-function instTyRetypedOpen(ix: i32, inst: i32): i32 {
-  if elabTyIn(ix, inst) != -2 { return -1 }
-  const own = elabNodeTys[ix] ?? []
-  const ps = if own.length > 0 { own } else { elabNodeTys[nodeSrcOf(ix)] ?? [] }
-  let i = 0
-  while i + 1 < ps.length {
-    if ps[i] == inst {
-      const t = ps[i + 1]
-      return if t >= 0 && tyHasTyVar(t) && !tyHasTyVar(elabCheckedTyOf(ix)) { t } else { -1 }
-    }
-    i = i + 2
-  }
-  return -1
 }
 
 // Installs `instTyIn` and its `is` and elaboration readers for a shadow build, and `tyAtInstall`'s
@@ -404,7 +379,7 @@ export function instTyWhy(ix: i32, inst: i32): string {
 }
 
 function instTyIdStr(t: i32): string {
-  return if t >= 0 { tyToStr(t) } else if t == -2 { "retyped" } else { "-" }
+  return if t >= 0 { tyToStr(t) } else { "-" }
 }
 
 // The instance key call `ix` reaches from instance `from`'s body (`elabCallInstFrom`), or -1.
