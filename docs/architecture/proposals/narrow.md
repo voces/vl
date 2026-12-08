@@ -75,6 +75,9 @@ lands the value on another.
   this join; they reach a sound type through the loop and break walks today. Places are
   named by `compiler/check_place_ids.vl:placeOf` alone. Facts are rows of one store
   (`compiler/check_narrow_flow.vl:applyNarrows`).
+- **Dead region:** past a join that leaves a place `never`, the rest of the enclosing block is a
+  dead region (`compiler/check_side_rows.vl:deadRestNote`, in the dead-arm store); the `never`
+  refusals skip it through `compiler/check_side_rows.vl:inDeadArm`.
 - **Path ends:** `compiler/ast.vl:stmtAlwaysExits`, reading `compiler/ast.vl:callIsNever` and the
   chain-exhaustion mark. `compiler/ast.vl:markNeverCallsByDecl` fills a subset of `callIsNever` for
   lint, which therefore reads a subset of the checker's answer. `compiler/ast.vl:exprExits` is
@@ -181,6 +184,10 @@ coverage bitmaps (`compiler/check_match.vl:matchArmRemoved`,
 residue fold deletes both, and the arm's fact becomes the test rule's holding side after the
 earlier tests' failing sides. The test rule's `||` holding side gives no discriminant fact, so a
 multi-pattern arm is narrower than its `if` spelling until the one test rule composes `||`.
+
+Gap: where the paths that fall through mix own facts and none, a retiring write in the condition
+ends the key (`compiler/check_cr_walk.vl:crCondRetired`) instead of folding into the paths without
+a fact; the head-row fold makes the veto redundant and deletes it.
 
 Gap: a `?.` call's argument region never ends its path, and the path that skips it carries no
 receiver-null fact, because the region also holds the receiver's evaluation; splitting the receiver
