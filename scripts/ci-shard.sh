@@ -49,7 +49,6 @@ WEIGHTS='
 selfhost_native_align_test.ts 29.6
 vl_ratchet_hold_test.ts 15.1
 vl_compile_cache_test.ts 13.6
-vl_inventory_ls_test.ts 6
 vl_engine_test.ts 5.2
 vl_module_cache_test.ts 5
 vl_survey_regrade_port_test.ts 5
