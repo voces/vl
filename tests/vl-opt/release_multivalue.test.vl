@@ -1,0 +1,353 @@
+// `-O`/`-O3` RETURN A SMALL RECORD AS MULTI-VALUE WHERE THE CALLER ONLY READS IT (D3625;
+// `docs/internals/optimizer-in-vl.md`).
+//
+// The multi-value step (`compiler/opt_multivalue.vl`) gives a producer a twin returning its record's fields, and a
+// call site whose result does not escape calls the twin. Pinned here, per fixture and rung:
+// the optimized module prints the unoptimized build's `@log` lines, and
+//
+// * `melts`: the `struct.new` sites left in function bodies are the fixture's `@allocs` (0
+//   when it names none: a global's initializer is not a function body). Its CONTROL builds
+//   the same rung with the step turned off (`$VL_OPT_NO_MULTIVALUE`) and must find more, so
+//   the fixture exercises this step and not the escape step or binaryen alone;
+// * `kept`: the step writes no twin (the record is past its field bound, or a fresh one
+//   escapes the callee it is passed to);
+// * `output`: only the output is pinned (records that escape, recursion, and the twin
+//   parameter cap).
+
+import { fail, it } from "std:test"
+import { IoError, pathExists, readFile } from "std:fs"
+import { EnvOverride } from "std:process"
+import { count } from "./support/dis"
+import { findGlob } from "./support/glob"
+import { binaryen, mustRun, scratchDir } from "../vl/support/harness"
+import { listAfter, same, show } from "./support/calls"
+import { logsOf, readText, root, vlRun } from "./support/release"
+import { endsWith, indexOfFrom, join, split, startsWith } from "std:str"
+
+const DIR = root() + "/tests/fixtures/opt-multivalue"
+// `melts` and `kept` are graded on the optimized module's shape, `output` on its output alone.
+const MELTS = 0
+const KEPT = 1
+const OUTPUT = 2
+
+type Fixture = { name: string, want: i32 }
+
+const FIXTURES: Fixture[] = [
+  { name: "heap-held", want: MELTS },
+  { name: "subtyped", want: MELTS },
+  { name: "supertype-producer", want: OUTPUT },
+  { name: "escapes", want: OUTPUT },
+  { name: "recursion", want: OUTPUT },
+  { name: "over-bound", want: KEPT },
+  { name: "wide-argument", want: MELTS },
+  { name: "if-merge", want: MELTS },
+  { name: "fallback-local", want: MELTS },
+  { name: "fallback-argument", want: MELTS },
+  { name: "twin-param-cap", want: OUTPUT },
+  { name: "fresh-argument", want: MELTS },
+  { name: "fresh-argument-written", want: KEPT },
+  { name: "fresh-argument-stored", want: KEPT },
+  { name: "fresh-argument-held", want: OUTPUT },
+  { name: "module-const", want: MELTS },
+  { name: "module-var", want: OUTPUT },
+]
+
+// The step runs before the rung's binaryen passes and writes the same dump at both, so only
+// `melts`, whose count is read after those passes, is graded at `-O3` as well.
+function rungsOf(want: i32): string[] {
+  if want == MELTS { return ["-O", "-O3"] }
+  return ["-O"]
+}
+
+// `struct.new` sites in function bodies: a global's initializer runs once and is not counted.
+function allocations(wat: string): i32 {
+  let inFunc = false
+  let n = 0
+  for line in split(wat, "\n") {
+    if startsWith(line, " (") { inFunc = startsWith(line, " (func ") }
+    if inFunc { n = n + count(line, "(struct.new") }
+  }
+  return n
+}
+
+// The functions a module defines. The twins the step wrote are the ones its dump has past the
+// plain build's. The plain build grows its lists through one `__grow_<row>__` per list shape,
+// and an optimized one grows inline, so those helpers are left out of the count.
+function funcsIn(wat: string): i32 {
+  return count(wat, "\n (func ") - count(wat, "\n (func $__grow_")
+}
+
+// `wasm-dis` of `wasm` with the host's feature flags.
+function disasm(wasm: string, features: string[]): string {
+  const args = [wasm]
+  for f in features { args.push(f) }
+  return mustRun(binaryen("wasm-dis"), args)
+}
+
+function linesOf(out: string): string[] {
+  const lines = split(out, "\n")
+  if lines.length > 0 && lines[lines.length - 1] == "" { lines.pop() }
+  return lines
+}
+
+// The `// @allocs <n>` of a fixture, 0 when it names none.
+function allocsOf(src: string): i32 {
+  for line in split(src, "\n") {
+    if startsWith(line, "// @allocs ") {
+      let n = 0
+      for i in 11 until line.length { n = n * 10 + (line[i] - 48) }
+      return n
+    }
+  }
+  return 0
+}
+
+function mainRs(): string {
+  return readText(root() + "/scripts/vl-host/src/main.rs")
+}
+
+function features(): string[] {
+  return listAfter(mainRs(), "const BINARYEN_FEATURES: &[&str] = &[")
+}
+
+function exists(path: string): boolean {
+  const e = pathExists(path)
+  return e is boolean && e
+}
+
+function sameBytes(a: u8[], b: u8[]): boolean {
+  if a.length != b.length { return false }
+  for i in 0 until a.length {
+    if a[i] != b[i] { return false }
+  }
+  return true
+}
+
+function envSet(name: string, value: string | null): EnvOverride {
+  return { name: name, value: value }
+}
+
+// `src` built at `rung` into `out` with the step on (a dump of its output at `dump`) or off,
+// then run; its output lines. Fails unless both exit 0 and the run prints `want`.
+function builtAt(
+  fx: string,
+  src: string,
+  rung: string,
+  out: string,
+  dump: string,
+  step: boolean,
+  want: string[],
+): void {
+  const env: EnvOverride[] = []
+  if step {
+    env.push(envSet("VL_OPT_NO_MULTIVALUE", null))
+    env.push(envSet("VL_OPT_MV_DUMP", dump))
+  } else {
+    env.push(envSet("VL_OPT_NO_MULTIVALUE", "1"))
+    env.push(envSet("VL_OPT_MV_DUMP", null))
+  }
+  const b = vlRun(["build", src, rung, "-o", out], env)
+  if b.code != 0 { fail(fx + " " + rung + ": vl build failed: " + b.err) }
+  const r = vlRun(["run", out], [])
+  const got = linesOf(r.out)
+  if r.code != 0 || !same(got, want) {
+    fail(
+      fx + " " + rung + (if step { "" } else { " (step off)" })
+        + ": the optimized module prints something else\n  want: " + show(want)
+        + "\n  got:  " + show(got) + " rc=\{r.code} " + r.err,
+    )
+  }
+}
+
+for f in FIXTURES {
+  it(
+    "native-release: a small record comes back as multi-value — \{f.name}",
+    () => {
+      const fx = f.name
+      const src = DIR + "/" + fx + ".vl"
+      const text = readText(src)
+      const logs = logsOf(text)
+      const allocs = allocsOf(text)
+      const feats = features()
+      const dir = scratchDir("release-multivalue-" + fx)
+      const plain = dir + "/plain.wasm"
+      const b0 = vlRun(["build", src, "--names", "-o", plain], [])
+      if b0.code != 0 { fail(fx + ": plain vl build failed: " + b0.err) }
+      const r0 = vlRun(["run", plain], [])
+      if r0.code != 0 || !same(linesOf(r0.out), logs) {
+        fail(
+          fx + ": the unoptimized build no longer prints the fixture's @log lines\n"
+            + "  want: " + show(logs) + "\n  got:  " + show(linesOf(r0.out))
+            + " rc=\{r0.code}",
+        )
+      }
+      for rung in rungsOf(f.want) {
+        const dump = dir + "/step" + rung + ".wasm"
+        const out = dir + "/m" + rung + ".wasm"
+        builtAt(fx, src, rung, out, dump, true, logs)
+        const left = if f.want == MELTS {
+          allocations(disasm(out, feats))
+        } else {
+          allocs
+        }
+        if left != allocs {
+          fail(
+            fx + " " + rung + ": \{left} struct.new left in the optimized module\n"
+              + "  want: \{allocs} — every call here only reads the record it gets\n"
+              + "  got:  more, so some call site kept a record as a struct",
+          )
+        }
+        // No dump: the step changed nothing.
+        let twins = 0
+        if exists(dump) {
+          twins = funcsIn(disasm(dump, feats)) - funcsIn(disasm(plain, feats))
+        }
+        if (f.want == KEPT) != (twins == 0) {
+          fail(
+            fx + " " + rung + ": the step wrote \{twins} multi-value twin(s)\n"
+              + (if f.want == KEPT {
+                "  want: none — the record is past the step's field bound, or escapes its callee"
+              } else {
+                "  want: at least one — some call site here only reads its record"
+              }),
+          )
+        }
+        // The control asks whether the fixture exercises the step, which runs before the
+        // rung's binaryen passes and so answers the same at both: `-O` asks it.
+        if f.want == MELTS && rung == "-O" {
+          const off = dir + "/m-off.wasm"
+          builtAt(fx, src, rung, off, dir + "/unused.wasm", false, logs)
+          if allocations(disasm(off, feats)) <= allocs {
+            fail(
+              fx + " " + rung + ": CONTROL — with the step off no more struct.new is left,\n"
+                + "  so this fixture no longer exercises the step; give its producers a record\n"
+                + "  type some heap location holds, as sunpa's are",
+            )
+          }
+        }
+      }
+    },
+  )
+}
+
+// A rewrite that does not validate is dropped and the input kept: `$VL_MV_FAULT=1` corrupts
+// the step's output, and the build must still succeed and print the plain output, with no
+// step output written.
+it("native-release: a multi-value rewrite that does not validate is dropped", () => {
+  const src = DIR + "/heap-held.vl"
+  const logs = logsOf(readText(src))
+  const dir = scratchDir("release-multivalue-fault")
+  const dump = dir + "/step.wasm"
+  const out = dir + "/m.wasm"
+  const b = vlRun(
+    ["build", src, "-O", "-o", out],
+    [envSet("VL_MV_FAULT", "1"), envSet("VL_OPT_MV_DUMP", dump)],
+  )
+  if b.code != 0 { fail("build with a faulted step failed: " + b.err) }
+  const r = vlRun(["run", out], [])
+  const got = linesOf(r.out)
+  if r.code != 0 || !same(got, logs) {
+    fail("want " + show(logs) + ", got " + show(got) + " rc=\{r.code}")
+  }
+  if exists(dump) {
+    fail("want no step output: the faulted rewrite should be dropped")
+  }
+})
+
+// The names of the functions a disassembly defines.
+function funcNames(dis: string): string[] {
+  const out: string[] = []
+  for line in split(dis, "\n") {
+    if startsWith(line, " (func $") {
+      let e = 8
+      while e < line.length && line[e] != 32 && line[e] != 10 { e = e + 1 }
+      out.push(line.slice(8, e))
+    }
+  }
+  return out
+}
+
+// Whether a function header line ends in a result list of three or more `f64` alone.
+function hasWideF64Result(line: string): boolean {
+  let at = indexOfFrom(line, "(result ", 0)
+  while at >= 0 {
+    let i = at + 8
+    let n = 0
+    while startsWith(line.slice(i, line.length), "f64") {
+      n = n + 1
+      i = i + 3
+      if i < line.length && line[i] == 32 { i = i + 1 }
+    }
+    if n >= 3 && i < line.length && line[i] == 41 { return true }
+    at = indexOfFrom(line, "(result ", at + 1)
+  }
+  return false
+}
+
+// A twin carries its function's name with `.mv` after it, so a trap inside one reads as the
+// function it came from in a `--names` build. Read off the step's own output.
+it("native-release: a multi-value twin is named after its function", () => {
+  const src = DIR + "/heap-held.vl"
+  const dir = scratchDir("release-multivalue-names")
+  const dump = dir + "/step.wasm"
+  const b = vlRun(
+    ["build", src, "-O", "--names", "-o", dir + "/m.wasm"],
+    [envSet("VL_OPT_MV_DUMP", dump)],
+  )
+  if b.code != 0 { fail("build: " + b.err) }
+  const dis = disasm(dump, features())
+  const funcs = funcNames(dis)
+  let named = false
+  for fn in funcs {
+    if endsWith(fn, ".mv") && startsWith(fn, "qnorm@") { named = true }
+  }
+  if !named {
+    fail(
+      "want a twin of `qnorm` named `qnorm@….mv`\n  got: " + join(funcs, ", "),
+    )
+  }
+  let multi = false
+  for line in split(dis, "\n") {
+    if startsWith(line, " (func $") && hasWideF64Result(line) { multi = true }
+  }
+  if !multi { fail("want a twin with three or more f64 results; got none") }
+})
+
+// `$VL_MV_EXPLAIN=1` says, per record type and per producer, why the step took it or not, and
+// changes nothing it writes. In `subtyped`, V3 is a declared subtype of Pt and Particle has
+// V3's shape and is written: the report must name V3 a candidate and Particle's writer.
+it("native-release: VL_MV_EXPLAIN names each refusal and changes no byte", () => {
+  const src = DIR + "/subtyped.vl"
+  const dir = scratchDir("release-multivalue-explain")
+  const offDump = dir + "/step.wasm"
+  const onDump = dir + "/step-x.wasm"
+  const off = vlRun(
+    ["build", src, "-O3", "--names", "-o", dir + "/m.wasm"],
+    [envSet("VL_OPT_MV_DUMP", offDump), envSet("VL_MV_EXPLAIN", "")],
+  )
+  if off.code != 0 { fail("build: " + off.err) }
+  const on = vlRun(
+    ["build", src, "-O3", "--names", "-o", dir + "/m.wasm"],
+    [envSet("VL_OPT_MV_DUMP", onDump), envSet("VL_MV_EXPLAIN", "1")],
+  )
+  if on.code != 0 { fail("build: " + on.err) }
+  if count(off.err, "mv-explain") > 0 {
+    fail("want no report without the variable; got:\n" + off.err)
+  }
+  const a = readFile(offDump)
+  const c = readFile(onDump)
+  if a is IoError || c is IoError { fail("could not read the step's output") }
+  if !sameBytes(a, c) {
+    fail("want the step's output byte-identical with VL_MV_EXPLAIN on and off")
+  }
+  const wants = [
+    "mv-explain: type # {f64, f64, f64} (returned by add@*, scale@*): candidate",
+    "mv-explain: type # {f64, f64, f64} ~refused: its fields are written (struct.set # in drift@",
+    "mv-explain: add@* -> type #: result twin; # call site(s) read it as fields",
+  ]
+  for w in wants {
+    if !findGlob(on.err, w) {
+      fail("want a report line matching " + w + "\n  got:\n" + on.err)
+    }
+  }
+})
