@@ -129,8 +129,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: the decision after the elaboration only adds
   (`compiler/check_fn_tag.vl:fnTagRedecide`, looped by `compiler/emit_sections.vl:elabPrepare`
   through `compiler/elab_arm_reach.vl:elabRedecide`): it tags the sets still undecided from the
-  instances' calls, and builds every tagged set's arms at the round's instance calls; it never
-  untags or re-plans, so the rounds converge. A round that tags a set asks for another. An arm it
+  instances' calls, and applies every tagged set's kept plan again: its arms at every call through
+  the set, the round's instance calls and value sites included, and its leaves, holders and literal
+  stamps at the nodes the plan recorded, which the round's elaboration wrote again. Applying a plan
+  again writes the same facts at the same nodes and builds an arm only where a call has none, so it
+  neither tags a set nor makes an arm a round would count; only a newly tagged set or a new arm asks
+  for another round. A round that tags a set asks for another. An arm it
   builds takes the reach its walk would take (`compiler/emit_elab.vl:elabArmKeyFrom`, the rule the
   walk reads, inst's arm key); only an arm with no such instance asks for another round, so the
   elaboration walks it. The arm's walk records nothing else a reader needs where that instance
@@ -147,6 +151,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: an instance key carries the member set a function-typed parameter's storage is decided
   from as its `$fs.<i>` entry (`compiler/fn_param_key.vl:elabFsEntries`), and the substitution binds
   the parameter at its type carrying that set; removed by FNREP R4.
+- Legacy: an instance key carries the set the tag decision typed a `let` at as a storage entry
+  (`compiler/emit_elab.vl:elabLetSets`), read by substitution as the binding's own variable; removed
+  by FNREP R4, when a holder's reads take the decided storage by slot.
 - Legacy: the elaboration's bundle record decides a held class called at several signatures, a
   bundle parameter's (`compiler/emit_elab.vl:bundleRecordTyOf`); a decided Closure class's is
   `$closure_k`; removed by FNREP R2 with the `held-keyed` hold of bundle-parameter reads.

@@ -37,7 +37,8 @@ asks for a copy of a record another name can reach.
    arm is a prefix of the row.
 3. **Lookup by type.** `structIndexOfTy` finds a type's row and `recordHeapOfTy` its heap, with a
    `new` brand erased to its base. A union arm is a reference to its record's row, not a second
-   layout ([union-arms](../union-arms/README.md)). An unadopted record literal is stored at the one
+   layout ([union-arms](../union-arms/README.md)): each arm's record is interned at its own row
+   when the unions are collected, so a record of its type met later finds that row. An unadopted record literal is stored at the one
    declared record it is narrower than and stores alike, decided by one checker query
    (`recNarrowRecordOf`), not by emitter field-name scans that agreed only by coincidence. A numeric
    widening or a nullable field changes what a read computes, so such a literal keeps its own row. A

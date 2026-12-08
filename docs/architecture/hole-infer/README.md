@@ -129,13 +129,17 @@ still answer part of a hole's type.
 - Legacy: a quiet body probe solves a top-level hole from its first concrete destination
   (`compiler/check_fn_decl.vl:solveUnannotParams`); removed by L2 S7.
 - A literal's width is a derived hole only where the shared adoption writer
-  (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`) meets a hole that derives from
+  (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`, and `litTreeHoleNote` beside
+  an operand, which types every node of a literal tree as the tree's width at the pin, rule `tree`,
+  decided by `litTreePeerWidth` as the concrete operator decides it) meets a hole that derives from
   a parameter of the body being checked, or of the lambda whose body holds the literal
   (`compiler/check_program.vl:litHoleKeyed`): an operator
   operand, a match pattern and a delivery that reaches the writer. These still record the default,
   and the instance's re-check decides them: a literal argument to a hole callee, a list element, a
   method argument, an intrinsic's argument
-  (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32`, a literal in
+  (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32` delivered to a
+  destination, a literal tree whose shift count is typed a hole, a literal tree in a lambda's own
+  body, a literal in
   a nested lambda beside an enclosing lambda's parameter, a literal beside the parameter of a lambda
   no instance keys (one stored uncalled, or a callback a method types), which gets its default back
   once the elaboration settles (`compiler/hole_lit_defaults.vl:elabUnkeyedLitDefaults`; removed by
@@ -153,7 +157,8 @@ still answer part of a hole's type.
   values seeded below it as one seed. A declared type parameter beside literals is their written
   union of the parameter and each literal's width at it (`HD_LITW`, `dst`,
   `compiler/check_num_adopt.vl:numLitParamJoin`), which re-joins at each pin as T3.6 joins the
-  literal there; a list literal of one parameter and bare numeric literals is written so. Not yet
+  literal there; a list literal of one parameter, declared or the body's own parameter hole,
+  and bare numeric literals is written so. Not yet
   one: a join whose non-literal values are two holes, such a join beside a second hole arm, beside
   a recursive call's result; a declared parameter's value `if`, `match`, `??` and multi-`return`
   joins with a literal, a list of two parameters and a literal, and a list element that is itself
