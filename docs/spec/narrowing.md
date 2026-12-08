@@ -431,9 +431,12 @@ if x is i64 {
 
 > Status: a write of `null` does not yet narrow the place to `null` (D18722).
 
-<a id="n4-2"></a>**N4.2** After an `if`, a place reads at the join of the types each path through the `if`
-left it at. A path that always exits contributes nothing. An `if` with no `else` has a path
-that skips its branch, and that path keeps the place as it was before the `if`.
+<a id="n4-2"></a>**N4.2** After a construct with more than one path, a place reads at the join of the types
+each path through it left it at. The constructs are an `if`, a `match`, whose arms are its paths,
+and the operators `&&`, `||` and `??`, whose right operand runs on one path only. A path that
+always exits contributes nothing. A path that runs none of the construct's arms keeps the place
+as it was before the construct: an `if` with no `else` has one, and so does each of the three
+operators. The rule holds wherever the construct stands, as a statement or inside an expression.
 
 ```vl
 function f(s: string | null): i32 {
@@ -455,8 +458,25 @@ function f(c: boolean): boolean {
 }
 ```
 
+```vl
+function g(a: i32, c: boolean): i32 {
+  let t = null
+  match a {
+    9 => { t = 5 }
+    _ => {}
+  }
+  c && (t = 7) > 0
+  return t ?? -1
+}
+print(g(9, false)) // prints 5
+print(g(1, true)) // prints 7
+print(g(1, false)) // prints -1
+```
+
 > Why: One general rule replaces special cases such as `if x == null { x = 0 }`: each path
-> through the `if` carries its own facts and the place reads at their meet afterwards. A fact a
+> through the construct carries its own facts and the place reads at their meet afterwards. A
+> `match` is an `if` chain over its arms and a short circuit an `if` with no `else`, so a rule
+> for `if` alone would leave a write in either reading as if it had run on every path, or on none. A fact a
 > call or alias write may have ended on any path stays ended after the join, which is sound and
 > deliberately imprecise.
 

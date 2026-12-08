@@ -64,9 +64,13 @@ lands the value on another.
 - **Producer (region and join):** the check walk installs a side where it dominates
   (`compiler/check_statements.vl:checkIfHead`, `compiler/check_statements.vl:checkWhileStmtNode`,
   `compiler/check_operators.vl:checkLogicalBinNode`, and after an arm that ends its path,
-  `compiler/check_node_rules.vl:ifTailApplyGuards`); a `match` arm through its desugared chain
-  (`compiler/check_match_desugar.vl:desugarMatchAt`). At a join it merges the place facts of the
-  incoming paths, using [`value-join`](value-join.md)'s `join` as the type operator. Places are
+  `compiler/check_node_rules.vl:ifTailApplyGuards`); a `match` arm in its own scope
+  (`compiler/check_match.vl:matchArmBodyTy`). Every construct with more than one path, an `if`, a
+  `match` and the right operand of `&&`, `||` and `??`, records each path's ledger rows
+  (`compiler/check_narrow_flow.vl:armPathEnd`), and one join,
+  `compiler/check_narrow_flow.vl:narJoinPaths`, merges the place facts of the paths that fall
+  through, using [`value-join`](value-join.md)'s `join` as the type operator, where the construct
+  ends. Places are
   named by `compiler/check_place_ids.vl:placeOf` alone. Facts are rows of one store
   (`compiler/check_narrow_flow.vl:applyNarrows`).
 - **Path ends:** `compiler/ast.vl:stmtAlwaysExits`, reading `compiler/ast.vl:callIsNever` and the
