@@ -2979,6 +2979,12 @@ export function checkCastNode(n: AsExpr, ix: i32) {
       // So is a cast to any other type: whether the pin holds it is asked at the pin, and at
       // the instance's re-check, as `is` over the hole is (D18099).
       if n.asMode != "wrap" && !isNumericPrimTy(target) {
+        // A record target is the test `is` makes at each instance (is-width), lowered once by the
+        // template's own check: the hit is the operand that test narrows.
+        if tyIsHole(arg) && tyAt(target) is TyObj && !elabCapLive() {
+          const pf = castFitAt(n, ix, arg, arg, target)
+          if pf != -1 { return pf }
+        }
         return if n.asMode == "null" { mkNullableTy(target) } else { target }
       }
     }
@@ -3241,26 +3247,30 @@ function castFitAt(n: AsExpr, ix: i32, argU: i32, arm: i32, target: i32): i32 {
   if inferQuiet {
     return if n.asMode == "null" { mkNullableTy(arm) } else { arm }
   }
-  // The operand's own type spells where the cast's flattened union may not.
-  const recvTy = if luTs(argU) >= 0 { argU } else { nodeTyIxOf(n.asObj) }
-  if luTs(recvTy) < 0 || luTs(arm) < 0 || luTs(target) < 0 { return -1 }
+  // The operand's own type spells where the cast's flattened union may not. A hole operand is
+  // bound unannotated, and its hit is the binding the test narrows at each instance.
+  const hole = tyIsHole(argU)
+  const recvTy = if hole || luTs(argU) >= 0 { argU } else { nodeTyIxOf(n.asObj) }
+  if !hole && (luTs(recvTy) < 0 || luTs(arm) < 0) || luTs(target) < 0 {
+    return -1
+  }
   const pos = n.pos
   // The operand is bound once first, so the test narrows that binding and not the operand's own
   // name, which a later cast reads at its declared type (D16322).
-  const recv = luDecl("const", "$rc" + i32ToStr(ix), recvTy, n.asObj, ix, pos)
-  // The hit is delivered through a binding at the arm, which unboxes it.
-  const hit = luDecl(
+  const recv = luDecl(
     "const",
-    "$rh" + i32ToStr(ix),
-    arm,
-    luRef(recv, ix, pos),
+    "$rc" + i32ToStr(ix),
+    if hole { -1 } else { recvTy },
+    n.asObj,
     ix,
     pos,
   )
+  // The hit is delivered through a binding at the arm, which unboxes it.
+  const hit = if hole { recv } else { luDecl("const", "$rh" + i32ToStr(ix), arm, luRef(recv, ix, pos), ix, pos) }
   // A record cast to one it narrows is its own hit, bound before the test narrows the operand.
-  const own = arm == recvTy
+  const own = !hole && arm == recvTy
   const thenStmts: i32[] = []
-  if !own { thenStmts.push(hit) }
+  if !own && !hole { thenStmts.push(hit) }
   thenStmts.push(luRef(hit, ix, pos))
   const why: i32[] = []
   why.push(
