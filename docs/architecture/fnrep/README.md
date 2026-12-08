@@ -134,7 +134,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   their reach. A value arm (`fnTagValueArmsAtSet`) asks for none: it pins a member at a delivery's
   closed signature, which the elaboration keys from the delivery's own row. A tagged set's plan is
   not checked again against a later round's calls (as a check-tagged set's never was); a set
-  tagged in one round and found partial in a later one keeps its tag (D17956). Removed by FNREP
+  tagged in one round and found partial in a later one keeps its tag. Removed by FNREP
   R3b, which decides these sets at the check from the arrow facts.
 - Legacy: the decision is written back through the tag channels so the tag query agrees
   (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4.
