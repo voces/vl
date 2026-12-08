@@ -47,7 +47,6 @@ FUEL_WARM=8
 # 1/n of it.
 WEIGHTS='
 selfhost_native_align_test.ts 29.6
-vl_capability_matrix_test.ts 15.7
 vl_ratchet_hold_test.ts 15.1
 vl_compile_cache_test.ts 13.6
 vl_plumb_shape_port_test.ts 10
