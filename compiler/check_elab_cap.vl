@@ -14,6 +14,7 @@ import { ckPassReset } from "./check_stats"
 // no call to hand it, so the call check sets it and restores it (D17926 threads it instead).
 
 import { cwIxCovers } from "./check_write_scan"
+import { nodeLastTok, nodeStartTok } from "./fmt_util"
 
 import { decDigitsOf } from "./strutil"
 import { argOpenAt } from "./check_hole_links"
@@ -297,6 +298,54 @@ export function elabCapLive(): boolean {
 // generic body's constraints, or in an instance's re-check.
 export function stampsStand(): boolean {
   return (!inferQuiet && !stampsHeld) || elabCapLive()
+}
+
+// The declarations holding a record `is` on an operand an instance types: whether it narrows the
+// binding is each instance's (inst, tests decided per instance), so a decision their template
+// derives from a narrowing about which arms run is not the program's.
+let elabLayoutOpenDecls: {[i32]: boolean} = Map()
+
+// The tested type `is` or a `match` type arm `ix` records for operand type `objTy` against
+// `chkTy`: `tested`, the template's meet, except in a test decided per instance, which records
+// `chkTy` as written and flags its declaration.
+export function isTestedTyRecord(
+  ix: i32,
+  objTy: i32,
+  chkTy: i32,
+  tested: i32,
+): i32 {
+  if elabCapLive() || curFnDeclIx < 0 || chkTy < 0 || objTy < 0 {
+    return tested
+  }
+  if tyAt(chkTy) is TyObj && (tyHasHole(objTy) || tyHasTyVar(objTy)) {
+    elabLayoutOpenDecls[curFnDeclIx] = true
+  }
+  return if elabLayoutOpenAt(ix) { chkTy } else { tested }
+}
+
+// Whether the check decides, for every instance, which arms of the test at `ix` run: the
+// program's own check, outside a test decided per instance.
+export function templateDecidesLiveness(ix: i32): boolean {
+  if elabCapLive() || !stampsStand() { return false }
+  return !elabLayoutOpenAt(ix)
+}
+
+// Whether template type `t` of node `ix` is every instance's: a type no type variable opens,
+// outside a declaration holding a per-instance record test (inst, tests decided per instance).
+export function tplTyAnswers(t: i32, ix: i32): boolean {
+  if t >= T.tys.length { return true }
+  return !tyHasTyVar(t) && !elabLayoutOpenAt(ix)
+}
+
+// Whether node `ix` lies in a declaration holding a per-instance record test, or one nested in it.
+export function elabLayoutOpenAt(ix: i32): boolean {
+  if elabLayoutOpenDecls.length == 0 || ix < 0 { return false }
+  const t = nodeStartTok(ix)
+  if t < 0 { return false }
+  for d in elabLayoutOpenDecls.keys() {
+    if t >= nodeStartTok(d) && t <= nodeLastTok(d) { return true }
+  }
+  return false
 }
 
 // Set while a call's argument types re-check a generic body's constraints: one call decides no
@@ -1213,6 +1262,8 @@ let elabSnapPaths: i32[][] = []
 let elabSnapPathTys: i32[][] = []
 // The snapshot row ranges the open `elabSnapDeclare`s replaced, as lo, hi pairs.
 let elabSnapRanges: i32[] = []
+// Each nested declaration's latest snapshot, which its body's capture widening amends.
+let elabSnapLast: {[i32]: i32} = Map()
 
 export function elabSnapKey(k: i32, decl: i32): string {
   return i32ToStr(k) + "|" + i32ToStr(decl)
@@ -1227,6 +1278,7 @@ export function elabNestNote(
   paramTys: i32[],
 ) {
   const live = elabCapLive()
+  elabSnapLast[decl] = -1
   if !live && inferQuiet { return -1 }
   if !live { elabEncl[decl] = enclDecl }
   let open = nTyParams > 0
@@ -1274,6 +1326,7 @@ export function elabNestNote(
   const pathTys: i32[] = []
   const have = elabSnapIx[key] ?? -1
   if have >= 0 {
+    elabSnapLast[decl] = have
     elabSnapTys[have] = tys
     elabSnapSlot[have] = slots
     elabSnapStore[have] = stores
@@ -1282,6 +1335,7 @@ export function elabNestNote(
     return have
   }
   elabSnapIx[key] = elabSnapSlot.length
+  elabSnapLast[decl] = elabSnapSlot.length
   elabSnapTys.push(tys)
   elabSnapSlot.push(slots)
   elabSnapStore.push(stores)
@@ -1306,6 +1360,19 @@ function unannotatedEncloser(d: i32): boolean {
     up = up + 1
   }
   return false
+}
+
+// Records that nested declaration `decl`'s body reads binding `slot` at `ty`, the type a capture
+// it cannot keep a narrowing through widens it to, in the snapshot its re-check declares.
+export function elabSnapWiden(decl: i32, slot: i32, ty: i32) {
+  const s = elabSnapLast.get(decl) ?? -1
+  if s < 0 { return 0 }
+  let i = 0
+  while i < elabSnapSlot[s].length {
+    if elabSnapSlot[s][i] == slot { elabSnapTys[s][i] = ty }
+    i = i + 1
+  }
+  return 0
 }
 
 // Gives snapshot `s` the paths narrowed where its declaration is, which its body keeps: an
@@ -4862,6 +4929,7 @@ export function fnTyFactsReset() {
   elabSnapPaths = []
   elabSnapPathTys = []
   elabSnapRanges = []
+  elabSnapLast = Map()
   return 0
 }
 
@@ -6081,6 +6149,7 @@ export function elabCapReset() {
   elabCapStack = []
   elabCapKeyStack = []
   elabEncl = Map()
+  elabLayoutOpenDecls = Map()
   elabSnapIx = Map()
   elabSnapTys = []
   elabSnapSlot = []
@@ -6088,6 +6157,7 @@ export function elabCapReset() {
   elabSnapPaths = []
   elabSnapPathTys = []
   elabSnapRanges = []
+  elabSnapLast = Map()
   elabHoleRowDecl = []
   elabHoleRowFrom = []
   elabHoleRowCall = []
