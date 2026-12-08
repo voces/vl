@@ -34,6 +34,7 @@ import {
   mkIdent,
   nodeAt,
   shapeTyTestAt,
+  stmtAlwaysExits,
 } from "./ast"
 import { recPartFitBuild, resolveMatchConstPats } from "./check_annot_resolve"
 import {
@@ -121,8 +122,11 @@ import {
   operandDeclaredTy,
   popScope,
   tyMembersMeet,
+  armPathEnd,
+  armPathsClose,
+  armPathsHere,
 } from "./check_narrow_flow"
-import { pushScope } from "./check_narrow_paths"
+import { ArmPaths, narClobPlace, narIpAt, pushScope } from "./check_narrow_paths"
 import { declareDecl } from "./check_scopes"
 import { armLit } from "./check_nj_join"
 import {
@@ -1184,7 +1188,12 @@ export function checkMatchExprNode(n: MatchExpr, ix: i32) {
   const savedSpine = spineAt
   matchValuedSet(!valDiscarded(ix))
   matchOnSpineSet(spineAt == ix || !matchValued)
+  // Each arm is one path of the match's arm join (spec N4.2).
+  const paths = armPathsHere(ix)
+  matchPaths.push(paths)
   const r = checkMatchExprNodeIn(n, ix)
+  matchPaths.pop()
+  armPathsClose(paths)
   if i32ListAt(nestedExitFirstAt, ix) == 1 { refuseNestedExitFirst(ix, r) }
   matchOnSpineSet(savedOnSpine)
   matchValuedSet(savedValued)
@@ -1260,6 +1269,9 @@ function checkShapeMatchArms(n: MatchExpr, ix: i32): i32 {
   }
   return matchTypeJoinEnd(ix, join, matchArmTys, mValArms, mValTys)
 }
+
+// The arm joins of the `match`es being checked, innermost last.
+let matchPaths: ArmPaths[] = []
 
 // The scrutinee of the `match` being checked, for a refusal that names it.
 let matchScrutNode = -1
@@ -1709,7 +1721,17 @@ function matchArmBodyTy(body: i32): i32 {
   const svArm = valueArmAt
   if matchValued { valueArmAtSet(body) }
   if matchOnSpine { spineAtSet(body) }
+  // An arm's writes are its path's: an expression arm gets the scope a block arm has.
+  const lo = narClobPlace.length
+  const ipLo = narIpAt.length
+  const depth = T.frames.length + 1
+  const bare = !(nodeAt(body) is Block)
+  if bare { pushScope(-1) }
   const bt = checkNodeHook(body)
+  if bare { popScope() }
+  if matchPaths.length > 0 {
+    armPathEnd(matchPaths[matchPaths.length - 1], lo, ipLo, depth, stmtAlwaysExits(body))
+  }
   valueArmAtSet(svArm)
   let armTy = bt
   const bn = nodeAt(body)
