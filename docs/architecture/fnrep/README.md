@@ -99,9 +99,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     holds a function and the decision does not serve it yet.
   - `compiler/check_fn_tag.vl:fnTagDecide`, through `ftTryComposed`: the check's tag decision of a
     set the composed facts name and leave closed, whose members are not all closed functions, and
-    that has two members or more, is called at two signatures through a parameter
-    (`arrowComposedMultiPar`), or is called through a place rooted at a hole parameter, which each
-    caller's binding decides (`arrowComposedPerCaller`).
+    that has two members or more, or one member and either of two producer facts: called through a
+    place rooted at a hole parameter, which each caller's binding decides (`arrowComposedPerCaller`;
+    a parameter whose type names a type parameter joins it when D18992 is fixed), or called at two
+    signatures through a parameter (`arrowComposedMultiPar`).
 
 ## Entry points
 
@@ -167,9 +168,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   after the elaboration.
 - Legacy: a set handed to a parameter that the composed facts do not own is asked again as the
   check's retry with no call facts (`compiler/check_fn_tag.vl:ftTry`), a co-decider no verifier
-  holds to facts, open sets included; removed when the composed facts own every handed set.
+  holds to facts, open sets included; deleted with R3b's completion.
 - A set the composed facts name and close, which the check's retry left undecided, may be tagged
-  by the decision after the elaboration; nothing checks that the two readings agree.
+  by the decision after the elaboration; nothing checks that the two readings agree (D18993).
 - The verifier holds only the calls a mint route records: a call through a holder of a set with a
   lambda member, through a binding written more than once, or at arguments that do not close is
   not held to the composed facts; the decision after the elaboration still builds its arms.
