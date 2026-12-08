@@ -27,7 +27,7 @@ cd "$ROOT"
 plain() { exec "$@"; }
 [ "${ROW_CACHE:-1}" = 0 ] && plain "$@"
 command -v strace >/dev/null && command -v sha256sum >/dev/null || plain "$@"
-strace -qq -o /dev/null -e trace=openat true 2>/dev/null || { echo "row-cache: strace cannot trace here; running $name plain" >&2; plain "$@"; }
+pre=$(strace -qq -o /dev/null -e trace=openat true 2>&1) || { echo "row-cache: strace cannot trace here ($pre); running $name plain" >&2; plain "$@"; }
 
 CACHE="${ROW_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/vl/gate-rows}"
 VL="${VL:-$ROOT/scripts/vl-host/target/release/vl}"
@@ -46,7 +46,7 @@ key=$({
 dir="$CACHE/$key"; mkdir -p "$CACHE"
 
 # The directory prefixes the trace skips: scratch, the kernel's views, and the caches that derive from
-# the key's own inputs (compiled forms of the seed, the deno transpile cache). Paths inside the repo are never skipped.
+# the key's own inputs (compiled forms of the seed, the deno transpile cache). Paths inside the repo are never skipped, except the seed's identity stamp (build/*.key, a stat of the seed file, covered by the seed hash in the key).
 SKIP_RE="^(/proc|/dev|/sys|/run|/tmp|${TMPDIR:-/tmp}|$CACHE|$HOME/.cache|$HOME/.deno|$HOME/.npm)(/|\$)"
 
 # split <paths> into the three NUL lists (repo content, toolchain stat, directory listings).
@@ -180,7 +180,7 @@ git ls-files -z | tr '\0' '\n' | sed "s|^|$ROOT/|" | LC_ALL=C sort > "$work/trac
 tw=$(LC_ALL=C comm -12 "$work/writes.txt" "$work/tracked.txt" | head -1)
 [ -z "$tw" ] || refuse "the row writes a tracked file: $tw"
 # Paths to sign: read or listed, not written by the row, not scratch.
-LC_ALL=C comm -23 "$work/all.txt" "$work/writes.txt" | awk -v root="$ROOT/" -v re="$SKIP_RE" 'index($0, root) == 1 || $0 !~ re' > "$work/reads.txt"
+LC_ALL=C comm -23 "$work/all.txt" "$work/writes.txt" | awk -v root="$ROOT/" -v re="$SKIP_RE" 'index($0, root) == 1 { print ($0 ~ "[.]key$" && index($0, root "build/") == 1) ? "" : $0; next } $0 !~ re' | grep -v '^$' > "$work/reads.txt"
 LC_ALL=C comm -12 "$work/lists.all" "$work/reads.txt" > "$work/lists.txt"
 # A tracked source modified after the row started was not the version it read.
 newer=$(xargs -d '\n' -r find -L -maxdepth 0 -type f -newermt "@$t0" < "$work/reads.txt" 2>/dev/null | grep -v "^$ROOT/\(node_modules\|build\|scripts/vl-host/target\|\.git\)/" | head -1)
