@@ -105,6 +105,174 @@ let afTakes: {[string]: i32[]} = Map()
 // Per parameter key `decl|i`, whether some arrow row's hole call goes through it.
 let afSeen: {[string]: boolean} = Map()
 
+// The composed facts (`arrow_compose.vl`): per instance the check closes, each call its body makes
+// through a set with each member's result there. Instance `q` is declaration `acDecl[q]` at the
+// key `acKey[q]`; a fact names its instance, call, set and results.
+let acDecl: i32[] = []
+let acKey: string[] = []
+let acfInst: i32[] = []
+let acfCall: i32[] = []
+let acfSet: i32[] = []
+let acfRs: i32[][] = []
+let acfAt: {[string]: i32} = Map()
+// The sets some composed instance calls through with no fact (open arguments or results).
+let acOpen: i32[] = []
+// The sets a composed instance calls through one place at two signatures, or whose members'
+// results differ at one call: only a dispatch serves them, never one closure signature.
+let acMulti: i32[] = []
+// Per composed seed: parameter `acsPar` of `acsDecl`, holding set `acsHeld`, is a value of written
+// binding or list `acsBind`, which holds set `acsWide` in that instance.
+let acsDecl: i32[] = []
+let acsPar: i32[] = []
+let acsHeld: i32[] = []
+let acsBind: i32[] = []
+let acsWide: i32[] = []
+
+// Drops every composed instance and fact.
+export function arrowComposedReset() {
+  acDecl = []
+  acKey = []
+  acfInst = []
+  acfCall = []
+  acfSet = []
+  acfRs = []
+  acfAt = Map()
+  acOpen = []
+  acMulti = []
+  acsDecl = []
+  acsPar = []
+  acsHeld = []
+  acsBind = []
+  acsWide = []
+  return 0
+}
+
+// Adds instance `decl` at key `key`; its id.
+export function arrowComposedInstNote(decl: i32, key: string): i32 {
+  acDecl.push(decl)
+  acKey.push(key)
+  return acDecl.length - 1
+}
+
+// Notes that instance `q` calls `call` through set `s`, its members returning `rs`.
+export function arrowComposedFactNote(q: i32, call: i32, s: i32, rs: i32[]) {
+  const k = i32ToStr(q) + "|" + i32ToStr(call)
+  if acfAt.has(k) { return 0 }
+  acfAt[k] = acfCall.length
+  acfInst.push(q)
+  acfCall.push(call)
+  acfSet.push(s)
+  acfRs.push(rs)
+  return 0
+}
+
+// Notes that some composed instance calls through set `s` with no fact.
+export function arrowComposedOpenNote(s: i32) {
+  if s >= 0 && !i32ListHas(acOpen, s) { acOpen.push(s) }
+  return 0
+}
+
+// Notes that a composed instance calls through set `s` at two signatures.
+export function arrowComposedMultiNote(s: i32) {
+  if s >= 0 && !i32ListHas(acMulti, s) { acMulti.push(s) }
+  return 0
+}
+
+// Notes that parameter `i` of `decl`, holding set `s`, is a value of written binding or list `b`,
+// which holds set `w` in the same instance.
+export function arrowComposedSeedNote(decl: i32, i: i32, s: i32, b: i32, w: i32) {
+  let r = 0
+  while r < acsDecl.length {
+    if acsDecl[r] == decl && acsPar[r] == i && acsHeld[r] == s && acsBind[r] == b && acsWide[r] == w {
+      return 0
+    }
+    r = r + 1
+  }
+  acsDecl.push(decl)
+  acsPar.push(i)
+  acsHeld.push(s)
+  acsBind.push(b)
+  acsWide.push(w)
+  return 0
+}
+
+// The composed seeds' bindings holding set `w`, the sets their parameters hold, the sets the
+// bindings parameter `i` of `decl` seeds hold while it holds `s`, and the sets binding `b` holds.
+export function arrowComposedSeedBindsOf(w: i32): i32[] { return acSeedCol(acsWide, w, acsBind) }
+export function arrowComposedSeedHeldOf(w: i32): i32[] { return acSeedCol(acsWide, w, acsHeld) }
+export function arrowComposedSeedWideOfBind(b: i32): i32[] { return acSeedCol(acsBind, b, acsWide) }
+export function arrowComposedSeedWideOfParam(decl: i32, i: i32, s: i32): i32[] {
+  const out: i32[] = []
+  let r = 0
+  while r < acsDecl.length {
+    if acsDecl[r] == decl && acsPar[r] == i && acsHeld[r] == s && !i32ListHas(out, acsWide[r]) {
+      out.push(acsWide[r])
+    }
+    r = r + 1
+  }
+  return out
+}
+
+// Column `col` of the seed rows whose column `key` is `k`, each once.
+function acSeedCol(key: i32[], k: i32, col: i32[]): i32[] {
+  const out: i32[] = []
+  let r = 0
+  while r < key.length {
+    if key[r] == k && !i32ListHas(out, col[r]) { out.push(col[r]) }
+    r = r + 1
+  }
+  return out
+}
+
+// Whether a composed instance calls through set `s` at two signatures.
+export function arrowComposedMultiSig(s: i32): boolean { return i32ListHas(acMulti, s) }
+
+// The composed fact ids, in the order noted.
+export function arrowComposedFacts(): i32[] {
+  const out: i32[] = []
+  let i = 0
+  while i < acfCall.length {
+    out.push(i)
+    i = i + 1
+  }
+  return out
+}
+
+// The sets the composed facts name, each once, in the order first noted.
+export function arrowComposedSets(): i32[] {
+  const out: i32[] = []
+  for s in acfSet {
+    if !i32ListHas(out, s) { out.push(s) }
+  }
+  return out
+}
+
+// Composed fact `f`'s call, set, results, and its instance's declaration and key.
+export function arrowComposedCallOf(f: i32): i32 {
+  return if f >= 0 && f < acfCall.length { acfCall[f] } else { -1 }
+}
+export function arrowComposedSetOf(f: i32): i32 {
+  return if f >= 0 && f < acfSet.length { acfSet[f] } else { -1 }
+}
+export function arrowComposedRsOf(f: i32): i32[] {
+  return if f >= 0 && f < acfRs.length { acfRs[f] } else { [] }
+}
+export function arrowComposedFnOf(f: i32): i32 {
+  return if f >= 0 && f < acfInst.length { acDecl[acfInst[f]] } else { -1 }
+}
+export function arrowComposedKeyOf(f: i32): string {
+  return if f >= 0 && f < acfInst.length { acKey[acfInst[f]] } else { "" }
+}
+
+// The composed fact for call `call` in fact `f`'s instance, or -1.
+export function arrowComposedInScope(f: i32, call: i32): i32 {
+  if f < 0 || f >= acfInst.length { return -1 }
+  return acfAt[i32ToStr(acfInst[f]) + "|" + i32ToStr(call)] ?? -1
+}
+
+// Whether some composed instance calls through set `s` with no fact.
+export function arrowComposedSetOpen(s: i32): boolean { return i32ListHas(acOpen, s) }
+
 // Builds the facts from the arrow rows; returns how many stand.
 export function arrowFactsBuild(): i32 {
   afCall = []
