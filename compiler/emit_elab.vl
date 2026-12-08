@@ -614,8 +614,8 @@ let elabNodeNumPairs: {[i32]: i32[]} = Map()
 // own, where the shared node's `isVarTyIx` and `isPatTyIx` hold the last instance checked.
 let elabNodeIsTys: {[i32]: i32[]} = Map()
 let elabNodeIsPats: {[i32]: i32[]} = Map()
-// The type the checker left on each node, taken before the emitter's passes rewrite any body; a
-// node the emitter has since retyped, or minted, reads none.
+// The type the checker left on each node, taken before the emitter's passes rewrite any body, or
+// the one a rewrite that gives the node another role stamps (`elabTplRestamp`); a minted node reads none.
 let elabGenTy: i32[] = []
 
 // Whether type `t` holds a function set where template type `g` holds a variable, at the same
@@ -644,6 +644,13 @@ let elabLetSets: {[string]: i32} = Map()
 // Node `ix`'s `elabGenTy` entry; -1 for a node minted after the elaboration took the column.
 export function elabGenTyOf(ix: i32): i32 {
   return if ix >= 0 && ix < elabGenTy.length { elabGenTy[ix] } else { -1 }
+}
+
+// Template node `ix`, which a rewrite moved into another role (an optional call into its guard's
+// non-null arm), is typed `t` from here on; a negative `t` or a minted node records nothing.
+export function elabTplRestamp(ix: i32, t: i32) {
+  if ix >= 0 && ix < elabGenTy.length && t >= 0 { elabGenTy[ix] = t }
+  return 0
 }
 
 // The instances under which each node sits in the arm of a test the instance makes dead.
@@ -20613,7 +20620,9 @@ function elabReadResetNone(): i32 { return 0 }
 // for a node minted after the elaboration with no template, the type its minting gave it.
 function elabTplTyOf(ix: i32): i32 {
   const src = nodeSrcOf(ix)
-  const snap = elabGenTyOf(if elabGenTyOf(ix) >= 0 || src < 0 { ix } else { src })
+  const snap = elabGenTyOf(
+    if elabGenTyOf(ix) >= 0 || src < 0 { ix } else { src },
+  )
   return if snap >= 0 { snap } else { elabCheckedTyOf(ix) }
 }
 
@@ -20649,7 +20658,7 @@ function elabTplTyAt(ix: i32, fnIx: i32): i32 {
     if kc >= 0 {
       if c == parenPeelIx(ix) || c == nodeSrcOf(parenPeelIx(ix)) {
         if !elabTyClosed(t) || tyHasTyVar(t) { return elabResultOf(kc) }
-      } else {
+      } else if elabCallBinds(c, kc, ix) {
         t = elabSubstOpen(t, kc)
       }
     }
@@ -20664,6 +20673,26 @@ function elabTplTyAt(ix: i32, fnIx: i32): i32 {
   const d = elabDeliveredAt(ix, k)
   if d >= 0 && (t < 0 || elabTyShapeAlike(t, d)) { return d }
   return if t >= 0 && elabTyClosed(t) { t } else { -1 }
+}
+
+// Whether call `c`, reaching instance `kc`, binds the variables of node `ix` it owns: its callee value
+// always; an argument only where `c` calls no declaration enclosing it, since a recursive call seeds
+// none and the argument's variables are its frame's.
+function elabCallBinds(c: i32, kc: i32, ix: i32): boolean {
+  const cn = nodeAt(c)
+  const x = parenPeelIx(ix)
+  if !(cn is Call)
+    || parenPeelIx(cn.callFn) == x
+    || parenPeelIx(cn.callFn) == nodeSrcOf(x) {
+    return true
+  }
+  const d = ekDecl[kc]
+  let f = cwEnclosingFnOf(c)
+  while f >= 0 {
+    if f == d || f == nodeSrcOf(d) || nodeSrcOf(f) == d { return false }
+    f = cwEnclosingFnOf(f)
+  }
+  return true
 }
 
 // Node `ix`, whose type `t` the frame leaves open, read at what seeded its variables there: an
