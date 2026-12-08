@@ -573,30 +573,42 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
     const x = xs.pop()
     if x < 0 || x >= P.nodes.length { continue }
     const n = nodeAt(x)
+    // A binding written whole holds the value, and its elements the value's elements: a list
+    // literal's each, another list's (kind 2), so a re-pointed list joins every list written.
+    let wb = 0 - 1
+    let wv = 0 - 1
     if n is LetDecl && n.letInit >= 0 {
-      const v = parenPeelIx(n.letInit)
+      wb = x
+      wv = n.letInit
+    }
+    if n is BinExpr && n.binOp == "=" && nodeAt(parenPeelIx(n.binLeft)) is Ident {
+      wb = identDeclOf(parenPeelIx(n.binLeft))
+      wv = n.binRight
+    }
+    if wb >= 0 {
+      const v = parenPeelIx(wv)
       const vn = nodeAt(v)
       ek.push(0)
-      eb.push(x)
+      eb.push(wb)
       ev.push(v)
+      const vt = nodeTyIxOf(v)
       if vn is ArrayLit {
-        acElem[x] = []
+        if !acElem.has(wb) { acElem[wb] = [] }
         for e in vn.arrElems {
           ek.push(1)
-          eb.push(x)
+          eb.push(wb)
           ev.push(parenPeelIx(e))
         }
+      } else if vt >= 0 && vt < T.tys.length && tyAt(vt) is TyArray {
+        ek.push(2)
+        eb.push(wb)
+        ev.push(v)
       }
     }
     if n is BinExpr && n.binOp == "=" {
       const l = parenPeelIx(n.binLeft)
       const ln = nodeAt(l)
       const v = parenPeelIx(n.binRight)
-      if ln is Ident && identDeclOf(l) >= 0 {
-        ek.push(0)
-        eb.push(identDeclOf(l))
-        ev.push(v)
-      }
       if ln is Index && nodeAt(parenPeelIx(ln.idxArr)) is Ident {
         ek.push(1)
         eb.push(identDeclOf(parenPeelIx(ln.idxArr)))
@@ -635,7 +647,7 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
       const b = eb[i]
       const isLost = if ek[i] == 0 { lostH[b] ?? false } else { lostE[b] ?? false }
       if !isLost {
-        const ms = acValueMembers(ev[i])
+        const ms = if ek[i] == 2 { acValueElems(ev[i]) } else { acValueMembers(ev[i]) }
         if ms.length == 1 && ms[0] < 0 {
           if ek[i] == 0 { lostH[b] = true } else { lostE[b] = true }
           grew = true
@@ -665,7 +677,7 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
   const nv: {[string]: i32} = Map()
   let i = 0
   while i < ek.length {
-    const nk = i32ToStr(ek[i]) + "|" + i32ToStr(eb[i])
+    const nk = acEdgeKey(ek[i], eb[i])
     nv[nk] = (nv[nk] ?? 0) + 1
     i = i + 1
   }
@@ -673,10 +685,10 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
   while i < ek.length {
     const v = ev[i]
     const pd = if v >= 0 && v < P.nodes.length && nodeAt(v) is Ident { identDeclOf(v) } else { -1 }
-    const pj = i32ListIndexOf(ps, pd)
+    const pj = if ek[i] == 2 { 0 - 1 } else { i32ListIndexOf(ps, pd) }
     const ms = if ek[i] == 0 { acHeld[eb[i]] ?? [] } else { acElem[eb[i]] ?? [] }
     const hs = acHeld[pd] ?? []
-    if pj >= 0 && ms.length > 0 && hs.length > 0 && (nv[i32ToStr(ek[i]) + "|" + i32ToStr(eb[i])] ?? 0) >= 2 {
+    if pj >= 0 && ms.length > 0 && hs.length > 0 && (nv[acEdgeKey(ek[i], eb[i])] ?? 0) >= 2 {
       const ws = fnTagSetOfMembers(arrowSortedIds(ms))
       // The parameter holds, per call, that call's argument set.
       const vs = acArgSets[i32ToStr(acCurQ) + "|" + i32ToStr(pj)] ?? []
@@ -706,6 +718,23 @@ function acValueMembers(v: i32): i32[] {
   }
   if n is ArrayLit { return [] }
   if n is Call { return acCallMembers(n) }
+  return [0 - 1]
+}
+
+// The count key of an edge of kind `k` into binding `b`: the binding, or its elements.
+function acEdgeKey(k: i32, b: i32): string {
+  const pre = if k == 0 { "0|" } else { "1|" }
+  return pre + i32ToStr(b)
+}
+
+// The members list value `v`'s elements hold under the instance in hand; [-1] where not followed.
+function acValueElems(v: i32): i32[] {
+  const n = if v >= 0 && v < P.nodes.length { nodeAt(v) } else { null }
+  if n is Ident {
+    const vd = identDeclOf(v)
+    const dn = if vd >= 0 && vd < P.nodes.length { nodeAt(vd) } else { null }
+    if !(dn is LoopVar) { return acSoFar(vd, true) }
+  }
   return [0 - 1]
 }
 
