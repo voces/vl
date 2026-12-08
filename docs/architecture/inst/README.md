@@ -35,7 +35,9 @@ instances' bindings too, with the template site named, reported at the key's fir
 declaration where no call keys it (`compiler/check_call_brands.vl:brandKeyMark`): every called
 key, a key with no checked call (a generic handed as a value) and one an enclosing instance
 composes alike. Each binding
-substitutes its own declaration's parameter, and the refusal is one more of the instance's
+substitutes its own declaration's parameter (a key's own entries bind its declaration's, the
+entries it inherits its encloser's), and a type parameter is one by its declaration slot, never by
+its name, so a join of two parameters named alike of two declarations is their union. The refusal is one more of the instance's
 diagnostics, reported under the gate its re-check's are.
 
 ## Interface
@@ -97,11 +99,9 @@ instance key, an instance holding a union two of whose members share a run-time 
 Partial: one reader exists, but it does not yet answer from substitution alone.
 - T10.2's brand rule at an instance key is reported only once the program otherwise checks, since
   the keys are enumerated at elaboration. A key judges a union only where its chain of enclosing instances binds every parameter it names,
-  so a nested generic called through a value that escapes its encloser is not judged, and a template
-  join of two parameters named alike of different declarations keeps one member, so no union is
-  there to judge. A declared generic's default key at an unwritten empty list is a guess, which
+  so a nested generic called through a value that escapes its encloser is not judged. A declared generic's default key at an unwritten empty list is a guess, which
   reports nothing, where a hole function's is the program's and is judged. Removed when a nested
-  instance's key carries its encloser's bindings, a join keeps parameters apart by declaration, and
+  instance's key carries its encloser's bindings, and
   a declared generic's default key is the program's as a hole function's is.
 - Legacy: the elaboration re-checks each instance's body and the reader prefers its record
   (`compiler/emit_elab.vl:elabNodeTyAt`, `compiler/emit_elab.vl:elabNodeTy`, picked by
