@@ -7683,13 +7683,30 @@ function elabEnclOwning(decl: i32, pd: i32): i32 {
   return -1
 }
 
-// Whether node `p` is `x == null` or `x != null`, either way round, over read `x`.
-function elabIsNullTestOf(p: i32, x: i32): boolean {
+// The operand null test `p` reads, parentheses peeled, or -1: `x == null` or `x != null` either
+// way round, `x is null`, or a `match` over `x` whose patterns are only `null` and `_`. Such a
+// read reads no member of `x`'s value.
+export function nullTestOperandOf(p: i32): i32 {
   const n = if p >= 0 && p < P.nodes.length { nodeAt(p) } else { null }
-  if !(n is BinExpr) || n.binOp != "==" && n.binOp != "!=" { return false }
-  const l = parenPeelIx(n.binLeft)
-  const r = parenPeelIx(n.binRight)
-  return l == x && nodeAt(r) is NullLit || r == x && nodeAt(l) is NullLit
+  if n is BinExpr && (n.binOp == "==" || n.binOp == "!=") {
+    const l = parenPeelIx(n.binLeft)
+    const r = parenPeelIx(n.binRight)
+    if r >= 0 && nodeAt(r) is NullLit { return l }
+    if l >= 0 && nodeAt(l) is NullLit { return r }
+    return -1
+  }
+  if n is IsExpr && n.isVariant == "null" { return parenPeelIx(n.isObj) }
+  if n is MatchExpr {
+    for q in n.matchPats {
+      const pn = if q >= 0 { nodeAt(q) } else { null }
+      const ok = pn is NullLit
+        || pn is IsExpr && pn.isVariant == "null"
+        || pn is Ident && pn.identName == "_"
+      if !ok { return -1 }
+    }
+    return parenPeelIx(n.matchScrut)
+  }
+  return -1
 }
 
 // Marks partial the set instance `k` binds a parameter of `decl` to, where node `ix` (the child
@@ -7703,7 +7720,7 @@ function elabMintHandedIn(ix: i32, p: i32, decl: i32, k: i32, sc: i32) {
   if xn is Ident && pn is Member && pn.memObj == ix && pn.memProp == "length" {
     return 0
   }
-  if xn is Ident && elabIsNullTestOf(p, ix) { return 0 }
+  if xn is Ident && p >= 0 && nullTestOperandOf(p) == ix { return 0 }
   if xn is Ident {
     const pd = identDeclOf(ix)
     const dn = nodeAt(decl)
