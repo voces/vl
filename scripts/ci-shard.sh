@@ -49,7 +49,6 @@ WEIGHTS='
 selfhost_native_align_test.ts 29.6
 vl_ratchet_hold_test.ts 15.1
 vl_compile_cache_test.ts 13.6
-vl_inventory_ls_test.ts 6
 vl_engine_test.ts 5.2
 vl_module_cache_test.ts 5
 vl_render_parse_budget_test.ts 3.4
@@ -58,16 +57,12 @@ vl_capability_matrix_port_test.ts 3.2
 vl_shared_memory_test.ts 3.1
 selfhost_native_opt_test.ts 3
 vl_perf_tools_test.ts 3
-vl_seed_provenance_test.ts 2.1
 vl_check_dir_test.ts 2
-vl_match_br_table_test.ts 2
 vl_seed_memo_test.ts 2
 vl_widen_hint_test.ts 2
 vl_lossless_recovery_test.ts 1.9
-vl_compile_gc_test.ts 1.6
 vl_kind_ladder_test.ts 1.6
 vl_run_cache_test.ts 1.6
-vl_import_memory_test.ts 1.2
 vl_seed_size_test.ts 1.2
 vl_check_json_test.ts 1.1
 vl_getter_body_shape_test.ts 1.1
@@ -75,8 +70,6 @@ vl_module_gate_test.ts 1
 vl_closure_lift_shape_test.ts 0.9
 vl_compiler_trap_banner_test.ts 0.9
 vl_paren_newline_test.ts 0.9
-vl_list_walk_hoist_test.ts 0.7
-vl_extern_test.ts 0.6
 '
 
 usage() { echo "usage: ci-shard.sh <native|release> <k> <n> | --check <native|release> <n>" >&2; exit 2; }

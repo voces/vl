@@ -1,5 +1,5 @@
 // `vl build --import-memory` and the `std:buffer` heap window against a host-owned memory — the
-// half of `tests/vl_import_memory_test.ts` only a JS embedder can state. Each module here imports
+// half of `tests/vl/import_memory.test.vl` only a JS embedder can state. Each module here imports
 // `env.memory` from the host, which creates it, reads it, and links units to it.
 //
 // The window (`--heap-base=` / `--heap-limit=`) is the other half: every unit that allocates
