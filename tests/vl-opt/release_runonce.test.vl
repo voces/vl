@@ -1,0 +1,142 @@
+// `-O`/`-O3` KEEP HOT CALLEES OUT OF RUN-ONCE CODE (lane L8 of
+// `docs/internals/perf-decoder-gap-2026-09.md`;
+// `docs/internals/optimizer-in-vl.md`).
+//
+// V8 tiers a wasm function up to its optimizing compiler only at the function's next call, so
+// code that runs once — the start function, and a `main()` it calls once — stays on the
+// baseline tier. Binaryen inlines a single-caller function into its caller, which moved hot
+// loop bodies into the start function and made plumb's decoder 1.7x slower under V8 at `-O3`.
+// The host now passes `--no-inline=<f>` for every callee that only run-once code calls, from a
+// loop. What is pinned here is that SHAPE — the start function still makes a call from inside
+// a loop — at both rungs, with the program's output unchanged. A timing cannot be gated in CI.
+//
+// The CONTROL runs the same passes without the marks and must find the call gone: otherwise a
+// fixture binaryen would not have inlined anyway passes whether or not the marks exist.
+
+import { fail, it } from "std:test"
+import { endsWith, join, split, startsWith } from "std:str"
+import { binaryen, mustRun, scratchDir } from "../vl/support/harness"
+import { listAfter, same, show } from "./support/calls"
+import { logsOf, readText, root, vlRun } from "./support/release"
+
+const DIR = root() + "/tests/fixtures/opt-runonce"
+const FIXTURES = ["top-level-loop", "main-wrapper"]
+
+// The start function's body in a `wasm-dis` dump, or "" when the module has none.
+function startBody(wat: string): string {
+  const lines = split(wat, "\n")
+  let name = ""
+  for l in lines {
+    if startsWith(l, " (start $") && endsWith(l, ")") {
+      name = l.slice(9, l.length - 1)
+    }
+  }
+  if name == "" { return "" }
+  let at = -1
+  for i in 0 until lines.length {
+    if at < 0
+      && (lines[i] == " (func $" + name
+        || startsWith(lines[i], " (func $" + name + " ")) {
+      at = i
+    }
+  }
+  if at < 0 { return "" }
+  let end = lines.length
+  let i = at + 1
+  while i < lines.length {
+    if startsWith(lines[i], " (func ") {
+      end = i
+      i = lines.length
+    }
+    i = i + 1
+  }
+  return join(lines.slice(at + 1, end), "\n")
+}
+
+// How many direct calls sit lexically inside a `loop` of `body`. `wasm-dis` nests folded
+// instructions by indent, so a loop's extent is the lines indented deeper than its opener.
+function callsInsideALoop(body: string): i32 {
+  const loops: i32[] = []
+  let n = 0
+  for line in split(body, "\n") {
+    let indent = 0
+    while indent < line.length && (line[indent] == 32 || line[indent] == 9) {
+      indent = indent + 1
+    }
+    while loops.length > 0 && indent <= loops[loops.length - 1] { loops.pop() }
+    const t = line.slice(indent, line.length)
+    if startsWith(t, "(loop") {
+      loops.push(indent)
+    } else if loops.length > 0
+      && (startsWith(t, "(call $") || startsWith(t, "(return_call $")) {
+      n = n + 1
+    }
+  }
+  return n
+}
+
+for fx in FIXTURES {
+  it(
+    "native-release: run-once code keeps its hot callee out of line — \{fx}",
+    () => {
+      const src = DIR + "/" + fx + ".vl"
+      const want = logsOf(readText(src))
+      const dir = scratchDir("release-runonce-" + fx)
+      for rung in ["-O", "-O3"] {
+        const out = dir + "/m" + rung + ".wasm"
+        const b = vlRun(["build", src, rung, "--wat", "-o", out], [])
+        if b.code != 0 { fail("\{fx} \{rung}: vl build failed: " + b.err) }
+        const body = startBody(readText(dir + "/m" + rung + ".wat"))
+        if body == "" { fail("\{fx} \{rung}: no start function in the dump") }
+        if callsInsideALoop(body) == 0 {
+          fail(
+            "\{fx} \{rung}: the hot callee was inlined into the start function\n"
+              + "  want: a `call` inside the start function's loop (the callee kept out of line)\n"
+              + "  got:  no call inside any loop — V8 will run that loop body on its baseline tier",
+          )
+        }
+        const r = vlRun(["run", out], [])
+        let got = split(r.out, "\n")
+        if got.length > 0 && got[got.length - 1] == "" { got.pop() }
+        if r.code != 0 || !same(got, want) {
+          fail(
+            "\{fx} \{rung}: want "
+              + show(want)
+              + ", got "
+              + show(got)
+              + " rc=\{r.code}",
+          )
+        }
+      }
+
+      // CONTROL: the release passes WITHOUT the marks inline the callee away.
+      const features = listAfter(
+        readText(root() + "/scripts/vl-host/src/main.rs"),
+        "const BINARYEN_FEATURES: &[&str] = &[",
+      )
+      const plain = dir + "/plain.wasm"
+      const p = vlRun(["build", src, "-o", plain], [])
+      if p.code != 0 { fail("\{fx}: plain vl build failed: " + p.err) }
+      const args = [plain]
+      for a in listAfter(
+        readText(root() + "/compiler/opt_scan.vl"),
+        "const RELEASE_PASSES = [",
+      ) {
+        args.push(a)
+      }
+      for f in features { args.push(f) }
+      args.push("-o")
+      args.push(dir + "/c.wasm")
+      mustRun(binaryen("wasm-opt"), args)
+      const disArgs = [dir + "/c.wasm"]
+      for f in features { disArgs.push(f) }
+      if callsInsideALoop(startBody(mustRun(binaryen("wasm-dis"), disArgs)))
+        != 0 {
+        fail(
+          "\{fx}: CONTROL — the release passes without --no-inline kept the call, so this\n"
+            + "  fixture no longer exercises the marks; give its callee a shape binaryen inlines",
+        )
+      }
+    },
+  )
+}
