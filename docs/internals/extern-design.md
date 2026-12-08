@@ -121,7 +121,7 @@ how a WebGPU or audio binding wants the data regardless.
 ```
 
 A host can then serve the two families from different code with no name convention to police,
-and a loader that wants to sandbox user externs can hand over one object. `tests/vl_extern_test.ts`
+and a loader that wants to sandbox user externs can hand over one object. `tests/vl/extern.test.vl`
 asserts that no `__`-prefixed name reaches the `extern` namespace.
 
 **The import name is the VL name, unmangled.** It is the contract the author wrote and the
@@ -197,7 +197,7 @@ load refusal above. Extern globals are unchanged: they still need `--extern`.
 
 **(c) `vl check` never needs a provider.** Checking a program does not instantiate it, so a
 program declaring an extern no host implements checks clean and exits 0 — pinned in
-`tests/vl_extern_test.ts`. This is what makes an extern declarable before anyone has written
+`tests/vl/extern.test.vl`. This is what makes an extern declarable before anyone has written
 the host half.
 
 **(d) The LSP should NOT flag an extern the native host cannot provide.** Portable code targets

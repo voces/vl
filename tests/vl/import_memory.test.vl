@@ -13,23 +13,13 @@ import { expect, fail, it, toEqual } from "std:test"
 import { IoError, readFile } from "std:fs"
 import { ProcessOutput } from "std:process"
 import { decodeUtf8Lossy } from "std:utf8"
-import { indexOfFrom, join, split, startsWith } from "std:str"
-import {
-  binaryen,
-  env,
-  mustRun,
-  scratchDir,
-  vl,
-  writeOrFail,
-} from "./support/harness"
+import { join, split } from "std:str"
+import { env, scratchDir, vl, writeOrFail } from "./support/harness"
+import { dis, exportsOf, has, hasForm, importsOf } from "./support/wat"
 
 // A transliterated unit: pure code over guest addresses, no strings, no allocator.
 const CODE_ONLY = "export function add32(p: i32, q: i32, dst: i32) {\n  __store_i32__(dst, __load_i32__(p) + __load_i32__(q))\n}\n"
 const WRITER = "import { Buffer, storeI32 } from \"std:buffer\"\nexport function put(v: i32): i32 {\n  const b = Buffer(16)\n  b.storeI32(0, v)\n  return b.base\n}\n"
-
-function has(hay: string, needle: string): boolean {
-  return indexOfFrom(hay, needle, 0) >= 0
-}
 
 // `vl build <src> -o <out> --compiler <seed> <flags>`.
 function buildRaw(src: string, out: string, flags: string[]): ProcessOutput {
@@ -49,54 +39,21 @@ function buildIn(name: string, src: string, flags: string[]): string {
   return dir + "/t.wasm"
 }
 
-function dis(wasm: string): string[] {
-  return split(
-    mustRun(
-      binaryen("wasm-dis"),
-      [
-        "--enable-reference-types",
-        "--enable-gc",
-        "--enable-bulk-memory",
-        "--enable-tail-call",
-        wasm,
-      ],
-    ),
-    "\n",
-  )
-}
-
-// The module's top-level lines that start with `head`, each cut to `head`'s own length.
-function tops(wat: string[], head: string): string[] {
-  const out: string[] = []
-  for l in wat {
-    if startsWith(l, " " + head) { out.push(l) }
-  }
-  return out
-}
-
 // The `<module>.<name>` of each memory import and the name of each memory export.
 function memoryShape(wat: string[]): string {
   const imports: string[] = []
-  for l in tops(wat, "(import ") {
-    if has(l, "(memory") {
-      const parts = split(l, "\"")
-      imports.push(parts[1] + "." + parts[3])
-    }
+  for e in importsOf(wat) {
+    if e.kind == "memory" { imports.push(e.module + "." + e.name) }
   }
   const exports: string[] = []
-  for l in tops(wat, "(export ") {
-    if has(l, "(memory") { exports.push(split(l, "\"")[1]) }
+  for e in exportsOf(wat) {
+    if e.kind == "memory" { exports.push(e.name) }
   }
   return "imports=["
     + join(imports, ",")
     + "] exports=["
     + join(exports, ",")
     + "]"
-}
-
-// Whether the module has a top-level section whose wat form starts `(head`.
-function hasSection(wat: string[], head: string): boolean {
-  return tops(wat, "(" + head).length > 0
 }
 
 // Whether the two files hold the same bytes.
@@ -141,15 +98,12 @@ it(
     const wat = dis(buildIn("code-only", CODE_ONLY, ["--import-memory"]))
     expect(memoryShape(wat)).toEqual("imports=[env.memory] exports=[]")
     for what in ["memory ", "global ", "data "] {
-      if hasSection(wat, what) {
+      if hasForm(wat, what) {
         fail("a code-only unit carries a \{what}section")
       }
     }
     // The window globals ride only on a unit that reads them.
-    if !hasSection(
-        dis(buildIn("writer-g", WRITER, ["--import-memory"])),
-        "global ",
-      ) {
+    if !hasForm(dis(buildIn("writer-g", WRITER, ["--import-memory"])), "global ") {
       fail("an allocating unit has no global section to carry its heap window")
     }
   },
