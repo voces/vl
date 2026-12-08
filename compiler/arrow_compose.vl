@@ -103,7 +103,14 @@ import { i32ListEq, i32ListHas, i32ListIndexOf } from "./listutil"
 let acDecl: i32[] = []
 let acNames: string[][] = []
 let acTys: i32[][] = []
-let acMemo: {[string]: boolean} = Map()
+let acMemo: {[string]: i32} = Map()
+// The instances to run, in order, an instance again when it gains an argument set; which have run.
+let acWork: i32[] = []
+let acDone: {[i32]: boolean} = Map()
+// Per instance and parameter (`q|i`), each function set a call hands that parameter.
+let acArgSets: {[string]: i32[]} = Map()
+// The instance whose join is in hand, -1 for the module scope.
+let acCurQ = 0 - 1
 // How many call rows reached a callee whose binding did not close.
 let acRejects = 0
 let acRowsIn: {[i32]: i32[]} = Map()
@@ -117,6 +124,10 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   acNames = []
   acTys = []
   acMemo = Map()
+  acWork = []
+  acDone = Map()
+  acArgSets = Map()
+  acCurQ = 0 - 1
   acRowsIn = Map()
   acLostMs = []
   acRejects = 0
@@ -151,14 +162,20 @@ export function arrowComposeBuild(rootIx: i32): i32 {
     }
     fd = fd + 1
   }
-  let q = 0
-  while q < acDecl.length && q < AC_MAX {
+  // An instance runs again when a call hands one of its parameters a set it had not seen, so the
+  // seeds it notes are every caller's.
+  let w = 0
+  while w < acWork.length && w < AC_MAX {
+    const q = acWork[w]
     const d = acDecl[q]
+    acCurQ = q
     acHeldBuild(q)
     for r1 in acRowsIn[d] ?? [] { acRowCompose(r1, acNames[q], acTys[q]) }
     acInstFacts(q)
-    q = q + 1
+    acDone[q] = true
+    w = w + 1
   }
+  acCurQ = 0 - 1
   let dd = "DBG rejects=" + i32ToStr(acRejects) + " insts"
   for x in acDecl { dd = dd + " " + i32ToStr(x) }
   let rr = " rows"
@@ -256,27 +273,49 @@ function acEnqueue(
     out.push(t)
     j = j + 1
   }
-  return acAdd(d, rn, out)
+  const q = acAdd(d, rn, out)
+  if q < 0 { return 0 }
+  // Each argument's own set, which the elaboration keys the parameter at apart from the binding.
+  let i = 0
+  while i < f.fnParams.length && i < cn.callArgs.length {
+    const a = parenPeelIx(cn.callArgs[i])
+    const as0 = fnTagSetOfTy(acHeldTyOf(a, acSubst(nodeTyIxOf(a), names, tys)))
+    const ak = i32ToStr(q) + "|" + i32ToStr(i)
+    const cur = acArgSets[ak] ?? []
+    if as0 >= 0 && !i32ListHas(cur, as0) {
+      cur.push(as0)
+      acArgSets[ak] = cur
+      if acDone[q] ?? false {
+        acDone[q] = false
+        acWork.push(q)
+      }
+    }
+    i = i + 1
+  }
+  return 0
 }
 
-// Adds `d` at binding `rn`/`out`, canonical as the elaboration keys it, once.
+// Adds `d` at binding `rn`/`out`, canonical as the elaboration keys it, once; its instance, or -1
+// where the binding does not close.
 function acAdd(d: i32, rn: string[], out: i32[]) {
   const cn: string[] = []
   const ct: i32[] = []
-  if !elabKeyBinding(d, rn, out, cn, ct) { return 0 }
+  if !elabKeyBinding(d, rn, out, cn, ct) { return 0 - 1 }
   let k = i32ToStr(d)
   let o = 0
   while o < cn.length && o < ct.length {
     k = k + "|" + cn[o] + "=" + i32ToStr(ct[o])
     o = o + 1
   }
-  if acMemo[k] ?? false { return 0 }
-  acMemo[k] = true
+  const had = acMemo[k] ?? -1
+  if had >= 0 { return had }
+  acMemo[k] = acDecl.length
+  acWork.push(acDecl.length)
   acDecl.push(d)
   acNames.push(cn)
   acTys.push(ct)
   arrowComposedInstNote(d, acKeyNoFs(d, cn, ct))
-  return 0
+  return acDecl.length - 1
 }
 
 // The facts of composed instance `q`: each call its body makes through a hole parameter, per set
@@ -285,7 +324,8 @@ function acInstFacts(q: i32) {
   const d = acDecl[q]
   const f = nodeAt(d)
   if !(f is FuncDecl) || f.fnBody < 0 { return 0 }
-  // Per place a call reads its callee off, the first signature called through it here.
+  // Per set, the first signature called through it here: a value of the set has one storage, so
+  // a second signature in one instance is no closure's.
   const sigAt: {[string]: string} = Map()
   const xs: i32[] = [f.fnBody]
   while xs.length > 0 {
@@ -316,10 +356,10 @@ function acInstFacts(q: i32) {
         elabLateExtra.push("DBG fact q=" + i32ToStr(q) + " d=" + i32ToStr(d) + " call=" + i32ToStr(x) + " st=" + i32ToStr(st) + " closed=" + (if closed { "y" } else { "n" }) + " rs=" + acRsStr(rs))
         if rs.length > 0 {
           arrowComposedFactNote(q, idCanon(x), st, rs)
-          const pk = acPlaceKey(parenPeelIx(hn.callFn))
+          const pk = i32ToStr(st)
           const sg = acSigStr(args, rs[0])
-          if pk != "" && (sigAt[pk] ?? sg) != sg { arrowComposedMultiNote(st) }
-          if pk != "" && !sigAt.has(pk) { sigAt[pk] = sg }
+          if (sigAt[pk] ?? sg) != sg { arrowComposedMultiNote(st) }
+          if !sigAt.has(pk) { sigAt[pk] = sg }
           for r1 in rs {
             if elabCanonStr(r1, []) != elabCanonStr(rs[0], []) {
               arrowComposedMultiNote(st)
@@ -593,13 +633,13 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
     const ms = if ek[i] == 0 { acHeld[eb[i]] ?? [] } else { acElem[eb[i]] ?? [] }
     const hs = acHeld[pd] ?? []
     if pj >= 0 && ms.length > 0 && hs.length > 0 && (nv[i32ToStr(ek[i]) + "|" + i32ToStr(eb[i])] ?? 0) >= 2 {
-      arrowComposedSeedNote(
-        d,
-        pj,
-        fnTagSetOfMembers(arrowSortedIds(hs)),
-        eb[i],
-        fnTagSetOfMembers(arrowSortedIds(ms)),
-      )
+      const ws = fnTagSetOfMembers(arrowSortedIds(ms))
+      // The parameter holds, per call, that call's argument set.
+      const vs = acArgSets[i32ToStr(acCurQ) + "|" + i32ToStr(pj)] ?? []
+      if vs.length == 0 {
+        arrowComposedSeedNote(d, pj, fnTagSetOfMembers(arrowSortedIds(hs)), eb[i], ws)
+      }
+      for v0 in vs { arrowComposedSeedNote(d, pj, v0, eb[i], ws) }
     }
     i = i + 1
   }
@@ -736,24 +776,6 @@ function acHeldTyOf(x: i32, t: i32): i32 {
   const sty = elabFnSetTyMint(base, arrowSortedIds(ms))
   if fnTagSetOfTy(sty) < 0 { return t }
   return if elem { mkArrayTy(sty) } else { sty }
-}
-
-// The place callee `x` is read off: a binding, then each field or element step; "" for any other.
-function acPlaceKey(x: i32): string {
-  const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
-  if n is Ident {
-    const d = identDeclOf(x)
-    return if d >= 0 { i32ToStr(d) } else { "" }
-  }
-  if n is Member {
-    const o = acPlaceKey(parenPeelIx(n.memObj))
-    return if o == "" { "" } else { o + "." + n.memProp }
-  }
-  if n is Index {
-    const o = acPlaceKey(parenPeelIx(n.idxArr))
-    return if o == "" { "" } else { o + "[]" }
-  }
-  return ""
 }
 
 // Signature `args` to `ret` spelled structurally.
@@ -911,6 +933,10 @@ export function arrowComposeVerify(): boolean {
   }
   for r in mintFactRows() {
     const s = mintFactSetOf(r)
+    const sc0 = mintFactScopeOf(r)
+    let nn = ""
+    for x in mintScopeNamesOf(sc0) { nn = nn + x + "," }
+    elabLateExtra.push("DBG mint call=" + i32ToStr(mintFactCallOf(r)) + " s=" + i32ToStr(s) + " fn=" + i32ToStr(mintScopeFnOf(sc0)) + " names=" + nn + " rs=" + acRsStr(mintFactRsOf(r)))
     if i32ListHas(ftComposeDecided, s) {
       const sc = mintFactScopeOf(r)
       const key = acKeyNoFs(
