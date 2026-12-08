@@ -57,11 +57,6 @@ import {
   recordRepTyAdopt,
 } from "./check_fit_rules"
 import {
-  joinHeadOf,
-  joinRowDecl,
-  joinRowName,
-  joinRowNext,
-  joinRowRename,
   lambdaVoidAdoptedAt,
   voidCoerceValAt,
   voidCoerceValCount,
@@ -4681,34 +4676,6 @@ export function rewriteCountersReset() {
   return 0
 }
 
-// Point the arm-join rows banked at `ix` that name a boxed binding, or a path off one, at the
-// cell the rewritten reads go through (`c[0]`, `c[0].v`).
-// The rows already renamed: a body is walked once per frame that holds it.
-let cboxRenamedRows: {[i32]: boolean} = Map()
-
-function cboxRenameJoins(ix: i32, boxed: i32[]) {
-  let r = joinHeadOf(ix)
-  while r >= 0 {
-    const key = joinRowName(r)
-    if cboxRenamedRows[r] ?? false {
-      r = joinRowNext(r)
-      continue
-    }
-    const d = declMovedOf(joinRowDecl(r))
-    if d >= 0 && i32ListHas(boxed, d) && (cboxVecCells[d] ?? 0) == 0 {
-      let cut = 0
-      while cut < key.length && key[cut] != '.' && key[cut] != '[' {
-        cut = cut + 1
-      }
-      const cell = cboxCellOf[d] ?? key.slice(0, cut)
-      joinRowRename(r, cell + "[0]" + key.slice(cut, key.length))
-      cboxRenamedRows[r] = true
-    }
-    r = joinRowNext(r)
-  }
-  return 0
-}
-
 // Rewrites the maker body (and its nested lambda bodies): a read of a boxed binding → `c[0]`,
 // and a boxed `let c = init` → `let c = [init]`. Returns the (possibly replaced) node index so
 // parents reassign — mirrors `drwWalk`, plus descending into `FuncDecl` bodies.
@@ -4748,7 +4715,6 @@ function cboxWalk(ix: i32, boxed: i32[]) {
       return ix
     }
     LetDecl => {
-      cboxRenameJoins(ix, boxed)
       // A boxed parameter's respelling seed reads the argument, ahead of the cell (D17674).
       if !cboxParamSeed(ix, boxed) { n.letInit = cboxWalk(n.letInit, boxed) }
       if i32ListHas(boxed, ix) { cboxBoxLet(ix, ix) }
@@ -4914,7 +4880,6 @@ export function cboxElemTyOfCell(cellTy: i32): i32 {
 // `cboxWalk`'s binary operator: renames its join rows, walks both operands with the left
 // flagged as a store target under `=`, and types a boxed left at its cell's element. Returns `ix`.
 function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
-  cboxRenameJoins(ix, boxed)
   const leftDecl = cboxTypedLeftDecl(n, boxed)
   cboxStoreTarget = n.binOp == "=" && nodeAt(unwrapParen(n.binLeft)) is Ident
   const left0 = n.binLeft
@@ -4980,9 +4945,8 @@ function cboxWalkBin(ix: i32, n: BinExpr, boxed: i32[]): i32 {
   return ix
 }
 
-// `cboxWalk`'s `if`: renames its join rows and walks the `else if` chain. Returns `ix`.
+// `cboxWalk`'s `if`: walks the `else if` chain. Returns `ix`.
 function cboxWalkIf(ix: i32, boxed: i32[]): i32 {
-  cboxRenameJoins(ix, boxed)
   // An `else if` chain is walked along its spine, so its depth costs no stack (D1990).
   let cur = ix
   while cur >= 0 {
@@ -5380,7 +5344,6 @@ export function captureBoxRewrite(_stmts: i32[]) {
   cboxCellLits = Map()
   cboxReadTy = Map()
   cboxStoreCells = Map()
-  cboxRenamedRows = Map()
   let fe = 0
   while fe < fnStmts.length {
     const fn = nodeAt(fnStmts[fe])
@@ -5729,36 +5692,11 @@ function shrParamNeedsSeed(name: string, body: i32): boolean {
 // Respells the bindings under `ix` that `shrDeclare` decides to, and every read of one. A
 // block closes its bindings and a loop its variables; an `else if` chain is walked along its
 // spine, so its depth costs no stack.
-// The arm-join rows already respelled: a row names its binding as the checker spelled it.
-let shrJoinDone: {[i32]: boolean} = Map()
-
-// Respell the arm-join rows banked at `ix` whose root this pass gave a new spelling, as it
-// respells the reads they describe.
-function shrRespellJoins(ix: i32) {
-  let r = joinHeadOf(ix)
-  while r >= 0 {
-    if !(shrJoinDone[r] ?? false) {
-      shrJoinDone[r] = true
-      const key = joinRowName(r)
-      let cut = 0
-      while cut < key.length && key[cut] != '.' && key[cut] != '[' {
-        cut = cut + 1
-      }
-      const sp = shrCur[key.slice(0, cut)] ?? ""
-      if sp != "" && sp != key.slice(0, cut) {
-        joinRowRename(r, sp + key.slice(cut, key.length))
-      }
-    }
-    r = joinRowNext(r)
-  }
-  return 0
-}
 
 function shrWalk(ix: i32) {
   let cur = ix
   while cur >= 0 && cur < P.nodes.length {
     const n = nodeAt(cur)
-    if n is IfStmt || n is LetDecl || n is BinExpr { shrRespellJoins(cur) }
     if n is Ident {
       const sp = shrCur[n.identName] ?? ""
       if sp != "" && sp != n.identName {
@@ -5833,7 +5771,6 @@ function shrWalk(ix: i32) {
 // when a closure inside it reads some name. Runs before any pass that asks about captures.
 export function shadowRespell(stmts: i32[]) {
   shrGlobals = Map()
-  shrJoinDone = Map()
   let gi = 0
   while gi < stmts.length {
     const g = nodeAt(stmts[gi])
