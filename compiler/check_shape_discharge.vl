@@ -14,11 +14,18 @@ import {
   SHAPE_REFUSE,
   SHAPE_TEST,
   ShapeForm,
+  addNode,
+  arenaReplaceNode,
+  mkIsExpr,
+  mkParen,
   nodeAt,
   nodeChildren,
+  shapeRowKind,
+  shapeRowNode,
   shapeRowOf,
   stmtAlwaysExits,
   unwrapParen,
+  valueIfAdd,
 } from "./ast"
 import {
   SS_ALL,
@@ -51,6 +58,7 @@ import {
 import {
   shapeDischargeable,
   shapeFnsAll,
+  shapeRowLike,
   shapeSubjDeclOf,
   shapeSubjSlotOf,
 } from "./check_shape_decl"
@@ -61,12 +69,18 @@ import {
   shapeKeyNames,
   shapeKeyOf,
   shapeKeyTys,
+  shapeLinkSet,
   shapePatTyOf,
 } from "./check_shape_record"
+import { valDiscarded } from "./check_if_value"
+import { nodeTyRecord } from "./check_node_tys"
+import { desugarMatchAt } from "./check_match_desugar"
+import { nodePos } from "./fmt_util"
 import { topFnOwnerOf } from "./check_subst"
 import {
   T,
   TDiag,
+  TY_BOOL,
   TY_NEVER,
   TyArray,
   TyErr,
@@ -107,6 +121,42 @@ export function shapeDischargeRun() {
         const done: {[i32]: boolean} = Map()
         const ix = instVecIxAt(r)
         dischargeKey(shapeKeyOf(d, ns, ts), ix, ix, [], 0, done)
+      }
+    }
+    r = r + 1
+  }
+  shapeMatchesLower()
+  return 0
+}
+
+// Lowers each type match to the if/else chain a value match lowers to (`desugarMatchAt`), whose
+// test for arm `a` is a type test reading the record at (match, `a`), so every later pass meets
+// only type tests.
+function shapeMatchesLower() {
+  const rows = shapeRowNode.length
+  let r = 0
+  while r < rows {
+    const ix = shapeRowNode[r]
+    const m = nodeAt(ix)
+    if shapeRowKind[r] == SHAPE_MATCH && m is MatchExpr {
+      const links: i32[] = []
+      let a = 0
+      while a < m.matchArmStart.length {
+        const at = nodePos(m.matchPats[m.matchArmStart[a]])
+        const l = mkIsExpr(m.matchScrut, "_", at)
+        // A node minted after the check carries its type, as `mkNumTyped`'s does.
+        nodeTyRecord(l, TY_BOOL)
+        shapeRowLike(l, SHAPE_TEST, r)
+        shapeLinkSet(l, ix, a)
+        links.push(l)
+        a = a + 1
+      }
+      desugarMatchAt(ix, links)
+      // A value's chain stands at a fresh node, so no fact the template recorded at the match's
+      // node for its join over every arm is read for the chain at an instance; it is an `if` in
+      // expression position, which the parser's list holds (`valueIfAdd`).
+      if !valDiscarded(ix) {
+        arenaReplaceNode(ix, mkParen(valueIfAdd(addNode(nodeAt(ix))), m.pos))
       }
     }
     r = r + 1
