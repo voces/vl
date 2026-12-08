@@ -360,10 +360,6 @@ import {
 import { isAsgNarrowedName } from "./check_nar_written"
 import {
   applyNarrows,
-  armPathEnd,
-  armPathSkip,
-  armPathsClose,
-  armPathsHere,
   arrDefPinHoleElem,
   asgReadElemPin,
   asgYieldsPlaceTy,
@@ -376,23 +372,22 @@ import {
   narHoleListDeliveryNote,
   operandDeclaredTy,
   pinOpenReadFromDest,
-  popScope,
   retireNarrowingsForWrite,
   scWrEnter,
   scWrLeave,
   scWrNote,
+  skipRegionClose,
+  skipRegionOpen,
   tyMembersMeet,
   writeBarredErr,
   writeLeavesLoopEntry,
   writeStorageTy,
 } from "./check_narrow_flow"
 import {
+  ArmPaths,
   crIsObj,
   crIsObjSet,
-  narClobPlace,
   narGuardSlot,
-  narIpAt,
-  pushScope,
   writeBarredByLoop,
 } from "./check_narrow_paths"
 import { armLit } from "./check_nj_join"
@@ -823,10 +818,7 @@ function checkLogicalBinNode(n: BinExpr, ix: i32): i32 {
   // The right side may not run, so its own writes narrow only inside its scope; the arm it
   // decides takes them back through `scWrFacts` (D2451), and below they meet the path that
   // skipped it (spec N4.2).
-  const paths = armPathsHere(ix)
-  pushScope(-1)
-  const lo = narClobPlace.length
-  const ipLo = narIpAt.length
+  const region = skipRegionOpen(ix)
   if cnames.length > 0 { applyNarrows(cnames, ctys) }
   scWrEnter(ix)
   const crt = checkNodeHook(n.binRight)
@@ -834,10 +826,7 @@ function checkLogicalBinNode(n: BinExpr, ix: i32): i32 {
   if cnames.length > 0 {
     crNoteRhsRetired(ix, n.binRight, cnames, ctys, npBase)
   }
-  armPathEnd(paths, lo, ipLo, T.frames.length, false)
-  popScope()
-  armPathSkip(paths)
-  armPathsClose(paths)
+  skipRegionClose(region)
   if !assignable(clt, TY_BOOL) || !assignable(crt, TY_BOOL) {
     // The void operand, when one is, is the side named, so its note describes that side.
     const vOp = if isVoidTy(clt) { n.binLeft } else if isVoidTy(crt) { n.binRight } else { -1 }
@@ -2646,18 +2635,10 @@ function checkBinExprNodeReal(n: BinExpr, ix: i32, ltOut: i32[]) {
   }
   ltOut.push(lt)
   // A `??` default may not run, so a write in it meets the path that skipped it (spec N4.2).
-  const coal = op == "??"
-  const paths = armPathsHere(ix)
-  if coal { pushScope(-1) }
-  const lo = narClobPlace.length
-  const ipLo = narIpAt.length
+  let region: ArmPaths | null = null
+  if op == "??" { region = skipRegionOpen(ix) }
   const rt = binCheckRightOperand(n, ix, op, lt, savedLbiTgt)
-  if coal {
-    armPathEnd(paths, lo, ipLo, T.frames.length, false)
-    popScope()
-    armPathSkip(paths)
-    armPathsClose(paths)
-  }
+  if region != null { skipRegionClose(region) }
   // `never` is a bottom: an operator over an operand no value has has none (D16006, D14420). A
   // short-circuit operator's right operand may not run, and a string concatenation already takes
   // `never` as a string, so neither is one.

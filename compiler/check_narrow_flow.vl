@@ -482,6 +482,7 @@ import {
   nfSlotsPush,
   npInsideBarrier,
   pathRetiredByAssign,
+  pushScope,
   reNpBases,
   reRdMarks,
   reScopeBases,
@@ -897,6 +898,8 @@ export function armPathsOpen(
     factPlace: [],
     factTy: [],
     factEnt: [],
+    openLo: -1,
+    openIp: -1,
     isLink: false,
     condIx: condIx,
   }
@@ -947,19 +950,44 @@ export function armPathEnd(
   return 0
 }
 
-// Adds the path that runs none of `a`'s arms, as an operator's short circuit does.
-export function armPathSkip(a: ArmPaths) {
+// Opens, in a scope of its own, the region of node `ix` that may not run: a short circuit's right
+// operand or a `?.` call's arguments. `skipRegionClose` joins its writes with the path skipping it.
+export function skipRegionOpen(ix: i32): ArmPaths {
+  const a = armPathsHere(ix)
+  pushScope(-1)
+  a.openLo = narClobPlace.length
+  a.openIp = narIpAt.length
+  return a
+}
+
+export function skipRegionClose(a: ArmPaths) {
+  armPathEnd(a, a.openLo, a.openIp, T.frames.length, false)
+  popScope()
   const end = narClobPlace.length
-  return armPathAdd(a, end, end, -1, false)
+  armPathAdd(a, end, end, -1, false)
+  return armPathsClose(a)
 }
 
 // Joins the writes of construct `a`'s paths below it (spec N4.2): each path that falls through
 // brings back what it retired in place, and the construct's rows compact to one per place joined.
 export function armPathsClose(a: ArmPaths) {
   let p = 0
+  let exits = false
   while p < a.undoLo.length {
-    if !a.exits[p] { narIpRedoArm(a.undoLo[p], a.undoHi[p]) }
+    if a.exits[p] {
+      exits = true
+    } else {
+      narIpRedoArm(a.undoLo[p], a.undoHi[p])
+    }
     p = p + 1
+  }
+  // A path's fact beside a path that exits is a post-guard rule's, which only an `if` has, so the
+  // paths start at the entry instead.
+  if exits {
+    a.factPath = []
+    a.factPlace = []
+    a.factTy = []
+    a.factEnt = []
   }
   const sumPlaces: i32[] = []
   const sumTys: i32[] = []
@@ -971,7 +999,7 @@ export function armPathsClose(a: ArmPaths) {
   return narCompactIf(a.clobMark, sumPlaces, sumTys, sumPrev, sumRet)
 }
 
-function armPathFacts(
+export function armPathFacts(
   a: ArmPaths,
   p: i32,
   places: i32[],

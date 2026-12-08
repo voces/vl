@@ -114,6 +114,7 @@ import { noteIntMatchHead } from "./check_match_heads"
 import {
   applyNarrows,
   armPathEnd,
+  armPathFacts,
   armPathsClose,
   armPathsHere,
   collectElseNarrows,
@@ -122,6 +123,7 @@ import {
   letWriteNarrowedStore,
   matchRestNarrows,
   matchValPatFact,
+  narKeysNowTys,
   operandDeclaredTy,
   popScope,
   tyMembersMeet,
@@ -412,7 +414,7 @@ function checkMatchIntArms(
     }
     if restNm.length > 0 {
       pushScope(-1)
-      applyNarrows(restNm, restTy)
+      matchArmNarrow(restNm, restTy)
     }
     const armTy = matchArmBodyTy(body)
     if restNm.length > 0 { popScope() }
@@ -759,7 +761,7 @@ function matchArmScopedBodyTy(
   const scoped = nmz.length > 0 || bindIx >= 0
   if scoped {
     pushScope(-1)
-    applyNarrows(nmz, tyz)
+    matchArmNarrow(nmz, tyz)
     checkMatchBindDecls(bindIx)
   }
   const armTy = matchArmBodyTy(n.matchBodies[bi])
@@ -1278,6 +1280,19 @@ function checkShapeMatchArms(n: MatchExpr, ix: i32): i32 {
 // The arm joins of the `match`es being checked, innermost last.
 let matchPaths: ArmPaths[] = []
 
+// The narrowing the next arm body is checked under, which starts that arm's path in the join.
+let matchArmFacts: i32[] = []
+let matchArmFactTys: i32[] = []
+let matchArmFactEnts: i32[] = []
+
+// Applies an arm's narrowing of `places` to `tys`, kept as the facts its path starts at.
+function matchArmNarrow(places: i32[], tys: i32[]) {
+  matchArmFactEnts = narKeysNowTys(places)
+  matchArmFacts = places
+  matchArmFactTys = tys
+  return applyNarrows(places, tys)
+}
+
 // The scrutinee of the `match` being checked, for a refusal that names it.
 let matchScrutNode = -1
 
@@ -1650,7 +1665,7 @@ function checkMatchLitUnionArms(
     }
     if restNm.length > 0 {
       pushScope(-1)
-      applyNarrows(restNm, restTy)
+      matchArmNarrow(restNm, restTy)
     }
     const armTy = matchArmBodyTy(body)
     if restNm.length > 0 { popScope() }
@@ -1730,18 +1745,20 @@ function matchArmBodyTy(body: i32): i32 {
   const lo = narClobPlace.length
   const ipLo = narIpAt.length
   const depth = T.frames.length + 1
+  const facts = matchArmFacts
+  const factTys = matchArmFactTys
+  const factEnts = matchArmFactEnts
+  matchArmFacts = []
+  matchArmFactTys = []
+  matchArmFactEnts = []
   const bare = !(nodeAt(body) is Block)
   if bare { pushScope(-1) }
   const bt = checkNodeHook(body)
   if bare { popScope() }
   if matchPaths.length > 0 {
-    armPathEnd(
-      matchPaths[matchPaths.length - 1],
-      lo,
-      ipLo,
-      depth,
-      stmtAlwaysExits(body),
-    )
+    const a = matchPaths[matchPaths.length - 1]
+    armPathFacts(a, a.lo.length, facts, factTys, factEnts)
+    armPathEnd(a, lo, ipLo, depth, stmtAlwaysExits(body))
   }
   valueArmAtSet(svArm)
   let armTy = bt
