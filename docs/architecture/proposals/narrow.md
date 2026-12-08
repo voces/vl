@@ -173,7 +173,8 @@ Gap: a literal-set `match` arm's fact ([S7.1](../../spec/statements.md#s7-1)) is
 coverage bitmaps (`compiler/check_match.vl:matchArmRemoved`,
 `compiler/check_narrow_flow.vl:matchRestNarrows`), not by the test rule over the arm's test; the
 residue fold deletes both, and the arm's fact becomes the test rule's holding side after the
-earlier tests' failing sides.
+earlier tests' failing sides. The test rule's `||` holding side gives no discriminant fact, so a
+multi-pattern arm is narrower than its `if` spelling until the one test rule composes `||`.
 
 Gap: an `if` keeps its post-guard leg (`compiler/check_node_rules.vl:ifTailApplyGuards`) as a
 second producer of the facts past an exiting path, selected by `ArmPaths.guarded`. The step routes

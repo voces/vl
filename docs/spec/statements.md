@@ -766,7 +766,7 @@ function f(c: M | Q | R): i32 {
 ```
 
 > Why: a `match` is an `if` chain over its arms ([narrowing.md §N4.2](narrowing.md#n4-2)), so an
-> arm reads what the matching `if` branch would. The door is one-way: the second example compiles,
+> arm reads what the matching `if` branch would. The door is one-way: the example above the refused one compiles,
 > and would be refused if an arm stopped reading the earlier arms' failing.
 
 <a id="s7-2"></a>**S7.2** The scrutinee is a union, an integer, a string or a `boolean` ([types.md §T3.2](types.md#t3-2)). A
