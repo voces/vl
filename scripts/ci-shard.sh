@@ -50,7 +50,6 @@ selfhost_native_align_test.ts 29.6
 vl_ratchet_hold_test.ts 15.1
 vl_compile_cache_test.ts 13.6
 vl_engine_test.ts 5.2
-vl_module_cache_test.ts 5
 vl_survey_regrade_port_test.ts 5
 vl_sweep_test.ts 5
 vl_render_parse_budget_test.ts 3.4
@@ -63,7 +62,6 @@ vl_seed_memo_test.ts 2
 vl_widen_hint_test.ts 2
 vl_lossless_recovery_test.ts 1.9
 vl_kind_ladder_test.ts 1.6
-vl_run_cache_test.ts 1.6
 vl_seed_size_test.ts 1.2
 vl_check_json_test.ts 1.1
 vl_getter_body_shape_test.ts 1.1

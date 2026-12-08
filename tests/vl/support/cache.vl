@@ -1,0 +1,128 @@
+// What the cache suites share: a spawn of the binary under test with a private `$VL_CACHE_DIR`, the
+// trace lines the host prints on stderr, and the files a cache leaves on disk.
+
+import { fail } from "std:test"
+import { getEnv } from "std:env"
+import { IoError, listDir, readFile } from "std:fs"
+import {
+  EnvOverride,
+  ProcessOutput,
+  runProgram,
+  runProgramWith,
+} from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { insert } from "std:array"
+import { endsWith, indexOfFrom, split, startsWith } from "std:str"
+import { env } from "./harness"
+
+// The seed cache every spawn shares: `$VL_SEED_CACHE_DIR`, else the host's default for this
+// process's environment, pinned so a test's private `$VL_CACHE_DIR` does not make each run recompile
+// the seed.
+export function seedCacheDir(): string {
+  const set = getEnv("VL_SEED_CACHE_DIR")
+  if set is string && set != "" { return set }
+  const xdg = getEnv("XDG_CACHE_HOME")
+  if xdg is string && xdg != "" { return xdg + "/vl/seed" }
+  const home = getEnv("HOME")
+  if home is string && home != "" { return home + "/.cache/vl/seed" }
+  fail("no seed cache: set $VL_SEED_CACHE_DIR, $XDG_CACHE_HOME or $HOME")
+}
+
+// One `name=value` edit; a null value removes the variable.
+export function set(name: string, value: string | null): EnvOverride {
+  return { name, value }
+}
+
+// Run the binary under test with `args` from `cwd` (null: this program's), caching under `cache`,
+// the cold-compile baseline (`$VL_NO_COMPILE_CACHE=1`) and the seed cache pinned, then `edits` (a
+// later edit of a name wins).
+export function runVl(
+  args: string[],
+  cwd: string | null,
+  cache: string,
+  edits: EnvOverride[],
+): ProcessOutput {
+  const all: EnvOverride[] = [
+    set("RUST_BACKTRACE", "0"),
+    set("VL_NO_COMPILE_CACHE", "1"),
+    set("VL_SEED_CACHE_DIR", seedCacheDir()),
+    set("VL_CACHE_DIR", cache),
+  ]
+  for e in edits { all.push(e) }
+  const r = runProgramWith(env("VL_BIN"), args, { cwd, stdin: null, env: all })
+  if r is ProcessOutput { return r }
+  fail("could not start " + env("VL_BIN") + ": " + r.msg)
+}
+
+export function text(b: u8[]): string { return decodeUtf8Lossy(b) }
+
+// The lines of `s` that start with `prefix`, the prefix removed.
+export function prefixed(s: string, prefix: string): string[] {
+  const out: string[] = []
+  for l in split(s, "\n") {
+    if startsWith(l, prefix) { out.push(l.slice(prefix.length, l.length)) }
+  }
+  return out
+}
+
+// `s` without its trailing `: <absolute path>` (a trace line names the file it read or wrote).
+export function dropPath(s: string): string {
+  const at = indexOfFrom(s, ": /", 0)
+  if at >= 0 { return s.slice(0, at) }
+  return s
+}
+
+// The sorted names in `dir` that end in `suffix`; empty when `dir` does not exist.
+export function names(dir: string, suffix: string): string[] {
+  const l = listDir(dir)
+  const out: string[] = []
+  if l is IoError { return out }
+  for n in l {
+    if endsWith(n, suffix) { out.push(n) }
+  }
+  return sortNames(out)
+}
+
+function sortNames(xs: string[]): string[] {
+  const out: string[] = []
+  for n in xs {
+    let at = out.length
+    while at > 0 && n < out[at - 1] { at = at - 1 }
+    out.insert(at, n)
+  }
+  return out
+}
+
+export function same(a: string[], b: string[]): boolean {
+  if a.length != b.length { return false }
+  for i in 0 until a.length {
+    if a[i] != b[i] { return false }
+  }
+  return true
+}
+
+export function readBytes(path: string): u8[] {
+  const b = readFile(path)
+  if b is IoError { fail("could not read " + path + ": " + b.msg) }
+  return b
+}
+
+export function sameBytes(a: u8[], b: u8[]): boolean {
+  if a.length != b.length { return false }
+  for i in 0 until a.length {
+    if a[i] != b[i] { return false }
+  }
+  return true
+}
+
+// Run `prog` with `args` and require exit 0; its stdout, trimmed of one trailing newline.
+export function must(prog: string, args: string[]): string {
+  const r = runProgram(prog, args)
+  if r is IoError { fail("could not start " + prog + ": " + r.msg) }
+  if r.code != 0 {
+    fail(prog + " " + args[0] + " exited \{r.code}: " + text(r.stderr))
+  }
+  const t = text(r.stdout)
+  if endsWith(t, "\n") { return t.slice(0, t.length - 1) }
+  return t
+}
