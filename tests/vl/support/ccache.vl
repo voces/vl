@@ -1,0 +1,133 @@
+// What the compile-cache suites share: a spawn with the compile cache on and traced, its program
+// and test files, and the entries it leaves in `<cache>/compile`.
+
+import { fail } from "std:test"
+import { getEnv } from "std:env"
+import { EnvOverride } from "std:process"
+import { endsWith, join, split, startsWith } from "std:str"
+import { scratchDir, writeOrFail } from "./harness"
+import { must, names, prefixed, runVl, set, text } from "./cache"
+
+export const PREFIX = "vl: compile cache "
+export const ARGS = "args "
+
+export type CRan = {
+  code: i32,
+  out: string,
+  err: string,
+  trace: string[],
+  args: string[],
+}
+
+export const NONE: EnvOverride[] = []
+
+// The `PATH` this suite's builds see: `$VL_BINARYEN` first when set, since the native shards have
+// no binaryen on `PATH` and that is their only one.
+export function buildPath(): string {
+  const b = getEnv("VL_BINARYEN")
+  const p0 = getEnv("PATH")
+  const p = if p0 is string { p0 } else { "" }
+  const head = if b is string && b != "" { b + ":" } else { "" }
+  return head + p
+}
+
+// The `wasm-opt` this suite's builds resolve: `$VL_WASM_OPT`, else the first on `PATH`; "" for none.
+export function realWasmOpt(): string {
+  const w = getEnv("VL_WASM_OPT")
+  if w is string && w != "" { return w }
+  for d in split(buildPath(), ":") {
+    if d != "" && fileThere(d + "/wasm-opt") { return d + "/wasm-opt" }
+  }
+  return ""
+}
+
+function fileThere(path: string): boolean {
+  const l = names(path.slice(0, lastSlash(path)), "")
+  const base = path.slice(lastSlash(path) + 1, path.length)
+  for n in l {
+    if n == base { return true }
+  }
+  return false
+}
+
+function lastSlash(p: string): i32 {
+  let i = p.length - 1
+  while i >= 0 && p[i] != 47 { i = i - 1 }
+  return i
+}
+
+// `vl <args>` from `cwd` with the cache on (`<cwd>/../cache`); an `extra` value of null removes the
+// variable (an empty `$VL_WASM_OPT` is a path, not unset).
+export function cc(args: string[], cwd: string, extra: EnvOverride[]): CRan {
+  const edits = [
+    set("VL_COMPILE_CACHE", "1"),
+    set("VL_NO_COMPILE_CACHE", "0"),
+    set("VL_COMPILE_CACHE_TRACE", "1"),
+    // An ambient verify adds `verified` lines to every trace; a case opts in itself.
+    set("VL_COMPILE_CACHE_VERIFY", "0"),
+    // A refusal printed with a backtrace is never stored; a case turns one on itself.
+    set("RUST_LIB_BACKTRACE", "0"),
+    set("NO_COLOR", "1"),
+    set("PATH", buildPath()),
+  ]
+  for e in extra { edits.push(e) }
+  const r = runVl(args, cwd, cwd + "/../cache", edits)
+  const err = text(r.stderr)
+  const trace: string[] = []
+  const argsLines: string[] = []
+  for l in prefixed(err, PREFIX) {
+    if startsWith(l, ARGS) {
+      argsLines.push(l.slice(ARGS.length, l.length))
+    } else {
+      trace.push(l)
+    }
+  }
+  return { code: r.code, out: text(r.stdout), err, trace, args: argsLines }
+}
+
+export const LIB = "export function twice(x: i32): i32 { return x * 2 }\n"
+export const MAIN = "import { twice } from \"./lib\"\nprint(twice(21))\n"
+export const TEST_A = "import { expect, it, toEqual } from \"std:test\"\nimport { twice } from \"./lib\"\nit(\"twice\", () => { expect(twice(2)).toEqual(4) })\n"
+export const TEST_B = "import { expect, it, toEqual } from \"std:test\"\nit(\"one\", () => { expect(1).toEqual(1) })\n"
+
+export const BUILD = ["build", "main.vl", "-o", "out.wasm"]
+
+export type CSetup = { tmp: string, p: string }
+
+// `<tmp>/p` holds the program and the test files; `<tmp>/cache` is the cache root.
+export function setupCc(name: string): CSetup {
+  const tmp = scratchDir("compile-cache-" + name)
+  const p = tmp + "/p"
+  must("mkdir", ["-p", p])
+  writeOrFail(p + "/lib.vl", LIB)
+  writeOrFail(p + "/main.vl", MAIN)
+  writeOrFail(p + "/a.test.vl", TEST_A)
+  writeOrFail(p + "/b.test.vl", TEST_B)
+  return { tmp, p }
+}
+
+// The `.m` and `.r` files under `<tmp>/cache/compile`, sorted.
+export function ccFiles(tmp: string): string[] {
+  const out: string[] = []
+  for n in names(tmp + "/cache/compile", "") {
+    if endsWith(n, ".m") || endsWith(n, ".r") { out.push(n) }
+  }
+  return out
+}
+
+// The first `.m` or `.r` (by `suffix`) under `<tmp>/cache/compile`.
+export function firstFile(tmp: string, suffix: string): string {
+  for n in ccFiles(tmp) {
+    if endsWith(n, suffix) { return n }
+  }
+  fail("no " + suffix + " file in " + tmp + "/cache/compile")
+}
+
+// What a check run shows a user: its exit code, stdout, and stderr without the trace.
+export function shownCc(r: CRan): string[] {
+  const rest: string[] = []
+  for l in split(r.err, "\n") {
+    if !startsWith(l, PREFIX) { rest.push(l) }
+  }
+  return ["\{r.code}", r.out, join(rest, "\n")]
+}
