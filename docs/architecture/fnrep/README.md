@@ -100,7 +100,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/check_fn_tag.vl:fnTagDecide`, through `ftTryComposed`: the check's tag decision of a
     set the composed facts name and leave closed, whose members are not all closed functions, and
     that has two members or more, or one member and either of two producer facts: called through a
-    place rooted at a hole parameter, which each caller's binding decides (`arrowComposedPerCaller`;
+    field or element of a hole parameter, which each caller's binding decides (`arrowComposedPerCaller`;
     a parameter whose type names a type parameter joins it once its declared type is what the
     root reads), or called at two
     signatures through a parameter (`arrowComposedMultiPar`).
