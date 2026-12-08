@@ -165,8 +165,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`viaMint` in `compiler/check_fn_tag.vl:fnTagDecide`); removed by the R3b follow-up that deletes
   it.
 - A set the composition cannot follow (a lost member, an argument with a pending part, a callee
-  the binding types at no set, a member result its arguments leave open) is left open and decided
-  after the elaboration.
+  the binding types at no set, a member result its arguments leave open, a hole function handed as
+  an argument, which each member instances apart) is left open and decided after the elaboration.
 - Legacy: a set handed to a parameter that the composed facts do not own is asked again as the
   check's retry with no call facts (`compiler/check_fn_tag.vl:ftTry`), a co-decider no verifier
   holds to facts, open sets included; deleted with R3b's completion.
