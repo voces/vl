@@ -5,7 +5,9 @@
 **Status:** planned. The declaration half is built (slice 1a): every construct parses and
 formats, a shape function is found and its declaration checked, and every reference to one is
 refused as not built yet. The record under construction over a closed record type is checked
-(slice 1b) and lowered by the IR builder (slice 1b-2). The staging paths, and the slice that
+(slice 1b) and lowered by the IR builder (slice 1b-2). A shape function whose own constructs
+are type matches and type tests over an unbounded type parameter is checked at its template
+(slice 1c-1, the check's first half). The staging paths, and the slice that
 removes each, are under [Staging](#staging).
 
 **Invariant.** A shape function's nodes are typed once, at its template, and every per-call fact
@@ -81,11 +83,15 @@ Complete programs, their output, the refusals and what each call compiles to:
     members, operators and calls resolve through the bound. Outside every arm, and for a walk name
     outside a match on it, the type is opaque: a value of it is only delivered, compared with
     `null`, or passed to a function. No node is typed per call.
-  - What cannot be decided at the template is recorded as an **obligation** in its own store, keyed
-    per (arm, branch, walk or function body, relation). That covers a lower-bound delivery into a
-    type parameter, a walk name or an `infer` name (`""` into `T`), and a call to a shape function
-    at a type built from those names. An obligation is conjunctive under its arm. It is not one of
-    the upper-bound shapes a hole's demands accumulate (`compiler/check_demands.vl:holeDemandOk`).
+  - What cannot be decided at the template is recorded as an **obligation**, keyed per (arm,
+    branch, walk or function body, relation). That covers a lower-bound delivery into a type
+    parameter, a walk name or an `infer` name (`""` into `T`), and a call to a shape function at a
+    type built from those names. An obligation is conjunctive under its arm. Its store is the
+    check's deferred-constraint log (`compiler/check_iface.vl`), whose rows a call re-asks for its
+    callee: a row recorded inside a type-match arm or type-test branch is owned by that arm
+    (`bndArmStack`), so no call re-asks it, and the discharge asks it for the arm an instance
+    takes. It is not one of the upper-bound shapes a hole's demands accumulate
+    (`compiler/check_demands.vl:holeDemandOk`).
   - A bounded match or chain ([T9.13](../../spec/functions.md#t9-13)) is decided here completely,
     once per member, so it records no obligation.
   - A record under construction is a `let` with an assigned set per field, kept by the definite
@@ -177,6 +183,11 @@ Complete programs, their output, the refusals and what each call compiles to:
 - `compiler/check_shape_decl.vl:shapeDeclsDetach`: the subjects, shape-ness, the declaration
   rules and the refusals, once per check before any pass reads a body.
 - `compiler/check_shape_decl.vl:shapeRefsRefuse`: the refusals it found, raised on each pass.
+- `compiler/ast.vl:shapeTyTestAt`: whether a `MatchExpr` or `IsExpr` is a type match or type
+  test, the one test every pass reads to treat its subject as a type.
+- `compiler/check_shape_tpl.vl`: a type match and a type test checked at the template
+  (`checkShapeMatch`, `checkShapeTest`), and each arm entered as the owner of its obligations
+  (`shapeArmEnter`).
 - `compiler/check_rec_cons.vl:recConsDeclare`: a record under construction, at its `let`; its
   per-field state is ids in the check's definite assignment (`compiler/check_definite.vl`).
 - `compiler/check_rec_cons.vl:recConsSettle`: its refusals, once, at `checkProgram`'s one exit.
@@ -186,7 +197,9 @@ Complete programs, their output, the refusals and what each call compiles to:
 
 Slice 1a builds the declaration half only. Each path below exists so that no later pass meets a
 construct it cannot build, and each goes with the slice named:
-- **The detach**, removed by 1c, when a template is checked once and discharged at each call:
+- **The detach**, for a shape function with a walk, an `infer` pattern or a bounded subject of
+  its own, removed by 1c-2 and the T9.13 PR; one whose own constructs are type matches and tests
+  over an unbounded type parameter is checked at its template (1c-1):
   - a function with a match, test or walk of its own keeps a stub body, so no pass reads its own;
   - a result it leaves out stands in as its first type parameter, so a call adds no refusal of
     its own;
@@ -213,7 +226,10 @@ construct it cannot build, and each goes with the slice named:
     … function f() { return p.y }`) traps on the unbuilt record's null, with no sentence that
     names the binding.
 - **Hidden errors.** A detached body's ordinary errors, an undeclared name or a wrong
-  delivery, are not reported until 1c checks the template.
+  delivery, are not reported until 1c-2 checks the template.
+- **No arm bound yet.** Inside an arm a tested `T` stays unbounded, so a member or operator
+  on `x: T` there is a hole demand the arm owns, an obligation, rather than resolved through the
+  pattern as T9.11's upper bound; the discharge is not built yet, so it is not asked.
 - **A second reader of type names**, removed by 1c: a bound is read as a union through the
   program's `type N = …` declarations by name (`shapeAliases`), where 1c reads the bound type
   the check resolved.
