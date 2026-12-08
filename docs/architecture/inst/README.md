@@ -188,12 +188,16 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
   by FNREP R4. An untagged set and a call inside an instance still key at the argument's own open
   type.
 - Legacy: a `let` whose instance's tag decision types it at a function set where its template has
-  a variable it shares with its seed, whole or in an element or field (an un-annotated copy of a
-  parameter, a literal over one, or an annotation another value overrides), carries its instance
-  type as a storage entry of the instance key, outside the key's identity
-  (`compiler/emit_elab.vl:elabLetSets`, written where `elabOneAt` banks the instance's types);
-  removed by FNREP R4 with `$fs`. A binding typed structurally (a hole function's own type) has no
-  variable there and takes no entry.
+  a variable it shares with its seed, there or under it through a nullable's inner type, an
+  element, a map value or a field, four levels at most (an un-annotated copy of a parameter, a
+  literal over one, or an annotation another value overrides), carries its instance type as a
+  storage entry of the instance key, outside the key's identity (`compiler/emit_elab.vl:elabLetSets`,
+  written where `elabOneAt` banks the instance's types); removed by FNREP R4 with `$fs`. A binding
+  typed structurally (a hole function's own type), or whose variable sits above the set (`let r =
+  a` with `a` holding a record of a set), has no variable at the set and takes no entry; a union is
+  not walked. The slot facts (`compiler/emit_elab.vl:elabSlotTys`, read by `elabSlotTyAt`, an
+  instance's fact else the program's) are a second producer of a `let`'s closed type at an instance
+  for the legacy emitters; they go with the holder storage tables in FNREP R4.
 - A copy of a declaration that binds nothing has no key where no root walk keyed a call to it,
   and its slot builds mono's clone. Keying it waits on lifting mono's copy decision
   (`compiler/emit_mono.vl:monoMakeInstanceGo`, which reads pins under the instance being walked)
