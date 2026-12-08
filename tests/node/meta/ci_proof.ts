@@ -55,7 +55,6 @@ const LOCAL: Record<string, string> = {
 const CI_RUNS: Record<string, string[]> = {
   "ci-native": [
     "bash scripts/ci-shard.sh native ${{ matrix.shard }} 2",
-    "bash scripts/ci-shard.sh release ${{ matrix.shard }} 1",
   ],
   "tsc": [
     "run: node_modules/.bin/tsc -p tsconfig.json && node_modules/.bin/tsc -p lsp/tsconfig.json",
@@ -182,20 +181,13 @@ test("ci-proof: each covered row's command is one ci.yml runs on the restored se
       }
     }
   }
-  // gate.sh's ci-native row and its two own-row scans are the native and release shards'
+  // gate.sh's ci-native row and its two own-row scans are the native shards'
   // files: run the shard script for every shard and compare with gate.sh's own glob.
   const shards: string[] = [];
   for (let k = 1; k <= 7; k++) {
     shards.push(
       ...lines(
         sh(ROOT, `bash scripts/ci-shard.sh native ${k} 7`).replace(/ /g, "\n"),
-      ),
-    );
-  }
-  for (let k = 1; k <= 4; k++) {
-    shards.push(
-      ...lines(
-        sh(ROOT, `bash scripts/ci-shard.sh release ${k} 4`).replace(/ /g, "\n"),
       ),
     );
   }
