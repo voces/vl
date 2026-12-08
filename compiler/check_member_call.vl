@@ -99,6 +99,7 @@ import {
   instFreshSwap,
   solvePlain,
   storageHolderSlot,
+  storePinTy,
 } from "./check_assignable"
 import { IV_UFCS, callBindNote, instVecNoteNever } from "./check_bind_rows"
 import {
@@ -1331,15 +1332,21 @@ function checkListPushArgs(
       // un-annotated lambda infers `n` instead of erroring (mirrors the `.map`/`.filter`
       // seeding). A non-function element / non-lambda arg is left untouched by `seedExpected`.
       if !tyElemOpen(rt) { seedExpected(margs[mi], tyElemOf(rt)) }
-      const pat0 = checkNodeHook(margs[mi])
-      const pat = if tyElemOpen(rt) { storageHolderSlot(margs[mi], pat0) } else { pat0 }
+      const pat = checkNodeHook(margs[mi])
       // The first `.push(v)` on a bare empty `[]` pins its element type to `typeof v` in
       // place — the usage-driven inference that resolves an un-annotated `const xs = []`; a later conflicting push is then a clean type error.
       if tyElemOpen(rt) { calleeWritePrePin(recvTy, pat) }
       if tyElemOpen(rt) {
         tyPinElem(
           rt,
-          cnhPinTy(nullReadHoleTy(margs[mi], pat), ix, recvIx, false, false),
+          storePinTy(
+            margs[mi],
+            nullReadHoleTy(margs[mi], pat),
+            ix,
+            recvIx,
+            false,
+            false,
+          ),
         )
         numSlotStamp(margs[mi], pat, tyElemOf(rt))
         // The first value is delivered at the slot it pinned, as a later one is (D16360).
@@ -1359,7 +1366,11 @@ function checkListPushArgs(
           && pv is TyArray
           && !tyElemOpen(pv)
         ) {
-          tyPinElem(slot, tyElemOf(pv))
+          const pb = tyAt(storageHolderSlot(margs[mi], pat))
+          tyPinElem(
+            slot,
+            if pb is TyArray { tyElemOf(pb) } else { tyElemOf(pv) },
+          )
         }
         // The pushed value's own open holes pin from the element slot — the same rule
         // `.set` / `m[k] = v` / `xs = e` apply at their own store positions.
@@ -1804,8 +1815,7 @@ function memberCallMapTy(
       // contextual steps `xs.push(v)` and `m[k] = v` take: `seedExpected` first, then the
       // expression-aware `assignableExpr` — the one home the assignment path also calls, so `.set` and `m[k] = v` cannot drift apart.
       if !tyValOpen(rt) { seedExpected(margs2[1], tyValOf(rt)) }
-      const v00 = checkNodeHook(margs2[1])
-      const v0 = if tyValOpen(rt) { storageHolderSlot(margs2[1], v00) } else { v00 }
+      const v0 = checkNodeHook(margs2[1])
       narPinWriteAt(recvTy, ix)
       if tyKeyOpen(rt) {
         tyPinKey(rt, widenLitTy(k0))
@@ -1837,7 +1847,8 @@ function memberCallMapTy(
       if tyValOpen(rt) {
         tyPinVal(
           rt,
-          cnhPinTy(
+          storePinTy(
+            margs2[1],
             nullReadHoleTy(margs2[1], v0),
             ix,
             recvIx,
