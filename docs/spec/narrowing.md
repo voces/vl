@@ -344,6 +344,7 @@ function h(x: i32 | null, c: boolean): i32 {
 
 ```vl
 import { panic } from "std:panic"
+
 function k(x: i32 | null, y: string | null): i32 {
   x != null || panic("no")
   y ?? panic("no")
