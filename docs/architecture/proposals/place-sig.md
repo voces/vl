@@ -173,8 +173,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
    arms that replace a set:
    - the co-producers `compiler/check_callee.vl:callFnValueDecls` and its target walks, the set
      half of `compiler/check_fn_tag.vl:fnTagDecide`, and `compiler/check_elab_cap.vl:elabFnSetOf`
-     and its readers in the emitter and instance keys, the elaboration's instancing of a set call's
-     members, and `compiler/check_arrow_facts.vl:arrowRowFacts`'s list-element members;
+     and its readers in the emitter and instance keys, and the elaboration's instancing of a set
+     call's members;
    - the `holeSlot*` lifts and judges, `compiler/check_relate_core.vl:holeLetJudge`'s capture
      deferral, and `compiler/check_write_scan.vl:cwFvAddValue`'s value-shape whitelist;
    - the "must return one type" refusal (`compiler/check_relate_core.vl:holeLetDisagreeMsg`).
