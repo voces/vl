@@ -50,11 +50,9 @@ vl_invalid_module_types_test.ts 37
 selfhost_native_align_test.ts 29.6
 vl_distilled_tools_test.ts 24
 vl_capability_probes_port_test.ts 19
-selfhost_native_release_bce_test.ts 16.8
 vl_capability_matrix_test.ts 15.7
 vl_ratchet_hold_test.ts 15.1
 vl_compile_cache_test.ts 13.6
-selfhost_native_release_multivalue_test.ts 12.6
 vl_plumb_shape_port_test.ts 10
 vl_check_fix_test.ts 6.6
 vl_memarg_offset_test.ts 6.3
@@ -70,7 +68,6 @@ vl_capability_matrix_port_test.ts 3.2
 vl_shared_memory_test.ts 3.1
 selfhost_native_opt_test.ts 3
 vl_perf_tools_test.ts 3
-selfhost_native_release_escape_test.ts 2.9
 vl_seed_provenance_test.ts 2.1
 vl_check_dir_test.ts 2
 vl_match_br_table_test.ts 2
