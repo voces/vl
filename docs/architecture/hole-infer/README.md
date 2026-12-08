@@ -153,7 +153,8 @@ still answer part of a hole's type.
   values seeded below it as one seed. A declared type parameter beside literals is their written
   union of the parameter and each literal's width at it (`HD_LITW`, `dst`,
   `compiler/check_num_adopt.vl:numLitParamJoin`), which re-joins at each pin as T3.6 joins the
-  literal there; a list literal of one parameter and bare numeric literals is written so. Not yet
+  literal there; a list literal of one parameter, declared or the body's own parameter hole,
+  and bare numeric literals is written so. Not yet
   one: a join whose non-literal values are two holes, such a join beside a second hole arm, beside
   a recursive call's result; a declared parameter's value `if`, `match`, `??` and multi-`return`
   joins with a literal, a list of two parameters and a literal, and a list element that is itself
