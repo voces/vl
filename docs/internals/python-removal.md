@@ -71,8 +71,8 @@ sed and awk, and `seed-sections.sh` calls `scripts/perf/seed-sections.vl`.
 | --- | --- | --- | --- | --- |
 | `scripts/check-filed-witnesses.py` | 712 | T | tests/vl_check_codegen_test.ts tests/vl_check_filed_witnesses_test.ts (+3) | deleted: `scripts/check-filed-witnesses.vl`; its test pins the report |
 | `scripts/codemods/label-at.py` | 322 | T | tests/vl_label_codemod_test.ts | done: `scripts/codemods/label-at.vl`, the `.py` deleted; `tests/vl_label_codemod_test.ts` runs the port |
-| `scripts/day-one/modules.py` | 552 | T | tests/vl_day_one_sampler_test.ts | done: deleted; `scripts/day-one/modules.vl`, matched by sample.vl's byte-identical runs |
-| `scripts/day-one/sample.py` | 657 | T | tests/vl_day_one_sampler_test.ts | done: deleted; `scripts/day-one/sample.vl` matched its stdout, `--json` and JSONL byte for byte (sample, `--report`, `--control`, `--replay`, `--axis`, `--exclude`), and `tests/vl_day_one_sampler_test.ts` runs it |
+| `scripts/day-one/modules.py` | 552 | T | tests/vl-scripts/day_one_sampler.test.vl | done: deleted; `scripts/day-one/modules.vl`, matched by sample.vl's byte-identical runs |
+| `scripts/day-one/sample.py` | 657 | T | tests/vl-scripts/day_one_sampler.test.vl | done: deleted; `scripts/day-one/sample.vl` matched its stdout, `--json` and JSONL byte for byte (sample, `--report`, `--control`, `--replay`, `--axis`, `--exclude`), and `tests/vl-scripts/day_one_sampler.test.vl` runs it |
 | `scripts/emitter-state-audit.py` | 238 | T | tests/vl_emitter_state_audit_test.ts | done: `scripts/emitter-state-audit.vl`, output byte-identical to the Python's (default and `--names`) and now the L7 `emitter state budget` ratchet; the `.py` is deleted |
 | `scripts/goal-scoreboard.py` | 273 | T | tests/vl_invalid_module_position_test.ts tests/vl_live_sites_test.ts | done: `scripts/goal-scoreboard.vl`, pinned by `tests/vl_goal_scoreboard_test.ts`; the `.py` is deleted |
 | `scripts/inventory/ls.py` | 200 | T | tests/vl-scripts/inventory_rows.test.vl | deleted: `scripts/inventory/ls.vl`, graded beside it flag by flag |
@@ -156,7 +156,7 @@ sed and awk, and `seed-sections.sh` calls `scripts/perf/seed-sections.vl`.
 | `bench/strings/substr-search/main.py` | 41 | D | bench/run.sh bench/README.md | done: deleted with the CPython column (`bench/run.sh`, `bench/README.md`, `bench/results/`) |
 | `bench/strings/token-count/main.py` | 58 | D | bench/run.sh bench/README.md | done: deleted with the CPython column (`bench/run.sh`, `bench/README.md`, `bench/results/`) |
 | `scripts/day-one/file_row.py` | 160 | D | scripts/day-one/README.md | done: deleted; `scripts/day-one/file_row.vl` matched its draft except the regenerate line now naming `sample.vl` |
-| `scripts/day-one/minimise.py` | 258 | D | scripts/day-one/README.md | done: deleted; `scripts/day-one/minimise.vl` (library `reduce.vl`) matched it on every hit kind it could run, and ablates the `imports_pair` hits it crashed on; pinned by `tests/vl_day_one_sampler_test.ts` |
+| `scripts/day-one/minimise.py` | 258 | D | scripts/day-one/README.md | done: deleted; `scripts/day-one/minimise.vl` (library `reduce.vl`) matched it on every hit kind it could run, and ablates the `imports_pair` hits it crashed on; pinned by `tests/vl-scripts/day_one_sampler.test.vl` |
 | `scripts/emit-refusal-sites.py` | 226 | D | CLAUDE.md scripts/capability-probes/README.md | done: `scripts/emit-refusal-sites.vl`, the `.py` deleted; `tests/vl_emit_refusal_sites_test.ts` pins the Python's output on a fixture tree |
 | `scripts/gen-atomic-cases.py` | 291 | D | doc tool (+4) | done: `scripts/gen-atomic-cases.vl` over `scripts/lib/wasm-cases.vl`, the `.py` deleted; `tests/vl-scripts/gen_cases.test.vl` |
 | `scripts/gen-conv-cases.py` | 398 | D | doc tool (+4) | done: `scripts/gen-conv-cases.vl`, the `.py` deleted; `tests/vl-scripts/gen_cases.test.vl` |
