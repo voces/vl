@@ -122,6 +122,7 @@ import {
   isOperandAtStorage,
   letWriteNarrowedStore,
   matchRestNarrows,
+  matchScrutNarrows,
   matchValPatFact,
   narKeysNowTys,
   operandDeclaredTy,
@@ -349,11 +350,15 @@ function checkMatchIntArms(
   const mValTys: i32[] = []
   const join = matchJoinBegin(ix)
   const nArms = n.matchArmStart.length
+  // The arm that first took each member of the set, and `null`, or -1; none where the scrutinee
+  // is no place an arm's fact could narrow.
+  const owner: i32[] = []
+  if setKeys.length > 0 && matchScrutNarrows(n.matchScrut) {
+    for k in setKeys { owner.push(-1) }
+  }
+  let nulOwner = -1
   let ai = 0
   while ai < nArms {
-    const prior: boolean[] = []
-    for k in setKeys { prior.push(claimed.has(k)) }
-    const nulPrior = nulCovered
     const badPrior = sawBadPat
     let pj = 0
     while pj < n.matchArmCount[ai] {
@@ -405,17 +410,20 @@ function checkMatchIntArms(
     const body = n.matchBodies[ai]
     const restNm: i32[] = []
     const restTy: i32[] = []
-    if setKeys.length > 0 && sawBadPat == badPrior {
-      const now: boolean[] = []
-      for k in setKeys { now.push(claimed.has(k)) }
+    if owner.length > 0 && sawBadPat == badPrior {
+      let k = 0
+      while k < owner.length {
+        if owner[k] < 0 && claimed.has(setKeys[k]) { owner[k] = ai }
+        k = k + 1
+      }
+      if nulOwner < 0 && nulCovered { nulOwner = ai }
       const removed = matchArmRemoved(
         setTys,
-        prior,
-        now,
+        owner,
+        ai,
         ai == wildArm,
         setNul,
-        nulPrior,
-        nulCovered,
+        nulOwner,
       )
       matchRestNarrows(n.matchScrut, removed, restNm, restTy)
     }
@@ -1554,23 +1562,22 @@ function matchWildLastAt(n: MatchExpr, ai: i32, wildArm: i32) {
   }
 }
 
-// The members of literal set `memTys` an arm's path does not take, which its fact removes from the
-// scrutinee (spec S7.1): those an earlier arm took (`prior`) and, but for a `_` arm, those it does
-// not name (`now`); `null` alike where `nul`. Empty when the arm takes nothing.
+// The members of literal set `memTys` arm `ai`'s path does not take, which its fact removes from
+// the scrutinee (spec S7.1): those another arm took first (`owner`) and, but for a `_` arm, those
+// it does not name; `null` alike where `nul`. Empty when the arm takes nothing.
 function matchArmRemoved(
   memTys: i32[],
-  prior: boolean[],
-  now: boolean[],
+  owner: i32[],
+  ai: i32,
   wild: boolean,
   nul: boolean,
-  nulPrior: boolean,
-  nulNow: boolean,
+  nulOwner: i32,
 ): i32[] {
   const out: i32[] = []
   let took = false
   let i = 0
-  while i < memTys.length && i < prior.length {
-    if !prior[i] && (wild || now[i]) {
+  while i < memTys.length && i < owner.length {
+    if owner[i] == ai || (wild && owner[i] < 0) {
       took = true
     } else {
       out.push(memTys[i])
@@ -1578,7 +1585,11 @@ function matchArmRemoved(
     i = i + 1
   }
   if nul {
-    if !nulPrior && (wild || nulNow) { took = true } else { out.push(TY_NULL) }
+    if nulOwner == ai || (wild && nulOwner < 0) {
+      took = true
+    } else {
+      out.push(TY_NULL)
+    }
   }
   return if took { out } else { [] }
 }
@@ -1610,11 +1621,16 @@ function checkMatchLitUnionArms(
   const mValArms: i32[] = []
   const mValTys: i32[] = []
   const join = matchJoinBegin(ix)
+  // The arm that first took each member, and `null`, or -1, as `checkMatchIntArms` keeps them.
+  const owner: i32[] = []
+  let memTys: i32[] = []
+  if matchScrutNarrows(n.matchScrut) {
+    memTys = matchLitSetTys(st, "str")
+    for c in covered { owner.push(-1) }
+  }
+  let nulOwner = -1
   let ai = 0
   while ai < n.matchArmStart.length {
-    const prior: boolean[] = []
-    for c in covered { prior.push(c == 1) }
-    const nulPrior = nulCovered
     const badPrior = sawBadPat
     // Patterns of arm `ai`.
     let pj = 0
@@ -1679,17 +1695,20 @@ function checkMatchLitUnionArms(
     const body = n.matchBodies[ai]
     const restNm: i32[] = []
     const restTy: i32[] = []
-    if sawBadPat == badPrior {
-      const now: boolean[] = []
-      for c in covered { now.push(c == 1) }
+    if owner.length > 0 && sawBadPat == badPrior {
+      let k = 0
+      while k < owner.length {
+        if owner[k] < 0 && covered[k] == 1 { owner[k] = ai }
+        k = k + 1
+      }
+      if nulOwner < 0 && nulCovered { nulOwner = ai }
       const removed = matchArmRemoved(
-        matchLitSetTys(st, "str"),
-        prior,
-        now,
+        memTys,
+        owner,
+        ai,
         ai == wildArm,
         nulLit,
-        nulPrior,
-        nulCovered,
+        nulOwner,
       )
       matchRestNarrows(n.matchScrut, removed, restNm, restTy)
     }
