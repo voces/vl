@@ -1,0 +1,782 @@
+// The memarg offset reaches the instruction (simd-design.md §G1 "Offsets").
+//
+// A memory intrinsic's offset form (`__load_i64__(p, 16)`) writes its offset into the access's
+// memarg, and the compiler moves a constant part of an ordinary address there itself only where
+// the i32 add provably cannot wrap. The fixtures under tests/cases/intrinsics/memarg-offset-*
+// grade the VALUES; this reads the disassembly, at no rung and at `-O`, since a value cannot tell
+// `offset=16` from an `i32.add` of 16. Also `--low-memory-unused[=<bytes>]`: the fold below the
+// promised size, its value equivalence, its refusals, trivial accessors folded like the offset
+// form, and traps that stay traps.
+//
+// The I8 holdout list names no case of this file (`scripts/ir-i8-census/holdouts/`), so the
+// holdout wrapper the TS suite used is not carried.
+
+import { fail, it } from "std:test"
+import { IoError, writeTextFile } from "std:fs"
+import { endsWith, join, split, startsWith } from "std:str"
+import { decodeUtf8Lossy } from "std:utf8"
+import { binaryen, env, runIn, scratchDir } from "../vl/support/harness"
+import { count, dis as disFile } from "./support/dis"
+
+type Ran = { code: i32, out: string }
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function write(path: string, t: string) {
+  if writeTextFile(path, t) is IoError { fail("could not write " + path) }
+}
+
+// `vl <args>` with binaryen's tools in its environment; its exit code and stdout + stderr.
+function vl(dir: string, args: string[]): Ran {
+  const argv = [
+    "env",
+    "VL_WASM_OPT=" + binaryen("wasm-opt"),
+    "VL_WASM_DIS=" + binaryen("wasm-dis"),
+    env("VL_BIN"),
+  ]
+  for a in args { argv.push(a) }
+  const r = runIn(dir, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// `<dir>/<name>.vl` built with `rung` and disassembled.
+function dis(dir: string, name: string, rung: string[]): string {
+  return disFile(dir, name, dir + "/" + name + ".vl", join(rung, ""), rung)
+}
+
+// Build `<dir>/<src>.vl` to `<dir>/<out>.wasm` with `rung`, run it; fails when either does not
+// exit 0, else the run's output.
+function buildRun(
+  dir: string,
+  src: string,
+  out: string,
+  rung: string[],
+): string {
+  const wasm = dir + "/" + out + ".wasm"
+  const argv = ["build", src, "-o", wasm, "--compiler", env("VL_COMPILER_WASM")]
+  for f in rung { argv.push(f) }
+  const b = vl(dir, argv)
+  if b.code != 0 { fail("build " + join(rung, " ") + ": " + b.out) }
+  const r = vl(dir, ["run", wasm])
+  if r.code != 0 {
+    fail("run " + join(rung, " ") + ": exit \{r.code}: " + r.out)
+  }
+  return r.out
+}
+
+// The function bodies of a disassembly, without the module's own name for anything.
+function bodies(wat: string): string {
+  const keep: string[] = []
+  for l in split(wat, "\n") {
+    if startsWith(l, " (export")
+      || startsWith(l, " (type")
+      || startsWith(l, " (memory")
+      || startsWith(l, " (import")
+      || startsWith(l, " (global")
+      || startsWith(l, " (data") {
+      continue
+    }
+    keep.push(l)
+  }
+  return join(keep, "\n")
+}
+
+type Case = { name: string, prog: string[], want: string[], notWant: string[] }
+
+const CASES: Case[] = [
+  {
+    name: "explicitLoad",
+    prog: [
+      "function f(p: i32) { return __load_i64__(p, 16) }",
+      "print(f(__load_i32__(0)))",
+    ],
+    want: ["i64.load offset=16"],
+    notWant: [],
+  },
+  {
+    name: "explicitStore",
+    prog: [
+      "function f(p: i32, v: i32) { __store_i32__(p, 8, v) }",
+      "f(__load_i32__(0), 1)",
+    ],
+    want: ["i32.store offset=8"],
+    notWant: [],
+  },
+  {
+    name: "constOffset",
+    prog: [
+      "function f(p: i32) { return __load_f64__(p, D + 8) }",
+      "print(f(__load_i32__(0)))",
+    ],
+    want: ["f64.load offset=201326600"],
+    notWant: [],
+  },
+  {
+    name: "largest",
+    prog: [
+      "function f(p: i32) { return __load_u8__(p, 4294967295) }",
+      "print(f(__load_i32__(0)))",
+    ],
+    want: ["i32.load8_u offset=4294967295"],
+    notWant: [],
+  },
+  {
+    name: "vector",
+    prog: [
+      "function f(p: i32) { __store_v128__(p, 32, __load_v128__(p, 16)) }",
+      "f(__load_i32__(0))",
+    ],
+    want: ["v128.load offset=16", "v128.store offset=32"],
+    notWant: [],
+  },
+  {
+    name: "atomic",
+    prog: [
+      "function f(p: i32) { return __atomic_rmw_cmpxchg_i64__(p, 24, 0 as i64, 1 as i64) }",
+      "print(f(__load_i32__(0)))",
+    ],
+    want: ["i64.atomic.rmw.cmpxchg offset=24"],
+    notWant: [],
+  },
+  // `(x & 1023) * 8` is at most 8184, so `D + (x & 1023) * 8` never wraps and D moves.
+  {
+    name: "provedFold",
+    prog: [
+      "function f(x: i32) { return __load_i64__(D + (x & 1023) * 8) }",
+      "print(f(__load_i32__(0)))",
+    ],
+    want: ["i64.load offset=201326592"],
+    notWant: [],
+  },
+  // `x * 8` is unbounded, so the add can wrap and must stay an add.
+  {
+    name: "unprovedStays",
+    prog: [
+      "function f(x: i32) { return __load_i64__(D + x * 8) }",
+      "print(f(__load_i32__(0)))",
+    ],
+    want: ["i64.load\n"],
+    notWant: ["offset="],
+  },
+]
+
+it("the offset form and the proved fold write the memarg", () => {
+  const dir = scratchDir("mo-offset")
+  for c in CASES {
+    const lines = ["const D = 0x0c000000"]
+    for l in c.prog { lines.push(l) }
+    write(dir + "/" + c.name + ".vl", join(lines, "\n") + "\n")
+    for rung in [[], ["-O"]] {
+      const wat = dis(dir, c.name, rung)
+      for w in c.want {
+        if count(wat, w) < 1 {
+          fail(
+            c.name + " " + join(rung, " ") + ": want `" + w + "`, got\n" + wat,
+          )
+        }
+      }
+      for w in c.notWant {
+        if count(wat, w) > 0 {
+          fail(
+            c.name + " " + join(rung, " ") + ": want no `" + w + "`, got\n" + wat,
+          )
+        }
+      }
+    }
+  }
+})
+
+// `--low-memory-unused` is opt-in: with it, `-O` folds `p + 16` (an add that may wrap, so the
+// compiler leaves it) into the offset; without it, the add stays. Alone it is a usage error.
+it(
+  "--low-memory-unused folds a small added constant at -O only when asked",
+  () => {
+    const dir = scratchDir("mo-lmu")
+    write(
+      dir + "/lmu.vl",
+      "function f(p: i32) { return __load_i32__(p + 16) }\nprint(f(__load_i32__(0)))\n",
+    )
+    const off = dis(dir, "lmu", ["-O"])
+    if count(off, "offset=16") != 0 { fail("-O alone folded the add:\n" + off) }
+    const on = dis(dir, "lmu", ["-O", "--low-memory-unused"])
+    if count(on, "i32.load offset=16") != 1 {
+      fail("-O --low-memory-unused did not fold:\n" + on)
+    }
+    const bare = vl(
+      dir,
+      [
+        "build",
+        dir + "/lmu.vl",
+        "-o",
+        dir + "/x.wasm",
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+        "--low-memory-unused",
+      ],
+    )
+    if bare.code != 2 { fail("want exit 2 without -O, got \{bare.code}") }
+  },
+)
+
+// PL-061: under the promise, an i64 address `(p + C) as% i32` takes C as its memarg offset the way
+// `p as% i32` with an explicit offset does, and so does an i32 `q + C`. The fold stops at the
+// promise's size: C plus the access's offset has to be below it.
+it(
+  "--low-memory-unused[=<bytes>] folds `p + C` below the promised size",
+  () => {
+    const dir = scratchDir("mo-sized")
+    write(
+      dir + "/f.vl",
+      "export function f(p: i64): i64 { return __load_i64__((p + 32) as% i32) }\n",
+    )
+    write(
+      dir + "/g.vl",
+      "export function f(p: i64): i64 { return __load_i64__(p as% i32, 32) }\n",
+    )
+    for rung in [["-O", "--low-memory-unused"], ["-O", "--low-memory-unused=65536"]] {
+      const f = bodies(dis(dir, "f", rung))
+      const g = bodies(dis(dir, "g", rung))
+      if f != g {
+        fail(
+          join(rung, " ")
+            + ": `(p + 32) as% i32` is not the offset form:\n"
+            + f
+            + "\nwant\n"
+            + g,
+        )
+      }
+    }
+    const plain = bodies(dis(dir, "f", ["-O"]))
+    if count(plain, "offset=") != 0 {
+      fail("-O alone folded the i64 add:\n" + plain)
+    }
+    // name, promise (0: the bare flag), the offsets that must fold, the ones that must not
+    const names = ["bare", "k64"]
+    const promise = [0, 65536]
+    const folds = [[1, 1023], [1, 1023, 1024, 65535]]
+    const keeps = [[1024], [65536]]
+    let i = 0
+    while i < names.length {
+      const cs: i32[] = []
+      for c in folds[i] { cs.push(c) }
+      for c in keeps[i] { cs.push(c) }
+      const lines: string[] = []
+      for c in cs {
+        lines.push(
+          "export function a\{c}(p: i64) { return __load_i32__((p + \{c}) as% i32) }",
+        )
+      }
+      for c in cs {
+        lines.push(
+          "export function b\{c}(q: i32, v: f64) { __store_f64__(q + \{c}, v) }",
+        )
+      }
+      write(dir + "/" + names[i] + ".vl", join(lines, "\n") + "\n")
+      let flag = "--low-memory-unused"
+      if promise[i] != 0 { flag = "--low-memory-unused=\{promise[i]}" }
+      const wat = dis(dir, names[i], ["-O", flag])
+      for c in folds[i] {
+        for op in ["i32.load", "f64.store"] {
+          if count(wat, op + " offset=\{c}\n") != 1 {
+            fail(flag + ": want `" + op + " offset=\{c}`:\n" + wat)
+          }
+        }
+      }
+      for c in keeps[i] {
+        if count(wat, "offset=\{c}\n") != 0 {
+          fail(flag + ": folded \{c}, past the promise:\n" + wat)
+        }
+      }
+      i = i + 1
+    }
+  },
+)
+
+const RUNGS = [
+  [],
+  ["-O"],
+  ["-O", "--low-memory-unused"],
+  ["-O", "--low-memory-unused=65536"],
+  ["-O3", "--low-memory-unused=131072"],
+]
+
+// Folding changes no value a program that keeps the promise can print: every scalar width at C in
+// {0, 1, 1023, 1024, 65535, 65536}, from an i64 and an i32 base above every promise, prints the
+// same at every rung. And the promise is a promise: the wrapping fixture, which reads low memory,
+// keeps its values without it and traps with it.
+it(
+  "--low-memory-unused keeps every value of a program that keeps the promise",
+  () => {
+    const dir = scratchDir("mo-eq")
+    const ws = ["i64", "i32", "i16", "i8", "f64", "f32"]
+    const vs = [
+      "1234605616436508552 as i64", "-8", "-9", "-10", "0.25", "0.5 as f32",
+    ]
+    const loads = [
+      "__load_i64__", "__load_i32__", "__load_i16__", "__load_i8__",
+      "__load_f64__", "__load_f32__",
+    ]
+    const cs = [0, 1, 1023, 1024, 65535, 65536]
+    const lines = ["const B = 0x40000", "function run(p: i64, q: i32) {"]
+    let i = 0
+    while i < ws.length {
+      let j = 0
+      while j < cs.length {
+        const at = (i * cs.length + j) * 0x20000
+        const w = ws[i]
+        const v = vs[i]
+        const load = loads[i]
+        const a = at + cs[j]
+        lines.push("  __store_" + w + "__((p + \{a}) as% i32, " + v + ")")
+        lines.push(
+          "  print(" + load + "((p + \{a}) as% i32) == " + load + "(q + \{a}))",
+        )
+        lines.push("  __store_" + w + "__(q + \{a}, " + v + ")")
+        lines.push("  print(" + load + "(q + \{a}))")
+        j = j + 1
+      }
+      i = i + 1
+    }
+    lines.push("}")
+    lines.push("__memory_grow__(128)")
+    lines.push("run(B as i64 + __load_i32__(0) as i64, B + __load_i32__(0))")
+    write(dir + "/eq.vl", join(lines, "\n") + "\n")
+    let want = ""
+    for rung in RUNGS {
+      const ro = buildRun(dir, dir + "/eq.vl", "eq" + join(rung, ""), rung)
+      if want == "" { want = ro }
+      if ro != want {
+        fail(join(rung, " ") + " printed\n" + ro + "\nwant\n" + want)
+      }
+    }
+    if count(want, "true") != ws.length * cs.length {
+      fail("a width disagreed:\n" + want)
+    }
+    const wraps = root() + "/tests/cases/intrinsics/memarg-i64-address-wraps.vl"
+    for rung in [["-O"], ["-O", "--low-memory-unused"]] {
+      const trap = rung.length == 2
+      const out = dir + "/wraps" + join(rung, "") + ".wasm"
+      const argv = [
+        "build",
+        wraps,
+        "-o",
+        out,
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+      ]
+      for f in rung { argv.push(f) }
+      const b = vl(dir, argv)
+      if b.code != 0 { fail("build wraps " + join(rung, " ") + ": " + b.out) }
+      const r = vl(dir, ["run", out])
+      if trap != (r.code != 0) {
+        fail(
+          "wraps "
+            + join(rung, " ")
+            + ": exit \{r.code}, want a trap: "
+            + (if trap { "true" } else { "false" })
+            + "\n"
+            + r.out,
+        )
+      }
+      if !trap && r.out != "11\n11\n22\n22\n" {
+        fail("wraps " + join(rung, " ") + " printed\n" + r.out)
+      }
+    }
+  },
+)
+
+// The sized promise is parsed strictly, and a heap window that starts inside it contradicts it.
+it(
+  "--low-memory-unused=<bytes> refuses a bad size and a heap inside it",
+  () => {
+    const dir = scratchDir("mo-cli")
+    write(dir + "/p.vl", "print(__load_i32__(0x10000))\n")
+    write(
+      dir + "/buf.vl",
+      "import { Buffer, store8, loadU8 } from \"std:buffer\"\nconst b = Buffer(16)\nstore8(b, 0, 7)\nprint(loadU8(b, 0))\n",
+    )
+    const names = ["p", "p", "p", "p", "p", "buf", "buf", "buf"]
+    const flags = [
+      ["-O", "--low-memory-unused=0"],
+      ["-O", "--low-memory-unused=64k"],
+      ["-O", "--low-memory-unused", "--low-memory-unused=65536"],
+      ["--low-memory-unused=65536"],
+      ["-O", "--low-memory-unused=65536", "--heap-base=0x1000"],
+      ["-O", "--low-memory-unused=65536"],
+      ["-O", "--low-memory-unused=0x10000", "--heap-base=0x10000"],
+      ["-O", "--low-memory-unused"],
+    ]
+    const wants = [2, 2, 2, 2, 2, 2, 0, 0]
+    let i = 0
+    while i < names.length {
+      const argv = [
+        "build",
+        dir + "/" + names[i] + ".vl",
+        "-o",
+        dir + "/x.wasm",
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+      ]
+      for f in flags[i] { argv.push(f) }
+      const r = vl(dir, argv)
+      if r.code != wants[i] {
+        fail(
+          names[i]
+            + " "
+            + join(flags[i], " ")
+            + ": want exit \{wants[i]}, got \{r.code}: "
+            + r.out,
+        )
+      }
+      i = i + 1
+    }
+  },
+)
+
+// plumb's src/rt.vl accessors, verbatim: the helpers its generated code calls for every access.
+const RT = join(
+  [
+    "export const M32: i64 = 4294967295",
+    "export function ld8(a: i64): i64 { return __load_u8__(a as% i32) as% i64 }",
+    "export function ld16(a: i64): i64 { return __load_u16__(a as% i32) as% i64 }",
+    "export function ld32(a: i64): i64 { return (__load_i32__(a as% i32) as% i64) & M32 }",
+    "export function ld64(a: i64): i64 { return __load_i64__(a as% i32) }",
+    "export function st8(a: i64, v: i64) { __store_i8__(a as% i32, v as% i32) }",
+    "export function st16(a: i64, v: i64) { __store_i16__(a as% i32, v as% i32) }",
+    "export function st32(a: i64, v: i64) { __store_i32__(a as% i32, v as% i32) }",
+    "export function st64(a: i64, v: i64) { __store_i64__(a as% i32, v) }",
+  ],
+  "\n",
+)
+const RT_IMPORT = "import { M32, ld8, ld16, ld32, ld64, st8, st16, st32, st64 } from \"./rt\""
+
+// PL-061, part 2: under the promise, a call of a trivial accessor with a constant-offset address
+// builds to the same wasm as the intrinsic's offset form, every shape together and two alone.
+it(
+  "--low-memory-unused folds a trivial accessor's address like the offset form",
+  () => {
+    const dir = scratchDir("mo-acc")
+    write(dir + "/rt.vl", RT + "\n")
+    const names = ["ld8", "ld16", "ld32", "ld64", "st8", "st16", "st32", "st64"]
+    const helpers = [
+      "ld8(p + 60000)", "ld16(p + 2)", "ld32(p + 8)", "ld64(p + 32)",
+      "st8(p + 0x2ae, v)", "st16(p + 8, v)", "st32(p + 4000, v)",
+      "st64(p + 8 + 24, v)",
+    ]
+    const directs = [
+      "__load_u8__(p as% i32, 60000) as% i64",
+      "__load_u16__(p as% i32, 2) as% i64",
+      "(__load_i32__(p as% i32, 8) as% i64) & M32",
+      "__load_i64__(p as% i32, 32)",
+      "__store_i8__(p as% i32, 0x2ae, v as% i32)",
+      "__store_i16__(p as% i32, 8, v as% i32)",
+      "__store_i32__(p as% i32, 4000, v as% i32)",
+      "__store_i64__(p as% i32, 32, v)",
+    ]
+    const putSrc = (name: string, src: string) => {
+      write(dir + "/" + name + ".vl", RT_IMPORT + "\n" + src + "\n")
+    }
+    let i = 0
+    while i < names.length {
+      for tag in ["h", "d"] {
+        let e = helpers[i]
+        if tag == "d" { e = directs[i] }
+        if startsWith(names[i], "st") {
+          putSrc(
+            tag + "_" + names[i],
+            "export function f(p: i64, v: i64) { " + e + " }",
+          )
+        } else {
+          putSrc(
+            tag + "_" + names[i],
+            "export function f(p: i64): i64 { return " + e + " }",
+          )
+        }
+      }
+      i = i + 1
+    }
+    for tag in ["h", "d"] {
+      const body = ["export function f(p: i64, v: i64): i64 {"]
+      const loadsE: string[] = []
+      let k = 0
+      while k < names.length {
+        let e = helpers[k]
+        if tag == "d" { e = directs[k] }
+        if startsWith(names[k], "st") {
+          body.push("  " + e)
+        } else {
+          loadsE.push("(" + e + ")")
+        }
+        k = k + 1
+      }
+      body.push("  return " + join(loadsE, " + "))
+      body.push("}")
+      putSrc(tag + "_all", join(body, "\n"))
+    }
+    // `all` holds every shape; `ld32` and `st64` add the two positions it lacks, a load as the whole
+    // body and a store as its only statement.
+    for rung in [["-O", "--low-memory-unused=65536"], ["-O3", "--low-memory-unused=65536"]] {
+      for name in ["ld32", "st64", "all"] {
+        const h = bodies(dis(dir, "h_" + name, rung))
+        const d = bodies(dis(dir, "d_" + name, rung))
+        if h != d {
+          fail(
+            join(rung, " ")
+              + " "
+              + name
+              + ": the helper call is not the offset form:\n"
+              + h
+              + "\nwant\n"
+              + d,
+          )
+        }
+        if count(h, "offset=") < 1 {
+          fail(join(rung, " ") + " " + name + ": nothing folded:\n" + h)
+        }
+      }
+    }
+    // Past the promise the helper's address stays an add: 60000 is not below 1 KiB.
+    const bare = bodies(dis(dir, "h_ld8", ["-O", "--low-memory-unused"]))
+    if count(bare, "offset=") != 0 {
+      fail("the bare promise folded 60000:\n" + bare)
+    }
+  },
+)
+
+// Only a TRIVIAL accessor is inlined: a parameter read twice, a second statement, a computed mask,
+// parameters in the other order, or an operator the fold does not cover all stay calls, so their
+// constant stays an add after `-O`. Each prints what an unoptimized build prints.
+it("--low-memory-unused leaves an accessor that is not trivial a call", () => {
+  const dir = scratchDir("mo-nt")
+  write(
+    dir + "/nt.vl",
+    join(
+      [
+        "let n = 0",
+        "function twice(a: i64): i64 { return __load_i64__(a as% i32) + a }",
+        "function effect(a: i64): i64 { n = n + 1; return __load_i64__(a as% i32) }",
+        "function masked(a: i64, m: i64): i64 { return __load_i64__(a as% i32) & m }",
+        "function swapped(v: i64, a: i64) { __store_i64__(a as% i32, v) }",
+        "function plus(a: i64): i64 { return __load_i64__(a as% i32) + 1 }",
+        "function run(p: i64) {",
+        "  __store_i64__(p as% i32, 48, 5 as i64)",
+        "  swapped(7 as i64, p + 56)",
+        "  print(twice(p + 48) - p)",
+        "  print(effect(p + 56))",
+        "  print(masked(p + 48, 4 as i64))",
+        "  print(plus(p + 48))",
+        "  print(n)",
+        "}",
+        "__memory_grow__(8)",
+        "run(0x40000 as i64 + __load_i32__(0) as i64)",
+      ],
+      "\n",
+    )
+      + "\n",
+  )
+  const wat = dis(dir, "nt", ["-O", "--low-memory-unused=65536"])
+  if count(wat, "offset=56") != 0 {
+    fail("a non-trivial accessor folded:\n" + wat)
+  }
+  for rung in [[], ["-O", "--low-memory-unused=65536"]] {
+    const out = dir + "/nt" + join(rung, "") + ".wasm"
+    const argv = [
+      "build",
+      dir + "/nt.vl",
+      "-o",
+      out,
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ]
+    for f in rung { argv.push(f) }
+    const b = vl(dir, argv)
+    if b.code != 0 { fail("build " + join(rung, " ") + ": " + b.out) }
+    const r = vl(dir, ["run", out])
+    if r.code != 0 || r.out != "53\n7\n4\n6\n1\n" {
+      fail(join(rung, " ") + ": exit \{r.code}, printed\n" + r.out)
+    }
+  }
+})
+
+// Inlining changes no value a program that keeps the promise can print: every accessor at
+// constants around both promises' edges, from an i64 base whose high 32 bits are set, and from one
+// whose low half wraps past 2^32 at a constant past every promise (the only way a wrapping address
+// keeps one), with accessor calls nested in another's address and value.
+it(
+  "--low-memory-unused keeps every value an inlined accessor reads or writes",
+  () => {
+    const dir = scratchDir("mo-acc-eq")
+    write(dir + "/rt.vl", RT + "\n")
+    const B: i64 = 0x40000
+    const ws = ["8", "16", "32", "64"]
+    const bases: i64[] = [0x1234 << 32, 1 << 32]
+    const consts = [
+      [1, 8, 1023, 1024, 1025, 65535, 65536, 65584, 131071],
+      [0x50000, 0x50008],
+    ]
+    const lines = [RT_IMPORT, "function run(z: i64, v: i64) {"]
+    let j: i64 = 0
+    let cells = 0
+    for w in ws {
+      let bi = 0
+      while bi < bases.length {
+        for c64 in consts[bi] {
+          const c = c64 as i64
+          const at = B + j * 16
+          const p = bases[bi] + at - c
+          let direct = ""
+          if w == "8" { direct = "(__load_u8__(\{at}) as% i64)" }
+          if w == "16" { direct = "(__load_u16__(\{at}) as% i64)" }
+          if w == "32" { direct = "((__load_i32__(\{at}) as% i64) & M32)" }
+          if w == "64" { direct = "__load_i64__(\{at})" }
+          lines.push("  const p\{j} = z + (\{p} as i64)")
+          lines.push("  st" + w + "(p\{j} + \{c}, v)")
+          lines.push("  print(ld" + w + "(p\{j} + \{c}) == " + direct + ")")
+          lines.push("  print(ld" + w + "(p\{j} + \{c}))")
+          j = j + 1
+          cells = cells + 1
+        }
+        bi = bi + 1
+      }
+    }
+    const q = B + j * 16
+    lines.push("  const q = z + (\{q} as i64)")
+    lines.push("  st64(q + 24, q)")
+    lines.push("  st64(q + 8, ld64(q + 24) + 1)")
+    lines.push("  print(ld64(ld64(q + 24) + 8) - q)")
+    lines.push("}")
+    lines.push("__memory_grow__(128)")
+    lines.push("run(__load_i32__(0) as i64, 1234605616436508552 as i64)")
+    write(dir + "/eq.vl", join(lines, "\n") + "\n")
+    let want = ""
+    for rung in RUNGS {
+      const ro = buildRun(dir, dir + "/eq.vl", "eq" + join(rung, ""), rung)
+      if want == "" { want = ro }
+      if ro != want {
+        fail(join(rung, " ") + " printed\n" + ro + "\nwant\n" + want)
+      }
+    }
+    if count(want, "true") != cells
+      || count(want, "false") != 0
+      || !want.endsWith("\n1\n") {
+      fail("an accessor disagreed with the direct read:\n" + want)
+    }
+    const wat = dis(dir, "eq", ["-O", "--low-memory-unused=65536"])
+    if count(wat, "offset=65535\n") < 1 {
+      fail("nothing folded at 65535:\n" + wat)
+    }
+    if count(wat, "offset=65536\n") != 0 {
+      fail("folded 65536, past the promise:\n" + wat)
+    }
+  },
+)
+
+// A trap stays a trap: an inlined accessor's access past the end of memory traps as the call did,
+// at every rung; under the promise the trapping access is the copy, its address folded.
+it("an inlined accessor's out-of-bounds access still traps", () => {
+  const dir = scratchDir("mo-trap")
+  write(dir + "/rt.vl", RT + "\n")
+  const end = "(__memory_size__() as i64 * 65536 - 16)"
+  const names = ["load", "store"]
+  const bodiesSrc = [
+    "function rd(p: i64): i64 { return ld64(p + 32) }\nprint(rd("
+      + end
+      + "))",
+    "function wr(p: i64) { st64(p + 32, 7 as i64) }\nwr("
+      + end
+      + ")\nprint(0)",
+  ]
+  const folded = ["i64.load offset=32", "i64.store offset=32"]
+  const lmu = ["-O", "--low-memory-unused=65536"]
+  let i = 0
+  while i < names.length {
+    const name = names[i]
+    write(dir + "/" + name + ".vl", RT_IMPORT + "\n" + bodiesSrc[i] + "\n")
+    const wat = bodies(dis(dir, name, lmu))
+    if count(wat, folded[i]) < 1 {
+      fail(name + ": the copied access did not fold:\n" + wat)
+    }
+    for rung in [[], ["-O"], lmu] {
+      const out = dir + "/" + name + join(rung, "") + ".wasm"
+      const argv = [
+        "build",
+        dir + "/" + name + ".vl",
+        "-o",
+        out,
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+      ]
+      for f in rung { argv.push(f) }
+      const b = vl(dir, argv)
+      if b.code != 0 { fail(name + " build " + join(rung, " ") + ": " + b.out) }
+      const r = vl(dir, ["run", out])
+      if r.code == 0 || !r.out.includes("out of bounds memory access") {
+        fail(
+          name
+            + " "
+            + join(rung, " ")
+            + ": want the bounds trap, got exit \{r.code}:\n"
+            + r.out,
+        )
+      }
+    }
+    i = i + 1
+  }
+})
+
+// The refusals name a base the user can pass: a multiple of 8, and never a `--heap-base=` the
+// command line did not carry.
+it(
+  "a heap inside the promise advises an 8-aligned base the user can give",
+  () => {
+    const dir = scratchDir("mo-msg")
+    write(
+      dir + "/buf.vl",
+      "import { Buffer, store8, loadU8 } from \"std:buffer\"\nconst b = Buffer(16)\nstore8(b, 0, 7)\nprint(loadU8(b, 0))\n",
+    )
+    const flagsL = [
+      ["--low-memory-unused=1025"],
+      ["--low-memory-unused=65537", "--heap-base=0x400"],
+      ["--low-memory-unused=65536", "--heap-limit=0x100000"],
+    ]
+    const wants = [
+      "at least 0x408", "at least 0x10008",
+      "`--heap-limit=` without `--heap-base=`",
+    ]
+    const notWants = ["0x401", "0x10001", "--heap-base=0x400"]
+    let i = 0
+    while i < flagsL.length {
+      const argv = [
+        "build",
+        dir + "/buf.vl",
+        "-o",
+        dir + "/x.wasm",
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+        "-O",
+      ]
+      for f in flagsL[i] { argv.push(f) }
+      const r = vl(dir, argv)
+      if r.code != 2
+        || !r.out.includes(wants[i])
+        || r.out.includes(notWants[i]) {
+        fail(
+          join(flagsL[i], " ")
+            + ": want exit 2 naming `"
+            + wants[i]
+            + "` and not `"
+            + notWants[i]
+            + "`, got \{r.code}: "
+            + r.out,
+        )
+      }
+      i = i + 1
+    }
+  },
+)
