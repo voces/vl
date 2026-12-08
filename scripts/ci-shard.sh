@@ -87,7 +87,6 @@ vl_compiler_trap_banner_test.ts 0.9
 vl_paren_newline_test.ts 0.9
 vl_list_walk_hoist_test.ts 0.7
 vl_extern_test.ts 0.6
-selfhost_native_release_test.ts 0.5
 '
 
 usage() { echo "usage: ci-shard.sh <native|release> <k> <n> | --check <native|release> <n>" >&2; exit 2; }
