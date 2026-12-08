@@ -176,11 +176,13 @@ Complete programs, their output, the refusals and what each call compiles to:
   `elabShapeKey`: `shapeKeyOf` of the key, the instance's own or its nearest enclosing one, whose
   declaration is the one the test's subject resolves to (`shapeSubjDeclOf`). Each reads
   `shapeArmAt(test, key)` and decides none of it; a miss is a compiler fault, never a fallback.
-  - After the discharge, a type match is lowered to the if/else chain a value match lowers to
-    (`compiler/check_shape_discharge.vl:shapeMatchesLower`). The test for arm `a` is a type test
-    whose branch is read from the record at (match, `a`), so the readers below meet type tests
-    only. A value's chain stands at a fresh node under a paren, so no fact the template recorded
-    at the match's node for its join over every arm is read at an instance.
+  - After the discharge, a type match is lowered in place to the if/else chain a value match
+    lowers to (`compiler/check_shape_discharge.vl:shapeMatchesLower`), so the readers below meet
+    type tests only, and the match's row then names the chain's head. The test for arm `a` is a
+    type test whose branch is read from the record at (match, `a`). What the template check
+    recorded at the match's node for its join over every arm (its type, the tally, the
+    type-parameter join) is dropped there (`check_match.vl:shapeMatchJoinRelease`), so each
+    instance's re-check records the chain's own.
   - The re-check (`compiler/check_shape_tpl.vl:shapeArmNow`) marks a type test always or never
     true, so `checkIfHead` leaves the other branch dead.
   - The IR builder lowers a type test to its constant, and cuts the rest of a block after a chain
