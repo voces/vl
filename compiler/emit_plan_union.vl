@@ -27,7 +27,8 @@ import {
   isDefaultGlobalRef,
   nodeAt,
 } from "./ast"
-import { recFitNarrowedFields } from "./check_fit_rules"
+import { fnSetIsAnswers, recFitNarrowedFields } from "./check_fit_rules"
+import { elabFnSetOf } from "./check_elab_cap"
 import { isPatTyIxOf, isVarTyIxOf } from "./check_list_union"
 import { luIsTyAt } from "./inst_ty"
 import { litNumUnionBasesOf } from "./check_literals"
@@ -433,6 +434,7 @@ import {
   numPrimTyOfKind,
   tyAdmitsNull,
   tyEmitPrimOf,
+  tyHasNullMember,
   tyHasTyVar,
   tyIntLitWideTexts,
   tyIsNumericBox,
@@ -474,8 +476,14 @@ export function monoStaticIsResult(isIx: i32, fnIx: i32) {
       return -1
     }
     if exprUnion(nd.isObj, fnIx) { return -1 }
-    // A function set answers member by member, at run time.
-    if isFnSetOperandTy(nd.isObj, fnIx) >= 0 { return -1 }
+    // A non-null function set's value is one of its members, never null, and a set whose members
+    // all answer alike answers that; one whose members differ answers member by member, at run time.
+    const fsTy = isFnSetOperandTy(nd.isObj, fnIx)
+    if fsTy >= 0 {
+      if nodeTyIsNullable(nd.isObj) || tyHasNullMember(fsTy) { return -1 }
+      if isTestsNull(isIx) { return 0 }
+      return fnSetAlikeAnswer(fsTy, isVarTyIxOf(isIx))
+    }
     const objTy = nodeTyAt(unwrapParen(nd.isObj), fnIx)
     if isWholeOfOneListUnion(objTy, isVarTyIxOf(isIx)) { return 1 }
 
@@ -521,6 +529,17 @@ function isFnSetOperandTy(x: i32, fnIx: i32): i32 {
   if elabFnSetIsSet(pin) { return pin }
   const t = nodeTyAt(unwrapParen(x), fnIx)
   return if elabFnSetIsSet(t) { t } else { -1 }
+}
+
+// The answer every member of function set type `fsTy` gives a test at `t`: 1 or 0, else -1 where
+// they differ or one does not answer.
+function fnSetAlikeAnswer(fsTy: i32, t: i32): i32 {
+  const as = fnSetIsAnswers(elabFnSetOf(fsTy), t)
+  if as.length == 0 { return -1 }
+  for a in as {
+    if a < 0 || a != as[0] { return -1 }
+  }
+  return as[0]
 }
 
 // The members of tagged set operand `x` an `is` test `isIx` passes where they differ: the ids the
