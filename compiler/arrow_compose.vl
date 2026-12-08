@@ -127,6 +127,9 @@ let acCurQ = 0 - 1
 let acRejects = 0
 let acRowsIn: {[i32]: i32[]} = Map()
 
+// The member a closure at a closed signature stands as in a join.
+const AC_CLO = 0 - 2
+
 // The bound on composed instances, as the elaboration bounds its keys.
 const AC_MAX = 20000
 
@@ -371,11 +374,13 @@ function acInstFacts(q: i32) {
         acNames[q],
         acTys[q],
       )
-      const st = acStorageSet(
+      let st = acStorageSet(
         parenPeelIx(hn.callFn),
         fnTagSetOfTy(acHeldTyOf(parenPeelIx(hn.callFn), ct)),
         fnTagSetOfTy(nodeTyIxOf(fnTagEtaValue(parenPeelIx(hn.callFn)))),
       )
+      // A call through a binding that stores closures runs the closure, through no set.
+      if acHoldsClosure(parenPeelIx(hn.callFn)) { st = 0 - 1 }
       // A parameter whose type carries no set calls what each caller handed it with no fact.
       if st < 0 && f is FuncDecl {
         const pj = i32ListIndexOf(f.fnParams, identDeclOf(parenPeelIx(hn.callFn)))
@@ -681,6 +686,8 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
     const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
     const es = if tt is TyArray { fnTagSetOfTy(tyElemOf(tt)) } else if tt is TyMap { fnTagSetOfTy(tyValOf(tt)) } else { -1 }
     if hs >= 0 { acHeld[ps[j]] = fnTagMembers(hs) }
+    // A closure at a closed signature is no set's member: a binding it joins stores closures.
+    if hs < 0 && tt is TyFunc && !tyHasTyVar(t) { acHeld[ps[j]] = [AC_CLO] }
     if es >= 0 { acElem[ps[j]] = fnTagMembers(es) }
     j = j + 1
   }
@@ -776,7 +783,7 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
       const isLost = if held { lostH[b] ?? false } else { lostE[b] ?? false }
       if !isLost {
         const ms = acEdgeMembers(ek[i], ev[i])
-        if ms.length == 1 && ms[0] < 0 {
+        if ms.length == 1 && ms[0] == 0 - 1 {
           if held { lostH[b] = true } else { lostE[b] = true }
           grew = true
         } else {
@@ -809,7 +816,7 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
     const pj = if ek[i] == 2 { 0 - 1 } else { i32ListIndexOf(ps, pd) }
     const ms = if ek[i] == 0 { acHeld[eb[i]] ?? [] } else { acElem[eb[i]] ?? [] }
     const hs = own[pd] ?? []
-    if pj >= 0 && ms.length > 0 && hs.length > 0 && (nv[acEdgeKey(ek[i], eb[i])] ?? 0) >= 2 {
+    if pj >= 0 && ms.length > 0 && hs.length > 0 && !i32ListHas(ms, AC_CLO) && !i32ListHas(hs, AC_CLO) && (nv[acEdgeKey(ek[i], eb[i])] ?? 0) >= 2 {
       const ws = fnTagSetOfMembers(arrowSortedIds(ms))
       // The parameter holds, per call, that call's argument set.
       const vs = acArgSets[i32ToStr(acCurQ) + "|" + i32ToStr(pj)] ?? []
@@ -944,6 +951,16 @@ function acLoopIterOf(lv: LoopVar): i32 {
   return if lv.lvSlot == elemSlot { identDeclOf(it) } else { 0 - 1 }
 }
 
+// Whether callee `x` is read off a binding, or a list's elements, that stores a closure.
+function acHoldsClosure(x: i32): boolean {
+  const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
+  if n is Ident { return i32ListHas(acHeld[identDeclOf(x)] ?? [], AC_CLO) }
+  if n is Index && nodeAt(parenPeelIx(n.idxArr)) is Ident {
+    return i32ListHas(acElem[identDeclOf(parenPeelIx(n.idxArr))] ?? [], AC_CLO)
+  }
+  return false
+}
+
 // Whether callee `x` is read off a binding, a list's elements or a loop variable some value of
 // which the join does not follow, so its type may not name every member it holds.
 function acCalleeLost(x: i32): boolean {
@@ -991,7 +1008,7 @@ function acHeldTyOf(x: i32, t: i32): i32 {
     }
     elem = true
   }
-  if ms.length == 0 { return t }
+  if ms.length == 0 || i32ListHas(ms, AC_CLO) { return t }
   const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
   const base = if elem && tt is TyArray { tyElemOf(tt) } else if elem { -1 } else { t }
   const sty = elabFnSetTyMint(base, arrowSortedIds(ms))
