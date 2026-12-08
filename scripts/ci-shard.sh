@@ -48,7 +48,6 @@ FUEL_WARM=8
 WEIGHTS='
 vl_invalid_module_types_test.ts 37
 selfhost_native_align_test.ts 29.6
-vl_distilled_tools_test.ts 24
 vl_capability_probes_port_test.ts 19
 vl_capability_matrix_test.ts 15.7
 vl_ratchet_hold_test.ts 15.1
