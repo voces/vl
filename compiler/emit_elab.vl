@@ -18,10 +18,6 @@ import { isBlockBody } from "./block_body"
 import { arrowSetJoinSig, arrowSiteEntries } from "./arrow_sites"
 import { unionInstArgMemberOf, unionPinReadTy } from "./check_union_inst"
 import {
-  instReadFn,
-  instReadOn,
-  instSrcNote,
-  instSrcOf,
   instSrcReset,
 } from "./inst_src"
 import { handBackCalledWiderIx } from "./check_fn_tag"
@@ -530,7 +526,6 @@ import {
   fnStmtsPosOf,
   heldRepOf,
   lvExitLoops,
-  monoArgInstFe,
   monoLamCloneTmpl,
 } from "./emit_state"
 import {
@@ -20570,37 +20565,22 @@ export function luOvTyOf(ix: i32): i32 {
   return -1
 }
 
-// Node `ix`'s type at the instance `fnIx` is, or -1 where its elaboration leaves it open. A
-// module-scope argument the callee's type parameters type reads at the instance the call reaches;
-// outside every instance, a call is the result of the instance it reaches. An un-annotated
-// binding left open holds its initializer's type there.
+// Node `ix`'s type at the instance emitted function `fnIx` is: the template's type (the column the
+// elaboration took) under that instance's binding, or the template's own type at the root; -1
+// where that does not close. A missing template fact reads -1, never another source's answer.
 export function elabNodeTyAt(ix: i32, fnIx: i32): i32 {
   if luOvOn != 0 {
     const ov = luOvTyOf(ix)
     if ov >= 0 { return ov }
   }
-  const ct = elabCalleeTyOf(ix)
-  if ct >= 0 { return ct }
-  // An open argument the frame's own key does not type reads at the instance its callee reaches,
-  // at module scope and in a function alike (D17679).
-  // The frame being read reads at its explicit instance, any other at the key its position
-  // derives; each answered read is counted by its source (`inst_src.vl`).
+  if ix < 0 { return -1 }
+  const own = elabGenTyOf(ix)
+  const gen = if own >= 0 { own } else { elabGenTyOf(nodeSrcOf(ix)) }
+  if gen < 0 { return -1 }
   const now = if fnIx >= 0 { nodeTyInstOf(fnIx) } else { -2 }
-  const fk = if fnIx < 0 { -1 } else if now != -2 { now } else { elabKeyAt(fnIx) }
-  const ak = elabKeyAtPos(monoArgInstFe.get(ix) ?? -1)
-  const k = if fk != -1 { fk } else { ak }
-  const t0 = if k < 0 { (if k == -1 { elabRootCallTy(ix) } else { -1 }) } else if instReadOn { instReadFn(ix, k) } else { elabNodeTy(ix, k) }
-  const t = if t0 >= 0 || k == ak || ak < 0 { t0 } else if instReadOn { instReadFn(ix, ak) } else { elabNodeTy(ix, ak) }
-  if t >= 0 { instSrcNote(instSrcOf(fnIx, fk, k, t0)) }
-  if t >= 0 || ix < 0 || ix >= P.nodes.length { return t }
-  const n = nodeAt(ix)
-  if n is LetDecl && n.letType < 0 && n.letInit >= 0 {
-    return elabNodeTyAt(parenPeelIx(n.letInit), fnIx)
-  }
-  if n is LetDecl && elabHolePinned(n.letType) {
-    return elabHolePinLetTyAt(ix, fnIx)
-  }
-  return -1
+  const k = if fnIx < 0 { -1 } else if now != -2 { now } else { elabKeyAt(fnIx) }
+  if k >= 0 { return elabSubstClosed(gen, k) }
+  return if elabTyClosed(gen) { gen } else { -1 }
 }
 
 // Whether annotation `ann` is the literal solve's pin of an open hole, which names no type of
@@ -21150,33 +21130,6 @@ function elabPathTo(at: i32, x: i32, out: string[], depth: i32): boolean {
     }
   }
   return false
-}
-
-// The result of the instance call `ix` reaches from the root; for a call through a set's value, the
-// one result its members' instances record (D17952); -1 for any other node, or members that differ.
-function elabRootCallTy(ix: i32): i32 {
-  if ix < 0 || !(nodeAt(ix) is Call) { return -1 }
-  const k = elabCallInstFrom(ix, -1)
-  if k >= 0 { return elabResultOf(k) }
-  // Only where every member of the callee's set has its instance there: a call one member answers
-  // is that member's, which the call's own key types.
-  const cn = nodeAt(ix)
-  const ms = if cn is Call { fnTagMembers(fnTagSetOfTy(nodeTyIxOf(parenPeelIx(cn.callFn)))) } else { [] }
-  const cs = elabValCalls[-1] ?? []
-  const seen: i32[] = []
-  let r = -1
-  let j = 0
-  while j + 1 < cs.length {
-    if cs[j] == ix {
-      const t = elabResultOf(cs[j + 1])
-      if t < 0 || (r >= 0 && !tySameSealed(r, t)) { return -1 }
-      r = t
-      const d = ekDecl[cs[j + 1]]
-      if !i32ListHas(seen, d) { seen.push(d) }
-    }
-    j = j + 2
-  }
-  return if ms.length >= 2 && seen.length == ms.length { r } else { -1 }
 }
 
 // The result of declaration `decl0`'s instance at parameter types `pTys`, found or checked now
