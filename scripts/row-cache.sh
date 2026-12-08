@@ -114,13 +114,33 @@ function dirfdof(args,   m) {
   if (match(args, /^[0-9]+<[^>]*>/)) { m = substr(args, RSTART, RLENGTH); sub(/^[0-9]+</, "", m); sub(/>$/, "", m); return m }
   return ""
 }
-# the quoted strings of an argument list, in order; sets nstr and str[]; BAD on an escape or a cut.
+# strace's C escapes in a quoted string: \\ \" \n \t and \ooo (octal byte); "" with BADFLAG set on anything else.
+function unesc(s,   out, i, n, c, o, d) {
+  out = ""; n = length(s); badesc = 0
+  for (i = 1; i <= n; i++) {
+    c = substr(s, i, 1)
+    if (c != "\\") { out = out c; continue }
+    i++; c = substr(s, i, 1)
+    if (c == "\\" || c == "\"") out = out c
+    else if (c == "t") out = out "\t"
+    else if (c == "n") { badesc = 1; return "" }
+    else if (c ~ /[0-7]/) {
+      o = 0; d = 0
+      while (d < 3 && substr(s, i, 1) ~ /[0-7]/) { o = o * 8 + substr(s, i, 1); i++; d++ }
+      i--; out = out sprintf("%c", o)
+    } else { badesc = 1; return "" }
+  }
+  return out
+}
+# the quoted strings of an argument list, in order; sets nstr and str[]; BAD on a cut, an unknown escape or a newline.
 function strings(args, max,   rest, s) {
   nstr = 0; rest = args
   while (nstr < max && match(rest, /"([^"\\]|\\.)*"(\.\.\.)?/)) {
     s = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH)
-    if (s ~ /\.\.\.$/ || s ~ /\\/) { print "BAD\t" s; str[++nstr] = ""; continue }
-    str[++nstr] = substr(s, 2, length(s) - 2)
+    if (s ~ /\.\.\.$/) { print "BAD\t" s; str[++nstr] = ""; continue }
+    u = unesc(substr(s, 2, length(s) - 2))
+    if (badesc) { print "BAD\t" s; str[++nstr] = ""; continue }
+    str[++nstr] = u
   }
 }
 {
@@ -158,7 +178,7 @@ function strings(args, max,   rest, s) {
   }
 }
 AWK
-awk -v root="$ROOT" "$AWKPROG" < "$work/fifo" > "$work/raw.txt" &
+LC_ALL=C awk -v root="$ROOT" "$AWKPROG" < "$work/fifo" > "$work/raw.txt" &
 apid=$!
 t0=$(date +%s.%N)
 strace -f -qq -y -s 4096 --seccomp-bpf -o "$work/fifo" \
