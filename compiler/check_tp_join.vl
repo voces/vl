@@ -81,7 +81,7 @@ import {
   tyJoinMarked,
   tyJoinMinted,
 } from "./check_types"
-import { mkJoinUnionTy, mkUnionTy } from "./check_union_mint"
+import { mkHoleJoinUnionTy, mkJoinUnionTy, mkUnionTy } from "./check_union_mint"
 import { i32ListHas } from "./listutil"
 import { fnDeclIx } from "./check_write_scan"
 import { declOrigOf } from "./symbols"
@@ -456,6 +456,7 @@ export function tpOpenJoin(a: i32, b: i32): i32 {
   let hasNull = false
   let open = false
   let anyWide = false
+  let allLam = true
   for m in ms {
     if paramArithHole(m, true) { anyWide = true }
   }
@@ -466,8 +467,10 @@ export function tpOpenJoin(a: i32, b: i32): i32 {
       hasNull = true
     } else if mt is TyVar {
       const wide = anyWide && paramArithHole(m, false)
-      if !wide && !tyIsGradualParam(m) { return -1 }
-      if tyParamOfInnermostBody(hdRootTy(m)) { open = true }
+      const lam = lambdaOwnHole(m)
+      if !wide && !lam && !tyIsGradualParam(m) { return -1 }
+      if lam || tyParamOfInnermostBody(hdRootTy(m)) { open = true }
+      if !lam { allLam = false }
       let dup = false
       for k in kept {
         if k == m || sameDeclaredTyParam(k, m) { dup = true }
@@ -485,10 +488,21 @@ export function tpOpenJoin(a: i32, b: i32): i32 {
     noteHoleTpJoin(kept[0])
     return mkNullableTy(kept[0])
   }
-  const u = mkJoinUnionTy(kept, 1)
+  // A lambda's holes alone read as the hole-union view, one hole each pin answers as the union.
+  const u = if allLam { tyHoleUnionView(mkHoleJoinUnionTy(kept, 0, 1)) } else { mkJoinUnionTy(kept, 1) }
   noteHoleTpJoin(u)
   if !hasNull { return u }
   return mkJoinNullableTy(u, 1)
+}
+
+// Whether `t` is a bare hole of a lambda whose body is being checked, which no parameter rule
+// claims: an implicit type parameter of that lambda, kept apart in its arm joins.
+export function lambdaOwnHole(t: i32): boolean {
+  if t < 0 || t >= T.tys.length || lamCheckDepth <= lamRefoldDepth {
+    return false
+  }
+  const tt = tyAt(t)
+  return tt is TyVar && tt.tvKind == "hole" && !tyIsGradualParam(t)
 }
 
 // Whether `t` is a join `joinTys` kept apart over a type parameter, re-joined at each pin.
