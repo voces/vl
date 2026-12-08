@@ -630,7 +630,7 @@ Each says what it compares.
      - Users verify nothing.
    - So the agent win quoted in §5 is ~95% of the hit savings after the trial week, and ~75%
      during it.
-2. **A cold-versus-hit test** (`tests/vl_compile_cache_test.ts`, new).
+2. **A cold-versus-hit test** (`tests/vl/compile_cache_*.test.vl`, new).
    - Population: a fixed, named sample of `tests/cases` modules that import (so the fetch loop
      runs), plus `tests/fixtures/vl-test-*`.
    - Each is built three times in a fresh cache directory: cold, populating, hit. All three
@@ -838,7 +838,7 @@ sunpa's unless stated, and anything not yet measured is marked as an estimate.
 | — | separate compilation and linking (plumb) | separate track | — | — | — |
 
 **S1 as built (lane CA; on by default outside CI since lane IC-8's A3).**
-`scripts/vl-host/src/compile_cache.rs`; `tests/vl_compile_cache_test.ts` holds gates 2 and 3
+`scripts/vl-host/src/compile_cache.rs`; `tests/vl/compile_cache_*.test.vl` holds gates 2 and 3
 and the unclassified-channel guard.
 - On unless `VL_COMPILE_CACHE=0`, `VL_NO_COMPILE_CACHE=1`, or `$CI` is set (not empty, `0` or
   `false`) without `VL_COMPILE_CACHE=1` (Q2, answered A; coordinator ruling, 2026-12-03).
