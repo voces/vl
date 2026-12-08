@@ -930,9 +930,20 @@ function elabIsRepEntry(nm: string): boolean {
 
 // The parameter index storage entry `nm` names, or -1.
 function elabRepEntryParam(nm: string): i32 {
-  if !elabIsRepEntry(nm) { return -1 }
+  return if elabIsRepEntry(nm) { elabEntryParamFrom(nm, 5) } else { -1 }
+}
+
+// The parameter index a parameter's storage entry `nm` names: its `$rep.<i>` or its `$fs.<i>`
+// (`elabFsEntries`), the one lookup each storage reader keys a parameter by; -1 for another name.
+function elabStorageEntryParam(nm: string): i32 {
+  if elabIsRepEntry(nm) { return elabEntryParamFrom(nm, 5) }
+  return if elabIsFsEntry(nm) { elabEntryParamFrom(nm, 4) } else { -1 }
+}
+
+// The decimal index spelled by `nm` from position `i0`, or -1.
+function elabEntryParamFrom(nm: string, i0: i32): i32 {
   let v = 0
-  let i = 5
+  let i = i0
   while i < nm.length {
     const d = nm.charCodeAt(i) - 48
     if d < 0 || d > 9 { return -1 }
@@ -20586,13 +20597,33 @@ function elabReadNote(ix: i32, fnIx: i32, k: i32, t: i32) {
 // an instance's re-check overwrote is not a rewrite); for a node minted after the elaboration with
 // no template, the type its minting gave it.
 function elabTplTyOf(ix: i32): i32 {
-  const src = nodeSrcOf(ix)
-  const base = if elabGenTyOf(ix) >= 0 || src < 0 || elabGenTyOf(src) < 0 { ix } else { src }
+  const base = elabTplBaseOf(ix)
   const snap = elabGenTyOf(base)
   if snap < 0 { return elabCheckedTyOf(ix) }
   const cur = nodeTyIxOf(base)
   const settled = if base < elabSettledTy.length { elabSettledTy[base] } else { cur }
   return if cur >= 0 && cur != settled { cur } else { snap }
+}
+
+// The template node `ix` reads its type from: itself, else the template node it copies.
+function elabTplBaseOf(ix: i32): i32 {
+  const src = nodeSrcOf(ix)
+  return if elabGenTyOf(ix) >= 0 || src < 0 || elabGenTyOf(src) < 0 { ix } else { src }
+}
+
+// Where a tag decision after the elaboration settled re-typed node `ix`'s column, or the template
+// column `gen` it reads, to a set: the closed function type `t` it reads under key `k`, else the
+// template's settled type there, carrying that set; -1 where neither carries one or none closes.
+function elabSetRetypeAt(ix: i32, gen: i32, t: i32, k: i32): i32 {
+  if k < 0 || ix < 0 || elabFnSetOf(t).length > 0 { return -1 }
+  const own = elabFnSetOf(nodeTyIxOf(parenPeelIx(ix)))
+  const ms = if elabFnSetOf(gen).length > 0 { elabFnSetOf(gen) } else { own }
+  if ms.length == 0 { return -1 }
+  const snap = elabGenTyOf(elabTplBaseOf(ix))
+  if snap >= 0 && elabFnSetOf(snap).length > 0 { return -1 }
+  const c = if t >= 0 && elabTyClosed(t) && !tyHasHole(t) { t } else if snap >= 0 { elabSubstOpen(snap, k) } else { -1 }
+  if c < 0 || !(tyAt(c) is TyFunc) || !elabTyClosed(c) || tyHasHole(c) { return -1 }
+  return elabFnSetTyMint(c, ms)
 }
 
 // The instance key emitted function `fnIx` is read under: its explicit instance, else the key its
@@ -20634,6 +20665,8 @@ function elabTplTyAt(ix: i32, fnIx: i32): i32 {
     c = elabCallParent.get(c) ?? -1
   }
   if k >= 0 { t = elabSubstOpen(t, k) }
+  const rs = elabSetRetypeAt(ix, gen, t, k)
+  if rs >= 0 { return rs }
   if t >= 0 && elabTyClosed(t) && !tyHasHole(t) { return t }
   // A value's own open variables (a hole or generic function, an empty literal) are instantiated
   // at the parameter it is delivered to.
@@ -20832,7 +20865,7 @@ function elabRepBindingOf(k: i32, d: i32): i32 {
   const tys = ekTys[k]
   let i = 0
   while i < names.length && i < tys.length {
-    const rp = elabRepEntryParam(names[i])
+    const rp = elabStorageEntryParam(names[i])
     if rp >= 0
       && rp < dn.fnParams.length
       && (dn.fnParams[rp] == d || dn.fnParams[rp] == nodeSrcOf(d)) {
