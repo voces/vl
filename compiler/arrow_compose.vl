@@ -69,7 +69,9 @@ import { cwEnclosingFnOf } from "./check_write_scan"
 import { collectRetValues } from "./check_nj_join"
 import { setBindWrittenJoin } from "./check_set_bind"
 import {
+  HOLE_RET_VOID,
   bindGenWalk,
+  holeLamRetAt,
   setMemberRetAt,
   substTyDeep,
   substTyDeepUnbanked,
@@ -332,12 +334,16 @@ function acInstFacts(q: i32) {
   // Per set, the first signature called through it here: a value of the set has one storage, so
   // a second signature in one instance is no closure's.
   const sigAt: {[string]: string} = Map()
+  // A lambda's body is typed under its encloser's binding: a call there at closed argument types
+  // is this instance's; one at its own parameters' is its own instance's.
   const xs: i32[] = [f.fnBody]
+  const inner: boolean[] = [false]
   while xs.length > 0 {
     const x = xs.pop()
+    const inLam = inner.pop() ?? false
     if x < 0 || x >= P.nodes.length { continue }
     const hn = nodeAt(x)
-    if hn is FuncDecl && x != d { continue }
+    if hn is FuncDecl && x != d && hn.fnName != "" { continue }
     if hn is Call && identFnDeclOf(parenPeelIx(hn.callFn)) < 0 {
       const ct = acSubst(
         nodeTyIxOf(fnTagEtaValue(parenPeelIx(hn.callFn))),
@@ -357,9 +363,10 @@ function acInstFacts(q: i32) {
         for a in args {
           if a < 0 || !arrowKeyClosed(a, []) { closed = false }
         }
-        const rs = if !closed { [] } else if arrowNamedMembers(st) { acRsAt(st, args) } else { arrowLamRsAt(st, args) }
+        const rs = if !closed { [] } else if arrowNamedMembers(st) { acRsAt(st, args) } else { acLamRsAt(st, args, q) }
         elabLateExtra.push("DBG fact q=" + i32ToStr(q) + " d=" + i32ToStr(d) + " call=" + i32ToStr(x) + " st=" + i32ToStr(st) + " closed=" + (if closed { "y" } else { "n" }) + " rs=" + acRsStr(rs))
-        if rs.length > 0 {
+        if inLam && !closed {
+        } else if rs.length > 0 {
           arrowComposedFactNote(q, idCanon(x), st, rs)
           const pk = i32ToStr(st)
           const sg = acSigStr(args, rs[0])
@@ -380,7 +387,10 @@ function acInstFacts(q: i32) {
         }
       }
     }
-    for c in nodeChildren(x) { xs.push(c) }
+    for c in nodeChildren(x) {
+      xs.push(c)
+      inner.push(inLam || hn is FuncDecl && x != d)
+    }
   }
   return 0
 }
@@ -393,6 +403,22 @@ function acRsAt(s: i32, args: i32[]): i32[] {
   for m in fnTagMembers(s) {
     const r = acRetSet(m, setMemberRetAt(m, ft), ft)
     if r < 0 { return [] }
+    rs.push(r)
+  }
+  return rs
+}
+
+// Lambda set `s`'s results at closed argument types `args` in instance `q`, whose binding types
+// what a body reads of its encloser; [] where one is not closed.
+function acLamRsAt(s: i32, args: i32[], q: i32): i32[] {
+  const own = arrowLamRsAt(s, args)
+  if own.length > 0 { return own }
+  const ft = mkFuncTy(args, TY_VOID)
+  const rs: i32[] = []
+  for m in fnTagMembers(s) {
+    const r0 = holeLamRetAt(m, ft, acNames[q], acTys[q])
+    const r = if r0 == HOLE_RET_VOID { TY_VOID } else { r0 }
+    if r < 0 || !arrowKeyClosed(r, []) { return [] }
     rs.push(r)
   }
   return rs
