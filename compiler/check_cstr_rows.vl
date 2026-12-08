@@ -50,6 +50,7 @@ import {
   BND_PRINT,
   BND_RET,
   Bound,
+  bndArmOwner,
   bndAt,
   bndCount,
   bndNoMore,
@@ -62,7 +63,7 @@ import {
 // the pin asks the substituted element for a default, as the direct spelling does (D2578).
 export function noteArrDefCstr(listTy: i32, ix: i32) {
   if listTy < 0 { return 0 }
-  bndPush(BND_ARRDEF, tyIxBound(listTy, ix, cstrOwnerTop()))
+  bndPush(BND_ARRDEF, tyIxBound(listTy, ix, bndOwnerNow()))
   return 0
 }
 
@@ -231,6 +232,11 @@ export function cstrOwnerTop() {
   return cstrOwnerStack[cstrOwnerStack.length - 1]
 }
 
+// The owner of a deferred row recorded now: an open type-match arm or type-test branch of the
+// body being checked (`bndArmOwner`), else that body. Every row's `fn` and every recorder's
+// same-row scan read it.
+export function bndOwnerNow(): i32 { return bndArmOwner(cstrOwnerTop()) }
+
 // The constraint tables a demand deferred through a function-value delivery can sit in.
 export const CV_BIN = 0
 export const CV_PRINT = 1
@@ -281,10 +287,10 @@ export function noteBinCstrAt(
   shape: i32,
 ) {
   if tyHasHole(lt) || tyHasHole(rt) {
-    const owner = cstrOwnerTop()
+    const owner = bndOwnerNow()
     // An identity comparison of a rewritten parameter would compare two struct types.
     if (op == "==" || op == "!=") && (wsVarTy(lt) || wsVarTy(rt)) {
-      wsNoteInstErr(owner)
+      wsNoteInstErr(cstrOwnerTop())
     }
     // A structurally equal constraint of the same body is the same constraint: a call's
     // substitution mints fresh arena copies, and keying on the index alone let each copy of a
@@ -377,7 +383,7 @@ function noteArgCstrRow(
   from: i32,
 ) {
   if tyIsDeferredJoin(exp) { return 0 }
-  const owner = cstrOwnerTop()
+  const owner = bndOwnerNow()
   for k in bndOwnRows(BND_ARG, owner) {
     const b = bndAt(BND_ARG, k)
     if (
@@ -415,7 +421,7 @@ function noteArgCstrRow(
 export function notePrintCstr(pt: i32, argIx: i32) {
   if pt < 0 { return 0 }
   if tyHasHole(pt) {
-    const owner = cstrOwnerTop()
+    const owner = bndOwnerNow()
     for k in bndOwnRows(BND_PRINT, owner) {
       const b = bndAt(BND_PRINT, k)
       if b.site == argIx && tyEqSameHoles(b.on, pt) { return 0 }
@@ -429,7 +435,7 @@ export function notePrintCstr(pt: i32, argIx: i32) {
 // and node (D3109).
 export function noteIsCstr(ot: i32, chk: i32, name: string, ix: i32) {
   if chk < 0 || !(tyAt(chk) is TyObj || tyAt(chk) is TyArray) { return 0 }
-  const owner = cstrOwnerTop()
+  const owner = bndOwnerNow()
   for k in bndOwnRows(BND_IS, owner) {
     const b = bndAt(BND_IS, k)
     if b.site == ix && tyEqSameHoles(b.on, ot) { return 0 }
@@ -458,7 +464,7 @@ export function noteIsCstr(ot: i32, chk: i32, name: string, ix: i32) {
 export function noteRetCstr(got: i32, want: i32, ix: i32) {
   const gotHole = tyHasHole(got)
   if gotHole || tyHasHole(want) {
-    const owner = cstrOwnerTop()
+    const owner = bndOwnerNow()
     for k in bndOwnRows(BND_RET, owner) {
       const b = bndAt(BND_RET, k)
       if tyEqSameHoles(b.on, got) && tyEqSameHoles(b.a, want) { return 0 }
@@ -492,7 +498,7 @@ export function noteBmCstr(
   argIx: i32,
 ) {
   if tyHasHole(got) || tyHasHole(want) {
-    const owner = cstrOwnerTop()
+    const owner = bndOwnerNow()
     for k in bndOwnRows(BND_BM, owner) {
       const b = bndAt(BND_BM, k)
       if (
@@ -534,7 +540,7 @@ export function noteMemCstr(recv0: i32, prop: string, ix: i32, dem: boolean) {
   const recv = if vu >= 0 { vu } else { recv0 }
   if recv < 0 { return 0 }
   if tyHasHole(recv) {
-    const owner = cstrOwnerTop()
+    const owner = bndOwnerNow()
     const callee = memCalleeIs(ix)
     for k in bndOwnRows(BND_MEM, owner) {
       const b = bndAt(BND_MEM, k)
@@ -600,7 +606,7 @@ export function noteNestCstr(t: i32, ix: i32) {
   if tt is TyMap { composite = true }
   if !composite { return 0 }
   if !tyHasHole(t) { return 0 }
-  const owner = cstrOwnerTop()
+  const owner = bndOwnerNow()
   const key = i32ToStr(t) + ":" + i32ToStr(owner)
   const seen = nestCstrSeen.get(key) ?? -1
   if seen >= 0 && seen < bndCount(BND_NEST) {
@@ -623,7 +629,7 @@ export function noteNestCstr(t: i32, ix: i32) {
 // D561's newtype exemption, and this seam has no exemption to gate.
 export function noteLetCstr(got: i32, want: i32, ix: i32, name: string) {
   if tyHasHole(got) || tyHasHole(want) {
-    const owner = cstrOwnerTop()
+    const owner = bndOwnerNow()
     // Outside every generic, a type parameter can only be a generic function value's own, which
     // its delivery binds and adjudicates (`genFnValueCstrs`); a row would be re-asked of every
     // later generic call whose parameter shares the name (D3104).

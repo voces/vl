@@ -34,7 +34,7 @@ deno --version || curl -fsSL https://deno.land/install.sh | sh -s -- -y
 git fetch origin master
 ```
 
-Re-run `scripts/refresh-compiler.sh` after every `compiler/*.vl` edit, and before grading
+Re-run `scripts/refresh-compiler.sh --quick` (the edit loop warms only the engine tag it uses) after every `compiler/*.vl` edit, and before grading
 inventory rows or running `check-filed-witnesses.vl`: a stale seed grades hundreds of rows MOVED
 falsely (271 observed). In a new worktree, symlink the main checkout's `node_modules`, or
 `gate.sh --fast`'s `tsc` and node rows fail rc=127 (coordinator ruling, 2026-12-07).

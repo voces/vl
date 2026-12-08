@@ -19,7 +19,14 @@ define an instance.
   checker types, because two same-shape records from different modules can carry different
   type-bound members.
 - **The node types.** The template is checked once. Every node's type at an instance is its
-  template type under the key's substitution. Nothing re-checks the body per instance, so a reader
+  template type under the key's substitution. A variable in a node's template type is bound by the
+  key of the instantiation that seeded it, innermost first: a call's argument and the callee value
+  it reads take the variables that call instantiates from the instance it reaches, and the
+  enclosing frame's key binds what remains. A call whose template type is open is the result of
+  the instance it reaches. A parameter a storage entry keys (`$rep.<i>`) is the template's variable
+  for its own type, and a read of it is the meet of that binding and the read's narrowing. A node's
+  template type is the column the elaboration took, or the type a pass rewrote it to since; a
+  node minted with no template carries the type its minting gave it. Nothing re-checks the body per instance, so a reader
   that asks the template and a reader that asks an instance cannot disagree, and narrowing in an
   instance is the template's narrowing under the substitution.
 
@@ -28,6 +35,10 @@ call's solved vector. The emitter enumerates instances as `(declaration, TyId[])
 builds each from the template under its substitution, and every typed read in emission goes
 through one reader that applies it.
 
+An arm of a call through a tagged set is keyed at the one instance its dispatching call reached for
+the arm's member from the same instance (`compiler/emit_elab.vl:elabArmKeyFrom`); with none or two,
+at the root, or for a member handed off the instance's chain, at its own arguments by a walk.
+
 T10.2's brand rule holds of every union a template spells with a type parameter, at each instance
 key: a consequence of the invariant, since the instance's union is that template union under the
 key's substitution. It is judged at each key the elaboration enumerates, under its enclosing
@@ -35,7 +46,9 @@ instances' bindings too, with the template site named, reported at the key's fir
 declaration where no call keys it (`compiler/check_call_brands.vl:brandKeyMark`): every called
 key, a key with no checked call (a generic handed as a value) and one an enclosing instance
 composes alike. Each binding
-substitutes its own declaration's parameter, and the refusal is one more of the instance's
+substitutes its own declaration's parameter (a key's own entries bind its declaration's, the
+entries it inherits its encloser's), and a type parameter is one by its declaration slot, never by
+its name, so a join of two parameters named alike of two declarations is their union. The refusal is one more of the instance's
 diagnostics, reported under the gate its re-check's are.
 
 ## Interface
@@ -56,7 +69,13 @@ diagnostics, reported under the gate its re-check's are.
     linked by `compiler/check_calls.vl:lambdaHoleDstLink`) binds what that instance closes the
     destination's parameter to, where it closes to a function type; elsewhere the lambda's own
     call demands key it (gap below).
+  - `compiler/emit_elab.vl:elabCallInstFrom` (from `elabCallKeys`) and `elabValCalls`: the
+    instance a call reaches from a frame's key, which binds the variables that call seeds.
+  - `compiler/emit_elab.vl:elabResultOf`: the result of an instance, the one producer of a
+    call's type where its template is open.
 - **Readers** (consume it):
+  - `compiler/emit_elab.vl:elabNodeTyAt`: the emitter's per-frame read, by substitution alone
+    (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet).
   - `compiler/inst_ty.vl:tyAt` and `compiler/inst_ty.vl:tyAtIn`: the one reader, with and without
     a mono frame.
   - `compiler/check_node_tys.vl:nodeTyIxAtFrame`: a node's type at a frame other than the current
@@ -88,24 +107,25 @@ diagnostics, reported under the gate its re-check's are.
 ## Prevents by construction
 
 A reader of a node's type at an instance getting the template's open type, another instance's
-type, or a join over every instance; and a template node whose type a parameter decides recorded
+type, or a join over every instance; a delivery or result position read at the frame's binding of
+a variable its call instantiates; and a template node whose type a parameter decides recorded
 at a default that substitution cannot correct, such as a literal operand's width; and, at an
 instance key, an instance holding a union two of whose members share a run-time representation.
 
 ## Status and gaps
 
-Partial: one reader exists, but it does not yet answer from substitution alone.
+Partial: one reader exists. On the integration branch `claude/integ-subst` (#12409) the emitter's
+read (`elabNodeTyAt`) answers from substitution alone; its open work list is
+[`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
 - T10.2's brand rule at an instance key is reported only once the program otherwise checks, since
   the keys are enumerated at elaboration. A key judges a union only where its chain of enclosing instances binds every parameter it names,
-  so a nested generic called through a value that escapes its encloser is not judged, and a template
-  join of two parameters named alike of different declarations keeps one member, so no union is
-  there to judge. A declared generic's default key at an unwritten empty list is a guess, which
+  so a nested generic called through a value that escapes its encloser is not judged. A declared generic's default key at an unwritten empty list is a guess, which
   reports nothing, where a hole function's is the program's and is judged. Removed when a nested
-  instance's key carries its encloser's bindings, a join keeps parameters apart by declaration, and
+  instance's key carries its encloser's bindings, and
   a declared generic's default key is the program's as a hole function's is.
-- Legacy: the elaboration re-checks each instance's body and the reader prefers its record
-  (`compiler/emit_elab.vl:elabNodeTyAt`, `compiler/emit_elab.vl:elabNodeTy`, picked by
-  `compiler/inst_src.vl:instSrcOf`); removed by INST I3. It still decides a literal's width
+- Legacy (master): the elaboration re-checks each instance's body and the reader prefers its
+  record (`compiler/emit_elab.vl:elabNodeTy`); removed by INST I3, whose reader is on the
+  integration branch. The record still decides a literal's width
   where the template records the default ([`hole-infer`](../hole-infer/README.md) names those
   positions). A node of a nested hole lambda read at its header's key is open under
   substitution: it is typed only at the lambda's own key. That key's parameter rows come from the
