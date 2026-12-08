@@ -181,10 +181,6 @@ residue fold deletes both, and the arm's fact becomes the test rule's holding si
 earlier tests' failing sides. The test rule's `||` holding side gives no discriminant fact, so a
 multi-pattern arm is narrower than its `if` spelling until the one test rule composes `||`.
 
-Gap: `compiler/check_narrow_flow.vl:narInstallJoin` writes the `pgPre` bank for an `if`: what the
-place read before the join, for the exhaustiveness check after a trailing chain. That check is a
-second reader of the place's type, and the residue step removes it.
-
 Gap: a `?.` call's argument region never ends its path, and the path that skips it carries no
 receiver-null fact, because the region also holds the receiver's evaluation; splitting the receiver
 out of the region closes it.
