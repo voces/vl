@@ -46,7 +46,6 @@ WEIGHTS='
 selfhost_native_align_test.ts 29.6
 vl_ratchet_hold_test.ts 15.1
 vl_render_parse_budget_test.ts 3.4
-vl_budget_mode_test.ts 3.2
 vl_capability_matrix_port_test.ts 3.2
 vl_shared_memory_test.ts 3.1
 vl_perf_tools_test.ts 3
