@@ -800,7 +800,7 @@ and it is why P4b keeps its row.
 loop plus its scalar remainder. `binsearch-probe` contains **zero** string operations, so no user
 loop moved. **The counter is MODULE-WIDE and cannot separate "the probe's loop rotated" (the 2.40×
 defect the gate exists to catch) from "a shared runtime helper gained a loop" (inert here.)**
-Tightening it to the probe's own functions is filed at `tests/selfhost_native_release_test.ts`.
+Tightening it to the probe's own functions is filed at `tests/vl-opt/release_standalone.test.vl`.
 
 ### P4b is REFUTED, and the filed gate was wrong (#1333)
 
@@ -1014,7 +1014,7 @@ cycles/point the loop is now `i32.mul`-latency-bound, not overhead-bound.
 per function rather than bumped — `binsearch-probe` contains zero string operations and never calls
 the helper, so the added loop is unreachable from it. That is the **second** false positive from the
 same counter (P3's unroll was the first); the tightening filed at
-`tests/selfhost_native_release_test.ts` is now twice-evidenced.
+`tests/vl-opt/release_standalone.test.vl` is now twice-evidenced.
 
 #### P7b — the hash CACHE — **RE-PRICED, and the 4.6x does not survive it.** Full record: `perf-program.md` §19
 
@@ -1068,7 +1068,7 @@ carries the regression *identically*: plain 205 ms · `--closed-world` 209 · `-
 then spills the carried values; V8 does not. The failure is gated by loop **shape**, and the fix is
 not ours.
 
-**That gate's counter is MODULE-WIDE** (`tests/selfhost_native_release_test.ts`) — it fired on #1328
+**That gate's counter is MODULE-WIDE** (`tests/vl-opt/release_standalone.test.vl`) — it fired on #1328
 because `__str_eq__` gained an unroll remainder, and again on #1342 because `__str_hash__` did,
 while the probe it was supposed to be watching (`binsearch-probe`, zero string ops) was untouched
 both times. Get per-function loop counts before believing it.

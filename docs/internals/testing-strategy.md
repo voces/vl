@@ -210,7 +210,7 @@ host's manifest or lock changes.
 
 | mutant | what it breaks | caught by |
 | --- | --- | --- |
-| `opt-noinline` | the step never runs | `selfhost_native_release_inline` (27 tests), `tests/vl-opt/release_bounds.test.vl` (18), one release-shape bench row |
+| `opt-noinline` | the step never runs | `tests/vl-opt/release_inline.test.vl` (27 tests), `tests/vl-opt/release_bounds.test.vl` (18), one release-shape bench row |
 | `opt-compwrite` | a write elsewhere in a record's subtyping component no longer refuses it | nothing |
 | `opt-ident` | an observable identity (`ref.eq`) no longer refuses a record | nothing |
 
@@ -226,8 +226,8 @@ was taken to a fixture or shown to change no behaviour.
 
 | mutant | resolution | sole catcher now |
 | --- | --- | --- |
-| `escinline` | `tests/fixtures/opt-escape/medium-helper.vl`, a helper body between 60 and 320 bytes | `selfhost_native_release_escape_test.ts`, `medium-helper` (7 of 8 pass under the mutant, 8 of 8 on master) |
-| `opt-ident` | `tests/fixtures/opt-inline/kept-identity.vl`. A closure's `==` is VL's one `ref.eq`, and its environment holds the record. | `selfhost_native_release_inline_test.ts`, `kept-identity` (29 of 30 under the mutant, 30 of 30 on master) |
+| `escinline` | `tests/fixtures/opt-escape/medium-helper.vl`, a helper body between 60 and 320 bytes | `tests/vl-opt/release_escape.test.vl`, `medium-helper` (7 of 8 pass under the mutant, 8 of 8 on master) |
+| `opt-ident` | `tests/fixtures/opt-inline/kept-identity.vl`. A closure's `==` is VL's one `ref.eq`, and its environment holds the record. | `tests/vl-opt/release_inline.test.vl`, `kept-identity` (29 of 30 under the mutant, 30 of 30 on master) |
 | `escv` | equivalent: the lexer reads `decodeSimpleEscape` only for "is it a known escape", and the decoded value is discarded (the emitter's `decodeStr` makes the bytes, pinned by `escapes.vl`) | none possible |
 | `opt-compwrite` | equivalent from VL source: a record with a width subtype is never a leaf candidate (the census skips `kept-subtype`), so the component branch of the write rule is never reached | none possible |
 
@@ -250,8 +250,8 @@ Across both runs, these checks were the sole catcher of some mutant:
 | check | sole catches |
 | --- | --- |
 | corpus oracle | 10 (7 hand mutants; reverts `aad57b562`, `ab4ee66ea`, `f30842b84`) |
-| `selfhost_native_release_escape_test.ts` | 2 (`escinline`, `escrecord`) |
-| `selfhost_native_release_inline_test.ts` | 2 (`opt-compwrite`, `opt-ident`) |
+| `tests/vl-opt/release_escape.test.vl` | 2 (`escinline`, `escrecord`) |
+| `tests/vl-opt/release_inline.test.vl` | 2 (`opt-compwrite`, `opt-ident`) |
 | filed witnesses | 1 (revert `0f1fa52d8`) |
 | `lint-self + fmt` | 1 (`fmtw`) |
 | `arch ratchets` | 1 (`arch-holefn`) |
