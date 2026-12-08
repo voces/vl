@@ -312,7 +312,7 @@ either flag set. §7.
   `optimize_in_place`.
 - `tests/fixtures/opt-melt/*.vl` — the melt fixtures.
 - `tests/fixtures/opt-loop/*.vl` — the loop-shape fixtures (§7).
-- `tests/vl-opt/release_standalone.test.vl` — the melt table and the loop-shape table
+- `tests/vl-opt/release_melt.test.vl` and `tests/vl-opt/release_loops.test.vl` — the melt table and the loop-shape table
   as goldens, behaviour preservation, `-O3` beating `-O`, and the
   missing-`wasm-opt` soft no-op. Env-gated like the `-O` suite
   (`SELFHOST_NATIVE_ALIGN=1` + the binaries).
