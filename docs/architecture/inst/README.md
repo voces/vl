@@ -26,9 +26,9 @@ define an instance.
   enclosing frame's key binds what remains. A call whose template type is open is the result of
   the instance it reaches. A declaration a storage entry keys (a parameter's `$rep.<i>`, a `let`'s
   function set) is the template's variable for its own type: a read of it is the meet of that
-  binding and the read's narrowing. A read through an element or a field of any read is that
-  slot of the read at the instance, met with the read's own template type, so a field of a
-  narrowed read follows the record the instance holds. A read an `is` test narrows records that test: at an instance
+  binding and the read's narrowing. A read through an element or a field of such a read, or of
+  a narrowed read, is that slot of the read at the instance, met with the read's own template
+  type, so a field of a narrowed read follows the record the instance holds. A read an `is` test narrows records that test: at an instance
   it is the checker's then-arm decision (`isThenCase`) applied to the instance's type of the test's
   operand and the test substituted, so an enclosing test on the same place narrows first; its
   storage there is the storage substituted (or the storage entry's binding). A node's
@@ -156,7 +156,10 @@ read (`elabNodeTyAt`) answers from substitution alone; its open work list is
   read. Removed when the two agree.
 - An unwritten list's vacuous pass of a list test (`isThenCase`'s open row) reads the template's
   arm, not the list's own row: a `for`'s variable over the read keeps the template's element
-  type (an element or field read follows the read), and only the read itself would move.
+  type (an element or field read follows the read), and only the read itself would move. A slot
+  read of any other read (a capture cell's minted element read, a binding term) keeps its
+  template's slot; widening the projection to every object read moves a capture cell's refusal
+  (`generic-captured-hole-lambda-two-instances.vl`).
   Removed when a node typed from a narrowed read is itself a term over it. The same holds of a
   node derived from a binding term: only a direct child's root hole is seeded, so `(v + 1) * 2.0`
   and `v + u` with `v` and `u` at two widths stay open; removed when a derivation row is evaluated
