@@ -126,12 +126,16 @@ Two places a function value moves between disagreeing on its storage.
 Partial: the decision runs over whole-program IR, but owns only the classes it covers.
 - Legacy: the check-time tag decision decides storage for every held class
   (`compiler/check_fn_tag.vl:fnTagDecide`); removed by FNREP R2.
-- Legacy: the late redecide re-runs that decision after the elaboration
-  (`compiler/check_fn_tag.vl:fnTagRedecide`, looped by `compiler/emit_sections.vl:elabPrepare`); it
-  also asks for another round when it builds a call's arms, so the elaboration walks them and
-  records their reach. A value arm (`fnTagValueArmsAtSet`) asks for none: it pins a member at a
-  delivery's closed signature, which the elaboration keys from the delivery's own row. Arms are built only where a call lacks them for its set's members, and they
-  live for the whole compile, so a round that builds none ends the loop. Removed by FNREP R3.
+- Legacy: the decision after the elaboration only adds
+  (`compiler/check_fn_tag.vl:fnTagRedecide`, looped by `compiler/emit_sections.vl:elabPrepare`): it
+  tags the sets still undecided from the instances' calls, and builds every tagged set's arms at
+  the round's instance calls; it never untags or re-plans, so the rounds converge. A round that
+  tags a set or builds a call's arms asks for another, so the elaboration walks them and records
+  their reach. A value arm (`fnTagValueArmsAtSet`) asks for none: it pins a member at a delivery's
+  closed signature, which the elaboration keys from the delivery's own row. A tagged set's plan is
+  not checked again against a later round's calls (as a check-tagged set's never was); a set
+  tagged in one round and found partial in a later one keeps its tag (D17956). Removed by FNREP
+  R3b, which decides these sets at the check from the arrow facts.
 - Legacy: the decision is written back through the tag channels so the tag query agrees
   (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`); removed by FNREP R4.
