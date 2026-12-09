@@ -1,4 +1,4 @@
-import { onInferStack } from "./check_infer_rows"
+import { inferCycleOthers, inferCycleShared } from "./check_infer_groups"
 import { tplInstHomeOf } from "./check_overload"
 import {
   explainMemberArg,
@@ -259,6 +259,7 @@ import {
   cvNow,
   cvPick,
   noteArgCstrAt,
+  noteArgCstrCellAt,
   noteBinCstrAt,
   noteBmCstr,
   noteLetCstr,
@@ -1622,6 +1623,9 @@ let instAllocs: Map<i32, InstFresh> = Map()
 let instFreshByCall: Map<string, InstFresh> = Map()
 // The fresh copies `instFreshByCall` holds, by type index.
 let instFreshCopies: Map<i32, boolean> = Map()
+// By declaration: the frame list a recursive call of it last read in the real pass, for a re-check
+// when no call outside its frame cached one in `instAllocs`.
+let instChainAllocs: Map<i32, InstFresh> = Map()
 // Set by `instAllocTyOf` when a frame list read a pre-pass's container type.
 let instAllocsProvisional = false
 // By node: the type a declared generic function read as a value is delivered at, which names its
@@ -1637,6 +1641,7 @@ export function checkAssignableStateReset() {
   instAllocs = Map()
   instFreshByCall = Map()
   instFreshCopies = Map()
+  instChainAllocs = Map()
   instAllocTablesReset()
   instArenaLen = 0
   genValueDstTy = Map()
@@ -1776,14 +1781,29 @@ function instFreshOf(fn: i32, ix: i32): InstFresh {
     instAllocs = Map()
     instFreshByCall = Map()
     instFreshCopies = Map()
+    instChainAllocs = Map()
     instAllocTablesReset()
   }
   instArenaLen = T.tys.length
   // A call of a declaration on the frame's chain binds each entry to the frame's own allocation,
-  // which the enclosing key substitutes: it rebinds nothing. Its list is not final yet.
+  // which the enclosing key substitutes: it rebinds nothing, and a re-check at a key reads the
+  // key's own binding of it. Its list is not final yet.
   if instInFrameChain(fn) {
     const own: InstFresh = { names: [], tys: [] }
-    instAllocsOf(fn, own)
+    const fin = instAllocs.get(fn) ?? instChainAllocs.get(fn) ?? null
+    if fin != null && monoRecheckDepth > 0 {
+      for x in fin.names { own.names.push(x) }
+      for x in fin.tys { own.tys.push(x) }
+    } else {
+      instAllocsOf(fn, own)
+      if !inferQuiet && monoRecheckDepth == 0 { instChainAllocs.set(fn, own) }
+    }
+    let i = 0
+    while i < own.names.length {
+      const kt = instKeyEntryTy(own.names[i], own.tys[i])
+      if kt >= 0 { own.tys[i] = kt }
+      i = i + 1
+    }
     return own
   }
   let a = instAllocs.get(fn) ?? none
@@ -1835,6 +1855,32 @@ function instCopiesLinked(m: InstFresh, a: InstFresh) {
   return 0
 }
 
+// The type a re-check at a key gives the frame's allocation entry `nm` (template type `tpl`): the
+// key's own binding of it, else, in an elaboration, this re-check's copy at the call it names,
+// minted open on first ask for the replay to pin; -1 outside both, or for a node's own entry.
+function instKeyEntryTy(nm: string, tpl: i32): i32 {
+  const kt = tpEnvTyOfName(nm)
+  if kt >= 0 || !elabCapLive() { return kt }
+  const rest = nm.slice(4, nm.length)
+  const dot = rest.indexOf(".")
+  if dot < 0 || tpl < 0 { return -1 }
+  const ck = rest.slice(0, dot) + "@" + i32ToStr(elabCapKey)
+  const en = "$al." + rest.slice(dot + 1, rest.length)
+  let cf = instFreshByCall.get(ck) ?? null
+  if cf == null {
+    const m: InstFresh = { names: [], tys: [] }
+    instFreshByCall.set(ck, m)
+    cf = m
+  }
+  const j = strListIndexOf(cf.names, en)
+  if j >= 0 { return cf.tys[j] }
+  const c = instFreshCopy(tpl)
+  instFreshCopies.set(c, true)
+  cf.names.push(en)
+  cf.tys.push(c)
+  return c
+}
+
 // The binding name of the container node `n` allocates.
 export function instAllocEntryName(n: i32): string {
   return "$al." + i32ToStr(n)
@@ -1862,26 +1908,36 @@ export function instChainAllocEntries(
   return true
 }
 
-// Whether declaration `fn` is the frame being checked, encloses it, or is in the inference cycle
-// that reached it (a call of it is a recursive one, which allocates as this frame does).
+// Whether declaration `fn` is the frame being checked or encloses it, or shares a recursion group
+// with one of those (`inferCycleShared`): a call of it is a recursive one.
 function instInFrameChain(fn: i32): boolean {
   let e = curFnDeclIx
   while e >= 0 {
-    if e == fn { return true }
+    if e == fn || inferCycleShared(e, fn) { return true }
     e = cwEnclosingFnOf(e)
   }
-  const f = nodeAt(fn)
-  return f is FuncDecl && f.fnName != "" && onInferStack(f.fnName)
+  return false
 }
 
 // `fn`'s frame's open allocations onto `out`, each noted under its entry name (`instAllocNameNote`):
 // every open empty `[]`, `Map()` or `Set()` the frame allocates, and each copy a call in the frame
 // left open (`$al.<call>.<node>`); false while an empty `[]` there is not typed a list yet. One held
 // in a record literal stays shared until record literals build at `tyAt(node, inst)` (INST I1b+).
+// A recursion group is one frame: each member's list is all the members' allocations.
 function instAllocsOf(fn: i32, out: InstFresh): boolean {
   const f = nodeAt(fn)
   if !(f is FuncDecl) { return true }
-  const own = instFrameNodes(f)
+  let own = instFrameNodes(f)
+  const others = inferCycleOthers(fn)
+  if others.length > 0 {
+    for m in others {
+      const mf = nodeAt(m)
+      if mf is FuncDecl {
+        for x in instFrameNodes(mf) { own.push(x) }
+      }
+    }
+    own = instSortedAsc(own)
+  }
   const lifts = ikGeneric(fn)
   const held: i32[] = []
   for ix in own {
@@ -3676,14 +3732,25 @@ function argJudgeRow(
       let mvNode = -1
       if !tyIsHole(rat) { mvNode = holeArgOriginNode(ci, hNames, hArgNode) }
       if mvNode >= 0 && !inferQuiet { holeLitMovedSet(parenPeelIx(mvNode)) }
-      noteArgCstrAt(
-        rat,
-        rexp,
-        bndAt(BND_ARG, ci).s,
-        bndAt(BND_ARG, ci).c,
-        mvNode,
-        bndAt(BND_ARG, ci).b,
-      )
+      if calleeFn != curFnDeclIx && inferCycleShared(curFnDeclIx, calleeFn) {
+        noteArgCstrCellAt(
+          rat,
+          rexp,
+          bndAt(BND_ARG, ci).s,
+          bndAt(BND_ARG, ci).c,
+          mvNode,
+          bndAt(BND_ARG, ci).b,
+        )
+      } else {
+        noteArgCstrAt(
+          rat,
+          rexp,
+          bndAt(BND_ARG, ci).s,
+          bndAt(BND_ARG, ci).c,
+          mvNode,
+          bndAt(BND_ARG, ci).b,
+        )
+      }
     }
   }
   // A side still carrying a hole — bare, or as a deferred-join arm — is undecided at this
