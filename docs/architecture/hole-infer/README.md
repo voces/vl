@@ -20,7 +20,7 @@ of its holes.
 2. **Body check, once.** Each operation on a hole appends a **bound** to its owner's interface
    instead of judging the hole: a row read or write, a call through it (its result hole carries the call's
    argument arrow, so every binding, the template's included, reads one variable per argument
-   shape), a container demand, an operator, a lower bound from a write, a narrowing, a deferred
+   shape; a callee that is itself a call's result moves with its own call's arrow), a container demand, an operator, a lower bound from a write, a narrowing, a deferred
    member resolution, a nested generic instantiation. A type parameter, written or a hole, handed to
    a bounded parameter of another generic carries that bound the same way: the nested call is
    re-checked at each instance (`compiler/check_call_bounds.vl:checkBoundsAtCall`), and only a parameter
@@ -143,8 +143,11 @@ still answer part of a hole's type.
   kind's side inputs (L2 S5).
 - Co-producers of a hole call's arguments or result beside its row's arrow:
   `compiler/check_relate_core.vl:holeCallNodeTy` and `holeLamBind` (a lambda argument, read off
-  its node) and `compiler/emit_elab.vl:elabRetHoleRecGate` (the re-check record ahead of
-  substitution); removed by INST I3.
+  its node), `holeCallArgTy`'s node fallback (a map member call's result row,
+  `compiler/check_member_call.vl:checkMemberCallNode`, is minted with no arrow, so its arguments are read
+  off the nodes and two argument shapes share one variable) and
+  `compiler/emit_elab.vl:elabRetHoleRecGate` (the re-check record ahead of substitution); removed
+  by INST I3.
 - Legacy: a quiet body probe solves a top-level hole from its first concrete destination
   (`compiler/check_fn_decl.vl:solveUnannotParams`); removed by L2 S7.
 - A literal's width is a derived hole only where the shared adoption writer
