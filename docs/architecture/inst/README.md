@@ -8,7 +8,10 @@
 instance key is the solved `TyId` vector of its declaration's variables and of its frame's open
 allocations. A narrowed read's template is a term, its storage and its test, which substitution
 evaluates by the checker's own narrowing. A call's template is a term, the result of the
-instance it reaches, which substitution evaluates through the reach.
+instance it reaches, which substitution evaluates through the reach. An instance whose body does
+not check at its key is built with no body only while no root reaches it; a reached one is an
+internal error at dead-function elimination (`compiler/emit_sections.vl:dfeBodyRefusedLive`), never
+a padded `unreachable`.
 
 ## How it works
 
