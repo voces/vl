@@ -1,7 +1,7 @@
 import { reachFirstDeadAt } from "./emit_reach_first"
 import { instArgBuildTy } from "./inst_built_row"
 import { heldRetParamsOf } from "./held_flow"
-import { instHeldRetTy } from "./inst_ty"
+import { instHeldRetTy, instLamPinsUnderWalk } from "./inst_ty"
 import {
   monoLamTplNote,
   monoLamTplReset,
@@ -21,6 +21,7 @@ import {
   substTyDeep,
   substTyDeepOf,
   tyProvesNonNull,
+  tySubstOpen,
 } from "./check_relate_core"
 import { aliasRootParam } from "./check_call_resolve"
 import { tyCanonFoldKey, tyEqSealed, tySameSealed } from "./emit_ty_seal"
@@ -752,7 +753,6 @@ import {
   elabLamInheritedOwn,
   elabLamKeyOf,
   elabLamParamSigs,
-  elabLamPinsUnderWalk,
   elabLamProducerList,
   elabLamProducerSigs,
   elabListFnElemTyAt,
@@ -3766,11 +3766,11 @@ function monoLamParamPinAnn(
   if lt is TyFunc {
     if pi >= lt.fnParamTypes.length { return -1 }
     const pty = lt.fnParamTypes[pi]
-    if pty < 0 || !tyHasTyVar(pty) { return -1 }
+    if pty < 0 || !tySubstOpen(pty) { return -1 }
     let st = substTyDeepOf(pty, bN, bT, monoBuild.own)
     // A type variable of another declaration (the generic initializing the binding) is
     // pinned by the elaboration's typing of the lambda in this instance (D7181).
-    if st >= 0 && tyHasTyVar(st) {
+    if st >= 0 && tySubstOpen(st) {
       st = elabLamParamTy(fnIx, pi, lt.fnParamTypes.length)
     } else if st >= 0 {
       // Where the binding pins it, the elaboration's type for the parameter at this instance;
@@ -3778,7 +3778,7 @@ function monoLamParamPinAnn(
       const et = elabLamInstParamTy(fnIx, pi, lt.fnParamTypes.length)
       if et >= 0 { st = et }
     }
-    if st < 0 || tyHasTyVar(st) || !tyIsEmitRepresentable(st) { return -1 }
+    if st < 0 || tySubstOpen(st) || !tyIsEmitRepresentable(st) { return -1 }
     return synthTypeRefOfTy(st, -1)
   }
   return -1
@@ -3823,10 +3823,11 @@ function monoCloneLambdaSubst(
       bT = []
       monoJoinBinding(bN0, bT0, monoPinHoleN, monoPinHoleT, bN, bT)
     }
-    // A lambda the elaboration keyed under this instance takes that key's pins too (M5).
+    // A lambda the elaboration keyed under this instance takes that key's pins too (M5), and the
+    // instance's allocation entries, which substitute in the same binding.
     const lN: string[] = []
     const lT: i32[] = []
-    if elabLamPinsUnderWalk(elabSrcDecl(fnIx), lN, lT) {
+    if instLamPinsUnderWalk(elabSrcDecl(fnIx), lN, lT) {
       const jN: string[] = []
       const jT: i32[] = []
       monoJoinBinding(bN, bT, lN, lT, jN, jT)
@@ -4088,7 +4089,7 @@ function monoLamPinRetAnn(fnIx: i32, nret: i32) {
     && tyHasTyVar(kept)
     && tyBearsNull(kept)
   if nulJoin && isNullTy(rty) { rty = nonNullTy(kept) }
-  if rty >= 0 && tyHasTyVar(rty) {
+  if rty >= 0 && tySubstOpen(rty) {
     // The instance's elaboration types the lambda's result; `er` is that answer at a hole
     // instance, which alone registers the result's box and lifts the literal-member gate.
     const ea = monoLamElabRet(fnIx)
@@ -4098,7 +4099,7 @@ function monoLamPinRetAnn(fnIx: i32, nret: i32) {
     const rs = if er < 0 && tyVarOwnedByOtherGeneric(rty, monoBuild.own) { rty } else { ea }
     if rs >= 0 && rs != rty {
       const litGate = rex < 0 && monoTyHasLitMember(rs) && !keptJoin && er < 0
-      if !tyHasTyVar(rs) && !litGate {
+      if !tySubstOpen(rs) && !litGate {
         const dr = elabLamDeliveredNumRet(fnIx, rs, -1)
         if dr >= 0 { return synthTypeRefOfTy(dr, -1) }
         const rnm = monoPinAnnSpelling(rs)
@@ -4118,7 +4119,7 @@ function monoLamElabRet(fnIx: i32): i32 {
   if et >= 0 {
     const ft = tyAt(et)
     if ft is TyFunc && ft.fnRet >= 0 {
-      if !tyHasTyVar(ft.fnRet) { return ft.fnRet }
+      if !tySubstOpen(ft.fnRet) { return ft.fnRet }
       open = true
     }
   }
@@ -4973,8 +4974,8 @@ function monoLamNodeIsTemplateCore(fnIx: i32, typarams: string[]) {
         let pi = 0
         while pi < ps.length && pi < lt.fnParamTypes.length {
           const pp = nodeAt(ps[pi])
-          if pp is Param {
-            if pp.parType < 0 && tyHasTyVar(lt.fnParamTypes[pi]) { return true }
+          if pp is Param && pp.parType < 0 && tySubstOpen(lt.fnParamTypes[pi]) {
+            return true
           }
           pi = pi + 1
         }
@@ -6527,8 +6528,8 @@ function monoCloneGenericCalls(ix: i32) {
   // instance an open type is the elaboration's where that closes it, as no pin substitutes a hole's.
   if nodeTyIxOf(nx) < 0 {
     const t = nodeTyIxOf(ix)
-    const e = if t >= 0 && tyHasTyVar(t) && monoCgcHoleN.length > 0 { elabWalkTy(ix) } else { -1 }
-    if e >= 0 && !tyHasTyVar(e) { nodeTyRecord(nx, e) }
+    const e = if t >= 0 && tySubstOpen(t) && monoCgcHoleN.length > 0 { elabWalkTy(ix) } else { -1 }
+    if e >= 0 && !tySubstOpen(e) { nodeTyRecord(nx, e) }
     else if t >= 0 { nodeTyRecord(nx, t) }
   }
   return nx

@@ -266,7 +266,12 @@ diagnostics, reported under the gate its re-check's are.
     `compiler/inst_tpl_answers.vl:tplTyAnswers`, whether a template type is every
     instance's: one holding no type variable and no allocation name, substitution's domain
     (`compiler/check_relate_core.vl:tySubstOpen`), read by `compiler/emit_ty_canon.vl:nodeTyInOf` and
-    `compiler/emit_capture_frames.vl:nodeRepTyAt`; `elabLayoutOpenAt` is also read by
+    `compiler/emit_capture_frames.vl:nodeRepTyAt`. `tySubstOpen` is the one answer to whether a
+    template type varies by instance: the lambda keying, pin, clone and scope readers ask it
+    (`elabClosedLamRootKeys`, `monoLamNodeIsTemplateCore`, `monoLamParamPinAnn`,
+    `monoLamPinRetAnn`, `monoLamElabRet`, `monoCloneGenericCalls`, `scopeTyAt`), and a lambda's
+    clone substitutes its enclosing instance key's allocation entries in the one binding that
+    substitutes its type variables (`compiler/inst_ty.vl:instLamPinsUnderWalk`); `elabLayoutOpenAt` is also read by
     `compiler/emit_elab.vl:elabRecordDecides`, through `compiler/check_elab_cap.vl:tplRecordDecides`.
 
 ## Entry points
@@ -404,6 +409,13 @@ instance's (legacy below); its open work list is
   (`instReadAllocTy`), but the emitter builds the value's instance from the declaration, a loud
   refusal. A record field read is keyed where it is called (`instKeyAllocs`). Removed when
   the emitter builds a held value's instance at the read's type.
+- Readers in emit_mono and emit_elab that ask `tyHasTyVar` whether a template type varies by
+  instance still miss a type that varies only through an allocation. A hole lambda called directly
+  on a frame allocation (`const f = (o) => o[0]; f(r)`, an alias of it, an immediately called
+  lambda) is keyed at its call at the template allocation and refuses; a lambda over a callee's
+  returned allocation (`[ret(h)].some((o) => o[0] == o[0])`) is keyed at no instance, since its
+  hole row's element is open at the template. Removed when those readers ask `tySubstOpen` and a
+  call's key substitutes its enclosing instance's allocation entries.
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
   `==` or `!=` test, a `match` arm, a write's re-narrowing or a list-union rewrite types is read by
   substitution of its arm (over a hole, the `HD_GNOT` remainder) or, at a storage entry, at the
