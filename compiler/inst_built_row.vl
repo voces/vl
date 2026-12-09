@@ -4,6 +4,7 @@
 // binding replaces is never read at its default. The elaboration asks through the hooks in
 // `inst_built_row_state.vl`, which `instBuiltRowInstall` sets before each run.
 
+import { instChainAllocEntries } from "./check_assignable"
 import { callBindAllocsInto } from "./check_bind_rows"
 import {
   callBuiltRowOf,
@@ -20,7 +21,9 @@ import { T, TyObj, tyAt, tyChildrenOf } from "./check_types"
 import { cwEnclosingFnOf } from "./check_write_scan"
 import {
   ekDecl,
+  ekNames,
   ekParent,
+  ekTys,
   elabCallKeys,
   elabKeyCalls,
   elabSubstClosed,
@@ -44,21 +47,33 @@ export function instBuiltRowInstall() {
   return 0
 }
 
-// Hole-pin row `r`, completed from the call it was pinned at: each allocation entry that call's row
-// binds (`callBindAllocsInto`) and the row lacks, read in the row's frame, so the row keys the
-// instance the call's row keys. A row of another declaration than the callee, or an entry that does
-// not close there, is left as is. Answers `r`.
+// Hole-pin row `r`, completed with the allocation entries the instance it keys binds: those its
+// call's row binds (`callBindAllocsInto`), read in the row's frame; for a row of a declaration on
+// its frame's chain, that frame's own, as a call on the chain binds them (`instChainAllocEntries`).
+// A name the row binds, or an entry that does not close in the frame, is left. Answers `r`.
 function instHoleRowComplete(r: i32): i32 {
+  if r >= elabHoleRowDecl.length { return r }
+  const d = elabHoleRowDecl[r]
   const pc = if r < elabHoleRowCall.length { elabHoleRowCall[r] } else { -1 }
-  if pc < 0
-    || r >= elabHoleRowDecl.length
-    || elabCallDeclOf(pc) != elabHoleRowDecl[r] {
-    return r
-  }
+  const from = elabHoleRowFrom[r]
   const nm: string[] = []
   const ty: i32[] = []
-  callBindAllocsInto(pc, nm, ty)
-  const from = elabHoleRowFrom[r]
+  if pc >= 0 && elabCallDeclOf(pc) == d {
+    callBindAllocsInto(pc, nm, ty)
+  } else if from >= 0 && from < ekDecl.length && instFrameOnChain(d, from) {
+    let kk = from
+    while kk >= 0 && kk < ekDecl.length && ekDecl[kk] != d { kk = ekParent[kk] }
+    if kk >= 0 && kk < ekDecl.length {
+      instChainAllocEntries(ekNames[kk], ekTys[kk], nm, ty)
+    }
+    return instHoleRowAppend(r, nm, ty, -1)
+  }
+  return instHoleRowAppend(r, nm, ty, from)
+}
+
+// Appends to row `r` each of `nm`/`ty` it lacks, read under frame `from` (as is at -1) where that
+// closes.
+function instHoleRowAppend(r: i32, nm: string[], ty: i32[], from: i32): i32 {
   let i = 0
   while i < nm.length {
     if !strListHas(elabHoleRowN[r], nm[i]) {
