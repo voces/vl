@@ -150,8 +150,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   arrow facts.
 - Legacy: the late decision takes a joined set's call signatures from the syntactic forward record
   (`compiler/inst_join.vl:instValueLands`, read by `compiler/emit_elab.vl:elabLitFwdTargets`), while
-  the holder type carries the join from `joinKeepingStorage`; a list of a set it leaves a closure,
-  whose slot's or elements' place class delivers it at two signatures in one instance, refuses in
+  the holder type carries the join from `joinKeepingStorage`; a holder whose type holds a list of a
+  set it leaves a closure, and whose slot's place class (or a literal element's) delivers it at two
+  signatures in the holder's instance, refuses in
   `compiler/inst_set_sigs.vl:instClosureSetSigsCheck`. Removed by FNREP R3.
 - Legacy: the decision is written back through the tag channels so the tag query agrees
   (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4.
