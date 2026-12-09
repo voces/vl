@@ -2,7 +2,12 @@
 // declaration and its closed type arguments, checked once, with each body node's type at the
 // instance. Roots are the generic pass's closed calls; an instance's own closed calls enqueue.
 
-import { elabListLoopIterOf, elabReadSlotTy, elabTyAtPath } from "./elab_slot"
+import {
+  callArgParamOf,
+  elabListLoopIterOf,
+  elabReadSlotTy,
+  elabTyAtPath,
+} from "./elab_slot"
 import {
   instCreditCall,
   instCreditReadHook,
@@ -14193,7 +14198,12 @@ function elabReachConv() {
           && cwIxUpKind[a] == CW_UP_ARG
           && cwIxUp[a] == erCall[r]
         ) {
-          const p = elabArgParamOf(erCall[r], erKey[r], a, cwIxUpAux[a])
+          const p = callArgParamOf(
+            erCall[r],
+            elabKeyDeclOf(erKey[r]),
+            a,
+            cwIxUpAux[a],
+          )
           const at = erArgAt[r] + p
           if at < end {
             erArgConv[at] = elabArgConvOf(erCall[r], p, a, erFrom[r])
@@ -14204,28 +14214,6 @@ function elabReachConv() {
     r = r + 1
   }
   return 0
-}
-
-// The parameter of instance `k` that argument `a`, written as argument `j` of call `ix`, takes: its
-// place among the call's arguments now, where a rewrite put the receiver first, and one further on
-// for a method call whose receiver the instance takes first as `self`.
-function elabArgParamOf(ix: i32, k: i32, a: i32, j: i32): i32 {
-  const cn = nodeAt(ix)
-  if !(cn is Call) || k < 0 || k >= ekDecl.length { return j }
-  let q = 0
-  while q < cn.callArgs.length && parenPeelIx(cn.callArgs[q]) != a { q = q + 1 }
-  if q >= cn.callArgs.length { q = j }
-  const cf = if cn.callFn >= 0 { nodeAt(cn.callFn) } else { null }
-  const dn = nodeAt(ekDecl[k])
-  if (
-    !(cf is Member)
-    || !(dn is FuncDecl)
-    || dn.fnParams.length <= cn.callArgs.length
-  ) {
-    return q
-  }
-  const p0 = nodeAt(dn.fnParams[0])
-  return if p0 is Param && p0.parName == "self" { q + 1 } else { q }
 }
 
 // The instance parameter type list or record literal `a` (parameter `i` of call `ix`, reached from
@@ -14316,7 +14304,7 @@ export function elabArgDeliveredTy(a: i32, from: i32): i32 {
   // `erArgBuilt` is placed by argument position, the other two columns by parameter.
   const bt = erArgAt[hit] + cwIxUpAux[a]
   if bt < end && erArgBuilt[bt] >= 0 { return erArgBuilt[bt] }
-  const i = elabArgParamOf(ix, erKey[hit], a, cwIxUpAux[a])
+  const i = callArgParamOf(ix, elabKeyDeclOf(erKey[hit]), a, cwIxUpAux[a])
   const at = erArgAt[hit] + i
   if at >= end { return -1 }
   if erArgConv[at] >= 0 { return erArgConv[at] }
@@ -15097,7 +15085,7 @@ function elabSoleRekey() {
 
 // Whether parameter `i` of instance `k` is at a closed type holding no hole, or a set's binding.
 function elabParamTyClosed(k: i32, i: i32): boolean {
-  const t = elabParamTyOf(k, i)
+  const t = elabParamTyOf(k, i, false)
   if t >= 0 && t < T.tys.length && !tyHasTyVar(t) && !tyHasHole(t) {
     return true
   }
@@ -21169,7 +21157,11 @@ function elabRootArgParamTy(a: i32, own: i32): i32 {
   const ix = cwIxUp[a]
   const k = elabCallInstFrom(ix, -1)
   if k < 0 { return -1 }
-  const pt = elabParamTyOf(k, elabArgParamOf(ix, k, a, cwIxUpAux[a]))
+  const pt = elabCallParamTyFrom(
+    ix,
+    callArgParamOf(ix, ekDecl[k], a, cwIxUpAux[a]),
+    -1,
+  )
   if pt < 0 || pt >= T.tys.length || !elabTyClosed(pt) || tyHasTyVar(pt) {
     return -1
   }
@@ -21227,7 +21219,7 @@ export function elabInstSigTys(): i32[] {
     if dn is FuncDecl {
       let p = 0
       while p < dn.fnParams.length {
-        out.push(elabParamTyOf(k, p))
+        out.push(elabParamTyOf(k, p, false))
         p = p + 1
       }
     }
@@ -22110,7 +22102,7 @@ function elabArgTyAt(ix: i32, k: i32): i32 {
   let n = ix
   if !elabLitArg.has(n) && !elabArgInner.has(n) { n = nodeSrcOf(ix) }
   const ca = elabLitArg[n] ?? []
-  if ca.length >= 2 { return elabParamTyOf(elabCallInstFrom(ca[0], k), ca[1]) }
+  if ca.length >= 2 { return elabCallParamTyFrom(ca[0], ca[1], k) }
   const up = elabArgInner[n] ?? -1
   const pt = if up >= 0 { elabArgTyAt(up, k) } else { -1 }
   if pt < 0 || pt >= T.tys.length { return -1 }
@@ -23627,13 +23619,10 @@ function elabSoleInstOf(d: i32): i32 {
 }
 
 // Type `t`, read at instance `k`, closed: each function value it carries as `Fn#d` takes the
-// instance of `d` `k` reaches, else, for a generic `d`, its only instance (its D4551 default,
-// D14784); a member with neither adds none. -1 where one is reached at two, or `t` stays open.
-export function elabOutTy(t: i32, k: i32): i32 { return elabOutTyVia(t, k, -1) }
-
-// `elabOutTy`, each function value taking the instance parameter `via` of `k` carries
-// (`elabParamReachedOf`) rather than the one `k`'s whole body reaches; -1 `via` reads the whole body.
-function elabOutTyVia(t: i32, k: i32, via: i32): i32 {
+// instance of `d` parameter `via` of `k` carries (`elabParamReachedOf`), or with -1 `via` that `k`'s
+// body reaches, else, for a generic `d`, its only instance (D4551, D14784). -1 where one is reached
+// at two, or `t` stays open.
+function elabOutTyVia(t: i32, k: i32, via: i32, dflt: boolean): i32 {
   if t < 0 || t >= T.tys.length { return -1 }
   if !tyHasTyVar(t) { return t }
   const ds: i32[] = []
@@ -23648,13 +23637,11 @@ function elabOutTyVia(t: i32, k: i32, via: i32): i32 {
       if so >= 0 { r = so }
     }
     if r == 0 - 2 { r = elabReachedAgreedOf(k, d) }
-    // A function value no instance reaches is built at its default signature (`elabHoleFnClosed`),
-    // so its own variables bind there; a nested one keyed under its encloser's instances is reached
-    // through that instance's value, not unreached.
+    // With `dflt`, a function value no instance reaches binds its own variables at the default it
+    // is built at (`elabHoleFnClosed`): a call's reader asks only whether that closes the type.
     if r == -1 {
-      if (elabEncl.get(d) ?? -1) >= 0 && (ekByDecl[d] ?? []).length > 0 { continue }
       const ft = nodeTyIxOf(d)
-      const dt = elabHoleFnClosed(ft)
+      const dt = if dflt { elabHoleFnClosed(ft) } else { -1 }
       if dt >= 0 { bindGenWalk(ft, dt, names, tys) }
       continue
     }
@@ -23714,16 +23701,24 @@ export function elabCallArgTysAgreed(cx: i32): i32[] {
   return out
 }
 
-// `elabCallParamTy` of the instance call `ix` makes from instance `from` (-1 at the root).
+// `elabCallParamTy` of the instance call `ix` makes from instance `from` (-1 at the root): where
+// the instance leaves it open, the type the argument is built at (`eplValueTy`).
 export function elabCallParamTyFrom(ix: i32, i: i32, from: i32): i32 {
-  return elabParamTyOf(elabCallInstFrom(ix, from), i)
+  const k = elabCallInstFrom(ix, from)
+  const t = elabParamTyOf(k, i, false)
+  const cn = if t < 0 && elabParamTyOf(k, i, true) >= 0 { nodeAt(ix) } else { null }
+  if !(cn is Call) { return t }
+  for a0 in cn.callArgs {
+    const a = parenPeelIx(a0)
+    if callArgParamOf(ix, ekDecl[k], a, -1) == i { return eplValueTy(a, from) }
+  }
+  return t
 }
 
 // The closed type of parameter `i` of the instance call `ix` reaches from the instance being
 // walked, its function values taking the instances its body reaches; -1 where that does not close.
 export function elabCallParamTy(ix: i32, i: i32): i32 {
-  const from = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
-  return elabParamTyOf(elabCallInstFrom(ix, from), i)
+  return elabCallParamTyFrom(ix, i, elabWalkTop())
 }
 
 // `elabCallParamTy`, its function values taking the instances parameter `i` itself carries.
@@ -23803,7 +23798,7 @@ export function elabParamTyOwnAt(k: i32, i: i32): i32 {
   if !(dn is FuncDecl) || i >= dn.fnParams.length { return -1 }
   const pt = nodeTyIxOf(dn.fnParams[i])
   if pt < 0 { return -1 }
-  return elabOutTyVia(substTyDeep(pt, ekNames[k], ekTys[k]), k, i)
+  return elabOutTyVia(substTyDeep(pt, ekNames[k], ekTys[k]), k, i, false)
 }
 
 // The closed type the copy binding `d` (`paramCopySeedOf`) takes in the instance being walked:
@@ -23819,7 +23814,8 @@ export function elabCopyTyOwn(d: i32): i32 {
 }
 
 // The closed type of parameter `i` of instance `k`, or -1: its value entry where it has one.
-function elabParamTyOf(k: i32, i: i32): i32 {
+// `dflt` as `elabOutTyVia`'s.
+function elabParamTyOf(k: i32, i: i32, dflt: boolean): i32 {
   if k < 0 { return -1 }
   const vt = bindOf(ekNames[k], ekTys[k], elabValueEntryName(i))
   if vt >= 0 { return vt }
@@ -23827,7 +23823,7 @@ function elabParamTyOf(k: i32, i: i32): i32 {
   if !(dn is FuncDecl) || i >= dn.fnParams.length { return -1 }
   const pt = nodeTyIxOf(dn.fnParams[i])
   if pt < 0 { return -1 }
-  return elabOutTy(substTyDeep(pt, ekNames[k], ekTys[k]), k)
+  return elabOutTyVia(substTyDeep(pt, ekNames[k], ekTys[k]), k, -1, dflt)
 }
 
 // The type call `ix` binds parameter `i` of its callee `d` to, holes and sets kept: the instance
@@ -24860,7 +24856,7 @@ export function elabSetCallArmParamTy(c: i32, i: i32, k: i32): i32 {
   let t = -1
   for m in fnTagMembers(s) {
     for ak in elabSetMemberKeysOf(c, m, k) {
-      const pt = elabParamTyOf(ak, i)
+      const pt = elabParamTyOf(ak, i, false)
       if pt >= 0 {
         if t >= 0 && !tySameSealed(t, pt) { return -2 }
         t = pt
@@ -26053,9 +26049,10 @@ function eplRebuildLeaf(p: i32, t: i32, path: string[]): i32 {
     }
   }
   const one = eplOneCall(p)
-  // An uncalled function binding is handed on or unread, and its own type stays open.
+  // An uncalled function binding is handed on or unread, and its own type stays open; a value
+  // read whole (`eplValueTy`) is built at its default.
   if one == -1 {
-    return if eplLate && path.length > 0 { eplUncalled(p, t) } else { -1 }
+    return if eplLate && (path.length > 0 || EPL.holder < 0) { eplUncalled(p, t) } else { -1 }
   }
   if one < 0 { return -1 }
   const cn = nodeAt(EPL.callNode[one])
