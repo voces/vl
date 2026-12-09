@@ -258,9 +258,10 @@ diagnostics, reported under the gate its re-check's are.
 - **Readers** (consume it):
   - `compiler/check_relate_core.vl:substTyDeep`: an allocation entry, through `instAllocName`,
     and a slot variable, through its entry's binding (`instAllocSlotSubst`).
-  - `compiler/emit_capture_frames.vl:scopeTyAt` and `compiler/fn_ret_shadow.vl:frsValuesStampRow`:
-    a template type or stamp open under the frame's key (`compiler/check_relate_core.vl:tyOpenUnderKey`)
-    is read through `elabNodeTyAt`, never as closed.
+  - `compiler/emit_capture_frames.vl:scopeTyAt` (through `compiler/inst_alloc_open.vl:instTyOpenAt`)
+    and `compiler/fn_ret_shadow.vl:frsValuesStampRow`: a template type or stamp open under the
+    frame's key (`compiler/check_relate_core.vl:tyOpenUnderKey`) is read through `elabNodeTyAt`,
+    never as closed.
   - `compiler/check_assignable.vl:callResultTyAt`: a call's result, direct or UFCS, under exactly
     the allocation entries its row bound (`instAllocSolvedNote`, their one producer).
   - `compiler/check_relate_core.vl:holeCallNodeTy`: a call's result read off its callee's body
@@ -386,10 +387,20 @@ instance's (legacy below); its open work list is
   `unwritten-collection-forwarded-through-hand-back-twice.vl`). Removed when adoption pins the copy
   and the program's end gives a copy the template's answer, after which every frame binds every
   entry.
-- Two instances of one forwarder (`twice(h) { return ret(h) }` called at `f64[]` and `string[]`)
-  are refused: the demand `ret`'s replay records on the forwarder's hole is held at the frame's
-  lifted copy, not the call's own, so the first instance closes it for the second. Removed when
-  the replay of the frame's deferred bounds substitutes the lifted entry before it pins.
+- A key that lacks an entry leaves its slot variable unanswered to emit: the read of a function
+  held in a record field and called through it (`const q = { f: ret }; q.f(h)`), whose copy the
+  frame's key solve leaves unpinned, and a map allocated by a function called through a local
+  (`const g = ret`) and written by the caller, which mono's argument rung finds no spelling for.
+  Each is a loud emit refusal. Removed when the key solve replays every call through a binding
+  as the call it is, so the key binds each entry it reaches.
+- A hole lambda applied to a per-binding allocation's element is cloned at the elaboration's
+  closed parameter type, and the clone's body reads the template's open types: its frame key is
+  ambiguous between the lambda's sibling keys (`compiler/emit_elab.vl:elabKeyAtPos`). Removed
+  by INST I3, which builds a hole function's instance from its key, not from mono's clone.
+- A list callback lambda over a function's allocation returned through a function handed as a
+  value (`[app(ret, h)].filter((o) => o[0] == o[0])`, and `.some` and `.find`) is refused at
+  check: the lambda's result is not inferred (`cannot infer a return type`), where the emitter
+  refused it before. Removed when the lambda's result is read at each key.
 - A literal no item of which fixes its type (an empty list, or a list or record holding only such
   literals) is read at the arm of its delivered type that fits it ahead of its template type,
   because the check closes the template at one call's pin (`compiler/emit_elab.vl:elabTplTyAt`).
