@@ -82,8 +82,8 @@ define an instance.
   under the instances its call reaches, where they agree, else, for such a literal in a call that reaches none (through
   a value of a declared signature), the callee's own type in the frame (`compiler/inst_delivered.vl:instDeliveredAt`),
   when that type is closed given the tag decision (`compiler/check_fn_tag_facts.vl:tyClosedGivenTags`): a tagged
-  set's value is its member's id whatever closes its signature. A value no call holds as an
-  argument (a `const`, an `if` or `match` arm, a call's result) is read at the one signature its
+  set's value is its member's id whatever closes its signature. A function-typed value no call holds as
+  an argument (a `const`, an `if` or `match` arm, a call's result) is read at the one signature its
   place class is called at in the instance (`eplValueTy`), unless it is a function read by name or
   holds a tagged set's id; a generic function value the frame binds nothing of is read there when
   that signature is an instance of it. The template's own type, left open
@@ -288,6 +288,10 @@ instance's (legacy below); its open work list is
   the calls through its `const`, give (`elabCapValueTy`), which the elaboration banks while the
   read takes the place class's signature: two producers of one fact. Removed by reading the
   banked decision from the place class, and the argument-at-reach read as one of its edges.
+- A value holding a function (a list, record, map or nullable) is not read at its place class:
+  its slots keep their holders' reps (`fnTagHeldRepOf`), and the class does not decide a holder
+  called at two signatures (`functions/hole-params-joined-in-list-literal.vl`'s `runLet`). Removed
+  when the class's holder rebuild (`eplHolderTy`) agrees with the holders' reps slot by slot.
 - A call through a tagged set also has a value-call instance per member, which the reach drops for
   a declaration its arms give (`instCallReachAt`). Removed when the value-call recorder records no
   call whose arms are tagged, making the reach a plain union.
