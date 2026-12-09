@@ -467,7 +467,10 @@ instance's (legacy below); its open work list is
   reassigned on a branch, one value called at two types or handed to two parameters called at
   two types, a value in a holder (`take([mk(2)])`), and the value returned to a caller that
   calls it. A value reaching the parameter through a call that returns it (`take(id(mk(2)))`) or
-  an `if` arm is not keyed: a clause-1 trap at two pins ([D19018](../../internals/inventory/D19018.md)). Two instances of the holding function at two maker instances key both lambdas, but
+  an `if` arm is not keyed: one closure signature at two pins traps. Removed by reading the
+  argument's value source as the class of places `eplValueTy` walks, and keying each maker call
+  in it. The hand-on composition (`elabParamPins`) serves this source only, so a set member's
+  signature (`elabMemberCallSig`) still gets no pins through a forwarder, and is refused. Two instances of the holding function at two maker instances key both lambdas, but
   the second closure signature does not reach the `$fnsig` pool.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the
   substitution shadow reports where it fails.
