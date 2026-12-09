@@ -78,7 +78,7 @@ define an instance.
   (`compiler/emit_elab.vl:elabSeededAt`). Where neither closes it, an argument, or a literal no
   item fixes nested in a literal argument, is read at the parameter it is delivered to, at its place in that type:
   under the instance its call reaches, else, for such a literal in a call that reaches none (through
-  a value of a declared signature), the callee's own type in the frame (`compiler/emit_elab.vl:elabDeliveredAt`),
+  a value of a declared signature), the callee's own type in the frame (`compiler/inst_delivered.vl:instDeliveredAt`),
   when that type is closed given the tag decision (`compiler/check_fn_tag_facts.vl:tyClosedGivenTags`): a tagged
   set's value is its member's id whatever closes its signature. The template's own type, left open
   only by its function values' holes, is the answer under the same test; otherwise the read is -1.
@@ -189,7 +189,7 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/emit_elab.vl:elabNodeTyAt`: the emitter's per-frame read, by substitution except
     where the template's type is not every instance's (`compiler/emit_elab.vl:elabRecordDecides`,
     legacy below) (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet;
-    `elabDeliveredAt` the delivery fact).
+    `compiler/inst_delivered.vl:instDeliveredAt` the delivery fact).
   - `compiler/inst_ty.vl:tyAt` and `compiler/inst_ty.vl:tyAtIn`: the one reader, with and without
     a mono frame.
   - `compiler/check_relate_core.vl:substUnionTy`: a union's members at an instance, re-joined by
