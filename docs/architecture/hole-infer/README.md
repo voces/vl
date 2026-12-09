@@ -135,7 +135,8 @@ still answer part of a hole's type.
   a parameter of the body being checked, or of the lambda whose body holds the literal
   (`compiler/check_program.vl:litHoleKeyed`): an operator
   operand, a match pattern and a delivery that reaches the writer. These still record the default,
-  and the instance's re-check decides them: a literal argument to a hole callee, a list element, a
+  marked where the operand or destination a type variable opens keeps it
+  (`compiler/check_num_adopt.vl:numLitDefaultNote`), and the instance's re-check decides them: a literal argument to a hole callee, a list element, a
   method argument, an intrinsic's argument
   (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32` delivered to a
   destination, a literal tree whose shift count is typed a hole, a literal tree in a lambda's own
