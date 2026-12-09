@@ -459,8 +459,9 @@ import {
   SUBST_ALL,
   cstrOwnedBy,
   cstrSetOwners,
+  fnOwnerKey,
   joinClashMsgSet,
-  mkTyVar,
+  mkTyVarSlot,
   shMemo,
   shMemoPut,
   shMemoStampSame,
@@ -656,6 +657,7 @@ import {
   tyToStructStrUser,
   tyValOf,
   tyValOpen,
+  tyVarOwner,
   tyVarRenames,
   wideLitMinted,
 } from "./check_types"
@@ -11647,11 +11649,11 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
   if tyIx < 0 { return -1 }
   const t = tyAt(tyIx)
   if !(t is TyVar) { return -1 }
-  // A derived hole's base walks here directly, past `substTyDeep`'s own skip (D15034).
-  if substSkipsForeignVar(tyIx) { return -1 }
   if instAllocSlotEntry.length > 0 && instAllocSlotEntry.has(tyIx) {
     return instAllocSlotSubst(tyIx, bNames, bTys)
   }
+  // A derived hole's base walks here directly, past `substTyDeep`'s own skip (D15034).
+  if substSkipsForeignVar(tyIx) { return -1 }
   const b = bindOfRow(bNames, bTys, t)
   if b >= 0 {
     elabPinBindingIs(bNames, bTys)
@@ -13222,7 +13224,11 @@ export function instAllocSlotFor(t: i32, slot: i32): i32 {
   const k = t * 4 + slot
   const had = instAllocSlotOfTy.get(k) ?? -1
   if had >= 0 { return had }
-  const v = mkTyVar("?" + nm + "#" + i32ToStr(slot))
+  // A parameter of the frame, not a hole: no hole reader pins it, and only a key binds it.
+  const fr = instAllocFrame.get(t) ?? -1
+  const v = mkTyVarSlot("param", fr, -1, nm + "#" + i32ToStr(slot))
+  const fd = nodeAt(fr)
+  if fd is FuncDecl { tyVarOwner[v] = fnOwnerKey(fd.fnName, fr) }
   instAllocSlotOfTy.set(k, v)
   instAllocSlotEntry.set(v, nm)
   instAllocSlotWhich.set(v, slot)
@@ -13300,6 +13306,10 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
     if an != null {
       const ab = bindOf(bNames, bTys, an)
       if ab >= 0 { return ab }
+    }
+    if instAllocSlotEntry.has(tyIx) {
+      const sb = instAllocSlotSubst(tyIx, bNames, bTys)
+      return if sb >= 0 { sb } else { tyIx }
     }
   }
   if tyElseMinted {
