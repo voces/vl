@@ -70,6 +70,7 @@ import {
   elabHeldValTy,
   elabHoleFnClosed,
   elabKeyAtPos,
+  elabKeyCalls,
   elabNestedResultOf,
   elabResultOf,
   elabSlotTyAt,
@@ -78,6 +79,7 @@ import {
   elabUnboundTpTy,
 } from "./emit_elab"
 import { unwrapParen } from "./emit_base"
+import { instCallRowAt } from "./inst_built_row"
 import { scopeTyAt } from "./emit_capture_frames"
 import { callsOfCallee, globalIndexOfSid } from "./emit_fn_ret_kinds"
 import { fnBundleRetRow, fnRetHeldAsBundle, letBindTy } from "./emit_classify"
@@ -190,7 +192,7 @@ function frsRecordedRetCore(fe: i32): i32 {
     // A nullable record result is built as the nullable of its record's build.
     const ri = if r >= 0 && r < T.tys.length { nonNullTy(r) } else { -1 }
     const nul = ri >= 0 && ri != r
-    const cr = frsCallsBuiltRow(fx, ri)
+    const cr = frsCallsBuiltRow(fx, ri, k)
     // Past a `null`, only the calls' agreed build is the record's; the delivered row is a non-null
     // result's alone.
     const dr = if cr >= 0 { cr } else if !nul { elabDeliveredRowOf(k) } else { -1 }
@@ -211,7 +213,7 @@ function frsRecordedRetCore(fe: i32): i32 {
       if kd >= 0 { r = kd }
       // A value built by a call keeps that call's row whatever the delivery; else the calls'.
       const vr = if r < T.tys.length && tyAt(r) is TyObj { frsValuesBuiltRow(fx) } else { -1 }
-      const cr = if vr >= 0 { vr } else { frsCallsBuiltRow(fx, r) }
+      const cr = if vr >= 0 { vr } else { frsCallsBuiltRow(fx, r, -1) }
       if cr >= 0 { r = cr }
     }
   }
@@ -466,17 +468,19 @@ function frsValueRet(v: i32, fe: i32): i32 {
 }
 
 // The record every call of plain function `fx` is stamped at, when its result `r` is a record and
-// they all agree: the row its value is built at where a delivery widens it (D14900); else -1.
-function frsCallsBuiltRow(fx: i32, r: i32): i32 {
+// they all agree: the row its value is built at where a delivery widens it (D14900); else -1. At
+// instance `k` (>= 0) only the calls reaching `k` count, each read in its own frames.
+function frsCallsBuiltRow(fx: i32, r: i32, k: i32): i32 {
   if r < 0 || r >= T.tys.length || !(tyAt(r) is TyObj) { return -1 }
   if fx < 0 || fx >= P.nodes.length { return -1 }
   const fn = nodeAt(fx)
   if !(fn is FuncDecl) { return -1 }
-  const cs = callsOfCallee(fn.fnName)
+  const cs = if k >= 0 { elabKeyCalls[k] ?? [] } else { callsOfCallee(fn.fnName) }
   if cs.length == 0 { return -1 }
   let row = -1
   for c in cs {
-    const st = frsCallBuiltAt(c, 0)
+    const st0 = frsCallBuiltAt(c, 0)
+    const st = if k >= 0 { instCallRowAt(st0, c, k) } else { st0 }
     if st < 0 || st >= T.tys.length || !(tyAt(st) is TyObj) || tyHasTyVar(st) {
       return -1
     }

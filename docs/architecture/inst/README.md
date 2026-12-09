@@ -358,13 +358,31 @@ instance's (legacy below); its open work list is
   `compiler/emit_elab.vl:elabArgTyAt` (through `elabLitArg` and `elabArgInner`) and
   `litOpenListTyAt`'s holder step answer the same fact for a list nested in a literal argument;
   both are deleted when the delivered read covers every literal argument.
-- An allocation held in a record literal stays the template's (`recordHeldInto`), until record
-  literals build at the instance; and a callee body not yet typed when another body first calls it
-  gets no copy at that call. An allocation's copy is pinned only by a write, a builtin method's
-  argument or a call's argument. A function read by name anywhere but a call's argument (a
-  `const` alias, a list element, a record field) takes no copy, so what it returns stays the
-  template's, which no call pins. Removed when the read's own type carries its copy and the
-  emitter builds the value's instance at it.
+- A literal's stamp and the row the record solve notes a call built at (`callBuiltRowOf`) are
+  read under the instance's key (`compiler/inst_built_row.vl`: `instStampAt`,
+  `instKeyBuiltRowOf`). The record solve reads each hop's allocations through that call's row
+  (`callBuiltTy`), so a noted row names only its caller frame's allocations, and emit reads it in
+  the frames the call reaches the instance from (`instCallRowAt`). An allocation of a frame off
+  the key's chain that substitution leaves in place reads as none, never at its default
+  (`elabSubstClosed`, `instTyHoldsAlloc`): no key on the chain can bind it. An unbound
+  allocation of the key's own chain is the frame's default (the gap above), and one a binding
+  brings in is that binding's answer. Three deviations remain:
+  - A frame nested in a declaration on the chain counts as on it, so an allocation of a nested
+    declaration with an instance of its own, unbound at the outer key, reads at its default.
+    Removed when the test takes a nested frame only where it has no instance per binding.
+  - A stamp holding a type variable is read as the template's (`instStampAt`), because
+    substituting one lost a `null` to nullable conversion. Removed when stamp substitution handles
+    a generic stamp.
+  - `fn_ret_shadow.vl:frsCallsBuiltRow` co-produces an instance's built row: for a call with no
+    noted row it falls back to its own hops and the call's stamp, where `elabRetOf` takes the
+    instance's result. Removed when it reads `instKeyBuiltRowOf`.
+- An allocation written directly in a record literal (`{ xs: [] }`) stays the template's
+  (`recordHeldInto`) until record literals build at `tyAt(node, inst)`.
+- A callee body not yet typed when another body first calls it gets no copy at that call. An
+  allocation's copy is pinned only by a write, a builtin method's argument or a call's argument. A
+  function read by name anywhere but a call's argument (a `const` alias, a list element, a record
+  field) takes no copy, so what it returns stays the template's, which no call pins. Removed when
+  the read's own type carries its copy and the emitter builds the value's instance at it.
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
   `==` or `!=` test, a `match` arm, a write's re-narrowing or a list-union rewrite types is read by
   substitution of its arm (over a hole, the `HD_GNOT` remainder) or, at a storage entry, at the
