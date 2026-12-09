@@ -7,7 +7,8 @@
 **Invariant.** A node's type at an instance is `subst(templateTy(node), inst.args)`, and an
 instance key is the solved `TyId` vector of its declaration's variables and of its frame's open
 allocations. A narrowed read's template is a term, its storage and its test, which substitution
-evaluates by the checker's own narrowing.
+evaluates by the checker's own narrowing. A call's template is a term, the result of the
+instance it reaches, which substitution evaluates through the reach.
 
 ## How it works
 
@@ -37,9 +38,11 @@ define an instance.
   enclosing frame's key binds what remains. A variable the frame's key chain already binds stays
   the frame's: a call of a declaration that chain instances (recursion, or a call back to an
   enclosing declaration) rebinds nothing. A call through a value binds variables only where it
-  reaches one instance; its positions are read agreed over its reach. A call whose template type
-  is open is the result of the instance it reaches; where it reaches several, their agreed result
-  when that is closed, since an open one names no instance's holes and is left to the credit read. A call parameter the instance it reaches leaves open only by function
+  reaches one instance; its positions are read agreed over its reach. A call is the result its
+  reached instance is built to return, its template type open or closed, since that is what the
+  call's code returns; a call through a value held at a closed signature calls through that
+  signature and returns its result; where it reaches several, their agreed result when that is closed, since
+  an open one names no instance's holes and is left to the credit read. A call parameter the instance it reaches leaves open only by function
   values no instance reaches is the type its argument is built at (`eplValueTy`: the class of the
   place the argument's value is yielded from), so a value a storage place holds takes that place's
   type; an uncalled function leaf the class reaches is built at its default (`elabHoleFnClosed`,
@@ -274,7 +277,9 @@ instance key, an instance holding a union two of whose members share a run-time 
 decision about which arms run that the template derived from a binding narrowing an instance
 keeps only as a path fact; a declared union, or a join of runtime values, read at an
 instance as the numeric or structural join of its substituted members; and a lambda an instance
-hands back, called or handed on, typed at the template's or another instance's signature.
+hands back, called or handed on, typed at the template's or another instance's signature; and a
+call read at its template's closed result where the instance it reaches is built to return another
+type.
 
 ## Status and gaps
 
@@ -295,6 +300,12 @@ instance's (legacy below); its open work list is
 - A call through a tagged set also has a value-call instance per member, which the reach drops for
   a declaration its arms give (`instCallReachAt`). Removed when the value-call recorder records no
   call whose arms are tagged, making the reach a plain union.
+- The call-site type is re-decided by two readers on top of `elabNodeTyAt`, which take its answer
+  only where the template is nullable and the answer narrower, or where the two are related by
+  `elabTyWidensTo` (`compiler/emit_capture_frames.vl:callNarrowTyAt`, `callTyAt`). Removed by
+  routing a call through `elabNodeTyAt` in `scopeTyAt` and `nodeTyAt`, once a binding's held
+  type and the module's interned shapes read a wider built result (`elabRetOf`'s built row) as
+  the call does.
 - Per declaration the reach prefers the call's own latest key to the value calls the frame ran, because
   a superseded value-call instance would make `elabCallParamBoundTy` answer none. Removed when
   `elabValCalls` records only a call's latest instance per declaration.
