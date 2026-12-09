@@ -4,7 +4,7 @@
 // binding replaces is never read at its default. The elaboration asks through the hooks in
 // `inst_built_row_state.vl`, which `instBuiltRowInstall` sets before each run.
 
-import { instChainAllocEntries } from "./check_assignable"
+import { instAllocSolvedAt, instChainAllocEntries } from "./check_assignable"
 import { callBindAllocsInto } from "./check_bind_rows"
 import {
   callBuiltRowOf,
@@ -38,8 +38,10 @@ import {
 import { tySameSealed } from "./emit_ty_seal"
 import { i32ListHas, strListHas } from "./listutil"
 import {
+  KeyBind,
   instHoldsAllocHook,
   instHoleRowHook,
+  instKeyAllocsHook,
   instKeyBuiltRowHook,
   instStampAtHook,
 } from "./inst_built_row_state"
@@ -51,6 +53,7 @@ export function instBuiltRowInstall() {
   instStampAtHook = instStampAt
   instHoldsAllocHook = instTyHoldsAlloc
   instHoleRowHook = instHoleRowComplete
+  instKeyAllocsHook = instKeyAllocs
   return 0
 }
 
@@ -76,6 +79,34 @@ function instHoleRowComplete(r: i32): i32 {
     return instHoleRowAppend(r, nm, ty, -1)
   }
   return instHoleRowAppend(r, nm, ty, from)
+}
+
+// Bindings `names`/`tys` of a key minted for `d` from instance `from`, completed with each
+// allocation entry they lack, solved at them (`instAllocSolvedAt`): a key no call's row or chain
+// binds builds its allocations at its own bindings. As given for `d` on `from`'s chain, whose key
+// binds them, or for open bindings.
+function instKeyAllocs(
+  d: i32,
+  names: string[],
+  tys: i32[],
+  from: i32,
+): KeyBind {
+  const same: KeyBind = { names: names, tys: tys }
+  if names.length == 0 || instFrameOnChain(d, from) { return same }
+  for t in tys {
+    if t < 0 || t >= T.tys.length || tyHasTyVar(t) { return same }
+  }
+  const aN: string[] = []
+  const aT: i32[] = []
+  if instAllocSolvedAt(d, names, tys, aN, aT) == 0 { return same }
+  const out: KeyBind = { names: names.slice(0), tys: tys.slice(0) }
+  let i = 0
+  while i < aN.length {
+    out.names.push(aN[i])
+    out.tys.push(aT[i])
+    i = i + 1
+  }
+  return out
 }
 
 // Appends to row `r` each of `nm`/`ty` it lacks, read under frame `from` (as is at -1) where that
