@@ -223,6 +223,9 @@ export let tyMutEpoch = 0
 // innermost open fresh scope (a mono re-check, an alias application), which no emit memo can have
 // read; the emitter's memos stamp with it. A write that names neither moves both.
 export let tyEmitEpoch = 0
+// The `tyEmitEpoch` bumps of writes a hole journal undid (`tyHoleJournalEnd`): the emit window's
+// seal discounts them, since the arena they wrote is restored.
+export let tyEmitUndone = 0
 // Per open fresh scope, outermost first: the arena length and the hole count when it began.
 const tyFreshRowMark: i32[] = []
 const tyFreshHoleMark: i32[] = []
@@ -261,6 +264,7 @@ function tyFillBump(row: i32, hole: i32) {
     && (row >= 0 && row >= tyFreshRowMark[n - 1]
     || row < 0 && hole >= 0 && hole >= tyFreshHoleMark[n - 1])
   if fresh { return 0 }
+  if holeJrnOn && row >= 0 { holeJrnRow = true }
   tyEmitEpoch = tyEmitEpoch + 1
   return 0
 }
@@ -5796,6 +5800,12 @@ export function pinSiteOfChild(c: i32): i32 {
 export function holeReset() {
   tyFreshRowMark.clear()
   tyFreshHoleMark.clear()
+  holeJrnOn = false
+  holeJrnH = []
+  holeJrnV = []
+  holeJrnP = []
+  holeJrnRow = false
+  tyEmitUndone = 0
   holeSol = []
   holePinAt = []
   pinSiteNow = -1
@@ -5974,11 +5984,54 @@ function holeSolve(c: i32, v: i32): boolean {
   if !isHoleCode(c) { return false }
   if pinGuardArmed { pinGuardNote("holeSolve") }
   const h = -4 - holeRoot(c)
+  if holeJrnOn { jrnHoleNote(h) }
   if holeSol[h] == TY_OPEN {
     while holePinAt.length <= h { holePinAt.push(-1) }
     holePinAt[h] = pinSiteNow
   }
   holeSol[h] = v
+  return true
+}
+
+// A journal of hole writes, open around a replay that must leave the arena as it found it
+// (`tyHoleJournalEnd`): each hole's solution and pin site before its first write.
+let holeJrnOn = false
+let holeJrnH: i32[] = []
+let holeJrnV: i32[] = []
+let holeJrnP: i32[] = []
+let holeJrnRow = false
+
+function jrnHoleNote(h: i32) {
+  holeJrnH.push(h)
+  holeJrnV.push(holeSol[h])
+  holeJrnP.push(if h < holePinAt.length { holePinAt[h] } else { -1 })
+  return 0
+}
+
+// Opens the hole journal; answers `tyEmitEpoch` as it stands.
+export function tyHoleJournalBegin(): i32 {
+  holeJrnOn = true
+  holeJrnH = []
+  holeJrnV = []
+  holeJrnP = []
+  holeJrnRow = false
+  return tyEmitEpoch
+}
+
+// Closes the journal opened at emit epoch `ep`. When a write moved `tyEmitEpoch`, every hole it
+// wrote is restored and true is answered; those bumps count as undone (`tyEmitUndone`) unless the
+// replay wrote an older row in place, which no journal undoes. The epoch itself only rises.
+export function tyHoleJournalEnd(ep: i32): boolean {
+  holeJrnOn = false
+  if tyEmitEpoch == ep { return false }
+  let i = holeJrnH.length - 1
+  while i >= 0 {
+    const h = holeJrnH[i]
+    holeSol[h] = holeJrnV[i]
+    if h < holePinAt.length { holePinAt[h] = holeJrnP[i] }
+    i = i - 1
+  }
+  if !holeJrnRow { tyEmitUndone = tyEmitUndone + (tyEmitEpoch - ep) }
   return true
 }
 
@@ -6002,6 +6055,7 @@ function holeLink(a: i32, b: i32): boolean {
   if holeSol[-4 - ra] != TY_OPEN || holeSol[-4 - rb] != TY_OPEN { return false }
   if pinGuardArmed { pinGuardNote("holeLink") }
   if ra != rb {
+    if holeJrnOn { jrnHoleNote(-4 - ra) }
     holeSol[-4 - ra] = rb
     tyHoleLinks = tyHoleLinks + 1
   }

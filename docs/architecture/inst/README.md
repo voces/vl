@@ -38,7 +38,11 @@ define an instance.
   program's end defaults the template's (`tyOpenUnderKey`). A function read
   by name as a call's argument takes a copy, which its delivery to the hole calling it pins, and
   that call binds the hole to the read's type at its copy. A key a call reaches binds that call's
-  row, allocation entries included, whichever row keys it.
+  row, allocation entries included, whichever row keys it. A key minted with no call row and off
+  the frame's chain (a function read as a value, then called through a record field or a
+  forwarder) solves each entry its bindings lack at those bindings, as a call solves its copies
+  (`compiler/inst_built_row.vl:instKeyAllocs`). A template type holding an allocation is no
+  instance's answer, as one holding a type variable is not (`tplTyAnswers`): it is read at the key.
 - **A union under substitution.** A union's join mark is written only by the join that formed
   it and records that join's rule (1 re-folds its members at each instance, 2 keeps them apart);
   a union no join formed, a declared type or its substitution, carries none. Substitution re-joins
@@ -164,6 +168,10 @@ diagnostics, reported under the gate its re-check's are.
     in the call's row.
   - `compiler/check_assignable.vl:holeDeclCstrsBind`: an argument read's copy, pinned by the
     replay of the function's constraints at the instance its delivery calls it at.
+  - `compiler/inst_built_row.vl:instKeyAllocs` at `compiler/emit_elab.vl:elabEnqueueAt`: each
+    entry a minted key's bindings lack, solved at its bindings
+    (`compiler/check_assignable.vl:instAllocSolvedAt`): a copy pinned by the replay of the
+    declaration's constraints there, bound only when the replay wrote no older type.
   - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
     the column and, where the template adopted it too, in an instance's record.
   - `compiler/check_assignable.vl:genFnValueCstrsAt`: the type a declared generic read as a value
@@ -247,8 +255,8 @@ diagnostics, reported under the gate its re-check's are.
     the allocation entries its row bound (`instAllocSolvedNote`, their one producer).
   - `compiler/check_relate_core.vl:holeCallNodeTy`: a call's result read off its callee's body
     (a hole lambda's parameter), under the same entries.
-  - `compiler/check_assignable.vl:instValueReadAllocs`: a hole bound to a function read by name,
-    at that read's copies.
+  - `compiler/check_assignable.vl:instReadAllocTy`: a function read by name as a value, typed at
+    its own copy of each allocation, which every holder inherits.
   - `compiler/emit_elab.vl:elabNodeTyAt`: the emitter's per-frame read, by substitution except
     where the template's type is not every instance's (`compiler/emit_elab.vl:elabRecordDecides`,
     legacy below) (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet;
@@ -268,9 +276,15 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/check_elab_cap.vl:templateDecidesLiveness` and
     `compiler/check_elab_cap.vl:elabLayoutOpenAt`: whether the template decides which arms of a
     test run, read by the checker's dead-arm and dead-test producers; and
-    `compiler/check_elab_cap.vl:tplTyAnswers`, whether a closed template type is every
-    instance's, read by `compiler/emit_ty_canon.vl:nodeTyInOf` and
-    `compiler/emit_capture_frames.vl:nodeRepTyAt`; `elabLayoutOpenAt` is also read by
+    `compiler/inst_tpl_answers.vl:tplTyAnswers`, whether a template type is every
+    instance's: one holding no type variable and no allocation name, substitution's domain
+    (`compiler/check_relate_core.vl:tySubstOpen`), read by `compiler/emit_ty_canon.vl:nodeTyInOf` and
+    `compiler/emit_capture_frames.vl:nodeRepTyAt`. `tySubstOpen` is the one answer to whether a
+    template type varies by instance: the lambda keying, pin, clone and scope readers ask it
+    (`elabClosedLamRootKeys`, `monoLamNodeIsTemplateCore`, `monoLamParamPinAnn`,
+    `monoLamPinRetAnn`, `monoLamElabRet`, `monoCloneGenericCalls`, `scopeTyAt`), and a lambda's
+    clone substitutes its enclosing instance key's allocation entries in the one binding that
+    substitutes its type variables (`compiler/inst_ty.vl:instLamPinsUnderWalk`); `elabLayoutOpenAt` is also read by
     `compiler/emit_elab.vl:elabRecordDecides`, through `compiler/check_elab_cap.vl:tplRecordDecides`.
 
 ## Entry points
@@ -315,6 +329,8 @@ Partial: one reader exists. On the integration branch `claude/integ-subst` (#124
 read (`elabNodeTyAt`) answers from substitution, except where the template's type is not every
 instance's (legacy below); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
+- The copy a value read holds is found by scanning its delivered type for the copy's index
+  (`instReadCopiesInto`). Removed by `holeDeclCstrsBind` walking the read's signature.
 - Two delivery reads do not go through the reach. A literal no item fixes, in a call that
   reaches no instance, is read at the callee's own closed type (`instDeliveredAt`). A call whose
   value is a generic function its instances leave open is decided at the type its destination, or
@@ -382,7 +398,8 @@ instance's (legacy below); its open work list is
   allocation of the key's own chain is the frame's default (the gap above), and one a binding
   brings in is that binding's answer. Four deviations remain:
   - A hole pin row is still a co-writer of a call's key, completed from the call's row or its
-    frame's key before the drain reads it (`instHoleRowComplete`); a row pinned at the root takes
+    frame's key before the drain reads it (`instHoleRowComplete`, sources 1 and 2, beside the
+    mint's source 3 in `instKeyAllocs`); a row pinned at the root takes
     only the call row's closed entries. Removed when the drain reads the call's key
     (`elabCallInstFrom`) instead of minting one, and `elabOneKeyCheck` holds for every call.
   - A frame nested in a declaration on the chain counts as on it, so an allocation of a nested
@@ -411,6 +428,17 @@ instance's (legacy below); its open work list is
   function read by name anywhere but a call's argument (a `const` alias, a list element, a record
   field) takes no copy, so what it returns stays the template's, which no call pins. Removed when
   the read's own type carries its copy and the emitter builds the value's instance at it.
+- A function read by name and held in a `const` alias or a list element is typed at its copy
+  (`instReadAllocTy`), but the emitter builds the value's instance from the declaration, a loud
+  refusal. A record field read is keyed where it is called (`instKeyAllocs`). Removed when
+  the emitter builds a held value's instance at the read's type.
+- Readers in emit_mono and emit_elab that ask `tyHasTyVar` whether a template type varies by
+  instance still miss a type that varies only through an allocation. A hole lambda called directly
+  on a frame allocation (`const f = (o) => o[0]; f(r)`, an alias of it, an immediately called
+  lambda) is keyed at its call at the template allocation and refuses; a lambda over a callee's
+  returned allocation (`[ret(h)].some((o) => o[0] == o[0])`) is keyed at no instance, since its
+  hole row's element is open at the template. Removed when those readers ask `tySubstOpen` and a
+  call's key substitutes its enclosing instance's allocation entries.
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
   `==` or `!=` test, a `match` arm, a write's re-narrowing or a list-union rewrite types is read by
   substitution of its arm (over a hole, the `HD_GNOT` remainder) or, at a storage entry, at the
@@ -489,7 +517,7 @@ instance's (legacy below); its open work list is
   the flagging one is still decided by the template. Removed with the legacy reader below.
 - Legacy: in a test decided per instance a node's type is its instance's re-check record
   (`compiler/emit_elab.vl:elabRecordDecides`, `compiler/emit_ty_canon.vl:nodeTyInOf` through
-  `compiler/check_elab_cap.vl:tplTyAnswers`,
+  `compiler/inst_tpl_answers.vl:tplTyAnswers`,
   `compiler/emit_classify.vl:readTypeVerdictGo`); where the instance recorded none, or a pass
   retyped the node since, the read takes substitution as master's reader takes the column. A reader
   of the template's stamp or column that bypasses `nodeRepTyAt` and `nodeTyAt` (`nodeRepTyIxOf`,
@@ -608,8 +636,9 @@ instance's (legacy below); its open work list is
 - An unwritten empty list has no "none yet" element type, so a key cannot tell a defaulted type
   parameter from one bound by such a list, and `is K[]` on it is decided per instance.
 - A handed-back lambda is typed only at the three reads `elabReturnCredits` credits, in the
-  function holding both calls, and, handed to a parameter, where the argument is the maker call or
-  a binding nothing reassigns of it. Refused today, each removed by keying the credit by the value
+  function holding both calls, and, handed to a parameter, at each maker instance whose result
+  flows into the argument's place class (`instMakerKeysOf`: every value stored to a binding it
+  reads). Refused today, each removed by keying the credit by the value
   rather than by node position: a read captured by a nested lambda (`() => f(x)`), a `let` of it
   reassigned on a branch, one value called at two types or handed to two parameters called at
   two types, a value in a holder (`take([mk(2)])`), and the value returned to a caller that
@@ -619,6 +648,14 @@ instance's (legacy below); its open work list is
   in it. The hand-on composition (`elabParamPins`) serves this source only, so a set member's
   signature (`elabMemberCallSig`) still gets no pins through a forwarder, and is refused. Two instances of the holding function at two maker instances key both lambdas, but
   the second closure signature does not reach the `$fnsig` pool.
+- `instMakerKeysOf` reads a class's call from `EPL.boundSrc`, which keeps the first call only, so a
+  class two calls yield reports one. Removed by one EPL query over the backward flow edges' values.
+- `elabArgCallBind` reads a direct call argument at its own instance's result, not the class's
+  instances: a call's class can reach instances its value never holds. Removed with the query
+  above, once it answers per value rather than per class.
+- A class holding two maker instances whose lambdas close at different types is one slot at two
+  closure signatures, and traps. Removed by deciding the bind per (callee, parameter)
+  over every call's class, or one representation per class.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the
   substitution shadow reports where it fails.
 
