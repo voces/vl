@@ -11,8 +11,10 @@ import {
 } from "./check_elab_cap"
 import { instAllocName } from "./check_relate_core"
 import { T, TyObj, tyAt, tyChildrenOf } from "./check_types"
+import { cwEnclosingFnOf } from "./check_write_scan"
 import {
   ekDecl,
+  ekParent,
   elabCallKeys,
   elabKeyCalls,
   elabSubstClosed,
@@ -60,7 +62,7 @@ export function instCallRowAt(t: i32, c: i32, k: i32): i32 {
   while i + 1 < ps.length {
     if ps[i + 1] == k {
       const from = ps[i]
-      const s = if from >= 0 { elabSubstClosed(t, from) } else if instTyHoldsAlloc(t) { -1 } else { t }
+      const s = if from >= 0 { elabSubstClosed(t, from) } else if instTyHoldsAlloc(t, t, -1) { -1 } else { t }
       if s < 0 || r >= 0 && !tySameSealed(r, s) { return -1 }
       r = s
     }
@@ -74,22 +76,62 @@ export function instCallRowAt(t: i32, c: i32, k: i32): i32 {
 function instStampAt(t: i32, k: i32): i32 {
   if t < 0 || k < 0 || t >= T.tys.length || tyHasTyVar(t) { return t }
   const s = elabSubstClosed(t, k)
-  return if s >= 0 { s } else if instTyHoldsAlloc(t) { -1 } else { t }
+  return if s >= 0 { s } else if instTyHoldsAlloc(t, t, k) { -1 } else { t }
 }
 
-// Whether `t` still holds a template's allocation (`instAllocName`) no binding replaced: read
-// there, it would stand at the allocation's default rather than at any instance's copy.
-function instTyHoldsAlloc(t: i32): boolean {
-  if t < 0 || instAllocName.length == 0 { return false }
+// Whether `s`, read from `t` under instance `k` (-1: the root), still holds an allocation
+// (`instAllocName`) `t` held of a frame off `k`'s chain: `k` cannot bind it, so it would stand at
+// the allocation's default. One a binding brings in, or `k`'s own frame leaves unbound, is an answer.
+function instTyHoldsAlloc(t: i32, s: i32, k: i32): boolean {
+  if t < 0 || s < 0 || instAllocName.length == 0 { return false }
+  const off: {[i32]: boolean} = Map()
+  instAllocWalk(t, (x) => {
+    const nm = instAllocName.get(x)
+    if nm != null && !instFrameOnChain(instAllocFrameOf(nm), k) {
+      off[x] = true
+    }
+    return false
+  })
+  if off.length == 0 { return false }
+  return instAllocWalk(s, (x) => off[x] ?? false)
+}
+
+// Whether `hit` holds for a type reachable from `t`.
+function instAllocWalk(t: i32, hit: (x: i32) => boolean): boolean {
   const seen: {[i32]: boolean} = Map()
   const todo: i32[] = [t]
   while todo.length > 0 {
     const x = todo.pop() ?? -1
     if x >= 0 && x < T.tys.length && !(seen[x] ?? false) {
       seen[x] = true
-      if instAllocName.has(x) { return true }
+      if hit(x) { return true }
       tyChildrenOf(x, todo)
     }
+  }
+  return false
+}
+
+// The declaration whose frame allocation entry `nm` (`$al.<node>`, `$al.<call>.<node>`) is.
+function instAllocFrameOf(nm: string): i32 {
+  let v = 0
+  let i = 4
+  while i < nm.length && nm[i] >= '0' && nm[i] <= '9' {
+    v = v * 10 + (nm[i] - '0')
+    i = i + 1
+  }
+  return if i > 4 { cwEnclosingFnOf(v) } else { -1 }
+}
+
+// Whether declaration `fn`, or one enclosing it, is the declaration of `k` or of a key on its chain.
+function instFrameOnChain(fn: i32, k: i32): boolean {
+  let kk = k
+  while kk >= 0 && kk < ekDecl.length {
+    let e = fn
+    while e >= 0 {
+      if e == ekDecl[kk] { return true }
+      e = cwEnclosingFnOf(e)
+    }
+    kk = ekParent[kk]
   }
   return false
 }
