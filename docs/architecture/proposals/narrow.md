@@ -63,8 +63,7 @@ lands the value on another.
   own statement walk is not hooked, since it does not check statements in source order.
 - **Producer (region and join):** the check walk installs a side where it dominates
   (`compiler/check_statements.vl:checkIfHead`, `compiler/check_statements.vl:checkWhileStmtNode`,
-  `compiler/check_operators.vl:checkLogicalBinNode`, and after an arm that ends its path,
-  `compiler/check_node_rules.vl:ifTailApplyGuards`); a `match` arm in its own scope
+  `compiler/check_operators.vl:checkLogicalBinNode`); a `match` arm in its own scope
   (`compiler/check_match.vl:matchArmBodyTy`). Every construct that chooses between arms or skips
   code (an `if`, a `match`, the right operand of `&&`, `||` and `??`, and a `?.` call's
   arguments) records each path's ledger rows
@@ -76,6 +75,9 @@ lands the value on another.
   this join; they reach a sound type through the loop and break walks today. Places are
   named by `compiler/check_place_ids.vl:placeOf` alone. Facts are rows of one store
   (`compiler/check_narrow_flow.vl:applyNarrows`).
+- **Dead region:** past a join that leaves a place `never`, the rest of the enclosing block is a
+  dead region (`compiler/check_side_rows.vl:deadRestNote`, in the dead-arm store); the `never`
+  refusals skip it through `compiler/check_side_rows.vl:inDeadArm`.
 - **Path ends:** `compiler/ast.vl:stmtAlwaysExits`, reading `compiler/ast.vl:callIsNever` and the
   chain-exhaustion mark. `compiler/ast.vl:markNeverCallsByDecl` fills a subset of `callIsNever` for
   lint, which therefore reads a subset of the checker's answer. `compiler/ast.vl:exprExits` is
@@ -123,8 +125,7 @@ keyed by spelling are deleted for `placeOf`: the `.length` store
 `compiler/check_narrow_ends.vl:neAssigned`) and the push producer
 (`compiler/check_narrow_ends.vl:nePushSeen`, `compiler/check_narrow_ends.vl:nePushStmt`), whose
 facts become rows of the one store retired by
-`compiler/check_narrow_flow.vl:callMayWrite` like any fact, a `pop()` being a write; and the
-pre-subtraction bank below.
+`compiler/check_narrow_flow.vl:callMayWrite` like any fact, a `pop()` being a write.
 
 **Coverage is the residue.** A `match` is total when the scrutinee's fact after every arm fails is
 `never`; an arm is unreachable when its holding side is `never` under the facts reaching it; a `_`
@@ -140,9 +141,10 @@ already folds that residue and becomes the one fold. It deletes the member bitma
 `compiler/check_narrow_flow.vl:matchRestNarrows`.
 
 **Chain exhaustion is the residue.** `compiler/check_narrow_flow.vl:ifChainExhausts` recounts
-coverage over declared members, for a bare name under `is` or `==` only, a nullable always open,
-reading a pre-subtraction bank to undo the narrowing it duplicates. It,
-`compiler/check_narrow_flow.vl:markChainLastArmProven` and the bank are deleted: a chain is
+coverage over the members of the head operand's recorded type (`nodeTyIxOf`), for a bare name
+under `is` or `==` only, a nullable always open; `compiler/check_match_desugar.vl:ifCondIsDiscriminating`
+and `compiler/check_node_rules.vl:checkTrailingChainTotal` read the same. It and
+`compiler/check_narrow_flow.vl:markChainLastArmProven` are deleted: a chain is
 exhausted when its last failing side leaves the place `never`, its last test proven when the
 holding side is the fact reaching it. `stmtAlwaysExits` reads that mark as it reads a `never` call.
 
@@ -183,10 +185,9 @@ residue fold deletes both, and the arm's fact becomes the test rule's holding si
 earlier tests' failing sides. The test rule's `||` holding side gives no discriminant fact, so a
 multi-pattern arm is narrower than its `if` spelling until the one test rule composes `||`.
 
-Gap: an `if` keeps its post-guard leg (`compiler/check_node_rules.vl:ifTailApplyGuards`) as a
-second producer of the facts past an exiting path, selected by `ArmPaths.guarded`. The step routes
-an `if`'s paths through `compiler/check_narrow_flow.vl:narJoinPaths` like every other construct,
-then deletes `guarded` and `ifTailApplyGuards`.
+Gap: where the paths that fall through mix own facts and none, a retiring write in the condition
+ends the key (`compiler/check_cr_walk.vl:crCondRetired`) instead of folding into the paths without
+a fact; the head-row fold makes the veto redundant and deletes it.
 
 Gap: a `?.` call's argument region never ends its path, and the path that skips it carries no
 receiver-null fact, because the region also holds the receiver's evaluation; splitting the receiver
