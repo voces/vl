@@ -82,7 +82,11 @@ define an instance.
   under the instances its call reaches, where they agree, else, for such a literal in a call that reaches none (through
   a value of a declared signature), the callee's own type in the frame (`compiler/inst_delivered.vl:instDeliveredAt`),
   when that type is closed given the tag decision (`compiler/check_fn_tag_facts.vl:tyClosedGivenTags`): a tagged
-  set's value is its member's id whatever closes its signature. The template's own type, left open
+  set's value is its member's id whatever closes its signature. A value no call holds as an
+  argument (a `const`, an `if` or `match` arm, a call's result) is read at the one signature its
+  place class is called at in the instance (`eplValueTy`), unless it is a function read by name or
+  holds a tagged set's id; a generic function value the frame binds nothing of is read there when
+  that signature is an instance of it. The template's own type, left open
   only by its function values' holes, is the answer under the same test; otherwise the read is -1.
   Nothing re-checks the body per instance, so a reader
   that asks the template and a reader that asks an instance cannot disagree, and narrowing in an
@@ -279,8 +283,9 @@ instance's (legacy below); its open work list is
 - Two delivery reads do not go through the reach. A literal no item fixes, in a call that
   reaches no instance, is read at the callee's own closed type (`instDeliveredAt`). A call whose
   value is a generic function its instances leave open is decided at the type its destination, or
-  the calls through its `const`, give (`elabCapValueTy`); the elaboration banks that type,
-  but the substitution read does not consult it. Removed by recording both as reach sources.
+  the calls through its `const`, give (`elabCapValueTy`), which the elaboration banks while the
+  read takes the place class's signature: two producers of one fact. Removed by reading the
+  banked decision from the place class, and the argument-at-reach read as one of its edges.
 - A call through a tagged set also has a value-call instance per member, which the reach drops for
   a declaration its arms give (`instCallReachAt`). Removed when the value-call recorder records no
   call whose arms are tagged, making the reach a plain union.
