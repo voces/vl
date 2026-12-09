@@ -15,6 +15,7 @@ import {
   nodeSpineChildren,
 } from "./ast"
 import { opSiteDecls } from "./check_callee"
+import { cwUfcsDeclOf } from "./check_write_scan"
 import { demangleName } from "./check_suggest"
 import { i32ListHas } from "./listutil"
 import { identDeclOf } from "./symbols"
@@ -29,7 +30,7 @@ let igStack: i32[] = []
 let igNext = 0
 let igFns: i32[] = []
 let igCyc: boolean[] = []
-// Set during `inferFrameGroups`: an edge is a name that resolves to a member, and each group of two
+// Set during `inferFrameGroups`: an edge is a node that resolves to a member, and each group of two
 // or more members is recorded.
 let igFrame = false
 // By declaration node: the root of the frame group of two or more members it lies in, kept for
@@ -67,8 +68,8 @@ export function inferGroupsReset() {
 }
 
 // Records the frame groups among `fns` (declaration nodes): the cycles of two or more members of
-// the graph whose edges are the names a body spells that resolve to a member (`identDeclOf`).
-// Unlike the mention graph, a field or getter of the same spelling joins no group.
+// the graph whose edges are the declarations a body's nodes resolve to (`igResolvedDecls`). Unlike
+// the mention graph, a field or getter of the same spelling joins no group.
 export function inferFrameGroups(fns: i32[]) {
   igFrame = true
   inferCycleMembers(fns)
@@ -145,8 +146,8 @@ function igMentions(ix: i32, out: i32[]) {
   if ix < 0 || ix >= P.nodes.length { return 0 }
   const n = nodeAt(ix)
   if igFrame {
-    if n is Ident {
-      const at = igPos[identDeclOf(ix)] ?? -1
+    for d in igResolvedDecls(ix) {
+      const at = igPos[d] ?? -1
       if at >= 0 && !i32ListHas(out, at) { out.push(at) }
     }
   } else {
@@ -164,6 +165,17 @@ function igMentions(ix: i32, out: i32[]) {
     cur = elseIfLink(cur)
   }
   return 0
+}
+
+// The declarations node `ix` resolves to, a frame graph's one edge source: a name's binder, a
+// method-style member's `self` function (`x.f(…)` is `f(x, …)`), and an operator site's targets.
+function igResolvedDecls(ix: i32): i32[] {
+  const n = nodeAt(ix)
+  const out: i32[] = []
+  if n is Ident { out.push(identDeclOf(ix)) }
+  if n is Member || n is OptMember { out.push(cwUfcsDeclOf(ix)) }
+  for d in opSiteDecls(ix) { out.push(d) }
+  return out
 }
 
 // Tarjan's walk from member `v` (an index into the `inferCycleMembers` input).
