@@ -128,15 +128,13 @@ counts, it makes the soundness review's freeze mechanical (coordinator ruled, 20
 `scripts/ratchet-ledger.d/<branch>.txt` entry names the row and the exact rise. A fall needs
 nothing.
 
-**Compiler code lines** (coordinator ruled, 2026-12-04): the same run counts the non-blank,
-non-`//` lines of `compiler/*.vl`, in total and for `check_fn_tag.vl`, `emit_elab.vl`,
+**Compiler code lines are a report, not a gate** (owner, 2026-12-08): the same run counts the
+non-blank, non-`//` lines of `compiler/*.vl`, in total and for `check_fn_tag.vl`, `emit_elab.vl`,
 `emit_mono.vl`, `check_calls.vl`, `check_operators.vl`, `wasmEmit.vl`, `ir_build.vl` and
-`ir_lower.vl`. A rise lands only with an entry the PR adds in `scripts/ratchet-ledger.d/<branch>.txt`
-(`compiler-lines<TAB>+delta<TAB>plan step<TAB>+A/-D<TAB>what it retires`, the plan step from
-`soundness-architecture-review-2026-11-30.md` §5.1); one such entry covers the per-file rows, and an
-entry whose row did not rise reds. The orchestrator folds merged entries into
-`scripts/compiler-lines-ledger.txt` (`scripts/ratchet-ledger-fold.sh`), so no lane appends to a
-shared file.
+`ir_lower.vl`, and prints each rise; a rise never fails and takes no ledger entry, and an entry
+naming a `compiler-lines` row is ignored. Why: a small compiler is wanted, but not at the cost of
+progress or a sound, performant architecture; a PR reports its +A/-D in its body instead.
+`scripts/compiler-lines-ledger.txt` keeps the folded archive of earlier entries.
 
 **`legacy-emit-lines` may only fall, with no ledger** (coordinator ruled, 2026-12-04): the code
 lines of `wasmEmit.vl` and every `emit_*.vl` but the ones the IR path owns (the `emit_plan_*`
