@@ -2,14 +2,15 @@
 // back is keyed under that instance at the pins a call through the returned value gives its holes,
 // and the reads that call credits are typed at that key's signature. Generalises M5
 // (per-instance-identity-2026-11.md); the elaboration runs it through `inst_credit_state.vl`.
-import { Call, FuncDecl, Ident, LetDecl, P, Param, nodeAt } from "./ast"
+import { Call, FuncDecl, Ident, LetDecl, Member, P, Param, nodeAt } from "./ast"
 import { elabEncl, elabFnLetMembers, elabTyClosed } from "./check_elab_cap"
+import { handBackHeldIx } from "./check_hand_back"
 import { nodeTyIxOf } from "./check_node_tys"
 import { parenPeelIx } from "./check_places"
 import { bindGenWalk, widenLitTy } from "./check_relate_core"
 import { recFnValueLeaves } from "./check_type_shape"
 import { T, TyFunc, tyAt } from "./check_types"
-import { cwEnclosingFnOf } from "./check_write_scan"
+import { cwEnclosingFnOf, cwFnValueDeclOf } from "./check_write_scan"
 import {
   declOpen,
   ekByDecl,
@@ -17,6 +18,7 @@ import {
   elabCallInstFrom,
   elabCallKeyAt,
   elabCallKeyJoin,
+  elabCallKeys,
   elabCalls,
   elabEnqueue,
   elabKeySig,
@@ -24,11 +26,14 @@ import {
   elabLamPerEncl,
   elabNodeTy,
   elabReachNote,
+  elabResultOf,
   elabSettle,
+  elabValCalls,
 } from "./emit_elab"
 import {
   instCreditCall,
   instCreditReadHook,
+  instCreditSet,
   instCreditSig,
   instCreditsRunHook,
 } from "./inst_credit_state"
@@ -105,8 +110,96 @@ function elabReturnCredits(): i32 {
       }
     }
   }
+  for c in elabCalls { elabHandBackCredits(c) }
   elabSettle(0)
   return 0
+}
+
+// A call `c` through a value a set's call `w` hands back, every member of `w`'s callee returning
+// the same argument (`handBackIx`, or at field `f` for `b.f(x)`, `handBackFieldIx`): that
+// argument's declared hole function is keyed at `c`'s argument types at each frame of the function
+// holding both, and the callee read (with, for a bare value, its binding and `w`) is credited to `c`.
+function elabHandBackCredits(c: i32) {
+  const cn = nodeAt(c)
+  if !(cn is Call) { return 0 }
+  const callee = parenPeelIx(cn.callFn)
+  if callee < 0 || callee >= P.nodes.length { return 0 }
+  const ce = nodeAt(callee)
+  const x = if ce is Member { parenPeelIx(ce.memObj) } else { callee }
+  const prop = if ce is Member { ce.memProp } else { "" }
+  const w = if x >= 0 && x < P.nodes.length && nodeAt(x) is Call { x } else { elabKeyValueSource(x) }
+  if w < 0 || w >= P.nodes.length { return 0 }
+  const fn = cwEnclosingFnOf(c)
+  if fn < 0 || cwEnclosingFnOf(w) != fn { return 0 }
+  for fk in ekByDecl[fn] ?? [] {
+    const d = elabHandedBackFn(w, prop, fk)
+    if d < 0 || !declOpen(d) { continue }
+    const sig = nodeTyIxOf(d)
+    const sf = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+    if !(sf is TyFunc) || sf.fnParamTypes.length != cn.callArgs.length { continue }
+    const names: string[] = []
+    const tys: i32[] = []
+    let i = 0
+    let closed = true
+    while i < cn.callArgs.length {
+      const at = elabNodeTy(parenPeelIx(cn.callArgs[i]), fk)
+      if at < 0 || !elabTyClosed(at) { closed = false }
+      else { bindGenWalk(sf.fnParamTypes[i], widenLitTy(at), names, tys) }
+      i = i + 1
+    }
+    if !closed || names.length == 0 { continue }
+    elabReachNote(fk, elabEnqueue(d, names, tys, fk, tys), c)
+    // The reads holding `w`'s value read at its members' one result; the callee at `c`'s instance.
+    for y in [w, x, if x != w { identDeclOf(x) } else { -1 }] {
+      if y >= 0 { instCreditSet[y] = w }
+    }
+    for y in [callee] {
+      if y < 0 { continue }
+      const cs = instCreditCall[y] ?? []
+      if !i32ListHas(cs, c) { cs.push(c) }
+      instCreditCall[y] = cs
+    }
+  }
+  return 0
+}
+
+// The declared function call `w` hands back at field `prop` ("" for the value itself) at frame
+// `fk`: the argument at the parameter every member instance `w` reaches there returns; -1 where
+// it reaches none or they disagree.
+function elabHandedBackFn(w: i32, prop: string, fk: i32): i32 {
+  const wn = nodeAt(w)
+  if !(wn is Call) { return -1 }
+  let at = -1
+  for k in elabSetMemberKeys(w, fk) {
+    const mn = nodeAt(ekDecl[k])
+    if !(mn is FuncDecl) || mn.fnBody < 0 { return -1 }
+    const q = handBackHeldIx(mn, prop)
+    if q < 0 || at >= 0 && q != at { return -1 }
+    at = q
+  }
+  if at < 0 || at >= wn.callArgs.length { return -1 }
+  return cwFnValueDeclOf(wn.callArgs[at])
+}
+
+// The member instances call `w` reaches from frame `fk`: through the value table, or its own
+// keyed entries.
+function elabSetMemberKeys(w: i32, fk: i32): i32[] {
+  const out: i32[] = []
+  const vv = elabValCalls[fk] ?? []
+  let j = 0
+  while j + 1 < vv.length {
+    const k = vv[j + 1]
+    if vv[j] == w && k >= 0 && k < ekDecl.length && !i32ListHas(out, k) { out.push(k) }
+    j = j + 2
+  }
+  const ck = elabCallKeys[w] ?? []
+  j = 0
+  while j + 1 < ck.length {
+    const k = ck[j + 1]
+    if ck[j] == fk && k >= 0 && k < ekDecl.length && !i32ListHas(out, k) { out.push(k) }
+    j = j + 2
+  }
+  return out
 }
 
 // The per-instance lambda of `f` among the functions the checker says `f` may return: a lambda it
@@ -146,10 +239,24 @@ function elabCreditReadAt(ix: i32, k: i32): i32 {
     if kq < 0 || !elabCallKeyJoin(kc, kq) { return -1 }
     kc = kq
   }
-  if kc < 0 { return -1 }
+  if kc < 0 { return elabCreditSetReadAt(ix, k) }
   const memo = instCreditSig[kc] ?? -1
   if memo >= 0 { return memo }
   const sig = elabKeySig(kc)
   if sig >= 0 { instCreditSig[kc] = sig }
   return sig
+}
+
+// Read `ix` of the value a set's call hands back, at frame key `k`: the one closed result every
+// member instance the call reaches there returns; -1 where none, or two differ.
+function elabCreditSetReadAt(ix: i32, k: i32): i32 {
+  const w = instCreditSet[parenPeelIx(ix)] ?? -1
+  if w < 0 { return -1 }
+  let r = -1
+  for mk in elabSetMemberKeys(w, k) {
+    const q = elabResultOf(mk)
+    if q < 0 || !elabTyClosed(q) || r >= 0 && q != r { return -1 }
+    r = q
+  }
+  return r
 }
