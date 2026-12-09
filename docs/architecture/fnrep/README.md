@@ -94,7 +94,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     and the conversion entries' table slots and thunks (member-at-signature).
   - `compiler/ir_fnrep.vl:irFnrepPlaceStorage`: a place's storage answer, read by
     `compiler/ir_rep.vl:placeRepAt`: -1 where no function can be held there, -2 where the place
-    holds a function and the decision does not serve it yet.
+    holds a function and the decision does not serve it yet. A record field's, a list element's
+    and a map value's; the builder reads the last two through `elemPlaceRepAt` and `mapValRepAt`.
 
 ## Entry points
 

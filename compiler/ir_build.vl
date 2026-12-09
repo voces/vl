@@ -1076,6 +1076,7 @@ import {
   PLACE_REP_UNDECIDED,
   PlaceKind,
   elemOfIterableTyAt,
+  elemPlaceRepAt,
   mapValIsAtomAt,
   mapValIsNulBoolAt,
   placeRepAt,
@@ -12178,11 +12179,12 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const at = b.length
   const v = pushRecvExpr(b, m.memObj)
   const ln = repNodeAt(irBOpRep(v))
+  const se = elemPlaceRepAt(irBOpRep(v), ibFnIx)
   if ibMiss != "" || !(ln is RList) { return missRhs("push operand coercion") }
   // A packed list's element, at any sub-word width, is pushed as a plain i32, which its backing
   // truncates.
-  const nulPush = repPrim(ln.rlsElem) == "null"
-  const er = if repSubWord(ln.rlsElem) || nulPush { repNodeOfTy(TY_I32) } else { ln.rlsElem }
+  const nulPush = repPrim(se) == "null"
+  const er = if repSubWord(se) || nulPush { repNodeOfTy(TY_I32) } else { se }
   const xAt = b.length
   // A `null[]`'s element is its i32 storage's sentinel, as an element store writes it.
   const x0 = if nulPush { nulSentinelStore(b, c.callArgs[0], er) } else { deliver(b, c.callArgs[0], er, -1) }
@@ -12307,8 +12309,9 @@ function pushValueAssignsRecv(b: i32[], v: Opnd, at: i32): boolean {
 // rep. The lowering writes the value, then reads that local or the receiver variable's own.
 function pushLateRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const ln = repNodeAt(exprRepOf(m.memObj))
+  const se = elemPlaceRepAt(exprRepOf(m.memObj), ibFnIx)
   if !(ln is RList) { return missRhs("push operand coercion") }
-  const er = if repSubWord(ln.rlsElem) { repNodeOfTy(TY_I32) } else { ln.rlsElem }
+  const er = if repSubWord(se) { repNodeOfTy(TY_I32) } else { se }
   const at = b.length
   const v0 = pushRecvExpr(b, m.memObj)
   if ibMiss != "" || irBOpRep(v0) != exprRepOf(m.memObj) {
@@ -15543,16 +15546,17 @@ function arrNew(b: i32[], n: Call, ix: i32, rep: i32): Opnd {
   const boxTy = arrNewFillBoxTy(ix, fill, ibFnIx)
   const ln = repNodeAt(rep)
   if !(ln is RList) { return irBMiss("array new rep") }
+  const se = elemPlaceRepAt(rep, ibFnIx)
   const lenAt = b.length
   const len0 = irBExpr(b, n.callArgs[0])
   const fillAt = b.length
   // The fill is delivered at the element rep, as a literal element of the same value is; one
   // legacy boxes is boxed at its union (`arrNewFillBoxTy`), as a union element is.
   // Otherwise at the element rep's own type, so a fill already boxed at that union passes as is.
-  const et = repTyOf(ln.rlsElem)
+  const et = repTyOf(se)
   // A `null[]`'s fill is its i32 storage's sentinel, as an element store writes it.
-  const nulFill = repPrim(ln.rlsElem) == "null"
-  const v0 = if nulFill { nulSentinelStore(b, fill, repNodeOfTy(TY_I32)) } else if boxTy >= 0 { boxTempRetag(b, unionElemValue(b, fill), fill, ln.rlsElem, -1, boxTy) } else { deliver(b, fill, ln.rlsElem, et) }
+  const nulFill = repPrim(se) == "null"
+  const v0 = if nulFill { nulSentinelStore(b, fill, repNodeOfTy(TY_I32)) } else if boxTy >= 0 { boxTempRetag(b, unionElemValue(b, fill), fill, se, -1, boxTy) } else { deliver(b, fill, se, et) }
   if ibMiss != "" { return v0 }
   const ops: Opnd[] = [len0, v0]
   if (
@@ -15571,7 +15575,7 @@ function arrNew(b: i32[], n: Call, ix: i32, rep: i32): Opnd {
   if repPrim(irBOpRep(len)) != "i32" {
     return irBMiss("array new length coercion")
   }
-  if irBOpRep(v) != (if nulFill { repNodeOfTy(TY_I32) } else { ln.rlsElem }) {
+  if irBOpRep(v) != (if nulFill { repNodeOfTy(TY_I32) } else { se }) {
     return irBMiss("array new fill coercion")
   }
   return irBLetTemp(b, { lnLen: len, lnFill: v, lnAt: ix }, ix, rep)
@@ -16045,17 +16049,18 @@ function arrayLit(
   const lrep = if atBt { repNodeOfTy(bt) } else { rep }
   const ln = repNodeAt(lrep)
   if !(ln is RList) { return irBMiss("array rep") }
+  const se = elemPlaceRepAt(lrep, ibFnIx)
   // A union-box slot's elements are boxes: a list the instance reps at its bound member is not one.
   if (
     arm == "ref"
     && (arrLitUnionBoxSlot(ix, ibFnIx, lb) >= 0 || uslot >= 0)
-    && !heldAsBox(ln.rlsElem)
+    && !heldAsBox(se)
   ) {
     return irBMiss("array union element rep")
   }
   // A packed list's elements are built as plain i32s, which its backing truncates; a `null[]`'s
   // too, its i32 storage holding each `null` as the sentinel.
-  const er = if arm == "u8" || repPrim(ln.rlsElem) == "null" { repNodeOfTy(TY_I32) } else { ln.rlsElem }
+  const er = if arm == "u8" || repPrim(se) == "null" { repNodeOfTy(TY_I32) } else { se }
   const elems: Opnd[] = []
   const starts: i32[] = []
   // A `for` iterable's signed number literal at a number element is one immediate, as legacy's
@@ -21120,16 +21125,17 @@ function elemStore(b: i32[], n: BinExpr, t: Index, ix: i32) {
   const i = irBExpr(b, t.idxIndex)
   const ln = repNodeAt(irBOpRep(v))
   if !(ln is RList) { return skip("store operand coercion") }
+  const se = elemPlaceRepAt(irBOpRep(v), ibFnIx)
   // A packed list's element is stored as a plain i32, which its backing truncates; a `null[]`'s
   // as its i32 storage's sentinel.
-  const er = if repSubWord(ln.rlsElem) || repPrim(ln.rlsElem) == "null" { repNodeOfTy(TY_I32) } else { ln.rlsElem }
+  const er = if repSubWord(se) || repPrim(se) == "null" { repNodeOfTy(TY_I32) } else { se }
   const xat = b.length
   // Its sentinel is an i32 only where the list's own rep holds `null[]`'s i32 storage.
-  if nulStore && repPrim(ln.rlsElem) != "null" {
+  if nulStore && repPrim(se) != "null" {
     return skip("store null unit sentinel rep")
   }
   // Every value a `null[]` element takes is its sentinel, the value read for its effects.
-  const x0 = if nulStore || repPrim(ln.rlsElem) == "null" { nulSentinelStore(b, n.binRight, er) } else if site { boxTempRetag(b, unionElemValue(b, n.binRight), n.binRight, er, -1, st.unionTy) } else { deliver(b, n.binRight, er, -1) }
+  const x0 = if nulStore || repPrim(se) == "null" { nulSentinelStore(b, n.binRight, er) } else if site { boxTempRetag(b, unionElemValue(b, n.binRight), n.binRight, er, -1, st.unionTy) } else { deliver(b, n.binRight, er, -1) }
   if ibMiss != "" { return 0 }
   // A value at another rep goes into the element's slot through the one converter.
   const x = if irBOpRep(x0) != er { irConvertStored(b, x0, er, repTyOf(er), n.binRight) } else { x0 }
@@ -21979,7 +21985,8 @@ function forInStmtAt(
   const lpr = repPrim(lr)
   let er = -1
   if ln is RList {
-    er = if repSubWord(ln.rlsElem) { repNodeOfTy(TY_I32) } else { ln.rlsElem }
+    const se = elemPlaceRepAt(lr, ibFnIx)
+    er = if repSubWord(se) { repNodeOfTy(TY_I32) } else { se }
   }
   if lpr != null && lpr == "str" { er = repNodeOfTy(TY_I32) }
   if mr >= 0 { er = repNodeOfTy(elemOfIterableTyAt(n.fiIter, ibFnIx)) }
