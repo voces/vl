@@ -72,7 +72,9 @@ define an instance.
   (`compiler/emit_elab.vl:elabSeededAt`). Where neither closes it, a direct argument is read at
   the parameter it is delivered to under the instance its call reaches (`compiler/emit_elab.vl:elabDeliveredAt`), when that type is
   closed given the tag decision (`compiler/check_fn_tag_facts.vl:tyClosedGivenTags`): a tagged
-  set's value is its member's id whatever closes its signature. Nothing re-checks the body per instance, so a reader
+  set's value is its member's id whatever closes its signature. The template's own type, left open
+  only by its function values' holes, is the answer under the same test; otherwise the read is -1.
+  Nothing re-checks the body per instance, so a reader
   that asks the template and a reader that asks an instance cannot disagree, and narrowing in an
   instance is the template's narrowing under the substitution, except for a test decided per instance.
 - **Tests decided per instance.** A record `is` on an operand an instance types (a hole or a type
