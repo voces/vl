@@ -367,7 +367,6 @@ import {
   isFitSet,
   loopVarLoop,
   markArithRegion,
-  markCallNever,
   mkArrayLit,
   mkAsExpr,
   mkBinary,
@@ -394,7 +393,6 @@ import {
   mkPreIncr,
   mkReturn,
   mkSpread,
-  mkStr,
   mkTplHole,
   mkUnary,
   mkWhileAs,
@@ -419,7 +417,6 @@ import {
 // Monomorphization rewrites a call's callee name on a node the arena already holds;
 // `compiler/symbols.vl` is the discipline that in-place write follows.
 import {
-  IDENT_BUILTIN,
   IDENT_DROP_MONO_CALLEE,
   declOrigOf,
   fnOnlyReturnsParam,
@@ -427,7 +424,6 @@ import {
   identDeclOf,
   identFrom,
   identFromDecl,
-  identSet,
   instTemplateNote,
   memberIsTypeBound,
   memberMethodOf,
@@ -584,6 +580,7 @@ import {
   unNames,
 } from "./emit_state"
 import { emitFail, emitFailAt } from "./emit_bytes"
+import { refusedInstBody } from "./trap_build"
 import { layoutFirstRowOf } from "./emit_shape_intern"
 import { fieldCodeOfTy } from "./emit_field_codes"
 import { mapStoredTyOf } from "./check_fn_tag_facts"
@@ -9965,26 +9962,6 @@ function monoBindEnclosingPins(
   return key
 }
 
-// The body of instance `name` at key `key`, whose body does not check at its types: a trap whose
-// message names it, so a call that reaches it fails loudly rather than at a bare `unreachable`.
-function monoRefusedBody(name: string, key: i32, pos: i32): i32 {
-  const msg = mkStr(
-    "\"internal compiler error: instance `"
-      + name
-      + "` (key "
-      + i32ToStr(key)
-      + ") was built without a body because no call was expected to reach it\"",
-    pos,
-  )
-  nodeTyRecord(msg, TY_STR)
-  const trapFn = mkIdent("__trap__", pos)
-  identSet(trapFn, IDENT_BUILTIN)
-  const call = mkCall(trapFn, [msg], pos)
-  nodeTyRecord(call, TY_NEVER)
-  markCallNever(call)
-  return mkBlock([call], pos)
-}
-
 // The instance `FuncDecl` of `fn` named `instName`, over params `nps` and body `instBody`.
 function monoMakeInstanceFunc(
   fn: FuncDecl,
@@ -10453,7 +10430,7 @@ function monoMakeInstanceGo(
     )
     // A stored default whose body does not check is expected to be reached by no call: built as a
     // trap naming it, so a call that does reach it stops loudly (`docs/architecture/inst`).
-    const builtBody = if elabKeyBodyRefused(ek) { monoRefusedBody(instName, ek, fn.pos) } else { instBody }
+    const builtBody = if elabKeyBodyRefused(ek) { refusedInstBody(instName, ek, fn.pos) } else { instBody }
     const nfn = monoMakeInstanceFunc(
       fn,
       origFe,

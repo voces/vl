@@ -119,7 +119,7 @@ define an instance.
   own operand type (`compiler/emit_plan_union.vl:monoStaticIsResult`).
 - **An instance with no valid typing.** A stored default whose body does not check at its key
   (`compiler/emit_elab.vl:elabKeyBodyRefused`) is built as a trap naming the instance and key
-  (`compiler/emit_mono.vl:monoRefusedBody`), never as an empty body padded with `unreachable`,
+  (`compiler/trap_build.vl:refusedInstBody`), never as an empty body padded with `unreachable`,
   and the header build declines it (`compiler/inst_ty.vl:instHeaderDeclineWhy`). A source call
   at that key is a check error, so only a delivery keyed at the default reaches the trap (gap
   below).
