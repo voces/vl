@@ -163,8 +163,10 @@ diagnostics, reported under the gate its re-check's are.
     per declaration where they bind alike, read from four recorded sources: a call by name's keyed
     callee (`elabCallInstFrom`, from `elabCallKeys`); a tagged set's arms' recorded instances; the
     value calls the frame ran (`elabValCalls`) and the call's own keys there; at the root, the
-    instances its row's rep keyed (`instRepRowReach`). A declaration a tagged arm gives takes the
-    arm's instance; the other three sources add only declarations the arms do not give. The
+    instances its row's rep keyed (`instRepRowReach`). Per declaration the first source that gives
+    one wins, in the order arms, the call's own latest key, value calls, rep rows. Agreed reads take
+    the reach only where it holds every function the callee's type at the frame may hold
+    (`instCallReachFull`): a reach missing a member answers for that member alone. The
     elaboration reads it through `compiler/inst_call_reach_state.vl`'s hook. `elabCallKeyAt` is its singleton, which binds
     the variables that call seeds; `elabSetMemberKeysOf` and `elabCallParamBoundTy` filter it by
     declaration; `compiler/inst_delivered.vl:instDeliveredAt` and the call-result arm of `elabTplTyAt` read it agreed at position.
