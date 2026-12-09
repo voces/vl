@@ -3,6 +3,7 @@
 // signature, wherever its value is held. It only refuses; the decision is FNREP R3's.
 import {
   ArrayLit,
+  BinExpr,
   Block,
   Call,
   FieldInit,
@@ -17,6 +18,7 @@ import {
   Param,
   Paren,
   Program,
+  RetStmt,
   Spread,
   nodeAt,
   nodeChildren,
@@ -198,7 +200,9 @@ function instSetSigsReturned(): i32 {
           eplSlotDeliveredTys(cs[i], path, cs[i + 1], false, []),
           sigs,
         )
-        instSetSigsAtArg(cs[i], cs[i + 1], path, sigs, par)
+        if instSetSigsAtArg(cs[i], cs[i + 1], path, sigs, par) < 0 {
+          return instSetSigsFail(cs[i])
+        }
         i = i + 2
       }
       if sigs.length > 1 { return instSetSigsFail(cs[0]) }
@@ -238,11 +242,10 @@ function instSetSigHolds(t: i32, path: string[]): boolean {
   return false
 }
 
-// A call result holds no place of its own, so value `v` (read in instance `from`) is followed up
-// through each expression that carries it, its path adjusted: a paren, a spread, an `if`, block or
-// `match` value, a list element or record field it fills, a field read of it. Each carrier's own
-// deliveries are added, and at a call argument those of the parameter it binds in each instance
-// that call reaches.
+// The carrier walk, an interim guard D19027's return edge deletes: a call result holds no place,
+// so value `v` (read in instance `from`) is followed up through each expression carrying it (paren,
+// spread, `if`/block/`match` value, list element, record field, field read), adding its deliveries
+// and, at a call argument, those of the parameter it binds in each instance the call reaches.
 function instSetSigsAtArg(
   v: i32,
   from: i32,
@@ -311,7 +314,12 @@ function instSetSigsAtArg(
         || pn is Block
         || pn is MatchExpr
         || pn is ObjLit) {
-      return 0
+      // A place the walk does not model refuses; a binding, return or assignment is a place.
+      const placed = pn is LetDecl
+        || pn is RetStmt
+        || pn is Program
+        || pn is BinExpr && pn.binOp == "="
+      return if placed { 0 } else { -1 }
     }
     // A statement block's value is its last statement only.
     if pn is Block
