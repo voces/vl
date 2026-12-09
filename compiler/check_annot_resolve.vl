@@ -137,6 +137,7 @@ import {
   tyTestMayFit,
   tyTestMemberFit,
   tyTestMembers,
+  tyTestNamesMembers,
   unknownTyErr,
   voidStoreCheck,
   voidStoreRefuse,
@@ -1009,9 +1010,9 @@ export function recFieldFitBuild(
   return luValueNode(site, stmts, pos)
 }
 
-// The minted check for `x is chk` where `chk` is a literal set over two kinds (`1 | "a"`):
-// `{ const $ls = x; $ls is <one kind's members> || ... }`, each part a set of one kind, which
-// the test's lowering answers whole. -1 for any other test.
+// The minted check for `x is chk` where `chk` mixes kinds (`testSplitsByKind`): `{ const $ls = x;
+// $ls is <one kind's members> || ... }` (T3.4), each part of one kind, which the test's lowering
+// answers whole. -1 for any other test.
 export function litSetSplitBuild(
   isObj: i32,
   ix: i32,
@@ -1019,7 +1020,7 @@ export function litSetSplitBuild(
   chkTy: i32,
   pos: i32,
 ): i32 {
-  if objTy < 0 || chkTy < 0 || !litSetMixesBases(chkTy) { return -1 }
+  if objTy < 0 || chkTy < 0 || !testSplitsByKind(objTy, chkTy) { return -1 }
   if !tyTestMayFit(objTy, chkTy) { return -1 }
   // An open operand is bound as it reads, and each part re-asked at its pins.
   const ann = if tyHasTyVar(objTy) { -1 } else { objTy }
@@ -1027,9 +1028,9 @@ export function litSetSplitBuild(
   const kinds: string[] = []
   const parts: i32[][] = []
   for m in tyTestMembers(chkTy) {
-    let at = strListIndexOf(kinds, litSetKindOf(m))
+    let at = strListIndexOf(kinds, testKindOf(m))
     if at < 0 {
-      kinds.push(litSetKindOf(m))
+      kinds.push(testKindOf(m))
       parts.push([])
       at = kinds.length - 1
     }
@@ -1039,7 +1040,8 @@ export function litSetSplitBuild(
   for ms in parts {
     const t = if ms.length == 1 { ms[0] } else { mkUnionTy(ms) }
     if luTs(t) < 0 { return -1 }
-    tys.push(t)
+    // A part no value of a closed operand fits is false, and left out.
+    if ann < 0 || tyTestMayFit(ann, t) { tys.push(t) }
   }
   const site = ix
   const recv = luDecl("const", "$ls" + i32ToStr(ix), ann, isObj, site, pos)
@@ -1054,6 +1056,26 @@ export function litSetSplitBuild(
   stmts.push(recv)
   stmts.push(test)
   return luValueNode(site, stmts, pos)
+}
+
+// Whether a test of `t` over `objTy` is split by kind: a literal set over two kinds, or a record
+// member no member of `objTy` names, which only the arm set's fit answers, beside another kind.
+function testSplitsByKind(objTy: i32, t: i32): boolean {
+  if litSetMixesBases(t) { return true }
+  let width = false
+  let other = false
+  for m in tyTestMembers(t) {
+    if !(tyAt(m) is TyObj) { other = true }
+    else if !tyTestNamesMembers(objTy, m) { width = true }
+  }
+  return width && other
+}
+
+// The part of a split test member `m` belongs to: its literal kind, `null`, a record, or the rest.
+function testKindOf(m: i32): string {
+  if tyAt(m) is TyObj { return "record" }
+  const k = litSetKindOf(m)
+  return if k == "" { "rest" } else { k }
 }
 
 // Whether `t` is a literal set over two kinds, `null` among them (`1 | "a"`, `1 | null`); two
