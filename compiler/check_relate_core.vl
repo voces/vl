@@ -5,6 +5,7 @@ import {
   quietRunOpen,
 } from "./check_rollback"
 import { openListJoin } from "./check_open_join"
+import { refoldJoinSetHook } from "./inst_join_state"
 import { OP_SHIFTFIT } from "./check_leaf_steps"
 import { OP_INTKIND, cexCountBelow } from "./check_num_lits"
 import { numLexFitsI32 } from "./emit_bignum"
@@ -13208,7 +13209,10 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
   } else if t is TyFunc {
     res = substFuncTy(tyIx, t, bNames, bTys)
   } else if t is TyUnion {
-    res = substUnionTy(tyIx, t, bNames, bTys)
+    const subs: i32[] = []
+    res = substUnionTy(tyIx, t, bNames, bTys, subs)
+    // A join of function values holds the union of its members' sets (`inst_join.vl`).
+    if res != tyIx { res = refoldJoinSetHook(res, subs) }
   } else if t is TyMap {
     const k2 = substTyDeep(tyKeyOf(t), bNames, bTys)
     const v2 = substTyDeep(tyValOf(t), bNames, bTys)
@@ -13429,16 +13433,16 @@ function substFuncTy(tyIx: i32, t: TyFunc, bNames: string[], bTys: i32[]): i32 {
   return tyIx
 }
 
-// `substTyDeep` over union `t` at `tyIx`: each member substituted, then re-folded (a deferred
+// `substTyDeep` over union `t` at `tyIx`, its substituted members into `out3`: each member substituted, then re-folded (a deferred
 // join), re-joined (a kept-apart join) or rebuilt (any other union whose members changed).
 function substUnionTy(
   tyIx: i32,
   t: TyUnion,
   bNames: string[],
   bTys: i32[],
+  out3: i32[],
 ): i32 {
   const ms = t.uMembers
-  const out3: i32[] = []
   let changed3 = false
   let u = 0
   while u < ms.length {
