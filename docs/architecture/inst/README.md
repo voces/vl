@@ -309,7 +309,7 @@ instance's (legacy below); its open work list is
   banked decision from the place class, and the argument-at-reach read as one of its edges.
 - A value holding a function (a list, record, map or nullable) is not read at its place class:
   its slots keep their holders' reps (`fnTagHeldRepOf`), and the class does not decide a holder
-  called at two signatures (`functions/hole-params-joined-in-list-literal.vl`'s `runLet`). Removed
+  called at two signatures (a `let fs = [g, h]` called at `i32` and `string`). Removed
   when the class's holder rebuild (`eplHolderTy`) agrees with the holders' reps slot by slot.
 - A call through a tagged set also has a value-call instance per member, which the reach drops for
   a declaration its arms give (`instCallReachAt`). Removed when the value-call recorder records no

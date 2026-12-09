@@ -1,0 +1,402 @@
+// `inst_set_sigs.vl` — the refusal of a list of a function set the tag decision leaves a closure
+// that its place class delivers at two signatures (fnrep page, Status and gaps): a closure holds one
+// signature, wherever its value is held. It only refuses; the decision is FNREP R3's.
+import {
+  ArrayLit,
+  BinExpr,
+  Block,
+  Call,
+  FieldInit,
+  FuncDecl,
+  Ident,
+  IfStmt,
+  LetDecl,
+  MatchExpr,
+  Member,
+  ObjLit,
+  P,
+  Paren,
+  Program,
+  RetStmt,
+  Spread,
+  nodeAt,
+  nodeChildren,
+} from "./ast"
+import {
+  fnTagMembers,
+  fnTagSetCount,
+  fnTagSetIsTagged,
+  fnTagSetOfTy,
+} from "./check_elab_cap"
+import { T, TyArray, TyFunc, TyObj, tyAt, tyElemOf } from "./check_types"
+import { emitFailAt } from "./emit_bytes"
+import {
+  ekDecl,
+  elabCallKeys,
+  elabIsBundleTy,
+  elabSubstOpen,
+  elabTplTyOf,
+  eplSlotDeliveredTys,
+} from "./emit_elab"
+import { pinSigOf } from "./emit_sig_tokens"
+import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
+import { identDeclOf } from "./symbols"
+import { nonNullTy, tyHasTyVar } from "./tyquery"
+
+// The type node `ix` has in instance `k`'s body (the root at -1).
+function instSetSigTyIn(ix: i32, k: i32): i32 {
+  const t = elabTplTyOf(ix)
+  return if k >= 0 && t >= 0 && tyHasTyVar(t) { elabSubstOpen(t, k) } else { t }
+}
+
+// The sets a list literal fills with a closure made elsewhere, by instance: one no bundle or
+// per-call instance can rebuild at another signature.
+let issParamSets: i32[] = []
+
+// Whether set `s` is such a join the decision left a closure: two or more members, untagged.
+function instSetSigJoin(s: i32): boolean {
+  return s >= 0
+    && !fnTagSetIsTagged(s)
+    && fnTagMembers(s).length > 1
+    && i32ListHas(issParamSets, s)
+}
+
+// Adds to `issParamSets` the set of each list literal in `body`, read in instance `k`, that holds
+// an element it does not make in place.
+function instSetSigParamLits(body: i32, k: i32) {
+  const todo: i32[] = [body]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x < 0 || x >= P.nodes.length { continue }
+    const xn = nodeAt(x)
+    if xn is FuncDecl && x != body { continue }
+    for c in nodeChildren(x) { todo.push(c) }
+    if !(xn is ArrayLit) { continue }
+    // An element made in place (a declared function's name, a lambda, a call's result, or a `const`
+    // binding of either) is built where its calls are seen; any other read is a closure made elsewhere.
+    let elsewhere = false
+    for e in xn.arrElems {
+      const en = nodeAt(e)
+      const d = if en is Ident { identDeclOf(e) } else { -1 }
+      const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+      // A `const` binding is its initialiser.
+      const lam = if dn is LetDecl && dn.letKw == "const" && dn.letInit >= 0 { nodeAt(dn.letInit) } else { null }
+      const named = dn is FuncDecl || lam is FuncDecl || lam is Call
+      if !named && !(en is FuncDecl) && !(en is Call) { elsewhere = true }
+    }
+    const lt = if elsewhere { instSetSigTyIn(x, k) } else { -1 }
+    const la = if lt >= 0 && lt < T.tys.length { tyAt(lt) } else { null }
+    const s = if la is TyArray { fnTagSetOfTy(nonNullTy(tyElemOf(la))) } else { -1 }
+    if s >= 0 && !i32ListHas(issParamSets, s) { issParamSets.push(s) }
+  }
+  return 0
+}
+
+// The paths from type `t` to each list element carrying a set the decision left a closure,
+// through lists, fields and nulls, pushed onto `out` after `path`; `seen` holds the types on
+// the way to `t`, so a recursive type ends at its revisit.
+function instSetSigPaths(t: i32, path: string[], out: string[][], seen: i32[]) {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return 0 }
+  const on: i32[] = []
+  for q in seen { on.push(q) }
+  on.push(t)
+  const a = tyAt(nonNullTy(t))
+  if a is TyArray {
+    const e = nonNullTy(tyElemOf(a))
+    const s = fnTagSetOfTy(e)
+    const ep: string[] = []
+    for p in path { ep.push(p) }
+    ep.push("e")
+    if instSetSigJoin(s) {
+      out.push(ep)
+    } else {
+      instSetSigPaths(e, ep, out, on)
+    }
+  } else if a is TyObj {
+    let i = 0
+    while i < a.objFieldNames.length {
+      const fp: string[] = []
+      for p in path { fp.push(p) }
+      fp.push("f." + a.objFieldNames[i])
+      instSetSigPaths(a.objFieldTypes[i], fp, out, on)
+      i = i + 1
+    }
+  }
+  return 0
+}
+
+// The distinct closed signatures, bundles excepted, types `ts` deliver, added to `sigs`.
+function instSetSigsAdd(ts: i32[], sigs: string[]) {
+  for t in ts {
+    const ft = tyAt(t)
+    if !elabIsBundleTy(t) && ft is TyFunc {
+      const sg = pinSigOf(ft.fnParamTypes)
+      if !strListHas(sigs, sg) { sigs.push(sg) }
+    }
+  }
+  return 0
+}
+
+// Refuses at the first value in `body`, read in instance `k`, whose type holds a list of a set the decision leaves a closure while the place
+// class of that slot, or of a literal's element, delivers it at two closed signatures; -1 then.
+function instSetSigsIn(body: i32, k: i32): i32 {
+  const todo: i32[] = [body]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x < 0 || x >= P.nodes.length { continue }
+    const xn = nodeAt(x)
+    // A nested declaration is its own instance's body.
+    if xn is FuncDecl && x != body { continue }
+    for c in nodeChildren(x) { todo.push(c) }
+    // Every value is a holder, however it is spelled: a binding through its initialiser.
+    const ht = if xn is LetDecl {
+      if xn.letInit >= 0 { instSetSigTyIn(xn.letInit, k) } else { -1 }
+    } else {
+      instSetSigTyIn(x, k)
+    }
+    if ht < 0 { continue }
+    const paths: string[][] = []
+    instSetSigPaths(ht, [], paths, [])
+    for path in paths {
+      const sigs: string[] = []
+      instSetSigsAdd(eplSlotDeliveredTys(x, path, k, false, []), sigs)
+      // A literal's elements are values other holders may share.
+      if xn is ArrayLit && path.length == 1 {
+        for e in xn.arrElems {
+          instSetSigsAdd(eplSlotDeliveredTys(e, [], k, false, []), sigs)
+        }
+      }
+      if sigs.length > 1 { return instSetSigsFail(x) }
+    }
+  }
+  return 0
+}
+
+// An instance builds its result's lists once for every call that reaches it, so the calls
+// reaching one instance (`elabCallKeys`), each read in its caller's instance, deliver one value:
+// refuses at the first call whose result's closure-decided list two of them deliver at two
+// signatures; -1 then, else 0.
+function instSetSigsReturned(rootIx: i32): i32 {
+  const par: {[i32]: i32} = Map()
+  par[-2] = rootIx
+  const byKey: {[i32]: i32[]} = Map()
+  for c in elabCallKeys.keys() {
+    const fk = elabCallKeys[c] ?? []
+    let i = 0
+    while i + 1 < fk.length {
+      const at = byKey[fk[i + 1]] ?? []
+      at.push(c)
+      at.push(fk[i])
+      byKey[fk[i + 1]] = at
+      i = i + 2
+    }
+  }
+  for k in byKey.keys() {
+    const cs = byKey[k] ?? []
+    if cs.length < 4 { continue }
+    const paths: string[][] = []
+    instSetSigPaths(instSetSigTyIn(cs[0], cs[1]), [], paths, [])
+    for path in paths {
+      const sigs: string[] = []
+      let i = 0
+      while i + 1 < cs.length {
+        instSetSigsAdd(
+          eplSlotDeliveredTys(cs[i], path, cs[i + 1], false, []),
+          sigs,
+        )
+        if instSetSigsAtArg(cs[i], cs[i + 1], path, sigs, par) < 0 {
+          return instSetSigsFail(cs[i])
+        }
+        i = i + 2
+      }
+      if sigs.length > 1 { return instSetSigsFail(cs[0]) }
+    }
+  }
+  return 0
+}
+
+// Each node's parent under the root `par[-2]` names and under each instance's declaration (an
+// imported module's are outside the root), built once into `par` on the first lookup.
+function instSetSigParent(x: i32, par: {[i32]: i32}): i32 {
+  if !par.has(-1) {
+    par[-1] = -1
+    const roots: i32[] = [par[-2] ?? -1]
+    for d in ekDecl { roots.push(d) }
+    for r in roots {
+      if !par.has(r) { instSetSigParentsUnder(r, par) }
+    }
+  }
+  return par[x] ?? -1
+}
+
+// Records in `par` the parent of each node under `r`.
+function instSetSigParentsUnder(r: i32, par: {[i32]: i32}) {
+  const todo: i32[] = [r]
+  while todo.length > 0 {
+    const y = todo.pop() ?? -1
+    if y < 0 || y >= P.nodes.length { continue }
+    for c in nodeChildren(y) {
+      if c >= 0 {
+        par[c] = y
+        todo.push(c)
+      }
+    }
+  }
+}
+
+// Whether type `t` holds path `path` to a list of a closure-decided set.
+function instSetSigHolds(t: i32, path: string[]): boolean {
+  const ps: string[][] = []
+  instSetSigPaths(t, [], ps, [])
+  for q in ps {
+    let same = q.length == path.length
+    let i = 0
+    while same && i < q.length {
+      if q[i] != path[i] { same = false }
+      i = i + 1
+    }
+    if same { return true }
+  }
+  return false
+}
+
+// The carrier walk, an interim guard D19027's return edge deletes: a call result holds no place,
+// so value `v` (read in instance `from`) is followed up through each expression carrying it (paren,
+// spread, `if`/block/`match` value, list element, record field, field read), adding its deliveries
+// and, at a call argument, those of the parameter it binds in each instance the call reaches.
+function instSetSigsAtArg(
+  v: i32,
+  from: i32,
+  path: string[],
+  sigs: string[],
+  par: {[i32]: i32},
+) {
+  let cur = v
+  let pth: string[] = path
+  let p = instSetSigParent(cur, par)
+  while p >= 0 {
+    const pn = nodeAt(p)
+    if pn is Call {
+      const j = i32ListIndexOf(pn.callArgs, cur)
+      if j < 0 { return 0 }
+      // A named argument binds a parameter its position does not name.
+      for nm in pn.callArgNames {
+        if nm != "" { return -1 }
+      }
+      const fk = elabCallKeys[p] ?? []
+      let i = 0
+      while i + 1 < fk.length {
+        const k = fk[i + 1]
+        const d = if fk[i] == from && k >= 0 && k < ekDecl.length { ekDecl[k] } else { -1 }
+        const fd = if d >= 0 { nodeAt(d) } else { null }
+        if fd is FuncDecl && j < fd.fnParams.length {
+          instSetSigsAdd(
+            eplSlotDeliveredTys(fd.fnParams[j], pth, k, false, []),
+            sigs,
+          )
+        }
+        i = i + 2
+      }
+      return 0
+    }
+    if pn is Member
+      && pn.memObj == cur
+      && (pth.length == 0 || pth[0] != "f." + pn.memProp) {
+      // A method whose result still holds the path carries the value on.
+      const gp = instSetSigParent(p, par)
+      const gn = if gp >= 0 { nodeAt(gp) } else { null }
+      if !(gn is Call)
+        || gn.callFn != p
+        || !instSetSigHolds(instSetSigTyIn(gp, from), pth) {
+        return 0
+      }
+      cur = gp
+      instSetSigsAdd(eplSlotDeliveredTys(cur, pth, from, false, []), sigs)
+      p = instSetSigParent(cur, par)
+      continue
+    }
+    if pn is Member {
+      if pn.memObj != cur { return 0 }
+      pth = pth.slice(1, pth.length)
+    } else if pn is ArrayLit && !(nodeAt(cur) is Spread) {
+      // A spread's elements are already the list's own.
+      const ep: string[] = ["e"]
+      for q in pth { ep.push(q) }
+      pth = ep
+    } else if pn is FieldInit {
+      const fp: string[] = ["f." + pn.fiName]
+      for q in pth { fp.push(q) }
+      pth = fp
+    } else if !(pn is Paren
+        || pn is ArrayLit
+        || pn is Spread
+        || pn is IfStmt
+        || pn is Block
+        || pn is MatchExpr
+        || pn is ObjLit) {
+      // A place the walk does not model refuses; a binding, return or assignment is a place.
+      const placed = pn is LetDecl
+        || pn is RetStmt
+        || pn is Program
+        || pn is BinExpr && pn.binOp == "="
+      return if placed { 0 } else { -1 }
+    }
+    // A statement block's value is its last statement only.
+    if pn is Block
+      && (pn.blkStmts.length == 0 || pn.blkStmts[pn.blkStmts.length - 1] != cur) {
+      return 0
+    }
+    cur = p
+    instSetSigsAdd(eplSlotDeliveredTys(cur, pth, from, false, []), sigs)
+    p = instSetSigParent(cur, par)
+  }
+  return 0
+}
+
+// The refusal at node `at`.
+function instSetSigsFail(at: i32): i32 {
+  return emitFailAt(
+    "emitProgram: a function set is called at two signatures through a value whose storage was "
+      + "decided as a closure — annotate the value's function type",
+    at,
+  )
+}
+
+// A closure holds one signature, so a list of a set the tag decision leaves a closure, which one
+// instance's place class delivers at two signatures, refuses wherever it is held; -1 then, else 0.
+export function instClosureSetSigsCheck(rootIx: i32): i32 {
+  issParamSets = []
+  let pk = 0
+  while pk < ekDecl.length {
+    instSetSigParamLits(ekDecl[pk], pk)
+    pk = pk + 1
+  }
+  if rootIx < 0 || rootIx >= P.nodes.length { return 0 }
+  const rp0 = nodeAt(rootIx)
+  if rp0 is Program {
+    for st in rp0.progStmts {
+      if !i32ListHas(ekDecl, st) { instSetSigParamLits(st, -1) }
+    }
+  }
+  let any = false
+  let s = 0
+  while s < fnTagSetCount() && !any {
+    any = instSetSigJoin(s)
+    s = s + 1
+  }
+  if !any { return 0 }
+  if instSetSigsReturned(rootIx) < 0 { return -1 }
+  let k = 0
+  while k < ekDecl.length {
+    if instSetSigsIn(ekDecl[k], k) < 0 { return -1 }
+    k = k + 1
+  }
+  const rp = nodeAt(rootIx)
+  if rp is Program {
+    // A declaration its instances elaborate is read in each of them, not across them all.
+    for st in rp.progStmts {
+      if !i32ListHas(ekDecl, st) && instSetSigsIn(st, -1) < 0 { return -1 }
+    }
+  }
+  return 0
+}
