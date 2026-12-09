@@ -10230,14 +10230,22 @@ function holeGenArgRetAt(decl: i32, ats: i32[]): i32 {
 // The result of generic function type `f`, bound to a hole, at hole call `c`'s own arguments
 // under the call's bindings, so two calls at different types each read their own (D6521); -1
 // when `f` is no open signature of a declared generic, `c` is no call of it, or an argument stays open.
-function holeCallRetAt(f: i32, c: i32, bNames: string[], bTys: i32[]): i32 {
+function holeCallRetAt(
+  f: i32,
+  c: i32,
+  shape: i32,
+  bNames: string[],
+  bTys: i32[],
+): i32 {
   if f < 0 || f >= T.tys.length { return -1 }
   const ft = tyAt(f)
   if !(ft is TyFunc) || !tyHasTyVar(ft.fnRet) { return -1 }
   if !tyIsForeignGenericSig(f) { return -1 }
   const gNames: string[] = []
   const gTys: i32[] = []
-  if !holeCallBindsAt(ft, c, -1, bNames, bTys, gNames, gTys) { return -1 }
+  if !holeCallBindsAt(ft, c, shape, -1, bNames, bTys, gNames, gTys) {
+    return -1
+  }
   const r = substTyDeep(ft.fnRet, gNames, gTys)
   if r < 0 || tyHasTyVar(r) { return -1 }
   return r
@@ -10327,6 +10335,7 @@ function holeOpenFnRetAt(f: i32, c: i32, bNames: string[], bTys: i32[]): i32 {
 function holeCallBindsAt(
   ft: TyFunc,
   c: i32,
+  shape: i32,
   upto: i32,
   bNames: string[],
   bTys: i32[],
@@ -10344,7 +10353,7 @@ function holeCallBindsAt(
     if holeArgIsLam(n.callArgs[j]) {
       lams.push(j)
     } else {
-      const at = substTyDeep(nodeTyOf(n.callArgs[j]), bNames, bTys)
+      const at = substTyDeep(holeCallArgTy(c, shape, j), bNames, bTys)
       if at < 0 || tyHasTyVar(at) { return false }
       bindGenWalk(ft.fnParamTypes[j], at, gNames, gTys)
     }
@@ -10357,6 +10366,16 @@ function holeCallBindsAt(
     }
   }
   return true
+}
+
+// Argument `j`'s type at hole call `c`: its `HD_RET` row's arrow `shape`, which carries the
+// argument through every binding the call was read under, else the node's own.
+function holeCallArgTy(c: i32, shape: i32, j: i32): i32 {
+  const sf = if shape >= 0 && shape < T.tys.length { tyAt(shape) } else { null }
+  if sf is TyFunc && j < sf.fnParamTypes.length { return sf.fnParamTypes[j] }
+  const n = nodeAt(c)
+  if n is Call && j < n.callArgs.length { return nodeTyOf(n.callArgs[j]) }
+  return -1
 }
 
 // What hole call parameter `exp` asks of argument `rat` (node `arg` in `calleeFn`'s body) when the
@@ -10385,7 +10404,7 @@ export function holeGenericParamAt(
   const gNames: string[] = []
   const gTys: i32[] = []
   const c = holeCallOfArg(calleeFn, arg, pj)
-  if holeCallBindsAt(ft, c, pj, bNames, bTys, gNames, gTys) {
+  if holeCallBindsAt(ft, c, -1, pj, bNames, bTys, gNames, gTys) {
     return substTyDeep(p, gNames, gTys)
   }
   const oNames: string[] = []
@@ -11385,6 +11404,18 @@ function pinHasMemberOf(pin: i32, alt: i32): boolean {
   return false
 }
 
+// `HD_RET` row `row` over a callee the binding leaves open, re-minted at its argument arrow under
+// the binding when that moves, so a call read at two argument types is two variables; -1 otherwise.
+function holeCallShapeMoved(row: i32, bNames: string[], bTys: i32[]): i32 {
+  const a = hdInner[row]
+  if a < 0 || !tyHasTyVar(a) { return -1 }
+  const m = substTyDeep(a, bNames, bTys)
+  if m < 0 || m == a { return -1 }
+  const out = rebaseDerivedHole(row, hdBase[row], m)
+  hdSiteNote(out, hdSiteOf(row))
+  return out
+}
+
 // The result of calling function `fi` that hole row `row`'s callee pins, its declared result
 // `ret` where no instance or set answers it.
 function holeCallPinRet(
@@ -11394,7 +11425,7 @@ function holeCallPinRet(
   bNames: string[],
   bTys: i32[],
 ): i32 {
-  const own = holeCallRetAt(fi, hdAlt[row], bNames, bTys)
+  const own = holeCallRetAt(fi, hdAlt[row], hdInner[row], bNames, bTys)
   if own >= 0 { return own }
   // Only a function read out of a hole (`fs[0]`); a parameter called in place is judged per instance.
   if hdRowOf(hdBase[row]) >= 0 {
@@ -11742,7 +11773,7 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
       }
       return rebaseHoleUnder(row, inner, bNames, bTys)
     }
-    return -1
+    return holeCallShapeMoved(row, bNames, bTys)
   }
   // A parameter of calling the hole: the pinned function's own, -1 past its arity.
   if kind == HD_PARAM {
