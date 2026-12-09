@@ -25,12 +25,10 @@ define an instance.
   entry `$al.<node>` to a copy only that call's deliveries pin
   (`compiler/check_assignable.vl:instAllocBound`), and substitution reads the entry where the
   template's type is that allocation's, as it reads a type variable's binding. A call an instance
-  makes gets its own copy. In a template's frame, or one nested in a template, the row binds every
-  entry: a copy its call leaves with an unpinned slot is an allocation of that frame
-  (`$al.<call>.<node>`), so the frame's key carries its entry and each call of the frame solves it
-  apart. Elsewhere the row binds an entry once the call's solve closes the copy. A call of a
-  declaration on the frame's chain binds each entry to the frame's own, which the enclosing key
-  substitutes.
+  makes gets its own copy. The row binds every entry: a copy its call leaves with an unpinned slot
+  is an allocation of the frame holding the call (`$al.<call>.<node>`), so the frame's key carries
+  its entry and each call of the frame solves it apart. A call of a declaration on the frame's
+  chain binds each entry to the frame's own, which the enclosing key substitutes.
 - **A union under substitution.** A union's join mark is written only by the join that formed
   it and records that join's rule (1 re-folds its members at each instance, 2 keeps them apart);
   a union no join formed, a declared type or its substitution, carries none. Substitution re-joins
@@ -310,10 +308,21 @@ instance's (legacy below); its open work list is
   `elabKeyRefines` (a helper handed an un-annotated map at the root is keyed at the open instance, and the closed one at the type the map is read at is keyed by no call) reads
   its parameter from the argument's place (`eplValueTy`). Removed when the call is keyed at the
   closed instance, after which that rung is dead.
-- The program's end pushes an allocation's default onto every copy (`defaultOpenHoles`,
-  `calleeWritePin`) rather than asking whether each call solved it, and `flushUnfixedReads`,
-  `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed when the root frame's
-  key closes its own entries.
+- In a frame with no instance per binding (`compiler/check_inst_keys.vl:ikGeneric` false: the
+  root, or a declaration nested in no template) a call's row binds a copy only once its solve
+  closes it, and an open one reads the template's type. A copy is not pinned by an adoption (`??`'s
+  operand) nor given the template's answer for an unwritten list, and the program's end pushes an
+  allocation's default onto every copy (`defaultOpenHoles`, `calleeWritePin`) rather than asking
+  whether each call solved it, while `flushUnfixedReads`, `flushOpenArgMaps` and
+  `flushNullOnlyLits` read the template alone. Why: binding such a copy defaulted it where the
+  template's adopted type was right (`tests/cases/generics/narrowed-nullable-at-pin.vl`,
+  `unwritten-collection-forwarded-through-hand-back-twice.vl`). Removed when adoption pins the copy
+  and the program's end gives a copy the template's answer, after which every frame binds every
+  entry.
+- Two instances of one forwarder (`twice(h) { return ret(h) }` called at `f64[]` and `string[]`)
+  are refused: the demand `ret`'s replay records on the forwarder's hole is held at the frame's
+  lifted copy, not the call's own, so the first instance closes it for the second. Removed when
+  the replay of the frame's deferred bounds substitutes the lifted entry before it pins.
 - A literal no item of which fixes its type (an empty list, or a list or record holding only such
   literals) is read at the arm of its delivered type that fits it ahead of its template type,
   because the check closes the template at one call's pin (`compiler/emit_elab.vl:elabTplTyAt`).
