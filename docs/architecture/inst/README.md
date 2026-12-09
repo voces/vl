@@ -30,7 +30,9 @@ define an instance.
   is an allocation of the frame holding the call (`$al.<call>.<node>`), so the frame's key carries
   its entry and each call of the frame solves it apart. A call of a declaration on the frame's
   chain binds each entry to the frame's own, which the enclosing key substitutes. A recursion
-  group (`inferCycleShared`) is one frame: every member's key carries the group's allocation
+  group (`inferCycleShared`), whose edges are the declarations each body's nodes resolve to
+  (`compiler/check_infer_groups.vl:igResolvedDecls`: a name's binder, a method-style call's
+  `self`-function, an operator site's targets), is one frame: every member's key carries the group's allocation
   entries, a call within the group binds each to the frame's own, and a group's calls re-judge
   the rows their callees record until every member is checked, which fixes the frame's list. A
   re-check at a key binds each entry at that key, else at its own copy of the call. A template
@@ -41,7 +43,8 @@ define an instance.
   variable of its entry, a parameter of the frame that only a key's binding of the entry answers
   (`instAllocSlotSubst`). Whether an allocation is per binding is decided from its node and the
   frame holding it (its own container node, or the call or read its copy is minted at), never from
-  when the frame's list was named. A re-check at a key reads the key's binding of a call's or
+  when the frame's list was named: an un-annotated function's, whose keys carry allocation
+  entries, and not an item of a literal or a call's argument, which what it is delivered to types. A re-check at a key reads the key's binding of a call's or
   read's copy before it mints one of its own (`instFreshOf`). A function read
   by name as a call's argument takes a copy, which its delivery to the hole calling it pins, and
   that call binds the hole to the read's type at its copy. A key a call reaches binds that call's
@@ -170,6 +173,8 @@ diagnostics, reported under the gate its re-check's are.
     fixes the list once every member is checked.
   - `compiler/check_relate_core.vl:instAllocSlotFor`: the one producer of an allocation's slot
     variable, per entry and slot; `instAllocSiteOf` names the entry and frame from the node.
+  - `compiler/check_calls.vl:settleHeldPins`: a call that holds a per-binding list for its type
+    parameter binds that parameter to the list's slot variable, which each key answers.
   - `compiler/check_assignable.vl:instKeyEntryTy`: an entry's type at a re-check, the key's
     binding, else the re-check's copy at the call the entry names (gap below).
   - `compiler/check_assignable.vl:instAllocBound`, `instAllocPinFrom` and `instAllocSolvedNote`:
