@@ -121,9 +121,8 @@ define an instance.
   (`compiler/emit_elab.vl:elabKeyBodyRefused`) is built as a trap naming the instance and key
   (`compiler/emit_mono.vl:monoRefusedBody`), never as an empty body padded with `unreachable`,
   and the header build declines it (`compiler/inst_ty.vl:instHeaderDeclineWhy`). A source call
-  at that key is a check error; a live function's direct call into one is refused at
-  dead-function elimination (`compiler/emit_sections.vl:dfeBodyRefusedLive`), which no known
-  program reaches.
+  at that key is a check error, so only a delivery keyed at the default reaches the trap (gap
+  below).
 - **A `match` over an un-annotated scrutinee.** A `match` with a `_` arm over an un-annotated
   operand is asked S7.2's scrutinee kinds at each instance, at the scrutinee's declared type there,
   so it agrees with its annotated twin; a declared `T` is its own (`compiler/check_match.vl:matchPinScrutCheck`). One with no `_`
