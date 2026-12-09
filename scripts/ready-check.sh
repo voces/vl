@@ -4,12 +4,12 @@
 #
 #     scripts/ready-check.sh [--sweep <path>...]
 #
-# It refuses a dirty tree (the proof must name a commit), runs `scripts/gate.sh --fast`, then
-# what CI does not run on the PR: the armed position sweep (Q58) over each `--sweep` program.
-# A sweep program under tests/cases/ is graded by CI's corpus oracle, so it is only checked to be
-# committed (Q66) and in run mode (`@run`/`@trap`); any other path is built and run.
+# It refuses a dirty tree (the proof must name a commit) and runs the preflight, about 9 min on
+# 4 cores: refresh-compiler, the corpus oracle, regress.vl against the committed baseline, the
+# filed witnesses `--strict` over both inventories, and scripts/bookkeeping-preflight.vl. CI is
+# the proof of everything else. With `--sweep` it also checks the armed position sweep (Q58): a
+# program under tests/cases/ must be committed (Q66) and in run mode, any other is built and run.
 # It ends with a block to paste into the READY message, and exits non-zero when any step failed.
-# Run it from the checkout root after `scripts/refresh-compiler.sh`.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 VL=${VL:-$PWD/scripts/vl-host/target/release/vl}
@@ -35,13 +35,26 @@ trap 'rm -rf "$LOG"' EXIT
 fail=0
 LINES=()
 
-# 1. The fast tier, read by its exit code.
-echo "== scripts/gate.sh --fast =="
-scripts/gate.sh --fast 2>&1 | tee "$LOG/gate"
-grc=${PIPESTATUS[0]}
-summary=$(grep -E '^(FAST TIER PASSED|GATE FAILED|SEED BUILD FAILED)' "$LOG/gate" | tail -1)
-[ "$grc" -eq 0 ] || fail=1
-LINES+=("gate.sh --fast: exit $grc (${summary%% —*})")
+# 1. The preflight, each step read by its exit code. The seed is rebuilt first, so no step grades
+# a stale compiler.
+step() {
+  local name="$1"; shift
+  echo "== $name =="
+  local t0=$SECONDS
+  "$@" > "$LOG/step" 2>&1
+  local rc=$?
+  if [ "$rc" -ne 0 ]; then tail -40 "$LOG/step"; fail=1; fi
+  echo "$name: exit $rc ($(( SECONDS - t0 )) s)"
+  LINES+=("$name: exit $rc ($(( SECONDS - t0 )) s)")
+}
+export JOBS="${JOBS:-6}" DENO_JOBS="${DENO_JOBS:-4}"
+step "refresh-compiler" scripts/refresh-compiler.sh
+step "corpus oracle" deno test --preload tests/support/signal_guard.ts -A --parallel \
+  tests/cases_wasm_0_test.ts tests/cases_wasm_1_test.ts tests/cases_wasm_2_test.ts tests/cases_wasm_3_test.ts
+step "regress.vl" "$VL" run scripts/silent-sweep/distilled/regress.vl --compiler "$SEED" -- "$SEED"
+step "witnesses --strict" "$VL" run scripts/check-filed-witnesses.vl --compiler "$SEED" -- --strict --gate \
+  docs/internals/inventory docs/internals/inventory-2
+step "bookkeeping preflight" "$VL" run scripts/bookkeeping-preflight.vl --compiler "$SEED" -- --compiler "$SEED"
 
 # 2. The armed position sweep (Q58), when a claim was added or widened.
 if [ ${#SWEEP[@]} -gt 0 ]; then
