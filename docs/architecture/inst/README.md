@@ -32,9 +32,11 @@ define an instance.
   chain binds each entry to the frame's own, which the enclosing key substitutes. A function read
   by name as a call's argument takes a copy, which its delivery to the hole calling it pins, and
   that call binds the hole to the read's type at its copy. A key a call reaches binds that call's
-  row, allocation entries included, whichever row keys it.
-  A key formed from a delivered function type binds each allocation entry from that type, its
-  return included; its type variables only from the parameters.
+  row, allocation entries included, whichever row keys it. A key minted with no call row and off
+  the frame's chain (a function read as a value, then called through a record field or a
+  forwarder) solves each entry its bindings lack at those bindings, as a call solves its copies
+  (`compiler/inst_built_row.vl:instKeyAllocs`). A template type holding an allocation is no
+  instance's answer, as one holding a type variable is not (`tplTyAnswers`): it is read at the key.
 - **A union under substitution.** A union's join mark is written only by the join that formed
   it and records that join's rule (1 re-folds its members at each instance, 2 keeps them apart);
   a union no join formed, a declared type or its substitution, carries none. Substitution re-joins
@@ -156,10 +158,9 @@ diagnostics, reported under the gate its re-check's are.
     in the call's row.
   - `compiler/check_assignable.vl:holeDeclCstrsBind`: an argument read's copy, pinned by the
     replay of the function's constraints at the instance its delivery calls it at.
-  - `compiler/check_relate_core.vl:bindGenWalk`: an allocation entry from a delivered type, the
-    inverse of `substTyDeep`'s read, bound only to a closed type of the allocation's kind
-    (`bgAllocEntry`); a member key and a generic value's delivery walk the delivered return for
-    entries alone (`bindAllocEntriesAtRet`).
+  - `compiler/check_assignable.vl:instAllocSolvedAt`, through `elabEnqueueAt`'s
+    `instKeyAllocsHook`: the entries a minted key's bindings lack, each a copy pinned by the
+    replay of the declaration's constraints at those bindings.
   - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
     the column and, where the template adopted it too, in an instance's record.
   - `compiler/check_assignable.vl:genFnValueCstrsAt`: the type a declared generic read as a value
