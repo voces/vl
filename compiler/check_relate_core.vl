@@ -11417,8 +11417,11 @@ function pinHasMemberOf(pin: i32, alt: i32): boolean {
   return false
 }
 
-// `HD_RET` row `row` over a callee the binding leaves open, re-minted at its argument arrow under
-// the binding when that moves, so a call read at two argument types is two variables; -1 otherwise.
+// How deep `substHoleTyReal` is in re-reading a call at a moved argument shape.
+let holeShapeDepth = 0
+
+// `HD_RET` row `row` re-minted on its own base at its argument arrow under the binding when that
+// moves, so a call read at two argument types is two variables; -1 otherwise.
 function holeCallShapeMoved(row: i32, bNames: string[], bTys: i32[]): i32 {
   const a = hdInner[row]
   if a < 0 || !tyHasTyVar(a) { return -1 }
@@ -11427,21 +11430,6 @@ function holeCallShapeMoved(row: i32, bNames: string[], bTys: i32[]): i32 {
   const out = rebaseDerivedHole(row, hdBase[row], m)
   hdSiteNote(out, hdSiteOf(row))
   return out
-}
-
-// Whether `HD_RET` row `row`'s argument arrow keeps a non-function argument open under the binding.
-function holeCallShapeOpen(row: i32, bNames: string[], bTys: i32[]): boolean {
-  const a = hdInner[row]
-  if a < 0 || !tyHasTyVar(a) { return false }
-  const at = tyAt(a)
-  if !(at is TyFunc) { return false }
-  for p in at.fnParamTypes {
-    if p >= 0 && tyHasTyVar(p) && !(tyAt(p) is TyFunc) {
-      const sp = substTyDeep(p, bNames, bTys)
-      if sp < 0 || tyHasTyVar(sp) { return true }
-    }
-  }
-  return false
 }
 
 // The result of calling function `fi` that hole row `row`'s callee pins, its declared result
@@ -11784,6 +11772,15 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     return optFieldAtPin(oPin, hdField[row])
   }
   if kind == HD_RET {
+    // The call at the argument shape the binding gives it is its own variable, which the binding
+    // may name directly; it is answered as that variable.
+    const sm = if holeShapeDepth < 4 { holeCallShapeMoved(row, bNames, bTys) } else { -1 }
+    if sm >= 0 && sm != tyIx {
+      holeShapeDepth = holeShapeDepth + 1
+      const sr = substHoleTy(sm, bNames, bTys)
+      holeShapeDepth = holeShapeDepth - 1
+      return if sr >= 0 { sr } else { sm }
+    }
     const mr = memberCallPinRet(hdRowOf(hdBase[row]), hdAlt[row], bNames, bTys)
     if mr >= 0 { return mr }
     const inner = substHoleTy(hdBase[row], bNames, bTys)
@@ -11795,17 +11792,13 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
       if fi >= 0 {
         const it = tyAt(fi)
         if it is TyFunc {
-          // A result read off arguments this binding leaves open waits for the one that closes them.
-          if tyHasTyVar(it.fnRet) && holeCallShapeOpen(row, bNames, bTys) {
-            return holeCallShapeMoved(row, bNames, bTys)
-          }
           const ret = holeCallPinRet(row, fi, it.fnRet, bNames, bTys)
           return optCallPinRet(hdBase[row], ret, bNames, bTys)
         }
       }
       return rebaseHoleUnder(row, inner, bNames, bTys)
     }
-    return holeCallShapeMoved(row, bNames, bTys)
+    return -1
   }
   // A parameter of calling the hole: the pinned function's own, -1 past its arity.
   if kind == HD_PARAM {
