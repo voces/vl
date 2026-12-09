@@ -445,6 +445,7 @@ export function fnTagDecide(rootIx: i32) {
   ftLetElemCalls = Map()
   if !ftLate {
     ftComposeDecided = []
+    ftComposeRefused = []
     ftLateRan = false
     ftCheckTagged = []
     ftFrozen = []
@@ -936,13 +937,32 @@ function ftTryComposedWith(rootIx: i32, s: i32, calls: i32[]) {
   if fnTagSetIsTagged(s) { return 0 }
   ftUseArrow = true
   ftUseCompose = true
+  ftComposeFactRefused = false
   ftTryWith(rootIx, s, calls, arrowComposedFacts())
   ftUseCompose = false
   ftUseArrow = false
   if fnTagSetIsTagged(s) {
     for x in ftP.s { ftComposeDecided.push(x) }
+  } else if ftComposeFactRefused && !i32ListHas(ftComposeRefused, s) {
+    // Refused by the facts themselves, every call's in hand: the late decision must leave it too.
+    ftComposeRefused.push(s)
   }
   return 0
+}
+
+// A set the decision after the elaboration tagged though the check refused it on the composed
+// facts (`ftComposeRefused`), or -1: two deciders reading one set differently.
+export function fnTagComposeSecondDecider(): i32 {
+  for s in ftComposeRefused {
+    if fnTagSetIsTagged(s) { return s }
+  }
+  return -1
+}
+
+// Notes, during the composed retry, that a test reading the facts refused; false, for the caller.
+function ftComposeRefusal(): boolean {
+  if ftUseCompose { ftComposeFactRefused = true }
+  return false
 }
 
 // Whether the decision tries set `s` from facts `mint`: a fact a call through a parameter or slot
@@ -2022,9 +2042,15 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
       ftFactSetOf(r) == s
       && !ftPlainArgsIn(ftFactCallOf(r), once, false, s)
     ) {
+      // The late decision reads a singleton's arguments as evaluated once; a refusal it would not
+      // make is not one the two deciders must share.
+      if ds.length > 1 || !ftPlainArgsIn(ftFactCallOf(r), true, false, s) {
+        ftComposeRefusal()
+      }
       return false
     }
   }
+  // A call whose callee the facts do not reach is the facts missing, not refusing.
   for r in mint {
     if ftFactSetOf(r) == s && !ftMintComplete(r, s) { return false }
   }
@@ -5674,6 +5700,13 @@ function ftLateArgOfSet(c: Call, x: i32, s: i32): boolean {
     if !ftParamTakes(d, i, s) && !ftParamUnread(d, i) {
       // A parameter the set-binding rows bring `s` to, which composed calls reach yet none with
       // `s`, is the facts refusing; otherwise the facts are missing, not refusing.
+      if (
+        ftUseCompose
+        && arrowComposedTakesSets(d, i).length > 0
+        && i32ListHas(setBindSetsOf(d, i), s)
+      ) {
+        return ftComposeRefusal()
+      }
       return false
     }
   }
@@ -7798,6 +7831,10 @@ export let ftUseCompose = false
 // The sets the check decided from the composed facts; `arrowComposeVerify` holds the
 // elaboration's instance calls through them to those facts.
 export let ftComposeDecided: i32[] = []
+// The sets the composed retry refused on a test reading the facts (`ftComposeRefusal`).
+export let ftComposeRefused: i32[] = []
+// Whether the composed retry in progress met such a refusal.
+export let ftComposeFactRefused = false
 
 // Fact `r`'s set.
 function ftFactSetOf(r: i32): i32 {

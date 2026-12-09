@@ -128,6 +128,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   routes record through a set the check decided from the composed facts meets a composed fact at
   its instance key, call and set, with the same member results, or the build fails as an internal
   error.
+- `compiler/check_fn_tag.vl:fnTagComposeSecondDecider`: a set the check's composed retry refused
+  on a test reading the facts, which the decision after the elaboration's reading refuses too, may
+  not be tagged by that decision, or the build fails as an internal error. A refusal where the facts
+  do not reach a call's callee is the facts missing, and leaves the set to that decision.
 - `scripts/fnrep-flip-check.sh` runs every `@run` case with the decision on and off and fails on
   any difference outside `scripts/fnrep-shadow/flip-allow.txt`.
 - `scripts/fnrep-holds-check.sh` ratchets held classes by reason against the change's base; `scripts/late-demands.vl` ratchets late tag rows; and
@@ -170,8 +174,6 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: a set handed to a parameter that the composed facts do not own is asked again as the
   check's retry with no call facts (`compiler/check_fn_tag.vl:ftTry`), a co-decider no verifier
   holds to facts, open sets included; deleted with R3b's completion.
-- A set the composed facts name and close, which the check's retry left undecided, may be tagged
-  by the decision after the elaboration; nothing checks that the two readings agree.
 - The verifier holds only the calls a mint route records: a call through a holder of a set with a
   lambda member, through a binding written more than once, or at arguments that do not close is
   not held to the composed facts; the decision after the elaboration still builds its arms.
