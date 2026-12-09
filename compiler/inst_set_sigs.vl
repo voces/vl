@@ -7,6 +7,7 @@ import {
   Call,
   FieldInit,
   FuncDecl,
+  Ident,
   IfStmt,
   LetDecl,
   MatchExpr,
@@ -38,6 +39,7 @@ import {
 } from "./emit_elab"
 import { pinSigOf } from "./emit_sig_tokens"
 import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
+import { identDeclOf } from "./symbols"
 import { nonNullTy, tyHasTyVar } from "./tyquery"
 
 // The type node `ix` has in instance `k`'s body (the root at -1).
@@ -46,10 +48,44 @@ function instSetSigTyIn(ix: i32, k: i32): i32 {
   return if k >= 0 && t >= 0 && tyHasTyVar(t) { elabSubstOpen(t, k) } else { t }
 }
 
-// Whether set `s` is a join the decision left a closure: two or more members, untagged. A single
-// generic's list called at two signatures is read through the generic itself.
+// The sets a list literal fills with a closure made elsewhere, by instance: one no bundle or
+// per-call instance can rebuild at another signature.
+let issParamSets: i32[] = []
+
+// Whether set `s` is such a join the decision left a closure: two or more members, untagged.
 function instSetSigJoin(s: i32): boolean {
-  return s >= 0 && !fnTagSetIsTagged(s) && fnTagMembers(s).length > 1
+  return s >= 0
+    && !fnTagSetIsTagged(s)
+    && fnTagMembers(s).length > 1
+    && i32ListHas(issParamSets, s)
+}
+
+// Adds to `issParamSets` the set of each list literal in `body`, read in instance `k`, that holds
+// an element it does not make in place.
+function instSetSigParamLits(body: i32, k: i32) {
+  const todo: i32[] = [body]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x < 0 || x >= P.nodes.length { continue }
+    const xn = nodeAt(x)
+    if xn is FuncDecl && x != body { continue }
+    for c in nodeChildren(x) { todo.push(c) }
+    if !(xn is ArrayLit) { continue }
+    // An element made in place (a declared function's name, a lambda, a call's result) is built
+    // where its calls are seen; any other read is a closure made elsewhere.
+    let elsewhere = false
+    for e in xn.arrElems {
+      const en = nodeAt(e)
+      const d = if en is Ident { identDeclOf(e) } else { -1 }
+      const named = d >= 0 && d < P.nodes.length && nodeAt(d) is FuncDecl
+      if !named && !(en is FuncDecl) && !(en is Call) { elsewhere = true }
+    }
+    const lt = if elsewhere { instSetSigTyIn(x, k) } else { -1 }
+    const la = if lt >= 0 && lt < T.tys.length { tyAt(lt) } else { null }
+    const s = if la is TyArray { fnTagSetOfTy(nonNullTy(tyElemOf(la))) } else { -1 }
+    if s >= 0 && !i32ListHas(issParamSets, s) { issParamSets.push(s) }
+  }
+  return 0
 }
 
 // The paths from type `t` to each list element carrying a set the decision left a closure,
@@ -297,6 +333,18 @@ function instSetSigsFail(at: i32): i32 {
 // instance's place class delivers at two signatures, refuses wherever it is held; -1 then, else 0.
 export function instClosureSetSigsCheck(rootIx: i32): i32 {
   issParentBuilt = false
+  issParamSets = []
+  let pk = 0
+  while pk < ekDecl.length {
+    instSetSigParamLits(ekDecl[pk], pk)
+    pk = pk + 1
+  }
+  const rp0 = nodeAt(rootIx)
+  if rp0 is Program {
+    for st in rp0.progStmts {
+      if !i32ListHas(ekDecl, st) { instSetSigParamLits(st, -1) }
+    }
+  }
   let any = false
   let s = 0
   while s < fnTagSetCount() && !any {
