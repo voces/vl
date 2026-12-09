@@ -99,6 +99,8 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_calls.vl:callFtyPinCstrs`: validates a call's pins against the callee's
     bounds and answers the substituted return.
   - The [`inst`](../inst/README.md) mechanism, which keys instances by the solved instantiation.
+  - `compiler/check_arrow_shapes.vl:arrowResultSites` and `arrowSiteOf`: the arrow solve's sites,
+    each a hole call's result at the argument arrow its row carries.
   - `compiler/check_fn_decl.vl:lateLetTy`: a lambda binding read before its statement runs (its
     own body, a sibling's) reads the lambda's signature, its holes included, as a letrec.
   - The pending null-hole rows: a `?.` read (`opPend*`) or a `??` left operand (`chPend*`) typed
@@ -141,13 +143,19 @@ still answer part of a hole's type.
   moves that input but leaves its base open; the call's result re-mints at the moved shape
   (`compiler/check_relate_core.vl:holeCallShapeMoved`). Removed when the re-mint covers every
   kind's side inputs (L2 S5).
+- The arrow solve (`compiler/check_arrow_shapes.vl:arrowSiteOf`) reads a call's argument arrow at
+  the template's shape, so a closure returned two calls deep has its parameter demands read at one
+  shape for every binding; removed when the arrow solve reads the row moved under the binding
+  (L2 S5).
 - Co-producers of a hole call's arguments or result beside its row's arrow:
   `compiler/check_relate_core.vl:holeCallNodeTy` and `holeLamBind` (a lambda argument, read off
   its node), `holeCallArgTy`'s node fallback (a map member call's result row,
   `compiler/check_member_call.vl:checkMemberCallNode`, is minted with no arrow, so its arguments are read
   off the nodes and two argument shapes share one variable) and
-  `compiler/emit_elab.vl:elabRetHoleRecGate` (the re-check record ahead of substitution); removed
-  by INST I3.
+  `compiler/emit_elab.vl:elabRetHoleRecGate` (the re-check record ahead of substitution); the
+  member-call fallback goes when that row is minted with its arrow, the rest by INST I3. A lambda
+  delivered at a hole (`check_calls.vl:lambdaHoleDstLink`) also mints `HD_RET`, with no call and no
+  arrow, outside step 2's claim.
 - Legacy: a quiet body probe solves a top-level hole from its first concrete destination
   (`compiler/check_fn_decl.vl:solveUnannotParams`); removed by L2 S7.
 - A literal's width is a derived hole only where the shared adoption writer
