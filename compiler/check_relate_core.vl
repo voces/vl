@@ -81,6 +81,8 @@ import {
   Member,
   Node,
   NumLit,
+  OP_INDEX_GET,
+  OP_INDEX_SET,
   ObjLit,
   OptMember,
   P,
@@ -556,6 +558,7 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  admits,
   asgNegHit,
   cTyIxSetHas,
   cUserTypes,
@@ -739,7 +742,12 @@ import {
 } from "./missing_import"
 import { identDeclOf } from "./symbols"
 import { homeModuleOf } from "./check_getter_effects"
-import { opDeclsExportedBy, opDeclsIn, opUseMod } from "./check_callee"
+import {
+  opDeclsExportedBy,
+  opDeclsIn,
+  opIdxDeclared,
+  opUseMod,
+} from "./check_callee"
 import {
   annGenAppSpanEnds,
   arrElemNameRaw,
@@ -11842,18 +11850,8 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
   if kind == HD_ELEM || kind == HD_ELEMV {
     const innerE = substHoleTy(hdBase[row], bNames, bTys)
     if innerE >= 0 {
-      const itE = tyAt(innerE)
-      if itE is TyArray {
-        if kind == HD_ELEMV { return arrElemValueTy(tyElemOf(itE)) }
-        return tyElemOf(itE)
-      }
-      if kind == HD_ELEMV {
-        const mrE = pinIndexReadTy(innerE)
-        if mrE >= 0 { return mrE }
-      }
-      if itE is TyPrim {
-        if itE.primName == "string" { return TY_I32 }
-      }
+      const ie = pinIndexTy(innerE, kind == HD_ELEM, hdSiteOf(row))
+      if ie >= 0 { return ie }
       return rebaseHoleUnder(row, innerE, bNames, bTys)
     }
     return -1
@@ -11937,12 +11935,40 @@ export function lmIndexReadTy(ms: i32[]): i32 {
   return if v >= 0 { mkNullableTy(v) } else { -1 }
 }
 
-// What an index read yields at pinned receiver `pin` besides a single list or string: a map or
-// a union of maps (`pinMapIndexReadTy`), or a union of lists' element union. -1 otherwise.
-export function pinIndexReadTy(pin: i32): i32 {
-  const mr = pinMapIndexReadTy(pin)
-  if mr >= 0 { return mr }
-  return pinListUnionElemTy(pin)
+// What index site `site` holds at pinned receiver `pin`, as the concrete check types it there
+// (E17.1): with `store` the slot a write checks against, else the value a read yields. -1 for a
+// receiver none of these index, or an operator whose types are still pending.
+export function pinIndexTy(pin: i32, store: boolean, site: i32): i32 {
+  const t = tyAt(pin)
+  if t is TyArray {
+    return if store { tyElemOf(t) } else { arrElemValueTy(tyElemOf(t)) }
+  }
+  if t is TyPrim && t.primName == "string" { return TY_I32 }
+  if store && t is TyMap && t.mSet == 0 && !tyValOpen(t) { return tyValOf(t) }
+  if !store {
+    const mr = pinMapIndexReadTy(pin)
+    if mr >= 0 { return mr }
+    const lr = pinListUnionElemTy(pin)
+    if lr >= 0 { return lr }
+  }
+  if !opIdxDeclared() || admits(pin, "index") { return -1 }
+  const fn = opDeclFor(
+    if store { OP_INDEX_SET } else { OP_INDEX_GET },
+    pin,
+    site,
+  )
+  const fnTy = declTyOf(fnDeclIx[fn] ?? -1)
+  if fn == "" || fnTy < 0 { return -1 }
+  const ft = tyAt(fnTy)
+  if !(ft is TyFunc) || ft.fnParamTypes.length == 0 { return -1 }
+  const ps = ft.fnParamTypes
+  const r = if !store { ft.fnRet } else if ps.length > 2 { ps[2] } else { -1 }
+  if r < 0 { return -1 }
+  const bNames: string[] = []
+  const bTys: i32[] = []
+  bindGenWalk(ps[0], pin, bNames, bTys)
+  const rb = if bNames.length > 0 { substTyDeep(r, bNames, bTys) } else { r }
+  return if rb < 0 || tyHasTyVar(rb) { -1 } else { rb }
 }
 
 // The result of call `c` whose callee is field derivation `fr` off a hole, at the pin: the
