@@ -34,7 +34,9 @@ define an instance.
   template type under the key's substitution. A variable in a node's template type is bound by the
   key of the instantiation that seeded it, innermost first: a call's argument and the callee value
   it reads take the variables that call instantiates from the instance it reaches, and the
-  enclosing frame's key binds what remains. A call whose template type is open is the result of
+  enclosing frame's key binds what remains. A variable the frame's key chain already binds stays
+  the frame's: a call of a declaration that chain instances (recursion, or a call back to an
+  enclosing declaration) rebinds nothing. A call whose template type is open is the result of
   the instance it reaches. A function value no instance reaches binds its own variables at the
   default it is built at (`elabHoleFnClosed`, T9.5), which `elabOutTyVia` reads. A storage-parametric declaration's readonly function-list parameter
   `i` is typed in its body at `readonly $E[]`, where `$E` is a type variable of the body bounded by
