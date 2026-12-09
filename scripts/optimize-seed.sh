@@ -3,6 +3,7 @@
 # Kind: seed
 #
 #   scripts/optimize-seed.sh [<fixpoint>] [<out>]    # defaults the checkout's fixpoint (scripts/fixpoint-seed.sh), build/publish/vl-compiler.wasm
+#   scripts/optimize-seed.sh --opt-only <in> <out>    # wasm-opt only; the caller proves the output
 #
 # <fixpoint> must already be proven (refresh-compiler.sh --prove-fixpoint, native-fixpoint.sh).
 # The output ships only when it compiles compiler/entry.vl back to <fixpoint> byte for byte, so
@@ -14,6 +15,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 VL="${VL:-scripts/vl-host/target/release/vl}"
+# --opt-only: refresh-compiler.sh's ladder compiles the compiler with the output and compares, so
+# the back-compile below is its rung, not a second compile.
+OPT_ONLY=0
+if [ "${1:-}" = --opt-only ]; then OPT_ONLY=1; shift; fi
 . scripts/self-compile-gc.sh
 IN="${1:-$(scripts/fixpoint-seed.sh build/vl-compiler.wasm)}"
 OUT="${2:-build/publish/vl-compiler.wasm}"
@@ -45,6 +50,11 @@ BINARYEN_CORES="${BINARYEN_CORES:-4}" "$OPT" "$IN" '--no-inline=*' -O \
   --enable-reference-types --enable-gc --enable-bulk-memory --enable-tail-call --enable-simd \
   --enable-threads --enable-nontrapping-float-to-int --enable-multivalue \
   -o "$WORK/opt.wasm"
+if [ "$OPT_ONLY" = 1 ]; then
+  mkdir -p "$(dirname "$OUT")"
+  cp "$WORK/opt.wasm" "$OUT.tmp" && mv "$OUT.tmp" "$OUT"
+  exit 0
+fi
 echo "== the optimized seed compiles the compiler back to the fixpoint =="
 "$VL" build compiler/entry.vl -o "$WORK/back.wasm" --compiler "$WORK/opt.wasm"
 if ! cmp "$WORK/back.wasm" "$IN"; then
