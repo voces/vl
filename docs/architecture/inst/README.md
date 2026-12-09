@@ -25,7 +25,10 @@ define an instance.
   entry `$al.<node>` to a copy only that call's deliveries pin
   (`compiler/check_assignable.vl:instAllocBound`), and substitution reads the entry where the
   template's type is that allocation's, as it reads a type variable's binding. A call an instance
-  makes gets its own copy. The row binds the entry once the call's solve closes the copy.
+  makes gets its own copy. The row binds every entry. A copy its call leaves with an unpinned slot
+  is an allocation of the frame holding the call (`$al.<call>.<node>`), so the frame's key carries
+  its entry and each call of the frame solves it apart; a call of a declaration on the frame's
+  chain binds each entry to the frame's own, which the enclosing key substitutes.
 - **A union under substitution.** A union's join mark is written only by the join that formed
   it and records that join's rule (1 re-folds its members at each instance, 2 keeps them apart);
   a union no join formed, a declared type or its substitution, carries none. Substitution re-joins
@@ -132,9 +135,11 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/emit_elab.vl:eplValueTy`: the type a call argument is built at where the instance
     the call reaches leaves the parameter open only by unreached function values
     (`elabCallParamTyFrom`, the one reader).
+  - `compiler/check_assignable.vl:instAllocsOf`: the one writer of a frame's allocation list, its
+    own open containers and the copies its calls leave unpinned.
   - `compiler/check_assignable.vl:instAllocBound`, `instAllocPinFrom` and `instAllocSolvedNote`:
     a call's copy of each allocation, pinned by the body's deliveries at that call, and its entry
-    in the call's row once closed.
+    in the call's row.
   - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
     the column and, where the template adopted it too, in an instance's record.
   - `compiler/check_assignable.vl:genFnValueCstrsAt`: the type a declared generic read as a value
@@ -258,8 +263,10 @@ storage; and, at an
 instance key, an instance holding a union two of whose members share a run-time representation; and a
 decision about which arms run that the template derived from a binding narrowing an instance
 keeps only as a path fact; a declared union, or a join of runtime values, read at an
-instance as the numeric or structural join of its substituted members; and a lambda an instance
-hands back, called or handed on, typed at the template's or another instance's signature.
+instance as the numeric or structural join of its substituted members; a lambda an instance
+hands back, called or handed on, typed at the template's or another instance's signature; and a
+container a callee allocates, read through a caller at the template's type or at another call's
+solution.
 
 ## Status and gaps
 
@@ -271,12 +278,10 @@ instance's (legacy below); its open work list is
   `elabKeyRefines` (a helper handed an un-annotated map at the root is keyed at the open instance, and the closed one at the type the map is read at is keyed by no call) reads
   its parameter from the argument's place (`eplValueTy`). Removed when the call is keyed at the
   closed instance, after which that rung is dead.
-- A call whose solve leaves its allocation copy open (closed later, or closed only to its frame's
-  own variable) carries no `$al` entry and reads the template's type; the program's end pushes the
-  template's default onto every copy (`defaultOpenHoles`, `calleeWritePin`) rather than asking
-  whether each call solved it, and `flushUnfixedReads`, `flushOpenArgMaps` and `flushNullOnlyLits`
-  read the template alone. Removed when an entry binds every copy and the enclosing key
-  substitutes it.
+- The program's end pushes an allocation's default onto every copy (`defaultOpenHoles`,
+  `calleeWritePin`) rather than asking whether each call solved it, and `flushUnfixedReads`,
+  `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed when the root frame's
+  key closes its own entries.
 - A literal no item of which fixes its type (an empty list, or a list or record holding only such
   literals) is read at the arm of its delivered type that fits it ahead of its template type,
   because the check closes the template at one call's pin (`compiler/emit_elab.vl:elabTplTyAt`).
@@ -288,11 +293,10 @@ instance's (legacy below); its open work list is
 - An allocation held in a record literal stays the template's (`recordHeldInto`), until record
   literals build at the instance; and a callee body not yet typed when another body first calls it
   gets no copy at that call. An allocation's copy is pinned only by a write, a builtin method's
-  argument or a call's argument; a returned one is read at the call's copy where that call's solve
-  closes it, and stays the template's, which no call pins, through a forwarder (`ret(h)` in another
-  hole template), a callee no declaration names (`CSTR_NODECL`), a record or closure that holds it,
-  or a hole lambda its result is handed to. These ran before the per-call entries, which removed
-  the first call's pin of the template; removed when the template's read takes its copies' solution.
+  argument or a call's argument. A returned one stays the template's, which no call pins, through
+  a callee no declaration names (`CSTR_NODECL`), whose copy belongs at the value read, and to a
+  hole lambda its result is handed to, whose parameter is solved at the template's copy rather
+  than the lifted entry.
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
   `==` or `!=` test, a `match` arm, a write's re-narrowing or a list-union rewrite types is read by
   substitution of its arm (over a hole, the `HD_GNOT` remainder) or, at a storage entry, at the
