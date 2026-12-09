@@ -498,6 +498,8 @@ import {
   nodeTySet,
 } from "./check_node_tys"
 import {
+  elabCapAlwaysTestNote,
+  elabCapDeadTestNote,
   elabCapLive,
   elabCapNarrowNote,
   elabCapNote,
@@ -6547,22 +6549,30 @@ export function nonNullThenFacts(
   pushOptChainThenFacts(placeIx, places, tys)
   const cur = placeCurTy(placeIx, places, tys)
   const inner = nonNullNarrowTy(cur)
-  if note && nullOnlyNarrowsNever(placeIx, cur, places, tys) { return 0 }
+  if note && nullOnlyNarrowsNever(placeIx, cur, places, tys, true) { return 0 }
   if inner >= 0 && inner != cur { pushNarrowFact(placeIx, inner, places, tys) }
   return 0
 }
 
 // A non-null arm over a place typed exactly `null` holds nothing: the place reads as `never` and
-// the arm is dead, as under an `is` that can never match (D18202); an instance's re-check narrows
-// without the warning. False where `cur` holds more.
+// the arm is dead, as under an `is` that can never match (D18202). An instance's re-check narrows
+// without the warning and notes the test, which never holds on the then side (`thenSide`) and
+// always holds on the else side, so the arm it leaves dead is marked. False where `cur` holds more.
 function nullOnlyNarrowsNever(
   place: i32,
   cur: i32,
   places: i32[],
   tys: i32[],
+  thenSide: boolean,
 ): boolean {
   if !elseFaceEmpty(cur, TY_NULL) { return false }
-  if !elabCapLive() { deadElseNote(place, cur, -1) }
+  if !elabCapLive() {
+    deadElseNote(place, cur, -1)
+  } else if thenSide {
+    elabCapDeadTestNote()
+  } else {
+    elabCapAlwaysTestNote()
+  }
   pushNarrowFact(place, TY_NEVER, places, tys)
   return true
 }
@@ -6652,7 +6662,7 @@ function collectElseNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
       if placeHasOptionalHop(cond.isObj) { return 0 }
       const cur = isTestCurTy(isPl, places, tys)
       if cond.isVariant == "null" {
-        if nullOnlyNarrowsNever(isPl, cur, places, tys) { return 0 }
+        if nullOnlyNarrowsNever(isPl, cur, places, tys, false) { return 0 }
         // The null face of the same hole (D1243), now the shared reader's — see its header.
         const inner = nonNullNarrowTy(cur)
         if inner >= 0 && (inner != cur || narPathHeldNonNull(isPl, inner)) {
@@ -6726,7 +6736,7 @@ function collectElseNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
           if !placeHasOptionalHop(placeIx) {
             const cur = placeCurTy(placeIx, places, tys)
             const inner = nonNullNarrowTy(cur)
-            const dead = nullOnlyNarrowsNever(placeIx, cur, places, tys)
+            const dead = nullOnlyNarrowsNever(placeIx, cur, places, tys, false)
             if (
               !dead
               && inner >= 0
