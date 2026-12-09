@@ -63,8 +63,12 @@ define an instance.
   it is the checker's then-arm decision (`isThenCase`) applied to the instance's type of the test's
   operand and the test substituted, so an enclosing test on the same place narrows first; its
   storage there is the storage substituted (or the storage entry's binding). A node's
-  template type is the column the elaboration took, or the type a pass rewrote it to since; a
-  node minted with no template carries the type its minting gave it. Where the frame leaves a
+  template type is the column the elaboration took, or, for a node a rewrite gives another role,
+  the type that rewrite stamps (`compiler/emit_elab.vl:elabTplRestamp`: an optional call moved into
+  its guard's non-null arm takes the template check's return); a node minted with no template
+  carries the type its minting gave it. A call binds the variables of its callee value, and of an
+  argument only where it calls no declaration enclosing it: a recursive call seeds none, and the
+  argument's variables are its frame's (`compiler/emit_elab.vl:elabCallBinds`). Where the frame leaves a
   node open, what seeded its variables there binds them: an un-annotated binding nothing reassigns,
   whose template type is its initializer's own (the checker copied it; a binding an adoption retyped
   is not followed), is a term over that initializer, read in the function that declares it; and a
@@ -114,6 +118,8 @@ diagnostics, reported under the gate its re-check's are.
 - **Producers** (write the fact):
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
+  - `compiler/emit_elab.vl:elabTplRestamp`, called by `compiler/emit_rewrite.vl:drwOptGuard`: a
+    template node's type in the role a rewrite gives it.
   - `compiler/check_assignable.vl:instAllocBound`, `instAllocPinFrom` and `instAllocSolvedNote`:
     a call's copy of each allocation, pinned by the body's deliveries at that call, and its entry
     in the call's row once closed.
@@ -234,6 +240,10 @@ Partial: one reader exists. On the integration branch `claude/integ-subst` (#124
 read (`elabNodeTyAt`) answers from substitution, except where the template's type is not every
 instance's (legacy below); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
+- A node typed by a hole derived from a call's result reads its frame's own record
+  (`compiler/emit_elab.vl:elabRetHoleRecGate`), because the key's `?ret` entry for an unwritten list
+  the body writes after the call takes the list's default. Removed when that entry is solved
+  at the body's later write.
 - A call whose solve leaves its allocation copy open (closed later, or closed only to its frame's
   own variable) carries no `$al` entry and reads the template's type; the program's end pushes the
   template's default onto every copy (`defaultOpenHoles`, `calleeWritePin`) rather than asking
