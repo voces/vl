@@ -29,7 +29,9 @@ define an instance.
   makes gets its own copy. The row binds every entry: a copy its call leaves with an unpinned slot
   is an allocation of the frame holding the call (`$al.<call>.<node>`), so the frame's key carries
   its entry and each call of the frame solves it apart. A call of a declaration on the frame's
-  chain binds each entry to the frame's own, which the enclosing key substitutes.
+  chain binds each entry to the frame's own, which the enclosing key substitutes. A function read
+  by name as a call's argument takes a copy, which its delivery to the hole calling it pins, and
+  that call binds the hole to the read's type at its copy.
 - **A union under substitution.** A union's join mark is written only by the join that formed
   it and records that join's rule (1 re-folds its members at each instance, 2 keeps them apart);
   a union no join formed, a declared type or its substitution, carries none. Substitution re-joins
@@ -149,6 +151,8 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/check_assignable.vl:instAllocBound`, `instAllocPinFrom` and `instAllocSolvedNote`:
     a call's copy of each allocation, pinned by the body's deliveries at that call, and its entry
     in the call's row.
+  - `compiler/check_assignable.vl:holeDeclCstrsBind`: an argument read's copy, pinned by the
+    replay of the function's constraints at the instance its delivery calls it at.
   - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
     the column and, where the template adopted it too, in an instance's record.
   - `compiler/check_assignable.vl:genFnValueCstrsAt`: the type a declared generic read as a value
@@ -227,6 +231,10 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/check_relate_core.vl:substTyDeep`: an allocation entry, through `instAllocName`.
   - `compiler/check_assignable.vl:callResultTyAt`: a call's result, direct or UFCS, under exactly
     the allocation entries its row bound (`instAllocSolvedNote`, their one producer).
+  - `compiler/check_relate_core.vl:holeCallNodeTy`: a call's result read off its callee's body
+    (a hole lambda's parameter), under the same entries.
+  - `compiler/check_assignable.vl:instValueReadAllocs`: a hole bound to a function read by name,
+    at that read's copies.
   - `compiler/emit_elab.vl:elabNodeTyAt`: the emitter's per-frame read, by substitution except
     where the template's type is not every instance's (`compiler/emit_elab.vl:elabRecordDecides`,
     legacy below) (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet;
@@ -353,11 +361,10 @@ instance's (legacy below); its open work list is
 - An allocation held in a record literal stays the template's (`recordHeldInto`), until record
   literals build at the instance; and a callee body not yet typed when another body first calls it
   gets no copy at that call. An allocation's copy is pinned only by a write, a builtin method's
-  argument or a call's argument. A returned one stays the template's, which no call pins, through
-  a callee no declaration names (`CSTR_NODECL`), whose copy belongs at the value read, and to a
-  hole lambda its result is handed to, whose parameter is solved at the template's copy rather
-  than the lifted entry. Removed when the value read takes its copy and the lambda's
-  parameter reads the lifted entry.
+  argument or a call's argument. A function read by name anywhere but a call's argument (a
+  `const` alias, a list element, a record field) takes no copy, so what it returns stays the
+  template's, which no call pins. Removed when the read's own type carries its copy and the
+  emitter builds the value's instance at it.
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
   `==` or `!=` test, a `match` arm, a write's re-narrowing or a list-union rewrite types is read by
   substitution of its arm (over a hole, the `HD_GNOT` remainder) or, at a storage entry, at the
