@@ -153,7 +153,9 @@ function runJobs(over: Record<string, string> = {}): string {
     "ci",
     "seed",
     "ci-embed-seed",
-    "checks",
+    "checks (suites)",
+    "checks (oracle)",
+    "checks (ratchets)",
     "checks-suites (editor)",
     "checks-suites (oracle)",
     "ci-release-shape (1)",
@@ -383,7 +385,7 @@ test("ci-verdict: inherit, tree and every refusal", { skip: !hasJq }, () => {
         ],
         ["tree refused: a job did not succeed", push, "full", () => {
           write(`runs-${clean}`, runs("success"));
-          write("jobs-99", runJobs({ "checks": "failure" }));
+          write("jobs-99", runJobs({ "checks (oracle)": "failure" }));
         }],
         [
           "tree refused: the run inherited (its native shards skipped)",
@@ -396,7 +398,9 @@ test("ci-verdict: inherit, tree and every refusal", { skip: !hasJq }, () => {
                 "ci-native (1)": "skipped",
                 "ci-native (2)": "skipped",
                 "ci-release-shape (1)": "skipped",
-                "checks": "skipped",
+                "checks (suites)": "skipped",
+                "checks (oracle)": "skipped",
+                "checks (ratchets)": "skipped",
                 "checks-suites (editor)": "skipped",
                 "checks-suites (oracle)": "skipped",
                 "ci-cost (1)": "skipped",
