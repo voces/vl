@@ -423,6 +423,7 @@ import {
   holePinHeldSet,
 } from "./check_hole_pins"
 import { elabUnkeyedLitDefaults } from "./hole_lit_defaults"
+import { instShadowParent, instTplTyAfter } from "./inst_restamp"
 import { a20RetWalk } from "./check_nj_gate"
 import { collectRetValues, njFnIx, njFnIxSet } from "./check_nj_join"
 import {
@@ -628,8 +629,6 @@ let elabNodeIsPats: {[i32]: i32[]} = Map()
 // The type the checker left on each node, taken before the emitter's passes rewrite any body; a
 // node the emitter has since minted reads none.
 let elabGenTy: i32[] = []
-// Each template node a rewrite gave another role to its type in that role (`elabTplRestamp`).
-let elabTplRe: {[i32]: i32} = Map()
 
 // Whether type `t` holds a function set where template type `g` holds a variable, at the same
 // nullable's inner type, element, map value or field (`elabTyAtPath`'s steps), `depth` down.
@@ -657,21 +656,6 @@ let elabLetSets: {[string]: i32} = Map()
 // Node `ix`'s `elabGenTy` entry; -1 for a node minted after the elaboration took the column.
 export function elabGenTyOf(ix: i32): i32 {
   return if ix >= 0 && ix < elabGenTy.length { elabGenTy[ix] } else { -1 }
-}
-
-// Template node `ix`, which a rewrite moved into another role (an optional call into its guard's
-// non-null arm, a captured binding into its cell), is typed `t` from here on; a negative `t` or a
-// minted node records nothing.
-// Drops the restamps and the per-key shadow answers, for the next compile's.
-export function elabTplReset() {
-  elabTplRe = Map()
-  elabShadowMemo = Map()
-  return 0
-}
-
-export function elabTplRestamp(ix: i32, t: i32) {
-  if ix >= 0 && ix < elabGenTy.length && t >= 0 { elabTplRe[ix] = t }
-  return 0
 }
 
 // The instances under which each node sits in the arm of a test the instance makes dead.
@@ -13546,7 +13530,6 @@ export function elabRun() {
   elabNodeIsTys = Map()
   elabNodeIsPats = Map()
   elabGenTy = []
-  elabTplReset()
   elabLetSets = Map()
   elabArmAltTys = Map()
   elabDeadKs = Map()
@@ -20276,36 +20259,12 @@ export function elabSubstOpen(t: i32, k: i32): i32 {
   // variables only, not another's of the same name the lambda is typed at (D15034). An entry the
   // instance's own binding adds under a name its declaration does not declare (a slot's variable)
   // shadows no encloser's variable: those read the parent's binding first.
-  const own = elabOwnerOf(k)
-  const par = if k < ekParent.length { ekParent[k] } else { -1 }
-  let t1 = t
-  if own != "" && par >= 0 && elabKeyShadowsForeign(k, par) {
-    t1 = elabSubstOpen(t, par)
-    if t1 < 0 { t1 = t }
-  }
-  const s = substTyDeepOf(t1, names, tys, own)
+  const par = instShadowParent(k, ekParent, ekNames, ekDecl)
+  const t1 = if par >= 0 && elabOwnerOf(k) != "" { elabSubstOpen(t, par) } else { t }
+  const s = substTyDeepOf(t1, names, tys, elabOwnerOf(k))
   if s < 0 || s >= T.tys.length || s == TY_ERR { return -1 }
   return s
 }
-
-// Whether instance `k`'s own binding, its entries ahead of parent `par`'s, names a variable its
-// declaration does not declare under a name `par` binds.
-function elabKeyShadowsForeign(k: i32, par: i32): boolean {
-  const memo = elabShadowMemo.get(k) ?? -1
-  if memo >= 0 { return memo == 1 }
-  const n = ekNames[k].length - ekNames[par].length
-  let r = false
-  let i = 0
-  while !r && i < n {
-    r = strListHas(ekNames[par], ekNames[k][i]) && !elabOwnName(ekDecl[k], ekNames[k][i])
-    i = i + 1
-  }
-  elabShadowMemo[k] = if r { 1 } else { 0 }
-  return r
-}
-
-// `elabKeyShadowsForeign`'s answer per key, 1 or 0; a key's binding is fixed at its mint.
-let elabShadowMemo: {[i32]: i32} = Map()
 
 // Binds each storage element variable (`storageVarNote`) at the element of the storage entry on
 // `k`'s chain that keys its parameter, else at its declared element (k -1: the root).
@@ -20674,18 +20633,14 @@ function elabReadResetNone(): i32 { return 0 }
 
 // Node `ix`'s template type: that of the template node it is or copies, the column the elaboration
 // took, the type an emitter pass rewrote that column to after the elaboration settled (a column
-// an instance's re-check overwrote is not a rewrite), else its restamp (`elabTplRestamp`); for a
+// an instance's re-check overwrote is not a rewrite), else its restamp (`instTplRestamp`); for a
 // node minted after the elaboration with no template, the type its minting gave it.
 function elabTplTyOf(ix: i32): i32 {
   const src = nodeSrcOf(ix)
   const base = if elabGenTyOf(ix) >= 0 || src < 0 || elabGenTyOf(src) < 0 { ix } else { src }
   const snap = elabGenTyOf(base)
   if snap < 0 { return elabCheckedTyOf(ix) }
-  const cur = nodeTyIxOf(base)
-  const settled = if base < elabSettledLen { nodeTyFrozenOf(base) } else { cur }
-  if cur >= 0 && cur != settled { return cur }
-  const re = elabTplRe.get(base) ?? -1
-  return if re >= 0 { re } else { snap }
+  return instTplTyAfter(base, snap, elabSettledLen)
 }
 
 // Whether node `ix`, of template type `t`, reads its frame's own closed record: where the template's

@@ -66,7 +66,7 @@ define an instance.
   operand and the test substituted, so an enclosing test on the same place narrows first; its
   storage there is the storage substituted (or the storage entry's binding). A node's
   template type is the column the elaboration took, or, for a node a rewrite gives another role,
-  the type that rewrite stamps (`compiler/emit_elab.vl:elabTplRestamp`: an optional call moved into
+  the type that rewrite stamps (`compiler/inst_restamp.vl:instTplRestamp`: an optional call moved into
   its guard's non-null arm takes the template check's return, a captured binding its cell's type);
   a node minted with no template carries the type its minting gave it. An entry a key's own binding
   adds for a variable its declaration does not declare (a slot's variable, which a lambda written
@@ -121,10 +121,10 @@ diagnostics, reported under the gate its re-check's are.
 - **Producers** (write the fact):
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
-  - `compiler/emit_elab.vl:elabTplRestamp`: a template node's type in the role a rewrite gives
+  - `compiler/inst_restamp.vl:instTplRestamp`: a template node's type in the role a rewrite gives
     it, called by `compiler/emit_rewrite.vl:drwOptGuard` (an optional call's guard),
     `compiler/emit_rewrite.vl:cboxBoxLet` (a captured binding's cell), and, as legacy below, mono's
-    hole pins `compiler/emit_mono.vl:monoPinListElems` and `monoElabRetype`.
+    hole pins `compiler/emit_mono.vl:monoPinListElems` and `monoElabDeliver` (through `compiler/inst_restamp.vl:instRetype`).
   - `compiler/check_assignable.vl:instAllocBound`, `instAllocPinFrom` and `instAllocSolvedNote`:
     a call's copy of each allocation, pinned by the body's deliveries at that call, and its entry
     in the call's row once closed.
@@ -240,7 +240,7 @@ Partial: one reader exists. On the integration branch `claude/integ-subst` (#124
 read (`elabNodeTyAt`) answers from substitution, except where the template's type is not every
 instance's (legacy below); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
-- Legacy: mono's hole pins (`compiler/emit_mono.vl:monoElabDeliver` through `monoElabRetype`, and
+- Legacy: mono's hole pins (`compiler/emit_mono.vl:monoElabDeliver` through `compiler/inst_restamp.vl:instRetype`, and
   `monoPinListElems` in a template frame) restamp a template node at the closed type they deliver
   it at, because the callee's key is minted at a hole function's open signature. Removed when the
   elaboration keys the hole function's variables at the delivery, so `elabDeliveredAt` closes it.
