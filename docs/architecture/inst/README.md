@@ -308,7 +308,7 @@ instance's (legacy below); its open work list is
   `elabKeyRefines` (a helper handed an un-annotated map at the root is keyed at the open instance, and the closed one at the type the map is read at is keyed by no call) reads
   its parameter from the argument's place (`eplValueTy`). Removed when the call is keyed at the
   closed instance, after which that rung is dead.
-- In a frame with no instance per binding (`compiler/check_inst_keys.vl:ikGeneric` false: the
+- In a frame with no instance per binding (`compiler/check_write_scan.vl:ikGeneric` false: the
   root, or a declaration nested in no template) a call's row binds a copy only once its solve
   closes it, and an open one reads the template's type. A copy is not pinned by an adoption (`??`'s
   operand) nor given the template's answer for an unwritten list, and the program's end pushes an
