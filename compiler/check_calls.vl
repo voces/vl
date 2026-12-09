@@ -160,6 +160,7 @@ import {
   IV_CALL,
   IV_HOLE_LAMBDA,
   callBindAdd,
+  callBindSet,
   callBindNamesAt,
   callBindNote,
   callBindRowOf,
@@ -399,6 +400,7 @@ import {
   pinOpenReadFromDest,
   skipRegionClose,
   skipRegionOpen,
+  openSlotsToVars,
 } from "./check_narrow_flow"
 import { oerIsOpenRead } from "./check_asg_rows"
 import { noteHoleArgNullRead } from "./check_narrow_paths"
@@ -481,6 +483,7 @@ import {
   voidStoreRefuse,
   voidValueErr,
   widenLitTy,
+  instAllocSlotEntry,
 } from "./check_relate_core"
 import { valueUnionRetName } from "./check_ret_names"
 import {
@@ -2513,6 +2516,10 @@ export function settleHeldPins() {
       el = if tyElemOpen(t) { linkedRowElem(row) } else { tyElemOf(t) }
     }
     const call = ceHeldCall[k]
+    // A per-binding allocation's element is its slot variable, which each key answers, so the
+    // held parameter is bound to it whatever the call defaulted it to.
+    const perBinding = openSlotsToVars(row) || el >= 0 && instAllocSlotEntry.has(el)
+    if perBinding && t is TyArray { el = tyElemOf(t) }
     // A list a held result's record, union arm or nullable carries that nothing pinned holds no
     // element anyone reads, and takes `i32` as a record literal's field `[]` does (D5344).
     if el < 0 && t is TyArray && tyElemOpen(t) && rtpHeldRetOf(call) >= 0 {
@@ -2521,7 +2528,9 @@ export function settleHeldPins() {
     }
     if el >= 0 && !tyHasInferHole(el) && call >= 0 {
       const bound = callBindTyOf(call, ceHeldName[k])
-      if bound < 0 {
+      if perBinding && bound >= 0 && !tySame(bound, el) {
+        callBindSet(call, ceHeldName[k], el)
+      } else if bound < 0 {
         callBindAdd(call, ceHeldName[k], el)
         hc.push(call)
         hn.push(ceHeldName[k])
