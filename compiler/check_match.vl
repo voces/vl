@@ -1349,6 +1349,10 @@ function checkMatchExprAtScrut(
 ): i32 {
   matchCheckPatReads(n, st)
   tpMatchOkSet(mTail || tpIfOkAt.has(ix))
+  // A `match` with no `_` asks its pin the arm union's argument question (`checkMatchOpenScrut`).
+  if !inferQuiet && matchScrutOpen(st) && matchHasWild(n) {
+    matchOpenScrutOf[ix] = true
+  }
   if (
     written
     && tyMemberCount(st) == 1
@@ -1426,12 +1430,9 @@ function checkMatchOpenScrut(
   st: i32,
   au: i32,
 ): i32 {
-  let wild = false
-  for p in n.matchPats {
-    if matchPatIsWild(p) { wild = true }
+  if !matchHasWild(n) {
+    noteArgCstr(st, au, matchOwnerName(), matchScrutParamForm(n), -1)
   }
-  if !wild { noteArgCstr(st, au, matchOwnerName(), matchScrutParamForm(n), -1) }
-  if !inferQuiet { matchOpenScrutOf[ix] = true }
   const saved = matchOpenScrutLive
   matchOpenScrutLive = st
   const r = checkMatchExprAtScrut(n, ix, mTail, au, tyMemberCount(au) == 1)
@@ -1481,12 +1482,14 @@ export function checkMatchStateReset() {
   return 0
 }
 
-// At an instance's re-check of `if` `ix`, lowered from a `match` over an open scrutinee: refuses
-// the scrutinee S7.2 refuses at the type the call gives it, as the annotated twin is refused.
+// At an instance's re-check of `if` `ix`, lowered from a `match` with a `_` over an open
+// scrutinee: refuses the scrutinee S7.2 refuses at its declared type there, as the twin is.
 export function matchPinScrutCheck(ix: i32) {
   if !elabCapLive() { return 0 }
   const s = if matchOpenScrutOf.has(ix) { matchCondOperand(ix) } else { -1 }
-  const st = if s >= 0 { elabCapTy[s] ?? -1 } else { -1 }
+  // Asked of the scrutinee's storage there, as the annotated twin's narrowed read is admitted.
+  const dt = if s >= 0 { operandDeclaredTy(s) } else { -1 }
+  const st = if dt >= 0 { dt } else if s >= 0 { elabCapTy[s] ?? -1 } else { -1 }
   if st < 0 || matchScrutOpen(st) || tyAt(st) is TyErr || matchScrutKindOk(st) {
     return 0
   }
@@ -1508,6 +1511,14 @@ function matchCondOperand(ix: i32): i32 {
     c = cn.binLeft
   }
   return -1
+}
+
+// Whether `n` has a `_` arm.
+function matchHasWild(n: MatchExpr): boolean {
+  for p in n.matchPats {
+    if matchPatIsWild(p) { return true }
+  }
+  return false
 }
 
 // Whether S7.2 admits scrutinee type `st`: a union (`null` alone among them), an integer, a
