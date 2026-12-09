@@ -266,8 +266,13 @@ instance's (legacy below); its open work list is
 - A literal no item of which fixes its type (an empty list, or a list or record holding only such
   literals) is read at the arm of its delivered type that fits it ahead of its template type,
   because the check closes the template at one call's pin (`compiler/emit_elab.vl:elabTplTyAt`).
-  Removed when the check types such a literal per call, as it does an allocation's copy.
-- An allocation's copy is pinned only by a write, a builtin
+  Removed when such a literal, and a list or record holding only such literals, takes a per-call
+  copy as an allocation does.
+  `compiler/emit_elab.vl:elabArgTyAt` (through `elabLitArg` and `elabArgInner`) and
+  `litOpenListTyAt`'s holder step answer the same fact for a list nested in a literal argument;
+  both are deleted when the delivered read covers every literal argument.
+- An allocation held in a record literal stays the template's (`recordHeldInto`), until record
+  literals build at the instance; an allocation's copy is pinned only by a write, a builtin
   method's argument or a call's argument, so a returned allocation is the template's; and a callee
   body not yet typed when another body first calls it gets no copy at that call.
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
