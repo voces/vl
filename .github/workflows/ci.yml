@@ -207,6 +207,7 @@ jobs:
   # end with zero TS/deno in the compile+run loop past the seed, as a job GRAPH:
   #
   #   seed ──┬── ci-native (2)        the auto-discovered native suites, split by weight
+  #          ├── seed-fixpoint        the plain fixpoint beside the optimized ladder
   #          ├── checks (3)           vl test suites, oracle, ratchets and self-lint
   #          ├── ci-release-shape (1) the binaryen-backed suites
   #          ├── ci-cost (2)         fuel/RSS cost ratchets
@@ -474,6 +475,52 @@ jobs:
           path: build/published-seed.tar
           retention-days: 3
           if-no-files-found: error
+
+  # ---------------------------------------------------------------------------
+  # seed-fixpoint — the plain fixpoint, `compile(fixpoint, source) == fixpoint` byte for byte, beside
+  # the run. The seed job's ladder compiles each rung with the optimized form of its input, so
+  # its last rung proves `compile(optimized, source) == fixpoint` (the back-compile); this job
+  # proves the plain half, and the two together prove optimization preserves the compiler's
+  # output (proof-latency-2026-12.md §7 item 5). A red here reds the run.
+  # ---------------------------------------------------------------------------
+  seed-fixpoint:
+    needs: seed
+    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Seed cache location
+        run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha }}
+
+      - name: Restore vl-host binary
+        uses: actions/cache/restore@v5
+        with:
+          path: scripts/vl-host/target/release/vl
+          key: ${{ needs.seed.outputs.bin_key }}
+          fail-on-cache-miss: true
+
+      - name: Restore the proven seed
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            build/vl-compiler.wasm
+            build/vl-compiler.wasm.src
+            build/vl-compiler.wasm.optimized
+            build/vl-compiler.fixpoint.wasm
+            ${{ runner.temp }}/vl-seed-cache
+          key: ${{ needs.seed.outputs.seed_key }}
+          fail-on-cache-miss: true
+
+      - name: The fixpoint compiles itself (plain)
+        run: |
+          fix="$(scripts/fixpoint-seed.sh build/vl-compiler.wasm)"
+          scripts/vl-host/target/release/vl build compiler/entry.vl -o "$RUNNER_TEMP/self.wasm" --compiler "$fix"
+          cmp "$RUNNER_TEMP/self.wasm" "$fix"
+          echo "compile($fix) == $fix ($(wc -c < "$fix") bytes)"
 
   # ---------------------------------------------------------------------------
   # ci-native — the native-binary suites (env-gated, they drive `vl` against the seed),
