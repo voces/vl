@@ -585,8 +585,9 @@ instance's (legacy below); its open work list is
 - An unwritten empty list has no "none yet" element type, so a key cannot tell a defaulted type
   parameter from one bound by such a list, and `is K[]` on it is decided per instance.
 - A handed-back lambda is typed only at the three reads `elabReturnCredits` credits, in the
-  function holding both calls, and, handed to a parameter, where the argument is the maker call or
-  a binding nothing reassigns of it. Refused today, each removed by keying the credit by the value
+  function holding both calls, and, handed to a parameter, at each maker instance whose result
+  flows into the argument's place class (`instMakerKeysOf`: every value stored to a binding it
+  reads). Refused today, each removed by keying the credit by the value
   rather than by node position: a read captured by a nested lambda (`() => f(x)`), a `let` of it
   reassigned on a branch, one value called at two types or handed to two parameters called at
   two types, a value in a holder (`take([mk(2)])`), and the value returned to a caller that
@@ -596,6 +597,14 @@ instance's (legacy below); its open work list is
   in it. The hand-on composition (`elabParamPins`) serves this source only, so a set member's
   signature (`elabMemberCallSig`) still gets no pins through a forwarder, and is refused. Two instances of the holding function at two maker instances key both lambdas, but
   the second closure signature does not reach the `$fnsig` pool.
+- `instMakerKeysOf` reads a class's call from `EPL.boundSrc`, which keeps the first call only, so a
+  class two calls yield reports one. Removed by one EPL query over the backward flow edges' values.
+- `elabArgCallBind` reads a direct call argument at its instance's result and any other argument
+  at `eplValueTy`, which misreads a call place: a co-producer, removed by fixing `eplValueTy` at a
+  call place and deleting the call branch.
+- A class holding two maker instances whose lambdas close at different types is one slot at two
+  closure signatures, and traps (D19041). Removed by deciding the bind per (callee, parameter)
+  over every call's class, or one representation per class.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the
   substitution shadow reports where it fails.
 
