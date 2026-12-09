@@ -596,6 +596,11 @@ import {
   nodeSrcOr,
 } from "./symbols"
 
+// The type a value is delivered at, installed from `inst_delivered.vl` before each run; -1 until.
+export let elabDeliveredHook: (ix: i32, k: i32, fnIx: i32) => i32 = elabDeliveredNone
+
+function elabDeliveredNone(_ix: i32, _k: i32, _fnIx: i32): i32 { return -1 }
+
 // The instances: declaration, binding names and types, and the canonical key.
 export let ekDecl: i32[] = []
 export let ekNames: string[][] = []
@@ -20593,7 +20598,7 @@ export function elabFrameKeyOf(fnIx: i32): i32 {
   return if now != -2 { now } else { elabKeyAt(fnIx) }
 }
 
-function elabTplTyAt(ix: i32, fnIx: i32): i32 {
+export function elabTplTyAt(ix: i32, fnIx: i32): i32 {
   if luOvOn != 0 {
     const ov = luOvTyOf(ix)
     if ov >= 0 { return ov }
@@ -20632,7 +20637,7 @@ function elabTplTyAt(ix: i32, fnIx: i32): i32 {
   // A literal no item fixes is built at the arm of the place it is delivered to that fits it: the
   // check closes its template at one call's pin, which another instance need not share.
   if k >= 0 && litTyUnfixed(parenPeelIx(ix)) {
-    const dl = elabDeliveredAt(ix, k, fnIx)
+    const dl = elabDeliveredHook(ix, k, fnIx)
     const du = if dl >= 0 { tyAt(dl) } else { null }
     let fit = if elabTyShapeAlike(t, dl) { dl } else { -1 }
     if du is TyUnion {
@@ -20647,7 +20652,7 @@ function elabTplTyAt(ix: i32, fnIx: i32): i32 {
   if sd >= 0 { return sd }
   // A value's own open variables (a hole or generic function, an empty literal) are instantiated
   // at the parameter it is delivered to.
-  const d = elabDeliveredAt(ix, k, fnIx)
+  const d = elabDeliveredHook(ix, k, fnIx)
   if d >= 0 && (t < 0 || elabTyShapeAlike(t, d)) { return d }
   // At the root, a type its function values' holes leave open has a rep only where every open part
   // is a tagged set's value, as the delivered-at arm tests.
@@ -20701,51 +20706,6 @@ function elabSeededAt(ix: i32, t: i32, fnIx: i32): i32 {
   if names.length == 0 { return -1 }
   const s = substTyDeep(t, names, tys)
   return if s >= 0 && s < T.tys.length && s != TY_ERR && elabTyClosed(s) && !tyHasHole(s) { s } else { -1 }
-}
-
-// The type argument `ix`, or an unfixed literal nested in a literal argument, is delivered at, at
-// its place: the parameter under the instance its call reaches from frame `fnIx` (key `k`), else,
-// for an unfixed literal, the callee's closed type there. -1 for another node or where that
-// does not close given the tag decision (a set's value is its member's id however its signature closes).
-function elabDeliveredAt(ix: i32, k: i32, fnIx: i32): i32 {
-  const x = parenPeelIx(ix)
-  const c = elabCallOwnerOf(x)
-  if c < 0 { return -1 }
-  const cn = nodeAt(c)
-  if !(cn is Call) { return -1 }
-  const src = nodeSrcOf(x)
-  const path: string[] = []
-  let i = 0
-  while i < cn.callArgs.length {
-    const a = parenPeelIx(cn.callArgs[i])
-    if a == x || a == src { break }
-    if litTyUnfixed(x)
-      && (elabPathTo(a, x, path, 0) || src >= 0 && elabPathTo(a, src, path, 0)) {
-      break
-    }
-    i = i + 1
-  }
-  if i >= cn.callArgs.length { return -1 }
-  const kc = elabCallKeyAt(c, k)
-  const dn = if kc >= 0 { nodeAt(ekDecl[kc]) } else { null }
-  let pt0 = -1
-  let b = -1
-  if dn is FuncDecl {
-    if i >= dn.fnParams.length { return -1 }
-    const p = dn.fnParams[i]
-    b = elabRepBindingOf(kc, p)
-    pt0 = if b >= 0 { b } else { elabSubstOpen(elabGenTyOf(p), kc) }
-  } else if kc < 0 && litTyUnfixed(x) {
-    const ct = elabTplTyAt(parenPeelIx(cn.callFn), fnIx)
-    const cf = if ct >= 0 && elabTyClosed(ct) && !tyHasHole(ct) { tyAt(ct) } else { null }
-    if !(cf is TyFunc) || i >= cf.fnParamTypes.length { return -1 }
-    pt0 = cf.fnParamTypes[i]
-  } else {
-    return -1
-  }
-  const pt = if path.length == 0 { pt0 } else { elabTyAtPath(pt0, path) }
-  const shut = pt >= 0 && (b >= 0 || elabTyClosed(pt)) && !tyHasHole(pt)
-  return if shut || tyClosedGivenTags(pt) { pt } else { -1 }
 }
 
 // Whether `a` and `b` have one outer shape: both function types, lists, maps or records.
@@ -20926,7 +20886,7 @@ function elabRepReadTy(ix: i32, gen: i32, k: i32, fnIx: i32): i32 {
 
 // The storage key `k` binds declaration `d` at: a parameter of its declaration's (or the template
 // parameter it copies), or a `let` of its body's; -1 for none.
-function elabRepBindingOf(k: i32, d: i32): i32 {
+export function elabRepBindingOf(k: i32, d: i32): i32 {
   if k < 0 || k >= ekDecl.length || d < 0 || d >= P.nodes.length { return -1 }
   if k >= ekNames.length || k >= ekTys.length { return -1 }
   if nodeAt(d) is LetDecl {
@@ -21632,7 +21592,12 @@ function elabRetPathOf(x: i32, fnIx: i32, out: string[]): boolean {
 }
 
 // Whether `x` is `at` or nested in it through list elements and record fields, the steps onto `out`.
-function elabPathTo(at: i32, x: i32, out: string[], depth: i32): boolean {
+export function elabPathTo(
+  at: i32,
+  x: i32,
+  out: string[],
+  depth: i32,
+): boolean {
   if at < 0 || at >= P.nodes.length || depth > 32 { return false }
   if at == x { return true }
   const n = nodeAt(at)
@@ -21852,7 +21817,7 @@ function elabObjHoldsMap(t: i32, seen: i32[]): boolean {
 
 // Whether node `ix` is a literal no item of which fixes its type: an empty list, or a list or a
 // record holding only such literals (`[[]]`, `{ ys: [] }`).
-function litTyUnfixed(ix: i32): boolean {
+export function litTyUnfixed(ix: i32): boolean {
   const n = nodeAt(ix)
   if n is ObjLit {
     if n.objFields.length == 0 { return false }
