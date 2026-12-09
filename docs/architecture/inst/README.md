@@ -35,7 +35,14 @@ define an instance.
   the rows their callees record until every member is checked, which fixes the frame's list. A
   re-check at a key binds each entry at that key, else at its own copy of the call. A template
   type that reaches an allocation is open under a key as a type variable is, though the
-  program's end defaults the template's (`tyOpenUnderKey`). A function read
+  program's end defaults the template's (`tyOpenUnderKey`). In a frame with an instance per
+  binding an allocation's open slot is never defaulted: every place that defaults a container asks
+  `compiler/check_narrow_flow.vl:openSlotsToVars` first, which solves each open slot to the slot
+  variable of its entry, a parameter of the frame that only a key's binding of the entry answers
+  (`instAllocSlotSubst`). Whether an allocation is per binding is decided from its node and the
+  frame holding it (its own container node, or the call or read its copy is minted at), never from
+  when the frame's list was named. A re-check at a key reads the key's binding of a call's or
+  read's copy before it mints one of its own (`instFreshOf`). A function read
   by name as a call's argument takes a copy, which its delivery to the hole calling it pins, and
   that call binds the hole to the read's type at its copy. A key a call reaches binds that call's
   row, allocation entries included, whichever row keys it. A key minted with no call row and off
@@ -161,6 +168,8 @@ diagnostics, reported under the gate its re-check's are.
     allocation list, its own open containers and the copies its calls leave unpinned;
     `instGroupChecked` replays a group's calls against the rows their callees record later and
     fixes the list once every member is checked.
+  - `compiler/check_relate_core.vl:instAllocSlotFor`: the one producer of an allocation's slot
+    variable, per entry and slot; `instAllocSiteOf` names the entry and frame from the node.
   - `compiler/check_assignable.vl:instKeyEntryTy`: an entry's type at a re-check, the key's
     binding, else the re-check's copy at the call the entry names (gap below).
   - `compiler/check_assignable.vl:instAllocBound`, `instAllocPinFrom` and `instAllocSolvedNote`:
@@ -247,7 +256,8 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/check_elab_cap.vl:isTestedTyRecord`: a test decided per instance, for an `is` and
     a `match` type arm, flagging its declaration and recording the tested type as written.
 - **Readers** (consume it):
-  - `compiler/check_relate_core.vl:substTyDeep`: an allocation entry, through `instAllocName`.
+  - `compiler/check_relate_core.vl:substTyDeep`: an allocation entry, through `instAllocName`,
+    and a slot variable, through its entry's binding (`instAllocSlotSubst`).
   - `compiler/emit_capture_frames.vl:scopeTyAt` and `compiler/fn_ret_shadow.vl:frsValuesStampRow`:
     a template type or stamp open under the frame's key (`compiler/check_relate_core.vl:tyOpenUnderKey`)
     is read through `elabNodeTyAt`, never as closed.

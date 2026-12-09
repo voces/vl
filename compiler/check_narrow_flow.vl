@@ -1581,9 +1581,12 @@ export function arrDefPinHoleElem(ty: i32) {
     if tyElemOpen(t) {
       // A literal-union element is stored at its base primitive, whose zero the intrinsic
       // writes; the `i32` default only when no callee wrote the row.
-      let el = litMembersBaseTy(calleeWrittenElem(ty))
-      if el < 0 { el = openSlotDefault(ty, 0, TY_I32) }
-      tyPinElem(t, el)
+      const el = litMembersBaseTy(calleeWrittenElem(ty))
+      if el >= 0 {
+        tyPinElem(t, el)
+      } else if !openSlotsToVars(ty) {
+        tyPinElem(t, TY_I32)
+      }
     }
     return tyElemOf(t)
   }
@@ -1632,7 +1635,7 @@ function calleeWritePin(ty: i32): boolean {
 // unbound default, as an unwritten binding does.
 export function settleOpenUnionRows() {
   for r in openUnionRows {
-    if unresolvedHole(r) {
+    if unresolvedHole(r) && !openSlotsToVars(r) {
       const t = tyAt(r)
       if t is TyArray && tyElemOpen(t) {
         tyPinElem(t, unboundDefaultTy())
@@ -1714,27 +1717,25 @@ function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
       if !tyElemOpen(t) {
         return defaultOpenHoles(tyElemOf(t), depth - 1, apply)
       }
-      // A named allocation's slot is each key's, read or not.
-      const sv = instAllocSlotFor(ty, 0)
-      if sv < 0 && openReadHas(ty) { return true }
-      if apply {
-        tyPinElem(t, if sv >= 0 { sv } else { unboundDefaultTy() })
+      // A per-binding allocation's slot is each key's, read or not.
+      const pb = instAllocPerBinding(ty)
+      if !pb && openReadHas(ty) { return true }
+      if apply && !openSlotsToVars(ty) {
+        tyPinElem(t, unboundDefaultTy())
         noteSettledRow(ty)
       }
       false
     }
     TyMap => {
       if tyKeyOpen(t) || tyValOpen(t) {
-        if !instAllocPerBinding(ty) && openReadHas(ty) { return true }
-        if apply {
+        const pb = instAllocPerBinding(ty)
+        if !pb && openReadHas(ty) { return true }
+        if apply && !openSlotsToVars(ty) {
           if tyKeyOpen(t) {
             const rk = openKeyReadIx(ty)
-            tyPinKey(
-              t,
-              if rk >= 0 { openKeyTyAt(rk) } else { openSlotDefault(ty, 1, unboundDefaultTy()) },
-            )
+            tyPinKey(t, if rk >= 0 { openKeyTyAt(rk) } else { unboundDefaultTy() })
           }
-          if tyValOpen(t) { tyPinVal(t, openSlotDefault(ty, 2, unboundDefaultTy())) }
+          if tyValOpen(t) { tyPinVal(t, unboundDefaultTy()) }
           noteSettledRow(ty)
         }
       }
@@ -1763,11 +1764,23 @@ function instAllocSlotsSolve() {
   return 0
 }
 
-// What open slot `slot` of container row `ty` is defaulted to: the allocation's slot variable
-// where an instance per binding names it (`instAllocSlotFor`), each key's own; else `dflt`.
-function openSlotDefault(ty: i32, slot: i32, dflt: i32): i32 {
-  const v = instAllocSlotFor(ty, slot)
-  return if v >= 0 { v } else { dflt }
+// Every place that defaults an open container asks this first: an allocation of a frame with an
+// instance per binding solves each open slot to its slot variable (`instAllocSlotFor`), which
+// each key answers, whatever settled it or when. False, pinning nothing, for any other row, which
+// takes its default.
+function openSlotsToVars(ty: i32): boolean {
+  if ty < 0 || ty >= T.tys.length || !instAllocPerBinding(ty) { return false }
+  const t = tyAt(ty)
+  if t is TyArray {
+    if tyElemOpen(t) { tyPinElem(t, instAllocSlotFor(ty, 0)) }
+  } else if t is TyMap {
+    if tyKeyOpen(t) { tyPinKey(t, instAllocSlotFor(ty, 1)) }
+    if tyValOpen(t) { tyPinVal(t, instAllocSlotFor(ty, 2)) }
+  } else {
+    return false
+  }
+  noteSettledRow(ty)
+  return true
 }
 
 // Whether `ty` holds an open container no read reached, which the program's end may default.
@@ -1827,6 +1840,7 @@ export function defaultReadOnlyContainer(ty: i32): boolean {
   if arrDefRowIsCall(ty) { return false }
   // A list a call held open for its type parameter settles with the program's writes (D16782).
   if i32ListHas(ceHeldRow, ty) { return false }
+  if openSlotsToVars(ty) { return true }
   const t = tyAt(ty)
   if t is TyArray {
     if !tyElemOpen(t) { return false }
