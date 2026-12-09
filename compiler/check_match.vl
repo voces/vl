@@ -55,6 +55,7 @@ import { inferQuiet, tpEnvNames } from "./check_cursor"
 import {
   elabCapIsNote,
   elabCapLive,
+  elabCapTy,
   isTestedTyRecord,
   templateDecidesLiveness,
 } from "./check_elab_cap"
@@ -1430,6 +1431,7 @@ function checkMatchOpenScrut(
     if matchPatIsWild(p) { wild = true }
   }
   if !wild { noteArgCstr(st, au, matchOwnerName(), matchScrutParamForm(n), -1) }
+  if !inferQuiet { matchOpenScrutOf[ix] = true }
   const saved = matchOpenScrutLive
   matchOpenScrutLive = st
   const r = checkMatchExprAtScrut(n, ix, mTail, au, tyMemberCount(au) == 1)
@@ -1469,6 +1471,55 @@ function matchScrutParamForm(n: MatchExpr): i32 {
 
 // The open parameter type a `match` whose arms are being checked is over, or -1.
 let matchOpenScrutLive = -1
+
+// The `match`es checked over an open type, by the `if` each is lowered to.
+let matchOpenScrutOf: {[i32]: boolean} = Map()
+
+// check_match.vl's per-compile state back to its initial value.
+export function checkMatchStateReset() {
+  matchOpenScrutOf = Map()
+  return 0
+}
+
+// At an instance's re-check of `if` `ix`, lowered from a `match` over an open scrutinee: refuses
+// the scrutinee S7.2 refuses at the type the call gives it, as the annotated twin is refused.
+export function matchPinScrutCheck(ix: i32) {
+  if !elabCapLive() { return 0 }
+  const s = if matchOpenScrutOf.has(ix) { matchCondOperand(ix) } else { -1 }
+  const st = if s >= 0 { elabCapTy[s] ?? -1 } else { -1 }
+  if st < 0 || matchScrutOpen(st) || tyAt(st) is TyErr || matchScrutKindOk(st) {
+    return 0
+  }
+  tErr(explainKind("match scrutinee", s, st, KIND_MATCHABLE, ""), ix)
+  return 0
+}
+
+// The scrutinee read the first arm test of lowered `if` `ix` tests (`x is T`, `x == k`), or -1.
+function matchCondOperand(ix: i32): i32 {
+  const n = nodeAt(ix)
+  if !(n is IfStmt) { return -1 }
+  let c = n.ifCond
+  while c >= 0 {
+    const cn = nodeAt(c)
+    if cn is IsExpr { return cn.isObj }
+    if !(cn is BinExpr) { return -1 }
+    if cn.binOp == "==" { return cn.binLeft }
+    if cn.binOp != "||" { return -1 }
+    c = cn.binLeft
+  }
+  return -1
+}
+
+// Whether S7.2 admits scrutinee type `st`: a union (`null` alone among them), an integer, a
+// string, or a literal set of one.
+function matchScrutKindOk(st: i32): boolean {
+  return tyIsIntMatchScrut(st)
+    || tyIsStrMatchScrut(st)
+    || matchLitSetTys(st, "str").length > 0
+    || matchLitSetTys(st, "int").length > 0
+    || matchScrutOnlyNull(st)
+    || tyMemberCount(st) > 1
+}
 
 // Types each type pattern's own read of the scrutinee (a place or `$scrut` copy, D14538) in the
 // scrutinee's scope. An error-typed scrutinee has already reported, so its copies are left
