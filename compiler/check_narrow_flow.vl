@@ -533,6 +533,9 @@ import {
   assignable,
   elseFaceEmpty,
   instAllocCopies,
+  instAllocName,
+  instAllocPerBinding,
+  instAllocSlotFor,
   joinArmLit,
   joinArmTys,
   joinTys,
@@ -1579,7 +1582,7 @@ export function arrDefPinHoleElem(ty: i32) {
       // A literal-union element is stored at its base primitive, whose zero the intrinsic
       // writes; the `i32` default only when no callee wrote the row.
       let el = litMembersBaseTy(calleeWrittenElem(ty))
-      if el < 0 { el = TY_I32 }
+      if el < 0 { el = openSlotDefault(ty, 0, TY_I32) }
       tyPinElem(t, el)
     }
     return tyElemOf(t)
@@ -1711,25 +1714,27 @@ function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
       if !tyElemOpen(t) {
         return defaultOpenHoles(tyElemOf(t), depth - 1, apply)
       }
-      if openReadHas(ty) { return true }
+      // A named allocation's slot is each key's, read or not.
+      const sv = instAllocSlotFor(ty, 0)
+      if sv < 0 && openReadHas(ty) { return true }
       if apply {
-        tyPinElem(t, unboundDefaultTy())
+        tyPinElem(t, if sv >= 0 { sv } else { unboundDefaultTy() })
         noteSettledRow(ty)
       }
       false
     }
     TyMap => {
       if tyKeyOpen(t) || tyValOpen(t) {
-        if openReadHas(ty) { return true }
+        if !instAllocPerBinding(ty) && openReadHas(ty) { return true }
         if apply {
           if tyKeyOpen(t) {
             const rk = openKeyReadIx(ty)
             tyPinKey(
               t,
-              if rk >= 0 { openKeyTyAt(rk) } else { unboundDefaultTy() },
+              if rk >= 0 { openKeyTyAt(rk) } else { openSlotDefault(ty, 1, unboundDefaultTy()) },
             )
           }
-          if tyValOpen(t) { tyPinVal(t, unboundDefaultTy()) }
+          if tyValOpen(t) { tyPinVal(t, openSlotDefault(ty, 2, unboundDefaultTy())) }
           noteSettledRow(ty)
         }
       }
@@ -1747,6 +1752,22 @@ function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
     // A union or scalar holds no container a literal left open.
     TyPrim | TyErr | TyUnion | TyVar | TyLit | TyNeg => false
   }
+}
+
+// At the program's end, after every write: each named allocation's open slot is solved to its
+// slot variable, which each instance key answers from its own binding of the allocation.
+function instAllocSlotsSolve() {
+  for t, _nm in instAllocName {
+    if instAllocPerBinding(t) && calleeWrittenElem(t) < 0 { defaultOpenHoles(t, 1, true) }
+  }
+  return 0
+}
+
+// What open slot `slot` of container row `ty` is defaulted to: the allocation's slot variable
+// where an instance per binding names it (`instAllocSlotFor`), each key's own; else `dflt`.
+function openSlotDefault(ty: i32, slot: i32, dflt: i32): i32 {
+  const v = instAllocSlotFor(ty, slot)
+  return if v >= 0 { v } else { dflt }
 }
 
 // Whether `ty` holds an open container no read reached, which the program's end may default.
@@ -2214,6 +2235,7 @@ export function flushUninferred(depth: i32) {
     fi = fi + 1
   }
   flushNulListPins(depth)
+  if depth == 0 && instAllocName.length > 0 { instAllocSlotsSolve() }
   const keepN: string[] = []
   const keepT: i32[] = []
   const keepA: i32[] = []

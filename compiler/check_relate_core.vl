@@ -460,6 +460,7 @@ import {
   cstrOwnedBy,
   cstrSetOwners,
   joinClashMsgSet,
+  mkTyVar,
   shMemo,
   shMemoPut,
   shMemoStampSame,
@@ -716,6 +717,7 @@ import {
   cwUfcsDeclOf,
   declFirstParamIsSelf,
   fnDeclIx,
+  ikGeneric,
 } from "./check_write_scan"
 import { cexNeg, cexNotConst, cexOfLexeme, cexOk } from "./const_exact"
 import { numLexIsFloat } from "./emit_bignum"
@@ -11647,6 +11649,9 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
   if !(t is TyVar) { return -1 }
   // A derived hole's base walks here directly, past `substTyDeep`'s own skip (D15034).
   if substSkipsForeignVar(tyIx) { return -1 }
+  if instAllocSlotEntry.length > 0 && instAllocSlotEntry.has(tyIx) {
+    return instAllocSlotSubst(tyIx, bNames, bTys)
+  }
   const b = bindOfRow(bNames, bTys, t)
   if b >= 0 {
     elabPinBindingIs(bNames, bTys)
@@ -13197,6 +13202,48 @@ function tyHoldsAllocNameWalk(t: i32): boolean {
   }
   return false
 }
+// By slot variable: the allocation entry whose binding answers it, and the slot it reads (0 a
+// list's element, 1 a map's key, 2 its value). A named allocation's open slot in a frame with an
+// instance per binding is solved to this variable, not the default, so each key reads it.
+export let instAllocSlotEntry: Map<i32, string> = Map()
+let instAllocSlotOfTy: Map<i32, i32> = Map()
+let instAllocSlotWhich: Map<i32, i32> = Map()
+
+// Whether allocation type `t` is named in a frame with an instance per binding (`ikGeneric`).
+export function instAllocPerBinding(t: i32): boolean {
+  return instAllocName.has(t) && ikGeneric(instAllocFrame.get(t) ?? -1)
+}
+
+// The slot variable for slot `slot` of allocation type `t`, minted once; -1 where `t` is no
+// allocation a per-binding frame names, whose slot takes the default.
+export function instAllocSlotFor(t: i32, slot: i32): i32 {
+  if !instAllocPerBinding(t) { return -1 }
+  const nm = instAllocName.get(t) ?? ""
+  const k = t * 4 + slot
+  const had = instAllocSlotOfTy.get(k) ?? -1
+  if had >= 0 { return had }
+  const v = mkTyVar("?" + nm + "#" + i32ToStr(slot))
+  instAllocSlotOfTy.set(k, v)
+  instAllocSlotEntry.set(v, nm)
+  instAllocSlotWhich.set(v, slot)
+  return v
+}
+
+// Slot variable `v` read under bindings `bNames`/`bTys`: that slot of its entry's binding, a
+// list's element at its value type; -1 where the binding leaves it open or binds no entry.
+function instAllocSlotSubst(v: i32, bNames: string[], bTys: i32[]): i32 {
+  const b = bindOf(bNames, bTys, instAllocSlotEntry.get(v) ?? "")
+  if b < 0 || b >= T.tys.length { return -1 }
+  const t = tyAt(b)
+  const slot = instAllocSlotWhich.get(v) ?? 0
+  const r = match t {
+    TyArray => if slot == 0 { arrElemValueTy(tyElemOf(t)) } else { -1 }
+    TyMap => if slot == 1 { tyKeyOf(t) } else if slot == 2 { tyValOf(t) } else { -1 }
+    TyPrim | TyErr | TyUnion | TyVar | TyLit | TyNeg | TyObj | TyNullable | TyFunc => -1
+  }
+  return if r < 0 { -1 } else { r }
+}
+
 export function instAllocNameNote(t: i32, nm: string, fn: i32) {
   instAllocName.set(t, nm)
   instAllocFrame.set(t, fn)
@@ -13222,6 +13269,9 @@ export function tySubstOpen(t: i32): boolean {
 // Empties both allocation tables, for another program.
 export function instAllocTablesReset() {
   instAllocName = Map()
+  instAllocSlotEntry = Map()
+  instAllocSlotOfTy = Map()
+  instAllocSlotWhich = Map()
   traMemo = Map()
   traEpoch = -1
   traNamed = -1
