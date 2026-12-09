@@ -1651,6 +1651,47 @@ let elabHoleDeferredAt: i32[] = []
 // By deferred row, whether it is a lambda's template row that waits for each instance's own walk.
 let elabHoleDeferredOwn: boolean[] = []
 
+// Onto `names`/`tys`, the allocation entries a hole row pinned at call `pc` to `d` keys: inside
+// instance `from`, those of the instance on its chain that `d` is or shares a frame group with,
+// as `elabSelfRow` binds them; at a root call, the closed ones the call's own bind row binds.
+function elabHoleRowAllocs(
+  pc: i32,
+  d: i32,
+  from: i32,
+  names: string[],
+  tys: i32[],
+) {
+  if from >= 0 {
+    let a = from
+    while a >= 0 {
+      if ekDecl[a] == d || inferCycleShared(ekDecl[a], d) {
+        return instChainAllocEntries(ekNames[a], ekTys[a], names, tys)
+      }
+      a = ekParent[a]
+    }
+    return false
+  }
+  if pc < 0 || elabCallDeclOf(pc) != d { return false }
+  const r = callBindRowOf(pc)
+  if r < 0 { return false }
+  const rn = callBindNamesAt(r)
+  const rt = callBindTysAt(r)
+  let i = 0
+  while i < rn.length && i < rt.length {
+    if (
+      rn[i].length > 4
+      && rn[i].slice(0, 4) == "$al."
+      && !strListHas(names, rn[i])
+      && elabTyClosed(rt[i])
+    ) {
+      names.push(rn[i])
+      tys.push(rt[i])
+    }
+    i = i + 1
+  }
+  return true
+}
+
 // Enqueues the hole-pin rows recorded since the last drain. A root row of a declaration that
 // reads an enclosing declaration's open types is enqueued under each instance of that
 // enclosing declaration instead, as those instances appear.
@@ -1689,10 +1730,15 @@ function elabDrainHoleRows() {
         elabGuessing = from < 0 && elabDefaultRowHas(d, elabHoleRowT[r])
         // The row's closed types are a member's signature; the calls handing `d` its values name the set.
         const joinT = elabHoleRowJoinTys(d, elabHoleRowN[r], elabHoleRowT[r])
+        const hn = elabHoleRowN[r].slice(0)
+        const ht = elabCallSetSolved(pc, from, d, elabHoleRowN[r], joinT).slice(
+          0,
+        )
+        elabHoleRowAllocs(pc, d, from, hn, ht)
         let k0 = elabEnqueueAt(
           d,
-          elabHoleRowN[r],
-          elabCallSetSolved(pc, from, d, elabHoleRowN[r], joinT),
+          hn,
+          ht,
           from,
           elabHoleRowSetSrc(pc, d, elabHoleRowN[r], from),
           elabHoleRowSite(r),
