@@ -271,7 +271,7 @@ diagnostics, reported under the gate its re-check's are.
     (`elabClosedLamRootKeys`, `monoLamNodeIsTemplateCore`, `monoLamParamPinAnn`,
     `monoLamPinRetAnn`, `monoLamElabRet`, `monoCloneGenericCalls`, `scopeTyAt`), and a lambda's
     clone substitutes its enclosing instance key's allocation entries in the one binding that
-    substitutes its type variables (`compiler/inst_ty.vl:instKeyAllocsInto`); `elabLayoutOpenAt` is also read by
+    substitutes its type variables (`compiler/inst_ty.vl:instLamPinsUnderWalk`); `elabLayoutOpenAt` is also read by
     `compiler/emit_elab.vl:elabRecordDecides`, through `compiler/check_elab_cap.vl:tplRecordDecides`.
 
 ## Entry points
