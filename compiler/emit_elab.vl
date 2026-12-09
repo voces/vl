@@ -17,6 +17,7 @@ import {
   instMakerKeyHook,
   instRetLamSigHook,
 } from "./inst_credit_state"
+import { elabDeliveredHook } from "./inst_delivered_state"
 import { tyOfMembers } from "./check_union_mint"
 import { shapeDischargeable, shapeSubjDeclOf } from "./check_shape_decl"
 import { shapeElabKeyFnSet, shapeKeyOf } from "./check_shape_record"
@@ -485,6 +486,7 @@ import {
 import {
   i32ListHas,
   i32ListIndexOf,
+  i32ListWith,
   strListHas,
   strListIndexOf,
 } from "./listutil"
@@ -644,20 +646,22 @@ let elabNodeIsPats: {[i32]: i32[]} = Map()
 let elabGenTy: i32[] = []
 
 // Whether type `t` holds a function set where template type `g` holds a variable, at the same
-// nullable's inner type, element, map value or field (`elabTyAtPath`'s steps), `depth` down.
-function elabSetAtVar(g: i32, t: i32, depth: i32): boolean {
-  if depth < 0 || g < 0 || t < 0 { return false }
+// nullable's inner type, element, map value or field (`elabTyAtPath`'s steps); a template type
+// already on `path` is a cycle.
+function elabSetAtVar(g: i32, t: i32, path: i32[]): boolean {
+  if g < 0 || t < 0 || i32ListHas(path, g) { return false }
   if fnTagSetOfTy(t) >= 0 { return tyAt(g) is TyVar }
+  const on = i32ListWith(path, g)
   const a = tyAt(g)
   const b = tyAt(t)
   const ia = if a is TyNullable { a.nInner } else if a is TyArray { tyElemOf(a) } else { -1 }
   const ib = if b is TyNullable { b.nInner } else if b is TyArray { tyElemOf(b) } else { -1 }
   const va = if a is TyMap { tyValOf(a) } else { -1 }
   const vb = if b is TyMap { tyValOf(b) } else { -1 }
-  let hit = elabSetAtVar(ia, ib, depth - 1) || elabSetAtVar(va, vb, depth - 1)
+  let hit = elabSetAtVar(ia, ib, on) || elabSetAtVar(va, vb, on)
   for nm in if b is TyObj { b.objFieldNames } else { [] } {
     const f = ["f." + nm]
-    hit = hit || elabSetAtVar(elabTyAtPath(g, f), elabTyAtPath(t, f), depth - 1)
+    hit = hit || elabSetAtVar(elabTyAtPath(g, f), elabTyAtPath(t, f), on)
   }
   return hit
 }
@@ -4820,7 +4824,7 @@ function elabOneAt(k: i32) {
   for ix in elabCapTy.keys() {
     const g = if ix < elabGenTy.length && nodeAt(ix) is LetDecl { elabGenTy[ix] } else { -1 }
     const lt = if g >= 0 { elabCapTy[ix] ?? -1 } else { -1 }
-    if elabCapApartLet(ix, elabSetAtVar(g, lt, 4)) {
+    if elabCapApartLet(ix, elabSetAtVar(g, lt, [])) {
       elabLetSets[elabSlotKey(ix, k)] = lt
     }
   }
@@ -11849,6 +11853,14 @@ function elabRealReachTake(): boolean {
 
 // Clears the carried demands and set facts, once per preparation of a program.
 export function elabJoinDemandsReset() {
+  // A check-time read of a node's instance type keys it by its frame, its key tree and its call
+  // owners, which are the last program's until this one's elaboration builds them.
+  elabSlotKeys = Map()
+  ekDecl = []
+  ekKids = Map()
+  ekParent = []
+  elabGenTy = []
+  elabCallOwnersReset()
   elabHolderSig = Map()
   mintMultiSigReset()
   elabRealReachCarried = Map()
@@ -20566,7 +20578,7 @@ export function elabFrameKeyOf(fnIx: i32): i32 {
   return if now != -2 { now } else { elabKeyAt(fnIx) }
 }
 
-function elabTplTyAt(ix: i32, fnIx: i32): i32 {
+export function elabTplTyAt(ix: i32, fnIx: i32): i32 {
   if luOvOn != 0 {
     const ov = luOvTyOf(ix)
     if ov >= 0 { return ov }
@@ -20602,12 +20614,25 @@ function elabTplTyAt(ix: i32, fnIx: i32): i32 {
     c = elabCallParent.get(c) ?? -1
   }
   if k >= 0 { t = elabSubstOpen(t, k) } else { t = elabStorageVarsDeclared(t) }
+  // A literal no item fixes is built at the arm of the place it is delivered to that fits it: the
+  // check closes its template at one call's pin, which another instance need not share.
+  if k >= 0 && litTyUnfixed(parenPeelIx(ix)) {
+    const dl = elabDeliveredHook(ix, k, fnIx)
+    const du = if dl >= 0 { tyAt(dl) } else { null }
+    let fit = if elabTyShapeAlike(t, dl) { dl } else { -1 }
+    if du is TyUnion {
+      for m in du.uMembers {
+        if elabTyShapeAlike(t, m) { fit = if fit < 0 { m } else { 0 - 2 } }
+      }
+    }
+    if fit >= 0 && litListTyClosed(fit) { return fit }
+  }
   if t >= 0 && elabTyClosed(t) && !tyHasHole(t) { return t }
   const sd = elabSeededAt(ix, t, fnIx)
   if sd >= 0 { return sd }
   // A value's own open variables (a hole or generic function, an empty literal) are instantiated
   // at the parameter it is delivered to.
-  const d = elabDeliveredAt(ix, k)
+  const d = elabDeliveredHook(ix, k, fnIx)
   if d >= 0 && (t < 0 || elabTyShapeAlike(t, d)) { return d }
   // At the root, a type its function values' holes leave open has a rep only where every open part
   // is a tagged set's value, as the delivered-at arm tests.
@@ -20661,34 +20686,6 @@ function elabSeededAt(ix: i32, t: i32, fnIx: i32): i32 {
   if names.length == 0 { return -1 }
   const s = substTyDeep(t, names, tys)
   return if s >= 0 && s < T.tys.length && s != TY_ERR && elabTyClosed(s) && !tyHasHole(s) { s } else { -1 }
-}
-
-// The type direct argument `ix` is delivered at: its parameter under the instance its call reaches
-// from frame key `k`; -1 for another node or where that does not close given the tag decision (a
-// tagged set's value is its member's id however its signature closes).
-function elabDeliveredAt(ix: i32, k: i32): i32 {
-  const x = parenPeelIx(ix)
-  const c = elabCallOwnerOf(x)
-  if c < 0 { return -1 }
-  const kc = elabCallKeyAt(c, k)
-  const cn = nodeAt(c)
-  if kc < 0 || !(cn is Call) { return -1 }
-  const dn = nodeAt(ekDecl[kc])
-  if !(dn is FuncDecl) { return -1 }
-  const src = nodeSrcOf(x)
-  let i = 0
-  while i < cn.callArgs.length && i < dn.fnParams.length {
-    const a = parenPeelIx(cn.callArgs[i])
-    if a == x || a == src {
-      const p = dn.fnParams[i]
-      const b = elabRepBindingOf(kc, p)
-      const pt = if b >= 0 { b } else { elabSubstOpen(elabGenTyOf(p), kc) }
-      const shut = pt >= 0 && (b >= 0 || elabTyClosed(pt)) && !tyHasHole(pt)
-      return if shut || tyClosedGivenTags(pt) { pt } else { -1 }
-    }
-    i = i + 1
-  }
-  return -1
 }
 
 // Whether `a` and `b` have one outer shape: both function types, lists, maps or records.
@@ -20823,11 +20820,10 @@ export function elabCallKeyJoin(r: i32, o: i32): boolean {
   return r < 0 || r == o || ekDecl[r] == ekDecl[o] && elabOwnBindsAlike(r, o)
 }
 
-// A declaration a storage entry keys (a parameter's `$rep.<i>`, a `let`'s function set, on `k`'s
-// chain) is the template's variable for its own type: it and each read of it read at the meet of
-// the binding and the template's type `gen` (the binding where `gen` holds it, `never` where a
-// narrowing excludes it); a read through an element or a field of such a read, or of a narrowed
-// read, is that slot of its object's read at the instance, met alike; else -1.
+// A declaration a storage entry keys on `k`'s chain (a parameter's `$rep.<i>`, a `let`'s function
+// set) and each read of it read at the meet of the binding and the template's type `gen` (`never`
+// where a narrowing excludes it); an element or field read of such a read, or of a narrowed read,
+// is that slot of its object's read at the instance, met alike; else -1.
 function elabRepReadTy(ix: i32, gen: i32, k: i32, fnIx: i32): i32 {
   const x = parenPeelIx(ix)
   if x < 0 || x >= P.nodes.length { return -1 }
@@ -20869,7 +20865,7 @@ function elabRepReadTy(ix: i32, gen: i32, k: i32, fnIx: i32): i32 {
 
 // The storage key `k` binds declaration `d` at: a parameter of its declaration's (or the template
 // parameter it copies), or a `let` of its body's; -1 for none.
-function elabRepBindingOf(k: i32, d: i32): i32 {
+export function elabRepBindingOf(k: i32, d: i32): i32 {
   if k < 0 || k >= ekDecl.length || d < 0 || d >= P.nodes.length { return -1 }
   if k >= ekNames.length || k >= ekTys.length { return -1 }
   if nodeAt(d) is LetDecl {
@@ -21575,14 +21571,14 @@ function elabRetPathOf(x: i32, fnIx: i32, out: string[]): boolean {
 }
 
 // Whether `x` is `at` or nested in it through list elements and record fields, the steps onto `out`.
-function elabPathTo(at: i32, x: i32, out: string[], depth: i32): boolean {
-  if at < 0 || at >= P.nodes.length || depth > 32 { return false }
+export function elabPathTo(at: i32, x: i32, out: string[], d: i32): boolean {
+  if at < 0 || at >= P.nodes.length || d > 32 { return false }
   if at == x { return true }
   const n = nodeAt(at)
   if n is ArrayLit {
     for e in n.arrElems {
       out.push("e")
-      if elabPathTo(parenPeelIx(e), x, out, depth + 1) { return true }
+      if elabPathTo(parenPeelIx(e), x, out, d + 1) { return true }
       out.pop()
     }
   } else if n is ObjLit {
@@ -21590,7 +21586,7 @@ function elabPathTo(at: i32, x: i32, out: string[], depth: i32): boolean {
       const f = nodeAt(fi)
       if f is FieldInit {
         out.push("f." + f.fiName)
-        if elabPathTo(parenPeelIx(f.fiValue), x, out, depth + 1) { return true }
+        if elabPathTo(parenPeelIx(f.fiValue), x, out, d + 1) { return true }
         out.pop()
       }
     }
@@ -21793,13 +21789,23 @@ function elabObjHoldsMap(t: i32, seen: i32[]): boolean {
   return false
 }
 
-// Whether node `ix` is a list literal no item of which fixes its type: empty, or holding only
-// lists that are (`[[]]`).
-function litIsEmptyList(ix: i32): boolean {
+// Whether node `ix` is a literal no item of which fixes its type: an empty list, or a list or a
+// record holding only such literals (`[[]]`, `{ ys: [] }`).
+export function litTyUnfixed(ix: i32): boolean {
   const n = nodeAt(ix)
+  if n is ObjLit {
+    if n.objFields.length == 0 { return false }
+    for fi in n.objFields {
+      const f = nodeAt(fi)
+      if !(f is FieldInit) || !litTyUnfixed(parenPeelIx(f.fiValue)) {
+        return false
+      }
+    }
+    return true
+  }
   if !(n is ArrayLit) { return false }
   for e in n.arrElems {
-    if !litIsEmptyList(e) { return false }
+    if !litTyUnfixed(e) { return false }
   }
   return true
 }
@@ -21825,7 +21831,7 @@ function litListTyClosed(t: i32): boolean {
   return litListTyClosed(tyElemOf(a))
 }
 
-// The closed type such a list has in `fnIx`'s instance: its own there, else the element of the
+// The closed type such a literal has in `fnIx`'s instance: its own there, else the element of the
 // list literal holding it (`elabArgInner`, noted as the holder resolves); -1 where neither closes.
 function litOpenListTyAt(ix: i32, fnIx: i32): i32 {
   const ie = elabNodeTyAt(ix, fnIx)
@@ -21838,7 +21844,7 @@ function litOpenListTyAt(ix: i32, fnIx: i32): i32 {
     return ie
   }
   const o = elabArgInner[ix] ?? -1
-  if o < 0 || !litIsEmptyList(o) { return -1 }
+  if o < 0 || !litTyUnfixed(o) { return -1 }
   const ot = litOpenListTyAt(o, fnIx)
   const oa = if ot >= 0 { tyAt(ot) } else { null }
   return if oa is TyArray { tyElemOf(oa) } else { -1 }
@@ -21855,7 +21861,7 @@ export function litRepTyAt(ix: i32, fnIx: i32): i32 {
   if r >= 0 { return r }
   // A list no item of which fixes its type takes it from where it is delivered, so an
   // instance's own reading of it is where it is built, ahead of any shared stamp (D16510).
-  if k >= 0 && litIsEmptyList(ix) {
+  if k >= 0 && litTyUnfixed(ix) {
     elabArgInnerNote(ix)
     const ie = litOpenListTyAt(ix, fnIx)
     if ie >= 0 { return ie }
@@ -23680,7 +23686,7 @@ export function elabCallParamTyFrom(ix: i32, i: i32, from: i32): i32 {
   const k = elabCallInstFrom(ix, from)
   const t = elabParamTyOf(k, i, false)
   const cn = if t < 0 && elabParamTyOf(k, i, true) >= 0 { nodeAt(ix) } else { null }
-  if !(cn is Call) { return t }
+  if !(cn is Call) || k < 0 || k >= ekDecl.length { return t }
   for a0 in cn.callArgs {
     const a = parenPeelIx(a0)
     if callArgParamOf(ix, ekDecl[k], a, -1) == i { return eplValueTy(a, from) }
