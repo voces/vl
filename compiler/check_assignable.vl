@@ -34,11 +34,13 @@ import {
 import { rangeVarFits } from "./check_range_var"
 import { arrowNote } from "./check_arrow"
 import {
+  cwEnclosingFnOf,
   cwFnCalls,
   cwIxCoveredLen,
   cwIxCovers,
   cwIxParent,
   cwPeelValue,
+  ikGeneric,
 } from "./check_write_scan"
 import { recLitOnlyDeclOf } from "./check_rec_fresh"
 import { identTyOf } from "./check_nar_store"
@@ -1608,12 +1610,12 @@ function tplOwnDelivery(): boolean {
     && ifaceSolveDepth == 0
 }
 
-// The containers callee `fn`'s own frame allocates still open when its first call is solved, by
-// node. Keyed by callee, per arena.
-let instAllocs: Map<i32, i32[]> = Map()
 // By call, and by the instance whose re-check makes it: the binding entries its callee's
 // allocations are solved under (`instAllocBound`). An instance's call composes its own copies.
 type InstFresh = { names: string[], tys: i32[] }
+// The open allocations of callee `fn`'s frame when its first call is solved, as entry names and
+// template types (`instAllocsOf`). Keyed by callee, per arena.
+let instAllocs: Map<i32, InstFresh> = Map()
 let instFreshByCall: Map<string, InstFresh> = Map()
 // The fresh copies `instFreshByCall` holds, by type index.
 let instFreshCopies: Map<i32, boolean> = Map()
@@ -1664,8 +1666,8 @@ export function instAllocBound(fn: i32, ix: i32, names: string[], tys: i32[]) {
   return 0
 }
 
-// Binds in call `ix`'s row each allocation entry its solve closed, onto `outN`/`outT` too: an
-// allocation no delivery at this call solved is read at the template's type, as the key does not name it.
+// Binds in call `ix`'s row each allocation entry its solve closed, onto `outN`/`outT` too, and in a
+// template frame each it leaves open, which is that frame's allocation (`instAllocsOf`) its key solves.
 export function instAllocSolvedNote(
   fn: i32,
   ix: i32,
@@ -1674,8 +1676,9 @@ export function instAllocSolvedNote(
 ) {
   const fr = instFreshOf(fn, ix)
   let i = 0
+  const lifts = ikGeneric(curFnDeclIx)
   while i < fr.names.length {
-    if instCopySolved(fr.tys[i]) {
+    if lifts || (!instCopyUnpinned(fr.tys[i]) && !tyHasHole(fr.tys[i])) {
       outN.push(fr.names[i])
       outT.push(fr.tys[i])
       if elabCapLive() {
@@ -1729,13 +1732,11 @@ export function instAllocStripped(
   return 0
 }
 
-// Whether call copy `c` holds no open element, key or value.
-function instCopySolved(c: i32): boolean {
+// Whether call copy `c` still has an element, key or value no delivery pinned.
+function instCopyUnpinned(c: i32): boolean {
   const t = tyAt(c)
-  if t is TyArray { return !tyElemOpen(t) && !tyHasHole(c) }
-  if t is TyMap { return !tyKeyOpen(t) && !tyValOpen(t) && !tyHasHole(c) }
-  // Any other kind has no open slot of its own: it is solved where it holds no hole.
-  return !tyHasHole(c)
+  if t is TyMap { return tyKeyOpen(t) || tyValOpen(t) }
+  return t is TyArray && tyElemOpen(t)
 }
 
 // Pins call copy `lg` (`instAllocBound`) from closed destination `lw` a body delivery (a write, a
@@ -1768,25 +1769,34 @@ function instFreshOf(fn: i32, ix: i32): InstFresh {
     instAllocTablesReset()
   }
   instArenaLen = T.tys.length
-  let a = instAllocs.get(fn) ?? []
+  // A call of a declaration on the frame's chain binds each entry to the frame's own allocation,
+  // which the enclosing key substitutes: it rebinds nothing. Its list is not final yet.
+  if instInFrameChain(fn) {
+    const own: InstFresh = { names: [], tys: [] }
+    instAllocsOf(fn, own)
+    return own
+  }
+  let a = instAllocs.get(fn) ?? none
   if !instAllocs.has(fn) {
-    a = []
+    a = { names: [], tys: [] }
     // A body not typed yet is asked again at the next call.
     if !instAllocsOf(fn, a) { return none }
     instAllocs.set(fn, a)
   }
-  if a.length == 0 { return none }
+  if a.names.length == 0 { return none }
   const ck = i32ToStr(ix)
     + (if elabCapLive() { "@" + i32ToStr(elabCapKey) } else { "" })
   const had = instFreshByCall.get(ck)
   if had != null { return had }
   const m: InstFresh = { names: [], tys: [] }
-  for n in a {
-    m.names.push(instAllocEntryName(n))
-    const c = instFreshCopy(nodeTyIxOf(n))
+  let i = 0
+  while i < a.names.length {
+    m.names.push(a.names[i])
+    const c = instFreshCopy(a.tys[i])
     instFreshCopies.set(c, true)
-    instAllocCopyNote(nodeTyIxOf(n), c)
+    instAllocCopyNote(a.tys[i], c)
     m.tys.push(c)
+    i = i + 1
   }
   instFreshByCall.set(ck, m)
   return m
@@ -1797,14 +1807,47 @@ export function instAllocEntryName(n: i32): string {
   return "$al." + i32ToStr(n)
 }
 
-// Every open empty `[]`, `Map()` or `Set()` in `fn`'s own frame onto `out`, each noted under its
-// binding name (`instAllocNameNote`); false while an empty `[]` there is not typed a list yet. One
-// held in a record literal stays shared: the emitter builds it from the template until record
-// literals build at `tyAt(node, inst)` (INST I1b+).
-function instAllocsOf(fn: i32, out: i32[]): boolean {
+// Onto `names`/`tys`, each allocation entry chain instance `kN`/`kT` binds that they lack: a call
+// of a declaration on the frame's chain rebinds no allocation (`instInFrameChain`). True.
+export function instChainAllocEntries(
+  kN: string[],
+  kT: i32[],
+  names: string[],
+  tys: i32[],
+): boolean {
+  let e = 0
+  while e < kN.length && e < kT.length {
+    const nm = kN[e]
+    if nm.length > 4
+      && nm.slice(0, 4) == "$al."
+      && strListIndexOf(names, nm) < 0 {
+      names.push(nm)
+      tys.push(kT[e])
+    }
+    e = e + 1
+  }
+  return true
+}
+
+// Whether declaration `fn` is the frame being checked or encloses it.
+function instInFrameChain(fn: i32): boolean {
+  let e = curFnDeclIx
+  while e >= 0 {
+    if e == fn { return true }
+    e = cwEnclosingFnOf(e)
+  }
+  return false
+}
+
+// `fn`'s frame's open allocations onto `out`, each noted under its entry name (`instAllocNameNote`):
+// every open empty `[]`, `Map()` or `Set()` the frame allocates, and each copy a call in the frame
+// left open (`$al.<call>.<node>`); false while an empty `[]` there is not typed a list yet. One held
+// in a record literal stays shared until record literals build at `tyAt(node, inst)` (INST I1b+).
+function instAllocsOf(fn: i32, out: InstFresh): boolean {
   const f = nodeAt(fn)
   if !(f is FuncDecl) { return true }
   const own = instFrameNodes(f)
+  const lifts = ikGeneric(fn)
   const held: i32[] = []
   for ix in own {
     const n = nodeAt(ix)
@@ -1819,9 +1862,29 @@ function instAllocsOf(fn: i32, out: i32[]): boolean {
     }
   }
   for ix in own {
-    if instOpenEmptyList(ix) && !i32ListHas(held, ix) { out.push(ix) }
+    if instOpenEmptyList(ix) && !i32ListHas(held, ix) {
+      out.names.push(instAllocEntryName(ix))
+      out.tys.push(nodeTyIxOf(ix))
+    }
+    const cf = if lifts { instFreshByCall.get(i32ToStr(ix)) } else { null }
+    if cf != null {
+      let k = 0
+      while k < cf.names.length {
+        if instCopyUnpinned(cf.tys[k]) {
+          out.names.push(
+            "$al." + i32ToStr(ix) + "." + cf.names[k].slice(4, cf.names[k].length),
+          )
+          out.tys.push(cf.tys[k])
+        }
+        k = k + 1
+      }
+    }
   }
-  for ix in out { instAllocNameNote(nodeTyIxOf(ix), instAllocEntryName(ix)) }
+  let k = 0
+  while k < out.names.length {
+    instAllocNameNote(out.tys[k], out.names[k])
+    k = k + 1
+  }
   return true
 }
 
