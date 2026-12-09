@@ -77,8 +77,8 @@ define an instance.
   root hole a direct child is typed at binds to that child's read, where every such child agrees
   (`compiler/emit_elab.vl:elabSeededAt`). Where neither closes it, an argument, or a literal no
   item fixes nested in a literal argument, is read at the parameter it is delivered to, at its place in that type:
-  under the instance its call reaches, else, for a call that reaches none (through a value of a
-  declared signature), the callee's own type in the frame (`compiler/emit_elab.vl:elabDeliveredAt`),
+  under the instance its call reaches, else, for such a literal in a call that reaches none (through
+  a value of a declared signature), the callee's own type in the frame (`compiler/emit_elab.vl:elabDeliveredAt`),
   when that type is closed given the tag decision (`compiler/check_fn_tag_facts.vl:tyClosedGivenTags`): a tagged
   set's value is its member's id whatever closes its signature. The template's own type, left open
   only by its function values' holes, is the answer under the same test; otherwise the read is -1.
