@@ -190,7 +190,8 @@ diagnostics, reported under the gate its re-check's are.
     `compiler/check_elab_cap.vl:elabLayoutOpenAt`: whether the template decides which arms of a
     test run, read by the checker's dead-arm and dead-test producers; and
     `compiler/check_elab_cap.vl:tplTyAnswers`, whether a closed template type is every
-    instance's, read by `compiler/emit_ty_canon.vl:nodeTyInOf`; `elabLayoutOpenAt` is also read by
+    instance's, read by `compiler/emit_ty_canon.vl:nodeTyInOf` and
+    `compiler/emit_capture_frames.vl:nodeRepTyAt`; `elabLayoutOpenAt` is also read by
     `compiler/emit_elab.vl:elabRecordDecides`.
 
 ## Entry points
@@ -318,8 +319,9 @@ instance's (legacy below); its open work list is
   (`compiler/emit_elab.vl:elabRecordDecides`, `compiler/emit_ty_canon.vl:nodeTyInOf` through
   `compiler/check_elab_cap.vl:tplTyAnswers`,
   `compiler/emit_classify.vl:readTypeVerdictGo`); where the instance recorded none, or a pass
-  retyped the node since, the read takes substitution as master's reader takes the column.
-  Removed by INST I3.
+  retyped the node since, the read takes substitution as master's reader takes the column. A reader
+  of the template's stamp or column that bypasses `nodeRepTyAt` and `nodeTyAt` (`nodeRepTyIxOf`,
+  `nodeTyIxOf`, `fnInferredRetTy`) still reads the template there. Removed by INST I3.
 - A `match` type arm's binding in a declaration holding a test decided per instance is read at the
   type as written, where an `is` keeps the binding: a `match u { B => ... }` on a hole `u` called
   with an `A` traps on the branch and prints a wrong value on master.
