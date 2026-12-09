@@ -3,6 +3,12 @@
 // instance. Roots are the generic pass's closed calls; an instance's own closed calls enqueue.
 
 import { elabListLoopIterOf, elabReadSlotTy, elabTyAtPath } from "./elab_slot"
+import {
+  instCreditCall,
+  instCreditReadHook,
+  instCreditReset,
+  instCreditsRunHook,
+} from "./inst_credit_state"
 import { tyOfMembers } from "./check_union_mint"
 import { shapeDischargeable, shapeSubjDeclOf } from "./check_shape_decl"
 import { shapeElabKeyFnSet, shapeKeyOf } from "./check_shape_record"
@@ -590,7 +596,7 @@ export let ekDecl: i32[] = []
 export let ekNames: string[][] = []
 export let ekTys: i32[][] = []
 // Declaration → its instances, oldest first.
-let ekByDecl: {[i32]: i32[]} = Map()
+export let ekByDecl: {[i32]: i32[]} = Map()
 let ekIndex: {[string]: i32} = Map()
 // Instance → the wider result a delivery builds it returning, where it has one.
 let ekRetWide: {[i32]: i32} = Map()
@@ -1329,7 +1335,7 @@ export let ekParent: i32[] = []
 
 // Whether `d` has instances of its own: a type parameter, or a parameter typed by a type variable.
 // A return that is open only through a nested function value does not count.
-function declOpen(d: i32): boolean {
+export function declOpen(d: i32): boolean {
   const n = nodeAt(d)
   if !(n is FuncDecl) { return false }
   if n.fnTyParams.length > 0 { return true }
@@ -1383,7 +1389,7 @@ function elabParentForAt(d: i32, from: i32, lam: boolean): i32 {
 
 // Whether `d` is an anonymous lambda with an un-annotated parameter, whose key takes its encloser
 // instance as parent; a lambda with nothing to key is its template at every instance.
-function elabLamPerEncl(d: i32): boolean {
+export function elabLamPerEncl(d: i32): boolean {
   if d < 0 || d >= P.nodes.length { return false }
   const n = nodeAt(d)
   // Lifting renames a lambda `__lambda_N` after the run, and mono asks for it under that name.
@@ -2359,7 +2365,7 @@ const ELAB_NO_SETS: i32[] = []
 // Instance `decl` at binding `names0`/`tys1` under `from`, its index, or -1. `setSrc`, parallel to
 // `names0`, is each binding's type that still names the function set its value holds (`tys1` itself
 // where canonicalising may erase it), or `ELAB_NO_SETS`; the producer states it, the store keeps it.
-function elabEnqueue(
+export function elabEnqueue(
   decl: i32,
   names0: string[],
   tys1: i32[],
@@ -13450,6 +13456,7 @@ export function elabRun() {
   ekSpecPs = Map()
   ekSpecDs = Map()
   ekByDecl = Map()
+  instCreditReset()
   ekIndex = Map()
   ekRetWide = Map()
   elabExactMemo = Map()
@@ -13858,7 +13865,7 @@ export function elabRun() {
   elabListMemberSigs()
   elabSlotLamCandidates()
   elabClosedLamRootKeys()
-  elabReturnCredits()
+  instCreditsRunHook()
   elabStoredHoleDefaults()
   let lr = 0
   while lr < elabListSigRows.length {
@@ -14799,77 +14806,6 @@ function elabHeldFnLitInstFacts() {
   return 0
 }
 
-// Keys each per-instance lambda an open function's instance returns under that instance, at the
-// pins the call through the returned value gives its holes: the call `f(x)(y)` pins the lambda
-// `f`'s instance returned, which no instance's own body pins (per-instance-identity-2026-11.md, M5).
-function elabReturnCredits() {
-  for c in elabCalls {
-    const cn = nodeAt(c)
-    if !(cn is Call) { continue }
-    const inner = parenPeelIx(cn.callFn)
-    if inner < 0 || inner >= P.nodes.length || !(nodeAt(inner) is Call) {
-      continue
-    }
-    const ik = elabCallInstFrom(inner, -1)
-    if ik < 0 || ik >= ekDecl.length || !declOpen(ekDecl[ik]) { continue }
-    const lam = elabReturnedLam(ekDecl[ik])
-    const lt = if lam >= 0 { nodeTyIxOf(lam) } else { -1 }
-    const lf = if lt >= 0 && lt < T.tys.length { tyAt(lt) } else { null }
-    const ln = if lam >= 0 { nodeAt(lam) } else { null }
-    if !(lf is TyFunc) || !(ln is FuncDecl) { continue }
-    const names: string[] = []
-    const tys: i32[] = []
-    let i = 0
-    while i < ln.fnParams.length && i < cn.callArgs.length {
-      const pn = nodeAt(ln.fnParams[i])
-      const at = nodeTyIxOf(cn.callArgs[i])
-      // The parameter's checker type may be another declaration's variable, unified with this one.
-      if (
-        pn is Param
-        && pn.parType < 0
-        && at >= 0
-        && elabTyClosed(at)
-        && i < lf.fnParamTypes.length
-      ) {
-        bindGenWalk(lf.fnParamTypes[i], widenLitTy(at), names, tys)
-      }
-      i = i + 1
-    }
-    if names.length > 0 {
-      elabReachNote(ik, elabEnqueue(lam, names, tys, ik, tys), c)
-    }
-  }
-  elabSettle(0)
-}
-
-// The per-instance lambda of `f` among the functions the checker says `f` may return: a lambda it
-// returns, or one in the function set of a `let` it returns. -1 for none, and -1 when two
-// different lambdas qualify, since no one key then serves the call through the result.
-function elabReturnedLam(f: i32): i32 {
-  let found = -1
-  for lf in recFnValueLeaves(f) {
-    const x = parenPeelIx(lf)
-    const ds: i32[] = [x]
-    const b = if x >= 0 && x < P.nodes.length && nodeAt(x) is Ident { identDeclOf(x) } else { -1 }
-    if b >= 0 && b < P.nodes.length && nodeAt(b) is LetDecl {
-      for d in elabFnLetMembers(b) { ds.push(d) }
-    }
-    for d in ds {
-      if (
-        d >= 0
-        && d < P.nodes.length
-        && nodeAt(d) is FuncDecl
-        && elabLamPerEncl(d)
-        && (elabEncl.get(d) ?? -1) == f
-      ) {
-        if found >= 0 && found != d { return -1 }
-        found = d
-      }
-    }
-  }
-  return found
-}
-
 // Keys at the root each lambda keyed per encloser instance whose checked type the checker closed:
 // it is one lambda at every instance, and mono pins it from that type outside every walk.
 function elabClosedLamRootKeys() {
@@ -15234,7 +15170,7 @@ function elabMapCellDeliveries() {
 }
 
 // Every call node, collected by `elabRun`'s walk.
-let elabCalls: i32[] = []
+export let elabCalls: i32[] = []
 
 // A cell handed to a parameter declared a closed function type is built there at that type, so
 // each function it holds is an instance at that type's parameters.
@@ -18526,7 +18462,7 @@ function elabCallSiteFnTy(c: i32): i32 {
 
 // Checks each instance from key `k0` on, and those the hole-pin rows record enqueue: the rows
 // check banked before any instance, and those each body records.
-function elabSettle(k0: i32) {
+export function elabSettle(k0: i32) {
   let k = k0
   elabDrainHoleRows()
   if ELAB_SETTLE_REVERSED {
@@ -20470,7 +20406,7 @@ function elabKeyResultGo(k: i32): i32 {
 
 // The expression returned value `v` holds: a name bound once by an un-annotated `let` or `const`
 // is its initializer, followed through such names; anything else is `v` itself.
-function elabKeyValueSource(v: i32): i32 {
+export function elabKeyValueSource(v: i32): i32 {
   let cur = unwrapParen(v)
   let n = 0
   while n < 16 && cur >= 0 && cur < P.nodes.length && nodeAt(cur) is Ident {
@@ -20642,14 +20578,14 @@ function elabTplTyOf(ix: i32): i32 {
 
 // Whether node `ix`, of template type `t`, reads its frame's own closed record: where the template's
 // type is not every instance's. In a declaration holding a test decided per instance each re-check
-// narrows on its own; legacy until the F3 producer (D18988), a hole derived from a call's result is
-// bound only at the value call through a handed-back lambda, which instances nothing.
+// narrows on its own; legacy, a hole derived from a call's result that `elabReturnCredits` does not
+// type (a hole function handed back through a set's call) reads the re-check's record.
 function elabRecordDecides(ix: i32, t: i32): boolean {
-  return elabLayoutOpenAt(ix) || elabRetHoleRecGate(t)
+  return elabLayoutOpenAt(ix)
+    || elabRetHoleRecGate(t) && !instCreditCall.has(parenPeelIx(ix))
 }
 
-// Whether `t` is a hole derived from a call's result; an unwritten list's `?ret` key entry takes
-// the list's default. The bound guards a malformed row.
+// Whether `t` is a hole derived from a call's result. The bound guards a malformed row.
 function elabRetHoleRecGate(t: i32): boolean {
   let r = hdRowOf(t)
   let n = 0
@@ -20719,7 +20655,9 @@ function elabTplTyAt(ix: i32, fnIx: i32): i32 {
   // A `let x = null` nothing filled holds only `null` at every instance, as the checker banks it
   // (D3355); its open component is no variable a binding substitutes. Legacy until D19011.
   const x = parenPeelIx(ix)
-  return if x >= 0 && nodeAt(x) is LetDecl && letNullHoleUnfilled(x) { TY_NULL } else { -1 }
+  if x >= 0 && nodeAt(x) is LetDecl && letNullHoleUnfilled(x) { return TY_NULL }
+  // A handed-back lambda read where a call through it instanced it at this frame is that instance.
+  return if k >= 0 { instCreditReadHook(ix, k) } else { -1 }
 }
 
 // Node `ix`, whose type `t` the frame leaves open, read at what seeded its variables there: an
@@ -20920,7 +20858,7 @@ function elabChainDeclares(k: i32, d: i32): boolean {
 }
 
 // Whether instance `o` joins `r` (-1 for none yet) as one: the same, or one declaration bound alike.
-function elabCallKeyJoin(r: i32, o: i32): boolean {
+export function elabCallKeyJoin(r: i32, o: i32): boolean {
   return r < 0 || r == o || ekDecl[r] == ekDecl[o] && elabOwnBindsAlike(r, o)
 }
 
