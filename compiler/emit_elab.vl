@@ -347,7 +347,6 @@ import {
   elabHoleRowN,
   elabHoleRowT,
   elabKeyAtDefault,
-  elabLayoutOpenAt,
   elabMakerBlock,
   elabPinCallClear,
   elabPinsClosedSet,
@@ -398,6 +397,7 @@ import {
   fnTagSlotMembers,
   fnTagTyIsTagged,
   paramCopySeedOf,
+  tplRecordDecides,
 } from "./check_elab_cap"
 import {
   callBindCount,
@@ -487,6 +487,7 @@ import {
 import {
   i32ListHas,
   i32ListIndexOf,
+  i32ListWith,
   strListHas,
   strListIndexOf,
 } from "./listutil"
@@ -646,20 +647,22 @@ let elabNodeIsPats: {[i32]: i32[]} = Map()
 let elabGenTy: i32[] = []
 
 // Whether type `t` holds a function set where template type `g` holds a variable, at the same
-// nullable's inner type, element, map value or field (`elabTyAtPath`'s steps), `depth` down.
-function elabSetAtVar(g: i32, t: i32, depth: i32): boolean {
-  if depth < 0 || g < 0 || t < 0 { return false }
+// nullable's inner type, element, map value or field (`elabTyAtPath`'s steps); a template type
+// already on `path` is a cycle.
+function elabSetAtVar(g: i32, t: i32, path: i32[]): boolean {
+  if g < 0 || t < 0 || i32ListHas(path, g) { return false }
   if fnTagSetOfTy(t) >= 0 { return tyAt(g) is TyVar }
+  const on = i32ListWith(path, g)
   const a = tyAt(g)
   const b = tyAt(t)
   const ia = if a is TyNullable { a.nInner } else if a is TyArray { tyElemOf(a) } else { -1 }
   const ib = if b is TyNullable { b.nInner } else if b is TyArray { tyElemOf(b) } else { -1 }
   const va = if a is TyMap { tyValOf(a) } else { -1 }
   const vb = if b is TyMap { tyValOf(b) } else { -1 }
-  let hit = elabSetAtVar(ia, ib, depth - 1) || elabSetAtVar(va, vb, depth - 1)
+  let hit = elabSetAtVar(ia, ib, on) || elabSetAtVar(va, vb, on)
   for nm in if b is TyObj { b.objFieldNames } else { [] } {
     const f = ["f." + nm]
-    hit = hit || elabSetAtVar(elabTyAtPath(g, f), elabTyAtPath(t, f), depth - 1)
+    hit = hit || elabSetAtVar(elabTyAtPath(g, f), elabTyAtPath(t, f), on)
   }
   return hit
 }
@@ -4822,7 +4825,7 @@ function elabOneAt(k: i32) {
   for ix in elabCapTy.keys() {
     const g = if ix < elabGenTy.length && nodeAt(ix) is LetDecl { elabGenTy[ix] } else { -1 }
     const lt = if g >= 0 { elabCapTy[ix] ?? -1 } else { -1 }
-    if elabCapApartLet(ix, elabSetAtVar(g, lt, 4)) {
+    if elabCapApartLet(ix, elabSetAtVar(g, lt, [])) {
       elabLetSets[elabSlotKey(ix, k)] = lt
     }
   }
@@ -11847,6 +11850,14 @@ function elabRealReachTake(): boolean {
 
 // Clears the carried demands and set facts, once per preparation of a program.
 export function elabJoinDemandsReset() {
+  // A check-time read of a node's instance type keys it by its frame, its key tree and its call
+  // owners, which are the last program's until this one's elaboration builds them.
+  elabSlotKeys = Map()
+  ekDecl = []
+  ekKids = Map()
+  ekParent = []
+  elabGenTy = []
+  elabCallOwnersReset()
   elabHolderSig = Map()
   mintMultiSigReset()
   elabRealReachCarried = Map()
@@ -20541,10 +20552,10 @@ export function elabTplTyOf(ix: i32): i32 {
 
 // Whether node `ix`, of template type `t`, reads its frame's own closed record: where the template's
 // type is not every instance's. In a declaration holding a test decided per instance each re-check
-// narrows on its own; legacy, a hole derived from a call's result that `elabReturnCredits` does not
-// type (a hole function handed back through a set's call) reads the re-check's record.
+// narrows on its own; legacy, a literal the template kept at its default (`tplRecordDecides`) and a hole
+// derived from a call's result that `elabReturnCredits` does not type read the re-check's record.
 function elabRecordDecides(ix: i32, t: i32): boolean {
-  return elabLayoutOpenAt(ix)
+  return tplRecordDecides(ix)
     || elabRetHoleRecGate(t) && !instCreditCall.has(parenPeelIx(ix))
 }
 
@@ -20795,11 +20806,10 @@ export function elabCallKeyJoin(r: i32, o: i32): boolean {
   return r < 0 || r == o || ekDecl[r] == ekDecl[o] && elabOwnBindsAlike(r, o)
 }
 
-// A declaration a storage entry keys (a parameter's `$rep.<i>`, a `let`'s function set, on `k`'s
-// chain) is the template's variable for its own type: it and each read of it read at the meet of
-// the binding and the template's type `gen` (the binding where `gen` holds it, `never` where a
-// narrowing excludes it); a read through an element or a field of such a read, or of a narrowed
-// read, is that slot of its object's read at the instance, met alike; else -1.
+// A declaration a storage entry keys on `k`'s chain (a parameter's `$rep.<i>`, a `let`'s function
+// set) and each read of it read at the meet of the binding and the template's type `gen` (`never`
+// where a narrowing excludes it); an element or field read of such a read, or of a narrowed read,
+// is that slot of its object's read at the instance, met alike; else -1.
 function elabRepReadTy(ix: i32, gen: i32, k: i32, fnIx: i32): i32 {
   const x = parenPeelIx(ix)
   if x < 0 || x >= P.nodes.length { return -1 }
@@ -23662,7 +23672,7 @@ export function elabCallParamTyFrom(ix: i32, i: i32, from: i32): i32 {
   const k = elabCallInstFrom(ix, from)
   const t = elabParamTyOf(k, i, false)
   const cn = if t < 0 && elabParamTyOf(k, i, true) >= 0 { nodeAt(ix) } else { null }
-  if !(cn is Call) { return t }
+  if !(cn is Call) || k < 0 || k >= ekDecl.length { return t }
   for a0 in cn.callArgs {
     const a = parenPeelIx(a0)
     if callArgParamOf(ix, ekDecl[k], a, -1) == i { return eplValueTy(a, from) }
