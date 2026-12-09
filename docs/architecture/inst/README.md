@@ -37,8 +37,10 @@ define an instance.
   enclosing frame's key binds what remains. A variable the frame's key chain already binds stays
   the frame's: a call of a declaration that chain instances (recursion, or a call back to an
   enclosing declaration) rebinds nothing. A call whose template type is open is the result of
-  the instance it reaches. A function value no instance reaches binds its own variables at the
-  default it is built at (`elabHoleFnClosed`, T9.5), which `elabOutTyVia` reads. A storage-parametric declaration's readonly function-list parameter
+  the instance it reaches. A call parameter the instance it reaches leaves open is the type its
+  argument is built at (`eplValueTy`: the class of the place the argument's value is yielded
+  from), so a value a storage place holds takes that place's type; an uncalled function leaf the
+  class reaches is built at its default (`elabHoleFnClosed`, T9.5). A storage-parametric declaration's readonly function-list parameter
   `i` is typed in its body at `readonly $E[]`, where `$E` is a type variable of the body bounded by
   the declared element. The checker decides every use of a `$E` value at that bound: the
   constraints the body records on it are adjudicated at the bound once the body is checked, as a
@@ -116,6 +118,8 @@ diagnostics, reported under the gate its re-check's are.
 - **Producers** (write the fact):
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
+  - `compiler/emit_elab.vl:eplValueTy`: the type a call argument is built at where the instance
+    the call reaches leaves the parameter open (`elabCallParamTyFrom`, the one reader).
   - `compiler/check_assignable.vl:instAllocBound`, `instAllocPinFrom` and `instAllocSolvedNote`:
     a call's copy of each allocation, pinned by the body's deliveries at that call, and its entry
     in the call's row once closed.
@@ -236,6 +240,10 @@ Partial: one reader exists. On the integration branch `claude/integ-subst` (#124
 read (`elabNodeTyAt`) answers from substitution, except where the template's type is not every
 instance's (legacy below); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
+- A call keyed at an open instance whose closed refinements are reached only through
+  `elabKeyRefines` (D10023: `fillAt(m4)` keyed open, its `f64` instance keyed by no call) reads
+  its parameter from the argument's place (`eplValueTy`). Removed when the call is keyed at the
+  closed instance, after which that rung is dead.
 - A call whose solve leaves its allocation copy open (closed later, or closed only to its frame's
   own variable) carries no `$al` entry and reads the template's type; the program's end pushes the
   template's default onto every copy (`defaultOpenHoles`, `calleeWritePin`) rather than asking
