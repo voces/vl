@@ -423,6 +423,7 @@ import {
   holePinHeldSet,
 } from "./check_hole_pins"
 import { elabUnkeyedLitDefaults } from "./hole_lit_defaults"
+import { instShadowParent, instTplTyAfter } from "./inst_restamp"
 import { a20RetWalk } from "./check_nj_gate"
 import { collectRetValues, njFnIx, njFnIxSet } from "./check_nj_join"
 import {
@@ -626,7 +627,7 @@ let elabNodeNumPairs: {[i32]: i32[]} = Map()
 let elabNodeIsTys: {[i32]: i32[]} = Map()
 let elabNodeIsPats: {[i32]: i32[]} = Map()
 // The type the checker left on each node, taken before the emitter's passes rewrite any body; a
-// node the emitter has since retyped, or minted, reads none.
+// node the emitter has since minted reads none.
 let elabGenTy: i32[] = []
 
 // Whether type `t` holds a function set where template type `g` holds a variable, at the same
@@ -20255,8 +20256,12 @@ export function elabSubstOpen(t: i32, k: i32): i32 {
     elabStorageVarBinds(k, names, tys)
   }
   // A lambda instance reads its enclosing generic's binding, which speaks for that generic's own
-  // variables only, not another's of the same name the lambda is typed at (D15034).
-  const s = substTyDeepOf(t, names, tys, elabOwnerOf(k))
+  // variables only, not another's of the same name the lambda is typed at (D15034). An entry the
+  // instance's own binding adds under a name its declaration does not declare (a slot's variable)
+  // shadows no encloser's variable: those read the parent's binding first.
+  const par = instShadowParent(k, ekParent, ekNames, ekDecl)
+  const t1 = if par >= 0 && elabOwnerOf(k) != "" { elabSubstOpen(t, par) } else { t }
+  const s = substTyDeepOf(t1, names, tys, elabOwnerOf(k))
   if s < 0 || s >= T.tys.length || s == TY_ERR { return -1 }
   return s
 }
@@ -20627,17 +20632,15 @@ function elabReadNone(_ix: i32, _fnIx: i32, _k: i32, _t: i32): i32 { return 0 }
 function elabReadResetNone(): i32 { return 0 }
 
 // Node `ix`'s template type: that of the template node it is or copies, the column the elaboration
-// took, or the type an emitter pass rewrote that column to after the elaboration settled (a column
-// an instance's re-check overwrote is not a rewrite); for a node minted after the elaboration with
-// no template, the type its minting gave it.
+// took, the type an emitter pass rewrote that column to after the elaboration settled (a column
+// an instance's re-check overwrote is not a rewrite), else its restamp (`instTplRestamp`); for a
+// node minted after the elaboration with no template, the type its minting gave it.
 function elabTplTyOf(ix: i32): i32 {
   const src = nodeSrcOf(ix)
   const base = if elabGenTyOf(ix) >= 0 || src < 0 || elabGenTyOf(src) < 0 { ix } else { src }
   const snap = elabGenTyOf(base)
   if snap < 0 { return elabCheckedTyOf(ix) }
-  const cur = nodeTyIxOf(base)
-  const settled = if base < elabSettledLen { nodeTyFrozenOf(base) } else { cur }
-  return if cur >= 0 && cur != settled { cur } else { snap }
+  return instTplTyAfter(base, snap, elabSettledLen)
 }
 
 // Whether node `ix`, of template type `t`, reads its frame's own closed record: where the template's

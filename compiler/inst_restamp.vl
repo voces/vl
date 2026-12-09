@@ -1,0 +1,76 @@
+// Template restamps for the substitution reader (inst): the type a template node takes in the
+// role an emitter rewrite gives it, which `elabTplTyOf` reads as its template type, and the
+// per-key answer to whether an instance's own binding names an encloser's variable it does not
+// declare, which `elabSubstOpen` reads. Import from "./inst_restamp"; it owns no reader.
+import { nodeTyFrozenOf, nodeTyIxOf, nodeTyRecord } from "./check_node_tys"
+import { elabHoleDeclOf } from "./check_elab_cap"
+import { FuncDecl, nodeAt } from "./ast"
+import { strListHas } from "./listutil"
+
+// Each restamped template node's type in its new role.
+let instTplRe: {[i32]: i32} = Map()
+// `instShadowParent`'s answer per instance key, 1 or 0; a key's binding is fixed at its mint.
+let instShadowMemo: {[i32]: i32} = Map()
+
+// Drops the restamps and the per-key answers, for the next compile's.
+export function instRestampReset() {
+  instTplRe = Map()
+  instShadowMemo = Map()
+  return 0
+}
+
+// Template node `ix`, which a rewrite moved into another role (an optional call into its guard's
+// non-null arm, a captured binding into its cell), is typed `t` from here on; a negative `t`
+// records nothing.
+export function instTplRestamp(ix: i32, t: i32) {
+  if ix >= 0 && t >= 0 { instTplRe[ix] = t }
+  return 0
+}
+
+// Template node `base`'s type past the elaboration's snapshot `snap`: the type an emitter pass
+// rewrote its column to after the elaboration settled (`settledLen` nodes, frozen then), else its
+// restamp, else `snap`. A column an instance's re-check overwrote is not a rewrite.
+export function instTplTyAfter(base: i32, snap: i32, settledLen: i32): i32 {
+  const cur = nodeTyIxOf(base)
+  const settled = if base < settledLen { nodeTyFrozenOf(base) } else { cur }
+  if cur >= 0 && cur != settled { return cur }
+  return instTplRe.get(base) ?? snap
+}
+
+// Template node `x`, delivered at closed type `t`, takes `t` in the column and as its restamp.
+export function instRetype(x: i32, t: i32) {
+  nodeTyRecord(x, t)
+  return instTplRestamp(x, t)
+}
+
+// `instRetype`, or the column alone where `shared`: an instance shares its template's node.
+export function instRetypeIn(shared: boolean, x: i32, t: i32) {
+  return if shared { nodeTyRecord(x, t) } else { instRetype(x, t) }
+}
+
+// The parent of instance key `k` when `k`'s own binding (its entries ahead of its parent's in
+// `names[k]`) names, under a name the parent binds, a variable its declaration `decls[k]` does not
+// declare: a slot's, which binds no encloser's variable. Else -1.
+export function instShadowParent(
+  k: i32,
+  parents: i32[],
+  names: string[][],
+  decls: i32[],
+): i32 {
+  const par = if k >= 0 && k < parents.length { parents[k] } else { -1 }
+  if par < 0 { return -1 }
+  const memo = instShadowMemo.get(k) ?? -1
+  if memo >= 0 { return if memo == 1 { par } else { -1 } }
+  const d = nodeAt(decls[k])
+  let r = false
+  let i = 0
+  while !r && i < names[k].length - names[par].length {
+    const nm = names[k][i]
+    const owns = d is FuncDecl && strListHas(d.fnTyParams, nm)
+      || elabHoleDeclOf(nm) == decls[k]
+    r = strListHas(names[par], nm) && !owns
+    i = i + 1
+  }
+  instShadowMemo[k] = if r { 1 } else { 0 }
+  return if r { par } else { -1 }
+}
