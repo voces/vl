@@ -15,7 +15,6 @@ import {
   Member,
   ObjLit,
   P,
-  Param,
   Paren,
   Program,
   RetStmt,
@@ -94,9 +93,13 @@ function instSetSigParamLits(body: i32, k: i32) {
 }
 
 // The paths from type `t` to each list element carrying a set the decision left a closure,
-// through lists, fields and nulls, pushed onto `out` after `path`.
-function instSetSigPaths(t: i32, path: string[], out: string[][], depth: i32) {
-  if t < 0 || t >= T.tys.length || depth > 4 { return 0 }
+// through lists, fields and nulls, pushed onto `out` after `path`; `seen` holds the types on
+// the way to `t`, so a recursive type ends at its revisit.
+function instSetSigPaths(t: i32, path: string[], out: string[][], seen: i32[]) {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return 0 }
+  const on: i32[] = []
+  for q in seen { on.push(q) }
+  on.push(t)
   const a = tyAt(nonNullTy(t))
   if a is TyArray {
     const e = nonNullTy(tyElemOf(a))
@@ -107,7 +110,7 @@ function instSetSigPaths(t: i32, path: string[], out: string[][], depth: i32) {
     if instSetSigJoin(s) {
       out.push(ep)
     } else {
-      instSetSigPaths(e, ep, out, depth + 1)
+      instSetSigPaths(e, ep, out, on)
     }
   } else if a is TyObj {
     let i = 0
@@ -115,7 +118,7 @@ function instSetSigPaths(t: i32, path: string[], out: string[][], depth: i32) {
       const fp: string[] = []
       for p in path { fp.push(p) }
       fp.push("f." + a.objFieldNames[i])
-      instSetSigPaths(a.objFieldTypes[i], fp, out, depth + 1)
+      instSetSigPaths(a.objFieldTypes[i], fp, out, on)
       i = i + 1
     }
   }
@@ -153,7 +156,7 @@ function instSetSigsIn(body: i32, k: i32): i32 {
     }
     if ht < 0 { continue }
     const paths: string[][] = []
-    instSetSigPaths(ht, [], paths, 0)
+    instSetSigPaths(ht, [], paths, [])
     for path in paths {
       const sigs: string[] = []
       instSetSigsAdd(eplSlotDeliveredTys(x, path, k, false, []), sigs)
@@ -173,8 +176,9 @@ function instSetSigsIn(body: i32, k: i32): i32 {
 // reaching one instance (`elabCallKeys`), each read in its caller's instance, deliver one value:
 // refuses at the first call whose result's closure-decided list two of them deliver at two
 // signatures; -1 then, else 0.
-function instSetSigsReturned(): i32 {
+function instSetSigsReturned(rootIx: i32): i32 {
   const par: {[i32]: i32} = Map()
+  par[-2] = rootIx
   const byKey: {[i32]: i32[]} = Map()
   for c in elabCallKeys.keys() {
     const fk = elabCallKeys[c] ?? []
@@ -191,7 +195,7 @@ function instSetSigsReturned(): i32 {
     const cs = byKey[k] ?? []
     if cs.length < 4 { continue }
     const paths: string[][] = []
-    instSetSigPaths(instSetSigTyIn(cs[0], cs[1]), [], paths, 0)
+    instSetSigPaths(instSetSigTyIn(cs[0], cs[1]), [], paths, [])
     for path in paths {
       const sigs: string[] = []
       let i = 0
@@ -211,25 +215,39 @@ function instSetSigsReturned(): i32 {
   return 0
 }
 
-// Each node's parent, built once into `par` (empty until the first lookup).
+// Each node's parent under the root `par[-2]` names and under each instance's declaration (an
+// imported module's are outside the root), built once into `par` on the first lookup.
 function instSetSigParent(x: i32, par: {[i32]: i32}): i32 {
   if !par.has(-1) {
     par[-1] = -1
-    let i = 0
-    while i < P.nodes.length {
-      for c in nodeChildren(i) {
-        if c >= 0 { par[c] = i }
-      }
-      i = i + 1
+    const roots: i32[] = [par[-2] ?? -1]
+    for d in ekDecl { roots.push(d) }
+    for r in roots {
+      if !par.has(r) { instSetSigParentsUnder(r, par) }
     }
   }
   return par[x] ?? -1
 }
 
+// Records in `par` the parent of each node under `r`.
+function instSetSigParentsUnder(r: i32, par: {[i32]: i32}) {
+  const todo: i32[] = [r]
+  while todo.length > 0 {
+    const y = todo.pop() ?? -1
+    if y < 0 || y >= P.nodes.length { continue }
+    for c in nodeChildren(y) {
+      if c >= 0 {
+        par[c] = y
+        todo.push(c)
+      }
+    }
+  }
+}
+
 // Whether type `t` holds path `path` to a list of a closure-decided set.
 function instSetSigHolds(t: i32, path: string[]): boolean {
   const ps: string[][] = []
-  instSetSigPaths(t, [], ps, 0)
+  instSetSigPaths(t, [], ps, [])
   for q in ps {
     let same = q.length == path.length
     let i = 0
@@ -256,9 +274,7 @@ function instSetSigsAtArg(
   let cur = v
   let pth: string[] = path
   let p = instSetSigParent(cur, par)
-  let guard = 0
-  while p >= 0 && guard < 64 {
-    guard = guard + 1
+  while p >= 0 {
     const pn = nodeAt(p)
     if pn is Call {
       const j = i32ListIndexOf(pn.callArgs, cur)
@@ -369,7 +385,7 @@ export function instClosureSetSigsCheck(rootIx: i32): i32 {
     s = s + 1
   }
   if !any { return 0 }
-  if instSetSigsReturned() < 0 { return -1 }
+  if instSetSigsReturned(rootIx) < 0 { return -1 }
   let k = 0
   while k < ekDecl.length {
     if instSetSigsIn(ekDecl[k], k) < 0 { return -1 }
