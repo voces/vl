@@ -37,9 +37,10 @@ define an instance.
   enclosing frame's key binds what remains. A variable the frame's key chain already binds stays
   the frame's: a call of a declaration that chain instances (recursion, or a call back to an
   enclosing declaration) rebinds nothing. A call through a value binds variables only where it
-  reaches one instance; its positions are read agreed over its reach. A call whose template type
-  is open is the result of the instance it reaches; where it reaches several, their agreed result
-  when that is closed, since an open one names no instance's holes and is left to the credit read. A call parameter the instance it reaches leaves open only by function
+  reaches one instance; its positions are read agreed over its reach. A call is the result of
+  the instance it reaches, its template type open or closed, since the check proved that result a
+  subtype of the template's; where it reaches several, their agreed result when that is closed, since
+  an open one names no instance's holes and is left to the credit read. A call parameter the instance it reaches leaves open only by function
   values no instance reaches is the type its argument is built at (`eplValueTy`: the class of the
   place the argument's value is yielded from), so a value a storage place holds takes that place's
   type; an uncalled function leaf the class reaches is built at its default (`elabHoleFnClosed`,
