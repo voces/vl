@@ -3,14 +3,20 @@
 // signature, wherever its value is held. It only refuses; the decision is FNREP R3's.
 import {
   ArrayLit,
+  Block,
   Call,
+  FieldInit,
   FuncDecl,
+  IfStmt,
   LetDecl,
+  MatchExpr,
   Member,
+  ObjLit,
   P,
   Param,
   Paren,
   Program,
+  Spread,
   nodeAt,
   nodeChildren,
 } from "./ast"
@@ -149,57 +155,119 @@ function instSetSigsReturned(): i32 {
   return 0
 }
 
+// Each node's parent, built once for the walk below.
+let issParent: {[i32]: i32} = Map()
+let issParentBuilt = false
+
 // The parent of node `x`, or -1.
 function instSetSigParent(x: i32): i32 {
-  let i = 0
-  while i < P.nodes.length {
-    for c in nodeChildren(i) {
-      if c == x { return i }
+  if !issParentBuilt {
+    issParent = Map()
+    let i = 0
+    while i < P.nodes.length {
+      for c in nodeChildren(i) {
+        if c >= 0 { issParent[c] = i }
+      }
+      i = i + 1
     }
-    i = i + 1
+    issParentBuilt = true
   }
-  return -1
+  return issParent[x] ?? -1
 }
 
-// A call result holds no place of its own: where value `v` (read in instance `from`) is handed
-// to a call as an argument, through parens and field reads, adds the deliveries of the parameter
-// it binds in each instance that call reaches.
+// Whether type `t` holds path `path` to a list of a closure-decided set.
+function instSetSigHolds(t: i32, path: string[]): boolean {
+  const ps: string[][] = []
+  instSetSigPaths(t, [], ps, 0)
+  for q in ps {
+    let same = q.length == path.length
+    let i = 0
+    while same && i < q.length {
+      if q[i] != path[i] { same = false }
+      i = i + 1
+    }
+    if same { return true }
+  }
+  return false
+}
+
+// A call result holds no place of its own, so value `v` (read in instance `from`) is followed up
+// through each expression that carries it, its path adjusted: a paren, a spread, an `if`, block or
+// `match` value, a list element or record field it fills, a field read of it. Each carrier's own
+// deliveries are added, and at a call argument those of the parameter it binds in each instance
+// that call reaches.
 function instSetSigsAtArg(v: i32, from: i32, path: string[], sigs: string[]) {
   let cur = v
   let pth: string[] = path
   let p = instSetSigParent(cur)
-  while p >= 0 {
+  let guard = 0
+  while p >= 0 && guard < 64 {
+    guard = guard + 1
     const pn = nodeAt(p)
-    if pn is Paren {
-      cur = p
-    } else if pn is Member
+    if pn is Call {
+      const j = i32ListIndexOf(pn.callArgs, cur)
+      if j < 0 { return 0 }
+      const fk = elabCallKeys[p] ?? []
+      let i = 0
+      while i + 1 < fk.length {
+        const k = fk[i + 1]
+        const d = if fk[i] == from && k >= 0 && k < ekDecl.length { ekDecl[k] } else { -1 }
+        const fd = if d >= 0 { nodeAt(d) } else { null }
+        if fd is FuncDecl && j < fd.fnParams.length {
+          instSetSigsAdd(
+            eplSlotDeliveredTys(fd.fnParams[j], pth, k, false, []),
+            sigs,
+          )
+        }
+        i = i + 2
+      }
+      return 0
+    }
+    if pn is Member
       && pn.memObj == cur
-      && pth.length > 0
-      && pth[0] == "f." + pn.memProp {
+      && (pth.length == 0 || pth[0] != "f." + pn.memProp) {
+      // A method whose result still holds the path carries the value on.
+      const gp = instSetSigParent(p)
+      const gn = if gp >= 0 { nodeAt(gp) } else { null }
+      if !(gn is Call)
+        || gn.callFn != p
+        || !instSetSigHolds(instSetSigTyIn(gp, from), pth) {
+        return 0
+      }
+      cur = gp
+      instSetSigsAdd(eplSlotDeliveredTys(cur, pth, from, false, []), sigs)
+      p = instSetSigParent(cur)
+      continue
+    }
+    if pn is Member {
+      if pn.memObj != cur { return 0 }
       pth = pth.slice(1, pth.length)
-      cur = p
-    } else {
-      break
+    } else if pn is ArrayLit && !(nodeAt(cur) is Spread) {
+      // A spread's elements are already the list's own.
+      const ep: string[] = ["e"]
+      for q in pth { ep.push(q) }
+      pth = ep
+    } else if pn is FieldInit {
+      const fp: string[] = ["f." + pn.fiName]
+      for q in pth { fp.push(q) }
+      pth = fp
+    } else if !(pn is Paren
+        || pn is ArrayLit
+        || pn is Spread
+        || pn is IfStmt
+        || pn is Block
+        || pn is MatchExpr
+        || pn is ObjLit) {
+      return 0
     }
+    // A statement block's value is its last statement only.
+    if pn is Block
+      && (pn.blkStmts.length == 0 || pn.blkStmts[pn.blkStmts.length - 1] != cur) {
+      return 0
+    }
+    cur = p
+    instSetSigsAdd(eplSlotDeliveredTys(cur, pth, from, false, []), sigs)
     p = instSetSigParent(cur)
-  }
-  const cn = if p >= 0 { nodeAt(p) } else { null }
-  if !(cn is Call) { return 0 }
-  const j = i32ListIndexOf(cn.callArgs, cur)
-  if j < 0 { return 0 }
-  const fk = elabCallKeys[p] ?? []
-  let i = 0
-  while i + 1 < fk.length {
-    const k = fk[i + 1]
-    const d = if fk[i] == from && k >= 0 && k < ekDecl.length { ekDecl[k] } else { -1 }
-    const fd = if d >= 0 { nodeAt(d) } else { null }
-    if fd is FuncDecl && j < fd.fnParams.length {
-      instSetSigsAdd(
-        eplSlotDeliveredTys(fd.fnParams[j], pth, k, false, []),
-        sigs,
-      )
-    }
-    i = i + 2
   }
   return 0
 }
@@ -216,6 +284,7 @@ function instSetSigsFail(at: i32): i32 {
 // A closure holds one signature, so a list of a set the tag decision leaves a closure, which one
 // instance's place class delivers at two signatures, refuses wherever it is held; -1 then, else 0.
 export function instClosureSetSigsCheck(rootIx: i32): i32 {
+  issParentBuilt = false
   if instSetSigsReturned() < 0 { return -1 }
   let k = 0
   while k < ekDecl.length {
