@@ -25,9 +25,15 @@ import {
   TY_NULL,
   TY_VOID,
   TyArray,
+  TyErr,
+  TyFunc,
+  TyLit,
   TyMap,
+  TyNeg,
+  TyNullable,
   TyObj,
   TyPrim,
+  TyUnion,
   TyVar,
   mkNullableTy,
   nullableInnerOrNone,
@@ -315,6 +321,52 @@ export function gnotRecordBase(ty: i32): i32 {
   const alt = hdAlt[row]
   if alt < 0 || !(tyAt(alt) is TyObj) { return ty }
   return hdBase[row]
+}
+
+// Whether type `t` holds a hole's derived `is` then-face (`HD_GIS`), or a derivation off one,
+// inside a function type: a result or parameter each instance types as its own member. A guarded
+// return member is read through to its value.
+export function tyFnHoldsThenFace(t: i32): boolean {
+  return holdsThenFaceGo(t, false, 6)
+}
+
+function holdsThenFaceGo(t: i32, inFn: boolean, depth: i32): boolean {
+  if t < 0 || t >= T.tys.length || depth <= 0 { return false }
+  let row = hdRowOf(t)
+  while row >= 0 {
+    if hdKind[row] == HD_GIS { return inFn }
+    if hdKind[row] == HD_GALT
+      && holdsThenFaceGo(hdInner[row], inFn, depth - 1) {
+      return true
+    }
+    const next = hdRowOf(hdBase[row])
+    if next >= row { break }
+    row = next
+  }
+  const ty = tyAt(t)
+  return match ty {
+    TyFunc => {
+      for p in ty.fnParamTypes {
+        if holdsThenFaceGo(p, true, depth - 1) { return true }
+      }
+      holdsThenFaceGo(ty.fnRet, true, depth - 1)
+    }
+    TyUnion => {
+      for m in ty.uMembers {
+        if holdsThenFaceGo(m, inFn, depth - 1) { return true }
+      }
+      false
+    }
+    TyNullable => holdsThenFaceGo(ty.nInner, inFn, depth - 1)
+    TyArray => holdsThenFaceGo(tyElemOf(ty), inFn, depth - 1)
+    TyObj => {
+      for f in ty.objFieldTypes {
+        if holdsThenFaceGo(f, inFn, depth - 1) { return true }
+      }
+      false
+    }
+    TyPrim | TyErr | TyVar | TyMap | TyLit | TyNeg => false
+  }
 }
 
 // The record a test's then-face `ty` was tested against (`HD_GIS`), else `ty` itself.
