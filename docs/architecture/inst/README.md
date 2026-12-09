@@ -292,7 +292,8 @@ instance's (legacy below); its open work list is
   closes it, and stays the template's, which no call pins, through a forwarder (`ret(h)` in another
   hole template), a callee no declaration names (`CSTR_NODECL`), a record or closure that holds it,
   or a hole lambda its result is handed to. These ran before the per-call entries, which removed
-  the first call's pin of the template; removed when the template's read takes its copies' solution.
+  the first call's pin of the template (D19019); removed when each enclosing instance key
+  substitutes the entry.
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
   `==` or `!=` test, a `match` arm, a write's re-narrowing or a list-union rewrite types is read by
   substitution of its arm (over a hole, the `HD_GNOT` remainder) or, at a storage entry, at the
