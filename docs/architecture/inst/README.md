@@ -599,11 +599,11 @@ instance's (legacy below); its open work list is
   the second closure signature does not reach the `$fnsig` pool.
 - `instMakerKeysOf` reads a class's call from `EPL.boundSrc`, which keeps the first call only, so a
   class two calls yield reports one. Removed by one EPL query over the backward flow edges' values.
-- `elabArgCallBind` reads a direct call argument at its instance's result and any other argument
-  at `eplValueTy`, which misreads a call place: a co-producer, removed by fixing `eplValueTy` at a
-  call place and deleting the call branch.
+- `elabArgCallBind` reads a direct call argument at its own instance's result, not the class's
+  instances: a call's class can reach instances its value never holds. Removed with the query
+  above, once it answers per value rather than per class.
 - A class holding two maker instances whose lambdas close at different types is one slot at two
-  closure signatures, and traps (D19041). Removed by deciding the bind per (callee, parameter)
+  closure signatures, and traps. Removed by deciding the bind per (callee, parameter)
   over every call's class, or one representation per class.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the
   substitution shadow reports where it fails.
