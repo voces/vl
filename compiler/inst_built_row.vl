@@ -4,7 +4,17 @@
 // binding replaces is never read at its default. The elaboration asks through the hooks in
 // `inst_built_row_state.vl`, which `instBuiltRowInstall` sets before each run.
 
-import { callBuiltRowOf, callBuiltRowUnknown } from "./check_elab_cap"
+import { callBindAllocsInto } from "./check_bind_rows"
+import {
+  callBuiltRowOf,
+  callBuiltRowUnknown,
+  elabCallDeclOf,
+  elabHoleRowCall,
+  elabHoleRowDecl,
+  elabHoleRowFrom,
+  elabHoleRowN,
+  elabHoleRowT,
+} from "./check_elab_cap"
 import { instAllocFrame, instAllocName } from "./check_relate_core"
 import { T, TyObj, tyAt, tyChildrenOf } from "./check_types"
 import { cwEnclosingFnOf } from "./check_write_scan"
@@ -16,9 +26,10 @@ import {
   elabSubstClosed,
 } from "./emit_elab"
 import { tySameSealed } from "./emit_ty_seal"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, strListHas } from "./listutil"
 import {
   instHoldsAllocHook,
+  instHoleRowHook,
   instKeyBuiltRowHook,
   instStampAtHook,
 } from "./inst_built_row_state"
@@ -29,7 +40,37 @@ export function instBuiltRowInstall() {
   instKeyBuiltRowHook = instKeyBuiltRowOf
   instStampAtHook = instStampAt
   instHoldsAllocHook = instTyHoldsAlloc
+  instHoleRowHook = instHoleRowComplete
   return 0
+}
+
+// Hole-pin row `r`, completed from the call it was pinned at: each allocation entry that call's row
+// binds (`callBindAllocsInto`) and the row lacks, read in the row's frame, so the row keys the
+// instance the call's row keys. A row of another declaration than the callee, or an entry that does
+// not close there, is left as is. Answers `r`.
+function instHoleRowComplete(r: i32): i32 {
+  const pc = if r < elabHoleRowCall.length { elabHoleRowCall[r] } else { -1 }
+  if pc < 0
+    || r >= elabHoleRowDecl.length
+    || elabCallDeclOf(pc) != elabHoleRowDecl[r] {
+    return r
+  }
+  const nm: string[] = []
+  const ty: i32[] = []
+  callBindAllocsInto(pc, nm, ty)
+  const from = elabHoleRowFrom[r]
+  let i = 0
+  while i < nm.length {
+    if !strListHas(elabHoleRowN[r], nm[i]) {
+      const t = if from >= 0 { elabSubstClosed(ty[i], from) } else { ty[i] }
+      if t >= 0 {
+        elabHoleRowN[r].push(nm[i])
+        elabHoleRowT[r].push(t)
+      }
+    }
+    i = i + 1
+  }
+  return r
 }
 
 // The record every call reaching instance `k` is built at (its noted row read in the call's
