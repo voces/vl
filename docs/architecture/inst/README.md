@@ -295,7 +295,7 @@ instance's (legacy below); its open work list is
   answer, the `null` type, is only in its side list (`compiler/check_null_holes.vl:letNullHoleUnfilled`),
   which the reader answers for the declaring `let` (`compiler/emit_elab.vl:elabTplTyAt`). A node of
   another kind the hole types (a record field, a list element, a return) reads open. Removed when
-  `flushNullHoles` closes the hole's own row to `null`, so every node it types reads that.
+  `flushNullHoles` closes the hole's own row to `null`, so every node it types reads that (D19011).
 - Legacy: an instance's re-check of a nested declaration declares what its body read where it is
   declared in the encloser's instance: the bindings, and the path narrowings it keeps (spec
   [N5.3](../../spec/narrowing.md#n5-3), decided by `compiler/check_narrow_flow.vl:crNestKeptPathRows`)
