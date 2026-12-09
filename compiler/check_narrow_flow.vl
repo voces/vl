@@ -274,6 +274,7 @@ import {
 import {
   HD_ARMJ,
   HD_DISC,
+  HD_GIS,
   HD_GNOT,
   HD_HWR,
   hdKindIs,
@@ -5676,6 +5677,116 @@ function recFieldReadFacts(
   return 0
 }
 
+// Pushes the then-face of a record test `is chk` on a bare name holding hole `cur`: the derived
+// face (`HD_GIS`) and the tested record's field types on its field reads. False when it is none.
+function recTestFaceOnHole(
+  isPl: i32,
+  cur: i32,
+  chk: i32,
+  places: i32[],
+  tys: i32[],
+): boolean {
+  if !tyIsHole(cur) || chk < 0 || isPathKey(placeKeyOf(isPl)) { return false }
+  const ct = tyAt(chk)
+  if !(ct is TyObj) || tyHasTyVar(chk) || tyHasHole(chk) { return false }
+  const base = placeOf(isPl)
+  const face = mkDerivedHole(HD_GIS, "", -1, chk, cur)
+  if base < 0 || face < 0 { return false }
+  pushNarrowFact(isPl, face, places, tys)
+  let f = 0
+  while f < ct.objFieldNames.length {
+    const pt = placeWith(base, "." + ct.objFieldNames[f])
+    if pt >= 0 {
+      places.push(pt)
+      tys.push(ct.objFieldTypes[f])
+    }
+    f = f + 1
+  }
+  return true
+}
+
+// The type the then arm of `x is t` gives `x` held at closed type `cur` at a pin (spec N2.2):
+// `never` where no member can pass a record test, else `isThenFaceCore`'s.
+export function isThenFaceTy(cur: i32, t: i32): i32 {
+  if cur < 0 || t < 0 { return t }
+  if tyAt(t) is TyObj {
+    const ms: i32[] = []
+    flattenVariantsInto(cur, ms)
+    let any = false
+    for m in ms {
+      if tyTestMemberFit(m, t) != TT_NONE { any = true }
+    }
+    if !any { return TY_NEVER }
+  }
+  const f = isThenFaceCore(cur, t)
+  return if f >= 0 { f } else { cur }
+}
+
+// The type `x is t0` narrows an `x` of type `cur` to, past the open-member and never cases: the
+// one member a record test passes by its fields' values, a float holding integer literals, the
+// tested type where the value takes its storage; `cur` without `null` where it keeps the binding
+// and `cur` where the test narrows nothing.
+function isThenFaceCore(cur: i32, t0: i32): i32 {
+  const part = recPartFitArm(cur, t0)
+  if part >= 0 { return part }
+  const fh = floatIntLitHolders(cur, t0)
+  if fh >= 0 { return fh }
+  return isThenFaceOf(cur, t0, isTestMeetOf(cur, t0))
+}
+
+// `isThenFaceCore` past the part-fit and float-holder cases, the test's meet `meet` (-1 for none)
+// given, so a caller that already asked for it asks once.
+function isThenFaceOf(cur: i32, t0: i32, meet: i32): i32 {
+  const t = if meet >= 0 { meet } else { t0 }
+  if meet < 0 && tyUnionCovers(t, cur) { return cur }
+  if t < 0 { return cur }
+  return isThenFaceAt(cur, t, isThenCase(cur, t))
+}
+
+// Which way a test against `t` narrows a `cur` it meets: kept with its field or element reads
+// narrowed (`THEN_KEPT`), stored at `t` (`THEN_AT`), kept whole (`THEN_WHOLE`), or kept less
+// `null` with its field reads narrowed (`THEN_FIELDS`). Each predicate is asked once.
+const THEN_KEPT = 1
+const THEN_ELEMS = 2
+const THEN_AT = 3
+const THEN_WHOLE = 4
+const THEN_FIELDS = 5
+
+function isThenCase(cur: i32, t: i32): i32 {
+  if (
+    recIsFitsAcrossTags(cur, t)
+    || listIsFitsAcrossReps(cur, t)
+    || listIsFitsAcrossRecs(cur, t)
+  ) {
+    return THEN_KEPT
+  }
+  if listNarrowsElemsOnly(cur, t) { return THEN_ELEMS }
+  if recFitNarrowKeepsRep(cur, t) {
+    return if listFitNarrowKeepsRep(cur, t) { THEN_AT } else { THEN_WHOLE }
+  }
+  return THEN_FIELDS
+}
+
+// The face case `c` of `isThenCase` gives a `cur` tested against `t`.
+function isThenFaceAt(cur: i32, t: i32, c: i32): i32 {
+  if c == THEN_AT { return t }
+  if c == THEN_WHOLE { return cur }
+  return nonNullFaceOf(cur)
+}
+
+// `cur` without its `null`, as a test that keeps the binding narrows it.
+function nonNullFaceOf(cur: i32): i32 {
+  const nn = nonNullNarrowTy(cur)
+  return if nn >= 0 { nn } else { cur }
+}
+
+// What `x is t` tests an `x` of type `cur` against: the overlap of a literal set or the members
+// the test meets, -1 when neither (the test is against `t` itself).
+function isTestMeetOf(cur: i32, t: i32): i32 {
+  const lit = litSetMeetTy(cur, t)
+  return if lit >= 0 { lit } else { tyTestMeet(cur, t) }
+}
+
 // Whether `t` names a string literal set, stored as an atom.
 function tyHasQuotedLitSet(t: i32): boolean {
   for lex in tyLitSetMemberLexes(t) {
@@ -6024,7 +6135,7 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
       if cond.isVariant == "null" {
         pushNarrowFact(isPl, TY_NULL, places, tys)
       } else {
-        let tIdx = isTypeTyRead(cond.isVariant, condIx)
+        const tIdx = isTypeTyRead(cond.isVariant, condIx)
         // An overlapping literal set narrows to the overlap, as `checkIsExprNode` tests it.
         const isCur = isTestCurTy(isPl, places, tys)
         // An unwritten collection member fits every test of its kind, and narrows to its own
@@ -6048,67 +6159,63 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
           pushNarrowFact(isPl, TY_NEVER, places, tys)
           return 0
         }
+        // A record test on a hole is decided per instance: the face is derived and answered at
+        // each pin as the concrete test answers it, and the tested record's field reads hold at
+        // every pin that passes (inst, tests decided per instance).
+        if recTestFaceOnHole(isPl, isCur, tIdx, places, tys) { return 0 }
+        // The face the test gives the operand is `isThenFaceCore`'s, the one rule a pin answers a
+        // hole's face by; the side facts below narrow its field and element reads.
+        const tested = tIdx
+        const partArm = recPartFitArm(isCur, tested)
+        const fh = if partArm >= 0 { -1 } else { floatIntLitHolders(isCur, tested) }
+        const meet = if partArm >= 0 || fh >= 0 { -1 } else { isTestMeetOf(isCur, tested) }
+        const tt = if meet >= 0 { meet } else { tested }
+        const covered = meet < 0 && tyUnionCovers(tt, isCur)
+        const tc = if partArm >= 0 || fh >= 0 || covered || tt < 0 { 0 } else { isThenCase(isCur, tt) }
+        const face = if partArm >= 0 { partArm } else if fh >= 0 { fh } else if tc == 0 { isCur } else { isThenFaceAt(isCur, tt, tc) }
+        // A list-union rewrite's test reads the stored arm's tag, so it narrows to that arm.
+        const luArm = tc != 0 && luIsTyOf(condIx) >= 0
+        if luArm {
+          pushNarrowFact(isPl, tt, places, tys)
+          return 0
+        }
+        // A float holding integer literals narrows only where it differs as a type (D3689).
+        const sameHolder = fh >= 0 && tySame(face, isCur)
+        // A value stored at the tested type takes the fact even where it already reads it.
+        if face >= 0 && (face != isCur || tc == THEN_AT) && !sameHolder {
+          pushNarrowFact(isPl, face, places, tys)
+        }
         // A record test only one union member may pass by its fields' values narrows to that
         // member, the arm its minted check unboxes (`recPartFitBuild`, D4089).
-        const partArm = recPartFitArm(isCur, tIdx)
         if partArm >= 0 {
-          pushNarrowFact(isPl, partArm, places, tys)
-          recFieldReadFacts(isPl, partArm, tIdx, places, tys, false)
+          recFieldReadFacts(isPl, partArm, tested, places, tys, false)
           return 0
         }
-        const fh = floatIntLitHolders(isCur, tIdx)
-        if fh >= 0 {
-          if !tySame(fh, isCur) { pushNarrowFact(isPl, fh, places, tys) }
-          return 0
-        }
-        let meet = litSetMeetTy(isCur, tIdx)
-        if meet < 0 { meet = tyTestMeet(isCur, tIdx) }
-        if meet >= 0 { tIdx = meet }
+        if fh >= 0 { return 0 }
         // A test the operand's type is a member of is always true and narrows nothing (D3360).
-        if meet < 0 && tyUnionCovers(tIdx, isCur) { return 0 }
-        // A list-union rewrite's test reads the stored arm's tag, so it narrows to that arm.
-        if tIdx >= 0 && luIsTyOf(condIx) >= 0 {
-          pushNarrowFact(isPl, tIdx, places, tys)
-        } else if (
-          tIdx >= 0
-          && (recIsFitsAcrossTags(isCur, tIdx)
-            || listIsFitsAcrossReps(isCur, tIdx)
-            || listIsFitsAcrossRecs(isCur, tIdx))
-        ) {
-          const nn = nonNullNarrowTy(isCur)
-          if nn >= 0 && nn != isCur { pushNarrowFact(isPl, nn, places, tys) }
-          if recIsFitsAcrossTags(isCur, tIdx) {
-            recFieldReadFacts(isPl, isCur, tIdx, places, tys, true)
+        if tc == 0 { return 0 }
+        if tc == THEN_KEPT {
+          if recIsFitsAcrossTags(isCur, tt) {
+            recFieldReadFacts(isPl, isCur, tt, places, tys, true)
           }
           // A list that keeps its storage still narrows its element reads (ruling (c), D4928).
-          if (
-            listIsFitsAcrossReps(isCur, tIdx)
-            && recFitNarrowKeepsRep(isCur, tIdx)
-          ) {
-            pushElemReadFact(isPl, isCur, tIdx, places, tys)
+          if listIsFitsAcrossReps(isCur, tt)
+            && recFitNarrowKeepsRep(isCur, tt) {
+            pushElemReadFact(isPl, isCur, tt, places, tys)
           }
           // Over a box of list arms the arm reads its elements as `K` (D17001).
-          if listIsFitsAcrossReps(isCur, tIdx) {
-            pushArmElemReadFact(isPl, tIdx, places, tys)
+          if listIsFitsAcrossReps(isCur, tt) {
+            pushArmElemReadFact(isPl, tt, places, tys)
           }
-        } else if tIdx >= 0 && listNarrowsElemsOnly(isCur, tIdx) {
+        } else if tc == THEN_ELEMS {
           // A list keeps its declared type and narrows its element reads (ruling (c), D4945).
-          const nn = nonNullNarrowTy(isCur)
-          if nn >= 0 && nn != isCur { pushNarrowFact(isPl, nn, places, tys) }
-          pushElemReadFact(isPl, isCur, tIdx, places, tys)
-        } else if (
-          tIdx >= 0
-          && recFitNarrowKeepsRep(isCur, tIdx)
-          && listFitNarrowKeepsRep(isCur, tIdx)
-        ) {
-          pushNarrowFact(isPl, tIdx, places, tys)
-          pushDiscrimParentFact(isPl, tIdx, places, tys, "intersect")
-        } else if tIdx >= 0 && recFitNarrowKeepsRep(isCur, tIdx) {
-          pushElemReadFact(isPl, isCur, tIdx, places, tys)
-        } else if tIdx >= 0 {
-          const nn = nonNullNarrowTy(isCur)
-          if nn >= 0 && nn != isCur { pushNarrowFact(isPl, nn, places, tys) }
-          recFieldReadFacts(isPl, isCur, tIdx, places, tys, false)
+          pushElemReadFact(isPl, isCur, tt, places, tys)
+        } else if tc == THEN_AT {
+          pushDiscrimParentFact(isPl, tt, places, tys, "intersect")
+        } else if tc == THEN_WHOLE {
+          pushElemReadFact(isPl, isCur, tt, places, tys)
+        } else {
+          recFieldReadFacts(isPl, isCur, tt, places, tys, false)
         }
       }
       return 0

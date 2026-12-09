@@ -54,7 +54,13 @@ of its holes.
    constructor, whose kept-apart union emit does not yet lower for a declared function either. Two reads through the two sides of one `is` test are the guard
    view's (`readsOneTest`).
    The field demand of a read off a record `is` remainder goes to the hole the remainder narrows,
-   so the call's argument check sees it member by member.
+   so the call's argument check sees it member by member. A record `is` on a bare hole narrows it
+   to a derived then-face (`HD_GIS`), symmetric to the remainder, and its field reads to the
+   tested record's fields. Each pin answers the face as the concrete test does
+   (`compiler/check_narrow_flow.vl:isThenFaceTy`), and so does the reachability of a guarded return
+   (`HD_GALT`) and of a then-arm a call's body walk skips (`pinPassesTest`). So `u`, `[u]` and
+   `{ v: u }` read the pin's member that passes by its fields' values, as the annotated spelling
+   does.
 3. **Return inference.** An un-annotated return is inferred from the body's returns once the body is
    checked. A recursion group has no callee to check first, so its members settle by a fixpoint:
    each member settles, tentative answers a cycle break left are reset, and the group settles
@@ -161,8 +167,8 @@ derivation.
 - Legacy: an instance's re-check solves what the template left open again at its own bindings;
   removed by INST I3.
 - A derived hole's answer at a pin (`compiler/check_relate_core.vl:substHoleTyReal`) restates the
-  checker's rule per derivation kind. `HD_GNOT` and `HD_HWR` read the checker's predicates
-  (`elseFaceEmpty`, `tyIsMapCellRecv`) and a coverage fact recorded at the mint; `HD_COAL`,
+  checker's rule per derivation kind. `HD_GNOT`, `HD_GIS` and `HD_HWR` read the checker's
+  predicates (`elseFaceEmpty`, `isThenFaceTy`, `tyIsMapCellRecv`) and a coverage fact recorded at the mint; `HD_COAL`,
   `HD_DISC` and `HD_TVW` still restate theirs, and `HD_OFLD` restates T5.2: its read at a pin that
   is only `null` is `null` (`compiler/check_relate_core.vl:optFieldAtPin`), as is a call off it,
   and its call result otherwise (`compiler/check_relate_core.vl:optCallPinRet`) is the pinned
