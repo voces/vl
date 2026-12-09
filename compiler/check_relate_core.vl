@@ -741,6 +741,7 @@ import {
   mimpSpecsFor,
 } from "./missing_import"
 import { identDeclOf } from "./symbols"
+import { opIdxParamTy, opIdxRetTy } from "./check_call_resolve"
 import { homeModuleOf } from "./check_getter_effects"
 import {
   opDeclsExportedBy,
@@ -11944,7 +11945,7 @@ export function pinIndexTy(pin: i32, store: boolean, site: i32): i32 {
     return if store { tyElemOf(t) } else { arrElemValueTy(tyElemOf(t)) }
   }
   if t is TyPrim && t.primName == "string" { return TY_I32 }
-  if store && t is TyMap && t.mSet == 0 && !tyValOpen(t) { return tyValOf(t) }
+  if store && t is TyMap { return tyValOf(t) }
   if !store {
     const mr = pinMapIndexReadTy(pin)
     if mr >= 0 { return mr }
@@ -11952,23 +11953,62 @@ export function pinIndexTy(pin: i32, store: boolean, site: i32): i32 {
     if lr >= 0 { return lr }
   }
   if !opIdxDeclared() || admits(pin, "index") { return -1 }
-  const fn = opDeclFor(
-    if store { OP_INDEX_SET } else { OP_INDEX_GET },
-    pin,
-    site,
-  )
-  const fnTy = declTyOf(fnDeclIx[fn] ?? -1)
-  if fn == "" || fnTy < 0 { return -1 }
-  const ft = tyAt(fnTy)
-  if !(ft is TyFunc) || ft.fnParamTypes.length == 0 { return -1 }
-  const ps = ft.fnParamTypes
-  const r = if !store { ft.fnRet } else if ps.length > 2 { ps[2] } else { -1 }
-  if r < 0 { return -1 }
+  const op = if store { OP_INDEX_SET } else { OP_INDEX_GET }
+  const fn = opSelfFnKeyFor(op, pin, site)
+  if fn == "" { return -1 }
   const bNames: string[] = []
   const bTys: i32[] = []
-  bindGenWalk(ps[0], pin, bNames, bTys)
-  const rb = if bNames.length > 0 { substTyDeep(r, bNames, bTys) } else { r }
-  return if rb < 0 || tyHasTyVar(rb) { -1 } else { rb }
+  opIdxBindGen(fn, pin, pinIndexKeyTy(site), bNames, bTys)
+  const r = opIdxSlotTy(fn, store, bNames, bTys)
+  return if r < 0 || tyHasTyVar(r) { -1 } else { r }
+}
+
+// The key's type at index site `site` (an index, or the assignment storing through one), or -1.
+function pinIndexKeyTy(site: i32): i32 {
+  if site < 0 { return -1 }
+  let n = nodeAt(site)
+  if n is BinExpr { n = nodeAt(n.binLeft) }
+  if !(n is Index) { return -1 }
+  const k = nodeTyIxOf(n.idxIndex)
+  return if k < 0 || tyHasTyVar(k) { -1 } else { k }
+}
+
+// Binds the index operator's declared type parameters from the receiver and key types, the
+// way `opSelfFnTy` binds a binary operator's. One `"[]"` function serves every instantiation,
+// so its declared types are a template, not the site's own — taken verbatim, an unbound type
+// variable would be check-clean and invalid at emit. `keyTy < 0` binds the receiver alone (the write arm).
+export function opIdxBindGen(
+  fn: string,
+  recvTy: i32,
+  keyTy: i32,
+  bNames: string[],
+  bTys: i32[],
+) {
+  const fnTy = declTyOf(fnDeclIx[fn] ?? -1)
+  return if fnTy >= 0 {
+    const ft = tyAt(fnTy)
+    if ft is TyFunc {
+      const ps = ft.fnParamTypes
+      if ps.length > 0 { bindGenWalk(ps[0], recvTy, bNames, bTys) }
+      if ps.length > 1 {
+        if keyTy >= 0 { bindGenWalk(ps[1], keyTy, bNames, bTys) }
+      }
+    }
+  }
+}
+
+// The slot operator `fn` gives an index site under bindings `bNames`/`bTys`: with `store` its
+// `"[]="`'s value parameter, else its `"[]"`'s return; -1 while that type is still pending.
+export function opIdxSlotTy(
+  fn: string,
+  store: boolean,
+  bNames: string[],
+  bTys: i32[],
+): i32 {
+  const r = if store { opIdxParamTy(fn, 2) } else { opIdxRetTy(fn) }
+  if r < 0 || r == TY_ERR { return -1 }
+  // The bindings name the operator's own parameters, which a pinned generic may share (D9190).
+  return if bNames.length > 0 { substTyDeepOf(r, bNames, bTys, fn) } else { r }
 }
 
 // The result of call `c` whose callee is field derivation `fr` off a hole, at the pin: the
