@@ -159,14 +159,13 @@ diagnostics, reported under the gate its re-check's are.
     linked by `compiler/check_calls.vl:lambdaHoleDstLink`) binds what that instance closes the
     destination's parameter to, where it closes to a function type; elsewhere the lambda's own
     call demands key it (gap below).
-  - `compiler/emit_elab.vl:elabCallReachAt`: the instances a call reaches from a frame's key, one
+  - `compiler/inst_call_reach.vl:instCallReachAt`: the instances a call reaches from a frame's key, one
     per declaration where they bind alike, read from four recorded sources: a call by name's keyed
     callee (`elabCallInstFrom`, from `elabCallKeys`); a tagged set's arms' recorded instances; the
     value calls the frame ran (`elabValCalls`) and the call's own keys there; at the root, the
-    instances its row's rep keyed (`elabRepRowReach`). A declaration a tagged arm gives takes the
-    arm's instance; the other three sources add only declarations the arms do not give. The reader
-    lives in `emit_elab.vl` beside the tables it reads, which an `inst_*.vl` module could import only
-    in a cycle. `elabCallKeyAt` is its singleton, which binds
+    instances its row's rep keyed (`instRepRowReach`). A declaration a tagged arm gives takes the
+    arm's instance; the other three sources add only declarations the arms do not give. The
+    elaboration reads it through `compiler/inst_call_reach_state.vl`'s hook. `elabCallKeyAt` is its singleton, which binds
     the variables that call seeds; `elabSetMemberKeysOf` and `elabCallParamBoundTy` filter it by
     declaration; `compiler/inst_delivered.vl:instDeliveredAt` and the call-result arm of `elabTplTyAt` read it agreed at position.
   - `compiler/inst_ret_credits.vl:elabReturnCredits`: a lambda an open function's instance returns,
@@ -281,12 +280,12 @@ instance's (legacy below); its open work list is
   the calls through its `const`, give (`elabCapValueTy`); the elaboration banks that type,
   but the substitution read does not consult it. Removed by recording both as reach sources.
 - A call through a tagged set also has a value-call instance per member, which the reach drops for
-  a declaration its arms give (`elabCallReachAt`). Removed when the value-call recorder records no
+  a declaration its arms give (`instCallReachAt`). Removed when the value-call recorder records no
   call whose arms are tagged, making the reach a plain union.
 - Three readers still answer the instance a call reaches without the reach: `elabWalkKeyOf`
   (`elabCallInstFrom`, then `elabValCallInst`), `eplCallTargets` (`eplCallTarget`, then the arms,
   then every instance) and the value-call read in the walk's call binding (`elabValCallInst`).
-  Removed by moving each onto `elabCallReachAt`, filtered by declaration.
+  Removed by moving each onto `instCallReachAt`, filtered by declaration.
 - A call keyed at an open instance whose closed refinements are reached only through
   `elabKeyRefines` (a helper handed an un-annotated map at the root is keyed at the open instance, and the closed one at the type the map is read at is keyed by no call) reads
   its parameter from the argument's place (`eplValueTy`). Removed when the call is keyed at the
