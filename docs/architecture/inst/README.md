@@ -78,7 +78,9 @@ define an instance.
   (`compiler/emit_elab.vl:elabSeededAt`). Where neither closes it, a direct argument is read at
   the parameter it is delivered to under the instance its call reaches (`compiler/emit_elab.vl:elabDeliveredAt`), when that type is
   closed given the tag decision (`compiler/check_fn_tag_facts.vl:tyClosedGivenTags`): a tagged
-  set's value is its member's id whatever closes its signature. Nothing re-checks the body per instance, so a reader
+  set's value is its member's id whatever closes its signature. The template's own type, left open
+  only by its function values' holes, is the answer under the same test; otherwise the read is -1.
+  Nothing re-checks the body per instance, so a reader
   that asks the template and a reader that asks an instance cannot disagree, and narrowing in an
   instance is the template's narrowing under the substitution, except for a test decided per instance.
 - **Tests decided per instance.** A record `is` on an operand an instance types (a hole or a type
@@ -150,6 +152,11 @@ diagnostics, reported under the gate its re-check's are.
     call demands key it (gap below).
   - `compiler/emit_elab.vl:elabCallInstFrom` (from `elabCallKeys`) and `elabValCalls`: the
     instance a call reaches from a frame's key, which binds the variables that call seeds.
+  - `compiler/inst_ret_credits.vl:elabReturnCredits`: a lambda an open function's instance returns,
+    keyed under that instance at the pins a call through the returned value gives its holes (the
+    value read directly or through a binding nothing reassigns), at each instance of the function
+    holding the call; the callee read, its binding and the producing call are read there at that
+    instance's signature, where every call through it reaches one instance.
   - `compiler/emit_elab.vl:elabResultOf`: the result of an instance, the one producer of a
     call's type where its template is open.
   - `compiler/check_fn_decl.vl:fnDeclDeclareParams` (`fnDeclPushStorageVars`): a storage
@@ -197,7 +204,8 @@ diagnostics, reported under the gate its re-check's are.
     `compiler/check_elab_cap.vl:elabLayoutOpenAt`: whether the template decides which arms of a
     test run, read by the checker's dead-arm and dead-test producers; and
     `compiler/check_elab_cap.vl:tplTyAnswers`, whether a closed template type is every
-    instance's, read by `compiler/emit_ty_canon.vl:nodeTyInOf`; `elabLayoutOpenAt` is also read by
+    instance's, read by `compiler/emit_ty_canon.vl:nodeTyInOf` and
+    `compiler/emit_capture_frames.vl:nodeRepTyAt`; `elabLayoutOpenAt` is also read by
     `compiler/emit_elab.vl:elabRecordDecides`.
 
 ## Entry points
@@ -292,10 +300,10 @@ instance's (legacy below); its open work list is
   integration branch. The record still decides a literal's width
   where the template records the default ([`hole-infer`](../hole-infer/README.md) names those
   positions). On the branch it still types a node whose template type is a hole derived from a
-  call's result (`compiler/emit_elab.vl:elabRetHoleRecGate`, through `elabRecordDecides`): a handed-back lambda's own holes are
-  bound only at the value call through it, and that call instances nothing for a value holding one
-  lambda. Removed by the F3 producer that instances a handed-back lambda at the value call calling
-  it, under its maker's instance. A node of a nested hole lambda read at its header's key is open under
+  call's result that `compiler/inst_ret_credits.vl:elabReturnCredits` does not credit
+  (`compiler/emit_elab.vl:elabRetHoleRecGate`, through `elabRecordDecides`): a hole function a
+  set's call hands back, whose call through it reaches no one instance. Removed by a producer that
+  keys such a function at the call through it. A node of a nested hole lambda read at its header's key is open under
   substitution: it is typed only at the lambda's own key. That key's parameter rows come from the
   header's key only where the lambda is delivered at a hole that closes to a function type there;
   elsewhere they fall back to the lambda's own call demands (a curried inner lambda, a nullable or
@@ -329,8 +337,9 @@ instance's (legacy below); its open work list is
   (`compiler/emit_elab.vl:elabRecordDecides`, `compiler/emit_ty_canon.vl:nodeTyInOf` through
   `compiler/check_elab_cap.vl:tplTyAnswers`,
   `compiler/emit_classify.vl:readTypeVerdictGo`); where the instance recorded none, or a pass
-  retyped the node since, the read takes substitution as master's reader takes the column.
-  Removed by INST I3.
+  retyped the node since, the read takes substitution as master's reader takes the column. A reader
+  of the template's stamp or column that bypasses `nodeRepTyAt` and `nodeTyAt` (`nodeRepTyIxOf`,
+  `nodeTyIxOf`, `fnInferredRetTy`) still reads the template there. Removed by INST I3.
 - A `match` type arm's binding in a declaration holding a test decided per instance is read at the
   type as written, where an `is` keeps the binding: a `match u { B => ... }` on a hole `u` called
   with an `A` traps on the branch and prints a wrong value on master.
@@ -444,6 +453,12 @@ instance's (legacy below); its open work list is
   once; inside, the rule is a parameter. Removed when each caller passes the rule.
 - An unwritten empty list has no "none yet" element type, so a key cannot tell a defaulted type
   parameter from one bound by such a list, and `is K[]` on it is decided per instance.
+- A handed-back lambda is typed only at the three reads `elabReturnCredits` credits, in the
+  function holding both calls. Refused today, each removed by keying the credit by the value
+  rather than by node position: a read captured by a nested lambda (`() => f(x)`), a `let` of it
+  reassigned on a branch, one value called at two types, and the value returned to a caller that
+  calls it. Two instances of the holding function at two maker instances key both lambdas, but
+  the second closure signature does not reach the `$fnsig` pool.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the
   substitution shadow reports where it fails.
 
