@@ -158,9 +158,10 @@ diagnostics, reported under the gate its re-check's are.
     in the call's row.
   - `compiler/check_assignable.vl:holeDeclCstrsBind`: an argument read's copy, pinned by the
     replay of the function's constraints at the instance its delivery calls it at.
-  - `compiler/check_assignable.vl:instAllocSolvedAt`, through `elabEnqueueAt`'s
-    `instKeyAllocsHook`: the entries a minted key's bindings lack, each a copy pinned by the
-    replay of the declaration's constraints at those bindings.
+  - `compiler/inst_built_row.vl:instKeyAllocs` at `compiler/emit_elab.vl:elabEnqueueAt`: each
+    entry a minted key's bindings lack, solved at its bindings
+    (`compiler/check_assignable.vl:instAllocSolvedAt`): a copy pinned by the replay of the
+    declaration's constraints there, bound only when the replay wrote no older type.
   - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
     the column and, where the template adopted it too, in an instance's record.
   - `compiler/check_assignable.vl:genFnValueCstrsAt`: the type a declared generic read as a value
@@ -241,8 +242,8 @@ diagnostics, reported under the gate its re-check's are.
     the allocation entries its row bound (`instAllocSolvedNote`, their one producer).
   - `compiler/check_relate_core.vl:holeCallNodeTy`: a call's result read off its callee's body
     (a hole lambda's parameter), under the same entries.
-  - `compiler/check_assignable.vl:instValueReadAllocs`: a hole bound to a function read by name,
-    at that read's copies.
+  - `compiler/check_assignable.vl:instReadAllocTy`: a function read by name as a value, typed at
+    its own copy of each allocation, which every holder inherits.
   - `compiler/emit_elab.vl:elabNodeTyAt`: the emitter's per-frame read, by substitution except
     where the template's type is not every instance's (`compiler/emit_elab.vl:elabRecordDecides`,
     legacy below) (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet;
@@ -262,8 +263,9 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/check_elab_cap.vl:templateDecidesLiveness` and
     `compiler/check_elab_cap.vl:elabLayoutOpenAt`: whether the template decides which arms of a
     test run, read by the checker's dead-arm and dead-test producers; and
-    `compiler/check_elab_cap.vl:tplTyAnswers`, whether a closed template type is every
-    instance's, read by `compiler/emit_ty_canon.vl:nodeTyInOf` and
+    `compiler/emit_capture_frames.vl:tplTyAnswers`, whether a template type is every
+    instance's: one holding no type variable and no allocation name, substitution's domain
+    (`compiler/check_relate_core.vl:tySubstOpen`), read by `compiler/emit_ty_canon.vl:nodeTyInOf` and
     `compiler/emit_capture_frames.vl:nodeRepTyAt`; `elabLayoutOpenAt` is also read by
     `compiler/emit_elab.vl:elabRecordDecides`, through `compiler/check_elab_cap.vl:tplRecordDecides`.
 
@@ -379,7 +381,8 @@ instance's (legacy below); its open work list is
   allocation of the key's own chain is the frame's default (the gap above), and one a binding
   brings in is that binding's answer. Four deviations remain:
   - A hole pin row is still a co-writer of a call's key, completed from the call's row or its
-    frame's key before the drain reads it (`instHoleRowComplete`); a row pinned at the root takes
+    frame's key before the drain reads it (`instHoleRowComplete`, sources 1 and 2, beside the
+    mint's source 3 in `instKeyAllocs`); a row pinned at the root takes
     only the call row's closed entries. Removed when the drain reads the call's key
     (`elabCallInstFrom`) instead of minting one, and `elabOneKeyCheck` holds for every call.
   - A frame nested in a declaration on the chain counts as on it, so an allocation of a nested
@@ -480,7 +483,7 @@ instance's (legacy below); its open work list is
   the flagging one is still decided by the template. Removed with the legacy reader below.
 - Legacy: in a test decided per instance a node's type is its instance's re-check record
   (`compiler/emit_elab.vl:elabRecordDecides`, `compiler/emit_ty_canon.vl:nodeTyInOf` through
-  `compiler/check_elab_cap.vl:tplTyAnswers`,
+  `compiler/emit_capture_frames.vl:tplTyAnswers`,
   `compiler/emit_classify.vl:readTypeVerdictGo`); where the instance recorded none, or a pass
   retyped the node since, the read takes substitution as master's reader takes the column. A reader
   of the template's stamp or column that bypasses `nodeRepTyAt` and `nodeTyAt` (`nodeRepTyIxOf`,
