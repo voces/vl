@@ -30,7 +30,8 @@ define an instance.
   `is B` only with a `B`, where `A | B`, or a lone `A`, may pass it with an `A` and keeps the
   binding, narrowing only its field reads. No template narrowing is each instance's under
   substitution (keeping the binding at its hole refuses `if u is B { takeB(u) }` called with
-  `B | C`), so each instance's re-check decides the test. Inside a declaration holding such a test,
+  `B | C`), so each instance's re-check decides the test. On a hole, the test's then-face is
+  derived and answered at each pin by the concrete test's rule ([`hole-infer`](../hole-infer/README.md)). Inside a declaration holding such a test,
   or one nested in it (`compiler/check_elab_cap.vl:isTestedTyRecord`, for an `is` and a `match`
   type arm alike), no decision the template derives from a narrowing about which arms run is the
   program's (`compiler/check_elab_cap.vl:templateDecidesLiveness`): no arm is stamped dead, no

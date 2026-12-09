@@ -274,6 +274,7 @@ import {
 import {
   HD_ARMJ,
   HD_DISC,
+  HD_GIS,
   HD_GNOT,
   HD_HWR,
   hdKindIs,
@@ -5676,6 +5677,68 @@ function recFieldReadFacts(
   return 0
 }
 
+// Pushes the then-face of a record test `is chk` on a bare name holding hole `cur`: the derived
+// face (`HD_GIS`) and the tested record's field types on its field reads. False when it is none.
+function holeRecTestFace(
+  isPl: i32,
+  cur: i32,
+  chk: i32,
+  places: i32[],
+  tys: i32[],
+): boolean {
+  if !tyIsHole(cur) || chk < 0 || isPathKey(placeKeyOf(isPl)) { return false }
+  const ct = tyAt(chk)
+  if !(ct is TyObj) || tyHasTyVar(chk) || tyHasHole(chk) { return false }
+  const base = placeOf(isPl)
+  const face = mkDerivedHole(HD_GIS, "", -1, chk, cur)
+  if base < 0 || face < 0 { return false }
+  pushNarrowFact(isPl, face, places, tys)
+  let f = 0
+  while f < ct.objFieldNames.length {
+    const pt = placeWith(base, "." + ct.objFieldNames[f])
+    if pt >= 0 {
+      places.push(pt)
+      tys.push(ct.objFieldTypes[f])
+    }
+    f = f + 1
+  }
+  return true
+}
+
+// The type the then arm of `x is t` gives `x` held at closed type `cur` (spec N2.2): `never`
+// where no member can pass, the one member a record test passes by its fields' values, the
+// tested type where the value takes its storage, else `cur` without `null`.
+export function isThenFaceTy(cur: i32, t0: i32): i32 {
+  if cur < 0 || t0 < 0 { return t0 }
+  const ms: i32[] = []
+  flattenVariantsInto(cur, ms)
+  let any = false
+  for m in ms {
+    if tyTestMemberFit(m, t0) != TT_NONE { any = true }
+  }
+  if !any { return TY_NEVER }
+  const part = recPartFitArm(cur, t0)
+  if part >= 0 { return part }
+  let meet = litSetMeetTy(cur, t0)
+  if meet < 0 { meet = tyTestMeet(cur, t0) }
+  const t = if meet >= 0 { meet } else { t0 }
+  if meet < 0 && tyUnionCovers(t, cur) { return cur }
+  const nn = nonNullNarrowTy(cur)
+  const kept = if nn >= 0 { nn } else { cur }
+  if (
+    recIsFitsAcrossTags(cur, t)
+    || listIsFitsAcrossReps(cur, t)
+    || listIsFitsAcrossRecs(cur, t)
+    || listNarrowsElemsOnly(cur, t)
+  ) {
+    return kept
+  }
+  if recFitNarrowKeepsRep(cur, t) {
+    return if listFitNarrowKeepsRep(cur, t) { t } else { cur }
+  }
+  return kept
+}
+
 // Whether `t` names a string literal set, stored as an atom.
 function tyHasQuotedLitSet(t: i32): boolean {
   for lex in tyLitSetMemberLexes(t) {
@@ -6048,6 +6111,10 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
           pushNarrowFact(isPl, TY_NEVER, places, tys)
           return 0
         }
+        // A record test on a hole is decided per instance: the face is derived and answered at
+        // each pin as the concrete test answers it, and the tested record's field reads hold at
+        // every pin that passes (inst, tests decided per instance).
+        if holeRecTestFace(isPl, isCur, tIdx, places, tys) { return 0 }
         // A record test only one union member may pass by its fields' values narrows to that
         // member, the arm its minted check unboxes (`recPartFitBuild`, D4089).
         const partArm = recPartFitArm(isCur, tIdx)
