@@ -1,5 +1,5 @@
 // `inst_delivered.vl` — the type a value is delivered at: the parameter the call holding it hands
-// it to, read under the instance that call reaches. The elaboration's template reader asks it
+// it to, read agreed over the instances that call reaches. The elaboration's template reader asks it
 // through `elabDeliveredHook` (`inst_delivered_state.vl`), which `instDeliveredInstall` sets
 // before each run.
 
@@ -11,7 +11,6 @@ import { TyFunc, tyAt, tyHasHole } from "./check_types"
 import { elabTyAtPath } from "./elab_slot"
 import {
   ekDecl,
-  elabCallKeyAt,
   elabCallOwnerOf,
   elabGenTyOf,
   elabPathTo,
@@ -20,8 +19,10 @@ import {
   elabTplTyAt,
   litTyUnfixed,
 } from "./emit_elab"
+import { instCallReachFull } from "./inst_call_reach"
 import { elabDeliveredHook } from "./inst_delivered_state"
 import { nodeSrcOf } from "./symbols"
+import { tySameSealed } from "./emit_ty_seal"
 
 // Installs the delivered-type reader into the elaboration; the driver calls it before each run.
 export function instDeliveredInstall() {
@@ -52,24 +53,40 @@ function instDeliveredAt(ix: i32, k: i32, fnIx: i32): i32 {
     i = i + 1
   }
   if i >= cn.callArgs.length { return -1 }
-  const kc = elabCallKeyAt(c, k)
-  const dn = if kc >= 0 { nodeAt(ekDecl[kc]) } else { null }
-  let pt0 = -1
-  let b = -1
-  if dn is FuncDecl {
-    if i >= dn.fnParams.length { return -1 }
-    const p = dn.fnParams[i]
-    b = elabRepBindingOf(kc, p)
-    pt0 = if b >= 0 { b } else { elabSubstOpen(elabGenTyOf(p), kc) }
-  } else if kc < 0 && litTyUnfixed(x) {
-    const ct = elabTplTyAt(parenPeelIx(cn.callFn), fnIx)
-    const cf = if ct >= 0 && elabTyClosed(ct) && !tyHasHole(ct) { tyAt(ct) } else { null }
-    if !(cf is TyFunc) || i >= cf.fnParamTypes.length { return -1 }
-    pt0 = cf.fnParamTypes[i]
-  } else {
-    return -1
+  const reach = instCallReachFull(c, k)
+  if reach.length > 0 {
+    // Where the call reaches several instances, the one parameter type they agree on.
+    let t = -1
+    for kc in reach {
+      const q = instDeliveredIn(kc, i, path)
+      if q < 0 || t >= 0 && !tySameSealed(t, q) { return -1 }
+      t = q
+    }
+    return t
   }
+  if !litTyUnfixed(x) { return -1 }
+  const ct = elabTplTyAt(parenPeelIx(cn.callFn), fnIx)
+  const cf = if ct >= 0 && elabTyClosed(ct) && !tyHasHole(ct) { tyAt(ct) } else { null }
+  if !(cf is TyFunc) || i >= cf.fnParamTypes.length { return -1 }
+  return instDeliveredShut(cf.fnParamTypes[i], path, false)
+}
+
+// Parameter `i` of instance `kc` at `path` within it, where it closes given the tag decision; -1 otherwise.
+function instDeliveredIn(kc: i32, i: i32, path: string[]): i32 {
+  const dn = nodeAt(ekDecl[kc])
+  if !(dn is FuncDecl) || i >= dn.fnParams.length { return -1 }
+  const p = dn.fnParams[i]
+  const b = elabRepBindingOf(kc, p)
+  return instDeliveredShut(
+    if b >= 0 { b } else { elabSubstOpen(elabGenTyOf(p), kc) },
+    path,
+    b >= 0,
+  )
+}
+
+// Type `pt0` at `path`, where it closes (a rep binding `bound` need not) given the tag decision.
+function instDeliveredShut(pt0: i32, path: string[], bound: boolean): i32 {
   const pt = if path.length == 0 { pt0 } else { elabTyAtPath(pt0, path) }
-  const shut = pt >= 0 && (b >= 0 || elabTyClosed(pt)) && !tyHasHole(pt)
+  const shut = pt >= 0 && (bound || elabTyClosed(pt)) && !tyHasHole(pt)
   return if shut || tyClosedGivenTags(pt) { pt } else { -1 }
 }

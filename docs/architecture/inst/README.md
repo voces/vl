@@ -36,8 +36,10 @@ define an instance.
   it reads take the variables that call instantiates from the instance it reaches, and the
   enclosing frame's key binds what remains. A variable the frame's key chain already binds stays
   the frame's: a call of a declaration that chain instances (recursion, or a call back to an
-  enclosing declaration) rebinds nothing. A call whose template type is open is the result of
-  the instance it reaches. A call parameter the instance it reaches leaves open only by function
+  enclosing declaration) rebinds nothing. A call through a value binds variables only where it
+  reaches one instance; its positions are read agreed over its reach. A call whose template type
+  is open is the result of the instance it reaches; where it reaches several, their agreed result
+  when that is closed, since an open one names no instance's holes and is left to the credit read. A call parameter the instance it reaches leaves open only by function
   values no instance reaches is the type its argument is built at (`eplValueTy`: the class of the
   place the argument's value is yielded from), so a value a storage place holds takes that place's
   type; an uncalled function leaf the class reaches is built at its default (`elabHoleFnClosed`,
@@ -77,7 +79,7 @@ define an instance.
   root hole a direct child is typed at binds to that child's read, where every such child agrees
   (`compiler/emit_elab.vl:elabSeededAt`). Where neither closes it, an argument, or a literal no
   item fixes nested in a literal argument, is read at the parameter it is delivered to, at its place in that type:
-  under the instance its call reaches, else, for such a literal in a call that reaches none (through
+  under the instances its call reaches, where they agree, else, for such a literal in a call that reaches none (through
   a value of a declared signature), the callee's own type in the frame (`compiler/inst_delivered.vl:instDeliveredAt`),
   when that type is closed given the tag decision (`compiler/check_fn_tag_facts.vl:tyClosedGivenTags`): a tagged
   set's value is its member's id whatever closes its signature. The template's own type, left open
@@ -157,8 +159,17 @@ diagnostics, reported under the gate its re-check's are.
     linked by `compiler/check_calls.vl:lambdaHoleDstLink`) binds what that instance closes the
     destination's parameter to, where it closes to a function type; elsewhere the lambda's own
     call demands key it (gap below).
-  - `compiler/emit_elab.vl:elabCallInstFrom` (from `elabCallKeys`) and `elabValCalls`: the
-    instance a call reaches from a frame's key, which binds the variables that call seeds.
+  - `compiler/inst_call_reach.vl:instCallReachAt`: the instances a call reaches from a frame's key, one
+    per declaration where they bind alike, read from four recorded sources: a call by name's keyed
+    callee (`elabCallInstFrom`, from `elabCallKeys`); a tagged set's arms' recorded instances; the
+    value calls the frame ran (`elabValCalls`) and the call's own keys there; at the root, the
+    instances its row's rep keyed (`instRepRowReach`). Per declaration the first source that gives
+    one wins, in the order arms, the call's own latest key, value calls, rep rows. Agreed reads take
+    the reach only where it holds every function the callee's type at the frame may hold
+    (`instCallReachFull`): a reach missing a member answers for that member alone. The
+    elaboration reads it through `compiler/inst_call_reach_state.vl`'s hook. `elabCallKeyAt` is its singleton, which binds
+    the variables that call seeds; `elabCallParamBoundTy` filters it by
+    declaration; `compiler/inst_delivered.vl:instDeliveredAt` and the call-result arm of `elabTplTyAt` read it agreed at position.
   - `compiler/inst_ret_credits.vl:elabReturnCredits`: a lambda an open function's instance returns,
     keyed under that instance at the pins a call through the returned value gives its holes (the
     value read directly or through a binding nothing reassigns), at each instance of the function
@@ -267,6 +278,25 @@ Partial: one reader exists. On the integration branch `claude/integ-subst` (#124
 read (`elabNodeTyAt`) answers from substitution, except where the template's type is not every
 instance's (legacy below); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
+- Two delivery reads do not go through the reach. A literal no item fixes, in a call that
+  reaches no instance, is read at the callee's own closed type (`instDeliveredAt`). A call whose
+  value is a generic function its instances leave open is decided at the type its destination, or
+  the calls through its `const`, give (`elabCapValueTy`); the elaboration banks that type,
+  but the substitution read does not consult it. Removed by recording both as reach sources.
+- A call through a tagged set also has a value-call instance per member, which the reach drops for
+  a declaration its arms give (`instCallReachAt`). Removed when the value-call recorder records no
+  call whose arms are tagged, making the reach a plain union.
+- Per declaration the reach prefers the call's own latest key to the value calls the frame ran, because
+  a superseded value-call instance would make `elabCallParamBoundTy` answer none. Removed when
+  `elabValCalls` records only a call's latest instance per declaration.
+- The functions a callee may hold are read three ways: the arm filter in `instCallReachAt` (the
+  template's tag members), `instCallReachFull` (the callee's type at the frame, its function ids and
+  tag members) and the member-count guard in `elabCallKeyAt`. Removed by one producer of the
+  callee's members at a frame that all three read, `elabCallKeyAt` becoming the full reach's singleton.
+- Three readers still answer the instance a call reaches without the reach: `elabWalkKeyOf`
+  (`elabCallInstFrom`, then `elabValCallInst`), `eplCallTargets` (`eplCallTarget`, then the arms,
+  then every instance) and the value-call read in the walk's call binding (`elabValCallInst`).
+  Removed by moving each onto `instCallReachAt`, filtered by declaration.
 - A call keyed at an open instance whose closed refinements are reached only through
   `elabKeyRefines` (a helper handed an un-annotated map at the root is keyed at the open instance, and the closed one at the type the map is read at is keyed by no call) reads
   its parameter from the argument's place (`eplValueTy`). Removed when the call is keyed at the
