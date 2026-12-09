@@ -40,9 +40,8 @@ define an instance.
   the instance it reaches. A call parameter the instance it reaches leaves open only by function
   values no instance reaches is the type its argument is built at (`eplValueTy`: the class of the
   place the argument's value is yielded from), so a value a storage place holds takes that place's
-  type; a function value no instance reaches is its declaration's one instance where it has exactly one
-  (a generic's or a hole function's), else an uncalled leaf the class reaches is built at its
-  default (`elabHoleFnClosed`, T9.5). A parameter open for any other reason (a function set) is left to mono: building a
+  type; an uncalled function leaf the class reaches is built at its default (`elabHoleFnClosed`,
+  T9.5). A parameter open for any other reason (a function set) is left to mono: building a
   set-holding literal at its class's type loses the set. A storage-parametric declaration's readonly function-list parameter
   `i` is typed in its body at `readonly $E[]`, where `$E` is a type variable of the body bounded by
   the declared element. The checker decides every use of a `$E` value at that bound: the
