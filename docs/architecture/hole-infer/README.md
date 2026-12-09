@@ -124,7 +124,9 @@ each may only fall against the change's measured base (`scripts/arch-ratchets-ch
 ## Prevents by construction
 
 A hole parameter whose type depends on which reader asked, in what order, or under which quiet
-re-check. A check that does not end on a recursion whose bindings grow.
+re-check. A check that does not end on a recursion whose bindings grow. An index read or store
+through a hole whose pin is indexed answering no type, or another type than the concrete index
+site at that receiver.
 
 ## Status and gaps
 
@@ -186,7 +188,11 @@ derivation.
   is only `null` is `null` (`compiler/check_relate_core.vl:optFieldAtPin`), as is a call off it,
   and its call result otherwise (`compiler/check_relate_core.vl:optCallPinRet`) is the pinned
   function's return, nullable where the receiver's pin admits `null`,
-  beside the checker's own test of the receiver and the landing slot. `gnotDeadAtPin` drops an arm's diagnostics by the
+  beside the checker's own test of the receiver and the landing slot. `HD_ELEM` and `HD_ELEMV`
+  read one answer (`compiler/check_relate_core.vl:pinIndexTy`), the concrete index rule at every
+  index-shaped pin, a declared `"[]"` / `"[]="` through the checker's own resolver and slot
+  (`opSelfFnKeyFor`, `opIdxSlotTy`); their rows are shared per base, so the mint's site scopes
+  the operator's module and binds a key-generic operator's key as the newest mint's. `gnotDeadAtPin` drops an arm's diagnostics by the
   template's wider rule (every variant passes the test), while the arm's type reads the
   instance's (`elseFaceEmpty`), since an empty list passes every list test. Removed by INST I3,
   where the instance reads the template's answer.
