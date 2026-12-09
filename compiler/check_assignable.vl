@@ -95,6 +95,7 @@ import {
   addNode,
   adoptNodeTok,
   arenaSetNode,
+  fnDeclIsOpenAt,
   fnHasHoleParam,
   i32ToStr,
   letNameAt,
@@ -1665,8 +1666,8 @@ export function instAllocBound(fn: i32, ix: i32, names: string[], tys: i32[]) {
   return 0
 }
 
-// Binds in call `ix`'s row every allocation entry of its callee, onto `outN`/`outT` too: a copy its
-// solve leaves open is an allocation of the frame holding the call (`instAllocsOf`), which its key solves.
+// Binds in call `ix`'s row each allocation entry its solve closed, onto `outN`/`outT` too, and in a
+// template frame each it leaves open, which is that frame's allocation (`instAllocsOf`) its key solves.
 export function instAllocSolvedNote(
   fn: i32,
   ix: i32,
@@ -1675,13 +1676,16 @@ export function instAllocSolvedNote(
 ) {
   const fr = instFreshOf(fn, ix)
   let i = 0
+  const lifts = instFrameLifts(curFnDeclIx)
   while i < fr.names.length {
-    outN.push(fr.names[i])
-    outT.push(fr.tys[i])
-    if elabCapLive() {
-      if elabCapOn { elabCallBindSet(ix, fr.names[i], fr.tys[i]) }
-    } else if !inferQuiet {
-      callBindAdd(ix, fr.names[i], fr.tys[i])
+    if lifts || (!instCopyUnpinned(fr.tys[i]) && !tyHasHole(fr.tys[i])) {
+      outN.push(fr.names[i])
+      outT.push(fr.tys[i])
+      if elabCapLive() {
+        if elabCapOn { elabCallBindSet(ix, fr.names[i], fr.tys[i]) }
+      } else if !inferQuiet {
+        callBindAdd(ix, fr.names[i], fr.tys[i])
+      }
     }
     i = i + 1
   }
@@ -1733,6 +1737,8 @@ function instCopyUnpinned(c: i32): boolean {
   const t = tyAt(c)
   if t is TyArray { return tyElemOpen(t) }
   if t is TyMap { return tyKeyOpen(t) || tyValOpen(t) }
+  // Every other kind (scalar, record, function, union, nullable, type variable) has no slot a
+  // delivery pins.
   return false
 }
 
@@ -1826,6 +1832,17 @@ export function instChainAllocEntries(
   return true
 }
 
+// Whether declaration `d`'s frame keys the copies its calls leave open: a template's, or a frame
+// nested in one, does, since each instance solves them; any other frame reads the callee's template.
+function instFrameLifts(d: i32): boolean {
+  let e = d
+  while e >= 0 && e < P.nodes.length {
+    if fnDeclIsOpenAt(e) { return true }
+    e = cwEnclosingFnOf(e)
+  }
+  return false
+}
+
 // Whether declaration `fn` is the frame being checked or encloses it.
 function instInFrameChain(fn: i32): boolean {
   let e = curFnDeclIx
@@ -1844,6 +1861,7 @@ function instAllocsOf(fn: i32, out: InstFresh): boolean {
   const f = nodeAt(fn)
   if !(f is FuncDecl) { return true }
   const own = instFrameNodes(f)
+  const lifts = instFrameLifts(fn)
   const held: i32[] = []
   for ix in own {
     const n = nodeAt(ix)
@@ -1862,7 +1880,7 @@ function instAllocsOf(fn: i32, out: InstFresh): boolean {
       out.names.push(instAllocEntryName(ix))
       out.tys.push(nodeTyIxOf(ix))
     }
-    const cf = instFreshByCall.get(i32ToStr(ix))
+    const cf = if lifts { instFreshByCall.get(i32ToStr(ix)) } else { null }
     if cf != null {
       let k = 0
       while k < cf.names.length {

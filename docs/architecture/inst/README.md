@@ -25,10 +25,12 @@ define an instance.
   entry `$al.<node>` to a copy only that call's deliveries pin
   (`compiler/check_assignable.vl:instAllocBound`), and substitution reads the entry where the
   template's type is that allocation's, as it reads a type variable's binding. A call an instance
-  makes gets its own copy. The row binds every entry. A copy its call leaves with an unpinned slot
-  is an allocation of the frame holding the call (`$al.<call>.<node>`), so the frame's key carries
-  its entry and each call of the frame solves it apart; a call of a declaration on the frame's
-  chain binds each entry to the frame's own, which the enclosing key substitutes.
+  makes gets its own copy. In a template's frame, or one nested in a template, the row binds every
+  entry: a copy its call leaves with an unpinned slot is an allocation of that frame
+  (`$al.<call>.<node>`), so the frame's key carries its entry and each call of the frame solves it
+  apart. Elsewhere the row binds an entry once the call's solve closes the copy. A call of a
+  declaration on the frame's chain binds each entry to the frame's own, which the enclosing key
+  substitutes.
 - **A union under substitution.** A union's join mark is written only by the join that formed
   it and records that join's rule (1 re-folds its members at each instance, 2 keeps them apart);
   a union no join formed, a declared type or its substitution, carries none. Substitution re-joins
@@ -326,7 +328,7 @@ instance's (legacy below); its open work list is
   argument or a call's argument. A returned one stays the template's, which no call pins, through
   a callee no declaration names (`CSTR_NODECL`), whose copy belongs at the value read, and to a
   hole lambda its result is handed to, whose parameter is solved at the template's copy rather
-  than the lifted entry (D19019). Removed when the value read takes its copy and the lambda's
+  than the lifted entry. Removed when the value read takes its copy and the lambda's
   parameter reads the lifted entry.
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
   `==` or `!=` test, a `match` arm, a write's re-narrowing or a list-union rewrite types is read by
