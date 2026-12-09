@@ -15,9 +15,16 @@ import {
   arrowSitesKeep,
   arrowSitesKept,
 } from "./check_arrow"
-import { HD_RET, hdAlt, hdKidsOfBase, hdKind, hdRowOf } from "./check_hole_pins"
+import {
+  HD_RET,
+  hdAlt,
+  hdInner,
+  hdKidsOfBase,
+  hdKind,
+  hdRowOf,
+} from "./check_hole_pins"
 import { nodeTyIxOf } from "./check_node_tys"
-import { TyVar, tyAt } from "./check_types"
+import { T, TyFunc, TyVar, tyAt } from "./check_types"
 import { substTyDeepOf } from "./check_relate_core"
 import { i32ListHas } from "./listutil"
 
@@ -40,7 +47,9 @@ export function arrowResultSites(pt: i32, decl: i32): ArrowSite[] {
     const site = if row >= 0 && hdKind[row] == HD_RET { hdAlt[row] } else { -1 }
     if kv is TyVar && site >= 0 && site < P.nodes.length {
       const c = nodeAt(site)
-      if c is Call { out.push(arrowSiteOf(kv.tvName, site, c, decl)) }
+      if c is Call {
+        out.push(arrowSiteOf(kv.tvName, site, c, hdInner[row], decl))
+      }
     } else if kv is TyVar && row >= 0 && hdKind[row] == HD_RET && site < 0 {
       out.push(
         {
@@ -57,14 +66,28 @@ export function arrowResultSites(pt: i32, decl: i32): ArrowSite[] {
   return out
 }
 
-// Hole `name` called at `site` (`c`), from `decl`'s rows. A row a function nested in `decl` makes
-// stands in for the rows `decl` makes through that function, whose argument types are re-derived
-// from its call rather than read from the row, which holds its parameters' join.
-function arrowSiteOf(name: string, site: i32, c: Call, decl: i32): ArrowSite {
+// Hole `name` called at `site` (`c`) at argument arrow `shape`, from `decl`'s rows. A row a
+// function nested in `decl` makes stands in for the rows `decl` makes through that function, whose
+// argument types are re-derived from its call rather than read from the row, which holds its
+// parameters' join.
+function arrowSiteOf(
+  name: string,
+  site: i32,
+  c: Call,
+  shape: i32,
+  decl: i32,
+): ArrowSite {
   const own: i32[] = []
-  for a in c.callArgs { own.push(arrowTyAt(a)) }
+  const sf = if shape >= 0 && shape < T.tys.length { tyAt(shape) } else { null }
+  if sf is TyFunc {
+    for p in sf.fnParamTypes { own.push(p) }
+  } else {
+    for a in c.callArgs { own.push(arrowTyAt(a)) }
+  }
   const inner: i32[] = []
-  let gives = false
+  // A shape over a lambda's own parameter is one variable per call of the lambda, so the rows'
+  // shapes, given per outer call, are other variables.
+  let gives = sf is TyFunc && arrowNamesLamParam(shape)
   for r in arrowRowsAt(site) {
     const fns = arrowFnsOf(r)
     if fns[0] != decl && i32ListHas(fns, decl) {
@@ -164,3 +187,16 @@ function arrowSubstParams(ts: i32[], f: i32, call: i32): i32[] {
 // Node `ix`'s template type: the arrow solve's one read of the checker's type column, so INST's
 // single reader replaces this call alone.
 export function arrowTyAt(ix: i32): i32 { return nodeTyIxOf(ix) }
+
+// Whether argument arrow `shape` names, as an argument, a parameter hole of an anonymous lambda.
+function arrowNamesLamParam(shape: i32): boolean {
+  const f = tyAt(shape)
+  if !(f is TyFunc) { return false }
+  for p in f.fnParamTypes {
+    const pv = if p >= 0 && p < T.tys.length { tyAt(p) } else { null }
+    if pv is TyVar && pv.tvName.length > 3 && pv.tvName.slice(0, 3) == "?#L" {
+      return true
+    }
+  }
+  return false
+}

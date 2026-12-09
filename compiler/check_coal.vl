@@ -54,12 +54,14 @@ import { rcoal } from "./check_state"
 import {
   T,
   TY_ERR,
+  TyFunc,
   TyNullable,
   TyUnion,
   TyVar,
   demangleMsg,
   primNameStr,
   tyAt,
+  tyEqSameHoles,
   tyHasHole,
   tyIsHole,
   tyToStrUser,
@@ -99,6 +101,8 @@ import {
   hdInner,
   hdKidsOfBase,
   hdKind,
+  hdRetMinted,
+  hdRetShapes,
   hdRowOfTy,
 } from "./check_hole_pins"
 import { tyVarOwnerOf } from "./check_types"
@@ -442,7 +446,7 @@ export function hdFldName(field: string, baseName: string): string {
 // The hole NAME a derivation renders to. This is the one direction that stays
 // stringly: the name is the hole's IDENTITY — generic bindings, demanded shapes,
 // array demands and alternative rows are all keyed by it — and rendering a type is
-// allowed. Nothing parses it back.
+// allowed. Only the declaring parameter is read back off it (`elabHoleDeclOf`).
 function hdRenderName(
   kind: i32,
   field: string,
@@ -454,7 +458,11 @@ function hdRenderName(
   if kind == HD_FLD { return hdFldName(field, baseName) }
   // A call's result is one hole per call site (`alt`), so two shapes of one callee are two
   // variables an instance key can bind apart (L2 §2.2: one arrow bound per call shape).
-  if kind == HD_RET { return "?ret@" + i32ToStr(alt) + "." + baseName }
+  // A call's argument arrow rides it too (`inner`), so the call read at two argument types is
+  // two variables and at one type the same one (L2 §2.2).
+  if kind == HD_RET {
+    return "?ret@" + i32ToStr(alt) + "." + hdCallShapeKey(alt, inner) + baseName
+  }
   if kind == HD_ELEM { return "?elem." + baseName }
   if kind == HD_ELEMV { return "?elemv." + baseName }
   if kind == HD_ITER1 { return "?it1." + baseName }
@@ -534,6 +542,22 @@ function hdRenderName(
     + baseName
 }
 
+// The name key of call `alt`'s argument arrow `inner`: its shape's id among the arrows of the call's
+// rows, equal shapes (`tyEqSameHoles`) sharing one; "" without an arrow.
+function hdCallShapeKey(alt: i32, inner: i32): string {
+  if inner < 0 || inner >= T.tys.length || !(tyAt(inner) is TyFunc) {
+    return ""
+  }
+  const reps = hdRetShapes.get(alt) ?? []
+  let k = 0
+  while k < reps.length && !tyEqSameHoles(reps[k], inner) { k = k + 1 }
+  if k == reps.length {
+    reps.push(inner)
+    hdRetShapes.set(alt, reps)
+  }
+  return "s" + i32ToStr(k) + "."
+}
+
 // MINT a derived hole: a fresh `TyVar` plus the derivation row that says what it
 // derives. `base` must be a hole (every derivation reads off one); -1 when it is
 // not, which every caller treats as "no derived hole here".
@@ -578,10 +602,14 @@ export function hdMint(
   if base < 0 { return -1 }
   const bt = tyAt(base)
   if !(bt is TyVar) { return -1 }
-  const ix = mkTyVarOwned(
-    hdRenderName(kind, field, inner, alt, adopts, bt.tvName),
-    tyVarOwnerOf(base),
-  )
+  const nm = hdRenderName(kind, field, inner, alt, adopts, bt.tvName)
+  const mk = nm + ":" + i32ToStr(base)
+  if kind == HD_RET && inner >= 0 {
+    const had = hdRetMinted.get(mk)
+    if had != null { return had }
+  }
+  const ix = mkTyVarOwned(nm, tyVarOwnerOf(base))
+  if kind == HD_RET && inner >= 0 { hdRetMinted.set(mk, ix) }
   const row = hdKind.length
   hdKind.push(kind)
   hdField.push(field)

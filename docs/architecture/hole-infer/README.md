@@ -18,8 +18,9 @@ of its holes.
    statement that calls it, so its bounds exist before any call reads them. Inside one component
    the members share monomorphic variables; the component generalises when it closes.
 2. **Body check, once.** Each operation on a hole appends a **bound** to its owner's interface
-   instead of judging the hole: a row read or write, a call through it (an arrow bound per call
-   shape), a container demand, an operator, a lower bound from a write, a narrowing, a deferred
+   instead of judging the hole: a row read or write, a call through it (its result hole carries the call's
+   argument arrow, so every binding, the template's included, reads one variable per argument
+   shape; a callee that is itself a call's result moves with its own call's arrow), a container demand, an operator, a lower bound from a write, a narrowing, a deferred
    member resolution, a nested generic instantiation. A type parameter, written or a hole, handed to
    a bounded parameter of another generic carries that bound the same way: the nested call is
    re-checked at each instance (`compiler/check_call_bounds.vl:checkBoundsAtCall`), and only a parameter
@@ -98,6 +99,8 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_calls.vl:callFtyPinCstrs`: validates a call's pins against the callee's
     bounds and answers the substituted return.
   - The [`inst`](../inst/README.md) mechanism, which keys instances by the solved instantiation.
+  - `compiler/check_arrow_shapes.vl:arrowResultSites` and `arrowSiteOf`: the arrow solve's sites,
+    each a hole call's result at the argument arrow its row carries.
   - `compiler/check_fn_decl.vl:lateLetTy`: a lambda binding read before its statement runs (its
     own body, a sibling's) reads the lambda's signature, its holes included, as a letrec.
   - The pending null-hole rows: a `?.` read (`opPend*`) or a `??` left operand (`chPend*`) typed
@@ -126,7 +129,8 @@ each may only fall against the change's measured base (`scripts/arch-ratchets-ch
 A hole parameter whose type depends on which reader asked, in what order, or under which quiet
 re-check. A check that does not end on a recursion whose bindings grow. An index read or store
 through a hole whose pin is indexed answering no type, or another type than the concrete index
-site at that receiver.
+site at that receiver. A call through a hole read at two argument shapes, as a lambda forwarding its
+parameter to it is, typed at one result variable.
 
 ## Status and gaps
 
@@ -134,6 +138,24 @@ Partial: the scheme, the callee-first order and the one solver walk exist, but o
 still answer part of a hole's type.
 - Legacy: per-position `hole*` judges in the relate and fit rules accept, refuse or pin a delivery
   that meets a hole, beside the scheme; removed by L2 S5.
+- A derived hole other than a call's result whose side input is a type (`HD_COAL`, `HD_COALD`,
+  `HD_ARMJ`, `HD_LITW`, `HD_TVW`, `HD_DISC`) keeps the template's variable under a binding that
+  moves that input but leaves its base open; the call's result re-mints at the moved shape
+  (`compiler/check_relate_core.vl:holeCallShapeMoved`). Removed when the re-mint covers every
+  kind's side inputs (L2 S5).
+- The arrow solve (`compiler/check_arrow_shapes.vl:arrowSiteOf`) reads a call's argument arrow at
+  the template's shape, so a closure returned two calls deep has its parameter demands read at one
+  shape for every binding; removed when the arrow solve reads the row moved under the binding
+  (L2 S5).
+- Co-producers of a hole call's arguments or result beside its row's arrow:
+  `compiler/check_relate_core.vl:holeCallNodeTy` and `holeLamBind` (a lambda argument, read off
+  its node), `holeCallArgTy`'s node fallback (a map member call's result row,
+  `compiler/check_member_call.vl:checkMemberCallNode`, is minted with no arrow, so its arguments are read
+  off the nodes and two argument shapes share one variable) and
+  `compiler/emit_elab.vl:elabRetHoleRecGate` (the re-check record ahead of substitution); the
+  member-call fallback goes when that row is minted with its arrow, the rest by INST I3. A lambda
+  delivered at a hole (`check_calls.vl:lambdaHoleDstLink`) also mints `HD_RET`, with no call and no
+  arrow, outside step 2's claim.
 - Legacy: a quiet body probe solves a top-level hole from its first concrete destination
   (`compiler/check_fn_decl.vl:solveUnannotParams`); removed by L2 S7.
 - A literal's width is a derived hole only where the shared adoption writer
