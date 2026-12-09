@@ -51,7 +51,10 @@
 #
 # --optimized: after the fixpoint is placed, keep it at build/vl-compiler.fixpoint.wasm and make
 # the WORKING seed its published form (scripts/optimize-seed.sh: binaryen 130 `-O`, inlining off,
-# refused unless it compiles the compiler back to the fixpoint byte for byte). A marker
+# refused unless it compiles the compiler back to the fixpoint byte for byte). With
+# --prove-fixpoint each rung past the first compiles with the optimized form of its input, so the
+# rung that closes the ladder is that back-compile; CI's `seed-fixpoint` job proves the plain
+# `compile(fixpoint) == fixpoint` beside the run (proof-latency-2026-12.md §7 item 5). A marker
 # `<seed>.optimized` names the fixpoint and its hash; every tool that measures the seed itself
 # reads the fixpoint through scripts/fixpoint-seed.sh. CI and the gate jobs refresh this way, where
 # many compiles follow one refresh; the local edit-refresh-run loop stays plain
@@ -240,10 +243,36 @@ fi
 SHIP="$WORK/next.wasm"
 if [ "$PROVE" = 0 ]; then fuel_warm "$SHIP" next; fi
 
+# With --optimized, the seed a rung compiles with: the optimized form of <wasm>, kept in $WORK and
+# printed, so the rung that closes the ladder has also compiled the compiler back from it.
+rung_seed() {
+  if [ "$OPTIMIZED" = 1 ]; then
+    local o="$WORK/opt-$(basename "$1")"
+    if [ ! -s "$o" ]; then
+      VL_WASM_OPT="$(scripts/fetch-binaryen.sh)/wasm-opt" VL="$VL" \
+        scripts/optimize-seed.sh --opt-only "$1" "$o" >&2 || return 1
+    fi
+    echo "$o"
+  else
+    echo "$1"
+  fi
+}
+# Record that the optimized form of fixpoint <wasm> compiled the compiler back to it.
+PROVEN_OPT=""
+proven_opt() {
+  if [ "$OPTIMIZED" = 1 ]; then PROVEN_OPT="$WORK/opt-$(basename "$1")"; fi
+}
+
 if [ "$PROVE" = 1 ]; then
   echo "== fixpoint ladder: find the first self-reproducing stage =="
   if cmp -s "$WORK/next.wasm" "$SEEDFIX"; then
     echo "compile(seed) == seed — the seed IS the fixpoint (1 compile)"
+    # A derived seed that compiled to its own fixpoint is that fixpoint's back-compile, when
+    # optimizing the fixpoint again gives the seed's bytes.
+    if [ "$OPTIMIZED" = 1 ] && [ "$SEEDFIX" != "$SEED" ]; then
+      rung_seed "$SEEDFIX" > /dev/null || exit 1
+      if cmp -s "$WORK/opt-$(basename "$SEEDFIX")" "$SEED"; then proven_opt "$SEEDFIX"; fi
+    fi
     SHIP="$SEEDFIX"
     FUEL_RUNG=seed
   else
@@ -256,9 +285,11 @@ if [ "$PROVE" = 1 ]; then
     EARLY_WARM=$!
     fuel_warm "$WORK/next.wasm" next
     echo "== next compiles the compiler =="
-    "$VL" build compiler/entry.vl -o "$WORK/next2.wasm" --compiler "$WORK/next.wasm"
+    rs="$(rung_seed "$WORK/next.wasm")"
+    "$VL" build compiler/entry.vl -o "$WORK/next2.wasm" --compiler "$rs"
     if cmp -s "$WORK/next2.wasm" "$WORK/next.wasm"; then
       echo "compile(next) == next — next is the fixpoint (2 compiles)"
+      proven_opt "$WORK/next.wasm"
     else
       # The ship is now `next2` at best, so its tags are warmed beside the third compile.
       wait "$EARLY_WARM" || true
@@ -267,7 +298,8 @@ if [ "$PROVE" = 1 ]; then
       EARLY_WARM=$!
       fuel_warm "$WORK/next2.wasm" next2
       echo "== next2 compiles the compiler =="
-      "$VL" build compiler/entry.vl -o "$WORK/next3.wasm" --compiler "$WORK/next2.wasm"
+      rs="$(rung_seed "$WORK/next2.wasm")"
+      "$VL" build compiler/entry.vl -o "$WORK/next3.wasm" --compiler "$rs"
       if ! cmp "$WORK/next3.wasm" "$WORK/next2.wasm"; then
         echo "ERROR: NO FIXPOINT — compile(next2) != next2 even though next2 was" >&2
         echo "  compiled by a compiler built from current source. The compiler's" >&2
@@ -276,6 +308,7 @@ if [ "$PROVE" = 1 ]; then
         exit 1
       fi
       echo "compile(next2) == next2 — next2 is the fixpoint (3 compiles)"
+      proven_opt "$WORK/next2.wasm"
       SHIP="$WORK/next2.wasm"
       FUEL_RUNG=next2
     fi
@@ -335,7 +368,16 @@ fi
 if [ "$OPTIMIZED" = 1 ]; then
   cp "$OUT" "$FIX.refresh-tmp" && mv "$FIX.refresh-tmp" "$FIX"
   echo "== derive the working seed: the published form of the fixpoint =="
-  VL_WASM_OPT="$(scripts/fetch-binaryen.sh)/wasm-opt" VL="$VL" scripts/optimize-seed.sh "$FIX" "$WORK/optimized.wasm"
+  if [ -n "$PROVEN_OPT" ]; then
+    # The ladder's last rung compiled the compiler back to the fixpoint from this form.
+    printf 'print(6 * 7)\n' > "$WORK/hello42.vl"
+    out="$("$VL" run "$WORK/hello42.vl" --compiler "$PROVEN_OPT")"
+    [ "$out" = 42 ] || { echo "ERROR: the optimized seed prints '$out' for 6 * 7" >&2; exit 1; }
+    echo "compile($(basename "$PROVEN_OPT")) == fixpoint, proven by the ladder's last rung"
+    cp "$PROVEN_OPT" "$WORK/optimized.wasm"
+  else
+    VL_WASM_OPT="$(scripts/fetch-binaryen.sh)/wasm-opt" VL="$VL" scripts/optimize-seed.sh "$FIX" "$WORK/optimized.wasm"
+  fi
   printf '%s %s\n' "$(basename "$FIX")" "$(sha256sum "$FIX" | cut -d' ' -f1)" > "$OUT.optimized.refresh-tmp"
   mv "$OUT.optimized.refresh-tmp" "$OUT.optimized"
   cp "$WORK/optimized.wasm" "$OUT.refresh-tmp" && mv "$OUT.refresh-tmp" "$OUT"
