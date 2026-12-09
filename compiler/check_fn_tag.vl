@@ -937,15 +937,11 @@ function ftTryComposedWith(rootIx: i32, s: i32, calls: i32[]) {
   if fnTagSetIsTagged(s) { return 0 }
   ftUseArrow = true
   ftUseCompose = true
-  ftComposeFactRefused = false
   ftTryWith(rootIx, s, calls, arrowComposedFacts())
   ftUseCompose = false
   ftUseArrow = false
   if fnTagSetIsTagged(s) {
     for x in ftP.s { ftComposeDecided.push(x) }
-  } else if ftComposeFactRefused && !i32ListHas(ftComposeRefused, s) {
-    // Refused by the facts themselves, every call's in hand: the late decision must leave it too.
-    ftComposeRefused.push(s)
   }
   return 0
 }
@@ -954,15 +950,22 @@ function ftTryComposedWith(rootIx: i32, s: i32, calls: i32[]) {
 // facts (`ftComposeRefused`), or -1: two deciders reading one set differently.
 export function fnTagComposeSecondDecider(): i32 {
   for s in ftComposeRefused {
-    if fnTagSetIsTagged(s) { return s }
+    if fnTagSetIsTagged(s) && !fnTagCheckTaggedHas(s) { return s }
   }
   return -1
 }
 
-// Notes, during the composed retry, that a test reading the facts refused; false, for the caller.
-function ftComposeRefusal(): boolean {
-  if ftUseCompose { ftComposeFactRefused = true }
-  return false
+// Notes, during the composed retry, that set `s`'s plan refused on the facts with every call's in
+// hand, so the late decision must leave `s` too.
+function ftComposeRefusal(s: i32) {
+  if ftUseCompose && !i32ListHas(ftComposeRefused, s) { ftComposeRefused.push(s) }
+  return 0
+}
+
+// Whether a plan of members `ds` reads a call's arguments as evaluated once: a singleton's, after
+// the elaboration.
+function ftArgsOnce(ds: i32[], late: boolean): boolean {
+  return late && ds.length == 1
 }
 
 // Whether the decision tries set `s` from facts `mint`: a fact a call through a parameter or slot
@@ -2029,7 +2032,7 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
   }
   // One member's call evaluates its arguments once, so after the elaboration a singleton's
   // arguments may allocate.
-  const once = ftLate && ds.length == 1
+  const once = ftArgsOnce(ds, ftLate)
   // A written `let`'s type makes its members agree on each parameter, so a record literal
   // handed through it is built at one row whichever member runs.
   for c in calls {
@@ -2042,11 +2045,8 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
       ftFactSetOf(r) == s
       && !ftPlainArgsIn(ftFactCallOf(r), once, false, s)
     ) {
-      // The late decision reads a singleton's arguments as evaluated once; a refusal it would not
-      // make is not one the two deciders must share.
-      if ds.length > 1 || !ftPlainArgsIn(ftFactCallOf(r), true, false, s) {
-        ftComposeRefusal()
-      }
+      // Only a refusal the late decision's reading makes too is one the two deciders must share.
+      if !ftPlainArgsIn(ftFactCallOf(r), ftArgsOnce(ds, true), false, s) { ftComposeRefusal(s) }
       return false
     }
   }
@@ -5700,13 +5700,6 @@ function ftLateArgOfSet(c: Call, x: i32, s: i32): boolean {
     if !ftParamTakes(d, i, s) && !ftParamUnread(d, i) {
       // A parameter the set-binding rows bring `s` to, which composed calls reach yet none with
       // `s`, is the facts refusing; otherwise the facts are missing, not refusing.
-      if (
-        ftUseCompose
-        && arrowComposedTakesSets(d, i).length > 0
-        && i32ListHas(setBindSetsOf(d, i), s)
-      ) {
-        return ftComposeRefusal()
-      }
       return false
     }
   }
@@ -7833,8 +7826,6 @@ export let ftUseCompose = false
 export let ftComposeDecided: i32[] = []
 // The sets the composed retry refused on a test reading the facts (`ftComposeRefusal`).
 export let ftComposeRefused: i32[] = []
-// Whether the composed retry in progress met such a refusal.
-export let ftComposeFactRefused = false
 
 // Fact `r`'s set.
 function ftFactSetOf(r: i32): i32 {

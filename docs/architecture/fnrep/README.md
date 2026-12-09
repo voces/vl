@@ -101,8 +101,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     set the composed facts name and leave closed, whose members are not all closed functions, and
     that has two members or more, or one member and either of two producer facts: called through a
     field or element of a hole parameter, which each caller's binding decides (`arrowComposedPerCaller`;
-    a parameter whose type names a type parameter joins it once its declared type is what the
-    root reads), or called at two
+    a parameter whose type names a type parameter joins it once a call through a field of an
+    `is`-narrowed width parameter has a dispatch over the field's decided storage, which
+    `compiler/ir_build.vl:nonBuiltinMethodRhs` lacks), or called at two
     signatures through a parameter (`arrowComposedMultiPar`).
 
 ## Entry points
@@ -129,9 +130,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   its instance key, call and set, with the same member results, or the build fails as an internal
   error.
 - `compiler/check_fn_tag.vl:fnTagComposeSecondDecider`: a set the check's composed retry refused
-  on a test reading the facts, which the decision after the elaboration's reading refuses too, may
-  not be tagged by that decision, or the build fails as an internal error. A refusal where the facts
-  do not reach a call's callee is the facts missing, and leaves the set to that decision.
+  because a call's arguments are not plain at the late decision's reading too (`ftPlainArgsIn`,
+  read through the one `once` rule `ftArgsOnce`) may not be tagged by the decision after the
+  elaboration, or the build fails as an internal error.
 - `scripts/fnrep-flip-check.sh` runs every `@run` case with the decision on and off and fails on
   any difference outside `scripts/fnrep-shadow/flip-allow.txt`.
 - `scripts/fnrep-holds-check.sh` ratchets held classes by reason against the change's base; `scripts/late-demands.vl` ratchets late tag rows; and
@@ -174,6 +175,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: a set handed to a parameter that the composed facts do not own is asked again as the
   check's retry with no call facts (`compiler/check_fn_tag.vl:ftTry`), a co-decider no verifier
   holds to facts, open sets included; deleted with R3b's completion.
+- A set the composed retry refused on any other test (a member unseen at the arms, a hand-back, a
+  literal handed to a hole parameter, a parameter taking no composed set, a multi-signature value
+  site), or because the facts do not reach a call's callee, may be tagged by the decision after the
+  elaboration unchecked; removed by R3, which deletes that decision.
 - The verifier holds only the calls a mint route records: a call through a holder of a set with a
   lambda member, through a binding written more than once, or at arguments that do not close is
   not held to the composed facts; the decision after the elaboration still builds its arms.
