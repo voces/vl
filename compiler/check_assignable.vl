@@ -1704,6 +1704,36 @@ export function instAllocSolvedNote(
   return 0
 }
 
+// `vTys` with each closed allocation copy an un-annotated function read by name among `args` took at
+// its delivery (`holeDeclCstrsBind`) substituted: the value that read is.
+export function instValueReadAllocs(args: i32[], vTys: i32[]) {
+  const nm: string[] = []
+  const ty: i32[] = []
+  for a0 in args {
+    const a = parenPeelIx(a0)
+    const ck = i32ToStr(a)
+      + (if elabCapLive() { "@" + i32ToStr(elabCapKey) } else { "" })
+    const fr = if a >= 0 && nodeAt(a) is Ident { instFreshByCall.get(ck) } else { null }
+    if fr != null {
+      let i = 0
+      while i < fr.names.length {
+        if strListIndexOf(nm, fr.names[i]) < 0 && !instCopyUnpinned(fr.tys[i]) {
+          nm.push(fr.names[i])
+          ty.push(fr.tys[i])
+        }
+        i = i + 1
+      }
+    }
+  }
+  if nm.length == 0 { return 0 }
+  let k = 0
+  while k < vTys.length {
+    vTys[k] = substTyDeep(vTys[k], nm, ty)
+    k = k + 1
+  }
+  return 0
+}
+
 // A call's result: its declared return `retTy` under the call's bindings `names`/`tys` and the
 // allocation entries its row bound (`instAllocSolvedNote`), as its instance builds the value.
 export function callResultTyAt(
@@ -1985,7 +2015,7 @@ function instAllocsOf(fn: i32, out: InstFresh): boolean {
   }
   let k = 0
   while k < out.names.length {
-    instAllocNameNote(out.tys[k], out.names[k])
+    instAllocNameNote(out.tys[k], out.names[k], fn)
     k = k + 1
   }
   return true
@@ -2460,8 +2490,12 @@ export function holeDeclCstrsBind(
     substCtxNest(ctx0, SUBST_DECLARED, ctx0.nestDecl),
     true,
   )
+  // A value read of `decl` builds its own allocations, so the delivery pins the read's copies.
+  const aNames = bNames.slice(0)
+  const aTys = bTys.slice(0)
+  instAllocBound(decl, parenPeelIx(srcExpr), aNames, aTys)
   const was = substCtxEnter(ctx)
-  declCstrsAtBinding(bNames, bTys, srcExpr, decl, fd.fnName)
+  declCstrsAtBinding(aNames, aTys, srcExpr, decl, fd.fnName)
   substCtxLeave(was, ctx)
   return 0
 }

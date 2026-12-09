@@ -196,6 +196,7 @@ import {
   bgSrcStackPush,
 } from "./check_asg_rows"
 import {
+  callBindAllocsInto,
   collapsedAliases,
   collapsedAliasesSetAt,
   collapsedTy,
@@ -7199,7 +7200,7 @@ function holeCallNodeTy(
   if n is Call {
     const dc = cwCalleeDeclOf(n.callFn)
     const dr = holeDirectCallRetAt(n, dc, vNames, vTys, calleeFn, depth)
-    if dr >= 0 { return dr }
+    if dr >= 0 { return callAllocSubstTy(ix, dr) }
   }
   if n is BinExpr {
     return holeArithNodeTy(n, ix, vNames, vTys, calleeFn, depth)
@@ -7211,6 +7212,14 @@ function holeCallNodeTy(
   const t = substTyDeep(nodeTyOf(ix), vNames, vTys)
   if t < 0 || tyHasTyVar(t) || tyIsDeferredJoin(t) { return -1 }
   return t
+}
+
+// `t`, read off call `ix`, with the allocations its row binds substituted: the value it builds.
+function callAllocSubstTy(ix: i32, t: i32): i32 {
+  const nm: string[] = []
+  const ty: i32[] = []
+  callBindAllocsInto(ix, nm, ty)
+  return if nm.length > 0 { substTyDeep(t, nm, ty) } else { t }
 }
 
 // The result of direct call `n` of un-annotated function `decl` as its body gives it at the bound
@@ -10230,14 +10239,22 @@ function holeGenArgRetAt(decl: i32, ats: i32[]): i32 {
 // The result of generic function type `f`, bound to a hole, at hole call `c`'s own arguments
 // under the call's bindings, so two calls at different types each read their own (D6521); -1
 // when `f` is no open signature of a declared generic, `c` is no call of it, or an argument stays open.
-function holeCallRetAt(f: i32, c: i32, bNames: string[], bTys: i32[]): i32 {
+function holeCallRetAt(
+  f: i32,
+  c: i32,
+  shape: i32,
+  bNames: string[],
+  bTys: i32[],
+): i32 {
   if f < 0 || f >= T.tys.length { return -1 }
   const ft = tyAt(f)
   if !(ft is TyFunc) || !tyHasTyVar(ft.fnRet) { return -1 }
   if !tyIsForeignGenericSig(f) { return -1 }
   const gNames: string[] = []
   const gTys: i32[] = []
-  if !holeCallBindsAt(ft, c, -1, bNames, bTys, gNames, gTys) { return -1 }
+  if !holeCallBindsAt(ft, c, shape, -1, bNames, bTys, gNames, gTys) {
+    return -1
+  }
   const r = substTyDeep(ft.fnRet, gNames, gTys)
   if r < 0 || tyHasTyVar(r) { return -1 }
   return r
@@ -10246,29 +10263,25 @@ function holeCallRetAt(f: i32, c: i32, bNames: string[], bTys: i32[]): i32 {
 // The join of what each member of the set function type `f` carries returns at hole call `c`'s
 // own arguments under the call's bindings; -1 when `f` names no set of several or an argument
 // stays open.
-function holeSetPinRetAt(f: i32, c: i32, bNames: string[], bTys: i32[]): i32 {
+function holeSetPinRetAt(
+  f: i32,
+  c: i32,
+  shape: i32,
+  bNames: string[],
+  bTys: i32[],
+): i32 {
   if f < 0 || f >= T.tys.length || c < 0 || c >= P.nodes.length { return -1 }
   const n = nodeAt(c)
   if !(n is Call) { return -1 }
   const fs = fnTagSetOfTy(f)
   if fs < 0 || fnTagMembers(fs).length < 2 { return -1 }
   const sts: i32[] = []
-  for a in n.callArgs {
-    const at = substTyDeep(nodeTyOf(a), bNames, bTys)
-    if at < 0 || tyHasTyVar(at) { sts.push(-1) } else { sts.push(at) }
-  }
-  // A call forwarded through another function's holes reads them unbound here; the pinned
-  // signature's own parameters are the types its members are called at.
-  const ft = tyAt(f)
-  if ft is TyFunc && ft.fnParamTypes.length == sts.length {
-    let k = 0
-    while k < sts.length {
-      if sts[k] < 0 { sts[k] = ft.fnParamTypes[k] }
-      k = k + 1
-    }
-  }
-  for t in sts {
-    if t < 0 || tyHasTyVar(t) { return -1 }
+  let j = 0
+  while j < n.callArgs.length {
+    const at = substTyDeep(holeCallArgTy(c, shape, j), bNames, bTys)
+    if at < 0 || tyHasTyVar(at) { return -1 }
+    sts.push(at)
+    j = j + 1
   }
   return holeSetCallRetOf(-1, fs, sts, false)
 }
@@ -10276,7 +10289,13 @@ function holeSetPinRetAt(f: i32, c: i32, bNames: string[], bTys: i32[]): i32 {
 // The result of open signature `f` of a hole function or an un-annotated lambda, read out of a
 // hole (`fs[0](3)`), at hole call `c`'s own arguments under the call's bindings, as a direct call
 // of it types (D6601); -1 when `f` is no such signature or the result stays open.
-function holeOpenFnRetAt(f: i32, c: i32, bNames: string[], bTys: i32[]): i32 {
+function holeOpenFnRetAt(
+  f: i32,
+  c: i32,
+  shape: i32,
+  bNames: string[],
+  bTys: i32[],
+): i32 {
   if f < 0 || f >= T.tys.length || c < 0 || c >= P.nodes.length { return -1 }
   const ft = tyAt(f)
   const n = nodeAt(c)
@@ -10288,10 +10307,12 @@ function holeOpenFnRetAt(f: i32, c: i32, bNames: string[], bTys: i32[]): i32 {
   const fs = fnTagSetOfTy(f)
   if fs >= 0 && fnTagMembers(fs).length > 1 {
     const sts: i32[] = []
-    for a in n.callArgs {
-      const at = substTyDeep(nodeTyOf(a), bNames, bTys)
+    let j = 0
+    while j < np {
+      const at = substTyDeep(holeCallArgTy(c, shape, j), bNames, bTys)
       if at < 0 || tyHasTyVar(at) { return -1 }
       sts.push(at)
+      j = j + 1
     }
     return holeSetCallRetOf(-1, fs, sts, false)
   }
@@ -10307,10 +10328,12 @@ function holeOpenFnRetAt(f: i32, c: i32, bNames: string[], bTys: i32[]): i32 {
     return -1
   }
   const ats: i32[] = []
-  for a in n.callArgs {
-    const at = substTyDeep(nodeTyOf(a), bNames, bTys)
+  let k = 0
+  while k < np {
+    const at = substTyDeep(holeCallArgTy(c, shape, k), bNames, bTys)
     if at < 0 || tyHasTyVar(at) { return -1 }
     ats.push(widenLitTy(at))
+    k = k + 1
   }
   holeFnArgDepth = holeFnArgDepth + 1
   const noN: string[] = []
@@ -10327,6 +10350,7 @@ function holeOpenFnRetAt(f: i32, c: i32, bNames: string[], bTys: i32[]): i32 {
 function holeCallBindsAt(
   ft: TyFunc,
   c: i32,
+  shape: i32,
   upto: i32,
   bNames: string[],
   bTys: i32[],
@@ -10344,7 +10368,7 @@ function holeCallBindsAt(
     if holeArgIsLam(n.callArgs[j]) {
       lams.push(j)
     } else {
-      const at = substTyDeep(nodeTyOf(n.callArgs[j]), bNames, bTys)
+      const at = substTyDeep(holeCallArgTy(c, shape, j), bNames, bTys)
       if at < 0 || tyHasTyVar(at) { return false }
       bindGenWalk(ft.fnParamTypes[j], at, gNames, gTys)
     }
@@ -10357,6 +10381,24 @@ function holeCallBindsAt(
     }
   }
   return true
+}
+
+// The argument arrow of hole call `c`'s `HD_RET` row, -1 when it has none.
+function holeCallShapeOf(c: i32): i32 {
+  if c < 0 || c >= P.nodes.length { return -1 }
+  const row = hdRowOf(nodeTyOf(c))
+  return if row >= 0 && hdKind[row] == HD_RET && hdAlt[row] == c { hdInner[row] } else { -1 }
+}
+
+// Argument `j`'s type at hole call `c`: its `HD_RET` row's arrow `shape`, which carries the
+// argument through every binding the call is read under, else the node's own.
+function holeCallArgTy(c: i32, shape: i32, j: i32): i32 {
+  const sf = if shape >= 0 && shape < T.tys.length { tyAt(shape) } else { null }
+  if sf is TyFunc && j < sf.fnParamTypes.length { return sf.fnParamTypes[j] }
+  if c < 0 || c >= P.nodes.length { return -1 }
+  const n = nodeAt(c)
+  if n is Call && j < n.callArgs.length { return nodeTyOf(n.callArgs[j]) }
+  return -1
 }
 
 // What hole call parameter `exp` asks of argument `rat` (node `arg` in `calleeFn`'s body) when the
@@ -10385,7 +10427,7 @@ export function holeGenericParamAt(
   const gNames: string[] = []
   const gTys: i32[] = []
   const c = holeCallOfArg(calleeFn, arg, pj)
-  if holeCallBindsAt(ft, c, pj, bNames, bTys, gNames, gTys) {
+  if holeCallBindsAt(ft, c, holeCallShapeOf(c), pj, bNames, bTys, gNames, gTys) {
     return substTyDeep(p, gNames, gTys)
   }
   const oNames: string[] = []
@@ -11385,6 +11427,27 @@ function pinHasMemberOf(pin: i32, alt: i32): boolean {
   return false
 }
 
+// `HD_RET` row `row` re-minted at its argument arrow under the binding when that or its callee
+// moves, so a call read at two argument types is two variables; -1 otherwise. A callee that is
+// itself a hole call's result moves with its own call's arrow (`h(x)(x)`).
+function holeCallShapeMoved(row: i32, bNames: string[], bTys: i32[]): i32 {
+  if row < 0 || row >= hdBase.length { return -1 }
+  const a = hdInner[row]
+  if a < 0 { return -1 }
+  const br = hdRowOf(hdBase[row])
+  const mb = if br >= 0 && hdKind[br] == HD_RET && hdInner[br] >= 0 { holeCallShapeMoved(br, bNames, bTys) } else { -1 }
+  const m = if tyHasTyVar(a) { substTyDeep(a, bNames, bTys) } else { a }
+  // Only a shape the binding closes on is the call's at that binding.
+  if m < 0
+    || (m == a && mb < 0)
+    || !tyEqSameHoles(substTyDeep(m, bNames, bTys), m) {
+    return -1
+  }
+  const out = rebaseDerivedHole(row, if mb >= 0 { mb } else { hdBase[row] }, m)
+  hdSiteNote(out, hdSiteOf(row))
+  return out
+}
+
 // The result of calling function `fi` that hole row `row`'s callee pins, its declared result
 // `ret` where no instance or set answers it.
 function holeCallPinRet(
@@ -11394,16 +11457,16 @@ function holeCallPinRet(
   bNames: string[],
   bTys: i32[],
 ): i32 {
-  const own = holeCallRetAt(fi, hdAlt[row], bNames, bTys)
+  const own = holeCallRetAt(fi, hdAlt[row], hdInner[row], bNames, bTys)
   if own >= 0 { return own }
   // Only a function read out of a hole (`fs[0]`); a parameter called in place is judged per instance.
   if hdRowOf(hdBase[row]) >= 0 {
-    const lam = holeOpenFnRetAt(fi, hdAlt[row], bNames, bTys)
+    const lam = holeOpenFnRetAt(fi, hdAlt[row], hdInner[row], bNames, bTys)
     if lam >= 0 { return lam }
   }
   // A parameter pinned to a set of several runs the member it holds: the set's join, as
   // the instance's own call gives it, not the first member's signature (D16091).
-  const sj = holeSetPinRetAt(fi, hdAlt[row], bNames, bTys)
+  const sj = holeSetPinRetAt(fi, hdAlt[row], hdInner[row], bNames, bTys)
   if sj >= 0 { return sj }
   return ret
 }
@@ -11725,6 +11788,15 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     return optFieldAtPin(oPin, hdField[row])
   }
   if kind == HD_RET {
+    // The call at the argument shape the binding gives it is its own variable, which the binding
+    // may name directly; it is answered as that variable.
+    const sm = holeCallShapeMoved(row, bNames, bTys)
+    if sm >= 0 && sm != tyIx {
+      const sr = substHoleTy(sm, bNames, bTys)
+      if sr >= 0 { return sr }
+      // Over a callee the binding leaves open, the call stays the variable at its new shape.
+      return if substHoleTy(hdBase[row], bNames, bTys) < 0 { sm } else { -1 }
+    }
     const mr = memberCallPinRet(hdRowOf(hdBase[row]), hdAlt[row], bNames, bTys)
     if mr >= 0 { return mr }
     const inner = substHoleTy(hdBase[row], bNames, bTys)
@@ -13076,8 +13148,11 @@ export function substTyDeepUnbanked(
 // type. A container a body allocates is a new value per call, so each call's binding carries its
 // own solution under this name and substitution reads it as it reads a type variable's (D16968).
 export let instAllocName: Map<i32, string> = Map()
-export function instAllocNameNote(t: i32, nm: string) {
+// By the same type index: the declaration whose frame allocates it.
+export let instAllocFrame: Map<i32, i32> = Map()
+export function instAllocNameNote(t: i32, nm: string, fn: i32) {
   instAllocName.set(t, nm)
+  instAllocFrame.set(t, fn)
   return 0
 }
 // By empty-container node: the type the template's own latest check gave it, a pre-pass's too, so
@@ -13094,6 +13169,7 @@ export let instAllocCopies: Map<i32, i32[]> = Map()
 export function instAllocTablesReset() {
   instAllocName = Map()
   instAllocTyAt = Map()
+  instAllocFrame = Map()
   instAllocCopies = Map()
   return 0
 }
@@ -14623,6 +14699,7 @@ export function checkRelateCoreStateReset() {
   hsEarlySets = []
   instAllocName = Map()
   instAllocTyAt = Map()
+  instAllocFrame = Map()
   instAllocCopies = Map()
   njFixA = false
   njFixB = false
