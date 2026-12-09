@@ -29,7 +29,13 @@ define an instance.
   makes gets its own copy. The row binds every entry: a copy its call leaves with an unpinned slot
   is an allocation of the frame holding the call (`$al.<call>.<node>`), so the frame's key carries
   its entry and each call of the frame solves it apart. A call of a declaration on the frame's
-  chain binds each entry to the frame's own, which the enclosing key substitutes. A function read
+  chain binds each entry to the frame's own, which the enclosing key substitutes. A recursion
+  group (`inferCycleShared`) is one frame: every member's key carries the group's allocation
+  entries, a call within the group binds each to the frame's own, and a group's calls re-judge
+  the rows their callees record until every member is checked, which fixes the frame's list. A
+  re-check at a key binds each entry at that key, else at its own copy of the call. A template
+  type that reaches an allocation is open under a key as a type variable is, though the
+  program's end defaults the template's (`tyOpenUnderKey`). A function read
   by name as a call's argument takes a copy, which its delivery to the hole calling it pins, and
   that call binds the hole to the read's type at its copy.
 - **A union under substitution.** A union's join mark is written only by the join that formed
@@ -146,8 +152,12 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/emit_elab.vl:eplValueTy`: the type a call argument is built at where the instance
     the call reaches leaves the parameter open only by unreached function values
     (`elabCallParamTyFrom`, the one reader).
-  - `compiler/check_assignable.vl:instAllocsOf`: the one writer of a frame's allocation list, its
-    own open containers and the copies its calls leave unpinned.
+  - `compiler/check_assignable.vl:instAllocsOf`: the one writer of a frame's or recursion group's
+    allocation list, its own open containers and the copies its calls leave unpinned;
+    `instGroupChecked` replays a group's calls against the rows their callees record later and
+    fixes the list once every member is checked.
+  - `compiler/check_assignable.vl:instKeyEntryTy`: an entry's type at a re-check, the key's
+    binding, else the re-check's copy at the call the entry names (gap below).
   - `compiler/check_assignable.vl:instAllocBound`, `instAllocPinFrom` and `instAllocSolvedNote`:
     a call's copy of each allocation, pinned by the body's deliveries at that call, and its entry
     in the call's row.
@@ -229,6 +239,9 @@ diagnostics, reported under the gate its re-check's are.
     a `match` type arm, flagging its declaration and recording the tested type as written.
 - **Readers** (consume it):
   - `compiler/check_relate_core.vl:substTyDeep`: an allocation entry, through `instAllocName`.
+  - `compiler/emit_capture_frames.vl:scopeTyAt` and `compiler/fn_ret_shadow.vl:frsValuesStampRow`:
+    a template type or stamp open under the frame's key (`compiler/check_relate_core.vl:tyOpenUnderKey`)
+    is read through `elabNodeTyAt`, never as closed.
   - `compiler/check_assignable.vl:callResultTyAt`: a call's result, direct or UFCS, under exactly
     the allocation entries its row bound (`instAllocSolvedNote`, their one producer).
   - `compiler/check_relate_core.vl:holeCallNodeTy`: a call's result read off its callee's body
@@ -292,8 +305,8 @@ keeps only as a path fact; a declared union, or a join of runtime values, read a
 instance as the numeric or structural join of its substituted members; a lambda an instance
 hands back, called or handed on, typed at the template's or another instance's signature; a call
 read at its template's closed result where the instance it reaches is built to return another
-type; and a container a callee allocates, read through a caller at the template's type or at
-another call's solution.
+type; and a container a callee allocates, read through a caller, or through a function value its
+frame holds, at the template's type or at another call's solution.
 
 ## Status and gaps
 
@@ -376,6 +389,16 @@ instance's (legacy below); its open work list is
   - `fn_ret_shadow.vl:frsCallsBuiltRow` co-produces an instance's built row: for a call with no
     noted row it falls back to its own hops and the call's stamp, where `elabRetOf` takes the
     instance's result. Removed when it reads `instKeyBuiltRowOf`.
+- A re-check at a key whose binding lacks a group entry binds it at the re-check's own copy of
+  the call the entry names (`instKeyEntryTy`), a second source for the entry that the group
+  replay then pins. Removed when every re-check key binds every group entry.
+- A row a call moves out dedups by allocation cell (`noteArgCstrCellAt`, `tyEqSameCells`) only
+  where the callee is in the frame's recursion group (`instGroupCall`); other moved rows dedup
+  by holes, so two calls' equal-looking copies can merge. Removed when every moved row dedups by
+  cell.
+- A node read (`elabTplTyAt`) substitutes with `elabSubstOpen`, without the off-chain test stamps
+  apply (`instTyHoldsAlloc`), so a node holding an allocation of a frame off the key's chain reads
+  at its default. Removed when the node read applies the same test.
 - An allocation written directly in a record literal (`{ xs: [] }`) stays the template's
   (`recordHeldInto`) until record literals build at `tyAt(node, inst)`.
 - A callee body not yet typed when another body first calls it gets no copy at that call. An
