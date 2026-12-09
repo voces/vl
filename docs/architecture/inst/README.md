@@ -364,8 +364,12 @@ instance's (legacy below); its open work list is
   (`callBuiltTy`), so a noted row names only its caller frame's allocations, and emit reads it in
   the frames the call reaches the instance from (`instCallRowAt`). An allocation of a frame off
   the key's chain that substitution leaves in place reads as none, never at its default
-  (`elabSubstClosed`); the key's own frame's, or one a binding brings in, is an answer. Two
-  deviations remain:
+  (`elabSubstClosed`, `instTyHoldsAlloc`): no key on the chain can bind it. An unbound
+  allocation of the key's own chain is the frame's default (the gap above), and one a binding
+  brings in is that binding's answer. Three deviations remain:
+  - A frame nested in a declaration on the chain counts as on it, so an allocation of a nested
+    declaration with an instance of its own, unbound at the outer key, reads at its default.
+    Removed when the test takes a nested frame only where it has no instance per binding.
   - A stamp holding a type variable is read as the template's (`instStampAt`), because
     substituting one lost a `null` to nullable conversion. Removed when stamp substitution handles
     a generic stamp.
