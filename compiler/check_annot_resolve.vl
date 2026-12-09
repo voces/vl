@@ -173,6 +173,7 @@ import {
   tvSlotSet,
   tyAt,
   tyEq,
+  tyHasHole,
   tyKeyOf,
   tyKeyOpen,
   tySame,
@@ -1040,8 +1041,11 @@ export function litSetSplitBuild(
   for ms in parts {
     const t = if ms.length == 1 { ms[0] } else { mkUnionTy(ms) }
     if luTs(t) < 0 { return -1 }
-    // A part no value of a closed operand fits is false, and left out.
-    if ann < 0 || tyTestMayFit(ann, t) { tys.push(t) }
+    // A part no value of a closed operand fits is false, and left out; a record part is answered
+    // by its fit.
+    if ann < 0 || testKindOf(ms[0]) == "record" || tyTestMayFit(ann, t) {
+      tys.push(t)
+    }
   }
   const site = ix
   const recv = luDecl("const", "$ls" + i32ToStr(ix), ann, isObj, site, pos)
@@ -1058,22 +1062,32 @@ export function litSetSplitBuild(
   return luValueNode(site, stmts, pos)
 }
 
-// Whether a test of `t` over `objTy` is split by kind: a literal set over two kinds, or a record
-// member no member of `objTy` names, which only the arm set's fit answers, beside another kind.
+// Whether a test of `t` over `objTy` is split by kind: a literal set over two kinds, or, over a
+// closed operand, a record member it does not name, which only a fit answers, beside a member of
+// another kind.
 function testSplitsByKind(objTy: i32, t: i32): boolean {
   if litSetMixesBases(t) { return true }
+  if tyHasTyVar(objTy) || tyHasHole(objTy) { return false }
   let width = false
-  let other = false
+  let kind = ""
+  let kinds = 0
   for m in tyTestMembers(t) {
-    if !(tyAt(m) is TyObj) { other = true }
-    else if !tyTestNamesMembers(objTy, m) { width = true }
+    const k = testKindOf(m)
+    if k != kind {
+      kinds = kinds + 1
+      kind = k
+    }
+    if k == "record" && !tyTestNamesMembers(objTy, m) { width = true }
   }
-  return width && other
+  return width && kinds > 1
 }
 
-// The part of a split test member `m` belongs to: its literal kind, `null`, a record, or the rest.
+// The part of a split test member `m` belongs to: its literal kind, `null`, a record, a list, or
+// the rest.
 function testKindOf(m: i32): string {
-  if tyAt(m) is TyObj { return "record" }
+  const t = tyAt(m)
+  if t is TyObj { return "record" }
+  if t is TyArray { return "list" }
   const k = litSetKindOf(m)
   return if k == "" { "rest" } else { k }
 }
