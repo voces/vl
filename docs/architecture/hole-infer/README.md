@@ -18,7 +18,8 @@ of its holes.
    statement that calls it, so its bounds exist before any call reads them. Inside one component
    the members share monomorphic variables; the component generalises when it closes.
 2. **Body check, once.** Each operation on a hole appends a **bound** to its owner's interface
-   instead of judging the hole: a row read or write, a call through it (an arrow bound per call
+   instead of judging the hole: a row read or write, a call through it (its result hole carries the call's
+   argument arrow, so every binding, the template's included, reads one variable per argument
    shape), a container demand, an operator, a lower bound from a write, a narrowing, a deferred
    member resolution, a nested generic instantiation. A type parameter, written or a hole, handed to
    a bounded parameter of another generic carries that bound the same way: the nested call is
@@ -126,7 +127,8 @@ each may only fall against the change's measured base (`scripts/arch-ratchets-ch
 A hole parameter whose type depends on which reader asked, in what order, or under which quiet
 re-check. A check that does not end on a recursion whose bindings grow. An index read or store
 through a hole whose pin is indexed answering no type, or another type than the concrete index
-site at that receiver.
+site at that receiver. A call through a hole read at two argument shapes, as a lambda forwarding its
+parameter to it is, typed at one result variable.
 
 ## Status and gaps
 
@@ -134,6 +136,15 @@ Partial: the scheme, the callee-first order and the one solver walk exist, but o
 still answer part of a hole's type.
 - Legacy: per-position `hole*` judges in the relate and fit rules accept, refuse or pin a delivery
   that meets a hole, beside the scheme; removed by L2 S5.
+- A derived hole other than a call's result whose side input is a type (`HD_COAL`, `HD_COALD`,
+  `HD_ARMJ`, `HD_LITW`, `HD_TVW`, `HD_DISC`) keeps the template's variable under a binding that
+  moves that input but leaves its base open; the call's result re-mints at the moved shape
+  (`compiler/check_relate_core.vl:holeCallShapeMoved`). Removed when the re-mint covers every
+  kind's side inputs (L2 S5).
+- Co-producers of a hole call's arguments or result beside its row's arrow:
+  `compiler/check_relate_core.vl:holeCallNodeTy` and `holeLamBind` (a lambda argument, read off
+  its node) and `compiler/emit_elab.vl:elabRetHoleRecGate` (the re-check record ahead of
+  substitution); removed by INST I3.
 - Legacy: a quiet body probe solves a top-level hole from its first concrete destination
   (`compiler/check_fn_decl.vl:solveUnannotParams`); removed by L2 S7.
 - A literal's width is a derived hole only where the shared adoption writer
