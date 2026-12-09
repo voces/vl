@@ -152,7 +152,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/inst_join.vl:instValueLands`, read by `compiler/emit_elab.vl:elabLitFwdTargets`), while
   the holder type carries the join from `joinKeepingStorage`; a value holding a list of such a set
   left a closure, whose place class delivers it at two signatures, refuses in
-  `compiler/inst_set_sigs.vl:instClosureSetSigsCheck`. Removed by FNREP R3.
+  `compiler/inst_set_sigs.vl:instClosureSetSigsCheck`; a lambda element beside such a closure
+  (`[g, (v) => v]`) is not covered. Removed by FNREP R3.
 - Legacy: the place class has no return edge, so that check follows an instance's result up through
   the expressions that carry it to the parameter it is handed to
   (`compiler/inst_set_sigs.vl:instSetSigsAtArg`); removed when the place class joins an instance's
