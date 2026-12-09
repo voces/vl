@@ -202,6 +202,8 @@ diagnostics, reported under the gate its re-check's are.
     a `match` type arm, flagging its declaration and recording the tested type as written.
 - **Readers** (consume it):
   - `compiler/check_relate_core.vl:substTyDeep`: an allocation entry, through `instAllocName`.
+  - `compiler/check_assignable.vl:callResultTyAt`: a call's result, direct or UFCS, under exactly
+    the allocation entries its row bound (`instAllocSolvedNote`, their one producer).
   - `compiler/emit_elab.vl:elabNodeTyAt`: the emitter's per-frame read, by substitution except
     where the template's type is not every instance's (`compiler/emit_elab.vl:elabRecordDecides`,
     legacy below) (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet;
@@ -284,9 +286,14 @@ instance's (legacy below); its open work list is
   `litOpenListTyAt`'s holder step answer the same fact for a list nested in a literal argument;
   both are deleted when the delivered read covers every literal argument.
 - An allocation held in a record literal stays the template's (`recordHeldInto`), until record
-  literals build at the instance; an allocation's copy is pinned only by a write, a builtin
-  method's argument or a call's argument, so a returned allocation is the template's; and a callee
-  body not yet typed when another body first calls it gets no copy at that call.
+  literals build at the instance; and a callee body not yet typed when another body first calls it
+  gets no copy at that call. An allocation's copy is pinned only by a write, a builtin method's
+  argument or a call's argument; a returned one is read at the call's copy where that call's solve
+  closes it, and stays the template's, which no call pins, through a forwarder (`ret(h)` in another
+  hole template), a callee no declaration names (`CSTR_NODECL`), a record or closure that holds it,
+  or a hole lambda its result is handed to. These ran before the per-call entries, which removed
+  the first call's pin of the template; removed when each enclosing instance key
+  substitutes the entry.
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
   `==` or `!=` test, a `match` arm, a write's re-narrowing or a list-union rewrite types is read by
   substitution of its arm (over a hole, the `HD_GNOT` remainder) or, at a storage entry, at the
