@@ -402,7 +402,7 @@ instance's (legacy below); its open work list is
   the read's own type carries its copy and the emitter builds the value's instance at it.
 - A function read by name and held in a `const` alias or a list element is typed at its copy
   (`instReadAllocTy`), but the emitter builds the value's instance from the declaration, a loud
-  refusal (D19029). A record field read is keyed where it is called (`instKeyAllocs`). Removed when
+  refusal. A record field read is keyed where it is called (`instKeyAllocs`). Removed when
   the emitter builds a held value's instance at the read's type.
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
   `==` or `!=` test, a `match` arm, a write's re-narrowing or a list-union rewrite types is read by
