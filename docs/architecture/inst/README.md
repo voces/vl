@@ -75,16 +75,14 @@ define an instance.
   whose template type is its initializer's own (the checker copied it; a binding an adoption retyped
   is not followed), is a term over that initializer, read in the function that declares it; and a
   root hole a direct child is typed at binds to that child's read, where every such child agrees
-  (`compiler/emit_elab.vl:elabSeededAt`). Where neither closes it, an argument, or a value nested
-  in a literal argument, is read at the parameter it is delivered to, at its place in that type:
+  (`compiler/emit_elab.vl:elabSeededAt`). Where neither closes it, an argument, or a literal no
+  item fixes nested in a literal argument, is read at the parameter it is delivered to, at its place in that type:
   under the instance its call reaches, else, for a call that reaches none (through a value of a
   declared signature), the callee's own type in the frame (`compiler/emit_elab.vl:elabDeliveredAt`),
   when that type is closed given the tag decision (`compiler/check_fn_tag_facts.vl:tyClosedGivenTags`): a tagged
   set's value is its member's id whatever closes its signature. The template's own type, left open
   only by its function values' holes, is the answer under the same test; otherwise the read is -1.
-  A literal no item of which fixes its type (an empty list, or a list or record holding only such
-  literals) is built at the type it is delivered to ahead of its template type, which the check
-  may have taken from one call's pin (`compiler/emit_elab.vl:litRepTyAt`). Nothing re-checks the body per instance, so a reader
+  Nothing re-checks the body per instance, so a reader
   that asks the template and a reader that asks an instance cannot disagree, and narrowing in an
   instance is the template's narrowing under the substitution, except for a test decided per instance.
 - **Tests decided per instance.** A record `is` on an operand an instance types (a hole or a type
@@ -265,8 +263,11 @@ instance's (legacy below); its open work list is
   whether each call solved it, and `flushUnfixedReads`, `flushOpenArgMaps` and `flushNullOnlyLits`
   read the template alone. Removed when an entry binds every copy and the enclosing key
   substitutes it.
-- An allocation held in a record literal stays the template's (`recordHeldInto`), until record
-  literals build at the instance; an allocation's copy is pinned only by a write, a builtin
+- A literal no item of which fixes its type (an empty list, or a list or record holding only such
+  literals) is read at the arm of its delivered type that fits it ahead of its template type,
+  because the check closes the template at one call's pin (`compiler/emit_elab.vl:elabTplTyAt`).
+  Removed when the check types such a literal per call, as it does an allocation's copy.
+- An allocation's copy is pinned only by a write, a builtin
   method's argument or a call's argument, so a returned allocation is the template's; and a callee
   body not yet typed when another body first calls it gets no copy at that call.
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a

@@ -20629,6 +20629,19 @@ function elabTplTyAt(ix: i32, fnIx: i32): i32 {
     c = elabCallParent.get(c) ?? -1
   }
   if k >= 0 { t = elabSubstOpen(t, k) } else { t = elabStorageVarsDeclared(t) }
+  // A literal no item fixes is built at the arm of the place it is delivered to that fits it: the
+  // check closes its template at one call's pin, which another instance need not share.
+  if k >= 0 && litTyUnfixed(parenPeelIx(ix)) {
+    const dl = elabDeliveredAt(ix, k, fnIx)
+    const du = if dl >= 0 { tyAt(dl) } else { null }
+    let fit = if elabTyShapeAlike(t, dl) { dl } else { -1 }
+    if du is TyUnion {
+      for m in du.uMembers {
+        if elabTyShapeAlike(t, m) { fit = if fit < 0 { m } else { 0 - 2 } }
+      }
+    }
+    if fit >= 0 && litTyClosedDeep(fit) { return fit }
+  }
   if t >= 0 && elabTyClosed(t) && !tyHasHole(t) { return t }
   const sd = elabSeededAt(ix, t, fnIx)
   if sd >= 0 { return sd }
@@ -20690,11 +20703,10 @@ function elabSeededAt(ix: i32, t: i32, fnIx: i32): i32 {
   return if s >= 0 && s < T.tys.length && s != TY_ERR && elabTyClosed(s) && !tyHasHole(s) { s } else { -1 }
 }
 
-// The type argument `ix`, or a value nested in a literal argument, is delivered at: its parameter
-// under the instance its call reaches from frame `fnIx` (key `k`), else, where the call reaches
-// none, under the callee's own closed type there; for a nested value, its place in that type. -1
-// for another node or where that does not close given the tag decision (a tagged set's value is
-// its member's id however its signature closes).
+// The type argument `ix`, or an unfixed literal nested in a literal argument, is delivered at, at
+// its place: the parameter under the instance its call reaches from frame `fnIx` (key `k`), else
+// the callee's closed type there. -1 for another node or where that does not close given the tag
+// decision (a tagged set's value is its member's id however its signature closes).
 function elabDeliveredAt(ix: i32, k: i32, fnIx: i32): i32 {
   const x = parenPeelIx(ix)
   const c = elabCallOwnerOf(x)
@@ -20706,7 +20718,11 @@ function elabDeliveredAt(ix: i32, k: i32, fnIx: i32): i32 {
   let i = 0
   while i < cn.callArgs.length {
     const a = parenPeelIx(cn.callArgs[i])
-    if a == x || a == src || elabPathTo(a, x, path, 0) || src >= 0 && elabPathTo(a, src, path, 0) { break }
+    if a == x || a == src { break }
+    if litTyUnfixed(x)
+      && (elabPathTo(a, x, path, 0) || src >= 0 && elabPathTo(a, src, path, 0)) {
+      break
+    }
     i = i + 1
   }
   if i >= cn.callArgs.length { return -1 }
@@ -21842,7 +21858,9 @@ function litTyUnfixed(ix: i32): boolean {
     if n.objFields.length == 0 { return false }
     for fi in n.objFields {
       const f = nodeAt(fi)
-      if !(f is FieldInit) || !litTyUnfixed(parenPeelIx(f.fiValue)) { return false }
+      if !(f is FieldInit) || !litTyUnfixed(parenPeelIx(f.fiValue)) {
+        return false
+      }
     }
     return true
   }
@@ -21880,16 +21898,9 @@ function litTyClosedDeep(t: i32): boolean {
   return litTyClosedDeep(tyElemOf(a))
 }
 
-// The closed type such a literal has in `fnIx`'s instance: the parameter it is delivered to there,
-// at its place in the argument (the template's own type is one instance's where the check took it
-// from a call's pin); else its own there; else the element of the list literal holding it
-// (`elabArgInner`, noted as the holder resolves); -1 where none closes.
+// The closed type such a literal has in `fnIx`'s instance: its own there, else the element of the
+// list literal holding it (`elabArgInner`, noted as the holder resolves); -1 where neither closes.
 function litOpenListTyAt(ix: i32, fnIx: i32): i32 {
-  const dv = elabDeliveredAt(ix, elabFrameKeyOf(fnIx), fnIx)
-  const ln = nodeAt(ix)
-  const dt = if dv >= 0 { tyAt(dv) } else { null }
-  const shaped = ln is ArrayLit && dt is TyArray || ln is ObjLit && dt is TyObj
-  if shaped && litTyClosedDeep(dv) { return dv }
   const ie = elabNodeTyAt(ix, fnIx)
   if (
     ie >= 0
