@@ -7,7 +7,8 @@
 **Invariant.** A node's type at an instance is `subst(templateTy(node), inst.args)`, and an
 instance key is the solved `TyId` vector of its declaration's variables and of its frame's open
 allocations. A narrowed read's template is a term, its storage and its test, which substitution
-evaluates by the checker's own narrowing.
+evaluates by the checker's own narrowing. A call's template is a term, the result of the
+instance it reaches, which substitution evaluates through the reach.
 
 ## How it works
 
@@ -37,9 +38,9 @@ define an instance.
   enclosing frame's key binds what remains. A variable the frame's key chain already binds stays
   the frame's: a call of a declaration that chain instances (recursion, or a call back to an
   enclosing declaration) rebinds nothing. A call through a value binds variables only where it
-  reaches one instance; its positions are read agreed over its reach. A call is the result of
-  the instance it reaches, its template type open or closed, since the check proved that result a
-  subtype of the template's; where it reaches several, their agreed result when that is closed, since
+  reaches one instance; its positions are read agreed over its reach. A call is the result its
+  reached instance is built to return, its template type open or closed, since that is what the
+  call's code returns, and every reader of the call's type reads it there; where it reaches several, their agreed result when that is closed, since
   an open one names no instance's holes and is left to the credit read. A call parameter the instance it reaches leaves open only by function
   values no instance reaches is the type its argument is built at (`eplValueTy`: the class of the
   place the argument's value is yielded from), so a value a storage place holds takes that place's
@@ -269,7 +270,9 @@ instance key, an instance holding a union two of whose members share a run-time 
 decision about which arms run that the template derived from a binding narrowing an instance
 keeps only as a path fact; a declared union, or a join of runtime values, read at an
 instance as the numeric or structural join of its substituted members; and a lambda an instance
-hands back, called or handed on, typed at the template's or another instance's signature.
+hands back, called or handed on, typed at the template's or another instance's signature; and a
+call read at its template's closed result where the instance it reaches is built to return another
+type.
 
 ## Status and gaps
 
