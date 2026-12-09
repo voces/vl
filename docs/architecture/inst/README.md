@@ -65,8 +65,11 @@ define an instance.
   storage there is the storage substituted (or the storage entry's binding). A node's
   template type is the column the elaboration took, or, for a node a rewrite gives another role,
   the type that rewrite stamps (`compiler/emit_elab.vl:elabTplRestamp`: an optional call moved into
-  its guard's non-null arm takes the template check's return); a node minted with no template
-  carries the type its minting gave it. A call binds the variables of its callee value, and of an
+  its guard's non-null arm takes the template check's return, a captured binding its cell's type);
+  a node minted with no template carries the type its minting gave it. An entry a key's own binding
+  adds for a variable its declaration does not declare (a slot's variable, which a lambda written
+  there is typed at) binds no encloser's variable of that name: an encloser's variable reads the
+  parent's binding first (`compiler/emit_elab.vl:elabSubstOpen`). A call binds the variables of its callee value, and of an
   argument only where it calls no declaration enclosing it: a recursive call seeds none, and the
   argument's variables are its frame's (`compiler/emit_elab.vl:elabCallBinds`). Where the frame leaves a
   node open, what seeded its variables there binds them: an un-annotated binding nothing reassigns,
@@ -118,8 +121,10 @@ diagnostics, reported under the gate its re-check's are.
 - **Producers** (write the fact):
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
-  - `compiler/emit_elab.vl:elabTplRestamp`, called by `compiler/emit_rewrite.vl:drwOptGuard`: a
-    template node's type in the role a rewrite gives it.
+  - `compiler/emit_elab.vl:elabTplRestamp`: a template node's type in the role a rewrite gives
+    it, called by `compiler/emit_rewrite.vl:drwOptGuard` (an optional call's guard),
+    `compiler/emit_rewrite.vl:cboxBoxLet` (a captured binding's cell), and, as legacy below, mono's
+    hole pins `compiler/emit_mono.vl:monoPinListElems` and `monoElabRetype`.
   - `compiler/check_assignable.vl:instAllocBound`, `instAllocPinFrom` and `instAllocSolvedNote`:
     a call's copy of each allocation, pinned by the body's deliveries at that call, and its entry
     in the call's row once closed.
@@ -226,12 +231,7 @@ from a storage-keyed parameter typed at its declared type while its operand is b
 storage; and, at an
 instance key, an instance holding a union two of whose members share a run-time representation; and a
 decision about which arms run that the template derived from a binding narrowing an instance
-keeps only as a path fact.
-type, or a join over every instance; and a template node whose type a parameter decides recorded
-at a default that substitution cannot correct, such as a literal operand's width; at an
-instance key, an instance holding a union two of whose members share a run-time representation;
-a decision about which arms run that the template derived from a binding narrowing an
-instance keeps only as a path fact; and a declared union, or a join of runtime values, read at an
+keeps only as a path fact; and a declared union, or a join of runtime values, read at an
 instance as the numeric or structural join of its substituted members.
 
 ## Status and gaps
@@ -240,10 +240,14 @@ Partial: one reader exists. On the integration branch `claude/integ-subst` (#124
 read (`elabNodeTyAt`) answers from substitution, except where the template's type is not every
 instance's (legacy below); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
-- A node typed by a hole derived from a call's result reads its frame's own record
-  (`compiler/emit_elab.vl:elabRetHoleRecGate`), because the key's `?ret` entry for an unwritten list
-  the body writes after the call takes the list's default. Removed when that entry is solved
-  at the body's later write.
+- Legacy: mono's hole pins (`compiler/emit_mono.vl:monoElabDeliver` through `monoElabRetype`, and
+  `monoPinListElems` in a template frame) restamp a template node at the closed type they deliver
+  it at, because the callee's key is minted at a hole function's open signature. Removed when the
+  elaboration keys the hole function's variables at the delivery, so `elabDeliveredAt` closes it.
+- Legacy: a key carries an entry for a variable its declaration does not declare under the bare
+  name, which mono's flow reads as the slot's pin and each first-entry `bindOf` reader reads
+  first; `elabSubstOpen` alone keeps it from an encloser's variable. Removed when the substitution
+  binding is minted apart from that entry.
 - A call whose solve leaves its allocation copy open (closed later, or closed only to its frame's
   own variable) carries no `$al` entry and reads the template's type; the program's end pushes the
   template's default onto every copy (`defaultOpenHoles`, `calleeWritePin`) rather than asking
