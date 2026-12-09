@@ -3719,7 +3719,6 @@ function genericFnAssignable(srcTy: i32, dstTy: i32) {
         if !binCstrsHold(bNames, bTys, gm) { return false }
       }
       if !argCstrsHold(bNames, bTys) { return false }
-      bindAllocEntriesAtRet(s.fnRet, d.fnRet, bNames, bTys)
       // No `retCstrsHold` rung: a function value names no declaration, so `cstrOwnedBy` would put
       // every generic's return constraint in scope and refuse unrelated instantiations by name.
       // The result compared is the one the body gives (D8160), under a function slot's result
@@ -12475,55 +12474,6 @@ function bgWidensDeclaredParam(have: i32, atIx: i32): boolean {
   return tyAt(have) is TyVar && tyParamOfInnermostBody(have)
 }
 
-// Binds the allocation entry `expIx` is, a template allocation type (`instAllocName`) or a copy of
-// one, to `atIx`, the inverse of `substTyDeep`'s read: only a closed container of the allocation's
-// kind, and only the first binding.
-function bgAllocEntry(expIx: i32, atIx: i32, bNames: string[], bTys: i32[]) {
-  const t0 = instAllocCopyOf.get(expIx) ?? expIx
-  const an = instAllocName.get(t0)
-  if an == null || bindOf(bNames, bTys, an) >= 0 { return 0 }
-  const w = widenLitTy(atIx)
-  if w < 0 || w >= T.tys.length || tyHasHole(w) || tyHasTyVar(w) { return 0 }
-  const e = tyAt(expIx)
-  const a = tyAt(w)
-  const fits = match e {
-    TyArray => a is TyArray && !tyElemOpen(a)
-    TyMap => a is TyMap && a.mSet == e.mSet && !tyKeyOpen(a) && !tyValOpen(a)
-    _ => false
-  }
-  if fits {
-    bNames.push(an)
-    bTys.push(w)
-  }
-  return 0
-}
-
-// Onto `bNames`/`bTys`, each allocation entry a function's return `sRet` binds against delivered
-// return `dRet` that they lack: a key's type variables come from the delivered parameters, its
-// allocations from the whole delivered signature, since the body makes them.
-export function bindAllocEntriesAtRet(
-  sRet: i32,
-  dRet: i32,
-  bNames: string[],
-  bTys: i32[],
-) {
-  if sRet < 0 || dRet < 0 { return 0 }
-  const rn: string[] = []
-  const rt: i32[] = []
-  bindGenWalk(sRet, dRet, rn, rt)
-  let i = 0
-  while i < rn.length {
-    if rn[i].length > 4
-      && rn[i].slice(0, 4) == "$al."
-      && bindOf(bNames, bTys, rn[i]) < 0 {
-      bNames.push(rn[i])
-      bTys.push(rt[i])
-    }
-    i = i + 1
-  }
-  return 0
-}
-
 // Generic call-site binding, deep: walks an expected parameter type against the argument's
 // actual type and binds every `TyVar` leaf on first use. Later uses are checked by the caller
 // against the substituted expected type, so disagreeing uses still error. Nested positions
@@ -12535,7 +12485,6 @@ export function bindGenWalk(
   bTys: i32[],
 ) {
   if expIx < 0 || atIx < 0 { return 0 }
-  if instAllocName.length > 0 { bgAllocEntry(expIx, atIx, bNames, bTys) }
   const e = tyAt(expIx)
   if e is TyVar {
     // `T` ranges over value types; a storage width has no value rep, so binding it would
@@ -13209,8 +13158,6 @@ export function instAllocNameNote(t: i32, nm: string, fn: i32) {
 // By template allocation type: each call's copy of it (`instAllocBound`), which the program's end
 // closes wherever it closes the template's, so an allocation is solved at every call.
 export let instAllocCopies: Map<i32, i32[]> = Map()
-// By copy, the template allocation type it copies.
-let instAllocCopyOf: Map<i32, i32> = Map()
 // Whether type `t` is, or holds within a few steps, a frame allocation's template type: the key
 // binds it apart (`$al.<node>`), so the template's type answers no instance.
 export function instTyHoldsAllocName(t: i32): boolean {
@@ -13235,12 +13182,10 @@ export function instAllocTablesReset() {
   instAllocName = Map()
   instAllocFrame = Map()
   instAllocCopies = Map()
-  instAllocCopyOf = Map()
   return 0
 }
 
 export function instAllocCopyNote(t: i32, c: i32) {
-  instAllocCopyOf.set(c, t)
   const cs = instAllocCopies.get(t) ?? []
   cs.push(c)
   instAllocCopies.set(t, cs)
