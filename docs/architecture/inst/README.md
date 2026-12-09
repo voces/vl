@@ -284,6 +284,13 @@ instance's (legacy below); its open work list is
 - A call through a tagged set also has a value-call instance per member, which the reach drops for
   a declaration its arms give (`instCallReachAt`). Removed when the value-call recorder records no
   call whose arms are tagged, making the reach a plain union.
+- Per declaration the reach prefers the call's own latest key to the value calls the frame ran, because
+  a superseded value-call instance would make `elabCallParamBoundTy` answer none. Removed when
+  `elabValCalls` records only a call's latest instance per declaration.
+- The functions a callee may hold are read three ways: the arm filter in `instCallReachAt` (the
+  template's tag members), `instCallReachFull` (the callee's type at the frame, its function ids and
+  tag members) and the member-count guard in `elabCallKeyAt`. Removed by one producer of the
+  callee's members at a frame that all three read, `elabCallKeyAt` becoming the full reach's singleton.
 - Three readers still answer the instance a call reaches without the reach: `elabWalkKeyOf`
   (`elabCallInstFrom`, then `elabValCallInst`), `eplCallTargets` (`eplCallTarget`, then the arms,
   then every instance) and the value-call read in the walk's call binding (`elabValCallInst`).
