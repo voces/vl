@@ -36,8 +36,8 @@ git fetch origin master
 
 Re-run `scripts/refresh-compiler.sh --quick` (the edit loop warms only the engine tag it uses) after every `compiler/*.vl` edit, and before grading
 inventory rows or running `check-filed-witnesses.vl`: a stale seed grades hundreds of rows MOVED
-falsely (271 observed). In a new worktree, symlink the main checkout's `node_modules`, or
-`gate.sh --fast`'s `tsc` and node rows fail rc=127 (coordinator ruling, 2026-12-07).
+falsely (271 observed). In a new worktree, symlink the main checkout's `node_modules`, or the
+bookkeeping preflight's repo-meta row fails rc=127 (coordinator ruling, 2026-12-07).
 
 ## Ownership
 
@@ -82,29 +82,40 @@ Your brief names the step or family. Grade it on the instruments (CLAUDE.md, "Th
 
 ## Before READY
 
-On the head you will send, run once:
+CI is the single proof (coordinator ruling, 2026-12-09, proof-latency §7 items 1 and 3). On the
+head you will send, run once:
 
 ```
 scripts/ready-check.sh [--sweep <program>...]
 ```
 
-It refuses a dirty tree and runs `scripts/gate.sh --fast`, read by its exit code. If it is
-OOM-killed, rerun with `GATE_MAX_PAR=4 GATE_MEM_BUDGET_MB=9000`. With `--sweep`,
-it also checks the armed position sweep. It notes whether `changelog.d/<branch>.md` exists
-(optional), and it ends with a block to paste into the READY. ready-check does not cover these:
+It refuses a dirty tree and runs the preflight, about 9 min on 4 cores, each step read by its exit
+code: `refresh-compiler.sh`, the corpus oracle, `regress.vl` against the committed baseline, the
+filed witnesses `--strict` over both inventories, and the bookkeeping preflight. With `--sweep` it
+also checks the armed position sweep. It notes whether `changelog.d/<branch>.md` exists (optional)
+and ends with a block to paste into the READY.
+
+Do not run what CI runs: no base arms, no local `gate.sh --fast`, no local native-align or fuel
+reading. A reading you dispute is the exception; re-measure it on the programs in question only.
+Why: about 75 of a change's 106 min were the same proof run again (proof-latency §7).
+
+After every fix commit, and after a mechanical master merge (lists, imports), run only the
+bookkeeping preflight, `vl run scripts/bookkeeping-preflight.vl` (about 2.5 min): lint-self and
+fmt, the arch ratchets (a rise prints its ledger line), dead-export, repo-meta, the inventory-rows
+test and the emitter-state audit. Those rows cost a CI round most often.
+
+ready-check does not cover these:
 
 1. If you add or widen a claim: commit the armed position sweep under `tests/cases/` and pass
    its programs to `--sweep`.
 2. For a holdout PR: the holdout lines it deletes, each one's program now running.
 3. A PR that touches `std/*.vl` exports: the `std-api-reviewer` agent's verdict (ready-check names
    the need). A PR that adds a producer, a mechanism or an arm: the `architecture-reviewer`'s,
-   run BEFORE any full A/B, because a PER-ROW verdict forces a redesign that voids the A/B
-   (coordinator ruling, 2026-12-07).
+   run before you build, because a PER-ROW verdict forces a redesign (coordinator ruling,
+   2026-12-07).
 4. A refactor note and a `changelog.d/` entry are optional; a refactor note goes in the PR body.
    Never edit `CHANGELOG.md` or `ROADMAP.md`. A design ruling's reason goes in the spec rule or
    architecture page it justifies (CLAUDE.md, top).
-5. Grade the inventory rows you file or close with `VL_IR_STRICT=1`, as CI does:
-   `VL_IR_STRICT=1 vl run scripts/check-filed-witnesses.vl -- --strict <dirs>` (coordinator, 2026-11-25).
 
 ## Landing
 
@@ -126,7 +137,7 @@ it also checks the armed position sweep. It notes whether `changelog.d/<branch>.
   `git show origin/master:scripts/land-check.sh | bash -s <pr>`. In a worktree with no host binary
   or seed, it takes the main checkout's.
 - On `LAND-RETRY`, run it again: the host or seed it copied was rebuilt while it checked.
-- On `LAND-NO: conflicts with master`, merge `origin/master` in (merge, not rebase), re-run
-  `gate.sh --fast`, push, and run land-check again.
+- On `LAND-NO: conflicts with master`, merge `origin/master` in (merge, not rebase), run the
+  bookkeeping preflight, push, and run land-check again.
 - After a merge, start your next item. When your brief is done, send `DONE` with what landed, what
   is open, and the census delta.

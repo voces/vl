@@ -134,4 +134,8 @@ reading "$ROOT" > "$WORK/head.tsv" \
 ENTRIES=()
 while IFS= read -r f; do [ -n "$f" ] && ENTRIES+=("$f"); done < <(entries_added "$BASE")
 echo "arch-ratchets: base $BASE (origin/$REF); entries this change adds: ${#ENTRIES[@]}"
-"$VL" run "$HERE/arch-ratchets.vl" "${ARGS[@]}" -- --compare "$WORK/base.tsv" "$WORK/head.tsv" "${ENTRIES[@]}"
+# The file a rise is named in: this branch's, `/` read as `-`; with no branch, the placeholder.
+BR=$(git symbolic-ref --quiet --short HEAD 2>/dev/null || echo "${GITHUB_HEAD_REF:-<branch>}")
+LEDGER="scripts/ratchet-ledger.d/${BR//\//-}.txt"
+"$VL" run "$HERE/arch-ratchets.vl" "${ARGS[@]}" -- --compare "$WORK/base.tsv" "$WORK/head.tsv" \
+  --ledger "$LEDGER" "${ENTRIES[@]}"

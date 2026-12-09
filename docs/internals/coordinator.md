@@ -113,10 +113,15 @@ Lanes do not merge; the coordinator does.
    `gh api 'repos/voces/vl/issues/12234/comments?per_page=100' -q '.[].body' | grep -oE '#[0-9]{5}'`.
 
 A stacked PR is retargeted to master after its base squash-merges. A non-mechanical master merge
-after a review OK needs a re-OK: the coordinator gives it when CI and `gate.sh --fast` are green
+after a review OK needs a re-OK: the coordinator gives it when CI is green
 and the change only re-routes through an existing reader; otherwise it re-runs the reviewer
 (coordinator ruling, 2026-12-07). Release tags (`runtime-v*`) are pushed by the owner: the session
 proxy refuses tag pushes and `git/refs` API writes.
+
+CI is the proof of a PR, an integration PR included. An integration owner takes CI's reading on
+the integration PR and re-measures only a reading it disputes, on the programs in question; it
+does not re-run the lanes' proofs or CI's (coordinator ruling, 2026-12-09, proof-latency §7 item
+2). Why: the re-measure cost up to 27 min per integration and found what CI had already graded.
 
 A docs-only or scripts-only PR merges on green CI with no READY. **A squash that reds master is
 reverted at once**; the lane re-lands. Fix forward only when the fix is one obvious line. A READY PR

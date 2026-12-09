@@ -38,7 +38,8 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
   A fall or an equal count passes with nothing written. A rise fails unless an entry the change
   **adds** in `scripts/ratchet-ledger.d/<branch>.txt` names that row and its exact rise (`row<TAB>+delta<TAB>plan step<TAB>+A/-D<TAB>mechanism`; an entry for a total
   covers its `<total>:<file>` rows, and a file row that rose under a flat total is named alone); an
-  entry whose row did not rise so fails too. `legacy-emit-lines` (`wasmEmit.vl` and the `emit_*.vl` the IR
+  entry whose row did not rise so fails too. A red check prints each line it needs, the row and
+  delta filled in and the last three columns as placeholders. `legacy-emit-lines` (`wasmEmit.vl` and the `emit_*.vl` the IR
   does not own) accepts no entry: new semantics go in `ir_*.vl`. There is no committed baseline and
   no `--write-baseline`: the conflict source was one shared committed line every compiler PR
   rewrote, and measuring the base removes it by construction (coordinator ruling, 2026-12-05;

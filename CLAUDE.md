@@ -117,11 +117,14 @@ Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
   checkout, builds stay at `JOBS=6` / `DENO_JOBS=4` and the full census runs alone.
 * CPU is the binding resource. A lane does not re-run proof CI re-proves on the merged tree: the
   full identity diff, the three-run L2 fuel comparison, the whole `vl_*` shard.
-* **Each proof runs once.** The lane proves its change once, before its first READY. After merging
-  master with a mechanical resolution (lists, imports) it runs only `scripts/gate.sh --fast`, and
-  says the resolution was mechanical. The reviewer
-  reruns only a reading it disputes and otherwise takes the lane's and CI's. CI proves
-  the merged tree with the full gate. A non-mechanical change after a review OK needs a re-OK.
+* **Each proof runs once, and CI is the proof** (coordinator ruling, 2026-12-09, proof-latency §7
+  items 1 to 3: about 75 of a change's 106 min were the same proof run again). Before its first
+  READY a lane runs only `scripts/ready-check.sh`, the 9-minute preflight; no base arms, no local
+  `gate.sh --fast`, native-align or fuel. After a fix commit, or a master merge with a mechanical
+  resolution (lists, imports), it runs only `scripts/bookkeeping-preflight.vl` and says the
+  resolution was mechanical. A reviewer or integration owner takes CI's reading and re-measures
+  only a reading it disputes. CI proves the merged tree with the full gate. A non-mechanical
+  change after a review OK needs a re-OK.
 * **No catch-up re-merge.** A READY PR re-merges master only when GitHub reports a conflict;
   master moving is no reason to re-merge or re-push. Master's hourly CI grade, `master-fast` on
   every push and `ci-bisect` check the merged tree, and a squash that reds master is reverted at once.
@@ -149,7 +152,8 @@ Why: [evidence](docs/internals/working-rules-evidence.md#disk).
 * **Byte identity is not a gate** (coordinator ruling); behaviour is, through each
   program's pinned output (the corpus oracle, the distilled corpus, the filed witnesses, the
   probes) and ready-check's sweep. A case that prints carries `@run`: `@log` alone is unread.
-* **`scripts/gate.sh` runs the whole ladder and is the thing to run.** The full gate refuses inside
+* **`scripts/gate.sh` runs the whole ladder**; CI runs it on every PR, and a lane runs it only to
+  re-measure a reading it disputes. The full gate refuses inside
   `.claude/worktrees/` (override `GATE_IN_WORKTREE=1`) because CI gates every PR;
   `--fast` runs anywhere. Fan-out caps: `GATE_MAX_PAR`, `GATE_MEM_BUDGET_MB`; WALL >> CPU in its
   table means starved. Budget in CPU, not wall: about **1,100 CPU-s** on a 4-core runner;
@@ -214,7 +218,7 @@ Why: [evidence](docs/internals/working-rules-evidence.md#gates).
   only on `self-lint + fmt-check clean`). **Never put a gate and a commit in the same command.**
 * **After every push, confirm a workflow run exists**: a PR with a merge conflict gets no CI run and
   looks silent, not red. Merge the base in (merge, not rebase), resolve, re-run
-  `scripts/gate.sh --fast`, push.
+  `scripts/bookkeeping-preflight.vl`, push.
 * **Quote the instrument's output, not its summary**; check the INPUT has the defect before blaming
   the instrument; a subset check says what it compared. Explain a ratchet's fall with
   `vl check --budget <baseline> --budget-why` (comment, scan, sentinel, interp, ladder, export,
