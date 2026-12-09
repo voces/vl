@@ -119,10 +119,11 @@ define an instance.
   own operand type (`compiler/emit_plan_union.vl:monoStaticIsResult`).
 - **An instance with no valid typing.** A stored default whose body does not check at its key
   (`compiler/emit_elab.vl:elabKeyBodyRefused`) is built as a trap naming the instance and key
-  (`compiler/emit_mono.vl:monoRefusedBody`), never as an empty body padded with `unreachable`; a
-  live function's direct call into one is refused at dead-function elimination
-  (`compiler/emit_sections.vl:dfeBodyRefusedLive`). A call through its table thunk is seen only
-  at run time.
+  (`compiler/emit_mono.vl:monoRefusedBody`), never as an empty body padded with `unreachable`,
+  and the header build declines it (`compiler/inst_ty.vl:instHeaderDeclineWhy`). A source call
+  at that key is a check error; a live function's direct call into one is refused at
+  dead-function elimination (`compiler/emit_sections.vl:dfeBodyRefusedLive`), which no known
+  program reaches.
 - **A `match` over an un-annotated scrutinee.** A `match` with a `_` arm over an un-annotated
   operand is asked S7.2's scrutinee kinds at each instance, at the scrutinee's declared type there,
   so it agrees with its annotated twin; a declared `T` is its own (`compiler/check_match.vl:matchPinScrutCheck`). One with no `_`
@@ -313,8 +314,9 @@ keeps only as a path fact; a declared union, or a join of runtime values, read a
 instance as the numeric or structural join of its substituted members; a lambda an instance
 hands back, called or handed on, typed at the template's or another instance's signature; a call
 read at its template's closed result where the instance it reaches is built to return another
-type; and a container a callee allocates, read through a caller at the template's type or at
-another call's solution.
+type; a container a callee allocates, read through a caller at the template's type or at
+another call's solution; and a call reaching an instance whose body does not check at its key
+running an unnamed `unreachable` instead of stopping on a message naming the instance.
 
 ## Status and gaps
 
@@ -336,7 +338,9 @@ instance's (legacy below); its open work list is
   when the class's holder rebuild (`eplHolderTy`) agrees with the holders' reps slot by slot.
 - A function read delivered to a call can take the stored default's key (`elabStoredHoleDefaults`)
   where its delivery's binding is lost, so a call through its table thunk reaches the trapping
-  body. Removed by keying such a read at its delivery.
+  body, seen only at run time. Removed by keying such a read at its delivery.
+- A lambda a body-refused instance's body holds is still cloned and lowered at its key
+  (`monoLamCloneSlots`), and refused at emit. Removed by not walking the body at a refused key.
 - A call through a tagged set also has a value-call instance per member, which the reach drops for
   a declaration its arms give (`instCallReachAt`). Removed when the value-call recorder records no
   call whose arms are tagged, making the reach a plain union.
