@@ -1623,9 +1623,6 @@ let instAllocs: Map<i32, InstFresh> = Map()
 let instFreshByCall: Map<string, InstFresh> = Map()
 // The fresh copies `instFreshByCall` holds, by type index.
 let instFreshCopies: Map<i32, boolean> = Map()
-// By declaration: the frame list a recursive call of it last read in the real pass, for a re-check
-// when no call outside its frame cached one in `instAllocs`.
-let instChainAllocs: Map<i32, InstFresh> = Map()
 // Set by `instAllocTyOf` when a frame list read a pre-pass's container type.
 let instAllocsProvisional = false
 // By node: the type a declared generic function read as a value is delivered at, which names its
@@ -1641,12 +1638,12 @@ export function checkAssignableStateReset() {
   instAllocs = Map()
   instFreshByCall = Map()
   instFreshCopies = Map()
-  instChainAllocs = Map()
+  igcAt = []
+  igcCtx = []
   igcOwner = []
-  igcCall = []
-  igcCallee = []
-  igcNames = []
-  igcTys = []
+  igcCur = []
+  igcMark = []
+  igcDone = Map()
   instAllocTablesReset()
   instArenaLen = 0
   genValueDstTy = Map()
@@ -1786,7 +1783,6 @@ function instFreshOf(fn: i32, ix: i32): InstFresh {
     instAllocs = Map()
     instFreshByCall = Map()
     instFreshCopies = Map()
-    instChainAllocs = Map()
     instAllocTablesReset()
   }
   instArenaLen = T.tys.length
@@ -1795,13 +1791,12 @@ function instFreshOf(fn: i32, ix: i32): InstFresh {
   // key's own binding of it. Its list is not final yet.
   if instInFrameChain(fn) {
     const own: InstFresh = { names: [], tys: [] }
-    const fin = instAllocs.get(fn) ?? instChainAllocs.get(fn) ?? null
+    const fin = instAllocs.get(fn) ?? null
     if fin != null && monoRecheckDepth > 0 {
       for x in fin.names { own.names.push(x) }
       for x in fin.tys { own.tys.push(x) }
     } else {
       instAllocsOf(fn, own)
-      if !inferQuiet && monoRecheckDepth == 0 { instChainAllocs.set(fn, own) }
     }
     let i = 0
     while i < own.names.length {
@@ -1913,8 +1908,8 @@ export function instChainAllocEntries(
   return true
 }
 
-// Whether declaration `fn` is the frame being checked or encloses it, or shares a recursion group
-// with one of those (`inferCycleShared`): a call of it is a recursive one.
+// Whether declaration `fn` is the frame being checked or encloses it, or shares a frame group with
+// one of those (`inferCycleShared`): a call of it is a recursive one.
 function instInFrameChain(fn: i32): boolean {
   let e = curFnDeclIx
   while e >= 0 {
@@ -1922,6 +1917,18 @@ function instInFrameChain(fn: i32): boolean {
     e = cwEnclosingFnOf(e)
   }
   return false
+}
+
+// Whether `fn` is not on the frame's chain but shares a recursion group with a declaration there:
+// its allocations are other members' entries of the one group frame (`instAllocsOf`).
+function instGroupCall(fn: i32): boolean {
+  if fn < 0 { return false }
+  let e = curFnDeclIx
+  while e >= 0 {
+    if e == fn { return false }
+    e = cwEnclosingFnOf(e)
+  }
+  return instInFrameChain(fn)
 }
 
 // `fn`'s frame's open allocations onto `out`, each noted under its entry name (`instAllocNameNote`):
@@ -2127,11 +2134,7 @@ function ruleKindOfStep(st: i32): i32 {
 // Applies the per-row rule of every bound of `at.callee` whose kind's home step lies in `from` to
 // `to` and in `at.kinds`, in body order (`seq`).
 function solveRules(at: SolveAt, from: i32, to: i32) {
-  if at.callee >= 0
-    && at.callee != curFnDeclIx
-    && inferCycleShared(curFnDeclIx, at.callee) {
-    instGroupCallNote(at.ix, at.callee, at.bNames, at.bTys)
-  }
+  if instGroupCall(at.callee) { instGroupCallNote(at) }
   const ks: i32[] = []
   let st = from
   while st <= to {
@@ -3650,87 +3653,97 @@ function argCstrFixedErr(
   return false
 }
 
-// The real pass's calls between members of one recursion group: the frame, the call, its callee
-// and its binding, so a demand the callee records later still moves out (`instGroupRowsReplay`).
+// The real pass's group calls (`instGroupCall`): each call's solve, the modes, owner and frame it
+// ran under, and the rows it had judged, so the judge also asks rows its callee records later.
+let igcAt: SolveAt[] = []
+let igcCtx: SubstCtx[] = []
 let igcOwner: i32[] = []
-let igcCall: i32[] = []
-let igcCallee: i32[] = []
-let igcNames: string[][] = []
-let igcTys: i32[][] = []
+let igcCur: i32[] = []
+let igcMark: i32[] = []
+// The declarations the real pass has checked, for `instGroupChecked`.
+let igcDone: {[i32]: boolean} = Map()
 
-function instGroupCallNote(
-  ix: i32,
-  calleeFn: i32,
-  bNames: string[],
-  bTys: i32[],
-) {
-  if inferQuiet
-    || monoRecheckDepth > 0
-    || elabCapLive()
-    || i32ListHas(igcCall, ix) {
-    return 0
+function instGroupCallNote(at: SolveAt) {
+  if inferQuiet || monoRecheckDepth > 0 || elabCapLive() { return 0 }
+  for x in igcAt {
+    if x.ix == at.ix { return 0 }
   }
-  igcOwner.push(curFnDeclIx)
-  igcCall.push(ix)
-  igcCallee.push(calleeFn)
-  igcNames.push(bNames.slice(0))
-  igcTys.push(bTys.slice(0))
+  igcAt.push(
+    {
+      bNames: at.bNames.slice(0),
+      bTys: at.bTys.slice(0),
+      rNames: at.rNames.slice(0),
+      rTys: at.rTys.slice(0),
+      ix: at.ix,
+      callee: at.callee,
+      who: at.who,
+      hNames: at.hNames.slice(0),
+      hArgNo: at.hArgNo.slice(0),
+      hArgNode: at.hArgNode.slice(0),
+      kinds: at.kinds,
+      toggles: at.toggles,
+      selfOwner: at.selfOwner,
+      argOwner: at.argOwner,
+    },
+  )
+  igcCtx.push(substCtxNow())
+  igcOwner.push(cstrOwnerTop())
+  igcCur.push(curFnDeclIx)
+  igcMark.push(bndCount(BND_ARG))
   return 0
 }
 
-// Once member `fn` of a recursion group is checked, each group call moves out every hole-parameter
-// demand its callee owns, as its own check did for those recorded by then, until none is new: a
-// group's members are checked one after another, so a call can precede its callee's demands.
-export function instGroupRowsReplay(fn: i32) {
-  if inferQuiet
-    || monoRecheckDepth > 0
-    || elabCapLive()
-    || igcCall.length == 0 {
-    return 0
-  }
+// Once declaration `fn` is checked by the real pass: a group's members are checked one after
+// another, so each group call's judge (`argRule`) also asks every row its callee recorded since,
+// until none is new; once every member is checked, the group's frame list is fixed (`instAllocs`).
+export function instGroupChecked(fn: i32) {
+  if inferQuiet || monoRecheckDepth > 0 || elabCapLive() { return 0 }
+  igcDone[fn] = true
+  const others = inferCycleOthers(fn)
+  if others.length == 0 { return 0 }
   let going = true
-  let rounds = 0
-  while going && rounds < 64 {
-    rounds = rounds + 1
-    const before = bndCount(BND_ARG)
+  while going {
+    going = false
     let g = 0
-    while g < igcCall.length {
-      if inferCycleShared(igcCallee[g], fn) {
+    while g < igcAt.length {
+      const n = bndCount(BND_ARG)
+      if igcMark[g] < n {
+        const from = igcMark[g]
+        igcMark[g] = n
+        const at = igcAt[g]
+        const curWas = curFnDeclIx
+        curFnDeclIx = igcCur[g]
         cstrOwnerStack.push(igcOwner[g])
-        instGroupMoveOut(igcNames[g], igcTys[g], igcCallee[g])
+        const w = substCtxEnter(igcCtx[g])
+        ifaceSolveDepth = ifaceSolveDepth + 1
+        let ci = from
+        while ci < n {
+          if cstrOwnedBy(bndAt(BND_ARG, ci).fn, at.callee) { argRule(at, ci) }
+          ci = ci + 1
+        }
+        ifaceSolveDepth = ifaceSolveDepth - 1
+        substCtxLeave(w, igcCtx[g])
         cstrOwnerStack.pop()
+        curFnDeclIx = curWas
+        if bndCount(BND_ARG) > n { going = true }
       }
       g = g + 1
     }
-    going = bndCount(BND_ARG) > before
   }
+  for m in others {
+    if !(igcDone[m] ?? false) { return 0 }
+  }
+  instGroupListFix(fn)
+  for m in others { instGroupListFix(m) }
   return 0
 }
 
-function instGroupMoveOut(bNames: string[], bTys: i32[], calleeFn: i32) {
-  const nOrig = bndCount(BND_ARG)
-  let ci = 0
-  while ci < nOrig {
-    if cstrOwnedBy(bndAt(BND_ARG, ci).fn, calleeFn)
-      && bndAt(BND_ARG, ci).c > 0 {
-      const rat = substTyDeep(bndAt(BND_ARG, ci).on, bNames, bTys)
-      const rexp = substTyDeep(bndAt(BND_ARG, ci).a, bNames, bTys)
-      if (
-        hdKindIs(rexp, HD_PARAM)
-        && (rat != bndAt(BND_ARG, ci).on || rexp != bndAt(BND_ARG, ci).a)
-      ) {
-        noteArgCstrCellAt(
-          rat,
-          rexp,
-          bndAt(BND_ARG, ci).s,
-          bndAt(BND_ARG, ci).c,
-          -1,
-          bndAt(BND_ARG, ci).b,
-        )
-      }
-    }
-    ci = ci + 1
-  }
+// Member `fn`'s frame list, fixed as the one every call, key and re-check reads.
+function instGroupListFix(fn: i32) {
+  if instAllocs.has(fn) { return 0 }
+  const a: InstFresh = { names: [], tys: [] }
+  instAllocsProvisional = false
+  if instAllocsOf(fn, a) && !instAllocsProvisional { instAllocs.set(fn, a) }
   return 0
 }
 
@@ -3826,7 +3839,7 @@ function argJudgeRow(
       let mvNode = -1
       if !tyIsHole(rat) { mvNode = holeArgOriginNode(ci, hNames, hArgNode) }
       if mvNode >= 0 && !inferQuiet { holeLitMovedSet(parenPeelIx(mvNode)) }
-      if calleeFn != curFnDeclIx && inferCycleShared(curFnDeclIx, calleeFn) {
+      if instGroupCall(calleeFn) {
         noteArgCstrCellAt(
           rat,
           rexp,
