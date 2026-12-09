@@ -617,6 +617,7 @@ import {
   tyElemOpen,
   tyEq,
   tyFreshBegin,
+  tyFreshEnd,
   tyHasHole,
   tyHasInferHole,
   tyHasNullHole,
@@ -1691,6 +1692,62 @@ export function instAllocSolvedNote(
     i = i + 1
   }
   return 0
+}
+
+// Onto `outN`/`outT`, each allocation of un-annotated `fn`'s frame that bindings `names`/`tys` lack
+// and `fn`'s deferred constraints close there, at a copy of its own: a key no call's row binds
+// solves its allocations as a call does (`instAllocSolvedNote`). Quiet: it records nothing else.
+export function instAllocSolvedAt(
+  fn: i32,
+  names: string[],
+  tys: i32[],
+  outN: string[],
+  outT: i32[],
+) {
+  if fn < 0 || fn >= P.nodes.length || names.length == 0 { return 0 }
+  const fd = nodeAt(fn)
+  if !(fd is FuncDecl) || fd.fnTyParams.length > 0 { return 0 }
+  const a = instAllocs.get(fn)
+  if a == null || a.names.length == 0 { return 0 }
+  const bN = names.slice(0)
+  const bT = tys.slice(0)
+  const cN: string[] = []
+  const cT: i32[] = []
+  // The copies are minted here, so a pin of one invalidates no emit memo.
+  tyFreshBegin()
+  let i = 0
+  while i < a.names.length {
+    if strListIndexOf(bN, a.names[i]) < 0 {
+      const c = instFreshCopy(a.tys[i])
+      instFreshCopies.set(c, true)
+      bN.push(a.names[i])
+      bT.push(c)
+      cN.push(a.names[i])
+      cT.push(c)
+    }
+    i = i + 1
+  }
+  if cN.length == 0 {
+    tyFreshEnd()
+    return 0
+  }
+  const at = solvePlain(bN, bT, fn, fn, fd.fnName)
+  at.kinds = SS_ALL - (1 << SS_IS)
+  const q = quietEnter()
+  ifaceSolveDepth = ifaceSolveDepth + 1
+  ifaceSolveSteps(at, SS_BIN, SS_UFCS)
+  ifaceSolveDepth = ifaceSolveDepth - 1
+  quietLeave(q)
+  tyFreshEnd()
+  i = 0
+  while i < cN.length {
+    if !instCopyUnpinned(cT[i]) && !tyHasHole(cT[i]) {
+      outN.push(cN[i])
+      outT.push(cT[i])
+    }
+    i = i + 1
+  }
+  return outN.length
 }
 
 // Read `ix` of un-annotated function `decl` as a value, typed `ty`, at its own copy of each
