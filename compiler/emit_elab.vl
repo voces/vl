@@ -20712,6 +20712,9 @@ function elabTplTyAt(ix: i32, fnIx: i32): i32 {
   // at the parameter it is delivered to.
   const d = elabDeliveredAt(ix, k)
   if d >= 0 && (t < 0 || elabTyShapeAlike(t, d)) { return d }
+  // A call through a set's value reaching no one instance returns what its members' agree on.
+  const sr = if nodeAt(parenPeelIx(ix)) is Call { elabSetCallArmTy(parenPeelIx(ix), -1, k) } else { -1 }
+  if sr >= 0 && elabTyClosed(sr) && !tyHasHole(sr) { return sr }
   if t >= 0 && elabTyClosed(t) { return t }
   // A `let x = null` nothing filled holds only `null` at every instance, as the checker banks it
   // (D3355); its open component is no variable a binding substitutes. Legacy until D19011.
@@ -20770,7 +20773,8 @@ function elabDeliveredAt(ix: i32, k: i32): i32 {
   if c < 0 { return -1 }
   const kc = elabCallKeyAt(c, k)
   const cn = nodeAt(c)
-  if kc < 0 || !(cn is Call) { return -1 }
+  if !(cn is Call) { return -1 }
+  if kc < 0 { return elabSetCallArgAt(cn, c, x, k) }
   const dn = nodeAt(ekDecl[kc])
   if !(dn is FuncDecl) { return -1 }
   const src = nodeSrcOf(x)
@@ -20783,6 +20787,20 @@ function elabDeliveredAt(ix: i32, k: i32): i32 {
       const pt = if b >= 0 { b } else { elabSubstOpen(elabGenTyOf(p), kc) }
       const shut = pt >= 0 && (b >= 0 || elabTyClosed(pt)) && !tyHasHole(pt)
       return if shut || tyClosedGivenTags(pt) { pt } else { -1 }
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+// Argument `x` of call `c` through a set's value that reaches no one instance: the parameter type
+// every member's instance there agrees on (`elabSetCallArmTy`), when closed; -1 otherwise.
+function elabSetCallArgAt(cn: Call, c: i32, x: i32, k: i32): i32 {
+  let i = 0
+  while i < cn.callArgs.length {
+    if parenPeelIx(cn.callArgs[i]) == x || parenPeelIx(cn.callArgs[i]) == nodeSrcOf(x) {
+      const t = elabSetCallArmTy(c, i, k)
+      return if t >= 0 && elabTyClosed(t) && !tyHasHole(t) { t } else { -1 }
     }
     i = i + 1
   }
@@ -24906,6 +24924,11 @@ function elabSetMemberKeysOf(c: i32, fd: i32, k: i32): i32[] {
 // The type the members of call `c` through a set take parameter `i` at, read at their keys from
 // instance `k` (`elabSetMemberKeysOf`): the one every key gives; -1 where none does, -2 where two differ.
 export function elabSetCallArmParamTy(c: i32, i: i32, k: i32): i32 {
+  return if i < 0 { -1 } else { elabSetCallArmTy(c, i, k) }
+}
+
+// `elabSetCallArmParamTy` at parameter `i`, or the result where `i` is negative.
+function elabSetCallArmTy(c: i32, i: i32, k: i32): i32 {
   const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
   if !(cn is Call) { return -1 }
   const s = fnTagSetOfTy(nodeTyIxOf(parenPeelIx(cn.callFn)))
@@ -24913,7 +24936,7 @@ export function elabSetCallArmParamTy(c: i32, i: i32, k: i32): i32 {
   let t = -1
   for m in fnTagMembers(s) {
     for ak in elabSetMemberKeysOf(c, m, k) {
-      const pt = elabParamTyOf(ak, i)
+      const pt = if i < 0 { elabResultOf(ak) } else { elabParamTyOf(ak, i) }
       if pt >= 0 {
         if t >= 0 && !tySameSealed(t, pt) { return -2 }
         t = pt
