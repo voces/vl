@@ -77,8 +77,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     conversion entry a Closure creation stores when its class calls it at another signature.
 - **Readers** (consume it):
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain.
-  - `compiler/fnrep_state.vl:fnrepParamTyOf`: the IR builder's parameter type
-    (`compiler/ir_build.vl:paramCheckedTy`), on the callee's side and at each caller.
+  - `compiler/fnrep_state.vl:fnrepParamTyOf`, through `compiler/fnrep_param_kind.vl:fnrepParamDeclTy`:
+    the IR builder's parameter type (`compiler/ir_build.vl:paramCheckedTy`) and the type of its reads
+    in a keyed unit (`compiler/ir_build.vl:decidedLetReadTy`), on the callee's side and at each
+    caller; `compiler/ir_fnrep.vl:readersAgree` reads the same, so for those nodes it confirms the
+    table rather than re-deriving it.
   - `compiler/fnrep_state.vl:fnrepLocalTyOf`: the IR builder's `let` binding and the type of its
     reads and of a creation (`compiler/ir_build.vl:irBDeclVar`, `decidedLetReadTy`).
   - `compiler/fnrep_state.vl:fnrepLocalTagged`: a decided `let`'s kind in the locals layout
@@ -185,8 +188,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/ir_fnrep.vl:irFnrepRetype`), and the closure-signature, captured-call and bundle
   argument readers read the node in every unit; consistent through `held-value-fn` and the
   declined holds; removed by FNREP R4.
-- Legacy: a generic instance's decided `let`, its reads and its creations are typed at the
-  decided-local table, but the call-route classifiers (`compiler/wasmEmit.vl:callRefPlainKey`,
+- Legacy: a generic instance's decided parameter's reads, its decided `let`, the `let`'s reads and
+  its creations are typed at the decided tables, but the call-route classifiers (`compiler/wasmEmit.vl:callRefPlainKey`,
   `compiler/emit_classify.vl:exprIsClosure`), `compiler/wasmEmit.vl:eqRouteOf` and the assignment
   re-read (`compiler/emit_classify.vl:asgReReadTy`) read the template node; consistent only while
   the decision equals the check-time tag decision for those classes, which `readersAgree` does not
