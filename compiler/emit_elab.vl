@@ -475,6 +475,7 @@ import {
   holeFnArgDecl,
   holeLamRetAt,
   holeSlotCallRets,
+  instAllocName,
   joinTys,
   linkedRowsAt,
   substTyDeep,
@@ -20137,8 +20138,45 @@ export function elabInstTyAt(t: i32, fnIx: i32): i32 {
 
 export function elabSubstClosed(t: i32, k: i32): i32 {
   const s = elabSubstOpen(t, k)
-  if s < 0 || !elabTyClosed(s) { return -1 }
+  if s < 0 || !elabTyClosed(s) || elabTyHoldsAlloc(s) { return -1 }
   return s
+}
+
+// Whether `t` still holds a template's allocation (`instAllocName`) that no binding replaced: read
+// there, it would stand at the allocation's default rather than at any instance's copy.
+export function elabTyHoldsAlloc(t: i32): boolean {
+  if t < 0 || instAllocName.length == 0 { return false }
+  const seen: {[i32]: boolean} = Map()
+  const todo: i32[] = [t]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < T.tys.length && !(seen[x] ?? false) {
+      seen[x] = true
+      if instAllocName.has(x) { return true }
+      tyChildrenOf(x, todo)
+    }
+  }
+  return false
+}
+
+// Type `t`, which call `c`'s frame gives it, read in each frame `c` reaches instance `k` from
+// (`elabReachNote`): substituted under that frame's key, as is at the root; -1 where two frames
+// disagree or an allocation stays unbound (`elabTyHoldsAlloc`).
+export function elabCallRowAt(t: i32, c: i32, k: i32): i32 {
+  if t < 0 || t >= T.tys.length { return -1 }
+  const ps = elabCallKeys[c] ?? []
+  let r = -1
+  let i = 0
+  while i + 1 < ps.length {
+    if ps[i + 1] == k {
+      const from = ps[i]
+      const s = if from >= 0 { elabSubstClosed(t, from) } else if elabTyHoldsAlloc(t) { -1 } else { t }
+      if s < 0 || r >= 0 && !tySameSealed(r, s) { return -1 }
+      r = s
+    }
+    i = i + 2
+  }
+  return r
 }
 
 // `t` with instance `k`'s bindings (and its chain's) substituted, open or not; -1 for a bad type
@@ -20230,15 +20268,15 @@ export function elabDeliveredRowOf(k: i32): i32 {
 // The calls that reach instance `k` (`elabReachNote`).
 export function elabKeyCallsOf(k: i32): i32[] { return elabKeyCalls[k] ?? [] }
 
-// The record every call reaching instance `k` is built at (`callBuiltRowOf`, else `own`, the
-// instance's result), each under `k`'s bindings, when they agree and it is closed; else -1.
+// The record every call reaching instance `k` is built at (`callBuiltRowOf`, read in the call's
+// frames, else `own`, the instance's result), when they agree and it is closed; else -1.
 export function elabKeyBuiltRowOf(k: i32, own: i32): i32 {
   if k < 0 || k >= ekDecl.length { return -1 }
   let row = -1
   for c in elabKeyCalls[k] ?? [] {
     if callBuiltRowUnknown(c) { return -1 }
     const b = callBuiltRowOf(c)
-    const s = if b >= 0 { elabSubstClosed(b, k) } else { own }
+    const s = if b >= 0 { elabCallRowAt(b, c, k) } else { own }
     if s < 0 || s >= T.tys.length || !(tyAt(s) is TyObj) { return -1 }
     if row >= 0 && !tySameSealed(row, s) { return -1 }
     row = s
@@ -20682,11 +20720,11 @@ export function elabTplTyAt(ix: i32, fnIx: i32): i32 {
 }
 
 // Stamp `t` read at instance `k`: a stamp with no type variable has its allocation entries
-// substituted with `k`'s bindings where they close it; as is at the root or otherwise.
+// substituted with `k`'s bindings; -1 where one stays unbound; as is at the root or otherwise.
 function litStampAt(t: i32, k: i32): i32 {
   if t < 0 || k < 0 || t >= T.tys.length || tyHasTyVar(t) { return t }
   const s = elabSubstClosed(t, k)
-  return if s >= 0 { s } else { t }
+  return if s >= 0 { s } else if elabTyHoldsAlloc(t) { -1 } else { t }
 }
 
 // Node `ix`, whose type `t` the frame leaves open, read at what seeded its variables there: an

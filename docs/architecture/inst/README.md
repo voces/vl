@@ -351,12 +351,20 @@ instance's (legacy below); its open work list is
   `litOpenListTyAt`'s holder step answer the same fact for a list nested in a literal argument;
   both are deleted when the delivered read covers every literal argument.
 - A literal's stamp and the row the record solve notes a call built at (`callBuiltRowOf`) are
-  read under the instance's key (`litRepTyAt`, `elabKeyBuiltRowOf`), so a list or record literal
-  holding an allocation builds at the instance. A row noted through a forwarder's call
-  (`tw(h) { return ret(h) }` over a `ret` returning `{ xs: r }`) names the callee's allocation,
-  which the forwarder's key does not bind, so it reads at the allocation's default. Removed when
-  the record solve notes a call's row per instance it reaches. A callee body not yet typed when
-  another body first calls it gets no copy at that call. An allocation's copy is pinned only by a write, a builtin method's
+  read under the instance's key (`litRepTyAt`, `elabKeyBuiltRowOf`). The record solve reads each
+  hop's allocations through that call's row (`callBuiltTy`), so a noted row names only its caller
+  frame's allocations, and emit reads it in the frames the call reaches the instance from
+  (`elabCallRowAt`). Where an allocation stays unbound, substitution answers none, not the
+  allocation's default (`elabSubstClosed`). Two deviations remain:
+  - A stamp holding a type variable is read as the template's (`litStampAt`), because substituting
+    one lost a `null` to nullable conversion. Removed when stamp substitution handles a generic
+    stamp.
+  - `fn_ret_shadow.vl:frsCallsBuiltRow` co-produces an instance's built row: for a call with no
+    noted row it falls back to its own hops and the call's stamp, where `elabRetOf` takes the
+    instance's result. Removed when it reads `elabKeyBuiltRowOf`.
+- An allocation written directly in a record literal (`{ xs: [] }`) stays the template's
+  (`recordHeldInto`) until record literals build at `tyAt(node, inst)`.
+- A callee body not yet typed when another body first calls it gets no copy at that call. An allocation's copy is pinned only by a write, a builtin method's
   argument or a call's argument. A returned one stays the template's, which no call pins, through
   a callee no declaration names (`CSTR_NODECL`), whose copy belongs at the value read, and to a
   hole lambda its result is handed to, whose parameter is solved at the template's copy rather
