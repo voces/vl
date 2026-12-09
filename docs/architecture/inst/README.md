@@ -263,7 +263,7 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/check_elab_cap.vl:templateDecidesLiveness` and
     `compiler/check_elab_cap.vl:elabLayoutOpenAt`: whether the template decides which arms of a
     test run, read by the checker's dead-arm and dead-test producers; and
-    `compiler/emit_capture_frames.vl:tplTyAnswers`, whether a template type is every
+    `compiler/inst_tpl_answers.vl:tplTyAnswers`, whether a template type is every
     instance's: one holding no type variable and no allocation name, substitution's domain
     (`compiler/check_relate_core.vl:tySubstOpen`), read by `compiler/emit_ty_canon.vl:nodeTyInOf` and
     `compiler/emit_capture_frames.vl:nodeRepTyAt`; `elabLayoutOpenAt` is also read by
@@ -482,7 +482,7 @@ instance's (legacy below); its open work list is
   the flagging one is still decided by the template. Removed with the legacy reader below.
 - Legacy: in a test decided per instance a node's type is its instance's re-check record
   (`compiler/emit_elab.vl:elabRecordDecides`, `compiler/emit_ty_canon.vl:nodeTyInOf` through
-  `compiler/emit_capture_frames.vl:tplTyAnswers`,
+  `compiler/inst_tpl_answers.vl:tplTyAnswers`,
   `compiler/emit_classify.vl:readTypeVerdictGo`); where the instance recorded none, or a pass
   retyped the node since, the read takes substitution as master's reader takes the column. A reader
   of the template's stamp or column that bypasses `nodeRepTyAt` and `nodeTyAt` (`nodeRepTyIxOf`,
