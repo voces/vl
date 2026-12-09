@@ -168,7 +168,7 @@ diagnostics, reported under the gate its re-check's are.
     the reach only where it holds every function the callee's type at the frame may hold
     (`instCallReachFull`): a reach missing a member answers for that member alone. The
     elaboration reads it through `compiler/inst_call_reach_state.vl`'s hook. `elabCallKeyAt` is its singleton, which binds
-    the variables that call seeds; `elabSetMemberKeysOf` and `elabCallParamBoundTy` filter it by
+    the variables that call seeds; `elabCallParamBoundTy` filters it by
     declaration; `compiler/inst_delivered.vl:instDeliveredAt` and the call-result arm of `elabTplTyAt` read it agreed at position.
   - `compiler/inst_ret_credits.vl:elabReturnCredits`: a lambda an open function's instance returns,
     keyed under that instance at the pins a call through the returned value gives its holes (the
