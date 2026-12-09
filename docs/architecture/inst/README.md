@@ -75,9 +75,11 @@ define an instance.
   whose template type is its initializer's own (the checker copied it; a binding an adoption retyped
   is not followed), is a term over that initializer, read in the function that declares it; and a
   root hole a direct child is typed at binds to that child's read, where every such child agrees
-  (`compiler/emit_elab.vl:elabSeededAt`). Where neither closes it, a direct argument is read at
-  the parameter it is delivered to under the instance its call reaches (`compiler/emit_elab.vl:elabDeliveredAt`), when that type is
-  closed given the tag decision (`compiler/check_fn_tag_facts.vl:tyClosedGivenTags`): a tagged
+  (`compiler/emit_elab.vl:elabSeededAt`). Where neither closes it, an argument, or a literal no
+  item fixes nested in a literal argument, is read at the parameter it is delivered to, at its place in that type:
+  under the instance its call reaches, else, for such a literal in a call that reaches none (through
+  a value of a declared signature), the callee's own type in the frame (`compiler/inst_delivered.vl:instDeliveredAt`),
+  when that type is closed given the tag decision (`compiler/check_fn_tag_facts.vl:tyClosedGivenTags`): a tagged
   set's value is its member's id whatever closes its signature. The template's own type, left open
   only by its function values' holes, is the answer under the same test; otherwise the read is -1.
   Nothing re-checks the body per instance, so a reader
@@ -203,7 +205,7 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/emit_elab.vl:elabNodeTyAt`: the emitter's per-frame read, by substitution except
     where the template's type is not every instance's (`compiler/emit_elab.vl:elabRecordDecides`,
     legacy below) (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet;
-    `elabDeliveredAt` the delivery fact).
+    `compiler/inst_delivered.vl:instDeliveredAt` the delivery fact).
   - `compiler/inst_ty.vl:tyAt` and `compiler/inst_ty.vl:tyAtIn`: the one reader, with and without
     a mono frame.
   - `compiler/check_relate_core.vl:substUnionTy`: a union's members at an instance, re-joined by
@@ -273,6 +275,14 @@ instance's (legacy below); its open work list is
   whether each call solved it, and `flushUnfixedReads`, `flushOpenArgMaps` and `flushNullOnlyLits`
   read the template alone. Removed when an entry binds every copy and the enclosing key
   substitutes it.
+- A literal no item of which fixes its type (an empty list, or a list or record holding only such
+  literals) is read at the arm of its delivered type that fits it ahead of its template type,
+  because the check closes the template at one call's pin (`compiler/emit_elab.vl:elabTplTyAt`).
+  Removed when such a literal, and a list or record holding only such literals, takes a per-call
+  copy as an allocation does.
+  `compiler/emit_elab.vl:elabArgTyAt` (through `elabLitArg` and `elabArgInner`) and
+  `litOpenListTyAt`'s holder step answer the same fact for a list nested in a literal argument;
+  both are deleted when the delivered read covers every literal argument.
 - An allocation held in a record literal stays the template's (`recordHeldInto`), until record
   literals build at the instance; an allocation's copy is pinned only by a write, a builtin
   method's argument or a call's argument, so a returned allocation is the template's; and a callee
