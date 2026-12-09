@@ -105,6 +105,10 @@ it also checks the armed position sweep. It notes whether `changelog.d/<branch>.
    architecture page it justifies (CLAUDE.md, top).
 5. Grade the inventory rows you file or close with `VL_IR_STRICT=1`, as CI does:
    `VL_IR_STRICT=1 vl run scripts/check-filed-witnesses.vl -- --strict <dirs>` (coordinator, 2026-11-25).
+6. After every fix commit, run the bookkeeping preflight, `vl run scripts/bookkeeping-preflight.vl`
+   (about 2.5 min): lint-self and fmt, the arch ratchets, dead-export, repo-meta, the
+   inventory-rows test and the emitter-state audit, the rows that cost a CI round (coordinator
+   ruling, 2026-12-09, proof-latency §7 item 3).
 
 ## Landing
 
