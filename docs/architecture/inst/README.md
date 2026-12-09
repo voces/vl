@@ -171,7 +171,7 @@ diagnostics, reported under the gate its re-check's are.
     the reach only where it holds every function the callee's type at the frame may hold
     (`instCallReachFull`): a reach missing a member answers for that member alone. The
     elaboration reads it through `compiler/inst_call_reach_state.vl`'s hook. `elabCallKeyAt` is its singleton, which binds
-    the variables that call seeds; `elabSetMemberKeysOf` and `elabCallParamBoundTy` filter it by
+    the variables that call seeds; `elabCallParamBoundTy` filters it by
     declaration; `compiler/inst_delivered.vl:instDeliveredAt` and the call-result arm of `elabTplTyAt` read it agreed at position.
   - `compiler/inst_ret_credits.vl:elabReturnCredits`: a lambda an open function's instance returns,
     keyed under that instance at the pins a call through the returned value gives its holes (the
@@ -238,7 +238,7 @@ diagnostics, reported under the gate its re-check's are.
     `compiler/check_elab_cap.vl:tplTyAnswers`, whether a closed template type is every
     instance's, read by `compiler/emit_ty_canon.vl:nodeTyInOf` and
     `compiler/emit_capture_frames.vl:nodeRepTyAt`; `elabLayoutOpenAt` is also read by
-    `compiler/emit_elab.vl:elabRecordDecides`.
+    `compiler/emit_elab.vl:elabRecordDecides`, through `compiler/check_elab_cap.vl:tplRecordDecides`.
 
 ## Entry points
 
@@ -295,6 +295,13 @@ instance's (legacy below); its open work list is
   routing a call through `elabNodeTyAt` in `scopeTyAt` and `nodeTyAt`, once a binding's held
   type and the module's interned shapes read a wider built result (`elabRetOf`'s built row) as
   the call does.
+- Per declaration the reach prefers the call's own latest key to the value calls the frame ran, because
+  a superseded value-call instance would make `elabCallParamBoundTy` answer none. Removed when
+  `elabValCalls` records only a call's latest instance per declaration.
+- The functions a callee may hold are read three ways: the arm filter in `instCallReachAt` (the
+  template's tag members), `instCallReachFull` (the callee's type at the frame, its function ids and
+  tag members) and the member-count guard in `elabCallKeyAt`. Removed by one producer of the
+  callee's members at a frame that all three read, `elabCallKeyAt` becoming the full reach's singleton.
 - Three readers still answer the instance a call reaches without the reach: `elabWalkKeyOf`
   (`elabCallInstFrom`, then `elabValCallInst`), `eplCallTargets` (`eplCallTarget`, then the arms,
   then every instance) and the value-call read in the walk's call binding (`elabValCallInst`).
@@ -360,7 +367,10 @@ instance's (legacy below); its open work list is
   record (`compiler/emit_elab.vl:elabNodeTy`); removed by INST I3, whose reader is on the
   integration branch. The record still decides a literal's width
   where the template records the default ([`hole-infer`](../hole-infer/README.md) names those
-  positions). On the branch it still types a node whose template type is a hole derived from a
+  positions): on the branch a literal the template keeps at its default beside an open peer or
+  destination is marked (`compiler/check_elab_cap.vl:tplDefaultNote`) and read through
+  `elabRecordDecides`; removed by L2's arrow bound, when `HD_LITW` mints for a hole no key binds.
+  On the branch it still types a node whose template type is a hole derived from a
   call's result that `compiler/inst_ret_credits.vl:elabReturnCredits` does not credit
   (`compiler/emit_elab.vl:elabRetHoleRecGate`, through `elabRecordDecides`): a hole function a
   set's call hands back, whose call through it reaches no one instance. Removed by a producer that
