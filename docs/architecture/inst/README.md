@@ -37,7 +37,9 @@ define an instance.
   program's (`compiler/check_elab_cap.vl:templateDecidesLiveness`): no arm is stamped dead, no
   dead-test warning nor the impossible-test finding is raised, and the tested type is recorded as
   written. A node's type there is its instance's, and an instance's dead arm is folded from its
-  own operand type (`compiler/emit_plan_union.vl:monoStaticIsResult`).
+  own operand type (`compiler/emit_plan_union.vl:monoStaticIsResult`). A statement the instance's
+  re-check found it never runs, in a dead arm or past a guard it always takes, is not built there
+  (`compiler/ir_build.vl:stmtDeadAtFrame`).
 
 The data flow: the checker records each template node's type (the per-node column) and each
 call's solved vector. The emitter enumerates instances as `(declaration, TyId[])`, the IR builder
