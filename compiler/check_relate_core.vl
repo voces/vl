@@ -13234,10 +13234,11 @@ export function instCopyName(ix: i32, nm: string): string {
 // The entry name of allocation type `t` and, onto `fr`, its frame: decided from the node, not from
 // when the frame's list was named. A container node's own type is `$al.<node>` in the function
 // holding it; a copy is `instCopyName` of its site, in the function holding the site; "" for
-// neither, or a list a record literal holds, which its record's binding carries.
+// neither, or a container a record or list literal holds, which that literal's binding or
+// delivery carries.
 function instAllocSiteOf(t: i32, fr: i32[]): string {
   const n = instAllocNodeOfTy.get(t) ?? -1
-  if n >= 0 && (instAllocTyAt.get(n) ?? -1) == t && !instHeldByRecord(n) {
+  if n >= 0 && (instAllocTyAt.get(n) ?? -1) == t && !instHeldByLiteral(n) {
     fr[0] = cwEnclosingFnOf(n)
     return "$al." + i32ToStr(n)
   }
@@ -13247,13 +13248,14 @@ function instAllocSiteOf(t: i32, fr: i32[]): string {
   return instCopyName(ix, instCopyEntry.get(t) ?? "")
 }
 
-// Whether container node `n` is held by a record literal, through fields, lists and parentheses.
-function instHeldByRecord(n: i32): boolean {
+// Whether container node `n` is an item of a record or list literal, through fields and
+// parentheses.
+function instHeldByLiteral(n: i32): boolean {
   let p = if n >= 0 && n < cwIxParent.length { cwIxParent[n] } else { -1 }
   while p >= 0 && p < P.nodes.length {
     const pn = nodeAt(p)
-    if pn is ObjLit { return true }
-    if !(pn is FieldInit || pn is ArrayLit || pn is Paren) { return false }
+    if pn is ObjLit || pn is ArrayLit { return true }
+    if !(pn is FieldInit || pn is Paren) { return false }
     p = if p < cwIxParent.length { cwIxParent[p] } else { -1 }
   }
   return false
@@ -13265,10 +13267,16 @@ export function instSlotPerKey(s: i32): boolean {
   return tyOpen(s) || instAllocSlotEntry.has(s)
 }
 
-// Whether allocation type `t` belongs to a frame with an instance per binding (`ikGeneric`).
+// Whether allocation type `t` belongs to a frame with an instance per binding (`ikGeneric`) whose
+// keys carry allocation entries: an un-annotated function's, not a declared generic's.
 export function instAllocPerBinding(t: i32): boolean {
   const fr: i32[] = [-1]
-  return instAllocSiteOf(t, fr) != "" && ikGeneric(fr[0])
+  return instAllocSiteOf(t, fr) != "" && instFramePerBinding(fr[0])
+}
+
+function instFramePerBinding(fr: i32): boolean {
+  const fd = if fr >= 0 && fr < P.nodes.length { nodeAt(fr) } else { null }
+  return ikGeneric(fr) && fd is FuncDecl && fd.fnTyParams.length == 0
 }
 
 // The slot variable for slot `slot` of allocation type `t`, minted once; -1 where `t` is no
@@ -13276,7 +13284,7 @@ export function instAllocPerBinding(t: i32): boolean {
 export function instAllocSlotFor(t: i32, slot: i32): i32 {
   const site: i32[] = [-1]
   const nm = instAllocSiteOf(t, site)
-  if nm == "" || !ikGeneric(site[0]) { return -1 }
+  if nm == "" || !instFramePerBinding(site[0]) { return -1 }
   const k = t * 4 + slot
   const had = instAllocSlotOfTy.get(k) ?? -1
   if had >= 0 { return had }
