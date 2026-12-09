@@ -11916,6 +11916,8 @@ let mfrMinted: i32[] = []
 let mfrSliced: i32[] = []
 // The calls whose callee read `monoFlowReadSet` rewrote to name a generic.
 let mfrSetCalls: i32[] = []
+// The one signature a closure-decided set's `let` holders are delivered at, by `<set>:<frame>`.
+let mfrJoinSig: {[string]: string} = Map()
 // Each read `monoFlowReadSet` rewrote, and each call through one: what goes through no slot now.
 let mfrRepointed: i32[] = []
 // Pairs `[binding, use]` of reads `monoFlowUsePlan` found naming no generic only because a value
@@ -11949,6 +11951,7 @@ function monoFlowReads(stmts: i32[], fns: i32[]): i32 {
   mfrMinted = []
   mfrSliced = []
   mfrSetCalls = []
+  mfrJoinSig = Map()
   mfrRepointed = []
   elabValueSlotOmitSet(mfrRepointed)
   mfrPending = []
@@ -14313,15 +14316,25 @@ function monoPinListElems(d: LetDecl, at: i32, ctx: i32): i32 {
     return 0
   }
   // A join the tag decision leaves a closure is built at one signature, however the initialiser
-  // is spelled, so a holder delivered at two refuses.
+  // is spelled, so a holder delivered at two, or at another than it is built at, refuses.
   const lf: i32[] = [ctx, at]
   const jE = elabNodeTyAt(d.letInit, ctx)
   const jf = if jE >= 0 && jE < T.tys.length && tyAt(jE) is TyArray { nonNullTy(tyArrayElemIx(jE)) } else { -1 }
   const js = fnTagSetOfTy(jf)
   if js >= 0 && !fnTagSetIsTagged(js) {
-    if monoDeclPathKeys(lf, ["e"], false, []).length > 1 {
+    // It is built at the holder's closed element type where it has one.
+    const ct = if !tyHasTyVar(jE) { jE } else { nodeTyIxOf(d.letInit) }
+    const ce = if ct >= 0 && ct < T.tys.length && tyAt(ct) is TyArray { tyArrayElemIx(ct) } else { -1 }
+    const cet = if ce >= 0 && ce < T.tys.length { tyAt(ce) } else { null }
+    const built = if cet is TyFunc && !tyHasTyVar(ce) { pinSigOf(cet.fnParamTypes) } else { "" }
+    const ks = monoDeclPathKeys(lf, ["e"], false, [])
+    // Else one set in one frame is one closure, so its holders agree on one signature.
+    const jk = i32ToStr(js) + ":" + i32ToStr(ctx)
+    const one = if built != "" { built } else { mfrJoinSig[jk] ?? "" }
+    if ks.length > 1 || ks.length == 1 && one != "" && ks[0] != one {
       return monoGenericListFail(d.letInit)
     }
+    if ks.length == 1 && built == "" { mfrJoinSig[jk] = ks[0] }
   }
   const lit = nodeAt(d.letInit)
   if !(lit is ArrayLit) { return 0 }
@@ -14335,14 +14348,6 @@ function monoPinListElems(d: LetDecl, at: i32, ctx: i32): i32 {
     // Its function elements are still delivered at its closed element type: a hole function
     // stored here and in a list of another width is built at each list's own (D17820).
     const fe = tyArrayElemIx(rt)
-    // That join's one closure is built at `fe`, so a delivery at another signature refuses.
-    const fet = if fe >= 0 && fe < T.tys.length { tyAt(fe) } else { null }
-    if js >= 0 && !fnTagSetIsTagged(js) && fet is TyFunc {
-      const ks = monoDeclPathKeys(lf, ["e"], false, [])
-      if ks.length == 1 && ks[0] != pinSigOf(fet.fnParamTypes) {
-        return monoGenericListFail(d.letInit)
-      }
-    }
     if fe >= 0 && fe < T.tys.length && tyAt(fe) is TyFunc && !tyHasTyVar(fe) {
       for e in lit.arrElems {
         if monoCoerceFnValueName(e, ctx, fe) < 0 { return -1 }
