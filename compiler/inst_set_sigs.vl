@@ -71,13 +71,16 @@ function instSetSigParamLits(body: i32, k: i32) {
     if xn is FuncDecl && x != body { continue }
     for c in nodeChildren(x) { todo.push(c) }
     if !(xn is ArrayLit) { continue }
-    // An element made in place (a declared function's name, a lambda, a call's result) is built
-    // where its calls are seen; any other read is a closure made elsewhere.
+    // An element made in place (a declared function's or a lambda binding's name, a lambda, a
+    // call's result) is built where its calls are seen; any other read is a closure made elsewhere.
     let elsewhere = false
     for e in xn.arrElems {
       const en = nodeAt(e)
       const d = if en is Ident { identDeclOf(e) } else { -1 }
-      const named = d >= 0 && d < P.nodes.length && nodeAt(d) is FuncDecl
+      const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+      // A binding of a lambda is that lambda, made in place.
+      const lam = if dn is LetDecl && dn.letInit >= 0 { nodeAt(dn.letInit) } else { null }
+      const named = dn is FuncDecl || lam is FuncDecl
       if !named && !(en is FuncDecl) && !(en is Call) { elsewhere = true }
     }
     const lt = if elsewhere { instSetSigTyIn(x, k) } else { -1 }
@@ -169,6 +172,7 @@ function instSetSigsIn(body: i32, k: i32): i32 {
 // refuses at the first call whose result's closure-decided list two of them deliver at two
 // signatures; -1 then, else 0.
 function instSetSigsReturned(): i32 {
+  const par: {[i32]: i32} = Map()
   const byKey: {[i32]: i32[]} = Map()
   for c in elabCallKeys.keys() {
     const fk = elabCallKeys[c] ?? []
@@ -194,7 +198,7 @@ function instSetSigsReturned(): i32 {
           eplSlotDeliveredTys(cs[i], path, cs[i + 1], false, []),
           sigs,
         )
-        instSetSigsAtArg(cs[i], cs[i + 1], path, sigs)
+        instSetSigsAtArg(cs[i], cs[i + 1], path, sigs, par)
         i = i + 2
       }
       if sigs.length > 1 { return instSetSigsFail(cs[0]) }
@@ -203,24 +207,19 @@ function instSetSigsReturned(): i32 {
   return 0
 }
 
-// Each node's parent, built once for the walk below.
-let issParent: {[i32]: i32} = Map()
-let issParentBuilt = false
-
-// The parent of node `x`, or -1.
-function instSetSigParent(x: i32): i32 {
-  if !issParentBuilt {
-    issParent = Map()
+// Each node's parent, built once into `par` (empty until the first lookup).
+function instSetSigParent(x: i32, par: {[i32]: i32}): i32 {
+  if !par.has(-1) {
+    par[-1] = -1
     let i = 0
     while i < P.nodes.length {
       for c in nodeChildren(i) {
-        if c >= 0 { issParent[c] = i }
+        if c >= 0 { par[c] = i }
       }
       i = i + 1
     }
-    issParentBuilt = true
   }
-  return issParent[x] ?? -1
+  return par[x] ?? -1
 }
 
 // Whether type `t` holds path `path` to a list of a closure-decided set.
@@ -244,10 +243,16 @@ function instSetSigHolds(t: i32, path: string[]): boolean {
 // `match` value, a list element or record field it fills, a field read of it. Each carrier's own
 // deliveries are added, and at a call argument those of the parameter it binds in each instance
 // that call reaches.
-function instSetSigsAtArg(v: i32, from: i32, path: string[], sigs: string[]) {
+function instSetSigsAtArg(
+  v: i32,
+  from: i32,
+  path: string[],
+  sigs: string[],
+  par: {[i32]: i32},
+) {
   let cur = v
   let pth: string[] = path
-  let p = instSetSigParent(cur)
+  let p = instSetSigParent(cur, par)
   let guard = 0
   while p >= 0 && guard < 64 {
     guard = guard + 1
@@ -275,7 +280,7 @@ function instSetSigsAtArg(v: i32, from: i32, path: string[], sigs: string[]) {
       && pn.memObj == cur
       && (pth.length == 0 || pth[0] != "f." + pn.memProp) {
       // A method whose result still holds the path carries the value on.
-      const gp = instSetSigParent(p)
+      const gp = instSetSigParent(p, par)
       const gn = if gp >= 0 { nodeAt(gp) } else { null }
       if !(gn is Call)
         || gn.callFn != p
@@ -284,7 +289,7 @@ function instSetSigsAtArg(v: i32, from: i32, path: string[], sigs: string[]) {
       }
       cur = gp
       instSetSigsAdd(eplSlotDeliveredTys(cur, pth, from, false, []), sigs)
-      p = instSetSigParent(cur)
+      p = instSetSigParent(cur, par)
       continue
     }
     if pn is Member {
@@ -315,7 +320,7 @@ function instSetSigsAtArg(v: i32, from: i32, path: string[], sigs: string[]) {
     }
     cur = p
     instSetSigsAdd(eplSlotDeliveredTys(cur, pth, from, false, []), sigs)
-    p = instSetSigParent(cur)
+    p = instSetSigParent(cur, par)
   }
   return 0
 }
@@ -332,13 +337,13 @@ function instSetSigsFail(at: i32): i32 {
 // A closure holds one signature, so a list of a set the tag decision leaves a closure, which one
 // instance's place class delivers at two signatures, refuses wherever it is held; -1 then, else 0.
 export function instClosureSetSigsCheck(rootIx: i32): i32 {
-  issParentBuilt = false
   issParamSets = []
   let pk = 0
   while pk < ekDecl.length {
     instSetSigParamLits(ekDecl[pk], pk)
     pk = pk + 1
   }
+  if rootIx < 0 || rootIx >= P.nodes.length { return 0 }
   const rp0 = nodeAt(rootIx)
   if rp0 is Program {
     for st in rp0.progStmts {
