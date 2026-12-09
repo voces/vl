@@ -52,7 +52,10 @@ value that crosses a brand through `is` at an instance, where the written-out te
   - the field test for an arm in the set by its literal fields
     (`compiler/check_annot_resolve.vl:recFieldFitBuild`, `compiler/check_annot_resolve.vl:recPartFitArm`,
     `compiler/check_fit_rules.vl:recFitNarrowedFields`);
-  - the never-true refusal and the vacuity notes (`compiler/check_relate_core.vl:tyTestApart`);
+  - the never-true refusal and the vacuity notes (`compiler/check_relate_core.vl:tyTestApart`),
+    true where any member of the pattern may fit (T3.4, `tyTestMayFit`);
+  - a tested union mixing a record with another kind, split into one test per kind
+    (`compiler/check_annot_resolve.vl:litSetSplitBuild`);
   - `match` coverage (`compiler/check_match.vl:matchPatCover`);
   - the contained-arm hint (`compiler/check_fit_rules.vl:recArmContains`);
   - a field's values meeting a record field (`compiler/check_relate_core.vl:tyFitKind`);
@@ -65,6 +68,10 @@ value that crosses a brand through `is` at an instance, where the written-out te
 
 `tyTestMemberFit`'s record rung is `isArmSet`, and `tyTestMemberFit` and `isTestMemberAnswer` are
 both views of it, so neither keeps a record branch of its own and no third producer appears.
+
+A tested union mixing kinds is the disjunction of one test per kind (T3.4), minted by
+`compiler/check_annot_resolve.vl:litSetSplitBuild`, so its record part reads the set through the
+record rung and no rung takes a mixed pattern.
 
 **Brands.** A tested brand is judged whole before its shape is split, then each member of a tested
 union or nullable, then the leaf pair at every shared position. The emitter's `apart` rung decides
@@ -124,10 +131,11 @@ the same rows. A template and each instance over a box answer alike.
   `A`'s own field-name set: over an arm of another one, `is A` runs by the emitter's set test
   where the box holds a row of `A`'s set, whether or not `A` has a row, and is refused at emit
   where it holds none, and `match A` and `as A` are refused;
-- a tested union mixing a record with a non-record is not read through the set per member: the
-  checker answers it from the union, so `is B | null` over a union whose member fits `B` only by a
-  field test folds false (annotated), and a hole instance refuses it at emit
-  (`testedRecordMembers` takes only all-record tests);
+- a tested union mixing a record with another kind is split only at a closed operand's check: a
+  hole operand still reaches the variant rung, which takes only all-record tests
+  (`testedRecordMembers`), and the arm's narrowing to the mixed pattern is not read through the set
+  by a field read; a list member is not split, since the split's `$ls` copy is decided
+  apart by its list element fact;
 - the run-time tag ladder over a union operand that mixes a member a brand keeps apart with one the
   test admits reads a brand's tag as its base's, so a base member holds as the brand;
 - a literal-typed operand is re-answered after the decided rung, without the relation;
