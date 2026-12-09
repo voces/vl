@@ -100,7 +100,8 @@ import {
   elabParamUnreadOf,
   elabRestampNote,
   elabSlotWriteList,
-  fnCallsBuiltRowOf,
+  callBuiltRowOf,
+  callBuiltRowUnknown,
   fnSlotThroughCalls,
   fnTagArmMemberOf,
   fnTagCallSetOf,
@@ -20226,6 +20227,25 @@ export function elabDeliveredRowOf(k: i32): i32 {
   return row
 }
 
+// The calls that reach instance `k` (`elabReachNote`).
+export function elabKeyCallsOf(k: i32): i32[] { return elabKeyCalls[k] ?? [] }
+
+// The record every call reaching instance `k` is built at (`callBuiltRowOf`, else `own`, the
+// instance's result), each under `k`'s bindings, when they agree and it is closed; else -1.
+export function elabKeyBuiltRowOf(k: i32, own: i32): i32 {
+  if k < 0 || k >= ekDecl.length { return -1 }
+  let row = -1
+  for c in elabKeyCalls[k] ?? [] {
+    if callBuiltRowUnknown(c) { return -1 }
+    const b = callBuiltRowOf(c)
+    const s = if b >= 0 { elabSubstClosed(b, k) } else { own }
+    if s < 0 || s >= T.tys.length || !(tyAt(s) is TyObj) { return -1 }
+    if row >= 0 && !tySameSealed(row, s) { return -1 }
+    row = s
+  }
+  return row
+}
+
 // Instance `k`'s result: its template's checked return with `k`'s binding substituted, or the
 // wider record a kept delivery builds that result as; -1 where it does not close.
 export function elabRetOf(k: i32): i32 {
@@ -20254,9 +20274,9 @@ export function elabRetOf(k: i32): i32 {
   }
   const kd = recKeptFnDstOf(ekDecl[k], r)
   if kd >= 0 { return kd }
-  // A record result, or its nullable, is built where every call of the function builds it.
+  // A record result, or its nullable, is built where every call reaching the instance builds it.
   const ri = nonNullTy(r)
-  const fr = fnCallsBuiltRowOf(ekDecl[k])
+  const fr = elabKeyBuiltRowOf(k, ri)
   if (
     ri >= 0
     && fr >= 0
@@ -20659,6 +20679,14 @@ export function elabTplTyAt(ix: i32, fnIx: i32): i32 {
   if x >= 0 && nodeAt(x) is LetDecl && letNullHoleUnfilled(x) { return TY_NULL }
   // A handed-back lambda read where a call through it instanced it at this frame is that instance.
   return if k >= 0 { instCreditReadHook(ix, k) } else { -1 }
+}
+
+// Stamp `t` read at instance `k`: with `k`'s bindings substituted where they close it; as is at
+// the root or where they do not.
+function litStampAt(t: i32, k: i32): i32 {
+  if t < 0 || k < 0 { return t }
+  const s = elabSubstClosed(t, k)
+  return if s >= 0 { s } else { t }
 }
 
 // Node `ix`, whose type `t` the frame leaves open, read at what seeded its variables there: an
@@ -21870,7 +21898,7 @@ export function litRepTyAt(ix: i32, fnIx: i32): i32 {
   }
   // The record solve's closed stamp is where the literal is built; the parameter its call
   // closes is only where it is delivered (D15288).
-  const st = nodeStampTy(ix)
+  const st = litStampAt(nodeStampTy(ix), k)
   if st >= 0 && !tyHasTyVar(st) {
     elabSharedStampGuard(ix, fnIx, k, st)
     return st
@@ -21884,11 +21912,11 @@ export function litRepTyAt(ix: i32, fnIx: i32): i32 {
   if he is TyArray && !tyElemOpen(he) { return tyElemOf(he) }
   let s = nodeStampTy(ix)
   const src = if s < 0 { nodeSrcOf(ix) } else { -1 }
-  if src >= 0 { s = nodeStampTy(src) }
+  if src >= 0 { s = litStampAt(nodeStampTy(src), k) }
   if s >= 0 && s < T.tys.length && !tyHasTyVar(s) { return s }
   const c = litRepTyIn(ix, k)
   if c >= 0 { return c }
-  const t = nodeRepTyIxOf(ix)
+  const t = litStampAt(nodeRepTyIxOf(ix), k)
   if t >= 0 && !tyHasTyVar(t) { return t }
   const e = if t >= 0 { elabNodeTyAt(ix, fnIx) } else { -1 }
   if e >= 0 { return e }
