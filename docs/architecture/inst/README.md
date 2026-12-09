@@ -350,9 +350,13 @@ instance's (legacy below); its open work list is
   `compiler/emit_elab.vl:elabArgTyAt` (through `elabLitArg` and `elabArgInner`) and
   `litOpenListTyAt`'s holder step answer the same fact for a list nested in a literal argument;
   both are deleted when the delivered read covers every literal argument.
-- An allocation held in a record literal stays the template's (`recordHeldInto`), until record
-  literals build at the instance; and a callee body not yet typed when another body first calls it
-  gets no copy at that call. An allocation's copy is pinned only by a write, a builtin method's
+- A literal's stamp and the row the record solve notes a call built at (`callBuiltRowOf`) are
+  read under the instance's key (`litRepTyAt`, `elabKeyBuiltRowOf`), so a list or record literal
+  holding an allocation builds at the instance. A row noted through a forwarder's call
+  (`tw(h) { return ret(h) }` over a `ret` returning `{ xs: r }`) names the callee's allocation,
+  which the forwarder's key does not bind, so it reads at the allocation's default. Removed when
+  the record solve notes a call's row per instance it reaches. A callee body not yet typed when
+  another body first calls it gets no copy at that call. An allocation's copy is pinned only by a write, a builtin method's
   argument or a call's argument. A returned one stays the template's, which no call pins, through
   a callee no declaration names (`CSTR_NODECL`), whose copy belongs at the value read, and to a
   hole lambda its result is handed to, whose parameter is solved at the template's copy rather
