@@ -1,0 +1,109 @@
+// The bookkeeping preflight: the CI rows that cost a lane a round, none of which needs the corpus.
+// Kind: ci
+// Siblings: scripts/ready-check.sh is the whole pre-READY preflight; this is its bookkeeping part,
+// run again after every fix commit.
+//
+//     vl run scripts/bookkeeping-preflight.vl [-- --compiler <seed>]
+//
+// Rows: lint-self and fmt, the arch ratchets against the base (a rise prints its ledger line),
+// the dead-export budget, the repo-meta tests, the inventory-rows test and the emitter-state
+// audit. Each runs as CI runs it, and a red one prints its output. Exits 1 when any is red. Run
+// from the checkout root after `scripts/refresh-compiler.sh`; the seed defaults to its output.
+
+import { exit } from "std:process"
+import { programArgs } from "std:args"
+import { Utf8Error } from "std:utf8"
+import { toString } from "std:fmt"
+import { monotonicNanos } from "std:time"
+import { makeTempDir, spawn } from "./lib/corpus"
+
+const VL = "scripts/vl-host/target/release/vl"
+
+type Row = { name: string, cmd: string, args: string[] }
+
+function rows(seed: string, tmp: string): Row[] {
+  const findings = tmp + "/dead-exports.json"
+  return [
+    {
+      name: "lint-self + fmt",
+      cmd: "bash",
+      args: ["scripts/lint-self.sh"],
+    },
+    {
+      name: "arch ratchets",
+      cmd: "scripts/arch-ratchets-check.sh",
+      args: ["--compiler", seed],
+    },
+    {
+      name: "dead-export budget",
+      cmd: "sh",
+      args: [
+        "-c",
+        VL
+          + " run scripts/dead-exports.vl --compiler \"$1\" -- --out \"$2\" && "
+          + VL
+          + " check --budget scripts/export-budget-baseline.json --findings \"$2\" --compiler \"$1\"",
+        "sh",
+        seed,
+        findings,
+      ],
+    },
+    { name: "repo-meta tests", cmd: "npm", args: ["run", "test:meta"] },
+    {
+      name: "inventory rows",
+      cmd: VL,
+      args: ["test", "tests/vl-scripts/inventory_rows.test.vl", "--compiler", seed],
+    },
+    {
+      name: "emitter-state audit",
+      cmd: VL,
+      args: [
+        "run",
+        "scripts/emitter-state-audit.vl",
+        "--compiler",
+        seed,
+        "--",
+        "--check",
+      ],
+    },
+  ]
+}
+
+function main(args: string[]): i32 {
+  let seed = "build/vl-compiler.wasm"
+  if args.length == 2 && args[0] == "--compiler" {
+    seed = args[1]
+  } else if args.length != 0 {
+    print(
+      "usage: vl run scripts/bookkeeping-preflight.vl [-- --compiler <seed>]",
+    )
+    return 2
+  }
+  const tmp = makeTempDir()
+  let red = 0
+  const t0 = monotonicNanos()
+  for r in rows(seed, tmp) {
+    const t = monotonicNanos()
+    const p = spawn(r.cmd, r.args)
+    const secs = toString((monotonicNanos() - t) / 1000000000)
+    if p.code == 0 {
+      print("ok   \{r.name} (\{secs} s)")
+    } else {
+      red = red + 1
+      print("RED  \{r.name} (exit \{toString(p.code)}, \{secs} s)")
+      print(p.out)
+      print(p.err)
+    }
+  }
+  spawn("rm", ["-rf", tmp])
+  const total = toString((monotonicNanos() - t0) / 1000000000)
+  if red > 0 {
+    print("bookkeeping-preflight: \{toString(red)} row(s) red (\{total} s)")
+    return 1
+  }
+  print("bookkeeping-preflight: clean (\{total} s)")
+  return 0
+}
+
+const argv = programArgs()
+if argv is Utf8Error { exit(2) } else { exit(main(argv)) }
