@@ -11782,10 +11782,6 @@ function elabSetRepFactsTake(): boolean {
 
 // The refusal a call through a set raises where its members take one argument at two types, so no
 // one value can be built for it (D17940, D17941).
-export const SET_MEMBERS_DIFFER_MSG = "emitProgram: the members of a function set called here take "
-  + "this argument at different types, so no one value can be built for it — annotate the "
-  + "members' parameters alike, or call one member directly"
-
 // Each instance's spelling a round can mint again: its parent's, then its own key.
 let ekStable: {[i32]: string} = Map()
 // The default instances a non-guess demand reached, carried so a later round mints them real.
@@ -13497,6 +13493,7 @@ export function elabRun() {
   elabHoleContMemo = Map()
   elabKeyCalls = Map()
   elabRepRowCalls = Map()
+  elabRepRowReach = Map()
   elabLitArg = Map()
   elabArgInner = Map()
   elabSpreadInner = Map()
@@ -15819,6 +15816,9 @@ function elabSetRepRowFor(
       const rc = elabRepRowCalls[rk] ?? []
       if !i32ListHas(rc, ix) { rc.push(ix) }
       elabRepRowCalls[rk] = rc
+      const rr = elabRepRowReach[ix] ?? []
+      if !i32ListHas(rr, rk) { rr.push(rk) }
+      elabRepRowReach[ix] = rr
     }
     elabGuessing = false
     elabSettle(0)
@@ -20592,10 +20592,13 @@ export function elabTplTyAt(ix: i32, fnIx: i32): i32 {
   let c = elabCallOwnerOf(ix)
   while c >= 0 {
     const kc = elabCallKeyAt(c, k)
-    if kc >= 0 {
-      if c == parenPeelIx(ix) || c == nodeSrcOf(parenPeelIx(ix)) {
-        if !elabTyClosed(t) || tyHasTyVar(t) { return elabResultOf(kc) }
-      } else if !elabChainDeclares(k, ekDecl[kc]) {
+    if c == parenPeelIx(ix) || c == nodeSrcOf(parenPeelIx(ix)) {
+      if !elabTyClosed(t) || tyHasTyVar(t) {
+        const rr = if kc >= 0 { elabResultOf(kc) } else { elabReachResultOf(c, k) }
+        if kc >= 0 || rr >= 0 && elabTyClosed(rr) && !tyHasHole(rr) { return rr }
+      }
+    } else if kc >= 0 {
+      if !elabChainDeclares(k, ekDecl[kc]) {
         // A call of a declaration the frame's key chain instances rebinds none of its variables.
         t = elabSubstOpen(t, kc)
       }
@@ -20758,40 +20761,89 @@ function elabCallOwnerAt(x: i32): i32 {
   return if x >= 0 && x < elabCallOwner.length { elabCallOwner[x] } else { -1 }
 }
 
-// The instance call `c` reaches from frame key `k`: its keyed callee, else the one instance every
-// value call entry of `c` under `k` names (a call through a set of declarations reaches several,
-// and binds nothing); -1 for none or several.
+// The instance call `c` reaches from frame key `k`: its reach's one instance (`elabCallReachAt`);
+// -1 for none or several. A call through a value binds variables only where it reaches one.
 export function elabCallKeyAt(c: i32, k: i32): i32 {
-  const cn = nodeAt(c)
-  const cf = if cn is Call { parenPeelIx(cn.callFn) } else { -1 }
+  const r = elabCallReachAt(c, k)
+  return if r.length == 1 { r[0] } else { -1 }
+}
+
+// The instances call `c` reaches from frame key `k`, one per declaration where they bind alike:
+// a call by name, its keyed callee; a call through a value, its tagged arms' recorded instances,
+// then for a declaration those give none, the value calls `k`'s body ran, the call's own keys
+// under `k`, and at the root the instances its row's rep keyed.
+export function elabCallReachAt(c: i32, k: i32): i32[] {
+  const out: i32[] = []
+  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+  if !(cn is Call) { return out }
+  const cf = parenPeelIx(cn.callFn)
   const cd = if cf >= 0 && nodeAt(cf) is Ident { identDeclOf(cf) } else { -1 }
-  if cd >= 0 && nodeAt(cd) is FuncDecl { return elabCallInstFrom(c, k) }
-  // A call through a value reaches each member's instance (`elabValCalls` records each); it binds
-  // only where they are one, so not through a value of several members at this key.
-  const ct = if k >= 0 { elabSubstOpen(elabTplTyOf(cf), k) } else { elabTplTyOf(cf) }
-  if fnTagMembers(fnTagSetOfTy(ct)).length >= 2 { return -1 }
-  let r = -1
+  if cd >= 0 && nodeAt(cd) is FuncDecl {
+    elabReachAdd(out, elabCallInstFrom(c, k), [])
+    return out
+  }
+  // A tagged set's arms are calls by name: each arm's recorded instances of its set's members.
+  const ms = fnTagMembers(fnTagSetOfTy(nodeTyIxOf(cf)))
+  for a in fnTagCallArms(c) {
+    const ar = elabCallKeys[a] ?? []
+    let i = 0
+    while i + 1 < ar.length {
+      if ar[i] == k && elabReachHas(ms, ekDecl[ar[i + 1]]) { elabReachAdd(out, ar[i + 1], []) }
+      i = i + 2
+    }
+  }
+  const armed: i32[] = []
+  for r in out { armed.push(ekDecl[r]) }
   const vc = elabValCalls[k] ?? []
   let j = 0
   while j + 1 < vc.length {
-    if vc[j] == c {
-      if !elabCallKeyJoin(r, vc[j + 1]) { return -1 }
-      r = vc[j + 1]
-    }
+    if vc[j] == c { elabReachAdd(out, vc[j + 1], armed) }
     j = j + 2
   }
-  if r >= 0 { return r }
-  // A value call the value table does not record (a binding of one function): its keyed entries.
   const ks = elabCallKeys[c] ?? []
   j = 0
   while j + 1 < ks.length {
-    if ks[j] == k {
-      if !elabCallKeyJoin(r, ks[j + 1]) { return -1 }
-      r = ks[j + 1]
-    }
+    if ks[j] == k { elabReachAdd(out, ks[j + 1], armed) }
     j = j + 2
   }
-  return r
+  if k < 0 {
+    for rk in elabRepRowReach[c] ?? [] {
+      if !(elabGuessKeys[rk] ?? false) { elabReachAdd(out, rk, armed) }
+    }
+  }
+  return out
+}
+
+// Adds instance `r` to reach `out` unless it is none, one an earlier source's declaration in
+// `skip` has, or one `out` already holds bound alike.
+function elabReachAdd(out: i32[], r: i32, skip: i32[]) {
+  if r < 0 || r >= ekDecl.length || i32ListHas(skip, ekDecl[r]) { return 0 }
+  for o in out {
+    if o == r || ekDecl[o] == ekDecl[r] && elabOwnBindsAlike(o, r) { return 0 }
+  }
+  out.push(r)
+  return 0
+}
+
+// Whether members `ms` hold declaration `d` (or the member it copies).
+function elabReachHas(ms: i32[], d: i32): boolean {
+  for m in ms {
+    if m == d || elabSrcDecl(m) == d { return true }
+  }
+  return false
+}
+
+// The one result every instance call `c` reaches from key `k` returns; -1 where the reach is
+// empty or one has none, -2 where two differ.
+function elabReachResultOf(c: i32, k: i32): i32 {
+  let t = -1
+  for kc in elabCallReachAt(c, k) {
+    const q = elabResultOf(kc)
+    if q < 0 { return -1 }
+    if t >= 0 && !tySameSealed(t, q) { return -2 }
+    t = q
+  }
+  return t
 }
 
 // Whether declaration `d` is instanced on key `k`'s chain (itself or a copy's source).
@@ -22379,6 +22431,8 @@ export let elabCallKeys: {[i32]: i32[]} = Map()
 let elabKeyCalls: {[i32]: i32[]} = Map()
 // Each instance at a set's rep (`elabSetRepRow`): key → the calls whose rows it reps.
 let elabRepRowCalls: {[i32]: i32[]} = Map()
+// The same, by call: call → the root instances at its row's rep (a source of `elabCallReachAt`).
+let elabRepRowReach: {[i32]: i32[]} = Map()
 // Each list or record literal argument of a call an instance reaches: literal → [call, position].
 let elabLitArg: {[i32]: i32[]} = Map()
 // Each list literal nested in such an argument's elements → the list literal holding it.
@@ -23800,11 +23854,15 @@ function elabParamTyOf(k: i32, i: i32, dflt: boolean): i32 {
 // -1 where neither is (D15260).
 export function elabCallParamBoundTy(ix: i32, d: i32, i: i32): i32 {
   const from = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
-  const k = elabCallInstFrom(ix, from)
-  return elabParamBoundTyOf(
-    if k >= 0 { k } else { elabValCallInst(from, ix, elabSrcDecl(d)) },
-    i,
-  )
+  const sd = elabSrcDecl(d)
+  let k = -1
+  for r in elabCallReachAt(ix, from) {
+    if ekDecl[r] == d || ekDecl[r] == sd {
+      if k >= 0 { return -1 }
+      k = r
+    }
+  }
+  return elabParamBoundTyOf(k, i)
 }
 
 // The type instance `k` binds its parameter `i` to, holes and sets kept; -1 for none.
@@ -24791,48 +24849,14 @@ function elabArmKeysOf(c: i32, fd: i32, k: i32): i32[] {
   return arms
 }
 
-// The keys call `c` through a set runs member `fd` at from instance `k`: its arms' when the set is
-// tagged, else the instance the call through the value ran (`elabValCallInst`).
+// The keys call `c` through a set runs member `fd` at from instance `k`: its reach's instances of it.
 function elabSetMemberKeysOf(c: i32, fd: i32, k: i32): i32[] {
-  const arms = elabArmKeysOf(c, fd, k)
-  if arms.length > 0 { return arms }
-  const vk = elabValCallInst(k, c, elabSrcDecl(fd))
-  if vk >= 0 { return [vk] }
-  // A root call no instance of its own ran reaches each member at the rep its row gives.
+  const d = elabSrcDecl(fd)
   const out: i32[] = []
-  if k < 0 {
-    for kk in EPL.insts[fd] ?? [] {
-      if (
-        kk >= 0
-        && kk < EPL.limit
-        && !(elabGuessKeys[kk] ?? false)
-        && i32ListHas(elabRepRowCalls[kk] ?? [], c)
-      ) {
-        out.push(kk)
-      }
-    }
+  for r in elabCallReachAt(c, k) {
+    if ekDecl[r] == fd || ekDecl[r] == d { out.push(r) }
   }
   return out
-}
-
-// The type the members of call `c` through a set take parameter `i` at, read at their keys from
-// instance `k` (`elabSetMemberKeysOf`): the one every key gives; -1 where none does, -2 where two differ.
-export function elabSetCallArmParamTy(c: i32, i: i32, k: i32): i32 {
-  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
-  if !(cn is Call) { return -1 }
-  const s = fnTagSetOfTy(nodeTyIxOf(parenPeelIx(cn.callFn)))
-  if s < 0 { return -1 }
-  let t = -1
-  for m in fnTagMembers(s) {
-    for ak in elabSetMemberKeysOf(c, m, k) {
-      const pt = elabParamTyOf(ak, i, false)
-      if pt >= 0 {
-        if t >= 0 && !tySameSealed(t, pt) { return -2 }
-        t = pt
-      }
-    }
-  }
-  return t
 }
 
 // The instance of function `fd` read at node `x` (the function itself for a lambda, the name for
