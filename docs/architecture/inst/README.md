@@ -206,7 +206,7 @@ diagnostics, reported under the gate its re-check's are.
     `compiler/check_elab_cap.vl:tplTyAnswers`, whether a closed template type is every
     instance's, read by `compiler/emit_ty_canon.vl:nodeTyInOf` and
     `compiler/emit_capture_frames.vl:nodeRepTyAt`; `elabLayoutOpenAt` is also read by
-    `compiler/emit_elab.vl:elabRecordDecides`.
+    `compiler/emit_elab.vl:elabRecordDecides`, through `compiler/check_elab_cap.vl:tplRecordDecides`.
 
 ## Entry points
 
