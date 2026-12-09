@@ -8,10 +8,7 @@
 instance key is the solved `TyId` vector of its declaration's variables and of its frame's open
 allocations. A narrowed read's template is a term, its storage and its test, which substitution
 evaluates by the checker's own narrowing. A call's template is a term, the result of the
-instance it reaches, which substitution evaluates through the reach. An instance whose body does
-not check at its key is built with no body only while no root reaches it; a reached one is an
-internal error at dead-function elimination (`compiler/emit_sections.vl:dfeBodyRefusedLive`), never
-a padded `unreachable`.
+instance it reaches, which substitution evaluates through the reach.
 
 ## How it works
 
@@ -120,6 +117,12 @@ define an instance.
   dead-test warning nor the impossible-test finding is raised, and the tested type is recorded as
   written. A node's type there is its instance's, and an instance's dead arm is folded from its
   own operand type (`compiler/emit_plan_union.vl:monoStaticIsResult`).
+- **An instance with no valid typing.** A stored default whose body does not check at its key
+  (`compiler/emit_elab.vl:elabKeyBodyRefused`) is built as a trap naming the instance and key
+  (`compiler/emit_mono.vl:monoRefusedBody`), never as an empty body padded with `unreachable`; a
+  live function's direct call into one is refused at dead-function elimination
+  (`compiler/emit_sections.vl:dfeBodyRefusedLive`). A call through its table thunk is seen only
+  at run time.
 - **A `match` over an un-annotated scrutinee.** A `match` with a `_` arm over an un-annotated
   operand is asked S7.2's scrutinee kinds at each instance, at the scrutinee's declared type there,
   so it agrees with its annotated twin; a declared `T` is its own (`compiler/check_match.vl:matchPinScrutCheck`). One with no `_`
@@ -331,6 +334,9 @@ instance's (legacy below); its open work list is
   its slots keep their holders' reps (`fnTagHeldRepOf`), and the class does not decide a holder
   called at two signatures (a `let fs = [g, h]` called at `i32` and `string`). Removed
   when the class's holder rebuild (`eplHolderTy`) agrees with the holders' reps slot by slot.
+- A function read delivered to a call can take the stored default's key (`elabStoredHoleDefaults`)
+  where its delivery's binding is lost, so a call through its table thunk reaches the trapping
+  body. Removed by keying such a read at its delivery.
 - A call through a tagged set also has a value-call instance per member, which the reach drops for
   a declaration its arms give (`instCallReachAt`). Removed when the value-call recorder records no
   call whose arms are tagged, making the reach a plain union.
