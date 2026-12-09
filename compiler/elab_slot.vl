@@ -1,0 +1,105 @@
+// The slot paths of the per-instance elaboration (`emit_elab.vl`): a type's slot along a path of
+// element (`e`), map value (`v`) and field (`f.<name>`) steps, as a holder is built at it or as a
+// read of a binding reads it, and the list a `for` variable reads an element of.
+
+import {
+  Call,
+  ForIn,
+  FuncDecl,
+  Ident,
+  LoopVar,
+  Member,
+  P,
+  Param,
+  nodeAt,
+} from "./ast"
+import {
+  T,
+  TyArray,
+  TyMap,
+  TyObj,
+  TyUnion,
+  tyAt,
+  tyElemOf,
+  tyValOf,
+} from "./check_types"
+import { tyOfMembers } from "./check_union_mint"
+import { i32ListHas } from "./listutil"
+import { identDeclOf } from "./symbols"
+import { parenPeelIx } from "./check_places"
+
+// The type slot `path` of type `t0` holds (`e`, `v`, `f.<name>`, outermost first); -1 where `t0`
+// has no such slot.
+export function elabTyAtPath(t0: i32, path: string[]): i32 {
+  let t = t0
+  for p in path {
+    if t < 0 || t >= T.tys.length { return -1 }
+    const o = tyAt(t)
+    if p == "e" && o is TyArray {
+      t = tyElemOf(o)
+    } else if p == "v" && o is TyMap {
+      t = tyValOf(o)
+    } else if o is TyObj && p.length > 2 && p.slice(0, 2) == "f." {
+      const nm = p.slice(2, p.length)
+      let next = -1
+      let i = 0
+      while i < o.objFieldNames.length {
+        if o.objFieldNames[i] == nm { next = o.objFieldTypes[i] }
+        i = i + 1
+      }
+      t = next
+    } else {
+      return -1
+    }
+  }
+  return t
+}
+
+// Slot `p` (`elabTyAtPath`'s step) of binding `t` as a read reads it: a union's (a join the checker
+// keeps apart) is the union of its members' slots, flattened; -1 where a member has none.
+export function elabReadSlotTy(t: i32, p: string): i32 {
+  const u = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(u is TyUnion) { return elabTyAtPath(t, [p]) }
+  const ms: i32[] = []
+  for m in u.uMembers {
+    const s = elabReadSlotTy(m, p)
+    if s < 0 { return -1 }
+    const st = tyAt(s)
+    for x in if st is TyUnion { st.uMembers } else { [s] } {
+      if !i32ListHas(ms, x) { ms.push(x) }
+    }
+  }
+  return tyOfMembers(ms)
+}
+
+// The list a one-variable `for` walks, where `x` is that loop's variable or a read of it; else -1.
+export function elabListLoopIterOf(x: i32): i32 {
+  const xn = nodeAt(x)
+  const d = if xn is Ident { identDeclOf(x) } else { x }
+  const lv = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(lv is LoopVar) || lv.lvSlot != 0 { return -1 }
+  const ln = if lv.lvLoop >= 0 && lv.lvLoop < P.nodes.length { nodeAt(lv.lvLoop) } else { null }
+  return if ln is ForIn && ln.fiVar2 == "" { parenPeelIx(ln.fiIter) } else { -1 }
+}
+
+// The parameter of declaration `d` that argument `a`, written as argument `j` of call `ix`, takes:
+// its place among the call's arguments now, where a rewrite put the receiver first, and one further
+// on for a method call whose receiver `d` takes first as `self`; `j` where `d` is -1.
+export function callArgParamOf(ix: i32, d: i32, a: i32, j: i32): i32 {
+  const cn = nodeAt(ix)
+  if !(cn is Call) || d < 0 { return j }
+  let q = 0
+  while q < cn.callArgs.length && parenPeelIx(cn.callArgs[q]) != a { q = q + 1 }
+  if q >= cn.callArgs.length { q = j }
+  const cf = if cn.callFn >= 0 { nodeAt(cn.callFn) } else { null }
+  const dn = nodeAt(d)
+  if (
+    !(cf is Member)
+    || !(dn is FuncDecl)
+    || dn.fnParams.length <= cn.callArgs.length
+  ) {
+    return q
+  }
+  const p0 = nodeAt(dn.fnParams[0])
+  return if p0 is Param && p0.parName == "self" { q + 1 } else { q }
+}

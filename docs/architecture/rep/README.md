@@ -103,6 +103,9 @@ function-storage class below, a box rep does not, and several paths turn a value
   program shares the node on two heaps outside the function-storage class
   (`repRecordHeapCheck`), not when the arm is added; inside a record that holds a function, a drift
   in a non-function field's literals or map key is not seen.
+- `repIdGo` folds a tagged set's function to its stored `i32` per storage key
+  (`repKeyStoresTaggedFn`), apart from the rep tree's fold (`rtGo`); its shadow string
+  (`repKeyGo`) does not fold it, and `canon`, which a struct slot's lookup still keys by, does not.
 - Legacy: the verifier compares valtypes only for the rep pairs the builder noted, not for every
   move (`compiler/ir_verify_facts.vl:irNoteVerifyFacts`); removed by B1b.
 - Legacy: a built-at type stamped beside a node's checked type is a second producer of the type a

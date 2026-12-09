@@ -77,8 +77,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     conversion entry a Closure creation stores when its class calls it at another signature.
 - **Readers** (consume it):
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain.
-  - `compiler/fnrep_state.vl:fnrepParamTyOf`: the IR builder's parameter type
-    (`compiler/ir_build.vl:paramCheckedTy`), on the callee's side and at each caller.
+  - `compiler/fnrep_state.vl:fnrepParamTyOf`, through `compiler/fnrep_param_kind.vl:fnrepParamDeclTy`:
+    the IR builder's parameter type (`compiler/ir_build.vl:paramCheckedTy`) and the type of its reads
+    in a keyed unit (`compiler/ir_build.vl:decidedLetReadTy`), on the callee's side and at each
+    caller; `compiler/ir_fnrep.vl:readersAgree` reads the same, so for those nodes it confirms the
+    table rather than re-deriving it.
   - `compiler/fnrep_state.vl:fnrepLocalTyOf`: the IR builder's `let` binding and the type of its
     reads and of a creation (`compiler/ir_build.vl:irBDeclVar`, `decidedLetReadTy`).
   - `compiler/fnrep_state.vl:fnrepLocalTagged`: a decided `let`'s kind in the locals layout
@@ -126,23 +129,44 @@ Two places a function value moves between disagreeing on its storage.
 Partial: the decision runs over whole-program IR, but owns only the classes it covers.
 - Legacy: the check-time tag decision decides storage for every held class
   (`compiler/check_fn_tag.vl:fnTagDecide`); removed by FNREP R2.
-- Legacy: the late redecide re-runs that decision after the elaboration
+- Legacy: the decision after the elaboration only adds
   (`compiler/check_fn_tag.vl:fnTagRedecide`, looped by `compiler/emit_sections.vl:elabPrepare`
-  through `compiler/elab_arm_reach.vl:elabRedecide`). An arm it builds takes the reach its walk
-  would take (`compiler/emit_elab.vl:elabArmKeyFrom`, the rule the walk reads, inst's arm key).
-  Only an arm with no such instance asks for another round, so the elaboration walks it. The arm's
-  walk records nothing else a reader needs where that instance exists: its row entries only extend
-  the binding an arm with none is keyed at, and its argument rows are the dispatching call's, at the
-  same argument nodes. A value arm (`fnTagValueArmsAtSet`) asks for none: it pins a member at a
-  delivery's closed signature, which the elaboration keys from the delivery's own row. Arms are
-  built only where a call lacks them for its set's members, and they live for the whole compile,
-  so a round that builds none ends the loop. Removed by FNREP R3.
+  through `compiler/elab_arm_reach.vl:elabRedecide`): it tags the sets still undecided from the
+  instances' calls, and applies every tagged set's kept plan again: its arms at every call through
+  the set, the round's instance calls and value sites included, and its leaves, holders and literal
+  stamps at the nodes the plan recorded, which the round's elaboration wrote again. Applying a plan
+  again writes the same facts at the same nodes and builds an arm only where a call has none, so it
+  neither tags a set nor makes an arm a round would count; only a newly tagged set or a new arm asks
+  for another round. A round that tags a set asks for another. An arm it
+  builds takes the reach its walk would take (`compiler/emit_elab.vl:elabArmKeyFrom`, the rule the
+  walk reads, inst's arm key); only an arm with no such instance asks for another round, so the
+  elaboration walks it. The arm's walk records nothing else a reader needs where that instance
+  exists: its row entries only extend the binding an arm with none is keyed at, and its argument
+  rows are the dispatching call's, at the same argument nodes. A value arm (`fnTagValueArmsAtSet`)
+  asks for none: it pins a member at a delivery's closed signature, which the elaboration keys
+  from the delivery's own row. A tagged set's plan is not checked again against a later round's
+  calls (as a check-tagged set's never was); a set tagged in one round and found partial in a
+  later one keeps its tag. Removed by FNREP R3b, which decides these sets at the check from the
+  arrow facts.
+- Legacy: the late decision takes a joined set's call signatures from the syntactic forward record
+  (`compiler/inst_join.vl:instValueLands`, read by `compiler/emit_elab.vl:elabLitFwdTargets`), while
+  the holder type carries the join from `joinKeepingStorage`; a value holding a list of such a set
+  left a closure, whose place class delivers it at two signatures, refuses in
+  `compiler/inst_set_sigs.vl:instClosureSetSigsCheck`; a lambda element beside such a closure
+  (`[g, (v) => v]`) is not covered. Removed by FNREP R3.
+- Legacy: the place class has no return edge, so that check follows an instance's result up through
+  the expressions that carry it to the parameter it is handed to
+  (`compiler/inst_set_sigs.vl:instSetSigsAtArg`); removed when the place class joins an instance's
+  result slot with each reaching call's value.
 - Legacy: the decision is written back through the tag channels so the tag query agrees
   (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4.
-- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`); removed by FNREP R4.
+- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAt`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4.
 - Legacy: an instance key carries the member set a function-typed parameter's storage is decided
   from as its `$fs.<i>` entry (`compiler/fn_param_key.vl:elabFsEntries`), and the substitution binds
   the parameter at its type carrying that set; removed by FNREP R4.
+- Legacy: an instance key carries the set the tag decision typed a `let` at as a storage entry
+  (`compiler/emit_elab.vl:elabLetSets`), read by substitution as the binding's own variable; removed
+  by FNREP R4, when a holder's reads take the decided storage by slot.
 - Legacy: the elaboration's bundle record decides a held class called at several signatures, a
   bundle parameter's (`compiler/emit_elab.vl:bundleRecordTyOf`); a decided Closure class's is
   `$closure_k`; removed by FNREP R2 with the `held-keyed` hold of bundle-parameter reads.
@@ -174,8 +198,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/ir_fnrep.vl:irFnrepRetype`), and the closure-signature, captured-call and bundle
   argument readers read the node in every unit; consistent through `held-value-fn` and the
   declined holds; removed by FNREP R4.
-- Legacy: a generic instance's decided `let`, its reads and its creations are typed at the
-  decided-local table, but the call-route classifiers (`compiler/wasmEmit.vl:callRefPlainKey`,
+- Legacy: a generic instance's decided parameter's reads, its decided `let`, the `let`'s reads and
+  its creations are typed at the decided tables, but the call-route classifiers (`compiler/wasmEmit.vl:callRefPlainKey`,
   `compiler/emit_classify.vl:exprIsClosure`), `compiler/wasmEmit.vl:eqRouteOf` and the assignment
   re-read (`compiler/emit_classify.vl:asgReReadTy`) read the template node; consistent only while
   the decision equals the check-time tag decision for those classes, which `readersAgree` does not

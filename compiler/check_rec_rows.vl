@@ -40,6 +40,8 @@ import {
   mkArrayTy,
   mkMapTy,
   objFieldType,
+  tvStorageBoundOf,
+  tvStorageBoundSet,
   tyAt,
   tyElemOf,
   tyHasInferHole,
@@ -198,7 +200,74 @@ let recCovRep: Map<i32, i32> = Map()
 
 export function recCovArgReset() {
   recCovRep = Map()
+  storageVarNames = []
+  storageVarDecl = []
+  storageVarParam = []
+  storageVarTy = Map()
+  storageVarsPushed = []
   return 0
+}
+
+// The element variables storage-parametric bodies read their readonly function-list parameters'
+// elements at (`$E<fd>.<i>`), each with its declaration, parameter and declared element. Reset with
+// `recCovArgReset`.
+export let storageVarNames: string[] = []
+export let storageVarDecl: i32[] = []
+export let storageVarParam: i32[] = []
+let storageVarTy: Map<string, i32> = Map()
+// How many rows each body's `fnDeclPushStorageVars` pushed, innermost last.
+export let storageVarsPushed: i32[] = []
+
+// Whether `t` is a storage element variable.
+export function storageVarIs(t: i32): boolean {
+  return tvStorageBoundOf(t) >= 0
+}
+
+// The variable minted for parameter `i` of `fd` in this arena, else -1.
+export function storageVarOf(fd: i32, i: i32): i32 {
+  const tv = storageVarTy.get(storageVarName(fd, i)) ?? -1
+  return if storageVarIs(tv) { tv } else { -1 }
+}
+
+// Records `tv` as the element variable of parameter `i` of `fd`, declared at element `elem`.
+export function storageVarNote(fd: i32, i: i32, tv: i32, elem: i32) {
+  const nm = storageVarName(fd, i)
+  if !storageVarTy.has(nm) {
+    storageVarNames.push(nm)
+    storageVarDecl.push(fd)
+    storageVarParam.push(i)
+  }
+  storageVarTy.set(nm, tv)
+  tvStorageBoundSet(tv, elem)
+  return 0
+}
+
+// `t` with the element variables of `fd` (every declaration's for -1) at their declared elements:
+// the reading outside the body of a type the body derived from them, such as an inferred return.
+export function storageVarsDeclaredIn(fd: i32, t: i32): i32 {
+  if t < 0 || storageVarNames.length == 0 || !tyHasTyVar(t) { return t }
+  const names: string[] = []
+  const tys: i32[] = []
+  let i = 0
+  while i < storageVarNames.length {
+    if fd < 0 || storageVarDecl[i] == fd {
+      names.push(storageVarNames[i])
+      tys.push(storageVarBoundAt(i))
+    }
+    i = i + 1
+  }
+  if names.length == 0 { return t }
+  return substTyDeep(t, names, tys)
+}
+
+// The declared element the `i`th registered storage element variable is bounded by.
+export function storageVarBoundAt(i: i32): i32 {
+  return tvStorageBoundOf(storageVarTy.get(storageVarNames[i]) ?? -1)
+}
+
+// The spelling of the element variable of parameter `i` of `fd`.
+export function storageVarName(fd: i32, i: i32): string {
+  return "$E" + i32ToStr(fd) + "." + i32ToStr(i)
 }
 
 // Records that argument `x` of function `fd` is stored at record `rep`.

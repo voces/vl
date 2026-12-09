@@ -19,7 +19,7 @@ import { nodeLastTok, nodeStartTok } from "./fmt_util"
 import { decDigitsOf } from "./strutil"
 import { argOpenAt } from "./check_hole_links"
 import { parenPeelIx } from "./check_places"
-import { paramHoleName } from "./check_tp_join"
+import { paramHoleName, tpIfJoinAt } from "./check_tp_join"
 import { recHoleIdentityArg } from "./check_hole_identity"
 import { a20RetWalk } from "./check_nj_gate"
 import { fnResultUnconsumed } from "./check_unconsumed"
@@ -244,30 +244,27 @@ export let elabCallT: i32[][] = []
 export let elabCallD: i32[] = []
 
 // The record each call of an un-annotated function builds its result at, past a `null`, where it
-// is another record than the call's own, and per function the record all its calls build at (-2
-// where two differ). The record solve writes both (`callBuiltRowsNote`); emit reads them.
+// is another record than the call's own, or -2 where the record solve could not tell. The record
+// solve writes it (`callBuiltRowsNote`); emit reads it per instance key.
 let callBuiltRow: {[i32]: i32} = Map()
-let fnCallsBuiltRow: {[i32]: i32} = Map()
 export function callBuiltRowsReset() {
   callBuiltRow = Map()
-  fnCallsBuiltRow = Map()
   return 0
 }
-// Records call `c` of function `fd` as built at record `row`, its own where that is `own`; a call
-// whose build is unknown (`row` -1) leaves `fd` with no record all its calls agree on.
-export function callBuiltRowNote(c: i32, fd: i32, own: i32, row: i32) {
-  if row >= 0 && !tySame(row, own) { callBuiltRow[c] = row }
-  const prev = fnCallsBuiltRow[fd] ?? -1
-  if row < 0 || (prev >= 0 && !tySame(prev, row)) { fnCallsBuiltRow[fd] = -2 }
-  else if prev == -1 { fnCallsBuiltRow[fd] = row }
+// Records call `c` as built at record `row`, its own where that is `own`, or unknown (`row` -1).
+export function callBuiltRowNote(c: i32, own: i32, row: i32) {
+  if row < 0 { callBuiltRow[c] = -2 }
+  else if !tySame(row, own) { callBuiltRow[c] = row }
   return 0
 }
 // The record call `c` is built at past a `null`, or -1 where it is its own (`callBuiltRowNote`).
-export function callBuiltRowOf(c: i32): i32 { return callBuiltRow[c] ?? -1 }
-// The record every call of `fd` is built at, or -1 where they differ or none is noted.
-export function fnCallsBuiltRowOf(fd: i32): i32 {
-  const r = fnCallsBuiltRow[fd] ?? -1
+export function callBuiltRowOf(c: i32): i32 {
+  const r = callBuiltRow[c] ?? -1
   return if r >= 0 { r } else { -1 }
+}
+// Whether the record solve left call `c`'s build unknown (`callBuiltRowNote` with row -1).
+export function callBuiltRowUnknown(c: i32): boolean {
+  return (callBuiltRow[c] ?? -1) == -2
 }
 
 // How many arms of a test the instance makes dead enclose the check now, the nodes recorded
@@ -330,11 +327,25 @@ export function templateDecidesLiveness(ix: i32): boolean {
   return !elabLayoutOpenAt(ix)
 }
 
-// Whether template type `t` of node `ix` is every instance's: a type no type variable opens,
-// outside a declaration holding a per-instance record test (inst, tests decided per instance).
-export function tplTyAnswers(t: i32, ix: i32): boolean {
-  if t >= T.tys.length { return true }
-  return !tyHasTyVar(t) && !elabLayoutOpenAt(ix)
+// Literals the template kept at their default beside an open peer or destination no derived hole
+// stands for: each instance's re-check decides their width (hole-infer).
+let tplDefaultNodes: {[i32]: boolean} = Map()
+
+// Records that the template typed node `ix` at its default where an instance decides it.
+export function tplDefaultNote(ix: i32) {
+  if ix >= 0 { tplDefaultNodes[ix] = true }
+  return 0
+}
+
+// Whether the template typed node `ix` at a default each instance's re-check decides.
+function tplDefaultAt(ix: i32): boolean {
+  return tplDefaultNodes.length > 0 && tplDefaultNodes.has(parenPeelIx(ix))
+}
+
+// Whether node `ix`'s template type is not every instance's, so each instance's re-check decides
+// it: in a declaration holding a per-instance record test, or a literal kept at its default.
+export function tplRecordDecides(ix: i32): boolean {
+  return elabLayoutOpenAt(ix) || tplDefaultAt(ix)
 }
 
 // Whether node `ix` lies in a declaration holding a per-instance record test, or one nested in it.
@@ -695,6 +706,39 @@ export function elabDeadRestClose(mark: i32) {
   elabCapDead = elabCapDead - 1
   if elabCapDead == 0 {
     elabCapDeadDiags = elabCapDeadDiags + T.diags.length - mark
+  }
+  return 0
+}
+
+// Whether the instance being re-checked keys `let` node `ix` by its type: `set` (a function set
+// decided it), or `ix` is an un-annotated `let` of a join the checker keeps apart (D2832), or of a
+// copy of one, held at the type the instance re-joins it to (a union box, a merged record).
+export function elabCapApartLet(ix: i32, set: boolean): boolean {
+  if set { return true }
+  const ld = nodeAt(ix)
+  const lt = elabCapTy[ix] ?? -1
+  if !(ld is LetDecl) || ld.letType >= 0 || ld.letInit < 0 || lt < 0 {
+    return false
+  }
+  const init = parenPeelIx(ld.letInit)
+  if init < 0 || init >= P.nodes.length { return false }
+  if tpIfJoinAt.has(init) { return true }
+  const src = if nodeAt(init) is Ident { identDeclOf(init) } else { -1 }
+  return src >= 0 && src != ix && elabCapApartLet(src, false)
+}
+
+// Sets binding `name` of the last row `elabCallNote` recorded for call `ix` to `ty`.
+export function elabCallBindSet(ix: i32, name: string, ty: i32) {
+  let r = elabCallIx.length - 1
+  while r >= 0 && elabCallIx[r] != ix { r = r - 1 }
+  if r < 0 { return 0 }
+  let j = 0
+  while j < elabCallN[r].length && elabCallN[r][j] != name { j = j + 1 }
+  if j < elabCallN[r].length && j < elabCallT[r].length {
+    elabCallT[r][j] = ty
+  } else {
+    elabCallN[r].push(name)
+    elabCallT[r].push(ty)
   }
   return 0
 }
@@ -6150,6 +6194,7 @@ export function elabCapReset() {
   elabCapKeyStack = []
   elabEncl = Map()
   elabLayoutOpenDecls = Map()
+  tplDefaultNodes = Map()
   elabSnapIx = Map()
   elabSnapTys = []
   elabSnapSlot = []
@@ -7425,7 +7470,6 @@ export function checkElabCapStateReset() {
   elabWideRowT = []
   etcPathO = []
   etcPathT = []
-  fnCallsBuiltRow = Map()
   fnChoiceMisfit = Map()
   fnChoiceVeto = []
   fnChoiceWide = []

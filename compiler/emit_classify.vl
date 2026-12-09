@@ -118,6 +118,7 @@ import {
   nodeAt,
   nodeChildren,
   nodeChildrenPush,
+  shapeTyTestAt,
   spreadArgOf,
   ufcsAliasAtSite,
 } from "./ast"
@@ -998,7 +999,11 @@ import {
   recUnionRecMember,
   storeLetBuiltOf,
 } from "./check_fit_rules"
-import { holeFnArgRetAtParams, tyProvesNonNull } from "./check_relate_core"
+import {
+  holeFnArgRetAtParams,
+  tyHoldsAllocName,
+  tyProvesNonNull,
+} from "./check_relate_core"
 import {
   flattenVariantsInto,
   isNullTy,
@@ -1052,7 +1057,8 @@ export function fnSigKeyOf(fe: i32) {
 }
 
 // Whether a parameter of lifted function `fe` has a type that no instance closes there, so its
-// `$fnsig` token would be a default and not the value it is called with.
+// `$fnsig` token would be a default and not the value it is called with; one at a frame allocation
+// is each instance's, so the template's signature is none's.
 export function fnSigParamOpen(fe: i32): boolean {
   if fe < 0 || fe >= fnStmts.length { return false }
   const fx = fnStmts[fe]
@@ -1060,12 +1066,8 @@ export function fnSigParamOpen(fe: i32): boolean {
   if !(fn is FuncDecl) { return false }
   for p in fn.fnParams {
     const tn = parTyNode(p)
-    if (
-      fnSigTokOfTy(nodeTyIxOf(if tn >= 0 { tn } else { fnParamSrc(p) }), fx)
-      == ""
-    ) {
-      return true
-    }
+    const pt = nodeTyIxOf(if tn >= 0 { tn } else { fnParamSrc(p) })
+    if fnSigTokOfTy(pt, fx) == "" || tyHoldsAllocName(pt) { return true }
   }
   return false
 }
@@ -1238,6 +1240,9 @@ export function fnRetOpenListBuiltTy(fe: i32): i32 {
   collectRetValues(fd.fnBody, vals)
   let out = -1
   for v in vals {
+    // An empty literal holds no element to fix a row: it is built at the one its siblings agree on.
+    const vn = nodeAt(unwrapParen(v))
+    if vn is ArrayLit && vn.arrElems.length == 0 { continue }
     const t = retValBuiltListTy(v, fnStmts[fe])
     if t < 0 || out >= 0 && !tyEqSealed(out, t) { return -1 }
     out = t
@@ -2120,12 +2125,14 @@ export function identReadAtomKindAt(ix: i32, fnIx: i32): i32 {
   // Before monomorphize no cell is classified yet; the read's storage type names its rep.
   const sk = if emitPhaseReached("monomorphized") { identStoreClaimed(rx, fnIx) } else { repSigKindOfTy(readNarrowedStoreAt(rx, fnIx)) }
   if sk != "union" { return -1 }
+  // A re-read of an assignment's target is the value just stored (E7.1), whose atom the pin names;
+  // the target's own type is its cell's, so no elaboration of it is asked.
   const pt = asgReReadPinAt(rx, fnIx)
-  return if pt >= 0 { readAtomAgreed(rx, pt, fnIx) } else { readTypeVerdict(rx, fnIx) }
+  return if pt >= 0 { readAtomAgreed(-1, pt, fnIx) } else { readTypeVerdict(rx, fnIx) }
 }
 
-// The atom type `t` is, when the instance's elaboration of `rx` names the same one, else -1: a
-// pinned hole can make the read wider than the generic body's type.
+// The atom type `t` is, when the instance's elaboration of `rx` (none for -1) names the same one,
+// else -1: a pinned hole can make the read wider than the generic body's type.
 function readAtomAgreed(rx: i32, t: i32, fnIx: i32): i32 {
   const k = readAtomKindOfTy(t)
   if k < 0 || k == 6 { return -1 }
@@ -4141,7 +4148,7 @@ export function capScan(ix: i32, bound: {[string]: i32}, caps: string[]) {
       return 0
     }
     IsExpr => {
-      capScan(isExprKid(n), bound, caps)
+      if !shapeTyTestAt(ix) { capScan(isExprKid(n), bound, caps) }
       return 0
     }
     AsExpr => {

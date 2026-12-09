@@ -2,12 +2,13 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `shape-walk`
 
-**Status:** planned. The declaration half is built (slice 1a): every construct parses and
-formats, a shape function is found and its declaration checked, and every reference to one is
-refused as not built yet. The record under construction over a closed record type is checked
-(slice 1b) and lowered by the IR builder (slice 1b-2). A shape function whose own constructs
-are type matches and type tests over an unbounded type parameter is checked at its template, and
-discharged at each closed call (slice 1c-1, the check side). The staging paths, and the slice that
+**Status:** partly built. The declaration half is built (slice 1a): every construct parses and
+formats, and a shape function is found and its declaration checked. The record under
+construction over a closed record type is checked (slice 1b) and lowered by the IR builder (slice
+1b-2). A shape function whose own constructs are type matches and type tests over an unbounded
+type parameter is checked at its template, discharged at each closed call, and built per
+instance, the re-check and the IR builder reading the arm the discharge records (slice 1c-1).
+The rest is refused as not built yet. The staging paths, and the slice that
 removes each, are under [Staging](#staging).
 
 **Invariant.** Every per-call fact a shape function's instances depend on (the arm or branch a
@@ -129,7 +130,8 @@ Complete programs, their output, the refusals and what each call compiles to:
 
   The record (`compiler/check_shape_record.vl`) is keyed by the solved type-argument vector with
   function storage erased, since storage is decided after the check. The key's one producer is
-  `compiler/check_shape_discharge.vl:shapeKeyOf`, over the declaration's own type and hole
+  `compiler/check_shape_record.vl:shapeKeyOf`, in the record's leaf module so the elaboration
+  reaches it without an import cycle, over the declaration's own type and hole
   parameters only (no `inst` key entry such as `$rep.<i>`), each type keyed by
   `compiler/emit_ty_seal.vl:tyCanonBranded`: [`ty-canon`](../ty-canon.md)'s `tySameSet` id with a
   `new` type kept apart from its base as the type itself and inside a list, map, record or
@@ -150,6 +152,9 @@ Complete programs, their output, the refusals and what each call compiles to:
     `is` step, whose notes are the test-at-key fact. Each refusal stands at the outermost call. An
     arm is a row owner two readers learn: `bndNextRow` gives it its own rows only, and
     `compiler/check_at_call.vl:declWho`/`atCallWhereAs` name its function.
+  - The arm of every type test and match of the key's declaration the walk does not reach (an
+    untaken arm's) is recorded too, a fact of the key alone with nothing asked, so a reader
+    building any part of the instance finds it.
   - The arm decided at a key is memoized; the report is not, so every outermost call that reaches
     a refusing key is refused at its own position. A call directly in a shape function's body is
     reached only through that body's walk, under the arm it sits in, so a shape function nothing
@@ -168,9 +173,22 @@ Complete programs, their output, the refusals and what each call compiles to:
   call, and the value is that instance's function. Only a use that leaves a type parameter open
   is refused (T9.11).
 - **Instances.** A call to a shape function is an `inst` instance keyed by its solved vector, as
-  any generic call is (`compiler/emit_elab.vl:elabRun`). `elabRun` reads the discharge's record at
-  `shapeKeyOf` of the instance (`shapeArmAt(test, key)`) and decides none of it; a miss there is a
-  compiler fault, not a fallback to the re-check's arm.
+  any generic call is (`compiler/emit_elab.vl:elabRun`). The instance's key reaches the re-check and the IR
+  builder through `compiler/check_shape_record.vl:shapeElabKeyFn`, which `elabRun` installs as
+  `elabShapeKey`: `shapeKeyOf` of the key, the instance's own or its nearest enclosing one, whose
+  declaration is the one the test's subject resolves to (`shapeSubjDeclOf`). Each reads
+  `shapeArmAt(test, key)` and decides none of it; a miss is a compiler fault, never a fallback.
+  - After the discharge, a type match is lowered in place to the if/else chain a value match
+    lowers to (`compiler/check_shape_discharge.vl:shapeMatchesLower`), so the readers below meet
+    type tests only, and the match's row then names the chain's head. The test for arm `a` is a
+    type test whose branch is read from the record at (match, `a`). What the template check
+    recorded at the match's node for its join over every arm (its type, the tally, the
+    type-parameter join) is dropped there (`check_match.vl:shapeMatchJoinRelease`), so each
+    instance's re-check records the chain's own.
+  - The re-check (`compiler/check_shape_tpl.vl:shapeArmNow`) marks a type test always or never
+    true, so `checkIfHead` leaves the other branch dead.
+  - The IR builder lowers a type test to its constant, and cuts the rest of a block after a chain
+    whose recorded path always exits (`shapeChainExits`), never through mono's static guard.
   - A walk copy is a key entry, `$walk.<n>=<i>`, scoped to the walk body. It binds `F` in `inst`'s
     substitution reader, which INST I3 builds. It keys the slots and the call rows inside the walk
     body at (instance, entry), and it does not split the declaration's instance.
@@ -217,9 +235,11 @@ Complete programs, their output, the refusals and what each call compiles to:
   (`shapeArmEnter`); the arm loop itself is the match's own (`check_match.vl:checkShapeMatchArms`).
 - `compiler/check_cstr_rows.vl:bndOwnerNow`: the owner of a deferred row, a function or an arm.
 - `compiler/check_shape_discharge.vl:shapeDischargeRun`: the discharge, once at `checkProgram`'s
-  one exit; `shapeKeyOf` is its key, the one either side computes.
+  one exit; `compiler/check_shape_record.vl:shapeKeyOf` is its key, the one either side computes.
 - `compiler/check_shape_record.vl:shapeArmAt`: the arm a type match or test takes at a key, the
-  fact the per-instance readers read.
+  fact the per-instance readers read; a link of a lowered match answers from its match's.
+- `compiler/check_shape_discharge.vl:shapeMatchesLower`: each type match lowered to a chain of
+  type tests, once, after the discharge.
 - `compiler/check_rec_cons.vl:recConsDeclare`: a record under construction, at its `let`; its
   per-field state is ids in the check's definite assignment (`compiler/check_definite.vl`).
 - `compiler/check_rec_cons.vl:recConsSettle`: its refusals, once, at `checkProgram`'s one exit.
@@ -241,9 +261,22 @@ construct it cannot build, and each goes with the slice named:
     after it;
   - every `ShapeForm`, detached or not, is lowered to a recovery leaf once checked, except
     `finish` and `refuse` outside a detached body, which the check types.
-- **The "not built yet" refusals**, removed by 1c: every reference to a shape function, and a
-  function with a match, test or walk of its own that nothing references. The discharge's own
+- **The "not built yet" refusals**, removed by 1c-2, the T9.13 PR and the value slice: each
+  reference to a shape function whose body is detached, and a detached one nothing references; a
+  shape function or passer that holds a lambda or nested function
+  (`compiler/check_shape_decl.vl:shapeBuilt`); a shape function named as a value
+  (`shapeRefsFind`); and a call the discharge reaches whose vector `inst`'s closure leaves open,
+  as a hole parameter's passed on (`function log(v) { print(show(v)) }`) or a hole-typed lambda's
+  (`(v) => kind(v)`), whose instance has no key to read. A nested function is instanced by its own
+  signature and captures, so one whose body names the enclosing type parameter only through a
+  type test or a call is built under no key of the enclosing instance, and would read one
+  instance's arm for all. Removed by keying a nested function's instance under the enclosing
+  one's (`ekParent`) where its body names an enclosing type parameter. The discharge's own
   refusals stand beside them at a call.
+- **An untaken arm's contents are still met by whole-body emit passes.** The IR builder builds
+  only the recorded arm, but the record-shape interning reads every arm, so a record literal of
+  the subject in an arm no instance takes (`string => …, _ => { b: x.a }` at `string`) is a loud
+  emit reject. Removed by those passes reading liveness from the record.
 - **What the record under construction does not build yet.** The check keeps per-field definite
   assignment, the refusals and `finish r : R | null`, and records each operation
   (`compiler/check_rec_cons.vl`); the IR builder lowers it as the Readers bullet says
@@ -266,16 +299,11 @@ construct it cannot build, and each goes with the slice named:
   that the untaken arm's value reached (`return match T { string => x * 2, _ => 0 }` at
   `boolean`). A pattern whose type does not resolve fits no instance, and its
   undeclared name (`if T is Nope`) is reported nowhere.
-- **What the discharge does not seed yet.** A call through a function value (an arrow row or a
-  set call), and a hole-parameter shape function whose vector `inst`'s closure leaves open
-  (`function log(v) { print(show(v)) }`), are not followed, so their refusals are not raised.
-  The rows' rules run with no hole arguments of the reaching call.
-- **The per-instance re-check types every arm** at each instance (`compiler/emit_elab.vl:elabRun`,
-  the re-check's dead-arm entry `elabCapDeadEnter`), a co-producer of the arm choice until the
-  emit-side half of 1c-1 reads the discharge's record there (`shapeArmAt`, at `shapeKeyOf` of the
-  instance). Only the not-built refusal keeps it from running; that refusal survives a pin
-  restart, which keeps the detach's findings (its refusals, the shape functions, each row's
-  subject) across its reset (`compiler/check_core_state.vl:checkRestart`).
+- **What the discharge does not seed yet.** The rows' rules run with no hole arguments of the
+  reaching call.
+- **The not-built refusal survives a pin restart**, which keeps the detach's findings (its
+  refusals, the shape functions, each row's subject) across its reset
+  (`compiler/check_core_state.vl:checkRestart`).
 - **A second reader of type names**, removed by 1c: a bound is read as a union through the
   program's `type N = …` declarations by name (`shapeAliases`), where 1c reads the bound type
   the check resolved.

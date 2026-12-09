@@ -18,8 +18,9 @@ of its holes.
    statement that calls it, so its bounds exist before any call reads them. Inside one component
    the members share monomorphic variables; the component generalises when it closes.
 2. **Body check, once.** Each operation on a hole appends a **bound** to its owner's interface
-   instead of judging the hole: a row read or write, a call through it (an arrow bound per call
-   shape), a container demand, an operator, a lower bound from a write, a narrowing, a deferred
+   instead of judging the hole: a row read or write, a call through it (its result hole carries the call's
+   argument arrow, so every binding, the template's included, reads one variable per argument
+   shape; a callee that is itself a call's result moves with its own call's arrow), a container demand, an operator, a lower bound from a write, a narrowing, a deferred
    member resolution, a nested generic instantiation. A type parameter, written or a hole, handed to
    a bounded parameter of another generic carries that bound the same way: the nested call is
    re-checked at each instance (`compiler/check_call_bounds.vl:checkBoundsAtCall`), and only a parameter
@@ -98,6 +99,8 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_calls.vl:callFtyPinCstrs`: validates a call's pins against the callee's
     bounds and answers the substituted return.
   - The [`inst`](../inst/README.md) mechanism, which keys instances by the solved instantiation.
+  - `compiler/check_arrow_shapes.vl:arrowResultSites` and `arrowSiteOf`: the arrow solve's sites,
+    each a hole call's result at the argument arrow its row carries.
   - `compiler/check_fn_decl.vl:lateLetTy`: a lambda binding read before its statement runs (its
     own body, a sibling's) reads the lambda's signature, its holes included, as a letrec.
   - The pending null-hole rows: a `?.` read (`opPend*`) or a `??` left operand (`chPend*`) typed
@@ -124,7 +127,10 @@ each may only fall against the change's measured base (`scripts/arch-ratchets-ch
 ## Prevents by construction
 
 A hole parameter whose type depends on which reader asked, in what order, or under which quiet
-re-check. A check that does not end on a recursion whose bindings grow.
+re-check. A check that does not end on a recursion whose bindings grow. An index read or store
+through a hole whose pin is indexed answering no type, or another type than the concrete index
+site at that receiver. A call through a hole read at two argument shapes, as a lambda forwarding its
+parameter to it is, typed at one result variable.
 
 ## Status and gaps
 
@@ -132,16 +138,39 @@ Partial: the scheme, the callee-first order and the one solver walk exist, but o
 still answer part of a hole's type.
 - Legacy: per-position `hole*` judges in the relate and fit rules accept, refuse or pin a delivery
   that meets a hole, beside the scheme; removed by L2 S5.
+- A derived hole other than a call's result whose side input is a type (`HD_COAL`, `HD_COALD`,
+  `HD_ARMJ`, `HD_LITW`, `HD_TVW`, `HD_DISC`) keeps the template's variable under a binding that
+  moves that input but leaves its base open; the call's result re-mints at the moved shape
+  (`compiler/check_relate_core.vl:holeCallShapeMoved`). Removed when the re-mint covers every
+  kind's side inputs (L2 S5).
+- The arrow solve (`compiler/check_arrow_shapes.vl:arrowSiteOf`) reads a call's argument arrow at
+  the template's shape, so a closure returned two calls deep has its parameter demands read at one
+  shape for every binding; removed when the arrow solve reads the row moved under the binding
+  (L2 S5).
+- Co-producers of a hole call's arguments or result beside its row's arrow:
+  `compiler/check_relate_core.vl:holeCallNodeTy` and `holeLamBind` (a lambda argument, read off
+  its node), `holeCallArgTy`'s node fallback (a map member call's result row,
+  `compiler/check_member_call.vl:checkMemberCallNode`, is minted with no arrow, so its arguments are read
+  off the nodes and two argument shapes share one variable) and
+  `compiler/emit_elab.vl:elabRetHoleRecGate` (the re-check record ahead of substitution); the
+  member-call fallback goes when that row is minted with its arrow, the rest by INST I3. A lambda
+  delivered at a hole (`check_calls.vl:lambdaHoleDstLink`) also mints `HD_RET`, with no call and no
+  arrow, outside step 2's claim.
 - Legacy: a quiet body probe solves a top-level hole from its first concrete destination
   (`compiler/check_fn_decl.vl:solveUnannotParams`); removed by L2 S7.
 - A literal's width is a derived hole only where the shared adoption writer
-  (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`) meets a hole that derives from
+  (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`, and `litTreeHoleNote` beside
+  an operand, which types every node of a literal tree as the tree's width at the pin, rule `tree`,
+  decided by `litTreePeerWidth` as the concrete operator decides it) meets a hole that derives from
   a parameter of the body being checked, or of the lambda whose body holds the literal
   (`compiler/check_program.vl:litHoleKeyed`): an operator
   operand, a match pattern and a delivery that reaches the writer. These still record the default,
-  and the instance's re-check decides them: a literal argument to a hole callee, a list element, a
+  marked where the operand or destination a type variable opens keeps it
+  (`compiler/check_num_adopt.vl:numLitDefaultNote`), and the instance's re-check decides them: a literal argument to a hole callee, a list element, a
   method argument, an intrinsic's argument
-  (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32`, a literal in
+  (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32` delivered to a
+  destination, a literal tree whose shift count is typed a hole, a literal tree in a lambda's own
+  body, a literal in
   a nested lambda beside an enclosing lambda's parameter, a literal beside the parameter of a lambda
   no instance keys (one stored uncalled, or a callback a method types), which gets its default back
   once the elaboration settles (`compiler/hole_lit_defaults.vl:elabUnkeyedLitDefaults`; removed by
@@ -156,10 +185,15 @@ still answer part of a hole's type.
   literal holds its value there, else the pin joined with the literals' own type. Each literal
   takes its width at that join (`HD_LITW`, `dst`); the join reads its hole arm's value as a place
   read does, so a closed arm beside it is kept apart; in a return tail it stands for the arm
-  values seeded below it as one seed. A declared type parameter beside a literal is their written
-  union instead. Not yet one: a join whose non-literal values are two holes, such a join beside a
-  second hole arm, beside a recursive call's result, and the `??`, list and multi-`return` joins T3.6 also names; removed by
-  L2 S5's one join rule.
+  values seeded below it as one seed. A declared type parameter beside literals is their written
+  union of the parameter and each literal's width at it (`HD_LITW`, `dst`,
+  `compiler/check_num_adopt.vl:numLitParamJoin`), which re-joins at each pin as T3.6 joins the
+  literal there; a list literal of one parameter, declared or the body's own parameter hole,
+  and bare numeric literals is written so. Not yet
+  one: a join whose non-literal values are two holes, such a join beside a second hole arm, beside
+  a recursive call's result; a declared parameter's value `if`, `match`, `??` and multi-`return`
+  joins with a literal, a list of two parameters and a literal, and a list element that is itself
+  a join of literals, which keep the literal's default member; removed by L2 S5's one join rule.
 - An operator's result over a literal operand is decided at the pin by its own derivation
   (`HD_BINOP`, `HD_COAL`) beside the literal's, from the literal's default type; the two agree on
   every width a corpus program reaches; removed by L2 C2b, which reads the result off the literal's
@@ -168,12 +202,19 @@ derivation.
   removed by INST I3.
 - A derived hole's answer at a pin (`compiler/check_relate_core.vl:substHoleTyReal`) restates the
   checker's rule per derivation kind. `HD_GNOT`, `HD_GIS` and `HD_HWR` read the checker's
-  predicates (`elseFaceEmpty`, `isThenFaceTy`, `tyIsMapCellRecv`) and a coverage fact recorded at the mint; `HD_COAL`,
-  `HD_DISC` and `HD_TVW` still restate theirs, and `HD_OFLD` restates T5.2: its read at a pin that
+  predicates (`elseFaceEmpty`, `isThenFaceTy`, `tyIsMapCellRecv`) and a coverage fact recorded at
+  the mint; `HD_COAL` and `HD_COALD` share one restatement
+  (`compiler/check_relate_core.vl:coalJoinAtPin`) of the concrete `??` tail, which omits its
+  container-read delivery and list-storage steps; `HD_DISC` and `HD_TVW` still restate theirs, and
+  `HD_OFLD` restates T5.2: its read at a pin that
   is only `null` is `null` (`compiler/check_relate_core.vl:optFieldAtPin`), as is a call off it,
   and its call result otherwise (`compiler/check_relate_core.vl:optCallPinRet`) is the pinned
   function's return, nullable where the receiver's pin admits `null`,
-  beside the checker's own test of the receiver and the landing slot. `gnotDeadAtPin` drops an arm's diagnostics by the
+  beside the checker's own test of the receiver and the landing slot. `HD_ELEM` and `HD_ELEMV`
+  read one answer (`compiler/check_relate_core.vl:pinIndexTy`), the concrete index rule at every
+  index-shaped pin, a declared `"[]"` / `"[]="` through the checker's own resolver and slot
+  (`opSelfFnKeyFor`, `opIdxSlotTy`); their rows are shared per base, so the mint's site scopes
+  the operator's module and binds a key-generic operator's key as the newest mint's. `gnotDeadAtPin` drops an arm's diagnostics by the
   template's wider rule (every variant passes the test), while the arm's type reads the
   instance's (`elseFaceEmpty`), since an empty list passes every list test. Removed by INST I3,
   where the instance reads the template's answer.
