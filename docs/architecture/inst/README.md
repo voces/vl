@@ -145,6 +145,8 @@ Partial: one reader exists, but it does not yet answer from substitution alone.
 - An open `match`'s S7.2 refusal reads the legacy re-check's record of the lowered `if`'s first
   test operand (`compiler/check_match.vl:matchPinScrutCheck`). Moves to a per-key check of the
   scrutinee's type, as the brand rule's is, with INST I3.
+- The instance states S7.2's kinds as `compiler/check_match.vl:matchScrutKindOk`, beside the
+  template's dispatch in `checkMatchExprAtScrut`; one predicate once that dispatch reads it.
 - T10.2's brand rule at an instance key is reported only once the program otherwise checks, since
   the keys are enumerated at elaboration. A key judges a union only where its chain of enclosing instances binds every parameter it names,
   so a nested generic called through a value that escapes its encloser is not judged. A declared generic's default key at an unwritten empty list is a guess, which
