@@ -150,10 +150,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   arrow facts.
 - Legacy: the late decision takes a joined set's call signatures from the syntactic forward record
   (`compiler/inst_join.vl:instValueLands`, read by `compiler/emit_elab.vl:elabLitFwdTargets`), while
-  the holder type carries the join from `joinKeepingStorage`; a set left a closure but delivered at
-  another signature refuses in `compiler/emit_mono.vl:monoPinListElems`, compared with the set's
-  build signature or, where that is open, with its first holder's in the frame (`mfrJoinSig`).
-  Removed by FNREP R3.
+  the holder type carries the join from `joinKeepingStorage`; a list of a set it leaves a closure,
+  whose slot's or elements' place class delivers it at two signatures in one instance, refuses in
+  `compiler/inst_set_sigs.vl:instClosureSetSigsCheck`. Removed by FNREP R3.
 - Legacy: the decision is written back through the tag channels so the tag query agrees
   (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAt`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4.

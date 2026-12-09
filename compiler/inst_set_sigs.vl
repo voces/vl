@@ -1,62 +1,30 @@
-// `inst_set_sigs.vl` — the refusal of a function set the tag decision leaves a closure that the
-// elaborated instances call at two signatures (fnrep page, Status and gaps): a closure holds one
+// `inst_set_sigs.vl` — the refusal of a list of a function set the tag decision leaves a closure
+// that its place class delivers at two signatures (fnrep page, Status and gaps): a closure holds one
 // signature, wherever its value is held. It only refuses; the decision is FNREP R3's.
-import {
-  Call,
-  ForIn,
-  FuncDecl,
-  Ident,
-  Index,
-  LetDecl,
-  LoopVar,
-  Member,
-  P,
-  Param,
-  Paren,
-  Program,
-  i32ToStr,
-  nodeAt,
-  nodeChildren,
-} from "./ast"
-import {
-  elabCallDeclOf,
-  fnTagSetIsTagged,
-  fnTagSetOfTy,
-} from "./check_elab_cap"
-import { parenPeelIx } from "./check_places"
-import { widenLitTy } from "./check_relate_core"
+import { ArrayLit, FuncDecl, P, Program, nodeAt, nodeChildren } from "./ast"
+import { fnTagSetIsTagged, fnTagSetOfTy } from "./check_elab_cap"
+import { T, TyArray, TyFunc, tyAt, tyElemOf } from "./check_types"
 import { emitFailAt } from "./emit_bytes"
-import { ekDecl, elabSubstOpen, elabTplTyOf } from "./emit_elab"
+import {
+  ekDecl,
+  elabIsBundleTy,
+  elabSubstOpen,
+  elabTplTyOf,
+  eplSlotDeliveredTys,
+} from "./emit_elab"
 import { pinSigOf } from "./emit_sig_tokens"
-import { identDeclOf } from "./symbols"
-import { nonNullTy, tyHasTyVar, tyHoldsHole } from "./tyquery"
+import { i32ListHas, strListHas } from "./listutil"
+import { nonNullTy } from "./tyquery"
 
 // The type node `ix` has in instance `k`'s body (the root at -1).
 function instSetSigTyIn(ix: i32, k: i32): i32 {
   return if k >= 0 { elabSubstOpen(elabTplTyOf(ix), k) } else { elabTplTyOf(ix) }
 }
 
-// Whether the function value node `v` reads comes in through a parameter of its function: read
-// through parens, elements, fields, loop variables and bindings' initialisers. Such a value is made
-// outside the instance, so one closure serves every instance calling it.
-function instSetSigFlowsIn(v: i32, depth: i32): boolean {
-  if v < 0 || v >= P.nodes.length || depth > 16 { return false }
-  const n = nodeAt(v)
-  if n is Paren { return instSetSigFlowsIn(n.parInner, depth + 1) }
-  if n is Index { return instSetSigFlowsIn(n.idxArr, depth + 1) }
-  if n is Member { return instSetSigFlowsIn(n.memObj, depth + 1) }
-  if !(n is Ident) { return false }
-  const d = identDeclOf(v)
-  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  if dn is Param { return true }
-  if dn is LetDecl { return instSetSigFlowsIn(dn.letInit, depth + 1) }
-  const lp = if dn is LoopVar { nodeAt(dn.lvLoop) } else { null }
-  return lp is ForIn && instSetSigFlowsIn(lp.fiIter, depth + 1)
-}
-
-// Notes each call through a function value in `body`, read in instance `k`, at its set's
-// signature in `sigOf`; -1 at the first call whose untagged set another call ran at another one.
-function instSetSigsIn(body: i32, k: i32, sigOf: {[string]: string}): i32 {
+// Refuses at the first list literal in `body`, read in instance `k`, whose elements carry a set
+// the decision leaves a closure while its place class delivers them at two closed signatures in
+// all instances together; -1 then, else 0.
+function instSetSigsIn(body: i32, k: i32): i32 {
   const todo: i32[] = [body]
   while todo.length > 0 {
     const x = todo.pop() ?? -1
@@ -65,22 +33,26 @@ function instSetSigsIn(body: i32, k: i32, sigOf: {[string]: string}): i32 {
     // A nested declaration is its own instance's body.
     if xn is FuncDecl && x != body { continue }
     for c in nodeChildren(x) { todo.push(c) }
-    if !(xn is Call) || elabCallDeclOf(x) >= 0 { continue }
-    const s = fnTagSetOfTy(nonNullTy(instSetSigTyIn(parenPeelIx(xn.callFn), k)))
+    if !(xn is ArrayLit) { continue }
+    const lt = instSetSigTyIn(x, k)
+    const la = if lt >= 0 && lt < T.tys.length { tyAt(lt) } else { null }
+    const s = if la is TyArray { fnTagSetOfTy(nonNullTy(tyElemOf(la))) } else { -1 }
     if s < 0 || fnTagSetIsTagged(s) { continue }
-    const tys: i32[] = []
-    for a in xn.callArgs {
-      const t = instSetSigTyIn(a, k)
-      if t >= 0 && !tyHasTyVar(t) && !tyHoldsHole(t) { tys.push(widenLitTy(t)) }
+    // The list's slot and each element's own value, which other holders may share.
+    const dts: i32[] = eplSlotDeliveredTys(x, ["e"], k, false, [])
+    for e in xn.arrElems {
+      for t in eplSlotDeliveredTys(e, [], k, false, []) { dts.push(t) }
     }
-    if tys.length != xn.callArgs.length { continue }
-    const sg = pinSigOf(tys)
-    // A value the instance makes is its own closure; one passed in is shared by every instance.
-    const key = if instSetSigFlowsIn(parenPeelIx(xn.callFn), 0) { i32ToStr(s) } else { i32ToStr(s) + ":" + i32ToStr(k) }
-    const prev = sigOf[key] ?? ""
-    if prev == "" {
-      sigOf[key] = sg
-    } else if prev != sg {
+    const sigs: string[] = []
+    for t in dts {
+      const ft = tyAt(t)
+      if elabIsBundleTy(t) { continue }
+      if ft is TyFunc {
+        const sg = pinSigOf(ft.fnParamTypes)
+        if !strListHas(sigs, sg) { sigs.push(sg) }
+      }
+    }
+    if sigs.length > 1 {
       return emitFailAt(
         "emitProgram: a function set is called at two signatures through a value whose storage "
           + "was decided as a closure — annotate the value's function type",
@@ -91,20 +63,19 @@ function instSetSigsIn(body: i32, k: i32, sigOf: {[string]: string}): i32 {
   return 0
 }
 
-// A closure holds one signature, so a set the tag decision leaves a closure that the elaborated
-// instances, and the program's top level, call through a value at two signatures refuses at the
-// second call; -1 then, else 0.
+// A closure holds one signature, so a list of a set the tag decision leaves a closure, which the
+// instances together call at two signatures, refuses wherever it is held; -1 then, else 0.
 export function instClosureSetSigsCheck(rootIx: i32): i32 {
-  const sigOf: {[string]: string} = Map()
   let k = 0
   while k < ekDecl.length {
-    if instSetSigsIn(ekDecl[k], k, sigOf) < 0 { return -1 }
+    if instSetSigsIn(ekDecl[k], k) < 0 { return -1 }
     k = k + 1
   }
   const rp = nodeAt(rootIx)
   if rp is Program {
+    // A declaration its instances elaborate is read in each of them, not across them all.
     for st in rp.progStmts {
-      if instSetSigsIn(st, -1, sigOf) < 0 { return -1 }
+      if !i32ListHas(ekDecl, st) && instSetSigsIn(st, -1) < 0 { return -1 }
     }
   }
   return 0
