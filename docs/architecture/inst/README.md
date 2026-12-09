@@ -37,7 +37,8 @@ define an instance.
   type that reaches an allocation is open under a key as a type variable is, though the
   program's end defaults the template's (`tyOpenUnderKey`). A function read
   by name as a call's argument takes a copy, which its delivery to the hole calling it pins, and
-  that call binds the hole to the read's type at its copy.
+  that call binds the hole to the read's type at its copy. A key a call reaches binds that call's
+  row, allocation entries included, whichever row keys it.
 - **A union under substitution.** A union's join mark is written only by the join that formed
   it and records that join's rule (1 re-folds its members at each instance, 2 keeps them apart);
   a union no join formed, a declared type or its substitution, carries none. Substitution re-joins
@@ -322,7 +323,7 @@ instance's (legacy below); its open work list is
   banked decision from the place class, and the argument-at-reach read as one of its edges.
 - A value holding a function (a list, record, map or nullable) is not read at its place class:
   its slots keep their holders' reps (`fnTagHeldRepOf`), and the class does not decide a holder
-  called at two signatures (`functions/hole-params-joined-in-list-literal.vl`'s `runLet`). Removed
+  called at two signatures (a `let fs = [g, h]` called at `i32` and `string`). Removed
   when the class's holder rebuild (`eplHolderTy`) agrees with the holders' reps slot by slot.
 - A call through a tagged set also has a value-call instance per member, which the reach drops for
   a declaration its arms give (`instCallReachAt`). Removed when the value-call recorder records no
@@ -379,7 +380,11 @@ instance's (legacy below); its open work list is
   the key's chain that substitution leaves in place reads as none, never at its default
   (`elabSubstClosed`, `instTyHoldsAlloc`): no key on the chain can bind it. An unbound
   allocation of the key's own chain is the frame's default (the gap above), and one a binding
-  brings in is that binding's answer. Three deviations remain:
+  brings in is that binding's answer. Four deviations remain:
+  - A hole pin row is still a co-writer of a call's key, completed from the call's row or its
+    frame's key before the drain reads it (`instHoleRowComplete`); a row pinned at the root takes
+    only the call row's closed entries. Removed when the drain reads the call's key
+    (`elabCallInstFrom`) instead of minting one, and `elabOneKeyCheck` holds for every call.
   - A frame nested in a declaration on the chain counts as on it, so an allocation of a nested
     declaration with an instance of its own, unbound at the outer key, reads at its default.
     Removed when the test takes a nested frame only where it has no instance per binding.

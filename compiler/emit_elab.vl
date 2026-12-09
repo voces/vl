@@ -19,8 +19,10 @@ import {
   instRetLamSigHook,
 } from "./inst_credit_state"
 import { elabDeliveredHook, elabGenAtHook } from "./inst_delivered_state"
+import { instValueLands } from "./inst_join"
 import {
   instHoldsAllocHook,
+  instHoleRowHook,
   instKeyBuiltRowHook,
   instStampAtHook,
 } from "./inst_built_row_state"
@@ -1655,47 +1657,6 @@ let elabHoleDeferredAt: i32[] = []
 // By deferred row, whether it is a lambda's template row that waits for each instance's own walk.
 let elabHoleDeferredOwn: boolean[] = []
 
-// Onto `names`/`tys`, the allocation entries a hole row pinned at call `pc` to `d` keys: inside
-// instance `from`, those of the instance on its chain that `d` is or shares a frame group with,
-// as `elabSelfRow` binds them; at a root call, the closed ones the call's own bind row binds.
-function elabHoleRowAllocs(
-  pc: i32,
-  d: i32,
-  from: i32,
-  names: string[],
-  tys: i32[],
-) {
-  if from >= 0 {
-    let a = from
-    while a >= 0 {
-      if ekDecl[a] == d || inferCycleShared(ekDecl[a], d) {
-        return instChainAllocEntries(ekNames[a], ekTys[a], names, tys)
-      }
-      a = ekParent[a]
-    }
-    return false
-  }
-  if pc < 0 || elabCallDeclOf(pc) != d { return false }
-  const r = callBindRowOf(pc)
-  if r < 0 { return false }
-  const rn = callBindNamesAt(r)
-  const rt = callBindTysAt(r)
-  let i = 0
-  while i < rn.length && i < rt.length {
-    if (
-      rn[i].length > 4
-      && rn[i].slice(0, 4) == "$al."
-      && !strListHas(names, rn[i])
-      && elabTyClosed(rt[i])
-    ) {
-      names.push(rn[i])
-      tys.push(rt[i])
-    }
-    i = i + 1
-  }
-  return true
-}
-
 // Enqueues the hole-pin rows recorded since the last drain. A root row of a declaration that
 // reads an enclosing declaration's open types is enqueued under each instance of that
 // enclosing declaration instead, as those instances appear.
@@ -1707,7 +1668,7 @@ function elabDrainHoleRows() {
     )
   }
   while elabHoleCur < elabHoleRowDecl.length {
-    const r = elabHoleCur
+    const r = instHoleRowHook(elabHoleCur)
     // A root row pinned at a call whose one key is delivered is that key: the call's bind row
     // writes it (`callInstKeyDelivered`), so the row mints none of its own.
     const pc = if r < elabHoleRowCall.length { elabHoleRowCall[r] } else { -1 }
@@ -1738,7 +1699,6 @@ function elabDrainHoleRows() {
         const ht = elabCallSetSolved(pc, from, d, elabHoleRowN[r], joinT).slice(
           0,
         )
-        elabHoleRowAllocs(pc, d, from, hn, ht)
         let k0 = elabEnqueueAt(
           d,
           hn,
@@ -8068,41 +8028,15 @@ function elabMintHandedIn(ix: i32, p: i32, decl: i32, k: i32, sc: i32) {
 function elabLitFwdTargets(lit: i32, body: i32): i32[] {
   const none: i32[] = []
   const out: i32[] = []
-  let bd = -1
-  const todo: i32[] = [body]
-  while todo.length > 0 {
-    const x = todo.pop() ?? -1
-    if x >= 0 && x < P.nodes.length {
-      const xn = nodeAt(x)
-      if xn is Call && i32ListHas(xn.callArgs, lit) {
-        return elabMintFwdTarget(lit, x)
-      }
-      // A literal nested in another lands where the outer one does.
-      if xn is ArrayLit && i32ListHas(xn.arrElems, lit) {
-        return elabLitFwdTargets(x, body)
-      }
-      if xn is LetDecl && xn.letKw == "const" && xn.letInit == lit { bd = x }
-      for c in nodeChildren(x) { todo.push(c) }
-    }
-  }
-  if bd < 0 { return none }
-  todo.push(body)
-  const par: i32[] = [-1]
-  while todo.length > 0 {
-    const x = todo.pop() ?? -1
-    const p = par.pop() ?? -1
-    if x >= 0 && x < P.nodes.length {
-      if nodeAt(x) is Ident && identDeclOf(x) == bd {
-        const to = elabMintFwdTarget(x, p)
-        if to.length != 2 { return none }
-        out.push(to[0])
-        out.push(to[1])
-      }
-      for c in nodeChildren(x) {
-        todo.push(c)
-        par.push(x)
-      }
-    }
+  const at = instValueLands(lit, body)
+  let a = 0
+  while a + 1 < at.length {
+    // A literal nested in another lands where the outer one does.
+    const pn = nodeAt(at[a + 1])
+    const to = if pn is ArrayLit && i32ListHas(pn.arrElems, at[a]) { elabLitFwdTargets(at[a + 1], body) } else { elabMintFwdTarget(at[a], at[a + 1]) }
+    if to.length == 0 { return none }
+    for t in to { out.push(t) }
+    a = a + 2
   }
   return out
 }
