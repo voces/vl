@@ -1642,6 +1642,11 @@ export function checkAssignableStateReset() {
   instFreshByCall = Map()
   instFreshCopies = Map()
   instChainAllocs = Map()
+  igcOwner = []
+  igcCall = []
+  igcCallee = []
+  igcNames = []
+  igcTys = []
   instAllocTablesReset()
   instArenaLen = 0
   genValueDstTy = Map()
@@ -2122,6 +2127,11 @@ function ruleKindOfStep(st: i32): i32 {
 // Applies the per-row rule of every bound of `at.callee` whose kind's home step lies in `from` to
 // `to` and in `at.kinds`, in body order (`seq`).
 function solveRules(at: SolveAt, from: i32, to: i32) {
+  if at.callee >= 0
+    && at.callee != curFnDeclIx
+    && inferCycleShared(curFnDeclIx, at.callee) {
+    instGroupCallNote(at.ix, at.callee, at.bNames, at.bTys)
+  }
   const ks: i32[] = []
   let st = from
   while st <= to {
@@ -3638,6 +3648,90 @@ function argCstrFixedErr(
     i = i + 1
   }
   return false
+}
+
+// The real pass's calls between members of one recursion group: the frame, the call, its callee
+// and its binding, so a demand the callee records later still moves out (`instGroupRowsReplay`).
+let igcOwner: i32[] = []
+let igcCall: i32[] = []
+let igcCallee: i32[] = []
+let igcNames: string[][] = []
+let igcTys: i32[][] = []
+
+function instGroupCallNote(
+  ix: i32,
+  calleeFn: i32,
+  bNames: string[],
+  bTys: i32[],
+) {
+  if inferQuiet
+    || monoRecheckDepth > 0
+    || elabCapLive()
+    || i32ListHas(igcCall, ix) {
+    return 0
+  }
+  igcOwner.push(curFnDeclIx)
+  igcCall.push(ix)
+  igcCallee.push(calleeFn)
+  igcNames.push(bNames.slice(0))
+  igcTys.push(bTys.slice(0))
+  return 0
+}
+
+// Once member `fn` of a recursion group is checked, each group call moves out every hole-parameter
+// demand its callee owns, as its own check did for those recorded by then, until none is new: a
+// group's members are checked one after another, so a call can precede its callee's demands.
+export function instGroupRowsReplay(fn: i32) {
+  if inferQuiet
+    || monoRecheckDepth > 0
+    || elabCapLive()
+    || igcCall.length == 0 {
+    return 0
+  }
+  let going = true
+  let rounds = 0
+  while going && rounds < 64 {
+    rounds = rounds + 1
+    const before = bndCount(BND_ARG)
+    let g = 0
+    while g < igcCall.length {
+      if inferCycleShared(igcCallee[g], fn) {
+        cstrOwnerStack.push(igcOwner[g])
+        instGroupMoveOut(igcNames[g], igcTys[g], igcCallee[g])
+        cstrOwnerStack.pop()
+      }
+      g = g + 1
+    }
+    going = bndCount(BND_ARG) > before
+  }
+  return 0
+}
+
+function instGroupMoveOut(bNames: string[], bTys: i32[], calleeFn: i32) {
+  const nOrig = bndCount(BND_ARG)
+  let ci = 0
+  while ci < nOrig {
+    if cstrOwnedBy(bndAt(BND_ARG, ci).fn, calleeFn)
+      && bndAt(BND_ARG, ci).c > 0 {
+      const rat = substTyDeep(bndAt(BND_ARG, ci).on, bNames, bTys)
+      const rexp = substTyDeep(bndAt(BND_ARG, ci).a, bNames, bTys)
+      if (
+        hdKindIs(rexp, HD_PARAM)
+        && (rat != bndAt(BND_ARG, ci).on || rexp != bndAt(BND_ARG, ci).a)
+      ) {
+        noteArgCstrCellAt(
+          rat,
+          rexp,
+          bndAt(BND_ARG, ci).s,
+          bndAt(BND_ARG, ci).c,
+          -1,
+          bndAt(BND_ARG, ci).b,
+        )
+      }
+    }
+    ci = ci + 1
+  }
+  return 0
 }
 
 // The judge of call-argument row `ci` that call `at`'s callee owns (`cstrOwnedBy`), substituting
