@@ -6,6 +6,7 @@
 // read a node's recorded map type. `hdReset` clears every table per program.
 
 import { nodeTyIxOf } from "./check_node_tys"
+import { i32ListHas } from "./listutil"
 import {
   mapTyValExcludesNull,
   mapTyValIsLitUnion,
@@ -25,9 +26,15 @@ import {
   TY_NULL,
   TY_VOID,
   TyArray,
+  TyErr,
+  TyFunc,
+  TyLit,
   TyMap,
+  TyNeg,
+  TyNullable,
   TyObj,
   TyPrim,
+  TyUnion,
   TyVar,
   mkNullableTy,
   nullableInnerOrNone,
@@ -115,6 +122,11 @@ export const HD_LITW = 17
 // literal, of type `hdInner` (`if c { x } else { 1.5 }`). Answered at the pin by T3.6: the pin
 // where each literal holds its value there, else the pin joined with the literals' own type.
 export const HD_LITJ = 18
+
+// The guard's then-face: hole `hdBase` past an `is` of record `hdAlt`. A record test is decided
+// per instance (an `A` may pass `is B` by its fields' values and keep its storage), so the face is
+// the one the concrete test gives at each pin (`isThenFaceTy`), `never` where none can pass.
+export const HD_GIS = 19
 
 // The type `HD_ITER1` (`second` false) or `HD_ITER2` takes at the pinned iterable `t`, or -1 when
 // `t` is not one, which the loop's check at that pin refuses.
@@ -259,6 +271,7 @@ export function holeBaseTy(tyIx: i32) {
   }
   if k == HD_GALT { return holeBaseTy(hdBase[row]) }
   if k == HD_GNOT { return holeBaseTy(hdBase[row]) }
+  if k == HD_GIS { return holeBaseTy(hdBase[row]) }
   if k == HD_COAL { return holeBaseTy(hdBase[row]) }
   if k == HD_OFLD { return holeBaseTy(hdBase[row]) }
   if k == HD_DISC { return holeBaseTy(hdBase[row]) }
@@ -309,6 +322,58 @@ export function gnotRecordBase(ty: i32): i32 {
   const alt = hdAlt[row]
   if alt < 0 || !(tyAt(alt) is TyObj) { return ty }
   return hdBase[row]
+}
+
+// Whether type `t` holds a hole's derived `is` then-face (`HD_GIS`), or a derivation off one,
+// inside a function type: a result or parameter each instance types as its own member. A guarded
+// return member is read through to its value.
+export function tyFnHoldsThenFace(t: i32): boolean {
+  return holdsThenFaceGo(t, false, [])
+}
+
+function holdsThenFaceGo(t: i32, inFn: boolean, seen: i32[]): boolean {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return false }
+  seen.push(t)
+  let row = hdRowOf(t)
+  while row >= 0 {
+    if hdKind[row] == HD_GIS { return inFn }
+    if hdKind[row] == HD_GALT && holdsThenFaceGo(hdInner[row], inFn, seen) {
+      return true
+    }
+    const next = hdRowOf(hdBase[row])
+    if next >= row { break }
+    row = next
+  }
+  const ty = tyAt(t)
+  return match ty {
+    TyFunc => {
+      for p in ty.fnParamTypes {
+        if holdsThenFaceGo(p, true, seen) { return true }
+      }
+      holdsThenFaceGo(ty.fnRet, true, seen)
+    }
+    TyUnion => {
+      for m in ty.uMembers {
+        if holdsThenFaceGo(m, inFn, seen) { return true }
+      }
+      false
+    }
+    TyNullable => holdsThenFaceGo(ty.nInner, inFn, seen)
+    TyArray => holdsThenFaceGo(tyElemOf(ty), inFn, seen)
+    TyObj => {
+      for f in ty.objFieldTypes {
+        if holdsThenFaceGo(f, inFn, seen) { return true }
+      }
+      false
+    }
+    TyPrim | TyErr | TyVar | TyMap | TyLit | TyNeg => false
+  }
+}
+
+// The record a test's then-face `ty` (`HD_GIS`) tests, else `ty` itself.
+export function gisTestedTy(ty: i32): i32 {
+  const row = hdRowOf(ty)
+  return if row >= 0 && hdKind[row] == HD_GIS { hdAlt[row] } else { ty }
 }
 
 // Records that the root hole named `hole` fills derived hole `fills`; the first link stands.
@@ -407,6 +472,7 @@ export function hdKindIsPlaceRead(k: i32): boolean {
     || k == HD_OFLD
     || k == HD_GNOT
     || k == HD_GALT
+    || k == HD_GIS
     || k == HD_DISC
     || k == HD_ITER1
     || k == HD_ITER2

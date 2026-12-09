@@ -90,13 +90,18 @@ define an instance.
   `is B` only with a `B`, where `A | B`, or a lone `A`, may pass it with an `A` and keeps the
   binding, narrowing only its field reads. No template narrowing is each instance's under
   substitution (keeping the binding at its hole refuses `if u is B { takeB(u) }` called with
-  `B | C`), so each instance's re-check decides the test. Inside a declaration holding such a test,
+  `B | C`), so each instance's re-check decides the test. On a hole, the test's then-face is
+  derived and answered at each pin by the concrete test's rule ([`hole-infer`](../hole-infer/README.md)). Inside a declaration holding such a test,
   or one nested in it (`compiler/check_elab_cap.vl:isTestedTyRecord`, for an `is` and a `match`
   type arm alike), no decision the template derives from a narrowing about which arms run is the
   program's (`compiler/check_elab_cap.vl:templateDecidesLiveness`): no arm is stamped dead, no
   dead-test warning nor the impossible-test finding is raised, and the tested type is recorded as
   written. A node's type there is its instance's, and an instance's dead arm is folded from its
   own operand type (`compiler/emit_plan_union.vl:monoStaticIsResult`).
+- **A `match` over an un-annotated scrutinee.** A `match` with a `_` arm over an un-annotated
+  operand is asked S7.2's scrutinee kinds at each instance, at the scrutinee's declared type there,
+  so it agrees with its annotated twin; a declared `T` is its own (`compiler/check_match.vl:matchPinScrutCheck`). One with no `_`
+  asks the call the arm union's argument question instead (`checkMatchOpenScrut`).
 
 The data flow: the checker records each template node's type (the per-node column) and each
 call's solved vector. The emitter enumerates instances as `(declaration, TyId[])`, the IR builder
@@ -158,9 +163,20 @@ diagnostics, reported under the gate its re-check's are.
     keyed under that instance at the pins a call through the returned value gives its holes (the
     value read directly or through a binding nothing reassigns), at each instance of the function
     holding the call; the callee read, its binding and the producing call are read there at that
-    instance's signature, where every call through it reaches one instance.
+    instance's signature, where every call through it reaches one instance. Its second source,
+    `elabMakerArgKeys`, keys the lambda where the value is handed to an un-annotated parameter, at
+    the types the callee's calls through that parameter pass (`compiler/emit_elab.vl:elabParamCallArgTys`,
+    composed over hand-ons by `elabParamPins`), at the root and at each frame, before the call's
+    row binds. Both key through one step, `elabKeyReturnedLam`. The source runs in the first
+    root-row loop because an argument's own call row precedes the row of the call it is handed to,
+    so the call is keyed once, at the lambda instance.
   - `compiler/emit_elab.vl:elabResultOf`: the result of an instance, the one producer of a
-    call's type where its template is open.
+    call's type where its template is open. An instance returning its per-instance lambda answers
+    first the signature F3 keys that lambda at under it (`compiler/inst_ret_credits.vl:elabRetLamSigAt`,
+    where those keys agree): substituting the template's result keeps the lambda's hole, which
+    every instance shares. `elabSetArgBind` binds an un-annotated parameter handed a call's value
+    at that result where it is a closed function type; a value of another type binds from the
+    checker's row.
   - `compiler/check_fn_decl.vl:fnDeclDeclareParams` (`fnDeclPushStorageVars`): a storage
     parameter's body type `readonly $E[]`, `$E` bounded by the declared element
     (`compiler/check_types.vl:tvStorageBoundOf`); `compiler/emit_elab.vl:elabSubstOpen`
@@ -239,13 +255,9 @@ from a storage-keyed parameter typed at its declared type while its operand is b
 storage; and, at an
 instance key, an instance holding a union two of whose members share a run-time representation; and a
 decision about which arms run that the template derived from a binding narrowing an instance
-keeps only as a path fact.
-type, or a join over every instance; and a template node whose type a parameter decides recorded
-at a default that substitution cannot correct, such as a literal operand's width; at an
-instance key, an instance holding a union two of whose members share a run-time representation;
-a decision about which arms run that the template derived from a binding narrowing an
-instance keeps only as a path fact; and a declared union, or a join of runtime values, read at an
-instance as the numeric or structural join of its substituted members.
+keeps only as a path fact; a declared union, or a join of runtime values, read at an
+instance as the numeric or structural join of its substituted members; and a lambda an instance
+hands back, called or handed on, typed at the template's or another instance's signature.
 
 ## Status and gaps
 
@@ -299,6 +311,11 @@ instance's (legacy below); its open work list is
   node derived from a binding term: only a direct child's root hole is seeded, so `(v + 1) * 2.0`
   and `v + u` with `v` and `u` at two widths stay open; removed when a derivation row is evaluated
   at each operand's own instance type, as `isThenCase` is.
+- An open `match`'s S7.2 refusal reads the legacy re-check's record of the lowered `if`'s first
+  test operand (`compiler/check_match.vl:matchPinScrutCheck`). Moves to a per-key check of the
+  scrutinee's type, as the brand rule's is, with INST I3.
+- The instance states S7.2's kinds as `compiler/check_match.vl:matchScrutKindOk`, beside the
+  template's dispatch in `checkMatchExprAtScrut`; one predicate once that dispatch reads it.
 - T10.2's brand rule at an instance key is reported only once the program otherwise checks, since
   the keys are enumerated at elaboration. A key judges a union only where its chain of enclosing instances binds every parameter it names,
   so a nested generic called through a value that escapes its encloser is not judged. A declared generic's default key at an unwritten empty list is a guess, which
@@ -464,10 +481,16 @@ instance's (legacy below); its open work list is
 - An unwritten empty list has no "none yet" element type, so a key cannot tell a defaulted type
   parameter from one bound by such a list, and `is K[]` on it is decided per instance.
 - A handed-back lambda is typed only at the three reads `elabReturnCredits` credits, in the
-  function holding both calls. Refused today, each removed by keying the credit by the value
+  function holding both calls, and, handed to a parameter, where the argument is the maker call or
+  a binding nothing reassigns of it. Refused today, each removed by keying the credit by the value
   rather than by node position: a read captured by a nested lambda (`() => f(x)`), a `let` of it
-  reassigned on a branch, one value called at two types, and the value returned to a caller that
-  calls it. Two instances of the holding function at two maker instances key both lambdas, but
+  reassigned on a branch, one value called at two types or handed to two parameters called at
+  two types, a value in a holder (`take([mk(2)])`), and the value returned to a caller that
+  calls it. A value reaching the parameter through a call that returns it (`take(id(mk(2)))`) or
+  an `if` arm is not keyed: one closure signature at two pins traps. Removed by reading the
+  argument's value source as the class of places `eplValueTy` walks, and keying each maker call
+  in it. The hand-on composition (`elabParamPins`) serves this source only, so a set member's
+  signature (`elabMemberCallSig`) still gets no pins through a forwarder, and is refused. Two instances of the holding function at two maker instances key both lambdas, but
   the second closure signature does not reach the `$fnsig` pool.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the
   substitution shadow reports where it fails.

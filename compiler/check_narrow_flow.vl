@@ -274,8 +274,10 @@ import {
 import {
   HD_ARMJ,
   HD_DISC,
+  HD_GIS,
   HD_GNOT,
   HD_HWR,
+  gisTestedTy,
   hdKindIs,
   hdRowOf,
   tyIsTvWriteOf,
@@ -863,7 +865,6 @@ export function applyArmJoins(
   sumPlaces: i32[],
   sumTys: i32[],
   sumPrev: i32[],
-  sumRet: i32[],
 ) {
   const a = armPathsOpen(
     f.ifIx,
@@ -878,7 +879,7 @@ export function applyArmJoins(
   a.isLink = f.isElseArm
   armPathFacts(a, 0, f.tnPlaces, f.tnTys, f.tnEnt)
   armPathFacts(a, 1, f.enPlaces, f.enTys, f.enEnt)
-  return narJoinPaths(a, sumPlaces, sumTys, sumPrev, sumRet)
+  return narJoinPaths(a, sumPlaces, sumTys, sumPrev)
 }
 
 // A construct at node `ix` with no path yet, whose ledger rows start at `clobMark` and whose head
@@ -992,16 +993,15 @@ export function armPathsClose(a: ArmPaths) {
   const sumPlaces: i32[] = []
   const sumTys: i32[] = []
   const sumPrev: i32[] = []
-  const sumRet: i32[] = []
   // With no row, only a path that exits gives a fact a key to carry below (spec N3.2).
   let exits = false
   for e in a.exits {
     if e { exits = true }
   }
   if narClobPlace.length > a.clobMark || (exits && a.factPlace.length > 0) {
-    narJoinPaths(a, sumPlaces, sumTys, sumPrev, sumRet)
+    narJoinPaths(a, sumPlaces, sumTys, sumPrev)
   }
-  return narCompactIf(a.clobMark, sumPlaces, sumTys, sumPrev, sumRet)
+  return narCompactIf(a.clobMark, sumPlaces, sumTys, sumPrev)
 }
 
 export function armPathFacts(
@@ -1032,7 +1032,6 @@ type ArmKeys = {
   ty: i32[],
   cond: boolean[],
   ok: boolean[],
-  ret: i32[],
   lastSeen: boolean[],
 }
 
@@ -1092,7 +1091,6 @@ function armKeyOpen(a: ArmPaths, t: ArmKeys, pl: i32, prev: i32): i32 {
   t.ok.push(
     (ent >= 0 || factEach) && (factEach || !crCondRetired(a.condIx, pl)),
   )
-  t.ret.push(0)
   t.lastSeen.push(false)
   return k
 }
@@ -1105,7 +1103,6 @@ function narJoinPaths(
   sumPlaces: i32[],
   sumTys: i32[],
   sumPrev: i32[],
-  sumRet: i32[],
 ) {
   const n = a.lo.length
   let live = 0
@@ -1122,7 +1119,6 @@ function narJoinPaths(
     ty: [],
     cond: [],
     ok: [],
-    ret: [],
     lastSeen: [],
   }
   // Past an exiting path each place a fact names reads below at the meet of the surviving paths'
@@ -1139,7 +1135,6 @@ function narJoinPaths(
     // A call that can write the place leaves it unknown, and a merged entry would hand the
     // fact back (D1849).
     const r = narClobRetired[i]
-    if r == 1 { t.ret[k] = 1 }
     const b = k * n
     if i < a.lo[0] {
       // A write in the head may or may not have run on any path. A path's own fact is the test's,
@@ -1271,7 +1266,6 @@ function narJoinPaths(
         sumPlaces.push(pl)
         sumTys.push(jt)
         sumPrev.push(t.ent[k])
-        sumRet.push(t.ret[k])
         // A chain link's code below is its parent's, which joins it through `chainEnd`. Any
         // other construct installs where it ends, in a statement or inside an expression.
         if !a.isLink {
@@ -3933,7 +3927,35 @@ export function narFitCompanions(p: i32, declTy: i32, nt: i32) {
   if nt < 0 || declTy < 0 { return 0 }
   const r = tyAt(nt)
   if r is TyObj { narFitFields(p, declTy, nt, r) }
+  else if tyIsHole(declTy) { narFitHoleFace(p, gisTestedTy(nt)) }
   narFitElems(p, declTy, nt)
+  return 0
+}
+
+// A record test's then-face over a hole (`HD_GIS`) of record `chk`: any pin may store each of
+// its fields wider, so each takes an entry.
+function narFitHoleFace(p: i32, chk: i32) {
+  const r = tyAt(chk)
+  if !(r is TyObj) { return 0 }
+  let f = 0
+  while f < r.objFieldNames.length {
+    narFitEntry(p, r.objFieldNames[f], r.objFieldTypes[f])
+    f = f + 1
+  }
+  return 0
+}
+
+// The path entry `p.<field>` at `ft` that ends `p`'s narrowing with a write through it.
+function narFitEntry(p: i32, field: string, ft: i32) {
+  nfSlotsPush(npKeys.length)
+  nfNamesPush(placeText(p))
+  npKeysPush(placeWith(p, "." + field))
+  npTysPush(ft)
+  npInvByPush(-1)
+  npEpochsPush(narFnEpoch)
+  npSettlePush(-2)
+  npCapByPush(-1)
+  npAsgPush(0)
   return 0
 }
 
@@ -4342,7 +4364,9 @@ export function narRecFitDeclTy(ix: i32): i32 {
 }
 
 // Whether the binding `s`, spelled `name`, holds a live field entry of a narrowing to a record.
+// A hole's entries (`narFitHoleFace`) only end a capture: each pin decides the rest (inst).
 function narRecFitLive(s: i32, name: string): boolean {
+  if tyIsHole(declTyOf(s)) { return false }
   let i = npKeys.length - 1
   while i >= 0 {
     if (
@@ -4424,17 +4448,7 @@ function narFitMembers(p: i32, nt: i32, r: TyObj, mems: i32[]) {
         }
       }
     }
-    if wider {
-      nfSlotsPush(npKeys.length)
-      nfNamesPush(placeText(p))
-      npKeysPush(placeWith(p, "." + r.objFieldNames[f]))
-      npTysPush(ft)
-      npInvByPush(-1)
-      npEpochsPush(narFnEpoch)
-      npSettlePush(-2)
-      npCapByPush(-1)
-      npAsgPush(0)
-    }
+    if wider { narFitEntry(p, r.objFieldNames[f], ft) }
     f = f + 1
   }
   return 0
@@ -5686,6 +5700,125 @@ function recFieldReadFacts(
   return 0
 }
 
+// Whether `is chk` on place `isPl` holding `cur` is a closed record test on a bare name holding
+// a hole, which is decided per instance (inst, tests decided per instance).
+function recTestOnHole(isPl: i32, cur: i32, chk: i32): boolean {
+  if isPl < 0 || !tyIsHole(cur) || chk < 0 || isPathKey(placeKeyOf(isPl)) {
+    return false
+  }
+  if placeOf(isPl) < 0 { return false }
+  return tyAt(chk) is TyObj && !tyHasTyVar(chk) && !tyHasHole(chk)
+}
+
+// Pushes the then-face of a record test `is chk` that `recTestOnHole` admits: the derived face
+// (`HD_GIS`) and the tested record's field types on its field reads.
+function recTestFaceOnHole(
+  isPl: i32,
+  cur: i32,
+  chk: i32,
+  places: i32[],
+  tys: i32[],
+) {
+  const ct = tyAt(chk)
+  if !(ct is TyObj) { return 0 }
+  const base = placeOf(isPl)
+  const face = mkDerivedHole(HD_GIS, "", -1, chk, cur)
+  if face < 0 { return 0 }
+  pushNarrowFact(isPl, face, places, tys)
+  let f = 0
+  while f < ct.objFieldNames.length {
+    const pt = placeWith(base, "." + ct.objFieldNames[f])
+    if pt >= 0 {
+      places.push(pt)
+      tys.push(ct.objFieldTypes[f])
+    }
+    f = f + 1
+  }
+  return 0
+}
+
+// The type the then arm of `x is t` gives `x` held at closed type `cur` at a pin (spec N2.2):
+// `never` where no member can pass a record test, else `isThenFaceCore`'s.
+export function isThenFaceTy(cur: i32, t: i32): i32 {
+  if cur < 0 || t < 0 { return t }
+  if tyAt(t) is TyObj {
+    const ms: i32[] = []
+    flattenVariantsInto(cur, ms)
+    let any = false
+    for m in ms {
+      if tyTestMemberFit(m, t) != TT_NONE { any = true }
+    }
+    if !any { return TY_NEVER }
+  }
+  const f = isThenFaceCore(cur, t)
+  return if f >= 0 { f } else { cur }
+}
+
+// The type `x is t0` narrows an `x` of type `cur` to, past the open-member and never cases: the
+// one member a record test passes by its fields' values, a float holding integer literals, the
+// tested type where the value takes its storage; `cur` without `null` where it keeps the binding
+// and `cur` where the test narrows nothing.
+function isThenFaceCore(cur: i32, t0: i32): i32 {
+  const part = recPartFitArm(cur, t0)
+  if part >= 0 { return part }
+  const fh = floatIntLitHolders(cur, t0)
+  if fh >= 0 { return fh }
+  return isThenFaceOf(cur, t0, isTestMeetOf(cur, t0))
+}
+
+// `isThenFaceCore` past the part-fit and float-holder cases, the test's meet `meet` (-1 for none)
+// given, so a caller that already asked for it asks once.
+function isThenFaceOf(cur: i32, t0: i32, meet: i32): i32 {
+  const t = if meet >= 0 { meet } else { t0 }
+  if meet < 0 && tyUnionCovers(t, cur) { return cur }
+  if t < 0 { return cur }
+  return isThenFaceAt(cur, t, isThenFaceCase(cur, t))
+}
+
+// Which way a test against `t` narrows a `cur` it meets: kept with its field or element reads
+// narrowed (`THEN_KEPT`), stored at `t` (`THEN_AT`), kept whole (`THEN_WHOLE`), or kept less
+// `null` with its field reads narrowed (`THEN_FIELDS`). Each predicate is asked once.
+const THEN_KEPT = 1
+const THEN_ELEMS = 2
+const THEN_AT = 3
+const THEN_WHOLE = 4
+const THEN_FIELDS = 5
+
+function isThenFaceCase(cur: i32, t: i32): i32 {
+  if (
+    recIsFitsAcrossTags(cur, t)
+    || listIsFitsAcrossReps(cur, t)
+    || listIsFitsAcrossRecs(cur, t)
+  ) {
+    return THEN_KEPT
+  }
+  if listNarrowsElemsOnly(cur, t) { return THEN_ELEMS }
+  if recFitNarrowKeepsRep(cur, t) {
+    return if listFitNarrowKeepsRep(cur, t) { THEN_AT } else { THEN_WHOLE }
+  }
+  return THEN_FIELDS
+}
+
+// The face case `c` of `isThenFaceCase` gives a `cur` tested against `t`.
+function isThenFaceAt(cur: i32, t: i32, c: i32): i32 {
+  if c == THEN_AT { return t }
+  if c == THEN_WHOLE { return cur }
+  return nonNullFaceOf(cur)
+}
+
+// `cur` without its `null`, as a test that keeps the binding narrows it.
+function nonNullFaceOf(cur: i32): i32 {
+  const nn = nonNullNarrowTy(cur)
+  return if nn >= 0 { nn } else { cur }
+}
+
+// What `x is t` tests an `x` of type `cur` against: the overlap of a literal set or the members
+// the test meets, -1 when neither (the test is against `t` itself).
+function isTestMeetOf(cur: i32, t: i32): i32 {
+  const lit = litSetMeetTy(cur, t)
+  return if lit >= 0 { lit } else { tyTestMeet(cur, t) }
+}
+
 // Whether `t` names a string literal set, stored as an atom.
 function tyHasQuotedLitSet(t: i32): boolean {
   for lex in tyLitSetMemberLexes(t) {
@@ -6005,6 +6138,7 @@ const IST_ELEMS = 9
 const IST_KEEP = 10
 const IST_REC_KEEP = 11
 const IST_OTHER = 12
+const IST_HOLE_REC = 13
 
 // `isThenCase`'s outputs: the type the tested place as a whole narrows to (-1: it keeps its
 // type), the test after its meet with the operand, and the open member an unwritten pass pins.
@@ -6014,12 +6148,14 @@ let isThenOpen = -1
 
 // What `is` test `condIx` of type `test` narrows a place of type `cur` to in its then arm: the one
 // decision the checker's flow and an instance's narrowed read share. Only the checker's own walk
-// marks the test seen for the never-test refusal. Returns the rule (`IST_*`).
+// marks the test seen for the never-test refusal; `isPl` is the tested place there, -1 at an
+// instance. Returns the rule (`IST_*`).
 export function isThenCase(
   cur: i32,
   test: i32,
   condIx: i32,
   atInstance: boolean,
+  isPl: i32,
 ): i32 {
   isThenTy = -1
   isThenChk = test
@@ -6046,6 +6182,9 @@ export function isThenCase(
     isThenTy = TY_NEVER
     return IST_NEVER
   }
+  // A record test on a hole is decided per instance: the face is derived and answered at each pin
+  // as the concrete test answers it (`recTestFaceOnHole`).
+  if recTestOnHole(isPl, cur, test) { return IST_HOLE_REC }
   // A record test only one union member may pass by its fields' values narrows to that member,
   // the arm its minted check unboxes (`recPartFitBuild`, D4089).
   const partArm = recPartFitArm(cur, test)
@@ -6126,8 +6265,13 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
         isTypeTyRead(cond.isVariant, condIx),
         condIx,
         false,
+        isPl,
       )
       const chk = isThenChk
+      if c == IST_HOLE_REC {
+        recTestFaceOnHole(isPl, isCur, chk, places, tys)
+        return 0
+      }
       if c == IST_OPEN_PIN { noteNarPin(chk, isThenOpen) }
       if isThenTy >= 0 {
         pushNarrowFact(isPl, isThenTy, places, tys)

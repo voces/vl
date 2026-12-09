@@ -286,6 +286,7 @@ import {
   HD_ELEMV,
   HD_FLD,
   HD_GALT,
+  HD_GIS,
   HD_GNOT,
   HD_HWR,
   HD_ITER1,
@@ -4890,19 +4891,19 @@ export function tyTestApart(obj: i32, chk: i32): boolean {
   return !tyTestMayFit(obj, chk) && !tyFloatIntLitTest(obj, chk)
 }
 
-// Whether a test of `chk` over `obj` can be true: each member of `chk` may fit some member of
-// `obj`, or `obj`, one type, is covered by `chk`.
+// Whether a test of `chk` over `obj` can be true (T3.4): some member of `chk` may fit some
+// member of `obj`, or `obj`, one type, is covered by `chk`.
 export function tyTestMayFit(obj: i32, chk: i32): boolean {
   const ms = tyTestMembers(obj)
   const cs = tyTestMembers(chk)
   if cs.length == 0 || ms.length == 0 { return false }
   if ms.length == 1 && tyTestMemberFit(ms[0], chk) == TT_COVERED { return true }
   for c in cs {
-    let hit = false
-    for m in ms { hit = hit || tyTestMemberFit(m, c) != TT_NONE }
-    if !hit { return false }
+    for m in ms {
+      if tyTestMemberFit(m, c) != TT_NONE { return true }
+    }
   }
-  return true
+  return false
 }
 
 // Whether every member of `chk` is a member of `obj` (`tyTestIsMember`): a cast to `chk` picks
@@ -10515,7 +10516,7 @@ function holeGuardDeadAt(
       // The test's type from its spelling tree, as `isTypeTy` resolves it.
       const alt = annotResolve(ie.isVariant, annTsOf(c))
       if pin < 0 || alt < 0 || tyHasTyVar(pin) { return false }
-      return !assignable(pin, alt) && !pinHasMemberOf(pin, alt)
+      return !pinPassesTest(pin, alt)
     }
     pi = pi + 1
   }
@@ -11278,6 +11279,7 @@ export function gnotDeadAtPin(ty: i32, bNames: string[], bTys: i32[]): boolean {
     if row < 0 { return false }
     const k = hdKind[row]
     if k == HD_GNOT && gnotEmptyAtPin(row, bNames, bTys) { return true }
+    if gisNeverAtPin(row, bNames, bTys) { return true }
     if (
       k == HD_COAL
       || k == HD_COALD
@@ -11294,6 +11296,36 @@ export function gnotDeadAtPin(ty: i32, bNames: string[], bTys: i32[]): boolean {
   }
   return false
 }
+
+// Whether derivation row `row` is a test's then-face (`HD_GIS`) no member of its pinned base can
+// pass, so a demand recorded there sits in an arm that instance never runs.
+function gisNeverAtPin(row: i32, bNames: string[], bTys: i32[]): boolean {
+  return hdKind[row] == HD_GIS && gisFaceAtPin(row, bNames, bTys) == TY_NEVER
+}
+
+// The face the `HD_GIS` row `row` takes at the pin: the concrete test's then-face of the pinned
+// base, -1 where the base stays open.
+function gisFaceAtPin(row: i32, bNames: string[], bTys: i32[]): i32 {
+  if row < 0 || row >= hdAlt.length || row >= hdBase.length { return -1 }
+  const pin = substHoleTy(hdBase[row], bNames, bTys)
+  if pin < 0 || tyIsHole(pin) || tyHasTyVar(pin) { return -1 }
+  return isThenFaceFn(pin, hdAlt[row])
+}
+
+// Whether `x is alt` can pass for an `x` pinned at closed `pin`. A record test is the concrete
+// test's: a member that passes by its fields' values passes it. Otherwise the pin is `alt`, or a
+// union with a member of it, as the annotated parameter's is (D3094).
+function pinPassesTest(pin: i32, alt: i32): boolean {
+  if alt >= 0 && tyAt(alt) is TyObj {
+    return isThenFaceFn(pin, alt) != TY_NEVER
+  }
+  return assignable(pin, alt) || pinHasMemberOf(pin, alt)
+}
+
+// `isThenFaceTy` (check_narrow_flow), armed by `checkProgramPass`: that module imports this one.
+export let isThenFaceFn: (cur: i32, t: i32) => i32 = isThenFaceNone
+
+function isThenFaceNone(_cur: i32, t: i32): i32 { return t }
 
 // Whether the `HD_GNOT` remainder at derivation row `row` is empty at the pin: every variant its
 // base pins to is the alternative the test took away.
@@ -11561,11 +11593,17 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     const gPin = substHoleTy(hdBase[row], bNames, bTys)
     if gPin < 0 { return -1 }
     if tyIsHole(gPin) { return rebaseHoleUnder(row, gPin, bNames, bTys) }
-    if assignable(gPin, gAlt) { return gInner }
-    // A union pin with a member of the tested type reaches the branch too, so its return is a
-    // member of the call's type, as the annotated parameter's is (D3094).
-    if pinHasMemberOf(gPin, gAlt) { return gInner }
-    return -1
+    if !pinPassesTest(gPin, gAlt) { return -1 }
+    // A value read off the test's derived then-face is that face at the pin.
+    return if tyHasTyVar(gInner) { substTyDeep(gInner, bNames, bTys) } else { gInner }
+  }
+  // The guard's then-face: the concrete test's at the pin, so an instance whose member passes a
+  // record test by value keeps that member, as the annotated spelling does.
+  if kind == HD_GIS {
+    const sPin = substHoleTy(hdBase[row], bNames, bTys)
+    if sPin < 0 { return -1 }
+    if tyIsHole(sPin) { return rebaseHoleUnder(row, sPin, bNames, bTys) }
+    return isThenFaceFn(sPin, hdAlt[row])
   }
   // The guard's complement (`else` on a hole): the pin is the first place a remainder exists
   // (`subtractTy` needs a member list); a pin it cannot reduce keeps itself, as the un-narrowed `else` already meant.
