@@ -1,0 +1,95 @@
+// `inst_built_row.vl` — the record an instance's result is built at, read from the rows the record
+// solve notes per call (`callBuiltRowOf`), each in the frames the call reaches the instance from;
+// and a stamp read at an instance, its allocations under the instance's key. An allocation no
+// binding replaces is never read at its default. The elaboration asks through the hooks in
+// `inst_built_row_state.vl`, which `instBuiltRowInstall` sets before each run.
+
+import {
+  callBuiltRowOf,
+  callBuiltRowUnknown,
+  elabTyClosed,
+} from "./check_elab_cap"
+import { instAllocName } from "./check_relate_core"
+import { T, TyObj, tyAt, tyChildrenOf } from "./check_types"
+import {
+  ekDecl,
+  elabCallKeys,
+  elabKeyCalls,
+  elabSubstClosed,
+} from "./emit_elab"
+import { tySameSealed } from "./emit_ty_seal"
+import {
+  instHoldsAllocHook,
+  instKeyBuiltRowHook,
+  instStampAtHook,
+} from "./inst_built_row_state"
+import { tyHasTyVar } from "./tyquery"
+
+// Installs the built-row reader into the elaboration; the driver calls it before each run.
+export function instBuiltRowInstall() {
+  instKeyBuiltRowHook = instKeyBuiltRowOf
+  instStampAtHook = instStampAt
+  instHoldsAllocHook = instTyHoldsAlloc
+  return 0
+}
+
+// The record every call reaching instance `k` is built at (its noted row read in the call's
+// frames, else `own`, the instance's result), when they agree and it is closed; else -1.
+function instKeyBuiltRowOf(k: i32, own: i32): i32 {
+  if k < 0 || k >= ekDecl.length { return -1 }
+  let row = -1
+  for c in elabKeyCalls[k] ?? [] {
+    if callBuiltRowUnknown(c) { return -1 }
+    const b = callBuiltRowOf(c)
+    const s = if b >= 0 { instCallRowAt(b, c, k) } else { own }
+    if s < 0 || s >= T.tys.length || !(tyAt(s) is TyObj) { return -1 }
+    if row >= 0 && !tySameSealed(row, s) { return -1 }
+    row = s
+  }
+  return row
+}
+
+// Type `t`, which call `c`'s frame gives it, read in each frame `c` reaches instance `k` from:
+// under that frame's key, as is at the root; -1 where two frames disagree or an allocation stays
+// unbound.
+export function instCallRowAt(t: i32, c: i32, k: i32): i32 {
+  if t < 0 || t >= T.tys.length { return -1 }
+  const ps = elabCallKeys[c] ?? []
+  let r = -1
+  let i = 0
+  while i + 1 < ps.length {
+    if ps[i + 1] == k {
+      const from = ps[i]
+      const s = if from >= 0 { elabSubstClosed(t, from) } else if instTyHoldsAlloc(t) { -1 } else { t }
+      if s < 0 || r >= 0 && !tySameSealed(r, s) { return -1 }
+      r = s
+    }
+    i = i + 2
+  }
+  return r
+}
+
+// Stamp `t` read at instance `k`: one with no type variable has its allocations under `k`'s
+// bindings, -1 where one stays unbound; as is at the root or with a type variable.
+function instStampAt(t: i32, k: i32): i32 {
+  if t < 0 || k < 0 || t >= T.tys.length || tyHasTyVar(t) { return t }
+  const s = elabSubstClosed(t, k)
+  return if s >= 0 { s } else if instTyHoldsAlloc(t) { -1 } else { t }
+}
+
+// Whether `t` still holds a template's allocation (`instAllocName`) no binding replaced: read
+// there, it would stand at the allocation's default rather than at any instance's copy.
+function instTyHoldsAlloc(t: i32): boolean {
+  if t < 0 || instAllocName.length == 0 { return false }
+  const seen: {[i32]: boolean} = Map()
+  const todo: i32[] = [t]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < T.tys.length && !(seen[x] ?? false) {
+      seen[x] = true
+      if instAllocName.has(x) { return true }
+      tyChildrenOf(x, todo)
+    }
+  }
+  return false
+}
