@@ -1,0 +1,124 @@
+// `inst_join.vl` — a joined list of function values, read the same wherever it flows (inst page,
+// Interface). A join of function values, re-folded under an instance's bindings, holds the union
+// of its members' sets, as the check's join of those members does (`elabFnJoinTy`); the
+// substitution reads it through `refoldJoinSetHook` (`inst_join_state.vl`), which
+// `instJoinInstall` sets before each run. `instValueLands` is where a value lands through the
+// bindings, parens and `if` values that carry it, read by the elaboration's forward record.
+import {
+  Block,
+  Ident,
+  IfStmt,
+  LetDecl,
+  P,
+  Paren,
+  nodeAt,
+  nodeChildren,
+} from "./ast"
+import { T, TyFunc, tyAt } from "./check_types"
+import { identDeclOf } from "./symbols"
+import { elabFnSetOf, elabFnSetTyMint } from "./check_elab_cap"
+import { refoldJoinSetHook } from "./inst_join_state"
+import { i32ListHas } from "./listutil"
+
+// Installs the join-set reader into the substitution; the driver calls it before each run.
+export function instJoinInstall() {
+  refoldJoinSetHook = instJoinSetTy
+  return 0
+}
+
+// Function type `res` joining members `ms`, at the union of their sets where each member is a
+// function carrying one; `res` where one carries none, since that member may be any function.
+function instJoinSetTy(res: i32, ms: i32[]): i32 {
+  if res < 0 || res >= T.tys.length || !(tyAt(res) is TyFunc) || ms.length < 2 {
+    return res
+  }
+  const all: i32[] = []
+  for m in ms {
+    const s = elabFnSetOf(m)
+    if s.length == 0 { return res }
+    for d in s {
+      if !i32ListHas(all, d) { instJoinInsert(all, d) }
+    }
+  }
+  return elabFnSetTyMint(res, all)
+}
+
+// Inserts `d` into ascending `all`.
+function instJoinInsert(all: i32[], d: i32) {
+  all.push(d)
+  let k = all.length - 1
+  while k > 0 && all[k - 1] > d {
+    all[k] = all[k - 1]
+    k = k - 1
+  }
+  all[k] = d
+  return 0
+}
+
+// The places the value of node `v` in `body` lands, as `[node, parent, ...]`: followed through a
+// paren, the tail of an `if` branch the `if` yields, and every read of a `const` it initialises;
+// [] where a `const` it initialises is never read or the value is a statement's whose result drops.
+export function instValueLands(v: i32, body: i32): i32[] {
+  const none: i32[] = []
+  const par: {[i32]: i32} = Map()
+  const reads: {[i32]: i32[]} = Map()
+  const todo: i32[] = [body]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < P.nodes.length {
+      if nodeAt(x) is Ident {
+        const d = identDeclOf(x)
+        if d >= 0 {
+          const rs = reads[d] ?? []
+          rs.push(x)
+          reads[d] = rs
+        }
+      }
+      for c in nodeChildren(x) {
+        if c >= 0 {
+          par[c] = x
+          todo.push(c)
+        }
+      }
+    }
+  }
+  const out: i32[] = []
+  const work: i32[] = [v]
+  while work.length > 0 {
+    let cur = work.pop() ?? -1
+    let p = par[cur] ?? -1
+    let moved = true
+    while moved && p >= 0 {
+      moved = false
+      const pn = nodeAt(p)
+      const gp = par[p] ?? -1
+      const gn = if gp >= 0 { nodeAt(gp) } else { null }
+      if pn is Paren || pn is IfStmt && pn.ifElse == cur {
+        cur = p
+        moved = true
+      } else if (
+        pn is Block
+        && pn.blkStmts.length > 0
+        && pn.blkStmts[pn.blkStmts.length - 1] == cur
+        && gn is IfStmt
+        && (gn.ifThen == p || gn.ifElse == p)
+      ) {
+        cur = gp
+        moved = true
+      }
+      if moved { p = par[cur] ?? -1 }
+    }
+    if p < 0 { return none }
+    const pn = nodeAt(p)
+    if pn is Block { return none }
+    if pn is LetDecl && pn.letKw == "const" && pn.letInit == cur {
+      const rs = reads[p] ?? []
+      if rs.length == 0 { return none }
+      for r in rs { work.push(r) }
+    } else {
+      out.push(cur)
+      out.push(p)
+    }
+  }
+  return out
+}
