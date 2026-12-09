@@ -34,6 +34,9 @@ define an instance.
   that call binds the hole to the read's type at its copy. A key a call reaches binds that call's
   row, allocation entries included: a hole pin row banked at the call, or for a declaration on
   its frame's chain, keys the same instance (`compiler/inst_built_row.vl:instHoleRowComplete`).
+  A key formed from a delivered function
+  type binds each allocation entry from that type, its return included; its type variables only
+  from the parameters.
 - **A union under substitution.** A union's join mark is written only by the join that formed
   it and records that join's rule (1 re-folds its members at each instance, 2 keeps them apart);
   a union no join formed, a declared type or its substitution, carries none. Substitution re-joins
@@ -155,6 +158,10 @@ diagnostics, reported under the gate its re-check's are.
     in the call's row.
   - `compiler/check_assignable.vl:holeDeclCstrsBind`: an argument read's copy, pinned by the
     replay of the function's constraints at the instance its delivery calls it at.
+  - `compiler/check_relate_core.vl:bindGenWalk`: an allocation entry from a delivered type, the
+    inverse of `substTyDeep`'s read, bound only to a closed type of the allocation's kind
+    (`bgAllocEntry`); a member key and a generic value's delivery walk the delivered return for
+    entries alone (`bindAllocEntriesAtRet`).
   - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
     the column and, where the template adopted it too, in an instance's record.
   - `compiler/check_assignable.vl:genFnValueCstrsAt`: the type a declared generic read as a value
@@ -303,6 +310,9 @@ Partial: one reader exists. On the integration branch `claude/integ-subst` (#124
 read (`elabNodeTyAt`) answers from substitution, except where the template's type is not every
 instance's (legacy below); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
+- The copy a value read holds is found by scanning its delivered type for the copy's index
+  (`instReadCopiesInto`), a second producer beside `bindGenWalk`'s entry. Removed by
+  `holeDeclCstrsBind` walking the read's signature.
 - Two delivery reads do not go through the reach. A literal no item fixes, in a call that
   reaches no instance, is read at the callee's own closed type (`instDeliveredAt`). A call whose
   value is a generic function its instances leave open is decided at the type its destination, or
@@ -388,6 +398,10 @@ instance's (legacy below); its open work list is
   function read by name anywhere but a call's argument (a `const` alias, a list element, a record
   field) takes no copy, so what it returns stays the template's, which no call pins. Removed when
   the read's own type carries its copy and the emitter builds the value's instance at it.
+- A function read by name anywhere but a call's argument (a `const` alias, a list element, a
+  record field) takes no copy, so what it returns stays the template's, which no call pins.
+  Removed when the read's own type carries its copy and the emitter builds the value's instance
+  at it.
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
   `==` or `!=` test, a `match` arm, a write's re-narrowing or a list-union rewrite types is read by
   substitution of its arm (over a hole, the `HD_GNOT` remainder) or, at a storage entry, at the
