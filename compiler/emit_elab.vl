@@ -482,6 +482,7 @@ import {
 import {
   i32ListHas,
   i32ListIndexOf,
+  i32ListWith,
   strListHas,
   strListIndexOf,
 } from "./listutil"
@@ -641,20 +642,22 @@ let elabNodeIsPats: {[i32]: i32[]} = Map()
 let elabGenTy: i32[] = []
 
 // Whether type `t` holds a function set where template type `g` holds a variable, at the same
-// nullable's inner type, element, map value or field (`elabTyAtPath`'s steps), `depth` down.
-function elabSetAtVar(g: i32, t: i32, depth: i32): boolean {
-  if depth < 0 || g < 0 || t < 0 { return false }
+// nullable's inner type, element, map value or field (`elabTyAtPath`'s steps); a template type
+// already on `path` is a cycle.
+function elabSetAtVar(g: i32, t: i32, path: i32[]): boolean {
+  if g < 0 || t < 0 || i32ListHas(path, g) { return false }
   if fnTagSetOfTy(t) >= 0 { return tyAt(g) is TyVar }
+  const on = i32ListWith(path, g)
   const a = tyAt(g)
   const b = tyAt(t)
   const ia = if a is TyNullable { a.nInner } else if a is TyArray { tyElemOf(a) } else { -1 }
   const ib = if b is TyNullable { b.nInner } else if b is TyArray { tyElemOf(b) } else { -1 }
   const va = if a is TyMap { tyValOf(a) } else { -1 }
   const vb = if b is TyMap { tyValOf(b) } else { -1 }
-  let hit = elabSetAtVar(ia, ib, depth - 1) || elabSetAtVar(va, vb, depth - 1)
+  let hit = elabSetAtVar(ia, ib, on) || elabSetAtVar(va, vb, on)
   for nm in if b is TyObj { b.objFieldNames } else { [] } {
     const f = ["f." + nm]
-    hit = hit || elabSetAtVar(elabTyAtPath(g, f), elabTyAtPath(t, f), depth - 1)
+    hit = hit || elabSetAtVar(elabTyAtPath(g, f), elabTyAtPath(t, f), on)
   }
   return hit
 }
@@ -4816,7 +4819,7 @@ function elabOneAt(k: i32) {
   for ix in elabCapTy.keys() {
     const g = if ix < elabGenTy.length && nodeAt(ix) is LetDecl { elabGenTy[ix] } else { -1 }
     const lt = if g >= 0 { elabCapTy[ix] ?? -1 } else { -1 }
-    if elabCapApartLet(ix, elabSetAtVar(g, lt, 4)) {
+    if elabCapApartLet(ix, elabSetAtVar(g, lt, [])) {
       elabLetSets[elabSlotKey(ix, k)] = lt
     }
   }
@@ -23710,7 +23713,7 @@ export function elabCallParamTyFrom(ix: i32, i: i32, from: i32): i32 {
   const k = elabCallInstFrom(ix, from)
   const t = elabParamTyOf(k, i, false)
   const cn = if t < 0 && elabParamTyOf(k, i, true) >= 0 { nodeAt(ix) } else { null }
-  if !(cn is Call) { return t }
+  if !(cn is Call) || k < 0 || k >= ekDecl.length { return t }
   for a0 in cn.callArgs {
     const a = parenPeelIx(a0)
     if callArgParamOf(ix, ekDecl[k], a, -1) == i { return eplValueTy(a, from) }
