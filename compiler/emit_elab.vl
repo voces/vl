@@ -13,7 +13,8 @@ import {
   instCreditReadHook,
   instCreditReset,
   instCreditsRunHook,
-  instMakerRowHook,
+  instMakerKeyHook,
+  instRetLamSigHook,
 } from "./inst_credit_state"
 import { tyOfMembers } from "./check_union_mint"
 import { shapeDischargeable, shapeSubjDeclOf } from "./check_shape_decl"
@@ -4599,6 +4600,7 @@ function elabCallDemand(ix: i32): i32 {
     for x in elabCallN[c] { cn.push(x) }
     for x in elabCallT[c] { ct0.push(x) }
   }
+  instMakerKeyHook(ix, k)
   const ct = elabSetArgBind(ix, cn, ct0, k)
   const plainRoot = cn.length == 0 && elabBindsNothing(d)
   if plainRoot || !tysClosed(ct) || elabParentFor(d, k) == 0 - 2 { return -1 }
@@ -4920,6 +4922,7 @@ function elabOneAt(k: i32) {
       for x in elabCallN[c] { cn.push(x) }
       for x in elabCallT[c] { ct0.push(x) }
     }
+    instMakerKeyHook(elabCallIx[c], k)
     // An instance's call binds a tagged set or a primed stub as a root call does.
     const ct = elabSetArgBind(elabCallIx[c], cn, ct0, k)
     // A plain function's call binds nothing unless a storage entry keys it: the root's own.
@@ -13843,11 +13846,11 @@ export function elabRun() {
   r = 0
   while r < n {
     const ix = callBindIxAt(r)
+    // A row a maker call's keyed lambda closes is keyed again at it, though it read closed before.
+    const mk = instMakerKeyHook(ix, -1) > 0
     const tys = elabSetArgBind(ix, callBindNamesAt(r), callBindTysAt(r), -1)
-    // A maker call's lambda handed to a parameter is closed per maker instance, set or not.
-    const mk = instMakerRowHook(ix, callBindNamesAt(r), tys)
-    if mk.length > 0 || !elabRowClosedOrSet(tys) {
-      let ct = mk
+    if mk && tysClosed(tys) || !elabRowClosedOrSet(tys) {
+      let ct = if mk && tysClosed(tys) { tys } else { [] }
       if ct.length == 0 { ct = elabRowByFnResults(ix, callBindNamesAt(r), tys) }
       if ct.length == 0 { ct = elabRowByPlainArgs(ix, callBindNamesAt(r), tys) }
       if ct.length == 0 { ct = elabRowEmptyListDefaults(ix, tys) }
@@ -14978,7 +14981,7 @@ function elabMemberCallSig(m: i32, args: i32[], ek: i32): i32[] {
     const at = nodeTyIxOf(parenPeelIx(args[i]))
     const ads = elabFnSetOf(at)
     if pn is Param && pn.parType < 0 && ads.length > 0 {
-      const wp = elabParamCallArgTys(f.fnBody, f.fnParams[i], ek)
+      const wp = elabParamCallArgTys(f, f.fnParams[i], ek)
       if wp.length == 0 { return none }
       let r = -1
       for d in ads {
@@ -14998,9 +15001,11 @@ function elabMemberCallSig(m: i32, args: i32[], ek: i32): i32[] {
   return out
 }
 
-// The widened, closed argument types every call in `body` through parameter `pd` passes, typed
-// in instance `ek` where it is one, when they are one list and there is at least one such call.
-function elabParamCallArgTys(body: i32, pd: i32, ek: i32): i32[] {
+// The widened, closed argument types every call in `f`'s body through parameter `pd`, or a copy
+// of it, passes, typed in instance `ek` where it is one, when they are one list and there is at
+// least one such call.
+export function elabParamCallArgTys(f: FuncDecl, pd: i32, ek: i32): i32[] {
+  const body = f.fnBody
   const none: i32[] = []
   let got: i32[] = []
   let seen = false
@@ -15011,8 +15016,7 @@ function elabParamCallArgTys(body: i32, pd: i32, ek: i32): i32[] {
     const n = nodeAt(y)
     if n is FuncDecl && y != body { continue }
     if n is Call {
-      const cf = parenPeelIx(n.callFn)
-      if cf >= 0 && nodeAt(cf) is Ident && identDeclOf(cf) == pd {
+      if elabReadsDecl(f, n.callFn, pd) {
         const tys: i32[] = []
         for a in n.callArgs {
           const at = widenLitTy(
@@ -18108,6 +18112,9 @@ function elabSetArgBind(ix: i32, names: string[], tys: i32[], k: i32): i32[] {
       && ax >= 0
       && ax < P.nodes.length
       && nodeAt(ax) is Ident { elabHolderStorageTy(identDeclOf(ax)) } else { -1 }
+    // An argument a call yields is the result of the instance that call reaches from `k`.
+    const src = if ax >= 0 && nodeAt(ax) is Call { ax } else { elabKeyValueSource(ax) }
+    const rt = if src >= 0 && nodeAt(src) is Call { elabResultOf(elabCallKeyAt(src, k)) } else { -1 }
     if hs >= 0 {
       const hn = elabHoleRootName(nodeTyIxOf(f.fnParams[i]))
       let j = 0
@@ -18234,6 +18241,25 @@ function elabSetArgBind(ix: i32, names: string[], tys: i32[], k: i32): i32[] {
           out[j] = ct
         }
         j = j + 1
+      }
+    } else if !named && pn is Param && pn.parType < 0 && rt >= 0 && tyAt(rt) is TyFunc && elabTyClosed(rt) && !tyHasTyVar(rt) {
+      const an: string[] = []
+      const atys: i32[] = []
+      bindGenWalk(nodeTyIxOf(f.fnParams[i]), rt, an, atys)
+      let q = 0
+      while q < an.length {
+        let j = 0
+        while j < names.length && j < out.length {
+          if names[j] == an[q] {
+            if !copied {
+              out = tys.slice(0, tys.length)
+              copied = true
+            }
+            out[j] = atys[q]
+          }
+          j = j + 1
+        }
+        q = q + 1
       }
     }
     i = i + 1
@@ -20249,7 +20275,9 @@ export function elabRetOf(k: i32): i32 {
   if ft < 0 || ft >= T.tys.length { return -1 }
   const f = tyAt(ft)
   if !(f is TyFunc) { return -1 }
-  let r = elabSubstClosed(f.fnRet, k)
+  // A per-instance lambda the instance returns is the one key the F3 producer gives it there.
+  let r = instRetLamSigHook(k)
+  if r < 0 { r = elabSubstClosed(f.fnRet, k) }
   if r < 0 { r = elabRetOfValues(k) }
   if r < 0 { r = elabRetOfLive(k) }
   if r < 0 { r = elabRetOfHolePins(k) }

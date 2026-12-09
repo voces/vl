@@ -1,7 +1,9 @@
 // `inst_ret_credits.vl` — the F3 producer (inst page): a lambda an open function's instance hands
 // back is keyed under that instance at the pins a call through the returned value gives its holes,
-// and the reads that call credits are typed at that key's signature. Generalises M5
-// (per-instance-identity-2026-11.md); the elaboration runs it through `inst_credit_state.vl`.
+// or, where the value is handed to an un-annotated parameter, at the types the callee's calls
+// through that parameter pass; one keying step serves both. The reads a call through the value
+// credits are typed at that key's signature. Generalises M5 (per-instance-identity-2026-11.md);
+// the elaboration runs it through `inst_credit_state.vl`.
 import { Call, FuncDecl, Ident, LetDecl, P, Param, nodeAt } from "./ast"
 import { elabCallDeclOf, elabEncl, elabFnLetMembers, elabTyClosed } from "./check_elab_cap"
 import { nodeTyIxOf } from "./check_node_tys"
@@ -10,11 +12,13 @@ import { bindGenWalk, widenLitTy } from "./check_relate_core"
 import { recFnValueLeaves } from "./check_type_shape"
 import { T, TyFunc, tyAt } from "./check_types"
 import { tyHasTyVar } from "./tyquery"
+import { tySameSealed } from "./emit_ty_seal"
 import { cwEnclosingFnOf } from "./check_write_scan"
 import {
   declOpen,
   ekByDecl,
   ekDecl,
+  ekParent,
   elabCallInstFrom,
   elabCallKeyAt,
   elabCallKeyJoin,
@@ -24,18 +28,19 @@ import {
   elabKeyValueSource,
   elabLamPerEncl,
   elabNodeTy,
+  elabParamCallArgTys,
   elabParamReadsPlaced,
-  elabReachNote,
   elabReadsDecl,
+  elabReachNote,
   elabSettle,
-  tysClosed,
 } from "./emit_elab"
 import {
   instCreditCall,
   instCreditReadHook,
   instCreditSig,
   instCreditsRunHook,
-  instMakerRowHook,
+  instMakerKeyHook,
+  instRetLamSigHook,
 } from "./inst_credit_state"
 import { i32ListHas } from "./listutil"
 import { identDeclOf } from "./symbols"
@@ -43,7 +48,8 @@ import { identDeclOf } from "./symbols"
 // Installs the producer and its reader into the elaboration; the driver calls it before each run.
 export function instCreditsInstall() {
   instCreditsRunHook = elabReturnCredits
-  instMakerRowHook = elabMakerArgRow
+  instMakerKeyHook = elabMakerArgKeys
+  instRetLamSigHook = elabRetLamSigAt
   instCreditReadHook = elabCreditReadAt
   return 0
 }
@@ -68,45 +74,17 @@ function elabReturnCredits(): i32 {
     }
     for fk in frames {
       const ik = if fk < 0 { elabCallInstFrom(inner, -1) } else { elabCallKeyAt(inner, fk) }
-      if ik < 0 || ik >= ekDecl.length || !declOpen(ekDecl[ik]) { continue }
-      const lam = elabReturnedLam(ekDecl[ik])
-      const lt = if lam >= 0 { nodeTyIxOf(lam) } else { -1 }
-      const lf = if lt >= 0 && lt < T.tys.length { tyAt(lt) } else { null }
-      const ln = if lam >= 0 { nodeAt(lam) } else { null }
-      if !(lf is TyFunc) || !(ln is FuncDecl) { continue }
-      const names: string[] = []
-      const tys: i32[] = []
-      let i = 0
-      while i < ln.fnParams.length && i < cn.callArgs.length {
-        const pn = nodeAt(ln.fnParams[i])
-        const a = cn.callArgs[i]
-        const at = if fk < 0 { nodeTyIxOf(a) } else { elabNodeTy(parenPeelIx(a), fk) }
-        // The parameter's checker type may be another declaration's variable, unified with this one.
-        if (
-          pn is Param
-          && pn.parType < 0
-          && at >= 0
-          && elabTyClosed(at)
-          && i < lf.fnParamTypes.length
-        ) {
-          bindGenWalk(lf.fnParamTypes[i], widenLitTy(at), names, tys)
-        }
-        i = i + 1
+      const ats: i32[] = []
+      for a in cn.callArgs {
+        ats.push(if fk < 0 { nodeTyIxOf(a) } else { elabNodeTy(parenPeelIx(a), fk) })
       }
-      if names.length > 0 {
-        elabReachNote(
-          if fk < 0 { ik } else { fk },
-          elabEnqueue(lam, names, tys, ik, tys),
-          c,
-        )
-        // The reads the producer credits: the callee, its binding and the producing call.
-        if fk >= 0 {
-          for x in [callee, inner, identDeclOf(callee)] {
-            if x < 0 { continue }
-            const cs = instCreditCall[x] ?? []
-            if !i32ListHas(cs, c) { cs.push(c) }
-            instCreditCall[x] = cs
-          }
+      // The reads the producer credits: the callee, its binding and the producing call.
+      if elabKeyReturnedLam(ik, ats, if fk < 0 { ik } else { fk }, c) >= 0 && fk >= 0 {
+        for x in [callee, inner, identDeclOf(callee)] {
+          if x < 0 { continue }
+          const cs = instCreditCall[x] ?? []
+          if !i32ListHas(cs, c) { cs.push(c) }
+          instCreditCall[x] = cs
         }
       }
     }
@@ -160,80 +138,123 @@ function elabCreditReadAt(ix: i32, k: i32): i32 {
   return sig
 }
 
-// Root call `ix`'s binding row closed at its maker-call arguments' lambda instances: an argument whose
-// value is a maker call (directly or through a binding nothing reassigns), handed to an un-annotated
-// parameter, keys the lambda its maker instance returns, under that instance, at the types the
-// callee's calls through the parameter pass it; the row's entry is that instance's signature.
-function elabMakerArgRow(ix: i32, names: string[], tys: i32[]): i32[] {
-  const cn = nodeAt(ix)
-  const d = elabCallDeclOf(ix)
-  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  if !(cn is Call) || !(dn is FuncDecl) { return [] }
-  const out = tys.slice(0, tys.length)
-  let moved = false
-  let i = 0
-  while i < cn.callArgs.length && i < dn.fnParams.length {
-    const p = dn.fnParams[i]
-    const sig = elabMakerArgSig(cn.callArgs[i], dn, p)
-    const pn = nodeAt(p)
-    if sig >= 0 && pn is Param {
-      const rn: string[] = []
-      const rt: i32[] = []
-      bindGenWalk(nodeTyIxOf(p), sig, rn, rt)
-      let j = 0
-      while j < rn.length {
-        let q = 0
-        while q < names.length && q < out.length {
-          if names[q] == rn[j] {
-            out[q] = rt[j]
-            moved = true
-          }
-          q = q + 1
-        }
-        j = j + 1
-      }
-    }
-    i = i + 1
-  }
-  return if moved && tysClosed(out) { out } else { [] }
-}
-
-// The signature of the lambda instance argument `a0`'s maker call gives parameter `p` of `dn`, keyed
-// at the types `dn`'s calls through `p` pass it; -1 where `a0` is no maker call's value, `p` is
-// written, or those types do not close.
-function elabMakerArgSig(a0: i32, dn: FuncDecl, p: i32): i32 {
-  const pn = nodeAt(p)
-  if !(pn is Param) || pn.parType >= 0 { return -1 }
-  const a = parenPeelIx(a0)
-  const inner = if a >= 0 && a < P.nodes.length && nodeAt(a) is Call { a } else { elabKeyValueSource(a) }
-  if inner < 0 || inner >= P.nodes.length || !(nodeAt(inner) is Call) { return -1 }
-  const ik = elabCallInstFrom(inner, -1)
+// The lambda maker instance `ik` returns, keyed under `ik` at argument types `ats` (one per
+// lambda parameter; an annotated parameter, a missing or open type binds nothing), the reach noted
+// from frame key `from` at call `c`. The one keying step of both sources; -1 where nothing binds.
+function elabKeyReturnedLam(ik: i32, ats: i32[], from: i32, c: i32): i32 {
   if ik < 0 || ik >= ekDecl.length || !declOpen(ekDecl[ik]) { return -1 }
   const lam = elabReturnedLam(ekDecl[ik])
   const lt = if lam >= 0 { nodeTyIxOf(lam) } else { -1 }
   const lf = if lt >= 0 && lt < T.tys.length { tyAt(lt) } else { null }
-  if !(lf is TyFunc) { return -1 }
+  const ln = if lam >= 0 { nodeAt(lam) } else { null }
+  if !(lf is TyFunc) || !(ln is FuncDecl) { return -1 }
+  const names: string[] = []
+  const tys: i32[] = []
+  let i = 0
+  while i < ln.fnParams.length && i < ats.length && i < lf.fnParamTypes.length {
+    const pn = nodeAt(ln.fnParams[i])
+    // The parameter's checker type may be another declaration's variable, unified with this one.
+    if pn is Param && pn.parType < 0 && ats[i] >= 0 && elabTyClosed(ats[i]) {
+      bindGenWalk(lf.fnParamTypes[i], widenLitTy(ats[i]), names, tys)
+    }
+    i = i + 1
+  }
+  if names.length == 0 { return -1 }
+  const k = elabEnqueue(lam, names, tys, ik, tys)
+  elabReachNote(from, k, c)
+  return k
+}
+
+// The second source: each maker call's value that call `ix` at frame key `k` hands an un-annotated
+// parameter `p` (directly or through a binding nothing reassigns) keys its lambda at the types the
+// callee's calls through `p` pass (`elabParamPins`); the row then reads the maker instance's
+// result. A frame's keys settle with the frame. Returns how many it keyed.
+function elabMakerArgKeys(ix: i32, k: i32): i32 {
+  const cn = nodeAt(ix)
+  const d = elabCallDeclOf(ix)
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(cn is Call) || !(dn is FuncDecl) { return 0 }
+  const n0 = ekDecl.length
+  let keyed = 0
+  let i = 0
+  while i < cn.callArgs.length && i < dn.fnParams.length {
+    const p = dn.fnParams[i]
+    const pn = nodeAt(p)
+    const a = parenPeelIx(cn.callArgs[i])
+    const inner = if a >= 0 && a < P.nodes.length && nodeAt(a) is Call { a } else { elabKeyValueSource(a) }
+    const calls: i32[] = []
+    if (
+      pn is Param
+      && pn.parType < 0
+      && inner >= 0
+      && inner < P.nodes.length
+      && nodeAt(inner) is Call
+      && elabParamReadsPlaced(dn, p, calls)
+    ) {
+      const ik = if k < 0 { elabCallInstFrom(inner, -1) } else { elabCallKeyAt(inner, k) }
+      if elabKeyReturnedLam(ik, elabParamPins(dn, d, p, 0), ik, -1) >= 0 { keyed = keyed + 1 }
+    }
+    i = i + 1
+  }
+  if k < 0 { elabSettle(n0) }
+  return keyed
+}
+
+// Instance `k`'s result where it returns its per-instance lambda: the signature of the one key the
+// producer gives that lambda under `k`, or of keys that agree; -1 for none, or two that differ.
+function elabRetLamSigAt(k: i32): i32 {
+  if k < 0 || k >= ekDecl.length || !declOpen(ekDecl[k]) { return -1 }
+  const lam = elabReturnedLam(ekDecl[k])
+  let sig = -1
+  for lk in ekByDecl[lam] ?? [] {
+    if lk >= ekParent.length || ekParent[lk] != k { continue }
+    const s = elabKeySig(lk)
+    if s < 0 || !elabTyClosed(s) || tyHasTyVar(s) || sig >= 0 && !tySameSealed(sig, s) { return -1 }
+    sig = s
+  }
+  return sig
+}
+
+// The types the calls through parameter `p` of `dn` (declaration `d`) pass: its own calls'
+// (`elabParamCallArgTys`), else those of each un-annotated parameter it is handed on to, where
+// they agree; empty where none close or two disagree.
+function elabParamPins(dn: FuncDecl, d: i32, p: i32, depth: i32): i32[] {
+  const none: i32[] = []
   const calls: i32[] = []
-  if !elabParamReadsPlaced(dn, p, calls) { return -1 }
-  const ln: string[] = []
-  const ltys: i32[] = []
+  if depth > 8 || !elabParamReadsPlaced(dn, p, calls) { return none }
+  let got = elabParamCallArgTys(dn, p, -1)
   for cx in calls {
     const c = nodeAt(cx)
-    if c is Call && elabReadsDecl(dn, c.callFn, p) {
-      let m = 0
-      while m < c.callArgs.length && m < lf.fnParamTypes.length {
-        const at = nodeTyIxOf(c.callArgs[m])
-        if at < 0 || !elabTyClosed(at) || tyHasTyVar(at) { return -1 }
-        bindGenWalk(lf.fnParamTypes[m], widenLitTy(at), ln, ltys)
-        m = m + 1
+    if !(c is Call) { continue }
+    if elabReadsDecl(dn, c.callFn, p) {
+      if got.length == 0 { return none }
+      continue
+    }
+    const d2 = elabCallDeclOf(cx)
+    const f2 = if d2 >= 0 && d2 < P.nodes.length { nodeAt(d2) } else { null }
+    let j = 0
+    while j < c.callArgs.length {
+      if elabReadsDecl(dn, c.callArgs[j], p) {
+        const p2n = if f2 is FuncDecl && j < f2.fnParams.length { nodeAt(f2.fnParams[j]) } else { null }
+        if !(f2 is FuncDecl) || !(p2n is Param) || p2n.parType >= 0 { return none }
+        if d2 != d {
+          const h = elabParamPins(f2, d2, f2.fnParams[j], depth + 1)
+          if h.length == 0 || got.length > 0 && !elabTysSame(got, h) { return none }
+          got = h
+        }
       }
+      j = j + 1
     }
   }
-  if ln.length == 0 { return -1 }
-  const n0 = ekDecl.length
-  const k = elabEnqueue(lam, ln, ltys, ik, ltys)
-  elabReachNote(ik, k, -1)
-  elabSettle(n0)
-  const sig = elabKeySig(k)
-  return if sig >= 0 && elabTyClosed(sig) && !tyHasTyVar(sig) { sig } else { -1 }
+  return got
+}
+
+function elabTysSame(a: i32[], b: i32[]): boolean {
+  if a.length != b.length { return false }
+  let i = 0
+  while i < a.length {
+    if !tySameSealed(a[i], b[i]) { return false }
+    i = i + 1
+  }
+  return true
 }
