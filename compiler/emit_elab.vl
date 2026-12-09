@@ -214,6 +214,7 @@ import {
   elabRelayWrittenSigOf,
   fvaAliasConflictAt,
   fvaRetRowsNote,
+  instAllocEntryOf,
   instChainAllocEntries,
   monoRecheckBegin,
 } from "./check_assignable"
@@ -469,6 +470,7 @@ import { fnEscapes, srcDeclOf } from "./check_lam_chain"
 import { adoptRetLits } from "./check_inferred_return"
 import {
   assignable,
+  bindAllocEntriesAtRet,
   bindGenWalk,
   holeBodyRet,
   holeFnArgDecl,
@@ -1580,6 +1582,27 @@ function elabRowServedSolved(r: i32): boolean {
   return false
 }
 
+// Onto `outN`/`outT`, each closed allocation entry of row `r`'s declaration its binding holds:
+// a key formed from a delivery binds its allocations with its holes.
+function elabHoleRowAllocs(r: i32, outN: string[], outT: i32[]) {
+  const d = elabHoleRowDecl[r]
+  const bn = elabHoleRowBindN[r]
+  const bt = elabHoleRowBindT[r]
+  let j = 0
+  while j < bn.length && j < bt.length {
+    if (
+      !strListHas(outN, bn[j])
+      && instAllocEntryOf(d, bn[j])
+      && elabTyClosed(bt[j])
+    ) {
+      outN.push(bn[j])
+      outT.push(bt[j])
+    }
+    j = j + 1
+  }
+  return 0
+}
+
 // Row `r`'s binding into `outN`/`outT` with each name of its declaration its call's binding holds
 // and the row leaves out added; false when the binding adds none.
 function elabHoleRowCompleted(r: i32, outN: string[], outT: i32[]): boolean {
@@ -1687,11 +1710,14 @@ function elabDrainHoleRows() {
         // An instance only a D4551 default asks for is a guess, as the default instance is.
         elabGuessing = from < 0 && elabDefaultRowHas(d, elabHoleRowT[r])
         // The row's closed types are a member's signature; the calls handing `d` its values name the set.
-        const joinT = elabHoleRowJoinTys(d, elabHoleRowN[r], elabHoleRowT[r])
+        const rN = elabHoleRowN[r].slice(0)
+        const rT = elabHoleRowT[r].slice(0)
+        elabHoleRowAllocs(r, rN, rT)
+        const joinT = elabHoleRowJoinTys(d, rN, rT)
         let k0 = elabEnqueueAt(
           d,
-          elabHoleRowN[r],
-          elabCallSetSolved(pc, from, d, elabHoleRowN[r], joinT),
+          rN,
+          elabCallSetSolved(pc, from, d, rN, joinT),
           from,
           elabHoleRowSetSrc(pc, d, elabHoleRowN[r], from),
           elabHoleRowSite(r),
@@ -5150,6 +5176,7 @@ function elabSetCallRows(
       bindGenWalk(sf.fnParamTypes[i], pts[i], mn, mt)
       i = i + 1
     }
+    bindAllocEntriesAtRet(sf.fnRet, substTyDeep(cf.fnRet, names, tys), mn, mt)
     if mn.length > 0 {
       if from >= 0 {
         const ats: i32[] = []
@@ -5609,7 +5636,7 @@ function elabDeliverParams(v: i32, pts: i32[], seen: i32[]) {
     }
     return 0
   }
-  return elabValueRowsAtParams(p, pts, -1)
+  return elabValueRowsAtParams(p, pts, -1, -1)
 }
 
 // The argument of `call` that `fd`'s returned value `r` is when `r` names one of its parameters
@@ -5652,12 +5679,12 @@ function elabArgValueRows(a: i32, dt: i32, from: i32) {
     return 0
   }
   if !(d is TyFunc) { return 0 }
-  return elabValueRowsAtParams(p, d.fnParamTypes, from)
+  return elabValueRowsAtParams(p, d.fnParamTypes, d.fnRet, from)
 }
 
 // Instances each generic or hole function value `p` may hold at parameter types `pts`, noting
 // the instance on `p` under `from`.
-function elabValueRowsAtParams(p: i32, pts: i32[], from: i32) {
+function elabValueRowsAtParams(p: i32, pts: i32[], ret: i32, from: i32) {
   const pn = nodeAt(p)
   for m in elabCalleeTargets(p) {
     const ms = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { pn }
@@ -5678,6 +5705,7 @@ function elabValueRowsAtParams(p: i32, pts: i32[], from: i32) {
           bindGenWalk(sf.fnParamTypes[j], pts[j], mn, mt)
           j = j + 1
         }
+        bindAllocEntriesAtRet(sf.fnRet, ret, mn, mt)
         if mn.length > 0 {
           const vk = elabEnqueue(m, mn, mt, from, mt)
           elabValueKeyNote(p, from, vk)

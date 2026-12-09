@@ -31,7 +31,9 @@ define an instance.
   its entry and each call of the frame solves it apart. A call of a declaration on the frame's
   chain binds each entry to the frame's own, which the enclosing key substitutes. A function read
   by name as a call's argument takes a copy, which its delivery to the hole calling it pins, and
-  that call binds the hole to the read's type at its copy.
+  that call binds the hole to the read's type at its copy. A key formed from a delivered function
+  type binds each allocation entry from that type, its return included; its type variables only
+  from the parameters.
 - **A union under substitution.** A union's join mark is written only by the join that formed
   it and records that join's rule (1 re-folds its members at each instance, 2 keeps them apart);
   a union no join formed, a declared type or its substitution, carries none. Substitution re-joins
@@ -153,6 +155,10 @@ diagnostics, reported under the gate its re-check's are.
     in the call's row.
   - `compiler/check_assignable.vl:holeDeclCstrsBind`: an argument read's copy, pinned by the
     replay of the function's constraints at the instance its delivery calls it at.
+  - `compiler/check_relate_core.vl:bindGenWalk`: an allocation entry from a delivered type, the
+    inverse of `substTyDeep`'s read, bound only to a closed type of the allocation's kind
+    (`bgAllocEntry`); a value's member key walks the delivered return for entries alone
+    (`compiler/emit_elab.vl:elabAllocEntriesAtRet`).
   - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
     the column and, where the template adopted it too, in an instance's record.
   - `compiler/check_assignable.vl:genFnValueCstrsAt`: the type a declared generic read as a value
@@ -301,6 +307,9 @@ Partial: one reader exists. On the integration branch `claude/integ-subst` (#124
 read (`elabNodeTyAt`) answers from substitution, except where the template's type is not every
 instance's (legacy below); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
+- The copy a value read holds is found by scanning its delivered type for the copy's index
+  (`instReadCopiesInto`), a second producer beside `bindGenWalk`'s entry. Removed by
+  `holeDeclCstrsBind` walking the read's signature.
 - Two delivery reads do not go through the reach. A literal no item fixes, in a call that
   reaches no instance, is read at the callee's own closed type (`instDeliveredAt`). A call whose
   value is a generic function its instances leave open is decided at the type its destination, or
