@@ -37,9 +37,9 @@ define an instance.
   dead-test warning nor the impossible-test finding is raised, and the tested type is recorded as
   written. A node's type there is its instance's, and an instance's dead arm is folded from its
   own operand type (`compiler/emit_plan_union.vl:monoStaticIsResult`).
-- **A `match` over an open scrutinee.** A `match` with a `_` arm over an operand an instance types
-  is asked S7.2's scrutinee kinds at each instance, at the scrutinee's declared type there, so it
-  agrees with its annotated twin (`compiler/check_match.vl:matchPinScrutCheck`). One with no `_`
+- **A `match` over an un-annotated scrutinee.** A `match` with a `_` arm over an un-annotated
+  operand is asked S7.2's scrutinee kinds at each instance, at the scrutinee's declared type there,
+  so it agrees with its annotated twin; a declared `T` is its own (`compiler/check_match.vl:matchPinScrutCheck`). One with no `_`
   asks the call the arm union's argument question instead (`checkMatchOpenScrut`).
 
 The data flow: the checker records each template node's type (the per-node column) and each
