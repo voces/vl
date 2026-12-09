@@ -291,6 +291,11 @@ instance's (legacy below); its open work list is
   statement steps (`compiler/check_narrow_flow.vl:bodyWalkOpen`) and keeps its own clobber ledger,
   but its loop does not set the statement block (`chkStmtBlk`) or the return-tail flags
   (`retTailPos`, `markValDiscard`, `spineAt`) the first check's does.
+- Legacy: an A-infer-null hole nothing filled keeps its template type `TY_OPEN | null`; the checker's
+  answer, the `null` type, is only in its side list (`compiler/check_null_holes.vl:letNullHoleUnfilled`),
+  which the reader answers for the declaring `let` (`compiler/emit_elab.vl:elabTplTyAt`). A node of
+  another kind the hole types (a record field, a list element, a return) reads open. Removed when
+  `flushNullHoles` closes the hole's own row to `null`, so every node it types reads that.
 - Legacy: an instance's re-check of a nested declaration declares what its body read where it is
   declared in the encloser's instance: the bindings, and the path narrowings it keeps (spec
   [N5.3](../../spec/narrowing.md#n5-3), decided by `compiler/check_narrow_flow.vl:crNestKeptPathRows`)
