@@ -39,6 +39,10 @@ import {
   elabReadsDecl,
   elabResultOf,
   elabSettle,
+  EPL,
+  eplReach,
+  eplSlotPlaceOwn,
+  eplValueTy,
 } from "./emit_elab"
 import {
   instArgBindHook,
@@ -177,7 +181,7 @@ function elabKeyReturnedLam(ik: i32, ats: i32[], from: i32, c: i32): i32 {
 }
 
 // The second source: each maker call's value that call `ix` at frame key `k` hands an un-annotated
-// parameter `p` (directly or through a binding nothing reassigns) keys its lambda at the types the
+// parameter `p` (directly or as any value stored to a binding it reads) keys its lambda at the types the
 // callee's calls through `p` pass (`elabParamPins`); the row then reads the maker instance's
 // result. A frame's keys settle with the frame.
 function elabMakerArgKeys(ix: i32, k: i32): i32 {
@@ -191,23 +195,37 @@ function elabMakerArgKeys(ix: i32, k: i32): i32 {
     const p = dn.fnParams[i]
     const pn = nodeAt(p)
     const a = parenPeelIx(cn.callArgs[i])
-    const inner = if a >= 0 && a < P.nodes.length && nodeAt(a) is Call { a } else { elabKeyValueSource(a) }
     const calls: i32[] = []
-    if (
-      pn is Param
-      && pn.parType < 0
-      && inner >= 0
-      && inner < P.nodes.length
-      && nodeAt(inner) is Call
-      && elabParamReadsPlaced(dn, p, calls)
-    ) {
-      const ik = if k < 0 { elabCallInstFrom(inner, -1) } else { elabCallKeyAt(inner, k) }
-      elabKeyReturnedLam(ik, elabParamPins(dn, d, p, []), ik, -1)
+    if pn is Param && pn.parType < 0 && elabParamReadsPlaced(dn, p, calls) {
+      for ik in instMakerKeysOf(a, k) {
+        elabKeyReturnedLam(ik, elabParamPins(dn, d, p, []), ik, -1)
+      }
     }
     i = i + 1
   }
   if k < 0 && ekDecl.length > n0 { elabSettle(n0) }
   return 0
+}
+
+// The instances whose result value `a` at frame key `k` may hold: a call's own, and each one
+// yielding a class that flows into `a`'s place class (every value stored to a binding it reads).
+function instMakerKeysOf(a: i32, k: i32): i32[] {
+  const out: i32[] = []
+  if a < 0 || a >= P.nodes.length { return out }
+  if nodeAt(a) is Call {
+    out.push(if k < 0 { elabCallInstFrom(a, -1) } else { elabCallKeyAt(a, k) })
+  }
+  const k0 = EPL.k
+  const p = eplSlotPlaceOwn(a, [], k)
+  for c in if p >= 0 { eplReach(p, false) } else { [] } {
+    const src = if c >= 0 && c < EPL.boundSrc.length { EPL.boundSrc[c] } else { -1 }
+    if src < 0 || src >= P.nodes.length || !(nodeAt(src) is Call) { continue }
+    const bk = EPL.boundK[c]
+    const ik = if bk < 0 { elabCallInstFrom(src, -1) } else { elabCallKeyAt(src, bk) }
+    if ik >= 0 && !i32ListHas(out, ik) { out.push(ik) }
+  }
+  EPL.k = k0
+  return out
 }
 
 // Instance `k`'s result where it returns its per-instance lambda: the signature of the one key the
@@ -282,7 +300,7 @@ function elabTysSame(a: i32[], b: i32[]): boolean {
 }
 
 // The row of a call binding parameter `i` of `d` handed `ax` at frame key `k`: where `ax` is a
-// call's value (directly or through a binding nothing reassigns), the parameter's variables bind
+// call's value (directly or as every value stored to a binding it reads, one result), the parameter's variables bind
 // at the result of the instance that call reaches, when that is a closed function type, as
 // `elabNodeTy` reads an argument at a frame. Other values bind from the checker's row.
 function elabArgCallBind(
@@ -293,8 +311,8 @@ function elabArgCallBind(
   names: string[],
   out: i32[],
 ): i32 {
-  const src = if ax >= 0 && nodeAt(ax) is Call { ax } else { elabKeyValueSource(ax) }
-  const rt = if src >= 0 && nodeAt(src) is Call { elabResultOf(elabCallKeyAt(src, k)) } else { -1 }
+  const a = parenPeelIx(ax)
+  const rt = if a >= 0 && nodeAt(a) is Call { elabResultOf(elabCallKeyAt(a, k)) } else { eplValueTy(a, k) }
   const f = nodeAt(d)
   if rt < 0
     || !(tyAt(rt) is TyFunc)
