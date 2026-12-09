@@ -616,12 +616,13 @@ import {
   tyElemOf,
   tyElemOpen,
   tyEq,
-  tyEmitEpoch,
   tyFreshBegin,
   tyFreshEnd,
   tyHasHole,
   tyHasInferHole,
   tyHasNullHole,
+  tyHoleJournalBegin,
+  tyHoleJournalEnd,
   tyIsHole,
   tyIsLitUnion,
   tyIsNewtypeBrand,
@@ -1733,16 +1734,18 @@ export function instAllocSolvedAt(
     return 0
   }
   const at = solvePlain(bN, bT, fn, fn, fd.fnName)
-  at.kinds = SS_ALL - (1 << SS_IS)
-  // Only the copies minted here may be pinned; a replay that writes an older type binds none.
-  const ep = tyEmitEpoch
+  // Only the steps that pin an allocation copy (`instAllocPinFrom`): a write, a builtin method's
+  // argument and a call's argument. Only the copies minted here may be pinned; a replay that
+  // writes an older type undoes the holes it wrote and binds none.
+  at.kinds = (1 << SS_ARG) | (1 << SS_LET) | (1 << SS_BM)
+  const ep = tyHoleJournalBegin()
   const q = quietEnter()
   ifaceSolveDepth = ifaceSolveDepth + 1
   ifaceSolveSteps(at, SS_BIN, SS_UFCS)
   ifaceSolveDepth = ifaceSolveDepth - 1
   quietLeave(q)
   tyFreshEnd()
-  if tyEmitEpoch != ep { return 0 }
+  if tyHoleJournalEnd(ep) { return 0 }
   i = 0
   while i < cN.length {
     if !instCopyUnpinned(cT[i]) && !tyHasHole(cT[i]) {
@@ -1785,7 +1788,7 @@ function instCallValueCopies(a: InstFresh, ix: i32): InstFresh {
   while i < a.names.length {
     let got = -1
     for c in instAllocCopies.get(a.tys[i]) ?? [] {
-      if got < 0 && tyHoldsIx(t, c, 8) { got = c }
+      if got < 0 && tyHoldsIx(t, c) { got = c }
     }
     if got < 0 { return { names: [], tys: [] } }
     out.names.push(a.names[i])
@@ -1808,7 +1811,7 @@ function instReadCopiesInto(
   let i = 0
   while i < a.names.length {
     for c in instAllocCopies.get(a.tys[i]) ?? [] {
-      if strListIndexOf(names, a.names[i]) < 0 && tyHoldsIx(srcTy, c, 8) {
+      if strListIndexOf(names, a.names[i]) < 0 && tyHoldsIx(srcTy, c) {
         names.push(a.names[i])
         tys.push(c)
       }
@@ -1818,35 +1821,19 @@ function instReadCopiesInto(
   return 0
 }
 
-// Whether type `t` is or holds type index `c`, within `depth` steps.
-function tyHoldsIx(t: i32, c: i32, depth: i32): boolean {
-  if t == c { return true }
-  if t < 0 || t >= T.tys.length || depth <= 0 { return false }
-  const n = tyAt(t)
-  return match n {
-    TyFunc => {
-      for p in n.fnParamTypes {
-        if tyHoldsIx(p, c, depth - 1) { return true }
-      }
-      tyHoldsIx(n.fnRet, c, depth - 1)
+// Whether type `t` is or holds type index `c`.
+function tyHoldsIx(t: i32, c: i32): boolean {
+  const seen: Map<i32, boolean> = Map()
+  const todo: i32[] = [t]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x == c { return true }
+    if x >= 0 && x < T.tys.length && !(seen.get(x) ?? false) {
+      seen.set(x, true)
+      tyChildrenOf(x, todo)
     }
-    TyArray => tyHoldsIx(tyElemOf(n), c, depth - 1)
-    TyNullable => tyHoldsIx(n.nInner, c, depth - 1)
-    TyMap => tyHoldsIx(tyKeyOf(n), c, depth - 1) || tyHoldsIx(tyValOf(n), c, depth - 1)
-    TyObj => {
-      for f in n.objFieldTypes {
-        if tyHoldsIx(f, c, depth - 1) { return true }
-      }
-      false
-    }
-    TyUnion => {
-      for m in n.uMembers {
-        if tyHoldsIx(m, c, depth - 1) { return true }
-      }
-      false
-    }
-    TyPrim | TyErr | TyVar | TyLit | TyNeg => false
   }
+  return false
 }
 
 // A call's result: its declared return `retTy` under the call's bindings `names`/`tys` and the

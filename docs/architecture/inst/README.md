@@ -263,7 +263,7 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/check_elab_cap.vl:templateDecidesLiveness` and
     `compiler/check_elab_cap.vl:elabLayoutOpenAt`: whether the template decides which arms of a
     test run, read by the checker's dead-arm and dead-test producers; and
-    `compiler/emit_capture_frames.vl:tplTyAnswers`, whether a template type is every
+    `compiler/inst_tpl_answers.vl:tplTyAnswers`, whether a template type is every
     instance's: one holding no type variable and no allocation name, substitution's domain
     (`compiler/check_relate_core.vl:tySubstOpen`), read by `compiler/emit_ty_canon.vl:nodeTyInOf` and
     `compiler/emit_capture_frames.vl:nodeRepTyAt`. `tySubstOpen` is the one answer to whether a
@@ -407,7 +407,7 @@ instance's (legacy below); its open work list is
   the read's own type carries its copy and the emitter builds the value's instance at it.
 - A function read by name and held in a `const` alias or a list element is typed at its copy
   (`instReadAllocTy`), but the emitter builds the value's instance from the declaration, a loud
-  refusal (D19029). A record field read is keyed where it is called (`instKeyAllocs`). Removed when
+  refusal. A record field read is keyed where it is called (`instKeyAllocs`). Removed when
   the emitter builds a held value's instance at the read's type.
 - Readers in emit_mono and emit_elab that ask `tyHasTyVar` whether a template type varies by
   instance still miss a type that varies only through an allocation. A hole lambda called directly
@@ -494,7 +494,7 @@ instance's (legacy below); its open work list is
   the flagging one is still decided by the template. Removed with the legacy reader below.
 - Legacy: in a test decided per instance a node's type is its instance's re-check record
   (`compiler/emit_elab.vl:elabRecordDecides`, `compiler/emit_ty_canon.vl:nodeTyInOf` through
-  `compiler/emit_capture_frames.vl:tplTyAnswers`,
+  `compiler/inst_tpl_answers.vl:tplTyAnswers`,
   `compiler/emit_classify.vl:readTypeVerdictGo`); where the instance recorded none, or a pass
   retyped the node since, the read takes substitution as master's reader takes the column. A reader
   of the template's stamp or column that bypasses `nodeRepTyAt` and `nodeTyAt` (`nodeRepTyIxOf`,
