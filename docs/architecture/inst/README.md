@@ -312,8 +312,7 @@ read (`elabNodeTyAt`) answers from substitution, except where the template's typ
 instance's (legacy below); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
 - The copy a value read holds is found by scanning its delivered type for the copy's index
-  (`instReadCopiesInto`), a second producer beside `bindGenWalk`'s entry. Removed by
-  `holeDeclCstrsBind` walking the read's signature.
+  (`instReadCopiesInto`). Removed by `holeDeclCstrsBind` walking the read's signature.
 - Two delivery reads do not go through the reach. A literal no item fixes, in a call that
   reaches no instance, is read at the callee's own closed type (`instDeliveredAt`). A call whose
   value is a generic function its instances leave open is decided at the type its destination, or
@@ -322,7 +321,7 @@ instance's (legacy below); its open work list is
   banked decision from the place class, and the argument-at-reach read as one of its edges.
 - A value holding a function (a list, record, map or nullable) is not read at its place class:
   its slots keep their holders' reps (`fnTagHeldRepOf`), and the class does not decide a holder
-  called at two signatures (`functions/hole-params-joined-in-list-literal.vl`'s `runLet`). Removed
+  called at two signatures (a `let fs = [g, h]` called at `i32` and `string`). Removed
   when the class's holder rebuild (`eplHolderTy`) agrees with the holders' reps slot by slot.
 - A call through a tagged set also has a value-call instance per member, which the reach drops for
   a declaration its arms give (`instCallReachAt`). Removed when the value-call recorder records no
@@ -401,10 +400,10 @@ instance's (legacy below); its open work list is
   function read by name anywhere but a call's argument (a `const` alias, a list element, a record
   field) takes no copy, so what it returns stays the template's, which no call pins. Removed when
   the read's own type carries its copy and the emitter builds the value's instance at it.
-- A function read by name anywhere but a call's argument (a `const` alias, a list element, a
-  record field) takes no copy, so what it returns stays the template's, which no call pins.
-  Removed when the read's own type carries its copy and the emitter builds the value's instance
-  at it.
+- A function read by name and held in a `const` alias or a list element is typed at its copy
+  (`instReadAllocTy`), but the emitter builds the value's instance from the declaration, a loud
+  refusal (D19029). A record field read is keyed where it is called (`instKeyAllocs`). Removed when
+  the emitter builds a held value's instance at the read's type.
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
   `==` or `!=` test, a `match` arm, a write's re-narrowing or a list-union rewrite types is read by
   substitution of its arm (over a hole, the `HD_GNOT` remainder) or, at a storage entry, at the
