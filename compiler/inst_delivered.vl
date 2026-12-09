@@ -1,13 +1,29 @@
 // `inst_delivered.vl` — the type a value is delivered at: the parameter the call holding it hands
-// it to, read agreed over the instances that call reaches. The elaboration's template reader asks it
-// through `elabDeliveredHook` (`inst_delivered_state.vl`), which `instDeliveredInstall` sets
-// before each run.
+// it to, read agreed over the instances that call reaches; a value no call holds as an argument,
+// the signature its place class is called at in the instance (`eplValueTy`). The elaboration's
+// template reader asks it through `elabDeliveredHook` (`inst_delivered_state.vl`), which
+// `instDeliveredInstall` sets before each run.
 
-import { Call, FuncDecl, nodeAt } from "./ast"
-import { elabTyClosed } from "./check_elab_cap"
-import { tyClosedGivenTags } from "./check_fn_tag_facts"
+import { Call, FuncDecl, Ident, nodeAt } from "./ast"
+import {
+  elabTyClosed,
+  fnTagHeldRepOf,
+  fnTagSetIsTagged,
+  fnTagSetOfTy,
+} from "./check_elab_cap"
+import { fnTagTyIsTagged, tyClosedGivenTags } from "./check_fn_tag_facts"
+import { nodeTyIxOf } from "./check_node_tys"
 import { parenPeelIx } from "./check_places"
-import { TyFunc, tyAt, tyHasHole } from "./check_types"
+import {
+  T,
+  TyArray,
+  TyFunc,
+  TyNullable,
+  TyObj,
+  tyAt,
+  tyElemOf,
+  tyHasHole,
+} from "./check_types"
 import { elabTyAtPath } from "./elab_slot"
 import {
   ekDecl,
@@ -17,11 +33,12 @@ import {
   elabRepBindingOf,
   elabSubstOpen,
   elabTplTyAt,
+  eplValueTy,
   litTyUnfixed,
 } from "./emit_elab"
 import { instCallReachFull } from "./inst_call_reach"
 import { elabDeliveredHook } from "./inst_delivered_state"
-import { nodeSrcOf } from "./symbols"
+import { identDeclOf, nodeSrcOf } from "./symbols"
 import { tySameSealed } from "./emit_ty_seal"
 
 // Installs the delivered-type reader into the elaboration; the driver calls it before each run.
@@ -30,16 +47,15 @@ export function instDeliveredInstall() {
   return 0
 }
 
-// The type argument `ix`, or an unfixed literal nested in a literal argument, is delivered at, at
-// its place: the parameter under the instance its call reaches from frame `fnIx` (key `k`), else,
-// for an unfixed literal, the callee's closed type there. -1 for another node or where that
-// does not close given the tag decision (a set's value is its member's id however its signature closes).
+// The type argument `ix`, or an unfixed literal nested in a literal argument, is delivered at: the
+// parameter under the instance its call reaches from frame `fnIx` (key `k`), else, for an unfixed
+// literal, the callee's closed type there. Another node reads its place class (`instDeliveredPlace`).
+// -1 where that does not close given the tag decision.
 function instDeliveredAt(ix: i32, k: i32, fnIx: i32): i32 {
   const x = parenPeelIx(ix)
   const c = elabCallOwnerOf(x)
-  if c < 0 { return -1 }
-  const cn = nodeAt(c)
-  if !(cn is Call) { return -1 }
+  const cn = if c >= 0 { nodeAt(c) } else { null }
+  if !(cn is Call) { return instDeliveredPlace(x, k) }
   const src = nodeSrcOf(x)
   const path: string[] = []
   let i = 0
@@ -52,7 +68,7 @@ function instDeliveredAt(ix: i32, k: i32, fnIx: i32): i32 {
     }
     i = i + 1
   }
-  if i >= cn.callArgs.length { return -1 }
+  if i >= cn.callArgs.length { return instDeliveredPlace(x, k) }
   const reach = instCallReachFull(c, k)
   if reach.length > 0 {
     // Where the call reaches several instances, the one parameter type they agree on.
@@ -69,6 +85,34 @@ function instDeliveredAt(ix: i32, k: i32, fnIx: i32): i32 {
   const cf = if ct >= 0 && elabTyClosed(ct) && !tyHasHole(ct) { tyAt(ct) } else { null }
   if !(cf is TyFunc) || i >= cf.fnParamTypes.length { return -1 }
   return instDeliveredShut(cf.fnParamTypes[i], path, false)
+}
+
+// Value `x`, no argument of its owning call, at the one signature its place class is called at in
+// instance `k`; -1 for a function's own declaration or read by name (its instance is its own) and
+// for a value holding a tagged set's id, whose rep is the id however its signature closes.
+function instDeliveredPlace(x: i32, k: i32): i32 {
+  if k < 0 || nodeAt(x) is FuncDecl { return -1 }
+  const xn = nodeAt(x)
+  const d = if xn is Ident { identDeclOf(x) } else { -1 }
+  if d >= 0 && nodeAt(d) is FuncDecl { return -1 }
+  if instHoldsId(nodeTyIxOf(x)) || fnTagHeldRepOf(x) >= 0 { return -1 }
+  const t = eplValueTy(x, k)
+  return if t >= 0 && elabTyClosed(t) && !tyHasHole(t) { t } else { -1 }
+}
+
+// Whether a value of type `t` holds a tagged set's id, whole or in an element, field or nullable.
+function instHoldsId(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  if fnTagTyIsTagged(t) || fnTagSetIsTagged(fnTagSetOfTy(t)) { return true }
+  const o = tyAt(t)
+  if o is TyArray { return instHoldsId(tyElemOf(o)) }
+  if o is TyNullable { return instHoldsId(o.nInner) }
+  if o is TyObj {
+    for ft in o.objFieldTypes {
+      if instHoldsId(ft) { return true }
+    }
+  }
+  return false
 }
 
 // Parameter `i` of instance `kc` at `path` within it, where it closes given the tag decision; -1 otherwise.
