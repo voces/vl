@@ -40,7 +40,8 @@ define an instance.
   enclosing declaration) rebinds nothing. A call through a value binds variables only where it
   reaches one instance; its positions are read agreed over its reach. A call is the result its
   reached instance is built to return, its template type open or closed, since that is what the
-  call's code returns, and every reader of the call's type reads it there; where it reaches several, their agreed result when that is closed, since
+  call's code returns; a call through a value held at a closed signature calls through that
+  signature and returns its result; where it reaches several, their agreed result when that is closed, since
   an open one names no instance's holes and is left to the credit read. A call parameter the instance it reaches leaves open only by function
   values no instance reaches is the type its argument is built at (`eplValueTy`: the class of the
   place the argument's value is yielded from), so a value a storage place holds takes that place's
@@ -288,6 +289,12 @@ instance's (legacy below); its open work list is
 - A call through a tagged set also has a value-call instance per member, which the reach drops for
   a declaration its arms give (`instCallReachAt`). Removed when the value-call recorder records no
   call whose arms are tagged, making the reach a plain union.
+- The call-site type is re-decided by two readers on top of `elabNodeTyAt`, which take its answer
+  only where the template is nullable and the answer narrower, or where the two are related by
+  `elabTyWidensTo` (`compiler/emit_capture_frames.vl:callNarrowTyAt`, `callTyAt`). Removed by
+  routing a call through `elabNodeTyAt` in `scopeTyAt` and `nodeTyAt`, once a binding's held
+  type and the module's interned shapes read a wider built result (`elabRetOf`'s built row) as
+  the call does.
 - Three readers still answer the instance a call reaches without the reach: `elabWalkKeyOf`
   (`elabCallInstFrom`, then `elabValCallInst`), `eplCallTargets` (`eplCallTarget`, then the arms,
   then every instance) and the value-call read in the walk's call binding (`elabValCallInst`).
