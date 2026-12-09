@@ -34,7 +34,9 @@ define an instance.
   template type under the key's substitution. A variable in a node's template type is bound by the
   key of the instantiation that seeded it, innermost first: a call's argument and the callee value
   it reads take the variables that call instantiates from the instance it reaches, and the
-  enclosing frame's key binds what remains. A call whose template type is open is the result of
+  enclosing frame's key binds what remains. A variable the frame's key chain already binds stays
+  the frame's: a call of a declaration that chain instances (recursion, or a call back to an
+  enclosing declaration) rebinds nothing. A call whose template type is open is the result of
   the instance it reaches. A function value no instance reaches binds its own variables at the
   default it is built at (`elabHoleFnClosed`, T9.5), which `elabOutTyVia` reads. A storage-parametric declaration's readonly function-list parameter
   `i` is typed in its body at `readonly $E[]`, where `$E` is a type variable of the body bounded by
@@ -296,6 +298,11 @@ instance's (legacy below); its open work list is
   statement steps (`compiler/check_narrow_flow.vl:bodyWalkOpen`) and keeps its own clobber ledger,
   but its loop does not set the statement block (`chkStmtBlk`) or the return-tail flags
   (`retTailPos`, `markValDiscard`, `spineAt`) the first check's does.
+- Legacy: an A-infer-null hole nothing filled keeps its template type `TY_OPEN | null`; the checker's
+  answer, the `null` type, is only in its side list (`compiler/check_null_holes.vl:letNullHoleUnfilled`),
+  which the reader answers for the declaring `let` (`compiler/emit_elab.vl:elabTplTyAt`). A node of
+  another kind the hole types (a record field, a list element, a return) reads open. Removed when
+  `flushNullHoles` closes the hole's own row to `null`, so every node it types reads that.
 - Legacy: an instance's re-check of a nested declaration declares what its body read where it is
   declared in the encloser's instance: the bindings, and the path narrowings it keeps (spec
   [N5.3](../../spec/narrowing.md#n5-3), decided by `compiler/check_narrow_flow.vl:crNestKeptPathRows`)

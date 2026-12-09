@@ -26,6 +26,7 @@ import {
   fsKeyServes,
 } from "./fn_param_key"
 import { isBlockBody } from "./block_body"
+import { letNullHoleUnfilled } from "./check_null_holes"
 import { arrowSetJoinSig, arrowSiteEntries } from "./arrow_sites"
 import { unionInstArgMemberOf, unionPinReadTy } from "./check_union_inst"
 import { instSrcReset } from "./inst_src"
@@ -20632,7 +20633,8 @@ function elabTplTyAt(ix: i32, fnIx: i32): i32 {
     if kc >= 0 {
       if c == parenPeelIx(ix) || c == nodeSrcOf(parenPeelIx(ix)) {
         if !elabTyClosed(t) || tyHasTyVar(t) { return elabResultOf(kc) }
-      } else {
+      } else if !elabChainDeclares(k, ekDecl[kc]) {
+        // A call of a declaration the frame's key chain instances rebinds none of its variables.
         t = elabSubstOpen(t, kc)
       }
     }
@@ -20647,6 +20649,10 @@ function elabTplTyAt(ix: i32, fnIx: i32): i32 {
   const d = elabDeliveredAt(ix, k)
   if d >= 0 && (t < 0 || elabTyShapeAlike(t, d)) { return d }
   if t >= 0 && elabTyClosed(t) { return t }
+  // A `let x = null` nothing filled holds only `null` at every instance, as the checker banks it
+  // (D3355); its open component is no variable a binding substitutes. Legacy until D19011.
+  const x = parenPeelIx(ix)
+  if x >= 0 && nodeAt(x) is LetDecl && letNullHoleUnfilled(x) { return TY_NULL }
   // A handed-back lambda read where a call through it instanced it at this frame is that instance.
   return if k >= 0 { instCreditReadHook(ix, k) } else { -1 }
 }
@@ -20836,6 +20842,16 @@ export function elabCallKeyAt(c: i32, k: i32): i32 {
     j = j + 2
   }
   return r
+}
+
+// Whether declaration `d` is instanced on key `k`'s chain (itself or a copy's source).
+function elabChainDeclares(k: i32, d: i32): boolean {
+  let kk = k
+  while kk >= 0 && kk < ekDecl.length {
+    if ekDecl[kk] == d || nodeSrcOf(ekDecl[kk]) == d { return true }
+    kk = ekParent[kk]
+  }
+  return false
 }
 
 // Whether instance `o` joins `r` (-1 for none yet) as one: the same, or one declaration bound alike.
