@@ -141,7 +141,7 @@ diagnostics, reported under the gate its re-check's are.
     call demands key it (gap below).
   - `compiler/emit_elab.vl:elabCallInstFrom` (from `elabCallKeys`) and `elabValCalls`: the
     instance a call reaches from a frame's key, which binds the variables that call seeds.
-  - `compiler/emit_elab.vl:elabReturnCredits`: a lambda an open function's instance returns,
+  - `compiler/inst_ret_credits.vl:elabReturnCredits`: a lambda an open function's instance returns,
     keyed under that instance at the pins a call through the returned value gives its holes (the
     value read directly or through a binding nothing reassigns), at each instance of the function
     holding the call; the callee read, its binding and the producing call are read there at that
@@ -284,7 +284,7 @@ instance's (legacy below); its open work list is
   integration branch. The record still decides a literal's width
   where the template records the default ([`hole-infer`](../hole-infer/README.md) names those
   positions). On the branch it still types a node whose template type is a hole derived from a
-  call's result that `compiler/emit_elab.vl:elabReturnCredits` does not credit
+  call's result that `compiler/inst_ret_credits.vl:elabReturnCredits` does not credit
   (`compiler/emit_elab.vl:elabRetHoleRecGate`, through `elabRecordDecides`): a hole function a
   set's call hands back, whose call through it reaches no one instance. Removed by a producer that
   keys such a function at the call through it. A node of a nested hole lambda read at its header's key is open under
