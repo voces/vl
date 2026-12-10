@@ -572,7 +572,7 @@ instance's (legacy below); its open work list is
   `nodeTyAt` (`nodeRepTyIxOf`, `nodeTyIxOf`, `fnInferredRetTy`) still reads the template there. A
   name read's narrowing there is its record against its binding's
   (`compiler/emit_elab.vl:elabNarrowByDeclIn`), which a record `as?` or `as!` over an open operand
-  still needs: its value-fit rewrite (D4087) is decided by the instance's re-check alone, and
+  still needs: its value-fit rewrite (`compiler/check_operators.vl:castFitAt`) is decided by the instance's re-check alone, and
   records no term. Removed when the cast's rewrite records its test as the `is` does.
 - A name read the template records as unnarrowed, which a pass then minted or retyped narrower
   than its binding (a union rewrite's receiver read in mono's clone of a declared generic), is
