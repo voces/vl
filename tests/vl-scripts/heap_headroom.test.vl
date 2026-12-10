@@ -1,0 +1,75 @@
+// scripts/heap-headroom.vl's grade: the larger of the two readings is graded against the cap, a
+// sample that did not finish is refused, and the measure's stats lines are passed through.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, scratchDir, vl, writeIn } from "../vl/support/harness"
+
+type Res = { code: i32, out: string }
+
+function grade(tag: string, big: string, sample: string): Res {
+  const s = env("VL_STD")
+  const script = s.slice(0, s.length - 4) + "/scripts/heap-headroom.vl"
+  const f = writeIn(scratchDir("heap-headroom-" + tag), "hh", sample)
+  const r = vl(["run", script, "--", "grade", big, f])
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function want(ok: boolean, what: string, got: Res) {
+  if !ok { fail("want \{what}, got rc \{got.code}:\n\{got.out}") }
+}
+
+it(
+  "heap headroom: both readings under the cap pass, and the larger is the reading",
+  () => {
+    const r = grade(
+      "pass",
+      "1550465",
+      "32M first heap: vl: compile gc collections: 81\n1584397\n",
+    )
+    want(
+      r.code == 0 && r.out.includes("peak live set 1584397 KiB"),
+      "rc 0, reading 1584397",
+      r,
+    )
+    want(
+      r.out.includes("compile gc collections: 81"),
+      "the stats line passed through",
+      r,
+    )
+  },
+)
+
+it("heap headroom: control — the 2G reading past the cap reds", () => {
+  const r = grade("big", "1606797", "1500000\n")
+  want(
+    r.code == 1 && r.out.includes("SELF-COMPILE HEAP HEADROOM"),
+    "rc 1, headroom red",
+    r,
+  )
+})
+
+it("heap headroom: control — the 32M reading past the cap reds", () => {
+  const r = grade("small", "1500000", "1606797\n")
+  want(
+    r.code == 1 && r.out.includes("SELF-COMPILE HEAP HEADROOM"),
+    "rc 1, headroom red",
+    r,
+  )
+})
+
+it("heap headroom: a sample that did not finish is refused", () => {
+  const r = grade(
+    "broken",
+    "1500000",
+    "heap headroom: the build could not start\n",
+  )
+  want(
+    r.code == 2 && r.out.includes("did not finish"),
+    "rc 2, did not finish",
+    r,
+  )
+})

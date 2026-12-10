@@ -107,6 +107,10 @@ alloc_of() {
 }
 ( alloc_of "$(realpath "$SEED")" "$ROOT" "$WORK/ac.cand.err" > "$WORK/ac.cand" ) &
 CAND_ALLOC_PID=$!
+# The heap headroom's second sampling, the candidate compiling the compiler from a dense 32 MiB
+# first heap (scripts/heap-headroom.vl), also runs beside it.
+"$VL" run scripts/heap-headroom.vl -- measure "$VL" "$SEED" "$SRC" > "$WORK/hh" 2>&1 &
+HEADROOM_PID=$!
 
 if [ -n "$PAIR" ]; then
   # The pair's stage 4 is this row's L2 build: the candidate compiling the compiler under
@@ -144,10 +148,9 @@ CPU=$(awk '/^user/{u=$2} /^sys/{s=$2} END{printf "%.1f", u + s}' "$WORK/t")
 FUEL=$(awk '/^\[fuel\] guest: [0-9]+$/{print $3}' "$WORK/t")
 [ -n "$FUEL" ] || { echo "this host prints no \`[fuel]\` line (it predates \$VL_FUEL); rebuild scripts/vl-host"; exit 1; }
 
-# HEAP HEADROOM. A copying heap tops out at 4 GiB, half of it a semispace, so the largest live
-# set any self-compile can hold is 2 GiB. Past 75% of that, ordinary growth is one feature from
-# `allocation size too large`, so this fails loudly while there is still room to act. Not a
-# ratchet: the live set may grow, it may not approach the cap unnoticed.
+# HEAP HEADROOM: the largest live set two samplings saw, this run's and a 32 MiB first heap's,
+# against what a copying heap can hold (scripts/heap-headroom.vl). Not a ratchet: the live set may
+# grow, it may not approach the cap unnoticed.
 LIVE_KIB=$(sed -n 's/.*peak live after a collection: \([0-9][0-9]*\) KiB.*/\1/p' "$WORK/t")
 [ -n "$LIVE_KIB" ] || { echo "this host prints no peak live set under \$VL_GC_STATS=1; rebuild scripts/vl-host"; exit 1; }
 COLL=$(sed -n 's/.*compile gc collections: \([0-9][0-9]*\),.*/\1/p' "$WORK/t")
@@ -155,15 +158,8 @@ COLL=$(sed -n 's/.*compile gc collections: \([0-9][0-9]*\),.*/\1/p' "$WORK/t")
 wait "$CAND_ALLOC_PID" || { echo "the allocation census of the candidate failed:"; cat "$WORK/ac.cand.err"; exit 1; }
 read -r ALLOCS ALLOC_BYTES < "$WORK/ac.cand"
 [ -n "$ALLOC_BYTES" ] || { echo "the allocation census of the candidate failed:"; cat "$WORK/ac.cand.err"; exit 1; }
-CAP_KIB=$((2 * 1024 * 1024))
-LIVE_PCT=$((100 * LIVE_KIB / CAP_KIB))
-echo "L2 self-compile peak live set $((LIVE_KIB / 1024)) MiB, ${LIVE_PCT}% of the 2 GiB a copying heap can hold (fails past 75%)"
-if [ "$LIVE_PCT" -gt 75 ]; then
-  echo "SELF-COMPILE HEAP HEADROOM: the compiler's live set is ${LIVE_PCT}% of the most a copying"
-  echo "  heap can hold. Find what the compiler keeps alive across phases (profiling-the-compiler.md,"
-  echo "  the heap census) before a feature pushes it over; no collector setting raises the cap."
-  exit 1
-fi
+wait "$HEADROOM_PID" || { echo "the heap headroom's 32 MiB self-compile failed:"; cat "$WORK/hh"; exit 1; }
+"$VL" run scripts/heap-headroom.vl -- grade "$LIVE_KIB" "$WORK/hh"
 
 if [ "$WRITE" = 1 ]; then
   COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
