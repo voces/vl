@@ -333,7 +333,11 @@ producer, because a type-fitting set beside it for effects would be a second pro
      dispatched per member or lowered as a closure at the joined result, each member adapted to
      return the join. Until that lowering exists (the set decision or emit FNREP, step 5), the
      refusal stays at each split call the decision leaves a closure, and the judges that compute
-     it are not deleted.
+     it are not deleted. Where the judge has no call to defer to (a set handed to a hole callee at
+     a template's open argument, whose demand names no call) or the call is not typed at
+     the join (a re-pointed `let` called at a pin), `holeSetJudge` and `holeLetJudge`
+     refuse at once; each moves to the decision when its call is: a hand when its demand names
+     the callee's call, a `let` when the call-result reader types its call at the join.
    - A member that returns nothing and one that returns a value: a `let` seeded with the value
      member refuses the void write; a `let` seeded with the void member takes the value write,
      its calls' result dropped and a read of it refused; a slot holding both is called at `void`
@@ -352,8 +356,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
      `tests/cases/closures/hole-maker-value-used-at-two-results.vl` pin that order.
    - Call-scoped state: a read made under a quiet or held probe (`holePinHeld`, a destination
      probe whose tables do not stand) is not judged, and the flag stays for its other note sites;
-     whether a split call defers to the set decision (`holeSetCallAt`) and whether a delivery
-     handed on defers to it (`holeJudgingCall`) become the phase's question to that decision,
+     whether a split call defers to the set decision (`holeSetCallAt`) and whether the judge runs
+     for a call at its pin (`holeJudgingCall`) become the phase's question to that decision,
      which runs after the phase, so these refusals stay the decision's until the lowering above.
    - A demand from the join is written on the place the call's value flows into (a binding, a
      parameter, a return of an un-annotated function, a field or element of a literal);
