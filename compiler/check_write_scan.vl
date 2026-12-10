@@ -56,6 +56,7 @@ import {
   elseIfLink,
   fnDeclIsOpenAt,
   hasNamedArgs,
+  i32ToStr,
   loopVarLoop,
   nodeAt,
   nodeChildren,
@@ -73,7 +74,7 @@ import {
   sidOf,
   sidOfNode,
 } from "./symbols"
-import { i32ListHas, i32ListIndexOf } from "./listutil"
+import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
 import { demangleName } from "./check_suggest"
 export { unwrapParen as cwPeel } from "./ast"
 
@@ -2763,7 +2764,33 @@ function cwFvAddValue(e: i32, out: i32[]): boolean {
   }
   // A call of a named function holds what every value it returns holds.
   if n is Call { return cwFvAddCallResult(n, out) }
+  if n is Index || n is Member { return cwFvAddSlotRead(v, out) }
   return cwFvAddNamed(v, out)
+}
+
+// The slots `cwFvAddSlotRead` is naming, as binding and path: a read of one while it is named
+// adds nothing, since every value it holds is already being collected.
+let cwFvSlotsNaming: string[] = []
+
+// Add the functions the read `v` of a slot under a binding may be: every value stored at that slot.
+function cwFvAddSlotRead(v: i32, out: i32[]): boolean {
+  const path: string[] = []
+  const root = cwSlotPath(v, path)
+  if root < 0 || path.length == 0 || !cwFramedNode(root) { return false }
+  const b = cwBindingOf(root)
+  if b < 0 { return false }
+  let key = i32ToStr(b)
+  for k in path { key = key + "/" + k }
+  if strListHas(cwFvSlotsNaming, key) { return true }
+  cwFvSlotsNaming.push(key)
+  const vals: i32[] = []
+  const ats: i32[] = []
+  let ok = cwSlotWrittenValues(b, path, vals, ats) >= 0
+  for x in vals {
+    if ok && !cwFvAddValue(x, out) { ok = false }
+  }
+  cwFvSlotsNaming.pop()
+  return ok
 }
 
 // Appends to `out` each value the statement `ix` returns, at any depth but a nested function's,
