@@ -617,11 +617,9 @@ instance's (legacy below); its open work list is
   (a pin from a nested lambda) is minted open at the re-check, and nothing pins it. Removed when the
   re-check's environment binds every hole the template's pin names.
 - A key that lacks an entry leaves its slot variable unanswered to emit: the read of a function
-  held in a record field and called through it (`const q = { f: ret }; q.f(h)`), whose copy the
-  frame's key solve leaves unpinned, and a map allocated by a function called through a local
-  (`const g = ret`) and written by the caller, which mono's argument rung finds no spelling for.
-  Each is a loud emit refusal. Removed when the key solve replays every call through a binding
-  as the call it is, so the key binds each entry it reaches.
+  held in a record field (`const q = { f: ret }`), whose copy the frame's key solve leaves
+  unpinned, a loud emit refusal whether or not the field is called. Removed when the key solve
+  replays every call through a binding as the call it is, so the key binds each entry it reaches.
 - A builtin `.map`/`.filter` whose un-annotated lambda's parameter still reads its own hole or a
   slot variable, over a call's or read's copy of a per-binding allocation or a list whose element
   is a slot variable, is refused at check

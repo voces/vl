@@ -15,7 +15,9 @@ of its holes.
 
 1. **Order.** Un-annotated functions are checked callee-first over the strongly connected
    components of the call graph. A later declaration that owns constraints is checked ahead of the
-   statement that calls it, so its bounds exist before any call reads them. Inside one component
+   statement that calls it, so its bounds exist before any call reads them. A call infers the
+   declaration its scope resolves, never one found by name, so a nested function sharing an
+   enclosing function's name is its own node in the call graph. Inside one component
    the members share monomorphic variables; the component generalises when it closes.
 2. **Body check, once.** Each operation on a hole appends a **bound** to its owner's interface
    instead of judging the hole: a row read or write, a call through it (its result hole carries the call's
@@ -89,6 +91,9 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_inferred_return.vl:finishInferredReturn`: an un-annotated function's return.
   - `compiler/elab_stub.vl:elabStubArgsPrime`: the stub key of an argument of uncalled hole
     functions.
+  - `compiler/check_write_scan.vl:fnInferKey`: the key a declaration is inferred under, read by
+    the infer stack's readers: its name for the registered top-level declaration, its name at its
+    original node for any other named one, its node for a lambda.
   - `compiler/check_poly_growth.vl:pgrRefusals`: the refusal of a reached recursion whose calls
     bind a hole or type parameter to a type built from itself ([functions.md
     §T9.8](../../spec/functions.md#t9-8)), decided once over the call edges of declarations and
@@ -127,7 +132,9 @@ each may only fall against the change's measured base (`scripts/arch-ratchets-ch
 ## Prevents by construction
 
 A hole parameter whose type depends on which reader asked, in what order, or under which quiet
-re-check. A check that does not end on a recursion whose bindings grow. An index read or store
+re-check. A check that does not end on a recursion whose bindings grow. A call that infers, or
+bounds as self-recursion, a declaration other than the one its scope resolves, such as a nested
+function sharing its encloser's name. An index read or store
 through a hole whose pin is indexed answering no type, or another type than the concrete index
 site at that receiver. A call through a hole read at two argument shapes, as a lambda forwarding its
 parameter to it is, typed at one result variable.
@@ -138,6 +145,13 @@ Partial: the scheme, the callee-first order and the one solver walk exist, but o
 still answer part of a hole's type.
 - Legacy: per-position `hole*` judges in the relate and fit rules accept, refuse or pin a delivery
   that meets a hole, beside the scheme; removed by L2 S5.
+- Readers that key in-progress inference by a bare name, correct only for a top-level
+  declaration: `compiler/check_member_call.vl:ufcsCallee` and `ufcsOverloadRefuses`,
+  `compiler/check_calls.vl:checkHandedFns`, `compiler/check_relate_core.vl:setMemberInfer` and
+  `opSelfFnKeyFor`, the operator key in `compiler/check_operators.vl`, `compiler/typecheck.vl`'s
+  value read, and the tentative set (`compiler/check_inferred_return.vl`). Each goes when it reads
+  `fnInferKey`; a UFCS call to a nested `self` function shadowing a top-level name is refused at
+  emit meanwhile.
 - A derived hole other than a call's result whose side input is a type (`HD_COAL`, `HD_COALD`,
   `HD_ARMJ`, `HD_LITW`, `HD_TVW`, `HD_DISC`) keeps the template's variable under a binding that
   moves that input but leaves its base open; the call's result re-mints at the moved shape

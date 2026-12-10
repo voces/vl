@@ -26,7 +26,9 @@ each cell in its own process and misses a whole-batch trap.
    - `functions/hole-param-literal-per-caller.vl`;
    - `functions/list-literal-through-hole-forwarder-at-wider-list-positions.vl`;
    - `functions/literal-through-hole-forwarder-at-wider-param-positions.vl`;
-   - `generics/hole-callee-scalar-argument-runs.vl`.
+   - `generics/hole-callee-scalar-argument-runs.vl`;
+   - D19104's witness (an invalid module): an empty `Map()` stored into a hole map's slot is
+     built at its own default type, not the key's slot type.
 2. **A shadowed nested type parameter**: `generics/nested-generic-shadowed-param-calls-generic.vl`.
    A captured binding is read at its declaring frame's key.
 3. **An open arrow a value call's demand closes** (census A1): `a3_f1_captured`,
