@@ -36,9 +36,12 @@ define an instance.
   (`compiler/check_assignable.vl:adoptRule`) by the template's own line-up (`constrainEmpty`,
   writing only the call's fresh copies), so the copy takes what the instance's own join gives it.
   A replay a template frame's bindings leave open is that frame's own `BND_ADOPT`, which its calls
-  replay in turn. A copy two adoptions answer two ways at the call's bindings
-  (`instAdoptDisagreeScan`) has no answer of the call's: none pins it, the call's type is not
-  built at it, and the program's end unbinds it. The program's end defaults the copy, then unbinds one still open
+  replay in turn. The line-up that writes a copy (`instAllocPinFrom`) marks one it reaches
+  already closed at a destination that answers it another way, and the replay marks one whose
+  destination the call's bindings leave open (in a template frame, once the frame's solve closes
+  it). A marked copy has no answer of the call's: the call's type is not built at it, its row does
+  not bind it, and a re-check does not read it (`instTplClosedCopy`), so every reader takes the
+  template's type. The program's end defaults the copy, then unbinds one still open
   (`instCopyOpenDrop`). A call of a declaration on the frame's
   chain binds each entry to the frame's own, which the enclosing key substitutes. A recursion
   group (`inferCycleShared`), whose edges are the declarations each body's nodes resolve to
@@ -441,9 +444,14 @@ instance's (legacy below); its open work list is
   and replays run in solve-step order, not the template's record order, so a copy a callee's
   argument pins after a join adopts it takes the join's answer. Removed when the replay judges the
   destination as the template's line-up does and the solve walks every row in record order.
-- A copy that a write closes and a join then adopts at another type gives the call and the
-  instance two readings of the join's union (an invalid module on master too). Removed when the
-  scan that finds two answers counts a write's as one.
+- A copy that a value join (`if`/`match` arms) meets at another type after a line-up closed it
+  gives the call and the instance two readings of the join's union (an invalid module on master
+  too): the value join is a producer outside the line-up. Removed when the value join's adoption is
+  a `BND_ADOPT` row as `??`'s is.
+- A template-frame caller whose own parameter reaches one adoption of a callee's copy while a
+  literal closes another (`g(p) { return f({ xs: [p] }, { ys: [7] }) }`) reads the copy at the
+  template's type at both the frame and its instance, a loud emit refusal where master runs.
+  Removed when the frame's key carries the copy's entry and its re-check replays both adoptions.
 - A call's copy is pinned from a write, argument or return twice: by that row's own rule and by
   its `BND_ADOPT` row, both through `instAllocPinFrom`'s one line-up. Removed when those rules keep
   only their assignability judgement and `BND_ADOPT` is the one row that pins a copy.

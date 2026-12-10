@@ -501,6 +501,8 @@ import {
   bindGenFnRetUnionArm,
   bindGenWalk,
   constrainEmpty,
+  constrainEmptyUnwatch,
+  constrainEmptyWatch,
   fnValVoidCoerce,
   fvaHeldHoleFnDiffers,
   gnotDeadAtPin,
@@ -1604,7 +1606,6 @@ export function ifaceSolveAt(at: SolveAt, from: i32, to: i32) {
   at.bNames = at.bNames.slice(0)
   at.bTys = at.bTys.slice(0)
   instAllocBound(at.callee, at.ix, at.bNames, at.bTys)
-  instAdoptDisagreeScan(at)
   ifaceSolveDepth = ifaceSolveDepth + 1
   ifaceSolveSteps(at, from, to)
   ifaceSolveDepth = ifaceSolveDepth - 1
@@ -1656,6 +1657,7 @@ export function checkAssignableStateReset() {
   instAllocTablesReset()
   instArenaLen = 0
   adoptDisagree = Map()
+  adoptForwarded = Map()
   genValueDstTy = Map()
   ifaceSolveDepth = 0
   fvaAliasConflicted = []
@@ -1705,13 +1707,21 @@ export function instAllocSolvedNote(
     const closed = !instCopyUnpinned(fr.tys[i]) && !tyHasHole(fr.tys[i])
     // The callee's own allocation; a copy it composes from a call it makes keeps the row's rule
     // above, a staged line (the inst page's gap).
-    // A copy its adoptions answer two ways has no answer of the call's (`instAdoptDisagreeScan`).
-    const own = allocEntryOwn(fr.names[i]) && !adoptDisagree.has(fr.tys[i])
-    if lifts || closed || own {
+    // A copy two line-ups answer two ways, or one with an adoption the call's bindings leave open
+    // (in a template frame, once closed after handing it on), has no answer of the call's.
+    const c = fr.tys[i]
+    if (closed || !lifts) && adoptForwarded.has(c) {
+      adoptDisagree.set(c, true)
+    }
+    const dis = adoptDisagree.has(c)
+    const own = allocEntryOwn(fr.names[i]) && !dis
+    if !dis && (lifts || closed || own) {
       outN.push(fr.names[i])
       outT.push(fr.tys[i])
     }
-    if lifts || closed {
+    if dis {
+      // Neither answered nor bound: every reader takes the template's type.
+    } else if lifts || closed {
       if elabCapLive() {
         if elabCapOn { elabCallBindSet(ix, fr.names[i], fr.tys[i]) }
       } else if !inferQuiet {
@@ -1738,8 +1748,8 @@ let instCopyOpenName: string[] = []
 let instCopyOpenTy: i32[] = []
 
 // At the program's end, after every default: unbinds each such entry whose copy is still open, or
-// that its adoptions answer two ways (`instAdoptDisagreeScan`), so the instance reads the template's type. A copy the call's solve, its replayed adoptions
-// (`adoptRule`) or the default closed stays bound.
+// that has no answer of the call's (`adoptDisagree`), so the instance reads the template's type.
+// A copy the call's solve, its replayed adoptions (`adoptRule`) or the default closed stays bound.
 export function instCopyOpenDrop() {
   let i = 0
   while i < instCopyOpenCall.length {
@@ -1952,10 +1962,27 @@ function instAllocPinFrom(lg: i32, lw: i32) {
     || lw < 0
     || lw >= T.tys.length
     || tyHasHole(lw)
+    || tyReachesEmptyHole(lw)
     || instCopiesOnlyOpen(lg, 8) != 1 {
     return 0
   }
-  return constrainEmpty(lg, lw)
+  constrainEmptyWatch(instFreshCopies)
+  constrainEmpty(lg, lw)
+  for c in constrainEmptyUnwatch() { adoptDisagree.set(c, true) }
+  return 0
+}
+
+// Adds to `out` each fresh call copy type `t` reaches, to `depth`.
+function instCopiesInto(t: i32, out: Map<i32, boolean>, depth: i32) {
+  if t < 0 || t >= T.tys.length || depth <= 0 { return 0 }
+  if instFreshCopies.has(t) {
+    out.set(t, true)
+    return 0
+  }
+  const ch: i32[] = []
+  tyChildrenOf(t, ch)
+  for c in ch { instCopiesInto(c, out, depth - 1) }
+  return 0
 }
 
 // 1 when every open container slot type `t` reaches is a fresh call copy and it reaches one, 0
@@ -2071,7 +2098,9 @@ function instTplClosedCopy(ix: i32, nm: string): i32 {
   const t = instFreshByCall.get(i32ToStr(ix)) ?? null
   if t == null { return -1 }
   const j = strListIndexOf(t.names, nm)
-  if j < 0 || instCopyUnpinned(t.tys[j]) { return -1 }
+  if j < 0 || instCopyUnpinned(t.tys[j]) || adoptDisagree.has(t.tys[j]) {
+    return -1
+  }
   const c = substTyDeep(t.tys[j], tpEnvNames, tpEnvTys)
   if c < 0 || instCopyUnpinned(c) || tyHasHole(c) || tyHasTyVar(c) { return -1 }
   return c
@@ -4727,51 +4756,12 @@ function rowLetAnnotated(site: i32): boolean {
   return n is LetDecl && n.letType >= 0
 }
 
-// The call copies whose adoptions at the call's bindings give two answers (`instAdoptDisagreeScan`).
+// The call copies the line-up reached closed at another answer (`instAllocPinFrom`), or that a
+// template frame closed after handing on an adoption of them still open (`adoptRule`): the call
+// has no one answer for them.
 let adoptDisagree: Map<i32, boolean> = Map()
-
-// Notes each call copy two of the callee's adoptions give different closed answers at `at`'s
-// bindings: the call has no one answer for it, so no adoption pins it, and the instance reads
-// the template's type (`instCopyOpenDrop`).
-function instAdoptDisagreeScan(at: SolveAt) {
-  if inferQuiet || at.callee < 0 { return 0 }
-  const cs: i32[] = []
-  const ws: i32[] = []
-  for k in bndOwnRows(BND_ADOPT, at.callee) {
-    const row = bndAt(BND_ADOPT, k)
-    const g = substTyDeep(row.on, at.bNames, at.bTys)
-    if instFreshCopies.has(g) {
-      const w = adoptAnswerOf(g, substTyDeep(row.a, at.bNames, at.bTys))
-      if w >= 0 {
-        let j = 0
-        while j < cs.length {
-          if cs[j] == g && !tyEq(ws[j], w) { adoptDisagree.set(g, true) }
-          j = j + 1
-        }
-        cs.push(g)
-        ws.push(w)
-      }
-    }
-  }
-  return 0
-}
-
-// The container copy `g` takes from closed destination `w` by the line-up (`constrainEmpty`): `w`
-// without its null, or its first member of `g`'s kind; -1 when `w` is open or has none.
-function adoptAnswerOf(g: i32, w: i32): i32 {
-  if w < 0 || w >= T.tys.length || tyHasHole(w) { return -1 }
-  const gt = tyAt(g)
-  const vs: i32[] = []
-  flattenVariantsInto(nonNullTy(w), vs)
-  for v in vs {
-    if v >= 0 && v < T.tys.length {
-      const vt = tyAt(v)
-      if gt is TyArray && vt is TyArray { return v }
-      if gt is TyMap && vt is TyMap && gt.mSet == vt.mSet { return v }
-    }
-  }
-  return -1
-}
+// The call copies a template frame handed on an open adoption of (`adoptRule`).
+let adoptForwarded: Map<i32, boolean> = Map()
 
 // The rule for one `BND_ADOPT` bound `row`: the call's copy of the empty container takes the
 // destination the template's join or delivery gave it, at the call's bindings. The template's
@@ -4780,7 +4770,11 @@ function adoptRule(at: SolveAt, row: Bound): i32 {
   if !cstrOwnedBy(row.fn, at.callee) { return 0 }
   const g = substTyDeep(row.on, at.bNames, at.bTys)
   const w = substTyDeep(row.a, at.bNames, at.bTys)
-  if !adoptDisagree.has(g) { instAllocPinFrom(g, w) }
+  instAllocPinFrom(g, w)
+  // A destination the call's bindings leave open answers the copy later, maybe another way.
+  if !inferQuiet && w >= 0 && (tyHasHole(w) || tyReachesEmptyHole(w)) {
+    instCopiesInto(g, adoptForwarded, 8)
+  }
   // Inside a template frame the call's bindings may leave both sides open: the adoption is the
   // frame's own then, which each of its calls replays (`noteAdoptCstr`).
   if !inferQuiet
