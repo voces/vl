@@ -821,23 +821,17 @@ instance's (legacy below); its open work list is
   a declared generic's default key is the program's as a hole function's is.
 - An instance's frame check (`instFrameCheck`) still leans on the body re-check, which runs before
   it in the same bracket. The units run in the checker state the re-check left (its pins and
-  adoptions). A local the frame or a closed function nested in it declares, a loop variable
-  included, reads the re-check's type, because the frame's later flow fixes it (a push into a list
-  a hole function returned). Diagnostics are the re-check's: a call checked away from its statement
-  sees none of the flow in force there. The re-check's node records stay the frame's record, and
-  its dead arms are the liveness (`elabDeadKs`). An operator's call (`[]`, `[]=`) is no unit, so its
-  row is the re-check's. Each of these is removed when the body re-check is deleted (INST BANK,
-  final step), whose condition-unit producer decides liveness and whose flow producer types those
-  locals. Both the re-check and the units bank hole pins; a unit's pin that binds nothing the
+  adoptions). Diagnostics are the re-check's: a call checked away from its statement sees none of
+  the flow in force there. The re-check's node records stay the frame's record, and its dead arms
+  are the liveness (`elabDeadKs`). Each of these is removed when the body re-check is deleted (INST
+  BANK, final step), whose condition-unit producer decides liveness. Both the re-check and the units bank hole pins; a unit's pin that binds nothing the
   frame's pins do not already bind is dropped: a repeat, or a derived hole its base decides (an
   element, field, iteration, parameter or result) whose base is bound
   (`compiler/check_elab_cap.vl:elabHoleRowDedupSince`). Removed when a key binds no derived hole
   whose base it binds, the derivation evaluated from the base, in key canonicalisation. A call whose result is a hole derived from its own result (`HD_RET`,
   `elabRetHoleRecGate`) and whose row is still open takes the re-check's row: its argument's copy
   is pinned only by a later use of the result. Removed when the unit's call reads the call's copy at
-  the key (`instTplClosedCopy`), not a fresh one, before the re-check is deleted. A read of a
-  function value takes the re-check's type, because the key-only read answers the type and not
-  which function is held; removed when the reader carries which function a value holds.
+  the key (`instTplClosedCopy`), not a fresh one, before the re-check is deleted.
 - Legacy (master): the elaboration re-checks each instance's body and the reader prefers its
   record (`compiler/emit_elab.vl:elabNodeTy`); removed by INST I3, whose reader is on the
   integration branch. A literal's width is the template's under substitution, a derived hole

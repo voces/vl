@@ -28,13 +28,12 @@ import {
   Index,
   Member,
   P,
-  Param,
   fnDeclIsOpen,
   nodeAt,
   nodeChildren,
 } from "./ast"
 import { parenPeelIx } from "./check_places"
-import { T, TyFunc, tyAt, tyHasHole } from "./check_types"
+import { T, tyHasHole } from "./check_types"
 import { cwEnclosingFnOf, cwFrameOfDecl } from "./check_write_scan"
 import {
   ekDecl,
@@ -45,7 +44,6 @@ import {
   elabTplTyOf,
 } from "./emit_elab"
 import { instFrameCheckHook } from "./inst_call_reach_state"
-import { i32ListHas } from "./listutil"
 import { identDeclOf, nodeSrcOf } from "./symbols"
 
 // Installs the frame's call check into the elaboration; the driver calls it before each run.
@@ -62,19 +60,6 @@ function instFrameCheck(k: i32, decl: i32): i32 {
   // The body's check recorded them too; the units' checks record them again.
   const bodyT: {[i32]: i32[]} = Map()
   for c, i in elabCallIx { bodyT[c] = elabCallT[i] }
-  // An operator's call (`[]`, `[]=`) is no unit: the body walk's row stays (staged with the walk).
-  const opIx: i32[] = []
-  const opN: string[][] = []
-  const opT: i32[][] = []
-  const opD: i32[] = []
-  for c, i in elabCallIx {
-    if !(nodeAt(c) is Call) {
-      opIx.push(c)
-      opN.push(elabCallN[i])
-      opT.push(elabCallT[i])
-      opD.push(elabCallD[i])
-    }
-  }
   while elabCallIx.length > 0 {
     elabCallIx.pop()
     elabCallN.pop()
@@ -97,7 +82,7 @@ function instFrameCheck(k: i32, decl: i32): i32 {
   for u in units {
     frameArgOv = Map()
     instFrameCallsFresh(u)
-    instFrameReadOv(u, k, walk.ty)
+    instFrameReadOv(u, k)
     frameArgOvOn = true
     checkNodeHook(u)
     frameArgOvOn = false
@@ -108,14 +93,6 @@ function instFrameCheck(k: i32, decl: i32): i32 {
   elabCapTysBack(walk)
   // The hole pins the units banked that add nothing the walk's do not are dropped (staged).
   elabHoleRowDedupSince(r0, pins)
-  for c, i in opIx {
-    // A unit's own check may have noted the operator's row already.
-    if i32ListHas(elabCallIx, c) { continue }
-    elabCallIx.push(c)
-    elabCallN.push(opN[i])
-    elabCallT.push(opT[i])
-    elabCallD.push(opD[i])
-  }
   // A binding the frame's later flow fixes through a call's result keeps the body walk's type
   // (staged with the walk): a unit's own check leaves it open.
   for c, i in elabCallIx {
@@ -181,29 +158,19 @@ function instFrameAnyOpen(ts: i32[]): boolean {
 
 // Answers each read under `x` of a binding declared on `k`'s chain by its type at its declaring
 // frame's key, a place read whole with its narrowing.
-function instFrameReadOv(x: i32, k: i32, walkTy: {[i32]: i32}) {
+function instFrameReadOv(x: i32, k: i32) {
   if x < 0 || x >= P.nodes.length { return 0 }
   const root = instFramePlaceRoot(x)
   const dk = if root >= 0 { instFrameDeclarerKey(root, k) } else { -1 }
-  // A local of the frame itself is typed by the frame's own flow, which the key cannot answer
-  // before that flow runs (staged with the body walk).
-  const own = dk == k
-    && (!(nodeAt(identDeclOf(root)) is Param)
-    || instFrameDeclFn(root) != instFrameChainFn(k))
   if dk >= 0 {
-    // A function value's read keeps which function it holds from the walk (staged): the key-only
-    // read answers its type alone.
-    const t0 = elabTplTyAtIn(x, dk)
-    const cap = walkTy[x] ?? -1
-    const fnv = t0 >= 0 && tyAt(t0) is TyFunc && cap >= 0
-    const t = if fnv || own && cap >= 0 { cap } else { t0 }
+    const t = elabTplTyAtIn(x, dk)
     if t >= 0 {
       frameArgOv[x] = t
       // A call through a field or element checks its object apart, so the object is answered too.
       if nodeAt(parenPeelIx(x)) is Ident { return 0 }
     }
   }
-  for ch in nodeChildren(x) { instFrameReadOv(ch, k, walkTy) }
+  for ch in nodeChildren(x) { instFrameReadOv(ch, k) }
   return 0
 }
 
@@ -249,7 +216,3 @@ function instFrameDeclFn(a: i32): i32 {
   return if f >= 0 { f } else { -1 }
 }
 
-// The declaration key `k` instances, as a source node.
-function instFrameChainFn(k: i32): i32 {
-  return if k >= 0 && k < ekDecl.length { nodeSrcOf(ekDecl[k]) } else { -1 }
-}
