@@ -305,9 +305,15 @@ diagnostics, reported under the gate its re-check's are.
     entry a minted key's bindings lack, solved at its bindings
     (`compiler/check_assignable.vl:instAllocSolvedAt`): a copy pinned by the replay of the
     declaration's constraints there, bound only when the replay wrote no older type and the copy
-    holds no type variable; `instAllocPinFrom` pins those copies only at the replay's own quiet
+    holds no type variable. A copy a call marks as having no one answer across calls
+    (`adoptDisagree`) is still bound here, because this solve answers it at one key's call alone; a
+    binding open only inside a function type is solved, but a copy still holding a type variable
+    is not bound, since a key binds closed entries. `instAllocPinFrom` pins those copies only at the replay's own quiet
     level, and a write into an element derived from a receiver (`bmRule`, `HD_ELEM`) pins the
     receiver's copy from a list of the value.
+  - `compiler/check_relate_core.vl:holeCallRetAt`: a hole call's result at a declared generic's or
+    a hole function value's signature, under the call's bindings; a type variable it reaches is
+    admitted only where the binding's allocation entries reach it (`tyOpenOnlyInAllocs`).
   - `compiler/emit_elab.vl:elabAllocBoundAt`: a container node's copy as the key or its chain binds
     it, which `elabTplTyAtIn` answers and `compiler/inst_frame_keys.vl:instFrameReadOv` seeds.
   - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
@@ -759,7 +765,10 @@ instance's (legacy below); its open work list is
   into a derived element (`push`); a hole receiver's map or set write (`holeMapDemandTy`) derives
   no hole from the receiver, so `a(Map())` or `a(Set())` then a write is refused, as are a call
   through a field (`o.f([])`), a call's result (`h(x)([])`) and two containers into one call.
-  Removed when a hole receiver's map and set slots derive from the receiver as its element does.
+  Removed, for map and set writes, when a hole receiver's map and set slots derive from the
+  receiver as its element does. The mark is made only where a call through a hole value seeds its
+  argument (`checkCallNodeGo`); removed when every argument delivery marks its container from its
+  destination's type.
 - `compiler/arrow_sites.vl:arrowUnwrittenAt` defaults an unwritten list's element without asking
   `openSlotsToVars`, a second producer of a container's type in a key's result entries; a key
   that binds the allocation first reads its copy instead. Removed when it leaves a per-binding
