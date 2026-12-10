@@ -44,7 +44,11 @@ define an instance.
   (`instAllocSlotSubst`). Whether an allocation is per binding is decided from its node and the
   frame holding it (its own container node, or the call or read its copy is minted at), never from
   when the frame's list was named: an un-annotated function's, whose keys carry allocation
-  entries, and not an item of a literal or a call's argument, which what it is delivered to types. A re-check at a key reads the key's binding of a call's or
+  entries, and not a container held in a call's argument through literals, fields and
+  parentheses, which that delivery types: one decision
+  (`compiler/check_relate_core.vl:instDeliveryHeld`) that both the frame's list (`instAllocsOf`)
+  and the entry's name (`instAllocSiteOf`) read, so a container a bound or returned literal holds
+  is the frame's. A re-check at a key reads the key's binding of a call's or
   read's copy before it mints one of its own (`instFreshOf`). A function read
   by name as a call's argument takes a copy, which its delivery to the hole calling it pins, and
   that call binds the hole to the read's type at its copy. A key a call reaches binds that call's
@@ -99,7 +103,11 @@ define an instance.
   the binding all the same. A read an `is` test narrows records that test: at an instance
   it is the checker's then-arm decision (`isThenCase`) applied to the instance's type of the test's
   operand and the test substituted, so an enclosing test on the same place narrows first; its
-  storage there is the storage substituted (or the storage entry's binding). A node's
+  storage there is the storage substituted (or the storage entry's binding). A read with no
+  recorded test is narrowed at an instance where its own type there differs from its storage
+  there: the template's storage substituted, or for a field or element read the template leaves
+  open the slot of its object's read; an unwritten list's vacuous pass reads the list at its row
+  (`compiler/emit_elab.vl:elabNarrowTermIn`). Nothing records a narrowing per instance. A node's
   template type is the column the elaboration took, or the type a pass rewrote it to since; a
   node minted with no template carries the type its minting gave it. Where the frame leaves a
   node open, what seeded its variables there binds them: an un-annotated binding nothing reassigns,
@@ -127,8 +135,8 @@ define an instance.
   substitution (keeping the binding at its hole refuses `if u is B { takeB(u) }` called with
   `B | C`), so each instance's re-check decides the test. On a hole, the test's then-face is
   derived and answered at each pin by the concrete test's rule ([`hole-infer`](../hole-infer/README.md)). Inside a declaration holding such a test,
-  or one nested in it (`compiler/check_elab_cap.vl:isTestedTyRecord`, for an `is` and a `match`
-  type arm alike), no decision the template derives from a narrowing about which arms run is the
+  or one nested in it (`compiler/check_elab_cap.vl:isTestedTyRecord`, for an `is`, a `match`
+  type arm and a record `as?` or `as!` over a hole alike), no decision the template derives from a narrowing about which arms run is the
   program's (`compiler/check_elab_cap.vl:templateDecidesLiveness`): no arm is stamped dead, no
   dead-test warning nor the impossible-test finding is raised, and the tested type is recorded as
   written. A node's type there is its instance's, and an instance's dead arm is folded from its
@@ -179,6 +187,9 @@ diagnostics, reported under the gate its re-check's are.
     fixes the list once every member is checked.
   - `compiler/check_relate_core.vl:instAllocSlotFor`: the one producer of an allocation's slot
     variable, per entry and slot; `instAllocSiteOf` names the entry and frame from the node.
+  - `compiler/check_relate_core.vl:instDeliveryHeld`: the one decision that a container held in a
+    call's argument is typed by its delivery; `instAllocsOf` and `instAllocSiteOf` read it (a bare
+    argument: `instArgBare`, gap below).
   - `compiler/check_calls.vl:settleHeldPins`: a call that holds a per-binding list for its type
     parameter binds that parameter to the list's slot variable, which each key answers.
   - `compiler/check_assignable.vl:instKeyEntryTy`: an entry's type at a re-check, the key's
@@ -255,17 +266,22 @@ diagnostics, reported under the gate its re-check's are.
     constraints the body records on `$E`; `storageHolderSlot`: a holder slot minted at the bound.
   - `compiler/check_assignable.vl:storePinTy`: an open slot's pin from a store (`storageHolderSlot`,
     then `cnhPinTy`).
+  - `compiler/check_narrow_flow.vl:noteNarrowedRead`: a narrowed read's template storage and arm
+    (`narrowedFromTyOf`, `narrowedArmTyOf`), written by the template's check alone; two emit
+    rewrites copy them to a read they mint (`narrowedFromTyCarry` from
+    `compiler/emit_rewrite.vl:drwNarrowedClone`, `narrowedFromTyCopy` from
+    `compiler/emit_mono.vl:monoExprRemake`).
   - `compiler/check_node_tys.vl:narrowedTestOf` (written by `compiler/check_narrow_flow.vl:noteNarrowedRead`
     from the test `collectThenNarrowsRaw` last narrowed the place by) and
     `compiler/check_narrow_flow.vl:isThenCase`, the then-arm decision the checker's flow and the
     instance share: a narrowed read's term.
   - `compiler/emit_elab.vl:elabIsReadAt`: a narrowed read's arm and storage at an instance; read by
-    `elabNodeTyAt`,
-    `compiler/emit_local_scope.vl:narrowedArmTyAt` (not yet `readNarrowedStoreAt` or
-    `narrowedStructArmVi`, gap below), and graded by the census
-    (`compiler/inst_ty_census.vl:tcGrade`).
-  - `compiler/check_elab_cap.vl:isTestedTyRecord`: a test decided per instance, for an `is` and
-    a `match` type arm, flagging its declaration and recording the tested type as written.
+    `elabNodeTyAt` and, through `compiler/emit_elab.vl:elabNarrowTermIn`, by `readNarrowedStoreAt`,
+    `compiler/emit_local_scope.vl:narrowedArmTyAt`, `narrowedStructArmVi` and mono's walk
+    (`elabWalkNarrowedTy`), and graded by the census (`compiler/inst_ty_census.vl:tcGrade`).
+  - `compiler/check_elab_cap.vl:isTestedTyRecord`: a test decided per instance, for an `is`, a
+    `match` type arm and a record cast over a hole, flagging its declaration and recording the
+    tested type as written.
 - **Readers** (consume it):
   - `compiler/check_relate_core.vl:substTyDeep`: an allocation entry, through `instAllocName`,
     and a slot variable, through its entry's binding (`instAllocSlotSubst`).
@@ -425,6 +441,11 @@ instance's (legacy below); its open work list is
   value (`[app(ret, h)].filter((o) => o[0] == o[0])`, and `.some` and `.find`) is refused at
   check: the lambda's result is not inferred (`cannot infer a return type`), where the emitter
   refused it before. Removed when the lambda's result is read at each key.
+- A container that is itself a call's argument is an entry of the frame's list, so the call's own
+  copy solves it (`a.push([])` then `a[0].push(x)`), but is no per-binding site: it mints no slot
+  variable, and the delivery types it (`compiler/check_relate_core.vl:instArgBare`), because a
+  call through a value (`a([])` then a write of the result) reads the parameter's row. Removed when
+  the call's copy of a value-call's parameter is pinned by the result's writes.
 - A literal no item of which fixes its type (an empty list, or a list or record holding only such
   literals) is read at the arm of its delivered type that fits it ahead of its template type,
   because the check closes the template at one call's pin (`compiler/emit_elab.vl:elabTplTyAt`).
@@ -466,8 +487,6 @@ instance's (legacy below); its open work list is
 - A node read (`elabTplTyAt`) substitutes with `elabSubstOpen`, without the off-chain test stamps
   apply (`instTyHoldsAlloc`), so a node holding an allocation of a frame off the key's chain reads
   at its default. Removed when the node read applies the same test.
-- An allocation written directly in a record literal (`{ xs: [] }`) stays the template's
-  (`recordHeldInto`) until record literals build at `tyAt(node, inst)`.
 - A callee body not yet typed when another body first calls it gets no copy at that call. An
   allocation's copy is pinned only by a write, a builtin method's argument or a call's argument. A
   function read by name anywhere but a call's argument (a `const` alias, a list element, a record
@@ -486,18 +505,11 @@ instance's (legacy below); its open work list is
   call's key substitutes its enclosing instance's allocation entries.
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
   `==` or `!=` test, a `match` arm, a write's re-narrowing or a list-union rewrite types is read by
-  substitution of its arm (over a hole, the `HD_GNOT` remainder) or, at a storage entry, at the
+  substitution of its storage and its own type (over a hole, the `HD_GNOT` remainder) or, at a storage entry, at the
   meet of the binding and the arm (`elabRepReadTy`); where the instance narrows otherwise, the
   read is open or differs (census group C7). A test whose operand an instance types with no fact
   (an `else` remainder) takes the read's storage. Removed when each narrowing records its term as
   the `is` test does.
-- `narrowedArmTyAt` falls back to the elaboration's re-check bank (`elabNarrowArmAt`) for a read
-  with no recorded test; removed with the previous gap. `readNarrowedStoreAt` and
-  `compiler/emit_local_scope.vl:narrowedStructArmVi` still read the bank (`elabNarrowedFromAt`) for
-  every read: over a `const` bound to a field of a hole (`const h = z.h; if h is A { h.v }`) and
-  over a union holding a function arm (`a is (x: i32) => i32`), the bank records the read
-  unnarrowed where `elabIsReadAt` gives the arm out of the union, and reading the latter refuses the
-  read. Removed when the two agree.
 - An unwritten list's vacuous pass of a list test (`isThenCase`'s open row) reads the template's
   arm, not the list's own row: a `for`'s variable over the read keeps the template's element
   type (an element or field read follows the read), and only the read itself would move. A slot
@@ -566,7 +578,21 @@ instance's (legacy below); its open work list is
   `compiler/emit_classify.vl:readTypeVerdictGo`); where the instance recorded none, or a pass
   retyped the node since, the read takes substitution as master's reader takes the column. A reader
   of the template's stamp or column that bypasses `nodeRepTyAt` and `nodeTyAt` (`nodeRepTyIxOf`,
-  `nodeTyIxOf`, `fnInferredRetTy`) still reads the template there. Removed by INST I3.
+  `nodeTyIxOf`, `fnInferredRetTy`) still reads the template there. A name read's narrowing there
+  is likewise its record against its binding's (`compiler/emit_elab.vl:elabNarrowByDeclIn`); a
+  field read there takes the term while its type takes the record. Removed when a test decided per
+  instance records its then-face as a term (`narrowedTestOf`) for the binding's reads, evaluated by
+  `isThenCase` at the instance as `elabIsReadAt` is.
+- A name read the template records as unnarrowed, which a pass then minted or retyped narrower
+  than its binding (a union rewrite's receiver read in mono's clone of a declared generic), is
+  narrowed at an instance where its type there differs from its binding's
+  (`compiler/emit_elab.vl:elabNarrowByDeclIn`): a reader deciding from two columns what
+  `noteNarrowedRead` records. Removed when the pass that mints or retypes a read records its
+  narrowing (`narrowedFromTySet`).
+- A field or element read whose storage the instance cannot name reads unnarrowed where its arm is
+  dead at the instance, or its object's read there is known and names no such slot (a `.length`);
+  any other such read is refused (`compiler/emit_elab.vl:elabNarrowTermIn`). A template narrowing over
+  no variable or hole is every instance's, outside a storage entry.
 - A `match` type arm's binding in a declaration holding a test decided per instance is read at the
   type as written, where an `is` keeps the binding: a `match u { B => ... }` on a hole `u` called
   with an `A` traps on the branch and prints a wrong value on master.
