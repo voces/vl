@@ -576,14 +576,26 @@ instance's (legacy below); its open work list is
 - A declaration holding a test decided per instance raises no dead-test warning, nor the
   impossible-test finding, for any test in it, a closed operand's included; a test checked before
   the flagging one is still decided by the template. Removed with the legacy reader below.
-- Legacy: in a test decided per instance a hole function's frame read in mono's clone
-  (`compiler/inst_ty.vl:instTyIn`) is the clone's re-check of the body, removed with the clone. A
-  reader of the template's stamp or column that bypasses `nodeRepTyAt` and
+- Legacy: in a test decided per instance a node's type is its instance's re-check record
+  (`compiler/emit_elab.vl:elabRecordDecides`, `compiler/emit_ty_canon.vl:nodeTyInOf` through
+  `compiler/inst_tpl_answers.vl:tplTyAnswers`,
+  `compiler/emit_classify.vl:readTypeVerdictGo`); where the instance recorded none, or a pass
+  retyped the node since, the read takes substitution as master's reader takes the column. A
+  hole function's frame read in mono's clone (`compiler/inst_ty.vl:instTyIn`) is the clone's
+  re-check of the body. A reader of the template's stamp or column that bypasses `nodeRepTyAt` and
   `nodeTyAt` (`nodeRepTyIxOf`, `nodeTyIxOf`, `fnInferredRetTy`) still reads the template there. A
   name read's narrowing there is its record against its binding's
   (`compiler/emit_elab.vl:elabNarrowByDeclIn`), which a record `as?` or `as!` over an open operand
-  still needs: its value-fit rewrite (`compiler/check_operators.vl:castFitAt`) is decided by the
-  instance's re-check alone, and records no term. Removed when the cast's rewrite records its test as the `is` does.
+  also needs: its value-fit rewrite (`compiler/check_operators.vl:castFitAt`) is decided by the
+  instance's re-check alone, and records no term. A record `is` on a hole records its then-face as
+  the read's test, so the term is in place; the record is still read because a read at the
+  instance's slot is delivered unconverted into a place typed at the template's union. Removed
+  when delivery converts a read from the slot it is built at, and the cast's rewrite records its
+  test as the `is` does; the clone's read with the clone.
+- A narrowed read of an un-annotated binding stored at its initializer's slot is typed at the
+  template's narrowing, not met with that slot as a storage entry's binding is (`elabRepBindAt`'s
+  `gen`); its `is` storage is the slot, so an arm the slot excludes is refused (`narrowed read`).
+  Removed with the delivery step above.
 - A name read the template records as unnarrowed, which a pass then minted or retyped narrower
   than its binding (a union rewrite's receiver read in mono's clone of a declared generic), is
   narrowed at an instance where its type there differs from its binding's
