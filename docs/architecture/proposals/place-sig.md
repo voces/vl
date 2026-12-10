@@ -185,14 +185,20 @@ producer, because a type-fitting set beside it for effects would be a second pro
    has one type. It does so where a write through a place that may hold two or more containers
    reaches one (the alias a binding's own write scan cannot give to one container), or where the
    callee's pin widened the pass's set; elsewhere the containers' types already hold the read's
-   set. An annotated binding's initialiser is stored at the annotation's type and takes no pin.
-   Where an aliased write reaches a callee's
-   container, the elaboration's callee rungs (`compiler/elab_reads.vl:elabReadFns`) read the pin,
-   not the literal's element. The pins live in a side table of member declarations
+   set. That choice between `setOf` and the binding's own write scan, and the callee rungs' below,
+   go when the write scan's co-producers (`cwSlotWrittenValues`, the `holeSlot*` lifts) are
+   deleted. An annotated binding's initialiser is stored at the annotation's type and takes no
+   pin. Where an aliased write reaches a callee's container, the elaboration's callee rungs
+   (`compiler/elab_reads.vl:elabReadFns`) read the pin, not the literal's element. An open callee
+   is keyed at its call's own signature, where each member is instanced, only where the set
+   decision found no split and the call's result is no union or nullable
+   (`compiler/check_elab_cap.vl:fnTagSiteKeyed`); that shape test stands in for a split the
+   decision does not record, and goes with the call-result reader. The pins live in a side table of member declarations
    (`compiler/check_set_pins.vl`), never in the tree and never as a type, and the checker's
    writers of a node's type apply them (`compiler/check_elab_cap.vl:setPinApply`). A pin moves the
    members of a set the pass typed and never makes a set of a function type that carries none,
-   since an instance types a callee at the call's closed signature as a plain function. A member
+   since an instance types a callee at the call's closed signature as a plain function. A pin is
+   rewritten only with a superset, since it unions the pass's set. A member
    whose annotated parameter cannot take the call's argument refuses the call, judged at each
    closed instance whose set holds two or more functions, at that instance's argument types
    (`psArgMisfits`, T9.14's one owner); a set of one is the call's own callee, which the
@@ -207,8 +213,11 @@ producer, because a type-fitting set beside it for effects would be a second pro
    which a pin does not reach; and a binding of named functions read by name is not pinned, so it
    keeps the pass's set, which follows the order of its assignments where T9.14 counts each,
    because a set call whose member takes a function argument has no emit route yet; and a value
-   join (`??`, `||`, a valued `if` or `match`) as a callee keeps the pass's join of its operands,
-   because the map read and `??` lowering deliver no function set into a wider one (FNREP). The
+   join (`??`, `||`, a valued `if` or `match`) as a callee takes no pin of its own and keeps the
+   pass's join of its operands, though the containers its operands read are pinned, because the
+   map read and `??` lowering deliver no function set into a wider one (FNREP). The judge
+   phase's budget refuses where one more round would still move a pin, naming the node
+   (`placeSigJudgeUnsettled`). The
    walk gives no place to a value whose checked type holds no function and no open part
    (`psInert`): no move through it can carry a member or a container that holds one, so every set
    is the same and the walk's size follows the function-holding values, not the program. The slot and `let` judges switch only after steps 2 and 3, since a judge

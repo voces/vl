@@ -108,6 +108,7 @@ import {
   setCallRefusalNote,
   setCallRefusalReset,
   substTyDeepUnbanked,
+  tErr,
 } from "./check_relate_core"
 import { parenPeelIx } from "./check_places"
 import {
@@ -1930,27 +1931,29 @@ export function placeSigJudgeSets(): i32 {
       // The known members: an opaque supplier neither cancels the pin nor joins it.
       const ms = psUnionTyMembers(psCallMembers(c), ct)
       // A binding of named functions read by name keeps the pass's set, which its assignments
-      // narrow in order, and a join keeps the pass's join of its operands (gaps, on the page).
-      const byName = psReadsBinding(cx) || psJoinCallee(cx)
-      if !byName
+      // narrow in order, and a join keeps the pass's join of its operands (gaps, on the page);
+      // either takes no callee pin, but the containers it reads are pinned as any callee's are.
+      const keep = psReadsBinding(cx) || psJoinCallee(cx)
+      if !keep
         && ms.length > 0
         && fnTagSetOfTy(ct) >= 0
         && setPinPut(cx, ms)
         && !setPinHolds(ct, ms) {
         wrote = wrote + 1
+        psMovedAt = cx
       }
       // A callee typed at one function (an instance's) still reads its containers' slots.
       // Only where a write through an alias of two or more containers reaches one the read
       // reads, which the binding's own write scan cannot give to one container, or where the
       // pin widened the callee: otherwise the containers' types already hold the read's set.
-      if !byName && (ms.length > 1 || fnTagSetOfTy(ct) >= 0) {
+      if ms.length > 1 || fnTagSetOfTy(ct) >= 0 {
         const ol: i32[] = []
         const op: string[] = []
         const os: i32[][] = []
         const aliased = psPinReaching(c, ms, ol, op, os)
         if aliased { setPinMarkWritten(cx) }
         // Or where the callee's pin widened the set the pass typed it at.
-        if aliased || fnTagSetOfTy(ct) >= 0 && !setPinHolds(ct, ms) {
+        if aliased || !keep && fnTagSetOfTy(ct) >= 0 && !setPinHolds(ct, ms) {
           let k = 0
           while k < ol.length {
             psLitPinAdd(ol[k], op[k], os[k], lits, litPaths, litSets)
@@ -1978,6 +1981,19 @@ export function placeSigJudgeSets(): i32 {
   psArgMisfits()
   psImportWrites()
   return wrote
+}
+
+// The last node a `judge` round's pin moved.
+let psMovedAt = -1
+
+// After the `judge` phase's budget: refuses where one more round would still move a pin, naming
+// the node, rather than build the program at a set narrower than `setOf`.
+export function placeSigJudgeUnsettled() {
+  psMovedAt = -1
+  if placeSigJudgeSets() > 0 && psMovedAt >= 0 {
+    tErr("the functions this value may hold are still being worked out after the check's rounds; annotate its type", psMovedAt)
+  }
+  return 0
 }
 
 // Notes each write from another module into a container's slot of a function outside the set
