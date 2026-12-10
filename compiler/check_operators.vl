@@ -3025,6 +3025,8 @@ export function checkCastNode(n: AsExpr, ix: i32) {
       // So is a cast to any other type: whether the pin holds it is asked at the pin, and at
       // the instance's re-check, as `is` over the hole is (D18099).
       if n.asMode != "wrap" && !isNumericPrimTy(target) {
+        const ot = castOpenAt(n, ix, target)
+        if ot != -1 { return ot }
         return if n.asMode == "null" { mkNullableTy(target) } else { target }
       }
     }
@@ -3147,6 +3149,8 @@ function checkCastUnionArm(
     // parameter and re-asked there, as over a bare one (D2906).
     if unionHasDeclaredParam(argT.uMembers) {
       noteBinCstrAt(argU, OP_AS, target, ix, -1)
+      const ot = castOpenAt(n, ix, target)
+      if ot != -1 { return ot }
       if n.asMode == "null" { return mkNullableTy(target) }
       return target
     }
@@ -3292,23 +3296,37 @@ function castFitAt(n: AsExpr, ix: i32, argU: i32, arm: i32, target: i32): i32 {
   // The operand's own type spells where the cast's flattened union may not.
   const recvTy = if luTs(argU) >= 0 { argU } else { nodeTyIxOf(n.asObj) }
   if luTs(recvTy) < 0 || luTs(arm) < 0 || luTs(target) < 0 { return -1 }
+  return castTestAt(n, ix, recvTy, arm, target)
+}
+
+// `x as? B` or `x as! B` over an operand an instance types (a hole, a type parameter, a union
+// holding one), rewritten to its test as `castFitAt` writes it, the hit being the operand the
+// test narrows: each instance then decides it as it decides `is` (E8.6). -1 where it stays a cast.
+function castOpenAt(n: AsExpr, ix: i32, target: i32): i32 {
+  if n.asMode != "null" && n.asMode != "trap" { return -1 }
+  if inferQuiet || luTs(target) < 0 { return -1 }
+  return castTestAt(n, ix, -1, -1, target)
+}
+
+// The test cast `n` is rewritten to: its operand bound at `recvTy` (-1: as it is typed), tested
+// for `target`, the hit held at `arm` (-1: the operand as the test narrows it).
+function castTestAt(
+  n: AsExpr,
+  ix: i32,
+  recvTy: i32,
+  arm: i32,
+  target: i32,
+): i32 {
   const pos = n.pos
   // The operand is bound once first, so the test narrows that binding and not the operand's own
   // name, which a later cast reads at its declared type (D16322).
   const recv = luDecl("const", "$rc" + i32ToStr(ix), recvTy, n.asObj, ix, pos)
   // The hit is delivered through a binding at the arm, which unboxes it.
-  const hit = luDecl(
-    "const",
-    "$rh" + i32ToStr(ix),
-    arm,
-    luRef(recv, ix, pos),
-    ix,
-    pos,
-  )
+  const hit = if arm < 0 { recv } else { luDecl("const", "$rh" + i32ToStr(ix), arm, luRef(recv, ix, pos), ix, pos) }
   // A record cast to one it narrows is its own hit, bound before the test narrows the operand.
-  const own = arm == recvTy
+  const own = arm >= 0 && arm == recvTy
   const thenStmts: i32[] = []
-  if !own { thenStmts.push(hit) }
+  if !own && arm >= 0 { thenStmts.push(hit) }
   thenStmts.push(luRef(hit, ix, pos))
   const why: i32[] = []
   why.push(
