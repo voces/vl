@@ -86,9 +86,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain.
   - `compiler/emit_capture_frames.vl:scopeTyAt` (and `nodeTyAt`): the one node-type reader the IR
     builder, the route classifiers and the decision's own checks share. In a keyed unit it answers
-    the decided storage first (`decidedTyAt`): the parameter table, then the decided-node table by
+    the decided storage first (`compiler/fnrep_decided.vl:fnrepDecidedTyAt`): the parameter table, then the decided-node table by
     the node's source (`idCanon`); the frame's type only where neither decided the node.
-  - `compiler/fnrep_state.vl:fnrepParamTyOf`, through `compiler/fnrep_param_decl.vl:fnrepParamDeclTy`:
+  - `compiler/fnrep_state.vl:fnrepParamTyOf`, through `compiler/fnrep_decided.vl:fnrepParamDeclTy`:
     the IR builder's parameter type (`compiler/ir_build.vl:paramCheckedTy`) and the type of its reads
     in a keyed unit (`compiler/ir_build.vl:decidedLetReadTy`), on the callee's side and at each
     caller; `compiler/ir_fnrep.vl:readersAgree` reads the same, so for those nodes it confirms the
