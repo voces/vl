@@ -98,13 +98,14 @@ import {
   ikSlotArgs,
 } from "./check_inst_keys"
 import { nodeTyIxOf, nodeTyPinInstall } from "./check_node_tys"
-import { holeSetArgRefuse, holeSetArgReset, substTyDeepUnbanked } from "./check_relate_core"
+import { holeSetArgNote, holeSetArgRefuse, holeSetArgReset, substTyDeepUnbanked } from "./check_relate_core"
 import { parenPeelIx } from "./check_places"
 import {
   CW_FR_MOD,
   cwBuildFrames,
   cwEnclosingFnOf,
   cwFrameOf,
+  cwPathFnTargets,
   fnDeclIx,
   ikGeneric,
 } from "./check_write_scan"
@@ -181,6 +182,11 @@ let psAccPlace: i32[] = []
 let psAccName: string[] = []
 let psAccAt: i32[] = []
 let psAccWrite: boolean[] = []
+// The node each write access writes at (-1 for a read).
+let psAccNode: i32[] = []
+// An imported binding's place, to a read of it: a write into its slots is judged against the type
+// its own module gives it (M7.1).
+let psImportRead: {[i32]: i32} = Map()
 // Slot places by container, instance and slot name; the containers handed to an unknown callee.
 let psSlots: {[string]: i32} = Map()
 let psObjSlots: {[i64]: i32[]} = Map()
@@ -298,24 +304,25 @@ function psSlot(o: i32, oi: i32, k: string): i32 {
 function psKidOf(p: i32, k: string): i32 {
   if p < 0 { return -1 }
   const q = pcNewPlace(PS)
-  psAccess(p, k, q, false)
+  psAccess(p, k, q, false, -1)
   return q
 }
 
 // A write into slot `k` of whatever container the value at `p` holds: a fresh place that moves into
 // each such slot.
-function psKidWrite(p: i32, k: string): i32 {
+function psKidWrite(p: i32, k: string, at: i32): i32 {
   if p < 0 { return -1 }
   const q = pcNewPlace(PS)
-  psAccess(p, k, q, true)
+  psAccess(p, k, q, true, at)
   return q
 }
 
-function psAccess(p: i32, k: string, q: i32, write: boolean) {
+function psAccess(p: i32, k: string, q: i32, write: boolean, at: i32) {
   psAccPlace.push(p)
   psAccName.push(k)
   psAccAt.push(q)
   psAccWrite.push(write)
+  psAccNode.push(at)
   return 0
 }
 
@@ -801,14 +808,14 @@ function psLval(e: i32, inst: i32, cur: i32): i32 {
   if n is Ident { return psIdent(e, inst) }
   if n is Paren { return psLval(n.parInner, inst, cur) }
   if n is Member {
-    return psKidWrite(psVal(n.memObj, inst, cur), "f:" + n.memProp)
+    return psKidWrite(psVal(n.memObj, inst, cur), "f:" + n.memProp, e)
   }
   if n is OptMember {
-    return psKidWrite(psVal(n.omObj, inst, cur), "f:" + n.omProp)
+    return psKidWrite(psVal(n.omObj, inst, cur), "f:" + n.omProp, e)
   }
   if n is Index {
     psVal(n.idxIndex, inst, cur)
-    return psKidWrite(psVal(n.idxArr, inst, cur), "[]")
+    return psKidWrite(psVal(n.idxArr, inst, cur), "[]", e)
   }
   return psVal(e, inst, cur)
 }
@@ -831,7 +838,10 @@ function psIdent(e: i32, inst: i32): i32 {
     return p
   }
   const p = psPlace(PS_BIND, d, psDeclInst(d, inst))
-  if ufcsModOfNode(d) != ufcsModOfNode(e) { psOpaqueAt(p, "boundary") }
+  if ufcsModOfNode(d) != ufcsModOfNode(e) {
+    psOpaqueAt(p, "boundary")
+    psImportRead[p] = e
+  }
   return p
 }
 
@@ -1160,7 +1170,7 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   let i = 0
   while i < vs.length {
     if i < params.length && psIsElem(params[i], elTy) {
-      psMove(psKidWrite(recv, "[]"), vs[i])
+      psMove(psKidWrite(recv, "[]", e), vs[i])
     } else {
       psEscapeAt(vs[i], "builtin-unsigned")
     }
@@ -1283,6 +1293,8 @@ function psBuild() {
   psAccName = []
   psAccAt = []
   psAccWrite = []
+  psAccNode = []
+  psImportRead = Map()
   psSlots = Map()
   psObjSlots = Map()
   psObjEscaped = Map()
@@ -1879,7 +1891,61 @@ export function placeSigJudgeSets(): i32 {
   // A node's type reads its pin only once some pin exists.
   if setPinAny { nodeTyPinInstall(setPinApply) }
   psArgMisfits()
+  psImportWrites()
   return wrote
+}
+
+// Notes each write into a slot of an imported binding of a function outside the set the
+// exporter's own type gives that slot: an export's type comes from its own module (M7.1).
+function psImportWrites() {
+  let j = 0
+  while j < psAccPlace.length {
+    const r = psImportRead[psAccPlace[j]] ?? -1
+    if psAccWrite[j] && r >= 0 && psAccNode[j] >= 0 {
+      const k = psAccName[j]
+      const path: string[] = [if k == "[]" { "[]" } else { k.slice(2, k.length) }]
+      // What the exporter's own module stores there, which an importer's write never joins.
+      const have = cwPathFnTargets(identDeclOf(r), path)
+      if have.length > 0 && have[0] >= 0 {
+        for m in setOf(psAccAt[j]) {
+          if m >= 0 && nodeAt(m) is FuncDecl && !psHasI(have, m) {
+            holeSetArgNote(
+              psAccNode[j],
+              m,
+              "cannot write "
+                + psMemberSpelling(m)
+                + " into an element of the imported '"
+                + psIdentName(r)
+                + "': an export's type comes from its own module, where it holds "
+                + psMembersSpelling(have),
+            )
+          }
+        }
+      }
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+// `name` for a named function, "a lambda" for a lambda.
+function psMemberSpelling(m: i32): string {
+  const f = nodeAt(m)
+  if f is FuncDecl && f.fnName != "" && !fnNameIsLambda(f.fnName) { return "'" + f.fnName + "'" }
+  return "a lambda"
+}
+
+function psMembersSpelling(ms: i32[]): string {
+  let out = ""
+  for m in ms {
+    out = out + (if out == "" { "" } else { ", " }) + psMemberSpelling(m)
+  }
+  return out
+}
+
+function psIdentName(e: i32): string {
+  const n = nodeAt(e)
+  return if n is Ident { n.identName } else { "" }
 }
 
 // Notes each call through a value where a member `setOf` gives it in a closed instance cannot
