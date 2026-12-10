@@ -16,11 +16,11 @@ Switching the tail of `elabOneAt` off the re-check (the body's call rows and cal
 430 regress classes, all loud: 303 "records no reach", 79 "unsupported argument type", 27 "a
 generic function taken as a value reaches no call". Substituting the template's by-name rows,
 with the re-check's rows dropped, loses the cases below. So the switch waits on the steps that
-close them (coordinator ruling 2026-12-10, 07:55Z). Order:
-1. PR-literal;
-2. the shadowed-name substitution fix;
-3. value calls;
-4. the by-name switch.
+close them. The first plan (coordinator ruling 2026-12-10, 07:55Z) ordered PR-literal, then the
+shadowed-name fix, then value calls, then the switch. Measuring PR-literal showed that the
+literal blocker is not a substitution gap (below), so the steps are one per-frame call solve
+(coordinator ruling 2026-12-10, 09:15Z, option (a)), which also completes L2 S4's literal and
+arrow bounds per frame key.
 
 ## The switch's acceptance set
 
@@ -29,7 +29,7 @@ not on regress alone: regress grades each cell in its own process and missed blo
 
 1. **A literal's width per caller through a hole forwarder** (`HD_LITW`). The template row binds
    the literal's default width; the re-check binds each caller's delivered width (`holeLitPin`).
-   Closed by PR-literal (L2 §3.3). Cells:
+   Closed by the per-frame call solve. Cells:
    - `functions/hole-leaf-literal-through-forwarder-instances-swapped.vl` (an invalid module under
      the template row);
    - `functions/hole-leaf-literal-through-forwarder.vl`;
@@ -82,3 +82,52 @@ By-name rows otherwise agree.
 `elabTplTyAtIn(ix, k, -1)`, with no emitted function, reaches readers that index by `fnIx`. It
 trapped `vl check --batch` over the whole corpus (exit 70, 2,679 corpus failures from one batch),
 while each file checked alone passed.
+
+## The literal blocker is a call solve, not a substitution
+
+A probe of each binding on `claude/i3-switch-harness` (the producer on master, the template row
+forced) shows the template does not hold the per-instance width at all:
+- `three(h) { return apply(h, 3) }` at `h = (x: f32) => x`: the template row binds
+  `?apply.1 = i32`, the literal's default, closed. The re-check binds `f32`.
+- `outerA(h, v) { return fwdA(h, 3, [[v]]) }`: the template row binds `?fwdA.2 = _[][]`, which is
+  `i32[][]` at the key; the re-check binds `f64[][]`, the type `g(x, y)` delivers `y` to in `nest`.
+
+Neither reading the argument's type at the key (`elabTplTyAtIn(arg, k, -1)`, the literal's
+delivered-width path) nor rebinding through a hole's link (`linkedHoleTyAt` under the row's own
+bindings) moves them: the holes have no link, since a link records a lambda parameter's
+destination, not a callee's demand.
+
+The binding is the callee's demand on the argument, given the call's other bindings at the
+instance: `?apply.1` is the parameter type of `?apply.0` because `apply`'s body calls `h(v)`. The
+instance's check gets it by checking the call at the instance, whose interface solve
+(`compiler/check_assignable.vl:ifaceSolveAt`) adopts the literal. The template's arrow rows
+(`compiler/check_arrow.vl`) hold the same fact solved once, per outer call, not per frame key.
+
+## The per-frame call solve (design, for review)
+
+At frame key `k`, each call by name in `ekDecl[k]`'s own body (a nested declaration's calls are
+its own keys': blocker 2) gets its row from one producer, `inst_frame_keys.vl:instFrameSolve(c, k)`:
+1. The arguments' types at `k`, by the key-only type read (`elabTplTyAtIn(arg, k, -1)`). A literal
+   argument no item fixes stays at its literal-bound hole, not its default.
+2. `bindGenWalk` of the callee's parameter types against them: the declared type parameters and
+   the callee's parameter holes.
+3. The callee's interface bounds re-asked under that binding (`ifaceSolveAt`, the arg, adopt and
+   arrow steps), in a frame-solve mode: no diagnostic and no pin of a template node. A literal
+   bound settles at the parameter its hole call delivers to, and an arrow bound closes a hole
+   function argument at the shape the callee calls it at (blocker 3). The solve's adoption is the
+   row's only writer.
+4. The row closes, or the call is not keyed at `k` and the reach stays open, which is loud.
+
+It replaces the tail of `elabOneAt` for calls by name (the re-check's `elabCallIx/N/T/D` rows) and
+the open-arrow residue. Dead arms (blocker 4) are skipped by `isThenCase` at `k` on the arm's
+test, not by `elabDeadKs`.
+
+Split:
+- **PR-a:** the key-only type read made safe. Its cell is the `vl check --batch` trap: the read,
+  added to the by-name row, traps a whole-corpus batch while every file alone passes.
+- **PR-b:** the solve and the switch, with the acceptance set above.
+
+Open for the design review: whether `ifaceSolveAt` can run outside a call's check (its rules read
+argument nodes' template types and write pins) or needs a key-parameterised entry, and which of
+the instance check's other binding writers (`instGenFnHolePins`, `pinHoleLambdaVals`,
+`instAllocBound`, `elabCallBindSet`) the solve must also take.
