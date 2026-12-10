@@ -3171,6 +3171,8 @@ function checkCastUnionArm(
     // A record target one member may fit by its fields' values casts as `is` tests (D4087).
     const pf = castPartFitAt(n, ix, argU, target)
     if pf != -1 { return pf }
+    const ut = castUnionTargetAt(n, ix, argU, target)
+    if ut != -1 { return ut }
     // A gradual union's parameter may hold the target at a pin: the cast is parked on the
     // parameter and re-asked there, as over a bare one (D2906).
     if unionHasDeclaredParam(argT.uMembers) {
@@ -3320,24 +3322,83 @@ function castFitAt(n: AsExpr, ix: i32, argU: i32, arm: i32, target: i32): i32 {
   // The operand's own type spells where the cast's flattened union may not.
   const recvTy = if luTs(argU) >= 0 { argU } else { nodeTyIxOf(n.asObj) }
   if luTs(recvTy) < 0 || luTs(arm) < 0 || luTs(target) < 0 { return -1 }
+  return castTestAt(n, ix, recvTy, [arm], [target])
+}
+
+// `x as? (B | C)` or its `as!` over an annotated union `argU` that does not name the target's
+// members: each target member is tested as the cast to it alone is, first to last, and the cast
+// is refused where one member's cast alone would be (E8.6). -1 over an operand an instance types,
+// which each instance answers.
+function castUnionTargetAt(n: AsExpr, ix: i32, argU: i32, target: i32): i32 {
+  if n.asMode != "null" && n.asMode != "trap" { return -1 }
+  if elabCapLive() || tyHasTyVar(argU) || tyHasInferHole(argU) { return -1 }
+  const tms = tyTestMembers(target)
+  if tms.length < 2 { return -1 }
+  const argT = tyAt(argU)
+  const arms: i32[] = []
+  for m in tms {
+    if m == TY_NULL { return -1 }
+    const arm = castMemberArm(argU, m)
+    // The union is refused where a cast to one member alone is (E8.6).
+    if arm < 0 {
+      tErr(
+        "`as "
+          + n.asTy
+          + "` names "
+          + tyToStr(m)
+          + ", which is not a member of "
+          + tyToStr(argU)
+          + " and which no member of it can hold",
+        ix,
+      )
+      return TY_ERR
+    }
+    // A member the operand names is handed over as it is, which a wider-writing member refuses.
+    const named = tyTestMeet(argU, m) >= 0 || tyTestNamesMembers(argU, m)
+    if named && argT is TyUnion && castRecWiderMember(argT.uMembers, m) >= 0 {
+      return -1
+    }
+    arms.push(arm)
+  }
+  if inferQuiet {
+    const hit = tyOfMembers(arms)
+    return if n.asMode == "null" { mkNullableTy(hit) } else { hit }
+  }
+  const recvTy = if luTs(argU) >= 0 { argU } else { nodeTyIxOf(n.asObj) }
+  if luTs(recvTy) < 0 { return -1 }
+  for a in arms {
+    if luTs(a) < 0 { return -1 }
+  }
+  for t in tms {
+    if luTs(t) < 0 { return -1 }
+  }
+  return castTestAt(n, ix, recvTy, arms, tms)
+}
+
+// What a hit of the cast of `argU` to the one type `m` is held as: the members `m` names, the
+// record member that fits it by its fields' values, a literal set; -1 for none.
+function castMemberArm(argU: i32, m: i32): i32 {
+  const meet = tyTestMeet(argU, m)
+  if meet >= 0 { return meet }
+  if tyTestNamesMembers(argU, m) { return m }
+  const pa = recPartFitArm(argU, m)
+  if pa >= 0 && recSameNames(pa, m) { return pa }
+  return castLitSetArm(argU, m)
+}
+
+// The test cast `n` is rewritten to: its operand bound at `recvTy`, tested for each of `targets`
+// in turn, a hit held at its entry of `arms`.
+function castTestAt(
+  n: AsExpr,
+  ix: i32,
+  recvTy: i32,
+  arms: i32[],
+  targets: i32[],
+): i32 {
   const pos = n.pos
   // The operand is bound once first, so the test narrows that binding and not the operand's own
   // name, which a later cast reads at its declared type (D16322).
   const recv = luDecl("const", "$rc" + i32ToStr(ix), recvTy, n.asObj, ix, pos)
-  // The hit is delivered through a binding at the arm, which unboxes it.
-  const hit = luDecl(
-    "const",
-    "$rh" + i32ToStr(ix),
-    arm,
-    luRef(recv, ix, pos),
-    ix,
-    pos,
-  )
-  // A record cast to one it narrows is its own hit, bound before the test narrows the operand.
-  const own = arm == recvTy
-  const thenStmts: i32[] = []
-  if !own { thenStmts.push(hit) }
-  thenStmts.push(luRef(hit, ix, pos))
   const why: i32[] = []
   why.push(
     luAt(
@@ -3355,17 +3416,32 @@ function castFitAt(n: AsExpr, ix: i32, argU: i32, arm: i32, target: i32): i32 {
     ),
   )
   const miss = if n.asMode == "null" { mkNull("null", pos) } else { mkCall(luTrap(ix, pos), why, pos) }
-  const elseStmts: i32[] = []
-  elseStmts.push(luAt(miss, ix))
-  const test = luTyTest(luRef(recv, ix, pos), target, ix, pos)
-  const thenB = luAt(mkBlock(thenStmts, pos), ix)
-  const elseB = luAt(mkBlock(elseStmts, pos), ix)
-  const pick = luAt(mkIf(test, thenB, elseB, pos), ix)
-  valueIfAdd(pick)
+  // A record cast to one it narrows is its own hit, bound before the test narrows the operand.
+  const own = arms.length == 1 && arms[0] == recvTy
+  let ownHit = -1
+  let tail = luAt(miss, ix)
+  let i = arms.length - 1
+  while i >= 0 {
+    // The hit is delivered through a binding at the arm, which unboxes it.
+    const sfx = if arms.length == 1 { "" } else { "_" + i32ToStr(i) }
+    const hit = luDecl("const", "$rh" + i32ToStr(ix) + sfx, arms[i], luRef(recv, ix, pos), ix, pos)
+    if own { ownHit = hit }
+    const thenStmts: i32[] = []
+    if !own { thenStmts.push(hit) }
+    thenStmts.push(luRef(hit, ix, pos))
+    const elseStmts: i32[] = []
+    elseStmts.push(tail)
+    const test = luTyTest(luRef(recv, ix, pos), targets[i], ix, pos)
+    const thenB = luAt(mkBlock(thenStmts, pos), ix)
+    const elseB = luAt(mkBlock(elseStmts, pos), ix)
+    tail = luAt(mkIf(test, thenB, elseB, pos), ix)
+    valueIfAdd(tail)
+    i = i - 1
+  }
   const stmts: i32[] = []
   stmts.push(recv)
-  if own { stmts.push(hit) }
-  stmts.push(pick)
+  if own { stmts.push(ownHit) }
+  stmts.push(tail)
   castSiteNote(ix)
   luValueAt(ix, stmts, pos)
   return checkNodeHook(ix)

@@ -662,6 +662,48 @@ print(f(4)) // prints 4
 print(f("x")) // prints -1
 ```
 
+A cast whose target no member of the operand can hold is refused, in all three forms. A member
+holds the target when it is the target or a member of it, a record the target covers, a record
+that may fit the target by its fields' values, or a number a literal-set target may hold. A cast
+to a union target tests each member of the target as the cast to that member alone does, first
+to last: `u as? (B | C)` is `u as? B` where that hits, else `u as? C`. It is refused where the
+cast to any one of its members alone is refused.
+
+```vl
+type A = { n: i32 | string }
+type B = { n: string }
+type C = { m: i32 }
+function f(u: A | C): string {
+  const k = u as? (B | C)
+  return if k == null { "miss" } else { "hit" }
+}
+const c: C = { m: 1 }
+print(f(c)) // prints hit
+const a: A = { n: "s" }
+print(f(a)) // prints hit
+const a3: A = { n: 3 }
+print(f(a3)) // prints miss
+```
+
+```vl
+type A = { n: i32 | string }
+type B = { n: string }
+type C = { m: i32 }
+type D = { z: boolean }
+function g(u: A | C): B | D | null {
+  return u as? (B | D) // refused: `as (B|D)` names D, which is not a member of A | C
+}
+```
+
+> Status: over an operand typed by its calls (an un-annotated parameter, a type parameter), a cast
+> to a union target is decided at each instance by the target's own members, so a member that holds
+> the target only by its fields' values is refused there (D19051); and a bare `as` to a union target
+> is refused unless the operand's members include the target's (D19079).
+
+> Why: A target member means what it means written alone, so `as? (B | C)` and `as? B` then
+> `as? C` agree. A target no member can hold is a mistake in the program, an arm misspelled or
+> removed, so it is a type error at the check rather than a cast that misses on every run.
+
 A bare `u as T` over a union propagates the remainder. When the value is not a `T`, the enclosing
 function returns the operand itself, so its return type must admit the operand's other members.
 It is for errors as values: a result `T | E` unwraps to its `T` and hands an `E` to the caller,
