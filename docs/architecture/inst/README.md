@@ -521,6 +521,10 @@ instance's (legacy below); its open work list is
   the instance, not arm by arm, so where the closed record stores a field differently it is not
   built there and emit has no conversion. Removed when an instance fits a join's hole term arm by
   arm, as a join of differing arms already is.
+- A `??` is converted after its join, so its left join is stamped at the non-null destination
+  and a list join under it is not built where its arms are: `??` with a list join on its left at
+  a list of a union is refused at check or emit. Removed when `??` operands are built at the
+  destination, as the arms of an `if` or `match` are.
 - `instBoxDeliveriesAt` has the key but no frame, so a join term there reads `elabNodeTy`,
   not `elabNodeTyAt`, and an argument's parameter is not read. Removed when arm-lead runs per
   emitted frame.
