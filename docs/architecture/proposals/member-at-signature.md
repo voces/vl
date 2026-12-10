@@ -157,13 +157,12 @@ calls the walk all recorded; the gaps, each removed by the step named:
 - Where that member is not a maker's lambda (adapted at each delivery the check adapts) and its
   creation reaches the call by sites or no creation does, the build is refused at the call, after
   the decision (`compiler/ir_fnrep.vl:convRefuse`), in a class taking no entries too: at a call
-  keyed at its own signature for any member, which is step 1's signature check run in the
-  producer, so the builder writes such a call without asking whether its class will take entries;
-  at any other call only for a generic or hole member, until reach is per instance (FNREP R4),
-  since two instances sharing a call node share its class. A call keyed at its own signature in a
-  class this does not judge (below) is not refused when a member has no entry there; it meets the
-  member's own signature, and closes with FNREP R2c's list decision and FNREP R4. A class with a
-  list element place is not judged: today's list storage stores a generic at
+  keyed at its own signature for any member of its class, whatever the class's places or decision,
+  which is step 1's signature check run in the producer, so the builder writes such a call without
+  asking whether its class will take entries; at any other call only for a generic or hole member,
+  until reach is per instance (FNREP R4), since two instances sharing a call node share its class.
+  A member with no closure signature of its own is not refused at either. At any other call, a
+  class with a list element place is not judged: today's list storage stores a generic at
   the list's written element type, not at its recorded creation's; it closes with FNREP R2c. A
   class left out of the producer (unseen, met after the walk, a creation with no closure node) and
   a member with no closure signature are not refused either; they close when those calls are
