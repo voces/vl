@@ -1170,6 +1170,35 @@ export function constrainEmptyAmb(srcTy: i32, dstTy: i32, amb: i32[]) {
   return constrainEmptyD(srcTy, dstTy, 12, amb)
 }
 
+// The rows a line-up watches (a call's fresh copies, `instAllocPinFrom`), and each it reached
+// already closed at a destination that answers it another way.
+let ceCopyWatch: Map<i32, boolean> = Map()
+let ceCopyClash: i32[] = []
+
+// Watches `rows` for the line-ups until `constrainEmptyUnwatch`.
+export function constrainEmptyWatch(rows: Map<i32, boolean>) {
+  ceCopyWatch = rows
+  ceCopyClash = []
+  return 0
+}
+
+// Ends the watch; answers the watched rows a line-up reached closed at another answer.
+export function constrainEmptyUnwatch(): i32[] {
+  ceCopyWatch = Map()
+  const out = ceCopyClash
+  ceCopyClash = []
+  return out
+}
+
+// Notes watched row `src` when its closed slot `got` meets a closed destination slot `want` that is
+// another type.
+function ceCopyClashAt(src: i32, got: i32, want: i32) {
+  if ceCopyWatch.has(src) && want >= 0 && !tyHasHole(want) && !tyEq(got, want) {
+    ceCopyClash.push(src)
+  }
+  return 0
+}
+
 // The callee type parameters a call argument's open element must not be pinned to: ones no
 // argument has bound, which are the callee's and name no type at the caller (D16758). The call
 // binds each from the row once every row has settled (`settleHeldPins`).
@@ -1355,6 +1384,7 @@ function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32, amb: i32[]) {
               tyPinElem(s, tyElemOf(d))
             }
           } else {
+            if !tyElemOpen(d) { ceCopyClashAt(srcTy, tyElemOf(s), tyElemOf(d)) }
             constrainEmptyD(tyElemOf(s), tyElemOf(d), depth - 1, amb)
           }
         }
@@ -1380,6 +1410,10 @@ function constrainEmptyD(srcTy: i32, dstTy: i32, depth: i32, amb: i32[]) {
             noteHoleLink(srcTy, dstTy)
           }
           if tyKeyOpen(s) { tyPinKey(s, tyKeyOf(d)) }
+          else if !tyKeyOpen(d) { ceCopyClashAt(srcTy, tyKeyOf(s), tyKeyOf(d)) }
+          if !tyValOpen(s) && !tyValOpen(d) {
+            ceCopyClashAt(srcTy, tyValOf(s), tyValOf(d))
+          }
           if tyValOpen(s) {
             if ceHeldMap && ceHeldIn(tyValOf(d)) {
               ceHeldPin(srcTy, tyValOf(d), 0)
@@ -13204,6 +13238,12 @@ export function instCopySiteNote(c: i32, ix: i32, nm: string) {
   return 0
 }
 
+// Whether allocation entry `nm` is a frame's own (`$al.<node>`), not a copy it composes from a
+// call it makes (`instCopyName`, `$al.<call>.<node>`).
+export function allocEntryOwn(nm: string): boolean {
+  return nm.length > 4 && nm.slice(4, nm.length).indexOf(".") < 0
+}
+
 // The binding name of call or read `ix`'s copy of frame allocation entry `nm` (`$al.<node>`).
 export function instCopyName(ix: i32, nm: string): string {
   return "$al." + i32ToStr(ix) + "." + nm.slice(4, nm.length)
@@ -14881,6 +14921,8 @@ export function shiftFitWidth(lt: i32, rt: i32): i32 {
 // Restores this module's per-compile globals to their initial values, as a fresh instance
 // has them (`checkStateReset`).
 export function checkRelateCoreStateReset() {
+  ceCopyWatch = Map()
+  ceCopyClash = []
   holeBindHeld = []
   asgGuardHits = 0
   asgTopGen = -1
