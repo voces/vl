@@ -47,7 +47,15 @@ import {
   selfCallPendIx,
 } from "./check_core_state"
 import { inferQuiet } from "./check_cursor"
-import { elabFnSetsWiden, stampsStand } from "./check_elab_cap"
+import {
+  ADOPT_RET,
+  adoptEnterAt,
+  adoptEvalOn,
+  adoptLeave,
+  adoptOwnTy,
+  elabFnSetsWiden,
+  stampsStand,
+} from "./check_elab_cap"
 import { bareBraceDeliver, noteRetJoinValues } from "./check_demands"
 import { paramSolveProbe } from "./check_exp_obs"
 import { cbExpectedRetFor, lambdaBodyTail } from "./check_expected"
@@ -1474,7 +1482,7 @@ export function finishInferredReturn(
   // each tail naming the variable is delivered to it in the body's scope (D17816).
   inferred = storageVarsDeclaredIn(-1, inferred)
   ret = inferred
-  if stampsStand() { adoptRetLits(n, inferred) }
+  if stampsStand() { adoptRetLitsAt(fnIx, inferred) }
   inferRetPublish(n, fnIx, paramTys, inferred, objRetAdopted)
   retTailsWidenAdapt(n.fnBody, inferred)
   inferObservedSet(savedObserved)
@@ -1485,6 +1493,17 @@ export function finishInferredReturn(
 
 // Stamps each literal the function `n` returns, each `return` and the tail, with its inferred
 // result `ret` when that holds a record: a fresh returned value is stored as the result (D3339).
+// `adoptRetLits` for declaration `fx`: an adoption entry (`ADOPT_RET`) whose destination is the
+// declaration's result.
+export function adoptRetLitsAt(fx: i32, ret: i32) {
+  const n = if fx >= 0 && fx < P.nodes.length { nodeAt(fx) } else { null }
+  if !(n is FuncDecl) { return 0 }
+  adoptEnterAt(fx, ret, fx, ADOPT_RET, false)
+  adoptRetLits(n, ret)
+  adoptLeave()
+  return 0
+}
+
 export function adoptRetLits(n: FuncDecl, ret: i32) {
   const vals: i32[] = []
   a20RetWalk(n.fnBody, true, vals)
@@ -1496,10 +1515,12 @@ export function adoptRetLits(n: FuncDecl, ret: i32) {
     const ln = if lv >= 0 && lv < P.nodes.length { nodeAt(lv) } else { null }
     if (
       (ln is ArrayLit || ln is ObjLit)
-      && elabFnSetsWiden(nodeTyIxOf(lv), ret)
+      && elabFnSetsWiden(adoptOwnTy(lv), ret)
     ) {
       recordRepTyAdopt(v, ret)
     }
+    // An instance's evaluation of the result's adoption writes no width and queues no copy.
+    if adoptEvalOn { continue }
     numLitAdoptDeep(v, ret)
     stampNullReturn(v, ret)
     // A returned value is delivered to the inferred result, as a `let`'s initializer is to its
@@ -1588,7 +1609,7 @@ export function lamRetFreshRetype(lx: i32, own: i32, dst: i32): boolean {
   ) {
     return false
   }
-  if stampsStand() { adoptRetLits(ln, dst) }
+  if stampsStand() { adoptRetLitsAt(lx, dst) }
   // A returned null-only list is built at the bound result it is delivered to.
   for v in vals { nolNoteDelivery(v, dst) }
   return true

@@ -8,7 +8,9 @@
 instance key is the solved `TyId` vector of its declaration's variables and of its frame's open
 allocations. A narrowed read's template is a term, its storage and its test, which substitution
 evaluates by the checker's own narrowing. A call's template is a term, the result of the
-instance it reaches, which substitution evaluates through the reach.
+instance it reaches, which substitution evaluates through the reach. A literal's rep at an
+instance is a term, its adoption entry and destination, which substitution evaluates by the
+checker's own adoption rule.
 
 ## How it works
 
@@ -136,15 +138,15 @@ define an instance.
 - **A literal's build type.** The type a literal is built at, its rep, is decided by an adoption
   at its destination. The template's check records each adoption it makes outside another as a
   term: the value, the destination it was handed before any union arm is chosen, and the entry
-  that made it (a delivery's fit, a literal, a join's arm, a returned or joined `null`). An
-  instance evaluates its declaration's terms by that entry's own rule, at the destination under
-  its substitution and at its own node types (`compiler/inst_adopt.vl:instAdoptOf`), and the rep
-  is what that evaluation stamps. A join arm's or a `??` default's destination is the join's own
-  type at the instance. A width is not decided there: a literal's width is the template's under
-  substitution (`HD_LITW`). The terms of one value and entry are the template's last one, as the
-  template's own stamps are. In a hole function, whose template is checked at one call's pin, a
-  closed destination is that pin's and decides nothing at another instance; in a declared generic
-  it is every instance's. A node a rewrite copied is built where its source is.
+  that made it (a delivery's fit, a literal, a join's arm, a function's returned values, a
+  returned or joined `null`). An instance evaluates, once its walk is banked, the terms of every
+  node its walk reaches (its declaration's body, and a nested function's with no instance of its
+  own under it), each by that entry's own rule, at the destination under its substitution and at
+  its own node types (`compiler/inst_adopt.vl:instAdoptBank`); the rep is what that evaluation
+  stamps. A join arm's or a `??` default's destination is the join's own type at the instance, and
+  a nested function's result its type there. A width is not decided there: a literal's width is
+  the template's under substitution (`HD_LITW`). A node a rewrite copied is built where its source
+  is.
 - **An instance with no valid typing.** A stored default whose body does not check at its key
   (`compiler/emit_elab.vl:elabKeyBodyRefused`) is built as a trap naming the instance and key
   (`compiler/trap_build.vl:refusedInstBody`), never as an empty body padded with `unreachable`,
@@ -207,9 +209,11 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
     the column and, where the template adopted it too, in an instance's record.
   - `compiler/check_elab_cap.vl:adoptEnterAt`: the template's adoption terms, at the entries
-    `recordRepTyAdopt`, `adoptLitAt`, `adoptJoinArmAt`, `stampNullLeaves`, `stampNullReturn` and
-    `compiler/check_assignable.vl:adoptDeliveredLit`; `compiler/inst_adopt.vl:instAdoptOf`
-    evaluates them per instance, the one producer of a literal's rep there.
+    `recordRepTyAdopt`, `adoptLitAt`, `adoptJoinArmAt`, `stampNullLeaves`, `stampNullReturn`,
+    `compiler/check_assignable.vl:adoptDeliveredLit` and
+    `compiler/check_inferred_return.vl:adoptRetLitsAt`; `compiler/check_adopt_terms.vl` evaluates
+    them by their entries, and `compiler/inst_adopt.vl:instAdoptBank` per instance: the producer
+    of a literal's rep there (the gaps name its co-producers).
   - `compiler/check_assignable.vl:genFnValueCstrsAt`: the type a declared generic read as a value
     is delivered at in the template (`genValueDstTy`; over a union, the one function arm it fits),
     which `tyAt` substitutes at the instance before any other arm; written only by the template's
@@ -384,10 +388,26 @@ instance's (legacy below); its open work list is
     type record for a join the template's type loses a member of (`{ f: 1 }` beside `{ f: t }`
     joins to `{ f: T }`). Removed when such a structural join carries its join mark.
   - An adoption happens at an instance only where the template's check reached its entry; an
-    entry's own gate is evaluated at the instance.
+    entry's own gate is evaluated at the instance. Removed when the template records each
+    delivery as a term, adopting or not.
+  - In a hole function, whose template is checked at one call's pin, a term's closed destination
+    may be that pin's, so it is evaluated only in a declared generic's instance
+    (`inst_ty.vl:tyAtDeclaredInst`). Removed when every entry records its destination node and the
+    term is evaluated at that node's type at the instance.
+  - The terms of one value and entry are the template's last, as its own stamps are: a body checked
+    again (a re-inferred result) leaves its earlier terms behind. Removed when a body's check
+    clears its declaration's terms as it restarts.
+  - A reader the adoption answers nothing for falls back to the template's column: `litRepUnionAt`
+    to `nodeRepUnionIx`, `elabStampAt` to `nodeStampTy`, `litRepTyAt` to its own-reading and stamp
+    steps, `litRepTyIn` to the re-check's type record. Removed with those readers' legacy steps
+    (the delivered read for an unfixed literal, the type record's deletion).
   - The re-check still stamps its record (`repStamp`, `builtTyStamp` under `elabCapLive`); no
     reader takes the rep from it. A keyed call's and a held read's stamps (`repStampKeyedCall`,
-    `repStampHeldRead`) are read at the instance only through the template's stamp.
+    `repStampHeldRead`) are read at the instance only through the template's stamp. Removed when
+    the re-check stops running (INST I3).
+  - The evaluation reads node types through `tyAt` while the elaboration is still running, at the
+    end of each instance's walk (as the deleted record was banked); a type the run settles later
+    is not seen. Removed when `tyAt` answers from substitution alone.
 - Two delivery reads do not go through the reach. A literal no item fixes, in a call that
   reaches no instance, is read at the callee's own closed type (`instDeliveredAt`). A call whose
   value is a generic function its instances leave open is decided at the type its destination, or

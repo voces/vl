@@ -2,34 +2,47 @@
 // (`adoptTermsOf`), each evaluated by its entry's own rule at the instance's destination and node
 // types (`adoptTermsEval`). Installed into the elaboration's hooks (`inst_adopt_state.vl`).
 
-import { AdoptAt, adoptTermsEval, adoptTermsOf } from "./check_assignable"
+import { AdoptAt, adoptTermsEval, adoptTermsOf } from "./check_adopt_terms"
 import {
+  ADOPT_RET,
   adoptTermDst,
   adoptTermDstNode,
+  adoptTermKind,
+  adoptTermSrc,
   adoptTermsShutSet,
 } from "./check_elab_cap"
 import { genAppRowOf, structNameOfTy, tyHasInferHole } from "./check_types"
-import { ekDecl, elabSubstClosed } from "./emit_elab"
+import { ekDecl, elabKidsAt, elabSubstClosed } from "./emit_elab"
 import { tyEqSealed } from "./emit_ty_seal"
 import {
+  instAdoptBankHook,
   instAdoptRepHook,
   instAdoptUnionHook,
   instHeldReps,
 } from "./inst_adopt_state"
-import { tyAt } from "./inst_ty"
-import { FuncDecl, P, Param, nodeAt } from "./ast"
-import { tyHasTyVar } from "./tyquery"
+import { tyAt, tyAtDeclaredInst } from "./inst_ty"
+import { cwIxParent, cwIxWant } from "./check_write_scan"
+import { tyHasTyVar, tyStepRet } from "./tyquery"
 import { nodeSrcOf } from "./symbols"
 
 let instAdoptMemo: {[i32]: AdoptAt} = Map()
 let instAdoptKey = -1
 let instAdoptDeclared = false
+// The declarations an instance key is of, by node.
+let instAdoptDecls: {[i32]: boolean} = Map()
+let instAdoptDeclsN = -1
+// The write index is asked for once: asked again mid-run it re-covers the nodes the run minted.
+let instAdoptIxReady = false
 
 // Installs the adoption reader into the elaboration and closes the template's terms; the driver
 // calls it before each run.
 export function instAdoptInstall() {
   instAdoptRepHook = instAdoptRepAt
   instAdoptUnionHook = instAdoptUnionAt
+  instAdoptBankHook = instAdoptBank
+  instAdoptDecls = Map()
+  instAdoptDeclsN = -1
+  instAdoptIxReady = false
   instAdoptMemo = Map()
   instAdoptKey = -1
   adoptTermsShutSet(true)
@@ -74,22 +87,33 @@ function instAdoptUnionAt(ix: i32, k: i32): i32 {
   return if src >= 0 && src != ix { m.union[src] ?? -1 } else { -1 }
 }
 
-// Instance `k`'s evaluation of its declaration's adoption terms, made once. A rep that only
-// repeats the literal's own anonymous type there names no destination and is dropped.
+// Instance `k`'s evaluation of its declaration's adoption terms, as its walk banked it; none
+// before.
 function instAdoptOf(k: i32): AdoptAt {
   const m = instAdoptMemo[k]
   if m != null { return m }
   const none: AdoptAt = { rep: Map(), union: Map() }
-  instAdoptMemo[k] = none
-  if k >= ekDecl.length { return none }
-  const terms = adoptTermsOf(ekDecl[k])
-  if terms.length == 0 { return none }
+  return none
+}
+
+// Evaluates instance `k`'s adoption terms where its walk is banked, as the walk's own record is;
+// the first walk's evaluation stands. A rep that only repeats the literal's own anonymous type
+// there names no destination and is dropped. 0.
+function instAdoptBank(k: i32): i32 {
+  if k < 0 || k >= ekDecl.length || instAdoptMemo[k] != null { return 0 }
+  const out: AdoptAt = { rep: Map(), union: Map() }
+  instAdoptMemo[k] = out
+  const terms: i32[] = []
+  for i in adoptTermsOf(ekDecl[k], instAdoptOwners, ekDecl.length) {
+    if instAdoptWalkedAt(adoptTermSrc[i], k) { terms.push(i) }
+  }
+  if terms.length == 0 { return 0 }
   const savedKey = instAdoptKey
   const savedDeclared = instAdoptDeclared
   instAdoptKey = k
-  instAdoptDeclared = instAdoptDeclaredFn(ekDecl[k])
+  instAdoptDeclared = tyAtDeclaredInst(k)
   const ev = adoptTermsEval(terms, instAdoptDstOf, instAdoptOwnTy)
-  const out: AdoptAt = { rep: Map(), union: ev.union }
+  out.union = ev.union
   for ix in ev.rep.keys() {
     const rt = ev.rep[ix] ?? -1
     const own = tyAt(ix, k)
@@ -103,10 +127,42 @@ function instAdoptOf(k: i32): AdoptAt {
       out.rep[ix] = rt
     }
   }
-  instAdoptMemo[k] = out
   instAdoptKey = savedKey
   instAdoptDeclared = savedDeclared
+  return 0
+}
+
+// The declarations enclosing node `x`, innermost first, `x` itself included: each node an
+// instance key is of, a lambda included.
+function instAdoptOwners(x: i32): i32[] {
+  if instAdoptDeclsN != ekDecl.length {
+    instAdoptDeclsN = ekDecl.length
+    instAdoptDecls = Map()
+    for d in ekDecl { instAdoptDecls[d] = true }
+  }
+  if !instAdoptIxReady {
+    instAdoptIxReady = true
+    cwIxWant()
+  }
+  const out: i32[] = []
+  let cur = x
+  let guard = 0
+  while cur >= 0 && guard < 4096 {
+    if instAdoptDecls[cur] ?? false { out.push(cur) }
+    cur = if cur < cwIxParent.length { cwIxParent[cur] } else { -1 }
+    guard = guard + 1
+  }
   return out
+}
+
+// Whether instance `k`'s walk reaches node `x`: every declaration between `x` and `k`'s own
+// has no instance of its own under `k` (`elabKidsAt`), so `k`'s walk reads its body.
+function instAdoptWalkedAt(x: i32, k: i32): boolean {
+  for d in instAdoptOwners(x) {
+    if d == ekDecl[k] { return true }
+    if elabKidsAt(d, k).length > 0 { return false }
+  }
+  return false
 }
 
 // Term `i`'s destination at the instance being evaluated: a join's own type there where it names
@@ -118,8 +174,13 @@ function instAdoptDstOf(i: i32): i32 {
   if !tyHasTyVar(t) && !tyHasInferHole(t) {
     return if instAdoptDeclared { t } else { -1 }
   }
+  // A nested declaration's result is its type's at the instance whose walk reaches it; the key's
+  // own declaration's is its template result under substitution.
   const dn = adoptTermDstNode[i]
-  const at = if dn >= 0 { tyAt(dn, k) } else { -1 }
+  const ret = adoptTermKind[i] == ADOPT_RET
+  const own = dn < 0 || (ret && dn == ekDecl[k])
+  const nt = if own { -1 } else { tyAt(dn, k) }
+  const at = if ret { tyStepRet(nt) } else { nt }
   return if at >= 0 { at } else { elabSubstClosed(t, k) }
 }
 
@@ -127,16 +188,4 @@ function instAdoptDstOf(i: i32): i32 {
 function instAdoptOwnTy(ix: i32): i32 {
   if instAdoptKey < 0 { return -1 }
   return tyAt(ix, instAdoptKey)
-}
-
-// Whether declaration `d` is a function declaring type parameters and no un-annotated one.
-function instAdoptDeclaredFn(d: i32): boolean {
-  if d < 0 || d >= P.nodes.length { return false }
-  const f = nodeAt(d)
-  if !(f is FuncDecl) || f.fnTyParams.length == 0 { return false }
-  for p in f.fnParams {
-    const pn = nodeAt(p)
-    if pn is Param && pn.parType < 0 { return false }
-  }
-  return true
 }
