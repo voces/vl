@@ -3588,19 +3588,25 @@ export function retWitnessJoin(
 }
 
 // Whether every witness `retWitnessJoin` joined is a literal, given `accLit` for `acc` (-1 for
-// none) and `lit` for `g`: a witness holding no number (a `null`, a string) neither adapts nor
-// keeps a join apart, and a list that already exists keeps its own storage, so it is never neutral.
+// none) and `lit` for `g`; a neutral witness (`retWitnessNeutral`) leaves the flag as it was.
 export function retWitnessLit(
   acc: i32,
   accLit: boolean,
   g: i32,
   lit: boolean,
 ): boolean {
-  const neutral = !tyHoldsNumericPrim(g)
-    && !tyHasTyVar(g)
-    && (lit || !(tyAt(nonNullTy(g)) is TyArray))
+  const neutral = retWitnessNeutral(g, lit)
   if acc < 0 { return neutral || lit }
   return if neutral { accLit } else { accLit && lit }
+}
+
+// Whether return witness `g` (a literal when `lit`) is neutral in a join: it holds no number (a
+// `null`, a string), so it neither adapts nor keeps a join apart, and is no list that already
+// exists, which keeps its own storage.
+export function retWitnessNeutral(g: i32, lit: boolean): boolean {
+  return !tyHoldsNumericPrim(g)
+    && !tyHasTyVar(g)
+    && (lit || !(tyAt(nonNullTy(g)) is TyArray))
 }
 
 // Whether `t` is a hole or a union or nullable one of whose flattened members is.
@@ -10824,13 +10830,15 @@ function holeRetLeaves(
 }
 
 // The join of result values `ts` at a pin, where `lits[i]` says value `i` is a literal, as the
-// direct spelling's inferred result joins its returns (`retWitnessJoin`); -1 when there is none or
-// the join is open or an error.
+// direct spelling's inferred result joins its returns (`retWitnessJoin`); -1 when there is none,
+// the join is open or an error, or two values differ in a record, list or function variant, whose
+// parts the template's hole join keeps apart and a join at the pin would fold.
 function holeRetJoin(ts: i32[], lits: boolean[]): i32 {
   let got = -1
   let gotLit = false
   let i = 0
   while i < ts.length {
+    if got >= 0 && !holeRetAggsAgree(got, ts[i]) { return -1 }
     const j = retWitnessJoin(got, gotLit, ts[i], lits[i])
     gotLit = retWitnessLit(got, gotLit, ts[i], lits[i])
     got = j
@@ -10838,6 +10846,39 @@ function holeRetJoin(ts: i32[], lits: boolean[]): i32 {
     i = i + 1
   }
   return got
+}
+
+// Whether values `a` and `b` agree in their variants that are no scalar (`TyPrim`, `TyLit`): one
+// has none, or each has the other's.
+function holeRetAggsAgree(a: i32, b: i32): boolean {
+  const xs = holeRetAggs(a)
+  const ys = holeRetAggs(b)
+  if xs.length == 0 || ys.length == 0 { return true }
+  for x in xs {
+    if !tyListHasSame(ys, x) { return false }
+  }
+  for y in ys {
+    if !tyListHasSame(xs, y) { return false }
+  }
+  return true
+}
+
+function holeRetAggs(t: i32): i32[] {
+  const vs: i32[] = []
+  flattenVariantsInto(t, vs)
+  const out: i32[] = []
+  for v in vs {
+    const vt = tyAt(v)
+    if !(vt is TyPrim) && !(vt is TyLit) { out.push(v) }
+  }
+  return out
+}
+
+function tyListHasSame(ts: i32[], t: i32): boolean {
+  for u in ts {
+    if tySame(u, t) { return true }
+  }
+  return false
 }
 
 // `holeCallNodeTy` for a binary operator `n` at `ix`: a hole's arithmetic is typed as the hole
