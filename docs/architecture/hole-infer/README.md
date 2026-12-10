@@ -28,7 +28,7 @@ of its holes.
    own argument binds keeps its own type, as the direct call builds it; a width the callee's binding
    decides is not part of a call's shape, so a reader that names the shape or binds the callee's
    own parameter from the call reads that literal at its own type
-   (`compiler/check_hole_pins.vl:holeCallArgOwnTy`, `compiler/check_coal.vl:hdOwnArrow`)), a container demand, an operator, a lower bound from a write, a narrowing, a deferred
+   (`compiler/check_hole_pins.vl:holeArgOwnTy`, `compiler/check_coal.vl:hdOwnArrow`)), a container demand, an operator, a lower bound from a write, a narrowing, a deferred
    member resolution, a nested generic instantiation. A type parameter, written or a hole, handed to
    a bounded parameter of another generic carries that bound the same way: the nested call is
    re-checked at each instance (`compiler/check_call_bounds.vl:checkBoundsAtCall`), and only a parameter
@@ -118,7 +118,7 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - The [`inst`](../inst/README.md) mechanism, which keys instances by the solved instantiation.
   - `compiler/check_arrow_shapes.vl:arrowResultSites` and `arrowSiteOf`: the arrow solve's sites,
     each a hole call's result at the argument arrow its row carries.
-  - `compiler/check_hole_pins.vl:holeCallArgOwnTy`: an argument's type as its call's shape reads
+  - `compiler/check_hole_pins.vl:holeArgOwnTy`: an argument's type as its call's shape reads
     it, a literal whose width the call's own callee decides at its own type; every reader that
     names a call's shape, or binds its callee's own parameter from the call, reads through it.
   - `compiler/check_fn_decl.vl:lateLetTy`: a lambda binding read before its statement runs (its
