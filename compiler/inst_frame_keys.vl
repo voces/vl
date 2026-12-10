@@ -16,6 +16,8 @@ import {
   elabCbN,
   elabCbT,
   elabCbX,
+  elabPinMark,
+  elabPinRollback,
   elabTyClosed,
 } from "./check_elab_cap"
 import {
@@ -58,6 +60,19 @@ function instFrameCheck(k: i32, decl: i32): i32 {
   // The body's check recorded them too; the units' checks record them again.
   const bodyT: {[i32]: i32[]} = Map()
   for c, i in elabCallIx { bodyT[c] = elabCallT[i] }
+  // An operator's call (`[]`, `[]=`) is no unit: the body walk's row stays (staged with the walk).
+  const opIx: i32[] = []
+  const opN: string[][] = []
+  const opT: i32[][] = []
+  const opD: i32[] = []
+  for c, i in elabCallIx {
+    if !(nodeAt(c) is Call) {
+      opIx.push(c)
+      opN.push(elabCallN[i])
+      opT.push(elabCallT[i])
+      opD.push(elabCallD[i])
+    }
+  }
   while elabCallIx.length > 0 {
     elabCallIx.pop()
     elabCallN.pop()
@@ -74,12 +89,12 @@ function instFrameCheck(k: i32, decl: i32): i32 {
   const nd = T.diags.length
   // The walk's node records stay the frame's record (staged with it); the units key calls.
   const walk = elabCapTysAside()
-  walkTy = walk.ty
+  const pins = elabPinMark()
   for ch in nodeChildren(decl) { instFrameUnits(ch, k, units) }
   for u in units {
     frameArgOv = Map()
     instFrameCallsFresh(u)
-    instFrameReadOv(u, k)
+    instFrameReadOv(u, k, walk.ty)
     frameArgOvOn = true
     checkNodeHook(u)
     frameArgOvOn = false
@@ -88,7 +103,14 @@ function instFrameCheck(k: i32, decl: i32): i32 {
   // The body walk at the key reports the frame's diagnostics (staged with it): the units key calls.
   while T.diags.length > nd { T.diags.pop() }
   elabCapTysBack(walk)
-  walkTy = Map()
+  // The hole pins are the walk's too (staged with it): a unit's check pins its own copies again.
+  elabPinRollback(pins)
+  for c, i in opIx {
+    elabCallIx.push(c)
+    elabCallN.push(opN[i])
+    elabCallT.push(opT[i])
+    elabCallD.push(opD[i])
+  }
   // A binding the frame's later flow fixes through a call's result keeps the body walk's type
   // (staged with the walk): a unit's own check leaves it open.
   for c, i in elabCallIx {
@@ -152,11 +174,9 @@ function instFrameAnyOpen(ts: i32[]): boolean {
   return false
 }
 
-let walkTy: {[i32]: i32} = Map()
-
 // Answers each read under `x` of a binding declared on `k`'s chain by its type at its declaring
 // frame's key, a place read whole with its narrowing.
-function instFrameReadOv(x: i32, k: i32) {
+function instFrameReadOv(x: i32, k: i32, walkTy: {[i32]: i32}) {
   if x < 0 || x >= P.nodes.length { return 0 }
   const root = instFramePlaceRoot(x)
   const dk = if root >= 0 { instFrameDeclarerKey(root, k) } else { -1 }
@@ -178,7 +198,7 @@ function instFrameReadOv(x: i32, k: i32) {
       if nodeAt(parenPeelIx(x)) is Ident { return 0 }
     }
   }
-  for ch in nodeChildren(x) { instFrameReadOv(ch, k) }
+  for ch in nodeChildren(x) { instFrameReadOv(ch, k, walkTy) }
   return 0
 }
 
