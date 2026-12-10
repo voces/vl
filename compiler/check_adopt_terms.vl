@@ -15,7 +15,6 @@ import {
   ADOPT_RET,
   adoptEvalOn,
   adoptOwnTy,
-  adoptOwnTyHook,
   adoptTermDstNode,
   adoptTermKind,
   adoptTermSrc,
@@ -35,21 +34,22 @@ import {
 import { adoptRetLitsAt } from "./check_inferred_return"
 import { T } from "./check_types"
 
-// What one instance's evaluation of adoption terms stamps: literal → the type it is built at, and
-// literal → the union it is adopted into an arm of.
-export type AdoptAt = { rep: {[i32]: i32}, union: {[i32]: i32} }
+// The evaluating instance's hooks, installed once (`compiler/inst_adopt.vl`): a node's enclosing
+// declarations, and a term's destination at the instance (-1: none).
+export let adoptOwnersHook: (x: i32) => i32[] = adoptOwnersNone
+export let adoptDstHook: (i: i32) => i32 = adoptDstNone
+
+function adoptOwnersNone(_x: i32): i32[] { return [] }
+
+function adoptDstNone(_i: i32): i32 { return -1 }
 
 let adoptTermsByDecl: {[i32]: i32[]} = Map()
 let adoptTermsByDeclN = -1
 
-// The adoption terms made inside declaration `d` (`ownersOf` names each node's enclosing ones),
+// The adoption terms made inside declaration `d` (`adoptOwnersHook` names each node's enclosing ones),
 // each the last the check made of its value and entry: the check re-infers a result before it
 // settles, and its later stamps replace the earlier. Grouped again when `gen` (the key count) moves.
-export function adoptTermsOf(
-  d: i32,
-  ownersOf: (x: i32) => i32[],
-  gen: i32,
-): i32[] {
+export function adoptTermsOf(d: i32, gen: i32): i32[] {
   if adoptTermsByDeclN != gen {
     adoptTermsByDeclN = gen
     adoptTermsByDecl = Map()
@@ -63,7 +63,7 @@ export function adoptTermsOf(
     while i < adoptTermSrc.length {
       const key = i32ToStr(adoptTermSrc[i]) + ":" + i32ToStr(adoptTermKind[i])
       if (last[key] ?? -1) == i {
-        for e in ownersOf(adoptTermSrc[i]) {
+        for e in adoptOwnersHook(adoptTermSrc[i]) {
           const ts = adoptTermsByDecl[e] ?? []
           ts.push(i)
           adoptTermsByDecl[e] = ts
@@ -75,30 +75,31 @@ export function adoptTermsOf(
   return adoptTermsByDecl[d] ?? []
 }
 
-// Evaluates adoption terms `terms`, each by its entry's rule at destination `dstOf(i)` (none at
-// -1) with node types `own`, into the elaboration's capture kept around it. Raises no diagnostic,
-// and writes no width (`adoptEvalOn`).
-export function adoptTermsEval(
-  terms: i32[],
-  dstOf: (i: i32) => i32,
-  own: (ix: i32) => i32,
-): AdoptAt {
-  const out: AdoptAt = { rep: Map(), union: Map() }
+// Evaluates adoption terms `terms`, each by its entry's rule at destination `adoptDstHook(i)`
+// (none at -1) with the evaluating instance's node types (`adoptOwnTyHook`), into the
+// elaboration's capture kept around it. Raises no diagnostic,
+// and writes no width (`adoptEvalOn`). Answers [node, rep, ...], then -1, then [node, union, ...].
+export function adoptTermsEval(terms: i32[]): i32[] {
+  const out: i32[] = []
   elabCapPush()
   elabCapBegin(quietDepth)
-  const savedHook = adoptOwnTyHook
   const savedOn = adoptEvalOn
-  adoptOwnTyHook = own
   adoptEvalOn = true
   const nd = T.diags.length
   for i in terms {
-    const d = dstOf(i)
+    const d = adoptDstHook(i)
     if d >= 0 { adoptTermEval(i, d) }
   }
   while T.diags.length > nd { T.diags.pop() }
-  for ix in elabCapRep.keys() { out.rep[ix] = elabCapRep[ix] ?? -1 }
-  for ix in elabCapRepUnion.keys() { out.union[ix] = elabCapRepUnion[ix] ?? -1 }
-  adoptOwnTyHook = savedHook
+  for ix in elabCapRep.keys() {
+    out.push(ix)
+    out.push(elabCapRep[ix] ?? -1)
+  }
+  out.push(-1)
+  for ix in elabCapRepUnion.keys() {
+    out.push(ix)
+    out.push(elabCapRepUnion[ix] ?? -1)
+  }
   adoptEvalOn = savedOn
   elabCapPop()
   return out
@@ -120,6 +121,8 @@ function adoptTermEval(i: i32, dst: i32) {
 
 // Back to the initial state, per compile.
 export function checkAdoptTermsStateReset() {
+  adoptOwnersHook = adoptOwnersNone
+  adoptDstHook = adoptDstNone
   adoptTermsByDecl = Map()
   adoptTermsByDeclN = -1
   return 0
