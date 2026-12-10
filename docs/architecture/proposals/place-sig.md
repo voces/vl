@@ -185,8 +185,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
    has one type. It does so where a write through a place that may hold two or more containers
    reaches one (the alias a binding's own write scan cannot give to one container), or where the
    callee's pin widened the pass's set; elsewhere the containers' types already hold the read's
-   set. A literal built inside another, or an annotated binding's initialiser, is stored at a
-   type another node decides and takes no pin. Where an aliased write reaches a callee's
+   set. An annotated binding's initialiser is stored at the annotation's type and takes no pin.
+   Where an aliased write reaches a callee's
    container, the elaboration's callee rungs (`compiler/elab_reads.vl:elabReadFns`) read the pin,
    not the literal's element. The pins live in a side table of member declarations
    (`compiler/check_set_pins.vl`), never in the tree and never as a type, and the checker's
@@ -198,9 +198,9 @@ producer, because a type-fitting set beside it for effects would be a second pro
    (`psArgMisfits`, T9.14's one owner); a set of one is the call's own callee, which the
    instance's re-check judges with the call's contextual types. A write from another module into
    a container is not moved into its slot: it is judged against that slot's own set
-   (`psImportWrites`, M7.1). Gaps: a path deeper than one slot is not pinned, since the
-   literal-element widener mints that slot's set and a second set there splits the two, so a list
-   or record held in a literal and written through an alias refuses at emit; a write an open
+   (`psImportWrites`, M7.1). Gaps: a list or record held in a literal and written through an
+   alias is pinned at its path, but its set, whose members' results split, is left untagged, so
+   the call refuses at emit (the set decision's tag rule, FNREP); a write an open
    instance makes reaches an opaque receiver, so it is neither judged nor pinned; the call result
    of a template whose arguments stay open is typed at one member, so an instance whose pinned
    set is wider refuses at emit; a map's value set comes from its stores (`elabFnMapLetTy`),
