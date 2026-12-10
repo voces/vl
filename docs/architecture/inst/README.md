@@ -45,8 +45,8 @@ define an instance.
   marks one whose destination the call's bindings leave open, once the frame's solve closes it. In
   a frame with no instance per binding, a replay its call leaves open is replayed again at the
   program's end, after every write and before any default
-  (`compiler/check_assignable.vl:adoptRootReplay`): its line-up marks as any other does, and one
-  whose destination only a default can close marks the copy. A marked copy has no answer of the
+  (`compiler/check_assignable.vl:adoptRootReplay`), and one whose destination only a default
+  closes once more after the defaults (`adoptRootReplayLate`); its line-up marks as any other does. A marked copy has no answer of the
   call's: the call's type is not built at it, its row does not bind it, and a re-check does not
   read it (`instTplClosedCopy`), so every reader takes the template's type. A copy marked at the
   program's end keeps the call's type built at its closed answer, and only its row is unbound
@@ -231,7 +231,8 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/check_assignable.vl:instAllocBound`, `instAllocPinFrom` and `instAllocSolvedNote`:
     a call's copy of each allocation, pinned by the body's deliveries at that call, and its entry
     in the call's row; `adoptRule`, a template adoption replayed onto the call's copy;
-    `adoptRootReplay`, the program's end replaying a keyless frame's adoption its call left open;
+    `adoptRootReplay` and `adoptRootReplayLate`, the program's end replaying a keyless frame's
+    adoption its call left open, before and after the defaults;
     and `instCopyOpenDrop`, the program's end unbinding a keyless frame's copy nothing closed or
     the replay marked.
   - `compiler/check_assignable.vl:holeDeclCstrsBind`: an argument read's copy, pinned by the
