@@ -186,8 +186,8 @@ speed and never make fuel the target): fuel counts instructions, so it rewards c
 less inlining that make the code slower; it stays as the deterministic tripwire because wall time
 is too noisy to grade every PR.
 
-plumb-shape drift refresh, coordinator ruled 2026-12-06, +4.78% main / +4.77% tail cumulative
-since 9f4fe0bfc, attribution in PR #12149.
+plumb-shape drift refresh, coordinator ruled 2026-12-10, +4.88% main / +4.84% tail cumulative
+since 9f4fe0bfc, attribution in PR #12589.
 
 The coordinator rules on a refresh of `scripts/self-compile-baseline.json` that names no single
 mechanism. Its `scripts/self-compile-ledger.txt` line gives the PR range and the cumulative rise
