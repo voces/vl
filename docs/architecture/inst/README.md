@@ -952,8 +952,8 @@ instance's (legacy below); its open work list is
   for declared generics and INST I3 for hole functions.
 - Legacy: mono binds a call's type parameters from its arguments and pins its parameters from
   them (`compiler/emit_mono.vl:monoInstantiateCallIn`); the elaboration's key overrides a binding of
-  another representation and re-pins the parameters naming it (`monoElabBindTy`,
-  `monoRepinRebound`); removed by INST I2.
+  another representation and, at a value declaration's call, re-pins the parameters naming it
+  (`compiler/inst_key_bind.vl:instKeyBindTy`, `instKeyRepinTys`); removed by INST I2.
 - Legacy: a function value whose read at its instance names no slot keeps mono's clone
   (`compiler/inst_ty.vl:instHeaderValueSlot` answers -1, `compiler/ir_build.vl:cloValueFeOf`
   declines); removed by INST I2.
