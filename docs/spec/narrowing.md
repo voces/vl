@@ -168,10 +168,11 @@ function f(a: A): boolean {
 > value is known to carry, so the test would widen the record to a field its type does not
 > promise.
 
-> Status: only a target that has every field of some arm and more is refused today. A target
-> sharing no such arm's fields checks clean (D19101), and over a type parameter or a parameter
-> with no annotation `is` is not refused at the instance and answers `false`, where a cast is
-> refused (D19099).
+> Status: only a target that has every field of some arm and more is refused today. An `is` whose
+> target contains no arm's fields checks clean, and a cast to a target that shares an arm's field
+> names but no value with it is refused as not a member (D19101). Over a type parameter or a
+> parameter with no annotation, `is` is not refused at the instance and answers `false`, where a
+> cast is refused (D19099).
 
 Over a list, `xs is K[]` is true when every element fits `K`, at every nesting depth, whatever
 list type stores the elements; an empty list fits every list type. Over a map typed

@@ -21,7 +21,9 @@ refused at check wherever a record member of `T`, not kept apart by a brand, nam
 some record arm of the operand's flow or declared type and more, and no such arm names each of its
 fields (N2.2, E8.6). The declared type is the holder's own storage type, so a copy holds its
 inferred one. A target within an arm, narrower included, is tested by value. The scope is record
-targets that widen an arm: a disjoint target and a list or map element test are outside it.
+targets that contain every field of some arm: a target that contains no arm's fields (disjoint, or
+overlapping one without containing it) and a list or map element test are outside it, so the same
+overlapping target is refused once an arm with fewer fields joins the union.
 
 **Invariant (brands).** For every operand member and tested type whose nominal brands differ at a
 position both share, `x is T` answers false for that member, at an instance as where written
