@@ -1,3 +1,10 @@
+import {
+  fnrepDecidedSome,
+  fnrepLocalAny,
+  fnrepLocalTyOf,
+  fnrepParamAny,
+} from "./fnrep_state"
+import { fnrepParamDeclTy } from "./fnrep_param_decl"
 import { tplTyAnswers } from "./inst_tpl_answers"
 
 // `emit_capture_frames.vl` — which frame, loop or `let` a captured binding belongs
@@ -88,7 +95,7 @@ import { builtAtKeyOf } from "./check_bind_rows"
 import { instTyOpenAt } from "./inst_alloc_open"
 import { instBoxAt, instCtxAt } from "./inst_delivery"
 import { isNullTy, nhOpen, primNameOf, tyHasTyVar } from "./tyquery"
-import { identDeclOf, sidArrGet, sidOf, sidOfNode } from "./symbols"
+import { idCanon, identDeclOf, sidArrGet, sidOf, sidOfNode } from "./symbols"
 
 // The `fnStmts` position of a lifted function named `name` whose parent frame is the `fnStmts`
 // position `pp`, or -1 when that frame declares no such function. Visits `pp`'s children in
@@ -571,10 +578,12 @@ export function copyReadIsUnnarrowed(ix: i32, srcIx: i32): boolean {
 // checker typed it at an open type (D15628), or at the template's result, which the instance's
 // own values widen (`elabTyWidensTo`).
 export function nodeTyAt(ix: i32, fnIx: i32): i32 {
+  const dt = decidedTyAt(ix, fnIx)
+  if dt >= 0 { return dt }
   // A node a delivered-keyed call's build types is read as built (`builtAtKeyOf`).
   const bk = builtAtKeyOf(ix)
   if bk >= 0 { return bk }
-  if fnIx >= 0 { return scopeTyAt(ix, fnIx) }
+  if fnIx >= 0 { return frameTyAt(ix, fnIx) }
   // A union-of-lists arm's override reads at module scope as inside a function.
   if luOvOn != 0 {
     const ov = luOvTyOf(ix)
@@ -640,6 +649,26 @@ export function readNarrowedBoxToNull(ix: i32, fnIx: i32): boolean {
 // holding an allocation the key binds is) or an instance recorded it; else its checker type. A copy
 // the emitter never typed has its source's types, from its first instance on.
 export function scopeTyAt(ix: i32, fnIx: i32): i32 {
+  const dt = decidedTyAt(ix, fnIx)
+  return if dt >= 0 { dt } else { frameTyAt(ix, fnIx) }
+}
+
+// The storage FNREP decided for node `ix` of the generic instance whose frame is `fnIx`: a
+// parameter's declaration or read at the parameter table (`fnrepParamDeclTy`), any other node its
+// re-type wrote at the decided-node table, by its source; -1 where it decided none.
+function decidedTyAt(ix: i32, fnIx: i32): i32 {
+  if fnIx < 0 || ix < 0 || !fnrepDecidedSome() { return -1 }
+  const pos = fnStmtsPosOf(fnIx)
+  if pos < 0 { return -1 }
+  if fnrepParamAny(pos) {
+    const pt = fnrepParamDeclTy(ix, pos)
+    if pt >= 0 { return pt }
+  }
+  return if fnrepLocalAny(pos) { fnrepLocalTyOf(pos, idCanon(ix)) } else { -1 }
+}
+
+// `scopeTyAt` past the decided storage: the frame's own type of `ix`.
+function frameTyAt(ix: i32, fnIx: i32): i32 {
   if luOvOn != 0 {
     const ov = luOvTyOf(ix)
     if ov >= 0 { return ov }
