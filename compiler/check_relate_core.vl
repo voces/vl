@@ -3645,7 +3645,19 @@ function refoldJoinLive(
   lamCheckDepth = lamCheckDepth + 1
   lamRefoldDepth = lamRefoldDepth + 1
   const apart = tyHoleJoin(tyIx) == 2
+  // A live member reaching a frame allocation's open template type keeps the join apart; a hole
+  // member re-folds here, and the instance that pins it re-joins.
+  const uniq: i32[] = []
+  let open = false
   while j < subst.length {
+    if orig.length == 0 || !holeMemberDeadAt(orig[j], bNames, bTys) {
+      if substLeavesOpen(subst[j]) { open = true }
+      if !i32ListHas(uniq, subst[j]) { uniq.push(subst[j]) }
+    }
+    j = j + 1
+  }
+  j = 0
+  while !(open && uniq.length > 1) && j < subst.length {
     if orig.length == 0 || !holeMemberDeadAt(orig[j], bNames, bTys) {
       njApartRetSet(apart)
       res = joinRetTys(res, subst[j])
@@ -3656,6 +3668,12 @@ function refoldJoinLive(
   }
   lamCheckDepth = lamCheckDepth - 1
   lamRefoldDepth = lamRefoldDepth - 1
+  if open && uniq.length > 1 {
+    return mkJoinUnionTy(
+      uniq,
+      if tyJoinMark(tyIx) > 0 { tyJoinMark(tyIx) } else { 1 },
+    )
+  }
   if live == 0 || res < 0 { return -1 }
   // The null `paramNullJoin` kept stays: re-joined here, outside the body that declared the
   // holes, the caller's holes would absorb it (D3497).
@@ -13583,6 +13601,12 @@ function substOnSeenStack(tyIx: i32): boolean {
   return false
 }
 
+// Whether substituted member `m` reaches a template allocation still open (`tyHoldsAllocName`),
+// which no binding of the substitution writes, so a re-join must not write it.
+function substLeavesOpen(m: i32): boolean {
+  return tyHoldsAllocName(m) && tyReachesEmptyHole(m)
+}
+
 // Re-joins the members of a union the return-set join kept apart at `tyIx`, under the rule
 // that kept them apart. The members come from row `key`'s return set, or from `fallback`
 // (each stored as built) when the row records none.
@@ -13602,12 +13626,13 @@ function substRejoinApart(
     fixed = []
     for _ in fallback { fixed.push(true) }
   }
-  // Members still holes (a forwarder's own parameters) are not decided here: the join stays
-  // apart over them, and the instance that pins them re-joins it (D14734).
+  // Members the vector leaves open (a forwarder's own parameters, the template's own allocation)
+  // are not decided here: the join stays apart over them, and the instance that pins them
+  // re-joins it (D14734). Substitution writes no type but the call's own copies.
   let holes = 0
   const uniq: i32[] = []
   for m in ms {
-    if tyIsHole(m) { holes = holes + 1 }
+    if tyIsHole(m) || substLeavesOpen(m) { holes = holes + 1 }
     if !i32ListHas(uniq, m) { uniq.push(m) }
   }
   if holes > 0 && uniq.length > 1 {
