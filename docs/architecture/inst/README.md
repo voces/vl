@@ -101,10 +101,8 @@ define an instance.
   operand and the test substituted, so an enclosing test on the same place narrows first; its
   storage there is the storage substituted (or the storage entry's binding). A read with no
   recorded test is narrowed at an instance where its own type there differs from its storage
-  there: the template's storage substituted, for a field or element read the template leaves open
-  the slot of its object's read, and for a name read the template leaves at its storage the
-  binding's type; a template answer over no variable or hole is every instance's, and an
-  unwritten list's vacuous pass reads the list at its row
+  there: the template's storage substituted, or for a field or element read the template leaves
+  open the slot of its object's read; an unwritten list's vacuous pass reads the list at its row
   (`compiler/emit_elab.vl:elabNarrowTermIn`). Nothing records a narrowing per instance. A node's
   template type is the column the elaboration took, or the type a pass rewrote it to since; a
   node minted with no template carries the type its minting gave it. Where the frame leaves a
@@ -133,8 +131,8 @@ define an instance.
   substitution (keeping the binding at its hole refuses `if u is B { takeB(u) }` called with
   `B | C`), so each instance's re-check decides the test. On a hole, the test's then-face is
   derived and answered at each pin by the concrete test's rule ([`hole-infer`](../hole-infer/README.md)). Inside a declaration holding such a test,
-  or one nested in it (`compiler/check_elab_cap.vl:isTestedTyRecord`, for an `is` and a `match`
-  type arm alike), no decision the template derives from a narrowing about which arms run is the
+  or one nested in it (`compiler/check_elab_cap.vl:isTestedTyRecord`, for an `is`, a `match`
+  type arm and a record `as?` or `as!` over a hole alike), no decision the template derives from a narrowing about which arms run is the
   program's (`compiler/check_elab_cap.vl:templateDecidesLiveness`): no arm is stamped dead, no
   dead-test warning nor the impossible-test finding is raised, and the tested type is recorded as
   written. A node's type there is its instance's, and an instance's dead arm is folded from its
@@ -261,6 +259,11 @@ diagnostics, reported under the gate its re-check's are.
     constraints the body records on `$E`; `storageHolderSlot`: a holder slot minted at the bound.
   - `compiler/check_assignable.vl:storePinTy`: an open slot's pin from a store (`storageHolderSlot`,
     then `cnhPinTy`).
+  - `compiler/check_narrow_flow.vl:noteNarrowedRead`: a narrowed read's template storage and arm
+    (`narrowedFromTyOf`, `narrowedArmTyOf`), written by the template's check alone; two emit
+    rewrites copy them to a read they mint (`narrowedFromTyCarry` from
+    `compiler/emit_rewrite.vl:drwNarrowedClone`, `narrowedFromTyCopy` from
+    `compiler/emit_mono.vl:monoExprRemake`).
   - `compiler/check_node_tys.vl:narrowedTestOf` (written by `compiler/check_narrow_flow.vl:noteNarrowedRead`
     from the test `collectThenNarrowsRaw` last narrowed the place by) and
     `compiler/check_narrow_flow.vl:isThenCase`, the then-arm decision the checker's flow and the
@@ -269,8 +272,9 @@ diagnostics, reported under the gate its re-check's are.
     `elabNodeTyAt` and, through `compiler/emit_elab.vl:elabNarrowTermIn`, by `readNarrowedStoreAt`,
     `compiler/emit_local_scope.vl:narrowedArmTyAt`, `narrowedStructArmVi` and mono's walk
     (`elabWalkNarrowedTy`), and graded by the census (`compiler/inst_ty_census.vl:tcGrade`).
-  - `compiler/check_elab_cap.vl:isTestedTyRecord`: a test decided per instance, for an `is` and
-    a `match` type arm, flagging its declaration and recording the tested type as written.
+  - `compiler/check_elab_cap.vl:isTestedTyRecord`: a test decided per instance, for an `is`, a
+    `match` type arm and a record cast over a hole, flagging its declaration and recording the
+    tested type as written.
 - **Readers** (consume it):
   - `compiler/check_relate_core.vl:substTyDeep`: an allocation entry, through `instAllocName`,
     and a slot variable, through its entry's binding (`instAllocSlotSubst`).
@@ -564,7 +568,19 @@ instance's (legacy below); its open work list is
   `compiler/emit_classify.vl:readTypeVerdictGo`); where the instance recorded none, or a pass
   retyped the node since, the read takes substitution as master's reader takes the column. A reader
   of the template's stamp or column that bypasses `nodeRepTyAt` and `nodeTyAt` (`nodeRepTyIxOf`,
-  `nodeTyIxOf`, `fnInferredRetTy`) still reads the template there. Removed by INST I3.
+  `nodeTyIxOf`, `fnInferredRetTy`) still reads the template there. A name read's narrowing there
+  is likewise its record against its binding's (`compiler/emit_elab.vl:elabNarrowByRecordIn`).
+  Removed by INST I3.
+- A name read the template records as unnarrowed, which a pass then minted or retyped narrower
+  than its binding (a union rewrite's receiver read in mono's clone of a declared generic), is
+  narrowed at an instance where its type there differs from its binding's
+  (`compiler/emit_elab.vl:elabNarrowByStoreIn`): a reader deciding from two columns what
+  `noteNarrowedRead` records. Removed when the pass that mints or retypes a read records its
+  narrowing (`narrowedFromTySet`).
+- A field or element read whose storage the instance cannot name reads unnarrowed where its arm is
+  dead at the instance, or its object's read there is known and names no such slot (a `.length`);
+  any other such read is refused (`compiler/emit_elab.vl:elabNoSlotIn`). A template narrowing over
+  no variable or hole is every instance's, outside a storage entry.
 - A `match` type arm's binding in a declaration holding a test decided per instance is read at the
   type as written, where an `is` keeps the binding: a `match u { B => ... }` on a hole `u` called
   with an `A` traps on the branch and prints a wrong value on master.

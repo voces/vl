@@ -102,6 +102,7 @@ import {
 import {
   elabAssignedParamOf,
   elabFnSetTyMint,
+  elabLayoutOpenAt,
   elabListJoinSource,
   elabListParamSource,
   elabMakerTwinNote,
@@ -453,9 +454,9 @@ import { elabUnkeyedLitDefaults } from "./hole_lit_defaults"
 import { a20RetWalk } from "./check_nj_gate"
 import { collectRetValues, njFnIx, njFnIxSet } from "./check_nj_join"
 import {
+  narrowedArmTyOf,
   narrowedFromTyOf,
   narrowedTestOf,
-  narrowedArmTyOf,
   nodeTyFreeze,
   nodeTyFrozenOf,
   nodeTyInstOf,
@@ -3033,7 +3034,9 @@ export function elabWalkTy(ix: i32): i32 {
 // The read `ix`'s type at the instance being walked where that instance narrows it, else -1.
 export function elabWalkNarrowedTy(ix: i32): i32 {
   const top = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
-  if top < 0 || ix < 0 || elabNarrowTermIn(parenPeelIx(ix), top) < 0 { return -1 }
+  if top < 0 || ix < 0 || elabNarrowTermIn(parenPeelIx(ix), top) < 0 {
+    return -1
+  }
   return elabNodeTy(ix, top)
 }
 
@@ -20650,6 +20653,7 @@ function elabIsReadGo(x: i32, r: i32, c: i32, k: i32): i32 {
   // Its read re-enters `elabIsReadAt`, so this read's storage is set after it.
   const oc = elabIsOperandAt(cn.isObj, k)
   elabIsStore = st
+  elabIsOpenRow = false
   const cur = if oc >= 0 { oc } else { st }
   const ic = isThenCase(cur, test, c, true, -1)
   // An unwritten list's vacuous pass keeps the template's arm: the nodes typed from the read (its
@@ -23672,8 +23676,30 @@ function elabNarrowTermIn(r: i32, k: i32): i32 {
   elabNarrowTermArm = -1
   const tpl = narrowedFromTyOf(r)
   const tplArm = narrowedArmTyOf(r)
+  if k < 0 {
+    elabNarrowTermArm = tplArm
+    return tpl
+  }
+  // In a declaration holding a test decided per instance, the instance's record types its reads.
+  if elabLayoutOpenAt(r) {
+    const rd = elabNarrowByRecordIn(r, k)
+    if rd != -3 { return rd }
+  }
+  // A binding a storage entry keys holds the entry's binding, and its read is their meet
+  // (`elabRepReadTy`, the type reader's rule), whether or not the template narrows the read.
+  const b = elabRepBindAt(elabRepParamOf(r), k)
+  if b >= 0 {
+    const a = elabRepReadTy(r, elabTplTyOf(r), k, -1)
+    if a < 0 || tySameSealed(a, b) { return -1 }
+    elabNarrowTermArm = a
+    return b
+  }
   // A template answer over no type variable or hole is every instance's.
-  if k < 0 || tpl >= 0 && !tyHasTyVar(tpl) && !tyHasHole(tpl) && !tyHasTyVar(tplArm) && !tyHasHole(tplArm) {
+  if tpl >= 0
+    && !tyHasTyVar(tpl)
+    && !tyHasHole(tpl)
+    && !tyHasTyVar(tplArm)
+    && !tyHasHole(tplArm) {
     elabNarrowTermArm = tplArm
     return tpl
   }
@@ -23685,17 +23711,6 @@ function elabNarrowTermIn(r: i32, k: i32): i32 {
   }
   // An unwritten list's vacuous pass reads the list at its own row.
   if elabIsOpenRow { return -1 }
-  // A binding a storage entry keys holds the entry's binding, and its read is their meet
-  // (`elabRepReadTy`, the type reader's rule), whether or not the template narrows the read.
-  const b = elabRepBindAt(elabRepParamOf(r), k)
-  if b >= 0 {
-    const a = elabRepReadTy(r, elabTplTyOf(r), k, -1)
-    if a < 0 || tySameSealed(a, b) { return -1 }
-    elabNarrowTermArm = a
-    return b
-  }
-  // A name read the template leaves at its storage is narrowed where the instance's type of the
-  // read differs from its binding's there, as the checker's own rule decides (`noteNarrowedRead`).
   if tpl < 0 { return elabNarrowByStoreIn(r, k) }
   // A field or element read the template leaves open is that slot of its object's read here.
   const st0 = elabSubstClosed(tpl, k)
@@ -23704,11 +23719,33 @@ function elabNarrowTermIn(r: i32, k: i32): i32 {
   const own = elabSubstClosed(elabTplTyOf(r), k)
   const arm0 = if own >= 0 { own } else if tplArm >= 0 { elabSubstClosed(tplArm, k) } else { -1 }
   const arm = if arm0 < 0 && st0 < 0 { st } else { arm0 }
-  // A slot the instance's object read does not name (a `.length`, an arm the instance never runs)
-  // is no narrowing there; a name read with no storage is the compiler's error.
-  if st < 0 { return if elabObjOf(r) >= 0 { -1 } else { -2 } }
-  if arm >= 0 && tySameSealed(arm, st) { return -1 }
+  if st < 0 { return elabNoSlotIn(r, k) }
+  if arm < 0 || tySameSealed(arm, st) { return -1 }
   elabNarrowTermArm = arm
+  return st
+}
+
+// A field or element read whose storage the instance cannot name: no narrowing in an arm the
+// instance never runs, nor where the instance's object read is known and holds no such slot (a
+// `.length`); -2 (the compiler's error) for a name read or an object read the instance leaves open.
+function elabNoSlotIn(r: i32, k: i32): i32 {
+  const o = elabObjOf(r)
+  if o < 0 { return -2 }
+  if elabDeadAt(r, k) { return -1 }
+  const ot = elabIsReadAt(o, k)
+  return if ot >= 0 || elabSubstClosed(elabTplTyOf(o), k) >= 0 { -1 } else { -2 }
+}
+
+// Legacy: the read `r` of a declaration holding a test decided per instance, narrowed where the
+// instance's record of the read differs from its record of the binding; -3 with no record.
+function elabNarrowByRecordIn(r: i32, k: i32): i32 {
+  if !(nodeAt(r) is Ident) { return -3 }
+  const d = identDeclOf(r)
+  const t = elabTyIn(r, k)
+  const st = if d >= 0 { elabTyIn(d, k) } else { -1 }
+  if t < 0 || st < 0 { return -3 }
+  if tySameSealed(t, st) { return -1 }
+  elabNarrowTermArm = t
   return st
 }
 
@@ -23718,7 +23755,11 @@ function elabNarrowByStoreIn(r: i32, k: i32): i32 {
   const n = nodeAt(r)
   if !(n is Ident) { return -1 }
   const d = identDeclOf(r)
-  if d < 0 || d >= P.nodes.length || !(nodeAt(d) is LetDecl || nodeAt(d) is Param) { return -1 }
+  if d < 0
+    || d >= P.nodes.length
+    || !(nodeAt(d) is LetDecl || nodeAt(d) is Param) {
+    return -1
+  }
   const st = elabSubstClosed(elabTplTyOf(d), k)
   const t = elabSubstClosed(elabTplTyOf(r), k)
   if st < 0 || t < 0 || tySameSealed(st, t) { return -1 }
@@ -23740,6 +23781,15 @@ export function readNarrowedStoreAt(ix: i32, fnIx: i32): i32 {
   emitFailAt(ELAB_TPL_NARROW_MSG, r)
   elabNarrowTermArm = narrowedArmTyOf(r)
   return narrowedFromTyOf(r)
+}
+
+// `readNarrowedStoreAt` for a reader with an answer of its own where the instance cannot type the
+// read: -2 there, never a refusal.
+export function readNarrowedStoreOpenAt(ix: i32, fnIx: i32): i32 {
+  if ix < 0 { return -1 }
+  const r = parenPeelIx(ix)
+  if unionPinReadTy(r, -1, fnIx) >= 0 { return -1 }
+  return elabNarrowTermIn(r, elabFrameKeyOf(fnIx))
 }
 
 // The operand a type guard or a lifted `null` read is reading at its storage, or -1: that read
