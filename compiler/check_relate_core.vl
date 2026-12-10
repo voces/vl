@@ -3646,7 +3646,19 @@ function refoldJoinLive(
   lamCheckDepth = lamCheckDepth + 1
   lamRefoldDepth = lamRefoldDepth + 1
   const apart = tyHoleJoin(tyIx) == 2
+  // A live member reaching a frame allocation's open template type keeps the join apart; a hole
+  // member re-folds here, and the instance that pins it re-joins.
+  const uniq: i32[] = []
+  let open = false
   while j < subst.length {
+    if orig.length == 0 || !holeMemberDeadAt(orig[j], bNames, bTys) {
+      if substLeavesOpen(subst[j]) { open = true }
+      if !i32ListHas(uniq, subst[j]) { uniq.push(subst[j]) }
+    }
+    j = j + 1
+  }
+  j = 0
+  while !(open && uniq.length > 1) && j < subst.length {
     if orig.length == 0 || !holeMemberDeadAt(orig[j], bNames, bTys) {
       njApartRetSet(apart)
       res = joinRetTys(res, subst[j])
@@ -3657,6 +3669,12 @@ function refoldJoinLive(
   }
   lamCheckDepth = lamCheckDepth - 1
   lamRefoldDepth = lamRefoldDepth - 1
+  if open && uniq.length > 1 {
+    return mkJoinUnionTy(
+      uniq,
+      if tyJoinMark(tyIx) > 0 { tyJoinMark(tyIx) } else { 1 },
+    )
+  }
   if live == 0 || res < 0 { return -1 }
   // The null `paramNullJoin` kept stays: re-joined here, outside the body that declared the
   // holes, the caller's holes would absorb it (D3497).
@@ -8047,6 +8065,93 @@ function setMemberDecl(d: i32, open: boolean): boolean {
   if !(f is FuncDecl) { return false }
   return directHoleDecl(d)
     || (f.fnTyParams.length > 0 && (f.fnRet >= 0 || !open))
+}
+
+// Notes a call through a value that may hold members `ds` where a member's annotated parameter
+// cannot take an argument of `args` (types `pts`): the call may run every member (T9.14). Raised
+// by `setCallRefusalRaise`, once per argument and member.
+export function setCallArgRefuse(ds: i32[], args: i32[], pts: i32[]) {
+  for d in ds {
+    const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+    if !(f is FuncDecl)
+      || f.fnParams.length != args.length
+      || args.length != pts.length {
+      continue
+    }
+    let i = 0
+    while i < args.length {
+      const p = nodeAt(f.fnParams[i])
+      const want = if p is Param && p.parType >= 0 { nodeTyOf(f.fnParams[i]) } else { -1 }
+      const got = pts[i]
+      if (
+        want >= 0
+        && got >= 0
+        && !tyHasTyVar(want)
+        && !tyHasTyVar(got)
+        && !tyHoldsHole(got)
+        && !assignable(got, want)
+      ) {
+        if setCallRefusalNoted(args[i], d) { return 0 }
+        setCallRefusalAt.push(args[i])
+        setCallRefusalDecl.push(d)
+        setCallRefusalMsg.push(
+          "argument "
+            + i32ToStr(i + 1)
+            + ": a function this call may run, of type "
+            + tyToStrUser(nodeTyIxOf(d))
+            + ", takes "
+            + tyToStrUser(want)
+            + ", got "
+            + tyToStrUser(got),
+        )
+        return 0
+      }
+      i = i + 1
+    }
+  }
+  return 0
+}
+
+// Raises the last walk's noted set-call argument and cross-module write refusals, where the check
+// refused nothing else: a program another refusal already stops is not refused twice for one call.
+export function setCallRefusalRaise() {
+  if T.diags.length > 0 { return 0 }
+  let i = 0
+  while i < setCallRefusalAt.length {
+    tErr(setCallRefusalMsg[i], setCallRefusalAt[i])
+    i = i + 1
+  }
+  return 0
+}
+let setCallRefusalAt: i32[] = []
+let setCallRefusalDecl: i32[] = []
+let setCallRefusalMsg: string[] = []
+
+// Whether argument `a`'s refusal for member `d` is already noted.
+function setCallRefusalNoted(a: i32, d: i32): boolean {
+  let i = 0
+  while i < setCallRefusalAt.length {
+    if setCallRefusalAt[i] == a && setCallRefusalDecl[i] == d { return true }
+    i = i + 1
+  }
+  return false
+}
+
+// Notes refusal `msg` at node `at` for member `d`, once, raised by `setCallRefusalRaise`.
+export function setCallRefusalNote(at: i32, d: i32, msg: string) {
+  if setCallRefusalNoted(at, d) { return 0 }
+  setCallRefusalAt.push(at)
+  setCallRefusalDecl.push(d)
+  setCallRefusalMsg.push(msg)
+  return 0
+}
+
+// Drops the noted set-call argument refusals: each `judge` round notes its own.
+export function setCallRefusalReset() {
+  setCallRefusalAt = []
+  setCallRefusalDecl = []
+  setCallRefusalMsg = []
+  return 0
 }
 
 // Whether `d` is a function whose every parameter and result are written, with no type
@@ -13236,6 +13341,31 @@ function tyAllocWalk(t: i32, fn: i32): boolean {
   }
   return false
 }
+// Whether type `t` holds a frame allocation's template type or one of its slot variables: a part
+// only a key's binding of the allocation answers.
+export function tyHoldsAllocPart(t: i32): boolean {
+  if instAllocName.length == 0 || t < 0 { return false }
+  const seen: {[i32]: boolean} = Map()
+  const todo: i32[] = [t]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < T.tys.length && !(seen[x] ?? false) {
+      seen[x] = true
+      if instAllocName.has(x) || instAllocSlotEntry.has(x) { return true }
+      tyChildrenOf(x, todo)
+    }
+  }
+  return false
+}
+
+// A node's type under a key where the elaboration closes none: `cr`, a credited read, else its
+// substituted type `t` where the key answered every allocation part template `gen` held, a
+// function value's own hole open as at the root; else -1.
+export function instKeyNodeAnswer(cr: i32, gen: i32, t: i32): i32 {
+  if cr >= 0 { return cr }
+  return if t >= 0 && tyHoldsAllocPart(gen) && !tyHoldsAllocPart(t) { t } else { -1 }
+}
+
 // By slot variable: the allocation entry whose binding answers it, and the slot it reads (0 a
 // list's element, 1 a map's key, 2 its value). A named allocation's open slot in a frame with an
 // instance per binding is solved to this variable, not the default, so each key reads it.
@@ -13252,8 +13382,14 @@ let instAllocSlotWhich: Map<i32, i32> = Map()
 // By copy a template check minted: the call or read it is the copy at, and the entry it copies.
 let instCopySite: Map<i32, i32> = Map()
 let instCopyEntry: Map<i32, string> = Map()
+
 // By allocation type: the empty container node whose own type it is (`instAllocTyAt` reversed).
 let instAllocNodeOfTy: Map<i32, i32> = Map()
+
+// The empty container node whose own type allocation type `t` is, or -1.
+export function instAllocNodeOf(t: i32): i32 {
+  return instAllocNodeOfTy.get(t) ?? -1
+}
 
 // Whether allocation type `t` is a copy a call or read minted, not a frame's own container.
 export function instAllocIsCopy(t: i32): boolean { return instCopySite.has(t) }
@@ -13262,6 +13398,25 @@ export function instCopySiteNote(c: i32, ix: i32, nm: string) {
   instCopySite.set(c, ix)
   instCopyEntry.set(c, nm)
   return 0
+}
+
+// Whether allocation entry `nm` is the copy of a read its frame holds (`$al.<read>.<node>`) outside
+// any call's argument, which that delivery types (`instDeliveryHeld`).
+export function allocEntryHeldRead(nm: string): boolean {
+  const d = nm.slice(4, nm.length).indexOf(".")
+  if nm.length <= 4 || d <= 0 { return false }
+  let ix = 0
+  let i = 4
+  while i < 4 + d {
+    const c = nm.charCodeAt(i)
+    if c < 48 || c > 57 { return false }
+    ix = ix * 10 + (c - 48)
+    i = i + 1
+  }
+  return ix < P.nodes.length
+    && !(nodeAt(ix) is Call)
+    && !instDeliveryHeld(ix)
+    && !instArgBare(ix)
 }
 
 // The binding name of call or read `ix`'s copy of frame allocation entry `nm` (`$al.<node>`).
@@ -13603,6 +13758,12 @@ function substOnSeenStack(tyIx: i32): boolean {
   return false
 }
 
+// Whether substituted member `m` reaches a template allocation still open (`tyHoldsAllocName`),
+// which no binding of the substitution writes, so a re-join must not write it.
+function substLeavesOpen(m: i32): boolean {
+  return tyHoldsAllocName(m) && tyReachesEmptyHole(m)
+}
+
 // Re-joins the members of a union the return-set join kept apart at `tyIx`, under the rule
 // that kept them apart. The members come from row `key`'s return set, or from `fallback`
 // (each stored as built) when the row records none.
@@ -13622,12 +13783,13 @@ function substRejoinApart(
     fixed = []
     for _ in fallback { fixed.push(true) }
   }
-  // Members still holes (a forwarder's own parameters) are not decided here: the join stays
-  // apart over them, and the instance that pins them re-joins it (D14734).
+  // Members the vector leaves open (a forwarder's own parameters, the template's own allocation)
+  // are not decided here: the join stays apart over them, and the instance that pins them
+  // re-joins it (D14734). Substitution writes no type but the call's own copies.
   let holes = 0
   const uniq: i32[] = []
   for m in ms {
-    if tyIsHole(m) { holes = holes + 1 }
+    if tyIsHole(m) || substLeavesOpen(m) { holes = holes + 1 }
     if !i32ListHas(uniq, m) { uniq.push(m) }
   }
   if holes > 0 && uniq.length > 1 {
@@ -14966,6 +15128,9 @@ export function checkRelateCoreStateReset() {
   ceCopyWatch = Map()
   ceCopyClash = []
   holeBindHeld = []
+  setCallRefusalAt = []
+  setCallRefusalDecl = []
+  setCallRefusalMsg = []
   asgGuardHits = 0
   asgTopGen = -1
   asgTopLinks = -1

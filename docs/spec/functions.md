@@ -150,7 +150,8 @@ When an `if`, a `match`, a block or a function's returns can produce different f
 type is written, functions with the same parameter types combine into one function type whose
 result is the union of theirs; an `is` test for one branch's own signature can then never be
 true, and warns. Functions with different parameter types combine into a union of function
-types, which cannot be called until an `is` test picks a member. This is provisional: a function
+types; a call through it is typed by [T9.14](#t9-14), and is refused when a member cannot take the
+call's arguments. This is provisional: a function
 carries no runtime tag today, and if it gains one the `is` answer changes.
 
 ```vl
@@ -168,6 +169,11 @@ print(pick(true)(1)) // prints 2
 > Status: a lambda in a record field or a list element takes the first member it fits (D18657),
 > and an annotated lambda is checked against the first member with its parameter count, so
 > `(x: i32) => x + 1` is refused when the members are swapped (D18658).
+
+> Status: a call through a union of annotated function types is refused as "called value is not
+> a function", where every member takes the call's arguments (`pick(true)(3)` over
+> `a(x: i32): i32` and `b(x: i64): i64`) and where one does not, which [T9.14](#t9-14) refuses naming the
+> argument (D18930).
 
 <a id="t8-4"></a>**T8.4** Functions cannot be compared with `==`; `===` tests whether two values are the
 same function.
@@ -1109,6 +1115,91 @@ print(sum(v)) // refused: `i32 | f64` is a union of the bound's members; the bou
 > union's are: each is a case the body is written for. A `new` type over a member is refused as an
 > argument because the body's arm for the member would treat the brand as its base, which [T10.2](#t10-2)
 > allows only through the brand's own `as`.
+
+<a id="t9-14"></a>**T9.14** A call through a value that may hold more than one function has the type
+the returns of one function with no written return type would have: the join, by
+[types.md §T3.6](types.md#t3-6) for numbers and [expressions.md §E13.2](expressions.md#e13-2) for
+the rest, of each function's result at the call's argument types. A call through a value whose
+function type is written has that type's result; the set types a call only where no function type
+is written. The functions are every one that
+may reach the called value by any write or delivery in the module ([modules.md §M7.1](modules.md#m7-1):
+an importer's write into a slot whose function type the exporter does not write may write only a
+function the exporter's set holds, since that set is the export's layout, and one into a slot with a
+written function type is checked against that type), wherever it is written: a write
+after the call counts, and a write through a list, record or map counts for every container that
+value may name, so the set does not depend on the order the program is written in. This holds at a
+binding read by name too: a call is typed by every write to its callee, not the most recent one
+([narrowing.md §N4.1](narrowing.md#n4-1) narrows what the callee reads as a value, not the set a
+call through it may run). The set may
+hold a function that never runs at that call: it widens the call's type, and if it cannot take the
+call's arguments the call is refused. It never leaves one out. An `is` test on the callee
+narrows the set, for the calls it guards, to the functions that fit the tested type; a write does
+not ([narrowing.md §N4.1](narrowing.md#n4-1)). A write an imported function makes through a
+parameter counts, as part of that function's type from its own module
+([modules.md §M7.1](modules.md#m7-1)).
+
+```vl
+function inc(a) { return a + 1 }
+function half(a) { return a / 2.0 }
+const xs = [inc, half]
+print(xs[1](3)) // prints 1.5
+xs.push((x) => x / 4.0)
+```
+
+```vl
+function inc(a) { return a + 1 }
+function half(a) { return a / 2.0 }
+const xs = [inc]
+let ys = [inc]
+ys[0] = half // ys may name xs's list, so xs[0] may hold half
+ys = xs
+const r: i32 = xs[0](3) // refused: `r`: expected i32
+```
+
+```vl
+function pick<A, B>(a: A, _b: B): A { return a }
+const ws = [pick]
+const n = { xs: ws }
+n.xs = [pick]
+n.xs[0] = (x, _y: string) => x // n.xs may name ws's list
+print(ws[0](4, 5)) // refused: argument 2: a function this call may run
+```
+
+Both halves are one-way doors, as [statements.md §S2.3](statements.md#s2-3)'s is. Typing a call
+only by the functions written before it would refuse a program that writes a wider function into
+the set after the call, so counting later writes cannot be undone without refusing programs this
+rule accepts. Counting a write through every container a value may name refuses some programs
+whose extra function never runs at the call, as the second and third examples are; a more precise
+set would accept them, but it would also narrow the type of calls in programs accepted today.
+A function counted but never run still costs at run time: the call dispatches over every function
+in the set and returns their join.
+
+> Status: a function written into the set after the call, whose result is wider than the call's
+> type from the functions before it, is refused at the call ("write the lambda before this call",
+> D18931). A call through a set at a generic's open argument types refuses at emit where the set is
+> wider than one member's result (D19113). A list or record held in a literal and written through
+> an alias refuses at emit (D19111). A `let` of a function
+> called before a lambda of a wider result is assigned to it is refused at the call, typed by its
+> initialiser's signature rather than at the join (D19116). A value may name every container that
+> ever reaches it, whatever the order, so re-pointing a binding or field does not end its earlier
+> alias: examples 2 and 3 above are refused though no function of the other set reaches the call
+> (D19137). A call through a set whose own holder the pass typed at the read's set while another
+> container it reads keeps a narrower set refuses at emit (D19138). A list written through a
+> parameter with a function of another result refuses at emit though nothing calls it (D19139). A
+> call an `is` test on a written binding of un-annotated functions guards refuses at emit (D19140).
+
+> Why: A call's type is part of what the program means, so it is decided at check from the
+> functions that may run there, not from the declarations that happen to fit its type, which an
+> unrelated function could change, and not from the order the program writes them in, which would
+> make moving a line change whether a program compiles. Counting a write through any alias of a
+> container makes the set order-free; the price is precision where a binding is re-pointed after a
+> write, never a function left out. Crystal types an instance variable at the union of the
+> assignments in its class's methods (it declines to infer from callers), and a call on a union at
+> the union of its members' results, refusing one a member cannot take; VL counts every write in
+> the module, through aliases too. TypeScript types a call through a union of function types at
+> the union of their results, but from the declared type. Both type a local by its latest
+> assignment; VL types a call through one by every write, so moving a line never changes whether
+> it compiles.
 
 ## <a id="t10"></a>T10. Aliases and nominal types
 
