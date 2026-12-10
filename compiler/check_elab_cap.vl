@@ -15,7 +15,12 @@ import { ckPassReset } from "./check_stats"
 
 import { cwIxCovers } from "./check_write_scan"
 import { nodeLastTok, nodeStartTok } from "./fmt_util"
-import { setPinAny, setPinAt, setPinPathMembers, setPinPaths } from "./check_set_pins"
+import {
+  setPinAny,
+  setPinAt,
+  setPinPathMembers,
+  setPinPaths,
+} from "./check_set_pins"
 
 import { decDigitsOf } from "./strutil"
 import { argOpenAt } from "./check_hole_links"
@@ -4553,6 +4558,17 @@ function fnSetHoldsAll(outer: i32[], inner: i32[]): boolean {
   return true
 }
 
+// Whether call `ix`, typed `r`, through a callee typed open function `t`, is keyed at its own
+// signature, where each member is instanced: not where its set's results split there, as the set
+// decision found or as `r`, a union or nullable like their join (T3.6), shows.
+export function fnTagSiteKeyed(t: i32, ix: i32, r: i32): boolean {
+  if t < 0 || t >= T.tys.length || !(tyAt(t) is TyFunc) || !tyHasTyVar(t) {
+    return false
+  }
+  if fnTagCallSplits(ix) || r < 0 || r >= T.tys.length { return false }
+  return !(tyAt(r) is TyUnion) && !(tyAt(r) is TyNullable)
+}
+
 export function fnTagCallSplits(ix: i32): boolean {
   return fnTagCallSplit[ix] ?? false
 }
@@ -7530,46 +7546,69 @@ function setPinFn(pin: i32[], t: i32): i32 {
 function setPinAtPath(segs: string[], i: i32, pin: i32[], t: i32): i32 {
   if t < 0 || t >= T.tys.length { return t }
   const d = tyAt(t)
-  if d is TyNullable {
-    const pi = setPinAtPath(segs, i, pin, d.nInner)
-    return if pi == d.nInner { t } else { mkNullableTy(pi) }
-  }
-  if d is TyUnion {
-    const ms: i32[] = []
-    let moved = false
-    for m in d.uMembers {
-      const pm = setPinAtPath(segs, i, pin, m)
-      if pm != m { moved = true }
-      ms.push(pm)
+  const done = i >= segs.length
+  const k = if done { "" } else { segs[i] }
+  return match d {
+    TyNullable => {
+      const pi = setPinAtPath(segs, i, pin, d.nInner)
+      if pi == d.nInner { t } else { mkNullableTy(pi) }
     }
-    return if moved { mkUnionRow(ms, d.uJoin, d.uHole) } else { t }
-  }
-  if i >= segs.length { return setPinFn(pin, t) }
-  const k = segs[i]
-  if k == "[]" && d is TyArray {
-    const e = tyElemOf(d)
-    const pe = setPinAtPath(segs, i + 1, pin, e)
-    return if pe == e { t } else { mkArrayTy(pe) }
-  }
-  if k == "[]" && d is TyMap {
-    const v = tyValOf(d)
-    const pv = setPinAtPath(segs, i + 1, pin, v)
-    return if pv == v { t } else { mkMapTy(tyKeyOf(d), pv, d.mSet) }
-  }
-  if d is TyObj && k.length > 2 {
-    const name = k.slice(2, k.length)
-    let j = 0
-    while j < d.objFieldNames.length {
-      if d.objFieldNames[j] == name {
-        const f = d.objFieldTypes[j]
-        const pf = setPinAtPath(segs, i + 1, pin, f)
-        if pf == f { return t }
-        const fts = d.objFieldTypes.slice(0, d.objFieldTypes.length)
-        fts[j] = pf
-        return mkObjTy(d.objFieldNames.slice(0, d.objFieldNames.length), fts)
-      }
-      j = j + 1
+    TyUnion => setPinAtUnion(segs, i, pin, t, d)
+    TyFunc => if done { setPinFn(pin, t) } else { t }
+    TyArray => {
+      const e = tyElemOf(d)
+      const pe = if k == "[]" { setPinAtPath(segs, i + 1, pin, e) } else { e }
+      if pe == e { t } else { mkArrayTy(pe) }
     }
+    TyMap => {
+      const v = tyValOf(d)
+      const pv = if k == "[]" { setPinAtPath(segs, i + 1, pin, v) } else { v }
+      if pv == v { t } else { mkMapTy(tyKeyOf(d), pv, d.mSet) }
+    }
+    TyObj => setPinAtField(segs, i, pin, t, d)
+    // No slot path reaches a function inside these.
+    TyPrim | TyLit | TyVar | TyErr | TyNeg => t
+  }
+}
+
+function setPinAtUnion(
+  segs: string[],
+  i: i32,
+  pin: i32[],
+  t: i32,
+  d: TyUnion,
+): i32 {
+  const ms: i32[] = []
+  let moved = false
+  for m in d.uMembers {
+    const pm = setPinAtPath(segs, i, pin, m)
+    if pm != m { moved = true }
+    ms.push(pm)
+  }
+  return if moved { mkUnionRow(ms, d.uJoin, d.uHole) } else { t }
+}
+
+// Record `t` (`d`) with field `f:<name>`, slot `i` of `segs`, carrying `pin` along the rest.
+function setPinAtField(
+  segs: string[],
+  i: i32,
+  pin: i32[],
+  t: i32,
+  d: TyObj,
+): i32 {
+  if i >= segs.length || segs[i].length < 3 { return t }
+  const name = segs[i].slice(2, segs[i].length)
+  let j = 0
+  while j < d.objFieldNames.length {
+    if d.objFieldNames[j] == name {
+      const f = d.objFieldTypes[j]
+      const pf = setPinAtPath(segs, i + 1, pin, f)
+      if pf == f { return t }
+      const fts = d.objFieldTypes.slice(0, d.objFieldTypes.length)
+      fts[j] = pf
+      return mkObjTy(d.objFieldNames.slice(0, d.objFieldNames.length), fts)
+    }
+    j = j + 1
   }
   return t
 }
