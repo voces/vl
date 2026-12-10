@@ -65,31 +65,21 @@ import { declTyOf, identTyOf } from "./check_nar_store"
 import { identDepthOf, identFnDeclOf, moduleNameTyOf } from "./check_scopes"
 import {
   ArrayLit,
-  AsExpr,
   BinExpr,
   Block,
-  BoolLit,
-  BreakStmt,
   Call,
-  CharLit,
-  ContinueStmt,
-  ErrExpr,
   FieldDef,
   FieldInit,
   ForIn,
-  ForRange,
   FuncDecl,
   Ident,
   IfStmt,
-  ImportDecl,
   Index,
   IsExpr,
   LetDecl,
-  LoopVar,
   MatchExpr,
   Member,
   Node,
-  NullLit,
   NumLit,
   OP_INDEX_GET,
   OP_INDEX_SET,
@@ -98,9 +88,7 @@ import {
   P,
   Param,
   Paren,
-  Program,
   RetStmt,
-  ShapeForm,
   Spread,
   StrLit,
   TS_APP,
@@ -125,8 +113,9 @@ import {
   TypeRef,
   Unary,
   UnionDecl,
-  WhileStmt,
   annTsOf,
+  arenaEditCount,
+  arenaEditSlotAt,
   braceNameStmts,
   callTyArgsOf,
   declNameTokOf,
@@ -714,7 +703,6 @@ import {
   cwHeldFnOf,
   cwIxCovers,
   cwIxNode,
-  cwIxParent,
   cwIxUp,
   cwIxUpKind,
   cwIxWant,
@@ -13255,11 +13243,14 @@ export function instCopyName(ix: i32, nm: string): string {
 
 // The entry name of allocation type `t` and, onto `fr`, its frame, from the node alone: a container
 // node's own type is `$al.<node>` in its function, a copy `instCopyName` of its site in the site's
-// function; "" for neither, or for a container a literal holds or a call takes as an argument,
-// which its delivery types.
+// function; "" for neither, for a container held in a call's argument (`instDeliveryHeld`), or for
+// a call's argument itself, which its delivery types though the frame lists it (`instArgBare`).
 function instAllocSiteOf(t: i32, fr: i32[]): string {
   const n = instAllocNodeOfTy.get(t) ?? -1
-  if n >= 0 && (instAllocTyAt.get(n) ?? -1) == t && !instHeldByLiteral(n) {
+  if n >= 0
+    && (instAllocTyAt.get(n) ?? -1) == t
+    && !instDeliveryHeld(n)
+    && !instArgBare(n) {
     fr[0] = cwEnclosingFnOf(n)
     return "$al." + i32ToStr(n)
   }
@@ -13269,23 +13260,69 @@ function instAllocSiteOf(t: i32, fr: i32[]): string {
   return instCopyName(ix, instCopyEntry.get(t) ?? "")
 }
 
-// Whether container node `n` is an item of a record or list literal, or a call's argument, through
-// fields and parentheses: what it is delivered to types it.
-function instHeldByLiteral(n: i32): boolean {
-  let p = if n >= 0 && n < cwIxParent.length { cwIxParent[n] } else { -1 }
-  while p >= 0 && p < P.nodes.length {
-    const pn = nodeAt(p)
-    // 1 held, 0 not, 2 a field or parentheses to look through.
-    const up = match pn {
-      ObjLit | ArrayLit => 1
-      Call => if pn.callFn != n { 1 } else { 0 }
-      FieldInit | Paren => 2
-      NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Member | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => 0
-    }
-    if up != 2 { return up == 1 }
-    p = if p < cwIxParent.length { cwIxParent[p] } else { -1 }
+// Whether container node `n` is held in a call's argument through literals, fields and
+// parentheses: what the argument is delivered to types it, and it is no frame entry. Filled
+// top-down from each call, minted or rewritten in place (the arena's edit log).
+export function instDeliveryHeld(n: i32): boolean {
+  if P.nodes.length < instDelivScanned || arenaEditCount() < instDelivEdits {
+    instDelivHeld = Map()
+    instDelivScanned = 0
+    instDelivEdits = 0
   }
-  return false
+  while instDelivScanned < P.nodes.length {
+    instDelivCallScan(instDelivScanned)
+    instDelivScanned = instDelivScanned + 1
+  }
+  // A call whose arguments a lowering rewrote in place (a rest pack) is scanned again.
+  while instDelivEdits < arenaEditCount() {
+    instDelivCallScan(arenaEditSlotAt(instDelivEdits))
+    instDelivEdits = instDelivEdits + 1
+  }
+  return (instDelivHeld.get(n) ?? 0) == 1
+}
+
+// Whether container node `n` is itself a call's argument (`instDeliveryHeld`'s scan).
+function instArgBare(n: i32): boolean {
+  instDeliveryHeld(n)
+  return (instDelivHeld.get(n) ?? 0) == 2
+}
+
+// By node: 1 held in a call's argument, 2 the argument itself.
+let instDelivHeld: Map<i32, i32> = Map()
+let instDelivScanned = 0
+let instDelivEdits = 0
+
+function instDelivCallScan(ix: i32) {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  const c = nodeAt(ix)
+  if c is Call {
+    for a in c.callArgs { instDelivHeldUnder(a) }
+  }
+  return 0
+}
+
+// Marks what argument `a` holds through literals and parentheses; a bare argument stays the
+// frame's, which the call's own copy solves.
+function instDelivHeldUnder(a: i32) {
+  if a < 0 || a >= P.nodes.length { return 0 }
+  if !instDelivHeld.has(a) { instDelivHeld.set(a, 2) }
+  const n = nodeAt(a)
+  if n is ObjLit || n is ArrayLit || n is Paren {
+    for k in nodeChildren(a) { instDelivMark(k) }
+  }
+  return 0
+}
+
+function instDelivMark(ix: i32) {
+  if ix < 0 || ix >= P.nodes.length || (instDelivHeld.get(ix) ?? 0) == 1 {
+    return 0
+  }
+  instDelivHeld.set(ix, 1)
+  const n = nodeAt(ix)
+  if n is ObjLit || n is ArrayLit || n is FieldInit || n is Paren {
+    for k in nodeChildren(ix) { instDelivMark(k) }
+  }
+  return 0
 }
 
 // Whether slot type `s` is left to each key: still open, or a slot variable, which only a key's
@@ -13367,6 +13404,9 @@ export function tySubstOpen(t: i32): boolean {
 
 // Empties both allocation tables, for another program.
 export function instAllocTablesReset() {
+  instDelivHeld = Map()
+  instDelivScanned = 0
+  instDelivEdits = 0
   instAllocName = Map()
   instAllocSlotEntry = Map()
   instAllocSlotOfTy = Map()
