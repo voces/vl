@@ -1,0 +1,121 @@
+// The self-compile's heap headroom: the candidate compiles the compiler from a 32 MiB first heap,
+// and the largest live set any of its collections left must stay under 75% of the 2 GiB a copying
+// heap can hold. The small first heap makes collections dense enough to sample the true peak; the
+// pinned 2 GiB heap's few collections land wherever the allocation crosses a line, so its reading
+// moves with the program's layout, not its live data (profiling-the-compiler.md, Guards).
+// Kind: grader
+//
+//     vl run scripts/heap-headroom.vl -- <vl host> <seed> [<source>]
+//
+// Run it from the checkout root (the source, default `compiler/entry.vl`, resolves from the cwd).
+// Exits 1 past the cap, 2 when the build fails or prints no reading. The live set may grow; it may
+// not approach the cap unnoticed.
+
+import { IoError, exit, runProgramWith } from "std:process"
+import { programArgs } from "std:args"
+import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
+import { parseI64, toFixed } from "std:fmt"
+import { split, startsWith } from "std:str"
+
+const CAP_KIB: i64 = 2 * 1024 * 1024
+const CAP_PCT: i64 = 75
+const FIRST_HEAP = "32M"
+const BUILD_TIMEOUT = "900"
+
+// The peak live KiB on the host's `$VL_GC_STATS` line, or null when it prints none.
+function peakLiveKib(err: string): i64 | null {
+  const head = "vl: compile gc collections: "
+  const mid = ", peak live after a collection: "
+  for line in err.split("\n") {
+    if !startsWith(line, head) { continue }
+    const i = line.indexOf(mid)
+    if i < 0 { continue }
+    const rest = line.slice(i + mid.length, line.length)
+    const j = rest.indexOf(" KiB")
+    if j < 0 { continue }
+    return parseI64(rest.slice(0, j))
+  }
+  return null
+}
+
+// The `$VL_GC_STATS` line itself, for the log.
+function statsLine(err: string) {
+  for line in err.split("\n") {
+    if startsWith(line, "vl: compile gc collections: ") { return line }
+  }
+  return ""
+}
+
+function usage(): never {
+  print("usage: vl run scripts/heap-headroom.vl -- <vl host> <seed> [<source>]")
+  exit(2)
+}
+
+function main() {
+  const argv = programArgs()
+  let args: string[] = []
+  if argv is Utf8Error { usage() } else { args = argv }
+  if args.length < 2 || args.length > 3 { usage() }
+  const vl = args[0]
+  const seed = args[1]
+  const src = if args.length == 3 { args[2] } else { "compiler/entry.vl" }
+  const out = "/dev/null"
+  const r = runProgramWith(
+    "timeout",
+    [BUILD_TIMEOUT, vl, "build", src, "-o", out, "--compiler", seed],
+    {
+      cwd: null,
+      stdin: null,
+      env: [
+        { name: "VL_COMPILE_GC", value: "copying" },
+        { name: "VL_COMPILE_GC_HEAP", value: FIRST_HEAP },
+        { name: "VL_GC_STATS", value: "1" },
+        { name: "VL_FUEL", value: null },
+      ],
+    },
+  )
+  if r is IoError {
+    print("heap headroom: the build could not start: " + r.msg)
+    exit(2)
+  }
+  const err = decodeUtf8Lossy(r.stderr)
+  if r.code != 0 {
+    print(
+      "heap headroom: the \{FIRST_HEAP} first-heap self-compile FAILED, rc \{r.code} (124 is a real hang):",
+    )
+    print(err)
+    exit(2)
+  }
+  const live = peakLiveKib(err)
+  if live == null {
+    print(
+      "heap headroom: this host prints no peak live set under $VL_GC_STATS=1; rebuild scripts/vl-host",
+    )
+    exit(2)
+  }
+  const kib = live
+  const pct = (kib as! f64) * 100.0 / (CAP_KIB as! f64)
+  let cpu = "?"
+  const us = r.cpuMicros
+  if us != null { cpu = toFixed((us as! f64) / 1000000.0, 1) }
+  const p = toFixed(pct, 2)
+  print(
+    "L2 self-compile peak live set \{kib} KiB at a \{FIRST_HEAP} first heap, \{p}% of the 2 GiB a",
+  )
+  print("  copying heap can hold (fails past \{CAP_PCT}%); \{cpu}s CPU")
+  print("  " + statsLine(err))
+  if kib * 100 > CAP_KIB * CAP_PCT {
+    print(
+      "SELF-COMPILE HEAP HEADROOM: the compiler's live set is \{p}% of the most a copying",
+    )
+    print(
+      "  heap can hold. Find what the compiler keeps alive across phases (profiling-the-compiler.md,",
+    )
+    print(
+      "  the heap census) before a feature pushes it over; no collector setting raises the cap.",
+    )
+    exit(1)
+  }
+}
+
+main()
