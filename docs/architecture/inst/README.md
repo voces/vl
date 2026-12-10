@@ -384,7 +384,8 @@ instance as the numeric or structural join of its substituted members; a lambda 
 hands back, called or handed on, typed at the template's or another instance's signature; a call
 read at its template's closed result where the instance it reaches is built to return another
 type; a container a callee allocates, read through a caller, or through a function value its
-frame holds, at the template's type or at another call's solution; and a call reaching an
+frame holds, at the template's type or at another call's solution (except a copy the call marks
+as having no one answer, Status and gaps); and a call reaching an
 instance whose body does not check at its key running an unnamed `unreachable` instead of
 stopping on a message naming the instance.
 
@@ -448,10 +449,12 @@ instance's (legacy below); its open work list is
   gives the call and the instance two readings of the join's union (an invalid module on master
   too): the value join is a producer outside the line-up. Removed when the value join's adoption is
   a `BND_ADOPT` row as `??`'s is.
-- A template-frame caller whose own parameter reaches one adoption of a callee's copy while a
-  literal closes another (`g(p) { return f({ xs: [p] }, { ys: [7] }) }`) reads the copy at the
-  template's type at both the frame and its instance, a loud emit refusal where master runs.
-  Removed when the frame's key carries the copy's entry and its re-check replays both adoptions.
+- A copy the call marks (two answers, or an adoption handed on open) reads the template's type at
+  the instance, while an instance value holding it (a list literal's element, a record the frame
+  returns) is built at the call's closed answer: a loud emit refusal where master runs, as for
+  `const z = [a.xs, e]; const y = b.ys ?? e; return { y: y, z: z }` at the root, or a
+  template-frame caller `g(p) { return f({ xs: [p] }, { ys: [7] }) }`. Removed when the key carries
+  the marked copy's entry and the instance's re-check replays every adoption at it.
 - A call's copy is pinned from a write, argument or return twice: by that row's own rule and by
   its `BND_ADOPT` row, both through `instAllocPinFrom`'s one line-up. Removed when those rules keep
   only their assignability judgement and `BND_ADOPT` is the one row that pins a copy.
