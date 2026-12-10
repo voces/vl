@@ -42,13 +42,17 @@ define an instance.
   writing only the call's fresh copies), so the copy takes what the instance's own join gives it.
   A replay a template frame's bindings leave open is that frame's own `BND_ADOPT`, which its calls
   replay in turn. The line-up that writes a copy (`instAllocPinFrom`) marks one it reaches
-  already closed at a destination that answers it another way, and the replay marks one whose
-  destination the call's bindings leave open (in a template frame, once the frame's solve closes
-  it). A marked copy has no answer of the call's: the call's type is not built at it, its row does
-  not bind it, and a re-check does not read it (`instTplClosedCopy`), so every reader takes the
-  template's type. The program's end defaults the copy, then unbinds one still open
-  (`instCopyOpenDrop`). A call of a declaration on the frame's
-  chain binds each entry to the frame's own, which the enclosing key substitutes. A recursion
+  already closed at a destination that answers it another way; in a template frame, the replay marks
+  one whose destination the call's bindings leave open, once the frame's solve closes it. In a frame
+  with no instance per binding, a replay its call leaves open is replayed again at the program's
+  end, after every write and before any default (`compiler/check_assignable.vl:adoptRootReplay`),
+  and one whose destination only a default closes is replayed once more after the defaults
+  (`adoptRootReplayLate`); its line-up marks as any other does. A marked copy has no answer of the
+  call's: the call's type is not built at it, its row does not bind it, and a re-check does not read
+  it (`instTplClosedCopy`), so every reader takes the template's type. A copy marked at the
+  program's end keeps the call's type built at its closed answer, and only its row is unbound (gap
+  below). The program's end defaults the copy, then unbinds one still open (`instCopyOpenDrop`). A
+  call of a declaration on the frame's chain binds each entry to the frame's own, which the enclosing key substitutes. A recursion
   group (`inferCycleShared`), whose edges are the declarations each body's nodes resolve to
   (`compiler/check_infer_groups.vl:igResolvedDecls`: a name's binder, a method-style call's
   `self`-function, an operator site's targets), is one frame: every member's key carries the group's allocation
@@ -238,8 +242,11 @@ diagnostics, reported under the gate its re-check's are.
     binding, else the re-check's copy at the call the entry names (gap below).
   - `compiler/check_assignable.vl:instAllocBound`, `instAllocPinFrom` and `instAllocSolvedNote`:
     a call's copy of each allocation, pinned by the body's deliveries at that call, and its entry
-    in the call's row; `adoptRule`, a template adoption replayed onto the call's copy; and
-    `instCopyOpenDrop`, the program's end unbinding a keyless frame's copy nothing closed.
+    in the call's row; `adoptRule`, a template adoption replayed onto the call's copy;
+    `adoptRootReplay` and `adoptRootReplayLate`, the program's end replaying a keyless frame's
+    adoption its call left open, before and after the defaults;
+    and `instCopyOpenDrop`, the program's end unbinding a keyless frame's copy nothing closed or
+    the replay marked.
   - `compiler/check_assignable.vl:holeDeclCstrsBind`: an argument read's copy, pinned by the
     replay of the function's constraints at the instance its delivery calls it at.
   - `compiler/inst_built_row.vl:instKeyAllocs` at `compiler/emit_elab.vl:elabEnqueueAt`: each
@@ -574,12 +581,18 @@ instance's (legacy below); its open work list is
   gives the call and the instance two readings of the join's union (an invalid module on master
   too): the value join is a producer outside the line-up. Removed when the value join's adoption is
   a `BND_ADOPT` row as `??`'s is.
-- A copy the call marks (two answers, or an adoption handed on open) reads the template's type at
+- A copy the call marks (two answers, or an adoption a template frame handed on open) reads the template's type at
   the instance, while an instance value holding it (a list literal's element, a record the frame
   returns) is built at the call's closed answer: a loud emit refusal where master runs, as for
   `const z = [a.xs, e]; const y = b.ys ?? e; return { y: y, z: z }` at the root, or a
-  template-frame caller `g(p) { return f({ xs: [p] }, { ys: [7] }) }`. Removed when the key carries
-  the marked copy's entry and the instance's re-check replays every adoption at it.
+  template-frame caller `g(p) { return f({ xs: [p] }, { ys: [7] }) }`. Owed as T6.2's check refusal
+  at the call: removed when the line-up judges a destination holding the source copy and
+  the list literal's element join records `BND_ADOPT`.
+- A root copy the program's end marks (`adoptRootReplay`, `adoptRootReplayLate`) is unbound from its
+  row while the call's type stays built at its closed answer: a loud emit refusal
+  (`convert i32 -> str`) where the check could see the clash, which T6.2 owes as a check refusal at
+  the call. Removed when the line-up's clash, at the call or at the end replay, is T6.2's join refusal at the call
+  rather than a mark.
 - A call's copy is pinned from a write, argument or return twice: by that row's own rule and by
   its `BND_ADOPT` row, both through `instAllocPinFrom`'s one line-up. Removed when those rules keep
   only their assignability judgement and `BND_ADOPT` is the one row that pins a copy.

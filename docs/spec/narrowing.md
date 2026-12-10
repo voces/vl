@@ -253,6 +253,8 @@ the `dead-test` warning ([expressions.md §E3.1](expressions.md#e3-1)).
 > Why: `x is L` reads as `x == L` with narrowing, and one spelling that narrows beside one that
 > does not would be a trap.
 
+Over a number, what `x is L` tests and what it narrows `x` to are [types.md §T3.3](types.md#t3-3)'s.
+
 <a id="n2-4"></a>**N2.4** A compare of a record's literal-typed field with a literal, `c.kind == "m"`, narrows
 `c` to the members of its union whose field can hold that literal, and where it fails, to the
 members whose field can hold another value.

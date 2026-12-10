@@ -95,6 +95,8 @@ const unionAtOf = new WeakMap<object, { arm: string | undefined; ty: Ty; env: En
 
 // Whether an `is` subject's static type has an integer arm, by subject node (D3689).
 const intArmOf = new WeakMap<object, boolean>();
+// The integer types (`i32`, `i64`) among an `is` subject's static arms, by subject node (T3.3).
+const intOwnArmsOf = new WeakMap<object, Set<string>>();
 // Whether an operand node's static type is a two-width integer literal set (D3512).
 const mixedSetOf = new WeakMap<object, boolean>();
 // The instance-typed oracle's recorder (design note 2026-11-30-oracle-instance-typing.md): off
@@ -1356,7 +1358,13 @@ export class Interp {
       case "typeof": return this.fits(v, this.typeofTy(t.path, env), env, memo, exact);
       case "lit":
         if (typeof t.v === "bigint") {
-          if (((typeof v === "number" || typeof v === "bigint") && BigInt(v) === t.v) || (v instanceof Lit && v.i === t.v)) return true;
+          if ((typeof v === "number" || typeof v === "bigint") && BigInt(v) === t.v) {
+            // A subject with an arm of the literal's own type passes only that arm (T3.3, D19083).
+            const base = t.v >= -2147483648n && t.v <= 2147483647n ? "i32" : "i64";
+            const vk = typeof v === "number" ? "i32" : "i64";
+            return !(exact && this.litOwnArms.has(base) && vk !== base);
+          }
+          if (v instanceof Lit && v.i === t.v) return true;
           // `is` tests an integer literal type by value, so a float holding it fits.
           const f = v instanceof Flt ? v.v : v instanceof Lit && v.f !== null ? v.f : null;
           return exact && this.litByValue && f !== null && Number.isInteger(f) && BigInt(f) === t.v;
@@ -1615,6 +1623,9 @@ export class Interp {
 
   // Whether an `is` compares a float with an integer literal type by value (D3689).
   litByValue = true;
+  // The integer types among an `is` subject's arms, so an integer literal tests its own type's
+  // arm only when the subject has one (T3.3).
+  litOwnArms: Set<string> = new Set();
 
   // Whether every value of `a` is a value of `b`: a literal type or a union of them by its
   // members, a record by its fields (width), anything else by its canonical spelling.
@@ -1707,17 +1718,22 @@ export class Interp {
     // A subject with an integer arm tests that arm against an integer literal; only one with no
     // integer arm compares a float by value (D3689). The subject's type is read once per node.
     let intArm = intArmOf.get(opnd);
-    if (intArm === undefined) {
+    let ownArms = intOwnArmsOf.get(opnd);
+    if (intArm === undefined || ownArms === undefined) {
+      ownArms = new Set();
       try {
         const st = this.staticTy(opnd, env);
         const rs = st ? this.resolve(st, env) : null;
         const arms = !rs ? [] : rs.k === "union" ? this.unionArms(rs, env) : [rs];
         // An integer literal arm owns its literal too (D2221).
         intArm = arms.some((a) => (a.k === "name" && ["i32", "i64", "u8", "u16", "u32", "i8", "i16"].includes(a.name)) || (a.k === "lit" && typeof a.v === "bigint"));
+        for (const a of arms) if (a.k === "name" && (a.name === "i32" || a.name === "i64")) ownArms.add(a.name);
       } catch { intArm = false; }
       intArmOf.set(opnd, intArm);
+      intOwnArmsOf.set(opnd, ownArms);
     }
     this.litByValue = !intArm;
+    this.litOwnArms = ownArms;
     // Over a box whose arm is a bound type parameter, a map or record answers by that arm's tag:
     // a structurally fitting type that is not the arm is not it (the instance's exact key).
     const rv = v instanceof VMap || v instanceof Rec;
@@ -1725,7 +1741,7 @@ export class Interp {
     const boxArm = rv ? this.boundParamArm(st, v, env) : null;
     if (boxArm) { try { return this.canonTy(boxArm, env) === this.canonTy(t, env); } catch { /* by value */ } }
     let hit: boolean;
-    try { hit = this.isTest(v, t, env, true); } finally { this.litByValue = true; }
+    try { hit = this.isTest(v, t, env, true); } finally { this.litByValue = true; this.litOwnArms = new Set(); }
     if (hit) return true;
     if (!(v instanceof Rec) || this.resolve(t, env).k !== "rec") return false;
     const stv = st ?? this.staticTy(opnd, env);
