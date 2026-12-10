@@ -117,7 +117,7 @@ the same rows. A template and each instance over a box answer alike.
 - the emitter's box ladder (`compiler/wasmEmit.vl`, `unionNumIsF64Only` and its `i64` widening)
   and an instance's narrowed read (`compiler/emit_elab.vl:elabIsReadGo`, through the parameter's
   rep binding) decide the integer literal-set by-value members from storage, so a union of integer
-  and float members is excluded from `numLitByValueMembers` (D19083); both read a per-`is` bank of
+  and float members is excluded from `numLitByValueMembers`; both read a per-`is` bank of
   it over the declared operand once it exists;
 - a cast at an instance of a template whose operand was open is refused at that instance's check
   (`compiler/check_operators.vl:castInstArmAt`) wherever the shared node's lowering does not
