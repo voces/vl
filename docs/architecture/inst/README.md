@@ -41,19 +41,17 @@ define an instance.
   writing only the call's fresh copies), so the copy takes what the instance's own join gives it.
   A replay a template frame's bindings leave open is that frame's own `BND_ADOPT`, which its calls
   replay in turn. The line-up that writes a copy (`instAllocPinFrom`) marks one it reaches
-  already closed at a destination that answers it another way; in a template frame, the replay
-  marks one whose destination the call's bindings leave open, once the frame's solve closes it. In
-  a frame with no instance per binding, a replay its call leaves open is replayed again at the
-  program's end, after every write and before any default
-  (`compiler/check_assignable.vl:adoptRootReplay`), and one whose destination only a default
-  closes once more after the defaults (`adoptRootReplayLate`); its line-up marks as any other does. A marked copy has no answer of the
-  call's: the call's type is not built at it, its row does not bind it, and a re-check does not
-  read it (`instTplClosedCopy`), so every reader takes the template's type. A copy marked at the
-  program's end keeps the call's type built at its closed answer, and only its row is unbound
-  (gap below).
-  The program's end defaults the copy, then unbinds one still open
-  (`instCopyOpenDrop`). A call of a declaration on the frame's
-  chain binds each entry to the frame's own, which the enclosing key substitutes. A recursion
+  already closed at a destination that answers it another way; in a template frame, the replay marks
+  one whose destination the call's bindings leave open, once the frame's solve closes it. In a frame
+  with no instance per binding, a replay its call leaves open is replayed again at the program's
+  end, after every write and before any default (`compiler/check_assignable.vl:adoptRootReplay`),
+  and one whose destination only a default closes is replayed once more after the defaults
+  (`adoptRootReplayLate`); its line-up marks as any other does. A marked copy has no answer of the
+  call's: the call's type is not built at it, its row does not bind it, and a re-check does not read
+  it (`instTplClosedCopy`), so every reader takes the template's type. A copy marked at the
+  program's end keeps the call's type built at its closed answer, and only its row is unbound (gap
+  below). The program's end defaults the copy, then unbinds one still open (`instCopyOpenDrop`). A
+  call of a declaration on the frame's chain binds each entry to the frame's own, which the enclosing key substitutes. A recursion
   group (`inferCycleShared`), whose edges are the declarations each body's nodes resolve to
   (`compiler/check_infer_groups.vl:igResolvedDecls`: a name's binder, a method-style call's
   `self`-function, an operator site's targets), is one frame: every member's key carries the group's allocation
@@ -523,10 +521,11 @@ instance's (legacy below); its open work list is
   template-frame caller `g(p) { return f({ xs: [p] }, { ys: [7] }) }`. Owed as T6.2's check refusal
   at the call: removed when the line-up judges a destination holding the source copy and
   the list literal's element join records `BND_ADOPT`.
-- A root copy the program's end marks (`adoptRootReplay`) is unbound from its row while the call's
-  type stays built at its closed answer: a loud emit refusal (`convert i32 -> str`) where the check
-  could see the clash, which T6.2 owes as a check refusal at the call. Removed when the line-up's clash, at the call or at the end
-  replay, is T6.2's join refusal at the call rather than a mark.
+- A root copy the program's end marks (`adoptRootReplay`, `adoptRootReplayLate`) is unbound from its
+  row while the call's type stays built at its closed answer: a loud emit refusal
+  (`convert i32 -> str`) where the check could see the clash, which T6.2 owes as a check refusal at
+  the call. Removed when the line-up's clash, at the call or at the end replay, is T6.2's join refusal at the call
+  rather than a mark.
 - A call's copy is pinned from a write, argument or return twice: by that row's own rule and by
   its `BND_ADOPT` row, both through `instAllocPinFrom`'s one line-up. Removed when those rules keep
   only their assignability judgement and `BND_ADOPT` is the one row that pins a copy.
