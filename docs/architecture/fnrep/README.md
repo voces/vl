@@ -221,7 +221,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   when a whole assignment `b.f = v` re-points it (`compiler/emit_elab.vl:eplEdgeAt`, filed by
   `eplRepointsFile`), because a union edge would make the re-pointed field and the container it
   first held one place; a function value is still copied in. A container value's slots so miss
-  that field's reads (D16243), and the skip reads only an `Ident` receiver and a literal under a
+  that field's reads, and the skip reads only an `Ident` receiver and a literal under a
   `let`. Removed when container places are per allocation site, as place-sig's Orientation states.
 - The checker's set judges refuse from check-time set facts that no class analysis feeds. The
   check-time classes are [`place-sig`](../proposals/place-sig.md), built on the union-find this
