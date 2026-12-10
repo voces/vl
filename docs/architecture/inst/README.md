@@ -961,6 +961,10 @@ instance's (legacy below); its open work list is
   its own closed result, and an arm whose result holds a variable that key does not bind (a
   function value handed in, which fn-param-key still keys at its own open type) keeps that result
   (`compiler/check_fn_tag.vl:ftArmBind`); removed by INST I3.
+- Legacy: a dispatch arm's callee is typed at its set's leaf type, set included
+  (`compiler/check_fn_tag.vl:ftArmBind`), so a reader of the callee's type sees the whole set;
+  `compiler/check_elab_cap.vl:elabCalleeTargets` reads the name's declaration instead. Removed when
+  the arm's callee is stamped at its member's own signature, or by INST I3.
 - Legacy: mono clones and re-checks each instance and re-runs collect passes over what it minted,
   and the IR builder builds from the clone (`compiler/emit_mono.vl:monomorphize`); removed by INST I2
   for declared generics and INST I3 for hole functions.
