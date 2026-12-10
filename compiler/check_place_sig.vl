@@ -77,7 +77,6 @@ import {
   fnTagMembers,
   fnTagSetOfTy,
   setPinApply,
-  setPinDbgSetAt,
   setPinHolds,
 } from "./check_elab_cap"
 import { setPinAny, setPinMarkWritten, setPinPut, setPinPutAt } from "./check_set_pins"
@@ -104,8 +103,10 @@ import { parenPeelIx } from "./check_places"
 import {
   CW_FR_MOD,
   cwBuildFrames,
+  cwDeclWriteValues,
   cwEnclosingFnOf,
   cwFrameOf,
+  cwHeldFnOf,
   fnDeclIx,
   ikGeneric,
 } from "./check_write_scan"
@@ -1918,15 +1919,17 @@ export function placeSigJudgeSets(): i32 {
       const ct = nodeTyIxOf(cx)
       // The known members: an opaque supplier neither cancels the pin nor joins it.
       const ms = psUnionTyMembers(psCallMembers(c), ct)
-      if ms.length > 0 { psDbgNote(c, "PSDBG call ms=" + psDbgList(ms) + " set=" + i32ToStr(fnTagSetOfTy(ct)) + " lits=" + i32ToStr(lits.length)) }
-      if ms.length > 0 && fnTagSetOfTy(ct) >= 0 && setPinPut(cx, ms) && !setPinHolds(ct, ms) {
+      // A binding of named functions read by name is changed only by assignments to it, which
+      // the pass narrows in order, so its set there already holds what the read can run.
+      const byName = psReadsBinding(cx)
+      if !byName && ms.length > 0 && fnTagSetOfTy(ct) >= 0 && setPinPut(cx, ms) && !setPinHolds(ct, ms) {
         wrote = wrote + 1
       }
       // A callee typed at one function (an instance's) still reads its containers' slots.
       // Only where a write through an alias of two or more containers reaches one the read
       // reads, which the binding's own write scan cannot give to one container, or where the
       // pin widened the callee: otherwise the containers' types already hold the read's set.
-      if ms.length > 1 || fnTagSetOfTy(ct) >= 0 {
+      if !byName && (ms.length > 1 || fnTagSetOfTy(ct) >= 0) {
         const ol: i32[] = []
         const op: string[] = []
         const os: i32[][] = []
@@ -1952,20 +1955,12 @@ export function placeSigJudgeSets(): i32 {
     // A literal built inside another is stored in that one's slot, which the enclosing literal's
     // path pin types; its own type is read only as it is built, before any alias exists.
     if !psNestedLit(lits[li]) && psOneSlot(litPaths[li]) && setPinPutAt(lits[li], litPaths[li], litSets[li]) { wrote = wrote + 1 }
-    psDbgNote(lits[li], "PSDBG lit path=" + litPaths[li] + " ms=" + psDbgList(litSets[li]) + " now " + setPinDbgSetAt(nodeTyIxOf(lits[li]), litPaths[li]))
     li = li + 1
   }
   // A node's type reads its pin only once some pin exists.
   if setPinAny { nodeTyPinInstall(setPinApply) }
   psArgMisfits()
   psImportWrites()
-  let di = 0
-  while di < psDbgAt.length {
-    holeSetArgNote(psDbgAt[di], -100 - di, psDbgMsg[di])
-    di = di + 1
-  }
-  psDbgAt = []
-  psDbgMsg = []
   return wrote
 }
 
@@ -2012,7 +2007,8 @@ function psMembersSpelling(ms: i32[]): string {
 }
 
 // Notes each call through a value where a member `setOf` gives it in a closed instance cannot
-// take that instance's arguments (T9.14); an opaque supplier does not excuse a known member.
+// take that instance's arguments (T9.14), where `setOf` gives it two or more functions; an opaque
+// supplier does not excuse a known member.
 function psArgMisfits() {
   holeSetArgReset()
   let i = 0
@@ -2024,27 +2020,17 @@ function psArgMisfits() {
       for m in ms {
         if m >= 0 && nodeAt(m) is FuncDecl { ds.push(m) }
       }
-      const pts: i32[] = []
-      for a in cn.callArgs { pts.push(psInstTy(nodeTyIxOf(parenPeelIx(a)), psCallInst[i])) }
-      holeSetArgRefuse(ds, cn.callArgs, pts)
+      // One function is the call's own callee, which the instance's re-check judges at the
+      // call's contextual argument types.
+      if ds.length > 1 {
+        const pts: i32[] = []
+        for a in cn.callArgs { pts.push(psInstTy(nodeTyIxOf(parenPeelIx(a)), psCallInst[i])) }
+        holeSetArgRefuse(ds, cn.callArgs, pts)
+      }
     }
     i = i + 1
   }
   return 0
-}
-
-let psDbgAt: i32[] = []
-let psDbgMsg: string[] = []
-function psDbgNote(at: i32, m: string) {
-  if !psArmed { return 0 }
-  psDbgAt.push(at)
-  psDbgMsg.push(m)
-  return 0
-}
-function psDbgList(xs: i32[]): string {
-  let o = ""
-  for x in xs { o = o + " " + i32ToStr(x) }
-  return o
 }
 
 // The closure's edges reversed, once per round, for `psPinReaching`.
@@ -2133,6 +2119,20 @@ function psPinReaching(
     }
   }
   return written
+}
+
+// Whether callee `cx` reads by name a `let` or `const` whose initialiser and every write name a
+// function: no container read reaches it, so only those writes change it.
+function psReadsBinding(cx: i32): boolean {
+  const n = nodeAt(cx)
+  if !(n is Ident) { return false }
+  const d = identDeclOf(cx)
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(dn is LetDecl) || dn.letInit < 0 || cwHeldFnOf(dn.letInit) < 0 { return false }
+  for v in cwDeclWriteValues(d) {
+    if cwHeldFnOf(v) < 0 { return false }
+  }
+  return true
 }
 
 // Whether container `o` is a literal written as an element or field value of another literal, or
