@@ -680,18 +680,18 @@ instance's (legacy below); its open work list is
 - A call's pinned copy whose substitution at a re-check's key still holds a hole or a type variable
   (a pin from a nested lambda) is minted open at the re-check, and nothing pins it. Removed when the
   re-check's environment binds every hole the template's pin names.
-- A function value delivered through a binding to a hole the callee calls, in a frame with an
-  instance per binding (`const g = ret; app(g, h)` in `site(h)`), is keyed at the check but its
-  callee's instance is not: the elaboration gives the call no key where an argument holds a
-  tagged set (`elabDemandFrom`), so the callee's body is built at a slot no demand keyed and
-  refuses (`tag dispatch result rep`), as the direct spelling `app(ret, h)` does there. Removed
-  when the delivery of a function value to a hole parameter at a template frame's key is keyed.
+- A function value delivered to a hole the callee calls, in a frame with an instance per binding
+  (`app(ret, h)`, `const g = ret; app(g, h)`, `app(q.f, h)` in `site(h)`), is keyed at the check
+  but its callee's instance is not: the elaboration gives the call no key where an argument holds
+  a tagged set (`elabDemandFrom`), so the callee's body is built at a slot no demand keyed and
+  refuses (D19143, parked on FNREP R2). Removed when that delivery is keyed.
 - The open instances a delivered value's call replays are those whose arguments the callee hands
-  on as they are; a hole the callee wraps in a lambda (`f((a, m) => h(a, m))`), hands to a
-  forwarder in a template frame (`app2(g, h)` calling `app(f, h)`), or a value held in a list
-  element (`[ret][0]`) is not replayed, so the key leaves the read's copy open and the default
-  refuses at the check. Removed when the replay follows the hole through the callee's own calls
-  and holders (`holeBindForward`) as the concrete instances do.
+  on as they are, by position (`holeBindOpenInsts`, which skips a call with named arguments or an
+  argument whose type is unknown); a hole the callee wraps in a lambda (`f((a, m) => h(a, m))`)
+  or hands to a forwarder in a template frame (`app2(g, h)` calling `app(f, h)`) is not
+  replayed, so the key leaves the read's copy open and the default refuses at the check. Removed
+  when the replay follows the hole through the callee's own calls (`holeBindForward`) as the
+  concrete instances do.
 - A builtin `.map`/`.filter` whose un-annotated lambda's parameter still reads its own hole or a
   slot variable, over a call's or read's copy of a per-binding allocation or a list whose element
   is a slot variable, is refused at check
