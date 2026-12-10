@@ -349,6 +349,7 @@ let cwFvLow = 1000000000
 let cwBiSlot: {[i32]: i32} = Map()
 
 function cwIxReset() {
+  ikMakerMemo = Map()
   cwIxHead = []
   cwIxNext = []
   cwIxDNext = []
@@ -1723,8 +1724,63 @@ export function cwSoleReadInit(v: i32): i32 {
 export function ikGeneric(d: i32): boolean {
   let e = d
   while e >= 0 {
-    if fnDeclIsOpenAt(e) { return true }
+    if fnDeclIsOpenAt(e) || ikMaker(e) { return true }
     e = cwEnclosingFnOf(e)
+  }
+  return false
+}
+
+// Whether `d` is an un-annotated maker with no holes: a declaration returning an empty container
+// it allocates, whose element each call's uses decide, so each call binds it (functions.md T9.6).
+export function ikMaker(d: i32): boolean {
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(f is FuncDecl) || f.fnRet >= 0 || f.fnTyParams.length > 0 || f.fnBody < 0 {
+    return false
+  }
+  const had = ikMakerMemo.get(d)
+  if had != null { return had }
+  const vals: i32[] = []
+  ikReturnsInto(f.fnBody, vals)
+  let r = false
+  for v in vals {
+    const lv = unwrapParen(v)
+    const ln = if lv >= 0 && lv < P.nodes.length { nodeAt(lv) } else { null }
+    const init = if ln is Ident { ikConstInit(lv) } else { lv }
+    if ikEmptyContainer(init) { r = true }
+  }
+  ikMakerMemo.set(d, r)
+  return r
+}
+
+let ikMakerMemo: Map<i32, boolean> = Map()
+
+// The values `return` statements under `ix` return, a nested function's excepted, onto `out`.
+function ikReturnsInto(ix: i32, out: i32[]) {
+  const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  if n == null || n is FuncDecl { return 0 }
+  if n is RetStmt {
+    if n.retArg >= 0 { out.push(n.retArg) }
+    return 0
+  }
+  for k in nodeChildren(ix) { ikReturnsInto(k, out) }
+  return 0
+}
+
+// The initializer of the un-annotated `const` read `x` names, or -1.
+function ikConstInit(x: i32): i32 {
+  const b = identDeclOf(x)
+  const bn = if b >= 0 && b < P.nodes.length { nodeAt(b) } else { null }
+  if bn is LetDecl && bn.letKw == "const" && bn.letType < 0 { return unwrapParen(bn.letInit) }
+  return -1
+}
+
+// Whether `x` is an empty `[]`, `Map()` or `Set()`.
+function ikEmptyContainer(x: i32): boolean {
+  const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
+  if n is ArrayLit { return n.arrElems.length == 0 }
+  if n is Call && n.callArgs.length == 0 && n.callFn >= 0 {
+    const c = nodeAt(n.callFn)
+    return c is Ident && (c.identName == "Map" || c.identName == "Set")
   }
   return false
 }
