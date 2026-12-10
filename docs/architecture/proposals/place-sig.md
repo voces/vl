@@ -223,10 +223,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
    checks the write against that type. Gaps: a list or record held in a literal and written through an
    alias is pinned at its path, but its set, whose members' results split, is left untagged, so
    the call refuses at emit (the set decision's tag rule, FNREP); a write an open
-   instance makes reaches an opaque receiver, so it is neither judged nor pinned; the call result
-   of a template whose arguments stay open is typed at one member, so an instance whose pinned
-   set is wider refuses at emit; a map's value set comes from its stores (`elabFnMapLetTy`),
-   which a pin does not reach; a binding read by name as the callee of a call that hands a
+   instance makes reaches an opaque receiver, so it is neither judged nor pinned; a map's value
+   set comes from its stores (`elabFnMapLetTy`), which a pin does not reach; a binding read by name as the callee of a call that hands a
    function argument keeps the pass's set, a staged FNREP R2c gap: a set call whose member takes
    a function argument has no emit route until R2c's per-member argument conversion, which
    deletes it; a container pin is one per node, unioned over the instances
@@ -306,7 +304,11 @@ producer, because a type-fitting set beside it for effects would be a second pro
    have ([types.md §T3.6](../../spec/types.md#t3-6) for numbers,
    [expressions.md §E13.2](../../spec/expressions.md#e13-2) for the rest): each member's result is
    a typed value, so a literal one member returns does not adopt another's type. Built: the
-   checker keeps typed numeric members apart at that join (`holeSetCallRetOf`), and a
+   checker keeps typed numeric members apart at that join (`holeSetCallRetOf`); at a template's
+   open arguments the call is typed at a derived hole (`HD_SETR`) that each pin answers with that
+   join at its own arguments, minted again off the hole a pin leaves open, so the template's
+   result is each instance's (the pin reads the callee node's set, the judge-phase pin
+   `setPinApply` writes, which is the fact an instance's re-check reads there too); and a
    member's result is converted to the join at the call, the caller-side form of "each member
    adapted to return the join" (`compiler/ir_build.vl`'s Call fallback, `irConvert`), its union
    registered so its boxes exist (`compiler/emit_collect.vl:collectU`); the literal-element join
@@ -315,9 +317,10 @@ producer, because a type-fitting set beside it for effects would be a second pro
    join. A member's result at the call's argument types is joined as a function's inferred result
    joins its returns (`compiler/check_relate_core.vl:retWitnessJoin`); within one member's body
    (`holeRetJoin`) only where the results that differ are all scalars, since the template's hole join
-   keeps a record's or list's parts apart. Left: a member whose results differ in a non-scalar part,
-   which keeps its callee's own result; a call at
-   open argument types, which `holeSetCallRetOf` types per instance; a function-valued
+   keeps a record's or list's parts apart. Left: where `holeSetCallRetOf` declines (a member whose
+   results differ in a non-scalar part, an open function-typed argument, a member it cannot type),
+   the call keeps its callee's own result (`compiler/check_calls.vl`'s set-call branch), a
+   co-producer deleted when every decline answers; a function-valued
    result is the set `setOf` gives the call's value place, so the set `holeSetCallRetOf` takes
    from `joinRetTys` (minted by `compiler/check_elab_cap.vl:elabFnJoinDeepTy` and
    `elabFnJoinMapTy`) is a co-producer, deleted at this read; the arm, literal-element and
