@@ -149,7 +149,9 @@ define an instance.
   `$rep.<i>` entry, else at the declared element (the root too), so every node the body derives
   from the parameter is typed at the storage, and a call of a `$E` value is typed at the
   per-instance result, with no adapter. The signature keeps the declared type. An inferred result
-  reads `$E` at the bound, and a holder's slot (a list element, a record field, a map value) never
+  reads `$E` at the bound, and every instance's re-check takes that closed result as the
+  declaration's, as it takes a written one (`compiler/check_fn_decl.vl:fnDeclStorageBoundRet`), so
+  a nested declaration's or a lambda's emitted signature is its template's; a holder's slot (a list element, a record field, a map value) never
   names `$E`: each value naming it is delivered to the bound. A `$E`
   value delivered at a closed function type goes through an adapter whatever its spelling, and a
   list of `$E` handed to another storage parameter is handed on at its storage. A variable rather
@@ -881,13 +883,6 @@ instance's (legacy below); its open work list is
   another storage parameter is refused (`convert list -> i32`) though the argument's storage reads
   the chain; the refusing reader is not yet located,
   and the gap closes with the term-first template.
-- A nested declaration's inferred result that reads a storage entry is closed at the parameter's
-  declared type, so `elabRetOf` and the caller's re-check give the template's result, while a
-  lambda's or a plain nested declaration's emitted signature gives the storage's (a builtin
-  callback's `U` alike). Until the term-first template, a keyed call under a storage-keyed ancestor
-  whose caller record is not `elabRetOf` is refused (`compiler/emit_elab.vl:elabResultAgree`),
-  which also refuses a lambda the emitter would build at the caller's record. Removed with the
-  term-first template, every emitted signature reading `elabRetOf`.
 - Legacy (master): the elaboration re-checks each instance's body and the reader prefers its
   record (`compiler/emit_elab.vl:elabNodeTy`); removed by INST I3, whose reader is on the
   integration branch. A literal's width is the template's under substitution, a derived hole
