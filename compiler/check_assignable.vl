@@ -40,6 +40,7 @@ import {
   cwIxCoveredLen,
   cwIxCovers,
   cwIxParent,
+  cwIxWant,
   cwPeelValue,
   ikGeneric,
 } from "./check_write_scan"
@@ -206,15 +207,30 @@ import {
 import { covarWriteThrough } from "./check_covar_write"
 import { cstrCandAny } from "./check_cstr_probe"
 import {
+  ADOPT_ARM,
   ADOPT_FIT,
+  ADOPT_LIT,
+  ADOPT_NULL_LEAVES,
+  ADOPT_NULL_RET,
   ADOPT_REP,
   ELAB_MAKER_PER_TWIN,
   adoptEnter,
+  adoptEvalOn,
   adoptLeave,
+  adoptOwnTy,
+  adoptOwnTyHook,
+  adoptTermDstNode,
+  adoptTermKind,
+  adoptTermSrc,
   elabCallBindSet,
+  elabCapBegin,
   elabCapKey,
   elabCapLive,
   elabCapOn,
+  elabCapPop,
+  elabCapPush,
+  elabCapRep,
+  elabCapRepUnion,
   elabDeadRestClose,
   elabDeadRestOpen,
   elabEncl,
@@ -274,6 +290,7 @@ import {
   curFnDeclIx,
   inferQuiet,
   njFnStack,
+  quietDepth,
   quietEnter,
   quietLeave,
   tpEnvPush,
@@ -319,6 +336,8 @@ import {
 } from "./check_expected"
 import {
   adoptFnNameAt,
+  adoptJoinArmAt,
+  adoptLitAtNode,
   cexDeliver,
   covarTwoUnionsErr,
   covarWriteThroughErr,
@@ -354,6 +373,8 @@ import {
   recordRepTyAdopt,
   repStampableLit,
   repTemplateMute,
+  stampNullLeaves,
+  stampNullReturn,
 } from "./check_fit_rules"
 import {
   CSTR_NODECL,
@@ -1636,6 +1657,8 @@ let instArenaLen = 0
 // check_assignable.vl's per-compile tables back to their initial values: each is keyed by node or
 // type index, which mean another program's nodes on a shared instance (D18242).
 export function checkAssignableStateReset() {
+  adoptTermsByDecl = Map()
+  adoptTermsByDeclN = -1
   instAllocs = Map()
   instFreshByCall = Map()
   instFreshCopies = Map()
@@ -2951,6 +2974,83 @@ function intKindStoreDemand(src: i32, tgt: i32, dstTy: i32) {
   const d = identDeclOf(t)
   if !(lbiHolePinInt[d] ?? false) { return 0 }
   return noteBinCstrAt(dstTy, OP_INTKIND, dstTy, src, d)
+}
+
+// What one instance's evaluation of adoption terms stamps: literal → the type it is built at, and
+// literal → the union it is adopted into an arm of.
+export type AdoptAt = { rep: {[i32]: i32}, union: {[i32]: i32} }
+
+let adoptTermsByDecl: {[i32]: i32[]} = Map()
+let adoptTermsByDeclN = -1
+
+// The adoption terms declaration `d`'s body made, each the last the check made of its value and
+// entry: the check re-infers a result before it settles, and its later stamps replace the earlier.
+export function adoptTermsOf(d: i32): i32[] {
+  if adoptTermsByDeclN != adoptTermSrc.length {
+    adoptTermsByDeclN = adoptTermSrc.length
+    adoptTermsByDecl = Map()
+    const last: {[string]: i32} = Map()
+    let j = 0
+    while j < adoptTermSrc.length {
+      last[i32ToStr(adoptTermSrc[j]) + ":" + i32ToStr(adoptTermKind[j])] = j
+      j = j + 1
+    }
+    cwIxWant()
+    let i = 0
+    while i < adoptTermSrc.length {
+      const e = cwEnclosingFnOf(adoptTermSrc[i])
+      const key = i32ToStr(adoptTermSrc[i]) + ":" + i32ToStr(adoptTermKind[i])
+      if e >= 0 && (last[key] ?? -1) == i {
+        const ts = adoptTermsByDecl[e] ?? []
+        ts.push(i)
+        adoptTermsByDecl[e] = ts
+      }
+      i = i + 1
+    }
+  }
+  return adoptTermsByDecl[d] ?? []
+}
+
+// Evaluates adoption terms `terms`, each by its entry's rule at destination `dstOf(i)` (none at
+// -1) with node types `own`, into the elaboration's capture kept around it. Raises no diagnostic,
+// and writes no width (`adoptEvalOn`).
+export function adoptTermsEval(
+  terms: i32[],
+  dstOf: (i: i32) => i32,
+  own: (ix: i32) => i32,
+): AdoptAt {
+  const out: AdoptAt = { rep: Map(), union: Map() }
+  elabCapPush()
+  elabCapBegin(quietDepth)
+  const savedHook = adoptOwnTyHook
+  const savedOn = adoptEvalOn
+  adoptOwnTyHook = own
+  adoptEvalOn = true
+  const nd = T.diags.length
+  for i in terms {
+    const d = dstOf(i)
+    if d >= 0 { adoptTermEval(i, d) }
+  }
+  while T.diags.length > nd { T.diags.pop() }
+  for ix in elabCapRep.keys() { out.rep[ix] = elabCapRep[ix] ?? -1 }
+  for ix in elabCapRepUnion.keys() { out.union[ix] = elabCapRepUnion[ix] ?? -1 }
+  adoptOwnTyHook = savedHook
+  adoptEvalOn = savedOn
+  elabCapPop()
+  return out
+}
+
+// Evaluates adoption term `i` at destination `dst` by the entry that made it.
+function adoptTermEval(i: i32, dst: i32) {
+  const x = adoptTermSrc[i]
+  const kd = adoptTermKind[i]
+  const dn = adoptTermDstNode[i]
+  if kd == ADOPT_LIT { return adoptLitAtNode(x, dst, dn) }
+  if kd == ADOPT_NULL_LEAVES { return stampNullLeaves(x, dst) }
+  if kd == ADOPT_NULL_RET { return stampNullReturn(x, dst) }
+  if kd == ADOPT_FIT { return adoptDeliveredLit(x, adoptOwnTy(x), dst) }
+  if kd == ADOPT_ARM { return adoptJoinArmAt(x, dst, dn) }
+  return recordRepTyAdopt(x, dst)
 }
 
 // Stamps literal `srcExpr` of type `srcTy` delivered at `dstTy` with the destination, or the list
