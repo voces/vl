@@ -173,11 +173,20 @@ producer, because a type-fitting set beside it for effects would be a second pro
    set-call row, and its hole calls take no fact from that call while the arrow facts still count
    the call covered (`covered` is kept per call and set): keying it per member makes such a
    member's facts open by construction. Built: a pass's types stand, then the `judge` phase
-   (`compiler/check_place_sig.vl:placeSigJudgeSets`) pins each callee read of a call through a set
-   to the function members `setOf` gives it over every instance, unioned with those the pass typed
-   it at (`fnTagMembers` and the literal-index callee rung, the co-producers a pin still unions
-   with, so a round never narrows), and checks again while a pin moves a type. An opaque supplier
-   neither cancels a pin nor joins it. Each container
+   (`compiler/check_place_sig.vl:placeSigJudgeSets`) pins each callee read of a call through a set,
+   and every field, element and `?.` read of a set-holding place, to the function members `setOf`
+   gives it where every instance that walks the read agrees on them (`psAgreed`), unioned with those
+   the pass typed it at (`fnTagMembers` and the literal-index callee rung, the co-producers a pin
+   still unions with, so a round never narrows), and checks again while a pin moves a type. A place
+   with no named-function member (an opaque supplier, or lambdas only) neither cancels a pin nor
+   joins it. A name's value read reads its binding's storage, and a read a flow narrowing types
+   keeps that type ([narrowing.md §N4.1](../../spec/narrowing.md#n4-1)); either is pinned only as a
+   callee, since T9.14 counts every write for the set a call runs. A read whose instances give
+   different members takes no pin: it reads an instance's binding, which each instance types (the
+   key's `$fs` entry, the set of the argument's type, `compiler/fn_param_key.vl:elabFsEntries`), and
+   a field or element argument read at the caller is itself pinned; that entry stays a co-producer
+   where the argument is a name, a call result or a literal, and goes when the binding reads the
+   argument place's `setOf`. Each container
    whose slot moves into the callee is pinned at that slot's path (`[]` an element or map value,
    `f:<name>` a field) to the union of the sets its reads are called at; `psPinReaching` follows
    the closure's moves backwards with the path still to read, a read pushing its slot onto the
@@ -217,9 +226,14 @@ producer, because a type-fitting set beside it for effects would be a second pro
    instance makes reaches an opaque receiver, so it is neither judged nor pinned; the call result
    of a template whose arguments stay open is typed at one member, so an instance whose pinned
    set is wider refuses at emit; a map's value set comes from its stores (`elabFnMapLetTy`),
-   which a pin does not reach; and a binding of named functions read by name is not pinned, so it
-   keeps the pass's set, which follows the order of its assignments where T9.14 counts each,
-   because a set call whose member takes a function argument has no emit route yet; a nested or
+   which a pin does not reach; a binding read by name as the callee of a call that hands a
+   function argument keeps the pass's set, a staged FNREP R2c gap: a set call whose member takes
+   a function argument has no emit route until R2c's per-member argument conversion, which
+   deletes it; a container pin is one per node, unioned over the instances
+   that read it, until the elaboration's callee rungs (`elabReadFns`) and the container read key
+   their pins by instance; a demand a template call recorded at the pass's narrower set (a
+   lambda checked at the binding's first signature, `compiler/check_shape_discharge.vl`) refuses
+   before the pin widens it, until the demand pin below; a nested or
    multi-slot container pin is dropped where the literal-element widener re-typed that literal
    (`compiler/check_set_pins.vl:setPinWidenedAt`), so the widener alone decides that literal's
    set, and the slot judge and write leaves read a slot as widened wherever its set already holds
@@ -285,9 +299,9 @@ producer, because a type-fitting set beside it for effects would be a second pro
      that read and files the row against the set-half step, and each newly accepted program is
      added as a running probe.
    **The call-result reader.** Today a call through a set is typed at the join of its members'
-   results (`compiler/check_relate_core.vl:holeSetCallRet`, `holeSetCallRetOf`, widened by
-   `holeSetBindingWider`), over `fnTagMembers`; this reader keeps that producer and moves its
-   source to `setOf`, so every reader of the call's type reads one fact, the join over the
+   results (`compiler/check_relate_core.vl:holeSetCallRet`, `holeSetCallRetOf`), over the set the
+   callee's read is typed at, which its pin moves to `setOf`'s members; this reader keeps that
+   producer and moves its source to `setOf`, so every reader of the call's type reads one fact, the join over the
    members `setOf` gives the callee. It is the join a function returning each member's call would
    have ([types.md §T3.6](../../spec/types.md#t3-6) for numbers,
    [expressions.md §E13.2](../../spec/expressions.md#e13-2) for the rest): each member's result is
