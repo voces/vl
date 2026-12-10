@@ -320,8 +320,13 @@ diagnostics, reported under the gate its re-check's are.
     (`nodeBoxWrites`: a join node or a type, with the `??` join flag), the term an instance folds
     by the same keep rule (`boxTyKeeps`). A write is open where it holds a variable, an allocation
     entry or a hole (`boxTyOpen`); an open destination is recorded as a box write though it is no
-    union at the template. The value `if` and `match`, the `??` left operand and the valued loop
-    name their join (`recordBoxTyOf`, `recordJoinBoxTy`, `recordJoinLeafCtxTy`).
+    union at the template. The value `if` and `match`, the `??` operands, a set call's member
+    results and the valued loop name their join (`recordBoxTyOf`, `recordCtxTyOf`,
+    `recordJoinBoxTy`, `recordJoinLeafCtxTy`). A store site (`.push`, `.set`, `.add`, an index
+    write) records its value's destination once, after its open- and closed-slot branches; into a
+    slot of a receiver typed as a hole it records the slot's derivation off that hole, a list's
+    `HD_ELEM` and a map's key and value `HD_ITER1`/`HD_ITER2` (`recordMapSlotCtxTy`), because the
+    hole's demanded map is pinned in place to the template's first write and is no term.
 - **Readers** (consume it):
   - `compiler/check_relate_core.vl:substTyDeep`: an allocation entry, through `instAllocName`,
     and a slot variable, through its entry's binding (`instAllocSlotSubst`).
@@ -431,20 +436,15 @@ read (`elabNodeTyAt`) answers from substitution, except where the template's typ
 instance's (legacy below); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
 - Some delivery sites record no destination or box at the template where its type is open, so
-  an instance has no term for them: `.push`, the map member writes and an index write on a
-  receiver that is not yet a list or map (`compiler/check_member_call.vl`,
-  `compiler/check_operators.vl`), a record field at an open object (`litFieldsBoxAt`,
-  `storeWritesResolve`), a fused map-read `??` default (`compiler/check_operators.vl`), a delivery
-  whose fit fails at the template (`compiler/check_assignable.vl:assignableExpr`), and writes made
-  where stamps do not stand at the template (`stampsStand`). A call argument is not one: its
-  parameter is its term. A `??` whose instance alone types the join by its pinned hole
-  (`coalNodeHole`) is one. Removed by recording each such destination as a term
-  unconditionally where stamps stand.
-- Two join writers write the template's join type, not the join node, so an instance reads them
-  substituted: the `??` default's destination (`compiler/check_operators.vl`, `recordCtxTy` of the
-  right operand) and a member result boxed into a set call's joined result
-  (`compiler/check_fn_tag.vl`, `recordBoxTy(arm, outTy)`). Removed by passing the join node, as
-  the other join writers do.
+  an instance has no term for them: a record field or list element nested in a value delivered
+  at an open destination, a call argument's included (`litFieldsBoxAt` and its element twin stop
+  at a hole destination), a store into a receiver whose template type is a join of holes, a
+  record field at an open object (`storeWritesResolve`), a fused map-read `??` default
+  (`compiler/check_operators.vl`, `recordBoxTy` at the map's slot), a delivery whose fit fails at
+  the template (`compiler/check_assignable.vl:assignableExpr`), and writes made where stamps do
+  not stand at the template (`stampsStand`). Removed by recording each such destination as a term
+  unconditionally where stamps stand, as the store sites do; for a nested leaf, the
+  field's or element's derivation off the destination term (`HD_FLD`, `HD_ELEM`).
 - `instBoxDeliveriesAt` has the key but no frame, so a join term there reads `elabNodeTy`,
   not `elabNodeTyAt`, and an argument's parameter is not read. Removed when arm-lead runs per
   emitted frame.
