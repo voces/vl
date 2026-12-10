@@ -29,7 +29,7 @@ import {
 } from "./ast"
 import { fnSetIsAnswers, recFitNarrowedFields } from "./check_fit_rules"
 import { elabFnSetOf } from "./check_elab_cap"
-import { isPatTyIxOf, isVarTyIxOf } from "./check_list_union"
+import { isObjTyAtOf, isPatTyIxOf, isVarTyIxOf } from "./check_list_union"
 import { luIsTyAt } from "./inst_ty"
 import { litNumUnionBasesOf } from "./check_literals"
 import { isTestAnswer, isTestBrandApart } from "./check_narrow_flow"
@@ -430,10 +430,12 @@ import {
   isNullTy,
   nonNullTy,
   nullableInnerOrNone,
+  numLitByValueMembers,
   numLitUnionHasBase,
   numPrimTyOfKind,
   tyAdmitsNull,
   tyEmitPrimOf,
+  tyFloatIntLitTest,
   tyHasNullMember,
   tyHasTyVar,
   tyIntLitWideTexts,
@@ -1577,7 +1579,9 @@ export function isArmOf(
   if from <= 1 && nullInstanceIsResult(isIx, fnIx) >= 0 { return "nullInst" }
   if (
     from <= 2
-    && (t == TY_NEVER || elabIsTyIn(isIx, elabKeyAt(fnIx)) == TY_NEVER)
+    && (t == TY_NEVER
+      || elabIsTyIn(isIx, elabKeyAt(fnIx)) == TY_NEVER
+      || !box && numLitDeclNever(isIx, nd.isObj, fnIx, t))
   ) {
     return "never"
   }
@@ -3125,20 +3129,24 @@ export function unionUnionEqStagedOf(e: BinExpr, fnIx: i32): boolean {
 // Whether `obj` has a float member and no integer arm and `chk` is a set of integer literals:
 // the test compares by value, the literal converted to the float (`tyFloatIntLitTest`, D3689).
 export function emFloatIntLitTest(obj: i32, chk: i32): boolean {
-  const tx = tyNumLitMemberTexts(chk)
-  if tx.length == 0 || obj < 0 { return false }
-  for t in tx {
-    if numLexIsFloat(t) { return false }
+  return tyFloatIntLitTest(obj, chk)
+}
+
+// Whether operand `objIx`, a number of type `it` in `fnIx`, is never in integer literal set `chk`:
+// an instance keyed by an argument's storage holds it at `it`, which is neither the set's type nor
+// a member its type at the test, banked by the template's check, tests by value (T3.3,
+// `numLitByValueMembers`, `isObjTyAtOf`).
+function numLitDeclNever(isIx: i32, objIx: i32, fnIx: i32, chk: i32): boolean {
+  const o = unwrapParen(objIx)
+  const it = nodeTyAt(o, fnIx)
+  if numLitByValueMembers(it, chk).length == 0 { return false }
+  const decl = isObjTyAtOf(isIx)
+  if decl < 0 || decl >= T.tys.length || tySame(decl, it) { return false }
+  if tyHasTyVar(decl) || tyHasHole(decl) { return false }
+  for m in numLitByValueMembers(decl, chk) {
+    if tySame(m, it) { return false }
   }
-  const ms: i32[] = []
-  flattenVariantsInto(obj, ms)
-  let float = false
-  for m in ms {
-    if tyIsPrimNamed(m, "i32") || tyIsPrimNamed(m, "i64") { return false }
-    if tyNumLitMemberTexts(m).length > 0 { return false }
-    if tyIsPrimNamed(m, "f64") || tyIsPrimNamed(m, "f32") { float = true }
-  }
-  return float
+  return true
 }
 
 // The SPELLING of a scalar value-atom kind — the inverse of `valueAtomKind` over exactly

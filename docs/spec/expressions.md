@@ -662,6 +662,11 @@ print(f(4)) // prints 4
 print(f("x")) // prints -1
 ```
 
+> Status: a cast to a set of integer literals over an operand none of whose members has the
+> literals' type (`u as? (1 | 2)` with `u: i64 | null`) is refused today, though `u is (1 | 2)`
+> holds for a `2`: the cast hands its hit back as the set, which an `i64` is not without a
+> conversion (D19081).
+
 A bare `u as T` over a union propagates the remainder. When the value is not a `T`, the enclosing
 function returns the operand itself, so its return type must admit the operand's other members.
 It is for errors as values: a result `T | E` unwraps to its `T` and hands an `E` to the caller,
