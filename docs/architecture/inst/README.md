@@ -97,8 +97,10 @@ define an instance.
   holds it in) is the template's variable for its own type: a read of it is the meet of that
   binding and the read's narrowing. A read through an element or a field of such a read, or of
   a narrowed read (a one-variable `for`'s variable included), is that slot of the read at the
-  instance, met with the read's own template type, so a field of a narrowed read follows the record
-  the instance holds; a read that is a union has at each slot the union of its members' slots. A
+  instance, met with the read's own template type: the instance's slot wherever each of its values
+  is a value of that type, at any depth, so a field of a narrowed read follows the record the
+  instance holds. An un-annotated `const` is stored at its initializer's read at the instance where
+  that is met alike. A read that is a union has at each slot the union of its members' slots. A
   capture's template type is not the binding's: a read inside a capturing function is decided by
   the binding all the same. A read an `is` test narrows records that test: at an instance
   it is the checker's then-arm decision (`isThenCase`) applied to the instance's type of the test's
@@ -572,13 +574,9 @@ instance's (legacy below); its open work list is
 - A declaration holding a test decided per instance raises no dead-test warning, nor the
   impossible-test finding, for any test in it, a closed operand's included; a test checked before
   the flagging one is still decided by the template. Removed with the legacy reader below.
-- Legacy: in a test decided per instance two readers still take a node's type from its instance's
-  re-check record (`compiler/emit_ty_canon.vl:nodeTyInOf` through
-  `compiler/inst_tpl_answers.vl:tplTyAnswers`, `compiler/emit_classify.vl:readTypeVerdictGo`);
-  where the instance recorded none, or a pass retyped the node since, the read takes substitution
-  as master's reader takes the column. `elabNodeTyAt` reads substitution there: a record `is` on a
-  hole records its then-face as the read's test, so a field read of it is that slot of the read at
-  the instance. A reader of the template's stamp or column that bypasses `nodeRepTyAt` and
+- Legacy: in a test decided per instance a hole function's frame read in mono's clone
+  (`compiler/inst_ty.vl:instTyIn`) is the clone's re-check of the body, removed with the clone. A
+  reader of the template's stamp or column that bypasses `nodeRepTyAt` and
   `nodeTyAt` (`nodeRepTyIxOf`, `nodeTyIxOf`, `fnInferredRetTy`) still reads the template there. A
   name read's narrowing there is its record against its binding's
   (`compiler/emit_elab.vl:elabNarrowByDeclIn`), which a record `as?` or `as!` over an open operand
