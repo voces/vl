@@ -598,7 +598,6 @@ import {
   isNumericPrimTy,
   nonNulTyOf,
   nonNullTy,
-  numericRepsApart,
   tyHasTyVar,
   tyHoldsHole,
   tyMapValOf,
@@ -20500,8 +20499,8 @@ function elabRepReadTy(ix: i32, gen: i32, k: i32, fnIx: i32): i32 {
     // A narrowing that excludes the bound member: the read is dead at this instance.
     return if narrowedFromTyOf(x) >= 0 && elabTyClosed(gen) { TY_NEVER } else { -1 }
   }
-  // An unannotated `const` is stored at its initializer's read at the instance; a read narrower
-  // than its declaration, or an open one, is the template's.
+  // An unannotated `const` is stored at its initializer's storage read at the instance; a read
+  // narrower than its declaration, or an open one, is the template's.
   const dd = nodeAt(d)
   if k < 0
     || !(dd is LetDecl)
@@ -20516,7 +20515,7 @@ function elabRepReadTy(ix: i32, gen: i32, k: i32, fnIx: i32): i32 {
     || tyHasTyVar(gen) {
     return -1
   }
-  const bi = elabTplTyAt(dd.letInit, fnIx)
+  const bi = elabRepReadTy(dd.letInit, elabTplTyOf(dd.letInit), k, fnIx)
   if bi < 0 || bi == gen || !elabTyClosed(bi) || !elabRepHolds(gen, -1, bi) {
     return -1
   }
@@ -20550,8 +20549,9 @@ export function elabRepBindingOf(k: i32, d: i32): i32 {
 }
 
 // Whether template type `g` holds binding `b` of a parameter declared at `pt`: the declared type,
-// any `b` every value of which is a `g` (a member, a narrower slot at any depth), or any list
-// where `b` is an unwritten one.
+// a union or nullable `b` each member of which it holds, a union or nullable `g` some member of
+// which holds `b`, a structure every value of `b` is one of (a narrower slot at any depth), or any
+// list where `b` is an unwritten one.
 function elabRepHolds(g: i32, pt: i32, b: i32): boolean {
   if g < 0 || g >= T.tys.length || b < 0 || b >= T.tys.length { return false }
   if g == pt || tySameSealed(g, b) || pt >= 0 && tySameSealed(g, pt) {
@@ -20561,7 +20561,26 @@ function elabRepHolds(g: i32, pt: i32, b: i32): boolean {
   if tyAt(g) is TyArray && tyAt(b) is TyArray && tyHoldsUnwrittenRow(b, []) {
     return true
   }
-  return !numericRepsApart(b, g) && assignable(b, g)
+  const bt = tyAt(b)
+  if bt is TyNullable {
+    return elabRepHolds(g, -1, TY_NULL) && elabRepHolds(g, -1, bt.nInner)
+  }
+  if bt is TyUnion {
+    for m in bt.uMembers {
+      if !elabRepHolds(g, -1, m) { return false }
+    }
+    return true
+  }
+  const gt = tyAt(g)
+  if gt is TyNullable { return b == TY_NULL || elabRepHolds(gt.nInner, -1, b) }
+  if gt is TyUnion {
+    for m in gt.uMembers {
+      if elabRepHolds(m, -1, b) { return true }
+    }
+    return false
+  }
+  // A scalar is stored at its own representation: only the same one holds it.
+  return !(tyAt(b) is TyPrim) && !(gt is TyPrim) && assignable(b, g)
 }
 
 // The object read `x` reads a field or element of (a one-variable `for`'s variable reads its
