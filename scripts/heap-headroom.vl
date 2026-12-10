@@ -1,33 +1,37 @@
-// The self-compile's heap headroom: the candidate compiles the compiler from a 32 MiB first heap,
-// and the largest live set any of its collections left must stay under 75% of the 2 GiB a copying
-// heap can hold. The small first heap makes collections dense enough to sample the true peak; the
-// pinned 2 GiB heap's few collections land wherever the allocation crosses a line, so its reading
-// moves with the program's layout, not its live data (profiling-the-compiler.md, Guards).
+// The self-compile's heap headroom. A copying collection leaves exactly the reachable set, so each
+// `peak live after a collection` is a lower bound on the true peak, and which first heap samples the
+// peak depends on where its collections land. The row reads the larger of two samplings: the 2 GiB
+// fuel run's reading, and a 32 MiB first heap with the grow policy off, whose collections are dense.
+// It fails past CAP_KIB of the 2 GiB live set a 4 GiB copying heap can hold (D19049).
 // Kind: grader
 //
-//     vl run scripts/heap-headroom.vl -- <vl host> <seed> [<source>]
+//     vl run scripts/heap-headroom.vl -- measure <vl host> <seed> [<source>]   # prints the sample
+//     vl run scripts/heap-headroom.vl -- grade <2G reading KiB> <measure's output file>
 //
-// Run it from the checkout root (the source, default `compiler/entry.vl`, resolves from the cwd).
-// Exits 1 past the cap, 2 when the build fails or prints no reading. The live set may grow; it may
-// not approach the cap unnoticed.
+// `measure` runs from the checkout root (the source, default `compiler/entry.vl`, resolves from the
+// cwd). Exits 1 past the cap, 2 when a build fails or prints no reading.
 
 import { IoError, exit, runProgramWith } from "std:process"
 import { programArgs } from "std:args"
+import { readFile } from "std:fs"
 import { Utf8Error, decodeUtf8Lossy } from "std:utf8"
 import { parseI64, toFixed } from "std:fmt"
 import { split, startsWith } from "std:str"
 
-const CAP_KIB: i64 = 2 * 1024 * 1024
-const CAP_PCT: i64 = 75
+// The live set a copying heap can hold: half of its 4 GiB.
+const HOLD_KIB: i64 = 2 * 1024 * 1024
+// The old 75% line, moved by the rise the max-of-two reading showed on the base it was re-derived
+// on, so that base keeps its margin (D19049).
+const CAP_KIB: i64 = 1606796
 const FIRST_HEAP = "32M"
 const BUILD_TIMEOUT = "900"
+const STATS = "vl: compile gc collections: "
 
 // The peak live KiB on the host's `$VL_GC_STATS` line, or null when it prints none.
 function peakLiveKib(err: string): i64 | null {
-  const head = "vl: compile gc collections: "
   const mid = ", peak live after a collection: "
   for line in err.split("\n") {
-    if !startsWith(line, head) { continue }
+    if !startsWith(line, STATS) { continue }
     const i = line.indexOf(mid)
     if i < 0 { continue }
     const rest = line.slice(i + mid.length, line.length)
@@ -41,72 +45,100 @@ function peakLiveKib(err: string): i64 | null {
 // The `$VL_GC_STATS` line itself, for the log.
 function statsLine(err: string) {
   for line in err.split("\n") {
-    if startsWith(line, "vl: compile gc collections: ") { return line }
+    if startsWith(line, STATS) { return line }
   }
   return ""
 }
 
+// `kib` as a percentage of what a copying heap can hold.
+function pctOf(kib: i64) {
+  return toFixed((kib as! f64) * 100.0 / (HOLD_KIB as! f64), 2)
+}
+
 function usage(): never {
-  print("usage: vl run scripts/heap-headroom.vl -- <vl host> <seed> [<source>]")
+  print(
+    "usage: vl run scripts/heap-headroom.vl -- measure <vl host> <seed> [<source>]",
+  )
+  print(
+    "       vl run scripts/heap-headroom.vl -- grade <2G reading KiB> <measure's output file>",
+  )
   exit(2)
 }
 
-function main() {
-  const argv = programArgs()
-  let args: string[] = []
-  if argv is Utf8Error { usage() } else { args = argv }
-  if args.length < 2 || args.length > 3 { usage() }
-  const vl = args[0]
-  const seed = args[1]
-  const src = if args.length == 3 { args[2] } else { "compiler/entry.vl" }
-  const out = "/dev/null"
+function fail(msg: string): never {
+  print("heap headroom: " + msg)
+  exit(2)
+}
+
+// The 32 MiB, grow-off self-compile: prints its stats line and its CPU, then the reading alone.
+function measure(vl: string, seed: string, src: string) {
   const r = runProgramWith(
     "timeout",
-    [BUILD_TIMEOUT, vl, "build", src, "-o", out, "--compiler", seed],
+    [
+      BUILD_TIMEOUT,
+      vl,
+      "build",
+      src,
+      "-o",
+      "/dev/null",
+      "--compiler",
+      seed,
+    ],
     {
       cwd: null,
       stdin: null,
       env: [
         { name: "VL_COMPILE_GC", value: "copying" },
         { name: "VL_COMPILE_GC_HEAP", value: FIRST_HEAP },
+        { name: "VL_COMPILE_GC_GROW", value: "off" },
         { name: "VL_GC_STATS", value: "1" },
         { name: "VL_FUEL", value: null },
       ],
     },
   )
-  if r is IoError {
-    print("heap headroom: the build could not start: " + r.msg)
-    exit(2)
-  }
+  if r is IoError { fail("the build could not start: " + r.msg) }
   const err = decodeUtf8Lossy(r.stderr)
   if r.code != 0 {
-    print(
-      "heap headroom: the \{FIRST_HEAP} first-heap self-compile FAILED, rc \{r.code} (124 is a real hang):",
-    )
     print(err)
-    exit(2)
+    fail(
+      "the \{FIRST_HEAP} first-heap self-compile FAILED, rc \{r.code} (124 is a real hang)",
+    )
   }
   const live = peakLiveKib(err)
   if live == null {
-    print(
-      "heap headroom: this host prints no peak live set under $VL_GC_STATS=1; rebuild scripts/vl-host",
+    fail(
+      "this host prints no peak live set under $VL_GC_STATS=1; rebuild scripts/vl-host",
     )
-    exit(2)
   }
-  const kib = live
-  const pct = (kib as! f64) * 100.0 / (CAP_KIB as! f64)
   let cpu = "?"
   const us = r.cpuMicros
   if us != null { cpu = toFixed((us as! f64) / 1000000.0, 1) }
-  const p = toFixed(pct, 2)
+  print("\{FIRST_HEAP} first heap, grow off (\{cpu}s CPU): " + statsLine(err))
+  print(live)
+}
+
+// The larger reading against the cap.
+function grade(big: i64, path: string) {
+  const bytes = readFile(path)
+  if bytes is IoError {
+    fail("no \{FIRST_HEAP} sample at \{path}: " + bytes.msg)
+  }
+  const lines = split(decodeUtf8Lossy(bytes), "\n").filter((l) => l != "")
+  if lines.length == 0 { fail("the \{FIRST_HEAP} sample at \{path} is empty") }
+  const small = parseI64(lines[lines.length - 1])
+  if small == null {
+    for l in lines { print(l) }
+    fail("the \{FIRST_HEAP} sample did not finish")
+  }
+  for l in lines.slice(0, lines.length - 1) { print("  " + l) }
+  const live = if small > big { small } else { big }
   print(
-    "L2 self-compile peak live set \{kib} KiB at a \{FIRST_HEAP} first heap, \{p}% of the 2 GiB a",
+    "L2 self-compile peak live set \{live} KiB (2G \{big}, \{FIRST_HEAP} \{small}; a lower bound),"
+      + " \{pctOf(live)}% of the 2 GiB a copying heap can hold (fails past \{CAP_KIB} KiB, \{pctOf(CAP_KIB)}%)",
   )
-  print("  copying heap can hold (fails past \{CAP_PCT}%); \{cpu}s CPU")
-  print("  " + statsLine(err))
-  if kib * 100 > CAP_KIB * CAP_PCT {
+  if live > CAP_KIB {
     print(
-      "SELF-COMPILE HEAP HEADROOM: the compiler's live set is \{p}% of the most a copying",
+      "SELF-COMPILE HEAP HEADROOM: the compiler's live set is \{pctOf(live)}% of the most a copying",
     )
     print(
       "  heap can hold. Find what the compiler keeps alive across phases (profiling-the-compiler.md,",
@@ -115,6 +147,23 @@ function main() {
       "  the heap census) before a feature pushes it over; no collector setting raises the cap.",
     )
     exit(1)
+  }
+}
+
+function main() {
+  const argv = programArgs()
+  let args: string[] = []
+  if argv is Utf8Error { usage() } else { args = argv }
+  if args.length == 0 { usage() }
+  if args[0] == "measure" && (args.length == 3 || args.length == 4) {
+    const src = if args.length == 4 { args[3] } else { "compiler/entry.vl" }
+    measure(args[1], args[2], src)
+  } else if args[0] == "grade" && args.length == 3 {
+    const big = parseI64(args[1])
+    if big == null { usage() }
+    grade(big, args[2])
+  } else {
+    usage()
   }
 }
 
