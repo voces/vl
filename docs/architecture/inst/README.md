@@ -12,7 +12,8 @@ evaluates by the checker's own narrowing. A call's template is a term, the resul
 instance it reaches, which substitution evaluates through the reach. A delivery's destination
 and box at an instance are terms (a declared type, a join node's type, a call parameter through
 the reach), and the box is the checker's keep rule over the template's ordered writes evaluated
-at the key.
+at the key. A literal's rep at an instance is a term, its adoption entry and destination, which
+substitution evaluates by the checker's own adoption rule.
 
 ## How it works
 
@@ -176,6 +177,18 @@ define an instance.
   dead-test warning nor the impossible-test finding is raised, and the tested type is recorded as
   written. A node's type there is its instance's, and an instance's dead arm is folded from its
   own operand type (`compiler/emit_plan_union.vl:monoStaticIsResult`).
+- **A literal's build type.** The type a literal is built at, its rep, is decided by an adoption
+  at its destination. The template's check records each adoption it makes outside another as a
+  term: the value, the destination it was handed before any union arm is chosen, and the entry
+  that made it (a delivery's fit, a literal, a join's arm, a function's returned values, a
+  returned or joined `null`). An instance evaluates, once its walk is banked, the terms of every
+  node its walk reaches (its declaration's body, and a nested function's with no instance of its
+  own under it), each by that entry's own rule, at the destination under its substitution and at
+  its own node types (`compiler/inst_adopt.vl:instAdoptBank`); the rep is what that evaluation
+  stamps. A join arm's or a `??` default's destination is the join's own type at the instance, and
+  a nested function's result its type there. A width is not decided there: a literal's width is
+  the template's under substitution (`HD_LITW`). A node a rewrite copied is built where its source
+  is.
 - **An instance with no valid typing.** A stored default whose body does not check at its key
   (`compiler/emit_elab.vl:elabKeyBodyRefused`) is built as a trap naming the instance and key
   (`compiler/trap_build.vl:refusedInstBody`), never as an empty body padded with `unreachable`,
@@ -249,6 +262,12 @@ diagnostics, reported under the gate its re-check's are.
     declaration's constraints there, bound only when the replay wrote no older type.
   - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
     the column and, where the template adopted it too, in an instance's record.
+  - `compiler/check_elab_cap.vl:adoptEnterAt`: the template's adoption terms, at the entries
+    `recordRepTyAdopt`, `adoptLitAt`, `adoptJoinArmAt`, `stampNullLeaves`, `stampNullReturn`,
+    `compiler/check_assignable.vl:adoptDeliveredLit` and
+    `compiler/check_inferred_return.vl:adoptRetLitsAt`; `compiler/check_adopt_terms.vl` evaluates
+    them by their entries, and `compiler/inst_adopt.vl:instAdoptBank` per instance: the producer
+    of a literal's rep there (the gaps name its co-producers).
   - `compiler/check_assignable.vl:genFnValueCstrsAt`: the type a declared generic read as a value
     is delivered at in the template (`genValueDstTy`; over a union, the one function arm it fits),
     which `tyAt` substitutes at the instance before any other arm; written only by the template's
@@ -335,8 +354,13 @@ diagnostics, reported under the gate its re-check's are.
     (`nodeBoxWrites`: a join node or a type, with the `??` join flag), the term an instance folds
     by the same keep rule (`boxTyKeeps`). A write is open where it holds a variable, an allocation
     entry or a hole (`boxTyOpen`); an open destination is recorded as a box write though it is no
-    union at the template. The value `if` and `match`, the `??` left operand and the valued loop
-    name their join (`recordBoxTyOf`, `recordJoinBoxTy`, `recordJoinLeafCtxTy`).
+    union at the template. The value `if` and `match`, the `??` operands, a set call's member
+    results and the valued loop name their join (`recordBoxTyOf`, `recordCtxTyOf`,
+    `recordJoinBoxTy`, `recordJoinLeafCtxTy`). A store site (`.push`, `.set`, `.add`, an index
+    write) records its value's destination once, after its open- and closed-slot branches; into a
+    slot of a receiver typed as a hole it records the slot's derivation off that hole, a list's
+    `HD_ELEM` and a map's key and value `HD_ITER1`/`HD_ITER2` (`recordMapSlotCtxTy`), because the
+    hole's demanded map is pinned in place to the template's first write and is no term.
 - **Readers** (consume it):
   - `compiler/check_write_scan.vl:ikOwnBindings` (a type parameter, an un-annotated parameter or
     `ikResultAlloc`): `ikGeneric`, `ikSharesEncloser`, `ikUnbound`, `ikBindsNothing`,
@@ -440,7 +464,9 @@ read at its template's closed result where the instance it reaches is built to r
 type; a container a callee allocates, read through a caller, or through a function value its
 frame holds, at the template's type or at another call's solution (except a copy the call marks
 as having no one answer, Status and gaps); a value boxed at an instance
-into a union other than the one its destination or join holds there; and a call reaching an
+into a union other than the one its destination or join holds there; a literal built at the arm
+or destination the template's adoption chose where the instance's destination chooses another;
+and a call reaching an
 instance whose body does not check at its key running an unnamed `unreachable` instead of
 stopping on a message naming the instance.
 
@@ -451,20 +477,15 @@ read (`elabNodeTyAt`) answers from substitution, except where the template's typ
 instance's (legacy below); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
 - Some delivery sites record no destination or box at the template where its type is open, so
-  an instance has no term for them: `.push`, the map member writes and an index write on a
-  receiver that is not yet a list or map (`compiler/check_member_call.vl`,
-  `compiler/check_operators.vl`), a record field at an open object (`litFieldsBoxAt`,
-  `storeWritesResolve`), a fused map-read `??` default (`compiler/check_operators.vl`), a delivery
-  whose fit fails at the template (`compiler/check_assignable.vl:assignableExpr`), and writes made
-  where stamps do not stand at the template (`stampsStand`). A call argument is not one: its
-  parameter is its term. A `??` whose instance alone types the join by its pinned hole
-  (`coalNodeHole`) is one. Removed by recording each such destination as a term
-  unconditionally where stamps stand.
-- Two join writers write the template's join type, not the join node, so an instance reads them
-  substituted: the `??` default's destination (`compiler/check_operators.vl`, `recordCtxTy` of the
-  right operand) and a member result boxed into a set call's joined result
-  (`compiler/check_fn_tag.vl`, `recordBoxTy(arm, outTy)`). Removed by passing the join node, as
-  the other join writers do.
+  an instance has no term for them: a record field or list element nested in a value delivered
+  at an open destination, a call argument's included (`litFieldsBoxAt` and its element twin stop
+  at a hole destination), a store into a receiver whose template type is a join of holes, a
+  record field at an open object (`storeWritesResolve`), a fused map-read `??` default
+  (`compiler/check_operators.vl`, `recordBoxTy` at the map's slot), a delivery whose fit fails at
+  the template (`compiler/check_assignable.vl:assignableExpr`), and writes made where stamps do
+  not stand at the template (`stampsStand`). Removed by recording each such destination as a term
+  unconditionally where stamps stand, as the store sites do; for a nested leaf, the
+  field's or element's derivation off the destination term (`HD_FLD`, `HD_ELEM`).
 - `instBoxDeliveriesAt` has the key but no frame, so a join term there reads `elabNodeTy`,
   not `elabNodeTyAt`, and an argument's parameter is not read. Removed when arm-lead runs per
   emitted frame.
@@ -475,6 +496,46 @@ instance's (legacy below); its open work list is
   `boxDstTyAt` walks the carry chain. Removed when every mint records its source's facts.
 - The copy a value read holds is found by scanning its delivered type for the copy's index
   (`instReadCopiesInto`). Removed by `holeDeclCstrsBind` walking the read's signature.
+- A literal's rep at an instance is read from the adoption terms (`compiler/inst_adopt.vl`), with
+  these deviations:
+  - The elaboration's own passes still hold a literal's rep beside the terms
+    (`compiler/inst_adopt_state.vl:instHeldReps`): a read of a parameter its key delivers at a row
+    is built at that row (`elabReadRowsStamp`), and a held literal whose instance type holds open
+    closure lists is built at the type its instance's calls close them to (`elabHeldListFacts`,
+    `elabHeldFnLitInstFacts`), each where no adoption builds it. They read the re-check's walk and
+    type record; removed with the type record and FNREP R4's holder storage.
+  - A join arm's destination is the join node's type through `tyAt`, which reads the re-check's
+    type record for a join the template's type loses a member of (`{ f: 1 }` beside `{ f: t }`
+    joins to `{ f: T }`). Removed when such a structural join carries its join mark.
+  - An adoption happens at an instance only where the template's check reached its entry; an
+    entry's own gate is evaluated at the instance. Removed when the template records each
+    delivery as a term, adopting or not.
+  - In a hole function, whose template is checked at one call's pin, a term's closed destination
+    may be that pin's, so it is evaluated only in a declared generic's instance
+    (`inst_ty.vl:tyAtDeclaredInst`). Removed when every entry records its destination node and the
+    term is evaluated at that node's type at the instance.
+  - The terms of one value and entry are the template's last, as its own stamps are: a body checked
+    again (a re-inferred result) leaves its earlier terms behind. Removed when a body's check
+    clears its declaration's terms as it restarts.
+  - A reader the adoption answers nothing for falls back to the template's column: `elabStampAt`
+    to `nodeStampTy`, `litRepTyAt` to its own-reading and stamp
+    steps, `litRepTyIn` to the re-check's type record. Removed with those readers' legacy steps
+    (the delivered read for an unfixed literal, the type record's deletion).
+  - A union delivery's term (`compiler/check_assignable.vl`, the `TyUnion` arms of a literal's
+    delivery) is replayed by `recordRepTyAdopt`'s arm choice, not the delivery's own; they agree
+    only because the delivery's fit term follows it. Removed when the union deliveries are an entry
+    of their own, or record no term.
+  - `litRepTyOneClosed` reads the keys of the literal's innermost instanced function, not every key
+    whose evaluation holds it, so a literal of a nested function an outer key's walk reaches is
+    not asked there. Removed when the evaluation indexes the keys it stamps each node at.
+  - The re-check still stamps the type record of a built literal (`builtTyStamp` under
+    `elabCapLive`), and no rep: `repStamp` and `repStampUnion` record only an instance's evaluation
+    of its terms. A keyed call's and a held read's stamps (`repStampKeyedCall`,
+    `repStampHeldRead`) are read at the instance only through the template's stamp. Removed when
+    the re-check stops running (INST I3).
+  - The evaluation reads node types through `tyAt` while the elaboration is still running, at the
+    end of each instance's walk (as the deleted record was banked); a type the run settles later
+    is not seen. Removed when `tyAt` answers from substitution alone.
 - Two delivery reads do not go through the reach. A literal no item fixes, in a call that
   reaches no instance, is read at the callee's own closed type (`instDeliveredAt`). A call whose
   value is a generic function its instances leave open is decided at the type its destination, or
