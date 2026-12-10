@@ -141,8 +141,7 @@ still answer part of a hole's type.
 - A derived hole other than a call's result whose side input is a type (`HD_COAL`, `HD_COALD`,
   `HD_ARMJ`, `HD_LITW`, `HD_TVW`, `HD_DISC`) keeps the template's variable under a binding that
   moves that input but leaves its base open; the call's result re-mints at the moved shape
-  (`compiler/check_relate_core.vl:holeCallShapeMoved`), and a literal's width beside that result
-  (`HD_LITW` over it) keeps the template's row as its base. Removed when the re-mint covers every
+  (`compiler/check_relate_core.vl:holeCallShapeMoved`). Removed when the re-mint covers every
   kind's side inputs (L2 S5).
 - The arrow solve (`compiler/check_arrow_shapes.vl:arrowSiteOf`) reads a call's argument arrow at
   the template's shape, so a closure returned two calls deep has its parameter demands read at one
@@ -154,7 +153,7 @@ still answer part of a hole's type.
   `compiler/check_member_call.vl:checkMemberCallNode`, is minted with no arrow, so its arguments are read
   off the nodes and two argument shapes share one variable) and
   `compiler/emit_elab.vl:elabRetHoleRecGate` (the re-check record ahead of substitution, for the
-  result and a literal's width beside it); the
+  result and a literal's width beside a method's result); the
   member-call fallback goes when that row is minted with its arrow, the rest by INST I3. A lambda
   delivered at a hole (`check_calls.vl:lambdaHoleDstLink`) also mints `HD_RET`, with no call and no
   arrow, outside step 2's claim.
@@ -163,8 +162,8 @@ still answer part of a hole's type.
 - A literal's width is a derived hole only where the shared adoption writer
   (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`, and `litTreeHoleNote` beside
   an operand, which types every node of a literal tree as the tree's width at the pin, rule `tree`,
-  decided by `litTreePeerWidth` as the concrete operator decides it) meets a hole that derives, by
-  any derivation, a call's result included, from
+  decided by `litTreePeerWidth` as the concrete operator decides it) meets a hole that derives, through
+  a method's result off its receiver too (the receiver's pin answers it), from
   a parameter of the body being checked, or of the lambda whose body holds the literal
   (`compiler/check_program.vl:litHoleKeyed`): an operator
   operand, a match pattern and a delivery that reaches the writer; beside a nullable hole the
@@ -174,10 +173,12 @@ still answer part of a hole's type.
   (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32` delivered to a
   destination, a literal tree whose shift count is typed a hole, a literal tree in a lambda's own
   body, a literal in
-  a nested lambda beside an enclosing lambda's parameter, and a literal beside the parameter of a lambda
+  a nested lambda beside an enclosing lambda's parameter, a literal beside the parameter of a lambda
   no instance keys (one stored uncalled, or a callback a method types), which gets its default back
   once the elaboration settles (`compiler/hole_lit_defaults.vl:elabUnkeyedLitDefaults`; removed by
-  INST I3, when every lowered lambda has a key, a callback a method types included). A literal
+  INST I3, when every lowered lambda has a key, a callback a method types included), and a literal
+  beside the result of a call through a function value
+  or anything derived from it, whose width the arrow facts decide (L2's arrow bound). A literal
   binding (`let t = 0`) is the literal variable of
   [the L2 design](../../internals/l2-inferred-interfaces-design.md) §3.3, not a derived hole.
 - A valued `if` or `match` whose one non-literal value arm is typed an inference hole of the body
