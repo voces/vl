@@ -26,14 +26,14 @@ define an instance.
   entry `$al.<node>` to a copy only that call's deliveries pin
   (`compiler/check_assignable.vl:instAllocBound`), and substitution reads the entry where the
   template's type is that allocation's, as it reads a type variable's binding. A call an instance
-  makes gets its own copy, and the call's type is built at it, in every frame. A `??` whose default
-  is such an empty literal pins the copy from the operand it defaults, read under the call's
-  bindings (`instAllocAdoptPins`). The row binds every entry: a copy its call leaves with an unpinned slot
+  makes gets its own copy, and the call's type is built at it, in every frame. The row binds every entry: a copy its call leaves with an unpinned slot
   is an allocation of the frame holding the call (`$al.<call>.<node>`), so the frame's key carries
   its entry and each call of the frame solves it apart. In a frame with no instance per binding
   (the root, or a declaration nested in no template), which has no key, the row binds the copy of
-  the callee's own allocation open, and the program's end keeps it where a write, an adoption or
-  the default closed it, else unbinds it (`instCopyOpenDrop`). A call of a declaration on the frame's
+  the callee's own allocation open. At the program's end it stays bound where a write or a
+  delivery closed it, or where the default closed it and the call's type holds it (the caller
+  reads that value); otherwise it is unbound (`instCopyOpenDrop`), so the instance reads the
+  template's type, an unwritten allocation its own joins adopt. A call of a declaration on the frame's
   chain binds each entry to the frame's own, which the enclosing key substitutes. A recursion
   group (`inferCycleShared`), whose edges are the declarations each body's nodes resolve to
   (`compiler/check_infer_groups.vl:igResolvedDecls`: a name's binder, a method-style call's
@@ -211,8 +211,8 @@ diagnostics, reported under the gate its re-check's are.
     binding, else the re-check's copy at the call the entry names (gap below).
   - `compiler/check_assignable.vl:instAllocBound`, `instAllocPinFrom` and `instAllocSolvedNote`:
     a call's copy of each allocation, pinned by the body's deliveries at that call, and its entry
-    in the call's row; `instAllocAdoptPins`, a `??` default's pin of it; `instCopyOpenDrop`, the
-    program's end unbinding a copy nothing closed.
+    in the call's row; `instCopyUnwrittenNote` and `instCopyOpenDrop`, the program's end keeping
+    a keyless frame's copy only where something closed it for the caller.
   - `compiler/check_assignable.vl:holeDeclCstrsBind`: an argument read's copy, pinned by the
     replay of the function's constraints at the instance its delivery calls it at.
   - `compiler/inst_built_row.vl:instKeyAllocs` at `compiler/emit_elab.vl:elabEnqueueAt`: each
@@ -427,10 +427,13 @@ instance's (legacy below); its open work list is
   its parameter from the argument's place (`eplValueTy`). Removed when the call is keyed at the
   closed instance, after which that rung is dead.
 - In a frame with no instance per binding (`compiler/check_write_scan.vl:ikGeneric` false: the
-  root, or a declaration nested in no template), a copy of an allocation the callee's frame takes
-  from a call it makes (`$al.<call>.<node>`) is bound only once its solve closes it, and
+  root, or a declaration nested in no template), a copy the callee's frame composes from a call it
+  makes (`$al.<call>.<node>`) is bound only once its solve closes it, so every such call reads the
+  template's row (a maker of a maker). The program's end pushes an allocation's default onto every
+  copy (`defaultOpenHoles`, `calleeWritePin`) rather than asking whether each call solved it, and
   `flushUnfixedReads`, `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed
-  when every frame binds every entry.
+  when a composed copy is bound by the own-allocation rule above, which needs the composed copy's
+  answer at the call that composes it.
 - A call's pinned copy whose substitution at a re-check's key still holds a hole or a type variable
   (a pin from a nested lambda) is minted open at the re-check, and nothing pins it. Removed when the
   re-check's environment binds every hole the template's pin names.
