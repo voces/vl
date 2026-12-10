@@ -715,6 +715,9 @@ instance's (legacy below); its open work list is
     such a join carries its join mark (below);
   - the keys that hold a node (`elabTysKeysOf`): when the walk indexes them
     (`compiler/inst_adopt.vl:instAdoptWalkedAt`).
+  Two more per-key records answer a node's type before the term: an optional call's guarded
+  return (`optCallRetByKey`, read first by `compiler/inst_ty.vl:tyAtIn`) and a callee's closed
+  type (`elabCalleeTys`, read first by `elabNodeTy`). Removed with the capture.
 
   A literal's width is the template's under substitution, a derived hole
   (`HD_LITW`) or its default ([`hole-infer`](../hole-infer/README.md) names the positions); the
