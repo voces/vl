@@ -13205,7 +13205,7 @@ export function tyHoldsAllocName(t: i32): boolean {
   }
   const hit = traMemo[t]
   if hit != null { return hit }
-  const r = tyHoldsAllocNameWalk(t)
+  const r = tyAllocWalk(t, -1)
   traMemo[t] = r
   return r
 }
@@ -13214,14 +13214,23 @@ let traMemo: {[i32]: boolean} = Map()
 let traEpoch = -1
 let traNamed = -1
 
-function tyHoldsAllocNameWalk(t: i32): boolean {
+// Whether `t` reaches a frame allocation's template type: any named one when `fn` is -1, else one
+// sited in declaration `fn`'s own frame with a slot still open (`instAllocSiteOf`).
+function tyAllocWalk(t: i32, fn: i32): boolean {
   const seen: {[i32]: boolean} = Map()
   const todo: i32[] = [t]
   while todo.length > 0 {
     const x = todo.pop() ?? -1
     if x >= 0 && x < T.tys.length && !(seen[x] ?? false) {
       seen[x] = true
-      if instAllocName.has(x) { return true }
+      if fn < 0 {
+        if instAllocName.has(x) { return true }
+      } else {
+        const fr: i32[] = [-1]
+        if instAllocSiteOf(x, fr) != "" && fr[0] == fn && instAllocSlotOpen(x) {
+          return true
+        }
+      }
       tyChildrenOf(x, todo)
     }
   }
@@ -13288,19 +13297,7 @@ function instAllocSiteOf(t: i32, fr: i32[]): string {
 // Whether `t` reaches an allocation sited in declaration `fn`'s own frame (`instAllocSiteOf`) with
 // a slot still open: a result holding it hands each caller that allocation, which the call binds.
 export function instTyHoldsOwnAlloc(t: i32, fn: i32): boolean {
-  if fn < 0 || t < 0 { return false }
-  const seen: {[i32]: boolean} = Map()
-  const todo: i32[] = [t]
-  while todo.length > 0 {
-    const x = todo.pop() ?? -1
-    if x >= 0 && x < T.tys.length && !(seen[x] ?? false) {
-      seen[x] = true
-      const fr: i32[] = [-1]
-      if instAllocSiteOf(x, fr) != "" && fr[0] == fn && instAllocSlotOpen(x) { return true }
-      tyChildrenOf(x, todo)
-    }
-  }
-  return false
+  return fn >= 0 && t >= 0 && tyAllocWalk(t, fn)
 }
 
 // Whether a call's bindings can still close adoption destination `want` in body `fn`: it holds a
@@ -13313,7 +13310,9 @@ export function adoptDestOpen(want: i32, fn: i32): boolean {
 function instAllocSlotOpen(t: i32): boolean {
   const tt = tyAt(t)
   if tt is TyArray { return instSlotPerKey(tyElemOf(tt)) }
-  if tt is TyMap { return instSlotPerKey(tyKeyOf(tt)) || instSlotPerKey(tyValOf(tt)) }
+  if tt is TyMap {
+    return instSlotPerKey(tyKeyOf(tt)) || instSlotPerKey(tyValOf(tt))
+  }
   return false
 }
 
