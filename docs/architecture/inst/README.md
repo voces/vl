@@ -272,7 +272,10 @@ diagnostics, reported under the gate its re-check's are.
     instance. A parameter of a lambda delivered at a hole (`compiler/check_expected.vl:seedExpected`,
     linked by `compiler/check_calls.vl:lambdaHoleDstLink`) binds what that instance closes the
     destination's parameter to, where it closes to a function type; elsewhere the lambda's own
-    call demands key it (gap below).
+    call demands key it (gap below). An allocation entry the enclosing instance binds alike is
+    that instance's frame's, not the key's own row, so a declaration nested in one instance is
+    keyed once for that allocation, whichever demand minted it; an entry bound otherwise stays
+    in the key, a disagreement kept, not hidden.
   - `compiler/inst_call_reach.vl:instCallReachAt`: the instances a call reaches from a frame's key, one
     per declaration where they bind alike, read from four recorded sources: a call by name's keyed
     callee (`elabCallInstFrom`, from `elabCallKeys`); a tagged set's arms' recorded instances; the
@@ -394,6 +397,11 @@ diagnostics, reported under the gate its re-check's are.
     around the node that has any). A node minted after check reads its copy source's facts.
   - `compiler/inst_delivery.vl:instLitRepUnionAt`: the union a literal is adopted into an arm of,
     the template's substituted.
+  - `compiler/emit_capture_frames.vl:numPairAt`: a numeric delivery's pair at an instance, the
+    identity of a wide destination there (`instCtxAt`), else the template's record
+    (`nodeNumPair`, written at the template only). A converting pair only an instance has is the
+    site's own widening (`compiler/wasmEmit.vl:numWidenTail`), which the record only lets skip
+    after a dead `never` operand.
 
 ## Entry points
 
@@ -466,8 +474,6 @@ instance's (legacy below); its open work list is
   the key.
 - A node minted after check reads its copy source's facts one hop up (`nodeSrcOf`), where
   `boxDstTyAt` walks the carry chain. Removed when every mint records its source's facts.
-- The elaboration still captures each instance's destination (`elabCapCtx`) for
-  `numPairStamp`'s previous-stamp read. Removed with the numeric-pair bank.
 - The copy a value read holds is found by scanning its delivered type for the copy's index
   (`instReadCopiesInto`). Removed by `holeDeclCstrsBind` walking the read's signature.
 - A literal's rep at an instance is read from the adoption terms (`compiler/inst_adopt.vl`), with
@@ -594,10 +600,12 @@ instance's (legacy below); its open work list is
   (`compiler/check_narrow_flow.vl:refuseSlotElemMaps`): the lambda is keyed at the root, not under
   each key that solves the list, so it would be built at a default. Removed by INST I3 with the
   lambda keying below, which keys it under its enclosing instance.
-- A hole lambda applied to a per-binding allocation's element is cloned at the elaboration's
-  closed parameter type, and the clone's body reads the template's open types: its frame key is
-  ambiguous between the lambda's sibling keys (`compiler/emit_elab.vl:elabKeyAtPos`). Removed
-  by INST I3, which builds a hole function's instance from its key, not from mono's clone.
+- `compiler/emit_elab.vl:elabCanon` admits every allocation entry a demand carries, not only those
+  the declaration's frame or a frame nested in it allocates (`allocEntryIn`): a lambda keyed off
+  its encloser's chain (a builtin callback's, gap below) carries the enclosing allocation only in
+  its own row. `compiler/check_relate_core.vl:linkedRowsAt` drops such an entry where the parent
+  binds it alike. Removed with that gap's lambda keying, after which `allocEntryIn` alone admits
+  an entry and the drop is deleted.
 - A list callback lambda over a function's allocation returned through a function handed as a
   value (`[app(ret, h)].filter((o) => o[0] == o[0])`, and `.some` and `.find`) is refused at
   check: the lambda's result is not inferred (`cannot infer a return type`), where the emitter
