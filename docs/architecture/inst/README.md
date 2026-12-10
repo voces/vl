@@ -34,9 +34,14 @@ define an instance.
   is an allocation of the frame holding the call (`$al.<call>.<node>`), so the frame's key carries
   its entry and each call of the frame solves it apart. In a frame with no instance per binding
   (the root, or a declaration nested in no template), which has no key, the row binds the copy of
-  the callee's own allocation open. Every join or delivery the template could not decide, a source
-  and a destination that both touch a hole (`compiler/check_fit_rules.vl:constrainEmptyExpr`),
-  records the adoption (`BND_ADOPT`). Each call's solve replays it at its bindings
+  the callee's own allocation open. A declaration with no hole whose inferred result holds an
+  allocation of its own frame (`compiler/check_relate_core.vl:instTyHoldsOwnAlloc`, recorded once
+  at `finishInferredReturn`) has an instance per binding of it: `ikOwnBindings`, which `ikGeneric`
+  and `ikSharesEncloser` read, the call route (`callRunsDecl`, any callee spelling) and
+  `monoIsGenericDecl` read that one record, so each call of a maker binds its own copy. Every join
+  or delivery the template could not decide, a source that touches a hole and a destination a
+  call's bindings can still close (`adoptDestOpen`: a hole, a type variable or an open allocation of
+  the frame; `compiler/check_fit_rules.vl:constrainEmptyExpr`), records the adoption (`BND_ADOPT`). Each call's solve replays it at its bindings
   (`compiler/check_assignable.vl:adoptRule`) by the template's own line-up (`constrainEmpty`,
   writing only the call's fresh copies), so the copy takes what the instance's own join gives it.
   A replay a template frame's bindings leave open is that frame's own `BND_ADOPT`, which its calls
