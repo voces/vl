@@ -698,7 +698,7 @@ function g(u: A | C): B | D | null {
 > Status: over an operand typed by its calls (an un-annotated parameter, a type parameter), a cast
 > to a union target is decided at each instance by the target's own members, so a member that holds
 > the target only by its fields' values is refused there (D19051); and a bare `as` to a union target
-> is refused unless the operand's members include the target's (D19079).
+> is refused unless the operand's members include the target's (D19068).
 
 > Why: A target member means what it means written alone, so `as? (B | C)` and `as? B` then
 > `as? C` agree. A target no member can hold is a mistake in the program, an arm misspelled or
