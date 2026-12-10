@@ -34,7 +34,9 @@ define an instance.
   open is a new value per call, so each call solves it apart: the call's vector binds it as an
   entry `$al.<node>` to a copy only that call's deliveries pin
   (`compiler/check_assignable.vl:instAllocBound`), and substitution reads the entry where the
-  template's type is that allocation's, as it reads a type variable's binding. A call an instance
+  template's type is that allocation's, as it reads a type variable's binding. A call's copies keep
+  the template's slot sharing: allocations whose slots a hole link joins (two `[]` in one literal)
+  share one slot in their copies (`instFreshCopyIn`), so one delivery pins both. A call an instance
   makes gets its own copy, and the call's type is built at it, in every frame; a call with a row
   takes its type from the row's vector, not from a re-walk of the body at its parameters. The row binds every entry: a copy its call leaves with an unpinned slot
   is an allocation of the frame holding the call (`$al.<call>.<node>`), so the frame's key carries
@@ -111,7 +113,10 @@ define an instance.
   function value's open signature) is no open binding there. That solve pins only the copies it
   minted, at its own quiet level. A container node the key or its chain allocates is read at that
   entry's copy, in the frame's unit check and by every reader (`elabTplTyAtIn`), so a call's argument
-  is the key's copy, not the literal's default. A template type holding an allocation is no
+  is the key's copy, not the literal's default. A literal holding such a container is read at each
+  instance's type through it; where instances that share the literal close it at different list
+  kinds, no frameless row is built, and each instance's row is minted and read by its own type
+  (`compiler/emit_collect.vl:arrLitInstRowsSplit`). A template type holding an allocation is no
   instance's answer, as one holding a type variable is not (`tplTyAnswers`): it is read at the key.
 - **An instance's calls are keyed by their own check at the key.** A call's row at key `k` is
   the call check's at `k`, with every read of a binding on `k`'s chain answered at its declaring
