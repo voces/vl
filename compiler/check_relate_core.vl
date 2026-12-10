@@ -304,6 +304,7 @@ import {
   HD_OFLD,
   HD_PARAM,
   HD_RET,
+  HD_SETR,
   HD_TVW,
   coalDeadAtPin,
   forInPinTy,
@@ -7713,11 +7714,16 @@ let holeSetCallAt = -1
 // result there. Records the call for `fnTagDecide` and returns -1 when the callee is no such
 // value or a result stays open.
 export function holeSetCallRet(ix: i32, callFn: i32, pts: i32[]): i32 {
+  return holeSetCallRetOf(ix, setCalleeSetOf(callFn), pts, true)
+}
+
+// The function set callee `callFn` is typed at, or -1.
+function setCalleeSetOf(callFn: i32): i32 {
   const cx = parenPeelIx(callFn)
   if cx < 0 || cx >= P.nodes.length { return -1 }
   // A `?.` callee over a receiver that may be null is typed with the null, its function the set's.
   const ct = if nodeAt(cx) is OptMember { nonNullTy(nodeTyIxOf(cx)) } else { nodeTyIxOf(cx) }
-  return holeSetCallRetOf(ix, fnTagSetOfTy(ct), pts, true)
+  return fnTagSetOfTy(ct)
 }
 
 // Whether argument type `t` is open outside the function sets it holds: a set's members are
@@ -7793,13 +7799,14 @@ export function holeSetCallRetOf(
       return -1
     }
   }
-  // A call at a type parameter is decided here and typed at each instance of its function.
+  // A call at a type parameter is decided here and typed at each instance of its function: its
+  // result is the join each instance's arguments give (`HD_SETR`).
   if open {
     const none: i32[] = []
     if note && !inferQuiet && !holePinHeld {
       fnTagCallNote(ix, s, key, false, none)
     }
-    return -1
+    return setCallOpenRet(ix, ds.length, wp)
   }
   const ft = mkFuncTy(wp, TY_I32)
   let r = -1
@@ -7847,6 +7854,76 @@ export function holeSetCallRetOf(
     if early.length > 0 { holeSetEarlyCallNote(ix, s, ft, r, early) }
   }
   return r
+}
+
+// The result of set call `ix` of `n` members at open arguments `wp`: a hole off the first hole an
+// argument holds, which each pin answers at its own arguments; -1 with no such hole.
+function setCallOpenRet(ix: i32, n: i32, wp: i32[]): i32 {
+  if ix < 0 || n < 2 { return -1 }
+  for w in wp {
+    const b = tyHoleIn(w, [])
+    if b >= 0 { return mkDerivedHole(HD_SETR, "", mkFuncTy(wp, TY_I32), ix, b) }
+  }
+  return -1
+}
+
+// The first hole type `t` holds, -1 where it holds none.
+function tyHoleIn(t: i32, seen: i32[]): i32 {
+  if t < 0 || t >= T.tys.length || !tyHasTyVar(t) || i32ListHas(seen, t) {
+    return -1
+  }
+  if tyIsHole(t) { return t }
+  seen.push(t)
+  const kids: i32[] = []
+  const d = tyAt(t)
+  match d {
+    TyObj => {
+      for ft in d.objFieldTypes { kids.push(ft) }
+    }
+    TyUnion => {
+      for m in d.uMembers { kids.push(m) }
+    }
+    TyArray => {
+      kids.push(tyElemOf(d))
+    }
+    TyNullable => {
+      kids.push(d.nInner)
+    }
+    TyFunc => {
+      for p in d.fnParamTypes { kids.push(p) }
+      kids.push(d.fnRet)
+    }
+    TyMap => {
+      kids.push(tyKeyOf(d))
+      kids.push(tyValOf(d))
+    }
+    TyPrim | TyLit | TyErr | TyVar | TyNeg => {}
+  }
+  for k in kids {
+    const h = tyHoleIn(k, seen)
+    if h >= 0 { return h }
+  }
+  return -1
+}
+
+// `HD_SETR` row `row` at the pin: the set call's join at the pinned arguments, the row re-based
+// where its base pins to another hole, -1 where an argument stays open otherwise.
+function setCallPinRet(row: i32, bNames: string[], bTys: i32[]): i32 {
+  const c = hdAlt[row]
+  const n = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+  if !(n is Call) { return -1 }
+  const sh = tyAt(hdInner[row])
+  if !(sh is TyFunc) { return -1 }
+  const sts: i32[] = []
+  for p in sh.fnParamTypes {
+    const at = substTyDeep(p, bNames, bTys)
+    if at < 0 || tyHasTyVar(at) {
+      const b = substHoleTy(hdBase[row], bNames, bTys)
+      return if b >= 0 && tyIsHole(b) { rebaseHoleUnder(row, b, bNames, bTys) } else { -1 }
+    }
+    sts.push(at)
+  }
+  return holeSetCallRetOf(-1, setCalleeSetOf(n.callFn), sts, false)
 }
 
 // Whether a function enclosing the checker's cursor may have instances: it takes a type parameter
@@ -11942,6 +12019,7 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     if tyIsHole(oPin) { return rebaseHoleUnder(row, oPin, bNames, bTys) }
     return optFieldAtPin(oPin, hdField[row])
   }
+  if kind == HD_SETR { return setCallPinRet(row, bNames, bTys) }
   if kind == HD_RET {
     // The call at the argument shape the binding gives it is its own variable, which the binding
     // may name directly; it is answered as that variable.
