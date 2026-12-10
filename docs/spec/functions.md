@@ -1169,23 +1169,23 @@ in the set and returns their join.
 
 > Status: a function written into the set after the call, whose result is wider than the call's
 > type from the functions before it, is refused at the call ("write the lambda before this call",
-> D18931). A write through a binding re-pointed at the list after it is not counted: after
-> `gs = fs; gs[0] = dbl`, a call through `fs` at its first element still runs `inc` (D18859). A
-> call through such a set inside an instanced function body is not refused:
-> `function useIt(fs) { return fs[0](4, 5) }` over the third example's `ws` prints 4 (D19091). An
-> importer's write into an exported list widens nothing and is not refused, and the exporter's call
-> traps (D19092).
+> D18931). A call through a set at a generic's open argument types refuses at emit where the set is
+> wider than one member's result (D19113). A list or record held in a literal and written through
+> an alias refuses at emit (D19111). A list literal of functions with different results written
+> back with one of them is refused as "must return one type" (D19114).
 
 > Why: A call's type is part of what the program means, so it is decided at check from the
 > functions that may run there, not from the declarations that happen to fit its type, which an
 > unrelated function could change, and not from the order the program writes them in, which would
 > make moving a line change whether a program compiles. Counting a write through any alias of a
 > container makes the set order-free; the price is precision where a binding is re-pointed after a
-> write, never a function left out. Crystal types an instance variable at the union of every
-> assignment to it wherever written, and a call on a union at the union of its members' results,
-> refusing one a member cannot take; VL does the same for the functions a value may hold.
-> TypeScript types a call through a union of function types at the union of their results too, but
-> from the written type.
+> write, never a function left out. Crystal types an instance variable at the union of the
+> assignments in its class's methods (it declines to infer from callers), and a call on a union at
+> the union of its members' results, refusing one a member cannot take; VL counts every write in
+> the module, through aliases too. TypeScript types a call through a union of function types at
+> the union of their results, but from the written type. Both type a local by its latest
+> assignment; VL types a call through one by every write, so moving a line never changes whether
+> it compiles.
 
 ## <a id="t10"></a>T10. Aliases and nominal types
 
