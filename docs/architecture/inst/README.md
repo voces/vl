@@ -267,7 +267,9 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
   - `compiler/emit_elab.vl:eplValueTy`: the type a call argument is built at where the instance
     the call reaches leaves the parameter open only by unreached function values
-    (`elabCallParamTyFrom`, the one reader).
+    (`elabCallParamTyFrom`, the one reader). The plan it builds draws its classes from template
+    types under the key's binding and reads no node's type at an instance, so the term it serves
+    cannot re-enter it.
   - `compiler/check_assignable.vl:instAllocsOf`: the one writer of a frame's or recursion group's
     allocation list, its own open containers and the copies its calls leave unpinned;
     `instGroupChecked` replays a group's calls against the rows their callees record later and
@@ -508,7 +510,8 @@ at a default that substitution cannot correct, such as a literal operand's width
 at an instance typed at the narrowing of the template's open storage where the instance's closed
 storage narrows otherwise; a node derived
 from a storage-keyed parameter typed at its declared type while its operand is built at the
-storage; and, at an
+storage; a node's type at an instance whose evaluation re-enters itself through the delivery
+plan; and, at an
 instance key, an instance holding a union two of whose members share a run-time representation; and a
 decision about which arms run that the template derived from a binding narrowing an instance
 keeps only as a path fact; a declared union, or a join of runtime values, read at an
@@ -869,8 +872,12 @@ instance's (legacy below); its open work list is
   (`compiler/emit_elab.vl:elabTyRecorded`). Removed when the declaration's template is its body
   term `readonly $E[]`, evaluated at the key (term-first).
 - Legacy (master): the elaboration re-checks each instance's body and the reader prefers its
-  record (`compiler/emit_elab.vl:elabNodeTy`); removed by INST I3, whose reader is on the
-  integration branch. A literal's width is the template's under substitution, a derived hole
+  record (`compiler/emit_elab.vl:elabNodeTy`) where it is closed at k, the template's term at k
+  where it is open, and the checked type substituted where k recorded nothing; removed by INST
+  I3, whose reader is on the integration branch. Mono's reader (`elabInstNodeTy`) still
+  substitutes an open record. The plan's read-time reads outside its build (`eplBoundOf`,
+  `eplArgTy`, `eplFrameResult`, `eplHolderTy` and their neighbours) still read the node at the
+  key; removed when they read template types under the key's binding. A literal's width is the template's under substitution, a derived hole
   (`HD_LITW`) or its default ([`hole-infer`](../hole-infer/README.md) names the positions); the
   record reads it only in a declaration holding a test decided per instance (below) and where
   its `HD_LITW` derives from an arrowless member call's result, whose base `elabRetHoleRecGate` walks (removed with
