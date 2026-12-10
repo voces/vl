@@ -655,7 +655,7 @@ instance's (legacy below); its open work list is
 - A key that lacks an entry leaves its slot variable unanswered to emit: a read held by a binding
   or a record and then delivered to a call (`const g = ret; app(g, h)`) has its copy bound open at
   a keyless call and defaulted before that delivery pins it, so the check refuses at the default's
-  type (D19134). The node read under a key answers the substituted type only where the template
+  type. The node read under a key answers the substituted type only where the template
   held an allocation (`tyHoldsAllocPart`); a frame type variable beside a function value's own hole
   (`{ f: (h) => m }`) is still refused. Removed when the key solve replays every call and delivery
   through a binding as the call it is, so the key binds each entry it reaches and the node read
