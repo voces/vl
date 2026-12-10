@@ -109,12 +109,14 @@ the same rows. A template and each instance over a box answer alike.
 
 **Step 3.** These stay bounded, each with the run-time test it waits on:
 - a cast at an instance of a template whose operand was open is refused at that instance's check
-  wherever the shared node's test of the target does not decide a member of the instance's
-  operand (`compiler/check_operators.vl:castInstArmAt`): a record in the target only by a field
-  test, a lone scalar a literal-set target holds only by value, or, in a box, a wider record the
-  target covers, which the tag test at the template's arm would hand over as that arm. The
-  instance shares the template's node, and the member-wise test is written only where the operand
-  is annotated; it runs when the cast is rewritten to its `is` test at the template;
+  (`compiler/check_operators.vl:castInstArmAt`) wherever the shared node's lowering does not
+  decide a member of the instance's operand: a member in the target only by value where the
+  operand's layout has no value test, or a covered member other than the target's own under a
+  box's tag test. The instance shares the template's node and its recorded arm (an `inst`
+  invariant the instance cannot meet without a rewrite), and the member-wise test is written only
+  where the operand is annotated; it runs when the cast is rewritten to its `is` test at the
+  template. The layout is read from `compiler/check_ty_rep.vl:tyHeldInValueBox` and the value test
+  from `tyLitTargetByValue`, which the emitter's `asExprBoxToLitUnion` reads too;
 - a member whose read-only marks differ from the pattern's in both directions (one field marked in
   each) is no view, since neither delivers to the other, so the test narrows it to the pattern and
   a write through its read-only side runs;

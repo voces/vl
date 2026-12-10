@@ -529,7 +529,12 @@ import {
   recEqSide,
   widerNumeric,
 } from "./check_ty_relate"
-import { nomBaseTyIx, nomErasedTyIx } from "./check_ty_rep"
+import {
+  nomBaseTyIx,
+  nomErasedTyIx,
+  tyHeldInValueBox,
+  tyLitTargetByValue,
+} from "./check_ty_rep"
 import {
   eqListFieldPath,
   nomBinMixes,
@@ -3057,9 +3062,9 @@ export function checkCastNode(n: AsExpr, ix: i32) {
 }
 
 // Refuses cast `n` at an instance of a template whose operand was open, where the shared node's
-// test of `target` does not decide a member `m` of the instance's operand `arg`: a record `m` in
-// `target` only by its fields' values, a scalar `arg` a literal-set `target` holds only by value
-// (no box to test), or a wider record a box's tag test would deliver as `target`'s own arm.
+// lowering does not decide a member `m` of the instance's operand `arg`: `m` in `target` only by
+// value where the operand's layout has no value test (`tyLitTargetByValue` over a box), or, under
+// a box's tag test at the template's recorded arm, a covered member other than the target's own.
 function castInstArmAt(n: AsExpr, ix: i32, arg: i32, target: i32) {
   if !elabCapLive()
     || n.asMode == "wrap"
@@ -3069,32 +3074,40 @@ function castInstArmAt(n: AsExpr, ix: i32, arg: i32, target: i32) {
   }
   const tmpl = nodeTyIxOf(n.asObj)
   if tmpl < 0 || tmpl >= T.tys.length || !tyHasTyVar(tmpl) { return 0 }
-  const ms = tyTestMembers(arg)
-  let boxed = 0
-  for m in ms {
-    if m != TY_NULL { boxed = boxed + 1 }
-  }
-  for m in ms {
+  const boxed = tyHeldInValueBox(arg)
+  for m in tyTestMembers(arg) {
     if tyAt(m) is TyVar { continue }
     const f = tyTestMemberFit(m, target)
-    const byValue = f == TT_PARTLY && (tyAt(m) is TyObj || ms.length == 1)
-    const byWidth = f == TT_COVERED && boxed >= 2 && !castNamesMember(m, target)
-    if byValue || byWidth {
-      tErr(
-        "`as "
-          + n.asTy
-          + "` over "
-          + tyToStr(arg)
-          + " answers its member "
-          + tyToStr(m)
-          + (if byValue { " by its values" } else { " as a record wider than the target" })
-          + ", which a cast of an operand typed by its calls does not test — give the operand its type",
+    const byValue = f == TT_PARTLY && !(boxed && tyLitTargetByValue(target))
+    const byArm = f == TT_COVERED && boxed && !castNamesMember(m, target)
+    if byValue || byArm {
+      castInstUntested(
+        n,
         ix,
+        arg,
+        m,
+        if byValue { " by its values" } else { " as a member other than the target's own" },
       )
       return 0
     }
   }
   return 0
+}
+
+// The refusal of cast `n` at an instance whose operand `arg` holds member `m`, which the shared
+// cast answers `how` but does not test.
+function castInstUntested(n: AsExpr, ix: i32, arg: i32, m: i32, how: string) {
+  tErr(
+    "`as "
+      + n.asTy
+      + "` over "
+      + tyToStr(arg)
+      + " answers its member "
+      + tyToStr(m)
+      + how
+      + ", which a cast of an operand typed by its calls does not test — give the operand its type",
+    ix,
+  )
 }
 
 // Whether `m` is `target` or one of its members, which the shared cast's tag test answers.
