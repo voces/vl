@@ -271,6 +271,7 @@ import {
   coalJoinApart,
   constLitNeverMeets,
   constrainEmptyExpr,
+  isTestMeetOf,
   isTypeTy,
   litJoinOf,
   markFieldValue,
@@ -293,7 +294,6 @@ import {
   storeWritePush,
   strLitSetsDisjoint,
   tyTestMeet,
-  isTestMeetOf,
 } from "./check_fit_rules"
 import {
   HD_BINOP,
@@ -3832,13 +3832,7 @@ function isFixedListApartAt(
   decl: i32,
   k: i32,
 ): boolean {
-  if (
-    k < 0
-    || ot < 0
-    || chk < 0
-    || ot >= T.tys.length
-    || chk >= T.tys.length
-  ) {
+  if (k < 0 || ot < 0 || chk < 0 || ot >= T.tys.length || chk >= T.tys.length) {
     return false
   }
   if !(tyAt(ot) is TyArray) || !(tyAt(chk) is TyArray) || listElemUnbound(ot) {
@@ -3893,13 +3887,15 @@ function narrowedUnwrittenStore(x: i32, chk: i32): i32 {
 // answers 1 where a forward keyed its position open, else -1: no bind row decides it (D18382).
 function paramKeyOpenAt(x: i32, decl: i32, k: i32): i32 {
   const pos = if k >= 0 { testParamPos(x, decl) } else { -1 }
-  if pos < 0 { return -1 }
+  if pos < 0 || decl < 0 || decl >= P.nodes.length { return -1 }
   const f = nodeAt(decl)
   if !(f is FuncDecl) || pos >= f.fnParams.length { return -1 }
   const p = nodeAt(f.fnParams[pos])
   if !(p is Param) { return -1 }
   if p.parType < 0 { return elabKeyParamOpen(k, pos) }
-  if elabBareTyParamOf(f, pos) == "" || elabKeyParamOpen(k, pos) != 1 { return -1 }
+  if elabBareTyParamOf(f, pos) == "" || elabKeyParamOpen(k, pos) != 1 {
+    return -1
+  }
   return 1
 }
 
@@ -4609,13 +4605,19 @@ export function isTestedAt(
   if (
     listIsPinNever(ix)
     || isFixedListApartAt(obj, objTy, chkTy, ix, decl, k)
-    || !unwritten && !keyedOpen && k >= 0 && listIsFixedReached(ix) && listApartAt(objTy, chkTy)
+    || !unwritten
+      && !keyedOpen
+      && k >= 0
+      && listIsFixedReached(ix)
+      && listApartAt(objTy, chkTy)
   ) {
     return TY_NEVER
   }
   // A keyed-open read that is itself the list narrows to the tested list, as the template's open
   // row does; a union's list arm is tested by its arm.
-  if keyedOpen && om == objTy && tyAt(om) is TyArray { return isRecvMemberOf(objTy, tested) }
+  if keyedOpen && om == objTy && tyAt(om) is TyArray {
+    return isRecvMemberOf(objTy, tested)
+  }
   if om >= 0 && omRows.length == 0 { return om }
   if unwritten { return objTy }
   // A float tested against integer literals compares each by value (D3689).
@@ -4742,7 +4744,14 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
       if vacSt >= 0 {
         isVacuousUnderNarrowing(n.isObj, ix, vacSt, chkTy)
       } else if deadArm
-        && !isFixedListApartAt(n.isObj, objTy, chkTy, ix, curFnDeclIx, if elabCapLive() { elabCapKey } else { -1 })
+        && !isFixedListApartAt(
+          n.isObj,
+          objTy,
+          chkTy,
+          ix,
+          curFnDeclIx,
+          if elabCapLive() { elabCapKey } else { -1 },
+        )
         && isListFitsWhenEmpty(chkTy, baseTy) {
         // An empty list fits every list type, so the instance's arm is live and is checked: what
         // it delivers the list to is answered there (ruling (c), D4981).
