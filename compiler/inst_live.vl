@@ -51,51 +51,43 @@ function tokInSpans(t: i32, sp: i32[]): boolean {
   return false
 }
 
-// Banks key `k`'s liveness over declaration `decl` from the verdicts its checks recorded, and
-// answers the spans of the conditions it found live, whose diagnostics are not the program's.
-export function instLiveBank(k: i32, decl: i32): i32[] {
+// Banks key `k`'s liveness over declaration `decl` from the verdicts its checks recorded.
+export function instLiveBank(k: i32, decl: i32) {
   const vs = elabTestVerdictsTake(k)
   const dead: i32[] = []
-  const conds: i32[] = []
-  const work: i32[] = [decl]
+  const work = [decl]
   while work.length > 0 {
-    const ix = work.pop() ?? -1
+    const ix = work.pop()
     if ix < 0 || ix >= P.nodes.length { continue }
     const n = nodeAt(ix)
-    if n is Block { liveBlock(n.blkStmts, vs, dead, conds, work) }
-    else if n is IfStmt { liveChain(ix, vs, dead, conds, work) }
+    if n is Block { liveBlock(n.blkStmts, vs, dead, work) }
+    else if n is IfStmt { liveChain(ix, vs, dead, work) }
     else { nodeChildrenPush(ix, work) }
   }
   if dead.length > 0 { liveDeadSpans[k] = dead }
-  return conds
+  return 0
 }
 
-// The index of the first diagnostic since `from` that is the instance's own at `k`: outside its
-// dead spans and the live conditions `conds`; -1 when there is none.
-export function instFirstLiveDiag(from: i32, k: i32, conds: i32[]): i32 {
+// The index of the first diagnostic since `from` that is the instance's own at `k`, anchored
+// outside its dead spans; -1 when there is none.
+export function instFirstLiveDiag(from: i32, k: i32): i32 {
   const sp = liveDeadSpans[k] ?? []
   let i = from
   while i < T.diags.length {
     const at = T.diags[i].tat
     const t = if at >= 0 { nodeLastTok(at) } else { -1 }
-    if !tokInSpans(t, sp) && !tokInSpans(t, conds) { return i }
+    if !tokInSpans(t, sp) { return i }
     i = i + 1
   }
   return -1
 }
 
 // A block's statements: a chain whose every live path exits leaves the rest dead.
-function liveBlock(
-  stmts: i32[],
-  vs: {[i32]: i32},
-  dead: i32[],
-  conds: i32[],
-  work: i32[],
-) {
+function liveBlock(stmts: i32[], vs: {[i32]: i32}, dead: i32[], work: i32[]) {
   let j = 0
   while j < stmts.length {
     const s = stmts[j]
-    if nodeAt(s) is IfStmt && liveChain(s, vs, dead, conds, work) {
+    if nodeAt(s) is IfStmt && liveChain(s, vs, dead, work) {
       if j + 1 < stmts.length {
         spanPush(dead, stmts[j + 1], nodeLastTok(stmts[stmts.length - 1]))
       }
@@ -113,7 +105,6 @@ function liveChain(
   ix: i32,
   vs: {[i32]: i32},
   dead: i32[],
-  conds: i32[],
   work: i32[],
 ): boolean {
   let cur = ix
@@ -122,7 +113,6 @@ function liveChain(
     const c = nodeAt(cur)
     if !(c is IfStmt) { return false }
     const v = liveVerdict(c.ifCond, vs)
-    spanPush(conds, c.ifCond, nodeLastTok(c.ifCond))
     work.push(c.ifCond)
     if v == TEST_NEVER {
       armDead(dead, c.ifThen)
@@ -158,15 +148,18 @@ function liveVerdict(c: i32, vs: {[i32]: i32}): i32 {
     if v == TEST_ALWAYS { return TEST_NEVER }
     return TEST_MAYBE
   }
-  if n is BinExpr {
-    if n.binOp != "&&" && n.binOp != "||" { return TEST_MAYBE }
-    const l = liveVerdict(n.binLeft, vs)
-    const r = liveVerdict(n.binRight, vs)
-    const absorb = if n.binOp == "&&" { TEST_NEVER } else { TEST_ALWAYS }
-    if l == absorb || r == absorb { return absorb }
-    if l == r { return l }
-  }
-  return TEST_MAYBE
+  return liveJoinVerdict(c, vs)
+}
+
+// A `&&` or `||` condition's verdict from its operands'; `TEST_MAYBE` for every other kind.
+function liveJoinVerdict(c: i32, vs: {[i32]: i32}): i32 {
+  const n = nodeAt(c)
+  if !(n is BinExpr) || n.binOp != "&&" && n.binOp != "||" { return TEST_MAYBE }
+  const l = liveVerdict(n.binLeft, vs)
+  const r = liveVerdict(n.binRight, vs)
+  const absorb = if n.binOp == "&&" { TEST_NEVER } else { TEST_ALWAYS }
+  if l == absorb || r == absorb { return absorb }
+  return if l == r { l } else { TEST_MAYBE }
 }
 
 // An arm's span, short of its closing token.
