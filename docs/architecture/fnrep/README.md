@@ -213,6 +213,16 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A class with a member that has no instance at one of its call signatures is held, because
   instances are not yet demanded for the class's signatures.
 - No trap stub exists for a member and signature pair the checker never validated.
+- Legacy: the elaboration keeps place classes of its own, a co-producer of this walk's
+  (`compiler/emit_elab.vl:eplEdgeAt`, `eplUnion`; read by inst through `eplValueTy` and
+  `EPL.boundSrc`), which decides the signature a held member is instanced and created at; removed
+  when the elaboration reads the classes this walk unifies.
+- Legacy: those classes draw no edge from a record literal's shared field value into the field
+  when a whole assignment `b.f = v` re-points it (`compiler/emit_elab.vl:eplEdgeAt`, filed by
+  `eplRepointsFile`), because a union edge would make the re-pointed field and the container it
+  first held one place; a function value is still copied in. A container value's slots so miss
+  that field's reads, and the skip reads only an `Ident` receiver and a literal under a
+  `let`. Removed when container places are per allocation site, as place-sig's Orientation states.
 - The checker's set judges refuse from check-time set facts that no class analysis feeds. The
   check-time classes are [`place-sig`](../proposals/place-sig.md), built on the union-find this
   analysis shares; storage stays this mechanism's decision.

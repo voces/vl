@@ -692,6 +692,17 @@ instance's (legacy below); its open work list is
   replayed, so the key leaves the read's copy open and the default refuses at the check. Removed
   when the replay follows the hole through the callee's own calls (`holeBindForward`) as the
   concrete instances do.
+- A key minted with no call row is completed at its run's end with the entries its frame's own
+  steps leave unpinned (`instAllocSolvedAt` replays only those, so a callee body's pin or a
+  nested call's copy is not seen): each entry the run closes, an own one at its container's type
+  and a call's copy at the copy the run held, is bound on the key and the keys nested under it,
+  and the key is spelled by it (`compiler/inst_built_row.vl:instRunEntries`, run first by the
+  run-end adoption bank, `compiler/inst_adopt.vl:instAdoptBank`). An allocation a line-up marked at
+  any call (`instAllocCopies`, `adoptDisagree`) stays unbound. The completed spelling is written to
+  the key index from `inst_built_row.vl`, only where it is free; a key nested under k gains the
+  entries but keeps its old spelling, so a later call at its completed spelling mints a duplicate.
+  Removed, with the extra spelling and the completed bindings, when the key's solve is the call's
+  solve.
 - A builtin `.map`/`.filter` whose un-annotated lambda's parameter still reads its own hole or a
   slot variable, over a call's or read's copy of a per-binding allocation or a list whose element
   is a slot variable, is refused at check

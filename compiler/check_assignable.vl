@@ -519,6 +519,7 @@ import {
   holeSlotDeliveryJudge,
   instAllocCopies,
   instAllocCopyNote,
+  instAllocIsCopy,
   instAllocNameNote,
   instAllocTablesReset,
   instAllocTyAt,
@@ -1632,6 +1633,10 @@ type InstFresh = { names: string[], tys: i32[] }
 // template types (`instAllocsOf`). Keyed by callee, per arena.
 let instAllocs: Map<i32, InstFresh> = Map()
 let instFreshByCall: Map<string, InstFresh> = Map()
+// By re-check key: each call copy (`$al.<call>.<node>`) that key's re-check minted or took, and
+// its type, for the key to bind once its run solves it (`instRunCopiesOf`).
+let instRunCopyN: Map<i32, string[]> = Map()
+let instRunCopyT: Map<i32, i32[]> = Map()
 // The fresh copies `instFreshByCall` holds, by type index.
 let instFreshCopies: Map<i32, boolean> = Map()
 // Set by `instAllocTyOf` when a frame list read a pre-pass's container type.
@@ -1648,6 +1653,8 @@ let instArenaLen = 0
 export function checkAssignableStateReset() {
   instAllocs = Map()
   instFreshByCall = Map()
+  instRunCopyN = Map()
+  instRunCopyT = Map()
   instFreshCopies = Map()
   instAllocsProvisional = false
   igcAt = []
@@ -2100,6 +2107,7 @@ function instFreshOf(fn: i32, ix: i32): InstFresh {
       if !elabCapLive() { instCopySiteNote(c, ix, a.names[i]) }
     }
     m.tys.push(c)
+    if elabCapLive() { instRunCopyNote(instCopyName(ix, a.names[i]), c) }
     i = i + 1
   }
   instFreshByCall.set(ck, m)
@@ -2161,7 +2169,70 @@ function instKeyEntryTy(nm: string, tpl: i32): i32 {
   instFreshCopies.set(c, true)
   cf.names.push(en)
   cf.tys.push(c)
+  instRunCopyNote(nm, c)
   return c
+}
+
+// Notes copy `c` of entry `nm` as one the re-check at `elabCapKey` holds.
+function instRunCopyNote(nm: string, c: i32) {
+  if inferQuiet { return 0 }
+  const ns = instRunCopyN.get(elabCapKey) ?? []
+  const ts = instRunCopyT.get(elabCapKey) ?? []
+  if strListIndexOf(ns, nm) < 0 {
+    ns.push(nm)
+    ts.push(c)
+  }
+  instRunCopyN.set(elabCapKey, ns)
+  instRunCopyT.set(elabCapKey, ts)
+  return 0
+}
+
+// Onto `names`/`tys`, each call copy the re-check at key `k` held that `names` lacks, at its type now.
+export function instRunCopiesOf(k: i32, names: string[], tys: i32[]) {
+  const ns = instRunCopyN.get(k) ?? []
+  const ts = instRunCopyT.get(k) ?? []
+  let i = 0
+  while i < ns.length && i < ts.length {
+    if strListIndexOf(names, ns[i]) < 0 {
+      names.push(ns[i])
+      tys.push(ts[i])
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Whether a run's answer `t` for the entry of template type `tpl` is one: no line-up marked `t` or
+// any copy of the allocation `tpl` is or copies (`instAllocCopies`, `adoptDisagree`).
+export function instRunAnswers(tpl: i32, t: i32): boolean {
+  if adoptDisagree.has(t) || adoptDisagree.has(tpl) { return false }
+  // A copy not on the frame list is its own template: its root is read from it.
+  const root = instAllocRootOf(if tpl >= 0 { tpl } else { t })
+  for c in adoptDisagree.keys() {
+    if instAllocRootOf(c) == root { return false }
+  }
+  return true
+}
+
+// The frame allocation `t` is, or is a copy of at any depth (`instAllocCopies` read back).
+function instAllocRootOf(t: i32): i32 {
+  const seen: i32[] = []
+  let x = t
+  while instAllocIsCopy(x) && !i32ListHas(seen, x) {
+    seen.push(x)
+    let up = -1
+    for a in instAllocCopies.keys() {
+      if up < 0 && i32ListHas(instAllocCopies.get(a) ?? [], x) { up = a }
+    }
+    if up < 0 { return x }
+    x = up
+  }
+  return x
+}
+
+// The allocation entries of declaration `fn`'s frame and their template types, as its list stands once fixed.
+export function instFrameAllocs(fn: i32): InstFresh {
+  return instAllocs.get(fn) ?? { names: [], tys: [] }
 }
 
 // The binding name of the container node `n` allocates.

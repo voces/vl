@@ -8107,6 +8107,93 @@ function setMemberDecl(d: i32, open: boolean): boolean {
     || (f.fnTyParams.length > 0 && (f.fnRet >= 0 || !open))
 }
 
+// Notes a call through a value that may hold members `ds` where a member's annotated parameter
+// cannot take an argument of `args` (types `pts`): the call may run every member (T9.14). Raised
+// by `setCallRefusalRaise`, once per argument and member.
+export function setCallArgRefuse(ds: i32[], args: i32[], pts: i32[]) {
+  for d in ds {
+    const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+    if !(f is FuncDecl)
+      || f.fnParams.length != args.length
+      || args.length != pts.length {
+      continue
+    }
+    let i = 0
+    while i < args.length {
+      const p = nodeAt(f.fnParams[i])
+      const want = if p is Param && p.parType >= 0 { nodeTyOf(f.fnParams[i]) } else { -1 }
+      const got = pts[i]
+      if (
+        want >= 0
+        && got >= 0
+        && !tyHasTyVar(want)
+        && !tyHasTyVar(got)
+        && !tyHoldsHole(got)
+        && !assignable(got, want)
+      ) {
+        if setCallRefusalNoted(args[i], d) { return 0 }
+        setCallRefusalAt.push(args[i])
+        setCallRefusalDecl.push(d)
+        setCallRefusalMsg.push(
+          "argument "
+            + i32ToStr(i + 1)
+            + ": a function this call may run, of type "
+            + tyToStrUser(nodeTyIxOf(d))
+            + ", takes "
+            + tyToStrUser(want)
+            + ", got "
+            + tyToStrUser(got),
+        )
+        return 0
+      }
+      i = i + 1
+    }
+  }
+  return 0
+}
+
+// Raises the last walk's noted set-call argument and cross-module write refusals, where the check
+// refused nothing else: a program another refusal already stops is not refused twice for one call.
+export function setCallRefusalRaise() {
+  if T.diags.length > 0 { return 0 }
+  let i = 0
+  while i < setCallRefusalAt.length {
+    tErr(setCallRefusalMsg[i], setCallRefusalAt[i])
+    i = i + 1
+  }
+  return 0
+}
+let setCallRefusalAt: i32[] = []
+let setCallRefusalDecl: i32[] = []
+let setCallRefusalMsg: string[] = []
+
+// Whether argument `a`'s refusal for member `d` is already noted.
+function setCallRefusalNoted(a: i32, d: i32): boolean {
+  let i = 0
+  while i < setCallRefusalAt.length {
+    if setCallRefusalAt[i] == a && setCallRefusalDecl[i] == d { return true }
+    i = i + 1
+  }
+  return false
+}
+
+// Notes refusal `msg` at node `at` for member `d`, once, raised by `setCallRefusalRaise`.
+export function setCallRefusalNote(at: i32, d: i32, msg: string) {
+  if setCallRefusalNoted(at, d) { return 0 }
+  setCallRefusalAt.push(at)
+  setCallRefusalDecl.push(d)
+  setCallRefusalMsg.push(msg)
+  return 0
+}
+
+// Drops the noted set-call argument refusals: each `judge` round notes its own.
+export function setCallRefusalReset() {
+  setCallRefusalAt = []
+  setCallRefusalDecl = []
+  setCallRefusalMsg = []
+  return 0
+}
+
 // Whether `d` is a function whose every parameter and result are written, with no type
 // parameter, and whose parameters accept the closed argument types `wp`: a set's call calls it
 // directly there.
@@ -13363,8 +13450,14 @@ let instAllocSlotWhich: Map<i32, i32> = Map()
 // By copy a template check minted: the call or read it is the copy at, and the entry it copies.
 let instCopySite: Map<i32, i32> = Map()
 let instCopyEntry: Map<i32, string> = Map()
+
 // By allocation type: the empty container node whose own type it is (`instAllocTyAt` reversed).
 let instAllocNodeOfTy: Map<i32, i32> = Map()
+
+// The empty container node whose own type allocation type `t` is, or -1.
+export function instAllocNodeOf(t: i32): i32 {
+  return instAllocNodeOfTy.get(t) ?? -1
+}
 
 // Whether allocation type `t` is a copy a call or read minted, not a frame's own container.
 export function instAllocIsCopy(t: i32): boolean { return instCopySite.has(t) }
@@ -15103,6 +15196,9 @@ export function checkRelateCoreStateReset() {
   ceCopyWatch = Map()
   ceCopyClash = []
   holeBindHeld = []
+  setCallRefusalAt = []
+  setCallRefusalDecl = []
+  setCallRefusalMsg = []
   asgGuardHits = 0
   asgTopGen = -1
   asgTopLinks = -1

@@ -488,7 +488,9 @@ function h(k: i32[], v: i32): i32 {
 
 <a id="n4-1"></a>**N4.1** A write to a narrowed place is checked against the place's declared type. It then
 narrows the place to the type of the value written, for the reads after it. A write of a
-value the declared type does not admit is refused, and the message names the declared type.
+value the declared type does not admit is refused, and the message names the declared type. A call
+through the place is typed as [functions.md §T9.14](functions.md#t9-14) types it: by every write to
+it where no function type is written, not by the narrowed read.
 
 ```vl
 let x: i64 | boolean = 3
