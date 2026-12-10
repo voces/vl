@@ -10410,15 +10410,48 @@ function holeCallRetAt(
   if f < 0 || f >= T.tys.length { return -1 }
   const ft = tyAt(f)
   if !(ft is TyFunc) || !tyHasTyVar(ft.fnRet) { return -1 }
-  if !tyIsForeignGenericSig(f) { return -1 }
+  if !tyIsForeignGenericSig(f) && !tyIsHoleGenericSig(f) { return -1 }
   const gNames: string[] = []
   const gTys: i32[] = []
   if !holeCallBindsAt(ft, c, shape, -1, bNames, bTys, gNames, gTys) {
     return -1
   }
   const r = substTyDeep(ft.fnRet, gNames, gTys)
-  if r < 0 || tyHasTyVar(r) { return -1 }
+  if r < 0 || (tyHasTyVar(r) && !tyOpenOnlyInAllocs(r, bNames, bTys)) {
+    return -1
+  }
   return r
+}
+
+// Whether every type variable `t` reaches is one the allocation entries (`$al.`) of binding
+// `bNames`/`bTys` reach: an open slot of a copy the binding's solve pins is that copy's, not open.
+function tyOpenOnlyInAllocs(t: i32, bNames: string[], bTys: i32[]): boolean {
+  const held: i32[] = []
+  for nm, i in bNames {
+    if nm.slice(0, 4) == "$al." { tyVarsReached(bTys[i], held) }
+  }
+  if held.length == 0 { return false }
+  const mine: i32[] = []
+  tyVarsReached(t, mine)
+  for v in mine {
+    if !i32ListHas(held, v) { return false }
+  }
+  return true
+}
+
+// Appends to `out` each type variable `t` reaches.
+function tyVarsReached(t: i32, out: i32[]) {
+  const todo: i32[] = [t]
+  const seen: i32[] = []
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < T.tys.length && !i32ListHas(seen, x) {
+      seen.push(x)
+      if tyAt(x) is TyVar && !i32ListHas(out, x) { out.push(x) }
+      tyChildrenOf(x, todo)
+    }
+  }
+  return 0
 }
 
 // The join of what each member of the set function type `f` carries returns at hole call `c`'s
@@ -13321,24 +13354,8 @@ function retValueKeptApart(t: i32, genMs: i32[]): boolean {
 // entries still kept answers at its bound type: those entries decide it.
 export function substDerivedDrop(names: string[], tys: i32[]) {
   const drop: boolean[] = []
-  for nm, i in names {
-    const h = hdTyNamed(nm)
-    let same = false
-    if h >= 0 {
-      const rn: string[] = []
-      const rt: i32[] = []
-      for x, j in names {
-        if j != i && !(j < drop.length && drop[j]) {
-          rn.push(x)
-          rt.push(tys[j])
-        }
-      }
-      const m = elabPinMark()
-      same = substTyDeep(h, rn, rt) == tys[i]
-      elabPinRollback(m)
-      shMemoForget()
-    }
-    drop.push(same)
+  for _, i in names {
+    drop.push(substDerivedAnswer(names, tys, drop, i) == tys[i])
   }
   let w = 0
   for nm, r in names {
@@ -13353,6 +13370,31 @@ export function substDerivedDrop(names: string[], tys: i32[]) {
     tys.pop()
   }
   return 0
+}
+
+// The type the entries of `names`/`tys` other than `i` and those `drop` marks give the derived
+// hole `names[i]`, asked quietly (no pin survives it); -1 when `names[i]` is no derived hole.
+export function substDerivedAnswer(
+  names: string[],
+  tys: i32[],
+  drop: boolean[],
+  i: i32,
+): i32 {
+  const h = hdTyNamed(names[i])
+  if h < 0 { return -1 }
+  const rn: string[] = []
+  const rt: i32[] = []
+  for x, j in names {
+    if j != i && !(j < drop.length && drop[j]) {
+      rn.push(x)
+      rt.push(tys[j])
+    }
+  }
+  const m = elabPinMark()
+  const t = substTyDeep(h, rn, rt)
+  elabPinRollback(m)
+  shMemoForget()
+  return t
 }
 
 // `substTyDeep` asked as a question: the hole-pin rows it banks are dropped, so a placeholder
