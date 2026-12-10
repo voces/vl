@@ -3150,8 +3150,10 @@ function checkCastUnionArm(
     // A gradual union's parameter may hold the target at a pin: the cast is parked on the
     // parameter and re-asked there, as over a bare one (D2906).
     if unionHasDeclaredParam(argT.uMembers) {
-      noteBinCstrAt(argU, OP_AS, target, ix, -1)
-      const ot = castOpenAt(n, ix, target)
+      // Over a hole the cast is the test each instance decides, which asks nothing of the pin.
+      const tests = tyHasInferHole(argU) && castOpenTests(n, target)
+      if !tests { noteBinCstrAt(argU, OP_AS, target, ix, -1) }
+      const ot = if tests { castOpenAt(n, ix, target) } else { -1 }
       if ot != -1 { return ot }
       if n.asMode == "null" { return mkNullableTy(target) }
       return target
@@ -3305,16 +3307,23 @@ function castFitAt(n: AsExpr, ix: i32, argU: i32, arm: i32, target: i32): i32 {
 // holding one), rewritten to its test as `castFitAt` writes it, the hit being the operand the
 // test narrows: each instance then decides it as it decides `is` (E8.6). -1 where it stays a cast.
 function castOpenAt(n: AsExpr, ix: i32, target: i32): i32 {
-  if n.asMode != "null" && n.asMode != "trap" { return -1 }
-  if inferQuiet { return -1 }
+  if inferQuiet || !castOpenTests(n, target) { return -1 }
   const arms: i32[] = []
   const targets: i32[] = []
   for m in tyTestMembers(target) {
-    if m == TY_NULL || luTs(m) < 0 { return -1 }
     arms.push(-1)
     targets.push(m)
   }
   return castTestAt(n, ix, -1, arms, targets)
+}
+
+// Whether `castOpenAt` rewrites cast `n` to `target`: `as?` or `as!`, to members a test can spell.
+function castOpenTests(n: AsExpr, target: i32): boolean {
+  if n.asMode != "null" && n.asMode != "trap" { return false }
+  for m in tyTestMembers(target) {
+    if m == TY_NULL || luTs(m) < 0 { return false }
+  }
+  return true
 }
 
 // `x as? (B | C)` or its `as!` over union `argU`, where the target is a union the operand does
@@ -3331,9 +3340,9 @@ function castUnionTargetAt(n: AsExpr, ix: i32, argU: i32, target: i32): i32 {
     if m == TY_NULL { return -1 }
     const arm = castMemberArm(argU, m)
     if arm < 0 && tyTestMayFit(argU, m) { return -1 }
-    if arm >= 0
-      && argT is TyUnion
-      && castRecWiderMember(argT.uMembers, m) >= 0 {
+    // A member the target names is handed over as it is, which a wider-writing member refuses.
+    const named = tyTestMeet(argU, m) >= 0 || tyTestNamesMembers(argU, m)
+    if named && argT is TyUnion && castRecWiderMember(argT.uMembers, m) >= 0 {
       return -1
     }
     if arm >= 0 {
