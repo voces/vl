@@ -1853,6 +1853,8 @@ export function placeSigJudgeSets(): i32 {
     if cn is Call && !psHasI(calls, c) { calls.push(c) }
   }
   let wrote = 0
+  const lits: i32[] = []
+  const litSets: i32[][] = []
   for c in calls {
     const cn = nodeAt(c)
     if cn is Call {
@@ -1861,8 +1863,16 @@ export function placeSigJudgeSets(): i32 {
       const ms = psUnionTyMembers(psCallMembers(c), ct)
       if ms.length > 0 && !psCallOpaque(c) && fnTagSetOfTy(ct) >= 0 {
         if setPinPut(cx, ms) && !setPinHolds(ct, ms) { wrote = wrote + 1 }
+        psPinReaching(c, ms, lits, litSets)
       }
     }
+  }
+  // Each list literal whose element a pinned callee reads is stored at that callee's set, so the
+  // container and the read agree (the invariant's "every alias of one container writes one set").
+  let li = 0
+  while li < lits.length {
+    if setPinPut(lits[li], litSets[li]) { wrote = wrote + 1 }
+    li = li + 1
   }
   // A node's type reads its pin only once some pin exists.
   if setPinAny { nodeTyPinInstall(setPinApply) }
@@ -1889,6 +1899,60 @@ function psArgMisfits() {
     }
     i = i + 1
   }
+  return 0
+}
+
+// Adds members `ms` to each list literal (in `lits`, its members in `litSets`) whose element slot
+// moves into the callee of value call `e` in some instance, the read's moves followed backwards.
+function psPinReaching(e: i32, ms: i32[], lits: i32[], litSets: i32[][]) {
+  const todo: i32[] = []
+  const seen: {[i32]: boolean} = Map()
+  let i = 0
+  while i < psCallIx.length {
+    if psCallIx[i] == e { todo.push(psCallPlace[i]) }
+    i = i + 1
+  }
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && !(seen[x] ?? false) {
+      seen[x] = true
+      let j = 0
+      while j < psEdgeDst.length {
+        if psEdgeDst[j] == x { todo.push(psEdgeSrc[j]) }
+        j = j + 1
+      }
+      j = 0
+      while j < psAccAt.length {
+        if psAccAt[j] == x && !psAccWrite[j] {
+          for k in psSet[psAccPlace[j]] ?? [] {
+            const o = psKeyDecl(k)
+            if k != PS_OPAQUE_KEY && o >= 0 && o < P.nodes.length && nodeAt(o) is ArrayLit {
+              psLitPinAdd(o, ms, lits, litSets)
+              const q = psSlots[i32ToStr(o) + "/" + i32ToStr(psKeyInst(k)) + "/" + psAccName[j]] ?? -1
+              if q >= 0 { todo.push(q) }
+            }
+          }
+        }
+        j = j + 1
+      }
+    }
+  }
+  return 0
+}
+
+function psLitPinAdd(o: i32, ms: i32[], lits: i32[], litSets: i32[][]) {
+  let at = 0
+  while at < lits.length && lits[at] != o { at = at + 1 }
+  if at >= lits.length {
+    lits.push(o)
+    litSets.push(ms.slice(0, ms.length))
+    return 0
+  }
+  const out = litSets[at]
+  for m in ms {
+    if !psHasI(out, m) { out.push(m) }
+  }
+  litSets[at] = psSorted(out)
   return 0
 }
 
