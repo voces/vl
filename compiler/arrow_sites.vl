@@ -15,8 +15,9 @@ import {
   tyElemOf,
 } from "./check_types"
 import { ArrowSite } from "./check_arrow"
-import { arrowResultSites, arrowTyAt } from "./check_arrow_shapes"
+import { arrowHeldSites, arrowTyAt } from "./check_arrow_shapes"
 import { i32ListHas, strListHas } from "./listutil"
+import { elabTyHoldsFn } from "./fn_param_key"
 import { bindOf } from "./check_leaf_steps"
 import { unboundDefaultTy } from "./check_decl_scan"
 import { joinTys, substTyDeepOf, widenLitTy } from "./check_relate_core"
@@ -66,20 +67,18 @@ export function arrowSiteEntries(decl: i32, names: string[], tys: i32[]) {
   if decl < 0 || decl >= P.nodes.length { return 0 }
   const dn = nodeAt(decl)
   if !(dn is FuncDecl) { return 0 }
-  // Each parameter the binding gives a function type: its binding and its result sites.
+  // Each hole of a parameter the binding gives a function type: its binding and its result sites.
   const fns: i32[] = []
   const sites: ArrowSite[][] = []
+  const held = holePinHeldSet(true)
   for p in dn.fnParams {
     const pt = arrowTyAt(p)
     const pv = if pt >= 0 && pt < T.tys.length { tyAt(pt) } else { null }
-    if pv is TyVar {
-      const b = bindOf(names, tys, pv.tvName)
-      if b >= 0 && b < T.tys.length && tyAt(b) is TyFunc {
-        fns.push(b)
-        sites.push(arrowResultSites(pt, decl))
-      }
+    if pv is TyVar && bindOf(names, tys, pv.tvName) >= 0 {
+      for ss in arrowHeldSites(pt, decl, names, tys, fns) { sites.push(ss) }
     }
   }
+  holePinHeldSet(held)
   // [added, left open] by the pass.
   const tally = [1, 1]
   while tally[0] > 0 && tally[1] > 0 {
@@ -152,7 +151,7 @@ function arrowParamEntries(
 
 // The entry for result hole `s` of the binding's function type `fnTy`, or each member of its set,
 // at each argument shape the call takes under `names`/`tys`; 1 when it adds it. A result that is
-// itself a function value is a storage question (§10) and adds no entry.
+// or holds a function value is a storage question (§10) and adds no entry.
 function arrowSiteEntry(
   s: ArrowSite,
   fnTy: i32,
@@ -166,7 +165,7 @@ function arrowSiteEntry(
     if sr < 0 || (r >= 0 && !arrowSameTy(r, sr)) { return 0 }
     r = sr
   }
-  if r < 0 || r >= T.tys.length || !elabTyClosed(r) || tyAt(r) is TyFunc {
+  if r < 0 || r >= T.tys.length || !elabTyClosed(r) || elabTyHoldsFn(r, []) {
     return 0
   }
   names.push(s.asName)
