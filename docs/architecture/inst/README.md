@@ -40,8 +40,9 @@ define an instance.
   (`compiler/check_relate_core.vl:instTyHoldsOwnAlloc`, decided once at `finishInferredReturn`,
   over the result read at the frame's allocations as that pass types them, so a self-call's
   earlier observation names the same allocation: `instFrameAllocsRebase`), and every read of
-  which is a call's callee (`compiler/check_write_scan.vl:ikCalledOnly`), has an instance per binding of it: `ikOwnBindings`, which `ikGeneric`
-  and `ikSharesEncloser` read, the call route (`callRunsDecl`, any callee spelling) and
+  which is a call's callee (`compiler/check_write_scan.vl:ikCalledOnly`), in a frame that names
+  at most one allocation apart (`compiler/check_assignable.vl:instFrameNamesOneAlloc`), has an instance per binding of it: `ikOwnBindings`, which `ikGeneric`
+  and `ikSharesEncloser` read, the call route (`callRunsDecl`, a call whose callee names the declaration) and
   `monoIsGenericDecl` read that one record, so each call of a maker binds its own copy. Every join
   or delivery the template could not decide, a source that touches a hole and a destination a
   call's bindings can still close (`adoptDestOpen`: a hole, a type variable or an open allocation of
@@ -618,6 +619,15 @@ instance's (legacy below); its open work list is
   shares, so every call reads the template's one row, and two calls at two types are refused at
   the check, as a hole function's are not (`const f = id` and `use(id)` run). Removed when a value
   read keys its maker at the read's own copies (`compiler/check_assignable.vl:instReadAllocTy`).
+- Two values a frame names apart (two bindings declared with an empty container, or two copies of
+  calls it makes) that meet at a join or two returns take one answer per key only where a write
+  ties them, so such a frame is no maker (`instFrameNamesOneAlloc`) and its calls read the
+  template's one row; the same join in a hole function is refused at emit. Removed when a join's
+  destination at an instance is a term the join's sources adopt.
+- `instAllocSolvedNote` reads whether the frame holding a call has an instance per binding
+  (`ikGeneric`) while that frame's own maker fact is still unwritten, on the pass that decides
+  it: a call in a maker's body is sited as a keyless frame's there. Removed when the siting reads
+  the frame's allocations (`instAllocsOf`) rather than its fact.
 - The program's end pushes an allocation's default onto every copy (`defaultOpenHoles`,
   `calleeWritePin`) rather than asking whether each call solved it, and `flushUnfixedReads`,
   `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed when the end asks
