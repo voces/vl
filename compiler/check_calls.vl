@@ -458,7 +458,6 @@ import {
   holeBindInstance,
   holeBindInsts,
   holeBindOpenInsts,
-  holeFnArgDecl,
   holeChoiceArms,
   holeChoiceWaits,
   holeFnArgDecls,
@@ -609,6 +608,7 @@ import {
   tyToStr,
   tyToStrUser,
   tyValOf,
+  tyChildrenOf,
 } from "./check_types"
 import {
   argLitAt,
@@ -639,6 +639,7 @@ import {
   fnDeclIx,
   fnInferKey,
   ikResultAlloc,
+  cwFnValueDeclOf,
 } from "./check_write_scan"
 import {
   i32ListHas,
@@ -4111,20 +4112,10 @@ function judgeFnArgHoleCalls(
         judgeHoleFieldCalls(a, vNames, wTys, k, calleeFn)
       }
     }
-    let gNames: string[] = []
-    if an is Ident {
-      gNames = [an.identName]
-    } else {
-      gNames = constRetFnNames(a)
-    }
-    const ad = if an is Ident { holeFnArgDecl(a) } else { -1 }
-    if an is Ident && (fnDeclIx[an.identName] ?? -1) < 0 && ad >= 0 {
-      const adn = nodeAt(ad)
-      if adn is FuncDecl { gNames = [adn.fnName] }
-    }
-    for gName in gNames {
-      const d = fnDeclIx[gName] ?? -1
-      if d >= 0 && d < P.nodes.length && nodeAt(d) is FuncDecl {
+    for d in holeArgValueDecls(a) {
+      const dn = nodeAt(d)
+      const gName = if dn is FuncDecl { dn.fnName } else { "" }
+      if dn is FuncDecl {
         const k = strListIndexOf(vNames, dhNames[j])
         if k >= 0 {
           if wTys.length == 0 {
@@ -4133,12 +4124,12 @@ function judgeFnArgHoleCalls(
           }
           const insts: i32[] = []
           holeBindInsts(vNames, wTys, k, vTys[k], calleeFn, insts)
-          if insts.length == 0 {
-            const oinsts: i32[] = []
-            holeBindOpenInsts(vNames, wTys, k, vTys[k], calleeFn, oinsts)
-            for oi in oinsts {
-              holeDeclCstrsAt(a, d, nodeTyOf(a), oi)
-            }
+          // Each instance a call leaves open is that call in the caller's template, solved hole
+          // to hole as a direct call there is, so the caller's key solve replays it.
+          const oinsts: i32[] = []
+          holeBindOpenInsts(vNames, wTys, k, vTys[k], calleeFn, oinsts)
+          for oi in oinsts {
+            if tyVarsHeldIn(oi, wTys) { holeDeclCstrsAt(a, d, nodeTyOf(a), oi) }
           }
           if insts.length > 1 { judgeHoleCallOps(opFn, vNames, wTys, a) }
           const d0 = T.diags.length
@@ -4160,6 +4151,50 @@ function judgeFnArgHoleCalls(
     j = j + 1
   }
   return 0
+}
+
+// The declarations function value `a` reads, as a hole the callee calls receives it: the one a
+// name or a binding holds, else those its type names (`holeFnArgDecls`, `constRetFnNames`). A
+// re-pointed `let` holding several is judged by its own route.
+function holeArgValueDecls(a: i32): i32[] {
+  const an = nodeAt(a)
+  if an is Ident {
+    if holeFnArgDecls(a).length > 1 { return [] }
+    const d = cwFnValueDeclOf(a)
+    return if d >= 0 && nodeAt(d) is FuncDecl { [d] } else { [] }
+  }
+  const out = holeFnArgDecls(a)
+  for nm in constRetFnNames(a) {
+    const d = fnDeclIx[nm] ?? -1
+    if d >= 0 && !i32ListHas(out, d) { out.push(d) }
+  }
+  return out
+}
+
+// Whether every type variable `t` holds is one some type of `tys` holds: a hole of the caller's
+// frame, not one the callee's body minted.
+function tyVarsHeldIn(t: i32, tys: i32[]): boolean {
+  const held: {[i32]: boolean} = Map()
+  const todo: i32[] = []
+  for x in tys { todo.push(x) }
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < T.tys.length && !(held[x] ?? false) {
+      held[x] = true
+      tyChildrenOf(x, todo)
+    }
+  }
+  const seen: {[i32]: boolean} = Map()
+  todo.push(t)
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < T.tys.length && !(seen[x] ?? false) {
+      seen[x] = true
+      if tyAt(x) is TyVar && !(held[x] ?? false) { return false }
+      tyChildrenOf(x, todo)
+    }
+  }
+  return true
 }
 
 // Where the records a place holds come from: each fresh binding that holds them (`decls`, the

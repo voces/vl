@@ -141,6 +141,7 @@ import {
   typeofOpOfName,
   udTsRootAt,
   ufcsModOfNode,
+  hasNamedArgs,
 } from "./ast"
 import { singleAliasMemberTyIx } from "./check_alias_transparent"
 import {
@@ -6575,8 +6576,8 @@ export function holeBindCalled(name: string, scope: i32): boolean {
   return w.hbSeen > 0
 }
 
-// Each instance of one-parameter `vt` a call of hole `vNames[k]` in its owner's body asks for at
-// an argument type this call leaves open, into `out`: judged at the caller's pin (D13782).
+// Each instance of `vt` a call of hole `vNames[k]` in its owner's body asks for at argument types
+// this call leaves open, into `out`: judged at the caller's pin (D13782).
 export function holeBindOpenInsts(
   vNames: string[],
   vTys: i32[],
@@ -6587,13 +6588,19 @@ export function holeBindOpenInsts(
 ) {
   if k < 0 || k >= vNames.length || vt < 0 || vt >= T.tys.length { return 0 }
   const vf = tyAt(vt)
-  if !(vf is TyFunc) || vf.fnParamTypes.length != 1 { return 0 }
+  if !(vf is TyFunc) { return 0 }
   for c in holeBindCalls(vNames, k, calleeFn) {
     const n = nodeAt(c)
-    if n is Call && n.callArgs.length == 1 {
-      const rat = holeBindRowTy(n.callArgs[0], vNames, vTys)
-      if rat >= 0 && tyHasTyVar(rat) {
-        const inst = mkFuncTy([rat], TY_I32)
+    if n is Call && n.callArgs.length == vf.fnParamTypes.length && !hasNamedArgs(n.callArgNames) {
+      const rats: i32[] = []
+      let open = false
+      for x in n.callArgs {
+        const r = holeBindRowTy(x, vNames, vTys)
+        if r >= 0 && tyHasTyVar(r) { open = true }
+        rats.push(r)
+      }
+      if open && !i32ListHas(rats, -1) {
+        const inst = mkFuncTy(rats, TY_I32)
         let seen = false
         for o in out {
           if tySame(o, inst) { seen = true }
@@ -7381,8 +7388,10 @@ export function holeFnArgDecls(a: i32): i32[] {
     }
     return cs
   }
+  // Any other holder (a field, an element) holds the reads whose copies its type holds.
+  if !(n is Ident) { return fnReadDeclsOfTy(nodeTyIxOf(ix)) }
   // A name reaches `cwFnValueTargets`, which builds the index.
-  if n is Ident { cwIxWant() }
+  cwIxWant()
   if !cwFramedNode(ix) || !(n is Ident) { return [] }
   if cwKeyOfRoot(ix) < 0 { return [] }
   const ts = cwFnValueTargets(cwBindingOf(ix))
@@ -7393,6 +7402,30 @@ export function holeFnArgDecls(a: i32): i32[] {
     }
   }
   return ts
+}
+
+// The un-annotated declarations whose value reads type `t` holds, found by the read each
+// allocation copy in `t` was minted at (`instCopySite`).
+function fnReadDeclsOfTy(t: i32): i32[] {
+  const out: i32[] = []
+  const seen: {[i32]: boolean} = Map()
+  const todo: i32[] = [t]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < T.tys.length && !(seen[x] ?? false) {
+      seen[x] = true
+      const site = instCopySite.get(x) ?? -1
+      if site >= 0 && site < P.nodes.length && nodeAt(site) is Ident {
+        const d = cwFnValueDeclOf(site)
+        const f = if d >= 0 { nodeAt(d) } else { null }
+        if f is FuncDecl && f.fnTyParams.length == 0 && directHoleDecl(d) && !i32ListHas(out, d) {
+          out.push(d)
+        }
+      }
+      tyChildrenOf(x, todo)
+    }
+  }
+  return out
 }
 
 // Whether the name `a` reads a re-pointed `let` holding two or more functions, some generic, each
@@ -13271,29 +13304,12 @@ function tyHoldsAllocPart(t: i32): boolean {
   return false
 }
 
-// A node's type under a key where the elaboration closes none: `cr`, a credited read, else its
-// substituted type `t` where the key answered every allocation part and only a function value's
-// own hole stays open, as at the root; else -1.
+// A node's type under a key where the elaboration closes none: `cr`, a credited read, else `t`, its
+// substituted type open only by holes no key on the chain binds (`elabOpenOffChain`), where the
+// key answered every allocation part; else -1.
 export function instKeyNodeAnswer(cr: i32, t: i32): i32 {
   if cr >= 0 { return cr }
-  return if t >= 0 && !tyHoldsAllocPart(t) && tyOpenOnlyInFns(t) { t } else { -1 }
-}
-
-// Whether every type variable `t` holds lies inside a function type, and no part is unknown.
-function tyOpenOnlyInFns(t: i32): boolean {
-  const seen: {[i32]: boolean} = Map()
-  const todo: i32[] = [t]
-  while todo.length > 0 {
-    const x = todo.pop() ?? -1
-    if x < 0 || x >= T.tys.length { return false }
-    if !(seen[x] ?? false) {
-      seen[x] = true
-      const xt = tyAt(x)
-      if xt is TyVar { return false }
-      if !(xt is TyFunc) { tyChildrenOf(x, todo) }
-    }
-  }
-  return true
+  return if t >= 0 && !tyHoldsAllocPart(t) { t } else { -1 }
 }
 
 // By slot variable: the allocation entry whose binding answers it, and the slot it reads (0 a
