@@ -374,7 +374,11 @@ diagnostics, reported under the gate its re-check's are.
     write) records its value's destination once, after its open- and closed-slot branches; into a
     slot of a receiver typed as a hole it records the slot's derivation off that hole, a list's
     `HD_ELEM` and a map's key and value `HD_ITER1`/`HD_ITER2` (`recordMapSlotCtxTy`), because the
-    hole's demanded map is pinned in place to the template's first write and is no term.
+    hole's demanded map is pinned in place to the template's first write and is no term. A
+    record or list literal delivered at a hole records each field value at the hole's `HD_FLD`
+    and each element at its `HD_ELEM`, to any depth (`litLeavesCtxAtHole`), and a hole callee's
+    argument records its `HD_PARAM`, so a leaf is boxed where an instance closes the hole to a
+    record or list of unions.
 - **Readers** (consume it):
   - `compiler/check_write_scan.vl:ikOwnBindings` (a type parameter, an un-annotated parameter or
     `ikResultAlloc`): `ikGeneric`, `ikSharesEncloser`, `ikUnbound`, `ikBindsNothing`,
@@ -491,15 +495,17 @@ read (`elabNodeTyAt`) answers from substitution, except where the template's typ
 instance's (legacy below); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
 - Some delivery sites record no destination or box at the template where its type is open, so
-  an instance has no term for them: a record field or list element nested in a value delivered
-  at an open destination, a call argument's included (`litFieldsBoxAt` and its element twin stop
-  at a hole destination), a store into a receiver whose template type is a join of holes, a
-  record field at an open object (`storeWritesResolve`), a fused map-read `??` default
+  an instance has no term for them: a store into a receiver whose template type is a join of
+  holes, a record field at an open object (`storeWritesResolve`), a fused map-read `??` default
   (`compiler/check_operators.vl`, `recordBoxTy` at the map's slot), a delivery whose fit fails at
   the template (`compiler/check_assignable.vl:assignableExpr`), and writes made where stamps do
   not stand at the template (`stampsStand`). Removed by recording each such destination as a term
-  unconditionally where stamps stand, as the store sites do; for a nested leaf, the
-  field's or element's derivation off the destination term (`HD_FLD`, `HD_ELEM`).
+  unconditionally where stamps stand, as the store sites do.
+- A field value or element of a literal delivered at a hole records the hole's `HD_FLD` or
+  `HD_ELEM` (`litLeavesCtxAtHole`), which assumes the literal is built at the hole. A literal held
+  below the delivered one, a record stored by `.push` and a list stored by `.set` are built at
+  their own type, so the leaf's box disagrees with its holder's layout. Removed by recording each
+  nested literal's adoption at its derived destination, so its rep is the same term.
 - `instBoxDeliveriesAt` has the key but no frame, so a join term there reads `elabNodeTy`,
   not `elabNodeTyAt`, and an argument's parameter is not read. Removed when arm-lead runs per
   emitted frame.
