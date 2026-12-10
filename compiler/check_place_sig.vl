@@ -1608,8 +1608,13 @@ function psReach(a: i32, k: i64, ws: string[]) {
 // the binding's own write scan cannot give to one container (`psObjWrittenBuild`).
 let psObjWritten: {[i32]: boolean} = Map()
 
+// Whether any container is written through a place of two or more (`psObjWrittenBuild`): without
+// one, no pin reaches a container except where a callee's pin widened.
+let psAnyObjWritten = false
+
 function psObjWrittenBuild() {
   psObjWritten = Map()
+  psAnyObjWritten = false
   let a = 0
   while a < psAccPlace.length {
     if psAccWrite[a] {
@@ -1620,6 +1625,7 @@ function psObjWrittenBuild() {
         }
       }
       if os.length > 1 {
+        psAnyObjWritten = true
         for o in os { psObjWritten[o] = true }
       }
     }
@@ -1918,7 +1924,7 @@ export function placeSigJudgeSets(): i32 {
     if cn is Call && !psHasI(calls, c) { calls.push(c) }
   }
   let wrote = 0
-  psRevBuild()
+  let revBuilt = false
   psObjWrittenBuild()
   const lits: i32[] = []
   const litPaths: string[] = []
@@ -1946,14 +1952,20 @@ export function placeSigJudgeSets(): i32 {
       // Only where a write through an alias of two or more containers reaches one the read
       // reads, which the binding's own write scan cannot give to one container, or where the
       // pin widened the callee: otherwise the containers' types already hold the read's set.
-      if ms.length > 1 || fnTagSetOfTy(ct) >= 0 {
+      const widened = !keep && fnTagSetOfTy(ct) >= 0 && !setPinHolds(ct, ms)
+      if psAnyObjWritten || widened {
+        // The reverse index is built once, by the first round that walks it.
+        if !revBuilt {
+          psRevBuild()
+          revBuilt = true
+        }
         const ol: i32[] = []
         const op: string[] = []
         const os: i32[][] = []
         const aliased = psPinReaching(c, ms, ol, op, os)
         if aliased { setPinMarkWritten(cx) }
         // Or where the callee's pin widened the set the pass typed it at.
-        if aliased || !keep && fnTagSetOfTy(ct) >= 0 && !setPinHolds(ct, ms) {
+        if aliased || widened {
           let k = 0
           while k < ol.length {
             psLitPinAdd(ol[k], op[k], os[k], lits, litPaths, litSets)
@@ -1991,7 +2003,10 @@ let psMovedAt = -1
 export function placeSigJudgeUnsettled() {
   psMovedAt = -1
   if placeSigJudgeSets() > 0 && psMovedAt >= 0 {
-    tErr("the functions this value may hold are still being worked out after the check's rounds; annotate its type", psMovedAt)
+    tErr(
+      "the functions this value may hold are still being worked out after the check's rounds; annotate its type",
+      psMovedAt,
+    )
   }
   return 0
 }
