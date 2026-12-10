@@ -1,0 +1,62 @@
+// The `$fnsig` key of a value call through a closure whose callee's type gives it no one
+// signature: the call's own signature in its unit's frame, which the IR builder writes the call at
+// and FNREP gives each member an entry at (member-at-signature, Closure classes). Its parameters
+// are those the callee's type closes, else the argument's (`ikSlotArgs`); its result is the call's
+// checked type, T9.14's join.
+import { Call, nodeAt } from "./ast"
+import {
+  fnTagCallSetOf,
+  fnTagCallSplits,
+  fnTagSetIsTagged,
+  ikSlotArgs,
+} from "./check_elab_cap"
+import { mkFuncTy } from "./check_types"
+import { unwrapParen } from "./emit_base"
+import { nodeTyAt } from "./emit_capture_frames"
+import { repSigRetTokOfTy, repSigTokOfTy } from "./emit_rep_slot"
+
+// Whether call `callIx` is keyed at its own signature: its set's members return different types
+// there and the set is stored as closures, so the callee's type names no one result.
+export function callKeyedOwn(callIx: i32): boolean {
+  return fnTagCallSplits(callIx) && !fnTagSetIsTagged(fnTagCallSetOf(callIx))
+}
+
+// Call `callIx`'s own key in unit `fnIx`, or "" where a part has no token.
+export function callOwnSigKey(callIx: i32, fnIx: i32): string {
+  const ps = callOwnParts(callIx, fnIx)
+  if ps.length == 0 { return "" }
+  let key = ""
+  let i = 0
+  while i + 1 < ps.length {
+    const tk = repSigTokOfTy(ps[i])
+    if tk == "" { return "" }
+    key = key + tk
+    i = i + 1
+  }
+  const rk = repSigRetTokOfTy(ps[ps.length - 1])
+  if rk == "" { return "" }
+  return key + rk
+}
+
+// Call `callIx`'s own signature in unit `fnIx` as a function type, whose `sigKeyOfTy` is
+// `callOwnSigKey`; -1 for none. It mints the type.
+export function callOwnSigTy(callIx: i32, fnIx: i32): i32 {
+  const ps = callOwnParts(callIx, fnIx)
+  if ps.length == 0 { return -1 }
+  return mkFuncTy(ps.slice(0, ps.length - 1), ps[ps.length - 1])
+}
+
+// Each parameter type of call `callIx`'s own signature in unit `fnIx`, then its result; empty
+// for a node that is no value call.
+function callOwnParts(callIx: i32, fnIx: i32): i32[] {
+  const c = if callIx >= 0 { nodeAt(callIx) } else { null }
+  const out: i32[] = []
+  if !(c is Call) || c.callFn < 0 { return out }
+  const args: i32[] = []
+  for a in c.callArgs { args.push(nodeTyAt(a, fnIx)) }
+  for t in ikSlotArgs(nodeTyAt(unwrapParen(c.callFn), fnIx), args) {
+    out.push(t)
+  }
+  out.push(nodeTyAt(callIx, fnIx))
+  return out
+}
