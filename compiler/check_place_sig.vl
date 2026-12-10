@@ -595,6 +595,12 @@ function psStmt(s: i32, inst: i32, cur: i32): i32 {
     const v = if n.letInit >= 0 { psVal(n.letInit, inst, cur) } else { -1 }
     // The binding's place is made by its first tracked move, read or write.
     psMoveTo(PS_BIND, s, psDeclInst(s, inst), v)
+    // An annotated binding, or one written after its initialiser, has the type its own writes
+    // give it, so a function moved into it is a copy, as one stored into a slot is.
+    if n.letType >= 0 || n.letKw == "let" && cwDeclWriteValues(s).length > 0 {
+      const cb = pcKeyed(PS, psKey(PS_BIND, s, psDeclInst(s, inst)))
+      if cb >= 0 { psCopyBind[cb] = true }
+    }
     // An importer may write an exported binding or its slots.
     if declExported(s) {
       const bp = psPlace(PS_BIND, s, psDeclInst(s, inst))
@@ -1309,6 +1315,7 @@ function psBuild() {
   psXmSlot = []
   psXmObj = []
   psAnnotPlace = []
+  psCopyBind = Map()
   psObjWritten = Map()
   psSlots = Map()
   psObjSlots = Map()
@@ -1997,7 +2004,7 @@ export function placeSigJudgeSets(): i32 {
         psMovedAt = lits[li]
       }
       // The functions the literal stores in that slot are typed at its set, as the literal is.
-      if psOneSlot(litPaths[li]) {
+      if psOneSlot(litPaths[li]) && !(psNested[lits[li]] ?? false) {
         for v in psLitSlotValues(lits[li], litPaths[li]) {
           if setPinPut(v, litSets[li])
             && !setPinHolds(nodeTyIxOf(v), litSets[li]) {
@@ -2165,6 +2172,9 @@ let psReadsAt: {[i32]: i32[]} = Map()
 let psObjsAt: {[i32]: i32[]} = Map()
 // The containers' slot places.
 let psSlotPlace: {[i32]: boolean} = Map()
+// The places of bindings whose type their own writes give: annotated, or written after their
+// initialiser.
+let psCopyBind: {[i32]: boolean} = Map()
 
 function psRevBuild() {
   psRev = Map()
@@ -2238,8 +2248,9 @@ function psPinReaching(
           if psObjWritten[o] ?? false { written = true }
         }
       }
-      // A function stored into a slot is a copy: the container it was read out of keeps its set.
-      if path != "" || !(psSlotPlace[x] ?? false) {
+      // A function stored into a slot or a binding whose writes give its type is a copy: the
+      // container it was read out of keeps its set.
+      if path != "" || !(psSlotPlace[x] ?? false) && !(psCopyBind[x] ?? false) {
         for src in psRev[x] ?? [] {
           todo.push(src)
           todoPath.push(path)
