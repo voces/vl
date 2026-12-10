@@ -164,7 +164,8 @@ define an instance.
   `is B` only with a `B`, where `A | B`, or a lone `A`, may pass it with an `A` and keeps the
   binding, narrowing only its field reads. No template narrowing is each instance's under
   substitution (keeping the binding at its hole refuses `if u is B { takeB(u) }` called with
-  `B | C`), so each instance's re-check decides the test. On a hole, the test's then-face is
+  `B | C`), so an instance's test is the test's rule over the template's pattern and the
+  operand, evaluated at the key (`compiler/inst_is.vl:instIsTestAt`). On a hole, the test's then-face is
   derived and answered at each pin by the concrete test's rule ([`hole-infer`](../hole-infer/README.md)). Inside a declaration holding such a test,
   or one nested in it (`compiler/check_elab_cap.vl:isTestedTyRecord`, for an `is`, a `match`
   type arm and a record `as?` or `as!` over a hole alike), no decision the template derives from a narrowing about which arms run is the
@@ -337,6 +338,11 @@ diagnostics, reported under the gate its re-check's are.
     `elabNodeTyAt` and, through `compiler/emit_elab.vl:elabNarrowTermIn`, by `readNarrowedStoreAt`,
     `compiler/emit_local_scope.vl:narrowedArmTyAt`, `narrowedStructArmVi` and mono's walk
     (`elabWalkNarrowedTy`), and graded by the census (`compiler/inst_ty_census.vl:tcGrade`).
+  - `compiler/check_operators.vl:isTestedAt` (with `compiler/check_fit_rules.vl:isTestMeetOf`
+    and `isTestWideOperand`): the type an `is` test or a `match` type arm tests, the template's
+    check and an instance alike; `compiler/inst_is.vl:instIsTestAt` evaluates it at a key over
+    the operand's type there and the template's pattern under the key's substitution
+    (`instIsPatAt`).
   - `compiler/check_elab_cap.vl:isTestedTyRecord`: a test decided per instance, for an `is`, a
     `match` type arm and a record cast over a hole, flagging its declaration and recording the
     tested type as written.
@@ -687,6 +693,13 @@ instance's (legacy below); its open work list is
   returned allocation (`[ret(h)].some((o) => o[0] == o[0])`) is keyed at no instance, since its
   hole row's element is open at the template. Removed when those readers ask `tySubstOpen` and a
   call's key substitutes its enclosing instance's allocation entries.
+- The per-instance re-check still writes an `is` test's `isVarTyIx` column, now by the template's
+  rule (`isTestedAt` at no key), and its dead-arm path asks `isFixedListApartAt` at the re-checked
+  key; a reader the evaluator leaves without an answer falls back to that column. Removed with
+  the body re-check.
+- An instance's test reads its operand's type at the key through `elabNodeTy`, the
+  re-check's record, so its answer is the re-check's operand. Removed when that reader answers by
+  substitution (I3's `elabNodeTys` bank step).
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
   `==` or `!=` test, a `match` arm, a write's re-narrowing or a list-union rewrite types is read by
   substitution of its storage and its own type (over a hole, the `HD_GNOT` remainder) or, at a storage entry, at the
