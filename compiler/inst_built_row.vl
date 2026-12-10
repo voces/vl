@@ -143,17 +143,38 @@ function instKeyAllocs(
   for t in tys {
     if t < 0 || t >= T.tys.length || tyOpenOutsideFns(t) { return same }
   }
+  // A copy only the unbound default closed is the key's entry only where its own solve has none.
+  const kN: string[] = []
+  const kT: i32[] = []
+  for nm, j in names {
+    if instKeyTakesAlloc(nm, tys[j]) {
+      kN.push(nm)
+      kT.push(tys[j])
+    }
+  }
   const aN: string[] = []
   const aT: i32[] = []
-  if instAllocSolvedAt(d, names, tys, aN, aT) == 0 { return same }
-  const out: KeyBind = { names: names.slice(0), tys: tys.slice(0) }
+  if instAllocSolvedAt(d, kN, kT, aN, aT) == 0 { return same }
+  const out: KeyBind = { names: kN, tys: kT }
   let i = 0
   while i < aN.length {
     out.names.push(aN[i])
     out.tys.push(aT[i])
     i = i + 1
   }
+  for nm, j in names {
+    if !strListHas(out.names, nm) {
+      out.names.push(nm)
+      out.tys.push(tys[j])
+    }
+  }
   return out
+}
+
+// Whether a key takes binding `nm` at `t` ahead of its own solve: any but an allocation entry
+// whose copy only the unbound default closed.
+function instKeyTakesAlloc(nm: string, t: i32): boolean {
+  return !allocEntryName(nm) || !listElemUnbound(t)
 }
 
 // Whether `t` reaches a type variable outside every function type it holds: a function value's
@@ -200,6 +221,7 @@ function instRunEntries(k: i32): i32 {
     const t = ct[i]
     if !strListHas(ekNames[k], cn[i])
       && t >= 0
+      && instKeyTakesAlloc(cn[i], t)
       && elabTyClosed(t)
       && !tyHasHole(t)
       && instRunAnswers(instRunTplOf(own.names, own.tys, cn[i]), t) {
@@ -263,12 +285,10 @@ function instHoleRowAppend(r: i32, nm: string[], ty: i32[], from: i32): i32 {
   while i < nm.length {
     if !strListHas(elabHoleRowN[r], nm[i]) {
       const t = if from >= 0 { elabSubstClosed(ty[i], from) } else if elabTyClosed(ty[i]) { ty[i] } else { -1 }
-      // A copy only the unbound default closed is no key's entry: the template's type is read.
-      const dflt = t >= 0 && allocEntryName(nm[i]) && listElemUnbound(t)
-      if t >= 0 && !dflt {
+      if t >= 0 {
         elabHoleRowN[r].push(nm[i])
         elabHoleRowT[r].push(t)
-      } else if !dflt && elabHoleRowFrom[r] < 0 && ty[i] >= 0 {
+      } else if elabHoleRowFrom[r] < 0 && ty[i] >= 0 {
         // Open in a root row, the entry is the call's frame's: each of its instances keys the call.
         elabHoleRowN[r].push(nm[i])
         elabHoleRowT[r].push(ty[i])

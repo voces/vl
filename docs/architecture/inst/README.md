@@ -113,7 +113,10 @@ define an instance.
   function value's open signature) is no open binding there. That solve pins only the copies it
   minted, at its own quiet level. A container node the key or its chain allocates is read at that
   entry's copy, in the frame's unit check and by every reader (`elabTplTyAtIn`), so a call's argument
-  is the key's copy, not the literal's default. A literal holding such a container is read at each
+  is the key's copy, not the literal's default. A key takes a call's allocation copy that only the
+  unbound default closed only where its own solve has no answer for that allocation, so one decision
+  at the key's intake (`instKeyAllocs`) serves its spelling, its substitution and every reader. A
+  literal holding such a container is read at each
   instance's type through it; where instances that share the literal close it at different list
   kinds, no frameless row is built, and each instance's row is minted and read by its own type
   (`compiler/inst_lit_rows.vl:arrLitInstRowsSplit`). A template type holding an allocation is no
@@ -321,8 +324,9 @@ diagnostics, reported under the gate its re-check's are.
     admitted only where the binding's allocation entries reach it (`tyOpenOnlyInAllocs`).
   - `compiler/inst_frame_keys.vl:elabAllocBoundAt`: a container node's copy as the key or its chain binds
     it, which `elabTplTyAtIn` answers and `compiler/inst_frame_keys.vl:instFrameReadOv` seeds.
-  - `compiler/inst_built_row.vl:instHoleRowAppend`: the call row's allocation entries a key takes,
-    but a copy only the unbound default closed (`listElemUnbound`), which is no key's entry.
+  - `compiler/inst_built_row.vl:instKeyAllocs` at `elabEnqueueAt`, every key's intake: a copy only
+    the unbound default closed (`listElemUnbound`, `instKeyTakesAlloc`) is set aside for the key's
+    own solve, and kept only where that solve has no answer; `instRunEntries` reads the same test.
   - `compiler/inst_lit_rows.vl:arrLitInstKind`: the ref-list kind every instance of a shared list
     literal agrees on, read by the intern pass and the literal's element kind.
   - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
@@ -791,7 +795,7 @@ instance's (legacy below); its open work list is
   template slot's hole root, as `holeLink`'s union-find joins it.
 - A literal its instances share is split into per-instance rows only where they build it at
   different ref-list kinds (`compiler/inst_lit_rows.vl:arrLitInstRowsSplit`); a struct-element
-  literal has its own per-instance arm (`arrLitInstElemRows`) over another instance-type reader,
+  literal has its own per-instance arm (`compiler/emit_collect.vl:arrLitInstElemRows`) over another instance-type reader,
   and instances of one kind but different rows take the single row. Removed when one enumeration
   keyed by the instance's row interns every split, the struct arm folded into it.
 - A key's allocation solve replays only the rows its frame owns (`instAllocSolvedAt`, strict
