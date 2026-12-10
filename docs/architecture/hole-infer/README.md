@@ -91,6 +91,12 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_inferred_return.vl:finishInferredReturn`: an un-annotated function's return.
   - `compiler/elab_stub.vl:elabStubArgsPrime`: the stub key of an argument of uncalled hole
     functions.
+  - `compiler/arrow_sites.vl:arrowSiteEntries`: an instance key's arrow-bound entries. For each
+    hole of a parameter the binding answers a function type, the parameter itself or any
+    derivation off it but a call's result (`compiler/check_arrow_shapes.vl:arrowHeldSites`;
+    holes of one name are one holder), it binds each call's result through that hole to the
+    function's result at the call's argument types, every member agreeing. It never binds a
+    function-typed result and never decides storage.
   - `compiler/check_write_scan.vl:fnInferKey`: the key a declaration is inferred under, read by
     the infer stack's readers: its name for the registered top-level declaration, its name at its
     original node for any other named one, its node for a lambda.
@@ -131,7 +137,10 @@ each may only fall against the change's measured base (`scripts/arch-ratchets-ch
 
 ## Prevents by construction
 
-A hole parameter whose type depends on which reader asked, in what order, or under which quiet
+A call through a function held anywhere in an argument (a list element, an iterated element, a
+field, at any depth) keyed at another result than the same call gets through the function passed
+directly; a literal binding pinned beside one call reading a join of the holder's other calls. A
+hole parameter whose type depends on which reader asked, in what order, or under which quiet
 re-check. A check that does not end on a recursion whose bindings grow. A call that infers, or
 bounds as self-recursion, a declaration other than the one its scope resolves, such as a nested
 function sharing its encloser's name. An index read or store
@@ -170,7 +179,9 @@ still answer part of a hole's type.
   result and a literal's width beside an arrowless member call's result); the
   member-call fallback goes when that row is minted with its arrow, the rest by INST I3. A lambda
   delivered at a hole (`check_calls.vl:lambdaHoleDstLink`) also mints `HD_RET`, with no call and no
-  arrow, outside step 2's claim.
+  arrow, outside step 2's claim. The literal solve's annotation re-mints its pin hole by the
+  recorded name (`compiler/check_statements.vl:lbiHolePinTy`, `compiler/check_coal.vl:hdMintAs`),
+  which keeps a call's site but not its arrow; removed with the literal variable of L2 §3.3.
 - Legacy: a quiet body probe solves a top-level hole from its first concrete destination
   (`compiler/check_fn_decl.vl:solveUnannotParams`); removed by L2 S7.
 - A literal's width is a derived hole only where the shared adoption writer
