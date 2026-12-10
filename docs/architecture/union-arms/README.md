@@ -95,7 +95,7 @@ member, and the union then never holds a value.
 ## Interface
 
 - **Producers** (write the fact): `compiler/emit_rep.vl:unionRepClassOfTy` (the layout class),
-  `compiler/emit_rep.vl:rtOfUnion` (the rep node), `compiler/emit_rep.vl:nulDisciplineOfTy`
+  `compiler/emit_rep.vl:rtOfUnion` (the rep node), `compiler/check_ty_rep.vl:nulDisciplineOfTy`
   (niches), `compiler/emit_lit_atoms.vl:internAtom` (atom ids),
   `compiler/emit_collect.vl:assignTags` (variant tags), `compiler/emit_rep.vl:scalarTagOfKind`
   (atom tags), `compiler/emit_union_atoms.vl:buildVariantTwins` (same-layout arms onto one heap),
@@ -130,7 +130,7 @@ member, and the union then never holds a value.
 ## Entry points
 
 - `compiler/emit_rep.vl:unionRepClassOfTy`: the one ladder that decides a union's layout class.
-- `compiler/emit_rep.vl:nulDisciplineOfTy`: the niche discipline of a nullable, exhaustive over types.
+- `compiler/check_ty_rep.vl:nulDisciplineOfTy`: the niche discipline of a nullable, exhaustive over types.
 - `compiler/emit_collect.vl:assignTags`: the module-wide tag of every record variant.
 - `compiler/emit_rep.vl:scalarTagOfKind`: the one home of the atom-kind to tag table.
 - `compiler/wasmEmit.vl:armSelfBoxed`: the layout test for a record arm that is its own box.
