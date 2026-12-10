@@ -80,7 +80,7 @@ import {
   setPinDbgSetAt,
   setPinHolds,
 } from "./check_elab_cap"
-import { setPinAny, setPinPut, setPinPutAt } from "./check_set_pins"
+import { setPinAny, setPinMarkWritten, setPinPut, setPinPutAt } from "./check_set_pins"
 import {
   builtinMethodRunsArgs,
   callDeclFnIx,
@@ -250,15 +250,9 @@ function psPlace(tag: i32, node: i32, inst: i32): i32 {
   if got >= 0 { return got }
   const p = pcNewPlace(PS)
   pcKeySet(PS, k, p)
-  // A `let` or `const` holding a container is pinned with it (`psPinReaching`).
-  if tag == PS_BIND && node >= 0 && node < P.nodes.length && nodeAt(node) is LetDecl {
-    psBindDecl[p] = node
-  }
   return p
 }
 
-// The `let` or `const` each binding place is, for the holder pins.
-let psBindDecl: {[i32]: i32} = Map()
 
 // A move of the value at `src` into `dst`: an edge from `src` to `dst`.
 function psMove(dst: i32, src: i32) {
@@ -582,6 +576,8 @@ function psStmt(s: i32, inst: i32, cur: i32): i32 {
   if s < 0 { return -1 }
   const n = nodeAt(s)
   if n is LetDecl {
+    // An annotated binding's type, not its initialiser's, decides the container's storage.
+    if n.letType >= 0 && n.letInit >= 0 { psAnnotInit[parenPeelIx(n.letInit)] = true }
     const v = if n.letInit >= 0 { psVal(n.letInit, inst, cur) } else { -1 }
     // The binding's place is made by its first tracked move, read or write.
     psMoveTo(PS_BIND, s, psDeclInst(s, inst), v)
@@ -1299,7 +1295,8 @@ function psBuild() {
   psAccNode = []
   psXmAcc = []
   psXmSlot = []
-  psBindDecl = Map()
+  psObjWritten = Map()
+  psAnnotInit = Map()
   psSlots = Map()
   psObjSlots = Map()
   psObjEscaped = Map()
@@ -1596,6 +1593,28 @@ function psReach(a: i32, k: i64, ws: string[]) {
   return 0
 }
 
+// The containers written through a place that may hold two or more containers, by node: a write
+// the binding's own write scan cannot give to one container (`psObjWrittenBuild`).
+let psObjWritten: {[i32]: boolean} = Map()
+
+function psObjWrittenBuild() {
+  psObjWritten = Map()
+  let a = 0
+  while a < psAccPlace.length {
+    if psAccWrite[a] {
+      const os: i32[] = []
+      for k in psSet[psAccPlace[a]] ?? [] {
+        if k != PS_OPAQUE_KEY && !psKeyIsFn(k) && !psHasI(os, psKeyDecl(k)) { os.push(psKeyDecl(k)) }
+      }
+      if os.length > 1 {
+        for o in os { psObjWritten[o] = true }
+      }
+    }
+    a = a + 1
+  }
+  return 0
+}
+
 // The writes from another module into a container's slot (`psReach`), judged by `psImportWrites`.
 let psXmAcc: i32[] = []
 let psXmSlot: i32[] = []
@@ -1887,6 +1906,8 @@ export function placeSigJudgeSets(): i32 {
   }
   let wrote = 0
   psRevBuild()
+  psNestedBuild()
+  psObjWrittenBuild()
   const lits: i32[] = []
   const litPaths: string[] = []
   const litSets: i32[][] = []
@@ -1902,7 +1923,24 @@ export function placeSigJudgeSets(): i32 {
         wrote = wrote + 1
       }
       // A callee typed at one function (an instance's) still reads its containers' slots.
-      if ms.length > 1 || fnTagSetOfTy(ct) >= 0 { psPinReaching(c, ms, lits, litPaths, litSets) }
+      // Only where a write through an alias of two or more containers reaches one the read
+      // reads, which the binding's own write scan cannot give to one container, or where the
+      // pin widened the callee: otherwise the containers' types already hold the read's set.
+      if ms.length > 1 || fnTagSetOfTy(ct) >= 0 {
+        const ol: i32[] = []
+        const op: string[] = []
+        const os: i32[][] = []
+        const aliased = psPinReaching(c, ms, ol, op, os)
+        if aliased { setPinMarkWritten(cx) }
+        // Or where the callee's pin widened the set the pass typed it at.
+        if aliased || fnTagSetOfTy(ct) >= 0 && !setPinHolds(ct, ms) {
+          let k = 0
+          while k < ol.length {
+            psLitPinAdd(ol[k], op[k], os[k], lits, litPaths, litSets)
+            k = k + 1
+          }
+        }
+      }
     }
   }
   // Each container whose slot a pinned callee reads is stored, at that slot's path, at the union
@@ -1911,7 +1949,9 @@ export function placeSigJudgeSets(): i32 {
   psPinShared(lits, litPaths, litSets)
   let li = 0
   while li < lits.length {
-    if setPinPutAt(lits[li], litPaths[li], litSets[li]) { wrote = wrote + 1 }
+    // A literal built inside another is stored in that one's slot, which the enclosing literal's
+    // path pin types; its own type is read only as it is built, before any alias exists.
+    if !psNestedLit(lits[li]) && psOneSlot(litPaths[li]) && setPinPutAt(lits[li], litPaths[li], litSets[li]) { wrote = wrote + 1 }
     psDbgNote(lits[li], "PSDBG lit path=" + litPaths[li] + " ms=" + psDbgList(litSets[li]) + " now " + setPinDbgSetAt(nodeTyIxOf(lits[li]), litPaths[li]))
     li = li + 1
   }
@@ -2049,8 +2089,16 @@ function psRevBuild() {
 // Adds members `ms` to each container (in `lits`, at slot path `litPaths`, its members in
 // `litSets`) whose value moves, along that path, into the callee of value call `e`: the moves are
 // followed backwards with the path still to read, a read pushing its slot onto the path at its
-// receiver, so a container and every container holding it are reached.
-function psPinReaching(e: i32, ms: i32[], lits: i32[], litPaths: string[], litSets: i32[][]) {
+// receiver, so a container and every container holding it are
+// reached; whether a write reaches one of them.
+function psPinReaching(
+  e: i32,
+  ms: i32[],
+  lits: i32[],
+  litPaths: string[],
+  litSets: i32[][],
+): boolean {
+  let written = false
   const todo: i32[] = []
   const todoPath: string[] = []
   const seen: {[string]: boolean} = Map()
@@ -2069,10 +2117,10 @@ function psPinReaching(e: i32, ms: i32[], lits: i32[], litPaths: string[], litSe
     if x >= 0 && !(seen[sk] ?? false) {
       seen[sk] = true
       if path != "" {
-        for o in psObjsAt[x] ?? [] { psLitPinAdd(o, path, ms, lits, litPaths, litSets) }
-        // The binding holding the container is typed with it: its type is set by its stores.
-        const bd = psBindDecl[x] ?? -1
-        if bd >= 0 { psLitPinAdd(bd, path, ms, lits, litPaths, litSets) }
+        for o in psObjsAt[x] ?? [] {
+          psLitPinAdd(o, path, ms, lits, litPaths, litSets)
+          if psObjWritten[o] ?? false { written = true }
+        }
       }
       for src in psRev[x] ?? [] {
         todo.push(src)
@@ -2083,6 +2131,49 @@ function psPinReaching(e: i32, ms: i32[], lits: i32[], litPaths: string[], litSe
         todoPath.push(if path == "" { psAccName[j] } else { psAccName[j] + "/" + path })
       }
     }
+  }
+  return written
+}
+
+// Whether container `o` is a literal written as an element or field value of another literal, or
+// an annotated binding's initialiser: either is stored at a type another node decides.
+// Whether slot path `p` is one slot deep. A deeper path runs through a container nested in a
+// literal, whose slot set the literal-element widener (`letLitListsWidenAt`) mints; a second set
+// minted there would split the two, so such a holder keeps the widener's and its call through a
+// set it cannot store refuses at emit (gap: the nested holder pin).
+function psOneSlot(p: string): boolean {
+  let i = 0
+  while i < p.length {
+    if p[i] == 47 { return false }
+    i = i + 1
+  }
+  return true
+}
+function psNestedLit(o: i32): boolean {
+  return (psNested[o] ?? false) || (psAnnotInit[o] ?? false)
+}
+
+// The initialisers of annotated bindings, by node.
+let psAnnotInit: {[i32]: boolean} = Map()
+
+// The literals built inside another literal, by node.
+let psNested: {[i32]: boolean} = Map()
+
+function psNestedBuild() {
+  psNested = Map()
+  let j = 0
+  while j < psMemDecl.length {
+    const o = psMemDecl[j]
+    const on = if o >= 0 && o < P.nodes.length { nodeAt(o) } else { null }
+    if on is ArrayLit {
+      for e in on.arrElems { psNested[parenPeelIx(e)] = true }
+    } else if on is ObjLit {
+      for fi in on.objFields {
+        const fn = nodeAt(fi)
+        if fn is FieldInit { psNested[parenPeelIx(fn.fiValue)] = true }
+      }
+    }
+    j = j + 1
   }
   return 0
 }
