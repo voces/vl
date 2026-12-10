@@ -465,9 +465,9 @@ instance's (legacy below); its open work list is
   a declared generic's default key is the program's as a hole function's is.
 - Legacy (master): the elaboration re-checks each instance's body and the reader prefers its
   record (`compiler/emit_elab.vl:elabNodeTy`); removed by INST I3, whose reader is on the
-  integration branch. A literal's width is never read from the record outside the two cases
-  below: the template types it a derived hole (`HD_LITW`) or its default
-  ([`hole-infer`](../hole-infer/README.md) names the positions), and substitution decides.
+  integration branch. A literal's width is the template's under substitution, a derived hole
+  (`HD_LITW`) or its default ([`hole-infer`](../hole-infer/README.md) names the positions); the
+  record reads it only in a declaration holding a test decided per instance (below).
   On the branch the record still types a node whose template type is a hole derived from a
   call's result that `compiler/inst_ret_credits.vl:elabReturnCredits` does not credit
   (`compiler/emit_elab.vl:elabRetHoleRecGate`, through `elabRecordDecides`): a hole function a

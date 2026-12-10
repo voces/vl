@@ -141,7 +141,8 @@ still answer part of a hole's type.
 - A derived hole other than a call's result whose side input is a type (`HD_COAL`, `HD_COALD`,
   `HD_ARMJ`, `HD_LITW`, `HD_TVW`, `HD_DISC`) keeps the template's variable under a binding that
   moves that input but leaves its base open; the call's result re-mints at the moved shape
-  (`compiler/check_relate_core.vl:holeCallShapeMoved`). Removed when the re-mint covers every
+  (`compiler/check_relate_core.vl:holeCallShapeMoved`), and a literal's width beside that result
+  (`HD_LITW` over it) keeps the template's row as its base. Removed when the re-mint covers every
   kind's side inputs (L2 S5).
 - The arrow solve (`compiler/check_arrow_shapes.vl:arrowSiteOf`) reads a call's argument arrow at
   the template's shape, so a closure returned two calls deep has its parameter demands read at one
