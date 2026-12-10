@@ -5,12 +5,19 @@
 // `inst_built_row_state.vl`, which `instBuiltRowInstall` sets before each run.
 
 import { inferCycleShared } from "./check_infer_groups"
-import { instAllocSolvedAt, instChainAllocEntries } from "./check_assignable"
+import {
+  instAllocSolvedAt,
+  instChainAllocEntries,
+  instFrameAllocs,
+  instRunAnswers,
+  instRunCopiesOf,
+} from "./check_assignable"
 import { callBindAllocsInto } from "./check_bind_rows"
 import {
   callBuiltRowOf,
   callBuiltRowUnknown,
   elabCallDeclOf,
+  elabCapTy,
   elabHoleRowCall,
   elabHoleRowDecl,
   elabHoleRowFrom,
@@ -18,32 +25,47 @@ import {
   elabHoleRowT,
   elabTyClosed,
 } from "./check_elab_cap"
-import { instAllocFrame, instAllocName } from "./check_relate_core"
-import { T, TyObj, tyAt, tyChildrenOf, tyHoldsObj } from "./check_types"
-import { P } from "./ast"
+import {
+  instAllocFrame,
+  instAllocIsCopy,
+  instAllocName,
+  instAllocNodeOf,
+} from "./check_relate_core"
+import {
+  T,
+  TyObj,
+  tyAt,
+  tyChildrenOf,
+  tyHasHole,
+  tyHoldsObj,
+} from "./check_types"
+import { P, i32ToStr } from "./ast"
 import { recArgBuiltTyIn } from "./check_bind_adopt"
 import { nodeTyIxOf } from "./check_node_tys"
 import { recBuildTable } from "./check_rec_rows"
 import { cwEnclosingFnOf } from "./check_write_scan"
 import {
   ekDecl,
+  ekIndex,
   ekNames,
   ekParent,
   ekTys,
   elabCallKeys,
   elabKeyAt,
   elabKeyCalls,
+  elabKeyOf,
   elabStampAt,
   elabSubstClosed,
 } from "./emit_elab"
 import { tySameSealed } from "./emit_ty_seal"
-import { i32ListHas, strListHas } from "./listutil"
+import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 import {
   KeyBind,
   instHoldsAllocHook,
   instHoleRowHook,
   instKeyAllocsHook,
   instKeyBuiltRowHook,
+  instRunEntriesHook,
   instStampAtHook,
 } from "./inst_built_row_state"
 import { tyHasTyVar } from "./tyquery"
@@ -55,6 +77,7 @@ export function instBuiltRowInstall() {
   instHoldsAllocHook = instTyHoldsAlloc
   instHoleRowHook = instHoleRowComplete
   instKeyAllocsHook = instKeyAllocs
+  instRunEntriesHook = instRunEntries
   return 0
 }
 
@@ -115,6 +138,88 @@ function instKeyAllocs(
     i = i + 1
   }
   return out
+}
+
+// Binds on key `k` (of `decl`) each allocation entry of its frame its bindings lack that the re-check
+// just run answered: an own entry at its container's type there, a call's copy at the copy the
+// re-check held; an entry a line-up marked has no answer. Each key nested under `k` carries it too.
+// Indexes `k` by its own bindings with them.
+function instRunEntries(k: i32): i32 {
+  const decl = ekDecl[k]
+  const cn: string[] = []
+  const ct: i32[] = []
+  const own = instFrameAllocs(decl)
+  let i = 0
+  while i < own.names.length && i < own.tys.length {
+    const n = instAllocNodeOf(own.tys[i])
+    if n >= 0 && !instAllocIsCopy(own.tys[i]) {
+      cn.push(own.names[i])
+      ct.push(elabCapTy[n] ?? -1)
+    }
+    i = i + 1
+  }
+  instRunCopiesOf(k, cn, ct)
+  const ns: string[] = []
+  const ts: i32[] = []
+  i = 0
+  while i < cn.length {
+    const t = ct[i]
+    if !strListHas(ekNames[k], cn[i])
+      && t >= 0
+      && elabTyClosed(t)
+      && !tyHasHole(t)
+      && instRunAnswers(instRunTplOf(own.names, own.tys, cn[i]), t) {
+      ns.push(cn[i])
+      ts.push(t)
+    }
+    i = i + 1
+  }
+  if ns.length == 0 { return 0 }
+  const p = ekParent[k]
+  const ownN = ekNames[k].slice(
+    0,
+    ekNames[k].length - (if p >= 0 { ekNames[p].length } else { 0 }),
+  )
+  const ownT = ekTys[k].slice(0, ownN.length)
+  let d = k
+  while d < ekDecl.length {
+    if d == k || instKeyUnder(d, k) {
+      let j = 0
+      while j < ns.length {
+        if !strListHas(ekNames[d], ns[j]) {
+          ekNames[d].push(ns[j])
+          ekTys[d].push(ts[j])
+        }
+        j = j + 1
+      }
+    }
+    d = d + 1
+  }
+  let j = 0
+  while j < ns.length {
+    ownN.push(ns[j])
+    ownT.push(ts[j])
+    j = j + 1
+  }
+  const rk = i32ToStr(p) + "^" + elabKeyOf(decl, ownN, ownT)
+  if !ekIndex.has(rk) { ekIndex[rk] = k }
+  return 0
+}
+
+// The template type frame list `names`/`tys` holds for entry `nm`, or -1.
+function instRunTplOf(names: string[], tys: i32[], nm: string): i32 {
+  const j = strListIndexOf(names, nm)
+  return if j >= 0 && j < tys.length { tys[j] } else { -1 }
+}
+
+// Whether key `d` is nested, at any depth, under key `k`.
+function instKeyUnder(d: i32, k: i32): boolean {
+  let x = if d >= 0 && d < ekParent.length { ekParent[d] } else { -1 }
+  while x >= 0 && x < ekParent.length {
+    if x == k { return true }
+    x = ekParent[x]
+  }
+  return false
 }
 
 // Appends to row `r` each of `nm`/`ty` it lacks, read under frame `from` (as is at -1) where that
