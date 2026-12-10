@@ -5644,20 +5644,19 @@ function ifExprRefKindOf(ifIx: i32, fnIx: i32): VKind | null {
   }
 }
 
-// Join `ifIx`'s rep: the record it is stamped as built at where it is typed as a union of records
-// whose every arm is built there (a kept maker's call beside a literal, D16979), else its own.
+// Join `ifIx`'s rep: the container it is stamped built at (`joinStampedContainerTy`), else its own.
 function ifJoinRep(ifIx: i32, fnIx: i32): RepDesc {
-  const own = nodeTyAt(ifIx, fnIx)
-  if (
-    own >= 0
-    && own < T.tys.length
-    && tyAt(own) is TyUnion
-    && nodeRepStamped(ifIx)
-  ) {
-    const s = nodeRepTyIxOf(ifIx)
-    if s >= 0 && s < T.tys.length && tyAt(s) is TyObj { return repOfTy(s) }
-  }
-  return repOfNode(ifIx, fnIx)
+  const s = joinStampedContainerTy(ifIx, fnIx)
+  return if s >= 0 { repOfTy(s) } else { repOfNode(ifIx, fnIx) }
+}
+
+// The record or list join `ix` is stamped built at in function `fnIx`, the instance's where it
+// decides one (its arms adopted at a destination, D15020, D16979); else -1.
+export function joinStampedContainerTy(ix: i32, fnIx: i32): i32 {
+  if !nodeRepStamped(ix) { return -1 }
+  const s = nodeRepTyAt(ix, fnIx)
+  if !builtContainerTy(s) || tySameSealed(s, nodeTyAt(ix, fnIx)) { return -1 }
+  return s
 }
 
 // The `fbValtype` slot (second arg) for a ref-typed if-expression join of `kind`: the
@@ -10988,30 +10987,35 @@ function exprUnionBin(e: BinExpr, exprIx: i32, fnIx: i32): boolean {
   return false
 }
 
-// Whether join `ix`, whose checked type is a union of records, is built as one record: it is
-// stamped as that record, or every value it yields is.
-export function ifBuiltAtRecord(ix: i32): boolean {
+// Whether join `ix`, whose checked type is a union, is built as one record or list: it is stamped
+// as that container, or every value it yields is, at the instance being emitted.
+export function ifBuiltAtContainer(ix: i32): boolean {
   const t = nodeTyAt(ix, emitCurFnIx)
   if t < 0 || t >= T.tys.length || !(tyAt(t) is TyUnion) { return false }
-  const r = nodeRepTyIxOf(ix)
-  if r >= 0 && r < T.tys.length && tyAt(r) is TyObj { return true }
+  if joinStampedContainerTy(ix, emitCurFnIx) >= 0 { return true }
   let one = -1
   for l in valueTailLeaves(ix) {
-    const lr = nodeRepTyIxOf(l)
-    if lr < 0 || lr >= T.tys.length || !(tyAt(lr) is TyObj) { return false }
+    const lr = nodeRepTyAt(l, emitCurFnIx)
+    if !builtContainerTy(lr) { return false }
     if one < 0 { one = lr }
     else if !tySameSealed(one, lr) { return false }
   }
   return one >= 0
 }
 
+// Whether `t` is a record, a list or a nullable list.
+function builtContainerTy(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  return tyAt(t) is TyObj || tyAt(nonNullTy(t)) is TyArray
+}
+
 // True if the if-expression at `exprIx` yields the union box: its join is a union neither
 // arm is, or its then arm is a union. False for a numeric literal union join, or a join
 // that is a bare primitive or a list.
 function exprUnionIf(exprIx: i32, fnIx: i32): boolean {
-  // …unless the checker builds the join as the one record its arms are delivered to (D15020):
-  // that record is the value, not the union of the arms' own records.
-  if ifBuiltAtRecord(exprIx) { return false }
+  // …unless the checker builds the join as the one record or list its arms are delivered to
+  // (D15020): that container is the value, not the union of the arms' own types.
+  if ifBuiltAtContainer(exprIx) { return false }
   // …unless the join is a numeric literal union, whose rep is the `i32` and never the box (D2531).
   if nodeTyIsNumLitUnion(exprIx, fnIx) { return false }
   // …unless the JOIN is a union neither arm is: `if c { "green" } else { 7 }` joins to
