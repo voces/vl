@@ -33,7 +33,7 @@ import {
   nodeChildren,
 } from "./ast"
 import { parenPeelIx } from "./check_places"
-import { T, tyHasHole } from "./check_types"
+import { T, TyFunc, tyAt, tyHasHole } from "./check_types"
 import { cwEnclosingFnOf, cwFrameOfDecl } from "./check_write_scan"
 import {
   ekDecl,
@@ -95,7 +95,7 @@ function instFrameCheck(k: i32, decl: i32): i32 {
   for u in units {
     frameArgOv = Map()
     instFrameCallsFresh(u)
-    instFrameReadOv(u, k)
+    instFrameReadOv(u, k, walk.ty)
     frameArgOvOn = true
     checkNodeHook(u)
     frameArgOvOn = false
@@ -179,19 +179,24 @@ function instFrameAnyOpen(ts: i32[]): boolean {
 
 // Answers each read under `x` of a binding declared on `k`'s chain by its type at its declaring
 // frame's key, a place read whole with its narrowing.
-function instFrameReadOv(x: i32, k: i32) {
+function instFrameReadOv(x: i32, k: i32, walkTy: {[i32]: i32}) {
   if x < 0 || x >= P.nodes.length { return 0 }
   const root = instFramePlaceRoot(x)
   const dk = if root >= 0 { instFrameDeclarerKey(root, k) } else { -1 }
   if dk >= 0 {
-    const t = elabTplTyAtIn(x, dk)
+    // A function value's read keeps which function it holds from the walk (staged): the key-only
+    // read answers its type alone.
+    const t0 = elabTplTyAtIn(x, dk)
+    const cap = walkTy[x] ?? -1
+    const fnv = t0 >= 0 && tyAt(t0) is TyFunc && cap >= 0
+    const t = if fnv { cap } else { t0 }
     if t >= 0 {
       frameArgOv[x] = t
       // A call through a field or element checks its object apart, so the object is answered too.
       if nodeAt(parenPeelIx(x)) is Ident { return 0 }
     }
   }
-  for ch in nodeChildren(x) { instFrameReadOv(ch, k) }
+  for ch in nodeChildren(x) { instFrameReadOv(ch, k, walkTy) }
   return 0
 }
 
@@ -236,4 +241,3 @@ function instFrameDeclFn(a: i32): i32 {
   const f = if nodeAt(a) is Ident { cwFrameOfDecl(identDeclOf(a)) } else { -1 }
   return if f >= 0 { f } else { -1 }
 }
-

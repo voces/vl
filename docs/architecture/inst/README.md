@@ -825,15 +825,18 @@ instance's (legacy below); its open work list is
   adoptions). Diagnostics are the re-check's: a call checked away from its statement sees none of
   the flow in force there. The re-check's node records stay the frame's record, and its dead arms
   are the liveness (`elabDeadKs`). An operator's call (`[]`, `[]=`) is no unit, so its row is the
-  re-check's. Each of these is removed when the body re-check is deleted (INST
-  BANK, final step), whose condition-unit producer decides liveness. Both the re-check and the units bank hole pins; a unit's pin that binds nothing the
+  re-check's. Each of these is removed when the body re-check is deleted (INST BANK, final step),
+  where liveness is each test's verdict, its narrowing term's test evaluated at the key. Both the
+  re-check and the units bank hole pins; a unit's pin that binds nothing the
   frame's pins do not already bind is dropped: a repeat, or a derived hole its base decides (an
   element, field, iteration, parameter or result) whose base is bound
   (`compiler/check_elab_cap.vl:elabHoleRowDedupSince`). Removed when a key binds no derived hole
   whose base it binds, the derivation evaluated from the base, in key canonicalisation. A call whose result is a hole derived from its own result (`HD_RET`,
   `elabRetHoleRecGate`) and whose row is still open takes the re-check's row: its argument's copy
   is pinned only by a later use of the result. Removed when the unit's call reads the call's copy at
-  the key (`instTplClosedCopy`), not a fresh one, before the re-check is deleted.
+  the key (`instTplClosedCopy`), not a fresh one, before the re-check is deleted. A read of a
+  function value takes the re-check's type, because the key-only read answers the type and not
+  which function is held; removed when the reader carries which function a value holds.
 - Legacy (master): the elaboration re-checks each instance's body and the reader prefers its
   record (`compiler/emit_elab.vl:elabNodeTy`); removed by INST I3, whose reader is on the
   integration branch. A literal's width is the template's under substitution, a derived hole
