@@ -39,7 +39,8 @@ define an instance.
   declaration with no hole whose inferred result holds an allocation of its own frame
   (`compiler/check_relate_core.vl:instTyHoldsOwnAlloc`, decided once at `finishInferredReturn`,
   over the result read at the frame's allocations as that pass types them, so a self-call's
-  earlier observation names the same allocation: `instFrameAllocsRebase`) has an instance per binding of it: `ikOwnBindings`, which `ikGeneric`
+  earlier observation names the same allocation: `instFrameAllocsRebase`), and every read of
+  which is a call's callee (`compiler/check_write_scan.vl:ikCalledOnly`), has an instance per binding of it: `ikOwnBindings`, which `ikGeneric`
   and `ikSharesEncloser` read, the call route (`callRunsDecl`, any callee spelling) and
   `monoIsGenericDecl` read that one record, so each call of a maker binds its own copy. Every join
   or delivery the template could not decide, a source that touches a hole and a destination a
@@ -230,7 +231,8 @@ diagnostics, reported under the gate its re-check's are.
     declaration's inferred result holds an open allocation of its own frame
     (`compiler/check_relate_core.vl:instTyHoldsOwnAlloc`, one walk with `tyHoldsAllocName`), over
     the result at the frame's allocations as that pass types them
-    (`compiler/check_assignable.vl:instFrameAllocsRebase`).
+    (`compiler/check_assignable.vl:instFrameAllocsRebase`), for a named function read only as a
+    callee (`compiler/check_write_scan.vl:ikCalledOnly`).
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
   - `compiler/emit_elab.vl:eplValueTy`: the type a call argument is built at where the instance
@@ -611,9 +613,11 @@ instance's (legacy below); its open work list is
   (`instFrameAllocsRebase` leaves a group alone), so its fact is decided per member, not in the
   group's fixpoint, and every call reads the template's row. Removed when the group's fixpoint
   decides the fact over its members' rebased results.
-- A maker read as a value (`{ m: mk }.m()`, a `const mk = () => []` whose lambda owns no
-  constraint) is keyed by no call and reads the template's row; `const f = id` and `use(id)`, the
-  hole twins, run. Removed when a value read of a maker keys it as a call does.
+- A lambda, or a function read as a value (`{ m: mk }.m()`, `const f = mk`, `use(mk)`), whose
+  result holds its own allocation is no maker (`ikCalledOnly`): it is one value every holder
+  shares, so every call reads the template's one row, and two calls at two types are refused at
+  the check, as a hole function's are not (`const f = id` and `use(id)` run). Removed when a value
+  read keys its maker at the read's own copies (`compiler/check_assignable.vl:instReadAllocTy`).
 - The program's end pushes an allocation's default onto every copy (`defaultOpenHoles`,
   `calleeWritePin`) rather than asking whether each call solved it, and `flushUnfixedReads`,
   `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed when the end asks
