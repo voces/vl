@@ -90,8 +90,9 @@ define an instance.
   a union no join formed, a declared type or its substitution, carries none. Substitution re-joins
   a union only by its mark, and otherwise merges two members only when they are one type.
   Substitution writes no type but the call's own copies: a member it leaves open keeps a re-join
-  apart. Such a member reaches an open slot no binding of the substitution writes: a hole, or a
-  frame allocation's template type (`compiler/check_relate_core.vl:substLeavesOpen`).
+  apart. A member reaching a frame allocation's open template type, which no binding of the
+  substitution writes, stays apart under either rule (`compiler/check_relate_core.vl:substLeavesOpen`);
+  a hole member stays apart under rule 2 and re-folds under rule 1, where the instance pins it.
 - **The node types.** The template is checked once. Every node's type at an instance is its
   template type under the key's substitution. A variable in a node's template type is bound by the
   key of the instantiation that seeded it, innermost first: a call's argument and the callee value
@@ -608,6 +609,11 @@ instance's (legacy below); its open work list is
   `flushUnfixedReads`, `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed
   when a composed copy is bound by the own-allocation rule above, which needs the composed copy's
   answer at the call that composes it.
+- `substLeavesOpen` tests "holds a named allocation" and "reaches an empty hole" over the whole
+  member, so a member holding a closed allocation and an unnamed foreign hole is written. Removed
+  by one walk asking whether the member reaches an open slot of a named allocation.
+- The return-set re-join (`substRejoinApart`) keeps a hole member apart under rule 1 too, where
+  `refoldJoinLive` re-folds it. Removed when both readers take one predicate.
 - A call with no row yet (a pass before any row exists) still takes its type from a re-walk of
   the callee's body at its parameter bindings alone (`directHoleBodyRet` → `holeLamRetAt`), which
   carries no allocation entry. Removed by passing the call's `$al` entries through that vector.
