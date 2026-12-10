@@ -296,6 +296,7 @@ import {
 import { declIsExportedFn } from "./check_exp_obs"
 import {
   fnSetIsAnswers,
+  isTypeTy,
   isTypeTyRead,
   recEnclosingFn,
   recordRepTyAdopt,
@@ -20616,6 +20617,17 @@ let elabIsMemoOpen: {[i64]: boolean} = Map()
 // binding, else the template's substituted) is left in `elabIsStore`. -1 with no recorded test, at
 // the root, or where the instance's types do not close.
 export function elabIsReadAt(ix: i32, k: i32): i32 {
+  const t = elabIsTermAt(ix, k)
+  return if elabIsElse { -1 } else { t }
+}
+
+// Whether `elabIsTermAt` last answered a read its test's else arm types.
+let elabIsElse = false
+
+// `elabIsReadAt` for the narrowing reader, which also answers a read the test's else arm types (the
+// remainder there); the type reader leaves those to substitution.
+function elabIsTermAt(ix: i32, k: i32): i32 {
+  elabIsElse = false
   elabIsStore = -1
   elabIsOpenRow = false
   const x = parenPeelIx(ix)
@@ -20626,15 +20638,19 @@ export function elabIsReadAt(ix: i32, k: i32): i32 {
   if c < 0 || c >= P.nodes.length { return -1 }
   const mk = (x as i64) * 4294967296 + (k as i64)
   const memo = elabIsMemo.get(mk) ?? -2
+  // A read the test's else arm types.
+  const els = narrowedTestIsElse(if own >= 0 { x } else { r })
   if memo != -2 {
     elabIsStore = elabIsMemoSt.get(mk) ?? -1
     elabIsOpenRow = elabIsMemoOpen.get(mk) ?? false
+    elabIsElse = els
     return memo
   }
   const t = elabIsReadGo(x, r, c, k)
   elabIsMemo[mk] = t
   elabIsMemoSt[mk] = elabIsStore
   elabIsMemoOpen[mk] = elabIsOpenRow
+  elabIsElse = els
   return t
 }
 
@@ -20643,8 +20659,10 @@ function elabIsReadGo(x: i32, r: i32, c: i32, k: i32): i32 {
   if !(cn is IsExpr) { return -1 }
   const st = elabIsStoreOf(x, r, k)
   if st < 0 { return -1 }
-  // A list-union rewrite's test banks its type apart (`luIsTyOf`).
-  const t0 = if luIsTyOf(c) >= 0 { luIsTyOf(c) } else { isTypeTyRead(cn.isVariant, c) }
+  // The test's written type: the node's column holds whichever instance's re-check ran last. A
+  // union rewrite's test spelled at a type it cannot name banks its type apart (`luIsTyOf`).
+  const tw = isTypeTy(cn.isVariant, c)
+  const t0 = if tw >= 0 && tw != TY_ERR { tw } else if luIsTyOf(c) >= 0 { luIsTyOf(c) } else { isTypeTyRead(cn.isVariant, c) }
   const test = if t0 >= 0 && elabTyClosed(t0) && !tyHasTyVar(t0) { t0 } else { elabSubstClosed(t0, k) }
   if test < 0 { return -1 }
   // The operand is typed first, so an enclosing test on the same place narrows it before this one.
@@ -20685,7 +20703,7 @@ function elabIsStoreOf(x: i32, r: i32, k: i32): i32 {
 // An `is` test's operand at instance `k`: a narrowed read's arm, else the read's storage there.
 function elabIsOperandAt(o: i32, k: i32): i32 {
   const x = parenPeelIx(o)
-  const a = elabIsReadAt(x, k)
+  const a = elabIsTermAt(x, k)
   if a >= 0 { return a }
   if x < 0 || x >= P.nodes.length || narrowedFromTyOf(x) >= 0 { return -1 }
   const b = elabRepBindAt(elabRepParamOf(x), k)
@@ -23677,11 +23695,12 @@ function elabNarrowTermIn(r: i32, k: i32): i32 {
   elabNarrowTermArm = -1
   const tpl = narrowedFromTyOf(r)
   const tplArm = narrowedArmTyOf(r)
-  if k < 0 {
+  // A template answer over no type variable or hole is every instance's.
+  if k < 0 || tpl >= 0 && !tyHasTyVar(tpl) && !tyHasHole(tpl) && !tyHasTyVar(tplArm) && !tyHasHole(tplArm) {
     elabNarrowTermArm = tplArm
     return tpl
   }
-  const nar = elabIsReadAt(r, k)
+  const nar = elabIsTermAt(r, k)
   if nar >= 0 {
     if tySameSealed(nar, elabIsStore) { return -1 }
     elabNarrowTermArm = nar
