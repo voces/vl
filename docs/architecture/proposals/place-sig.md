@@ -190,7 +190,7 @@ producer, because a type-fitting set beside it for effects would be a second pro
    deleted. A place whose type its own writes give (a container's slot, an annotated binding,
    or a binding written after its initialiser) holds a copy of a function moved into it, so the
    walk stops at one reached with no path left: the container the function was read out of keeps
-   its own set. A literal pinned at a one-slot path, not itself stored in another literal, types
+   its own set. A literal pinned at a one-slot path types
    the functions it stores there at that set too, as the pass types a literal's elements at its
    element type. A container whose type a declaration writes (`psWrittenTy`, below) is stored at that
    type and takes no pin. Where an aliased write reaches a callee's container, the elaboration's callee rungs
@@ -223,7 +223,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
    multi-slot container pin is dropped where the literal-element widener re-typed that literal
    (`compiler/check_set_pins.vl:setPinWidenedAt`), so the widener alone decides that literal's
    set, and the slot judge and write leaves read a slot as widened wherever its set already holds
-   its writes (`elabFnListLetTy`, `elabFnFieldTy`); both go when the widener is deleted and the
+   its writes (`elabFnListLetTy`, `elabFnFieldTy`), and a nested literal's stored functions keep
+   the widener's set (`psNested`); all go when the widener is deleted and the
    slot and `let` judges read `setOf`; and a value
    join (`??`, `||`, a valued `if` or `match`) as a callee takes no pin of its own and keeps the
    pass's join of its operands, though the containers its operands read are pinned, because the
