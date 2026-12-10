@@ -319,16 +319,20 @@ diagnostics, reported under the gate its re-check's are.
     clone substitutes its enclosing instance key's allocation entries in the one binding that
     substitutes its type variables (`compiler/inst_ty.vl:instLamPinsUnderWalk`); `elabLayoutOpenAt` is also read by
     `compiler/emit_elab.vl:elabRecordDecides`.
-  - `compiler/emit_elab.vl:elabNodeCtxAt`: a destination at an instance (read by
+  - `compiler/inst_delivered.vl:instDeliveredParamAt`: the one producer of an argument's
+    parameter at an instance, agreed under the reach, else the callee's closed type in the frame;
+    `instDeliveredAt` reads it for an unfixed literal alone.
+  - `compiler/inst_delivery.vl:instCtxAt`: a destination at an instance (read by
     `compiler/emit_capture_frames.vl:ctxTyAt` and `numPairAt`): a join's own type there
-    (`elabNodeTyAt`), an argument's parameter under the reach (`instDeliveredAt`, else the callee's
-    own type in the frame where the call reaches no instance), else the template's substituted.
-  - `compiler/emit_elab.vl:elabBoxIn`: a box at an instance, the fold of `nodeBoxWrites`, read by
-    `elabNodeBoxAt` (`compiler/emit_capture_frames.vl:boxDstTyAt`) and `elabBoxDeliveriesInto`
+    (`elabNodeTyAt`), an argument's parameter (`instDeliveredParamAt`), else the template's
+    substituted.
+  - `compiler/inst_delivery.vl:instBoxIn`: a box at an instance, the fold of `nodeBoxWrites` and,
+    for an argument, of its parameter there as the delivery's write; read by `instBoxAt`
+    (`compiler/emit_capture_frames.vl:boxDstTyAt`) and `instBoxDeliveriesInto`
     (`compiler/emit_plan_arm_lead.vl:armDeliveriesInto`, at the keys of the nearest declaration
-    around the node that has any); a node minted after check reads its copy source's facts.
-  - `compiler/emit_elab.vl:litRepUnionAt`: the union a literal is adopted into an arm of, the
-    template's substituted.
+    around the node that has any). A node minted after check reads its copy source's facts.
+  - `compiler/inst_delivery.vl:instLitRepUnionAt`: the union a literal is adopted into an arm of,
+    the template's substituted.
 
 ## Entry points
 
@@ -376,19 +380,23 @@ read (`elabNodeTyAt`) answers from substitution, except where the template's typ
 instance's (legacy below); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
 - Some delivery sites record no destination or box at the template where its type is open, so
-  an instance has no term for them: `.push` and the map member writes on a receiver that is not
-  yet a list or map (`compiler/check_member_call.vl`), a call argument at an open parameter
-  (`compiler/check_calls.vl` `recordBoxTy` under `!tyHasTyVar`), a record field at an open
-  object (`litFieldsBoxAt`, `storeWritesResolve`), a fused map-read `??` default
-  (`compiler/check_operators.vl`), a delivery whose fit fails at the template
-  (`compiler/check_assignable.vl:assignableExpr`), and writes made where stamps do not stand at
-  the template (`stampsStand`). A `??` whose instance alone types the join by its pinned hole
-  (`coalNodeHole`) is one (D19084, D19085). Removed by recording each such destination as a term
+  an instance has no term for them: `.push`, the map member writes and an index write on a
+  receiver that is not yet a list or map (`compiler/check_member_call.vl`,
+  `compiler/check_operators.vl`), a record field at an open object (`litFieldsBoxAt`,
+  `storeWritesResolve`), a fused map-read `??` default (`compiler/check_operators.vl`), a delivery
+  whose fit fails at the template (`compiler/check_assignable.vl:assignableExpr`), and writes made
+  where stamps do not stand at the template (`stampsStand`). A call argument is not one: its
+  parameter is its term. A `??` whose instance alone types the join by its pinned hole
+  (`coalNodeHole`) is one. Removed by recording each such destination as a term
   unconditionally where stamps stand.
-- `elabBoxDeliveriesInto` has the key but no frame, so a join term there reads `elabNodeTy`,
-  not `elabNodeTyAt`. Removed when arm-lead runs per emitted frame.
-- A literal's rep union is the template's substituted; an adoption only an instance makes has
-  none. Removed by reading it as the box term at the key.
+- `instBoxDeliveriesInto` has the key but no frame, so a join term there reads `elabNodeTy`,
+  not `elabNodeTyAt`, and an argument's parameter is not read. Removed when arm-lead runs per
+  emitted frame.
+- A literal's rep union is the template's substituted, or the template's own where that does not
+  close; an adoption only an instance makes has none. Removed by reading it as the box term at
+  the key.
+- A node minted after check reads its copy source's facts one hop up (`nodeSrcOf`), where
+  `boxDstTyAt` walks the carry chain. Removed when every mint records its source's facts.
 - The elaboration still captures each instance's destination (`elabCapCtx`) for
   `numPairStamp`'s previous-stamp read. Removed with the numeric-pair bank.
 - The copy a value read holds is found by scanning its delivered type for the copy's index
