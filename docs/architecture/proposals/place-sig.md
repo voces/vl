@@ -365,8 +365,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
      which only widens over a finite set of result types per instance, nesting being capped; the
      phase refuses at its budget, naming the call.
    - Acceptance, once the lowering exists: the programs the refusal rejects today whose members
-     return values of different numeric types run at the join (`tests/cases/closures/error-hole-fn-records-*`
-     and the refused cells of the
+     return values of different numeric types run at the join (`tests/cases/closures/error-hole-fn-records-*`,
+     `error-field-read-of-written-list-into-wider-annotation.vl`, and the refused cells of the
      distilled named sets for split direct writes, annotated cells and design refusals);
      `error-written-let-of-hole-fns-handed-to-generic-param-misfit.vl` keeps refusing, at the
      delivery to `T`, and its numeric twin is an open question for T9.6 (whether `T` binds to a
