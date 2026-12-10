@@ -13330,8 +13330,24 @@ function retValueKeptApart(t: i32, genMs: i32[]): boolean {
 // entries still kept answers at its bound type: those entries decide it.
 export function substDerivedDrop(names: string[], tys: i32[]) {
   const drop: boolean[] = []
-  for _, i in names {
-    drop.push(substDerivedAnswer(names, tys, drop, i) == tys[i])
+  for nm, i in names {
+    const h = hdTyNamed(nm)
+    let same = false
+    if h >= 0 {
+      const rn: string[] = []
+      const rt: i32[] = []
+      for x, j in names {
+        if j != i && !(j < drop.length && drop[j]) {
+          rn.push(x)
+          rt.push(tys[j])
+        }
+      }
+      const m = elabPinMark()
+      same = substTyDeep(h, rn, rt) == tys[i]
+      elabPinRollback(m)
+      shMemoForget()
+    }
+    drop.push(same)
   }
   let w = 0
   for nm, r in names {
@@ -13346,31 +13362,6 @@ export function substDerivedDrop(names: string[], tys: i32[]) {
     tys.pop()
   }
   return 0
-}
-
-// The type the entries of `names`/`tys` other than `i` and those `drop` marks give the derived
-// hole `names[i]`, asked quietly (no pin survives it); -1 when `names[i]` is no derived hole.
-export function substDerivedAnswer(
-  names: string[],
-  tys: i32[],
-  drop: boolean[],
-  i: i32,
-): i32 {
-  const h = hdTyNamed(names[i])
-  if h < 0 { return -1 }
-  const rn: string[] = []
-  const rt: i32[] = []
-  for x, j in names {
-    if j != i && !(j < drop.length && drop[j]) {
-      rn.push(x)
-      rt.push(tys[j])
-    }
-  }
-  const m = elabPinMark()
-  const t = substTyDeep(h, rn, rt)
-  elabPinRollback(m)
-  shMemoForget()
-  return t
 }
 
 // `substTyDeep` asked as a question: the hole-pin rows it banks are dropped, so a placeholder
@@ -13543,7 +13534,8 @@ export function allocEntryHeldRead(nm: string): boolean {
   }
   return ix < P.nodes.length
     && !(nodeAt(ix) is Call)
-    && (instDeliveredToHole(ix) || !instDeliveryHeld(ix) && !instArgBare(ix))
+    && !instDeliveryHeld(ix)
+    && !instArgBare(ix)
 }
 
 // The binding name of call or read `ix`'s copy of frame allocation entry `nm` (`$al.<node>`).
@@ -13559,7 +13551,8 @@ function instAllocSiteOf(t: i32, fr: i32[]): string {
   const n = instAllocNodeOfTy.get(t) ?? -1
   if n >= 0
     && (instAllocTyAt.get(n) ?? -1) == t
-    && (instDeliveredToHole(n) || !instDeliveryHeld(n) && !instArgBare(n)) {
+    && !instDeliveryHeld(n)
+    && !instArgBare(n) {
     fr[0] = cwEnclosingFnOf(n)
     return "$al." + i32ToStr(n)
   }
@@ -13608,37 +13601,69 @@ export function instDeliveryHeld(n: i32): boolean {
     instDelivCallScan(arenaEditSlotAt(instDelivEdits))
     instDelivEdits = instDelivEdits + 1
   }
-  return (instDelivHeld.get(n) ?? 0) == 1
+  return (instDelivHeld.get(n) ?? 0) == 1 && !instDelivToHole.has(n)
 }
 
 // Whether container node `n` is itself a call's argument (`instDeliveryHeld`'s scan).
 function instArgBare(n: i32): boolean {
   instDeliveryHeld(n)
-  return (instDelivHeld.get(n) ?? 0) == 2
+  return (instDelivHeld.get(n) ?? 0) == 2 && !instDelivToHole.has(n)
 }
 
 // By node: 1 held in a call's argument, 2 the argument itself.
 let instDelivHeld: Map<i32, i32> = Map()
-// By node: a container a call through a hole value is handed, itself or held in that argument.
+// By node: a container delivered at a hole the key of its frame, or of one enclosing it, binds:
+// that delivery does not type it, so it stays the frame's entry (`instDeliveryHeld`).
 let instDelivToHole: Map<i32, boolean> = Map()
 
-// Notes argument `a` of a call through a hole value, and what it holds through literals, fields
-// and parentheses: the hole is the frame's key's, so the containers stay the frame's entries.
-export function instDeliveryToHoleNote(a: i32) {
+// Notes argument `a` of frame `fr`, delivered at a hole derived from `dst`, and what it holds
+// through literals, fields and parentheses, when `dst` is owned by `fr` or a frame enclosing it.
+export function instDeliveryToHoleNote(a: i32, dst: i32, fr: i32) {
+  if a < 0 || a >= P.nodes.length || !instHoleOfFrameChain(dst, fr) { return 0 }
+  instDelivToHoleMark(a)
+  return 0
+}
+
+function instDelivToHoleMark(a: i32) {
   if a < 0 || a >= P.nodes.length || instDelivToHole.has(a) { return 0 }
   instDelivToHole.set(a, true)
   const n = nodeAt(a)
   if n is ObjLit || n is ArrayLit || n is FieldInit || n is Paren {
-    for k in nodeChildren(a) { instDeliveryToHoleNote(k) }
+    for k in nodeChildren(a) { instDelivToHoleMark(k) }
   }
   return 0
 }
 
-// Whether container node `n` is the frame's though a call's argument holds it: the call is
-// through a hole value, whose parameter only the frame's key types.
-export function instDeliveredToHole(n: i32): boolean {
-  return instDelivToHole.get(n) ?? false
+// Whether hole `t`, or the hole it derives from, is a parameter hole of function `fr` or of one
+// enclosing it: a hole that frame's key binds.
+function instHoleOfFrameChain(t: i32, fr: i32): boolean {
+  let h = t
+  let r = hdRowOf(h)
+  let n = 0
+  while r >= 0 && n < 16 {
+    h = hdBase[r]
+    r = hdRowOf(h)
+    n = n + 1
+  }
+  const hv = if h >= 0 && h < T.tys.length { tyAt(h) } else { null }
+  if !(hv is TyVar) { return false }
+  let f = fr
+  n = 0
+  while f >= 0 && f < P.nodes.length && n < 64 {
+    const fd = nodeAt(f)
+    if fd is FuncDecl {
+      for p in fd.fnParams {
+        const pt = nodeTyIxOf(p)
+        const pv = if pt >= 0 && pt < T.tys.length { tyAt(pt) } else { null }
+        if pv is TyVar && pv.tvName == hv.tvName { return true }
+      }
+    }
+    f = cwEnclosingFnOf(f)
+    n = n + 1
+  }
+  return false
 }
+
 let instDelivScanned = 0
 let instDelivEdits = 0
 

@@ -278,6 +278,7 @@ import {
   curFnDeclIx,
   inferQuiet,
   njFnStack,
+  quietDepth,
   quietEnter,
   quietLeave,
   tpEnvNames,
@@ -527,7 +528,6 @@ import {
   instAllocTyAt,
   instCopyName,
   instCopySiteNote,
-  instDeliveredToHole,
   instDeliveryHeld,
   instSlotPerKey,
   joinLitsFitAt,
@@ -1830,22 +1830,22 @@ export function instAllocSolvedAt(
   at.kinds = (1 << SS_ARG) | (1 << SS_LET) | (1 << SS_BM) | (1 << SS_ADOPT)
   const ep = tyHoleJournalBegin()
   const q = quietEnter()
-  const was = instAllocSolving
+  const was = instAllocSolveDepth
   const wasOwn = instAllocSolveOwn
-  instAllocSolving = true
+  instAllocSolveDepth = quietDepth
   instAllocSolveOwn = Map()
   for c in cT { instAllocSolveOwn.set(c, true) }
   ifaceSolveDepth = ifaceSolveDepth + 1
   ifaceSolveSteps(at, SS_BIN, SS_UFCS)
   ifaceSolveDepth = ifaceSolveDepth - 1
-  instAllocSolving = was
+  instAllocSolveDepth = was
   instAllocSolveOwn = wasOwn
   quietLeave(q)
   tyFreshEnd()
   if tyHoleJournalEnd(ep) { return 0 }
   i = 0
   while i < cN.length {
-    if !instCopyUnpinned(cT[i]) && !tyHasHole(cT[i]) {
+    if !instCopyUnpinned(cT[i]) && !tyHasHole(cT[i]) && !tyHasTyVar(cT[i]) {
       outN.push(cN[i])
       outT.push(cT[i])
     }
@@ -1984,26 +1984,30 @@ function instCopyUnpinned(c: i32): boolean {
   return t is TyArray && instSlotPerKey(tyElemOf(t))
 }
 
-// Whether `instAllocSolvedAt`'s quiet solve runs, and the copies it minted: the only ones it pins.
-let instAllocSolving = false
+// The quiet depth `instAllocSolvedAt`'s solve runs at (-1 none), and the copies it minted: the
+// only ones it pins, and only at that depth, not in a probe nested in it.
+let instAllocSolveDepth = -1
 let instAllocSolveOwn: Map<i32, boolean> = Map()
 
 // Whether copy `t` may be pinned now: a fresh call copy, or, in a quiet solve, one it minted.
 function instCopyPinnable(t: i32): boolean {
-  if inferQuiet { return instAllocSolving && instAllocSolveOwn.has(t) }
+  if inferQuiet {
+    return instAllocSolveDepth == quietDepth && instAllocSolveOwn.has(t)
+  }
   return instFreshCopies.has(t)
 }
 
 // Pins the call copies `lg` holds (`instAllocBound`) from closed destination `lw` a body delivery
 // or join hands it to, by the template's own line-up (`constrainEmpty`): that is the allocation's
-// type here. Only a source whose every open slot is a fresh copy is lined up, and a pre-pass pins none
-// but `instAllocSolvedAt`'s own copies.
+// type here. Only a source whose every open slot is a fresh copy, and that the destination does not
+// hold, is lined up; a pre-pass pins none but `instAllocSolvedAt`'s own copies.
 function instAllocPinFrom(lg: i32, lw: i32) {
-  if inferQuiet && !instAllocSolving
+  if inferQuiet && instAllocSolveDepth != quietDepth
     || lw < 0
     || lw >= T.tys.length
     || tyHasHole(lw)
     || tyReachesEmptyHole(lw)
+    || tyHoldsIx(lw, lg)
     || instCopiesOnlyOpen(lg, []) != 1 {
     return 0
   }
@@ -2371,8 +2375,7 @@ function instAllocsOf(fn: i32, out: InstFresh): boolean {
     }
   }
   for ix in own {
-    if instOpenEmptyList(ix)
-      && (instDeliveredToHole(ix) || !instDeliveryHeld(ix)) {
+    if instOpenEmptyList(ix) && !instDeliveryHeld(ix) {
       out.names.push(instAllocEntryName(ix))
       out.tys.push(instAllocTyOf(ix))
     }
@@ -5304,10 +5307,10 @@ export function bmRule(
     const bg = substTyDeep(row.on, bNames, bTys)
     const bw = substTyDeep(row.a, bNames, bTys)
     instAllocPinFrom(bg, bw)
-    // A push's copy is also its receiver, the list whose element `row.a` derives: it pins from a
-    // list of the value, as a copy pushed as the value pins from the receiver.
+    // A write into an element derived from a receiver (`HD_ELEM`) also pins the receiver's copy,
+    // from a list of the value: the derivation, not the method, names the receiver's shape.
     const er = hdRowOf(row.a)
-    if row.s == "push" && er >= 0 && hdKind[er] == HD_ELEM && !tyHasHole(bg) {
+    if er >= 0 && hdKind[er] == HD_ELEM && !tyHasHole(bg) {
       instAllocPinFrom(substTyDeep(hdBase[er], bNames, bTys), mkArrayTy(bg))
     }
     let bc = row.b
