@@ -309,9 +309,9 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/inst_built_row.vl:instKeyAllocs` at `compiler/emit_elab.vl:elabEnqueueAt`: each
     entry a minted key's bindings lack, solved at its bindings
     (`compiler/check_assignable.vl:instAllocSolvedAt`): a copy pinned by the replay of the
-    declaration's constraints there, bound only when the replay wrote no older type and the copy
-    holds no type variable. A copy a call marks as having no one answer across calls
-    (`adoptDisagree`) is still bound here, because this solve answers it at one key's call alone; a
+    declaration's own constraints there (strict ownership: a row the program re-recorded at a call
+    is that call's), bound only when the replay wrote no older type, the copy holds no type
+    variable, and no two of its line-ups disagree (`adoptDisagree`); a
     binding open only inside a function type is solved, but a copy still holding a type variable
     is not bound, since a key binds closed entries. `instAllocPinFrom` pins those copies only at the replay's own quiet
     level, and a write into an element derived from a receiver (`bmRule`, `HD_ELEM`) pins the
@@ -320,7 +320,8 @@ diagnostics, reported under the gate its re-check's are.
     a hole function value's signature, under the call's bindings; a type variable it reaches is
     admitted only where the binding's allocation entries reach it (`tyOpenOnlyInAllocs`).
   - `compiler/emit_elab.vl:elabAllocBoundAt`: a container node's copy as the key or its chain binds
-    it, which `elabTplTyAtIn` answers and `compiler/inst_frame_keys.vl:instFrameReadOv` seeds.
+    it, which `elabTplTyAtIn` answers and `compiler/inst_frame_keys.vl:instFrameReadOv` seeds; a
+    copy only the unbound default closed is no key's answer, and the template's type is read.
   - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
     the column and, where the template adopted it too, in an instance's record.
   - `compiler/check_elab_cap.vl:adoptEnterAt`: the template's adoption terms, at the entries
