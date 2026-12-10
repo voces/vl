@@ -139,6 +139,7 @@ import {
   IV_DECL,
   IV_FSB,
   callBindAdd,
+  callBindDrop,
   callBindNamesAt,
   callBindRowOf,
   callBindTyOf,
@@ -1681,8 +1682,10 @@ export function instAllocBound(fn: i32, ix: i32, names: string[], tys: i32[]) {
   return 0
 }
 
-// Binds in call `ix`'s row each allocation entry its solve closed, onto `outN`/`outT` too, and in a
-// template frame each it leaves open, which is that frame's allocation (`instAllocsOf`) its key solves.
+// Answers onto `outN`/`outT` every allocation entry of call `ix`'s copies, and binds in its row each
+// its solve closed and, in a template frame, each it leaves open, which is that frame's allocation
+// (`instAllocsOf`) its key solves. A frame with no instance per binding binds an open one too,
+// which the program's end keeps only where it closes the copy (`instCopyOpenDrop`).
 export function instAllocSolvedNote(
   fn: i32,
   ix: i32,
@@ -1691,18 +1694,57 @@ export function instAllocSolvedNote(
 ) {
   const fr = instFreshOf(fn, ix)
   let i = 0
+  const lifts = ikGeneric(curFnDeclIx)
   while i < fr.names.length {
-    {
+    const closed = !instCopyUnpinned(fr.tys[i]) && !tyHasHole(fr.tys[i])
+    // A frame's own allocation (`$al.<node>`); a copy it composes from a call it makes is that
+    // call's, which the frame's key answers.
+    const own = fr.names[i].slice(4, fr.names[i].length).indexOf(".") < 0
+    if lifts || closed || own {
       outN.push(fr.names[i])
       outT.push(fr.tys[i])
+    }
+    if lifts || closed {
       if elabCapLive() {
         if elabCapOn { elabCallBindSet(ix, fr.names[i], fr.tys[i]) }
       } else if !inferQuiet {
         callBindAdd(ix, fr.names[i], fr.tys[i])
       }
+    } else if own
+      && !elabCapLive()
+      && !inferQuiet
+      && callBindTyOf(ix, fr.names[i]) < 0 {
+      callBindAdd(ix, fr.names[i], fr.tys[i])
+      instCopyOpenCall.push(ix)
+      instCopyOpenName.push(fr.names[i])
+      instCopyOpenTy.push(fr.tys[i])
     }
     i = i + 1
   }
+  return 0
+}
+
+// The entries a frame with no instance per binding bound to a copy open at its call, as (call,
+// entry, copy).
+let instCopyOpenCall: i32[] = []
+let instCopyOpenName: string[] = []
+let instCopyOpenTy: i32[] = []
+
+// At the program's end, after every default: unbinds each such entry whose copy is still open, so
+// the instance reads the template's type as before any copy, and keeps each a write, an adoption or
+// the default closed, which the caller's own binding holds.
+export function instCopyOpenDrop() {
+  let i = 0
+  while i < instCopyOpenCall.length {
+    const c = instCopyOpenTy[i]
+    if instCopyUnpinned(c) || tyHasHole(c) {
+      callBindDrop(instCopyOpenCall[i], instCopyOpenName[i])
+    }
+    i = i + 1
+  }
+  instCopyOpenCall = []
+  instCopyOpenName = []
+  instCopyOpenTy = []
   return 0
 }
 
