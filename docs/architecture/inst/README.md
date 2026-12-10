@@ -378,6 +378,11 @@ diagnostics, reported under the gate its re-check's are.
     around the node that has any). A node minted after check reads its copy source's facts.
   - `compiler/inst_delivery.vl:instLitRepUnionAt`: the union a literal is adopted into an arm of,
     the template's substituted.
+  - `compiler/emit_capture_frames.vl:numPairAt`: a numeric delivery's pair at an instance, the
+    identity of a wide destination there (`instCtxAt`), else the template's record
+    (`nodeNumPair`, written at the template only). A converting pair only an instance has is the
+    site's own widening (`compiler/wasmEmit.vl:numWidenTail`), which the record only lets skip
+    after a dead `never` operand.
 
 ## Entry points
 
@@ -448,8 +453,6 @@ instance's (legacy below); its open work list is
   the key.
 - A node minted after check reads its copy source's facts one hop up (`nodeSrcOf`), where
   `boxDstTyAt` walks the carry chain. Removed when every mint records its source's facts.
-- The elaboration still captures each instance's destination (`elabCapCtx`) for
-  `numPairStamp`'s previous-stamp read. Removed with the numeric-pair bank.
 - The copy a value read holds is found by scanning its delivered type for the copy's index
   (`instReadCopiesInto`). Removed by `holeDeclCstrsBind` walking the read's signature.
 - Two delivery reads do not go through the reach. A literal no item fixes, in a call that

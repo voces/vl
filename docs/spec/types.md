@@ -585,8 +585,8 @@ print(g(a1)) // prints 1
 > Why: with exact field sets, a `{ x, z }` delivered to `A` would fit no arm of `A | B`, and the
 > fall-through would read a field the value lacks.
 
-> Status: `is` reads the arm a value is stored at, so a record that fits `B` but is held at a
-> narrower record `A` answers `false`: `const a1: A = b; print(a1 is B)` prints `false` (D18663).
+A record `T` with a field the record a value is held at does not declare is within no arm of it,
+so `a1 is B` with `a1: A` above is refused ([narrowing.md §N2.2](narrowing.md#n2-2)).
 
 <a id="t3-5"></a>**T3.5** `A & B` is the type of a value that is both. `!T` is a negation type and may be
 written only as the right-hand side of `!is`, or inside an intersection that narrows a
