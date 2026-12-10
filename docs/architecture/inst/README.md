@@ -41,12 +41,16 @@ define an instance.
   writing only the call's fresh copies), so the copy takes what the instance's own join gives it.
   A replay a template frame's bindings leave open is that frame's own `BND_ADOPT`, which its calls
   replay in turn. The line-up that writes a copy (`instAllocPinFrom`) marks one it reaches
-  already closed at a destination that answers it another way, and the replay marks one whose
-  destination the call's bindings leave open (in a template frame, once the frame's solve closes
-  it). In a frame with no instance per binding, a replay its call leaves open is replayed again
-  at the program's end, after every write and before any default
-  (`compiler/check_assignable.vl:adoptRootReplay`), where its line-up marks as any other does. A marked copy has no answer of the call's: the call's type is not built at it, its row does
-  not bind it, and a re-check does not read it (`instTplClosedCopy`), so every reader takes the
+  already closed at a destination that answers it another way; in a template frame, the replay
+  marks one whose destination the call's bindings leave open, once the frame's solve closes it. In
+  a frame with no instance per binding, a replay its call leaves open is replayed again at the
+  program's end, after every write and before any default
+  (`compiler/check_assignable.vl:adoptRootReplay`): its line-up marks as any other does, and one
+  whose destination only a default can close marks the copy. A marked copy has no answer of the
+  call's: the call's type is not built at it, its row does not bind it, and a re-check does not
+  read it (`instTplClosedCopy`), so every reader takes the template's type. A copy marked at the
+  program's end keeps the call's type built at its closed answer, and only its row is unbound
+  (gap below).
   template's type. The program's end defaults the copy, then unbinds one still open
   (`instCopyOpenDrop`). A call of a declaration on the frame's
   chain binds each entry to the frame's own, which the enclosing key substitutes. A recursion
@@ -515,8 +519,12 @@ instance's (legacy below); its open work list is
   the instance, while an instance value holding it (a list literal's element, a record the frame
   returns) is built at the call's closed answer: a loud emit refusal where master runs, as for
   `const z = [a.xs, e]; const y = b.ys ?? e; return { y: y, z: z }` at the root, or a
-  template-frame caller `g(p) { return f({ xs: [p] }, { ys: [7] }) }`. Removed when the key carries
-  the marked copy's entry and the instance's re-check replays every adoption at it.
+  template-frame caller `g(p) { return f({ xs: [p] }, { ys: [7] }) }`. Owed as T6.2's check refusal
+  at the call (D19096): removed when the line-up judges a destination holding the source copy and
+  the list literal's element join records `BND_ADOPT`.
+- A root copy the program's end marks (`adoptRootReplay`) is unbound from its row while the call's
+  type stays built at its closed answer: a loud emit refusal (`convert i32 -> str`) where the check
+  could see the clash, which T6.2 owes as a check refusal at the call. Removed with D19096's close.
 - A call's copy is pinned from a write, argument or return twice: by that row's own rule and by
   its `BND_ADOPT` row, both through `instAllocPinFrom`'s one line-up. Removed when those rules keep
   only their assignability judgement and `BND_ADOPT` is the one row that pins a copy.
