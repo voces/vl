@@ -184,7 +184,13 @@ producer, because a type-fitting set beside it for effects would be a second pro
    callee typed an open function at the call's own signature
    (`compiler/emit_classify.vl:cloCallSigKey`). A member whose annotated parameter cannot take the
    call's argument refuses the call (`holeSetArgRefuse`); the refusal is noted only outside an
-   instance's re-check, so a call through a set inside a generic body is not yet refused. The slot and `let` judges switch only after steps 2 and 3, since a judge
+   instance's re-check, so a call through a set inside a generic body is not yet refused. The
+   walk gives no place to a value whose checked type holds no function and no open part
+   (`psInert`): no move through it can carry a member or a container that holds one, so every set
+   is the same and the walk's size follows the function-holding values, not the program. The
+   emitter types a call through a set of two or more members at the checker's join, never at one
+   member's instance (`compiler/emit_capture_frames.vl:callTyAt`), and the member's result is
+   boxed into it at the call. The slot and `let` judges switch only after steps 2 and 3, since a judge
    that requires one signature per written place refuses a program whose set is wider than what
    flows into the read. This deletes the co-producers and the
    arms that replace a set:
