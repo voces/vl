@@ -156,7 +156,7 @@ producer, because a type-fitting set beside it for effects would be a second pro
 4. Switch the readers. Built: a call through a value binds each open member that reaches it at the
    parameter types of the function type the call's callee is typed at, closed by substitution; an
    argument type stands in only for a parameter that type leaves open
-   (`compiler/check_inst_keys.vl:ikSlotArgs`, `ikKeyAtArgs`), read in the walking instance under
+   (`compiler/check_elab_cap.vl:ikSlotArgs`, `ikKeyAtArgs`), read in the walking instance under
    its composed chain, so `setOf` reads no set-call row; a built-in's callback binds at the
    receiver's element type. A type whose open parts all sit inside function sets (a record, list,
    union or nullable of sets) is closed, as a bare set is, since the elaboration instances a set's
@@ -223,10 +223,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
    checks the write against that type. Gaps: a list or record held in a literal and written through an
    alias is pinned at its path, but its set, whose members' results split, is left untagged, so
    the call refuses at emit (the set decision's tag rule, FNREP); a write an open
-   instance makes reaches an opaque receiver, so it is neither judged nor pinned; the call result
-   of a template whose arguments stay open is typed at one member, so an instance whose pinned
-   set is wider refuses at emit; a map's value set comes from its stores (`elabFnMapLetTy`),
-   which a pin does not reach; a binding read by name as the callee of a call that hands a
+   instance makes reaches an opaque receiver, so it is neither judged nor pinned; a map's value
+   set comes from its stores (`elabFnMapLetTy`), which a pin does not reach; a binding read by name as the callee of a call that hands a
    function argument keeps the pass's set, a staged FNREP R2c gap: a set call whose member takes
    a function argument has no emit route until R2c's per-member argument conversion, which
    deletes it; a container pin is one per node, unioned over the instances
@@ -306,13 +304,20 @@ producer, because a type-fitting set beside it for effects would be a second pro
    have ([types.md §T3.6](../../spec/types.md#t3-6) for numbers,
    [expressions.md §E13.2](../../spec/expressions.md#e13-2) for the rest): each member's result is
    a typed value, so a literal one member returns does not adopt another's type. Built: the
-   checker keeps typed numeric members apart at that join (`holeSetCallRetOf`), and a
+   checker keeps typed numeric members apart at that join (`holeSetCallRetOf`); at a template's
+   open arguments the call is typed at a derived hole (`HD_SETR`) that each pin answers with that
+   join at its own arguments, minted again off the hole a pin leaves open, so the template's
+   result is each instance's (the pin reads the callee node's set, the judge-phase pin
+   `setPinApply` writes, which is the fact an instance's re-check reads there too); and a
    member's result is converted to the join at the call, the caller-side form of "each member
    adapted to return the join" (`compiler/ir_build.vl`'s Call fallback, `irConvert`), its union
    registered so its boxes exist (`compiler/emit_collect.vl:collectU`); the literal-element join
    keeps two function types' results apart the same way
    (`compiler/check_relate_core.vl:fnSetResultJoin`). Left: a member returning a nullable, where
-   `holeSetCallRetOf` declines; a function-valued
+   `holeSetCallRetOf` declines; where it declines (that member, an open function-typed argument,
+   a member it cannot type), the call keeps its callee's own result
+   (`compiler/check_calls.vl`'s set-call branch), a co-producer deleted when every decline
+   answers; a function-valued
    result is the set `setOf` gives the call's value place, so the set `holeSetCallRetOf` takes
    from `joinRetTys` (minted by `compiler/check_elab_cap.vl:elabFnJoinDeepTy` and
    `elabFnJoinMapTy`) is a co-producer, deleted at this read; the arm, literal-element and
@@ -328,7 +333,11 @@ producer, because a type-fitting set beside it for effects would be a second pro
      dispatched per member or lowered as a closure at the joined result, each member adapted to
      return the join. Until that lowering exists (the set decision or emit FNREP, step 5), the
      refusal stays at each split call the decision leaves a closure, and the judges that compute
-     it are not deleted.
+     it are not deleted. Where the judge has no call to defer to (a set handed to a hole callee at
+     a template's open argument, whose demand names no call) or the call is not typed at
+     the join (a re-pointed `let` called at a pin), `holeSetJudge` and `holeLetJudge`
+     refuse at once; each moves to the decision when its call is: a hand when its demand names
+     the callee's call, a `let` when the call-result reader types its call at the join.
    - A member that returns nothing and one that returns a value: a `let` seeded with the value
      member refuses the void write; a `let` seeded with the void member takes the value write,
      its calls' result dropped and a read of it refused; a slot holding both is called at `void`
@@ -347,8 +356,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
      `tests/cases/closures/hole-maker-value-used-at-two-results.vl` pin that order.
    - Call-scoped state: a read made under a quiet or held probe (`holePinHeld`, a destination
      probe whose tables do not stand) is not judged, and the flag stays for its other note sites;
-     whether a split call defers to the set decision (`holeSetCallAt`) and whether a delivery
-     handed on defers to it (`holeJudgingCall`) become the phase's question to that decision,
+     whether a split call defers to the set decision (`holeSetCallAt`) and whether the judge runs
+     for a call at its pin (`holeJudgingCall`) become the phase's question to that decision,
      which runs after the phase, so these refusals stay the decision's until the lowering above.
    - A demand from the join is written on the place the call's value flows into (a binding, a
      parameter, a return of an un-annotated function, a field or element of a literal);
