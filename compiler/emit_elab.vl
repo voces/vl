@@ -23955,6 +23955,8 @@ type EplTables = {
   fwd: {[i32]: i32[]},
   bwd: {[i32]: i32[]},
   adjN: i32,
+  // Each `decl|field` a whole assignment re-points.
+  repointed: {[string]: boolean},
   // Per class root (times two, plus one forward), the classes `eplReach` found once unions end;
   // per class root, `eplOneCall`'s answer.
   reachMemo: {[i32]: i32[]},
@@ -23997,6 +23999,7 @@ function eplFresh(): EplTables {
     fwd: Map(),
     bwd: Map(),
     adjN: -1,
+    repointed: Map(),
     reachMemo: Map(),
     oneMemo: Map(),
     omit: [],
@@ -24498,6 +24501,31 @@ function eplFnOf(a0: i32): i32 {
   return identFnDeclOf(a)
 }
 
+// The binding a record literal `lit` initialises and its field `name`, as `decl|name`; "" for none.
+function eplLitHolderKey(lit: i32, name: string): string {
+  if !cwIxReadCovered(lit) || cwIxUpKind[lit] != CW_UP_LETINIT { return "" }
+  return i32ToStr(cwIxUp[lit]) + "|" + name
+}
+
+// Files each `decl|field` a whole assignment `b.field = v` re-points.
+function eplRepointsFile() {
+  let u = 0
+  while u < cwIxCoveredLen() && u < P.nodes.length {
+    const up = cwIxUp[u]
+    if cwIxUpKind[u] == CW_UP_ASG_RHS && up >= 0 && up < P.nodes.length {
+      const an = nodeAt(up)
+      const l = if an is BinExpr { parenPeelIx(an.binLeft) } else { -1 }
+      const ln = if l >= 0 && l < P.nodes.length { nodeAt(l) } else { null }
+      const ox = if ln is Member { parenPeelIx(ln.memObj) } else { -1 }
+      if ln is Member && ox >= 0 && ox < P.nodes.length && nodeAt(ox) is Ident {
+        EPL.repointed.set(i32ToStr(identDeclOf(ox)) + "|" + ln.memProp, true)
+      }
+    }
+    u = u + 1
+  }
+  return 0
+}
+
 // A value edge from `src` to `dst`: a function value is copied (its members flow forward, the
 // calls through the copy flow back); any other value is shared, so the two places unify.
 function eplEdge(src: i32, dst: i32, val: i32) {
@@ -24508,16 +24536,27 @@ function eplEdgeTy(src: i32, dst: i32, t0: i32) {
   eplEdgeTyAt(src, dst, t0, -1)
 }
 
-// `eplEdgeTy` for an edge drawn from read `val` (-1 for none).
-function eplEdgeTyAt(src: i32, dst: i32, t0: i32, val: i32) {
-  if src < 0 || dst < 0 { return 0 }
+// The type an edge from read `val` (-1 for none) of checked type `t0` carries in the instance
+// being drawn: a value the check left open takes its type there.
+function eplEdgeValTy(t0: i32, val: i32): i32 {
   const t1 = if t0 >= 0 && t0 < T.tys.length { nonNullTy(t0) } else { -1 }
-  // A value the check left open takes its type in the instance being drawn.
   const open = t1 >= 0
     && t1 < T.tys.length
     && (tyAt(t1) is TyVar || tyHoldsHole(t1))
   const ti = if open && val >= 0 && EPL.k >= 0 { elabNodeTy(val, EPL.k) } else { -1 }
-  const t = if ti >= 0 && ti < T.tys.length { nonNullTy(ti) } else { t1 }
+  return if ti >= 0 && ti < T.tys.length { nonNullTy(ti) } else { t1 }
+}
+
+// Whether read `u`'s edge copies a function value rather than sharing a place.
+function eplEdgeCopies(u: i32): boolean {
+  const t = eplEdgeValTy(nodeTyIxOf(u), u)
+  return t >= 0 && t < T.tys.length && tyAt(t) is TyFunc
+}
+
+// `eplEdgeTy` for an edge drawn from read `val` (-1 for none).
+function eplEdgeTyAt(src: i32, dst: i32, t0: i32, val: i32) {
+  if src < 0 || dst < 0 { return 0 }
+  const t = eplEdgeValTy(t0, val)
   if t >= 0 && t < T.tys.length && tyAt(t) is TyFunc {
     EPL.flowSrc.push(src)
     EPL.flowDst.push(dst)
@@ -24759,6 +24798,7 @@ function eplCallPlace(n: Call, x: i32, cf: i32): i32 {
 
 function eplEdges() {
   cwIxBuild()
+  eplRepointsFile()
   let u = 0
   while u < cwIxCoveredLen() && u < P.nodes.length {
     // A node nothing consumes, or a value whose closed type holds no function, draws no edge.
@@ -24940,7 +24980,13 @@ function eplEdgeAt(u: i32) {
         eplEdge(eplPlaceOf(u, 0), eplChild(eplRoot(up), "e"), u)
       } else if k == CW_UP_FIELD {
         const fi = nodeAt(cwIxUpAux[u])
-        if fi is FieldInit {
+        // A field the program re-points shares no container with its literal's value; a function
+        // value is still copied in, since a copy only adds members and calls (D19141).
+        if (
+          fi is FieldInit
+          && (!EPL.repointed.has(eplLitHolderKey(up, fi.fiName))
+            || eplEdgeCopies(u))
+        ) {
           eplEdge(eplPlaceOf(u, 0), eplChild(eplRoot(up), "f." + fi.fiName), u)
         }
       } else if k == CW_UP_COAL || k == CW_UP_ARM {
