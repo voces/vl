@@ -67,10 +67,15 @@ over a hole or type-parameter operand at its instance, and a disjoint target, ar
   (`compiler/emit_plan_union.vl:numLitDeclNever`): an instance keyed by a scalar argument's storage
   answers by the members its operand's type at the test (T3.3) tests by value, not by the storage
   type. That type is the narrowing's own input (`compiler/check_narrow_flow.vl:isTestCurTyOf`),
-  banked on the `is` node by the template's check (`compiler/check_list_union.vl:isObjTyAtOf`); `isTestMemberAnswer` answers "may" per member pair, a superset of it.
-  An instance whose operand has no narrowing of its own reads that banked type where it is closed
-  (`compiler/emit_elab.vl:elabIsAtTestOf`), and an unboxed operand compares at its instance width
-  (`compiler/emit_plan_union.vl:isNumRecvBaseName`, `exprScalarWidth`).
+  banked on the `is` node by the template's check and read where it is closed
+  (`compiler/check_list_union.vl:isObjTyAtClosedOf`), else the storage; `isTestMemberAnswer` answers "may" per member pair, a superset of it.
+  Co-producers that still decide by-value-ness from an instance type: the unboxed compare's width
+  ladder (`compiler/emit_plan_union.vl:numIsPlanOf`, at `isNumRecvBaseName`'s instance width,
+  vetoed by the `never` rung) and `isPreArmOf`'s `emFloatIntLitTest` over the instance type. Both
+  go when the emitter reads the instance's type at the test (INST I3).
+- **Type at the test:** `compiler/check_list_union.vl:isObjTyAtClosedOf` is also the operand of
+  an instance's `is` whose operand has no narrowing of its own, for any target
+  (`compiler/emit_elab.vl:elabIsReadGo`), so a then-arm read is typed as the compare answers.
 - **Readers:**
   - the `is` answer and its constant fold (`compiler/check_narrow_flow.vl:isTestMemberAnswer`),
     which the emitter's `fits` rung reads as a veto (`compiler/emit_plan_union.vl:isPreArmOf`);
@@ -142,6 +147,10 @@ instance's operand whose member fits the pattern is no twin of it
 the same rows. A template and each instance over a box answer alike.
 
 **Step 3.** These stay bounded, each with the run-time test it waits on:
+- an operand whose type at the test is open (a hole or type-parameter operand narrowed by flow)
+  answers an integer literal-set test by its storage, a box's members, so an `i64` in an
+  `i32 | i64 | f64` narrowed past `is i32` is not compared by value there. It goes when the
+  instance re-check banks its own type at the test (INST I3);
 - the known-arm refusal reads the operand at the template, so `is` over a hole or a type
   parameter is not refused at an instance whose operand a target widens, and answers by the tag; a
   cast is refused there. It goes when the instance re-check reaches the `is` node;

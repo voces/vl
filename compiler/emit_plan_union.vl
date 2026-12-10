@@ -29,13 +29,12 @@ import {
 } from "./ast"
 import { fnSetIsAnswers, recFitNarrowedFields } from "./check_fit_rules"
 import { elabFnSetOf } from "./check_elab_cap"
-import { isObjTyAtOf, isPatTyIxOf, isVarTyIxOf } from "./check_list_union"
+import { isObjTyAtClosedOf, isPatTyIxOf, isVarTyIxOf } from "./check_list_union"
 import { luIsTyAt } from "./inst_ty"
 import { litNumUnionBasesOf } from "./check_literals"
 import { isTestAnswer, isTestBrandApart } from "./check_narrow_flow"
 import {
   nodeLitMembersWithin,
-  nodeNumScalarBaseName,
   nodeTyHasTyVar,
   nodeTyIsLitUnion,
   nodeTyIsNullable,
@@ -80,7 +79,6 @@ import {
   tyIsLitUnionOrLit,
   tyIsOneStrLit,
   tyIsPrimIx,
-  tyIsPrimNamed,
   tyIsRecord,
   tyLitMemberTexts,
   tyPrimNameOf,
@@ -112,6 +110,7 @@ import {
   unwrapParen,
 } from "./emit_base"
 import { numLexFitsI32, numLexIsFloat } from "./emit_bignum"
+import { nameIsQuotedLeaf } from "./tyname"
 import { emitFail, emitFailAt, pkWrapAt } from "./emit_bytes"
 import {
   fnEnvIdxOf,
@@ -157,6 +156,7 @@ import {
   exprNullableStruct,
   exprPackedRow,
   exprRefArray,
+  exprScalarWidth,
   exprString,
   exprStringArray,
   exprU8Array,
@@ -188,7 +188,6 @@ import {
   unionBoxTyIxOfExpr,
   unionNameOfRead,
   unionNameRowOfExpr,
-  exprScalarWidth,
 } from "./emit_classify"
 import {
   exprBoolListCode,
@@ -233,7 +232,6 @@ import {
   variantHasDiscrimField,
 } from "./emit_map_twins"
 import { unMemRefArrArmSlot } from "./emit_map_value_slots"
-import { monoArgClosedPinTy } from "./emit_mono"
 import { variantRowInRowOfTy } from "./emit_mv_slots"
 import {
   armRowSharedAtRecv,
@@ -395,6 +393,7 @@ import {
 } from "./emit_union_casts"
 import {
   msHasNull,
+  msMemberTysOfSet,
   msSetOfRow,
   msSetOfTyAny,
   msSetTakesAtomAsStr,
@@ -431,8 +430,8 @@ import {
   isNullTy,
   nonNullTy,
   nullableInnerOrNone,
+  numLitByValueAmong,
   numLitByValueMembers,
-  tyIsFloatPrim,
   numLitUnionHasBase,
   numPrimTyOfKind,
   tyAdmitsNull,
@@ -1510,10 +1509,7 @@ export function isRecvStageRep(isIx: i32, fnIx: i32): i32 {
   if !(nd is IsExpr) || unionEqOperandOk(nd.isObj) { return -1 }
   const ity = isVarTyIxOf(isIx)
   // A box tested against integers by value reads it twice (D3689).
-  if (
-    exprUnion(nd.isObj, fnIx)
-    && numLitFloatAtTest(isIx, nd.isObj, fnIx)
-  ) {
+  if (exprUnion(nd.isObj, fnIx) && numLitFloatAtTest(isIx, nd.isObj, fnIx)) {
     return 0
   }
   if tyLitMemberTexts(ity).length < 2 && tyNumLitMemberTexts(ity).length < 2 {
@@ -3125,32 +3121,64 @@ export function emFloatIntLitTest(obj: i32, chk: i32): boolean {
 }
 
 // The members of `is` test `isIx`'s operand `objIx` in `fnIx` that compare its integer literal
-// set by value (T3.3, `numLitByValueMembers`), over the operand's type at the test, which the
-// template's check banked (`isObjTyAtOf`), else over its instance type.
-export function numLitByValueAtTest(isIx: i32, objIx: i32, fnIx: i32): i32[] {
-  const at = isObjTyAtOf(isIx)
-  const known = at >= 0 && at < T.tys.length && !tyHasTyVar(at) && !tyHasHole(at)
-  const t = if known { at } else { nodeTyAt(unwrapParen(objIx), fnIx) }
-  return numLitByValueMembers(t, isVarTyIxOf(isIx))
+// set by value (T3.3, `numLitByValueMembers`), over the operand's type at the test where the
+// template banked it closed (`isObjTyAtClosedOf`), else over its storage: a box's members or the
+// instance type.
+function numLitByValueAtTest(isIx: i32, objIx: i32, fnIx: i32): i32[] {
+  const chk = isVarTyIxOf(isIx)
+  const at = isObjTyAtClosedOf(isIx)
+  if at >= 0 { return numLitByValueMembers(at, chk) }
+  const ms: i32[] = []
+  if (
+    exprUnion(objIx, fnIx)
+    && msMemberTysOfSet(msSetOfUnionBox(objIx, fnIx), ms)
+  ) {
+    return numLitByValueAmong(ms, chk)
+  }
+  return numLitByValueMembers(nodeTyAt(unwrapParen(objIx), fnIx), chk)
 }
 
 // Whether `is` test `isIx` compares its integer literals by value with a float (D3689).
 function numLitFloatAtTest(isIx: i32, objIx: i32, fnIx: i32): boolean {
   const ms = numLitByValueAtTest(isIx, objIx, fnIx)
-  return ms.length > 0 && tyIsFloatPrim(ms[0])
+  const p = if ms.length > 0 { tyPrimNameOf(ms[0]) ?? "" } else { "" }
+  return p == "f64" || p == "f32"
+}
+
+// The ABI codes `is` test `isIx` compares literal `lit` of its set at over a box `objIx`: a quoted
+// literal as a string (2), a float as `f64` (4), an integer at each member holding the set by
+// value (`numLitByValueAtTest`), else at `i32` (0), or `i64` (3) out of its range.
+export function litIsLaksAt(
+  isIx: i32,
+  objIx: i32,
+  lit: string,
+  fnIx: i32,
+): i32[] {
+  if nameIsQuotedLeaf(lit) { return [2] }
+  if numLexIsFloat(lit) { return [4] }
+  const out: i32[] = []
+  for m in numLitByValueAtTest(isIx, objIx, fnIx) {
+    const p = tyPrimNameOf(m) ?? ""
+    for k in [0, 3, 4, 5] {
+      // An `i32` arm cannot hold a literal out of its range: the test is false there.
+      const fits = k != 0 || numLexFitsI32(lit)
+      if p != "" && fits && scalarAtomNameOfKind(k) == p { out.push(k) }
+    }
+  }
+  if out.length == 0 { out.push(if numLexFitsI32(lit) { 0 } else { 3 }) }
+  return out
 }
 
 // Whether operand `objIx`, a number of type `it` in `fnIx`, is never in integer literal set `chk`:
 // an instance keyed by an argument's storage holds it at `it`, which is neither the set's type nor
 // a member its type at the test, banked by the template's check, tests by value (T3.3,
-// `numLitByValueMembers`, `isObjTyAtOf`).
+// `numLitByValueMembers`, `isObjTyAtClosedOf`).
 function numLitDeclNever(isIx: i32, objIx: i32, fnIx: i32, chk: i32): boolean {
   const o = unwrapParen(objIx)
   const it = nodeTyAt(o, fnIx)
   if numLitByValueMembers(it, chk).length == 0 { return false }
-  const decl = isObjTyAtOf(isIx)
-  if decl < 0 || decl >= T.tys.length || tySame(decl, it) { return false }
-  if tyHasTyVar(decl) || tyHasHole(decl) { return false }
+  const decl = isObjTyAtClosedOf(isIx)
+  if decl < 0 || tySame(decl, it) { return false }
   for m in numLitByValueMembers(decl, chk) {
     if tySame(m, it) { return false }
   }
