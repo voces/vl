@@ -1207,8 +1207,9 @@ whether its calls return a value, as an annotated one keeps its type
 [types.md §T1.4](types.md#t1-4). This is the `let` exception to [T9.14](#t9-14)'s void case, and a
 seed rule like [T9.3](#t9-3)'s.
 - **Seeded with a value.** If every function the initialiser may hold returns a value, the binding
-  is seeded with a value. A write of a function that returns nothing is then refused at that
-  write.
+  is seeded with a value. A write of a function that returns nothing is then refused, at that
+  write, wherever a call may run it: a call through the binding, or a delivery of it into a
+  function type. A binding nothing calls or delivers keeps no value a caller reads.
 - **Seeded with nothing.** Otherwise the binding is seeded with nothing, and it takes a write of a
   function that returns a value. Its calls follow [T9.14](#t9-14)'s void case: each is a statement, whatever
   function runs, and reading a call's result is refused.
@@ -1251,11 +1252,9 @@ function pick(c: boolean) {
 pick(true)
 ```
 
-> Status: a write of a function that returns nothing into a binding seeded with a value is refused
-> only where the binding is called; an uncalled binding checks clean (D19145). The read refusal
-> names `void | i32`, a type [types.md §T1.4](types.md#t1-4) says does not exist, and the write
-> refusal says "must return one type", which a binding seeded with nothing does not require
-> (D19146).
+> Status: the read refusal names `void | i32`, a type [types.md §T1.4](types.md#t1-4) says does
+> not exist, and the write refusal says "must return one type", which a binding seeded with
+> nothing does not require (D19146).
 
 > Why: a call through the binding has one result for its callers. A binding seeded with a value
 > has callers that may read one, so a function that returns nothing cannot join it. A binding
