@@ -784,8 +784,10 @@ instance's (legacy below); its open work list is
   sees none of the flow in force there. The re-check's node records stay the frame's record, and
   its dead arms are the liveness (`elabDeadKs`). An operator's call (`[]`, `[]=`) is no unit, so its
   row is the re-check's. Both the re-check and the units bank hole pins; a unit's pin that binds
-  nothing the frame's pins do not already bind (a derived hole whose base is bound, or a repeat)
-  is dropped (`compiler/check_elab_cap.vl:elabHoleRowDedupSince`). Each is removed when the body re-check is deleted
+  nothing the frame's pins do not already bind is dropped: a repeat, or a derived hole its base
+  decides (an element, field, iteration, parameter or result) whose base is bound
+  (`compiler/check_elab_cap.vl:elabHoleRowDedupSince`). Removed when a key binds no derived hole
+  whose base it binds, the derivation evaluated from the base, in key canonicalisation. Each is removed when the body re-check is deleted
   (INST BANK, final step), whose condition-unit producer decides liveness and whose flow producer
   types those locals. A call whose result is a hole derived from its own result (`HD_RET`,
   `elabRetHoleRecGate`) and whose row is still open takes the re-check's row: its argument's copy
