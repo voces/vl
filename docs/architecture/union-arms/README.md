@@ -184,7 +184,7 @@ the rep, and several conversions between disciplines are missing.
 - Legacy: a value union's row is registered only where a collect site names it
   (`compiler/emit_collect.vl:collectU`: a declaration, an annotation, an inferred binding, return
   or join, an operator's or a call's minted union), and the union box is allocated only when a row
-  exists, so a box writer reached with none writes an unallocated index (D19061); removed when box
+  exists, so a box writer reached with none writes an unallocated index; removed when box
   allocation is keyed by type.
 - Legacy: the IR builder's direct-call fallback hands back the callee's result at its own rep,
   converting it only where the call is typed at a union the result is one member of

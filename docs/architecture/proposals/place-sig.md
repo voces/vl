@@ -226,12 +226,12 @@ producer, because a type-fitting set beside it for effects would be a second pro
    have ([types.md §T3.6](../../spec/types.md#t3-6) for numbers,
    [expressions.md §E13.2](../../spec/expressions.md#e13-2) for the rest): each member's result is
    a typed value, so a literal one member returns does not adopt another's type. Built: the
-   checker keeps typed numeric members apart at that join (`holeSetCallRetOf`, D18858), and a
+   checker keeps typed numeric members apart at that join (`holeSetCallRetOf`), and a
    member's result is converted to the join at the call, the caller-side form of "each member
    adapted to return the join" (`compiler/ir_build.vl`'s Call fallback, `irConvert`), its union
    registered so its boxes exist (`compiler/emit_collect.vl:collectU`). Left: a set the
-   literal-element join types (members with written parameter types, D19062, D19063), and a
-   member returning a nullable, where `holeSetCallRetOf` declines (D19064); a function-valued
+   literal-element join types (members with written parameter types), and a member returning a
+   nullable, where `holeSetCallRetOf` declines; a function-valued
    result is the set `setOf` gives the call's value place, so the set `holeSetCallRetOf` takes
    from `joinRetTys` (minted by `compiler/check_elab_cap.vl:elabFnJoinDeepTy` and
    `elabFnJoinMapTy`) is a co-producer, deleted at this read; the arm, literal-element and
