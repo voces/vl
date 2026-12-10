@@ -1,0 +1,61 @@
+// `inst_is.vl` — an `is` test's or a `match` type pattern's answer at an instance: the test's one
+// rule (`isTestedRtAt`, `isTestNeverAt`) over the template's pattern and the operand's type, both
+// at the key. Nothing re-checks the test per instance (inst, "Tests decided per instance").
+
+import { IsExpr, i32ToStr, nodeAt } from "./ast"
+import { isPatTyIxOf } from "./check_list_union"
+import {
+  isTestMeetOf,
+  isTestNeverAt,
+  isTestedRtAt,
+  isTestWideOperand,
+} from "./check_operators"
+import { TY_NEVER, tySame, tyToStr } from "./check_types"
+import { ekDecl, elabIsPatTyIn, elabIsTyIn, elabNodeTy, elabSubstOpen } from "./emit_elab"
+import { emitFail } from "./emit_bytes"
+import { nodeLineOf } from "./check_capture_loss"
+import { tyHasTyVar } from "./tyquery"
+
+// The type `is` test or `match` pattern `ix` resolves its pattern to at instance `k`: the
+// template's resolution under the key's substitution; -1 for none.
+export function instIsPatAt(ix: i32, k: i32): i32 {
+  const p = isPatTyIxOf(ix)
+  if p < 0 || k < 0 || !tyHasTyVar(p) { return p }
+  return elabSubstOpen(p, k)
+}
+
+// The type `is` test or `match` pattern `ix` tests at instance `k`: the test's rule over its
+// operand's type and its pattern at the key; -1 where either is unknown or the test is refused.
+export function instIsTestAt(ix: i32, k: i32): i32 {
+  const bank = elabIsTyIn(ix, k)
+  const ev = instIsTestEval(ix, k)
+  if bank >= 0 && (ev < 0 || !tySame(bank, ev)) {
+    emitFail("ISSHADOW tested L" + i32ToStr(nodeLineOf(ix)) + " bank=" + tyToStr(bank) + " eval=" + (if ev >= 0 { tyToStr(ev) } else { "-1" }))
+  }
+  if bank < 0 && ev >= 0 { emitFail("ISSHADOW extra L" + i32ToStr(nodeLineOf(ix))) }
+  return bank
+}
+
+export function instIsPatShadow(ix: i32, k: i32): i32 {
+  const bank = elabIsPatTyIn(ix, k)
+  const ev = instIsPatAt(ix, k)
+  if bank >= 0 && (ev < 0 || !tySame(bank, ev)) {
+    emitFail("ISSHADOW pat L" + i32ToStr(nodeLineOf(ix)) + " bank=" + tyToStr(bank) + " eval=" + (if ev >= 0 { tyToStr(ev) } else { "-1" }))
+  }
+  return bank
+}
+
+function instIsTestEval(ix: i32, k: i32): i32 {
+  if ix < 0 || k < 0 || k >= ekDecl.length { return -1 }
+  const n = nodeAt(ix)
+  if !(n is IsExpr) { return -1 }
+  const pat = instIsPatAt(ix, k)
+  const obj0 = elabNodeTy(n.isObj, k)
+  if pat < 0 || obj0 < 0 { return -1 }
+  const meet = isTestMeetOf(obj0, pat, n.isVariant)
+  const obj = isTestWideOperand(obj0, pat)
+  if obj < 0 { return -1 }
+  const d = ekDecl[k]
+  if isTestNeverAt(ix, n.isObj, obj, pat, d, k) { return TY_NEVER }
+  return isTestedRtAt(ix, n.isObj, obj, pat, meet, d, k)
+}
