@@ -1135,7 +1135,11 @@ binding read by name too: a call is typed by every write to its callee, not the 
 ([narrowing.md §N4.1](narrowing.md#n4-1) narrows what the callee reads as a value, not the set a
 call through it may run). The set may
 hold a function that never runs at that call: it widens the call's type, and if it cannot take the
-call's arguments the call is refused. It never leaves one out.
+call's arguments the call is refused. It never leaves one out. An `is` test on the callee
+narrows the set, for the calls it guards, to the functions that fit the tested type; a write does
+not ([narrowing.md §N4.1](narrowing.md#n4-1)). A write an imported function makes through a
+parameter counts, as part of that function's type from its own module
+([modules.md §M7.1](modules.md#m7-1)).
 
 ```vl
 function inc(a) { return a + 1 }

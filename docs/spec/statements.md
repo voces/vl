@@ -293,7 +293,8 @@ x = 2.5 // refused: `x`: expected i32, got 2.5 — … — `x` is an integer (fr
 
 <a id="s2-5"></a>**S2.5** A `let` initialised with a generic function, or with a lambda whose parameters
 are unannotated, keeps that generic type. Another generic function of the same shape may be
-assigned to it. A concrete function is refused, with a fix that annotates the binding.
+assigned to it. A concrete function is refused, with a fix that annotates the binding. A call
+through it is typed by [functions.md §T9.14](functions.md#t9-14).
 
 ```vl
 function inner<U>(u: U) { print(u) }
