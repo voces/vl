@@ -871,6 +871,17 @@ instance's (legacy below); its open work list is
   the key (`instTplClosedCopy`), not a fresh one, before the re-check is deleted. A read of a
   function value takes the re-check's type, because the key-only read answers the type and not
   which function is held; removed when the reader carries which function a value holds.
+- Liveness at a key (`instLiveBank`) has these gaps:
+  - A record `is` whose target widens an arm of the operand (N2.2) records its test as never
+    holding at the key and is not refused there. Removed when the instance's refusal is built.
+  - A verdict written by a check that a rollback undoes at the bracket's own quiet depth stays
+    written. Removed when the verdicts roll back with the checker's marks.
+  - A diagnostic anchored outside the declaration, such as a callee's or one with no anchor, is
+    graded by that anchor, not by the node of the declaration that raised it. Removed with per-instance
+    diagnostics from units (INST BANK).
+  - The emitter folds a test's answer at an instance from its own operand type
+    (`compiler/emit_plan_union.vl:monoStaticIsResult`), not from the verdict. Removed when it reads
+    the verdict.
 - A storage-keyed parameter's declaration node carries its declared type as its template, so
   substitution reads it as every instance's. Its read at an instance takes the record, else its
   key's storage entry where the record is missing or open
