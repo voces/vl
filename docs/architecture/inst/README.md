@@ -392,8 +392,9 @@ diagnostics, reported under the gate its re-check's are.
     leaves' boxes, however deep it is held in other literals. A value `if`, `match` or block that
     ends in such a literal records its own `ADOPT_HOLE` term and is stamped at the hole, so the
     instance decides it by the rule a closed destination uses: it is built at the record or list
-    its arms are adopted at, and the emitter reads that build type at the instance
-    (`compiler/emit_classify.vl:joinStampedContainerTy`).
+    its arms are adopted at, with every join on its spine, and the emitter reads that build type
+    at the instance (`compiler/emit_classify.vl:joinStampedContainerTy`), a list join's as its type
+    at every position (`compiler/ir_build.vl:exprTyOf`).
 - **Readers** (consume it):
   - `compiler/check_write_scan.vl:ikOwnBindings` (a type parameter, an un-annotated parameter or
     `ikResultAlloc`): `ikGeneric`, `ikSharesEncloser`, `ikUnbound`, `ikBindsNothing`,
@@ -516,6 +517,10 @@ instance's (legacy below); its open work list is
   the template (`compiler/check_assignable.vl:assignableExpr`), and writes made where stamps do
   not stand at the template (`stampsStand`). Removed by recording each such destination as a term
   unconditionally where stamps stand, as the store sites do.
+- A join of same-shape record literals delivered at a hole is fitted at its own record type at
+  the instance, not arm by arm, so where the closed record stores a field differently it is not
+  built there and emit has no conversion. Removed when an instance fits a join's hole term arm by
+  arm, as a join of differing arms already is.
 - `instBoxDeliveriesAt` has the key but no frame, so a join term there reads `elabNodeTy`,
   not `elabNodeTyAt`, and an argument's parameter is not read. Removed when arm-lead runs per
   emitted frame.

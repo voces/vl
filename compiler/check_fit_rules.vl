@@ -2018,33 +2018,41 @@ export function objShapeAdapterlessAt(
   shapeAdaptNestedCopySet(false)
   shapeAdaptMapSharedSet(false)
   shapeAdaptRecFieldSet(false)
-  // Each tail of a join of list literals is built at the destination, so is judged there.
-  const lits = joinListLitTails(srcExpr)
-  if lits.length > 0 {
-    for t in lits {
-      if objShapeAdapterlessAt(t, nodeTyIxOf(t), dst) { return true }
-    }
-    return false
-  }
   recordCopySafe(srcExpr, src, dst)
   if objShapeAdapterless(srcExpr, src, dst, 12, true) { return true }
   return listWidenWalk(srcExpr, src, dst, 12)
 }
 
-// The tails of value `if` or `match` `x` where each is a list literal; else empty.
-function joinListLitTails(x: i32): i32[] {
+// The value leaves of join `x` (an `if`, `match` or block) whose own type is a list, a nullable
+// list or a union of lists: each leaf is delivered at the destination, so is judged there (E13.2).
+function listJoinLeaves(x: i32): i32[] {
   const p = parenPeelIx(x)
-  if p < 0
-    || p >= P.nodes.length
-    || !(nodeAt(p) is IfStmt || nodeAt(p) is MatchExpr) {
+  if p < 0 || p >= P.nodes.length { return [] }
+  const n = nodeAt(p)
+  if !(n is IfStmt || n is MatchExpr || n is Block)
+    || !tyIsListJoin(nodeTyIxOf(p)) {
     return []
   }
-  const tails: i32[] = []
-  joinTailsOf(p, tails)
-  for t in tails {
-    if !(nodeAt(t) is ArrayLit) { return [] }
+  const out: i32[] = []
+  for l in valueTailLeaves(p) {
+    if l != p { out.push(l) }
   }
-  return tails
+  return out
+}
+
+// Whether `t` is a list, `null`, or a nullable or union whose members all are.
+function tyIsListJoin(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  const a = tyAt(t)
+  if a is TyArray { return true }
+  if a is TyNullable { return tyIsListJoin(a.nInner) }
+  if a is TyUnion {
+    for m in a.uMembers {
+      if m != TY_NULL && !tyIsListJoin(m) { return false }
+    }
+    return true
+  }
+  return false
 }
 
 // The values deliveries handed on, and the type each is handed on as, whose `copySafe` is asked
@@ -8308,6 +8316,15 @@ function objShapeAdapterless(
 ): boolean {
   if src < 0 || dst < 0 || depth <= 0 { return false }
   if src == dst { return false }
+  const jl = listJoinLeaves(srcExpr)
+  if jl.length > 0 {
+    for l in jl {
+      if objShapeAdapterless(l, nodeTyIxOf(l), dst, depth - 1, direct) {
+        return true
+      }
+    }
+    return false
+  }
   const s = tyAt(src)
   const d = tyAt(dst)
   // Nullable pairs peel exactly as `assignableGo`'s nullable arm does, and in its order.
@@ -11863,7 +11880,14 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
       }
       // A list join is stamped at the destination as delivered, whose `null` an arm may yield.
       if any != 0 && d is TyObj { repStamp(srcExpr, dtix) }
-      if any != 0 && d is TyArray { repStamp(srcExpr, dstTy) }
+      if any != 0 && d is TyArray {
+        // Each join on the spine yields the same value, so each is built there too.
+        const spine: i32[] = []
+        const leaves: i32[] = []
+        valueTailSplit(srcExpr, spine, leaves)
+        for j in spine { repStamp(j, dstTy) }
+        repStamp(srcExpr, dstTy)
+      }
       return any
     }
     // A call handing a literal back delivers it into a union destination; a fresh `Map()` or
