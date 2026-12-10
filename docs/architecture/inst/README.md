@@ -97,6 +97,12 @@ define an instance.
   forwarder) solves each entry its bindings lack at those bindings, as a call solves its copies
   (`compiler/inst_built_row.vl:instKeyAllocs`). A template type holding an allocation is no
   instance's answer, as one holding a type variable is not (`tplTyAnswers`): it is read at the key.
+- **An instance's calls are keyed by their own check at the key.** A call's row at key `k` is
+  the call check's at `k`, with every read of a binding on `k`'s chain answered at its declaring
+  frame's key (`elabTplTyAtIn`) without being walked; no unit reads another unit's check or the
+  body re-check (`compiler/inst_frame_keys.vl:instFrameCheck`). A unit is each outermost call
+  outside an arm dead at the key, and each open nested function holding a call, checked whole; a
+  closed nested function's calls are units of the frame.
 - **A union under substitution.** A union's join mark is written only by the join that formed
   it and records that join's rule (1 re-folds its members at each instance, 2 keeps them apart);
   a union no join formed, a declared type or its substitution, carries none. Substitution re-joins
@@ -261,6 +267,8 @@ diagnostics, reported under the gate its re-check's are.
     argument: `instArgBare`, gap below).
   - `compiler/check_calls.vl:settleHeldPins`: a call that holds a per-binding list for its type
     parameter binds that parameter to the list's slot variable, which each key answers.
+  - `compiler/inst_frame_keys.vl:instFrameCheck`: the one writer of an instance's call rows
+    (`elabCallIx`, `elabCbD`): its body's calls checked at the key, reads answered by key.
   - `compiler/check_assignable.vl:instTplClosedCopy`: a call's pinned copy at a re-check's key, read
     from `instAllocBound`'s copy by substitution.
   - `compiler/check_assignable.vl:instKeyEntryTy`: an entry's type at a re-check, the key's
@@ -319,7 +327,7 @@ diagnostics, reported under the gate its re-check's are.
     (`instCallReachFull`): a reach missing a member answers for that member alone. The
     elaboration reads it through `compiler/inst_call_reach_state.vl`'s hook. `elabCallKeyAt` is its singleton, which binds
     the variables that call seeds; `elabCallParamBoundTy` filters it by
-    declaration; `compiler/inst_delivered.vl:instDeliveredAt` and the call-result arm of `elabTplTyAt` read it agreed at position.
+    declaration; `compiler/inst_delivered.vl:instDeliveredAt` and the call-result arm of `elabTplTyAtIn` read it agreed at position.
   - `compiler/inst_ret_credits.vl:elabReturnCredits`: a lambda an open function's instance returns,
     keyed under that instance at the pins a call through the returned value gives its holes (the
     value read directly or through a binding nothing reassigns), at each instance of the function
@@ -389,7 +397,12 @@ diagnostics, reported under the gate its re-check's are.
     the closed destination keeps its own type), each field value at the hole's `HD_FLD` and each
     element at its `HD_ELEM`, to any depth (`litLeavesCtxAtHole`), and a hole callee's argument
     records its `HD_PARAM`; so one closed term at an instance decides both a literal's rep and its
-    leaves' boxes, however deep it is held in other literals (a join is the gap below).
+    leaves' boxes, however deep it is held in other literals. A value `if`, `match` or block that
+    ends in such a literal records its own `ADOPT_HOLE` term and is stamped at the hole, so the
+    instance decides it by the rule a closed destination uses: it is built at the record or list
+    its arms are adopted at, with every join on its spine, and the emitter reads that build type
+    at the instance (`compiler/emit_classify.vl:joinStampedContainerTy`), a list join's as its type
+    at every position (`compiler/ir_build.vl:exprTyOf`).
 - **Readers** (consume it):
   - `compiler/check_write_scan.vl:ikOwnBindings` (a type parameter, an un-annotated parameter or
     `ikResultAlloc`): `ikGeneric`, `ikSharesEncloser`, `ikUnbound`, `ikBindsNothing`,
@@ -495,9 +508,10 @@ frame holds, at the template's type or at another call's solution (except a copy
 as having no one answer, Status and gaps); a value boxed at an instance
 into a union other than the one its destination or join holds there; a literal built at the arm
 or destination the template's adoption chose where the instance's destination chooses another;
-and a call reaching an
+a call reaching an
 instance whose body does not check at its key running an unnamed `unreachable` instead of
-stopping on a message naming the instance.
+stopping on a message naming the instance; and an instance's call keyed at a binding another
+statement's check or the body walk's flow supplied, not the template at the key.
 
 ## Status and gaps
 
@@ -512,12 +526,14 @@ instance's (legacy below); its open work list is
   the template (`compiler/check_assignable.vl:assignableExpr`), and writes made where stamps do
   not stand at the template (`stampsStand`). Removed by recording each such destination as a term
   unconditionally where stamps stand, as the store sites do.
-- A value `if`, `match` or block delivered at a hole adopts only the literals it ends in
-  (`litLeavesCtxAtHole`), not the join, so the join is built at its own type while its arms are
-  built at the destination the hole closes to. Recording the delivered join's adoption at the hole
-  does not close it: the join's conversion at the instance is the gap, not its term. Removed when
-  a join delivered at a hole is built at the destination as a literal arm's join is at a closed
-  one.
+- A join of same-shape record literals delivered at a hole is fitted at its own record type at
+  the instance, not arm by arm, so where the closed record stores a field differently it is not
+  built there and emit has no conversion. Removed when an instance fits a join's hole term arm by
+  arm, as a join of differing arms already is.
+- A `??` is converted after its join, so its left join is stamped at the non-null destination
+  and a list join under it is not built where its arms are: `??` with a list join on its left at
+  a list of a union is refused at check or emit. Removed when `??` operands are built at the
+  destination, as the arms of an `if` or `match` are.
 - `instBoxDeliveriesAt` has the key but no frame, so a join term there reads `elabNodeTy`,
   not `elabNodeTyAt`, and an argument's parameter is not read. Removed when arm-lead runs per
   emitted frame.
@@ -672,6 +688,17 @@ instance's (legacy below); its open work list is
 - A call's pinned copy whose substitution at a re-check's key still holds a hole or a type variable
   (a pin from a nested lambda) is minted open at the re-check, and nothing pins it. Removed when the
   re-check's environment binds every hole the template's pin names.
+- A key minted with no call row is completed at its run's end with the entries its frame's own
+  steps leave unpinned (`instAllocSolvedAt` replays only those, so a callee body's pin or a
+  nested call's copy is not seen): each entry the run closes, an own one at its container's type
+  and a call's copy at the copy the run held, is bound on the key and the keys nested under it,
+  and the key is spelled by it (`compiler/inst_built_row.vl:instRunEntries`, run first by the
+  run-end adoption bank, `compiler/inst_adopt.vl:instAdoptBank`). An allocation a line-up marked at
+  any call (`instAllocCopies`, `adoptDisagree`) stays unbound. The completed spelling is written to
+  the key index from `inst_built_row.vl`, only where it is free; a key nested under k gains the
+  entries but keeps its old spelling, so a later call at its completed spelling mints a duplicate.
+  Removed, with the extra spelling and the completed bindings, when the key's solve is the call's
+  solve.
 - A key that lacks an entry leaves its slot variable unanswered to emit: a read held by a binding
   or a record and then delivered to a call (`const g = ret; app(g, h)`) has its copy bound open at
   a keyless call and defaulted before that delivery pins it, so the check refuses at the default's
@@ -703,7 +730,7 @@ instance's (legacy below); its open work list is
   the call's copy of a value-call's parameter is pinned by the result's writes.
 - A literal no item of which fixes its type (an empty list, or a list or record holding only such
   literals) is read at the arm of its delivered type that fits it ahead of its template type,
-  because the check closes the template at one call's pin (`compiler/emit_elab.vl:elabTplTyAt`).
+  because the check closes the template at one call's pin (`compiler/emit_elab.vl:elabTplTyAtIn`).
   Removed when such a literal, and a list or record holding only such literals, takes a per-call
   copy as an allocation does.
   `compiler/emit_elab.vl:elabArgTyAt` (through `elabLitArg` and `elabArgInner`) and
@@ -741,7 +768,7 @@ instance's (legacy below); its open work list is
   where the callee is in the frame's recursion group (`instGroupCall`); other moved rows dedup
   by holes, so two calls' equal-looking copies can merge. Removed when every moved row dedups by
   cell.
-- A node read (`elabTplTyAt`) substitutes with `elabSubstOpen`, without the off-chain test stamps
+- A node read (`elabTplTyAtIn`) substitutes with `elabSubstOpen`, without the off-chain test stamps
   apply (`instTyHoldsAlloc`), so a node holding an allocation of a frame off the key's chain reads
   at its default. Removed when the node read applies the same test.
 - A callee body not yet typed when another body first calls it gets no copy at that call. An
@@ -764,6 +791,16 @@ instance's (legacy below); its open work list is
 - An instance's test reads its operand's type at the key through `elabNodeTy`, the
   re-check's record, so its answer is the re-check's operand. Removed when that reader answers by
   substitution (I3's `elabNodeTys` bank step).
+- A call through a parameter a key binds to a function set (a mint fact,
+  `compiler/check_mint.vl:mintFactNote`) has no type at the instance by substitution: its template
+  is a hole the key binds open, and the members' agreed result is only in the fact, which
+  `elabNodeTy` does not read. Removed when the call's term is evaluated through the set's reach
+  from that fact.
+- The null test's re-read that the `??` and `?.` desugar mints (`compiler/emit_rewrite.vl:drwNarrowedClone`)
+  carries its source's storage and, as its arm, its own type, `nonNullTy` of the source's; over a
+  hole or a type variable that is the source's type itself, so at a key binding it nullable the
+  re-read reads with `null`. Removed when the desugar records the null test as the re-read's term
+  (over a hole, the `HD_GNOT` remainder).
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
   `==` or `!=` test, a `match` arm, a write's re-narrowing or a list-union rewrite types is read by
   substitution of its storage and its own type (over a hole, the `HD_GNOT` remainder) or, at a storage entry, at the
@@ -792,6 +829,25 @@ instance's (legacy below); its open work list is
   reports nothing, where a hole function's is the program's and is judged. Removed when a nested
   instance's key carries its encloser's bindings, and
   a declared generic's default key is the program's as a hole function's is.
+- An instance's frame check (`instFrameCheck`) still leans on the body re-check, which runs before
+  it in the same bracket. The units run in the checker state the re-check left (its pins and
+  adoptions). A local the frame or a closed function nested in it declares, a loop variable
+  included, reads the re-check's type, because the frame's later flow fixes it (a push into a list
+  a hole function returned). Diagnostics are the re-check's: a call checked away from its statement
+  sees none of the flow in force there. The re-check's node records stay the frame's record, and
+  its dead arms are the liveness (`elabDeadKs`). An operator's call (`[]`, `[]=`) is no unit, so its
+  row is the re-check's. Each of these is removed when the body re-check is deleted (INST BANK,
+  final step), whose condition-unit producer decides liveness and whose flow producer types those
+  locals. Both the re-check and the units bank hole pins; a unit's pin that binds nothing the
+  frame's pins do not already bind is dropped: a repeat, or a derived hole its base decides (an
+  element, field, iteration, parameter or result) whose base is bound
+  (`compiler/check_elab_cap.vl:elabHoleRowDedupSince`). Removed when a key binds no derived hole
+  whose base it binds, the derivation evaluated from the base, in key canonicalisation. A call whose result is a hole derived from its own result (`HD_RET`,
+  `elabRetHoleRecGate`) and whose row is still open takes the re-check's row: its argument's copy
+  is pinned only by a later use of the result. Removed when the unit's call reads the call's copy at
+  the key (`instTplClosedCopy`), not a fresh one, before the re-check is deleted. A read of a
+  function value takes the re-check's type, because the key-only read answers the type and not
+  which function is held; removed when the reader carries which function a value holds.
 - Legacy (master): the elaboration re-checks each instance's body and the reader prefers its
   record (`compiler/emit_elab.vl:elabNodeTy`); removed by INST I3, whose reader is on the
   integration branch. A literal's width is the template's under substitution, a derived hole
@@ -814,7 +870,7 @@ instance's (legacy below); its open work list is
   (`retTailPos`, `markValDiscard`, `spineAt`) the first check's does.
 - Legacy: an A-infer-null hole nothing filled keeps its template type `TY_OPEN | null`; the checker's
   answer, the `null` type, is only in its side list (`compiler/check_null_holes.vl:letNullHoleUnfilled`),
-  which the reader answers for the declaring `let` (`compiler/emit_elab.vl:elabTplTyAt`). A node of
+  which the reader answers for the declaring `let` (`compiler/emit_elab.vl:elabTplTyAtIn`). A node of
   another kind the hole types (a record field, a list element, a return) reads open. Removed when
   `flushNullHoles` closes the hole's own row to `null`, so every node it types reads that.
 - Legacy: an instance's re-check of a nested declaration declares what its body read where it is

@@ -2023,6 +2023,47 @@ export function objShapeAdapterlessAt(
   return listWidenWalk(srcExpr, src, dst, 12)
 }
 
+// The value leaves of join `x` (an `if`, `match` or block) whose own type is a list, a nullable
+// list or a union of lists: each leaf is delivered at the destination, so is judged there (E13.2).
+function listJoinLeaves(x: i32): i32[] {
+  const p = parenPeelIx(x)
+  if p < 0 || p >= P.nodes.length { return [] }
+  const n = nodeAt(p)
+  if !(n is IfStmt || n is MatchExpr || n is Block)
+    || !tyIsListJoin(nodeTyIxOf(p)) {
+    return []
+  }
+  const out: i32[] = []
+  for l in valueTailLeaves(p) {
+    if l != p { out.push(l) }
+  }
+  return out
+}
+
+// Whether `t` is a list, `null`, or a nullable or union whose members all are.
+function tyIsListJoin(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  const a = tyAt(t)
+  match a {
+    TyArray => {
+      return true
+    }
+    TyNullable => {
+      return tyIsListJoin(a.nInner)
+    }
+    TyUnion => {
+      for m in a.uMembers {
+        if m != TY_NULL && !tyIsListJoin(m) { return false }
+      }
+      return true
+    }
+    // no other type is a list or a join of lists
+    TyPrim | TyErr | TyObj | TyFunc | TyMap | TyVar | TyLit | TyNeg => {
+      return false
+    }
+  }
+}
+
 // The values deliveries handed on, and the type each is handed on as, whose `copySafe` is asked
 // once the check is done: the write scan it reads is complete only then.
 let copySafeAsked: i32[] = []
@@ -8284,6 +8325,15 @@ function objShapeAdapterless(
 ): boolean {
   if src < 0 || dst < 0 || depth <= 0 { return false }
   if src == dst { return false }
+  const jl = listJoinLeaves(srcExpr)
+  if jl.length > 0 {
+    for l in jl {
+      if objShapeAdapterless(l, nodeTyIxOf(l), dst, depth - 1, direct) {
+        return true
+      }
+    }
+    return false
+  }
   const s = tyAt(src)
   const d = tyAt(dst)
   // Nullable pairs peel exactly as `assignableGo`'s nullable arm does, and in its order.
@@ -10808,6 +10858,12 @@ function litLeavesCtxAtHole(ix: i32, h: i32) {
   if n is ObjLit || n is ArrayLit && n.arrElems.length > 0 {
     adoptEnter(ix, h, ADOPT_HOLE, repTemplateMuted)
     adoptLeave()
+  } else if (n is IfStmt || n is Block || n is MatchExpr) && joinEndsInLit(ix) {
+    // A join of literals is built where its arms are, as at a closed destination: the instance's
+    // evaluation decides it, so the template's stamp is the open hole.
+    adoptEnter(ix, h, ADOPT_HOLE, repTemplateMuted)
+    repStamp(ix, h)
+    adoptLeave()
   }
   if n is ObjLit {
     for fi in n.objFields {
@@ -10823,6 +10879,15 @@ function litLeavesCtxAtHole(ix: i32, h: i32) {
     }
   }
   return 0
+}
+
+// Whether a value leaf of join `ix` is a record or non-empty list literal.
+function joinEndsInLit(ix: i32): boolean {
+  for l in valueTailLeaves(ix) {
+    const n = nodeAt(l)
+    if n is ObjLit || n is ArrayLit && n.arrElems.length > 0 { return true }
+  }
+  return false
 }
 
 // `ctxTyStamp` for node `ix` alone.
@@ -11807,7 +11872,7 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
       return 0
     }
     // A value `if`, `match` or block delivers each arm's value to the same destination, and one
-    // whose arms took a record destination is built as that record too, not as their join (D15020).
+    // whose arms took a record or list destination is built as it too, not as their join (D15020).
     IfStmt | Block | MatchExpr => {
       // At a number its literal tails take the join's rule: all adopt, or none (D16374).
       if d is TyPrim {
@@ -11822,7 +11887,16 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
       for l in valueTailLeaves(srcExpr) {
         if l != srcExpr { any = any | recordRepTyAdopt(l, at) }
       }
+      // A list join is stamped at the destination as delivered, whose `null` an arm may yield.
       if any != 0 && d is TyObj { repStamp(srcExpr, dtix) }
+      if any != 0 && d is TyArray {
+        // Each join on the spine yields the same value, so each is built there too.
+        const spine: i32[] = []
+        const leaves: i32[] = []
+        valueTailSplit(srcExpr, spine, leaves)
+        for j in spine { repStamp(j, dstTy) }
+        repStamp(srcExpr, dstTy)
+      }
       return any
     }
     // A call handing a literal back delivers it into a union destination; a fresh `Map()` or

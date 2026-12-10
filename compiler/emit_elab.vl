@@ -68,6 +68,7 @@ import {
   elabReachResultHook,
   instCallByNameDecl,
   instCallReachReset,
+  instFrameCheckHook,
   instRepRowReach,
 } from "./inst_call_reach_state"
 import {
@@ -467,7 +468,6 @@ import {
   recCopyTyOf,
 } from "./check_core_state"
 import { fnEscapes, srcDeclOf } from "./check_lam_chain"
-import { adoptRetLits } from "./check_inferred_return"
 import {
   assignable,
   bindGenWalk,
@@ -564,6 +564,7 @@ import {
   tyHasHole,
   tyHasInferHole,
   tyHasLitLeaf,
+  tyIsFuncArena,
   tyIsLitUnion,
   tyKeyOf,
   tyMayHoldFn,
@@ -616,7 +617,7 @@ export let ekNames: string[][] = []
 export let ekTys: i32[][] = []
 // Declaration → its instances, oldest first.
 export let ekByDecl: {[i32]: i32[]} = Map()
-let ekIndex: {[string]: i32} = Map()
+export let ekIndex: {[string]: i32} = Map()
 // Instance → the wider result a delivery builds it returning, where it has one.
 let ekRetWide: {[i32]: i32} = Map()
 // "parent^decl" → the instances of `decl` under that parent.
@@ -708,7 +709,7 @@ export function elabKeyStrs(): string[] {
   return out
 }
 
-function elabKeyOf(decl: i32, names: string[], tys: i32[]): string {
+export function elabKeyOf(decl: i32, names: string[], tys: i32[]): string {
   // Sorted by name, so two calls binding the same names in another order share a key; a body
   // testing a type parameter spells each binding exactly, a set apart from its map (D2684).
   const exact = elabTestsTyVar(decl)
@@ -4554,11 +4555,7 @@ function elabCallDemand(ix: i32): i32 {
   const d = elabCallD[c]
   const cn: string[] = []
   const ct0: i32[] = []
-  if !elabSelfRow(k, ix, d, cn, ct0) {
-    for x in elabCallN[c] { cn.push(x) }
-    for x in elabCallT[c] { ct0.push(x) }
-  }
-  instMakerKeyHook(ix, k)
+  elabCallRowInto(k, c, cn, ct0)
   const ct = elabSetArgBind(ix, cn, ct0, k)
   const plainRoot = cn.length == 0 && elabBindsNothing(d)
   if plainRoot || !tysClosed(ct) || elabParentFor(d, k) == 0 - 2 { return -1 }
@@ -4720,12 +4717,11 @@ function elabOneAt(k: i32) {
     elabNamesFirst(names),
     elabTysFirst(names, tys),
   )
-  // The instance's return literals, and the generic functions it returns, are built at its closed
-  // result type.
-  if sv != null && ret != TY_ERR {
-    adoptRetLits(dn, ret)
-    fvaRetRowsNote(dn.fnBody, ret)
-  }
+  // The generic functions the instance returns are built at its closed result type; its returned
+  // literals are the template's adoption terms at the key (`ADOPT_RET`).
+  if sv != null && ret != TY_ERR { fvaRetRowsNote(dn.fnBody, ret) }
+  // The body's calls by name are keyed by their own check at the key, not the body's.
+  if sv != null { instFrameCheckHook(k, decl) }
   const kc = elabKeyCalls[k] ?? []
   elabCapEnd(ed0, if kc.length > 0 { kc[0] } else { -1 })
   elabReadRowsStamp(k)
@@ -4799,11 +4795,7 @@ function elabOneAt(k: i32) {
   while c < elabCallIx.length {
     const cn: string[] = []
     const ct0: i32[] = []
-    if !elabSelfRow(k, elabCallIx[c], elabCallD[c], cn, ct0) {
-      for x in elabCallN[c] { cn.push(x) }
-      for x in elabCallT[c] { ct0.push(x) }
-    }
-    instMakerKeyHook(elabCallIx[c], k)
+    elabCallRowInto(k, c, cn, ct0)
     // An instance's call binds a tagged set or a primed stub as a root call does.
     const ct = elabSetArgBind(elabCallIx[c], cn, ct0, k)
     // A plain function's call binds nothing unless a storage entry keys it: the root's own.
@@ -5025,7 +5017,7 @@ function elabSetCallRows(
         elabValCallSetSolvedIn(m, ats, mn, mt)
       }
       const mk = elabEnqueue(m, mn, mt, from, mt)
-      elabReachNote(from, mk, -1)
+      elabReachNote(from, mk, ix)
       elabValCallNote(from, ix, mk)
       if !storedRead {
         stored = elabCalleeStoredValues(cn.callFn)
@@ -5555,6 +5547,15 @@ function elabValueRowsAtParams(p: i32, pts: i32[], from: i32) {
     }
   }
   return 0
+}
+
+// Row `c` of the instance's calls at key `k` into `cn`/`ct0`: a call on the key's chain at its
+// arguments' types there (`elabSelfRow`), else the row recorded; its maker's keys noted.
+function elabCallRowInto(k: i32, c: i32, cn: string[], ct0: i32[]) {
+  if !elabSelfRow(k, elabCallIx[c], elabCallD[c], cn, ct0) {
+    for x, i in elabCallN[c] { cn.push(x); ct0.push(elabCallT[c][i]) }
+  }
+  return instMakerKeyHook(elabCallIx[c], k)
 }
 
 // The binding of call `ix` to `d`, a declaration on instance `k`'s chain or in a frame group with
@@ -12447,7 +12448,7 @@ function elabMintRetsAt(ds: i32[], wp: i32[], inst: i32): MintTys {
 }
 
 // Notes the fact for call `ix` in instance `k` through set `set` with member results `rets`: its
-// row (marked a holder's when `holder`), the call's type where the members agree, and the instance.
+// row (marked a holder's when `holder`) and the instance.
 function elabMintNoteAt(
   sc: i32,
   ix: i32,
@@ -12461,7 +12462,6 @@ function elabMintNoteAt(
   } else {
     mintFactNote(sc, ix, set, rets.tys)
   }
-  if !rets.split { elabNodeTyFill(ix, k, rets.tys[0]) }
   const at = elabMintCalls[ix] ?? []
   at.push(k)
   elabMintCalls[ix] = at
@@ -12831,8 +12831,8 @@ function elabCapCallFnTy(c: i32): i32 {
   return if ft >= 0 && elabTyClosed(ft) && !tyHasInferHole(ft) { ft } else { -1 }
 }
 
-// Records `t` as call `ix`'s type at instance `k` where the re-check left it open: a callee whose
-// type is a type parameter bound to the set types no result of its own.
+// Records `t` as node `ix`'s type at instance `k` where the re-check left it open: a parameter a
+// storage entry keys.
 function elabNodeTyFill(ix: i32, k: i32, t: i32) {
   if ix < 0 || ix >= elabGenTy.length || t < 0 || !elabTyClosed(t) { return 0 }
   const ps = elabNodeTys[ix] ?? []
@@ -14363,17 +14363,11 @@ export function elabArgBundleKindProbe(): i32 {
   let clos = 0
   let recs = 0
   for rep in erArgRep {
-    if elabRepIsFunc(rep) { clos = clos + 1 }
+    if tyIsFuncArena(rep) { clos = clos + 1 }
     const fs = elabRecFieldTys(rep)
     if fs.length >= 2 && elabPinIsBundleOf(rep, fs) { recs = recs + 1 }
   }
   return clos * 1000 + recs
-}
-
-// Whether `rep` is a function type.
-function elabRepIsFunc(rep: i32): boolean {
-  const t = if rep >= 0 && rep < T.tys.length { tyAt(rep) } else { null }
-  return t is TyFunc
 }
 
 // The field types of record `rep`, in order; none where it is no record.
@@ -20067,7 +20061,7 @@ export function luOvTyOf(ix: i32): i32 {
 // elaboration took) under that instance's binding, or the template's own type at the root; -1
 // where that does not close. A missing template fact reads -1, never another source's answer.
 export function elabNodeTyAt(ix: i32, fnIx: i32): i32 {
-  const t = elabTplTyAt(ix, fnIx)
+  const t = elabTplTyAtIn(ix, elabFrameKeyOf(fnIx))
   if elabReadHookOn { elabReadHook(ix, fnIx, elabFrameKeyOf(fnIx), t) }
   return t
 }
@@ -20115,7 +20109,7 @@ function elabRecordDecides(ix: i32, t: i32): boolean {
 }
 
 // Whether `t` is a hole derived from a call's result. The bound guards a malformed row.
-function elabRetHoleRecGate(t: i32): boolean {
+export function elabRetHoleRecGate(t: i32): boolean {
   let r = hdRowOf(t)
   let n = 0
   while r >= 0 && n < 16 {
@@ -20132,10 +20126,6 @@ export function elabFrameKeyOf(fnIx: i32): i32 {
   if fnIx < 0 { return -1 }
   const now = nodeTyInstOf(fnIx)
   return if now != -2 { now } else { elabKeyAt(fnIx) }
-}
-
-export function elabTplTyAt(ix: i32, fnIx: i32): i32 {
-  return elabTplTyAtIn(ix, elabFrameKeyOf(fnIx))
 }
 
 // Node `ix`'s type at instance `k` (-1 the root): the template's term evaluated at the key alone,
@@ -20515,7 +20505,9 @@ function elabRepBindAt(d: i32, k: i32, gen: i32): i32 {
   }
   const dd = nodeAt(d)
   const g = elabTplTyOf(d)
-  const ini = if dd is LetDecl && dd.letType < 0 && k >= 0 && (gen < 0 || gen == g) { dd.letInit } else { -1 }
+  // A binding something reassigns is not stored at its initializer.
+  const once = dd is LetDecl && (dd.letKw == "const" || !cwDeclAssigned(d))
+  const ini = if once && dd is LetDecl && dd.letType < 0 && k >= 0 && (gen < 0 || gen == g) { dd.letInit } else { -1 }
   if ini < 0 || !elabTyClosed(g) || tyHasHole(g) { return -1 }
   const bi = elabRepReadTy(ini, elabTplTyOf(ini), k)
   return if bi >= 0 && bi != g && elabTyClosed(bi) && elabRepHolds(g, -1, bi) { bi } else { -1 }
@@ -23456,29 +23448,6 @@ export function elabFnUnionArmAt(ix: i32, fnIx: i32, slot: i32): i32 {
 // the template's.
 export const ELAB_TPL_NARROW_MSG = "emitProgram: a read inside an instance has no record of its own, so its narrowing would be the template's"
 
-// Gives the null test's re-read `to` of the read `from` each instance's type of `from` less `null`.
-// Its narrowing is a term over `from`'s (`nodeSrcOf`), so only the type is carried.
-export function elabNonNullCarry(from: i32, to: i32) {
-  const src = if elabNodeTys.has(from) { from } else { nodeSrcOf(from) }
-  if src < 0 || !elabNodeTys.has(src) { return 0 }
-  const ps = elabNodeTys[src] ?? []
-  const tys = elabNodeTys[to] ?? []
-  let i = 0
-  while i + 1 < ps.length {
-    const k = ps[i]
-    const t = ps[i + 1]
-    i = i + 2
-    if t < 0 { continue }
-    tys.push(k)
-    tys.push(nonNullTy(t))
-  }
-  if tys.length > 0 {
-    elabNodeTys[to] = tys
-    elabRowNote(elabTyRowCol, to)
-  }
-  return 0
-}
-
 // The arm `elabNarrowTermIn` last answered a narrowed read at, or -1.
 export let elabNarrowTermArm = -1
 
@@ -24491,17 +24460,22 @@ function eplEdgeTy(src: i32, dst: i32, t0: i32) {
   eplEdgeTyAt(src, dst, t0, -1)
 }
 
-// `eplEdgeTy` for an edge drawn from read `val` (-1 for none).
-function eplEdgeTyAt(src: i32, dst: i32, t0: i32, val: i32) {
-  if src < 0 || dst < 0 { return 0 }
+// The type an edge from read `val` (-1 for none) of checked type `t0` carries in the instance
+// being drawn: a value the check left open takes its type there.
+function eplEdgeValTy(t0: i32, val: i32): i32 {
   const t1 = if t0 >= 0 && t0 < T.tys.length { nonNullTy(t0) } else { -1 }
-  // A value the check left open takes its type in the instance being drawn.
   const open = t1 >= 0
     && t1 < T.tys.length
     && (tyAt(t1) is TyVar || tyHoldsHole(t1))
   const ti = if open && val >= 0 && EPL.k >= 0 { elabNodeTy(val, EPL.k) } else { -1 }
-  const t = if ti >= 0 && ti < T.tys.length { nonNullTy(ti) } else { t1 }
-  if t >= 0 && t < T.tys.length && tyAt(t) is TyFunc {
+  return if ti >= 0 && ti < T.tys.length { nonNullTy(ti) } else { t1 }
+}
+
+// `eplEdgeTy` for an edge drawn from read `val` (-1 for none).
+function eplEdgeTyAt(src: i32, dst: i32, t0: i32, val: i32) {
+  if src < 0 || dst < 0 { return 0 }
+  const t = eplEdgeValTy(t0, val)
+  if tyIsFuncArena(t) {
     EPL.flowSrc.push(src)
     EPL.flowDst.push(dst)
     EPL.flowVal.push(val)
@@ -24924,10 +24898,12 @@ function eplEdgeAt(u: i32) {
         eplEdge(eplPlaceOf(u, 0), eplChild(eplRoot(up), "e"), u)
       } else if k == CW_UP_FIELD {
         const fi = nodeAt(cwIxUpAux[u])
-        // A field the program re-points holds what its assignments write, not its literal's value.
+        // A field the program re-points shares no container with its literal's value; a function
+        // value is still copied in, since a copy only adds members and calls (D19141).
         if (
           fi is FieldInit
-          && !EPL.repointed.has(eplLitHolderKey(up, fi.fiName))
+          && (!EPL.repointed.has(eplLitHolderKey(up, fi.fiName))
+            || tyIsFuncArena(eplEdgeValTy(nodeTyIxOf(u), u)))
         ) {
           eplEdge(eplPlaceOf(u, 0), eplChild(eplRoot(up), "f." + fi.fiName), u)
         }
