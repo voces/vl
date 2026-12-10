@@ -4,6 +4,7 @@
 // binding replaces is never read at its default. The elaboration asks through the hooks in
 // `inst_built_row_state.vl`, which `instBuiltRowInstall` sets before each run.
 
+import { inferCycleShared } from "./check_infer_groups"
 import { instAllocSolvedAt, instChainAllocEntries } from "./check_assignable"
 import { callBindAllocsInto } from "./check_bind_rows"
 import {
@@ -57,10 +58,10 @@ export function instBuiltRowInstall() {
   return 0
 }
 
-// Hole-pin row `r`, completed with the allocation entries the instance it keys binds: those its
-// call's row binds (`callBindAllocsInto`), read in the row's frame; for a row of a declaration on
-// its frame's chain, that frame's own, as a call on the chain binds them (`instChainAllocEntries`).
-// A name the row binds, or an entry that does not close in the frame, is left. Answers `r`.
+// Hole-pin row `r`, completed with the allocation entries the instance it keys binds: its call's
+// row's (`callBindAllocsInto`), read in the row's frame; for a declaration on the frame's chain or
+// in a frame group with one there, that frame's own (`instChainAllocEntries`). A name the row
+// binds, or an entry that does not close in the frame, is left. Answers `r`.
 function instHoleRowComplete(r: i32): i32 {
   if r >= elabHoleRowDecl.length { return r }
   const d = elabHoleRowDecl[r]
@@ -72,7 +73,14 @@ function instHoleRowComplete(r: i32): i32 {
     callBindAllocsInto(pc, nm, ty)
   } else if from >= 0 && from < ekDecl.length && instFrameOnChain(d, from) {
     let kk = from
-    while kk >= 0 && kk < ekDecl.length && ekDecl[kk] != d { kk = ekParent[kk] }
+    while (
+      kk >= 0
+      && kk < ekDecl.length
+      && ekDecl[kk] != d
+      && !inferCycleShared(ekDecl[kk], d)
+    ) {
+      kk = ekParent[kk]
+    }
     if kk >= 0 && kk < ekDecl.length {
       instChainAllocEntries(ekNames[kk], ekTys[kk], nm, ty)
     }
@@ -215,13 +223,14 @@ function instAllocsWalk(t: i32, k: i32, off: i32[], find: boolean): boolean {
   return false
 }
 
-// Whether declaration `fn`, or one enclosing it, is the declaration of `k` or of a key on its chain.
+// Whether declaration `fn`, or one enclosing it, is the declaration of `k` or of a key on its chain,
+// or shares a frame group with one (`inferCycleShared`).
 function instFrameOnChain(fn: i32, k: i32): boolean {
   let kk = k
   while kk >= 0 && kk < ekDecl.length {
     let e = fn
     while e >= 0 {
-      if e == ekDecl[kk] { return true }
+      if e == ekDecl[kk] || inferCycleShared(e, ekDecl[kk]) { return true }
       e = cwEnclosingFnOf(e)
     }
     kk = ekParent[kk]
