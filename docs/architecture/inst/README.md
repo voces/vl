@@ -90,8 +90,14 @@ define an instance.
   where neither closes (`instFreshOf`). An instance's spelling, which mono's typed-key reuse
   compares (`elabInstSpelling`), keeps every allocation entry its key keeps (`elabCanon`): a
   declaration reads each entry its frame or a frame nested in it allocates (`allocEntryIn`). A function read
-  by name as a call's argument takes a copy, which its delivery to the hole calling it pins, and
-  that call binds the hole to the read's type at its copy. A key a call reaches binds that call's
+  as a value takes a copy. A value delivered to a call's argument is the read whose copy its type
+  holds, whatever holds it (a name, a binding, a field), so a solve through it builds at that
+  read's copies (`compiler/check_assignable.vl:instCallValueCopies`). Its delivery to a hole the
+  callee calls is a call of that read's declaration at each instance those calls ask for
+  (`compiler/check_calls.vl:judgeFnArgHoleCalls`), an instance still open at the caller's own
+  holes included: that call is solved hole to hole as a direct call in the caller's template is,
+  so the caller's key solve replays its constraints and binds the read's copy. That call binds
+  the hole to the read's type at its copy. A key a call reaches binds that call's
   row, allocation entries included, whichever row keys it. A key minted with no call row and off
   the frame's chain (a function read as a value, then called through a record field or a
   forwarder) solves each entry its bindings lack at those bindings, as a call solves its copies
@@ -106,9 +112,10 @@ define an instance.
   substitution writes, stays apart under either rule (`compiler/check_relate_core.vl:substLeavesOpen`);
   a hole member stays apart under rule 2 and re-folds under rule 1, where the instance pins it.
 - **The node types.** The template is checked once. Every node's type at an instance is its
-  template type under the key's substitution. A template type holding an allocation whose
-  substitution holds none is that type even where a function value's own hole stays open, which
-  no key binds and the root leaves open alike (`compiler/emit_elab.vl:elabTplTyAtIn`). A variable in a node's template type is bound by the
+  template type under the key's substitution. Under a key, a node's substituted type is its answer
+  when it holds no allocation part and every variable it still holds is a hole of a function value
+  no key on the chain binds, which the root leaves open alike
+  (`compiler/emit_elab.vl:elabOpenOffChain`). A variable in a node's template type is bound by the
   key of the instantiation that seeded it, innermost first: a call's argument and the callee value
   it reads take the variables that call instantiates from the instance it reaches, and the
   enclosing frame's key binds what remains. A variable the frame's key chain already binds stays
@@ -491,7 +498,8 @@ instance as the numeric or structural join of its substituted members; a lambda 
 hands back, called or handed on, typed at the template's or another instance's signature; a call
 read at its template's closed result where the instance it reaches is built to return another
 type; a container a callee allocates, read through a caller, or through a function value its
-frame holds, at the template's type or at another call's solution (except a copy the call marks
+frame holds, at the template's type or at another call's solution, or defaulted before the
+delivery of that function value that pins it, whatever holds the value (except a copy the call marks
 as having no one answer, Status and gaps); a value boxed at an instance
 into a union other than the one its destination or join holds there; a literal built at the arm
 or destination the template's adoption chose where the instance's destination chooses another;
@@ -672,14 +680,18 @@ instance's (legacy below); its open work list is
 - A call's pinned copy whose substitution at a re-check's key still holds a hole or a type variable
   (a pin from a nested lambda) is minted open at the re-check, and nothing pins it. Removed when the
   re-check's environment binds every hole the template's pin names.
-- A key that lacks an entry leaves its slot variable unanswered to emit: a read held by a binding
-  or a record and then delivered to a call (`const g = ret; app(g, h)`) has its copy bound open at
-  a keyless call and defaulted before that delivery pins it, so the check refuses at the default's
-  type. The node read under a key answers the substituted type only where the template
-  held an allocation (`tyHoldsAllocPart`); a frame type variable beside a function value's own hole
-  (`{ f: (h) => m }`) is still refused. Removed when the key solve replays every call and delivery
-  through a binding as the call it is, so the key binds each entry it reaches and the node read
-  needs no allocation test.
+- A function value delivered through a binding to a hole the callee calls, in a frame with an
+  instance per binding (`const g = ret; app(g, h)` in `site(h)`), is keyed at the check but its
+  callee's instance is not: the elaboration gives the call no key where an argument holds a
+  tagged set (`elabDemandFrom`), so the callee's body is built at a slot no demand keyed and
+  refuses (`tag dispatch result rep`), as the direct spelling `app(ret, h)` does there. Removed
+  when the delivery of a function value to a hole parameter at a template frame's key is keyed.
+- The open instances a delivered value's call replays are those whose arguments the callee hands
+  on as they are; a hole the callee wraps in a lambda (`f((a, m) => h(a, m))`), hands to a
+  forwarder in a template frame (`app2(g, h)` calling `app(f, h)`), or a value held in a list
+  element (`[ret][0]`) is not replayed, so the key leaves the read's copy open and the default
+  refuses at the check. Removed when the replay follows the hole through the callee's own calls
+  and holders (`holeBindForward`) as the concrete instances do.
 - A builtin `.map`/`.filter` whose un-annotated lambda's parameter still reads its own hole or a
   slot variable, over a call's or read's copy of a per-binding allocation or a list whose element
   is a slot variable, is refused at check
