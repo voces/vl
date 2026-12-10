@@ -21,7 +21,8 @@ refused at check wherever `T` names no member of the operand's flow type and som
 it, not kept apart by a brand, is in `T`'s set only by a field test or is narrower than a record of
 `T` (N2.2, E8.6); an open `T` is decided at each instance. Membership by a field test is answered
 only where this admits the test: a named member (pending the owner's ruling), or a hole or
-type-parameter operand.
+type-parameter operand. The scope is record targets by choice: a list or map element test and a
+literal set over a scalar are pending the owner's ruling and answer by their contents.
 
 **Invariant (brands).** For every operand member and tested type whose nominal brands differ at a
 position both share, `x is T` answers false for that member, at an instance as where written
@@ -34,7 +35,7 @@ narrowing that lets a place do what its own type forbids, such as a write throug
 value that crosses a brand through `is` at an instance, where the written-out test refuses it.
 A test or cast that answers a record target by its fields' values, or widens a narrower record,
 where the target is not a known arm (partial: an `is` over a hole or type parameter is not refused
-at its instance).
+at its instance, nor a `match` over a flow-narrowed scrutinee).
 
 ## Interface
 
@@ -153,6 +154,10 @@ the same rows. A template and each instance over a box answer alike.
   answer (`tyTestMeet` and `pinPartFitArm` decline the mix), so `match A` over it is refused at
   check, `as A` is refused, and a hole instance reading one of `A`'s fields there is refused at
   emit; a closed operand's `is A` is refused by the known-arm invariant;
+- a `match` over a flow-narrowed scrutinee reads its declared type
+  (`compiler/check_match.vl:matchTypePatCover`), so a pattern named there but not in the flow type
+  answers by a field test where `is` and `as` refuse; it goes when `match` asks `knownArmRefused` of
+  the flow type;
 - the known-arm refusal reads the operand at the template, so over a hole or a type parameter
   `is A` is not refused at an instance whose operand holds a member in `A` only by a field test
   and answers by that test, narrowing through `pinPartFitArm` (the pin's then-face and
