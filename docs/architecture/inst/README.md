@@ -99,7 +99,13 @@ define an instance.
   the binding all the same. A read an `is` test narrows records that test: at an instance
   it is the checker's then-arm decision (`isThenCase`) applied to the instance's type of the test's
   operand and the test substituted, so an enclosing test on the same place narrows first; its
-  storage there is the storage substituted (or the storage entry's binding). A node's
+  storage there is the storage substituted (or the storage entry's binding). A read with no
+  recorded test is narrowed at an instance where its own type there differs from its storage
+  there: the template's storage substituted, for a field or element read the template leaves open
+  the slot of its object's read, and for a name read the template leaves at its storage the
+  binding's type; a template answer over no variable or hole is every instance's, and an
+  unwritten list's vacuous pass reads the list at its row
+  (`compiler/emit_elab.vl:elabNarrowTermIn`). Nothing records a narrowing per instance. A node's
   template type is the column the elaboration took, or the type a pass rewrote it to since; a
   node minted with no template carries the type its minting gave it. Where the frame leaves a
   node open, what seeded its variables there binds them: an un-annotated binding nothing reassigns,
@@ -260,10 +266,9 @@ diagnostics, reported under the gate its re-check's are.
     `compiler/check_narrow_flow.vl:isThenCase`, the then-arm decision the checker's flow and the
     instance share: a narrowed read's term.
   - `compiler/emit_elab.vl:elabIsReadAt`: a narrowed read's arm and storage at an instance; read by
-    `elabNodeTyAt`,
-    `compiler/emit_local_scope.vl:narrowedArmTyAt` (not yet `readNarrowedStoreAt` or
-    `narrowedStructArmVi`, gap below), and graded by the census
-    (`compiler/inst_ty_census.vl:tcGrade`).
+    `elabNodeTyAt` and, through `compiler/emit_elab.vl:elabNarrowTermIn`, by `readNarrowedStoreAt`,
+    `compiler/emit_local_scope.vl:narrowedArmTyAt`, `narrowedStructArmVi` and mono's walk
+    (`elabWalkNarrowedTy`), and graded by the census (`compiler/inst_ty_census.vl:tcGrade`).
   - `compiler/check_elab_cap.vl:isTestedTyRecord`: a test decided per instance, for an `is` and
     a `match` type arm, flagging its declaration and recording the tested type as written.
 - **Readers** (consume it):
@@ -486,18 +491,11 @@ instance's (legacy below); its open work list is
   call's key substitutes its enclosing instance's allocation entries.
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
   `==` or `!=` test, a `match` arm, a write's re-narrowing or a list-union rewrite types is read by
-  substitution of its arm (over a hole, the `HD_GNOT` remainder) or, at a storage entry, at the
+  substitution of its storage and its own type (over a hole, the `HD_GNOT` remainder) or, at a storage entry, at the
   meet of the binding and the arm (`elabRepReadTy`); where the instance narrows otherwise, the
   read is open or differs (census group C7). A test whose operand an instance types with no fact
   (an `else` remainder) takes the read's storage. Removed when each narrowing records its term as
   the `is` test does.
-- `narrowedArmTyAt` falls back to the elaboration's re-check bank (`elabNarrowArmAt`) for a read
-  with no recorded test; removed with the previous gap. `readNarrowedStoreAt` and
-  `compiler/emit_local_scope.vl:narrowedStructArmVi` still read the bank (`elabNarrowedFromAt`) for
-  every read: over a `const` bound to a field of a hole (`const h = z.h; if h is A { h.v }`) and
-  over a union holding a function arm (`a is (x: i32) => i32`), the bank records the read
-  unnarrowed where `elabIsReadAt` gives the arm out of the union, and reading the latter refuses the
-  read. Removed when the two agree.
 - An unwritten list's vacuous pass of a list test (`isThenCase`'s open row) reads the template's
   arm, not the list's own row: a `for`'s variable over the read keeps the template's element
   type (an element or field read follows the read), and only the read itself would move. A slot
