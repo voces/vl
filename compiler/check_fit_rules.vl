@@ -161,9 +161,7 @@ import { tyFnHoldsThenFace } from "./check_hole_pins"
 import { wsNoteSlotAt } from "./check_width"
 import {
   coerceRecordOpen,
-  elabCapCtx,
   elabCapLive,
-  elabCapNumPair,
   elabCapRep,
   elabCapTy,
   elabFnFieldWidenedAny,
@@ -10746,10 +10744,7 @@ function ctxTyStampOne(ix: i32, t: i32): i32 {
   if isBox || openBox { boxExitsStamp(ix, t) }
   atomSrcStamp(ix)
   numPairStamp(ix, t)
-  if live {
-    elabCapCtx[ix] = t
-    return 1
-  }
+  if live { return 1 }
   while nodeCtxTyIx.length <= ix { nodeCtxTyIx.push(-1) }
   nodeCtxTyIx[ix] = t
   if boxWriteSrc >= 0 && (openBox || isBox && boxTyOpen(t)) {
@@ -10830,37 +10825,28 @@ function numKindOfTy(t: i32): i32 {
   return 0
 }
 
-// Records the numeric pair node `ix` is delivered at, where destination `t` is a wide number
-// (`i64`, `f64`, `f32`): `src * 8 + dst` of their `numKindOfTy`. Only a converting pair is stored;
-// an identity pair is the ctx record's, so it is stored only over a pair that record cannot rebuild.
-// Runs before the ctx write, so the ctx it reads is the previous stamp's. The final check's write stands.
+// Records at the template the numeric pair node `ix` is delivered at, where `t` is a wide number:
+// `src * 8 + dst` of their `numKindOfTy`. Only a converting pair is stored, an identity pair only
+// over one the ctx record cannot rebuild. Runs before the ctx write, so the ctx it reads is the
+// previous stamp's; the final check's write stands. An instance's pair is the site's widening.
 function numPairStamp(ix: i32, t: i32): i32 {
-  const live = elabCapLive()
-  const has = if live { elabCapNumPair.has(ix) } else { nodeNumPair.has(ix) }
+  if elabCapLive() { return 0 }
+  const has = nodeNumPair.has(ix)
   const dk = numKindOfTy(t)
   if dk < 3 || dk > 5 {
     // A number boxed into a union is boxed at the arm that holds it (`numUnionPairOf`).
-    const uk = numUnionPairOf(
-      if live { elabCapTy[ix] ?? nodeTyIxOf(ix) } else { nodeTyIxOf(ix) },
-      t,
-    )
+    const uk = numUnionPairOf(nodeTyIxOf(ix), t)
     if uk > 0 { return numCodeStamp(ix, uk) }
     // A later non-wide stamp would hide an identity pair the previous wide ctx implied.
     if has { return 0 }
-    const prev = if live { elabCapCtx[ix] ?? -1 } else { nodeCtxTyIxOf(ix) }
-    const pk = numKindOfTy(prev)
+    const pk = numKindOfTy(nodeCtxTyIxOf(ix))
     if pk < 3 || pk > 5 { return 0 }
-    if live { elabCapNumPair[ix] = pk * 9 } else { nodeNumPair[ix] = pk * 9 }
+    nodeNumPair[ix] = pk * 9
     return 1
   }
-  const src = if live { elabCapTy[ix] ?? nodeTyIxOf(ix) } else { nodeTyIxOf(ix) }
-  const sk = numKindOfTy(src)
+  const sk = numKindOfTy(nodeTyIxOf(ix))
   if sk == dk && !has { return 1 }
-  if live {
-    elabCapNumPair[ix] = sk * 8 + dk
-  } else {
-    nodeNumPair[ix] = sk * 8 + dk
-  }
+  nodeNumPair[ix] = sk * 8 + dk
   return 1
 }
 
@@ -10934,7 +10920,7 @@ export function binOperandsStamp(n: BinExpr): i32 {
 // Records node `ix`'s identity numeric pair at its own type, where that is a wide number and the
 // node holds no pair yet. Returns 1 where recorded.
 function numOwnStamp(ix: i32): i32 {
-  const has = if elabCapLive() { elabCapNumPair.has(ix) } else { nodeNumPair.has(ix) }
+  const has = nodeNumPair.has(ix)
   const k = numKindOfTy(numOperandTyOrRow(ix))
   if has || k < 3 || k > 5 { return 0 }
   return numCodeStamp(ix, k * 9)
@@ -11041,7 +11027,7 @@ function numUnionPairOf(src: i32, t: i32): i32 {
 export function numBoxedStamp(ix: i32, hit: i32, t: i32): i32 {
   if ix < 0 || (inferQuiet && !elabCapLive()) { return 0 }
   if !tyIsUnionDst(t) {
-    const has = if elabCapLive() { elabCapNumPair.has(ix) } else { nodeNumPair.has(ix) }
+    const has = nodeNumPair.has(ix)
     if has { return 0 }
     return numDeliverStamp(ix, numScalarTyOf(hit), t)
   }
@@ -11067,10 +11053,7 @@ export function numDeliverStamp(ix: i32, src: i32, dst: i32): i32 {
 
 // Stores numeric pair `code` for node `ix`: the instance's where an elaboration re-checks it.
 function numCodeStamp(ix: i32, code: i32): i32 {
-  if elabCapLive() {
-    elabCapNumPair[ix] = code
-    return 1
-  }
+  if elabCapLive() { return 0 }
   nodeNumPair[ix] = code
   return 1
 }
