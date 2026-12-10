@@ -522,7 +522,8 @@ type X = 1.5 // refused: a float literal cannot be a type
 only for a value of that member equal to 2, which narrows to the literal. Otherwise, when it has
 an integer member, the test holds for a value of an integer member equal to 2, the literal
 converted to it, and that member keeps its type. When `x`'s type has no integer member, it
-compares by value, the literal converted to `x`'s float type as `==` does, and `x` keeps its type.
+compares by value, the literal converted to the float member holding the value as `==` does, and
+`x` keeps its type.
 The same holds for a set of integer literals of one type.
 
 ```vl
@@ -545,7 +546,9 @@ function g(x: i64 | null) {
 }
 ```
 
-The members are those of `x`'s declared type, whatever a call stores the value as.
+The members are those of `x`'s type where it is tested (a type parameter read as its argument, as
+at each instance, [expressions.md §E8.7](expressions.md#e8-7)), not of the type a value had before
+it was converted to it: an `f64` passed as `i32 | f64` is the `f64` member.
 
 ```vl
 type L = 1 | 2
@@ -554,10 +557,11 @@ function h(x: i32 | f64) {
 }
 const d: f64 = 2.0
 h(d) // prints miss
+h(2) // prints hit
 ```
 
-> Status: an `f32` holding `2.0` in an `f32 | f64 | null` is not compared, and answers `false`
-> (D19120).
+> Status: the by-value compare above does not convert the literal to an `f32` member beside an
+> `f64` one: an `f32` holding `2.0` in an `f32 | f64 | null` answers `false` (D19120).
 
 > Open question: a set mixing integer types (`1 | 3000000000`) has no one literal type. Today a
 > test of it over an integer is a loud emit refusal (D19079).
