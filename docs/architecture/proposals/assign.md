@@ -57,7 +57,9 @@ freshness. A function parameter slot is related by
 numeric adoptions return before it; floors refuse what it admitted
 (`compiler/check_covar_write.vl:covarWriteThrough`,
 `compiler/check_fit_rules.vl:objShapeAdapterlessAt`, rescued by
-`compiler/check_rec_drop.vl:recDropAdopt` and `compiler/check_assignable.vl:recLitListAdopt`);
+`compiler/check_rec_drop.vl:recDropAdopt` and `compiler/check_assignable.vl:recLitListAdopt`;
+`objShapeAdapterless` judges a join whose type is a list join leaf by leaf, each arm at the
+destination, a second join split beside `listWidenJoin` that `deliver`'s join case absorbs);
 rows queue for a later decision (`compiler/check_fit_rules.vl:rcwPend`,
 `compiler/check_rec_rows.vl:recPend` judged by `compiler/check_program.vl:recRunPending`); arms
 rescue what it refused (`compiler/check_fit_rules.vl:recAdForce`,
