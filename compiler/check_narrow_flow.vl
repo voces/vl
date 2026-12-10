@@ -489,13 +489,10 @@ import {
   reScopeBases,
 } from "./check_narrow_paths"
 import {
-  isElseLiveNote,
-  isTestLiveIsElse,
   isTestLiveNote,
   isTestLiveOf,
   narrowedArmTyOf,
   narrowedFromTyOf,
-  narrowedElseTestSet,
   narrowedFromTySet,
   narrowedTestSet,
   nodeTyIx,
@@ -5719,7 +5716,6 @@ function recTestFaceOnHole(
   chk: i32,
   places: i32[],
   tys: i32[],
-  condIx: i32,
 ) {
   const ct = tyAt(chk)
   if !(ct is TyObj) { return 0 }
@@ -6271,7 +6267,7 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
       )
       const chk = isThenChk
       if c == IST_HOLE_REC {
-        recTestFaceOnHole(isPl, isCur, chk, places, tys, condIx)
+        recTestFaceOnHole(isPl, isCur, chk, places, tys)
         return 0
       }
       if c == IST_OPEN_PIN { noteNarPin(chk, isThenOpen) }
@@ -6699,27 +6695,6 @@ export function deadElseSince(mark: i32): string {
   return r
 }
 
-// The else arm of `is test` over an operand an instance holds at closed `cur`: the members the
-// test does not cover (`tyTestMemberFit`, the rule `is`, `as` and `match` share), `never` where it
-// covers every one, `cur` where it covers none.
-export function isElseFaceAt(cur: i32, test: i32): i32 {
-  const ms: i32[] = []
-  flattenVariantsInto(cur, ms)
-  if ms.length == 0 { return cur }
-  const kept: i32[] = []
-  let hasNull = false
-  for m in ms {
-    if tyTestMemberFit(m, test) == TT_COVERED { continue }
-    if m == TY_NULL { hasNull = true } else { kept.push(m) }
-  }
-  const n = kept.length + (if hasNull { 1 } else { 0 })
-  if n == 0 { return TY_NEVER }
-  if n == ms.length { return cur }
-  if kept.length == 0 { return TY_NULL }
-  const core = if kept.length == 1 { kept[0] } else { mkUnionTy(kept) }
-  return if hasNull { mkNullableTy(core) } else { core }
-}
-
 // `subtractTy` for an `is` test's else arm. A concrete tested type stays apart from a type
 // parameter's list, as in a return set: the else of `is i32[]` over `T[] | i32[]` is `T[]`, the
 // arm each instance's emitter reads there. The else of `is T[]` reads as the whole union here and
@@ -6814,8 +6789,6 @@ function collectElseNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
             return 0
           }
           pushNarrowFact(isPl, sub, places, tys)
-          // A read the remainder types is a term over this test's else arm (`elabIsReadAt`).
-          if !inferQuiet && !elabCapLive() { isElseLiveNote(placeOf(isPl), sub, condIx) }
           // The complement, so `else { s.w }` reads the field at the members the test leaves.
           if !onField {
             pushDiscrimParentFact(isPl, sub, places, tys, "intersect")
@@ -7025,9 +6998,9 @@ function placeTyNote(ix: i32) {
 }
 
 // The one writer of `narrowedFromTyIx`: at the read `ix`, typed `ty`, the storage type its binding,
-// field or cell holds when a narrowing gave the read another type. An instance reads it as a term
-// (`elabIsReadAt`), so its re-check records nothing. A path read is narrowed only under a live path
-// narrowing.
+// field or cell holds when a narrowing gave the read another type. An instance reads the read as a
+// term over the template's (`readNarrowedStoreAt`), so its re-check records nothing. A path read
+// is narrowed only under a live path narrowing.
 export function noteNarrowedRead(ix: i32, ty: i32) {
   const n = nodeAt(ix)
   let st = -1
@@ -7037,10 +7010,8 @@ export function noteNarrowedRead(ix: i32, ty: i32) {
   narrowedFromTySet(ix, ty, st)
   // A path read off an open object has no store here; its test still types it at an instance.
   const open = st < 0 && !(n is Ident) && npKeys.length > 0
-  if inferQuiet { return 0 }
-  if open || st >= 0 && st != ty {
-    const lt = isTestLiveOf(placeAt(ix), ty)
-    if isTestLiveIsElse(placeAt(ix), ty) { narrowedElseTestSet(ix, lt) } else { narrowedTestSet(ix, lt) }
+  if (open || st >= 0 && st != ty) && !inferQuiet {
+    narrowedTestSet(ix, isTestLiveOf(placeAt(ix), ty))
   }
   return 0
 }
