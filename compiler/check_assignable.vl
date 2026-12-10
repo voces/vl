@@ -208,7 +208,11 @@ import {
 import { covarWriteThrough } from "./check_covar_write"
 import { cstrCandAny } from "./check_cstr_probe"
 import {
+  ADOPT_FIT,
+  ADOPT_REP,
   ELAB_MAKER_PER_TWIN,
+  adoptEnter,
+  adoptLeave,
   elabCallBindSet,
   elabCapKey,
   elabCapLive,
@@ -1656,6 +1660,8 @@ export function checkAssignableStateReset() {
   instCopyOpenTy = []
   adoptDisagree = Map()
   adoptForwarded = Map()
+  adoptPendOn = []
+  adoptPendA = []
   genValueDstTy = Map()
   ifaceSolveDepth = 0
   fvaAliasConflicted = []
@@ -1724,6 +1730,12 @@ export function instAllocSolvedNote(
         if elabCapOn { elabCallBindSet(ix, fr.names[i], fr.tys[i]) }
       } else if !inferQuiet {
         callBindAdd(ix, fr.names[i], fr.tys[i])
+        // The program's end may still mark it (`adoptRootReplay`).
+        if !lifts {
+          instCopyOpenCall.push(ix)
+          instCopyOpenName.push(fr.names[i])
+          instCopyOpenTy.push(fr.tys[i])
+        }
       }
     } else if own
       && !elabCapLive()
@@ -1739,8 +1751,7 @@ export function instAllocSolvedNote(
   return 0
 }
 
-// The entries a frame with no instance per binding bound to a copy open at its call, as (call,
-// entry, copy).
+// The entries a frame with no instance per binding bound at its call, as (call, entry, copy).
 let instCopyOpenCall: i32[] = []
 let instCopyOpenName: string[] = []
 let instCopyOpenTy: i32[] = []
@@ -2919,7 +2930,10 @@ function assignableLitExpr(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
           // literal into a union slot at a direct binding; this is the checker seam that lets a
           // widening field reach that same rep. The concrete arm is recorded on the literal node.
           TyUnion => {
-            return assignableObjLitUnion(srcExpr, srcTy, dstTy, e)
+            adoptEnter(srcExpr, dstTy, ADOPT_REP, false)
+            const uo = assignableObjLitUnion(srcExpr, srcTy, dstTy, e)
+            adoptLeave()
+            return uo
           }
           // no other target adapts an object literal
           TyPrim | TyErr | TyFunc | TyNullable | TyArray | TyMap | TyVar | TyLit | TyNeg => {}
@@ -2950,7 +2964,10 @@ function assignableLitExpr(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
         // of the ObjLit union-arm adoption above. The concrete arm is recorded on the literal node so
         // the emitter classifies the list with the arm's element rep, not the literal's softened one.
         TyUnion => {
-          return assignableArrLitUnion(srcExpr, srcTy, d)
+          adoptEnter(srcExpr, dstTy, ADOPT_REP, false)
+          const ua = assignableArrLitUnion(srcExpr, srcTy, d)
+          adoptLeave()
+          return ua
         }
         // no other target adapts an array literal
         TyPrim | TyErr | TyObj | TyFunc | TyNullable | TyMap | TyVar | TyLit | TyNeg => {}
@@ -3047,6 +3064,29 @@ function intKindStoreDemand(src: i32, tgt: i32, dstTy: i32) {
   return noteBinCstrAt(dstTy, OP_INTKIND, dstTy, src, d)
 }
 
+// Stamps literal `srcExpr` of type `srcTy` delivered at `dstTy` with the destination, or the list
+// arm of it the literal fits, where it reaches an empty-collection hole or a union, or is built at
+// the destination's storage, and the delivery holds. An adoption entry (`ADOPT_FIT`).
+export function adoptDeliveredLit(srcExpr: i32, srcTy: i32, dstTy: i32) {
+  adoptEnter(srcExpr, dstTy, ADOPT_FIT, false)
+  const rtStamp = stampsStand()
+    && srcExpr >= 0
+    && !joinConvertsAfter(srcExpr, dstTy)
+    && (tyReachesEmptyHole(srcTy)
+    || tyReachesUnion(dstTy)
+    || litAtDstStorage(srcExpr, dstTy)
+    || deliversNullLit(srcExpr))
+  if rtStamp {
+    const q = quietEnter()
+    const sOk = assignableExpr(srcExpr, srcTy, dstTy)
+    const at = if sOk { listArmOfUnionFit(srcExpr, srcTy, dstTy) } else { -1 }
+    quietLeave(q)
+    if sOk { recordRepTyAdopt(srcExpr, if at >= 0 { at } else { dstTy }) }
+  }
+  adoptLeave()
+  return 0
+}
+
 function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   recordCopySafe(srcExpr, srcTy, dstTy)
   if narConvListDelivery(srcExpr, srcTy, dstTy) > 0 { return true }
@@ -3127,19 +3167,8 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   // or a destination union is stamped with the destination so the emitter keys that shape. Only
   // a delivery that holds is stamped: a refused one (`{r: null}` meeting `{r: K}` in a join)
   // stays at its own type. Writes only `nodeRepTyIx`.
-  const rtStamp = stampsStand()
-    && srcExpr >= 0
-    && !joinConvertsAfter(srcExpr, dstTy)
-    && (tyReachesEmptyHole(srcTy)
-    || tyReachesUnion(dstTy)
-    || litAtDstStorage(srcExpr, dstTy)
-    || deliversNullLit(srcExpr))
-  if rtStamp && (repStampableLit(srcExpr) || deliversNullLit(srcExpr)) {
-    const q = quietEnter()
-    const sOk = assignableExpr(srcExpr, srcTy, dstTy)
-    const at = if sOk { listArmOfUnionFit(srcExpr, srcTy, dstTy) } else { -1 }
-    quietLeave(q)
-    if sOk { recordRepTyAdopt(srcExpr, if at >= 0 { at } else { dstTy }) }
+  if srcExpr >= 0 && (repStampableLit(srcExpr) || deliversNullLit(srcExpr)) {
+    adoptDeliveredLit(srcExpr, srcTy, dstTy)
   }
   // A generic function named at a closed function type (an argument, a store, a field, a
   // return) is built at that type.
@@ -4763,6 +4792,45 @@ function rowLetAnnotated(site: i32): boolean {
 let adoptDisagree: Map<i32, boolean> = Map()
 // The call copies a template frame handed on an open adoption of (`adoptRule`).
 let adoptForwarded: Map<i32, boolean> = Map()
+// The adoptions a frame with no instance per binding left open at its call, as (source,
+// destination), which the program's end replays (`adoptRootReplay`).
+let adoptPendOn: i32[] = []
+let adoptPendA: i32[] = []
+
+// At the program's end, after every root write and before any default: replays each adoption a
+// frame with no instance per binding left open at its call (`adoptRule`). One whose destination is
+// still open waits for `adoptRootReplayLate`.
+export function adoptRootReplay() {
+  const on: i32[] = []
+  const a: i32[] = []
+  let i = 0
+  while i < adoptPendOn.length {
+    const w = adoptPendA[i]
+    if w >= 0 && (tyHasHole(w) || tyReachesEmptyHole(w)) {
+      on.push(adoptPendOn[i])
+      a.push(w)
+    } else {
+      instAllocPinFrom(adoptPendOn[i], w)
+    }
+    i = i + 1
+  }
+  adoptPendOn = on
+  adoptPendA = a
+  return 0
+}
+
+// After every default and before `instCopyOpenDrop`: replays each adoption `adoptRootReplay` left,
+// by the same line-up, which marks a copy the default answered another way.
+export function adoptRootReplayLate() {
+  let i = 0
+  while i < adoptPendOn.length {
+    instAllocPinFrom(adoptPendOn[i], adoptPendA[i])
+    i = i + 1
+  }
+  adoptPendOn = []
+  adoptPendA = []
+  return 0
+}
 
 // The rule for one `BND_ADOPT` bound `row`: the call's copy of the empty container takes the
 // destination the template's join or delivery gave it, at the call's bindings. The template's
@@ -4772,9 +4840,15 @@ function adoptRule(at: SolveAt, row: Bound): i32 {
   const g = substTyDeep(row.on, at.bNames, at.bTys)
   const w = substTyDeep(row.a, at.bNames, at.bTys)
   instAllocPinFrom(g, w)
-  // A destination the call's bindings leave open answers the copy later, maybe another way.
+  // A destination the call's bindings leave open answers the copy later, maybe another way: in a
+  // frame with no instance per binding, the program's end replays it (`adoptRootReplay`).
   if !inferQuiet && w >= 0 && (tyHasHole(w) || tyReachesEmptyHole(w)) {
-    instCopiesInto(g, adoptForwarded, [])
+    if ikGeneric(curFnDeclIx) {
+      instCopiesInto(g, adoptForwarded, [])
+    } else {
+      adoptPendOn.push(g)
+      adoptPendA.push(w)
+    }
   }
   // Inside a template frame the call's bindings may leave both sides open: the adoption is the
   // frame's own then, which each of its calls replays (`noteAdoptCstr`).

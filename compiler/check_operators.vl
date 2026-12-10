@@ -123,15 +123,14 @@ import {
   elabBareTyParamOf,
   elabCallDeclNote,
   elabCapAlwaysTestNote,
-  elabCapAtDefault,
   elabCapDeadTestNote,
   elabCapEntryParamIs,
-  elabCapIsNote,
   elabCapKey,
   elabCapLive,
-  elabCapParamOpen,
   elabFnListWidened,
   elabFnRecJoin,
+  elabKeyAtDefault,
+  elabKeyParamOpen,
   elabLayoutOpenAt,
   elabLiveTyOf,
   elabSlotLitsRegrow,
@@ -265,17 +264,16 @@ import {
 } from "./check_identity"
 import {
   adoptLitAt,
+  adoptLitAtNode,
   atomHitStamp,
   atomReadStamp,
   binOperandsStamp,
   coalJoinApart,
   constLitNeverMeets,
   constrainEmptyExpr,
+  isTestMeetOf,
   isTypeTy,
-  litBaseMeetTy,
   litJoinOf,
-  litPrimMeetTy,
-  litSetMeetTy,
   markFieldValue,
   nullReadHoleTy,
   numBoxedStamp,
@@ -289,7 +287,9 @@ import {
   recordBoxTy,
   recordContainedIsAt,
   recordCtxTy,
+  recordCtxTyOf,
   recordJoinBoxTy,
+  recordMapSlotCtxTy,
   stampNullUnitCell,
   storeWritePush,
   strLitSetsDisjoint,
@@ -331,6 +331,7 @@ import {
   tvWriteTy,
 } from "./check_leaf_steps"
 import {
+  isObjTyAtNote,
   isPatTyIxPut,
   isVarTyIxCap,
   isVarTyIxOf,
@@ -376,6 +377,7 @@ import {
   isFloatIntLitTest,
   isOperandAtStorage,
   isTestBrandApart,
+  isTestCurTyOf,
   narHoleListDeliveryNote,
   nonNullThenFacts,
   operandDeclaredTy,
@@ -622,6 +624,7 @@ import {
   isStringTy,
   isVoidTy,
   nonNullTy,
+  numLitByValueMembers,
   primIsSubWord,
   primNameOf,
   sameNumeric,
@@ -1192,6 +1195,7 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   }
   // An index-set into an empty `[]` pins its element type to `typeof v` in place —
   // usage-driven inference, clearing the uninferred floor.
+  let idxHole = -1
   if tgt is Index {
     // The whole left-hand side is already checked as `lt` above — read the recorded type
     // instead of re-checking, so a diagnostic inside the receiver subtree isn't reported twice.
@@ -1210,7 +1214,10 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
       // the hole pins to a real array or map, which `memRule` skips.
       if opIdxDeclared() { noteMemCstr(arrTy0, OP_INDEX_SET, ix, false) }
       const hmw = holeMapOf(arrH0.tvName)
-      if hmw >= 0 { arrTy0 = hmw }
+      if hmw >= 0 {
+        idxHole = arrTy0
+        arrTy0 = hmw
+      }
     }
     const arrT0 = tyAt(arrTy0)
     opPickFnNote(arrTy0, OP_INDEX_SET)
@@ -1272,10 +1279,10 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
         if kt0 < 0 { kt0 = checkNodeHook(tgt.idxIndex) }
         if kt0 >= 0 {
           tyPinKey(arrT0, widenLitTy(kt0))
-          recordCtxTy(tgt.idxIndex, tyKeyOf(arrT0))
           checkInferredMapKey(tyKeyOf(arrT0), arrT0.mSet, ix)
         }
       }
+      recordMapSlotCtxTy(tgt.idxIndex, idxHole, true, tyKeyOf(arrT0))
       if tyValOpen(arrT0) {
         const dmd = isHoleMapDemandTy(arrTy0)
         tyPinVal(
@@ -1373,7 +1380,10 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
       }
     }
   }
-  return checkAssignStore(n, ix, lt, rt)
+  const st = checkAssignStore(n, ix, lt, rt)
+  // A store into a hole's demanded map is delivered at the value each instance's map holds.
+  if idxHole >= 0 { recordMapSlotCtxTy(n.binRight, idxHole, false, -1) }
+  return st
 }
 
 // `lt ?? rt`, with `lt` bound. Nullish coalescing peels the full nullability of the merged
@@ -2905,7 +2915,7 @@ function binTyOfSides(n: BinExpr, ix: i32, lt0: i32, rt0: i32, ltOut: i32[]) {
     if clt is TyNullable && !nhInnerOpen(clt.nInner) {
       noteTpIfJoin(ix, clt.nInner, rt, ct, tpIfOkAt.has(ix))
     }
-    adoptLitAt(n.binRight, ct)
+    adoptLitAtNode(n.binRight, ct, ix)
     // A string default outside a closed result (`k ?? "n"` at `k: K`, whose default never runs)
     // is delivered at the join the nullable spelling widens to, not at the result it cannot hold.
     let dct = ct
@@ -2917,7 +2927,7 @@ function binTyOfSides(n: BinExpr, ix: i32, lt0: i32, rt0: i32, ltOut: i32[]) {
     ) {
       dct = joinTys(ct, wrt)
     }
-    recordCtxTy(n.binRight, dct)
+    recordCtxTyOf(n.binRight, dct, if dct == ct { ix } else { -1 })
     recordJoinBoxTy(n.binLeft, ct, ix)
     // The left operand is decoded only on a hit: the non-null value a map read finds stored, or
     // the operand's own. A `null` default folds the `??` away, leaving the read as it is.
@@ -2927,16 +2937,11 @@ function binTyOfSides(n: BinExpr, ix: i32, lt0: i32, rt0: i32, ltOut: i32[]) {
     // stores them whatever narrows the read; any other default joins at the result.
     const mvt = coalMapReadValTy(n.binLeft)
     if mvt >= 0 && assignable(rt, mvt) { recordBoxTy(n.binRight, mvt) }
-    // An instance types a `??` its template typed as a hole at that hole's pinned join, the type
-    // the pin gives its callers, and boxes the left operand into it.
+    // An instance types a `??` its template typed as a hole at that hole's pinned join.
     const ch = coalNodeHole[ix] ?? -1
     if ch >= 0 && monoRecheckDepth > 0 {
       const pj = substTyDeep(ch, tpEnvNames, tpEnvTys)
-      if pj >= 0 && !tyHasTyVar(pj) && !tyHasHole(pj) {
-        recordJoinBoxTy(n.binLeft, pj, ix)
-        numBoxedStamp(n.binLeft, coalHitTy(n.binLeft), pj)
-        return pj
-      }
+      if pj >= 0 && !tyHasTyVar(pj) && !tyHasHole(pj) { return pj }
     }
     return ct
   }
@@ -3402,6 +3407,8 @@ function castPartFitAt(n: AsExpr, ix: i32, argU: i32, target: i32): i32 {
 // `target` when it is a literal set a value of `arg` may hold, which the cast's test narrows
 // its operand to and so hands back as itself; else -1.
 function castLitSetArm(arg: i32, target: i32): i32 {
+  // The hit is handed back as the set, which a member testing it by value is not (D19081).
+  if numLitByValueMembers(arg, target).length > 0 { return -1 }
   let lits = 0
   for m in tyTestMembers(target) {
     if tyAt(m) is TyLit { lits = lits + 1 }
@@ -3819,39 +3826,35 @@ function isAlwaysAtPin(obj: i32, cur: i32, chk: i32): boolean {
   return !(tyAt(cur) is TyUnion) && assignable(cur, chk)
 }
 
-// Whether an instance's re-check of list test `ix` tests `obj`, a parameter's read typed `ot` whose
-// element is fixed, against list type `chk` it can never match. An empty literal handed to an
+// Whether list test `ix` at instance key `k` of `decl` tests `obj`, a parameter's read typed `ot`
+// whose element is fixed, against list type `chk` it can never match. An empty literal handed to an
 // un-annotated parameter shares its binding, so no instance tells it apart (D18002).
-function isFixedListApartInInstance(
+function isFixedListApartAt(
   obj: i32,
   ot: i32,
   chk: i32,
   ix: i32,
+  decl: i32,
+  k: i32,
 ): boolean {
-  if (
-    !elabCapLive()
-    || ot < 0
-    || chk < 0
-    || ot >= T.tys.length
-    || chk >= T.tys.length
-  ) {
+  if (k < 0 || ot < 0 || chk < 0 || ot >= T.tys.length || chk >= T.tys.length) {
     return false
   }
   if !(tyAt(ot) is TyArray) || !(tyAt(chk) is TyArray) || listElemUnbound(ot) {
     return false
   }
-  if paramKeyOpenOf(obj) == 1 { return false }
-  const keyed = keyedParamOf(obj, ot)
+  if paramKeyOpenAt(obj, decl, k) == 1 { return false }
+  const keyed = keyedParamOf(obj, ot, k)
   if tyHasHole(ot) || tyHasTyVar(ot) || keyed == 0 { return false }
   // An empty literal's call answers its test at run time, at the copy it is built at.
   if listTestOwnerEmptyLitArg(ix) >= 0 { return false }
   return tyTestApart(ot, chk)
 }
 
-// How `x` reads a parameter whose instance is keyed by the list `ot` it is handed: 1 an
+// How `x` reads a parameter whose instance `k` is keyed by the list `ot` it is handed: 1 an
 // un-annotated one, 2 one a type parameter types at an instance no call reaches at its default,
 // else 0. A list nothing writes keys its own instance at its row (`elabOpenArgEntries`).
-function keyedParamOf(x: i32, ot: i32): i32 {
+function keyedParamOf(x: i32, ot: i32, k: i32): i32 {
   const r = parenPeelIx(x)
   if r < 0 || r >= P.nodes.length || !(nodeAt(r) is Ident) { return 0 }
   const d = identDeclOf(r)
@@ -3860,7 +3863,7 @@ function keyedParamOf(x: i32, ot: i32): i32 {
   if !(dn is Param) { return 0 }
   if dn.parType < 0 { return 1 }
   const o = tyAt(ot)
-  return if o is TyArray && tyHasTyVar(nodeTyIxOf(d)) && !elabCapAtDefault() { 2 } else { 0 }
+  return if o is TyArray && tyHasTyVar(nodeTyIxOf(d)) && !elabKeyAtDefault(k) { 2 } else { 0 }
 }
 
 // The storage of `x`, a read an enclosing test narrowed, where it is an unwritten list, or a
@@ -3883,19 +3886,21 @@ function narrowedUnwrittenStore(x: i32, chk: i32): i32 {
   return if tyAt(st) is TyArray && listElemUnbound(st) { st } else { -1 }
 }
 
-// What the instance's key says of the un-annotated parameter operand `x` reads: 1 it holds an
-// unwritten collection, 0 it does not, -1 for an annotated parameter or a read of none, whose
-// instance the key does not speak for (D18217). One typed exactly as a type parameter answers 1
-// where a forward keyed its position open, else -1: no bind row decides it (D18382).
-function paramKeyOpenOf(x: i32): i32 {
-  const pos = testParamPos(x, curFnDeclIx)
-  if pos < 0 { return -1 }
-  const f = nodeAt(curFnDeclIx)
+// What instance key `k` of `decl` says of the un-annotated parameter operand `x` reads: 1 it holds
+// an unwritten collection, 0 it does not, -1 for the template, an annotated parameter or a read of
+// none, whose instance the key does not speak for (D18217). One typed exactly as a type parameter
+// answers 1 where a forward keyed its position open, else -1: no bind row decides it (D18382).
+function paramKeyOpenAt(x: i32, decl: i32, k: i32): i32 {
+  const pos = if k >= 0 { testParamPos(x, decl) } else { -1 }
+  if pos < 0 || decl < 0 || decl >= P.nodes.length { return -1 }
+  const f = nodeAt(decl)
   if !(f is FuncDecl) || pos >= f.fnParams.length { return -1 }
   const p = nodeAt(f.fnParams[pos])
   if !(p is Param) { return -1 }
-  if p.parType < 0 { return elabCapParamOpen(pos) }
-  if elabBareTyParamOf(f, pos) == "" || elabCapParamOpen(pos) != 1 { return -1 }
+  if p.parType < 0 { return elabKeyParamOpen(k, pos) }
+  if elabBareTyParamOf(f, pos) == "" || elabKeyParamOpen(k, pos) != 1 {
+    return -1
+  }
   return 1
 }
 
@@ -4564,6 +4569,66 @@ function diagsToDeadTest(ix: i32, d0: i32, msg: string, tail: string): boolean {
   return moved
 }
 
+// The operand type an `is` against `chkTy` tests a `const` literal join `objTy` as, the compare's:
+// the `string` it is, or itself against a literal set it is a subset of (D2198, D2204); -1 where
+// it never equals the tested literals (a refused test). Any other operand is its own type.
+export function isTestWideOperand(objTy: i32, chkTy: i32): i32 {
+  if chkTy < 0 || objTy < 0 || !isWideLitJoin(objTy) { return objTy }
+  if !allStrLitMembers(chkTy) { return widenLitTy(objTy) }
+  if strLitSetsDisjoint(objTy, chkTy) { return -1 }
+  return if assignable(chkTy, objTy) { objTy } else { widenLitTy(objTy) }
+}
+
+// The type `is` test `ix` over `obj`, typed `objTy`, tests against `chkTy` (meet `meet`) at
+// instance key `k` of `decl`, -1 the template's own check: the test's one rule, which an
+// instance's evaluation asks at its key (`compiler/inst_is.vl:instIsTestAt`).
+export function isTestedAt(
+  ix: i32,
+  obj: i32,
+  objTy: i32,
+  chkTy: i32,
+  meet: i32,
+  decl: i32,
+  k: i32,
+): i32 {
+  const tested = if meet >= 0 { meet } else { chkTy }
+  // An unwritten collection fits every test of its kind (D16047): one the default already
+  // settled tests its own arm now, an open one once the program's end settles it. A key that
+  // says the parameter read holds one tests its member of the tested kind vacuously, and outranks
+  // a fixed list another instance's call handed the test (D18218).
+  const keyOpen = paramKeyOpenAt(obj, decl, k)
+  const om = if keyOpen == 1 { sameKindMemberOf(objTy, chkTy) } else if keyOpen == 0 { -1 } else { isOpenMemberOf(objTy, chkTy) }
+  const omRows: i32[] = []
+  if om >= 0 { openMemberRows(om, omRows) }
+  const keyedOpen = k >= 0 && keyOpen == 1 && om >= 0
+  // An instance handed a list nothing writes tests it vacuously, as the program's end does.
+  const unwritten = k >= 0
+    && tyAt(chkTy) is TyArray
+    && tyAt(objTy) is TyArray
+    && (keyOpen == 1 || keyOpen < 0 && listElemUnbound(objTy))
+  // An instance whose own fixed list never meets the test answers `never` (D16342, D18013).
+  if (
+    listIsPinNever(ix)
+    || isFixedListApartAt(obj, objTy, chkTy, ix, decl, k)
+    || !unwritten
+      && !keyedOpen
+      && k >= 0
+      && listIsFixedReached(ix)
+      && listApartAt(objTy, chkTy)
+  ) {
+    return TY_NEVER
+  }
+  // A keyed-open read that is itself the list narrows to the tested list, as the template's open
+  // row does; a union's list arm is tested by its arm.
+  if keyedOpen && om == objTy && tyAt(om) is TyArray {
+    return isRecvMemberOf(objTy, tested)
+  }
+  if om >= 0 && omRows.length == 0 { return om }
+  if unwritten { return objTy }
+  // A float tested against integer literals compares each by value (D3689).
+  return if isFloatIntLitTest(objTy, chkTy) { chkTy } else { isRecvMemberOf(objTy, tested) }
+}
+
 function checkIsExprAt(n: IsExpr, ix: i32) {
   // The tested place is a test, not a use: its lowering reads the field's own rep.
   const savedIsObj = crIsObj
@@ -4579,30 +4644,19 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
   if armlessTargetRefused("is", n.isVariant, n.isObj, objTy, chkTy, ix) {
     return TY_BOOL
   }
-  // A literal set that only overlaps the operand's tests as the overlap (D2205), and a base
-  // scalar tests the literal members it is the base of (D3522).
-  let meet = litSetMeetTy(objTy, chkTy)
-  if meet == -1 && n.isVariant != "null" { meet = litBaseMeetTy(objTy, chkTy) }
-  if meet == -1 { meet = litPrimMeetTy(objTy, chkTy) }
-  if meet == -1 { meet = tyTestMeet(objTy, chkTy) }
-  // A `const` literal tests as the compare does: against a literal it never equals the
-  // test is refused, and against anything else it is the `string` it is (D2198).
-  if chkTy >= 0 && isWideLitJoin(objTy) {
-    if allStrLitMembers(chkTy) {
-      if strLitSetsDisjoint(objTy, chkTy) {
-        tErr(
-          constLitNeverMsg(n.isObj, objTy, chkTy, "test is always false"),
-          ix,
-        )
-        return TY_BOOL
-      }
-      // Sets that meet test as their overlap (`meet`, D2205): `"debug"` may be tested
-      // against `"debug" | "x"`, and a subset keeps its literal type (D2204).
-      if !assignable(chkTy, objTy) { objTy = widenLitTy(objTy) }
-    } else {
-      objTy = widenLitTy(objTy)
-    }
+  // The operand's type at the test, as the narrowing reads it, which an instance keyed by storage
+  // reads the literal set's by-value members over (T3.3).
+  if !inferQuiet && !elabCapLive() && objTy >= 0 {
+    const nt = isTestCurTyOf(n.isObj)
+    isObjTyAtNote(ix, if nt >= 0 { nt } else { objTy })
   }
+  const meet = isTestMeetOf(objTy, chkTy, n.isVariant)
+  const wideTy = isTestWideOperand(objTy, chkTy)
+  if wideTy < 0 && objTy >= 0 {
+    tErr(constLitNeverMsg(n.isObj, objTy, chkTy, "test is always false"), ix)
+    return TY_BOOL
+  }
+  objTy = wideTy
   // A map tested against a narrower map is decided by its contents at runtime (D2701).
   if chkTy >= 0 && objTy >= 0 && !inferQuiet && n.isFit < 0 {
     let mfb = mapFitBuild(n.isObj, ix, objTy, chkTy, n.pos)
@@ -4623,53 +4677,21 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
   if chkTy >= 0 {
     sameTypeTestNote(isOperandDeclTy(n.isObj, objTy), n.isVariant, ix)
   }
-  // An instance handed a list whose element an annotation or a write fixed answers a list test by
-  // that element, not by emptiness: a test it can never match is `never` (D16342, D18013).
-  const fixedApart = isFixedListApartInInstance(n.isObj, objTy, chkTy, ix)
   // Bank the resolved check type on the `is` node as an arena index, so the emitter does not
   // re-classify the spelling.
   if chkTy >= 0 {
     if ix >= 0 {
       if ix < isVarTyIxCap {
-        const tested = if meet >= 0 { meet } else { chkTy }
-        // An unwritten collection fits every test of its kind (D16047): one the default already
-        // settled tests its own arm now, an open one once the program's end settles it.
-        // An instance whose key says the parameter read holds an unwritten collection tests its
-        // member of the tested kind vacuously; one whose key says it does not reads the value.
-        const keyOpen = paramKeyOpenOf(n.isObj)
-        const om = if keyOpen == 1 { sameKindMemberOf(objTy, chkTy) } else if keyOpen == 0 { -1 } else { isOpenMemberOf(objTy, chkTy) }
-        const omRows: i32[] = []
-        if om >= 0 { openMemberRows(om, omRows) }
-        const settledNow = om >= 0 && omRows.length == 0
-        // A float tested against integer literals compares each by value (D3689).
-        // An instance handed a list nothing writes tests it vacuously, as the program's end does.
-        const unwritten = elabCapLive()
-          && tyAt(chkTy) is TyArray
-          && tyAt(objTy) is TyArray
-          && (keyOpen == 1 || keyOpen < 0 && listElemUnbound(objTy))
-        // A key that says the read holds an unwritten member of the tested kind outranks a fixed
-        // list another instance's call handed this test (D18218).
-        const keyedOpen = elabCapLive() && keyOpen == 1 && om >= 0
-        // A keyed-open read that is itself the list narrows to the tested list, as the template's
-        // open row does; a union's list arm is tested by its arm.
-        const keyedList = keyedOpen && om == objTy && tyAt(om) is TyArray
-        const rt = if keyedList { isRecvMemberOf(objTy, tested) } else if settledNow { om } else if unwritten { objTy } else if isFloatIntLitTest(objTy, chkTy) { chkTy } else { isRecvMemberOf(objTy, tested) }
+        const rt = isTestedAt(ix, n.isObj, objTy, chkTy, meet, curFnDeclIx, -1)
         // A list test every pin settled as `never` stays so through an instance's recheck.
-        const pinNever = listIsPinNever(ix)
-        if !pinNever {
+        if rt != TY_NEVER {
           isVarTyIxSetAt(ix, isTestedTyRecord(ix, objTy, chkTy, rt))
         }
         isPatTyIxPut(ix, chkTy)
-        // A test a fixed list reaches answers per instance by the instance's own element.
-        const instNever = pinNever
-          || fixedApart
-          || !unwritten
-          && !keyedOpen
-          && elabCapLive()
-          && listIsFixedReached(ix)
-          && listApartAt(objTy, chkTy)
-        elabCapIsNote(ix, if instNever { TY_NEVER } else { rt }, chkTy)
-        if om >= 0 && !settledNow { noteVacuousIs(ix, om, omRows) }
+        const om = isOpenMemberOf(objTy, chkTy)
+        const omRows: i32[] = []
+        if om >= 0 { openMemberRows(om, omRows) }
+        if om >= 0 && omRows.length > 0 { noteVacuousIs(ix, om, omRows) }
       }
     }
   }
@@ -4732,7 +4754,16 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
       const vacSt = narrowedUnwrittenStore(n.isObj, chkTy)
       if vacSt >= 0 {
         isVacuousUnderNarrowing(n.isObj, ix, vacSt, chkTy)
-      } else if deadArm && !fixedApart && isListFitsWhenEmpty(chkTy, baseTy) {
+      } else if deadArm
+        && !isFixedListApartAt(
+          n.isObj,
+          objTy,
+          chkTy,
+          ix,
+          curFnDeclIx,
+          if elabCapLive() { elabCapKey } else { -1 },
+        )
+        && isListFitsWhenEmpty(chkTy, baseTy) {
         // An empty list fits every list type, so the instance's arm is live and is checked: what
         // it delivers the list to is answered there (ruling (c), D4981).
       } else if deadArm {

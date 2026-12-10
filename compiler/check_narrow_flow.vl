@@ -724,6 +724,7 @@ import {
   litSetBaseTy,
   nhOpen,
   nonNullTy,
+  numLitByValueMembers,
   tyAdmitsNull,
   tyFloatIntLitTest,
   tyHasTyVar,
@@ -5732,6 +5733,11 @@ export function tyMembersMeet(st: i32, chk: i32): boolean {
   return litSetMeetTy(st, chk) >= 0
 }
 
+// The type `is` operand `isObj` is tested at, as the narrowing reads it (`isTestCurTy`), or -1.
+export function isTestCurTyOf(isObj: i32): i32 {
+  return isTestCurTy(asgTestedPlace(isObj), [], [])
+}
+
 // The type an `is` test narrows the place `ix` from: a `let` a write narrowed is tested at its
 // storage, as the test is lowered (`isOperandAtStorage`), else `placeCurTy`.
 function isTestCurTy(ix: i32, places: i32[], tys: i32[]): i32 {
@@ -5847,7 +5853,7 @@ export function isThenFaceTy(cur: i32, t: i32): i32 {
 function isThenFaceCore(cur: i32, t0: i32): i32 {
   const part = recPartFitArm(cur, t0)
   if part >= 0 { return part }
-  const fh = floatIntLitHolders(cur, t0)
+  const fh = numLitValueHolders(cur, t0)
   if fh >= 0 { return fh }
   return isThenFaceOf(cur, t0, isTestMeetOf(cur, t0))
 }
@@ -6278,7 +6284,7 @@ export function isThenCase(
     isThenTy = partArm
     return IST_PART
   }
-  const fh = floatIntLitHolders(cur, test)
+  const fh = numLitValueHolders(cur, test)
   if fh >= 0 {
     if !tySame(fh, cur) { isThenTy = fh }
     return IST_FLOAT_INT
@@ -6490,22 +6496,17 @@ function isTestKindOf(ty: i32): i32 {
   }
 }
 
-// Whether operand `obj`, which has a float member, is tested against integer literals `chk`
-// (`tyFloatIntLitTest`, D3689).
+// Whether operand `obj`'s members testing integer literals `chk` by value are floats, the literal
+// converted to the float (`tyFloatIntLitTest`, D3689).
 export function isFloatIntLitTest(obj: i32, chk: i32): boolean {
   return tyFloatIntLitTest(obj, chk)
 }
 
-// The float members of `obj`, which hold a member of integer literal set `chk` by value where
-// `tyFloatIntLitTest` holds; -1 where it fails.
-export function floatIntLitHolders(obj: i32, chk: i32): i32 {
-  if !tyFloatIntLitTest(obj, chk) { return -1 }
-  const ms: i32[] = []
-  flattenVariantsInto(obj, ms)
-  const keep: i32[] = []
-  for m in ms {
-    if tyIsFloatPrim(m) { keep.push(m) }
-  }
+// The members of `obj` that test integer literal set `chk` by value and keep their own type in
+// the tested branch (`numLitByValueMembers`), as one type; -1 for none.
+export function numLitValueHolders(obj: i32, chk: i32): i32 {
+  const keep = numLitByValueMembers(obj, chk)
+  if keep.length == 0 { return -1 }
   if keep.length == 1 { return keep[0] }
   return mkUnionTy(keep)
 }
@@ -6602,8 +6603,10 @@ function isTestMemberAnswer(m: i32, t: i32, depth: i32): i32 {
     if meet >= 0 { return -1 }
     const bm = if lbm >= 0 { lbm } else { m }
     const bt = if lbt >= 0 { lbt } else { t }
-    // A float holds an integer literal by value, the literal converted to it (D3689).
+    // A float, or an integer of the other width, holds an integer literal by value, the literal
+    // converted to it (D3689).
     if isFloatIntPair(bm, bt) || isFloatIntPair(bt, bm) { return -1 }
+    if tyIsIntPrim(bm) && tyIsIntPrim(bt) && !tySame(bm, bt) { return -1 }
     return if tySame(bm, bt) { -1 } else { 0 }
   }
   if mt is TyPrim && tt is TyPrim {

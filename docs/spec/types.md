@@ -518,10 +518,53 @@ type X = 1.5 // refused: a float literal cannot be a type
 > value. No `is` or `==` could test such a set honestly, which is also why Python's `Literal`
 > excludes floats.
 
-`x is 2` is a type test first. When `x`'s type has an integer member (an integer type or an
-integer literal), it holds only for a value of an integer member equal to 2. When `x`'s type has
-no integer member, it compares by value, the literal converted to `x`'s float type as `==` does,
-and `x` keeps its type.
+`x is 2` is a type test first. When `x`'s type has a member of the literal's type, the test holds
+only for a value of that member equal to 2, which narrows to the literal. Otherwise, when it has
+an integer member, the test holds for a value of an integer member equal to 2, the literal
+converted to it, and that member keeps its type. When `x`'s type has no integer member, it
+compares by value, the literal converted to the float member holding the value as `==` does, and
+`x` keeps its type.
+The same holds for a set of integer literals of one type.
+
+```vl
+type L = 1 | 2
+function f(x: i64 | null) {
+  if x is L {
+    const y: i64 = x
+    print(y)
+  }
+}
+f(2) // prints 2
+```
+
+```vl
+type L = 1 | 2
+function g(x: i64 | null) {
+  if x is L {
+    const y: L = x // refused: `y`: expected L (1 | 2), got i64
+  }
+}
+```
+
+The members are those of `x`'s type where it is tested (a type parameter read as its argument, as
+at each instance, [expressions.md §E8.7](expressions.md#e8-7)), not of the type a value had before
+it was converted to it: an `f64` passed as `i32 | f64` is the `f64` member.
+
+```vl
+type L = 1 | 2
+function h(x: i32 | f64) {
+  if x is L { print("hit") } else { print("miss") }
+}
+const d: f64 = 2.0
+h(d) // prints miss
+h(2) // prints hit
+```
+
+> Status: the by-value compare above does not convert the literal to an `f32` member beside an
+> `f64` one: an `f32` holding `2.0` in an `f32 | f64 | null` answers `false` (D19120).
+
+> Open question: a set mixing integer types (`1 | 3000000000`) has no one literal type. Today a
+> test of it over an integer is a loud emit refusal (D19079).
 
 ```vl
 const x: f64 = 2.0
@@ -534,7 +577,9 @@ print(z is 0) // prints true
 
 > Why: A pattern that matched a float and narrowed it to an integer member would be unsound. The
 > pattern selects the member of its own kind when one exists, which is the one reading consistent
-> with distinct integer and float members.
+> with distinct integer and float members. A number of another type than the literal holds its
+> value but is not of the literal's type, so it keeps its own. The door is one-way: answering
+> `false` for an `i64` holding `2` would change what `f(2)` prints.
 
 <a id="t3-4"></a>**T3.4** `x is T` is true when the value of `x` fits `T`. It tests the value, not the
 declaration the value was built from. When `T` is a literal type, `is` is a value test, and

@@ -203,11 +203,6 @@ export let elabCapTy: {[i32]: i32} = Map()
 // Literal → the type it is built at, for the elaboration in progress: its rep stamp there.
 export let elabCapRep: {[i32]: i32} = Map()
 
-// `is` test or `match` pattern → the type it tests and its pattern's type, for the elaboration in
-// progress: what `isVarTyIx` and `isPatTyIx` hold for this instance alone.
-export let elabCapIsTy: {[i32]: i32} = Map()
-export let elabCapIsPat: {[i32]: i32} = Map()
-
 // A nested function's un-annotated parameter the template left unsolved → the type its body's
 // use gives it at the elaboration in progress, and the declarations solved there.
 export let elabCapParamTy: {[string]: i32} = Map()
@@ -349,8 +344,6 @@ export function elabCapBegin(depth: i32) {
   elabCapQuiet = depth
   elabCapTy = Map()
   elabCapRep = Map()
-  elabCapIsTy = Map()
-  elabCapIsPat = Map()
   elabCapParamTy = Map()
   elabCapParamTried = Map()
   elabCapDead = 0
@@ -396,8 +389,6 @@ type ElabCapSaved = {
   quiet: i32,
   ty: {[i32]: i32},
   rep: {[i32]: i32},
-  isTy: {[i32]: i32},
-  isPat: {[i32]: i32},
   paramTy: {[string]: i32},
   paramTried: {[i32]: boolean},
   dead: i32,
@@ -422,8 +413,6 @@ type ElabCapSaved = {
 export type ElabCapTys = {
   ty: {[i32]: i32},
   rep: {[i32]: i32},
-  isTy: {[i32]: i32},
-  isPat: {[i32]: i32},
 }
 
 function elabMapCopy(m: {[i32]: i32}): {[i32]: i32} {
@@ -433,24 +422,15 @@ function elabMapCopy(m: {[i32]: i32}): {[i32]: i32} {
 }
 
 export function elabCapTysAside(): ElabCapTys {
-  const s: ElabCapTys = {
-    ty: elabCapTy,
-    rep: elabCapRep,
-    isTy: elabCapIsTy,
-    isPat: elabCapIsPat,
-  }
+  const s: ElabCapTys = { ty: elabCapTy, rep: elabCapRep }
   elabCapTy = elabMapCopy(elabCapTy)
   elabCapRep = elabMapCopy(elabCapRep)
-  elabCapIsTy = elabMapCopy(elabCapIsTy)
-  elabCapIsPat = elabMapCopy(elabCapIsPat)
   return s
 }
 
 export function elabCapTysBack(s: ElabCapTys) {
   elabCapTy = s.ty
   elabCapRep = s.rep
-  elabCapIsTy = s.isTy
-  elabCapIsPat = s.isPat
   return 0
 }
 
@@ -471,8 +451,6 @@ function elabCapSave(): ElabCapSaved {
     quiet: elabCapQuiet,
     ty: elabCapTy,
     rep: elabCapRep,
-    isTy: elabCapIsTy,
-    isPat: elabCapIsPat,
     paramTy: elabCapParamTy,
     paramTried: elabCapParamTried,
     dead: elabCapDead,
@@ -499,8 +477,6 @@ function elabCapRestore(s: ElabCapSaved) {
   elabCapQuiet = s.quiet
   elabCapTy = s.ty
   elabCapRep = s.rep
-  elabCapIsTy = s.isTy
-  elabCapIsPat = s.isPat
   elabCapParamTy = s.paramTy
   elabCapParamTried = s.paramTried
   elabCapDead = s.dead
@@ -575,6 +551,84 @@ export function adoptTyNote(ix: i32, ty: i32): i32 {
 // The literals the program's check adopted at their destination's shape.
 let litAdoptedAt: {[i32]: boolean} = Map()
 
+// The template's adoption terms, one per literal handed to an adoption entry outside every other
+// adoption: the value, the destination handed to it and the entry (`ADOPT_REP`, `ADOPT_LIT`,
+// `ADOPT_NULL_LEAVES`, `ADOPT_NULL_RET`, `ADOPT_FIT`, `ADOPT_ARM`, `ADOPT_RET`).
+// Each instance evaluates them at its own destination (`compiler/inst_adopt.vl`).
+export let adoptTermSrc: i32[] = []
+export let adoptTermDst: i32[] = []
+export let adoptTermKind: i32[] = []
+// The node whose own type the destination is, where the entry names one (a join's arms); else -1.
+export let adoptTermDstNode: i32[] = []
+export const ADOPT_REP = 0
+export const ADOPT_LIT = 1
+export const ADOPT_NULL_LEAVES = 2
+export const ADOPT_NULL_RET = 3
+export const ADOPT_FIT = 4
+export const ADOPT_ARM = 5
+export const ADOPT_RET = 6
+let adoptDepth = 0
+// Set once the program's own check is done: an elaboration's re-check records no term.
+let adoptTermsShut = false
+
+export function adoptTermsShutSet(v: boolean) { return adoptTermsShut = v }
+
+// The node-type reader an instance's evaluation of a term answers with; -1 reads the column.
+export let adoptOwnTyHook: (ix: i32) => i32 = adoptOwnTyNone
+
+// Whether an instance is evaluating its adoption terms now: a literal's width is the template's
+// under substitution, so no width is written.
+export let adoptEvalOn = false
+
+function adoptOwnTyNone(_ix: i32): i32 { return -1 }
+
+// Installs the evaluating instance's node-type reader, which answers -1 outside an evaluation.
+export function adoptOwnTyHookSet(f: (ix: i32) => i32) {
+  return adoptOwnTyHook = f
+}
+
+// Node `ix`'s own type for an adoption: the evaluating instance's, else the column's.
+export function adoptOwnTy(ix: i32): i32 {
+  const h = adoptOwnTyHook(ix)
+  return if h >= 0 { h } else { nodeTyIxOf(ix) }
+}
+
+// Records adoption term (`ix`, `dst`, `kind`) where the program's own check makes it outside every
+// other adoption, then enters it; `adoptLeave` closes it.
+export function adoptEnter(ix: i32, dst: i32, kind: i32, muted: boolean) {
+  return adoptEnterAt(ix, dst, -1, kind, muted)
+}
+
+// `adoptEnter` for a destination that is node `dn`'s own type.
+export function adoptEnterAt(
+  ix: i32,
+  dst: i32,
+  dn: i32,
+  kind: i32,
+  muted: boolean,
+) {
+  if adoptDepth == 0
+    && !adoptTermsShut
+    && ix >= 0
+    && dst >= 0
+    && !muted
+    && ownTextChecked()
+    && !stampsHeld
+    && litPinN.length == 0 {
+    adoptTermSrc.push(ix)
+    adoptTermDst.push(dst)
+    adoptTermKind.push(kind)
+    adoptTermDstNode.push(dn)
+  }
+  adoptDepth = adoptDepth + 1
+  return 0
+}
+
+export function adoptLeave() {
+  adoptDepth = adoptDepth - 1
+  return 0
+}
+
 // Whether a literal's shape adoption records nothing now: a speculative check, a call's re-check
 // of one pin (D4866), or a re-check a constraint holds.
 export function litAdoptUnrecorded(): boolean {
@@ -599,15 +653,6 @@ export function elabCapNote(ix: i32, t: i32) {
   if ix < 0 { return 0 }
   elabCapTy[ix] = t
   if elabCapDead > 0 { elabCapDeadIx[ix] = true }
-  return 0
-}
-
-// Records `is` test or `match` pattern `ix` as testing `tested`, its pattern typed `pat`, where an
-// elaboration is recording.
-export function elabCapIsNote(ix: i32, tested: i32, pat: i32) {
-  if ix < 0 || !elabCapLive() { return 0 }
-  if tested >= 0 { elabCapIsTy[ix] = tested }
-  if pat >= 0 { elabCapIsPat[ix] = pat }
   return 0
 }
 
@@ -1212,18 +1257,11 @@ export function allocEntryIn(decl: i32, nm: string): boolean {
   return false
 }
 
-// Whether the instance being re-checked holds an unwritten collection at parameter `pos`: 1 open,
-// 0 not, -1 when no instance is or a call's bind row did not build its key.
-export function elabCapParamOpen(pos: i32): i32 {
-  if (
-    pos < 0
-    || !elabCapLive()
-    || elabCapKey < 0
-    || !elabKeyOpenPos.has(elabCapKey)
-  ) {
-    return -1
-  }
-  return if i32ListHas(elabKeyOpenPos[elabCapKey] ?? [], pos) { 1 } else { 0 }
+// Whether key `k` holds an unwritten collection at parameter `pos`: 1 open, 0 not, -1 for no key
+// or one a call's bind row did not build.
+export function elabKeyParamOpen(k: i32, pos: i32): i32 {
+  if pos < 0 || k < 0 || !elabKeyOpenPos.has(k) { return -1 }
+  return if i32ListHas(elabKeyOpenPos[k] ?? [], pos) { 1 } else { 0 }
 }
 
 // The elaboration keys a call reaches with a type parameter left at the default: the instance's
@@ -1237,11 +1275,6 @@ export function elabDefaultReachedNote(k: i32) {
 // Whether elaboration key `k` is one a call reaches at a type parameter's default.
 export function elabKeyAtDefault(k: i32): boolean {
   return k >= 0 && (elabDefaultReachedKeys[k] ?? false)
-}
-
-// Whether the re-checked instance is one a call reaches at a type parameter's default.
-export function elabCapAtDefault(): boolean {
-  return elabKeyAtDefault(elabCapKey)
 }
 
 // Each nested declaration's enclosing declaration, -1 at module scope, from the generic pass.
@@ -7374,6 +7407,14 @@ export function fnTagFamilyOf(s: i32): i32[] {
 // Restores this module's per-compile globals to their initial values, as a fresh instance
 // has them (`checkStateReset`).
 export function checkElabCapStateReset() {
+  adoptTermSrc = []
+  adoptTermDst = []
+  adoptTermKind = []
+  adoptTermDstNode = []
+  adoptDepth = 0
+  adoptTermsShut = false
+  adoptOwnTyHook = adoptOwnTyNone
+  adoptEvalOn = false
   litAdoptedAt = Map()
   fnTagFnrepMarked = []
   callBuiltRow = Map()
@@ -7385,8 +7426,6 @@ export function checkElabCapStateReset() {
   elabCapDeadRest = false
   elabCapEntryParams = []
   elabCapDeadTests = 0
-  elabCapIsPat = Map()
-  elabCapIsTy = Map()
   elabKeyOpenPos = Map()
   elabCapParamTried = Map()
   elabCapParamTy = Map()
