@@ -121,7 +121,9 @@ import {
   nodeAtomSrcTyIx,
   nodeBoxJoin,
   nodeBoxTyIx,
+  nodeBoxWrites,
   nodeBuiltAtDst,
+  nodeCtxFrom,
   nodeCtxTyIx,
   nodeCtxTyIxOf,
   nodeNumPair,
@@ -153,19 +155,16 @@ import {
   covarValueWriteState,
   covarWriteThrough,
 } from "./check_covar_write"
-import { cstrOwnerTop } from "./check_cstr_rows"
+import { cstrOwnerTop, noteAdoptCstr } from "./check_cstr_rows"
 import { curFnDeclIx, inferQuiet, tpEnvNames } from "./check_cursor"
 import { tyFnHoldsThenFace } from "./check_hole_pins"
 import { wsNoteSlotAt } from "./check_width"
 import {
   coerceRecordOpen,
-  elabCapBox,
-  elabCapBoxJoin,
   elabCapCtx,
   elabCapLive,
   elabCapNumPair,
   elabCapRep,
-  elabCapRepUnion,
   elabCapTy,
   elabFnFieldWidenedAny,
   elabFnIdOf,
@@ -434,6 +433,7 @@ import {
   tsToTy,
   tyReadViewMeet,
   tyReadViewOf,
+  tySubstOpen,
   tyTestIsMember,
   tyTestMemberFit,
   tyTestMembers,
@@ -711,6 +711,11 @@ export function nullReadHoleTy(ix: i32, ty: i32): i32 {
 export function constrainEmptyExpr(srcExpr: i32, srcTy: i32, dstTy: i32) {
   if !inferQuiet && srcExpr >= 0 && tyReachesEmptyHole(srcTy) {
     recordRepTyAdopt(srcExpr, dstTy)
+  }
+  if !inferQuiet
+    && srcExpr >= 0
+    && (tyReachesEmptyHole(srcTy) || tyHasHole(srcTy)) {
+    noteAdoptCstr(srcTy, dstTy, srcExpr)
   }
   if inferQuiet || srcExpr < 0 { return constrainEmpty(srcTy, dstTy) }
   const src = if tyReachesEmptyHole(dstTy) || nhOpen(dstTy) { nullReadHoleTy(srcExpr, srcTy) } else { srcTy }
@@ -10724,8 +10729,8 @@ export function recordLeafCtxTy(ix: i32, t: i32): i32 {
   return 1
 }
 
-// Records `t` as the destination type node `ix` is delivered at: the instance's where an
-// elaboration re-checks it, else the program's.
+// Records `t` as the destination type node `ix` is delivered at, at the template; an instance
+// reads it as a term (inst). A re-check keeps its own only for `numPairStamp`.
 function ctxTyStamp(ix: i32, t: i32): i32 {
   // The nodes a `?.` read's rewrite puts in its place are delivered where the read is.
   for op in optReadParts[ix] ?? [] { ctxTyStampOne(op, t) }
@@ -10735,17 +10740,24 @@ function ctxTyStamp(ix: i32, t: i32): i32 {
 // `ctxTyStamp` for node `ix` alone.
 function ctxTyStampOne(ix: i32, t: i32): i32 {
   const isBox = tyIsUnionDst(t)
-  if isBox { boxExitsStamp(ix, t) }
+  const live = elabCapLive()
+  // At the template a destination open under substitution is a box an instance may make.
+  const openBox = !isBox && !live && boxTyOpen(t)
+  if isBox || openBox { boxExitsStamp(ix, t) }
   atomSrcStamp(ix)
   numPairStamp(ix, t)
-  if elabCapLive() {
+  if live {
     elabCapCtx[ix] = t
-    if isBox { boxTyStampOne(ix, t) }
     return 1
   }
   while nodeCtxTyIx.length <= ix { nodeCtxTyIx.push(-1) }
   nodeCtxTyIx[ix] = t
-  if isBox { boxTyStamp(ix, t) }
+  if boxWriteSrc >= 0 && (openBox || isBox && boxTyOpen(t)) {
+    nodeCtxFrom[ix] = boxWriteSrc
+  } else if nodeCtxFrom.length > 0 && nodeCtxFrom.has(ix) {
+    nodeCtxFrom.delete(ix)
+  }
+  if isBox || openBox { boxTyStamp(ix, t) }
   return 1
 }
 
@@ -11073,11 +11085,10 @@ function tyIsAtomSet(t: i32): boolean {
 
 // Records union `t` as the box destination of node `ix` and each value leaf it delivers through,
 // where stamps stand, without a contextual type: a `??` operand joins its result, it is not
-// delivered to it. Not a union, nothing.
+// delivered to it. A type that is no union is only a write open under substitution (`boxTyOpen`).
 export function recordBoxTy(ix: i32, t: i32): i32 {
-  if ix < 0 || !tyIsUnionDst(t) || litPinN.length > 0 || !stampsStand() {
-    return 0
-  }
+  if ix < 0 || litPinN.length > 0 || !stampsStand() { return 0 }
+  if !tyIsUnionDst(t) && (elabCapLive() || !boxTyOpen(t)) { return 0 }
   const spine: i32[] = []
   const leaves: i32[] = []
   valueTailSplit(ix, spine, leaves)
@@ -11090,18 +11101,45 @@ export function recordBoxTy(ix: i32, t: i32): i32 {
 // Whether the box writes now are a `??` join's (`recordJoinBoxTy`).
 let boxJoinWrite = false
 
+// The join node whose own type the ctx and box writes now are (a value `if` or `match`, a `??`, a
+// valued loop), or -1 where they are a declared or derived type.
+let boxWriteSrc = -1
+
+// Forgets the join a write in progress names, before every compile (`checkStateReset`).
+export function checkFitRulesStateReset() {
+  boxWriteSrc = -1
+  return 0
+}
+
+// `recordBoxTy` of `ix` at `t`, the type of join `src`; 1 where recorded.
+export function recordBoxTyOf(ix: i32, t: i32, src: i32): i32 {
+  const was = boxWriteSrc
+  boxWriteSrc = src
+  const r = recordBoxTy(ix, t)
+  boxWriteSrc = was
+  return r
+}
+
+// `recordLeafCtxTy` of join `ix` at its own type `t`.
+export function recordJoinLeafCtxTy(ix: i32, t: i32): i32 {
+  const was = boxWriteSrc
+  boxWriteSrc = ix
+  const r = recordLeafCtxTy(ix, t)
+  boxWriteSrc = was
+  return r
+}
+
 // `recordBoxTy` for the left operand `ix` of a `??` joining at `t`: the join is not the operand's
 // delivery, so a node that already holds a delivery's record keeps it.
-export function recordJoinBoxTy(ix: i32, t: i32): i32 {
+export function recordJoinBoxTy(ix: i32, t: i32, src: i32): i32 {
   boxJoinWrite = true
-  const r = recordBoxTy(ix, t)
+  const r = recordBoxTyOf(ix, t, src)
   boxJoinWrite = false
   return r
 }
 
-// Records union `t` as the box destination of node `ix`, the instance's where an elaboration
-// re-checks it, else the program's: and of the left operand a `??` folds to (`coalFoldsToLeft`),
-// which is delivered where the `??` is.
+// Records union `t` as the box destination of node `ix` at the template, and of the left operand a
+// `??` folds to (`coalFoldsToLeft`), which is delivered where the `??` is.
 function boxTyStamp(ix: i32, t: i32): i32 {
   for op in optReadParts[ix] ?? [] { boxTyStampOne(op, t) }
   const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
@@ -11109,20 +11147,15 @@ function boxTyStamp(ix: i32, t: i32): i32 {
   return boxTyStampOne(ix, t)
 }
 
-// `boxTyStamp` for node `ix` alone. The record is the final check's write, except that a write
-// with no emit name, one naming an open type parameter over a closed union, or a join's over a
-// delivery's record, keeps the record.
+// `boxTyStamp` for node `ix` alone, at the template: an instance folds its writes (inst). The
+// record is the final check's write, except that a write with no emit name, one naming an open
+// type parameter over a closed union, or a join's over a delivery's record, keeps the record.
 function boxTyStampOne(ix: i32, t: i32): i32 {
-  if elabCapLive() {
-    const cold = elabCapBox[ix] ?? -1
-    if boxJoinWrite && cold >= 0 && !(elabCapBoxJoin[ix] ?? false) { return 1 }
-    if boxTyKeeps(cold, t) { return 1 }
-    elabCapBox[ix] = t
-    elabCapBoxJoin[ix] = boxJoinWrite
-    return 1
-  }
+  if elabCapLive() { return 1 }
   while nodeBoxTyIx.length <= ix { nodeBoxTyIx.push(-1) }
   const old = nodeBoxTyIx[ix]
+  boxWriteNote(ix, t, old)
+  if !tyIsUnionDst(t) { return 1 }
   if boxJoinWrite && old >= 0 && !(nodeBoxJoin[ix] ?? false) { return 1 }
   if boxTyKeeps(old, t) { return 1 }
   nodeBoxTyIx[ix] = t
@@ -11130,8 +11163,40 @@ function boxTyStampOne(ix: i32, t: i32): i32 {
   return 1
 }
 
+// Appends the template's box write `t` to node `ix`'s term, from its first write open under
+// substitution (seeded with the standing record `old`): the join node whose type it is where that
+// is open (encoded `-2 - node`), else `t`; a closed type is every instance's.
+function boxWriteNote(ix: i32, t: i32, old: i32): i32 {
+  const had = if nodeBoxWrites.length > 0 { nodeBoxWrites.get(ix) ?? null } else { null }
+  let ws: i32[] = []
+  if had != null {
+    ws = had
+  } else {
+    if !boxTyOpen(t) { return 0 }
+    if old >= 0 {
+      ws.push(old)
+      ws.push(if nodeBoxJoin[ix] ?? false { 1 } else { 0 })
+    }
+  }
+  ws.push(
+    if boxWriteSrc >= 0 && boxTyOpen(t) { 0 - boxWriteSrc - 2 } else { t },
+  )
+  ws.push(if boxJoinWrite { 1 } else { 0 })
+  nodeBoxWrites[ix] = ws
+  return 1
+}
+
+// Whether box write `t` may close differently at an instance: it holds a variable, an allocation
+// entry or a hole a key binds.
+function boxTyOpen(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  const d = tyAt(t)
+  if d is TyPrim || d is TyLit { return false }
+  return tySubstOpen(t) || tyHasHole(t)
+}
+
 // Whether the standing box record `old` survives a write of `t` (`boxTyStampOne`).
-function boxTyKeeps(old: i32, t: i32): boolean {
+export function boxTyKeeps(old: i32, t: i32): boolean {
   if old < 0 || old == t { return false }
   return boxTyNamesNothing(t) || (tyHasTyVar(t) && !tyHasTyVar(old))
 }
@@ -11201,7 +11266,7 @@ function numBoxStamp(ix: i32, t: i32): i32 {
 }
 
 // Whether `t` is a union or a nullable type: a destination a value may be boxed into.
-function tyIsUnionDst(t: i32): boolean {
+export function tyIsUnionDst(t: i32): boolean {
   if t < 0 || t >= T.tys.length { return false }
   const d = tyAt(t)
   return d is TyUnion || d is TyNullable
@@ -11275,11 +11340,7 @@ export function repStampHeldRead(x: i32, t: i32): i32 {
 
 // Records union `u` as the one literal `ix` is adopted into an arm of, beside its rep stamp; 1.
 function repStampUnion(ix: i32, u: i32): i32 {
-  if elabCapLive() {
-    elabCapRepUnion[ix] = u
-    return 1
-  }
-  if repTemplateMuted { return 1 }
+  if elabCapLive() || repTemplateMuted { return 1 }
   nodeRepUnionIx[ix] = u
   return 1
 }
