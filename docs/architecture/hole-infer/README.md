@@ -22,7 +22,13 @@ of its holes.
 2. **Body check, once.** Each operation on a hole appends a **bound** to its owner's interface
    instead of judging the hole: a row read or write, a call through it (its result hole carries the call's
    argument arrow, so every binding, the template's included, reads one variable per argument
-   shape; a callee that is itself a call's result moves with its own call's arrow), a container demand, an operator, a lower bound from a write, a narrowing, a deferred
+   shape; a callee that is itself a call's result moves with its own call's arrow; a literal
+   argument takes its width at the callee's parameter, `HD_LITW` over `HD_PARAM`, on its node and in
+   the arrow alike (`compiler/check_num_adopt.vl:numLitDstHole`), and a literal at a parameter its
+   own argument binds keeps its own type, as the direct call builds it; a width the callee's binding
+   decides is not part of a call's shape, so a reader that names the shape or binds the callee's
+   own parameter from the call reads that literal at its own type
+   (`compiler/check_hole_pins.vl:hdOwnArgTy`, `compiler/check_coal.vl:hdOwnArrow`)), a container demand, an operator, a lower bound from a write, a narrowing, a deferred
    member resolution, a nested generic instantiation. A type parameter, written or a hole, handed to
    a bounded parameter of another generic carries that bound the same way: the nested call is
    re-checked at each instance (`compiler/check_call_bounds.vl:checkBoundsAtCall`), and only a parameter
@@ -194,7 +200,7 @@ still answer part of a hole's type.
   (`compiler/check_program.vl:litHoleKeyed`): an operator
   operand, a match pattern and a delivery that reaches the writer; beside a nullable hole the
   literal meets the hole's value, as the concrete rules strip `null`. These still record the
-  default: a literal argument to a hole callee, a list element, a
+  default: a list element, a
   method argument, an intrinsic's argument
   (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32` delivered to a
   destination, a literal tree whose shift count is typed a hole, a literal tree in a lambda's own
