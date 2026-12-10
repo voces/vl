@@ -1,0 +1,87 @@
+// `inst_frame_keys.vl` — the keys an instance's body reaches, derived from the template's call
+// facts substituted at the frame's key (inst page, Interface). A call by name is keyed at its
+// template row read under the key; the elaboration reads it through `inst_call_reach_state.vl`'s
+// hook, installed by `instFrameKeysInstall`.
+import { strListHas } from "./listutil"
+import {
+  callBindNamesAt,
+  callBindRowOf,
+  callBindTysAt,
+} from "./check_bind_rows"
+import { elabTyClosed } from "./check_elab_cap"
+import { Call, FuncDecl, nodeAt } from "./ast"
+import { paramHoleName } from "./check_tp_join"
+import { tyHasHole } from "./check_types"
+import { tyHasTyVar } from "./tyquery"
+import { elabSubstOpen, elabTplTyAtIn } from "./emit_elab"
+import { instCallByNameDecl, instFrameRowHook } from "./inst_call_reach_state"
+
+// Installs the row reader into the elaboration; the driver calls it before each run.
+export function instFrameKeysInstall() {
+  instFrameRowHook = instFrameRowInto
+  return 0
+}
+
+// Call `c`'s row at frame key `k` into `names`/`tys`: a call by name's template row, each binding
+// substituted at `k`; a binding that stays open there takes the instance's check's (`seenN`/
+// `seenT`). False for a call with no template row of its own.
+function instFrameRowInto(
+  c: i32,
+  k: i32,
+  seenN: string[],
+  seenT: i32[],
+  names: string[],
+  tys: i32[],
+): boolean {
+  const r = if instCallByNameDecl(c) >= 0 { callBindRowOf(c) } else { -1 }
+  if r < 0 { return false }
+  const tn = callBindNamesAt(r)
+  const tt = callBindTysAt(r)
+  let i = 0
+  while i < tn.length && i < tt.length {
+    const a = instFrameHoleArg(c, tn[i])
+    const at = if a >= 0 { elabTplTyAtIn(a, k, -1) } else { -1 }
+    const s = if instFrameShut(at) { at } else { elabSubstOpen(tt[i], k) }
+    if instFrameShut(s) {
+      names.push(tn[i])
+      tys.push(s)
+    } else {
+      let j = 0
+      while j < seenN.length && seenN[j] != tn[i] { j = j + 1 }
+      if j < seenN.length && j < seenT.length {
+        names.push(tn[i])
+        tys.push(seenT[j])
+      }
+    }
+    i = i + 1
+  }
+  // A binding only the instance's check made stands.
+  let j = 0
+  while j < seenN.length && j < seenT.length {
+    if !strListHas(names, seenN[j]) {
+      names.push(seenN[j])
+      tys.push(seenT[j])
+    }
+    j = j + 1
+  }
+  return true
+}
+
+// The argument of call `c` that hole `name` of its callee's own parameter is bound to, or -1.
+function instFrameHoleArg(c: i32, name: string): i32 {
+  const d = instCallByNameDecl(c)
+  const cn = nodeAt(c)
+  const dn = if d >= 0 { nodeAt(d) } else { null }
+  if !(cn is Call) || !(dn is FuncDecl) { return -1 }
+  let i = 0
+  while i < dn.fnParams.length && i < cn.callArgs.length {
+    if paramHoleName(dn.fnName, d, i) == name { return cn.callArgs[i] }
+    i = i + 1
+  }
+  return -1
+}
+
+// Whether `t` names an instance's binding: closed, with no hole an arrow leaves open.
+function instFrameShut(t: i32): boolean {
+  return t >= 0 && elabTyClosed(t) && !tyHasHole(t) && !tyHasTyVar(t)
+}
