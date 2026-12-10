@@ -118,6 +118,9 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
     against a null hole is re-derived at the hole's fill, and one nothing filled is judged always
     `null` at the program's end (`compiler/check_relate_core.vl:judgeOptHoleHints`), for the
     findings [`narrow`](../proposals/narrow.md) names.
+  - `compiler/check_relate_core.vl:genericFnAssignable`: a generic function value at a concrete
+    function slot holds each bound its binding closes (`argCstrsHold`, `binCstrsHold`), deferring
+    every bound that still carries a hole.
 
 ## Entry points
 
@@ -141,7 +144,8 @@ A call through a function held anywhere in an argument (a list element, an itera
 field, at any depth) keyed at another result than the same call gets through the function passed
 directly; a literal binding pinned beside one call reading a join of the holder's other calls. A
 hole parameter whose type depends on which reader asked, in what order, or under which quiet
-re-check. A check that does not end on a recursion whose bindings grow. A call that infers, or
+re-check. A check that does not end on a recursion whose bindings grow, or on a bound whose relation re-enters
+the solve that consults it. A call that infers, or
 bounds as self-recursion, a declaration other than the one its scope resolves, such as a nested
 function sharing its encloser's name. An index read or store
 through a hole whose pin is indexed answering no type, or another type than the concrete index
