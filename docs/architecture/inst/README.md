@@ -98,14 +98,16 @@ define an instance.
   binding and the read's narrowing. A read through an element or a field of such a read, or of
   a narrowed read (a one-variable `for`'s variable included), is that slot of the read at the
   instance, met with the read's own template type: the instance's slot wherever each of its values
-  is a value of that type, at any depth, so a field of a narrowed read follows the record the
-  instance holds. An un-annotated `const` is stored at its initializer's read at the instance where
-  that is met alike. A read that is a union has at each slot the union of its members' slots. A
+  is a value of that type, at any depth (a scalar only at its own type, whose representation is
+  its own), so a field of a narrowed read follows the record the instance holds. An un-annotated
+  binding is stored at its initializer's read at the instance where that is met alike, as the
+  instance's check types it. A read that is a union has at each slot the union of its members' slots. A
   capture's template type is not the binding's: a read inside a capturing function is decided by
   the binding all the same. A read an `is` test narrows records that test: at an instance
   it is the checker's then-arm decision (`isThenCase`) applied to the instance's type of the test's
   operand and the test substituted, so an enclosing test on the same place narrows first; its
-  storage there is the storage substituted (or the storage entry's binding). A read with no
+  storage there is the storage the binding's read has at the instance (`elabRepReadTy`, or the
+  storage entry's binding), else the storage substituted. A read with no
   recorded test is narrowed at an instance where its own type there differs from its storage
   there: the template's storage substituted, or for a field or element read the template leaves
   open the slot of its object's read; an unwritten list's vacuous pass reads the list at its row
