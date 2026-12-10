@@ -480,6 +480,11 @@ instance's (legacy below); its open work list is
   the template (`compiler/check_assignable.vl:assignableExpr`), and writes made where stamps do
   not stand at the template (`stampsStand`). Removed by recording each such destination as a term
   unconditionally where stamps stand, as the store sites do.
+- A field value or element of a literal delivered at a hole records the hole's `HD_FLD` or
+  `HD_ELEM` (`litLeavesCtxAtHole`), which assumes the literal is built at the hole. A literal held
+  below the delivered one, a record stored by `.push` and a list stored by `.set` are built at
+  their own type, so the leaf's box disagrees with its holder's layout. Removed by recording each
+  nested literal's adoption at its derived destination, so its rep is the same term.
 - `instBoxDeliveriesAt` has the key but no frame, so a join term there reads `elabNodeTy`,
   not `elabNodeTyAt`, and an argument's parameter is not read. Removed when arm-lead runs per
   emitted frame.
