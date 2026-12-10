@@ -28,7 +28,6 @@ import {
   elabLamPinsUnderWalk,
   elabMemberKeyAtTys,
   elabNodeTy,
-  elabNodeTys,
   elabSubstClosed,
   elabTyIn,
   elabWalkTop,
@@ -107,8 +106,8 @@ import {
 } from "./check_types"
 
 // The producer an arm names: a frame's closed read, a hole function's frame read (I3's), the
-// elaboration's closed record, its derivation from the template (`elabNodeTy`), and the frame's
-// or column's read left open.
+// elaboration's closed record, the template's term at the key (`elabNodeTy`), and the frame's or
+// column's read left open.
 export const TYAT_FRAME = 0
 export const TYAT_HOLE_FN = 1
 export const TYAT_ELAB = 2
@@ -116,13 +115,11 @@ export const TYAT_SUBST = 3
 export const TYAT_COLUMN = 4
 
 // Node `ix`'s type at instance `inst` (an elaboration key, -1 for none), with no frame: the
-// elaboration's closed record, else its derivation, else the column.
+// template's term at the key, else the column.
 export function tyAt(ix: i32, inst: i32): i32 {
   const v = tyAtValueDst(ix, inst)
   if v >= 0 { return v }
-  const a = tyAtArm(ix, inst)
-  if a == TYAT_ELAB { return tyAtElab(ix, inst) }
-  if a == TYAT_SUBST { return tyAtSubst(ix, inst) }
+  if tyAtArm(ix, inst) == TYAT_SUBST { return tyAtSubst(ix, inst) }
   return nodeTyFrameRead(ix, -1)
 }
 
@@ -136,7 +133,6 @@ function tyAtValueDst(ix: i32, inst: i32): i32 {
 
 // Which producer `tyAt` answers node `ix` at instance `inst` from.
 export function tyAtArm(ix: i32, inst: i32): i32 {
-  if inst >= 0 && tyAtElab(ix, inst) >= 0 { return TYAT_ELAB }
   if inst >= 0 && tyAtSubst(ix, inst) >= 0 { return TYAT_SUBST }
   return TYAT_COLUMN
 }
@@ -220,13 +216,6 @@ function tyAtIsRec(ix: i32, inst: i32): i32 {
   return if src >= 0 { elabIsTyIn(src, inst) } else { -1 }
 }
 
-// The elaboration's closed record of node `ix` at instance `inst`; -1 for none, an open one, or
-// one closed only as a function value's own signature (its rep, not the instance's type).
-function tyAtElab(ix: i32, inst: i32): i32 {
-  const r = tyAtElabRec(ix, inst)
-  return if r >= 0 && elabTyClosed(r) && !tyHasTyVar(r) { r } else { -1 }
-}
-
 // The elaboration's derivation of node `ix` at instance `inst` (`elabNodeTy`), under the elab
 // arm's rule: -1 where it is still open in a type variable.
 function tyAtSubst(ix: i32, inst: i32): i32 {
@@ -274,13 +263,10 @@ export function instTyIn(ix: i32, inst0: i32, fx: i32): i32 {
     const g = instOptGuardCall(ix, inst, fx)
     if g >= 0 { return instTyIn(g, inst, fx) }
   } else {
-    const held = instTyRetypedOpen(ix, inst)
-    if held >= 0 { return held }
     const bound = instTyParamBinding(ix, inst)
     if bound >= 0 { return bound }
   }
-  const e = tyAtElab(ix, inst)
-  const s = if e >= 0 { e } else { tyAtSubst(ix, inst) }
+  const s = tyAtSubst(ix, inst)
   if s >= 0 { return s }
   // A node minted after check at the type of the checked node it copies reads as that node; the
   // source is older than its copy, so the chain descends and ends.
@@ -350,36 +336,14 @@ function instParamBundleTy(ix: i32, inst: i32, d: FuncDecl): i32 {
   return -1
 }
 
-// A header parameter's type for the shadow build: the closed record in a declared instance, else
-// the derivation `elabNodeTy` answers today.
+// A header parameter's type for the shadow build: its pin in a declared instance, else the
+// template's term at the key (`elabNodeTy`).
 export function instTyElabIn(ix: i32, inst: i32): i32 {
   if !tyAtDeclaredInst(inst) { return elabNodeTy(ix, inst) }
   // A node the header's pins flow into is read at its pin, as `instTyIn` reads it.
   const named = ix < 0 || ix >= P.nodes.length || nodeAt(ix) is Ident
   const own = if instParamPin.length > 0 && !named { instParamPin.get(ix) ?? -1 } else { -1 }
-  if own >= 0 { return own }
-  const held = instTyRetypedOpen(ix, inst)
-  if held >= 0 { return held }
-  const e = tyAtElab(ix, inst)
-  return if e >= 0 { e } else { elabNodeTy(ix, inst) }
-}
-
-// Instance `inst`'s own record of node `ix` (or the template node a clone copies) where the
-// emitter retyped the node past its elaboration and that record is still open: the template's
-// closed checked type then settled at another instance, so the open record is the answer; else -1.
-function instTyRetypedOpen(ix: i32, inst: i32): i32 {
-  if elabTyIn(ix, inst) != -2 { return -1 }
-  const own = elabNodeTys[ix] ?? []
-  const ps = if own.length > 0 { own } else { elabNodeTys[nodeSrcOf(ix)] ?? [] }
-  let i = 0
-  while i + 1 < ps.length {
-    if ps[i] == inst {
-      const t = ps[i + 1]
-      return if t >= 0 && tyHasTyVar(t) && !tyHasTyVar(elabCheckedTyOf(ix)) { t } else { -1 }
-    }
-    i = i + 2
-  }
-  return -1
+  return if own >= 0 { own } else { elabNodeTy(ix, inst) }
 }
 
 // Installs `instTyIn` and its `is` and elaboration readers for a shadow build, and `tyAtInstall`'s
