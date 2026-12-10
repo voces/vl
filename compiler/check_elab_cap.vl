@@ -15,6 +15,13 @@ import { ckPassReset } from "./check_stats"
 
 import { cwIxCovers } from "./check_write_scan"
 import { nodeLastTok, nodeStartTok } from "./fmt_util"
+import {
+  setPinAny,
+  setPinAt,
+  setPinPathMembers,
+  setPinPaths,
+  setPinWidenedMark,
+} from "./check_set_pins"
 
 import { decDigitsOf } from "./strutil"
 import { argOpenAt, narPinFromMark } from "./check_hole_links"
@@ -91,6 +98,7 @@ import {
   mkMapTy,
   mkNullableTy,
   mkObjTy,
+  mkUnionRow,
   nhInnerOpen,
   tyArrayElemIx,
   tyAt,
@@ -631,7 +639,8 @@ export function litAdoptTyNote(ix: i32, ty: i32): i32 {
 // Records node `ix` at type `t`; a later record of the node wins.
 export function elabCapNote(ix: i32, t: i32) {
   if ix < 0 { return 0 }
-  elabCapTy[ix] = t
+  // An instance's type of a pinned callee read carries the pinned set, as the template's does.
+  elabCapTy[ix] = if setPinAny { setPinApply(ix, t) } else { t }
   if elabCapDead > 0 { elabCapDeadIx[ix] = true }
   return 0
 }
@@ -3107,6 +3116,11 @@ function elabSlotRecJoinTy(bd: i32, t: i32): i32 {
   }
   if !changed { return t }
   const nt = mkObjTy(names, tys)
+  // The holder's own literal is re-typed with its records.
+  const bn = nodeAt(bd)
+  if bn is LetDecl && bn.letInit >= 0 {
+    setPinWidenedMark(parenPeelIx(bn.letInit))
+  }
   // Each literal written into a slot holds the joined field, its named functions' leaves included.
   const vals: i32[] = []
   const ats: i32[] = []
@@ -3127,6 +3141,7 @@ function elabSlotRecJoinTy(bd: i32, t: i32): i32 {
           }
         }
         nodeTySetGrow(v, nt)
+        setPinWidenedMark(v)
       }
     }
   }
@@ -3189,7 +3204,16 @@ export function elabFnFieldTy(
     w = fnSetIntern(fnSetUnion(w, fnSetIntern(fnSetSorted(ds))))
   }
   const u = fnSetIntern(fnSetUnion(s, w))
-  if u == s { return t }
+  // A slot whose set already holds its writes (a pin's, or its literal's own) is widened at it.
+  if u == s {
+    if !elabFnFieldWidened(bd, steps) {
+      fnFieldWidened.push(bd)
+      fnFieldWidenedName.push(name)
+      fnFieldWidenedPath.push(path)
+      fnFieldWidenedElem.push(e)
+    }
+    return t
+  }
   let key = "field:" + i32ToStr(bd)
   for st in path { key = key + "/" + st }
   key = key + "," + i32ToStr(t)
@@ -3456,9 +3480,17 @@ export function elabFnListLetTy(bd: i32, t: i32, closedAt: i32): i32 {
   const s = elabFnSetTy[e] ?? -1
   if s < 0 { return t }
   const w = fnSlotSetOf(bd)
-  if w < 0 || w == s { return t }
+  if w < 0 { return t }
   const u = fnSetIntern(fnSetUnion(s, w))
-  if u == s { return t }
+  // A list whose element set already holds its writes (a pin's, or its literal's own) is widened
+  // at it.
+  if u == s {
+    if !i32ListHas(fnListWidened, bd) {
+      fnListWidened.push(bd)
+      fnListWidenedElem.push(e)
+    }
+    return t
+  }
   const key = "list"
     + i32ToStr(bd)
     + ","
@@ -4271,6 +4303,14 @@ export function fnTagCallRefusal(ix: i32, msg: string, at: i32) {
   return 0
 }
 
+// Whether call `ix` runs a function value whose set holds two or more functions.
+export function fnTagCallThroughSet(ix: i32): boolean {
+  const c = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  if !(c is Call) { return false }
+  return fnTagMembers(fnTagSetOfTy(nodeTyIxOf(parenPeelIx(c.callFn)))).length
+    > 1
+}
+
 // Every call `fnTagCallNote` recorded, in the order first seen.
 export function fnTagCalls(): i32[] { return fnTagCallIxs }
 
@@ -4554,6 +4594,17 @@ function fnSetHoldsAll(outer: i32[], inner: i32[]): boolean {
     if !i32ListHas(outer, m) { return false }
   }
   return true
+}
+
+// Whether call `ix`, typed `r`, through a callee typed open function `t`, is keyed at its own
+// signature, where each member is instanced: not where its set's results split there, as the set
+// decision found or as `r`, a union or nullable like their join (T3.6), shows.
+export function fnTagSiteKeyed(t: i32, ix: i32, r: i32): boolean {
+  if t < 0 || t >= T.tys.length || !(tyAt(t) is TyFunc) || !tyHasTyVar(t) {
+    return false
+  }
+  if fnTagCallSplits(ix) || r < 0 || r >= T.tys.length { return false }
+  return !(tyAt(r) is TyUnion) && !(tyAt(r) is TyNullable)
 }
 
 export function fnTagCallSplits(ix: i32): boolean {
@@ -7475,4 +7526,145 @@ export function checkElabCapStateReset() {
   pcWriteSrc = Map()
   stampsHeld = false
   return 0
+}
+
+// Whether type `t`'s set is already members `ms`.
+export function setPinHolds(t: i32, ms: i32[]): boolean {
+  const have = fnTagMembers(fnTagSetOfTy(t))
+  if have.length != ms.length { return false }
+  let i = 0
+  while i < ms.length {
+    if have[i] != ms[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// Type `t` of node `ix` at its pins: a callee's function type carries its pinned set, and a
+// container's type carries each slot path's set at the function type that path reaches. A function
+// type that is no set, as an instance types a callee at the call's closed signature, stays one: a
+// pin moves a set's members, never makes a set.
+export function setPinApply(ix: i32, t: i32): i32 {
+  if t < 0 || t >= T.tys.length { return t }
+  const pin = setPinAt(ix)
+  let out = if pin.length > 0 { setPinFn(pin, t) } else { t }
+  const ps = setPinPaths(ix)
+  const mss = setPinPathMembers(ix)
+  let i = 0
+  while i < ps.length {
+    out = setPinAtPath(setPinSegs(ps[i]), 0, mss[i], out)
+    i = i + 1
+  }
+  return out
+}
+
+// Slot path `p`'s slot names, which never hold "/".
+function setPinSegs(p: string): string[] {
+  const out: string[] = []
+  let from = 0
+  let i = 0
+  while i <= p.length {
+    if i == p.length || p[i] == 47 {
+      out.push(p.slice(from, i))
+      from = i + 1
+    }
+    i = i + 1
+  }
+  return out
+}
+
+function setPinFn(pin: i32[], t: i32): i32 {
+  if !(tyAt(t) is TyFunc) || fnTagSetOfTy(t) < 0 { return t }
+  return setPinMint(t, setPinWith(pin, t))
+}
+
+// Type `t` with the function type slot path `segs` (from `i`) reaches carrying `pin`: `[]` is a
+// list's element or a map's value, `f:<name>` a record's field; a nullable or union is followed
+// into each member the path fits.
+function setPinAtPath(segs: string[], i: i32, pin: i32[], t: i32): i32 {
+  if t < 0 || t >= T.tys.length { return t }
+  const d = tyAt(t)
+  const done = i >= segs.length
+  const k = if done { "" } else { segs[i] }
+  return match d {
+    TyNullable => {
+      const pi = setPinAtPath(segs, i, pin, d.nInner)
+      if pi == d.nInner { t } else { mkNullableTy(pi) }
+    }
+    TyUnion => setPinAtUnion(segs, i, pin, t, d)
+    TyFunc => if done { setPinFn(pin, t) } else { t }
+    TyArray => {
+      const e = tyElemOf(d)
+      const pe = if k == "[]" { setPinAtPath(segs, i + 1, pin, e) } else { e }
+      if pe == e { t } else { mkArrayTy(pe) }
+    }
+    TyMap => {
+      const v = tyValOf(d)
+      const pv = if k == "[]" { setPinAtPath(segs, i + 1, pin, v) } else { v }
+      if pv == v { t } else { mkMapTy(tyKeyOf(d), pv, d.mSet) }
+    }
+    TyObj => setPinAtField(segs, i, pin, t, d)
+    // No slot path reaches a function inside these.
+    TyPrim | TyLit | TyVar | TyErr | TyNeg => t
+  }
+}
+
+function setPinAtUnion(
+  segs: string[],
+  i: i32,
+  pin: i32[],
+  t: i32,
+  d: TyUnion,
+): i32 {
+  const ms: i32[] = []
+  let moved = false
+  for m in d.uMembers {
+    const pm = setPinAtPath(segs, i, pin, m)
+    if pm != m { moved = true }
+    ms.push(pm)
+  }
+  return if moved { mkUnionRow(ms, d.uJoin, d.uHole) } else { t }
+}
+
+// Record `t` (`d`) with field `f:<name>`, slot `i` of `segs`, carrying `pin` along the rest.
+function setPinAtField(
+  segs: string[],
+  i: i32,
+  pin: i32[],
+  t: i32,
+  d: TyObj,
+): i32 {
+  if i >= segs.length || segs[i].length < 3 { return t }
+  const name = segs[i].slice(2, segs[i].length)
+  let j = 0
+  while j < d.objFieldNames.length {
+    if d.objFieldNames[j] == name {
+      const f = d.objFieldTypes[j]
+      const pf = setPinAtPath(segs, i + 1, pin, f)
+      if pf == f { return t }
+      const fts = d.objFieldTypes.slice(0, d.objFieldTypes.length)
+      fts[j] = pf
+      return mkObjTy(d.objFieldNames.slice(0, d.objFieldNames.length), fts)
+    }
+    j = j + 1
+  }
+  return t
+}
+
+// Pin `pin` with the members function type `t` already carries: a writer's later set is kept, so a
+// pin never narrows what any writer records.
+function setPinWith(pin: i32[], t: i32): i32[] {
+  const have = fnTagMembers(fnTagSetOfTy(t))
+  if have.length == 0 { return pin }
+  const out: i32[] = pin.slice(0, pin.length)
+  for m in have {
+    if !i32ListHas(out, m) { out.push(m) }
+  }
+  return fnSetSorted(out)
+}
+
+// Function type `t` carrying members `ms`; `t` itself where it already does, so a pin that moves
+// nothing keeps the writer's type.
+function setPinMint(t: i32, ms: i32[]): i32 {
+  return if setPinHolds(t, ms) { t } else { elabFnSetTyMint(t, ms) }
 }
