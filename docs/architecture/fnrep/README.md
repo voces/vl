@@ -74,13 +74,17 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/fnrep_state.vl:fnrepParamSet`: the decided storage of a function's parameter.
   - `compiler/fnrep_state.vl:fnrepLocalSet`: the decided storage of each node a generic instance's
     re-type writes, by the node's source (`compiler/ir_fnrep.vl:retypeNodeAt`).
-  - Legacy co-producer, removed by FNREP R4: a `keyedFramed` class's re-type writes its generic
-    instance nodes in the frame (`nodeTySetGrow`, `nodeTyRecordIn`), not the table (gaps).
+  - Legacy co-producer, removed by FNREP R4 with `fnTagged`: `compiler/check_elab_cap.vl:fnTagMarkSwap`
+    marks each creation the walk saw as its member's id leaf, once, at the walked node.
   - `compiler/ir_fnrep.vl:irFnrepConvNote` (`compiler/fnrep_state.vl:fnrepConvSet`): the
     conversion entry a Closure creation stores when its class calls it at another signature.
 - **Readers** (consume it):
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain.
-  - `compiler/fnrep_state.vl:fnrepParamTyOf`, through `compiler/fnrep_param_kind.vl:fnrepParamDeclTy`:
+  - `compiler/emit_capture_frames.vl:scopeTyAt` (and `nodeTyAt`): the one node-type reader the IR
+    builder, the route classifiers and the decision's own checks share. In a keyed unit it answers
+    the decided storage first (`decidedTyAt`): the parameter table, then the decided-node table by
+    the node's source (`idCanon`); the frame's type only where neither decided the node.
+  - `compiler/fnrep_state.vl:fnrepParamTyOf`, through `compiler/fnrep_param_decl.vl:fnrepParamDeclTy`:
     the IR builder's parameter type (`compiler/ir_build.vl:paramCheckedTy`) and the type of its reads
     in a keyed unit (`compiler/ir_build.vl:decidedLetReadTy`), on the callee's side and at each
     caller; `compiler/ir_fnrep.vl:readersAgree` reads the same, so for those nodes it confirms the
@@ -91,6 +95,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (`compiler/fnrep_param_kind.vl:fnOwnLetKind`, read by `emit_classify.vl:letCellKind`).
   - `compiler/fnrep_state.vl:fnrepParamTagged`: a function's declared parameter kind
     (`compiler/fnrep_param_kind.vl:fnOwnParamKind`), read by its wasm type and by lowering.
+  - `compiler/check_elab_cap.vl:fnTagLeafId`: the member id a creation is built as, read at the
+    node or the first source it copies (`nodeSrcOf`, or the lambda template a mono clone was made
+    from, `monoLamTplOf`). The rebuild re-mints instances and their clones after the decision, so
+    a creation the builder reads is often a copy of the one the walk saw.
   - `compiler/wasmEmit.vl:tagDispatchArms` and `compiler/emit_bundle.vl:bundleFieldOfCall`: Tag
     dispatch and Bundle component choice at a call.
   - `compiler/ir_lower.vl:closureIdsAt` and `compiler/fnrep_conv.vl`: the creation's stored id
@@ -206,27 +214,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/ir_fnrep.vl:irFnrepRetype`), and the closure-signature, captured-call and bundle
   argument readers read the node in every unit; consistent through `held-value-fn` and the
   declined holds; removed by FNREP R4.
-- Legacy: a generic instance's nodes are typed at the decided tables, but the call-route
-  classifiers (`compiler/wasmEmit.vl:callRefPlainKey`, `compiler/emit_classify.vl:exprIsClosure`)
-  and `compiler/wasmEmit.vl:eqRouteOf`, and the IR builder's own direct frame reads
-  (`nodeTyAt(ix, ibFnIx)`), read the walked copy's frame node, which the re-type leaves at today's
-  storage. `compiler/ir_fnrep.vl:readersAgree` and `containersAgree`
-  require both reads to give the class's storage, else the class is held (`held-reader`), so a
-  generic instance's class is decided only where the decision equals today's storage. The check
-  reads the walked copy only, and the assignment re-read
-  (`compiler/emit_classify.vl:asgReReadTy`), which reads the node's column, is not checked.
-  Removed by FNREP R4, whose acceptance includes the classes the base decided through a frame
-  write that this hold keeps.
-- Legacy: a class whose every keyed place is a parameter the parameter table types, a read of one,
-  or a directly called result (`compiler/ir_fnrep.vl:keyedFramed`) is re-typed at the frame's node
-  instead of the table, where legacy's route classifiers read it; the decision reads its nodes'
-  frame types (`classNodeTy`). Its frame read is not checked against the decision, and it owns its
-  nodes by node id as well as by (unit, source), so a table class at a node another instance's
-  frame shares is held (`held-shared-node`). A read through an alias of the parameter
-  (`const g = less`) is not such a class and stays held. Removed by FNREP R4 with the route
-  readers' move to `fnrepLocalTyOf`; its acceptance is `tests/vl/fn_set_rep.test.vl`'s generic
-  instance case (no indirect call through `std:array`'s `sort` comparator) and the `sort`
-  benchmark's fuel equal to this path's.
+- Legacy: a reader that types a node past `scopeTyAt` (the assignment re-read,
+  `compiler/emit_classify.vl:asgReReadTy`, which reads the node's column) is not checked.
+  `compiler/ir_fnrep.vl:readersAgree` requires each class node read through `scopeTyAt` to give
+  the class's storage, else the class is held (`held-reader`). Removed by FNREP R4.
+- Two classes that re-type one node, keyed by (unit, source) in a keyed unit and by node id
+  elsewhere, are both held (`held-shared-node`).
 - A loop or labelled block's value is handed out through a carrier, or an own-value `if`, that the
   loop-value rewrite typed at today's storage (`compiler/emit_rewrite.vl`); a class one of whose
   values leaves one is held (`held-loop-value`). Removed when the rewrite types the carrier from
