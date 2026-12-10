@@ -501,6 +501,7 @@ import {
 import { pgrNoteCall, pgrSelfGrowAt } from "./check_poly_growth"
 import {
   calleeDeclParams,
+  calleeFnDeclOf,
   calleeFnOfDecl,
   identBindsNonFn,
   identConstDeclOf,
@@ -636,6 +637,7 @@ import {
   cwSoleBinderAt,
   fnDeclIx,
   fnInferKey,
+  ikResultAlloc,
 } from "./check_write_scan"
 import {
   i32ListHas,
@@ -1883,7 +1885,8 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
       }
     }
   }
-  if vNames.length > 0 {
+  // A callee whose result holds its own allocation binds that allocation at each call, as a hole.
+  if vNames.length > 0 || cfn is Ident && ikResultAlloc(callRunsDecl(n, ix)) {
     elabHoleRowDropDecl(pinRows0, cDecl)
     retTy = callFtyPinCstrs(
       n,
@@ -3469,6 +3472,16 @@ function recPendBoundArgs(
   return 0
 }
 
+// The declaration call `ix` through a name runs, whatever it spells: a dispatch arm's member, the
+// function or un-annotated lambda the name binds (`calleeFnDeclOf`), or the one a local aliases.
+function callRunsDecl(n: Call, ix: i32): i32 {
+  const arm = fnTagArmMemberOf(ix)
+  if arm >= 0 { return arm }
+  if n.callFn < 0 || !(nodeAt(n.callFn) is Ident) { return -1 }
+  const d = calleeFnDeclOf(n.callFn)
+  return if d >= 0 { d } else { identFnAliasOf(n.callFn) }
+}
+
 // The pins an ordinary call's type-parameter bindings `vNames`/`vTys` give its callee: every
 // constraint the body deferred is validated under them, the declared bounds are judged, and
 // the substituted return is answered (`retTy0` with the bindings applied).
@@ -3553,10 +3566,11 @@ function callFtyPinCstrs(
   holeArgOrigins(params, args, 0, dhNames, dhArgNo, dhArgNode)
   let nestCallee = -1
   let namedFn = -1
+  // The declaration the call runs (`callRunsDecl`); a lambda a `const` binds owns no constraint,
+  // so the owner is the arm or the function the name itself declares, else the one it aliases.
+  const runs = callRunsDecl(n, ix)
   if cfn is Ident {
-    // The declaration the callee names, directly or through an alias.
-    namedFn = if armD >= 0 { armD } else { identFnDeclOf(n.callFn) }
-    if namedFn < 0 { namedFn = identFnAliasOf(n.callFn) }
+    namedFn = if runs >= 0 && (runs == armD || runs == identFnDeclOf(n.callFn)) { runs } else { identFnAliasOf(n.callFn) }
     if nestParentOf.has(namedFn) { nestCallee = namedFn }
   }
   if nestCallee >= 0 {
@@ -3667,7 +3681,8 @@ function callFtyPinCstrs(
   ifaceSolveAt(at, SS_BIN, SS_UFCS)
   const alN: string[] = []
   const alT: i32[] = []
-  instAllocSolvedNote(cstrCallee, ix, alN, alT)
+  // The copies are of the frame the call runs, whichever declaration owns its constraints.
+  instAllocSolvedNote(if runs >= 0 { runs } else { cstrCallee }, ix, alN, alT)
   // After the pins above, which can leave an argument's element open (`cnhPinBmElem`).
   if !inferQuiet {
     let oa = 0
@@ -6100,6 +6115,8 @@ function checkCallNodeGo(n: Call, ix: i32) {
         hpts.push(hat)
         if hat >= 0 && hexp >= 0 {
           noteArgCstrAt(hat, hexp, hWho, hj + 1, hargs[hj], ix)
+          // The argument is delivered at that parameter, its literal leaves at its fields.
+          recordCtxTy(hargs[hj], hexp)
         }
         hj = hj + 1
       }
