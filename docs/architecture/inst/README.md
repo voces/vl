@@ -878,10 +878,13 @@ instance's (legacy below); its open work list is
   refused, `convert list -> i32`), and `elabOneAt`'s entry parameters with
   `compiler/check_elab_cap.vl:elabCapEntryParamIs`; `compiler/emit_elab.vl:elabStorageVarBinds`
   walks the chain apart, by owning declaration. Each moves onto `elabRepBindAt`.
-- A call of a nested declaration whose inferred result reads a storage entry is typed in its
-  caller's re-check at the template's result, while the callee's instance under the key returns
-  the storage's, and a builtin callback's `U` alike. Removed by the term-first
-  reader: a call is the result of the instance it reaches (`elabCallRetTyAt`).
+- A nested declaration's inferred result that reads a storage entry is closed at the parameter's
+  declared type, so `elabRetOf` and the caller's re-check give the template's result, while a
+  lambda's or a plain nested declaration's emitted signature gives the storage's (a builtin
+  callback's `U` alike). Until the term-first template, a keyed call under a storage-keyed ancestor
+  whose caller record is not `elabRetOf` is refused (`compiler/emit_elab.vl:elabResultAgree`),
+  which also refuses a lambda the emitter would build at the caller's record. Removed with the
+  term-first template, every emitted signature reading `elabRetOf`.
 - Legacy (master): the elaboration re-checks each instance's body and the reader prefers its
   record (`compiler/emit_elab.vl:elabNodeTy`); removed by INST I3, whose reader is on the
   integration branch. A literal's width is the template's under substitution, a derived hole
