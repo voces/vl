@@ -569,8 +569,10 @@ instance's (legacy below); its open work list is
   retyped the node since, the read takes substitution as master's reader takes the column. A reader
   of the template's stamp or column that bypasses `nodeRepTyAt` and `nodeTyAt` (`nodeRepTyIxOf`,
   `nodeTyIxOf`, `fnInferredRetTy`) still reads the template there. A name read's narrowing there
-  is likewise its record against its binding's (`compiler/emit_elab.vl:elabNarrowByRecordIn`).
-  Removed by INST I3.
+  is likewise its record against its binding's (`compiler/emit_elab.vl:elabNarrowByRecordIn`); a
+  field read there takes the term while its type takes the record. Removed when a test decided per
+  instance records its then-face as a term (`narrowedTestOf`) for the binding's reads, evaluated by
+  `isThenCase` at the instance as `elabIsReadAt` is.
 - A name read the template records as unnarrowed, which a pass then minted or retyped narrower
   than its binding (a union rewrite's receiver read in mono's clone of a declared generic), is
   narrowed at an instance where its type there differs from its binding's
@@ -579,7 +581,7 @@ instance's (legacy below); its open work list is
   narrowing (`narrowedFromTySet`).
 - A field or element read whose storage the instance cannot name reads unnarrowed where its arm is
   dead at the instance, or its object's read there is known and names no such slot (a `.length`);
-  any other such read is refused (`compiler/emit_elab.vl:elabNoSlotIn`). A template narrowing over
+  any other such read is refused (`compiler/emit_elab.vl:elabNarrowTermIn`). A template narrowing over
   no variable or hole is every instance's, outside a storage entry.
 - A `match` type arm's binding in a declaration holding a test decided per instance is read at the
   type as written, where an `is` keeps the binding: a `match u { B => ... }` on a hole `u` called
