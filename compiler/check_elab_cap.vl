@@ -597,6 +597,78 @@ export function adoptTyNote(ix: i32, ty: i32): i32 {
 // The literals the program's check adopted at their destination's shape.
 let litAdoptedAt: {[i32]: boolean} = Map()
 
+// The template's adoption terms, one per literal handed to an adoption entry outside every other
+// adoption: the value, the destination it was handed and the entry (`ADOPT_REP`, `ADOPT_LIT`,
+// `ADOPT_NULL_LEAVES`, `ADOPT_NULL_RET`, `ADOPT_FIT`, `ADOPT_ARM`).
+// Each instance evaluates them at its own destination (`compiler/inst_adopt.vl`).
+export let adoptTermSrc: i32[] = []
+export let adoptTermDst: i32[] = []
+export let adoptTermKind: i32[] = []
+// The node whose own type the destination is, where the entry names one (a join's arms); else -1.
+export let adoptTermDstNode: i32[] = []
+export const ADOPT_REP = 0
+export const ADOPT_LIT = 1
+export const ADOPT_NULL_LEAVES = 2
+export const ADOPT_NULL_RET = 3
+export const ADOPT_FIT = 4
+export const ADOPT_ARM = 5
+let adoptDepth = 0
+// Set once the program's own check is done: an elaboration's re-check records no term.
+export let adoptTermsShut = false
+
+// The node-type reader an instance's evaluation of a term answers with; -1 reads the column.
+export let adoptOwnTyHook: (ix: i32) => i32 = adoptOwnTyNone
+
+// Whether an instance is evaluating its adoption terms now: a literal's width is the template's
+// under substitution, so no width is written.
+export let adoptEvalOn = false
+
+function adoptOwnTyNone(_ix: i32): i32 { return -1 }
+
+// Node `ix`'s own type for an adoption: the evaluating instance's, else the column's.
+export function adoptOwnTy(ix: i32): i32 {
+  const h = adoptOwnTyHook(ix)
+  return if h >= 0 { h } else { nodeTyIxOf(ix) }
+}
+
+// Records adoption term (`ix`, `dst`, `kind`) where the program's own check makes it outside every
+// other adoption, then enters it; `adoptLeave` closes it.
+export function adoptEnter(ix: i32, dst: i32, kind: i32, muted: boolean) {
+  return adoptEnterAt(ix, dst, -1, kind, muted)
+}
+
+// `adoptEnter` for a destination that is node `dn`'s own type.
+export function adoptEnterAt(
+  ix: i32,
+  dst: i32,
+  dn: i32,
+  kind: i32,
+  muted: boolean,
+) {
+  if adoptDepth == 0
+    && !adoptTermsShut
+    && monoRecheckDepth == 0
+    && ix >= 0
+    && dst >= 0
+    && !muted
+    && !elabCapLive()
+    && !inferQuiet
+    && !stampsHeld
+    && litPinN.length == 0 {
+    adoptTermSrc.push(ix)
+    adoptTermDst.push(dst)
+    adoptTermKind.push(kind)
+    adoptTermDstNode.push(dn)
+  }
+  adoptDepth = adoptDepth + 1
+  return 0
+}
+
+export function adoptLeave() {
+  adoptDepth = adoptDepth - 1
+  return 0
+}
+
 // Whether a literal's shape adoption records nothing now: a speculative check, a call's re-check
 // of one pin (D4866), or a re-check a constraint holds.
 export function litAdoptUnrecorded(): boolean {
@@ -7394,6 +7466,14 @@ export function fnTagFamilyOf(s: i32): i32[] {
 // Restores this module's per-compile globals to their initial values, as a fresh instance
 // has them (`checkStateReset`).
 export function checkElabCapStateReset() {
+  adoptTermSrc = []
+  adoptTermDst = []
+  adoptTermKind = []
+  adoptTermDstNode = []
+  adoptDepth = 0
+  adoptTermsShut = false
+  adoptOwnTyHook = adoptOwnTyNone
+  adoptEvalOn = false
   litAdoptedAt = Map()
   fnTagFnrepMarked = []
   callBuiltRow = Map()

@@ -1,0 +1,219 @@
+// `inst_adopt.vl` — the type a literal is built at in an instance: the template's adoption terms
+// (`adoptTermSrc`), each evaluated by the checker's own adoption rule at the instance's substituted
+// destination, with the instance's node types. Installed into the elaboration's hooks
+// (`inst_adopt_state.vl`) before each run.
+
+import {
+  ADOPT_ARM,
+  ADOPT_FIT,
+  ADOPT_LIT,
+  ADOPT_NULL_LEAVES,
+  ADOPT_NULL_RET,
+  adoptEvalOn,
+  adoptOwnTy,
+  adoptOwnTyHook,
+  adoptTermDst,
+  adoptTermDstNode,
+  adoptTermKind,
+  adoptTermSrc,
+  adoptTermsShut,
+  elabCapBegin,
+  elabCapPop,
+  elabCapPush,
+  elabCapRep,
+  elabCapRepUnion,
+} from "./check_elab_cap"
+import {
+  adoptJoinArmAt,
+  adoptLitAtNode,
+  recordRepTyAdopt,
+  stampNullLeaves,
+  stampNullReturn,
+} from "./check_fit_rules"
+import { adoptDeliveredLit } from "./check_assignable"
+import { quietDepth } from "./check_cursor"
+import { T, genAppRowOf, structNameOfTy, tyHasInferHole } from "./check_types"
+import { cwEnclosingFnOf, cwIxWant } from "./check_write_scan"
+import { ekDecl, elabSubstClosed } from "./emit_elab"
+import { tyEqSealed, tySameSealed } from "./emit_ty_seal"
+import {
+  instAdoptRepHook,
+  instAdoptUnionHook,
+  instHeldReps,
+} from "./inst_adopt_state"
+import { tyAt } from "./inst_ty"
+import { FuncDecl, P, Param, i32ToStr, nodeAt } from "./ast"
+import { tyHasTyVar } from "./tyquery"
+import { nodeSrcOf } from "./symbols"
+
+// One instance's evaluation: literal → the type it is built at, and the union it is adopted into.
+type AdoptAt = { rep: {[i32]: i32}, union: {[i32]: i32} }
+
+let instAdoptMemo: {[i32]: AdoptAt} = Map()
+// Declaration → the adoption terms its body made.
+let instAdoptTerms: {[i32]: i32[]} = Map()
+let instAdoptTermsN = -1
+let instAdoptKey = -1
+
+// Installs the adoption reader into the elaboration; the driver calls it before each run.
+export function instAdoptInstall() {
+  instAdoptRepHook = instAdoptRepAt
+  instAdoptUnionHook = instAdoptUnionAt
+  instAdoptMemo = Map()
+  instAdoptTerms = Map()
+  instAdoptTermsN = -1
+  instAdoptKey = -1
+  adoptTermsShut = true
+  return 0
+}
+
+// The type literal `ix` is built at in instance `k`: its adoption there, else the type the
+// elaboration's own passes hold it at (`instHeldReps`); -1 for none.
+function instAdoptRepAt(ix: i32, k: i32): i32 {
+  if ix < 0 || k < 0 { return -1 }
+  const m = instAdoptOf(k)
+  const a = m.rep[ix] ?? -1
+  if a >= 0 { return a }
+  const h = instHeldRepAt(ix, k)
+  if h >= 0 { return h }
+  // A node a rewrite copied is built where its source is.
+  const src = nodeSrcOf(ix)
+  if src < 0 || src == ix { return -1 }
+  const sa = m.rep[src] ?? -1
+  return if sa >= 0 { sa } else { instHeldRepAt(src, k) }
+}
+
+// The type the elaboration's own passes hold literal `ix` at in instance `k`; -1 for none.
+function instHeldRepAt(ix: i32, k: i32): i32 {
+  const hs = instHeldReps[ix] ?? []
+  let i = 0
+  while i + 1 < hs.length {
+    if hs[i] == k { return hs[i + 1] }
+    i = i + 2
+  }
+  return -1
+}
+
+// The union literal `ix` is adopted into an arm of at instance `k`; -1 for none.
+function instAdoptUnionAt(ix: i32, k: i32): i32 {
+  if ix < 0 || k < 0 { return -1 }
+  const m = instAdoptOf(k)
+  const u = m.union[ix] ?? -1
+  if u >= 0 || (m.rep[ix] ?? -1) >= 0 { return u }
+  const src = nodeSrcOf(ix)
+  return if src >= 0 && src != ix { m.union[src] ?? -1 } else { -1 }
+}
+
+// Instance `k`'s evaluation of its declaration's adoption terms, made once. The rule records
+// into the elaboration's capture, which is kept around it, and raises no diagnostic.
+function instAdoptOf(k: i32): AdoptAt {
+  const m = instAdoptMemo[k]
+  if m != null { return m }
+  const out: AdoptAt = { rep: Map(), union: Map() }
+  instAdoptMemo[k] = out
+  if k >= ekDecl.length { return out }
+  instAdoptGroup()
+  const terms = instAdoptTerms[ekDecl[k]] ?? []
+  if terms.length == 0 { return out }
+  elabCapPush()
+  elabCapBegin(quietDepth)
+  const savedKey = instAdoptKey
+  const savedHook = adoptOwnTyHook
+  instAdoptKey = k
+  adoptOwnTyHook = instAdoptOwnTy
+  const savedOn = adoptEvalOn
+  adoptEvalOn = true
+  const nd = T.diags.length
+  // A hole function's template is checked at one call's pin, so a closed destination there may
+  // be that pin's: only a declared generic's closed destinations are every instance's.
+  const declared = instAdoptDeclared(ekDecl[k])
+  for i in terms {
+    const t = adoptTermDst[i]
+    const open = tyHasTyVar(t) || tyHasInferHole(t)
+    const dn = adoptTermDstNode[i]
+    // A destination that is a node's own type is that node's type at the instance.
+    const at = if open && dn >= 0 { tyAt(dn, k) } else { -1 }
+    const d = if at >= 0 { at } else if open { elabSubstClosed(t, k) } else if declared { t } else { -1 }
+    if d >= 0 { instAdoptTermEval(i, d) }
+  }
+  while T.diags.length > nd { T.diags.pop() }
+  for ix in elabCapRep.keys() {
+    const rt = elabCapRep[ix] ?? -1
+    const own = tyAt(ix, k)
+    // A rep that only repeats the literal's own anonymous type names no destination.
+    if (
+      rt >= 0
+      && !(own >= 0
+        && tyEqSealed(rt, own)
+        && structNameOfTy(rt) == ""
+        && genAppRowOf(rt) < 0)
+    ) {
+      out.rep[ix] = rt
+    }
+  }
+  for ix in elabCapRepUnion.keys() { out.union[ix] = elabCapRepUnion[ix] ?? -1 }
+  adoptOwnTyHook = savedHook
+  adoptEvalOn = savedOn
+  instAdoptKey = savedKey
+  elabCapPop()
+  return out
+}
+
+// Node `ix`'s type at the instance being evaluated; -1 outside one.
+function instAdoptOwnTy(ix: i32): i32 {
+  if instAdoptKey < 0 { return -1 }
+  return tyAt(ix, instAdoptKey)
+}
+
+// Groups the adoption terms by the declaration whose body made them, once all are recorded.
+function instAdoptGroup() {
+  if instAdoptTermsN == adoptTermSrc.length { return 0 }
+  instAdoptTermsN = adoptTermSrc.length
+  instAdoptTerms = Map()
+  cwIxWant()
+  // A later term of the same literal and entry replaces an earlier one, as the template's own
+  // stamps do: the check re-infers a result before it settles.
+  const last: {[string]: i32} = Map()
+  let j = 0
+  while j < adoptTermSrc.length {
+    last[i32ToStr(adoptTermSrc[j]) + ":" + i32ToStr(adoptTermKind[j])] = j
+    j = j + 1
+  }
+  let i = 0
+  while i < adoptTermSrc.length {
+    const d = cwEnclosingFnOf(adoptTermSrc[i])
+    const key = i32ToStr(adoptTermSrc[i]) + ":" + i32ToStr(adoptTermKind[i])
+    if d >= 0 && (last[key] ?? -1) == i {
+      const ts = instAdoptTerms[d] ?? []
+      ts.push(i)
+      instAdoptTerms[d] = ts
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Evaluates adoption term `i` at destination `dst`, by the entry that made it, at the evaluating
+// instance's own types.
+function instAdoptTermEval(i: i32, dst: i32) {
+  const x = adoptTermSrc[i]
+  const kd = adoptTermKind[i]
+  if kd == ADOPT_LIT { return adoptLitAtNode(x, dst, adoptTermDstNode[i]) }
+  if kd == ADOPT_NULL_LEAVES { return stampNullLeaves(x, dst) }
+  if kd == ADOPT_NULL_RET { return stampNullReturn(x, dst) }
+  if kd == ADOPT_FIT { return adoptDeliveredLit(x, adoptOwnTy(x), dst) }
+  if kd == ADOPT_ARM { return adoptJoinArmAt(x, dst, adoptTermDstNode[i]) }
+  return recordRepTyAdopt(x, dst)
+}
+
+// Whether declaration `d` is a function declaring type parameters and no un-annotated one.
+function instAdoptDeclared(d: i32): boolean {
+  if d < 0 || d >= P.nodes.length { return false }
+  const f = nodeAt(d)
+  if !(f is FuncDecl) || f.fnTyParams.length == 0 { return false }
+  for p in f.fnParams {
+    const pn = nodeAt(p)
+    if pn is Param && pn.parType < 0 { return false }
+  }
+  return true
+}
