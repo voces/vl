@@ -1182,8 +1182,7 @@ in the set and returns their join.
 > type from the functions before it, is refused at the call ("write the lambda before this call",
 > D18931). A call through a set at a generic's open argument types refuses at emit where the set is
 > wider than one member's result (D19113). A list or record held in a literal and written through
-> an alias refuses at emit (D19111). A list literal of functions with different results written
-> back with one of them is refused as "must return one type" (D19114). A `let` of a function
+> an alias refuses at emit (D19111). A `let` of a function
 > called before a lambda of a wider result is assigned to it is refused at the call, typed by its
 > initialiser's signature rather than at the join (D19116). A value may name every container that
 > ever reaches it, whatever the order, so re-pointing a binding or field does not end its earlier
