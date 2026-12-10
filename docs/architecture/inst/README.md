@@ -278,7 +278,7 @@ diagnostics, reported under the gate its re-check's are.
     `monoLamPinRetAnn`, `monoLamElabRet`, `monoCloneGenericCalls`, `scopeTyAt`), and a lambda's
     clone substitutes its enclosing instance key's allocation entries in the one binding that
     substitutes its type variables (`compiler/inst_ty.vl:instLamPinsUnderWalk`); `elabLayoutOpenAt` is also read by
-    `compiler/emit_elab.vl:elabRecordDecides`, through `compiler/check_elab_cap.vl:tplRecordDecides`.
+    `compiler/emit_elab.vl:elabRecordDecides`.
 
 ## Entry points
 
@@ -465,12 +465,10 @@ instance's (legacy below); its open work list is
   a declared generic's default key is the program's as a hole function's is.
 - Legacy (master): the elaboration re-checks each instance's body and the reader prefers its
   record (`compiler/emit_elab.vl:elabNodeTy`); removed by INST I3, whose reader is on the
-  integration branch. The record still decides a literal's width
-  where the template records the default ([`hole-infer`](../hole-infer/README.md) names those
-  positions): on the branch a literal the template keeps at its default beside an open peer or
-  destination is marked (`compiler/check_elab_cap.vl:tplDefaultNote`) and read through
-  `elabRecordDecides`; removed by L2's arrow bound, when `HD_LITW` mints for a hole no key binds.
-  On the branch it still types a node whose template type is a hole derived from a
+  integration branch. A literal's width is never read from the record outside the two cases
+  below: the template types it a derived hole (`HD_LITW`) or its default
+  ([`hole-infer`](../hole-infer/README.md) names the positions), and substitution decides.
+  On the branch the record still types a node whose template type is a hole derived from a
   call's result that `compiler/inst_ret_credits.vl:elabReturnCredits` does not credit
   (`compiler/emit_elab.vl:elabRetHoleRecGate`, through `elabRecordDecides`): a hole function a
   set's call hands back, whose call through it reaches no one instance. Removed by a producer that

@@ -161,22 +161,21 @@ still answer part of a hole's type.
 - A literal's width is a derived hole only where the shared adoption writer
   (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`, and `litTreeHoleNote` beside
   an operand, which types every node of a literal tree as the tree's width at the pin, rule `tree`,
-  decided by `litTreePeerWidth` as the concrete operator decides it) meets a hole that derives from
+  decided by `litTreePeerWidth` as the concrete operator decides it) meets a hole that derives, by
+  any derivation, a call's result included, from
   a parameter of the body being checked, or of the lambda whose body holds the literal
   (`compiler/check_program.vl:litHoleKeyed`): an operator
-  operand, a match pattern and a delivery that reaches the writer. These still record the default,
-  marked where the operand or destination a type variable opens keeps it
-  (`compiler/check_num_adopt.vl:numLitDefaultNote`), and the instance's re-check decides them: a literal argument to a hole callee, a list element, a
+  operand, a match pattern and a delivery that reaches the writer; beside a nullable hole the
+  literal meets the hole's value, as the concrete rules strip `null`. These still record the
+  default: a literal argument to a hole callee, a list element, a
   method argument, an intrinsic's argument
   (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32` delivered to a
   destination, a literal tree whose shift count is typed a hole, a literal tree in a lambda's own
   body, a literal in
-  a nested lambda beside an enclosing lambda's parameter, a literal beside the parameter of a lambda
+  a nested lambda beside an enclosing lambda's parameter, and a literal beside the parameter of a lambda
   no instance keys (one stored uncalled, or a callback a method types), which gets its default back
   once the elaboration settles (`compiler/hole_lit_defaults.vl:elabUnkeyedLitDefaults`; removed by
-  INST I3, when every lowered lambda has a key, a callback a method types included), and a literal
-  beside a hole call's result
-  or anything derived from it, whose width the arrow facts decide (L2's arrow bound). A literal
+  INST I3, when every lowered lambda has a key, a callback a method types included). A literal
   binding (`let t = 0`) is the literal variable of
   [the L2 design](../../internals/l2-inferred-interfaces-design.md) §3.3, not a derived hole.
 - A valued `if` or `match` whose one non-literal value arm is typed an inference hole of the body
