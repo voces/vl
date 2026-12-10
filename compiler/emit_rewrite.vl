@@ -255,7 +255,6 @@ import {
   fnValUsed,
   gSharedMemPages,
   lvExitLoops,
-  lvOwnValues,
   sIsRefRow,
   sNames,
   startStmts,
@@ -342,7 +341,6 @@ export function optCallCalleeOfMember(ix: i32): i32 {
 export function loopValueRewrite(rootIx: i32) {
   exitArmsEndNever()
   lvExitLoops = Map()
-  lvOwnValues = Map()
   if !loopValAny() { return 0 }
   const todo: i32[] = [rootIx]
   const todoStmt: boolean[] = [true]
@@ -450,10 +448,8 @@ function lvRewriteAt(x: i32, ty: i32, atStmt: boolean): i32 {
     return -1
   }
   if loop is WhileStmt && lvBlockIsOwnValue(x, ty) {
-    lvOwnValues[x] = true
-    for v in lvExitValues(x, loop.whileBody, loop.whileLabel) {
-      lvOwnValues[v] = true
-    }
+    // Its own value, with no carrier: marked `-2 - x`, which every carrier reader reads as none.
+    lvNoteExits(x, loop.whileBody, loop.whileLabel, -2 - x)
     lvTailBreaks(loop.whileBody, loop.whileLabel, ty, true)
     lvIfAt(x, loop.whileBody, ty, atStmt)
     return x
@@ -462,7 +458,7 @@ function lvRewriteAt(x: i32, ty: i32, atStmt: boolean): i32 {
   const body = lvBodyOf(x)
   // A choice among functions of an open signature carries the index of the one chosen.
   const fns = lvOpenFnChoice(x, ty)
-  lvNoteExits(x, body, label)
+  lvNoteExits(x, body, label, x)
   let cty = ty
   if fns.length > 0 { cty = TY_I32 }
   // The loop moves to a fresh node, and the if-expression takes its place.
@@ -532,23 +528,15 @@ function lvRewriteAt(x: i32, ty: i32, atStmt: boolean): i32 {
   return y
 }
 
-// Notes each value the loop at `x` hands out, under `lvExitLoops`.
-function lvNoteExits(x: i32, body: i32, label: string) {
-  for v in lvExitValues(x, body, label) { lvExitLoops[v] = x }
-}
-
-// The values the loop at `x`, of body `body` and label `label`, hands out: each `break`'s and a
-// labelled block's tail, unwrapped.
-function lvExitValues(x: i32, body: i32, label: string): i32[] {
+// Notes each value the loop at `x` hands out, under `lvExitLoops` as `mark`.
+function lvNoteExits(x: i32, body: i32, label: string, mark: i32) {
   const vals: i32[] = []
   lvRewriteBreaks(body, label, "", -1, -1, 0, false, vals)
-  const n = nodeAt(x)
-  if n is WhileStmt && n.whileBlk == 1 { vals.push(loopValTailOf(x)) }
-  const out: i32[] = []
+  // A labelled block's tail value; -1 for any other loop.
+  vals.push(loopValTailOf(x))
   for v in vals {
-    if v >= 0 { out.push(unwrapParen(v)) }
+    if v >= 0 { lvExitLoops[unwrapParen(v)] = mark }
   }
-  return out
 }
 
 // Each exit value `lvOpenFnChoice` moved into the choice, to the index `lvAssign` stores instead.
