@@ -3348,15 +3348,21 @@ export function irFnrepRetype(): i32 {
   for r0, _i0 in decRoot {
     const ns0 = retypeNodes(placesOf[r0] ?? [])
     let j0 = 0
+    // A `keyedFramed` class writes a keyed node's frame, so it owns the node as well as its key.
+    const fr0 = keyedFramed(placesOf[r0] ?? [])
     while j0 < ns0.length {
       const ku = keyedPos(ns0[j0 + 1])
       const ok0 = if ku >= 0 { keyNN("l", ku, srcNodeOf(ns0[j0])) } else { 0 as i64 }
-      const o = if ku >= 0 { keyedOwner[ok0] ?? -1 } else { nodeOwner[ns0[j0]] ?? -1 }
-      if o >= 0 && o != r0 {
-        sharedNode[o] = true
-        sharedNode[r0] = true
+      const o = if ku >= 0 { keyedOwner[ok0] ?? -1 } else { -1 }
+      const o2 = if ku < 0 || fr0 { nodeOwner[ns0[j0]] ?? -1 } else { -1 }
+      for ow in [o, o2] {
+        if ow >= 0 && ow != r0 {
+          sharedNode[ow] = true
+          sharedNode[r0] = true
+        }
       }
-      if ku >= 0 { keyedOwner[ok0] = r0 } else { nodeOwner[ns0[j0]] = r0 }
+      if ku >= 0 { keyedOwner[ok0] = r0 }
+      if ku < 0 || fr0 { nodeOwner[ns0[j0]] = r0 }
       j0 = j0 + 2
     }
   }
@@ -3407,6 +3413,7 @@ export function irFnrepRetype(): i32 {
   const rtPs: i32[][] = []
   const rtNodes: i32[][] = []
   const rtOlds: i32[][] = []
+  const rtFrame: boolean[] = []
   const rtRecN: i32[][] = []
   const rtRecOlds: i32[][] = []
   const rtS: i32[] = []
@@ -3477,6 +3484,7 @@ export function irFnrepRetype(): i32 {
       continue
     }
     const nodes = retypeNodes(ps)
+    const frame = keyedFramed(ps)
     // A keyed instance's nodes are its clone's: its parameters and result read the decided storage
     // (`fnrepParamTyOf`, `fnrepResultTyOf`) and its other nodes the decided-node table; a class
     // with a place `keyedServed` declines keeps today's storage.
@@ -3806,7 +3814,7 @@ export function irFnrepRetype(): i32 {
       const n = nodes[i2]
       const fx = nodes[i2 + 1]
       i2 = i2 + 2
-      const t0 = nodeTyIn(n, fx)
+      const t0 = if frame { frameTy(n, fx) } else { nodeTyIn(n, fx) }
       olds.push(t0)
       if t0 < 0 { continue }
       retypeNodeAt(
@@ -3814,6 +3822,7 @@ export function irFnrepRetype(): i32 {
         fx,
         if s >= 0 { elabFnSetTyMint(t0, sorted) } else { untaggedCopy(t0) },
         s,
+        frame,
       )
     }
     // A field class's containers take a record type whose field carries the class's storage.
@@ -3826,7 +3835,7 @@ export function irFnrepRetype(): i32 {
       recOlds.push(t0)
       const t1 = recordWithField(t0, recNm[r2 / 2], s, sorted)
       if t1 != t0 {
-        retypeNodeAt(n, fx, t1, s)
+        retypeNodeAt(n, fx, t1, s, false)
         retypedRecs[n] = true
       }
       r2 = r2 + 2
@@ -3886,12 +3895,12 @@ export function irFnrepRetype(): i32 {
     // reads past the node's type (an elaboration's recorded type, a pin), the re-type is undone
     // and the class keeps today's storage.
     const readers = !rowless
-      && readersAgree(nodes, s)
+      && readersAgree(nodes, s, frame)
       && containersAgree(recN, recNm, s)
     if rowless || !readers || !resultsAgree(resU, s) {
       for u0 in resU { fnrepResultSet(u0, -1, -1) }
       keyedTablesClear(parQ)
-      undoRetype(nodes, olds, recN, recOlds, s, leaves, prior)
+      undoRetype(nodes, olds, recN, recOlds, s, leaves, prior, frame)
       undone = undone + 1
       if rowless {
         decHeldRecordRow = decHeldRecordRow + 1
@@ -3912,6 +3921,7 @@ export function irFnrepRetype(): i32 {
     rtPs.push(ps)
     rtNodes.push(nodes)
     rtOlds.push(olds)
+    rtFrame.push(frame)
     rtRecN.push(recN)
     rtRecOlds.push(recOlds)
     rtS.push(s)
@@ -3959,6 +3969,7 @@ export function irFnrepRetype(): i32 {
         rtS[k2],
         rtLeaves[k2],
         rtPrior[k2],
+        rtFrame[k2],
       )
       decRetyped = decRetyped - 1
       if rtRecN[k2].length > 0 { decRetypedRecord = decRetypedRecord - 1 }
@@ -4124,18 +4135,19 @@ function undoRetype(
   s: i32,
   leaves: i32[],
   prior: i32[],
+  frame: boolean,
 ) {
   fnTagMarkSwap(s, leaves, prior)
   let i3 = 0
   while i3 < nodes.length {
     const t0 = olds[i3 / 2]
-    if t0 >= 0 { retypeNodeAt(nodes[i3], nodes[i3 + 1], t0, -2) }
+    if t0 >= 0 { retypeNodeAt(nodes[i3], nodes[i3 + 1], t0, -2, frame) }
     i3 = i3 + 2
   }
   let r3 = 0
   while r3 < recN.length {
     const t0 = recOlds[r3 / 2]
-    if t0 >= 0 { retypeNodeAt(recN[r3], recN[r3 + 1], t0, -2) }
+    if t0 >= 0 { retypeNodeAt(recN[r3], recN[r3 + 1], t0, -2, false) }
     retypedRecs.delete(recN[r3])
     r3 = r3 + 2
   }
@@ -4220,7 +4232,7 @@ export function servedCallMembers(v: i32): i32[] {
 // Whether each typed node of `nodes` (node, frame pairs) reads, through the builder's reader, as
 // a value of set `s`, or for `s` -1 as a closure. A keyed parameter and its reads are typed by the
 // decided table, so for them the check confirms the table rather than re-deriving it.
-function readersAgree(nodes: i32[], s: i32): boolean {
+function readersAgree(nodes: i32[], s: i32, frame: boolean): boolean {
   let i = 0
   while i < nodes.length {
     const n = nodes[i]
@@ -4232,7 +4244,7 @@ function readersAgree(nodes: i32[], s: i32): boolean {
     // classifiers (`eqRouteOf`, `callRefPlainKey`, `exprIsClosure`) at the frame's node, which the
     // re-type leaves at today's storage.
     const keyed = keyedPos(fx) >= 0
-    if keyed && !tyHolds(nodeTyAt(n, fx), s) { return false }
+    if keyed && !frame && !tyHolds(nodeTyAt(n, fx), s) { return false }
     if dr >= 0 {
       if !tyHolds(dr, s) { return false }
       continue
@@ -4572,6 +4584,49 @@ function keyedServed(ps: i32[], u: i32, q: i32): boolean {
   return k == "v" && n >= 0 && u >= 0 && u < fnStmts.length
 }
 
+// Whether every keyed place of `ps` is one the builder types through the parameter or result
+// table, or a parameter's binding read through the frame: such a class's nodes are re-typed in the
+// frame, which legacy's route readers read too, and it needs no frame-agreement check.
+function keyedFramed(ps: i32[]): boolean {
+  let keyed = false
+  for q in ps {
+    const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
+    if u < 0 || elabKeyAtPos(u) < 0 { continue }
+    keyed = true
+    const k = placeKind[q]
+    if k == "v" {
+      if !keyedParBound(ps, u, q) { return false }
+    } else if (k != "p" && k != "r") || !keyedServed(ps, u, q) {
+      return false
+    }
+  }
+  return keyed
+}
+
+// Whether value place `q` of keyed unit `u` is a parameter of `ps` that `keyedParTy` types, or a
+// read of one.
+function keyedParBound(ps: i32[], u: i32, q: i32): boolean {
+  const n = placeNodeOf(q)
+  if placeKind[q] != "v" || n < 0 || u < 0 || u >= fnStmts.length {
+    return false
+  }
+  const rd = if nodeAt(n) is Ident { identDeclOf(n) } else { -1 }
+  const fd = nodeAt(fnStmts[u])
+  if !(fd is FuncDecl) { return false }
+  for p2 in ps {
+    if placeKind[p2] != "p" || placeUnit[p2] != u || keyedParTy(ps, u, p2) < 0 {
+      continue
+    }
+    const i = (placeParSlot[p2] ?? -1) - envSlotShift(fnStmts[u])
+    if i < 0 || i >= fd.fnParams.length { continue }
+    if srcNodeOf(fd.fnParams[i]) == srcNodeOf(n)
+      || rd >= 0 && srcNodeOf(fd.fnParams[i]) == srcNodeOf(rd) {
+      return true
+    }
+  }
+  return false
+}
+
 // The keyed unit whose frame is `fx`, or -1: a generic instance, built from a copy of its template.
 function keyedPos(fx: i32): i32 {
   const u = if fx >= 0 { fnStmtsPosOf(fx) } else { -1 }
@@ -4588,11 +4643,12 @@ function nodeTyIn(n: i32, fx: i32): i32 {
 }
 
 // Re-types node `n` of frame `fx` to `t` for set `s` (-1 a closure); `s` -2 restores `t`, the type
-// read before. A keyed unit's node is written only to the decided-node table, by its source; its
-// tag flag is a function-typed node's kind, the one the locals layout reads (`fnOwnLetKind`).
-function retypeNodeAt(n: i32, fx: i32, t: i32, s: i32) {
+// read before. A keyed unit's node is written to the decided-node table, by its source, unless
+// `frame` (a `keyedFramed` class's) writes the frame; the table's tag flag is a function-typed
+// node's kind, the one the locals layout reads (`fnOwnLetKind`).
+function retypeNodeAt(n: i32, fx: i32, t: i32, s: i32, frame: boolean) {
   const u = keyedPos(fx)
-  if u >= 0 {
+  if u >= 0 && !frame {
     if s == -2 {
       fnrepLocalSet(u, srcNodeOf(n), -1, -1)
     } else {
