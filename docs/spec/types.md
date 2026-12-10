@@ -609,8 +609,11 @@ type N = !string // refused: `!string` is a NEGATION, which says what a value is
 
 <a id="t3-6"></a>**T3.6** Two numeric values of different types that meet at a join (`if` arms,
 `match` arms, `??`, list literal elements, `break` values
-([statements.md §S6.4](statements.md#s6-4)), the returns of a function with no written return type)
-have the union of their types. A numeric literal joined with a typed numeric value adopts that
+([statements.md §S6.4](statements.md#s6-4)), the returns of a function with no written return type,
+the results of the functions a call through a function value may run)
+have the union of their types. Each function's result at that call is a typed value, so a literal one
+function returns does not adopt another's type there: `[one, two]` with `one(a)` returning `a + 1`
+and `two(a)` returning `2.5` is called at `i32 | f64`, as `if k { one(a) } else { two(a) }` is. A numeric literal joined with a typed numeric value adopts that
 value's type when it fits: an integer literal when the type holds it exactly, a float literal at
 `f64`, and at `f32` when `f32` holds its nearest value ([T2.2](#t2-2)), rounding as
 `let x: f32 = 0.1` does. A literal that does not fit keeps its default type ([T2.1](#t2-1),
@@ -673,6 +676,21 @@ function f(c: boolean, a: i64, b: f64): f64 {
   return v // refused: return: expected f64, got i64 | f64 — a member does not convert to f64 exactly; write `x as f64`
 }
 ```
+
+```vl
+function inc(a) { return a + 1 }
+function half(a) { return a / 2.0 }
+function g() {
+  const xs = [inc, half]
+  print(xs[0](4) / 2) // prints 2: inc's 5 is an i32 in the call's i32 | f64
+  print(xs[1](4) / 2) // prints 1
+}
+g()
+```
+
+> Status: a set of functions with written parameter types, joined in a list literal, still widens the
+> call to `f64` (`inc(a: i32)` beside `half(a: i32)` divides in `f64`), and a set holding a function
+> that returns `i32 | null` is typed by one function's result (D19062, D19063, D19064).
 
 > Why: No annotation should be required, and two typed values keep apart because each carries a type
 > an annotation chose; a literal that does not fit chose only its kind, so the join meets it where
