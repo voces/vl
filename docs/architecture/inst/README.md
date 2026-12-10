@@ -763,7 +763,8 @@ instance's (legacy below); its open work list is
   variable, and the delivery types it (`compiler/check_relate_core.vl:instArgBare`). A call through
   a hole value of the frame is the exception, but the result's writes pin its copy only for a write
   into a derived element (`push`); a hole receiver's map or set write (`holeMapDemandTy`) derives
-  no hole from the receiver, so `a(Map())` or `a(Set())` then a write is refused, as are a call
+  no hole from the receiver, so a `Map()` or `Set()` handed to the hole keeps its delivery's type,
+  and `a(Map())` then a store is refused, as are a call
   through a field (`o.f([])`), a call's result (`h(x)([])`) and two containers into one call.
   Removed, for map and set writes, when a hole receiver's map and set slots derive from the
   receiver as its element does. The mark is made only where a call through a hole value seeds its
