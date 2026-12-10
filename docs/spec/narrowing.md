@@ -59,13 +59,11 @@ declared type.
 type A = { x: i32 }
 type B = { x: 1 | 2 }
 const keep: B[] = []
-function stash(a: A | B) {
+function stash(a: A) {
   if a is B { keep.push({ x: a.x }) }
 }
-const two: A = { x: 2 }
-const seven: A = { x: 7 }
-stash(two)
-stash(seven)
+stash({ x: 2 })
+stash({ x: 7 })
 print(keep.length) // prints 1
 ```
 
@@ -73,9 +71,9 @@ print(keep.length) // prints 1
 type A = { x: i32 }
 type B = { x: 1 | 2 }
 const keep: B[] = []
-function stash(a: A | B) {
+function stash(a: A) {
   if a is B { keep.push(a) }
-} // refused: 'a' is narrowed by `is` only for reading its fields; it is still declared A | B and a later write may widen it, so it cannot be delivered as B
+} // refused: 'a' is narrowed by `is` only for reading its fields; it is still declared A and a later write may widen it, so it cannot be delivered as B
 ```
 
 ```vl
@@ -136,37 +134,26 @@ print(f(a)) // prints B
 > Why: VL's records are structural, with same-shape records one type, so an `is` that answered by
 > declared type would need a hidden tag on every record and would contradict that.
 
-A record target `T` must be an arm `x` is known to be in. A record member of `x`'s type that may hold a `T` only
-through its fields' values, or that is narrower than a record `T`, makes the test a type error,
-unless `T` names a member of `x`'s type. Casts ([expressions.md §E8.6](expressions.md#e8-6)) and
-`match` patterns follow the same rule. Over a type parameter or a parameter with no annotation,
-the rule applies at each instance, and the refusal names the call. Admitting such a test later is a widening: no program
-accepted today would change its meaning.
-
-```vl
-type A = { n: i32 | string }
-type B = { n: string }
-type C = { m: i32 }
-function g(u: A | C): boolean {
-  return u is B // refused: `is B` over A | C: B is not an arm of A | C
-}
-```
+A record target `T` must be within an arm `x` is known to be in: some record arm of `x`'s declared
+or narrowed type declares each of `T`'s fields at a type that meets it. `T` may be narrower than
+the arm, as `B` is narrower than `A` above, and the test checks the value. A target with a field
+no such arm declares makes the test a type error. Casts
+([expressions.md §E8.6](expressions.md#e8-6)) and `match` patterns follow the same rule. Over a
+type parameter or a parameter with no annotation, the rule applies at each instance, and the
+refusal names the call. Admitting such a test later is a widening: no program accepted today
+would change its meaning.
 
 ```vl
 type A = { v: i32 }
 type C = { v: i32, s: string }
 function f(a: A): boolean {
-  return a is C // refused: `is C` over A: C is not an arm of A
+  return a is C // refused: `is C` over A: C is within no arm of A
 }
 ```
 
-> Why: A test chooses among the arms the types already name. One that holds only through a
-> field's value asks a question the author can ask of the field directly, and one that widens a
-> record asks for fields its type does not promise.
-
-> Status: over a parameter with no annotation, or a type parameter, `is` is not refused at an
-> instance whose type makes it one of these: over `A | C` it answers by the fields' values, and
-> over `A | string` it traps (D19099). A cast is refused there.
+> Why: A test chooses among values the operand's arms can hold. A field no arm declares is one no
+> value is known to carry, so the test would widen the record to a field its type does not
+> promise.
 
 Over a list, `xs is K[]` is true when every element fits `K`, at every nesting depth, whatever
 list type stores the elements; an empty list fits every list type. Over a map typed
@@ -687,23 +674,22 @@ function f(o: O): () => i32 {
 ```vl
 type A = { n: i32 | string }
 type B = { n: string }
-function f(u: A | B): string {
+function f(u: A): string {
   if u is B {
     const g = (): string => u.n
     return g()
   }
   return "no"
 }
-const a: A = { n: "s" }
-print(f(a)) // prints s
+print(f({ n: "s" })) // prints s
 ```
 
 ```vl
 type A = { n: i32 | string }
 type B = { n: string }
-function f(u: A | B): () => string {
+function f(u: A): () => string {
   if u is B {
-    return (): string => u.n // refused: return: expected string, got i32 | string — 'u.n' is not narrowed inside the function on line 5
+    return (): string => u.n // refused: 'u' is not narrowed inside the function on line 5
   }
   return (): string => "no"
 }

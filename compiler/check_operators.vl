@@ -33,6 +33,10 @@ import {
   luTs,
   luTyTest,
   mapFitBuild,
+  recFieldFitBuild,
+  recPartFitArm,
+  recPartFitBuild,
+  recSameNames,
 } from "./check_annot_resolve"
 import { i32ListHas, i32ListIndexOf, strListIndexOf } from "./listutil"
 import { callBindNote, recordCollapsedIsAt } from "./check_bind_rows"
@@ -275,6 +279,7 @@ import {
   radixLitAdoptDst,
   radixLitAdoptPeer64,
   recContainerReadFresh,
+  recFitNarrowedFields,
   recJoinFixed,
   recordBoxTy,
   recordContainedIsAt,
@@ -3016,7 +3021,8 @@ export function checkCastNode(n: AsExpr, ix: i32) {
     isTestedTyRecord(ix, arg, target, target)
   }
   const form = if n.asMode == "null" { "as?" } else if n.asMode == "trap" { "as!" } else { "as" }
-  if n.asMode != "wrap" && knownArmRefused(form, n.asTy, arg, target, ix) {
+  if n.asMode != "wrap"
+    && armlessTargetRefused(form, n.asTy, n.asObj, arg, target, ix) {
     return TY_ERR
   }
   castInstArmAt(n, ix, arg, target)
@@ -3061,13 +3067,14 @@ export function checkCastNode(n: AsExpr, ix: i32) {
   return checkCastScalar(n, ix, arg, target)
 }
 
-// Refuses `kw` (`is` or a cast form) of target `chk`, written `text`, over an operand read at
-// `obj`, where the target is not an arm the operand is known to be in: a record member holds it
-// only by its fields' values, or is narrower than it (E8.6, N2.2). Not refused here: a target
-// naming a member of `obj`, an open target, and a brand-apart member.
-function knownArmRefused(
+// Refuses `kw` (`is` or a cast form) of target `chk`, written `text`, over operand `op` read at
+// `obj`, where a record member of the target widens an arm the operand is known to be in and is
+// within none: no record arm of its flow or declared type declares each of its fields at a type
+// that meets it (N2.2, E8.6). An open operand or target is decided at each instance.
+function armlessTargetRefused(
   kw: string,
   text: string,
+  op: i32,
   obj: i32,
   chk: i32,
   ix: i32,
@@ -3075,26 +3082,18 @@ function knownArmRefused(
   if obj < 0 || chk < 0 || obj >= T.tys.length || chk >= T.tys.length {
     return false
   }
-  if tyHasTyVar(chk) || tyHasHole(chk) || tyTestNamesMembers(obj, chk) {
+  if tyHasTyVar(chk) || tyHasHole(chk) || tyHasTyVar(obj) || tyHasHole(obj) {
     return false
   }
-  for m in tyTestMembers(obj) {
+  const decl = operandDeclaredTy(op)
+  for c in tyTestMembers(chk) {
     if (
-      tyAt(m) is TyObj
-      && tyTestMemberFit(m, chk) == TT_PARTLY
-      && !isTestBrandApart(m, chk)
+      tyAt(c) is TyObj
+      && (recWidensArm(c, obj) || decl >= 0 && recWidensArm(c, decl))
+      && !recWithinArm(c, obj)
+      && !(decl >= 0 && recWithinArm(c, decl))
+      && !isTestBrandApart(obj, c)
     ) {
-      const ms = tyToStr(m)
-      let why = " is held by its member "
-        + ms
-        + " only through its fields' values; test the fields"
-      if knownArmWider(m, chk) {
-        why = " has fields its member "
-          + ms
-          + " does not declare, and a test does not widen a record; test a field, or make "
-          + text
-          + " a member of the operand's type"
-      }
       tErr(
         "`"
           + kw
@@ -3103,11 +3102,12 @@ function knownArmRefused(
           + "` over "
           + tyToStr(obj)
           + ": "
-          + text
-          + " is not an arm of "
+          + tyToStr(c)
+          + " is within no arm of "
           + tyToStr(obj)
-          + " — it"
-          + why,
+          + " — it has a field no record arm declares at a type that meets it, and a test does not widen a record; test a field, or make "
+          + tyToStr(c)
+          + " a member of the operand's type",
         ix,
       )
       return true
@@ -3116,13 +3116,21 @@ function knownArmRefused(
   return false
 }
 
-// Whether no record member of `chk` meets record `m` field by field (`isArmSetFit`), so `m` only
-// fits as the narrower record of a wider target.
-function knownArmWider(m: i32, chk: i32): boolean {
-  for c in tyTestMembers(chk) {
-    if tyAt(c) is TyObj && isArmSetFit(c, m) != TT_NONE { return false }
+// Whether record `c` widens a record arm of `t`: it holds every field of one, and more.
+function recWidensArm(c: i32, t: i32): boolean {
+  for m in tyTestMembers(t) {
+    if tyAt(m) is TyObj && isArmSetFit(m, c) == TT_COVERED { return true }
   }
-  return true
+  return false
+}
+
+// Whether record `c` is within a record arm of `t`: one declares each of `c`'s fields at a type
+// that meets it (`isArmSetFit`).
+function recWithinArm(c: i32, t: i32): boolean {
+  for m in tyTestMembers(t) {
+    if tyAt(m) is TyObj && isArmSetFit(c, m) != TT_NONE { return true }
+  }
+  return false
 }
 
 // Refuses cast `n` at an instance of a template over an open operand, where the shared node's
@@ -3142,10 +3150,7 @@ function castInstArmAt(n: AsExpr, ix: i32, arg: i32, target: i32) {
   for m in tyTestMembers(arg) {
     if tyAt(m) is TyVar { continue }
     const f = tyTestMemberFit(m, target)
-    // A record member in by value is the known-arm refusal's (`knownArmRefused`).
-    const byValue = f == TT_PARTLY
-      && !(tyAt(m) is TyObj)
-      && !(boxed && tyLitTargetByValue(target))
+    const byValue = f == TT_PARTLY && !(boxed && tyLitTargetByValue(target))
     const byArm = f == TT_COVERED && boxed && !castNamesMember(m, target)
     if byValue || byArm {
       castInstUntested(
@@ -3276,8 +3281,8 @@ function checkCastUnionArm(
   const meet = tyTestMeet(argU, target0)
   const target = if meet >= 0 { meet } else { target0 }
   if meet < 0 && !tyTestNamesMembers(argU, target) {
-    // A literal set a member may hold by value casts as `is` tests it.
-    const pf = castFitAt(n, ix, argU, castLitSetArm(argU, target), target)
+    // A record target one member may fit by its fields' values casts as `is` tests (D4087).
+    const pf = castPartFitAt(n, ix, argU, target)
     if pf != -1 { return pf }
     // A gradual union's parameter may hold the target at a pin: the cast is parked on the
     // parameter and re-asked there, as over a bare one (D2906).
@@ -3354,6 +3359,22 @@ function checkCastUnionArm(
   return target
 }
 
+// `x as? B` or `x as! B` over union `argU` where one record member `A` may fit `B` by its
+// fields' values (`recPartFitArm`), rewritten in place to `{ const $rc = x; if $rc is B {
+// const $rh: A = $rc; $rh } else { null } }` (`__trap__()` for `as!`): the value is the `A` the
+// test narrows to. -1 for any other cast, which propagates or has no such member.
+function castPartFitAt(n: AsExpr, ix: i32, argU: i32, target: i32): i32 {
+  const pa = recPartFitArm(argU, target)
+  const arm = if pa >= 0 && recSameNames(pa, target) { pa } else { -1 }
+  return castFitAt(
+    n,
+    ix,
+    argU,
+    if arm >= 0 { arm } else { castLitSetArm(argU, target) },
+    target,
+  )
+}
+
 // `target` when it is a literal set a value of `arg` may hold, which the cast's test narrows
 // its operand to and so hands back as itself; else -1.
 function castLitSetArm(arg: i32, target: i32): i32 {
@@ -3367,8 +3388,8 @@ function castLitSetArm(arg: i32, target: i32): i32 {
   return if lits > 0 { target } else { -1 }
 }
 
-// A record `x` cast to a record `target` that contains it (`isArmSetFit`): `as?` and `as!` hand
-// the operand back as it is (D16322); -1 for any other cast.
+// A record `x` cast to record `target` whose arm set holds it or may by its fields' values
+// (`isArmSetFit`), as `castPartFitAt` rewrites one arm: a test of `x` itself (D16322).
 function castRecordFitAt(n: AsExpr, ix: i32, arg: i32, target: i32): i32 {
   if (
     arg < 0
@@ -3379,8 +3400,14 @@ function castRecordFitAt(n: AsExpr, ix: i32, arg: i32, target: i32): i32 {
     return -1
   }
   if tyHasTyVar(arg) || tyHasTyVar(target) { return -1 }
-  if isArmSetFit(target, arg) != TT_COVERED { return -1 }
-  if n.asMode == "null" || n.asMode == "trap" {
+  const f = isArmSetFit(target, arg)
+  if f == TT_NONE { return -1 }
+  // A value fit is admitted only where its field test is lowered (`recFitNarrowedFields`).
+  if f == TT_PARTLY && recFitNarrowedFields(arg, target, [], []) < 0 {
+    return -1
+  }
+  // A contained record always fits: the cast hands the operand back as it is.
+  if f == TT_COVERED && (n.asMode == "null" || n.asMode == "trap") {
     if inferQuiet {
       return if n.asMode == "null" { mkNullableTy(arg) } else { arg }
     }
@@ -3393,7 +3420,7 @@ function castRecordFitAt(n: AsExpr, ix: i32, arg: i32, target: i32): i32 {
     luValueAt(ix, stmts, n.pos)
     return checkNodeHook(ix)
   }
-  return -1
+  return castFitAt(n, ix, arg, arg, target)
 }
 
 // The rewrite itself, of the cast over `argU` whose hit is held as record `arm`; -1 for no arm
@@ -4351,6 +4378,17 @@ function isOperandDeclTy(op: i32, cur: i32): i32 {
   return if d >= 0 { d } else if cur >= 0 { cur } else { nodeTyIxOf(parenPeelIx(op)) }
 }
 
+// Whether `op` reads at `cur` a store that holds another non-null member, which an
+// `is` tests by the box's contents rather than as `cur` (D15955).
+function isStoreWiderArm(op: i32, cur: i32): boolean {
+  const d = operandDeclaredTy(op)
+  if d < 0 { return false }
+  for m in tyTestMembers(d) {
+    if m != TY_NULL && !tySame(m, cur) { return true }
+  }
+  return false
+}
+
 // Check the minted content check of `n`, and answer its operand's type.
 function isFitObjTy(n: IsExpr): i32 {
   checkNodeHook(n.isFit)
@@ -4514,7 +4552,9 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
   // A test of a list type reads the list element fact, so its program is walked for it.
   if chkTy >= 0 && tySoleListMember(chkTy) >= 0 { listIsTestNote() }
   const chkClash = if chkTy < 0 { unkTyClash } else { "" }
-  if knownArmRefused("is", n.isVariant, objTy, chkTy, ix) { return TY_BOOL }
+  if armlessTargetRefused("is", n.isVariant, n.isObj, objTy, chkTy, ix) {
+    return TY_BOOL
+  }
   // A literal set that only overlaps the operand's tests as the overlap (D2205), and a base
   // scalar tests the literal members it is the base of (D3522).
   let meet = litSetMeetTy(objTy, chkTy)
@@ -4545,6 +4585,10 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
     // The split is the template's: an instance's re-check mints nothing.
     if mfb < 0 && !elabCapLive() {
       mfb = litSetSplitBuild(n.isObj, ix, objTy, chkTy, n.pos)
+    }
+    if mfb < 0 { mfb = recPartFitBuild(n.isObj, ix, objTy, chkTy, n.pos) }
+    if mfb < 0 && !isStoreWiderArm(n.isObj, objTy) {
+      mfb = recFieldFitBuild(n.isObj, ix, objTy, chkTy, n.pos)
     }
     if mfb >= 0 {
       n.isFit = mfb

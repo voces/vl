@@ -704,16 +704,14 @@ function g(a: i32): i32 {
 > Zig's `try` does, with no separate exception mechanism. A numeric miss propagates `null` from the
 > same place, so one spelling covers both.
 
-A cast's record target must be an arm its operand is known to be in, as a record `is` target must
-([narrowing.md §N2.2](narrowing.md#n2-2)): over `A | C`, `as? B` where an `A` may hold a `B` only
-through its fields' values is refused, in all three forms.
+A cast's record target must be within an arm its operand is known to be in, as a record `is`
+target must ([narrowing.md §N2.2](narrowing.md#n2-2)), in all three forms.
 
 ```vl
-type A = { n: i32 | string }
-type B = { n: string }
-type C = { m: i32 }
-function g(u: A | C): B | null {
-  return u as? B // refused: `as? B` over A | C: B is not an arm of A | C
+type A = { v: i32 }
+type C = { v: i32, s: string }
+function g(a: A | null): C | null {
+  return a as? C // refused: `as? C` over A | null: C is within no arm of A | null
 }
 ```
 
@@ -739,8 +737,9 @@ print(size(5)) // prints 5
 
 > Why: The body is checked once against `T`, where the cast can succeed; at an instance where it
 > cannot, the cast gives the answer it gives any value that does not fit, rather than a refusal the
-> body's author could not see. The known-arm refusal is the exception: at such an instance the cast would answer a
-> question the instance's own types cannot ask, and the refusal names the call, so the caller sees it.
+> body's author could not see. The known-arm refusal is the exception: at such an instance the cast
+> would answer a question the instance's own types cannot ask, and the refusal names the call, so
+> the caller sees it.
 
 <a id="e8-8"></a>**E8.8** A postfix `x!` asserts that `x` is not `null`: it is `x as! T` where `T` is `x`'s
 type without `null` ([E8.6](#e8-6)), with its own trap message. It exists for the assertion whose

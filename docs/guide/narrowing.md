@@ -365,12 +365,10 @@ could later write a value the narrowed type does not allow. Copy it instead:
 type A = { x: i32 }
 type B = { x: 1 | 2 }
 const keep: B[] = []
-function stash(a: A | B) {
+function stash(a: A) {
   if a is B { keep.push({ x: a.x }) } // a copy, not `a` itself
 }
-const two: A = { x: 2 }
-const seven: A = { x: 7 }
-stash(two)
-stash(seven)
+stash({ x: 2 })
+stash({ x: 7 })
 print(keep.length) // prints 1
 ```
