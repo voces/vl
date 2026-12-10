@@ -319,8 +319,10 @@ export let lbiHoleRoot: {[i32]: string[]} = Map()
 export let lbiHoleJoin: {[i32]: i32[]} = Map()
 export let lbiHoleKinds: {[i32]: i32[]} = Map()
 export let lbiHoleFields: {[i32]: string[]} = Map()
-// Per step of the recipe, whether it is a hole less `null` (the `!= null` narrow, D16566).
-export let lbiHoleLessNull: {[i32]: boolean[]} = Map()
+// Per step of the recipe, its derivation's fact (`null` for a hole less `null`, D16566; a call's
+// site) and its name less its base's, so the re-check mints the hole the solve wrote by name.
+export let lbiHoleAlts: {[i32]: i32[]} = Map()
+export let lbiHolePres: {[i32]: string[]} = Map()
 // The hole-pinned bindings whose literal is integer-kind, by declaration: each pin keeps them so.
 export let lbiHolePinInt: {[i32]: boolean} = Map()
 // The reads that hold a literal `const`'s literal, which a check about a literal the author wrote
@@ -353,7 +355,8 @@ export function lbiArenaReset() {
   lbiHoleJoin = Map()
   lbiHoleKinds = Map()
   lbiHoleFields = Map()
-  lbiHoleLessNull = Map()
+  lbiHoleAlts = Map()
+  lbiHolePres = Map()
   lbiHolePinInt = Map()
   lbiInlined = Map()
   lbiInlinedName = Map()
@@ -1164,7 +1167,8 @@ export function lbiApplyPins(): i32 {
 function lbiApplyHolePin(n: LetDecl, d: i32, c: i32, h: i32): i32 {
   const kinds: i32[] = []
   const fields: string[] = []
-  const lessNull: boolean[] = []
+  const alts: i32[] = []
+  const pres: string[] = []
   let t = h
   let row = hdRowOf(t)
   let view = -1
@@ -1179,7 +1183,19 @@ function lbiApplyHolePin(n: LetDecl, d: i32, c: i32, h: i32): i32 {
     if !ln && !lbiHoleKindSpelled(hdKind[row]) { return 0 }
     kinds.push(hdKind[row])
     fields.push(hdField[row])
-    lessNull.push(ln)
+    alts.push(
+      if ln { TY_NULL } else if hdKind[row] == HD_RET { hdAlt[row] } else { -1 },
+    )
+    const tv = tyAt(t)
+    const bv = tyAt(hdBase[row])
+    if !(tv is TyVar)
+      || !(bv is TyVar)
+      || tv.tvName.length < bv.tvName.length
+      || tv.tvName.slice(tv.tvName.length - bv.tvName.length, tv.tvName.length)
+        != bv.tvName {
+      return 0
+    }
+    pres.push(tv.tvName.slice(0, tv.tvName.length - bv.tvName.length))
     t = hdBase[row]
     row = hdRowOf(t)
   }
@@ -1198,7 +1214,8 @@ function lbiApplyHolePin(n: LetDecl, d: i32, c: i32, h: i32): i32 {
   if vt is TyUnion { lbiHoleJoin[ann] = [vt.uJoin, vt.uHole] }
   lbiHoleKinds[ann] = kinds
   lbiHoleFields[ann] = fields
-  lbiHoleLessNull[ann] = lessNull
+  lbiHoleAlts[ann] = alts
+  lbiHolePres[ann] = pres
   if lbiIntTy(lbiDef[c]) { lbiHolePinInt[d] = true }
   lbiSynth[ann] = d
   markLetRetyped(d)
