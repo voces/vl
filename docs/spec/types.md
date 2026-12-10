@@ -713,10 +713,8 @@ function g() {
 The door is one-way for a call through several functions too: widening the call would change what
 the first `g` above prints.
 
-> Status: a set of functions with written parameter types, joined in a list literal, still widens the
-> call to `f64` (`inc(a: i32)` beside `half(a: i32)` divides in `f64`, D19062). A set holding a
-> function that returns a nullable reads the wrong member (a call of `inc`, returning 5, prints
-> `null`, D19063) or is refused at build (D19064). A call followed by a write into its set of a function with a wider
+> Status: a set of un-annotated functions one of which returns a nullable is refused at build
+> (D19064). A call followed by a write into its set of a function with a wider
 > result is refused ("write the lambda before this call"); which later writes a call counts is
 > open-rulings.md `set-call-before-later-lambda`.
 
