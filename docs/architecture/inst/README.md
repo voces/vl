@@ -781,9 +781,11 @@ instance's (legacy below); its open work list is
   adoptions). A local the frame or a closed function nested in it declares, a loop variable
   included, reads the re-check's type, because the frame's later flow fixes it (a push into a list
   a hole function returned). Diagnostics are the re-check's: a call checked away from its statement
-  sees none of the flow in force there. The re-check's node records and hole pins stay the frame's
-  record, and its dead arms are the liveness (`elabDeadKs`). An operator's call (`[]`, `[]=`) is no
-  unit, so its row is the re-check's. Each is removed when the body re-check is deleted
+  sees none of the flow in force there. The re-check's node records stay the frame's record, and
+  its dead arms are the liveness (`elabDeadKs`). An operator's call (`[]`, `[]=`) is no unit, so its
+  row is the re-check's. Both the re-check and the units bank hole pins; a unit's pin that binds
+  nothing the frame's pins do not already bind (a derived hole whose base is bound, or a repeat)
+  is dropped (`compiler/check_elab_cap.vl:elabHoleRowDedupSince`). Each is removed when the body re-check is deleted
   (INST BANK, final step), whose condition-unit producer decides liveness and whose flow producer
   types those locals. A call whose result is a hole derived from its own result (`HD_RET`,
   `elabRetHoleRecGate`) and whose row is still open takes the re-check's row: its argument's copy
