@@ -662,6 +662,11 @@ print(f(4)) // prints 4
 print(f("x")) // prints -1
 ```
 
+> Status: a cast to a set of integer literals over an operand none of whose members has the
+> literals' type (`u as? (1 | 2)` with `u: i64 | null`) is refused today, though `u is (1 | 2)`
+> holds for a `2`: the cast hands its hit back as the set, which an `i64` is not without a
+> conversion (D19081).
+
 A bare `u as T` over a union propagates the remainder. When the value is not a `T`, the enclosing
 function returns the operand itself, so its return type must admit the operand's other members.
 It is for errors as values: a result `T | E` unwraps to its `T` and hands an `E` to the caller,
@@ -704,6 +709,20 @@ function g(a: i32): i32 {
 > Zig's `try` does, with no separate exception mechanism. A numeric miss propagates `null` from the
 > same place, so one spelling covers both.
 
+A cast's record target must be within an arm its operand is known to be in, as a record `is`
+target must ([narrowing.md §N2.2](narrowing.md#n2-2)), in all three forms. A cast to a target
+narrower than the arm the value is held at gives that arm, `A | null` for `as? B` over `A | C`
+where `B` is narrower than `A`: the value is not delivered as `B`, as a narrowed record is not
+([narrowing.md §N1.2](narrowing.md#n1-2)).
+
+```vl
+type A = { v: i32 }
+type C = { v: i32, s: string }
+function g(a: A | null): C | null {
+  return a as? C // refused: `as? C` over A | null: C is within no arm of A | null
+}
+```
+
 <a id="e8-7"></a>**E8.7** `as` takes a number, a `boolean` ([E8.5](#e8-5)), a union ([E8.6](#e8-6)) or a type parameter
 ([E8.2](#e8-2)); any other operand is refused.
 
@@ -712,7 +731,8 @@ const s = "3"
 print(s as i32) // refused: `as` supports numeric conversions only
 ```
 
-A cast whose operand is a type parameter is checked once, against the function. At an instance
+A cast whose operand is a type parameter is checked once, against the function, except for the
+known-arm rule of [narrowing.md §N2.2](narrowing.md#n2-2), which applies at each instance. At an instance
 whose type holds no value the target could take, the cast misses on every run, and is not
 refused: `as?` gives `null`, `as!` traps and a bare `as` propagates, as [E8.2](#e8-2) says. The door
 is one-way: refusing such an instance would refuse `size<string>` below.
@@ -725,7 +745,9 @@ print(size(5)) // prints 5
 
 > Why: The body is checked once against `T`, where the cast can succeed; at an instance where it
 > cannot, the cast gives the answer it gives any value that does not fit, rather than a refusal the
-> body's author could not see.
+> body's author could not see. The known-arm refusal is the exception: at such an instance the cast
+> would answer a question the instance's own types cannot ask, and the refusal names the call, so
+> the caller sees it.
 
 <a id="e8-8"></a>**E8.8** A postfix `x!` asserts that `x` is not `null`: it is `x as! T` where `T` is `x`'s
 type without `null` ([E8.6](#e8-6)), with its own trap message. It exists for the assertion whose

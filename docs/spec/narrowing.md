@@ -134,6 +134,46 @@ print(f(a)) // prints B
 > Why: VL's records are structural, with same-shape records one type, so an `is` that answered by
 > declared type would need a hidden tag on every record and would contradict that.
 
+A record target `T` must be within an arm `x` is known to be in: some record arm of `x`'s declared
+or narrowed type has each of `T`'s fields. `T` may be narrower than that arm without being a
+member, and the test checks the value. A target with a field no such arm has makes the test a
+type error. Casts ([expressions.md §E8.6](expressions.md#e8-6)) and `match` patterns follow the
+same rule. Over a type parameter or a parameter with no annotation, the rule applies at each
+instance, and the refusal names the call. Admitting a refused test later is a widening, but the
+door is one-way for a narrower target: refusing it would refuse `g` below.
+
+```vl
+type A = { n: i32 | string }
+type B = { n: string }
+type C = { m: i32 }
+function g(u: A | C): string {
+  if u is B { return u.n }
+  return "no"
+}
+const s: A | C = { n: "s" }
+const one: A | C = { n: 1 }
+print(g(s)) // prints s
+print(g(one)) // prints no
+```
+
+```vl
+type A = { v: i32 }
+type C = { v: i32, s: string }
+function f(a: A): boolean {
+  return a is C // refused: `is C` over A: C is within no arm of A
+}
+```
+
+> Why: A test chooses among values the operand's arms can hold. A field no arm declares is one no
+> value is known to carry, so the test would widen the record to a field its type does not
+> promise.
+
+> Status: only a target that has every field of some arm and more is refused today. An `is` whose
+> target contains no arm's fields checks clean, and a cast to a target that shares an arm's field
+> names but no value with it is refused as not a member (D19101). Over a type parameter or a
+> parameter with no annotation, `is` is not refused at the instance and answers `false`, where a
+> cast is refused (D19099).
+
 Over a list, `xs is K[]` is true when every element fits `K`, at every nesting depth, whatever
 list type stores the elements; an empty list fits every list type. Over a map typed
 `{[K]: V1}`, `m is {[K]: V2}` with `V2` narrower than `V1` is true when every value is a `V2`,
@@ -212,6 +252,8 @@ the `dead-test` warning ([expressions.md §E3.1](expressions.md#e3-1)).
 
 > Why: `x is L` reads as `x == L` with narrowing, and one spelling that narrows beside one that
 > does not would be a trap.
+
+Over a number, what `x is L` tests and what it narrows `x` to are [types.md §T3.3](types.md#t3-3)'s.
 
 <a id="n2-4"></a>**N2.4** A compare of a record's literal-typed field with a literal, `c.kind == "m"`, narrows
 `c` to the members of its union whose field can hold that literal, and where it fails, to the
