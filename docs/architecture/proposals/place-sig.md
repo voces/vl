@@ -306,13 +306,18 @@ producer, because a type-fitting set beside it for effects would be a second pro
    a typed value, so a literal one member returns does not adopt another's type. Built: the
    checker keeps typed numeric members apart at that join (`holeSetCallRetOf`); at a template's
    open arguments the call is typed at a derived hole (`HD_SETR`) that each pin answers with that
-   join at its own arguments, so the template's result is each instance's; and a
+   join at its own arguments, minted again off the hole a pin leaves open, so the template's
+   result is each instance's (the pin reads the callee node's set, the judge-phase pin
+   `setPinApply` writes, which is the fact an instance's re-check reads there too); and a
    member's result is converted to the join at the call, the caller-side form of "each member
    adapted to return the join" (`compiler/ir_build.vl`'s Call fallback, `irConvert`), its union
    registered so its boxes exist (`compiler/emit_collect.vl:collectU`); the literal-element join
    keeps two function types' results apart the same way
    (`compiler/check_relate_core.vl:fnSetResultJoin`). Left: a member returning a nullable, where
-   `holeSetCallRetOf` declines; a function-valued
+   `holeSetCallRetOf` declines; where it declines (that member, an open function-typed argument,
+   a member it cannot type), the call keeps its callee's own result
+   (`compiler/check_calls.vl`'s set-call branch), a co-producer deleted when every decline
+   answers; a function-valued
    result is the set `setOf` gives the call's value place, so the set `holeSetCallRetOf` takes
    from `joinRetTys` (minted by `compiler/check_elab_cap.vl:elabFnJoinDeepTy` and
    `elabFnJoinMapTy`) is a co-producer, deleted at this read; the arm, literal-element and
