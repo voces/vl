@@ -244,6 +244,7 @@ import {
   MAP_KEY_STR,
   mapKeyKindOfTy,
   mapTwinUnionMember,
+  nulDisciplineOfTy,
   tyIsValueUnionBox,
   valueRowKind,
 } from "./check_ty_rep"
@@ -5919,59 +5920,6 @@ function rtOfUnion(ty: i32, members: i32[]): i32 {
     return rtComplete(ix, ty)
   }
   return rtUnsup("union:unclassified", ty)
-}
-
-// The nullable DISCIPLINE for inner type `inner` — `rdNul`'s vocabulary
-// (1 nullable ref niche · 2 i32 sentinel 2 · 3 atom sentinel -1 · 4 boxed),
-// or 0 when no discipline exists (the nullable is a policy gap).
-export function nulDisciplineOfTy(inner: i32): i32 {
-  const it = tyAt(inner)
-  return match it {
-    TyPrim => {
-      // Exhaustive over `PrimName` and `_`-less: `0` is "no nullable discipline (a policy gap)",
-      // a real answer, so a new prim must declare its discipline here.
-      match it.primName {
-        "string" => 1
-        "boolean" => 2
-        "i32" | "i64" | "f64" | "f32" | "v128" => 4
-        // No nullable discipline.
-        "void" | "null" | "never" | "u8" | "i8" | "u16" | "i16" => 0
-      }
-    }
-    // A function takes its own rep's discipline: a tagged set's i32 id, else the closure ref.
-    TyFunc => {
-      if fnTagTyIsTagged(inner) { return 4 }
-      1
-    }
-    TyObj | TyArray | TyMap => 1
-    TyUnion => {
-      // Any string-literal-union inner, aliased or inline, takes the atom sentinel.
-      if tyIsLitUnion(inner) { return 3 }
-      if tyIsValueUnionBox(inner) { return 4 }
-      // A numeric literal union takes its base scalar's discipline.
-      const nb = numLitUnionBaseTy(inner)
-      if nb >= 0 { return nulDisciplineOfTy(nb) }
-      // Lists that all spell one list take a list's discipline.
-      if oneListUnionRender(inner) != "" { return 1 }
-      // A one-member union takes its member's; `Json`'s `TyUnion[TyNullable(rest)]` holds its null.
-      if it.uMembers.length == 1 { return nulDisciplineOfTy(it.uMembers[0]) }
-      // Maps nothing can tell apart take their one map's niche.
-      if mapTwinUnionMember(inner) >= 0 { return 1 }
-      0
-    }
-    // A doubled nullable takes the single one's discipline.
-    TyNullable => {
-      if nhInnerOpen(it.nInner) { return 0 }
-      nulDisciplineOfTy(it.nInner)
-    }
-    // `"x" | null` is the atom sentinel; `1 | null` takes its base scalar's discipline.
-    TyLit => {
-      if it.litKind == "str" { return 3 }
-      nulDisciplineOfTy(litBaseTy(it))
-    }
-    // Negation and unnarrowable leaves — no discipline.
-    TyNeg | TyVar | TyErr => 0
-  }
 }
 
 function rtOfNullable(ty: i32, inner: i32): i32 {

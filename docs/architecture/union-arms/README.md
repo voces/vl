@@ -95,7 +95,7 @@ member, and the union then never holds a value.
 ## Interface
 
 - **Producers** (write the fact): `compiler/emit_rep.vl:unionRepClassOfTy` (the layout class),
-  `compiler/emit_rep.vl:rtOfUnion` (the rep node), `compiler/emit_rep.vl:nulDisciplineOfTy`
+  `compiler/emit_rep.vl:rtOfUnion` (the rep node), `compiler/check_ty_rep.vl:nulDisciplineOfTy`
   (niches), `compiler/emit_lit_atoms.vl:internAtom` (atom ids),
   `compiler/emit_collect.vl:assignTags` (variant tags), `compiler/emit_rep.vl:scalarTagOfKind`
   (atom tags), `compiler/emit_union_atoms.vl:buildVariantTwins` (same-layout arms onto one heap),
@@ -130,7 +130,7 @@ member, and the union then never holds a value.
 ## Entry points
 
 - `compiler/emit_rep.vl:unionRepClassOfTy`: the one ladder that decides a union's layout class.
-- `compiler/emit_rep.vl:nulDisciplineOfTy`: the niche discipline of a nullable, exhaustive over types.
+- `compiler/check_ty_rep.vl:nulDisciplineOfTy`: the niche discipline of a nullable, exhaustive over types.
 - `compiler/emit_collect.vl:assignTags`: the module-wide tag of every record variant.
 - `compiler/emit_rep.vl:scalarTagOfKind`: the one home of the atom-kind to tag table.
 - `compiler/wasmEmit.vl:armSelfBoxed`: the layout test for a record arm that is its own box.
@@ -181,6 +181,14 @@ the rep, and several conversions between disciplines are missing.
   `compiler/emit_plan_union.vl:holeBoxPlanOf`); removed by the unboxing design's U5–U9.
 - Legacy: the union registry mints a row beside a name key, so the type key is not the only
   identity; removed by the registry-by-type step that deletes the name-keyed readers.
+- Legacy: a value union's row is registered only where a collect site names it
+  (`compiler/emit_collect.vl:collectU`: a declaration, an annotation, an inferred binding, return
+  or join, an operator's or a call's minted union), and the union box is allocated only when a row
+  exists, so a box writer reached with none writes an unallocated index; removed when box
+  allocation is keyed by type.
+- Legacy: the IR builder's direct-call fallback hands back the callee's result at its own rep,
+  converting it only where the call is typed at a union the result is one member of
+  (`compiler/ir_build.vl`'s Call case); a scalar widening is left to the consumer.
 - Legacy: a list of union boxes delivered as a `readonly` list takes its element retag from the
   checker's rows (`compiler/check_retag_rows.vl:recordListWidenRetag`), and a record field read at
   a narrowed union rebuilds its box by its own type pair (`compiler/wasmEmit.vl:structUnionBoxTail`);
