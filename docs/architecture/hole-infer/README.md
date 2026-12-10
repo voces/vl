@@ -179,7 +179,9 @@ still answer part of a hole's type.
   result and a literal's width beside an arrowless member call's result); the
   member-call fallback goes when that row is minted with its arrow, the rest by INST I3. A lambda
   delivered at a hole (`check_calls.vl:lambdaHoleDstLink`) also mints `HD_RET`, with no call and no
-  arrow, outside step 2's claim.
+  arrow, outside step 2's claim. The literal solve's annotation re-mints its pin hole by the
+  recorded name (`compiler/check_statements.vl:lbiHolePinTy`, `compiler/check_coal.vl:hdMintAs`),
+  which keeps a call's site but not its arrow; removed with the literal variable of L2 §3.3.
 - Legacy: a quiet body probe solves a top-level hole from its first concrete destination
   (`compiler/check_fn_decl.vl:solveUnannotParams`); removed by L2 S7.
 - A literal's width is a derived hole only where the shared adoption writer
