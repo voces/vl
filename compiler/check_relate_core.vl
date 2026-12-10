@@ -247,7 +247,12 @@ import {
   recordJoinMintedSet,
   voidStoreReported,
 } from "./check_core_state"
-import { cstrOwnerTop, cvNow, noteArgCstr } from "./check_cstr_rows"
+import {
+  cstrOwnerTop,
+  cvNow,
+  noteArgCstr,
+  noteArgCstrAt,
+} from "./check_cstr_rows"
 import {
   cstrOwnerStack,
   curFnDeclIx,
@@ -7487,9 +7492,9 @@ function holeReadsWrittenLet(a: i32): boolean {
 }
 
 // When the value `a`, called at parameter types `pts` some of which are still open, may be read
-// from a choice or a re-pointed `let` of un-annotated functions: records the call as a demand,
-// so the pin judges every function it may run at its closed types (D13782).
-export function holeChoiceWaits(a: i32, pts: i32[]) {
+// from a choice or a re-pointed `let` of un-annotated functions: records the call `call` (-1 for
+// a hand) as a demand, so the pin judges every function it may run at its closed types (D13782).
+export function holeChoiceWaits(a: i32, pts: i32[], call: i32) {
   if inferQuiet || holeFnArgDecl(a) >= 0 || cstrOwnerTop() < 0 { return 0 }
   const wp: i32[] = []
   let open = false
@@ -7510,7 +7515,7 @@ export function holeChoiceWaits(a: i32, pts: i32[]) {
       || holeReadsWrittenLet(r) && holeLetHoldsGenerics(r)
     ) {
       const ct = mkFuncTy(wp, TY_I32)
-      noteArgCstr(ct, ct, "", ACF_CHOICE, a)
+      noteArgCstrAt(ct, ct, "", ACF_CHOICE, a, call)
       return 0
     }
   }
@@ -8544,13 +8549,21 @@ const HOLE_RET_OPEN = -3
 // Whether the judge runs for a call through the value at its pin (`ACF_CHOICE`), not a hand of it.
 let holeJudgingCall = false
 
-// `holeLetWritesDisagreeAt` for a call through the value `a` at its pin, at parameter types `pts`.
-export function holeLetWritesDisagreeAtCall(a: i32, pts: i32[]): boolean {
+// `holeLetWritesDisagreeAt` for call `call` through the value `a` at its pin, at parameter types
+// `pts`: a choice's split there is the set decision's question at `call` when it is one (>= 0).
+export function holeLetWritesDisagreeAtCall(
+  a: i32,
+  pts: i32[],
+  call: i32,
+): boolean {
   const was = holeJudgingCall
+  const wasAt = holeSetCallAt
   holeJudgingCall = true
+  holeSetCallAt = call
   const none: i32[] = []
   const r = holeLetWritesDisagreeAt(a, pts, none)
   holeJudgingCall = was
+  holeSetCallAt = wasAt
   return r
 }
 
@@ -8634,7 +8647,12 @@ function holeLetJudge(ix: i32, wp: i32[]): boolean {
         rs[b],
         false,
       )
-      if holeSetCallAt >= 0 && !inferQuiet && rs[k] != HOLE_RET_VOID {
+      if (
+        holeSetCallAt >= 0
+        && !inferQuiet
+        && !holeJudgingCall
+        && rs[k] != HOLE_RET_VOID
+      ) {
         if !holePinHeld { fnTagCallRefusal(holeSetCallAt, msg, ws[k]) }
         return false
       }
