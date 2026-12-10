@@ -153,7 +153,8 @@ still answer part of a hole's type.
   its node), `holeCallArgTy`'s node fallback (a map member call's result row,
   `compiler/check_member_call.vl:checkMemberCallNode`, is minted with no arrow, so its arguments are read
   off the nodes and two argument shapes share one variable) and
-  `compiler/emit_elab.vl:elabRetHoleRecGate` (the re-check record ahead of substitution); the
+  `compiler/emit_elab.vl:elabRetHoleRecGate` (the re-check record ahead of substitution, for the
+  result and a literal's width beside it); the
   member-call fallback goes when that row is minted with its arrow, the rest by INST I3. A lambda
   delivered at a hole (`check_calls.vl:lambdaHoleDstLink`) also mints `HD_RET`, with no call and no
   arrow, outside step 2's claim.

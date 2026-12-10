@@ -467,7 +467,9 @@ instance's (legacy below); its open work list is
   record (`compiler/emit_elab.vl:elabNodeTy`); removed by INST I3, whose reader is on the
   integration branch. A literal's width is the template's under substitution, a derived hole
   (`HD_LITW`) or its default ([`hole-infer`](../hole-infer/README.md) names the positions); the
-  record reads it only in a declaration holding a test decided per instance (below).
+  record reads it only in a declaration holding a test decided per instance (below) and where
+  its `HD_LITW` derives from a call's result, whose base `elabRetHoleRecGate` walks (removed with
+  that gate).
   On the branch the record still types a node whose template type is a hole derived from a
   call's result that `compiler/inst_ret_credits.vl:elabReturnCredits` does not credit
   (`compiler/emit_elab.vl:elabRetHoleRecGate`, through `elabRecordDecides`): a hole function a
