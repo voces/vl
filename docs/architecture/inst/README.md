@@ -4,7 +4,8 @@
 
 **Status:** partial
 
-**Invariant.** A node's type at an instance is `subst(templateTy(node), inst.args)`, and an
+**Invariant.** A node's type, destination and box at an instance are its template's term
+evaluated at the instance key. A node's type at an instance is `subst(templateTy(node), inst.args)`, and an
 instance key is the solved `TyId` vector of its declaration's variables and of its frame's open
 allocations. A narrowed read's template is a term, its storage and its test, which substitution
 evaluates by the checker's own narrowing. A call's template is a term, the result of the
@@ -275,8 +276,8 @@ diagnostics, reported under the gate its re-check's are.
     (`nodeBoxWrites`: a join node or a type, with the `??` join flag), the term an instance folds
     by the same keep rule (`boxTyKeeps`). A write is open where it holds a variable, an allocation
     entry or a hole (`boxTyOpen`); an open destination is recorded as a box write though it is no
-    union at the template. The join writers name the join (`recordBoxTyOf`, `recordJoinBoxTy`,
-    `recordJoinLeafCtxTy`).
+    union at the template. The value `if` and `match`, the `??` left operand and the valued loop
+    name their join (`recordBoxTyOf`, `recordJoinBoxTy`, `recordJoinLeafCtxTy`).
 - **Readers** (consume it):
   - `compiler/check_relate_core.vl:substTyDeep`: an allocation entry, through `instAllocName`,
     and a slot variable, through its entry's binding (`instAllocSlotSubst`).
@@ -328,7 +329,7 @@ diagnostics, reported under the gate its re-check's are.
     substituted.
   - `compiler/inst_delivery.vl:instBoxIn`: a box at an instance, the fold of `nodeBoxWrites` and,
     for an argument, of its parameter there as the delivery's write; read by `instBoxAt`
-    (`compiler/emit_capture_frames.vl:boxDstTyAt`) and `instBoxDeliveriesInto`
+    (`compiler/emit_capture_frames.vl:boxDstTyAt`) and `instBoxDeliveriesAt`
     (`compiler/emit_plan_arm_lead.vl:armDeliveriesInto`, at the keys of the nearest declaration
     around the node that has any). A node minted after check reads its copy source's facts.
   - `compiler/inst_delivery.vl:instLitRepUnionAt`: the union a literal is adopted into an arm of,
@@ -389,7 +390,12 @@ instance's (legacy below); its open work list is
   parameter is its term. A `??` whose instance alone types the join by its pinned hole
   (`coalNodeHole`) is one. Removed by recording each such destination as a term
   unconditionally where stamps stand.
-- `instBoxDeliveriesInto` has the key but no frame, so a join term there reads `elabNodeTy`,
+- Two join writers write the template's join type, not the join node, so an instance reads them
+  substituted: the `??` default's destination (`compiler/check_operators.vl`, `recordCtxTy` of the
+  right operand) and a member result boxed into a set call's joined result
+  (`compiler/check_fn_tag.vl`, `recordBoxTy(arm, outTy)`). Removed by passing the join node, as
+  the other join writers do.
+- `instBoxDeliveriesAt` has the key but no frame, so a join term there reads `elabNodeTy`,
   not `elabNodeTyAt`, and an argument's parameter is not read. Removed when arm-lead runs per
   emitted frame.
 - A literal's rep union is the template's substituted, or the template's own where that does not
