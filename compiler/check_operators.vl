@@ -179,7 +179,6 @@ import {
   coalGradualRead,
   coalHoleDeferOk,
   coalParkedHoleCast,
-  mapSlotTerm,
   mkCoalHole,
   mkDerivedHole,
   noteCastClobber,
@@ -189,6 +188,7 @@ import {
 import {
   asInstMissNote,
   checkNodeHook,
+  coalNodeHole,
   concatsAsStr,
   fvaDone,
   getWriteTarget,
@@ -226,7 +226,7 @@ import {
   noteMemCstr,
   tySoleListMember,
 } from "./check_cstr_rows"
-import { curFnDeclIx, inferQuiet, tpEnvNames } from "./check_cursor"
+import { curFnDeclIx, inferQuiet, tpEnvNames, tpEnvTys } from "./check_cursor"
 import { ctnBindingDeclOf, ctnWrRecvPut, wrDstDeclPut } from "./check_decl_scan"
 import {
   daIsUnassignedSid,
@@ -291,6 +291,7 @@ import {
   recordCtxTy,
   recordCtxTyOf,
   recordJoinBoxTy,
+  recordMapSlotCtxTy,
   stampNullUnitCell,
   storeWritePush,
   strLitSetsDisjoint,
@@ -342,6 +343,7 @@ import {
   luValueAt,
   luValueNode,
   luWriteTgtPut,
+  monoRecheckDepth,
 } from "./check_list_union"
 import { constLitNeverMsg, litSetNeverMsg } from "./check_lit_never_msgs"
 import {
@@ -957,11 +959,6 @@ function checkAssignStore(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   const asgFits = (asgStub >= 0 && asgLt >= 0 && tySame(asgStub, asgLt))
     || assignableExpr(n.binRight, rt, asgLt)
   if asgFits { stampNullUnitCell(n.binRight, asgLt) }
-  // A map store's value is delivered at the slot each instance's map holds.
-  const asgTgtIx = nodeAt(n.binLeft)
-  if asgDcl < 0 && asgMapSlot >= 0 && asgTgtIx is Index {
-    recordCtxTy(n.binRight, mapSlotTerm(asgTgtIx.idxArr, false, asgMapSlot))
-  }
   nlAsgTgt = -1
   const asgMem = nodeAt(n.binLeft)
   if asgMem is Member {
@@ -1197,6 +1194,7 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   }
   // An index-set into an empty `[]` pins its element type to `typeof v` in place —
   // usage-driven inference, clearing the uninferred floor.
+  let idxHole = -1
   if tgt is Index {
     // The whole left-hand side is already checked as `lt` above — read the recorded type
     // instead of re-checking, so a diagnostic inside the receiver subtree isn't reported twice.
@@ -1215,7 +1213,10 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
       // the hole pins to a real array or map, which `memRule` skips.
       if opIdxDeclared() { noteMemCstr(arrTy0, OP_INDEX_SET, ix, false) }
       const hmw = holeMapOf(arrH0.tvName)
-      if hmw >= 0 { arrTy0 = hmw }
+      if hmw >= 0 {
+        idxHole = arrTy0
+        arrTy0 = hmw
+      }
     }
     const arrT0 = tyAt(arrTy0)
     opPickFnNote(arrTy0, OP_INDEX_SET)
@@ -1280,7 +1281,7 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
           checkInferredMapKey(tyKeyOf(arrT0), arrT0.mSet, ix)
         }
       }
-      recordCtxTy(tgt.idxIndex, mapSlotTerm(tgt.idxArr, true, tyKeyOf(arrT0)))
+      recordMapSlotCtxTy(tgt.idxIndex, idxHole, true, tyKeyOf(arrT0))
       if tyValOpen(arrT0) {
         const dmd = isHoleMapDemandTy(arrTy0)
         tyPinVal(
@@ -1378,7 +1379,10 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
       }
     }
   }
-  return checkAssignStore(n, ix, lt, rt)
+  const st = checkAssignStore(n, ix, lt, rt)
+  // A store into a hole's demanded map is delivered at the value each instance's map holds.
+  if idxHole >= 0 { recordMapSlotCtxTy(n.binRight, idxHole, false, -1) }
+  return st
 }
 
 // `lt ?? rt`, with `lt` bound. Nullish coalescing peels the full nullability of the merged
@@ -1608,6 +1612,7 @@ function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   // the null `??` removed (D1693).
   const cd = coalPinHole(n, rt, lt)
   if cd >= 0 {
+    if monoRecheckDepth == 0 { coalNodeHole[ix] = cd }
     noteCoalResultHole(cd)
     return cd
   }
@@ -2931,6 +2936,12 @@ function binTyOfSides(n: BinExpr, ix: i32, lt0: i32, rt0: i32, ltOut: i32[]) {
     // stores them whatever narrows the read; any other default joins at the result.
     const mvt = coalMapReadValTy(n.binLeft)
     if mvt >= 0 && assignable(rt, mvt) { recordBoxTy(n.binRight, mvt) }
+    // An instance types a `??` its template typed as a hole at that hole's pinned join.
+    const ch = coalNodeHole[ix] ?? -1
+    if ch >= 0 && monoRecheckDepth > 0 {
+      const pj = substTyDeep(ch, tpEnvNames, tpEnvTys)
+      if pj >= 0 && !tyHasTyVar(pj) && !tyHasHole(pj) { return pj }
+    }
     return ct
   }
   if op == "==" || op == "!=" { return checkEqualityBinNode(n, ix, lt, rt) }
