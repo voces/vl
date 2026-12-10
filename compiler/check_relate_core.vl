@@ -42,6 +42,8 @@ import {
   elabHoleRowCut,
   elabHoleRowMark,
   elabPinBindingIs,
+  elabPinMark,
+  elabPinRollback,
   elabTyClosed,
   fnChoiceMisfitOf,
   fnChoiceVetoed,
@@ -121,6 +123,7 @@ import {
   callTyArgsOf,
   declNameTokOf,
   fnNameIsLambda,
+  hasNamedArgs,
   i32ToStr,
   nodeAt,
   nodeChildren,
@@ -316,6 +319,7 @@ import {
   hdRowOf,
   hdSiteNote,
   hdSiteOf,
+  hdTyNamed,
   holeBaseTy,
   holePinHeld,
   holePinHeldSet,
@@ -466,6 +470,7 @@ import {
   joinClashMsgSet,
   mkTyVarSlot,
   shMemo,
+  shMemoForget,
   shMemoPut,
   shMemoStampSame,
   shMemoSync,
@@ -6575,8 +6580,8 @@ export function holeBindCalled(name: string, scope: i32): boolean {
   return w.hbSeen > 0
 }
 
-// Each instance of one-parameter `vt` a call of hole `vNames[k]` in its owner's body asks for at
-// an argument type this call leaves open, into `out`: judged at the caller's pin (D13782).
+// Each instance of `vt` a call of hole `vNames[k]` in its owner's body asks for at argument types
+// this call leaves open, into `out`: judged at the caller's pin (D13782).
 export function holeBindOpenInsts(
   vNames: string[],
   vTys: i32[],
@@ -6587,13 +6592,21 @@ export function holeBindOpenInsts(
 ) {
   if k < 0 || k >= vNames.length || vt < 0 || vt >= T.tys.length { return 0 }
   const vf = tyAt(vt)
-  if !(vf is TyFunc) || vf.fnParamTypes.length != 1 { return 0 }
+  if !(vf is TyFunc) { return 0 }
   for c in holeBindCalls(vNames, k, calleeFn) {
     const n = nodeAt(c)
-    if n is Call && n.callArgs.length == 1 {
-      const rat = holeBindRowTy(n.callArgs[0], vNames, vTys)
-      if rat >= 0 && tyHasTyVar(rat) {
-        const inst = mkFuncTy([rat], TY_I32)
+    if n is Call
+      && n.callArgs.length == vf.fnParamTypes.length
+      && !hasNamedArgs(n.callArgNames) {
+      const rats: i32[] = []
+      let open = false
+      for x in n.callArgs {
+        const r = holeBindRowTy(x, vNames, vTys)
+        if r >= 0 && tyHasTyVar(r) { open = true }
+        rats.push(r)
+      }
+      if open && !i32ListHas(rats, -1) {
+        const inst = mkFuncTy(rats, TY_I32)
         let seen = false
         for o in out {
           if tySame(o, inst) { seen = true }
@@ -7381,11 +7394,15 @@ export function holeFnArgDecls(a: i32): i32[] {
     }
     return cs
   }
+  // A holder (a field, an element, a name bound to one) holds the reads whose copies its type
+  // holds.
+  const held = fnReadDeclsOfTy(nodeTyIxOf(ix))
+  if !(n is Ident) { return held }
   // A name reaches `cwFnValueTargets`, which builds the index.
-  if n is Ident { cwIxWant() }
-  if !cwFramedNode(ix) || !(n is Ident) { return [] }
-  if cwKeyOfRoot(ix) < 0 { return [] }
+  cwIxWant()
+  if !cwFramedNode(ix) || cwKeyOfRoot(ix) < 0 { return held }
   const ts = cwFnValueTargets(cwBindingOf(ix))
+  if ts.length == 0 { return held }
   for t in ts {
     const f = nodeAt(t)
     if !directHoleDecl(t) || !(f is FuncDecl) || f.fnTyParams.length > 0 {
@@ -7393,6 +7410,33 @@ export function holeFnArgDecls(a: i32): i32[] {
     }
   }
   return ts
+}
+
+// The un-annotated declarations whose value reads type `t` holds, found by the read each
+// allocation copy in `t` is minted at (`instCopySite`).
+function fnReadDeclsOfTy(t: i32): i32[] {
+  const out: i32[] = []
+  const seen: {[i32]: boolean} = Map()
+  const todo: i32[] = [t]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < T.tys.length && !(seen[x] ?? false) {
+      seen[x] = true
+      const site = instCopySite.get(x) ?? -1
+      if site >= 0 && site < P.nodes.length && nodeAt(site) is Ident {
+        const d = cwFnValueDeclOf(site)
+        const f = if d >= 0 { nodeAt(d) } else { null }
+        if f is FuncDecl
+          && f.fnTyParams.length == 0
+          && directHoleDecl(d)
+          && !i32ListHas(out, d) {
+          out.push(d)
+        }
+      }
+      tyChildrenOf(x, todo)
+    }
+  }
+  return out
 }
 
 // Whether the name `a` reads a re-pointed `let` holding two or more functions, some generic, each
@@ -13273,6 +13317,44 @@ function retValueKeptApart(t: i32, genMs: i32[]): boolean {
   return false
 }
 
+// Drops from binding `names`/`tys`, in order, each derived hole that substituting from the
+// entries still kept answers at its bound type: those entries decide it.
+export function substDerivedDrop(names: string[], tys: i32[]) {
+  const drop: boolean[] = []
+  for nm, i in names {
+    const h = hdTyNamed(nm)
+    let same = false
+    if h >= 0 {
+      const rn: string[] = []
+      const rt: i32[] = []
+      for x, j in names {
+        if j != i && !(j < drop.length && drop[j]) {
+          rn.push(x)
+          rt.push(tys[j])
+        }
+      }
+      const m = elabPinMark()
+      same = substTyDeep(h, rn, rt) == tys[i]
+      elabPinRollback(m)
+      shMemoForget()
+    }
+    drop.push(same)
+  }
+  let w = 0
+  for nm, r in names {
+    if !drop[r] {
+      names[w] = nm
+      tys[w] = tys[r]
+      w = w + 1
+    }
+  }
+  while names.length > w {
+    names.pop()
+    tys.pop()
+  }
+  return 0
+}
+
 // `substTyDeep` asked as a question: the hole-pin rows it banks are dropped, so a placeholder
 // binding pins no hole an instance would be built at.
 export function substTyDeepUnbanked(
@@ -13343,7 +13425,7 @@ function tyAllocWalk(t: i32, fn: i32): boolean {
 }
 // Whether type `t` holds a frame allocation's template type or one of its slot variables: a part
 // only a key's binding of the allocation answers.
-export function tyHoldsAllocPart(t: i32): boolean {
+function tyHoldsAllocPart(t: i32): boolean {
   if instAllocName.length == 0 || t < 0 { return false }
   const seen: {[i32]: boolean} = Map()
   const todo: i32[] = [t]
@@ -13358,12 +13440,40 @@ export function tyHoldsAllocPart(t: i32): boolean {
   return false
 }
 
-// A node's type under a key where the elaboration closes none: `cr`, a credited read, else its
-// substituted type `t` where the key answered every allocation part template `gen` held, a
-// function value's own hole open as at the root; else -1.
-export function instKeyNodeAnswer(cr: i32, gen: i32, t: i32): i32 {
+// Whether instance `k`'s chain instances declaration `d` (or its recursion group); the elaboration
+// installs it.
+export let instKeyDeclaresHook: (k: i32, d: i32) => boolean = instKeyDeclaresNone
+function instKeyDeclaresNone(_k: i32, _d: i32): boolean { return false }
+
+// A node's type under key `k` where the elaboration closes none: `cr`, a credited read, else `t`,
+// its substituted type, where the key answered every allocation part and every variable left is a
+// function value's own hole, of a declaration off `k`'s chain; else -1.
+export function instKeyNodeAnswer(cr: i32, t: i32, k: i32): i32 {
   if cr >= 0 { return cr }
-  return if t >= 0 && tyHoldsAllocPart(gen) && !tyHoldsAllocPart(t) { t } else { -1 }
+  if t < 0 || tyHoldsAllocPart(t) { return -1 }
+  const seen: {[i32]: boolean} = Map()
+  const todo: i32[] = [t]
+  const inFn: boolean[] = [false]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    const f = inFn.pop() ?? false
+    if x < 0 || x >= T.tys.length { return -1 }
+    if !(seen[x] ?? false) {
+      seen[x] = true
+      const xt = tyAt(x)
+      if xt is TyVar {
+        const d = elabHoleDeclOf(xt.tvName)
+        if !f || d < 0 || instKeyDeclaresHook(k, d) { return -1 }
+      }
+      const kids: i32[] = []
+      tyChildrenOf(x, kids)
+      for c in kids {
+        todo.push(c)
+        inFn.push(f || xt is TyFunc)
+      }
+    }
+  }
+  return t
 }
 
 // By slot variable: the allocation entry whose binding answers it, and the slot it reads (0 a

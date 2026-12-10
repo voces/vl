@@ -25,7 +25,11 @@ define an instance.
   parameter, in canonical order. Two calls with one solved vector share one instance; nothing but
   the types enters the key. A template holding a per-instance pick keys instances by its pins'
   checker types, because two same-shape records from different modules can carry different
-  type-bound members.
+  type-bound members. A key binds no derived hole that the entries it keeps evaluate to the
+  bound type, each decided in binding order against those kept so far
+  (`compiler/emit_elab.vl:elabCanon`): its base's binding decides it, so a binding that repeats
+  such a hole keys the same instance. A derived hole's name determines its derivation from its
+  base's name, so the hole the name minted last stands for it.
 - **Allocations.** An empty `[]`, `Map()` or `Set()` the frame allocates with its element still
   open is a new value per call, so each call solves it apart: the call's vector binds it as an
   entry `$al.<node>` to a copy only that call's deliveries pin
@@ -90,8 +94,14 @@ define an instance.
   where neither closes (`instFreshOf`). An instance's spelling, which mono's typed-key reuse
   compares (`elabInstSpelling`), keeps every allocation entry its key keeps (`elabCanon`): a
   declaration reads each entry its frame or a frame nested in it allocates (`allocEntryIn`). A function read
-  by name as a call's argument takes a copy, which its delivery to the hole calling it pins, and
-  that call binds the hole to the read's type at its copy. A key a call reaches binds that call's
+  as a value takes a copy. A value delivered to a call's argument is the read whose copy its type
+  holds, whatever holds it (a name, a binding, a field), so a solve through it builds at that
+  read's copies (`compiler/check_assignable.vl:instCallValueCopies`). Its delivery to a hole the
+  callee calls is a call of that read's declaration at each instance those calls ask for
+  (`compiler/check_calls.vl:judgeFnArgHoleCalls`), an instance still open at the caller's own
+  holes included: that call is solved hole to hole as a direct call in the caller's template is,
+  so the caller's key solve replays its constraints and binds the read's copy. That call binds
+  the hole to the read's type at its copy. A key a call reaches binds that call's
   row, allocation entries included, whichever row keys it. A key minted with no call row and off
   the frame's chain (a function read as a value, then called through a record field or a
   forwarder) solves each entry its bindings lack at those bindings, as a call solves its copies
@@ -113,9 +123,10 @@ define an instance.
   substitution writes, stays apart under either rule (`compiler/check_relate_core.vl:substLeavesOpen`);
   a hole member stays apart under rule 2 and re-folds under rule 1, where the instance pins it.
 - **The node types.** The template is checked once. Every node's type at an instance is its
-  template type under the key's substitution. A template type holding an allocation whose
-  substitution holds none is that type even where a function value's own hole stays open, which
-  no key binds and the root leaves open alike (`compiler/emit_elab.vl:elabTplTyAtIn`). A variable in a node's template type is bound by the
+  template type under the key's substitution. Under a key, a node's substituted type is its answer
+  when it holds no allocation part and every variable it still holds is a hole of a function value
+  no key on the chain binds, which the root leaves open alike
+  (`compiler/check_relate_core.vl:instKeyNodeAnswer`). A variable in a node's template type is bound by the
   key of the instantiation that seeded it, innermost first: a call's argument and the callee value
   it reads take the variables that call instantiates from the instance it reaches, and the
   enclosing frame's key binds what remains. A variable the frame's key chain already binds stays
@@ -505,7 +516,8 @@ instance as the numeric or structural join of its substituted members; a lambda 
 hands back, called or handed on, typed at the template's or another instance's signature; a call
 read at its template's closed result where the instance it reaches is built to return another
 type; a container a callee allocates, read through a caller, or through a function value its
-frame holds, at the template's type or at another call's solution (except a copy the call marks
+frame holds, at the template's type or at another call's solution, or defaulted before the
+delivery of that function value that pins it, whatever holds the value (except a copy the call marks
 as having no one answer, Status and gaps); a value boxed at an instance
 into a union other than the one its destination or join holds there; a literal built at the arm
 or destination the template's adoption chose where the instance's destination chooses another;
@@ -689,6 +701,18 @@ instance's (legacy below); its open work list is
 - A call's pinned copy whose substitution at a re-check's key still holds a hole or a type variable
   (a pin from a nested lambda) is minted open at the re-check, and nothing pins it. Removed when the
   re-check's environment binds every hole the template's pin names.
+- A function value delivered to a hole the callee calls, in a frame with an instance per binding
+  (`app(ret, h)`, `const g = ret; app(g, h)`, `app(q.f, h)` in `site(h)`), is keyed at the check
+  but its callee's instance is not: the elaboration gives the call no key where an argument holds
+  a tagged set (`elabDemandFrom`), so the callee's body is built at a slot no demand keyed and
+  refuses. Removed when that delivery is keyed (FNREP R2).
+- The open instances a delivered value's call replays are those whose arguments the callee hands
+  on as they are, by position (`holeBindOpenInsts`, which skips a call with named arguments or an
+  argument whose type is unknown); a hole the callee wraps in a lambda (`f((a, m) => h(a, m))`)
+  or hands to a forwarder in a template frame (`app2(g, h)` calling `app(f, h)`) is not
+  replayed, so the key leaves the read's copy open and the default refuses at the check. Removed
+  when the replay follows the hole through the callee's own calls (`holeBindForward`) as the
+  concrete instances do.
 - A key minted with no call row is completed at its run's end with the entries its frame's own
   steps leave unpinned (`instAllocSolvedAt` replays only those, so a callee body's pin or a
   nested call's copy is not seen): each entry the run closes, an own one at its container's type
@@ -700,14 +724,6 @@ instance's (legacy below); its open work list is
   entries but keeps its old spelling, so a later call at its completed spelling mints a duplicate.
   Removed, with the extra spelling and the completed bindings, when the key's solve is the call's
   solve.
-- A key that lacks an entry leaves its slot variable unanswered to emit: a read held by a binding
-  or a record and then delivered to a call (`const g = ret; app(g, h)`) has its copy bound open at
-  a keyless call and defaulted before that delivery pins it, so the check refuses at the default's
-  type. The node read under a key answers the substituted type only where the template
-  held an allocation (`tyHoldsAllocPart`); a frame type variable beside a function value's own hole
-  (`{ f: (h) => m }`) is still refused. Removed when the key solve replays every call and delivery
-  through a binding as the call it is, so the key binds each entry it reaches and the node read
-  needs no allocation test.
 - A builtin `.map`/`.filter` whose un-annotated lambda's parameter still reads its own hole or a
   slot variable, over a call's or read's copy of a per-binding allocation or a list whose element
   is a slot variable, is refused at check
@@ -792,6 +808,16 @@ instance's (legacy below); its open work list is
 - An instance's test reads its operand's type at the key through `elabNodeTy`, the
   re-check's record, so its answer is the re-check's operand. Removed when that reader answers by
   substitution (I3's `elabNodeTys` bank step).
+- A call through a parameter a key binds to a function set (a mint fact,
+  `compiler/check_mint.vl:mintFactNote`) has no type at the instance by substitution: its template
+  is a hole the key binds open, and the members' agreed result is only in the fact, which
+  `elabNodeTy` does not read. Removed when the call's term is evaluated through the set's reach
+  from that fact.
+- The null test's re-read that the `??` and `?.` desugar mints (`compiler/emit_rewrite.vl:drwNarrowedClone`)
+  carries its source's storage and, as its arm, its own type, `nonNullTy` of the source's; over a
+  hole or a type variable that is the source's type itself, so at a key binding it nullable the
+  re-read reads with `null`. Removed when the desugar records the null test as the re-read's term
+  (over a hole, the `HD_GNOT` remainder).
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
   `==` or `!=` test, a `match` arm, a write's re-narrowing or a list-union rewrite types is read by
   substitution of its storage and its own type (over a hole, the `HD_GNOT` remainder) or, at a storage entry, at the
@@ -827,11 +853,10 @@ instance's (legacy below); its open work list is
   are the liveness (`elabDeadKs`). An operator's call (`[]`, `[]=`) is no unit, so its row is the
   re-check's. Each of these is removed when the body re-check is deleted (INST BANK, final step),
   where liveness is each test's verdict, its narrowing term's test evaluated at the key. Both the
-  re-check and the units bank hole pins; a unit's pin that binds nothing the
-  frame's pins do not already bind is dropped: a repeat, or a derived hole its base decides (an
-  element, field, iteration, parameter or result) whose base is bound
-  (`compiler/check_elab_cap.vl:elabHoleRowDedupSince`). Removed when a key binds no derived hole
-  whose base it binds, the derivation evaluated from the base, in key canonicalisation. A call whose result is a hole derived from its own result (`HD_RET`,
+  re-check and the units bank hole pins, each in rows of its own, so a unit's pin of a derived hole
+  whose base only the re-check's row binds keys apart, an extra instance and not a wrong value;
+  removed with the body re-check (INST BANK, final step), after which the units' pins are the
+  frame's only ones. A call whose result is a hole derived from its own result (`HD_RET`,
   `elabRetHoleRecGate`) and whose row is still open takes the re-check's row: its argument's copy
   is pinned only by a later use of the result. Removed when the unit's call reads the call's copy at
   the key (`instTplClosedCopy`), not a fresh one, before the re-check is deleted. A read of a
