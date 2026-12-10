@@ -20673,7 +20673,9 @@ function elabIsReadGo(x: i32, r: i32, c: i32, k: i32): i32 {
 function elabIsStoreOf(x: i32, r: i32, k: i32): i32 {
   const b = elabRepBindAt(elabRepParamOf(x), k)
   if b >= 0 { return b }
-  const tpl = if narrowedFromTyOf(x) >= 0 { narrowedFromTyOf(x) } else { narrowedFromTyOf(r) }
+  const nf = if narrowedFromTyOf(x) >= 0 { narrowedFromTyOf(x) } else { narrowedFromTyOf(r) }
+  // A union rewrite's arm read the template leaves at its storage reads its own type.
+  const tpl = if nf >= 0 { nf } else if !(nodeAt(x) is Member) { elabTplTyOf(x) } else { -1 }
   const s = elabSubstClosed(tpl, k)
   if s >= 0 { return s }
   // A field or element read the template leaves open is that slot of its object's read here.
@@ -23686,8 +23688,9 @@ function elabNarrowTermIn(r: i32, k: i32): i32 {
     return elabIsStore
   }
   // An unwritten list's vacuous pass reads the list at its own row.
-  if elabIsOpenRow || tpl < 0 { return -1 }
-  // A binding a storage entry keys holds the entry's binding; its read is their meet (`elabRepReadTy`).
+  if elabIsOpenRow { return -1 }
+  // A binding a storage entry keys holds the entry's binding, and its read is their meet
+  // (`elabRepReadTy`, the type reader's rule), whether or not the template narrows the read.
   const b = elabRepBindAt(elabRepParamOf(r), k)
   if b >= 0 {
     const a = elabRepReadTy(r, elabTplTyOf(r), k, -1)
@@ -23695,6 +23698,7 @@ function elabNarrowTermIn(r: i32, k: i32): i32 {
     elabNarrowTermArm = a
     return b
   }
+  if tpl < 0 { return -1 }
   // A template answer over no type variable or hole is every instance's.
   if !tyHasTyVar(tpl) && !tyHasHole(tpl) {
     elabNarrowTermArm = tplArm
@@ -23705,7 +23709,9 @@ function elabNarrowTermIn(r: i32, k: i32): i32 {
   const st = if st0 < 0 && elabObjOf(r) >= 0 { elabObjSlotAt(r, k, -1, true) } else { st0 }
   const arm0 = if tplArm >= 0 { elabSubstClosed(tplArm, k) } else { -1 }
   const arm = if arm0 < 0 && st0 < 0 { st } else { arm0 }
-  if st < 0 { return -2 }
+  // A slot the instance's object read does not name (a `.length`, an arm the instance never runs)
+  // is no narrowing there; a name read with no storage is the compiler's error.
+  if st < 0 { return if elabObjOf(r) >= 0 { -1 } else { -2 } }
   if arm >= 0 && tySameSealed(arm, st) { return -1 }
   elabNarrowTermArm = arm
   return st
