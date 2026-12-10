@@ -25,9 +25,7 @@ define an instance.
   open is a new value per call, so each call solves it apart: the call's vector binds it as an
   entry `$al.<node>` to a copy only that call's deliveries pin
   (`compiler/check_assignable.vl:instAllocBound`), and substitution reads the entry where the
-  template's type is that allocation's, as it reads a type variable's binding. One a record
-  literal holds is the frame's too, unless the literal is a call's argument, which that delivery
-  types (`argRecordsHeldInto`). A call an instance
+  template's type is that allocation's, as it reads a type variable's binding. A call an instance
   makes gets its own copy. The row binds every entry: a copy its call leaves with an unpinned slot
   is an allocation of the frame holding the call (`$al.<call>.<node>`), so the frame's key carries
   its entry and each call of the frame solves it apart. A call of a declaration on the frame's
@@ -46,7 +44,11 @@ define an instance.
   (`instAllocSlotSubst`). Whether an allocation is per binding is decided from its node and the
   frame holding it (its own container node, or the call or read its copy is minted at), never from
   when the frame's list was named: an un-annotated function's, whose keys carry allocation
-  entries, and not an item of a literal or a call's argument, which what it is delivered to types. A re-check at a key reads the key's binding of a call's or
+  entries, and not a container held in a call's argument through literals, fields and
+  parentheses, which that delivery types: one decision
+  (`compiler/check_relate_core.vl:instDeliveryHeld`) that both the frame's list (`instAllocsOf`)
+  and the entry's name (`instAllocSiteOf`) read, so a container a bound or returned literal holds
+  is the frame's. A re-check at a key reads the key's binding of a call's or
   read's copy before it mints one of its own (`instFreshOf`). A function read
   by name as a call's argument takes a copy, which its delivery to the hole calling it pins, and
   that call binds the hole to the read's type at its copy. A key a call reaches binds that call's
@@ -427,6 +429,11 @@ instance's (legacy below); its open work list is
   value (`[app(ret, h)].filter((o) => o[0] == o[0])`, and `.some` and `.find`) is refused at
   check: the lambda's result is not inferred (`cannot infer a return type`), where the emitter
   refused it before. Removed when the lambda's result is read at each key.
+- A container that is itself a call's argument is an entry of the frame's list, so the call's own
+  copy solves it (`a.push([])` then `a[0].push(x)`), but is no per-binding site: it mints no slot
+  variable, and the delivery types it (`compiler/check_relate_core.vl:instArgBare`), because a
+  call through a value (`a([])` then a write of the result) reads the parameter's row. Removed when
+  the call's copy of a value-call's parameter is pinned by the result's writes.
 - A literal no item of which fixes its type (an empty list, or a list or record holding only such
   literals) is read at the arm of its delivered type that fits it ahead of its template type,
   because the check closes the template at one call's pin (`compiler/emit_elab.vl:elabTplTyAt`).
