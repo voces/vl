@@ -29,7 +29,23 @@ define an instance.
   makes gets its own copy. The row binds every entry: a copy its call leaves with an unpinned slot
   is an allocation of the frame holding the call (`$al.<call>.<node>`), so the frame's key carries
   its entry and each call of the frame solves it apart. A call of a declaration on the frame's
-  chain binds each entry to the frame's own, which the enclosing key substitutes. A function read
+  chain binds each entry to the frame's own, which the enclosing key substitutes. A recursion
+  group (`inferCycleShared`), whose edges are the declarations each body's nodes resolve to
+  (`compiler/check_infer_groups.vl:igResolvedDecls`: a name's binder, a method-style call's
+  `self`-function, an operator site's targets), is one frame: every member's key carries the group's allocation
+  entries, a call within the group binds each to the frame's own, and a group's calls re-judge
+  the rows their callees record until every member is checked, which fixes the frame's list. A
+  re-check at a key binds each entry at that key, else at its own copy of the call. A template
+  type that reaches an allocation is open under a key as a type variable is, though the
+  program's end defaults the template's (`tyOpenUnderKey`). In a frame with an instance per
+  binding an allocation's open slot is never defaulted: every place that defaults a container asks
+  `compiler/check_narrow_flow.vl:openSlotsToVars` first, which solves each open slot to the slot
+  variable of its entry, a parameter of the frame that only a key's binding of the entry answers
+  (`instAllocSlotSubst`). Whether an allocation is per binding is decided from its node and the
+  frame holding it (its own container node, or the call or read its copy is minted at), never from
+  when the frame's list was named: an un-annotated function's, whose keys carry allocation
+  entries, and not an item of a literal or a call's argument, which what it is delivered to types. A re-check at a key reads the key's binding of a call's or
+  read's copy before it mints one of its own (`instFreshOf`). A function read
   by name as a call's argument takes a copy, which its delivery to the hole calling it pins, and
   that call binds the hole to the read's type at its copy. A key a call reaches binds that call's
   row, allocation entries included, whichever row keys it. A key minted with no call row and off
@@ -157,8 +173,16 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/emit_elab.vl:eplValueTy`: the type a call argument is built at where the instance
     the call reaches leaves the parameter open only by unreached function values
     (`elabCallParamTyFrom`, the one reader).
-  - `compiler/check_assignable.vl:instAllocsOf`: the one writer of a frame's allocation list, its
-    own open containers and the copies its calls leave unpinned.
+  - `compiler/check_assignable.vl:instAllocsOf`: the one writer of a frame's or recursion group's
+    allocation list, its own open containers and the copies its calls leave unpinned;
+    `instGroupChecked` replays a group's calls against the rows their callees record later and
+    fixes the list once every member is checked.
+  - `compiler/check_relate_core.vl:instAllocSlotFor`: the one producer of an allocation's slot
+    variable, per entry and slot; `instAllocSiteOf` names the entry and frame from the node.
+  - `compiler/check_calls.vl:settleHeldPins`: a call that holds a per-binding list for its type
+    parameter binds that parameter to the list's slot variable, which each key answers.
+  - `compiler/check_assignable.vl:instKeyEntryTy`: an entry's type at a re-check, the key's
+    binding, else the re-check's copy at the call the entry names (gap below).
   - `compiler/check_assignable.vl:instAllocBound`, `instAllocPinFrom` and `instAllocSolvedNote`:
     a call's copy of each allocation, pinned by the body's deliveries at that call, and its entry
     in the call's row.
@@ -243,7 +267,12 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/check_elab_cap.vl:isTestedTyRecord`: a test decided per instance, for an `is` and
     a `match` type arm, flagging its declaration and recording the tested type as written.
 - **Readers** (consume it):
-  - `compiler/check_relate_core.vl:substTyDeep`: an allocation entry, through `instAllocName`.
+  - `compiler/check_relate_core.vl:substTyDeep`: an allocation entry, through `instAllocName`,
+    and a slot variable, through its entry's binding (`instAllocSlotSubst`).
+  - `compiler/emit_capture_frames.vl:scopeTyAt` (through `compiler/inst_alloc_open.vl:instTyOpenAt`)
+    and `compiler/fn_ret_shadow.vl:frsValuesStampRow`: a template type or stamp open under the
+    frame's key (`compiler/check_relate_core.vl:tyOpenUnderKey`) is read through `elabNodeTyAt`,
+    never as closed.
   - `compiler/check_assignable.vl:callResultTyAt`: a call's result, direct or UFCS, under exactly
     the allocation entries its row bound (`instAllocSolvedNote`, their one producer).
   - `compiler/check_relate_core.vl:holeCallNodeTy`: a call's result read off its callee's body
@@ -313,9 +342,10 @@ keeps only as a path fact; a declared union, or a join of runtime values, read a
 instance as the numeric or structural join of its substituted members; a lambda an instance
 hands back, called or handed on, typed at the template's or another instance's signature; a call
 read at its template's closed result where the instance it reaches is built to return another
-type; a container a callee allocates, read through a caller at the template's type or at
-another call's solution; and a call reaching an instance whose body does not check at its key
-running an unnamed `unreachable` instead of stopping on a message naming the instance.
+type; a container a callee allocates, read through a caller, or through a function value its
+frame holds, at the template's type or at another call's solution; and a call reaching an
+instance whose body does not check at its key running an unnamed `unreachable` instead of
+stopping on a message naming the instance.
 
 ## Status and gaps
 
@@ -375,10 +405,26 @@ instance's (legacy below); its open work list is
   `unwritten-collection-forwarded-through-hand-back-twice.vl`). Removed when adoption pins the copy
   and the program's end gives a copy the template's answer, after which every frame binds every
   entry.
-- Two instances of one forwarder (`twice(h) { return ret(h) }` called at `f64[]` and `string[]`)
-  are refused: the demand `ret`'s replay records on the forwarder's hole is held at the frame's
-  lifted copy, not the call's own, so the first instance closes it for the second. Removed when
-  the replay of the frame's deferred bounds substitutes the lifted entry before it pins.
+- A key that lacks an entry leaves its slot variable unanswered to emit: the read of a function
+  held in a record field and called through it (`const q = { f: ret }; q.f(h)`), whose copy the
+  frame's key solve leaves unpinned, and a map allocated by a function called through a local
+  (`const g = ret`) and written by the caller, which mono's argument rung finds no spelling for.
+  Each is a loud emit refusal. Removed when the key solve replays every call through a binding
+  as the call it is, so the key binds each entry it reaches.
+- A builtin `.map`/`.filter` whose un-annotated lambda's parameter still reads its own hole or a
+  slot variable, over a call's or read's copy of a per-binding allocation or a list whose element
+  is a slot variable, is refused at check
+  (`compiler/check_narrow_flow.vl:refuseSlotElemMaps`): the lambda is keyed at the root, not under
+  each key that solves the list, so it would be built at a default. Removed by INST I3 with the
+  lambda keying below, which keys it under its enclosing instance.
+- A hole lambda applied to a per-binding allocation's element is cloned at the elaboration's
+  closed parameter type, and the clone's body reads the template's open types: its frame key is
+  ambiguous between the lambda's sibling keys (`compiler/emit_elab.vl:elabKeyAtPos`). Removed
+  by INST I3, which builds a hole function's instance from its key, not from mono's clone.
+- A list callback lambda over a function's allocation returned through a function handed as a
+  value (`[app(ret, h)].filter((o) => o[0] == o[0])`, and `.some` and `.find`) is refused at
+  check: the lambda's result is not inferred (`cannot infer a return type`), where the emitter
+  refused it before. Removed when the lambda's result is read at each key.
 - A literal no item of which fixes its type (an empty list, or a list or record holding only such
   literals) is read at the arm of its delivered type that fits it ahead of its template type,
   because the check closes the template at one call's pin (`compiler/emit_elab.vl:elabTplTyAt`).
@@ -410,6 +456,16 @@ instance's (legacy below); its open work list is
   - `fn_ret_shadow.vl:frsCallsBuiltRow` co-produces an instance's built row: for a call with no
     noted row it falls back to its own hops and the call's stamp, where `elabRetOf` takes the
     instance's result. Removed when it reads `instKeyBuiltRowOf`.
+- A re-check at a key whose binding lacks a group entry binds it at the re-check's own copy of
+  the call the entry names (`instKeyEntryTy`), a second source for the entry that the group
+  replay then pins. Removed when every re-check key binds every group entry.
+- A row a call moves out dedups by allocation cell (`noteArgCstrCellAt`, `tyEqSameCells`) only
+  where the callee is in the frame's recursion group (`instGroupCall`); other moved rows dedup
+  by holes, so two calls' equal-looking copies can merge. Removed when every moved row dedups by
+  cell.
+- A node read (`elabTplTyAt`) substitutes with `elabSubstOpen`, without the off-chain test stamps
+  apply (`instTyHoldsAlloc`), so a node holding an allocation of a frame off the key's chain reads
+  at its default. Removed when the node read applies the same test.
 - An allocation written directly in a record literal (`{ xs: [] }`) stays the template's
   (`recordHeldInto`) until record literals build at `tyAt(node, inst)`.
 - A callee body not yet typed when another body first calls it gets no copy at that call. An
