@@ -25,7 +25,9 @@ define an instance.
   open is a new value per call, so each call solves it apart: the call's vector binds it as an
   entry `$al.<node>` to a copy only that call's deliveries pin
   (`compiler/check_assignable.vl:instAllocBound`), and substitution reads the entry where the
-  template's type is that allocation's, as it reads a type variable's binding. A call an instance
+  template's type is that allocation's, as it reads a type variable's binding. One a record
+  literal holds is the frame's too, unless the literal is a call's argument, which that delivery
+  types (`argRecordsHeldInto`). A call an instance
   makes gets its own copy. The row binds every entry: a copy its call leaves with an unpinned slot
   is an allocation of the frame holding the call (`$al.<call>.<node>`), so the frame's key carries
   its entry and each call of the frame solves it apart. A call of a declaration on the frame's
@@ -466,8 +468,6 @@ instance's (legacy below); its open work list is
 - A node read (`elabTplTyAt`) substitutes with `elabSubstOpen`, without the off-chain test stamps
   apply (`instTyHoldsAlloc`), so a node holding an allocation of a frame off the key's chain reads
   at its default. Removed when the node read applies the same test.
-- An allocation written directly in a record literal (`{ xs: [] }`) stays the template's
-  (`recordHeldInto`) until record literals build at `tyAt(node, inst)`.
 - A callee body not yet typed when another body first calls it gets no copy at that call. An
   allocation's copy is pinned only by a write, a builtin method's argument or a call's argument. A
   function read by name anywhere but a call's argument (a `const` alias, a list element, a record
