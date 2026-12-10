@@ -662,6 +662,30 @@ print(f(4)) // prints 4
 print(f("x")) // prints -1
 ```
 
+A cast to a union target tests each member of the target as the cast to that member alone does,
+first to last: `u as? (B | C)` is `u as? B` where that hits, else `u as? C`. It is refused only
+where no member of the target can take any member of the operand.
+
+```vl
+type A = { n: i32 | string }
+type B = { n: string }
+type C = { m: i32 }
+function f(u: A | C): string {
+  const k = u as? (B | C)
+  return if k == null { "miss" } else { "hit" }
+}
+const c: C = { m: 1 }
+print(f(c)) // prints hit
+const a: A = { n: "s" }
+print(f(a)) // prints hit
+const a3: A = { n: 3 }
+print(f(a3)) // prints miss
+```
+
+> Why: A target member means what it means written alone, so the annotated, un-annotated and
+> generic spellings of one function agree: a hole or a type parameter decides each member at its
+> instance ([E8.7](#e8-7)), and an annotated operand decides the same members at the check.
+
 A bare `u as T` over a union propagates the remainder. When the value is not a `T`, the enclosing
 function returns the operand itself, so its return type must admit the operand's other members.
 It is for errors as values: a result `T | E` unwraps to its `T` and hands an `E` to the caller,
