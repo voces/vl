@@ -1991,10 +1991,21 @@ export function placeSigJudgeSets(): i32 {
     // one the widener re-typed keeps the widener's set (`psOneSlot`).
     const deep = (psNested[lits[li]] ?? false) || !psOneSlot(litPaths[li])
     if !(psWrittenTy[lits[li]] ?? false)
-      && !(deep && setPinWidenedAt(lits[li]))
-      && setPinPutAt(lits[li], litPaths[li], litSets[li]) {
-      wrote = wrote + 1
-      psMovedAt = lits[li]
+      && !(deep && setPinWidenedAt(lits[li])) {
+      if setPinPutAt(lits[li], litPaths[li], litSets[li]) {
+        wrote = wrote + 1
+        psMovedAt = lits[li]
+      }
+      // The functions the literal stores in that slot are typed at its set, as the literal is.
+      if psOneSlot(litPaths[li]) {
+        for v in psLitSlotValues(lits[li], litPaths[li]) {
+          if setPinPut(v, litSets[li])
+            && !setPinHolds(nodeTyIxOf(v), litSets[li]) {
+            wrote = wrote + 1
+            psMovedAt = v
+          }
+        }
+      }
     }
     li = li + 1
   }
@@ -2003,6 +2014,26 @@ export function placeSigJudgeSets(): i32 {
   psArgMisfits()
   psImportWrites()
   return wrote
+}
+
+// The values literal `o` stores in its slot `k` (`[]` an element, `f:<name>` a field).
+function psLitSlotValues(o: i32, k: string): i32[] {
+  const out: i32[] = []
+  const on = nodeAt(o)
+  if on is ArrayLit && k == "[]" {
+    for e in on.arrElems {
+      if !(nodeAt(e) is Spread) { out.push(parenPeelIx(e)) }
+    }
+  } else if on is ObjLit && k.length > 2 {
+    const name = k.slice(2, k.length)
+    for fi in on.objFields {
+      const fn = nodeAt(fi)
+      if fn is FieldInit && fn.fiName == name {
+        out.push(parenPeelIx(fn.fiValue))
+      }
+    }
+  }
+  return out
 }
 
 // The last node a `judge` round's pin moved.
@@ -2132,6 +2163,8 @@ let psRev: {[i32]: i32[]} = Map()
 // The read accesses by result place, and the containers made at each member place.
 let psReadsAt: {[i32]: i32[]} = Map()
 let psObjsAt: {[i32]: i32[]} = Map()
+// The containers' slot places.
+let psSlotPlace: {[i32]: boolean} = Map()
 
 function psRevBuild() {
   psRev = Map()
@@ -2151,6 +2184,10 @@ function psRevBuild() {
       psReadsAt[psAccAt[j]] = as
     }
     j = j + 1
+  }
+  psSlotPlace = Map()
+  for ok in psObjSlots.keys() {
+    for q in psObjSlots[ok] ?? [] { psSlotPlace[q] = true }
   }
   psObjsAt = Map()
   j = 0
@@ -2201,9 +2238,12 @@ function psPinReaching(
           if psObjWritten[o] ?? false { written = true }
         }
       }
-      for src in psRev[x] ?? [] {
-        todo.push(src)
-        todoPath.push(path)
+      // A function stored into a slot is a copy: the container it was read out of keeps its set.
+      if path != "" || !(psSlotPlace[x] ?? false) {
+        for src in psRev[x] ?? [] {
+          todo.push(src)
+          todoPath.push(path)
+        }
       }
       for j in psReadsAt[x] ?? [] {
         todo.push(psAccPlace[j])

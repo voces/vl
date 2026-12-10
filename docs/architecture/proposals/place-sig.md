@@ -182,7 +182,12 @@ producer, because a type-fitting set beside it for effects would be a second pro
    `f:<name>` a field) to the union of the sets its reads are called at; `psPinReaching` follows
    the closure's moves backwards with the path still to read, a read pushing its slot onto the
    path at its receiver, and containers that share a place share their pins, since that place
-   has one type. It does so where a write through a place that may hold two or more containers
+   has one type. A function stored into a slot is a copy, so the walk stops at a slot reached
+   with no path left: the container it was read out of keeps its own set. A literal pinned at a
+   one-slot path types the functions it stores there at that set too, as the pass types a
+   literal's elements at its element type. Before the elaboration, the tag decision leaves to its
+   late round a set that only a pin gave a call inside a function with an un-annotated parameter,
+   since that set's holders in the instances are seen only then (`ftPinnedOpenCall`). It does so where a write through a place that may hold two or more containers
    reaches one (the alias a binding's own write scan cannot give to one container), or where the
    callee's pin widened the pass's set; elsewhere the containers' types already hold the read's
    set. That choice between `setOf` and the binding's own write scan, and the callee rungs' below,
