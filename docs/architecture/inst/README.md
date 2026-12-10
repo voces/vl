@@ -49,7 +49,11 @@ define an instance.
   (`compiler/check_relate_core.vl:instDeliveryHeld`) that both the frame's list (`instAllocsOf`)
   and the entry's name (`instAllocSiteOf`) read, so a container a bound or returned literal holds
   is the frame's. A re-check at a key reads the key's binding of a call's or
-  read's copy before it mints one of its own (`instFreshOf`). A function read
+  read's copy; for a call's copy the template's check pinned, it reads that copy under the key's
+  substitution (`compiler/check_assignable.vl:instTplClosedCopy`); it mints one of its own only
+  where neither closes (`instFreshOf`). An instance's spelling, which mono's typed-key reuse
+  compares (`elabInstSpelling`), keeps every allocation entry its key keeps (`elabCanon`): a
+  declaration reads each entry its frame or a frame nested in it allocates (`allocEntryIn`). A function read
   by name as a call's argument takes a copy, which its delivery to the hole calling it pins, and
   that call binds the hole to the read's type at its copy. A key a call reaches binds that call's
   row, allocation entries included, whichever row keys it. A key minted with no call row and off
@@ -192,6 +196,8 @@ diagnostics, reported under the gate its re-check's are.
     argument: `instArgBare`, gap below).
   - `compiler/check_calls.vl:settleHeldPins`: a call that holds a per-binding list for its type
     parameter binds that parameter to the list's slot variable, which each key answers.
+  - `compiler/check_assignable.vl:instTplClosedCopy`: a call's pinned copy at a re-check's key, read
+    from `instAllocBound`'s copy by substitution.
   - `compiler/check_assignable.vl:instKeyEntryTy`: an entry's type at a re-check, the key's
     binding, else the re-check's copy at the call the entry names (gap below).
   - `compiler/check_assignable.vl:instAllocBound`, `instAllocPinFrom` and `instAllocSolvedNote`:
@@ -421,6 +427,9 @@ instance's (legacy below); its open work list is
   `unwritten-collection-forwarded-through-hand-back-twice.vl`). Removed when adoption pins the copy
   and the program's end gives a copy the template's answer, after which every frame binds every
   entry.
+- A call's pinned copy whose substitution at a re-check's key still holds a hole or a type variable
+  (a pin from a nested lambda) is minted open at the re-check, and nothing pins it. Removed when the
+  re-check's environment binds every hole the template's pin names.
 - A key that lacks an entry leaves its slot variable unanswered to emit: the read of a function
   held in a record field and called through it (`const q = { f: ret }; q.f(h)`), whose copy the
   frame's key solve leaves unpinned, and a map allocated by a function called through a local
@@ -466,7 +475,9 @@ instance's (legacy below); its open work list is
   - A hole pin row is still a co-writer of a call's key, completed from the call's row or its
     frame's key before the drain reads it (`instHoleRowComplete`, sources 1 and 2, beside the
     mint's source 3 in `instKeyAllocs`); a row pinned at the root takes
-    only the call row's closed entries. Removed when the drain reads the call's key
+    the call row's entries as they are, so a row holding an open one mints no key and the call is
+    keyed under each instance of its frame; a row pinned in a frame takes only the entries that
+    close there. Removed when the drain reads the call's key
     (`elabCallInstFrom`) instead of minting one, and `elabOneKeyCheck` holds for every call.
   - A frame nested in a declaration on the chain counts as on it, so an allocation of a nested
     declaration with an instance of its own, unbound at the outer key, reads at its default.
