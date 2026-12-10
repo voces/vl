@@ -587,6 +587,7 @@ import {
   tvSlotBound,
   tyArrayElemIx,
   tyAt,
+  tyChildrenOf,
   tyElemOf,
   tyElemOpen,
   tyEq,
@@ -625,6 +626,7 @@ import {
   cwCalleeDeclOf,
   cwFieldNameWritten,
   cwFnDeclAt,
+  cwFnValueDeclOf,
   cwGetRecv,
   cwHeldFnOf,
   cwKeyOfRoot,
@@ -4110,15 +4112,10 @@ function judgeFnArgHoleCalls(
         judgeHoleFieldCalls(a, vNames, wTys, k, calleeFn)
       }
     }
-    let gNames: string[] = []
-    if an is Ident {
-      gNames = [an.identName]
-    } else {
-      gNames = constRetFnNames(a)
-    }
-    for gName in gNames {
-      const d = fnDeclIx[gName] ?? -1
-      if d >= 0 && d < P.nodes.length && nodeAt(d) is FuncDecl {
+    for d in holeArgValueDecls(a) {
+      const dn = nodeAt(d)
+      const gName = if dn is FuncDecl { dn.fnName } else { "" }
+      if dn is FuncDecl {
         const k = strListIndexOf(vNames, dhNames[j])
         if k >= 0 {
           if wTys.length == 0 {
@@ -4127,6 +4124,13 @@ function judgeFnArgHoleCalls(
           }
           const insts: i32[] = []
           holeBindInsts(vNames, wTys, k, vTys[k], calleeFn, insts)
+          // Each instance a call leaves open is that call in the caller's template, solved hole
+          // to hole as a direct call there is, so the caller's key solve replays it.
+          const oinsts: i32[] = []
+          holeBindOpenInsts(vNames, wTys, k, vTys[k], calleeFn, oinsts)
+          for oi in oinsts {
+            if tyVarsHeldIn(oi, wTys) { holeDeclCstrsAt(a, d, nodeTyOf(a), oi) }
+          }
           if insts.length > 1 { judgeHoleCallOps(opFn, vNames, wTys, a) }
           const d0 = T.diags.length
           for inst in insts {
@@ -4147,6 +4151,47 @@ function judgeFnArgHoleCalls(
     j = j + 1
   }
   return 0
+}
+
+// The declarations function value `a` reads, as a hole the callee calls receives it: the one a
+// name or a binding holds, else those its type names (`holeFnArgDecls`). A re-pointed `let`
+// holding several, and a lambda, are judged by their own routes.
+function holeArgValueDecls(a: i32): i32[] {
+  const an = nodeAt(a)
+  if an is Ident && holeFnArgDecls(a).length > 1 { return [] }
+  const d = if an is Ident { cwFnValueDeclOf(a) } else { -1 }
+  const out: i32[] = []
+  for x in if d >= 0 { [d] } else { holeFnArgDecls(a) } {
+    const xn = nodeAt(x)
+    if xn is FuncDecl && xn.fnName != "" { out.push(x) }
+  }
+  return out
+}
+
+// Whether every type variable `t` holds is one some type of `tys` holds: a hole of the caller's
+// frame, not one the callee's body minted.
+function tyVarsHeldIn(t: i32, tys: i32[]): boolean {
+  const held: {[i32]: boolean} = Map()
+  const todo: i32[] = []
+  for x in tys { todo.push(x) }
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < T.tys.length && !(held[x] ?? false) {
+      held[x] = true
+      tyChildrenOf(x, todo)
+    }
+  }
+  const seen: {[i32]: boolean} = Map()
+  todo.push(t)
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < T.tys.length && !(seen[x] ?? false) {
+      seen[x] = true
+      if tyAt(x) is TyVar && !(held[x] ?? false) { return false }
+      tyChildrenOf(x, todo)
+    }
+  }
+  return true
 }
 
 // Where the records a place holds come from: each fresh binding that holds them (`decls`, the
@@ -4923,43 +4968,6 @@ function reassignedFnValueErr(
       + ", so it holds a function value with one signature, and the parameter this argument meets is called at two types — call a `const` or a declared function, or pass a function of one type",
     a,
   )
-}
-
-// The declared functions the `return`s of non-generic function call `c` name bare, its last
-// statement among them, so the call always evaluates to one of them (D9540, D9596); empty
-// when a `return` is anything else.
-function constRetFnNames(c: i32): string[] {
-  const none: string[] = []
-  const cn = nodeAt(c)
-  if !(cn is Call) { return none }
-  const f = nodeAt(parenPeelIx(cn.callFn))
-  if !(f is Ident) { return none }
-  const fd = fnDeclIx[f.identName] ?? -1
-  if fd < 0 || fd >= P.nodes.length { return none }
-  const fnd = nodeAt(fd)
-  if !(fnd is FuncDecl) || fnd.fnTyParams.length > 0 || fnd.fnBody < 0 {
-    return none
-  }
-  const b = nodeAt(fnd.fnBody)
-  if !(b is Block) || b.blkStmts.length == 0 { return none }
-  if !(nodeAt(b.blkStmts[b.blkStmts.length - 1]) is RetStmt) { return none }
-  const gs: string[] = []
-  const stack: i32[] = [fnd.fnBody]
-  while stack.length > 0 {
-    const x = stack.pop() ?? -1
-    const xn = nodeAt(x)
-    if xn is RetStmt {
-      if xn.retArg < 0 { return none }
-      const a = nodeAt(parenPeelIx(xn.retArg))
-      if !(a is Ident) || (fnDeclIx[a.identName] ?? -1) < 0 { return none }
-      if strListIndexOf(gs, a.identName) < 0 { gs.push(a.identName) }
-    } else if !(xn is FuncDecl) {
-      for k in nodeChildren(x) {
-        if k >= 0 { stack.push(k) }
-      }
-    }
-  }
-  return gs
 }
 
 // A lambda with hole parameters bound to a hole the callee's body calls is instanced at the
