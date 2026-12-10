@@ -72,7 +72,9 @@ over a hole or type-parameter operand at its instance, and a disjoint target, ar
   Co-producers that still decide by-value-ness from an instance type: the unboxed compare's width
   ladder (`compiler/emit_plan_union.vl:numIsPlanOf`, at `isNumRecvBaseName`'s instance width,
   vetoed by the `never` rung) and `isPreArmOf`'s `emFloatIntLitTest` over the instance type. Both
-  go when the emitter reads the instance's type at the test (INST I3).
+  go when the emitter reads the instance's type at the test (INST I3). A member narrower than the
+  set's type holds none of its literals out of the member's range; the box compare drops that arm
+  (`compiler/emit_plan_union.vl:litIsLaksAt`), while the producer still names it.
 - **Type at the test:** `compiler/check_list_union.vl:isObjTyAtClosedOf` is also the operand of
   an instance's `is` whose operand has no narrowing of its own, for any target
   (`compiler/emit_elab.vl:elabIsReadGo`), so a then-arm read is typed as the compare answers.
