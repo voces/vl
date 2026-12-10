@@ -115,8 +115,12 @@ the same rows. A template and each instance over a box answer alike.
   box's tag test. The instance shares the template's node and its recorded arm (an `inst`
   invariant the instance cannot meet without a rewrite), and the member-wise test is written only
   where the operand is annotated; it runs when the cast is rewritten to its `is` test at the
-  template. The layout is read from `compiler/check_ty_rep.vl:tyHeldInValueBox` and the value test
-  from `tyLitTargetByValue`, which the emitter's `asExprBoxToLitUnion` reads too;
+  template. The layout is read from `compiler/check_ty_rep.vl:tyHeldInValueBox`, whose nullable
+  half is `nulDisciplineOfTy` (the emitter's own), and the value test from `tyLitTargetByValue`,
+  which the emitter's `asExprBoxToLitUnion` reads too. Its union half reads `isValueUnionBox`, the
+  box rung of `compiler/emit_rep.vl:unionRepClassOfTy`, without the same-arms and open-member rungs
+  before it, which need the emitter's declaration positions; it joins that ladder when
+  `unionRepClassOfTy` moves checker-side;
 - a member whose read-only marks differ from the pattern's in both directions (one field marked in
   each) is no view, since neither delivers to the other, so the test narrows it to the pattern and
   a write through its read-only side runs;
