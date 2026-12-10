@@ -380,7 +380,7 @@ diagnostics, reported under the gate its re-check's are.
     the closed destination keeps its own type), each field value at the hole's `HD_FLD` and each
     element at its `HD_ELEM`, to any depth (`litLeavesCtxAtHole`), and a hole callee's argument
     records its `HD_PARAM`; so one closed term at an instance decides both a literal's rep and its
-    leaves' boxes, however deep it is held.
+    leaves' boxes, however deep it is held in other literals (a join is the gap below).
 - **Readers** (consume it):
   - `compiler/check_write_scan.vl:ikOwnBindings` (a type parameter, an un-annotated parameter or
     `ikResultAlloc`): `ikGeneric`, `ikSharesEncloser`, `ikUnbound`, `ikBindsNothing`,
@@ -548,6 +548,10 @@ instance's (legacy below); its open work list is
     delivery) is replayed by `recordRepTyAdopt`'s arm choice, not the delivery's own; they agree
     only because the delivery's fit term follows it. Removed when the union deliveries are an entry
     of their own, or record no term.
+  - A literal delivered at a hole carries two terms, the delivery's `ADOPT_FIT` and its
+    `ADOPT_HOLE`, and the later one's stamps stand; the hole's is recorded after the fit term.
+    Removed when the delivery's own term records its destination node (the hole), so one term
+    remains.
   - `litRepTyOneClosed` reads the keys of the literal's innermost instanced function, not every key
     whose evaluation holds it, so a literal of a nested function an outer key's walk reaches is
     not asked there. Removed when the evaluation indexes the keys it stamps each node at.
