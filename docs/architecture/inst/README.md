@@ -873,9 +873,11 @@ instance's (legacy below); its open work list is
   missing or open (`compiler/emit_elab.vl:elabRecOrStorage`), and the frame read routes it there
   by that entry (`compiler/emit_elab.vl:elabTyRecorded`). Removed when the declaration's template
   is its body term `readonly $E[]`, evaluated at the key (term-first). The emitter's held-type
-  read, the argument storage (`compiler/emit_elab.vl:elabArgStorageTy`) and the element variables'
-  binding (`compiler/emit_elab.vl:elabStorageVarBinds`) read the same chain; `elabOneAt`'s entry
-  parameters with `compiler/check_elab_cap.vl:elabCapEntryParamIs` still read the key alone. A hole lambda handing the encloser's storage-keyed parameter on to
+  read (`compiler/emit_classify.vl:exprStoredRepTy`), the argument storage
+  (`compiler/emit_elab.vl:elabArgStorageTy`) and the element variables' binding
+  (`compiler/emit_elab.vl:elabStorageVarBinds`) read the same chain; `elabOneAt`'s entry
+  parameters with `compiler/check_elab_cap.vl:elabCapEntryParamIs` still read the key alone, and
+  each moves onto `elabRepBindAt`. A hole lambda handing the encloser's storage-keyed parameter on to
   another storage parameter is refused (`convert list -> i32`) though the argument's storage reads
   the chain; the refusing reader is not yet located,
   and the gap closes with the term-first template.
