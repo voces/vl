@@ -494,11 +494,14 @@ import {
   narrowedArmTyOf,
   narrowedFromTyOf,
   narrowedFromTySet,
+  narrowedNullTermSet,
   narrowedTestSet,
   nodeTyIx,
   nodeTyIxOf,
   nodeTyOf,
   nodeTySet,
+  nullTestLiveNote,
+  nullTestLiveOf,
 } from "./check_node_tys"
 import {
   elabCapLive,
@@ -6349,6 +6352,7 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
       pushOptChainThenFacts(cond.isObj, places, tys)
       if cond.isVariant == "null" {
         pushNarrowFact(isPl, TY_NULL, places, tys)
+        nullTermNote(isPl, TY_NULL, true)
         return 0
       }
       const isCur = isTestCurTy(isPl, places, tys)
@@ -6724,10 +6728,46 @@ export function nonNullThenFacts(
 ) {
   pushOptChainThenFacts(placeIx, places, tys)
   const cur = placeCurTy(placeIx, places, tys)
-  const inner = nonNullNarrowTy(cur)
   if note && nullOnlyNarrowsNever(placeIx, cur, places, tys) { return 0 }
-  if inner >= 0 && inner != cur { pushNarrowFact(placeIx, inner, places, tys) }
-  return 0
+  return nonNullFaceFact(placeIx, cur, false, places, tys)
+}
+
+// Narrows place `placeIx`, typed `cur`, to the non-null face of the null test of it, and records
+// the test as the narrowed reads' term; one `held` non-null on its path is narrowed though `cur`
+// holds no `null`.
+function nonNullFaceFact(
+  placeIx: i32,
+  cur: i32,
+  held: boolean,
+  places: i32[],
+  tys: i32[],
+) {
+  const inner = nonNullNarrowTy(cur)
+  if inner < 0
+    || inner == cur && !(held && narPathHeldNonNull(placeIx, inner)) {
+    return 0
+  }
+  pushNarrowFact(placeIx, inner, places, tys)
+  return nullTermNote(placeIx, inner, false)
+}
+
+// Records the null test of place `placeIx`, its operand, as what types a read narrowed to `ty` at
+// its null face or not, where the template is checked.
+function nullTermNote(placeIx: i32, ty: i32, nullFace: boolean) {
+  if inferQuiet || elabCapLive() { return 0 }
+  return nullTestLiveNote(placeOf(placeIx), ty, placeIx, nullFace)
+}
+
+// The type a null test's face gives a place typed `cur`: on the null face `null`, or `never` where
+// `cur` cannot be null; else `cur` without `null`, or `never` where it holds only `null`.
+export function nullFaceTy(cur: i32, nullFace: boolean): i32 {
+  if cur < 0 { return -1 }
+  if nullFace {
+    return if tyTestApart(cur, TY_NULL) { TY_NEVER } else { TY_NULL }
+  }
+  if elseFaceEmpty(cur, TY_NULL) { return TY_NEVER }
+  const inner = nonNullNarrowTy(cur)
+  return if inner >= 0 { inner } else { cur }
 }
 
 // A non-null arm over a place typed exactly `null` holds nothing: the place reads as `never` and
@@ -6832,10 +6872,7 @@ function collectElseNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
       if cond.isVariant == "null" {
         if nullOnlyNarrowsNever(isPl, cur, places, tys) { return 0 }
         // The null face of the same hole (D1243), now the shared reader's — see its header.
-        const inner = nonNullNarrowTy(cur)
-        if inner >= 0 && (inner != cur || narPathHeldNonNull(isPl, inner)) {
-          pushNarrowFact(isPl, inner, places, tys)
-        }
+        nonNullFaceFact(isPl, cur, true, places, tys)
       } else {
         const tIdx = isTypeTyRead(cond.isVariant, condIx)
         if tIdx >= 0 {
@@ -6903,14 +6940,8 @@ function collectElseNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
         if placeIx >= 0 {
           if !placeHasOptionalHop(placeIx) {
             const cur = placeCurTy(placeIx, places, tys)
-            const inner = nonNullNarrowTy(cur)
-            const dead = nullOnlyNarrowsNever(placeIx, cur, places, tys)
-            if (
-              !dead
-              && inner >= 0
-              && (inner != cur || narPathHeldNonNull(placeIx, inner))
-            ) {
-              pushNarrowFact(placeIx, inner, places, tys)
+            if !nullOnlyNarrowsNever(placeIx, cur, places, tys) {
+              nonNullFaceFact(placeIx, cur, true, places, tys)
             }
           }
         }
@@ -7103,6 +7134,7 @@ export function noteNarrowedRead(ix: i32, ty: i32) {
   const open = st < 0 && !(n is Ident) && npKeys.length > 0
   if (open || st >= 0 && st != ty) && !inferQuiet {
     narrowedTestSet(ix, isTestLiveOf(placeAt(ix), ty))
+    narrowedNullTermSet(ix, nullTestLiveOf(placeAt(ix), ty))
   }
   return 0
 }
