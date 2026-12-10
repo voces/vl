@@ -609,8 +609,12 @@ type N = !string // refused: `!string` is a NEGATION, which says what a value is
 
 <a id="t3-6"></a>**T3.6** Two numeric values of different types that meet at a join (`if` arms,
 `match` arms, `??`, list literal elements, `break` values
-([statements.md §S6.4](statements.md#s6-4)), the returns of a function with no written return type)
-have the union of their types. A numeric literal joined with a typed numeric value adopts that
+([statements.md §S6.4](statements.md#s6-4)), the returns of a function with no written return type,
+the results of the functions a call through a function value may run, as
+[functions.md §T8.3](functions.md#t8-3) combines them)
+have the union of their types. Each function's result at that call is a typed value, so a literal one
+function returns does not adopt another's type there: `[one, two]` with `one(a)` returning `a + 1`
+and `two(a)` returning `2.5` is called at `i32 | f64`, as `if k { one(a) } else { two(a) }` is. A numeric literal joined with a typed numeric value adopts that
 value's type when it fits: an integer literal when the type holds it exactly, a float literal at
 `f64`, and at `f32` when `f32` holds its nearest value ([T2.2](#t2-2)), rounding as
 `let x: f32 = 0.1` does. A literal that does not fit keeps its default type ([T2.1](#t2-1),
@@ -674,6 +678,48 @@ function f(c: boolean, a: i64, b: f64): f64 {
 }
 ```
 
+```vl
+function inc(a) { return a + 1 }
+function half(a) { return a / 2.0 }
+function g() {
+  const xs = [inc, half] // a call through xs is i32 | f64
+  print(xs[0](4) / 2) // prints 2
+  print(xs[1](4) / 2) // prints 1
+}
+g()
+```
+
+```vl
+function one(a) { return a + 1 }
+function two(_a) { return 2.5 }
+function g(a: i32) {
+  const xs = [one, two] // two's 2.5 is a typed f64 at the call, so one's result stays i32
+  const v = xs[0](a)
+  print(v is f64) // prints false
+  print(v / 2) // prints 2
+}
+g(4)
+```
+
+```vl
+function inc(a) { return a + 1 }
+function half(a) { return a / 2.0 }
+function g() {
+  const xs = [inc, half]
+  const r: i32 = xs[0](4) // refused: `r`: expected i32, got i32 | f64
+}
+```
+
+The door is one-way for a call through several functions too: widening the call would change what
+the first `g` above prints.
+
+> Status: a set of functions with written parameter types, joined in a list literal, still widens the
+> call to `f64` (`inc(a: i32)` beside `half(a: i32)` divides in `f64`, D19062). A set holding a
+> function that returns a nullable reads the wrong member (a call of `inc`, returning 5, prints
+> `null`, D19063) or is refused at build (D19064). A call followed by a write into its set of a function with a wider
+> result is refused ("write the lambda before this call"); which later writes a call counts is
+> open-rulings.md `set-call-before-later-lambda`.
+
 > Why: No annotation should be required, and two typed values keep apart because each carries a type
 > an annotation chose; a literal that does not fit chose only its kind, so the join meets it where
 > [expressions.md §E2.2](expressions.md#e2-2) meets two operands, and `x ?? 0.5` divides as
@@ -686,6 +732,9 @@ function f(c: boolean, a: i64, b: f64): f64 {
 > promotion without its lossy pairs (`long` with `double`); Go, Swift, Rust and Kotlin refuse the mix.
 > A union where no exact conversion exists has no direct precedent; Julia comes nearest, since its
 > branches keep their own types and arithmetic dispatches on the member.
+> A call through several functions has the union of their results, as TypeScript types a call
+> through a union of function types and Crystal a call on a union receiver; Rust, OCaml, Go and
+> Zig refuse a list of functions whose results differ.
 
 > The acceptance grid is `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
 
