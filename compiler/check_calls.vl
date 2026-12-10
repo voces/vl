@@ -634,6 +634,7 @@ import {
   cwSlotWrittenValues,
   cwSoleBinderAt,
   fnDeclIx,
+  fnInferKey,
 } from "./check_write_scan"
 import {
   i32ListHas,
@@ -1526,13 +1527,20 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   // stack: an in-cycle call contributes TY_ERR so the root can detect the cycle.
   if ft.fnRet == -2 || (!inferQuiet && ft.fnRet >= 0 && tyHasHole(ft.fnRet)) {
     if cfn is Ident {
-      if !onInferStack(cfn.identName) {
-        let dIx = fnDeclIx[cfn.identName] ?? -1
-        // A block's function a call reaches before its statement is inferred the same way.
-        if dIx < 0 && ft.fnRet == -2 { dIx = identFnDeclOf(n.callFn) }
-        if dIx >= 0 && (ft.fnRet == -2 || fnInferredUnchecked(dIx)) {
-          checkNodeHook(dIx)
-        }
+      // The declaration the call's scope resolves, so a nested function shadowing its
+      // encloser's name is inferred, not the encloser; a block's function a call reaches
+      // before its statement is inferred the same way.
+      const sd = identFnDeclOf(n.callFn)
+      const scoped = sd >= 0 && nodeAt(sd) is FuncDecl
+      let dIx = if scoped { sd } else { fnDeclIx[cfn.identName] ?? -1 }
+      if dIx < 0 && ft.fnRet == -2 { dIx = sd }
+      const key = if dIx >= 0 { fnInferKey(dIx) } else { cfn.identName }
+      if (
+        !onInferStack(key)
+        && dIx >= 0
+        && (ft.fnRet == -2 || fnInferredUnchecked(dIx))
+      ) {
+        checkNodeHook(dIx)
       }
     }
   }
@@ -1556,10 +1564,12 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
     // without this, `TY_ERR` makes `assignable(TY_ERR, string)` vacuously true and a `+`
     // over the recursive call pollutes the inferred return. Mutual recursion keeps `TY_ERR` for the fixpoint to settle.
     if cfn is Ident {
+      const kd = identFnDeclOf(n.callFn)
+      const ck = if kd >= 0 && nodeAt(kd) is FuncDecl { fnInferKey(kd) } else { cfn.identName }
       if inferStack.length > 0 {
-        if inferStack[inferStack.length - 1] == cfn.identName {
+        if inferStack[inferStack.length - 1] == ck {
           if inferObserved >= 0 { retTy = inferObserved }
-        } else if inferQuiet && onInferStack(cfn.identName) {
+        } else if inferQuiet && onInferStack(ck) {
           // In the pre-pass, a call into a mutual-recursion member still being inferred is a
           // cycle break, so the caller's return is revisited by the fixpoint (D17081).
           cycleBreakCountSet(cycleBreakCount + 1)
