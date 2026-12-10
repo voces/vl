@@ -85,7 +85,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     table rather than re-deriving it.
   - `compiler/fnrep_state.vl:fnrepLocalTyOf`: the IR builder's type of a generic instance's node
     (`compiler/ir_build.vl:exprTyOf`, `irBDeclVar`, `decidedLetReadTy`).
-  - `compiler/fnrep_state.vl:fnrepLocalTagged`: a decided `let`'s kind in the locals layout
+  - `compiler/fnrep_state.vl:fnrepLocalTagged`: a decided function-typed node's kind in the locals layout
     (`compiler/fnrep_param_kind.vl:fnOwnLetKind`, read by `emit_classify.vl:letCellKind`).
   - `compiler/fnrep_state.vl:fnrepParamTagged`: a function's declared parameter kind
     (`compiler/fnrep_param_kind.vl:fnOwnParamKind`), read by its wasm type and by lowering.
@@ -183,9 +183,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - An annotation's rows are minted once, before the decision; a re-type of the annotation does not
   mint them again; removed by FNREP R2.
 - A class with a generic instance's parameter not of one closed function type (a record-typed,
-  open or bundle parameter), or a value place with no node there, is held (`held-keyed`): the
-  instance builds from mono's clone, and the tables serve only its closed function-typed
-  parameters, its result, and the nodes its re-type writes. Two copies of one source in one unit
+  open or bundle parameter), a result of no function type or reached by a value call, or a value
+  place with no node there, is held (`held-keyed`): the instance builds from mono's clone, and the
+  tables serve only its closed function-typed parameters, its directly called result, and the
+  nodes its re-type writes. Removed by FNREP R2 (the parameter step). Two copies of one source in one unit
   share a decided-node entry; their classes are held (`held-shared-node`) unless they are one.
 - A Tag class with a move from a generic instance's frame place to any place outside that frame
   (another unit's, a global, a container slot or a cell) is held (`held-keyed-plain`): the
@@ -201,14 +202,18 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   argument readers read the node in every unit; consistent through `held-value-fn` and the
   declined holds; removed by FNREP R4.
 - Legacy: a generic instance's nodes are typed at the decided tables, but the call-route
-  classifiers (`compiler/wasmEmit.vl:callRefPlainKey`, `compiler/emit_classify.vl:exprIsClosure`),
-  `compiler/wasmEmit.vl:eqRouteOf` and the assignment re-read
-  (`compiler/emit_classify.vl:asgReReadTy`) read the frame's node, which the re-type also writes;
-  `compiler/ir_fnrep.vl:readersAgree` requires both to read as the class's storage, else the class
-  is held (`held-reader`); removed by FNREP R4.
+  classifiers (`compiler/wasmEmit.vl:callRefPlainKey`, `compiler/emit_classify.vl:exprIsClosure`)
+  and `compiler/wasmEmit.vl:eqRouteOf` read the walked copy's frame node (`nodeTyAt`), which the
+  re-type leaves at today's storage. `compiler/ir_fnrep.vl:readersAgree` and `containersAgree`
+  require both reads to give the class's storage, else the class is held (`held-reader`), so a
+  generic instance's class is decided only where the decision equals today's storage. The check
+  reads the walked copy only, and the assignment re-read
+  (`compiler/emit_classify.vl:asgReReadTy`), which reads the node's column, is not checked.
+  Removed by FNREP R4.
 - A loop or labelled block's value is handed out through a carrier, or an own-value `if`, that the
   loop-value rewrite typed at today's storage (`compiler/emit_rewrite.vl`); a class one of whose
-  values leaves one is held (`held-loop-value`).
+  values leaves one is held (`held-loop-value`). Removed when the rewrite types the carrier from
+  the decision (FNREP R4).
 - A unit the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.

@@ -278,7 +278,7 @@ import {
   monoOrigNode,
   monoStubSlots,
 } from "./emit_state"
-import { i32ListHas, strListHas } from "./listutil"
+import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 import {
   elabHoleKeyAtPins,
   elabKeyAtPos,
@@ -3891,7 +3891,9 @@ export function irFnrepRetype(): i32 {
     // Every reader the builder types a place by must now read the class's storage; where one
     // reads past the node's type (an elaboration's recorded type, a pin), the re-type is undone
     // and the class keeps today's storage.
-    const readers = !rowless && readersAgree(nodes, s)
+    const readers = !rowless
+      && readersAgree(nodes, s)
+      && containersAgree(recN, recNm, s)
     if rowless || !readers || !resultsAgree(resU, s) {
       for u0 in resU { fnrepResultSet(u0, -1, -1) }
       keyedTablesClear(parQ)
@@ -4232,16 +4234,41 @@ function readersAgree(nodes: i32[], s: i32): boolean {
     i = i + 2
     if nodeTyIn(n, fx) < 0 { continue }
     const dr = if fx >= 0 { fnrepParamDeclTy(n, fnStmtsPosOf(fx)) } else { -1 }
+    // A keyed node is read twice: by the builder at its decided table entry, and by legacy's route
+    // classifiers (`eqRouteOf`, `callRefPlainKey`, `exprIsClosure`) at the frame's node, which the
+    // re-type leaves at today's storage.
+    const keyed = keyedPos(fx) >= 0
+    if keyed && !tyHolds(nodeTyAt(n, fx), s) { return false }
     if dr >= 0 {
       if !tyHolds(dr, s) { return false }
       continue
     }
-    // A keyed node is read twice: by the builder at its decided-node entry, and by legacy's route
-    // classifiers (`eqRouteOf`, `callRefPlainKey`, `exprIsClosure`) at the frame's node.
-    if keyedPos(fx) >= 0 && !tyHolds(nodeTyIn(n, fx), s) { return false }
+    if keyed {
+      if !tyHolds(nodeTyIn(n, fx), s) { return false }
+      continue
+    }
     if !tyHolds(if fx >= 0 { scopeTyAt(n, fx) } else { nodeTyAt(n, -1) }, s) {
       return false
     }
+  }
+  return true
+}
+
+// Whether each keyed container of `recN` (node, frame pairs; field names `nm`) has field storage of
+// set `s` (or, for -1, a closure) at the frame's node too, where legacy reads it; the builder reads
+// the decided-node entry.
+function containersAgree(recN: i32[], nm: string[], s: i32): boolean {
+  let i = 0
+  while i < recN.length {
+    const fx = recN[i + 1]
+    if keyedPos(fx) >= 0 {
+      const t = nodeTyAt(recN[i], fx)
+      const o = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+      if !(o is TyObj) { return false }
+      const k = strListIndexOf(o.objFieldNames, nm[i / 2])
+      if k < 0 || !tyHolds(o.objFieldTypes[k], s) { return false }
+    }
+    i = i + 2
   }
   return true
 }
@@ -4545,9 +4572,8 @@ function keyedServed(ps: i32[], u: i32, q: i32): boolean {
       && qt < T.tys.length
       && tyAt(qt) is TyFunc
   }
-  // A record field's containers and a value place's node are re-typed into the decided-node
-  // table (`retypeNodeAt`), which the builder reads first.
-  if k == "f" { return true }
+  // A value place's node is re-typed into the decided-node table (`retypeNodeAt`), which the
+  // builder reads first.
   const n = placeNodeOf(q)
   return k == "v" && n >= 0 && u >= 0 && u < fnStmts.length
 }
@@ -4575,15 +4601,23 @@ function nodeTyIn(n: i32, fx: i32): i32 {
 }
 
 // Re-types node `n` of frame `fx` to `t` for set `s` (-1 a closure); `s` -2 restores `t`, the type
-// read before. A keyed unit's node is written to the decided-node table, by its source.
+// read before. A keyed unit's node is written only to the decided-node table, by its source; its
+// tag flag is a function-typed node's kind, the one the locals layout reads (`fnOwnLetKind`).
 function retypeNodeAt(n: i32, fx: i32, t: i32, s: i32) {
   const u = keyedPos(fx)
   if u >= 0 {
     if s == -2 {
       fnrepLocalSet(u, srcNodeOf(n), -1, -1)
     } else {
-      fnrepLocalSet(u, srcNodeOf(n), t, if s >= 0 { 1 } else { 0 })
+      const fn = t >= 0 && t < T.tys.length && tyAt(t) is TyFunc
+      fnrepLocalSet(
+        u,
+        srcNodeOf(n),
+        t,
+        if !fn { -1 } else if s >= 0 { 1 } else { 0 },
+      )
     }
+    return 0
   }
   nodeTySetGrow(n, t)
   if fx >= 0 { nodeTyRecordIn(fx, n, t) }
