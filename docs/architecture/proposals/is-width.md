@@ -57,7 +57,10 @@ over a hole or type-parameter operand at its instance, and a disjoint target, ar
   the narrowing (`compiler/check_narrow_flow.vl:numLitValueHolders`), the cast
   (`compiler/check_operators.vl:castLitSetArm`), the never-true refusal (`tyTestApart`) and the
   emitter's float compare (`compiler/emit_plan_union.vl:emFloatIntLitTest`, through
-  `tyFloatIntLitTest`); `isTestMemberAnswer` answers "may" per member pair, a superset of it.
+  `tyFloatIntLitTest`), and the emitter's `never` rung over the declared operand
+  (`compiler/emit_plan_union.vl:numLitDeclNever`): an instance keyed by a scalar argument's
+  storage answers by the members its operand's declared type tests by value, not by the storage
+  type; `isTestMemberAnswer` answers "may" per member pair, a superset of it.
 - **Readers:**
   - the `is` answer and its constant fold (`compiler/check_narrow_flow.vl:isTestMemberAnswer`),
     which the emitter's `fits` rung reads as a veto (`compiler/emit_plan_union.vl:isPreArmOf`);
@@ -131,10 +134,9 @@ the same rows. A template and each instance over a box answer alike.
 **Step 3.** These stay bounded, each with the run-time test it waits on:
 - the emitter's box ladder (`compiler/wasmEmit.vl`, `unionNumIsF64Only` and its `i64` widening)
   and an instance's narrowed read (`compiler/emit_elab.vl:elabIsReadGo`, through the parameter's
-  rep binding) decide the integer literal-set by-value members from storage, so a union of integer
-  and float members is refused where an integer member of another type than the set's stands
-  beside a float member (`compiler/check_operators.vl:isNumLitMixed`); both read a per-`is` bank of
-  it over the declared operand once it exists;
+  rep binding) decide the integer literal-set by-value members from the box's arms, which keep the
+  declared operand's, and an `f32` member of a float-only box is not compared; they read the
+  producer directly once a per-`is` bank of it over the declared operand exists;
 - the known-arm refusal reads the operand at the template, so `is` over a hole or a type
   parameter is not refused at an instance whose operand a target widens, and answers by the tag; a
   cast is refused there. It goes when the instance re-check reaches the `is` node;
