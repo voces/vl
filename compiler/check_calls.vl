@@ -175,6 +175,7 @@ import {
 } from "./check_bind_rows"
 import { crSubtreeMentions } from "./check_capture_walks"
 import {
+  elabBareTyParamOf,
   elabCallDeclNote,
   elabCallDeclOf,
   elabCallDemandFn,
@@ -3460,6 +3461,47 @@ function recPendBoundArgs(
   return 0
 }
 
+// Refuses a call of declared generic `decl` where two of `args`, handed to parameters typed exactly
+// as one type parameter, are both an empty `Map()`: the instance builds the second at a type no
+// binding settles (D18455). A result typed exactly as that type parameter (`ret`) settles it.
+function refuseEmptyMapsOneTyParam(decl: i32, args: i32[], ret: i32) {
+  if inferQuiet || decl < 0 || decl >= P.nodes.length { return 0 }
+  const fd = nodeAt(decl)
+  if !(fd is FuncDecl) || fd.fnTyParams.length == 0 { return 0 }
+  const seen: string[] = []
+  let i = 0
+  while i < fd.fnParams.length && i < args.length {
+    const tp = elabBareTyParamOf(fd, i)
+    const a = parenPeelIx(args[i])
+    const an = if a >= 0 && a < P.nodes.length { nodeAt(a) } else { null }
+    const rt = if ret >= 0 && ret < T.tys.length { tyAt(ret) } else { null }
+    const settles = rt is TyVar && rt.tvName == tp
+    if (
+      tp != ""
+      && !settles
+      && an is Call
+      && an.callArgs.length == 0
+      && (ambientCtorCalls[a] ?? true) == false
+      && !callHasTyArgs(a)
+    ) {
+      if strListHas(seen, tp) {
+        tErr(
+          "two empty `Map()` arguments bind type parameter `"
+            + tp
+            + "` of `"
+            + fd.fnName
+            + "`; annotate one, e.g. `const m: {[string]: i32} = Map()` (D18455)",
+          a,
+        )
+        return 0
+      }
+      seen.push(tp)
+    }
+    i = i + 1
+  }
+  return 0
+}
+
 // The pins an ordinary call's type-parameter bindings `vNames`/`vTys` give its callee: every
 // constraint the body deferred is validated under them, the declared bounds are judged, and
 // the substituted return is answered (`retTy0` with the bindings applied).
@@ -3600,6 +3642,7 @@ function callFtyPinCstrs(
   const sNames: string[] = []
   const sTys: i32[] = []
   instAllocStripped(vNames, vTys, sNames, sTys)
+  refuseEmptyMapsOneTyParam(cstrCallee, args, ft.fnRet)
   callBindNote(ix, sNames, sTys)
   const aNames = sNames.slice(0)
   const aTys = sTys.slice(0)
