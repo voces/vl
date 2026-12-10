@@ -121,6 +121,7 @@ import {
   nodeAtomSrcTyIx,
   nodeBoxJoin,
   nodeBoxTyIx,
+  nodeBoxWrites,
   nodeBuiltAtDst,
   nodeCtxTyIx,
   nodeCtxTyIxOf,
@@ -438,6 +439,7 @@ import {
   tyTestIsMember,
   tyTestMemberFit,
   tyTestMembers,
+  tySubstOpen,
   widenLitTy,
 } from "./check_relate_core"
 import {
@@ -10736,7 +10738,9 @@ function ctxTyStamp(ix: i32, t: i32): i32 {
 // `ctxTyStamp` for node `ix` alone.
 function ctxTyStampOne(ix: i32, t: i32): i32 {
   const isBox = tyIsUnionDst(t)
-  if isBox { boxExitsStamp(ix, t) }
+  // At the template a destination open under substitution is a box an instance may make.
+  const openBox = !isBox && !elabCapLive() && tySubstOpen(t)
+  if isBox || openBox { boxExitsStamp(ix, t) }
   atomSrcStamp(ix)
   numPairStamp(ix, t)
   if elabCapLive() {
@@ -10746,7 +10750,7 @@ function ctxTyStampOne(ix: i32, t: i32): i32 {
   }
   while nodeCtxTyIx.length <= ix { nodeCtxTyIx.push(-1) }
   nodeCtxTyIx[ix] = t
-  if isBox { boxTyStamp(ix, t) }
+  if isBox || openBox { boxTyStamp(ix, t) }
   return 1
 }
 
@@ -11078,7 +11082,8 @@ function tyIsAtomSet(t: i32): boolean {
 // where stamps stand, without a contextual type: a `??` operand joins its result, it is not
 // delivered to it. Not a union, nothing.
 export function recordBoxTy(ix: i32, t: i32): i32 {
-  if ix < 0 || !tyIsUnionDst(t) || litPinN.length > 0 || !stampsStand() {
+  const openBox = !elabCapLive() && tySubstOpen(t)
+  if ix < 0 || !(tyIsUnionDst(t) || openBox) || litPinN.length > 0 || !stampsStand() {
     return 0
   }
   const spine: i32[] = []
@@ -11126,6 +11131,8 @@ function boxTyStampOne(ix: i32, t: i32): i32 {
   }
   while nodeBoxTyIx.length <= ix { nodeBoxTyIx.push(-1) }
   const old = nodeBoxTyIx[ix]
+  boxWriteNote(ix, t, old)
+  if !tyIsUnionDst(t) { return 1 }
   if boxJoinWrite && old >= 0 && !(nodeBoxJoin[ix] ?? false) { return 1 }
   if boxTyKeeps(old, t) { return 1 }
   nodeBoxTyIx[ix] = t
@@ -11133,8 +11140,28 @@ function boxTyStampOne(ix: i32, t: i32): i32 {
   return 1
 }
 
+// Appends the template's box write `t` to node `ix`'s term, from its first write open under
+// substitution (seeded with the standing record `old`); a bounded list.
+function boxWriteNote(ix: i32, t: i32, old: i32): i32 {
+  let ws: i32[] = []
+  if nodeBoxWrites.has(ix) {
+    ws = nodeBoxWrites[ix] ?? []
+  } else {
+    if !tySubstOpen(t) { return 0 }
+    if old >= 0 {
+      ws.push(old)
+      ws.push(if nodeBoxJoin[ix] ?? false { 1 } else { 0 })
+    }
+  }
+  if ws.length >= 64 { return 0 }
+  ws.push(t)
+  ws.push(if boxJoinWrite { 1 } else { 0 })
+  nodeBoxWrites[ix] = ws
+  return 1
+}
+
 // Whether the standing box record `old` survives a write of `t` (`boxTyStampOne`).
-function boxTyKeeps(old: i32, t: i32): boolean {
+export function boxTyKeeps(old: i32, t: i32): boolean {
   if old < 0 || old == t { return false }
   return boxTyNamesNothing(t) || (tyHasTyVar(t) && !tyHasTyVar(old))
 }
@@ -11204,7 +11231,7 @@ function numBoxStamp(ix: i32, t: i32): i32 {
 }
 
 // Whether `t` is a union or a nullable type: a destination a value may be boxed into.
-function tyIsUnionDst(t: i32): boolean {
+export function tyIsUnionDst(t: i32): boolean {
   if t < 0 || t >= T.tys.length { return false }
   const d = tyAt(t)
   return d is TyUnion || d is TyNullable
