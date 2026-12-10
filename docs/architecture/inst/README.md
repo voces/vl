@@ -791,6 +791,16 @@ instance's (legacy below); its open work list is
 - An instance's test reads its operand's type at the key through `elabNodeTy`, the
   re-check's record, so its answer is the re-check's operand. Removed when that reader answers by
   substitution (I3's `elabNodeTys` bank step).
+- A call through a parameter a key binds to a function set (a mint fact,
+  `compiler/check_mint.vl:mintFactNote`) has no type at the instance by substitution: its template
+  is a hole the key binds open, and the members' agreed result is only in the fact, which
+  `elabNodeTy` does not read. Removed when the call's term is evaluated through the set's reach
+  from that fact.
+- The null test's re-read that the `??` and `?.` desugar mints (`compiler/emit_rewrite.vl:drwNarrowedClone`)
+  carries its source's storage and, as its arm, its own type, `nonNullTy` of the source's; over a
+  hole or a type variable that is the source's type itself, so at a key binding it nullable the
+  re-read reads with `null`. Removed when the desugar records the null test as the re-read's term
+  (over a hole, the `HD_GNOT` remainder).
 - A narrowed read records its test only for a positive `is` test. A read an `else` remainder, a
   `==` or `!=` test, a `match` arm, a write's re-narrowing or a list-union rewrite types is read by
   substitution of its storage and its own type (over a hole, the `HD_GNOT` remainder) or, at a storage entry, at the
