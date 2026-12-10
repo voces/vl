@@ -38,12 +38,12 @@ import { cwEnclosingFnOf, cwFrameOfDecl } from "./check_write_scan"
 import {
   ekDecl,
   ekParent,
-  elabDeadAt,
   elabRetHoleRecGate,
   elabTplTyAtIn,
   elabTplTyOf,
 } from "./emit_elab"
 import { instFrameCheckHook } from "./inst_call_reach_state"
+import { i32ListHas } from "./listutil"
 import { identDeclOf, nodeSrcOf } from "./symbols"
 
 // Installs the frame's call check into the elaboration; the driver calls it before each run.
@@ -60,6 +60,19 @@ function instFrameCheck(k: i32, decl: i32): i32 {
   // The body's check recorded them too; the units' checks record them again.
   const bodyT: {[i32]: i32[]} = Map()
   for c, i in elabCallIx { bodyT[c] = elabCallT[i] }
+  // An operator's call (`[]`, `[]=`) is no unit: the body walk's row stays (staged with the walk).
+  const opIx: i32[] = []
+  const opN: string[][] = []
+  const opT: i32[][] = []
+  const opD: i32[] = []
+  for c, i in elabCallIx {
+    if !(nodeAt(c) is Call) {
+      opIx.push(c)
+      opN.push(elabCallN[i])
+      opT.push(elabCallT[i])
+      opD.push(elabCallD[i])
+    }
+  }
   while elabCallIx.length > 0 {
     elabCallIx.pop()
     elabCallN.pop()
@@ -78,7 +91,7 @@ function instFrameCheck(k: i32, decl: i32): i32 {
   const walk = elabCapTysAside()
   const r0 = elabHoleRowMark()
   const pins = elabPinMark()
-  for ch in nodeChildren(decl) { instFrameUnits(ch, k, units) }
+  for ch in nodeChildren(decl) { instFrameUnits(ch, units) }
   for u in units {
     frameArgOv = Map()
     instFrameCallsFresh(u)
@@ -93,6 +106,14 @@ function instFrameCheck(k: i32, decl: i32): i32 {
   elabCapTysBack(walk)
   // The hole pins the units banked that add nothing the walk's do not are dropped (staged).
   elabHoleRowDedupSince(r0, pins)
+  for c, i in opIx {
+    // A unit's own check may have noted the operator's row already.
+    if i32ListHas(elabCallIx, c) { continue }
+    elabCallIx.push(c)
+    elabCallN.push(opN[i])
+    elabCallT.push(opT[i])
+    elabCallD.push(opD[i])
+  }
   // A binding the frame's later flow fixes through a call's result keeps the body walk's type
   // (staged with the walk): a unit's own check leaves it open.
   for c, i in elabCallIx {
@@ -107,16 +128,16 @@ function instFrameCheck(k: i32, decl: i32): i32 {
   return 0
 }
 
-// The units under `ix` the frame checks, outside an arm dead at `k`: each outermost call, and
+// The units under `ix` the frame checks: each outermost call, and
 // each open nested function holding a call, checked whole so its own bindings are in its scope.
 // A closed nested function's calls are units of the frame: checked whole away from its own
 // statement it would see none of the narrowing in force there.
-function instFrameUnits(ix: i32, k: i32, out: i32[]) {
-  if ix < 0 || ix >= P.nodes.length || elabDeadAt(ix, k) { return 0 }
+function instFrameUnits(ix: i32, out: i32[]) {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
   const n = nodeAt(ix)
   if n is FuncDecl {
     if !fnDeclIsOpen(n) {
-      for ch in nodeChildren(ix) { instFrameUnits(ch, k, out) }
+      for ch in nodeChildren(ix) { instFrameUnits(ch, out) }
     } else if instFrameHasCall(ix) {
       out.push(ix)
     }
@@ -126,7 +147,7 @@ function instFrameUnits(ix: i32, k: i32, out: i32[]) {
     out.push(ix)
     return 0
   }
-  for ch in nodeChildren(ix) { instFrameUnits(ch, k, out) }
+  for ch in nodeChildren(ix) { instFrameUnits(ch, out) }
   return 0
 }
 

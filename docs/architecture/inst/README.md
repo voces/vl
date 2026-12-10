@@ -100,9 +100,10 @@ define an instance.
 - **An instance's calls are keyed by their own check at the key.** A call's row at key `k` is
   the call check's at `k`, with every read of a binding on `k`'s chain answered at its declaring
   frame's key (`elabTplTyAtIn`) without being walked; no unit reads another unit's check or the
-  body re-check (`compiler/inst_frame_keys.vl:instFrameCheck`). A unit is each outermost call
-  outside an arm dead at the key, and each open nested function holding a call, checked whole; a
-  closed nested function's calls are units of the frame.
+  body re-check (`compiler/inst_frame_keys.vl:instFrameCheck`). A unit is each outermost call,
+  and each open nested function holding a call, checked whole; a closed nested function's calls are
+  units of the frame. A call in an arm the key makes dead is a unit too: the key's liveness is
+  banked after its units run.
 - **A union under substitution.** A union's join mark is written only by the join that formed
   it and records that join's rule (1 re-folds its members at each instance, 2 keeps them apart);
   a union no join formed, a declared type or its substitution, carries none. Substitution re-joins
@@ -823,7 +824,8 @@ instance's (legacy below); its open work list is
   it in the same bracket. The units run in the checker state the re-check left (its pins and
   adoptions). Diagnostics are the re-check's: a call checked away from its statement sees none of
   the flow in force there. The re-check's node records stay the frame's record, and its dead arms
-  are the liveness (`elabDeadKs`). Each of these is removed when the body re-check is deleted (INST
+  are the liveness (`elabDeadKs`). An operator's call (`[]`, `[]=`) is no unit, so its row is the
+  re-check's. Each of these is removed when the body re-check is deleted (INST
   BANK, final step), whose condition-unit producer decides liveness. Both the re-check and the units bank hole pins; a unit's pin that binds nothing the
   frame's pins do not already bind is dropped: a repeat, or a derived hole its base decides (an
   element, field, iteration, parameter or result) whose base is bound
