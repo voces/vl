@@ -389,7 +389,11 @@ diagnostics, reported under the gate its re-check's are.
     the closed destination keeps its own type), each field value at the hole's `HD_FLD` and each
     element at its `HD_ELEM`, to any depth (`litLeavesCtxAtHole`), and a hole callee's argument
     records its `HD_PARAM`; so one closed term at an instance decides both a literal's rep and its
-    leaves' boxes, however deep it is held in other literals (a join is the gap below).
+    leaves' boxes, however deep it is held in other literals. A value `if`, `match` or block that
+    ends in such a literal records its own `ADOPT_HOLE` term and is stamped at the hole, so the
+    instance decides it by the rule a closed destination uses: it is built at the record or list
+    its arms are adopted at, and the emitter reads that build type at the instance
+    (`compiler/emit_classify.vl:joinStampedContainerTy`).
 - **Readers** (consume it):
   - `compiler/check_write_scan.vl:ikOwnBindings` (a type parameter, an un-annotated parameter or
     `ikResultAlloc`): `ikGeneric`, `ikSharesEncloser`, `ikUnbound`, `ikBindsNothing`,
@@ -512,12 +516,6 @@ instance's (legacy below); its open work list is
   the template (`compiler/check_assignable.vl:assignableExpr`), and writes made where stamps do
   not stand at the template (`stampsStand`). Removed by recording each such destination as a term
   unconditionally where stamps stand, as the store sites do.
-- A value `if`, `match` or block delivered at a hole adopts only the literals it ends in
-  (`litLeavesCtxAtHole`), not the join, so the join is built at its own type while its arms are
-  built at the destination the hole closes to. Recording the delivered join's adoption at the hole
-  does not close it: the join's conversion at the instance is the gap, not its term. Removed when
-  a join delivered at a hole is built at the destination as a literal arm's join is at a closed
-  one.
 - `instBoxDeliveriesAt` has the key but no frame, so a join term there reads `elabNodeTy`,
   not `elabNodeTyAt`, and an argument's parameter is not read. Removed when arm-lead runs per
   emitted frame.

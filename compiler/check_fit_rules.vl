@@ -2018,9 +2018,29 @@ export function objShapeAdapterlessAt(
   shapeAdaptNestedCopySet(false)
   shapeAdaptMapSharedSet(false)
   shapeAdaptRecFieldSet(false)
+  // Each tail of a join of list literals is built at the destination, so is judged there.
+  const lits = joinListLitTails(srcExpr)
+  if lits.length > 0 {
+    for t in lits {
+      if objShapeAdapterlessAt(t, nodeTyIxOf(t), dst) { return true }
+    }
+    return false
+  }
   recordCopySafe(srcExpr, src, dst)
   if objShapeAdapterless(srcExpr, src, dst, 12, true) { return true }
   return listWidenWalk(srcExpr, src, dst, 12)
+}
+
+// The tails of value `if` or `match` `x` where each is a list literal; else empty.
+function joinListLitTails(x: i32): i32[] {
+  const p = parenPeelIx(x)
+  if p < 0 || p >= P.nodes.length || !(nodeAt(p) is IfStmt || nodeAt(p) is MatchExpr) { return [] }
+  const tails: i32[] = []
+  joinTailsOf(p, tails)
+  for t in tails {
+    if !(nodeAt(t) is ArrayLit) { return [] }
+  }
+  return tails
 }
 
 // The values deliveries handed on, and the type each is handed on as, whose `copySafe` is asked
@@ -10808,6 +10828,12 @@ function litLeavesCtxAtHole(ix: i32, h: i32) {
   if n is ObjLit || n is ArrayLit && n.arrElems.length > 0 {
     adoptEnter(ix, h, ADOPT_HOLE, repTemplateMuted)
     adoptLeave()
+  } else if (n is IfStmt || n is Block || n is MatchExpr) && joinEndsInLit(ix) {
+    // A join of literals is built where its arms are, as at a closed destination: the instance's
+    // evaluation decides it, so the template's stamp is the open hole.
+    adoptEnter(ix, h, ADOPT_HOLE, repTemplateMuted)
+    repStamp(ix, h)
+    adoptLeave()
   }
   if n is ObjLit {
     for fi in n.objFields {
@@ -10823,6 +10849,15 @@ function litLeavesCtxAtHole(ix: i32, h: i32) {
     }
   }
   return 0
+}
+
+// Whether a value leaf of join `ix` is a record or non-empty list literal.
+function joinEndsInLit(ix: i32): boolean {
+  for l in valueTailLeaves(ix) {
+    const n = nodeAt(l)
+    if n is ObjLit || n is ArrayLit && n.arrElems.length > 0 { return true }
+  }
+  return false
 }
 
 // `ctxTyStamp` for node `ix` alone.
@@ -11807,7 +11842,7 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
       return 0
     }
     // A value `if`, `match` or block delivers each arm's value to the same destination, and one
-    // whose arms took a record destination is built as that record too, not as their join (D15020).
+    // whose arms took a record or list destination is built as it too, not as their join (D15020).
     IfStmt | Block | MatchExpr => {
       // At a number its literal tails take the join's rule: all adopt, or none (D16374).
       if d is TyPrim {
@@ -11822,7 +11857,7 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
       for l in valueTailLeaves(srcExpr) {
         if l != srcExpr { any = any | recordRepTyAdopt(l, at) }
       }
-      if any != 0 && d is TyObj { repStamp(srcExpr, dtix) }
+      if any != 0 && (d is TyObj || d is TyArray) { repStamp(srcExpr, dtix) }
       return any
     }
     // A call handing a literal back delivers it into a union destination; a fresh `Map()` or
