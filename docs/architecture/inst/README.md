@@ -51,7 +51,7 @@ define an instance.
   read it (`instTplClosedCopy`), so every reader takes the template's type. A copy marked at the
   program's end keeps the call's type built at its closed answer, and only its row is unbound
   (gap below).
-  template's type. The program's end defaults the copy, then unbinds one still open
+  The program's end defaults the copy, then unbinds one still open
   (`instCopyOpenDrop`). A call of a declaration on the frame's
   chain binds each entry to the frame's own, which the enclosing key substitutes. A recursion
   group (`inferCycleShared`), whose edges are the declarations each body's nodes resolve to
@@ -520,11 +520,12 @@ instance's (legacy below); its open work list is
   returns) is built at the call's closed answer: a loud emit refusal where master runs, as for
   `const z = [a.xs, e]; const y = b.ys ?? e; return { y: y, z: z }` at the root, or a
   template-frame caller `g(p) { return f({ xs: [p] }, { ys: [7] }) }`. Owed as T6.2's check refusal
-  at the call (D19096): removed when the line-up judges a destination holding the source copy and
+  at the call: removed when the line-up judges a destination holding the source copy and
   the list literal's element join records `BND_ADOPT`.
 - A root copy the program's end marks (`adoptRootReplay`) is unbound from its row while the call's
   type stays built at its closed answer: a loud emit refusal (`convert i32 -> str`) where the check
-  could see the clash, which T6.2 owes as a check refusal at the call. Removed with D19096's close (D19098).
+  could see the clash, which T6.2 owes as a check refusal at the call. Removed when the line-up's clash, at the call or at the end
+  replay, is T6.2's join refusal at the call rather than a mark.
 - A call's copy is pinned from a write, argument or return twice: by that row's own rule and by
   its `BND_ADOPT` row, both through `instAllocPinFrom`'s one line-up. Removed when those rules keep
   only their assignability judgement and `BND_ADOPT` is the one row that pins a copy.
