@@ -1132,7 +1132,7 @@ binding read by name too: a call is typed by every write to its callee, not the 
 ([narrowing.md §N4.1](narrowing.md#n4-1) narrows what the callee reads as a value, not the set a
 call through it may run). The set may
 hold a function that never runs at that call: it widens the call's type, and if it cannot take the
-call's arguments the call is refused. It never leaves one out. An `is` test on the callee
+call's arguments the call is refused. It never leaves one out. When a function the set may hold returns nothing, the call gives nothing and is a statement ([types.md §T1.4](types.md#t1-4)): reading its result is refused. A `let` keeps its initialiser's seed instead ([T9.15](#t9-15)). An `is` test on the callee
 narrows the set, for the calls it guards, to the functions that fit the tested type; a write does
 not ([narrowing.md §N4.1](narrowing.md#n4-1)). A write an imported function makes through a
 parameter counts, as part of that function's type from its own module
@@ -1200,6 +1200,70 @@ in the set and returns their join.
 > the union of their results, but from the declared type. Both type a local by its latest
 > assignment; VL types a call through one by every write, so moving a line never changes whether
 > it compiles.
+
+<a id="t9-15"></a>**T9.15** An un-annotated `let` of functions keeps, from its initialiser,
+whether its calls return a value, as an annotated one keeps its type
+([statements.md §S2.2](statements.md#s2-2)). Its later writes then follow [T8.3](#t8-3) and
+[types.md §T1.4](types.md#t1-4). This is the `let` exception to [T9.14](#t9-14)'s void case, and a
+seed rule like [T9.3](#t9-3)'s.
+- **Seeded with a value.** If every function the initialiser may hold returns a value, the binding
+  is seeded with a value. A write of a function that returns nothing is then refused, at that
+  write, wherever a call may run it: a call through the binding, or a delivery of it into a
+  function type. A binding nothing calls or delivers keeps no value a caller reads.
+- **Seeded with nothing.** Otherwise the binding is seeded with nothing, and it takes a write of a
+  function that returns a value. Its calls follow [T9.14](#t9-14)'s void case: each is a statement, whatever
+  function runs, and reading a call's result is refused.
+- **No initialiser.** A `let` with no initialiser ([planned], [statements.md §S2.3](statements.md#s2-3)) has no seed, and [T9.14](#t9-14)'s void case applies.
+
+Which function is the initialiser is the one position that decides the seed. A write before or
+after a call counts the same, as in [T9.14](#t9-14).
+
+```vl
+function inner(u) { print(u) }
+function retV(v) { return v }
+let m = retV
+m = inner // refused: cannot write 'inner' to 'm'
+m(7)
+```
+
+```vl
+function inner(u) { print(u) }
+function retV(v) { print("R"); return v }
+let k = inner
+k = retV
+k(7) // prints R
+```
+
+```vl
+function inner(u) { print(u) }
+function retV(v) { return v }
+let k = inner
+k = retV
+print(k(3)) // refused: print expects a value
+```
+
+```vl
+function inner(u) { print(u) }
+function retV(v) { return v }
+function pick(c: boolean) {
+  let m = if c { inner } else { retV } // seeded with nothing: inner returns nothing
+  print(m(3)) // refused: print expects a value
+}
+pick(true)
+```
+
+> Status: the read refusal names `void | i32`, a type [types.md §T1.4](types.md#t1-4) says does
+> not exist, and the write refusal says "must return one type", which a binding seeded with
+> nothing does not require (D19146).
+
+> Why: a call through the binding has one result for its callers. A binding seeded with a value
+> has callers that may read one, so a function that returns nothing cannot join it. A binding
+> seeded with nothing has no such caller, so a function that returns a value joins it with its
+> result dropped, as a call statement drops one ([T1.4](types.md#t1-4)). Accepting the value write is one-way:
+> reversing it refuses a program that writes `retV` into a binding seeded with `inner`. Both
+> refusals can be relaxed later. TypeScript lets a contextual `() => void` type hold a function that
+> returns a value and ignores the result; Crystal drops a captured block's result where its proc
+> type returns nothing; Rust gives each function its own type, so neither write compiles.
 
 ## <a id="t10"></a>T10. Aliases and nominal types
 
