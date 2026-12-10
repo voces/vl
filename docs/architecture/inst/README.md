@@ -607,6 +607,12 @@ instance's (legacy below); its open work list is
 - A call's pinned copy whose substitution at a re-check's key still holds a hole or a type variable
   (a pin from a nested lambda) is minted open at the re-check, and nothing pins it. Removed when the
   re-check's environment binds every hole the template's pin names.
+- A key minted with no call row is completed at its run's end with the entries its frame's own
+  steps leave unpinned (`instAllocSolvedAt` replays only those, so a callee body's pin or a
+  nested call's copy is not seen): each entry the run closes, an own one at its container's type
+  and a call's copy at the copy the run held, is bound on the key and the keys nested under it,
+  and the key is spelled by it (`compiler/inst_built_row.vl:instRunEntries`). An allocation a
+  line-up marked at any call stays unbound. Removed when the key's solve is the call's solve.
 - A key that lacks an entry leaves its slot variable unanswered to emit: the read of a function
   held in a record field and called through it (`const q = { f: ret }; q.f(h)`), whose copy the
   frame's key solve leaves unpinned, and a map allocated by a function called through a local
