@@ -1,5 +1,4 @@
 import { instHeaderCalleeSlot } from "./inst_ty"
-import { emitFailAt } from "./emit_bytes"
 
 // `emit_local_scope.vl` — what a local read resolves to in scope: the function,
 // loop or shadowing block that binds it, and the type a `let` initialiser leaves.
@@ -17,23 +16,13 @@ import {
   nodeAt,
 } from "./ast"
 import {
-  ELAB_TPL_NARROW_MSG,
   elabArmFeOf,
   elabFrameKeyOf,
-  elabIsReadAt,
-  elabIsStore,
-  elabKeyAt,
-  elabNarrowArmAt,
-  elabNarrowedFromAt,
+  elabNarrowTermArm,
   elabNodeTyAt,
   readNarrowedStoreAt,
 } from "./emit_elab"
-import {
-  narrowedArmTyOf,
-  narrowedFromTyOf,
-  nodeTyIsNullable,
-  nodeTyIxOf,
-} from "./check_node_tys"
+import { nodeTyIsNullable, nodeTyIxOf } from "./check_node_tys"
 import {
   PrimName,
   TyFunc,
@@ -574,46 +563,28 @@ export function nulArmRowOfTy(inner: i32): i32 {
   return repVariantShapeRowOf(inner)
 }
 
-// The template's answer `tpl` for the read `ix`, which no instance recorded, inside `fnIx`. Inside
-// an instance an answer over a type variable or hole is the compiler's error, since the instance
-// may narrow otherwise; one over neither is every instance's.
-function tplNarrowAt(ix: i32, fnIx: i32, tpl: i32): i32 {
-  if (
-    tpl >= 0
-    && fnIx >= 0
-    && (tyHasTyVar(tpl) || tyHasHole(tpl))
-    && elabKeyAt(fnIx) >= 0
-  ) {
-    emitFailAt(ELAB_TPL_NARROW_MSG, ix)
-  }
-  return tpl
-}
-
 // The variant row the read `exprIx` inside `fnIx` is narrowed to, or -1: the arm its type is,
 // by arena identity or by shape (D14302), when the checker narrowed it out of a union's storage.
 // A struct arm's read stays `{tag, payload}`, so a destination typed at the arm unwraps it. An
-// instance that narrowed the read gives its arm too.
+// instance that narrows the read gives its arm too.
 export function narrowedStructArmVi(exprIx: i32, fnIx: i32): i32 {
   if exprIx < 0 { return -1 }
   const r = unwrapParen(exprIx)
-  const el = elabNarrowedFromAt(r, fnIx)
-  const st = if el == -2 { tplNarrowAt(r, fnIx, narrowedFromTyOf(r)) } else { el }
+  const st = readNarrowedStoreAt(r, fnIx)
   if st < 0 { return -1 }
   if !tyIsUnionShaped(st) && !tyHasTyVar(st) && !tyHasHole(st) { return -1 }
-  const et = if el >= 0 { elabNodeTyAt(r, fnIx) } else { -1 }
+  const et = if elabFrameKeyOf(fnIx) >= 0 { elabNodeTyAt(r, fnIx) } else { -1 }
   const at = if et >= 0 { et } else { nodeTyAt(r, fnIx) }
   // A box that may hold a wider record under its own tag is no variant of its arm.
   return if ownTagFitsAt(at, r, fnIx) { -1 } else { variantRowOfShapeTy(at) }
 }
 
-// The arm the checker typed the narrowed read `ix` at inside `fnIx`: its instance's record where
-// one re-checked the read, else the program's; -1 when the read is not narrowed.
+// The arm the checker typed the narrowed read `ix` at inside `fnIx`, at its instance where it has
+// one (`readNarrowedStoreAt`); -1 when the read is not narrowed there.
 export function narrowedArmTyAt(ix: i32, fnIx: i32): i32 {
   if ix < 0 { return -1 }
   const r = unwrapParen(ix)
-  const nar = elabIsReadAt(r, elabFrameKeyOf(fnIx))
-  const el = if nar >= 0 { -3 } else { elabNarrowedFromAt(r, fnIx) }
-  const t = if el == -3 { (if tySameSealed(nar, elabIsStore) { -1 } else { nar }) } else if el == -2 { tplNarrowAt(r, fnIx, narrowedArmTyOf(r)) } else if el < 0 { -1 } else { elabNarrowArmAt(r, fnIx) }
+  const t = if readNarrowedStoreAt(r, fnIx) >= 0 { elabNarrowTermArm } else { -1 }
   // A box that may hold a wider record under its own tag is no record of its arm.
   return if ownTagFitsAt(t, r, fnIx) { -1 } else { t }
 }
