@@ -43,7 +43,9 @@ define an instance.
   replay in turn. The line-up that writes a copy (`instAllocPinFrom`) marks one it reaches
   already closed at a destination that answers it another way, and the replay marks one whose
   destination the call's bindings leave open (in a template frame, once the frame's solve closes
-  it). A marked copy has no answer of the call's: the call's type is not built at it, its row does
+  it). In a frame with no instance per binding, a replay its call leaves open is replayed again
+  at the program's end, after every write and before any default
+  (`compiler/check_assignable.vl:adoptRootReplay`), where its line-up marks as any other does. A marked copy has no answer of the call's: the call's type is not built at it, its row does
   not bind it, and a re-check does not read it (`instTplClosedCopy`), so every reader takes the
   template's type. The program's end defaults the copy, then unbinds one still open
   (`instCopyOpenDrop`). A call of a declaration on the frame's
@@ -224,8 +226,10 @@ diagnostics, reported under the gate its re-check's are.
     binding, else the re-check's copy at the call the entry names (gap below).
   - `compiler/check_assignable.vl:instAllocBound`, `instAllocPinFrom` and `instAllocSolvedNote`:
     a call's copy of each allocation, pinned by the body's deliveries at that call, and its entry
-    in the call's row; `adoptRule`, a template adoption replayed onto the call's copy; and
-    `instCopyOpenDrop`, the program's end unbinding a keyless frame's copy nothing closed.
+    in the call's row; `adoptRule`, a template adoption replayed onto the call's copy;
+    `adoptRootReplay`, the program's end replaying a keyless frame's adoption its call left open;
+    and `instCopyOpenDrop`, the program's end unbinding a keyless frame's copy nothing closed or
+    the replay marked.
   - `compiler/check_assignable.vl:holeDeclCstrsBind`: an argument read's copy, pinned by the
     replay of the function's constraints at the instance its delivery calls it at.
   - `compiler/inst_built_row.vl:instKeyAllocs` at `compiler/emit_elab.vl:elabEnqueueAt`: each
@@ -507,7 +511,7 @@ instance's (legacy below); its open work list is
   gives the call and the instance two readings of the join's union (an invalid module on master
   too): the value join is a producer outside the line-up. Removed when the value join's adoption is
   a `BND_ADOPT` row as `??`'s is.
-- A copy the call marks (two answers, or an adoption handed on open) reads the template's type at
+- A copy the call marks (two answers, or an adoption a template frame handed on open) reads the template's type at
   the instance, while an instance value holding it (a list literal's element, a record the frame
   returns) is built at the call's closed answer: a loud emit refusal where master runs, as for
   `const z = [a.xs, e]; const y = b.ys ?? e; return { y: y, z: z }` at the root, or a
