@@ -106,8 +106,8 @@ define an instance.
   the binding all the same. A read an `is` test narrows records that test: at an instance
   it is the checker's then-arm decision (`isThenCase`) applied to the instance's type of the test's
   operand and the test substituted, so an enclosing test on the same place narrows first; its
-  storage there is the storage the binding's read has at the instance (`elabRepReadTy`, or the
-  storage entry's binding), else the storage substituted. A read with no
+  storage there is the binding's storage at the instance (the storage entry's binding, or the
+  initializer's, `compiler/emit_elab.vl:elabRepBindAt`), else the storage substituted. A read with no
   recorded test is narrowed at an instance where its own type there differs from its storage
   there: the template's storage substituted, or for a field or element read the template leaves
   open the slot of its object's read; an unwritten list's vacuous pass reads the list at its row
