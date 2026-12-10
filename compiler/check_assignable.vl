@@ -15,6 +15,7 @@ import {
 
 import { sparseGet } from "./sparse_table"
 import {
+  BND_ADOPT,
   BND_ARG,
   BND_ARRDEF,
   BND_BIN,
@@ -138,6 +139,7 @@ import {
   IV_DECL,
   IV_FSB,
   callBindAdd,
+  callBindDrop,
   callBindNamesAt,
   callBindRowOf,
   callBindTyOf,
@@ -258,6 +260,7 @@ import {
   cstrOwnerTop,
   cvNow,
   cvPick,
+  noteAdoptCstr,
   noteArgCstrAt,
   noteArgCstrCellAt,
   noteBinCstrAt,
@@ -489,12 +492,15 @@ import {
 import { recDropAdopt } from "./check_rec_drop"
 import { noteRefListView } from "./check_ref_list_view"
 import {
+  allocEntryOwn,
   argCstrFits,
   assignable,
   assignableOrOpen,
   bindGenFnRetUnionArm,
   bindGenWalk,
   constrainEmpty,
+  constrainEmptyUnwatch,
+  constrainEmptyWatch,
   fnValVoidCoerce,
   fvaHeldHoleFnDiffers,
   gnotDeadAtPin,
@@ -643,9 +649,6 @@ import {
   tyMentionsTyVarNamed,
   tyPathCycles,
   tyPathWith,
-  tyPinElem,
-  tyPinKey,
-  tyPinVal,
   tyReachesBrand,
   tyReachesEmptyHole,
   tyReachesUnion,
@@ -1565,10 +1568,11 @@ export const SS_ARG = 5
 export const SS_CTN = 6
 export const SS_RET = 7
 export const SS_LET = 8
-export const SS_BM = 9
-export const SS_MEM = 10
-export const SS_UFCS = 11
-export const SS_ALL = 4095
+export const SS_ADOPT = 9
+export const SS_BM = 10
+export const SS_MEM = 11
+export const SS_UFCS = 12
+export const SS_ALL = 8191
 
 // What one call's solve reads: the bindings (`rNames`/`rTys` for the declared return), the call,
 // the callee and its spelling, the hole arguments, the steps it takes (`kinds`, a mask over `SS_*`),
@@ -1647,6 +1651,11 @@ export function checkAssignableStateReset() {
   igcDone = Map()
   instAllocTablesReset()
   instArenaLen = 0
+  instCopyOpenCall = []
+  instCopyOpenName = []
+  instCopyOpenTy = []
+  adoptDisagree = Map()
+  adoptForwarded = Map()
   genValueDstTy = Map()
   ifaceSolveDepth = 0
   fvaAliasConflicted = []
@@ -1679,8 +1688,10 @@ export function instAllocBound(fn: i32, ix: i32, names: string[], tys: i32[]) {
   return 0
 }
 
-// Binds in call `ix`'s row each allocation entry its solve closed, onto `outN`/`outT` too, and in a
-// template frame each it leaves open, which is that frame's allocation (`instAllocsOf`) its key solves.
+// Answers onto `outN`/`outT` every allocation entry of call `ix`'s copies, and binds in its row each
+// its solve closed and, in a template frame, each it leaves open, which is that frame's allocation
+// (`instAllocsOf`) its key solves. A frame with no instance per binding binds an open one too,
+// which the program's end keeps only where it closes the copy (`instCopyOpenDrop`).
 export function instAllocSolvedNote(
   fn: i32,
   ix: i32,
@@ -1691,17 +1702,64 @@ export function instAllocSolvedNote(
   let i = 0
   const lifts = ikGeneric(curFnDeclIx)
   while i < fr.names.length {
-    if lifts || (!instCopyUnpinned(fr.tys[i]) && !tyHasHole(fr.tys[i])) {
+    const closed = !instCopyUnpinned(fr.tys[i]) && !tyHasHole(fr.tys[i])
+    // The callee's own allocation; a copy it composes from a call it makes keeps the row's rule
+    // above, a staged line (the inst page's gap).
+    // A copy two line-ups answer two ways, or one with an adoption the call's bindings leave open
+    // (in a template frame, once closed after handing it on), has no answer of the call's.
+    const c = fr.tys[i]
+    if (closed || !lifts) && adoptForwarded.has(c) {
+      adoptDisagree.set(c, true)
+    }
+    const dis = adoptDisagree.has(c)
+    const own = allocEntryOwn(fr.names[i]) && !dis
+    if !dis && (lifts || closed || own) {
       outN.push(fr.names[i])
       outT.push(fr.tys[i])
+    }
+    if dis {
+      // Neither answered nor bound: every reader takes the template's type.
+    } else if lifts || closed {
       if elabCapLive() {
         if elabCapOn { elabCallBindSet(ix, fr.names[i], fr.tys[i]) }
       } else if !inferQuiet {
         callBindAdd(ix, fr.names[i], fr.tys[i])
       }
+    } else if own
+      && !elabCapLive()
+      && !inferQuiet
+      && callBindTyOf(ix, fr.names[i]) < 0 {
+      callBindAdd(ix, fr.names[i], fr.tys[i])
+      instCopyOpenCall.push(ix)
+      instCopyOpenName.push(fr.names[i])
+      instCopyOpenTy.push(fr.tys[i])
     }
     i = i + 1
   }
+  return 0
+}
+
+// The entries a frame with no instance per binding bound to a copy open at its call, as (call,
+// entry, copy).
+let instCopyOpenCall: i32[] = []
+let instCopyOpenName: string[] = []
+let instCopyOpenTy: i32[] = []
+
+// At the program's end, after every default: unbinds each such entry whose copy is still open, or
+// that has no answer of the call's (`adoptDisagree`), so the instance reads the template's type.
+// A copy the call's solve, its replayed adoptions (`adoptRule`) or the default closed stays bound.
+export function instCopyOpenDrop() {
+  let i = 0
+  while i < instCopyOpenCall.length {
+    const c = instCopyOpenTy[i]
+    if instCopyUnpinned(c) || tyHasHole(c) || adoptDisagree.has(c) {
+      callBindDrop(instCopyOpenCall[i], instCopyOpenName[i])
+    }
+    i = i + 1
+  }
+  instCopyOpenCall = []
+  instCopyOpenName = []
+  instCopyOpenTy = []
   return 0
 }
 
@@ -1746,7 +1804,7 @@ export function instAllocSolvedAt(
   // Only the steps that pin an allocation copy (`instAllocPinFrom`): a write, a builtin method's
   // argument and a call's argument. Only the copies minted here may be pinned; a replay that
   // writes an older type undoes the holes it wrote and binds none.
-  at.kinds = (1 << SS_ARG) | (1 << SS_LET) | (1 << SS_BM)
+  at.kinds = (1 << SS_ARG) | (1 << SS_LET) | (1 << SS_BM) | (1 << SS_ADOPT)
   const ep = tyHoleJournalBegin()
   const q = quietEnter()
   ifaceSolveDepth = ifaceSolveDepth + 1
@@ -1894,26 +1952,68 @@ function instCopyUnpinned(c: i32): boolean {
   return t is TyArray && instSlotPerKey(tyElemOf(t))
 }
 
-// Pins call copy `lg` (`instAllocBound`) from closed destination `lw` a body delivery (a write, a
-// builtin method's argument, a call's argument) hands it to: that is the allocation's type here.
-// A pre-pass pins none: the copy it minted is the one the real pass solves.
+// Pins the call copies `lg` holds (`instAllocBound`) from closed destination `lw` a body delivery
+// or join hands it to, by the template's own line-up (`constrainEmpty`): that is the allocation's
+// type here. Only a source whose every open slot is a fresh copy is lined up, and a pre-pass pins none.
 function instAllocPinFrom(lg: i32, lw: i32) {
   if inferQuiet
-    || !instFreshCopies.has(lg)
     || lw < 0
     || lw >= T.tys.length
-    || tyHasHole(lw) {
+    || tyHasHole(lw)
+    || tyReachesEmptyHole(lw)
+    || instCopiesOnlyOpen(lg, []) != 1 {
     return 0
   }
-  const g = tyAt(lg)
-  const w = tyAt(lw)
-  if g is TyArray && w is TyArray && tyElemOpen(g) && !tyElemOpen(w) {
-    tyPinElem(g, tyElemOf(w))
-  } else if g is TyMap && w is TyMap && g.mSet == w.mSet {
-    if tyKeyOpen(g) && !tyKeyOpen(w) { tyPinKey(g, tyKeyOf(w)) }
-    if tyValOpen(g) && !tyValOpen(w) { tyPinVal(g, tyValOf(w)) }
-  }
+  constrainEmptyWatch(instFreshCopies)
+  constrainEmpty(lg, lw)
+  for c in constrainEmptyUnwatch() { adoptDisagree.set(c, true) }
   return 0
+}
+
+// Adds to `out` each fresh call copy type `t` reaches; `seen` holds the rows already walked.
+function instCopiesInto(t: i32, out: Map<i32, boolean>, seen: i32[]) {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return 0 }
+  seen.push(t)
+  if instFreshCopies.has(t) {
+    out.set(t, true)
+    return 0
+  }
+  const ch: i32[] = []
+  tyChildrenOf(t, ch)
+  for c in ch { instCopiesInto(c, out, seen) }
+  return 0
+}
+
+// 1 when every open container slot type `t` reaches is a fresh call copy and it reaches one, 0
+// when it reaches none, -1 when it reaches an open slot no copy holds; `seen` holds the rows
+// already walked.
+function instCopiesOnlyOpen(t: i32, seen: i32[]): i32 {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return 0 }
+  seen.push(t)
+  if instFreshCopies.has(t) { return 1 }
+  const r = tyAt(t)
+  const ch: i32[] = []
+  if r is TyArray {
+    if tyElemOpen(r) { return -1 }
+    ch.push(tyElemOf(r))
+  } else if r is TyMap {
+    if tyKeyOpen(r) || tyValOpen(r) { return -1 }
+    ch.push(tyKeyOf(r))
+    ch.push(tyValOf(r))
+  } else if r is TyNullable {
+    ch.push(r.nInner)
+  } else if r is TyUnion {
+    for m in r.uMembers { ch.push(m) }
+  } else if r is TyObj {
+    for f in r.objFieldTypes { ch.push(f) }
+  }
+  let out = 0
+  for c in ch {
+    const k = instCopiesOnlyOpen(c, seen)
+    if k < 0 { return -1 }
+    if k > 0 { out = 1 }
+  }
+  return out
 }
 
 function instFreshOf(fn: i32, ix: i32): InstFresh {
@@ -1999,7 +2099,9 @@ function instTplClosedCopy(ix: i32, nm: string): i32 {
   const t = instFreshByCall.get(i32ToStr(ix)) ?? null
   if t == null { return -1 }
   const j = strListIndexOf(t.names, nm)
-  if j < 0 || instCopyUnpinned(t.tys[j]) { return -1 }
+  if j < 0 || instCopyUnpinned(t.tys[j]) || adoptDisagree.has(t.tys[j]) {
+    return -1
+  }
   const c = substTyDeep(t.tys[j], tpEnvNames, tpEnvTys)
   if c < 0 || instCopyUnpinned(c) || tyHasHole(c) || tyHasTyVar(c) { return -1 }
   return c
@@ -2278,6 +2380,7 @@ function ruleKindOfStep(st: i32): i32 {
   if st == SS_CTN { return BND_CTN }
   if st == SS_MEM { return BND_MEM }
   if st == SS_UFCS { return BND_UFCS }
+  if st == SS_ADOPT { return BND_ADOPT }
   return -1
 }
 
@@ -2362,6 +2465,7 @@ function solveRule(at: SolveAt, k: i32, ci: i32, told0: i32[]): i32 {
     substCtxLeave(w, c)
     return 0
   }
+  if k == BND_ADOPT { return adoptRule(at, row) }
   if k == BND_LET {
     const c = atSelfCtx(at, at.selfOwner)
     const w = substCtxEnter(c)
@@ -4651,6 +4755,36 @@ function rowLetAnnotated(site: i32): boolean {
   if d < 0 || d >= P.nodes.length { return false }
   const n = nodeAt(d)
   return n is LetDecl && n.letType >= 0
+}
+
+// The call copies the line-up reached closed at another answer (`instAllocPinFrom`), or that a
+// template frame closed after handing on an adoption of them still open (`adoptRule`): the call
+// has no one answer for them.
+let adoptDisagree: Map<i32, boolean> = Map()
+// The call copies a template frame handed on an open adoption of (`adoptRule`).
+let adoptForwarded: Map<i32, boolean> = Map()
+
+// The rule for one `BND_ADOPT` bound `row`: the call's copy of the empty container takes the
+// destination the template's join or delivery gave it, at the call's bindings. The template's
+// own check judged the adoption, so this raises nothing.
+function adoptRule(at: SolveAt, row: Bound): i32 {
+  if !cstrOwnedBy(row.fn, at.callee) { return 0 }
+  const g = substTyDeep(row.on, at.bNames, at.bTys)
+  const w = substTyDeep(row.a, at.bNames, at.bTys)
+  instAllocPinFrom(g, w)
+  // A destination the call's bindings leave open answers the copy later, maybe another way.
+  if !inferQuiet && w >= 0 && (tyHasHole(w) || tyReachesEmptyHole(w)) {
+    instCopiesInto(g, adoptForwarded, [])
+  }
+  // Inside a template frame the call's bindings may leave both sides open: the adoption is the
+  // frame's own then, which each of its calls replays (`noteAdoptCstr`).
+  if !inferQuiet
+    && !stampsHeld
+    && monoRecheckDepth == 0
+    && (tyReachesEmptyHole(g) || tyHasHole(g)) {
+    noteAdoptCstr(g, w, row.site)
+  }
+  return 0
 }
 
 // The binding rule for one `BND_LET` bound `row` (row `ci` of its kind) of `calleeFn`: a value the
