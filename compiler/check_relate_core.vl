@@ -217,6 +217,7 @@ import {
   chPendHint,
   chPendNodes,
   chPendTys,
+  hdOwnArrow,
   ihPendFn,
   ihPendGiven,
   ihPendHoles,
@@ -314,6 +315,7 @@ import {
   hdField,
   hdInner,
   hdKind,
+  hdKindIs,
   hdLinkOfNamed,
   hdRootTy,
   hdRowOf,
@@ -7286,7 +7288,10 @@ function holeCallNodeTy(
     if mt >= 0 { return mt }
   }
   const t = substTyDeep(nodeTyOf(ix), vNames, vTys)
-  if t < 0 || tyHasTyVar(t) || tyIsDeferredJoin(t) { return -1 }
+  if t < 0 || tyHasTyVar(t) || tyIsDeferredJoin(t) {
+    // A literal whose width the callee being solved here decides binds it at its own type.
+    return if hdKindIs(nodeTyOf(ix), HD_LITW) { numLitOwnTy(ix) } else { -1 }
+  }
   return t
 }
 
@@ -10544,6 +10549,14 @@ function holeCallBindsAt(
   return true
 }
 
+// Whether `h` is a parameter (`HD_PARAM`) of a hole callee the binding pins at a function type.
+function paramOfPinnedFn(h: i32, bNames: string[], bTys: i32[]): boolean {
+  const r = hdRowOf(h)
+  if r < 0 || hdKind[r] != HD_PARAM { return false }
+  const f = substHoleTy(hdBase[r], bNames, bTys)
+  return f >= 0 && tyAt(f) is TyFunc
+}
+
 // The argument arrow of hole call `c`'s `HD_RET` row, -1 when it has none.
 function holeCallShapeOf(c: i32): i32 {
   if c < 0 || c >= P.nodes.length { return -1 }
@@ -11593,7 +11606,7 @@ function pinHasMemberOf(pin: i32, alt: i32): boolean {
 // itself a hole call's result moves with its own call's arrow (`h(x)(x)`).
 function holeCallShapeMoved(row: i32, bNames: string[], bTys: i32[]): i32 {
   if row < 0 || row >= hdBase.length { return -1 }
-  const a = hdInner[row]
+  const a = hdOwnArrow(hdInner[row], hdBase[row])
   if a < 0 { return -1 }
   const br = hdRowOf(hdBase[row])
   const mb = if br >= 0 && hdKind[br] == HD_RET && hdInner[br] >= 0 { holeCallShapeMoved(br, bNames, bTys) } else { -1 }
@@ -11948,7 +11961,12 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
   if kind == HD_LITW {
     const lPin = substHoleTy(hdBase[row], bNames, bTys)
     if lPin < 0 { return -1 }
-    if tyIsHole(lPin) { return rebaseHoleUnder(row, lPin, bNames, bTys) }
+    if tyIsHole(lPin) {
+      // A pinned function's parameter still a hole is bound by this argument, so the literal
+      // keeps its own type there, as a direct call of that function builds it.
+      if paramOfPinnedFn(hdBase[row], bNames, bTys) { return hdInner[row] }
+      return rebaseHoleUnder(row, lPin, bNames, bTys)
+    }
     const lw = numLitWidthAtPin(hdField[row], hdAlt[row], lPin)
     return if lw >= 0 { lw } else { hdInner[row] }
   }

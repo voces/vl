@@ -59,6 +59,7 @@ import {
   TyUnion,
   TyVar,
   demangleMsg,
+  mkFuncTy,
   primNameStr,
   tyAt,
   tyEqSameHoles,
@@ -103,6 +104,7 @@ import {
   hdKind,
   hdRetMinted,
   hdRetShapes,
+  hdRowOf,
   hdRowOfTy,
   hdTyNameNote,
 } from "./check_hole_pins"
@@ -603,8 +605,31 @@ export function hdMint(
   if base < 0 { return -1 }
   const bt = tyAt(base)
   if !(bt is TyVar) { return -1 }
-  const nm = hdRenderName(kind, field, inner, alt, adopts, bt.tvName)
+  const shape = if kind == HD_RET { hdOwnArrow(inner, base) } else { inner }
+  const nm = hdRenderName(kind, field, shape, alt, adopts, bt.tvName)
   return hdMintNamed(kind, field, inner, alt, adopts, base, nm)
+}
+
+// Arrow `inner` of a call of hole `callee`, each argument whose width is decided at that callee's
+// own parameter (`HD_LITW` over its `HD_PARAM`) read at the literal's own type: the callee's
+// binding decides that width, so it makes no shape of its own. `inner` itself where none is.
+export function hdOwnArrow(inner: i32, callee: i32): i32 {
+  if inner < 0 || inner >= T.tys.length { return inner }
+  const f = tyAt(inner)
+  if !(f is TyFunc) { return inner }
+  const ps: i32[] = []
+  let moved = false
+  for p in f.fnParamTypes {
+    const r = hdRowOf(p)
+    const pr = if r >= 0 && hdKind[r] == HD_LITW { hdRowOf(hdBase[r]) } else { -1 }
+    if pr >= 0 && hdKind[pr] == HD_PARAM && hdBase[pr] == callee {
+      ps.push(hdInner[r])
+      moved = true
+    } else {
+      ps.push(p)
+    }
+  }
+  return if moved { mkFuncTy(ps, f.fnRet) } else { inner }
 }
 
 // Derivation `kind` with fact `alt` off hole `base`, named `pre` before `base`'s name: a hole
