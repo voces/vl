@@ -178,9 +178,15 @@ calls the walk all recorded; the gaps, each removed by the step named:
   type in its unit's frame; a member created in a keyed instance whose template type is open there
   takes its own entry. The instance-signature read is staged: it closes when the producer reads the
   creation's built type, which the walk does not record yet.
-- The call's own signature is the key only where the set's results split (`callKeyedOwn`), and,
-  after `cloCallSigKey`'s earlier arms decline, where its callee is typed an open function; every
-  other call keeps a callee-typed key. Keying every call at its own signature would move calls
+- The call's own signature is the key only where the set's results split (`callKeyedOwn`); every
+  other call keeps a callee-typed key. `cloCallSigKey`'s late open-callee arm also answers the own
+  signature, but its key is neither interned at collection nor recorded by the walk, so it answers
+  only where that key is interned for another reason, and its class demands nothing (the guard
+  below); an open callee an earlier arm keys at the template's signature inside an instance meets
+  a member at another signature. Both join `callKeyedOwn` with FNREP R4.
+- `compiler/wasmEmit.vl:callRefPlainArgsTail` and `callRefSplitKind` still read the instance's
+  split facts (`closureCallSetSplits`, `callInstSplitUntagged`) and decline a call `callKeyedOwn`
+  already keys at its own signature; deferring to `callKeyedOwn` removes that refusal. Keying every call at its own signature would move calls
   whose callee's key reads storage a type does not name (a bundle parameter's record token) or a
   frame the builder leaves open; it closes with FNREP R4, when a callee's type is its instance's.
 - `compiler/fnrep_state.vl:fnrepConvSet` keeps one entry per slot and key, the first class's: two
