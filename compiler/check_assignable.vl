@@ -118,6 +118,7 @@ import {
   mkUnary,
   nodeAt,
   nodeChildren,
+  nodeChildrenPush,
   nodeContains,
   nodeSpineChildren,
   spreadArgOf,
@@ -1599,6 +1600,7 @@ export function ifaceSolveAt(at: SolveAt, from: i32, to: i32) {
   instAllocBound(at.callee, at.ix, at.bNames, at.bTys)
   ifaceSolveDepth = ifaceSolveDepth + 1
   ifaceSolveSteps(at, from, to)
+  instAllocAdoptPins(at.callee, at.ix, at.bNames, at.bTys)
   ifaceSolveDepth = ifaceSolveDepth - 1
   return 0
 }
@@ -1689,9 +1691,8 @@ export function instAllocSolvedNote(
 ) {
   const fr = instFreshOf(fn, ix)
   let i = 0
-  const lifts = ikGeneric(curFnDeclIx)
   while i < fr.names.length {
-    if lifts || (!instCopyUnpinned(fr.tys[i]) && !tyHasHole(fr.tys[i])) {
+    {
       outN.push(fr.names[i])
       outT.push(fr.tys[i])
       if elabCapLive() {
@@ -1892,6 +1893,71 @@ function instCopyUnpinned(c: i32): boolean {
     return instSlotPerKey(tyKeyOf(t)) || instSlotPerKey(tyValOf(t))
   }
   return t is TyArray && instSlotPerKey(tyElemOf(t))
+}
+
+// The `??` nodes function `fn`'s own body holds whose default is an empty `[]`, `Map()` or
+// `Set()`, a nested declaration's left out; found once per function and program.
+let coalAllocSites: Map<i32, i32[]> = Map()
+let coalAllocLen = -1
+
+function coalAllocSitesOf(fn: i32): i32[] {
+  if coalAllocLen != P.nodes.length {
+    coalAllocSites = Map()
+    coalAllocLen = P.nodes.length
+  }
+  const had = coalAllocSites.get(fn) ?? null
+  if had != null { return had }
+  const out: i32[] = []
+  const fd = nodeAt(fn)
+  const stack: i32[] = []
+  if fd is FuncDecl && fd.fnBody >= 0 { stack.push(fd.fnBody) }
+  while stack.length > 0 {
+    const x = stack.pop() ?? -1
+    if x >= 0 && x < P.nodes.length {
+      const n = nodeAt(x)
+      if n is BinExpr
+        && n.binOp == "??"
+        && emptyContainerLit(parenPeelIx(n.binRight)) {
+        out.push(x)
+      }
+      if !(n is FuncDecl) { nodeChildrenPush(x, stack) }
+    }
+  }
+  coalAllocSites.set(fn, out)
+  return out
+}
+
+function emptyContainerLit(x: i32): boolean {
+  if x < 0 || x >= P.nodes.length { return false }
+  const n = nodeAt(x)
+  if n is ArrayLit { return n.arrElems.length == 0 }
+  if !(n is Call) || n.callArgs.length > 0 { return false }
+  const f = nodeAt(n.callFn)
+  return f is Ident && (f.identName == "Map" || f.identName == "Set")
+}
+
+// Pins call `ix`'s copy of each empty literal a `??` in `fn`'s frame defaults to, from the
+// operand it defaults, read under the call's bindings `bNames`/`bTys`: the literal takes its
+// context's element (T6.1), which the template's hole leaves open.
+function instAllocAdoptPins(fn: i32, ix: i32, bNames: string[], bTys: i32[]) {
+  if fn < 0 || fn >= P.nodes.length { return 0 }
+  const sites = coalAllocSitesOf(fn)
+  if sites.length == 0 { return 0 }
+  const fr = instFreshOf(fn, ix)
+  for s in sites {
+    const n = nodeAt(s)
+    if n is BinExpr {
+      const j = strListIndexOf(
+        fr.names,
+        "$al." + i32ToStr(parenPeelIx(n.binRight)),
+      )
+      if j >= 0 {
+        const bt = substTyDeep(nodeTyIxOf(n.binLeft), bNames, bTys)
+        instAllocPinFrom(fr.tys[j], nonNullTy(bt))
+      }
+    }
+  }
+  return 0
 }
 
 // Pins call copy `lg` (`instAllocBound`) from closed destination `lw` a body delivery (a write, a
