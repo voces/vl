@@ -587,10 +587,8 @@ function psStmt(s: i32, inst: i32, cur: i32): i32 {
   if s < 0 { return -1 }
   const n = nodeAt(s)
   if n is LetDecl {
-    // An annotated binding's type, not its initialiser's, decides the container's storage.
-    if n.letType >= 0 && n.letInit >= 0 {
-      psAnnotInit[parenPeelIx(n.letInit)] = true
-    }
+    // An annotated binding's type, not a pin, decides the storage of the containers it holds.
+    if n.letType >= 0 { psAnnotPlace.push(psPlace(PS_BIND, s, psDeclInst(s, inst))) }
     const v = if n.letInit >= 0 { psVal(n.letInit, inst, cur) } else { -1 }
     // The binding's place is made by its first tracked move, read or write.
     psMoveTo(PS_BIND, s, psDeclInst(s, inst), v)
@@ -1306,8 +1304,9 @@ function psBuild() {
   psAccNode = []
   psXmAcc = []
   psXmSlot = []
+  psXmObj = []
+  psAnnotPlace = []
   psObjWritten = Map()
-  psAnnotInit = Map()
   psSlots = Map()
   psObjSlots = Map()
   psObjEscaped = Map()
@@ -1596,11 +1595,9 @@ function psReach(a: i32, k: i64, ws: string[]) {
   // A write from another module into a container is judged against the slot's own set, never
   // moved into it: an export's type comes from its own module (M7.1).
   if psAccNode[a] >= 0 && ufcsModOfNode(psAccNode[a]) != ufcsModOfNode(o) {
-    // Into a container whose type its binding writes, the write is checked against that type.
-    if !(psAnnotInit[o] ?? false) {
-      psXmAcc.push(a)
-      psXmSlot.push(q)
-    }
+    psXmAcc.push(a)
+    psXmSlot.push(q)
+    psXmObj.push(o)
     return 0
   }
   psEdge(psAccAt[a], q)
@@ -1640,6 +1637,7 @@ function psObjWrittenBuild() {
 // The writes from another module into a container's slot (`psReach`), judged by `psImportWrites`.
 let psXmAcc: i32[] = []
 let psXmSlot: i32[] = []
+let psXmObj: i32[] = []
 
 // Call `c` reached by key `k`: a walked function takes the arguments into its parameters and
 // returns into the call's value; an opaque or open one returns an opaque value and is handed the
@@ -1929,6 +1927,7 @@ export function placeSigJudgeSets(): i32 {
   let wrote = 0
   let revBuilt = false
   psObjWrittenBuild()
+  psWrittenTyBuild()
   const lits: i32[] = []
   const litPaths: string[] = []
   const litSets: i32[][] = []
@@ -1984,10 +1983,11 @@ export function placeSigJudgeSets(): i32 {
   psPinShared(lits, litPaths, litSets)
   let li = 0
   while li < lits.length {
-    // An annotated binding's initialiser is stored at the annotation's type.
-    if !(psAnnotInit[lits[li]] ?? false)
+    // A container whose type a declaration writes is stored at that type.
+    if !(psWrittenTy[lits[li]] ?? false)
       && setPinPutAt(lits[li], litPaths[li], litSets[li]) {
       wrote = wrote + 1
+      psMovedAt = lits[li]
     }
     li = li + 1
   }
@@ -2020,6 +2020,11 @@ function psImportWrites() {
   let i = 0
   while i < psXmAcc.length {
     const a = psXmAcc[i]
+    // Into a container whose type a declaration writes, the checker checks the write against it.
+    if psWrittenTy[psXmObj[i]] ?? false {
+      i = i + 1
+      continue
+    }
     const have: i32[] = []
     for m in setOf(psXmSlot[i]) {
       if m >= 0 && nodeAt(m) is FuncDecl { have.push(m) }
@@ -2200,8 +2205,31 @@ function psJoinCallee(cx: i32): boolean {
     || n is MatchExpr
 }
 
-// The initialisers of annotated bindings, by node: stored at the annotation's type, not a pin's.
-let psAnnotInit: {[i32]: boolean} = Map()
+// The places of annotated bindings, and the containers whose type a declaration writes (each
+// reaching such a place, or a slot of such a container): stored at that type, not a pin's, and an
+// importer's write into one is checked against it (M7.1).
+let psAnnotPlace: i32[] = []
+let psWrittenTy: {[i32]: boolean} = Map()
+
+function psWrittenTyBuild() {
+  psWrittenTy = Map()
+  const todo: i64[] = []
+  const seen: {[i64]: boolean} = Map()
+  for p in psAnnotPlace {
+    for k in psSet[p] ?? [] { todo.push(k) }
+  }
+  while todo.length > 0 {
+    const k = todo.pop() ?? PS_OPAQUE_KEY
+    if k != PS_OPAQUE_KEY && !psKeyIsFn(k) && !(seen[k] ?? false) {
+      seen[k] = true
+      psWrittenTy[psKeyDecl(k)] = true
+      for q in psObjSlots[k] ?? [] {
+        for k2 in psSet[q] ?? [] { todo.push(k2) }
+      }
+    }
+  }
+  return 0
+}
 
 // Gives each container that shares a place with a pinned one the pins of every container in its
 // class, the classes joined over every place's set.

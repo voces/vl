@@ -187,8 +187,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
    callee's pin widened the pass's set; elsewhere the containers' types already hold the read's
    set. That choice between `setOf` and the binding's own write scan, and the callee rungs' below,
    go when the write scan's co-producers (`cwSlotWrittenValues`, the `holeSlot*` lifts) are
-   deleted. An annotated binding's initialiser is stored at the annotation's type and takes no
-   pin. Where an aliased write reaches a callee's container, the elaboration's callee rungs
+   deleted. A container whose type a declaration writes (`psWrittenTy`, below) is stored at that
+   type and takes no pin. Where an aliased write reaches a callee's container, the elaboration's callee rungs
    (`compiler/elab_reads.vl:elabReadFns`) read the pin, not the literal's element. An open callee
    is keyed at its call's own signature, where each member is instanced, only where the set
    decision found no split and the call's result is no union or nullable
@@ -204,7 +204,9 @@ producer, because a type-fitting set beside it for effects would be a second pro
    (`psArgMisfits`, T9.14's one owner); a set of one is the call's own callee, which the
    instance's re-check judges with the call's contextual types. A write from another module into
    a container is not moved into its slot: it is judged against that slot's own set
-   (`psImportWrites`, M7.1). Gaps: a list or record held in a literal and written through an
+   (`psImportWrites`, M7.1), except in a container whose type a declaration writes (one reaching
+   an annotated binding's place, or a slot of such a container, `psWrittenTy`), where the checker
+   checks the write against that type. Gaps: a list or record held in a literal and written through an
    alias is pinned at its path, but its set, whose members' results split, is left untagged, so
    the call refuses at emit (the set decision's tag rule, FNREP); a write an open
    instance makes reaches an opaque receiver, so it is neither judged nor pinned; the call result
