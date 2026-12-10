@@ -106,13 +106,17 @@ define an instance.
   holds it in) is the template's variable for its own type: a read of it is the meet of that
   binding and the read's narrowing. A read through an element or a field of such a read, or of
   a narrowed read (a one-variable `for`'s variable included), is that slot of the read at the
-  instance, met with the read's own template type, so a field of a narrowed read follows the record
-  the instance holds; a read that is a union has at each slot the union of its members' slots. A
+  instance, met with the read's own template type: the instance's slot wherever each of its values
+  is a value of that type, at any depth (a scalar only at its own type, whose representation is
+  its own), so a field of a narrowed read follows the record the instance holds. An un-annotated
+  binding is stored at its initializer's read at the instance where that is met alike, as the
+  instance's check types it. A read that is a union has at each slot the union of its members' slots. A
   capture's template type is not the binding's: a read inside a capturing function is decided by
   the binding all the same. A read an `is` test narrows records that test: at an instance
   it is the checker's then-arm decision (`isThenCase`) applied to the instance's type of the test's
   operand and the test substituted, so an enclosing test on the same place narrows first; its
-  storage there is the storage substituted (or the storage entry's binding). A read with no
+  storage there is the binding's storage at the instance (the storage entry's binding, or the
+  initializer's, `compiler/emit_elab.vl:elabRepBindAt`), else the storage substituted. A read with no
   recorded test is narrowed at an instance where its own type there differs from its storage
   there: the template's storage substituted, or for a field or element read the template leaves
   open the slot of its object's read; an unwritten list's vacuous pass reads the list at its row
@@ -587,13 +591,22 @@ instance's (legacy below); its open work list is
   (`compiler/emit_elab.vl:elabRecordDecides`, `compiler/emit_ty_canon.vl:nodeTyInOf` through
   `compiler/inst_tpl_answers.vl:tplTyAnswers`,
   `compiler/emit_classify.vl:readTypeVerdictGo`); where the instance recorded none, or a pass
-  retyped the node since, the read takes substitution as master's reader takes the column. A reader
-  of the template's stamp or column that bypasses `nodeRepTyAt` and `nodeTyAt` (`nodeRepTyIxOf`,
-  `nodeTyIxOf`, `fnInferredRetTy`) still reads the template there. A name read's narrowing there
-  is likewise its record against its binding's (`compiler/emit_elab.vl:elabNarrowByDeclIn`); a
-  field read there takes the term while its type takes the record. Removed when a test decided per
-  instance records its then-face as a term (`narrowedTestOf`) for the binding's reads, evaluated by
-  `isThenCase` at the instance as `elabIsReadAt` is.
+  retyped the node since, the read takes substitution as master's reader takes the column. A
+  hole function's frame read in mono's clone (`compiler/inst_ty.vl:instTyIn`) is the clone's
+  re-check of the body. A reader of the template's stamp or column that bypasses `nodeRepTyAt` and
+  `nodeTyAt` (`nodeRepTyIxOf`, `nodeTyIxOf`, `fnInferredRetTy`) still reads the template there. A
+  name read's narrowing there is its record against its binding's
+  (`compiler/emit_elab.vl:elabNarrowByDeclIn`), which a record `as?` or `as!` over an open operand
+  also needs: its value-fit rewrite (`compiler/check_operators.vl:castFitAt`) is decided by the
+  instance's re-check alone, and records no term. A record `is` on a hole records its then-face as
+  the read's test, so the term is in place; the record is still read because a read at the
+  instance's slot is delivered unconverted into a place typed at the template's union. Removed
+  when delivery converts a read from the slot it is built at, and the cast's rewrite records its
+  test as the `is` does; the clone's read with the clone.
+- A narrowed read of an un-annotated binding stored at its initializer's slot is typed at the
+  template's narrowing, not met with that slot as a storage entry's binding is (`elabRepBindAt`'s
+  `gen`); its `is` storage is the slot, so an arm the slot excludes is refused (`narrowed read`).
+  Removed with the delivery step above.
 - A name read the template records as unnarrowed, which a pass then minted or retyped narrower
   than its binding (a union rewrite's receiver read in mono's clone of a declared generic), is
   narrowed at an instance where its type there differs from its binding's
