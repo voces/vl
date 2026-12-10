@@ -84,14 +84,12 @@ define an instance.
   forwarder) solves each entry its bindings lack at those bindings, as a call solves its copies
   (`compiler/inst_built_row.vl:instKeyAllocs`). A template type holding an allocation is no
   instance's answer, as one holding a type variable is not (`tplTyAnswers`): it is read at the key.
-- **An instance's calls are keyed by their own check at the key.** The re-check is not what finds
-  an instance's call keys. Each outermost call of the body, outside an arm dead at the key, is
-  checked on its own, and each read of a binding the key's chain declares answers that binding's
-  type at its declaring frame's key (`elabTplTyAtIn`) without being walked. A nested function
-  holding a call is checked whole only where it is open; a closed one's calls are units of the
-  frame. Those checks write the call rows the key's instances are minted from
-  (`compiler/inst_frame_keys.vl:instFrameCheck`), so a key is a function of the template and the
-  key, whatever order the body is walked in.
+- **An instance's calls are keyed by their own check at the key.** A call's row at key `k` is
+  the call check's at `k`, with every read of a binding on `k`'s chain answered at its declaring
+  frame's key (`elabTplTyAtIn`) without being walked; no unit reads another unit's check or the
+  body re-check (`compiler/inst_frame_keys.vl:instFrameCheck`). A unit is each outermost call
+  outside an arm dead at the key, and each open nested function holding a call, checked whole; a
+  closed nested function's calls are units of the frame.
 - **A union under substitution.** A union's join mark is written only by the join that formed
   it and records that join's rule (1 re-folds its members at each instance, 2 keeps them apart);
   a union no join formed, a declared type or its substitution, carries none. Substitution re-joins
@@ -469,9 +467,10 @@ frame holds, at the template's type or at another call's solution (except a copy
 as having no one answer, Status and gaps); a value boxed at an instance
 into a union other than the one its destination or join holds there; a literal built at the arm
 or destination the template's adoption chose where the instance's destination chooses another;
-and a call reaching an
+a call reaching an
 instance whose body does not check at its key running an unnamed `unreachable` instead of
-stopping on a message naming the instance.
+stopping on a message naming the instance; and an instance's call keyed at a binding another
+statement's check or the body walk's flow supplied, not the template at the key.
 
 ## Status and gaps
 
@@ -739,17 +738,19 @@ instance's (legacy below); its open work list is
   instance's key carries its encloser's bindings, and
   a declared generic's default key is the program's as a hole function's is.
 - An instance's frame check (`instFrameCheck`) still leans on the body re-check, which runs before
-  it in the same bracket (staged). A local the frame itself declares, a loop variable included, reads
-  the re-check's type for it, because the frame's later flow fixes it (a push into a list a hole
-  function returned). A call row still open after the frame's checks takes the re-check's row for
-  that call, the hole only the re-check links through a call's result (the `HD_RET` class
-  `elabRetHoleRecGate` reads). A read of a function value reads it too, because the key-only read
-  answers the type and not which function is held. Diagnostics are the re-check's: a call checked
-  away from its statement sees none of the flow in force there. The re-check's node records stay
-  the frame's record, and its dead arms are the liveness (`elabDeadKs`). Each is removed when the
-  body re-check is deleted (INST BANK, final step), whose condition-unit producer decides liveness
-  and whose flow producer types those locals; the function-value read, when the reader carries
-  which function a value holds.
+  it in the same bracket. The units run in the checker state the re-check left (its pins and
+  adoptions). A local the frame or a closed function nested in it declares, a loop variable
+  included, reads the re-check's type, because the frame's later flow fixes it (a push into a list
+  a hole function returned). Diagnostics are the re-check's: a call checked away from its statement
+  sees none of the flow in force there. The re-check's node records stay the frame's record, and
+  its dead arms are the liveness (`elabDeadKs`). Each is removed when the body re-check is deleted
+  (INST BANK, final step), whose condition-unit producer decides liveness and whose flow producer
+  types those locals. A call whose result is a hole derived from its own result (`HD_RET`,
+  `elabRetHoleRecGate`) and whose row is still open takes the re-check's row: its argument's copy
+  is pinned only by a later use of the result. Removed when the unit's call reads the call's copy at
+  the key (`instTplClosedCopy`), not a fresh one, before the re-check is deleted. A read of a
+  function value takes the re-check's type, because the key-only read answers the type and not
+  which function is held; removed when the reader carries which function a value holds.
 - Legacy (master): the elaboration re-checks each instance's body and the reader prefers its
   record (`compiler/emit_elab.vl:elabNodeTy`); removed by INST I3, whose reader is on the
   integration branch. A literal's width is the template's under substitution, a derived hole
