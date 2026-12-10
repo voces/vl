@@ -715,8 +715,8 @@ the first `g` above prints.
 
 > Status: a set of un-annotated functions one of which returns a nullable is refused at build
 > (D19064). A call followed by a write into its set of a function with a wider
-> result is refused ("write the lambda before this call"); which later writes a call counts is
-> open-rulings.md `set-call-before-later-lambda`.
+> result is refused ("write the lambda before this call"), though
+> [functions.md §T9.14](functions.md#t9-14) counts it (D18931).
 
 > Why: No annotation should be required, and two typed values keep apart because each carries a type
 > an annotation chose; a literal that does not fit chose only its kind, so the join meets it where

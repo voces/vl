@@ -1163,18 +1163,16 @@ rule accepts. Counting a write through every container a value may name refuses 
 whose extra function never runs at the call, as the second and third examples are; a more precise
 set would accept them, but it would also narrow the type of calls in programs accepted today.
 
-> Status: a call whose functions return different numeric types joins them by widening, not as a
-> union: a call through `[inc, half]` at `n: i32`, divided by `2`, divides in `f64` (D18858). A function written into the set
-> after the call, whose result is wider than the call's type from the functions before it, is
-> refused at the call ("write the lambda before this call", D18931). A write through a binding
-> re-pointed at the list after it is not counted: after `gs = fs; gs[0] = dbl`, a call through
-> `fs` at its first element still runs `inc` (D18859).
+> Status: a function written into the set after the call, whose result is wider than the call's
+> type from the functions before it, is refused at the call ("write the lambda before this call",
+> D18931). A write through a binding re-pointed at the list after it is not counted: after
+> `gs = fs; gs[0] = dbl`, a call through `fs` at its first element still runs `inc` (D18859).
 
 > Why: A call's type is part of what the program means, so it is decided at check from the
 > functions that may run there, not from the declarations that happen to fit its type, which an
 > unrelated function could change, and not from the order the program writes them in, which would
 > make moving a line change whether a program compiles (the coordinator ruled this order-free
-> reading, open-rulings §set-call-before-later-lambda). Counting a write through any alias of a
+> reading, 2026-12-07). Counting a write through any alias of a
 > container makes the set order-free; the price is precision where a binding is re-pointed after a
 > write, never a function left out. TypeScript types a call through a union of function types at
 > the union of their results, but from the declared type; no reference language widens a call's

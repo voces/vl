@@ -829,10 +829,6 @@ additive syntax.
 
 Recorded in [spec T1.6](../spec/types.md#t1-6). Full entry: [open-rulings.md at `0136e6f99b47`, line 1582](https://github.com/voces/vl/blob/0136e6f99b47049fae1878641a42998bfc2079ac/docs/internals/open-rulings.md?plain=1#L1582).
 
-### set-call-before-later-lambda — is a call through a function set typed by members written after it? — RULED
-
-RULED (b) by the coordinator (2026-12-07): recorded at [functions.md §T9.14](../spec/functions.md#t9-14); open work D18931.
-
 ## E. Pending asks with no section above — one line each
 
 These were listed in `ROADMAP.md` with no section here. Each line states the question it owes and
