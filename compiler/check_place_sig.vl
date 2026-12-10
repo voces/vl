@@ -35,6 +35,7 @@ import {
   MatchExpr,
   Member,
   NullLit,
+  Node,
   NumLit,
   ObjLit,
   OptMember,
@@ -70,7 +71,6 @@ import {
 } from "./check_bind_rows"
 import { arrowHandsSet } from "./check_arrow_facts"
 import {
-  elabFnSetMembers,
   fnTagCallSetOf,
   fnTagCalls,
   fnTagMembers,
@@ -78,7 +78,7 @@ import {
   setPinApply,
   setPinHolds,
 } from "./check_elab_cap"
-import { setPinPut } from "./check_set_pins"
+import { setPinAny, setPinPut } from "./check_set_pins"
 import {
   builtinMethodRunsArgs,
   callDeclFnIx,
@@ -255,6 +255,13 @@ function psMove(dst: i32, src: i32) {
   psEdgeSrc.push(src)
   psEdgeDst.push(dst)
   return 0
+}
+
+// A move of the value at `src` into the place for (`tag`, `node`, `inst`), which is made only when
+// `src` is tracked.
+function psMoveTo(tag: i32, node: i32, inst: i32, src: i32) {
+  if src < 0 { return 0 }
+  return psMove(psPlace(tag, node, inst), src)
 }
 
 // Container `o` (a literal or a built-in's result, by node) made in instance `oi` is the value at
@@ -492,19 +499,26 @@ function psWalkFn(d: i32, inst: i32) {
   const f = nodeAt(d)
   if !(f is FuncDecl) { return 0 }
   for pp in f.fnParams {
+    const pn = nodeAt(pp)
+    // A parameter no function reaches through has no place; its default is walked for its moves.
+    if psInert(pp) {
+      if pn is Param && pn.parDefault >= 0 { psVal(pn.parDefault, inst, d) }
+      continue
+    }
     const bp = psPlace(PS_BIND, pp, inst)
     if declExported(d) { psOpaqueAt(bp, "boundary") }
     else if psIsOpen(inst) { psOpaqueAt(bp, "open-instance") }
-    const pn = nodeAt(pp)
     if pn is Param && pn.parDefault >= 0 {
       psMove(bp, psVal(pn.parDefault, inst, d))
     }
   }
   // What an exported function returns is handed to its importers.
-  if declExported(d) { psEscapeAt(psPlace(PS_RES, d, inst), "boundary") }
+  if declExported(d) && !psResInert(d) {
+    psEscapeAt(psPlace(PS_RES, d, inst), "boundary")
+  }
   if f.fnBody < 0 { return 0 }
   const tail = psStmts(f.fnBody, inst, d)
-  psMove(psPlace(PS_RES, d, inst), tail)
+  psMoveTo(PS_RES, d, inst, tail)
   return 0
 }
 
@@ -556,10 +570,12 @@ function psStmt(s: i32, inst: i32, cur: i32): i32 {
   if s < 0 { return -1 }
   const n = nodeAt(s)
   if n is LetDecl {
-    const bp = psPlace(PS_BIND, s, psDeclInst(s, inst))
-    if n.letInit >= 0 { psMove(bp, psVal(n.letInit, inst, cur)) }
+    const v = if n.letInit >= 0 { psVal(n.letInit, inst, cur) } else { -1 }
+    // The binding's place is made by its first tracked move, read or write.
+    psMoveTo(PS_BIND, s, psDeclInst(s, inst), v)
     // An importer may write an exported binding or its slots.
     if declExported(s) {
+      const bp = psPlace(PS_BIND, s, psDeclInst(s, inst))
       psOpaqueAt(bp, "boundary")
       psEscapeAt(bp, "boundary")
     }
@@ -567,7 +583,7 @@ function psStmt(s: i32, inst: i32, cur: i32): i32 {
   }
   if n is RetStmt {
     if n.retArg >= 0 && cur >= 0 {
-      psMove(psPlace(PS_RES, cur, inst), psVal(n.retArg, inst, cur))
+      psMoveTo(PS_RES, cur, inst, psVal(n.retArg, inst, cur))
     }
     return -1
   }
@@ -586,8 +602,8 @@ function psStmt(s: i32, inst: i32, cur: i32): i32 {
   if n is ForIn {
     const it = psVal(n.fiIter, inst, cur)
     const el = psKidOf(it, "[]")
-    if n.fiDecl1 >= 0 { psMove(psPlace(PS_BIND, n.fiDecl1, inst), el) }
-    if n.fiDecl2 >= 0 { psMove(psPlace(PS_BIND, n.fiDecl2, inst), el) }
+    if n.fiDecl1 >= 0 { psMoveTo(PS_BIND, n.fiDecl1, inst, el) }
+    if n.fiDecl2 >= 0 { psMoveTo(PS_BIND, n.fiDecl2, inst, el) }
     // A `for` has no value; a `break` inside it leaves it, not an enclosing block.
     psLoopLabel.push(n.fiLabel)
     psLoopPlace.push(-1)
@@ -609,6 +625,11 @@ function psStmt(s: i32, inst: i32, cur: i32): i32 {
 function psVal(e: i32, inst: i32, cur: i32): i32 {
   if e < 0 || e >= P.nodes.length { return -1 }
   const n = nodeAt(e)
+  if psInert(e) { return psInertVal(e, n, inst, cur) }
+  return psValGo(e, n, inst, cur)
+}
+
+function psValGo(e: i32, n: Node, inst: i32, cur: i32): i32 {
   match n {
     Paren => {
       return psVal(n.parInner, inst, cur)
@@ -688,6 +709,50 @@ function psVal(e: i32, inst: i32, cur: i32): i32 {
   }
 }
 
+// Walks inert expression `e` (`psInert`) for the moves inside it; its own value has no place.
+function psInertVal(e: i32, n: Node, inst: i32, cur: i32): i32 {
+  match n {
+    Ident | FuncDecl | NumLit | StrLit | CharLit | BoolLit | NullLit | ErrExpr | Param | TypeRef | BreakStmt | ContinueStmt | Program | FieldDef | TypeDecl | FieldInit | UnionDecl | ImportDecl | LoopVar | ShapeForm => {
+      return -1
+    }
+    Member => {
+      psVal(n.memObj, inst, cur)
+    }
+    OptMember => {
+      psVal(n.omObj, inst, cur)
+    }
+    Index => {
+      psVal(n.idxIndex, inst, cur)
+      psVal(n.idxArr, inst, cur)
+    }
+    ObjLit => {
+      for fi in n.objFields {
+        const fn = nodeAt(fi)
+        if fn is FieldInit { psVal(fn.fiValue, inst, cur) }
+      }
+    }
+    ArrayLit => {
+      for x in n.arrElems { psVal(x, inst, cur) }
+    }
+    IfStmt => {
+      psVal(n.ifCond, inst, cur)
+      psStmts(n.ifThen, inst, cur)
+      if n.ifElse >= 0 { psStmts(n.ifElse, inst, cur) }
+    }
+    MatchExpr => {
+      psVal(n.matchScrut, inst, cur)
+      for bd in n.matchBodies { psStmts(bd, inst, cur) }
+    }
+    BinExpr => {
+      psBin(e, n, inst, cur)
+    }
+    Paren | AsExpr | Call | Block | Unary | IsExpr | Spread | WhileStmt | LetDecl | RetStmt | ForRange | ForIn => {
+      psValGo(e, n, inst, cur)
+    }
+  }
+  return -1
+}
+
 function psObjLit(e: i32, n: ObjLit, inst: i32, cur: i32): i32 {
   const p = psPlace(PS_VAL, e, inst)
   psObj(p, e, inst)
@@ -711,6 +776,11 @@ function psArrayLit(e: i32, n: ArrayLit, inst: i32, cur: i32): i32 {
 function psBin(e: i32, n: BinExpr, inst: i32, cur: i32): i32 {
   if n.binOp == "=" {
     const v = psVal(n.binRight, inst, cur)
+    // A value no move tracks writes nothing a set reads; the left side is walked for its moves.
+    if v < 0 {
+      psInertVal(n.binLeft, nodeAt(n.binLeft), inst, cur)
+      return -1
+    }
     psMove(psLval(n.binLeft, inst, cur), v)
     return v
   }
@@ -1001,6 +1071,8 @@ function psUnknownCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
 
 // A fresh place for value `e` that an unknown supplier fills: a move into it is never dropped.
 function psOpaqueVal(e: i32, inst: i32, why: string): i32 {
+  // An inert value (`psInert`) holds nothing an unknown supplier could add.
+  if psInert(e) { return -1 }
   const p = psPlace(PS_VAL, e, inst)
   psOpaqueAt(p, why)
   return p
@@ -1026,7 +1098,7 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
     if psIsOpen(ci) {
       psEscapeAt(v, cutWhy)
     } else if i < f.fnParams.length {
-      psMove(psPlace(PS_BIND, f.fnParams[i], ci), v)
+      psMoveTo(PS_BIND, f.fnParams[i], ci, v)
     }
     i = i + 1
   }
@@ -1035,7 +1107,7 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   if psIsOpen(ci) && !cut { psEnqueue(d, ci) }
   if psIsOpen(ci) { return psOpaqueVal(e, inst, cutWhy) }
   psEnqueue(d, ci)
-  return psPlace(PS_RES, d, ci)
+  return if psInert(e) { -1 } else { psPlace(PS_RES, d, ci) }
 }
 
 // A built-in call, read from its declared signature: an argument whose parameter is the receiver's
@@ -1143,9 +1215,57 @@ function psElemTyOf(t: i32): i32 {
   }
 }
 
+// Per type, whether a value of it may hold a function (`psCarries`): 1 no, 2 yes, 3 being read.
+let psCarryMemo: i32[] = []
+
+// Whether a value of type `t` may hold a function: a function type or an open part anywhere in it.
+// A part met again while it is being read answers yes, so no answer leans on a cut.
+function psCarries(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return true }
+  while psCarryMemo.length <= t { psCarryMemo.push(0) }
+  const m = psCarryMemo[t]
+  if m != 0 { return m != 1 }
+  psCarryMemo[t] = 3
+  const ty = tyAt(t)
+  const r = match ty {
+    TyPrim | TyLit => false
+    TyFunc | TyVar | TyErr | TyNeg => true
+    TyArray => psCarries(tyElemOf(ty))
+    TyNullable => psCarries(ty.nInner)
+    TyMap => psCarries(tyKeyOf(ty)) || psCarries(tyValOf(ty))
+    TyObj => psAnyCarries(ty.objFieldTypes)
+    TyUnion => psAnyCarries(ty.uMembers)
+  }
+  psCarryMemo[t] = if r { 2 } else { 1 }
+  return r
+}
+
+function psAnyCarries(ts: i32[]): boolean {
+  for t in ts {
+    if psCarries(t) { return true }
+  }
+  return false
+}
+
+// Whether node `e`'s checked type holds no function and no open part: no move through its value
+// can carry a member or a container that holds one, so the walk gives it no place.
+function psInert(e: i32): boolean {
+  const t = nodeTyIxOf(e)
+  return t >= 0 && !psCarries(t)
+}
+
+// Whether function `d`'s result type holds no function and no open part (`psCarries`).
+function psResInert(d: i32): boolean {
+  const t = nodeTyIxOf(d)
+  if t < 0 || t >= T.tys.length { return false }
+  const ft = tyAt(t)
+  return ft is TyFunc && ft.fnRet >= 0 && !psCarries(ft.fnRet)
+}
+
 // Builds the classes over every program root, then closes each class's member set.
 function psBuild() {
   PS = pcNew()
+  psCarryMemo = []
   psOpaque = []
   psOpaqueWhy = []
   psEscPlace = []
@@ -1723,11 +1843,11 @@ export function placeSigSetCallRows() {
 // set to the members `setOf` gives its place over every instance, where that differs from the set
 // the pass typed it at. An opaque place keeps its type. The count of pins that moved a type.
 export function placeSigJudgeSets(): i32 {
-  // The sets are built only where some function is used as a value.
-  if elabFnSetMembers().length == 0 { return 0 }
+  // The sets are built only where the set decision noted a call through a set, as
+  // `placeSigSetCallRows` is gated.
+  if !psAnySetCall() { return 0 }
   psTemplate = false
   psBuild()
-  nodeTyPinInstall(setPinApply)
   // Every call through a value the walk sees (d), not only those the set decision noted.
   const calls: i32[] = []
   for c in psCallIx {
@@ -1746,7 +1866,17 @@ export function placeSigJudgeSets(): i32 {
       }
     }
   }
+  // A node's type reads its pin only once some pin exists.
+  if setPinAny { nodeTyPinInstall(setPinApply) }
   return wrote
+}
+
+// Whether the set decision noted some call through a set.
+function psAnySetCall(): boolean {
+  for c in fnTagCalls() {
+    if fnTagCallSetOf(c) >= 0 { return true }
+  }
+  return false
 }
 
 // Members `ms` with those of the set type `t` carries, ascending: a pin only adds to what the pass
