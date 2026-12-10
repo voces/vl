@@ -100,16 +100,9 @@ import {
   valueIfAdd,
 } from "./ast"
 import {
-  elabCapAlwaysTests,
-  elabCapDeadEnter,
-  elabCapDeadLeave,
-  elabCapDeadRestSet,
-  elabCapDeadTests,
   elabCapLive,
   elabCapNote,
   elabCapOn,
-  elabDeadRestClose,
-  elabDeadRestOpen,
   elabFnFieldTy,
   elabFnLetTy,
   elabFnListClosedNote,
@@ -1528,13 +1521,6 @@ export function checkIfStmtNode(ix: i32) {
   const savedTails: boolean[] = []
   let cur = ix
   let elseRes = TY_VOID
-  // A link whose test is always true at the pin leaves every later link dead, and when it and
-  // every link before it exit, the rest of the block.
-  let chainDead = false
-  let chainOuter = false
-  let chainD0 = 0
-  let allExit = true
-  let restDead = false
   while cur >= 0 {
     const c = nodeAt(cur)
     const at = cur
@@ -1542,17 +1528,10 @@ export function checkIfStmtNode(ix: i32) {
     if c is IfStmt {
       const head = checkIfHead(c, at)
       frames.push(head)
-      allExit = allExit && head.thenExits
-      if head.elseDead && !chainDead && allExit { restDead = true }
       // A discarded chain discards every link and arm under it.
       if c.ifElse >= 0 && valDiscarded(at) { markValDiscard(c.ifElse) }
       if c.ifElse >= 0 {
         if nodeAt(c.ifElse) is IfStmt {
-          if head.elseDead && !chainDead {
-            chainDead = true
-            chainOuter = elabCapDeadEnter()
-            chainD0 = T.diags.length
-          }
           // A link of literals beside a literal-union then arm types as that union (D4037).
           seedJoinWant(c.ifElse, linkOwnLitUnion(at, head.thenTy, c.ifElse))
           // `checkNode`'s entry for the inner link; an `if` is a tail-spine node.
@@ -1563,19 +1542,15 @@ export function checkIfStmtNode(ix: i32) {
           const elseArm = valueArmAt
           if !valDiscarded(at) { valueArmAtSet(c.ifElse) }
           if ifChainSpine { spineAtSet(c.ifElse) }
-          const edOuter = head.elseDead && elabCapDeadEnter()
-          const edD0 = T.diags.length
           const eArm = shapeArmEnter(c.ifCond, c.ifElse)
           elseRes = checkNodeHook(c.ifElse)
           shapeArmLeave(eArm)
-          if head.elseDead { elabCapDeadLeave(edOuter, edD0) }
           spineAtSet(elseSpine)
           valueArmAtSet(elseArm)
         }
       }
     }
   }
-  if chainDead { elabCapDeadLeave(chainOuter, chainD0) }
   const savedOnTail = ifChainOnFnTail
   ifChainOnFnTailSet(ifChainSpine)
   const savedVloOn = vloMemoOn
@@ -1596,15 +1571,7 @@ export function checkIfStmtNode(ix: i32) {
   vloMemoSet(savedVlo)
   ifChainOnFnTailSet(savedOnTail)
   ifChainSpineSet(savedChainSpine)
-  if restDead { elabCapDeadRestSet(true) }
   return res
-}
-
-// Whether `if` condition `c` is a `!` over its test, through parentheses.
-function ifCondIsNot(c: i32): boolean {
-  const e = nodeAt(parenPeelIx(c))
-  if e is Unary { return e.unOp == "!" }
-  return false
 }
 
 // Registers the `is`-guard alternatives of the then-narrows `tnPlaces`/`tnTys` that refine a
@@ -1831,18 +1798,7 @@ function checkIfHead(n: IfStmt, ix: i32): IfChk {
   const tnTys: i32[] = []
   const enPlaces: i32[] = []
   const enTys: i32[] = []
-  const rwD0 = T.diags.length
-  const rwT0 = elabCapDeadTests
-  const rwA0 = elabCapAlwaysTests
   ifCheckCondNarrows(n, tnPlaces, tnTys, enPlaces, enTys)
-  // An elaboration marks the arm of a test its instance makes dead.
-  // Under `!(…)` the arms swap: a test the instance makes always true leaves the `then` arm
-  // dead, and one it makes dead leaves the `else` arm dead (D16007).
-  const condNot = ifCondIsNot(n.ifCond)
-  const negElseDead = condNot && elabCapLive() && elabCapDeadTests > rwT0
-  const neverHolds = T.diags.length > rwD0 || elabCapDeadTests > rwT0
-  const rwDead = elabCapLive()
-    && (if condNot { elabCapAlwaysTests > rwA0 } else { neverHolds })
   // What each tested place held on entry, before either arm's fact: the arm join's start for a
   // path that carries no fact of its own.
   const tnEnt = narKeysNowTys(tnPlaces)
@@ -1878,18 +1834,14 @@ function checkIfHead(n: IfStmt, ix: i32): IfChk {
   const thenOwnDepth = T.frames.length + 1
   const thenLo = narClobPlace.length
   const thenIpLo = narIpAt.length
-  const rwOuter = rwDead && elabCapDeadEnter()
   const tArm = shapeArmEnter(n.ifCond, n.ifThen)
   ifCheckThenBody(n, ix)
   shapeArmLeave(tArm)
-  if rwDead { elabCapDeadLeave(rwOuter, rwD0) }
   const thenHi = narClobPlace.length
   // The guard-clause divergence test, asked once the arm is checked so a `never` call in it is
   // marked (D1972): the post-guard leg and the `else if` hand-up ask the
   // same predicate.
   const thenExits = stmtAlwaysExits(n.ifThen)
-  // A test always true at the pin leaves its `else` arm dead (`checkIfStmtNode` decides the rest).
-  const elseDead = if condNot { negElseDead } else { elabCapLive() && elabCapAlwaysTests > rwA0 }
   if guardedRet { guardAltStackPop() }
   retTailPosSet(false)
   const thenTy = blockTailTy
@@ -1928,7 +1880,6 @@ function checkIfHead(n: IfStmt, ix: i32): IfChk {
   }
   return {
     ifIx: ix,
-    elseDead: elseDead,
     isElseArm: isElseArm,
     clobMark: clobMark,
     ipMark: ipMark,
@@ -2768,7 +2719,6 @@ export function checkBlockNode(n: Block, ix: i32) {
   // A tail after a statement that always exits never runs, so the block has no value (D8720).
   // Asked once the predecessors are checked, since a `never` call is marked by its check.
   let tailDead = false
-  let restMark = -1
   // A push's non-empty fact lasts to the end of its block (narrowing.md N3.5).
   const neMark = bodyWalkOpen(ix)
   let i = 0
@@ -2797,7 +2747,6 @@ export function checkBlockNode(n: Block, ix: i32) {
       sty = checkNodeHook(stmts[i])
     }
     bodyStmtLeave(stmts[i], curFnDeclIx)
-    restMark = elabDeadRestOpen(restMark)
     if lpOn {
       brkPrevTySet(sty)
       brkPrevIxSet(stmts[i])
@@ -2838,7 +2787,6 @@ export function checkBlockNode(n: Block, ix: i32) {
     }
     i = i + 1
   }
-  elabDeadRestClose(restMark)
   neLeave(neMark)
   retTailPosSet(savedRTP)
   popScope()

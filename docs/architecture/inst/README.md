@@ -114,6 +114,13 @@ define an instance.
   and each open nested function holding a call, checked whole; a closed nested function's calls are
   units of the frame. A call in an arm the key makes dead is a unit too: the key's liveness is
   banked after its units run.
+- **Liveness is each test's verdict at the key.** A test's own latest check at key `k` records
+  whether it never holds, always holds, or may hold there (`compiler/check_elab_cap.vl:elabTestVerdictNote`).
+  An arm is dead at `k` exactly where its condition, folded through `!`, `&&`, `||` and parentheses
+  from those verdicts, never holds (the then arm) or always holds (the else arm and every later
+  link), and a block's rest is dead after a chain every live path of which exits
+  (`compiler/inst_live.vl:instLiveBank`). A diagnostic at `k` anchored in a dead span is not the
+  program's.
 - **A union under substitution.** A union's join mark is written only by the join that formed
   it and records that join's rule (1 re-folds its members at each instance, 2 keeps them apart);
   a union no join formed, a declared type or its substitution, carries none. Substitution re-joins
@@ -524,7 +531,9 @@ or destination the template's adoption chose where the instance's destination ch
 a call reaching an
 instance whose body does not check at its key running an unnamed `unreachable` instead of
 stopping on a message naming the instance; and an instance's call keyed at a binding another
-statement's check or the body walk's flow supplied, not the template at the key.
+statement's check or the body walk's flow supplied, not the template at the key; and an arm's
+liveness at a key taken from a side effect of checking its condition (a diagnostic raised in it, or
+a test anywhere in it) and not from the condition's value.
 
 ## Status and gaps
 
@@ -849,10 +858,10 @@ instance's (legacy below); its open work list is
 - An instance's frame check (`instFrameCheck`) still leans on the body re-check, which runs before
   it in the same bracket. The units run in the checker state the re-check left (its pins and
   adoptions). Diagnostics are the re-check's: a call checked away from its statement sees none of
-  the flow in force there. The re-check's node records stay the frame's record, and its dead arms
-  are the liveness (`elabDeadKs`). An operator's call (`[]`, `[]=`) is no unit, so its row is the
-  re-check's. Each of these is removed when the body re-check is deleted (INST BANK, final step),
-  where liveness is each test's verdict, its narrowing term's test evaluated at the key. Both the
+  the flow in force there. The re-check's node records stay the frame's record. An operator's call (`[]`, `[]=`) is no unit, so its row is the
+  re-check's. Each of these is removed when the body re-check is deleted (INST BANK, final step).
+  A test's verdict is the latest check's at the key, the re-check's or a unit's, which reads the
+  operand without the flow in force: weaker, never wrong. Both the
   re-check and the units bank hole pins, each in rows of its own, so a unit's pin of a derived hole
   whose base only the re-check's row binds keys apart, an extra instance and not a wrong value;
   removed with the body re-check (INST BANK, final step), after which the units' pins are the
