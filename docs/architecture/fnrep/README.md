@@ -213,7 +213,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   generic instance's class is decided only where the decision equals today's storage. The check
   reads the walked copy only, and the assignment re-read
   (`compiler/emit_classify.vl:asgReReadTy`), which reads the node's column, is not checked.
-  Removed by FNREP R4.
+  Removed by FNREP R4, whose acceptance includes the 60 classes the base decided through a frame
+  write that this hold keeps (`retyped` 1100 to 1040, `held-reader` 0 to 177, read by
+  `scripts/fnrep-shadow.vl` over the `@run` cases of `closures`, `generics`, `functions`,
+  `records`, `objects` and `structs`).
 - A loop or labelled block's value is handed out through a carrier, or an own-value `if`, that the
   loop-value rewrite typed at today's storage (`compiler/emit_rewrite.vl`); a class one of whose
   values leaves one is held (`held-loop-value`). Removed when the rewrite types the carrier from
