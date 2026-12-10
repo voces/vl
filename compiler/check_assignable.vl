@@ -1656,6 +1656,8 @@ export function checkAssignableStateReset() {
   instCopyOpenTy = []
   adoptDisagree = Map()
   adoptForwarded = Map()
+  adoptPendOn = []
+  adoptPendA = []
   genValueDstTy = Map()
   ifaceSolveDepth = 0
   fvaAliasConflicted = []
@@ -1724,6 +1726,12 @@ export function instAllocSolvedNote(
         if elabCapOn { elabCallBindSet(ix, fr.names[i], fr.tys[i]) }
       } else if !inferQuiet {
         callBindAdd(ix, fr.names[i], fr.tys[i])
+        // The program's end may still mark it (`adoptRootReplay`).
+        if !lifts {
+          instCopyOpenCall.push(ix)
+          instCopyOpenName.push(fr.names[i])
+          instCopyOpenTy.push(fr.tys[i])
+        }
       }
     } else if own
       && !elabCapLive()
@@ -1739,8 +1747,7 @@ export function instAllocSolvedNote(
   return 0
 }
 
-// The entries a frame with no instance per binding bound to a copy open at its call, as (call,
-// entry, copy).
+// The entries a frame with no instance per binding bound at its call, as (call, entry, copy).
 let instCopyOpenCall: i32[] = []
 let instCopyOpenName: string[] = []
 let instCopyOpenTy: i32[] = []
@@ -4763,6 +4770,24 @@ function rowLetAnnotated(site: i32): boolean {
 let adoptDisagree: Map<i32, boolean> = Map()
 // The call copies a template frame handed on an open adoption of (`adoptRule`).
 let adoptForwarded: Map<i32, boolean> = Map()
+// The adoptions a frame with no instance per binding left open at its call, as (source,
+// destination), which the program's end replays (`adoptRootReplay`).
+let adoptPendOn: i32[] = []
+let adoptPendA: i32[] = []
+
+// At the program's end, after every root write and before any default: replays each adoption a
+// frame with no instance per binding left open at its call (`adoptRule`). One still open stays
+// unreplayed, and `instCopyOpenDrop` unbinds a copy nothing closed or the replay marked.
+export function adoptRootReplay() {
+  let i = 0
+  while i < adoptPendOn.length {
+    instAllocPinFrom(adoptPendOn[i], adoptPendA[i])
+    i = i + 1
+  }
+  adoptPendOn = []
+  adoptPendA = []
+  return 0
+}
 
 // The rule for one `BND_ADOPT` bound `row`: the call's copy of the empty container takes the
 // destination the template's join or delivery gave it, at the call's bindings. The template's
@@ -4772,9 +4797,15 @@ function adoptRule(at: SolveAt, row: Bound): i32 {
   const g = substTyDeep(row.on, at.bNames, at.bTys)
   const w = substTyDeep(row.a, at.bNames, at.bTys)
   instAllocPinFrom(g, w)
-  // A destination the call's bindings leave open answers the copy later, maybe another way.
+  // A destination the call's bindings leave open answers the copy later, maybe another way: in a
+  // frame with no instance per binding, the program's end replays it (`adoptRootReplay`).
   if !inferQuiet && w >= 0 && (tyHasHole(w) || tyReachesEmptyHole(w)) {
-    instCopiesInto(g, adoptForwarded, [])
+    if ikGeneric(curFnDeclIx) {
+      instCopiesInto(g, adoptForwarded, [])
+    } else {
+      adoptPendOn.push(g)
+      adoptPendA.push(w)
+    }
   }
   // Inside a template frame the call's bindings may leave both sides open: the adoption is the
   // frame's own then, which each of its calls replays (`noteAdoptCstr`).
