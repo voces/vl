@@ -497,7 +497,6 @@ import { recDropAdopt } from "./check_rec_drop"
 import { noteRefListView } from "./check_ref_list_view"
 import {
   adoptDestOpen,
-  allocEntryOwn,
   argCstrFits,
   assignable,
   assignableOrOpen,
@@ -1710,23 +1709,17 @@ export function instAllocSolvedNote(
   const lifts = ikGeneric(curFnDeclIx)
   while i < fr.names.length {
     const closed = !instCopyUnpinned(fr.tys[i]) && !tyHasHole(fr.tys[i])
-    // The callee's own allocation; a copy it composes from a call it makes keeps the row's rule
-    // above, a staged line (the inst page's gap).
     // A copy two line-ups answer two ways, or one with an adoption the call's bindings leave open
     // (in a template frame, once closed after handing it on), has no answer of the call's.
     const c = fr.tys[i]
     if (closed || !lifts) && adoptForwarded.has(c) {
       adoptDisagree.set(c, true)
     }
-    const dis = adoptDisagree.has(c)
-    const own = allocEntryOwn(fr.names[i]) && !dis
-    if !dis && (lifts || closed || own) {
-      outN.push(fr.names[i])
-      outT.push(fr.tys[i])
-    }
-    if dis {
+    if adoptDisagree.has(c) {
       // Neither answered nor bound: every reader takes the template's type.
     } else if lifts || closed {
+      outN.push(fr.names[i])
+      outT.push(fr.tys[i])
       if elabCapLive() {
         if elabCapOn { elabCallBindSet(ix, fr.names[i], fr.tys[i]) }
       } else if !inferQuiet {
@@ -1738,14 +1731,16 @@ export function instAllocSolvedNote(
           instCopyOpenTy.push(fr.tys[i])
         }
       }
-    } else if own
-      && !elabCapLive()
-      && !inferQuiet
-      && callBindTyOf(ix, fr.names[i]) < 0 {
-      callBindAdd(ix, fr.names[i], fr.tys[i])
-      instCopyOpenCall.push(ix)
-      instCopyOpenName.push(fr.names[i])
-      instCopyOpenTy.push(fr.tys[i])
+    } else {
+      // The callee's own allocation or a copy it composes from a call it makes, alike.
+      outN.push(fr.names[i])
+      outT.push(fr.tys[i])
+      if !elabCapLive() && !inferQuiet && callBindTyOf(ix, fr.names[i]) < 0 {
+        callBindAdd(ix, fr.names[i], fr.tys[i])
+        instCopyOpenCall.push(ix)
+        instCopyOpenName.push(fr.names[i])
+        instCopyOpenTy.push(fr.tys[i])
+      }
     }
     i = i + 1
   }
@@ -2186,6 +2181,16 @@ export function instChainAllocEntries(
     e = e + 1
   }
   return true
+}
+
+// Result `t` of un-annotated `fn` at its frame's allocations as the latest pass types them: a value
+// a self-call observed from an earlier pass holds that pass's type of each. A group of two or more
+// is left as it is (the inst page's gap).
+export function instFrameAllocsRebase(fn: i32, t: i32): i32 {
+  const out: InstFresh = { names: [], tys: [] }
+  if t < 0 || inferCycleOthers(fn).length > 0 { return t }
+  if !instAllocsOf(fn, out) || out.names.length == 0 { return t }
+  return substTyDeep(t, out.names, out.tys)
 }
 
 // Whether declaration `fn` is the frame being checked or encloses it, or shares a frame group with

@@ -34,10 +34,12 @@ define an instance.
   makes gets its own copy, and the call's type is built at it, in every frame. The row binds every entry: a copy its call leaves with an unpinned slot
   is an allocation of the frame holding the call (`$al.<call>.<node>`), so the frame's key carries
   its entry and each call of the frame solves it apart. In a frame with no instance per binding
-  (the root, or a declaration nested in no template), which has no key, the row binds the copy of
-  the callee's own allocation open. A declaration with no hole whose inferred result holds an
-  allocation of its own frame (`compiler/check_relate_core.vl:instTyHoldsOwnAlloc`, recorded once
-  at `finishInferredReturn`) has an instance per binding of it: `ikOwnBindings`, which `ikGeneric`
+  (the root, or a declaration nested in no template), which has no key, the row binds each copy
+  open, of the callee's own allocation or of one it composes from a call it makes alike. A
+  declaration with no hole whose inferred result holds an allocation of its own frame
+  (`compiler/check_relate_core.vl:instTyHoldsOwnAlloc`, decided once at `finishInferredReturn`,
+  over the result read at the frame's allocations as that pass types them, so a self-call's
+  earlier observation names the same allocation: `instFrameAllocsRebase`) has an instance per binding of it: `ikOwnBindings`, which `ikGeneric`
   and `ikSharesEncloser` read, the call route (`callRunsDecl`, any callee spelling) and
   `monoIsGenericDecl` read that one record, so each call of a maker binds its own copy. Every join
   or delivery the template could not decide, a source that touches a hole and a destination a
@@ -226,7 +228,9 @@ diagnostics, reported under the gate its re-check's are.
 - **Producers** (write the fact):
   - `compiler/check_inferred_return.vl:finishInferredReturn`: `ikResultAllocNote`, whether a
     declaration's inferred result holds an open allocation of its own frame
-    (`compiler/check_relate_core.vl:instTyHoldsOwnAlloc`, one walk with `tyHoldsAllocName`).
+    (`compiler/check_relate_core.vl:instTyHoldsOwnAlloc`, one walk with `tyHoldsAllocName`), over
+    the result at the frame's allocations as that pass types them
+    (`compiler/check_assignable.vl:instFrameAllocsRebase`).
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
   - `compiler/emit_elab.vl:eplValueTy`: the type a call argument is built at where the instance
@@ -603,20 +607,17 @@ instance's (legacy below); its open work list is
 - A call's copy is pinned from a write, argument or return twice: by that row's own rule and by
   its `BND_ADOPT` row, both through `instAllocPinFrom`'s one line-up. Removed when those rules keep
   only their assignability judgement and `BND_ADOPT` is the one row that pins a copy.
-- In a frame with no instance per binding (`compiler/check_write_scan.vl:ikGeneric` false: the
-  root, or a declaration nested in no template), a copy the callee's frame composes from a call it
-  makes (`$al.<call>.<node>`) is bound only once its solve closes it, so every such call reads the
-  template's row (a maker of a maker). `ikResultAlloc` is recorded when the maker's own body
-  finishes, so a reader during that body (siting and lifting a left-open copy in
-  `instAllocSolvedNote`, `instAllocPerBinding`) reads it unset: `mk2() { return mk() }` at the top
-  level, and a maker in a recursion group, whose fact the group's fixpoint does not decide. A maker
-  read as a value (`{ m: mk }.m()`, a `const mk = () => []` whose lambda owns no constraint) is
-  keyed by no call and reads the template's row; `const f = id` and `use(id)`, the hole twins,
-  run. The program's end pushes an allocation's default onto every
-  copy (`defaultOpenHoles`, `calleeWritePin`) rather than asking whether each call solved it, and
-  `flushUnfixedReads`, `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed
-  when a composed copy is bound by the own-allocation rule above, which needs the composed copy's
-  answer at the call that composes it.
+- A maker in a recursion group of two or more reads its members' results unrebased
+  (`instFrameAllocsRebase` leaves a group alone), so its fact is decided per member, not in the
+  group's fixpoint, and every call reads the template's row. Removed when the group's fixpoint
+  decides the fact over its members' rebased results.
+- A maker read as a value (`{ m: mk }.m()`, a `const mk = () => []` whose lambda owns no
+  constraint) is keyed by no call and reads the template's row; `const f = id` and `use(id)`, the
+  hole twins, run. Removed when a value read of a maker keys it as a call does.
+- The program's end pushes an allocation's default onto every copy (`defaultOpenHoles`,
+  `calleeWritePin`) rather than asking whether each call solved it, and `flushUnfixedReads`,
+  `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed when the end asks
+  each call's copy.
 - A call's pinned copy whose substitution at a re-check's key still holds a hole or a type variable
   (a pin from a nested lambda) is minted open at the re-check, and nothing pins it. Removed when the
   re-check's environment binds every hole the template's pin names.
