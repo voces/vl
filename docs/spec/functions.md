@@ -1122,7 +1122,9 @@ print(sum(v)) // refused: `i32 | f64` is a union of the bound's members; the bou
 <a id="t9-14"></a>**T9.14** A call through a value that may hold more than one function has the type
 the returns of one function with no written return type would have: the join, by
 [types.md §T3.6](types.md#t3-6) for numbers and [expressions.md §E13.2](expressions.md#e13-2) for
-the rest, of each function's result at the call's argument types. The functions are every one that
+the rest, of each function's result at the call's argument types. A call through a value whose
+function type is written has that type's result; the set types a call only where no function type
+is written. The functions are every one that
 may reach the called value by any write or delivery in the module ([modules.md §M7.1](modules.md#m7-1):
 an importer's write into a slot whose function type the exporter does not write may write only a
 function the exporter's set holds, since that set is the export's layout, and one into a slot with a
@@ -1177,8 +1179,8 @@ in the set and returns their join.
 > wider than one member's result (D19113). A list or record held in a literal and written through
 > an alias refuses at emit (D19111). A list literal of functions with different results written
 > back with one of them is refused as "must return one type" (D19114). A `let` of a function
-> called before a lambda of a wider result is assigned to it is refused at the call, as N4.1 types
-> it, not typed at the join (D19116).
+> called before a lambda of a wider result is assigned to it is refused at the call, typed by its
+> initialiser's signature rather than at the join (D19116).
 
 > Why: A call's type is part of what the program means, so it is decided at check from the
 > functions that may run there, not from the declarations that happen to fit its type, which an
@@ -1189,7 +1191,7 @@ in the set and returns their join.
 > assignments in its class's methods (it declines to infer from callers), and a call on a union at
 > the union of its members' results, refusing one a member cannot take; VL counts every write in
 > the module, through aliases too. TypeScript types a call through a union of function types at
-> the union of their results, but from the written type. Both type a local by its latest
+> the union of their results, but from the declared type. Both type a local by its latest
 > assignment; VL types a call through one by every write, so moving a line never changes whether
 > it compiles.
 
