@@ -524,7 +524,7 @@ instance's (legacy below); its open work list is
   the list literal's element join records `BND_ADOPT`.
 - A root copy the program's end marks (`adoptRootReplay`) is unbound from its row while the call's
   type stays built at its closed answer: a loud emit refusal (`convert i32 -> str`) where the check
-  could see the clash, which T6.2 owes as a check refusal at the call. Removed with D19096's close.
+  could see the clash, which T6.2 owes as a check refusal at the call. Removed with D19096's close (D19098).
 - A call's copy is pinned from a write, argument or return twice: by that row's own rule and by
   its `BND_ADOPT` row, both through `instAllocPinFrom`'s one line-up. Removed when those rules keep
   only their assignability judgement and `BND_ADOPT` is the one row that pins a copy.
