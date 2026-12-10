@@ -1,0 +1,84 @@
+# INST I3: the frame-key producer, measured (2026-12-10)
+
+#11060's I3 makes an instance's nested keys template facts read under the frame's key, by one
+producer per frame, so the elaboration's instance re-check stops being the key discoverer. A
+first cut is on `claude/i3-frame-keys` (unshipped):
+- `compiler/inst_frame_keys.vl:instFrameRowInto`: a by-name call's row at key `k` is its template
+  row (`callBindRow`) substituted at `k`;
+- `instFrameCalls`: the frame's by-name calls from the template;
+- `compiler/emit_elab.vl:elabTplTyAtIn`: a node's type under a key with no emitted function;
+- `compiler/inst_ret_credits.vl`: a returned function credited over the call's full reach.
+
+`claude/i3-cb-rep-key` parks the PR-clone step's callback kind: a builtin's callback lambda keyed
+under the frame at its receiver's element storage (`$rep.0`).
+
+Switching the tail of `elabOneAt` off the re-check (the body's call rows and callback rows) loses
+430 regress classes, all loud: 303 "records no reach", 79 "unsupported argument type", 27 "a
+generic function taken as a value reaches no call". Substituting the template's by-name rows,
+with the re-check's rows dropped, loses the cases below. So the switch waits on the steps that
+close them (coordinator ruling 2026-12-10, 07:55Z). Order:
+1. PR-literal;
+2. the shadowed-name substitution fix;
+3. value calls;
+4. the by-name switch.
+
+## The switch's acceptance set
+
+The switch is measured on the full corpus oracle and `vl check --batch`, plus the shadow below,
+not on regress alone: regress grades each cell in its own process and missed blockers 1 and 2.
+
+1. **A literal's width per caller through a hole forwarder** (`HD_LITW`). The template row binds
+   the literal's default width; the re-check binds each caller's delivered width (`holeLitPin`).
+   Closed by PR-literal (L2 §3.3). Cells:
+   - `functions/hole-leaf-literal-through-forwarder-instances-swapped.vl` (an invalid module under
+     the template row);
+   - `functions/hole-leaf-literal-through-forwarder.vl`;
+   - `functions/forwarder-literal-adapts-to-callee-param.vl`;
+   - `functions/hole-param-literal-per-caller.vl`;
+   - `functions/list-literal-through-hole-forwarder-at-wider-list-positions.vl`;
+   - `functions/literal-through-hole-forwarder-at-wider-param-positions.vl`;
+   - `generics/hole-callee-scalar-argument-runs.vl`.
+2. **A shadowed nested type parameter.** `elabSubstOpen` across a nested generic whose type
+   parameter shares an outer one's name. Cell: `generics/nested-generic-shadowed-param-calls-generic.vl`
+   (`convert str -> f64` under the template row).
+3. **An open arrow a value call's demand closes** (census A1). A hole parameter bound to a hole
+   function value is `(_, _) => _` in the template row; the re-check closes it to the signature
+   the callee's body calls it at, e.g. `?app.0 = (i32, i32) => i32`. Closed by the value-call
+   step (`instCalleeMembersAt`, `instClassDemand`). Dropping the re-check's binding loses 75
+   regress classes: 63 "unsupported argument type", 6 "argument count", 3 "records no reach",
+   and 3 others. Cells: `a3_f1_captured`, `a3_f1_captured_two_widths`, `a3_f1_chain6_captured`,
+   `a3_f1_disagree`, `a3_f1_forwarded`, `a3_f3_record_held`, `a4_f4e_disagree`.
+4. **A dead arm the re-check never enters.** `elabDeadKs` marks only nodes the re-check typed
+   inside a dead arm. The template lists a call in an arm the instance never runs, and keying it
+   first changes the instance's keys. Closed when arm liveness at a key is `isThenCase`'s. Cell:
+   `d18676_recursive_member_hole_param`.
+
+Also owed by the switch: the two `elabRetHoleRecGate` neighbours.
+- `closures/hole-fn-list-param-arm-alias*.vl`: a parameter aliased through `const v = a`.
+- `closures/set-call-arms-closures-agree-through-param-runs.vl`: a function returned in a record,
+  read as `h.f(3)`.
+
+They run only through the `HD_RET` record gate. Deleting the gate needs a returned value's leaves
+resolved through the callee-members reader (rev-2 (b)).
+
+## Shadow
+
+A scratch shadow compares, at the tail of `elabOneAt`, each re-check row with the template row
+substituted at `k` and reports the first disagreement through `emitFail`. Over the regress corpus
+it disagreed on 863 of 17,572 cells:
+
+| disagreement | cells | kind |
+| --- | --- | --- |
+| no template row | 444 | value calls |
+| call outside the declaration's subtree | 207 | a tagged set's minted dispatch arms |
+| extra template names | 175 | set calls; `U` bound by the template, not the re-check |
+| different binding | 33 | open arrows (blocker 3) |
+| open binding | 4 | open arrows (blocker 3) |
+
+By-name rows otherwise agree.
+
+## Measured traps
+
+`elabTplTyAtIn(ix, k, -1)`, with no emitted function, reaches readers that index by `fnIx`. It
+trapped `vl check --batch` over the whole corpus (exit 70, 2,679 corpus failures from one batch),
+while each file checked alone passed.
