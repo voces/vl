@@ -545,12 +545,19 @@ function g(x: i64 | null) {
 }
 ```
 
-> Status: a test of an integer literal set over a union with a float member and an integer member
-> of another type than the set's, and none of the set's (`x: i64 | f64`, `x is (1 | 2)`), is
-> refused today: a call handing the float answers it by value (D19083). Nesting the tests,
-> `if x is i64 { if x is L { … } }`, tests the integer member. An `i32 | f64` parameter given an
-> `f64` holding `2.0` passes the test, which the refusal does not cover, and an `i32 | i64` holding
-> an `i64` `2` passes where the tested branch never reads `x` (D19083).
+The members are those of `x`'s declared type, whatever a call stores the value as.
+
+```vl
+type L = 1 | 2
+function h(x: i32 | f64) {
+  if x is L { print("hit") } else { print("miss") }
+}
+const d: f64 = 2.0
+h(d) // prints miss
+```
+
+> Status: an `f32` holding `2.0` in an `f32 | f64 | null` is not compared, and answers `false`
+> (D19120).
 
 > Open question: a set mixing integer types (`1 | 3000000000`) has no one literal type. Today a
 > test of it over an integer is a loud emit refusal (D19079).
