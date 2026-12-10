@@ -34,10 +34,20 @@ define an instance.
   makes gets its own copy, and the call's type is built at it, in every frame. The row binds every entry: a copy its call leaves with an unpinned slot
   is an allocation of the frame holding the call (`$al.<call>.<node>`), so the frame's key carries
   its entry and each call of the frame solves it apart. In a frame with no instance per binding
-  (the root, or a declaration nested in no template), which has no key, the row binds the copy of
-  the callee's own allocation open. Every join or delivery the template could not decide, a source
-  and a destination that both touch a hole (`compiler/check_fit_rules.vl:constrainEmptyExpr`),
-  records the adoption (`BND_ADOPT`). Each call's solve replays it at its bindings
+  (the root, or a declaration nested in no template), which has no key, the row binds open each copy
+  of the callee's own allocation, and of one a maker callee composes from a call it makes and
+  hands on; another composed copy reads the template's row, as two such meeting at a join must. A
+  declaration with no hole whose inferred result holds an allocation of its own frame
+  (`compiler/check_relate_core.vl:instTyHoldsOwnAlloc`, decided once at `finishInferredReturn`,
+  over the result read at the frame's allocations as that pass types them, so a self-call's
+  earlier observation names the same allocation: `instFrameAllocsRebase`), and every read of
+  which is a call's callee (`compiler/check_write_scan.vl:ikCalledOnly`), in a frame that names
+  at most one allocation apart (`compiler/check_assignable.vl:instFrameNamesOneAlloc`), has an instance per binding of it: `ikOwnBindings`, which `ikGeneric`
+  and `ikSharesEncloser` read, the call route (`callRunsDecl`, a call whose callee names the declaration) and
+  `monoIsGenericDecl` read that one record, so each call of a maker binds its own copy. Every join
+  or delivery the template could not decide, a source that touches a hole and a destination a
+  call's bindings can still close (`adoptDestOpen`: a hole, a type variable or an open allocation of
+  the frame; `compiler/check_fit_rules.vl:constrainEmptyExpr`), records the adoption (`BND_ADOPT`). Each call's solve replays it at its bindings
   (`compiler/check_assignable.vl:adoptRule`) by the template's own line-up (`constrainEmpty`,
   writing only the call's fresh copies), so the copy takes what the instance's own join gives it.
   A replay a template frame's bindings leave open is that frame's own `BND_ADOPT`, which its calls
@@ -220,6 +230,12 @@ diagnostics, reported under the gate its re-check's are.
 ## Interface
 
 - **Producers** (write the fact):
+  - `compiler/check_inferred_return.vl:finishInferredReturn`: `ikResultAllocNote`, whether a
+    declaration's inferred result holds an open allocation of its own frame
+    (`compiler/check_relate_core.vl:instTyHoldsOwnAlloc`, one walk with `tyHoldsAllocName`), over
+    the result at the frame's allocations as that pass types them
+    (`compiler/check_assignable.vl:instFrameAllocsRebase`), for a named function read only as a
+    callee (`compiler/check_write_scan.vl:ikCalledOnly`).
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
   - `compiler/emit_elab.vl:eplValueTy`: the type a call argument is built at where the instance
@@ -360,6 +376,11 @@ diagnostics, reported under the gate its re-check's are.
     `HD_ELEM` and a map's key and value `HD_ITER1`/`HD_ITER2` (`recordMapSlotCtxTy`), because the
     hole's demanded map is pinned in place to the template's first write and is no term.
 - **Readers** (consume it):
+  - `compiler/check_write_scan.vl:ikOwnBindings` (a type parameter, an un-annotated parameter or
+    `ikResultAlloc`): `ikGeneric`, `ikSharesEncloser`, `ikUnbound`, `ikBindsNothing`,
+    `monoIsGenericDecl`, the redundant-annotation check and the function-rep hole member; the
+    call route reads `compiler/check_calls.vl:callRunsDecl`, the one resolver of the declaration a
+    call runs, whose constraint owner is the declaration the name itself declares.
   - `compiler/check_relate_core.vl:substTyDeep`: an allocation entry, through `instAllocName`,
     and a slot variable, through its entry's binding (`instAllocSlotSubst`).
   - `compiler/emit_capture_frames.vl:scopeTyAt` (through `compiler/inst_alloc_open.vl:instTyOpenAt`)
@@ -596,14 +617,28 @@ instance's (legacy below); its open work list is
 - A call's copy is pinned from a write, argument or return twice: by that row's own rule and by
   its `BND_ADOPT` row, both through `instAllocPinFrom`'s one line-up. Removed when those rules keep
   only their assignability judgement and `BND_ADOPT` is the one row that pins a copy.
-- In a frame with no instance per binding (`compiler/check_write_scan.vl:ikGeneric` false: the
-  root, or a declaration nested in no template), a copy the callee's frame composes from a call it
-  makes (`$al.<call>.<node>`) is bound only once its solve closes it, so every such call reads the
-  template's row (a maker of a maker). The program's end pushes an allocation's default onto every
-  copy (`defaultOpenHoles`, `calleeWritePin`) rather than asking whether each call solved it, and
-  `flushUnfixedReads`, `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed
-  when a composed copy is bound by the own-allocation rule above, which needs the composed copy's
-  answer at the call that composes it.
+- A maker in a recursion group of two or more reads its members' results unrebased
+  (`instFrameAllocsRebase` leaves a group alone), so its fact is decided per member, not in the
+  group's fixpoint, and every call reads the template's row. Removed when the group's fixpoint
+  decides the fact over its members' rebased results.
+- A lambda, or a function read as a value (`{ m: mk }.m()`, `const f = mk`, `use(mk)`), whose
+  result holds its own allocation is no maker (`ikCalledOnly`): it is one value every holder
+  shares, so every call reads the template's one row, and two calls at two types are refused at
+  the check, as a hole function's are not (`const f = id` and `use(id)` run). Removed when a value
+  read keys its maker at the read's own copies (`compiler/check_assignable.vl:instReadAllocTy`).
+- Two values a frame names apart (two bindings declared with an empty container, or two copies of
+  calls it makes) that meet at a join or two returns take one answer per key only where a write
+  ties them, so such a frame is no maker (`instFrameNamesOneAlloc`) and its calls read the
+  template's one row; the same join in a hole function is refused at emit. Removed when a join's
+  destination at an instance is a term the join's sources adopt.
+- `instAllocSolvedNote` reads whether the frame holding a call has an instance per binding
+  (`ikGeneric`) while that frame's own maker fact is still unwritten, on the pass that decides
+  it: a call in a maker's body is sited as a keyless frame's there. Removed when the siting reads
+  the frame's allocations (`instAllocsOf`) rather than its fact.
+- The program's end pushes an allocation's default onto every copy (`defaultOpenHoles`,
+  `calleeWritePin`) rather than asking whether each call solved it, and `flushUnfixedReads`,
+  `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed when the end asks
+  each call's copy.
 - A call's pinned copy whose substitution at a re-check's key still holds a hole or a type variable
   (a pin from a nested lambda) is minted open at the re-check, and nothing pins it. Removed when the
   re-check's environment binds every hole the template's pin names.
