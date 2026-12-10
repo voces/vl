@@ -74,6 +74,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/fnrep_state.vl:fnrepParamSet`: the decided storage of a function's parameter.
   - `compiler/fnrep_state.vl:fnrepLocalSet`: the decided storage of each node a generic instance's
     re-type writes, by the node's source (`compiler/ir_fnrep.vl:retypeNodeAt`).
+  - Legacy co-producer, removed by FNREP R4: a `keyedFramed` class's re-type writes its generic
+    instance nodes in the frame (`nodeTySetGrow`, `nodeTyRecordIn`), not the table (gaps).
   - `compiler/ir_fnrep.vl:irFnrepConvNote` (`compiler/fnrep_state.vl:fnrepConvSet`): the
     conversion entry a Closure creation stores when its class calls it at another signature.
 - **Readers** (consume it):
@@ -213,10 +215,18 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   generic instance's class is decided only where the decision equals today's storage. The check
   reads the walked copy only, and the assignment re-read
   (`compiler/emit_classify.vl:asgReReadTy`), which reads the node's column, is not checked.
-  Removed by FNREP R4, whose acceptance includes the 60 classes the base decided through a frame
-  write that this hold keeps (`retyped` 1100 to 1040, `held-reader` 0 to 177, read by
-  `scripts/fnrep-shadow.vl` over the `@run` cases of `closures`, `generics`, `functions`,
-  `records`, `objects` and `structs`).
+  Removed by FNREP R4, whose acceptance includes the classes the base decided through a frame
+  write that this hold keeps.
+- Legacy: a class whose every keyed place is a parameter the parameter table types, a read of one,
+  or a directly called result (`compiler/ir_fnrep.vl:keyedFramed`) is re-typed at the frame's node
+  instead of the table, where legacy's route classifiers read it; the decision reads its nodes'
+  frame types (`classNodeTy`). Its frame read is not checked against the decision, and it owns its
+  nodes by node id as well as by (unit, source), so a table class at a node another instance's
+  frame shares is held (`held-shared-node`). A read through an alias of the parameter
+  (`const g = less`) is not such a class and stays held. Removed by FNREP R4 with the route
+  readers' move to `fnrepLocalTyOf`; its acceptance is `tests/vl/fn_set_rep.test.vl`'s generic
+  instance case (no indirect call through `std:array`'s `sort` comparator) and the `sort`
+  benchmark's fuel equal to this path's.
 - A loop or labelled block's value is handed out through a carrier, or an own-value `if`, that the
   loop-value rewrite typed at today's storage (`compiler/emit_rewrite.vl`); a class one of whose
   values leaves one is held (`held-loop-value`). Removed when the rewrite types the carrier from
