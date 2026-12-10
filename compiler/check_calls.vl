@@ -160,6 +160,7 @@ import {
   IV_CALL,
   IV_HOLE_LAMBDA,
   callBindAdd,
+  callBindHas,
   callBindNamesAt,
   callBindNote,
   callBindRowOf,
@@ -500,6 +501,7 @@ import {
 import { pgrNoteCall, pgrSelfGrowAt } from "./check_poly_growth"
 import {
   calleeDeclParams,
+  calleeFnDeclOf,
   calleeFnOfDecl,
   identBindsNonFn,
   identConstDeclOf,
@@ -634,6 +636,8 @@ import {
   cwSlotWrittenValues,
   cwSoleBinderAt,
   fnDeclIx,
+  fnInferKey,
+  ikResultAlloc,
 } from "./check_write_scan"
 import {
   i32ListHas,
@@ -1526,13 +1530,18 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   // stack: an in-cycle call contributes TY_ERR so the root can detect the cycle.
   if ft.fnRet == -2 || (!inferQuiet && ft.fnRet >= 0 && tyHasHole(ft.fnRet)) {
     if cfn is Ident {
-      if !onInferStack(cfn.identName) {
-        let dIx = fnDeclIx[cfn.identName] ?? -1
-        // A block's function a call reaches before its statement is inferred the same way.
-        if dIx < 0 && ft.fnRet == -2 { dIx = identFnDeclOf(n.callFn) }
-        if dIx >= 0 && (ft.fnRet == -2 || fnInferredUnchecked(dIx)) {
-          checkNodeHook(dIx)
-        }
+      // The declaration the call's scope resolves, so a nested function shadowing its
+      // encloser's name is inferred, not the encloser; a block's function a call reaches
+      // before its statement is inferred the same way.
+      const sd = identFnDeclOf(n.callFn)
+      const dIx = if sd >= 0 { sd } else { fnDeclIx[cfn.identName] ?? -1 }
+      const key = if dIx >= 0 { fnInferKey(dIx) } else { cfn.identName }
+      if (
+        !onInferStack(key)
+        && dIx >= 0
+        && (ft.fnRet == -2 || fnInferredUnchecked(dIx))
+      ) {
+        checkNodeHook(dIx)
       }
     }
   }
@@ -1556,10 +1565,12 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
     // without this, `TY_ERR` makes `assignable(TY_ERR, string)` vacuously true and a `+`
     // over the recursive call pollutes the inferred return. Mutual recursion keeps `TY_ERR` for the fixpoint to settle.
     if cfn is Ident {
+      const kd = identFnDeclOf(n.callFn)
+      const ck = if kd >= 0 { fnInferKey(kd) } else { cfn.identName }
       if inferStack.length > 0 {
-        if inferStack[inferStack.length - 1] == cfn.identName {
+        if inferStack[inferStack.length - 1] == ck {
           if inferObserved >= 0 { retTy = inferObserved }
-        } else if inferQuiet && onInferStack(cfn.identName) {
+        } else if inferQuiet && onInferStack(ck) {
           // In the pre-pass, a call into a mutual-recursion member still being inferred is a
           // cycle break, so the caller's return is revisited by the fixpoint (D17081).
           cycleBreakCountSet(cycleBreakCount + 1)
@@ -1874,7 +1885,8 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
       }
     }
   }
-  if vNames.length > 0 {
+  // A callee whose result holds its own allocation binds that allocation at each call, as a hole.
+  if vNames.length > 0 || cfn is Ident && ikResultAlloc(callRunsDecl(n, ix)) {
     elabHoleRowDropDecl(pinRows0, cDecl)
     retTy = callFtyPinCstrs(
       n,
@@ -3460,6 +3472,16 @@ function recPendBoundArgs(
   return 0
 }
 
+// The declaration call `ix` through a name runs, whatever it spells: a dispatch arm's member, the
+// function or un-annotated lambda the name binds (`calleeFnDeclOf`), or the one a local aliases.
+function callRunsDecl(n: Call, ix: i32): i32 {
+  const arm = fnTagArmMemberOf(ix)
+  if arm >= 0 { return arm }
+  if n.callFn < 0 || !(nodeAt(n.callFn) is Ident) { return -1 }
+  const d = calleeFnDeclOf(n.callFn)
+  return if d >= 0 { d } else { identFnAliasOf(n.callFn) }
+}
+
 // The pins an ordinary call's type-parameter bindings `vNames`/`vTys` give its callee: every
 // constraint the body deferred is validated under them, the declared bounds are judged, and
 // the substituted return is answered (`retTy0` with the bindings applied).
@@ -3544,10 +3566,11 @@ function callFtyPinCstrs(
   holeArgOrigins(params, args, 0, dhNames, dhArgNo, dhArgNode)
   let nestCallee = -1
   let namedFn = -1
+  // The declaration the call runs (`callRunsDecl`); a lambda a `const` binds owns no constraint,
+  // so the owner is the arm or the function the name itself declares, else the one it aliases.
+  const runs = callRunsDecl(n, ix)
   if cfn is Ident {
-    // The declaration the callee names, directly or through an alias.
-    namedFn = if armD >= 0 { armD } else { identFnDeclOf(n.callFn) }
-    if namedFn < 0 { namedFn = identFnAliasOf(n.callFn) }
+    namedFn = if runs >= 0 && (runs == armD || runs == identFnDeclOf(n.callFn)) { runs } else { identFnAliasOf(n.callFn) }
     if nestParentOf.has(namedFn) { nestCallee = namedFn }
   }
   if nestCallee >= 0 {
@@ -3658,7 +3681,8 @@ function callFtyPinCstrs(
   ifaceSolveAt(at, SS_BIN, SS_UFCS)
   const alN: string[] = []
   const alT: i32[] = []
-  instAllocSolvedNote(cstrCallee, ix, alN, alT)
+  // The copies are of the frame the call runs, whichever declaration owns its constraints.
+  instAllocSolvedNote(if runs >= 0 { runs } else { cstrCallee }, ix, alN, alT)
   // After the pins above, which can leave an argument's element open (`cnhPinBmElem`).
   if !inferQuiet {
     let oa = 0
@@ -3787,7 +3811,11 @@ function callFtyPinCstrs(
   if cfn is Ident && setRet < 0 && !argsCarrySet(args) {
     let hd = namedFn
     if hd < 0 { hd = constLambdaOf(cfn, n.callFn) }
-    retTy = directHoleBodyRet(n, hd, vNames, vTys, retTy)
+    // A call with a row has its type from the row's vector, which carries the allocation
+    // entries; the body re-walk at the parameters alone would be a second answer.
+    if !callBindHas(ix) {
+      retTy = directHoleBodyRet(n, hd, vNames, vTys, retTy)
+    }
     if hd < 0 { retTy = makerCallLamRet(n, cfn, retTy) }
     // A fallback like the join reject above: an operand refusal already names this call.
     const mis = genericDeclRetMisfit(hd, vNames, vTys, retTy)
@@ -6087,6 +6115,8 @@ function checkCallNodeGo(n: Call, ix: i32) {
         hpts.push(hat)
         if hat >= 0 && hexp >= 0 {
           noteArgCstrAt(hat, hexp, hWho, hj + 1, hargs[hj], ix)
+          // The argument is delivered at that parameter, its literal leaves at its fields.
+          recordCtxTy(hargs[hj], hexp)
         }
         hj = hj + 1
       }

@@ -37,7 +37,9 @@ not on regress alone: regress grades each cell in its own process and missed blo
    - `functions/hole-param-literal-per-caller.vl`;
    - `functions/list-literal-through-hole-forwarder-at-wider-list-positions.vl`;
    - `functions/literal-through-hole-forwarder-at-wider-param-positions.vl`;
-   - `generics/hole-callee-scalar-argument-runs.vl`.
+   - `generics/hole-callee-scalar-argument-runs.vl`;
+   - D19104's witness (an invalid module): an empty `Map()` stored into a hole map's slot is
+     built at its own default type, not the key's slot type.
 2. **A shadowed nested type parameter.** `elabSubstOpen` across a nested generic whose type
    parameter shares an outer one's name. Cell: `generics/nested-generic-shadowed-param-calls-generic.vl`
    (`convert str -> f64` under the template row).

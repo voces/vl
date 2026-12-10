@@ -560,9 +560,6 @@ h(d) // prints miss
 h(2) // prints hit
 ```
 
-> Status: the by-value compare above does not convert the literal to an `f32` member beside an
-> `f64` one: an `f32` holding `2.0` in an `f32 | f64 | null` answers `false` (D19120).
-
 > Open question: a set mixing integer types (`1 | 3000000000`) has no one literal type. Today a
 > test of it over an integer is a loud emit refusal (D19079).
 
