@@ -116,7 +116,7 @@ define an instance.
   is the key's copy, not the literal's default. A literal holding such a container is read at each
   instance's type through it; where instances that share the literal close it at different list
   kinds, no frameless row is built, and each instance's row is minted and read by its own type
-  (`compiler/emit_collect.vl:arrLitInstRowsSplit`). A template type holding an allocation is no
+  (`compiler/inst_lit_rows.vl:arrLitInstRowsSplit`). A template type holding an allocation is no
   instance's answer, as one holding a type variable is not (`tplTyAnswers`): it is read at the key.
 - **An instance's calls are keyed by their own check at the key.** A call's row at key `k` is
   the call check's at `k`, with every read of a binding on `k`'s chain answered at its declaring
@@ -319,7 +319,7 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/check_relate_core.vl:holeCallRetAt`: a hole call's result at a declared generic's or
     a hole function value's signature, under the call's bindings; a type variable it reaches is
     admitted only where the binding's allocation entries reach it (`tyOpenOnlyInAllocs`).
-  - `compiler/emit_elab.vl:elabAllocBoundAt`: a container node's copy as the key or its chain binds
+  - `compiler/inst_frame_keys.vl:elabAllocBoundAt`: a container node's copy as the key or its chain binds
     it, which `elabTplTyAtIn` answers and `compiler/inst_frame_keys.vl:instFrameReadOv` seeds; a
     copy only the unbound default closed is no key's answer, and the template's type is read.
   - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
