@@ -862,6 +862,12 @@ instance's (legacy below); its open work list is
   the key (`instTplClosedCopy`), not a fresh one, before the re-check is deleted. A read of a
   function value takes the re-check's type, because the key-only read answers the type and not
   which function is held; removed when the reader carries which function a value holds.
+- A storage-keyed parameter's declaration node carries its declared type as its template, so
+  substitution reads it as every instance's. Its read at an instance takes the record, else its
+  key's storage entry where the record is missing or open
+  (`compiler/emit_elab.vl:elabRecOrStorage`), and the frame read routes it there by that entry
+  (`compiler/emit_elab.vl:elabTyRecorded`). Removed when the declaration's template is its body
+  term `readonly $E[]`, evaluated at the key (term-first).
 - Legacy (master): the elaboration re-checks each instance's body and the reader prefers its
   record (`compiler/emit_elab.vl:elabNodeTy`); removed by INST I3, whose reader is on the
   integration branch. A literal's width is the template's under substitution, a derived hole
