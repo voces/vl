@@ -1,37 +1,26 @@
-# INST I3: the frame-key producer, measured (2026-12-10)
+# INST I3: the frame check, measured (2026-12-10)
 
-#11060's I3 makes an instance's nested keys template facts read under the frame's key, by one
-producer per frame, so the elaboration's instance re-check stops being the key discoverer. A
-first cut is on `claude/i3-frame-keys` (unshipped):
-- `compiler/inst_frame_keys.vl:instFrameRowInto`: a by-name call's row at key `k` is its template
-  row (`callBindRow`) substituted at `k`;
-- `instFrameCalls`: the frame's by-name calls from the template;
-- `compiler/emit_elab.vl:elabTplTyAtIn`: a node's type under a key with no emitted function;
-- `compiler/inst_ret_credits.vl`: a returned function credited over the call's full reach.
+#11060's I3 makes an instance's call keys the call check's at the instance's key, so the
+elaboration's body re-check stops being the key discoverer. The mechanism, its invariant and its
+staged gaps are on the inst page ([How it works](../architecture/inst/README.md#how-it-works), the
+frame-check gap under Status and gaps); this file holds the step's acceptance set and what the
+review predicts next.
 
-`claude/i3-cb-rep-key` parks the PR-clone step's callback kind: a builtin's callback lambda keyed
-under the frame at its receiver's element storage (`$rep.0`).
-
-Switching the tail of `elabOneAt` off the re-check (the body's call rows and callback rows) loses
-430 regress classes, all loud: 303 "records no reach", 79 "unsupported argument type", 27 "a
-generic function taken as a value reaches no call". Substituting the template's by-name rows,
-with the re-check's rows dropped, loses the cases below. So the switch waits on the steps that
-close them (coordinator ruling 2026-12-10, 07:55Z). Order:
-1. PR-literal;
-2. the shadowed-name substitution fix;
-3. value calls;
-4. the by-name switch.
+The producer is `compiler/inst_frame_keys.vl:instFrameCheck`. At key `k`, inside the bracket
+`elabOneAt` already sets up, it checks each unit of the body through the one call check
+(`checkCallOnFuncTyGo`, so `callBindNote` writes the row as it writes the template's), with each
+read of a binding on `k`'s chain answered by the key-only reader (`elabTplTyAtIn`) through the
+checker's override (`frameArgOv`). A separate solve built from some of the call check's binding
+writers would be a second producer of a call's binding: about fifteen writers run inside the call
+check, the literal width's among them (`compiler/check_assignable.vl:adoptHoleLitArgs`).
 
 ## The switch's acceptance set
 
-The switch is measured on the full corpus oracle and `vl check --batch`, plus the shadow below,
-not on regress alone: regress grades each cell in its own process and missed blockers 1 and 2.
+Measured on the full corpus oracle and `vl check --batch`, not on regress alone: regress grades
+each cell in its own process and misses a whole-batch trap.
 
-1. **A literal's width per caller through a hole forwarder** (`HD_LITW`). The template row binds
-   the literal's default width; the re-check binds each caller's delivered width (`holeLitPin`).
-   Closed by PR-literal (L2 §3.3). Cells:
-   - `functions/hole-leaf-literal-through-forwarder-instances-swapped.vl` (an invalid module under
-     the template row);
+1. **A literal's width per caller through a hole forwarder** (`HD_LITW`):
+   - `functions/hole-leaf-literal-through-forwarder-instances-swapped.vl`;
    - `functions/hole-leaf-literal-through-forwarder.vl`;
    - `functions/forwarder-literal-adapts-to-callee-param.vl`;
    - `functions/hole-param-literal-per-caller.vl`;
@@ -40,47 +29,42 @@ not on regress alone: regress grades each cell in its own process and missed blo
    - `generics/hole-callee-scalar-argument-runs.vl`;
    - D19104's witness (an invalid module): an empty `Map()` stored into a hole map's slot is
      built at its own default type, not the key's slot type.
-2. **A shadowed nested type parameter.** `elabSubstOpen` across a nested generic whose type
-   parameter shares an outer one's name. Cell: `generics/nested-generic-shadowed-param-calls-generic.vl`
-   (`convert str -> f64` under the template row).
-3. **An open arrow a value call's demand closes** (census A1). A hole parameter bound to a hole
-   function value is `(_, _) => _` in the template row; the re-check closes it to the signature
-   the callee's body calls it at, e.g. `?app.0 = (i32, i32) => i32`. Closed by the value-call
-   step (`instCalleeMembersAt`, `instClassDemand`). Dropping the re-check's binding loses 75
-   regress classes: 63 "unsupported argument type", 6 "argument count", 3 "records no reach",
-   and 3 others. Cells: `a3_f1_captured`, `a3_f1_captured_two_widths`, `a3_f1_chain6_captured`,
-   `a3_f1_disagree`, `a3_f1_forwarded`, `a3_f3_record_held`, `a4_f4e_disagree`.
-4. **A dead arm the re-check never enters.** `elabDeadKs` marks only nodes the re-check typed
-   inside a dead arm. The template lists a call in an arm the instance never runs, and keying it
-   first changes the instance's keys. Closed when arm liveness at a key is `isThenCase`'s. Cell:
-   `d18676_recursive_member_hole_param`.
+2. **A shadowed nested type parameter**: `generics/nested-generic-shadowed-param-calls-generic.vl`.
+   A captured binding is read at its declaring frame's key.
+3. **An open arrow a value call's demand closes** (census A1): `a3_f1_captured`,
+   `a3_f1_captured_two_widths`, `a3_f1_chain6_captured`, `a3_f1_disagree`, `a3_f1_forwarded`,
+   `a3_f3_record_held`, `a4_f4e_disagree`.
+4. **A dead arm the re-check never enters**: `d18676_recursive_member_hole_param`. Units skip an
+   arm dead at the key (`elabDeadAt`); liveness stays the re-check's (staged).
+5. **A result pinned by a later use** (`HD_RET`): `d18424_result_pushed_string`,
+   `d18424_result_pushed_f64`, `d18424_result_pushed_bool_control`, `d18424_two_calls_two_types`.
+   Staged on the re-check's row (the page's gap).
+6. **A loop variable read in a call** (`e.f(3)`): `d16278_annotated`, `d16278_witness`,
+   `d16279_literal_for`, `d16279_witness`, `lt_r2b_002` to `lt_r2b_005`.
+7. **A closed nested function's narrowing**: `d18975_match_hole_fit_stored`,
+   `unions/is-across-layouts-instance-captured-reads.vl`, `d3469_closure_field`,
+   `narrowing/instance-recheck-walks-body-as-first-check.vl`.
+8. **A generic function handed through a closed nested function**: `lt_r2a_075`, `lt_r2d_013`.
+9. **A reassigned `let` holding a function**: `lt_r2a_025`, `lt_r2a_122`, `lt_r2a_011`.
 
-Also owed by the switch: the two `elabRetHoleRecGate` neighbours.
-- `closures/hole-fn-list-param-arm-alias*.vl`: a parameter aliased through `const v = a`.
-- `closures/set-call-arms-closures-agree-through-param-runs.vl`: a function returned in a record,
-  read as `h.f(3)`.
+The key-only read traps a whole-corpus `vl check --batch` (exit 70) where it reaches the place
+classes mid-run (`instDeliveredPlace`); cell
+`tests/cases/functions/maker-block-lambda-handed-in-generic-frame.vl`.
 
-They run only through the `HD_RET` record gate. Deleting the gate needs a returned value's leaves
-resolved through the callee-members reader (rev-2 (b)).
+## Predicted neighbours
 
-## Shadow
-
-A scratch shadow compares, at the tail of `elabOneAt`, each re-check row with the template row
-substituted at `k` and reports the first disagreement through `emitFail`. Over the regress corpus
-it disagreed on 863 of 17,572 cells:
-
-| disagreement | cells | kind |
-| --- | --- | --- |
-| no template row | 444 | value calls |
-| call outside the declaration's subtree | 207 | a tagged set's minted dispatch arms |
-| extra template names | 175 | set calls; `U` bound by the template, not the re-check |
-| different binding | 33 | open arrows (blocker 3) |
-| open binding | 4 | open arrows (blocker 3) |
-
-By-name rows otherwise agree.
-
-## Measured traps
-
-`elabTplTyAtIn(ix, k, -1)`, with no emitted function, reaches readers that index by `fnIx`. It
-trapped `vl check --batch` over the whole corpus (exit 70, 2,679 corpus failures from one batch),
-while each file checked alone passed.
+From the design review and the step's architecture review:
+1. a call's copy pinned only by a later use of its result: `const r = a(Map()); r["k"] = 1.5`,
+   `a(Set())` then `add`, `a([[]])` then `r[0].push(1.5)`, a two-hop `b(a, [])`, a result pinned
+   inside a closed nested function or a later loop, `const o = { r: a([]) }; o.r.push(1.5)`;
+2. a module `let` the frame reassigns and passes to a hole callee; a `match` payload or `catch`
+   binding read inside a closed nested function of a hole frame;
+3. an `OptMember` callee object `p?.h(v)` with `p` a frame parameter holding a hole function;
+   `(v as T)` or `v!` as an argument where `v` is a key-answered parameter;
+4. a hole lambda that escapes uncalled (`const k = (y) => h(y); return k`);
+5. a hole literal `[3]` or `{ n: 3 }` through a forwarder, its width now the unit's;
+6. a frame-own local whose later flow differs between two keys (`let acc = []; acc.push(h(v))` at
+   `i32` and `string`);
+7. a default parameter's literal; named arguments; a two-hop forwarder; a nested call as an
+   argument; UFCS and a `const` alias of the callee; the widen pass (`pick(x, 2.5)`); allocation
+   entries (`fill(a, h(1))`); recursion on the frame chain.
