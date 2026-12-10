@@ -702,9 +702,21 @@ instance's (legacy below); its open work list is
   reports nothing, where a hole function's is the program's and is judged. Removed when a nested
   instance's key carries its encloser's bindings, and
   a declared generic's default key is the program's as a hole function's is.
-- Legacy (master): the elaboration re-checks each instance's body and the reader prefers its
-  record (`compiler/emit_elab.vl:elabNodeTy`); removed by INST I3, whose reader is on the
-  integration branch. A literal's width is the template's under substitution, a derived hole
+- Legacy: the elaboration re-checks each instance's body and keeps its capture of node types
+  (`compiler/emit_elab.vl:elabRunTys`), which a reader takes first while the run discovers keys
+  (`elabNodeTy`). Once the run settles (`elabRunTysSettle`) a node's type at a key that builds it
+  is the template's term there (`elabTplTyAtIn`, keyed by the instance alone), and at any other
+  key its template type substituted. The capture then answers four reads, each removed by a step:
+  - a test decided per instance and a hole derived from a call's result (`elabRecordDecides`):
+    INST I3's switch;
+  - a term an allocation leaves open at the key (`const e = []` read there): when the term reads
+    the allocation entry's binding (BANK's next step);
+  - a union the template's join collapsed (`.f` of `{ f: { g: T } } | { f: { g: i32 } }`): when
+    such a join carries its join mark (below);
+  - the keys that hold a node (`elabTysKeysOf`): when the walk indexes them
+    (`compiler/inst_adopt.vl:instAdoptWalkedAt`).
+
+  A literal's width is the template's under substitution, a derived hole
   (`HD_LITW`) or its default ([`hole-infer`](../hole-infer/README.md) names the positions); the
   record reads it only in a declaration holding a test decided per instance (below) and where
   its `HD_LITW` derives from an arrowless member call's result, whose base `elabRetHoleRecGate` walks (removed with
