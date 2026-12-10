@@ -25,13 +25,14 @@ import {
   Member,
   P,
   Param,
+  fnDeclIsOpen,
   nodeAt,
   nodeChildren,
 } from "./ast"
 import { parenPeelIx } from "./check_places"
-import { TyFunc, tyAt, tyHasHole } from "./check_types"
+import { T, TyFunc, tyAt, tyHasHole } from "./check_types"
 import { cwEnclosingFnOf } from "./check_write_scan"
-import { ekDecl, ekParent, elabDeadAt, elabTplTyAt, elabTplTyOf } from "./emit_elab"
+import { ekDecl, ekParent, elabDeadAt, elabTplTyAt } from "./emit_elab"
 import { instFrameCheckHook } from "./inst_call_reach_state"
 import { identDeclOf, nodeSrcOf } from "./symbols"
 
@@ -62,6 +63,7 @@ function instFrameCheck(k: i32, decl: i32): i32 {
     elabCbT.pop()
   }
   const units: i32[] = []
+  const nd = T.diags.length
   for ch in nodeChildren(decl) { instFrameUnits(ch, k, units) }
   for u in units {
     frameArgOv = Map()
@@ -72,6 +74,8 @@ function instFrameCheck(k: i32, decl: i32): i32 {
     frameArgOvOn = false
   }
   frameArgOv = Map()
+  // The body walk at the key reports the frame's diagnostics (staged with it): the units key calls.
+  while T.diags.length > nd { T.diags.pop() }
   // A binding the frame's later flow fixes through a call's result keeps the body walk's type
   // (staged with the walk): a unit's own check leaves it open.
   for c, i in elabCallIx {
@@ -82,12 +86,18 @@ function instFrameCheck(k: i32, decl: i32): i32 {
 }
 
 // The units under `ix` the frame checks, outside an arm dead at `k`: each outermost call, and
-// each nested function holding a call, checked whole so its own bindings are in its scope.
+// each nested function literal holding a call, checked whole so its own bindings are in its
+// scope. A closed named nested function is checked at its own statement only, so its calls are
+// units of the frame.
 function instFrameUnits(ix: i32, k: i32, out: i32[]) {
   if ix < 0 || ix >= P.nodes.length || elabDeadAt(ix, k) { return 0 }
   const n = nodeAt(ix)
   if n is FuncDecl {
-    if instFrameHasCall(ix) { out.push(ix) }
+    if n.fnName != "" && !fnDeclIsOpen(n) {
+      for ch in nodeChildren(ix) { instFrameUnits(ch, k, out) }
+    } else if instFrameHasCall(ix) {
+      out.push(ix)
+    }
     return 0
   }
   if n is Call {
@@ -132,7 +142,7 @@ function instFrameReadOv(x: i32, k: i32) {
   const dk = if root >= 0 { instFrameDeclarerKey(root, k) } else { -1 }
   // A local of the frame itself is typed by the frame's own flow, which the key cannot answer
   // before that flow runs (staged with the body walk).
-  const own = dk == k && !(nodeAt(identDeclOf(root)) is Param)
+  const own = dk == k && (!(nodeAt(identDeclOf(root)) is Param) || instFrameDeclFn(root) != instFrameChainFn(k))
   if dk >= 0 {
     // Where the key-only read gives none, the body's walk at the key typed it (staged).
     // A function value's read keeps which function it holds from the walk (staged): the key-only
@@ -144,16 +154,6 @@ function instFrameReadOv(x: i32, k: i32) {
     const t = if fnv && !whole { -1 } else if fnv || own && cap >= 0 { cap } else if t0 >= 0 { t0 } else { cap }
     if t >= 0 {
       frameArgOv[x] = t
-      return 0
-    }
-  }
-  // A value the template leaves open is fixed by the frame's later flow, which the walk at the
-  // key ran (staged with it).
-  if root < 0 && !instFrameHasCall(x) {
-    const g = elabTplTyOf(x)
-    const cv = elabCapTy[x] ?? -1
-    if g >= 0 && tyHasHole(g) && cv >= 0 && elabTyClosed(cv) && !tyHasHole(cv) {
-      frameArgOv[x] = cv
       return 0
     }
   }
@@ -182,18 +182,35 @@ function instFramePlaceRoot(x: i32): i32 {
 
 // The key on `k`'s chain whose declaration declares the binding read `a` names (a capture reads
 // its binding at its declaring frame, whose variables a nested declaration may shadow); -1 for a
-// binding declared off the chain (a nested function's own) or a node that reads none.
+// binding an open nested function declares, or a node that reads none.
 function instFrameDeclarerKey(a: i32, k: i32): i32 {
+  // A closed nested function's binding is the frame's own, as its calls are the frame's units.
+  let f = instFrameDeclFn(a)
+  let guard = 0
+  while f >= 0 && guard < 64 {
+    let kk = k
+    while kk >= 0 && kk < ekDecl.length {
+      if ekDecl[kk] == f || nodeSrcOf(ekDecl[kk]) == f { return kk }
+      kk = ekParent[kk]
+    }
+    const fn = nodeAt(f)
+    if !(fn is FuncDecl) || fn.fnName == "" || fnDeclIsOpen(fn) { return -1 }
+    f = cwEnclosingFnOf(f)
+    guard = guard + 1
+  }
+  return -1
+}
+
+// The function declaring the binding name read `a` reads: a loop variable's declaration has no
+// parent entry, so the read's own function declares it.
+function instFrameDeclFn(a: i32): i32 {
   const an = nodeAt(a)
   const d = if an is Ident { identDeclOf(a) } else { -1 }
   const f0 = if d >= 0 { cwEnclosingFnOf(d) } else { -1 }
-  // A loop variable's declaration has no parent entry: the read's own function declares it.
-  const f = if f0 >= 0 || d < 0 { f0 } else { cwEnclosingFnOf(a) }
-  if f < 0 { return -1 }
-  let kk = k
-  while kk >= 0 && kk < ekDecl.length {
-    if ekDecl[kk] == f || nodeSrcOf(ekDecl[kk]) == f { return kk }
-    kk = ekParent[kk]
-  }
-  return -1
+  return if f0 >= 0 || d < 0 { f0 } else { cwEnclosingFnOf(a) }
+}
+
+// The declaration key `k` instances, as a source node.
+function instFrameChainFn(k: i32): i32 {
+  return if k >= 0 && k < ekDecl.length { nodeSrcOf(ekDecl[k]) } else { -1 }
 }
