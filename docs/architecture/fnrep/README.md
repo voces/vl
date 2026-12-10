@@ -187,9 +187,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   place with no node there, is held (`held-keyed`): the instance builds from mono's clone, and the
   tables serve only its closed function-typed parameters, its directly called result, and the
   nodes its re-type writes. Removed by FNREP R2 (the parameter step). Two copies of one source in one unit
-  share a decided-node entry; their classes are held (`held-shared-node`) unless they are one.
+  share a decided-node entry; their classes are held (`held-shared-node`) unless they are one. A
+  record container two field classes re-type is not covered, and an undo clears its entry; both are
+  safe only while a keyed class is decided at today's storage.
 - A Tag class with a move from a generic instance's frame place to any place outside that frame
-  (another unit's, a global, a container slot or a cell) is held (`held-keyed-plain`): the
+  (another unit's, a global, a container slot or a cell, or a conversion temp, which has no unit) is
+  held (`held-keyed-plain`): the
   instance's re-check unifies the value against the column the re-type writes there, and the
   instance's type parameters would read unbound. A slot target counts because a container's own
   move out marks only the container's class. The family's Tag storage is owed; the hold goes with
@@ -203,8 +206,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   declined holds; removed by FNREP R4.
 - Legacy: a generic instance's nodes are typed at the decided tables, but the call-route
   classifiers (`compiler/wasmEmit.vl:callRefPlainKey`, `compiler/emit_classify.vl:exprIsClosure`)
-  and `compiler/wasmEmit.vl:eqRouteOf` read the walked copy's frame node (`nodeTyAt`), which the
-  re-type leaves at today's storage. `compiler/ir_fnrep.vl:readersAgree` and `containersAgree`
+  and `compiler/wasmEmit.vl:eqRouteOf`, and the IR builder's own direct frame reads
+  (`nodeTyAt(ix, ibFnIx)`), read the walked copy's frame node, which the re-type leaves at today's
+  storage. `compiler/ir_fnrep.vl:readersAgree` and `containersAgree`
   require both reads to give the class's storage, else the class is held (`held-reader`), so a
   generic instance's class is decided only where the decision equals today's storage. The check
   reads the walked copy only, and the assignment re-read
