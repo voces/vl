@@ -312,12 +312,15 @@ producer, because a type-fitting set beside it for effects would be a second pro
    member's result is converted to the join at the call, the caller-side form of "each member
    adapted to return the join" (`compiler/ir_build.vl`'s Call fallback, `irConvert`), its union
    registered so its boxes exist (`compiler/emit_collect.vl:collectU`); the literal-element join
-   keeps two function types' results apart the same way
-   (`compiler/check_relate_core.vl:fnSetResultJoin`). Left: a member returning a nullable, where
-   `holeSetCallRetOf` declines; where it declines (that member, an open function-typed argument,
-   a member it cannot type), the call keeps its callee's own result
-   (`compiler/check_calls.vl`'s set-call branch), a co-producer deleted when every decline
-   answers; a function-valued
+   keeps two function types' results apart through its own join
+   (`compiler/check_relate_core.vl:fnSetResultJoin`), a co-producer until it reads the member-result
+   join. A member's result at the call's argument types is joined as a function's inferred result
+   joins its returns (`compiler/check_relate_core.vl:retWitnessJoin`); within one member's body
+   (`holeRetJoin`) only where the results that differ are all scalars, since the template's hole join
+   keeps a record's or list's parts apart. Left: where `holeSetCallRetOf` declines (a member whose
+   results differ in a non-scalar part, an open function-typed argument, a member it cannot type),
+   the call keeps its callee's own result (`compiler/check_calls.vl`'s set-call branch), a
+   co-producer deleted when every decline answers; a function-valued
    result is the set `setOf` gives the call's value place, so the set `holeSetCallRetOf` takes
    from `joinRetTys` (minted by `compiler/check_elab_cap.vl:elabFnJoinDeepTy` and
    `elabFnJoinMapTy`) is a co-producer, deleted at this read; the arm, literal-element and
