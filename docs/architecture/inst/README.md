@@ -961,6 +961,11 @@ instance's (legacy below); its open work list is
   its own closed result, and an arm whose result holds a variable that key does not bind (a
   function value handed in, which fn-param-key still keys at its own open type) keeps that result
   (`compiler/check_fn_tag.vl:ftArmBind`); removed by INST I3.
+- Legacy: a hole function's result at a pin is re-joined from its returned values at the pin's
+  types (`compiler/check_relate_core.vl:bodyRetTyAt`), a second producer beside the template's
+  term; it declines where the values that differ are not all scalars, because a record or list
+  join does not commute with substitution. Removed when the template's join decision is read at
+  the key (INST I3).
 - Legacy: a dispatch arm's callee is typed at its set's leaf type, set included
   (`compiler/check_fn_tag.vl:ftArmBind`), so a reader of the callee's type sees the whole set;
   `compiler/check_elab_cap.vl:elabCalleeTargets` reads the name's declaration instead. Removed when
