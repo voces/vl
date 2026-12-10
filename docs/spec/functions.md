@@ -1124,10 +1124,14 @@ the returns of one function with no written return type would have: the join, by
 [types.md §T3.6](types.md#t3-6) for numbers and [expressions.md §E13.2](expressions.md#e13-2) for
 the rest, of each function's result at the call's argument types. The functions are every one that
 may reach the called value by any write or delivery in the module ([modules.md §M7.1](modules.md#m7-1):
-a write from an importer is checked against the set the exporter's module gives, and never widens
-it), wherever it is written: a write
+an importer's write into a slot whose function type the exporter does not write may write only a
+function the exporter's set holds, since that set is the export's layout, and one into a slot with a
+written function type is checked against that type), wherever it is written: a write
 after the call counts, and a write through a list, record or map counts for every container that
-value may name, so the set does not depend on the order the program is written in. The set may
+value may name, so the set does not depend on the order the program is written in. This holds at a
+binding read by name too: a call is typed by every write to its callee, not the most recent one
+([narrowing.md §N4.1](narrowing.md#n4-1) narrows what the callee reads as a value, not the set a
+call through it may run). The set may
 hold a function that never runs at that call: it widens the call's type, and if it cannot take the
 call's arguments the call is refused. It never leaves one out.
 
@@ -1172,7 +1176,9 @@ in the set and returns their join.
 > D18931). A call through a set at a generic's open argument types refuses at emit where the set is
 > wider than one member's result (D19113). A list or record held in a literal and written through
 > an alias refuses at emit (D19111). A list literal of functions with different results written
-> back with one of them is refused as "must return one type" (D19114).
+> back with one of them is refused as "must return one type" (D19114). A `let` of a function
+> called before a lambda of a wider result is assigned to it is refused at the call, as N4.1 types
+> it, not typed at the join (D19116).
 
 > Why: A call's type is part of what the program means, so it is decided at check from the
 > functions that may run there, not from the declarations that happen to fit its type, which an
