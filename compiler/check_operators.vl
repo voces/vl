@@ -290,7 +290,9 @@ import {
   recordBoxTy,
   recordContainedIsAt,
   recordCtxTy,
+  recordCtxTyOf,
   recordJoinBoxTy,
+  recordMapSlotCtxTy,
   stampNullUnitCell,
   storeWritePush,
   strLitSetsDisjoint,
@@ -1193,6 +1195,7 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   }
   // An index-set into an empty `[]` pins its element type to `typeof v` in place —
   // usage-driven inference, clearing the uninferred floor.
+  let idxHole = -1
   if tgt is Index {
     // The whole left-hand side is already checked as `lt` above — read the recorded type
     // instead of re-checking, so a diagnostic inside the receiver subtree isn't reported twice.
@@ -1211,7 +1214,10 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
       // the hole pins to a real array or map, which `memRule` skips.
       if opIdxDeclared() { noteMemCstr(arrTy0, OP_INDEX_SET, ix, false) }
       const hmw = holeMapOf(arrH0.tvName)
-      if hmw >= 0 { arrTy0 = hmw }
+      if hmw >= 0 {
+        idxHole = arrTy0
+        arrTy0 = hmw
+      }
     }
     const arrT0 = tyAt(arrTy0)
     opPickFnNote(arrTy0, OP_INDEX_SET)
@@ -1273,10 +1279,10 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
         if kt0 < 0 { kt0 = checkNodeHook(tgt.idxIndex) }
         if kt0 >= 0 {
           tyPinKey(arrT0, widenLitTy(kt0))
-          recordCtxTy(tgt.idxIndex, tyKeyOf(arrT0))
           checkInferredMapKey(tyKeyOf(arrT0), arrT0.mSet, ix)
         }
       }
+      recordMapSlotCtxTy(tgt.idxIndex, idxHole, true, tyKeyOf(arrT0))
       if tyValOpen(arrT0) {
         const dmd = isHoleMapDemandTy(arrTy0)
         tyPinVal(
@@ -1374,7 +1380,10 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
       }
     }
   }
-  return checkAssignStore(n, ix, lt, rt)
+  const st = checkAssignStore(n, ix, lt, rt)
+  // A store into a hole's demanded map is delivered at the value each instance's map holds.
+  if idxHole >= 0 { recordMapSlotCtxTy(n.binRight, idxHole, false, -1) }
+  return st
 }
 
 // `lt ?? rt`, with `lt` bound. Nullish coalescing peels the full nullability of the merged
@@ -2918,7 +2927,7 @@ function binTyOfSides(n: BinExpr, ix: i32, lt0: i32, rt0: i32, ltOut: i32[]) {
     ) {
       dct = joinTys(ct, wrt)
     }
-    recordCtxTy(n.binRight, dct)
+    recordCtxTyOf(n.binRight, dct, if dct == ct { ix } else { -1 })
     recordJoinBoxTy(n.binLeft, ct, ix)
     // The left operand is decoded only on a hit: the non-null value a map read finds stored, or
     // the operand's own. A `null` default folds the `??` away, leaving the read as it is.
@@ -2928,16 +2937,11 @@ function binTyOfSides(n: BinExpr, ix: i32, lt0: i32, rt0: i32, ltOut: i32[]) {
     // stores them whatever narrows the read; any other default joins at the result.
     const mvt = coalMapReadValTy(n.binLeft)
     if mvt >= 0 && assignable(rt, mvt) { recordBoxTy(n.binRight, mvt) }
-    // An instance types a `??` its template typed as a hole at that hole's pinned join, the type
-    // the pin gives its callers, and boxes the left operand into it.
+    // An instance types a `??` its template typed as a hole at that hole's pinned join.
     const ch = coalNodeHole[ix] ?? -1
     if ch >= 0 && monoRecheckDepth > 0 {
       const pj = substTyDeep(ch, tpEnvNames, tpEnvTys)
-      if pj >= 0 && !tyHasTyVar(pj) && !tyHasHole(pj) {
-        recordJoinBoxTy(n.binLeft, pj, ix)
-        numBoxedStamp(n.binLeft, coalHitTy(n.binLeft), pj)
-        return pj
-      }
+      if pj >= 0 && !tyHasTyVar(pj) && !tyHasHole(pj) { return pj }
     }
     return ct
   }
