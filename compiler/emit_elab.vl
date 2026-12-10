@@ -20488,35 +20488,10 @@ function elabRepReadTy(ix: i32, gen: i32, k: i32, fnIx: i32): i32 {
   const d = if xn is Param || xn is LetDecl { x } else if xn is Ident { identDeclOf(x) } else { -1 }
   if d < 0 || d >= P.nodes.length { return -1 }
   if !(nodeAt(d) is Param || nodeAt(d) is LetDecl) { return -1 }
-  let kk = k
-  while kk >= 0 && kk < ekDecl.length {
-    const b = elabRepBindingOf(kk, d)
-    if b < 0 {
-      kk = ekParent[kk]
-      continue
-    }
-    if elabRepHolds(gen, elabTplTyOf(d), b) { return b }
-    // A narrowing that excludes the bound member: the read is dead at this instance.
-    return if narrowedFromTyOf(x) >= 0 && elabTyClosed(gen) { TY_NEVER } else { -1 }
-  }
-  // An unannotated binding is stored at its initializer's storage read at the instance, as the
-  // instance's check types it; a read narrower than its declaration, or an open one, is the
-  // template's.
-  const dd = nodeAt(d)
-  if k < 0 || !(dd is LetDecl) || dd.letType >= 0 || dd.letInit < 0 {
-    return -1
-  }
-  if gen != elabTplTyOf(d)
-    || !elabTyClosed(gen)
-    || tyHasHole(gen)
-    || tyHasTyVar(gen) {
-    return -1
-  }
-  const bi = elabRepReadTy(dd.letInit, elabTplTyOf(dd.letInit), k, fnIx)
-  if bi < 0 || bi == gen || !elabTyClosed(bi) || !elabRepHolds(gen, -1, bi) {
-    return -1
-  }
-  return bi
+  const b = elabRepBindAt(d, k, gen)
+  if b < 0 || elabRepHolds(gen, elabTplTyOf(d), b) { return b }
+  // A narrowing that excludes the bound member: the read is dead at this instance.
+  return if narrowedFromTyOf(x) >= 0 && elabTyClosed(gen) { TY_NEVER } else { -1 }
 }
 
 // The storage key `k` binds declaration `d` at: a parameter of its declaration's (or the template
@@ -20554,30 +20529,26 @@ function elabRepHolds(g: i32, pt: i32, b: i32): boolean {
   if g == pt || tySameSealed(g, b) || pt >= 0 && tySameSealed(g, pt) {
     return true
   }
-  // A list nothing writes passes every list test (D16047).
-  if tyAt(g) is TyArray && tyAt(b) is TyArray && tyHoldsUnwrittenRow(b, []) {
-    return true
-  }
-  const bt = tyAt(b)
-  if bt is TyNullable {
-    return elabRepHolds(g, -1, TY_NULL) && elabRepHolds(g, -1, bt.nInner)
-  }
-  if bt is TyUnion {
-    for m in bt.uMembers {
-      if !elabRepHolds(g, -1, m) { return false }
-    }
-    return true
-  }
   const gt = tyAt(g)
-  if gt is TyNullable { return b == TY_NULL || elabRepHolds(gt.nInner, -1, b) }
-  if gt is TyUnion {
-    for m in gt.uMembers {
-      if elabRepHolds(m, -1, b) { return true }
-    }
-    return false
+  const bt = tyAt(b)
+  // A list nothing writes passes every list test (D16047).
+  if gt is TyArray && bt is TyArray && tyHoldsUnwrittenRow(b, []) {
+    return true
   }
+  const bs = if bt is TyUnion { bt.uMembers } else if bt is TyNullable { [TY_NULL, bt.nInner] } else { [] }
+  const gs = if gt is TyUnion { gt.uMembers } else if gt is TyNullable { [TY_NULL, gt.nInner] } else { [] }
+  let n = 0
+  for m in bs {
+    if elabRepHolds(g, -1, m) { n = n + 1 }
+  }
+  for m in gs {
+    if bs.length == 0 && elabRepHolds(m, -1, b) { n = n + 1 }
+  }
+  // A union `b` holds where each member does; a union `g` where some member holds `b`.
+  if bs.length > 0 { return n == bs.length }
+  if gs.length > 0 { return n > 0 }
   // A scalar is stored at its own representation: only the same one holds it.
-  return !(tyAt(b) is TyPrim) && !(gt is TyPrim) && assignable(b, g)
+  return !(bt is TyPrim) && !(gt is TyPrim) && assignable(b, g)
 }
 
 // The object read `x` reads a field or element of (a one-variable `for`'s variable reads its
@@ -20619,8 +20590,10 @@ function elabRepParamOf(x: i32): i32 {
   return if nodeAt(d) is Param || nodeAt(d) is LetDecl { d } else { -1 }
 }
 
-// The binding the innermost storage entry on `k`'s chain gives parameter `d`, or -1.
-function elabRepBindAt(d: i32, k: i32): i32 {
+// The binding the innermost storage entry on `k`'s chain gives parameter or `let` `d`, else, for a
+// read of template type `gen` at the declaration's own (-1 for that type), an un-annotated
+// binding's initializer's storage read at `k` where it holds in that closed type; -1 for none.
+function elabRepBindAt(d: i32, k: i32, gen: i32): i32 {
   if d < 0 { return -1 }
   let kk = k
   while kk >= 0 && kk < ekDecl.length {
@@ -20628,7 +20601,12 @@ function elabRepBindAt(d: i32, k: i32): i32 {
     if b >= 0 { return b }
     kk = ekParent[kk]
   }
-  return -1
+  const dd = nodeAt(d)
+  const g = elabTplTyOf(d)
+  const ini = if dd is LetDecl && dd.letType < 0 && k >= 0 && (gen < 0 || gen == g) { dd.letInit } else { -1 }
+  if ini < 0 || !elabTyClosed(g) || tyHasHole(g) { return -1 }
+  const bi = elabRepReadTy(ini, elabTplTyOf(ini), k, -1)
+  return if bi >= 0 && bi != g && elabTyClosed(bi) && elabRepHolds(g, -1, bi) { bi } else { -1 }
 }
 
 // The storage type of the narrowed read `x` at instance `k`, where `elabIsReadAt` reads it.
@@ -20690,17 +20668,15 @@ function elabIsReadGo(x: i32, r: i32, c: i32, k: i32): i32 {
   }
   // A test a storage entry's binding can never pass leaves the read in an arm that never runs; an
   // unwritten list passes every list test (D16047).
-  const rb = elabRepBindAt(elabRepParamOf(x), k) >= 0
+  const rb = elabRepBindAt(elabRepParamOf(x), k, -1) >= 0
   if rb && ic != IST_OPEN_PIN && tyTestApart(st, test) { return TY_NEVER }
   return if isThenTy >= 0 { isThenTy } else { cur }
 }
 
 // The storage the narrowed read `x` (or the read `r` it copies) reads at instance `k`.
 function elabIsStoreOf(x: i32, r: i32, k: i32): i32 {
-  const b = elabRepBindAt(elabRepParamOf(x), k)
+  const b = elabRepBindAt(elabRepParamOf(x), k, -1)
   if b >= 0 { return b }
-  const lb = elabLetStoreAt(x, k)
-  if lb >= 0 { return lb }
   const tpl = if narrowedFromTyOf(x) >= 0 { narrowedFromTyOf(x) } else { narrowedFromTyOf(r) }
   const s = elabSubstClosed(tpl, k)
   if s >= 0 { return s }
@@ -20714,20 +20690,10 @@ function elabIsOperandAt(o: i32, k: i32): i32 {
   const a = elabIsReadAt(x, k)
   if a >= 0 { return a }
   if x < 0 || x >= P.nodes.length || narrowedFromTyOf(x) >= 0 { return -1 }
-  const b = elabRepBindAt(elabRepParamOf(x), k)
+  const b = elabRepBindAt(elabRepParamOf(x), k, -1)
   if b >= 0 { return b }
-  const lb = elabLetStoreAt(x, k)
-  if lb >= 0 { return lb }
   const g = elabTplTyOf(x)
   return if g >= 0 { elabSubstClosed(g, k) } else { -1 }
-}
-
-// The storage the `let` name read `x` names has at instance `k` (`elabRepReadTy` of its
-// declaration), or -1.
-function elabLetStoreAt(x: i32, k: i32): i32 {
-  const d = if x >= 0 && nodeAt(x) is Ident { identDeclOf(x) } else { -1 }
-  if d < 0 || !(nodeAt(d) is LetDecl) { return -1 }
-  return elabRepReadTy(d, elabTplTyOf(d), k, -1)
 }
 
 // Whether annotation `ann` is the literal solve's pin of an open hole, which names no type of
@@ -23724,7 +23690,7 @@ export function elabNarrowTermIn(r: i32, k: i32): i32 {
   }
   // A binding a storage entry keys holds the entry's binding, and its read is their meet
   // (`elabRepReadTy`, the type reader's rule), whether or not the template narrows the read.
-  const b = elabRepBindAt(elabRepParamOf(r), k)
+  const b = elabRepBindAt(elabRepParamOf(r), k, -1)
   if b >= 0 {
     const a = elabRepReadTy(r, elabTplTyOf(r), k, -1)
     if a < 0 || tySameSealed(a, b) { return -1 }
