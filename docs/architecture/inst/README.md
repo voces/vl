@@ -110,9 +110,10 @@ define an instance.
 - **An instance's calls are keyed by their own check at the key.** A call's row at key `k` is
   the call check's at `k`, with every read of a binding on `k`'s chain answered at its declaring
   frame's key (`elabTplTyAtIn`) without being walked; no unit reads another unit's check or the
-  body re-check (`compiler/inst_frame_keys.vl:instFrameCheck`). A unit is each outermost call
-  outside an arm dead at the key, and each open nested function holding a call, checked whole; a
-  closed nested function's calls are units of the frame.
+  body re-check (`compiler/inst_frame_keys.vl:instFrameCheck`). A unit is each outermost call,
+  and each open nested function holding a call, checked whole; a closed nested function's calls are
+  units of the frame. A call in an arm the key makes dead is a unit too: the key's liveness is
+  banked after its units run.
 - **A union under substitution.** A union's join mark is written only by the join that formed
   it and records that join's rule (1 re-folds its members at each instance, 2 keeps them apart);
   a union no join formed, a declared type or its substitution, carries none. Substitution re-joins
@@ -847,17 +848,15 @@ instance's (legacy below); its open work list is
   a declared generic's default key is the program's as a hole function's is.
 - An instance's frame check (`instFrameCheck`) still leans on the body re-check, which runs before
   it in the same bracket. The units run in the checker state the re-check left (its pins and
-  adoptions). A local the frame or a closed function nested in it declares, a loop variable
-  included, reads the re-check's type, because the frame's later flow fixes it (a push into a list
-  a hole function returned). Diagnostics are the re-check's: a call checked away from its statement
-  sees none of the flow in force there. The re-check's node records stay the frame's record, and
-  its dead arms are the liveness (`elabDeadKs`). An operator's call (`[]`, `[]=`) is no unit, so its
-  row is the re-check's. Each of these is removed when the body re-check is deleted (INST BANK,
-  final step), whose condition-unit producer decides liveness and whose flow producer types those
-  locals. Both the re-check and the units bank hole pins, each in rows of its own, so a unit's
-  pin of a derived hole whose base only the re-check's row binds keys apart, an extra instance
-  and not a wrong value; removed with the body re-check (INST BANK, final step), after which the
-  units' pins are the frame's only ones. A call whose result is a hole derived from its own result (`HD_RET`,
+  adoptions). Diagnostics are the re-check's: a call checked away from its statement sees none of
+  the flow in force there. The re-check's node records stay the frame's record, and its dead arms
+  are the liveness (`elabDeadKs`). An operator's call (`[]`, `[]=`) is no unit, so its row is the
+  re-check's. Each of these is removed when the body re-check is deleted (INST BANK, final step),
+  where liveness is each test's verdict, its narrowing term's test evaluated at the key. Both the
+  re-check and the units bank hole pins, each in rows of its own, so a unit's pin of a derived hole
+  whose base only the re-check's row binds keys apart, an extra instance and not a wrong value;
+  removed with the body re-check (INST BANK, final step), after which the units' pins are the
+  frame's only ones. A call whose result is a hole derived from its own result (`HD_RET`,
   `elabRetHoleRecGate`) and whose row is still open takes the re-check's row: its argument's copy
   is pinned only by a later use of the result. Removed when the unit's call reads the call's copy at
   the key (`instTplClosedCopy`), not a fresh one, before the re-check is deleted. A read of a
@@ -965,6 +964,10 @@ instance's (legacy below); its open work list is
 - Legacy: mono clones and re-checks each instance and re-runs collect passes over what it minted,
   and the IR builder builds from the clone (`compiler/emit_mono.vl:monomorphize`); removed by INST I2
   for declared generics and INST I3 for hole functions.
+- Legacy: mono binds a call's type parameters from its arguments and pins its parameters from
+  them (`compiler/emit_mono.vl:monoInstantiateCallIn`); the elaboration's key overrides a binding of
+  another representation and, at a value declaration's call, re-pins the parameters naming it
+  (`compiler/inst_key_bind.vl:instKeyBindTy`, `instKeyRepinTys`); removed by INST I2.
 - Legacy: a function value whose read at its instance names no slot keeps mono's clone
   (`compiler/inst_ty.vl:instHeaderValueSlot` answers -1, `compiler/ir_build.vl:cloValueFeOf`
   declines); removed by INST I2.

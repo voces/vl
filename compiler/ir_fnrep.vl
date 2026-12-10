@@ -32,7 +32,8 @@ import {
   fnrepConvSet,
   fnrepConvsReset,
   fnrepLocalSet,
-  fnrepLocalsClear,
+  fnrepLocalTyOf,
+  fnrepLocalsReset,
   fnrepParamSet,
   fnrepParamsClear,
   fnrepResultSet,
@@ -249,12 +250,7 @@ import { emitFailAt } from "./emit_bytes"
 import { gckDrop } from "./emit_nullable_rets"
 import { structRowOfRecordTy } from "./emit_shape_rows"
 import { irTyOpen } from "./ir_verify"
-import {
-  cloSigKeyExt,
-  envSlotShift,
-  localIndexOf,
-  readRepMemoAdvance,
-} from "./emit_classify"
+import { cloSigKeyExt, envSlotShift, readRepMemoAdvance } from "./emit_classify"
 import { cloSigPosOfKey, cloSigTypeIdxAt } from "./emit_fn_ret_kinds"
 import { sigKeyOfTy } from "./emit_sig_tokens"
 import { bundleSigsOfParam } from "./emit_bundle"
@@ -276,8 +272,9 @@ import {
   monoOrigNode,
   monoStubSlots,
 } from "./emit_state"
-import { i32ListHas, strListHas } from "./listutil"
+import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 import {
+  ekDecl,
   elabHoleKeyAtPins,
   elabKeyAtPos,
   elabKeySig,
@@ -424,6 +421,8 @@ let repPairDone: {[i64]: boolean} = Map()
 // (to check their arity against the callee's parameters), calls a binding devirtualized, and
 // places handed to the host.
 export let crPlace: i32[] = []
+// The tag/closure conversions the walked units build.
+export let walkConvs = 0
 // A creation into a slot (an immediate stored there): the container place and slot name, else -1.
 export let crAxC: i32[] = []
 export let crAxK: string[] = []
@@ -464,6 +463,7 @@ let instOrigOf: {[i32]: i32} = Map()
 let instOrigBuilt = false
 // The current unit's tag-dispatch id variables (`RTagStash` operands).
 let tagIdVars: {[i32]: boolean} = Map()
+let convVars: {[i32]: boolean} = Map()
 let cloneSlots: {[i32]: i32[]} = Map()
 export let dcCallee: i32[] = []
 export let dcArity: i32[] = []
@@ -533,6 +533,8 @@ export function irFnrepReset() {
   taggedMemberBuilt = false
   repPairDone = Map()
   crPlace = []
+  walkConvs = 0
+  convVars = Map()
   crAxC = []
   crAxK = []
   crNode = []
@@ -616,7 +618,7 @@ export function irFnrepReset() {
   dcByCalleeBuilt = false
   fnrepResultsClear()
   fnrepParamsClear()
-  fnrepLocalsClear()
+  fnrepLocalsReset()
   unitArity = Map()
   dvDecl = []
   dvPlace = []
@@ -1204,7 +1206,8 @@ export function varPlace(fnPos: i32, f: IrFn, v: i32): i32 {
 
 function varPlaceOf(fnPos: i32, f: IrFn, v: i32): i32 {
   const iv = f.irVars[v]
-  const forced = tagIdVars[v] ?? false
+  const conv = (convVars[v] ?? false) && (unitVarDecl[v] ?? -1) < 0
+  const forced = conv || (tagIdVars[v] ?? false)
   if isCtr(iv.vRep) {
     // Every container is a place: a slot can hold a function its declared type does not show.
   } else if (
@@ -1215,6 +1218,12 @@ function varPlaceOf(fnPos: i32, f: IrFn, v: i32): i32 {
   }
   const p = placeOf(varKey(fnPos, v))
   noteShape(p, iv.vRep, iv.vTy)
+  // A conversion's temp is typed by neither end, so no re-type reaches it.
+  if conv {
+    if p >= 0 && p < placeKind.length { placeKind[p] = "t" }
+    if p >= 0 && p < placeUnit.length { placeUnit[p] = -2 }
+    return p
+  }
   // R2a's override re-types the node a function-holding variable comes from: its declaration, or
   // for a temp the node being walked, which defines it.
   if placeNodeOf(p) < 0 {
@@ -2580,8 +2589,10 @@ export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
     for kd, kv in declVar { unitDeclVar[srcNodeOf(kd)] = kv }
   }
   // A tag dispatch's id temp and a closure's id are function values whatever type they carry;
-  // marked before the walk, so the moves through them join.
+  // marked before the walk, so the moves through them join. So is each operand of a tag/closure
+  // conversion, a move inside one class (`convVars`), which names no node of its own.
   tagIdVars = Map()
+  convVars = Map()
   for n in f.irNodes {
     if n is SLet && n.lRhs is RTagStash && n.lRhs.tgsV is OVar {
       tagIdVars[n.lRhs.tgsV.ov] = true
@@ -2589,7 +2600,13 @@ export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
     if n is SEffect && n.efRhs is RTagStash && n.efRhs.tgsV is OVar {
       tagIdVars[n.efRhs.tgsV.ov] = true
     }
-    if n is SLet && n.lRhs is RCloTag { tagIdVars[n.lDst] = true }
+    if n is SLet && (n.lRhs is RCloTag || n.lRhs is RTagClo) {
+      walkConvs = walkConvs + 1
+    }
+    if n is SLet && n.lRhs is RCloTag { convVars[n.lDst] = true }
+    if n is SLet && n.lRhs is RTagClo && n.lRhs.tcV is OVar {
+      convVars[n.lRhs.tcV.ov] = true
+    }
   }
   if fnPos >= 0 && fnPos < fnStmts.length {
     const t = monoLamTplOf(fnStmts[fnPos])
@@ -3227,7 +3244,7 @@ export function irFnrepRetype(): i32 {
   flipUnits = []
   fnrepResultsClear()
   fnrepParamsClear()
-  fnrepLocalsClear()
+  fnrepLocalsReset()
   decRetypedResult = 0
   decHeldResultMaker = 0
   decHeldResultDeclinedCaller = 0
@@ -3300,6 +3317,11 @@ export function irFnrepRetype(): i32 {
   }
   // A node two classes re-type is read by both; one class's storage cannot be written there.
   const nodeOwner: {[i32]: i32} = Map()
+  const keyedOwner: {[i64]: i32} = Map()
+  // A keyed node's id is shared by the instances whose frames share its body; a frame write there
+  // meets another instance's table class only by node id.
+  const framedNode: {[i32]: i32} = Map()
+  const tableNode: {[i32]: i32} = Map()
   // The classes holding a place of each function type spelling.
   const spellRoots: {[string]: i32[]} = Map()
   let sp0 = 0
@@ -3331,33 +3353,26 @@ export function irFnrepRetype(): i32 {
   for r0, _i0 in decRoot {
     const ns0 = retypeNodes(placesOf[r0] ?? [])
     let j0 = 0
+    // A `keyedFramed` class writes a keyed node's frame, so it owns the node as well as its key.
+    const fr0 = keyedFramed(placesOf[r0] ?? [])
     while j0 < ns0.length {
-      const o = nodeOwner[ns0[j0]] ?? -1
-      if o >= 0 && o != r0 {
-        sharedNode[o] = true
-        sharedNode[r0] = true
+      const ku = keyedPos(ns0[j0 + 1])
+      const ok0 = if ku >= 0 { keyNN("l", ku, srcNodeOf(ns0[j0])) } else { 0 as i64 }
+      const o = if ku >= 0 { keyedOwner[ok0] ?? -1 } else { -1 }
+      const o2 = if ku < 0 || fr0 { nodeOwner[ns0[j0]] ?? -1 } else { -1 }
+      const o3 = if ku < 0 { -1 } else if fr0 { tableNode[ns0[j0]] ?? -1 } else { framedNode[ns0[j0]] ?? -1 }
+      for ow in [o, o2, o3] {
+        if ow >= 0 && ow != r0 {
+          sharedNode[ow] = true
+          sharedNode[r0] = true
+        }
       }
-      nodeOwner[ns0[j0]] = r0
+      if ku >= 0 { keyedOwner[ok0] = r0 }
+      if ku < 0 || fr0 { nodeOwner[ns0[j0]] = r0 }
+      if ku >= 0 && fr0 { framedNode[ns0[j0]] = r0 }
+      if ku >= 0 && !fr0 { tableNode[ns0[j0]] = r0 }
       j0 = j0 + 2
     }
-  }
-  // A decided-local entry is keyed by its unit and its node's source (`fnrepLocalSet`), so two
-  // copies of one source in one unit share it; their classes are held unless they are one.
-  const letKeyOwner: {[i64]: i32} = Map()
-  let lq = 0
-  while lq < placeKind.length {
-    const lu = if lq < placeUnit.length { placeUnit[lq] } else { -2 }
-    if lu >= 0 && elabKeyAtPos(lu) >= 0 && keyedLetNode(lq) {
-      const lk = keyNN("l", lu, srcNodeOf(placeNodeOf(lq)))
-      const lo = letKeyOwner[lk] ?? -1
-      const lr = find(lq)
-      if lo >= 0 && lo != lr {
-        sharedNode[lo] = true
-        sharedNode[lr] = true
-      }
-      letKeyOwner[lk] = lr
-    }
-    lq = lq + 1
   }
   // A value call's arms are keyed by its source node (`flipCallKey`), so a unit's build and its
   // rebuild from another copy of the template agree; two calls of one unit copied from one source
@@ -3406,6 +3421,7 @@ export function irFnrepRetype(): i32 {
   const rtPs: i32[][] = []
   const rtNodes: i32[][] = []
   const rtOlds: i32[][] = []
+  const rtFrame: boolean[] = []
   const rtRecN: i32[][] = []
   const rtRecOlds: i32[][] = []
   const rtS: i32[] = []
@@ -3476,9 +3492,10 @@ export function irFnrepRetype(): i32 {
       continue
     }
     const nodes = retypeNodes(ps)
-    // A keyed instance's nodes are its clone's, which no node re-type reaches: its parameters and
-    // result read the decided storage (`fnrepParamTyOf`, `fnrepResultTyOf`); a class with any
-    // other place in a keyed unit keeps today's storage.
+    const frame = keyedFramed(ps)
+    // A keyed instance's nodes are its clone's: its parameters and result read the decided storage
+    // (`fnrepParamTyOf`, `fnrepResultTyOf`) and its other nodes the decided-node table; a class
+    // with a place `keyedServed` declines keeps today's storage.
     let keyed = false
     let keyedLocal = false
     for q in ps {
@@ -3486,9 +3503,6 @@ export function irFnrepRetype(): i32 {
       if u >= 0 && elabKeyAtPos(u) >= 0 {
         keyed = true
         if !keyedServed(ps, u, q) { keyedLocal = true }
-        // A field class's containers are re-typed through the template's nodes, which the
-        // decided-local table does not reach.
-        if keyedLetServed(ps, u, q) && fieldClass(ps) { keyedLocal = true }
         // A caller legacy emits delivers an argument at the parameter's node, not the table.
         if placeKind[q] == "p" {
           for cu in callers[u] ?? [] {
@@ -3560,8 +3574,9 @@ export function irFnrepRetype(): i32 {
       decWhy[r] = "held-generic-alias"
       continue
     }
-    // A loop or labelled block's value reaches its binding through a carrier the loop-value rewrite
-    // typed at today's storage; a class one of whose values leaves such a loop keeps it.
+    // A loop or labelled block's value reaches its binding through a carrier, or an own-value `if`,
+    // the loop-value rewrite typed at today's storage; a class one of whose values leaves such a
+    // loop keeps it.
     let loopValue = false
     for c3 in crOf[r] ?? [] {
       if (
@@ -3730,14 +3745,14 @@ export function irFnrepRetype(): i32 {
     let ok = true
     let i1 = 0
     while i1 < nodes.length {
-      const t0 = frameTy(nodes[i1], nodes[i1 + 1])
+      const t0 = classNodeTy(nodes[i1], nodes[i1 + 1], frame)
       if t0 < 0 || t0 >= T.tys.length || !(tyAt(t0) is TyFunc) { ok = false }
       i1 = i1 + 2
     }
     // A container node is re-typed only where it is a record that has the field.
     let r1 = 0
     while r1 < recN.length {
-      const t0 = frameTy(recN[r1], recN[r1 + 1])
+      const t0 = nodeTyIn(recN[r1], recN[r1 + 1])
       const o = if t0 >= 0 && t0 < T.tys.length { tyAt(t0) } else { null }
       if !(o is TyObj) || !strListHas(o.objFieldNames, recNm[r1 / 2]) {
         ok = false
@@ -3749,7 +3764,7 @@ export function irFnrepRetype(): i32 {
     let openRec = false
     let r5 = 0
     while r5 < recN.length {
-      if irTyOpen(frameTy(recN[r5], recN[r5 + 1])) { openRec = true }
+      if irTyOpen(nodeTyIn(recN[r5], recN[r5 + 1])) { openRec = true }
       r5 = r5 + 2
     }
     if ok && openRec {
@@ -3771,7 +3786,7 @@ export function irFnrepRetype(): i32 {
     let shared = false
     let i4 = 0
     while i4 < nodes.length {
-      const ty4 = frameTy(nodes[i4], nodes[i4 + 1])
+      const ty4 = classNodeTy(nodes[i4], nodes[i4 + 1], frame)
       const t4 = if ty4 >= 0 && ty4 < T.tys.length { tyAt(ty4) } else { null }
       if t4 is TyFunc {
         for pt in t4.fnParamTypes {
@@ -3807,12 +3822,16 @@ export function irFnrepRetype(): i32 {
       const n = nodes[i2]
       const fx = nodes[i2 + 1]
       i2 = i2 + 2
-      const t0 = frameTy(n, fx)
+      const t0 = classNodeTy(n, fx, frame)
       olds.push(t0)
       if t0 < 0 { continue }
-      const t1 = if s >= 0 { elabFnSetTyMint(t0, sorted) } else { untaggedCopy(t0) }
-      nodeTySetGrow(n, t1)
-      if fx >= 0 { nodeTyRecordIn(fx, n, t1) }
+      retypeNodeAt(
+        n,
+        fx,
+        if s >= 0 { elabFnSetTyMint(t0, sorted) } else { untaggedCopy(t0) },
+        s,
+        frame,
+      )
     }
     // A field class's containers take a record type whose field carries the class's storage.
     const recOlds: i32[] = []
@@ -3820,12 +3839,11 @@ export function irFnrepRetype(): i32 {
     while r2 < recN.length {
       const n = recN[r2]
       const fx = recN[r2 + 1]
-      const t0 = frameTy(n, fx)
+      const t0 = nodeTyIn(n, fx)
       recOlds.push(t0)
       const t1 = recordWithField(t0, recNm[r2 / 2], s, sorted)
       if t1 != t0 {
-        nodeTySetGrow(n, t1)
-        if fx >= 0 { nodeTyRecordIn(fx, n, t1) }
+        retypeNodeAt(n, fx, t1, s, false)
         retypedRecs[n] = true
       }
       r2 = r2 + 2
@@ -3843,17 +3861,6 @@ export function irFnrepRetype(): i32 {
           u,
           (placeParSlot[q] ?? -1) - envSlotShift(fnStmts[u]),
           if s >= 0 { elabFnSetTyMint(qt, sorted) } else { untaggedCopy(qt) },
-          if s >= 0 { 1 } else { 0 },
-        )
-      }
-      // So is a `let`: the builder reads its decided storage by its source declaration.
-      const lt = if placeKind[q] == "v" && keyedU { keyedLetTy(q) } else { -1 }
-      if lt >= 0 {
-        parQ.push(q)
-        fnrepLocalSet(
-          u,
-          srcNodeOf(placeNodeOf(q)),
-          if s >= 0 { elabFnSetTyMint(lt, sorted) } else { untaggedCopy(lt) },
           if s >= 0 { 1 } else { 0 },
         )
       }
@@ -3895,11 +3902,13 @@ export function irFnrepRetype(): i32 {
     // Every reader the builder types a place by must now read the class's storage; where one
     // reads past the node's type (an elaboration's recorded type, a pin), the re-type is undone
     // and the class keeps today's storage.
-    const readers = !rowless && readersAgree(nodes, s)
+    const readers = !rowless
+      && readersAgree(nodes, s, frame)
+      && containersAgree(recN, recNm, s)
     if rowless || !readers || !resultsAgree(resU, s) {
       for u0 in resU { fnrepResultSet(u0, -1, -1) }
       keyedTablesClear(parQ)
-      undoRetype(nodes, olds, recN, recOlds, s, leaves, prior)
+      undoRetype(nodes, olds, recN, recOlds, s, leaves, prior, frame)
       undone = undone + 1
       if rowless {
         decHeldRecordRow = decHeldRecordRow + 1
@@ -3920,6 +3929,7 @@ export function irFnrepRetype(): i32 {
     rtPs.push(ps)
     rtNodes.push(nodes)
     rtOlds.push(olds)
+    rtFrame.push(frame)
     rtRecN.push(recN)
     rtRecOlds.push(recOlds)
     rtS.push(s)
@@ -3967,6 +3977,7 @@ export function irFnrepRetype(): i32 {
         rtS[k2],
         rtLeaves[k2],
         rtPrior[k2],
+        rtFrame[k2],
       )
       decRetyped = decRetyped - 1
       if rtRecN[k2].length > 0 { decRetypedRecord = decRetypedRecord - 1 }
@@ -4132,24 +4143,19 @@ function undoRetype(
   s: i32,
   leaves: i32[],
   prior: i32[],
+  frame: boolean,
 ) {
   fnTagMarkSwap(s, leaves, prior)
   let i3 = 0
   while i3 < nodes.length {
     const t0 = olds[i3 / 2]
-    if t0 >= 0 {
-      nodeTySetGrow(nodes[i3], t0)
-      if nodes[i3 + 1] >= 0 { nodeTyRecordIn(nodes[i3 + 1], nodes[i3], t0) }
-    }
+    if t0 >= 0 { retypeNodeAt(nodes[i3], nodes[i3 + 1], t0, -2, frame) }
     i3 = i3 + 2
   }
   let r3 = 0
   while r3 < recN.length {
     const t0 = recOlds[r3 / 2]
-    if t0 >= 0 {
-      nodeTySetGrow(recN[r3], t0)
-      if recN[r3 + 1] >= 0 { nodeTyRecordIn(recN[r3 + 1], recN[r3], t0) }
-    }
+    if t0 >= 0 { retypeNodeAt(recN[r3], recN[r3 + 1], t0, -2, false) }
     retypedRecs.delete(recN[r3])
     r3 = r3 + 2
   }
@@ -4234,22 +4240,49 @@ export function servedCallMembers(v: i32): i32[] {
 // Whether each typed node of `nodes` (node, frame pairs) reads, through the builder's reader, as
 // a value of set `s`, or for `s` -1 as a closure. A keyed parameter and its reads are typed by the
 // decided table, so for them the check confirms the table rather than re-deriving it.
-function readersAgree(nodes: i32[], s: i32): boolean {
+function readersAgree(nodes: i32[], s: i32, frame: boolean): boolean {
   let i = 0
   while i < nodes.length {
     const n = nodes[i]
     const fx = nodes[i + 1]
     i = i + 2
-    if frameTy(n, fx) < 0 { continue }
+    if classNodeTy(n, fx, frame) < 0 { continue }
     const dr = if fx >= 0 { fnrepParamDeclTy(n, fnStmtsPosOf(fx)) } else { -1 }
-    const rt = if dr >= 0 { dr } else if fx >= 0 { scopeTyAt(n, fx) } else { nodeTyAt(n, -1) }
-    const rs = if rt >= 0 { fnTagSetOfTy(rt) } else { -1 }
-    if s >= 0 && rs != s { return false }
-    if s < 0 && (rt < 0 || rs >= 0) { return false }
-    // The rep the tag channel gives the type, which may decline a set (a generic member).
-    const rr = strip(repNodeOfTy(rt))
-    if s >= 0 && !(repNodeAt(rr) is RPrim) { return false }
-    if s < 0 && !(repNodeAt(rr) is RClosure) { return false }
+    // A keyed node is read twice: by the builder at its decided table entry, and by legacy's route
+    // classifiers (`eqRouteOf`, `callRefPlainKey`, `exprIsClosure`) at the frame's node, which the
+    // re-type leaves at today's storage.
+    const keyed = keyedPos(fx) >= 0
+    if keyed && !frame && !tyHolds(nodeTyAt(n, fx), s) { return false }
+    if dr >= 0 {
+      if !tyHolds(dr, s) { return false }
+      continue
+    }
+    if keyed {
+      if !tyHolds(nodeTyIn(n, fx), s) { return false }
+      continue
+    }
+    if !tyHolds(if fx >= 0 { scopeTyAt(n, fx) } else { nodeTyAt(n, -1) }, s) {
+      return false
+    }
+  }
+  return true
+}
+
+// Whether each keyed container of `recN` (node, frame pairs; field names `nm`) has field storage of
+// set `s` (or, for -1, a closure) at the frame's node too, where legacy reads it; the builder reads
+// the decided-node entry.
+function containersAgree(recN: i32[], nm: string[], s: i32): boolean {
+  let i = 0
+  while i < recN.length {
+    const fx = recN[i + 1]
+    if keyedPos(fx) >= 0 {
+      const t = nodeTyAt(recN[i], fx)
+      const o = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+      if !(o is TyObj) { return false }
+      const k = strListIndexOf(o.objFieldNames, nm[i / 2])
+      if k < 0 || !tyHolds(o.objFieldTypes[k], s) { return false }
+    }
+    i = i + 2
   }
   return true
 }
@@ -4421,7 +4454,9 @@ function recordsHaveRows(recN: i32[]): boolean {
   let i = 0
   while i < recN.length {
     if retypedRecs[recN[i]] ?? false {
-      if structRowOfRecordTy(frameTy(recN[i], recN[i + 1])) < 0 { return false }
+      if structRowOfRecordTy(nodeTyIn(recN[i], recN[i + 1])) < 0 {
+        return false
+      }
     }
     i = i + 2
   }
@@ -4539,8 +4574,8 @@ function keyedParTy(ps: i32[], u: i32, q: i32): i32 {
 }
 
 // Whether place `q` of keyed unit `u` is one the builder reads from the decided tables, not from a
-// node of the unit's build: a parameter `keyedParTy` types, that parameter's binding, or a result
-// the result table records.
+// node of the unit's build: a parameter `keyedParTy` types, a result the result table records, or
+// any place whose nodes the re-type writes to the decided-node table.
 function keyedServed(ps: i32[], u: i32, q: i32): boolean {
   const k = placeKind[q]
   if k == "p" { return keyedParTy(ps, u, q) >= 0 }
@@ -4551,98 +4586,108 @@ function keyedServed(ps: i32[], u: i32, q: i32): boolean {
       && qt < T.tys.length
       && tyAt(qt) is TyFunc
   }
+  // A value place's node is re-typed into the decided-node table (`retypeNodeAt`), which the
+  // builder reads first.
   const n = placeNodeOf(q)
-  if k != "v" || n < 0 || u < 0 || u >= fnStmts.length { return false }
-  if keyedLetServed(ps, u, q) { return true }
+  return k == "v" && n >= 0 && u >= 0 && u < fnStmts.length
+}
+
+// Whether every keyed place of `ps` is one the builder types through the parameter or result
+// table, or a parameter's binding read through the frame: such a class's nodes are re-typed in the
+// frame, which legacy's route readers read too, and it needs no frame-agreement check.
+function keyedFramed(ps: i32[]): boolean {
+  let keyed = false
+  for q in ps {
+    const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
+    if u < 0 || elabKeyAtPos(u) < 0 { continue }
+    keyed = true
+    const k = placeKind[q]
+    if k == "v" {
+      if !keyedParBound(ps, u, q) { return false }
+    } else if (k != "p" && k != "r") || !keyedServed(ps, u, q) {
+      return false
+    }
+  }
+  return keyed
+}
+
+// Whether value place `q` of keyed unit `u` is a parameter of `ps` that `keyedParTy` types, or a
+// read of one.
+function keyedParBound(ps: i32[], u: i32, q: i32): boolean {
+  const n = placeNodeOf(q)
+  if placeKind[q] != "v" || n < 0 || u < 0 || u >= fnStmts.length {
+    return false
+  }
   const rd = if nodeAt(n) is Ident { identDeclOf(n) } else { -1 }
+  const fd = nodeAt(fnStmts[u])
+  if !(fd is FuncDecl) { return false }
   for p2 in ps {
     if placeKind[p2] != "p" || placeUnit[p2] != u || keyedParTy(ps, u, p2) < 0 {
       continue
     }
-    const fd = nodeAt(fnStmts[u])
     const i = (placeParSlot[p2] ?? -1) - envSlotShift(fnStmts[u])
-    if fd is FuncDecl
-      && (srcNodeOf(fd.fnParams[i]) == srcNodeOf(n)
-        || rd >= 0 && srcNodeOf(fd.fnParams[i]) == srcNodeOf(rd)) {
+    if i < 0 || i >= fd.fnParams.length { continue }
+    if srcNodeOf(fd.fnParams[i]) == srcNodeOf(n)
+      || rd >= 0 && srcNodeOf(fd.fnParams[i]) == srcNodeOf(rd) {
       return true
     }
   }
   return false
 }
 
-// Clears the decided-table entries places `qs` wrote: a parameter's (`fnrepParamSet`) or a `let`'s
-// (`fnrepLocalSet`).
-function keyedTablesClear(qs: i32[]) {
-  for q in qs {
-    const u = placeUnit[q]
-    if placeKind[q] == "p" {
-      fnrepParamSet(
-        u,
-        (placeParSlot[q] ?? -1) - envSlotShift(fnStmts[u]),
-        -1,
-        -1,
-      )
+// The keyed unit whose frame is `fx`, or -1: a generic instance, built from a copy of its template.
+function keyedPos(fx: i32): i32 {
+  const u = if fx >= 0 { fnStmtsPosOf(fx) } else { -1 }
+  return if u >= 0 && elabKeyAtPos(u) >= 0 { u } else { -1 }
+}
+
+// Node `n`'s type in frame `fx` as the builder reads it: a keyed unit's decided-node entry, else
+// the reader's; elsewhere its frame's type.
+function nodeTyIn(n: i32, fx: i32): i32 {
+  const u = keyedPos(fx)
+  if u < 0 { return frameTy(n, fx) }
+  const t = fnrepLocalTyOf(u, srcNodeOf(n))
+  return if t >= 0 { t } else { scopeTyAt(n, fx) }
+}
+
+// Node `n`'s type in frame `fx` as a class's re-type reads it: the frame's for a `keyedFramed`
+// class (`frame`), else as the builder reads it (`nodeTyIn`).
+function classNodeTy(n: i32, fx: i32, frame: boolean): i32 {
+  return if frame { frameTy(n, fx) } else { nodeTyIn(n, fx) }
+}
+
+// Re-types node `n` of frame `fx` to `t` for set `s` (-1 a closure); `s` -2 restores `t`, the type
+// read before. A keyed unit's node is written to the decided-node table, by its source, unless
+// `frame` (a `keyedFramed` class's) writes the frame; the table's tag flag is a function-typed
+// node's kind, the one the locals layout reads (`fnOwnLetKind`).
+function retypeNodeAt(n: i32, fx: i32, t: i32, s: i32, frame: boolean) {
+  const u = keyedPos(fx)
+  if u >= 0 && !frame {
+    if s == -2 {
+      fnrepLocalSet(u, srcNodeOf(n), -1, -1)
     } else {
-      fnrepLocalSet(u, srcNodeOf(placeNodeOf(q)), -1, -1)
+      const fn = t >= 0 && t < T.tys.length && tyAt(t) is TyFunc
+      fnrepLocalSet(
+        u,
+        srcNodeOf(n),
+        t,
+        if !fn { -1 } else if s >= 0 { 1 } else { 0 },
+      )
     }
+    return 0
   }
+  nodeTySetGrow(n, t)
+  if fx >= 0 { nodeTyRecordIn(fx, n, t) }
   return 0
 }
 
-// Whether places `ps` hold a record field.
-function fieldClass(ps: i32[]): boolean {
-  for q in ps {
-    if placeKind[q] == "f" { return true }
+// Clears the decided-table entries parameter places `qs` wrote (`fnrepParamSet`).
+function keyedTablesClear(qs: i32[]) {
+  for q in qs {
+    const u = placeUnit[q]
+    fnrepParamSet(u, (placeParSlot[q] ?? -1) - envSlotShift(fnStmts[u]), -1, -1)
   }
-  return false
-}
-
-// Whether value place `q` of keyed unit `u` is a `let` the decided-local table records, or a read of
-// one: the builder types a read by the binding it reads.
-function keyedLetServed(ps: i32[], u: i32, q: i32): boolean {
-  if placeKind[q] != "v" { return false }
-  if keyedLetTy(q) >= 0 { return true }
-  const n = placeNodeOf(q)
-  const rd = if n >= 0 && nodeAt(n) is Ident { identDeclOf(n) } else { -1 }
-  return rd >= 0 && nodeAt(rd) is LetDecl && keyedLetPlaced(ps, u, rd)
-}
-
-// Whether `let` `d` of keyed unit `u` has a place among `ps` that the decided-local table records.
-function keyedLetPlaced(ps: i32[], u: i32, d: i32): boolean {
-  for q in ps {
-    if placeKind[q] == "v"
-      && placeUnit[q] == u
-      && srcNodeOf(placeNodeOf(q)) == srcNodeOf(d) {
-      if keyedLetTy(q) >= 0 { return true }
-    }
-  }
-  return false
-}
-
-// Whether value place `q`'s node is one the builder keys the decided-local table by: a `let`, a
-// lambda, or a named function read as a value (`ir_build.vl:decidedLetReadTy`).
-function keyedLetNode(q: i32): boolean {
-  const n = placeNodeOf(q)
-  const nd = if n >= 0 { nodeAt(n) } else { null }
-  const d = if nd is Ident { identDeclOf(n) } else { -1 }
-  return nd is LetDecl || nd is FuncDecl || d >= 0 && nodeAt(d) is FuncDecl
-}
-
-// The closed function type a keyed unit's value place `q` holds, which the decided-local table
-// records by its node's source (`fnrepLocalSet`), or -1: its node is a `let`, a lambda, or a named
-// function read as a value; any other node, or an open type, is not recorded.
-function keyedLetTy(q: i32): i32 {
-  if !keyedLetNode(q) { return -1 }
-  const n = placeNodeOf(q)
-  const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
-  const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
-  // A name its frame resolves to a local slot reads that local, whatever declaration it shadows.
-  if n >= 0 && nodeAt(n) is Ident && localIndexOf(fx, n) >= 0 { return -1 }
-  const t = if q < placeTy.length { placeTy[q] } else { -1 }
-  if t < 0 || t >= T.tys.length || !(tyAt(t) is TyFunc) || irTyOpen(t) {
-    return -1
-  }
-  return t
+  return 0
 }
 
 function retypeNodes(ps: i32[]): i32[] {
@@ -4654,8 +4699,6 @@ function retypeNodes(ps: i32[]): i32[] {
     const n = placeNodeOf(q)
     if n < 0 { return [] }
     const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
-    // A keyed `let` and its reads are typed at the decided-local table, not by a node.
-    if u >= 0 && elabKeyAtPos(u) >= 0 && keyedLetServed(ps, u, q) { continue }
     const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
     const mine: i32[] = [n]
     const nd = nodeAt(n)
@@ -5634,6 +5677,17 @@ function fnsigOfTy(t: i32): i32 {
   return if k == "" { -1 } else { cloSigTypeIdxAt(cloSigPosOfKey(k)) }
 }
 
+// The closed signature of the instance of `decl` that `fnStmts` slot `fe` is (its key's), where its
+// closure signature key names it; else -1.
+function slotOwnTy(fe: i32, decl: i32): i32 {
+  if fe < 0 || fe >= fnStmts.length { return -1 }
+  const k = elabKeyAtPos(fe)
+  if k < 0 || k >= ekDecl.length || ekDecl[k] != elabSrcDecl(decl) { return -1 }
+  const t = elabKeySig(k)
+  if t < 0 || irTyOpen(t) || sigKeyOfTy(t) != cloSigKeyExt(fe) { return -1 }
+  return t
+}
+
 // The index of `x` in `xs`, or -1.
 function strIndexOf(xs: string[], x: string): i32 {
   let i = 0
@@ -5743,10 +5797,10 @@ export function irFnrepConvNote() {
     for c2 in byClass[r] ?? [] {
       const fe = crSlot[c2]
       const u = placeUnit[crPlace[c2]]
-      const own = nodeTyAt(
-        crDecl[c2],
-        if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 },
-      )
+      // A creation stored at an instance of its own declaration has that instance's signature;
+      // any other, its declaration's type in its unit's frame.
+      const inst = slotOwnTy(fe, crDecl[c2])
+      const own = if inst >= 0 { inst } else { nodeTyAt(crDecl[c2], if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }) }
       const sigOk = cloSigKeyExt(fe) != "" && !cloLifted(fe)
       const js: i32[] = []
       let i = 0

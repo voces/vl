@@ -1,4 +1,5 @@
 import { reachFirstDeadAt } from "./emit_reach_first"
+import { instKeyBindTy, instKeyRepinTys } from "./inst_key_bind"
 import { instIsPatAt, instIsTestAt } from "./inst_is"
 import { instArgBuildTy } from "./inst_built_row"
 import { heldRetParamsOf } from "./held_flow"
@@ -19434,26 +19435,10 @@ function monoPreBindPastEmptyLit(
   return 0
 }
 
-// The closed type the elaboration binds type parameter `tp` to at call `callIx` of the template
-// in slot `origFe`, under the instance being walked; -1 for a call it did not key, a value
-// declaration, or a binding that stays open.
+// `instKeyBindTy` at call `callIx` of the template in slot `origFe`.
 function monoElabBindTy(origFe: i32, callIx: i32, tp: string): i32 {
   if origFe < 0 || origFe >= monoOrigNode.length { return -1 }
-  const d = monoOrigNode[origFe]
-  const tc = monoCallTplOf(callIx)
-  if tc < 0 || elabDeclIsValue(d) { return -1 }
-  const k = elabWalkKeyOf(tc, true, d)
-  if k < 0 || k >= ekNames.length || k >= ekTys.length { return -1 }
-  let i = 0
-  while i < ekNames[k].length && i < ekTys[k].length {
-    if ekNames[k][i] == tp {
-      const t = ekTys[k][i]
-      if t < 0 || t >= T.tys.length || tyHasTyVar(t) { return -1 }
-      return t
-    }
-    i = i + 1
-  }
-  return -1
+  return instKeyBindTy(monoOrigNode[origFe], monoCallTplOf(callIx), tp)
 }
 
 // The index in `ms` of the one member naming a type parameter in `typarams`, or -1 when none or
@@ -20880,6 +20865,7 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
       )
       // The elaboration's binding replaces a closed one of another representation; one of the
       // same representation keeps mono's spelling, and one mono left open stays mono's.
+      const rebound: string[] = []
       for tp in fn.fnTyParams {
         const et = monoElabBindTy(origFe, callIx, tp)
         let j = 0
@@ -20897,10 +20883,24 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
             if sp != "" {
               tvT[j] = et
               tvV[j] = sp
+              rebound.push(tp)
             }
           }
           j = j + 1
         }
+      }
+      // A value declaration's call is pinned at its key's binding (D19144); another call keeps
+      // mono's pins, which may hold the storage row its argument is built at (D17641).
+      const rp = if elabDeclIsValue(oDecl) { instKeyRepinTys(params, rebound, tvN, tvT) } else { [] }
+      let ri = 0
+      while ri < rp.length && ri < pinTys.length && ri < pinOwn.length {
+        const sp = if rp[ri] >= 0 { monoClosedTyPin(rp[ri]) } else { "" }
+        if sp != "" {
+          pinned[ri] = sp
+          pinTys[ri] = rp[ri]
+          pinOwn[ri] = rp[ri]
+        }
+        ri = ri + 1
       }
       monoExactPinTys(pinTys, ctx)
       monoPinOwnClose(pinOwn, pinTys, ctx)
