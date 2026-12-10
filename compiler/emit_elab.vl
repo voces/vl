@@ -59,6 +59,11 @@ import {
 import { recHoleIdentityArg } from "./check_hole_identity"
 import { emitFail, emitFailAt } from "./emit_bytes"
 import {
+  instAdoptBankHook,
+  instAdoptRepHook,
+  instHeldReps,
+} from "./inst_adopt_state"
+import {
   elabCallReachHook,
   elabReachResultHook,
   instCallByNameDecl,
@@ -327,7 +332,6 @@ import {
   elabCapIsTy,
   elabCapKey,
   elabCapKeySet,
-  elabCapRep,
   elabCapTy,
   elabCbD,
   elabCbN,
@@ -549,7 +553,6 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
-  genAppRowOf,
   mkArrayTy,
   mkFuncTy,
   mkMapTy,
@@ -626,8 +629,6 @@ export let elabNodeTys: {[i32]: i32[]} = Map()
 // rather than a map. A negative key is the map's alone.
 let elabTyRowCol: boolean[] = []
 let elabRowNegs = false
-// Literal → [key, type, ...]: the type each instance's elaboration stamped it to be built at.
-let elabNodeReps: {[i32]: i32[]} = Map()
 // `is` test or pattern → [key, tested type, ...] and [key, pattern type, ...]: each instance's
 // own, where the shared node's `isVarTyIx` and `isPatTyIx` hold the last instance checked.
 let elabNodeIsTys: {[i32]: i32[]} = Map()
@@ -3025,7 +3026,7 @@ export function elabWalkNarrowedTy(ix: i32): i32 {
 
 // The instances of nested declaration `d` under instance `k`: those under the parent key
 // `elabParentFor` names, narrowed to the ones `k`'s body reaches when that key holds several.
-function elabKidsAt(d: i32, k: i32): i32[] {
+export function elabKidsAt(d: i32, k: i32): i32[] {
   // Every instance is noted under its declaration, so one with none has none under any parent.
   if (ekByDecl[d] ?? []).length == 0 { return [] }
   const parent = elabParentFor(d, k)
@@ -4439,13 +4440,14 @@ function elabReadRowsStamp(k: i32) {
     kk = if kk < ekParent.length { ekParent[kk] } else { -1 }
   }
   if ps.length == 0 { return 0 }
+  const rr: {[i32]: i32} = Map()
   for ix in elabCapTy.keys() {
     const d = if nodeAt(ix) is Ident { identDeclOf(ix) } else { -1 }
     let j = 0
     while d >= 0 && j < ps.length && ps[j] != d { j = j + 1 }
     if d >= 0 && j < ps.length {
       elabWalkReadRows[ix] = rows[j]
-      if (elabCapRep[ix] ?? -1) < 0 { elabCapRep[ix] = rows[j] }
+      rr[ix] = rows[j]
     }
   }
   // A call returning such a read, or its own hole parameter given one, returns at the row.
@@ -4455,7 +4457,7 @@ function elabReadRowsStamp(k: i32) {
       const r = elabCallReadRow(cn)
       if r >= 0 {
         elabWalkReadRows[ix] = r
-        if (elabCapRep[ix] ?? -1) < 0 { elabCapRep[ix] = r }
+        rr[ix] = r
       }
     }
   }
@@ -4464,9 +4466,7 @@ function elabReadRowsStamp(k: i32) {
     const ln = nodeAt(ix)
     const lt = elabCapTy[ix] ?? -1
     const lo = if lt >= 0 && lt < T.tys.length { tyAt(lt) } else { null }
-    if !(ln is ObjLit) || !(lo is TyObj) || (elabCapRep[ix] ?? -1) >= 0 {
-      continue
-    }
+    if !(ln is ObjLit) || !(lo is TyObj) || (rr[ix] ?? -1) >= 0 { continue }
     const fts: i32[] = []
     for t in lo.objFieldTypes { fts.push(t) }
     let moved = false
@@ -4479,7 +4479,13 @@ function elabReadRowsStamp(k: i32) {
         moved = true
       }
     }
-    if moved { elabCapRep[ix] = mkObjTy(lo.objFieldNames, fts) }
+    if moved { rr[ix] = mkObjTy(lo.objFieldNames, fts) }
+  }
+  for ix in rr.keys() {
+    const hs = instHeldReps[ix] ?? []
+    hs.push(k)
+    hs.push(rr[ix] ?? -1)
+    instHeldReps[ix] = hs
   }
   return 0
 }
@@ -4788,25 +4794,7 @@ function elabOneAt(k: i32) {
       elabNodeTyFill(dn.fnParams[rp], k, tys[rk])
     }
   }
-  // A stamp that only repeats the literal's own anonymous type there names no destination: not
-  // banked; a named or generic-application record is a row of its own.
-  for ix in elabCapRep.keys() {
-    const rt = elabCapRep[ix] ?? -1
-    const own = elabCapTy[ix] ?? -1
-    if (
-      rt < 0
-      || (own >= 0
-        && tyEqSealed(rt, own)
-        && structNameOfTy(rt) == ""
-        && genAppRowOf(rt) < 0)
-    ) {
-      continue
-    }
-    const rs = elabNodeReps[ix] ?? []
-    rs.push(k)
-    rs.push(rt)
-    elabNodeReps[ix] = rs
-  }
+  instAdoptBankHook(k)
   for ix in elabCapIsTy.keys() {
     const ts = elabNodeIsTys[ix] ?? []
     ts.push(k)
@@ -13368,7 +13356,7 @@ export function elabRun() {
   luOvOn = 0
   luOvGen = 0
   elabCalleeTys = Map()
-  elabNodeReps = Map()
+  instHeldReps = Map()
   elabInheritRows = Map()
   elabWalkReadRows = Map()
   elabSlotTys = Map()
@@ -14547,11 +14535,11 @@ function elabHeldListFacts() {
   }
   let f = 0
   while f + 2 < fills.length {
-    if elabPairIn(elabNodeReps, fills[f], fills[f + 1]) < 0 {
-      const rs = elabNodeReps[fills[f]] ?? []
+    if instAdoptRepHook(fills[f], fills[f + 1]) < 0 {
+      const rs = instHeldReps[fills[f]] ?? []
       rs.push(fills[f + 1])
       rs.push(fills[f + 2])
-      elabNodeReps[fills[f]] = rs
+      instHeldReps[fills[f]] = rs
     }
     f = f + 3
   }
@@ -14591,17 +14579,14 @@ function elabHeldFnLitInstFacts() {
       let i = 0
       while i + 1 < ps.length {
         const t = ps[i + 1]
-        if (
-          tyOpenFnLists(t, []) == 2
-          && elabPairIn(elabNodeReps, ix, ps[i]) < 0
-        ) {
+        if (tyOpenFnLists(t, []) == 2 && instAdoptRepHook(ix, ps[i]) < 0) {
           const none: string[] = []
           const nv = elabHeldClosedTyAt(t, [ix], [], -1, none, ps[i])
           if nv >= 0 && !tyHasTyVar(nv) {
-            const rs = elabNodeReps[ix] ?? []
+            const rs = instHeldReps[ix] ?? []
             rs.push(ps[i])
             rs.push(nv)
-            elabNodeReps[ix] = rs
+            instHeldReps[ix] = rs
             more = true
           }
         }
@@ -16969,7 +16954,7 @@ function elabHeldBoundTy(vals: i32[], k: i32): i32 {
     const d = identDeclOf(x)
     // Instance `k`'s closed type banked for the binding's literal initialiser comes first.
     const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-    const ik = if k >= 0 && dn is LetDecl && dn.letInit >= 0 { elabPairIn(elabNodeReps, parenPeelIx(dn.letInit), k) } else { -1 }
+    const ik = if k >= 0 && dn is LetDecl && dn.letInit >= 0 { instAdoptRepHook(parenPeelIx(dn.letInit), k) } else { -1 }
     const ft = if ik >= 0 { ik } else { elabSlotTys[elabSlotKey(d, -1)] ?? -1 }
     if ft < 0 || (t >= 0 && !tySameSealed(t, ft)) { return -1 }
     t = ft
@@ -21262,23 +21247,27 @@ export function elabIsPatTyIn(ix: i32, k: i32): i32 {
 
 export function elabNodeRepAt(ix: i32, fnIx: i32): i32 {
   if ix < 0 { return -1 }
-  return elabPairIn(elabNodeReps, ix, elabKeyAt(fnIx))
+  return instAdoptRepHook(ix, elabKeyAt(fnIx))
 }
 
 // The one closed type literal `ix` (or its copy source) is stamped at across the elaborated
 // frames that stamp it: -1 where no frame does, one is still open, or two differ.
 export function litRepTyOneClosed(ix: i32): i32 {
   if ix < 0 { return -1 }
-  let rs = elabNodeReps[ix] ?? elabFnNone
-  if rs.length == 0 { rs = elabNodeReps[nodeSrcOf(ix)] ?? elabFnNone }
+  cwIxWant()
   let one = -1
-  let i = 0
-  while i + 1 < rs.length {
-    const t = rs[i + 1]
-    if t < 0 || tyHasInferHole(t) || tyHasTyVar(t) { return -1 }
-    if one < 0 { one = t }
-    else if !tySameSealed(one, t) { return -1 }
-    i = i + 2
+  let at = ix
+  while at >= 0 {
+    for k in elabEnclosingKeys(at) {
+      const t = if k >= 0 { instAdoptRepHook(at, k) } else { -1 }
+      if t >= 0 {
+        if tyHasInferHole(t) || tyHasTyVar(t) { return -1 }
+        if one < 0 { one = t }
+        else if !tySameSealed(one, t) { return -1 }
+      }
+    }
+    // A literal no instance stamps reads its copy source's stamps.
+    at = if one < 0 && at == ix && nodeSrcOf(ix) != ix { nodeSrcOf(ix) } else { -1 }
   }
   return one
 }
@@ -21409,7 +21398,7 @@ function litOpenListTyAt(ix: i32, fnIx: i32): i32 {
 export function litRepTyAt(ix: i32, fnIx: i32): i32 {
   if ix < 0 { return -1 }
   const k = elabKeyAt(fnIx)
-  const r = elabPairIn(elabNodeReps, ix, k)
+  const r = instAdoptRepHook(ix, k)
   if r >= 0 { return r }
   // A list no item of which fixes its type takes it from where it is delivered, so an
   // instance's own reading of it is where it is built, ahead of any shared stamp (D16510).
@@ -23500,7 +23489,7 @@ function elabBindOneFromCall(
 // that elaboration checked it at; -1 for none.
 function litRepTyIn(ix: i32, k: i32): i32 {
   if k < 0 { return -1 }
-  const s = elabPairIn(elabNodeReps, ix, k)
+  const s = instAdoptRepHook(ix, k)
   if s >= 0 { return s }
   const own = nodeTyIxOf(ix)
   if own >= 0 && own < T.tys.length && !tyHasTyVar(own) { return -1 }
@@ -23512,7 +23501,7 @@ function litRepTyIn(ix: i32, k: i32): i32 {
 // instance, else outside every instance; -1 for none, never the type the node merely has.
 export function elabStampAt(ix: i32, fnIx: i32): i32 {
   if ix < 0 { return -1 }
-  const r = elabPairIn(elabNodeReps, ix, elabKeyAt(fnIx))
+  const r = instAdoptRepHook(ix, elabKeyAt(fnIx))
   if r >= 0 { return r }
   const s = nodeStampTy(ix)
   return if s >= 0 && s < T.tys.length && !tyHasTyVar(s) { s } else { -1 }

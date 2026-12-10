@@ -208,7 +208,11 @@ import {
 import { covarWriteThrough } from "./check_covar_write"
 import { cstrCandAny } from "./check_cstr_probe"
 import {
+  ADOPT_FIT,
+  ADOPT_REP,
   ELAB_MAKER_PER_TWIN,
+  adoptEnter,
+  adoptLeave,
   elabCallBindSet,
   elabCapKey,
   elabCapLive,
@@ -2919,7 +2923,10 @@ function assignableLitExpr(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
           // literal into a union slot at a direct binding; this is the checker seam that lets a
           // widening field reach that same rep. The concrete arm is recorded on the literal node.
           TyUnion => {
-            return assignableObjLitUnion(srcExpr, srcTy, dstTy, e)
+            adoptEnter(srcExpr, dstTy, ADOPT_REP, false)
+            const uo = assignableObjLitUnion(srcExpr, srcTy, dstTy, e)
+            adoptLeave()
+            return uo
           }
           // no other target adapts an object literal
           TyPrim | TyErr | TyFunc | TyNullable | TyArray | TyMap | TyVar | TyLit | TyNeg => {}
@@ -2950,7 +2957,10 @@ function assignableLitExpr(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
         // of the ObjLit union-arm adoption above. The concrete arm is recorded on the literal node so
         // the emitter classifies the list with the arm's element rep, not the literal's softened one.
         TyUnion => {
-          return assignableArrLitUnion(srcExpr, srcTy, d)
+          adoptEnter(srcExpr, dstTy, ADOPT_REP, false)
+          const ua = assignableArrLitUnion(srcExpr, srcTy, d)
+          adoptLeave()
+          return ua
         }
         // no other target adapts an array literal
         TyPrim | TyErr | TyObj | TyFunc | TyNullable | TyMap | TyVar | TyLit | TyNeg => {}
@@ -3047,6 +3057,29 @@ function intKindStoreDemand(src: i32, tgt: i32, dstTy: i32) {
   return noteBinCstrAt(dstTy, OP_INTKIND, dstTy, src, d)
 }
 
+// Stamps literal `srcExpr` of type `srcTy` delivered at `dstTy` with the destination, or the list
+// arm of it the literal fits, where it reaches an empty-collection hole or a union, or is built at
+// the destination's storage, and the delivery holds. An adoption entry (`ADOPT_FIT`).
+export function adoptDeliveredLit(srcExpr: i32, srcTy: i32, dstTy: i32) {
+  adoptEnter(srcExpr, dstTy, ADOPT_FIT, false)
+  const rtStamp = stampsStand()
+    && srcExpr >= 0
+    && !joinConvertsAfter(srcExpr, dstTy)
+    && (tyReachesEmptyHole(srcTy)
+    || tyReachesUnion(dstTy)
+    || litAtDstStorage(srcExpr, dstTy)
+    || deliversNullLit(srcExpr))
+  if rtStamp {
+    const q = quietEnter()
+    const sOk = assignableExpr(srcExpr, srcTy, dstTy)
+    const at = if sOk { listArmOfUnionFit(srcExpr, srcTy, dstTy) } else { -1 }
+    quietLeave(q)
+    if sOk { recordRepTyAdopt(srcExpr, if at >= 0 { at } else { dstTy }) }
+  }
+  adoptLeave()
+  return 0
+}
+
 function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   recordCopySafe(srcExpr, srcTy, dstTy)
   if narConvListDelivery(srcExpr, srcTy, dstTy) > 0 { return true }
@@ -3127,19 +3160,8 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   // or a destination union is stamped with the destination so the emitter keys that shape. Only
   // a delivery that holds is stamped: a refused one (`{r: null}` meeting `{r: K}` in a join)
   // stays at its own type. Writes only `nodeRepTyIx`.
-  const rtStamp = stampsStand()
-    && srcExpr >= 0
-    && !joinConvertsAfter(srcExpr, dstTy)
-    && (tyReachesEmptyHole(srcTy)
-    || tyReachesUnion(dstTy)
-    || litAtDstStorage(srcExpr, dstTy)
-    || deliversNullLit(srcExpr))
-  if rtStamp && (repStampableLit(srcExpr) || deliversNullLit(srcExpr)) {
-    const q = quietEnter()
-    const sOk = assignableExpr(srcExpr, srcTy, dstTy)
-    const at = if sOk { listArmOfUnionFit(srcExpr, srcTy, dstTy) } else { -1 }
-    quietLeave(q)
-    if sOk { recordRepTyAdopt(srcExpr, if at >= 0 { at } else { dstTy }) }
+  if srcExpr >= 0 && (repStampableLit(srcExpr) || deliversNullLit(srcExpr)) {
+    adoptDeliveredLit(srcExpr, srcTy, dstTy)
   }
   // A generic function named at a closed function type (an argument, a store, a field, a
   // return) is built at that type.
