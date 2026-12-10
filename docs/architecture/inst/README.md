@@ -44,7 +44,11 @@ define an instance.
   (`instAllocSlotSubst`). Whether an allocation is per binding is decided from its node and the
   frame holding it (its own container node, or the call or read its copy is minted at), never from
   when the frame's list was named: an un-annotated function's, whose keys carry allocation
-  entries, and not an item of a literal or a call's argument, which what it is delivered to types. A re-check at a key reads the key's binding of a call's or
+  entries, and not a container held in a call's argument through literals, fields and
+  parentheses, which that delivery types: one decision
+  (`compiler/check_relate_core.vl:instDeliveryHeld`) that both the frame's list (`instAllocsOf`)
+  and the entry's name (`instAllocSiteOf`) read, so a container a bound or returned literal holds
+  is the frame's. A re-check at a key reads the key's binding of a call's or
   read's copy before it mints one of its own (`instFreshOf`). A function read
   by name as a call's argument takes a copy, which its delivery to the hole calling it pins, and
   that call binds the hole to the read's type at its copy. A key a call reaches binds that call's
@@ -183,6 +187,9 @@ diagnostics, reported under the gate its re-check's are.
     fixes the list once every member is checked.
   - `compiler/check_relate_core.vl:instAllocSlotFor`: the one producer of an allocation's slot
     variable, per entry and slot; `instAllocSiteOf` names the entry and frame from the node.
+  - `compiler/check_relate_core.vl:instDeliveryHeld`: the one decision that a container held in a
+    call's argument is typed by its delivery; `instAllocsOf` and `instAllocSiteOf` read it (a bare
+    argument: `instArgBare`, gap below).
   - `compiler/check_calls.vl:settleHeldPins`: a call that holds a per-binding list for its type
     parameter binds that parameter to the list's slot variable, which each key answers.
   - `compiler/check_assignable.vl:instKeyEntryTy`: an entry's type at a re-check, the key's
@@ -434,6 +441,11 @@ instance's (legacy below); its open work list is
   value (`[app(ret, h)].filter((o) => o[0] == o[0])`, and `.some` and `.find`) is refused at
   check: the lambda's result is not inferred (`cannot infer a return type`), where the emitter
   refused it before. Removed when the lambda's result is read at each key.
+- A container that is itself a call's argument is an entry of the frame's list, so the call's own
+  copy solves it (`a.push([])` then `a[0].push(x)`), but is no per-binding site: it mints no slot
+  variable, and the delivery types it (`compiler/check_relate_core.vl:instArgBare`), because a
+  call through a value (`a([])` then a write of the result) reads the parameter's row. Removed when
+  the call's copy of a value-call's parameter is pinned by the result's writes.
 - A literal no item of which fixes its type (an empty list, or a list or record holding only such
   literals) is read at the arm of its delivered type that fits it ahead of its template type,
   because the check closes the template at one call's pin (`compiler/emit_elab.vl:elabTplTyAt`).
@@ -475,8 +487,6 @@ instance's (legacy below); its open work list is
 - A node read (`elabTplTyAt`) substitutes with `elabSubstOpen`, without the off-chain test stamps
   apply (`instTyHoldsAlloc`), so a node holding an allocation of a frame off the key's chain reads
   at its default. Removed when the node read applies the same test.
-- An allocation written directly in a record literal (`{ xs: [] }`) stays the template's
-  (`recordHeldInto`) until record literals build at `tyAt(node, inst)`.
 - A callee body not yet typed when another body first calls it gets no copy at that call. An
   allocation's copy is pinned only by a write, a builtin method's argument or a call's argument. A
   function read by name anywhere but a call's argument (a `const` alias, a list element, a record
