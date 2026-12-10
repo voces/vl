@@ -705,7 +705,10 @@ function g(a: i32): i32 {
 > same place, so one spelling covers both.
 
 A cast's record target must be within an arm its operand is known to be in, as a record `is`
-target must ([narrowing.md §N2.2](narrowing.md#n2-2)), in all three forms.
+target must ([narrowing.md §N2.2](narrowing.md#n2-2)), in all three forms. A cast to a target
+narrower than the arm the value is held at gives that arm, `A | null` for `as? B` over `A | C`
+where `B` is narrower than `A`: the value is not delivered as `B`, as a narrowed record is not
+([narrowing.md §N1.2](narrowing.md#n1-2)).
 
 ```vl
 type A = { v: i32 }

@@ -135,13 +135,26 @@ print(f(a)) // prints B
 > declared type would need a hidden tag on every record and would contradict that.
 
 A record target `T` must be within an arm `x` is known to be in: some record arm of `x`'s declared
-or narrowed type declares each of `T`'s fields at a type that meets it. `T` may be narrower than
-the arm, as `B` is narrower than `A` above, and the test checks the value. A target with a field
-no such arm declares makes the test a type error. Casts
-([expressions.md §E8.6](expressions.md#e8-6)) and `match` patterns follow the same rule. Over a
-type parameter or a parameter with no annotation, the rule applies at each instance, and the
-refusal names the call. Admitting such a test later is a widening: no program accepted today
-would change its meaning.
+or narrowed type has each of `T`'s fields. `T` may be narrower than that arm without being a
+member, and the test checks the value. A target with a field no such arm has makes the test a
+type error. Casts ([expressions.md §E8.6](expressions.md#e8-6)) and `match` patterns follow the
+same rule. Over a type parameter or a parameter with no annotation, the rule applies at each
+instance, and the refusal names the call. Admitting a refused test later is a widening, but the
+door is one-way for a narrower target: refusing it would refuse `g` below.
+
+```vl
+type A = { n: i32 | string }
+type B = { n: string }
+type C = { m: i32 }
+function g(u: A | C): string {
+  if u is B { return u.n }
+  return "no"
+}
+const s: A | C = { n: "s" }
+const one: A | C = { n: 1 }
+print(g(s)) // prints s
+print(g(one)) // prints no
+```
 
 ```vl
 type A = { v: i32 }
@@ -154,6 +167,11 @@ function f(a: A): boolean {
 > Why: A test chooses among values the operand's arms can hold. A field no arm declares is one no
 > value is known to carry, so the test would widen the record to a field its type does not
 > promise.
+
+> Status: only a target that has every field of some arm and more is refused today. A target
+> sharing no such arm's fields checks clean (D19101), and over a type parameter or a parameter
+> with no annotation `is` is not refused at the instance and answers `false`, where a cast is
+> refused (D19099).
 
 Over a list, `xs is K[]` is true when every element fits `K`, at every nesting depth, whatever
 list type stores the elements; an empty list fits every list type. Over a map typed
