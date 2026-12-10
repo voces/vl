@@ -320,8 +320,11 @@ diagnostics, reported under the gate its re-check's are.
     a hole function value's signature, under the call's bindings; a type variable it reaches is
     admitted only where the binding's allocation entries reach it (`tyOpenOnlyInAllocs`).
   - `compiler/inst_frame_keys.vl:elabAllocBoundAt`: a container node's copy as the key or its chain binds
-    it, which `elabTplTyAtIn` answers and `compiler/inst_frame_keys.vl:instFrameReadOv` seeds; a
-    copy only the unbound default closed is no key's answer, and the template's type is read.
+    it, which `elabTplTyAtIn` answers and `compiler/inst_frame_keys.vl:instFrameReadOv` seeds.
+  - `compiler/inst_built_row.vl:instHoleRowAppend`: the call row's allocation entries a key takes,
+    but a copy only the unbound default closed (`listElemUnbound`), which is no key's entry.
+  - `compiler/inst_lit_rows.vl:arrLitInstKind`: the ref-list kind every instance of a shared list
+    literal agrees on, read by the intern pass and the literal's element kind.
   - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
     the column and, where the template adopted it too, in an instance's record.
   - `compiler/check_elab_cap.vl:adoptEnterAt`: the template's adoption terms, at the entries
@@ -780,6 +783,22 @@ instance's (legacy below); its open work list is
   `openSlotsToVars`, a second producer of a container's type in a key's result entries; a key
   that binds the allocation first reads its copy instead. Removed when it leaves a per-binding
   allocation slot open.
+- A call's or key's copies share a slot only where a row-level hole link records the join
+  (`compiler/check_assignable.vl:instFreshCopyIn` reads `holeLinkClosure`): lists in record fields
+  joined element to element (`tyLinkOrPinElem`) are not shared, a map linked at its key alone
+  shares its value too, a batch is not seeded with the entries the key already binds, and
+  `instKeyEntryTy` mints its copies one at a time. Removed when a copy's slot is shared by the
+  template slot's hole root, as `holeLink`'s union-find joins it.
+- A literal its instances share is split into per-instance rows only where they build it at
+  different ref-list kinds (`compiler/inst_lit_rows.vl:arrLitInstRowsSplit`); a struct-element
+  literal has its own per-instance arm (`arrLitInstElemRows`) over another instance-type reader,
+  and instances of one kind but different rows take the single row. Removed when one enumeration
+  keyed by the instance's row interns every split, the struct arm folded into it.
+- A key's allocation solve replays only the rows its frame owns (`instAllocSolvedAt`, strict
+  ownership): a pin recorded at module scope against the frame's copy (the root calling a closure
+  the frame returns), a row owned by a type-test arm (`bndArmOwner`), by another member of a
+  recursion group, or by the top level for a nested declaration called off its chain does not pin
+  the key's copy. Removed when those rows are recorded against the frame whose allocation they pin.
 - A literal no item of which fixes its type (an empty list, or a list or record holding only such
   literals) is read at the arm of its delivered type that fits it ahead of its template type,
   because the check closes the template at one call's pin (`compiler/emit_elab.vl:elabTplTyAtIn`).
