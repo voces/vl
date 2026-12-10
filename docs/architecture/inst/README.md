@@ -363,6 +363,8 @@ diagnostics, reported under the gate its re-check's are.
     where the template's type is not every instance's (`compiler/emit_elab.vl:elabRecordDecides`,
     legacy below) (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet;
     `compiler/inst_delivered.vl:instDeliveredAt` the delivery fact).
+  - `compiler/emit_elab.vl:elabTplTyAtIn`: the template's term at a key with no frame, every
+    read inside it at that key; `elabNodeTy` reads it once `elabRunTysSettle` ends the run.
   - `compiler/inst_ty.vl:tyAt` and `compiler/inst_ty.vl:tyAtIn`: the one reader, with and without
     a mono frame.
   - `compiler/check_relate_core.vl:substUnionTy`: a union's members at an instance, re-joined by
@@ -452,9 +454,9 @@ stopping on a message naming the instance.
 
 ## Status and gaps
 
-Partial: one reader exists. On the integration branch `claude/integ-subst` (#12409) the emitter's
-read (`elabNodeTyAt`) answers from substitution, except where the template's type is not every
-instance's (legacy below); its open work list is
+Partial: one reader exists. The emitter's read (`elabNodeTyAt`) and, once the run settles, the
+key-only read (`elabNodeTy`) answer from the template's term, except where the template's type is
+not every instance's (legacy below); the integration branch's open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
 - Some delivery sites record no destination or box at the template where its type is open, so
   an instance has no term for them: a record field or list element nested in a value delivered
@@ -704,17 +706,23 @@ instance's (legacy below); its open work list is
   a declared generic's default key is the program's as a hole function's is.
 - Legacy: the elaboration re-checks each instance's body and keeps its capture of node types
   (`compiler/emit_elab.vl:elabRunTys`), which a reader takes first while the run discovers keys
-  (`elabNodeTy`). Once the run settles (`elabRunTysSettle`) a node's type at a key that builds it
-  is the template's term there (`elabTplTyAtIn`, keyed by the instance alone), and at any other
-  key its template type substituted. The capture then answers four reads, each removed by a step:
-  - a test decided per instance and a hole derived from a call's result (`elabRecordDecides`):
-    INST I3's switch;
-  - a term an allocation leaves open at the key (`const e = []` read there): when the term reads
-    the allocation entry's binding (BANK's next step);
-  - a union the template's join collapsed (`.f` of `{ f: { g: T } } | { f: { g: i32 } }`): when
-    such a join carries its join mark (below);
-  - the keys that hold a node (`elabTysKeysOf`): when the walk indexes them
-    (`compiler/inst_adopt.vl:instAdoptWalkedAt`).
+  (`elabNodeTy`). Once the run settles (`elabRunTysSettle`), outside a late re-check, a node's
+  type at a key that builds it is the template's term there (`elabTplTyAtIn`, keyed by the
+  instance alone), and at any other key its template type substituted. The capture still answers
+  these reads, each removed by a step:
+  - a declaration holding a test decided per instance, or a field read of a union whose template
+    type is none (the join may lose a member an instance keeps apart, as `.f` of
+    `{ f: { g: T } } | { f: { g: i32 } }`), and a hole derived from a call's result
+    (`elabRecordDecides`, with `elabNarrowByDeclIn`'s read): the INST I3 switch, and the join's
+    own mark (below);
+  - a term open at the key (named case: an allocation it does not close, `const e = []`), or a
+    read that re-enters itself through a recursive call's result: when the term reads the
+    allocation entry's binding, and a result is read from its instance's record of it;
+  - the keys that hold a node (`elabTysKeysOf`, `elabInstTysNodes`) and the set twin's types
+    (`elabNodeSet`): when the walk indexes them (`compiler/inst_adopt.vl:instAdoptWalkedAt`);
+  - the variant shapes primed before settle (`elabInstUnionArmTys`) and the census's grades
+    (`compiler/inst_ty.vl:tyAtElabOpen`), with a null test's re-read carrying its source's rows
+    (`elabNonNullCarry`): with the capture.
   Two more per-key records answer a node's type before the term: an optional call's guarded
   return (`optCallRetByKey`, read first by `compiler/inst_ty.vl:tyAtIn`) and a callee's closed
   type (`elabCalleeTys`, read first by `elabNodeTy`). Removed with the capture.
