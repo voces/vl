@@ -16,7 +16,6 @@ import {
   elabCbN,
   elabCbT,
   elabCbX,
-  elabTyClosed,
 } from "./check_elab_cap"
 import {
   Call,
@@ -27,22 +26,23 @@ import {
   P,
   Param,
   fnDeclIsOpen,
+  i32ToStr,
   nodeAt,
   nodeChildren,
 } from "./ast"
 import { parenPeelIx } from "./check_places"
-import { T, TyFunc, tyAt, tyHasHole } from "./check_types"
+import { T, TyFunc, tyAt } from "./check_types"
 import { cwEnclosingFnOf, cwFrameOfDecl } from "./check_write_scan"
 import {
   ekDecl,
   ekParent,
   elabDeadAt,
-  elabRetHoleRecGate,
+  ekNames,
+  ekTys,
   elabTplTyAtIn,
-  elabTplTyOf,
 } from "./emit_elab"
 import { instFrameCheckHook } from "./inst_call_reach_state"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, strListIndexOf } from "./listutil"
 import { identDeclOf, nodeSrcOf } from "./symbols"
 
 // Installs the frame's call check into the elaboration; the driver calls it before each run.
@@ -57,8 +57,6 @@ export function instFrameKeysInstall() {
 // are.
 function instFrameCheck(k: i32, decl: i32): i32 {
   // The body's check recorded them too; the units' checks record them again.
-  const bodyT: {[i32]: i32[]} = Map()
-  for c, i in elabCallIx { bodyT[c] = elabCallT[i] }
   // An operator's call (`[]`, `[]=`) is no unit: the body walk's row stays (staged with the walk).
   const opIx: i32[] = []
   const opN: string[][] = []
@@ -109,17 +107,6 @@ function instFrameCheck(k: i32, decl: i32): i32 {
     elabCallT.push(opT[i])
     elabCallD.push(opD[i])
   }
-  // A binding the frame's later flow fixes through a call's result keeps the body walk's type
-  // (staged with the walk): a unit's own check leaves it open.
-  for c, i in elabCallIx {
-    const bt = bodyT[c] ?? []
-    const ret = elabRetHoleRecGate(elabTplTyOf(c))
-    if ret
-      && bt.length == elabCallT[i].length
-      && instFrameAnyOpen(elabCallT[i]) {
-      elabCallT[i] = bt
-    }
-  }
   return 0
 }
 
@@ -165,17 +152,17 @@ function instFrameCallsFresh(x: i32) {
   return 0
 }
 
-function instFrameAnyOpen(ts: i32[]): boolean {
-  for t in ts {
-    if t >= 0 && (tyHasHole(t) || !elabTyClosed(t)) { return true }
-  }
-  return false
-}
-
 // Answers each read under `x` of a binding declared on `k`'s chain by its type at its declaring
 // frame's key, a place read whole with its narrowing.
 function instFrameReadOv(x: i32, k: i32, walkTy: {[i32]: i32}) {
   if x < 0 || x >= P.nodes.length { return 0 }
+  // A container a frame on the chain allocates is that key's copy of it (`$al.<node>`), which the
+  // key's solve pinned: not the literal's default.
+  const al = instFrameAllocTy(x, k)
+  if al >= 0 {
+    frameArgOv[x] = al
+    return 0
+  }
   const root = instFramePlaceRoot(x)
   const dk = if root >= 0 { instFrameDeclarerKey(root, k) } else { -1 }
   // A local of the frame itself is typed by the frame's own flow, which the key cannot answer
@@ -198,6 +185,18 @@ function instFrameReadOv(x: i32, k: i32, walkTy: {[i32]: i32}) {
   }
   for ch in nodeChildren(x) { instFrameReadOv(ch, k, walkTy) }
   return 0
+}
+
+// The copy of allocation `x` the key `k` or a key on its chain binds; -1 when none does.
+function instFrameAllocTy(x: i32, k: i32): i32 {
+  const nm = "$al." + i32ToStr(x)
+  let kk = k
+  while kk >= 0 && kk < ekDecl.length {
+    const i = strListIndexOf(ekNames[kk], nm)
+    if i >= 0 { return ekTys[kk][i] }
+    kk = ekParent[kk]
+  }
+  return -1
 }
 
 // The name a place read `x` (a name, or a field or element read of one) is rooted at, where it

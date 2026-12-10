@@ -1830,9 +1830,16 @@ export function instAllocSolvedAt(
   at.kinds = (1 << SS_ARG) | (1 << SS_LET) | (1 << SS_BM) | (1 << SS_ADOPT)
   const ep = tyHoleJournalBegin()
   const q = quietEnter()
+  const was = instAllocSolving
+  const wasOwn = instAllocSolveOwn
+  instAllocSolving = true
+  instAllocSolveOwn = Map()
+  for c in cT { instAllocSolveOwn.set(c, true) }
   ifaceSolveDepth = ifaceSolveDepth + 1
   ifaceSolveSteps(at, SS_BIN, SS_UFCS)
   ifaceSolveDepth = ifaceSolveDepth - 1
+  instAllocSolving = was
+  instAllocSolveOwn = wasOwn
   quietLeave(q)
   tyFreshEnd()
   if tyHoleJournalEnd(ep) { return 0 }
@@ -1977,11 +1984,22 @@ function instCopyUnpinned(c: i32): boolean {
   return t is TyArray && instSlotPerKey(tyElemOf(t))
 }
 
+// Whether `instAllocSolvedAt`'s quiet solve runs, and the copies it minted: the only ones it pins.
+let instAllocSolving = false
+let instAllocSolveOwn: Map<i32, boolean> = Map()
+
+// Whether copy `t` may be pinned now: a fresh call copy, or, in a quiet solve, one it minted.
+function instCopyPinnable(t: i32): boolean {
+  if inferQuiet { return instAllocSolving && instAllocSolveOwn.has(t) }
+  return instFreshCopies.has(t)
+}
+
 // Pins the call copies `lg` holds (`instAllocBound`) from closed destination `lw` a body delivery
 // or join hands it to, by the template's own line-up (`constrainEmpty`): that is the allocation's
-// type here. Only a source whose every open slot is a fresh copy is lined up, and a pre-pass pins none.
+// type here. Only a source whose every open slot is a fresh copy is lined up, and a pre-pass pins none
+// but `instAllocSolvedAt`'s own copies.
 function instAllocPinFrom(lg: i32, lw: i32) {
-  if inferQuiet
+  if inferQuiet && !instAllocSolving
     || lw < 0
     || lw >= T.tys.length
     || tyHasHole(lw)
@@ -2015,7 +2033,7 @@ function instCopiesInto(t: i32, out: Map<i32, boolean>, seen: i32[]) {
 function instCopiesOnlyOpen(t: i32, seen: i32[]): i32 {
   if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return 0 }
   seen.push(t)
-  if instFreshCopies.has(t) { return 1 }
+  if instCopyPinnable(t) { return 1 }
   const r = tyAt(t)
   const ch: i32[] = []
   if r is TyArray {
