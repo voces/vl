@@ -293,8 +293,8 @@ diagnostics, reported under the gate its re-check's are.
     `match` type arm and a record cast over a hole, flagging its declaration and recording the
     tested type as written.
   - `compiler/check_fit_rules.vl:ctxTyStampOne` and `boxTyStampOne`, at the template only: a
-    node's destination (`nodeCtxTyIx`, with `nodeCtxFrom` naming the join whose own type it is)
-    and, from its first write open under substitution or naming a join, its ordered box writes
+    node's destination (`nodeCtxTyIx`, with `nodeCtxFrom` naming the join whose own type it is,
+    where that is open) and, from its first write open under substitution, its ordered box writes
     (`nodeBoxWrites`: a join node or a type, with the `??` join flag), the term an instance folds
     by the same keep rule (`boxTyKeeps`). A write is open where it holds a variable, an allocation
     entry or a hole (`boxTyOpen`); an open destination is recorded as a box write though it is no
