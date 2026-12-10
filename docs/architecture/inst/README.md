@@ -665,8 +665,10 @@ instance's (legacy below); its open work list is
   steps leave unpinned (`instAllocSolvedAt` replays only those, so a callee body's pin or a
   nested call's copy is not seen): each entry the run closes, an own one at its container's type
   and a call's copy at the copy the run held, is bound on the key and the keys nested under it,
-  and the key is spelled by it (`compiler/inst_built_row.vl:instRunEntries`). An allocation a
-  line-up marked at any call stays unbound. Removed when the key's solve is the call's solve.
+  and the key is spelled by it (`compiler/inst_built_row.vl:instRunEntries`, run first by the
+  run-end adoption bank, `compiler/inst_adopt.vl:instAdoptBank`). An allocation a line-up marked at
+  any call (`instAllocCopies`, `adoptDisagree`) stays unbound. Removed, with the extra spelling and
+  the completed bindings, when the key's solve is the call's solve.
 - A key that lacks an entry leaves its slot variable unanswered to emit: the read of a function
   held in a record field (`const q = { f: ret }`), whose copy the frame's key solve leaves
   unpinned, a loud emit refusal whether or not the field is called. Removed when the key solve
