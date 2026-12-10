@@ -7458,7 +7458,7 @@ export function holeLetWritesDisagreeAt(
     if holeIsSlotRead(r) {
       if holeSlotJudge(r, wp, fixed) { return true }
     } else if holeChoiceArms(r).length > 0 {
-      if holeChoiceJudge(r, wp) { return true }
+      if holeSetJudge(r, wp) { return true }
     } else if holeSetMembers(r).length > 1 && !fnLetIsWide(nodeTyIxOf(r)) {
       // A written `let` read here is judged by its writes, below.
       if holeSetJudge(r, wp) { return true }
@@ -7543,56 +7543,16 @@ export function holeChoiceArmsOf(a: i32, arms: i32[], decls: i32[]) {
   return 0
 }
 
-// `holeLetWritesDisagree` for the choice at `ix`: every function an arm names is called at the
-// widened parameter types `wp`, and one whose body gives another result than the first arm's
-// is refused at its arm, as a re-pointed `let`'s second write is (D9003, D13740).
-function holeChoiceJudge(ix: i32, wp: i32[]): boolean {
-  const vs = holeChoiceArms(ix)
-  if vs.length == 0 { return false }
-  const ft = mkFuncTy(wp, TY_I32)
-  const noN: string[] = []
-  const noT: i32[] = []
-  const ds: i32[] = []
-  const rs: i32[] = []
-  for v in vs {
-    const d = holeChoiceArmDecl(v)
-    const r = holeLamRetAt(d, ft, noN, noT)
-    if r < 0 || tyHasTyVar(r) { return false }
-    ds.push(d)
-    rs.push(widenLitTy(r))
-  }
-  let k = 1
-  while k < vs.length {
-    if !tySame(rs[k], rs[0]) {
-      const msg = holeChoiceDisagreeMsg(wp, ds[k], rs[k], ds[0], rs[0])
-      // A call that may dispatch on the arm it holds owes this only if its set stays a closure.
-      if holeSetCallAt >= 0 && !inferQuiet {
-        if !holePinHeld { fnTagCallRefusal(holeSetCallAt, msg, vs[k]) }
-        return false
-      }
-      // Handed on, the callee's instance dispatches on a tagged set; an untagged one is vetoed.
-      if !holeJudgingCall && !fnChoiceVetoed(ix) {
-        fnChoiceWideNote(nodeTyIxOf(ix), ix)
-        return false
-      }
-      // A delivery the decision found its destination does not take refuses as that delivery.
-      const mm = fnChoiceMisfitOf(nodeTyIxOf(ix))
-      if mm != "" {
-        tErr(mm, ix)
-        return true
-      }
-      tErr(msg, vs[k])
-      return true
-    }
-    k = k + 1
-  }
-  return false
-}
-
-// The un-annotated functions the call at `ix` may return, from its result type's member set,
-// when there are two or more and each is one `holeChoiceJudge` can judge; [] else.
+// The un-annotated functions the choice at `ix` names, one per arm, or the call at `ix` may
+// return, from its result type's member set, when there are two or more; [] else.
 function holeSetMembers(ix: i32): i32[] {
   const none: i32[] = []
+  const arms = holeChoiceArms(ix)
+  if arms.length > 0 {
+    const ads: i32[] = []
+    for v in arms { ads.push(holeChoiceArmDecl(v)) }
+    return ads
+  }
   if ix < 0 || ix >= P.nodes.length || !(nodeAt(ix) is Call) { return none }
   const ds = elabFnSetOf(nodeTyIxOf(ix))
   if ds.length < 2 { return none }
@@ -7604,8 +7564,8 @@ function holeSetMembers(ix: i32): i32[] {
   return ds
 }
 
-// `holeChoiceJudge` for the call at `ix` whose result joins functions: each member is called at
-// `wp`, and one giving another result than the first is refused at the return naming it.
+// The choice or call at `ix` whose value joins functions, each member called at `wp`: a split
+// result is the set decision's question at a call through it, else refused at the member's site.
 function holeSetJudge(ix: i32, wp: i32[]): boolean {
   const ds = holeSetMembers(ix)
   if ds.length < 2 { return false }
@@ -7634,6 +7594,7 @@ function holeSetJudge(ix: i32, wp: i32[]): boolean {
         fnChoiceWideNote(nodeTyIxOf(ix), ix)
         return false
       }
+      // A delivery the decision found its destination does not take refuses as that delivery.
       const mm = fnChoiceMisfitOf(nodeTyIxOf(ix))
       if mm != "" {
         tErr(mm, ix)
@@ -8178,8 +8139,12 @@ export function holeLetWritesDisagreeCall(
   return r
 }
 
-// The return value of the function the call at `ix` runs that names function `d`, else `ix`.
+// The arm of the choice at `ix`, or the return value of the function the call at `ix` runs,
+// that names function `d`, else `ix`.
 function holeSetSite(ix: i32, d: i32): i32 {
+  for v in holeChoiceArms(ix) {
+    if holeChoiceArmDecl(v) == d { return v }
+  }
   const n = nodeAt(ix)
   if !(n is Call) { return ix }
   const c = cwCalleeDeclOf(n.callFn)
@@ -8194,8 +8159,8 @@ function holeSetSite(ix: i32, d: i32): i32 {
   return ix
 }
 
-// The `holeChoiceJudge` refusal: function `d` an arm chooses returns `r` at `wp`, where `d0`,
-// the first arm's, returns `r0`. A capability statement, not a rule: the design lets such a call
+// `holeSetJudge`'s split-result message: member `d` returns `r` at `wp`, where `d0`, the first
+// member, returns `r0`. A capability statement, not a rule: the design lets such a call
 // dispatch, its result the join.
 function holeChoiceDisagreeMsg(
   wp: i32[],
