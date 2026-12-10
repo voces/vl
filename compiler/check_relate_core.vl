@@ -3570,6 +3570,39 @@ export function joinRetTys(a: i32, b: i32) {
   return mkHoleJoinUnionTy(uniq, 0, if njApartRet { 2 } else { 1 })
 }
 
+// The join of return witness `g` (a literal when `lit`) into the witnesses joined so far, `acc`
+// (each a literal when `accLit`; -1 for none): a function's inferred result and a set member's
+// result at a call's pin both join so, so the two agree (`inferRetJoin`, `holeRetJoin`).
+export function retWitnessJoin(
+  acc: i32,
+  accLit: boolean,
+  g: i32,
+  lit: boolean,
+): i32 {
+  if acc < 0 { return g }
+  njApartRetSet(!accLit && !lit)
+  let j = keepListStorage(acc, !accLit, g, !lit, joinRetTys(acc, g))
+  if njApartRet { j = markTpJoinApart(j) }
+  njApartRetSet(false)
+  return j
+}
+
+// Whether every witness `retWitnessJoin` joined is a literal, given `accLit` for `acc` (-1 for
+// none) and `lit` for `g`: a witness holding no number (a `null`, a string) neither adapts nor
+// keeps a join apart, and a list that already exists keeps its own storage, so it is never neutral.
+export function retWitnessLit(
+  acc: i32,
+  accLit: boolean,
+  g: i32,
+  lit: boolean,
+): boolean {
+  const neutral = !tyHoldsNumericPrim(g)
+    && !tyHasTyVar(g)
+    && (lit || !(tyAt(nonNullTy(g)) is TyArray))
+  if acc < 0 { return neutral || lit }
+  return if neutral { accLit } else { accLit && lit }
+}
+
 // Whether `t` is a hole or a union or nullable one of whose flattened members is.
 function tyTopMemberIsHole(t: i32): boolean {
   if tyIsHole(t) { return true }
@@ -10790,27 +10823,18 @@ function holeRetLeaves(
   return true
 }
 
-// The join of result values `ts` at a pin, where `lits[i]` says value `i` is a literal: a
-// literal adapts to a runtime sibling, and runtime values of different numeric types join as
-// their union, as the direct spelling's returns do (`a / 2.0` beside `a` at `i32` is
-// `f64 | i32`); -1 when there is none or the values do not join.
+// The join of result values `ts` at a pin, where `lits[i]` says value `i` is a literal, as the
+// direct spelling's inferred result joins its returns (`retWitnessJoin`); -1 when there is none or
+// the join is open or an error.
 function holeRetJoin(ts: i32[], lits: boolean[]): i32 {
-  if ts.length == 0 { return -1 }
-  let got = ts[0]
-  let gotLit = lits[0]
-  let i = 1
+  let got = -1
+  let gotLit = false
+  let i = 0
   while i < ts.length {
-    if !tySame(got, ts[i]) {
-      if (
-        !isNumericPrimTy(widenLitTy(ts[i]))
-        || !isNumericPrimTy(widenLitTy(ts[0]))
-      ) {
-        return -1
-      }
-      got = joinArmLit(got, gotLit, ts[i], lits[i])
-      if got < 0 || got == TY_ERR || tyHasTyVar(got) { return -1 }
-    }
-    gotLit = gotLit && lits[i]
+    const j = retWitnessJoin(got, gotLit, ts[i], lits[i])
+    gotLit = retWitnessLit(got, gotLit, ts[i], lits[i])
+    got = j
+    if got < 0 || got == TY_ERR || tyHasTyVar(got) { return -1 }
     i = i + 1
   }
   return got
