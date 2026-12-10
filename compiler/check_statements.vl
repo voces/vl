@@ -1,3 +1,5 @@
+import { inferCycleShared } from "./check_infer_groups"
+
 // The statements: `let`, `if` with its narrowing head, `while`, `for` over a range or a
 // collection, `return` and a block.
 
@@ -364,6 +366,7 @@ import {
   assignable,
   bindGenWalk,
   holeSlotCallRetRecs,
+  instAllocSlotFrameOf,
   luElemTy,
   mintedAnnTy,
   nameToTyAt,
@@ -3224,9 +3227,17 @@ function tyUnscopedVarFrom(ty: i32): string {
   return tyUnscopedVarName(ty, seen)
 }
 
-// The name of the first type variable in `ty` that is no inference hole and that no enclosing body
-// declares, through lists, nullables, maps, records and unions; "" for none. A function type's own
-// type variables are its generics', so it is not entered.
+// Whether `v` is the slot variable of an allocation of the function being checked or of its
+// recursion group, which that function's key answers.
+function slotOfThisFrame(v: i32): boolean {
+  const f = instAllocSlotFrameOf(v)
+  return f >= 0 && (f == curFnDeclIx || inferCycleShared(f, curFnDeclIx))
+}
+
+// The name of the first type variable in `ty` that is no inference hole, no slot variable of this
+// frame's allocations (its key answers it) and that no enclosing body declares, through lists,
+// nullables, maps, records and unions; "" for none. A function type's own type variables are its generics', so it
+// is not entered.
 function tyUnscopedVarName(ty: i32, seen: {[i32]: boolean}): string {
   if ty < 0 || ty >= T.tys.length || seen.has(ty) { return "" }
   seen[ty] = true
@@ -3234,7 +3245,11 @@ function tyUnscopedVarName(ty: i32, seen: {[i32]: boolean}): string {
   return match t {
     TyVar => {
       const hole = t.tvName.length > 0 && t.tvName.slice(0, 1) == "?"
-      if hole || strListHas(tpEnvNames, t.tvName) { "" } else { t.tvName }
+      if hole || slotOfThisFrame(ty) || strListHas(tpEnvNames, t.tvName) {
+        ""
+      } else {
+        t.tvName
+      }
     }
     TyArray => tyUnscopedVarName(tyElemOf(t), seen)
     TyNullable => tyUnscopedVarName(t.nInner, seen)

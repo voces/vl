@@ -15,8 +15,10 @@ import {
   nodeSpineChildren,
 } from "./ast"
 import { opSiteDecls } from "./check_callee"
+import { cwUfcsDeclOf } from "./check_write_scan"
 import { demangleName } from "./check_suggest"
 import { i32ListHas } from "./listutil"
+import { identDeclOf } from "./symbols"
 
 let igPos: {[i32]: i32} = Map()
 let igByName: {[string]: i32[]} = Map()
@@ -26,7 +28,54 @@ let igLow: i32[] = []
 let igOn: boolean[] = []
 let igStack: i32[] = []
 let igNext = 0
+let igFns: i32[] = []
 let igCyc: boolean[] = []
+// Set during `inferFrameGroups`: an edge is a node that resolves to a member, and each group of two
+// or more members is recorded.
+let igFrame = false
+// By declaration node: the root of the frame group of two or more members it lies in, kept for
+// the program (`inferCycleShared`).
+let igGroupRoot: {[i32]: i32} = Map()
+// By group root: the group's members in declaration order.
+let igGroupMembers: {[i32]: i32[]} = Map()
+
+// Whether declarations `a` and `b` lie in one frame group (`inferFrameGroups`): a call between them
+// is a recursive one, as a self-call is.
+export function inferCycleShared(a: i32, b: i32): boolean {
+  const r = igGroupRoot[a] ?? -1
+  return r >= 0 && r == (igGroupRoot[b] ?? -2)
+}
+
+// The other members of the frame group declaration `a` lies in, in declaration order; empty when
+// it lies in none.
+export function inferCycleOthers(a: i32): i32[] {
+  const out: i32[] = []
+  const r = igGroupRoot[a] ?? -1
+  if r < 0 { return out }
+  for m in igGroupMembers[r] ?? [] {
+    if m != a { out.push(m) }
+  }
+  return out
+}
+
+// Forgets every recursion group, for a new program.
+export function inferGroupsReset() {
+  igFns = []
+  igFrame = false
+  igGroupRoot = Map()
+  igGroupMembers = Map()
+  return 0
+}
+
+// Records the frame groups among `fns` (declaration nodes): the cycles of two or more members of
+// the graph whose edges are the declarations a body's nodes resolve to (`igResolvedDecls`). Unlike
+// the mention graph, a field or getter of the same spelling joins no group.
+export function inferFrameGroups(fns: i32[]) {
+  igFrame = true
+  inferCycleMembers(fns)
+  igFrame = false
+  return 0
+}
 
 // The members of `fns` (declaration nodes) that lie on a cycle of the mention graph, in their
 // order. A mention is over-approximated: any identifier, member or getter name a body spells
@@ -41,6 +90,7 @@ export function inferCycleMembers(fns: i32[]): i32[] {
   igStack = []
   igNext = 0
   igCyc = []
+  igFns = fns
   let i = 0
   while i < fns.length {
     igPos[fns[i]] = i
@@ -95,12 +145,19 @@ function igEdge(name: string, out: i32[]) {
 function igMentions(ix: i32, out: i32[]) {
   if ix < 0 || ix >= P.nodes.length { return 0 }
   const n = nodeAt(ix)
-  if n is Ident { igEdge(n.identName, out) }
-  if n is Member { igEdge(n.memProp, out) }
-  if n is OptMember { igEdge(n.omProp, out) }
-  for d in opSiteDecls(ix) {
-    const at = igPos[d] ?? -1
-    if at >= 0 && !i32ListHas(out, at) { out.push(at) }
+  if igFrame {
+    for d in igResolvedDecls(ix) {
+      const at = igPos[d] ?? -1
+      if at >= 0 && !i32ListHas(out, at) { out.push(at) }
+    }
+  } else {
+    if n is Ident { igEdge(n.identName, out) }
+    if n is Member { igEdge(n.memProp, out) }
+    if n is OptMember { igEdge(n.omProp, out) }
+    for d in opSiteDecls(ix) {
+      const at = igPos[d] ?? -1
+      if at >= 0 && !i32ListHas(out, at) { out.push(at) }
+    }
   }
   let cur = ix
   while cur >= 0 {
@@ -108,6 +165,17 @@ function igMentions(ix: i32, out: i32[]) {
     cur = elseIfLink(cur)
   }
   return 0
+}
+
+// The declarations node `ix` resolves to, a frame graph's one edge source: a name's binder, a
+// method-style member's `self` function (`x.f(…)` is `f(x, …)`), and an operator site's targets.
+function igResolvedDecls(ix: i32): i32[] {
+  const n = nodeAt(ix)
+  const out: i32[] = []
+  if n is Ident { out.push(identDeclOf(ix)) }
+  if n is Member || n is OptMember { out.push(cwUfcsDeclOf(ix)) }
+  for d in opSiteDecls(ix) { out.push(d) }
+  return out
 }
 
 // Tarjan's walk from member `v` (an index into the `inferCycleMembers` input).
@@ -137,6 +205,14 @@ function igVisit(v: i32) {
     }
     if comp.length > 1 {
       for c in comp { igCyc[c] = true }
+      if igFrame {
+        const ms: i32[] = []
+        for c in comp { igGroupRoot[igFns[c]] = igFns[v] }
+        for f in igFns {
+          if (igGroupRoot[f] ?? -1) == igFns[v] { ms.push(f) }
+        }
+        igGroupMembers[igFns[v]] = ms
+      }
     }
   }
   return 0

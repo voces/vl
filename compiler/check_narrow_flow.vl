@@ -532,6 +532,11 @@ import {
   assignable,
   elseFaceEmpty,
   instAllocCopies,
+  instAllocIsCopy,
+  instAllocName,
+  instAllocPerBinding,
+  instAllocSlotEntry,
+  instAllocSlotFor,
   joinArmLit,
   joinArmTys,
   joinTys,
@@ -607,6 +612,8 @@ import {
   readOnlyDefaultRows,
   readOnlyKeyRows,
   recordDeadTest,
+  slotMapLam,
+  slotMapRecv,
 } from "./check_side_rows"
 import { symEnabled, symMemGetter, symMemGetterDecl } from "./check_state"
 import { joinClashMsg, joinClashMsgSet } from "./check_subst"
@@ -676,6 +683,7 @@ import {
   tyKeyOf,
   tyKeyOpen,
   tyMemberWithin,
+  tyMentionsTyVarNamed,
   tyPathCycles,
   tyPathWith,
   tyPinElem,
@@ -1577,9 +1585,9 @@ export function arrDefPinHoleElem(ty: i32) {
     if tyElemOpen(t) {
       // A literal-union element is stored at its base primitive, whose zero the intrinsic
       // writes; the `i32` default only when no callee wrote the row.
-      let el = litMembersBaseTy(calleeWrittenElem(ty))
-      if el < 0 { el = TY_I32 }
-      tyPinElem(t, el)
+      const el = litMembersBaseTy(calleeWrittenElem(ty))
+      if el >= 0 { tyPinElem(t, el) }
+      else if !openSlotsToVars(ty) { tyPinElem(t, TY_I32) }
     }
     return tyElemOf(t)
   }
@@ -1628,7 +1636,7 @@ function calleeWritePin(ty: i32): boolean {
 // unbound default, as an unwritten binding does.
 export function settleOpenUnionRows() {
   for r in openUnionRows {
-    if unresolvedHole(r) {
+    if unresolvedHole(r) && !openSlotsToVars(r) {
       const t = tyAt(r)
       if t is TyArray && tyElemOpen(t) {
         tyPinElem(t, unboundDefaultTy())
@@ -1710,8 +1718,10 @@ function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
       if !tyElemOpen(t) {
         return defaultOpenHoles(tyElemOf(t), depth - 1, apply)
       }
-      if openReadHas(ty) { return true }
-      if apply {
+      // A per-binding allocation's slot is each key's, read or not.
+      const pb = instAllocPerBinding(ty)
+      if !pb && openReadHas(ty) { return true }
+      if apply && !openSlotsToVars(ty) {
         tyPinElem(t, unboundDefaultTy())
         noteSettledRow(ty)
       }
@@ -1719,8 +1729,9 @@ function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
     }
     TyMap => {
       if tyKeyOpen(t) || tyValOpen(t) {
-        if openReadHas(ty) { return true }
-        if apply {
+        const pb = instAllocPerBinding(ty)
+        if !pb && openReadHas(ty) { return true }
+        if apply && !openSlotsToVars(ty) {
           if tyKeyOpen(t) {
             const rk = openKeyReadIx(ty)
             tyPinKey(
@@ -1746,6 +1757,36 @@ function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
     // A union or scalar holds no container a literal left open.
     TyPrim | TyErr | TyUnion | TyVar | TyLit | TyNeg => false
   }
+}
+
+// At the program's end, after every write: each named allocation's open slot is solved to its
+// slot variable, which each instance key answers from its own binding of the allocation.
+function instAllocSlotsSolve() {
+  for t, _nm in instAllocName {
+    if instAllocPerBinding(t) && calleeWrittenElem(t) < 0 {
+      defaultOpenHoles(t, 1, true)
+    }
+  }
+  return 0
+}
+
+// Every place that defaults an open container asks this first: an allocation of a frame with an
+// instance per binding solves each open slot to its slot variable (`instAllocSlotFor`), which
+// each key answers, whatever settled it or when. False, pinning nothing, for any other row, which
+// takes its default.
+export function openSlotsToVars(ty: i32): boolean {
+  if ty < 0 || ty >= T.tys.length || !instAllocPerBinding(ty) { return false }
+  const t = tyAt(ty)
+  if t is TyArray {
+    if tyElemOpen(t) { tyPinElem(t, instAllocSlotFor(ty, 0)) }
+  } else if t is TyMap {
+    if tyKeyOpen(t) { tyPinKey(t, instAllocSlotFor(ty, 1)) }
+    if tyValOpen(t) { tyPinVal(t, instAllocSlotFor(ty, 2)) }
+  } else {
+    return false
+  }
+  noteSettledRow(ty)
+  return true
 }
 
 // Whether `ty` holds an open container no read reached, which the program's end may default.
@@ -1803,6 +1844,7 @@ export function defaultReadOnlyContainer(ty: i32): boolean {
   if ty < 0 || ty >= T.tys.length || calleeWrittenElem(ty) >= 0 { return false }
   // A `__array_new_default__(n)` list holds values; its own default is `arrDefHoleToI32`'s.
   if arrDefRowIsCall(ty) { return false }
+  if openSlotsToVars(ty) { return true }
   // A list a call held open for its type parameter settles with the program's writes (D16782).
   if i32ListHas(ceHeldRow, ty) { return false }
   const t = tyAt(ty)
@@ -2213,6 +2255,7 @@ export function flushUninferred(depth: i32) {
     fi = fi + 1
   }
   flushNulListPins(depth)
+  if depth == 0 && instAllocName.length > 0 { instAllocSlotsSolve() }
   const keepN: string[] = []
   const keepT: i32[] = []
   const keepA: i32[] = []
@@ -2292,6 +2335,48 @@ export function flushUninferred(depth: i32) {
       if holdsDefaultableHole(lt) { defaultUnfixed(lt) }
     }
     pendLitTysSet([])
+    refuseSlotElemMaps()
+  }
+  return 0
+}
+
+// Whether a parameter of lambda `lam` still reads its own hole or a slot variable, which no key of
+// the enclosing frame answers; a hole of the frame's own parameters is that key's.
+function lamParamOpen(lam: i32): boolean {
+  const f = nodeAt(lam)
+  if !(f is FuncDecl) { return false }
+  let i = 0
+  while i < f.fnParams.length {
+    const t = nodeTyIxOf(f.fnParams[i])
+    // A lambda's hole names are `?#L<node>.<param>` (`check_arrow_facts.vl:arrowHolePrefix`).
+    const own = "?#L" + i32ToStr(lam) + "." + i32ToStr(i)
+    if instAllocSlotEntry.has(t) || tyMentionsTyVarNamed(t, own) { return true }
+    i = i + 1
+  }
+  return false
+}
+
+// Refuses each builtin `.map`/`.filter` over a call's or read's copy of a per-binding allocation,
+// or a list whose element is a slot variable, whose lambda's parameter still reads its own hole or a
+// slot variable at the program's end: the lambda is keyed at the root, not at each key that
+// solves the list. Annotating the parameter or the list's binding closes it.
+function refuseSlotElemMaps() {
+  let i = 0
+  while i < slotMapRecv.length {
+    const t = tyAt(slotMapRecv[i])
+    const r = slotMapRecv[i]
+    const el = if t is TyArray && !tyElemOpen(t) { tyElemOf(t) } else { -1 }
+    const perKey = el >= 0 && instAllocSlotEntry.has(el)
+      || instAllocPerBinding(r) && instAllocIsCopy(r)
+    if t is TyArray && perKey && lamParamOpen(slotMapLam[i]) {
+      tErr(
+        "a lambda over the elements of a list a hole function makes is not yet built at each instance"
+          + " that list is solved at; annotate the lambda's parameter, or the binding the list is read"
+          + " through",
+        slotMapLam[i],
+      )
+    }
+    i = i + 1
   }
   return 0
 }

@@ -65,21 +65,31 @@ import { declTyOf, identTyOf } from "./check_nar_store"
 import { identDepthOf, identFnDeclOf, moduleNameTyOf } from "./check_scopes"
 import {
   ArrayLit,
+  AsExpr,
   BinExpr,
   Block,
+  BoolLit,
+  BreakStmt,
   Call,
+  CharLit,
+  ContinueStmt,
+  ErrExpr,
   FieldDef,
   FieldInit,
   ForIn,
+  ForRange,
   FuncDecl,
   Ident,
   IfStmt,
+  ImportDecl,
   Index,
   IsExpr,
   LetDecl,
+  LoopVar,
   MatchExpr,
   Member,
   Node,
+  NullLit,
   NumLit,
   OP_INDEX_GET,
   OP_INDEX_SET,
@@ -88,7 +98,9 @@ import {
   P,
   Param,
   Paren,
+  Program,
   RetStmt,
+  ShapeForm,
   Spread,
   StrLit,
   TS_APP,
@@ -113,6 +125,7 @@ import {
   TypeRef,
   Unary,
   UnionDecl,
+  WhileStmt,
   annTsOf,
   braceNameStmts,
   callTyArgsOf,
@@ -459,7 +472,9 @@ import {
   SUBST_ALL,
   cstrOwnedBy,
   cstrSetOwners,
+  fnOwnerKey,
   joinClashMsgSet,
+  mkTyVarSlot,
   shMemo,
   shMemoPut,
   shMemoStampSame,
@@ -642,6 +657,7 @@ import {
   tyMutBump,
   tyMutEpoch,
   tyNulInnerTy,
+  tyOpen,
   tyOverwriteGen,
   tyPinElem,
   tyPinKey,
@@ -655,6 +671,7 @@ import {
   tyToStructStrUser,
   tyValOf,
   tyValOpen,
+  tyVarOwner,
   tyVarRenames,
   wideLitMinted,
 } from "./check_types"
@@ -687,6 +704,7 @@ import {
   cwCalleeDeclOf,
   cwDeclFnWrites,
   cwElemCallbackRecv,
+  cwEnclosingFnOf,
   cwFnValueDeclOf,
   cwFnValueTargets,
   cwFnValueWriteOf,
@@ -696,6 +714,7 @@ import {
   cwHeldFnOf,
   cwIxCovers,
   cwIxNode,
+  cwIxParent,
   cwIxUp,
   cwIxUpKind,
   cwIxWant,
@@ -716,6 +735,7 @@ import {
   cwUfcsDeclOf,
   declFirstParamIsSelf,
   fnDeclIx,
+  ikGeneric,
 } from "./check_write_scan"
 import { cexNeg, cexNotConst, cexOfLexeme, cexOk } from "./const_exact"
 import { numLexIsFloat } from "./emit_bignum"
@@ -11645,6 +11665,9 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
   if tyIx < 0 { return -1 }
   const t = tyAt(tyIx)
   if !(t is TyVar) { return -1 }
+  if instAllocSlotEntry.length > 0 && instAllocSlotEntry.has(tyIx) {
+    return instAllocSlotSubst(tyIx, bNames, bTys)
+  }
   // A derived hole's base walks here directly, past `substTyDeep`'s own skip (D15034).
   if substSkipsForeignVar(tyIx) { return -1 }
   const b = bindOfRow(bNames, bTys, t)
@@ -13157,9 +13180,179 @@ export function substTyDeepUnbanked(
 export let instAllocName: Map<i32, string> = Map()
 // By the same type index: the declaration whose frame allocates it.
 export let instAllocFrame: Map<i32, i32> = Map()
+// Whether template type `t` is open under instance `k` (-1: the root): it holds a type variable,
+// or, under a key, reaches a type `instAllocName` names, which the key binds by name however the
+// program's end defaulted the template's.
+export function tyOpenUnderKey(t: i32, k: i32): boolean {
+  return tyHasTyVar(t) || k >= 0 && tyHoldsAllocName(t)
+}
+
+// Whether type `t` is or holds a frame allocation's template type (`instAllocName`). Answers are
+// kept while no type is mutated in place (`tyMutEpoch`) and no allocation is named.
+export function tyHoldsAllocName(t: i32): boolean {
+  if instAllocName.length == 0 || t < 0 { return false }
+  if traEpoch != tyMutEpoch || traNamed != instAllocName.length {
+    traMemo = Map()
+    traEpoch = tyMutEpoch
+    traNamed = instAllocName.length
+  }
+  const hit = traMemo[t]
+  if hit != null { return hit }
+  const r = tyHoldsAllocNameWalk(t)
+  traMemo[t] = r
+  return r
+}
+
+let traMemo: {[i32]: boolean} = Map()
+let traEpoch = -1
+let traNamed = -1
+
+function tyHoldsAllocNameWalk(t: i32): boolean {
+  const seen: {[i32]: boolean} = Map()
+  const todo: i32[] = [t]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < T.tys.length && !(seen[x] ?? false) {
+      seen[x] = true
+      if instAllocName.has(x) { return true }
+      tyChildrenOf(x, todo)
+    }
+  }
+  return false
+}
+// By slot variable: the allocation entry whose binding answers it, and the slot it reads (0 a
+// list's element, 1 a map's key, 2 its value). A named allocation's open slot in a frame with an
+// instance per binding is solved to this variable, not the default, so each key reads it.
+export let instAllocSlotEntry: Map<i32, string> = Map()
+let instAllocSlotOfTy: Map<i32, i32> = Map()
+let instAllocSlotFrame: Map<i32, i32> = Map()
+
+// The frame slot variable `v` belongs to, -1 for no slot variable.
+export function instAllocSlotFrameOf(v: i32): i32 {
+  return instAllocSlotFrame.get(v) ?? -1
+}
+let instAllocSlotWhich: Map<i32, i32> = Map()
+
+// By copy a template check minted: the call or read it is the copy at, and the entry it copies.
+let instCopySite: Map<i32, i32> = Map()
+let instCopyEntry: Map<i32, string> = Map()
+// By allocation type: the empty container node whose own type it is (`instAllocTyAt` reversed).
+let instAllocNodeOfTy: Map<i32, i32> = Map()
+
+// Whether allocation type `t` is a copy a call or read minted, not a frame's own container.
+export function instAllocIsCopy(t: i32): boolean { return instCopySite.has(t) }
+
+export function instCopySiteNote(c: i32, ix: i32, nm: string) {
+  instCopySite.set(c, ix)
+  instCopyEntry.set(c, nm)
+  return 0
+}
+
+// The binding name of call or read `ix`'s copy of frame allocation entry `nm` (`$al.<node>`).
+export function instCopyName(ix: i32, nm: string): string {
+  return "$al." + i32ToStr(ix) + "." + nm.slice(4, nm.length)
+}
+
+// The entry name of allocation type `t` and, onto `fr`, its frame, from the node alone: a container
+// node's own type is `$al.<node>` in its function, a copy `instCopyName` of its site in the site's
+// function; "" for neither, or for a container a literal holds or a call takes as an argument,
+// which its delivery types.
+function instAllocSiteOf(t: i32, fr: i32[]): string {
+  const n = instAllocNodeOfTy.get(t) ?? -1
+  if n >= 0 && (instAllocTyAt.get(n) ?? -1) == t && !instHeldByLiteral(n) {
+    fr[0] = cwEnclosingFnOf(n)
+    return "$al." + i32ToStr(n)
+  }
+  const ix = instCopySite.get(t) ?? -1
+  if ix < 0 { return "" }
+  fr[0] = cwEnclosingFnOf(ix)
+  return instCopyName(ix, instCopyEntry.get(t) ?? "")
+}
+
+// Whether container node `n` is an item of a record or list literal, or a call's argument, through
+// fields and parentheses: what it is delivered to types it.
+function instHeldByLiteral(n: i32): boolean {
+  let p = if n >= 0 && n < cwIxParent.length { cwIxParent[n] } else { -1 }
+  while p >= 0 && p < P.nodes.length {
+    const pn = nodeAt(p)
+    // 1 held, 0 not, 2 a field or parentheses to look through.
+    const up = match pn {
+      ObjLit | ArrayLit => 1
+      Call => if pn.callFn != n { 1 } else { 0 }
+      FieldInit | Paren => 2
+      NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Member | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => 0
+    }
+    if up != 2 { return up == 1 }
+    p = if p < cwIxParent.length { cwIxParent[p] } else { -1 }
+  }
+  return false
+}
+
+// Whether slot type `s` is left to each key: still open, or a slot variable, which only a key's
+// binding of its entry answers.
+export function instSlotPerKey(s: i32): boolean {
+  return tyOpen(s) || instAllocSlotEntry.has(s)
+}
+
+// Whether allocation type `t` belongs to a frame with an instance per binding (`ikGeneric`) whose
+// keys carry allocation entries: an un-annotated function's, not a declared generic's.
+export function instAllocPerBinding(t: i32): boolean {
+  const fr: i32[] = [-1]
+  return instAllocSiteOf(t, fr) != "" && instFramePerBinding(fr[0])
+}
+
+function instFramePerBinding(fr: i32): boolean {
+  const fd = if fr >= 0 && fr < P.nodes.length { nodeAt(fr) } else { null }
+  return ikGeneric(fr) && fd is FuncDecl && fd.fnTyParams.length == 0
+}
+
+// The slot variable for slot `slot` of allocation type `t`, minted once; -1 where `t` is no
+// allocation of a per-binding frame, whose slot takes the default.
+export function instAllocSlotFor(t: i32, slot: i32): i32 {
+  const site: i32[] = [-1]
+  const nm = instAllocSiteOf(t, site)
+  if nm == "" || !instFramePerBinding(site[0]) { return -1 }
+  const k = t * 4 + slot
+  const had = instAllocSlotOfTy.get(k) ?? -1
+  if had >= 0 { return had }
+  const fr = site[0]
+  // A parameter of the frame, not a hole: no hole reader pins it, and only a key binds it.
+  const v = mkTyVarSlot("param", fr, -1, nm + "#" + i32ToStr(slot))
+  const fd = nodeAt(fr)
+  if fd is FuncDecl { tyVarOwner[v] = fnOwnerKey(fd.fnName, fr) }
+  instAllocSlotOfTy.set(k, v)
+  instAllocSlotFrame.set(v, fr)
+  instAllocSlotEntry.set(v, nm)
+  instAllocSlotWhich.set(v, slot)
+  return v
+}
+
+// Slot variable `v` read under bindings `bNames`/`bTys`: that slot of its entry's binding, a
+// list's element at its value type; -1 where the binding leaves it open or binds no entry.
+function instAllocSlotSubst(v: i32, bNames: string[], bTys: i32[]): i32 {
+  const b = bindOf(bNames, bTys, instAllocSlotEntry.get(v) ?? "")
+  if b < 0 || b >= T.tys.length { return -1 }
+  const t = tyAt(b)
+  const slot = instAllocSlotWhich.get(v) ?? 0
+  const r = match t {
+    TyArray => if slot == 0 { arrElemValueTy(tyElemOf(t)) } else { -1 }
+    TyMap => if slot == 1 { tyKeyOf(t) } else if slot == 2 { tyValOf(t) } else { -1 }
+    TyPrim | TyErr | TyUnion | TyVar | TyLit | TyNeg | TyObj | TyNullable | TyFunc => -1
+  }
+  return if r < 0 { -1 } else { r }
+}
+
 export function instAllocNameNote(t: i32, nm: string, fn: i32) {
   instAllocName.set(t, nm)
   instAllocFrame.set(t, fn)
+  return 0
+}
+// By empty-container node: the type the template's own latest check gave it, a pre-pass's too, so
+// a frame's allocations are seen before the real pass records its node types.
+export let instAllocTyAt: Map<i32, i32> = Map()
+export function instAllocTyNote(ix: i32, t: i32) {
+  instAllocTyAt.set(ix, t)
+  instAllocNodeOfTy.set(t, ix)
   return 0
 }
 // By template allocation type: each call's copy of it (`instAllocBound`), which the program's end
@@ -13172,25 +13365,20 @@ export function tySubstOpen(t: i32): boolean {
   return tyHasTyVar(t) || tyHoldsAllocName(t)
 }
 
-// Whether type `t` is or holds a frame allocation's template type (`instAllocName`).
-export function tyHoldsAllocName(t: i32): boolean {
-  if instAllocName.length == 0 || t < 0 { return false }
-  const seen: Map<i32, boolean> = Map()
-  const todo: i32[] = [t]
-  while todo.length > 0 {
-    const x = todo.pop() ?? -1
-    if x >= 0 && x < T.tys.length && !(seen.get(x) ?? false) {
-      seen.set(x, true)
-      if instAllocName.has(x) { return true }
-      tyChildrenOf(x, todo)
-    }
-  }
-  return false
-}
-
 // Empties both allocation tables, for another program.
 export function instAllocTablesReset() {
   instAllocName = Map()
+  instAllocSlotEntry = Map()
+  instAllocSlotOfTy = Map()
+  instAllocSlotFrame = Map()
+  instAllocSlotWhich = Map()
+  traMemo = Map()
+  traEpoch = -1
+  traNamed = -1
+  instAllocTyAt = Map()
+  instAllocNodeOfTy = Map()
+  instCopySite = Map()
+  instCopyEntry = Map()
   instAllocFrame = Map()
   instAllocCopies = Map()
   return 0
@@ -13215,6 +13403,10 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
     if an != null {
       const ab = bindOf(bNames, bTys, an)
       if ab >= 0 { return ab }
+    }
+    if instAllocSlotEntry.has(tyIx) {
+      const sb = instAllocSlotSubst(tyIx, bNames, bTys)
+      return if sb >= 0 { sb } else { tyIx }
     }
   }
   if tyElseMinted {
@@ -14720,6 +14912,7 @@ export function checkRelateCoreStateReset() {
   hsEarlyRets = []
   hsEarlySets = []
   instAllocName = Map()
+  instAllocTyAt = Map()
   instAllocFrame = Map()
   instAllocCopies = Map()
   njFixA = false
