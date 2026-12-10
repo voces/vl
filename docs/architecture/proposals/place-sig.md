@@ -226,7 +226,9 @@ producer, because a type-fitting set beside it for effects would be a second pro
    instance makes reaches an opaque receiver, so it is neither judged nor pinned; the call result
    of a template whose arguments stay open is typed at one member, so an instance whose pinned
    set is wider refuses at emit; a map's value set comes from its stores (`elabFnMapLetTy`),
-   which a pin does not reach; a container pin is one per node, unioned over the instances
+   which a pin does not reach; a binding read by name as the callee of a call that hands a
+   function argument keeps the pass's set, because a set call whose member takes a function
+   argument has no emit route yet (FNREP; D19020 runs only so); a container pin is one per node, unioned over the instances
    that read it, until the elaboration's callee rungs (`elabReadFns`) and the container read key
    their pins by instance; a demand a template call recorded at the pass's narrower set (a
    lambda checked at the binding's first signature, `compiler/check_shape_discharge.vl`) refuses
