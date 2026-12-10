@@ -63,10 +63,11 @@ over a hole or type-parameter operand at its instance, and a disjoint target, ar
   the narrowing (`compiler/check_narrow_flow.vl:numLitValueHolders`), the cast
   (`compiler/check_operators.vl:castLitSetArm`), the never-true refusal (`tyTestApart`) and the
   emitter's float compare (`compiler/emit_plan_union.vl:emFloatIntLitTest`, through
-  `tyFloatIntLitTest`), and the emitter's `never` rung (`compiler/emit_plan_union.vl:numLitDeclNever`):
-  an instance keyed by a scalar argument's storage answers by the members its operand's type at
-  the test (T3.3), banked on the `is` node by the template's check
-  (`compiler/check_list_union.vl:isObjTyAtOf`), tests by value, not by the storage type; `isTestMemberAnswer` answers "may" per member pair, a superset of it.
+  `tyFloatIntLitTest`), and the emitter's `never` rung
+  (`compiler/emit_plan_union.vl:numLitDeclNever`): an instance keyed by a scalar argument's storage
+  answers by the members its operand's type at the test (T3.3) tests by value, not by the storage
+  type. That type is the narrowing's own input (`compiler/check_narrow_flow.vl:isTestCurTyOf`),
+  banked on the `is` node by the template's check (`compiler/check_list_union.vl:isObjTyAtOf`); `isTestMemberAnswer` answers "may" per member pair, a superset of it.
 - **Readers:**
   - the `is` answer and its constant fold (`compiler/check_narrow_flow.vl:isTestMemberAnswer`),
     which the emitter's `fits` rung reads as a veto (`compiler/emit_plan_union.vl:isPreArmOf`);
