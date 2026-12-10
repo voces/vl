@@ -211,6 +211,9 @@ diagnostics, reported under the gate its re-check's are.
 ## Interface
 
 - **Producers** (write the fact):
+  - `compiler/check_inferred_return.vl:finishInferredReturn`: `ikResultAllocNote`, whether a
+    declaration's inferred result holds an open allocation of its own frame
+    (`compiler/check_relate_core.vl:instTyHoldsOwnAlloc`, one walk with `tyHoldsAllocName`).
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
   - `compiler/emit_elab.vl:eplValueTy`: the type a call argument is built at where the instance
@@ -335,6 +338,11 @@ diagnostics, reported under the gate its re-check's are.
     union at the template. The value `if` and `match`, the `??` left operand and the valued loop
     name their join (`recordBoxTyOf`, `recordJoinBoxTy`, `recordJoinLeafCtxTy`).
 - **Readers** (consume it):
+  - `compiler/check_write_scan.vl:ikOwnBindings` (a type parameter, an un-annotated parameter or
+    `ikResultAlloc`): `ikGeneric`, `ikSharesEncloser`, `ikUnbound`, `ikBindsNothing`,
+    `monoIsGenericDecl`, the redundant-annotation check and the function-rep hole member; the
+    call route reads `compiler/check_calls.vl:callRunsDecl`, the one resolver of the declaration a
+    call runs, whose constraint owner is the declaration the name itself declares.
   - `compiler/check_relate_core.vl:substTyDeep`: an allocation entry, through `instAllocName`,
     and a slot variable, through its entry's binding (`instAllocSlotSubst`).
   - `compiler/emit_capture_frames.vl:scopeTyAt` (through `compiler/inst_alloc_open.vl:instTyOpenAt`)
@@ -537,7 +545,13 @@ instance's (legacy below); its open work list is
 - In a frame with no instance per binding (`compiler/check_write_scan.vl:ikGeneric` false: the
   root, or a declaration nested in no template), a copy the callee's frame composes from a call it
   makes (`$al.<call>.<node>`) is bound only once its solve closes it, so every such call reads the
-  template's row (a maker of a maker). The program's end pushes an allocation's default onto every
+  template's row (a maker of a maker). `ikResultAlloc` is recorded when the maker's own body
+  finishes, so a reader during that body (siting and lifting a left-open copy in
+  `instAllocSolvedNote`, `instAllocPerBinding`) reads it unset: `mk2() { return mk() }` at the top
+  level, and a maker in a recursion group, whose fact the group's fixpoint does not decide. A maker
+  read as a value (`{ m: mk }.m()`, a `const mk = () => []` whose lambda owns no constraint) is
+  keyed by no call and reads the template's row; `const f = id` and `use(id)`, the hole twins,
+  run. The program's end pushes an allocation's default onto every
   copy (`defaultOpenHoles`, `calleeWritePin`) rather than asking whether each call solved it, and
   `flushUnfixedReads`, `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed
   when a composed copy is bound by the own-allocation rule above, which needs the composed copy's
