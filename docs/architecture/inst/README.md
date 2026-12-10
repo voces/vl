@@ -401,8 +401,16 @@ instance's (legacy below); its open work list is
     to `nodeRepUnionIx`, `elabStampAt` to `nodeStampTy`, `litRepTyAt` to its own-reading and stamp
     steps, `litRepTyIn` to the re-check's type record. Removed with those readers' legacy steps
     (the delivered read for an unfixed literal, the type record's deletion).
-  - The re-check still stamps its record (`repStamp`, `builtTyStamp` under `elabCapLive`); no
-    reader takes the rep from it. A keyed call's and a held read's stamps (`repStampKeyedCall`,
+  - A union delivery's term (`compiler/check_assignable.vl`, the `TyUnion` arms of a literal's
+    delivery) is replayed by `recordRepTyAdopt`'s arm choice, not the delivery's own; they agree
+    only because the delivery's fit term follows it. Removed when the union deliveries are an entry
+    of their own, or record no term.
+  - `litRepTyOneClosed` reads the keys of the literal's innermost instanced function, not every key
+    whose evaluation holds it, so a literal of a nested function an outer key's walk reaches is
+    not asked there. Removed when the evaluation indexes the keys it stamps each node at.
+  - The re-check still stamps the type record of a built literal (`builtTyStamp` under
+    `elabCapLive`), and no rep: `repStamp` and `repStampUnion` record only an instance's evaluation
+    of its terms. A keyed call's and a held read's stamps (`repStampKeyedCall`,
     `repStampHeldRead`) are read at the instance only through the template's stamp. Removed when
     the re-check stops running (INST I3).
   - The evaluation reads node types through `tyAt` while the elaboration is still running, at the
