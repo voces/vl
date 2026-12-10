@@ -136,7 +136,8 @@ define an instance.
   `B | C`), so each instance's re-check decides the test. On a hole, the test's then-face is
   derived and answered at each pin by the concrete test's rule ([`hole-infer`](../hole-infer/README.md)). Inside a declaration holding such a test,
   or one nested in it (`compiler/check_elab_cap.vl:isTestedTyRecord`, for an `is`, a `match`
-  type arm and a record `as?` or `as!` over a hole alike), no decision the template derives from a narrowing about which arms run is the
+  type arm and a record `as?` or `as!` over a hole alike; that cast is rewritten to its `is` test,
+  `compiler/check_operators.vl:castOpenAt`, so each instance decides it as it decides `is`), no decision the template derives from a narrowing about which arms run is the
   program's (`compiler/check_elab_cap.vl:templateDecidesLiveness`): no arm is stamped dead, no
   dead-test warning nor the impossible-test finding is raised, and the tested type is recorded as
   written. A node's type there is its instance's, and an instance's dead arm is folded from its
