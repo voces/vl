@@ -32,7 +32,7 @@ define an instance.
   (`compiler/check_assignable.vl:instAllocBound`), and substitution reads the entry where the
   template's type is that allocation's, as it reads a type variable's binding. A call an instance
   makes gets its own copy, and the call's type is built at it, in every frame; a call with a row
-  takes its type from the row's vector alone, not from a re-walk of the body at its parameters. The row binds every entry: a copy its call leaves with an unpinned slot
+  takes its type from the row's vector, not from a re-walk of the body at its parameters. The row binds every entry: a copy its call leaves with an unpinned slot
   is an allocation of the frame holding the call (`$al.<call>.<node>`), so the frame's key carries
   its entry and each call of the frame solves it apart. In a frame with no instance per binding
   (the root, or a declaration nested in no template), which has no key, the row binds the copy of
@@ -89,8 +89,9 @@ define an instance.
   it and records that join's rule (1 re-folds its members at each instance, 2 keeps them apart);
   a union no join formed, a declared type or its substitution, carries none. Substitution re-joins
   a union only by its mark, and otherwise merges two members only when they are one type.
-  Substitution writes no type but the call's own copies: a member it leaves open (a hole, or the
-  template's own allocation) keeps a re-join apart (`compiler/check_relate_core.vl:substLeavesOpen`).
+  Substitution writes no type but the call's own copies: a member it leaves open keeps a re-join
+  apart. Such a member reaches an open slot no binding of the substitution writes: a hole, or a
+  frame allocation's template type (`compiler/check_relate_core.vl:substLeavesOpen`).
 - **The node types.** The template is checked once. Every node's type at an instance is its
   template type under the key's substitution. A variable in a node's template type is bound by the
   key of the instantiation that seeded it, innermost first: a call's argument and the callee value
@@ -607,6 +608,9 @@ instance's (legacy below); its open work list is
   `flushUnfixedReads`, `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed
   when a composed copy is bound by the own-allocation rule above, which needs the composed copy's
   answer at the call that composes it.
+- A call with no row yet (a pass before any row exists) still takes its type from a re-walk of
+  the callee's body at its parameter bindings alone (`directHoleBodyRet` → `holeLamRetAt`), which
+  carries no allocation entry. Removed by passing the call's `$al` entries through that vector.
 - A call's pinned copy whose substitution at a re-check's key still holds a hole or a type variable
   (a pin from a nested lambda) is minted open at the re-check, and nothing pins it. Removed when the
   re-check's environment binds every hole the template's pin names.
