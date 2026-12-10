@@ -34,8 +34,9 @@ define an instance.
   makes gets its own copy, and the call's type is built at it, in every frame. The row binds every entry: a copy its call leaves with an unpinned slot
   is an allocation of the frame holding the call (`$al.<call>.<node>`), so the frame's key carries
   its entry and each call of the frame solves it apart. In a frame with no instance per binding
-  (the root, or a declaration nested in no template), which has no key, the row binds each copy
-  open, of the callee's own allocation or of one it composes from a call it makes alike. A
+  (the root, or a declaration nested in no template), which has no key, the row binds open each copy
+  of the callee's own allocation, and of one a maker callee composes from a call it makes and
+  hands on; another composed copy reads the template's row, as two such meeting at a join must. A
   declaration with no hole whose inferred result holds an allocation of its own frame
   (`compiler/check_relate_core.vl:instTyHoldsOwnAlloc`, decided once at `finishInferredReturn`,
   over the result read at the frame's allocations as that pass types them, so a self-call's
