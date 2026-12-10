@@ -36,8 +36,10 @@ define an instance.
   is an allocation of the frame holding the call (`$al.<call>.<node>`), so the frame's key carries
   its entry and each call of the frame solves it apart. In a frame with no instance per binding
   (the root, or a declaration nested in no template), which has no key, the row binds open each copy
-  of the callee's own allocation, and of one a maker callee composes from a call it makes and
-  hands on; another composed copy reads the template's row, as two such meeting at a join must. A
+  of the callee's own allocation, of one a maker callee composes from a call it makes and hands
+  on, and of a read the callee's frame holds outside any call's argument
+  (`compiler/check_relate_core.vl:allocEntryHeldRead`; a read held in a call's argument is that
+  delivery's to type, `instDeliveryHeld`); another composed copy reads the template's row, as two such meeting at a join must. A
   declaration with no hole whose inferred result holds an allocation of its own frame
   (`compiler/check_relate_core.vl:instTyHoldsOwnAlloc`, decided once at `finishInferredReturn`,
   over the result read at the frame's allocations as that pass types them, so a self-call's
@@ -104,7 +106,9 @@ define an instance.
   substitution writes, stays apart under either rule (`compiler/check_relate_core.vl:substLeavesOpen`);
   a hole member stays apart under rule 2 and re-folds under rule 1, where the instance pins it.
 - **The node types.** The template is checked once. Every node's type at an instance is its
-  template type under the key's substitution. A variable in a node's template type is bound by the
+  template type under the key's substitution. A template type holding an allocation whose
+  substitution holds none is that type even where a function value's own hole stays open, which
+  no key binds and the root leaves open alike (`compiler/emit_elab.vl:elabTplTyAtIn`). A variable in a node's template type is bound by the
   key of the instantiation that seeded it, innermost first: a call's argument and the callee value
   it reads take the variables that call instantiates from the instance it reaches, and the
   enclosing frame's key binds what remains. A variable the frame's key chain already binds stays
@@ -661,10 +665,14 @@ instance's (legacy below); its open work list is
 - A call's pinned copy whose substitution at a re-check's key still holds a hole or a type variable
   (a pin from a nested lambda) is minted open at the re-check, and nothing pins it. Removed when the
   re-check's environment binds every hole the template's pin names.
-- A key that lacks an entry leaves its slot variable unanswered to emit: the read of a function
-  held in a record field (`const q = { f: ret }`), whose copy the frame's key solve leaves
-  unpinned, a loud emit refusal whether or not the field is called. Removed when the key solve
-  replays every call through a binding as the call it is, so the key binds each entry it reaches.
+- A key that lacks an entry leaves its slot variable unanswered to emit: a read held by a binding
+  or a record and then delivered to a call (`const g = ret; app(g, h)`) has its copy bound open at
+  a keyless call and defaulted before that delivery pins it, so the check refuses at the default's
+  type. The node read under a key answers the substituted type only where the template
+  held an allocation (`tyHoldsAllocPart`); a frame type variable beside a function value's own hole
+  (`{ f: (h) => m }`) is still refused. Removed when the key solve replays every call and delivery
+  through a binding as the call it is, so the key binds each entry it reaches and the node read
+  needs no allocation test.
 - A builtin `.map`/`.filter` whose un-annotated lambda's parameter still reads its own hole or a
   slot variable, over a call's or read's copy of a per-binding allocation or a list whose element
   is a slot variable, is refused at check
@@ -730,10 +738,7 @@ instance's (legacy below); its open work list is
   apply (`instTyHoldsAlloc`), so a node holding an allocation of a frame off the key's chain reads
   at its default. Removed when the node read applies the same test.
 - A callee body not yet typed when another body first calls it gets no copy at that call. An
-  allocation's copy is pinned only by a write, a builtin method's argument or a call's argument. A
-  function read by name anywhere but a call's argument (a `const` alias, a list element, a record
-  field) takes no copy, so what it returns stays the template's, which no call pins. Removed when
-  the read's own type carries its copy and the emitter builds the value's instance at it.
+  allocation's copy is pinned only by a write, a builtin method's argument or a call's argument. Removed when a callee's copies are minted at the call that first types it.
 - A function read by name and held in a `const` alias or a list element is typed at its copy
   (`instReadAllocTy`), but the emitter builds the value's instance from the declaration, a loud
   refusal. A record field read is keyed where it is called (`instKeyAllocs`). Removed when
