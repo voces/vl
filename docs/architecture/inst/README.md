@@ -25,7 +25,9 @@ define an instance.
   parameter, in canonical order. Two calls with one solved vector share one instance; nothing but
   the types enters the key. A template holding a per-instance pick keys instances by its pins'
   checker types, because two same-shape records from different modules can carry different
-  type-bound members.
+  type-bound members. A key binds no derived hole that the rest of its binding evaluates to the
+  bound type (`compiler/emit_elab.vl:elabCanon`): its base's binding decides it, so a binding
+  that repeats such a hole keys the same instance.
 - **Allocations.** An empty `[]`, `Map()` or `Set()` the frame allocates with its element still
   open is a new value per call, so each call solves it apart: the call's vector binds it as an
   entry `$al.<node>` to a copy only that call's deliveries pin
@@ -828,11 +830,9 @@ instance's (legacy below); its open work list is
   its dead arms are the liveness (`elabDeadKs`). An operator's call (`[]`, `[]=`) is no unit, so its
   row is the re-check's. Each of these is removed when the body re-check is deleted (INST BANK,
   final step), whose condition-unit producer decides liveness and whose flow producer types those
-  locals. Both the re-check and the units bank hole pins; a unit's pin that binds nothing the
-  frame's pins do not already bind is dropped: a repeat, or a derived hole its base decides (an
-  element, field, iteration, parameter or result) whose base is bound
-  (`compiler/check_elab_cap.vl:elabHoleRowDedupSince`). Removed when a key binds no derived hole
-  whose base it binds, the derivation evaluated from the base, in key canonicalisation. A call whose result is a hole derived from its own result (`HD_RET`,
+  locals. Both the re-check and the units bank hole pins, each in rows of its own, so a unit's
+  pin of a derived hole whose base only the re-check's row binds keys apart; removed when the
+  units bank as an extension of the frame's binding. A call whose result is a hole derived from its own result (`HD_RET`,
   `elabRetHoleRecGate`) and whose row is still open takes the re-check's row: its argument's copy
   is pinned only by a later use of the result. Removed when the unit's call reads the call's copy at
   the key (`instTplClosedCopy`), not a fresh one, before the re-check is deleted. A read of a
