@@ -15,7 +15,7 @@ import { ckPassReset } from "./check_stats"
 
 import { cwIxCovers } from "./check_write_scan"
 import { nodeLastTok, nodeStartTok } from "./fmt_util"
-import { setPinAny, setPinAt } from "./check_set_pins"
+import { setPinAny, setPinAt, setPinPathMembers, setPinPaths } from "./check_set_pins"
 
 import { decDigitsOf } from "./strutil"
 import { argOpenAt } from "./check_hole_links"
@@ -92,6 +92,7 @@ import {
   mkMapTy,
   mkNullableTy,
   mkObjTy,
+  mkUnionRow,
   nhInnerOpen,
   tyArrayElemIx,
   tyAt,
@@ -7493,34 +7494,106 @@ export function setPinHolds(t: i32, ms: i32[]): boolean {
   return true
 }
 
-// Type `t` of node `ix` at its pin: a function type carries the pinned set. A function type that is
-// no set, as an instance types a callee at the call's closed signature, stays one: a pin moves a
-// set's members, never makes a set.
+// Type `t` of node `ix` at its pins: a callee's function type carries its pinned set, and a
+// container's type carries each slot path's set at the function type that path reaches. A function
+// type that is no set, as an instance types a callee at the call's closed signature, stays one: a
+// pin moves a set's members, never makes a set.
 export function setPinApply(ix: i32, t: i32): i32 {
+  if t < 0 || t >= T.tys.length { return t }
   const pin = setPinAt(ix)
-  if pin.length == 0 || t < 0 || t >= T.tys.length { return t }
-  const d = tyAt(t)
-  return setPinAt0(pin, t)
+  let out = if pin.length > 0 { setPinFn(pin, t) } else { t }
+  const ps = setPinPaths(ix)
+  const mss = setPinPathMembers(ix)
+  let i = 0
+  while i < ps.length {
+    out = setPinAtPath(setPinSegs(ps[i]), 0, mss[i], out)
+    i = i + 1
+  }
+  return out
 }
 
-// Type `t` with the function type its elements or map values hold, at any depth, carrying `pin`.
-function setPinAt0(pin: i32[], t: i32): i32 {
-  const d = tyAt(t)
-  if d is TyFunc {
-    if fnTagSetOfTy(t) < 0 { return t }
-    return setPinMint(t, setPinWith(pin, t))
+export function setPinDbgSetAt(t: i32, p: string): string {
+  const segs = setPinSegs(p)
+  let x = t
+  for k in segs {
+    if x < 0 || x >= T.tys.length { return "?" }
+    let d = tyAt(x)
+    if d is TyNullable { x = d.nInner; d = tyAt(x) }
+    if k == "[]" && d is TyArray { x = tyElemOf(d) }
+    else if k == "[]" && d is TyMap { x = tyValOf(d) }
+    else if d is TyObj { x = tyFieldTyOf(x, k.slice(2, k.length)) }
+    else { return "nopath" }
   }
-  if d is TyArray {
+  if x < 0 || x >= T.tys.length { return "?" }
+  return (if tyAt(x) is TyFunc { "fn" } else { "notfn" }) + " set=" + i32ToStr(fnTagSetOfTy(x))
+}
+
+// Slot path `p`'s slot names, which never hold "/".
+function setPinSegs(p: string): string[] {
+  const out: string[] = []
+  let from = 0
+  let i = 0
+  while i <= p.length {
+    if i == p.length || p[i] == 47 {
+      out.push(p.slice(from, i))
+      from = i + 1
+    }
+    i = i + 1
+  }
+  return out
+}
+
+function setPinFn(pin: i32[], t: i32): i32 {
+  if !(tyAt(t) is TyFunc) || fnTagSetOfTy(t) < 0 { return t }
+  return setPinMint(t, setPinWith(pin, t))
+}
+
+// Type `t` with the function type slot path `segs` (from `i`) reaches carrying `pin`: `[]` is a
+// list's element or a map's value, `f:<name>` a record's field; a nullable or union is followed
+// into each member the path fits.
+function setPinAtPath(segs: string[], i: i32, pin: i32[], t: i32): i32 {
+  if t < 0 || t >= T.tys.length { return t }
+  const d = tyAt(t)
+  if d is TyNullable {
+    const pi = setPinAtPath(segs, i, pin, d.nInner)
+    return if pi == d.nInner { t } else { mkNullableTy(pi) }
+  }
+  if d is TyUnion {
+    const ms: i32[] = []
+    let moved = false
+    for m in d.uMembers {
+      const pm = setPinAtPath(segs, i, pin, m)
+      if pm != m { moved = true }
+      ms.push(pm)
+    }
+    return if moved { mkUnionRow(ms, d.uJoin, d.uHole) } else { t }
+  }
+  if i >= segs.length { return setPinFn(pin, t) }
+  const k = segs[i]
+  if k == "[]" && d is TyArray {
     const e = tyElemOf(d)
-    if e < 0 || e >= T.tys.length { return t }
-    const pe = setPinAt0(pin, e)
+    const pe = setPinAtPath(segs, i + 1, pin, e)
     return if pe == e { t } else { mkArrayTy(pe) }
   }
-  if d is TyMap {
+  if k == "[]" && d is TyMap {
     const v = tyValOf(d)
-    if v < 0 || v >= T.tys.length { return t }
-    const pv = setPinAt0(pin, v)
+    const pv = setPinAtPath(segs, i + 1, pin, v)
     return if pv == v { t } else { mkMapTy(tyKeyOf(d), pv, d.mSet) }
+  }
+  if d is TyObj && k.length > 2 {
+    const name = k.slice(2, k.length)
+    let j = 0
+    while j < d.objFieldNames.length {
+      if d.objFieldNames[j] == name {
+        const f = d.objFieldTypes[j]
+        const pf = setPinAtPath(segs, i + 1, pin, f)
+        if pf == f { return t }
+        const fts = d.objFieldTypes.slice(0, d.objFieldTypes.length)
+        fts[j] = pf
+        return mkObjTy(d.objFieldNames.slice(0, d.objFieldNames.length), fts)
+      }
+      j = j + 1
+    }
   }
   return t
 }

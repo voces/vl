@@ -77,9 +77,10 @@ import {
   fnTagMembers,
   fnTagSetOfTy,
   setPinApply,
+  setPinDbgSetAt,
   setPinHolds,
 } from "./check_elab_cap"
-import { setPinAny, setPinMarkWidened, setPinPut, setPinWidenedAt } from "./check_set_pins"
+import { setPinAny, setPinPut, setPinPutAt } from "./check_set_pins"
 import {
   builtinMethodRunsArgs,
   callDeclFnIx,
@@ -105,7 +106,6 @@ import {
   cwBuildFrames,
   cwEnclosingFnOf,
   cwFrameOf,
-  cwPathFnTargets,
   fnDeclIx,
   ikGeneric,
 } from "./check_write_scan"
@@ -184,9 +184,6 @@ let psAccAt: i32[] = []
 let psAccWrite: boolean[] = []
 // The node each write access writes at (-1 for a read).
 let psAccNode: i32[] = []
-// An imported binding's place, to a read of it: a write into its slots is judged against the type
-// its own module gives it (M7.1).
-let psImportRead: {[i32]: i32} = Map()
 // Slot places by container, instance and slot name; the containers handed to an unknown callee.
 let psSlots: {[string]: i32} = Map()
 let psObjSlots: {[i64]: i32[]} = Map()
@@ -253,8 +250,15 @@ function psPlace(tag: i32, node: i32, inst: i32): i32 {
   if got >= 0 { return got }
   const p = pcNewPlace(PS)
   pcKeySet(PS, k, p)
+  // A `let` or `const` holding a container is pinned with it (`psPinReaching`).
+  if tag == PS_BIND && node >= 0 && node < P.nodes.length && nodeAt(node) is LetDecl {
+    psBindDecl[p] = node
+  }
   return p
 }
+
+// The `let` or `const` each binding place is, for the holder pins.
+let psBindDecl: {[i32]: i32} = Map()
 
 // A move of the value at `src` into `dst`: an edge from `src` to `dst`.
 function psMove(dst: i32, src: i32) {
@@ -840,7 +844,6 @@ function psIdent(e: i32, inst: i32): i32 {
   const p = psPlace(PS_BIND, d, psDeclInst(d, inst))
   if ufcsModOfNode(d) != ufcsModOfNode(e) {
     psOpaqueAt(p, "boundary")
-    psImportRead[p] = e
   }
   return p
 }
@@ -1294,7 +1297,9 @@ function psBuild() {
   psAccAt = []
   psAccWrite = []
   psAccNode = []
-  psImportRead = Map()
+  psXmAcc = []
+  psXmSlot = []
+  psBindDecl = Map()
   psSlots = Map()
   psObjSlots = Map()
   psObjEscaped = Map()
@@ -1574,10 +1579,26 @@ function psReach(a: i32, k: i64, ws: string[]) {
     return 0
   }
   if psKeyIsFn(k) { return 0 }
-  const q = psSlot(psKeyDecl(k), psKeyInst(k), psAccName[a])
-  if psAccWrite[a] { psEdge(psAccAt[a], q) } else { psEdge(q, psAccAt[a]) }
+  const o = psKeyDecl(k)
+  const q = psSlot(o, psKeyInst(k), psAccName[a])
+  if !psAccWrite[a] {
+    psEdge(q, psAccAt[a])
+    return 0
+  }
+  // A write from another module into a container is judged against the slot's own set, never
+  // moved into it: an export's type comes from its own module (M7.1).
+  if psAccNode[a] >= 0 && ufcsModOfNode(psAccNode[a]) != ufcsModOfNode(o) {
+    psXmAcc.push(a)
+    psXmSlot.push(q)
+    return 0
+  }
+  psEdge(psAccAt[a], q)
   return 0
 }
+
+// The writes from another module into a container's slot (`psReach`), judged by `psImportWrites`.
+let psXmAcc: i32[] = []
+let psXmSlot: i32[] = []
 
 // Call `c` reached by key `k`: a walked function takes the arguments into its parameters and
 // returns into the call's value; an opaque or open one returns an opaque value and is handed the
@@ -1865,65 +1886,72 @@ export function placeSigJudgeSets(): i32 {
     if cn is Call && !psHasI(calls, c) { calls.push(c) }
   }
   let wrote = 0
+  psRevBuild()
   const lits: i32[] = []
+  const litPaths: string[] = []
   const litSets: i32[][] = []
   for c in calls {
     const cn = nodeAt(c)
     if cn is Call {
       const cx = parenPeelIx(cn.callFn)
       const ct = nodeTyIxOf(cx)
+      // The known members: an opaque supplier neither cancels the pin nor joins it.
       const ms = psUnionTyMembers(psCallMembers(c), ct)
-      if ms.length > 0 && !psCallOpaque(c) && fnTagSetOfTy(ct) >= 0 {
-        if setPinPut(cx, ms) && !setPinHolds(ct, ms) { wrote = wrote + 1 }
-        // Only where the pin widened what the pass typed: the containers then hold too little.
-        if !setPinHolds(ct, ms) { setPinMarkWidened(cx) }
-        if setPinWidenedAt(cx) { psPinReaching(c, ms, lits, litSets) }
+      if ms.length > 0 { psDbgNote(c, "PSDBG call ms=" + psDbgList(ms) + " set=" + i32ToStr(fnTagSetOfTy(ct)) + " lits=" + i32ToStr(lits.length)) }
+      if ms.length > 0 && fnTagSetOfTy(ct) >= 0 && setPinPut(cx, ms) && !setPinHolds(ct, ms) {
+        wrote = wrote + 1
       }
+      // A callee typed at one function (an instance's) still reads its containers' slots.
+      if ms.length > 1 || fnTagSetOfTy(ct) >= 0 { psPinReaching(c, ms, lits, litPaths, litSets) }
     }
   }
-  // Each list literal whose element a pinned callee reads is stored at that callee's set, so the
-  // container and the read agree (the invariant's "every alias of one container writes one set").
+  // Each container whose slot a pinned callee reads is stored, at that slot's path, at the union
+  // of the sets its reads are called at, and so is every container sharing a place with it, since
+  // that place has one type: every alias of one container writes one set.
+  psPinShared(lits, litPaths, litSets)
   let li = 0
   while li < lits.length {
-    if setPinPut(lits[li], litSets[li]) { wrote = wrote + 1 }
+    if setPinPutAt(lits[li], litPaths[li], litSets[li]) { wrote = wrote + 1 }
+    psDbgNote(lits[li], "PSDBG lit path=" + litPaths[li] + " ms=" + psDbgList(litSets[li]) + " now " + setPinDbgSetAt(nodeTyIxOf(lits[li]), litPaths[li]))
     li = li + 1
   }
   // A node's type reads its pin only once some pin exists.
   if setPinAny { nodeTyPinInstall(setPinApply) }
   psArgMisfits()
   psImportWrites()
+  let di = 0
+  while di < psDbgAt.length {
+    holeSetArgNote(psDbgAt[di], -100 - di, psDbgMsg[di])
+    di = di + 1
+  }
+  psDbgAt = []
+  psDbgMsg = []
   return wrote
 }
 
-// Notes each write into a slot of an imported binding of a function outside the set the
-// exporter's own type gives that slot: an export's type comes from its own module (M7.1).
+// Notes each write from another module into a container's slot of a function outside the set
+// that slot's own module gives it: an export's type comes from its own module (M7.1).
 function psImportWrites() {
-  let j = 0
-  while j < psAccPlace.length {
-    const r = psImportRead[psAccPlace[j]] ?? -1
-    if psAccWrite[j] && r >= 0 && psAccNode[j] >= 0 {
-      const k = psAccName[j]
-      const path: string[] = [if k == "[]" { "[]" } else { k.slice(2, k.length) }]
-      // What the exporter's own module stores there, which an importer's write never joins.
-      const have = cwPathFnTargets(identDeclOf(r), path)
-      if have.length > 0 && have[0] >= 0 {
-        for m in setOf(psAccAt[j]) {
-          if m >= 0 && nodeAt(m) is FuncDecl && !psHasI(have, m) {
-            holeSetArgNote(
-              psAccNode[j],
-              m,
-              "cannot write "
-                + psMemberSpelling(m)
-                + " into an element of the imported '"
-                + psIdentName(r)
-                + "': an export's type comes from its own module, where it holds "
-                + psMembersSpelling(have),
-            )
-          }
-        }
+  let i = 0
+  while i < psXmAcc.length {
+    const a = psXmAcc[i]
+    const have: i32[] = []
+    for m in setOf(psXmSlot[i]) {
+      if m >= 0 && nodeAt(m) is FuncDecl { have.push(m) }
+    }
+    for m in setOf(psAccAt[a]) {
+      if m >= 0 && nodeAt(m) is FuncDecl && !psHasI(have, m) {
+        holeSetArgNote(
+          psAccNode[a],
+          m,
+          "cannot write "
+            + psMemberSpelling(m)
+            + " into a container another module makes: an export's type comes from its own module, where that slot holds "
+            + (if have.length == 0 { "no function" } else { psMembersSpelling(have) }),
+        )
       }
     }
-    j = j + 1
+    i = i + 1
   }
   return 0
 }
@@ -1943,20 +1971,15 @@ function psMembersSpelling(ms: i32[]): string {
   return out
 }
 
-function psIdentName(e: i32): string {
-  const n = nodeAt(e)
-  return if n is Ident { n.identName } else { "" }
-}
-
 // Notes each call through a value where a member `setOf` gives it in a closed instance cannot
-// take that instance's arguments (T9.14); an opaque class is not judged.
+// take that instance's arguments (T9.14); an opaque supplier does not excuse a known member.
 function psArgMisfits() {
   holeSetArgReset()
   let i = 0
   while i < psCallIx.length {
     const cn = nodeAt(psCallIx[i])
     const ms = setOf(psCallPlace[i])
-    if cn is Call && !psIsOpen(psCallInst[i]) && !psHasI(ms, -1) {
+    if cn is Call && !psIsOpen(psCallInst[i]) {
       const ds: i32[] = []
       for m in ms {
         if m >= 0 && nodeAt(m) is FuncDecl { ds.push(m) }
@@ -1970,49 +1993,171 @@ function psArgMisfits() {
   return 0
 }
 
-// Adds members `ms` to each list or map container (in `lits`, its members in `litSets`) whose slot
-// moves into the callee of value call `e` in some instance, the read's moves followed backwards.
-function psPinReaching(e: i32, ms: i32[], lits: i32[], litSets: i32[][]) {
+let psDbgAt: i32[] = []
+let psDbgMsg: string[] = []
+function psDbgNote(at: i32, m: string) {
+  if !psArmed { return 0 }
+  psDbgAt.push(at)
+  psDbgMsg.push(m)
+  return 0
+}
+function psDbgList(xs: i32[]): string {
+  let o = ""
+  for x in xs { o = o + " " + i32ToStr(x) }
+  return o
+}
+
+// The closure's edges reversed, once per round, for `psPinReaching`.
+let psRev: {[i32]: i32[]} = Map()
+// The read accesses by result place, and the containers made at each member place.
+let psReadsAt: {[i32]: i32[]} = Map()
+let psObjsAt: {[i32]: i32[]} = Map()
+
+function psRevBuild() {
+  psRev = Map()
+  for src in psSucc.keys() {
+    for dst in psSucc[src] ?? [] {
+      const rs = psRev[dst] ?? []
+      rs.push(src)
+      psRev[dst] = rs
+    }
+  }
+  psReadsAt = Map()
+  let j = 0
+  while j < psAccAt.length {
+    if !psAccWrite[j] {
+      const as = psReadsAt[psAccAt[j]] ?? []
+      as.push(j)
+      psReadsAt[psAccAt[j]] = as
+    }
+    j = j + 1
+  }
+  psObjsAt = Map()
+  j = 0
+  while j < psMemPlace.length {
+    const o = psMemDecl[j]
+    if o >= 0 && o < P.nodes.length && !(nodeAt(o) is FuncDecl) {
+      const os = psObjsAt[psMemPlace[j]] ?? []
+      if !psHasI(os, o) { os.push(o) }
+      psObjsAt[psMemPlace[j]] = os
+    }
+    j = j + 1
+  }
+  return 0
+}
+
+// Adds members `ms` to each container (in `lits`, at slot path `litPaths`, its members in
+// `litSets`) whose value moves, along that path, into the callee of value call `e`: the moves are
+// followed backwards with the path still to read, a read pushing its slot onto the path at its
+// receiver, so a container and every container holding it are reached.
+function psPinReaching(e: i32, ms: i32[], lits: i32[], litPaths: string[], litSets: i32[][]) {
   const todo: i32[] = []
-  const seen: {[i32]: boolean} = Map()
+  const todoPath: string[] = []
+  const seen: {[string]: boolean} = Map()
   let i = 0
   while i < psCallIx.length {
-    if psCallIx[i] == e { todo.push(psCallPlace[i]) }
+    if psCallIx[i] == e {
+      todo.push(psCallPlace[i])
+      todoPath.push("")
+    }
     i = i + 1
   }
   while todo.length > 0 {
     const x = todo.pop() ?? -1
-    if x >= 0 && !(seen[x] ?? false) {
-      seen[x] = true
-      let j = 0
-      while j < psEdgeDst.length {
-        if psEdgeDst[j] == x { todo.push(psEdgeSrc[j]) }
-        j = j + 1
+    const path = todoPath.pop() ?? ""
+    const sk = i32ToStr(x) + "|" + path
+    if x >= 0 && !(seen[sk] ?? false) {
+      seen[sk] = true
+      if path != "" {
+        for o in psObjsAt[x] ?? [] { psLitPinAdd(o, path, ms, lits, litPaths, litSets) }
+        // The binding holding the container is typed with it: its type is set by its stores.
+        const bd = psBindDecl[x] ?? -1
+        if bd >= 0 { psLitPinAdd(bd, path, ms, lits, litPaths, litSets) }
       }
-      j = 0
-      while j < psAccAt.length {
-        if psAccAt[j] == x && !psAccWrite[j] {
-          for k in psSet[psAccPlace[j]] ?? [] {
-            const o = psKeyDecl(k)
-            if k != PS_OPAQUE_KEY && o >= 0 && o < P.nodes.length && !(nodeAt(o) is FuncDecl) && !(nodeAt(o) is ObjLit) {
-              psLitPinAdd(o, ms, lits, litSets)
-              const q = psSlots[i32ToStr(o) + "/" + i32ToStr(psKeyInst(k)) + "/" + psAccName[j]] ?? -1
-              if q >= 0 { todo.push(q) }
-            }
-          }
-        }
-        j = j + 1
+      for src in psRev[x] ?? [] {
+        todo.push(src)
+        todoPath.push(path)
+      }
+      for j in psReadsAt[x] ?? [] {
+        todo.push(psAccPlace[j])
+        todoPath.push(if path == "" { psAccName[j] } else { psAccName[j] + "/" + path })
       }
     }
   }
   return 0
 }
 
-function psLitPinAdd(o: i32, ms: i32[], lits: i32[], litSets: i32[][]) {
+// Gives each container that shares a place with a pinned one the pins of every container in its
+// class, the classes joined over every place's set.
+function psPinShared(lits: i32[], litPaths: string[], litSets: i32[][]) {
+  if lits.length == 0 { return 0 }
+  const up: {[i32]: i32} = Map()
+  const objs: i32[] = []
+  for p in psSet.keys() {
+    let first = -1
+    for k in psSet[p] ?? [] {
+      if k != PS_OPAQUE_KEY && !psKeyIsFn(k) {
+        const o = psKeyDecl(k)
+        if !up.has(o) {
+          up[o] = o
+          objs.push(o)
+        }
+        if first < 0 { first = o }
+        else { psUfJoin(up, first, o) }
+      }
+    }
+  }
+  const n = lits.length
+  let i = 0
+  while i < n {
+    const r = psUfFind(up, lits[i])
+    for o in objs {
+      if o != lits[i] && psUfFind(up, o) == r { psLitPinAdd(o, litPaths[i], litSets[i], lits, litPaths, litSets) }
+    }
+    i = i + 1
+  }
+  // A pin added above may widen a class member already pinned at that path: share again.
+  i = 0
+  while i < lits.length {
+    const r = psUfFind(up, lits[i])
+    let j = 0
+    while j < lits.length {
+      if j != i && litPaths[j] == litPaths[i] && psUfFind(up, lits[j]) == r {
+        psLitPinAdd(lits[i], litPaths[j], litSets[j], lits, litPaths, litSets)
+      }
+      j = j + 1
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+function psUfFind(up: {[i32]: i32}, x: i32): i32 {
+  let r = x
+  while (up[r] ?? r) != r { r = up[r] ?? r }
+  return r
+}
+
+function psUfJoin(up: {[i32]: i32}, a: i32, b: i32) {
+  const ra = psUfFind(up, a)
+  const rb = psUfFind(up, b)
+  if ra != rb { up[rb] = ra }
+  return 0
+}
+
+function psLitPinAdd(
+  o: i32,
+  path: string,
+  ms: i32[],
+  lits: i32[],
+  litPaths: string[],
+  litSets: i32[][],
+) {
   let at = 0
-  while at < lits.length && lits[at] != o { at = at + 1 }
+  while at < lits.length && (lits[at] != o || litPaths[at] != path) { at = at + 1 }
   if at >= lits.length {
     lits.push(o)
+    litPaths.push(path)
     litSets.push(ms.slice(0, ms.length))
     return 0
   }
@@ -2031,6 +2176,26 @@ function psAnySetCall(): boolean {
   for c in fnTagCalls() {
     if fnTagCallSetOf(c) >= 0 { return true }
   }
+  return psExportsHeldFn()
+}
+
+// Whether some export hands its importers a container that holds a function, which an importer's
+// write is judged against (`psImportWrites`).
+function psExportsHeldFn(): boolean {
+  const rn = if crRows.progRoot >= 0 { nodeAt(crRows.progRoot) } else { null }
+  if !(rn is Program) { return false }
+  psCarryMemo = []
+  for s in rn.progStmts {
+    if declExported(s) {
+      const sn = nodeAt(s)
+      let t = nodeTyIxOf(s)
+      if sn is FuncDecl {
+        const ft = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+        t = if ft is TyFunc { ft.fnRet } else { -1 }
+      }
+      if t >= 0 && t < T.tys.length && !(tyAt(t) is TyFunc) && psCarries(t) { return true }
+    }
+  }
   return false
 }
 
@@ -2044,16 +2209,6 @@ function psUnionTyMembers(ms: i32[], t: i32): i32[] {
   return psSorted(out)
 }
 
-// Whether some instance of value call `e` reads an opaque class.
-function psCallOpaque(e: i32): boolean {
-  let i = 0
-  while i < psCallIx.length {
-    if psCallIx[i] == e && psHasI(setOf(psCallPlace[i]), -1) { return true }
-    i = i + 1
-  }
-  return false
-}
-
 // The functions `setOf` gives the callee of value call `e`, over every instance it is walked in.
 function psCallMembers(e: i32): i32[] {
   const out: i32[] = []
@@ -2061,7 +2216,7 @@ function psCallMembers(e: i32): i32[] {
   while i < psCallIx.length {
     if psCallIx[i] == e {
       for m in setOf(psCallPlace[i]) {
-        if m >= 0 && !psHasI(out, m) { out.push(m) }
+        if m >= 0 && nodeAt(m) is FuncDecl && !psHasI(out, m) { out.push(m) }
       }
     }
     i = i + 1

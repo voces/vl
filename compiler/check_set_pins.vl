@@ -1,5 +1,6 @@
 // `check_set_pins.vl` — the per-place set pins (`place-sig` step 4): the set a callee read is
-// typed at is the members `setOf` gives that place, over every instance.
+// typed at is the members `setOf` gives that place, over every instance, and a container is stored
+// at the set each read it reaches is called at, keyed by the slot path to the function it holds.
 // The `judge` phase writes a pin where the pass's set differs; `checkNode` types the node at it, so
 // every reader of the node's type, the call's result and the emitter's dispatch read one set.
 // Pins only grow, and are dropped at the start of a module's check.
@@ -7,41 +8,61 @@
 
 // Pins hold member declarations only, never a type: each pass rebuilds the type arena.
 let spMembers: {[i32]: i32[]} = Map()
+// A container's pins: its slot paths (slot names joined by "/") and each path's members.
+let spPaths: {[i32]: string[]} = Map()
+let spPathMembers: {[i32]: i32[][]} = Map()
 export let setPinAny = false
-
-// The callee nodes whose pin widened the set the pass typed them at.
-let spWidened: {[i32]: boolean} = Map()
 
 export function setPinReset() {
   spMembers = Map()
-  spWidened = Map()
+  spPaths = Map()
+  spPathMembers = Map()
   setPinAny = false
   return 0
 }
 
-// The members node `ix` is pinned to, or none.
+// The members callee node `ix` is pinned to, or none.
 export function setPinAt(ix: i32): i32[] { return spMembers[ix] ?? [] }
 
-// Pins node `ix` to members `ms` (ascending); whether the pin is new or changed.
+// The slot paths container node `ix` is pinned at, parallel to `setPinPathMembers`.
+export function setPinPaths(ix: i32): string[] { return spPaths[ix] ?? [] }
+
+// The members container node `ix` is pinned to at each of its `setPinPaths`.
+export function setPinPathMembers(ix: i32): i32[][] { return spPathMembers[ix] ?? [] }
+
+// Pins callee node `ix` to members `ms` (ascending); whether the pin is new or changed.
 export function setPinPut(ix: i32, ms: i32[]): boolean {
-  const have = spMembers[ix] ?? []
-  let same = have.length == ms.length
-  let i = 0
-  while same && i < ms.length {
-    if have[i] != ms[i] { same = false }
-    i = i + 1
-  }
-  if same { return false }
+  if spSame(spMembers[ix] ?? [], ms) { return false }
   spMembers[ix] = ms
   setPinAny = true
   return true
 }
 
-// Marks callee node `ix` as one whose pin widened the pass's set.
-export function setPinMarkWidened(ix: i32) {
-  spWidened[ix] = true
-  return 0
+// Pins container node `ix` at slot path `path` to members `ms` (ascending); whether the pin is new
+// or changed.
+export function setPinPutAt(ix: i32, path: string, ms: i32[]): boolean {
+  const ps = spPaths[ix] ?? []
+  const mss = spPathMembers[ix] ?? []
+  let at = 0
+  while at < ps.length && ps[at] != path { at = at + 1 }
+  if at < ps.length && spSame(mss[at], ms) { return false }
+  if at < ps.length { mss[at] = ms }
+  else {
+    ps.push(path)
+    mss.push(ms)
+  }
+  spPaths[ix] = ps
+  spPathMembers[ix] = mss
+  setPinAny = true
+  return true
 }
 
-// Whether some round's pin widened the pass's set at callee node `ix`.
-export function setPinWidenedAt(ix: i32): boolean { return spWidened[ix] ?? false }
+function spSame(a: i32[], b: i32[]): boolean {
+  if a.length != b.length { return false }
+  let i = 0
+  while i < a.length {
+    if a[i] != b[i] { return false }
+    i = i + 1
+  }
+  return true
+}
