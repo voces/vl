@@ -872,8 +872,6 @@ instance's (legacy below); its open work list is
   function value takes the re-check's type, because the key-only read answers the type and not
   which function is held; removed when the reader carries which function a value holds.
 - Liveness at a key (`instLiveBank`) has these gaps:
-  - A record `is` whose target widens an arm of the operand (N2.2) records its test as never
-    holding at the key and is not refused there. Removed when the instance's refusal is built.
   - A verdict written by a check that a rollback undoes at the bracket's own quiet depth stays
     written. Removed when the verdicts roll back with the checker's marks.
   - A diagnostic anchored outside the declaration, such as a callee's or one with no anchor, is
