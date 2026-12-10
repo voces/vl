@@ -115,7 +115,7 @@ define an instance.
   template type under the key's substitution. Under a key, a node's substituted type is its answer
   when it holds no allocation part and every variable it still holds is a hole of a function value
   no key on the chain binds, which the root leaves open alike
-  (`compiler/emit_elab.vl:elabOpenOffChain`). A variable in a node's template type is bound by the
+  (`compiler/check_relate_core.vl:instKeyNodeAnswer`). A variable in a node's template type is bound by the
   key of the instantiation that seeded it, innermost first: a call's argument and the callee value
   it reads take the variables that call instantiates from the instance it reaches, and the
   enclosing frame's key binds what remains. A variable the frame's key chain already binds stays
