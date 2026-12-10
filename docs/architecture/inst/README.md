@@ -375,10 +375,12 @@ diagnostics, reported under the gate its re-check's are.
     slot of a receiver typed as a hole it records the slot's derivation off that hole, a list's
     `HD_ELEM` and a map's key and value `HD_ITER1`/`HD_ITER2` (`recordMapSlotCtxTy`), because the
     hole's demanded map is pinned in place to the template's first write and is no term. A
-    record or list literal delivered at a hole records its adoption at the hole (an `ADOPT_REP`
-    term), each field value at the hole's `HD_FLD` and each element at its `HD_ELEM`, to any depth
-    (`litLeavesCtxAtHole`), and a hole callee's argument records its `HD_PARAM`; so one closed
-    term at an instance decides both a literal's rep and its leaves' boxes, however deep it is held.
+    record or list literal delivered at a hole records its adoption at the hole (an `ADOPT_HOLE`
+    term, which an instance evaluates by the delivery's fit rule, so a literal that does not fit
+    the closed destination keeps its own type), each field value at the hole's `HD_FLD` and each
+    element at its `HD_ELEM`, to any depth (`litLeavesCtxAtHole`), and a hole callee's argument
+    records its `HD_PARAM`; so one closed term at an instance decides both a literal's rep and its
+    leaves' boxes, however deep it is held.
 - **Readers** (consume it):
   - `compiler/check_write_scan.vl:ikOwnBindings` (a type parameter, an un-annotated parameter or
     `ikResultAlloc`): `ikGeneric`, `ikSharesEncloser`, `ikUnbound`, `ikBindsNothing`,
@@ -544,9 +546,8 @@ instance's (legacy below); its open work list is
     (the delivered read for an unfixed literal, the type record's deletion).
   - A union delivery's term (`compiler/check_assignable.vl`, the `TyUnion` arms of a literal's
     delivery) is replayed by `recordRepTyAdopt`'s arm choice, not the delivery's own; they agree
-    only because the delivery's fit term follows it, except at a hole, where the literal's hole
-    term (`litLeavesCtxAtHole`) is recorded after the fit term and its arm choice stands. Removed
-    when the union deliveries are an entry of their own, or record no term.
+    only because the delivery's fit term follows it. Removed when the union deliveries are an entry
+    of their own, or record no term.
   - `litRepTyOneClosed` reads the keys of the literal's innermost instanced function, not every key
     whose evaluation holds it, so a literal of a nested function an outer key's walk reaches is
     not asked there. Removed when the evaluation indexes the keys it stamps each node at.
