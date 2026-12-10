@@ -40,6 +40,12 @@ value that crosses a brand through `is` at an instance, where the written-out te
   `tyBrandsDiffer`, which walks every position both types share and ends a recursive type at its
   cycle. Read by `isTestMemberAnswer` as its brand rung and
   by `compiler/emit_plan_union.vl:isPreArmOf`, whose `apart` rung answers "never" before any other.
+- **By-value producer:** `compiler/tyquery.vl:numLitByValueMembers`, the members of an operand
+  that test an integer literal set by value and keep their own type where it holds (T3.3). Read by
+  the narrowing (`compiler/check_narrow_flow.vl:numLitValueHolders`), the cast
+  (`compiler/check_operators.vl:castLitSetArm`), the never-true refusal (`tyTestApart`) and the
+  emitter's float compare (`compiler/emit_plan_union.vl:emFloatIntLitTest`, through
+  `tyFloatIntLitTest`); `isTestMemberAnswer` answers "may" per member pair, a superset of it.
 - **Readers:**
   - the `is` answer and its constant fold (`compiler/check_narrow_flow.vl:isTestMemberAnswer`),
     which the emitter's `fits` rung reads as a veto (`compiler/emit_plan_union.vl:isPreArmOf`);
@@ -107,15 +113,12 @@ instance's operand whose member fits the pattern is no twin of it
 `compiler/check_fit_rules.vl:recIsFitsAcrossTags`, keeps the operand's type in the then arm for
 the same rows. A template and each instance over a box answer alike.
 
-For an integer literal set, the members of the operand that test it by value, and keep their own
-type where it holds, are one set (`compiler/tyquery.vl:numLitByValueMembers`, T3.3): the
-narrowing (`compiler/check_narrow_flow.vl:numLitValueHolders`), the cast
-(`compiler/check_operators.vl:castLitSetArm`), the never-true test (`tyTestApart`) and the
-emitter's float compare (`compiler/emit_plan_union.vl:emFloatIntLitTest`) read it. The emitter's
-box ladder (`unionNumIsF64Only`, its `i64` widening) decides the same cut by the box's arms and
-is a co-producer until it reads it.
-
 **Step 3.** These stay bounded, each with the run-time test it waits on:
+- the emitter's box ladder (`compiler/wasmEmit.vl`, `unionNumIsF64Only` and its `i64` widening)
+  and an instance's narrowed read (`compiler/emit_elab.vl:elabIsReadGo`, through the parameter's
+  rep binding) decide the integer literal-set by-value members from storage, so a union of integer
+  and float members is excluded from `numLitByValueMembers` (D19083); both read a per-`is` bank of
+  it over the declared operand once it exists;
 - a cast at an instance of a template whose operand was open is refused at that instance's check
   (`compiler/check_operators.vl:castInstArmAt`) wherever the shared node's lowering does not
   decide a member of the instance's operand: a member in the target only by value where the

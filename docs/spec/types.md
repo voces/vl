@@ -545,8 +545,10 @@ function g(x: i64 | null) {
 }
 ```
 
-> Status: an `i32 | f64` or `i64 | f64` parameter given a float holding `2.0` passes the test, and
-> so does an `i32 | i64` holding an `i64` `2` where the tested branch never reads `x` (D19083).
+> Status: a union of integer and float members is not yet tested this way: an `i32 | f64` or
+> `i64 | f64` parameter given a float holding `2.0` passes the test, an `i64 | f64` holding an
+> `i64` `2` narrows to the literal and traps on its read, and an `i32 | i64` holding an `i64` `2`
+> passes where the tested branch never reads `x` (D19083).
 
 > Open question: a set mixing integer types (`1 | 3000000000`) has no one literal type. Today a
 > test of it over an integer is a loud emit refusal (D19079).
