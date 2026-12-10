@@ -5,7 +5,8 @@
 **Status:** building. Built: the producer, the checker's readers, and over a box the run-time tag
 test; for brands, the relation and the decided rungs' veto. Step 3, below, lists what stays
 bounded: a record read outside a box, `match` and `as` over a union mixing covered arms with the
-one a field test admits, and a brand at the run-time tag ladder and at a literal-typed operand.
+one a field test admits, a brand at the run-time tag ladder and at a literal-typed operand, and the
+known-arm refusal of an `is` over a hole or type parameter at its instance.
 
 **Invariant.** `x is A` over records answers from one set per pattern `A`, keyed by runtime tag:
 every module variant assignable to `A` (width included), plus each whose fields only meet `A`'s
@@ -15,9 +16,12 @@ own-tag boxes all read it. For a pattern of any kind, a member of the same struc
 pattern delivers to but that does not deliver to the pattern (a read-only view of it, T6.2)
 narrows to itself, never to the pattern.
 
-**Invariant (known arm).** A pattern must be an arm the operand is known to be in (N2.2, E8.6):
-where it names no member of the operand's type, a record member in its set only by a field test,
-or narrower than a record pattern, refuses `is`, `as` and `match` at check, over a closed operand.
+**Invariant (known arm).** Over a closed operand, `is T`, `as T` and a `match` pattern `T` are
+refused at check wherever `T` names no member of the operand's flow type and some record member of
+it, not kept apart by a brand, is in `T`'s set only by a field test or is narrower than a record of
+`T` (N2.2, E8.6); an open `T` is decided at each instance. Membership by a field test is answered
+only where this admits the test: a named member (pending the owner's ruling), or a hole or
+type-parameter operand.
 
 **Invariant (brands).** For every operand member and tested type whose nominal brands differ at a
 position both share, `x is T` answers false for that member, at an instance as where written
@@ -28,6 +32,9 @@ position both share, `x is T` answers false for that member, at an instance as w
 An `is`, an `as`, a narrowing and a `match` that disagree about which arms are `A`; and a
 narrowing that lets a place do what its own type forbids, such as a write through a read-only view. A
 value that crosses a brand through `is` at an instance, where the written-out test refuses it.
+A test or cast that answers a record target by its fields' values, or widens a narrower record,
+where the target is not a known arm (partial: an `is` over a hole or type parameter is not refused
+at its instance).
 
 ## Interface
 
@@ -52,8 +59,9 @@ value that crosses a brand through `is` at an instance, where the written-out te
     `compiler/check_fit_rules.vl:recIsFitsAcrossTags`); for a pattern of any kind `tyTestMeet` keeps
     a read-only view as itself (`compiler/check_relate_core.vl:tyReadViewOf`, `tyReadViewMeet`),
     which `tyTestMemberFit` grades covered;
-  - the known-arm refusal (`compiler/check_operators.vl:knownArmRefused`), read by `is`, `as` and a
-    `match` pattern;
+  - the known-arm refusal (`compiler/check_operators.vl:knownArmRefused`), read by `is` and `as`;
+    a `match` pattern reads the same fact through `compiler/check_match.vl:matchPatCover`, with
+    its own message;
   - `as` of a contained record (`compiler/check_operators.vl:castRecordFitAt`);
   - the field test for an arm in the set by its literal fields
     (`compiler/check_fit_rules.vl:recFitNarrowedFields`, and over an open operand's pin
@@ -137,15 +145,14 @@ the same rows. A template and each instance over a box answer alike.
 - `isTestMemberAnswer` answers "no" for a member of another field-name set that the pattern does
   not cover, as an unboxed record's row does: a downward test is not yet never, since a flow join
   may name a narrower arm than the box holds;
-- the field test on a lone record or a list of records (`recFitNarrowedFields`, `tysShareValue`)
-  is built over one field-name set, so a wider record in by a field test answers by its row, and
-  `as` refuses it there; and `isTestMemberAnswer` answers a list of records of another field-name
+- the field test on a list of records (`recFitNarrowedFields`, `tysShareValue`) is built over one
+  field-name set, and `isTestMemberAnswer` answers a list of records of another field-name
   set "no", covered or not, because the list readers (`listIsFitsAcrossRecs`, `tysShareValue`, the
   list lowering) test the element's field-name set; it moves to the set when they do;
 - a union holding the one arm a field test admits beside covered arms has no tested-members
   answer (`tyTestMeet` and `pinPartFitArm` decline the mix), so `match A` over it is refused at
   check, `as A` is refused, and a hole instance reading one of `A`'s fields there is refused at
-  emit; its `is A` runs by the tag test above;
+  emit; a closed operand's `is A` is refused by the known-arm invariant;
 - the known-arm refusal reads the operand at the template, so over a hole or a type parameter
   `is A` is not refused at an instance whose operand holds a member in `A` only by a field test
   and answers by that test, narrowing through `pinPartFitArm` (the pin's then-face and

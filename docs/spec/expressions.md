@@ -739,7 +739,8 @@ print(size(5)) // prints 5
 
 > Why: The body is checked once against `T`, where the cast can succeed; at an instance where it
 > cannot, the cast gives the answer it gives any value that does not fit, rather than a refusal the
-> body's author could not see.
+> body's author could not see. The known-arm refusal is the exception: at such an instance the cast would answer a
+> question the instance's own types cannot ask, and the refusal names the call, so the caller sees it.
 
 <a id="e8-8"></a>**E8.8** A postfix `x!` asserts that `x` is not `null`: it is `x as! T` where `T` is `x`'s
 type without `null` ([E8.6](#e8-6)), with its own trap message. It exists for the assertion whose
