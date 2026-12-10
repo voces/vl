@@ -15,6 +15,7 @@ import {
 
 import { sparseGet } from "./sparse_table"
 import {
+  BND_ADOPT,
   BND_ARG,
   BND_ARRDEF,
   BND_BIN,
@@ -260,6 +261,7 @@ import {
   cstrOwnerTop,
   cvNow,
   cvPick,
+  noteAdoptCstr,
   noteArgCstrAt,
   noteArgCstrCellAt,
   noteBinCstrAt,
@@ -1568,10 +1570,11 @@ export const SS_ARG = 5
 export const SS_CTN = 6
 export const SS_RET = 7
 export const SS_LET = 8
-export const SS_BM = 9
-export const SS_MEM = 10
-export const SS_UFCS = 11
-export const SS_ALL = 4095
+export const SS_ADOPT = 9
+export const SS_BM = 10
+export const SS_MEM = 11
+export const SS_UFCS = 12
+export const SS_ALL = 8191
 
 // What one call's solve reads: the bindings (`rNames`/`rTys` for the declared return), the call,
 // the callee and its spelling, the hole arguments, the steps it takes (`kinds`, a mask over `SS_*`),
@@ -1729,48 +1732,15 @@ export function instAllocSolvedNote(
 let instCopyOpenCall: i32[] = []
 let instCopyOpenName: string[] = []
 let instCopyOpenTy: i32[] = []
-let instCopyOpenUnwritten: boolean[] = []
 
-// Before any program-end default: notes each copy such a frame bound open that nothing has closed,
-// a copy no write or delivery reaches. The default may close it later; only a caller that holds it
-// needs that answer.
-export function instCopyUnwrittenNote() {
-  let i = 0
-  while i < instCopyOpenCall.length {
-    const c = instCopyOpenTy[i]
-    instCopyOpenUnwritten.push(instCopyUnpinned(c) || tyHasHole(c))
-    i = i + 1
-  }
-  return 0
-}
-
-// At the program's end, after every default: unbinds each such entry whose copy is still open, or
-// that only the default closed where the call's type does not hold it, so the instance reads the
-// template's type, an unwritten allocation its own joins adopt. A copy a write or delivery closed,
-// or the caller holds, stays bound.
-// Whether type `t` holds row `r`, through its children, to `depth`.
-function tyHoldsRow(t: i32, r: i32, depth: i32): boolean {
-  if t < 0 || t >= T.tys.length || depth <= 0 { return false }
-  if t == r { return true }
-  const ch: i32[] = []
-  tyChildrenOf(t, ch)
-  for x in ch {
-    if tyHoldsRow(x, r, depth - 1) { return true }
-  }
-  return false
-}
-
+// At the program's end, after every default: unbinds each such entry whose copy is still open, so
+// the instance reads the template's type. A copy the call's solve, its replayed adoptions
+// (`adoptRule`) or the default closed stays bound.
 export function instCopyOpenDrop() {
   let i = 0
   while i < instCopyOpenCall.length {
     const c = instCopyOpenTy[i]
-    const unwritten = i < instCopyOpenUnwritten.length
-      && instCopyOpenUnwritten[i]
-    if (
-      instCopyUnpinned(c)
-      || tyHasHole(c)
-      || unwritten && !tyHoldsRow(nodeTyIxOf(instCopyOpenCall[i]), c, 8)
-    ) {
+    if instCopyUnpinned(c) || tyHasHole(c) {
       callBindDrop(instCopyOpenCall[i], instCopyOpenName[i])
     }
     i = i + 1
@@ -1778,7 +1748,6 @@ export function instCopyOpenDrop() {
   instCopyOpenCall = []
   instCopyOpenName = []
   instCopyOpenTy = []
-  instCopyOpenUnwritten = []
   return 0
 }
 
@@ -1823,7 +1792,7 @@ export function instAllocSolvedAt(
   // Only the steps that pin an allocation copy (`instAllocPinFrom`): a write, a builtin method's
   // argument and a call's argument. Only the copies minted here may be pinned; a replay that
   // writes an older type undoes the holes it wrote and binds none.
-  at.kinds = (1 << SS_ARG) | (1 << SS_LET) | (1 << SS_BM)
+  at.kinds = (1 << SS_ARG) | (1 << SS_LET) | (1 << SS_BM) | (1 << SS_ADOPT)
   const ep = tyHoleJournalBegin()
   const q = quietEnter()
   ifaceSolveDepth = ifaceSolveDepth + 1
@@ -1971,26 +1940,48 @@ function instCopyUnpinned(c: i32): boolean {
   return t is TyArray && instSlotPerKey(tyElemOf(t))
 }
 
-// Pins call copy `lg` (`instAllocBound`) from closed destination `lw` a body delivery (a write, a
-// builtin method's argument, a call's argument) hands it to: that is the allocation's type here.
-// A pre-pass pins none: the copy it minted is the one the real pass solves.
+// Pins the call copies `lg` holds (`instAllocBound`) from closed destination `lw` a body delivery
+// or join hands it to, by the template's own line-up (`constrainEmpty`): that is the allocation's
+// type here. Only a source whose every open slot is a fresh copy is lined up, and a pre-pass pins none.
 function instAllocPinFrom(lg: i32, lw: i32) {
   if inferQuiet
-    || !instFreshCopies.has(lg)
     || lw < 0
     || lw >= T.tys.length
-    || tyHasHole(lw) {
+    || tyHasHole(lw)
+    || instCopiesOnlyOpen(lg, 8) != 1 {
     return 0
   }
-  const g = tyAt(lg)
-  const w = tyAt(lw)
-  if g is TyArray && w is TyArray && tyElemOpen(g) && !tyElemOpen(w) {
-    tyPinElem(g, tyElemOf(w))
-  } else if g is TyMap && w is TyMap && g.mSet == w.mSet {
-    if tyKeyOpen(g) && !tyKeyOpen(w) { tyPinKey(g, tyKeyOf(w)) }
-    if tyValOpen(g) && !tyValOpen(w) { tyPinVal(g, tyValOf(w)) }
+  return constrainEmpty(lg, lw)
+}
+
+// 1 when every open container slot type `t` reaches is a fresh call copy and it reaches one, 0
+// when it reaches none, -1 when it reaches an open slot no copy holds; to `depth`.
+function instCopiesOnlyOpen(t: i32, depth: i32): i32 {
+  if t < 0 || t >= T.tys.length || depth <= 0 { return 0 }
+  if instFreshCopies.has(t) { return 1 }
+  const r = tyAt(t)
+  const ch: i32[] = []
+  if r is TyArray {
+    if tyElemOpen(r) { return -1 }
+    ch.push(tyElemOf(r))
+  } else if r is TyMap {
+    if tyKeyOpen(r) || tyValOpen(r) { return -1 }
+    ch.push(tyKeyOf(r))
+    ch.push(tyValOf(r))
+  } else if r is TyNullable {
+    ch.push(r.nInner)
+  } else if r is TyUnion {
+    for m in r.uMembers { ch.push(m) }
+  } else if r is TyObj {
+    for f in r.objFieldTypes { ch.push(f) }
   }
-  return 0
+  let out = 0
+  for c in ch {
+    const k = instCopiesOnlyOpen(c, depth - 1)
+    if k < 0 { return -1 }
+    if k > 0 { out = 1 }
+  }
+  return out
 }
 
 function instFreshOf(fn: i32, ix: i32): InstFresh {
@@ -2355,6 +2346,7 @@ function ruleKindOfStep(st: i32): i32 {
   if st == SS_CTN { return BND_CTN }
   if st == SS_MEM { return BND_MEM }
   if st == SS_UFCS { return BND_UFCS }
+  if st == SS_ADOPT { return BND_ADOPT }
   return -1
 }
 
@@ -2439,6 +2431,7 @@ function solveRule(at: SolveAt, k: i32, ci: i32, told0: i32[]): i32 {
     substCtxLeave(w, c)
     return 0
   }
+  if k == BND_ADOPT { return adoptRule(at, row) }
   if k == BND_LET {
     const c = atSelfCtx(at, at.selfOwner)
     const w = substCtxEnter(c)
@@ -4728,6 +4721,25 @@ function rowLetAnnotated(site: i32): boolean {
   if d < 0 || d >= P.nodes.length { return false }
   const n = nodeAt(d)
   return n is LetDecl && n.letType >= 0
+}
+
+// The rule for one `BND_ADOPT` bound `row`: the call's copy of the empty container takes the
+// destination the template's join or delivery gave it, at the call's bindings. The template's
+// own check judged the adoption, so this raises nothing.
+function adoptRule(at: SolveAt, row: Bound): i32 {
+  if !cstrOwnedBy(row.fn, at.callee) { return 0 }
+  const g = substTyDeep(row.on, at.bNames, at.bTys)
+  const w = substTyDeep(row.a, at.bNames, at.bTys)
+  instAllocPinFrom(g, w)
+  // Inside a template frame the call's bindings may leave both sides open: the adoption is the
+  // frame's own then, which each of its calls replays (`noteAdoptCstr`).
+  if !inferQuiet
+    && !stampsHeld
+    && monoRecheckDepth == 0
+    && (tyReachesEmptyHole(g) || tyHasHole(g)) {
+    noteAdoptCstr(g, w, row.site)
+  }
+  return 0
 }
 
 // The binding rule for one `BND_LET` bound `row` (row `ci` of its kind) of `calleeFn`: a value the
