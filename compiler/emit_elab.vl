@@ -565,6 +565,7 @@ import {
   tyHasHole,
   tyHasInferHole,
   tyHasLitLeaf,
+  tyIsFuncArena,
   tyIsLitUnion,
   tyKeyOf,
   tyMayHoldFn,
@@ -14364,17 +14365,11 @@ export function elabArgBundleKindProbe(): i32 {
   let clos = 0
   let recs = 0
   for rep in erArgRep {
-    if elabRepIsFunc(rep) { clos = clos + 1 }
+    if tyIsFuncArena(rep) { clos = clos + 1 }
     const fs = elabRecFieldTys(rep)
     if fs.length >= 2 && elabPinIsBundleOf(rep, fs) { recs = recs + 1 }
   }
   return clos * 1000 + recs
-}
-
-// Whether `rep` is a function type.
-function elabRepIsFunc(rep: i32): boolean {
-  const t = if rep >= 0 && rep < T.tys.length { tyAt(rep) } else { null }
-  return t is TyFunc
 }
 
 // The field types of record `rep`, in order; none where it is no record.
@@ -24536,17 +24531,22 @@ function eplEdgeTy(src: i32, dst: i32, t0: i32) {
   eplEdgeTyAt(src, dst, t0, -1)
 }
 
-// `eplEdgeTy` for an edge drawn from read `val` (-1 for none).
-function eplEdgeTyAt(src: i32, dst: i32, t0: i32, val: i32) {
-  if src < 0 || dst < 0 { return 0 }
+// The type an edge from read `val` (-1 for none) of checked type `t0` carries in the instance
+// being drawn: a value the check left open takes its type there.
+function eplEdgeValTy(t0: i32, val: i32): i32 {
   const t1 = if t0 >= 0 && t0 < T.tys.length { nonNullTy(t0) } else { -1 }
-  // A value the check left open takes its type in the instance being drawn.
   const open = t1 >= 0
     && t1 < T.tys.length
     && (tyAt(t1) is TyVar || tyHoldsHole(t1))
   const ti = if open && val >= 0 && EPL.k >= 0 { elabNodeTy(val, EPL.k) } else { -1 }
-  const t = if ti >= 0 && ti < T.tys.length { nonNullTy(ti) } else { t1 }
-  if t >= 0 && t < T.tys.length && tyAt(t) is TyFunc {
+  return if ti >= 0 && ti < T.tys.length { nonNullTy(ti) } else { t1 }
+}
+
+// `eplEdgeTy` for an edge drawn from read `val` (-1 for none).
+function eplEdgeTyAt(src: i32, dst: i32, t0: i32, val: i32) {
+  if src < 0 || dst < 0 { return 0 }
+  const t = eplEdgeValTy(t0, val)
+  if tyIsFuncArena(t) {
     EPL.flowSrc.push(src)
     EPL.flowDst.push(dst)
     EPL.flowVal.push(val)
@@ -24969,10 +24969,12 @@ function eplEdgeAt(u: i32) {
         eplEdge(eplPlaceOf(u, 0), eplChild(eplRoot(up), "e"), u)
       } else if k == CW_UP_FIELD {
         const fi = nodeAt(cwIxUpAux[u])
-        // A field the program re-points holds what its assignments write, not its literal's value.
+        // A field the program re-points shares no container with its literal's value; a function
+        // value is still copied in, since a copy only adds members and calls (D19141).
         if (
           fi is FieldInit
-          && !EPL.repointed.has(eplLitHolderKey(up, fi.fiName))
+          && (!EPL.repointed.has(eplLitHolderKey(up, fi.fiName))
+            || tyIsFuncArena(eplEdgeValTy(nodeTyIxOf(u), u)))
         ) {
           eplEdge(eplPlaceOf(u, 0), eplChild(eplRoot(up), "f." + fi.fiName), u)
         }
