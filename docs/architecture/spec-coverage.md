@@ -176,7 +176,7 @@ By rule, in spec order.
 | [T9.11](../spec/functions.md#t9-11) | [`shape-walk`](proposals/shape-walk.md) | planned |
 | [T9.12](../spec/functions.md#t9-12) | [`shape-walk`](proposals/shape-walk.md) | planned |
 | [T9.13](../spec/functions.md#t9-13) | [`shape-walk`](proposals/shape-walk.md) | planned |
-| [T9.14](../spec/functions.md#t9-14) | [`place-sig`](proposals/place-sig.md) | partial |
+| [T9.14](../spec/functions.md#t9-14) | [`place-sig`](proposals/place-sig.md) | planned |
 | [T10.1](../spec/functions.md#t10-1) | [`ty-canon`](ty-canon.md) | partial |
 | [T10.2](../spec/functions.md#t10-2) | [`ty-canon`](ty-canon.md) | unowned |
 | [T11.1](../spec/functions.md#t11-1) | [`typeof`](typeof.md) | owned |

@@ -172,7 +172,7 @@ print(pick(true)(1)) // prints 2
 
 > Status: a call through a union of annotated function types is refused as "called value is not
 > a function", where every member takes the call's arguments (`pick(true)(3)` over
-> `a(x: i32): i32` and `b(x: i64): i64`) and where one does not, which T9.14 refuses naming the
+> `a(x: i32): i32` and `b(x: i64): i64`) and where one does not, which [T9.14](#t9-14) refuses naming the
 > argument (D18930).
 
 <a id="t8-4"></a>**T8.4** Functions cannot be compared with `==`; `===` tests whether two values are the
