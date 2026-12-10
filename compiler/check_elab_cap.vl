@@ -2131,8 +2131,6 @@ let fnSetByKey: {[string]: i32} = Map()
 let fnValGenerics: i32[] = []
 // The fresh index each joined pair of function types took, by `a,b`.
 let fnJoinMemo: {[string]: i32} = Map()
-// The function types `setPinMint` gave a pinned place.
-let fnPinTys: {[i32]: boolean} = Map()
 // The type each widened `let` node's reads take this pass (`elabFnLetTy`).
 let fnLetReadTy: {[i32]: i32} = Map()
 // By function declaration: its returned leaves (`elabRetLeavesOf`).
@@ -3112,6 +3110,11 @@ function elabSlotRecJoinTy(bd: i32, t: i32): i32 {
   }
   if !changed { return t }
   const nt = mkObjTy(names, tys)
+  // The holder's own literal is re-typed with its records.
+  const bn = nodeAt(bd)
+  if bn is LetDecl && bn.letInit >= 0 {
+    setPinWidenedMark(parenPeelIx(bn.letInit))
+  }
   // Each literal written into a slot holds the joined field, its named functions' leaves included.
   const vals: i32[] = []
   const ats: i32[] = []
@@ -3195,8 +3198,9 @@ export function elabFnFieldTy(
     w = fnSetIntern(fnSetUnion(w, fnSetIntern(fnSetSorted(ds))))
   }
   const u = fnSetIntern(fnSetUnion(s, w))
+  // A slot whose set already holds its writes (a pin's, or its literal's own) is widened at it.
   if u == s {
-    if fnPinWidens(e) && !elabFnFieldWidened(bd, steps) {
+    if !elabFnFieldWidened(bd, steps) {
       fnFieldWidened.push(bd)
       fnFieldWidenedName.push(name)
       fnFieldWidenedPath.push(path)
@@ -3454,10 +3458,6 @@ export function elabFnSlotWidened(bd: i32): boolean {
   return i32ListHas(fnSlotWidened, bd) && !i32ListHas(fnLetVeto, bd)
 }
 
-// Whether function type `e` is a slot type a pin gave (`setPinMint`): its set already holds the
-// slot's writes, so the pin is that slot's widening.
-function fnPinWidens(e: i32): boolean { return fnPinTys[e] ?? false }
-
 // The type an un-annotated list binding `bd` with inferred `t` gives its reads: `t` whose element
 // set also holds every function the binding's own scope writes into its slots, as the literal's
 // elements join (D14645), its signature closed function type `closedAt` when that is not -1.
@@ -3476,8 +3476,10 @@ export function elabFnListLetTy(bd: i32, t: i32, closedAt: i32): i32 {
   const w = fnSlotSetOf(bd)
   if w < 0 { return t }
   const u = fnSetIntern(fnSetUnion(s, w))
+  // A list whose element set already holds its writes (a pin's, or its literal's own) is widened
+  // at it.
   if u == s {
-    if fnPinWidens(e) && !i32ListHas(fnListWidened, bd) {
+    if !i32ListHas(fnListWidened, bd) {
       fnListWidened.push(bd)
       fnListWidenedElem.push(e)
     }
@@ -4924,7 +4926,6 @@ export function fnTyFactsReset() {
   fnTagCallMsg = Map()
   fnTagCallMsgAt = Map()
   fnJoinMemo = Map()
-  fnPinTys = Map()
   elabRegrowPairs = []
   fnLetReadTy = Map()
   fnRetLeaves = Map()
@@ -6243,7 +6244,6 @@ export function elabCapReset() {
   fnValGenerics = []
   fnSetByKey = Map()
   fnJoinMemo = Map()
-  fnPinTys = Map()
   elabRegrowPairs = []
   fnLetReadTy = Map()
   fnRetLeaves = Map()
@@ -7660,7 +7660,5 @@ function setPinWith(pin: i32[], t: i32): i32[] {
 // Function type `t` carrying members `ms`; `t` itself where it already does, so a pin that moves
 // nothing keeps the writer's type.
 function setPinMint(t: i32, ms: i32[]): i32 {
-  const r = if setPinHolds(t, ms) { t } else { elabFnSetTyMint(t, ms) }
-  fnPinTys[r] = true
-  return r
+  return if setPinHolds(t, ms) { t } else { elabFnSetTyMint(t, ms) }
 }

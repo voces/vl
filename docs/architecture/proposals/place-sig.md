@@ -214,7 +214,12 @@ producer, because a type-fitting set beside it for effects would be a second pro
    set is wider refuses at emit; a map's value set comes from its stores (`elabFnMapLetTy`),
    which a pin does not reach; and a binding of named functions read by name is not pinned, so it
    keeps the pass's set, which follows the order of its assignments where T9.14 counts each,
-   because a set call whose member takes a function argument has no emit route yet; and a value
+   because a set call whose member takes a function argument has no emit route yet; a nested or
+   multi-slot container pin is dropped where the literal-element widener re-typed that literal
+   (`compiler/check_set_pins.vl:setPinWidenedAt`), so the widener alone decides that literal's
+   set, and the slot judge and write leaves read a slot as widened wherever its set already holds
+   its writes (`elabFnListLetTy`, `elabFnFieldTy`); both go when the widener is deleted and the
+   slot and `let` judges read `setOf` (D19117); and a value
    join (`??`, `||`, a valued `if` or `match`) as a callee takes no pin of its own and keeps the
    pass's join of its operands, though the containers its operands read are pinned, because the
    map read and `??` lowering deliver no function set into a wider one (FNREP). The judge
