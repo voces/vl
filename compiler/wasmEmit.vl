@@ -1626,6 +1626,7 @@ import {
   listIsArmTag,
   listLeafTyOf,
   listWrapHeapOfKind,
+  litIsLaksAt,
   litIsMemberTexts,
   mapSoftTwinClashOf,
   memReadArmOf,
@@ -6392,8 +6393,9 @@ export function litArmsReadsOf(
   for lex in lexes {
     const union = arm != "memberEq"
       || litMemberEqArmOf(recvIx, lex, fnIx) == "union"
-    const p = if union { unionLitIsPlanOf(recvIx, lex, fnIx) } else { noUnionLitIsPlan() }
-    n = n + if union && p.ulArm == "tag" && !p.ulOnce { 2 } else { 1 }
+    const p = if union { unionLitIsPlanOf(isIx, recvIx, lex, fnIx) } else { noUnionLitIsPlan() }
+    n = n
+      + if union && p.ulArm == "tag" && !p.ulOnce { 2 * p.ulLaks.length } else { 1 }
   }
   return n
 }
@@ -9829,39 +9831,27 @@ function unionUnionEqTail(lIx: i32, rIx: i32, isNe: boolean, fnIx: i32) {
   return emitUnionBoxEqStagedX(arms, vis, aks, rKs, isNe, fnIx)
 }
 
-// Whether union set `usid`'s only number arm is `f64`.
-function unionNumIsF64Only(usid: i32): boolean {
-  return unionHasAtomK(usid, "f64", 4) && unionHasNoIntArm(usid)
-}
-
-// Whether union set `usid`'s only number arm is `f32`.
-function unionNumIsF32Only(usid: i32): boolean {
-  return unionHasAtomK(usid, "f32", 5)
-    && !unionHasAtomK(usid, "f64", 4)
-    && unionHasNoIntArm(usid)
-}
-
-function unionHasNoIntArm(usid: i32): boolean {
-  return !unionHasAtomK(usid, "i32", 0) && !unionHasAtomK(usid, "i64", 3)
-}
-
 // How `emitUnionLitIs` tests a box against literal `lit`: no recorded members, no arm of the
-// literal's rep in a box that cannot hold it (both refused), a rep with no arm (statically false),
-// or the tag test then the payload compare; `ulLak` the literal's ABI code, `ulOnce` a stash.
+// literal's rep in a box that cannot hold it (both refused), no arm it compares at (statically
+// false), or each arm's tag test then its payload compare, or-ed; `ulLaks` the arms' ABI codes,
+// `ulOnce` a stash.
 export type UnionLitIsArm = "noSet" | "noArm" | "never" | "tag"
 export type UnionLitIsPlan = {
   ulArm: UnionLitIsArm,
-  ulLak: i32,
+  ulLaks: i32[],
   ulOnce: boolean,
 }
 
 // The plan of no box test, for a member compared as a string or a number.
 export function noUnionLitIsPlan(): UnionLitIsPlan {
-  const p: UnionLitIsPlan = { ulArm: "never", ulLak: 0, ulOnce: true }
+  const p: UnionLitIsPlan = { ulArm: "never", ulLaks: [], ulOnce: true }
   return p
 }
 
+// The plan of `is` test `isIx` comparing box `objIx` with literal `lit`: a quoted one's string arm,
+// else the arms `litIsLaksAt` names, that the box has.
 export function unionLitIsPlanOf(
+  isIx: i32,
   objIx: i32,
   lit: string,
   fnIx: i32,
@@ -9869,58 +9859,30 @@ export function unionLitIsPlanOf(
   const isOnce = !unionEqOperandOk(objIx)
   // D-VALUNION / D-SETONCE — see `emitUnionConcreteEq`.
   const usid = msSetOfUnionBox(objIx, fnIx)
-  const noSet: UnionLitIsPlan = { ulArm: "noSet", ulLak: 0, ulOnce: isOnce }
+  const noSet: UnionLitIsPlan = { ulArm: "noSet", ulLaks: [], ulOnce: isOnce }
   if usid < 0 { return noSet }
-  // The literal's rep atom: a quoted lexeme is a string, a float f64, an integer i32 — widening
-  // to i64 when out of range or when the union's only integer arm is i64, the `emitUnionCoerce`
-  // default. The ladder settles the ABI code alongside the spelling, and the map is a bijection
-  // on its own image, so the code assigned is the code a parse of its output would return.
-  let atom = "i32"
-  let lak = 0
-  // The quoted-leaf test at its home (`tyname.nameIsQuotedLeaf`). This site carries no bound of
-  // its own: every caller passes a non-empty lexeme, a tested literal's or one set member's.
-  if nameIsQuotedLeaf(lit) {
-    atom = "string"
-    lak = 2
-  } else if !numLexIsFloat(lit) && unionNumIsF32Only(usid) {
-    // A box whose only number is a float holds an integer by value there (D3689).
-    atom = "f32"
-    lak = 5
-  } else if numLexIsFloat(lit) || unionNumIsF64Only(usid) {
-    atom = "f64"
-    lak = 4
-  } else if !numLexFitsI32(lit) {
-    atom = "i64"
-    lak = 3
-  } else if (!unionHasAtomK(usid, "i32", 0) && unionHasAtomK(usid, "i64", 3)) {
-    atom = "i64"
-    lak = 3
+  const want = if nameIsQuotedLeaf(lit) { [2] } else { litIsLaksAt(isIx, objIx, lit, fnIx) }
+  // A quoted literal has a rep arm whenever the box can carry it as a string ref: a plain
+  // `string` arm or a literal-union arm (`msSetTakesAtomAsStr`).
+  const laks: i32[] = []
+  for k in want {
+    const has = unionHasAtomK(usid, scalarAtomNameOfKind(k), k)
+      || k == 2 && msSetTakesAtomAsStr(usid)
+    if has { laks.push(k) }
   }
-  // A quoted literal has a rep arm whenever the box can carry it as a string ref — a plain
-  // `string` arm or a literal-union arm, which is exactly `msSetTakesAtomAsStr`'s question.
-  // Without its second leg a `K | f64` box statically answers `is "aa"` false: the member kinds
-  // bank only `f64`, so the arm that holds the value looks absent. It is the gate's third disjunct.
-  let litHasArm = unionHasAtomK(usid, atom, lak)
-  if !litHasArm && lak == 2 && msSetTakesAtomAsStr(usid) { litHasArm = true }
   // A union carrying a literal-union alias arm (`K | string`, `K | f64`) is a box like any value
-  // union — the arm rides it as its member string — but `isValueUnionName` declines it because
-  // `valueAtomKind("K")` is -1. Same box, same tags, so the lowering below is unchanged; only the
-  // gate has to know the second spelling.
-
-  // D1047 — and the third disjunct, `litHasArm`, mirrors the `==` twin's `eqMixedOk`: a mixed
-  // union is testable against a scalar literal over the same tag-then-payload shape. The compare
-  // is arm-agnostic, so a struct or container arm simply has a tag that does not match. Widened
-  // only where the literal's own rep has an arm, which the static-false fold below already trusts.
-  const noArm: UnionLitIsPlan = { ulArm: "noArm", ulLak: lak, ulOnce: isOnce }
+  // union, though `isValueUnionName` declines it; a mixed union is testable against a scalar
+  // literal over the same tag-then-payload shape where the literal's rep has an arm (D1047).
+  const noArm: UnionLitIsPlan = { ulArm: "noArm", ulLaks: want, ulOnce: isOnce }
   if (
     msIsValueUnion(usid) != 1
     && msSetCarriesLitUnionArm(usid) != 1
-    && !litHasArm
+    && laks.length == 0
   ) {
     return noArm
   }
-  const arm: UnionLitIsArm = if litHasArm { "tag" } else { "never" }
-  const plan: UnionLitIsPlan = { ulArm: arm, ulLak: lak, ulOnce: isOnce }
+  const arm: UnionLitIsArm = if laks.length > 0 { "tag" } else { "never" }
+  const plan: UnionLitIsPlan = { ulArm: arm, ulLaks: laks, ulOnce: isOnce }
   return plan
 }
 
@@ -9931,21 +9893,20 @@ export function unionLitNeverTail() {
   return 0
 }
 
-// After the box: its tag tested against the literal's rep, opening the `if` whose then arm reads
-// the box again, here the stash when plan `p` stashes it.
-export function unionLitTagHead(p: UnionLitIsPlan) {
+// After the box: its tag tested against arm `lak`, opening the `if` whose then arm reads the box
+// again, here the stash when plan `p` stashes it.
+export function unionLitTagHead(p: UnionLitIsPlan, lak: i32) {
   const s = unionLitIsStashSlot()
   if p.ulOnce { fbLocalTee(s) }
   fbStructGet(uBoxIdx, 0) // 0xfb 0x02 <box ht> field 0: tag
-  fbI32Const(scalarTagOfKind(p.ulLak))
+  fbI32Const(scalarTagOfKind(lak))
   fbI32Bin(70)            // 0x46 i32.eq
   fbIf(127)               // 0x04 if, 0x7f i32 result blocktype
   if p.ulOnce { fbLocalGet(s) }
 }
 
-// After the box again: its payload unboxed and compared with literal `lit`, else 0.
-export function unionLitPayloadTail(p: UnionLitIsPlan, lit: string, fnIx: i32) {
-  const lak = p.ulLak
+// After the box again: its payload unboxed at arm `lak` and compared with literal `lit`, else 0.
+export function unionLitPayloadTail(lak: i32, lit: string, fnIx: i32) {
   boxPayload(BOX_ARM_ANY) // field 1: value (anyref)
   if emitUnionPayloadUnbox(lak) < 0 { return -1 }
   if lak == 2 {

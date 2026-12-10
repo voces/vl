@@ -38,8 +38,8 @@ position both share, `x is T` answers false for that member, at an instance as w
 An `is`, an `as`, a narrowing and a `match` that disagree about which arms are `A`; and a
 narrowing that lets a place do what its own type forbids, such as a write through a read-only view. A
 value that crosses a brand through `is` at an instance, where the written-out test refuses it.
-An integer literal-set test answered by a value's storage type rather than the operand's type at
-the test (partial: a box, or a narrowed operand, reads the declared arms). A record test or cast
+An integer literal-set test answered by a value's storage type or a box's declared arms rather
+than the operand's type at the test. A record test or cast
 answered by a stored tag for a target that widens an arm (partial: an `is`
 over a hole or type-parameter operand at its instance, and a disjoint target, are not refused).
 
@@ -61,13 +61,23 @@ over a hole or type-parameter operand at its instance, and a disjoint target, ar
 - **By-value producer:** `compiler/tyquery.vl:numLitByValueMembers`, the members of an operand
   that test an integer literal set by value and keep their own type where it holds (T3.3). Read by
   the narrowing (`compiler/check_narrow_flow.vl:numLitValueHolders`), the cast
-  (`compiler/check_operators.vl:castLitSetArm`), the never-true refusal (`tyTestApart`) and the
-  emitter's float compare (`compiler/emit_plan_union.vl:emFloatIntLitTest`, through
-  `tyFloatIntLitTest`), and the emitter's `never` rung
+  (`compiler/check_operators.vl:castLitSetArm`), the never-true refusal (`tyTestApart`), the
+  emitter's box compare (`compiler/wasmEmit.vl:unionLitIsPlanOf`, one tag and payload compare per
+  member, through `compiler/emit_plan_union.vl:numLitByValueAtTest`), and the emitter's `never` rung
   (`compiler/emit_plan_union.vl:numLitDeclNever`): an instance keyed by a scalar argument's storage
   answers by the members its operand's type at the test (T3.3) tests by value, not by the storage
   type. That type is the narrowing's own input (`compiler/check_narrow_flow.vl:isTestCurTyOf`),
-  banked on the `is` node by the template's check (`compiler/check_list_union.vl:isObjTyAtOf`); `isTestMemberAnswer` answers "may" per member pair, a superset of it.
+  banked on the `is` node by the template's check and read where it is closed
+  (`compiler/check_list_union.vl:isObjTyAtClosedOf`), else the storage; `isTestMemberAnswer` answers "may" per member pair, a superset of it.
+  Co-producers that still decide by-value-ness from an instance type: the unboxed compare's width
+  ladder (`compiler/emit_plan_union.vl:numIsPlanOf`, at `isNumRecvBaseName`'s instance width,
+  vetoed by the `never` rung) and `isPreArmOf`'s `emFloatIntLitTest` over the instance type. Both
+  go when the emitter reads the instance's type at the test (INST I3). A member narrower than the
+  set's type holds none of its literals out of the member's range; the box compare drops that arm
+  (`compiler/emit_plan_union.vl:litIsLaksAt`), while the producer still names it.
+- **Type at the test:** `compiler/check_list_union.vl:isObjTyAtClosedOf` is also the operand of
+  an instance's `is` whose operand has no narrowing of its own, for any target
+  (`compiler/emit_elab.vl:elabIsReadGo`), so a then-arm read is typed as the compare answers.
 - **Readers:**
   - the `is` answer and its constant fold (`compiler/check_narrow_flow.vl:isTestMemberAnswer`),
     which the emitter's `fits` rung reads as a veto (`compiler/emit_plan_union.vl:isPreArmOf`);
@@ -139,12 +149,10 @@ instance's operand whose member fits the pattern is no twin of it
 the same rows. A template and each instance over a box answer alike.
 
 **Step 3.** These stay bounded, each with the run-time test it waits on:
-- the emitter's box ladder (`compiler/wasmEmit.vl`, `unionNumIsF64Only` and its `i64` widening)
-  and an instance's narrowed read (`compiler/emit_elab.vl:elabIsReadGo`, through the parameter's
-  rep binding) decide the integer literal-set by-value members from the box's arms, so a boxed or
-  unboxed operand narrowed at the test (an `i32 | i64 | f64` narrowed to `i64 | f64`) answers by
-  the declared arms, and an `f32` member of a float-only box is not compared; they read the banked
-  type at the test (`isObjTyAtOf`) when they ask the producer over it;
+- an operand whose type at the test is open (a hole or type-parameter operand narrowed by flow)
+  answers an integer literal-set test by its storage, a box's members, so an `i64` in an
+  `i32 | i64 | f64` narrowed past `is i32` is not compared by value there. It goes when the
+  instance re-check banks its own type at the test (INST I3);
 - the known-arm refusal reads the operand at the template, so `is` over a hole or a type
   parameter is not refused at an instance whose operand a target widens, and answers by the tag; a
   cast is refused there. It goes when the instance re-check reaches the `is` node;
