@@ -131,3 +131,41 @@ Open for the design review: whether `ifaceSolveAt` can run outside a call's chec
 argument nodes' template types and write pins) or needs a key-parameterised entry, and which of
 the instance check's other binding writers (`instGenFnHolePins`, `pinHoleLambdaVals`,
 `instAllocBound`, `elabCallBindSet`) the solve must also take.
+
+## Design review (architecture-reviewer, PER-ROW) and the revised design
+
+The review found that the per-key literal width is written by
+`compiler/check_assignable.vl:adoptHoleLitArgs` (from `compiler/check_calls.vl`'s call check,
+before `callBindNote`), not by `ifaceSolveAt`: gating that one write off in the re-check alone
+reproduces blocker 1. A call's row at an instance comes from about fifteen binding writers inside
+`checkCallOnFuncTyGo`, so a separate solve built from three of its stages would be a second
+producer of a call's binding. Its smallest design that holds by construction, proposed for the
+coordinator's ruling:
+- One call check, shared by the template and the frame. At key `k`, inside the bracket
+  `elabOneAt` already sets up (the environment at `k`, quiet, rolled back), check only the frame's
+  own call nodes, post-order, through `checkCallOnFuncTyGo`, with each argument node's type
+  answered by the key-only reader through the existing override (`luOvTyOf`). The row is what
+  `callBindNote` records, the code that writes the template's row.
+- Liveness from one decision taken out of `checkIfHead`, read by the re-check and the frame walk:
+  `isThenCase` covers one of its sources (an `is` at the pin, a shape test, a diagnostic in the
+  condition, `!`, an `else if` after an always-true link, the rest after an exiting always-true
+  arm, `&&` and `||`).
+- Staged scope: calls by name first; UFCS calls and `const` aliases named with their step.
+
+The key-only read's trap is `elabDeliveredHook(ix, k, -1)`: skipping that one call in
+`elabTplTyAtIn` ends it. Cell: `tests/cases/functions/maker-block-lambda-handed-in-generic-frame.vl`,
+which the read traps alone.
+
+Neighbours the review predicts, as the switch's further cells:
+1. a default parameter's literal;
+2. named arguments;
+3. a two-hop forwarder;
+4. a literal inside a literal or a call (`[3]`, `{ n: 3 }`, `-3`, `id(3)`);
+5. a nested call as an argument;
+6. a callee's hole call through an alias or an escaping lambda;
+7. UFCS and a `const` alias of the callee;
+8. calls in a capture-only lambda;
+9. the widen pass (`pick(x, 2.5)`);
+10. each dead-arm source above;
+11. allocation entries (`fill(a, h(1))`);
+12. recursion on the frame chain.
