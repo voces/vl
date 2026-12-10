@@ -103,7 +103,7 @@ import {
   ikSharesEncloser,
   ikSlotArgs,
 } from "./check_inst_keys"
-import { nodeTyIxOf, nodeTyPinInstall } from "./check_node_tys"
+import { narrowedFromTyOf, nodeTyIxOf, nodeTyPinInstall } from "./check_node_tys"
 import {
   setCallArgRefuse,
   setCallRefusalNote,
@@ -118,7 +118,6 @@ import {
   cwDeclWriteValues,
   cwEnclosingFnOf,
   cwFrameOf,
-  cwHeldFnOf,
   fnDeclIx,
   ikGeneric,
 } from "./check_write_scan"
@@ -242,6 +241,9 @@ let psCallPlace: i32[] = []
 let psCallInst: i32[] = []
 // Calls walked in a closed instance, whose open walk the audit leaves out.
 let psCallClosed: {[i32]: boolean} = Map()
+// The value reads walked (a name, field, element or `?.` read), each with its place and instance.
+let psReadIx: i32[] = []
+let psReadPlace: i32[] = []
 let psOpenCalls = 0
 let psDirect = 0
 let psBuiltin = 0
@@ -658,7 +660,12 @@ function psVal(e: i32, inst: i32, cur: i32): i32 {
   if e < 0 || e >= P.nodes.length { return -1 }
   const n = nodeAt(e)
   if psInert(e) { return psInertVal(e, n, inst, cur) }
-  return psValGo(e, n, inst, cur)
+  const p = psValGo(e, n, inst, cur)
+  if p >= 0 && (n is Ident || n is Member || n is OptMember || n is Index) {
+    psReadIx.push(e)
+    psReadPlace.push(p)
+  }
+  return p
 }
 
 function psValGo(e: i32, n: Node, inst: i32, cur: i32): i32 {
@@ -1349,6 +1356,8 @@ function psBuild() {
   psCallPlace = []
   psCallInst = []
   psCallClosed = Map()
+  psReadIx = []
+  psReadPlace = []
   psOpenCalls = 0
   psDirect = 0
   psBuiltin = 0
@@ -1923,9 +1932,9 @@ export function placeSigSetCallRows() {
   return 0
 }
 
-// The `judge` phase's set pins: builds the sets, then pins each callee read of a call through a
-// set to the members `setOf` gives its place over every instance, where that differs from the set
-// the pass typed it at. An opaque place keeps its type. The count of pins that moved a type.
+// The `judge` phase's set pins: builds the sets, then pins every read of a set-holding place to
+// the members `setOf` gives it, where its walks agree and that differs from the set the pass typed
+// it at. An opaque place keeps its type. The count of pins that moved a type.
 export function placeSigJudgeSets(): i32 {
   // The sets are built only where the set decision noted a call through a set, as
   // `placeSigSetCallRows` is gated.
@@ -1951,14 +1960,13 @@ export function placeSigJudgeSets(): i32 {
     if cn is Call {
       const cx = parenPeelIx(cn.callFn)
       const ct = nodeTyIxOf(cx)
-      // The known members: an opaque supplier neither cancels the pin nor joins it.
-      const ms = psUnionTyMembers(psCallMembers(c), ct)
-      // A binding of named functions read by name keeps the pass's set, which its assignments
-      // narrow in order, and a join keeps the pass's join of its operands (gaps, on the page);
-      // either takes no callee pin, but the containers it reads are pinned as any callee's are.
-      const keep = psReadsBinding(cx) || psJoinCallee(cx)
+      // The known members where every instance the call is walked in agrees on them.
+      const known = psAgreed(psCallPlaces(c))
+      const ms = if known.length > 0 { psUnionTyMembers(known, ct) } else { known }
+      // A join keeps the pass's join of its operands (a gap, on the page): it takes no callee pin,
+      // but the containers it reads are pinned as any callee's are.
+      const keep = ms.length == 0 || psJoinCallee(cx)
       if !keep
-        && ms.length > 0
         && fnTagSetOfTy(ct) >= 0
         && setPinPut(cx, ms)
         && !setPinHolds(ct, ms) {
@@ -1992,6 +2000,8 @@ export function placeSigJudgeSets(): i32 {
       }
     }
   }
+  // Every other read of a set-holding place: an argument, a delivery's source, a stored value.
+  wrote = wrote + psPinReads()
   // Each container whose slot a pinned callee reads is stored, at that slot's path, at the union
   // of the sets its reads are called at, and so is every container sharing a place with it, since
   // that place has one type: every alias of one container writes one set.
@@ -2271,22 +2281,6 @@ function psPinReaching(
   return written
 }
 
-// Whether callee `cx` reads by name a `let` or `const` whose initialiser and every write name a
-// function: no container read reaches it, so only those writes change it.
-function psReadsBinding(cx: i32): boolean {
-  const n = nodeAt(cx)
-  if !(n is Ident) { return false }
-  const d = identDeclOf(cx)
-  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  if !(dn is LetDecl) || dn.letInit < 0 || cwHeldFnOf(dn.letInit) < 0 {
-    return false
-  }
-  for v in cwDeclWriteValues(d) {
-    if cwHeldFnOf(v) < 0 { return false }
-  }
-  return true
-}
-
 // Whether callee `cx` is a value join (`??`, `||`, a valued `if` or `match`) of its operands.
 function psJoinCallee(cx: i32): boolean {
   const n = nodeAt(cx)
@@ -2486,16 +2480,76 @@ function psUnionTyMembers(ms: i32[], t: i32): i32[] {
 // The functions `setOf` gives the callee of value call `e`, over every instance it is walked in.
 function psCallMembers(e: i32): i32[] {
   const out: i32[] = []
-  let i = 0
-  while i < psCallIx.length {
-    if psCallIx[i] == e {
-      for m in setOf(psCallPlace[i]) {
-        if m >= 0 && nodeAt(m) is FuncDecl && !psHasI(out, m) { out.push(m) }
-      }
+  for p in psCallPlaces(e) {
+    for m in setOf(p) {
+      if m >= 0 && nodeAt(m) is FuncDecl && !psHasI(out, m) { out.push(m) }
     }
-    i = i + 1
   }
   return psSorted(out)
+}
+
+// The callee places of value call `e`, one per instance it is walked in.
+function psCallPlaces(e: i32): i32[] {
+  const out: i32[] = []
+  let i = 0
+  while i < psCallIx.length {
+    if psCallIx[i] == e { out.push(psCallPlace[i]) }
+    i = i + 1
+  }
+  return out
+}
+
+// The function members `setOf` gives places `ps`, ascending, where every place that has a known
+// member gives the same ones; none where two differ, since each instance's own binding then types
+// the read. An opaque supplier neither cancels the members nor joins them.
+function psAgreed(ps: i32[]): i32[] {
+  let out: i32[] = []
+  let seen = false
+  for p in ps {
+    const ms: i32[] = []
+    for m in setOf(p) {
+      if m >= 0 && nodeAt(m) is FuncDecl { ms.push(m) }
+    }
+    if ms.length > 0 {
+      if seen && !psSame(out, ms) { return [] }
+      out = ms
+      seen = true
+    }
+  }
+  return out
+}
+
+// Pins each walked read whose checked type carries a set to its place's members (`psAgreed`),
+// unioned with the pass's set; the count of pins that moved a type. A name's value read reads its
+// binding's storage, and a read a flow narrowing types keeps it (N4.1): either is pinned only as
+// a callee, since a narrowing narrows the value read, not the set a call through it runs.
+function psPinReads(): i32 {
+  const at: {[i32]: i32[]} = Map()
+  const order: i32[] = []
+  let i = 0
+  while i < psReadIx.length {
+    const e = psReadIx[i]
+    const ps = at[e] ?? []
+    if ps.length == 0 { order.push(e) }
+    ps.push(psReadPlace[i])
+    at[e] = ps
+    i = i + 1
+  }
+  let wrote = 0
+  for e in order {
+    const t = nodeTyIxOf(e)
+    if fnTagSetOfTy(t) >= 0 && !(nodeAt(e) is Ident) && narrowedFromTyOf(e) < 0 {
+      const known = psAgreed(at[e] ?? [])
+      if known.length > 0 {
+        const ms = psUnionTyMembers(known, t)
+        if setPinPut(e, ms) && !setPinHolds(t, ms) {
+          wrote = wrote + 1
+          psMovedAt = e
+        }
+      }
+    }
+  }
+  return wrote
 }
 
 // The check's last step: builds the audit when armed, while the check's callee facts still stand.
