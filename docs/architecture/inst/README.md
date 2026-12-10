@@ -159,7 +159,12 @@ define an instance.
   entry keys (a union-annotated parameter's `$rep.<i>`, a `let`'s function set, an un-annotated
   `let` of a join the checker keeps apart (`tpIfJoinAt`) or a copy of one, at the box the instance
   holds it in) is the template's variable for its own type: a read of it is the meet of that
-  binding and the read's narrowing. A read through an element or a field of such a read, or of
+  binding and the read's narrowing. A storage entry binds a parameter of its own key's
+  declaration: a child key inherits its encloser's variable bindings but not its storage entries,
+  which a read finds on the key's chain at the owning key (`compiler/emit_elab.vl:elabRepBindAt`).
+  A nested declaration is keyed under a storage-keyed instance where it reads the entry's variable,
+  `$E` for a storage-parametric declaration, else the parameter
+  (`compiler/emit_elab.vl:elabReadsRepEntry`). A read through an element or a field of such a read, or of
   a narrowed read (a one-variable `for`'s variable included), is that slot of the read at the
   instance, met with the read's own template type: the instance's slot wherever each of its values
   is a value of that type, at any depth (a scalar only at its own type, whose representation is
@@ -863,11 +868,20 @@ instance's (legacy below); its open work list is
   function value takes the re-check's type, because the key-only read answers the type and not
   which function is held; removed when the reader carries which function a value holds.
 - A storage-keyed parameter's declaration node carries its declared type as its template, so
-  substitution reads it as every instance's. Its read at an instance takes the record, else its
-  key's storage entry where the record is missing or open
-  (`compiler/emit_elab.vl:elabRecOrStorage`), and the frame read routes it there by that entry
-  (`compiler/emit_elab.vl:elabTyRecorded`). Removed when the declaration's template is its body
-  term `readonly $E[]`, evaluated at the key (term-first).
+  substitution reads it as every instance's. Its read at an instance takes the record, else the
+  storage entry on its key's chain (`compiler/emit_elab.vl:elabRepBindAt`) where the record is
+  missing or open (`compiler/emit_elab.vl:elabRecOrStorage`), and the frame read routes it there
+  by that entry (`compiler/emit_elab.vl:elabTyRecorded`). Removed when the declaration's template
+  is its body term `readonly $E[]`, evaluated at the key (term-first). Readers of the same fact
+  that read the key alone, not its chain: `compiler/emit_elab.vl:elabParamStorageTy`,
+  `elabArgStorageTy` (a child handing the encloser's parameter on to another storage parameter is
+  refused, `convert list -> i32`), and `elabOneAt`'s entry parameters with
+  `compiler/check_elab_cap.vl:elabCapEntryParamIs`; `compiler/emit_elab.vl:elabStorageVarBinds`
+  walks the chain apart, by owning declaration. Each moves onto `elabRepBindAt`.
+- A call of a nested declaration whose inferred result reads a storage entry is typed in its
+  caller's re-check at the template's result, while the callee's instance under the key returns
+  the storage's, and a builtin callback's `U` alike. Removed by the term-first
+  reader: a call is the result of the instance it reaches (`elabCallRetTyAt`).
 - Legacy (master): the elaboration re-checks each instance's body and the reader prefers its
   record (`compiler/emit_elab.vl:elabNodeTy`); removed by INST I3, whose reader is on the
   integration branch. A literal's width is the template's under substitution, a derived hole
