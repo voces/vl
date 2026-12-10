@@ -133,6 +133,18 @@ define an instance.
   dead-test warning nor the impossible-test finding is raised, and the tested type is recorded as
   written. A node's type there is its instance's, and an instance's dead arm is folded from its
   own operand type (`compiler/emit_plan_union.vl:monoStaticIsResult`).
+- **A literal's build type.** The type a literal is built at, its rep, is decided by an adoption
+  at its destination. The template's check records each adoption it makes outside another as a
+  term: the value, the destination it was handed before any union arm is chosen, and the entry
+  that made it (a delivery's fit, a literal, a join's arm, a returned or joined `null`). An
+  instance evaluates its declaration's terms by that entry's own rule, at the destination under
+  its substitution and at its own node types (`compiler/inst_adopt.vl:instAdoptOf`), and the rep
+  is what that evaluation stamps. A join arm's or a `??` default's destination is the join's own
+  type at the instance. A width is not decided there: a literal's width is the template's under
+  substitution (`HD_LITW`). The terms of one value and entry are the template's last one, as the
+  template's own stamps are. In a hole function, whose template is checked at one call's pin, a
+  closed destination is that pin's and decides nothing at another instance; in a declared generic
+  it is every instance's. A node a rewrite copied is built where its source is.
 - **An instance with no valid typing.** A stored default whose body does not check at its key
   (`compiler/emit_elab.vl:elabKeyBodyRefused`) is built as a trap naming the instance and key
   (`compiler/trap_build.vl:refusedInstBody`), never as an empty body padded with `unreachable`,
@@ -194,6 +206,10 @@ diagnostics, reported under the gate its re-check's are.
     declaration's constraints there, bound only when the replay wrote no older type.
   - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
     the column and, where the template adopted it too, in an instance's record.
+  - `compiler/check_elab_cap.vl:adoptEnterAt`: the template's adoption terms, at the entries
+    `recordRepTyAdopt`, `adoptLitAt`, `adoptJoinArmAt`, `stampNullLeaves`, `stampNullReturn` and
+    `compiler/check_assignable.vl:adoptDeliveredLit`; `compiler/inst_adopt.vl:instAdoptOf`
+    evaluates them per instance, the one producer of a literal's rep there.
   - `compiler/check_assignable.vl:genFnValueCstrsAt`: the type a declared generic read as a value
     is delivered at in the template (`genValueDstTy`; over a union, the one function arm it fits),
     which `tyAt` substitutes at the instance before any other arm; written only by the template's
@@ -343,7 +359,8 @@ instance as the numeric or structural join of its substituted members; a lambda 
 hands back, called or handed on, typed at the template's or another instance's signature; a call
 read at its template's closed result where the instance it reaches is built to return another
 type; a container a callee allocates, read through a caller, or through a function value its
-frame holds, at the template's type or at another call's solution; and a call reaching an
+frame holds, at the template's type or at another call's solution; a literal built at the arm or
+destination the template's adoption chose where the instance's destination chooses another; and a call reaching an
 instance whose body does not check at its key running an unnamed `unreachable` instead of
 stopping on a message naming the instance.
 
@@ -355,6 +372,22 @@ instance's (legacy below); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
 - The copy a value read holds is found by scanning its delivered type for the copy's index
   (`instReadCopiesInto`). Removed by `holeDeclCstrsBind` walking the read's signature.
+- A literal's rep at an instance is read from the adoption terms (`compiler/inst_adopt.vl`), with
+  these deviations:
+  - The elaboration's own passes still hold a literal's rep beside the terms
+    (`compiler/inst_adopt_state.vl:instHeldReps`): a read of a parameter its key delivers at a row
+    is built at that row (`elabReadRowsStamp`), and a held literal whose instance type holds open
+    closure lists is built at the type its instance's calls close them to (`elabHeldListFacts`,
+    `elabHeldFnLitInstFacts`), each where no adoption builds it. They read the re-check's walk and
+    type record; removed with the type record and FNREP R4's holder storage.
+  - A join arm's destination is the join node's type through `tyAt`, which reads the re-check's
+    type record for a join the template's type loses a member of (`{ f: 1 }` beside `{ f: t }`
+    joins to `{ f: T }`). Removed when such a structural join carries its join mark.
+  - An adoption happens at an instance only where the template's check reached its entry; an
+    entry's own gate is evaluated at the instance.
+  - The re-check still stamps its record (`repStamp`, `builtTyStamp` under `elabCapLive`); no
+    reader takes the rep from it. A keyed call's and a held read's stamps (`repStampKeyedCall`,
+    `repStampHeldRead`) are read at the instance only through the template's stamp.
 - Two delivery reads do not go through the reach. A literal no item fixes, in a call that
   reaches no instance, is read at the callee's own closed type (`instDeliveredAt`). A call whose
   value is a generic function its instances leave open is decided at the type its destination, or
