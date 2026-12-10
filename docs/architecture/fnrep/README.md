@@ -23,7 +23,8 @@ lowered:
    argument and its parameter, a return and its call's result, a store or load and its field,
    element or map-value place, a capture and its cell, a global read or write. Each creation of a
    function value (a named function read as a value, a lambda, a closure) is recorded as a member
-   entering a place. Before the first unit is built, every row a declaration names is minted: a
+   entering a place. Both operands of a tag/closure conversion are places, so its two ends are one
+   class. Before the first unit is built, every row a declaration names is minted: a
    frame's when it is laid out, every module cell's when the global section counts the cells,
    by reading its slot as it does again after the decision (`compiler/ir_build.vl:irCellDeclared`),
    so the walk records the IR the claim builds.
@@ -46,9 +47,9 @@ lowered:
    key in `$closure_k` ([`member-at-signature`](../proposals/member-at-signature.md)).
    A Tag arm passes its dispatching call's arguments: a copy of the call that takes arguments of
    its own re-makes its arms at them (`compiler/check_elab_cap.vl:fnTagCallCopy`).
-   A generic instance's parameters, `let` bindings, their reads, the functions it creates and its
-   result read the decided storage by its slot and the parameter's position or the node's source,
-   not through a node's type, and a value call's dispatch is keyed by the call's source node. So an
+   A generic instance's parameters and result read the decided storage by its slot and the
+   parameter's position, and every other node its re-type writes by the node's source, not
+   through a node's type, and a value call's dispatch is keyed by the call's source node. So an
    instance built again from another copy of its template reads the same decision as the build the
    walk saw.
 
@@ -71,8 +72,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/ir_fnrep.vl:irFnrepDecide`: the class decision, over the walk's union-find.
   - `compiler/fnrep_state.vl:fnrepResultSet`: the decided storage of a function's result.
   - `compiler/fnrep_state.vl:fnrepParamSet`: the decided storage of a function's parameter.
-  - `compiler/fnrep_state.vl:fnrepLocalSet`: the decided storage of a generic instance's `let`, and
-    of a lambda or named function it creates, by the node's source.
+  - `compiler/fnrep_state.vl:fnrepLocalSet`: the decided storage of each node a generic instance's
+    re-type writes, by the node's source (`compiler/ir_fnrep.vl:retypeNodeAt`).
   - `compiler/ir_fnrep.vl:irFnrepConvNote` (`compiler/fnrep_state.vl:fnrepConvSet`): the
     conversion entry a Closure creation stores when its class calls it at another signature.
 - **Readers** (consume it):
@@ -82,8 +83,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     in a keyed unit (`compiler/ir_build.vl:decidedLetReadTy`), on the callee's side and at each
     caller; `compiler/ir_fnrep.vl:readersAgree` reads the same, so for those nodes it confirms the
     table rather than re-deriving it.
-  - `compiler/fnrep_state.vl:fnrepLocalTyOf`: the IR builder's `let` binding and the type of its
-    reads and of a creation (`compiler/ir_build.vl:irBDeclVar`, `decidedLetReadTy`).
+  - `compiler/fnrep_state.vl:fnrepLocalTyOf`: the IR builder's type of a generic instance's node
+    (`compiler/ir_build.vl:exprTyOf`, `irBDeclVar`, `decidedLetReadTy`).
   - `compiler/fnrep_state.vl:fnrepLocalTagged`: a decided `let`'s kind in the locals layout
     (`compiler/fnrep_param_kind.vl:fnOwnLetKind`, read by `emit_classify.vl:letCellKind`).
   - `compiler/fnrep_state.vl:fnrepParamTagged`: a function's declared parameter kind
@@ -181,11 +182,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A class with any place in a list element, map value or captured cell is held.
 - An annotation's rows are minted once, before the decision; a re-type of the annotation does not
   mint them again; removed by FNREP R2.
-- A class with a place in a generic instance other than a closed function-typed parameter, a `let`
-  of one closed function type, their reads, a lambda or named function the instance creates, or
-  the result is held (`held-keyed`): the instance builds from mono's clone, whose nodes no re-type
-  reaches, and the tables serve only those places. Two copies of one source in one unit share a
-  decided-local entry; their classes are held (`held-shared-node`) unless they are one.
+- A class with a generic instance's parameter not of one closed function type (a record-typed,
+  open or bundle parameter), or a value place with no node there, is held (`held-keyed`): the
+  instance builds from mono's clone, and the tables serve only its closed function-typed
+  parameters, its result, and the nodes its re-type writes. Two copies of one source in one unit
+  share a decided-node entry; their classes are held (`held-shared-node`) unless they are one.
 - A Tag class with a move from a generic instance's frame place to any place outside that frame
   (another unit's, a global, a container slot or a cell) is held (`held-keyed-plain`): the
   instance's re-check unifies the value against the column the re-type writes there, and the
@@ -199,12 +200,15 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/ir_fnrep.vl:irFnrepRetype`), and the closure-signature, captured-call and bundle
   argument readers read the node in every unit; consistent through `held-value-fn` and the
   declined holds; removed by FNREP R4.
-- Legacy: a generic instance's decided parameter's reads, its decided `let`, the `let`'s reads and
-  its creations are typed at the decided tables, but the call-route classifiers (`compiler/wasmEmit.vl:callRefPlainKey`,
-  `compiler/emit_classify.vl:exprIsClosure`), `compiler/wasmEmit.vl:eqRouteOf` and the assignment
-  re-read (`compiler/emit_classify.vl:asgReReadTy`) read the template node; consistent only while
-  the decision equals the check-time tag decision for those classes, which `readersAgree` does not
-  check for them; removed by FNREP R4.
+- Legacy: a generic instance's nodes are typed at the decided tables, but the call-route
+  classifiers (`compiler/wasmEmit.vl:callRefPlainKey`, `compiler/emit_classify.vl:exprIsClosure`),
+  `compiler/wasmEmit.vl:eqRouteOf` and the assignment re-read
+  (`compiler/emit_classify.vl:asgReReadTy`) read the frame's node, which the re-type also writes;
+  `compiler/ir_fnrep.vl:readersAgree` requires both to read as the class's storage, else the class
+  is held (`held-reader`); removed by FNREP R4.
+- A loop or labelled block's value is handed out through a carrier, or an own-value `if`, that the
+  loop-value rewrite typed at today's storage (`compiler/emit_rewrite.vl`); a class one of whose
+  values leaves one is held (`held-loop-value`).
 - A unit the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.
