@@ -171,8 +171,9 @@ print(pick(true)(1)) // prints 2
 > `(x: i32) => x + 1` is refused when the members are swapped (D18658).
 
 > Status: a call through a union of annotated function types is refused as "called value is not
-> a function", even where every member takes the call's arguments: `pick(true)(3)` over
-> `a(x: i32): i32` and `b(x: i64): i64` (D18930).
+> a function", where every member takes the call's arguments (`pick(true)(3)` over
+> `a(x: i32): i32` and `b(x: i64): i64`) and where one does not, which T9.14 refuses naming the
+> argument (D18930).
 
 <a id="t8-4"></a>**T8.4** Functions cannot be compared with `==`; `===` tests whether two values are the
 same function.
@@ -1184,7 +1185,13 @@ in the set and returns their join.
 > an alias refuses at emit (D19111). A list literal of functions with different results written
 > back with one of them is refused as "must return one type" (D19114). A `let` of a function
 > called before a lambda of a wider result is assigned to it is refused at the call, typed by its
-> initialiser's signature rather than at the join (D19116).
+> initialiser's signature rather than at the join (D19116). A value may name every container that
+> ever reaches it, whatever the order, so re-pointing a binding or field does not end its earlier
+> alias: examples 2 and 3 above are refused though no function of the other set reaches the call
+> (D19137). A call through a set whose own holder the pass typed at the read's set while another
+> container it reads keeps a narrower set refuses at emit (D19138). A list written through a
+> parameter with a function of another result refuses at emit though nothing calls it (D19139). A
+> call an `is` test on a written binding of un-annotated functions guards refuses at emit (D19140).
 
 > Why: A call's type is part of what the program means, so it is decided at check from the
 > functions that may run there, not from the declarations that happen to fit its type, which an
