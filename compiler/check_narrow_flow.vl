@@ -533,6 +533,7 @@ import {
   assignable,
   elseFaceEmpty,
   instAllocCopies,
+  instAllocIsCopy,
   instAllocName,
   instAllocPerBinding,
   instAllocSlotEntry,
@@ -683,6 +684,7 @@ import {
   tyKeyOf,
   tyKeyOpen,
   tyMemberWithin,
+  tyMentionsTyVarNamed,
   tyPathCycles,
   tyPathWith,
   tyPinElem,
@@ -2342,12 +2344,17 @@ export function flushUninferred(depth: i32) {
 // Refuses each builtin `.map`/`.filter` over a list a per-binding frame allocates whose lambda's
 // parameter is still open at the program's end: the lambda is keyed at the root, not at each key
 // that solves the list. Annotating the parameter or the list's binding closes it.
-// Whether lambda `lam`'s parameters hold a type variable.
+// Whether a parameter of lambda `lam` still reads its own hole or a slot variable, which no key of
+// the enclosing frame answers; a hole of the frame's own parameters is that key's.
 function lamParamOpen(lam: i32): boolean {
   const f = nodeAt(lam)
   if !(f is FuncDecl) { return false }
-  for p in f.fnParams {
-    if tyHasTyVar(nodeTyIxOf(p)) { return true }
+  let i = 0
+  while i < f.fnParams.length {
+    const t = nodeTyIxOf(f.fnParams[i])
+    const own = "?#L" + i32ToStr(lam) + "." + i32ToStr(i)
+    if instAllocSlotEntry.has(t) || tyMentionsTyVarNamed(t, own) { return true }
+    i = i + 1
   }
   return false
 }
@@ -2359,7 +2366,7 @@ function refuseSlotElemMaps() {
     const r = slotMapRecv[i]
     const el = if t is TyArray && !tyElemOpen(t) { tyElemOf(t) } else { -1 }
     const perKey = el >= 0 && instAllocSlotEntry.has(el)
-      || instAllocPerBinding(r)
+      || instAllocPerBinding(r) && instAllocIsCopy(r)
     if t is TyArray && perKey && lamParamOpen(slotMapLam[i]) {
       tErr(
         "a lambda over the elements of a list a hole function makes is not yet built at each instance"

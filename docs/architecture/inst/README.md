@@ -411,6 +411,11 @@ instance's (legacy below); its open work list is
   (`const g = ret`) and written by the caller, which mono's argument rung finds no spelling for.
   Each is a loud emit refusal. Removed when the key solve replays every call through a binding
   as the call it is, so the key binds each entry it reaches.
+- A builtin `.map`/`.filter` whose un-annotated lambda still reads its own parameter hole over a
+  call's or read's copy of a per-binding allocation is refused at check
+  (`compiler/check_narrow_flow.vl:refuseSlotElemMaps`): the lambda is keyed at the root, not under
+  each key that solves the list, so it would be built at a default. Removed by INST I3 with the
+  lambda keying below, which keys it under its enclosing instance.
 - A hole lambda applied to a per-binding allocation's element is cloned at the elaboration's
   closed parameter type, and the clone's body reads the template's open types: its frame key is
   ambiguous between the lambda's sibling keys (`compiler/emit_elab.vl:elabKeyAtPos`). Removed
