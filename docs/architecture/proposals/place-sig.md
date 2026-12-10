@@ -4,16 +4,14 @@
 
 **Status:** partial: the producer runs at every check that has a call through a set, before the
 set decision; the check's set-call rows and the type of a call's callee (the `judge` phase's pins)
-read it; the judges, effects, a list literal's element and emit do not.
+and the list and map containers that read reaches read it; the judges, effects and emit do not.
 
 **Invariant.** Every function-holding place, a place being per instance (per call signature for a
 hole or generic parameter, never per template), has one member set, `setOf`, decided at check once
 every move in the module is recorded: the members that flow into it along moves, never what only
 flows out of it. A container, one per allocation site and instance, has one set per slot (element,
 field, map value), and a read through a place takes the union over the containers that reach it,
-so every alias of one container writes one set. A call through a set is keyed at the call's
-closed signature, never the callee's open type. No checker table survives a pass restart holding a
-type arena index.
+so every alias of one container writes one set.
 
 ## Prevents by construction
 
@@ -86,9 +84,10 @@ producer, because a type-fitting set beside it for effects would be a second pro
   where its class has another member and today's answer is open, not at all; and a call the callee
   producer reads as a direct call is not audited. Each opaque call is counted by the reason its
   class is opaque, and a reason that is a spelling the walk reads no move for is counted apart.
-- **Readers:** the check's set-call rows (`placeSigSetCallRows`); the type of a call's callee
-  (`placeSigJudgeSets`, step 4); to come: a list literal's element, the result of a lambda written
-  after a call it may run at, typed each pass,
+- **Readers:** the check's set-call rows (`placeSigSetCallRows`); the type of a call's callee and
+  of each list or map container whose slot reaches it, and the set-call argument judge
+  (`placeSigJudgeSets`, step 4); to come: a record's field, the result of a lambda written after a
+  call it may run at, typed each pass,
   the slot, set, choice and `let` judges, write effects (`compiler/check_write_effects.vl:fnWriteEffects`),
   and the sharing check's freshness question, all through `setOf`.
 - **Order independence:** walk and closure alternate until no closure queues a walk; each closure
@@ -175,16 +174,25 @@ producer, because a type-fitting set beside it for effects would be a second pro
    member's facts open by construction. Built: a pass's types stand, then the `judge` phase
    (`compiler/check_place_sig.vl:placeSigJudgeSets`) pins each callee read of a call through a set
    to the members `setOf` gives it over every instance, unioned with those the pass typed it at
-   (`fnTagMembers`, the co-producer a pin still unions with, so a round never narrows), and checks
-   again while a pin moves a type. The pins live in a side table of member declarations
-   (`compiler/check_set_pins.vl`), never in the tree and never as a type, and every writer of the
-   node's type applies them (`compiler/check_elab_cap.vl:setPinApply`). A pin moves the members of
+   (`fnTagMembers`, and the literal-index rung of D18859, the co-producers a pin still unions
+   with, so a round never narrows), and checks again while a pin moves a type. Where a callee's pin
+   widens the set the pass typed it at, each list or map container whose slot moves into the callee
+   (the closure's reads followed backwards, `psPinReaching`) is pinned to the same members, so the
+   container is stored at the set its read is called at. The pins live in a side table of member
+   declarations (`compiler/check_set_pins.vl`), never in the tree and never as a type, and the
+   checker's writers of a node's type apply them, through list and map types to the function type
+   they hold (`compiler/check_elab_cap.vl:setPinApply`); the elaboration's per-instance call types
+   (`elabNodeTyAt`) do not yet. A pin moves the members of
    a set the pass typed and never makes a set of a function type that carries none, since an
    instance types a callee at the call's closed signature as a plain function. The emitter keys a
    callee typed an open function at the call's own signature
    (`compiler/emit_classify.vl:cloCallSigKey`). A member whose annotated parameter cannot take the
-   call's argument refuses the call (`holeSetArgRefuse`); the refusal is noted only outside an
-   instance's re-check, so a call through a set inside a generic body is not yet refused. The
+   call's argument refuses the call, judged at each closed instance the walk reads the call in, at
+   that instance's argument types (`psArgMisfits`). Gaps: a record's field is not pinned, since a
+   pin per node names no field, so a record container can still be stored at a set narrower than
+   its read's; an instance the walk leaves open (a function handed a list of hole functions,
+   D19091) reads an opaque class, so its calls are neither judged nor pinned; and an instance's call
+   result is typed at one member's instance, not the pinned set. The
    walk gives no place to a value whose checked type holds no function and no open part
    (`psInert`): no move through it can carry a member or a container that holds one, so every set
    is the same and the walk's size follows the function-holding values, not the program. The
