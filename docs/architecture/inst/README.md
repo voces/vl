@@ -36,7 +36,9 @@ define an instance.
   (`compiler/check_assignable.vl:adoptRule`) by the template's own line-up (`constrainEmpty`,
   writing only the call's fresh copies), so the copy takes what the instance's own join gives it.
   A replay a template frame's bindings leave open is that frame's own `BND_ADOPT`, which its calls
-  replay in turn. The program's end defaults the copy, then unbinds one still open
+  replay in turn. A copy two adoptions answer two ways at the call's bindings
+  (`instAdoptDisagreeScan`) has no answer of the call's: none pins it, the call's type is not
+  built at it, and the program's end unbinds it. The program's end defaults the copy, then unbinds one still open
   (`instCopyOpenDrop`). A call of a declaration on the frame's
   chain binds each entry to the frame's own, which the enclosing key substitutes. A recursion
   group (`inferCycleShared`), whose edges are the declarations each body's nodes resolve to
@@ -432,8 +434,16 @@ instance's (legacy below); its open work list is
   closed instance, after which that rung is dead.
 - A keyless caller reads a callee's `??` join at the template's result hole: the join is pinned on
   the instance side (`compiler/check_operators.vl`'s `coalNodeHole`, re-asked under a re-check),
-  and no call binding names it, so the caller's type keeps it open, a loud emit refusal (D19094).
+  and no call binding names it, so the caller's type keeps it open, a loud emit refusal.
   Removed when the join's result is a row each call replays, as the copy's adoption is.
+- An adoption replay at a union destination with more than one list (or map) member pins the
+  copy to the first, where the template's own check at a closed destination refuses the delivery,
+  and replays run in solve-step order, not the template's record order, so a copy a callee's
+  argument pins after a join adopts it takes the join's answer. Removed when the replay judges the
+  destination as the template's line-up does and the solve walks every row in record order.
+- A copy that a write closes and a join then adopts at another type gives the call and the
+  instance two readings of the join's union (an invalid module on master too). Removed when the
+  scan that finds two answers counts a write's as one.
 - A call's copy is pinned from a write, argument or return twice: by that row's own rule and by
   its `BND_ADOPT` row, both through `instAllocPinFrom`'s one line-up. Removed when those rules keep
   only their assignability judgement and `BND_ADOPT` is the one row that pins a copy.
