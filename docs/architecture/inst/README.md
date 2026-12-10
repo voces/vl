@@ -183,6 +183,9 @@ diagnostics, reported under the gate its re-check's are.
     fixes the list once every member is checked.
   - `compiler/check_relate_core.vl:instAllocSlotFor`: the one producer of an allocation's slot
     variable, per entry and slot; `instAllocSiteOf` names the entry and frame from the node.
+  - `compiler/check_relate_core.vl:instDeliveryHeld`: the one decision that a container held in a
+    call's argument is typed by its delivery; `instAllocsOf` and `instAllocSiteOf` read it (a bare
+    argument: `instArgBare`, gap below).
   - `compiler/check_calls.vl:settleHeldPins`: a call that holds a per-binding list for its type
     parameter binds that parameter to the list's slot variable, which each key answers.
   - `compiler/check_assignable.vl:instKeyEntryTy`: an entry's type at a re-check, the key's
