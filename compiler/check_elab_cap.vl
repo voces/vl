@@ -215,12 +215,6 @@ export let elabCapBoxJoin: {[i32]: boolean} = Map()
 // Literal → the union whose arm it is adopted into, for the elaboration in progress.
 export let elabCapRepUnion: {[i32]: i32} = Map()
 
-// Narrowed read → the storage type it reads out of, for the elaboration in progress.
-export let elabCapNarrowed: {[i32]: i32} = Map()
-
-// Narrowed read → the arm it is typed at, for the elaboration in progress.
-export let elabCapNarrowArm: {[i32]: i32} = Map()
-
 // Delivered node → the literal set its value holds, for the elaboration in progress.
 export let elabCapAtomSrc: {[i32]: i32} = Map()
 
@@ -377,8 +371,6 @@ export function elabCapBegin(depth: i32) {
   elabCapCtx = Map()
   elabCapBox = Map()
   elabCapBoxJoin = Map()
-  elabCapNarrowed = Map()
-  elabCapNarrowArm = Map()
   elabCapAtomSrc = Map()
   elabCapNumPair = Map()
   elabCapIsTy = Map()
@@ -432,8 +424,6 @@ type ElabCapSaved = {
   ctx: {[i32]: i32},
   box: {[i32]: i32},
   boxJoin: {[i32]: boolean},
-  narrowed: {[i32]: i32},
-  narrowArm: {[i32]: i32},
   atomSrc: {[i32]: i32},
   numPair: {[i32]: i32},
   isTy: {[i32]: i32},
@@ -464,7 +454,6 @@ function elabCapSizes(): i32[] {
     elabCapRep.keys().length,
     elabCapCtx.keys().length,
     elabCapBox.keys().length,
-    elabCapNarrowed.keys().length,
     elabCapDeadIx.keys().length,
     elabCallIx.length,
     elabCbD.length,
@@ -481,8 +470,6 @@ function elabCapSave(): ElabCapSaved {
     ctx: elabCapCtx,
     box: elabCapBox,
     boxJoin: elabCapBoxJoin,
-    narrowed: elabCapNarrowed,
-    narrowArm: elabCapNarrowArm,
     atomSrc: elabCapAtomSrc,
     numPair: elabCapNumPair,
     isTy: elabCapIsTy,
@@ -517,8 +504,6 @@ function elabCapRestore(s: ElabCapSaved) {
   elabCapCtx = s.ctx
   elabCapBox = s.box
   elabCapBoxJoin = s.boxJoin
-  elabCapNarrowed = s.narrowed
-  elabCapNarrowArm = s.narrowArm
   elabCapAtomSrc = s.atomSrc
   elabCapNumPair = s.numPair
   elabCapIsTy = s.isTy
@@ -630,15 +615,6 @@ export function elabCapIsNote(ix: i32, tested: i32, pat: i32) {
   if ix < 0 || !elabCapLive() { return 0 }
   if tested >= 0 { elabCapIsTy[ix] = tested }
   if pat >= 0 { elabCapIsPat[ix] = pat }
-  return 0
-}
-
-// Records the read `ix`, typed `t`, as narrowed out of `store`; a read typed at its storage is none.
-export function elabCapNarrowNote(ix: i32, t: i32, store: i32) {
-  if ix < 0 { return 0 }
-  const narrowed = store >= 0 && store != t
-  elabCapNarrowed[ix] = if narrowed { store } else { -1 }
-  elabCapNarrowArm[ix] = if narrowed { t } else { -1 }
   return 0
 }
 
@@ -827,7 +803,7 @@ export function elabKeyOpenSet(k: i32, pos: i32[]) {
 }
 
 // Appends to `names`/`tys` an open-argument entry per un-annotated parameter of `decl`, or one typed
-// exactly as a type parameter only it names and bound to a list (`elabDefaultListTy`), whose argument
+// exactly as a type parameter and bound to a list (`elabDefaultListTy`), whose argument
 // at call `call` is a collection the default settled and nothing writes (`argOpenAt`), so that call
 // keys an instance apart from one handed a written collection (D18217, D18399). Answers the positions.
 export function openArgEntries(
@@ -842,8 +818,8 @@ export function openArgEntries(
   let i = 0
   while i < f.fnParams.length {
     const p = nodeAt(f.fnParams[i])
-    // A parameter typed exactly as a type parameter only it names asks that type parameter's
-    // binding, as an un-annotated one asks its hole.
+    // A parameter typed exactly as a type parameter asks that type parameter's binding, as an
+    // un-annotated one asks its hole.
     const tp = elabBareTyParamOf(f, i)
     const hn = if tp != "" { tp } else { "?" + f.fnName + "." + i32ToStr(i) }
     const hj = strListIndexOf(names, hn)
@@ -898,8 +874,9 @@ export function elabForwardOpenEntries(
   let i = 0
   while i < f.fnParams.length && i < cn.callArgs.length {
     const p = nodeAt(f.fnParams[i])
-    // A parameter typed exactly as one of the callee's type parameters, which no other parameter
-    // names, pairs with that type parameter's binding as an un-annotated one pairs with its hole.
+    // A parameter typed exactly as one of the callee's type parameters pairs with that type
+    // parameter's binding as an un-annotated one pairs with its hole. The entry is the position's:
+    // another parameter the same type parameter types keeps its own answer.
     const tp = elabBareTyParamOf(f, i)
     const hj = strListIndexOf(
       names,
@@ -953,26 +930,13 @@ export function elabForwardOpenEntries(
   return 0
 }
 
-// The type parameter of `fn` that parameter `i` is annotated as exactly, where no other parameter's
-// annotation names it, else "": the argument alone binds it.
+// The type parameter of `fn` that parameter `i` is annotated as exactly, else "". Another parameter
+// may bind it too: an open-argument entry speaks for its own position only (D18398).
 export function elabBareTyParamOf(fn: FuncDecl, i: i32): string {
   if i < 0 || i >= fn.fnParams.length { return "" }
   const p = nodeAt(fn.fnParams[i])
   const r = if p is Param && p.parType >= 0 { nodeAt(p.parType) } else { nodeAt(fn.fnParams[i]) }
   if !(r is TypeRef) || !strListHas(fn.fnTyParams, r.tyName) { return "" }
-  let j = 0
-  while j < fn.fnParams.length {
-    const q = nodeAt(fn.fnParams[j])
-    if (
-      j != i
-      && q is Param
-      && q.parType >= 0
-      && tsMentionsAnyName(annTsOf(q.parType), [r.tyName])
-    ) {
-      return ""
-    }
-    j = j + 1
-  }
   return r.tyName
 }
 
@@ -1230,6 +1194,29 @@ export function openArgEntryPos(names: string[]): i32[] {
 // Whether binding name `nm` is an open-argument entry (`openArgEntries`).
 export function openArgEntryName(nm: string): boolean {
   return nm.length > 3 && nm.slice(0, 3) == "~o."
+}
+
+// Whether binding name `nm` is an allocation entry (`$al.`), which types its container node.
+export function allocEntryName(nm: string): boolean {
+  return nm.length > 4 && nm.slice(0, 4) == "$al."
+}
+
+// Whether allocation entry `nm` (`$al.<node>` or `$al.<call>.<node>`) names a node in declaration
+// `decl`'s frame or one nested in it: `decl` reads that entry.
+export function allocEntryIn(decl: i32, nm: string): boolean {
+  if !allocEntryName(nm) { return false }
+  let n = 0
+  let i = 4
+  while i < nm.length && nm.charCodeAt(i) >= 48 && nm.charCodeAt(i) <= 57 {
+    n = n * 10 + (nm.charCodeAt(i) - 48)
+    i = i + 1
+  }
+  let e = cwEnclosingFnOf(n)
+  while e >= 0 {
+    if e == decl { return true }
+    e = cwEnclosingFnOf(e)
+  }
+  return false
 }
 
 // Whether the instance being re-checked holds an unwritten collection at parameter `pos`: 1 open,
@@ -7414,8 +7401,6 @@ export function checkElabCapStateReset() {
   elabKeyOpenPos = Map()
   elabCapParamTried = Map()
   elabCapParamTy = Map()
-  elabCapNarrowArm = Map()
-  elabCapNarrowed = Map()
   elabCapNumPair = Map()
   elabCapRep = Map()
   elabCapRepUnion = Map()
