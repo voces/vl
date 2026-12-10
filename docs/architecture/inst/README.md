@@ -680,6 +680,10 @@ instance's (legacy below); its open work list is
   returned allocation (`[ret(h)].some((o) => o[0] == o[0])`) is keyed at no instance, since its
   hole row's element is open at the template. Removed when those readers ask `tySubstOpen` and a
   call's key substitutes its enclosing instance's allocation entries.
+- The per-instance re-check still writes an `is` test's `isVarTyIx` column, now by the template's
+  rule (`isTestedAt` at no key), and its dead-arm path asks `isFixedListApartAt` at the re-checked
+  key; a reader the evaluator leaves without an answer falls back to that column. Removed with
+  the body re-check.
 - An instance's test reads its operand's type at the key through `elabNodeTy`, the
   re-check's record, so its answer is the re-check's operand. Removed when that reader answers by
   substitution (I3's `elabNodeTys` bank step).
