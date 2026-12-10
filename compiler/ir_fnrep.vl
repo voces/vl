@@ -270,6 +270,7 @@ import {
   fnrepMintedNote,
   fnrepSwitchOn,
   lvExitLoops,
+  lvOwnValues,
   mAllocType,
   monoGen,
   monoInstFe,
@@ -2601,7 +2602,9 @@ export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
       tagIdVars[n.efRhs.tgsV.ov] = true
     }
     if n is SLet && n.lRhs is RCloTag { convVars[n.lDst] = true }
-    if n is SLet && n.lRhs is RTagClo && n.lRhs.tcV is OVar { convVars[n.lRhs.tcV.ov] = true }
+    if n is SLet && n.lRhs is RTagClo && n.lRhs.tcV is OVar {
+      convVars[n.lRhs.tcV.ov] = true
+    }
   }
   if fnPos >= 0 && fnPos < fnStmts.length {
     const t = monoLamTplOf(fnStmts[fnPos])
@@ -3552,21 +3555,25 @@ export function irFnrepRetype(): i32 {
       decWhy[r] = "held-generic-alias"
       continue
     }
-    // A loop or labelled block's value reaches its binding through a carrier the loop-value rewrite
-    // typed at today's storage; a class one of whose values leaves such a loop keeps it.
+    // A loop or labelled block's value reaches its binding through a carrier, or an own-value `if`,
+    // the loop-value rewrite typed at today's storage; a class one of whose values leaves such a
+    // loop keeps it.
     let loopValue = false
     for c3 in crOf[r] ?? [] {
       if (
         c3 >= 0
         && c3 < crNode.length
-        && lvExitLoops.has(unwrapParen(crNode[c3]))
+        && (lvExitLoops.has(unwrapParen(crNode[c3]))
+          || lvOwnValues.has(unwrapParen(crNode[c3])))
       ) {
         loopValue = true
       }
     }
     let i5 = 0
     while i5 < nodes.length {
-      if lvExitLoops.has(nodes[i5]) { loopValue = true }
+      if lvExitLoops.has(nodes[i5]) || lvOwnValues.has(nodes[i5]) {
+        loopValue = true
+      }
       i5 = i5 + 2
     }
     if loopValue {
@@ -3802,7 +3809,12 @@ export function irFnrepRetype(): i32 {
       const t0 = nodeTyIn(n, fx)
       olds.push(t0)
       if t0 < 0 { continue }
-      retypeNodeAt(n, fx, if s >= 0 { elabFnSetTyMint(t0, sorted) } else { untaggedCopy(t0) }, s)
+      retypeNodeAt(
+        n,
+        fx,
+        if s >= 0 { elabFnSetTyMint(t0, sorted) } else { untaggedCopy(t0) },
+        s,
+      )
     }
     // A field class's containers take a record type whose field carries the class's storage.
     const recOlds: i32[] = []
@@ -4214,15 +4226,16 @@ function readersAgree(nodes: i32[], s: i32): boolean {
     i = i + 2
     if nodeTyIn(n, fx) < 0 { continue }
     const dr = if fx >= 0 { fnrepParamDeclTy(n, fnStmtsPosOf(fx)) } else { -1 }
-    const kt = if keyedPos(fx) >= 0 { nodeTyIn(n, fx) } else { -1 }
-    const rt = if dr >= 0 { dr } else if kt >= 0 { kt } else if fx >= 0 { scopeTyAt(n, fx) } else { nodeTyAt(n, -1) }
-    const rs = if rt >= 0 { fnTagSetOfTy(rt) } else { -1 }
-    if s >= 0 && rs != s { return false }
-    if s < 0 && (rt < 0 || rs >= 0) { return false }
-    // The rep the tag channel gives the type, which may decline a set (a generic member).
-    const rr = strip(repNodeOfTy(rt))
-    if s >= 0 && !(repNodeAt(rr) is RPrim) { return false }
-    if s < 0 && !(repNodeAt(rr) is RClosure) { return false }
+    if dr >= 0 {
+      if !tyHolds(dr, s) { return false }
+      continue
+    }
+    // A keyed node is read twice: by the builder at its decided-node entry, and by legacy's route
+    // classifiers (`eqRouteOf`, `callRefPlainKey`, `exprIsClosure`) at the frame's node.
+    if keyedPos(fx) >= 0 && !tyHolds(nodeTyIn(n, fx), s) { return false }
+    if !tyHolds(if fx >= 0 { scopeTyAt(n, fx) } else { nodeTyAt(n, -1) }, s) {
+      return false
+    }
   }
   return true
 }
@@ -4394,7 +4407,9 @@ function recordsHaveRows(recN: i32[]): boolean {
   let i = 0
   while i < recN.length {
     if retypedRecs[recN[i]] ?? false {
-      if structRowOfRecordTy(nodeTyIn(recN[i], recN[i + 1])) < 0 { return false }
+      if structRowOfRecordTy(nodeTyIn(recN[i], recN[i + 1])) < 0 {
+        return false
+      }
     }
     i = i + 2
   }
@@ -4563,7 +4578,6 @@ function retypeNodeAt(n: i32, fx: i32, t: i32, s: i32) {
     } else {
       fnrepLocalSet(u, srcNodeOf(n), t, if s >= 0 { 1 } else { 0 })
     }
-    return 0
   }
   nodeTySetGrow(n, t)
   if fx >= 0 { nodeTyRecordIn(fx, n, t) }
