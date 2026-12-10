@@ -122,6 +122,7 @@ import {
   nodeBoxJoin,
   nodeBoxTyIx,
   nodeBoxWrites,
+  nodeCtxFrom,
   nodeBuiltAtDst,
   nodeCtxTyIx,
   nodeCtxTyIxOf,
@@ -10739,7 +10740,7 @@ function ctxTyStamp(ix: i32, t: i32): i32 {
 function ctxTyStampOne(ix: i32, t: i32): i32 {
   const isBox = tyIsUnionDst(t)
   // At the template a destination open under substitution is a box an instance may make.
-  const openBox = !isBox && !elabCapLive() && tySubstOpen(t)
+  const openBox = !isBox && !elabCapLive() && boxTyOpen(t)
   if isBox || openBox { boxExitsStamp(ix, t) }
   atomSrcStamp(ix)
   numPairStamp(ix, t)
@@ -10750,6 +10751,7 @@ function ctxTyStampOne(ix: i32, t: i32): i32 {
   }
   while nodeCtxTyIx.length <= ix { nodeCtxTyIx.push(-1) }
   nodeCtxTyIx[ix] = t
+  if boxWriteSrc >= 0 { nodeCtxFrom[ix] = boxWriteSrc } else { nodeCtxFrom.delete(ix) }
   if isBox || openBox { boxTyStamp(ix, t) }
   return 1
 }
@@ -11082,7 +11084,7 @@ function tyIsAtomSet(t: i32): boolean {
 // where stamps stand, without a contextual type: a `??` operand joins its result, it is not
 // delivered to it. Not a union, nothing.
 export function recordBoxTy(ix: i32, t: i32): i32 {
-  const openBox = !elabCapLive() && tySubstOpen(t)
+  const openBox = !elabCapLive() && boxTyOpen(t)
   if ix < 0 || !(tyIsUnionDst(t) || openBox) || litPinN.length > 0 || !stampsStand() {
     return 0
   }
@@ -11098,11 +11100,33 @@ export function recordBoxTy(ix: i32, t: i32): i32 {
 // Whether the box writes now are a `??` join's (`recordJoinBoxTy`).
 let boxJoinWrite = false
 
+// The join node whose own type the ctx and box writes now are (a value `if` or `match`, a `??`, a
+// valued loop), or -1 where they are a declared or derived type.
+let boxWriteSrc = -1
+
+// `recordBoxTy` of `ix` at `t`, the type of join `src`; 1 where recorded.
+export function recordBoxTyOf(ix: i32, t: i32, src: i32): i32 {
+  const was = boxWriteSrc
+  boxWriteSrc = src
+  const r = recordBoxTy(ix, t)
+  boxWriteSrc = was
+  return r
+}
+
+// `recordLeafCtxTy` of join `ix` at its own type `t`.
+export function recordJoinLeafCtxTy(ix: i32, t: i32): i32 {
+  const was = boxWriteSrc
+  boxWriteSrc = ix
+  const r = recordLeafCtxTy(ix, t)
+  boxWriteSrc = was
+  return r
+}
+
 // `recordBoxTy` for the left operand `ix` of a `??` joining at `t`: the join is not the operand's
 // delivery, so a node that already holds a delivery's record keeps it.
-export function recordJoinBoxTy(ix: i32, t: i32): i32 {
+export function recordJoinBoxTy(ix: i32, t: i32, src: i32): i32 {
   boxJoinWrite = true
-  const r = recordBoxTy(ix, t)
+  const r = recordBoxTyOf(ix, t, src)
   boxJoinWrite = false
   return r
 }
@@ -11141,23 +11165,30 @@ function boxTyStampOne(ix: i32, t: i32): i32 {
 }
 
 // Appends the template's box write `t` to node `ix`'s term, from its first write open under
-// substitution (seeded with the standing record `old`); a bounded list.
+// substitution (seeded with the standing record `old`): the join node whose type it is (encoded
+// `-2 - node`), else `t`; a bounded list.
 function boxWriteNote(ix: i32, t: i32, old: i32): i32 {
   let ws: i32[] = []
   if nodeBoxWrites.has(ix) {
     ws = nodeBoxWrites[ix] ?? []
   } else {
-    if !tySubstOpen(t) { return 0 }
+    if !boxTyOpen(t) && boxWriteSrc < 0 { return 0 }
     if old >= 0 {
       ws.push(old)
       ws.push(if nodeBoxJoin[ix] ?? false { 1 } else { 0 })
     }
   }
   if ws.length >= 64 { return 0 }
-  ws.push(t)
+  ws.push(if boxWriteSrc >= 0 { 0 - boxWriteSrc - 2 } else { t })
   ws.push(if boxJoinWrite { 1 } else { 0 })
   nodeBoxWrites[ix] = ws
   return 1
+}
+
+// Whether box write `t` may close differently at an instance: it holds a variable, an allocation
+// entry or a hole a key binds.
+function boxTyOpen(t: i32): boolean {
+  return t >= 0 && t < T.tys.length && (tySubstOpen(t) || tyHasHole(t))
 }
 
 // Whether the standing box record `old` survives a write of `t` (`boxTyStampOne`).

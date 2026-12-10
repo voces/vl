@@ -298,9 +298,9 @@ import {
 } from "./check_write_scan"
 import { declIsExportedFn } from "./check_exp_obs"
 import {
+  boxTyKeeps,
   fnSetIsAnswers,
   isTypeTyRead,
-  boxTyKeeps,
   recEnclosingFn,
   recordRepTyAdopt,
   repStampBuilt,
@@ -469,6 +469,7 @@ import {
   fvaAdaptedOr,
   nodeBoxTyIxOf,
   nodeBoxWrites,
+  nodeCtxFrom,
   nodeCtxTyIxOf,
   nodeRepTyIx,
   nodeRepTyIxOf,
@@ -21314,24 +21315,64 @@ function elabIsSelfCall(v: i32, fd: i32): boolean {
 }
 
 // The type emitted function `fnIx`'s instance elaboration stamped node `ix` with, or -1.
-// The destination type node `ix` is delivered at in emitted function `fnIx`'s instance: the
-// template's under that instance's substitution; -1 where the template's is every instance's,
-// there is none, or it does not close.
+// The destination type node `ix` is delivered at in emitted function `fnIx`'s instance: a join's
+// own type there where the template's record is the join's, an argument's parameter under the
+// instance its call reaches (`instDeliveredAt`), else the template's under the substitution; -1
+// where the template's is every instance's, there is none, or it does not close.
 export function elabNodeCtxAt(ix: i32, fnIx: i32): i32 {
   if ix < 0 || fnIx < 0 { return -1 }
-  const t = nodeCtxTyIxOf(ix)
-  if t < 0 || tplTyAnswers(t, ix) { return -1 }
+  const k = elabKeyAt(fnIx)
+  if k < 0 { return -1 }
+  const at = elabTplFactAt(ix, nodeCtxTyIxOf(ix) >= 0)
+  const j = nodeCtxFrom.get(at) ?? -1
+  if j >= 0 { return elabNodeTyAt(j, fnIx) }
+  const ai = elabCallArgIndex(ix)
+  if ai >= 0 {
+    const d = elabDeliveredHook(ix, k, fnIx)
+    if d >= 0 { return d }
+    // A call reaching no instance delivers at the callee's own type in the frame.
+    const cn = nodeAt(elabCallOwnerOf(parenPeelIx(ix)))
+    const ct = if cn is Call { elabNodeTyAt(parenPeelIx(cn.callFn), fnIx) } else { -1 }
+    const cf = if ct >= 0 && elabTyClosed(ct) && !tyHasHole(ct) { tyAt(ct) } else { null }
+    if cf is TyFunc && ai < cf.fnParamTypes.length { return cf.fnParamTypes[ai] }
+  }
+  const t = nodeCtxTyIxOf(at)
+  if t < 0 || tplTyAnswers(t, at) { return -1 }
   return elabInstTyAt(t, fnIx)
 }
 
-// The union node `ix` is delivered into at instance `k`: the template's box writes, each under
-// `k`'s substitution, folded by the checker's keep rule (`boxTyKeeps`); -1 for none.
-function elabBoxIn(ix: i32, k: i32): i32 {
+// The node whose template delivery facts node `ix` reads: `ix` where it `has` them, else the
+// checked node a node minted after check copies.
+function elabTplFactAt(ix: i32, has: boolean): i32 {
+  if has { return ix }
+  const src = nodeSrcOf(ix)
+  return if src >= 0 { src } else { ix }
+}
+
+// The position of node `ix` among the arguments of the call owning it, or -1.
+function elabCallArgIndex(ix: i32): i32 {
+  const x = parenPeelIx(ix)
+  const c = elabCallOwnerOf(x)
+  const cn = if c >= 0 { nodeAt(c) } else { null }
+  if !(cn is Call) { return -1 }
+  let i = 0
+  while i < cn.callArgs.length {
+    if parenPeelIx(cn.callArgs[i]) == x { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+// The union node `ix` is delivered into at instance `k` (emitted function `fnIx`, or -1 where the
+// reader has only the key): the template's box writes, each a join node's type there or a type
+// under `k`'s substitution, folded by the checker's keep rule (`boxTyKeeps`); -1 for none.
+function elabBoxIn(ix: i32, k: i32, fnIx: i32): i32 {
   if ix < 0 || k < 0 { return -1 }
-  const ws = nodeBoxWrites.get(ix) ?? null
+  const at = elabTplFactAt(ix, nodeBoxTyIxOf(ix) >= 0 || nodeBoxWrites.has(ix))
+  const ws = nodeBoxWrites.get(at) ?? null
   if ws == null {
-    const b = nodeBoxTyIxOf(ix)
-    if b < 0 || tplTyAnswers(b, ix) { return b }
+    const b = nodeBoxTyIxOf(at)
+    if b < 0 || tplTyAnswers(b, at) { return b }
     const s = elabSubstClosed(b, k)
     return if tyIsUnionDst(s) { s } else { -1 }
   }
@@ -21339,7 +21380,14 @@ function elabBoxIn(ix: i32, k: i32): i32 {
   let curJoin = false
   let i = 0
   while i + 1 < ws.length {
-    const s = elabSubstClosed(ws[i], k)
+    const w = ws[i]
+    const s = if w >= 0 {
+      elabSubstClosed(w, k)
+    } else if fnIx >= 0 {
+      elabNodeTyAt(0 - w - 2, fnIx)
+    } else {
+      elabNodeTy(0 - w - 2, k)
+    }
     const j = ws[i + 1] == 1
     i = i + 2
     if !tyIsUnionDst(s) || (j && cur >= 0 && !curJoin) || boxTyKeeps(cur, s) { continue }
@@ -21357,7 +21405,7 @@ export function elabBoxDeliveriesInto(out: i32[]) {
   while ix < P.nodes.length {
     if nodeBoxTyIxOf(ix) >= 0 || nodeBoxWrites.has(ix) {
       for k in elabKeysOver(ix) {
-        const u = elabBoxIn(ix, k)
+        const u = elabBoxIn(ix, k, -1)
         if u >= 0 {
           out.push(ix)
           out.push(u)
@@ -21387,7 +21435,7 @@ function elabKeysOver(ix: i32): i32[] {
 // The union node `ix` is delivered into in emitted function `fnIx`'s instance, or -1.
 export function elabNodeBoxAt(ix: i32, fnIx: i32): i32 {
   if ix < 0 || fnIx < 0 { return -1 }
-  return elabBoxIn(ix, elabKeyAt(fnIx))
+  return elabBoxIn(ix, elabKeyAt(fnIx), fnIx)
 }
 
 // The type `is` test or `match` pattern `ix` tests at instance `k`, or -1 where that instance's
