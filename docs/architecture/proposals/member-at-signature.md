@@ -23,7 +23,8 @@ result has another rep. Today the conversion is a per-site adapter the check wri
 delivery's source; a site the check does not adapt gets none, and the call meets the member's own
 signature. Inside a generic body the check adapts a set's value and a named generic per instance,
 but not a hole function, a `const` naming a generic, a field read of one, or the left operand of
-`??`.
+`??`. A call through a class whose members return different types (T9.14's join) has no member's
+signature to borrow: written at one member's, it reaches the others at their own result.
 
 ## Interface
 
@@ -43,7 +44,13 @@ but not a hole function, a `const` naming a generic, a field read of one, or the
   class whose slot it is), with no call node another class's call shares, it takes the class's call keys
   `s₀ … sₖ₋₁`, each the `$fnsig` type the builder wrote the call at (`RCallRef.crSig`, which the
   walk records as `vcFnsig`; a list's `map` or `filter` calling its callback, the loop's
-  `RMapFilter.hfSig`), whatever path wrote it, with one type per key: the callee operand's type as the builder typed it in the unit's own frame
+  `RMapFilter.hfSig`), whatever path wrote it, with one type per key. Where the callee's type names
+  no one signature (the set's members' results split there and it is stored as closures, or the
+  callee is typed an open function in the unit's frame: `compiler/fnrep_call_key.vl:callKeyedOwn`),
+  the key is the call's own signature, produced once by `callOwnSigKey`: each parameter the
+  callee's type closes, else the argument's type (`ikSlotArgs`), and the call's checked result,
+  T9.14's join; the walk records its type (`callOwnSigTy`, `vcKeyTy`). Any other key's type is the
+  callee operand's type as the builder typed it in the unit's own frame
   (a keyed instance's included), and only where that type names the call's `$fnsig`; never a
   place's type, since a shared container row may join unrelated record types. It gives each
   recorded creation
@@ -145,18 +152,19 @@ calls the walk all recorded; the gaps, each removed by the step named:
 - A member with no entry at a key (its own type not assignable to the key's, or a lifted member
   or one with no closure signature of its own) stores its own entry there, and a call at that
   key meets its own signature.
-- Where that member is a generic or hole function whose creating slot's instance signature is not
-  read (above), not a maker's lambda (adapted at each
-  delivery the check adapts), and its creation reaches the call by sites or no creation does, the
-  build is refused at the call (`compiler/ir_fnrep.vl:convRefuse`), in a class taking no entries
-  too. A class with a list element place is not judged: today's list storage stores a generic at
+- Where that member is not a maker's lambda (adapted at each delivery the check adapts) and its
+  creation reaches the call by sites or no creation does, the build is refused at the call, after
+  the decision (`compiler/ir_fnrep.vl:convRefuse`), whatever the member's kind and in a class
+  taking no entries too: this is step 1's signature check, run in the producer. It is the only
+  refusal of a call keyed at its own signature, so the builder writes such a call without asking
+  whether its class will take entries. A class with a list element place is not judged: today's list storage stores a generic at
   the list's written element type, not at its recorded creation's; it closes with FNREP R2c. A
   class left out of the producer (unseen, met after the walk, a creation with no closure node) and
   a member with no closure signature are not refused either; they close when those calls are
   walked. The refusal goes with [`bundle-at-creation`](bundle-at-creation.md) step 2, which
   demands the member's instance at each key.
-- A call whose callee operand's type names another `$fnsig` than the one it was built at, or has
-  no type, demands nothing; its class takes no entries. That guard is load-bearing: a hole or
+- A call whose key type (its own signature's, else its callee operand's) names another `$fnsig`
+  than the one it was built at, or has no type, demands nothing; its class takes no entries. That guard is load-bearing: a hole or
   generic member read through a place the builder types from the template has a callee type
   naming another `$fnsig`, or none, in programs that run (FNREP R4). Verifier rule 11's key check
   ([`bundle-at-creation`](bundle-at-creation.md) step 1) waits for that member's type.
@@ -165,6 +173,13 @@ calls the walk all recorded; the gaps, each removed by the step named:
   type in its unit's frame; a member created in a keyed instance whose template type is open there
   takes its own entry. The instance-signature read is staged: it closes when the producer reads the
   creation's built type, which the walk does not record yet.
+- The call's own signature is the key only where the callee's type names no one signature
+  (`callKeyedOwn`); every other call keeps the callee-typed key of
+  `compiler/emit_classify.vl:cloCallSigKey`, a co-producer, whose open-callee arm reads
+  `callOwnSigKey` and which legacy's lowering shares. Keying every call at its own signature would
+  move calls whose callee's key reads storage a type does not name (a bundle parameter's record
+  token) or a frame the builder leaves open; it closes with FNREP R4, when a callee's type is its
+  instance's.
 - `compiler/fnrep_state.vl:fnrepConvSet` keeps one entry per slot and key, the first class's: two
   classes sharing a slot at one key with sealed-different types share its unit, which is harmless
   while one key is one wasm signature.

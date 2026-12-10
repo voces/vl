@@ -231,6 +231,7 @@ import {
 } from "./symbols"
 import { monoLamTplOf, monoLamTplSlots } from "./emit_lam_tpl"
 import { fvaIsMaker } from "./check_assignable"
+import { callKeyedOwn, callOwnSigTy } from "./fnrep_call_key"
 import { monoGenericAliasFe } from "./emit_mono"
 import {
   elabFnSetTyMint,
@@ -446,6 +447,8 @@ export let vcAt: i32[] = []
 // callee operand's type as the builder typed it in the unit's own frame, else -1.
 export let vcFnsig: i32[] = []
 let vcCalleeTy: i32[] = []
+// Each value call's own signature where the builder keyed it there (`callKeyedOwn`), else -1.
+let vcKeyTy: i32[] = []
 // One row per distinct missing pair, in first-seen order.
 export let missRows: string[] = []
 let missSeen: {[string]: boolean} = Map()
@@ -567,6 +570,7 @@ export function irFnrepReset() {
   vcAt = []
   vcFnsig = []
   vcCalleeTy = []
+  vcKeyTy = []
   missRows = []
   missSeen = Map()
   sigTys = []
@@ -1708,6 +1712,8 @@ function valueCall(
     ps.push(ap)
   }
   const sg = sigOfCall(fnPos, f, id)
+  const cn = callNodeOf(f, id)
+  const fx = if fnPos >= 0 && fnPos < fnStmts.length { fnStmts[fnPos] } else { -1 }
   return callAt(
     id,
     f,
@@ -1718,6 +1724,7 @@ function valueCall(
     sg,
     fnsig,
     opTy(f, fo),
+    if cn >= 0 && callKeyedOwn(cn, fx) { callOwnSigTy(cn, fx) } else { -1 },
   )
 }
 
@@ -1733,6 +1740,7 @@ function callAt(
   sg: i32,
   fnsig: i32,
   calleeTy: i32,
+  keyTy: i32,
 ) {
   if p < 0 {
     unkeyed(today + " call callee")
@@ -1747,6 +1755,7 @@ function callAt(
   vcAt.push(callNodeOf(f, id))
   vcFnsig.push(fnsig)
   vcCalleeTy.push(calleeTy)
+  vcKeyTy.push(keyTy)
   return 0
 }
 
@@ -1774,7 +1783,18 @@ function mapFilterMoves(
   if r.hfC is OVar {
     const cbTy = opTy(f, r.hfC)
     const p = opPlace(fnPos, f, r.hfC)
-    return callAt(id, f, p, [ep], rp, "filter", sigOfFnTy(cbTy), r.hfSig, cbTy)
+    return callAt(
+      id,
+      f,
+      p,
+      [ep],
+      rp,
+      "filter",
+      sigOfFnTy(cbTy),
+      r.hfSig,
+      cbTy,
+      -1,
+    )
   }
   if r.hfFe < 0 {
     unkeyed("map callback")
@@ -5718,10 +5738,10 @@ export function irFnrepConvNote() {
       // The call's key is the `$fnsig` type the builder wrote it at; its key text names that type.
       const fs = vcFnsig[v]
       const key = keyAt[fs] ?? ""
-      // The callee's type as the builder typed its operand in the unit's own frame, a keyed
-      // instance's included, never a place's (a shared container row may join unrelated record
-      // types); a call whose type names another `$fnsig` than its own (`vcFnsig`) takes none.
-      const t0 = vcCalleeTy[v]
+      // The call's own signature where the builder keyed it there, else the callee's type as the
+      // builder typed its operand in the unit's own frame, never a place's (a shared container row
+      // may join unrelated record types); a type naming another `$fnsig` than `vcFnsig` takes none.
+      const t0 = if vcKeyTy[v] >= 0 { vcKeyTy[v] } else { vcCalleeTy[v] }
       const t = if t0 >= 0 && fnsigOfTy(t0) == fs { t0 } else { -1 }
       const ck = flipCallKey(v)
       const other = callOf[ck] ?? r
@@ -5815,10 +5835,10 @@ function convKey(c: i32, fs: i32): i64 {
   return (c as i64) * 1048576 + (fs as i64)
 }
 
-// member-at-signature step 1 as a build refusal: a call of a closure class meets a generic or hole
-// member built at another `$fnsig` with no conversion entry there, so its own entry would be called
-// at the wrong signature (D18976). A maker's lambda, adapted at each delivery the check adapts
-// (`fvaAdapt`), is not refused.
+// member-at-signature step 1 as a build refusal: a call of a closure class meets a member built at
+// another `$fnsig` with no conversion entry there, so its own entry would be called at the wrong
+// signature (D18976). A maker's lambda, adapted at each delivery the check adapts (`fvaAdapt`), is
+// not refused.
 function convRefuse(byClass: {[i32]: i32[]}, conv: {[i64]: boolean}) {
   // A class with a list element place keeps today's list storage (FNREP R2c), which stores a
   // generic at the list's written element type, not at its recorded creation's.
@@ -5839,8 +5859,7 @@ function convRefuse(byClass: {[i32]: i32[]}, conv: {[i64]: boolean}) {
       for c in byClass[r] ?? [] {
         const ms = cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(crSlot[c])))
         const u = placeUnit[crPlace[c]]
-        if ikOwnBindings(crDecl[c])
-          && !(u >= 0 && fvaIsMaker(srcDecl(memberOfSlot(u))))
+        if !(u >= 0 && fvaIsMaker(srcDecl(memberOfSlot(u))))
           && ms >= 0
           && ms != fs
           && !(conv[convKey(c, fs)] ?? false) {

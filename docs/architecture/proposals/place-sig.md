@@ -156,7 +156,7 @@ producer, because a type-fitting set beside it for effects would be a second pro
 4. Switch the readers. Built: a call through a value binds each open member that reaches it at the
    parameter types of the function type the call's callee is typed at, closed by substitution; an
    argument type stands in only for a parameter that type leaves open
-   (`compiler/check_inst_keys.vl:ikSlotArgs`, `ikKeyAtArgs`), read in the walking instance under
+   (`compiler/check_elab_cap.vl:ikSlotArgs`, `ikKeyAtArgs`), read in the walking instance under
    its composed chain, so `setOf` reads no set-call row; a built-in's callback binds at the
    receiver's element type. A type whose open parts all sit inside function sets (a record, list,
    union or nullable of sets) is closed, as a bare set is, since the elaboration instances a set's
