@@ -13254,6 +13254,31 @@ function tyAllocWalk(t: i32, fn: i32): boolean {
   }
   return false
 }
+// Whether type `t` holds a frame allocation's template type or one of its slot variables: a part
+// only a key's binding of the allocation answers.
+export function tyHoldsAllocPart(t: i32): boolean {
+  if instAllocName.length == 0 || t < 0 { return false }
+  const seen: {[i32]: boolean} = Map()
+  const todo: i32[] = [t]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < T.tys.length && !(seen[x] ?? false) {
+      seen[x] = true
+      if instAllocName.has(x) || instAllocSlotEntry.has(x) { return true }
+      tyChildrenOf(x, todo)
+    }
+  }
+  return false
+}
+
+// A node's type under a key where the elaboration closes none: `cr`, a credited read, else its
+// substituted type `t` where the key answered every allocation part template `gen` held, a
+// function value's own hole open as at the root; else -1.
+export function instKeyNodeAnswer(cr: i32, gen: i32, t: i32): i32 {
+  if cr >= 0 { return cr }
+  return if t >= 0 && tyHoldsAllocPart(gen) && !tyHoldsAllocPart(t) { t } else { -1 }
+}
+
 // By slot variable: the allocation entry whose binding answers it, and the slot it reads (0 a
 // list's element, 1 a map's key, 2 its value). A named allocation's open slot in a frame with an
 // instance per binding is solved to this variable, not the default, so each key reads it.
@@ -13286,6 +13311,25 @@ export function instCopySiteNote(c: i32, ix: i32, nm: string) {
   instCopySite.set(c, ix)
   instCopyEntry.set(c, nm)
   return 0
+}
+
+// Whether allocation entry `nm` is the copy of a read its frame holds (`$al.<read>.<node>`) outside
+// any call's argument, which that delivery types (`instDeliveryHeld`).
+export function allocEntryHeldRead(nm: string): boolean {
+  const d = nm.slice(4, nm.length).indexOf(".")
+  if nm.length <= 4 || d <= 0 { return false }
+  let ix = 0
+  let i = 4
+  while i < 4 + d {
+    const c = nm.charCodeAt(i)
+    if c < 48 || c > 57 { return false }
+    ix = ix * 10 + (c - 48)
+    i = i + 1
+  }
+  return ix < P.nodes.length
+    && !(nodeAt(ix) is Call)
+    && !instDeliveryHeld(ix)
+    && !instArgBare(ix)
 }
 
 // The binding name of call or read `ix`'s copy of frame allocation entry `nm` (`$al.<node>`).
