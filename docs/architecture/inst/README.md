@@ -569,14 +569,14 @@ instance's (legacy below); its open work list is
   retyped the node since, the read takes substitution as master's reader takes the column. A reader
   of the template's stamp or column that bypasses `nodeRepTyAt` and `nodeTyAt` (`nodeRepTyIxOf`,
   `nodeTyIxOf`, `fnInferredRetTy`) still reads the template there. A name read's narrowing there
-  is likewise its record against its binding's (`compiler/emit_elab.vl:elabNarrowByRecordIn`); a
+  is likewise its record against its binding's (`compiler/emit_elab.vl:elabNarrowByDeclIn`); a
   field read there takes the term while its type takes the record. Removed when a test decided per
   instance records its then-face as a term (`narrowedTestOf`) for the binding's reads, evaluated by
   `isThenCase` at the instance as `elabIsReadAt` is.
 - A name read the template records as unnarrowed, which a pass then minted or retyped narrower
   than its binding (a union rewrite's receiver read in mono's clone of a declared generic), is
   narrowed at an instance where its type there differs from its binding's
-  (`compiler/emit_elab.vl:elabNarrowByStoreIn`): a reader deciding from two columns what
+  (`compiler/emit_elab.vl:elabNarrowByDeclIn`): a reader deciding from two columns what
   `noteNarrowedRead` records. Removed when the pass that mints or retypes a read records its
   narrowing (`narrowedFromTySet`).
 - A field or element read whose storage the instance cannot name reads unnarrowed where its arm is
