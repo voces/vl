@@ -435,9 +435,6 @@ const y: boolean = G(5) // refused: return: expected never, got i32
 An un-annotated function returning a fresh list is the same case: each call's list takes its
 element type from that call's uses.
 
-> Status: the un-annotated maker's list has one element type for every call, so the second
-> call's `push("s")` is refused (D18098).
-
 ```vl
 function mk() { return [] }
 const p = mk()
@@ -445,7 +442,6 @@ p.push(0.5)
 const q = mk()
 q.push("s")
 print(p.length + q.length) // prints 2
-// diverges: D18098
 ```
 
 > Why: Binding at the first use would make two declarations that differ only in parameter order

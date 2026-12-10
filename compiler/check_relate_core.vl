@@ -725,6 +725,7 @@ import {
   declFirstParamIsSelf,
   fnDeclIx,
   ikGeneric,
+  ikResultAllocReset,
 } from "./check_write_scan"
 import { cexNeg, cexNotConst, cexOfLexeme, cexOk } from "./const_exact"
 import { numLexIsFloat } from "./emit_bignum"
@@ -13204,7 +13205,7 @@ export function tyHoldsAllocName(t: i32): boolean {
   }
   const hit = traMemo[t]
   if hit != null { return hit }
-  const r = tyHoldsAllocNameWalk(t)
+  const r = tyAllocWalk(t, -1)
   traMemo[t] = r
   return r
 }
@@ -13213,14 +13214,23 @@ let traMemo: {[i32]: boolean} = Map()
 let traEpoch = -1
 let traNamed = -1
 
-function tyHoldsAllocNameWalk(t: i32): boolean {
+// Whether `t` reaches a frame allocation's template type: any named one when `fn` is -1, else one
+// sited in declaration `fn`'s own frame with a slot still open (`instAllocSiteOf`).
+function tyAllocWalk(t: i32, fn: i32): boolean {
   const seen: {[i32]: boolean} = Map()
   const todo: i32[] = [t]
   while todo.length > 0 {
     const x = todo.pop() ?? -1
     if x >= 0 && x < T.tys.length && !(seen[x] ?? false) {
       seen[x] = true
-      if instAllocName.has(x) { return true }
+      if fn < 0 {
+        if instAllocName.has(x) { return true }
+      } else {
+        const fr: i32[] = [-1]
+        if instAllocSiteOf(x, fr) != "" && fr[0] == fn && instAllocSlotOpen(x) {
+          return true
+        }
+      }
       tyChildrenOf(x, todo)
     }
   }
@@ -13271,13 +13281,11 @@ export function instCopySiteNote(c: i32, ix: i32, nm: string) {
   return 0
 }
 
-// Whether allocation entry `nm` is one no call composes or delivery types: a frame's own
-// (`$al.<node>`) or the copy of a read the frame only holds (`$al.<read>.<node>`), not a copy of a
-// call it makes (`instCopyName`, `$al.<call>.<node>`) or of a read held in a call's argument.
-export function allocEntryOwn(nm: string): boolean {
-  if nm.length <= 4 { return false }
+// Whether allocation entry `nm` is the copy of a read its frame holds (`$al.<read>.<node>`) outside
+// any call's argument, which that delivery types (`instDeliveryHeld`).
+export function allocEntryHeldRead(nm: string): boolean {
   const d = nm.slice(4, nm.length).indexOf(".")
-  if d < 0 { return true }
+  if nm.length <= 4 || d <= 0 { return false }
   let ix = 0
   let i = 4
   while i < 4 + d {
@@ -13314,6 +13322,27 @@ function instAllocSiteOf(t: i32, fr: i32[]): string {
   if ix < 0 { return "" }
   fr[0] = cwEnclosingFnOf(ix)
   return instCopyName(ix, instCopyEntry.get(t) ?? "")
+}
+
+// Whether `t` reaches an allocation sited in declaration `fn`'s own frame (`instAllocSiteOf`) with
+// a slot still open: a result holding it hands each caller that allocation, which the call binds.
+export function instTyHoldsOwnAlloc(t: i32, fn: i32): boolean {
+  return fn >= 0 && t >= 0 && tyAllocWalk(t, fn)
+}
+
+// Whether a call's bindings can still close adoption destination `want` in body `fn`: it holds a
+// hole, a type variable, or an open allocation of `fn`'s own frame, which the call's copies answer.
+export function adoptDestOpen(want: i32, fn: i32): boolean {
+  return tyHasHole(want) || tyHasTyVar(want) || instTyHoldsOwnAlloc(want, fn)
+}
+
+// Whether container type `t` has a slot each key answers: a list's element, a map's key or value.
+function instAllocSlotOpen(t: i32): boolean {
+  const tt = tyAt(t)
+  if tt is TyMap {
+    return instSlotPerKey(tyKeyOf(tt)) || instSlotPerKey(tyValOf(tt))
+  }
+  return tt is TyArray && instSlotPerKey(tyElemOf(tt))
 }
 
 // Whether container node `n` is held in a call's argument through literals, fields and
@@ -13460,6 +13489,7 @@ export function tySubstOpen(t: i32): boolean {
 
 // Empties both allocation tables, for another program.
 export function instAllocTablesReset() {
+  ikResultAllocReset()
   instDelivHeld = Map()
   instDelivScanned = 0
   instDelivEdits = 0
