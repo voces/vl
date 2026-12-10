@@ -2117,6 +2117,12 @@ function psMembersSpelling(ms: i32[]): string {
 // supplier does not excuse a known member.
 function psArgMisfits() {
   setCallRefusalReset()
+  const reads: {[i32]: i32} = Map()
+  let a = 0
+  while a < psAccAt.length {
+    if !psAccWrite[a] { reads[psAccAt[a]] = a }
+    a = a + 1
+  }
   let i = 0
   while i < psCallIx.length {
     const cn = nodeAt(psCallIx[i])
@@ -2128,10 +2134,10 @@ function psArgMisfits() {
       }
       // One function is the call's own callee, which the instance's re-check judges at the
       // call's contextual argument types; a callee whose function type is written is typed and
-      // judged by that type (T9.14), so only a set's or an open callee's call is judged here.
-      const ct = nodeTyIxOf(parenPeelIx(cn.callFn))
-      const bySet = ct < 0 || fnTagSetOfTy(ct) >= 0 || tyHasTyVar(ct)
-      if ds.length > 1 && bySet && !psOneSignature(ds) {
+      // judged by that type (T9.14), so only a call the set types is judged here.
+      if ds.length > 1
+        && !psValWritten(cn.callFn, psCallPlace[i], reads)
+        && !psOneSignature(ds) {
         const pts: i32[] = []
         for a in cn.callArgs {
           pts.push(psInstTy(nodeTyIxOf(parenPeelIx(a)), psCallInst[i]))
@@ -2142,6 +2148,38 @@ function psArgMisfits() {
     i = i + 1
   }
   return 0
+}
+
+// Whether a function type is written where value `e`, at place `p`, is read (T9.14): an
+// annotated binding or parameter, an `as`, a binding of such a value, or a slot of a container a
+// declaration types (`psWrittenTy`). `reads` maps a slot read's place to its access.
+function psValWritten(e: i32, p: i32, reads: {[i32]: i32}): boolean {
+  const x = parenPeelIx(e)
+  if x < 0 || x >= P.nodes.length { return false }
+  const n = nodeAt(x)
+  if n is AsExpr { return true }
+  if n is Ident {
+    const d = identDeclOf(x)
+    const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+    if dn is Param { return dn.parType >= 0 }
+    if !(dn is LetDecl) { return false }
+    if dn.letType >= 0 { return true }
+    // A binding no later write re-points holds its initialiser's value, at its written type.
+    return cwDeclWriteValues(d).length == 0
+      && psValWritten(dn.letInit, -1, reads)
+  }
+  const obj = if n is Member { n.memObj } else if n is OptMember { n.omObj } else if n is Index { n.idxArr } else { -1 }
+  const k = if obj >= 0 { reads[p] ?? -1 } else { -1 }
+  if k < 0 { return false }
+  const r = psAccPlace[k]
+  for key in psSet[r] ?? [] {
+    if key != PS_OPAQUE_KEY
+      && !psKeyIsFn(key)
+      && (psWrittenTy[psKeyDecl(key)] ?? false) {
+      return true
+    }
+  }
+  return psValWritten(obj, r, reads)
 }
 
 // Whether functions `ds` share one closed parameter list: the instance's re-check types the call
