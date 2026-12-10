@@ -4817,7 +4817,11 @@ function collectAArrayLit(i: i32, nd: ArrayLit) {
       ensureRefElemTys(arrLitStoredElemName(i, se), rlKeyTyOf(se), se),
     )
   }
-  if arrLitIsRef(i, -1) {
+  if arrLitIsRef(i, -1) && arrLitInstRowsSplit(i) {
+    // Instances that build the literal at different element kinds each intern their own row,
+    // which each instance's emission reads by its own type (`arrLitOwnRow`).
+    for lt in elabNodeInstTys(i) { rlInternOfTy(tyArrayElemIx(tyPeelNul(lt))) }
+  } else if arrLitIsRef(i, -1) {
     const elemKind = arrLitElemKind(i, -1)
     // A ref inner list (kind 9) interns inner-first through `ensureRefElemTy`, exactly as the
     // empty-literal arm above and the annotated spelling do: the outer element's heap is the
@@ -4880,6 +4884,21 @@ function collectAArrayLit(i: i32, nd: ArrayLit) {
   // floor refuses a rep it can name (D1725). Monotone, so a redundant reservation is inert.
   for lt in elabNodeInstTys(i) { forceScalarListRep(tyArrayElemRepName(lt)) }
 }
+// Whether list literal `i`'s recorded type is open and the instances sharing it close it at
+// element types of different ref-list kinds: no frameless row serves them all.
+function arrLitInstRowsSplit(i: i32): boolean {
+  if !tyHasTyVar(nodeTyIxOf(i)) { return false }
+  let k = -1
+  for lt in elabNodeInstTys(i) {
+    const et = if lt >= 0 && !tyHasTyVar(lt) { tyArrayElemIx(tyPeelNul(lt)) } else { -1 }
+    const ek = if et >= 0 { refListElemKindOfTy(et) } else { -1 }
+    if ek < 0 { return false }
+    if k >= 0 && ek != k { return true }
+    k = ek
+  }
+  return false
+}
+
 // The inner type of annotation `annIx`'s nullable list element (`(boolean | null)[]`), or -1.
 // A union or record inner is not a niche: it boxes, or rides the record's own row.
 function annNicheNulElemInner(annIx: i32): i32 {
