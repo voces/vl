@@ -873,11 +873,11 @@ instance's (legacy below); its open work list is
   missing or open (`compiler/emit_elab.vl:elabRecOrStorage`), and the frame read routes it there
   by that entry (`compiler/emit_elab.vl:elabTyRecorded`). Removed when the declaration's template
   is its body term `readonly $E[]`, evaluated at the key (term-first). Readers of the same fact
-  that read the key alone, not its chain: `compiler/emit_elab.vl:elabParamStorageTy`,
-  `elabArgStorageTy` (a child handing the encloser's parameter on to another storage parameter is
-  refused, `convert list -> i32`), and `elabOneAt`'s entry parameters with
-  `compiler/check_elab_cap.vl:elabCapEntryParamIs`; `compiler/emit_elab.vl:elabStorageVarBinds`
-  walks the chain apart, by owning declaration. Each moves onto `elabRepBindAt`.
+  that read the key alone, not its chain: `compiler/emit_elab.vl:elabParamStorageTy`, and
+  `elabOneAt`'s entry parameters with `compiler/check_elab_cap.vl:elabCapEntryParamIs`;
+  `compiler/emit_elab.vl:elabStorageVarBinds` walks the chain apart, by owning declaration. Each
+  moves onto `elabRepBindAt`. A child handing the encloser's storage-keyed parameter on to another
+  storage parameter is refused (`convert list -> i32`).
 - A nested declaration's inferred result that reads a storage entry is closed at the parameter's
   declared type, so `elabRetOf` and the caller's re-check give the template's result, while a
   lambda's or a plain nested declaration's emitted signature gives the storage's (a builtin

@@ -871,27 +871,12 @@ export function elabKeyStorageAt(k: i32, i: i32): i32 {
 }
 
 // The storage argument `a` of a call made inside instance `from` is held at: the check's note for
-// it, or, for a read of one of the instance's own storage-keyed parameters, that storage; -1 else.
+// it, or, for a read of a storage-keyed parameter, the entry on `from`'s chain; -1 else.
 function elabArgStorageTy(a: i32, from: i32): i32 {
   const sr = recCovArgOf(a)
-  if (
-    sr >= 0
-    || from < 0
-    || from >= ekDecl.length
-    || a < 0
-    || !(nodeAt(a) is Ident)
-  ) {
-    return sr
-  }
+  if sr >= 0 || from < 0 || a < 0 || !(nodeAt(a) is Ident) { return sr }
   const d = identDeclOf(a)
-  const dn = nodeAt(ekDecl[from])
-  if !(dn is FuncDecl) { return -1 }
-  let i = 0
-  while i < dn.fnParams.length {
-    if dn.fnParams[i] == d { return elabKeyStorageAt(from, i) }
-    i = i + 1
-  }
-  return -1
+  return if d >= 0 && nodeAt(d) is Param { elabRepBindAt(d, from, -1) } else { -1 }
 }
 
 // Whether callee `decl`'s parameter `i` is a readonly list a storage `st` of another type can be
@@ -1456,7 +1441,9 @@ function elabReadsChainOf(d: i32, a: i32): boolean {
 function elabReadsRepEntry(d: i32, fd: i32, i: i32): boolean {
   const fn = if i >= 0 && fd >= 0 { nodeAt(fd) } else { null }
   if !(fn is FuncDecl) || i >= fn.fnParams.length { return false }
-  if storageVarOf(fd, i) >= 0 { return elabReadsOuter(d, storageVarName(fd, i)) }
+  if storageVarOf(fd, i) >= 0 {
+    return elabReadsOuter(d, storageVarName(fd, i))
+  }
   return fnReadsDecl(d, fn.fnParams[i], true)
 }
 
@@ -4635,14 +4622,12 @@ function elabDemandName(k: i32): string {
 // key's, and a keyed call's under a storage-keyed ancestor as its caller's instance recorded it,
 // whose inferred result is closed at the parameter's declared type until the term-first template.
 function elabDemandedAgree() {
-  for ck in elabDemanded.keys() {
-    elabResultAgree(ck, elabDemanded[ck] ?? -1)
-  }
+  for ck in elabDemanded.keys() { elabResultAgree(ck, elabDemanded[ck] ?? -1) }
   for c, ks in elabCallKeys {
     let j = 0
     while j + 1 < ks.length {
       if ks[j] >= 0 && elabUnderStorageKey(ks[j + 1]) {
-        elabResultAgree(ks[j + 1], elabCallRecAt(c, ks[j]))
+        elabResultAgree(ks[j + 1], elabNodeTyRecAt(c, ks[j]))
       }
       j = j + 2
     }
@@ -4674,17 +4659,6 @@ function elabResultAgree(ck: i32, a: i32) {
     )
   }
   return 0
-}
-
-// The type instance `k`'s walk recorded for call `c`, or -1.
-function elabCallRecAt(c: i32, k: i32): i32 {
-  const ps = elabNodeTys[c] ?? []
-  let i = 0
-  while i + 1 < ps.length {
-    if ps[i] == k { return ps[i + 1] }
-    i = i + 2
-  }
-  return -1
 }
 
 // Walks key `k`, with `k` the key every hole row its walk banks records. An instance nested in
@@ -20437,15 +20411,10 @@ export function elabRepBindingOf(k: i32, d: i32): i32 {
   }
   const dn = nodeAt(ekDecl[k])
   if !(dn is FuncDecl) { return -1 }
-  const names = ekNames[k]
-  const tys = ekTys[k]
   let i = 0
-  while i < names.length && i < tys.length {
-    const rp = elabRepEntryParam(names[i])
-    if rp >= 0
-      && rp < dn.fnParams.length
-      && (dn.fnParams[rp] == d || dn.fnParams[rp] == nodeSrcOf(d)) {
-      return tys[i]
+  while i < dn.fnParams.length {
+    if dn.fnParams[i] == d || dn.fnParams[i] == nodeSrcOf(d) {
+      return elabKeyStorageAt(k, i)
     }
     i = i + 1
   }
