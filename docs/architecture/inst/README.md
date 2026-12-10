@@ -873,11 +873,15 @@ instance's (legacy below); its open work list is
   term `readonly $E[]`, evaluated at the key (term-first).
 - Legacy (master): the elaboration re-checks each instance's body and the reader prefers its
   record (`compiler/emit_elab.vl:elabNodeTy`) where it is closed at k, the template's term at k
-  where it is open, and the checked type substituted where k recorded nothing; removed by INST
+  where it is open, and the checked type substituted where k recorded nothing or the emitter retyped the node since;
+  removed by INST
   I3, whose reader is on the integration branch. Mono's reader (`elabInstNodeTy`) still
-  substitutes an open record. The plan's read-time reads outside its build (`eplBoundOf`,
-  `eplArgTy`, `eplFrameResult`, `eplHolderTy` and their neighbours) still read the node at the
-  key; removed when they read template types under the key's binding. A literal's width is the template's under substitution, a derived hole
+  substitutes an open record; removed when mono reads `elabNodeTy` (or the term) and
+  `elabInstNodeTy` is deleted. The plan's read-time reads (`eplBoundOf`, `eplArgTy`,
+  `eplFrameResult`, `eplHolderTy`, and from `eplRebuildLeaf` `eplFrameMember`, `eplUnderFrame`,
+  `eplAnyFrameInst`) still read the node at the key, so a term evaluated through `eplValueTy`
+  can re-enter itself there: `eplBoundOf`'s memo cuts that path, and the others have none.
+  Removed when they read template types under the key's binding, as the build does. A literal's width is the template's under substitution, a derived hole
   (`HD_LITW`) or its default ([`hole-infer`](../hole-infer/README.md) names the positions); the
   record reads it only in a declaration holding a test decided per instance (below) and where
   its `HD_LITW` derives from an arrowless member call's result, whose base `elabRetHoleRecGate` walks (removed with
