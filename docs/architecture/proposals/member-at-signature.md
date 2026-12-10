@@ -145,7 +145,8 @@ calls the walk all recorded; the gaps, each removed by the step named:
 - A member with no entry at a key (its own type not assignable to the key's, or a lifted member
   or one with no closure signature of its own) stores its own entry there, and a call at that
   key meets its own signature.
-- Where that member is a generic or hole function, not a maker's lambda (adapted at each
+- Where that member is a generic or hole function whose creating slot's instance signature is not
+  read (above), not a maker's lambda (adapted at each
   delivery the check adapts), and its creation reaches the call by sites or no creation does, the
   build is refused at the call (`compiler/ir_fnrep.vl:convRefuse`), in a class taking no entries
   too. A class with a list element place is not judged: today's list storage stores a generic at
@@ -159,9 +160,11 @@ calls the walk all recorded; the gaps, each removed by the step named:
   generic member read through a place the builder types from the template has a callee type
   naming another `$fnsig`, or none, in programs that run (FNREP R4). Verifier rule 11's key check
   ([`bundle-at-creation`](bundle-at-creation.md) step 1) waits for that member's type.
-- A member's own type is read from its declaration node in its unit's frame, not from the type the
-  builder built its creation at; a member created in a keyed instance whose template type is open
-  there takes its own entry. It closes when the producer reads the creation's built type.
+- A member's own type is its creating slot's instance signature (`elabKeySig`) where the slot is an
+  instance of the member's declaration whose signature its closure key names, else its declaration's
+  type in its unit's frame; a member created in a keyed instance whose template type is open there
+  takes its own entry. The instance-signature read is staged: it closes when the producer reads the
+  creation's built type, which the walk does not record yet.
 - `compiler/fnrep_state.vl:fnrepConvSet` keeps one entry per slot and key, the first class's: two
   classes sharing a slot at one key with sealed-different types share its unit, which is harmless
   while one key is one wasm signature.
@@ -181,5 +184,5 @@ calls the walk all recorded; the gaps, each removed by the step named:
   holds a Direct or Tag class this producer serves; its holds for a declined unit and a declined
   caller compute the facts `unseenCallClasses` gives, and read it when the holds go (FNREP R4).
 - A member that is a generic or hole function is reached at the call's signature through its
-  instance, whose own type the demand reads from the template; it demands nothing until the
-  instance's type is read (FNREP R4).
+  instance; the demand reads its own type from the template unless its creating slot is an instance
+  of it, and demands nothing until the instance's type is read (FNREP R4).
