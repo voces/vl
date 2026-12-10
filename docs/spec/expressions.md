@@ -704,6 +704,19 @@ function g(a: i32): i32 {
 > Zig's `try` does, with no separate exception mechanism. A numeric miss propagates `null` from the
 > same place, so one spelling covers both.
 
+A cast's target must be an arm its operand is known to be in, as an `is` target must
+([narrowing.md §N2.2](narrowing.md#n2-2)): over `A | C`, `as? B` where an `A` may hold a `B` only
+through its fields' values is refused, in all three forms.
+
+```vl
+type A = { n: i32 | string }
+type B = { n: string }
+type C = { m: i32 }
+function g(u: A | C): B | null {
+  return u as? B // refused: `as? B` over A | C: B is not an arm of A | C
+}
+```
+
 <a id="e8-7"></a>**E8.7** `as` takes a number, a `boolean` ([E8.5](#e8-5)), a union ([E8.6](#e8-6)) or a type parameter
 ([E8.2](#e8-2)); any other operand is refused.
 

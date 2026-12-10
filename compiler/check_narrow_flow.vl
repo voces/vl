@@ -119,11 +119,7 @@ import {
   tailValueLeaves,
   unwrapParen,
 } from "./ast"
-import {
-  recPartFitArm,
-  resolveAnnot,
-  resolveHoleLinks,
-} from "./check_annot_resolve"
+import { resolveAnnot, resolveHoleLinks } from "./check_annot_resolve"
 import {
   asgOpenElemRow,
   asgRhsBuiltAtPlace,
@@ -529,6 +525,7 @@ import {
 import {
   TT_COVERED,
   TT_NONE,
+  TT_PARTLY,
   assignable,
   elseFaceEmpty,
   instAllocCopies,
@@ -537,6 +534,7 @@ import {
   instAllocPerBinding,
   instAllocSlotEntry,
   instAllocSlotFor,
+  isArmSetFit,
   joinArmLit,
   joinArmTys,
   joinTys,
@@ -5841,19 +5839,46 @@ export function isThenFaceTy(cur: i32, t: i32): i32 {
 }
 
 // The type `x is t0` narrows an `x` of type `cur` to, past the open-member and never cases: the
-// one member a record test passes by its fields' values, a float holding integer literals, the
-// tested type where the value takes its storage; `cur` without `null` where it keeps the binding
-// and `cur` where the test narrows nothing.
+// one member a record test passes by its fields' values (`pinPartFitArm`), a float holding integer
+// literals, the tested type where the value takes its storage; `cur`
+// without `null` where it keeps the binding and `cur` where the test narrows nothing.
 function isThenFaceCore(cur: i32, t0: i32): i32 {
-  const part = recPartFitArm(cur, t0)
+  const part = pinPartFitArm(cur, t0)
   if part >= 0 { return part }
   const fh = floatIntLitHolders(cur, t0)
   if fh >= 0 { return fh }
   return isThenFaceOf(cur, t0, isTestMeetOf(cur, t0))
 }
 
-// `isThenFaceCore` past the part-fit and float-holder cases, the test's meet `meet` (-1 for none)
-// given, so a caller that already asked for it asks once.
+// The one record member of a pinned union `objTy` that record `chkTy` partly fits, by its fields'
+// values, where every other member is `null` or never fits; else -1. Only a test over a hole or a
+// type parameter reaches it, which N2.2 refuses and the instance does not yet (D19099).
+function pinPartFitArm(objTy: i32, chkTy: i32): i32 {
+  if objTy < 0 || chkTy < 0 || tyHasTyVar(objTy) || tyHasTyVar(chkTy) {
+    return -1
+  }
+  if !(tyAt(chkTy) is TyObj) { return -1 }
+  const ot = tyAt(objTy)
+  if !(ot is TyUnion || ot is TyNullable) { return -1 }
+  const ms: i32[] = []
+  flattenVariantsInto(objTy, ms)
+  let arm = -1
+  for m in ms {
+    if m == TY_NULL { continue }
+    if !(tyAt(m) is TyObj) { return -1 }
+    const f = tyTestMemberFit(m, chkTy)
+    if f == TT_PARTLY && isArmSetFit(chkTy, m) == TT_PARTLY {
+      if arm >= 0 { return -1 }
+      arm = m
+    } else if f != TT_NONE {
+      return -1
+    }
+  }
+  return arm
+}
+
+// `isThenFaceCore` past the float-holder case, the test's meet `meet` (-1 for none) given, so a
+// caller that already asked for it asks once.
 function isThenFaceOf(cur: i32, t0: i32, meet: i32): i32 {
   const t = if meet >= 0 { meet } else { t0 }
   if meet < 0 && tyUnionCovers(t, cur) { return cur }
@@ -6271,9 +6296,9 @@ export function isThenCase(
   // A record test on a hole is decided per instance: the face is derived and answered at each pin
   // as the concrete test answers it (`recTestFaceOnHole`).
   if recTestOnHole(isPl, cur, test) { return IST_HOLE_REC }
-  // A record test only one union member may pass by its fields' values narrows to that member,
-  // the arm its minted check unboxes (`recPartFitBuild`, D4089).
-  const partArm = recPartFitArm(cur, test)
+  // A record test one member of a pinned union may pass by its fields' values narrows to that
+  // member (`pinPartFitArm`); the check refuses it where the operand is annotated (N2.2).
+  const partArm = pinPartFitArm(cur, test)
   if partArm >= 0 {
     isThenTy = partArm
     return IST_PART
@@ -6359,15 +6384,15 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
         return 0
       }
       if c == IST_OPEN_PIN { noteNarPin(chk, isThenOpen) }
+      if c == IST_PART {
+        recFieldReadFacts(isPl, isThenTy, chk, places, tys, false)
+      }
       if isThenTy >= 0 {
         pushNarrowFact(isPl, isThenTy, places, tys)
         // A list-union rewrite's arm reads are typed per arm by its override, not by this test.
         if !inferQuiet && !elabCapLive() && c != IST_LU {
           isTestLiveNote(placeOf(isPl), isThenTy, condIx)
         }
-      }
-      if c == IST_PART {
-        recFieldReadFacts(isPl, isThenTy, chk, places, tys, false)
       }
       if c == IST_ACROSS {
         if recIsFitsAcrossTags(isCur, chk) {

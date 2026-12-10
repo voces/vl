@@ -15,6 +15,10 @@ own-tag boxes all read it. For a pattern of any kind, a member of the same struc
 pattern delivers to but that does not deliver to the pattern (a read-only view of it, T6.2)
 narrows to itself, never to the pattern.
 
+**Invariant (known arm).** A pattern must be an arm the operand is known to be in (N2.2, E8.6):
+where it names no member of the operand's type, a record member in its set only by a field test,
+or narrower than a record pattern, refuses `is`, `as` and `match` at check, over a closed operand.
+
 **Invariant (brands).** For every operand member and tested type whose nominal brands differ at a
 position both share, `x is T` answers false for that member, at an instance as where written
 (T10.2).
@@ -48,10 +52,12 @@ value that crosses a brand through `is` at an instance, where the written-out te
     `compiler/check_fit_rules.vl:recIsFitsAcrossTags`); for a pattern of any kind `tyTestMeet` keeps
     a read-only view as itself (`compiler/check_relate_core.vl:tyReadViewOf`, `tyReadViewMeet`),
     which `tyTestMemberFit` grades covered;
-  - `as` (`compiler/check_operators.vl:castRecordFitAt`);
+  - the known-arm refusal (`compiler/check_operators.vl:knownArmRefused`), read by `is`, `as` and a
+    `match` pattern;
+  - `as` of a contained record (`compiler/check_operators.vl:castRecordFitAt`);
   - the field test for an arm in the set by its literal fields
-    (`compiler/check_annot_resolve.vl:recFieldFitBuild`, `compiler/check_annot_resolve.vl:recPartFitArm`,
-    `compiler/check_fit_rules.vl:recFitNarrowedFields`);
+    (`compiler/check_fit_rules.vl:recFitNarrowedFields`, and over an open operand's pin
+    `compiler/check_narrow_flow.vl:pinPartFitArm`);
   - the never-true refusal and the vacuity notes (`compiler/check_relate_core.vl:tyTestApart`),
     true where any member of the pattern may fit (T3.4, `tyTestMayFit`);
   - a tested union mixing a record with another kind, split into one test per kind
@@ -137,13 +143,13 @@ the same rows. A template and each instance over a box answer alike.
   set "no", covered or not, because the list readers (`listIsFitsAcrossRecs`, `tysShareValue`, the
   list lowering) test the element's field-name set; it moves to the set when they do;
 - a union holding the one arm a field test admits beside covered arms has no tested-members
-  answer (`tyTestMeet` and `recPartFitArm` decline the mix), so `match A` over it is refused at
+  answer (`tyTestMeet` and `pinPartFitArm` decline the mix), so `match A` over it is refused at
   check, `as A` is refused, and a hole instance reading one of `A`'s fields there is refused at
   emit; its `is A` runs by the tag test above;
-- the minted field test (`recPartFitBuild`, and `as`'s `castPartFitAt`) takes only an arm of
-  `A`'s own field-name set: over an arm of another one, `is A` runs by the emitter's set test
-  where the box holds a row of `A`'s set, whether or not `A` has a row, and is refused at emit
-  where it holds none, and `match A` and `as A` are refused;
+- the known-arm refusal reads the operand at the template, so over a hole or a type parameter
+  `is A` is not refused at an instance whose operand holds a member in `A` only by a field test
+  (D19099), and answers by that test, narrowing through `pinPartFitArm` (the pin's then-face and
+  `isThenCase`'s `IST_PART`); both go when the instance refuses;
 - a tested union mixing a record with another kind is split only at a closed operand's check: a
   hole operand still reaches the variant rung, which takes only all-record tests
   (`testedRecordMembers`), and the arm's narrowing to the mixed pattern is not read through the set
