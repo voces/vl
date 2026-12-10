@@ -1123,7 +1123,9 @@ print(sum(v)) // refused: `i32 | f64` is a union of the bound's members; the bou
 the returns of one function with no written return type would have: the join, by
 [types.md §T3.6](types.md#t3-6) for numbers and [expressions.md §E13.2](expressions.md#e13-2) for
 the rest, of each function's result at the call's argument types. The functions are every one that
-may reach the called value by any write or delivery in the module, wherever it is written: a write
+may reach the called value by any write or delivery in the module ([modules.md §M7.1](modules.md#m7-1):
+a write from an importer is checked against the set the exporter's module gives, and never widens
+it), wherever it is written: a write
 after the call counts, and a write through a list, record or map counts for every container that
 value may name, so the set does not depend on the order the program is written in. The set may
 hold a function that never runs at that call: it widens the call's type, and if it cannot take the
@@ -1162,21 +1164,28 @@ the set after the call, so counting later writes cannot be undone without refusi
 rule accepts. Counting a write through every container a value may name refuses some programs
 whose extra function never runs at the call, as the second and third examples are; a more precise
 set would accept them, but it would also narrow the type of calls in programs accepted today.
+A function counted but never run still costs at run time: the call dispatches over every function
+in the set and returns their join.
 
 > Status: a function written into the set after the call, whose result is wider than the call's
 > type from the functions before it, is refused at the call ("write the lambda before this call",
 > D18931). A write through a binding re-pointed at the list after it is not counted: after
-> `gs = fs; gs[0] = dbl`, a call through `fs` at its first element still runs `inc` (D18859).
+> `gs = fs; gs[0] = dbl`, a call through `fs` at its first element still runs `inc` (D18859). A
+> call through such a set inside an instanced function body is not refused:
+> `function useIt(fs) { return fs[0](4, 5) }` over the third example's `ws` prints 4 (D19091). An
+> importer's write into an exported list widens nothing and is not refused, and the exporter's call
+> traps (D19092).
 
 > Why: A call's type is part of what the program means, so it is decided at check from the
 > functions that may run there, not from the declarations that happen to fit its type, which an
 > unrelated function could change, and not from the order the program writes them in, which would
-> make moving a line change whether a program compiles (the coordinator ruled this order-free
-> reading, 2026-12-07). Counting a write through any alias of a
+> make moving a line change whether a program compiles. Counting a write through any alias of a
 > container makes the set order-free; the price is precision where a binding is re-pointed after a
-> write, never a function left out. TypeScript types a call through a union of function types at
-> the union of their results, but from the declared type; no reference language widens a call's
-> type by a write that comes after it, so VL alone does, to keep the set order-free.
+> write, never a function left out. Crystal types an instance variable at the union of every
+> assignment to it wherever written, and a call on a union at the union of its members' results,
+> refusing one a member cannot take; VL does the same for the functions a value may hold.
+> TypeScript types a call through a union of function types at the union of their results too, but
+> from the written type.
 
 ## <a id="t10"></a>T10. Aliases and nominal types
 
