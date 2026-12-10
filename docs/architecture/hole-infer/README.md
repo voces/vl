@@ -202,7 +202,9 @@ still answer part of a hole's type.
   a nested lambda beside an enclosing lambda's parameter, a literal beside the parameter of a lambda
   no instance keys (one stored uncalled, or a callback a method types), which gets its default back
   once the elaboration settles (`compiler/hole_lit_defaults.vl:elabUnkeyedLitDefaults`; removed by
-  INST I3, when every lowered lambda has a key, a callback a method types included). A literal
+  INST I3, when every lowered lambda has a key, a callback a method types included), and a literal
+  beside a call's result minted with an argument arrow
+  or anything derived from it, whose width the arrow facts decide (L2's arrow bound). A literal
   binding (`let t = 0`) is the literal variable of
   [the L2 design](../../internals/l2-inferred-interfaces-design.md) §3.3, not a derived hole.
 - A valued `if` or `match` whose one non-literal value arm is typed an inference hole of the body
