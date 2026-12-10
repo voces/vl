@@ -384,10 +384,12 @@ diagnostics, reported under the gate its re-check's are.
     slot of a receiver typed as a hole it records the slot's derivation off that hole, a list's
     `HD_ELEM` and a map's key and value `HD_ITER1`/`HD_ITER2` (`recordMapSlotCtxTy`), because the
     hole's demanded map is pinned in place to the template's first write and is no term. A
-    record or list literal delivered at a hole records each field value at the hole's `HD_FLD`
-    and each element at its `HD_ELEM`, to any depth (`litLeavesCtxAtHole`), and a hole callee's
-    argument records its `HD_PARAM`, so a leaf is boxed where an instance closes the hole to a
-    record or list of unions.
+    record or list literal delivered at a hole records its adoption at the hole (an `ADOPT_HOLE`
+    term, which an instance evaluates by the delivery's fit rule, so a literal that does not fit
+    the closed destination keeps its own type), each field value at the hole's `HD_FLD` and each
+    element at its `HD_ELEM`, to any depth (`litLeavesCtxAtHole`), and a hole callee's argument
+    records its `HD_PARAM`; so one closed term at an instance decides both a literal's rep and its
+    leaves' boxes, however deep it is held in other literals (a join is the gap below).
 - **Readers** (consume it):
   - `compiler/check_write_scan.vl:ikOwnBindings` (a type parameter, an un-annotated parameter or
     `ikResultAlloc`): `ikGeneric`, `ikSharesEncloser`, `ikUnbound`, `ikBindsNothing`,
@@ -510,11 +512,12 @@ instance's (legacy below); its open work list is
   the template (`compiler/check_assignable.vl:assignableExpr`), and writes made where stamps do
   not stand at the template (`stampsStand`). Removed by recording each such destination as a term
   unconditionally where stamps stand, as the store sites do.
-- A field value or element of a literal delivered at a hole records the hole's `HD_FLD` or
-  `HD_ELEM` (`litLeavesCtxAtHole`), which assumes the literal is built at the hole. A literal held
-  below the delivered one, a record stored by `.push` and a list stored by `.set` are built at
-  their own type, so the leaf's box disagrees with its holder's layout. Removed by recording each
-  nested literal's adoption at its derived destination, so its rep is the same term.
+- A value `if`, `match` or block delivered at a hole adopts only the literals it ends in
+  (`litLeavesCtxAtHole`), not the join, so the join is built at its own type while its arms are
+  built at the destination the hole closes to. Recording the delivered join's adoption at the hole
+  does not close it: the join's conversion at the instance is the gap, not its term. Removed when
+  a join delivered at a hole is built at the destination as a literal arm's join is at a closed
+  one.
 - `instBoxDeliveriesAt` has the key but no frame, so a join term there reads `elabNodeTy`,
   not `elabNodeTyAt`, and an argument's parameter is not read. Removed when arm-lead runs per
   emitted frame.
@@ -554,6 +557,10 @@ instance's (legacy below); its open work list is
     delivery) is replayed by `recordRepTyAdopt`'s arm choice, not the delivery's own; they agree
     only because the delivery's fit term follows it. Removed when the union deliveries are an entry
     of their own, or record no term.
+  - A literal delivered at a hole carries two terms, the delivery's `ADOPT_FIT` and its
+    `ADOPT_HOLE`, and the later one's stamps stand; the hole's is recorded after the fit term.
+    Removed when the delivery's own term records its destination node (the hole), so one term
+    remains.
   - `litRepTyOneClosed` reads the keys of the literal's innermost instanced function, not every key
     whose evaluation holds it, so a literal of a nested function an outer key's walk reaches is
     not asked there. Removed when the evaluation indexes the keys it stamps each node at.
