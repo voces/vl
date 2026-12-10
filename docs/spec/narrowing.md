@@ -213,6 +213,25 @@ the `dead-test` warning ([expressions.md §E3.1](expressions.md#e3-1)).
 > Why: `x is L` reads as `x == L` with narrowing, and one spelling that narrows beside one that
 > does not would be a trap.
 
+Over a number, `x is L` for a set of integer literals compares by value, each literal at `x`'s
+width. A member of the set's own base narrows to the literals that fit; a float, or an integer
+of the other width, keeps its own type where the test holds, since its value is not of the set's
+type.
+
+```vl
+type L = 1 | 2
+function f(x: i64 | null) {
+  if x is L {
+    const y: i64 = x
+    print(y)
+  }
+}
+f(2) // prints 2
+```
+
+> Why: The test asks for the value, which a number of any width can equal; the narrowed type must
+> still describe the value held, and an `i64` or an `f64` holding `2` is not an `i32` literal.
+
 <a id="n2-4"></a>**N2.4** A compare of a record's literal-typed field with a literal, `c.kind == "m"`, narrows
 `c` to the members of its union whose field can hold that literal, and where it fails, to the
 members whose field can hold another value.
