@@ -235,8 +235,9 @@ diagnostics, reported under the gate its re-check's are.
     linked by `compiler/check_calls.vl:lambdaHoleDstLink`) binds what that instance closes the
     destination's parameter to, where it closes to a function type; elsewhere the lambda's own
     call demands key it (gap below). An allocation entry the enclosing instance binds alike is
-    that instance's frame's, not the key's own row, so a lambda under one instance is one key
-    whichever demand minted it.
+    that instance's frame's, not the key's own row, so a declaration nested in one instance is
+    keyed once for that allocation, whichever demand minted it; an entry bound otherwise stays
+    in the key, a disagreement kept, not hidden.
   - `compiler/inst_call_reach.vl:instCallReachAt`: the instances a call reaches from a frame's key, one
     per declaration where they bind alike, read from four recorded sources: a call by name's keyed
     callee (`elabCallInstFrom`, from `elabCallKeys`); a tagged set's arms' recorded instances; the
@@ -448,6 +449,12 @@ instance's (legacy below); its open work list is
   (`compiler/check_narrow_flow.vl:refuseSlotElemMaps`): the lambda is keyed at the root, not under
   each key that solves the list, so it would be built at a default. Removed by INST I3 with the
   lambda keying below, which keys it under its enclosing instance.
+- `compiler/emit_elab.vl:elabCanon` admits every allocation entry a demand carries, not only those
+  the declaration's frame or a frame nested in it allocates (`allocEntryIn`): a lambda keyed off
+  its encloser's chain (a builtin callback's, gap below) carries the enclosing allocation only in
+  its own row. `compiler/check_relate_core.vl:linkedRowsAt` drops such an entry where the parent
+  binds it alike. Removed with that gap's lambda keying, after which `allocEntryIn` alone admits
+  an entry and the drop is deleted.
 - A list callback lambda over a function's allocation returned through a function handed as a
   value (`[app(ret, h)].filter((o) => o[0] == o[0])`, and `.some` and `.find`) is refused at
   check: the lambda's result is not inferred (`cannot infer a return type`), where the emitter
