@@ -318,8 +318,6 @@ import {
   elabCalleeTargets,
   elabCapApartLet,
   elabCapBegin,
-  elabCapBox,
-  elabCapCtx,
   elabCapDeadDiags,
   elabCapDeadDiagsSet,
   elabCapDeadIx,
@@ -331,7 +329,6 @@ import {
   elabCapKeySet,
   elabCapNumPair,
   elabCapRep,
-  elabCapRepUnion,
   elabCapTy,
   elabCbD,
   elabCbN,
@@ -466,7 +463,6 @@ import {
   nodeCtxTyIxOf,
   nodeRepTyIx,
   nodeRepTyIxOf,
-  nodeRepUnionIx,
   nodeStampTy,
   recCopyTyOf,
 } from "./check_core_state"
@@ -633,14 +629,6 @@ let elabTyRowCol: boolean[] = []
 let elabRowNegs = false
 // Literal → [key, type, ...]: the type each instance's elaboration stamped it to be built at.
 let elabNodeReps: {[i32]: i32[]} = Map()
-// Literal → [key, union, ...]: the union each instance's elaboration adopted it into an arm of.
-let elabNodeRepUnions: {[i32]: i32[]} = Map()
-
-// Node → (instance key, the destination type it is delivered at there) pairs.
-let elabNodeCtxs: {[i32]: i32[]} = Map()
-
-// Node → (instance key, union) pairs, from `elabCapBox`.
-let elabNodeBoxs: {[i32]: i32[]} = Map()
 // Delivered node → [key, numeric pair, ...], from `elabCapNumPair`.
 let elabNodeNumPairs: {[i32]: i32[]} = Map()
 // `is` test or pattern → [key, tested type, ...] and [key, pattern type, ...]: each instance's
@@ -4821,24 +4809,6 @@ function elabOneAt(k: i32) {
     rs.push(k)
     rs.push(rt)
     elabNodeReps[ix] = rs
-  }
-  for ix in elabCapCtx.keys() {
-    const cs = elabNodeCtxs[ix] ?? []
-    cs.push(k)
-    cs.push(elabCapCtx[ix] ?? -1)
-    elabNodeCtxs[ix] = cs
-  }
-  for ix in elabCapBox.keys() {
-    const bs = elabNodeBoxs[ix] ?? []
-    bs.push(k)
-    bs.push(elabCapBox[ix] ?? -1)
-    elabNodeBoxs[ix] = bs
-  }
-  for ix in elabCapRepUnion.keys() {
-    const us = elabNodeRepUnions[ix] ?? []
-    us.push(k)
-    us.push(elabCapRepUnion[ix] ?? -1)
-    elabNodeRepUnions[ix] = us
   }
   for ix in elabCapNumPair.keys() {
     const ps = elabNodeNumPairs[ix] ?? []
@@ -10452,7 +10422,7 @@ function elabHolderWritesAgree(h: i32, from: i32, rec: i32[]): boolean {
 
 // The function declaration whose body holds node `x`; -1 at the top level, -2 where the parent
 // table does not reach `x`, as for a node minted after the index's build.
-function elabEnclosingFn(x: i32): i32 {
+export function elabEnclosingFn(x: i32): i32 {
   if x < 0 || !cwIxReadCovered(x) { return -2 }
   let cur = cwIxParent[x]
   let guard = 0
@@ -13412,9 +13382,6 @@ export function elabRun() {
   elabWalkReadRows = Map()
   elabSlotTys = Map()
   elabHandBackMemo = Map()
-  elabNodeRepUnions = Map()
-  elabNodeCtxs = Map()
-  elabNodeBoxs = Map()
   elabNodeNumPairs = Map()
   elabNodeIsTys = Map()
   elabNodeIsPats = Map()
@@ -21289,38 +21256,6 @@ function elabIsSelfCall(v: i32, fd: i32): boolean {
   return cd >= 0 && (cd == fd || elabSrcDecl(cd) == elabSrcDecl(fd))
 }
 
-// The type emitted function `fnIx`'s instance elaboration stamped node `ix` with, or -1.
-// The destination type node `ix` is delivered at in emitted function `fnIx`'s instance, or -1.
-export function elabNodeCtxAt(ix: i32, fnIx: i32): i32 {
-  if ix < 0 || !elabBankHolds(elabNodeCtxs, ix) { return -1 }
-  return elabPairIn(elabNodeCtxs, ix, elabKeyAt(fnIx))
-}
-
-// Every instance's box delivery as triples onto `out`: the node, the union it is boxed into
-// closed at that instance's key where it names the instance's type parameters (as
-// `boxRecordTyAt` reads it), and the node's own type in that instance (-1 where it banks none).
-export function elabBoxDeliveriesInto(out: i32[]) {
-  for ix in elabNodeBoxs.keys() {
-    const bs = elabNodeBoxs[ix] ?? []
-    let i = 0
-    while i + 1 < bs.length {
-      const u = bs[i + 1]
-      const c = if tyHasTyVar(u) { elabSubstClosed(u, bs[i]) } else { u }
-      out.push(ix)
-      out.push(if c >= 0 { c } else { u })
-      out.push(elabPairIn(elabNodeTys, ix, bs[i]))
-      i = i + 2
-    }
-  }
-  return 0
-}
-
-// The union node `ix` is delivered into in emitted function `fnIx`'s instance, or -1.
-export function elabNodeBoxAt(ix: i32, fnIx: i32): i32 {
-  if ix < 0 || !elabBankHolds(elabNodeBoxs, ix) { return -1 }
-  return elabPairIn(elabNodeBoxs, ix, elabKeyAt(fnIx))
-}
-
 // The type `is` test or `match` pattern `ix` tests at instance `k`, or -1 where that instance's
 // elaboration did not check it.
 export function elabIsTyIn(ix: i32, k: i32): i32 {
@@ -21338,20 +21273,6 @@ export function elabIsPatTyIn(ix: i32, k: i32): i32 {
 export function elabNodeRepAt(ix: i32, fnIx: i32): i32 {
   if ix < 0 { return -1 }
   return elabPairIn(elabNodeReps, ix, elabKeyAt(fnIx))
-}
-
-// The union whose arm literal `ix` (or its copy source) is adopted into in emitted function
-// `fnIx`'s instance: that elaboration's record where it stamped the literal, else the checker's;
-// -1 where no adoption went through a union.
-export function litRepUnionAt(ix: i32, fnIx: i32): i32 {
-  if ix < 0 { return -1 }
-  const k = elabKeyAt(fnIx)
-  if elabPairIn(elabNodeReps, ix, k) >= 0 {
-    return elabPairIn(elabNodeRepUnions, ix, k)
-  }
-  const src = nodeSrcOf(ix)
-  const at = if nodeStampTy(ix) >= 0 { ix } else { src }
-  return nodeRepUnionIx[at] ?? (-1)
 }
 
 // The one closed type literal `ix` (or its copy source) is stamped at across the elaborated
