@@ -10376,8 +10376,8 @@ function holeGenArgRetAt(decl: i32, ats: i32[]): i32 {
 
 // The result of generic function type `f`, bound to a hole, at hole call `c`'s own arguments
 // under the call's bindings, so two calls at different types each read their own (D6521); -1
-// when `f` is no open signature of a declared generic or hole function, `c` is no call of it, or
-// an argument or the result stays open beyond the binding's allocation copies.
+// when `f` is no open signature of a declared generic, `c` is no call of it, or an argument or the
+// result stays open; a hole function's signature answers only a result open on allocation copies.
 function holeCallRetAt(
   f: i32,
   c: i32,
@@ -10388,17 +10388,45 @@ function holeCallRetAt(
   if f < 0 || f >= T.tys.length { return -1 }
   const ft = tyAt(f)
   if !(ft is TyFunc) || !tyHasTyVar(ft.fnRet) { return -1 }
-  if !tyIsForeignGenericSig(f) && !tyIsHoleGenericSig(f) { return -1 }
+  const declared = tyIsForeignGenericSig(f)
+  if !declared && !tyIsHoleGenericSig(f) { return -1 }
   const gNames: string[] = []
   const gTys: i32[] = []
   if !holeCallBindsAt(ft, c, shape, -1, bNames, bTys, gNames, gTys) {
     return -1
   }
   const r = substTyDeep(ft.fnRet, gNames, gTys)
-  if r < 0 || (tyHasTyVar(r) && !tyOpenOnlyInAllocs(r, bNames, bTys)) {
-    return -1
+  if r < 0 { return -1 }
+  // A hole function's signature answers only a result open on the binding's allocation copies,
+  // which the binding's own solve pins; any other result is the set's members' to give.
+  if !declared {
+    return if tyHoldsAllocOf(r, bNames, bTys)
+      && (!tyHasTyVar(r) || tyOpenOnlyInAllocs(r, bNames, bTys)) { r } else { -1 }
   }
-  return r
+  return if tyHasTyVar(r) { -1 } else { r }
+}
+
+// Whether `t` is or holds the type an allocation entry (`$al.`) of binding `bNames`/`bTys` binds.
+function tyHoldsAllocOf(t: i32, bNames: string[], bTys: i32[]): boolean {
+  const ts: i32[] = []
+  tyNodesReached(t, ts)
+  for nm, i in bNames {
+    if allocEntryName(nm) && i32ListHas(ts, bTys[i]) { return true }
+  }
+  return false
+}
+
+// Appends to `out` each type `t` is or holds.
+function tyNodesReached(t: i32, out: i32[]) {
+  const todo: i32[] = [t]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < T.tys.length && !i32ListHas(out, x) {
+      out.push(x)
+      tyChildrenOf(x, todo)
+    }
+  }
+  return 0
 }
 
 // Whether every type variable `t` reaches is one the allocation entries (`$al.`) of binding
@@ -13628,7 +13656,10 @@ export function instDeliveryToHoleNote(a: i32, dst: i32, fr: i32) {
 }
 
 function instDelivToHoleMark(a: i32) {
-  if a < 0 || a >= P.nodes.length || instDelivToHole.has(a) || nodeAt(a) is Call {
+  if a < 0
+    || a >= P.nodes.length
+    || instDelivToHole.has(a)
+    || nodeAt(a) is Call {
     return 0
   }
   instDelivToHole.set(a, true)
