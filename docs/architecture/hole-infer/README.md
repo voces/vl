@@ -153,7 +153,7 @@ still answer part of a hole's type.
   `compiler/check_member_call.vl:checkMemberCallNode`, is minted with no arrow, so its arguments are read
   off the nodes and two argument shapes share one variable) and
   `compiler/emit_elab.vl:elabRetHoleRecGate` (the re-check record ahead of substitution, for the
-  result and a literal's width beside a method's result); the
+  result and a literal's width beside an arrowless member call's result); the
   member-call fallback goes when that row is minted with its arrow, the rest by INST I3. A lambda
   delivered at a hole (`check_calls.vl:lambdaHoleDstLink`) also mints `HD_RET`, with no call and no
   arrow, outside step 2's claim.
@@ -163,7 +163,8 @@ still answer part of a hole's type.
   (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`, and `litTreeHoleNote` beside
   an operand, which types every node of a literal tree as the tree's width at the pin, rule `tree`,
   decided by `litTreePeerWidth` as the concrete operator decides it) meets a hole that derives, through
-  a method's result off its receiver too (the receiver's pin answers it), from
+  a member call's result minted with no argument arrow too
+  (`compiler/check_member_call.vl:checkMemberCallNode`; the receiver's pin answers it), from
   a parameter of the body being checked, or of the lambda whose body holds the literal
   (`compiler/check_program.vl:litHoleKeyed`): an operator
   operand, a match pattern and a delivery that reaches the writer; beside a nullable hole the
@@ -177,12 +178,13 @@ still answer part of a hole's type.
   no instance keys (one stored uncalled, or a callback a method types), which gets its default back
   once the elaboration settles (`compiler/hole_lit_defaults.vl:elabUnkeyedLitDefaults`; removed by
   INST I3, when every lowered lambda has a key, a callback a method types included), and a literal
-  beside the result of a call through a function value
+  beside a call's result minted with an argument arrow
   or anything derived from it, whose width the arrow facts decide (L2's arrow bound). A literal
   binding (`let t = 0`) is the literal variable of
   [the L2 design](../../internals/l2-inferred-interfaces-design.md) §3.3, not a derived hole.
 - A valued `if` or `match` whose one non-literal value arm is typed an inference hole of the body
-  and whose every other value is a numeric literal is one derivation of that hole (`HD_LITJ`,
+  and whose every other value is a numeric literal is one derivation of that hole, a hole reached
+  through an arrowless member call's result included (`HD_LITJ`,
   `compiler/check_num_adopt.vl:numLitJoinHole`), answered at each pin by T3.6: the pin where every
   literal holds its value there, else the pin joined with the literals' own type. Each literal
   takes its width at that join (`HD_LITW`, `dst`); the join reads its hole arm's value as a place
