@@ -1,3 +1,4 @@
+import { inferCycleShared } from "./check_infer_groups"
 import {
   RB_ALL,
   quietRunDrop,
@@ -121,6 +122,7 @@ import {
   callTyArgsOf,
   declNameTokOf,
   fnNameIsLambda,
+  hasNamedArgs,
   i32ToStr,
   nodeAt,
   nodeChildren,
@@ -141,7 +143,6 @@ import {
   typeofOpOfName,
   udTsRootAt,
   ufcsModOfNode,
-  hasNamedArgs,
 } from "./ast"
 import { singleAliasMemberTyIx } from "./check_alias_transparent"
 import {
@@ -6591,7 +6592,9 @@ export function holeBindOpenInsts(
   if !(vf is TyFunc) { return 0 }
   for c in holeBindCalls(vNames, k, calleeFn) {
     const n = nodeAt(c)
-    if n is Call && n.callArgs.length == vf.fnParamTypes.length && !hasNamedArgs(n.callArgNames) {
+    if n is Call
+      && n.callArgs.length == vf.fnParamTypes.length
+      && !hasNamedArgs(n.callArgNames) {
       const rats: i32[] = []
       let open = false
       for x in n.callArgs {
@@ -7407,7 +7410,7 @@ export function holeFnArgDecls(a: i32): i32[] {
 }
 
 // The un-annotated declarations whose value reads type `t` holds, found by the read each
-// allocation copy in `t` was minted at (`instCopySite`).
+// allocation copy in `t` is minted at (`instCopySite`).
 function fnReadDeclsOfTy(t: i32): i32[] {
   const out: i32[] = []
   const seen: {[i32]: boolean} = Map()
@@ -7420,7 +7423,10 @@ function fnReadDeclsOfTy(t: i32): i32[] {
       if site >= 0 && site < P.nodes.length && nodeAt(site) is Ident {
         const d = cwFnValueDeclOf(site)
         const f = if d >= 0 { nodeAt(d) } else { null }
-        if f is FuncDecl && f.fnTyParams.length == 0 && directHoleDecl(d) && !i32ListHas(out, d) {
+        if f is FuncDecl
+          && f.fnTyParams.length == 0
+          && directHoleDecl(d)
+          && !i32ListHas(out, d) {
           out.push(d)
         }
       }
@@ -13307,11 +13313,37 @@ function tyHoldsAllocPart(t: i32): boolean {
 }
 
 // A node's type under a key where the elaboration closes none: `cr`, a credited read, else `t`, its
-// substituted type open only by holes no key on the chain binds (`elabOpenOffChain`), where the
-// key answered every allocation part; else -1.
-export function instKeyNodeAnswer(cr: i32, t: i32): i32 {
+// substituted type, where the key answered every allocation part and every variable left is a
+// function value's own hole, of a declaration off the key's `chain`; else -1.
+export function instKeyNodeAnswer(cr: i32, t: i32, chain: i32[]): i32 {
   if cr >= 0 { return cr }
-  return if t >= 0 && !tyHoldsAllocPart(t) { t } else { -1 }
+  if t < 0 || tyHoldsAllocPart(t) { return -1 }
+  const seen: {[i32]: boolean} = Map()
+  const todo: i32[] = [t]
+  const inFn: boolean[] = [false]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    const f = inFn.pop() ?? false
+    if x < 0 || x >= T.tys.length { return -1 }
+    if !(seen[x] ?? false) {
+      seen[x] = true
+      const xt = tyAt(x)
+      if xt is TyVar {
+        const d = elabHoleDeclOf(xt.tvName)
+        if !f || d < 0 || i32ListHas(chain, d) { return -1 }
+        for c in chain {
+          if inferCycleShared(c, d) { return -1 }
+        }
+      }
+      const kids: i32[] = []
+      tyChildrenOf(x, kids)
+      for c in kids {
+        todo.push(c)
+        inFn.push(f || xt is TyFunc)
+      }
+    }
+  }
+  return t
 }
 
 // By slot variable: the allocation entry whose binding answers it, and the slot it reads (0 a

@@ -684,7 +684,7 @@ instance's (legacy below); its open work list is
   (`app(ret, h)`, `const g = ret; app(g, h)`, `app(q.f, h)` in `site(h)`), is keyed at the check
   but its callee's instance is not: the elaboration gives the call no key where an argument holds
   a tagged set (`elabDemandFrom`), so the callee's body is built at a slot no demand keyed and
-  refuses (D19143, parked on FNREP R2). Removed when that delivery is keyed.
+  refuses. Removed when that delivery is keyed (FNREP R2).
 - The open instances a delivered value's call replays are those whose arguments the callee hands
   on as they are, by position (`holeBindOpenInsts`, which skips a call with named arguments or an
   argument whose type is unknown); a hole the callee wraps in a lambda (`f((a, m) => h(a, m))`)
