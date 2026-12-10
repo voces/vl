@@ -272,8 +272,10 @@ import {
   njFnStack,
   quietEnter,
   quietLeave,
+  tpEnvNames,
   tpEnvPush,
   tpEnvTyOfName,
+  tpEnvTys,
 } from "./check_cursor"
 import {
   ctnBindingDeclOf,
@@ -510,6 +512,7 @@ import {
   instAllocTyAt,
   instCopyName,
   instCopySiteNote,
+  instDeliveryHeld,
   instSlotPerKey,
   joinLitsFitAt,
   litLeafFitting,
@@ -1970,6 +1973,8 @@ function instFreshOf(fn: i32, ix: i32): InstFresh {
     m.names.push(a.names[i])
     // A re-check at a key reads the key's own binding of this call's copy, as of its own entries.
     let c = if elabCapLive() { tpEnvTyOfName(instCopyName(ix, a.names[i])) } else { -1 }
+    // A copy the template check pinned is the call's at every key, read under its substitution.
+    if c < 0 && elabCapLive() { c = instTplClosedCopy(ix, a.names[i]) }
     if c < 0 && had != null {
       const j = strListIndexOf(had.names, a.names[i])
       if j >= 0 { c = had.tys[j] }
@@ -1986,6 +1991,18 @@ function instFreshOf(fn: i32, ix: i32): InstFresh {
   // A pre-pass's template type is not the template's: only the final list links its copies.
   if instAllocs.has(fn) { instCopiesLinked(m, a) }
   return m
+}
+
+// The copy call `ix`'s template check bound entry `nm` to, read at the re-check's key, where that
+// closes it: the template's pins are each key's under substitution. Else -1.
+function instTplClosedCopy(ix: i32, nm: string): i32 {
+  const t = instFreshByCall.get(i32ToStr(ix)) ?? null
+  if t == null { return -1 }
+  const j = strListIndexOf(t.names, nm)
+  if j < 0 || instCopyUnpinned(t.tys[j]) { return -1 }
+  const c = substTyDeep(t.tys[j], tpEnvNames, tpEnvTys)
+  if c < 0 || instCopyUnpinned(c) || tyHasHole(c) || tyHasTyVar(c) { return -1 }
+  return c
 }
 
 // Notes each copy in `m` as a copy of template entry `a`'s type (`instAllocCopies`); a key's
@@ -2082,8 +2099,8 @@ function instGroupCall(fn: i32): boolean {
 
 // `fn`'s frame's open allocations onto `out`, each noted under its entry name: every open empty
 // `[]`, `Map()` or `Set()` it allocates and each copy a call there left open (`$al.<call>.<node>`),
-// a recursion group's members' too; false while an empty `[]` is not typed a list yet. One held in
-// a record literal stays shared until record literals build at `tyAt(node, inst)` (INST I1b+).
+// a recursion group's members' too, but none a call delivers (`instDeliveryHeld`); false while an
+// empty `[]` is not typed a list yet.
 function instAllocsOf(fn: i32, out: InstFresh): boolean {
   const f = nodeAt(fn)
   if !(f is FuncDecl) { return true }
@@ -2099,10 +2116,8 @@ function instAllocsOf(fn: i32, out: InstFresh): boolean {
     own = instSortedAsc(own)
   }
   const lifts = ikGeneric(fn)
-  const held: i32[] = []
   for ix in own {
     const n = nodeAt(ix)
-    if n is ObjLit { recordHeldInto(ix, held) }
     const t = instAllocTyOf(ix)
     if (
       n is ArrayLit
@@ -2113,7 +2128,7 @@ function instAllocsOf(fn: i32, out: InstFresh): boolean {
     }
   }
   for ix in own {
-    if instOpenEmptyList(ix) && !i32ListHas(held, ix) {
+    if instOpenEmptyList(ix) && !instDeliveryHeld(ix) {
       out.names.push(instAllocEntryName(ix))
       out.tys.push(instAllocTyOf(ix))
     }
@@ -2135,21 +2150,6 @@ function instAllocsOf(fn: i32, out: InstFresh): boolean {
     k = k + 1
   }
   return true
-}
-
-// The nodes record literal `ix` holds through field initialisers, list literals and parentheses,
-// onto `out`.
-function recordHeldInto(ix: i32, out: i32[]) {
-  for k in nodeChildren(ix) {
-    if k >= 0 && k < P.nodes.length && !i32ListHas(out, k) {
-      const c = nodeAt(k)
-      out.push(k)
-      if c is FieldInit || c is ArrayLit || c is Paren {
-        recordHeldInto(k, out)
-      }
-    }
-  }
-  return 0
 }
 
 // The nodes of `f`'s own frame in arena order: its parameters and body, a nested function's node
