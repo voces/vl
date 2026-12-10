@@ -148,7 +148,7 @@ the same rows. A template and each instance over a box answer alike.
   emit; its `is A` runs by the tag test above;
 - the known-arm refusal reads the operand at the template, so over a hole or a type parameter
   `is A` is not refused at an instance whose operand holds a member in `A` only by a field test
-  (D19099), and answers by that test, narrowing through `pinPartFitArm` (the pin's then-face and
+  and answers by that test, narrowing through `pinPartFitArm` (the pin's then-face and
   `isThenCase`'s `IST_PART`); both go when the instance refuses;
 - a tested union mixing a record with another kind is split only at a closed operand's check: a
   hole operand still reaches the variant rung, which takes only all-record tests

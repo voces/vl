@@ -136,10 +136,11 @@ print(f(a)) // prints B
 > Why: VL's records are structural, with same-shape records one type, so an `is` that answered by
 > declared type would need a hidden tag on every record and would contradict that.
 
-`T` must be an arm `x` is known to be in. A record member of `x`'s type that may hold a `T` only
+A record target `T` must be an arm `x` is known to be in. A record member of `x`'s type that may hold a `T` only
 through its fields' values, or that is narrower than a record `T`, makes the test a type error,
 unless `T` names a member of `x`'s type. Casts ([expressions.md §E8.6](expressions.md#e8-6)) and
-`match` patterns follow the same rule. Admitting such a test later is a widening: no program
+`match` patterns follow the same rule. Over a type parameter or a parameter with no annotation,
+the rule applies at each instance, and the refusal names the call. Admitting such a test later is a widening: no program
 accepted today would change its meaning.
 
 ```vl
@@ -163,8 +164,9 @@ function f(a: A): boolean {
 > field's value asks a question the author can ask of the field directly, and one that widens a
 > record asks for fields its type does not promise.
 
-> Status: over a parameter with no annotation, or a type parameter, the test is not refused at an
-> instance whose type makes it one of these, and answers by the fields' values (D19099).
+> Status: over a parameter with no annotation, or a type parameter, `is` is not refused at an
+> instance whose type makes it one of these: over `A | C` it answers by the fields' values, and
+> over `A | string` it traps (D19099). A cast is refused there.
 
 Over a list, `xs is K[]` is true when every element fits `K`, at every nesting depth, whatever
 list type stores the elements; an empty list fits every list type. Over a map typed
