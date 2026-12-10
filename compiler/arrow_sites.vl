@@ -4,7 +4,13 @@
 // parameter's entry is the closed arrow its root call binds, and storage is the key's `$fs.<i>`
 // entry beside it, FNREP's until R4; storage is not decided here (§10).
 import { FuncDecl, P, nodeAt } from "./ast"
-import { holePinHeldSet } from "./check_hole_pins"
+import {
+  HD_RET,
+  hdKidsOfBase,
+  hdKind,
+  hdRowOf,
+  holePinHeldSet,
+} from "./check_hole_pins"
 import {
   T,
   TyArray,
@@ -15,6 +21,7 @@ import {
   tyElemOf,
 } from "./check_types"
 import { ArrowSite } from "./check_arrow"
+import { hdRetJoinName } from "./check_coal"
 import { arrowResultSites, arrowTyAt } from "./check_arrow_shapes"
 import { i32ListHas, strListHas } from "./listutil"
 import { bindOf } from "./check_leaf_steps"
@@ -69,17 +76,16 @@ export function arrowSiteEntries(decl: i32, names: string[], tys: i32[]) {
   // Each parameter the binding gives a function type: its binding and its result sites.
   const fns: i32[] = []
   const sites: ArrowSite[][] = []
+  const holders: string[] = []
+  const held = holePinHeldSet(true)
   for p in dn.fnParams {
     const pt = arrowTyAt(p)
     const pv = if pt >= 0 && pt < T.tys.length { tyAt(pt) } else { null }
-    if pv is TyVar {
-      const b = bindOf(names, tys, pv.tvName)
-      if b >= 0 && b < T.tys.length && tyAt(b) is TyFunc {
-        fns.push(b)
-        sites.push(arrowResultSites(pt, decl))
-      }
+    if pv is TyVar && bindOf(names, tys, pv.tvName) >= 0 {
+      arrowHeldFns(pt, decl, names, tys, holders, fns, sites, 0)
     }
   }
+  holePinHeldSet(held)
   // [added, left open] by the pass.
   const tally = [1, 1]
   while tally[0] > 0 && tally[1] > 0 {
@@ -92,6 +98,62 @@ export function arrowSiteEntries(decl: i32, names: string[], tys: i32[]) {
     }
   }
   for ss in sites { arrowJoinEntry(ss, names, tys) }
+  return 0
+}
+
+// Appends to `fns`/`sites` hole `h` of `decl`'s parameter, or a hole it derives (an element, an
+// iterated element, a field), where the binding answers it a function type, with its result
+// sites: a function held in the argument is called as one the argument is. Holes of one name
+// (`holders`) are one holder, as a key binds by name.
+function arrowHeldFns(
+  h: i32,
+  decl: i32,
+  names: string[],
+  tys: i32[],
+  holders: string[],
+  fns: i32[],
+  sites: ArrowSite[][],
+  depth: i32,
+) {
+  const hv = tyAt(h)
+  if depth > 4 || !(hv is TyVar) { return 0 }
+  const b = substTyDeepOf(h, names, tys, "")
+  if b < 0 || b >= T.tys.length { return 0 }
+  if tyAt(b) is TyFunc {
+    let at = 0
+    while at < holders.length && holders[at] != hv.tvName { at = at + 1 }
+    if at == holders.length {
+      holders.push(hv.tvName)
+      fns.push(b)
+      const ss: ArrowSite[] = []
+      for x in arrowResultSites(h, decl) { ss.push(x) }
+      // A held function's join may hang off another hole of its name, so it is named here.
+      if depth > 0 {
+        ss.push(
+          {
+            asName: hdRetJoinName(hv.tvName),
+            asSite: -1,
+            asOwn: [],
+            asShapes: [],
+            asGivesUp: true,
+          },
+        )
+      }
+      sites.push(ss)
+    } else {
+      const merged: ArrowSite[] = []
+      for x in sites[at] { merged.push(x) }
+      for x in arrowResultSites(h, decl) { merged.push(x) }
+      sites[at] = merged
+    }
+    return 0
+  }
+  for kid in hdKidsOfBase[h] ?? [] {
+    const row = hdRowOf(kid)
+    if row >= 0 && hdKind[row] != HD_RET {
+      arrowHeldFns(kid, decl, names, tys, holders, fns, sites, depth + 1)
+    }
+  }
   return 0
 }
 
