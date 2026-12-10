@@ -159,7 +159,12 @@ define an instance.
   entry keys (a union-annotated parameter's `$rep.<i>`, a `let`'s function set, an un-annotated
   `let` of a join the checker keeps apart (`tpIfJoinAt`) or a copy of one, at the box the instance
   holds it in) is the template's variable for its own type: a read of it is the meet of that
-  binding and the read's narrowing. A read through an element or a field of such a read, or of
+  binding and the read's narrowing. A storage entry binds a parameter of its own key's
+  declaration: a child key inherits its encloser's variable bindings but not its storage entries,
+  which a read finds on the key's chain at the owning key (`compiler/emit_elab.vl:elabRepBindAt`).
+  A nested declaration is keyed under a storage-keyed instance where it reads the entry's variable,
+  `$E` for a storage-parametric declaration, else the parameter
+  (`compiler/emit_elab.vl:elabReadsRepEntry`). A read through an element or a field of such a read, or of
   a narrowed read (a one-variable `for`'s variable included), is that slot of the read at the
   instance, met with the read's own template type: the instance's slot wherever each of its values
   is a value of that type, at any depth (a scalar only at its own type, whose representation is
@@ -863,11 +868,26 @@ instance's (legacy below); its open work list is
   function value takes the re-check's type, because the key-only read answers the type and not
   which function is held; removed when the reader carries which function a value holds.
 - A storage-keyed parameter's declaration node carries its declared type as its template, so
-  substitution reads it as every instance's. Its read at an instance takes the record, else its
-  key's storage entry where the record is missing or open
-  (`compiler/emit_elab.vl:elabRecOrStorage`), and the frame read routes it there by that entry
-  (`compiler/emit_elab.vl:elabTyRecorded`). Removed when the declaration's template is its body
-  term `readonly $E[]`, evaluated at the key (term-first).
+  substitution reads it as every instance's. Its read at an instance takes the record, else the
+  storage entry on its key's chain (`compiler/emit_elab.vl:elabRepBindAt`) where the record is
+  missing or open (`compiler/emit_elab.vl:elabRecOrStorage`), and the frame read routes it there
+  by that entry (`compiler/emit_elab.vl:elabTyRecorded`). Removed when the declaration's template
+  is its body term `readonly $E[]`, evaluated at the key (term-first). The emitter's held-type
+  read (`compiler/emit_classify.vl:exprStoredRepTy`), the argument storage
+  (`compiler/emit_elab.vl:elabArgStorageTy`) and the element variables' binding
+  (`compiler/emit_elab.vl:elabStorageVarBinds`) read the same chain; `elabOneAt`'s entry
+  parameters with `compiler/check_elab_cap.vl:elabCapEntryParamIs` still read the key alone, and
+  each moves onto `elabRepBindAt`. A hole lambda handing the encloser's storage-keyed parameter on to
+  another storage parameter is refused (`convert list -> i32`) though the argument's storage reads
+  the chain; the refusing reader is not yet located,
+  and the gap closes with the term-first template.
+- A nested declaration's inferred result that reads a storage entry is closed at the parameter's
+  declared type, so `elabRetOf` and the caller's re-check give the template's result, while a
+  lambda's or a plain nested declaration's emitted signature gives the storage's (a builtin
+  callback's `U` alike). Until the term-first template, a keyed call under a storage-keyed ancestor
+  whose caller record is not `elabRetOf` is refused (`compiler/emit_elab.vl:elabResultAgree`),
+  which also refuses a lambda the emitter would build at the caller's record. Removed with the
+  term-first template, every emitted signature reading `elabRetOf`.
 - Legacy (master): the elaboration re-checks each instance's body and the reader prefers its
   record (`compiler/emit_elab.vl:elabNodeTy`); removed by INST I3, whose reader is on the
   integration branch. A literal's width is the template's under substitution, a derived hole
@@ -967,6 +987,15 @@ instance's (legacy below); its open work list is
   its own closed result, and an arm whose result holds a variable that key does not bind (a
   function value handed in, which fn-param-key still keys at its own open type) keeps that result
   (`compiler/check_fn_tag.vl:ftArmBind`); removed by INST I3.
+- Legacy: a hole function's result at a pin is re-joined from its returned values at the pin's
+  types (`compiler/check_relate_core.vl:bodyRetTyAt`), a second producer beside the template's
+  term; it declines where the values that differ are not all scalars, because a record or list
+  join does not commute with substitution. Removed when the template's join decision is read at
+  the key (INST I3).
+- Legacy: a dispatch arm's callee is typed at its set's leaf type, set included
+  (`compiler/check_fn_tag.vl:ftArmBind`), so a reader of the callee's type sees the whole set;
+  `compiler/check_elab_cap.vl:elabCalleeTargets` reads the name's declaration instead. Removed when
+  the arm's callee is stamped at its member's own signature, or by INST I3.
 - Legacy: mono clones and re-checks each instance and re-runs collect passes over what it minted,
   and the IR builder builds from the clone (`compiler/emit_mono.vl:monomorphize`); removed by INST I2
   for declared generics and INST I3 for hole functions.
