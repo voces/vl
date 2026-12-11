@@ -66,8 +66,7 @@ lowered:
    walk saw. A creation's id leaf is read by a different walk, along clones rather than by root
    source: the node, then each source it copies (`nodeSrcOf`, a mono clone's lambda template),
    stopping at the first creation the decision walked. A declared function read where its class is
-   decided at a tag is that id (`compiler/wasmEmit.vl:fnTagLeafEmitted`, through
-   `compiler/check_elab_cap.vl:fnTagLeafDecided`).
+   decided at a tag is that id (`compiler/wasmEmit.vl:fnTagLeafEmitted`).
 
 **Shared sets.** A class whose set a place outside it and its containers carries is held
 (`held-shared-set`), since marking the set tagged moves every type carrying it. A place of a
@@ -93,7 +92,9 @@ signature's (`compiler/ir_build.vl:buildThunk`; a converting thunk the IR does n
 internal error, never legacy's tail call), which takes the address of each member it makes a
 closure of (`thunkConvertedMembers`, read by `compiler/emit_sections.vl:collectCloThunks`), and the
 call's value is converted to its own
-class's storage where the builder lets it (`irBLetTempTy`).
+class's storage where the builder lets it (`irBLetTempTy`). One producer owns each key's result
+conversion: the table thunk at the unit's own key, the conversion entry at any other key
+(`compiler/ir_build.vl:buildConvThunk`, [`member-at-signature`](../proposals/member-at-signature.md)).
 
 Functions stored in one place need not return one type: a call through the place dispatches on the
 member, and its result is the join of theirs; requiring one result type would be a guard for a
@@ -456,14 +457,17 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   loop's conversion.
 - A class holding a maker's result and a lambda the maker makes is held (`held-result-maker`): no
   leaf is read per instance for a member made in an instance body. Removed by FNREP R3-3b.
-- Legacy: mono builds a maker's instances at its result before the decision (the `fnTagRet`
-  channel: `fnTagRetMark`, and `fnTagRetIsTagged`'s readers in `compiler/emit_mono.vl`,
-  `compiler/check_elab_cap.vl:elabMakerOpen` and `compiler/emit_classify.vl:fnReturnsClosure`), and
-  `compiler/wasmEmit.vl:fnTagLeafEmitted` withholds the id from a read such an instance returns
-  (`monoTokenReturnedFe`) unless the decision decided its class. "Decided" is read as a leaf at a
-  creation the decision walked (`fnTagLeafDecided`), which a held class's restored leaf also is.
-  Removed by FNREP R4-1b's channel half, which removes that withholding with it, and R4-5, which
-  keys the leaf by unit.
+- The check's Tag decision takes a set a maker's value converts at a closed result as a
+  candidate (`compiler/check_fn_tag.vl:fnTagDecide` reading `fnTagConvSets`), as a call through
+  it is: the IR cannot build an unfixed generic member's read before the decision, so FNREP's
+  walk never sees that class. Removed by FNREP R4-5, when the builder reads such a member as an id
+  the decision decides.
+- A maker returning a lambda keeps its twin at the result it is read at
+  (`compiler/emit_mono.vl:monoMakerTwin`, behind the check's maker row). Removed by FNREP R3-3b,
+  with `held-result-maker`.
+- A maker's call delivered at a closed result still banks a wide row per result
+  (`compiler/check_assignable.vl`'s maker-call and relay loops, `elabMakerRowNote`), so the call is
+  built at a twin of the maker even where the maker returns declared functions only. Unscheduled.
 - The table's thunks are collected before any thunk body is built, so a converting thunk's
   members are taken from `compiler/ir_build.vl:thunkConvertedMembers`, which `buildThunk` decides
   from, not from the marks its lowering makes (`thunkMembersTaken`). A conversion thunk

@@ -878,6 +878,10 @@ import {
   fnTagCallCopy,
   fnTagCallJoinOf,
   fnTagCallSetOf,
+  fnTagConvCount,
+  fnTagConvMakerAt,
+  fnTagConvMembersAt,
+  fnTagConvRetAt,
   fnTagHoldsTy,
   fnTagLeafJoin,
   fnTagLeafSetOf,
@@ -10941,14 +10945,10 @@ function monoCoerceFnValueTys(
         const go = fnInstOrigin[gfe]
         if go < monoGen.length && monoGen[go] == 1 { gfe = go }
       }
-      // A maker of a lambda delivered at a closed function type is its instance at that type's
-      // result. One returning declared functions is its one instance, which the decision's
-      // conversion entry converts there; one with an un-annotated parameter is pinned by its calls.
-      if (
-        monoIsMakerFe(gfe)
-        && !elabDeclPinnedByCall(monoOrigNode[gfe])
-        && monoRetsReachHoleLam(monoOrigNode[gfe], [])
-      ) {
+      // A maker delivered at a closed function type is its instance at that type's result where
+      // the check banked that twin (`monoMakerTwin`); one with an un-annotated parameter is pinned
+      // by its calls.
+      if monoIsMakerFe(gfe) && !elabDeclPinnedByCall(monoOrigNode[gfe]) {
         const dt = if expTy >= 0 { expTy } else { tnameTy }
         return monoMakerTwin(gfe, exprIx, monoFnTyRet(dt), delTys, ctx)
       }
@@ -26842,6 +26842,62 @@ function monoCadCheckedRet(d: i32): i32 {
   return -1
 }
 
+// Builds each of functions `ms` at closed function type `t` for delivery `ix`, pushing its slot on
+// `fes`: a plain member is its own closure there, a generic one its instance at `t`'s parameters,
+// a fresh read standing for it. 0, or -1 after failing with `fail` at `ix`.
+function monoMembersAt(
+  ms: i32[],
+  t: i32,
+  ix: i32,
+  fail: string,
+  fes: i32[],
+): i32 {
+  for d in ms {
+    const gfe = fnStmtsPosOf(d)
+    if (
+      gfe >= 0
+      && gfe < monoGen.length
+      && monoGen[gfe] != 1
+      && tySameSealed(nodeTyIxOf(d), t)
+    ) {
+      fes.push(gfe)
+      continue
+    }
+    const pnames: string[] = []
+    if (
+      gfe < 0
+      || gfe >= monoGen.length
+      || monoGen[gfe] != 1
+      || monoConcreteFnTyName(t) == ""
+    ) {
+      return emitFailAt(fail, ix)
+    }
+    const tf = tyAt(t)
+    if tf is TyFunc {
+      for p in tf.fnParamTypes { pnames.push(monoPinSpellShaped(p)) }
+    }
+    const rd = mkIdent(monoSlotName(gfe), nodePos(ix))
+    monoLastInstFe = -1
+    const none: i32[] = []
+    // The delivery is the member's node, not the fresh read standing for it.
+    const req = instReqAt(-1)
+    req.delivery = ix
+    const made = monoInstanceForReq(
+      req,
+      gfe,
+      pnames,
+      rd,
+      t,
+      none,
+      monoFnTyParamTys(t),
+    )
+    if made < 0 { return -1 }
+    if monoLastInstFe < 0 { return emitFailAt(fail, ix) }
+    fes.push(monoLastInstFe)
+  }
+  return 0
+}
+
 // Builds, for each delivery the tag decision recorded as a closure from a tagged set
 // (`fnCloCoerceTyIx`), the member's instance at the destination's parameters, banked for the
 // emitter (`monoCloCoerceFe`); -1 when one cannot be built (D14884).
@@ -26855,57 +26911,29 @@ function monoCloCoerceBuild(): i32 {
       if cs < 0 { cs = fnCloCoerceSetAt.get(ix) ?? -1 }
       const fes: i32[] = []
       const fail = "emitProgram: monomorphize: a function delivered to a declared function type has no instance there"
-      // A plain member is its own closure; a generic one's instance is at the destination's
-      // parameters.
-      for d in fnTagMembers(cs) {
-        const gfe = fnStmtsPosOf(d)
-        if (
-          gfe >= 0
-          && gfe < monoGen.length
-          && monoGen[gfe] != 1
-          && tySameSealed(nodeTyIxOf(d), t)
-        ) {
-          fes.push(gfe)
-          continue
-        }
-        const pnames: string[] = []
-        if (
-          gfe < 0
-          || gfe >= monoGen.length
-          || monoGen[gfe] != 1
-          || monoConcreteFnTyName(t) == ""
-        ) {
-          return emitFailAt(fail, ix)
-        }
-        const tf = tyAt(t)
-        if tf is TyFunc {
-          for p in tf.fnParamTypes { pnames.push(monoPinSpellShaped(p)) }
-        }
-        // A fresh read stands for the member, so the pins are the destination's.
-        const rd = mkIdent(monoSlotName(gfe), nodePos(ix))
-        monoLastInstFe = -1
-        const none: i32[] = []
-        // The delivery is the member's node, not the fresh read standing for it.
-        const req = instReqAt(-1)
-        req.delivery = ix
-        const made = monoInstanceForReq(
-          req,
-          gfe,
-          pnames,
-          rd,
-          t,
-          none,
-          monoFnTyParamTys(t),
-        )
-        if made < 0 { return -1 }
-        if monoLastInstFe < 0 { return emitFailAt(fail, ix) }
-        fes.push(monoLastInstFe)
-      }
+      if monoMembersAt(fnTagMembers(cs), t, ix, fail, fes) < 0 { return -1 }
       if fes.length == 0 { return emitFailAt(fail, ix) }
       monoCloCoerceFe[ix] = fes[0]
       if fes.length > 1 { monoCloCoerceSetFes[ix] = fes }
     }
     ix = ix + 1
+  }
+  // A maker converted at a closed result (`fnTagConvNote`) converts its result's id there, so
+  // each generic function it returns is built at that result.
+  let c = 0
+  while c < fnTagConvCount() {
+    const gms: i32[] = []
+    for m in fnTagConvMembersAt(c) {
+      const g = fnStmtsPosOf(m)
+      if g >= 0 && g < monoGen.length && monoGen[g] == 1 { gms.push(m) }
+    }
+    const fes: i32[] = []
+    const fail = "emitProgram: monomorphize: a maker's returned function has no instance at the closed result it is converted at"
+    if monoMembersAt(gms, fnTagConvRetAt(c), fnTagConvMakerAt(c), fail, fes)
+      < 0 {
+      return -1
+    }
+    c = c + 1
   }
   return 0
 }
