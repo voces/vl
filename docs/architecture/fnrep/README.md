@@ -227,7 +227,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   from as its `$fs.<i>` entry (`compiler/fn_param_key.vl:elabFsEntries`), and the substitution binds
   the parameter at its type carrying that set; removed by FNREP R4-4.
 - Legacy: an instance key carries the set the tag decision typed a `let` at as a storage entry
-  (`compiler/emit_elab.vl:elabLetSets`), banked from the instance's body re-check and read by
+  (`compiler/emit_elab.vl:elabLetSets`), banked from the units' record at the instance's key and read by
   substitution as the binding's own variable; the frame's own reads take the units' `let` check
   instead (inst gaps); removed by FNREP R4, when a holder's reads take the decided storage by slot.
 - Legacy: the elaboration's bundle record decides a held class called at several signatures, a
