@@ -1281,8 +1281,9 @@ instance's (legacy below); its open work list is
 - A keyed list, or a keyed union, tested by a union type (`f([])` with `x is string[] | null`)
   answers as written: the list arms test a list type only. Removed by one vacuous-fit rule read by
   every list arm.
-- A vacuous pass's narrowed read that only looks in (`.length`, `.has`) of an unwritten `Set` or
-  `Map` builds an invalid module (`if x is Set<string> { print(x.length) }`); the list's is a fresh
+- A vacuous pass's narrowed read that only looks in (`.length`, `.has`) of an unwritten `Set`
+  builds an invalid module (`if x is Set<string> { print(x.length) }`), and of a `Map` a `.has` or
+  key walk is refused at emit; the list's is a fresh
   empty list of the tested type. A read used as a value is a demand that pins the collection
   ([`hole-infer`](../hole-infer/README.md)). Under a union test (`x is Set<string> | null`) a read
   of the narrowed value is refused at emit. Removed by reading a look-in read of an unwritten
