@@ -1345,12 +1345,14 @@ export function irFnBuiltOnce(f: IrFn): boolean {
   return f.irName == "@start" || f.irName == "@init" || f.irBuiltOnce
 }
 
-// A compacted unit's read-only side tables: the two keyed by IR node as arrays by node, the others
-// as their keys ascending beside their values.
+// A compacted unit's read-only side tables: the two keyed by IR node as arrays by node (the spans
+// opening at node `n` are `pkSpanIds[pkSpanOff[n] .. pkSpanOff[n + 1]]`), the others as their keys
+// ascending beside their values.
 export type IrPacked = {
   pkVarK: i32[],
   pkVarV: i32[],
-  pkSpans: i32[][],
+  pkSpanOff: i32[],
+  pkSpanIds: i32[],
   pkEnds: i32[],
   pkAgainK: i32[],
   pkAgainV: Rhs[],
@@ -1408,7 +1410,6 @@ function pkKeys(ks: i32[], ord: i32[] | null): i32[] {
 // One empty column, shared by every packed table with no entries; nothing writes a packed column.
 const pkNone: i32[] = []
 const pkNoRhs: Rhs[] = []
-const pkNoSpans: i32[] = []
 
 // Where key `k` sits in ascending `ks`, or -1 when it is absent.
 function pkFind(ks: i32[], k: i32): i32 {
@@ -1470,26 +1471,44 @@ function pkByNodeI32(m: {[i32]: i32}, none: i32): i32[] {
   return out
 }
 
+// The spans by opening node `m` as offsets by node and the spans flat, each node's in note order;
+// both `pkNone` when `m` is empty.
+function pkSpanCols(m: {[i32]: i32[]}): i32[][] {
+  const ks = m.keys()
+  const vs = m.values()
+  let top = -1
+  for k in ks {
+    if k > top { top = k }
+  }
+  if top < 0 { return [pkNone, pkNone] }
+  const off: i32[] = __array_new__(top + 2, 0)
+  for i in 0 until ks.length {
+    if ks[i] >= 0 { off[ks[i] + 1] = vs[i].length }
+  }
+  for n in 0 until top + 1 { off[n + 1] = off[n + 1] + off[n] }
+  const ids: i32[] = __array_new__(off[top + 1], 0)
+  for i in 0 until ks.length {
+    const k = ks[i]
+    if k >= 0 {
+      const vk = vs[i]
+      for j in 0 until vk.length { ids[off[k] + j] = vk[j] }
+    }
+  }
+  return [off, ids]
+}
+
 function pkPack(f: IrFn): IrPacked {
   const rv = pkI32(f.irReadVar)
   const rf = pkI32(f.irReadField)
   const ra = pkI32(f.irSiteArmAt)
   const ga = pkRhsCols(f.irReadAgain)
   const ge = pkRhsCols(f.irReadElem)
-  const spans: i32[][] = []
-  const sk = f.irSpansAt.keys()
-  const sv = f.irSpansAt.values()
-  for i in 0 until sk.length {
-    const k = sk[i]
-    if k >= 0 {
-      while spans.length <= k { spans.push(pkNoSpans) }
-      spans[k] = sv[i]
-    }
-  }
+  const sp = pkSpanCols(f.irSpansAt)
   const p: IrPacked = {
     pkVarK: rv[0],
     pkVarV: rv[1],
-    pkSpans: spans,
+    pkSpanOff: sp[0],
+    pkSpanIds: sp[1],
     pkEnds: pkByNodeI32(f.irSpanEnds, 0),
     pkAgainK: ga.rhK,
     pkAgainV: ga.rhV,
@@ -1511,11 +1530,19 @@ export function irReadVarOf(f: IrFn, ix: i32): i32 {
   return if at >= 0 { p.pkVarV[at] } else { -1 }
 }
 
-// The spans opening at node `id` (`irSpansAt`), in note order; empty for none.
-export function irSpansAtOf(f: IrFn, id: i32): i32[] {
+// How many spans open at node `id` (`irSpansAt`); `irSpanAtOf` reads them in note order.
+export function irSpansAtCount(f: IrFn, id: i32): i32 {
   const p = f.irPacked
-  if p == null { return f.irSpansAt[id] ?? [] }
-  return if id >= 0 && id < p.pkSpans.length { p.pkSpans[id] } else { pkNoSpans }
+  if p == null { return (f.irSpansAt[id] ?? pkNone).length }
+  if id < 0 || id + 1 >= p.pkSpanOff.length { return 0 }
+  return p.pkSpanOff[id + 1] - p.pkSpanOff[id]
+}
+
+// The `j`-th span opening at node `id`, for `j` below `irSpansAtCount(f, id)`.
+export function irSpanAtOf(f: IrFn, id: i32, j: i32): i32 {
+  const p = f.irPacked
+  if p == null { return (f.irSpansAt[id] ?? pkNone)[j] }
+  return p.pkSpanIds[p.pkSpanOff[id] + j]
 }
 
 // How many spans end at node `id` (`irSpanEnds`), 0 for none.
@@ -1564,6 +1591,9 @@ const noBytes: {[i32]: u8[]} = Map()
 const noSpread: {[i32]: SpreadPairNote} = Map()
 const noRhs: {[i32]: Rhs} = Map()
 const noOptRead: {[i32]: ROptRead} = Map()
+const noOpnds: Opnd[] = []
+// The join an `SIf` that joins no reference holds once compacted; a `RefJoin` is never written.
+const noJoin: RefJoin = { rjKind: null, rjSlot: -1 }
 
 // Whether every shared empty table and column is still empty: a write that reached one through a
 // compacted unit would land in every unit holding it (`irCompact`).
@@ -1577,7 +1607,7 @@ export function irSharedEmptiesHeld(): boolean {
     && noOptRead.length == 0
     && pkNone.length == 0
     && pkNoRhs.length == 0
-    && pkNoSpans.length == 0
+    && noOpnds.length == 0
 }
 
 // Compacts unit `f` once its passes and verifier are done: the tables only the builder, the passes
@@ -1625,6 +1655,23 @@ export function irCompact(f: IrFn) {
   if f.irInlTemp.length == 0 { f.irInlTemp = noI32 }
   if f.irInlEff.length == 0 { f.irInlEff = noI32 }
   if f.irInlStmt.length == 0 { f.irInlStmt = noI32 }
+  for n in f.irNodes { irCompactNode(n) }
+  return 0
+}
+
+// Points the empty lists and the no-reference join node `n` holds at the shared ones, as
+// `irCompact` does a unit's empty maps: a compacted unit's nodes are read, never written.
+function irCompactNode(n: IrNode) {
+  const r = if n is SLet { n.lRhs } else if n is SEffect { n.efRhs } else { null }
+  if r != null && r is RCall {
+    if r.caArgs.length == 0 { r.caArgs = noOpnds }
+    if r.caCaps.length == 0 { r.caCaps = noOpnds }
+    if r.caWb.length == 0 { r.caWb = pkNone }
+  }
+  if n is SIf {
+    if n.siElse.length == 0 { n.siElse = pkNone }
+    if n.siJoin.rjKind == null && n.siJoin.rjSlot == -1 { n.siJoin = noJoin }
+  }
   return 0
 }
 
