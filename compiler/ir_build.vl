@@ -70,7 +70,6 @@ import { CopyFact } from "./ir_loop_copy"
 import { cgNoteLegacy, cgRecord, cgReset, cgSeal } from "./ir_callgraph"
 import {
   fnTagValueArmCalleeOf,
-  fnTagValueArmFn,
   ftValueConvertKind,
 } from "./check_fn_tag"
 import {
@@ -192,7 +191,6 @@ import {
   optLeafArmOf,
   recordArmsUnboxOwedAt,
   tagSetMembersOfTy,
-  tagSetTyPast,
   tyHasNull,
 } from "./wasmEmit"
 import {
@@ -25575,9 +25573,6 @@ function irConvertGo(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
   if k == CONVERT_NICHE { return nicheInto(b, v, dst, at) }
   if k == CONVERT_BOX { return boxTempRetag(b, v, at, dst, -1, dstTy) }
   if k == CONVERT_ATOMSTR { return atomToStr(b, v, at, dst) }
-  if k == CONVERT_TAGCLO || k == CONVERT_CLOTAG {
-    return tagCrossInto(b, v, dst, dstTy, at)
-  }
   if k == CONVERT_WIDEN {
     const w: Rhs = {
       nwV: v,
@@ -25840,15 +25835,9 @@ const CONVERT_RETAG = 1
 const CONVERT_NICHE = 2
 const CONVERT_BOX = 3
 const CONVERT_WIDEN = 4
-const CONVERT_TAGCLO = 5
-const CONVERT_CLOTAG = 6
 const CONVERT_ATOMSTR = 7
 function convertKindOf(v: Opnd, dst: i32, dstTy: i32, at: i32): i32 {
   const src = irBOpRep(v)
-  if tagCrossTakes(v, dst, at) {
-    const tk = tagCrossOf(src, dst)
-    return if tk == TAG_CROSS_TO_CLO || tk == TAG_CROSS_BOX_TO_CLO { CONVERT_TAGCLO } else { CONVERT_CLOTAG }
-  }
   if cloNicheTakes(v, dst, at) { return CONVERT_NICHE }
   if src == dst || convertAsIs(src, dst, dstTy) { return CONVERT_AS_IS }
   if atomStrTakes(src, dst, at) { return CONVERT_ATOMSTR }
@@ -25898,92 +25887,12 @@ function cloNicheRep(r: i32): boolean {
   return n is RNullable && n.rnDisc == 1 && repNodeAt(n.rnInner) is RClosure
 }
 
-// Whether value `v`, typed at `at`, crosses into rep `dst` (`tagCrossOf`) as a member of the
-// tagged set its type carries; into a closure, every member a function legacy writes as a value.
-function tagCrossTakes(v: Opnd, dst: i32, at: i32): boolean {
-  const k = tagCrossOf(irBOpRep(v), dst)
-  if k == TAG_CROSS_NONE { return false }
-  const ms = tagCloMembers(v, at)
-  if ms.length == 0 { return false }
-  // A plain id or closure has no null: a value typed nullable at it crosses only from its box.
-  if (k == TAG_CROSS_TO_CLO || k == TAG_CROSS_TO_ID) && tagCrossTyNullable(at) {
-    return false
-  }
-  if k == TAG_CROSS_TO_CLO || k == TAG_CROSS_BOX_TO_CLO {
-    for d in ms {
-      const fe = tagCloMemberFe(d, at, dst, -1)
-      if fe >= 0 && closureValueCoreWhy(fe) != "" { return false }
-    }
-  }
-  return true
-}
-
-// The slot member `d`'s closure is taken at where node `at` converts a set's id into closure
-// rep `dst`: the instance the value arm at `at` pins, else its own slot when that is at `dst`'s
-// signature; -1 when neither, which the lowering refuses rather than take another instance.
-function tagCloMemberFe(d: i32, at: i32, dst: i32, dstTy: i32): i32 {
-  const u = if at >= 0 { unwrapParen(at) } else { -1 }
-  const id = if u >= 0 { fnTagValueArmFn(u, d, repTyOf(dst)) } else { -1 }
-  if id >= 0 { return fnStmtsPosOf(id) }
-  const own = fnStmtsPosOf(d)
-  // The closure's signature is its destination type's where that is a function, since a closure
-  // rep is shared by every signature.
-  const tk = if dstTy >= 0 { cloNameSigKeyTy(dstTy) } else { "" }
-  const want = if tk != "" { tk } else { cloNameSigKeyTy(repTyOf(dst)) }
-  return if want == "" || cloSigKeyExt(own) == want { own } else { -1 }
-}
-
 // Whether the value at node `at` is typed nullable there.
 function tagCrossTyNullable(at: i32): boolean {
   const u = if at >= 0 { unwrapParen(at) } else { -1 }
   if u < 0 { return false }
   const t = heldTy(nodeTyAt(u, ibFnIx))
   return tyHasNull(t)
-}
-
-// The members of the tagged set value `v`'s type carries (`tagCloTy`), in id order.
-function tagCloMembers(v: Opnd, at: i32): i32[] {
-  return tagSetMembersOfTy(tagCloTy(v, at))
-}
-
-// Value `v`'s type past its null that carries a tagged set: its variable's, its node's, or for an
-// index read its container's element (a read's own type is a fresh one).
-function tagCloTy(v: Opnd, at: i32): i32 {
-  const vt = if v is OVar && v.ov >= 0 && v.ov < ib.irVars.length { tagSetTyPast(ib.irVars[v.ov].vTy, false) } else { -1 }
-  if vt >= 0 { return vt }
-  const u = if at >= 0 { unwrapParen(at) } else { -1 }
-  if u < 0 { return -1 }
-  const nt = tagSetTyPast(heldTy(nodeTyAt(u, ibFnIx)), false)
-  if nt >= 0 { return nt }
-  const n = nodeAt(u)
-  return if n is Index { tagSetTyPast(heldTy(nodeTyAt(n.idxArr, ibFnIx)), true) } else { -1 }
-}
-
-// Value `v` crossed into rep `dst` (`tagCrossOf`), held first in a local, which the lowering
-// reads once per member; the node names the type its members are the set of.
-function tagCrossInto(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
-  const k = tagCrossOf(irBOpRep(v), dst)
-  const st = tagCloTy(v, at)
-  const ms = tagSetMembersOfTy(st)
-  const nul = k == TAG_CROSS_BOX_TO_CLO || k == TAG_CROSS_NUL_TO_BOX
-  const held = v is OVar
-    && v.ov >= 0
-    && v.ov < ib.irVars.length
-    && ib.irVars[v.ov].vKind != "temp"
-  const t = if held { -1 } else { irVarNew(ib, irBOpRep(v), repTyOf(irBOpRep(v)), "local", -1) }
-  if t >= 0 { irBNode(b, { asDst: t, asSrc: v }, -1, ibNoValue, at) }
-  const o: Opnd = if t >= 0 { { ov: t } } else { v }
-  const toClo = k == TAG_CROSS_TO_CLO || k == TAG_CROSS_BOX_TO_CLO
-  const fes: i32[] = []
-  for d in ms { fes.push(tagCloMemberFe(d, at, dst, dstTy)) }
-  const r: Rhs = if toClo { { tcV: o, tcFns: ms, tcFes: fes, tcTy: st, tcBox: nul } } else { { ckV: o, ckFns: ms, ckTy: st, ckNul: nul, ckBox: k != TAG_CROSS_TO_ID } }
-  return irBLetTempTy(
-    b,
-    r,
-    at,
-    dst,
-    if dstTy >= 0 { dstTy } else { repTyOf(dst) },
-  )
 }
 
 // Whether an atom at rep `src`, the value of literal-union node `at`, decodes to its member string
@@ -26014,7 +25923,6 @@ function nicheIntoTakes(v: Opnd, dst: i32, at: i32): boolean {
   return irBOpRep(v) == dn.rnInner
     || cloNicheTakes(v, dst, at)
     || k == CONVERT_RETAG
-    || k == CONVERT_TAGCLO
 }
 
 // Value `v` retagged to niche nullable rep `dst`'s inner rep where it is apart, then into the niche.
@@ -26025,9 +25933,6 @@ function nicheInto(b: i32[], v: Opnd, dst: i32, at: i32): Opnd {
   }
   if repNodeAt(dn.rnInner) is RClosure && repNodeAt(irBOpRep(v)) is RClosure {
     return cloNicheRetag(b, v, dst, at)
-  }
-  if tagCrossTakes(v, dn.rnInner, at) {
-    return repTemp(b, { rgV: tagCrossInto(b, v, dn.rnInner, -1, at) }, at, dst)
   }
   const c = if irBOpRep(v) == dn.rnInner { v } else { repTemp(b, { rgV: v }, at, dn.rnInner) }
   return repTemp(b, { rgV: c }, at, dst)
