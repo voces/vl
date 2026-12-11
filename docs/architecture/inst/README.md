@@ -298,7 +298,11 @@ diagnostics, reported under the gate its re-check's are.
     (`litTreeAdoptLeaf`'s re-check table), and it writes nothing while
     `adoptUnrecorded` holds: a quiet probe, or a pin's judge of a node every instance shares
     (`templateMute`, set by `compiler/check_assignable.vl:argCstrFitsAt`), which mutes the rep
-    stamps (`compiler/check_fit_rules.vl:repStamp`) and adoption terms (`adoptEnterAt`) too.
+    stamps (`compiler/check_fit_rules.vl:repStamp`), the box stamps (`boxTyStampOne`), a list or
+    record literal's shape adoption (`litAdoptTyNote`) and adoption terms (`adoptEnterAt`) too.
+    A radix literal's 64-bit width (`compiler/check_fit_rules.vl:radixLitAdoptDst`) is written
+    neither under the mute nor while a pin holds the stamps (`stampsHeld`): each instance takes
+    its pin's width (`HD_LITW`).
     It is narrower than `stampsHeld`: the null-leaf stamps
     (`compiler/check_fit_rules.vl:stampNullLeaves`) are not muted, because an instance's re-check
     records no null stamp at a hole callee's pin, so the pin's write is the only one.
@@ -1090,7 +1094,7 @@ instance's (legacy below); its open work list is
 - Legacy: other adoptions retype a node outside `litAdoptTyNote`: a numeric literal's width per
   instance (`compiler/check_elab_cap.vl:adoptTyNote`), a built literal
   (`compiler/check_fit_rules.vl:builtTyStamp`), and the column alone for a float or radix literal
-  join (`compiler/check_relate_core.vl:joinFloatLitTails`, `compiler/check_fit_rules.vl:radixLitAdoptWidth`, which an instance's re-check never writes, `radixLitAdoptDst` returning on a quiet check, so a radix tail at a hole destination keeps its 32-bit pattern)
+  join (`compiler/check_relate_core.vl:joinFloatLitTails`, `compiler/check_fit_rules.vl:radixLitAdoptWidth`, which an instance's re-check never writes)
   and a `??` filling a hole (`compiler/check_relate_core.vl:fillCoalHoleNodes`,
   `compiler/check_relate_core.vl:fillJoinRebank`), and a function-value join, `??` or fresh lambda
   (`compiler/check_assignable.vl:fvaAdaptJoin`, `compiler/check_assignable.vl:fvaAdaptCoalesce`,

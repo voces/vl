@@ -1074,6 +1074,8 @@ export function numLitAdoptDeep(ix: i32, dstTy: i32): i32 {
 // there, the join is built at it with them (`numLitAdoptTails`, D16373); else a literal tail keeps
 // the join's own type, and only a list or record literal's parts adopt their destinations.
 function numLitAdoptDeepJoin(at: i32, dstTy: i32) {
+  // At a hole each tail takes the width each pin gives it (`numLitHoleNote`).
+  numLitAdoptDst(at, dstTy)
   const leaves = valueTailLeaves(at)
   let t = -1
   let allLit = leaves.length > 0
@@ -1105,6 +1107,7 @@ function numLitAdoptPart(ix: i32, dstTy: i32): i32 {
 function numLitAdoptBody(ix: i32, dstTy: i32): i32 {
   if numLitAdoptDst(ix, dstTy) >= 0 { return 0 }
   const e = nodeAt(ix)
+  if (e is ArrayLit || e is ObjLit) && numLitPartsAtHole(ix, dstTy) { return 0 }
   if e is ArrayLit {
     const at = numSoleArm(dstTy, true)
     if at < 0 { return 0 }
@@ -1136,6 +1139,43 @@ function numLitAdoptBody(ix: i32, dstTy: i32): i32 {
     }
   }
   return numLitPartOpaque()
+}
+
+// A list or record literal delivered at hole `dst`: each part is delivered at the hole's element
+// (`HD_ELEM`) or field (`HD_FLD`), so its literals take the width each pin's part gives them
+// (`HD_LITW`, `dst`). A spread is delivered at the hole itself. Answers whether `dst` is a hole.
+function numLitPartsAtHole(ix: i32, dst: i32): boolean {
+  const d = nonNullTy(dst)
+  if d < 0 || d >= T.tys.length || !(tyAt(d) is TyVar) { return false }
+  const e = nodeAt(ix)
+  if e is ArrayLit {
+    const eh = numLitHoleMintFn(12, -1, -1, d)
+    for el in e.arrElems {
+      const sp = nodeAt(el)
+      if sp is Spread { numLitAdoptDeep(sp.spdArg, d) } else if eh >= 0 { numLitAdoptDeep(el, eh) }
+    }
+  } else if e is ObjLit {
+    for fx in e.objFields {
+      const f = nodeAt(fx)
+      if f is FieldInit {
+        const fh = numLitHoleMintFn(13, -1, fx, d)
+        if fh >= 0 { numLitAdoptDeep(f.fiValue, fh) }
+      }
+    }
+  }
+  return true
+}
+
+// The part of destination `dstTy` a list literal's element (`list`) or a record literal's field
+// `name` is delivered at, by `numLitAdoptBody`'s rule: its one list or record arm's element or
+// field; -1 where it has none, and the part's literals keep their own type.
+export function numDstPartTy(dstTy: i32, list: boolean, name: string): i32 {
+  const a = numSoleArm(dstTy, list)
+  if a < 0 { return -1 }
+  const t = tyAt(a)
+  if t is TyArray { return if tyHoldsNonI32Num(tyElemOf(t)) { tyElemOf(t) } else { -1 } }
+  if t is TyObj && tyHoldsNonI32Num(a) { return objFieldType(t, name) }
+  return -1
 }
 
 // Any other delivered value holds no literal a destination reaches: its own check typed it.
