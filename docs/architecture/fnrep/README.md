@@ -285,7 +285,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A trap stub exists only for a Tag arm of a one-unit member; a member with several instances that
   has none at a call holds the class. `compiler/ir_fnrep.vl:instOf` still answers a closure whose
   own signature is not the call's by sealed sameness (its `-6`, which holds the class), a second
-  decider beside `memberFitsAt`; both removed when `instOf` reads `memberFitsAt`.
+  decider beside `memberFitsAt`; removed by FNREP R4-1a, when a value call's reach and result are
+  its callee's class and `instOf` reads `memberFitsAt`.
 - Legacy: the elaboration keeps place classes of its own, a co-producer of this walk's
   (`compiler/emit_elab.vl:eplEdgeAt`, `eplUnion`; read by inst through `eplValueTy` and
   `EPL.boundSrc`), which decides the signature a held member is instanced and created at; removed
