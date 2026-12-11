@@ -72,6 +72,7 @@ import {
   instCallByNameDecl,
   instCallReachReset,
   instFrameCheckHook,
+  instNestDeclareHook,
   instRepRowReach,
 } from "./inst_call_reach_state"
 import {
@@ -368,12 +369,9 @@ import {
   elabHoleRowT,
   elabKeyAtDefault,
   elabMakerBlock,
+  elabNestOpen,
   elabPinCallClear,
   elabPinsClosedSet,
-  elabSnapDeclare,
-  elabSnapIx,
-  elabSnapKey,
-  elabSnapUndeclare,
   elabTyClosed,
   elabUnboundCallD,
   elabUnboundCallFrom,
@@ -3639,7 +3637,7 @@ function elabNestedPerEncl() {
       && sig < T.tys.length
       && !tyHasTyVar(sig)
       && ((!elabParamsAnnotated(f) && elabBodyCallsGeneric(d))
-        || (elabBodyReadsOpen(d) && elabSnapIx.has(elabSnapKey(-1, d))))
+        || (elabBodyReadsOpen(d) && (elabNestOpen[d] ?? false)))
     ) {
       let a = 0
       const n = ekDecl.length
@@ -4624,11 +4622,8 @@ function elabDemandedAgree() {
   return 0
 }
 
-// Walks key `k`, with `k` the key every hole row its walk banks records. An instance nested in
-// another reads facts its parent's walk records, so the parent walks first, in either drain order.
+// Walks key `k`, with `k` the key every hole row its walk banks records.
 function elabOne(k: i32) {
-  const pk = if k >= 0 && k < ekParent.length { ekParent[k] } else { -1 }
-  if pk >= 0 && pk < ekDone.length && !ekDone[pk] { elabOne(pk) }
   const was = elabWalkNowSet(k)
   const r = elabOneAt(k)
   elabWalkNowSet(was)
@@ -4637,14 +4632,14 @@ function elabOne(k: i32) {
   return r
 }
 
-function elabOneAt(k: i32) {
-  const decl = ekDecl[k]
-  ekDone[k] = true
-  const dn = nodeAt(decl)
-  if !(dn is FuncDecl) { return 0 }
+// The parameter types key `k`'s check declares: each at the key's bindings, a storage entry's
+// at the storage the key is keyed by.
+export function elabKeyCheckParamTys(k: i32): i32[] {
+  const pTys: i32[] = []
+  const dn = if k >= 0 && k < ekDecl.length { nodeAt(ekDecl[k]) } else { null }
+  if !(dn is FuncDecl) { return pTys }
   const names = ekNames[k]
   const tys = ekTys[k]
-  const pTys: i32[] = []
   for p in dn.fnParams {
     const pn = nodeAt(p)
     let pt = nodeTyIxOf(p)
@@ -4654,16 +4649,27 @@ function elabOneAt(k: i32) {
     if pt >= 0 { pt = substTyDeep(pt, names, tys) }
     pTys.push(pt)
   }
-  // A storage entry types its parameter at the storage the instance is keyed by.
-  const entryParams: i32[] = []
   let ri = 0
   while ri < names.length && ri < tys.length {
     const rp = elabRepEntryParam(names[ri])
-    if rp >= 0 && rp < pTys.length {
-      pTys[rp] = tys[ri]
-      entryParams.push(dn.fnParams[rp])
-    }
+    if rp >= 0 && rp < pTys.length { pTys[rp] = tys[ri] }
     ri = ri + 1
+  }
+  return pTys
+}
+
+function elabOneAt(k: i32) {
+  const decl = ekDecl[k]
+  ekDone[k] = true
+  const dn = nodeAt(decl)
+  if !(dn is FuncDecl) { return 0 }
+  const names = ekNames[k]
+  const tys = ekTys[k]
+  const pTys = elabKeyCheckParamTys(k)
+  const entryParams: i32[] = []
+  for nm in names {
+    const rp = elabRepEntryParam(nm)
+    if rp >= 0 && rp < pTys.length { entryParams.push(dn.fnParams[rp]) }
   }
   let ret = TY_ERR
   const ft = nodeTyIxOf(decl)
@@ -4681,17 +4687,12 @@ function elabOneAt(k: i32) {
   T.curRet = if dn.fnRet >= 0 { ret } else { TY_ERR }
   curFnDeclIx = decl
   cstrOwnerStack.push(decl)
-  // A nested declaration's free names resolve against what its enclosing instance saw.
-  let snap = -1
-  if elabEncl.has(decl) {
-    snap = elabSnapIx.get(elabSnapKey(ekParent[k], decl)) ?? -1
-    // A parent whose capture never reached it leaves the template's own view.
-    if snap < 0 { snap = elabSnapIx.get(elabSnapKey(-1, decl)) ?? -1 }
-    // An encloser that is only a hole has its view keyed apart (`elabNestNote`).
-    if snap < 0 { snap = elabSnapIx.get(elabSnapKey(-2, decl)) ?? -1 }
+  // A nested declaration's free names resolve at its encloser's key.
+  const nest = elabEncl.has(decl)
+  if nest {
+    pushScope(-1)
+    instNestDeclareHook(k, decl)
   }
-  if snap >= 0 { pushScope(-1) }
-  elabSnapDeclare(snap)
   const savedKey = elabCapKey
   elabCapKeySet(k)
   const savedEntries = elabCapEntryParamsSwap(entryParams)
@@ -4743,8 +4744,7 @@ function elabOneAt(k: i32) {
   cbExpTruncate(cbm)
   elabCapKeySet(savedKey)
   elabCapEntryParamsSwap(savedEntries)
-  elabSnapUndeclare()
-  if snap >= 0 { popScope() }
+  if nest { popScope() }
   cstrOwnerStack.pop()
   curFnDeclIx = savedFn
   njFnIxSet(savedNj)

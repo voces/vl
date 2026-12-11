@@ -124,9 +124,14 @@ define an instance.
   instance's answer, as one holding a type variable is not (`tplTyAnswers`): it is read at the key.
 - **An instance's calls are keyed by their own check at the key.** A call's row at key `k` is
   the call check's at `k`. The units run in a body scope of their own, over the declaration's
-  parameters at `k`, so the flow in force at a read is the units' own. A name read of a binding an
-  enclosing frame on `k`'s chain declares is answered at that frame's key (`elabTplTyAtIn`) without
-  being walked; a field or element read is its unit's to check. Every binding the frame itself
+  parameters at `k`, so the flow in force at a read is the units' own. A nested declaration's free
+  names resolve at its encloser's key: its units' scope declares each binding of an enclosing frame
+  its body reads, at its declarer key on `k`'s chain (a parameter at that key's parameter type, a
+  storage entry's at its storage), and a place read rooted at one (a name, a field or an element
+  read) is answered there (`elabTplTyAtIn`) without being walked, with the path narrowings the
+  template kept through the capture (spec [N5.3](../../spec/narrowing.md#n5-3))
+  (`compiler/inst_frame_keys.vl:instNestDeclare`). Neither depends on where the declaration sits
+  among its encloser's statements, nor on the order the keys are walked. Every binding the frame itself
   declares (a parameter, a `let`, a loop variable, a closed nested function's parameter) is read in
   the units' scope at the binding its unit's check made at the key, a `let` by the checker's `let`
   typing, with the flow in force there; the key answers a binding's type but not which function it
@@ -1054,14 +1059,9 @@ instance's (legacy below); its open work list is
   which the reader answers for the declaring `let` (`compiler/emit_elab.vl:elabTplTyAtIn`). A node of
   another kind the hole types (a record field, a list element, a return) reads open. Removed when
   `flushNullHoles` closes the hole's own row to `null`, so every node it types reads that.
-- Legacy: an instance's check of a nested declaration declares what its body read where it is
-  declared in the encloser's instance: the bindings, and the path narrowings it keeps (spec
-  [N5.3](../../spec/narrowing.md#n5-3), decided by `compiler/check_narrow_flow.vl:crNestKeptPathRows`)
-  (`compiler/check_elab_cap.vl:elabNestNote`, `compiler/check_elab_cap.vl:elabSnapDeclare`). A
-  declaration reads an encloser's hole through a read narrowed out of storage that names it
-  (`compiler/emit_elab.vl:elabSubtreeReads`), so it is keyed under the encloser's instance (a test
-  decided per instance, above). Removed when a nested key's units declare each encloser binding
-  at its declarer key (`elabTplTyAtIn`), with its kept narrowings evaluated there.
+- Legacy: a nested declaration reads an encloser's hole through a read narrowed out of storage
+  that names it (`compiler/emit_elab.vl:elabSubtreeReads`), so it is keyed under the encloser's
+  instance (a test decided per instance, above).
 - A refusal the template derives from a per-instance narrowing still stands: a `match` over a
   field read narrowed by a layout `is`, in an un-annotated function called with an `A`
   (`{ n: i32 | string }`) whose closure loses the field. And a field read of a binding one
