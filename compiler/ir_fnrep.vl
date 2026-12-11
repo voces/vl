@@ -290,6 +290,7 @@ import {
   T,
   TY_NEVER,
   Ty,
+  TyArray,
   TyFunc,
   TyObj,
   tyAt,
@@ -3185,6 +3186,7 @@ export function irFnrepDecide(): i32 {
       || kd == "r"
       || kd == "t"
       || kd == "f"
+      || kd == "e"
       || kd == "g"
     if !ok || isCtr(placeRep[p]) { flip[r] = false }
     else if !flip.has(r) { flip[r] = true }
@@ -3873,9 +3875,7 @@ export function irFnrepRetype(): i32 {
     // A container node is re-typed only where it is a record that has the field.
     let r1 = 0
     while r1 < recN.length {
-      const t0 = nodeTyIn(recN[r1], recN[r1 + 1])
-      const o = if t0 >= 0 && t0 < T.tys.length { tyAt(t0) } else { null }
-      if !(o is TyObj) || !strListHas(o.objFieldNames, recNm[r1 / 2]) {
+      if slotTyOf(nodeTyIn(recN[r1], recN[r1 + 1]), recNm[r1 / 2]) < 0 {
         ok = false
       }
       r1 = r1 + 2
@@ -4395,10 +4395,8 @@ function containersAgree(recN: i32[], nm: string[], s: i32): boolean {
     const fx = recN[i + 1]
     if keyedPos(fx) >= 0 {
       const t = frameTy(recN[i], fx)
-      const o = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-      if !(o is TyObj) { return false }
-      const k = strListIndexOf(o.objFieldNames, nm[i / 2])
-      if k < 0 || !tyHolds(o.objFieldTypes[k], s) { return false }
+      const ft = slotTyOf(t, nm[i / 2])
+      if ft < 0 || !tyHolds(ft, s) { return false }
     }
     i = i + 2
   }
@@ -4525,10 +4523,10 @@ function recordNodes(
   // Many field places of one class share a container and a name; each pair is typed once.
   const seen: {[string]: boolean} = Map()
   for q in ps {
-    if placeKind[q] != "f" { continue }
+    if placeKind[q] != "f" && placeKind[q] != "e" { continue }
     const cr = home[q] ?? -1
     if cr < 0 { continue }
-    const nm = names[q] ?? ""
+    const nm = if placeKind[q] == "e" { ELEM_SLOT } else { names[q] ?? "" }
     if nm == "" { return false }
     const key = i32ToStr(cr) + ":" + nm
     if seen[key] ?? false { continue }
@@ -4556,7 +4554,7 @@ function recordContainerIn(
 ): boolean {
   const seen: {[i32]: boolean} = Map()
   for q in ps {
-    if placeKind[q] != "f" { continue }
+    if placeKind[q] != "f" && placeKind[q] != "e" { continue }
     const cr = home[q] ?? -1
     if cr < 0 || (seen[cr] ?? false) { continue }
     seen[cr] = true
@@ -4571,8 +4569,9 @@ function recordContainerIn(
 function recordsHaveRows(recN: i32[]): boolean {
   let i = 0
   while i < recN.length {
-    if retypedRecs[recN[i]] ?? false {
-      if structRowOfRecordTy(nodeTyIn(recN[i], recN[i + 1])) < 0 {
+    const t = nodeTyIn(recN[i], recN[i + 1])
+    if (retypedRecs[recN[i]] ?? false) && t >= 0 && tyAt(t) is TyObj {
+      if structRowOfRecordTy(t) < 0 {
         return false
       }
     }
@@ -4586,6 +4585,19 @@ function recordsHaveRows(recN: i32[]): boolean {
 function recordWithField(t: i32, name: string, s: i32, ms: i32[]): i32 {
   if t < 0 || t >= T.tys.length { return t }
   const o = tyAt(t)
+  if o is TyArray && name == ELEM_SLOT {
+    const e0 = o.aElem
+    const e1 = if s >= 0 { elabFnSetTyMint(e0, ms) } else { untaggedCopy(e0) }
+    if e1 == e0 { return t }
+    const lk = keyNN("L", t, e1)
+    const lg = recordMintMemo[lk] ?? -1
+    if lg >= 0 { return lg }
+    const la: Ty = { aElem: e1, aRead: o.aRead }
+    T.tys.push(la)
+    recordMintMemo[lk] = T.tys.length - 1
+    fnrepMintedNote(T.tys.length - 1)
+    return T.tys.length - 1
+  }
   if !(o is TyObj) { return t }
   let ix = -1
   let i = 0
@@ -4624,6 +4636,19 @@ function recordWithField(t: i32, name: string, s: i32, ms: i32[]): i32 {
 
 let recordMintMemo: {[i64]: i32} = Map()
 
+// The slot name a list's element place takes among a container's slot names.
+const ELEM_SLOT = "[]"
+
+// The type container type `t` holds in slot `nm` (a record's field, or a list's `ELEM_SLOT`), or
+// -1 when it has no such slot.
+function slotTyOf(t: i32, nm: string): i32 {
+  const o = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if o is TyArray { return if nm == ELEM_SLOT { o.aElem } else { -1 } }
+  if !(o is TyObj) { return -1 }
+  const k = strListIndexOf(o.objFieldNames, nm)
+  return if k < 0 { -1 } else { o.objFieldTypes[k] }
+}
+
 // The container nodes the record re-type moved to a minted record: a literal among them is built
 // at that record's rep, not at the row legacy recorded before the re-type.
 let retypedRecs: {[i32]: boolean} = Map()
@@ -4660,7 +4685,7 @@ function namesMember(x: i32): boolean {
 function unnamedPlace(ps: i32[]): boolean {
   for q in ps {
     const kd = placeKind[q]
-    if kd == "p" || kd == "r" || kd == "t" || kd == "f" { continue }
+    if kd == "p" || kd == "r" || kd == "t" || kd == "f" || kd == "e" { continue }
     if placeNodeOf(q) < 0 { return true }
   }
   return false
@@ -4758,7 +4783,7 @@ function retypeNodes(ps: i32[]): i32[] {
   const seen: {[i64]: boolean} = Map()
   for q in ps {
     const kd = placeKind[q]
-    if kd == "p" || kd == "r" || kd == "t" || kd == "f" { continue }
+    if kd == "p" || kd == "r" || kd == "t" || kd == "f" || kd == "e" { continue }
     const n = placeNodeOf(q)
     if n < 0 { return [] }
     const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
