@@ -301,7 +301,9 @@ import {
   Ty,
   TyArray,
   TyFunc,
+  TyNullable,
   TyObj,
+  mkNullableTy,
   tyAt,
   tyClosedDeep,
   tyElemOf,
@@ -3399,6 +3401,7 @@ export let decHeldRecordRow = 0
 export let decHeldOpenRecord = 0
 export let decHeldRecordSig = 0
 export let decHeldRecordNested = 0
+export let decHeldListConvert = 0
 export let decHeldContainer = 0
 export let decRetypedContainer = 0
 // The places an equality compares.
@@ -3459,6 +3462,7 @@ export function irFnrepRetype(): i32 {
   decHeldOpenRecord = 0
   decHeldRecordSig = 0
   decHeldRecordNested = 0
+  decHeldListConvert = 0
   decHeldContainer = 0
   decRetypedContainer = 0
   const argRoots: {[i32]: boolean} = Map()
@@ -3928,9 +3932,16 @@ export function irFnrepRetype(): i32 {
     }
     // A record a list holds is built at its binding's row, recorded before this decision, which no
     // re-type of the record moves: such a class keeps today's storage, a counted fallback.
-    if recordInList(recNm) {
+    if recordInList(recNm) || nestedLiteral(recN, recNm) {
       decHeldRecordNested = decHeldRecordNested + 1
       decWhy[r] = "held-record-nested"
+      continue
+    }
+    // The re-type moves a list's function leaves only: lists of the class whose elements differ
+    // elsewhere (a `| null`, a record's shape) need a converting copy no re-type builds.
+    if !elemShapesAgree(recN, recNm, fnTagSetOfMembers(sortedI32(ms))) {
+      decHeldListConvert = decHeldListConvert + 1
+      decWhy[r] = "held-list-convert"
       continue
     }
     const sorted = sortedI32(ms)
@@ -4877,7 +4888,12 @@ function containerNodes(
     const key = i32ToStr(cr) + ":" + path
     if seen[key] ?? false { continue }
     seen[key] = true
-    const ns = retypeNodes(allOf[cr] ?? [])
+    // A container a temp holds (a literal built in place) has a value no node names.
+    const cps = allOf[cr] ?? []
+    for q3 in cps {
+      if placeKind[q3] == "t" { return false }
+    }
+    const ns = retypeNodes(cps)
     if ns.length == 0 { return false }
     let i = 0
     while i < ns.length {
@@ -4997,8 +5013,18 @@ function containerWithSlot(t: i32, name: string, s: i32, ms: i32[]): i32 {
   const head = if cut < 0 { name } else { name.slice(0, cut) }
   const v0 = slotTyOf(t, head)
   if v0 < 0 { return t }
-  const v1 = if cut >= 0 { containerWithSlot(v0, name.slice(cut + SLOT_SEP.length, name.length), s, ms) } else if s >= 0 { elabFnSetTyMint(v0, ms) } else { untaggedCopy(v0) }
+  const v1 = if cut >= 0 { containerWithSlot(v0, name.slice(cut + SLOT_SEP.length, name.length), s, ms) } else { slotLeafMint(v0, s, ms) }
   return slotReplaced(t, head, v1)
+}
+
+// Function slot type `v0` carrying set `s` (untagged when `s` < 0), its `| null` kept.
+function slotLeafMint(v0: i32, s: i32, ms: i32[]): i32 {
+  const o = tyAt(v0)
+  if o is TyNullable && o.nJoin == 0 {
+    const inner = slotLeafMint(o.nInner, s, ms)
+    return if inner == o.nInner { v0 } else { mkNullableTy(inner) }
+  }
+  return if s >= 0 { elabFnSetTyMint(v0, ms) } else { untaggedCopy(v0) }
 }
 
 // Container type `t` with slot `name` (a record's field, or a list's `ELEM_SLOT`) at type `v1`:
@@ -5071,6 +5097,60 @@ function openApartFromSlot(t: i32, nm: string, s: i32): boolean {
   }
   const o = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
   return !(o is TyArray)
+}
+
+// Whether the element types of the lists among `recN` (node, frame pairs; slot names `nm`) agree
+// in all but their function leaves of the class's set `own`, which the re-type moves to one
+// storage.
+function elemShapesAgree(recN: i32[], nm: string[], own: i32): boolean {
+  let et = -1
+  let i = 0
+  while i < recN.length {
+    if nm[i / 2] == ELEM_SLOT {
+      const t = slotTyOf(nodeTyIn(recN[i], recN[i + 1]), ELEM_SLOT)
+      if et >= 0 && !shapeAgree(et, t, own, 0) { return false }
+      if et < 0 { et = t }
+    }
+    i = i + 2
+  }
+  return true
+}
+
+// Whether types `a` and `b` are one type but for function leaves of the class's set `own`.
+function shapeAgree(a: i32, b: i32, own: i32, depth: i32): boolean {
+  if a == b { return true }
+  if a < 0 || b < 0 || a >= T.tys.length || b >= T.tys.length || depth > 16 {
+    return false
+  }
+  const x = tyAt(a)
+  const y = tyAt(b)
+  // Function leaves agree unless one carries a set with a member outside the class's set `own`:
+  // that leaf is another class's, which this re-type does not move.
+  if x is TyFunc && y is TyFunc {
+    const sa = fnTagSetOfTy(a)
+    const sb = fnTagSetOfTy(b)
+    return (sa < 0 || setWithin(sa, own)) && (sb < 0 || setWithin(sb, own))
+  }
+  if x is TyNullable && y is TyNullable {
+    return shapeAgree(x.nInner, y.nInner, own, depth + 1)
+  }
+  if x is TyArray && y is TyArray {
+    return x.aRead == y.aRead
+      && shapeAgree(tyElemOf(x), tyElemOf(y), own, depth + 1)
+  }
+  if x is TyObj && y is TyObj {
+    if x.objFieldNames.length != y.objFieldNames.length { return false }
+    let k = 0
+    while k < x.objFieldNames.length {
+      if x.objFieldNames[k] != y.objFieldNames[k] { return false }
+      if !shapeAgree(x.objFieldTypes[k], y.objFieldTypes[k], own, depth + 1) {
+        return false
+      }
+      k = k + 1
+    }
+    return true
+  }
+  return false
 }
 
 // The slot name a list's element place takes among a container's slot names.
@@ -5331,6 +5411,44 @@ function retypeNodes(ps: i32[]): i32[] {
     }
   }
   return out
+}
+
+// Whether a list or record literal among the containers `recN` (node, frame pairs) sits a slot
+// path of two or more containers out (`nm`) that no binding of `recN` names: a literal nested in
+// another built in place builds at its own type, which no re-type moves.
+function nestedLiteral(recN: i32[], nm: string[]): boolean {
+  const bound: {[string]: boolean} = Map()
+  let i = 0
+  while i < recN.length {
+    const n = nodeAt(recN[i])
+    if n is LetDecl || n is Param { bound[nm[i / 2]] = true }
+    i = i + 2
+  }
+  i = 0
+  while i < recN.length {
+    const n = nodeAt(recN[i])
+    const path = nm[i / 2]
+    if (
+      (n is ArrayLit || n is ObjLit)
+      && path.indexOf(SLOT_SEP) >= 0
+      && !(bound[path] ?? false)
+    ) {
+      return true
+    }
+    i = i + 2
+  }
+  return false
+}
+
+// Whether set `a`'s members are all members of set `own`.
+function setWithin(a: i32, own: i32): boolean {
+  if a < 0 || own < 0 { return false }
+  if a == own { return true }
+  const of = fnTagMembers(own)
+  for m in fnTagMembers(a) {
+    if !i32ListHas(of, m) { return false }
+  }
+  return true
 }
 
 // Whether list or record literal `x` holds another literal as an element or field value.
