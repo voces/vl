@@ -290,14 +290,18 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/inst_set_sigs.vl:instSetSigsAtArg`); removed by FNREP R3-3b, when the late decision
   reads place-sig's check-time classes, whose call moves a result into the call's value.
 - Legacy: the decision after the elaboration retries each set an instance's mint fact names
-  (`viaMint` in `compiler/check_fn_tag.vl:fnTagDecide`); removed by FNREP R3-4.
+  (`viaMint` in `compiler/check_fn_tag.vl:fnTagDecide`); removed once storage leaves the type
+  (FNREP R4-4, R4-5): a hole function's set the check tagged puts its set type into the
+  elaboration's re-check of an instance, where two calls handing two such sets bind one member's
+  hole at both, so the second call keys no instance.
+- A one-member set called at two signatures through a holder that is not a parameter
+  (`const g = id(k)`) is not owned by the composed facts (`compiler/check_fn_tag.vl:ftComposedOwns`
+  asks two members or a parameter) and is decided after the elaboration; removed by FNREP R3-4,
+  when such a set's arms key their instances and its results take the dispatch's storage.
 - A set the composition cannot follow (a lost member, an argument with a pending part, a callee
   the binding types at no set, a member result its arguments leave open, a hole function handed as
   an argument, which each member instances apart) is left open and decided after the elaboration;
   removed by FNREP R3-4 and R3-5, which compose every late tag and delete that decision.
-- Legacy: a set handed to a parameter that the composed facts do not own is asked again as the
-  check's retry with no call facts (`compiler/check_fn_tag.vl:ftTry`), a co-decider no verifier
-  holds to facts, open sets included; removed by FNREP R3-4.
 - A set the composed retry refused on any other test (a member unseen at the arms, a hand-back, a
   literal handed to a hole parameter, a parameter taking no composed set, a multi-signature value
   site), or because the facts do not reach a call's callee, may be tagged by the decision after the

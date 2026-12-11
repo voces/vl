@@ -3,7 +3,6 @@ import { nodePos } from "./fmt_util"
 import { quietEnterFlat, quietLeaveFlat } from "./check_cursor"
 import { isFnArmNodes, isVarTyIxOf } from "./check_list_union"
 import {
-  setBindHandedSets,
   setBindReadSets,
   setBindSetPartial,
   setBindTryClass,
@@ -907,15 +906,7 @@ function ftTry(rootIx: i32, s: i32, calls: i32[], mint: i32[]) {
   // Before the elaboration, a set its own reading leaves undecided is asked again with facts that
   // stand for the instances' calls the elaboration has not yet made: the composed facts, for a set
   // they name and leave closed.
-  if ftComposedOwns(s) {
-    ftTryComposed(rootIx, s, calls)
-  } else if !ftLate && i32ListHas(setBindHandedSets(), s) {
-    // A set handed to a parameter is asked again as the check's retry with no call facts (a
-    // co-decider the page lists; no verifier holds it to facts).
-    ftUseArrow = true
-    ftTryWith(rootIx, s, calls, [])
-    ftUseArrow = false
-  }
+  if ftComposedOwns(s) { ftTryComposed(rootIx, s, calls) }
   return 0
 }
 
@@ -931,11 +922,9 @@ function ftTryComposed(rootIx: i32, s: i32, calls: i32[]) {
 // `ftTryWith` reading the composed facts; a set it tags is held to them (`arrowComposeVerify`).
 function ftTryComposedWith(rootIx: i32, s: i32, calls: i32[]) {
   if fnTagSetIsTagged(s) { return 0 }
-  ftUseArrow = true
   ftUseCompose = true
   ftTryWith(rootIx, s, calls, arrowComposedFacts())
   ftUseCompose = false
-  ftUseArrow = false
   if fnTagSetIsTagged(s) {
     for x in ftP.s { ftComposeDecided.push(x) }
   }
@@ -2023,7 +2012,7 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
   }
   // A parameter whose calls go through `s` holds what each parameter handed on to it is handed, so
   // the smaller sets those hands carry are decided with it (D15610).
-  if ftLate || ftUseArrow {
+  if ftLate || ftUseCompose {
     for r in mint {
       if ftFactSetOf(r) == s { ftFwdInSubsets(ftFactCallOf(r), s, leaves, ids) }
     }
@@ -3814,7 +3803,7 @@ function ftNodeOk(
       const nd = ftNamedFn(n.callFn)
       const d = if nd >= 0 { nd } else { ftNestedCalleeDecl(n.callFn) }
       // A function an instance found to hand back its parameter gives this call that argument.
-      if (ftLate || ftUseArrow) && d >= 0 && ftHandsBack(d, n, s) {
+      if (ftLate || ftUseCompose) && d >= 0 && ftHandsBack(d, n, s) {
         return true
       }
       // A call that hands its argument straight back gives the set that argument holds (D17099).
@@ -3888,7 +3877,7 @@ function ftNodeOk(
       }
       if (
         !(lateOk
-          || ftUseArrow && ftLamPlainAt(x, p)
+          || ftUseCompose && ftLamPlainAt(x, p)
           || ftDeclaredBeside(ds)
           || ftWrittenAt(x, p))
         || !i32ListHas(ds, x)
@@ -5787,7 +5776,7 @@ function ftWiderWith(ws: i32[], s: i32): boolean {
 // parameter every member's calls through take as set `s`, so the id is what each member reads.
 // Only a value read off a binding, element or field is such a callee.
 function ftLateArgOfSet(c: Call, x: i32, s: i32): boolean {
-  if !ftLate && !ftUseArrow { return false }
+  if !ftLate && !ftUseCompose { return false }
   if ftLate && mintSetPartial(s) { return false }
   const i = i32ListIndexOf(c.callArgs, x)
   if i < 0 || (i < c.callArgNames.length && c.callArgNames[i] != "") {
@@ -6360,7 +6349,7 @@ function ftRecHolds(x: i32, s: i32): boolean {
 // so the literals' rows are their own (D15900). At check, every literal of `x`'s field names is
 // decided with `s` (D15641).
 function ftHandedRecHolds(x: i32, name: string, s: i32): boolean {
-  if !(ftLate || ftUseArrow) || x < 0 { return false }
+  if !(ftLate || ftUseCompose) || x < 0 { return false }
   if fnTagSetOfTy(tyFieldTyOf(nodeTyIxOf(x), name)) != s { return false }
   cwIxBuild()
   let c = x
@@ -6496,7 +6485,7 @@ function ftFnReadCount(d: i32): i32 {
 // that type, which the instance binds the parameter to. Its other fields' sets are decided with
 // `s`, since the record's rep holds ids at all of them or none (D15641).
 function ftOpenFieldHolds(x: i32, name: string, s: i32): boolean {
-  if !(ftLate || ftUseArrow) || x < 0 { return false }
+  if !(ftLate || ftUseCompose) || x < 0 { return false }
   if !ftLate && !ftShapeFieldDecidedWith(x, name, s) { return false }
   const ft = tyFieldTyOf(nodeRepTyIxOf(x), name)
   const lt = nodeTyIxOf(x)
@@ -7141,7 +7130,7 @@ function ftHandedHolder(x: i32): boolean {
   if vn is Index { return ftHandedHolder(vn.idxArr) }
   return vn is Ident
     || ftNamedCallOf(v)
-    || (ftLate || ftUseArrow) && (ftInnerLit(v) || vn is ObjLit)
+    || (ftLate || ftUseCompose) && (ftInnerLit(v) || vn is ObjLit)
 }
 
 // The record the record solve builds literal `x` at where a write or push places it, or -1:
@@ -7761,12 +7750,12 @@ function ftArgDstTy(c: Call, x: i32): i32 {
   while i < c.callArgs.length {
     if c.callArgs[i] == x {
       if i >= f.fnParamTypes.length { return -1 }
-      // In the check's retry, a hole parameter a list or record literal is handed straight to is
+      // At the composed reading, a hole parameter a list or record literal is handed straight to is
       // bound at the call to the literal's own type, which keys the callee's instance. A parameter
       // the callee hands back reaches the call's result, which that binding does not type.
       const pt = f.fnParamTypes[i]
       if (
-        ftUseArrow
+        ftUseCompose
         && tyHasTyVar(pt)
         && ftLiteralArg(x)
         && !ftArgHandedBack(c, x)
@@ -7930,9 +7919,6 @@ function ftLocalAliasedFn(d: i32): i32 {
   return if f >= 0 && f < P.nodes.length && nodeAt(f) is FuncDecl { f } else { d }
 }
 
-// Whether the plan reads the composed facts in place of the elaboration's mint facts: only on a
-// retry of a set the check's own reading left undecided.
-export let ftUseArrow = false
 // Whether the check's retry in progress reads the composed facts (`arrowComposedFacts`): per
 // instance the check closes, not per call.
 export let ftUseCompose = false
@@ -7987,7 +7973,7 @@ function ftParamSetsOf(decl: i32, i: i32): i32[] {
 // of the body (`check_hand_back.vl`) during the check's retry, by the elaboration's rules: one
 // parameter handed back, else several one bare type parameter annotates (D15461).
 function ftRetParamsOf(d: i32): i32[] {
-  if !ftUseArrow { return mintRetParamsOf(d) }
+  if !ftUseCompose { return mintRetParamsOf(d) }
   const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   if !(f is FuncDecl) || f.fnBody < 0 { return [] }
   const i = handBackHoleIx(f, 0)
