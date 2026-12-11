@@ -315,6 +315,15 @@ function acRunWork(w0: i32): i32 {
     acCurQ = q
     acHeldBuild(q)
     for r1 in acRowsIn[d] ?? [] { acRowCompose(r1, acCurNames, acCurTys) }
+    // A nested instance's binding closes the calls under its own body that its encloser's
+    // leaves open at its parameters.
+    if d >= 0 && cwEnclosingFnOf(d) >= 0 {
+      for r2 in acRowsIn[acOwnerOf(d)] ?? [] {
+        if acUnderDecl(instVecIxAt(r2), d) {
+          acRowCompose(r2, acCurNames, acCurTys)
+        }
+      }
+    }
     acInstFacts(q)
     acDone[q] = true
     // A nested instance's join reads its encloser's, so it runs again after it.
@@ -593,7 +602,7 @@ function acInstFacts(q: i32) {
             holeArg = true
           }
         }
-        const rs = if !closed { [] } else if arrowNamedMembers(st) { acRsAt(st, args) } else { acLamRsAt(st, args, q) }
+        const rs = if !closed { [] } else if arrowNamedMembers(st) { acRsAt(st, args) } else { acLamRsAt(st, args) }
         // A member result the call's arguments leave open (a hole function handed on) is decided
         // by a later call the composition has not seen: no fact stands for it, so the set is open.
         let rsOpen = false
@@ -725,7 +734,7 @@ function acStorageSet(x: i32, held: i32, own: i32): i32 {
 
 // Lambda set `s`'s results at closed argument types `args` in instance `q`, whose binding types
 // what a body reads of its encloser; [] where one is not closed.
-function acLamRsAt(s: i32, args: i32[], q: i32): i32[] {
+function acLamRsAt(s: i32, args: i32[]): i32[] {
   const own = arrowLamRsAt(s, args)
   if own.length > 0 { return own }
   const ft = mkFuncTy(args, TY_VOID)
@@ -833,8 +842,20 @@ function acHeldBuild(q: i32) {
   return acHeldJoin(d, f.fnBody, f.fnParams, acNames[q], acTys[q])
 }
 
-// Per instance, the instance of its nested declaration's encloser it was composed under; -1 for a
-// module function, or a nested one whose encloser's instance is not known.
+// Whether node `x` lies in the body of function `d`, at any depth of nesting.
+function acUnderDecl(x: i32, d: i32): boolean {
+  let e = cwEnclosingFnOf(x)
+  let guard = 0
+  while e >= 0 && guard < 4096 {
+    if e == d { return true }
+    e = cwEnclosingFnOf(e)
+    guard = guard + 1
+  }
+  return false
+}
+
+// Per instance, the instance of its nested declaration's encloser it is composed under; -1 for a
+// module function, or a nested one whose encloser's instance is not in hand.
 let acEnc: i32[] = []
 // Per instance, the nested instances composed under it.
 let acNested: {[i32]: i32[]} = Map()
@@ -1609,7 +1630,7 @@ function acCallPlace(x: i32, c: Call): i32 {
   // A declared function's container result is placed by its type under the binding, which the
   // instance's result carries every set of.
   if identFnDeclOf(parenPeelIx(c.callFn)) >= 0 {
-    const rt = acSubst(nodeTyIxOf(x), acCurNames, acCurTys)
+    const rt = acElemOwner(x)
     if acContainerTy(rt) && arrowKeyClosed(rt, []) {
       const rp = pcNewPlace(acPc)
       acSeedTy(rp, rt, [])
