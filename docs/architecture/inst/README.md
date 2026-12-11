@@ -109,8 +109,11 @@ define an instance.
   instance's answer, as one holding a type variable is not (`tplTyAnswers`): it is read at the key.
 - **An instance's calls are keyed by their own check at the key.** A call's row at key `k` is
   the call check's at `k`, with every read of a binding on `k`'s chain answered at its declaring
-  frame's key (`elabTplTyAtIn`) without being walked; no unit reads another unit's check or the
-  body re-check (`compiler/inst_frame_keys.vl:instFrameCheck`). The units partition the body: each
+  frame's key (`elabTplTyAtIn`) without being walked, except a `let` the frame's own statements
+  declare: its statement's check binds it at the key by the checker's `let` typing, and later units
+  read that binding with its writes' narrowing, so which function a function-valued `let` holds is
+  the check's, not the key-only read's (`instFrameReadOv`). No unit reads the body re-check
+  (`compiler/inst_frame_keys.vl:instFrameCheck`). The units partition the body: each
   statement, in order, in the flow the earlier units leave, so an operator's dispatch (`[]`, `[]=`)
   is keyed as a call is. A call in an arm the key makes dead is checked too: the key's liveness is
   banked after its units run.
@@ -889,9 +892,7 @@ instance's (legacy below); its open work list is
   frame's only ones. A call whose result is a hole derived from its own result (`HD_RET`,
   `elabRetHoleRecGate`) and whose row is still open takes the re-check's row: its argument's copy
   is pinned only by a later use of the result. Removed when the unit's call reads the call's copy at
-  the key (`instTplClosedCopy`), not a fresh one, before the re-check is deleted. A read of a
-  function value takes the re-check's type, because the key-only read answers the type and not
-  which function is held; removed when the reader carries which function a value holds.
+  the key (`instTplClosedCopy`), not a fresh one, before the re-check is deleted.
 - Liveness at a key (`instLiveBank`) has these gaps:
   - A `match` arm's pattern and a `while` condition bank no liveness, so their arms are never dead
     at a key. Removed when the IR builder reads the arm choice per test and key (shape-walk).
