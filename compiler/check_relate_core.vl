@@ -259,6 +259,7 @@ import {
   cvNow,
   noteArgCstr,
   noteArgCstrAt,
+  noteNarrowCstr,
 } from "./check_cstr_rows"
 import {
   cstrOwnerStack,
@@ -296,9 +297,7 @@ import {
 import { gaDeclIxs, gaIndexOf } from "./check_gen_alias_anns"
 import {
   allocSlotTablesReset,
-  holeDemandNote,
-  holeDemandsOf,
-  holeNarNameOf,
+  holeNarHoleOf,
   instAllocSlotEntry,
   instAllocSlotWhich,
   narPinApply,
@@ -9381,12 +9380,12 @@ export function narPinWriteAt(recv: i32, ix: i32) {
 // value. A read that only looks into a collection that is itself unwritten (`narReadLooksIn`) is
 // none, since the collection is empty forever.
 export function narPinUseAt(tgt: i32, st: i32, ix: i32) {
-  const hn = holeNarNameOf(tgt)
+  const h = holeNarHoleOf(tgt)
   const own = i32ListHas(narPinOpensOf(tgt), st)
-  if !own && hn == "" { return 0 }
+  if !own && h < 0 { return 0 }
   const looks = narReadLooksIn(ix)
   // Through a hole the argument decides whether the look-in read's collection is itself empty.
-  if hn != "" && !narPinLive { holeDemandNote(hn, tgt, ix, looks) }
+  if h >= 0 && !narPinLive && !inferQuiet { noteNarrowCstr(h, tgt, ix, looks) }
   if !own || looks && collectionEmptyForever(st) { return 0 }
   noteRowWritten(tgt)
   const clash = narPinApply(tgt, st)
@@ -9404,11 +9403,11 @@ function collectionEmptyForever(t: i32): boolean {
 }
 
 // A demand at `ix` through narrowed row `recv`: pins each unwritten collection the row narrows, or
-// refuses where one is already pinned apart. Through a narrowed hole it is the hole's demand, which
-// each call handing the hole an unwritten collection makes on it (`holeDemandsAtCall`).
+// refuses where one is already pinned apart. Through a narrowed hole it is the hole's demand, a
+// `BND_NARROW` row each call solves (`narrowDemandsJudge`).
 function narPinDemandAt(recv: i32, ix: i32) {
-  const hn = holeNarNameOf(recv)
-  if hn != "" && !narPinLive { holeDemandNote(hn, recv, ix, false) }
+  const h = holeNarHoleOf(recv)
+  if h >= 0 && !narPinLive && !inferQuiet { noteNarrowCstr(h, recv, ix, false) }
   const clash = narPinWrite(recv)
   if clash > 0 { narPinClash(recv, clash, ix) }
   return 0
@@ -9426,39 +9425,53 @@ function narPinClash(need: i32, have: i32, ix: i32) {
   return 0
 }
 
-// Call `ix`'s bindings `names`/`tys`: each hole the callee's tests narrowed makes its demands on the
-// argument bound to it where that passes the test only through an unwritten collection, at any depth.
-export function holeDemandsAtCall(ix: i32, names: string[], tys: i32[]) {
-  if inferQuiet || narPinLive { return 0 }
+// Value `arg`, which a call hands a hole its callee's tests narrowed, against the demands made
+// through the narrowed rows `rows` (look-in reads where `looks`): every demand a member of `arg` fits
+// only through an unwritten collection is judged before any pins, so two on one member that disagree
+// are refused at call `ix`, not decided by which came first; else that member is pinned at the row.
+export function narrowDemandsJudge(
+  arg: i32,
+  rows: i32[],
+  looks: boolean[],
+  ix: i32,
+) {
+  if inferQuiet || narPinLive || arg < 0 || arg >= T.tys.length { return 0 }
+  const fitRow: i32[] = []
+  const fitMem: i32[] = []
   let i = 0
-  while i < names.length && i < tys.length {
-    // Every demand that fits is judged before any pins, so two that disagree are refused, not
-    // decided by which came first. A look-in read demands only where the argument holds values.
-    const fit: i32[] = []
-    for recv in holeDemandsOf(names[i], false) {
-      if isOpenMemberOf(tys[i], recv) == tys[i] { fit.push(recv) }
-    }
-    if !collectionEmptyForever(tys[i]) {
-      for recv in holeDemandsOf(names[i], true) {
-        if isOpenMemberOf(tys[i], recv) == tys[i] && !i32ListHas(fit, recv) {
-          fit.push(recv)
-        }
-      }
-    }
-    let k = 1
-    let apart = false
-    while k < fit.length {
-      if !tySame(fit[k], fit[0]) && !tyEq(fit[k], fit[0]) {
-        narPinClash(fit[k], fit[0], ix)
-        apart = true
-      }
-      k = k + 1
-    }
-    if !apart && fit.length > 0 {
-      const clash = narPinApply(fit[0], tys[i])
-      if clash > 0 { narPinClash(fit[0], clash, ix) }
+  while i < rows.length {
+    const m = isOpenMemberOf(arg, rows[i])
+    if m >= 0 && (!looks[i] || !collectionEmptyForever(m)) {
+      fitRow.push(rows[i])
+      fitMem.push(m)
     }
     i = i + 1
+  }
+  const done: i32[] = []
+  let k = 0
+  while k < fitMem.length {
+    const m = fitMem[k]
+    if !i32ListHas(done, m) {
+      done.push(m)
+      let apart = false
+      let j = k + 1
+      while j < fitMem.length {
+        if (
+          fitMem[j] == m
+          && !tySame(fitRow[j], fitRow[k])
+          && !tyEq(fitRow[j], fitRow[k])
+        ) {
+          narPinClash(fitRow[j], fitRow[k], ix)
+          apart = true
+        }
+        j = j + 1
+      }
+      if !apart {
+        const clash = narPinApply(fitRow[k], m)
+        if clash > 0 { narPinClash(fitRow[k], clash, ix) }
+      }
+    }
+    k = k + 1
   }
   return 0
 }

@@ -29,6 +29,7 @@ import {
   BND_IS,
   BND_LET,
   BND_MEM,
+  BND_NARROW,
   BND_NEST,
   BND_PRINT,
   BND_RET,
@@ -266,6 +267,7 @@ import {
   noteBinCstrAt,
   noteBmCstr,
   noteLetCstr,
+  noteNarrowCstr,
   noteRetCstr,
 } from "./check_cstr_rows"
 import {
@@ -438,7 +440,6 @@ import {
   bodyStmtLeave,
   bodyWalkOpen,
   narConvListDelivery,
-  narHoleListDeliveryNote,
   narListDeliveryErr,
 } from "./check_narrow_flow"
 import { crFnEnter, pushScope } from "./check_narrow_paths"
@@ -529,6 +530,7 @@ import {
   instSlotPerKey,
   joinLitsFitAt,
   litLeafFitting,
+  narrowDemandsJudge,
   substTyDeep,
   tErr,
   tErrCoded,
@@ -1579,8 +1581,9 @@ export const SS_LET = 8
 export const SS_ADOPT = 9
 export const SS_BM = 10
 export const SS_MEM = 11
-export const SS_UFCS = 12
-export const SS_ALL = 8191
+export const SS_NARROW = 12
+export const SS_UFCS = 13
+export const SS_ALL = 16383
 
 // What one call's solve reads: the bindings (`rNames`/`rTys` for the declared return), the call,
 // the callee and its spelling, the hole arguments, the steps it takes (`kinds`, a mask over `SS_*`),
@@ -2563,6 +2566,7 @@ function ruleKindOfStep(st: i32): i32 {
   if st == SS_MEM { return BND_MEM }
   if st == SS_UFCS { return BND_UFCS }
   if st == SS_ADOPT { return BND_ADOPT }
+  if st == SS_NARROW { return BND_NARROW }
   return -1
 }
 
@@ -2648,6 +2652,7 @@ function solveRule(at: SolveAt, k: i32, ci: i32, told0: i32[]): i32 {
     return 0
   }
   if k == BND_ADOPT { return adoptRule(at, row) }
+  if k == BND_NARROW { return narrowRule(at, ci) }
   if k == BND_LET {
     const c = atSelfCtx(at, at.selfOwner)
     const w = substCtxEnter(c)
@@ -3268,7 +3273,6 @@ export function adoptDeliveredLit(srcExpr: i32, srcTy: i32, dstTy: i32) {
 function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   recordCopySafe(srcExpr, srcTy, dstTy)
   if narConvListDelivery(srcExpr, srcTy, dstTy) > 0 { return true }
-  narHoleListDeliveryNote(srcExpr, srcTy, dstTy, cstrOwnerTop())
   if freshMapAtDstStorage(srcExpr, srcTy, dstTy) { return true }
   lbiNoteDelivery(srcExpr, dstTy, nlAsgTgt)
   intKindStoreDemand(srcExpr, nlAsgTgt, dstTy)
@@ -4974,6 +4978,51 @@ function adoptRule(at: SolveAt, row: Bound): i32 {
   return 0
 }
 
+// The rule for the `BND_NARROW` bounds of `at.callee`, from row `ci` on, taken together: each value
+// the call hands a narrowed hole meets every demand made through it at once (`narrowDemandsJudge`).
+// One the bindings leave a hole is, in a template frame, that frame's own demand, which each of its
+// calls makes. Ends the kind's rows for the solve.
+function narrowRule(at: SolveAt, ci: i32): i32 {
+  const n = bndCount(BND_NARROW)
+  const gs: i32[] = []
+  const rs: i32[] = []
+  let r = ci
+  while r < n {
+    const row = bndAt(BND_NARROW, r)
+    if cstrOwnedBy(row.fn, at.callee) {
+      gs.push(substTyDeep(row.on, at.bNames, at.bTys))
+      rs.push(r)
+    }
+    r = bndNextRow(BND_NARROW, at.callee, r, n)
+  }
+  const own = !inferQuiet && !stampsHeld && monoRecheckDepth == 0
+  const done: i32[] = []
+  let i = 0
+  while i < gs.length {
+    const g = gs[i]
+    if g >= 0 && !i32ListHas(done, g) {
+      done.push(g)
+      const rows: i32[] = []
+      const looks: boolean[] = []
+      let j = i
+      while j < gs.length {
+        if gs[j] == g {
+          const row = bndAt(BND_NARROW, rs[j])
+          rows.push(row.a)
+          looks.push(row.c == 1)
+          if own && tyHasHole(g) {
+            noteNarrowCstr(g, row.a, row.site, row.c == 1)
+          }
+        }
+        j = j + 1
+      }
+      narrowDemandsJudge(g, rows, looks, at.ix)
+    }
+    i = i + 1
+  }
+  return 1
+}
+
 // The binding rule for one `BND_LET` bound `row` (row `ci` of its kind) of `calleeFn`: a value the
 // body stores in a `let` or `const` must fit it at the bindings (`explainStore`, attributed to the
 // call); either side still open re-defers.
@@ -5323,7 +5372,7 @@ export function bmRule(
           && !tyHasHole(dmc)
           && !tyReachesEmptyHole(dmc)
         ) {
-          calleeWriteNote(rw, dmc, ix, -1)
+          calleeWriteNote(rw, dmc, ix)
         }
       }
       if dm >= 0 && instAllocSolveDepth == quietDepth {

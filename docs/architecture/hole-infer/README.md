@@ -99,9 +99,14 @@ of its holes.
    row (`compiler/check_relate_core.vl:narPinUseAt`, `narPinDemandAt`); one already pinned apart is
    refused. A read that only looks into a collection itself unwritten (a member's object, an index's
    list, a `for`'s iterable, a test's operand) is no demand, since the collection is empty forever.
-   A hole's narrowing reads at a row of its own, so its demands name that hole. A hole narrowed the same way (`noteHoleNarrow`) makes its demands on each argument a
-   call hands it that passes only through an unwritten collection, at any depth
-   (`holeDemandsAtCall`).
+   A hole's narrowing reads at a row of its own, mapped to the hole it narrows (`noteHoleNarrow`,
+   through a test's remainder to its base), so a demand through that row is a `BND_NARROW` bound of
+   the body's scheme (`compiler/check_cstr_rows.vl:noteNarrowCstr`). Each call solves a callee's
+   narrowing bounds together at its `SS_NARROW` step (`compiler/check_assignable.vl:narrowRule`):
+   the value bound to each hole, a field or element hole included, meets every demand it passes
+   only through an unwritten collection at once, so two that disagree are refused and one pins it
+   (`narrowDemandsJudge`). A bound the call's bindings leave a hole is the caller's own, which its
+   calls make.
 
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
@@ -194,16 +199,10 @@ beside the pinned operand, as the direct spelling computes it.
 
 Partial: the scheme, the callee-first order and the one solver walk exist, but other deciders
 still answer part of a hole's type.
-- A hole narrowing's demands live in a table beside the scheme (`holeDemandNote`), applied where a
-  call binds the hole directly (`holeDemandsAtCall`), so a forwarding caller, a field or an element
-  off the hole carries none. Removed by recording the demand through `bndPush` and replaying it in
-  `ifaceSolveAt`, and rooting the narrowed place with `hdRootThrough`.
-- `narReadLooksIn` finds a read's parent by scanning the arena. Removed by the parent's check
-  marking its look-in child, as `crIsObjSet` marks a test operand.
-- Narrowing demands are applied in check order: the first pins the collection, so a later test of
-  another type answers false and its arm's demands are never made, where the spec refuses the pair.
-  Removed by solving every demand on one collection together while forward inference reads the
-  pinned type.
+- Narrowing demands agree within one call's solve only: across two calls, or a call and the
+  caller's own test, the first pins the collection, so a later test of another type answers false
+  and its arm's demands are never made, where the spec refuses the pair. Removed by solving
+  every demand on one collection together while forward inference reads the pinned type.
 - Legacy: per-position `hole*` judges in the relate and fit rules accept, refuse or pin a delivery
   that meets a hole, beside the scheme; removed by L2 S5. `compiler/check_demands.vl:holeDemandOk`
   still judges a hole's demanded shape at a UFCS receiver and at an operator's operands, and at
