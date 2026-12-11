@@ -104,6 +104,7 @@ import {
   irPrebuildStart,
   irRebuildBegin,
   irRebuildEnd,
+  irRebuildLost,
   irShadowBegin,
   irStartKept,
   irStartKeptDrop,
@@ -112,6 +113,7 @@ import {
 } from "./ir_build"
 import { irAstKind, irInitProgressHook, irStartPrologueHook } from "./ir_lower"
 import {
+  declName,
   fnrepFlipOn,
   fnrepWalkOn,
   irFnrepCallers,
@@ -8136,37 +8138,35 @@ function prebuildFns(n: i32) {
 // The prebuild of slot `ci`, function `fnIx`: an instance `instHeaderSwitch` admits from its header,
 // its clone where the header declines; any other function as it is.
 function prebuildSlot(fnIx: i32, ci: i32) {
-  const fn = nodeAt(fnIx)
-  if !(fn is FuncDecl) || fnIsDead(ci) { return 0 }
+  if !(nodeAt(fnIx) is FuncDecl) || fnIsDead(ci) { return 0 }
   if gInstShadow == 0 && instHeaderSwitch(fnIx, ci) { return 0 }
-  const nLocals = fnFrameFirst(fnIx, ci)
-  if nLocals < 0 { return 0 }
-  fnFrameLayout(fn, fnIx, ci, nLocals, null)
-  const pr = framePredsNow()
-  preFrames[ci] = localFrameTake(nLocals, irPrebuildFn(fnIx, ci), pr)
-  fbEndFunc()
+  prebuildClone(fnIx, ci)
   if gInstShadow != 0 { instShadowSlotHook(fnIx, ci) }
   return 0
 }
 
-// FNREP R2a: the functions the override re-typed, built again from their new types, each in a
-// frame laid out again; the start bodies are built at their claims, after the re-type.
+// Builds slot `ci` from function `fnIx` as it stands, in a frame laid out for it.
+function prebuildClone(fnIx: i32, ci: i32) {
+  const fn = nodeAt(fnIx)
+  const nLocals = if fn is FuncDecl { fnFrameFirst(fnIx, ci) } else { -1 }
+  if nLocals < 0 || !(fn is FuncDecl) { return 0 }
+  fnFrameLayout(fn, fnIx, ci, nLocals, null)
+  const pr = framePredsNow()
+  preFrames[ci] = localFrameTake(nLocals, irPrebuildFn(fnIx, ci), pr)
+  fbEndFunc()
+  return 0
+}
+
+// FNREP R2a: each re-typed function built again, in a frame laid out again, from the copy its
+// prebuild built (the one the walk saw): its recorded header, else its clone. A switched slot's
+// clone is never the walk's, so a header that declines is an error (`irRebuildLost`). The start
+// bodies are built at their claims.
 function prebuildAgain(cis: i32[]) {
   for ci in cis {
-    if ci < 0 || ci >= fnStmts.length { continue }
-    // A slot built from its header is built again from its clone, which the re-type typed.
-    instSwitched.delete(ci)
-    const fnIx = fnStmts[ci]
-    const fn = nodeAt(fnIx)
-    if fn is FuncDecl && !fnIsDead(ci) {
-      const nLocals = fnFrameFirst(fnIx, ci)
-      if nLocals >= 0 {
-        fnFrameLayout(fn, fnIx, ci, nLocals, null)
-        const pr = framePredsNow()
-        preFrames[ci] = localFrameTake(nLocals, irPrebuildFn(fnIx, ci), pr)
-        fbEndFunc()
-      }
-    }
+    if ci < 0 || ci >= fnStmts.length || fnIsDead(ci) { continue }
+    const sw = instSwitched.get(ci) ?? []
+    if sw.length != 3 { prebuildClone(fnStmts[ci], ci) }
+    else if !instHeaderBuild(fnStmts[ci], ci, sw, "") { irRebuildLost(ci) }
   }
   emitCurFnIx = -1
   emitCurFnPos = -1
@@ -8292,7 +8292,16 @@ function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
   const noTp: string[] = []
   const hdr = mkFunc(inst.fnName, noTp, t.fnParams, inst.fnRet, t.fnBody, t.pos)
   instTemplateNote(hdr, tpl)
-  instHeaderOpen(ci, hdr, key, t.fnBody)
+  return instHeaderBuild(fnIx, ci, [hdr, key, t.fnBody], pfx)
+}
+
+// Builds slot `ci`, instance `fnIx`, from header `sw`: the header, its elaboration key and the
+// template body (`instSwitched`'s entry), and keeps the header's IR and frame where the build does; `pfx` names the shadow rows,
+// none for "" (a rebuild's, whose prebuild wrote them).
+function instHeaderBuild(fnIx: i32, ci: i32, sw: i32[], pfx: string): boolean {
+  const hdr = sw[0]
+  const key = sw[1]
+  instHeaderOpen(ci, hdr, key, sw[2])
   const fs = claimScopeBegin()
   const n = fnFrameFirst(hdr, ci)
   const frameWhy = claimScopeEnd(fs, false)
@@ -8308,17 +8317,16 @@ function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
     fbEndFunc()
     if kept {
       preFrames[ci] = fr
-      instSwitched[ci] = [hdr, key, t.fnBody]
-      irShadowNote(pfx + " switched")
-      irShadowNote(pfx + " switched in " + inst.fnName)
-    } else {
-      why = "declined: " + built
+      instSwitched[ci] = sw
     }
+    if !kept { why = "declined: " + built }
   }
   instHeaderClose(ci, fnIx)
-  if !kept {
-    irShadowNote(pfx + " fallback: " + why)
-    irShadowNote(pfx + " fallback in " + inst.fnName + ": " + why)
+  if pfx != "" {
+    const w = if kept { "switched" } else { "fallback" }
+    const tail = if kept { "" } else { ": " + why }
+    irShadowNote(pfx + " " + w + tail)
+    irShadowNote(pfx + " " + w + " in " + declName(fnIx) + tail)
   }
   return kept
 }
