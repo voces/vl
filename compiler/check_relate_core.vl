@@ -291,9 +291,17 @@ import {
   unknownTyTextIn,
 } from "./check_diag_text"
 import { gaDeclIxs, gaIndexOf } from "./check_gen_alias_anns"
-import { narPinWrite, noteHoleLink, noteRowWritten } from "./check_hole_links"
+import {
+  allocSlotTablesReset,
+  instAllocSlotEntry,
+  instAllocSlotWhich,
+  narPinWrite,
+  noteHoleLink,
+  noteRowWritten,
+} from "./check_hole_links"
 import { holeSetEarlyLamNote } from "./check_hole_rows"
 import {
+  ARGJ_LIT,
   HD_ARMJ,
   HD_BINOP,
   HD_COAL,
@@ -386,6 +394,7 @@ import { collectRetValues, isTopLevelStmt, joinArmIsLit } from "./check_nj_join"
 import { nodeTyIx, nodeTyIxOf, nodeTyOf, nodeTySet } from "./check_node_tys"
 import {
   litTakesFloat,
+  numArgJoinHole,
   numCmpOp,
   numDstPartTy,
   numLitAdoptDst,
@@ -12268,6 +12277,12 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     const jlPin = substHoleTy(hdBase[row], bNames, bTys)
     if jlPin < 0 { return -1 }
     if tyIsHole(jlPin) { return rebaseHoleUnder(row, jlPin, bNames, bTys) }
+    // A later argument beside a hole argument at one type parameter binds it by T9.6: at its
+    // own type where the pin widens to it, else at the pin, where the argument is refused.
+    if hdField[row] != "" {
+      const al = hdField[row] == ARGJ_LIT
+      return if t96Widens(jlPin, hdInner[row], al) { hdInner[row] } else { jlPin }
+    }
     if numLitArmAdopts(hdAlt[row], jlPin) { return jlPin }
     return joinTys(jlPin, hdInner[row])
   }
@@ -12646,6 +12661,33 @@ export function bgWidenAskSet(on: boolean, lit: boolean) {
   return bgWidenLit = lit
 }
 
+// The argument node binding now, -1 outside one, and the `HD_LITJ` bindings it minted.
+let bgArgNode = -1
+let bgArgJoins: i32[] = []
+
+// Sets the argument node binding now, with no bindings minted; answers the node it replaces,
+// which `bgArgRestore` puts back with that argument's bindings.
+export function bgArgSet(node: i32): i32 {
+  const was = bgArgNode
+  bgArgNode = node
+  bgArgJoins = []
+  return was
+}
+
+export function bgArgRestore(node: i32, joins: i32[]) {
+  bgArgNode = node
+  return bgArgJoins = joins
+}
+
+// The `HD_LITJ` bindings the argument binding now minted (`bgKeyedHoleBind`).
+export function bgArgJoinsOf(): i32[] { return bgArgJoins }
+
+// Whether a type parameter bound at number `have` takes a later argument of number type `at` at
+// `at` (T9.6): a lossless widening, which a float literal beside an `f32` does not ask (D3541).
+export function t96Widens(have: i32, at: i32, lit: boolean): boolean {
+  return numWidens(have, at) && !(lit && primNameOf(have) == "f32")
+}
+
 export function bgWidenNameAt(i: i32): string { return bgWidenNames[i] }
 
 export function bgWidenTyAt(i: i32): i32 { return bgWidenTys[i] }
@@ -12943,7 +12985,19 @@ function bgHoleArgOf(t: i32): i32 {
   return if tyIsHoleUnion(t) { tyHoleUnionView(t) } else { -1 }
 }
 
-// Whether `t` is an inference hole (a `?`-named variable), not a type parameter in scope.
+// The binding of hole `have`, which the body being checked keys at the argument now binding
+// (`litHoleKeyed`), beside that argument's number type `at` at one type parameter: `have` for a
+// literal aggregate, delivered at it, else their binding by T9.6 at each pin (`numArgJoinHole`),
+// read as the widen arm reads it (`t96Widens`). -1 otherwise.
+function bgKeyedHoleBind(have: i32, at: i32): i32 {
+  if bgArgNode < 0 || !bgInferHole(have) || !isNumericPrimTy(at) { return -1 }
+  if checkerForceFn(15, -1, bgArgNode, have) == 0 { return -1 }
+  if !bgWidenAsk { return have }
+  const j = numArgJoinHole(have, bgArgNode, at, bgWidenLit)
+  if j >= 0 { bgArgJoins.push(j) }
+  return j
+}
+
 // Whether binding `t` is open: an inference hole, or a type variable no enclosing body declares.
 function bgOpenBinding(t: i32): boolean {
   if bgInferHole(t) { return true }
@@ -12952,6 +13006,7 @@ function bgOpenBinding(t: i32): boolean {
   return v is TyVar && !strListHas(tpEnvNames, v.tvName)
 }
 
+// Whether `t` is an inference hole (a `?`-named variable), not a type parameter in scope.
 function bgInferHole(t: i32): boolean {
   if t < 0 || t >= T.tys.length { return false }
   const v = tyAt(t)
@@ -12989,10 +13044,19 @@ export function bindGenWalk(
       bNames.push(e.tvName)
       bTys.push(widenLitTy(atIx))
     } else if bgCallArg && bgOpenBinding(have) && !tyHasTyVar(atIx) {
-      // An open hole an earlier argument bound (a call result's own parameter, D16099), or a type
-      // variable no enclosing body declares (a phantom one an instance's result kept, D17575), is
-      // no binding; a later argument's closed type fixes the variable.
-      bgRebind(bNames, bTys, e.tvName, widenLitTy(atIx))
+      // A hole of the body being checked beside a later number binds as the two do at each pin
+      // (T9.6). Any other open hole an earlier argument bound (a call result's own parameter,
+      // D16099), or a type variable no enclosing body declares (a phantom one an instance's
+      // result kept, D17575), is no binding; the later type fixes it.
+      const vj = bgKeyedHoleBind(have, atIx)
+      if vj != have {
+        bgRebind(
+          bNames,
+          bTys,
+          e.tvName,
+          if vj >= 0 { vj } else { widenLitTy(atIx) },
+        )
+      }
     } else if (
       bgCallArg
       && !inferQuiet
@@ -13017,8 +13081,7 @@ export function bindGenWalk(
     } else if (
       bgCallArg
       && bgWidenAsk
-      && (numWidens(have, atIx) || bgWidensDeclaredParam(have, atIx))
-      && !(bgWidenLit && primNameOf(have) == "f32")
+      && (t96Widens(have, atIx, bgWidenLit) || bgWidensDeclaredParam(have, atIx))
     ) {
       if bindOf(bgWidenNames, bgWidenTys, e.tvName) < 0 {
         bgWidenNames.push(e.tvName)
@@ -13806,10 +13869,6 @@ export function instKeyNodeAnswer(cr: i32, t: i32, k: i32): i32 {
   return t
 }
 
-// By slot variable: the allocation entry whose binding answers it, and the slot it reads (0 a
-// list's element, 1 a map's key, 2 its value). A named allocation's open slot in a frame with an
-// instance per binding is solved to this variable, not the default, so each key reads it.
-export let instAllocSlotEntry: Map<i32, string> = Map()
 let instAllocSlotOfTy: Map<i32, i32> = Map()
 let instAllocSlotFrame: Map<i32, i32> = Map()
 
@@ -13817,7 +13876,6 @@ let instAllocSlotFrame: Map<i32, i32> = Map()
 export function instAllocSlotFrameOf(v: i32): i32 {
   return instAllocSlotFrame.get(v) ?? -1
 }
-let instAllocSlotWhich: Map<i32, i32> = Map()
 
 // By copy a template check minted: the call or read it is the copy at, and the entry it copies.
 let instCopySite: Map<i32, i32> = Map()
@@ -14105,10 +14163,9 @@ export function instAllocTablesReset() {
   instDelivScanned = 0
   instDelivEdits = 0
   instAllocName = Map()
-  instAllocSlotEntry = Map()
+  allocSlotTablesReset()
   instAllocSlotOfTy = Map()
   instAllocSlotFrame = Map()
-  instAllocSlotWhich = Map()
   traMemo = Map()
   traEpoch = -1
   traNamed = -1
@@ -15632,6 +15689,8 @@ export function checkRelateCoreStateReset() {
   bgFull = false
   bgWidenAsk = false
   bgWidenLit = false
+  bgArgNode = -1
+  bgArgJoins = []
   bgWidenNames = []
   bgWidenTys = []
   ceHeldAt = -1

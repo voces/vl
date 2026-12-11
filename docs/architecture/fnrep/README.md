@@ -43,7 +43,8 @@ lowered:
    in for a class called at two or more signatures.
 4. **Rebuild.** The units on either end of an edge into a decided class are built again reading
    the decision. Lowering then reads the rep: Direct is `call $m`, Tag an arm chain of direct calls
-   keyed by member index, Closure a load of the table index and `call_indirect` at the call's
+   keyed by member index (a member capturing through its frame is called through the closure the
+   frame makes of it, `compiler/ir_build.vl:capturedCallRhs`), Closure a load of the table index and `call_indirect` at the call's
    signature (the closure struct is signature-free), Bundle the entry at the call's key, which the
    decision records per call: a Closure class called at several signatures stores one entry per
    key in `$closure_k` ([`member-at-signature`](../proposals/member-at-signature.md)).
@@ -80,9 +81,16 @@ cell's node too (`compiler/ir_fnrep.vl:retypeNodes`); a cell whose initializer n
 container is held.
 
 A move between two places of one class is the identity by construction: no id-to-closure
-conversion, no per-position delivery arm. The two conversions that remain are at a class
-boundary: projecting a Closure class onto an extern's parameter, and injecting into a union with
-several function arms, where the arm is picked per member.
+conversion, no per-position delivery arm. The conversions that remain are at a class
+boundary: projecting a Closure class onto an extern's parameter, injecting into a union with
+several function arms, where the arm is picked per member, and a result called through a closure.
+A closure is called at its `$fnsig`, whose result its type fixes, so a unit whose result class is
+decided at other storage is held in the table by a thunk that converts its result to the
+signature's (`compiler/ir_build.vl:buildThunk`; a converting thunk the IR does not build is an
+internal error, never legacy's tail call), which takes the address of each member it makes a
+closure of (`thunkConvertedMembers`, read by `compiler/emit_sections.vl:collectCloThunks`), and the
+call's value is converted to its own
+class's storage where the builder lets it (`irBLetTempTy`).
 
 Functions stored in one place need not return one type: a call through the place dispatches on the
 member, and its result is the join of theirs; requiring one result type would be a guard for a
@@ -126,9 +134,17 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     the check closes, keyed by the elaboration's key routine (`emit_elab.vl:elabCanon`, through
     `arrow_compose.vl:arrowKeyBinding`), and per instance each call it makes through a set with
     each member's result there, into `compiler/check_arrow_facts.vl`'s composed table. A set it cannot follow is left open
-    (`arrowComposedOpenNote`).
+    (`arrowComposedOpenNote`). Per instance it joins what each place holds over a union-find of
+    places (`compiler/place_class.vl:pcJoin`, from a copy of the module scope's classes): a binding
+    is a place; a field, element or map value is a slot of its container's class at any depth; a
+    `for` variable is its iterable's element slot; a built-in's result is placed by its declared
+    signature. Every container-typed move unifies its ends, and a container value with no class
+    makes its destination lost, never fresh; function values flow along the writes by inclusion.
+    A place is caller-rooted when every value reaching it comes from a hole parameter's slot, or a
+    hole parameter the seed rule follows into it (`acRootedBuild`).
 - **Readers** (consume it):
-  - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain.
+  - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain, and through
+    `compiler/ir_build.vl:thunkConvertedMembers` the table's thunk collection.
   - `compiler/emit_capture_frames.vl:scopeTyAt` (and `nodeTyAt`): the one node-type reader the IR
     builder, the route classifiers and the decision's own checks share, except
     `compiler/ir_fnrep.vl:containersAgree`, which checks the column the bypassing readers read.
@@ -166,14 +182,13 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - Legacy co-producer, read here: `compiler/check_fn_tag.vl:fnTagDecide`, through `ftTryComposed`,
     writes the tag the composed facts decide (removed by FNREP R3-5 and R4-6): the check's tag
     decision of a set the composed facts name and leave closed, whose members are not all closed
-    functions, and that is called through a field or element of a hole parameter, which each
-    caller's binding decides (`arrowComposedPerCaller`; a parameter whose type names a type
+    functions, and that is called through a caller-rooted place, which each caller's binding
+    decides (`arrowComposedPerCaller`; a parameter whose type names a type
     parameter joins it once a call through a field of an `is`-narrowed width parameter has a
     dispatch over the field's decided storage, which `compiler/ir_build.vl:nonBuiltinMethodRhs`
     lacks), or that its instances call at two signatures (`arrowComposedTwoSigs`) with two members
-    or more, through a parameter (`arrowComposedMultiPar`) or through a `for` variable over such a
-    place (`arrowComposedPerCallerLoop`), and no delivery of which owes a misfit refusal (a gap
-    below). Any other set is left to the decision after the elaboration (see Status and gaps).
+    or more, or through a parameter (`arrowComposedMultiPar`). No delivery of the set may owe a misfit
+    refusal (a gap below). Any other set is left to the decision after the elaboration (see Status and gaps).
 
 ## Entry points
 
@@ -273,23 +288,29 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   resets before it reads them (`elabSetRepSeen`, `ekDecl`, `elabStoredDefaultKeys`,
   `elabSetMintSets`: `arrowComposeVerify` keys again after `elabSetRepKeysCheck` has read the
   last); removed by FNREP R4-4, when the instance key carries no storage.
-- The composed reader finds a caller-decided place by walking the callee's syntax through `const`
-  aliases, fields, elements and `for` variables (`compiler/arrow_compose.vl:acKeyedRoot`), and
-  takes a `for` variable's at two signatures only; a `let` alias and a `for` over a method's result
-  name none. The completeness rule (`compiler/check_fn_tag.vl:ftMintComplete`) names a `for`
-  variable's calls, and a call's result as its callee, by spelling too. Removed by the producer-fix
-  PR that follows R3-1, which reads the callee's place class.
-- The composition's join keys a field or element place by the binding it reads through
-  (`compiler/arrow_compose.vl:acFieldPlace`, `acLoopIterOf`), not the parameter an alias names, so
-  `const s = r; s.f` reads no slot of `r`. Removed by the producer-fix PR that follows R3-1.
 - The check builds no composed fact's arm for a hole function member
   (`compiler/check_fn_tag.vl:ftFactArmsAtCheck`): the decision after the elaboration builds it, so
-  such a set's tag and arms have two producers. Removed by the producer-fix PR that follows R3-1,
-  which keys a hole function member's instance at each call's binding.
+  such a set's tag and arms have two producers. An arm the check builds is not keyed at its call's
+  binding, so the member's instance is another call's. Removed by FNREP R3-5, which deletes that
+  decision and keys each arm's instance by the elaboration's routine.
 - A set a delivery owes a misfit refusal is left to the decision after the elaboration
-  (`compiler/check_fn_tag.vl:ftDeliveryMisfits`), so that refusal, not the adapter's, stands.
-  Removed by the producer-fix PR that follows R3-1, which raises the refusal at its producer
-  before either decider runs.
+  (`compiler/check_fn_tag.vl:ftDeliveryMisfits`), so that refusal, not the adapter's, stands: the
+  refusal is raised only where the set stays untagged, and the late decision may tag it and accept
+  the program. Removed by FNREP R3-5, which deletes that decision; whether a tagged set's misfit
+  delivery is refused is that step's ruling.
+- The completeness rule (`compiler/check_fn_tag.vl:ftMintComplete`) names a callee by spelling: a
+  parameter, a `const`, a `let` (any, on the composed facts), a `for` variable, and a parameter
+  returned past the set, whose calls the composition does not follow back. Removed by FNREP R3-4,
+  when the composed facts follow a returned value and the rule is the open mark alone.
+- A place rooted through a map value slot is decided per caller only at a second signature
+  (`compiler/arrow_compose.vl:acCallerRooted`, `acElemSig`), because the IR has no map-to-map
+  conversion for a caller's map whose values a decision re-types. Removed by FNREP R4-5, when the
+  container re-type converts a map's values per value.
+- The composition's per-instance join (`compiler/arrow_compose.vl:acHeldJoin`) is a co-producer of
+  the member sets place-sig computes (`compiler/check_place_sig.vl:psBuild`): its instances are
+  keyed by the elaboration's routine (`elabCanon`), place-sig's by INST's
+  (`compiler/check_inst_keys.vl:ikKeyIn`), and a value handed to a callee that writes into it is
+  not followed back. Removed by FNREP R3-3, when the composition reads place-sig's classes.
 - Legacy: the decision is written back through the tag channels so the tag query agrees
   (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4-5.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4-5.
@@ -314,7 +335,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   from as its `$fs.<i>` entry (`compiler/fn_param_key.vl:elabFsEntries`), and the substitution binds
   the parameter at its type carrying that set; removed by FNREP R4-4.
 - Legacy: an instance key carries the set the tag decision typed a `let` at as a storage entry
-  (`compiler/emit_elab.vl:elabLetSets`), banked from the instance's body re-check and read by
+  (`compiler/emit_elab.vl:elabLetSets`), banked from the units' record at the instance's key and read by
   substitution as the binding's own variable; the frame's own reads take the units' `let` check
   instead (inst gaps); removed by FNREP R4, when a holder's reads take the decided storage by slot.
 - Legacy: the elaboration's bundle record decides a held class called at several signatures, a
@@ -394,12 +415,22 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   function in a generic instance (`const g = less; g(a, b)`) is such a class and makes an indirect
   call. Removed by FNREP R4-2c.
 - A class holding a unit's result is held (`held-result`) where a value of that unit is called
-  through a class that does not dispatch by tag (a closure's creation or value call), or where a
-  call or move the walk did not record may reach it (`unseenCallClasses`): the closure's
-  signature, from its type, fixes the result, which the class's re-type does not reach
-  (`compiler/ir_fnrep.vl:valueResultsAgree`). A class is judged first against the classes decided
-  before it, so one whose calls go through a Tag class decided later is held. Removed by FNREP
-  R4-1b, when every return delivers at the class's storage.
+  through a class that does not dispatch by tag and neither conversion of a closure-called result
+  is built (`compiler/ir_fnrep.vl:valueResultsAgree`, `entryConverts`): the unit carries the env,
+  so its body is its table entry and no thunk converts; a member of the class captures, so only
+  its frame can make its closure from its id; or the call's value is not let by the builder (a
+  `.map` or `.filter` loop stores its callback's result as it stands, and a call or move the walk
+  did not record may reach the class, `unseenCallClasses`). A class is judged first against the
+  classes decided before it, so one whose calls go through a Tag class decided later is held.
+  Removed by FNREP R4-1b (rest): an entry that carries the frame its members capture in, and the
+  loop's conversion.
+- The table's thunks are collected before any thunk body is built, so a converting thunk's
+  members are taken from `compiler/ir_build.vl:thunkConvertedMembers`, which `buildThunk` decides
+  from, not from the marks its lowering makes (`thunkMembersTaken`). A conversion thunk
+  (member-at-signature) is covered only because its target is a closure thunk's target, or held
+  when it carries the env. A member with no instance at the closure's signature
+  (`tagCloMemberFe` -1) fails the compile loudly at the conversion. Removed when thunks are
+  collected after their bodies.
 - A class with a member that has no instance at one of its call signatures is held, because
   instances are not yet demanded for the class's signatures.
 - A devirtualized call through a binding the builder keeps no variable for records no value call

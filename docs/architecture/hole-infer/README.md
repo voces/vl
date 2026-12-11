@@ -173,7 +173,8 @@ parameter to it is, typed at one result variable. A literal delivered at a desti
 a parameter hole (a hole call's parameter, a `.push` argument on a hole receiver, an argument at a generic's
 variable a hole argument's part binds) built at
 another width than the direct spelling builds it at each pin, or two calls whose
-shapes differ only by a width the callee's binding decides keyed apart. An operator's or `??`'s
+shapes differ only by a width the callee's binding decides keyed apart. A body hole and a later
+number at one type parameter bound by which argument came last, rather than by T9.6 at each pin. An operator's or `??`'s
 result over a number literal operand computed at a pin at another width than the literal takes
 beside the pinned operand, as the direct spelling computes it.
 
@@ -226,7 +227,9 @@ still answer part of a hole's type.
   a parameter of the body being checked, or of the lambda whose body holds the literal
   (`compiler/check_program.vl:litHoleKeyed`): an operator
   operand, a match pattern and a delivery that reaches the writer, which a deferred delivery at a
-  hole destination hands it too (a hole callee's argument, `compiler/check_calls.vl`; a `.push`
+  hole destination hands it too (a hole callee's argument, and a literal a forwarder hands on through
+  another call's hole parameter, both by `compiler/check_assignable.vl:litDeliverAtHole`, the second
+  where `argJudgeRow` moves the demand out; a `.push`
   argument at a hole receiver's element hole, `compiler/check_member_call.vl:bmArgOk`, for the
   forms `bmFormDelivers` names; each number literal tail of a join so delivered; each part of a list
   or record literal so delivered, at the destination's element (`HD_ELEM`) or field (`HD_FLD`)
@@ -243,12 +246,17 @@ still answer part of a hole's type.
   `holeMapDemandPinned`), an argument at a generic's variable bound through an overloaded `self`
   (`ovHoleCallTy`), a hole nested in a concrete argument (`[x].f(…)` at `self: T[][]`), a map
   `self` or a `self` whose element is a union of arms, which `bindGenWalk`'s hole arm does not
-  walk, a hole argument after a closed argument already bound its variable (`both(0.1, xs)`), a
+  walk, a hole argument after a closed argument already bound its variable (`both(0.1, xs)`,
+  `pick(0.1, y)`), a
   list literal at the first argument after a hole receiver's `self`, read at the receiver's
-  element (a nullable `self` builds an invalid module), and a free call's argument walk, which
-  takes no hole arm and rebinds a variable bound to a hole off the body's parameter at a later
-  closed argument (the open-binding rule: `insert(xs, 0, [1.5, 2])`, `pick(r.v, 0.1)`;
-  removed when `bgOpenBinding` reads the hole's root), a
+  element (a nullable `self` builds an invalid module), a free call's argument walk, which
+  takes no hole arm, so a structured parameter at a hole argument binds from a later argument
+  (`insert(xs, 0, [1.5, 2])`), a later argument of a type other than a number beside a body
+  hole, which still rebinds the variable to its own type (the open-binding rule), a value join
+  of number literals as the later argument, bound at its joined type where the annotated call
+  types it at the pin (`pick(y, if c { 0.1 } else { 2 })`), a float literal argument after a
+  value argument the pin does not widen to at the same variable (`pick3(y, w, 0.5)`, `w: i32`),
+  whose width over that binding is not delivered, so emit refuses, a
   method argument (a hole callee's built-in method of a pinned receiver keeps its literal's own type
   through the receiver arm of `compiler/check_relate_core.vl:paramCalleePinned`; removed when a
   built-in method's parameter resolves through `memberCallRetAt`), an intrinsic's argument
@@ -276,7 +284,16 @@ still answer part of a hole's type.
   union of the parameter and each literal's width at it (`HD_LITW`, `dst`,
   `compiler/check_num_adopt.vl:numLitParamJoin`), which re-joins at each pin as T3.6 joins the
   literal there; a list literal of one parameter, declared or the body's own parameter hole,
-  and bare numeric literals is written so. Not yet
+  and bare numeric literals is written so. On a call, a type parameter bound to a hole argument
+  the body keys (`litHoleKeyed`'s root rule) meeting a later argument's number, at any depth of
+  the parameter, binds to the same derivation with a rule (`ARGJ_VAL`, or `ARGJ_LIT` for a bare
+  number literal; `compiler/check_num_adopt.vl:numArgJoinHole`), answered at each pin by T9.6 as
+  the checker's own widen arm decides it (`compiler/check_relate_core.vl:t96Widens`): the later
+  type where the pin widens to it, else the pin. The later argument is asked at that answer as a
+  `BND_ARG` row, a literal at its width there (`compiler/check_calls.vl:callArgJoinCstrs`), which
+  refuses it at a pin neither holds. A literal aggregate keeps the hole binding and is delivered
+  at it, as the annotated call binds it; one whose literal does not fit the pin is refused by the
+  instance re-check (Legacy, below). Not yet
   one: a join whose non-literal values are two holes, such a join beside a second hole arm, beside
   a recursive call's result; a declared parameter's value `if`, `match`, `??` and multi-`return`
   joins with a literal, a list of two parameters and a literal, and a list element that is itself

@@ -779,7 +779,21 @@ export function numLitWidthAtPin(rule: string, root: i32, pin: i32): i32 {
     const p = numLitPeerPrim(pin)
     return if p < 0 { -1 } else { numLitTailsTy(root, p) }
   }
-  return numLitDstTy(root, pin)
+  return numLitJoinDstTy(root, pin)
+}
+
+// The width literal `ix` takes delivered at `dst`, or a value join of literals the one width every
+// tail takes there; -1 where none, or the tails differ (`numLitAdoptDeepJoin`'s rule).
+function numLitJoinDstTy(ix: i32, dst: i32): i32 {
+  const lix = valueJoinAt(ix)
+  if lix < 0 { return numLitDstTy(ix, dst) }
+  let t = -1
+  for lf in valueTailLeaves(lix) {
+    const lt = numLitDstTy(lf, dst)
+    if lt < 0 || t >= 0 && lt != t { return -1 }
+    t = lt
+  }
+  return t
 }
 
 // The numeric literal leaves of join `j` (itself, or each tail of the join it is).
@@ -832,6 +846,34 @@ function numLitJoinLeavesOk(j: i32): boolean {
 // as a derivation of the hole (`HD_LITJ`) each pin answers by T3.6; each literal then takes its
 // width at that join (`HD_LITW`, `dst`). -1 where the template joins them itself.
 export function numLitJoinHole(hole: i32, j: i32, litTy: i32): i32 {
+  if !numLitJoinLeavesOk(j) { return -1 }
+  const lits = numLitLeavesOf(j)
+  if lits.length == 0 { return -1 }
+  return numHoleJoin(10, hole, j, litTy, lits)
+}
+
+// Argument `arg` of number type `ty` beside a hole argument at one type variable: the binding
+// each pin answers by T9.6 (`HD_LITJ`, rule `ARGJ_LIT` where `arg` is a number literal, `lit`,
+// else `ARGJ_VAL`), the literal taking its width there. -1 where the template binds them itself.
+export function numArgJoinHole(
+  hole: i32,
+  arg: i32,
+  ty: i32,
+  lit: boolean,
+): i32 {
+  const lits = if lit { numLitLeavesOf(arg) } else { [] }
+  return numHoleJoin(if lit { 16 } else { 14 }, hole, arg, ty, lits)
+}
+
+// `numLitJoinHole`'s derivation of `hole` at node `j` and type `litTy` (`checkerForce` kind
+// `mint`), literal leaves `lits`.
+function numHoleJoin(
+  mint: i32,
+  hole: i32,
+  j: i32,
+  litTy: i32,
+  lits: i32[],
+): i32 {
   if !stampsStand() || elabCapLive() || litPinN.length > 0 { return -1 }
   if hole < 0 || hole >= T.tys.length || !(tyAt(hole) is TyVar) { return -1 }
   if litTy < 0 || !isNumericPrimTy(litTy) { return -1 }
@@ -839,10 +881,7 @@ export function numLitJoinHole(hole: i32, j: i32, litTy: i32): i32 {
   const rv = if r >= 0 && r < T.tys.length { tyAt(r) } else { null }
   // A declared type parameter beside a literal is their written union (D2906).
   if !(rv is TyVar) || tyIsDeclaredParam(r) { return -1 }
-  if !numLitJoinLeavesOk(j) { return -1 }
-  const lits = numLitLeavesOf(j)
-  if lits.length == 0 { return -1 }
-  const h = numLitHoleMintFn(10, litTy, j, hole)
+  const h = numLitHoleMintFn(mint, litTy, j, hole)
   if h < 0 { return -1 }
   for lf in lits {
     for n in numLitChain(lf) {
@@ -1076,19 +1115,12 @@ export function numLitAdoptDeep(ix: i32, dstTy: i32): i32 {
 function numLitAdoptDeepJoin(at: i32, dstTy: i32) {
   // At a hole each tail takes the width each pin gives it (`numLitHoleNote`).
   numLitAdoptDst(at, dstTy)
-  const leaves = valueTailLeaves(at)
-  let t = -1
-  let allLit = leaves.length > 0
-  for lf in leaves {
-    const lt = numLitDstTy(lf, dstTy)
-    if lt < 0 || t >= 0 && lt != t { allLit = false }
-    t = lt
-  }
-  if allLit {
+  const t = numLitJoinDstTy(at, dstTy)
+  if t >= 0 {
     numLitAdoptTails(at, t)
     return 0
   }
-  for lf in leaves {
+  for lf in valueTailLeaves(at) {
     const ln = nodeAt(lf)
     if ln is ArrayLit || ln is ObjLit { numLitAdoptPart(lf, dstTy) }
   }

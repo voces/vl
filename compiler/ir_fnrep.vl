@@ -38,7 +38,6 @@ import {
   fnrepParamSet,
   fnrepParamsReset,
   fnrepResultSet,
-  fnrepResultTyOf,
   fnrepResultsClear,
   fnrepWalkedNote,
   lvValueOf,
@@ -439,6 +438,8 @@ export let crAxC: i32[] = []
 export let crAxK: string[] = []
 export let crMember: string[] = []
 export let crCapturing: boolean[] = []
+// The places of the callbacks a `.map` or `.filter` loop builds (`mapFilterMoves`).
+let loopCrPlaces: i32[] = []
 export let vcPlace: i32[] = []
 export let vcToday: string[] = []
 // Each value call's argument places (-1 where an argument is no place) and destination place.
@@ -482,9 +483,6 @@ let convVars: {[i32]: boolean} = Map()
 let cloneSlots: {[i32]: i32[]} = Map()
 export let dcCallee: i32[] = []
 export let dcArity: i32[] = []
-// Each direct call's node and its caller unit, beside `dcCallee`.
-let dcAtIx: i32[] = []
-let dcFrom: i32[] = []
 export let unitArity: {[i32]: i32} = Map()
 // Each devirtualized call's binding place, its one callee slot and its source call node: `lost`
 // reads what reaches the binding against that callee.
@@ -573,6 +571,7 @@ export function irFnrepReset() {
   singletonCalls = 0
   crMember = []
   crCapturing = []
+  loopCrPlaces = []
   vcPlace = []
   vcToday = []
   vcArgs = []
@@ -628,10 +627,6 @@ export function irFnrepReset() {
   cloneSlots = Map()
   dcCallee = []
   dcArity = []
-  dcAtIx = []
-  dcFrom = []
-  dcByCallee = Map()
-  dcByCalleeBuilt = false
   fnrepResultsClear()
   fnrepParamsReset()
   fnrepLocalsReset()
@@ -1831,7 +1826,9 @@ function mapFilterMoves(
     return 0
   }
   // A callback the loop builds is the unit at its slot, called as a direct call is.
-  cloCreation(fnPos, f, placeOf(keyNN("t", fnPos, id)), r.hfFe, r.hfEnv, -1)
+  const lp = placeOf(keyNN("t", fnPos, id))
+  cloCreation(fnPos, f, lp, r.hfFe, r.hfEnv, -1)
+  if lp >= 0 { loopCrPlaces.push(lp) }
   if ep >= 0 { move(ep, placeOf(keyNN("p", r.hfFe, 0))) }
   if rp >= 0 { move(placeOf(keyN("r", r.hfFe)), rp) }
   noteCaller(r.hfFe, fnPos)
@@ -2026,10 +2023,6 @@ function directCall(fnPos: i32, f: IrFn, id: i32, dst: i32, r: RCall) {
   noteCaller(r.caCallee, fnPos)
   dcCallee.push(r.caCallee)
   dcArity.push(ops.length)
-  dcAtIx.push(
-    if id >= 0 && id < f.irNodeAt.length { f.irNodeAt[id] } else { -1 },
-  )
-  dcFrom.push(fnPos)
   // A devirtualized call is a value call of its binding's class at the call's signature, so the
   // class's members are called there too.
   const via = r.caVia
@@ -3394,7 +3387,6 @@ export let decRetyped = 0
 export let decRetypedResult = 0
 export let decHeldResultMaker = 0
 export let decHeldResultDeclinedCaller = 0
-export let decHeldResultCall = 0
 export let decHeldResultHole = 0
 
 export function irFnrepRebuildUnits(): i32[] {
@@ -3418,9 +3410,7 @@ export function irFnrepRetype(): i32 {
   decRetypedResult = 0
   decHeldResultMaker = 0
   decHeldResultDeclinedCaller = 0
-  decHeldResultCall = 0
   decHeldResultHole = 0
-  dcByCalleeBuilt = false
   flipStarts = Map()
   flipStartsAll = false
   readsByDecl = Map()
@@ -3627,9 +3617,17 @@ export function irFnrepRetype(): i32 {
     crBySrc[sd] = cs5
     c5 = c5 + 1
   }
+  // The classes a creation of which captures: a member whose closure only its frame can make.
+  const capR: {[i32]: boolean} = Map()
+  let c6 = 0
+  while c6 < crPlace.length {
+    if crPlace[c6] >= 0 && crCapturing[c6] { capR[find(crPlace[c6])] = true }
+    c6 = c6 + 1
+  }
   const tagSoFar: {[i32]: boolean} = Map()
   const cloSoFar: {[i32]: boolean} = Map()
   const unseen = unseenCallClasses()
+  const unconv = unconvertedCallClasses(unseen)
   let undone = 0
   for r, i in decRoot {
     const ps = placesOf[r] ?? []
@@ -3922,7 +3920,7 @@ export function irFnrepRetype(): i32 {
     if (
       resUnknown
       || resU.length > 0 && (unseen[r] ?? false)
-      || !valueResultsAgree(resU, r, s, tagSoFar, cloSoFar, crBySrc)
+      || !valueResultsAgree(resU, r, s, tagSoFar, cloSoFar, crBySrc, capR, unconv)
     ) {
       decHeldResult = decHeldResult + 1
       decWhy[r] = "held-result"
@@ -4098,7 +4096,7 @@ export function irFnrepRetype(): i32 {
     const readers = !rowless
       && containersAgree(recN, recNm, s)
       && nodesRead(nodes, s)
-    if rowless || !readers || !resultsAgree(resU, s) {
+    if rowless || !readers {
       for u0 in resU { fnrepResultSet(u0, -1, -1) }
       keyedTablesClear(parQ)
       undoRetype(nodes, olds, recN, recOlds, s, leaves, prior)
@@ -4106,9 +4104,6 @@ export function irFnrepRetype(): i32 {
       if rowless {
         decHeldRecordRow = decHeldRecordRow + 1
         decWhy[r] = "held-record-row"
-      } else if readers {
-        decHeldResultCall = decHeldResultCall + 1
-        decWhy[r] = "held-result-call"
       } else {
         decHeldReader = decHeldReader + 1
         decWhy[r] = "held-reader"
@@ -4207,6 +4202,8 @@ export function irFnrepRetype(): i32 {
           tagRoot,
           cloRoot,
           crBySrc,
+          capR,
+          unconv,
         ) {
         undo[k] = true
         byResult[k] = true
@@ -4682,21 +4679,6 @@ function containersAgree(recN: i32[], nm: string[], s: i32): boolean {
   return true
 }
 
-// Whether each result unit of `units` reads as a value of set `s` (or, for -1, a closure): its
-// decided storage, which `resultTy` reads first, and each direct call's node in its caller's frame.
-function resultsAgree(units: i32[], s: i32): boolean {
-  if units.length > 0 { dcIndex() }
-  for u in units {
-    if !tyHolds(fnrepResultTyOf(u), s) { return false }
-    for i in dcByCallee[u] ?? [] {
-      if dcAtIx[i] < 0 { continue }
-      const fx = if dcFrom[i] >= 0 && dcFrom[i] < fnStmts.length { fnStmts[dcFrom[i]] } else { -1 }
-      const ct = if fx >= 0 { scopeTyAt(dcAtIx[i], fx) } else { nodeTyAt(dcAtIx[i], -1) }
-      if ct >= 0 && !tyHolds(ct, s) { return false }
-    }
-  }
-  return true
-}
 // Whether class `r`, of places `ps`, holds a parameter its unit declares with a type.
 function annotatedParamIn(ps: i32[], r: i32): boolean {
   for q in ps {
@@ -4749,24 +4731,6 @@ function returnsPlainAll(units: i32[]): boolean {
   return true
 }
 
-// The direct calls by callee, built once per decision from `dcCallee`.
-let dcByCallee: {[i32]: i32[]} = Map()
-let dcByCalleeBuilt = false
-
-function dcIndex() {
-  if dcByCalleeBuilt { return 0 }
-  dcByCallee = Map()
-  let k = 0
-  while k < dcCallee.length {
-    const cs = dcByCallee[dcCallee[k]] ?? []
-    cs.push(k)
-    dcByCallee[dcCallee[k]] = cs
-    k = k + 1
-  }
-  dcByCalleeBuilt = true
-  return 0
-}
-
 // Whether type `t` is a value of set `s`, or for `s` -1 a closure.
 function tyHolds(t: i32, s: i32): boolean {
   if t < 0 { return false }
@@ -4778,10 +4742,10 @@ function tyHolds(t: i32, s: i32): boolean {
   return repNodeAt(rr) is RClosure
 }
 
-// Whether a value of a unit of `units` types its result by its class `r` at set `s` (-1 a
-// closure): every value call reaching it, and every creation of its member, is a direct call or
-// goes through a class that dispatches by tag (`dispatchesByTag`), so calls the unit and takes
-// its decided result; any other is a closure called at its own type, whose result must hold.
+// Whether each value of a unit of `units` takes its decided result at class `r`, set `s` (-1 a
+// closure): it is called directly or through a class dispatching by tag, or its closure call's
+// result holds, or is converted at the unit's entry (`entryConverts`) and back where the builder
+// lets the call's value (`irBLetTempTy`), which a class in `unconv` is called past.
 function valueResultsAgree(
   units: i32[],
   r: i32,
@@ -4789,25 +4753,41 @@ function valueResultsAgree(
   tagRoot: {[i32]: boolean},
   cloRoot: {[i32]: boolean},
   crBySrc: {[i32]: i32[]},
+  capR: {[i32]: boolean},
+  unconv: {[i32]: boolean},
 ): boolean {
   for u in units {
+    const conv = entryConverts(u, r, capR)
     for v in vcByUnit[u] ?? [] {
       if vcToday[v] == "direct" { continue }
       const vr = find(vcPlace[v])
       if dispatchesByTag(vr, r, s, tagRoot, cloRoot, vcToday[v] == "tag") {
         continue
       }
-      if !fnResultHolds(callTyOf(v), s) { return false }
+      const back = conv && vcToday[v] == "value"
+      if !back && !fnResultHolds(callTyOf(v), s) { return false }
     }
     for c in crBySrc[srcDecl(memberOfSlot(u))] ?? [] {
       const cp = crPlace[c]
       const ct = if cp < placeTy.length { placeTy[cp] } else { -1 }
       const today = ct >= 0 && fnTagSetOfTy(ct) >= 0
       if dispatchesByTag(find(cp), r, s, tagRoot, cloRoot, today) { continue }
-      if !fnResultHolds(ct, s) { return false }
+      const back = conv && !(unconv[find(cp)] ?? false)
+      if !back && !fnResultHolds(ct, s) { return false }
     }
   }
   return true
+}
+
+// Whether unit `u`'s closure entry converts its decided result, class `r`'s storage, to the
+// result of the `$fnsig` it is called at: `u` carries no env, so the table holds it through its
+// thunk (`ir_build.vl:buildThunk`), and no member of `r` captures, so no frame is needed to make
+// a member's closure from its id.
+function entryConverts(u: i32, r: i32, capR: {[i32]: boolean}): boolean {
+  if u < 0 || u >= fnStmts.length || envSlotShift(fnStmts[u]) != 0 {
+    return false
+  }
+  return !(capR[r] ?? false)
 }
 
 // Whether a call through class `root` dispatches by tag: the decision's storage where it kept a
@@ -6304,6 +6284,23 @@ function unseenCallClasses(): {[i32]: boolean} {
         work.push(kq)
       }
     }
+  }
+  return out
+}
+
+// The classes a call goes through whose value the builder does not let (`unseen`'s, a `.map` or
+// `.filter` loop's, which stores its callback's result as it stands): a member's converted result
+// is not converted back there.
+function unconvertedCallClasses(unseen: {[i32]: boolean}): {[i32]: boolean} {
+  const out: {[i32]: boolean} = Map()
+  for r0, _b in unseen { out[r0] = true }
+  for p in loopCrPlaces { out[find(p)] = true }
+  let v = 0
+  while v < vcPlace.length {
+    if vcToday[v] == "filter" && vcPlace[v] >= 0 {
+      out[find(vcPlace[v])] = true
+    }
+    v = v + 1
   }
   return out
 }

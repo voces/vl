@@ -29,6 +29,7 @@ import { decDigitsOf } from "./strutil"
 import { argOpenAt, narPinFromMark } from "./check_hole_links"
 import { parenPeelIx } from "./check_places"
 import { paramHoleName, tpIfJoinAt } from "./check_tp_join"
+import { holeParamUnreadIn } from "./check_capture_walks"
 import { recHoleIdentityArg } from "./check_hole_identity"
 import { a20RetWalk } from "./check_nj_gate"
 import { fnResultUnconsumed } from "./check_unconsumed"
@@ -118,14 +119,6 @@ import {
   tyValOpen,
 } from "./check_types"
 import {
-  declTyOf,
-  npKeys,
-  npPathRowPush,
-  npSnapHi,
-  npSnapLo,
-  npSnapRangeSet,
-} from "./check_nar_store"
-import {
   ArrayLit,
   BinExpr,
   Block,
@@ -166,12 +159,7 @@ import {
 import { curFnDeclIx, inferQuiet, quietDepth } from "./check_cursor"
 import { monoRecheckDepth } from "./check_list_union"
 import { litPinN } from "./check_literals"
-import {
-  identBoundFnDeclOf,
-  identFnDeclOf,
-  restoreSlot,
-  scopeVisibleSnapshot,
-} from "./check_scopes"
+import { identBoundFnDeclOf, identFnDeclOf } from "./check_scopes"
 import { nonNullTy, tyHasTyVar } from "./tyquery"
 import {
   i32ListHas,
@@ -400,32 +388,6 @@ type ElabCapSaved = {
   cbN: string[][],
   cbT: i32[][],
   sizes: i32[],
-}
-
-// The capture's node records, set aside while a frame's units check at its key (the walk's
-// stay the record) and given back with `elabCapTysBack`.
-export type ElabCapTys = {
-  ty: {[i32]: i32},
-  rep: {[i32]: i32},
-}
-
-function elabMapCopy(m: {[i32]: i32}): {[i32]: i32} {
-  const c: {[i32]: i32} = Map()
-  for k, v in m { c[k] = v }
-  return c
-}
-
-export function elabCapTysAside(): ElabCapTys {
-  const s: ElabCapTys = { ty: elabCapTy, rep: elabCapRep }
-  elabCapTy = elabMapCopy(elabCapTy)
-  elabCapRep = elabMapCopy(elabCapRep)
-  return s
-}
-
-export function elabCapTysBack(s: ElabCapTys) {
-  elabCapTy = s.ty
-  elabCapRep = s.rep
-  return 0
 }
 
 // The tables' sizes, which a restore must give back unchanged.
@@ -790,23 +752,59 @@ export function elabCapEntryParamIs(d: i32): boolean {
 // default settled and nothing writes (`argOpenAt`): such a key is its own instance (D18217, D18218).
 let elabKeyOpenPos: {[i32]: i32[]} = Map()
 
-// Records that key `k`, built from a call's bind row, holds an unwritten collection at parameter
-// positions `pos` (none recorded: it holds none).
-export function elabKeyOpenSet(k: i32, pos: i32[]) {
+// Per elaboration key, its whole binding, which its calls read a frame allocation's copy at.
+let elabKeyBindN: {[i32]: string[]} = Map()
+let elabKeyBindT: {[i32]: i32[]} = Map()
+
+// Records key `k`, named `names` and bound whole by `bn`/`bt`: the positions its open-argument
+// entries hold an unwritten collection at (`openArgEntryPos`, none: it holds none) and its binding.
+export function elabKeyOpenSet(
+  k: i32,
+  names: string[],
+  bn: string[],
+  bt: i32[],
+) {
   if k < 0 { return 0 }
-  if pos.length > 0 || !elabKeyOpenPos.has(k) { elabKeyOpenPos[k] = pos }
+  elabKeyOpenPos[k] = openArgEntryPos(names)
+  elabKeyBindN[k] = bn
+  elabKeyBindT[k] = bt
   return 0
 }
 
-// Appends to `names`/`tys` an open-argument entry per un-annotated parameter of `decl`, or one typed
-// exactly as a type parameter and bound to a list (`elabDefaultListTy`), whose argument
-// at call `call` is a collection the default settled and nothing writes (`argOpenAt`), so that call
-// keys an instance apart from one handed a written collection (D18217, D18399). Answers the positions.
+// The open-argument entries call `ix` to `decl` in key `k` of `encDecl` takes onto `names`/`tys`:
+// those its key forwards (`elabForwardOpenEntries`), then its frame's own unwritten collections,
+// read at the key's copies (`openArgEntries`).
+export function elabCallOpenEntries(
+  k: i32,
+  encDecl: i32,
+  ix: i32,
+  decl: i32,
+  names: string[],
+  tys: i32[],
+) {
+  elabForwardOpenEntries(k, encDecl, ix, decl, names, tys)
+  openArgEntries(
+    ix,
+    decl,
+    names,
+    tys,
+    elabKeyBindN[k] ?? [],
+    elabKeyBindT[k] ?? [],
+  )
+  return 0
+}
+
+// Appends to `names`/`tys` an open-argument entry per un-annotated parameter of `decl` (or one typed
+// exactly as a type parameter bound to a list, `elabDefaultListTy`) whose argument at `call` is a
+// collection the default settled and nothing writes (`argOpenAt`, at key `kNames`/`kTys`'s copies),
+// so it keys an instance apart from a written one (D18217, D18399). Answers the positions.
 export function openArgEntries(
   call: i32,
   decl: i32,
   names: string[],
   tys: i32[],
+  kNames: string[],
+  kTys: i32[],
 ): i32[] {
   const out: i32[] = []
   const f = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { nodeAt(0) }
@@ -817,14 +815,17 @@ export function openArgEntries(
     // A parameter typed exactly as a type parameter asks that type parameter's binding, as an
     // un-annotated one asks its hole.
     const tp = elabBareTyParamOf(f, i)
-    const hn = if tp != "" { tp } else { "?" + f.fnName + "." + i32ToStr(i) }
+    const hn = if tp != "" { tp } else { paramHoleName(f.fnName, decl, i) }
     const hj = strListIndexOf(names, hn)
     const hb = if hj >= 0 && hj < tys.length { tys[hj] } else { -1 }
+    // A parameter the callee never reads, nor hands on to one it reads, observes no openness.
     if (
       p is Param
       && (p.parType < 0 || tp != "" && elabDefaultListTy(hb))
       && hb >= 0
-      && argOpenAt(call, hn)
+      && !strListHas(names, "~o." + i32ToStr(i))
+      && !(p.parType < 0 && holeParamUnreadIn(decl, i, []))
+      && argOpenAt(call, hn, kNames, kTys)
     ) {
       names.push("~o." + i32ToStr(i))
       tys.push(hb)
@@ -847,7 +848,7 @@ function elabDefaultListTy(t: i32): boolean {
 // `decl` whose argument at call `ix` reads a parameter of `encDecl` that key `k` holds an unwritten
 // collection at, directly, through a copy or through a call handing it back, and that nothing
 // reassigns: the call forwards it.
-export function elabForwardOpenEntries(
+function elabForwardOpenEntries(
   k: i32,
   encDecl: i32,
   ix: i32,
@@ -1238,35 +1239,20 @@ export function elabKeyAtDefault(k: i32): boolean {
 // Each nested declaration's enclosing declaration, -1 at module scope, from the generic pass.
 export let elabEncl: {[i32]: i32} = Map()
 
-// The bindings visible where an open nested declaration is checked, by `<key>|<decl>`: what a
-// re-check of its body at an instance declares around it, since its free names resolve there.
-export let elabSnapIx: {[string]: i32} = Map()
-export let elabSnapTys: i32[][] = []
-export let elabSnapSlot: i32[][] = []
-let elabSnapStore: i32[][] = []
-let elabSnapPaths: i32[][] = []
-let elabSnapPathTys: i32[][] = []
-// The snapshot row ranges the open `elabSnapDeclare`s replaced, as lo, hi pairs.
-let elabSnapRanges: i32[] = []
-// Each nested declaration's latest snapshot, which its body's capture widening amends.
-let elabSnapLast: {[i32]: i32} = Map()
+// The nested declarations whose template check found them open: a signature or type parameter, or
+// an encloser's open signature, that its instances bind.
+export let elabNestOpen: {[i32]: boolean} = Map()
 
-export function elabSnapKey(k: i32, decl: i32): string {
-  return i32ToStr(k) + "|" + i32ToStr(decl)
-}
-
-// Notes nested declaration `decl` (checked under `enclDecl`), and when its signature `paramTys`
-// or its type parameters are open, the bindings visible around it: the snapshot's index, or -1.
+// Notes nested declaration `decl` (checked under `enclDecl`), and whether its signature `paramTys`
+// or its type parameters are open (`elabNestOpen`).
 export function elabNestNote(
   decl: i32,
   enclDecl: i32,
   nTyParams: i32,
   paramTys: i32[],
 ) {
-  const live = elabCapLive()
-  elabSnapLast[decl] = -1
-  if !live && inferQuiet { return -1 }
-  if !live { elabEncl[decl] = enclDecl }
+  if elabCapLive() || inferQuiet { return 0 }
+  elabEncl[decl] = enclDecl
   let open = nTyParams > 0
   for p in paramTys {
     if p >= 0 && p < T.tys.length && tyHasTyVar(p) { open = true }
@@ -1280,8 +1266,8 @@ export function elabNestNote(
   while !open && enc >= 0 && enc < P.nodes.length && up < P.nodes.length {
     const es = nodeTyIxOf(enc)
     if es >= 0 && es < T.tys.length && tyHasTyVar(es) { open = true }
-    // A lambda an elaboration may key at a list's build (`elabCbAtBuild`) is re-checked there,
-    // and a declaration nested in it resolves its free names against this view (D16789).
+    // A lambda an elaboration may key at a list's build (`elabCbAtBuild`) is re-checked there
+    // (D16789).
     const en = nodeAt(enc)
     if en is FuncDecl && en.fnName == "" && en.fnParams.length == 1 {
       open = true
@@ -1289,110 +1275,8 @@ export function elabNestNote(
     enc = elabEncl[enc] ?? -1
     up = up + 1
   }
-  // An encloser with an un-annotated parameter is built per instance even where a pin has closed
-  // its signature, so a declaration nested in it reads its names; that alone opens no instance.
-  const holeOnly = !open && unannotatedEncloser(enclDecl)
-  if !open && !holeOnly { return -1 }
-  // A hole-only snapshot outside a walk is keyed apart (-2), which opens no instance of its own.
-  const key = elabSnapKey(
-    if live { elabCapKey } else if holeOnly { -2 } else { -1 },
-    decl,
-  )
-  const slots: i32[] = []
-  const tys: i32[] = []
-  const stores: i32[] = []
-  scopeVisibleSnapshot(slots, tys, stores)
-  let si = 0
-  while si < slots.length {
-    const nt = declTyOf(slots[si])
-    if nt >= 0 { tys[si] = nt }
-    si = si + 1
-  }
-  const paths: i32[] = []
-  const pathTys: i32[] = []
-  const have = elabSnapIx[key] ?? -1
-  if have >= 0 {
-    elabSnapLast[decl] = have
-    elabSnapTys[have] = tys
-    elabSnapSlot[have] = slots
-    elabSnapStore[have] = stores
-    elabSnapPaths[have] = paths
-    elabSnapPathTys[have] = pathTys
-    return have
-  }
-  elabSnapIx[key] = elabSnapSlot.length
-  elabSnapLast[decl] = elabSnapSlot.length
-  elabSnapTys.push(tys)
-  elabSnapSlot.push(slots)
-  elabSnapStore.push(stores)
-  elabSnapPaths.push(paths)
-  elabSnapPathTys.push(pathTys)
-  return elabSnapIx[key] ?? -1
-}
-
-// Whether declaration `d`, or one enclosing it, has a parameter written with no type.
-function unannotatedEncloser(d: i32): boolean {
-  let e = d
-  let up = 0
-  while e >= 0 && e < P.nodes.length && up < P.nodes.length {
-    const f = nodeAt(e)
-    if f is FuncDecl {
-      for p in f.fnParams {
-        const pn = nodeAt(p)
-        if pn is Param && pn.parType < 0 { return true }
-      }
-    }
-    e = elabEncl[e] ?? -1
-    up = up + 1
-  }
-  return false
-}
-
-// Records that nested declaration `decl`'s body reads binding `slot` at `ty`, the type a capture
-// it cannot keep a narrowing through widens it to, in the snapshot its re-check declares.
-export function elabSnapWiden(decl: i32, slot: i32, ty: i32) {
-  const s = elabSnapLast.get(decl) ?? -1
-  if s < 0 { return 0 }
-  let i = 0
-  while i < elabSnapSlot[s].length {
-    if elabSnapSlot[s][i] == slot { elabSnapTys[s][i] = ty }
-    i = i + 1
-  }
+  if open { elabNestOpen[decl] = true }
   return 0
-}
-
-// Gives snapshot `s` the paths narrowed where its declaration is, which its body keeps: an
-// instance's walk only, since the template's path facts are not its instances'.
-export function elabSnapPathsSet(s: i32, paths: i32[], tys: i32[]) {
-  if s < 0 || !elabCapLive() { return 0 }
-  elabSnapPaths[s] = paths
-  elabSnapPathTys[s] = tys
-  return 0
-}
-
-// Declares snapshot `s` into the innermost frame, its path rows the store's snapshot rows until
-// `elabSnapUndeclare`; with `s` < 0, declares nothing and marks no row.
-export function elabSnapDeclare(s: i32) {
-  const lo = npKeys.length
-  let i = 0
-  while s >= 0 && i < elabSnapSlot[s].length {
-    restoreSlot(elabSnapSlot[s][i], elabSnapTys[s][i], elabSnapStore[s][i])
-    i = i + 1
-  }
-  i = 0
-  while s >= 0 && i < elabSnapPaths[s].length {
-    npPathRowPush(elabSnapPaths[s][i], elabSnapPathTys[s][i])
-    i = i + 1
-  }
-  elabSnapRanges.push(npSnapLo)
-  elabSnapRanges.push(npSnapHi)
-  return npSnapRangeSet(lo, npKeys.length)
-}
-
-// Ends the innermost `elabSnapDeclare`'s marking, restoring the one it replaced.
-export function elabSnapUndeclare() {
-  const hi = elabSnapRanges.pop() ?? 0
-  return npSnapRangeSet(elabSnapRanges.pop() ?? 0, hi)
 }
 
 // The declaration whose parameter hole `name` is, or -1 (`paramHoleName`'s three spellings).
@@ -5017,14 +4901,7 @@ export function fnTyFactsReset() {
   fnTagEscapes = []
   fnTagEscapeTys = []
   fnTagEscapeDsts = []
-  elabSnapIx = Map()
-  elabSnapTys = []
-  elabSnapSlot = []
-  elabSnapStore = []
-  elabSnapPaths = []
-  elabSnapPathTys = []
-  elabSnapRanges = []
-  elabSnapLast = Map()
+  elabNestOpen = Map()
   return 0
 }
 
@@ -6252,14 +6129,7 @@ export function elabCapReset() {
   elabCapKeyStack = []
   elabEncl = Map()
   elabLayoutOpenDecls = Map()
-  elabSnapIx = Map()
-  elabSnapTys = []
-  elabSnapSlot = []
-  elabSnapStore = []
-  elabSnapPaths = []
-  elabSnapPathTys = []
-  elabSnapRanges = []
-  elabSnapLast = Map()
+  elabNestOpen = Map()
   elabHoleRowDecl = []
   elabHoleRowFrom = []
   elabHoleRowCall = []
@@ -7498,6 +7368,8 @@ export function checkElabCapStateReset() {
   elabTestVerdicts = Map()
   elabCapEntryParams = []
   elabKeyOpenPos = Map()
+  elabKeyBindN = Map()
+  elabKeyBindT = Map()
   elabCapParamTried = Map()
   elabCapParamTy = Map()
   elabCapRep = Map()

@@ -600,10 +600,9 @@ units that only direct calls reach, which the decision holds apart:
 
 | hold | what it keeps at today's storage |
 | --- | --- |
-| `held-result` | a unit a value of which is called through a closure: a creation's class, or a value call, that does not dispatch by tag (R4-1a); R4-1b |
+| `held-result` | a unit a value of which is called through a closure (a creation's class, or a value call, that does not dispatch by tag, R4-1a) where the result is not converted at the closure's entry and back at the call (R4-1b): the unit carries the env, a member of its class captures, or the call is a `.map`/`.filter` loop's or unseen |
 | `held-result-maker` | a maker, whose instances `emit_mono` builds at its result before the decision |
 | `held-result-declined-caller` | a unit a declined (legacy-emitted) unit calls |
-| `held-result-call` | a direct call's node, in its caller's frame, that does not read as the class's storage (`resultsAgree`) |
 | `held-result-return` (retired) | was: a unit returning anything but a name or a function literal. The header now reads the decision through `fnReturnsClosure` ([D18390](inventory/D18390.md)) |
 | `held-result-callee` (retired) | was: a unit with a direct call that is another call's callee. The one-member flip dispatch now drops its callee after the arm's value ([D18391](inventory/D18391.md)) |
 | `held-result-hole` | a class with a hole member that also holds a parameter its unit annotates, or an annotated result some `return` builds from an expression: a hole member has no closure core at the declared signature ([D18402](inventory/D18402.md)); released by building that core |
@@ -722,6 +721,30 @@ that PR's branch only.
   composed facts the decision reads), the STORE B2a and fact-retry loops, internal codes 10 and 40.
 - Acceptance: D18160 prints `11`; D18752, D18941, D18943.
 
+**R3-1c. The composition's producers read place classes.** After R3-1.
+- Mechanism: (1) the composition's join is a union-find of places per instance
+  (`place_class.vl:pcJoin`), started from a copy of the module's classes: a binding is a place;
+  a field, element or map value is a slot of its container's class at any depth; a `for`
+  variable is its iterable's element slot; a built-in's result is placed by its declared signature
+  (`builtinSigOf`), an unsigned one has no place. Every container-typed move (judged under the
+  instance's binding, through `| null`) unifies its two ends; a container value with no class makes
+  its destination lost, never fresh. All unions finish before the members fixpoint; function values
+  flow into a class root along the write edges by inclusion, so a binding may hold more than its
+  parameter seed. (2) Ownership is provenance (`acRootedBuild`): a place is caller-rooted when
+  every value reaching it comes from a hole parameter's slot, or from a hole parameter the seed rule
+  follows into it; a call through a caller-rooted callee is decided per caller. A place rooted
+  through a map value slot is decided per caller only once it is called at a second signature:
+  one closure signature serves a single one, and a map's values convert only whole. A call handing a set to a nested function called directly leaves the set open.
+- Deletes: `arrow_compose.vl:acKeyedRoot`, `acFieldSlot`, `acSlotBinding`, `acLoopIterOf`,
+  `acValueElems`, `acPrimHeld` and the binding keying of `acPlace`; the PerCaller/PerCallerLoop
+  split (`arrowComposedPerCallerLoop`).
+- Left as gaps (fnrep page): the check's arms for a hole function member (`ftFactArmsAtCheck`,
+  R3-5), the misfit decline (`ftDeliveryMisfits`, R3-5), the completeness rule's spellings
+  (`ftMintComplete`, R3-4), and the map value slot's second-signature term (`acElemSig`, R4-5).
+- Acceptance: D19200 (`r.f.g`), D19201 (`for f in m.values()`), D19202 (`let g = r.f`), D19203
+  (`const s = r; s.f`); D18007, D18122 and `fn-param-{index,set}-into-map-param-one-call-two-sigs`
+  keep running.
+
 **R3-2. A lambda's instance reads its encloser's join for a captured `const`.** **Now**, after R3-1.
 - Deletes: the handed no-fact retry in `check_fn_tag.vl`.
 - Acceptance: `d17881_identity_fn_body_capture_unann` runs with the retry gone.
@@ -773,11 +796,20 @@ decision decides at 0).
   held (`valueResultsAgree`).
 - Acceptance: D18378 to D18380 run with `held-result` narrowed to units called through a closure.
 
-**R4-1b. Results read the class, not the tag channel.** After R4-1a and INST I3.
+**R4-1b. Results read the class, not the tag channel.** The maker half after R4-1a and INST I3.
 - Mechanism: every return delivers through one `irConvert` at `irRetRep`; a result holding no
-  function keeps the type chain (`fRecRetTy`, `fnCheckedRetTy`).
-- Deletes: `held-result-maker` and the rest of `held-result*`, the `fnTagRet` channel
-  (`fnTagRetMark`, `fnTagRetIsTagged`'s readers in `emit_mono.vl` and `check_elab_cap.vl`).
+  function keeps the type chain (`fRecRetTy`, `fnCheckedRetTy`). A unit called through a closure
+  converts its decided result to the closure's `$fnsig` result in its table thunk
+  (`ir_build.vl:buildThunk`), and the call's value converts back where the builder lets it
+  (`irBLetTempTy`); a flip arm whose unit captures through its frame is that frame's closure call.
+  This lifted every `held-result` class whose unit carries no env and whose members capture
+  nothing, and deleted `held-result-call` (`resultsAgree`).
+- Deletes, the maker half: `held-result-maker`, the `fnTagRet` channel (`fnTagRetMark`, and
+  `fnTagRetIsTagged`'s four readers: `emit_mono.vl` twice, `check_elab_cap.vl:elabMakerOpen`, and
+  `emit_classify.vl:fnReturnsClosure` behind `fnrepResultTagged`).
+- Not gated on I3: `held-result-hole` goes with D18402's closure core for a hole member at a
+  declared signature, `held-result-declined-caller` with declined units, and `held-result`'s
+  rest with an entry that carries its members' frame and the `.map`/`.filter` loop's conversion.
 - Acceptance: D18385 to D18388 and D18402 run with their holds gone;
   `scripts/fnrep-shadow/result-rv-breakers.txt`.
 
@@ -811,7 +843,9 @@ decision decides at 0).
 - Deletes: the `held-loop-value` hold; `emit_rewrite.vl` types the carrier from the decision.
 
 **R4-3b. A frame move takes the decision.** After R4-2 and INST I3 (the instance re-check gone).
-- Deletes: the `held-keyed-plain` hold and the keyed column write.
+- Deletes: the `held-keyed-plain` hold only (`decHeldKeyedPlain`, `keyedOut`); a keyed frame writes
+  no column since #12625 and #12665.
+- Acceptance: D18770 prints `12 12 6 7`.
 
 **R4-4. The instance key carries no storage.** After R3 and INST I3.
 - Mechanism: a function-typed parameter or `let` binds its solved type (fn-param-key); its reads
