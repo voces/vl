@@ -733,14 +733,16 @@ that PR's branch only.
   flow into a class root along the write edges by inclusion, so a binding may hold more than its
   parameter seed. (2) Ownership is provenance (`acRootedBuild`): a place is caller-rooted when
   every value reaching it comes from a hole parameter's slot, or from a hole parameter the seed rule
-  follows into it; a call through a caller-rooted callee is decided per caller. (3) A delivery at a
-  closed function type one member's result does not fit is refused whatever the set's storage: the
-  refusal's veto (`fnTagEtaAgain`) reads the misfit, so no decider declines the set for it.
+  follows into it; a call through a caller-rooted callee is decided per caller. A place rooted
+  through an element or map value slot is decided per caller only once it is called at a second
+  signature: one closure signature serves a single one, and a container's elements convert only
+  whole. A call handing a set to a nested function called directly leaves the set open.
 - Deletes: `arrow_compose.vl:acKeyedRoot`, `acFieldSlot`, `acSlotBinding`, `acLoopIterOf`,
   `acValueElems`, `acPrimHeld` and the binding keying of `acPlace`; the PerCaller/PerCallerLoop
-  split; `check_fn_tag.vl:ftDeliveryMisfits`.
+  split (`arrowComposedPerCallerLoop`).
 - Left as gaps (fnrep page): the check's arms for a hole function member (`ftFactArmsAtCheck`,
-  R3-5) and the completeness rule's spellings (`ftMintComplete`, R3-4).
+  R3-5), the misfit decline (`ftDeliveryMisfits`, R3-5) and the completeness rule's spellings
+  (`ftMintComplete`, R3-4).
 - Acceptance: D19200 (`r.f.g`), D19201 (`for f in m.values()`), D19202 (`let g = r.f`), D19203
   (`const s = r; s.f`); D18007, D18122 and `fn-param-{index,set}-into-map-param-one-call-two-sigs`
   keep running.

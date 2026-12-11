@@ -120,7 +120,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     signature. Every container-typed move unifies its ends, and a container value with no class
     makes its destination lost, never fresh; function values flow along the writes by inclusion.
     A place is caller-rooted when every value reaching it comes from a hole parameter's slot, or a
-    hole parameter the seed rule follows into it (`acRootedBuild`).
+    hole parameter the seed rule follows into it (`acRootedBuild`); one rooted through an element
+    or map value slot is decided per caller only at a second signature, since one closure
+    signature serves a single one and a container's elements convert only whole.
 - **Readers** (consume it):
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain.
   - `compiler/emit_capture_frames.vl:scopeTyAt` (and `nodeTyAt`): the one node-type reader the IR
@@ -165,9 +167,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     parameter joins it once a call through a field of an `is`-narrowed width parameter has a
     dispatch over the field's decided storage, which `compiler/ir_build.vl:nonBuiltinMethodRhs`
     lacks), or that its instances call at two signatures (`arrowComposedTwoSigs`) with two members
-    or more, or through a parameter (`arrowComposedMultiPar`). A delivery at a closed function type
-    one member's result does not fit is refused whatever the set's storage: the refusal's veto
-    (`compiler/check_elab_cap.vl:fnTagEtaAgain`) reads the misfit the decision notes. Any other set is left to the decision after the elaboration (see Status and gaps).
+    or more, or through a parameter (`arrowComposedMultiPar`). No delivery of the set may owe a misfit
+    refusal (a gap below). Any other set is left to the decision after the elaboration (see Status and gaps).
 
 ## Entry points
 
@@ -272,6 +273,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   such a set's tag and arms have two producers. An arm the check builds is not keyed at its call's
   binding, so the member's instance is another call's. Removed by FNREP R3-5, which deletes that
   decision and keys each arm's instance by the elaboration's routine.
+- A set a delivery owes a misfit refusal is left to the decision after the elaboration
+  (`compiler/check_fn_tag.vl:ftDeliveryMisfits`), so that refusal, not the adapter's, stands: the
+  refusal is raised only where the set stays untagged, and the late decision may tag it and accept
+  the program. Removed by FNREP R3-5, which deletes that decision; whether a tagged set's misfit
+  delivery is refused is that step's ruling.
 - The completeness rule (`compiler/check_fn_tag.vl:ftMintComplete`) names a callee by spelling: a
   parameter, a `const`, a `let` (any, on the composed facts), a `for` variable, and a parameter
   returned past the set, whose calls the composition does not follow back. Removed by FNREP R3-4,
