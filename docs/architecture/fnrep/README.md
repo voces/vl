@@ -326,8 +326,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   loop's conversion.
 - The table's thunks are collected before any thunk body is built, so a converting thunk's
   members are taken from `compiler/ir_build.vl:thunkConvertedMembers`, which `buildThunk` decides
-  from, not from the marks its lowering makes. Removed when thunks are collected after their
-  bodies.
+  from, not from the marks its lowering makes (`thunkMembersTaken`). A conversion thunk
+  (member-at-signature) is covered only because its target is a closure thunk's target, or held
+  when it carries the env. A member with no instance at the closure's signature
+  (`tagCloMemberFe` -1) fails the compile loudly at the conversion. Removed when thunks are
+  collected after their bodies.
 - A class with a member that has no instance at one of its call signatures is held, because
   instances are not yet demanded for the class's signatures.
 - A devirtualized call through a binding the builder keeps no variable for records no value call
