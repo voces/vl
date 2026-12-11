@@ -17,7 +17,6 @@ import {
   elabCbN,
   elabCbT,
   elabCbX,
-  elabTyClosed,
 } from "./check_elab_cap"
 import {
   ArrayLit,
@@ -27,16 +26,12 @@ import {
   Index,
   Member,
   P,
-  RetStmt,
   fnDeclIsOpen,
   nodeAt,
   nodeChildren,
 } from "./ast"
 import { parenPeelIx } from "./check_places"
-import { T, TyFunc, tyAt, tyHasHole, tyToStrUser } from "./check_types"
-import { substTyDeep, tErr } from "./check_relate_core"
-import { colAt, nodeTyIx } from "./check_node_tys"
-import { callArgParamOf } from "./elab_slot"
+import { T, TyFunc, tyAt } from "./check_types"
 import { cwEnclosingFnOf, cwFrameOfDecl } from "./check_write_scan"
 import { ekDecl, ekNames, ekParent, ekTys, elabTplTyAtIn } from "./emit_elab"
 import { elabAllocBoundHook, instFrameCheckHook } from "./inst_call_reach_state"
@@ -109,7 +104,6 @@ function instFrameCheck(k: i32, decl: i32): i32 {
   frameArgOv = Map()
   // The body walk at the key reports the frame's diagnostics (staged with it): the units key calls.
   while T.diags.length > nd { T.diags.pop() }
-  instFrameAllocRowsAgree(k)
   elabCapTysBack(walk)
   for c, i in opIx {
     const j = i32ListIndexOf(elabCallIx, c)
@@ -122,46 +116,6 @@ function instFrameCheck(k: i32, decl: i32): i32 {
       elabCallN.push(opN[i])
       elabCallT.push(opT[i])
       elabCallD.push(opD[i])
-    }
-  }
-  return 0
-}
-
-// Refuses the first allocation an instance's call is handed whose copy at key `k` (the type it is
-// built at) is not the type the call's row takes it at: the copy is pinned by the key's solve, so a
-// demand only the row sees cannot retype it.
-function instFrameAllocRowsAgree(k: i32): i32 {
-  for c, i in elabCallIx {
-    const cn = nodeAt(c)
-    const d = elabCallD[i]
-    const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-    if !(cn is Call) || !(dn is FuncDecl) { continue }
-    for a0 in cn.callArgs {
-      const a = parenPeelIx(a0)
-      if !instEmptyContainer(a) { continue }
-      const pi = callArgParamOf(c, d, a, -1)
-      if pi < 0 || pi >= dn.fnParams.length { continue }
-      const p = substTyDeep(
-        colAt(nodeTyIx, dn.fnParams[pi]),
-        elabCallN[i],
-        elabCallT[i],
-      )
-      if p < 0 || !elabTyClosed(p) || tyHasHole(p) { continue }
-      const al = elabAllocBoundAt(a, k)
-      const at = if al >= 0 { al } else { elabTplTyAtIn(a, k) }
-      const built = if at >= 0 && elabTyClosed(at) && !tyHasHole(at) { at } else { -1 }
-      if p != built {
-        const what = if built >= 0 { "at `" + tyToStrUser(built) + "`" } else { "at a type no write at this call decides" }
-        tErr(
-          "this empty container is built per call "
-            + what
-            + ", but the call it is handed to takes it as `"
-            + tyToStrUser(p)
-            + "` — give it that type where it is made",
-          a,
-        )
-        return 0
-      }
     }
   }
   return 0
@@ -210,18 +164,18 @@ function instFrameCallsFresh(x: i32) {
 // frame's key, a place read whole with its narrowing.
 function instFrameReadOv(x: i32, k: i32, walkTy: {[i32]: i32}) {
   if x < 0 || x >= P.nodes.length { return 0 }
-  // A returned container is the instance's result's (`ADOPT_RET`): only what it holds is read.
+  // A container a frame on the chain allocates is that key's copy of it (`$al.<node>`), which the
+  // key's solve pinned: not the literal's default. A `Map()` or `Set()` is a call, answered at its
+  // copy only as a call's argument, which reads it there; elsewhere its unit checks it.
   const xn = nodeAt(x)
-  if xn is RetStmt {
-    const rv = parenPeelIx(xn.retArg)
-    if rv >= 0 && elabAllocBoundAt(rv, k) >= 0 {
-      for ch in nodeChildren(rv) { instFrameReadOv(ch, k, walkTy) }
-      return 0
+  if xn is Call {
+    for a0 in xn.callArgs {
+      const a = parenPeelIx(a0)
+      const aa = if instEmptyContainer(a) && nodeAt(a) is Call { elabAllocBoundAt(a, k) } else { -1 }
+      if aa >= 0 && aa == elabTplTyAtIn(a, k) { frameArgOv[a] = aa }
     }
   }
-  // A container a frame on the chain allocates is that key's copy of it (`$al.<node>`), which the
-  // key's solve pinned: not the literal's default.
-  const al = elabAllocBoundAt(x, k)
+  const al = if nodeAt(parenPeelIx(x)) is Call { -1 } else { elabAllocBoundAt(x, k) }
   if al >= 0 && al == elabTplTyAtIn(x, k) {
     frameArgOv[x] = al
     return 0
