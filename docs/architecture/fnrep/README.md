@@ -77,8 +77,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/fnrep_state.vl:fnrepLocalSet`: the decided storage of each node a generic instance's
     re-type writes, by the node's source (`compiler/ir_fnrep.vl:retypeNodeAt`).
   - Legacy co-producers of the id leaf, removed by FNREP R4 with `fnTagged`:
-    `compiler/check_elab_cap.vl:fnTagMarkSwap` marks each creation the walk saw at its member's
-    id, at the walked node; the check's own `fnTagMark` and `fnTagLeafJoin` mark the leaves of the
+    `compiler/check_elab_cap.vl:fnTagMarkSwap` writes each creation the walk saw that names its
+    member, at the walked node: its member's id in a Tag class, none in a Closure class, so the
+    check's own leaf there never survives the decision; `prior` undoes it if the class is held; the check's own `fnTagMark` and `fnTagLeafJoin` mark the leaves of the
     sets it tags.
   - `compiler/ir_fnrep.vl:irFnrepConvNote` (`compiler/fnrep_state.vl:fnrepConvSet`): the
     conversion entry a Closure creation stores when its class calls it at another signature.
@@ -93,6 +94,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     in a keyed unit (`compiler/ir_build.vl:decidedLetReadTy`), on the callee's side and at each
     caller; `compiler/ir_fnrep.vl:readersAgree` reads the same, so for those nodes it confirms the
     table rather than re-deriving it.
+    A read is a name of the parameter, or an assignment to it used as a value: the reads
+    `compiler/ir_fnrep.vl:readsIndex` gives the decision, both resolved through
+    `compiler/fnrep_decided.vl:fnrepAssignTargetOf`.
   - `compiler/fnrep_state.vl:fnrepLocalTyOf`: the IR builder's type of a generic instance's node
     (`compiler/ir_build.vl:exprTyOf`, `irBDeclVar`, `decidedLetReadTy`).
   - `compiler/fnrep_state.vl:fnrepLocalTagged`: a decided function-typed node's kind in the locals layout
@@ -101,7 +105,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (`compiler/fnrep_param_kind.vl:fnOwnParamKind`), read by its wasm type and by lowering.
   - `compiler/check_elab_cap.vl:fnTagLeafId`: the member id a creation is built as, read at the
     node, else at the first source it copies (`nodeSrcOf`, or the lambda template a mono clone was
-    made from, `monoLamTplOf`), stopping at a creation the decision walked
+    made from, one `monoLamTplStep` at a time), stopping at a creation the decision walked
     (`compiler/fnrep_state.vl:fnrepWalked`). The rebuild re-mints instances and their clones after
     the decision, so the creation the builder reads is often a copy of the one the walk saw; the
     stop keeps a copy from reading another instance's leaf, since the leaf table has no unit.
