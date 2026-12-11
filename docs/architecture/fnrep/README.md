@@ -66,7 +66,7 @@ lowered:
    walk saw. A creation's id leaf is read by a different walk, along clones rather than by root
    source: the node, then each source it copies (`nodeSrcOf`, a mono clone's lambda template),
    stopping at the first creation the decision walked. A declared function read where its class is
-   decided at a tag is that id (`compiler/wasmEmit.vl:fnTagLeafEmitted`).
+   decided at a tag is that id (`compiler/check_elab_cap.vl:fnTagLeafId`).
 
 **Shared sets.** A class whose set a place outside it and its containers carries is held
 (`held-shared-set`), since marking the set tagged moves every type carrying it. A place of a
