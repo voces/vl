@@ -91,7 +91,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/emit_capture_frames.vl:scopeTyAt` (and `nodeTyAt`): the one node-type reader the IR
     builder, the route classifiers and the decision's own checks share, except
     `compiler/ir_fnrep.vl:containersAgree`, which checks the column the bypassing readers read.
-    In every frame it answers
+    It answers
     the decided storage first (`compiler/fnrep_decided.vl:fnrepDecidedTyAt`): the parameter table, then the decided-node table by
     the node's source (`idCanon`); the frame's type only where neither decided the node.
   - `compiler/fnrep_state.vl:fnrepParamTyOf`, through `compiler/fnrep_decided.vl:fnrepParamDeclTy`:
@@ -258,8 +258,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Two value calls of one unit copied from one source share a dispatch key; their classes are held
   (`held-shared-node`) unless one class calls at one signature. A call through an alias of a
   function in a generic instance (`const g = less; g(a, b)`) is such a class and makes an indirect
-  call; its removal's acceptance is that call made direct, `tests/vl/fn_set_rep.test.vl` and the
-  `sort` benchmark's fuel. No FNREP step removes it yet.
+  call. Removed by FNREP R4-2c.
+- A read of a module `let` is re-typed in the module's frame wherever it sits, so a read inside a
+  function body has its decided entry at slot -1, not its own unit's; the readers of its own frame
+  reach the decision only through the unkeyed column write, and a generic instance's or a lambda's
+  per-frame record not at all. Removed by FNREP R4-2b.
 - A class with a member that has no instance at one of its call signatures is held, because
   instances are not yet demanded for the class's signatures.
 - No trap stub exists for a member and signature pair the checker never validated.

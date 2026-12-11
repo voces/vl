@@ -786,11 +786,26 @@ decision decides at 0).
   bodies at slot -1, so `scopeTyAt` and `nodeTyAt` read the decision ahead of the check's set pin
   and the elaboration's call result; an unkeyed frame's column write goes past the set pin
   (`check_node_tys.vl:nodeTyRecordDecided`), so a reader of the column reads the decision too.
-- Deletes: `readersAgree` and its hold, and `nodeTyIn`'s keyed/unkeyed split; an internal error
-  (`readersCheck`) replaces the hold.
+- Deletes: `readersAgree` and its hold; an internal error (`readersCheck`) replaces the hold.
+  `nodeTyIn` keeps reading an unkeyed frame's raw type: it is the type an undo restores, and the
+  spelling test of `held-higher` reads it.
 - Acceptance: the four `tests/cases/closures` programs the hold held run decided
   (`uncalled-hole-fn-to-unread-param`, `written-let-of-generics-copied-into-another-let`,
   `written-let-of-generics-written-with-fixed-union-parameter`, `module-let-alias-chain`).
+
+**R4-2b. A module binding's reads take their own unit's slot.** After R4-2.
+- Mechanism: `retypeNodes` gives each read of a module `let` the frame of the unit it sits in, not
+  the module's, so a read inside a function body, a generic instance or a lambda reads its decided
+  entry at its own slot.
+- Acceptance: a module `let` of functions re-typed to a Tag set and read inside a generic called at
+  two keys and inside a lambda, before and after a write.
+
+**R4-2c. A value call's dispatch key names its copy.** Needs only R2.
+- Mechanism: two value calls of one unit copied from one source key their dispatch by copy, so
+  their classes need not share one.
+- Deletes: the `held-shared-node` hold's value-call half.
+- Acceptance: `const g = less; g(a, b)` in a generic makes no indirect call;
+  `tests/vl/fn_set_rep.test.vl` and the `sort` benchmark's fuel hold.
 
 **R4-3a. The loop-value carrier takes the decision.** Needs only R2, after R4-2.
 - Deletes: the `held-loop-value` hold; `emit_rewrite.vl` types the carrier from the decision.
