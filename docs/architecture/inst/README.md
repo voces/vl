@@ -347,9 +347,12 @@ diagnostics, reported under the gate its re-check's are.
     The row asks no fit of its own, and is re-recorded only while its destination stays a hole's
     slot, because a delivery's reverse pin closes the demand at that delivery's map. At every pin, a delivery
     (`holeMapDemandMet`) or a key's allocation solve, a hole receiver's map type is its demanded
-    map under the pin's bindings; no reader rebuilds it from a write. `HD_ITER1`/`HD_ITER2` are a
-    for-in's binders, the key and value only of a map: a row names them only where the hole holds a
-    map demand, which a non-map binding fails at delivery.
+    map under the pin's bindings; no reader rebuilds it from a write. An index store through a hole
+    with no demand, which a list binding may take too, records a demand conditional on a map
+    binding (`holeMapIfMapOf`), pinned and joined by every store as a demand is; a key's solve pins
+    a map copy from it, a delivery does not ask it, and a use only a map has makes it the demand.
+    `HD_ITER1`/`HD_ITER2` are a for-in's binders, the key and value only of a map: a row names them
+    only where the hole holds a map demand, conditional or not, and asks no fit of its own.
   - `compiler/check_relate_core.vl:holeCallRetAt`: a hole call's result at a declared generic's or
     a hole function value's signature, under the call's bindings; a type variable it reaches is
     admitted only where the binding's allocation entries reach it (`tyOpenOnlyInAllocs`).
