@@ -34,7 +34,7 @@ import {
   fnrepLocalSet,
   fnrepLocalsReset,
   fnrepParamSet,
-  fnrepParamsClear,
+  fnrepParamsReset,
   fnrepResultSet,
   fnrepResultTyOf,
   fnrepResultsClear,
@@ -245,7 +245,12 @@ import {
   fnTagSetTy,
   fnTagTaggedSets,
 } from "./check_elab_cap"
-import { nodeTyIxIn, nodeTyRecordIn, nodeTySetGrow } from "./check_node_tys"
+import {
+  nodeTyIxAtFrame,
+  nodeTyIxIn,
+  nodeTyRecordIn,
+  nodeTySetGrow,
+} from "./check_node_tys"
 import { unwrapParen } from "./emit_base"
 import { emitFailAt } from "./emit_bytes"
 import { gckDrop } from "./emit_nullable_rets"
@@ -273,7 +278,7 @@ import {
   monoOrigNode,
   monoStubSlots,
 } from "./emit_state"
-import { i32ListHas, strListHas } from "./listutil"
+import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 import {
   ekDecl,
   elabHoleKeyAtPins,
@@ -621,7 +626,7 @@ export function irFnrepReset() {
   dcByCallee = Map()
   dcByCalleeBuilt = false
   fnrepResultsClear()
-  fnrepParamsClear()
+  fnrepParamsReset()
   fnrepLocalsReset()
   unitArity = Map()
   dvDecl = []
@@ -3251,7 +3256,7 @@ export function irFnrepCallers(): {[i32]: i32[]} { return callersByCallee() }
 export function irFnrepRetype(): i32 {
   flipUnits = []
   fnrepResultsClear()
-  fnrepParamsClear()
+  fnrepParamsReset()
   fnrepLocalsReset()
   decRetypedResult = 0
   decHeldResultMaker = 0
@@ -3354,6 +3359,7 @@ export function irFnrepRetype(): i32 {
     e0 = e0 + 1
   }
   const sharedNode: {[i32]: boolean} = Map()
+  const leafOwner: {[i32]: i32} = Map()
   for r0, _i0 in decRoot {
     const ns0 = retypeNodes(placesOf[r0] ?? [])
     let j0 = 0
@@ -3367,6 +3373,18 @@ export function irFnrepRetype(): i32 {
       }
       if ku >= 0 { keyedOwner[ok0] = r0 } else { nodeOwner[ns0[j0]] = r0 }
       j0 = j0 + 2
+    }
+    // A creation's id leaf is keyed by node alone (`fnTagMarkSwap`), so two classes creating at one
+    // node (two instances sharing a body) own it together and are held, whatever their units.
+    for c0 in crOf[r0] ?? [] {
+      const x0 = crNode[c0]
+      if !namesMember(x0) { continue }
+      const o = leafOwner[x0] ?? -1
+      if o >= 0 && o != r0 {
+        sharedNode[o] = true
+        sharedNode[r0] = true
+      }
+      leafOwner[x0] = r0
     }
   }
   // A value call's arms are keyed by its source node (`flipCallKey`), so a unit's build and its
@@ -3894,7 +3912,9 @@ export function irFnrepRetype(): i32 {
     // Every reader the builder types a place by must now read the class's storage; where one
     // reads past the node's type (an elaboration's recorded type, a pin), the re-type is undone
     // and the class keeps today's storage.
-    const readers = !rowless && readersAgree(nodes, s)
+    const readers = !rowless
+      && readersAgree(nodes, s)
+      && containersAgree(recN, recNm, s)
     if rowless || !readers || !resultsAgree(resU, s) {
       for u0 in resU { fnrepResultSet(u0, -1, -1) }
       keyedTablesClear(parQ)
@@ -4237,6 +4257,25 @@ function readersAgree(nodes: i32[], s: i32): boolean {
     if !tyHolds(if fx >= 0 { scopeTyAt(n, fx) } else { nodeTyAt(n, -1) }, s) {
       return false
     }
+  }
+  return true
+}
+
+// Whether each keyed container of `recN` (node, frame pairs; field names `nm`) has field storage of
+// set `s` (or, for -1, a closure) at the frame's own type too: the record's row and literal readers
+// type the container past `scopeTyAt`.
+function containersAgree(recN: i32[], nm: string[], s: i32): boolean {
+  let i = 0
+  while i < recN.length {
+    const fx = recN[i + 1]
+    if keyedPos(fx) >= 0 {
+      const t = nodeTyIxAtFrame(recN[i], fx)
+      const o = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+      if !(o is TyObj) { return false }
+      const k = strListIndexOf(o.objFieldNames, nm[i / 2])
+      if k < 0 || !tyHolds(o.objFieldTypes[k], s) { return false }
+    }
+    i = i + 2
   }
   return true
 }
