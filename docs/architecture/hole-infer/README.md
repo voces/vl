@@ -71,15 +71,17 @@ of its holes.
    distinct hole at the top and under a list or record constructor
    (`compiler/check_type_shape.vl:tyParamsPart`); outside an arm join (a record's field join, a
    return set) a join of only a lambda's own holes is kept apart too (`tpOpenJoin`). In every join
-   form (`if`, `match`, `??`, a return set) a declared parameter or a parameter's hole under a
-   constructor is apart from a concrete type and from a term derived beside it
-   (`compiler/check_type_shape.vl:tyParamsPart`): `T[]` beside `string[]` is `T[] | string[]`, which
-   each pin's substitution re-joins. A number in a list or record literal arm takes its width where
-   another arm's part holds a parameter (`compiler/check_value_join.vl:valueJoinArmTys`): a list
-   element literal `HD_LITW` rule `dst`, a typed list element rule `conv` (the part at the pin where
-   T2.6 converts it, else its own type), a record field the field's join; so `[t]` beside `[1]` is
+   form a declared parameter or a parameter's hole under a constructor is apart from a concrete
+   type and from a term derived beside it (`compiler/check_type_shape.vl:tyParamsPart`): `T[]`
+   beside `string[]` is `T[] | string[]`, which each pin's substitution re-joins. In an `if`, a
+   `match`, a `??` and a list literal's elements, a number in a list or record literal arm takes
+   its width where another arm's part at the same path, through a list element, a nullable or a
+   record field, is one parameter (`compiler/check_value_join.vl:valueJoinArmTys`): a literal list
+   element `HD_LITW` rule `dst`, a typed list element rule `conv` (the part at the pin where T2.6
+   converts it, else its own type), a record field the field's join; so `[t]` beside `[1]` is
    `T[] | W[]`, one `f64[]` at `T := f64` and `string[] | i32[]` at `T := string`, as the concrete
-   joins are. An instance records such a join at the template's term
+   joins are. A literal aggregate inside an arm, beside a parameter above it, is delivered at that
+   parameter. An instance records such a join at the template's term
    (`compiler/inst_lit_width.vl:elabLitWidthBank`), and a read over a union of lists one of whose
    elements is such a term is typed and lowered per arm (`compiler/check_list_union.vl:luReadsPerArm`).
    Not yet: at a brand and its base, a record field or a closure result the return set joins still
@@ -339,9 +341,18 @@ still answer part of a hole's type.
   a join of literals, which keep the literal's default member; removed by L2 S5's one join rule.
 - Legacy: an instance's re-check solves what the template left open again at its own bindings;
   removed by INST I3.
-- In a lambda's body no key binds a literal's width beside its encloser's parameter (D3358), so
-  such a literal is delivered at the parameter's part (`compiler/check_value_join.vl:freshLitAt`),
-  the template's collapse; removed when a lambda's instance keys its body.
+- In a lambda's body no key binds a literal's width beside its encloser's parameter, so such a
+  literal is delivered at the parameter's part (`compiler/check_value_join.vl:freshLitAt`), the
+  template's collapse; removed when a lambda's instance keys its body.
+- The arm walk does not reach a return set's values or `break` values; a literal arm beside a bare
+  parameter at the top (`if c { t } else { [1] }` at `T := f64[]`) keeps its own type; and a list
+  literal arm whose literals take two widths beside one parameter (`[1, 2.5]` beside `T[]` at
+  `T := i32`) has no instance build and is an emit refusal; removed when the return set and
+  `break` join through `valueJoinArmTys` and a literal's width is derived at a part of a bare
+  parameter.
+- A pin-dependent join check (a stored record arm the join widens in place at one pin) has no row
+  the call asks, so it is an emit refusal, not a check refusal at the call; removed by a bound row
+  that carries the arm's delivery to the call.
 - The return set keeps its members and their freshness in a table keyed by the union's type index
   (`compiler/check_side_rows.vl:noteRetJoin`), which an arm join minting the same union reads too;
   removed when the return set joins through `valueJoinArmTys`, whose members carry their freshness.

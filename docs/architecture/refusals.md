@@ -146,6 +146,9 @@ carried as data.
   deliveries) have no source node, so ACT is the type, not the literal, and some have no position.
 - Remedies appended after the renderer (`tErrWant`'s constant and brace notes, `tErrPush`'s
   narrowing and adoption notes, the literal-default notes) are outside its two-part cap.
+- A design refusal whose answer depends on a generic's pin (a stored record a template's join
+  widens in place at one pin) has no deferred row the call asks, so the emitter refuses it; removed
+  by a bound row carrying the arm's delivery to the call ([`hole-infer`](hole-infer/README.md)).
 - Error types do not record whether they were diagnosed, so a cascade can re-report.
 - Some relation judgements are boolean, so the reason a relation failed is lost before the
   sentence is written.

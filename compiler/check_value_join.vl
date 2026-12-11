@@ -13,36 +13,41 @@ import {
 } from "./check_num_adopt"
 import { nodeTyIxOf, nodeTySet } from "./check_node_tys"
 import { parenPeelIx } from "./check_places"
+import { lamCheckDepth } from "./check_cursor"
+import { numLitOwnTy } from "./check_num_lits"
+import { i32ListHas } from "./listutil"
 import {
   T,
   TyArray,
   TyObj,
   TyVar,
   mkArrayTy,
+  mkNullableTy,
   mkObjTy,
   objFieldType,
   tyAt,
 } from "./check_types"
 import { joinTys } from "./check_relate_core"
-import { tyHasTyVar } from "./tyquery"
+import { isNumericPrimTy, nonNullTy, tyHasTyVar } from "./tyquery"
 
 // The types of the arms `arms` (value nodes, typed `tys`) a join meets: each list or record
 // literal arm's type with its numbers at their width beside the other arms' parts that hold a
-// type parameter, the others as given.
-export function valueJoinArmTys(arms: i32[], tys: i32[]): i32[] {
+// type parameter, the others as given. At a destination `dst` (-1: none) each arm meets it
+// instead of the other arms (E13.2).
+export function valueJoinArmTys(arms: i32[], tys: i32[], dst: i32): i32[] {
   const out: i32[] = []
-  let open = false
+  let open = dst >= 0 && dst < T.tys.length && tyHasTyVar(dst)
   for t in tys {
-    if t >= 0 && t < T.tys.length && tyHasTyVar(t) { open = true }
+    if dst < 0 && t >= 0 && t < T.tys.length && tyHasTyVar(t) { open = true }
   }
   for t, i in tys {
     if !open || i >= arms.length || t < 0 {
       out.push(t)
       continue
     }
-    const others: i32[] = []
+    const others: i32[] = if dst >= 0 { [dst] } else { [] }
     for u, j in tys {
-      if j != i && u >= 0 && u < T.tys.length { others.push(u) }
+      if dst < 0 && j != i && u >= 0 && u < T.tys.length { others.push(u) }
     }
     // A bare literal arm is the scalar join's (`HD_LITJ`, `HD_COAL`, the written union of D2906).
     const at = parenPeelIx(arms[i])
@@ -62,10 +67,13 @@ export function valueAtDstTy(ix: i32, t: i32, dst: i32): i32 {
   return freshLitAt(parenPeelIx(ix), t, [dst], false, false)
 }
 
-// The type of value node `ix` (typed `t`) beside the other arms' parts `cps` at its path: a number
-// literal at a part that is a type parameter takes its width there (`HD_LITW`), or, as a record
-// field the join merges, its join with it (`HD_LITJ`); a list or record literal is rebuilt from
-// its parts; any other node is `t`.
+// The type of value node `ix` (typed `t`) beside the other arms' parts `cps` at its path, walked
+// by the steps the apart rule parts at (`tyParamsPart`: a list element, a nullable's inner, a
+// record field). A number literal beside one parameter takes its width there (`HD_LITW` `dst`,
+// or as a record field its join with it), a typed number in a list literal the part where T2.6
+// converts it (`conv`); a list or record literal is rebuilt from its parts; any other node is
+// `t`. A literal aggregate inside one, beside a parameter above it, is delivered at that
+// parameter.
 function freshLitAt(
   ix: i32,
   t: i32,
@@ -75,34 +83,28 @@ function freshLitAt(
 ): i32 {
   if ix < 0 || ix >= P.nodes.length || cps.length == 0 { return t }
   const n = nodeAt(ix)
-  if n is NumLit || n is Unary {
-    for cp in cps {
-      if tyAt(cp) is TyVar {
-        const w = if inField { fieldLitJoin(cp, ix, t) } else { numLitDstHole(ix, cp) }
-        if w >= 0 {
-          if stampsStand() { nodeTySet(ix, w) }
-          return w
-        }
-        // No key binds the part (a lambda's body, D3358): the literal is delivered at it.
-        return cp
-      }
+  const ps = paramParts(cps)
+  const nullable = ps.length == 1 && cpsNullable(cps)
+  if numLitOwnTy(ix) >= 0 {
+    if ps.length != 1 { return t }
+    const p = ps[0]
+    const w = if inField { fieldLitJoin(p, ix, t) } else { numLitDstHole(ix, p) }
+    if w >= 0 {
+      if stampsStand() { nodeTySet(ix, w) }
+      return if nullable { mkNullableTy(w) } else { w }
     }
-    return t
-  }
-  // A typed number in a list literal is built at the part where T2.6 converts it (`conv`).
-  if inElem && t >= 0 && t < T.tys.length {
-    for cp in cps {
-      if tyAt(cp) is TyVar {
-        const cv = numValConvHole(ix, t, cp)
-        if cv >= 0 { return cv }
-      }
-    }
+    // In a lambda's body no key binds the width: the literal is delivered at the parameter.
+    return if lamCheckDepth > 0 { p } else { t }
   }
   const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { tyAt(0) }
+  if ps.length == 1 && (inElem || inField) && (n is ArrayLit || n is ObjLit) {
+    return ps[0]
+  }
+  if ps.length > 0 { return t }
   if n is ArrayLit && tt is TyArray && n.arrElems.length > 0 {
     const ecps: i32[] = []
     for cp in cps {
-      const c = tyAt(cp)
+      const c = tyAt(nonNullTy(cp))
       if c is TyArray && c.aElem >= 0 && tyHasTyVar(c.aElem) {
         ecps.push(c.aElem)
       }
@@ -112,7 +114,7 @@ function freshLitAt(
     let changed = false
     for el in n.arrElems {
       const own = nodeTyIxOf(el)
-      const et = freshLitAt(parenPeelIx(el), own, ecps, false, true)
+      const et = freshElemAt(parenPeelIx(el), own, ecps)
       if et != own { changed = true }
       ej = if ej < 0 { et } else { joinTys(ej, et) }
     }
@@ -130,7 +132,7 @@ function freshLitAt(
       let ft = tt.objFieldTypes[k]
       const fcps: i32[] = []
       for cp in cps {
-        const c = tyAt(cp)
+        const c = tyAt(nonNullTy(cp))
         if c is TyObj {
           const f = objFieldType(c, nm)
           if f >= 0 && tyHasTyVar(f) { fcps.push(f) }
@@ -152,6 +154,45 @@ function freshLitAt(
     return mkObjTy(names, ftys)
   }
   return t
+}
+
+// A list literal's element `ix` (typed `t`) beside the parts `cps`: a typed number beside one
+// parameter is built where T2.6 converts it there (`conv`), any other element as `freshLitAt`.
+function freshElemAt(ix: i32, t: i32, cps: i32[]): i32 {
+  const ps = paramParts(cps)
+  if (
+    ps.length == 1
+    && ix >= 0
+    && numLitOwnTy(ix) < 0
+    && t >= 0
+    && t < T.tys.length
+    && isNumericPrimTy(t)
+  ) {
+    const cv = numValConvHole(ix, t, ps[0])
+    if cv >= 0 { return if cpsNullable(cps) { mkNullableTy(cv) } else { cv } }
+    return t
+  }
+  return freshLitAt(ix, t, cps, false, true)
+}
+
+// The distinct type parameters the parts `cps` are, through a nullable.
+function paramParts(cps: i32[]): i32[] {
+  const out: i32[] = []
+  for cp in cps {
+    const p = nonNullTy(cp)
+    if p >= 0 && p < T.tys.length && tyAt(p) is TyVar && !i32ListHas(out, p) {
+      out.push(p)
+    }
+  }
+  return out
+}
+
+// Whether a part of `cps` that is a type parameter is a nullable one (`T | null`).
+function cpsNullable(cps: i32[]): boolean {
+  for cp in cps {
+    if cp != nonNullTy(cp) && tyAt(nonNullTy(cp)) is TyVar { return true }
+  }
+  return false
 }
 
 // A record field literal `ix` (typed `t`) beside field type `p`, a type parameter: their join, which

@@ -2,7 +2,8 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `value-join`
 
-**Status:** planned. Built in part: in a generic template `if`, `match` and `??` meet their arms
+**Status:** planned. Built in part: in a generic template `if`, `match`, `??` and a list
+literal's elements meet their arms
 through one producer (`compiler/check_value_join.vl:valueJoinArmTys`, a list or record literal
 arm's numbers at their width beside another arm's parameter) and one apart rule
 (`compiler/check_type_shape.vl:tyParamsPart`, in every join form); the return set still keeps its
