@@ -106,19 +106,6 @@ export function setBindSetsOf(d: i32, i: i32): i32[] {
   return sbSetsOf[sbKey(d, i)] ?? []
 }
 
-// The argument types handed to parameter `i` of declaration `d` across every call, [] for none.
-export function setBindTysOf(d: i32, i: i32): i32[] {
-  return sbTysOf[sbKey(d, i)] ?? []
-}
-
-// The sets read `x` carries through the parameter it names, directly or through `const` copies:
-// those reaching that parameter across every call (`setBindSetsOf`); [] when it names none.
-export function setBindReadSets(x: i32): i32[] {
-  const d = sbArgOwner(sbEnclosingFn(x), x)
-  const i = sbParamIndexIn(d, x)
-  return if i >= 0 { setBindSetsOf(d, i) } else { [] }
-}
-
 // The call node argument `a` is handed at, -1 when its parent is no call.
 function sbCallOf(a: i32): i32 {
   let p = if a >= 0 && a < cwIxParent.length { cwIxParent[a] } else { -1 }
@@ -252,9 +239,6 @@ function sbHandable(dn: FuncDecl, i: i32): boolean {
   return pn is Param && (pn.parType < 0 || sbBareTyParamOf(dn, i) != "")
 }
 
-// Whether some row binds a parameter of `d`, so its body has calls through one to read.
-function sbAnyBound(d: i32): boolean { return sbBoundDecl[d] ?? false }
-
 // The declaration whose body holds node `x`, -1 at module scope.
 function sbEnclosingFn(x: i32): i32 {
   let p = if x >= 0 && x < cwIxParent.length { cwIxParent[x] } else { -1 }
@@ -335,19 +319,6 @@ function sbPushesOwn(b: i32, n: Call): boolean {
   return n.callArgs.length > 0
 }
 
-// Notes each set in `ss`, every set one place is reached by, as partial when, with `others`, the
-// place is also reached by another set or, when `lack`, by a value of no set.
-function sbPartialNote(ss: i32[], lack: boolean, others: boolean) {
-  for s in ss {
-    let other = lack
-    for o in ss {
-      if others && o != s && !fnTagMembersWithin(o, s) { other = true }
-    }
-    if other { sbPartial[s] = true }
-  }
-  return 0
-}
-
 // Whether row `r` is handed on from a caller's parameter annotated by a closed function type:
 // that parameter holds a closure, whatever set its own callers hand it.
 function sbFromClosure(r: i32): boolean {
@@ -359,11 +330,6 @@ function sbFromClosure(r: i32): boolean {
     && sbBareTyParamOf(fd, sbFromParam[r]) == ""
 }
 
-// Whether some row for parameter `q` of `d` hands a value of no set: a direct argument of no set,
-// or one handed on from a parameter holding a closure.
-function sbRowsLackSet(d: i32, q: i32): boolean {
-  return sbLacksSet[sbKey(d, q)] ?? false
-}
 // Per build, for `setBindTrySets`: parameters read other than as a callee, argument or returned
 // value; parameters stored into a written binding; partial sets (some place reached by them is
 // also reached by another value); and sets handed to or by a set's members.
@@ -771,19 +737,6 @@ function sbCallbackExpand(): boolean {
   return added
 }
 
-// The declarations a parameter of which the rows bring set `s` to.
-export function setBindParamDeclsOf(s: i32): i32[] {
-  const out: i32[] = []
-  for k in sbSetsOf.keys() {
-    if i32ListHas(sbSetsOf[k] ?? [], s) {
-      const bar = k.indexOf("|")
-      const d = if bar > 0 { decDigitsOf(k.slice(0, bar)) } else { -1 }
-      if d >= 0 && !i32ListHas(out, d) { out.push(d) }
-    }
-  }
-  return out
-}
-
 // The functions written binding `d` holds: each declared function a value names, and for a value
 // reading parameter `ps[j]`, the functions `held[j]` gives it in the instance asked about. [] when
 // some value is neither, or `d` is no binding with two values or more.
@@ -810,36 +763,8 @@ export function setBindWrittenJoin(d: i32, ps: i32[], held: i32[][]): i32[] {
   return out
 }
 
-// Whether set `s` reached a place also reached through a parameter the rows cannot follow.
-export function setBindSetPartial(s: i32): boolean {
-  return sbPartial[s] ?? false
-}
-
 // The arena length the rows are built over: the checked tree, not the nodes an elaboration adds.
 let sbEnd = -1
-
-// The sets the check's tag decision tries from these rows, built over the arena's first `end`
-// nodes: each set a call through a parameter, or a path from one, reaches. A set an instance may
-// bind otherwise is left to the decision after the elaboration: one with a generic member, one
-// reaching a stored parameter, one handed to or by a set's members, and a partial one.
-export function setBindTrySets(end: i32): i32[] {
-  sbEnd = end
-  setBindBuild()
-  const keys: string[] = []
-  for d in sbDecls { setBindCallsIn(d, keys) }
-  for hs in sbHandedCalls { sbCalledSets.push(hs) }
-  const out: i32[] = []
-  sbTryClass = Map()
-  for s in sbCalledSets {
-    sbTryClass[s] = sbClassOf(s)
-    if sbFollowsJoin(s) || (sbCloDelivered[s] ?? false) { continue }
-    const sure = !sbSetHasGeneric(s)
-      && !(sbStoredSets[s] ?? false)
-      && !(sbViaMember[s] ?? false)
-    if sure && !i32ListHas(out, s) { out.push(s) }
-  }
-  return out
-}
 
 // Per set the last `setBindTrySets` reached, its class for `setBindTryClass`.
 let sbTryClass: {[i32]: string} = Map()
@@ -848,17 +773,6 @@ let sbTryClass: {[i32]: string} = Map()
 // generic member, S stored, V handed by a member, P partial, J follows a join, C delivered as a
 // closure; T reached with none of these, N not reached by the rows at all.
 export function setBindTryClass(s: i32): string { return sbTryClass[s] ?? "N" }
-
-function sbClassOf(s: i32): string {
-  let why = ""
-  if sbSetHasGeneric(s) { why = why + "G" }
-  if sbStoredSets[s] ?? false { why = why + "S" }
-  if sbViaMember[s] ?? false { why = why + "V" }
-  if sbPartial[s] ?? false { why = why + "P" }
-  if sbFollowsJoin(s) { why = why + "J" }
-  if sbCloDelivered[s] ?? false { why = why + "C" }
-  return if why == "" { "T" } else { why }
-}
 
 // Builds the rows from the tables the last check left.
 export function setBindBuild() {
@@ -1003,106 +917,6 @@ export function setBindBuild() {
   return 0
 }
 
-// Each call through a parameter of `d` in its body, as `[call, set, ...]` over the sets reaching
-// that parameter.
-function setBindCallsIn(d: i32, out: string[]) {
-  const dn = nodeAt(d)
-  if !(dn is FuncDecl) || dn.fnBody < 0 || !sbAnyBound(d) { return 0 }
-  const xs: i32[] = [dn.fnBody]
-  while xs.length > 0 {
-    const x = xs.pop()
-    if x >= 0 && x < P.nodes.length {
-      const n = nodeAt(x)
-      if n is Call {
-        const q = sbParamIndexIn(d, parenPeelIx(n.callFn))
-        if q < 0 { sbPathCallKeys(d, x, n, out) }
-        if q >= 0 {
-          const esc = dn is FuncDecl
-            && (sbParamEscaped[dn.fnParams[q]] ?? false)
-          // An instance is keyed by the set its parameter holds, so another set at another call
-          // is another instance; a lambda has one instance, so its calls share it.
-          const shared = fnNameIsLambda(dn.fnName)
-          sbPartialNote(setBindSetsOf(d, q), sbRowsLackSet(d, q) || esc, shared)
-          for s in setBindSetsOf(d, q) {
-            if s >= 0 {
-              out.push("P" + sbKey(d, q) + "|" + i32ToStr(s))
-              sbCalledSets.push(s)
-            }
-          }
-        }
-      }
-      for c in nodeChildren(x) { xs.push(c) }
-    }
-  }
-  return 0
-}
-
-// The list a `for` loop walks when name `x` reads that loop's element; -1 otherwise.
-function sbForElemIter(x: i32): i32 {
-  if x < 0 || x >= P.nodes.length || !(nodeAt(x) is Ident) { return -1 }
-  const d = identDeclOf(x)
-  const lp = loopVarLoop(d)
-  const l = if lp >= 0 && lp < P.nodes.length { nodeAt(lp) } else { null }
-  return if l is ForIn && l.fiDecl1 == d { parenPeelIx(l.fiIter) } else { -1 }
-}
-
-// The callee of call `n` at `x` in `d`'s body read through a path from a parameter of `d`: a
-// local `const` alias, an element `[i]` (a `for` loop's element too) or a field `.f`, any number
-// deep. Pushes `C<call>|<set>` for each set the path reaches in each argument type handed there.
-function sbPathCallKeys(d: i32, x: i32, n: Call, out: string[]) {
-  const steps: string[] = []
-  let v = parenPeelIx(n.callFn)
-  let depth = 0
-  while depth < 16 && v >= 0 && v < P.nodes.length {
-    depth = depth + 1
-    const vn = nodeAt(v)
-    if vn is Index {
-      steps.push("[]")
-      v = parenPeelIx(vn.idxArr)
-    } else if vn is Member {
-      steps.push(vn.memProp)
-      v = parenPeelIx(vn.memObj)
-    } else if vn is Ident {
-      const q = sbParamIndexIn(d, v)
-      if q >= 0 {
-        if steps.length == 0 && depth == 1 { return 0 }
-        const seen: i32[] = []
-        let lack = false
-        for t in sbTysOf[sbKey(d, q)] ?? [] {
-          const s0 = fnTagSetOfTy(sbTyAtPath(t, steps))
-          if s0 < 0 { lack = true }
-          else if !i32ListHas(seen, s0) { seen.push(s0) }
-        }
-        // The path's own type is what holds the set: an argument holding no set whole (a list, a
-        // record) lacks nothing here unless its type at the path does (`lack`).
-        sbPartialNote(seen, lack, false)
-        for t in sbTysOf[sbKey(d, q)] ?? [] {
-          const s = fnTagSetOfTy(sbTyAtPath(t, steps))
-          if s >= 0 {
-            out.push("C" + i32ToStr(x) + "|" + i32ToStr(s))
-            sbCalledSets.push(s)
-          }
-        }
-        return 0
-      }
-      // A `for` loop's element is an element of the list it walks.
-      const it = sbForElemIter(v)
-      if it >= 0 {
-        steps.push("[]")
-        v = it
-        continue
-      }
-      const ld = identDeclOf(v)
-      const ln = if ld >= 0 && ld < P.nodes.length { nodeAt(ld) } else { vn }
-      if !(ln is LetDecl) || ln.letKw != "const" || ln.letInit < 0 { return 0 }
-      v = parenPeelIx(ln.letInit)
-    } else {
-      return 0
-    }
-  }
-  return 0
-}
-
 // Type `t` read through `steps`, outermost last: `[]` an element, else a field; -1 off the type.
 function sbTyAtPath(t: i32, steps: string[]): i32 {
   let cur = t
@@ -1149,19 +963,6 @@ function sbCloDeliveryNote(n: Call) {
     i = i + 1
   }
   return 0
-}
-
-// Whether one-member set `s` has its member inside a larger set the rows reach: the tag decision
-// decides it with that join (`fnTagDecide`'s two passes), so the check leaves it to the decision
-// that decides the join.
-function sbFollowsJoin(s: i32): boolean {
-  if fnTagMembers(s).length != 1 { return false }
-  for t in sbCalledSets {
-    if t != s && fnTagMembers(t).length > 1 && fnTagMembersWithin(s, t) {
-      return true
-    }
-  }
-  return false
 }
 
 // Whether set `s` has a generic member: an instance types a call through it at the member's
