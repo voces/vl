@@ -198,7 +198,7 @@ Partial: the scheme, the callee-first order and the one solver walk exist, but o
 still answer part of a hole's type.
 - Narrowing demands agree within one call's solve only: across two calls, or a call and the
   caller's own test, the first pins the collection, so a later test of another type answers false
-  and its arm's demands are never made, where the spec refuses the pair (D19235). Removed by solving
+  and its arm's demands are never made, where the spec refuses the pair. Removed by solving
   every demand on one collection together while forward inference reads the pinned type.
 - Legacy: per-position `hole*` judges in the relate and fit rules accept, refuse or pin a delivery
   that meets a hole, beside the scheme; removed by L2 S5. `compiler/check_demands.vl:holeDemandOk`
