@@ -725,24 +725,22 @@ that PR's branch only.
 **R3-1c. The composition's producers read place classes.** After R3-1.
 - Mechanism: (1) the composition's join is a union-find of places per instance
   (`place_class.vl:pcJoin`), started from a copy of the module's classes: a binding is a place;
-  a field, element, map value or key is a slot of its container's class at any depth; a `for`
+  a field, element or map value is a slot of its container's class at any depth; a `for`
   variable is its iterable's element slot; a built-in's result is placed by its declared signature
-  (`builtinSigOf`), an unsigned one is lost. Every container-typed move (judged under the
+  (`builtinSigOf`), an unsigned one has no place. Every container-typed move (judged under the
   instance's binding, through `| null`) unifies its two ends; a container value with no class makes
   its destination lost, never fresh. All unions finish before the members fixpoint; function values
   flow into a class root along the write edges by inclusion, so a binding may hold more than its
-  parameter seed. (2) Ownership is provenance, one bit in the same fixpoint: a place is
-  caller-rooted when every value reaching it comes from a hole parameter or a slot of one (a write
-  of another parameter's value counts only where the seed rule covers it); a call through a
-  caller-rooted callee is decided per caller. (3) A hole function member's instance at a call
-  through its set is keyed by the elaboration's own routine (`arrowKeyBinding`, `elabCanon`) at
-  that call's binding, so the check builds that member's arm. (4) A set is assignable to a closed
-  function type only if every member's result fits; the assignability check that takes the
-  delivery refuses it, before either decider runs. The completeness rule is the composed open mark
-  and the presence of a fact per call.
-- Deletes: `arrow_compose.vl:acKeyedRoot`, `acFieldSlot`, `acSlotBinding`, `acLoopIterOf` and the
-  binding keying of `acFieldPlace`/`acElemPlace`; the PerCaller/PerCallerLoop split;
-  `check_fn_tag.vl:ftFactArmsAtCheck`, `ftDeliveryMisfits`, and `ftMintComplete`'s spelling walk.
+  parameter seed. (2) Ownership is provenance (`acRootedBuild`): a place is caller-rooted when
+  every value reaching it comes from a hole parameter's slot, or from a hole parameter the seed rule
+  follows into it; a call through a caller-rooted callee is decided per caller. (3) A delivery at a
+  closed function type one member's result does not fit is refused whatever the set's storage: the
+  refusal's veto (`fnTagEtaAgain`) reads the misfit, so no decider declines the set for it.
+- Deletes: `arrow_compose.vl:acKeyedRoot`, `acFieldSlot`, `acSlotBinding`, `acLoopIterOf`,
+  `acValueElems`, `acPrimHeld` and the binding keying of `acPlace`; the PerCaller/PerCallerLoop
+  split; `check_fn_tag.vl:ftDeliveryMisfits`.
+- Left as gaps (fnrep page): the check's arms for a hole function member (`ftFactArmsAtCheck`,
+  R3-5) and the completeness rule's spellings (`ftMintComplete`, R3-4).
 - Acceptance: D19200 (`r.f.g`), D19201 (`for f in m.values()`), D19202 (`let g = r.f`), D19203
   (`const s = r; s.f`); D18007, D18122 and `fn-param-{index,set}-into-map-param-one-call-two-sigs`
   keep running.

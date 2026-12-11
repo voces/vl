@@ -61,6 +61,7 @@ import {
   arrowComposedMultiNote,
   arrowComposedMultiParNote,
   arrowComposedOpenNote,
+  arrowComposedPerCallerElemNote,
   arrowComposedPerCallerNote,
   arrowComposedReset,
   arrowComposedRsOf,
@@ -185,6 +186,7 @@ export function arrowComposeStateReset() {
   acUp = Map()
   acUpR = Map()
   acRooted = Map()
+  acRootedElem = Map()
   acCallPl = Map()
   acPlaceDecl = Map()
   acKidName = Map()
@@ -537,7 +539,7 @@ function acInstFacts(q: i32) {
       // follows: each set an argument carries goes where no instance is composed.
       if st < 0
         && !(acAt(parenPeelIx(hn.callFn)) is Member)
-        && acPlaceOf(parenPeelIx(hn.callFn)) >= 0 {
+        && acCalleeNamed(parenPeelIx(hn.callFn)) {
         for a in hn.callArgs {
           const ax = parenPeelIx(a)
           const at = acHeldTyOf(
@@ -580,9 +582,9 @@ function acInstFacts(q: i32) {
         } else if inLam && !closed || !runs {
         } else if rs.length > 0 && !rsOpen {
           arrowComposedFactNote(q, idCanon(x), st, rs)
-          if f is FuncDecl && acCallerRooted(parenPeelIx(hn.callFn)) {
-            arrowComposedPerCallerNote(st)
-          }
+          const kr = if f is FuncDecl { acCallerRooted(parenPeelIx(hn.callFn)) } else { 0 }
+          if kr == 1 { arrowComposedPerCallerNote(st) }
+          if kr == 2 { arrowComposedPerCallerElemNote(st) }
           if f is FuncDecl {
             arrowComposedTakesNote(
               d,
@@ -757,6 +759,8 @@ let acUp: {[i32]: i32} = Map()
 // Per root, its container's root, and whether every value reaching it comes from the caller.
 let acUpR: {[i32]: i32} = Map()
 let acRooted: {[i32]: boolean} = Map()
+// Per caller-rooted root, whether its path from the hole parameter crosses an element slot.
+let acRootedElem: {[i32]: boolean} = Map()
 // A built-in call's result place, per call node; -1 where it has none.
 let acCallPl: {[i32]: i32} = Map()
 let acLostMs: i32[] = []
@@ -774,6 +778,7 @@ function acHeldBuild(q: i32) {
   acPlaceDecl = acIntCopy(acModPlaceDecl)
   acKidName = acStrCopy(acModKidName)
   acRooted = Map()
+  acRootedElem = Map()
   acCallPl = Map()
   const d = acDecl[q]
   if d < 0 { return 0 }
@@ -816,6 +821,7 @@ function acModBuild(rootIx: i32) {
   acUp = Map()
   acUpR = Map()
   acRooted = Map()
+  acRootedElem = Map()
   acCallPl = Map()
   acPlaceDecl = Map()
   acKidName = Map()
@@ -1101,7 +1107,11 @@ function acRootedBuild(ps: i32[], ed: i32[], ev: i32[], nv: {[i32]: i32}) {
   }
   // Greatest fixpoint: every candidate starts rooted and loses it on a value from elsewhere.
   for r0 in acUpR.keys() {
-    if acUnderHole(r0, holes) && !(acLost[r0] ?? false) { acRooted[r0] = true }
+    const uh = acUnderHole(r0, holes)
+    if uh > 0 && !(acLost[r0] ?? false) {
+      acRooted[r0] = true
+      if uh == 2 { acRootedElem[r0] = true }
+    }
   }
   for r1 in ins.keys() {
     if !(acLost[r1] ?? false) && !i32ListHas(holes, r1) { acRooted[r1] = true }
@@ -1120,6 +1130,12 @@ function acRootedBuild(ps: i32[], ed: i32[], ev: i32[], nv: {[i32]: i32}) {
         if !(fromHole && (nv[r2] ?? 0) >= 2 || vr >= 0 && (acRooted[vr] ?? false)) {
           ok = false
         }
+        if vr >= 0
+          && (acRootedElem[vr] ?? false)
+          && !(acRootedElem[r2] ?? false) {
+          acRootedElem[r2] = true
+          changed = true
+        }
       }
       if !ok {
         acRooted[r2] = false
@@ -1130,16 +1146,20 @@ function acRootedBuild(ps: i32[], ed: i32[], ev: i32[], nv: {[i32]: i32}) {
   return 0
 }
 
-// Whether root `r` is a slot, at any depth, of one of the classes `holes`.
-function acUnderHole(r: i32, holes: i32[]): boolean {
-  let c = acUpR[r] ?? (0 - 1)
+// 0 where root `r` is no slot of one of the classes `holes`; 1 where it is, through fields only;
+// 2 where the path crosses an element or map value slot.
+function acUnderHole(r: i32, holes: i32[]): i32 {
+  let c = r
+  let elem = false
   const seen: i32[] = []
   while c >= 0 && !i32ListHas(seen, c) {
-    if i32ListHas(holes, c) { return true }
     seen.push(c)
-    c = acUpR[c] ?? (0 - 1)
+    if (acUpName[c] ?? "") == "e" { elem = true }
+    const up = acUpR[c] ?? (0 - 1)
+    if i32ListHas(holes, up) { return if elem { 2 } else { 1 } }
+    c = up
   }
-  return false
+  return 0
 }
 
 // Whether root `r`, or a container it is a slot of, is lost.
@@ -1154,18 +1174,35 @@ function acLostUp(r: i32): boolean {
   return false
 }
 
-// Whether a call through callee `x` is decided per caller: its place is rooted in the caller.
-function acCallerRooted(x: i32): boolean {
+// Whether callee `x` is read from a place, or names a declaration no instance is composed for by
+// name (a nested function called directly), so what it is handed goes where no fact follows.
+function acCalleeNamed(x: i32): boolean {
+  return acPlaceOf(x) >= 0 || acAt(x) is Ident && identDeclOf(x) >= 0
+}
+
+// 0 where a call through callee `x` is not decided per caller; 1 where its place is rooted in the
+// caller through fields; 2 where the path crosses an element slot, whose one signature a closure
+// serves, so only two signatures make the caller's binding decide it.
+function acCallerRooted(x: i32): i32 {
   const p = acPlaceOf(x)
-  return p >= 0 && (acRooted[pcFind(acPc, p)] ?? false)
+  const r = if p >= 0 { pcFind(acPc, p) } else { 0 - 1 }
+  if r < 0 || !(acRooted[r] ?? false) { return 0 }
+  return if acRootedElem[r] ?? false { 2 } else { 1 }
 }
 
 // Fills `acUpR` from `acUp`, once the join's classes are merged.
 function acUpBuild() {
   acUpR = Map()
-  for q, up in acUp { acUpR[pcFind(acPc, q)] = pcFind(acPc, up) }
+  acUpName = Map()
+  for q, up in acUp {
+    acUpR[pcFind(acPc, q)] = pcFind(acPc, up)
+    acUpName[pcFind(acPc, q)] = acKidName[q] ?? ""
+  }
   return 0
 }
+
+// Per slot root, the slot name it is under its container's root.
+let acUpName: {[i32]: string} = Map()
 
 // The writes node `x` makes in the join of declaration `d` (`acHeldJoin`): a container-typed move
 // joins its ends; a function value is an edge, its place pushed to `ed` and its value to `ev`. A
@@ -1456,6 +1493,7 @@ function acKid(p: i32, k: string): i32 {
   acUp[q] = r
   acUpR[q] = r
   acKidName[q] = k
+  acUpName[q] = k
   return q
 }
 

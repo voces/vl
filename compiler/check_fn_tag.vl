@@ -83,6 +83,7 @@ import {
   fnNameIsLambda,
   i32ToStr,
   loopVarLoop,
+  loopVarName,
   mkCallN,
   mkIdent,
   nodeAt,
@@ -223,6 +224,7 @@ import {
   arrowComposedMultiPar,
   arrowComposedMultiSig,
   arrowComposedPerCaller,
+  arrowComposedPerCallerElem,
   arrowComposedRsOf,
   arrowComposedSeedBindsOf,
   arrowComposedSeedHeldOf,
@@ -247,7 +249,6 @@ import { declIsExportedFn } from "./check_exp_obs"
 import {
   elabListParamSource,
   fnChoiceMisfitNote,
-  fnChoiceMisfitOf,
   fnTagFamilyOf,
   fnTagFnrepMarked,
   fnTagMembersWithin,
@@ -545,17 +546,12 @@ export function fnTagDecide(rootIx: i32) {
       while ei < escTys.length && ei < ftEscapes.length {
         const s = fnTagSetOfTy(escTys[ei])
         const one = fnTagMembers(s).length == 1
-        // A delivery whose closed function type does not take one member's result is refused
-        // here, before either decider reads the set: no storage makes it fit.
+        // A delivery whose closed function type does not take one member's result owes a refusal
+        // naming the two, whatever the set's storage (`fnTagEtaAgain` vetoes it).
         const mf = if s >= 0 && ei < escDsts.length { ftValueSiteMisfit(ftEscapes[ei], escDsts[ei], s) } else { -2 }
-        if mf >= 0 && fnChoiceMisfitOf(escTys[ei]) == "" {
-          const msg = ftMisfitMsg(escDsts[ei], mf)
-          fnChoiceMisfitNote(s, msg)
-          tErr(msg, ftEscapes[ei])
-        }
+        if mf >= 0 { fnChoiceMisfitNote(s, ftMisfitMsg(escDsts[ei], mf)) }
         if (
-          mf < 0
-          && s >= 0
+          s >= 0
           && one == (pass == 1)
           && !i32ListHas(seen, s)
           && !ftHandPartial(s)
@@ -1018,17 +1014,31 @@ function ftMembersClosed(s: i32): boolean {
 }
 
 // Whether the composed facts decide set `s` at the check: named and closed, and called through a
-// place its caller decides, or at two signatures over its instances with two members or through
-// a parameter. Any other set is decided after the elaboration.
+// place its caller decides through fields, or at two signatures over its instances with two
+// members, through a parameter, or through a caller-decided element slot.
 function ftComposedOwns(s: i32): boolean {
   return !ftLate
     && (arrowComposedPerCaller(s)
     || arrowComposedTwoSigs(s)
-    && (fnTagMembers(s).length >= 2
-    || arrowComposedMultiPar(s)))
+    && (fnTagMembers(s).length >= 2 || arrowComposedMultiPar(s)))
     && i32ListHas(arrowComposedSets(), s)
     && !arrowComposedSetOpen(s)
     && !ftMembersClosed(s)
+}
+
+// Whether composed fact arms are built at the check for members `ds`: none is a hole function,
+// whose instance at a call the elaboration mints from that call.
+function ftFactArmsAtCheck(ds: i32[]): boolean {
+  for d in ds {
+    const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+    if f is FuncDecl && f.fnTyParams.length == 0 {
+      for p in f.fnParams {
+        const pn = nodeAt(p)
+        if pn is Param && pn.parType < 0 { return false }
+      }
+    }
+  }
+  return true
 }
 
 // `ftTry` reading facts `mint`.
@@ -1394,7 +1404,7 @@ function ftCommit(rootIx: i32, k: i32, calls: i32[], mint: i32[]) {
     if fnTagCallSetOf(c) == s { ftBuildArms(c, s, ds, leafTy) }
   }
   for fr in mint {
-    if ftFactSetOf(fr) == s {
+    if ftFactSetOf(fr) == s && (ftLate || ftFactArmsAtCheck(ds)) {
       ftBuildArmsAt(ftFactCallOf(fr), s, ds, leafTy, ftFactRsOf(fr))
     }
   }
@@ -2059,12 +2069,9 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
     }
   }
   // A call whose callee the facts do not reach is the facts missing, not refusing.
-  // The composed facts leave open every set a call they cannot follow reads.
+  // A call whose callee the facts do not reach is the facts missing, not refusing.
   for r in mint {
-    if ftFactSetOf(r) == s
-      && (if ftUseCompose { arrowComposedSetOpen(s) } else { !ftMintComplete(r, s) }) {
-      return false
-    }
+    if ftFactSetOf(r) == s && !ftMintComplete(r, s) { return false }
   }
   // After the elaboration, a set the check left a closure is tagged only where every instance
   // of a function calling through it binds it there.
@@ -2107,6 +2114,8 @@ function ftMintComplete(r: i32, s: i32): boolean {
   // facts follow every write to a `let` per instance, and leave a set open where one is lost.
   let name = ""
   if p is Param { name = p.parName }
+  // A `for` variable's calls are its loop body's, which the walk below reads.
+  if p is LoopVar { name = loopVarName(pd) }
   if (
     p is LetDecl
     && (p.letKw == "const" || cwLetUnwritten(pd) || mintAliasHas(pd))
