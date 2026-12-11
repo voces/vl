@@ -59,6 +59,7 @@ import {
   TyUnion,
   TyVar,
   demangleMsg,
+  mkFuncTy,
   primNameStr,
   tyAt,
   tyEqSameHoles,
@@ -69,7 +70,7 @@ import {
 import { parenPeelIx, placeKeyOf } from "./check_places"
 import { nePopKeyOf } from "./check_narrow_ends"
 import { i32ListHas } from "./listutil"
-import { numCastCanFail } from "./check_num_lits"
+import { numCastCanFail, numLitOwnTy } from "./check_num_lits"
 import { isNullTy, primNameOf, tyHasTyVar } from "./tyquery"
 import {
   HD_ARMJ,
@@ -94,7 +95,6 @@ import {
   HD_SETR,
   HD_TVW,
   hdAlt,
-  hdAltAdopts,
   hdBase,
   hdDepth,
   hdDepthOf,
@@ -102,6 +102,7 @@ import {
   hdInner,
   hdKidsOfBase,
   hdKind,
+  hdOwnArgTy,
   hdRetMinted,
   hdRetShapes,
   hdRowOfTy,
@@ -454,7 +455,6 @@ function hdRenderName(
   field: string,
   inner: i32,
   alt: i32,
-  adopts: boolean,
   baseName: string,
 ) {
   if kind == HD_FLD { return hdFldName(field, baseName) }
@@ -476,7 +476,6 @@ function hdRenderName(
   if kind == HD_BINOP {
     let w = ""
     if alt >= 0 { w = "w" + i32ToStr(alt) + "." }
-    if adopts { w = w + "a." }
     return "?binop." + field + "." + i32ToStr(inner) + "." + w + baseName
   }
   // The tested type rides the name because it is the derivation: two `else` arms over one
@@ -487,7 +486,7 @@ function hdRenderName(
   // different defaults reach different answers and are different holes.
   if kind == HD_COAL {
     let ca = ""
-    if adopts { ca = "a." }
+    if alt >= 0 { ca = "l" + i32ToStr(alt) + "." }
     if field != "" { ca = ca + field + "." }
     return "?coal." + i32ToStr(inner) + "." + ca + baseName
   }
@@ -573,26 +572,28 @@ export function mkDerivedHole(
   alt: i32,
   base: i32,
 ) {
-  return hdMint(kind, field, inner, alt, false, base)
+  return hdMint(kind, field, inner, alt, base)
 }
 
-// The `HD_COAL` result hole of a `??` over hole `base` whose default has type `dft`; `adopts`
-// when the default is a literal an `f32` pin's face adopts, as the concrete `??` keeps it `f32`.
+// The `HD_COAL` result hole of a `??` over hole `base` whose default has type `dft`; `lit` the
+// default's width at the pin when it is a number literal (`litOpHole`), else -1.
 // `fix` holds "l" and "r" for an operand that may be a record that already exists (`njFixSet`).
-export function mkCoalHole(dft: i32, adopts: boolean, fix: string, base: i32) {
-  return hdMint(HD_COAL, fix, dft, -1, adopts, base)
+export function mkCoalHole(dft: i32, lit: i32, fix: string, base: i32) {
+  return hdMint(HD_COAL, fix, dft, lit, base)
 }
 
-// `mkDerivedHole` for an operator answer whose wide operand `alt` is a float literal that adopts
-// an `f32` pin (`adopts`), which is a different derivation from a concrete `f64` operand's.
-export function mkBinOpHole(
-  field: string,
-  inner: i32,
-  alt: i32,
-  adopts: boolean,
-  base: i32,
-) {
-  return hdMint(HD_BINOP, field, inner, alt, adopts, base)
+// `mkDerivedHole` for an operator answer beside wide operand `alt`: a concrete type, or a
+// literal operand's width at the pin (`litOpHole`).
+export function mkBinOpHole(field: string, inner: i32, alt: i32, base: i32) {
+  return hdMint(HD_BINOP, field, inner, alt, base)
+}
+
+// The width number literal `lit` takes as an operand beside hole `base` (`HD_LITW`, rule `op`),
+// which an operator's or `??`'s result over the two reads at the pin; -1 where `lit` is none.
+export function litOpHole(lit: i32, base: i32): i32 {
+  const own = numLitOwnTy(lit)
+  if own < 0 { return -1 }
+  return hdMint(HD_LITW, "op", own, lit, base)
 }
 
 // Mints derivation `kind` off hole `base`, -1 when `base` is not a hole.
@@ -601,14 +602,30 @@ export function hdMint(
   field: string,
   inner: i32,
   alt: i32,
-  adopts: boolean,
   base: i32,
 ) {
   if base < 0 { return -1 }
   const bt = tyAt(base)
   if !(bt is TyVar) { return -1 }
-  const nm = hdRenderName(kind, field, inner, alt, adopts, bt.tvName)
-  return hdMintNamed(kind, field, inner, alt, adopts, base, nm)
+  const shape = if kind == HD_RET { hdOwnArrow(inner, base) } else { inner }
+  const nm = hdRenderName(kind, field, shape, alt, bt.tvName)
+  return hdMintNamed(kind, field, inner, alt, base, nm)
+}
+
+// Arrow `inner` of a call of hole `callee`, each argument read by `hdOwnArgTy`: the callee's
+// binding decides such a width, so it makes no shape of its own. `inner` itself where none moves.
+export function hdOwnArrow(inner: i32, callee: i32): i32 {
+  if inner < 0 || inner >= T.tys.length { return inner }
+  const f = tyAt(inner)
+  if !(f is TyFunc) { return inner }
+  const ps: i32[] = []
+  let moved = false
+  for p in f.fnParamTypes {
+    const o = hdOwnArgTy(p, callee)
+    if o != p { moved = true }
+    ps.push(o)
+  }
+  return if moved { mkFuncTy(ps, f.fnRet) } else { inner }
 }
 
 // Derivation `kind` with fact `alt` off hole `base`, named `pre` before `base`'s name: a hole
@@ -623,7 +640,7 @@ export function hdMintAs(
   if base < 0 { return -1 }
   const bt = tyAt(base)
   if !(bt is TyVar) { return -1 }
-  return hdMintNamed(kind, field, -1, alt, false, base, pre + bt.tvName)
+  return hdMintNamed(kind, field, -1, alt, base, pre + bt.tvName)
 }
 
 function hdMintNamed(
@@ -631,7 +648,6 @@ function hdMintNamed(
   field: string,
   inner: i32,
   alt: i32,
-  adopts: boolean,
   base: i32,
   nm: string,
 ) {
@@ -647,7 +663,6 @@ function hdMintNamed(
   hdField.push(field)
   hdInner.push(inner)
   hdAlt.push(alt)
-  hdAltAdopts.push(adopts)
   hdBase.push(base)
   hdDepth.push(hdDepthOf(base) + 1)
   while hdRowOfTy.length <= ix { hdRowOfTy.push(-1) }

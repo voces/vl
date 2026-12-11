@@ -76,7 +76,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/fnrep_state.vl:fnrepParamSet`: the decided storage of a function's parameter.
   - `compiler/fnrep_state.vl:fnrepLocalSet`: the decided storage of each node a generic instance's
     re-type writes, by the node's source (`compiler/ir_fnrep.vl:retypeNodeAt`).
-  - Legacy co-producers of the id leaf, removed by FNREP R4 with `fnTagged`:
+  - Legacy co-producers of the id leaf, removed by FNREP R4-5 with `fnTagged`:
     `compiler/check_elab_cap.vl:fnTagMarkSwap` writes each creation the walk saw that names its
     member, at the walked node: its member's id in a Tag class, none in a Closure class, so the
     check's own leaf there never survives the decision; `prior` undoes it if the class is held; the check's own `fnTagMark` and `fnTagLeafJoin` mark the leaves of the
@@ -168,24 +168,28 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   asks for none: it pins a member at a delivery's closed signature, which the elaboration keys
   from the delivery's own row. A tagged set's plan is not checked again against a later round's
   calls (as a check-tagged set's never was); a set tagged in one round and found partial in a
-  later one keeps its tag. Removed by FNREP R3b, which decides these sets at the check from the
+  later one keeps its tag. Removed by FNREP R3-5, once R3-1 decides these sets at the check from the
   arrow facts.
 - Legacy: the late decision takes a joined set's call signatures from the syntactic forward record
   (`compiler/inst_join.vl:instValueLands`, read by `compiler/emit_elab.vl:elabLitFwdTargets`), while
   the holder type carries the join from `joinKeepingStorage`; a value holding a list of such a set
   left a closure, whose place class delivers it at two signatures, refuses in
   `compiler/inst_set_sigs.vl:instClosureSetSigsCheck`; a lambda element beside such a closure
-  (`[g, (v) => v]`) is not covered. Removed by FNREP R3.
+  (`[g, (v) => v]`) is not covered. Removed by FNREP R3-3.
 - Legacy: the place class has no return edge, so that check follows an instance's result up through
   the expressions that carry it to the parameter it is handed to
-  (`compiler/inst_set_sigs.vl:instSetSigsAtArg`); removed when the place class joins an instance's
-  result slot with each reaching call's value.
+  (`compiler/inst_set_sigs.vl:instSetSigsAtArg`); removed by FNREP R3-3, when the late decision
+  reads place-sig's check-time classes, whose call moves a result into the call's value.
 - Legacy: the decision is written back through the tag channels so the tag query agrees
-  (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4.
-- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4.
+  (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4-5.
+- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4-5.
+- Legacy: a list of a function set delivered at a readonly list of any closed function type is a
+  converting copy whose elements wrap the source's (`compiler/check_assignable.vl:fvaListSetCopy`),
+  so a later write to the source is not seen through the destination. Removed by FNREP R2's
+  element flip, when both element places are one decided class.
 - Legacy: an instance key carries the member set a function-typed parameter's storage is decided
   from as its `$fs.<i>` entry (`compiler/fn_param_key.vl:elabFsEntries`), and the substitution binds
-  the parameter at its type carrying that set; removed by FNREP R4.
+  the parameter at its type carrying that set; removed by FNREP R4-4.
 - Legacy: an instance key carries the set the tag decision typed a `let` at as a storage entry
   (`compiler/emit_elab.vl:elabLetSets`), read by substitution as the binding's own variable; removed
   by FNREP R4, when a holder's reads take the decided storage by slot.
@@ -224,20 +228,21 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: outside generic instances a parameter's storage is its node's re-type
   (`compiler/ir_fnrep.vl:irFnrepRetype`), and the closure-signature, captured-call and bundle
   argument readers read the node in every unit; consistent through `held-value-fn` and the
-  declined holds; removed by FNREP R4.
+  declined holds; removed by FNREP R4-5.
 - Legacy: a reader that types a keyed node through `nodeTyIxOf`, `nodeTyInOf` or
   `nodeTyIxAtFrame` instead of `scopeTyAt` is not checked; the assignment re-read
   (`compiler/emit_classify.vl:asgReReadTy`, the node's column) is one.
   `compiler/ir_fnrep.vl:readersAgree` requires each class node read through `scopeTyAt` to give
-  the class's storage, else the class is held (`held-reader`).
+  the class's storage, and `containersAgree` each keyed record container's field at the frame's
+  own type, which the record row and literal readers read; else the class is held (`held-reader`).
   `compiler/check_union_inst.vl:unionPinReadTy` and `compiler/emit_fn_ret_kinds.vl:lambdaCheckedRetTy`
   read past it soundly: the first pins only primitive-union parameters, the second a function's
   own checked result, which `compiler/ir_build.vl:resultTy` reads after `fnrepResultTyOf`.
-  Removed by FNREP R4.
+  Removed by FNREP R4-2.
 - A loop or labelled block's value is handed out through a carrier, or an own-value `if`, that the
   loop-value rewrite typed at today's storage (`compiler/emit_rewrite.vl`); a class one of whose
   values leaves one is held (`held-loop-value`). Removed when the rewrite types the carrier from
-  the decision (FNREP R4).
+  the decision (FNREP R4-3a).
 - A unit the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.

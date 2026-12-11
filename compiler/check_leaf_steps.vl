@@ -103,7 +103,7 @@ import {
 } from "./check_callee"
 import { crRows } from "./check_capture_rows"
 
-import { hdMint, mkBinOpHole, mkDerivedHole } from "./check_coal"
+import { hdMint, litOpHole, mkBinOpHole, mkDerivedHole } from "./check_coal"
 import {
   CV_UFCS,
   bndOwnerNow,
@@ -123,7 +123,6 @@ import {
   HD_TVW,
   HOLE_REBASE_MAX,
   hdAlt,
-  hdAltAdopts,
   hdDepthOf,
   hdField,
   hdKind,
@@ -2312,14 +2311,7 @@ export function rebaseDerivedHole(row: i32, innerTy: i32, inner: i32) {
   const it = tyAt(innerTy)
   if it is TyVar {
     if hdDepthOf(innerTy) >= HOLE_REBASE_MAX { return -1 }
-    return hdMint(
-      hdKind[row],
-      hdField[row],
-      inner,
-      hdAlt[row],
-      hdAltAdopts[row],
-      innerTy,
-    )
+    return hdMint(hdKind[row], hdField[row], inner, hdAlt[row], innerTy)
   }
   return -1
 }
@@ -2942,16 +2934,16 @@ export function fusedMapReadRecvIx(lhsIx: i32) {
 }
 
 // A binary operator's result type, deferred to the pin when the body cannot decide it
-// (D532). The gate is the exact precondition of the correction, not a heuristic: the hole can
-// resolve to anything but `bTy` only through a declared top-level `self`-function named for
-// the operator, so a program declaring no overload records exactly what it recorded before.
+// (D532): only a declared `self`-function named for the operator moves it off `bTy`, so a
+// program declaring no overload records what it did. `wideAt` is the operand typed `wide`,
+// whose width a literal takes at the pin (`binWideAt`).
 export function mkBinOpRetTy(
   n: BinExpr,
   ix: i32,
   bTy: i32,
   lt: i32,
   wide: i32,
-  adopts: boolean,
+  wideAt: i32,
 ) {
   if bTy < 0 { return bTy }
   if bTy == TY_ERR { return bTy }
@@ -2963,13 +2955,13 @@ export function mkBinOpRetTy(
   // pinned: a literal-set pin holds no result outside the set, and beside a wider `wide` operand
   // the pin computes at that width (D9631).
   if binArithOp(op) && tyIsHole(bTy) {
-    const pm = mkBinOpPerMember(op, lt, wide, adopts, ix)
+    const pm = mkBinOpPerMember(op, lt, wide, wideAt, ix)
     if pm >= 0 { return pm }
   }
   if binArithOp(op) && tyIsHole(bTy) {
     let alt = wide
     if alt == bTy { alt = lt }
-    const ad = mkBinOpHole(op, bTy, alt, adopts, bTy)
+    const ad = mkBinOpHole(op, bTy, binWideAt(wideAt, bTy, alt), bTy)
     hdSiteNote(ad, ix)
     if ad >= 0 { return ad }
   }
@@ -2999,7 +2991,7 @@ function mkBinOpPerMember(
   op: string,
   u: i32,
   wide: i32,
-  adopts: boolean,
+  wideAt: i32,
   site: i32,
 ): i32 {
   if u < 0 || u >= T.tys.length { return -1 }
@@ -3008,13 +3000,22 @@ function mkBinOpPerMember(
   const ms: i32[] = []
   for m in ut.uMembers {
     if m < 0 || m >= T.tys.length || !(tyAt(m) is TyVar) { return -1 }
-    const d = mkBinOpHole(op, m, wide, adopts, m)
+    const d = mkBinOpHole(op, m, binWideAt(wideAt, m, wide), m)
     if d < 0 { return -1 }
     hdSiteNote(d, site)
     ms.push(d)
   }
   // The per-member join is a join as `u` is (`TyUnion.uJoin`).
   return mkJoinUnionTy(ms, ut.uJoin)
+}
+
+// The wide operand an operator over hole `base` computes beside: a number literal `at`'s own
+// width at the pin (`HD_LITW`), which adopts an `f32` pin as the direct spelling does (D9631),
+// else `wide`.
+function binWideAt(at: i32, base: i32, wide: i32): i32 {
+  if at < 0 || wide < 0 { return wide }
+  const h = litOpHole(at, base)
+  return if h >= 0 { h } else { wide }
 }
 
 // What an integer scrutinee refuses in pattern position, named for the type it actually is.

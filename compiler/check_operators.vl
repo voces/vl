@@ -120,10 +120,11 @@ import {
   nodeTySetGrow,
 } from "./check_node_tys"
 import {
+  TEST_ALWAYS,
+  TEST_MAYBE,
+  TEST_NEVER,
   elabBareTyParamOf,
   elabCallDeclNote,
-  elabCapAlwaysTestNote,
-  elabCapDeadTestNote,
   elabCapEntryParamIs,
   elabCapKey,
   elabCapLive,
@@ -135,6 +136,7 @@ import {
   elabLiveTyOf,
   elabSlotLitsRegrow,
   elabSlotRecLitGrow,
+  elabTestVerdictNote,
   elabTyClosed,
   fnLetReadTyOf,
   fnTagSetOfTy,
@@ -178,6 +180,7 @@ import {
   coalGradualRead,
   coalHoleDeferOk,
   coalParkedHoleCast,
+  litOpHole,
   mkCoalHole,
   mkDerivedHole,
   noteCastClobber,
@@ -771,8 +774,8 @@ function opSelfFnTy(op: string, lt: i32, rt: i32, rightIx: i32, ix: i32) {
 }
 
 // The one place a binary expression's type is handed out, so the one place the answer can be
-// deferred to a pin. `ltOut` carries the left operand's type, any `i64`/`f64` beside a hole, and 1
-// when that `f64` adopts `f32`, rather than re-reading `nodeTyIx[n.binLeft]`: a node type is
+// deferred to a pin. `ltOut` carries the left operand's type, any `i64`/`f64` beside a hole, and
+// the operand typed it, rather than re-reading `nodeTyIx[n.binLeft]`: a node type is
 // recorded only when `!inferQuiet`, and a nested binary could have overwritten a module slot.
 export function checkBinExprNode(n: BinExpr, ix: i32) {
   const ltOut: i32[] = []
@@ -798,7 +801,7 @@ function binRetTy(n: BinExpr, ix: i32, bTy: i32, ltOut: i32[]) {
     bTy,
     ltOut[0],
     wide,
-    ltOut.length > 2 && ltOut[2] == 1,
+    if ltOut.length > 2 { ltOut[2] } else { -1 },
   )
 }
 
@@ -1492,7 +1495,7 @@ function coalFitsClosedMembers(lt: i32, rt: i32): boolean {
 function coalPinHole(n: BinExpr, rt: i32, base: i32): i32 {
   let cdDft = litTyOfExpr(n.binRight)
   if cdDft < 0 { cdDft = rt }
-  return mkCoalHole(cdDft, isF32AdoptingLitExpr(n.binRight), coalFixOf(n), base)
+  return mkCoalHole(cdDft, litOpHole(n.binRight, base), coalFixOf(n), base)
 }
 
 // The operands of `??` `n` that may be a record that already exists, as "l" and "r": a pin's
@@ -2864,12 +2867,10 @@ function binTyOfSides(n: BinExpr, ix: i32, lt0: i32, rt0: i32, ltOut: i32[]) {
       }
       if lt == TY_I64 || rt == TY_I64 {
         ltOut.push(TY_I64)
+        ltOut.push(if lt == TY_I64 { n.binLeft } else { n.binRight })
       } else if lt == TY_F64 || rt == TY_F64 {
-        // A float literal adopts an `f32` pin as it adopts an `f32` operand (D9631).
-        let fx = n.binRight
-        if lt == TY_F64 { fx = n.binLeft }
         ltOut.push(TY_F64)
-        if isF32AdoptingLitExpr(fx) { ltOut.push(1) }
+        ltOut.push(if lt == TY_F64 { n.binLeft } else { n.binRight })
       } else if binArithOp(op) && tyIsHole(lt) && tyIsHole(rt) && lt != rt {
         // Two holes: the pin computes at the wider of the two, as the direct pair does.
         ltOut.push(rt)
@@ -4637,11 +4638,13 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
   let objTy = if n.isFit >= 0 { isFitObjTy(n) } else { checkNodeHook(n.isObj) }
   crIsObjSet(savedIsObj)
   wsSlotTestNote(ix, objTy, n.isVariant)
+  elabTestVerdictNote(ix, TEST_MAYBE)
   const chkTy = isTypeTy(n.isVariant, ix)
   // A test of a list type reads the list element fact, so its program is walked for it.
   if chkTy >= 0 && tySoleListMember(chkTy) >= 0 { listIsTestNote() }
   const chkClash = if chkTy < 0 { unkTyClash } else { "" }
   if armlessTargetRefused("is", n.isVariant, n.isObj, objTy, chkTy, ix) {
+    elabTestVerdictNote(ix, TEST_NEVER)
     return TY_BOOL
   }
   // The operand's type at the test, as the narrowing reads it, which an instance keyed by storage
@@ -4653,7 +4656,11 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
   const meet = isTestMeetOf(objTy, chkTy, n.isVariant)
   const wideTy = isTestWideOperand(objTy, chkTy)
   if wideTy < 0 && objTy >= 0 {
-    tErr(constLitNeverMsg(n.isObj, objTy, chkTy, "test is always false"), ix)
+    elabTestVerdictNote(ix, TEST_NEVER)
+    // At an instance a test that never holds is its arm's liveness, not a refusal.
+    if !elabCapLive() {
+      tErr(constLitNeverMsg(n.isObj, objTy, chkTy, "test is always false"), ix)
+    }
     return TY_BOOL
   }
   objTy = wideTy
@@ -4744,11 +4751,8 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
       && (isObjReadsTyVar(n.isObj)
       || strListIndexOf(tpEnvNames, n.isVariant) >= 0)
     if meet == LIT_MEET_NONE {
-      if deadArm {
-        elabCapDeadTestNote()
-      } else {
-        tErr(litSetNeverMsg(n.isObj, objTy, chkTy), ix)
-      }
+      elabTestVerdictNote(ix, TEST_NEVER)
+      if !elabCapLive() { tErr(litSetNeverMsg(n.isObj, objTy, chkTy), ix) }
     } else if meet >= 0 {
     } else if tyTestApart(objTy, chkTy) {
       const vacSt = narrowedUnwrittenStore(n.isObj, chkTy)
@@ -4767,7 +4771,7 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
         // An empty list fits every list type, so the instance's arm is live and is checked: what
         // it delivers the list to is answered there (ruling (c), D4981).
       } else if deadArm {
-        elabCapDeadTestNote()
+        elabTestVerdictNote(ix, TEST_NEVER)
       } else if jwBadMsg != "" {
         tErr(
           "`is` check type '"
@@ -4778,10 +4782,13 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
         )
       } else {
         // A test that can never match is a warning, and its arm reads the operand as `never`.
-        isNeverWarn(n, ix, objTy, chkTy, inUnion)
+        elabTestVerdictNote(ix, TEST_NEVER)
+        if !elabCapLive() { isNeverWarn(n, ix, objTy, chkTy, inUnion) }
       }
     } else {
-      if isAlwaysAtPin(n.isObj, objTy, chkTy) { elabCapAlwaysTestNote() }
+      if isAlwaysAtPin(n.isObj, objTy, chkTy) {
+        elabTestVerdictNote(ix, TEST_ALWAYS)
+      }
       const twin = mapTwinTestMsg([objTy], chkTy, "`is`")
       if twin != "" { tErr(twin, ix) }
       recordCollapsedIsAt(n, ix, objTy, chkTy)

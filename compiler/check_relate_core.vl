@@ -38,6 +38,7 @@ import {
   elabFnSetOf,
   elabFnSlotWidened,
   elabHoleDeclOf,
+  elabHoleDerivedPinNote,
   elabHolePinNote,
   elabHoleRowCut,
   elabHoleRowMark,
@@ -217,6 +218,7 @@ import {
   chPendHint,
   chPendNodes,
   chPendTys,
+  hdOwnArrow,
   ihPendFn,
   ihPendGiven,
   ihPendHoles,
@@ -224,6 +226,7 @@ import {
   ihPendOthers,
   ihPendWant,
   mkBinOpHole,
+  mkCoalHole,
   mkDerivedHole,
   opPendBases,
   opPendHint,
@@ -315,17 +318,18 @@ import {
   coalDeadAtPin,
   forInPinTy,
   hdAlt,
-  hdAltAdopts,
   hdBase,
   hdField,
   hdInner,
   hdKind,
+  hdKindIs,
   hdLinkOfNamed,
   hdRootTy,
   hdRowOf,
   hdSiteNote,
   hdSiteOf,
   hdTyNamed,
+  holeArgOwnTy,
   holeBaseTy,
   holePinHeld,
   holePinHeldSet,
@@ -10526,7 +10530,8 @@ function holeGenArgRetAt(decl: i32, ats: i32[]): i32 {
 
 // The result of generic function type `f`, bound to a hole, at hole call `c`'s own arguments
 // under the call's bindings, so two calls at different types each read their own (D6521); -1
-// when `f` is no open signature of a declared generic, `c` is no call of it, or an argument stays open.
+// when `f` is no open signature of a declared generic, `c` is no call of it, or an argument or the
+// result stays open; a hole function's signature answers only a result open on allocation copies.
 function holeCallRetAt(
   f: i32,
   c: i32,
@@ -10537,15 +10542,76 @@ function holeCallRetAt(
   if f < 0 || f >= T.tys.length { return -1 }
   const ft = tyAt(f)
   if !(ft is TyFunc) || !tyHasTyVar(ft.fnRet) { return -1 }
-  if !tyIsForeignGenericSig(f) { return -1 }
+  const declared = tyIsForeignGenericSig(f)
+  if !declared && !tyIsHoleGenericSig(f) { return -1 }
   const gNames: string[] = []
   const gTys: i32[] = []
   if !holeCallBindsAt(ft, c, shape, -1, bNames, bTys, gNames, gTys) {
     return -1
   }
   const r = substTyDeep(ft.fnRet, gNames, gTys)
-  if r < 0 || tyHasTyVar(r) { return -1 }
-  return r
+  if r < 0 { return -1 }
+  // A hole function's signature answers only a result open on the binding's allocation copies,
+  // which the binding's own solve pins; any other result is the set's members' to give.
+  if !declared {
+    return if tyHoldsAllocOf(r, bNames, bTys)
+      && (!tyHasTyVar(r) || tyOpenOnlyInAllocs(r, bNames, bTys)) { r } else { -1 }
+  }
+  return if tyHasTyVar(r) { -1 } else { r }
+}
+
+// Whether `t` is or holds the type an allocation entry (`$al.`) of binding `bNames`/`bTys` binds.
+function tyHoldsAllocOf(t: i32, bNames: string[], bTys: i32[]): boolean {
+  const ts: i32[] = []
+  tyNodesReached(t, ts)
+  for nm, i in bNames {
+    if allocEntryName(nm) && i32ListHas(ts, bTys[i]) { return true }
+  }
+  return false
+}
+
+// Appends to `out` each type `t` is or holds.
+function tyNodesReached(t: i32, out: i32[]) {
+  const todo: i32[] = [t]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < T.tys.length && !i32ListHas(out, x) {
+      out.push(x)
+      tyChildrenOf(x, todo)
+    }
+  }
+  return 0
+}
+
+// Whether every type variable `t` reaches is one the allocation entries (`$al.`) of binding
+// `bNames`/`bTys` reach: an open slot of a copy the binding's solve pins is that copy's, not open.
+function tyOpenOnlyInAllocs(t: i32, bNames: string[], bTys: i32[]): boolean {
+  const held: i32[] = []
+  for nm, i in bNames {
+    if allocEntryName(nm) { tyVarsReached(bTys[i], held) }
+  }
+  if held.length == 0 { return false }
+  const mine: i32[] = []
+  tyVarsReached(t, mine)
+  for v in mine {
+    if !i32ListHas(held, v) { return false }
+  }
+  return true
+}
+
+// Appends to `out` each type variable `t` reaches.
+function tyVarsReached(t: i32, out: i32[]) {
+  const todo: i32[] = [t]
+  const seen: i32[] = []
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < T.tys.length && !i32ListHas(seen, x) {
+      seen.push(x)
+      if tyAt(x) is TyVar && !i32ListHas(out, x) { out.push(x) }
+      tyChildrenOf(x, todo)
+    }
+  }
+  return 0
 }
 
 // The join of what each member of the set function type `f` carries returns at hole call `c`'s
@@ -10671,11 +10737,25 @@ function holeCallBindsAt(
   return true
 }
 
+// Whether `h` is a parameter (`HD_PARAM`) of a hole callee the binding pins to no hole, or a
+// member of a receiver it pins so (the receiver's pin answers a member call).
+function paramCalleePinned(h: i32, bNames: string[], bTys: i32[]): boolean {
+  const r = hdRowOf(h)
+  if r < 0 || hdKind[r] != HD_PARAM { return false }
+  const c = hdBase[r]
+  const f = substHoleTy(c, bNames, bTys)
+  if f >= 0 { return !tyIsHole(f) }
+  const cr = hdRowOf(c)
+  if cr < 0 || hdKind[cr] != HD_FLD { return false }
+  const recv = substHoleTy(hdBase[cr], bNames, bTys)
+  return recv >= 0 && !tyIsHole(recv)
+}
+
 // The argument arrow of hole call `c`'s `HD_RET` row, -1 when it has none.
 function holeCallShapeOf(c: i32): i32 {
   if c < 0 || c >= P.nodes.length { return -1 }
   const row = hdRowOf(nodeTyOf(c))
-  return if row >= 0 && hdKind[row] == HD_RET && hdAlt[row] == c { hdInner[row] } else { -1 }
+  return if row >= 0 && hdKind[row] == HD_RET && hdAlt[row] == c { hdOwnArrow(hdInner[row], hdBase[row]) } else { -1 }
 }
 
 // Argument `j`'s type at hole call `c`: its `HD_RET` row's arrow `shape`, which carries the
@@ -10685,7 +10765,9 @@ function holeCallArgTy(c: i32, shape: i32, j: i32): i32 {
   if sf is TyFunc && j < sf.fnParamTypes.length { return sf.fnParamTypes[j] }
   if c < 0 || c >= P.nodes.length { return -1 }
   const n = nodeAt(c)
-  if n is Call && j < n.callArgs.length { return nodeTyOf(n.callArgs[j]) }
+  if n is Call && j < n.callArgs.length {
+    return holeArgOwnTy(n, n.callArgs[j])
+  }
   return -1
 }
 
@@ -11188,7 +11270,7 @@ function ftParamCallsAt(body: i32, q: i32, n: i32, at: i32[]): i32 {
         }
         let k = 0
         while k < n {
-          const t = nodeTyIxOf(yn.callArgs[k])
+          const t = holeArgOwnTy(yn, yn.callArgs[k])
           if t < 0 || t >= T.tys.length || !elabTyClosed(t) { return -1 }
           if at.length < n { at.push(t) }
           else if !tySame(at[k], t) { return -1 }
@@ -11708,9 +11790,9 @@ export function substHoleTy(tyIx: i32, bNames: string[], bTys: i32[]) {
   const r = substHoleTyReal(tyIx, bNames, bTys)
   if r >= 0 && hdRowOf(tyIx) >= 0 && !tyIsHole(r) {
     const t = tyAt(tyIx)
-    if t is TyVar {
+    if t is TyVar && !holePinHeld {
       elabPinBindingIs(bNames, bTys)
-      notePinnedHole(t.tvName, r)
+      elabHoleDerivedPinNote(t.tvName, r)
     }
   }
   if ver >= 0 && ver == shMemoVer && shMemoStampSame() { shMemoPut(tyIx, r) }
@@ -11736,7 +11818,7 @@ function pinHasMemberOf(pin: i32, alt: i32): boolean {
 // itself a hole call's result moves with its own call's arrow (`h(x)(x)`).
 function holeCallShapeMoved(row: i32, bNames: string[], bTys: i32[]): i32 {
   if row < 0 || row >= hdBase.length { return -1 }
-  const a = hdInner[row]
+  const a = hdOwnArrow(hdInner[row], hdBase[row])
   if a < 0 { return -1 }
   const br = hdRowOf(hdBase[row])
   const mb = if br >= 0 && hdKind[br] == HD_RET && hdInner[br] >= 0 { holeCallShapeMoved(br, bNames, bTys) } else { -1 }
@@ -11761,16 +11843,17 @@ function holeCallPinRet(
   bNames: string[],
   bTys: i32[],
 ): i32 {
-  const own = holeCallRetAt(fi, hdAlt[row], hdInner[row], bNames, bTys)
+  const shape = hdOwnArrow(hdInner[row], hdBase[row])
+  const own = holeCallRetAt(fi, hdAlt[row], shape, bNames, bTys)
   if own >= 0 { return own }
   // Only a function read out of a hole (`fs[0]`); a parameter called in place is judged per instance.
   if hdRowOf(hdBase[row]) >= 0 {
-    const lam = holeOpenFnRetAt(fi, hdAlt[row], hdInner[row], bNames, bTys)
+    const lam = holeOpenFnRetAt(fi, hdAlt[row], shape, bNames, bTys)
     if lam >= 0 { return lam }
   }
   // A parameter pinned to a set of several runs the member it holds: the set's join, as
   // the instance's own call gives it, not the first member's signature (D16091).
-  const sj = holeSetPinRetAt(fi, hdAlt[row], hdInner[row], bNames, bTys)
+  const sj = holeSetPinRetAt(fi, hdAlt[row], shape, bNames, bTys)
   if sj >= 0 { return sj }
   return ret
 }
@@ -11857,8 +11940,9 @@ export function discrimKeepTy(
 }
 
 // The type of the `??` whose `HD_COAL` hole is `row`, its operand pinned at `cPin` and its
-// default typed `cDft` (-1 or a hole when unknown): the concrete `??`'s own typing.
-export function coalJoinAtPin(row: i32, cPin: i32, cDft: i32): i32 {
+// default typed `cDft` (-1 or a hole when unknown), a number literal's width there `lw` (else -1):
+// the concrete `??`'s own typing.
+export function coalJoinAtPin(row: i32, cPin: i32, cDft: i32, lw: i32): i32 {
   const cInner = nonNullTy(cPin)
   // A pin that is only ever `null` always takes the default at its own type, as the concrete `??`
   // types it: a literal default's type is its base, as the literal is checked alone.
@@ -11866,8 +11950,8 @@ export function coalJoinAtPin(row: i32, cPin: i32, cDft: i32): i32 {
     const nDt = tyAt(cDft)
     return if nDt is TyLit { litBaseTy(nDt) } else { widenLitTy(cDft) }
   }
-  // A literal default an `f32` face adopts keeps the result `f32`, as the concrete `??` does.
-  if hdAltAdopts[row] && primNameOf(cInner) == "f32" { return cInner }
+  // A literal default the face adopts keeps the result the face, as the concrete `??` does.
+  if lw >= 0 && lw == cInner { return cInner }
   if cDft < 0 || tyHasHole(cDft) { return cInner }
   if assignable(cDft, cInner) { return cInner }
   // A literal default the face does not hold widens to its base, as the concrete `??` types it.
@@ -12035,11 +12119,31 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
   if kind == HD_COAL {
     const cPin = substHoleTy(hdBase[row], bNames, bTys)
     if cPin < 0 { return -1 }
-    if tyIsHole(cPin) { return rebaseHoleUnder(row, cPin, bNames, bTys) }
+    // The literal default's width reads the same base, so it is re-based with the result.
+    const cLit = hdAlt[row]
+    const cLw = if cLit >= 0 { substHoleTy(cLit, bNames, bTys) } else { -1 }
+    if tyIsHole(cPin) {
+      if cLw < 0 || cLw == cLit {
+        return rebaseHoleUnder(row, cPin, bNames, bTys)
+      }
+      const cRe = mkCoalHole(
+        substTyDeep(hdInner[row], bNames, bTys),
+        cLw,
+        hdField[row],
+        cPin,
+      )
+      hdSiteNote(cRe, hdSiteOf(row))
+      return cRe
+    }
     // A declared parameter's pin that cannot be null leaves the default dead, as the concrete
     // `??` types it; a hole's keeps the join its instance lowers (D2951).
     if coalDeadAtPin(row, cPin) { return cPin }
-    return coalJoinAtPin(row, cPin, substTyDeep(hdInner[row], bNames, bTys))
+    return coalJoinAtPin(
+      row,
+      cPin,
+      substTyDeep(hdInner[row], bNames, bTys),
+      cLw,
+    )
   }
   // The `??` result over a hole default: the concrete tail, now that the default has a type.
   if kind == HD_COALD {
@@ -12048,7 +12152,7 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     if tyIsHole(dPin) { return rebaseHoleUnder(row, dPin, bNames, bTys) }
     const dFace = substTyDeep(hdInner[row], bNames, bTys)
     if dFace < 0 || tyHasHole(dFace) { return -1 }
-    return coalJoinAtPin(row, dFace, dPin)
+    return coalJoinAtPin(row, dFace, dPin, -1)
   }
   // A place holding a written parameter value: the member of its declaration the pin lands on.
   if kind == HD_TVW {
@@ -12089,7 +12193,17 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
   }
   // A literal operand's width: the concrete adoption's rule at the pin, else its own type.
   if kind == HD_LITW {
+    // A width at a callee's parameter reads that callee, which banks no pin of it: the call
+    // through the hole is no instance the binding asks for.
+    const atParam = hdKindIs(hdBase[row], HD_PARAM)
+    const held = if atParam { holePinHeldSet(true) } else { holePinHeld }
     const lPin = substHoleTy(hdBase[row], bNames, bTys)
+    // At a pinned callee whose parameter is no closed type, a hole the argument binds or none its
+    // type lists (a built-in method), the literal keeps its own type, as a direct call builds it.
+    const own = (lPin < 0 || tyIsHole(lPin))
+      && paramCalleePinned(hdBase[row], bNames, bTys)
+    if atParam { holePinHeldSet(held) }
+    if own { return hdInner[row] }
     if lPin < 0 { return -1 }
     if tyIsHole(lPin) { return rebaseHoleUnder(row, lPin, bNames, bTys) }
     const lw = numLitWidthAtPin(hdField[row], hdAlt[row], lPin)
@@ -12165,13 +12279,7 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
       }
       let rInner = hdInner[row]
       if rInner == hdBase[row] { rInner = innerB }
-      const re = mkBinOpHole(
-        hdField[row],
-        rInner,
-        bAlt,
-        hdAltAdopts[row],
-        innerB,
-      )
+      const re = mkBinOpHole(hdField[row], rInner, bAlt, innerB)
       hdSiteNote(re, hdSiteOf(row))
       return re
     }
@@ -12180,7 +12288,7 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
       if innerB == TY_I32 || innerB == TY_I64 || innerB == TY_F64 {
         let w = innerB
         if w == TY_I32 { w = -1 }
-        const rw = mkBinOpHole(hdField[row], bAlt, w, hdAltAdopts[row], bAlt)
+        const rw = mkBinOpHole(hdField[row], bAlt, w, bAlt)
         hdSiteNote(rw, hdSiteOf(row))
         return rw
       }
@@ -12210,7 +12318,7 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
             bTys,
           )
           if nu >= 0 { return nu }
-          return binArithPinTy(hdField[row], innerB, bAlt, hdAltAdopts[row])
+          return binArithPinTy(hdField[row], innerB, bAlt)
         }
       }
     }
@@ -12224,7 +12332,7 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
         bTys,
       )
       if nu >= 0 { return nu }
-      return binArithPinTy(hdField[row], bAns, bAlt, hdAltAdopts[row])
+      return binArithPinTy(hdField[row], bAns, bAlt)
     }
     return bAns
   }
@@ -13736,17 +13844,68 @@ export function instDeliveryHeld(n: i32): boolean {
     instDelivCallScan(arenaEditSlotAt(instDelivEdits))
     instDelivEdits = instDelivEdits + 1
   }
-  return (instDelivHeld.get(n) ?? 0) == 1
+  return (instDelivHeld.get(n) ?? 0) == 1 && !instDelivToHole.has(n)
 }
 
 // Whether container node `n` is itself a call's argument (`instDeliveryHeld`'s scan).
 function instArgBare(n: i32): boolean {
   instDeliveryHeld(n)
-  return (instDelivHeld.get(n) ?? 0) == 2
+  return (instDelivHeld.get(n) ?? 0) == 2 && !instDelivToHole.has(n)
 }
 
 // By node: 1 held in a call's argument, 2 the argument itself.
 let instDelivHeld: Map<i32, i32> = Map()
+// By node: a container delivered at a hole the key of its frame, or of one enclosing it, binds:
+// that delivery does not type it, so it stays the frame's entry (`instDeliveryHeld`).
+let instDelivToHole: Map<i32, boolean> = Map()
+
+// Notes argument `a` of frame `fr`, delivered at a hole derived from `dst`, and what it holds
+// through literals, fields and parentheses, when `dst` is owned by `fr` or a frame enclosing it. A
+// constructor call (`Map()`, `Set()`) keeps its delivery's type: no write derives its slots.
+export function instDeliveryToHoleNote(a: i32, dst: i32, fr: i32) {
+  if a < 0 || a >= P.nodes.length || !instHoleOfFrameChain(dst, fr) { return 0 }
+  instDelivToHoleMark(a)
+  return 0
+}
+
+function instDelivToHoleMark(a: i32) {
+  if a < 0
+    || a >= P.nodes.length
+    || instDelivToHole.has(a)
+    || nodeAt(a) is Call {
+    return 0
+  }
+  instDelivToHole.set(a, true)
+  const n = nodeAt(a)
+  if n is ObjLit || n is ArrayLit || n is FieldInit || n is Paren {
+    for k in nodeChildren(a) { instDelivToHoleMark(k) }
+  }
+  return 0
+}
+
+// Whether hole `t`, or the hole it derives from, is a parameter hole of function `fr` or of one
+// enclosing it: a hole that frame's key binds.
+function instHoleOfFrameChain(t: i32, fr: i32): boolean {
+  const h = hdRootTy(t)
+  const hv = if h >= 0 && h < T.tys.length { tyAt(h) } else { null }
+  if !(hv is TyVar) { return false }
+  let f = fr
+  let n = 0
+  while f >= 0 && f < P.nodes.length && n < 64 {
+    const fd = nodeAt(f)
+    if fd is FuncDecl {
+      for p in fd.fnParams {
+        const pt = nodeTyIxOf(p)
+        const pv = if pt >= 0 && pt < T.tys.length { tyAt(pt) } else { null }
+        if pv is TyVar && pv.tvName == hv.tvName { return true }
+      }
+    }
+    f = cwEnclosingFnOf(f)
+    n = n + 1
+  }
+  return false
+}
+
 let instDelivScanned = 0
 let instDelivEdits = 0
 
@@ -13864,6 +14023,7 @@ export function tySubstOpen(t: i32): boolean {
 export function instAllocTablesReset() {
   ikResultAllocReset()
   instDelivHeld = Map()
+  instDelivToHole = Map()
   instDelivScanned = 0
   instDelivEdits = 0
   instAllocName = Map()

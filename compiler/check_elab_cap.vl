@@ -248,18 +248,12 @@ export function callBuiltRowUnknown(c: i32): boolean {
   return (callBuiltRow[c] ?? -1) == -2
 }
 
-// How many arms of a test the instance makes dead enclose the check now, the nodes recorded
-// inside one, and the diagnostics raised outside every one.
-export let elabCapDead = 0
-export let elabCapDeadIx: {[i32]: boolean} = Map()
-export let elabCapDeadDiags = 0
-export function elabCapDeadDiagsSet(n: i32) { return elabCapDeadDiags = n }
-// How many tests the elaboration in progress found dead at its pin without a diagnostic.
-export let elabCapDeadTests = 0
-// How many tests the elaboration in progress found always true at its pin, and whether the
-// statement just checked leaves the rest of its block dead there.
-export let elabCapAlwaysTests = 0
-export let elabCapDeadRest = false
+// Per instance key, each test's verdict its own latest check there found: `TEST_NEVER`,
+// `TEST_ALWAYS` or `TEST_MAYBE`. A quiet probe records none (`elabCapLive`); `instLiveBank` takes them.
+export const TEST_MAYBE = -1
+export const TEST_NEVER = 0
+export const TEST_ALWAYS = 1
+let elabTestVerdicts: {[i32]: {[i32]: i32}} = Map()
 
 // Whether what is checked now is the program's own text, not an instance a generic or
 // un-annotated body is checked at: the null-handling findings are reported only there.
@@ -357,12 +351,6 @@ export function elabCapBegin(depth: i32) {
   elabCapRep = Map()
   elabCapParamTy = Map()
   elabCapParamTried = Map()
-  elabCapDead = 0
-  elabCapDeadIx = Map()
-  elabCapDeadDiags = 0
-  elabCapDeadTests = 0
-  elabCapAlwaysTests = 0
-  elabCapDeadRest = false
   elabCallIx = []
   elabCallN = []
   elabCallT = []
@@ -403,12 +391,6 @@ type ElabCapSaved = {
   rep: {[i32]: i32},
   paramTy: {[string]: i32},
   paramTried: {[i32]: boolean},
-  dead: i32,
-  deadIx: {[i32]: boolean},
-  deadDiags: i32,
-  deadTests: i32,
-  alwaysTests: i32,
-  deadRest: boolean,
   callIx: i32[],
   callN: string[][],
   callT: i32[][],
@@ -451,7 +433,6 @@ function elabCapSizes(): i32[] {
   return [
     elabCapTy.keys().length,
     elabCapRep.keys().length,
-    elabCapDeadIx.keys().length,
     elabCallIx.length,
     elabCbD.length,
   ]
@@ -465,12 +446,6 @@ function elabCapSave(): ElabCapSaved {
     rep: elabCapRep,
     paramTy: elabCapParamTy,
     paramTried: elabCapParamTried,
-    dead: elabCapDead,
-    deadIx: elabCapDeadIx,
-    deadDiags: elabCapDeadDiags,
-    deadTests: elabCapDeadTests,
-    alwaysTests: elabCapAlwaysTests,
-    deadRest: elabCapDeadRest,
     callIx: elabCallIx,
     callN: elabCallN,
     callT: elabCallT,
@@ -491,12 +466,6 @@ function elabCapRestore(s: ElabCapSaved) {
   elabCapRep = s.rep
   elabCapParamTy = s.paramTy
   elabCapParamTried = s.paramTried
-  elabCapDead = s.dead
-  elabCapDeadIx = s.deadIx
-  elabCapDeadDiags = s.deadDiags
-  elabCapDeadTests = s.deadTests
-  elabCapAlwaysTests = s.alwaysTests
-  elabCapDeadRest = s.deadRest
   elabCallIx = s.callIx
   elabCallN = s.callN
   elabCallT = s.callT
@@ -510,9 +479,7 @@ function elabCapRestore(s: ElabCapSaved) {
 
 // Whether the recording state is the one `s` saved, by flags, counters and table sizes.
 function elabCapIsSaved(s: ElabCapSaved): boolean {
-  if elabCapOn != s.on || elabCapQuiet != s.quiet || elabCapDead != s.dead {
-    return false
-  }
+  if elabCapOn != s.on || elabCapQuiet != s.quiet { return false }
   const now = elabCapSizes()
   let i = 0
   while i < now.length {
@@ -669,55 +636,23 @@ export function elabCapNote(ix: i32, t: i32) {
   if ix < 0 { return 0 }
   // An instance's type of a pinned callee read carries the pinned set, as the template's does.
   elabCapTy[ix] = if setPinAny { setPinApply(ix, t) } else { t }
-  if elabCapDead > 0 { elabCapDeadIx[ix] = true }
   return 0
 }
 
-// Enters the arm of a test the instance makes dead; whether it is the outermost one.
-export function elabCapDeadEnter(): boolean {
-  elabCapDead = elabCapDead + 1
-  return elabCapDead == 1
-}
-
-// Leaves that arm; the outermost counts the diagnostics raised since `d0` as dead ones.
-export function elabCapDeadLeave(outer: boolean, d0: i32) {
-  elabCapDead = elabCapDead - 1
-  if outer { elabCapDeadDiags = elabCapDeadDiags + T.diags.length - d0 }
+// Records that test `ix`, checked at the instance key in progress, has verdict `v` there.
+export function elabTestVerdictNote(ix: i32, v: i32) {
+  if !elabCapLive() || ix < 0 { return 0 }
+  const vs = elabTestVerdicts[elabCapKey] ?? Map()
+  vs[ix] = v
+  elabTestVerdicts[elabCapKey] = vs
   return 0
 }
 
-// Notes a test the instance makes dead whose refusal the re-check does not raise.
-export function elabCapDeadTestNote() {
-  elabCapDeadTests = elabCapDeadTests + 1
-  return 0
-}
-
-// Notes a test the instance makes always true.
-export function elabCapAlwaysTestNote() {
-  elabCapAlwaysTests = elabCapAlwaysTests + 1
-  return 0
-}
-
-export function elabCapDeadRestSet(v: boolean) { return elabCapDeadRest = v }
-
-// After a block's statement: opens the dead rest of the block when that statement left one,
-// answering the diagnostic mark to close it at; `mark` unchanged when one is open or none is due.
-export function elabDeadRestOpen(mark: i32): i32 {
-  if !elabCapDeadRest { return mark }
-  elabCapDeadRest = false
-  if mark >= 0 || !elabCapLive() { return mark }
-  elabCapDead = elabCapDead + 1
-  return T.diags.length
-}
-
-// At the block's end: closes a dead rest `elabDeadRestOpen` opened at `mark`.
-export function elabDeadRestClose(mark: i32) {
-  if mark < 0 { return 0 }
-  elabCapDead = elabCapDead - 1
-  if elabCapDead == 0 {
-    elabCapDeadDiags = elabCapDeadDiags + T.diags.length - mark
-  }
-  return 0
+// Takes key `k`'s test verdicts, forgetting them.
+export function elabTestVerdictsTake(k: i32): {[i32]: i32} {
+  const vs = elabTestVerdicts[k] ?? Map()
+  elabTestVerdicts.delete(k)
+  return vs
 }
 
 // Whether the instance being re-checked keys `let` node `ix` by its type: `set` (a function set
@@ -1641,6 +1576,16 @@ export function elabPinRollback(m: ElabPinMark) {
 }
 
 export function elabHolePinNote(name: string, ty: i32) {
+  return elabHolePinAt(name, ty, true)
+}
+
+// `elabHolePinNote` for a derived hole's answer: it joins the row its binding's direct pins
+// opened and opens none, since a read of a template column is no instance of its own.
+export function elabHoleDerivedPinNote(name: string, ty: i32) {
+  return elabHolePinAt(name, ty, false)
+}
+
+function elabHolePinAt(name: string, ty: i32, open: boolean) {
   const live = elabCapLive()
   if !live && elabPinsClosed { return 0 }
   if !elabTyClosed(ty) { return 0 }
@@ -1664,6 +1609,7 @@ export function elabHolePinNote(name: string, ty: i32) {
       return 0
     }
   }
+  if !open { return 0 }
   elabHoleRowDecl.push(d)
   elabHoleRowFrom.push(from)
   elabHoleRowCall.push(elabPinCallNow)
@@ -7520,13 +7466,8 @@ export function checkElabCapStateReset() {
   fnTagFnrepMarked = []
   callBuiltRow = Map()
   elabCallDemandFn = elabCallDemandNone
-  elabCapAlwaysTests = 0
-  elabCapDead = 0
-  elabCapDeadDiags = 0
-  elabCapDeadIx = Map()
-  elabCapDeadRest = false
+  elabTestVerdicts = Map()
   elabCapEntryParams = []
-  elabCapDeadTests = 0
   elabKeyOpenPos = Map()
   elabCapParamTried = Map()
   elabCapParamTy = Map()
