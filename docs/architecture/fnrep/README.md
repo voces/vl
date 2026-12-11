@@ -239,9 +239,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - An annotation's rows are minted once, before the decision; a re-type of the annotation does not
   mint them again; removed by FNREP R2.
 - A class with a generic instance's parameter not of one function type (a record-typed or bundle
-  parameter), a result of no function type or reached by a value call, or a value
+  parameter), a result of no function type, or a value
   place with no node there, is held (`held-keyed`): the instance builds from mono's clone, and the
-  tables serve only its function-typed parameters, its directly called result, and the
+  tables serve only its function-typed parameters, its function-typed result, and the
   nodes its re-type writes. Removed by FNREP R2 (the parameter step). Two classes that re-type one
   node, by (unit, source) in a keyed unit and by node id elsewhere, are both held
   (`held-shared-node`), the target behaviour while a decided-node entry has one class; so are two
@@ -287,6 +287,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`held-shared-node`) unless one class calls at one signature. A call through an alias of a
   function in a generic instance (`const g = less; g(a, b)`) is such a class and makes an indirect
   call. Removed by FNREP R4-2c.
+- A class holding a unit's result is held (`held-result`) where a value of that unit is called
+  through a class that does not dispatch by tag (a closure's creation or value call, judged
+  against the classes decided before it and again after the undos): the closure's signature, from
+  its type, fixes the result, which the class's re-type does not reach
+  (`compiler/ir_fnrep.vl:valueResultsAgree`). Removed by FNREP R4-5, when storage leaves the type.
 - A class with a member that has no instance at one of its call signatures is held, because
   instances are not yet demanded for the class's signatures.
 - A devirtualized call through a binding the builder keeps no variable for records no value call

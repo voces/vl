@@ -602,7 +602,7 @@ units that only direct calls reach, which the decision holds apart:
 
 | hold | what it keeps at today's storage |
 | --- | --- |
-| `held-result` | a value unit (`valueDecls`) or a lambda; R4b |
+| `held-result` | a unit a value of which is called through a closure: a creation's class, or a value call, that does not dispatch by tag (R4-1a); R4-5 |
 | `held-result-maker` | a maker, whose instances `emit_mono` builds at its result before the decision |
 | `held-result-declined-caller` | a unit a declined (legacy-emitted) unit calls |
 | `held-result-call` | a direct call's node, in its caller's frame, that does not read as the class's storage (`resultsAgree`) |

@@ -218,7 +218,6 @@ import {
   P,
   Param,
   RetStmt,
-  fnNameIsLambda,
   i32ToStr,
   nodeAt,
   nodeChildren,
@@ -444,6 +443,8 @@ export let vcFnsig: i32[] = []
 let vcCalleeTy: i32[] = []
 // Each value call's own signature where the builder keyed it there (`callKeyedOwn`), else -1.
 let vcKeyTy: i32[] = []
+// The value calls reaching each unit, by the worklist's joined (call, member) pairs.
+let vcByUnit: {[i32]: i32[]} = Map()
 // One row per distinct missing pair, in first-seen order.
 export let missRows: string[] = []
 let missSeen: {[string]: boolean} = Map()
@@ -568,6 +569,7 @@ export function irFnrepReset() {
   vcFnsig = []
   vcCalleeTy = []
   vcKeyTy = []
+  vcByUnit = Map()
   missRows = []
   missSeen = Map()
   sigTys = []
@@ -2985,6 +2987,9 @@ export function closeOverMembers(): i32[] {
             missRow("key", crDecl[c2], v)
           } else {
             pairs = pairs + 1
+            const vs = vcByUnit[u] ?? []
+            vs.push(v)
+            vcByUnit[u] = vs
             const ku = elabKeyAtPos(u)
             if ku >= 0 && elabKeySig(ku) < 0 { atOpen = atOpen + 1 }
             const as = vcArgs[v]
@@ -3553,6 +3558,18 @@ export function irFnrepRetype(): i32 {
   const rtArms: i32[][][] = []
   const rtResU: i32[][] = []
   const rtParQ: i32[][] = []
+  // Each member's creations, by its source declaration, and the classes decided so far whose
+  // calls dispatch over their members' units (`valueResultsAgree`).
+  const crBySrc: {[i32]: i32[]} = Map()
+  let c5 = 0
+  while c5 < crPlace.length {
+    const sd = srcDecl(crDecl[c5])
+    const cs5 = crBySrc[sd] ?? []
+    cs5.push(c5)
+    crBySrc[sd] = cs5
+    c5 = c5 + 1
+  }
+  const tagSoFar: {[i32]: boolean} = Map()
   let undone = 0
   for r, i in decRoot {
     const ps = placesOf[r] ?? []
@@ -3644,6 +3661,7 @@ export function irFnrepRetype(): i32 {
     ) {
       decServedField = decServedField + 1
       decWhy[r] = "served-field"
+      tagSoFar[r] = true
       let ci = 0
       while ci < callArms.length {
         flipArms[flipCallKey(calls[ci])] = callArms[ci]
@@ -3720,27 +3738,17 @@ export function irFnrepRetype(): i32 {
       decWhy[r] = "held-shared-node"
       continue
     }
-    // A value call types its result by the callee value's function type, which this class's
-    // decision does not reach (D18378): a result of a unit that is a value or a lambda is held.
-    // Any other unit's result takes the class's storage from the decided-result table (`fnrepResultSet`).
-    let resultByValue = false
+    // Each unit's result takes the class's storage from the decided-result table
+    // (`fnrepResultSet`).
     const resU: i32[] = []
     const resQ: i32[] = []
     for q in ps {
       if placeKind[q] != "r" { continue }
       const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
-      if u < 0 { continue }
-      if !resultUnitDirect(u) {
-        resultByValue = true
-      } else if !i32ListHas(resU, u) {
+      if u >= 0 && u < fnStmts.length && !i32ListHas(resU, u) {
         resU.push(u)
         resQ.push(q)
       }
-    }
-    if resultByValue {
-      decHeldResult = decHeldResult + 1
-      decWhy[r] = "held-result"
-      continue
     }
     // A maker's instances are built at its result before this decision (`emit_mono`'s maker
     // readers), so a class holding a maker's result keeps today's storage.
@@ -3837,6 +3845,14 @@ export function irFnrepRetype(): i32 {
     if s >= 0 && !fnTagSetIsTagged(s) && fnTagSetTy(s) >= 0 {
       decHeldSharedSet = decHeldSharedSet + 1
       decWhy[r] = "held-shared-set"
+      continue
+    }
+    // A value of a result unit is called at its own signature unless the class it is called
+    // through dispatches by tag: judged against the classes decided so far, and again once the
+    // undos below are known.
+    if !valueResultsAgree(resU, r, s, tagSoFar, crBySrc) {
+      decHeldResult = decHeldResult + 1
+      decWhy[r] = "held-result"
       continue
     }
     // A node with no type of its own (a parameter typed by its annotation) is not re-typed.
@@ -4020,6 +4036,7 @@ export function irFnrepRetype(): i32 {
     decRetyped = decRetyped + 1
     if recN.length > 0 { decRetypedRecord = decRetypedRecord + 1 }
     decWhy[r] = "retyped"
+    if s >= 0 { tagSoFar[r] = true }
     rtRoot.push(r)
     rtPs.push(ps)
     rtNodes.push(nodes)
@@ -4045,14 +4062,35 @@ export function irFnrepRetype(): i32 {
     }
   }
   const undo: boolean[] = []
-  for _r in rtRoot { undo.push(false) }
+  const byResult: boolean[] = []
+  for _r in rtRoot {
+    undo.push(false)
+    byResult.push(false)
+  }
   let grew = true
   while grew {
     grew = false
+    // The kept Tag classes and the served ones: a call through one dispatches over its members'
+    // units, each called directly.
+    const tagRoot: {[i32]: boolean} = Map()
+    let kd = 0
+    while kd < rtRoot.length {
+      if !undo[kd] && rtS[kd] >= 0 { tagRoot[rtRoot[kd]] = true }
+      kd = kd + 1
+    }
+    for r7, _i7 in decRoot {
+      if (decWhy[r7] ?? "") == "served-field" { tagRoot[r7] = true }
+    }
     let k = 0
     while k < rtRoot.length {
       if !undo[k] && inBox(rtPs[k], kidHome, heldBox) {
         undo[k] = true
+        markBoxes(rtPs[k], kidHome, heldBox)
+        grew = true
+      } else if !undo[k]
+        && !valueResultsAgree(rtResU[k], rtRoot[k], rtS[k], tagRoot, crBySrc) {
+        undo[k] = true
+        byResult[k] = true
         markBoxes(rtPs[k], kidHome, heldBox)
         grew = true
       }
@@ -4077,8 +4115,13 @@ export function irFnrepRetype(): i32 {
       for u1 in rtResU[k2] { fnrepResultSet(u1, -1, -1) }
       keyedTablesClear(rtParQ[k2])
       decRetypedResult = decRetypedResult - rtResU[k2].length
-      decHeldContainer = decHeldContainer + 1
-      decWhy[rtRoot[k2]] = "held-container"
+      if byResult[k2] {
+        decHeldResult = decHeldResult + 1
+        decWhy[rtRoot[k2]] = "held-result"
+      } else {
+        decHeldContainer = decHeldContainer + 1
+        decWhy[rtRoot[k2]] = "held-container"
+      }
       undone = undone + 1
     }
     k2 = k2 - 1
@@ -4478,14 +4521,45 @@ function tyHolds(t: i32, s: i32): boolean {
   return repNodeAt(rr) is RClosure
 }
 
-// Whether unit `u` is reached only by direct calls: not a value some creation makes, and not a
-// lambda, which a value call always reaches.
-function resultUnitDirect(u: i32): boolean {
-  if u >= fnStmts.length { return false }
-  const d = srcDecl(memberOfSlot(u))
-  if valueDecls[d] ?? false { return false }
-  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  return dn is FuncDecl && !fnNameIsLambda(dn.fnName)
+// Whether a value of a unit of `units` types its result by its class `r` at set `s` (-1 a
+// closure). A value call, or a creation's class, that dispatches by tag (`tagRoot`, a tag today,
+// or `r` itself as a Tag class) calls the unit and takes its decided result; a closure is called
+// at its own signature, whose result must hold.
+function valueResultsAgree(
+  units: i32[],
+  r: i32,
+  s: i32,
+  tagRoot: {[i32]: boolean},
+  crBySrc: {[i32]: i32[]},
+): boolean {
+  for u in units {
+    for v in vcByUnit[u] ?? [] {
+      const vt = vcToday[v]
+      const vr = find(vcPlace[v])
+      if vt == "direct"
+        || vt == "tag"
+        || (tagRoot[vr] ?? false)
+        || vr == r && s >= 0 {
+        continue
+      }
+      if !fnResultHolds(vcCalleeTy[v], s) { return false }
+    }
+    for c in crBySrc[srcDecl(memberOfSlot(u))] ?? [] {
+      const cp = crPlace[c]
+      const cr = find(cp)
+      if (tagRoot[cr] ?? false) || cr == r && s >= 0 { continue }
+      const ct = if cp < placeTy.length { placeTy[cp] } else { -1 }
+      if ct >= 0 && fnTagSetOfTy(ct) >= 0 { continue }
+      if !fnResultHolds(ct, s) { return false }
+    }
+  }
+  return true
+}
+
+// Whether function type `t`'s result is a value of set `s` (-1 a closure).
+function fnResultHolds(t: i32, s: i32): boolean {
+  const ft = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  return ft is TyFunc && tyHolds(ft.fnRet, s)
 }
 
 // A field place is typed by its record: the nodes of each container holding it, as
@@ -4675,10 +4749,7 @@ function keyedServed(ps: i32[], u: i32, q: i32): boolean {
   if k == "p" { return keyedParTy(ps, u, q) >= 0 }
   if k == "r" {
     const qt = if q < placeTy.length { placeTy[q] } else { -1 }
-    return resultUnitDirect(u)
-      && qt >= 0
-      && qt < T.tys.length
-      && tyAt(qt) is TyFunc
+    return qt >= 0 && qt < T.tys.length && tyAt(qt) is TyFunc
   }
   // A value place's node is re-typed into the decided-node table (`retypeNodeAt`), which the
   // builder reads first.
