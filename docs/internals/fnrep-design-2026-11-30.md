@@ -590,8 +590,6 @@ R4's result-place change must satisfy, its acceptance list:
   class while the call's result is not (`global initializer coercion`).
 - **The reader check.** `readersAgree` compares a node's whole type with the class's storage; a
   result's agreement is its function type's `fnRet`, not the function type.
-- **Value units stay held** until the place half lands: a value call types its result by the
-  callee value's function type, the class of the function value itself (D18378–D18380).
 
 **R4a: a decided result's storage is a table the builder reads** (coordinator rulings,
 2026-12-03). The decision writes each lifted unit's result storage type into `resStore`
@@ -602,7 +600,7 @@ units that only direct calls reach, which the decision holds apart:
 
 | hold | what it keeps at today's storage |
 | --- | --- |
-| `held-result` | a value unit (`valueDecls`) or a lambda; R4b |
+| `held-result` | a unit a value of which is called through a closure: a creation's class, or a value call, that does not dispatch by tag (R4-1a); R4-1b |
 | `held-result-maker` | a maker, whose instances `emit_mono` builds at its result before the decision |
 | `held-result-declined-caller` | a unit a declined (legacy-emitted) unit calls |
 | `held-result-call` | a direct call's node, in its caller's frame, that does not read as the class's storage (`resultsAgree`) |
@@ -770,8 +768,10 @@ decision decides at 0).
   reads first. Its `LetDecl` arm goes only after an `emitFail` in its place runs the corpus clean.
 
 **R4-1a. A value call's result is its callee's class.** Needs only R2 (PR B's value-call place).
-- Mechanism: a value call types its result by the callee value's class (`fnrepResultTyOf`).
-- Acceptance: D18378 to D18380 run with `held-result` narrowed to lambdas.
+- Mechanism: a value call's result takes its callee class's storage where that class dispatches
+  by tag (each arm's unit's `fnrepResultTyOf`); a class whose unit is called through a closure is
+  held (`valueResultsAgree`).
+- Acceptance: D18378 to D18380 run with `held-result` narrowed to units called through a closure.
 
 **R4-1b. Results read the class, not the tag channel.** After R4-1a and INST I3.
 - Mechanism: every return delivers through one `irConvert` at `irRetRep`; a result holding no

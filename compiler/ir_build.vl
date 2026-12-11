@@ -1560,9 +1560,27 @@ let rbBefore: {[i32]: i32[]} = Map()
 
 // Unit `f`'s built signature: its result rep, then each parameter's.
 function unitSig(f: IrFn): i32[] {
-  const out: i32[] = [f.irRetRep]
+  // Parameters in their slots' order: a lifted function declares its own before the captures
+  // that precede them (`buildParams`).
+  const slots: i32[] = []
+  const reps: i32[] = []
   for p in f.irParams {
-    out.push(if p >= 0 && p < f.irVars.length { f.irVars[p].vRep } else { -1 })
+    const ok = p >= 0 && p < f.irVars.length
+    slots.push(if ok { f.irVars[p].vSlot } else { -1 })
+    reps.push(if ok { f.irVars[p].vRep } else { -1 })
+  }
+  const out: i32[] = [f.irRetRep]
+  const taken: boolean[] = []
+  for _s in slots { taken.push(false) }
+  for _k in slots {
+    let m = -1
+    let i = 0
+    while i < slots.length {
+      if !taken[i] && (m < 0 || slots[i] < slots[m]) { m = i }
+      i = i + 1
+    }
+    taken[m] = true
+    out.push(reps[m])
   }
   return out
 }
@@ -9701,7 +9719,9 @@ function capturedCalleeTy(c: Call, pos: i32): i32 {
   const ity = if dty >= 0 { elabInstTyAt(dty, fnStmts[pos]) } else { -1 }
   if ity >= 0 { return ity }
   if dty >= 0 { return dty }
-  return heldTy(exprTyOf(c.callFn))
+  // A dispatch arm's callee is an id of its class's set, not this function's closure.
+  const ct = heldTy(exprTyOf(c.callFn))
+  return if ct >= 0 && repNodeAt(repNodeOfTy(ct)) is RClosure { ct } else { -1 }
 }
 
 // The closure rep of instance `pos` built from its own parameter and result reps, where no type
@@ -18219,7 +18239,8 @@ function flipDispatchAt(b: i32[], ix: i32, decided: i32[], want: i32): Opnd {
     if ibMiss != "" || want == FLIP_AT_CALL { return v1 }
     return irConvert(b, v1, want, repTyOf(want), ix)
   }
-  const f0 = flipCallee(b, c.callFn)
+  // A parenthesized callee is its inner expression, which the decision re-typed.
+  const f0 = flipCallee(b, unwrapParen(c.callFn))
   if ibMiss != "" { return f0 }
   const f = if tagIdBoxRep(irBOpRep(f0)) { readNonNull(b, f0, c.callFn) } else { f0 }
   if ibMiss != "" { return f }
