@@ -257,6 +257,15 @@ let psArmed = false
 // The control: every function walked once, at one instance, so a member `setOf` lacks there is a
 // move the walk missed, never an instance split.
 let psTemplate = false
+// Each walked read's instance, beside `psReadIx`; each value call's node, beside `psVcCallee`.
+let psReadInst: i32[] = []
+let psReadAt: {[i32]: i32[]} = Map()
+let psVcNode: i32[] = []
+let psVcAt = -1
+// The instances each call reaches, by call node and the instance it is made in (`call|inst`), and
+// whether the last build was per instance, which is the only one the elaboration reads.
+let psCallReach: {[string]: i32[]} = Map()
+let psBuiltClosed = false
 
 function psKey(tag: i32, node: i32, inst: i32): i64 {
   return ((tag as i64) * 8388608 + (node as i64)) * 2097152 + (inst as i64)
@@ -668,6 +677,10 @@ function psVal(e: i32, inst: i32, cur: i32): i32 {
   if p >= 0 && (n is Ident || n is Member || n is OptMember || n is Index) {
     psReadIx.push(e)
     psReadPlace.push(p)
+    psReadInst.push(inst)
+    const at = psReadAt[e] ?? []
+    at.push(psReadIx.length - 1)
+    psReadAt[e] = at
   }
   return p
 }
@@ -1073,6 +1086,7 @@ function psCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   const raw: i32[] = []
   for a in cn.callArgs { raw.push(nodeTyIxOf(parenPeelIx(a))) }
   const fnTy = nonNullTy(nodeTyIxOf(parenPeelIx(cn.callFn)))
+  psVcAt = e
   return psValueCall(p, args, psPlace(PS_VAL, e, inst), inst, fnTy, raw)
 }
 
@@ -1093,6 +1107,8 @@ function psValueCall(
   psVcRaw.push(raw)
   psVcRes.push(res)
   psVcInst.push(inst)
+  psVcNode.push(psVcAt)
+  psVcAt = -1
   return res
 }
 
@@ -1129,6 +1145,7 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   psDirect = psDirect + 1
   const cut = ufcsModOfNode(d) != ufcsModOfNode(e)
   const ci = if cut { PS_INST_OPEN } else { psCalleeInst(e, d, inst, psParentInst(inst, d)) }
+  psReachNote(e, inst, ci)
   if psIsOpen(ci) && !cut { psOpenCalls = psOpenCalls + 1 }
   const cutWhy = if cut { "boundary" } else { "open-instance" }
   const args: i32[] = []
@@ -1321,6 +1338,7 @@ function psBuild() {
   psVcFnTy = []
   psVcRaw = []
   psVcInst = []
+  psVcNode = []
   psAccPlace = []
   psAccName = []
   psAccAt = []
@@ -1362,6 +1380,10 @@ function psBuild() {
   psCallClosed = Map()
   psReadIx = []
   psReadPlace = []
+  psReadInst = []
+  psReadAt = Map()
+  psCallReach = Map()
+  psBuiltClosed = !psTemplate
   psOpenCalls = 0
   psDirect = 0
   psBuiltin = 0
@@ -1680,6 +1702,7 @@ function psResolve(c: i32, k: i64, ws: string[]) {
   if k != PS_OPAQUE_KEY && psIsOpen(mi) {
     mi = psArgInst(psVcFnTy[c], psVcRaw[c], m, psVcInst[c], psParentInst(mi, m))
   }
+  if k != PS_OPAQUE_KEY && f is FuncDecl { psReachNote(psVcNode[c], psVcInst[c], mi) }
   if k != PS_OPAQUE_KEY && f is FuncDecl && mi != PS_INST_CUT {
     psEnqueue(m, mi)
   }
@@ -1752,6 +1775,42 @@ function psHasI(xs: i32[], v: i32): boolean {
     if x == v { return true }
   }
   return false
+}
+
+// Notes that call `e`, made in instance `inst`, reaches instance `ci`.
+function psReachNote(e: i32, inst: i32, ci: i32) {
+  if e < 0 { return 0 }
+  const key = i32ToStr(e) + "|" + i32ToStr(inst)
+  const xs = psCallReach[key] ?? []
+  if !psHasI(xs, ci) { xs.push(ci) }
+  psCallReach[key] = xs
+  return 0
+}
+
+// The instances call `c`, made in instance `inst` (module scope: `placeSigRootInst`), reaches in
+// the last per-instance build; empty where that build walked no such call.
+export function placeSigCallInsts(c: i32, inst: i32): i32[] {
+  if !psBuiltClosed { return [] }
+  return psCallReach[i32ToStr(c) + "|" + i32ToStr(inst)] ?? []
+}
+
+// The instance module scope and every function with one instance are walked in.
+export function placeSigRootInst(): i32 { return PS_INST_PLAIN }
+
+// The members the place read `x` reads holds in any of `insts`, sorted, with -1 for the opaque
+// supplier; [-1] where the last per-instance build walked `x` in none of them.
+export function placeSigReadMembers(x: i32, insts: i32[]): i32[] {
+  const out: i32[] = []
+  let walked = false
+  for i in if psBuiltClosed { psReadAt[x] ?? [] } else { [] } {
+    if psHasI(insts, psReadInst[i]) {
+      walked = true
+      for m in setOf(psReadPlace[i]) {
+        if !psHasI(out, m) { out.push(m) }
+      }
+    }
+  }
+  return if walked { psSorted(out) } else { [0 - 1] }
 }
 
 // The member set place `p`'s class may hold, sorted; it contains -1 when an opaque supplier can
@@ -2598,7 +2657,10 @@ function psPinReads(): i32 {
 
 // The check's last step: builds the audit when armed, while the check's callee facts still stand.
 export function placeSigAfterCheck() {
-  if psArmed { placeSigBuild() }
+  if psArmed { placeSigBuild() } else if fnTagSetCount() > 0 {
+    psTemplate = false
+    psBuild()
+  }
   psArmed = false
   return 0
 }

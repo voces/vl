@@ -16,7 +16,10 @@ import {
   elabCbN,
   elabCbT,
   elabCbX,
+  elabFnSetTyMint,
   elabTyClosed,
+  fnTagMembers,
+  fnTagSetOfTy,
 } from "./check_elab_cap"
 import {
   Call,
@@ -26,6 +29,7 @@ import {
   Member,
   P,
   fnDeclIsOpen,
+  i32ToStr,
   nodeAt,
   nodeChildren,
 } from "./ast"
@@ -35,17 +39,21 @@ import { cwEnclosingFnOf, cwFrameOfDecl } from "./check_write_scan"
 import {
   ekDecl,
   ekParent,
+  elabCallKeys,
+  elabKeyCalls,
   elabRetHoleRecGate,
   elabTplTyAtIn,
   elabTplTyOf,
 } from "./emit_elab"
-import { instFrameCheckHook } from "./inst_call_reach_state"
+import { instFrameCheckHook, instFrameHeldDiffs } from "./inst_call_reach_state"
+import { placeSigCallInsts, placeSigReadMembers, placeSigRootInst } from "./check_place_sig"
 import { i32ListHas } from "./listutil"
 import { identDeclOf, nodeSrcOf } from "./symbols"
 
 // Installs the frame's call check into the elaboration; the driver calls it before each run.
 export function instFrameKeysInstall() {
   instFrameCheckHook = instFrameCheck
+  instFrameHeldDiffs = []
   return 0
 }
 
@@ -87,10 +95,11 @@ function instFrameCheck(k: i32, decl: i32): i32 {
   // The walk's node records stay the frame's record (staged with it); the units key calls.
   const walk = elabCapTysAside()
   for ch in nodeChildren(decl) { instFrameUnits(ch, units) }
+  const sigs: {[i32]: i32[]} = Map()
   for u in units {
     frameArgOv = Map()
     instFrameCallsFresh(u)
-    instFrameReadOv(u, k, walk.ty)
+    instFrameReadOv(u, k, walk.ty, sigs)
     frameArgOvOn = true
     checkNodeHook(u)
     frameArgOvOn = false
@@ -172,24 +181,113 @@ function instFrameAnyOpen(ts: i32[]): boolean {
 
 // Answers each read under `x` of a binding declared on `k`'s chain by its type at its declaring
 // frame's key, a place read whole with its narrowing.
-function instFrameReadOv(x: i32, k: i32, walkTy: {[i32]: i32}) {
+function instFrameReadOv(
+  x: i32,
+  k: i32,
+  walkTy: {[i32]: i32},
+  sigs: {[i32]: i32[]},
+) {
   if x < 0 || x >= P.nodes.length { return 0 }
   const root = instFramePlaceRoot(x)
   const dk = if root >= 0 { instFrameDeclarerKey(root, k) } else { -1 }
   if dk >= 0 {
-    // A function value's read keeps which function it holds from the walk (staged): the key-only
-    // read answers its type alone.
-    const t0 = elabTplTyAtIn(x, dk)
-    const cap = walkTy[x] ?? -1
-    const fnv = t0 >= 0 && tyAt(t0) is TyFunc && cap >= 0
-    const t = if fnv { cap } else { t0 }
+    const t = instFrameHeld(x, dk, elabTplTyAtIn(x, dk), sigs)
+    instFrameHeldCompare(x, dk, t, walkTy[x] ?? -1)
     if t >= 0 {
       frameArgOv[x] = t
       // A call through a field or element checks its object apart, so the object is answered too.
       if nodeAt(parenPeelIx(x)) is Ident { return 0 }
     }
   }
-  for ch in nodeChildren(x) { instFrameReadOv(ch, k, walkTy) }
+  for ch in nodeChildren(x) { instFrameReadOv(ch, k, walkTy, sigs) }
+  return 0
+}
+
+// Read `x`'s type `t0` at key `dk`, carrying the members its place holds there where `t0` is a
+// function type carrying a set: place-sig's `setOf` over the instances `dk` is, the opaque supplier
+// standing for the members `t0` names.
+function instFrameHeld(x: i32, dk: i32, t0: i32, sigs: {[i32]: i32[]}): i32 {
+  const ks = if t0 >= 0 && tyAt(t0) is TyFunc { fnTagSetOfTy(t0) } else { -1 }
+  if ks < 0 { return t0 }
+  const ms = placeSigReadMembers(parenPeelIx(x), instFrameSigInsts(dk, sigs, []))
+  const own = fnTagMembers(ks)
+  const held: i32[] = []
+  for m in ms {
+    if m >= 0 && !i32ListHas(held, m) { held.push(m) }
+  }
+  if i32ListHas(ms, -1) {
+    for m in own {
+      if !i32ListHas(held, m) { held.push(m) }
+    }
+  }
+  if held.length == 0 || i32ListSameSet(held, own) { return t0 }
+  return elabFnSetTyMint(t0, instFrameSorted(held))
+}
+
+function instFrameSorted(xs: i32[]): i32[] {
+  const out: i32[] = []
+  for x in xs {
+    let i = out.length
+    out.push(x)
+    while i > 0 && out[i - 1] > x {
+      out[i] = out[i - 1]
+      i = i - 1
+    }
+    out[i] = x
+  }
+  return out
+}
+
+function i32ListSameSet(a: i32[], b: i32[]): boolean {
+  for x in a {
+    if !i32ListHas(b, x) { return false }
+  }
+  for x in b {
+    if !i32ListHas(a, x) { return false }
+  }
+  return true
+}
+
+// The place-sig instances key `k` is (module scope at -1): each one a call reaching `k` reaches
+// from an instance its calling key is; none for a key no call reaches. Memoised in `sigs` for one
+// frame check, whose reach does not move.
+function instFrameSigInsts(k: i32, sigs: {[i32]: i32[]}, path: i32[]): i32[] {
+  if k < 0 { return [placeSigRootInst()] }
+  if sigs.has(k) { return sigs[k] ?? [] }
+  const out: i32[] = []
+  if i32ListHas(path, k) { return out }
+  path.push(k)
+  for c in elabKeyCalls[k] ?? [] {
+    const ps = elabCallKeys[c] ?? []
+    let j = 0
+    while j + 1 < ps.length {
+      if ps[j + 1] == k {
+        for fi in instFrameSigInsts(ps[j], sigs, path) {
+          for ci in placeSigCallInsts(c, fi) {
+            if !i32ListHas(out, ci) { out.push(ci) }
+          }
+        }
+      }
+      j = j + 2
+    }
+  }
+  path.pop()
+  // A key on a cycle of reaching keys is memoised only from the outermost ask, which saw it whole.
+  if path.length == 0 { sigs[k] = out }
+  return out
+}
+
+// The `$VL_INST_KEYS` comparator: notes read `x` at `dk` where the members its answer `t` names
+// differ from the body walk's record `w`.
+function instFrameHeldCompare(x: i32, dk: i32, t: i32, w: i32) {
+  if t < 0 || w < 0 || !(tyAt(t) is TyFunc) { return 0 }
+  const a = fnTagSetOfTy(t)
+  const b = fnTagSetOfTy(w)
+  if a < 0 || b < 0 || a == b { return 0 }
+  if i32ListSameSet(fnTagMembers(a), fnTagMembers(b)) { return 0 }
+  instFrameHeldDiffs.push(
+    "frame-held differs x" + i32ToStr(x) + " k" + i32ToStr(dk),
+  )
   return 0
 }
 
