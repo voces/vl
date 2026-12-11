@@ -6,6 +6,7 @@ import {
   fvaAdapt,
   instFrameAllocsRebase,
   instFrameNamesOneAlloc,
+  litDeliverAtHole,
 } from "./check_assignable"
 import { fvaAnnot } from "./check_annot_resolve"
 import { inferRetWroteNote } from "./check_infer_ret"
@@ -224,6 +225,7 @@ import { fnDeclIx, ikCalledOnly, ikResultAllocNote } from "./check_write_scan"
 import { numLexFitsI32, numLexIsFloat } from "./emit_bignum"
 import { strListHas } from "./listutil"
 import {
+  flattenVariantsInto,
   isNumericPrimTy,
   isVoidTy,
   numLitUnionHasBase,
@@ -1534,6 +1536,22 @@ export function adoptRetLitsAt(fx: i32, ret: i32) {
   return 0
 }
 
+// The one hole member of a deferred join `ret` (a result joined from a returned hole and other
+// values), or -1.
+function retJoinHoleArm(ret: i32): i32 {
+  if !tyIsDeferredJoin(ret) { return -1 }
+  const ms: i32[] = []
+  flattenVariantsInto(ret, ms)
+  let h = -1
+  for m in ms {
+    if m >= 0 && m < T.tys.length && tyAt(m) is TyVar {
+      if h >= 0 { return -1 }
+      h = m
+    }
+  }
+  return h
+}
+
 function adoptRetLits(n: FuncDecl, ret: i32) {
   const vals: i32[] = []
   a20RetWalk(n.fnBody, true, vals)
@@ -1551,6 +1569,10 @@ function adoptRetLits(n: FuncDecl, ret: i32) {
     }
     // An instance's evaluation of the result's adoption writes no width and queues no copy.
     if !adoptEvalOn { numLitAdoptDeep(v, ret) }
+    // Beside a returned hole a list or record literal is delivered at that hole, as a number
+    // literal arm is (T3.6): its parts take the width each pin gives them.
+    const rh = if ln is ArrayLit || ln is ObjLit { retJoinHoleArm(ret) } else { -1 }
+    if rh >= 0 && !adoptEvalOn { litDeliverAtHole(v, rh) }
     stampNullReturn(v, ret)
     // A returned value is delivered to the inferred result, as a `let`'s initializer is to its
     // binding: a returned join of `const` literals lowers as the widened result's strings (D14800).

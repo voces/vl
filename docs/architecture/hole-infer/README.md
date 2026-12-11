@@ -236,7 +236,9 @@ still answer part of a hole's type.
   method argument (a hole callee's built-in method of a pinned receiver keeps its literal's own type
   through the receiver arm of `compiler/check_relate_core.vl:paramCalleePinned`; removed when a
   built-in method's parameter resolves through `memberCallRetAt`), an intrinsic's argument
-  (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32` delivered to a
+  (`max(x, 1)`), a scalar return delivered through `adoptRetLits` (a list or record literal returned beside a
+  returned hole is delivered at that hole, as a number literal arm is (T3.6),
+  `compiler/check_inferred_return.vl:retJoinHoleArm`), a radix tree past `i32` delivered to a
   destination, a literal tree whose shift count is typed a hole, a literal tree in a lambda's own
   body (removed by INST I3 with the lambda's key), a literal in
   a nested lambda beside an enclosing lambda's parameter, a literal beside the parameter of a lambda
