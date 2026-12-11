@@ -145,6 +145,7 @@ import {
   typeofOpOfName,
   udTsRootAt,
   ufcsModOfNode,
+  unwrapParen,
 } from "./ast"
 import { singleAliasMemberTyIx } from "./check_alias_transparent"
 import {
@@ -168,6 +169,8 @@ import {
   dropLitsBesideBase,
   fnSlotAtomToString,
   fnSlotNulDiffers,
+  isOpenMemberOf,
+  listElemUnbound,
   mapKeyUnsupportedMsg,
   minMaxPinOk,
   negInAnnotationMsg,
@@ -293,8 +296,14 @@ import {
 import { gaDeclIxs, gaIndexOf } from "./check_gen_alias_anns"
 import {
   allocSlotTablesReset,
+  holeDemandNote,
+  holeDemandsOf,
+  holeNarNameOf,
   instAllocSlotEntry,
   instAllocSlotWhich,
+  narPinApply,
+  narPinLive,
+  narPinOpensOf,
   narPinWrite,
   noteHoleLink,
   noteRowWritten,
@@ -559,6 +568,7 @@ import {
 } from "./check_ty_rep"
 import {
   fnTyHasHole,
+  nonNullNarrowTy,
   numericVariantUncovered,
   operandKind,
   tpApartConcrete,
@@ -9360,24 +9370,127 @@ export function holeSlotLateRun() {
 }
 
 // A write at `ix` through row `recv`, which an `is` test may have narrowed an unwritten
-// collection to: pins it (`narPinWrite`), or refuses the write when another already pinned it.
+// collection to: a demand on that collection (`narPinDemandAt`).
 export function narPinWriteAt(recv: i32, ix: i32) {
   noteRowWritten(recv)
+  return narPinDemandAt(recv, ix)
+}
+
+// A read at `ix`, stored at row `st`, of a place an `is` test narrowed to row `tgt`: a demand on
+// `st` where that is the unwritten collection the test passed vacuously and the read flows on as a
+// value. A read that only looks into a collection that is itself unwritten (`narReadLooksIn`) is
+// none, since the collection is empty forever.
+export function narPinUseAt(tgt: i32, st: i32, ix: i32) {
+  const hn = holeNarNameOf(tgt)
+  const own = i32ListHas(narPinOpensOf(tgt), st)
+  if !own && hn == "" { return 0 }
+  const looks = narReadLooksIn(ix)
+  // Through a hole the argument decides whether the look-in read's collection is itself empty.
+  if hn != "" && !narPinLive { holeDemandNote(hn, tgt, ix, looks) }
+  if !own || looks && collectionEmptyForever(st) { return 0 }
+  noteRowWritten(tgt)
+  const clash = narPinApply(tgt, st)
+  if clash > 0 { narPinClash(tgt, clash, ix) }
+  return 0
+}
+
+// Whether collection type `t` is itself unwritten: a list with an open or default-settled element,
+// or a map or Set with an open key.
+function collectionEmptyForever(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  const a = tyAt(t)
+  const open = a is TyArray && tyElemOpen(a) || a is TyMap && tyKeyOpen(a)
+  return open || (a is TyArray || a is TyMap) && listElemUnbound(t)
+}
+
+// A demand at `ix` through narrowed row `recv`: pins each unwritten collection the row narrows, or
+// refuses where one is already pinned apart. Through a narrowed hole it is the hole's demand, which
+// each call handing the hole an unwritten collection makes on it (`holeDemandsAtCall`).
+function narPinDemandAt(recv: i32, ix: i32) {
+  const hn = holeNarNameOf(recv)
+  if hn != "" && !narPinLive { holeDemandNote(hn, recv, ix, false) }
   const clash = narPinWrite(recv)
-  if clash >= 0 && clash != 0 {
-    tErr(
-      "this write pins the collection to "
-        + tyToStr(recv)
-        + ", which another write already pinned to "
-        + tyToStr(clash),
-      ix,
-    )
+  if clash > 0 { narPinClash(recv, clash, ix) }
+  return 0
+}
+
+function narPinClash(need: i32, have: i32, ix: i32) {
+  tErr(
+    "this narrowed write or use needs the collection as "
+      + tyToStr(need)
+      + ", but another already fixed it as "
+      + tyToStr(have)
+      + "; an unwritten collection takes one type",
+    ix,
+  )
+  return 0
+}
+
+// Call `ix`'s bindings `names`/`tys`: each hole the callee's tests narrowed makes its demands on the
+// argument bound to it where that passes the test only through an unwritten collection, at any depth.
+export function holeDemandsAtCall(ix: i32, names: string[], tys: i32[]) {
+  if inferQuiet || narPinLive { return 0 }
+  let i = 0
+  while i < names.length && i < tys.length {
+    // Every demand that fits is judged before any pins, so two that disagree are refused, not
+    // decided by which came first. A look-in read demands only where the argument holds values.
+    const fit: i32[] = []
+    for recv in holeDemandsOf(names[i], false) {
+      if isOpenMemberOf(tys[i], recv) == tys[i] { fit.push(recv) }
+    }
+    if !collectionEmptyForever(tys[i]) {
+      for recv in holeDemandsOf(names[i], true) {
+        if isOpenMemberOf(tys[i], recv) == tys[i] && !i32ListHas(fit, recv) {
+          fit.push(recv)
+        }
+      }
+    }
+    let k = 1
+    let apart = false
+    while k < fit.length {
+      if !tySame(fit[k], fit[0]) && !tyEq(fit[k], fit[0]) {
+        narPinClash(fit[k], fit[0], ix)
+        apart = true
+      }
+      k = k + 1
+    }
+    if !apart && fit.length > 0 {
+      const clash = narPinApply(fit[0], tys[i])
+      if clash > 0 { narPinClash(fit[0], clash, ix) }
+    }
+    i = i + 1
   }
   return 0
 }
 
+// Per node, whether it is a look-in operand (`narReadLooksIn`), marked up to node `lookInFrom`.
+let lookInOperand: boolean[] = []
+let lookInFrom = 0
+
+// Whether read `ix` only looks into its collection: the object of a member (a `.length`, a method's
+// receiver), the list of an index, the iterable of a `for`, or the operand of a test.
+function narReadLooksIn(ix: i32): boolean {
+  let i = lookInFrom
+  while lookInOperand.length < P.nodes.length { lookInOperand.push(false) }
+  while i < P.nodes.length {
+    const n = nodeAt(i)
+    let inner = -1
+    if n is Member { inner = n.memObj }
+    else if n is OptMember { inner = n.omObj }
+    else if n is Index { inner = n.idxArr }
+    else if n is ForIn { inner = n.fiIter }
+    else if n is IsExpr { inner = n.isObj }
+    if inner >= 0 { lookInOperand[unwrapParen(inner)] = true }
+    i = i + 1
+  }
+  lookInFrom = P.nodes.length
+  return ix >= 0 && ix < lookInOperand.length && lookInOperand[ix]
+}
+
 // Forgets the reads left for after the pass.
 export function holeSlotLateReset() {
+  lookInOperand = []
+  lookInFrom = 0
   holeLateA = []
   holeLateWp = []
   holeLatePts = []
@@ -12664,6 +12777,8 @@ export function bgWidenAskSet(on: boolean, lit: boolean) {
 // The argument node binding now, -1 outside one, and the `HD_LITJ` bindings it minted.
 let bgArgNode = -1
 let bgArgJoins: i32[] = []
+// Whether the argument binding now, a literal aggregate, kept a variable at a body hole.
+let bgArgKept = false
 
 // Sets the argument node binding now, with no bindings minted; answers the node it replaces,
 // which `bgArgRestore` puts back with that argument's bindings.
@@ -12671,8 +12786,12 @@ export function bgArgSet(node: i32): i32 {
   const was = bgArgNode
   bgArgNode = node
   bgArgJoins = []
+  bgArgKept = false
   return was
 }
+
+// Whether the argument binding now kept a variable at a body hole (`bgKeyedHoleBind`).
+export function bgArgKeptHole(): boolean { return bgArgKept }
 
 export function bgArgRestore(node: i32, joins: i32[]) {
   bgArgNode = node
@@ -12980,19 +13099,30 @@ function bgRebind(bNames: string[], bTys: i32[], name: string, t: i32) {
 // inference hole, or the one hole a union of them reads as (`tyHoleUnionView`); -1 for any other,
 // and on a free call's argument walk, whose later closed argument rebinds an open binding.
 function bgHoleArgOf(t: i32): i32 {
-  if bgCallArg { return -1 }
+  if bgCallArg && !bgKeyedHole(t) { return -1 }
   if bgInferHole(t) { return t }
   return if tyIsHoleUnion(t) { tyHoleUnionView(t) } else { -1 }
 }
 
-// The binding of hole `have`, which the body being checked keys at the argument now binding
-// (`litHoleKeyed`), beside that argument's number type `at` at one type parameter: `have` for a
-// literal aggregate, delivered at it, else their binding by T9.6 at each pin (`numArgJoinHole`),
-// read as the widen arm reads it (`t96Widens`). -1 otherwise.
+// Whether hole `h` is one the named body being checked keys at the argument now binding
+// (`argHoleKeyed`): each pin answers it, so a later argument meets it there.
+function bgKeyedHole(h: i32): boolean {
+  return bgArgNode >= 0
+    && bgInferHole(h)
+    && checkerForceFn(15, -1, bgArgNode, h) != 0
+}
+
+// The binding of hole `have`, which the named body being checked keys (`argHoleKeyed`), beside
+// that argument's type `at` at one type parameter: `have` for a literal aggregate, delivered at
+// it, else for a number their binding by T9.6 at each pin (`numArgJoinHole`), read as the widen
+// arm reads it (`t96Widens`). -1 otherwise.
 function bgKeyedHoleBind(have: i32, at: i32): i32 {
-  if bgArgNode < 0 || !bgInferHole(have) || !isNumericPrimTy(at) { return -1 }
-  if checkerForceFn(15, -1, bgArgNode, have) == 0 { return -1 }
-  if !bgWidenAsk { return have }
+  if !bgKeyedHole(have) { return -1 }
+  if !bgWidenAsk {
+    bgArgKept = true
+    return have
+  }
+  if !isNumericPrimTy(at) { return -1 }
   const j = numArgJoinHole(have, bgArgNode, at, bgWidenLit)
   if j >= 0 { bgArgJoins.push(j) }
   return j
@@ -13119,8 +13249,14 @@ export function bindGenWalk(
       if eh >= 0 { bindGenWalk(tyElemOf(e), eh, bNames, bTys) }
     }
   } else if e is TyNullable {
-    if a is TyNullable { bindGenWalk(e.nInner, a.nInner, bNames, bTys) }
-    else if atIx != TY_NULL { bindGenWalk(e.nInner, atIx, bNames, bTys) }
+    // An inference hole meets the inner type at its non-null face (`HD_GNOT`), as each pin's concrete
+    // walk reads `a.nInner`.
+    if a is TyNullable {
+      bindGenWalk(e.nInner, a.nInner, bNames, bTys)
+    } else if atIx != TY_NULL {
+      const inner = if bgInferHole(atIx) { nonNullNarrowTy(atIx) } else { atIx }
+      bindGenWalk(e.nInner, inner, bNames, bTys)
+    }
   } else if e is TyObj {
     // A record with no type variable binds nothing, and walking a diamond's shared fields
     // pairwise would visit it once per path (D9331). A hole argument's field is its `HD_FLD`.
@@ -13790,6 +13926,12 @@ export function tyHoldsAllocName(t: i32): boolean {
   return r
 }
 
+// Whether a literal of own type `t` is built at the key's reading of it rather than at a type an
+// instance's check recorded: `t` is closed, or holds a frame allocation, which each key copies.
+export function instLitTyKeyAnswers(t: i32): boolean {
+  return t >= 0 && t < T.tys.length && (!tyHasTyVar(t) || tyHoldsAllocName(t))
+}
+
 let traMemo: {[i32]: boolean} = Map()
 let traEpoch = -1
 let traNamed = -1
@@ -13891,6 +14033,9 @@ export function instAllocNodeOf(t: i32): i32 {
 
 // Whether allocation type `t` is a copy a call or read minted, not a frame's own container.
 export function instAllocIsCopy(t: i32): boolean { return instCopySite.has(t) }
+
+// The call or read that minted copy `c`, or -1 for none.
+export function instCopySiteOf(c: i32): i32 { return instCopySite.get(c) ?? -1 }
 
 export function instCopySiteNote(c: i32, ix: i32, nm: string) {
   instCopySite.set(c, ix)
@@ -13996,8 +14141,9 @@ let instDelivHeld: Map<i32, i32> = Map()
 let instDelivToHole: Map<i32, boolean> = Map()
 
 // Notes argument `a` of frame `fr`, delivered at a hole derived from `dst`, and what it holds
-// through literals, fields and parentheses, when `dst` is owned by `fr` or a frame enclosing it. A
-// constructor call (`Map()`, `Set()`) keeps its delivery's type: no write derives its slots.
+// through literals, fields and parentheses, when `dst` is owned by `fr` or a frame enclosing it: an
+// empty literal or constructor (`Map()`, `Set()`) there stays the frame's allocation, whose slots a
+// write through the hole's result derives.
 export function instDeliveryToHoleNote(a: i32, dst: i32, fr: i32) {
   if a < 0 || a >= P.nodes.length || !instHoleOfFrameChain(dst, fr) { return 0 }
   instDelivToHoleMark(a)
@@ -14005,12 +14151,7 @@ export function instDeliveryToHoleNote(a: i32, dst: i32, fr: i32) {
 }
 
 function instDelivToHoleMark(a: i32) {
-  if a < 0
-    || a >= P.nodes.length
-    || instDelivToHole.has(a)
-    || nodeAt(a) is Call {
-    return 0
-  }
+  if a < 0 || a >= P.nodes.length || instDelivToHole.has(a) { return 0 }
   instDelivToHole.set(a, true)
   const n = nodeAt(a)
   if n is ObjLit || n is ArrayLit || n is FieldInit || n is Paren {
@@ -15674,6 +15815,8 @@ export function shiftFitWidth(lt: i32, rt: i32): i32 {
 // Restores this module's per-compile globals to their initial values, as a fresh instance
 // has them (`checkStateReset`).
 export function checkRelateCoreStateReset() {
+  lookInOperand = []
+  lookInFrom = 0
   ceCopyWatch = Map()
   ceCopyClash = []
   holeBindHeld = []
@@ -15691,6 +15834,7 @@ export function checkRelateCoreStateReset() {
   bgWidenLit = false
   bgArgNode = -1
   bgArgJoins = []
+  bgArgKept = false
   bgWidenNames = []
   bgWidenTys = []
   ceHeldAt = -1

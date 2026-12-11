@@ -139,7 +139,13 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     places (`compiler/place_class.vl:pcJoin`, from a copy of the module scope's classes): a binding
     is a place; a field, element or map value is a slot of its container's class at any depth; a
     `for` variable is its iterable's element slot; a built-in's result is placed by its declared
-    signature. Every container-typed move unifies its ends, and a container value with no class
+    signature. A declared function's container result is a new place seeded with its checked type
+    under the binding, where every function slot of that type names a set: the check's type holds
+    every member any alias of it holds, so the seed over-approximates it; one naming none is lost. A nested function's or lambda's instance is composed under the instance
+    of its encloser in whose body the call is composed, its binding extending that instance's, and
+    its join starts from that instance's, so a binding it captures holds what the encloser's join
+    holds; where no such instance is in hand, it starts from the module scope's join. Every
+    container-typed move unifies its ends, and a container value with no class
     makes its destination lost, never fresh; function values flow along the writes by inclusion.
     A place is caller-rooted when every value reaching it comes from a hole parameter's slot, or a
     hole parameter the seed rule follows into it (`acRootedBuild`).
@@ -180,6 +186,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     `compiler/ir_rep.vl:placeRepAt`: -1 where no function can be held there, -2 where the place
     holds a function and the decision does not serve it yet. A record field's, a list element's
     and a map value's; the builder reads the last two through `elemPlaceRepAt` and `mapValRepAt`.
+  - `compiler/arrow_compose.vl:acArgFwds` (table `compiler/compose_fwds.vl`): the parameters a
+    composed instance's join carries into a named callee's argument, read by the elaboration's mint
+    forwards (`compiler/emit_elab.vl:elabMintFactsPass`) and, per read, by `elabMintHandedIn`.
   - Legacy co-producer, read here: `compiler/check_fn_tag.vl:fnTagDecide`, through `ftTryComposed`,
     writes the tag the composed facts decide (removed by FNREP R3-5 and R4-6): the check's tag
     decision of a set the composed facts name and leave closed, whose members are not all closed
@@ -258,15 +267,21 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   from the delivery's own row. A tagged set's plan is not checked again against a later round's
   calls (as a check-tagged set's never was); a set tagged in one round and found partial in a
   later one keeps its tag. Removed by FNREP R3-5.
-- Legacy: the late decision takes a joined set's call signatures from the syntactic forward record
-  (`compiler/inst_join.vl:instValueLands`, read by `compiler/emit_elab.vl:elabLitFwdTargets`), while
-  the holder type carries the join from `joinKeepingStorage`; a value holding a list of such a set
-  left a closure, whose place class delivers it at two signatures, refuses in
-  `compiler/inst_set_sigs.vl:instClosureSetSigsCheck`; a lambda element beside such a closure
-  (`[g, (v) => v]`) is not covered. Removed by FNREP R3-3.
+- The late decision's forwards of a parameter handed on inside a container come from the composed
+  instances' joins (`compiler/arrow_compose.vl:acArgFwds`, through literal slots, `if`, `match` and
+  `??` values, and a binding's class), so only an instance the check closes has them. The
+  elaboration notes one only at a read whose direct parent is a list or record literal
+  (`compiler/emit_elab.vl:elabMintHandedIn`), so a read reaching the literal through an `if` or a
+  `const` element alias falls to the partial mark, until R3-3b. The
+  elaboration's other `mintParamFwdNote` writers (a whole hand, `elabAliasSetFwd`, `elabMintSetFwd`,
+  `elabMintElemFwd`) co-produce the same table and are removed by FNREP R3-6. A set the decision
+  still leaves a closure, whose place class delivers it at two signatures, refuses in
+  `compiler/inst_set_sigs.vl:instClosureSetSigsCheck` where a list literal fills it with a closure
+  made elsewhere; a lambda element beside such a closure (`[g, (v) => v]`) is not covered, since the
+  decision reads no leaf for a member made in an instance body. Removed by FNREP R3-3b.
 - Legacy: the place class has no return edge, so that check follows an instance's result up through
   the expressions that carry it to the parameter it is handed to
-  (`compiler/inst_set_sigs.vl:instSetSigsAtArg`); removed by FNREP R3-3, when the late decision
+  (`compiler/inst_set_sigs.vl:instSetSigsAtArg`); removed by FNREP R3-3b, when the late decision
   reads place-sig's check-time classes, whose call moves a result into the call's value.
 - Legacy: the decision after the elaboration retries each set an instance's mint fact names
   (`viaMint` in `compiler/check_fn_tag.vl:fnTagDecide`); removed by FNREP R3-4.
@@ -276,7 +291,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   removed by FNREP R3-4 and R3-5, which compose every late tag and delete that decision.
 - Legacy: a set handed to a parameter that the composed facts do not own is asked again as the
   check's retry with no call facts (`compiler/check_fn_tag.vl:ftTry`), a co-decider no verifier
-  holds to facts, open sets included; removed by FNREP R3-2.
+  holds to facts, open sets included; removed by FNREP R3-4.
 - A set the composed retry refused on any other test (a member unseen at the arms, a hand-back, a
   literal handed to a hole parameter, a parameter taking no composed set, a multi-signature value
   site), or because the facts do not reach a call's callee, may be tagged by the decision after the
@@ -307,6 +322,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/arrow_compose.vl:acCallerRooted`, `acElemSig`), because the IR has no map-to-map
   conversion for a caller's map whose values a decision re-types. Removed by FNREP R4-5, when the
   container re-type converts a map's values per value.
+- A value created in one instance of its encloser and called in another is composed under the
+  instance where it is called (`compiler/arrow_compose.vl:acEncFor`), and one called where no
+  instance of its encloser is in hand reads the module scope's join; a write through a declared
+  function's container result is not seen by the callee's container. Removed by FNREP R3-3 and
+  R3-5, when a creation carries its instance and the composition reads place-sig's classes.
 - The composition's per-instance join (`compiler/arrow_compose.vl:acHeldJoin`) is a co-producer of
   the member sets place-sig computes (`compiler/check_place_sig.vl:psBuild`): its instances are
   keyed by the elaboration's routine (`elabCanon`), place-sig's by INST's

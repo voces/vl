@@ -45,7 +45,7 @@ of its holes.
    hole): a list or record literal delivered there has its parts delivered at that hole, so each
    pin builds them at the join's own answer. A hole argument (a receiver included, a union of holes
    through its view) at a generic's structured parameter binds that parameter's variables to the
-   hole's parts (`HD_ELEM`, `HD_FLD`, through `null`; `compiler/check_relate_core.vl:bindGenWalk`),
+   hole's parts (`HD_ELEM`, `HD_FLD`, through `null` at the hole's non-null face, `HD_GNOT`; `compiler/check_relate_core.vl:bindGenWalk`),
    so an argument at such a variable is delivered at the hole's part, as each pin of the hole gives
    it. Every reader reaches a derived hole's root by one walk over the kinds it crosses
    (`compiler/check_hole_pins.vl:hdRootThrough`). A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
@@ -92,6 +92,16 @@ of its holes.
    which is the instance key the [`inst`](../inst/README.md) mechanism builds from.
 5. **Uncalled holes.** A hole function no call reaches has no instance. An argument made only of
    such functions is keyed at the `() => void` stub, so the caller's instance is still closed.
+6. **Narrowed unwritten collections.** An unwritten collection a vacuous test narrows has one type,
+   shared by every write and value use through the narrowed row. A test an unwritten collection passes vacuously ([records.md
+   §T6.1](../../spec/records.md#t6-1)) narrows it to the tested row. A write through that row, or a
+   read of it that flows on as a value, is a demand on the collection, which pins it to the tested
+   row (`compiler/check_relate_core.vl:narPinUseAt`, `narPinDemandAt`); one already pinned apart is
+   refused. A read that only looks into a collection itself unwritten (a member's object, an index's
+   list, a `for`'s iterable, a test's operand) is no demand, since the collection is empty forever.
+   A hole's narrowing reads at a row of its own, so its demands name that hole. A hole narrowed the same way (`noteHoleNarrow`) makes its demands on each argument a
+   call hands it that passes only through an unwritten collection, at any depth
+   (`holeDemandsAtCall`).
 
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
@@ -174,7 +184,9 @@ a parameter hole (a hole call's parameter, a `.push` argument on a hole receiver
 variable a hole argument's part binds) built at
 another width than the direct spelling builds it at each pin, or two calls whose
 shapes differ only by a width the callee's binding decides keyed apart. A body hole and a later
-number at one type parameter bound by which argument came last, rather than by T9.6 at each pin. An operator's or `??`'s
+number at one type parameter bound by which argument came last, rather than by T9.6 at each pin. A
+free call's structured parameter at a body hole bound by a later argument rather than at the
+hole's parts. An operator's or `??`'s
 result over a number literal operand computed at a pin at another width than the literal takes
 beside the pinned operand, as the direct spelling computes it.
 
@@ -182,6 +194,16 @@ beside the pinned operand, as the direct spelling computes it.
 
 Partial: the scheme, the callee-first order and the one solver walk exist, but other deciders
 still answer part of a hole's type.
+- A hole narrowing's demands live in a table beside the scheme (`holeDemandNote`), applied where a
+  call binds the hole directly (`holeDemandsAtCall`), so a forwarding caller, a field or an element
+  off the hole carries none. Removed by recording the demand through `bndPush` and replaying it in
+  `ifaceSolveAt`, and rooting the narrowed place with `hdRootThrough`.
+- `narReadLooksIn` finds a read's parent by scanning the arena. Removed by the parent's check
+  marking its look-in child, as `crIsObjSet` marks a test operand.
+- Narrowing demands are applied in check order: the first pins the collection, so a later test of
+  another type answers false and its arm's demands are never made, where the spec refuses the pair.
+  Removed by solving every demand on one collection together while forward inference reads the
+  pinned type.
 - Legacy: per-position `hole*` judges in the relate and fit rules accept, refuse or pin a delivery
   that meets a hole, beside the scheme; removed by L2 S5. `compiler/check_demands.vl:holeDemandOk`
   still judges a hole's demanded shape at a UFCS receiver and at an operator's operands, and at
@@ -249,9 +271,13 @@ still answer part of a hole's type.
   walk, a hole argument after a closed argument already bound its variable (`both(0.1, xs)`,
   `pick(0.1, y)`), a
   list literal at the first argument after a hole receiver's `self`, read at the receiver's
-  element (a nullable `self` builds an invalid module), a free call's argument walk, which
-  takes no hole arm, so a structured parameter at a hole argument binds from a later argument
-  (`insert(xs, 0, [1.5, 2])`), a later argument of a type other than a number beside a body
+  element (a nullable `self` builds an invalid module), a free call's hole argument that
+  `argHoleKeyed` does not key (another declaration's hole, a union of holes), which takes no
+  hole arm and is rebound by a later argument, a literal aggregate's part that is a generic
+  call (`two(xs, [id(0.1)])`), which each pin asks at the call's own type where the annotated
+  call binds the call from its destination, a lambda's parameter hole beside a later number, which the later argument binds (a lambda no
+  instance keys has no pin to answer the binding; removed by INST I3 with the lambda's key), a
+  later argument of a type other than a number beside a body
   hole, which still rebinds the variable to its own type (the open-binding rule), a value join
   of number literals as the later argument, bound at its joined type where the annotated call
   types it at the pin (`pick(y, if c { 0.1 } else { 2 })`), a float literal argument after a
@@ -285,15 +311,18 @@ still answer part of a hole's type.
   `compiler/check_num_adopt.vl:numLitParamJoin`), which re-joins at each pin as T3.6 joins the
   literal there; a list literal of one parameter, declared or the body's own parameter hole,
   and bare numeric literals is written so. On a call, a type parameter bound to a hole argument
-  the body keys (`litHoleKeyed`'s root rule) meeting a later argument's number, at any depth of
-  the parameter, binds to the same derivation with a rule (`ARGJ_VAL`, or `ARGJ_LIT` for a bare
+  off a named body's own parameter (`compiler/check_program.vl:argHoleKeyed`) meeting a later
+  argument's number, at any depth of the parameter, binds to the same derivation with a rule (`ARGJ_VAL`, or `ARGJ_LIT` for a bare
   number literal; `compiler/check_num_adopt.vl:numArgJoinHole`), answered at each pin by T9.6 as
   the checker's own widen arm decides it (`compiler/check_relate_core.vl:t96Widens`): the later
   type where the pin widens to it, else the pin. The later argument is asked at that answer as a
   `BND_ARG` row, a literal at its width there (`compiler/check_calls.vl:callArgJoinCstrs`), which
-  refuses it at a pin neither holds. A literal aggregate keeps the hole binding and is delivered
-  at it, as the annotated call binds it; one whose literal does not fit the pin is refused by the
-  instance re-check (Legacy, below). Not yet
+  refuses it at a pin neither holds. A free call binds a structured parameter at a keyed hole
+  argument's parts as a member call does (`bindGenWalk`'s hole arm). A literal aggregate keeps
+  that binding and is delivered at it, as the annotated call binds it, and each pin asks the
+  delivery itself of its node, a composite argument's row (`ACF_COMP`), so each part takes the
+  destination the delivery gives it there. A hole argument meeting a part binding is asked at it
+  (`tyParamsOnly` reads a place derivation as its base). Not yet
   one: a join whose non-literal values are two holes, such a join beside a second hole arm, beside
   a recursive call's result; a declared parameter's value `if`, `match`, `??` and multi-`return`
   joins with a literal, a list of two parameters and a literal, and a list element that is itself
