@@ -43,7 +43,7 @@ import {
 } from "./inst_ty"
 import { irRecSroa } from "./ir_rec_sroa"
 import { irStrViewSplit } from "./ir_str_view"
-import { numNearestOf, recEqFieldWise } from "./check_ty_relate"
+import { litNumUnionConverts, numNearestOf, recEqFieldWise } from "./check_ty_relate"
 import { irBce } from "./ir_bce"
 import { gIrGraph, irCgRows, irDuRows, irEffRows } from "./ir_graph_rows"
 import {
@@ -204,7 +204,7 @@ import {
 } from "./emit_bundle"
 import { irTyF64, irTyI64 } from "./ir_helper"
 import { fnSigIdxOfFn } from "./emit_closure_sites"
-import { numUnionMinted } from "./check_union_mint"
+import { numUnionConverts, numUnionMinted } from "./check_union_mint"
 import { i32ListHas, strListHas } from "./listutil"
 import {
   ArrayLit,
@@ -12545,7 +12545,7 @@ function litSetNeg(b: i32[], n: Unary, ix: i32, rep: i32): Opnd {
   if !boxed && repPrim(irBOpRep(o)) != "i64" {
     return irBMiss("literal set negation operand")
   }
-  const w = if boxed { irBLetTempTy(b, { nuV: o, nuTo: 3, nuAt: n.unArg }, n.unArg, rep, repTyOf(rep)) } else { o }
+  const w = if boxed { irBLetTempTy(b, { nuV: o, nuTo: 3, nuAt: n.unArg, nuTy: -1 }, n.unArg, rep, repTyOf(rep)) } else { o }
   const zero: Opnd = { oiRep: rep, oiBits: 0 }
   return irBLetTempTy(
     b,
@@ -14503,7 +14503,7 @@ function widenTo(b: i32[], v: Opnd, ix: i32, dst: i32, dstTy: i32): Opnd {
     // The temp is typed at the destination, whose rep it holds.
     return irBLetTempTy(
       b,
-      { nuV: v, nuTo: dk, nuAt: ix },
+      { nuV: v, nuTo: dk, nuAt: ix, nuTy: -1 },
       ix,
       dst,
       repTyOf(dst),
@@ -20014,7 +20014,7 @@ function asNumUnion(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   }
   return irBLetTempTy(
     b,
-    { nuV: v, nuTo: dk, nuAt: n.asObj },
+    { nuV: v, nuTo: dk, nuAt: n.asObj, nuTy: -1 },
     ix,
     rep,
     repTyOf(rep),
@@ -25786,6 +25786,10 @@ function irConvertGo(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
   if k == CONVERT_TAGCLO || k == CONVERT_CLOTAG {
     return tagCrossInto(b, v, dst, dstTy, at)
   }
+  if k == CONVERT_NUMBOX {
+    const r: Rhs = { nuV: v, nuTo: numKindOf(dst), nuAt: at, nuTy: numBoxSrcTy(v, dstTy, at) }
+    return irBLetTempTy(b, r, at, dst, dstTy)
+  }
   if k == CONVERT_WIDEN {
     const w: Rhs = {
       nwV: v,
@@ -26051,6 +26055,7 @@ const CONVERT_WIDEN = 4
 const CONVERT_TAGCLO = 5
 const CONVERT_CLOTAG = 6
 const CONVERT_ATOMSTR = 7
+const CONVERT_NUMBOX = 8
 function convertKindOf(v: Opnd, dst: i32, dstTy: i32, at: i32): i32 {
   const src = irBOpRep(v)
   if tagCrossTakes(v, dst, at) {
@@ -26071,6 +26076,7 @@ function convertKindOf(v: Opnd, dst: i32, dstTy: i32, at: i32): i32 {
   if re { return CONVERT_RETAG }
   if nicheIntoTakes(v, dst, at) { return CONVERT_NICHE }
   if numWidensExactly(numKindOf(src), numKindOf(dst)) { return CONVERT_WIDEN }
+  if numBoxConverts(v, src, dst, dstTy, at) { return CONVERT_NUMBOX }
   return if heldAsBox(dst) && !heldAsBox(src) && dstTy >= 0 { CONVERT_BOX } else { -1 }
 }
 
@@ -26092,6 +26098,27 @@ function tagCrossOf(src: i32, dst: i32): i32 {
   if sClo && tagIdBoxRep(dst) { return TAG_CROSS_TO_BOX }
   if cloNicheRep(src) && tagIdBoxRep(dst) { return TAG_CROSS_NUL_TO_BOX }
   return TAG_CROSS_NONE
+}
+
+// Whether box `v` (rep `src`) holds numbers its value converts from exactly into number rep `dst`
+// (types.md T3.6): its type past `null` is a numeric union, or a union of integer literals and
+// numbers, every member of which `dstTy` holds, by the value's own type or its node `at`'s. A box
+// read past its null test (a `??` hit) is one.
+function numBoxConverts(v: Opnd, src: i32, dst: i32, dstTy: i32, at: i32): boolean {
+  if !heldAsBox(src) || numKindOf(dst) < 0 || !(v is OVar) { return false }
+  if v.ov < 0 || v.ov >= ib.irVars.length { return false }
+  return numBoxSrcTy(v, dstTy, at) >= 0
+}
+
+// The type past `null` of box value `v` whose members convert exactly into `dstTy`, read off the
+// value's own type or its node `at`'s, or -1 (`numBoxConverts`).
+function numBoxSrcTy(v: Opnd, dstTy: i32, at: i32): i32 {
+  if !(v is OVar) || v.ov < 0 || v.ov >= ib.irVars.length { return -1 }
+  for t0 in [ib.irVars[v.ov].vTy, if at >= 0 { exprTyOf(at) } else { -1 }] {
+    const t = if t0 >= 0 { subtractTy(t0, TY_NULL) } else { -1 }
+    if t >= 0 && (numUnionConverts(t, dstTy) || litNumUnionConverts(t, dstTy)) { return t }
+  }
+  return -1
 }
 
 // Whether rep `r` is the `i32 | null` box a nullable tagged id is stored as.
