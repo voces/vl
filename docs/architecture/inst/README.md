@@ -119,7 +119,7 @@ define an instance.
   An arm is dead at `k` exactly where its condition, folded through `!`, `&&`, `||` and parentheses
   from those verdicts, never holds (the then arm) or always holds (the else arm and every later
   link), and a block's rest is dead after a chain every live path of which exits
-  (`compiler/inst_live.vl:instLiveBank`). A diagnostic at `k` anchored in a dead span is not the
+  (`compiler/inst_live.vl:instLiveBank`). A diagnostic at `k` anchored at a dead node is not the
   program's.
 - **A union under substitution.** A union's join mark is written only by the join that formed
   it and records that join's rule (1 re-folds its members at each instance, 2 keeps them apart);
@@ -882,6 +882,8 @@ instance's (legacy below); its open work list is
   function value takes the re-check's type, because the key-only read answers the type and not
   which function is held; removed when the reader carries which function a value holds.
 - Liveness at a key (`instLiveBank`) has these gaps:
+  - A `match` arm's pattern and a `while` condition bank no liveness, so their arms are never dead
+    at a key. Removed when the IR builder reads the arm choice per test and key (shape-walk).
   - A verdict written by a check that a rollback undoes at the bracket's own quiet depth, or by an
     adoption term evaluated under `elabCapPush`, stays written. Removed when the verdicts roll back
     with the checker's marks.
