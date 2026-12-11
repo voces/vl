@@ -131,7 +131,10 @@ define an instance.
   read) with no call under it is answered there (`elabTplTyAtIn`) without being walked, with the
   narrowings the template kept through the capture (spec [N5.3](../../spec/narrowing.md#n5-3)). A
   frame enclosing `k`'s declaration that no key on the chain declares is read at the template's
-  (`compiler/inst_frame_keys.vl:instBindKeyAt`, `instNestDeclare`). Neither depends on where the
+  (`compiler/inst_frame_keys.vl:instBindKeyAt`, `instNestDeclare`). An encloser's parameter is
+  declared at the parameter type its key's check declares (`elabKeyCheckParamTys`), the producer
+  that check itself uses; a read of it is answered by `elabTplTyAtIn`, which agrees by the key's
+  bindings but is not the same producer. Neither depends on where the
   declaration sits among its encloser's statements, nor on the order the keys are walked. Every binding the frame itself
   declares (a parameter, a `let`, a loop variable, a closed nested function's parameter) is read in
   the units' scope at the binding its unit's check made at the key, a `let` by the checker's `let`
