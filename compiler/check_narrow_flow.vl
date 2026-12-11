@@ -1620,37 +1620,42 @@ function calleeWrittenElem(ty: i32): i32 {
 function calleeWritePin(ty: i32): boolean {
   if ty < 0 { return false }
   const t = tyAt(ty)
-  if t is TyMap {
-    if !tyKeyOpen(t) && !tyValOpen(t) { return false }
-    const w = calleeWrittenElem(ty)
-    const wt = if w >= 0 { tyAt(w) } else { null }
-    if !(wt is TyMap) { return false }
-    calleeWritePinMap(t, wt)
-    noteSettledRow(ty)
-    for c in instAllocCopies.get(ty) ?? [] {
-      const ct = tyAt(c)
-      if ct is TyMap { calleeWritePinMap(ct, wt) }
-    }
-    return true
+  return match t {
+    TyMap => calleeWritePinMap(ty, t)
+    TyArray => calleeWritePinList(ty, t)
+    // No other kind is a row a write settles.
+    TyObj | TyNullable | TyFunc | TyPrim | TyErr | TyUnion | TyVar | TyLit | TyNeg => false
   }
-  if t is TyArray {
-    if !tyElemOpen(t) { return false }
-    const el = calleeWrittenElem(ty)
-    if el < 0 { return false }
-    tyPinElem(t, el)
-    for c in instAllocCopies.get(ty) ?? [] {
-      const ct = tyAt(c)
-      if ct is TyArray && tyElemOpen(ct) { tyPinElem(ct, el) }
-    }
-    return true
-  }
-  return false
 }
 
-function calleeWritePinMap(t: TyMap, w: TyMap) {
-  if tyKeyOpen(t) { tyPinKey(t, tyKeyOf(w)) }
-  if tyValOpen(t) { tyPinVal(t, tyValOf(w)) }
-  return 0
+function calleeWritePinList(ty: i32, t: TyArray): boolean {
+  if !tyElemOpen(t) { return false }
+  const el = calleeWrittenElem(ty)
+  if el < 0 { return false }
+  tyPinElem(t, el)
+  for c in instAllocCopies.get(ty) ?? [] {
+    const ct = tyAt(c)
+    if ct is TyArray && tyElemOpen(ct) { tyPinElem(ct, el) }
+  }
+  return true
+}
+
+function calleeWritePinMap(ty: i32, t: TyMap): boolean {
+  if !tyKeyOpen(t) && !tyValOpen(t) { return false }
+  const w = calleeWrittenElem(ty)
+  const wt = if w >= 0 { tyAt(w) } else { null }
+  if !(wt is TyMap) { return false }
+  noteSettledRow(ty)
+  const rows = [ty]
+  for c in instAllocCopies.get(ty) ?? [] { rows.push(c) }
+  for c in rows {
+    const ct = tyAt(c)
+    if ct is TyMap {
+      if tyKeyOpen(ct) { tyPinKey(ct, tyKeyOf(wt)) }
+      if tyValOpen(ct) { tyPinVal(ct, tyValOf(wt)) }
+    }
+  }
+  return true
 }
 
 // D16047: at the program's end, an `is` test that met a union's unwritten collection tests that
