@@ -73,9 +73,12 @@ of these.
 - **Never fix an old path a step deletes** (owner, 2026-12-11). Find where a failure sits first. If it
   sits in a path a #11060 step deletes (the frozen files' fallback arms, the late decision, mono's
   clone, the Bundle deciders, the `hole*` judges), park the row with its `Family:` line against
-  that step and move on. A deletion may turn a case only the old path ran into a loud refusal,
-  named in the PR body against the step that restores it, but never into a wrong value. Why: the
-  new path exists because fixing the old one error by error never converged.
+  that step and move on. Why: the new path exists because fixing the old one error by error never
+  converged.
+- **An explicit test a deletion breaks** moves onto the new path in the same PR. Only when that is a
+  lot of effort and the breakage is minor (a loud refusal, never a wrong value) may it break
+  temporarily: re-grade it, name the step that restores it in the case and in the PR body, and
+  tell that step's lane (owner, 2026-12-11).
 - **No special-case closes.** A fold or guard that makes one spelling run while its neighbours keep
   refusing is not a fix. Park the general gap with its spellings in one row.
 - **One owner per mechanism.** If your ablation shows your class shares a guard or lowering limit
