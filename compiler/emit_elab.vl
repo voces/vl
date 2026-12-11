@@ -2124,7 +2124,90 @@ export function elabCanon(
   // Each call shape's result is keyed (L2 §2.2): a parameter bound to a function value
   // contributes one entry per call of it.
   arrowSiteEntries(decl, names, tys)
+  elabParamUnionApply(decl, names, tys)
   return true
+}
+
+// Per binding of a declaration spelled without its function sets (`elabParamUnionKey`) and
+// hole entry name, the set every call keyed so hands that entry, as the composition joins them
+// (`arrow_compose.vl:acParamUnions`); read once the composition is built.
+let elabParamU: {[string]: i32[]} = Map()
+let elabParamUReady = false
+
+// Clears the table and stops `elabCanon` reading it while the composition builds it.
+export function elabParamUnionReset() {
+  elabParamU = Map()
+  elabParamUReady = false
+  return 0
+}
+
+// Notes that a call keyed `k` hands hole entry `nm` set `s`, joining it with the others noted.
+export function elabParamUnionNote(k: string, nm: string, s: i32) {
+  const kk = k + "#" + nm
+  const ms = elabParamU[kk] ?? []
+  for m in fnTagMembers(s) {
+    if !i32ListHas(ms, m) {
+      // Kept ascending, as a set's members are.
+      ms.push(m)
+      let j = ms.length - 1
+      while j > 0 && ms[j - 1] > ms[j] {
+        const x = ms[j - 1]
+        ms[j - 1] = ms[j]
+        ms[j] = x
+        j = j - 1
+      }
+    }
+  }
+  elabParamU[kk] = ms
+  return 0
+}
+
+// Starts `elabCanon` reading the table.
+export function elabParamUnionDone() {
+  elabParamUReady = true
+  return 0
+}
+
+// Declaration `decl`'s binding `names`/`tys` spelled with no function set: instances apart only
+// in the sets their parameters are handed spell alike.
+export function elabParamUnionKey(
+  decl: i32,
+  names: string[],
+  tys: i32[],
+): string {
+  let k = i32ToStr(decl)
+  let i = 0
+  while i < names.length && i < tys.length {
+    if names[i].indexOf("$fs.") != 0 {
+      k = k + ";" + names[i] + "=" + elabCanonStr(elabSetFreeTy(tys[i]), [])
+    }
+    i = i + 1
+  }
+  return k
+}
+
+// Function type `t` without the set it carries; any other type itself.
+function elabSetFreeTy(t: i32): i32 {
+  if t < 0 || t >= T.tys.length || fnTagSetOfTy(t) < 0 { return t }
+  const f = tyAt(t)
+  return if f is TyFunc { mkFuncTy(f.fnParamTypes, f.fnRet) } else { t }
+}
+
+// Rebinds each hole entry of `decl`'s binding that carries a set at the set every call keyed
+// alike hands it: one instance serves those calls.
+function elabParamUnionApply(decl: i32, names: string[], tys: i32[]) {
+  if !elabParamUReady { return 0 }
+  const k = elabParamUnionKey(decl, names, tys)
+  let i = 0
+  while i < names.length && i < tys.length {
+    const u = elabParamU[k + "#" + names[i]] ?? []
+    const t = tys[i]
+    if u.length > fnTagMembers(fnTagSetOfTy(t)).length && fnTagSetOfTy(t) >= 0 {
+      tys[i] = elabFnSetTyMint(elabSetFreeTy(t), u)
+    }
+    i = i + 1
+  }
+  return 0
 }
 
 // `t` widened to `string` where it is a lone string literal, and its string literal members
