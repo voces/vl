@@ -66,6 +66,19 @@ lowered:
    source: the node, then each source it copies (`nodeSrcOf`, a mono clone's lambda template),
    stopping at the first creation the decision walked.
 
+**Shared sets.** A class whose set a place outside it and its containers carries is held
+(`held-shared-set`), since marking the set tagged moves every type carrying it. A place of a
+sibling class (the same members, in the same units) or of a container holding one is not outside:
+siblings are decided together, and undone together where one is held (`heldSets`, keyed by
+members alone). The units are in the sibling key because a key of members alone would re-type
+together the classes of one member set in different generic instances, which are called at
+different signatures.
+
+**Module cells.** A global's place is its declaration's, minted with the place. A constant module
+cell's initializer is built outside the walked units, so each of its nodes down its parens is the
+cell's node too (`compiler/ir_fnrep.vl:retypeNodes`); a cell whose initializer nests another
+container is held.
+
 A move between two places of one class is the identity by construction: no id-to-closure
 conversion, no per-position delivery arm. The two conversions that remain are at a class
 boundary: projecting a Closure class onto an extern's parameter, and injecting into a union with
@@ -286,20 +299,17 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   not as a call of its adapter (`compiler/ir_fnrep.vl:mapFilterMoves`), so the decision decides
   both lists' element class at once. Where it holds both at one storage, the builder elides the
   copy and the view shares the source's storage (`compiler/ir_build.vl:viewSource`). A class it
-  holds keeps the copy, so a later write to the source is not seen through that view. Owed: the
-  copy goes once no view's class is held.
-- A class whose set a place outside it and its containers carries is held (`held-shared-set`),
-  since marking the set tagged moves every type carrying it. A place of a sibling class (the same
-  members, in the same units) or of a container holding one is not outside: siblings are decided
-  together, and undone together where one is held (`heldSets`). The units are in the key because
-  classes of one member set in different generic instances are called at different signatures
-  (D19239).
-- Marking a set tagged forgets the rep layer's answers for every type carrying it
-  (`compiler/emit_rep.vl:repForgetSet`). No emit epoch names the mark: a bump of `tyEmitEpoch`
-  rebuilds the rep tree, whose ids the built IR holds.
-- A constant module cell's initializer is built outside the walked units, so each of its nodes down
-  its parens is the cell's node too (`compiler/ir_fnrep.vl:retypeNodes`); a cell whose initializer
-  nests another container is held. A global's place is its declaration's, minted with the place.
+  holds keeps the copy, so a later write to the source is not seen through that view. Owed by
+  FNREP R2's remaining hold steps (R2d's adapters, and the iteration, map-value and record-field
+  holds): the copy goes once no view's class is held.
+- Legacy: marking a set tagged forgets the rep layer's answers for every type carrying it by a hand
+  list (`compiler/emit_rep.vl:repForgetSet`). No emit epoch names the mark: a bump of
+  `tyEmitEpoch` rebuilds the rep tree, whose ids the built IR holds. Removed by FNREP R4-5 with
+  `fnTagged`, when storage is no longer a fact of the type.
+- A decided container's storage is read from the decision only for a list: `fnOwnLetKind`
+  (`compiler/fnrep_param_kind.vl`), `compiler/ir_build.vl:globalStorage` and `globalInitValue`,
+  since a record's kind also carries its holder row and nullability, which the type does not
+  state. Owed by FNREP R2 with the record holds (`held-record-nested`).
 - Legacy: an instance key carries the member set a function-typed parameter's storage is decided
   from as its `$fs.<i>` entry (`compiler/fn_param_key.vl:elabFsEntries`), and the substitution binds
   the parameter at its type carrying that set; removed by FNREP R4-4.
