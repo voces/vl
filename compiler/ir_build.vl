@@ -1,6 +1,6 @@
 import { fvaListDecidedAt } from "./check_fn_tag_facts"
 import { shapeArmAt, shapeElabKeyFn } from "./check_shape_record"
-import { VariantRowArm, variantRowArmOf } from "./emit_plan_union"
+import { VariantRowArm, njMembersOfTy, variantRowArmOf } from "./emit_plan_union"
 import { testFault } from "./test_fault"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
@@ -1200,6 +1200,7 @@ import {
   tyIsRecord,
   tyScalarBasePrim,
   tyToStr,
+  tyBearsNull,
 } from "./check_types"
 import { declSlotPinned } from "./emit_collect"
 import { ListBuild } from "./emit_ref_list_kinds"
@@ -4113,7 +4114,13 @@ export function readNonNull(b: i32[], v: Opnd, at: i32): Opnd {
   if ibMiss != "" { return v }
   const r = irBOpRep(v)
   const n = repNodeAt(r)
-  if n is RBox { return v }
+  // A box holds its `null` as a tag: past the test it is the same box, typed past its `null`.
+  if n is RBox {
+    if !(v is OVar) || v.ov < 0 || v.ov >= ib.irVars.length { return v }
+    const bt = ib.irVars[v.ov].vTy
+    const pt = if bt >= 0 && tyBearsNull(bt) { subtractTy(bt, TY_NULL) } else { -1 }
+    return if pt >= 0 && pt != bt { repTempTy(b, { rgV: v }, at, r, pt) } else { v }
+  }
   if !(n is RNullable) { return irBMiss("read non-null of " + repWhat(r)) }
   // Typed as the operand past its null, not by the inner rep's first minter: a hash-consed node
   // (the atom every literal set shares) names any type that minted it, or none.
@@ -25831,7 +25838,7 @@ function irConvertGo(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
     return tagCrossInto(b, v, dst, dstTy, at)
   }
   if k == CONVERT_NUMBOX {
-    const r: Rhs = { nuV: v, nuTo: numKindOf(dst), nuAt: at, nuTy: numBoxSrcTy(v, dstTy, at) }
+    const r: Rhs = { nuV: v, nuTo: numKindOf(dst), nuAt: at, nuTy: numBoxSrcTy(v, irBOpRep(v), dst, dstTy) }
     return irBLetTempTy(b, r, at, dst, dstTy)
   }
   if k == CONVERT_WIDEN {
@@ -26120,7 +26127,7 @@ function convertKindOf(v: Opnd, dst: i32, dstTy: i32, at: i32): i32 {
   if re { return CONVERT_RETAG }
   if nicheIntoTakes(v, dst, at) { return CONVERT_NICHE }
   if numWidensExactly(numKindOf(src), numKindOf(dst)) { return CONVERT_WIDEN }
-  if numBoxConverts(v, src, dst, dstTy, at) { return CONVERT_NUMBOX }
+  if numBoxSrcTy(v, src, dst, dstTy) >= 0 { return CONVERT_NUMBOX }
   return if heldAsBox(dst) && !heldAsBox(src) && dstTy >= 0 { CONVERT_BOX } else { -1 }
 }
 
@@ -26144,25 +26151,15 @@ function tagCrossOf(src: i32, dst: i32): i32 {
   return TAG_CROSS_NONE
 }
 
-// Whether box `v` (rep `src`) holds numbers its value converts from exactly into number rep `dst`
-// (types.md T3.6): its type past `null` is a numeric union, or a union of integer literals and
-// numbers, every member of which `dstTy` holds, by the value's own type or its node `at`'s. A box
-// read past its null test (a `??` hit) is one.
-function numBoxConverts(v: Opnd, src: i32, dst: i32, dstTy: i32, at: i32): boolean {
-  if !heldAsBox(src) || numKindOf(dst) < 0 || !(v is OVar) { return false }
-  if v.ov < 0 || v.ov >= ib.irVars.length { return false }
-  return numBoxSrcTy(v, dstTy, at) >= 0
-}
-
-// The type past `null` of box value `v` whose members convert exactly into `dstTy`, read off the
-// value's own type or its node `at`'s, or -1 (`numBoxConverts`).
-function numBoxSrcTy(v: Opnd, dstTy: i32, at: i32): i32 {
-  if !(v is OVar) || v.ov < 0 || v.ov >= ib.irVars.length { return -1 }
-  for t0 in [ib.irVars[v.ov].vTy, if at >= 0 { exprTyOf(at) } else { -1 }] {
-    const t = if t0 >= 0 { subtractTy(t0, TY_NULL) } else { -1 }
-    if t >= 0 && (numUnionConverts(t, dstTy) || litNumUnionConverts(t, dstTy)) { return t }
-  }
-  return -1
+// The type of box value `v` (rep `src`) whose members convert exactly into number rep `dst` typed
+// `dstTy` (a numeric union, or an integer-literal union over two bases), or -1. A box read past its
+// null test is typed past it (`readNonNull`), so a box still typed with `null` converts nowhere.
+function numBoxSrcTy(v: Opnd, src: i32, dst: i32, dstTy: i32): i32 {
+  if !heldAsBox(src) || numKindOf(dst) < 0 || !(v is OVar) { return -1 }
+  if v.ov < 0 || v.ov >= ib.irVars.length { return -1 }
+  const t = ib.irVars[v.ov].vTy
+  if t < 0 || njMembersOfTy(t).length == 0 { return -1 }
+  return if numUnionConverts(t, dstTy) || litNumUnionConverts(t, dstTy) { t } else { -1 }
 }
 
 // Whether rep `r` is the `i32 | null` box a nullable tagged id is stored as.
