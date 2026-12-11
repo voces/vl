@@ -1,0 +1,162 @@
+// `check_value_join.vl` — the template side of one join rule for every join form (value-join):
+// a number literal inside a fresh arm takes its width where another arm's part at the same path
+// holds a type parameter, as a derived term (`HD_LITW` rule `dst`), so the join's members carry
+// each pin's concrete answer and substitution re-joins them. Design:
+// docs/architecture/proposals/value-join.md, docs/architecture/hole-infer/README.md.
+
+import { ArrayLit, FieldInit, NumLit, ObjLit, P, Unary, nodeAt } from "./ast"
+import { stampsStand } from "./check_elab_cap"
+import {
+  numLitDstHole,
+  numLitJoinHole,
+  numValConvHole,
+} from "./check_num_adopt"
+import { nodeTyIxOf, nodeTySet } from "./check_node_tys"
+import { parenPeelIx } from "./check_places"
+import {
+  T,
+  TyArray,
+  TyObj,
+  TyVar,
+  mkArrayTy,
+  mkObjTy,
+  objFieldType,
+  tyAt,
+} from "./check_types"
+import { joinTys } from "./check_relate_core"
+import { tyHasTyVar } from "./tyquery"
+
+// The types of the arms `arms` (value nodes, typed `tys`) a join meets: each fresh literal
+// arm's type with its number literals at their width beside the other arms' parts that hold a
+// type parameter, the others as given.
+export function valueJoinArmTys(arms: i32[], tys: i32[]): i32[] {
+  const out: i32[] = []
+  let open = false
+  for t in tys {
+    if t >= 0 && t < T.tys.length && tyHasTyVar(t) { open = true }
+  }
+  for t, i in tys {
+    if !open || i >= arms.length || t < 0 {
+      out.push(t)
+      continue
+    }
+    const others: i32[] = []
+    for u, j in tys {
+      if j != i && u >= 0 && u < T.tys.length { others.push(u) }
+    }
+    out.push(freshLitAt(parenPeelIx(arms[i]), t, others, false, false))
+  }
+  return out
+}
+
+// The type of value node `ix` (typed `t`) delivered at destination `dst`, each number literal in a
+// fresh literal at its width where `dst`'s part holds a type parameter (E13.2: each arm of a join
+// is delivered at the destination on its own).
+export function valueAtDstTy(ix: i32, t: i32, dst: i32): i32 {
+  if t < 0 || dst < 0 || dst >= T.tys.length || !tyHasTyVar(dst) { return t }
+  return freshLitAt(parenPeelIx(ix), t, [dst], false, false)
+}
+
+// The type of value node `ix` (typed `t`) beside the other arms' parts `cps` at its path: a number
+// literal at a part that is a type parameter takes its width there (`HD_LITW`), or, as a record
+// field the join merges, its join with it (`HD_LITJ`); a list or record literal is rebuilt from
+// its parts; any other node is `t`.
+function freshLitAt(
+  ix: i32,
+  t: i32,
+  cps: i32[],
+  inField: boolean,
+  inElem: boolean,
+): i32 {
+  if ix < 0 || ix >= P.nodes.length || cps.length == 0 { return t }
+  const n = nodeAt(ix)
+  if n is NumLit || n is Unary {
+    for cp in cps {
+      if tyAt(cp) is TyVar {
+        const w = if inField { fieldLitJoin(cp, ix, t) } else { numLitDstHole(ix, cp) }
+        if w >= 0 {
+          if stampsStand() { nodeTySet(ix, w) }
+          return w
+        }
+      }
+    }
+    return t
+  }
+  // A typed number in a list literal is built at the part where T2.6 converts it (`conv`).
+  if inElem && t >= 0 && t < T.tys.length {
+    for cp in cps {
+      if tyAt(cp) is TyVar {
+        const cv = numValConvHole(ix, t, cp)
+        if cv >= 0 { return cv }
+      }
+    }
+  }
+  const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { tyAt(0) }
+  if n is ArrayLit && tt is TyArray && n.arrElems.length > 0 {
+    const ecps: i32[] = []
+    for cp in cps {
+      const c = tyAt(cp)
+      if c is TyArray && c.aElem >= 0 && tyHasTyVar(c.aElem) {
+        ecps.push(c.aElem)
+      }
+    }
+    if ecps.length == 0 { return t }
+    let ej = -1
+    for el in n.arrElems {
+      const et = freshLitAt(parenPeelIx(el), nodeTyIxOf(el), ecps, false, true)
+      ej = if ej < 0 { et } else { joinTys(ej, et) }
+    }
+    if ej < 0 || ej == tt.aElem { return t }
+    const r = mkArrayTy(ej)
+    if stampsStand() { nodeTySet(ix, r) }
+    return r
+  }
+  if n is ObjLit && tt is TyObj {
+    const names: string[] = []
+    const ftys: i32[] = []
+    let changed = false
+    for nm, k in tt.objFieldNames {
+      names.push(nm)
+      let ft = tt.objFieldTypes[k]
+      const fcps: i32[] = []
+      for cp in cps {
+        const c = tyAt(cp)
+        if c is TyObj {
+          const f = objFieldType(c, nm)
+          if f >= 0 && tyHasTyVar(f) { fcps.push(f) }
+        }
+      }
+      if fcps.length > 0 {
+        const fv = objLitFieldValue(n, nm)
+        if fv >= 0 {
+          const nt = freshLitAt(parenPeelIx(fv), ft, fcps, true, false)
+          if nt != ft {
+            ft = nt
+            changed = true
+          }
+        }
+      }
+      ftys.push(ft)
+    }
+    if !changed { return t }
+    return mkObjTy(names, ftys)
+  }
+  return t
+}
+
+// A record field literal `ix` (typed `t`) beside field type `p`, a type parameter: their join, which
+// each pin answers by T3.6: `HD_LITJ` over a hole, the literal's width `W` at a declared one, which
+// the field's join keeps apart from `p` (`p | W`).
+function fieldLitJoin(p: i32, ix: i32, t: i32): i32 {
+  const h = numLitJoinHole(p, ix, t)
+  return if h >= 0 { h } else { numLitDstHole(ix, p) }
+}
+
+// The value node of field `name` in record literal `n`, or -1.
+function objLitFieldValue(n: ObjLit, name: string): i32 {
+  for fx in n.objFields {
+    const f = nodeAt(fx)
+    if f is FieldInit && f.fiName == name { return f.fiValue }
+  }
+  return -1
+}

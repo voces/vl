@@ -142,21 +142,6 @@ import {
   dJoinTy,
   holeTpJoinLog,
   holeTpJoinTruncate,
-  tpIfFn,
-  tpIfJoin,
-  tpIfJoinAt,
-  tpIfNode,
-  tpIfOk,
-  tpIfOkAt,
-  tpIfOkAtUndo,
-  tpIfReCount,
-  tpIfReFn,
-  tpIfReNames,
-  tpIfReOwner,
-  tpIfReParams,
-  tpIfReStart,
-  tpIfReTys,
-  tpIfTruncate,
 } from "./check_tp_join"
 import { T } from "./check_types"
 import { lpValTyUndo } from "./check_null_holes"
@@ -178,8 +163,6 @@ const RB_PRINT = 1024
 const RB_HELD = 2048
 const RB_COAL_HOLE = 4096
 
-// `tpIf*` and `tpIfRe*`; the latter's `Names`/`Tys` are spans `tpIfReStart` indexes, not rows.
-const RB_TP_IF = 8192
 const RB_CALLEE_WRITE = 16384
 const RB_DJOIN = 32768
 const RB_HOLE_FLOW = 65536
@@ -212,14 +195,13 @@ const RB_CSTR = RB_ARG
 // The per-site sets.
 
 // `inferReturnsPrePass` keeps the inferred returns, which are what it is for: diagnostics, lint
-// notes, every constraint family, holes, dJoin, coalHole, tpIf and inferLet.
+// notes, every constraint family, holes, dJoin, coalHole and inferLet.
 export const RB_RETURNS = RB_DIAGS
   | RB_LINT
   | RB_CSTR
   | RB_HOLES
   | RB_DJOIN
   | RB_COAL_HOLE
-  | RB_TP_IF
   | RB_INFER_LET
 
 // `globalInitPrePass`: `RB_RETURNS` bar diagnostics, which it drops per initializer, and inferLet,
@@ -263,9 +245,6 @@ export const RB_ALL = RB_NODE_BANKS * 2 - 1
 // notes under a quiet run is kept today.
 export const RB_ELAB_PIN = RB_NODE_BANKS * 2
 
-// `tpIfRecheck` around its re-check: every constraint family, coalHole, tpIf and calleeWrite.
-export const RB_PINNED = RB_CSTR | RB_COAL_HOLE | RB_TP_IF | RB_CALLEE_WRITE
-
 // Every rollback-able table's length, by family; a family's mark is its keyed column's length, and
 // `undo` is the keyed maps' undo-log row (`check_map_undo`).
 export type CheckMark = {
@@ -286,8 +265,6 @@ export type CheckMark = {
   coalHole: i32,
   ihPend: i32,
   opPend: i32,
-  tpIf: i32,
-  tpIfRe: i32,
   calleeWrite: i32,
   written: i32,
   dJoin: i32,
@@ -337,8 +314,6 @@ export function checkMark(): CheckMark {
     coalHole: coalHoleTy.length,
     ihPend: ihPendNodes.length,
     opPend: opPendNodes.length,
-    tpIf: tpIfFn.length,
-    tpIfRe: tpIfReFn.length,
     calleeWrite: calleeWriteRow.length,
     written: writtenRowsLen(),
     dJoin: dJoinNode.length,
@@ -370,7 +345,7 @@ export function checkMark(): CheckMark {
   }
 }
 
-// Truncates each family in `set` back to its length in `m`; every site puts back `tpIfOkAt`.
+// Truncates each family in `set` back to its length in `m`.
 export function checkRollback(m: CheckMark, set: i32) {
   if (set & RB_TP_ENV) != 0 { tpEnvTruncate(m.tpEnv) }
   if (set & RB_HELD) != 0 {
@@ -411,7 +386,6 @@ export function checkRollback(m: CheckMark, set: i32) {
     ihPendTruncate(m.ihPend)
     opPendTruncate(m.opPend)
   }
-  if (set & RB_TP_IF) != 0 { tpIfTruncate(m.tpIf, m.tpIfRe, m.undo) }
   if (set & RB_CALLEE_WRITE) != 0 {
     calleeWriteTruncate(m.calleeWrite)
     writtenRowsTruncate(m.written)
@@ -446,7 +420,6 @@ export function checkRollback(m: CheckMark, set: i32) {
     optCallRetUndo(m.undo, m.nodes)
   }
   if (set & RB_ELAB_PIN) != 0 { elabPinRollback(m.elabPin) }
-  tpIfOkAtUndo(m.undo)
   undoClose()
   return 0
 }
@@ -454,9 +427,7 @@ export function checkRollback(m: CheckMark, set: i32) {
 const PRB_TABLES: string[] = [
   "T.diags", "argCstr", "nestCstr", "calleeWriteRow", "calleeWriteGot",
   "calleeWriteAt", "writtenRows", "isCstr", "retCstr", "letCstr", "bmCstr",
-  "memCstr", "ufcsCstr", "coalHoleTy", "coalHoleFn", "tpIfFn", "tpIfJoin",
-  "tpIfNode", "tpIfOk", "tpIfReFn", "tpIfReOwner", "tpIfReStart", "tpIfReCount",
-  "tpIfReNames", "tpIfReTys", "tpIfReParams", "binCstr", "printCstr",
+  "memCstr", "ufcsCstr", "coalHoleTy", "coalHoleFn", "binCstr", "printCstr",
   "arrDefCstr", "dJoinNode", "dJoinTy", "holeFlowSrc", "holeFlowDst",
   "holeShapeNames", "holeShapeTys", "holeArrayDemand", "ctnCstr",
   "holeMapNames", "holeMapTys", "holeAltNames", "holeAltTys", "holeAltPreN",
@@ -469,9 +440,8 @@ const PRB_TABLES: string[] = [
   "rcoalCode", "isvalLine", "isvalCol", "isvalEnd", "isvalTok", "isvalName",
   "isvalType", "isvalLit", "isvalMsg", "nlnDiag", "nlnMsg", "nlnText",
   "nlnDecl", "nlnUse", "nlnSlot", "nlnWant", "nlnAnn", "nlnLeaf", "nlnLeafTy",
-  "njFnStack", "cstrOwnerStack", "tpIfJoinAt", "tpIfOkAt", "dJoinRelayed",
-  "mintFactScope", "ihPendNodes", "opPendNodes", "ceHeldCall", "rtpOpenCallIx",
-  "rtpHeldUfcs", "rtpHeldRetCall",
+  "njFnStack", "cstrOwnerStack", "dJoinRelayed", "mintFactScope", "ihPendNodes",
+  "opPendNodes", "ceHeldCall", "rtpOpenCallIx", "rtpHeldUfcs", "rtpHeldRetCall",
 ]
 
 // The current length of each `PRB_TABLES` entry, in that order.
@@ -492,17 +462,6 @@ function prbLens(): i32[] {
     bndCount(BND_UFCS),
     coalHoleTy.length,
     coalHoleFn.length,
-    tpIfFn.length,
-    tpIfJoin.length,
-    tpIfNode.length,
-    tpIfOk.length,
-    tpIfReFn.length,
-    tpIfReOwner.length,
-    tpIfReStart.length,
-    tpIfReCount.length,
-    tpIfReNames.length,
-    tpIfReTys.length,
-    tpIfReParams.length,
     bndCount(BND_BIN),
     bndCount(BND_PRINT),
     bndCount(BND_ARRDEF),
@@ -570,8 +529,6 @@ function prbLens(): i32[] {
     nlnLeafTy.length,
     njFnStack.length,
     cstrOwnerStack.length,
-    tpIfJoinAt.length,
-    tpIfOkAt.length,
     dJoinRelayed.length,
     mintFactCount(),
     ihPendNodes.length,
