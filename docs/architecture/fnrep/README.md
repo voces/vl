@@ -24,7 +24,9 @@ lowered:
    element or map-value place, a capture and its cell, a global read or write. Each creation of a
    function value (a named function read as a value, a lambda, a closure) is recorded as a member
    entering a place. Both operands of a tag/closure conversion are places, so its two ends are one
-   class. Before the first unit is built, every row a declaration names is minted: a
+   class. A call the builder lowers as a direct call through a `let` or parameter binding records
+   that binding's variable (`RCall.caVia`), so it is a value call of the binding's class like any
+   other (`compiler/ir_fnrep.vl:directCall`). Before the first unit is built, every row a declaration names is minted: a
    frame's when it is laid out, every module cell's when the global section counts the cells,
    by reading its slot as it does again after the decision (`compiler/ir_build.vl:irCellDeclared`),
    so the walk records the IR the claim builds.
@@ -47,6 +49,15 @@ lowered:
    key in `$closure_k` ([`member-at-signature`](../proposals/member-at-signature.md)).
    A Tag arm passes its dispatching call's arguments: a copy of the call that takes arguments of
    its own re-makes its arms at them (`compiler/check_elab_cap.vl:fnTagCallCopy`).
+   Whether a member fits a call is one predicate (`compiler/ir_fnrep.vl:memberFitsAt`): the
+   member's type as a value (its instance's own signature, else its declaration's type in its
+   unit's frame) assignable to the call's type (its keyed signature, else its callee's type, where
+   either names the call's `$fnsig`; else its own signature). A Tag arm of a member with one unit that does not
+   fit is a trap stub, an `unreachable` arm, not an instance (`armUnitAt`); a Closure class stores
+   a conversion entry only where the member fits (`irFnrepConvNote`). The checker checks every
+   value reaching a callee against the callee's type, so a pair that does not fit was never
+   validated and no value of the member reaches the call; the class holds the member only because
+   unification joins places, not values.
    A generic instance's parameters and result read the decided storage by its slot and the
    parameter's position, and every other node its re-type writes by the node's source, not
    through a node's type, and a value call's dispatch is keyed by the call's source node. So an
@@ -82,6 +93,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     A binding's read is written at the frame of the unit whose code holds it: the units are
     `fnStmts` (instances and lambda clones included) and their nesting `fnParent`, so a read inside
     a function, a generic instance or a lambda takes its own slot (`compiler/ir_fnrep.vl:readsOf`).
+    The nodes it writes for a place are its node, its binding's annotation and reads, and each node
+    the loop-value rewrite made to carry a loop's value (the value `if`, its arms, the carrier and
+    its reads), which `compiler/emit_rewrite.vl:loopValueRewrite` records in
+    `compiler/fnrep_state.vl:lvValueOf` and `compiler/ir_fnrep.vl:retypeNodes` reads.
   - Legacy co-producers of the id leaf, removed by FNREP R4-5 with `fnTagged`:
     `compiler/check_elab_cap.vl:fnTagMarkSwap` writes each creation the walk saw that names its
     member, at the walked node: its member's id in a Tag class, none in a Closure class, so the
@@ -141,7 +156,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 
 - `compiler/ir_verify.vl:irVerifyFlips` (verifier rule 11): each dispatch over a decided Tag class
   tests every member but its final arm's, and each arm calls that member's unit at the call's
-  signature.
+  signature, or is a trap stub (`RDeadNever`) where the decision recorded one (`IR_STUB_UNIT`).
+  Why: a stub is sound only where the decision proved the pair unreached, so the rule checks the
+  built arm against the recorded unit rather than admitting any `unreachable` arm; the shadow's
+  `stub-arms=` counts them, and every program that builds one must run to its pinned output.
 - After the rebuild, every call site's expected type must equal its callee's, or the build fails
   as an internal compiler error. `tests/vl/fnrep_flip_verify.test.vl` injects faults that the rule
   and this assert must refuse.
@@ -155,7 +173,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 
 ## Prevents by construction
 
-Two places a function value moves between disagreeing on its storage.
+Two places a function value moves between disagreeing on its storage. A dispatch arm, an
+instance demand or a parameter join made for a (member, call) pair no value of the member reaches:
+a pair that does not fit is a trap stub, and joins nothing.
 
 ## Status and gaps
 
@@ -217,10 +237,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A class with any place in a list element, map value or captured cell is held.
 - An annotation's rows are minted once, before the decision; a re-type of the annotation does not
   mint them again; removed by FNREP R2.
-- A class with a generic instance's parameter not of one closed function type (a record-typed,
-  open or bundle parameter), a result of no function type or reached by a value call, or a value
+- A class with a generic instance's parameter not of one function type (a record-typed or bundle
+  parameter), a result of no function type or reached by a value call, or a value
   place with no node there, is held (`held-keyed`): the instance builds from mono's clone, and the
-  tables serve only its closed function-typed parameters, its directly called result, and the
+  tables serve only its function-typed parameters, its directly called result, and the
   nodes its re-type writes. Removed by FNREP R2 (the parameter step). Two classes that re-type one
   node, by (unit, source) in a keyed unit and by node id elsewhere, are both held
   (`held-shared-node`), the target behaviour while a decided-node entry has one class; so are two
@@ -251,14 +271,14 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/wasmEmit.vl:emitFnCloDispatch`, `emitTagSetAt`'s fallback to the check's call sets,
   `emitTagParamHolds`, `compiler/emit_classify.vl`'s direct `nodeTyIxOf` reads) read the decision
   in an unkeyed frame only through the column write. Removed by FNREP R4-5 with the column write.
-- A loop or labelled block's value is handed out through a carrier, or an own-value `if`, that the
-  loop-value rewrite typed at today's storage (`compiler/emit_rewrite.vl`); a class one of whose
-  values leaves one is held (`held-loop-value`). Removed when the rewrite types the carrier from
-  the decision (FNREP R4-3a).
 - A unit's nesting is `fnParent`, its capture frame, which is -1 for a `.map` or `.filter` callback
   clone and a `$cb` specialisation wherever its code sits; a function's local read inside one is
   written at its source lambda's frame, not the clone's slot, and `readersCheck` sees only the
-  reads collected.
+  reads collected. Removed when `readsUnder` nests a clone by its template's slot
+  (`monoLamTplSlotNote`).
+- A class with a re-typed node not of one function type (a nullable binding, a loop value that can
+  run out) is held (`held-shape`): `elabFnSetTyMint` re-types only a function type. Removed when
+  the re-type maps through a union's function arm.
 - A unit the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.
@@ -268,7 +288,13 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   call. Removed by FNREP R4-2c.
 - A class with a member that has no instance at one of its call signatures is held, because
   instances are not yet demanded for the class's signatures.
-- No trap stub exists for a member and signature pair the checker never validated.
+- A devirtualized call through a binding the builder keeps no variable for records no value call
+  (the shadow counts it as unkeyed); nothing checks that such a binding holds one creation.
+- A trap stub exists only for a Tag arm of a one-unit member; a member with several instances that
+  has none at a call holds the class. `compiler/ir_fnrep.vl:instOf` still answers a closure whose
+  own signature is not the call's by sealed sameness (its `-6`, which holds the class), a second
+  decider beside `memberFitsAt`; removed by FNREP R4-1a, when a value call's reach and result are
+  its callee's class and `instOf` reads `memberFitsAt`.
 - Legacy: the elaboration keeps place classes of its own, a co-producer of this walk's
   (`compiler/emit_elab.vl:eplEdgeAt`, `eplUnion`; read by inst through `eplValueTy` and
   `EPL.boundSrc`), which decides the signature a held member is instanced and created at; removed
