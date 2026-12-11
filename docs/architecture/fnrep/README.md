@@ -467,6 +467,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/emit_mono.vl:monoMakerTwin`, behind the check's maker row,
   `compiler/check_elab_cap.vl:elabMakerRowNote`). FNREP R3-3b removes it for a lambda; the
   rest have no step yet.
+- A maker's call delivered at a closed result banks a wide row per result
+  (`compiler/check_assignable.vl`'s maker-call and relay loops), so the call is built at a twin of
+  the maker even where the maker returns declared functions only, and a value read of the maker
+  at that result takes that twin, not the conversion. Unscheduled.
 - The table's thunks are collected before any thunk body is built, so a converting thunk's
   members are taken from `compiler/ir_build.vl:thunkConvertedMembers`, which `buildThunk` decides
   from, not from the marks its lowering makes (`thunkMembersTaken`). A conversion thunk
