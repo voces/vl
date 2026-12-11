@@ -739,8 +739,8 @@ that PR's branch only.
   `acValueElems`, `acPrimHeld` and the binding keying of `acPlace`; the PerCaller/PerCallerLoop
   split (`arrowComposedPerCallerLoop`).
 - Left as gaps (fnrep page): the check's arms for a hole function member (`ftFactArmsAtCheck`,
-  R3-5), the misfit decline (`ftDeliveryMisfits`, R3-5) and the completeness rule's spellings
-  (`ftMintComplete`, R3-4).
+  R3-5), the misfit decline (`ftDeliveryMisfits`, R3-5), the completeness rule's spellings
+  (`ftMintComplete`, R3-4), and the map value slot's second-signature term (`acElemSig`, R4-5).
 - Acceptance: D19200 (`r.f.g`), D19201 (`for f in m.values()`), D19202 (`let g = r.f`), D19203
   (`const s = r; s.f`); D18007, D18122 and `fn-param-{index,set}-into-map-param-one-call-two-sigs`
   keep running.

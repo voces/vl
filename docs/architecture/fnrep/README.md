@@ -128,9 +128,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     signature. Every container-typed move unifies its ends, and a container value with no class
     makes its destination lost, never fresh; function values flow along the writes by inclusion.
     A place is caller-rooted when every value reaching it comes from a hole parameter's slot, or a
-    hole parameter the seed rule follows into it (`acRootedBuild`); one rooted through a map
-    value slot is decided per caller only at a second signature, since one closure signature
-    serves a single one and a map's values convert only whole.
+    hole parameter the seed rule follows into it (`acRootedBuild`).
 - **Readers** (consume it):
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain, and through
     `compiler/ir_build.vl:thunkConvertedMembers` the table's thunk collection.
@@ -291,6 +289,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   parameter, a `const`, a `let` (any, on the composed facts), a `for` variable, and a parameter
   returned past the set, whose calls the composition does not follow back. Removed by FNREP R3-4,
   when the composed facts follow a returned value and the rule is the open mark alone.
+- A place rooted through a map value slot is decided per caller only at a second signature
+  (`compiler/arrow_compose.vl:acCallerRooted`, `acElemSig`), because the IR has no map-to-map
+  conversion for a caller's map whose values a decision re-types. Removed by FNREP R4-5, when the
+  container re-type converts a map's values per value.
 - The composition's per-instance join (`compiler/arrow_compose.vl:acHeldJoin`) is a co-producer of
   the member sets place-sig computes (`compiler/check_place_sig.vl:psBuild`): its instances are
   keyed by the elaboration's routine (`elabCanon`), place-sig's by INST's
