@@ -815,7 +815,9 @@ decision decides at 0).
   nothing, and deleted `held-result-call` (`resultsAgree`).
 - The maker half's hold is deleted: a declared function a maker's instance returns, read where its
   class is decided at a tag, is that id (`fnTagLeafEmitted` reads `fnTagLeafDecided`), and a module
-  cell takes a function name through `deliverAt`'s conversion. The `fnTagRet` channel below remains.
+  cell takes a function name through `deliverAt`'s conversion. `held-result-maker` stays for a class
+  holding a lambda the maker makes (D18430's shape), until R3-3b reads such a member's leaf per
+  instance. The `fnTagRet` channel below remains.
 - Deletes, the maker half: `held-result-maker`, the `fnTagRet` channel (`fnTagRetMark`, and
   `fnTagRetIsTagged`'s four readers: `emit_mono.vl` twice, `check_elab_cap.vl:elabMakerOpen`, and
   `emit_classify.vl:fnReturnsClosure` behind `fnrepResultTagged`).

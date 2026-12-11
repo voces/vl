@@ -454,6 +454,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   classes decided before it, so one whose calls go through a Tag class decided later is held.
   Removed by FNREP R4-1b (rest): an entry that carries the frame its members capture in, and the
   loop's conversion.
+- A class holding a maker's result and a lambda the maker makes is held (`held-result-maker`): no
+  leaf is read per instance for a member made in an instance body. Removed by FNREP R3-3b.
 - Legacy: mono builds a maker's instances at its result before the decision (the `fnTagRet`
   channel: `fnTagRetMark`, and `fnTagRetIsTagged`'s readers in `compiler/emit_mono.vl`,
   `compiler/check_elab_cap.vl:elabMakerOpen` and `compiler/emit_classify.vl:fnReturnsClosure`), and
