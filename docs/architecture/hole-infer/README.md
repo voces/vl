@@ -240,7 +240,7 @@ still answer part of a hole's type.
   method argument (a hole callee's built-in method of a pinned receiver keeps its literal's own type
   through the receiver arm of `compiler/check_relate_core.vl:paramCalleePinned`; removed when a
   built-in method's parameter resolves through `memberCallRetAt`), an intrinsic's argument
-  (`max(x, 1)`), a list or record literal holding a nested one at a deferred join (its nested parts keep the template's own element join, which the open stamp at the join's hole would split from the parts' widths, `compiler/check_fit_rules.vl:ctxTyStamp`), a value `if` arm bound to an un-annotated local before it is returned, a radix tree past `i32` delivered to a
+  (`max(x, 1)`), a list or record literal holding a nested one, or a join ending in one, at a deferred join (its nested parts keep the template's own element join, which the open stamp at the join's hole would split from the parts' widths, `compiler/check_fit_rules.vl:ctxTyStamp`), a value `if` arm bound to an un-annotated local before it is returned, a radix tree past `i32` delivered to a
   destination, a literal tree whose shift count is typed a hole, a literal tree in a lambda's own
   body (removed by INST I3 with the lambda's key), a literal in
   a nested lambda beside an enclosing lambda's parameter, a literal beside the parameter of a lambda
