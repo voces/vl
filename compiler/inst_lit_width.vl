@@ -3,61 +3,18 @@
 // (`elabLitWidthBank`). Installed into the checker's adoption write and the elaboration's bank
 // (`elabLitBankHook`). Design: docs/architecture/inst/README.md.
 
-import { Call, FuncDecl, Ident, NumLit, P, nodeAt } from "./ast"
+import { NumLit, P, nodeAt } from "./ast"
 import { elabLitBankHookSet, elabTyClosed } from "./check_elab_cap"
-import { tyHoldsLitWidth } from "./check_hole_pins"
+import { hdBase, tyLitWidthRows } from "./check_hole_pins"
 import { numLitDstTy } from "./check_num_lits"
-import { parenPeelIx } from "./check_places"
-import {
-  CW_UP_ARG,
-  CW_UP_CALLEE,
-  CW_UP_LETINIT,
-  CW_UP_NONE,
-  CW_UP_RET,
-  cwIxUp,
-  cwIxUpKind,
-} from "./check_write_scan"
-import { elabCallKeyAt, elabTplTyAtIn, elabTplTyOf } from "./emit_elab"
-import { identDeclOf } from "./symbols"
+import { elabSubstOpen, elabTplTyAtIn, elabTplTyOf } from "./emit_elab"
 import { tyHasTyVar } from "./tyquery"
-import { tyJoinMark } from "./check_types"
+import { tyHasInferHole, tyJoinMark } from "./check_types"
 
 // Installs the bank into the checker's adoption write and the elaboration's bank; the driver
 // calls it before the elaboration runs.
 export function instLitWidthInstall() {
   return elabLitBankHookSet(elabLitWidthBank)
-}
-
-// The call literal `ix` is an argument of, through the values it is a part of (elements, fields,
-// arm tails, spreads, `??` operands), or -1 where it is none's.
-function elabLitArgCall(ix: i32): i32 {
-  let at = ix
-  let n = 0
-  while at >= 0 && at < cwIxUp.length && n < 64 {
-    const kd = cwIxUpKind[at]
-    if kd == CW_UP_ARG { return cwIxUp[at] }
-    if kd == CW_UP_NONE
-      || kd == CW_UP_LETINIT
-      || kd == CW_UP_RET
-      || kd == CW_UP_CALLEE {
-      return -1
-    }
-    at = cwIxUp[at]
-    n = n + 1
-  }
-  return -1
-}
-
-// Whether call `c` reaches, at key `k`, the instance of the declaration it names: a literal
-// argument's width is that callee's parameter's there. A call through a value (a set, a field, an
-// element) names none, and its literals keep the re-check's widths (D19249).
-function elabCallNamesReached(c: i32, k: i32): boolean {
-  const cn = nodeAt(c)
-  if !(cn is Call) { return false }
-  const cf = parenPeelIx(cn.callFn)
-  const cd = if cf >= 0 && nodeAt(cf) is Ident { identDeclOf(cf) } else { -1 }
-  if cd < 0 || !(nodeAt(cd) is FuncDecl) { return false }
-  return elabCallKeyAt(c, k) >= 0
 }
 
 // Node `ix`'s record at instance `k` where its template holds a literal's width (`HD_LITW`) or is
@@ -67,9 +24,16 @@ function elabCallNamesReached(c: i32, k: i32): boolean {
 export function elabLitWidthBank(ix: i32, k: i32): i32 {
   if ix < 0 || ix >= P.nodes.length { return -1 }
   const gen = elabTplTyOf(ix)
-  if gen < 0 || !(tyHoldsLitWidth(gen) || tyJoinMark(gen) > 0) { return -1 }
-  const c = elabLitArgCall(ix)
-  if c >= 0 && !elabCallNamesReached(c, k) { return -1 }
+  if gen < 0 { return -1 }
+  const joined = tyJoinMark(gen) > 0
+  const rows: i32[] = if tyHasInferHole(gen) { tyLitWidthRows(gen) } else { [] }
+  if rows.length == 0 && !joined { return -1 }
+  // The template decides a width only where its destination closes at the key: at an open one
+  // (a call through a value keyed at one member's own signature) it answers a default.
+  for r in rows {
+    const pin = elabSubstOpen(hdBase[r], k)
+    if pin < 0 || !elabTyClosed(pin) || tyHasTyVar(pin) { return -1 }
+  }
   const t = elabTplTyAtIn(ix, k)
   if t < 0 || !elabTyClosed(t) || tyHasTyVar(t) { return -1 }
   if nodeAt(ix) is NumLit && numLitDstTy(ix, t) < 0 { return -1 }

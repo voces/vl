@@ -1666,10 +1666,9 @@ function elabMakerCoverLift(m: i32) {
   return 0
 }
 
-// Whether maker `m` is instanced at its uses' results: none of its reads reaches its root, or
-// the root returns a tagged set's id, which no instance's walk retypes.
+// Whether maker `m` is instanced at its uses' results: none of its reads reaches its root.
 export function elabMakerOpen(m: i32): boolean {
-  return !(elabMakersBlocked.get(m) ?? false) || fnTagRetIsTagged(m)
+  return !(elabMakersBlocked.get(m) ?? false)
 }
 
 // Whether row names `ns` bind only maker `d`'s un-annotated parameters (`?f.i`) or type
@@ -4144,6 +4143,13 @@ let fnTagCallIxs: i32[] = []
 let fnTagCallSet: {[i32]: i32} = Map()
 let fnTagCallKey: {[i32]: string} = Map()
 let fnTagCallSplit: {[i32]: boolean} = Map()
+// Each maker whose value is converted at a closed result (`fnTagConvNote`): the maker, that
+// result, the declared functions it returns and the set its result carries, once per maker and
+// result. The conversion entry calls the maker and reads its result through the set, as a call does.
+let fnConvMaker: i32[] = []
+let fnConvRet: i32[] = []
+let fnConvMembers: i32[][] = []
+let fnTagConvSetIxs: i32[] = []
 let fnTagCallRs: {[i32]: i32[]} = Map()
 // By call node: the refusal a call whose members disagree owes when its set stays a closure.
 let fnTagCallMsg: {[i32]: string} = Map()
@@ -4152,8 +4158,6 @@ let fnTagCallMsgAt: {[i32]: i32} = Map()
 let fnTagLeaf: {[i32]: i32} = Map()
 // By leaf node of a tagged set's value: the set it is an id of.
 let fnTagLeafSet: {[i32]: i32} = Map()
-// By function declaration: one whose result is a tagged set's value.
-let fnTagRet: {[i32]: boolean} = Map()
 // By call node: a direct call of each member at the call's arguments, in set order. Kept across a
 // restart: each walk binds a kept list before its first use (`fnTagArmsBound`).
 let fnTagArms: {[i32]: i32[]} = Map()
@@ -4233,6 +4237,44 @@ export function fnTagCallThroughSet(ix: i32): boolean {
 
 // Every call `fnTagCallNote` recorded, in the order first seen.
 export function fnTagCalls(): i32[] { return fnTagCallIxs }
+
+// Notes maker `m`, returning generic functions `ms` and a result of set `st`, converted at
+// closed result `ret`. A quiet inference notes nothing, as `elabMakerRowNote` banks nothing.
+export function fnTagConvNote(m: i32, ret: i32, ms: i32[], st: i32) {
+  if (!elabCapLive() && inferQuiet) || m < 0 || !elabTyClosed(ret) { return 0 }
+  if fnTagConvHas(m, ret) { return 0 }
+  fnConvMaker.push(m)
+  fnConvRet.push(ret)
+  fnConvMembers.push(ms.slice(0, ms.length))
+  if st >= 0 && !i32ListHas(fnTagConvSetIxs, st) { fnTagConvSetIxs.push(st) }
+  return 0
+}
+
+// Whether maker `m` is noted converted at closed result `ret` (`fnTagConvNote`).
+export function fnTagConvHas(m: i32, ret: i32): boolean {
+  let i = 0
+  while i < fnConvMaker.length {
+    if fnConvMaker[i] == m && tySame(fnConvRet[i], ret) { return true }
+    i = i + 1
+  }
+  return false
+}
+
+// The sets the noted makers' results carry, in order (`fnTagConvNote`).
+export function fnTagConvSets(): i32[] { return fnTagConvSetIxs }
+
+// The noted maker conversions, one row each: the maker, the result, then the functions it returns.
+export function fnTagConvRows(): i32[][] {
+  const out: i32[][] = []
+  let i = 0
+  while i < fnConvMaker.length {
+    const row: i32[] = [fnConvMaker[i], fnConvRet[i]]
+    for m in fnConvMembers[i] { row.push(m) }
+    out.push(row)
+    i = i + 1
+  }
+  return out
+}
 
 // The set id call `ix` goes through, or -1.
 export function fnTagCallSetOf(ix: i32): i32 { return fnTagCallSet[ix] ?? -1 }
@@ -4845,6 +4887,10 @@ export function fnTyFactsReset() {
   fnTagUndecide()
   elabFnSetTy = Map()
   fnTagCallIxs = []
+  fnConvMaker = []
+  fnConvRet = []
+  fnConvMembers = []
+  fnTagConvSetIxs = []
   fnTagCallSet = Map()
   fnTagCallKey = Map()
   fnTagCallSplit = Map()
@@ -5764,21 +5810,6 @@ export function fnTagLeafSetOf(ix: i32): i32 {
   return leafAtSource(fnTagLeafSet, ix)
 }
 
-// Whether the leaf `fnTagLeafId` reads for `ix` is one the decision wrote at a creation it walked.
-export function fnTagLeafDecided(ix: i32): boolean {
-  let x = ix
-  let n = 0
-  while x >= 0 && n < 64 {
-    if (fnTagLeaf[x] ?? -1) >= 0 { return fnrepWalked(x) }
-    if fnrepWalked(x) { return false }
-    const sx = nodeSrcOf(x)
-    if (fnTagLeaf[sx] ?? -1) >= 0 { return fnrepWalked(sx) }
-    x = monoLamTplStep(x)
-    n = n + 1
-  }
-  return false
-}
-
 // Table `m` at node `ix`, else at the first source it copies (a node copy's source, or the lambda
 // template a mono clone copies), stopping at a creation the decision walked: that node's
 // entry, or its absence, is its own class's, never another instance's.
@@ -6022,17 +6053,6 @@ export function fnTagLeafJoin(ix: i32, d: i32, t: i32): boolean {
   return true
 }
 
-// Records that function declaration `d` returns a value of a tagged set.
-export function fnTagRetMark(d: i32) {
-  fnTagRet[d] = true
-  return 0
-}
-
-// Whether function declaration `d` returns the id of a tagged set's member.
-export function fnTagRetIsTagged(d: i32): boolean {
-  return fnTagRet[d] ?? false
-}
-
 // Records call `nc`, an instance's copy of tagged call `tpl` at set `s`, as dispatching between
 // `arms`; a set other than the one `tpl` is noted at is the instance's own, with no split.
 export function fnTagCallCopy(nc: i32, tpl: i32, s: i32, arms0: i32[]) {
@@ -6105,7 +6125,6 @@ export function fnTagUndecide() {
   fnTagged = Map()
   fnTagLeaf = Map()
   fnTagLeafSet = Map()
-  fnTagRet = Map()
   return 0
 }
 
@@ -6203,6 +6222,10 @@ export function elabCapReset() {
   fnSlotThrough = Map()
   fnSlotOpenHands = Map()
   fnTagCallIxs = []
+  fnConvMaker = []
+  fnConvRet = []
+  fnConvMembers = []
+  fnTagConvSetIxs = []
   fnTagCallSet = Map()
   fnTagCallKey = Map()
   fnTagCallSplit = Map()
@@ -6214,7 +6237,6 @@ export function elabCapReset() {
   mintReset()
   fnTagLeaf = Map()
   fnTagLeafSet = Map()
-  fnTagRet = Map()
   fnTagArms = Map()
   fnTagArmsMade = []
   fnTagArmTpl = Map()

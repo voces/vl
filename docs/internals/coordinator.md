@@ -9,7 +9,9 @@ Read those two and this page, then the lane table (below), before acting.
 - **The plan**: issue #11060 (the generalization steps, each with a box) and `ROADMAP.md`, which only
   the coordinator edits.
 - **The lane table**: a comment on #11060 headed `Lane table`, one row per lane (lane, session id,
-  open PRs, next step). Update it at every merge, lane start and lane end, so a successor inherits a
+  open PRs, next step), live lanes only: an ended lane's row is deleted, since its handoff comment
+  holds its record (the table had grown to 34 KB, every successor's first read; coordinator ruling,
+  2026-12-11). Update it at every merge, lane start and lane end, so a successor inherits a
   map instead of orphans. It also holds the routing table: one owner per item, so a finding
   goes to one lane. Why: two lanes fixed the same trap, and one was told to file a row another
   had filed (coordinator ruling, 2026-12-07). Find it with
@@ -47,9 +49,11 @@ Put the readings in the lane table's header so the next update shows the delta.
 
 ## Starting a lane
 
-- **A lane is one cloud session that owns one step or one PR family, and is short.** It ends after
-  its step's box is ticked or after 3 to 4 merged PRs (a mechanical lane 6 to 8), with a handoff comment on
-  #11060 (what landed, what is open, the next PR). No lane carries context across days.
+- **A lane is one cloud session that owns one #11060 box or one PR family.** It runs until the box
+  is ticked or its context nears about 800k tokens (`lane-brief.md`, "Lane life"), then posts a
+  handoff comment on #11060 (what landed, what is open, the next PR). Why: one box took up to 11
+  lanes in two days when lanes stopped at 3 to 4 PRs, and each restart re-read the same code
+  (coordinator ruling, 2026-12-11).
 - Create it with `create_session` on the personal `vl` environment, with
   `source_url: https://github.com/voces/vl` (without it the session has no checkout). Its setup script installs
   Deno, the npm tools, the prebuilt host (`scripts/fetch-host.sh`), the seed and the compiler. A
