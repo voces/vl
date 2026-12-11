@@ -125,15 +125,15 @@ define an instance.
 - **An unwritten collection argument keys its call's instance.** A call handing an un-annotated
   parameter a collection nothing writes, still open or closed only by the default, keys the
   callee's instance with an open-argument entry `~o.<i>` (`compiler/check_elab_cap.vl:openArgEntries`),
-  whatever callee the call resolves (a declared function, a nested one or a lambda, its hole named
-  by `paramHoleName`), at a root call and at an instance's call alike; an instance's call also forwards one its own key
+  whether the call names a declared function, a nested one or a lambda (its hole named by
+  `paramHoleName`, the one spelling), at a root call and at an instance's call alike; an instance's call also forwards one its own key
   holds (`elabForwardOpenEntries`). At an instance's call a frame allocation is read at the key's
   copy (`compiler/check_hole_links.vl:argOpenAt`), which is unwritten only where the default closed
   it; a key that binds no copy holds no open one. A write is any that reaches the row, a callee's
   replayed one included (`bmRule`). The key's open positions are derived from its names
-  (`openArgEntryPos`), their one source. Such an argument passes a test whose type names a
-  collection of its kind as itself or as a member (`Set<string> | null`), as the template's
-  unwritten collection does (`isOpenMemberOf`).
+  (`openArgEntryPos`), their one source. The template's unwritten collection passes a test
+  that names its kind as a member (`Set<string> | null`, `isOpenMemberOf`), and so does a keyed
+  map or Set argument.
 - **An instance's calls are keyed by their own check at the key.** A call's row at key `k` is
   the call check's at `k`. The units run in a body scope of their own, over the declaration's
   parameters at `k`, so the flow in force at a read is the units' own. A name read of a binding an
@@ -1266,12 +1266,21 @@ instance's (legacy below); its open work list is
   over every call's class, or one representation per class.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the
   substitution shadow reports where it fails.
-- An unwritten collection inside a list an instance tests (`[Set()]` tested `is Set<string>[]`,
-  D19231) keys the instance, but the test reads only the list's own slot; and a vacuous pass's
-  narrowed read, of a bare `Set()` too, is stored at the tested type in the then arm. Removed by one vacuous-fit rule over
-  the operand at any depth and a narrowed read held at its own row.
-- A hole callee nested in a generic declaration is keyed open at its call, but its own `is` test
-  is answered as written. Removed by answering a nested declaration's tests at its own key.
+- An instance's `is` test reads a keyed unwritten argument only at the parameter's own slot. An
+  unwritten collection inside a list it tests (`[Set()]` tested `is Set<string>[]`) is refused at
+  emit. A keyed list, or a keyed union, tested by a union type (`f([])` with `x is string[] | null`)
+  answers as written. Removed by one vacuous-fit rule over the operand at any depth, read by every
+  list arm.
+- A vacuous pass's narrowed read is stored at the tested type in the then arm. Over a bare `Set()`
+  that builds an invalid module (`if x is Set<string> { const y = x }`). Over `[]` it is an
+  internal error, and under a union test (`x is Set<string> | null`) a read of it is refused at
+  emit. Removed by deciding one storage for a vacuous pass's narrowed read.
+- A hole callee nested in an un-annotated or generic declaration is keyed open at its call. Its own
+  `is` test still answers as written for a nested function, and is refused at emit for a lambda.
+  Removed by answering a nested declaration's tests at its own key.
+- A callee that only a parameter names (`function apply(k, v) { k(v) }`) resolves to no declaration,
+  so its call keys no open entry. Removed by keying the declarations the parameter's function set
+  holds.
 
 ## Detail
 
