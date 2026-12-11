@@ -310,8 +310,11 @@ diagnostics, reported under the gate its re-check's are.
     (`litTreeAdoptLeaf`'s re-check table), and it writes nothing while
     `adoptUnrecorded` holds: a quiet probe, or a pin's judge of a node every instance shares
     (`templateMute`, set by `compiler/check_assignable.vl:argCstrFitsAt`), which mutes the rep
-    stamps (`compiler/check_fit_rules.vl:repStamp`), the box stamps (`boxTyStampOne`), a list
-    literal's shape adoption (`litAdoptTyNote`) and adoption terms (`adoptEnterAt`) too. The
+    stamps (`compiler/check_fit_rules.vl:repStamp`), the box stamps (`boxTyStampOne`), the
+    destination stamp (`ctxTyStampOne`), a list literal's shape adoption (`litAdoptTyNote`) and
+    adoption terms (`adoptEnterAt`) too. The destination loses nothing: the template's own delivery
+    at a hole stamps a part at the hole's part (`litLeavesCtxAtHole`), which each instance reads as
+    a term, so a string literal there is an atom only at a pin that stores one. The
     shape loses nothing: a non-empty list delivered at a hole is stamped as the open hole
     (`compiler/check_fit_rules.vl:litLeavesCtxAtHole`), so each instance reads its own adoption
     term; nor does the box, which each instance folds from its own writes. A record literal is
