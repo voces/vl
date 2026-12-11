@@ -113,8 +113,8 @@ define an instance.
   function value's open signature) is no open binding there. That solve pins only the copies it
   minted, at its own quiet level. A container node the key or its chain allocates is read at that
   entry's copy by every reader (`elabTplTyAtIn`), so a call's argument is the key's copy, not the
-  literal's default. In the frame's unit check an empty `[]` is read at the copy; a `Map()` or
-  `Set()` is a call, which its unit checks. A call's allocation copy no write closed (still
+  literal's default, in the frame's unit check too: an empty `[]`, `Map()` or `Set()` the key
+  allocates is answered there at its copy. A call's allocation copy no write closed (still
   open, or closed by the unbound default) is a key's entry only where the key's own solve has no
   answer for that allocation, decided at the key's intake (`instKeyAllocs`). A
   literal holding such a container is read at each
@@ -126,8 +126,8 @@ define an instance.
   the call check's at `k`, with every read of a binding on `k`'s chain answered at its declaring
   frame's key (`elabTplTyAtIn`) without being walked, so no unit's row reads another unit's check
   or the body re-check (`compiler/inst_frame_keys.vl:instFrameCheck`). No answered read covers a
-  call: a place or allocation holding one is checked, and only the binding reads inside it are
-  answered (`instFrameReadOv`). The units partition the
+  call but an allocation's own: a place holding one is checked, and only the binding reads inside
+  it are answered (`instFrameReadOv`). The units partition the
   body: each statement, in order, through the body walk's own statement steps
   (`compiler/check_assignable.vl:bodyStmtsWalk`), and a flow fact a unit opens (N3.5) is released
   at the walk's end. A call in an arm
