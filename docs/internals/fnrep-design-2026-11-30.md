@@ -724,21 +724,28 @@ that PR's branch only.
 
 **R3-1c. The composition's producers read place classes.** After R3-1.
 - Mechanism: (1) the composition's join is a union-find of places per instance
-  (`place_class.vl:pcJoin`): a binding is a place, a field, element, map value or key is a slot of
-  its container's class at any depth, a `for` variable is its iterable's element slot, and a
-  container-typed alias (`const s = r`, `let s = r.f`) joins the two places, so aliases share
-  slots; function values flow into a class along the join's write edges as before. A call through
-  a value is caller-decided when its callee's class is a slot, at any depth, of a hole parameter's
-  class. (2) A hole function member's instance at a call through its set is keyed at that call's
-  binding, so the check builds that member's arm. (3) A delivery that holds a set at a closed
-  function type one member's result does not fit is refused where the delivery is checked, before
-  either decider runs. The completeness rule reads the composed open mark, not the callee's spelling.
+  (`place_class.vl:pcJoin`), started from a copy of the module's classes: a binding is a place;
+  a field, element, map value or key is a slot of its container's class at any depth; a `for`
+  variable is its iterable's element slot; a built-in's result is placed by its declared signature
+  (`builtinSigOf`), an unsigned one is lost. Every container-typed move (judged under the
+  instance's binding, through `| null`) unifies its two ends; a container value with no class makes
+  its destination lost, never fresh. All unions finish before the members fixpoint; function values
+  flow into a class root along the write edges by inclusion, so a binding may hold more than its
+  parameter seed. (2) Ownership is provenance, one bit in the same fixpoint: a place is
+  caller-rooted when every value reaching it comes from a hole parameter or a slot of one (a write
+  of another parameter's value counts only where the seed rule covers it); a call through a
+  caller-rooted callee is decided per caller. (3) A hole function member's instance at a call
+  through its set is keyed by the elaboration's own routine (`arrowKeyBinding`, `elabCanon`) at
+  that call's binding, so the check builds that member's arm. (4) A set is assignable to a closed
+  function type only if every member's result fits; the assignability check that takes the
+  delivery refuses it, before either decider runs. The completeness rule is the composed open mark
+  and the presence of a fact per call.
 - Deletes: `arrow_compose.vl:acKeyedRoot`, `acFieldSlot`, `acSlotBinding`, `acLoopIterOf` and the
   binding keying of `acFieldPlace`/`acElemPlace`; the PerCaller/PerCallerLoop split;
-  `check_fn_tag.vl:ftFactArmsAtCheck`, `ftDeliveryMisfits`, and `ftMintComplete`'s spelling
-  entries for a `for` variable and a composed `let`.
+  `check_fn_tag.vl:ftFactArmsAtCheck`, `ftDeliveryMisfits`, and `ftMintComplete`'s spelling walk.
 - Acceptance: D19200 (`r.f.g`), D19201 (`for f in m.values()`), D19202 (`let g = r.f`), D19203
-  (`const s = r; s.f`); D18007 keeps running.
+  (`const s = r; s.f`); D18007, D18122 and `fn-param-{index,set}-into-map-param-one-call-two-sigs`
+  keep running.
 
 **R3-2. A lambda's instance reads its encloser's join for a captured `const`.** **Now**, after R3-1.
 - Deletes: the handed no-fact retry in `check_fn_tag.vl`.
