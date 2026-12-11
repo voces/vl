@@ -403,7 +403,9 @@ diagnostics, reported under the gate its re-check's are.
     (`compiler/check_fit_rules.vl:noteHoleMapWrite`), and `bmRule`, at a key's allocation solve,
     pins the receiver's copy from the hole's demanded map (`holeMapOf`) under the solve's bindings;
     at a call's replay it records the closed demand as the row's callee write (`calleeWriteNote`),
-    which settles the row and its copies at that map, as a list's write settles it at its element.
+    which settles the row at that map, as a list's write settles it at its element; each call copy
+    of the allocation settles at the write its own minting call noted, where every such write agrees
+    (`compiler/check_narrow_flow.vl:calleeWritePinCopy`), whatever holds the copy.
     The row asks no fit of its own, and is re-recorded only while its destination stays a hole's
     slot, because a delivery's reverse pin closes the demand at that delivery's map. At every pin, a delivery
     (`holeMapDemandMet`) or a key's allocation solve, a hole receiver's map type is its demanded
@@ -826,9 +828,11 @@ instance's (legacy below); its open work list is
   (`ikGeneric`) while that frame's own maker fact is still unwritten, on the pass that decides
   it: a call in a maker's body is sited as a keyless frame's there. Removed when the siting reads
   the frame's allocations (`instAllocsOf`) rather than its fact.
-- The program's end pushes an allocation's default, or a list, map or set's callee write, onto
-  every copy (`defaultOpenHoles`, `calleeWritePin`) rather than asking whether each call solved it;
-  a root call's open binding is read at `elabHoleContainerClosed`'s default; and
+- The program's end pushes an allocation's default onto every copy no call's write settles
+  (`defaultOpenHoles`), and a list template's first callee write onto the template itself
+  (`calleeWritePin`), rather than asking whether each call solved it; a copy asks its minting
+  call's write (`calleeWritePinCopy`); a root call's open binding is read at
+  `elabHoleContainerClosed`'s default; and
   `flushUnfixedReads`, `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed
   when the end asks each call's copy and a root call's argument is read at its key.
 - `substLeavesOpen` tests "holds a named allocation" and "reaches an empty hole" over the whole
