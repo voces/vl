@@ -427,8 +427,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   channel: `fnTagRetMark`, and `fnTagRetIsTagged`'s readers in `compiler/emit_mono.vl`,
   `compiler/check_elab_cap.vl:elabMakerOpen` and `compiler/emit_classify.vl:fnReturnsClosure`), and
   `compiler/wasmEmit.vl:fnTagLeafEmitted` withholds the id from a read such an instance returns
-  (`monoTokenReturnedFe`) unless the decision decided its class. Removed by FNREP R4-1b's channel
-  half, which removes that withholding with it.
+  (`monoTokenReturnedFe`) unless the decision decided its class. "Decided" is read as a leaf at a
+  creation the decision walked (`fnTagLeafDecided`), which a held class's restored leaf also is.
+  Removed by FNREP R4-1b's channel half, which removes that withholding with it, and R4-5, which
+  keys the leaf by unit.
 - The table's thunks are collected before any thunk body is built, so a converting thunk's
   members are taken from `compiler/ir_build.vl:thunkConvertedMembers`, which `buildThunk` decides
   from, not from the marks its lowering makes (`thunkMembersTaken`). A conversion thunk
