@@ -402,6 +402,7 @@ import {
   irUntypedClosure,
   irVerify,
   irVerifyFlips,
+  movesAlike,
   numKindOf,
   u8sSame,
 } from "./ir_verify"
@@ -1564,6 +1565,13 @@ export function irHeaderKeep(fnPos: i32): boolean {
 let rebuildOn = false
 let rbSigs: i32[] = []
 let rbBefore: {[i32]: i32[]} = Map()
+let rbLost: i32[] = []
+
+// Notes slot `ci`, built from its header before the decision, as one whose header declines now.
+export function irRebuildLost(ci: i32) {
+  rbLost.push(ci)
+  return 0
+}
 
 // Unit `f`'s built signature: its result rep, then each parameter's.
 function unitSig(f: IrFn): i32[] {
@@ -1596,6 +1604,7 @@ export function irRebuildBegin(units: i32[]) {
   rebuildOn = true
   rbSigs = []
   rbBefore = Map()
+  rbLost = []
   for u in units {
     const k = preKept[u]
     if k != null { rbBefore[u] = unitSig(k) }
@@ -1616,14 +1625,23 @@ function rbNoteSigs(fnPos: i32, f: IrFn) {
   return 0
 }
 
-// Whether built signature `have` takes call signature `want`: the same result, and `want`'s
-// parameters as its last, after the environment and captures a call passes apart.
+// Whether built signature `have` takes call signature `want`, by the verifier's move relation
+// (`movesAlike`): its result into the call's, and `want`'s parameters into its last, after the
+// environment and captures a call passes apart.
 function sigEnds(have: i32[], want: i32[]): boolean {
-  if have.length < want.length || have[0] != want[0] { return false }
+  if have.length < want.length { return false }
+  const vt: {[i32]: u8[]} = Map()
+  for r in have {
+    if r >= 0 { vt[r] = refRepValtype(r) }
+  }
+  for r in want {
+    if r >= 0 { vt[r] = refRepValtype(r) }
+  }
+  if !movesAlike(have[0], want[0], vt) { return false }
   const off = have.length - want.length
   let i = 1
   while i < want.length {
-    if have[off + i] != want[i] { return false }
+    if !movesAlike(want[i], have[off + i], vt) { return false }
     i = i + 1
   }
   return true
@@ -1642,6 +1660,11 @@ function sigsSame(a: i32[], b: i32[]): boolean {
 // The assert's internal compiler error, or "" when every call agrees; `callers` by callee.
 export function irRebuildEnd(units: i32[], callers: {[i32]: i32[]}): string {
   rebuildOn = false
+  for ci in rbLost {
+    return "internal compiler error: after R2a's rebuild, the header of function "
+      + i32ToStr(ci)
+      + " declined where its prebuild kept it"
+  }
   let i = 0
   while i + 3 < rbSigs.length {
     const caller = rbSigs[i]

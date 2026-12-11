@@ -609,10 +609,18 @@ function kidAt(r: i32, i: i32): i32 {
 // they are one rep, the bottom ref meets a nullable reference, both store at one valtype, or `dst`
 // is a ref niche whose inner takes `src`.
 function moveFits(src: i32, dst: i32): boolean {
-  return src == dst
-    || repNullRefFits(src, dst)
-    || vfStoresAs(dst, src)
-    || vfNicheTakes(dst, src)
+  return movesAlike(src, dst, vf.irRepValtype)
+}
+
+// Rule 2's relation over valtype table `vt`: a unit's noted valtypes, or, between built units
+// (`ir_build.vl:irRebuildEnd`), each rep's own (`irRepValtypes`).
+export function movesAlike(src: i32, dst: i32, vt: {[i32]: u8[]}): boolean {
+  if src == dst || repNullRefFits(src, dst) { return true }
+  if valtypeFits(vt[dst] ?? [], vt[src] ?? []) { return true }
+  const n = repNodeAt(dst)
+  return n is RNullable
+    && n.rnDisc == 1
+    && (n.rnInner == src || valtypeFits(vt[n.rnInner] ?? [], vt[src] ?? []))
 }
 
 // The rep right-hand side `r` leaves, fixed by its operands, which its
@@ -3268,7 +3276,7 @@ function stmt(id: i32, prev: i32) {
       const g = irGlobalRepOf(vf, n.gsSym)
       if g < 0 { return fail(2, id, "writes a global with no recorded rep") }
       // A source that stores as the cell's valtype (`vfStoresAs`) needs no coercion, nor does a
-      // reference stored into its own ref niche (`vfNicheTakes`).
+      // reference stored into its own ref niche (`movesAlike`).
       if !moveFits(opRep(n.gsSrc), g) {
         return fail(2, id, "a global store needs a coercion")
       }
@@ -3941,15 +3949,6 @@ export function irUntypedClosure(ty: i32, rep: i32): boolean {
 // are stored at the same valtype, as the builder noted them (`irRepValtype`).
 function vfOpenTakes(ty: i32, rep: i32, v: i32): boolean {
   return irTyOpen(ty) && vfStoresAs(rep, v)
-}
-
-// Whether a ref-niche nullable `r` holds a value of rep `v` as it stands: its inner rep, or one
-// the builder noted stored at the inner's valtype.
-function vfNicheTakes(r: i32, v: i32): boolean {
-  const n = repNodeAt(r)
-  return n is RNullable
-    && n.rnDisc == 1
-    && (n.rnInner == v || vfStoresAs(n.rnInner, v))
 }
 
 // Whether rep `dst` takes nullable operand rep `src` read and made non-null `nn` times
