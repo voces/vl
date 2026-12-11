@@ -292,6 +292,12 @@ diagnostics, reported under the gate its re-check's are.
     (`compiler/check_assignable.vl:instFrameAllocsRebase`), for a named function read only as a
     callee (`compiler/check_write_scan.vl:ikCalledOnly`).
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
+  - `compiler/check_elab_cap.vl:adoptTyNote`: the one writer of a numeric literal's adopted width,
+    the column on the template's check and the instance's record on its re-check. Every width
+    writer in `compiler/check_num_adopt.vl` writes through it, and it writes nothing while
+    `adoptUnrecorded` holds: a quiet probe, or a pin's judge of a node every instance shares
+    (`templateMute`, set by `compiler/check_assignable.vl:argCstrFitsAt`), which mutes the rep
+    stamps (`compiler/check_fit_rules.vl:repStamp`) and adoption terms (`adoptEnterAt`) too.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
   - `compiler/check_elab_cap.vl:elabTestVerdictNote`: each test's verdict at the key, written by
     the `is` check and `compiler/check_shape_tpl.vl:checkShapeTest`; folded into the key's dead
@@ -1077,7 +1083,7 @@ instance's (legacy below); its open work list is
 - Legacy: other adoptions retype a node outside `litAdoptTyNote`: a numeric literal's width per
   instance (`compiler/check_elab_cap.vl:adoptTyNote`), a built literal
   (`compiler/check_fit_rules.vl:builtTyStamp`), and the column alone for a float or radix literal
-  join (`compiler/check_relate_core.vl:joinFloatLitTails`, `compiler/check_fit_rules.vl:radixLitAdoptWidth`)
+  join (`compiler/check_relate_core.vl:joinFloatLitTails`, `compiler/check_fit_rules.vl:radixLitAdoptWidth`, which a hole destination's instance never writes, D19192)
   and a `??` filling a hole (`compiler/check_relate_core.vl:fillCoalHoleNodes`,
   `compiler/check_relate_core.vl:fillJoinRebank`), and a function-value join, `??` or fresh lambda
   (`compiler/check_assignable.vl:fvaAdaptJoin`, `compiler/check_assignable.vl:fvaAdaptCoalesce`,
