@@ -372,7 +372,10 @@ diagnostics, reported under the gate its re-check's are.
     (`elabStorageVarsDeclared`) at the bound.
   - `compiler/check_inferred_return.vl:finishInferredReturn`: an inferred result read at `$E`'s
     bound (`compiler/check_rec_rows.vl:storageVarsDeclaredIn`), the one producer of the result;
-    `compiler/check_fn_decl.vl:fnDeclStorageTailsAdapt` delivers each tail naming `$E` to it.
+    `compiler/check_fn_decl.vl:fnDeclStorageTailsAdapt` delivers each tail naming `$E` to it. A
+    nested declaration's or lambda's re-check takes that closed result as written
+    (`compiler/check_fn_decl.vl:fnDeclStorageBoundRet`, read by `fnDeclRetMode`); the key's own
+    frame takes it from the template signature (`compiler/emit_elab.vl:elabOneAt`).
   - `compiler/check_assignable.vl:storageVarCstrsAtBound`: the bound's adjudication of the
     constraints the body records on `$E`; `storageHolderSlot`: a holder slot minted at the bound.
   - `compiler/check_assignable.vl:storePinTy`: an open slot's pin from a store (`storageHolderSlot`,
