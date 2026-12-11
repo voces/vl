@@ -43,7 +43,11 @@ of its holes.
    for one hole, its join at each pin (`HD_ARMJ` of one fact, read at its non-null face where the
    join bears `null`, `compiler/check_tp_join.vl:tyDeliveryHole`, the one resolver of a delivery's
    hole): a list or record literal delivered there has its parts delivered at that hole, so each
-   pin builds them at the join's own answer. Every reader reaches a derived hole's root by one walk over the kinds it crosses
+   pin builds them at the join's own answer. A hole argument (a receiver included, a union of holes
+   through its view) at a generic's structured parameter binds that parameter's variables to the
+   hole's parts (`HD_ELEM`, `HD_FLD`, through `null`; `compiler/check_relate_core.vl:bindGenWalk`),
+   so an argument at such a variable is delivered at the hole's part, as each pin of the hole gives
+   it. Every reader reaches a derived hole's root by one walk over the kinds it crosses
    (`compiler/check_hole_pins.vl:hdRootThrough`). A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
    the members that pin's test leaves. A union of inference holes (`_ | _`, an `if` over two
    parameters) reads as one hole that each pin answers as the union substituted
@@ -166,7 +170,8 @@ function sharing its encloser's name. An index read or store
 through a hole whose pin is indexed answering no type, or another type than the concrete index
 site at that receiver. A call through a hole read at two argument shapes, as a lambda forwarding its
 parameter to it is, typed at one result variable. A literal delivered at a destination derived from
-a parameter hole (a hole call's parameter, a `.push` argument on a hole receiver) built at
+a parameter hole (a hole call's parameter, a `.push` argument on a hole receiver, an argument at a generic's
+variable a hole argument's part binds) built at
 another width than the direct spelling builds it at each pin, or two calls whose
 shapes differ only by a width the callee's binding decides keyed apart. An operator's or `??`'s
 result over a number literal operand computed at a pin at another width than the literal takes
@@ -235,8 +240,15 @@ still answer part of a hole's type.
   default: a list element, a join whose tails are list or record literals at a hole destination
   (refused at check), a map
   `.set` or `.add` argument on a hole receiver (its key and value are no derived hole; pinned by
-  `holeMapDemandPinned`), a std `self` generic's argument on a hole receiver (`insert`, `fill`,
-  `indexOf`; the generic call at `T` decides it), a
+  `holeMapDemandPinned`), an argument at a generic's variable bound through an overloaded `self`
+  (`ovHoleCallTy`), a hole nested in a concrete argument (`[x].f(…)` at `self: T[][]`), a map
+  `self` or a `self` whose element is a union of arms, which `bindGenWalk`'s hole arm does not
+  walk, a hole argument after a closed argument already bound its variable (`both(0.1, xs)`), a
+  list literal at the first argument after a hole receiver's `self`, read at the receiver's
+  element (a nullable `self` builds an invalid module), and a free call's argument walk, which
+  takes no hole arm and rebinds a variable bound to a hole off the body's parameter at a later
+  closed argument (the open-binding rule: `insert(xs, 0, [1.5, 2])`, `pick(r.v, 0.1)`;
+  removed when `bgOpenBinding` reads the hole's root), a
   method argument (a hole callee's built-in method of a pinned receiver keeps its literal's own type
   through the receiver arm of `compiler/check_relate_core.vl:paramCalleePinned`; removed when a
   built-in method's parameter resolves through `memberCallRetAt`), an intrinsic's argument
