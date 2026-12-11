@@ -348,7 +348,7 @@ import {
   HD_RET,
   hdLinkSet,
   holePinHeld,
-  isArgJoinHole,
+  isLitArgJoin,
   tyArithMeetsParam,
   tyIsNonNullHoleRead,
   tyParamsApart,
@@ -438,6 +438,7 @@ import {
 import {
   HOLE_BIND_UNCALLED,
   assignable,
+  bgArgJoinsOf,
   bgArgSet,
   bgCallArgSet,
   bgWidenAskSet,
@@ -2384,9 +2385,10 @@ function callFtyCheckArg(
   // SUBSTITUTED expected type — a later disagreeing use errors here.
   bgCallArgSet(true)
   bgWidenAskSet(!argIsLitAggregate(args[i]), numLitArg(args[i]))
-  bgArgSet(args[i], params[i])
+  const argWas = bgArgSet(args[i])
   bindGenWalk(params[i], at, bNames, bTys)
-  bgArgSet(-1, -1)
+  argJoinsNow = bgArgJoinsOf()
+  bgArgSet(argWas)
   bgWidenAskSet(false, false)
   bgCallArgSet(false)
   bindParamUnionOwn(params, i, at, bNames, bTys)
@@ -2916,21 +2918,30 @@ function callFtyNoteArgCstr(
     let cpWho = ""
     if cfn is Ident { cpWho = cfn.identName }
     noteArgCstr(atCstr, expected, cpWho, ACF_COMP, args[i])
-  } else if isArgJoinHole(expected, args[i]) {
-    // The argument whose number binds beside a hole argument is asked at each pin's binding,
-    // which refuses it where neither holds the other (T9.6); a literal at its width there.
-    const lit = cexLitPeel(args[i])
-    const lw = if lit >= 0 { numLitDstHole(lit, expected) } else { -1 }
-    let jWho = ""
-    if cfn is Ident { jWho = cfn.identName }
-    noteArgCstr(
-      if lw >= 0 { lw } else { atCstr },
-      expected,
-      jWho,
-      ACF_PLAIN,
-      args[i],
-    )
   }
+  callArgJoinCstrs(cfn, args[i], atCstr, expected)
+}
+
+// The `HD_LITJ` bindings the argument binding now minted beside a hole argument (`bgArgJoinsOf`).
+let argJoinsNow: i32[] = []
+
+// Asks argument `arg` (typed `atCstr`, expected `expected`) at each pin's binding of the
+// variables it bound beside a hole argument, which refuses it where neither type holds the other
+// (T9.6): a literal argument at its width there, any other whole.
+function callArgJoinCstrs(cfn: Node, arg: i32, atCstr: i32, expected: i32) {
+  if argJoinsNow.length == 0 { return 0 }
+  let who = ""
+  if cfn is Ident { who = cfn.identName }
+  for d in argJoinsNow {
+    const l = if isLitArgJoin(d) { cexLitPeel(arg) } else { -1 }
+    const w = if l >= 0 { numLitDstHole(l, d) } else { -1 }
+    if w >= 0 {
+      noteArgCstr(w, d, who, ACF_PLAIN, arg)
+    } else {
+      noteArgCstr(atCstr, expected, who, ACF_PLAIN, arg)
+    }
+  }
+  return 0
 }
 
 // The demands a hole parameter's body made, asked of argument `i` of type `at`: its fields,

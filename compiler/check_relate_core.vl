@@ -301,6 +301,7 @@ import {
 } from "./check_hole_links"
 import { holeSetEarlyLamNote } from "./check_hole_rows"
 import {
+  ARGJ_LIT,
   HD_ARMJ,
   HD_BINOP,
   HD_COAL,
@@ -12276,12 +12277,13 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     const jlPin = substHoleTy(hdBase[row], bNames, bTys)
     if jlPin < 0 { return -1 }
     if tyIsHole(jlPin) { return rebaseHoleUnder(row, jlPin, bNames, bTys) }
-    if numLitArmAdopts(hdAlt[row], jlPin) { return jlPin }
-    // Two arguments at one type parameter bind at the wider of a lossless widening, else at the
-    // pin, where the later argument is refused (T9.6).
-    if hdField[row] == "arg" {
-      return if numWidens(jlPin, hdInner[row]) { hdInner[row] } else { jlPin }
+    // A later argument beside a hole argument at one type parameter binds it by T9.6: at its
+    // own type where the pin widens to it, else at the pin, where the argument is refused.
+    if hdField[row] != "" {
+      const al = hdField[row] == ARGJ_LIT
+      return if t96Widens(jlPin, hdInner[row], al) { hdInner[row] } else { jlPin }
     }
+    if numLitArmAdopts(hdAlt[row], jlPin) { return jlPin }
     return joinTys(jlPin, hdInner[row])
   }
   if kind == HD_OFLD {
@@ -12659,12 +12661,25 @@ export function bgWidenAskSet(on: boolean, lit: boolean) {
   return bgWidenLit = lit
 }
 
-// The argument node and parameter type of the call argument binding now, -1 outside one.
+// The argument node binding now, -1 outside one, and the `HD_LITJ` bindings it minted.
 let bgArgNode = -1
-let bgArgParam = -1
-export function bgArgSet(node: i32, param: i32) {
+let bgArgJoins: i32[] = []
+
+// Sets the argument node binding now; answers the one it replaces, for the caller to restore.
+export function bgArgSet(node: i32): i32 {
+  const was = bgArgNode
   bgArgNode = node
-  return bgArgParam = param
+  bgArgJoins = []
+  return was
+}
+
+// The `HD_LITJ` bindings the argument binding now minted (`bgKeyedHoleBind`).
+export function bgArgJoinsOf(): i32[] { return bgArgJoins }
+
+// Whether a type parameter bound at number `have` takes a later argument of number type `at` at
+// `at` (T9.6): a lossless widening, which a float literal beside an `f32` does not ask (D3541).
+export function t96Widens(have: i32, at: i32, lit: boolean): boolean {
+  return numWidens(have, at) && !(lit && primNameOf(have) == "f32")
 }
 
 export function bgWidenNameAt(i: i32): string { return bgWidenNames[i] }
@@ -12964,14 +12979,17 @@ function bgHoleArgOf(t: i32): i32 {
   return if tyIsHoleUnion(t) { tyHoleUnionView(t) } else { -1 }
 }
 
-// The binding of hole `have` beside the argument now binding the whole parameter `expIx` at
-// numeric `at`, where the body being checked keys the hole (`litHoleKeyed`): each pin answers it
-// by T9.6, as the annotated spelling binds the two. -1 otherwise.
-function bgKeyedHoleJoin(have: i32, expIx: i32, at: i32): i32 {
-  if bgArgNode < 0 || expIx != bgArgParam || !bgWidenAsk || !bgInferHole(have) {
-    return -1
-  }
-  return numArgJoinHole(have, bgArgNode, at)
+// The binding of hole `have`, which the body being checked keys at the argument now binding
+// (`litHoleKeyed`), beside that argument's number type `at` at one type parameter: `have` for a
+// literal aggregate, delivered at it, else their binding by T9.6 at each pin (`numArgJoinHole`),
+// read as the widen arm reads it (`t96Widens`). -1 otherwise.
+function bgKeyedHoleBind(have: i32, at: i32): i32 {
+  if bgArgNode < 0 || !bgInferHole(have) || !isNumericPrimTy(at) { return -1 }
+  if checkerForceFn(15, -1, bgArgNode, have) == 0 { return -1 }
+  if !bgWidenAsk { return have }
+  const j = numArgJoinHole(have, bgArgNode, at, bgWidenLit)
+  if j >= 0 { bgArgJoins.push(j) }
+  return j
 }
 
 // Whether binding `t` is open: an inference hole, or a type variable no enclosing body declares.
@@ -13024,13 +13042,15 @@ export function bindGenWalk(
       // (T9.6). Any other open hole an earlier argument bound (a call result's own parameter,
       // D16099), or a type variable no enclosing body declares (a phantom one an instance's
       // result kept, D17575), is no binding; the later type fixes it.
-      const vj = bgKeyedHoleJoin(have, expIx, atIx)
-      bgRebind(
-        bNames,
-        bTys,
-        e.tvName,
-        if vj >= 0 { vj } else { widenLitTy(atIx) },
-      )
+      const vj = bgKeyedHoleBind(have, atIx)
+      if vj != have {
+        bgRebind(
+          bNames,
+          bTys,
+          e.tvName,
+          if vj >= 0 { vj } else { widenLitTy(atIx) },
+        )
+      }
     } else if (
       bgCallArg
       && !inferQuiet
@@ -13055,8 +13075,7 @@ export function bindGenWalk(
     } else if (
       bgCallArg
       && bgWidenAsk
-      && (numWidens(have, atIx) || bgWidensDeclaredParam(have, atIx))
-      && !(bgWidenLit && primNameOf(have) == "f32")
+      && (t96Widens(have, atIx, bgWidenLit) || bgWidensDeclaredParam(have, atIx))
     ) {
       if bindOf(bgWidenNames, bgWidenTys, e.tvName) < 0 {
         bgWidenNames.push(e.tvName)
