@@ -12915,9 +12915,28 @@ function bgRebind(bNames: string[], bTys: i32[], name: string, t: i32) {
   return 0
 }
 
+// The hole an argument typed `t` is, read part by part where a structured parameter meets it: an
+// inference hole, or the one hole a union of them reads as (`tyHoleUnionView`); -1 for any other.
+function bgHoleArgOf(t: i32): i32 {
+  if bgInferHole(t) { return t }
+  return if tyIsHoleUnion(t) { tyHoleUnionView(t) } else { -1 }
+}
+
+// Part `field` (an element where "") of hole argument `h`, which a variable it binds holds closed:
+// each pin of `h` answers it, so no later argument's type rebinds it.
+function bgPartHole(kind: i32, field: string, h: i32): i32 {
+  const p = mkDerivedHole(kind, field, -1, -1, h)
+  if p >= 0 { bgPartHoles.set(p, true) }
+  return p
+}
+
+// The parts `bgPartHole` minted, by type.
+let bgPartHoles: Map<i32, boolean> = Map()
+
 // Whether `t` is an inference hole (a `?`-named variable), not a type parameter in scope.
 // Whether binding `t` is open: an inference hole, or a type variable no enclosing body declares.
 function bgOpenBinding(t: i32): boolean {
+  if bgPartHoles.has(t) { return false }
   if bgInferHole(t) { return true }
   if t < 0 || t >= T.tys.length { return false }
   const v = tyAt(t)
@@ -12938,38 +12957,6 @@ function bgWidensDeclaredParam(have: i32, atIx: i32): boolean {
     return false
   }
   return tyAt(have) is TyVar && tyParamOfInnermostBody(have)
-}
-
-// Binds each type variable structured parameter `expIx` holds, not yet bound, to the part of
-// inference hole `hole` it reads: an element at the hole's `HD_ELEM`, a field at its `HD_FLD`,
-// through `null`. So a later argument at that variable is delivered at the hole's part. 0.
-export function bindGenWalkHole(
-  expIx: i32,
-  hole: i32,
-  bNames: string[],
-  bTys: i32[],
-) {
-  if expIx < 0 || hole < 0 || !tyHasTyVar(expIx) { return 0 }
-  const e = tyAt(expIx)
-  if e is TyVar {
-    if bindOf(bNames, bTys, e.tvName) < 0 {
-      bNames.push(e.tvName)
-      bTys.push(hole)
-    }
-  } else if e is TyArray {
-    const eh = mkDerivedHole(HD_ELEM, "", -1, -1, hole)
-    if eh >= 0 { bindGenWalkHole(tyElemOf(e), eh, bNames, bTys) }
-  } else if e is TyNullable {
-    bindGenWalkHole(e.nInner, hole, bNames, bTys)
-  } else if e is TyObj {
-    let i = 0
-    while i < e.objFieldNames.length {
-      const fh = mkDerivedHole(HD_FLD, e.objFieldNames[i], -1, -1, hole)
-      if fh >= 0 { bindGenWalkHole(e.objFieldTypes[i], fh, bNames, bTys) }
-      i = i + 1
-    }
-  }
-  return 0
 }
 
 // Generic call-site binding, deep: walks an expected parameter type against the argument's
@@ -13051,14 +13038,29 @@ export function bindGenWalk(
   ) {
     // A union of parameters alone pairs by position, as the instance's pin does (D3643).
   } else if e is TyArray {
-    if a is TyArray { bindGenWalk(tyElemOf(e), tyElemOf(a), bNames, bTys) }
+    const ah = if a is TyArray || !tyHasTyVar(expIx) { -1 } else { bgHoleArgOf(atIx) }
+    if a is TyArray {
+      bindGenWalk(tyElemOf(e), tyElemOf(a), bNames, bTys)
+    } else if ah >= 0 {
+      // A hole argument's element is its `HD_ELEM`, which each pin answers.
+      const eh = bgPartHole(HD_ELEM, "", ah)
+      if eh >= 0 { bindGenWalk(tyElemOf(e), eh, bNames, bTys) }
+    }
   } else if e is TyNullable {
     if a is TyNullable { bindGenWalk(e.nInner, a.nInner, bNames, bTys) }
     else if atIx != TY_NULL { bindGenWalk(e.nInner, atIx, bNames, bTys) }
   } else if e is TyObj {
     // A record with no type variable binds nothing, and walking a diamond's shared fields
-    // pairwise would visit it once per path (D9331).
-    if a is TyObj && tyHasTyVar(expIx) {
+    // pairwise would visit it once per path (D9331). A hole argument's field is its `HD_FLD`.
+    const oh = if a is TyObj || !tyHasTyVar(expIx) { -1 } else { bgHoleArgOf(atIx) }
+    if oh >= 0 {
+      let fi = 0
+      while fi < e.objFieldNames.length {
+        const fh = bgPartHole(HD_FLD, e.objFieldNames[fi], oh)
+        if fh >= 0 { bindGenWalk(e.objFieldTypes[fi], fh, bNames, bTys) }
+        fi = fi + 1
+      }
+    } else if a is TyObj && tyHasTyVar(expIx) {
       const enames = e.objFieldNames
       const etys = e.objFieldTypes
       const anames = a.objFieldNames
@@ -15618,6 +15620,7 @@ export function checkRelateCoreStateReset() {
   asgTopRenames = -1
   asgTopVer = -1
   bgCallArg = false
+  bgPartHoles = Map()
   bgFull = false
   bgWidenAsk = false
   bgWidenLit = false
