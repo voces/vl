@@ -205,9 +205,8 @@ still answer part of a hole's type.
 - A literal's width is a derived hole only where the shared adoption writer
   (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`, and `litTreeHoleNote` beside
   an operand, which types every node of a literal tree as the tree's width at the pin, rule `tree`,
-  decided by `litTreePeerWidth` as the concrete operator decides it) meets a hole that derives, through
-  a member call's result minted with no argument arrow too
-  (`compiler/check_member_call.vl:checkMemberCallNode`; the receiver's pin answers it), from
+  decided by `litTreePeerWidth` as the concrete operator decides it) meets a hole that derives,
+  through any derivation, a call's result included, from
   a parameter of the body being checked, or of the lambda whose body holds the literal
   (`compiler/check_program.vl:litHoleKeyed`): an operator
   operand, a match pattern and a delivery that reaches the writer; beside a nullable hole the
