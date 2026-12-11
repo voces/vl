@@ -200,9 +200,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     parameter joins it once a call through a field of an `is`-narrowed width parameter has a
     dispatch over the field's decided storage, which `compiler/ir_build.vl:nonBuiltinMethodRhs`
     lacks), or that its instances call at two signatures (`arrowComposedTwoSigs`), whatever its
-    member count. An arm the check builds records its call row at the member's binding
-    (`compiler/check_member_binding.vl:ikMemberBinding`), the binding the composition keys the
-    member's instance at too. No delivery of the set may owe a misfit
+    member count. An arm the check builds records its call row at the member's binding where
+    that binding solves and closes as a key (`compiler/check_member_binding.vl:memberBindingAt`),
+    the one binding the composition keys the member's instance at too; a member it leaves unkeyed
+    marks its set open. No delivery of the set may owe a misfit
     refusal (a gap below). Any other set is left to the decision after the elaboration (see Status and gaps).
 
 ## Entry points
@@ -299,16 +300,17 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   hole at both, so the second call keys no instance.
 - A call row the composition cannot key (a hole parameter the row leaves unbound, an argument
   that does not close: `compiler/arrow_compose.vl:acEnqueue`) composes no instance and marks no set
-  open, so a set handed there is decided on the facts of the instances it did compose and
-  `arrowComposeVerify` refuses the elaboration's call as an internal error; removed by FNREP R4-4,
-  when the instance key carries no storage.
+  open, so a set handed there is decided on the facts of the instances it did compose; the
+  verifier holds the elaboration's call only where a mint route records it. Removed by FNREP
+  R4-4, when the instance key carries no storage.
 - A one-member set called at two signatures is decided at the check, so the legacy Bundle deciders
-  (§2.3 of the design), which re-derive a one-closure-per-signature record without reading the
-  decision, disagree with it where a maker or a hand-back returns the member
-  (`tests/cases/closures/maker-lambda-held-at-two-signatures.vl`,
-  `bundle-records-apart-only-in-their-closures-types.vl`, loud); removed by FNREP R2, when those
-  deciders read the decision. A tagged dispatch's result read at the type's storage
-  (`tests/cases/functions/global-function-value-called-above-declaration-runs.vl`, loud) goes at R4-5.
+  ([§2.3 of the design](../../internals/fnrep-design-2026-11-30.md)), which re-derive a
+  one-closure-per-signature record without reading the decision, disagree with it where a maker
+  returns the member (loud); removed by FNREP R2, when those deciders read the decision. Where a
+  hand-back returns it (`lap(f) { ...; return f }`), the composition does not follow the returned
+  parameter, so its facts lack the caller's calls (loud, at the verifier); removed by FNREP R3-4's
+  returned-value follow. A tagged dispatch's result read at the type's storage is loud too; it
+  goes at R4-5.
 - A set the composition cannot follow (a lost member, an argument with a pending part, a callee
   the binding types at no set, a member result its arguments leave open, a hole function handed as
   an argument, which each member instances apart) is left open and decided after the elaboration;
@@ -327,9 +329,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   last); removed by FNREP R4-4, when the instance key carries no storage.
 - The check builds no composed fact's arm for a hole function member
   (`compiler/check_fn_tag.vl:ftFactArmsAtCheck`): the decision after the elaboration builds it, so
-  such a set's tag and arms have two producers. An arm the check builds is not keyed at its call's
-  binding, so the member's instance is another call's. Removed by FNREP R3-5, which deletes that
-  decision and keys each arm's instance by the elaboration's routine.
+  such a set's tag and arms have two producers. An arm whose member's binding `memberBindingAt`
+  does not solve or close records no call row and is keyed by the elaboration (`elabArmKeyFrom`,
+  else the late round's walk). Removed by FNREP R3-5, which deletes that decision and keys each
+  arm's instance by the elaboration's routine.
 - A set a delivery owes a misfit refusal is left to the decision after the elaboration
   (`compiler/check_fn_tag.vl:ftDeliveryMisfits`), so that refusal, not the adapter's, stands: the
   refusal is raised only where the set stays untagged, and the late decision may tag it and accept

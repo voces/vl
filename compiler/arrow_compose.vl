@@ -31,7 +31,7 @@ import {
   nodeChildren,
 } from "./ast"
 import { handBackArgOf } from "./check_hand_back"
-import { ikMemberBinding } from "./check_member_binding"
+import { memberArgClosed, memberBindingAt } from "./check_member_binding"
 import { composeFwdNote, composeFwdsReset } from "./compose_fwds"
 import {
   T,
@@ -438,7 +438,7 @@ function acEnqueue(
       }
       i = i + 1
     }
-    if t == TY_NEVER || !acArgClosed(t) {
+    if t == TY_NEVER || !memberArgClosed(t) {
       acRejects = acRejects + 1
       return 0
     }
@@ -594,7 +594,7 @@ function acInstFacts(q: i32) {
         let runs = true
         let holeArg = false
         for a in args {
-          if !acArgClosed(a) { closed = false }
+          if !memberArgClosed(a) { closed = false }
           if a == TY_NEVER { runs = false }
           // A hole function handed as the argument is instanced per member at what each calls it
           // with, which no one fact of the call names: the set is open.
@@ -649,7 +649,10 @@ function acInstFacts(q: i32) {
         }
         // A call through the set instances each member at the call's arguments.
         if closed {
-          for m in fnTagMembers(st) { acMemberAt(m, args) }
+          for m in fnTagMembers(st) {
+            // A member no instance keys has calls no fact names: the set is open.
+            if acMemberAt(m, args) < 0 { arrowComposedOpenNote(st) }
+          }
         }
       }
     }
@@ -693,17 +696,10 @@ function acRsAt(s: i32, args: i32[]): i32[] {
   const rs: i32[] = []
   for m in fnTagMembers(s) {
     const r = acRetSet(m, memberRetQuiet(m, ft, [], [], false), ft)
-    if r < 0 || !acArgClosed(r) { return [] }
+    if r < 0 || !memberArgClosed(r) { return [] }
     rs.push(r)
   }
   return rs
-}
-
-// Whether argument type `a` is closed as a fact's key: a set's value is, though its members'
-// signatures read type variables; any other type reads none and has no pending part.
-function acArgClosed(a: i32): boolean {
-  if a < 0 || !arrowKeyClosed(a, []) { return false }
-  return tyHasTyVar(a) || elabTyClosed(a)
 }
 
 // The set a call through callee `x` dispatches on: `held`, what the join holds there, where `x`
@@ -2019,12 +2015,12 @@ function acSigStr(args: i32[], ret: i32): string {
   return out + "=>" + elabCanonStr(ret, [])
 }
 
-// Enqueues member `m` at argument types `args`, bound as an arm the check builds binds it
-// (`ikMemberBinding`); none where that binding does not solve.
-function acMemberAt(m: i32, args: i32[]) {
+// Enqueues member `m` at argument types `args`, at the binding an arm the check builds records
+// (`memberBindingAt`); -1 where none keys it.
+function acMemberAt(m: i32, args: i32[]): i32 {
   const rn: string[] = []
   const out: i32[] = []
-  if !ikMemberBinding(m, args, rn, out) { return 0 }
+  if !memberBindingAt(m, args, rn, out) { return 0 - 1 }
   return acAdd(m, rn, out)
 }
 
