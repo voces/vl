@@ -109,11 +109,12 @@ define an instance.
   instance's answer, as one holding a type variable is not (`tplTyAnswers`): it is read at the key.
 - **An instance's calls are keyed by their own check at the key.** A call's row at key `k` is
   the call check's at `k`, with every read of a binding on `k`'s chain answered at its declaring
-  frame's key (`elabTplTyAtIn`) without being walked; no unit reads another unit's check or the
-  body re-check (`compiler/inst_frame_keys.vl:instFrameCheck`). The units partition the body: each
-  statement, in order, in the flow the earlier units leave, so an operator's dispatch (`[]`, `[]=`)
-  is keyed as a call is. A call in an arm the key makes dead is checked too: the key's liveness is
-  banked after its units run.
+  frame's key (`elabTplTyAtIn`) without being walked, so no unit's row reads another unit's check
+  or the body re-check (`compiler/inst_frame_keys.vl:instFrameCheck`). The units partition the
+  body: each statement, in order, through the body walk's own statement steps
+  (`compiler/check_assignable.vl:bodyStmtsWalk`), so an operator's dispatch (`[]`, `[]=`) is keyed
+  as a call is, and a flow fact a unit opens (N3.5) is released at the walk's end. A call in an arm
+  the key makes dead is checked too: the key's liveness is banked after its units run.
 - **Liveness is each test's verdict at the key.** A test's own latest check at key `k` records
   whether it never holds, always holds, or may hold there (`compiler/check_elab_cap.vl:elabTestVerdictNote`).
   An arm is dead at `k` exactly where its condition, folded through `!`, `&&`, `||` and parentheses
@@ -877,9 +878,10 @@ instance's (legacy below); its open work list is
   a declared generic's default key is the program's as a hole function's is.
 - An instance's frame check (`instFrameCheck`) still leans on the body re-check, which runs before
   it in the same bracket. The units run in the checker state the re-check left (its pins and
-  adoptions). Diagnostics are the re-check's: a unit's read answered by its term at the key, where
+  adoptions) and in its scope, re-declaring its bindings there. Diagnostics are the re-check's: a unit's read answered by its term at the key, where
   that term is weaker than the flow in force or answers a field or element place whole, would
-  report what the program does not hold or miss what it does. The re-check's node records stay
+  report what the program does not hold or miss what it does, as would a unit at the default key of
+  a hole function no call instances. The re-check's node records stay
   the frame's record. Each of these is removed when the body re-check is deleted (INST BANK, final step).
   A test's verdict is the latest check's at the key, the re-check's or a unit's, which reads the
   operand without the flow in force: weaker, never wrong. Both the

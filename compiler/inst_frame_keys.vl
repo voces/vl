@@ -32,14 +32,8 @@ import {
   nodeChildren,
 } from "./ast"
 import { parenPeelIx } from "./check_places"
-import { T, TY_ERR, TY_NEVER, TyFunc, tyAt, tyHasHole } from "./check_types"
-import { assignableExpr } from "./check_assignable"
-import { isStmtNode } from "./check_bind_rows"
-import { seedExpected } from "./check_expected"
-import { bodyStmtEnter, bodyStmtLeave, bodyWalkOpen } from "./check_narrow_flow"
-import { neLeave } from "./check_narrow_ends"
-import { isBlockBody } from "./block_body"
-import { isVoidTy } from "./tyquery"
+import { T, TyFunc, tyAt, tyHasHole } from "./check_types"
+import { bodyStmtsWalk } from "./check_assignable"
 import { cwEnclosingFnOf, cwFrameOfDecl } from "./check_write_scan"
 import {
   ekDecl,
@@ -76,28 +70,14 @@ function instFrameCheck(k: i32, decl: i32): i32 {
     elabCbN.pop()
     elabCbT.pop()
   }
-  const units: i32[] = []
   const nd = T.diags.length
   // The walk's node records stay the frame's record (staged with it); the units key calls.
   const walk = elabCapTysAside()
-  const tailU = instFrameStmtUnits(decl, units)
-  // The units' flow facts are the frame's, closed with it as the walk's are.
-  const dn = nodeAt(decl)
-  const neMark = bodyWalkOpen(if dn is FuncDecl { dn.fnBody } else { -1 })
-  for u in units {
-    frameArgOv = Map()
-    instFrameCallsFresh(u)
-    instFrameReadOv(u, k, walk.ty)
-    frameArgOvOn = true
-    const tail = u == tailU
-    if tail { seedExpected(u, T.curRet) }
-    bodyStmtEnter(u)
-    const st = checkNodeHook(u)
-    bodyStmtLeave(u, decl)
-    if tail { assignableExpr(u, st, T.curRet) }
-    frameArgOvOn = false
-  }
-  neLeave(neMark)
+  instFrameK = k
+  instFrameWalkTy = walk.ty
+  bodyStmtsWalk(decl, instFrameUnitPre)
+  frameArgOvOn = false
+  instFrameWalkTy = Map()
   frameArgOv = Map()
   // The body walk at the key reports the frame's diagnostics (staged with it): the units key calls.
   while T.diags.length > nd { T.diags.pop() }
@@ -116,26 +96,19 @@ function instFrameCheck(k: i32, decl: i32): i32 {
   return 0
 }
 
-// The units of declaration `decl`'s body: each statement, in order. Returns the statement an
-// expression body delivers as its result, else -1.
-function instFrameStmtUnits(decl: i32, out: i32[]): i32 {
-  const dn = nodeAt(decl)
-  if !(dn is FuncDecl) || dn.fnBody < 0 { return -1 }
-  const body = nodeAt(dn.fnBody)
-  if !(body is Block) { return -1 }
-  for st in body.blkStmts { out.push(st) }
-  const want = T.curRet
-  const n = body.blkStmts.length
-  if n == 0
-    || isBlockBody(dn.fnBody)
-    || want < 0
-    || want == TY_ERR
-    || isVoidTy(want)
-    || want == TY_NEVER {
-    return -1
-  }
-  const last = body.blkStmts[n - 1]
-  return if nodeAt(last) is RetStmt || isStmtNode(last) { -1 } else { last }
+// The key and the walk's records the units are checked at (`instFrameCheck`).
+let instFrameK = -1
+let instFrameWalkTy: {[i32]: i32} = Map()
+
+// Opens unit `u`, a statement of the body: its reads of the bindings on the key's chain answered at
+// the key, its calls noted by its own check.
+function instFrameUnitPre(u: i32): i32 {
+  frameArgOvOn = false
+  frameArgOv = Map()
+  instFrameCallsFresh(u)
+  instFrameReadOv(u, instFrameK, instFrameWalkTy)
+  frameArgOvOn = true
+  return 0
 }
 
 // The unit's calls are noted by its own check: the body walk's callee notes are dropped (undone with
