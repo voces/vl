@@ -427,7 +427,11 @@ import { fnTagTyIsTagged } from "./check_fn_tag_facts"
 import { lbiNoDest } from "./check_num_lit_state"
 import { RB_CALL_REJOIN, checkMark, checkRollback } from "./check_rollback"
 import { cexLitPeel, floatIntrWidth, isFloatLitExpr } from "./check_num_lits"
-import { f32LitOperandAt, numLitDstHole } from "./check_num_adopt"
+import {
+  f32LitOperandAt,
+  numLitDstHole,
+  numLitHoleMintFn,
+} from "./check_num_adopt"
 import { arityWantText, ovPlainHint, paramNamesOfNodes } from "./check_overload"
 import {
   getSiteFnOf,
@@ -439,6 +443,7 @@ import {
   HOLE_BIND_UNCALLED,
   assignable,
   bgArgJoinsOf,
+  bgArgKeptHole,
   bgArgRestore,
   bgArgSet,
   bgCallArgSet,
@@ -2390,6 +2395,7 @@ function callFtyCheckArg(
   const argWas = bgArgSet(args[i])
   bindGenWalk(params[i], at, bNames, bTys)
   const argJoins = bgArgJoinsOf()
+  const argKept = bgArgKeptHole()
   bgArgRestore(argWas, joinsWas)
   bgWidenAskSet(false, false)
   bgCallArgSet(false)
@@ -2451,6 +2457,13 @@ function callFtyCheckArg(
   // caller can name yet, which `settleHeldPins` binds; it is delivered at its own type.
   const deliverAt = if held && tyHasTyVar(expected) { at } else { expected }
   callFtyArgAssign(n, params, args, i, at, deliverAt)
+  // A literal aggregate delivered at a body hole's binding is asked at each pin, its parts at
+  // their widths there.
+  if argKept && !inferQuiet {
+    let kWho = ""
+    if cfn is Ident { kWho = cfn.identName }
+    litPartCstrs(args[i], expected, kWho)
+  }
   return -1
 }
 
@@ -2947,6 +2960,51 @@ function callArgJoinCstrs(
     }
   }
   return 0
+}
+
+// Asks literal tree `ix` delivered at `dst` at each pin, part by part: a number literal at its
+// width there (`HD_LITW`, `dst`), a list or record literal's parts at the destination's element or
+// field, a hole's derived one (`HD_ELEM`, `HD_FLD`), any other part at its own type.
+function litPartCstrs(ix: i32, dst: i32, who: string) {
+  const at = cwPeel(ix)
+  if at < 0 || dst < 0 || !tyHasTyVar(dst) { return 0 }
+  const lit = cexLitPeel(at)
+  if lit >= 0 {
+    const w = numLitDstHole(lit, dst)
+    return noteArgCstr(
+      if w >= 0 { w } else { nodeTyOf(at) },
+      dst,
+      who,
+      ACF_PLAIN,
+      at,
+    )
+  }
+  const e = nodeAt(at)
+  const d = tyAt(dst)
+  if e is ArrayLit && (d is TyArray || d is TyVar) {
+    const eh = if d is TyArray { tyElemOf(d) } else { numLitHoleMintFn(12, -1, at, dst) }
+    if eh < 0 { return 0 }
+    for el in e.arrElems {
+      const sp = nodeAt(el)
+      if sp is Spread {
+        noteArgCstr(nodeTyOf(sp.spdArg), dst, who, ACF_PLAIN, el)
+      } else {
+        litPartCstrs(el, eh, who)
+      }
+    }
+    return 0
+  }
+  if e is ObjLit && (d is TyObj || d is TyVar) {
+    for fx in e.objFields {
+      const f = nodeAt(fx)
+      if f is FieldInit {
+        const fh = if d is TyObj { objFieldType(d, f.fiName) } else { numLitHoleMintFn(13, fx, at, dst) }
+        if fh >= 0 { litPartCstrs(f.fiValue, fh, who) }
+      }
+    }
+    return 0
+  }
+  return noteArgCstr(nodeTyOf(at), dst, who, ACF_PLAIN, at)
 }
 
 // The demands a hole parameter's body made, asked of argument `i` of type `at`: its fields,
