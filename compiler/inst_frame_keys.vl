@@ -39,9 +39,85 @@ import {
   elabTplTyAtIn,
   elabTplTyOf,
 } from "./emit_elab"
-import { instFrameCheckHook } from "./inst_call_reach_state"
+import { ifkRows, instFrameCheckHook } from "./inst_call_reach_state"
+import { psProbeCallee, psProbeReadMembers } from "./check_place_sig"
+import { elabCallKeys, elabKeyCalls } from "./emit_elab"
+import { fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
+import { i32ToStr } from "./ast"
 import { i32ListHas } from "./listutil"
 import { identDeclOf, nodeSrcOf } from "./symbols"
+
+
+function ifkInsts(k: i32, depth: i32): i32[] {
+  if k < 0 { return [0] }
+  const out: i32[] = []
+  if depth > 12 { return out }
+  for c in elabKeyCalls[k] ?? [] {
+    const ps = elabCallKeys[c] ?? []
+    let j = 0
+    while j + 1 < ps.length {
+      if ps[j + 1] == k {
+        for fi in ifkInsts(ps[j], depth + 1) {
+          for ci in psProbeCallee(c, fi) {
+            if !i32ListHas(out, ci) { out.push(ci) }
+          }
+        }
+      }
+      j = j + 2
+    }
+  }
+  return out
+}
+
+function ifkSorted(xs: i32[]): i32[] {
+  const out: i32[] = []
+  for x in xs {
+    let i = out.length
+    out.push(x)
+    while i > 0 && out[i - 1] > x {
+      out[i] = out[i - 1]
+      i = i - 1
+    }
+    out[i] = x
+  }
+  return out
+}
+
+function ifkStr(xs: i32[]): string {
+  let r = "{"
+  for x in xs { r = r + i32ToStr(x) + "," }
+  return r + "}"
+}
+
+function ifkProbeRead(x: i32, dk: i32, t0: i32, cap: i32) {
+  const ws = fnTagSetOfTy(cap)
+  const ks = fnTagSetOfTy(t0)
+  const walk = if ws >= 0 { ifkSorted(fnTagMembers(ws)) } else { [] }
+  const key = if ks >= 0 { ifkSorted(fnTagMembers(ks)) } else { [] }
+  const insts = ifkInsts(dk, 0)
+  let cls = ""
+  let so: i32[] = []
+  if insts.length == 0 { cls = "no-inst" } else {
+    so = psProbeReadMembers(x, insts)
+    if so.length == 1 && so[0] == 0 - 2 { cls = "no-read" } else {
+      const named: i32[] = []
+      let opq = false
+      for m in so { if m >= 0 { named.push(m) } else { opq = true } }
+      const eff: i32[] = []
+      for m in named { eff.push(m) }
+      if opq { for m in key { if !i32ListHas(eff, m) { eff.push(m) } } }
+      const e2 = ifkSorted(eff)
+      const same = ifkStr(e2) == ifkStr(walk)
+      let sub = true
+      for m in e2 { if !i32ListHas(walk, m) { sub = false } }
+      let sup = true
+      for m in walk { if !i32ListHas(e2, m) { sup = false } }
+      cls = (if opq { "opq+" } else { "" }) + (if same { "equal" } else if sub { "narrower" } else if sup { "wider" } else { "differs" })
+    }
+  }
+  ifkRows.push("ifk " + cls + " x" + i32ToStr(x) + " dk" + i32ToStr(dk) + " walk=" + ifkStr(walk) + " key=" + ifkStr(key) + " setof=" + ifkStr(so) + " insts=" + ifkStr(insts) + (if ws < 0 { " walk-noset" } else { "" }))
+  return 0
+}
 
 // Installs the frame's call check into the elaboration; the driver calls it before each run.
 export function instFrameKeysInstall() {
@@ -183,6 +259,7 @@ function instFrameReadOv(x: i32, k: i32, walkTy: {[i32]: i32}) {
     const cap = walkTy[x] ?? -1
     const fnv = t0 >= 0 && tyAt(t0) is TyFunc && cap >= 0
     const t = if fnv { cap } else { t0 }
+    if fnv { ifkProbeRead(x, dk, t0, cap) }
     if t >= 0 {
       frameArgOv[x] = t
       // A call through a field or element checks its object apart, so the object is answered too.

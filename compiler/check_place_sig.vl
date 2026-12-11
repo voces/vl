@@ -257,6 +257,39 @@ let psArmed = false
 // The control: every function walked once, at one instance, so a member `setOf` lacks there is a
 // move the walk missed, never an instance split.
 let psTemplate = false
+let psReadInst: i32[] = []
+let psVcNode: i32[] = []
+let psVcLastE = -1
+let psEdges: {[string]: i32[]} = Map()
+function psEdgeNote(e: i32, inst: i32, ci: i32) {
+  if e < 0 || psTemplate { return 0 }
+  const key = i32ToStr(e) + "|" + i32ToStr(inst)
+  const xs = psEdges[key] ?? []
+  if !psHasI(xs, ci) { xs.push(ci) }
+  psEdges[key] = xs
+  return 0
+}
+// Scratch probe: the instances call `e` made in instance `inst` reaches.
+export function psProbeCallee(e: i32, inst: i32): i32[] {
+  return psEdges[i32ToStr(e) + "|" + i32ToStr(inst)] ?? []
+}
+// Scratch probe: the members of the places read `x` reads in any of `insts`; [-2] where none.
+export function psProbeReadMembers(x: i32, insts: i32[]): i32[] {
+  const out: i32[] = []
+  let any = false
+  let i = 0
+  while i < psReadIx.length {
+    if psReadIx[i] == x && psHasI(insts, psReadInst[i]) {
+      any = true
+      for m in setOf(psReadPlace[i]) {
+        if !psHasI(out, m) { out.push(m) }
+      }
+    }
+    i = i + 1
+  }
+  if !any { return [0 - 2] }
+  return psSorted(out)
+}
 
 function psKey(tag: i32, node: i32, inst: i32): i64 {
   return ((tag as i64) * 8388608 + (node as i64)) * 2097152 + (inst as i64)
@@ -668,6 +701,7 @@ function psVal(e: i32, inst: i32, cur: i32): i32 {
   if p >= 0 && (n is Ident || n is Member || n is OptMember || n is Index) {
     psReadIx.push(e)
     psReadPlace.push(p)
+    psReadInst.push(inst)
   }
   return p
 }
@@ -1073,6 +1107,7 @@ function psCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   const raw: i32[] = []
   for a in cn.callArgs { raw.push(nodeTyIxOf(parenPeelIx(a))) }
   const fnTy = nonNullTy(nodeTyIxOf(parenPeelIx(cn.callFn)))
+  psVcLastE = e
   return psValueCall(p, args, psPlace(PS_VAL, e, inst), inst, fnTy, raw)
 }
 
@@ -1093,6 +1128,8 @@ function psValueCall(
   psVcRaw.push(raw)
   psVcRes.push(res)
   psVcInst.push(inst)
+  psVcNode.push(psVcLastE)
+  psVcLastE = -1
   return res
 }
 
@@ -1129,6 +1166,7 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   psDirect = psDirect + 1
   const cut = ufcsModOfNode(d) != ufcsModOfNode(e)
   const ci = if cut { PS_INST_OPEN } else { psCalleeInst(e, d, inst, psParentInst(inst, d)) }
+  psEdgeNote(e, inst, ci)
   if psIsOpen(ci) && !cut { psOpenCalls = psOpenCalls + 1 }
   const cutWhy = if cut { "boundary" } else { "open-instance" }
   const args: i32[] = []
@@ -1321,6 +1359,7 @@ function psBuild() {
   psVcFnTy = []
   psVcRaw = []
   psVcInst = []
+  psVcNode = []
   psAccPlace = []
   psAccName = []
   psAccAt = []
@@ -1362,6 +1401,8 @@ function psBuild() {
   psCallClosed = Map()
   psReadIx = []
   psReadPlace = []
+  psReadInst = []
+  if !psTemplate { psEdges = Map() }
   psOpenCalls = 0
   psDirect = 0
   psBuiltin = 0
@@ -1680,6 +1721,7 @@ function psResolve(c: i32, k: i64, ws: string[]) {
   if k != PS_OPAQUE_KEY && psIsOpen(mi) {
     mi = psArgInst(psVcFnTy[c], psVcRaw[c], m, psVcInst[c], psParentInst(mi, m))
   }
+  if k != PS_OPAQUE_KEY && f is FuncDecl { psEdgeNote(psVcNode[c], psVcInst[c], mi) }
   if k != PS_OPAQUE_KEY && f is FuncDecl && mi != PS_INST_CUT {
     psEnqueue(m, mi)
   }
