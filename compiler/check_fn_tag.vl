@@ -419,296 +419,24 @@ function ftArmOnlyLamMark(v: i32) {
   return 0
 }
 
+// The check decides no function-value storage: FNREP decides each class once over the IR
+// (`ir_fnrep.vl:irFnrepDecide`). What stays is the type rule a delivery owes: a closed function
+// type that does not take one member's result is refused, naming the two.
 export function fnTagDecide(rootIx: i32) {
-  ftRetJoinFns = Map()
-  ftListHeldMemo = Map()
-  ftArmOnlyLamsNote(rootIx)
-  ftParamOwners = Map()
-  ftParamOwnersBuilt = false
-  ftDirectLen = 0
-  ftDirectRefs = Map()
-  ftDirectCalls = Map()
-  ftHandedAt = Map()
-  ftParamRefs = Map()
-  ftParamCalls = Map()
-  ftListedAt = Map()
-  ftLitLet = Map()
-  ftLitRet = []
-  ftLetRefs = Map()
-  ftLetElemCalls = Map()
-  ftRetryRefused = []
-  ftFactDecided = []
   ftDecideRoot = rootIx
   fnTagUndecide()
-  ftNestedJoinsFollow()
-  ftLeafTys = Map()
-  ftShapeBuilt = false
-  const calls = fnTagCalls()
-  const mint: i32[] = []
-  const sbTry = setBindTrySets(P.nodes.length)
-  // Read after `setBindTrySets` built the rows `setBindReadSets` reads.
-  const isMixed = ftIsMixedSets()
-  // The arrow rule's facts read the set-binding rows `setBindTrySets` just built.
-  ftCheckFacts = []
-  ftCheckFactSets = Map()
-  ftRetryGate = Map()
-  arrowFactsBuild()
-  ftCheckFacts = arrowFacts()
-  for f in ftCheckFacts { ftCheckFactSets[arrowFactSetOf(f)] = true }
-  // A delivery is noted at its site; an eta adapter built there is read as that delivery, its
-  // value at `fnTagEtaValue`.
+  ftRecs = []
   ftEscapes = fnTagEscapesTake()
   const escTys = fnTagEscapeTysTake()
   const escDsts = fnTagEscapeDstsTake()
-  // Sets of two or more first: a one-member set whose member is a leaf of one of their joins
-  // follows that set's decision.
-  const seen: i32[] = []
-  ftRecs = []
-  let pass = 0
-  while pass < 2 {
-    for c in calls {
-      const s = fnTagCallSetOf(c)
-      const one = fnTagMembers(s).length == 1
-      if s >= 0 && one == (pass == 1) && !i32ListHas(seen, s) {
-        seen.push(s)
-        ftTry(rootIx, s, calls, mint)
-      }
-    }
-    // The check's retry also asks every set an arrow fact names whose facts are complete.
-    for f in ftCheckFacts {
-      const s = arrowFactSetOf(f)
-      const one = fnTagMembers(s).length == 1
-      let complete = true
-      for g in ftCheckFacts {
-        if (
-          arrowFactSetOf(g) == s
-          && !arrowSeedsEstablished(arrowFactFnOf(g))
-        ) {
-          complete = false
-        }
-        if arrowFactSetOf(g) == s && !arrowFactArgsSettled(g) {
-          complete = false
-        }
-        if arrowFactSetOf(g) == s && ftCalleeJoined(arrowFactCallOf(g)) {
-          complete = false
-        }
-      }
-      if arrowSetOpen(s) || arrowSetSplit(s) { complete = false }
-      if ftValueArmless(s) { complete = false }
-      if !ftRetryGate.has(s) { ftRetryGate[s] = ftRetryGateOf(s) }
-      if s >= 0 && complete && one == (pass == 1) && !i32ListHas(seen, s) {
-        seen.push(s)
-        ftTry(rootIx, s, calls, mint)
-      }
-    }
-    // A set a read hands to a generic's function-typed parameter: each instance coerces the id
-    // at its own instantiated parameter type (D16832, D16833). So does one delivered at a closed
-    // function type taking every member's result, by its adapter (D17104). Check-time only.
-    let ei = 0
-    while ei < escTys.length && ei < ftEscapes.length {
-      const s = fnTagSetOfTy(escTys[ei])
-      const one = fnTagMembers(s).length == 1
-      if (
-        s >= 0
-        && one == (pass == 1)
-        && !i32ListHas(seen, s)
-        && !ftHandPartial(s)
-        && (ftGenFnParamHand(ftEscapes[ei])
-          && ftHandFits(s, if ei < escDsts.length { escDsts[ei] } else { -1 })
-          || ei < escDsts.length
-          && ftValueSiteTakes(ftEscapes[ei], escDsts[ei], s)
-          && ftMemberRetsDiffer(s, escDsts[ei])
-          || ei < escDsts.length && ftUnionSiteTakes(s, escDsts[ei]))
-      ) {
-        seen.push(s)
-        ftTry(rootIx, s, calls, mint)
-      }
-      // A delivery whose closed function type does not take one member's result owes a refusal
-      // naming the two.
-      const mf = if s >= 0 && ei < escDsts.length { ftValueSiteMisfit(ftEscapes[ei], escDsts[ei], s) } else { -2 }
-      if mf >= 0 { fnChoiceMisfitNote(s, ftMisfitMsg(escDsts[ei], mf)) }
-      ei = ei + 1
-    }
-    // A set of two or more members whose results join to a union, held by an un-annotated list
-    // binding or a returned list literal: its list is built at the members' ids, as one a call
-    // reads through is; closures of differing results have no one element (D17904).
-    if pass == 0 {
-      ftDirectCountsGrow()
-      for _lit, ld in ftLitLet {
-        const dn = nodeAt(ld)
-        const lt = if dn is LetDecl && dn.letType < 0 { nodeTyOf(ld) } else { -1 }
-        const la = if lt >= 0 && lt < T.tys.length { tyAt(lt) } else { null }
-        const s = if la is TyArray { fnTagSetOfTy(tyElemOf(la)) } else { -1 }
-        const lae = if la is TyArray { tyElemOf(la) } else { -1 }
-        const laf = if lae >= 0 && lae < T.tys.length { tyAt(lae) } else { null }
-        if (
-          s >= 0
-          && fnTagMembers(s).length > 1
-          && laf is TyFunc
-          && laf.fnRet >= 0
-          && laf.fnRet < T.tys.length
-          && tyAt(laf.fnRet) is TyUnion
-          && !i32ListHas(seen, s)
-        ) {
-          seen.push(s)
-          ftTry(rootIx, s, calls, mint)
-        }
-      }
-      for rl in ftLitRet {
-        const rt = nodeTyOf(rl)
-        const ra = if rt >= 0 && rt < T.tys.length { tyAt(rt) } else { null }
-        const s = if ra is TyArray { fnTagSetOfTy(tyElemOf(ra)) } else { -1 }
-        const rae = if ra is TyArray { tyElemOf(ra) } else { -1 }
-        const raf = if rae >= 0 && rae < T.tys.length { tyAt(rae) } else { null }
-        if (
-          s >= 0
-          && fnTagMembers(s).length > 1
-          && raf is TyFunc
-          && raf.fnRet >= 0
-          && raf.fnRet < T.tys.length
-          && tyAt(raf.fnRet) is TyUnion
-          && !i32ListHas(seen, s)
-        ) {
-          seen.push(s)
-          ftTry(rootIx, s, calls, mint)
-        }
-      }
-    }
-    // A set an `is` test answers differently member by member: only its id tells them apart.
-    for s in isMixed {
-      const one = fnTagMembers(s).length == 1
-      if s >= 0 && one == (pass == 1) && !i32ListHas(seen, s) {
-        seen.push(s)
-        ftTry(rootIx, s, calls, mint)
-      }
-    }
-    // A set the check's own rows find a call through, where a parameter is bound to it
-    // (`check_set_bind.vl`).
-    for s in sbTry {
-      const one = fnTagMembers(s).length == 1
-      // A partial set is tried only on the arrow rule's facts, every call closed, and only where
-      // no parameter it reaches belongs to a function called through a set.
-      const openP = setBindSetPartial(s)
-        && (arrowSetOpen(s)
-        || !(ftCheckFactSets[s] ?? false)
-        || ftParamOwnerCalledThroughSet(s))
-      if s >= 0 && !openP && one == (pass == 1) && !i32ListHas(seen, s) {
-        seen.push(s)
-        ftTry(rootIx, s, calls, mint)
-      }
-    }
-    // A set the facts of every call row reaching it close, all agreeing (STORE B2a).
-    for f in ftCheckFacts {
-      const s = arrowFactSetOf(f)
-      const one = fnTagMembers(s).length == 1
-      // A set reaching a stored parameter (S, B2b's), handed by a set's members (V) or
-      // delivered as a closure (C) is left as before.
-      const cls = setBindTryClass(s)
-      const kept = cls.indexOf("S") >= 0
-        || cls.indexOf("V") >= 0
-        || cls.indexOf("C") >= 0
-        || cls.indexOf("G") >= 0 && !arrowSetOneShape(s)
-        || ftParamOwnerCalledThroughSet(s)
-      if (
-        s >= 0
-        && one == (pass == 1)
-        && !kept
-        && !arrowSetOpen(s)
-        && !arrowSetRowOpen(s)
-        && !i32ListHas(seen, s)
-      ) {
-        seen.push(s)
-        ftTry(rootIx, s, calls, mint)
-      }
-    }
-    pass = pass + 1
-  }
-  // A set of declared functions is called through where a function taking or returning its value
-  // is delivered; a value of the set delivered to a closed function type is the closure built
-  // there, unless the set has one member, or a generic or un-annotated one, and so needs a dispatch.
-  let xi = 0
-  while xi < escTys.length {
-    const et = escTys[xi]
-    const own = fnTagSetOfTy(et) >= 0
-    // An element or field read holds no binding a veto could re-type.
-    const sx = if xi < ftEscapes.length { nodeAt(fnTagEtaValue(parenPeelIx(ftEscapes[xi]))) } else { nodeAt(0) }
-    const slotRead = sx is Index || sx is Member
-    // A widened `let` read could be vetoed, so its tag also needs every member's result to fit.
-    const sd = if sx is Ident && xi < ftEscapes.length { identDeclOf(fnTagEtaValue(parenPeelIx(ftEscapes[xi]))) } else { -1 }
-    const sdn = if sd >= 0 && sd < P.nodes.length { nodeAt(sd) } else { nodeAt(0) }
-    const letRead = sdn is LetDecl && sdn.letKw == "let"
-    // A call handing its argument back delivers that value here, built by the check (D17099).
-    const handBack = xi < ftEscapes.length
-      && handBackArgOf(fnTagEtaValue(ftEscapes[xi])) >= 0
-    const edt = if xi < escDsts.length { escDsts[xi] } else { -1 }
-    const dstPts: i32[] = []
-    let dstRet = -1
-    if edt >= 0 && edt < T.tys.length {
-      const edf = tyAt(edt)
-      if edf is TyFunc {
-        for dp in edf.fnParamTypes { dstPts.push(dp) }
-        dstRet = edf.fnRet
-      }
-    }
-    xi = xi + 1
-    for s in ftEscSets(et) {
-      // A value of generic members has no one closure signature, so its delivery dispatches too;
-      // nor has an element or field of un-annotated members whose results differ at the
-      // destination's parameters (D16093), nor such a `let` whose results fit its result (D16098).
-      let gen = false
-      for m in fnTagMembers(s) {
-        if ftNamedDecl(m) && !ftPlainDecl(m) { gen = true }
-      }
-      let plain = !own
-        || fnTagMembers(s).length == 1
-        || gen
-        || handBack && holeSetRetDiffersAt(s, dstPts, dstRet)
-        || slotRead && ftWideEscOk(s) && holeSetSplitsAt(s, dstPts)
-        || letRead
-        && ftWideEscOk(s)
-        && holeSetSplitsAt(s, dstPts)
-        && holeSetFitsRetAt(s, dstPts, dstRet)
-      for m in fnTagMembers(s) {
-        if !ftNamedDecl(m) && !ftHoleLambdaAlone(s, m) { plain = false }
-      }
-      if plain && !i32ListHas(seen, s) {
-        seen.push(s)
-        ftTry(rootIx, s, calls, mint)
-      }
-    }
-  }
-  // A written binding of generic members delivered through an adapter the last check built is
-  // the id that adapter dispatches on, so its set is decided again.
-  for s in fnTagEtaBuiltSets() {
-    if ftWideEscOk(s) && !i32ListHas(seen, s) {
-      seen.push(s)
-      ftTry(rootIx, s, calls, mint)
-    }
-  }
-  // A delivery of a tagged set, or to a function type taking or returning one, is built by the
-  // next check.
   let ei = 0
-  while ei < ftEscapes.length && ei < escTys.length {
-    const et = escTys[ei]
-    const wd = if ei < escDsts.length { escDsts[ei] } else { -1 }
-    // An untagged set's value delivered where the result is wider is built by the next check's
-    // adapter too, which widens what each member returns (D17805).
-    if (
-      fnTagSetIsTagged(fnTagSetOfTy(et))
-      || ftSigTagged(et)
-      || ftEscRetWidens(et, wd)
-    ) {
-      fnTagEtaWant(ftEscapes[ei], fnTagSetOfTy(et))
-    }
+  while ei < escTys.length && ei < ftEscapes.length && ei < escDsts.length {
+    const s = fnTagSetOfTy(escTys[ei])
+    const mf = if s >= 0 { ftValueSiteMisfit(ftEscapes[ei], escDsts[ei], s) } else { -2 }
+    if mf >= 0 { fnChoiceMisfitNote(s, ftMisfitMsg(escDsts[ei], mf)) }
     ei = ei + 1
   }
   ftEscapes = []
-  for c in calls {
-    const msg = fnTagCallMsgOf(c)
-    if msg != "" && !fnTagSetIsTagged(fnTagCallSetOf(c)) {
-      tErr(msg, fnTagCallMsgAtOf(c))
-    }
-  }
   return 0
 }
 
@@ -837,8 +565,7 @@ function ftTryWith(rootIx: i32, s: i32, calls: i32[], mint: i32[]) {
   return 0
 }
 
-// A plan in progress, then one that tagged its sets, kept so the arms pass after the elaboration
-// builds its sets' arms at the instances' calls (`fnTagArmsAtInstances`).
+// A plan in progress, then one that tagged its sets.
 type FtRec = {
   // One planned set per row: its leaves and their ids, each member's leaf type, the joins
   // re-typed to it, the `let`s it is held by, and the list literals and `let`s it is held by.
@@ -901,25 +628,6 @@ export function ftRecNew(): FtRec {
 
 export let ftP: FtRec = ftRecNew()
 export let ftRecs: FtRec[] = []
-
-// After the elaboration: builds each tagged set's arms at the instance calls `mint` records through
-// it, from the plan the check recorded. It tags nothing. False where an instance call through a
-// tagged set is left without an arm per member.
-export function fnTagArmsAtInstances(mint: i32[]): boolean {
-  for r in ftRecs {
-    let k = 0
-    while k < r.s.length {
-      const s = r.s[k]
-      for fr in mint {
-        if mintFactSetOf(fr) == s {
-          ftBuildArmsAt(mintFactCallOf(fr), s, fnTagMembers(s), r.leafTy[k], mintFactRsOf(fr))
-        }
-      }
-      k = k + 1
-    }
-  }
-  return ftArmsCovered(mint)
-}
 
 // Tags the planned sets, builds their arms at `calls` and the instance calls of `mint`, and
 // stamps every holder and literal the plan wrote.

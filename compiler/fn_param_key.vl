@@ -104,43 +104,6 @@ export function elabParamTyVarName(f: FuncDecl, i: i32): string {
   return elabHoleRootName(nodeTyIxOf(f.fnParams[i]))
 }
 
-// Appends to canonical binding `names`/`tys` of `decl` the set entry `$fs.<i>` of each parameter `i`
-// bound to the type the rewrite solved (`fpkSolved`), carrying its tagged set, else read off
-// `names0`/`tys0`'s own entry when an instance is re-keyed. An open binding spells its set's ids
-// itself (`elabBindStr`); an untagged one keeps its key until FNREP R4.
-export function elabFsEntries(
-  decl: i32,
-  names0: string[],
-  tys0: i32[],
-  names: string[],
-  tys: i32[],
-) {
-  const f = nodeAt(decl)
-  if !(f is FuncDecl) { return 0 }
-  const n = names.length
-  let i = 0
-  while i < f.fnParams.length {
-    const nm = elabParamTyVarName(f, i)
-    let j = 0
-    while nm != "" && j < n && names[j] != nm { j = j + 1 }
-    const t = if nm != "" && j < n && j < tys.length { tys[j] } else { -1 }
-    if t >= 0 && t < T.tys.length && tyAt(t) is TyFunc && !tyHasTyVar(t) {
-      let ms = if fpkSolvedIn(nm, names0, tys0) { elabFnSetOf(t) } else { [] }
-      // A binding re-keyed from an instance's own carries its set entry.
-      const own = strListIndexOf(names0, elabFsEntryName(i))
-      if ms.length == 0 && own >= 0 && own < tys0.length {
-        ms = elabFnSetOf(tys0[own])
-      }
-      if ms.length > 0 {
-        names.push(elabFsEntryName(i))
-        tys.push(elabFnSetTyMint(t, ms))
-      }
-    }
-    i = i + 1
-  }
-  return 0
-}
-
 // The names in `names` of `decl`'s parameters with a set entry: each spelled by its type alone, the
 // entry spelling its set.
 export function elabFsBound(decl: i32, names: string[]): string[] {
@@ -173,92 +136,6 @@ export function elabArgSetTy(a: i32, at: i32): i32 {
 // Whether `nm` names a set entry (`$fs.<i>`), spelled by its set's function ids.
 export function elabIsFsEntry(nm: string): boolean {
   return nm.length > 4 && nm.slice(0, 4) == "$fs."
-}
-
-// Binding `t`, a tagged function set's type, at the closed function type `rt` a call's row solved
-// for it, carrying the set; else `t`. A tagged set's storage is its tag, decided by the set alone;
-// an untagged one's is a closure at a signature its binding decides until FNREP R4.
-function elabSetBindSolvedTy(rt: i32, t: i32): i32 {
-  const ms = elabFnSetOf(t)
-  if (
-    ms.length == 0
-    || !fnTagTyIsTagged(t)
-    || t == rt
-    || rt < 0
-    || rt >= T.tys.length
-    || !(tyAt(rt) is TyFunc)
-    || !elabTyClosed(rt)
-  ) {
-    return t
-  }
-  const st = elabFnSetTyMint(rt, ms)
-  fpkSolved[st] = true
-  return st
-}
-
-// Binding `names`/`tys` of call `call` to `d` under instance `from`, each tagged set at the closed
-// type the call's bind row solves for that name (`elabSetBindSolvedTy`): the key's entry is that
-// type, its `$fs` entry (`elabFsEntries`) the set. Only a root row call: one inside an instance
-// hands on its caller's binding, as its row's types are relative to the template.
-export function elabCallSetSolved(
-  call: i32,
-  from: i32,
-  d: i32,
-  names: string[],
-  tys: i32[],
-): i32[] {
-  if (
-    from >= 0
-    || call < 0
-    || !callBindHas(call)
-    || elabCallDeclOf(call) != d
-  ) {
-    return tys
-  }
-  const row = callBindRowOf(call)
-  const rn = callBindNamesAt(row)
-  const rt = elabRowTys(row)
-  let out = tys
-  let copied = false
-  let j = 0
-  while j < names.length && j < tys.length {
-    let q = 0
-    while q < rn.length && rn[q] != names[j] { q = q + 1 }
-    const st = if q < rt.length && fpkParamCalledOnly(d, names[j]) { elabSetBindSolvedTy(rt[q], tys[j]) } else { tys[j] }
-    if st != tys[j] {
-      if !copied {
-        out = tys.slice(0, tys.length)
-        copied = true
-      }
-      out[j] = st
-    }
-    j = j + 1
-  }
-  return out
-}
-
-// Binding `names`/`tys` of member `d` a value call reaches, written in place: each parameter whose
-// argument holds a tagged set (`argTys`, by position) at the closed type bound to it, carrying
-// that set (`elabSetBindSolvedTy`), so the key's `$fs` entry is the set the argument hands on.
-export function elabValCallSetSolvedIn(
-  d: i32,
-  argTys: i32[],
-  names: string[],
-  tys: i32[],
-) {
-  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  if !(f is FuncDecl) { return 0 }
-  let i = 0
-  while i < f.fnParams.length && i < argTys.length {
-    const nm = elabParamTyVarName(f, i)
-    const j = if nm != "" { strListIndexOf(names, nm) } else { -1 }
-    if j >= 0 && j < tys.length && argTys[i] >= 0 && fpkParamCalledOnly(d, nm) {
-      const st = elabSetBindSolvedTy(tys[j], argTys[i])
-      if st != argTys[i] { tys[j] = st }
-    }
-    i = i + 1
-  }
-  return 0
 }
 
 // Whether instance binding `kn`/`kt` binds every name of `names`/`tys`: at the same type, or, where
@@ -341,21 +218,4 @@ export function fpkParamCalledOnly(d: i32, name: string): boolean {
   const ok = p >= 0 && reads == calls
   fpkCalledOnly[at] = ok
   return ok
-}
-
-// `elabCallSetSolved`, written into `tys` in place.
-export function elabCallSetSolvedIn(
-  call: i32,
-  from: i32,
-  d: i32,
-  names: string[],
-  tys: i32[],
-) {
-  const sol = elabCallSetSolved(call, from, d, names, tys)
-  let q = 0
-  while q < tys.length && q < sol.length {
-    tys[q] = sol[q]
-    q = q + 1
-  }
-  return 0
 }
