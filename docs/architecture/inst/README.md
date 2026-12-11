@@ -1071,9 +1071,11 @@ instance's (legacy below); its open work list is
   A literal's width is the template's under substitution, a derived hole (`HD_LITW`) or its default ([`hole-infer`](../hole-infer/README.md) names the positions); the
   record is the template's term at the key for every node whose template holds it (a literal,
   and the list, record or join holding one; `compiler/emit_elab.vl:elabLitWidthBank`), where it
-  closes and a literal's value fits it, except a part of a join the checker keeps apart
-  (`tpIfJoinAt`), whose arms each instance records at its own types; removed by L2 S5's one join
-  rule.
+  closes and a literal's value fits it. Two places keep the re-check's width: a part of a value
+  leaf of a join the checker keeps apart (`tpIfJoinAt`), whose arms each instance records at its
+  own types, removed by L2 S5's one join rule; and a literal argument of a call through a value
+  (a set, a field, an element), which names no declaration whose instance it reaches, where the
+  template's width is one member's parameter's (D19249).
   On the branch the record still types a node whose template type is a hole derived from a
   call's result that `compiler/inst_ret_credits.vl:elabReturnCredits` does not credit
   (`compiler/emit_elab.vl:elabRetHoleRecGate`, through `elabRecordDecides`): a hole function a
