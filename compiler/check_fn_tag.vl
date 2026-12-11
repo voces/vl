@@ -287,6 +287,8 @@ import {
   fnTagCallRsOf,
   fnTagCallSetOf,
   fnTagCalls,
+  fnTagConvHas,
+  fnTagConvSets,
   fnTagEscapeDstsTake,
   fnTagEscapeTysTake,
   fnTagEscapesTake,
@@ -311,7 +313,6 @@ import {
   fnTagParamWriteJoinsOf,
   fnTagRepTyDeepOf,
   fnTagRepTyOf,
-  fnTagRetMark,
   fnTagSetIsTagged,
   fnTagSetOfTy,
   fnTagSetTy,
@@ -484,7 +485,7 @@ export function fnTagDecide(rootIx: i32) {
     for r in ftRecs {
       for s0 in r.s { seen.push(s0) }
       ftP = r
-      ftApply(rootIx, calls, mint)
+      ftApply(calls, mint)
     }
   }
   if !ftLate { ftRecs = [] }
@@ -494,6 +495,13 @@ export function fnTagDecide(rootIx: i32) {
       const s = fnTagCallSetOf(c)
       const one = fnTagMembers(s).length == 1
       if s >= 0 && one == (pass == 1) && !i32ListHas(seen, s) {
+        seen.push(s)
+        ftTry(rootIx, s, calls, mint)
+      }
+    }
+    // A maker's conversion entry calls through its result's set (`fnTagConvSets`).
+    for s in fnTagConvSets() {
+      if (fnTagMembers(s).length == 1) == (pass == 1) && !i32ListHas(seen, s) {
         seen.push(s)
         ftTry(rootIx, s, calls, mint)
       }
@@ -1063,7 +1071,7 @@ function ftTryWith(rootIx: i32, s: i32, calls: i32[], mint: i32[]) {
   ftAssume = []
   if !ok || !ftPlLeafTysFill() { return 0 }
   ftRecs.push(ftP)
-  ftApply(rootIx, calls, mint)
+  ftApply(calls, mint)
   return 0
 }
 
@@ -1144,10 +1152,10 @@ function ftCloNote(at: i32, ty: i32, s: i32) {
 
 // Tags the planned sets, builds their arms at `calls` and the instance calls of `mint`, and
 // stamps every holder and literal the plan wrote.
-function ftApply(rootIx: i32, calls: i32[], mint: i32[]) {
+function ftApply(calls: i32[], mint: i32[]) {
   let k = 0
   while k < ftP.s.length {
-    ftCommit(rootIx, k, calls, mint)
+    ftCommit(k, calls, mint)
     k = k + 1
   }
   let ci = 0
@@ -1372,7 +1380,7 @@ function ftTaggedLeafTy(d: i32): i32 {
 }
 
 // Tags the set planned in row `k` and builds each call's member calls.
-function ftCommit(rootIx: i32, k: i32, calls: i32[], mint: i32[]) {
+function ftCommit(k: i32, calls: i32[], mint: i32[]) {
   if k < 0 || k >= ftP.s.length { return 0 }
   const s = ftP.s[k]
   const ds = fnTagMembers(s)
@@ -1386,12 +1394,6 @@ function ftCommit(rootIx: i32, k: i32, calls: i32[], mint: i32[]) {
   while ri < rs.length && ri < rt.length {
     nodeTySetGrow(rs[ri], rt[ri])
     ri = ri + 1
-  }
-  const r = nodeAt(rootIx)
-  if r is Program {
-    for d in r.progStmts {
-      if nodeAt(d) is FuncDecl && ftRetCarries(d, s) { fnTagRetMark(d) }
-    }
   }
   for c in calls {
     if fnTagCallSetOf(c) == s { ftBuildArms(c, s, ds, leafTy) }
@@ -3317,15 +3319,17 @@ function ftSigValue(x: i32, s: i32): boolean {
   return ftSigCarriesIn(nodeTyIxOf(x), s, [])
 }
 
-// Whether `x` names a maker delivered to a closed function type whose result a maker row banks:
-// the maker's twin at that result hands back its own member's closure, not an id of the set.
+// Whether `x` names a maker delivered to a closed function type whose result is served there:
+// a maker row's twin at that result hands back its own member's closure, and a noted conversion
+// entry converts the result's id to the member's closure (`fnTagConvHas`).
 function ftMakerTwinServes(x: i32): boolean {
   if !(nodeAt(x) is Ident) { return false }
   const d = identDeclOf(x)
   const t = nodeCtxTyIxOf(x)
   if d < 0 || t < 0 || t >= T.tys.length || !ftClosedFnTy(t) { return false }
   const ft = tyAt(t)
-  return ft is TyFunc && elabMakerRowHas(d, ft.fnRet)
+  return ft is TyFunc
+    && (elabMakerRowHas(d, ft.fnRet) || fnTagConvHas(d, ft.fnRet))
 }
 
 // Whether `x`, with parent `p` and grandparent `g`, is the value function `fn` returns at
