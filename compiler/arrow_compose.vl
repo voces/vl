@@ -24,11 +24,14 @@ import {
   Program,
   Spread,
   fnDeclIsNamedPlainAt,
+  fnNameIsLambda,
+  hasNamedArgs,
   i32ToStr,
   nodeAt,
   nodeChildren,
 } from "./ast"
 import { handBackArgOf } from "./check_hand_back"
+import { composeFwdNote, composeFwdsReset } from "./compose_fwds"
 import {
   T,
   TY_NEVER,
@@ -216,6 +219,7 @@ export function arrowComposeStateReset() {
   acLoseAt = []
   acCurNames = []
   acCurTys = []
+  composeFwdsReset()
   return 0
 }
 
@@ -236,6 +240,7 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   acSetSig = Map()
   acElemSig = Map()
   acNoFnMemo = Map()
+  composeFwdsReset()
   arrowComposedReset()
   // A program holding no set of functions makes no call through one: nothing to compose.
   if fnTagSetIds().length == 0 { return 0 }
@@ -1021,8 +1026,113 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
     }
     pj2 = pj2 + 1
   }
-  if f is FuncDecl { acRootedBuild(ps, ed, ev, nv) }
+  if f is FuncDecl {
+    acRootedBuild(ps, ed, ev, nv)
+    acArgFwds(d, body, ps, ed, ev)
+  }
   return 0
+}
+
+// Notes each parameter of `d` whose value the join carries into an argument of a call in `body` to
+// a named function, as handed on to the callee's parameter at that position: through a literal's
+// slots, a value `if` or `match`, and the edges written into a binding's class or its slots.
+function acArgFwds(d: i32, body: i32, ps: i32[], ed: i32[], ev: i32[]) {
+  const ins: {[i32]: i32[]} = Map()
+  let i = 0
+  while i < ed.length {
+    const r = pcFind(acPc, ed[i])
+    const vs = ins[r] ?? []
+    vs.push(ev[i])
+    ins[r] = vs
+    i = i + 1
+  }
+  const xs: i32[] = [body]
+  while xs.length > 0 {
+    const x = xs.pop()
+    if x < 0 || x >= P.nodes.length { continue }
+    for c in nodeChildren(x) { xs.push(c) }
+    const n = nodeAt(x)
+    if !(n is Call) || hasNamedArgs(n.callArgNames) { continue }
+    const cf = parenPeelIx(n.callFn)
+    const cd = if acAt(cf) is Ident { identDeclOf(cf) } else { 0 - 1 }
+    const cn = if cd >= 0 { nodeAt(cd) } else { null }
+    if !(cn is FuncDecl) || cn.fnName == "" || fnNameIsLambda(cn.fnName) {
+      continue
+    }
+    let j = 0
+    while j < n.callArgs.length && j < cn.fnParams.length {
+      const hs: i32[] = []
+      acFlowParams(n.callArgs[j], ps, ins, hs, [])
+      for pj in hs { composeFwdNote(d, pj, cd, j) }
+      j = j + 1
+    }
+  }
+  return 0
+}
+
+// Adds to `out` the index in `ps` of each parameter whose value flows into value `v0`, by the join's
+// edges `ins` (per root, the values written there); `seen` holds the values on the way.
+function acFlowParams(
+  v0: i32,
+  ps: i32[],
+  ins: {[i32]: i32[]},
+  out: i32[],
+  seen: i32[],
+) {
+  const v = parenPeelIx(v0)
+  if v < 0 || i32ListHas(seen, v) { return 0 }
+  seen.push(v)
+  const vn = acAt(v)
+  if vn is Ident {
+    const pj = i32ListIndexOf(ps, identDeclOf(v))
+    if pj >= 0 {
+      if !i32ListHas(out, pj) { out.push(pj) }
+      return 0
+    }
+  }
+  if vn is Spread { return acFlowParams(vn.spdArg, ps, ins, out, seen) }
+  if vn is ArrayLit {
+    for el in vn.arrElems { acFlowParams(el, ps, ins, out, seen) }
+    return 0
+  }
+  if vn is ObjLit {
+    for fi in vn.objFields {
+      const fn0 = nodeAt(fi)
+      if fn0 is FieldInit { acFlowParams(fn0.fiValue, ps, ins, out, seen) }
+    }
+    return 0
+  }
+  if vn is IfStmt || vn is MatchExpr {
+    for a in valueJoinArmValues(v) { acFlowParams(a, ps, ins, out, seen) }
+    return 0
+  }
+  if vn is BinExpr && vn.binOp == "??" {
+    acFlowParams(vn.binLeft, ps, ins, out, seen)
+    acFlowParams(vn.binRight, ps, ins, out, seen)
+    return 0
+  }
+  // A place carries every value written into its class or a slot under it.
+  const q = acPlaceOf(v)
+  const r = if q >= 0 { pcFind(acPc, q) } else { 0 - 1 }
+  if r < 0 { return 0 }
+  for rr in ins.keys() {
+    if acRootUnder(rr, r) {
+      for w in ins[rr] ?? [] { acFlowParams(w, ps, ins, out, seen) }
+    }
+  }
+  return 0
+}
+
+// Whether root `rr` is root `r` or a slot under it, at any depth.
+function acRootUnder(rr: i32, r: i32): boolean {
+  let c = rr
+  const seen: i32[] = []
+  while c >= 0 && !i32ListHas(seen, c) {
+    if c == r { return true }
+    seen.push(c)
+    c = acUpR[c] ?? (0 - 1)
+  }
+  return false
 }
 
 // The places a container value with no class moves into, in the join in hand.

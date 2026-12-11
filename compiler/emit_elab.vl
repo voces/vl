@@ -2,6 +2,7 @@
 // declaration and its closed type arguments, checked once, with each body node's type at the
 // instance. Roots are the generic pass's closed calls; an instance's own closed calls enqueue.
 
+import { composeFwds } from "./compose_fwds"
 import { inferCycleShared } from "./check_infer_groups"
 import {
   callArgParamOf,
@@ -19,7 +20,6 @@ import {
   instRetLamSigHook,
 } from "./inst_credit_state"
 import { elabDeliveredHook, elabGenAtHook } from "./inst_delivered_state"
-import { instValueLands } from "./inst_join"
 import {
   instHoldsAllocHook,
   instHoleRowHook,
@@ -5612,6 +5612,13 @@ let elabRowFwdKnown: {[string]: boolean} = Map()
 
 function elabMintFactsPass(): i32 {
   mintReset()
+  // A parameter the composed instances hand on inside a container is a forward as a whole hand is.
+  const fw = composeFwds()
+  let fi = 0
+  while fi + 3 < fw.length {
+    mintParamFwdNote(fw[fi], fw[fi + 1], fw[fi + 2], fw[fi + 3])
+    fi = fi + 4
+  }
   for pe in elabPerEnclDecls.keys() { mintNestedPerEnclNote(pe) }
   elabHandBackMemo = Map()
   elabMintValueFns = elabFnSetMembersUntagged()
@@ -7603,26 +7610,6 @@ function elabMintHandedIn(ix: i32, p: i32, decl: i32, k: i32, sc: i32) {
       ) {
         return 0
       }
-      // So does a list literal of it handed whole to a named function's parameter which forwards it there
-      // as the parameter itself would (D15566).
-      if (
-        p >= 0
-        && nodeAt(p) is ArrayLit
-        && fnTagSetOfTy(elabNodeTy(ix, k)) >= 0
-      ) {
-        const to = elabLitFwdTargets(p, dn.fnBody)
-        let a = 0
-        while a + 1 < to.length {
-          mintParamFwdNote(
-            decl,
-            i32ListIndexOf(dn.fnParams, pd),
-            to[a],
-            to[a + 1],
-          )
-          a = a + 2
-        }
-        if to.length > 0 { return 0 }
-      }
       // So does a record literal the function returns holding it at a field it hands back.
       if (
         p >= 0
@@ -7630,25 +7617,6 @@ function elabMintHandedIn(ix: i32, p: i32, decl: i32, k: i32, sc: i32) {
         && elabFieldInitHandsBack(p, dn, pd)
       ) {
         return 0
-      }
-      // So does a record literal of it handed whole to a named function's parameter.
-      if (
-        p >= 0
-        && nodeAt(p) is FieldInit
-        && fnTagSetOfTy(elabNodeTy(ix, k)) >= 0
-      ) {
-        const to = elabRecLitFwdTargets(p, dn.fnBody)
-        let a = 0
-        while a + 1 < to.length {
-          mintParamFwdNote(
-            decl,
-            i32ListIndexOf(dn.fnParams, pd),
-            to[a],
-            to[a + 1],
-          )
-          a = a + 2
-        }
-        if to.length > 0 { return 0 }
       }
       // So does a `const` list literal of it whose elements are only ever called.
       if (p >= 0 && nodeAt(p) is ArrayLit && elabListLitOfParam(p, dn, pd)) {
@@ -7806,48 +7774,6 @@ function elabMintHandedIn(ix: i32, p: i32, decl: i32, k: i32, sc: i32) {
   if p >= 0 { return 0 }
   for kid in nodeChildren(ix) { elabMintHandedNested(kid, ix, decl, k, sc) }
   return 0
-}
-
-// The `[decl, index, ...]` parameters node `lit` in `body` lands in: those of the call it is a
-// positional argument of, or of every call a `const` it initialises is handed whole to; [] where
-// any read of it goes elsewhere.
-function elabLitFwdTargets(lit: i32, body: i32): i32[] {
-  const none: i32[] = []
-  const out: i32[] = []
-  const at = instValueLands(lit, body)
-  let a = 0
-  while a + 1 < at.length {
-    // A literal nested in another lands where the outer one does.
-    const pn = nodeAt(at[a + 1])
-    const to = if pn is ArrayLit && i32ListHas(pn.arrElems, at[a]) { elabLitFwdTargets(at[a + 1], body) } else { elabMintFwdTarget(at[a], at[a + 1]) }
-    if to.length == 0 { return none }
-    for t in to { out.push(t) }
-    a = a + 2
-  }
-  return out
-}
-
-// The function and parameter the record literal holding field initialiser `fi` in `body` is
-// handed to as a positional call argument, as `elabMintFwdTarget` answers; else none.
-function elabRecLitFwdTargets(fi: i32, body: i32): i32[] {
-  const none: i32[] = []
-  const todo: i32[] = [body]
-  const par: i32[] = [-1]
-  while todo.length > 0 {
-    const x = todo.pop() ?? -1
-    const p = par.pop() ?? -1
-    if x >= 0 && x < P.nodes.length {
-      const xn = nodeAt(x)
-      if xn is ObjLit && i32ListHas(xn.objFields, fi) {
-        return elabMintFwdTarget(x, p)
-      }
-      for c in nodeChildren(x) {
-        todo.push(c)
-        par.push(x)
-      }
-    }
-  }
-  return none
 }
 
 // The closed function type of the named function's parameter that read `ix`, an argument of call
