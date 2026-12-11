@@ -1528,6 +1528,35 @@ function acContainerTy(t: i32): boolean {
   return c is TyObj || c is TyArray || c is TyMap
 }
 
+// Whether every function `t` holds at any slot depth carries a set, so a place seeded with `t`
+// holds every member a value of it may: a function slot with none names no member.
+function acSlotsNamed(t: i32, seen: i32[]): boolean {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return true }
+  if fnTagSetOfTy(t) >= 0 { return true }
+  seen.push(t)
+  const c = tyAt(t)
+  let ok = true
+  if c is TyFunc {
+    ok = false
+  } else if c is TyArray {
+    ok = acSlotsNamed(tyElemOf(c), seen)
+  } else if c is TyMap {
+    ok = acSlotsNamed(tyValOf(c), seen)
+  } else if c is TyNullable {
+    ok = acSlotsNamed(c.nInner, seen)
+  } else if c is TyObj {
+    for ft in c.objFieldTypes {
+      if ok && !acSlotsNamed(ft, seen) { ok = false }
+    }
+  } else if c is TyUnion {
+    for ut in c.uMembers {
+      if ok && !acSlotsNamed(ut, seen) { ok = false }
+    }
+  }
+  seen.pop()
+  return ok
+}
+
 // Whether call `c` is a built-in container constructor (`Map()`, `Set()`).
 function acFreshCtor(c: Call): boolean {
   const cf = parenPeelIx(c.callFn)
@@ -1747,11 +1776,11 @@ function acCallPlace(x: i32, c: Call): i32 {
     acCallPl[x] = hp
     return hp
   }
-  // A declared function's container result is placed by its type under the binding, which the
-  // instance's result carries every set of.
+  // A declared function's container result is placed by its type under the binding where every
+  // function slot of that type names its set; a slot naming none leaves the result lost.
   if identFnDeclOf(parenPeelIx(c.callFn)) >= 0 {
     const rt = acElemOwner(x)
-    if acContainerTy(rt) && arrowKeyClosed(rt, []) {
+    if acContainerTy(rt) && arrowKeyClosed(rt, []) && acSlotsNamed(rt, []) {
       const rp = pcNewPlace(acPc)
       acSeedTy(rp, rt, [])
       acCallPl[x] = rp
