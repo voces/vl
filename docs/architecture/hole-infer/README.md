@@ -41,9 +41,8 @@ of its holes.
    re-base it on the hole it came from, and the template's column holds it where the type depends
    on the hole. A hole argument (a receiver included, a union of holes through its view) at a
    generic's structured parameter binds that parameter's variables to the hole's parts (`HD_ELEM`,
-   `HD_FLD`, through `null`), a binding no later argument's closed type replaces
-   (`compiler/check_relate_core.vl:bindGenWalk`), so an argument at such a variable is delivered at
-   the hole's part, as each pin of the hole gives it. Every reader reaches a derived hole's root by one walk over the kinds it crosses
+   `HD_FLD`, through `null`; `compiler/check_relate_core.vl:bindGenWalk`), so an argument at such a
+   variable is delivered at the hole's part, as each pin of the hole gives it. Every reader reaches a derived hole's root by one walk over the kinds it crosses
    (`compiler/check_hole_pins.vl:hdRootThrough`). A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
    the members that pin's test leaves. A union of inference holes (`_ | _`, an `if` over two
    parameters) reads as one hole that each pin answers as the union substituted
@@ -240,9 +239,10 @@ still answer part of a hole's type.
   `self` or a `self` whose element is a union of arms, which `bindGenWalk`'s hole arm does not
   walk, a hole argument after a closed argument already bound its variable (`both(0.1, xs)`), a
   list literal at the first argument after a hole receiver's `self`, read at the receiver's
-  element (a nullable `self` builds an invalid module), a variable bound to a read off the body's
-  parameter that the arm did not mint (`pick(r.v, 0.1)`: `bgPartHoles` keys a binding's
-  closedness by its mint, removed when `bgOpenBinding` reads the hole's root), a
+  element (a nullable `self` builds an invalid module), and a free call's argument walk, which
+  takes no hole arm and rebinds a variable bound to a hole off the body's parameter at a later
+  closed argument (D16099's open-binding rule: `insert(xs, 0, [1.5, 2])`, `pick(r.v, 0.1)`;
+  removed when `bgOpenBinding` reads the hole's root), a
   method argument (a hole callee's built-in method of a pinned receiver keeps its literal's own type
   through the receiver arm of `compiler/check_relate_core.vl:paramCalleePinned`; removed when a
   built-in method's parameter resolves through `memberCallRetAt`), an intrinsic's argument
