@@ -112,8 +112,9 @@ define an instance.
   (`compiler/inst_built_row.vl:instKeyAllocs`); a binding open only inside a function type (a
   function value's open signature) is no open binding there. That solve pins only the copies it
   minted, at its own quiet level. A container node the key or its chain allocates is read at that
-  entry's copy, in the frame's unit check and by every reader (`elabTplTyAtIn`), so a call's argument
-  is the key's copy, not the literal's default. A call's allocation copy no write closed (still
+  entry's copy by every reader (`elabTplTyAtIn`), so a call's argument is the key's copy, not the
+  literal's default. In the frame's unit check an empty `[]` is read at the copy; a `Map()` or
+  `Set()` is a call, which its unit checks. A call's allocation copy no write closed (still
   open, or closed by the unbound default) is a key's entry only where the key's own solve has no
   answer for that allocation, decided at the key's intake (`instKeyAllocs`). A
   literal holding such a container is read at each
@@ -124,7 +125,9 @@ define an instance.
 - **An instance's calls are keyed by their own check at the key.** A call's row at key `k` is
   the call check's at `k`, with every read of a binding on `k`'s chain answered at its declaring
   frame's key (`elabTplTyAtIn`) without being walked, so no unit's row reads another unit's check
-  or the body re-check (`compiler/inst_frame_keys.vl:instFrameCheck`). The units partition the
+  or the body re-check (`compiler/inst_frame_keys.vl:instFrameCheck`). No answered read covers a
+  call: a place or allocation holding one is checked, and only the binding reads inside it are
+  answered (`instFrameReadOv`). The units partition the
   body: each statement, in order, through the body walk's own statement steps
   (`compiler/check_assignable.vl:bodyStmtsWalk`), and a flow fact a unit opens (N3.5) is released
   at the walk's end. A call in an arm
@@ -944,12 +947,14 @@ instance's (legacy below); its open work list is
 - An instance's frame check (`instFrameCheck`) still leans on the body re-check, which runs before
   it in the same bracket. The units run in the checker state the re-check left (its pins and
   adoptions) and in its scope, re-declaring its bindings there. Diagnostics are the re-check's: a unit's read answered by its term at the key, where
-  that term is weaker than the flow in force or answers a field or element place whole, would
+  that term is weaker than the flow in force or answers whole a field or element place that holds
+  no call, would
   report what the program does not hold or miss what it does, as would a unit at the default key of
   a hole function no call instances. The re-check's node records stay
-  the frame's record. An operator's call (`[]`, `[]=`) keeps the re-check's row: a unit reads its
-  receiver at the template where the re-check had it closed. Each of these is removed when the body
-  re-check is deleted (INST BANK, final step).
+  the frame's record; these are removed when the body re-check is deleted (INST BANK, final step).
+  An operator's call (`[]`, `[]=`) keeps the re-check's row: a unit reads its receiver at the
+  template where the re-check had it closed; removed when a unit reads that receiver at the key
+  (INST BANK PR-UNITS-b).
   A test's verdict is the latest check's at the key, the re-check's or a unit's, which reads the
   operand without the flow in force: weaker, never wrong. Both the
   re-check and the units bank hole pins, each in rows of its own, so a unit's pin of a derived hole
