@@ -254,6 +254,7 @@ import {
   stampsHeld,
   stampsHeldSet,
   stampsStand,
+  templateMute,
 } from "./check_elab_cap"
 import {
   CV_ARG,
@@ -359,7 +360,6 @@ import {
   recordRecCopy,
   recordRepTyAdopt,
   repStampableLit,
-  repTemplateMute,
 } from "./check_fit_rules"
 import {
   CSTR_NODECL,
@@ -368,6 +368,8 @@ import {
 } from "./check_generic_args"
 import {
   HD_ELEM,
+  HD_ITER1,
+  HD_ITER2,
   HD_PARAM,
   hdBase,
   hdKind,
@@ -377,7 +379,11 @@ import {
   holePinHeldSet,
   tyFnHoldsThenFace,
 } from "./check_hole_pins"
-import { holeSetEarlyLamHas } from "./check_hole_rows"
+import {
+  holeMapIfMapOf,
+  holeMapOf,
+  holeSetEarlyLamHas,
+} from "./check_hole_rows"
 import { nodeLineOf } from "./check_capture_loss"
 import { lbiNoteDelivery } from "./check_lbi_notes"
 import {
@@ -1445,6 +1451,7 @@ function ctnWrittenCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32) {
     if (
       ctnWrDeclOf(bndAt(BND_BM, ci).site) == d
       && !ctnCutKills(bndAt(BND_BM, ci).site)
+      && !hdIterRow(bndAt(BND_BM, ci).a)
     ) {
       const bg = substTyDeep(bndAt(BND_BM, ci).on, bNames, bTys)
       const bw = substTyDeep(bndAt(BND_BM, ci).a, bNames, bTys)
@@ -3090,7 +3097,7 @@ function assignableLitExpr(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
           // literal into a union slot at a direct binding; this is the checker seam that lets a
           // widening field reach that same rep. The concrete arm is recorded on the literal node.
           TyUnion => {
-            adoptEnter(srcExpr, dstTy, ADOPT_REP, false)
+            adoptEnter(srcExpr, dstTy, ADOPT_REP)
             const uo = assignableObjLitUnion(srcExpr, srcTy, dstTy, e)
             adoptLeave()
             return uo
@@ -3124,7 +3131,7 @@ function assignableLitExpr(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
         // of the ObjLit union-arm adoption above. The concrete arm is recorded on the literal node so
         // the emitter classifies the list with the arm's element rep, not the literal's softened one.
         TyUnion => {
-          adoptEnter(srcExpr, dstTy, ADOPT_REP, false)
+          adoptEnter(srcExpr, dstTy, ADOPT_REP)
           const ua = assignableArrLitUnion(srcExpr, srcTy, d)
           adoptLeave()
           return ua
@@ -3228,7 +3235,7 @@ function intKindStoreDemand(src: i32, tgt: i32, dstTy: i32) {
 // arm of it the literal fits, where it reaches an empty-collection hole or a union, or is built at
 // the destination's storage, and the delivery holds. An adoption entry (`ADOPT_FIT`).
 export function adoptDeliveredLit(srcExpr: i32, srcTy: i32, dstTy: i32) {
-  adoptEnter(srcExpr, dstTy, ADOPT_FIT, false)
+  adoptEnter(srcExpr, dstTy, ADOPT_FIT)
   const rtStamp = stampsStand()
     && srcExpr >= 0
     && !joinConvertsAfter(srcExpr, dstTy)
@@ -3803,11 +3810,11 @@ function argCstrFitsAt(
     // Loud at a pin that is not itself a probe: a container delivery reports its own refusal
     // and answers true, so a quiet ask cannot see it (D5840).
     if !inferQuiet && !(nodeAt(parenPeelIx(org)) is ObjLit) {
-      // The pin is one instance's; the literal is the template's, so its stamp is left to the
-      // instance's own elaboration.
-      repTemplateMute(true)
+      // The pin is one instance's; the literal is the template's, so its rep and its literals'
+      // widths are left to the instance's own elaboration.
+      templateMute(true)
       const ok = assignableExpr(org, rat, rexp)
-      repTemplateMute(false)
+      templateMute(false)
       return ok
     }
   }
@@ -5325,6 +5332,12 @@ function genSigStr(t: i32, d: i32): string {
   return s + ">" + tyToStr(t)
 }
 
+// Whether `t` is a map slot derived from a receiver (`HD_ITER1`/`HD_ITER2`), whose row asks no fit.
+function hdIterRow(t: i32): boolean {
+  const r = hdRowOf(t)
+  return r >= 0 && (hdKind[r] == HD_ITER1 || hdKind[r] == HD_ITER2)
+}
+
 // The method-argument rule for one `BND_BM` bound `row` (row `ci` of its kind) of `calleeFn`: a
 // `.push`/`.set`/`.add` argument must fit its receiver at the bindings (`bmArgMsg`); either side
 // still open re-defers.
@@ -5353,6 +5366,24 @@ export function bmRule(
     if er >= 0 && hdKind[er] == HD_ELEM && !tyHasHole(bg) {
       instAllocPinFrom(substTyDeep(hdBase[er], bNames, bTys), mkArrayTy(bg))
     }
+    // Its map twin: a write into a map or set slot derived from a hole receiver pins, at a key's
+    // allocation solve, the receiver's copy from the receiver's demanded map, every write of the
+    // body joined. A delivery's pin and the write's fit are the demand's (`holeMapDemandMet`).
+    let demandFits = false
+    const slotRow = hdIterRow(row.a)
+    if slotRow {
+      // An index store's demand holds only where the receiver is a map (`holeMapIfMapOf`).
+      const rh = tyAt(hdBase[er])
+      const dm0 = if rh is TyVar { holeMapOf(rh.tvName) } else { -1 }
+      const dm = if dm0 < 0 && rh is TyVar { holeMapIfMapOf(rh.tvName) } else { dm0 }
+      demandFits = dm >= 0
+      if dm >= 0 && instAllocSolveDepth == quietDepth {
+        const dms = substTyDeep(dm, bNames, bTys)
+        const rc = substTyDeep(hdBase[er], bNames, bTys)
+        const rcMap = rc >= 0 && rc < T.tys.length && tyAt(rc) is TyMap
+        if !tyHasHole(dms) && (dm0 >= 0 || rcMap) { instAllocPinFrom(rc, dms) }
+      }
+    }
     let bc = row.b
     if bc >= 0 { bc = substTyDeep(bc, bNames, bTys) }
     // Re-records only when the callee is named — an unnamed call cannot reassign
@@ -5362,13 +5393,21 @@ export function bmRule(
       || substNestMode == SUBST_NESTED
       || substNestMode == SUBST_HOLES
     ) {
-      if bg != row.on || bw != row.a {
+      // A slot row closed at a slot not derived from a hole is that delivery's or store's.
+      if (bg != row.on || bw != row.a)
+        && !((demandFits || slotRow) && hdRowOf(bw) < 0) {
         if tyHasHole(bg) || tyHasHole(bw) {
           noteBmCstr(row.c, row.s, bg, bw, bc, row.site)
         }
       }
     }
-    if (!tyHasHole(bg) && !elabSlotSetHolds(row.a, row.site)) {
+    // A map slot row asks no fit of its own: the demand's delivery or the store's check judges it.
+    if (
+      !demandFits
+      && !slotRow
+      && !tyHasHole(bg)
+      && !elabSlotSetHolds(row.a, row.site)
+    ) {
       if !tyHasHole(bw) {
         const held = stampsHeld
         stampsHeldSet(true)
@@ -5763,11 +5802,24 @@ export function monoRecheckBegin(
     }
     pi = pi + 1
   }
+  bodyStmtsWalk(declIx, bodyStmtPreNone)
+  return sv
+}
+
+function bodyStmtPreNone(_s: i32): i32 { return 0 }
+
+// Checks declaration `declIx`'s body statements in order through the statement steps, each handed
+// to `pre` before its check; an expression body's value is its implicit return, graded against
+// `T.curRet` as the first check grades it (`fnTailGradeAgainstRet`). The flow facts a statement
+// opens are released at the walk's end.
+export function bodyStmtsWalk(declIx: i32, pre: (s: i32) => i32) {
+  const dn = nodeAt(declIx)
+  if !(dn is FuncDecl) || dn.fnBody < 0 { return 0 }
+  const body = nodeAt(dn.fnBody)
+  if !(body is Block) { return 0 }
   const stmts = body.blkStmts
   const neMark = bodyWalkOpen(dn.fnBody)
   let s = 0
-  // An expression body's value is its implicit return, graded against the pinned result as the
-  // first check grades it (`fnTailGradeAgainstRet`); a block body returns only through `return`.
   const want = T.curRet
   const tailRet = stmts.length > 0
     && !isBlockBody(dn.fnBody)
@@ -5777,6 +5829,7 @@ export function monoRecheckBegin(
     && !isVoidTy(want)
     && want != TY_NEVER
   while s < stmts.length {
+    pre(stmts[s])
     const tail = tailRet && s == stmts.length - 1 && !isStmtNode(stmts[s])
     if tail { seedExpected(stmts[s], want) }
     bodyStmtEnter(stmts[s])
@@ -5786,7 +5839,7 @@ export function monoRecheckBegin(
     s = s + 1
   }
   neLeave(neMark)
-  return sv
+  return 0
 }
 
 // ── a function value at another function type (D3073) ──────────────────────

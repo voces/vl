@@ -156,7 +156,7 @@ import {
   covarValueWriteState,
   covarWriteThrough,
 } from "./check_covar_write"
-import { cstrOwnerTop, noteAdoptCstr } from "./check_cstr_rows"
+import { cstrOwnerTop, noteAdoptCstr, noteBmCstr } from "./check_cstr_rows"
 import { curFnDeclIx, inferQuiet, tpEnvNames } from "./check_cursor"
 import {
   HD_ELEM,
@@ -165,6 +165,7 @@ import {
   HD_ITER2,
   tyFnHoldsThenFace,
 } from "./check_hole_pins"
+import { BM_ADDKEY, BM_SETVAL } from "./check_messages"
 import { wsNoteSlotAt } from "./check_width"
 import {
   ADOPT_ARM,
@@ -192,6 +193,7 @@ import {
   fnTagHeldRepOf,
   fnTagSetOfTy,
   stampsStand,
+  templateMuted,
 } from "./check_elab_cap"
 import { boundObjRootOf } from "./check_decl_scan"
 import {
@@ -1332,12 +1334,14 @@ function radixLitAdoptWidth(litIx: i32, width: i32) {
   return 0
 }
 
-// Pin the radix literal `srcExpr` delivers into `dstTy` to the destination's width. A value
-// `if`, `match` or block delivers its tails, and an object or array literal its fields and
-// elements, so each reaches its own destination here too (D2617). A negated literal is a literal
-// tree, which `litTreeAdoptDst` pins below (D3049).
+// Pin the radix literal `srcExpr` delivers into `dstTy` to the destination's width, through a
+// join's tails and a list's or record's parts (D2617); a negated literal is a tree
+// (`litTreeAdoptDst`, D3049). A pin's judge, muted or holding the stamps, writes no width: each
+// instance's literal takes its pin's (`HD_LITW`).
 export function radixLitAdoptDst(srcExpr: i32, dstTy: i32) {
-  if inferQuiet || srcExpr < 0 || dstTy < 0 { return 0 }
+  if inferQuiet || templateMuted || !stampsStand() || srcExpr < 0 || dstTy < 0 {
+    return 0
+  }
   const lix = parenPeelIx(srcExpr)
   if lix < 0 || lix >= P.nodes.length { return 0 }
   const e = nodeAt(lix)
@@ -10426,7 +10430,7 @@ export function adoptLitAt(x: i32, dstTy: i32) {
 
 // `adoptLitAt` where `dstTy` is node `dn`'s own type.
 export function adoptLitAtNode(x: i32, dstTy: i32, dn: i32) {
-  adoptEnterAt(x, dstTy, dn, ADOPT_LIT, repTemplateMuted)
+  adoptEnterAt(x, dstTy, dn, ADOPT_LIT)
   if litAtDstStorage(x, dstTy) { recordRepTyAdopt(x, dstTy) }
   adoptLeave()
   return 0
@@ -10476,7 +10480,7 @@ function recCallBuildsFreshRecord(p: i32): boolean {
 // `adoptArmAt` for an arm of `if` or `match` `j` of type `dstTy`, where a call stored as the join is
 // queued as an own-storage delivery too (D15653).
 export function adoptJoinArmAt(x: i32, dstTy: i32, j: i32) {
-  adoptEnterAt(x, dstTy, j, ADOPT_ARM, repTemplateMuted)
+  adoptEnterAt(x, dstTy, j, ADOPT_ARM)
   adoptJoinArmIn(x, dstTy)
   adoptLeave()
   return 0
@@ -10657,7 +10661,7 @@ function elemDeliversNullLit(x: i32): boolean {
 // elements, with the type it is consumed at: the join's type `ty`, or a list's element type. A
 // leaf a delivery already stamped keeps that stamp, which names its destination.
 export function stampNullLeaves(x: i32, ty: i32) {
-  adoptEnter(x, ty, ADOPT_NULL_LEAVES, repTemplateMuted)
+  adoptEnter(x, ty, ADOPT_NULL_LEAVES)
   const r = stampNullLeavesIn(x, ty)
   adoptLeave()
   return r
@@ -10688,7 +10692,7 @@ function stampNullJoinLeaves(x: i32, ty: i32, over: boolean) {
 // the function's return type `ret`. A return is a delivery, so it replaces a join's stamp.
 export function stampNullReturn(v: i32, ret: i32) {
   if v < 0 || ret < 0 || !stampsStand() { return 0 }
-  adoptEnter(v, ret, ADOPT_NULL_RET, repTemplateMuted)
+  adoptEnter(v, ret, ADOPT_NULL_RET)
   if tyAdmitsNull(ret) {
     stampNullAt(parenPeelIx(v), ret, true)
     stampNullJoinLeaves(v, ret, true)
@@ -10770,6 +10774,27 @@ export function recordMapSlotCtxTy(
   return recordCtxTy(ix, if d >= 0 { d } else { slot })
 }
 
+// Records a write into a map or set slot of hole receiver `hole` (-1 for none) as a slot derived
+// from the receiver, as a list write's element is: value type `valTy` at the receiver's `HD_ITER2`,
+// or a set's key `keyTy` at its `HD_ITER1`. Each call's and key's solve replays it (`bmRule`).
+export function noteHoleMapWrite(
+  hole: i32,
+  keyTy: i32,
+  valTy: i32,
+  isSet: boolean,
+  site: i32,
+): i32 {
+  if hole < 0 { return 0 }
+  if isSet {
+    if keyTy < 0 { return 0 }
+    const kd = mkDerivedHole(HD_ITER1, "", -1, -1, hole)
+    return noteBmCstr(BM_ADDKEY, "add", keyTy, kd, -1, site)
+  }
+  if valTy < 0 { return 0 }
+  const vd = mkDerivedHole(HD_ITER2, "", -1, -1, hole)
+  return noteBmCstr(BM_SETVAL, "set", valTy, vd, -1, site)
+}
+
 // Marks node `ix`, and each value leaf a paren, `if`, block or `match` delivers through it, as
 // the value of field `name` of `owner`, an object literal or a member target.
 export function markFieldValue(ix: i32, owner: i32, name: string): i32 {
@@ -10832,13 +10857,19 @@ function ctxTyStamp(ix: i32, t: i32): i32 {
 function litLeavesCtxAtHole(ix: i32, h: i32) {
   const n = nodeAt(ix)
   // An empty list is the hole's to type (`constrainEmptyExpr`), not an adoption.
-  if n is ObjLit || n is ArrayLit && n.arrElems.length > 0 {
-    adoptEnter(ix, h, ADOPT_HOLE, repTemplateMuted)
+  if n is ArrayLit && n.arrElems.length > 0 {
+    // Its elements take each pin's width there, so the instance's evaluation decides the list's
+    // type too: the template's stamp is the open hole.
+    adoptEnter(ix, h, ADOPT_HOLE)
+    repStamp(ix, h)
+    adoptLeave()
+  } else if n is ObjLit {
+    adoptEnter(ix, h, ADOPT_HOLE)
     adoptLeave()
   } else if (n is IfStmt || n is Block || n is MatchExpr) && joinEndsInLit(ix) {
     // A join of literals is built where its arms are, as at a closed destination: the instance's
     // evaluation decides it, so the template's stamp is the open hole.
-    adoptEnter(ix, h, ADOPT_HOLE, repTemplateMuted)
+    adoptEnter(ix, h, ADOPT_HOLE)
     repStamp(ix, h)
     adoptLeave()
   }
@@ -11271,11 +11302,12 @@ function boxTyStamp(ix: i32, t: i32): i32 {
   return boxTyStampOne(ix, t)
 }
 
-// `boxTyStamp` for node `ix` alone, at the template: an instance folds its writes (inst). The
-// record is the final check's write, except that a write with no emit name, one naming an open
-// type parameter over a closed union, or a join's over a delivery's record, keeps the record.
+// `boxTyStamp` for node `ix` alone, at the template: an instance folds its writes (inst), and a
+// pin's judge (`templateMuted`) writes none. The record is the final check's write, except that a
+// write with no emit name, one naming an open type parameter over a closed union, or a join's over
+// a delivery's record, keeps the record.
 function boxTyStampOne(ix: i32, t: i32): i32 {
-  if elabCapLive() { return 1 }
+  if elabCapLive() || templateMuted { return 1 }
   while nodeBoxTyIx.length <= ix { nodeBoxTyIx.push(-1) }
   const old = nodeBoxTyIx[ix]
   boxWriteNote(ix, t, old)
@@ -11396,23 +11428,15 @@ export function tyIsUnionDst(t: i32): boolean {
   return d is TyUnion || d is TyNullable
 }
 
-let repTemplateMuted = false
-
-// Runs nothing; while `on`, a stamp outside an elaboration writes no template column, for a
-// question asked at one instance's pin of a node every instance shares (D15288).
-export function repTemplateMute(on: boolean): i32 {
-  repTemplateMuted = on
-  return 1
-}
-
 // Records `t` as the type node `ix` is built at: in an instance's evaluation of its adoption
-// terms, that evaluation's record; nothing in an instance's re-check; else the column. 1.
+// terms, that evaluation's record; nothing in an instance's re-check or under `templateMuted`;
+// else the column. 1.
 function repStamp(ix: i32, t: i32): i32 {
   if elabCapLive() {
     if adoptEvalOn { elabCapRep[ix] = t }
     return 1
   }
-  if repTemplateMuted { return 1 }
+  if templateMuted { return 1 }
   while nodeRepTyIx.length <= ix { nodeRepTyIx.push(-1) }
   nodeRepTyIx[ix] = t
   return 1
@@ -11431,7 +11455,7 @@ function builtTyStamp(ix: i32, t: i32): i32 {
     elabCapTy[ix] = t
     return 1
   }
-  if repTemplateMuted { return 1 }
+  if templateMuted { return 1 }
   nodeBuiltAtDst[ix] = true
   nodeTySetGrow(ix, t)
   return 1
@@ -11465,7 +11489,7 @@ export function repStampHeldRead(x: i32, t: i32): i32 {
 // Records union `u` as the one literal `ix` is adopted into an arm of, beside its rep stamp, as
 // `repStamp` records the stamp; 1.
 function repStampUnion(ix: i32, u: i32): i32 {
-  if elabCapLive() || repTemplateMuted { return 1 }
+  if elabCapLive() || templateMuted { return 1 }
   nodeRepUnionIx[ix] = u
   return 1
 }
@@ -11475,7 +11499,7 @@ function repStampUnion(ix: i32, u: i32): i32 {
 // ways (D8381). An instance's re-check records nothing; 0.
 function retLitAdoptUnion(x: i32, u: i32, ms: i32[]): i32 {
   const c = nodeAt(x)
-  if !(c is Call) || elabCapLive() || repTemplateMuted { return 0 }
+  if !(c is Call) || elabCapLive() || templateMuted { return 0 }
   const ct = nodeTyIxOf(x)
   for a in c.callArgs {
     const ax = parenPeelIx(a)
@@ -11742,7 +11766,7 @@ function valueListArmOf(vt: i32, u: i32): i32 {
 // pin's re-check stamp nothing: their types do not stand, and a pin's literal is a generic body's
 // node.
 export function recordRepTyAdopt(srcExpr: i32, dstTy: i32) {
-  adoptEnter(srcExpr, dstTy, ADOPT_REP, repTemplateMuted)
+  adoptEnter(srcExpr, dstTy, ADOPT_REP)
   const r = adoptWalk(srcExpr, dstTy)
   adoptLeave()
   return r

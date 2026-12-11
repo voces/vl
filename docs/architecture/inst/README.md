@@ -112,8 +112,9 @@ define an instance.
   (`compiler/inst_built_row.vl:instKeyAllocs`); a binding open only inside a function type (a
   function value's open signature) is no open binding there. That solve pins only the copies it
   minted, at its own quiet level. A container node the key or its chain allocates is read at that
-  entry's copy, in the frame's unit check and by every reader (`elabTplTyAtIn`), so a call's argument
-  is the key's copy, not the literal's default. A call's allocation copy no write closed (still
+  entry's copy by every reader (`elabTplTyAtIn`), so a call's argument is the key's copy, not the
+  literal's default. In the frame's unit check an allocation that is no call is answered at its
+  copy. A call's allocation copy no write closed (still
   open, or closed by the unbound default) is a key's entry only where the key's own solve has no
   answer for that allocation, decided at the key's intake (`instKeyAllocs`). A
   literal holding such a container is read at each
@@ -123,11 +124,18 @@ define an instance.
   instance's answer, as one holding a type variable is not (`tplTyAnswers`): it is read at the key.
 - **An instance's calls are keyed by their own check at the key.** A call's row at key `k` is
   the call check's at `k`, with every read of a binding on `k`'s chain answered at its declaring
-  frame's key (`elabTplTyAtIn`) without being walked; no unit reads another unit's check or the
-  body re-check (`compiler/inst_frame_keys.vl:instFrameCheck`). A unit is each outermost call,
-  and each open nested function holding a call, checked whole; a closed nested function's calls are
-  units of the frame. A call in an arm the key makes dead is a unit too: the key's liveness is
-  banked after its units run.
+  frame's key (`elabTplTyAtIn`) without being walked. The key answers a binding's type but not which
+  function it holds, so a function-holding binding the frame's units declare (a `let`, a loop
+  variable, a closed nested function's parameter; not the declaration's own parameters) is read at
+  the binding its unit's check made at the key, a `let` by the checker's `let` typing, with its
+  writes' narrowing. No unit's row reads the body re-check
+  (`compiler/inst_frame_keys.vl:instFrameCheck`). No answered read covers a call but an allocation
+  handed to a call: a place holding one is checked, and only the binding reads inside it are
+  answered (`instFrameReadOv`). The units partition the
+  body: each statement, in order, through the body walk's own statement steps
+  (`compiler/check_assignable.vl:bodyStmtsWalk`), and a flow fact a unit opens (N3.5) is released
+  at the walk's end. A call in an arm
+  the key makes dead is checked too: the key's liveness is banked after its units run.
 - **Liveness is each test's verdict at the key.** A test's own latest check at key `k` records
   whether it never holds, always holds, or may hold there (`compiler/check_elab_cap.vl:elabTestVerdictNote`).
   An arm is dead at `k` exactly where its condition, folded through `!`, `&&`, `||` and parentheses
@@ -292,6 +300,25 @@ diagnostics, reported under the gate its re-check's are.
     (`compiler/check_assignable.vl:instFrameAllocsRebase`), for a named function read only as a
     callee (`compiler/check_write_scan.vl:ikCalledOnly`).
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
+  - `compiler/check_elab_cap.vl:adoptTyNote`: the one writer of a numeric literal's adopted width,
+    the column on the template's check and the instance's record on its re-check. Every width
+    writer in `compiler/check_num_adopt.vl` writes through it or behind `adoptUnrecorded`
+    (`litTreeAdoptLeaf`'s re-check table), and it writes nothing while
+    `adoptUnrecorded` holds: a quiet probe, or a pin's judge of a node every instance shares
+    (`templateMute`, set by `compiler/check_assignable.vl:argCstrFitsAt`), which mutes the rep
+    stamps (`compiler/check_fit_rules.vl:repStamp`), the box stamps (`boxTyStampOne`), a list
+    literal's shape adoption (`litAdoptTyNote`) and adoption terms (`adoptEnterAt`) too. The
+    shape loses nothing: a non-empty list delivered at a hole is stamped as the open hole
+    (`compiler/check_fit_rules.vl:litLeavesCtxAtHole`), so each instance reads its own adoption
+    term; nor does the box, which each instance folds from its own writes. A record literal is
+    neither judged under the mute (`argCstrFitsAt` asks `fitsExpr` of it, quietly) nor stamped
+    as the hole: the record solve's closed stamp is where it is built.
+    A radix literal's 64-bit width (`compiler/check_fit_rules.vl:radixLitAdoptDst`) is written
+    neither under the mute nor while a pin holds the stamps (`stampsHeld`): each instance takes
+    its pin's width (`HD_LITW`).
+    It is narrower than `stampsHeld`: the null-leaf stamps
+    (`compiler/check_fit_rules.vl:stampNullLeaves`) are not muted, because an instance's re-check
+    records no null stamp at a hole callee's pin, so the pin's write is the only one.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
   - `compiler/check_elab_cap.vl:elabTestVerdictNote`: each test's verdict at the key, written by
     the `is` check and `compiler/check_shape_tpl.vl:checkShapeTest`; folded into the key's dead
@@ -317,7 +344,8 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/check_calls.vl:settleHeldPins`: a call that holds a per-binding list for its type
     parameter binds that parameter to the list's slot variable, which each key answers.
   - `compiler/inst_frame_keys.vl:instFrameCheck`: the one writer of an instance's call rows
-    (`elabCallIx`, `elabCbD`): its body's calls checked at the key, reads answered by key.
+    (`elabCallIx`, `elabCbD`): its body's calls checked at the key, reads answered by key except
+    a function-holding binding its units declare, which their check binds.
   - `compiler/check_assignable.vl:instTplClosedCopy`: a call's pinned copy at a re-check's key, read
     from `instAllocBound`'s copy by substitution.
   - `compiler/check_assignable.vl:instKeyEntryTy`: an entry's type at a re-check, the key's
@@ -340,7 +368,19 @@ diagnostics, reported under the gate its re-check's are.
     binding open only inside a function type is solved, but a copy still holding a type variable
     is not bound, since a key binds closed entries. `instAllocPinFrom` pins those copies only at the replay's own quiet
     level, and a write into an element derived from a receiver (`bmRule`, `HD_ELEM`) pins the
-    receiver's copy from a list of the value.
+    receiver's copy from a list of the value. Its map twin: a write into a map or set slot of a hole
+    receiver records a row at the receiver's `HD_ITER2` (a value) or `HD_ITER1` (a set's key)
+    (`compiler/check_fit_rules.vl:noteHoleMapWrite`), and `bmRule`, at a key's allocation solve,
+    pins the receiver's copy from the hole's demanded map (`holeMapOf`) under the solve's bindings.
+    The row asks no fit of its own, and is re-recorded only while its destination stays a hole's
+    slot, because a delivery's reverse pin closes the demand at that delivery's map. At every pin, a delivery
+    (`holeMapDemandMet`) or a key's allocation solve, a hole receiver's map type is its demanded
+    map under the pin's bindings; no reader rebuilds it from a write. An index store through a hole
+    with no demand, which a list binding may take too, records a demand conditional on a map
+    binding (`holeMapIfMapOf`), pinned and joined by every store as a demand is; a key's solve pins
+    a map copy from it, a delivery does not ask it, and a use only a map has makes it the demand.
+    `HD_ITER1`/`HD_ITER2` are a for-in's binders, the key and value only of a map: a row names them
+    only where the hole holds a map demand, conditional or not, and asks no fit of its own.
   - `compiler/check_relate_core.vl:holeCallRetAt`: a hole call's result at a declared generic's or
     a hole function value's signature, under the call's bindings; a type variable it reaches is
     admitted only where the binding's allocation entries reach it (`tyOpenOnlyInAllocs`).
@@ -460,7 +500,9 @@ diagnostics, reported under the gate its re-check's are.
     write) records its value's destination once, after its open- and closed-slot branches; into a
     slot of a receiver typed as a hole it records the slot's derivation off that hole, a list's
     `HD_ELEM` and a map's key and value `HD_ITER1`/`HD_ITER2` (`recordMapSlotCtxTy`), because the
-    hole's demanded map is pinned in place to the template's first write and is no term. A
+    hole's demanded map is pinned in place to the template's first write and is no term; it is
+    the one producer both of a hole receiver's map pins read (Interface), and deriving its slots
+    from the hole outright is the step that makes it a term. A
     record or list literal delivered at a hole records its adoption at the hole (an `ADOPT_HOLE`
     term, which an instance evaluates by the delivery's fit rule, so a literal that does not fit
     the closed destination keeps its own type), each field value at the hole's `HD_FLD` and each
@@ -581,8 +623,9 @@ into a union other than the one its destination or join holds there; a literal b
 or destination the template's adoption chose where the instance's destination chooses another;
 a call reaching an
 instance whose body does not check at its key running an unnamed `unreachable` instead of
-stopping on a message naming the instance; and an instance's call keyed at a binding another
-statement's check or the body walk's flow supplied, not the template at the key; and an arm's
+stopping on a message naming the instance; and an instance's call keyed at a binding the body
+walk's flow supplied, or at a binding declared outside the frame's units answered other than by its
+declaring frame's key; and an arm's
 liveness at a key taken from a side effect of checking its condition (a diagnostic raised in it, or
 a test anywhere in it) and not from the condition's value.
 
@@ -803,13 +846,10 @@ instance's (legacy below); its open work list is
 - A container that is itself a call's argument is an entry of the frame's list, so the call's own
   copy solves it (`a.push([])` then `a[0].push(x)`), but is no per-binding site: it mints no slot
   variable, and the delivery types it (`compiler/check_relate_core.vl:instArgBare`). A call through
-  a hole value of the frame is the exception, but the result's writes pin its copy only for a write
-  into a derived element (`push`); a hole receiver's map or set write (`holeMapDemandTy`) derives
-  no hole from the receiver, so a `Map()` or `Set()` handed to the hole keeps its delivery's type,
-  and `a(Map())` then a store is refused, as are a call
-  through a field (`o.f([])`), a call's result (`h(x)([])`) and two containers into one call.
-  Removed, for map and set writes, when a hole receiver's map and set slots derive from the
-  receiver as its element does. The mark is made only where a call through a hole value seeds its
+  a hole value of the frame is the exception, whose result's writes pin its copy (a derived
+  element's `push`, a map or set slot's write); a call
+  through a field (`o.f([])`), a call's result (`h(x)([])`) and two containers into one call are
+  refused. The mark is made only where a call through a hole value seeds its
   argument (`checkCallNodeGo`); removed when every argument delivery marks its container from its
   destination's type.
 - `compiler/arrow_sites.vl:arrowUnwrittenAt` defaults an unwritten list's element without asking
@@ -942,17 +982,29 @@ instance's (legacy below); its open work list is
   a declared generic's default key is the program's as a hole function's is.
 - An instance's frame check (`instFrameCheck`) still leans on the body re-check, which runs before
   it in the same bracket. The units run in the checker state the re-check left (its pins and
-  adoptions). Diagnostics are the re-check's: a call checked away from its statement sees none of
-  the flow in force there. The re-check's node records stay the frame's record. An operator's call (`[]`, `[]=`) is no unit, so its row is the
-  re-check's. Each of these is removed when the body re-check is deleted (INST BANK, final step).
+  adoptions) and in its scope, re-declaring its bindings there. Diagnostics are the re-check's: a unit's read answered by its term at the key, where
+  that term is weaker than the flow in force or answers whole a field or element place that holds
+  no call, would
+  report what the program does not hold or miss what it does, as would a unit at the default key of
+  a hole function no call instances. The re-check's node records stay
+  the frame's record; these are removed when the body re-check is deleted (INST BANK, final step).
+  An operator's call (`[]`, `[]=`) keeps the re-check's row: a unit reads its receiver at the
+  template where the re-check had it closed; removed when a unit reads that receiver at the key
+  (INST BANK PR-UNITS-b).
+  A `Map()` or `Set()` is answered at its copy only as a call's argument; elsewhere its unit checks
+  it at its open type, because a value join over answered constructors forms a union the
+  re-check's record does not hold. Removed when a unit's join reads its arms at the key (INST BANK
+  PR-UNITS-b).
   A test's verdict is the latest check's at the key, the re-check's or a unit's, which reads the
   operand without the flow in force: weaker, never wrong. Both the
   re-check and the units bank hole pins, each in rows of its own, so a unit's pin of a derived hole
   whose base only the re-check's row binds keys apart, an extra instance and not a wrong value;
   removed with the body re-check (INST BANK, final step), after which the units' pins are the
-  frame's only ones. A read of a
-  function value takes the re-check's type, because the key-only read answers the type and not
-  which function is held; removed when the reader carries which function a value holds.
+  frame's only ones.
+- An own `let`'s set at the key has two answers: the units' `let` check for the frame's own reads,
+  and `compiler/emit_elab.vl:elabLetSets`, banked from the re-check's record, for `elabTplTyAtIn`'s
+  other readers (a nested frame, the emitter). Removed when the frame's record is the units' (INST
+  BANK, final step); the entry itself goes with FNREP R4.
 - Liveness at a key (`instLiveBank`) has these gaps:
   - A `match` arm's pattern and a `while` condition bank no liveness, so their arms are never dead
     at a key. Removed when the IR builder reads the arm choice per test and key (shape-walk).
@@ -1066,10 +1118,13 @@ instance's (legacy below); its open work list is
   test (`mfNulUnitToRef`) and the open-parameter refusal (`MF_CB_OPEN`) follow a binding to its
   initializer at the read node, and a value whose built type is open or names no interned key is
   keyed by that reader. Removed when the plan takes the builder's key.
+- Legacy: a pin's judge writes the template's null-leaf stamp at that pin's type
+  (`compiler/check_fit_rules.vl:stampNullLeaves`); removed when an instance records its own null
+  stamp.
 - Legacy: other adoptions retype a node outside `litAdoptTyNote`: a numeric literal's width per
   instance (`compiler/check_elab_cap.vl:adoptTyNote`), a built literal
   (`compiler/check_fit_rules.vl:builtTyStamp`), and the column alone for a float or radix literal
-  join (`compiler/check_relate_core.vl:joinFloatLitTails`, `compiler/check_fit_rules.vl:radixLitAdoptWidth`)
+  join (`compiler/check_relate_core.vl:joinFloatLitTails`, `compiler/check_fit_rules.vl:radixLitAdoptWidth`, which an instance's re-check never writes)
   and a `??` filling a hole (`compiler/check_relate_core.vl:fillCoalHoleNodes`,
   `compiler/check_relate_core.vl:fillJoinRebank`), and a function-value join, `??` or fresh lambda
   (`compiler/check_assignable.vl:fvaAdaptJoin`, `compiler/check_assignable.vl:fvaAdaptCoalesce`,
