@@ -130,7 +130,8 @@ define an instance.
   declares (a parameter, a `let`, a loop variable, a closed nested function's parameter) is read in
   the units' scope at the binding its unit's check made at the key, a `let` by the checker's `let`
   typing, with the flow in force there; the key answers a binding's type but not which function it
-  holds. An instance's diagnostics are its units', raised before their scope closes. No unit's row
+  holds. The declaration's own function-holding parameter is answered at the key, which carries the
+  function it holds (`$fs`) where the units' scope does not. An instance's diagnostics are its units', raised before their scope closes. No unit's row
   reads the body re-check
   (`compiler/inst_frame_keys.vl:instFrameCheck`). No answered read covers a call but an allocation
   handed to a call: a place holding one is checked, and only the binding reads inside it are
