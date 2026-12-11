@@ -245,7 +245,7 @@ import {
   fnTagSetTy,
   fnTagTaggedSets,
 } from "./check_elab_cap"
-import { nodeTyIxIn, nodeTyRecordIn, nodeTySetGrow } from "./check_node_tys"
+import { nodeTyIxIn, nodeTyRecordDecided } from "./check_node_tys"
 import { unwrapParen } from "./emit_base"
 import { emitFailAt } from "./emit_bytes"
 import { gckDrop } from "./emit_nullable_rets"
@@ -3904,12 +3904,9 @@ export function irFnrepRetype(): i32 {
     // A minted record is laid out at a struct row, and rows are final before this decision: a
     // class whose minted record no row stores keeps today's storage, a counted fallback.
     const rowless = !recordsHaveRows(recN)
-    // Every reader the builder types a place by must now read the class's storage; where one
-    // reads past the node's type (an elaboration's recorded type, a pin), the re-type is undone
-    // and the class keeps today's storage.
-    const readers = !rowless
-      && readersAgree(nodes, s)
-      && containersAgree(recN, recNm, s)
+    // A keyed record container's row and literal readers type it past the decided table: where its
+    // frame type lacks the class's field storage, the re-type is undone.
+    const readers = !rowless && containersAgree(recN, recNm, s)
     if rowless || !readers || !resultsAgree(resU, s) {
       for u0 in resU { fnrepResultSet(u0, -1, -1) }
       keyedTablesClear(parQ)
@@ -3927,6 +3924,7 @@ export function irFnrepRetype(): i32 {
       }
       continue
     }
+    readersCheck(nodes, s)
     decRetyped = decRetyped + 1
     if recN.length > 0 { decRetypedRecord = decRetypedRecord + 1 }
     decWhy[r] = "retyped"
@@ -4038,6 +4036,8 @@ export function irFnrepRetype(): i32 {
 // Field places a statement assigns after the record is built (`SSetField`), for `lostGuard`.
 let setKids: i32[] = []
 let setFieldWrite = false
+
+const READER_MISS_MSG = "emitProgram: internal error: a node FNREP re-typed reads at another storage than its class's"
 
 const LOST_FIELD_MSG = "emitProgram: a function written into this record field cannot yet be dispatched at this call, which would run a function the record held before (D18427)"
 
@@ -4239,21 +4239,22 @@ export function servedCallMembers(v: i32): i32[] {
   return ms
 }
 
-// Whether each typed node of `nodes` (node, frame pairs) reads as a value of set `s`, or for `s`
-// -1 as a closure, through the one reader every builder and route classifier shares (`scopeTyAt`,
-// which reads a keyed unit's decided tables first).
-function readersAgree(nodes: i32[], s: i32): boolean {
+// Fails the build where a re-typed node of `nodes` (node, frame pairs) does not read as a value of
+// set `s` (-1 a closure): through the one reader, and in an unkeyed frame in the column the readers
+// past it read. The decision is both reads' one producer, so a miss is an internal error.
+function readersCheck(nodes: i32[], s: i32) {
   let i = 0
   while i < nodes.length {
     const n = nodes[i]
     const fx = nodes[i + 1]
     i = i + 2
-    if nodeTyIn(n, fx) < 0 { continue }
-    if !tyHolds(if fx >= 0 { scopeTyAt(n, fx) } else { nodeTyAt(n, -1) }, s) {
-      return false
+    const t = nodeTyIn(n, fx)
+    if t >= 0
+      && (!tyHolds(t, s) || keyedPos(fx) < 0 && !tyHolds(frameTy(n, fx), s)) {
+      emitFailAt(READER_MISS_MSG, n)
     }
   }
-  return true
+  return 0
 }
 
 // Whether each keyed container of `recN` (node, frame pairs; field names `nm`) has field storage of
@@ -4586,18 +4587,18 @@ function keyedPos(fx: i32): i32 {
   return if u >= 0 && elabKeyAtPos(u) >= 0 { u } else { -1 }
 }
 
-// Node `n`'s type in frame `fx` as every reader reads it: a keyed unit's decided storage first
-// (`scopeTyAt`), elsewhere its frame's type.
+// Node `n`'s type in frame `fx` (-1 the module) as every reader reads it, the decided table first.
 function nodeTyIn(n: i32, fx: i32): i32 {
-  return if keyedPos(fx) < 0 { frameTy(n, fx) } else { scopeTyAt(n, fx) }
+  return if fx >= 0 { scopeTyAt(n, fx) } else { nodeTyAt(n, -1) }
 }
 
 // Re-types node `n` of frame `fx` to `t` for set `s` (-1 a closure); `s` -2 restores `t`, the type
-// read before. A keyed unit's node is written to the decided-node table, by its source; the
-// table's tag flag is a function-typed node's kind, the one the locals layout reads (`fnOwnLetKind`).
+// read before. The node is written to the decided-node table by its unit's slot (-1 the module) and
+// its source; the table's tag flag is a function-typed node's kind, the one the locals layout reads
+// (`fnOwnLetKind`). An unkeyed frame's node is also written to its column, past the check's set pin.
 function retypeNodeAt(n: i32, fx: i32, t: i32, s: i32) {
-  const u = keyedPos(fx)
-  if u >= 0 {
+  const u = if fx >= 0 { fnStmtsPosOf(fx) } else { -1 }
+  if fx < 0 || u >= 0 {
     if s == -2 {
       fnrepLocalSet(u, idCanon(n), -1, -1)
     } else {
@@ -4609,10 +4610,8 @@ function retypeNodeAt(n: i32, fx: i32, t: i32, s: i32) {
         if !fn { -1 } else if s >= 0 { 1 } else { 0 },
       )
     }
-    return 0
   }
-  nodeTySetGrow(n, t)
-  if fx >= 0 { nodeTyRecordIn(fx, n, t) }
+  if keyedPos(fx) < 0 { nodeTyRecordDecided(fx, n, t) }
   return 0
 }
 

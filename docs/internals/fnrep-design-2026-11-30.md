@@ -781,12 +781,16 @@ decision decides at 0).
 - Acceptance: D18385 to D18388 and D18402 run with their holds gone;
   `scripts/fnrep-shadow/result-rv-breakers.txt`.
 
-**R4-2. Route classifiers read the decided tables.** Needs only R2 (PR A's one reader, #12657).
-- Mechanism: `wasmEmit.vl:callRefPlainKey`, `eqRouteOf`, `emit_classify.vl:exprIsClosure`,
-  `asgReReadTy` and every `nodeTyIxAtFrame` reader read the decided storage first.
-- Deletes: the `held-reader` hold and `readersAgree`'s frame read.
-- Acceptance: `const g = less; g(a, b)` in a generic makes no indirect call;
-  `tests/vl/fn_set_rep.test.vl` and the `sort` benchmark's fuel hold.
+**R4-2. Every frame reads the decision.** Needs only R2 (PR A's one reader, #12657).
+- Mechanism: the re-type writes the decided-node table for every frame, the module and start
+  bodies at slot -1, so `scopeTyAt` and `nodeTyAt` read the decision ahead of the check's set pin
+  and the elaboration's call result; an unkeyed frame's column write goes past the set pin
+  (`check_node_tys.vl:nodeTyRecordDecided`), so a reader of the column reads the decision too.
+- Deletes: `readersAgree` and its hold, and `nodeTyIn`'s keyed/unkeyed split; an internal error
+  (`readersCheck`) replaces the hold.
+- Acceptance: the four `tests/cases/closures` programs the hold held run decided
+  (`uncalled-hole-fn-to-unread-param`, `written-let-of-generics-copied-into-another-let`,
+  `written-let-of-generics-written-with-fixed-union-parameter`, `module-let-alias-chain`).
 
 **R4-3a. The loop-value carrier takes the decision.** Needs only R2, after R4-2.
 - Deletes: the `held-loop-value` hold; `emit_rewrite.vl` types the carrier from the decision.
