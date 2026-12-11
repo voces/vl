@@ -397,6 +397,7 @@ import {
   numDstPartTy,
   numLitAdoptDst,
   numLitArmAdopts,
+  numArgJoinHole,
   numLitWidthAtPin,
   numPairTy,
   numUnionResultTy,
@@ -12276,6 +12277,11 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     if jlPin < 0 { return -1 }
     if tyIsHole(jlPin) { return rebaseHoleUnder(row, jlPin, bNames, bTys) }
     if numLitArmAdopts(hdAlt[row], jlPin) { return jlPin }
+    // Two arguments at one type parameter bind at the wider of a lossless widening, else at the
+    // pin, where the later argument is refused (T9.6).
+    if hdField[row] == "arg" {
+      return if numWidens(jlPin, hdInner[row]) { hdInner[row] } else { jlPin }
+    }
     return joinTys(jlPin, hdInner[row])
   }
   if kind == HD_OFLD {
@@ -12653,6 +12659,14 @@ export function bgWidenAskSet(on: boolean, lit: boolean) {
   return bgWidenLit = lit
 }
 
+// The argument node and parameter type of the call argument binding now, -1 outside one.
+let bgArgNode = -1
+let bgArgParam = -1
+export function bgArgSet(node: i32, param: i32) {
+  bgArgNode = node
+  return bgArgParam = param
+}
+
 export function bgWidenNameAt(i: i32): string { return bgWidenNames[i] }
 
 export function bgWidenTyAt(i: i32): i32 { return bgWidenTys[i] }
@@ -12950,7 +12964,16 @@ function bgHoleArgOf(t: i32): i32 {
   return if tyIsHoleUnion(t) { tyHoleUnionView(t) } else { -1 }
 }
 
-// Whether `t` is an inference hole (a `?`-named variable), not a type parameter in scope.
+// The binding of hole `have` beside the argument now binding the whole parameter `expIx` at
+// numeric `at`, where the body being checked keys the hole (`litHoleKeyed`): each pin answers it
+// by T9.6, as the annotated spelling binds the two. -1 otherwise.
+function bgKeyedHoleJoin(have: i32, expIx: i32, at: i32): i32 {
+  if bgArgNode < 0 || expIx != bgArgParam || !bgWidenAsk || !bgInferHole(have) {
+    return -1
+  }
+  return numArgJoinHole(have, bgArgNode, at)
+}
+
 // Whether binding `t` is open: an inference hole, or a type variable no enclosing body declares.
 function bgOpenBinding(t: i32): boolean {
   if bgInferHole(t) { return true }
@@ -12959,6 +12982,7 @@ function bgOpenBinding(t: i32): boolean {
   return v is TyVar && !strListHas(tpEnvNames, v.tvName)
 }
 
+// Whether `t` is an inference hole (a `?`-named variable), not a type parameter in scope.
 function bgInferHole(t: i32): boolean {
   if t < 0 || t >= T.tys.length { return false }
   const v = tyAt(t)
@@ -12996,10 +13020,12 @@ export function bindGenWalk(
       bNames.push(e.tvName)
       bTys.push(widenLitTy(atIx))
     } else if bgCallArg && bgOpenBinding(have) && !tyHasTyVar(atIx) {
-      // An open hole an earlier argument bound (a call result's own parameter, D16099), or a type
-      // variable no enclosing body declares (a phantom one an instance's result kept, D17575), is
-      // no binding; a later argument's closed type fixes the variable.
-      bgRebind(bNames, bTys, e.tvName, widenLitTy(atIx))
+      // A hole of the body being checked beside a later number binds as the two do at each pin
+      // (T9.6). Any other open hole an earlier argument bound (a call result's own parameter,
+      // D16099), or a type variable no enclosing body declares (a phantom one an instance's
+      // result kept, D17575), is no binding; the later type fixes it.
+      const vj = bgKeyedHoleJoin(have, expIx, atIx)
+      bgRebind(bNames, bTys, e.tvName, if vj >= 0 { vj } else { widenLitTy(atIx) })
     } else if (
       bgCallArg
       && !inferQuiet

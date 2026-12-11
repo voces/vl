@@ -245,12 +245,12 @@ still answer part of a hole's type.
   `holeMapDemandPinned`), an argument at a generic's variable bound through an overloaded `self`
   (`ovHoleCallTy`), a hole nested in a concrete argument (`[x].f(…)` at `self: T[][]`), a map
   `self` or a `self` whose element is a union of arms, which `bindGenWalk`'s hole arm does not
-  walk, a hole argument after a closed argument already bound its variable (`both(0.1, xs)`), a
+  walk, a hole argument after a closed argument already bound its variable (`both(0.1, xs)`,
+  `pick(0.1, y)`), a
   list literal at the first argument after a hole receiver's `self`, read at the receiver's
-  element (a nullable `self` builds an invalid module), and a free call's argument walk, which
-  takes no hole arm and rebinds a variable bound to a hole off the body's parameter at a later
-  closed argument (the open-binding rule: `insert(xs, 0, [1.5, 2])`, `pick(r.v, 0.1)`;
-  removed when `bgOpenBinding` reads the hole's root), a
+  element (a nullable `self` builds an invalid module), a free call's argument walk, which
+  takes no hole arm, so a structured parameter at a hole argument binds from a later argument
+  (`insert(xs, 0, [1.5, 2])`), a
   method argument (a hole callee's built-in method of a pinned receiver keeps its literal's own type
   through the receiver arm of `compiler/check_relate_core.vl:paramCalleePinned`; removed when a
   built-in method's parameter resolves through `memberCallRetAt`), an intrinsic's argument
@@ -278,7 +278,13 @@ still answer part of a hole's type.
   union of the parameter and each literal's width at it (`HD_LITW`, `dst`,
   `compiler/check_num_adopt.vl:numLitParamJoin`), which re-joins at each pin as T3.6 joins the
   literal there; a list literal of one parameter, declared or the body's own parameter hole,
-  and bare numeric literals is written so. Not yet
+  and bare numeric literals is written so. On a free call, a hole argument the body keys
+  (`litHoleKeyed`'s root rule) and a later numeric argument at the same whole parameter bind it
+  to the same derivation, rule `arg` (`compiler/check_num_adopt.vl:numArgJoinHole`), answered at
+  each pin by T9.6 instead: the pin where a literal holds its value there, the later type where
+  the pin widens to it, else the pin; the later argument is asked at that answer as a `BND_ARG`
+  row (`compiler/check_calls.vl:callFtyNoteArgCstr`), which refuses it at a pin neither type
+  holds. Any other open binding is fixed by the later argument (D16099). Not yet
   one: a join whose non-literal values are two holes, such a join beside a second hole arm, beside
   a recursive call's result; a declared parameter's value `if`, `match`, `??` and multi-`return`
   joins with a literal, a list of two parameters and a literal, and a list element that is itself
