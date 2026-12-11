@@ -1877,10 +1877,10 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
     }
   }
   if !inferQuiet { adoptArgLits(cDecl, params, args, vNames, vTys) }
-  // A call that binds nothing still answers its callee's deferred return, each parameter it left
-  // open read as `never`: a value the body returns as one is one it cannot hold (D14802). A
-  // parameter a call leaves open, its arguments fixed, is `never` in the call's result (T9.6),
-  // whatever else the call binds; the body's own bounds are not re-asked at it.
+  // A call's open parameters, each its arguments fix at `never` or its record pin (T9.6, D14802):
+  // computed once, read by the result and a binding call's instance key (`callFtyPinCstrs`), never
+  // bound, so the body's own bounds are not re-asked at it. A call binding nothing also answers
+  // its callee's deferred return at them.
   const openN: string[] = []
   const openT: i32[] = []
   const bound0 = vNames.length > 0
@@ -1923,10 +1923,9 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
       vNames,
       vTys,
       retTy,
+      openN,
+      openT,
     )
-  }
-  if bound0 && openN.length > 0 {
-    retTy = nullForNeverArm(substTyDeep(retTy, openN, openT))
   }
   pinHeldAtCall(ix, vNames, vTys)
   callArmWritePinOpen(n, cDecl, vNames, vTys)
@@ -3557,6 +3556,8 @@ function callFtyPinCstrs(
   vNames: string[],
   vTys: i32[],
   retTy0: i32,
+  openN: string[],
+  openT: i32[],
 ): i32 {
   let retTy = retTy0
   const dBeforeC = T.diags.length
@@ -3739,6 +3740,13 @@ function callFtyPinCstrs(
   // The declared return rides the same pin: the body's mismatch check is vacuous under
   // a hole, and this is the first position that knows the instance.
   withUnboundAsNever(namedFn, cNames, cTys, rNames, rTys)
+  // An open parameter the call's arguments fix keys the instance at the value its result reads.
+  let oi = 0
+  while oi < openN.length {
+    const ri = strListIndexOf(rNames, openN[oi])
+    if ri >= 0 && ri < rTys.length { rTys[ri] = openT[oi] }
+    oi = oi + 1
+  }
   instVecNote(ix, IV_CALL, ix, namedFn, rNames, rTys)
   ifaceSolveAt(at, SS_BIN, SS_UFCS)
   const alN: string[] = []
@@ -3768,6 +3776,10 @@ function callFtyPinCstrs(
   checkBoundsAtCall(cstrWho, cstrCallee, bNames, bTys, ix)
   const sigRet = retTy
   retTy = callResultTyAt(retTy, vNames, vTys, alN, alT)
+  // A parameter the call leaves open, its arguments fixed, is that value in the result (T9.6).
+  if openN.length > 0 {
+    retTy = nullForNeverArm(substTyDeep(retTy, openN, openT))
+  }
   if tyHasTyVar(retTy) && !inferQuiet {
     for a in args { checkHandedFns(a, []) }
   }
