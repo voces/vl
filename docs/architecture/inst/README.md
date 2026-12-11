@@ -409,7 +409,12 @@ diagnostics, reported under the gate its re-check's are.
     of the allocation settles at the write its own minting call noted, where every such write agrees
     (`compiler/check_narrow_flow.vl:calleeWritePinCopy`), for a copy minted in a frame no key solves
     (a function with no instance per binding); a key's copies are its solve's, and a root call's
-    keep the root path (gap below). A call's bindings name its own copies: a generic function
+    keep the root path (gap below). A nested function (lambda or named) joins its encloser's frame
+    (`instFrameCollect`) unless it has bindings of its own (`ikOwnBindings`): its constraints are
+    the encloser's, replayed under the encloser's call bindings, so each call of the encloser copies
+    its allocations. One key binds each entry: a keyed nested function's allocations are its own
+    key's, the encloser's hold the rest. This is the allocation frame; `cwFrameOf` files scopes
+    (where a name resolves) and keeps every nested function's body under it. A call's bindings name its own copies: a generic function
     handed to a hole parameter the body calls directly, instantiated there at an allocation
     (`instGenFnHolePins`), is read at the call's copy as soon as it is pinned, through any call
     that composes it (`$al.<call>.<node>`, a template one entry alone copies), before the call
@@ -854,9 +859,11 @@ instance's (legacy below); its open work list is
   `flushUnfixedReads`, `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed
   when the end asks each call's copy, the root asking its call's copy like any keyless frame once
   the late tag rows that settle exposes are fixed, and a root call's argument is read at its key.
-- A call's bindings are read at its copies only where its frame holds the allocation: a hole a
-  lambda in the body calls allocates in the lambda's frame, which no call copies, so its calls
-  share one row;
+- A nested function's allocations are its encloser's frame entries, so one called twice in one
+  call of its encloser shares one copy. A hole-free one's allocation (`() => []` pushed at two
+  types) and a keyed one's forwarded a hole (`(h) => h([])`, `(y) => a([])` handed to a callee)
+  are entries no key binds. Removed when each nested function's allocations are entries of the key
+  that solves them;
   `judgeFnArgHoleCalls`'s instance copies and the operator and index call sites' `callBindNote`
   read the binding unrebound; and `holeBindOpenInsts` merges instances by `tySame` apart from
   `holeBindPush`'s rule. Removed when every hole binding is minted under the call's copies.
