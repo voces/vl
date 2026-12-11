@@ -67,6 +67,20 @@ lowered:
    source: the node, then each source it copies (`nodeSrcOf`, a mono clone's lambda template),
    stopping at the first creation the decision walked.
 
+**Shared sets.** A class whose set a place outside it and its containers carries is held
+(`held-shared-set`), since marking the set tagged moves every type carrying it. A place of a
+sibling class (the same members, in the same units) or of a container holding one is not outside:
+siblings are decided together, and undone together where one is held (`heldSets`, keyed by
+members alone). A class with a container in a keyed unit keeps the hold: an instance's literal
+builds at the rep stamped before the decision. The units are in the sibling key because a key of members alone would re-type
+together the classes of one member set in different generic instances, which are called at
+different signatures.
+
+**Module cells.** A global's place is its declaration's, minted with the place. A constant module
+cell's initializer is built outside the walked units, so each of its nodes down its parens is the
+cell's node too (`compiler/ir_fnrep.vl:retypeNodes`); a cell whose initializer nests another
+container is held.
+
 A move between two places of one class is the identity by construction: no id-to-closure
 conversion, no per-position delivery arm. The conversions that remain are at a class
 boundary: projecting a Closure class onto an extern's parameter, injecting into a union with
@@ -263,8 +277,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   `elabMintElemFwd`) co-produce the same table and are removed by FNREP R3-6. A set the decision
   still leaves a closure, whose place class delivers it at two signatures, refuses in
   `compiler/inst_set_sigs.vl:instClosureSetSigsCheck` where a list literal fills it with a closure
-  made elsewhere; a lambda element beside such a closure (`[g, (v) => v]`) is not covered, since the
-  decision reads no leaf for a member made in an instance body. Removed by FNREP R3-3b.
+  made elsewhere. After the elaboration, a lambda made in an instance body stands as its id where its own one-member set
+  is decided with a wider join of the plan in hand and no node of its body is typed with an
+  encloser's type parameter (`compiler/check_fn_tag.vl:ftInstLamIdOk`, read by every lambda leaf), so each instance
+  builds the join's ids at its calls' arms; the guard reads the literal's set from the template's
+  type, not the elaboration's. Removed by
+  FNREP R3-3b, once a returned list's set is followed to its callers' calls (R3-4).
 - Legacy: the place class has no return edge, so that check follows an instance's result up through
   the expressions that carry it to the parameter it is handed to
   (`compiler/inst_set_sigs.vl:instSetSigsAtArg`); removed by FNREP R3-3b, when the late decision
@@ -321,10 +339,23 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: the decision is written back through the tag channels so the tag query agrees
   (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4-5.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4-5.
-- Legacy: a list of a function set delivered at a readonly list of any closed function type is a
-  converting copy whose elements wrap the source's (`compiler/check_assignable.vl:fvaListSetCopy`),
-  so a later write to the source is not seen through the destination. Removed by FNREP R2c once
-  the shared-set hold gives way for an element class, so both element places are one decided class.
+- A list of a function set delivered at a readonly list of a closed function type (a view) is a
+  converting copy at the check (`compiler/check_assignable.vl:fvaListSetCopy`, noted by
+  `compiler/check_fn_tag_facts.vl:fvaListViewNote`). The walk takes the copy as its source's place,
+  not as a call of its adapter (`compiler/ir_fnrep.vl:mapFilterMoves`), so the decision decides
+  both lists' element class at once. Where it holds both at one storage, the builder elides the
+  copy and the view shares the source's storage (`compiler/ir_build.vl:viewSource`). A class it
+  holds keeps the copy, so a later write to the source is not seen through that view. Owed by
+  FNREP R2's remaining hold steps (R2d's adapters, and the iteration, map-value and record-field
+  holds): the copy goes once no view's class is held.
+- Legacy: marking a set tagged forgets the rep layer's answers for every type carrying it by a hand
+  list (`compiler/emit_rep.vl:repForgetSet`). No emit epoch names the mark: a bump of
+  `tyEmitEpoch` rebuilds the rep tree, whose ids the built IR holds. Removed by FNREP R4-5 with
+  `fnTagged`, when storage is no longer a fact of the type.
+- A decided container's storage is read from the decision only for a list: `fnOwnLetKind`
+  (`compiler/fnrep_param_kind.vl`), `compiler/ir_build.vl:globalStorage` and `globalInitValue`,
+  since a record's kind also carries its holder row and nullability, which the type does not
+  state. Owed by FNREP R2 with the record holds (`held-record-nested`).
 - Legacy: an instance key carries the member set a function-typed parameter's storage is decided
   from as its `$fs.<i>` entry (`compiler/fn_param_key.vl:elabFsEntries`), and the substitution binds
   the parameter at its type carrying that set; removed by FNREP R4-4.
@@ -353,9 +384,13 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   held for every reader, its storage, entries and containers' types alike.
 - A class with any place in a map value or captured cell is held. A list element place is a
   container slot like a record's field; one with no list node to re-type (a rep-keyed place) is
-  held, and so is a list another container's slot holds (`held-record-nested`). A class whose
-  lists hold the element at two types (a list delivered at another list type, a converting copy
-  the IR has no element converter for) is held (`held-list-convert`).
+  held. A class with a record under a list element, or with a literal nested in a literal no
+  binding of the class names, is held (`held-record-nested`): such a container builds at the type
+  recorded before the decision. The re-type moves a list's function leaves only, so a class whose
+  lists' elements differ elsewhere (a `| null`, a record's shape, a leaf of another class's set) is
+  held (`held-list-convert`); a nullable function slot keeps its `| null` when re-typed. Containers along a slot path are
+  re-typed outward, each at the container type minted with the slot below it
+  (`compiler/ir_fnrep.vl:containerWithSlot`).
 - An annotation's rows are minted once, before the decision; a re-type of the annotation does not
   mint them again; removed by FNREP R2.
 - A class with a generic instance's parameter not of one function type (a record-typed or bundle

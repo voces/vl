@@ -1536,6 +1536,8 @@ export function hcReset() {
   hcMvMemo = []
   hcImpure = 0
   memoKeyClear(repSlotCacheGenKey)
+  // The type-keyed set-carrier index restarts with the arena it indexes.
+  rfIdxReset()
   return internReset()
 }
 
@@ -4891,6 +4893,8 @@ let repMaskMemo: i32[] = []
 let repGen = 0
 
 export function repReset() {
+  rfIdxReset()
+  rfIdxEpoch = -1
   canonRepUnready()
   rtCountReset()
   rofMemo = Map()
@@ -6279,6 +6283,152 @@ function descKindTy(k: VKind): i32 {
 export function repNodeOfTy(ty: i32): i32 {
   if ty < 0 || ty >= T.tys.length { return -1 }
   return repTreeOfTy(ty)
+}
+
+// How many times `repForgetSet` has run: a per-type memo over rep answers kept outside this module
+// is stale once it moves.
+export let repForgetGen = 0
+
+// Forgets the rep layer's answers for each type carrying set `s`'s function type, whose storage
+// marking `s` tagged moves. No emit epoch names the mark: a bump rebuilds the rep tree, whose ids
+// built IR holds, while a node already built stays valid for the types still mapped to it.
+export function repForgetSet(s: i32) {
+  if s < 0 { return 0 }
+  repForgetGen = repForgetGen + 1
+  let hit = false
+  for t in tysCarryingSet(s) {
+    if rfForgetAt(t) { hit = true }
+  }
+  // The answers keyed by slot or layout rather than by type, dropped whole where a type moved.
+  if hit {
+    nulAtomTyMemoReset()
+    repSlotRepEpoch = -1
+    canonRepDirty()
+  }
+  return 0
+}
+
+// Forgets every per-type rep answer at type `t`; whether it held any.
+function rfForgetAt(t: i32): boolean {
+  let had = false
+  if t < rtByTy.length && rtByTy[t] >= 0 {
+    rtByTy[t] = -1
+    had = true
+  }
+  if t < rtNulByInner.length && rtNulByInner[t] >= 0 {
+    rtNulByInner[t] = -1
+    had = true
+  }
+  for m in [hcCanonMemo, hcRowMemo, hcStoreMemo, hcElemMemo, hcMvMemo] {
+    if t < m.length && m[t] != -1 {
+      m[t] = -1
+      had = true
+    }
+  }
+  for m in [repKeyMemo, repElemMemo] {
+    if t < m.length && m[t] != "" {
+      m[t] = ""
+      had = true
+    }
+  }
+  if rofMemo.has(t) {
+    rofMemo.delete(t)
+    had = true
+  }
+  return had
+}
+
+// The types carrying each set, indexed over the arena up to `rfIdxUpTo` and extended on each ask,
+// so a decision marking many sets reads each type once.
+let rfIdx: {[i32]: i32[]} = Map()
+let rfIdxUpTo = 0
+let rfIdxEpoch = -1
+
+// Forgets the carrier index, at the start of a compile.
+export function rfIdxReset() {
+  rfIdx = Map()
+  rfIdxUpTo = 0
+  rfSeen = []
+  rfStamp = 0
+  rfOut = []
+  rfOutN = 0
+  return 0
+}
+
+// Every arena type carrying set `s`.
+export function tysCarryingSet(s: i32): i32[] {
+  // An in-place type write may move a type's sets: the index is rebuilt.
+  if rfIdxEpoch != tyEmitEpoch {
+    rfIdxReset()
+    rfIdxEpoch = tyEmitEpoch
+  }
+  while rfIdxUpTo < T.tys.length {
+    const t = rfIdxUpTo
+    rfStamp = rfStamp + 1
+    rfOutN = 0
+    tySetsInto(t)
+    let i = 0
+    while i < rfOutN {
+      const l = rfIdx[rfOut[i]] ?? []
+      l.push(t)
+      rfIdx[rfOut[i]] = l
+      i = i + 1
+    }
+    rfIdxUpTo = rfIdxUpTo + 1
+  }
+  return rfIdx[s] ?? []
+}
+
+// One type walk's visited stamps by type and the sets it found (`rfOut[0..rfOutN)`), reused
+// across walks so indexing the arena allocates only for the sets it records.
+let rfSeen: i32[] = []
+let rfStamp = 0
+let rfOut: i32[] = []
+let rfOutN = 0
+
+// Records in `rfOut` each set a function type within `t` belongs to, once.
+function tySetsInto(t: i32) {
+  if t < 0 || t >= T.tys.length { return 0 }
+  while rfSeen.length <= t { rfSeen.push(0) }
+  if rfSeen[t] == rfStamp { return 0 }
+  rfSeen[t] = rfStamp
+  const o = tyAt(t)
+  match o {
+    TyFunc => {
+      const fs = fnTagSetOfTy(t)
+      if fs >= 0 { rfOutAdd(fs) }
+      for pt in o.fnParamTypes { tySetsInto(pt) }
+      tySetsInto(o.fnRet)
+    }
+    TyObj => {
+      for ft in o.objFieldTypes { tySetsInto(ft) }
+    }
+    TyArray => {
+      tySetsInto(tyElemOf(o))
+    }
+    TyNullable => {
+      tySetsInto(o.nInner)
+    }
+    TyMap => {
+      tySetsInto(tyValOf(o))
+    }
+    TyUnion => {
+      for um in o.uMembers { tySetsInto(um) }
+    }
+    TyPrim | TyNeg | TyVar | TyLit | TyErr => {}
+  }
+  return 0
+}
+
+function rfOutAdd(fs: i32) {
+  let i = 0
+  while i < rfOutN {
+    if rfOut[i] == fs { return 0 }
+    i = i + 1
+  }
+  if rfOutN < rfOut.length { rfOut[rfOutN] = fs } else { rfOut.push(fs) }
+  rfOutN = rfOutN + 1
+  return 0
 }
 
 // The `null` unit's rep: the one value of a type that is only `null`, the bottom ref.

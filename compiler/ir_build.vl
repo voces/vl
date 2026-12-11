@@ -1,3 +1,4 @@
+import { fvaListViewAt } from "./check_fn_tag_facts"
 import { shapeArmAt, shapeElabKeyFn } from "./check_shape_record"
 import { VariantRowArm, variantRowArmOf } from "./emit_plan_union"
 import { testFault } from "./test_fault"
@@ -23,6 +24,7 @@ import {
   fnrepConvFe,
   fnrepConvParamTys,
   fnrepConvRetTy,
+  fnrepDecidedSome,
   fnrepLocalAny,
   fnrepLocalTyOf,
   fnrepResultTyOf,
@@ -1183,6 +1185,7 @@ import {
   TY_NULL,
   TY_NUL_STR,
   TY_STR,
+  TyArray,
   TyObj,
   mkArrayTy,
   mkNullableTy,
@@ -8491,6 +8494,11 @@ function globalRep(g: i32, d: i32): i32 {
 // at that record (`| null` beside it for a `nulstruct` cell), else the cell its type, storage row
 // and atom plan give (`openCellRep`, `cellAtStorageRow`, `atomCellRep`), at its storage-row type.
 function globalStorage(d: i32): Storage {
+  // A module list FNREP decided holds that storage, ahead of a storage row recorded before the
+  // decision, as a local's does (`irBDeclVar`).
+  const dt = if d >= 0 && nodeAt(d) is LetDecl { fnrepLocalTyOf(-1, idCanon(d)) } else { -1 }
+  const dr = if dt >= 0 && tyAt(dt) is TyArray { globalTyRep(dt) } else { -1 }
+  if dr >= 0 { return storageAt(dr, dt, -1) }
   const ht = globalHolderTy(d)
   // A holder's cell beside `null` (cell kind `nulstruct`) is the record's nullable.
   const ct = if ht >= 0 && globalCellKind(d) == "nulstruct" { mkNullableTyOf(ht) } else { ht }
@@ -18849,9 +18857,27 @@ function exprAt(b: i32[], ix: i32, cell: boolean): Opnd {
     }
     if ix == ibArmIdxIx && ibArmIdxOps.length == 1 { return ibArmIdxOps[0] }
   }
+  const vs = viewSource(ix)
+  if vs >= 0 { return exprAt(b, vs, cell) }
   const pre = exprPrePathWhy(ix, ibFnIx)
   if pre == "pre-path coercion" { return coerced(b, ix, cell) }
   return exprAtPre(b, ix, cell, pre)
+}
+
+// The source list of readonly view copy `ix` where the decision holds the source and the view at
+// one storage, so the view shares it; else -1 and the copy stands (`fvaListViewAt`).
+function viewSource(ix: i32): i32 {
+  if ix >= P.nodes.length || !fvaListViewAt(ix) || !fnrepDecidedSome() {
+    return -1
+  }
+  const c = nodeAt(ix)
+  if !(c is Call) || c.callFn < 0 { return -1 }
+  const m = nodeAt(c.callFn)
+  if !(m is Member) { return -1 }
+  const t = exprTyOf(ix)
+  const st = exprTyOf(m.memObj)
+  if t < 0 || st < 0 { return -1 }
+  return if t == st || primRepOfTy(t) == primRepOfTy(st) { m.memObj } else { -1 }
 }
 
 // A node-keyed coercion at `ix` (`emitCoerced`): the value built as legacy builds it under
@@ -25274,7 +25300,11 @@ function globalInitValue(b: i32[], gi: i32, gst: i32, init: i32): Opnd {
   if rep < 0 { return irBMiss("global initializer rep") }
   // A list literal whose binding's storage row (`letBindTy`, D14434) is another list, a wider
   // record's, is built at that row, which the cell then stores, in the start body as in a constant.
-  const bindRep = if noted < 0 { globalTyRep(letBindTy(gst, -1)) } else { -1 }
+  // A cell FNREP decided holds its decided storage, ahead of a row recorded before the decision.
+  const decided = gst >= 0
+    && nodeAt(gst) is LetDecl
+    && fnrepLocalTyOf(-1, idCanon(gst)) >= 0
+  const bindRep = if noted < 0 && !decided { globalTyRep(letBindTy(gst, -1)) } else { -1 }
   const iu = unwrapParen(init)
   const atBind = bindRep >= 0
     && bindRep != rep
