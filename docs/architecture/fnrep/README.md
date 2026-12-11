@@ -86,7 +86,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 - **Readers** (consume it):
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain.
   - `compiler/emit_capture_frames.vl:scopeTyAt` (and `nodeTyAt`): the one node-type reader the IR
-    builder, the route classifiers and the decision's own checks share. In a keyed unit it answers
+    builder, the route classifiers and the decision's own checks share, except
+    `compiler/ir_fnrep.vl:containersAgree`, which checks the column the bypassing readers read.
+    In a keyed unit it answers
     the decided storage first (`compiler/fnrep_decided.vl:fnrepDecidedTyAt`): the parameter table, then the decided-node table by
     the node's source (`idCanon`); the frame's type only where neither decided the node.
   - `compiler/fnrep_state.vl:fnrepParamTyOf`, through `compiler/fnrep_decided.vl:fnrepParamDeclTy`:
@@ -108,7 +110,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     made from, one `monoLamTplStep` at a time), stopping at a creation the decision walked
     (`compiler/fnrep_state.vl:fnrepWalked`). The rebuild re-mints instances and their clones after
     the decision, so the creation the builder reads is often a copy of the one the walk saw; the
-    stop keeps a copy from reading another instance's leaf, since the leaf table has no unit.
+    stop keeps a copy from reading another instance's leaf, since the leaf table has no unit, and
+    two instances sharing a creation node are held (`held-shared-node`).
   - `compiler/wasmEmit.vl:tagDispatchArms` and `compiler/emit_bundle.vl:bundleFieldOfCall`: Tag
     dispatch and Bundle component choice at a call.
   - `compiler/ir_lower.vl:closureIdsAt` and `compiler/fnrep_conv.vl`: the creation's stored id
@@ -212,7 +215,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   tables serve only its closed function-typed parameters, its directly called result, and the
   nodes its re-type writes. Removed by FNREP R2 (the parameter step). Two classes that re-type one
   node, by (unit, source) in a keyed unit and by node id elsewhere, are both held
-  (`held-shared-node`), the target behaviour while a decided-node entry has one class. A
+  (`held-shared-node`), the target behaviour while a decided-node entry has one class; so are two
+  classes that create at one node, since the id leaf `fnTagMarkSwap` writes is keyed by node
+  alone, removed by FNREP R4-5 when the leaf is keyed by unit. A
   record container two field classes re-type is not covered, and an undo clears its entry; both are
   safe only while a keyed class is decided at today's storage.
 - A Tag class with a move from a generic instance's frame place to any place outside that frame
