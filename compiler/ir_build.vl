@@ -1,6 +1,10 @@
 import { fvaListDecidedAt } from "./check_fn_tag_facts"
 import { shapeArmAt, shapeElabKeyFn } from "./check_shape_record"
-import { VariantRowArm, variantRowArmOf } from "./emit_plan_union"
+import {
+  VariantRowArm,
+  njMembersOfTy,
+  variantRowArmOf,
+} from "./emit_plan_union"
 import { testFault } from "./test_fault"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
@@ -4114,7 +4118,13 @@ export function readNonNull(b: i32[], v: Opnd, at: i32): Opnd {
   if ibMiss != "" { return v }
   const r = irBOpRep(v)
   const n = repNodeAt(r)
-  if n is RBox { return v }
+  // A box holds its `null` as a tag: past the test it is the same box, typed past its `null`.
+  if n is RBox {
+    if !(v is OVar) || v.ov < 0 || v.ov >= ib.irVars.length { return v }
+    const bt = ib.irVars[v.ov].vTy
+    const pt = if bt >= 0 { subtractTy(bt, TY_NULL) } else { -1 }
+    return if pt >= 0 && pt != bt { repTempTy(b, { rgV: v }, at, r, pt) } else { v }
+  }
   if !(n is RNullable) { return irBMiss("read non-null of " + repWhat(r)) }
   // Typed as the operand past its null, not by the inner rep's first minter: a hash-consed node
   // (the atom every literal set shares) names any type that minted it, or none.
@@ -12571,7 +12581,13 @@ function litSetNeg(b: i32[], n: Unary, ix: i32, rep: i32): Opnd {
   if !boxed && repPrim(irBOpRep(o)) != "i64" {
     return irBMiss("literal set negation operand")
   }
-  const w = if boxed { irBLetTempTy(b, { nuV: o, nuTo: 3, nuAt: n.unArg }, n.unArg, rep, repTyOf(rep)) } else { o }
+  const w = if boxed { irBLetTempTy(
+    b,
+    { nuV: o, nuTo: 3, nuAt: n.unArg, nuTy: -1 },
+    n.unArg,
+    rep,
+    repTyOf(rep),
+  ) } else { o }
   const zero: Opnd = { oiRep: rep, oiBits: 0 }
   return irBLetTempTy(
     b,
@@ -14529,7 +14545,7 @@ function widenTo(b: i32[], v: Opnd, ix: i32, dst: i32, dstTy: i32): Opnd {
     // The temp is typed at the destination, whose rep it holds.
     return irBLetTempTy(
       b,
-      { nuV: v, nuTo: dk, nuAt: ix },
+      { nuV: v, nuTo: dk, nuAt: ix, nuTy: -1 },
       ix,
       dst,
       repTyOf(dst),
@@ -20041,7 +20057,7 @@ function asNumUnion(b: i32[], n: AsExpr, ix: i32, rep: i32): Opnd {
   }
   return irBLetTempTy(
     b,
-    { nuV: v, nuTo: dk, nuAt: n.asObj },
+    { nuV: v, nuTo: dk, nuAt: n.asObj, nuTy: -1 },
     ix,
     rep,
     repTyOf(rep),
@@ -25832,6 +25848,15 @@ function irConvertGo(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
   if k == CONVERT_TAGCLO || k == CONVERT_CLOTAG {
     return tagCrossInto(b, v, dst, dstTy, at)
   }
+  if k == CONVERT_NUMBOX {
+    const r: Rhs = {
+      nuV: v,
+      nuTo: numKindOf(dst),
+      nuAt: at,
+      nuTy: numBoxSrcTy(v, irBOpRep(v), dst),
+    }
+    return irBLetTempTy(b, r, at, dst, dstTy)
+  }
   if k == CONVERT_WIDEN {
     const w: Rhs = {
       nwV: v,
@@ -26097,6 +26122,7 @@ const CONVERT_WIDEN = 4
 const CONVERT_TAGCLO = 5
 const CONVERT_CLOTAG = 6
 const CONVERT_ATOMSTR = 7
+const CONVERT_NUMBOX = 8
 function convertKindOf(v: Opnd, dst: i32, dstTy: i32, at: i32): i32 {
   const src = irBOpRep(v)
   if tagCrossTakes(v, dst, at) {
@@ -26117,6 +26143,7 @@ function convertKindOf(v: Opnd, dst: i32, dstTy: i32, at: i32): i32 {
   if re { return CONVERT_RETAG }
   if nicheIntoTakes(v, dst, at) { return CONVERT_NICHE }
   if numWidensExactly(numKindOf(src), numKindOf(dst)) { return CONVERT_WIDEN }
+  if numBoxSrcTy(v, src, dst) >= 0 { return CONVERT_NUMBOX }
   return if heldAsBox(dst) && !heldAsBox(src) && dstTy >= 0 { CONVERT_BOX } else { -1 }
 }
 
@@ -26138,6 +26165,23 @@ function tagCrossOf(src: i32, dst: i32): i32 {
   if sClo && tagIdBoxRep(dst) { return TAG_CROSS_TO_BOX }
   if cloNicheRep(src) && tagIdBoxRep(dst) { return TAG_CROSS_NUL_TO_BOX }
   return TAG_CROSS_NONE
+}
+
+// The type of box value `v` (rep `src`) whose members (a numeric union's, or an integer-literal
+// union's two bases) each are number rep `dst`'s kind or widen to it exactly, or -1. A box read past
+// its null test is typed past it (`readNonNull`), so a box still typed with `null` converts nowhere.
+function numBoxSrcTy(v: Opnd, src: i32, dst: i32): i32 {
+  const dk = numKindOf(dst)
+  if !heldAsBox(src) || dk < 0 || !(v is OVar) { return -1 }
+  if v.ov < 0 || v.ov >= ib.irVars.length { return -1 }
+  const t = ib.irVars[v.ov].vTy
+  const ms = if t >= 0 { njMembersOfTy(t) } else { [] }
+  if ms.length == 0 { return -1 }
+  for m in ms {
+    const mk = numKindOf(repNodeOfTy(m))
+    if mk < 0 || mk != dk && !numWidensExactly(mk, dk) { return -1 }
+  }
+  return t
 }
 
 // Whether rep `r` is the `i32 | null` box a nullable tagged id is stored as.
