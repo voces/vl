@@ -1,11 +1,10 @@
 import { holeArgOwnTy } from "./check_hole_pins"
 import { ikMemberBinding } from "./check_member_binding"
-import { callBindNamesAt, callBindNote, callBindRowOf, callBindTysAt } from "./check_bind_rows"
+import { callBindNote } from "./check_bind_rows"
 import { nodePos } from "./fmt_util"
 import { quietEnterFlat, quietLeaveFlat } from "./check_cursor"
 import { isFnArmNodes, isVarTyIxOf } from "./check_list_union"
 import {
-  setBindHandedSets,
   setBindReadSets,
   setBindSetPartial,
   setBindTryClass,
@@ -222,14 +221,11 @@ import {
 } from "./check_mint"
 import {
   arrowComposedCallOf,
+  arrowComposedCoDecided,
   arrowComposedFacts,
   arrowComposedFnOf,
   arrowComposedInScope,
   arrowComposedMapSlot,
-  arrowComposedParamSets,
-  arrowComposedHandersOf,
-  arrowComposedHandsOf,
-  arrowComposedMultiPar,
   arrowComposedMultiSig,
   arrowComposedPerCaller,
   arrowComposedRsOf,
@@ -241,7 +237,7 @@ import {
   arrowComposedSetOpen,
   arrowComposedSets,
   arrowComposedTakesSets,
-  arrowComposedTwoSigs,
+  arrowComposedViaPlace,
 } from "./check_arrow_facts"
 import { fnDeclParent } from "./check_decl_scan"
 import {
@@ -905,15 +901,6 @@ function ftTryComposed(rootIx: i32, s: i32, calls: i32[]) {
   return 0
 }
 
-// A set holding member `d` that an argument hands a composed instance's parameter, within `s`, or
-// -1: `d` reaches `s` through that parameter, so its leaf is in that set's plan.
-function ftSeedHeldWith(s: i32, d: i32): i32 {
-  for h in arrowComposedParamSets() {
-    if h != s && i32ListHas(fnTagMembers(h), d) && fnTagMembersWithin(h, s) { return h }
-  }
-  return -1
-}
-
 // `ftTryWith` reading the composed facts; a set it tags is held to them (`arrowComposeVerify`).
 function ftTryComposedWith(rootIx: i32, s: i32, calls: i32[]) {
   if fnTagSetIsTagged(s) { return 0 }
@@ -950,17 +937,6 @@ function ftComposeRefusal(s: i32) {
 // the elaboration.
 function ftArgsOnce(ds: i32[], late: boolean): boolean {
   return late && ds.length == 1
-}
-
-// Whether the decision tries set `s` from facts `mint`: a fact a call through a parameter or slot
-// noted, or, where only calls through a `const` holding a call's result reach it, one of those
-// holders called at two signatures in one instance (D18011); a single signature keeps its closure.
-function ftMintTries(s: i32, mint: i32[]): boolean {
-  if mintMultiSigHas(s) { return true }
-  for r in mint {
-    if mintFactSetOf(r) == s && !mintFactHolderOf(r) { return true }
-  }
-  return false
 }
 
 // Sets `xs` ordered by their smallest member declaration.
@@ -1000,16 +976,17 @@ function ftMembersClosed(s: i32): boolean {
   return true
 }
 
-// Whether the composed facts decide set `s` at the check: named and closed, and called through a
-// place its caller decides, or at two signatures over its instances with two members or through
-// a parameter; and no delivery of it owes a misfit refusal. Any other set is decided after the
-// elaboration.
+// Whether the composed facts decide set `s` at the check: named and closed, and called where the
+// decision after the elaboration takes a fact: through a place its caller decides, through any
+// place at two signatures, or through a parameter, a slot rooted at one or a module binding's
+// element, but a map value slot at one signature (a map's values convert only whole); and no
+// delivery of it owes a misfit refusal. Any other set is decided after the elaboration.
 function ftComposedOwns(s: i32): boolean {
   return !ftLate
     && i32ListHas(arrowComposedSets(), s)
     && (arrowComposedPerCaller(s)
     || arrowComposedMultiSig(s)
-    || !arrowComposedMapSlot(s))
+    || arrowComposedViaPlace(s) && !arrowComposedMapSlot(s))
     && !arrowComposedSetOpen(s)
     && !ftMembersClosed(s)
     && !ftDeliveryMisfits(s)
@@ -2049,8 +2026,7 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
     const inJoin = nodeAt(d) is FuncDecl
       && fnTagMembers(s).length >= 2
       && (ftWithinInstancedFn(d) || ftUseCompose)
-    const own0 = if t < 0 && inJoin { fnTagSetOfTy(nodeTyOf(d)) } else { -1 }
-    const own = if own0 < 0 && t < 0 && inJoin && ftUseCompose { ftSeedHeldWith(s, d) } else { own0 }
+    const own = if t < 0 && inJoin { fnTagSetOfTy(nodeTyOf(d)) } else { -1 }
     if own >= 0
       && own != s
       && fnTagMembersWithin(own, s)
@@ -2063,24 +2039,15 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
   for d in ds {
     if !ftMemberSeenAtArms(d, s, calls, mint) { return false }
   }
-  // A set a composed call through `s` hands as a hole function's argument binds the members'
-  // instances at its ids: it is decided with `s`.
-  // So is every other set whose call hands it, but one the facts leave open, which the decision
-  // after the elaboration takes at that call's instance.
+  // A set decided together with `s` on the composed facts is in its plan, but one those facts
+  // leave open, which the decision after the elaboration takes at its call's instance.
   if ftUseCompose {
-    for h0 in arrowComposedHandersOf(s) {
-      if !fnTagSetIsTagged(h0) && !i32ListHas(ftAssume, h0) {
-        if !arrowComposedSetOpen(h0) && !i32ListHas(ftSubNeed, h0) { ftSubNeed.push(h0) }
-      }
-    }
-    for o in arrowComposedHandsOf(s) {
-      if !fnTagSetIsTagged(o) && !i32ListHas(ftAssume, o) && !i32ListHas(ftSubNeed, o) {
+    for o in arrowComposedCoDecided(s) {
+      if !fnTagSetIsTagged(o)
+        && !i32ListHas(ftAssume, o)
+        && !arrowComposedSetOpen(o)
+        && !i32ListHas(ftSubNeed, o) {
         ftSubNeed.push(o)
-      }
-      for h in arrowComposedHandersOf(o) {
-        if h != s && !fnTagSetIsTagged(h) && !i32ListHas(ftAssume, h) {
-          if !arrowComposedSetOpen(h) && !i32ListHas(ftSubNeed, h) { ftSubNeed.push(h) }
-        }
       }
     }
   }
@@ -2482,7 +2449,7 @@ function ftArmBind(
     identFromDecl(an.callFn, d)
     nodeTySetGrow(an.callFn, leafTy)
     fnTagArmMemberNote(arm, d)
-    ftArmRowNote(arm, d, args, join)
+    ftArmRowNote(arm, d, args)
     // An argument the arm minted, not the site's own, takes this walk's argument's type.
     let j = 0
     while j < an.callArgs.length && j < args.length {
@@ -2501,27 +2468,15 @@ function ftArmBind(
   return 0
 }
 
-// Records arm `arm`'s call row as the check's walk records any call's: member `d` bound at the
-// types of `args` (`ikMemberBinding`), so the elaboration keys each arm at its own call.
-function ftArmRowNote(arm: i32, d: i32, args: i32[], site: i32) {
+// Records arm `arm`'s call row at member `d`'s binding at the types of `args`
+// (`ikMemberBinding`), the binding the composition keys the member's instance at; a binding left
+// open under an encloser's type parameter is keyed by the elaboration at the arm's own call.
+function ftArmRowNote(arm: i32, d: i32, args: i32[]) {
   const ats: i32[] = []
   for a in args { ats.push(nodeTyIxOf(parenPeelIx(a))) }
   const names: string[] = []
   const tys: i32[] = []
   if !ikMemberBinding(d, ats, names, tys) || names.length == 0 { return 0 }
-  // The site's own row, where it binds this member's names: the walk recorded it at the call.
-  const r = if site >= 0 { callBindRowOf(site) } else { -1 }
-  if r >= 0 && callBindNamesAt(r).length > 0 {
-    let mine = true
-    for nm in callBindNamesAt(r) {
-      if !strListHas(names, nm) { mine = false }
-    }
-    if mine {
-      elabCallDeclNote(arm, d)
-      callBindNote(arm, callBindNamesAt(r), callBindTysAt(r))
-      return 0
-    }
-  }
   for t in tys {
     if t < 0 || tyHasTyVar(t) { return 0 }
   }
@@ -3934,9 +3889,7 @@ function ftNodeOk(
       ) {
         return false
       }
-      if !ftInstLamIdOk(x, p) {
-        return false
-      }
+      if !ftInstLamIdOk(x, p) { return false }
       if !i32ListHas(leaves, x) {
         leaves.push(x)
         ids.push(x)
@@ -4770,7 +4723,9 @@ function ftLambdaLeaf(v: i32, ds: i32[]): boolean {
 function ftInstLamIdOk(x: i32, p: i32): boolean {
   if !ftWithinInstancedFn(x) || ftInstLeafOk(x, p) { return true }
   const own = fnTagSetOfTy(nodeTyOf(x))
-  if !(ftLate || ftUseCompose) || own < 0 || ftLamNamesEnclTyParam(x) { return false }
+  if !(ftLate || ftUseCompose) || own < 0 || ftLamNamesEnclTyParam(x) {
+    return false
+  }
   if !ftLate && ftEnclReturnsSet(x, own) { return false }
   for w in ftAssume {
     if w != own && fnTagMembers(w).length >= 2 && fnTagMembersWithin(own, w) {

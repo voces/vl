@@ -21,7 +21,6 @@ import {
   ObjLit,
   P,
   Param,
-  NumLit,
   Program,
   Spread,
   fnDeclIsNamedPlainAt,
@@ -32,8 +31,8 @@ import {
   nodeChildren,
 } from "./ast"
 import { handBackArgOf } from "./check_hand_back"
-import { lbiLitDefault } from "./check_num_lits"
-import { argOpenAny } from "./check_hole_links"
+import { HD_LITW, hdInner, hdKind, hdRowOf } from "./check_hole_pins"
+import { ikMemberBinding } from "./check_member_binding"
 import { composeFwdNote, composeFwdsReset } from "./compose_fwds"
 import {
   T,
@@ -59,6 +58,7 @@ import {
 } from "./check_types"
 import {
   arrowComposedCallOf,
+  arrowComposedCoNote,
   arrowComposedFactNote,
   arrowComposedFacts,
   arrowComposedFnOf,
@@ -66,10 +66,7 @@ import {
   arrowComposedKeyOf,
   arrowComposedMapSlotNote,
   arrowComposedMultiNote,
-  arrowComposedMultiParNote,
   arrowComposedOpenNote,
-  arrowComposedParamSetNote,
-  arrowComposedHandsNote,
   arrowComposedPerCallerNote,
   arrowComposedReset,
   arrowComposedRsOf,
@@ -77,11 +74,12 @@ import {
   arrowComposedSetOf,
   arrowComposedSets,
   arrowComposedTakesNote,
-  arrowComposedTwoSigsNote,
+  arrowComposedViaPlaceNote,
   arrowHolePrefix,
   arrowKeyClosed,
   arrowLamRsAt,
   arrowNamedMembers,
+  arrowPathRoot,
   arrowSetAt,
   arrowSetsHeld,
   arrowSortedIds,
@@ -92,13 +90,17 @@ import {
   elabTyClosed,
   fnTagEtaValue,
   fnTagMembers,
+  fnTagOwnTyParamJoins,
   fnTagSetIds,
   fnTagSetOfMembers,
   fnTagSetOfTy,
   fnTagSetsAsking,
+  openArgEntries,
 } from "./check_elab_cap"
 import {
+  CW_FR_MOD,
   cwEnclosingFnOf,
+  cwFrameOfDecl,
   cwIxParent,
   cwLetWrittenInClosure,
 } from "./check_write_scan"
@@ -180,10 +182,6 @@ const AC_MAX = 20000
 // its own (D2721, refused by the check) grows one level per call and would not end.
 const AC_DEPTH = 24
 
-// Per set, the first signature an instance calls it at through one of its parameters, and the
-// first any instance calls it at.
-let acParSig: {[string]: string} = Map()
-let acSetSig: {[string]: string} = Map()
 let acElemSig: {[string]: string} = Map()
 
 // Restores this module's per-compile tables to their initial values (`checkStateReset`), so no
@@ -213,8 +211,6 @@ export function arrowComposeStateReset() {
   acNoFnMemo = Map()
   acRowsIn = Map()
   acSeedsWider = Map()
-  acParSig = Map()
-  acSetSig = Map()
   acElemSig = Map()
   acArgSets = Map()
   acMemo = Map()
@@ -253,8 +249,6 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   acRowsIn = Map()
   acLostMs = []
   acRejects = 0
-  acParSig = Map()
-  acSetSig = Map()
   acElemSig = Map()
   acNoFnMemo = Map()
   composeFwdsReset()
@@ -405,17 +399,6 @@ function acRowCompose(r: i32, names: string[], tys: i32[]) {
   return 0
 }
 
-// Whether exactly one parameter of `f` is typed as type parameter `nm` itself.
-function acBareTyParamOnce(f: FuncDecl, nm: string): boolean {
-  let n = 0
-  let i = 0
-  while i < f.fnParams.length {
-    if elabBareTyParamOf(f, i) == nm { n = n + 1 }
-    i = i + 1
-  }
-  return n == 1
-}
-
 // Type `t` under binding `names`/`tys`; `t` itself under none.
 function acSubst(t: i32, names: string[], tys: i32[]): i32 {
   if names.length == 0 || t < 0 { return t }
@@ -450,21 +433,36 @@ function acEnqueue(
   let j = 0
   while j < rn.length && j < rt.length {
     let t = acSubst(rt[j], names, tys)
+    const joinMs: i32[] = []
     let i = 0
     while i < f.fnParams.length && i < cn.callArgs.length {
       const pn = nodeAt(f.fnParams[i])
-      // A hole parameter's entry, or that of a type parameter a parameter is typed as exactly,
-      // takes the set its argument holds, as the elaboration's key does.
+      // A hole parameter's entry, or that of a type parameter the elaboration binds to its
+      // argument's set (`fnTagOwnTyParamJoins`), takes the set its argument holds.
       if pn is Param
         && (pn.parType < 0 && rn[j] == arrowHolePrefix(f, d) + i32ToStr(i)
-        || pn.parType >= 0 && rn[j] == elabBareTyParamOf(f, i) && acBareTyParamOnce(f, rn[j])) {
+          || pn.parType >= 0
+          && rn[j] == elabBareTyParamOf(f, i)
+          && fnTagOwnTyParamJoins(f, i, cn.callArgs)) {
         const at = acHeldTyOf(
           parenPeelIx(cn.callArgs[i]),
           acSubst(nodeTyIxOf(parenPeelIx(cn.callArgs[i])), names, tys),
         )
         const hs: i32[] = []
         arrowSetsHeld(at, hs, [])
-        if fnTagSetOfTy(at) >= 0 || hs.length > 0 { t = at }
+        // Parameters a type parameter types together bind it to the union of their sets.
+        const as1 = fnTagSetOfTy(at)
+        if as1 >= 0 && joinMs.length > 0 {
+          for m in fnTagMembers(as1) {
+            if !i32ListHas(joinMs, m) { joinMs.push(m) }
+          }
+          t = elabFnSetTyMint(t, arrowSortedIds(joinMs))
+        } else if as1 >= 0 || hs.length > 0 {
+          t = at
+          if as1 >= 0 {
+            for m in fnTagMembers(as1) { joinMs.push(m) }
+          }
+        }
       }
       i = i + 1
     }
@@ -484,7 +482,6 @@ function acEnqueue(
     const as0 = fnTagSetOfTy(acHeldTyOf(a, acSubst(nodeTyIxOf(a), names, tys)))
     const ak = i32ToStr(q) + "|" + i32ToStr(i)
     const cur = acArgSets[ak] ?? []
-    if as0 >= 0 { arrowComposedParamSetNote(as0) }
     if as0 >= 0 && !i32ListHas(cur, as0) {
       cur.push(as0)
       acArgSets[ak] = cur
@@ -623,9 +620,12 @@ function acInstFacts(q: i32) {
         for a in hn.callArgs {
           const ax0 = parenPeelIx(a)
           const at0 = acSubst(nodeTyIxOf(ax0), acCurNames, acCurTys)
-          // A numeric literal the check left at a hole, handed where the callee's type is a type
-          // parameter the binding leaves unbound, has its default type in the instance.
-          args.push(if acAt(ax0) is NumLit && !acArgClosed(at0) { lbiLitDefault(ax0) } else { at0 })
+          // A literal width the check left at a hole the binding leaves unbound has its default
+          // in the instance (`HD_LITW`'s pre-type), as the elaboration gives it.
+          const lr = if acArgClosed(at0) { 0 - 1 } else { hdRowOf(at0) }
+          args.push(
+            if lr >= 0 && hdKind[lr] == HD_LITW { hdInner[lr] } else { at0 },
+          )
         }
         let closed = true
         let runs = true
@@ -647,9 +647,8 @@ function acInstFacts(q: i32) {
             && a < T.tys.length
             && tyAt(a) is TyFunc
             && tyHoldsHole(a)
-            && fnTagSetOfTy(a) >= 0
-            && !(acAt(identDeclOf(parenPeelIx(hn.callFn))) is FuncDecl) {
-            arrowComposedHandsNote(st, fnTagSetOfTy(a))
+            && fnTagSetOfTy(a) >= 0 {
+            arrowComposedCoNote(st, fnTagSetOfTy(a))
           }
         }
         const rs = if !closed { [] } else if arrowNamedMembers(st) { acRsAt(st, args) } else { acLamRsAt(st, args) }
@@ -660,9 +659,9 @@ function acInstFacts(q: i32) {
           if !elabTyClosed(r0) || tyHoldsHole(r0) { rsOpen = true }
         }
         // A call an argument of which never yields a value never runs, so it has no fact. One
-        // handing an argument the default settled keys each member's instance by that argument
-        // (`openArgEntries`), which no fact names: the set is open.
-        if holeArg || argOpenAny(x) {
+        // whose member's key takes an open-argument entry (`openArgEntries`) has an instance no
+        // fact names: the set is open.
+        if holeArg || acMembersOpenArg(x, st, args) {
           arrowComposedOpenNote(st)
         } else if inLam && !closed {
         } else if !runs {
@@ -677,6 +676,7 @@ function acInstFacts(q: i32) {
           if wrs.length > 0 { arrowComposedFactNote(q, idCanon(x), wide, wrs) }
           const kr = if f is FuncDecl { acCallerRooted(parenPeelIx(hn.callFn)) } else { 0 }
           if kr == 1 { arrowComposedPerCallerNote(st) }
+          if kr >= 1 || acCalleeViaPlace(cx) { arrowComposedViaPlaceNote(st) }
           if f is FuncDecl {
             arrowComposedTakesNote(
               d,
@@ -690,20 +690,12 @@ function acInstFacts(q: i32) {
           if !acClosureTy(ct) {
             if (sigAt[pk] ?? sg) != sg { arrowComposedMultiNote(st) }
             if !sigAt.has(pk) { sigAt[pk] = sg }
-            if (acSetSig[pk] ?? sg) != sg { arrowComposedTwoSigsNote(st) }
-            if !acSetSig.has(pk) { acSetSig[pk] = sg }
             // Through a caller-decided map value slot, one signature a closure serves; a second
             // makes the callers' bindings decide it.
             if kr == 2 {
               arrowComposedMapSlotNote(st)
               if (acElemSig[pk] ?? sg) != sg { arrowComposedPerCallerNote(st) }
               if !acElemSig.has(pk) { acElemSig[pk] = sg }
-            }
-            // Through parameters, its own or an encloser's, the signatures of every instance
-            // count together.
-            if f is FuncDecl && acAt(cd0) is Param {
-              if (acParSig[pk] ?? sg) != sg { arrowComposedMultiParNote(st) }
-              if !acParSig.has(pk) { acParSig[pk] = sg }
             }
           }
           for r1 in rs {
@@ -716,7 +708,7 @@ function acInstFacts(q: i32) {
         }
         // A call through the set instances each member at the call's arguments.
         if closed {
-          for m in fnTagMembers(st) { acMemberAt(m, args) }
+          for m in fnTagMembers(st) { acMemberAt(x, m, args) }
         }
       }
     }
@@ -1332,7 +1324,8 @@ function acSeedUnion(
       && !i32ListHas(hs, AC_CLO)
       && (nv[r] ?? 0) >= 2
       && !(acLost[r] ?? false)
-      && fnTagSetOfMembers(arrowSortedIds(ms0)) != fnTagSetOfMembers(arrowSortedIds(hs)) {
+      && fnTagSetOfMembers(arrowSortedIds(ms0))
+        != fnTagSetOfMembers(arrowSortedIds(hs)) {
       const gk = acInstKey[q] + "#" + i32ToStr(acSeedKey(ed[i]))
       const u = acSeedU[gk] ?? []
       let grewU = false
@@ -2133,13 +2126,11 @@ function acHeldTyOf(x: i32, t: i32): i32 {
       }
     }
     elem = true
-  } else if n is Ident && acAt(identDeclOf(x)) is FuncDecl {
-    // A named function read as a value is that function alone.
-    const fd = identDeclOf(x)
-    const fn = nodeAt(fd)
-    if fn is FuncDecl && fn.fnName != "" { ms = [fd] }
   } else {
-    const p = acPlaceOf(x)
+    // What the value holds as the join's edges read it: a named function itself, or its place's.
+    const vm = acValueMembers(x)
+    if !i32ListHas(vm, 0 - 1) { ms = vm }
+    const p = if ms.length == 0 { acPlaceOf(x) } else { 0 - 1 }
     if p >= 0 {
       const r = pcFind(acPc, p)
       ms = acHeld[r] ?? []
@@ -2154,10 +2145,10 @@ function acHeldTyOf(x: i32, t: i32): i32 {
   if ms.length == 0 || i32ListHas(ms, AC_CLO) { return t }
   const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
   const base0 = if elem && tt is TyArray { tyElemOf(tt) } else if elem { -1 } else { t }
-  // A place typed at a type parameter the binding leaves unbound holds its members' set, at the
-  // first member's own type.
+  // A place, or slot, typed at a type parameter the binding leaves unbound holds its members' set,
+  // at the least member's own type.
   const b0 = if base0 >= 0 && base0 < T.tys.length { tyAt(base0) } else { null }
-  const base = if b0 is TyVar && !elem { nodeTyOf(arrowSortedIds(ms)[0]) } else { base0 }
+  const base = if b0 is TyVar { nodeTyOf(arrowSortedIds(ms)[0]) } else { base0 }
   const sty = elabFnSetTyMint(base, arrowSortedIds(ms))
   if fnTagSetOfTy(sty) < 0 { return t }
   return if elem { mkArrayTy(sty) } else { sty }
@@ -2177,21 +2168,48 @@ function acSigStr(args: i32[], ret: i32): string {
 }
 
 // Enqueues member `m` at argument types `args`, each bound to its hole parameter.
-function acMemberAt(m: i32, args: i32[]) {
-  const f = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
-  if !(f is FuncDecl) { return 0 }
+function acMemberAt(call: i32, m: i32, args: i32[]) {
   const rn: string[] = []
   const out: i32[] = []
-  let i = 0
-  while i < f.fnParams.length && i < args.length {
-    const pn = nodeAt(f.fnParams[i])
-    if pn is Param && pn.parType < 0 {
-      rn.push(arrowHolePrefix(f, m) + i32ToStr(i))
-      out.push(args[i])
-    }
-    i = i + 1
-  }
+  if !acMemberBind(call, m, args, rn, out) { return 0 }
   return acAdd(m, rn, out)
+}
+
+// Member `m`'s binding at call `call` with arguments `args`, onto `rn`/`out`, as the elaboration
+// keys the member's instance: `ikMemberBinding`, then its open-argument entries. False where the
+// binding does not solve.
+function acMemberBind(
+  call: i32,
+  m: i32,
+  args: i32[],
+  rn: string[],
+  out: i32[],
+): boolean {
+  if !ikMemberBinding(m, args, rn, out) { return false }
+  openArgEntries(call, m, rn, out, acCurNames, acCurTys)
+  return true
+}
+
+// Whether some member of `st` called at `call` with `args` is keyed by an open-argument entry.
+function acMembersOpenArg(call: i32, st: i32, args: i32[]): boolean {
+  for m in fnTagMembers(st) {
+    const rn: string[] = []
+    const out: i32[] = []
+    if acMemberBind(call, m, args, rn, out) {
+      for nm in rn {
+        if nm.indexOf("~o.") == 0 { return true }
+      }
+    }
+  }
+  return false
+}
+
+// Whether callee `cx` is read off a parameter, or is a slot of a module-scope binding.
+function acCalleeViaPlace(cx: i32): boolean {
+  const root = arrowPathRoot(cx)
+  const rd = if root >= 0 && acAt(root) is Ident { identDeclOf(root) } else { 0 - 1 }
+  if acAt(rd) is Param { return true }
+  return root != cx && acAt(rd) is LetDecl && cwFrameOfDecl(rd) == CW_FR_MOD
 }
 
 // Whether binding name `nm` of `decl` is a hole, or a type parameter a parameter's type reads: one
