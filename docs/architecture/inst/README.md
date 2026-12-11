@@ -396,7 +396,9 @@ diagnostics, reported under the gate its re-check's are.
     receiver's copy from a list of the value. Its map twin: a write into a map or set slot of a hole
     receiver records a row at the receiver's `HD_ITER2` (a value) or `HD_ITER1` (a set's key)
     (`compiler/check_fit_rules.vl:noteHoleMapWrite`), and `bmRule`, at a key's allocation solve,
-    pins the receiver's copy from the hole's demanded map (`holeMapOf`) under the solve's bindings.
+    pins the receiver's copy from the hole's demanded map (`holeMapOf`) under the solve's bindings;
+    at a call's replay it records the closed demand as the row's callee write (`calleeWriteNote`),
+    which settles the row and its copies at that map, as a list's write settles it at its element.
     The row asks no fit of its own, and is re-recorded only while its destination stays a hole's
     slot, because a delivery's reverse pin closes the demand at that delivery's map. At every pin, a delivery
     (`holeMapDemandMet`) or a key's allocation solve, a hole receiver's map type is its demanded
@@ -476,7 +478,10 @@ diagnostics, reported under the gate its re-check's are.
     where those keys agree): substituting the template's result keeps the lambda's hole, which
     every instance shares. `elabSetArgBind` binds an un-annotated parameter handed a call's value
     at that result where it is a closed function type; a value of another type binds from the
-    checker's row.
+    checker's row. At an instance an open binding of a hole or type-parameter parameter is the
+    argument's type at the instance (`elabNodeTy`), a dispatch arm's included, since an arm records
+    its member as its callee (`fnTagArmMemberNote`); `elabHoleContainerClosed`'s default stands only
+    for a root call.
   - `compiler/check_fn_decl.vl:fnDeclDeclareParams` (`fnDeclPushStorageVars`): a storage
     parameter's body type `readonly $E[]`, `$E` bounded by the declared element
     (`compiler/check_types.vl:tvStorageBoundOf`); `compiler/emit_elab.vl:elabSubstOpen`
@@ -816,10 +821,11 @@ instance's (legacy below); its open work list is
   (`ikGeneric`) while that frame's own maker fact is still unwritten, on the pass that decides
   it: a call in a maker's body is sited as a keyless frame's there. Removed when the siting reads
   the frame's allocations (`instAllocsOf`) rather than its fact.
-- The program's end pushes an allocation's default onto every copy (`defaultOpenHoles`,
-  `calleeWritePin`) rather than asking whether each call solved it, and `flushUnfixedReads`,
-  `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed when the end asks
-  each call's copy.
+- The program's end pushes an allocation's default, or a list, map or set's callee write, onto
+  every copy (`defaultOpenHoles`, `calleeWritePin`) rather than asking whether each call solved it;
+  a root call's open binding is read at `elabHoleContainerClosed`'s default; and
+  `flushUnfixedReads`, `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed
+  when the end asks each call's copy and a root call's argument is read at its key.
 - `substLeavesOpen` tests "holds a named allocation" and "reaches an empty hole" over the whole
   member, so a member holding a closed allocation and an unnamed foreign hole is written. Removed
   by one walk asking whether the member reaches an open slot of a named allocation.
