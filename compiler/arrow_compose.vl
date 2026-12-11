@@ -31,11 +31,7 @@ import {
   nodeChildren,
 } from "./ast"
 import { handBackArgOf } from "./check_hand_back"
-import {
-  composeFwdNote,
-  composeFwdRead,
-  composeFwdsReset,
-} from "./compose_fwds"
+import { composeFwdNote, composeFwdsReset } from "./compose_fwds"
 import {
   T,
   TY_NEVER,
@@ -1037,9 +1033,9 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
   return 0
 }
 
-// Notes each parameter of `d`, or of a function nested in `body`, whose value the join carries into
-// an argument of a call in `body` to a named function, as handed on to the callee's parameter at
-// that position; each read it follows is noted too (`composeFwdRead`).
+// Notes each read of a parameter of `d`, or of a function nested in `body`, whose value the join
+// carries into an argument of a call in `body` to a named function, as handed on to the callee's
+// parameter at that position (`composeFwdNote`).
 function acArgFwds(d: i32, body: i32, ps: i32[], ed: i32[], ev: i32[]) {
   const ins: {[i32]: i32[]} = Map()
   let i = 0
@@ -1050,15 +1046,9 @@ function acArgFwds(d: i32, body: i32, ps: i32[], ed: i32[], ev: i32[]) {
     ins[r] = vs
     i = i + 1
   }
-  // Each parameter in scope, by its node: its function and its index there.
+  // Each parameter in scope, by its node: the function declaring it.
   const owner: {[i32]: i32} = Map()
-  const at: {[i32]: i32} = Map()
-  let j0 = 0
-  while j0 < ps.length {
-    owner[ps[j0]] = d
-    at[ps[j0]] = j0
-    j0 = j0 + 1
-  }
+  for p0 in ps { owner[p0] = d }
   const calls: i32[] = []
   const xs: i32[] = [body]
   while xs.length > 0 {
@@ -1067,12 +1057,7 @@ function acArgFwds(d: i32, body: i32, ps: i32[], ed: i32[], ev: i32[]) {
     for c in nodeChildren(x) { xs.push(c) }
     const n = nodeAt(x)
     if n is FuncDecl {
-      let k = 0
-      while k < n.fnParams.length {
-        owner[n.fnParams[k]] = x
-        at[n.fnParams[k]] = k
-        k = k + 1
-      }
+      for p1 in n.fnParams { owner[p1] = x }
     }
     if n is Call && !hasNamedArgs(n.callArgNames) { calls.push(x) }
   }
@@ -1087,19 +1072,17 @@ function acArgFwds(d: i32, body: i32, ps: i32[], ed: i32[], ev: i32[]) {
     }
     let j = 0
     while j < n.callArgs.length && j < cn.fnParams.length {
-      const hs: i32[] = []
-      acFlowParams(n.callArgs[j], owner, ins, hs, [])
-      for pd in hs {
-        composeFwdNote(owner[pd] ?? (0 - 1), at[pd] ?? (0 - 1), cd, j)
-      }
+      const rs: i32[] = []
+      acFlowParams(n.callArgs[j], owner, ins, rs, [])
+      for rd in rs { composeFwdNote(rd, cd, j) }
       j = j + 1
     }
   }
   return 0
 }
 
-// Adds to `out` each parameter in `owner` whose value flows into value `v0`, by the join's edges
-// `ins` (per root, the values written there), noting each such read; `seen` holds the values met.
+// Adds to `out` each read of a parameter in `owner` whose value flows into value `v0`, by the
+// join's edges `ins` (per root, the values written there); `seen` holds the values met.
 function acFlowParams(
   v0: i32,
   owner: {[i32]: i32},
@@ -1113,8 +1096,7 @@ function acFlowParams(
   const vn = acAt(v)
   const pd = if vn is Ident { identDeclOf(v) } else { 0 - 1 }
   if pd >= 0 && owner.has(pd) {
-    composeFwdRead(v)
-    if !i32ListHas(out, pd) { out.push(pd) }
+    if !i32ListHas(out, v) { out.push(v) }
     return 0
   }
   const ys = acYields(v)
