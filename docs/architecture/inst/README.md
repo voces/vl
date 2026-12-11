@@ -109,11 +109,11 @@ define an instance.
   instance's answer, as one holding a type variable is not (`tplTyAnswers`): it is read at the key.
 - **An instance's calls are keyed by their own check at the key.** A call's row at key `k` is
   the call check's at `k`, with every read of a binding on `k`'s chain answered at its declaring
-  frame's key (`elabTplTyAtIn`) without being walked, except a binding the frame's units declare
-  (a `let`, a loop variable, a closed nested function's parameter; not the declaration's own
-  parameters): its unit's check binds it at the key, a `let` by the checker's `let` typing, and later
-  units read that binding with its writes' narrowing, so which function a function-valued binding
-  holds is the check's, not the key-only read's (`instFrameReadOv`). No unit's row reads the body re-check
+  frame's key (`elabTplTyAtIn`) without being walked. The key answers a binding's type but not which
+  function it holds, so a function-holding binding the frame's units declare (a `let`, a loop
+  variable, a closed nested function's parameter; not the declaration's own parameters) is read at
+  the binding its unit's check made at the key, a `let` by the checker's `let` typing, with its
+  writes' narrowing (`instFrameReadOv`). No unit's row reads the body re-check
   (`compiler/inst_frame_keys.vl:instFrameCheck`). The units partition the
   body: each statement, in order, through the body walk's own statement steps
   (`compiler/check_assignable.vl:bodyStmtsWalk`), so an operator's dispatch (`[]`, `[]=`) is keyed
@@ -307,7 +307,7 @@ diagnostics, reported under the gate its re-check's are.
     parameter binds that parameter to the list's slot variable, which each key answers.
   - `compiler/inst_frame_keys.vl:instFrameCheck`: the one writer of an instance's call rows
     (`elabCallIx`, `elabCbD`): its body's calls checked at the key, reads answered by key except
-    a binding its units declare, which their check binds.
+    a function-holding binding its units declare, which their check binds.
   - `compiler/check_assignable.vl:instTplClosedCopy`: a call's pinned copy at a re-check's key, read
     from `instAllocBound`'s copy by substitution.
   - `compiler/check_assignable.vl:instKeyEntryTy`: an entry's type at a re-check, the key's
