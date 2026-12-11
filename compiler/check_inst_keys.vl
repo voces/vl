@@ -64,11 +64,13 @@ import {
   ekDecl,
   ekNames,
   ekTys,
+  elabCanonStr,
   elabKeyGap,
   elabKeyStrFor,
   elabKeyStrs,
   elabNodeSet,
   elabNodeTys,
+  elabSetRepCanonOf,
 } from "./emit_elab"
 import { MONO_NEST_MAX } from "./emit_mono"
 import { elabCallSetSolved } from "./fn_param_key"
@@ -77,6 +79,7 @@ import { idCanon, identDeclOf } from "./symbols"
 import { i32ListHas, strListHas } from "./listutil"
 import { setBindWrittenJoin } from "./check_set_bind"
 import { mintSeedWideOfParam } from "./check_mint"
+import { arrowComposedSeedWideOfParam } from "./check_arrow_facts"
 
 let ikRows: string[] = []
 
@@ -443,10 +446,14 @@ function ikStorageRows(inElab: {[string]: boolean}) {
             if !(seedSeen[sk] ?? false) {
               seedSeen[sk] = true
               seedKeys.push(sk)
+              // The seed the set's decider wrote: the mint's, or the composed facts' for a set
+              // the check decided on them.
               const elab: string[] = []
-              for w in mintSeedWideOfParam(d, i, st) {
-                elab.push(ikMembersNames(fnTagMembers(w)))
+              const ws = mintSeedWideOfParam(d, i, st)
+              for w in arrowComposedSeedWideOfParam(d, i, st) {
+                if !i32ListHas(ws, w) { ws.push(w) }
               }
+              for w in ws { elab.push(ikMembersNames(fnTagMembers(w))) }
               seedElab[sk] = elab
               seedLabel[sk] = f.fnName
                 + " p"
@@ -660,7 +667,9 @@ function ikSetCallRows() {
         arrowSetsHeld(t, held, [])
         for st in held {
           rows = rows + 1
-          if ikElabHolds(m, i, st) {
+          // An untagged set of named functions is keyed at its rep (`elabSetRepCanonOf`).
+          const rep = if st == own { elabSetRepCanonOf(t) } else { -1 }
+          if ikElabHolds(m, i, st, if rep != t { rep } else { -1 }) {
             expected = expected + 1
           } else {
             extra = extra + 1
@@ -691,10 +700,12 @@ function ikSetCallRows() {
   return 0
 }
 
-// Whether some instance the elaboration made of declaration `m` holds set `st` at parameter `i`.
-function ikElabHolds(m: i32, i: i32, st: i32): boolean {
+// Whether some instance the elaboration made of declaration `m` holds set `st` at parameter `i`,
+// or is keyed there at type `rep` as the key spells it (-1 for none).
+function ikElabHolds(m: i32, i: i32, st: i32, rep: i32): boolean {
   const f = nodeAt(m)
   if !(f is FuncDecl) || i >= f.fnParams.length { return false }
+  const want = if rep >= 0 { elabCanonStr(rep, []) } else { "" }
   let k = 0
   while k < ekDecl.length {
     if ekDecl[k] == m {
@@ -706,7 +717,9 @@ function ikElabHolds(m: i32, i: i32, st: i32): boolean {
       const held: i32[] = []
       if fnTagSetOfTy(t) >= 0 { held.push(fnTagSetOfTy(t)) }
       arrowSetsHeld(t, held, [])
-      if i32ListHas(held, st) { return true }
+      if i32ListHas(held, st) || want != "" && elabCanonStr(t, []) == want {
+        return true
+      }
     }
     k = k + 1
   }

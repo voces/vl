@@ -350,16 +350,24 @@ Deno.test({
   fn: async () => {
     await withDir(async (dir) => {
       const file = `${dir}/emit.vl`;
-      // A live emit-side refusal (D12218): `vl check` accepts it and mono refuses `mid`'s parameter,
-      // called at two function types.
+      // The harness's emit-side refusal (`--test-emit-refusal`): `vl check` accepts the program and
+      // the builder refuses the hook's call, so no capability fix turns it into a program that runs.
       await Deno.writeTextFile(
         file,
-        "function same<T>(k: T): T { return k }\n" +
-          'function mid<F>(a: F, b: F, n: i32) {\n  print(a("x"))\n  print(b(n))\n' +
-          "  const fs = [a]\n  print(fs.length)\n  if n > 0 { mid(b, a, n - 1) }\n}\n" +
-          "mid(same, same, 1)\n",
+        "function __vl_test_emit_refusal__() {}\n" +
+          "function take(a) {\n" +
+          "  __vl_test_emit_refusal__()\n" +
+          "  print(a)\n" +
+          "}\n" +
+          "take(1)\n",
       );
-      const { code, out } = await run(["check", "--codegen", file, "--json"]);
+      const { code, out } = await run([
+        "check",
+        "--codegen",
+        file,
+        "--json",
+        "--test-emit-refusal",
+      ]);
       if (code === 0) throw new Error(`expected a refusal, got exit 0: ${out}`);
       const d = parseDiags(out).find((x) => x.severity === "error");
       if (!d) throw new Error(`expected an error diagnostic: ${out}`);
