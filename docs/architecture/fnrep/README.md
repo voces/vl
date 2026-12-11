@@ -73,7 +73,8 @@ boundary: projecting a Closure class onto an extern's parameter, injecting into 
 several function arms, where the arm is picked per member, and a result called through a closure.
 A closure is called at its `$fnsig`, whose result its type fixes, so a unit whose result class is
 decided at other storage is held in the table by a thunk that converts its result to the
-signature's (`compiler/ir_build.vl:buildThunk`), and the call's value is converted to its own
+signature's (`compiler/ir_build.vl:buildThunk`), which takes each member's address as a closure
+creation does (`compiler/emit_sections.vl:collectCloThunks`), and the call's value is converted to its own
 class's storage where the builder lets it (`irBLetTempTy`).
 
 Functions stored in one place need not return one type: a call through the place dispatches on the

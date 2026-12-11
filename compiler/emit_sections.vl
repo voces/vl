@@ -22,6 +22,7 @@ import {
   fnrepBundleTy,
   fnrepConvN,
   fnrepResultTagged,
+  fnrepResultTyOf,
 } from "./fnrep_state"
 import { fnOwnParamKind } from "./fnrep_param_kind"
 import {
@@ -787,6 +788,7 @@ import {
   vbI64Idx,
   vbV128Idx,
   wStray,
+  markFnAddrTaken,
 } from "./emit_state"
 import {
   LazyRows,
@@ -910,6 +912,7 @@ import {
   globalCellKind,
   letCellSlot,
   rsResetUseIx,
+  cloSigKeyExt,
 } from "./emit_classify"
 import { fnSigIdxOfFn, fnSigIsClosure } from "./emit_closure_sites"
 import { rowBoolI32Agree } from "./emit_field_codes"
@@ -960,6 +963,7 @@ import {
   hostHelpersPlan,
 } from "./emit_abi_kind"
 import { cloLiftWriteCapAt, cloLiftWriteCount, cloLifted } from "./ir_lift"
+import { sigKeyRetKind } from "./emit_sig_tokens"
 import { cloLiftScan } from "./ir_lift_scan"
 import { criFnIsAnonLambda } from "./emit_local_scope"
 import { identAuditBegin, identAuditMark, identAuditRun } from "./ident_audit"
@@ -1046,6 +1050,7 @@ import {
   testHookNamed,
   userGlobalIdx,
   wasmEmitStateReset,
+  tagSetMembersOfTy,
 } from "./wasmEmit"
 import {
   i32ColsPack,
@@ -7438,6 +7443,26 @@ let cloThunkOf: i32[] = []
 function collectCloThunks(n: i32, base: i32) {
   cloThunkFes = []
   cloThunkOf = []
+  // A thunk converting its target's tag result makes each member's closure (`buildThunk`), so it
+  // takes each member's address, which a member's own thunk then converts in turn.
+  const work: i32[] = []
+  let w = 0
+  while w < n {
+    if fnValUsed && fnAddrTakenAt(w) && !fnHasEnvParam(w) { work.push(w) }
+    w = w + 1
+  }
+  while work.length > 0 {
+    const t = work.pop() ?? -1
+    const k = cloSigKeyExt(t)
+    if fnrepResultTagged(t) != 1 || k == "" || sigKeyRetKind(k) == "i32" { continue }
+    for d in tagSetMembersOfTy(fnrepResultTyOf(t)) {
+      const m = fnStmtsPosOf(d)
+      if m >= 0 && m < n && !fnAddrTakenAt(m) {
+        markFnAddrTaken(m)
+        if !fnHasEnvParam(m) { work.push(m) }
+      }
+    }
+  }
   let fe = 0
   while fe < n {
     if fnValUsed && fnAddrTakenAt(fe) && !fnHasEnvParam(fe) {
