@@ -21,6 +21,7 @@ import {
   ObjLit,
   P,
   Param,
+  NumLit,
   Program,
   Spread,
   fnDeclIsNamedPlainAt,
@@ -31,6 +32,8 @@ import {
   nodeChildren,
 } from "./ast"
 import { handBackArgOf } from "./check_hand_back"
+import { lbiLitDefault } from "./check_num_lits"
+import { nodePos } from "./fmt_util"
 import { argOpenAny } from "./check_hole_links"
 import { composeFwdNote, composeFwdsReset } from "./compose_fwds"
 import {
@@ -66,6 +69,8 @@ import {
   arrowComposedMultiNote,
   arrowComposedMultiParNote,
   arrowComposedOpenNote,
+  arrowComposedOpenWhyNote,
+  arrowComposedOpenWhyStr,
   arrowComposedParamSetNote,
   arrowComposedHandsNote,
   arrowComposedPerCallerNote,
@@ -85,6 +90,7 @@ import {
   arrowSortedIds,
 } from "./check_arrow_facts"
 import {
+  elabBareTyParamOf,
   elabFnSetTyMint,
   elabTyClosed,
   fnTagEtaValue,
@@ -114,7 +120,7 @@ import {
   instVecNamesAt,
   instVecTysAt,
 } from "./check_bind_rows"
-import { nodeTyIxOf } from "./check_node_tys"
+import { nodeTyIxOf, nodeTyOf } from "./check_node_tys"
 import { nonNullTy, tyHasTyVar, tyHoldsHole } from "./tyquery"
 import {
   PlaceClasses,
@@ -302,7 +308,7 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   // A set sharing a member with a call through a lost binding may be what that call reaches.
   for s in arrowComposedSets() {
     for m in fnTagMembers(s) {
-      if i32ListHas(acLostMs, m) { arrowComposedOpenNote(s) }
+      if i32ListHas(acLostMs, m) { acOpenAt(305, s) }
     }
   }
   // What a key or substitution asked here reports (`arrowKeyBinding`, `substTyDeepUnbanked`) is
@@ -440,9 +446,11 @@ function acEnqueue(
     let i = 0
     while i < f.fnParams.length && i < cn.callArgs.length {
       const pn = nodeAt(f.fnParams[i])
+      // A hole parameter's entry, or that of a type parameter a parameter is typed as exactly,
+      // takes the set its argument holds, as the elaboration's key does.
       if pn is Param
-        && pn.parType < 0
-        && rn[j] == arrowHolePrefix(f, d) + i32ToStr(i) {
+        && (pn.parType < 0 && rn[j] == arrowHolePrefix(f, d) + i32ToStr(i)
+        || pn.parType >= 0 && rn[j] == elabBareTyParamOf(f, i)) {
         const at = acHeldTyOf(
           parenPeelIx(cn.callArgs[i]),
           acSubst(nodeTyIxOf(parenPeelIx(cn.callArgs[i])), names, tys),
@@ -550,6 +558,7 @@ function acInstFacts(q: i32) {
         fnTagSetOfTy(acHeldTyOf(parenPeelIx(hn.callFn), ct)),
         fnTagSetOfTy(nodeTyIxOf(fnTagEtaValue(parenPeelIx(hn.callFn)))),
       )
+      acDbg = acDbg + " [call@" + i32ToStr(nodePos(x)) + " q=" + i32ToStr(q) + " ct=" + elabCanonStr(ct, []) + " held=" + i32ToStr(fnTagSetOfTy(acHeldTyOf(parenPeelIx(hn.callFn), ct))) + " st=" + i32ToStr(st) + " clo=" + (if acHoldsClosure(parenPeelIx(hn.callFn)) { "1" } else { "0" }) + "]"
       // A call through a binding that stores closures runs the closure, through no set.
       // Where it holds members beside the closure, no fact stands for them, so their sets stay
       // open.
@@ -571,7 +580,7 @@ function acInstFacts(q: i32) {
           identDeclOf(parenPeelIx(hn.callFn)),
         )
         for hs0 in if pj >= 0 { acArgSets[i32ToStr(q) + "|" + i32ToStr(pj)] ?? [] } else { [] } {
-          arrowComposedOpenNote(hs0)
+          acOpenAt(574, hs0)
         }
       }
       // A field or element read the join does not follow is answered by its type alone, which
@@ -580,7 +589,7 @@ function acInstFacts(q: i32) {
       if st >= 0
         && (acAt(cx) is Member || acAt(cx) is Index)
         && !acFollowed(cx) {
-        arrowComposedOpenNote(st)
+        acOpenAt(583, st)
         st = 0 - 1
       }
       if st >= 0 && acCalleeLost(parenPeelIx(hn.callFn)) {
@@ -600,13 +609,17 @@ function acInstFacts(q: i32) {
           const hs1: i32[] = []
           arrowSetsHeld(at, hs1, [])
           if fnTagSetOfTy(at) >= 0 { hs1.push(fnTagSetOfTy(at)) }
-          for o in hs1 { arrowComposedOpenNote(o) }
+          for o in hs1 { acOpenAt(603, o) }
         }
       }
       if st >= 0 {
         const args: i32[] = []
         for a in hn.callArgs {
-          args.push(acSubst(nodeTyIxOf(parenPeelIx(a)), acCurNames, acCurTys))
+          const ax0 = parenPeelIx(a)
+          const at0 = acSubst(nodeTyIxOf(ax0), acCurNames, acCurTys)
+          // A numeric literal the check left at a hole, handed where the callee's type is a type
+          // parameter the binding leaves unbound, has its default type in the instance.
+          args.push(if acAt(ax0) is NumLit && !acArgClosed(at0) { lbiLitDefault(ax0) } else { at0 })
         }
         let closed = true
         let runs = true
@@ -643,12 +656,12 @@ function acInstFacts(q: i32) {
         // handing an argument the default settled keys each member's instance by that argument
         // (`openArgEntries`), which no fact names: the set is open.
         if holeArg || argOpenAny(x) {
-          arrowComposedOpenNote(st)
+          acOpenAt(646, st)
         } else if inLam && !closed {
         } else if !runs {
           // A call no argument of which yields a value never runs: it has no fact, and no
           // dispatch is built for it, so the set stays a closure.
-          arrowComposedOpenNote(st)
+          acOpenAt(651, st)
         } else if rs.length > 0 && !rsOpen {
           arrowComposedFactNote(q, idCanon(x), st, rs)
           // The check's plan may retype a seeding parameter at the wider set it seeds, so the
@@ -692,7 +705,10 @@ function acInstFacts(q: i32) {
             }
           }
         } else {
-          arrowComposedOpenNote(st)
+          acOpenAt(695 * 1000 + (if closed { 1 } else { 0 }) * 100 + rs.length * 10 + (if rsOpen { 1 } else { 0 }), st)
+          if !closed {
+            for a in args { arrowComposedOpenWhyStr(st, elabCanonStr(a, []) + "@pos" + i32ToStr(nodePos(x))) }
+          }
         }
         // A call through the set instances each member at the call's arguments.
         if closed {
@@ -765,8 +781,8 @@ function acStorageSet(x: i32, held: i32, own: i32): i32 {
   if rd >= 0 && nodeAt(rd) is Param { return held }
   for m in fnTagMembers(held) {
     if !i32ListHas(fnTagMembers(own), m) {
-      arrowComposedOpenNote(held)
-      arrowComposedOpenNote(own)
+      acOpenAt(768, held)
+      acOpenAt(769, own)
       return 0 - 1
     }
   }
@@ -1043,6 +1059,7 @@ function acHeldSeed(q: i32, d: i32, ps: i32[], names: string[], tys: i32[]) {
       k = k + 1
     }
     const pp = acBind(ps[j])
+    acDbg = acDbg + " [seed q=" + i32ToStr(q) + " p" + i32ToStr(j) + " t=" + elabCanonStr(t, []) + " set=" + i32ToStr(arrowSetAt(t)) + "]"
     acSeedTy(pp, t, [])
     // A closure at a closed signature is no set's member: a binding it joins stores closures.
     const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
@@ -2133,7 +2150,11 @@ function acHeldTyOf(x: i32, t: i32): i32 {
   }
   if ms.length == 0 || i32ListHas(ms, AC_CLO) { return t }
   const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-  const base = if elem && tt is TyArray { tyElemOf(tt) } else if elem { -1 } else { t }
+  const base0 = if elem && tt is TyArray { tyElemOf(tt) } else if elem { -1 } else { t }
+  // A place typed at a type parameter the binding leaves unbound holds its members' set, at the
+  // first member's own type.
+  const b0 = if base0 >= 0 && base0 < T.tys.length { tyAt(base0) } else { null }
+  const base = if b0 is TyVar && !elem { nodeTyOf(arrowSortedIds(ms)[0]) } else { base0 }
   const sty = elabFnSetTyMint(base, arrowSortedIds(ms))
   if fnTagSetOfTy(sty) < 0 { return t }
   return if elem { mkArrayTy(sty) } else { sty }
@@ -2337,9 +2358,14 @@ function acInLambda(x: i32): boolean {
 // Whether each instance call the elaboration noted through a set the check decided from the
 // composed facts meets a composed fact at its instance key, call and set, at the same results.
 let acVerifyWhy = ""
+let acDbg = ""
+function acOpenAt(line: i32, s: i32) {
+  arrowComposedOpenWhyNote(s, line)
+  return arrowComposedOpenNote(s)
+}
 // Every mint row and composed fact, spelled (a probe).
 export function acMintDump(): string {
-  let o = " MINT:"
+  let o = " DBG:" + acDbg + " MINT:"
   for r in mintFactRows() {
     const sc = mintFactScopeOf(r)
     const inLam = acInLambda(mintFactCallOf(r))
