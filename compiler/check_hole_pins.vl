@@ -24,6 +24,7 @@ import {
 import {
   T,
   TY_I32,
+  TY_NEVER,
   TY_NULL,
   TY_VOID,
   TyArray,
@@ -43,6 +44,7 @@ import {
   tyAt,
   tyElemOf,
   tyEqSameHoles,
+  tyHasInferHole,
   tyKeyOf,
   tySame,
   tyValOf,
@@ -135,6 +137,20 @@ export const HD_GIS = 19
 // call, `hdInner` its argument arrow. Answered at the pin by the set call's join at the pinned
 // arguments (`holeSetCallRetOf`), as the instance's re-check types the call.
 export const HD_SETR = 20
+
+// Whether kind `k`'s `hdInner`, and its `hdAlt`, hold a type a binding can move (a side input):
+// every kind's `hdInner` but a parameter's index (where unused it is -1, a literal's own type is
+// closed); `hdAlt` is otherwise a node or a flag.
+export function hdInnerIsTy(k: i32): boolean { return k != HD_PARAM }
+
+export function hdAltIsTy(k: i32): boolean {
+  return k == HD_GALT
+    || k == HD_GNOT
+    || k == HD_GIS
+    || k == HD_COAL
+    || k == HD_ARMJ
+    || k == HD_BINOP
+}
 
 // The type `HD_ITER1` (`second` false) or `HD_ITER2` takes at the pinned iterable `t`, or -1 when
 // `t` is not one, which the loop's check at that pin refuses.
@@ -474,6 +490,47 @@ export function tyArithMeetsParam(at: i32, exp: i32): boolean {
   return tyParamsOnly(exp, 0)
 }
 
+// Whether template type `t` holds a literal's width at a pin (`HD_LITW`) on any derivation chain
+// it holds: in a list's element, a nullable's value, a union member or a record field.
+export function tyHoldsLitWidth(t: i32): boolean {
+  // A literal's width is an inference hole: a type holding none (memoized) holds no width.
+  if !tyHasInferHole(t) { return false }
+  return tyHoldsLitWidthIn(t, [])
+}
+
+// `tyHoldsLitWidth` over the types not yet in `seen`, each derivation chain and part visited once.
+function tyHoldsLitWidthIn(t: i32, seen: i32[]): boolean {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) || !tyHasTyVar(t) {
+    return false
+  }
+  seen.push(t)
+  const r = hdRowOf(t)
+  if r >= 0 {
+    if hdKind[r] == HD_LITW { return true }
+    return tyHoldsLitWidthIn(hdBase[r], seen)
+  }
+  const v = tyAt(t)
+  if v is TyArray { return tyHoldsLitWidthIn(tyElemOf(v), seen) }
+  if v is TyNullable { return tyHoldsLitWidthIn(v.nInner, seen) }
+  if v is TyUnion {
+    for m in v.uMembers {
+      if tyHoldsLitWidthIn(m, seen) { return true }
+    }
+    return false
+  }
+  if v is TyObj {
+    for f in v.objFieldTypes {
+      if tyHoldsLitWidthIn(f, seen) { return true }
+    }
+    return false
+  }
+  return tyNoLitWidthPart()
+}
+
+// A primitive, literal, function, map, error, negation or bare variable holds no part a delivered
+// literal's width sits in.
+function tyNoLitWidthPart(): boolean { return false }
+
 // Whether `ty` holds a type parameter and every one it holds is declared or an un-annotated
 // parameter's hole, a place read of one read as its root (`hdRootThrough`); false past depth 8.
 function tyParamsOnly(ty: i32, depth: i32): boolean {
@@ -594,7 +651,8 @@ export function hdDepthOf(tyIx: i32) {
 // record pin keeps the join, since its instance still lowers the `??` at that box.
 export function coalDeadAtPin(row: i32, pin: i32): boolean {
   if pin < 0 || pin >= T.tys.length || !(tyAt(pin) is TyPrim) { return false }
-  if pin == TY_VOID || isNullTy(pin) { return false }
+  // A `never` pin holds no value, so the left is only ever its `null` and the default runs.
+  if pin == TY_VOID || pin == TY_NEVER || isNullTy(pin) { return false }
   if row < 0 || row >= hdBase.length { return false }
   const b = hdBase[row]
   if b < 0 || b >= T.tys.length { return false }

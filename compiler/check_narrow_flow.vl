@@ -1638,7 +1638,6 @@ function calleeWritePinList(ty: i32, t: TyArray): boolean {
   const el = calleeWrittenElem(ty)
   if el < 0 { return false }
   tyPinElem(t, el)
-  for c in instAllocCopies.get(ty) ?? [] { calleeWritePinCopy(c, ty) }
   return true
 }
 
@@ -1646,15 +1645,15 @@ function calleeWritePinMap(ty: i32, t: TyMap): boolean {
   if !tyKeyOpen(t) && !tyValOpen(t) { return false }
   const rows = [ty]
   for c in instAllocCopies.get(ty) ?? [] { rows.push(c) }
-  for c in rows { calleeWritePinCopy(c, ty) }
+  for c in rows { calleeWritePinCopy(c) }
   noteSettledRow(ty)
-  return calleeWriteOwnGot(ty, ty) >= 0
+  return calleeWriteOwnGot(ty) >= 0
 }
 
-// Pins copy `c` of allocation `tpl` at its call's write (`calleeWriteOwnGot`): a list's element, or
-// the closed map a map or set write demanded; false where no write settles it.
-function calleeWritePinCopy(c: i32, tpl: i32): boolean {
-  const w = calleeWriteOwnGot(c, tpl)
+// Pins row `c` at its own call's write (`calleeWriteOwnGot`): a list's element, or the closed map a
+// map or set write demanded; false where no write settles it.
+function calleeWritePinCopy(c: i32): boolean {
+  const w = calleeWriteOwnGot(c)
   if w < 0 { return false }
   const wt = tyAt(w)
   const ct = tyAt(c)
@@ -1675,16 +1674,15 @@ function calleeWritePinCopy(c: i32, tpl: i32): boolean {
   }
 }
 
-// The write noted on copy `c` or its template `tpl` by the call that minted `c` (any call, for a
-// copy no call minted), where every such write agrees; -1 for none, or for writes that disagree,
-// which are linked allocations' own (each key answers them).
-function calleeWriteOwnGot(c: i32, tpl: i32): i32 {
+// The write noted on row `c` by the call that minted it (any call, for a row no call minted), where
+// every such write agrees; -1 for none, or for writes that disagree, which are linked allocations'
+// own (each key answers them). A template's write answers no copy: each call writes its own.
+function calleeWriteOwnGot(c: i32): i32 {
   const site = instCopySiteOf(c)
   let got = -1
   let i = 0
   while i < calleeWriteRow.length {
-    const r = calleeWriteRow[i]
-    if (r == c || r == tpl) && (site < 0 || calleeWriteAt[i] == site) {
+    if calleeWriteRow[i] == c && (site < 0 || calleeWriteAt[i] == site) {
       if got < 0 { got = calleeWriteGot[i] }
       else if !tySame(got, calleeWriteGot[i]) { return -1 }
     }
@@ -1774,7 +1772,7 @@ function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
   if apply && instAllocCopies.length > 0 {
     // A copy a callee writes settles at that write, as every row this defaults does.
     for c in instAllocCopies.get(ty) ?? [] {
-      if !calleeWritePinCopy(c, ty) && calleeWrittenElem(c) < 0 {
+      if !calleeWritePinCopy(c) && calleeWrittenElem(c) < 0 {
         defaultOpenHoles(c, depth, true)
       }
     }
@@ -1784,6 +1782,9 @@ function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
     TyArray => {
       if !tyElemOpen(t) {
         return defaultOpenHoles(tyElemOf(t), depth - 1, apply)
+      }
+      if calleeWriteSettles(ty, apply) {
+        return defaultOpenHoles(ty, depth - 1, apply)
       }
       // A per-binding allocation's slot is each key's, read or not.
       const pb = instAllocPerBinding(ty)
@@ -1795,6 +1796,9 @@ function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
       false
     }
     TyMap => {
+      if (tyKeyOpen(t) || tyValOpen(t)) && calleeWriteSettles(ty, apply) {
+        return defaultOpenHoles(ty, depth - 1, apply)
+      }
       if tyKeyOpen(t) || tyValOpen(t) {
         const pb = instAllocPerBinding(ty)
         if !pb && openReadHas(ty) { return true }
@@ -1826,6 +1830,13 @@ function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
   }
 }
 
+// Whether a hole callee's write settles open row `ty` (`calleeWritePin`), pinning it when `apply`:
+// a row such a write fixed is not one a read reaches unwritten.
+function calleeWriteSettles(ty: i32, apply: boolean): boolean {
+  if calleeWrittenElem(ty) < 0 && calleeWriteOwnGot(ty) < 0 { return false }
+  return !apply || calleeWritePin(ty)
+}
+
 // At the program's end, after every write: each named allocation's open slot is solved to its
 // slot variable, which each instance key answers from its own binding of the allocation.
 function instAllocSlotsSolve() {
@@ -1835,7 +1846,7 @@ function instAllocSlotsSolve() {
       // settles at its own call's write, whatever holds it.
       for c in instAllocCopies.get(t) ?? [] {
         const fr = cwEnclosingFnOf(instCopySiteOf(c))
-        if fr >= 0 && !ikGeneric(fr) { calleeWritePinCopy(c, t) }
+        if fr >= 0 && !ikGeneric(fr) { calleeWritePinCopy(c) }
       }
       if calleeWrittenElem(t) < 0 { defaultOpenHoles(t, 1, true) }
     }

@@ -149,6 +149,7 @@ import {
   holeLambdaSeedTy,
   ifaceSolveAt,
   instAllocBound,
+  instAllocRebindCall,
   instAllocSolvedNote,
   instAllocStripped,
   lamRetFreshFn,
@@ -1877,21 +1878,33 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   }
   if !inferQuiet { adoptArgLits(cDecl, params, args, vNames, vTys) }
   // A call that binds nothing still answers its callee's deferred return, each parameter it left
-  // open read as `never`: a value the body returns as one is one it cannot hold (D14802).
-  if !inferQuiet && vNames.length == 0 && cfn is Ident {
+  // open read as `never`: a value the body returns as one is one it cannot hold (D14802). A
+  // parameter a call leaves open, its arguments fixed, is `never` in the call's result (T9.6),
+  // whatever else the call binds; the body's own bounds are not re-asked at it.
+  const openN: string[] = []
+  const openT: i32[] = []
+  const bound0 = vNames.length > 0
+  if !inferQuiet && cfn is Ident {
     const sd = identFnDeclOf(n.callFn)
-    if sd >= 0 && !nestParentOf.has(sd) {
+    if sd >= 0 {
       const nNames: string[] = []
       const nTys: i32[] = []
       withUnboundAsNever(sd, vNames, vTys, nNames, nTys)
-      if nNames.length > 0 {
+      // A nested declaration's deferred bounds are its encloser's, which that encloser solves.
+      if !bound0 && nNames.length > 0 && !nestParentOf.has(sd) {
         const rAt = solvePlain(nNames, nTys, ix, sd, cfn.identName)
         rAt.kinds = 1 << SS_RET
         ifaceSolveAt(rAt, SS_RET, SS_RET)
-        const pN: string[] = []
-        const pT: i32[] = []
-        unboundCallPinsOf(n, sd, nNames, pN, pT)
-        if pN.length > 0 { retTy = nullForNeverArm(substTyDeep(retTy, pN, pT)) }
+      }
+      unboundCallPinsOf(
+        n,
+        sd,
+        nNames.slice(vNames.length, nNames.length),
+        openN,
+        openT,
+      )
+      if !bound0 && openN.length > 0 {
+        retTy = nullForNeverArm(substTyDeep(retTy, openN, openT))
       }
     }
   }
@@ -1911,6 +1924,9 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
       vTys,
       retTy,
     )
+  }
+  if bound0 && openN.length > 0 {
+    retTy = nullForNeverArm(substTyDeep(retTy, openN, openT))
   }
   pinHeldAtCall(ix, vNames, vTys)
   callArmWritePinOpen(n, cDecl, vNames, vTys)
@@ -3656,6 +3672,8 @@ function callFtyPinCstrs(
     judgeSetMemberFieldCalls(setOwners, params, args, vNames, vTys)
   }
   instGenFnHolePins(vNames, vTys, cstrCallee)
+  // The instances just pinned are read at this call's own allocation copies from here on.
+  instAllocRebindCall(cstrCallee, ix, vNames, vTys)
   pinUnreadGenFnArgs(vNames, vTys, cstrCallee, dhNames, dhArgNode)
   pinHoleLambdaVals(vNames, vTys, ix, cstrCallee, opFn)
   if fsbName.length > 0 {

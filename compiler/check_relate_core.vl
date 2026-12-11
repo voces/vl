@@ -229,7 +229,6 @@ import {
   ihPendOthers,
   ihPendWant,
   mkBinOpHole,
-  mkCoalHole,
   mkDerivedHole,
   opPendBases,
   opPendHint,
@@ -331,12 +330,16 @@ import {
   HD_RET,
   HD_SETR,
   HD_TVW,
+  HOLE_REBASE_MAX,
   coalDeadAtPin,
   forInPinTy,
   hdAlt,
+  hdAltIsTy,
   hdBase,
+  hdDepthOf,
   hdField,
   hdInner,
+  hdInnerIsTy,
   hdIsPartRow,
   hdKind,
   hdKindIs,
@@ -7244,13 +7247,62 @@ function holeBindArgListsHole(a: i32, hole: string, owner: i32): boolean {
   return false
 }
 
+// Instances holding different open containers are two, however alike their types read: each open
+// list or map is its own unknown, so two allocations' instances never merge into one.
 function holeBindPush(inst: i32, out: i32[]) {
   if inst < 0 || tyHasTyVar(inst) { return 0 }
   for o in out {
-    if tySame(o, inst) { return 0 }
+    if tySame(o, inst) && sameOpenRows(o, inst) { return 0 }
   }
   out.push(inst)
   return 0
+}
+
+function sameOpenRows(a: i32, b: i32): boolean {
+  const ra = openRowsReached(a)
+  const rb = openRowsReached(b)
+  if ra.length != rb.length { return false }
+  for x in ra {
+    if !i32ListHas(rb, x) { return false }
+  }
+  return true
+}
+
+// The list and map rows with an open slot type `t` is or holds.
+function openRowsReached(t: i32): i32[] {
+  const out: i32[] = []
+  const seen: i32[] = []
+  const todo: i32[] = [t]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < T.tys.length && !i32ListHas(seen, x) {
+      seen.push(x)
+      const r = tyAt(x)
+      if r is TyArray && tyElemOpen(r)
+        || r is TyMap && (tyKeyOpen(r) || tyValOpen(r)) {
+        out.push(x)
+      }
+      tyChildrenOf(x, todo)
+    }
+  }
+  return out
+}
+
+// The frame allocation templates (`instAllocName`) type `t` is or holds.
+export function instAllocsReached(t: i32): i32[] {
+  const out: i32[] = []
+  if instAllocName.length == 0 { return out }
+  const seen: i32[] = []
+  const todo: i32[] = [t]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < T.tys.length && !i32ListHas(seen, x) {
+      seen.push(x)
+      if instAllocName.has(x) { out.push(x) }
+      tyChildrenOf(x, todo)
+    }
+  }
+  return out
 }
 
 // The closed result of the un-annotated function `a` names, typed `cbTy`, called at function
@@ -11867,20 +11919,66 @@ function notePinnedHole(name: string, ty: i32) {
   return 0
 }
 
-// Derivation `row` re-based onto hole `base` under the binding that resolved it: the operand
-// type the row carries beside its base moves with the same binding (`HD_PARAM`'s is an index).
+// Derivation `row` at the side inputs the binding moves, where the binding leaves its base open:
+// the derivation names the same read of the same hole, at this binding's inputs, not the
+// template's (L2 §2.2); -1 where no type side input moves or the base resolves. A call's result and a set
+// call's re-mint at their argument arrow (`holeCallShapeMoved`, `setCallPinRet`).
+function hdSideReMint(row: i32, bNames: string[], bTys: i32[]): i32 {
+  if row < 0 || row >= hdKind.length { return -1 }
+  // A base rooted at a lambda's own parameter is answered by that lambda's arrow at each call of
+  // it, so only a named encloser's base stays open past the binding.
+  const root = tyAt(hdRootTy(hdBase[row]))
+  if root is TyVar
+    && root.tvName.length > 3
+    && root.tvName.slice(0, 3) == "?#L" {
+    return -1
+  }
+  const k = hdKind[row]
+  if k == HD_RET || k == HD_SETR { return -1 }
+  const ti = hdInnerIsTy(k)
+  const ta = hdAltIsTy(k)
+  if !ti && !ta { return -1 }
+  const i0 = hdInner[row]
+  const a0 = hdAlt[row]
+  const i1 = if ti && i0 >= 0 && tyHasTyVar(i0) { substTyDeep(i0, bNames, bTys) } else { i0 }
+  const a1 = if ta && a0 >= 0 && tyHasTyVar(a0) { substTyDeep(a0, bNames, bTys) } else { a0 }
+  if (i1 == i0 || i1 < 0) && (a1 == a0 || a1 < 0) { return -1 }
+  if substHoleTy(hdBase[row], bNames, bTys) >= 0 { return -1 }
+  const out = mkDerivedHole(
+    k,
+    hdField[row],
+    if i1 >= 0 { i1 } else { i0 },
+    if a1 >= 0 { a1 } else { a0 },
+    hdBase[row],
+  )
+  hdSiteNote(out, hdSiteOf(row))
+  return out
+}
+
+// Derivation `row` re-based onto hole `base` under the binding that resolved it: its type side
+// inputs (`hdInnerIsTy`, `hdAltIsTy`) move with the same binding.
 function rebaseHoleUnder(
   row: i32,
   base: i32,
   bNames: string[],
   bTys: i32[],
 ): i32 {
+  if row < 0 || row >= hdKind.length { return -1 }
+  const k = hdKind[row]
   const i = hdInner[row]
-  let inner = i
-  if hdKind[row] != HD_PARAM && i >= 0 && tyHasTyVar(i) {
-    inner = substTyDeep(i, bNames, bTys)
+  const a = hdAlt[row]
+  const inner = if hdInnerIsTy(k) && i >= 0 && tyHasTyVar(i) { substTyDeep(i, bNames, bTys) } else { i }
+  const alt = if hdAltIsTy(k) && a >= 0 && tyHasTyVar(a) { substTyDeep(a, bNames, bTys) } else { a }
+  if base < 0 || !(tyAt(base) is TyVar) || hdDepthOf(base) >= HOLE_REBASE_MAX {
+    return -1
   }
-  const out = rebaseDerivedHole(row, base, inner)
+  const out = mkDerivedHole(
+    k,
+    hdField[row],
+    if inner >= 0 { inner } else { i },
+    if alt >= 0 { alt } else { a },
+    base,
+  )
   hdSiteNote(out, hdSiteOf(row))
   return out
 }
@@ -12004,15 +12102,31 @@ function holeCallShapeMoved(row: i32, bNames: string[], bTys: i32[]): i32 {
   const br = hdRowOf(hdBase[row])
   const mb = if br >= 0 && hdKind[br] == HD_RET && hdInner[br] >= 0 { holeCallShapeMoved(br, bNames, bTys) } else { -1 }
   const m = if tyHasTyVar(a) { substTyDeep(a, bNames, bTys) } else { a }
-  // Only a shape the binding closes on is the call's at that binding.
+  // Only a shape the binding closes on is the call's at that binding. An arrow the binding moves
+  // only at the frame's allocations is the same variable: the template is the call's copy there.
   if m < 0
-    || (m == a && mb < 0)
+    || (m == a || shapeAtNonAllocs(a, bNames, bTys) == a) && mb < 0
     || !tyEqSameHoles(substTyDeep(m, bNames, bTys), m) {
     return -1
   }
   const out = rebaseDerivedHole(row, if mb >= 0 { mb } else { hdBase[row] }, m)
   hdSiteNote(out, hdSiteOf(row))
   return out
+}
+
+// Arrow `a` under the bindings other than allocation entries (`$al.`); -1 when the bindings hold
+// no allocation entry.
+function shapeAtNonAllocs(a: i32, bNames: string[], bTys: i32[]): i32 {
+  if instAllocName.length == 0 { return -1 }
+  const n: string[] = []
+  const t: i32[] = []
+  for nm, i in bNames {
+    if !allocEntryName(nm) && i < bTys.length {
+      n.push(nm)
+      t.push(bTys[i])
+    }
+  }
+  return if n.length == bNames.length { -1 } else { substTyDeep(a, n, t) }
 }
 
 // The result of calling function `fi` that hole row `row`'s callee pins, its declared result
@@ -12125,9 +12239,11 @@ export function discrimKeepTy(
 // the concrete `??`'s own typing.
 export function coalJoinAtPin(row: i32, cPin: i32, cDft: i32, lw: i32): i32 {
   const cInner = nonNullTy(cPin)
-  // A pin that is only ever `null` always takes the default at its own type, as the concrete `??`
-  // types it: a literal default's type is its base, as the literal is checked alone.
-  if isNullTy(cPin) && cDft >= 0 && !tyHasHole(cDft) {
+  // A pin that is only ever `null`, its value part `never`, always takes the default at its own
+  // type, as the concrete `??` types it: a literal default's type is its base, as the literal is
+  // checked alone, and a hole default stays that hole.
+  if (isNullTy(cPin) || cInner == TY_NEVER) && cDft >= 0 {
+    if tyHasHole(cDft) { return cDft }
     const nDt = tyAt(cDft)
     return if nDt is TyLit { litBaseTy(nDt) } else { widenLitTy(cDft) }
   }
@@ -12243,6 +12359,8 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
   const row = hdRowOf(tyIx)
   if row < 0 { return linkedHoleTyAt(t.tvName, bNames, bTys) }
   const kind = hdKind[row]
+  const moved = hdSideReMint(row, bNames, bTys)
+  if moved >= 0 { return moved }
   // A guarded return member (`mkGuardedRetTy`): the pin decides reachability — satisfying the
   // guard's tested type makes the branch live, otherwise it stays unresolved and drops out.
   if kind == HD_GALT {
@@ -12303,19 +12421,7 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     // The literal default's width reads the same base, so it is re-based with the result.
     const cLit = hdAlt[row]
     const cLw = if cLit >= 0 { substHoleTy(cLit, bNames, bTys) } else { -1 }
-    if tyIsHole(cPin) {
-      if cLw < 0 || cLw == cLit {
-        return rebaseHoleUnder(row, cPin, bNames, bTys)
-      }
-      const cRe = mkCoalHole(
-        substTyDeep(hdInner[row], bNames, bTys),
-        cLw,
-        hdField[row],
-        cPin,
-      )
-      hdSiteNote(cRe, hdSiteOf(row))
-      return cRe
-    }
+    if tyIsHole(cPin) { return rebaseHoleUnder(row, cPin, bNames, bTys) }
     // A declared parameter's pin that cannot be null leaves the default dead, as the concrete
     // `??` types it; a hole's keeps the join its instance lowers (D2951).
     if coalDeadAtPin(row, cPin) { return cPin }
@@ -12367,8 +12473,7 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
       return if tyIsHoleUnion(ja) { tyHoleUnionView(ja) } else { ja }
     }
     if tyIsHole(jPin) || tyHasHole(ja) || tyHasHole(jb) {
-      if !tyIsHole(jPin) { return -1 }
-      return mkDerivedHole(HD_ARMJ, "", ja, jb, jPin)
+      return if tyIsHole(jPin) { rebaseHoleUnder(row, jPin, bNames, bTys) } else { -1 }
     }
     return joinTys(jb, ja)
   }

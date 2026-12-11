@@ -328,7 +328,9 @@ diagnostics, reported under the gate its re-check's are.
     callee (`compiler/check_write_scan.vl:ikCalledOnly`).
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
   - `compiler/check_elab_cap.vl:adoptTyNote`: the one writer of a numeric literal's adopted width,
-    the column on the template's check and the instance's record on its re-check. Every width
+    the column on the template's check and the instance's record on its re-check, which is the
+    template's term at the key wherever the template holds that width (`HD_LITW`;
+    `compiler/inst_lit_width.vl:elabLitWidthBank`, which the bank writes too). Every width
     writer in `compiler/check_num_adopt.vl` writes through it or behind `adoptUnrecorded`
     (`litTreeAdoptLeaf`'s re-check table), and it writes nothing while
     `adoptUnrecorded` holds: a quiet probe, or a pin's judge of a node every instance shares
@@ -407,7 +409,20 @@ diagnostics, reported under the gate its re-check's are.
     of the allocation settles at the write its own minting call noted, where every such write agrees
     (`compiler/check_narrow_flow.vl:calleeWritePinCopy`), for a copy minted in a frame no key solves
     (a function with no instance per binding); a key's copies are its solve's, and a root call's
-    keep the root path (gap below).
+    keep the root path (gap below). A call's bindings name its own copies: a generic function
+    handed to a hole parameter the body calls directly, instantiated there at an allocation
+    (`instGenFnHolePins`), is read at the call's copy as soon as it is pinned, through any call
+    that composes it (`$al.<call>.<node>`, a template one entry alone copies), before the call
+    records or replays anything (`compiler/check_assignable.vl:instAllocRebindCall`), and calls of
+    the hole at two open containers take no one instance (`holeBindPush`), so that hole call's
+    result is each call's copy, never the template, and an arrow the binding moves only at the
+    frame's allocations is the same call-shape variable (`holeCallShapeMoved`), so reading the
+    call at its copy mints no key the elaboration did not foresee; a template's write answers no copy
+    (`calleeWriteOwnGot`). A replayed write whose place stays derived from a receiver the call's
+    bindings close is that call's, and is not re-recorded for later calls (`bmRule`): a list
+    element's place is kept apart from a map slot's (`slotRow`) because only the latter's demand
+    judges its write, and one predicate over any derived place whose base the bindings close
+    replaces both.
     The row asks no fit of its own, and is re-recorded only while its destination stays a hole's
     slot, because a delivery's reverse pin closes the demand at that delivery's map. At every pin, a delivery
     (`holeMapDemandMet`) or a key's allocation solve, a hole receiver's map type is its demanded
@@ -833,12 +848,21 @@ instance's (legacy below); its open work list is
 - The program's end pushes an allocation's default onto every copy no call's write settles
   (`defaultOpenHoles`), and a list template's first callee write onto the template itself
   (`calleeWritePin`), rather than asking whether each call solved it; a copy asks its minting
-  call's write (`calleeWritePinCopy`), except a root call's copy read in place with no binding,
-  which its call's write does not settle; a root call's open binding is read at
+  call's write (`calleeWritePinCopy`), and the scope's default walk settles a row a callee's write
+  fixed at that write (`defaultOpenHoles`); a root call's open binding is read at
   `elabHoleContainerClosed`'s default; and
   `flushUnfixedReads`, `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed
   when the end asks each call's copy, the root asking its call's copy like any keyless frame once
   the late tag rows that settle exposes are fixed, and a root call's argument is read at its key.
+- A call's bindings are read at its copies only where its frame holds the allocation: a hole a
+  lambda in the body calls allocates in the lambda's frame, which no call copies, so its calls
+  share one row;
+  `judgeFnArgHoleCalls`'s instance copies and the operator and index call sites' `callBindNote`
+  read the binding unrebound; and `holeBindOpenInsts` merges instances by `tySame` apart from
+  `holeBindPush`'s rule. Removed when every hole binding is minted under the call's copies.
+- A frame with an instance per binding defaults its call copy (`$al.<call>.<node>`) before the
+  key's write, so a hole callee's write at a non-default type is refused. Removed with
+  the key's solve of its call copies.
 - `substLeavesOpen` tests "holds a named allocation" and "reaches an empty hole" over the whole
   member, so a member holding a closed allocation and an unnamed foreign hole is written. Removed
   by one walk asking whether the member reaches an open slot of a named allocation.
@@ -1075,9 +1099,13 @@ instance's (legacy below); its open work list is
   can re-enter itself there: `eplBoundOf`'s memo cuts that path, and the others have none.
   Removed when they read template types under the key's binding, as the build does.
   A literal's width is the template's under substitution, a derived hole (`HD_LITW`) or its default ([`hole-infer`](../hole-infer/README.md) names the positions); the
-  record reads it only in a declaration holding a test decided per instance (below) and where
-  its `HD_LITW` derives from an arrowless member call's result, whose base `elabRetHoleRecGate` walks (removed with
-  that gate).
+  record is the template's term at the key for every node whose template holds it (a literal,
+  and the list, record or join holding one; `compiler/inst_lit_width.vl:elabLitWidthBank`), where it
+  closes and a literal's value fits it. Two places keep the re-check's width: a part of a value
+  leaf of a join the checker keeps apart (`tpIfJoinAt`), whose arms each instance records at its
+  own types, removed by L2 S5's one join rule; and a literal argument of a call through a value
+  (a set, a field, an element), which names no declaration whose instance it reaches, where the
+  template's width is one member's parameter's.
   On the branch the record still types a node whose template type is a hole derived from a
   call's result that `compiler/inst_ret_credits.vl:elabReturnCredits` does not credit
   (`compiler/emit_elab.vl:elabRetHoleRecGate`, through `elabRecordDecides`): a hole function a
