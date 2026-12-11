@@ -6357,48 +6357,70 @@ export function tysCarryingSet(s: i32): i32[] {
   }
   while rfIdxUpTo < T.tys.length {
     const t = rfIdxUpTo
-    const seen: {[i32]: boolean} = Map()
-    const out: i32[] = []
-    tySetsInto(t, seen, out)
-    for x in out {
-      const l = rfIdx[x] ?? []
+    rfStamp = rfStamp + 1
+    rfOutN = 0
+    tySetsInto(t)
+    let i = 0
+    while i < rfOutN {
+      const l = rfIdx[rfOut[i]] ?? []
       l.push(t)
-      rfIdx[x] = l
+      rfIdx[rfOut[i]] = l
+      i = i + 1
     }
     rfIdxUpTo = rfIdxUpTo + 1
   }
   return rfIdx[s] ?? []
 }
 
-// Pushes onto `out` each set a function type within `t` belongs to, once.
-function tySetsInto(t: i32, seen: {[i32]: boolean}, out: i32[]) {
-  if t < 0 || t >= T.tys.length || seen.has(t) { return 0 }
-  seen[t] = true
+// One type walk's visited stamps by type and the sets it found (`rfOut[0..rfOutN)`), reused
+// across walks so indexing the arena allocates only for the sets it records.
+let rfSeen: i32[] = []
+let rfStamp = 0
+let rfOut: i32[] = []
+let rfOutN = 0
+
+// Records in `rfOut` each set a function type within `t` belongs to, once.
+function tySetsInto(t: i32) {
+  if t < 0 || t >= T.tys.length { return 0 }
+  while rfSeen.length <= t { rfSeen.push(0) }
+  if rfSeen[t] == rfStamp { return 0 }
+  rfSeen[t] = rfStamp
   const o = tyAt(t)
   match o {
     TyFunc => {
       const fs = fnTagSetOfTy(t)
-      if fs >= 0 && !i32ListHas(out, fs) { out.push(fs) }
-      for pt in o.fnParamTypes { tySetsInto(pt, seen, out) }
-      tySetsInto(o.fnRet, seen, out)
+      if fs >= 0 { rfOutAdd(fs) }
+      for pt in o.fnParamTypes { tySetsInto(pt) }
+      tySetsInto(o.fnRet)
     }
     TyObj => {
-      for ft in o.objFieldTypes { tySetsInto(ft, seen, out) }
+      for ft in o.objFieldTypes { tySetsInto(ft) }
     }
     TyArray => {
-      tySetsInto(tyElemOf(o), seen, out)
+      tySetsInto(tyElemOf(o))
     }
     TyNullable => {
-      tySetsInto(o.nInner, seen, out)
+      tySetsInto(o.nInner)
     }
     TyMap => {
-      tySetsInto(tyValOf(o), seen, out)
+      tySetsInto(tyValOf(o))
     }
     TyUnion => {
-      for um in o.uMembers { tySetsInto(um, seen, out) }
+      for um in o.uMembers { tySetsInto(um) }
     }
     TyPrim | TyNeg | TyVar | TyLit | TyErr => {}
   }
+  return 0
+}
+
+function rfOutAdd(fs: i32) {
+  let i = 0
+  while i < rfOutN {
+    if rfOut[i] == fs { return 0 }
+    i = i + 1
+  }
+  if rfOutN < rfOut.length { rfOut[rfOutN] = fs } else { rfOut.push(fs) }
+  rfOutN = rfOutN + 1
   return 0
 }
 

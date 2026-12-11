@@ -71,7 +71,8 @@ lowered:
 (`held-shared-set`), since marking the set tagged moves every type carrying it. A place of a
 sibling class (the same members, in the same units) or of a container holding one is not outside:
 siblings are decided together, and undone together where one is held (`heldSets`, keyed by
-members alone). The units are in the sibling key because a key of members alone would re-type
+members alone). A class with a container in a keyed unit keeps the hold: an instance's literal
+builds at the rep stamped before the decision. The units are in the sibling key because a key of members alone would re-type
 together the classes of one member set in different generic instances, which are called at
 different signatures.
 
@@ -359,8 +360,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   held for every reader, its storage, entries and containers' types alike.
 - A class with any place in a map value or captured cell is held. A list element place is a
   container slot like a record's field; one with no list node to re-type (a rep-keyed place) is
-  held. A class with a record under a list element is held (`held-record-nested`): such a record
-  is built at its binding's row, recorded before the decision. Containers along a slot path are
+  held. A class with a record under a list element, or with a literal nested in a literal no
+  binding of the class names, is held (`held-record-nested`): such a container builds at the type
+  recorded before the decision. The re-type moves a list's function leaves only, so a class whose
+  lists' elements differ elsewhere (a `| null`, a record's shape, a leaf of another class's set) is
+  held (`held-list-convert`); a nullable function slot keeps its `| null` when re-typed. Containers along a slot path are
   re-typed outward, each at the container type minted with the slot below it
   (`compiler/ir_fnrep.vl:containerWithSlot`).
 - An annotation's rows are minted once, before the decision; a re-type of the annotation does not
