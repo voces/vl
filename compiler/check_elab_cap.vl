@@ -3503,182 +3503,6 @@ export function elabFnListLetTy(bd: i32, t: i32, closedAt: i32): i32 {
   return lt
 }
 
-// Appends to `out` each write naming member `d` into a container of set `s` (a widened list or
-// record field, or a map of `held`), through a callee's parameter too, and to `with` each other
-// set its own value carries. Returns the slot's function type, or -1 when no such write lands
-// only at that place of such containers.
-export function fnTagWriteLeavesOf(
-  d: i32,
-  s: i32,
-  held: i32[],
-  out: i32[],
-  with: i32[],
-): i32 {
-  const bds: i32[] = []
-  const paths: string[][] = []
-  const elems: i32[] = []
-  let i = 0
-  while i < fnListWidened.length {
-    bds.push(fnListWidened[i])
-    paths.push(["[]"])
-    elems.push(fnListWidenedElem[i])
-    i = i + 1
-  }
-  i = 0
-  while i < fnFieldWidened.length {
-    bds.push(fnFieldWidened[i])
-    paths.push(fnFieldWidenedPath[i])
-    elems.push(fnFieldWidenedElem[i])
-    i = i + 1
-  }
-  for hb in held {
-    const mt = fnMapBindValTy(hb)
-    if mt >= 0 {
-      bds.push(hb)
-      paths.push(["[]"])
-      elems.push(mt)
-    }
-  }
-  let et = -1
-  i = 0
-  while i < bds.length {
-    const r = fnWriteLeavesAt(d, s, bds[i], paths[i], elems[i], out, with)
-    if r == -2 { return -1 }
-    if r >= 0 { et = r }
-    i = i + 1
-  }
-  return et
-}
-
-// `fnTagWriteLeavesOf` for one container, binding `bd` whose functions at `path` have type `elem`:
-// `elem` when a write of `d` is stored there, -1 for none, -2 when one may be stored elsewhere too.
-function fnWriteLeavesAt(
-  d: i32,
-  s: i32,
-  bd: i32,
-  path: string[],
-  elem: i32,
-  out: i32[],
-  with: i32[],
-): i32 {
-  if fnTagSetOfTy(elem) != s { return -1 }
-  const vals: i32[] = []
-  const ats: i32[] = []
-  if cwSlotWrittenValues(cwKeyOfDecl(bd), path, vals, ats) < 0 { return -1 }
-  let et = -1
-  for v in vals {
-    // A call handing back its argument through a parameter it also calls writes that argument.
-    const wd = if cwFnValueDeclOf(v) >= 0 { cwFnValueDeclOf(v) } else { cwFnValueDeclOf(handBackCalledArgOf(v)) }
-    if wd == d && !i32ListHas(out, v) {
-      if !fnWriteOnlyInto(v, s, path) { return -2 }
-      out.push(v)
-      et = elem
-      const o = fnWriteValueSetOf(v)
-      if o >= 0 && o != s && !i32ListHas(with, o) { with.push(o) }
-    }
-  }
-  return et
-}
-
-// The value type of map binding `hb`, a `let` whose initialiser or own type is a map; -1 otherwise.
-function fnMapBindValTy(hb: i32): i32 {
-  if hb < 0 || hb >= P.nodes.length { return -1 }
-  const n = nodeAt(hb)
-  if !(n is LetDecl) { return -1 }
-  const t = if n.letInit >= 0 { nodeTyIxOf(n.letInit) } else { nodeTyIxOf(hb) }
-  const m = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-  return if m is TyMap { tyValOf(m) } else { -1 }
-}
-
-// The set the assignment storing write value `v` yields as its own value carries, where that
-// value is read: inside an expression, or as the tail of a function whose result is consumed.
-// -1 for a write whose value is discarded.
-function fnWriteValueSetOf(v: i32): i32 {
-  const p = if v >= 0 && cwIxCovers(v) { cwIxUp[v] } else { -1 }
-  const pn = if p >= 0 && p < P.nodes.length { nodeAt(p) } else { null }
-  if !(pn is BinExpr) || pn.binOp != "=" || !cwIxCovers(p) { return -1 }
-  const q = cwIxParent[p]
-  const qn = if q >= 0 && q < P.nodes.length { nodeAt(q) } else { null }
-  if qn is Program { return -1 }
-  if qn is Block {
-    const st = qn.blkStmts
-    if st.length == 0 || st[st.length - 1] != p || !cwIxCovers(q) { return -1 }
-    const f = cwIxParent[q]
-    const fn = if f >= 0 && f < P.nodes.length { nodeAt(f) } else { null }
-    if !(fn is FuncDecl) || fn.fnBody != q || fnResultUnconsumed(f) {
-      return -1
-    }
-  }
-  return fnTagSetOfTy(nodeTyIxOf(p))
-}
-
-// Whether the store of write value `v` lands only at `path` of containers of set `s`: its target
-// is that place of one, or of a parameter every call hands one or another such parameter. A
-// `push` or a map's `set` stores at the element. The leaf then emits its id at every instance of
-// the writing function.
-function fnWriteOnlyInto(v: i32, s: i32, path: string[]): boolean {
-  if v < 0 || !cwIxCovers(v) { return false }
-  const p = cwIxUp[v]
-  if p < 0 { return false }
-  const pn = nodeAt(p)
-  let tgt = -1
-  let elem = false
-  if pn is BinExpr && pn.binOp == "=" && parenPeelIx(pn.binRight) == v {
-    tgt = pn.binLeft
-  } else if pn is Call {
-    const f = nodeAt(parenPeelIx(pn.callFn))
-    if f is Member && (f.memProp == "push" || f.memProp == "set") {
-      tgt = f.memObj
-      elem = true
-    }
-  }
-  if tgt < 0 { return false }
-  const at: string[] = []
-  const root = cwSlotPath(tgt, at)
-  if root < 0 || !(nodeAt(root) is Ident) { return false }
-  if elem { at.push("[]") }
-  if fnFieldPathKey(at) != fnFieldPathKey(path) { return false }
-  return fnArgOnlyFrom(identDeclOf(root), s, 0)
-}
-
-// Whether binding `d` is a container of set `s`: a list or record widened to it, or a map binding
-// whose values carry it.
-function fnHoldsSet(d: i32, s: i32): boolean {
-  let i = 0
-  while i < fnListWidened.length {
-    if fnListWidened[i] == d && fnTagSetOfTy(fnListWidenedElem[i]) == s {
-      return true
-    }
-    i = i + 1
-  }
-  i = 0
-  while i < fnFieldWidened.length {
-    if fnFieldWidened[i] == d && fnTagSetOfTy(fnFieldWidenedElem[i]) == s {
-      return true
-    }
-    i = i + 1
-  }
-  const mt = fnMapBindValTy(d)
-  return mt >= 0 && fnTagSetOfTy(mt) == s
-}
-
-// Whether declaration `d` is a container of set `s`, or a parameter every call hands only such
-// bindings through such parameters.
-function fnArgOnlyFrom(d: i32, s: i32, depth: i32): boolean {
-  if fnHoldsSet(d, s) { return true }
-  if d < 0 || depth > 8 || !(nodeAt(d) is Param) { return false }
-  const args: i32[] = []
-  if !cwParamArgs(d, args) { return false }
-  // A function nothing calls builds no instance of what it calls, so its parameter hands none.
-  if args.length == 0 && declExported(cwFrameOfDecl(d)) { return false }
-  for a in args {
-    const ap = parenPeelIx(a)
-    if ap < 0 || !(nodeAt(ap) is Ident) { return false }
-    if !fnArgOnlyFrom(identDeclOf(ap), s, depth + 1) { return false }
-  }
-  return true
-}
-
 // The functions list binding `bd` with inferred `t` holds once `elabFnListLetTy` widens it with
 // its scope's writes, ascending; [] when it is not widened, is re-pointed, or its element
 // signature is closed. An untagged set's veto does not apply: it is asked for a closed signature.
@@ -4288,13 +4112,6 @@ export function fnTagCallNote(
   fnTagCallRs[ix] = rs
   fnTagCallMsg[ix] = ""
   fnTagCallMsgAt[ix] = -1
-  return 0
-}
-
-// Records the refusal `msg` at `at` that call `ix` owes unless its set is tagged.
-export function fnTagCallRefusal(ix: i32, msg: string, at: i32) {
-  fnTagCallMsg[ix] = msg
-  fnTagCallMsgAt[ix] = at
   return 0
 }
 
@@ -5006,12 +4823,6 @@ export function fnTagEtaBuiltNote(
   return clash
 }
 
-// Whether `x` is a node of an eta adapter other than the value it delivers.
-export function fnTagEtaInterior(x: i32): boolean {
-  const site = fnTagEtaFrom[x] ?? -1
-  return site >= 0 && (fnTagEtaValueAt[site] ?? -1) != x
-}
-
 // The delivery site `x` stands for: its adapter's site, or `x`.
 export function fnTagEtaOrig(x: i32): i32 { return fnTagEtaFrom[x] ?? x }
 
@@ -5095,11 +4906,6 @@ export function fnTagEscapeTysTake(): i32[] {
 // The set each delivery asked to be built carried, by site, kept until the next program.
 let fnTagEtaSetAt: {[i32]: i32} = Map()
 
-// The set delivery `site` carried when it asked to be built, or -1.
-export function fnTagEtaSetOf(site: i32): i32 {
-  return fnTagEtaSetAt[site] ?? -1
-}
-
 // Whether delivery `site` is built as a closure over its value.
 export function fnTagEtaAt(site: i32): boolean {
   return fnTagEtaRan && i32ListHas(fnTagEtaSites, site)
@@ -5111,14 +4917,6 @@ export function fnTagEtaInner(site: i32) {
   if fnTagEtaRan && !i32ListHas(fnTagEtaSites, site) {
     fnTagEtaSites.push(site)
   }
-}
-
-// Asks for delivery `site` of set `s` to be built; true when it is new.
-export function fnTagEtaWant(site: i32, s: i32): boolean {
-  if fnTagEtaRan || i32ListHas(fnTagEtaSites, site) { return false }
-  fnTagEtaSites.push(site)
-  fnTagEtaSetAt[site] = s
-  return true
 }
 
 // Notes `site`, an argument handed to a function parameter whose type is still open at the call.
@@ -5209,20 +5007,6 @@ export function fnParamHandSets(decl: i32, i: i32): i32[] {
   return fnParamHands[i32ToStr(decl) + "|" + i32ToStr(i)] ?? []
 }
 
-// Whether read `site` of a widened `let` is handed to an open function parameter.
-export function fnLetOpenHandAt(site: i32): boolean {
-  return i32ListHas(fnLetOpenHands, site)
-}
-
-// Notes choice `at` of type `t`, whose judge left its refusal to the tag decision: an untagged set
-// is refused by the next check (`fnTagEtaAgain`).
-export function fnChoiceWideNote(t: i32, at: i32) {
-  if fnTagEtaRan || t < 0 || i32ListHas(fnChoiceWideAt, at) { return 0 }
-  fnChoiceWide.push(t)
-  fnChoiceWideAt.push(at)
-  return 0
-}
-
 // Whether choice `at` reaches only parameters whose function type their callee leaves open, and
 // calls: handed itself, or initialising a binding each read of which is one of those.
 function fnChoiceHandedOnly(at: i32): boolean {
@@ -5251,16 +5035,6 @@ function fnChoiceHandedOnly(at: i32): boolean {
 export function fnChoiceMisfitNote(s: i32, msg: string) {
   if s >= 0 { fnChoiceMisfit[s] = msg }
   return 0
-}
-
-// The refusal a choice of the set type `t` carries owes, or "".
-export function fnChoiceMisfitOf(t: i32): string {
-  const s = fnTagSetOfTy(t)
-  return if s >= 0 { fnChoiceMisfit[s] ?? "" } else { "" }
-}
-
-export function fnChoiceVetoed(at: i32): boolean {
-  return i32ListHas(fnChoiceVeto, at)
 }
 
 // Whether `t` is the type a `let` written with other functions than its initialiser gives its reads.
@@ -5362,111 +5136,6 @@ let fnTagHeldRep: {[i32]: i32} = Map()
 // it stamped none.
 export function fnTagHeldRepOf(x: i32): i32 {
   return fnTagHeldRep[x] ?? (fnTagHeldRep[nodeSrcOf(x)] ?? -1)
-}
-
-// Stamps held node `x`, a list literal or a `let`, with its type's rep, where that differs.
-export function fnTagHeldNote(x: i32) {
-  if x < 0 || x >= P.nodes.length { return 0 }
-  const n = nodeAt(x)
-  let t = nodeTyIxOf(x)
-  if n is LetDecl && n.letInit >= 0 { t = nodeTyIxOf(n.letInit) }
-  // A binding of a read of a stamped place holds that place's rep (D15350), and so does a field
-  // or element read or a call's result handed on.
-  const pr = if n is LetDecl { fnTagPlaceRep(n.letInit) } else if n is Member || n is Index || n is Call { fnTagPlaceRep(x) } else { -1 }
-  if pr >= 0 {
-    if pr != t { fnTagHeldRep[x] = pr }
-    return 0
-  }
-  const v0 = if n is LetDecl { n.letInit } else { x }
-  const deep = fnTagListOfLists(t) && fnTagInnerLitsOnly(v0, t, 0)
-  // A list literal of record literals holding a tagged field mints their row as its element. A
-  // bound one's nested record fields are searched too; a returned one is built at its function's
-  // result, whose row holds them (D15805).
-  const recs = !deep && fnTagRecLitsOnly(v0, t, n is LetDecl)
-  const r = fnTagRepTyOfIn(t, deep || recs)
-  if r >= 0 && r != t { fnTagHeldRep[x] = r }
-  // The inner literals of a list of lists are built at the same rep's elements (D15350).
-  if deep { fnTagHeldInner(v0, r, 0) }
-  if recs { fnTagHeldRecLits(v0, r) }
-  // A bound record literal is built at the rep's record, and each list of lists it holds in a
-  // field at the rep's field, as a bound list of lists is (D16806).
-  if (n is LetDecl || n is ObjLit) && r >= 0 && r != t {
-    fnTagHeldRecFields(v0, r)
-  }
-  return 0
-}
-
-// Queues record literal `v` to be built at record rep `r` where a field, or a nested record's,
-// holds a list-of-lists literal, which is stamped with its inner literals at `r`'s field.
-function fnTagHeldRecFields(v: i32, r: i32) {
-  const vx = if v >= 0 && v < P.nodes.length { parenPeelIx(v) } else { -1 }
-  if fnTagHeldListFields(vx, r) { fnTagHeldRecLit(vx, r) }
-  return 0
-}
-
-// Stamps each list-of-lists literal in record literal `vx`'s fields, through nested record
-// literals, with record rep `r`'s field; true when it stamps one.
-function fnTagHeldListFields(vx: i32, r: i32): boolean {
-  const vn = if vx >= 0 && vx < P.nodes.length { nodeAt(vx) } else { null }
-  const ro = if r >= 0 && r < T.tys.length { tyAt(r) } else { null }
-  if !(vn is ObjLit) || !(ro is TyObj) { return false }
-  let stamped = false
-  for fx in vn.objFields {
-    const f = nodeAt(fx)
-    if f is FieldInit {
-      const lx = parenPeelIx(f.fiValue)
-      const rf = tyFieldTyOf(r, f.fiName)
-      const ln = if lx >= 0 && lx < P.nodes.length { nodeAt(lx) } else { null }
-      if ln is ObjLit {
-        if fnTagHeldListFields(lx, rf) { stamped = true }
-      } else if (
-        ln is ArrayLit
-        && fnTagListOfLists(rf)
-        && fnTagInnerLitsOnly(lx, nodeTyIxOf(lx), 0)
-      ) {
-        if rf != nodeTyIxOf(lx) { fnTagHeldRep[lx] = rf }
-        fnTagHeldInner(lx, rf, 0)
-        stamped = true
-      }
-    }
-  }
-  return stamped
-}
-
-// Queues each record literal of list literal `v` to be built at the element of rep `r`, and each
-// record literal nested in one at that record's field.
-function fnTagHeldRecLits(v: i32, r: i32) {
-  const vn = nodeAt(parenPeelIx(v))
-  const ro = if r >= 0 && r < T.tys.length { tyAt(r) } else { null }
-  if !(vn is ArrayLit) || !(ro is TyArray) { return 0 }
-  for el in vn.arrElems { fnTagHeldRecLit(parenPeelIx(el), tyElemOf(ro)) }
-  return 0
-}
-
-// Queues record literal `x` to be built at record rep `r`, and the record literals its fields
-// hold at `r`'s fields, at any depth.
-function fnTagHeldRecLit(x: i32, r: i32) {
-  fnTagHeldRecs.push(x)
-  fnTagHeldRecs.push(r)
-  const xn = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
-  if !(xn is ObjLit) { return 0 }
-  for fx in xn.objFields {
-    const f = nodeAt(fx)
-    if f is FieldInit {
-      const vx = parenPeelIx(f.fiValue)
-      const rf = tyFieldTyOf(r, f.fiName)
-      const rfo = if rf >= 0 && rf < T.tys.length { tyAt(rf) } else { null }
-      if (
-        vx >= 0
-        && vx < P.nodes.length
-        && nodeAt(vx) is ObjLit
-        && rfo is TyObj
-      ) {
-        fnTagHeldRecLit(vx, rf)
-      }
-    }
-  }
-  return 0
 }
 
 // Whether record type `t` has a field of a tagged set a call through runs at differing results,
@@ -5631,120 +5300,12 @@ function fnTagLitFieldValue(o: ObjLit, name: string): i32 {
   return -1
 }
 
-// Whether record type `t` has a field of a tagged set itself, not a list of one.
-function fnTagHasTaggedField(t: i32): boolean {
-  const o = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-  if !(o is TyObj) { return false }
-  for f in o.objFieldTypes {
-    if fnTagTyIsTagged(f) { return true }
-  }
-  return false
-}
-
-// Stamps list literal `v`, written whole into a held list of lists whose element rep is `r`, at
-// `r`, its inner list literals at `r`'s elements, and queues each record literal at its record
-// there, as `fnTagHeldInner` does an initialiser's (D15357).
-export function fnTagHeldWrittenInner(v: i32, r: i32, depth: i32) {
-  const vx = if v >= 0 && v < P.nodes.length { parenPeelIx(v) } else { -1 }
-  const vn = if vx >= 0 && vx < P.nodes.length { nodeAt(vx) } else { null }
-  const ro = if r >= 0 && r < T.tys.length { tyAt(r) } else { null }
-  if depth > 8 { return 0 }
-  if vn is ArrayLit && ro is TyArray {
-    if r != nodeTyIxOf(vx) { fnTagHeldRep[vx] = r }
-    for el in vn.arrElems { fnTagHeldWrittenInner(el, tyElemOf(ro), depth + 1) }
-  } else {
-    fnTagHeldWrittenRec(vx, r)
-  }
-  return 0
-}
-
-// Queues record literal `x` of a list written whole to be built at record rep `r`, its nested
-// record literals at `r`'s fields (D16835); any other value is a read, which keeps its own rep.
-function fnTagHeldWrittenRec(x: i32, r: i32) {
-  const xn = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
-  const ro = if r >= 0 && r < T.tys.length { tyAt(r) } else { null }
-  if xn is ObjLit && ro is TyObj { fnTagHeldRecLit(x, r) }
-  return 0
-}
-
 // The record literals `fnTagHeldInner` found built at another record, each beside that record;
 // the tag pass stamps and drains them.
 export let fnTagHeldRecs: i32[] = []
 
-// Whether record type `t` holds a list of lists in a field, or in a nested record's.
-export function fnTagRecHoldsListOfLists(t: i32): boolean {
-  const seen: i32[] = []
-  return fnTagRecHoldsListOfListsIn(t, seen)
-}
-
-function fnTagRecHoldsListOfListsIn(t: i32, seen: i32[]): boolean {
-  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return false }
-  seen.push(t)
-  const o = tyAt(t)
-  if !(o is TyObj) { return false }
-  for f in o.objFieldTypes {
-    if fnTagListOfLists(f) || fnTagRecHoldsListOfListsIn(f, seen) {
-      return true
-    }
-  }
-  return false
-}
-
-// Whether `t` is a list whose element is a list.
-function fnTagListOfLists(t: i32): boolean {
-  const o = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-  const e = if o is TyArray && !tyElemOpen(o) && tyElemOf(o) < T.tys.length { tyAt(tyElemOf(o)) } else { null }
-  return e is TyArray
-}
-
-// Whether `v`, of list type `t`, is a list literal whose every element of a list type is a list
-// literal too, all the way down: a binding read there keeps its own rep (D15350).
-function fnTagInnerLitsOnly(v: i32, t: i32, depth: i32): boolean {
-  const vx = if v >= 0 && v < P.nodes.length { parenPeelIx(v) } else { -1 }
-  const vn = if vx >= 0 && vx < P.nodes.length { nodeAt(vx) } else { null }
-  const o = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-  if !(vn is ArrayLit) || !(o is TyArray) || depth > 8 { return false }
-  if !fnTagListOfLists(t) { return true }
-  for el in vn.arrElems {
-    if !fnTagInnerLitsOnly(el, tyElemOf(o), depth + 1) { return false }
-  }
-  return true
-}
-
-// Stamps each list literal element of list literal `v` with the element of rep `r`.
-function fnTagHeldInner(v: i32, r: i32, depth: i32) {
-  const vx = if v >= 0 && v < P.nodes.length { parenPeelIx(v) } else { -1 }
-  const vn = if vx >= 0 && vx < P.nodes.length { nodeAt(vx) } else { null }
-  const ro = if r >= 0 && r < T.tys.length { tyAt(r) } else { null }
-  if !(vn is ArrayLit) || !(ro is TyArray) || depth > 8 { return 0 }
-  const eo = if !tyElemOpen(ro) && tyElemOf(ro) < T.tys.length { tyAt(tyElemOf(ro)) } else { null }
-  for el in vn.arrElems {
-    const ex = parenPeelIx(el)
-    if ex >= 0 && ex < P.nodes.length && nodeAt(ex) is ArrayLit {
-      if tyElemOf(ro) != nodeTyIxOf(ex) { fnTagHeldRep[ex] = tyElemOf(ro) }
-      fnTagHeldInner(ex, tyElemOf(ro), depth + 1)
-    }
-    // A record literal whose function field, or a nested record's, the rep holds as its id is
-    // built at the rep's record, its nested record literals at that record's fields (D16835).
-    if (
-      ex >= 0
-      && ex < P.nodes.length
-      && nodeAt(ex) is ObjLit
-      && eo is TyObj
-      && (fnTagHasTaggedField(nodeTyIxOf(ex)) || tyElemOf(ro) != nodeTyIxOf(ex))
-    ) {
-      fnTagHeldRecLit(ex, tyElemOf(ro))
-    }
-  }
-  return 0
-}
-
 // The rep of type `t` once the sets now tagged hold ids: each tagged function leaf an `i32`.
 export function fnTagRepTyOf(t: i32): i32 { return fnTagRepTyOfIn(t, false) }
-
-// `fnTagRepTyOf` of a map's value `t`: a record's tagged function field is its `i32` id at any
-// depth, as the map's own storage holds it.
-export function fnTagRepTyDeepOf(t: i32): i32 { return fnTagRepTyOfIn(t, true) }
 
 // Type `t` with every list whose element is a tagged set an `i32` list, through lists, records,
 // nullables and map values; `t` itself where nothing is rewritten. With `deep`, `t` is inside a
@@ -5922,12 +5483,6 @@ export function fnTagArmMemberOf(arm: i32): i32 {
   return fnTagArmMember[arm] ?? -1
 }
 
-// Records that `let` declaration `b` holds tagged set `s`, its value one of the set's ids.
-export function fnTagBindNote(b: i32, s: i32) {
-  if b >= 0 && s >= 0 { fnTagBind[b] = s }
-  return 0
-}
-
 // Whether `let` declaration `b` holds a tagged set, so its cell is an id and not a closure.
 export function fnTagBindHolds(b: i32): boolean {
   return (fnTagBind[b] ?? -1) >= 0
@@ -6010,18 +5565,6 @@ export function fnTagMarkSwap(s: i32, leaves: i32[], st: i32[]): i32[] {
   return was
 }
 
-// Records set `s` as tagged, with leaf `leaves[k]` naming member `ids[k]`.
-export function fnTagMark(s: i32, leaves: i32[], ids: i32[]) {
-  fnTagged[s] = true
-  let k = 0
-  while k < leaves.length {
-    fnTagLeaf[leaves[k]] = ids[k]
-    fnTagLeafSet[leaves[k]] = s
-    k = k + 1
-  }
-  return 0
-}
-
 // Marks `ix`, a read of member declaration `d`, as a leaf of the tagged set function type `t`
 // carries, so a literal built at a joined result emits `d`'s id there (D15226); false when `t`
 // is untagged or `d` is no member.
@@ -6045,12 +5588,6 @@ export function fnTagLeafJoin(ix: i32, d: i32, t: i32): boolean {
 export function fnTagLeafCarry(copy: i32, orig: i32) {
   const id = fnTagLeafId(orig)
   if id >= 0 && copy >= 0 { fnTagLeaf[copy] = id }
-  return 0
-}
-
-// Records that function declaration `d` returns a value of a tagged set.
-export function fnTagRetMark(d: i32) {
-  fnTagRet[d] = true
   return 0
 }
 
@@ -6687,9 +6224,6 @@ export function fnTagCallJoinOf(call: i32, i: i32): i32 {
   if call < 0 || i < 0 || i >= 64 { return -1 }
   return fnTagCallJoin[call * 64 + i] ?? -1
 }
-
-// The argument sets an instance's shared type parameter joins into union `u`.
-export function fnTagJoinFromOf(u: i32): i32[] { return fnTagJoinFrom[u] ?? [] }
 
 // The type parameter that bare-annotates the parameter argument `a` reads, or "" for any other
 // argument.
@@ -7328,18 +6862,6 @@ export function handBackCalledIx(dn: FuncDecl): i32 {
   return if called { at } else { -1 }
 }
 
-// The argument call `x` hands back through a parameter its callee also calls
-// (`handBackCalledIx`), else -1.
-export function handBackCalledArgOf(x: i32): i32 {
-  const px = parenPeelIx(x)
-  const c = if px >= 0 && px < P.nodes.length { nodeAt(px) } else { nodeAt(0) }
-  if !(c is Call) { return -1 }
-  const d = identFnDeclOf(parenPeelIx(c.callFn))
-  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { nodeAt(0) }
-  const i = if dn is FuncDecl && dn.fnBody >= 0 { handBackCalledIx(dn) } else { -1 }
-  return if i >= 0 && i < c.callArgs.length { c.callArgs[i] } else { -1 }
-}
-
 // The values the `return` statements under `body` return, nested functions' excluded; [] where
 // one returns nothing.
 function hbcReturnedValues(body: i32): i32[] {
@@ -7357,48 +6879,6 @@ function hbcReturnedValues(body: i32): i32[] {
         for k in nodeChildren(x) { todo.push(k) }
       }
     }
-  }
-  return out
-}
-
-// The sets sharing a member with set `s`, transitively, `s` among them, ascending: one function
-// value has one layout, so every set holding it takes one rep.
-export function fnTagFamilyOf(s: i32): i32[] {
-  if s < 0 || s >= fnSets.length { return [] }
-  const out: i32[] = [s]
-  const mem: i32[] = fnSets[s].slice(0, fnSets[s].length)
-  let grew = true
-  while grew {
-    grew = false
-    let k = 0
-    while k < fnSets.length {
-      if !i32ListHas(out, k) {
-        let shares = false
-        for m in fnSets[k] {
-          if i32ListHas(mem, m) { shares = true }
-        }
-        if shares {
-          out.push(k)
-          for m in fnSets[k] {
-            if !i32ListHas(mem, m) { mem.push(m) }
-          }
-          grew = true
-        }
-      }
-      k = k + 1
-    }
-  }
-  // Ascending, so the root is the first.
-  let i = 1
-  while i < out.length {
-    const v = out[i]
-    let j = i - 1
-    while j >= 0 && out[j] > v {
-      out[j + 1] = out[j]
-      j = j - 1
-    }
-    out[j + 1] = v
-    i = i + 1
   }
   return out
 }

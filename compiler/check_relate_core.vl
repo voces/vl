@@ -45,14 +45,10 @@ import {
   elabPinMark,
   elabPinRollback,
   elabTyClosed,
-  fnChoiceMisfitOf,
-  fnChoiceVetoed,
-  fnChoiceWideNote,
   fnLetIsWide,
   fnParamHandFromsOf,
   fnSetsHandedToParams,
   fnTagCallNote,
-  fnTagCallRefusal,
   fnTagCallRsOf,
   fnTagCallRsSet,
   fnTagCallSetOf,
@@ -743,7 +739,6 @@ import { numLexIsFloat } from "./emit_bignum"
 import { nodeLastTok, nodeStartTok } from "./fmt_util"
 import {
   i32ListHas,
-  strListDropLast,
   strListHas,
   strListIndexOf,
 } from "./listutil"
@@ -7683,50 +7678,6 @@ function holeSetMembers(ix: i32): i32[] {
   return ds
 }
 
-// The choice or call at `ix` whose value joins functions, each member called at `wp`: a split
-// result is the set decision's question at a call through it, else refused at the member's site.
-function holeSetJudge(ix: i32, wp: i32[]): boolean {
-  const ds = holeSetMembers(ix)
-  if ds.length < 2 { return false }
-  const ft = mkFuncTy(wp, TY_I32)
-  const noN: string[] = []
-  const noT: i32[] = []
-  const rs: i32[] = []
-  for d in ds {
-    const r = holeLamRetAt(d, ft, noN, noT)
-    if r < 0 || tyHasTyVar(r) { return false }
-    rs.push(widenLitTy(r))
-  }
-  let k = 1
-  while k < ds.length {
-    if !tySame(rs[k], rs[0]) {
-      const msg = holeChoiceDisagreeMsg(wp, ds[k], rs[k], ds[0], rs[0])
-      // A call that may dispatch on the member it holds owes this only if its set stays a
-      // closure, which the last pass decides (`fnTagDecide`); a held question records nothing.
-      if holeSetCallAt >= 0 && !inferQuiet {
-        if !holePinHeld {
-          fnTagCallRefusal(holeSetCallAt, msg, holeSetSite(ix, ds[k]))
-        }
-        return false
-      }
-      if !holeJudgingCall && !fnChoiceVetoed(ix) {
-        fnChoiceWideNote(nodeTyIxOf(ix), ix)
-        return false
-      }
-      // A delivery the decision found its destination does not take refuses as that delivery.
-      const mm = fnChoiceMisfitOf(nodeTyIxOf(ix))
-      if mm != "" {
-        tErr(mm, ix)
-        return true
-      }
-      tErr(msg, holeSetSite(ix, ds[k]))
-      return true
-    }
-    k = k + 1
-  }
-  return false
-}
-
 // The call through a set whose disagreement `holeSetJudge` records rather than refuses, or -1.
 let holeSetCallAt = -1
 
@@ -8354,57 +8305,6 @@ export function holeLetWritesDisagreeCall(
   return r
 }
 
-// The arm of the choice at `ix`, or the return value of the function the call at `ix` runs,
-// that names function `d`, else `ix`.
-function holeSetSite(ix: i32, d: i32): i32 {
-  for v in holeChoiceArms(ix) {
-    if holeChoiceArmDecl(v) == d { return v }
-  }
-  const n = nodeAt(ix)
-  if !(n is Call) { return ix }
-  const c = cwCalleeDeclOf(n.callFn)
-  if c < 0 || c >= P.nodes.length { return ix }
-  const f = nodeAt(c)
-  if !(f is FuncDecl) || f.fnBody < 0 { return ix }
-  const rv: i32[] = []
-  collectRetValues(f.fnBody, rv)
-  for v in rv {
-    if cwHeldFnOf(v) == d { return v }
-  }
-  return ix
-}
-
-// `holeSetJudge`'s split-result message: member `d` returns `r` at `wp`, where `d0`, the first
-// member, returns `r0`. A capability statement, not a rule: the design lets such a call
-// dispatch, its result the join.
-function holeChoiceDisagreeMsg(
-  wp: i32[],
-  d: i32,
-  r: i32,
-  d0: i32,
-  r0: i32,
-): string {
-  let ps = "("
-  let j = 0
-  while j < wp.length {
-    if j > 0 { ps = ps + ", " }
-    ps = ps + tyToStr(wp[j])
-    j = j + 1
-  }
-  ps = ps + ")"
-  return "cannot choose "
-    + holeDeclName(d)
-    + " here: called at "
-    + ps
-    + " it returns "
-    + tyToStr(r)
-    + ", where "
-    + holeDeclName(d0)
-    + ", also chosen here, returns "
-    + tyToStr(r0)
-    + " — a call through a choice whose functions return different types is not yet built here"
-}
-
 // Whether read `r` reads a list element, a map value, a record field or a `for` loop's element.
 function holeIsSlotRead(r: i32): boolean {
   const rn = nodeAt(r)
@@ -8662,13 +8562,6 @@ function holeSlotRetRecLit(x: i32, fx: i32): i32 {
   if !(fd is FuncDecl) || !holeSlotStmtDeclares(fd.fnBody, d) { return -1 }
   const v = cwPeel(dn.letInit)
   return if v >= 0 && v < P.nodes.length && nodeAt(v) is ObjLit { v } else { -1 }
-}
-
-// How a diagnostic names the function or lambda `d`.
-function holeDeclName(d: i32): string {
-  const f = nodeAt(d)
-  if f is FuncDecl && f.fnName != "" { return "'" + f.fnName + "'" }
-  return "a lambda"
 }
 
 // `ty` with each type variable it holds read from `hN`/`hT`, through lists, nullables, records,
