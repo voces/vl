@@ -4,7 +4,7 @@
 // each pin's concrete answer and substitution re-joins them. Design:
 // docs/architecture/proposals/value-join.md, docs/architecture/hole-infer/README.md.
 
-import { ArrayLit, FieldInit, NumLit, ObjLit, P, Unary, nodeAt } from "./ast"
+import { ArrayLit, FieldInit, ObjLit, P, nodeAt } from "./ast"
 import { stampsStand } from "./check_elab_cap"
 import {
   numLitDstHole,
@@ -67,13 +67,9 @@ export function valueAtDstTy(ix: i32, t: i32, dst: i32): i32 {
   return freshLitAt(parenPeelIx(ix), t, [dst], false, false)
 }
 
-// The type of value node `ix` (typed `t`) beside the other arms' parts `cps` at its path, walked
-// by the steps the apart rule parts at (`tyParamsPart`: a list element, a nullable's inner, a
-// record field). A number literal beside one parameter takes its width there (`HD_LITW` `dst`,
-// or as a record field its join with it), a typed number in a list literal the part where T2.6
-// converts it (`conv`); a list or record literal is rebuilt from its parts; any other node is
-// `t`. A literal aggregate inside one, beside a parameter above it, is delivered at that
-// parameter.
+// Value node `ix` (typed `t`) beside the other arms' parts `cps` at its path, walked by the apart
+// rule's steps (`tyParamsPart`): a number literal beside one parameter at its width there, a
+// typed list element at `conv`, a list or record literal rebuilt from its parts, else `t`.
 function freshLitAt(
   ix: i32,
   t: i32,
@@ -82,78 +78,104 @@ function freshLitAt(
   inElem: boolean,
 ): i32 {
   if ix < 0 || ix >= P.nodes.length || cps.length == 0 { return t }
-  const n = nodeAt(ix)
   const ps = paramParts(cps)
-  const nullable = ps.length == 1 && cpsNullable(cps)
   if numLitOwnTy(ix) >= 0 {
-    if ps.length != 1 { return t }
-    const p = ps[0]
-    const w = if inField { fieldLitJoin(p, ix, t) } else { numLitDstHole(ix, p) }
-    if w >= 0 {
-      if stampsStand() { nodeTySet(ix, w) }
-      return if nullable { mkNullableTy(w) } else { w }
+    return freshNumAt(ix, t, ps, cpsNullable(cps), inField)
+  }
+  const agg = valueIsLitAgg(ix)
+  // A literal aggregate inside an arm, beside a parameter above it, is delivered at it.
+  if ps.length == 1 && (inElem || inField) && agg { return ps[0] }
+  if ps.length > 0 || !agg || t < 0 || t >= T.tys.length { return t }
+  const tt = tyAt(t)
+  if tt is TyArray { return freshListAt(ix, t, tt, cps) }
+  if tt is TyObj { return freshRecordAt(ix, t, tt, cps) }
+  return t
+}
+
+// Number literal `ix` (typed `t`) beside the parameters `ps` (one nullable where `nullable`): its
+// width at the one parameter, as a record field its join with it; else `t`. In a lambda's body no
+// key binds the width, so the literal is delivered at the parameter.
+function freshNumAt(
+  ix: i32,
+  t: i32,
+  ps: i32[],
+  nullable: boolean,
+  inField: boolean,
+): i32 {
+  if ps.length != 1 { return t }
+  const p = ps[0]
+  const w = if inField { fieldLitJoin(p, ix, t) } else { numLitDstHole(ix, p) }
+  if w >= 0 {
+    if stampsStand() { nodeTySet(ix, w) }
+    return if nullable { mkNullableTy(w) } else { w }
+  }
+  return if lamCheckDepth > 0 { p } else { t }
+}
+
+// Whether value node `ix` is a list or record literal.
+function valueIsLitAgg(ix: i32): boolean {
+  const n = nodeAt(ix)
+  return n is ArrayLit || n is ObjLit
+}
+
+// List literal `ix` (typed `t`, list `tt`) beside the parts `cps`: rebuilt from its elements at
+// the elements of `cps`, else `t`.
+function freshListAt(ix: i32, t: i32, tt: TyArray, cps: i32[]): i32 {
+  const n = nodeAt(ix)
+  if !(n is ArrayLit) || n.arrElems.length == 0 { return t }
+  const ecps: i32[] = []
+  for cp in cps {
+    const c = tyAt(nonNullTy(cp))
+    if c is TyArray && c.aElem >= 0 && tyHasTyVar(c.aElem) {
+      ecps.push(c.aElem)
     }
-    // In a lambda's body no key binds the width: the literal is delivered at the parameter.
-    return if lamCheckDepth > 0 { p } else { t }
   }
-  const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { tyAt(0) }
-  if ps.length == 1 && (inElem || inField) && (n is ArrayLit || n is ObjLit) {
-    return ps[0]
+  if ecps.length == 0 { return t }
+  let ej = -1
+  let changed = false
+  for el in n.arrElems {
+    const own = nodeTyIxOf(el)
+    const et = freshElemAt(parenPeelIx(el), own, ecps)
+    if et != own { changed = true }
+    ej = if ej < 0 { et } else { joinTys(ej, et) }
   }
-  if ps.length > 0 { return t }
-  if n is ArrayLit && tt is TyArray && n.arrElems.length > 0 {
-    const ecps: i32[] = []
+  if !changed || ej < 0 || ej == tt.aElem { return t }
+  const r = mkArrayTy(ej)
+  if stampsStand() { nodeTySet(ix, r) }
+  return r
+}
+
+// Record literal `ix` (typed `t`, record `tt`) beside the parts `cps`: rebuilt from its fields at
+// the fields of `cps`, else `t`. Its node keeps `t`: emit has no storage for a derived field term.
+function freshRecordAt(ix: i32, t: i32, tt: TyObj, cps: i32[]): i32 {
+  const n = nodeAt(ix)
+  if !(n is ObjLit) { return t }
+  const names: string[] = []
+  const ftys: i32[] = []
+  let changed = false
+  for nm, k in tt.objFieldNames {
+    names.push(nm)
+    let ft = tt.objFieldTypes[k]
+    const fcps: i32[] = []
     for cp in cps {
       const c = tyAt(nonNullTy(cp))
-      if c is TyArray && c.aElem >= 0 && tyHasTyVar(c.aElem) {
-        ecps.push(c.aElem)
+      if c is TyObj {
+        const f = objFieldType(c, nm)
+        if f >= 0 && tyHasTyVar(f) { fcps.push(f) }
       }
     }
-    if ecps.length == 0 { return t }
-    let ej = -1
-    let changed = false
-    for el in n.arrElems {
-      const own = nodeTyIxOf(el)
-      const et = freshElemAt(parenPeelIx(el), own, ecps)
-      if et != own { changed = true }
-      ej = if ej < 0 { et } else { joinTys(ej, et) }
+    const fv = if fcps.length > 0 { objLitFieldValue(n, nm) } else { -1 }
+    if fv >= 0 {
+      const nt = freshLitAt(parenPeelIx(fv), ft, fcps, true, false)
+      if nt != ft {
+        ft = nt
+        changed = true
+      }
     }
-    if !changed || ej < 0 || ej == tt.aElem { return t }
-    const r = mkArrayTy(ej)
-    if stampsStand() { nodeTySet(ix, r) }
-    return r
+    ftys.push(ft)
   }
-  if n is ObjLit && tt is TyObj {
-    const names: string[] = []
-    const ftys: i32[] = []
-    let changed = false
-    for nm, k in tt.objFieldNames {
-      names.push(nm)
-      let ft = tt.objFieldTypes[k]
-      const fcps: i32[] = []
-      for cp in cps {
-        const c = tyAt(nonNullTy(cp))
-        if c is TyObj {
-          const f = objFieldType(c, nm)
-          if f >= 0 && tyHasTyVar(f) { fcps.push(f) }
-        }
-      }
-      if fcps.length > 0 {
-        const fv = objLitFieldValue(n, nm)
-        if fv >= 0 {
-          const nt = freshLitAt(parenPeelIx(fv), ft, fcps, true, false)
-          if nt != ft {
-            ft = nt
-            changed = true
-          }
-        }
-      }
-      ftys.push(ft)
-    }
-    if !changed { return t }
-    return mkObjTy(names, ftys)
-  }
-  return t
+  if !changed { return t }
+  return mkObjTy(names, ftys)
 }
 
 // A list literal's element `ix` (typed `t`) beside the parts `cps`: a typed number beside one
