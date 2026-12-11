@@ -287,8 +287,10 @@ define an instance.
   is. An empty literal's open mark at an instance is the unwritten fact of the key's binding of its
   allocation entry (`compiler/check_hole_links.vl:rowUnwrittenAt`, read by
   `compiler/emit_elab.vl:elabListOpenAt`): open where that copy is unwritten, fixed where a write
-  reached it; a key that binds no copy of it, or a frame with no key, reads the template's tag
-  (`openJoinTagNode`).
+  or a context closed it; a key that binds no copy of it, or a frame with no key, reads the
+  template's mark (`compiler/wasmEmit.vl:arrLitMarkOf`). The copy is found by the key's entry name
+  (`instAllocEntryName`), since at emit the literal's own row is no allocation row the slot readers
+  (`allocCopyOfRow`, `instAllocPerBinding`) answer.
 - **An instance with no valid typing.** A stored default whose body does not check at its key
   (`compiler/emit_elab.vl:elabKeyBodyRefused`) is built as a trap naming the instance and key
   (`compiler/trap_build.vl:refusedInstBody`), never as an empty body padded with `unreachable`,
@@ -694,8 +696,8 @@ declaration sits, or at whichever key was walked first; and an arm's
 liveness at a key taken from a side effect of checking its condition (a diagnostic raised in it, or
 a test anywhere in it) and not from the condition's value; and an instance's call handed its
 frame's unwritten collection keyed as handed a written one at the default; and an empty literal
-marked unwritten at an instance whose own allocation copy a write reached, or marked written where
-it is not.
+marked unwritten at an instance of a frame with an instance per binding whose own allocation copy
+a write reached, or marked written where it is not.
 
 ## Status and gaps
 
@@ -851,8 +853,10 @@ instance's (legacy below); its open work list is
 - Two values a frame names apart (two bindings declared with an empty container, or two copies of
   calls it makes) that meet at a join or two returns take one answer per key only where a write
   ties them, so such a frame is no maker (`instFrameNamesOneAlloc`) and its calls read the
-  template's one row; the same join in a hole function is refused at emit. Removed when a join's
-  destination at an instance is a term the join's sources adopt.
+  template's one row; the same join in a hole function is refused at emit; and an empty literal of
+  that one row is marked by its unwritten fact, so a call that nothing writes answers as written
+  where another call writes the row. Removed when a join's destination at an instance is a term the
+  join's sources adopt.
 - `instAllocSolvedNote` reads whether the frame holding a call has an instance per binding
   (`ikGeneric`) while that frame's own maker fact is still unwritten, on the pass that decides
   it: a call in a maker's body is sited as a keyless frame's there. Removed when the siting reads
