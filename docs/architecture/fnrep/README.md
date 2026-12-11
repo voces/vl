@@ -103,6 +103,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     member, at the walked node: its member's id in a Tag class, none in a Closure class, so the
     check's own leaf there never survives the decision; `prior` undoes it if the class is held; the check's own `fnTagMark` and `fnTagLeafJoin` mark the leaves of the
     sets it tags.
+  - `compiler/ir_fnrep.vl:containerWithSlot`: a slot class's containers (each record holding its
+    field place, each list holding its element place) take a container type minted with that slot
+    at the class's storage, as their node type and as the type each is built at (its rep stamp,
+    `stampMove`). An undo restores both, the container's first type last.
   - `compiler/ir_fnrep.vl:irFnrepConvNote` (`compiler/fnrep_state.vl:fnrepConvSet`): the
     conversion entry a Closure creation stores when its class calls it at another signature.
 - **Readers** (consume it):
@@ -217,8 +221,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4-5.
 - Legacy: a list of a function set delivered at a readonly list of any closed function type is a
   converting copy whose elements wrap the source's (`compiler/check_assignable.vl:fvaListSetCopy`),
-  so a later write to the source is not seen through the destination. Removed by FNREP R2's
-  element flip, when both element places are one decided class.
+  so a later write to the source is not seen through the destination. Removed by FNREP R2c once
+  the shared-set hold gives way for an element class, so both element places are one decided class.
 - Legacy: an instance key carries the member set a function-typed parameter's storage is decided
   from as its `$fs.<i>` entry (`compiler/fn_param_key.vl:elabFsEntries`), and the substitution binds
   the parameter at its type carrying that set; removed by FNREP R4-4.
@@ -236,7 +240,20 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   re-made arm reads its template arm's bind row and reach through the template it records
   (`compiler/check_elab_cap.vl:fnTagArmTplOf`, read by `compiler/emit_mono.vl:monoCallTplOf`), and verifier rule 11 checks an arm's signature, not that its arguments are the call's; removed when
   the builder dispatches on the call's own evaluated arguments.
-- A class with any place in a list element, map value or captured cell is held.
+- Legacy: a held list literal's build reads `compiler/check_elab_cap.vl:fnTagHeldRepOf` ahead of
+  its rep stamp, which the container re-type does not move: the `i32` id list a Tag re-type keeps;
+  removed by FNREP R4-5 with `fnTagged`. Record builders also read
+  `compiler/ir_fnrep.vl:irFnrepRetypedRecord`, a second statement of the moved stamp; removed once
+  they read the stamp.
+- A class held before its rep is chosen (`held-inst`, `held-declined`) has no decided rep: it
+  keeps today's conversion entries only where it has a list element place, and it marks no
+  container held, so a sibling slot class may still re-type the container. Owed: such a class is
+  held for every reader, its storage, entries and containers' types alike.
+- A class with any place in a map value or captured cell is held. A list element place is a
+  container slot like a record's field; one with no list node to re-type (a rep-keyed place) is
+  held, and so is a list another container's slot holds (`held-record-nested`). A class whose
+  lists hold the element at two types (a list delivered at another list type, a converting copy
+  the IR has no element converter for) is held (`held-list-convert`).
 - An annotation's rows are minted once, before the decision; a re-type of the annotation does not
   mint them again; removed by FNREP R2.
 - A class with a generic instance's parameter not of one function type (a record-typed or bundle
