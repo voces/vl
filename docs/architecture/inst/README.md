@@ -122,6 +122,15 @@ define an instance.
   kinds, no frameless row is built, and each instance's row is minted and read by its own type
   (`compiler/inst_lit_rows.vl:arrLitInstRowsSplit`). A template type holding an allocation is no
   instance's answer, as one holding a type variable is not (`tplTyAnswers`): it is read at the key.
+- **An unwritten collection argument keys its call's instance.** A call handing an un-annotated
+  parameter a collection nothing writes, still open or closed only by the default, keys the
+  callee's instance with an open-argument entry `~o.<i>` (`compiler/check_elab_cap.vl:openArgEntries`),
+  at a root call and at an instance's call alike; an instance's call also forwards one its own key
+  holds (`elabForwardOpenEntries`). At an instance's call a frame allocation is read at the key's
+  copy (`compiler/check_hole_links.vl:argOpenAt`), which is unwritten only where the default closed
+  it; a key that binds no copy holds no open one. A write is any that reaches the row, a callee's
+  replayed one included (`bmRule`). The key's open positions are derived from its names
+  (`openArgEntryPos`), their one source.
 - **An instance's calls are keyed by their own check at the key.** A call's row at key `k` is
   the call check's at `k`. The units run in a body scope of their own, over the declaration's
   parameters at `k`, so the flow in force at a read is the units' own. A name read of a binding an
@@ -631,7 +640,8 @@ stopping on a message naming the instance; and an instance's call keyed at a bin
 walk's flow supplied, or at a binding declared outside the frame's units answered other than by its
 declaring frame's key; and an arm's
 liveness at a key taken from a side effect of checking its condition (a diagnostic raised in it, or
-a test anywhere in it) and not from the condition's value.
+a test anywhere in it) and not from the condition's value; and an instance's call handed its
+frame's unwritten collection keyed as handed a written one at the default.
 
 ## Status and gaps
 
@@ -1253,6 +1263,10 @@ instance's (legacy below); its open work list is
   over every call's class, or one representation per class.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the
   substitution shadow reports where it fails.
+- Open-argument keying reads a list or map row's own slots only: an unwritten allocation inside a
+  structure handed on (`[Set()]`, a nullable join) and a callee that is no declared
+  function (a local lambda) key no open entry. Removed by reading the row's open slots at any
+  depth and keying any callee the call resolves.
 
 ## Detail
 
