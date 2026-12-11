@@ -106,7 +106,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/ir_fnrep.vl:containerWithSlot`: a slot class's containers (each record holding its
     field place, each list holding its element place) take a container type minted with that slot
     at the class's storage, as their node type and as the type each is built at (its rep stamp,
-    `stampMove`), which a literal's build reads ahead of its node type.
+    `stampMove`). An undo restores both, the container's first type last.
   - `compiler/ir_fnrep.vl:irFnrepConvNote` (`compiler/fnrep_state.vl:fnrepConvSet`): the
     conversion entry a Closure creation stores when its class calls it at another signature.
 - **Readers** (consume it):
@@ -239,6 +239,15 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   re-made arm reads its template arm's bind row and reach through the template it records
   (`compiler/check_elab_cap.vl:fnTagArmTplOf`, read by `compiler/emit_mono.vl:monoCallTplOf`), and verifier rule 11 checks an arm's signature, not that its arguments are the call's; removed when
   the builder dispatches on the call's own evaluated arguments.
+- Legacy: a held list literal's build reads `compiler/check_elab_cap.vl:fnTagHeldRepOf` ahead of
+  its rep stamp, which the container re-type does not move: the `i32` id list a Tag re-type keeps;
+  removed by FNREP R4-5 with `fnTagged`. Record builders also read
+  `compiler/ir_fnrep.vl:irFnrepRetypedRecord`, a second statement of the moved stamp; removed once
+  they read the stamp.
+- A class held before its rep is chosen (`held-inst`, `held-declined`) has no decided rep: it
+  keeps today's conversion entries only where it has a list element place, and it marks no
+  container held, so a sibling slot class may still re-type the container. Owed: such a class is
+  held for every reader, its storage, entries and containers' types alike.
 - A class with any place in a map value or captured cell is held. A list element place is a
   container slot like a record's field; one with no list node to re-type (a rep-keyed place) is
   held, and so is a list another container's slot holds (`held-record-nested`).
