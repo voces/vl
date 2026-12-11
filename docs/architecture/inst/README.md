@@ -113,8 +113,8 @@ define an instance.
   function value's open signature) is no open binding there. That solve pins only the copies it
   minted, at its own quiet level. A container node the key or its chain allocates is read at that
   entry's copy by every reader (`elabTplTyAtIn`), so a call's argument is the key's copy, not the
-  literal's default. In the frame's unit check an empty `[]` is answered at its copy, and a `Map()`
-  or `Set()`, a call, is answered there as a call's argument; elsewhere its unit checks it. A call's allocation copy no write closed (still
+  literal's default. In the frame's unit check an allocation that is no call is answered at its
+  copy. A call's allocation copy no write closed (still
   open, or closed by the unbound default) is a key's entry only where the key's own solve has no
   answer for that allocation, decided at the key's intake (`instKeyAllocs`). A
   literal holding such a container is read at each
@@ -963,6 +963,10 @@ instance's (legacy below); its open work list is
   An operator's call (`[]`, `[]=`) keeps the re-check's row: a unit reads its receiver at the
   template where the re-check had it closed; removed when a unit reads that receiver at the key
   (INST BANK PR-UNITS-b).
+  A `Map()` or `Set()` is answered at its copy only as a call's argument; elsewhere its unit checks
+  it at its open type, because a value join over answered constructors forms a union the
+  re-check's record does not hold. Removed when a unit's join reads its arms at the key (INST BANK
+  PR-UNITS-b).
   A test's verdict is the latest check's at the key, the re-check's or a unit's, which reads the
   operand without the flow in force: weaker, never wrong. Both the
   re-check and the units bank hole pins, each in rows of its own, so a unit's pin of a derived hole
