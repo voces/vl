@@ -1265,6 +1265,13 @@ function globalPlaceNode(p: i32) {
   return 0
 }
 
+// The `LetDecl` of module global `g`, or -1.
+function globalDeclOf(g: i32): i32 {
+  if g < 0 || g >= globalStmts.length { return -1 }
+  const d = globalStmts[g]
+  return if nodeAt(d) is LetDecl && globalIndexOfSid(sidOfNode(d)) == g { d } else { -1 }
+}
+
 function setPlaceNode(p: i32, n: i32) {
   while placeNode.length <= p { placeNode.push(-1) }
   placeNode[p] = n
@@ -2159,16 +2166,8 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       const gp = placeOf(keyN("g", r.ggSym))
       // A global whose initializer is a constant cell is written by no walked unit: its place is
       // its declaration's all the same.
-      const gd = if r.ggSym >= 0 && r.ggSym < globalStmts.length { globalStmts[r.ggSym] } else { -1 }
-      if (
-        gp >= 0
-        && placeNodeOf(gp) < 0
-        && gd >= 0
-        && nodeAt(gd) is LetDecl
-        && globalIndexOfSid(sidOfNode(gd)) == r.ggSym
-      ) {
-        setPlaceNode(gp, gd)
-      }
+      const gd = globalDeclOf(r.ggSym)
+      if gp >= 0 && placeNodeOf(gp) < 0 && gd >= 0 { setPlaceNode(gp, gd) }
       const rs = globalReaders[gp] ?? []
       if !i32ListHas(rs, fnPos) { rs.push(fnPos) }
       globalReaders[gp] = rs
@@ -4155,7 +4154,7 @@ export function irFnrepRetype(): i32 {
       heldSets[membersKey(decMembers[i8])] = true
     }
   }
-  // Whether each set a class re-typed was tagged before the decision: its first re-type's prior.
+  // Whether each set a class re-typed is tagged ahead of the decision: its first re-type's prior.
   const tagBefore: {[i32]: boolean} = Map()
   let kb = 0
   while kb < rtRoot.length {
@@ -4631,9 +4630,6 @@ export function servedCallMembers(v: i32): i32[] {
   return ms
 }
 
-// Fails the build where a re-typed node of `nodes` (node, frame pairs) does not read as a value of
-// set `s` (-1 a closure): through the one reader, and in an unkeyed frame in the column the readers
-// past it read. The decision is both reads' one producer, so a miss is an internal error.
 // Whether every node of `nodes` (node, frame pairs) reads set `s`'s storage (or, for -1, a
 // closure) where the builder types it (`readersCheck`'s test, asked before the class commits).
 function nodesRead(nodes: i32[], s: i32): boolean {
@@ -4651,6 +4647,9 @@ function nodesRead(nodes: i32[], s: i32): boolean {
   return true
 }
 
+// Fails the build where a re-typed node of `nodes` (node, frame pairs) does not read as a value of
+// set `s` (-1 a closure): through the one reader, and in an unkeyed frame in the column the readers
+// past it read. The decision is both reads' one producer, so a miss is an internal error.
 function readersCheck(nodes: i32[], s: i32) {
   let i = 0
   while i < nodes.length {
@@ -4833,11 +4832,10 @@ function fnResultHolds(t: i32, s: i32): boolean {
   return ft is TyFunc && tyHolds(ft.fnRet, s)
 }
 
-// A slot place (a record's field, a list's element) is typed by its container, and a container
-// held in another's slot by that one: the nodes of each container on the way out, as (node, frame,
-// slot path) into `outNodes`/`outNames`, a path naming the slots from that container in to the
-// place (`SLOT_SEP`). False when a container has no node or a field no name. The rep-keyed place a
-// layout's field joins has no container and adds none; an element place with none is held.
+// A slot place is typed by its container, and a container in another's slot by that one: each
+// container's nodes on the way out, as (node, frame, slot path from it in, `SLOT_SEP`) into
+// `outNodes`/`outNames`. False when a container has no node or a field no name; a layout's
+// rep-keyed field place adds none, and an element place with no container is held.
 function containerNodes(
   ps: i32[],
   home: {[i32]: i32},
