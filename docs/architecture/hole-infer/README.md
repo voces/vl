@@ -243,7 +243,7 @@ still answer part of a hole's type.
   list literal at the first argument after a hole receiver's `self`, read at the receiver's
   element (a nullable `self` builds an invalid module), and a free call's argument walk, which
   takes no hole arm and rebinds a variable bound to a hole off the body's parameter at a later
-  closed argument (D16099's open-binding rule: `insert(xs, 0, [1.5, 2])`, `pick(r.v, 0.1)`;
+  closed argument (the open-binding rule: `insert(xs, 0, [1.5, 2])`, `pick(r.v, 0.1)`;
   removed when `bgOpenBinding` reads the hole's root), a
   method argument (a hole callee's built-in method of a pinned receiver keeps its literal's own type
   through the receiver arm of `compiler/check_relate_core.vl:paramCalleePinned`; removed when a
