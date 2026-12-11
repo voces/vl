@@ -379,7 +379,11 @@ import {
   holePinHeldSet,
   tyFnHoldsThenFace,
 } from "./check_hole_pins"
-import { holeMapOf, holeSetEarlyLamHas } from "./check_hole_rows"
+import {
+  holeMapIfMapOf,
+  holeMapOf,
+  holeSetEarlyLamHas,
+} from "./check_hole_rows"
 import { nodeLineOf } from "./check_capture_loss"
 import { lbiNoteDelivery } from "./check_lbi_notes"
 import {
@@ -1447,6 +1451,7 @@ function ctnWrittenCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32) {
     if (
       ctnWrDeclOf(bndAt(BND_BM, ci).site) == d
       && !ctnCutKills(bndAt(BND_BM, ci).site)
+      && !hdIterRow(bndAt(BND_BM, ci).a)
     ) {
       const bg = substTyDeep(bndAt(BND_BM, ci).on, bNames, bTys)
       const bw = substTyDeep(bndAt(BND_BM, ci).a, bNames, bTys)
@@ -5327,6 +5332,12 @@ function genSigStr(t: i32, d: i32): string {
   return s + ">" + tyToStr(t)
 }
 
+// Whether `t` is a map slot derived from a receiver (`HD_ITER1`/`HD_ITER2`), whose row asks no fit.
+function hdIterRow(t: i32): boolean {
+  const r = hdRowOf(t)
+  return r >= 0 && (hdKind[r] == HD_ITER1 || hdKind[r] == HD_ITER2)
+}
+
 // The method-argument rule for one `BND_BM` bound `row` (row `ci` of its kind) of `calleeFn`: a
 // `.push`/`.set`/`.add` argument must fit its receiver at the bindings (`bmArgMsg`); either side
 // still open re-defers.
@@ -5359,15 +5370,18 @@ export function bmRule(
     // allocation solve, the receiver's copy from the receiver's demanded map, every write of the
     // body joined. A delivery's pin and the write's fit are the demand's (`holeMapDemandMet`).
     let demandFits = false
-    if er >= 0 && (hdKind[er] == HD_ITER1 || hdKind[er] == HD_ITER2) {
+    const slotRow = hdIterRow(row.a)
+    if slotRow {
+      // An index store's demand holds only where the receiver is a map (`holeMapIfMapOf`).
       const rh = tyAt(hdBase[er])
-      const dm = if rh is TyVar { holeMapOf(rh.tvName) } else { -1 }
+      const dm0 = if rh is TyVar { holeMapOf(rh.tvName) } else { -1 }
+      const dm = if dm0 < 0 && rh is TyVar { holeMapIfMapOf(rh.tvName) } else { dm0 }
       demandFits = dm >= 0
       if dm >= 0 && instAllocSolveDepth == quietDepth {
         const dms = substTyDeep(dm, bNames, bTys)
-        if !tyHasHole(dms) {
-          instAllocPinFrom(substTyDeep(hdBase[er], bNames, bTys), dms)
-        }
+        const rc = substTyDeep(hdBase[er], bNames, bTys)
+        const rcMap = rc >= 0 && rc < T.tys.length && tyAt(rc) is TyMap
+        if !tyHasHole(dms) && (dm0 >= 0 || rcMap) { instAllocPinFrom(rc, dms) }
       }
     }
     let bc = row.b
@@ -5379,14 +5393,21 @@ export function bmRule(
       || substNestMode == SUBST_NESTED
       || substNestMode == SUBST_HOLES
     ) {
-      // A demand's slot row closed at a map not derived from a hole is that delivery's.
-      if (bg != row.on || bw != row.a) && !(demandFits && hdRowOf(bw) < 0) {
+      // A slot row closed at a slot not derived from a hole is that delivery's or store's.
+      if (bg != row.on || bw != row.a)
+        && !((demandFits || slotRow) && hdRowOf(bw) < 0) {
         if tyHasHole(bg) || tyHasHole(bw) {
           noteBmCstr(row.c, row.s, bg, bw, bc, row.site)
         }
       }
     }
-    if (!demandFits && !tyHasHole(bg) && !elabSlotSetHolds(row.a, row.site)) {
+    // A map slot row asks no fit of its own: the demand's delivery or the store's check judges it.
+    if (
+      !demandFits
+      && !slotRow
+      && !tyHasHole(bg)
+      && !elabSlotSetHolds(row.a, row.site)
+    ) {
       if !tyHasHole(bw) {
         const held = stampsHeld
         stampsHeldSet(true)
