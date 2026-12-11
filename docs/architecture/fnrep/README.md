@@ -109,6 +109,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     `stampMove`). An undo restores both, the container's first type last.
   - `compiler/ir_fnrep.vl:irFnrepConvNote` (`compiler/fnrep_state.vl:fnrepConvSet`): the
     conversion entry a Closure creation stores when its class calls it at another signature.
+  - `compiler/arrow_compose.vl:arrowComposeBuild`: the composed facts, at the check: each instance
+    the check closes, keyed by the elaboration's key routine (`emit_elab.vl:elabCanon`, through
+    `arrow_compose.vl:arrowKeyBinding`), and per instance each call it makes through a set with
+    each member's result there, into `compiler/check_arrow_facts.vl`'s composed table. A set it cannot follow is left open
+    (`arrowComposedOpenNote`).
 - **Readers** (consume it):
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain.
   - `compiler/emit_capture_frames.vl:scopeTyAt` (and `nodeTyAt`): the one node-type reader the IR
@@ -145,6 +150,17 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     `compiler/ir_rep.vl:placeRepAt`: -1 where no function can be held there, -2 where the place
     holds a function and the decision does not serve it yet. A record field's, a list element's
     and a map value's; the builder reads the last two through `elemPlaceRepAt` and `mapValRepAt`.
+  - Legacy co-producer, read here: `compiler/check_fn_tag.vl:fnTagDecide`, through `ftTryComposed`,
+    writes the tag the composed facts decide (removed by FNREP R3-5 and R4-6): the check's tag
+    decision of a set the composed facts name and leave closed, whose members are not all closed
+    functions, and that is called through a field or element of a hole parameter, which each
+    caller's binding decides (`arrowComposedPerCaller`; a parameter whose type names a type
+    parameter joins it once a call through a field of an `is`-narrowed width parameter has a
+    dispatch over the field's decided storage, which `compiler/ir_build.vl:nonBuiltinMethodRhs`
+    lacks), or that its instances call at two signatures (`arrowComposedTwoSigs`) with two members
+    or more, through a parameter (`arrowComposedMultiPar`) or through a `for` variable over such a
+    place (`arrowComposedPerCallerLoop`), and no delivery of which owes a misfit refusal (a gap
+    below). Any other set is left to the decision after the elaboration (see Status and gaps).
 
 ## Entry points
 
@@ -168,6 +184,14 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 - After the rebuild, every call site's expected type must equal its callee's, or the build fails
   as an internal compiler error. `tests/vl/fnrep_flip_verify.test.vl` injects faults that the rule
   and this assert must refuse.
+- `compiler/arrow_compose.vl:arrowComposeVerify`: every instance call the elaboration's mint
+  routes record through a set the check decided from the composed facts meets a composed fact at
+  its instance key, call and set, with the same member results, or the build fails as an internal
+  error.
+- `compiler/check_fn_tag.vl:fnTagComposeSecondDecider`: a set the check's composed retry refused
+  because a call's arguments are not plain at the late decision's reading too (`ftPlainArgsIn`,
+  read through the one `once` rule `ftArgsOnce`) may not be tagged by the decision after the
+  elaboration, or the build fails as an internal error.
 - `scripts/fnrep-flip-check.sh` runs every `@run` case with the decision on and off and fails on
   any difference outside `scripts/fnrep-shadow/flip-allow.txt`.
 - `compiler/ir_fnrep.vl:readersCheck`: every node of a re-typed class must read the class's
@@ -204,8 +228,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   asks for none: it pins a member at a delivery's closed signature, which the elaboration keys
   from the delivery's own row. A tagged set's plan is not checked again against a later round's
   calls (as a check-tagged set's never was); a set tagged in one round and found partial in a
-  later one keeps its tag. Removed by FNREP R3-5, once R3-1 decides these sets at the check from the
-  arrow facts.
+  later one keeps its tag. Removed by FNREP R3-5.
 - Legacy: the late decision takes a joined set's call signatures from the syntactic forward record
   (`compiler/inst_join.vl:instValueLands`, read by `compiler/emit_elab.vl:elabLitFwdTargets`), while
   the holder type carries the join from `joinKeepingStorage`; a value holding a list of such a set
@@ -216,6 +239,44 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   the expressions that carry it to the parameter it is handed to
   (`compiler/inst_set_sigs.vl:instSetSigsAtArg`); removed by FNREP R3-3, when the late decision
   reads place-sig's check-time classes, whose call moves a result into the call's value.
+- Legacy: the decision after the elaboration retries each set an instance's mint fact names
+  (`viaMint` in `compiler/check_fn_tag.vl:fnTagDecide`); removed by FNREP R3-4.
+- A set the composition cannot follow (a lost member, an argument with a pending part, a callee
+  the binding types at no set, a member result its arguments leave open, a hole function handed as
+  an argument, which each member instances apart) is left open and decided after the elaboration;
+  removed by FNREP R3-4 and R3-5, which compose every late tag and delete that decision.
+- Legacy: a set handed to a parameter that the composed facts do not own is asked again as the
+  check's retry with no call facts (`compiler/check_fn_tag.vl:ftTry`), a co-decider no verifier
+  holds to facts, open sets included; removed by FNREP R3-2.
+- A set the composed retry refused on any other test (a member unseen at the arms, a hand-back, a
+  literal handed to a hole parameter, a parameter taking no composed set, a multi-signature value
+  site), or because the facts do not reach a call's callee, may be tagged by the decision after the
+  elaboration unchecked; removed by FNREP R3-5, which deletes that decision.
+- The verifier holds only the calls a mint route records: a call through a holder of a set with a
+  lambda member, through a binding written more than once, or at arguments that do not close is
+  not held to the composed facts; the decision after the elaboration still builds its arms; removed
+  by FNREP R3-5.
+- The check-time key routine shares `elabCanon` with the elaboration and writes tables `elabRun`
+  resets before it reads them (`elabSetRepSeen`, `ekDecl`, `elabStoredDefaultKeys`,
+  `elabSetMintSets`: `arrowComposeVerify` keys again after `elabSetRepKeysCheck` has read the
+  last); removed by FNREP R4-4, when the instance key carries no storage.
+- The composed reader finds a caller-decided place by walking the callee's syntax through `const`
+  aliases, fields, elements and `for` variables (`compiler/arrow_compose.vl:acKeyedRoot`), and
+  takes a `for` variable's at two signatures only; a `let` alias and a `for` over a method's result
+  name none. The completeness rule (`compiler/check_fn_tag.vl:ftMintComplete`) names a `for`
+  variable's calls, and a call's result as its callee, by spelling too. Removed by the producer-fix
+  PR that follows R3-1, which reads the callee's place class.
+- The composition's join keys a field or element place by the binding it reads through
+  (`compiler/arrow_compose.vl:acFieldPlace`, `acLoopIterOf`), not the parameter an alias names, so
+  `const s = r; s.f` reads no slot of `r`. Removed by the producer-fix PR that follows R3-1.
+- The check builds no composed fact's arm for a hole function member
+  (`compiler/check_fn_tag.vl:ftFactArmsAtCheck`): the decision after the elaboration builds it, so
+  such a set's tag and arms have two producers. Removed by the producer-fix PR that follows R3-1,
+  which keys a hole function member's instance at each call's binding.
+- A set a delivery owes a misfit refusal is left to the decision after the elaboration
+  (`compiler/check_fn_tag.vl:ftDeliveryMisfits`), so that refusal, not the adapter's, stands.
+  Removed by the producer-fix PR that follows R3-1, which raises the refusal at its producer
+  before either decider runs.
 - Legacy: the decision is written back through the tag channels so the tag query agrees
   (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4-5.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4-5.
@@ -227,7 +288,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   from as its `$fs.<i>` entry (`compiler/fn_param_key.vl:elabFsEntries`), and the substitution binds
   the parameter at its type carrying that set; removed by FNREP R4-4.
 - Legacy: an instance key carries the set the tag decision typed a `let` at as a storage entry
-  (`compiler/emit_elab.vl:elabLetSets`), banked from the instance's body re-check and read by
+  (`compiler/emit_elab.vl:elabLetSets`), banked from the units' record at the instance's key and read by
   substitution as the binding's own variable; the frame's own reads take the units' `let` check
   instead (inst gaps); removed by FNREP R4, when a holder's reads take the decided storage by slot.
 - Legacy: the elaboration's bundle record decides a held class called at several signatures, a

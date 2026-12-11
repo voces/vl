@@ -402,32 +402,6 @@ type ElabCapSaved = {
   sizes: i32[],
 }
 
-// The capture's node records, set aside while a frame's units check at its key (the walk's
-// stay the record) and given back with `elabCapTysBack`.
-export type ElabCapTys = {
-  ty: {[i32]: i32},
-  rep: {[i32]: i32},
-}
-
-function elabMapCopy(m: {[i32]: i32}): {[i32]: i32} {
-  const c: {[i32]: i32} = Map()
-  for k, v in m { c[k] = v }
-  return c
-}
-
-export function elabCapTysAside(): ElabCapTys {
-  const s: ElabCapTys = { ty: elabCapTy, rep: elabCapRep }
-  elabCapTy = elabMapCopy(elabCapTy)
-  elabCapRep = elabMapCopy(elabCapRep)
-  return s
-}
-
-export function elabCapTysBack(s: ElabCapTys) {
-  elabCapTy = s.ty
-  elabCapRep = s.rep
-  return 0
-}
-
 // The tables' sizes, which a restore must give back unchanged.
 function elabCapSizes(): i32[] {
   return [
@@ -2068,8 +2042,8 @@ let fnSets: i32[][] = []
 // Every function some set of functions holds, once each: the functions used as values.
 export function elabFnSetMembers(): i32[] {
   const out: i32[] = fnValGenerics.slice(0, fnValGenerics.length)
-  for ms in fnSets {
-    for m in ms {
+  for s in fnTagSetIds() {
+    for m in fnSets[s] {
       if !i32ListHas(out, m) { out.push(m) }
     }
   }
@@ -2079,7 +2053,8 @@ export function elabFnSetMembers(): i32[] {
 // itself and calls.
 function elabFnSetMembersShared(): i32[] {
   const out: i32[] = fnValGenerics.slice(0, fnValGenerics.length)
-  for ms in fnSets {
+  for s in fnTagSetIds() {
+    const ms = fnSets[s]
     if ms.length < 2 { continue }
     for m in ms {
       if !i32ListHas(out, m) { out.push(m) }
@@ -2198,10 +2173,36 @@ function fnSetIntern(ms: i32[]): i32 {
   let key = ""
   for m in ms { key = key + i32ToStr(m) + "," }
   const have = fnSetByKey[key] ?? -1
-  if have >= 0 { return have }
+  if have >= 0 {
+    if !fnSetAsking && (fnSetAsked[have] ?? false) { fnSetAsked.delete(have) }
+    return have
+  }
   fnSets.push(ms)
   fnSetByKey[key] = fnSets.length - 1
+  if fnSetAsking { fnSetAsked[fnSets.length - 1] = true }
   return fnSets.length - 1
+}
+
+// Whether sets interned now are only asked about (`fnTagSetsAsking`), and the sets so interned
+// that nothing has interned since: no enumeration of the program's sets (`fnTagSetIds`) holds one,
+// so asking about a set decides nothing about its members. An id stays the set's when it is
+// interned for real.
+let fnSetAsking = false
+let fnSetAsked: {[i32]: boolean} = Map()
+
+// Starts (`on`) or ends a span whose interned sets are only asked about.
+export function fnTagSetsAsking(on: boolean) { fnSetAsking = on }
+
+// The ids of the program's sets, ascending, less those only asked about; a tagged set is the
+// program's whichever span interned it.
+export function fnTagSetIds(): i32[] {
+  const out: i32[] = []
+  let s = 0
+  while s < fnSets.length {
+    if !(fnSetAsked[s] ?? false) || fnSetRep(s) == "id" { out.push(s) }
+    s = s + 1
+  }
+  return out
 }
 
 // The id of the set of declarations `ms`, in any order and with repeats, interned on first ask;
@@ -5343,9 +5344,6 @@ export function fnTagEtaAgain(): boolean {
 }
 
 // The members of set `s`, ascending.
-// How many sets of functions the program holds; set ids run from 0 below it.
-export function fnTagSetCount(): i32 { return fnSets.length }
-
 export function fnTagMembers(s: i32): i32[] {
   const none: i32[] = []
   if s < 0 || s >= fnSets.length { return none }
@@ -5849,10 +5847,8 @@ export function fnTagSetIsTagged(s: i32): boolean { return fnSetRep(s) == "id" }
 // The tagged sets' ids, ascending.
 export function fnTagTaggedSets(): i32[] {
   const r: i32[] = []
-  let s = 0
-  while s < fnSets.length {
+  for s in fnTagSetIds() {
     if fnSetRep(s) == "id" { r.push(s) }
-    s = s + 1
   }
   return r
 }
@@ -6265,6 +6261,8 @@ export function elabCapReset() {
   elabWideRowsKeep(0)
   elabFnSetTy = Map()
   fnSets = []
+  fnSetAsked = Map()
+  fnSetAsking = false
   fnParamWriteJoins = Map()
   fnParamWriteVals = Map()
   fnParamWriteFns = Map()
@@ -7421,11 +7419,11 @@ export function fnTagFamilyOf(s: i32): i32[] {
   if s < 0 || s >= fnSets.length { return [] }
   const out: i32[] = [s]
   const mem: i32[] = fnSets[s].slice(0, fnSets[s].length)
+  const ids = fnTagSetIds()
   let grew = true
   while grew {
     grew = false
-    let k = 0
-    while k < fnSets.length {
+    for k in ids {
       if !i32ListHas(out, k) {
         let shares = false
         for m in fnSets[k] {
@@ -7439,7 +7437,6 @@ export function fnTagFamilyOf(s: i32): i32[] {
           grew = true
         }
       }
-      k = k + 1
     }
   }
   // Ascending, so the root is the first.
