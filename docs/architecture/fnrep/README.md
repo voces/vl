@@ -255,6 +255,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   loop-value rewrite typed at today's storage (`compiler/emit_rewrite.vl`); a class one of whose
   values leaves one is held (`held-loop-value`). Removed when the rewrite types the carrier from
   the decision (FNREP R4-3a).
+- A unit's nesting is `fnParent`, its capture frame, which is -1 for a `.map` or `.filter` callback
+  clone and a `$cb` specialisation wherever its code sits; a function's local read inside one is
+  written at its source lambda's frame, not the clone's slot, and `readersCheck` sees only the
+  reads collected.
 - A unit the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.
