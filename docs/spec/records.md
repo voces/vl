@@ -670,6 +670,48 @@ xs.push("a") // refused: push: expected i32, got "a"; the list's element type wa
 > Status: an unwritten empty list passed to a generic `K[] | null` parameter passes `vl check` and
 > is refused at build, since its instance has no element type to key on (D18604).
 
+An empty `Map()` or `Set()` nothing annotates is open the same way, and fits every test of its
+kind. In the then arm of a test it passes this way, the collection is read at the tested type.
+A write through that read, or the read used as a value (bound, passed, returned, stored or
+compared), is a demand: it fixes the collection's type to the tested one, as a direct write
+does. A read that only looks into the collection (`.length`, an index, a `for`, a method's
+receiver) is no demand. All demands on one collection are solved together, so their order
+does not matter. Two that need different types are refused at the later one, which names the
+first. A test inside a function the collection is handed to makes its demands on the argument.
+
+```vl
+const s = Set()
+if s is Set<string> {
+  const t = s
+  t.add("a")
+}
+print(s.length) // prints 1
+print(s is Set<i32>) // prints false
+```
+
+```vl
+function tag(x) {
+  if x is Set<string> { x.add("a") }
+}
+const s = Set()
+tag(s)
+print(s.length) // prints 1
+```
+
+```vl
+const xs = []
+if xs is string[] { xs.push("a") }
+if xs is i32[] { xs.push(1) } // refused: this narrowed write or use needs the collection as i32[], but the one at line 2 needs it as string[]
+```
+
+> Why: The test promises the arm a collection of the tested type, so the arm's uses are uses at
+> that type, and the collection has one type. Solving the demands together keeps the answer
+> independent of statement order. A pin by the first demand would make a later test of another
+> type silently false. A read that only looks in observes nothing an empty collection's type decides.
+
+> Status: a look-in read of a narrowed unwritten `Set` or `Map` (`.length`, `.has`) builds an
+> invalid module, where the list's builds as a fresh empty list of the tested type.
+
 A read of an element nothing has written puts no constraint on a join that types a list:
 `xs[0] = if c { ys[0] } else { x }`, with `ys` an unwritten list, types `xs` as `xs[0] = x` does.
 

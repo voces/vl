@@ -271,6 +271,7 @@ import {
   holeLinkDstTop,
   holeLinkSrcTop,
   instAllocSlotEntry,
+  noteHoleNarrow,
   noteNarPin,
 } from "./check_hole_links"
 import {
@@ -483,6 +484,7 @@ import {
   nfSlots,
   nfSlotsPop,
   nfSlotsPush,
+  crIsObj,
   npInsideBarrier,
   pathRetiredByAssign,
   pushScope,
@@ -547,6 +549,7 @@ import {
   njFixSet,
   sharedUnionFieldTy,
   subtractEach,
+  narPinUseAt,
   subtractLeavesNothing,
   subtractTy,
   tErr,
@@ -6372,6 +6375,16 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
         return 0
       }
       if c == IST_OPEN_PIN { noteNarPin(chk, isThenOpen) }
+      // A hole narrowed to a collection: a demand through the narrowed row is the hole's.
+      if (
+        !inferQuiet
+        && !elabCapLive()
+        && isThenTy >= 0
+        && tyIsParamHole(isCur)
+        && (tyAt(isThenTy) is TyArray || tyAt(isThenTy) is TyMap)
+      ) {
+        noteHoleNarrow(isThenTy, holeNameOfTy(isCur))
+      }
       if isThenTy >= 0 {
         pushNarrowFact(isPl, isThenTy, places, tys)
         // A list-union rewrite's arm reads are typed per arm by its override, not by this test.
@@ -7117,6 +7130,8 @@ export function noteNarrowedRead(ix: i32, ty: i32) {
   else if npKeys.length > 0 { st = placeReadStoreTy(ix) }
   if elabCapLive() { return 0 }
   narrowedFromTySet(ix, ty, st)
+  // A narrowed read used as a value, not tested again, is a demand at the narrowed type.
+  if st >= 0 && st != ty && ix != crIsObj && !inferQuiet { narPinUseAt(ty, ix) }
   // A path read off an open object has no store here; its test still types it at an instance.
   const open = st < 0 && !(n is Ident) && npKeys.length > 0
   if (open || st >= 0 && st != ty) && !inferQuiet {
@@ -7697,4 +7712,10 @@ function ifNullListFieldPin(v: i32) {
     arrDefPinHoleElem(inner)
   }
   return 0
+}
+
+// The name of hole `t`, or "" for a type that is no type variable.
+function holeNameOfTy(t: i32): string {
+  const v = tyAt(t)
+  return if v is TyVar { v.tvName } else { "" }
 }

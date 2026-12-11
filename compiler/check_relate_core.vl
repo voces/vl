@@ -145,6 +145,7 @@ import {
   typeofOpOfName,
   udTsRootAt,
   ufcsModOfNode,
+  unwrapParen,
 } from "./ast"
 import { singleAliasMemberTyIx } from "./check_alias_transparent"
 import {
@@ -179,6 +180,7 @@ import {
   njRejoinApartSet,
   nomLitRelax,
   nullTestOp,
+  isOpenMemberOf,
   objLitFieldExpr,
   openFitArmOf,
   rebaseDerivedHole,
@@ -211,7 +213,7 @@ import {
   numLitFnNoteQueue,
 } from "./check_bind_rows"
 import { crMisuseNote } from "./check_call_retire"
-import { crLostAny, crLostNote } from "./check_capture_loss"
+import { crLostAny, crLostNote, nodeLineOf } from "./check_capture_loss"
 import { crRows } from "./check_capture_rows"
 import {
   chPendGiven,
@@ -295,6 +297,16 @@ import {
   allocSlotTablesReset,
   instAllocSlotEntry,
   instAllocSlotWhich,
+  argOpenTopsNamed,
+  holeNarNameOf,
+  narDemAt,
+  narDemRead,
+  narDemRow,
+  narPinApply,
+  narPinDemandNote,
+  narPinLive,
+  narPinOpensAll,
+  narPinOpensOf,
   narPinWrite,
   noteHoleLink,
   noteRowWritten,
@@ -755,6 +767,7 @@ import { numLexIsFloat } from "./emit_bignum"
 import { nodeLastTok, nodeStartTok } from "./fmt_util"
 import {
   i32ListHas,
+  i32ListIndexOf,
   strListDropLast,
   strListHas,
   strListIndexOf,
@@ -9358,20 +9371,121 @@ export function holeSlotLateRun() {
 }
 
 // A write at `ix` through row `recv`, which an `is` test may have narrowed an unwritten
-// collection to: pins it (`narPinWrite`), or refuses the write when another already pinned it.
+// collection to: a demand on that collection (`narPinDemandAt`).
 export function narPinWriteAt(recv: i32, ix: i32) {
   noteRowWritten(recv)
+  return narPinDemandAt(recv, ix, false)
+}
+
+// A read at `ix` of a place an `is` test narrowed to row `tgt`, used as a value: a demand on the
+// unwritten collection the test passed vacuously, as a write through it is.
+export function narPinUseAt(tgt: i32, ix: i32) {
+  if narPinOpensOf(tgt).length == 0 && holeNarNameOf(tgt) == "" { return 0 }
+  return narPinDemandAt(tgt, ix, true)
+}
+
+// A demand at `ix` through narrowed row `recv`. The program's check notes it for `narPinSolve`, so no
+// demand's order decides another's; an instance re-check, over settled rows, pins at once.
+function narPinDemandAt(recv: i32, ix: i32, read: boolean) {
+  if !narPinLive {
+    if narPinOpensAll(recv).length > 0 || holeNarNameOf(recv) != "" {
+      narPinDemandNote(recv, ix, read)
+    }
+    return 0
+  }
+  if read { return 0 }
   const clash = narPinWrite(recv)
-  if clash >= 0 && clash != 0 {
+  if clash > 0 {
     tErr(
-      "this write pins the collection to "
+      "this write or use pins the collection to "
         + tyToStr(recv)
-        + ", which another write already pinned to "
+        + ", which another already pinned to "
         + tyToStr(clash),
       ix,
     )
   }
   return 0
+}
+
+// Solves every demand the program's check noted on the unwritten collections `is` tests narrowed:
+// demands on one collection that agree pin it to their type; two that disagree are refused, at the
+// later site, naming the first. A narrowed read demands only where its value flows on: a read that
+// only looks into the collection (`narReadLooksIn`) observes no element type of an empty one.
+export function narPinSolve() {
+  const opens: i32[] = []
+  const firstTy: i32[] = []
+  const firstAt: i32[] = []
+  const looks = narReadsLookingIn()
+  let d = 0
+  while d < narDemRow.length {
+    const recv = narDemRow[d]
+    if narDemRead[d] && i32ListHas(looks, narDemAt[d]) {
+      d = d + 1
+      continue
+    }
+    if narDemRead[d] { noteRowWritten(recv) }
+    // A demand through a narrowed hole is made on each argument a call hands that hole that passes
+    // the test only through an unwritten collection, at any depth (`narPinOne` pins through it).
+    const os = narPinOpensAll(recv)
+    const hn = holeNarNameOf(recv)
+    if hn != "" {
+      for r in argOpenTopsNamed(hn) {
+        if isOpenMemberOf(r, recv) == r && !i32ListHas(os, r) { os.push(r) }
+      }
+    }
+    for o in os {
+      const j = i32ListIndexOf(opens, o)
+      if j < 0 {
+        opens.push(o)
+        firstTy.push(recv)
+        firstAt.push(narDemAt[d])
+      } else if !tySame(firstTy[j], recv) && !tyEq(firstTy[j], recv) {
+        tErr(
+          "this narrowed write or use needs the collection as "
+            + tyToStr(recv)
+            + ", but the one at line "
+            + i32ToStr(nodeLineOf(firstAt[j]))
+            + " needs it as "
+            + tyToStr(firstTy[j])
+            + "; an unwritten collection takes one type",
+          narDemAt[d],
+        )
+      }
+    }
+    d = d + 1
+  }
+  let k = 0
+  while k < opens.length {
+    narPinApply(firstTy[k], opens[k])
+    k = k + 1
+  }
+  return 0
+}
+
+// The narrowed reads demanded so far that only look into their collection: a member's object (a
+// `.length`, a method's receiver), an index's list, a `for`'s iterable or a test's operand.
+function narReadsLookingIn(): i32[] {
+  const reads: i32[] = []
+  let d = 0
+  while d < narDemRow.length {
+    if narDemRead[d] { reads.push(narDemAt[d]) }
+    d = d + 1
+  }
+  const out: i32[] = []
+  if reads.length == 0 { return out }
+  let i = 0
+  while i < P.nodes.length {
+    const n = nodeAt(i)
+    let inner = -1
+    if n is Member { inner = unwrapParen(n.memObj) }
+    else if n is OptMember { inner = unwrapParen(n.omObj) }
+    else if n is Index { inner = unwrapParen(n.idxArr) }
+    else if n is ForIn { inner = unwrapParen(n.fiIter) }
+    else if n is IsExpr { inner = unwrapParen(n.isObj) }
+    if inner >= 0 && i32ListHas(reads, inner) && !i32ListHas(out, inner) { out.push(inner) }
+    i = i + 1
+  }
+  return out
 }
 
 // Forgets the reads left for after the pass.

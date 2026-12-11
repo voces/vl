@@ -92,6 +92,14 @@ of its holes.
    which is the instance key the [`inst`](../inst/README.md) mechanism builds from.
 5. **Uncalled holes.** A hole function no call reaches has no instance. An argument made only of
    such functions is keyed at the `() => void` stub, so the caller's instance is still closed.
+6. **Narrowed unwritten collections.** A test an unwritten collection passes vacuously ([records.md
+   §T6.1](../../spec/records.md#t6-1)) narrows it to the tested row. A write through that row, or a
+   read of it that flows on as a value, is a demand on the collection: noted during the check, and
+   solved with every other demand on it once every root write is in
+   (`compiler/check_relate_core.vl:narPinSolve`). Demands that agree pin the collection, and two that
+   disagree are refused. A read that only looks in (a member's object, an index's list, a `for`'s
+   iterable, a test's operand) is no demand. A hole narrowed the same way (`noteHoleNarrow`) takes its
+   demands to each argument a call hands it that passes only through an unwritten collection.
 
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
