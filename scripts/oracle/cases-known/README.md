@@ -8,7 +8,7 @@ oracle lacks a rule the compiler implements by a ruling, `spec:` the spec is sil
 filed row, `pin:` a wrong pin). A `msg:` family is grouped by the oracle's fault message, not by
 an ablation.
 
-Nine families are filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
+Ten families are filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
 delta-debugged to a minimal witness (a line stays removed only while VL still runs and the
 oracle's fault message holds) and confirmed by a one-line probe before its family is named.
 
@@ -23,6 +23,7 @@ oracle's fault message holds) and confirmed by a one-line probe before its famil
 | `map-arm-storage-twin` | a map member delivered into a union that holds it only as another map takes the destination map stored as it (`A = {[string]: string}` into `C \| B \| i32` with `B = {[string]: string \| null}` is `B`), so `is B` holds; the oracle's `is` falls back to a conforming arm only for records, so the map matches no arm. Oracle gap, VL correct (coordinator ruling, 2026-12-05) | `union-arms` step 7, D18550, coordinator ruling 2026-12-05 | `maps/union-map-member-retag-picks-storage-twin.vl` |
 | `fn-union-arm-conversion` | a function delivered into a union lands in the one function arm it converts to (`t: (k: K) => K` into `((k: K) => string) \| i32`), so `is` that arm holds; the oracle tags only an arm the signature matches exactly, so the value stays untagged and `is` answers false. Oracle gap, VL correct | T8.3 | `closures/litunion-result-as-string-fn.vl` |
 | `shape-type-match` | a type match or type test over a type parameter (`match T { string => …, _ => … }`, `if T is string`) takes, at each instance, the first arm its type argument fits; the oracle erases `T` and has no type match, so it refuses `T` as undeclared. Oracle gap, VL correct | T9.11 | `generics/shape-type-match-runs.vl` |
+| `narrowed-demand` | a write or value use through a read an `is` test narrowed an unwritten collection to fixes the collection at the tested type, so a later `is` of another type is false; the oracle answers an unwritten collection's `is` by its emptiness and fixes nothing. Oracle gap, VL correct | T6.1 | `narrowing/narrowed-unwritten-collection-demands.vl` |
 
 ## Scope: what the oracle skips on purpose
 
