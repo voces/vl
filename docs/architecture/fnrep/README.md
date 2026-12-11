@@ -257,7 +257,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   `elabMintElemFwd`) co-produce the same table and are removed by FNREP R3-6. A set the decision
   still leaves a closure, whose place class delivers it at two signatures, refuses in
   `compiler/inst_set_sigs.vl:instClosureSetSigsCheck` where a list literal fills it with a closure
-  made elsewhere. A lambda made in an instance body stands as its id where its own one-member set
+  made elsewhere. After the elaboration, a lambda made in an instance body stands as its id where its own one-member set
   is decided with a wider join of the plan in hand and no node of its body is typed with an
   encloser's type parameter (`compiler/check_fn_tag.vl:ftInstLamIdOk`, read by every lambda leaf), so each instance
   builds the join's ids at its calls' arms; the guard reads the literal's set from the template's

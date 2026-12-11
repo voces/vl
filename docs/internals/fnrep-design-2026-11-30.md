@@ -780,7 +780,7 @@ that PR's branch only.
 decision decides at 0).
 - Mechanism: one elaboration, then one pass that builds every tagged set's arms at its instance
   calls; an instance call through a set with no arm stays an internal error.
-- Deletes: `fnTagRedecide`, every `ftLate` branch, `ftFrozen`, `fnTagLateRows`, the remaining
+- Deletes: `fnTagRedecide`, every `ftLate` branch (`ftInstLamIdOk`'s join reading included), `ftFrozen`, `fnTagLateRows`, the remaining
   return codes, `elab_arm_reach.vl:elabRedecide`, `emit_sections.vl:elabPrepare`'s round loop
   (`ELAB_TAG_ROUNDS`), the tag rows of `scripts/late-demands.vl` and
   `scripts/late-tags-baseline.txt`.
