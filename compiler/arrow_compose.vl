@@ -155,6 +155,10 @@ let acParSig: {[string]: string} = Map()
 // Restores this module's per-compile tables to their initial values (`checkStateReset`), so no
 // program's composition reaches the next on a shared instance.
 export function arrowComposeStateReset() {
+  acCapE = Map()
+  acCapH = Map()
+  acCapLostE = Map()
+  acCapLostH = Map()
   acCurLostE = Map()
   acCurLostH = Map()
   acDone = Map()
@@ -207,6 +211,10 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   acSlotBind = []
   acParSig = Map()
   acNoFnMemo = Map()
+  acCapH = Map()
+  acCapE = Map()
+  acCapLostH = Map()
+  acCapLostE = Map()
   arrowComposedReset()
   // A program holding no set of functions makes no call through one: nothing to compose.
   if fnTagSetIds().length == 0 { return 0 }
@@ -730,7 +738,106 @@ function acHeldBuild(q: i32) {
   }
   const f = nodeAt(d)
   if !(f is FuncDecl) || f.fnBody < 0 { return 0 }
-  return acHeldJoin(d, f.fnBody, f.fnParams, acNames[q], acTys[q])
+  if cwEnclosingFnOf(d) >= 0 { acCapturedRead(d) }
+  acHeldJoin(d, f.fnBody, f.fnParams, acNames[q], acTys[q])
+  if cwEnclosingFnOf(d) < 0 { acCapturedNote(d) }
+  return 0
+}
+
+// Per binding declared in a module function, what it holds in the join of every instance of that
+// function composed so far: a lambda or nested function reads a binding it captures there, since
+// its own instance's join holds no write into it.
+let acCapH: {[i32]: i32[]} = Map()
+let acCapE: {[i32]: i32[]} = Map()
+let acCapLostH: {[i32]: boolean} = Map()
+let acCapLostE: {[i32]: boolean} = Map()
+
+// Joins the join in hand, an instance of module function `d`, into the captured tables, and runs
+// again each composed instance nested in `d` once a binding it may capture holds more.
+function acCapturedNote(d: i32) {
+  let grew = false
+  for b, ms in acHeld {
+    if cwEnclosingFnOf(acSlotBinding(b)) >= 0 && acCapMerge(acCapH, b, ms) { grew = true }
+  }
+  for b, ms in acElem {
+    if cwEnclosingFnOf(acSlotBinding(b)) >= 0 && acCapMerge(acCapE, b, ms) { grew = true }
+  }
+  for b, _v in acLostH {
+    if cwEnclosingFnOf(acSlotBinding(b)) >= 0 && !(acCapLostH[b] ?? false) {
+      acCapLostH[b] = true
+      grew = true
+    }
+  }
+  for b, _v in acLostE {
+    if cwEnclosingFnOf(acSlotBinding(b)) >= 0 && !(acCapLostE[b] ?? false) {
+      acCapLostE[b] = true
+      grew = true
+    }
+  }
+  if !grew { return 0 }
+  let q = 0
+  while q < acDecl.length {
+    const e = acDecl[q]
+    if (acDone[q] ?? false) && e >= 0 && cwEnclosingFnOf(e) >= 0 && acOwnerOf(e) == d {
+      acDone[q] = false
+      acWork.push(q)
+    }
+    q = q + 1
+  }
+  return 0
+}
+
+// Adds members `ms` to `m[b]`; whether the entry is new or grew.
+function acCapMerge(m: {[i32]: i32[]}, b: i32, ms: i32[]): boolean {
+  let grew = !m.has(b)
+  const cur = m[b] ?? []
+  for x in ms {
+    if !i32ListHas(cur, x) {
+      cur.push(x)
+      grew = true
+    }
+  }
+  m[b] = cur
+  return grew
+}
+
+// Seeds the join in hand, an instance of nested function `d`, with what each binding it may
+// capture (one declared in a function enclosing `d`) holds in its encloser's instances.
+function acCapturedRead(d: i32) {
+  for b, ms in acCapH {
+    if acDeclEncloses(acSlotBinding(b), d) { acHeld[b] = ms.slice(0, ms.length) }
+  }
+  for b, ms in acCapE {
+    if acDeclEncloses(acSlotBinding(b), d) { acElem[b] = ms.slice(0, ms.length) }
+  }
+  for b, _v in acCapLostH {
+    if acDeclEncloses(acSlotBinding(b), d) {
+      acHeld.delete(b)
+      acLostH[b] = true
+    }
+  }
+  for b, _v in acCapLostE {
+    if acDeclEncloses(acSlotBinding(b), d) {
+      acElem.delete(b)
+      acLostE[b] = true
+    }
+  }
+  return 0
+}
+
+// Whether binding `b` is declared in a function enclosing `d` (not in `d` itself).
+function acDeclEncloses(b: i32, d: i32): boolean {
+  if b < 0 || b >= P.nodes.length { return false }
+  const bf = cwEnclosingFnOf(b)
+  if bf < 0 || bf == d { return false }
+  let e = cwEnclosingFnOf(d)
+  let guard = 0
+  while e >= 0 && guard < 4096 {
+    if e == bf { return true }
+    e = cwEnclosingFnOf(e)
+    guard = guard + 1
+  }
+  return false
 }
 
 // The module scope's join, which every instance starts from: each global holds every value
