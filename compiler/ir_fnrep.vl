@@ -210,12 +210,15 @@ import {
   irPushBodies,
 } from "./ir"
 import {
+  ArrayLit,
   BinExpr,
   Call,
+  FieldInit,
   FuncDecl,
   Ident,
   LetDecl,
   Member,
+  ObjLit,
   P,
   Param,
   RetStmt,
@@ -231,10 +234,13 @@ import {
   instTemplateOf,
   listIsTestSeen,
   nodeSrcOf,
+  sidOfNode,
 } from "./symbols"
 import { monoLamTplOf, monoLamTplSlots } from "./emit_lam_tpl"
 import { fvaIsMaker } from "./check_assignable"
 import { callKeyedOwn, callOwnSigTy } from "./fnrep_call_key"
+import { globalIndexOfSid } from "./emit_fn_ret_kinds"
+import { globalIsNonConst } from "./emit_query"
 import { monoGenericAliasFe } from "./emit_mono"
 import {
   elabFnSetTyMint,
@@ -251,7 +257,7 @@ import { nodeTyIxIn, nodeTyRecordDecided } from "./check_node_tys"
 import { unwrapParen } from "./emit_base"
 import { emitFailAt } from "./emit_bytes"
 import { gckDrop } from "./emit_nullable_rets"
-import { structRowOfRecordTy } from "./emit_shape_rows"
+import { rlSlotOfTyOrTwin, structRowOfRecordTy } from "./emit_shape_rows"
 import { irTyOpen } from "./ir_verify"
 import { cloSigKeyExt, envSlotShift, readRepMemoAdvance } from "./emit_classify"
 import { cloSigPosOfKey, cloSigTypeIdxAt } from "./emit_fn_ret_kinds"
@@ -268,6 +274,7 @@ import {
   fnrepFaultNow,
   fnrepMintedNote,
   fnrepSwitchOn,
+  globalStmts,
   lvExitLoops,
   mAllocType,
   monoGen,
@@ -319,11 +326,14 @@ import {
   RRaw,
   RRecord,
   RUnsup,
+  repForgetSet,
   repNodeAt,
   repNodeKids,
   repNodeOfTy,
   repRecordFieldNames,
+  repSigKindOfTy,
   repTyOf,
+  tyCarriesSet,
 } from "./emit_rep"
 
 export let gFnrepShadow = 0
@@ -2147,6 +2157,18 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       const g = globalRep(f, r.ggSym)
       readSlot(dRep, dP, keyN("g", r.ggSym), g, globalTy(f, r.ggSym))
       const gp = placeOf(keyN("g", r.ggSym))
+      // A global whose initializer is a constant cell is written by no walked unit: its place is
+      // its declaration's all the same.
+      const gd = if r.ggSym >= 0 && r.ggSym < globalStmts.length { globalStmts[r.ggSym] } else { -1 }
+      if (
+        gp >= 0
+        && placeNodeOf(gp) < 0
+        && gd >= 0
+        && nodeAt(gd) is LetDecl
+        && globalIndexOfSid(sidOfNode(gd)) == r.ggSym
+      ) {
+        setPlaceNode(gp, gd)
+      }
       const rs = globalReaders[gp] ?? []
       if !i32ListHas(rs, fnPos) { rs.push(fnPos) }
       globalReaders[gp] = rs
@@ -3185,6 +3207,8 @@ export let decWhy: {[i32]: string} = Map()
 export let decHeldDeclined = 0
 let decFrozen = false
 export let decHeldInst = 0
+// The member sets of the classes held ahead of any decision (`held-declined`, `held-inst`).
+let earlyHeldKeys: string[] = []
 let decKind: string[] = []
 let decMembers: i32[][] = []
 
@@ -3238,16 +3262,19 @@ export function irFnrepDecide(): i32 {
   }
   decHeldDeclined = 0
   decHeldInst = 0
+  earlyHeldKeys = []
   for r, ms in membersOf {
     if ms.length == 0 { continue }
     if byDeclined[r] ?? false {
       decHeldDeclined = decHeldDeclined + 1
       decWhy[r] = "held-declined"
+      earlyHeldKeys.push(membersKey(ms))
       continue
     }
     if noInst[r] ?? false {
       decHeldInst = decHeldInst + 1
       decWhy[r] = "held-inst"
+      earlyHeldKeys.push(membersKey(ms))
       continue
     }
     const cap = capOf[r] ?? false
@@ -3359,7 +3386,6 @@ export let decHeldOpenRecord = 0
 export let decHeldRecordSig = 0
 export let decHeldRecordNested = 0
 export let decHeldContainer = 0
-export let decHeldListConvert = 0
 export let decRetypedContainer = 0
 // The places an equality compares.
 let eqPlaces: i32[] = []
@@ -3423,7 +3449,6 @@ export function irFnrepRetype(): i32 {
   decHeldRecordSig = 0
   decHeldRecordNested = 0
   decHeldContainer = 0
-  decHeldListConvert = 0
   decRetypedContainer = 0
   const argRoots: {[i32]: boolean} = Map()
   for ap in vcArgs {
@@ -3548,6 +3573,23 @@ export function irFnrepRetype(): i32 {
       const q0 = ks[kk] ?? -1
       kidHome[q0] = find(kr)
       kidName[q0] = if kk.slice(0, 2) == "f:" { kk.slice(2, kk.length) } else { "" }
+    }
+  }
+  // Each decided class's set key: its members, and the units its places sit in.
+  const unitsOfRoot = unitsByRoot()
+  const setKeyOf: {[i32]: string} = Map()
+  for r9, i9 in decRoot {
+    setKeyOf[r9] = membersKey(decMembers[i9]) + "|" + (unitsOfRoot[r9] ?? "")
+  }
+  // The set keys of the decided classes whose slots each container class holds.
+  const boxKeys: {[i32]: string[]} = Map()
+  for q0, cr0 in kidHome {
+    const di0 = decRoot[find(q0)] ?? -1
+    if di0 >= 0 && decKind[di0] != "closure" {
+      const ks0 = boxKeys[cr0] ?? []
+      const k0 = setKeyOf[find(q0)] ?? ""
+      if !strListHas(ks0, k0) { ks0.push(k0) }
+      boxKeys[cr0] = ks0
     }
   }
   const allOf: {[i32]: i32[]} = Map()
@@ -3853,15 +3895,9 @@ export function irFnrepRetype(): i32 {
       decWhy[r] = "held-record-sig"
       continue
     }
-    // A list delivered at a list of another element type is a converting copy, which no re-type of
-    // its element slot builds: the class's lists keep today's storage, a counted fallback.
-    if !elemSlotsAgree(recN, recNm) {
-      decHeldListConvert = decHeldListConvert + 1
-      decWhy[r] = "held-list-convert"
-      continue
-    }
-    // So is a container another container's slot holds: the outer one keeps its slot's type.
-    if anySlotPlace(containerPlaces(ps, kidHome, allOf)) {
+    // A record a list holds is built at its binding's row, recorded before this decision, which no
+    // re-type of the record moves: such a class keeps today's storage, a counted fallback.
+    if recordInList(recNm) {
       decHeldRecordNested = decHeldRecordNested + 1
       decWhy[r] = "held-record-nested"
       continue
@@ -3869,8 +3905,14 @@ export function irFnrepRetype(): i32 {
     const sorted = sortedI32(ms)
     const s = if kind == "closure" { -1 } else { fnTagSetOfMembers(sorted) }
     // Marking a set tagged moves every type carrying it; a set legacy already holds untagged
-    // somewhere is not ours to mark.
-    if s >= 0 && !fnTagSetIsTagged(s) && fnTagSetTy(s) >= 0 {
+    // somewhere outside this class and its containers is not ours to mark.
+    if (
+      s >= 0
+      && !fnTagSetIsTagged(s)
+      && fnTagSetTy(s) >= 0
+      && (recN.length == 0
+        || setHeldApart(s, r, recN, setKeyOf[r] ?? "", boxKeys, setKeyOf))
+    ) {
       decHeldSharedSet = decHeldSharedSet + 1
       decWhy[r] = "held-shared-set"
       continue
@@ -3892,7 +3934,13 @@ export function irFnrepRetype(): i32 {
     let i1 = 0
     while i1 < nodes.length {
       const t0 = nodeTyIn(nodes[i1], nodes[i1 + 1])
-      if t0 < 0 || t0 >= T.tys.length || !(tyAt(t0) is TyFunc) { ok = false }
+      // A parameter its unit's frame leaves untyped is typed by the decided-parameter table.
+      const pv = t0 < 0
+        && nodeAt(nodes[i1]) is Param
+        && paramTabled(ps, nodes[i1])
+      if !pv && (t0 < 0 || t0 >= T.tys.length || !(tyAt(t0) is TyFunc)) {
+        ok = false
+      }
       i1 = i1 + 2
     }
     // A container node is re-typed only where its type has the slot.
@@ -4000,8 +4048,8 @@ export function irFnrepRetype(): i32 {
     const parQ: i32[] = []
     for q in ps {
       const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
-      const keyedU = u >= 0 && elabKeyAtPos(u) >= 0
-      const qt = if placeKind[q] == "p" && keyedU { keyedParTy(ps, u, q) } else { -1 }
+      const tabled = u >= 0 && (elabKeyAtPos(u) >= 0 || paramUntyped(u, q))
+      const qt = if placeKind[q] == "p" && tabled { keyedParTy(ps, u, q) } else { -1 }
       if qt >= 0 {
         parQ.push(q)
         fnrepParamSet(
@@ -4042,13 +4090,15 @@ export function irFnrepRetype(): i32 {
       mark.push(id)
       mark.push(if s >= 0 { s } else { -2 })
     }
-    const prior = fnTagMarkSwap(s, leaves, mark)
+    const prior = markSwap(s, leaves, mark)
     // A minted record is laid out at a struct row, and rows are final before this decision: a
     // class whose minted record no row stores keeps today's storage, a counted fallback.
-    const rowless = !recordsHaveRows(recN)
+    const rowless = !recordsHaveRows(recN, recNm)
     // A keyed record container's row and literal readers type it past the decided table: where its
     // frame type lacks the class's field storage, the re-type is undone.
-    const readers = !rowless && containersAgree(recN, recNm, s) && nodesRead(nodes, s)
+    const readers = !rowless
+      && containersAgree(recN, recNm, s)
+      && nodesRead(nodes, s)
     if rowless || !readers || !resultsAgree(resU, s) {
       for u0 in resU { fnrepResultSet(u0, -1, -1) }
       keyedTablesClear(parQ)
@@ -4092,8 +4142,28 @@ export function irFnrepRetype(): i32 {
   for r6, _i6 in decRoot {
     const w6 = decWhy[r6] ?? ""
     if w6.slice(0, 5) == "held-" {
-      markBoxes(placesOf[r6] ?? [], kidHome, heldBox)
+      markBoxes(placesOf[r6] ?? [], kidHome, allOf, heldBox)
     }
+  }
+  // A class not re-typed keeps its members' set at today's storage: a set the decision newly
+  // tagged is untagged again, with every class it re-typed at that set.
+  const heldSets: {[string]: boolean} = Map()
+  for ek in earlyHeldKeys { heldSets[ek] = true }
+  for r8, i8 in decRoot {
+    const w8 = decWhy[r8] ?? ""
+    if w8 != "retyped" && w8 != "served-field" && decKind[i8] != "closure" {
+      heldSets[membersKey(decMembers[i8])] = true
+    }
+  }
+  // Whether each set a class re-typed was tagged before the decision: its first re-type's prior.
+  const tagBefore: {[i32]: boolean} = Map()
+  let kb = 0
+  while kb < rtRoot.length {
+    const sb = rtS[kb]
+    if sb >= 0 && !tagBefore.has(sb) {
+      tagBefore[sb] = rtPrior[kb].length > 0 && rtPrior[kb][0] == 1
+    }
+    kb = kb + 1
   }
   const undo: boolean[] = []
   const byResult: boolean[] = []
@@ -4119,9 +4189,16 @@ export function irFnrepRetype(): i32 {
     }
     let k = 0
     while k < rtRoot.length {
-      if !undo[k] && inBox(rtPs[k], kidHome, heldBox) {
+      const mk = membersKey(decMembers[decRoot[rtRoot[k]] ?? 0])
+      const newSet = rtS[k] >= 0 && !(tagBefore[rtS[k]] ?? true)
+      if (
+        !undo[k]
+        && (inBox(rtPs[k], kidHome, allOf, heldBox)
+          || newSet && (heldSets[mk] ?? false))
+      ) {
         undo[k] = true
-        markBoxes(rtPs[k], kidHome, heldBox)
+        markBoxes(rtPs[k], kidHome, allOf, heldBox)
+        if rtS[k] >= 0 { heldSets[mk] = true }
         grew = true
       } else if !undo[k]
         && !valueResultsAgree(
@@ -4134,7 +4211,8 @@ export function irFnrepRetype(): i32 {
         ) {
         undo[k] = true
         byResult[k] = true
-        markBoxes(rtPs[k], kidHome, heldBox)
+        markBoxes(rtPs[k], kidHome, allOf, heldBox)
+        if rtS[k] >= 0 { heldSets[mk] = true }
         grew = true
       }
       k = k + 1
@@ -4316,6 +4394,95 @@ export function irFnrepStartTouched(k: i32): boolean {
   return flipStartsAll || (flipStarts[startPosOf(k)] ?? false)
 }
 
+// Each class root's units, as text: classes of one member set in other instances are typed apart.
+function unitsByRoot(): {[i32]: string} {
+  const us: {[i32]: i32[]} = Map()
+  let p = 0
+  while p < pcCount(PC) {
+    const r = find(p)
+    const u = if p < placeUnit.length { placeUnit[p] } else { -2 }
+    const l = us[r] ?? []
+    if !i32ListHas(l, u) { l.push(u) }
+    us[r] = l
+    p = p + 1
+  }
+  const out: {[i32]: string} = Map()
+  for r, l in us {
+    let k = ""
+    for u in sortedI32(l) { k = k + i32ToStr(u) + "," }
+    out[r] = k
+  }
+  return out
+}
+
+// The key of member list `ms`, whatever its order.
+function membersKey(ms: i32[]): string {
+  let k = ""
+  for m in sortedI32(ms) { k = k + i32ToStr(m) + "," }
+  return k
+}
+
+// Whether a slot path of `nm` steps into a record's field below a list's element.
+function recordInList(nm: string[]): boolean {
+  for path in nm {
+    let elem = false
+    for step in slotSteps(path) {
+      if step == ELEM_SLOT { elem = true } else if elem { return true }
+    }
+  }
+  return false
+}
+
+// Whether a place outside class `r`, and not on one of its re-typed containers `recN` (node,
+// frame pairs), holds a type carrying set `s`: marking `s` tagged would move that place's storage
+// too, and nothing re-types it. A class of the same members `key`, or a container holding one
+// (`boxKeys`), decides the same set with it, undone with it where one of them is held (`heldSets`).
+function setHeldApart(
+  s: i32,
+  r: i32,
+  recN: i32[],
+  key: string,
+  boxKeys: {[i32]: string[]},
+  setKeyOf: {[i32]: string},
+): boolean {
+  const boxes: {[i32]: boolean} = Map()
+  let i = 0
+  while i < recN.length {
+    boxes[recN[i]] = true
+    i = i + 2
+  }
+  const memo: {[i32]: i32} = Map()
+  const same: {[i32]: boolean} = Map()
+  let q = 0
+  while q < placeTy.length {
+    const rq = find(q)
+    if (
+      rq != r
+      && !(boxes[placeNodeOf(q)] ?? false)
+      && tyCarriesSet(placeTy[q], s, memo)
+    ) {
+      if !same.has(rq) {
+        const di = decRoot[rq] ?? -1
+        same[rq] = di >= 0
+          && decKind[di] != "closure"
+          && (setKeyOf[rq] ?? "") == key
+          || strListHas(boxKeys[rq] ?? [], key)
+      }
+      if !(same[rq] ?? false) { return true }
+    }
+    q = q + 1
+  }
+  return false
+}
+
+// `fnTagMarkSwap`, and where it moves set `s`'s tag the rep answers of the types carrying `s`
+// are forgotten, since their storage moves with it.
+function markSwap(s: i32, leaves: i32[], st: i32[]): i32[] {
+  const was = fnTagMarkSwap(s, leaves, st)
+  if s >= 0 && was.length > 0 && was[0] != st[0] { repForgetSet(s) }
+  return was
+}
+
 // Restores the types a class's re-type gave its nodes `nodes` and containers `recN` (node, frame
 // pairs) from `olds`/`recOlds` (type, stamp pairs), and set `s`'s tag fact over `leaves` from `prior`.
 function undoRetype(
@@ -4327,7 +4494,7 @@ function undoRetype(
   leaves: i32[],
   prior: i32[],
 ) {
-  fnTagMarkSwap(s, leaves, prior)
+  markSwap(s, leaves, prior)
   let i3 = 0
   while i3 < nodes.length {
     const t0 = olds[i3 / 2]
@@ -4346,22 +4513,50 @@ function undoRetype(
   }
 }
 
-// Marks in `box` the container of each slot place of `ps`.
-function markBoxes(ps: i32[], home: {[i32]: i32}, box: {[i32]: boolean}) {
+// Marks in `box` the container of each slot place of `ps`, and each container holding one in turn.
+function markBoxes(
+  ps: i32[],
+  home: {[i32]: i32},
+  allOf: {[i32]: i32[]},
+  box: {[i32]: boolean},
+) {
   for q in ps {
     if !isSlotPlace(q) { continue }
-    const cr = home[q] ?? -1
-    if cr >= 0 { box[cr] = true }
+    for cr in boxesOut(q, home, allOf) { box[cr] = true }
   }
 }
 
-// Whether a slot place of `ps` has its container in `box`.
-function inBox(ps: i32[], home: {[i32]: i32}, box: {[i32]: boolean}): boolean {
+// Whether a slot place of `ps` has its container, or a container holding that one, in `box`.
+function inBox(
+  ps: i32[],
+  home: {[i32]: i32},
+  allOf: {[i32]: i32[]},
+  box: {[i32]: boolean},
+): boolean {
   for q in ps {
     if !isSlotPlace(q) { continue }
-    if box[home[q] ?? -1] ?? false { return true }
+    for cr in boxesOut(q, home, allOf) {
+      if box[cr] ?? false { return true }
+    }
   }
   return false
+}
+
+// The container classes slot place `q` sits in, from its own out through each container holding it.
+function boxesOut(q: i32, home: {[i32]: i32}, allOf: {[i32]: i32[]}): i32[] {
+  const out: i32[] = []
+  const work: i32[] = [q]
+  let k = 0
+  while k < work.length {
+    const w = work[k]
+    k = k + 1
+    if !isSlotPlace(w) { continue }
+    const cr = home[w] ?? -1
+    if cr < 0 || i32ListHas(out, cr) { continue }
+    out.push(cr)
+    for c in allOf[cr] ?? [] { work.push(c) }
+  }
+  return out
 }
 
 // Value call `v`'s arms through a flipped class: each creation's member and its unit at the call's
@@ -4638,10 +4833,11 @@ function fnResultHolds(t: i32, s: i32): boolean {
   return ft is TyFunc && tyHolds(ft.fnRet, s)
 }
 
-// A slot place (a record's field, a list's element) is typed by its container: the nodes of each
-// container holding it, as (node, frame, slot name) into `outNodes`/`outNames`; false when a
-// container has no node or a field no name. The rep-keyed place a layout's field joins has no
-// container and adds none; an element place with none is held.
+// A slot place (a record's field, a list's element) is typed by its container, and a container
+// held in another's slot by that one: the nodes of each container on the way out, as (node, frame,
+// slot path) into `outNodes`/`outNames`, a path naming the slots from that container in to the
+// place (`SLOT_SEP`). False when a container has no node or a field no name. The rep-keyed place a
+// layout's field joins has no container and adds none; an element place with none is held.
 function containerNodes(
   ps: i32[],
   home: {[i32]: i32},
@@ -4650,19 +4846,19 @@ function containerNodes(
   outNodes: i32[],
   outNames: string[],
 ): boolean {
-  // Many slot places of one class share a container and a name; each pair is typed once.
+  // Many slot places of one class share a container and a path; each pair is typed once.
   const seen: {[string]: boolean} = Map()
+  const crs: i32[] = []
+  const paths: string[] = []
   for q in ps {
-    if placeKind[q] != "f" && placeKind[q] != "e" { continue }
-    const cr = home[q] ?? -1
-    // A list's element storage is its rep's, so an element place with no container is held.
-    if cr < 0 {
-      if placeKind[q] == "e" { return false }
-      continue
-    }
-    const nm = if placeKind[q] == "e" { ELEM_SLOT } else { names[q] ?? "" }
-    if nm == "" { return false }
-    const key = i32ToStr(cr) + ":" + nm
+    if !slotStep(q, "", home, names, crs, paths) { return false }
+  }
+  let k = 0
+  while k < crs.length {
+    const cr = crs[k]
+    const path = paths[k]
+    k = k + 1
+    const key = i32ToStr(cr) + ":" + path
     if seen[key] ?? false { continue }
     seen[key] = true
     const ns = retypeNodes(allOf[cr] ?? [])
@@ -4671,14 +4867,48 @@ function containerNodes(
     while i < ns.length {
       outNodes.push(ns[i])
       outNodes.push(ns[i + 1])
-      outNames.push(nm)
+      outNames.push(path)
       i = i + 2
+    }
+    // A container in another's slot: that one holds this path one slot further out.
+    for q2 in allOf[cr] ?? [] {
+      if !slotStep(q2, path, home, names, crs, paths) { return false }
     }
   }
   return true
 }
 
-// The places of the classes of the containers that hold the slot places of `ps`.
+// Pushes slot place `q`'s container and the path from it in through `inner` onto `crs`/`paths`;
+// nothing for a place that is no slot. False for an element place with no container, a field with
+// no name, a path past `MAX_SLOT_DEPTH`, or a container (`inner` set) in a map.
+function slotStep(
+  q: i32,
+  inner: string,
+  home: {[i32]: i32},
+  names: {[i32]: string},
+  crs: i32[],
+  paths: string[],
+): boolean {
+  // A container held as a map's value or key has no slot path here: its class is held.
+  if inner != ""
+    && isSlotPlace(q)
+    && placeKind[q] != "f"
+    && placeKind[q] != "e" {
+    return false
+  }
+  if placeKind[q] != "f" && placeKind[q] != "e" { return true }
+  const cr = home[q] ?? -1
+  // A list's element storage is its rep's, so an element place with no container is held.
+  if cr < 0 { return placeKind[q] != "e" }
+  const nm = if placeKind[q] == "e" { ELEM_SLOT } else { names[q] ?? "" }
+  if nm == "" || slotSteps(inner).length >= MAX_SLOT_DEPTH { return false }
+  crs.push(cr)
+  paths.push(if inner == "" { nm } else { nm + SLOT_SEP + inner })
+  return true
+}
+
+// The places of the classes of the containers that hold the slot places of `ps`, and of the
+// containers holding those in turn.
 function containerPlaces(
   ps: i32[],
   home: {[i32]: i32},
@@ -4686,12 +4916,20 @@ function containerPlaces(
 ): i32[] {
   const out: i32[] = []
   const seen: {[i32]: boolean} = Map()
-  for q in ps {
+  const work: i32[] = []
+  for q in ps { work.push(q) }
+  let k = 0
+  while k < work.length {
+    const q = work[k]
+    k = k + 1
     if placeKind[q] != "f" && placeKind[q] != "e" { continue }
     const cr = home[q] ?? -1
     if cr < 0 || (seen[cr] ?? false) { continue }
     seen[cr] = true
-    for c in allOf[cr] ?? [] { out.push(c) }
+    for c in allOf[cr] ?? [] {
+      out.push(c)
+      work.push(c)
+    }
   }
   return out
 }
@@ -4704,58 +4942,68 @@ function anySigPlace(qs: i32[]): boolean {
   return false
 }
 
-// Whether a place of `qs` is a container's slot.
-function anySlotPlace(qs: i32[]): boolean {
-  for q in qs {
-    if isSlotPlace(q) { return true }
-  }
-  return false
-}
-
-// Whether each re-typed container node of `recN` (node, frame pairs) has a struct row for its type.
-function recordsHaveRows(recN: i32[]): boolean {
+// Whether each re-typed container node of `recN` (node, frame pairs; slot paths `nm`) is laid out
+// at rows that exist, for each container its type holds along its path: a record's struct row, a
+// list of records' list row. Those rows are final before this decision.
+function recordsHaveRows(recN: i32[], nm: string[]): boolean {
   let i = 0
   while i < recN.length {
-    const t = nodeTyIn(recN[i], recN[i + 1])
-    if (retypedRecs[recN[i]] ?? false) && t >= 0 && tyAt(t) is TyObj {
-      if structRowOfRecordTy(t) < 0 { return false }
+    if retypedRecs[recN[i]] ?? false {
+      let t = nodeTyIn(recN[i], recN[i + 1])
+      for step in slotSteps(nm[i / 2]) {
+        if !rowsLaidOut(t) { return false }
+        t = slotTyOfOne(t, step)
+      }
     }
     i = i + 2
   }
   return true
 }
 
-// Container type `t` with slot `name`'s function type carrying set `s` (untagged when `s` < 0):
-// a record's field, or a list's element (`ELEM_SLOT`); minted once per pair, `t` itself when it
-// has no such slot.
+// Whether container type `t` has the row its storage is laid out at, where it needs one.
+function rowsLaidOut(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return true }
+  const o = tyAt(t)
+  if o is TyObj { return structRowOfRecordTy(t) >= 0 }
+  // A list of records is laid out at the row its record keys; a list of lists mints its own.
+  const e = if o is TyArray { tyElemOf(o) } else { -1 }
+  if e >= 0 && tyAt(e) is TyObj && repSigKindOfTy(t) == "reflist" {
+    return rlSlotOfTyOrTwin(e) >= 0
+  }
+  return true
+}
+
+// Container type `t` with the function type at slot path `name` carrying set `s` (untagged when
+// `s` < 0), each container on the path minted once per pair; `t` itself when it has no such slot.
 function containerWithSlot(t: i32, name: string, s: i32, ms: i32[]): i32 {
   if t < 0 || t >= T.tys.length { return t }
+  const cut = name.indexOf(SLOT_SEP)
+  const head = if cut < 0 { name } else { name.slice(0, cut) }
+  const v0 = slotTyOf(t, head)
+  if v0 < 0 { return t }
+  const v1 = if cut >= 0 { containerWithSlot(v0, name.slice(cut + SLOT_SEP.length, name.length), s, ms) } else if s >= 0 { elabFnSetTyMint(v0, ms) } else { untaggedCopy(v0) }
+  return slotReplaced(t, head, v1)
+}
+
+// Container type `t` with slot `name` (a record's field, or a list's `ELEM_SLOT`) at type `v1`:
+// minted once per pair, `t` itself where it already holds `v1` there.
+function slotReplaced(t: i32, name: string, v1: i32): i32 {
   const o = tyAt(t)
   if o is TyArray && name == ELEM_SLOT {
-    const e0 = tyElemOf(o)
-    const e1 = if s >= 0 { elabFnSetTyMint(e0, ms) } else { untaggedCopy(e0) }
-    if e1 == e0 { return t }
-    const lk = keyNN("L", t, e1)
+    if v1 == tyElemOf(o) { return t }
+    const lk = keyNN("L", t, v1)
     const lg = recordMintMemo[lk] ?? -1
     if lg >= 0 { return lg }
-    const la: Ty = { aElem: e1, aRead: o.aRead }
+    const la: Ty = { aElem: v1, aRead: o.aRead }
     T.tys.push(la)
     recordMintMemo[lk] = T.tys.length - 1
     fnrepMintedNote(T.tys.length - 1)
     return T.tys.length - 1
   }
   if !(o is TyObj) { return t }
-  let ix = -1
-  let i = 0
-  while i < o.objFieldNames.length {
-    if o.objFieldNames[i] == name { ix = i }
-    i = i + 1
-  }
-  if ix < 0 { return t }
-  const f0 = o.objFieldTypes[ix]
-  const f1 = if s >= 0 { elabFnSetTyMint(f0, ms) } else { untaggedCopy(f0) }
-  if f1 == f0 { return t }
-  const key = keyNN("R", t, f1)
+  const ix = strListIndexOf(o.objFieldNames, name)
+  if ix < 0 || o.objFieldTypes[ix] == v1 { return t }
+  const key = keyNN("R", t, v1)
   const got = recordMintMemo[key] ?? -1
   if got >= 0 { return got }
   const ns: string[] = []
@@ -4763,7 +5011,7 @@ function containerWithSlot(t: i32, name: string, s: i32, ms: i32[]): i32 {
   let j = 0
   while j < o.objFieldNames.length {
     ns.push(o.objFieldNames[j])
-    ts.push(if j == ix { f1 } else { o.objFieldTypes[j] })
+    ts.push(if j == ix { v1 } else { o.objFieldTypes[j] })
     j = j + 1
   }
   const g: Ty = {
@@ -4795,37 +5043,53 @@ function stampMove(n: i32, fx: i32, nm: string, s: i32, ms: i32[]): i32 {
   return st
 }
 
-// Whether every list container of `recN` (node, frame pairs, slot names `nm`) holds its element at
-// one type.
-function elemSlotsAgree(recN: i32[], nm: string[]): boolean {
-  let et = -1
-  let i = 0
-  while i < recN.length {
-    if nm[i / 2] == ELEM_SLOT {
-      const t = slotTyOf(nodeTyIn(recN[i], recN[i + 1]), ELEM_SLOT)
-      if et >= 0 && t != et { return false }
-      if et < 0 { et = t }
-    }
-    i = i + 2
-  }
-  return true
-}
-
-// Whether container type `t` is open past its slot `nm` when the slot holds set `s`: a list open
-// only at its element holds a tagged set's ids whatever closes it (`tyClosedGivenTags`); a record
-// stays open, since its readers take an open record past to the closure storage it types.
+// Whether container type `t` is open past its slot path `nm` when the slot holds set `s`: a list,
+// or a list of lists, open only at its element holds a tagged set's ids whatever closes it
+// (`tyClosedGivenTags`); a record stays open, since its readers take an open record past to the
+// closure storage it types.
 function openApartFromSlot(t: i32, nm: string, s: i32): boolean {
   if !irTyOpen(t) { return false }
+  if s < 0 { return true }
+  for step in slotSteps(nm) {
+    if step != ELEM_SLOT { return true }
+  }
   const o = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-  return !(s >= 0 && o is TyArray && nm == ELEM_SLOT)
+  return !(o is TyArray)
 }
 
 // The slot name a list's element place takes among a container's slot names.
 const ELEM_SLOT = "[]"
+// The separator of a slot path's names, outermost first; no field name holds it.
+const SLOT_SEP = "/"
+// The most slots a path crosses; a longer one is a recursive container, held.
+const MAX_SLOT_DEPTH = 16
 
-// The type container type `t` holds in slot `nm` (a record's field, or a list's `ELEM_SLOT`), or
+// The type container type `t` holds at slot path `nm` (records' fields and lists' `ELEM_SLOT`s), or
 // -1 when it has no such slot.
 function slotTyOf(t: i32, nm: string): i32 {
+  let cur = t
+  for step in slotSteps(nm) {
+    cur = slotTyOfOne(cur, step)
+    if cur < 0 { return -1 }
+  }
+  return cur
+}
+
+// The slot names of path `nm`, outermost first.
+function slotSteps(nm: string): string[] {
+  const out: string[] = []
+  let rest = nm
+  let cut = rest.indexOf(SLOT_SEP)
+  while cut >= 0 {
+    out.push(rest.slice(0, cut))
+    rest = rest.slice(cut + SLOT_SEP.length, rest.length)
+    cut = rest.indexOf(SLOT_SEP)
+  }
+  out.push(rest)
+  return out
+}
+
+function slotTyOfOne(t: i32, nm: string): i32 {
   const o = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
   if o is TyArray { return if nm == ELEM_SLOT { tyElemOf(o) } else { -1 } }
   if !(o is TyObj) { return -1 }
@@ -4877,8 +5141,35 @@ function unnamedPlace(ps: i32[]): boolean {
   return false
 }
 
-// The function type the decided-parameter table records for parameter place `q` of keyed unit `u`
-// (`fnrepParamSet`, by its wasm slot), or -1 where the builder does not read the table there: a
+// Whether parameter place `q` of unit `u` is declared by a parameter its unit's frame gives no type.
+function paramUntyped(u: i32, q: i32): boolean {
+  const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
+  const fd = if fx >= 0 { nodeAt(fx) } else { null }
+  const i = (placeParSlot[q] ?? -1) - envSlotShift(fx)
+  if !(fd is FuncDecl) || i < 0 || i >= fd.fnParams.length { return false }
+  return nodeTyIn(fd.fnParams[i], fx) < 0
+}
+
+// Whether parameter node `pn` is one of a parameter place of `ps` the decided-parameter table types.
+function paramTabled(ps: i32[], pn: i32): boolean {
+  for q in ps {
+    if placeKind[q] != "p" { continue }
+    const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
+    const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
+    const fd = if fx >= 0 { nodeAt(fx) } else { null }
+    const i = (placeParSlot[q] ?? -1) - envSlotShift(fx)
+    if !(fd is FuncDecl) || i < 0 || i >= fd.fnParams.length { continue }
+    if idCanon(fd.fnParams[i]) == idCanon(pn)
+      && paramUntyped(u, q)
+      && keyedParTy(ps, u, q) >= 0 {
+      return true
+    }
+  }
+  return false
+}
+
+// The function type the decided-parameter table records for parameter place `q` of unit `u`, keyed
+// or leaving it untyped (`fnrepParamSet`, by its wasm slot), or -1 where the builder does not read the table there: a
 // capture, a bundle parameter, or a type that is not one function type. An open one is served: a
 // call through it at a signature a member's unit does not take is a trap stub (`armUnitAt`).
 function keyedParTy(ps: i32[], u: i32, q: i32): i32 {
@@ -4994,6 +5285,16 @@ function retypeNodes(ps: i32[]): i32[] {
           mine.push(ann)
           mine.push(mu)
         }
+        // A module cell's initializer literal is lowered as a constant cell, outside the walked
+        // units, so it is the cell's container too; a local's the walk joins already. A literal
+        // nested in it is another container no walked place names.
+        const ini = if nd is LetDecl && mu < 0 && !globalIsNonConst(m) { nd.letInit } else { -1 }
+        const inn = if ini >= 0 { nodeAt(ini) } else { null }
+        if inn is ArrayLit || inn is ObjLit {
+          if holdsLiteral(ini) { return [] }
+          mine.push(ini)
+          mine.push(mu)
+        }
         readsOf(mu, m, mine)
       }
       lvValueJoin(lvValueOf[m] ?? -1, mu, mine)
@@ -5002,6 +5303,17 @@ function retypeNodes(ps: i32[]): i32[] {
     }
   }
   return out
+}
+
+// Whether list or record literal `x` holds another literal as an element or field value.
+function holdsLiteral(x: i32): boolean {
+  for c in nodeChildren(x) {
+    const cn = nodeAt(c)
+    const v = unwrapParen(if cn is FieldInit { cn.fiValue } else { c })
+    const n = if v >= 0 { nodeAt(v) } else { null }
+    if n is ArrayLit || n is ObjLit { return true }
+  }
+  return false
 }
 
 // Pushes onto `out`, as node, unit pairs, the nodes carrying loop `lv`'s value (`lvValueOf`) and
@@ -6218,7 +6530,12 @@ function convRefuse(byClass: {[i32]: i32[]}, conv: {[i64]: boolean}) {
     const q = vcPlace[v]
     const r = if q >= 0 { find(q) } else { -1 }
     const fs = vcFnsig[v]
-    const own = vcKeyTy[v] >= 0
+    // A class the decision re-typed to ids dispatches each member directly, at its own signature.
+    const di = if r >= 0 { decRoot[r] ?? -1 } else { -1 }
+    const byTag = di >= 0
+      && (decWhy[r] ?? "") == "retyped"
+      && decKind[di] != "closure"
+    const own = vcKeyTy[v] >= 0 && !byTag
     if r >= 0 && fs >= 0 && (own || byClass.has(r) && !(listed[r] ?? false)) {
       for c in if own { allOf[r] ?? [] } else { byClass[r] ?? [] } {
         const ms = cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(crSlot[c])))

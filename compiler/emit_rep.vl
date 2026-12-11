@@ -166,7 +166,7 @@ import {
   fnTagTyIsTagged,
 } from "./check_elab_cap"
 import { recNarrowArmOf } from "./check_bind_adopt"
-import { tyClosedGivenTags } from "./check_fn_tag_facts"
+import { elabFnSetTy, tyClosedGivenTags } from "./check_fn_tag_facts"
 import {
   PrimName,
   T,
@@ -6279,6 +6279,101 @@ function descKindTy(k: VKind): i32 {
 export function repNodeOfTy(ty: i32): i32 {
   if ty < 0 || ty >= T.tys.length { return -1 }
   return repTreeOfTy(ty)
+}
+
+// How many times `repForgetSet` has run: a per-type memo over rep answers kept outside this module
+// is stale once it moves.
+export let repForgetGen = 0
+
+// Forgets the rep layer's per-type answers for each type carrying set `s`'s function type, whose
+// storage marking `s` tagged moves; no epoch names the mark. A node already built stays valid for
+// the types still mapped to it, so rep ids held in built IR keep their meaning.
+export function repForgetSet(s: i32) {
+  if s < 0 { return 0 }
+  repForgetGen = repForgetGen + 1
+  const memo: {[i32]: i32} = Map()
+  let i = 0
+  while i < rtByTy.length {
+    if rtByTy[i] >= 0 && tyCarriesSet(i, s, memo) { rtByTy[i] = -1 }
+    i = i + 1
+  }
+  i = 0
+  while i < rtNulByInner.length {
+    if rtNulByInner[i] >= 0 && tyCarriesSet(i, s, memo) { rtNulByInner[i] = -1 }
+    i = i + 1
+  }
+  rfForgetI32(hcCanonMemo, s, memo)
+  rfForgetI32(hcRowMemo, s, memo)
+  rfForgetI32(hcStoreMemo, s, memo)
+  rfForgetI32(hcElemMemo, s, memo)
+  rfForgetI32(hcMvMemo, s, memo)
+  rfForgetStr(repKeyMemo, s, memo)
+  rfForgetStr(repElemMemo, s, memo)
+  const gone: i32[] = []
+  for t, _d in rofMemo {
+    if tyCarriesSet(t, s, memo) { gone.push(t) }
+  }
+  for t in gone { rofMemo.delete(t) }
+  return 0
+}
+
+function rfForgetI32(m: i32[], s: i32, memo: {[i32]: i32}) {
+  let i = 0
+  while i < m.length {
+    if m[i] != -1 && tyCarriesSet(i, s, memo) { m[i] = -1 }
+    i = i + 1
+  }
+  return 0
+}
+
+function rfForgetStr(m: string[], s: i32, memo: {[i32]: i32}) {
+  let i = 0
+  while i < m.length {
+    if m[i] != "" && tyCarriesSet(i, s, memo) { m[i] = "" }
+    i = i + 1
+  }
+  return 0
+}
+
+// Whether type `t` holds set `s`'s function type anywhere in it; `memo` is 1 no, 2 yes, 3 walking.
+export function tyCarriesSet(t: i32, s: i32, memo: {[i32]: i32}): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  const m = memo[t] ?? 0
+  if m != 0 { return m == 2 }
+  memo[t] = 3
+  const o = tyAt(t)
+  let r = false
+  match o {
+    TyFunc => {
+      r = (elabFnSetTy[t] ?? -1) == s
+      for pt in o.fnParamTypes {
+        if tyCarriesSet(pt, s, memo) { r = true }
+      }
+      if tyCarriesSet(o.fnRet, s, memo) { r = true }
+    }
+    TyObj => {
+      for ft in o.objFieldTypes {
+        if tyCarriesSet(ft, s, memo) { r = true }
+      }
+    }
+    TyArray => {
+      r = tyCarriesSet(tyElemOf(o), s, memo)
+    }
+    TyNullable => {
+      r = tyCarriesSet(o.nInner, s, memo)
+    }
+    TyMap => {
+      r = tyCarriesSet(tyValOf(o), s, memo)
+    }
+    TyUnion => {
+      for um in o.uMembers {
+        if tyCarriesSet(um, s, memo) { r = true }
+      }
+    }
+    TyPrim | TyNeg | TyVar | TyLit | TyErr => {}
+  }
+  memo[t] = if r { 2 } else { 1 }
+  return r
 }
 
 // The `null` unit's rep: the one value of a type that is only `null`, the bottom ref.
