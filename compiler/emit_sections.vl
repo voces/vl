@@ -1049,7 +1049,13 @@ import {
   userGlobalIdx,
   wasmEmitStateReset,
 } from "./wasmEmit"
-import { i32ListHas, strListHas } from "./listutil"
+import {
+  i32ColsPack,
+  i32ColsUnpack,
+  i32ListHas,
+  i32PairsMap,
+  strListHas,
+} from "./listutil"
 import { ulebWidth } from "./wasm_names"
 import { memoCompileReset, memoPassAdvance } from "./memo"
 import { MAP_KEY_F64, MAP_KEY_I64, MAP_KEY_STR } from "./check_ty_rep"
@@ -1404,7 +1410,7 @@ export type LocalFrame = {
   lfUnionSink: boolean,
   lfUnionLetSink: boolean,
   lfIsRef: VKind[],
-  // The frame's `i32` columns and its slots by declaration, flat (`localFramePack`).
+  // The frame's `i32` columns, then its slots' declarations and slots (`i32ColsPack`).
   lfCols: i32[],
   lfDeclSlotByNode: {[i32]: i32} | null,
   lfRows: LazyRows | null,
@@ -1426,76 +1432,38 @@ export function localFrameTake(
     lfUnionSink: pr.fpUnionSink,
     lfUnionLetSink: pr.fpUnionLetSink,
     lfIsRef: localIsRef,
-    lfCols: localFramePack(),
+    lfCols: i32ColsPack(
+      [
+        localStructIdx,
+        localLoopVar,
+        localLoopIter,
+        localPairIter,
+        localDeclIx,
+        localUnset,
+        localByNode,
+        localSlotOfDecl.keys(),
+        localSlotOfDecl.values(),
+      ],
+    ),
     lfDeclSlotByNode: if declSlotByNode.length > 0 { declSlotByNode } else { null },
     lfRows: if kept { fbLazyRowsTake() } else { null },
   }
   return f
 }
 
-// The current frame's `i32` columns in `localFramePut`'s order, each as its length then its rows,
-// then its slots by declaration as their count then each declaration and its slot: one array
-// for a frame the prebuild keeps until its claim, in place of eight small tables.
-function localFramePack(): i32[] {
-  const cs = [
-    localStructIdx,
-    localLoopVar,
-    localLoopIter,
-    localPairIter,
-    localDeclIx,
-    localUnset,
-    localByNode,
-  ]
-  const ks = localSlotOfDecl.keys()
-  let n = 1 + 2 * ks.length
-  for c in cs { n = n + 1 + c.length }
-  const out: i32[] = __array_new__(n, 0)
-  let at = 0
-  for c in cs {
-    out[at] = c.length
-    __array_copy__(out, at + 1, c, 0, c.length)
-    at = at + 1 + c.length
-  }
-  out[at] = ks.length
-  for j in 0 until ks.length {
-    out[at + 1 + 2 * j] = ks[j]
-    out[at + 2 + 2 * j] = localSlotOfDecl[ks[j]] ?? -1
-  }
-  return out
-}
-
-// The column `localFramePack` wrote at `at` in `cols`, as a table of its own.
-function localFrameCol(cols: i32[], at: i32): i32[] {
-  const n = cols[at]
-  const out: i32[] = __array_new__(n, 0)
-  __array_copy__(out, 0, cols, at + 1, n)
-  return out
-}
-
 // Reinstalls registry `f` as a fresh frame, as `buildLocals` leaves one: the scope stack empty.
 function localFramePut(f: LocalFrame) {
   localFrameNote()
   localIsRef = f.lfIsRef
-  const cols = f.lfCols
-  localStructIdx = localFrameCol(cols, 0)
-  let at = 1 + localStructIdx.length
-  localLoopVar = localFrameCol(cols, at)
-  at = at + 1 + localLoopVar.length
-  localLoopIter = localFrameCol(cols, at)
-  at = at + 1 + localLoopIter.length
-  localPairIter = localFrameCol(cols, at)
-  at = at + 1 + localPairIter.length
-  localDeclIx = localFrameCol(cols, at)
-  at = at + 1 + localDeclIx.length
-  localUnset = localFrameCol(cols, at)
-  at = at + 1 + localUnset.length
-  localByNode = localFrameCol(cols, at)
-  at = at + 1 + localByNode.length
-  const slots: {[i32]: i32} = Map()
-  for j in 0 until cols[at] {
-    slots[cols[at + 1 + 2 * j]] = cols[at + 2 + 2 * j]
-  }
-  localSlotOfDecl = slots
+  const cs = i32ColsUnpack(f.lfCols)
+  localStructIdx = cs[0]
+  localLoopVar = cs[1]
+  localLoopIter = cs[2]
+  localPairIter = cs[3]
+  localDeclIx = cs[4]
+  localUnset = cs[5]
+  localByNode = cs[6]
+  localSlotOfDecl = i32PairsMap(cs[7], cs[8])
   declSlotByNode = f.lfDeclSlotByNode ?? Map()
   scopeNames = []
   scopeSlots = []
