@@ -126,8 +126,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     is a place; a field, element or map value is a slot of its container's class at any depth; a
     `for` variable is its iterable's element slot; a built-in's result is placed by its declared
     signature. A declared function's container result is a new place seeded with its checked type
-    under the binding: the check's type holds every member any alias of it holds, so the seed
-    over-approximates it. A nested function's or lambda's instance is composed under the instance
+    under the binding, where every function slot of that type names a set: the check's type holds
+    every member any alias of it holds, so the seed over-approximates it; one naming none is lost. A nested function's or lambda's instance is composed under the instance
     of its encloser in whose body the call is composed, its binding extending that instance's, and
     its join starts from that instance's, so a binding it captures holds what the encloser's join
     holds; where no such instance is in hand, it starts from the module scope's join. Every
