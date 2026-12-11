@@ -10,6 +10,8 @@ element or record view, per-site union-arm view), never a copy.
 ## Prevents by construction
 
 A delivery that copies a stored value and loses a later write through the original name.
+A function-holding container is not this page's: its element places are one
+[`fnrep`](../fnrep/README.md) class, so its delivery is the identity and a call converts per member.
 
 ## Interface
 
