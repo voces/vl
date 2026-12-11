@@ -214,9 +214,7 @@ define an instance.
   than the meet, because a derived node has no declaration a storage entry can key; `$E` borrows
   its declaration's type-parameter slot at the parameter's index, sound because a
   storage-parametric declaration declares no type parameters. Any other declaration a storage
-  entry keys (a union-annotated parameter's `$rep.<i>`, a `let`'s function set, an un-annotated
-  `let` of a join the checker keeps apart (`tpIfJoinAt`) or a copy of one, at the box the instance
-  holds it in) is the template's variable for its own type: a read of it is the meet of that
+  entry keys (a union-annotated parameter's `$rep.<i>`, a `let`'s function set) is the template's variable for its own type: a read of it is the meet of that
   binding and the read's narrowing. A storage entry binds a parameter of its own key's
   declaration: a child key inherits its encloser's variable bindings but not its storage entries,
   which a read finds on the key's chain at the owning key (`compiler/emit_elab.vl:elabRepBindAt`).
@@ -1100,12 +1098,12 @@ instance's (legacy below); its open work list is
   Removed when they read template types under the key's binding, as the build does.
   A literal's width is the template's under substitution, a derived hole (`HD_LITW`) or its default ([`hole-infer`](../hole-infer/README.md) names the positions); the
   record is the template's term at the key for every node whose template holds it (a literal,
-  and the list, record or join holding one; `compiler/inst_lit_width.vl:elabLitWidthBank`), where it
-  closes and a literal's value fits it. Two places keep the re-check's width: a part of a value
-  leaf of a join the checker keeps apart (`tpIfJoinAt`), whose arms each instance records at its
-  own types, removed by L2 S5's one join rule; and a literal argument of a call through a value
+  and the list, record or join holding one), and for a join the template keeps apart (a
+  join-marked type; `compiler/inst_lit_width.vl:elabLitWidthBank`), where it closes and a literal's
+  value fits it. One place keeps the re-check's width: a literal argument of a call through a value
   (a set, a field, an element), which names no declaration whose instance it reaches, where the
-  template's width is one member's parameter's.
+  template's width is one member's parameter's. The re-check's own join must equal the template's
+  substituted; nothing checks it until I3.
   On the branch the record still types a node whose template type is a hole derived from a
   call's result that `compiler/inst_ret_credits.vl:elabReturnCredits` does not credit
   (`compiler/emit_elab.vl:elabRetHoleRecGate`, through `elabRecordDecides`): a hole function a

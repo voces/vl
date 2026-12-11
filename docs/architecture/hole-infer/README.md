@@ -70,10 +70,20 @@ of its holes.
    an implicit type parameter of that lambda, apart from a closed type at the top and from a
    distinct hole at the top and under a list or record constructor
    (`compiler/check_type_shape.vl:tyParamsPart`); outside an arm join (a record's field join, a
-   return set) a join of only a lambda's own holes is kept apart too (`tpOpenJoin`). Not yet: at a
-   brand and its base, a record field or a closure result the return set joins still reads as the
-   first binding at the pin, which emit then refuses; and a hole beside a closed type under a
-   constructor, whose kept-apart union emit does not yet lower for a declared function either. Two reads through the two sides of one `is` test are the guard
+   return set) a join of only a lambda's own holes is kept apart too (`tpOpenJoin`). In every join
+   form (`if`, `match`, `??`, a return set) a declared parameter or a parameter's hole under a
+   constructor is apart from a concrete type and from a term derived beside it
+   (`compiler/check_type_shape.vl:tyParamsPart`): `T[]` beside `string[]` is `T[] | string[]`, which
+   each pin's substitution re-joins. A number in a list or record literal arm takes its width where
+   another arm's part holds a parameter (`compiler/check_value_join.vl:valueJoinArmTys`): a list
+   element literal `HD_LITW` rule `dst`, a typed list element rule `conv` (the part at the pin where
+   T2.6 converts it, else its own type), a record field the field's join; so `[t]` beside `[1]` is
+   `T[] | W[]`, one `f64[]` at `T := f64` and `string[] | i32[]` at `T := string`, as the concrete
+   joins are. An instance records such a join at the template's term
+   (`compiler/inst_lit_width.vl:elabLitWidthBank`), and a read over a union of lists one of whose
+   elements is such a term is typed and lowered per arm (`compiler/check_list_union.vl:luReadsPerArm`).
+   Not yet: at a brand and its base, a record field or a closure result the return set joins still
+   reads as the first binding at the pin, which emit then refuses. Two reads through the two sides of one `is` test are the guard
    view's (`readsOneTest`).
    The field demand of a read off a record `is` remainder goes to the hole the remainder narrows,
    so the call's argument check sees it member by member. A record `is` on a bare hole narrows it
@@ -329,6 +339,14 @@ still answer part of a hole's type.
   a join of literals, which keep the literal's default member; removed by L2 S5's one join rule.
 - Legacy: an instance's re-check solves what the template left open again at its own bindings;
   removed by INST I3.
+- In a lambda's body no key binds a literal's width beside its encloser's parameter (D3358), so
+  such a literal is delivered at the parameter's part (`compiler/check_value_join.vl:freshLitAt`),
+  the template's collapse; removed when a lambda's instance keys its body.
+- The return set keeps its members and their freshness in a table keyed by the union's type index
+  (`compiler/check_side_rows.vl:noteRetJoin`), which an arm join minting the same union reads too;
+  removed when the return set joins through `valueJoinArmTys`, whose members carry their freshness.
+- A per-arm read over a union of lists whose receiver is not a place (`[f(x)][0][0]`) has no
+  lowering at the instance and is an emit refusal.
 - A derived hole's answer at a pin (`compiler/check_relate_core.vl:substHoleTyReal`) restates the
   checker's rule per derivation kind. `HD_GNOT`, `HD_GIS` and `HD_HWR` read the checker's
   predicates (`elseFaceEmpty`, `isThenFaceTy`, `tyIsMapCellRecv`) and a coverage fact recorded at

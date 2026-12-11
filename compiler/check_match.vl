@@ -52,7 +52,7 @@ import { shapeArmEnter, shapeArmLeave } from "./check_shape_tpl"
 import { shapePatNote, shapePatWord } from "./check_shape_record"
 import { cstrOwnerTop, noteArgCstr, noteBinCstrAt } from "./check_cstr_rows"
 import { mkUnionTy } from "./check_union_mint"
-import { curFnDeclIx, inferQuiet, tpEnvNames } from "./check_cursor"
+import { curFnDeclIx, inferQuiet } from "./check_cursor"
 import {
   elabCapLive,
   elabCapTy,
@@ -137,11 +137,7 @@ import { declareDecl } from "./check_scopes"
 import { armLit } from "./check_nj_join"
 import { valueJoinArmTys } from "./check_value_join"
 import { oerArmTail } from "./check_asg_rows"
-import {
-  checkMatchBindNames,
-  noteInferredSeed,
-  refuseNestedExitFirst,
-} from "./check_node_rules"
+import { checkMatchBindNames, refuseNestedExitFirst } from "./check_node_rules"
 import { nodeTyIx, nodeTyRecord, nodeTySet } from "./check_node_tys"
 import { litArmJoinHole, numLitAdoptDst } from "./check_num_adopt"
 import { matchPatIntNumOf } from "./check_num_lits"
@@ -346,7 +342,6 @@ function checkMatchIntArms(
   // A pattern that is not an integer literal covers nothing — report it at the pattern and
   // suppress the missing-`_` report below, which would mis-blame coverage for it.
   let sawBadPat = false
-  const matchArmTys: i32[] = []
   const mValArms: i32[] = []
   const mValTys: i32[] = []
   const join = matchJoinBegin(ix)
@@ -435,10 +430,10 @@ function checkMatchIntArms(
     }
     const armTy = matchArmBodyTy(body, restNm, restTy, restEnt)
     if restNm.length > 0 { popScope() }
-    matchArmJoinStep(ix, body, armTy, join, matchArmTys, mValArms, mValTys)
+    matchArmJoinStep(ix, body, armTy, join, mValArms, mValTys)
     ai = ai + 1
   }
-  const matchTy = matchTypeJoinEnd(ix, join, matchArmTys, mValArms, mValTys)
+  const matchTy = matchTypeJoinEnd(ix, join, mValArms, mValTys)
   // Exhaustiveness over a bare integer is the wildcard, and it is required — it has no closed
   // member set, so there is no arm list that could stand in for one. A literal set has one.
   if !hasWild && !sawBadPat {
@@ -466,7 +461,6 @@ function checkMatchStrArms(n: MatchExpr, ix: i32) {
   let hasWild = false
   let wildArm = -1
   let sawBadPat = false
-  const matchArmTys: i32[] = []
   const mValArms: i32[] = []
   const mValTys: i32[] = []
   const join = matchJoinBegin(ix)
@@ -508,10 +502,10 @@ function checkMatchStrArms(n: MatchExpr, ix: i32) {
     matchWildLastAt(n, ai, wildArm)
     const body = n.matchBodies[ai]
     const armTy = matchArmBodyTy(body, [], [], [])
-    matchArmJoinStep(ix, body, armTy, join, matchArmTys, mValArms, mValTys)
+    matchArmJoinStep(ix, body, armTy, join, mValArms, mValTys)
     ai = ai + 1
   }
-  const matchTy = matchTypeJoinEnd(ix, join, matchArmTys, mValArms, mValTys)
+  const matchTy = matchTypeJoinEnd(ix, join, mValArms, mValTys)
   if !hasWild && !sawBadPat {
     tErr("non-exhaustive match — a string `match` needs a `_` arm", ix)
   }
@@ -585,14 +579,12 @@ function matchArmJoinStep(
   body: i32,
   armTy: i32,
   j: MatchArmJoin,
-  matchArmTys: i32[],
   mValArms: i32[],
   mValTys: i32[],
 ) {
   if matchArmExits(ix, body, armTy) { return }
   const bodyLit = armLit(armTy, body)
   j.ty = joinArmLit(j.ty, j.lit, f32ArmPlainTy(body, armTy), bodyLit)
-  if tpEnvNames.length > 0 { matchArmTys.push(f32ArmPlainTy(body, armTy)) }
   mValArms.push(body)
   mValTys.push(f32ArmPlainTy(body, armTy))
   j.valAcc = matchArmTally(ix, body, armTy, j.valAcc, j.lit, bodyLit)
@@ -633,7 +625,6 @@ function checkMatchTypeArms(n: MatchExpr, ix: i32, st: i32, uMems: i32[]) {
   const accNames: i32[] = []
   const accTys: i32[] = []
   const armAcc = matchElseArmAcc(n, elseArm, valMem, accNames, accTys)
-  const matchArmTys: i32[] = []
   const mValArms: i32[] = []
   const mValTys: i32[] = []
   const join = matchArmsJoin(
@@ -645,11 +636,10 @@ function checkMatchTypeArms(n: MatchExpr, ix: i32, st: i32, uMems: i32[]) {
     armAcc,
     accNames,
     accTys,
-    matchArmTys,
     mValArms,
     mValTys,
   )
-  const matchTy = matchTypeJoinEnd(ix, join, matchArmTys, mValArms, mValTys)
+  const matchTy = matchTypeJoinEnd(ix, join, mValArms, mValTys)
   // Exhaustiveness: `_` is allowed but never required — a match naming every member is
   // complete without one. Missing members render from the arena types, not a re-split spelling.
   if !hasWild && !scan.sawBadPat { matchTypeExhaustive(ix, uMems, covered) }
@@ -732,7 +722,6 @@ function matchArmsJoin(
   armAcc: i32[],
   accNames: i32[],
   accTys: i32[],
-  matchArmTys: i32[],
   mValArms: i32[],
   mValTys: i32[],
 ): MatchArmJoin {
@@ -764,7 +753,7 @@ function matchArmsJoin(
     }
     const armTy = matchArmScopedBodyTy(n, bi, nmz, tyz)
     const body = n.matchBodies[bi]
-    matchArmJoinStep(ix, body, armTy, join, matchArmTys, mValArms, mValTys)
+    matchArmJoinStep(ix, body, armTy, join, mValArms, mValTys)
     bi = bi + 1
   }
   return join
@@ -818,7 +807,6 @@ function matchLitJoinHole(ix: i32, arms: i32[], tys: i32[]): i32 {
 function matchTypeJoinEnd(
   ix: i32,
   join: MatchArmJoin,
-  matchArmTys: i32[],
   mValArms: i32[],
   mValTys: i32[],
 ): i32 {
@@ -1298,7 +1286,6 @@ export function shapeMatchJoinRelease(ix: i32) {
 // A type match (functions.md T9.11): its subject is a type, so each arm is checked as written,
 // the owner of its obligations (`shapeArmEnter`), and joined as any match's arms are.
 function checkShapeMatchArms(n: MatchExpr, ix: i32): i32 {
-  const matchArmTys: i32[] = []
   const mValArms: i32[] = []
   const mValTys: i32[] = []
   const join = matchJoinBegin(ix)
@@ -1314,10 +1301,10 @@ function checkShapeMatchArms(n: MatchExpr, ix: i32): i32 {
     const arm = shapeArmEnter(ix, body)
     const armTy = matchArmBodyTy(body, [], [], [])
     shapeArmLeave(arm)
-    matchArmJoinStep(ix, body, armTy, join, matchArmTys, mValArms, mValTys)
+    matchArmJoinStep(ix, body, armTy, join, mValArms, mValTys)
     ai = ai + 1
   }
-  return matchTypeJoinEnd(ix, join, matchArmTys, mValArms, mValTys)
+  return matchTypeJoinEnd(ix, join, mValArms, mValTys)
 }
 
 // Applies an arm's narrowing of `places` to `tys`, and answers what each held before it: the
@@ -1706,7 +1693,6 @@ function checkMatchLitUnionArms(
   // A pattern that is neither a member string literal nor the `_` wildcard covers nothing —
   // report it at the pattern and suppress the exhaustiveness error below (don't cascade).
   let sawBadPat = false
-  const matchArmTys: i32[] = []
   const mValArms: i32[] = []
   const mValTys: i32[] = []
   const join = matchJoinBegin(ix)
@@ -1808,10 +1794,10 @@ function checkMatchLitUnionArms(
     }
     const armTy = matchArmBodyTy(body, restNm, restTy, restEnt)
     if restNm.length > 0 { popScope() }
-    matchArmJoinStep(ix, body, armTy, join, matchArmTys, mValArms, mValTys)
+    matchArmJoinStep(ix, body, armTy, join, mValArms, mValTys)
     ai = ai + 1
   }
-  const matchTy = matchTypeJoinEnd(ix, join, matchArmTys, mValArms, mValTys)
+  const matchTy = matchTypeJoinEnd(ix, join, mValArms, mValTys)
   // Exhaustiveness: every member covered, or a wildcard. Skipped after an invalid pattern —
   // that arm covers nothing, so a missing-member report would mis-blame what the pattern already explained.
   if !hasWild && !sawBadPat {
