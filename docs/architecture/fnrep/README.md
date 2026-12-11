@@ -66,8 +66,7 @@ lowered:
    walk saw. A creation's id leaf is read by a different walk, along clones rather than by root
    source: the node, then each source it copies (`nodeSrcOf`, a mono clone's lambda template),
    stopping at the first creation the decision walked. A declared function read where its class is
-   decided at a tag is that id (`compiler/wasmEmit.vl:fnTagLeafEmitted`, through
-   `compiler/check_elab_cap.vl:fnTagLeafDecided`).
+   decided at a tag is that id (`compiler/check_elab_cap.vl:fnTagLeafId`).
 
 **Shared sets.** A class whose set a place outside it and its containers carries is held
 (`held-shared-set`), since marking the set tagged moves every type carrying it. A place of a
@@ -93,7 +92,9 @@ signature's (`compiler/ir_build.vl:buildThunk`; a converting thunk the IR does n
 internal error, never legacy's tail call), which takes the address of each member it makes a
 closure of (`thunkConvertedMembers`, read by `compiler/emit_sections.vl:collectCloThunks`), and the
 call's value is converted to its own
-class's storage where the builder lets it (`irBLetTempTy`).
+class's storage where the builder lets it (`irBLetTempTy`). One producer owns each key's result
+conversion: the table thunk at the unit's own key, the conversion entry at any other key
+(`compiler/ir_build.vl:buildConvThunk`, [`member-at-signature`](../proposals/member-at-signature.md)).
 
 Functions stored in one place need not return one type: a call through the place dispatches on the
 member, and its result is the join of theirs; requiring one result type would be a guard for a
@@ -290,14 +291,18 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/inst_set_sigs.vl:instSetSigsAtArg`); removed by FNREP R3-3b, when the late decision
   reads place-sig's check-time classes, whose call moves a result into the call's value.
 - Legacy: the decision after the elaboration retries each set an instance's mint fact names
-  (`viaMint` in `compiler/check_fn_tag.vl:fnTagDecide`); removed by FNREP R3-4.
+  (`viaMint` in `compiler/check_fn_tag.vl:fnTagDecide`); removed once storage leaves the type
+  (FNREP R4-4, R4-5): a hole function's set the check tagged puts its set type into the
+  elaboration's re-check of an instance, where two calls handing two such sets bind one member's
+  hole at both, so the second call keys no instance.
+- A one-member set called at two signatures through a holder that is not a parameter
+  (`const g = id(k)`) is not owned by the composed facts (`compiler/check_fn_tag.vl:ftComposedOwns`
+  asks two members or a parameter) and is decided after the elaboration; removed by FNREP R3-4,
+  when such a set's arms key their instances and its results take the dispatch's storage.
 - A set the composition cannot follow (a lost member, an argument with a pending part, a callee
   the binding types at no set, a member result its arguments leave open, a hole function handed as
   an argument, which each member instances apart) is left open and decided after the elaboration;
   removed by FNREP R3-4 and R3-5, which compose every late tag and delete that decision.
-- Legacy: a set handed to a parameter that the composed facts do not own is asked again as the
-  check's retry with no call facts (`compiler/check_fn_tag.vl:ftTry`), a co-decider no verifier
-  holds to facts, open sets included; removed by FNREP R3-4.
 - A set the composed retry refused on any other test (a member unseen at the arms, a hand-back, a
   literal handed to a hole parameter, a parameter taking no composed set, a multi-signature value
   site), or because the facts do not reach a call's callee, may be tagged by the decision after the
@@ -341,15 +346,19 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: the decision is written back through the tag channels so the tag query agrees
   (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4-5.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4-5.
-- A list of a function set delivered at a readonly list of a closed function type (a view) is a
-  converting copy at the check (`compiler/check_assignable.vl:fvaListSetCopy`, noted by
-  `compiler/check_fn_tag_facts.vl:fvaListViewNote`). The walk takes the copy as its source's place,
-  not as a call of its adapter (`compiler/ir_fnrep.vl:mapFilterMoves`), so the decision decides
-  both lists' element class at once. Where it holds both at one storage, the builder elides the
-  copy and the view shares the source's storage (`compiler/ir_build.vl:viewSource`). A class it
-  holds keeps the copy, so a later write to the source is not seen through that view. Owed by
-  FNREP R2's remaining hold steps (R2d's adapters, and the iteration, map-value and record-field
-  holds): the copy goes once no view's class is held.
+- A list of a function set delivered at a readonly list of a closed function type (a view), or
+  spread into a list of one, is a converting copy at the check
+  (`compiler/check_assignable.vl:fvaListSetCopy`, noted by
+  `compiler/check_fn_tag_facts.vl:fvaListDecidedNote`). The walk takes the copy as its source's
+  place, not as a call of its adapter (`compiler/ir_fnrep.vl:mapFilterMoves`), so the decision
+  decides both lists' element class at once; a container node with no type of its own (a spread
+  run's synthesized literal) is built at its holder's type (`compiler/wasmEmit.vl:spreadRunLit`)
+  and is not re-typed itself. Where the decision holds
+  both at one storage, the builder elides the copy (`compiler/ir_build.vl:copySource`): a view
+  shares the source's storage, and a spread pushes the source's elements. A class it holds keeps
+  the copy, so a later write to the source is not seen through that view. Any hold on the class
+  keeps the copy and its adapter; owed by FNREP R2's remaining hold steps: the copy goes once no
+  such class is held.
 - Legacy: marking a set tagged forgets the rep layer's answers for every type carrying it by a hand
   list (`compiler/emit_rep.vl:repForgetSet`). No emit epoch names the mark: a bump of
   `tyEmitEpoch` rebuilds the rep tree, whose ids the built IR holds. Removed by FNREP R4-5 with
@@ -456,14 +465,21 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   loop's conversion.
 - A class holding a maker's result and a lambda the maker makes is held (`held-result-maker`): no
   leaf is read per instance for a member made in an instance body. Removed by FNREP R3-3b.
-- Legacy: mono builds a maker's instances at its result before the decision (the `fnTagRet`
-  channel: `fnTagRetMark`, and `fnTagRetIsTagged`'s readers in `compiler/emit_mono.vl`,
-  `compiler/check_elab_cap.vl:elabMakerOpen` and `compiler/emit_classify.vl:fnReturnsClosure`), and
-  `compiler/wasmEmit.vl:fnTagLeafEmitted` withholds the id from a read such an instance returns
-  (`monoTokenReturnedFe`) unless the decision decided its class. "Decided" is read as a leaf at a
-  creation the decision walked (`fnTagLeafDecided`), which a held class's restored leaf also is.
-  Removed by FNREP R4-1b's channel half, which removes that withholding with it, and R4-5, which
-  keys the leaf by unit.
+- The check's Tag decision takes a set a maker's value converts at a closed result as a
+  candidate (`compiler/check_fn_tag.vl:fnTagDecide` reading `fnTagConvSets`), as a call through
+  it is: the IR cannot build an unfixed generic member's read before the decision, so FNREP's
+  walk never sees that class. Removed by FNREP R4-5, when the builder reads such a member as an id
+  the decision decides.
+- A maker that does not return only declared functions named directly (one returning a lambda,
+  an alias, a relay or a call) keeps its twin at each closed result it is read or called at
+  (`compiler/emit_mono.vl:monoMakerTwin`, behind the check's maker row,
+  `compiler/check_elab_cap.vl:elabMakerRowNote`). FNREP R3-3b removes it for a lambda; the
+  rest have no step yet.
+- A maker's call delivered at a closed result banks a wide row per result
+  (`compiler/check_assignable.vl`'s maker-call and relay loops), so the call is built at a twin of
+  the maker even where the maker returns declared functions only, and a value read of the maker
+  at that result takes that twin, not the conversion. Removed by FNREP R4-1b's call half, which
+  deletes the twin; R4 does not close while it remains.
 - The table's thunks are collected before any thunk body is built, so a converting thunk's
   members are taken from `compiler/ir_build.vl:thunkConvertedMembers`, which `buildThunk` decides
   from, not from the marks its lowering makes (`thunkMembersTaken`). A conversion thunk

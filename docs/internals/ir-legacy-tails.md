@@ -363,7 +363,7 @@ Reached through a listed writer rather than imported, and named by a lane:
   `emptyFitArmsPlain`, `emptyFitArmsPlanOf`, `emptyFitPlanOf`, `envCacheSlotOfFe`, `eqOperandDecodes`,
   `eqRouteOf`, `exprPrePathPastCoerce`, `exprPrePathWhy`, `fieldNullOwnOf`, `fieldStoreArmOf`,
   `fieldStoreNarrowedAt`, `fieldStoreStructAt`, `fieldStoreValueArmOf`, `fieldStoreVariantAt`,
-  `fieldTypedNullHas`, `fitRecvLegacy`, `fnCloFeOf`, `fnFallThroughPadOf`, `fnTagLeafEmitted`,
+  `fieldTypedNullHas`, `fitRecvLegacy`, `fnCloFeOf`, `fnFallThroughPadOf`,
   `fnValueArmOf`, `fnValueFeOf`, `forInCopiesOf`, `forInCopyCount`, `forInPlainWhy`, `forRangeArm`,
   `forRangeRolledBlock`, `forRangeStaticStep`, `forRangeTestOf`, `forRangeUnrollPlan`, `globalCtxNow`,
   `globalInitArmUnboxes`, `globalReadRecovers`, `guardEndsBlockWith`, `hoistCandRow`, `hoistRowMark`,

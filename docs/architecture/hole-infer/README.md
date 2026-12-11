@@ -123,7 +123,8 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
     by `compiler/check_relate_core.vl:substHoleTyReal`.
   - `compiler/check_hole_rows.vl:holeDemandTy`: a hole's demanded shape from its body's uses.
   - `compiler/check_calls.vl:unboundCallPinsOf`: the type parameters a call leaves open, its
-    arguments fixed, each `never` in the call's result (functions.md T9.6), at every named call.
+    arguments fixed, each `never` (or a row slot's record) in the call's result (functions.md T9.6)
+    and in a binding call's instance key, computed once per named call.
   - `compiler/check_inferred_return.vl:finishInferredReturn`: an un-annotated function's return.
   - `compiler/elab_stub.vl:elabStubArgsPrime`: the stub key of an argument of uncalled hole
     functions.
@@ -221,10 +222,6 @@ still answer part of a hole's type.
   `fnInferKey`; a UFCS call to a nested `self` function shadowing a top-level name is refused at
   emit meanwhile.
 - `HD_BINOP`'s arm re-mints its own operand in place, beside the shared rule (L2 S5).
-- A binding call's open type parameters are computed twice: `callFtyPinCstrs` keys the instance
-  with every unbound one at `never` (`withUnboundAsNever`), and `checkCallOnFuncTyGo` substitutes
-  those its arguments fix into the result after the call's own result chain. Removed by computing
-  the open set once before the solve and handing it to the result substitution and the key alike.
 - The arrow solve (`compiler/check_arrow_shapes.vl:arrowSiteOf`) reads a call's argument arrow at
   the template's shape, so a closure returned two calls deep has its parameter demands read at one
   shape for every binding; removed when the arrow solve reads the row moved under the binding

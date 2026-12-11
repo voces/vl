@@ -49,6 +49,7 @@ import {
   cwIxParent,
   cwPeelValue,
   ikGeneric,
+  ikOwnBindings,
   ikResultAlloc,
 } from "./check_write_scan"
 import { recLitOnlyDeclOf } from "./check_rec_fresh"
@@ -237,6 +238,7 @@ import {
   elabWideRowNote,
   fnLetIsWide,
   fnTagChoiceAt,
+  fnTagConvNote,
   fnTagEscapeNote,
   fnTagEtaAt,
   fnTagEtaBuiltNote,
@@ -727,7 +729,7 @@ import {
 import {
   fvaListCopyAt,
   fvaListCopyNote,
-  fvaListViewNote,
+  fvaListDecidedNote,
 } from "./check_fn_tag_facts"
 
 // Record call `ix` through the marked binding `decl`, which re-asked the constraints `used` owns,
@@ -2508,8 +2510,8 @@ function instAllocsOf(fn: i32, out: InstFresh): boolean {
   return true
 }
 
-// The nodes of `f`'s own frame in arena order: its parameters and body, a nested function's node
-// but nothing under it. The set `cwFrameOf` files under `f`, found without walking the arena.
+// The nodes of `f`'s allocation frame in arena order: its parameters and body, and those of each
+// nested function with no bindings of its own. `cwFrameOf` files scopes, not this set.
 function instFrameNodes(f: FuncDecl): i32[] {
   const out: i32[] = []
   for p in f.fnParams { instFrameCollect(p, out) }
@@ -2546,10 +2548,18 @@ function instSortedAsc(xs: i32[]): i32[] {
   return a
 }
 
+// A nested function joins its encloser's frame unless it has bindings of its own (`ikOwnBindings`):
+// its constraints are the encloser's, replayed under the encloser's call bindings, so each call of
+// the encloser copies its allocations; a keyed one's are its own key's.
 function instFrameCollect(ix: i32, out: i32[]) {
   if ix < 0 || ix >= P.nodes.length { return 0 }
   out.push(ix)
-  if nodeAt(ix) is FuncDecl { return 0 }
+  const n = nodeAt(ix)
+  if n is FuncDecl {
+    if ikOwnBindings(ix) { return 0 }
+    for p in n.fnParams { instFrameCollect(p, out) }
+    return instFrameCollect(n.fnBody, out)
+  }
   for k in nodeChildren(ix) { instFrameCollect(k, out) }
   return 0
 }
@@ -3499,7 +3509,6 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
         && dla.aRead == 1
         && fvaListSetCopy(srcExpr, srcTy, tyElemOf(dla))
       ) {
-        fvaListViewNote(srcExpr)
         return true
       }
       // A fresh list of records holding a set where the destination closes the function fields
@@ -6173,8 +6182,8 @@ export function eqAtomListCopy(site: i32, de: i32): boolean {
 
 // A list `site` of type `srcTy` whose elements are a function set, copied into slots of the closed
 // function type `de`: `site` becomes `site.map(($e): de => $e)`, whose return delivers each element
-// through its adapter, at the source's own position. False when it is no such copy. A view's copy
-// is elided where FNREP decides both lists at one storage (`fvaListViewNote`).
+// through its adapter, at the source's own position. False when it is no such copy. The copy is
+// elided where FNREP decides both lists at one storage (`fvaListDecidedNote`).
 export function fvaListSetCopy(site: i32, srcTy: i32, de: i32): boolean {
   if site < 0 || srcTy < 0 || de < 0 || inferQuiet || monoRecheckDepth > 0 {
     return false
@@ -6235,7 +6244,9 @@ export function fvaListSetCopy(site: i32, srcTy: i32, de: i32): boolean {
     body = luAt(addNode(fvaLambda(eps, ert, call, site, pos)), site)
   }
   const lam = luAt(addNode(fvaLambda(ps, rt, body, site, pos)), site)
-  return listSiteMapCopy(site, lam, pos)
+  if !listSiteMapCopy(site, lam, pos) { return false }
+  fvaListDecidedNote(site)
+  return true
 }
 
 // Whether `site` is an argument of a call to a storage-parametric declaration.
@@ -6698,6 +6709,21 @@ function fvaMakerRowAt(decl: i32, st: i32, d: TyFunc) {
     if pt < 0 || tyHasTyVar(pt) { return 0 }
   }
   const sr = sf.fnRet
+  // A maker returning declared functions is its one instance: each generic member is banked at
+  // the closed result, where the conversion entry reads the result's set.
+  const ms = fvaMakerDeclMembers(decl)
+  if ms.length > 0 {
+    if d.fnRet < 0 || d.fnRet >= T.tys.length || !(tyAt(d.fnRet) is TyFunc) {
+      return 0
+    }
+    const gs: i32[] = []
+    for m in ms {
+      const mn = nodeAt(m)
+      if mn is FuncDecl && mn.fnTyParams.length > 0 { gs.push(m) }
+      fvaValueRowAt(m, d.fnRet)
+    }
+    return fnTagConvNote(decl, d.fnRet, gs, fnTagSetOfTy(sr))
+  }
   if sr < 0 || sr >= T.tys.length || !tyHasTyVar(sr) || !(tyAt(sr) is TyFunc) {
     return 0
   }
@@ -6705,6 +6731,32 @@ function fvaMakerRowAt(decl: i32, st: i32, d: TyFunc) {
     return 0
   }
   return elabMakerRowNote(decl, d.fnRet)
+}
+
+// The declared functions named maker `decl` returns, at least one generic, where every returned
+// leaf reads one that is no maker itself; [] for any other maker (a lambda, or one returning a
+// lambda it makes, an alias or a call).
+export function fvaMakerDeclMembers(decl: i32): i32[] {
+  const none: i32[] = []
+  const fn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
+  if !(fn is FuncDecl) || fn.fnBody < 0 || fn.fnName == "" { return none }
+  const rv: i32[] = []
+  collectRetValues(fn.fnBody, rv)
+  const leaves: i32[] = []
+  for r in rv { tailValueLeaves(r, leaves) }
+  const out: i32[] = []
+  let generic = false
+  for x0 in leaves {
+    const x = parenPeelIx(x0)
+    const m = if x >= 0 && nodeAt(x) is Ident { identDeclOf(x) } else { -1 }
+    const mn = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
+    if !(mn is FuncDecl) || mn.fnName == "" || m == decl || fvaIsMaker(m) {
+      return none
+    }
+    if mn.fnTyParams.length > 0 { generic = true }
+    if !i32ListHas(out, m) { out.push(m) }
+  }
+  return if generic { out } else { none }
 }
 
 // Whether `decl` is a maker: a non-generic function whose result is an open function value, every
@@ -7860,7 +7912,6 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
     && fda.aRead == 1
     && fvaListSetCopy(srcExpr, srcTy, tyElemOf(fda))
   ) {
-    fvaListViewNote(srcExpr)
     return true
   }
   // A literal delivers each element or field at the destination's own type, one seam down.
