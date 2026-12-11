@@ -76,12 +76,12 @@ of its holes.
    beside `string[]` is `T[] | string[]`, which each pin's substitution re-joins. In an `if`, a
    `match`, a `??` and a list literal's elements, a number in a list or record literal arm takes
    its width where another arm's part at the same path, through a list element, a nullable or a
-   record field, is one parameter (`compiler/check_value_join.vl:valueJoinArmTys`): a literal list
+   record field, is one parameter (`compiler/check_value_join.vl:valueJoinArmTys`; beside two or
+   more distinct parameters a literal keeps its own type, and substitution re-joins it): a literal list
    element `HD_LITW` rule `dst`, a typed list element rule `conv` (the part at the pin where T2.6
    converts it, else its own type), a record field the field's join; so `[t]` beside `[1]` is
    `T[] | W[]`, one `f64[]` at `T := f64` and `string[] | i32[]` at `T := string`, as the concrete
-   joins are. A literal aggregate inside an arm, beside a parameter above it, is delivered at that
-   parameter. An instance records such a join at the template's term
+   joins are. An instance records such a join at the template's term
    (`compiler/inst_lit_width.vl:elabLitWidthBank`), and a read over a union of lists one of whose
    elements is such a term is typed and lowered per arm (`compiler/check_list_union.vl:luReadsPerArm`).
    Not yet: at a brand and its base, a record field or a closure result the return set joins still
@@ -344,6 +344,10 @@ still answer part of a hole's type.
 - In a lambda's body no key binds a literal's width beside its encloser's parameter, so such a
   literal is delivered at the parameter's part (`compiler/check_value_join.vl:freshLitAt`), the
   template's collapse; removed when a lambda's instance keys its body.
+- A literal aggregate inside an arm, beside a parameter above it, is delivered at that parameter
+  (the template's collapse), so at a pin where the concrete join keeps them apart only the
+  instance's re-check refuses it, and at a module-scope binding emit does; removed when a
+  literal's width is derived at a part of a parameter.
 - The arm walk does not reach a return set's values or `break` values; a literal arm beside a bare
   parameter at the top (`if c { t } else { [1] }` at `T := f64[]`) keeps its own type; and a list
   literal arm whose literals take two widths beside one parameter (`[1, 2.5]` beside `T[]` at
