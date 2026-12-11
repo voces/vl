@@ -174,7 +174,7 @@ import {
   instVecNote,
   withUnboundAsNever,
 } from "./check_bind_rows"
-import { crSubtreeMentions } from "./check_capture_walks"
+import { holeParamUnreadIn } from "./check_capture_walks"
 import {
   elabCallDeclNote,
   elabCallDeclOf,
@@ -3960,73 +3960,6 @@ function holeParamUse(
   if !(pn is Param) || pn.parRest != 0 { return -1 }
   if !holeParamUnreadIn(decl, i, 0) { return -1 }
   return 1
-}
-
-// How many declared functions a hole parameter is handed on through before it counts as read.
-const HOLE_FWD_UNREAD_MAX = 8
-
-// Whether function `decl`'s un-annotated `i`th parameter is never read, or only handed on bare
-// to an un-annotated parameter of a declared function that never reads it, `depth` hops in (D6191).
-function holeParamUnreadIn(decl: i32, i: i32, depth: i32): boolean {
-  if decl < 0 || decl >= P.nodes.length || depth > HOLE_FWD_UNREAD_MAX {
-    return false
-  }
-  const dn = nodeAt(decl)
-  if !(dn is FuncDecl) || i < 0 || i >= dn.fnParams.length { return false }
-  const pn = nodeAt(dn.fnParams[i])
-  if !(pn is Param) || pn.parRest != 0 || (depth > 0 && pn.parType >= 0) {
-    return false
-  }
-  if !crSubtreeMentions(dn.fnBody, pn.parName) { return true }
-  return holeNameOnlyForwardedUnread(dn.fnBody, pn.parName, depth)
-}
-
-// Whether every read of `name` under `ix` is a bare positional argument of a call of a declared
-// function whose parameter there is unread (`holeParamUnreadIn`).
-function holeNameOnlyForwardedUnread(
-  ix: i32,
-  name: string,
-  depth: i32,
-): boolean {
-  if ix < 0 || ix >= P.nodes.length { return true }
-  const n = nodeAt(ix)
-  if n is Ident { return n.identName != name }
-  if n is FuncDecl {
-    for p in n.fnParams {
-      const pp = nodeAt(p)
-      if pp is Param {
-        if pp.parName == name { return false }
-      }
-    }
-  }
-  if n is Call {
-    if n.callFn < 0 || n.callFn >= P.nodes.length { return false }
-    const cf = nodeAt(n.callFn)
-    let g = -1
-    if cf is Ident { g = fnDeclIx[cf.identName] ?? -1 }
-    const named = hasNamedArgs(n.callArgNames)
-    if !holeNameOnlyForwardedUnread(n.callFn, name, depth) { return false }
-    let j = 0
-    while j < n.callArgs.length {
-      const a = n.callArgs[j]
-      const av = nodeAt(a)
-      let fwd = false
-      if av is Ident { fwd = av.identName == name }
-      if fwd {
-        if g < 0 || named || !holeParamUnreadIn(g, j, depth + 1) {
-          return false
-        }
-      } else if !holeNameOnlyForwardedUnread(a, name, depth) {
-        return false
-      }
-      j = j + 1
-    }
-    return true
-  }
-  for c in nodeChildren(ix) {
-    if !holeNameOnlyForwardedUnread(c, name, depth) { return false }
-  }
-  return true
 }
 
 // The choice or re-pointed `let` `a`, handed to hole `vNames[k]` that `calleeFn` calls at this

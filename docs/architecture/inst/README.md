@@ -126,7 +126,9 @@ define an instance.
   parameter a collection nothing writes, still open or closed only by the default, keys the
   callee's instance with an open-argument entry `~o.<i>` (`compiler/check_elab_cap.vl:openArgEntries`),
   whether the call names a declared function, a nested one or a lambda (its hole named by
-  `paramHoleName`, the one spelling), at a root call and at an instance's call alike; an instance's call also forwards one its own key
+  `paramHoleName`, the one spelling), at a root call and at an instance's call alike, unless the
+  callee never reads that parameter nor hands it to one it reads
+  (`compiler/check_capture_walks.vl:holeParamUnreadIn`), where no test can observe it; an instance's call also forwards one its own key
   holds (`elabForwardOpenEntries`). At an instance's call a frame allocation is read at the key's
   copy (`compiler/check_hole_links.vl:argOpenAt`), which is unwritten only where the default closed
   it; a key that binds no copy holds no open one. A write is any that reaches the row, a callee's
