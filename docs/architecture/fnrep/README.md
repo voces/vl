@@ -41,10 +41,12 @@ lowered:
    `Bundle(S)`, one component per call signature in the class, is correct for any class, so every
    other choice is an optimisation, never a capability; a single-signature `Closure` cannot stand
    in for a class called at two or more signatures.
-4. **Rebuild.** The units on either end of an edge into a decided class are built again reading
-   the decision, each from the copy its prebuild built, the one the walk saw: a generic instance
-   built from its header is built from it again, not from mono's clone
-   (`compiler/emit_sections.vl:prebuildAgain`). Lowering then reads the rep: Direct is `call $m`, Tag an arm chain of direct calls
+4. **Rebuild.** Every unit whose frame holds a node the decision re-typed (a place's node, its
+   binding's reads, its loop-value nodes, a container of a slot class), and every unit holding a
+   place of the class or calling a re-typed parameter or result, is built again reading the
+   decision (`compiler/ir_fnrep.vl:irFnrepRebuildUnits`), each from the copy its prebuild built,
+   the one the walk saw: a generic instance built from its header is built from it again, not
+   from mono's clone (`compiler/emit_sections.vl:prebuildAgain`). Lowering then reads the rep: Direct is `call $m`, Tag an arm chain of direct calls
    keyed by member index (a member capturing through its frame is called through the closure the
    frame makes of it, `compiler/ir_build.vl:capturedCallRhs`), Closure a load of the table index and `call_indirect` at the call's
    signature (the closure struct is signature-free), Bundle the entry at the call's key, which the
@@ -154,6 +156,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     makes its destination lost, never fresh; function values flow along the writes by inclusion.
     A place is caller-rooted when every value reaching it comes from a hole parameter's slot, or a
     hole parameter the seed rule follows into it (`acRootedBuild`).
+  - `compiler/ir_fnrep.vl:irFnrepRebuildUnits`: the units built again after the decision, read by
+    `compiler/emit_sections.vl:buildCodePayload`: each unit holding a re-typed node, by the node's
+    frame, and each holding a place of a re-typed class or calling its parameter or result.
 - **Readers** (consume it):
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain, and through
     `compiler/ir_build.vl:thunkConvertedMembers` the table's thunk collection.
