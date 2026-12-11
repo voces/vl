@@ -723,8 +723,10 @@ print(xs.length) // prints 1
 > collection, so a later test of another type answers `false` and its arm demands nothing, and a
 > write outside an arm after an arm's demand is refused (D19235). A look-in read of a narrowed
 > unwritten `Set` builds an invalid module, and of a `Map` is refused at emit, where the list's
-> builds as a fresh empty list of the tested type (D19236). A demand through a parameter handed on
-> by a second un-annotated function builds an invalid module (D19237).
+> builds as a fresh empty list of the tested type, and a user function called as `x.f()` on a
+> narrowed unwritten collection is taken as a look-in, so it makes no demand where `f(x)` does
+> (D19236). A demand through a parameter handed on by a second un-annotated function builds an
+> invalid module (D19237).
 
 A read of an element nothing has written puts no constraint on a join that types a list:
 `xs[0] = if c { ys[0] } else { x }`, with `ys` an unwritten list, types `xs` as `xs[0] = x` does.
