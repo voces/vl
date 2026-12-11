@@ -763,7 +763,10 @@ that PR's branch only.
   reads a leaf for a member made in an instance body. No return edge is added to the elaboration's
   own classes (`eplEdgeAt`).
 - Deletes: `inst_set_sigs.vl:instSetSigsAtArg`, `instClosureSetSigsCheck`.
-- Acceptance: D19027's carrier-walk set; `[g, (v) => v]`, a lambda element beside a held closure.
+- Acceptance: D19027's carrier-walk set; `[g, (v) => v]`, a lambda element beside a held closure,
+  which runs once an instance-body lambda's own set is decided with the join
+  (`check_fn_tag.vl:ftInstLamIdOk`); `[g, h, (v) => v]` and the returned lists wait on R3-4's
+  returned-value follow.
 
 **R3-4. Composed facts cover every late tag.** After R3-1 and INST I3.
 - Mechanism: the composition joins a written container slot (`xs[0] = b`, `xs[i] = b`,

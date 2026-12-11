@@ -1,5 +1,4 @@
 import { holeArgOwnTy } from "./check_hole_pins"
-import { elabLamSetsOf } from "./elab_lam_sets"
 import { nodePos } from "./fmt_util"
 import { quietEnterFlat, quietLeaveFlat } from "./check_cursor"
 import { isFnArmNodes, isVarTyIxOf } from "./check_list_union"
@@ -2057,15 +2056,16 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
       }
       if t < 0 { t = et }
     }
-    // A member only a smaller set's read brings has its leaf in that set's plan; so does one whose
-    // own creation is typed at a smaller set within `s`, which is decided with it.
-    const own = if t < 0 && d >= 0 && d < P.nodes.length { fnTagSetOfTy(nodeTyOf(d)) } else { -1 }
-    if (
-      own >= 0
+    // A member only a smaller set's read brings has its leaf in that set's plan; so does a lambda
+    // made in an instance body as a member of join `s`, whose own set is decided with it.
+    const inJoin = nodeAt(d) is FuncDecl
+      && fnTagMembers(s).length >= 2
+      && ftWithinInstancedFn(d)
+    const own = if t < 0 && inJoin { fnTagSetOfTy(nodeTyOf(d)) } else { -1 }
+    if own >= 0
       && own != s
       && fnTagMembersWithin(own, s)
-      && !i32ListHas(ftSubNeed, own)
-    ) {
+      && !i32ListHas(ftSubNeed, own) {
       ftSubNeed.push(own)
     }
     if t < 0 && ftSubNeed.length == 0 { return false }
@@ -3886,14 +3886,7 @@ function ftNodeOk(
       ) {
         return false
       }
-      // After the elaboration, a lambda every instance types at `s` makes `s`'s id for itself.
-      let oneSet = ftLate && elabLamSetsOf(x).length > 0
-      for o in elabLamSetsOf(x) {
-        if o != s { oneSet = false }
-      }
-      if ftWithinInstancedFn(x) && !ftInstLeafOk(x, p) && !oneSet {
-        return false
-      }
+      if !ftInstLamIdOk(x, p) { return false }
       if !i32ListHas(leaves, x) {
         leaves.push(x)
         ids.push(x)
@@ -4717,7 +4710,48 @@ function ftLambdaLeaf(v: i32, ds: i32[]): boolean {
   return i32ListHas(ds, v)
     && nodeAt(v) is FuncDecl
     && ftLambdaIdOk(v)
-    && (!ftWithinInstancedFn(v) || ftInstLeafOk(v, -1))
+    && ftInstLamIdOk(v, -1)
+}
+
+// Whether lambda `x`, read at `p`, may stand as its id: outside an instanced function; inside one,
+// where a `let` of that function holds it (`ftInstLeafOk`), or where its own one-member set is decided
+// with a wider join of the plan in hand, each instance building the join's ids at its calls' arms,
+// and its body names no type parameter of an encloser.
+function ftInstLamIdOk(x: i32, p: i32): boolean {
+  if !ftWithinInstancedFn(x) || ftInstLeafOk(x, p) { return true }
+  const own = fnTagSetOfTy(nodeTyOf(x))
+  if own < 0 || ftLamNamesEnclTyParam(x) { return false }
+  for w in ftAssume {
+    if w != own && fnTagMembers(w).length >= 2 && fnTagMembersWithin(own, w) {
+      return true
+    }
+  }
+  return false
+}
+
+// Whether lambda `x`'s body names a type parameter of a function enclosing it.
+function ftLamNamesEnclTyParam(x: i32): boolean {
+  const names: string[] = []
+  let e = fnDeclParent[x] ?? -1
+  let hops = 0
+  while e >= 0 && e < P.nodes.length && hops < 64 {
+    const en = nodeAt(e)
+    if en is FuncDecl {
+      for tp in en.fnTyParams { names.push(tp) }
+    }
+    e = fnDeclParent[e] ?? -1
+    hops = hops + 1
+  }
+  if names.length == 0 { return false }
+  const todo: i32[] = [x]
+  while todo.length > 0 {
+    const y = todo.pop() ?? -1
+    if y < 0 || y >= P.nodes.length { continue }
+    const yn = nodeAt(y)
+    if yn is TypeRef && strListHas(names, yn.tyName) { return true }
+    nodeChildrenPush(y, todo)
+  }
+  return false
 }
 
 // Whether lambda `x`, written by `p` (-1: by any write) into a `let` of the function declaring it,

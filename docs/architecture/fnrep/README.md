@@ -257,11 +257,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   `elabMintElemFwd`) co-produce the same table and are removed by FNREP R3-6. A set the decision
   still leaves a closure, whose place class delivers it at two signatures, refuses in
   `compiler/inst_set_sigs.vl:instClosureSetSigsCheck` where a list literal fills it with a closure
-  made elsewhere. A lambda made in an instance body is a leaf where every instance that elaborates
-  it types it at the set the decision tags (`compiler/elab_lam_sets.vl`, filled from the banked
-  instance types by `compiler/elab_arm_reach.vl:elabRedecide`, read by
-  `compiler/check_fn_tag.vl:ftNodeOk`), and its own one-member set is decided with that set;
-  the guard reads the literal's set from the template's type, not the elaboration's. Removed by
+  made elsewhere. A lambda made in an instance body stands as its id where its own one-member set
+  is decided with a wider join of the plan in hand and its body names no type parameter of an
+  encloser (`compiler/check_fn_tag.vl:ftInstLamIdOk`, read by every lambda leaf), so each instance
+  builds the join's ids at its calls' arms; the guard reads the literal's set from the template's
+  type, not the elaboration's. Removed by
   FNREP R3-3b, once a returned list's set is followed to its callers' calls (R3-4).
 - Legacy: the place class has no return edge, so that check follows an instance's result up through
   the expressions that carry it to the parameter it is handed to
