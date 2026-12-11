@@ -103,6 +103,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     member, at the walked node: its member's id in a Tag class, none in a Closure class, so the
     check's own leaf there never survives the decision; `prior` undoes it if the class is held; the check's own `fnTagMark` and `fnTagLeafJoin` mark the leaves of the
     sets it tags.
+  - `compiler/ir_fnrep.vl:containerWithSlot`: a slot class's containers (each record holding its
+    field place, each list holding its element place) take a container type minted with that slot
+    at the class's storage, as their node type and as the type each is built at (its rep stamp,
+    `stampMove`). An undo restores both, the container's first type last.
   - `compiler/ir_fnrep.vl:irFnrepConvNote` (`compiler/fnrep_state.vl:fnrepConvSet`): the
     conversion entry a Closure creation stores when its class calls it at another signature.
   - `compiler/arrow_compose.vl:arrowComposeBuild`: the composed facts, at the check: each instance
@@ -278,8 +282,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4-5.
 - Legacy: a list of a function set delivered at a readonly list of any closed function type is a
   converting copy whose elements wrap the source's (`compiler/check_assignable.vl:fvaListSetCopy`),
-  so a later write to the source is not seen through the destination. Removed by FNREP R2's
-  element flip, when both element places are one decided class.
+  so a later write to the source is not seen through the destination. Removed by FNREP R2c once
+  the shared-set hold gives way for an element class, so both element places are one decided class.
 - Legacy: an instance key carries the member set a function-typed parameter's storage is decided
   from as its `$fs.<i>` entry (`compiler/fn_param_key.vl:elabFsEntries`), and the substitution binds
   the parameter at its type carrying that set; removed by FNREP R4-4.
@@ -297,13 +301,26 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   re-made arm reads its template arm's bind row and reach through the template it records
   (`compiler/check_elab_cap.vl:fnTagArmTplOf`, read by `compiler/emit_mono.vl:monoCallTplOf`), and verifier rule 11 checks an arm's signature, not that its arguments are the call's; removed when
   the builder dispatches on the call's own evaluated arguments.
-- A class with any place in a list element, map value or captured cell is held.
+- Legacy: a held list literal's build reads `compiler/check_elab_cap.vl:fnTagHeldRepOf` ahead of
+  its rep stamp, which the container re-type does not move: the `i32` id list a Tag re-type keeps;
+  removed by FNREP R4-5 with `fnTagged`. Record builders also read
+  `compiler/ir_fnrep.vl:irFnrepRetypedRecord`, a second statement of the moved stamp; removed once
+  they read the stamp.
+- A class held before its rep is chosen (`held-inst`, `held-declined`) has no decided rep: it
+  keeps today's conversion entries only where it has a list element place, and it marks no
+  container held, so a sibling slot class may still re-type the container. Owed: such a class is
+  held for every reader, its storage, entries and containers' types alike.
+- A class with any place in a map value or captured cell is held. A list element place is a
+  container slot like a record's field; one with no list node to re-type (a rep-keyed place) is
+  held, and so is a list another container's slot holds (`held-record-nested`). A class whose
+  lists hold the element at two types (a list delivered at another list type, a converting copy
+  the IR has no element converter for) is held (`held-list-convert`).
 - An annotation's rows are minted once, before the decision; a re-type of the annotation does not
   mint them again; removed by FNREP R2.
 - A class with a generic instance's parameter not of one function type (a record-typed or bundle
-  parameter), a result of no function type or reached by a value call, or a value
+  parameter), a result of no function type, or a value
   place with no node there, is held (`held-keyed`): the instance builds from mono's clone, and the
-  tables serve only its function-typed parameters, its directly called result, and the
+  tables serve only its function-typed parameters, its function-typed result, and the
   nodes its re-type writes. Removed by FNREP R2 (the parameter step). Two classes that re-type one
   node, by (unit, source) in a keyed unit and by node id elsewhere, are both held
   (`held-shared-node`), the target behaviour while a decided-node entry has one class; so are two
@@ -349,6 +366,13 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`held-shared-node`) unless one class calls at one signature. A call through an alias of a
   function in a generic instance (`const g = less; g(a, b)`) is such a class and makes an indirect
   call. Removed by FNREP R4-2c.
+- A class holding a unit's result is held (`held-result`) where a value of that unit is called
+  through a class that does not dispatch by tag (a closure's creation or value call), or where a
+  call or move the walk did not record may reach it (`unseenCallClasses`): the closure's
+  signature, from its type, fixes the result, which the class's re-type does not reach
+  (`compiler/ir_fnrep.vl:valueResultsAgree`). A class is judged first against the classes decided
+  before it, so one whose calls go through a Tag class decided later is held. Removed by FNREP
+  R4-1b, when every return delivers at the class's storage.
 - A class with a member that has no instance at one of its call signatures is held, because
   instances are not yet demanded for the class's signatures.
 - A devirtualized call through a binding the builder keeps no variable for records no value call
@@ -356,7 +380,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A trap stub exists only for a Tag arm of a one-unit member; a member with several instances that
   has none at a call holds the class. `compiler/ir_fnrep.vl:instOf` still answers a closure whose
   own signature is not the call's by sealed sameness (its `-6`, which holds the class), a second
-  decider beside `memberFitsAt`; removed by FNREP R4-1a, when a value call's reach and result are
+  decider beside `memberFitsAt`; removed when a value call's reach and result are
   its callee's class and `instOf` reads `memberFitsAt`.
 - Legacy: the elaboration keeps place classes of its own, a co-producer of this walk's
   (`compiler/emit_elab.vl:eplEdgeAt`, `eplUnion`; read by inst through `eplValueTy` and
