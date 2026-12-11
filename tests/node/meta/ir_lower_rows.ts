@@ -92,6 +92,7 @@ const TABLE: Record<string, string> = {
   litIsArmOf: "the arm a literal `is` takes",
   litIsMemberTexts: "a literal `is`'s member texts",
   numIsPlanOf: "the arm a numeric `is` takes",
+  njMembersOfTy: "the members a numeric box of a type dispatches its conversion on",
   tagIsArmOf: "the box-tag arm an `is` takes",
   memRecvOwesNonNull: "whether a field read recovers its receiver non-null",
   memberBoxReadAt: "whether a member read is delivered as its field's box",
