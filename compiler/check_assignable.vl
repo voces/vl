@@ -729,7 +729,7 @@ import {
   tysHaveTyVarIn,
   unionMemberCountOf,
 } from "./tyquery"
-import { fvaListCopyAt, fvaListCopyNote } from "./check_fn_tag_facts"
+import { fvaListCopyAt, fvaListCopyNote, fvaListViewNote } from "./check_fn_tag_facts"
 
 // Record call `ix` through the marked binding `decl`, which re-asked the constraints `used` owns,
 // with what it bound; `fsbRecheckCalls` re-asks those of every other function written to it.
@@ -3393,6 +3393,18 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
       // differ" would be false. The message names the arms rather than the storages.
       if cwCode == 2 {
         covarTwoUnionsErr(srcExpr, srcTy, dstTy)
+        return true
+      }
+      // A list of a function set read as a readonly list of a closed function type is copied
+      // through adapters; FNREP elides the copy where it decides both lists at one storage.
+      const dnn = if dstTy >= 0 && dstTy < T.tys.length { nonNullTy(dstTy) } else { -1 }
+      const dla = if dnn >= 0 && dnn < T.tys.length { tyAt(dnn) } else { tyAt(TY_ERR) }
+      if (
+        dla is TyArray
+        && dla.aRead == 1
+        && fvaListSetCopy(srcExpr, srcTy, tyElemOf(dla))
+      ) {
+        fvaListViewNote(srcExpr)
         return true
       }
       // A fresh list of records holding a set where the destination closes the function fields
@@ -7752,6 +7764,18 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   // an annotated one is; a list never widens, so no adapter can deliver it (D16918, D16924).
   if fvaLamFreshAt(parenPeelIx(srcExpr), srcTy, nonNullTy(dstTy)) {
     nodeTySet(srcExpr, nonNullTy(dstTy))
+    return true
+  }
+  // A list of a function set at a readonly list of a closed function type is copied through
+  // adapters, as at `assignableExpr`, for a field, element or assignment delivered here.
+  const fdn = nonNullTy(dstTy)
+  const fda = if fdn >= 0 && fdn < T.tys.length { tyAt(fdn) } else { tyAt(TY_ERR) }
+  if (
+    fda is TyArray
+    && fda.aRead == 1
+    && fvaListSetCopy(srcExpr, srcTy, tyElemOf(fda))
+  ) {
+    fvaListViewNote(srcExpr)
     return true
   }
   // A literal delivers each element or field at the destination's own type, one seam down.
