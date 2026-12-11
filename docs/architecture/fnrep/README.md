@@ -288,10 +288,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   function in a generic instance (`const g = less; g(a, b)`) is such a class and makes an indirect
   call. Removed by FNREP R4-2c.
 - A class holding a unit's result is held (`held-result`) where a value of that unit is called
-  through a class that does not dispatch by tag (a closure's creation or value call, judged
-  against the classes decided before it and again after the undos): the closure's signature, from
-  its type, fixes the result, which the class's re-type does not reach
-  (`compiler/ir_fnrep.vl:valueResultsAgree`). Removed by FNREP R4-5, when storage leaves the type.
+  through a class that does not dispatch by tag (a closure's creation or value call), or where a
+  call or move the walk did not record may reach it (`unseenCallClasses`): the closure's
+  signature, from its type, fixes the result, which the class's re-type does not reach
+  (`compiler/ir_fnrep.vl:valueResultsAgree`). A class is judged first against the classes decided
+  before it, so one whose calls go through a Tag class decided later is held. Removed by FNREP
+  R4-1b, when every return delivers at the class's storage.
 - A class with a member that has no instance at one of its call signatures is held, because
   instances are not yet demanded for the class's signatures.
 - A devirtualized call through a binding the builder keeps no variable for records no value call
@@ -299,7 +301,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A trap stub exists only for a Tag arm of a one-unit member; a member with several instances that
   has none at a call holds the class. `compiler/ir_fnrep.vl:instOf` still answers a closure whose
   own signature is not the call's by sealed sameness (its `-6`, which holds the class), a second
-  decider beside `memberFitsAt`; removed by FNREP R4-1a, when a value call's reach and result are
+  decider beside `memberFitsAt`; removed when a value call's reach and result are
   its callee's class and `instOf` reads `memberFitsAt`.
 - Legacy: the elaboration keeps place classes of its own, a co-producer of this walk's
   (`compiler/emit_elab.vl:eplEdgeAt`, `eplUnion`; read by inst through `eplValueTy` and

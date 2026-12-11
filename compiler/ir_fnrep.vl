@@ -3570,6 +3570,8 @@ export function irFnrepRetype(): i32 {
     c5 = c5 + 1
   }
   const tagSoFar: {[i32]: boolean} = Map()
+  const cloSoFar: {[i32]: boolean} = Map()
+  const unseen = unseenCallClasses()
   let undone = 0
   for r, i in decRoot {
     const ps = placesOf[r] ?? []
@@ -3742,9 +3744,11 @@ export function irFnrepRetype(): i32 {
     // (`fnrepResultSet`).
     const resU: i32[] = []
     const resQ: i32[] = []
+    let resUnknown = false
     for q in ps {
       if placeKind[q] != "r" { continue }
       const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
+      if u >= fnStmts.length { resUnknown = true }
       if u >= 0 && u < fnStmts.length && !i32ListHas(resU, u) {
         resU.push(u)
         resQ.push(q)
@@ -3850,7 +3854,11 @@ export function irFnrepRetype(): i32 {
     // A value of a result unit is called at its own signature unless the class it is called
     // through dispatches by tag: judged against the classes decided so far, and again once the
     // undos below are known.
-    if !valueResultsAgree(resU, r, s, tagSoFar, crBySrc) {
+    if (
+      resUnknown
+      || resU.length > 0 && (unseen[r] ?? false)
+      || !valueResultsAgree(resU, r, s, tagSoFar, cloSoFar, crBySrc)
+    ) {
       decHeldResult = decHeldResult + 1
       decWhy[r] = "held-result"
       continue
@@ -4036,7 +4044,7 @@ export function irFnrepRetype(): i32 {
     decRetyped = decRetyped + 1
     if recN.length > 0 { decRetypedRecord = decRetypedRecord + 1 }
     decWhy[r] = "retyped"
-    if s >= 0 { tagSoFar[r] = true }
+    if s >= 0 { tagSoFar[r] = true } else { cloSoFar[r] = true }
     rtRoot.push(r)
     rtPs.push(ps)
     rtNodes.push(nodes)
@@ -4073,9 +4081,11 @@ export function irFnrepRetype(): i32 {
     // The kept Tag classes and the served ones: a call through one dispatches over its members'
     // units, each called directly.
     const tagRoot: {[i32]: boolean} = Map()
+    const cloRoot: {[i32]: boolean} = Map()
     let kd = 0
     while kd < rtRoot.length {
       if !undo[kd] && rtS[kd] >= 0 { tagRoot[rtRoot[kd]] = true }
+      if !undo[kd] && rtS[kd] < 0 { cloRoot[rtRoot[kd]] = true }
       kd = kd + 1
     }
     for r7, _i7 in decRoot {
@@ -4088,7 +4098,14 @@ export function irFnrepRetype(): i32 {
         markBoxes(rtPs[k], kidHome, heldBox)
         grew = true
       } else if !undo[k]
-        && !valueResultsAgree(rtResU[k], rtRoot[k], rtS[k], tagRoot, crBySrc) {
+        && !valueResultsAgree(
+          rtResU[k],
+          rtRoot[k],
+          rtS[k],
+          tagRoot,
+          cloRoot,
+          crBySrc,
+        ) {
         undo[k] = true
         byResult[k] = true
         markBoxes(rtPs[k], kidHome, heldBox)
@@ -4522,38 +4539,51 @@ function tyHolds(t: i32, s: i32): boolean {
 }
 
 // Whether a value of a unit of `units` types its result by its class `r` at set `s` (-1 a
-// closure). A value call, or a creation's class, that dispatches by tag (`tagRoot`, a tag today,
-// or `r` itself as a Tag class) calls the unit and takes its decided result; a closure is called
-// at its own signature, whose result must hold.
+// closure): every value call reaching it, and every creation of its member, is a direct call or
+// goes through a class that dispatches by tag (`dispatchesByTag`), so calls the unit and takes
+// its decided result; any other is a closure called at its own type, whose result must hold.
 function valueResultsAgree(
   units: i32[],
   r: i32,
   s: i32,
   tagRoot: {[i32]: boolean},
+  cloRoot: {[i32]: boolean},
   crBySrc: {[i32]: i32[]},
 ): boolean {
   for u in units {
     for v in vcByUnit[u] ?? [] {
-      const vt = vcToday[v]
+      if vcToday[v] == "direct" { continue }
       const vr = find(vcPlace[v])
-      if vt == "direct"
-        || vt == "tag"
-        || (tagRoot[vr] ?? false)
-        || vr == r && s >= 0 {
+      if dispatchesByTag(vr, r, s, tagRoot, cloRoot, vcToday[v] == "tag") {
         continue
       }
-      if !fnResultHolds(vcCalleeTy[v], s) { return false }
+      if !fnResultHolds(callTyOf(v), s) { return false }
     }
     for c in crBySrc[srcDecl(memberOfSlot(u))] ?? [] {
       const cp = crPlace[c]
-      const cr = find(cp)
-      if (tagRoot[cr] ?? false) || cr == r && s >= 0 { continue }
       const ct = if cp < placeTy.length { placeTy[cp] } else { -1 }
-      if ct >= 0 && fnTagSetOfTy(ct) >= 0 { continue }
+      const today = ct >= 0 && fnTagSetOfTy(ct) >= 0
+      if dispatchesByTag(find(cp), r, s, tagRoot, cloRoot, today) { continue }
       if !fnResultHolds(ct, s) { return false }
     }
   }
   return true
+}
+
+// Whether a call through class `root` dispatches by tag: the decision's storage where it kept a
+// re-type (`r` at set `s` itself, `tagRoot`, `cloRoot`), else `today`'s.
+function dispatchesByTag(
+  root: i32,
+  r: i32,
+  s: i32,
+  tagRoot: {[i32]: boolean},
+  cloRoot: {[i32]: boolean},
+  today: boolean,
+): boolean {
+  if root == r { return s >= 0 }
+  if tagRoot[root] ?? false { return true }
+  if cloRoot[root] ?? false { return false }
+  return today
 }
 
 // Whether function type `t`'s result is a value of set `s` (-1 a closure).
