@@ -239,6 +239,7 @@ import {
   fnLetIsWide,
   fnTagChoiceAt,
   fnTagConvNote,
+  fnTagConvSetNote,
   fnTagEscapeNote,
   fnTagEtaAt,
   fnTagEtaBuiltNote,
@@ -3446,7 +3447,7 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   // return) is built at that type.
   if !inferQuiet && fnUnionArmAmbiguous(srcExpr, dstTy) > 0 { return true }
   adoptFnNameAt(srcExpr, dstTy)
-  fvaValueRowNote(srcTy, dstTy)
+  fvaValueRowNote(srcTy, dstTy, srcExpr)
   fvaBindingRowsNote(srcExpr, dstTy)
   // The flow hook for the un-annotated-parameter solve. It sits above the `assignable`
   // short-circuit because a hole source always returns there, so this is the only point in the
@@ -6641,10 +6642,15 @@ function fvaInferredRetCall(n: Node): boolean {
 // Banks the instance of each generic function a value of type `srcTy` holds at closed type
 // `dstTy`, through record fields, list elements and a nullable: a function's type parameters are
 // bound by its signature against the destination function type's.
-function fvaValueRowNote(srcTy: i32, dstTy: i32) {
+// A value delivered from `site` that does not name its function there (a call's result, a
+// binding's read) converts its set's id at the destination: a set holding a generic function is a
+// Tag candidate (`fnTagConvSetNote`), its members' instances banked here.
+function fvaValueRowNote(srcTy: i32, dstTy: i32, site: i32) {
   // The walk banks only the members `elabFnSetOf` names, so with no set minted it banks nothing.
   if elabFnSetsNone() { return 0 }
-  fvaValueRowWalk(srcTy, dstTy, [])
+  const p = if site >= 0 { parenPeelIx(site) } else { -1 }
+  const names = p >= 0 && (nodeAt(p) is FuncDecl || identFnDeclOf(p) >= 0)
+  fvaValueRowWalk(srcTy, dstTy, [], p >= 0 && !names)
 }
 
 // Banks the instance at closed function type `dstTy` of each generic function a binding read
@@ -6662,11 +6668,11 @@ function fvaBindingRowsNote(srcExpr: i32, dstTy: i32) {
 export function fvaRetRowsNote(body: i32, ret: i32) {
   const rv: i32[] = []
   collectRetValues(body, rv)
-  for v in rv { fvaValueRowNote(elabLiveTyOf(v), ret) }
+  for v in rv { fvaValueRowNote(elabLiveTyOf(v), ret, v) }
   return 0
 }
 
-function fvaValueRowWalk(srcTy: i32, dstTy: i32, seen: i32[]) {
+function fvaValueRowWalk(srcTy: i32, dstTy: i32, seen: i32[], conv: boolean) {
   if srcTy < 0 || srcTy >= T.tys.length { return 0 }
   const dt = nonNullTy(dstTy)
   if dt < 0 || dt >= T.tys.length { return 0 }
@@ -6684,16 +6690,22 @@ function fvaValueRowWalk(srcTy: i32, dstTy: i32, seen: i32[]) {
     let i = 0
     while i < s.objFieldNames.length && i < s.objFieldTypes.length {
       const ft = objFieldType(d, s.objFieldNames[i])
-      if ft >= 0 { fvaValueRowWalk(s.objFieldTypes[i], ft, seen) }
+      if ft >= 0 { fvaValueRowWalk(s.objFieldTypes[i], ft, seen, false) }
       i = i + 1
     }
     return 0
   }
   if s is TyArray && d is TyArray {
-    return fvaValueRowWalk(tyElemOf(s), tyElemOf(d), seen)
+    return fvaValueRowWalk(tyElemOf(s), tyElemOf(d), seen, false)
   }
   // Each generic member of a set is banked at the destination, as one alone is.
-  for m in elabFnSetOf(srcTy) { fvaValueRowAt(m, dt) }
+  let generic = false
+  for m in elabFnSetOf(srcTy) {
+    const mn = nodeAt(m)
+    if mn is FuncDecl && mn.fnTyParams.length > 0 { generic = true }
+    fvaValueRowAt(m, dt)
+  }
+  if conv && generic && d is TyFunc { fnTagConvSetNote(fnTagSetOfTy(srcTy)) }
   return 0
 }
 
@@ -6984,6 +6996,9 @@ export function fvaMakerCallRows() {
       const m = fvaMakerOfBinding(identDeclOf(parenPeelIx(c.callFn)))
       // A maker with an un-annotated parameter is built at the binding its call pins, so its row
       // names that binding: the elaboration twins that instance at `sig` (D16778).
+      // A maker returning declared functions is its one instance: its call's result converts
+      // where it is delivered (`fvaValueRowNote`), so it banks no twin.
+      if fvaMakerDeclMembers(m).length > 0 { continue }
       if fvaHoleMaker(m) {
         fvaHoleMakerRow(m, mc, c, sig)
       } else {
@@ -7527,6 +7542,7 @@ function fvaRelayTwinRows(
     if xn is Call {
       const r = parenPeelIx(xn.callFn)
       const m = fvaMakerOfBinding(identDeclOf(r))
+      if fvaMakerDeclMembers(m).length > 0 { continue }
       for s in sigs { elabMakerRowNote(m, s) }
       elabMakerCallNote(x, ELAB_MAKER_PER_TWIN)
     }
@@ -7879,7 +7895,7 @@ function fvaMoveSite(site: i32): i32 {
 export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   const encOk = fvaEnclosingOk || fvaOwnTyVarsOnly(srcTy, dstTy)
   fvaEnclosingOk = false
-  fvaValueRowNote(srcTy, dstTy)
+  fvaValueRowNote(srcTy, dstTy, srcExpr)
   if !tplOwnDelivery() { return false }
   if srcExpr < 0 || srcTy < 0 || dstTy < 0 { return false }
   if srcTy >= T.tys.length || dstTy >= T.tys.length { return false }
