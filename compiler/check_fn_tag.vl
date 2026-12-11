@@ -1,4 +1,6 @@
 import { holeArgOwnTy } from "./check_hole_pins"
+import { ikMemberBinding } from "./check_member_binding"
+import { callBindNote } from "./check_bind_rows"
 import { nodePos } from "./fmt_util"
 import { quietEnterFlat, quietLeaveFlat } from "./check_cursor"
 import { isFnArmNodes, isVarTyIxOf } from "./check_list_union"
@@ -247,6 +249,7 @@ import { recFnValueLeaves } from "./check_type_shape"
 import { identFnDeclOf } from "./check_scopes"
 import { declIsExportedFn } from "./check_exp_obs"
 import {
+  elabCallDeclNote,
   elabListParamSource,
   fnChoiceMisfitNote,
   fnTagFamilyOf,
@@ -2088,8 +2091,7 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
       return false
     }
   }
-  // A call whose callee the facts do not reach is the facts missing, not refusing. The composed
-  // facts mark such a call's set open (`arrowComposedSetOpen`), which no plan reads past.
+  // A call whose callee the facts do not reach is the facts missing, not refusing.
   for r in mint {
     if ftFactSetOf(r) == s && !ftMintComplete(r, s) { return false }
   }
@@ -2113,7 +2115,6 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
 
 // Whether every call through the parameter fact row `r`'s call names has a fact of set `s` in
 // `r`'s instance: a call the instance's typing never reached has no arms, so its set stays as is.
-// After the elaboration only; the composed facts mark such a call's set open instead.
 function ftMintComplete(r: i32, s: i32): boolean {
   const c = ftFactCallOf(r)
   if c < 0 || c >= P.nodes.length { return false }
@@ -2131,7 +2132,8 @@ function ftMintComplete(r: i32, s: i32): boolean {
   if pd < 0 || pd >= P.nodes.length { return false }
   const p = nodeAt(pd)
   // The callee is a parameter, or an alias of one the elaboration took as it: a `const`, a
-  // `let` nothing re-points, or a `let` only ever written with such parameters.
+  // `let` nothing re-points, or a `let` only ever written with such parameters. The composed
+  // facts follow every write to a `let` per instance, and leave a set open where one is lost.
   let name = ""
   if p is Param { name = p.parName }
   // A `for` variable's calls are its loop body's, which the walk below reads.
@@ -2140,6 +2142,7 @@ function ftMintComplete(r: i32, s: i32): boolean {
     p is LetDecl
     && (p.letKw == "const"
       || cwLetUnwritten(pd)
+      || ftUseCompose
       || mintAliasHas(pd))
   ) {
     name = p.letName
@@ -2152,7 +2155,15 @@ function ftMintComplete(r: i32, s: i32): boolean {
     if cwIxKind[ow.row] == CW_OCC_CALL {
       const at = cwIxNode[ow.row]
       const m = nodeAt(at)
-      if m is Call && identDeclOf(m.callFn) == pd {
+      // A composed instance makes the calls under its own function's body, a lambda's instance
+      // not its encloser's.
+      let made = !ftUseCompose || ftFactFnOf(r) < 0
+      let e = cwEnclosingFnOf(at)
+      while !made && e >= 0 {
+        made = e == ftFactFnOf(r)
+        e = cwEnclosingFnOf(e)
+      }
+      if m is Call && identDeclOf(m.callFn) == pd && made {
         if ftFactSetOf(ftFactInScope(r, at)) != s { return false }
       }
     }
@@ -2456,6 +2467,7 @@ function ftArmBind(
     identFromDecl(an.callFn, d)
     nodeTySetGrow(an.callFn, leafTy)
     fnTagArmMemberNote(arm, d)
+    ftArmRowNote(arm, d, args)
     // An argument the arm minted, not the site's own, takes this walk's argument's type.
     let j = 0
     while j < an.callArgs.length && j < args.length {
@@ -2471,6 +2483,23 @@ function ftArmBind(
   numDeliverStamp(arm, armTy, outTy)
   // Each member's result is boxed into the call's joined result where that is a union.
   recordBoxTyOf(arm, outTy, join)
+  return 0
+}
+
+// Records arm `arm`'s call row at member `d`'s binding at the types of `args`
+// (`ikMemberBinding`), so the elaboration keys the arm's instance at its own call; a binding left
+// open under an encloser's type parameter is keyed by the elaboration's walk instead.
+function ftArmRowNote(arm: i32, d: i32, args: i32[]) {
+  const ats: i32[] = []
+  for a in args { ats.push(nodeTyIxOf(parenPeelIx(a))) }
+  const names: string[] = []
+  const tys: i32[] = []
+  if !ikMemberBinding(d, ats, names, tys) || names.length == 0 { return 0 }
+  for t in tys {
+    if t < 0 || tyHasTyVar(t) { return 0 }
+  }
+  elabCallDeclNote(arm, d)
+  callBindNote(arm, names, tys)
   return 0
 }
 
