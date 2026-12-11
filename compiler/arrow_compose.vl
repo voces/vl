@@ -28,6 +28,7 @@ import {
   nodeChildren,
 } from "./ast"
 import { handBackArgOf } from "./check_hand_back"
+import { emitFail } from "./emit_bytes"
 import {
   T,
   TY_NEVER,
@@ -60,7 +61,6 @@ import {
   arrowComposedMultiNote,
   arrowComposedMultiParNote,
   arrowComposedOpenNote,
-  arrowComposedPerCallerLoopNote,
   arrowComposedPerCallerNote,
   arrowComposedReset,
   arrowComposedRsOf,
@@ -113,10 +113,16 @@ import { identFnDeclOf } from "./check_scopes"
 import { parenPeelIx } from "./check_places"
 import { idCanon, identDeclOf, instTemplateOf } from "./symbols"
 import {
+  ekByDecl,
+  elabAliasDecl,
+  elabAliasOf,
+  elabBodyDecl,
   elabCanon,
   elabCanonStr,
   elabHandBackDefaultTys,
   elabIsRowEntry,
+  elabStoredDefaultKeys,
+  elabTpDefaults,
 } from "./emit_elab"
 import { elabIsFsEntry } from "./fn_param_key"
 import {
@@ -129,7 +135,7 @@ import {
   mintScopeNamesOf,
   mintScopeTysOf,
 } from "./check_mint"
-import { ftComposeDecided } from "./check_fn_tag"
+import { fnTagComposeSecondDecider, ftComposeDecided } from "./check_fn_tag"
 import { i32ListEq, i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
 
 let acDecl: i32[] = []
@@ -164,6 +170,14 @@ let acSetSig: {[string]: string} = Map()
 // Restores this module's per-compile tables to their initial values (`checkStateReset`), so no
 // program's composition reaches the next on a shared instance.
 export function arrowComposeStateReset() {
+  // What the instance key routine reads is cleared before this program's elaboration fills it, so a
+  // check-time key reads no earlier program's declarations, aliases or instances.
+  elabTpDefaults = Map()
+  elabBodyDecl = Map()
+  elabAliasOf = Map()
+  elabAliasDecl = Map()
+  ekByDecl = Map()
+  elabStoredDefaultKeys = Map()
   acCurLostE = Map()
   acCurLostH = Map()
   acDone = Map()
@@ -567,9 +581,9 @@ function acInstFacts(q: i32) {
         } else if inLam && !closed || !runs {
         } else if rs.length > 0 && !rsOpen {
           arrowComposedFactNote(q, idCanon(x), st, rs)
-          const kr = if f is FuncDecl { acKeyedRoot(parenPeelIx(hn.callFn), f) } else { 0 }
-          if kr == 1 { arrowComposedPerCallerNote(st) }
-          if kr == 2 { arrowComposedPerCallerLoopNote(st) }
+          if f is FuncDecl && acKeyedRoot(parenPeelIx(hn.callFn), f) {
+            arrowComposedPerCallerNote(st)
+          }
           if f is FuncDecl {
             arrowComposedTakesNote(
               d,
@@ -1273,13 +1287,11 @@ function acIdentPlace(x: i32): i32[] {
   return [b, 0]
 }
 
-// 1 where place `x` is a field or element of a hole parameter of `f`, through `const` aliases, so
-// the instance's caller decides it; 2 where a `for` variable over such a place reaches it; else 0.
-// A call through the parameter itself is `MultiPar`'s.
-function acKeyedRoot(x: i32, f: FuncDecl): i32 {
+// Whether place `x` is a field or element of a hole parameter of `f`, through `const` aliases: what
+// the instance's caller hands decides it. A call through the parameter itself is `MultiPar`'s.
+function acKeyedRoot(x: i32, f: FuncDecl): boolean {
   let c = x
   let stepped = false
-  let looped = false
   let guard = 0
   while c >= 0 && guard < 64 {
     const n = acAt(c)
@@ -1293,28 +1305,18 @@ function acKeyedRoot(x: i32, f: FuncDecl): i32 {
       const b = identDeclOf(c)
       const bn = acAt(b)
       if bn is Param {
-        if !stepped || !i32ListHas(f.fnParams, b) || bn.parType >= 0 {
-          return 0
-        }
-        return if looped { 2 } else { 1 }
+        return stepped && i32ListHas(f.fnParams, b) && bn.parType < 0
       }
-      // A `for` variable is an element, key or value of what its loop iterates.
-      const lp = if bn is LoopVar { acAt(bn.lvLoop) } else { null }
-      if lp is ForIn {
-        c = parenPeelIx(lp.fiIter)
-        stepped = true
-        looped = true
-        guard = guard + 1
-        continue
+      if !(bn is LetDecl) || bn.letKw != "const" || bn.letInit < 0 {
+        return false
       }
-      if !(bn is LetDecl) || bn.letKw != "const" || bn.letInit < 0 { return 0 }
       c = parenPeelIx(bn.letInit)
     } else {
-      return 0
+      return false
     }
     guard = guard + 1
   }
-  return 0
+  return false
 }
 
 // Node `x`, or null where `x` is no node.
@@ -1770,9 +1772,25 @@ function acInLambda(x: i32): boolean {
   return !(en is FuncDecl) || en.fnName == "" || cwEnclosingFnOf(e) >= 0
 }
 
+// Fails the build where the composed decision broke its contract after the elaboration: an
+// instance call through a set it decided that no composed fact meets (`arrowComposeVerify`), or a
+// set it refused that the decision after the elaboration tagged (`fnTagComposeSecondDecider`).
+export function arrowComposeCheck() {
+  if !arrowComposeVerify() {
+    emitFail(
+      "emitProgram: internal: an instance call through a function set the check decided from the composed facts meets an instance or result those facts lacked",
+    )
+  } else if fnTagComposeSecondDecider() >= 0 {
+    emitFail(
+      "emitProgram: internal: the tag decision after the elaboration tagged a function set the check refused on the composed facts",
+    )
+  }
+  return 0
+}
+
 // Whether each instance call the elaboration noted through a set the check decided from the
 // composed facts meets a composed fact at its instance key, call and set, at the same results.
-export function arrowComposeVerify(): boolean {
+function arrowComposeVerify(): boolean {
   if ftComposeDecided.length == 0 { return true }
   const have: {[string]: i32} = Map()
   // A call in a lambda is held at its call, set and results alone: the elaboration keys a

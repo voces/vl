@@ -1,24 +1,51 @@
-// `check_arrow_facts.vl` — the composed facts the check's tag decision reads (`arrow_compose.vl`
-// writes them): per instance the check closes, each call through a set with each member's result,
-// the sets left open, and the seeds of written bindings. Beside them, the readers of the arrow
-// rule's rows (`check_arrow.vl`) that the composition and the instance keys share.
-import { setBindSetsOf } from "./check_set_bind"
-import { cwIxParent } from "./check_write_scan"
-import { arrowCalleeOf, arrowFromOf, arrowHoleOf } from "./check_arrow"
+// `check_arrow_facts.vl` — the facts the check's tag decision reads. The arrow rule's rows
+// (`check_arrow.vl`) read as facts: each call through a hole callee, per set the callee holds there,
+// with each member's result at the call's closed argument types (`arrowFactsBuild`); a set two rows
+// give different results is split, so no fact stands for it. Beside them, the composed facts
+// (`arrow_compose.vl` writes them): per instance the check closes, each call through a set with each
+// member's result, the sets left open, and the seeds of written bindings.
 import {
+  ArrayLit,
+  BinExpr,
   Call,
+  FieldInit,
   FuncDecl,
   Ident,
   Index,
   LetDecl,
   Member,
+  ObjLit,
   P,
   Param,
+  Paren,
+  RetStmt,
+  fnDeclIsNamedPlainAt,
   fnNameIsLambda,
   i32ToStr,
   nodeAt,
+  nodeChildren,
 } from "./ast"
-import { fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
+import {
+  arrowArgsOf,
+  arrowCalleeOf,
+  arrowCount,
+  arrowFromOf,
+  arrowHoleOf,
+  arrowOuterOf,
+} from "./check_arrow"
+import {
+  fnTagCallNote,
+  fnTagEtaInterior,
+  fnTagEtaValue,
+  fnTagMembers,
+  fnTagSetOfMembers,
+  fnTagSetOfTy,
+} from "./check_elab_cap"
+import {
+  setBindSetsOf,
+  setBindTysOf,
+  setBindWrittenJoin,
+} from "./check_set_bind"
 import {
   T,
   TY_NEVER,
@@ -32,15 +59,34 @@ import {
   tyAt,
   tyElemOf,
   tyFieldTyOf,
+  tyMayHoldFn,
+  tyReachesEmptyHole,
   tyValOf,
 } from "./check_types"
+import { crSpans } from "./check_capture_loss"
 import { parenPeelIx } from "./check_places"
-import { setMemberRetsQuiet } from "./check_relate_core"
-import { instVecNamesAt, instVecTysAt } from "./check_bind_rows"
+import {
+  cwEnclosingFnOf,
+  cwIxParent,
+  cwLetWrittenInClosure,
+} from "./check_write_scan"
+import {
+  setMemberRetAt,
+  setMemberRetsQuiet,
+  substTyDeepUnbanked,
+} from "./check_relate_core"
+import {
+  instVecCalleeAt,
+  instVecCount,
+  instVecIxAt,
+  instVecNamesAt,
+  instVecTysAt,
+} from "./check_bind_rows"
 import { nodeTyIxOf } from "./check_node_tys"
-import { tyHasTyVar } from "./tyquery"
-import { identDeclOf } from "./symbols"
-import { i32ListHas } from "./listutil"
+import { identFnDeclOf } from "./check_scopes"
+import { isNeverTy, tyHasTyVar } from "./tyquery"
+import { idCanon, identDeclOf } from "./symbols"
+import { i32ListEq, i32ListHas, i32ListIndexOf } from "./listutil"
 
 // The sets some call row reaches without closing its facts (STORE B2a).
 // Per written binding a parameter seeds and every call row joins alike (STORE B2b): the binding,
@@ -69,8 +115,6 @@ let acMultiPar: i32[] = []
 let acTwoSigs: i32[] = []
 // The sets some instance calls through a place rooted at a parameter its key binds.
 let acPerCaller: i32[] = []
-// The sets some instance calls through a `for` variable over such a place.
-let acPerCallerLoop: i32[] = []
 // Per composed seed: parameter `acsPar` of `acsDecl`, holding set `acsHeld`, is a value of written
 // binding or list `acsBind`, which holds set `acsWide` in that instance.
 let acsDecl: i32[] = []
@@ -95,7 +139,6 @@ export function arrowComposedReset() {
   acMultiPar = []
   acTwoSigs = []
   acPerCaller = []
-  acPerCallerLoop = []
   acsDecl = []
   acsPar = []
   acsHeld = []
@@ -149,12 +192,6 @@ export function arrowComposedOpenNote(s: i32) {
 // Notes that a composed instance calls through set `s` at two signatures.
 export function arrowComposedMultiNote(s: i32) {
   if s >= 0 && !i32ListHas(acMulti, s) { acMulti.push(s) }
-  return 0
-}
-
-// Notes that an instance calls set `s` through a `for` variable over such a place.
-export function arrowComposedPerCallerLoopNote(s: i32) {
-  if s >= 0 && !i32ListHas(acPerCallerLoop, s) { acPerCallerLoop.push(s) }
   return 0
 }
 
@@ -250,12 +287,6 @@ export function arrowComposedMultiSig(s: i32): boolean {
 // caller's binding decides what the place holds.
 export function arrowComposedPerCaller(s: i32): boolean {
   return i32ListHas(acPerCaller, s)
-}
-
-// Whether an instance calls set `s` through a `for` variable over a place a parameter's binding
-// decides.
-export function arrowComposedPerCallerLoop(s: i32): boolean {
-  return i32ListHas(acPerCallerLoop, s)
 }
 
 // Whether the composed instances call set `s` at two signatures, in one instance or across two,
@@ -558,4 +589,887 @@ function arrowParamSets(x: i32): i32[] {
     i = i + 1
   }
   return []
+}
+
+let afCall: i32[] = []
+
+let afSet: i32[] = []
+
+let afRs: i32[][] = []
+
+let afArgs: i32[][] = []
+
+let afSlot: {[string]: i32} = Map()
+
+let afSplit: i32[] = []
+
+let afOpen: i32[] = []
+
+// The sets some call row reaches without closing its facts (STORE B2a).
+let afRowOpen: i32[] = []
+
+// Per written binding a parameter seeds and every call row joins alike (STORE B2b): the binding,
+// the interned join, and the parameter's set.
+let afSeedBind: i32[] = []
+
+let afSeedSet: i32[] = []
+
+let afSeedHeld: i32[] = []
+
+// Per parameter key `decl|i`, the sets its calls go through, directly or handed on.
+let afTakes: {[string]: i32[]} = Map()
+
+// Per parameter key `decl|i`, whether some arrow row's hole call goes through it.
+let afSeen: {[string]: boolean} = Map()
+
+// Builds the facts from the arrow rows; returns how many stand.
+export function arrowFactsBuild(): i32 {
+  afCall = []
+  afSet = []
+  afRs = []
+  afArgs = []
+  afSlot = Map()
+  afSplit = []
+  afOpen = []
+  afRowOpen = []
+  afSeedBind = []
+  afSeedSet = []
+  afSeedHeld = []
+  afTakes = Map()
+  afSeen = Map()
+  // The facts each call row's key gives (STORE B2a); per set, the outer calls they cover.
+  const covered: {[string]: boolean} = Map()
+  // A member's result at a row's types is asked quietly: a binding no call makes owes no diagnostic.
+  const d0 = T.diags.length
+  arrowRowFacts(covered, afRowOpen)
+  arrowSeedJoins()
+  while T.diags.length > d0 { T.diags.pop() }
+  let r = 0
+  while r < arrowCount() {
+    // An eta adapter's own call through the set is the delivery it replaces, not a call.
+    if arrowRowStray(r) || fnTagEtaInterior(idCanon(arrowOuterOf(r))) {
+      r = r + 1
+      continue
+    }
+    const sets = arrowSetsOf(r)
+    const hole = idCanon(arrowHoleOf(r))
+    arrowSeenNote(hole)
+    // An instance is keyed by the set only in a named, non-generic body, and only a named member
+    // has an instance of its own per argument types.
+    const closed = arrowArgsClosed(arrowArgsOf(r))
+      && fnDeclIsNamedPlainAt(cwEnclosingFnOf(hole))
+    for st in sets {
+      arrowTakesNote(hole, arrowFromOf(r), st)
+      const rowKey = i32ToStr(idCanon(arrowOuterOf(r))) + "|" + i32ToStr(st)
+      // A lambda member's fact stands only where its body types at the row's arguments.
+      const named = arrowNamedMembers(st)
+      let rs: i32[] = []
+      let typed = named
+      if closed && named {
+        rs = arrowRsAt(st, arrowArgsOf(r))
+      } else if closed {
+        rs = setMemberRetsQuiet(
+          fnTagMembers(st),
+          mkFuncTy(arrowArgsOf(r), TY_VOID),
+        )
+        typed = rs.length > 0
+      }
+      if closed && typed {
+        arrowFactNote(hole, st, rs, arrowArgsOf(r))
+      } else if covered[rowKey] ?? false {
+        // The call's own key closes what the row leaves open; its facts stand.
+      } else if !i32ListHas(afOpen, st) {
+        afOpen.push(st)
+      }
+    }
+    r = r + 1
+  }
+  return afCall.length
+}
+
+// Whether every binding a parameter of declaration `fd` seeds has an established seed fact (every
+// call row joins alike), so the facts for calls in `fd` are complete.
+export function arrowSeedsEstablished(fd: i32): boolean {
+  const f = if fd >= 0 && fd < P.nodes.length { nodeAt(fd) } else { null }
+  if !(f is FuncDecl) { return true }
+  for b in arrowSeedBindsIn(f) {
+    if !i32ListHas(afSeedBind, b) { return false }
+  }
+  return !arrowSeededSlotWritten(f)
+}
+
+// Whether `f` writes a slot of a container a parameter seeds (the parameter, or a list or record
+// literal naming one). A shape test: the slot store's fact is built after check (D17966).
+function arrowSeededSlotWritten(f: FuncDecl): boolean {
+  const xs: i32[] = [f.fnBody]
+  while xs.length > 0 {
+    const x = xs.pop() ?? -1
+    if x < 0 || x >= P.nodes.length { continue }
+    const n = nodeAt(x)
+    // The slot a store writes: `c[k] = v` or `c.p = v`, or `c.set(k, v)`, the same store (D18122).
+    let base = -1
+    let prop = ""
+    if n is BinExpr && n.binOp == "=" {
+      const l = parenPeelIx(n.binLeft)
+      const ln = if l >= 0 && l < P.nodes.length { nodeAt(l) } else { null }
+      if ln is Index { base = parenPeelIx(ln.idxArr) }
+      if ln is Member {
+        base = parenPeelIx(ln.memObj)
+        prop = ln.memProp
+      }
+    }
+    if n is Call {
+      const cf = parenPeelIx(n.callFn)
+      const cm = if cf >= 0 && cf < P.nodes.length { nodeAt(cf) } else { null }
+      if cm is Member && cm.memProp == "set" { base = parenPeelIx(cm.memObj) }
+    }
+    // One condition for every spelling: a store into a parameter its calls hand holders of two
+    // or more held types waits; one holder's set is decided at check (D18122).
+    if (
+      base >= 0
+      && base < P.nodes.length
+      && nodeAt(base) is Ident
+      && arrowSeededByParam(identDeclOf(base), f)
+      && (!i32ListHas(f.fnParams, identDeclOf(base))
+        || arrowHeldTys(f, identDeclOf(base), prop).length >= 2)
+    ) {
+      return true
+    }
+    for c in nodeChildren(x) { xs.push(c) }
+  }
+  return false
+}
+
+// The distinct types the holders handed to parameter `p` of `f` hold at the slot a store writes:
+// field `prop` of a record, else a list's element or a map's value. A type, not its set: at check
+// a holder's value type carries no set yet.
+function arrowHeldTys(f: FuncDecl, p: i32, prop: string): i32[] {
+  const fd = if p >= 0 && p < cwIxParent.length { cwIxParent[p] } else { -1 }
+  let i = 0
+  while i < f.fnParams.length && f.fnParams[i] != p { i = i + 1 }
+  const out: i32[] = []
+  if fd < 0 || i >= f.fnParams.length { return out }
+  for t in setBindTysOf(fd, i) {
+    const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { tyAt(0) }
+    let held = -1
+    if prop != "" { held = tyFieldTyOf(t, prop) }
+    else if tt is TyArray { held = tyElemOf(tt) }
+    else if tt is TyMap { held = tyValOf(tt) }
+    if held >= 0 && !i32ListHas(out, held) { out.push(held) }
+  }
+  return out
+}
+
+function arrowSeededByParam(d: i32, f: FuncDecl): boolean {
+  if d < 0 || d >= P.nodes.length { return false }
+  if i32ListHas(f.fnParams, d) { return true }
+  const dn = nodeAt(d)
+  if !(dn is LetDecl) { return false }
+  const iv = parenPeelIx(dn.letInit)
+  const ivn = if iv >= 0 && iv < P.nodes.length { nodeAt(iv) } else { null }
+  const parts: i32[] = []
+  if ivn is ArrayLit {
+    for e in ivn.arrElems { parts.push(e) }
+  }
+  if ivn is ObjLit {
+    for fi in ivn.objFields {
+      const fn0 = nodeAt(fi)
+      if fn0 is FieldInit { parts.push(fn0.fiValue) }
+    }
+  }
+  for e in parts {
+    const ex = parenPeelIx(e)
+    if (
+      ex >= 0
+      && nodeAt(ex) is Ident
+      && i32ListHas(f.fnParams, identDeclOf(ex))
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+// Whether fact `f`'s argument types are settled: none still reaches an open element.
+export function arrowFactArgsSettled(f: i32): boolean {
+  if f < 0 || f >= afArgs.length { return false }
+  for a in afArgs[f] {
+    if a >= 0 && tyReachesEmptyHole(a) { return false }
+  }
+  return true
+}
+
+// The fact ids, in the order built.
+export function arrowFacts(): i32[] {
+  const out: i32[] = []
+  let i = 0
+  while i < afCall.length {
+    if !i32ListHas(afSplit, afSet[i]) { out.push(i) }
+    i = i + 1
+  }
+  return out
+}
+
+// Fact `f`'s call node; -1 for an id that names no fact.
+export function arrowFactCallOf(f: i32): i32 {
+  return if f >= 0 && f < afCall.length { afCall[f] } else { -1 }
+}
+
+// Fact `f`'s set; -1 for an id that names no fact.
+export function arrowFactSetOf(f: i32): i32 {
+  return if f >= 0 && f < afSet.length { afSet[f] } else { -1 }
+}
+
+// What each member of fact `f`'s set returns at its call, in set order.
+export function arrowFactRsOf(f: i32): i32[] {
+  return if f >= 0 && f < afRs.length { afRs[f] } else { [] }
+}
+
+// The declared function whose body makes fact `f`'s call, or -1.
+export function arrowFactFnOf(f: i32): i32 {
+  return cwEnclosingFnOf(arrowFactCallOf(f))
+}
+
+// The fact for call `c` through set `s`, or -1 when none stands.
+export function arrowFactAt(c: i32, s: i32): i32 {
+  if i32ListHas(afSplit, s) { return -1 }
+  return afSlot[i32ToStr(idCanon(c)) + "|" + i32ToStr(s)] ?? -1
+}
+
+// Whether some call through parameter `i` of `decl`, or through a parameter it is handed on to,
+// goes through set `s`.
+export function arrowParamTakes(decl: i32, i: i32, s: i32): boolean {
+  return i32ListHas(afTakes[i32ToStr(decl) + "|" + i32ToStr(i)] ?? [], s)
+}
+
+// Whether some arrow row's hole call goes through parameter `i` of `decl`.
+export function arrowParamSeen(decl: i32, i: i32): boolean {
+  return afSeen[i32ToStr(decl) + "|" + i32ToStr(i)] ?? false
+}
+
+// Every set `arrowParamTakes` finds parameter `i` of `decl` taking.
+export function arrowParamTakesSets(decl: i32, i: i32): i32[] {
+  return afTakes[i32ToStr(decl) + "|" + i32ToStr(i)] ?? []
+}
+
+// Whether every fact of set `s` is at one argument vector holding no function and no empty list's
+// element: each member, a generic one included, has one instance across them.
+export function arrowSetOneShape(s: i32): boolean {
+  let first: i32[] = []
+  let have = false
+  let i = 0
+  while i < afSet.length {
+    if afSet[i] == s {
+      if !have {
+        first = afArgs[i]
+        have = true
+        // A function or an empty list's element binds a generic member where the call's types
+        // say nothing of it.
+        for a in first {
+          const at = if a >= 0 && a < T.tys.length { tyAt(a) } else { null }
+          if tyMayHoldFn(a) || at is TyArray && isNeverTy(tyElemOf(at)) {
+            return false
+          }
+        }
+      } else if !i32ListEq(first, afArgs[i]) {
+        return false
+      }
+    }
+    i = i + 1
+  }
+  return true
+}
+
+// Whether every fact of set `s` is at argument types holding no list, record, map or function, so
+// each call's arm is that call's own instance and no argument binds a member elsewhere.
+export function arrowSetScalarArgs(s: i32): boolean {
+  let i = 0
+  while i < afSet.length {
+    if afSet[i] == s {
+      for a in afArgs[i] {
+        const at = if a >= 0 && a < T.tys.length { tyAt(a) } else { null }
+        if (
+          at == null
+          || tyMayHoldFn(a)
+          || at is TyArray
+          || at is TyObj
+          || at is TyMap
+        ) {
+          return false
+        }
+      }
+    }
+    i = i + 1
+  }
+  return true
+}
+
+// Whether some call row reaches set `s` without closing its facts.
+export function arrowSetRowOpen(s: i32): boolean {
+  return i32ListHas(afRowOpen, s)
+}
+
+// Whether some call reaches set `s` at argument types left open, so no fact stands for it.
+export function arrowSetOpen(s: i32): boolean { return i32ListHas(afOpen, s) }
+
+// Whether set `s` has two facts at one call whose member results differ.
+export function arrowSetSplit(s: i32): boolean { return i32ListHas(afSplit, s) }
+
+// What each member of set `s` returns at argument types `args`.
+function arrowRsAt(s: i32, args: i32[]): i32[] {
+  const ft = mkFuncTy(args, TY_VOID)
+  const rs: i32[] = []
+  for m in fnTagMembers(s) { rs.push(setMemberRetAt(m, ft)) }
+  return rs
+}
+
+// Notes the fact (call `c`, set `s`, results `rs` at argument types `args`); a second fact of other
+// results splits `s`.
+function arrowFactNote(c: i32, s: i32, rs: i32[], args: i32[]) {
+  const k = i32ToStr(c) + "|" + i32ToStr(s)
+  const f = afSlot[k] ?? -1
+  if f >= 0 {
+    if !i32ListEq(afRs[f], rs) && !i32ListHas(afSplit, s) { afSplit.push(s) }
+    return 0
+  }
+  afSlot[k] = afCall.length
+  afCall.push(c)
+  afSet.push(s)
+  afRs.push(rs)
+  afArgs.push(args)
+  return 0
+}
+
+// Notes that set `s` reaches the parameter hole call `c` goes through, and the caller's parameter
+// the outer argument `from` reads, which hands it on.
+function arrowTakesNote(c: i32, from: i32, s: i32) {
+  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+  if cn is Call { arrowTakesAdd(parenPeelIx(cn.callFn), s) }
+  if from >= 0 { arrowTakesAdd(from, s) }
+  return 0
+}
+
+// Notes the parameter hole call `c` goes through as seen.
+function arrowSeenNote(c: i32) {
+  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+  if !(cn is Call) { return 0 }
+  const k = arrowParamKey(parenPeelIx(cn.callFn))
+  if k != "" { afSeen[k] = true }
+  return 0
+}
+
+// Adds set `s` to the takes of the parameter name `x` reads, when it reads one.
+function arrowTakesAdd(x: i32, s: i32) {
+  const k = arrowParamKey(x)
+  if k == "" { return 0 }
+  const was = afTakes[k] ?? []
+  if !i32ListHas(was, s) {
+    was.push(s)
+    afTakes[k] = was
+  }
+  return 0
+}
+
+// `decl|i` for the parameter name `x` reads, "" when it reads none.
+function arrowParamKey(x: i32): string {
+  const d = arrowParamDeclOf(x)
+  if d < 0 { return "" }
+  const e = if d < cwIxParent.length { cwIxParent[d] } else { -1 }
+  const en = if e >= 0 && e < P.nodes.length { nodeAt(e) } else { nodeAt(d) }
+  if !(en is FuncDecl) { return "" }
+  let i = 0
+  while i < en.fnParams.length {
+    if en.fnParams[i] == d { return i32ToStr(e) + "|" + i32ToStr(i) }
+    i = i + 1
+  }
+  return ""
+}
+
+// The facts of each call row (`instVec`) whose binding closes once each hole parameter handed a
+// set is bound at that set: each call its callee makes through that parameter, or a path from it,
+// whose callee holds the row's set. A set some row cannot close goes to `rowOpen`; `covered` holds
+// `call|set` for each row whose facts all stand.
+function arrowRowFacts(covered: {[string]: boolean}, rowOpen: i32[]) {
+  const bodies: {[i32]: boolean} = Map()
+  const callsOf: {[i32]: i32[]} = Map()
+  const unsure: {[i32]: boolean} = Map()
+  let r = 0
+  while r < instVecCount() {
+    const d = instVecCalleeAt(r)
+    const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+    const cx = instVecIxAt(r)
+    const cn = if cx >= 0 && cx < P.nodes.length { nodeAt(cx) } else { null }
+    if f is FuncDecl && cn is Call {
+      arrowRowFactsAt(
+        r,
+        d,
+        f,
+        cn,
+        cx,
+        covered,
+        rowOpen,
+        bodies,
+        callsOf,
+        unsure,
+      )
+    } else if d < 0 && cn is Call {
+      // A call through a list element holding a set of functions instances each member at the
+      // row's arguments: each member's body is walked as a direct call's callee is (D17923).
+      // An eta site's callee is the adapter's moved value, read as the delivery it replaces.
+      const ms = fnTagSetOfTy(nodeTyIxOf(fnTagEtaValue(parenPeelIx(cn.callFn))))
+      for m in if ms >= 0 { fnTagMembers(ms) } else { [] } {
+        const mf = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
+        if mf is FuncDecl {
+          arrowRowFactsAt(
+            r,
+            m,
+            mf,
+            cn,
+            cx,
+            covered,
+            rowOpen,
+            bodies,
+            callsOf,
+            unsure,
+          )
+        }
+      }
+    }
+    r = r + 1
+  }
+  return 0
+}
+
+// Row `r`'s facts for declaration `d` (`f`) at call `cn` (`cx`): each call through a hole
+// parameter of `d`'s body, at the row's bound types.
+function arrowRowFactsAt(
+  r: i32,
+  d: i32,
+  f: FuncDecl,
+  cn: Call,
+  cx: i32,
+  covered: {[string]: boolean},
+  rowOpen: i32[],
+  bodies: {[i32]: boolean},
+  callsOf: {[i32]: i32[]},
+  unsure: {[i32]: boolean},
+) {
+  if !(bodies[d] ?? false) {
+    bodies[d] = true
+    arrowBodyCalls(d, f, callsOf, unsure)
+  }
+  const tys: i32[] = []
+  const closed = arrowRowBinding(r, d, f, cn, tys)
+  let i = 0
+  while i < f.fnParams.length && i < cn.callArgs.length {
+    const b = f.fnParams[i]
+    const bn = nodeAt(b)
+    // Only a parameter with no annotation is bound per call; an annotated one is a delivery.
+    const hole = bn is Param && bn.parType < 0
+    const t = if hole { nodeTyIxOf(parenPeelIx(cn.callArgs[i])) } else { -1 }
+    const held: i32[] = []
+    const own = fnTagSetOfTy(t)
+    if own >= 0 { held.push(own) }
+    arrowSetsHeld(t, held, [])
+    for st in held {
+      // A lambda member's fact stands only where its body types at the call's arguments.
+      const named = arrowNamedMembers(st)
+      let ok = closed && !(unsure[b] ?? false)
+      const fc: i32[] = []
+      const frs: i32[][] = []
+      const fargs: i32[][] = []
+      for c in callsOf[b] ?? [] {
+        const hn = nodeAt(c)
+        // A callee path the row's type does not resolve (a method of a list or map read off the
+        // parameter) hands its elements on where the rows do not follow.
+        if hn is Call && arrowPathTy(t, hn.callFn) < 0 { ok = false }
+        if (ok && hn is Call && fnTagSetOfTy(arrowPathTy(t, hn.callFn)) == st) {
+          const args: i32[] = []
+          let emptyLit = false
+          for a in hn.callArgs {
+            const an = nodeAt(parenPeelIx(a))
+            if an is ArrayLit && an.arrElems.length == 0 { emptyLit = true }
+            args.push(
+              substTyDeepUnbanked(
+                nodeTyIxOf(parenPeelIx(a)),
+                instVecNamesAt(r),
+                tys,
+              ),
+            )
+          }
+          // An empty list literal's element is bound by the member's instance, not its own type.
+          const rs = if !arrowArgsClosed(args) || emptyLit { [] } else if named { arrowRsAt(st, args) } else { arrowLamRsAt(st, args) }
+          if rs.length > 0 {
+            fc.push(idCanon(c))
+            frs.push(rs)
+            fargs.push(args)
+          } else {
+            ok = false
+          }
+        }
+      }
+      // A row's facts stand only when all of them do; the parameter then takes the row's set.
+      if ok {
+        const pk = i32ToStr(d) + "|" + i32ToStr(i)
+        const was = afTakes[pk] ?? []
+        if !i32ListHas(was, st) { was.push(st) }
+        afTakes[pk] = was
+        if fc.length > 0 { afSeen[pk] = true }
+        let k = 0
+        while k < fc.length {
+          arrowFactNote(fc[k], st, frs[k], fargs[k])
+          k = k + 1
+        }
+        covered[i32ToStr(idCanon(cx)) + "|" + i32ToStr(st)] = true
+      } else if !i32ListHas(rowOpen, st) {
+        rowOpen.push(st)
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Declaration `d`'s calls through a parameter, or a path from one, by parameter; a parameter read
+// inside a nested function or seeding a written binding is `unsure`, its calls being another
+// instance's or the binding's.
+function arrowBodyCalls(
+  d: i32,
+  f: FuncDecl,
+  callsOf: {[i32]: i32[]},
+  unsure: {[i32]: boolean},
+) {
+  if f.fnBody < 0 { return 0 }
+  const xs: i32[] = [f.fnBody]
+  while xs.length > 0 {
+    const x = xs.pop()
+    if x >= 0 && x < P.nodes.length {
+      const n = nodeAt(x)
+      if n is Call {
+        const b = arrowParamDeclOf(arrowPathRoot(n.callFn))
+        if b >= 0 && i32ListHas(f.fnParams, b) {
+          if cwEnclosingFnOf(x) == d {
+            const cs = callsOf[b] ?? []
+            cs.push(x)
+            callsOf[b] = cs
+          } else {
+            unsure[b] = true
+          }
+        }
+      }
+      // A read that is no callee, argument or result stores the parameter's value somewhere the
+      // rows do not follow (a written binding, a slot, a field).
+      if n is Ident {
+        const b = identDeclOf(x)
+        if b >= 0 && i32ListHas(f.fnParams, b) && !arrowReadPlain(x) {
+          unsure[b] = true
+        }
+      }
+      for c in nodeChildren(x) { xs.push(c) }
+    }
+  }
+  return 0
+}
+
+// Whether read `x` is a call's callee (through a field or element path), a call's argument, or a
+// returned value.
+function arrowReadPlain(x: i32): boolean {
+  let y = x
+  let p = if y < cwIxParent.length { cwIxParent[y] } else { -1 }
+  let n = 0
+  while n < 32 && p >= 0 && p < P.nodes.length {
+    const pn = nodeAt(p)
+    if (
+      pn is Member && pn.memObj == y
+      || pn is Index && pn.idxArr == y
+      || pn is Paren
+    ) {
+      y = p
+      p = if y < cwIxParent.length { cwIxParent[y] } else { -1 }
+      n = n + 1
+    } else if pn is Call && pn.callFn != y {
+      return arrowArgToHole(pn, y)
+    } else {
+      return pn is Call || pn is RetStmt
+    }
+  }
+  return false
+}
+
+// Whether argument `y` of call `c` goes to a declared function's parameter with no annotation,
+// which a call row of its own binds; any other destination is a delivery the rows do not follow.
+function arrowArgToHole(c: Call, y: i32): boolean {
+  const d = identFnDeclOf(parenPeelIx(c.callFn))
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(f is FuncDecl) { return false }
+  let i = 0
+  while i < c.callArgs.length && i < f.fnParams.length {
+    if parenPeelIx(c.callArgs[i]) == y {
+      const pn = nodeAt(f.fnParams[i])
+      return pn is Param && pn.parType < 0
+    }
+    i = i + 1
+  }
+  return false
+}
+
+// The written bindings a parameter seeds (`setBindWrittenJoin`), joined per call row; where every
+// row of the callee gives one join, the join is a set of its own, the calls through the binding go
+// through it, and their facts stand (STORE B2b).
+function arrowSeedJoins() {
+  const seen: {[i32]: boolean} = Map()
+  const joins: {[i32]: i32[]} = Map()
+  const helds: {[i32]: i32} = Map()
+  const owners: {[i32]: i32} = Map()
+  const keys: {[i32]: string[][]} = Map()
+  const keyTys: {[i32]: i32[][]} = Map()
+  const torn: {[i32]: boolean} = Map()
+  const order: i32[] = []
+  let r = 0
+  while r < instVecCount() {
+    const d = instVecCalleeAt(r)
+    const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+    const cx = instVecIxAt(r)
+    const cn = if cx >= 0 && cx < P.nodes.length { nodeAt(cx) } else { null }
+    if f is FuncDecl && cn is Call && f.fnBody >= 0 {
+      const tys: i32[] = []
+      const closed = arrowRowBinding(r, d, f, cn, tys)
+      // The set each parameter holds at this call; a closed function handed by name keys by its
+      // signature, not by identity, so it holds none.
+      const handed: i32[][] = []
+      let j = 0
+      while j < f.fnParams.length {
+        const ax = if j < cn.callArgs.length { parenPeelIx(cn.callArgs[j]) } else { -1 }
+        const hs = if ax >= 0 { fnTagSetOfTy(nodeTyIxOf(ax)) } else { -1 }
+        handed.push(if hs >= 0 { fnTagMembers(hs) } else { [] })
+        j = j + 1
+      }
+      for b in arrowSeedBindsIn(f) {
+        const p = arrowSeedParamOf(b, f)
+        const pi = i32ListIndexOf(f.fnParams, p)
+        const js = setBindWrittenJoin(b, f.fnParams, handed)
+        const ax = if pi >= 0 && pi < cn.callArgs.length { parenPeelIx(cn.callArgs[pi]) } else { -1 }
+        const held = if ax >= 0 { fnTagSetOfTy(nodeTyIxOf(ax)) } else { -1 }
+        const js2 = arrowSortedIds(js)
+        if !(seen[b] ?? false) {
+          seen[b] = true
+          order.push(b)
+          joins[b] = js2
+          helds[b] = held
+          owners[b] = d
+          keys[b] = []
+          keyTys[b] = []
+        }
+        if (
+          !closed
+          || js.length < 2
+          || held < 0
+          || !i32ListEq(joins[b] ?? [], js2)
+          || helds[b] != held
+        ) {
+          torn[b] = true
+        } else {
+          const ks = keys[b] ?? []
+          ks.push(instVecNamesAt(r))
+          keys[b] = ks
+          const kt = keyTys[b] ?? []
+          kt.push(tys)
+          keyTys[b] = kt
+        }
+      }
+    }
+    r = r + 1
+  }
+  for b in order {
+    const js = joins[b] ?? []
+    // A generic member is instanced per call shape, which the binding's one set does not follow
+    // when the seeding parameter is also called at another (B3's, D15409).
+    if !(torn[b] ?? false) && arrowAllNamed(js) && !arrowAnyGeneric(js) {
+      const st = fnTagSetOfMembers(js)
+      const d = owners[b] ?? -1
+      const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+      if (
+        st >= 0
+        && f is FuncDecl
+        && arrowSeedCallsNote(b, f, st, keys[b] ?? [], keyTys[b] ?? [])
+      ) {
+        afSeedBind.push(b)
+        afSeedSet.push(st)
+        afSeedHeld.push(helds[b] ?? -1)
+      }
+    }
+  }
+  return 0
+}
+
+// Notes each call through binding `b` in `f`'s body as a call through set `st`, with its fact at
+// every key's argument types; false, noting nothing, when a key leaves one open or the binding is
+// read other than as a callee.
+function arrowSeedCallsNote(
+  b: i32,
+  f: FuncDecl,
+  st: i32,
+  names: string[][],
+  tys: i32[][],
+): boolean {
+  const calls: i32[] = []
+  const xs: i32[] = [f.fnBody]
+  while xs.length > 0 {
+    const x = xs.pop()
+    if x >= 0 && x < P.nodes.length {
+      const n = nodeAt(x)
+      if n is Ident && identDeclOf(x) == b {
+        const p = if x < cwIxParent.length { cwIxParent[x] } else { -1 }
+        const pn = if p >= 0 && p < P.nodes.length { nodeAt(p) } else { null }
+        if pn is Call && pn.callFn == x {
+          calls.push(p)
+        } else if (
+          !(pn is LetDecl && p == b)
+          && !(pn is BinExpr && pn.binLeft == x)
+        ) {
+          return false
+        }
+      }
+      for c in nodeChildren(x) { xs.push(c) }
+    }
+  }
+  if calls.length == 0 { return false }
+  const rsOf: i32[][] = []
+  const argsOf: i32[][] = []
+  for c in calls {
+    const cn = nodeAt(c)
+    let rs: i32[] = []
+    let first: i32[] = []
+    let k = 0
+    while cn is Call && k < names.length {
+      const args: i32[] = []
+      for a in cn.callArgs {
+        args.push(
+          substTyDeepUnbanked(nodeTyIxOf(parenPeelIx(a)), names[k], tys[k]),
+        )
+      }
+      if !arrowArgsClosed(args) { return false }
+      const here = arrowRsAt(st, args)
+      if k == 0 {
+        rs = here
+        first = args
+      } else if !i32ListEq(rs, here) {
+        return false
+      }
+      k = k + 1
+    }
+    rsOf.push(rs)
+    argsOf.push(first)
+  }
+  let i = 0
+  while i < calls.length {
+    fnTagCallNote(calls[i], st, "", false, rsOf[i])
+    arrowFactNote(idCanon(calls[i]), st, rsOf[i], argsOf[i])
+    i = i + 1
+  }
+  return true
+}
+
+// The written `let`s in `f`'s body a parameter of `f` initialises.
+function arrowSeedBindsIn(f: FuncDecl): i32[] {
+  const out: i32[] = []
+  const xs: i32[] = [f.fnBody]
+  while xs.length > 0 {
+    const x = xs.pop()
+    if x >= 0 && x < P.nodes.length {
+      const n = nodeAt(x)
+      if (
+        n is LetDecl
+        && n.letKw == "let"
+        && n.letType < 0
+        && arrowSeedParamOf(x, f) >= 0
+        && !cwLetWrittenInClosure(x)
+      ) {
+        out.push(x)
+      }
+      for c in nodeChildren(x) { xs.push(c) }
+    }
+  }
+  return out
+}
+
+// The parameter of `f` binding `b` is initialised with, or -1.
+function arrowSeedParamOf(b: i32, f: FuncDecl): i32 {
+  const n = nodeAt(b)
+  if !(n is LetDecl) || n.letInit < 0 { return -1 }
+  const v = parenPeelIx(n.letInit)
+  const d = if v >= 0 && v < P.nodes.length && nodeAt(v) is Ident { identDeclOf(v) } else { -1 }
+  return if i32ListHas(f.fnParams, d) { d } else { -1 }
+}
+
+// Whether every declaration in `ds` is a named function.
+function arrowAllNamed(ds: i32[]): boolean {
+  for d in ds {
+    const f = nodeAt(d)
+    if !(f is FuncDecl) || f.fnName == "" || fnNameIsLambda(f.fnName) {
+      return false
+    }
+  }
+  return true
+}
+
+// Whether some declaration in `ds` has type parameters of its own.
+function arrowAnyGeneric(ds: i32[]): boolean {
+  for d in ds {
+    const f = nodeAt(d)
+    if f is FuncDecl && f.fnTyParams.length > 0 { return true }
+  }
+  return false
+}
+
+// The written bindings `arrowSeedJoins` gave set `s`.
+export function arrowSeedBindsOf(s: i32): i32[] {
+  const out: i32[] = []
+  let i = 0
+  while i < afSeedSet.length {
+    if afSeedSet[i] == s { out.push(afSeedBind[i]) }
+    i = i + 1
+  }
+  return out
+}
+
+// The parameters' sets the bindings of set `s` are seeded with.
+export function arrowSeedHeldOf(s: i32): i32[] {
+  const out: i32[] = []
+  let i = 0
+  while i < afSeedSet.length {
+    if afSeedSet[i] == s && !i32ListHas(out, afSeedHeld[i]) {
+      out.push(afSeedHeld[i])
+    }
+    i = i + 1
+  }
+  return out
+}
+
+// Whether row `r` pairs a call through a name or call holding a set with a hole call in a declared function no
+// member's body holds: such a call's solve validates every body's deferred rows, not its callee's
+// alone. A lambda's hole call stands, since a lambda written into the set later is not a member yet.
+function arrowRowStray(r: i32): boolean {
+  const o = idCanon(arrowOuterOf(r))
+  const on = if o >= 0 && o < P.nodes.length { nodeAt(o) } else { null }
+  if !(on is Call) { return false }
+  const cf = parenPeelIx(on.callFn)
+  // A method's callback is called by the method, so only a name bound to the set, or a call
+  // returning it, is the callee.
+  const cn = if cf >= 0 { nodeAt(cf) } else { null }
+  if !(cn is Ident || cn is Call) || cn is Ident && identFnDeclOf(cf) >= 0 {
+    return false
+  }
+  const s = fnTagSetOfTy(nodeTyIxOf(cf))
+  if s < 0 { return false }
+  const hole = idCanon(arrowHoleOf(r))
+  const hf = cwEnclosingFnOf(hole)
+  const hn = if hf >= 0 { nodeAt(hf) } else { null }
+  if !(hn is FuncDecl) || hn.fnName == "" || fnNameIsLambda(hn.fnName) {
+    return false
+  }
+  for m in fnTagMembers(s) {
+    if crSpans(m, hole) { return false }
+  }
+  return true
 }

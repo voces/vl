@@ -86,8 +86,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/arrow_compose.vl:arrowComposeBuild`: the composed facts, at the check: each instance
     the check closes, keyed by the elaboration's key routine (`emit_elab.vl:elabCanon`, through
     `arrow_compose.vl:arrowKeyBinding`), and per instance each call it makes through a set with
-    each member's result there, into `compiler/check_arrow_facts.vl`'s composed table. A set it cannot follow is left open
-    (`arrowComposedOpenNote`).
+    each member's result there, into `compiler/check_arrow_facts.vl`'s composed table. A set it
+    cannot follow is left open (`arrowComposedOpenNote`). It asks questions only: a substitution
+    it makes pins no hole (`substTyDeepUnbanked`).
 - **Readers** (consume it):
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain.
   - `compiler/emit_capture_frames.vl:scopeTyAt` (and `nodeTyAt`): the one node-type reader the IR
@@ -126,14 +127,17 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     holds a function and the decision does not serve it yet. A record field's, a list element's
     and a map value's; the builder reads the last two through `elemPlaceRepAt` and `mapValRepAt`.
   - Legacy co-producer, read here: `compiler/check_fn_tag.vl:fnTagDecide`, through `ftTryComposed`,
-    writes the tag the composed facts decide (removed by FNREP R3-5 and R4-6): the check's tag decision of a
-    set the composed facts name and leave closed, whose members are not all closed functions, and
-    that has two members or more, or one member and either of two producer facts: called through a
-    field or element of a hole parameter, which each caller's binding decides (`arrowComposedPerCaller`;
-    a parameter whose type names a type parameter joins it once a call through a field of an
-    `is`-narrowed width parameter has a dispatch over the field's decided storage, which
-    `compiler/ir_build.vl:nonBuiltinMethodRhs` lacks), or called at two
-    signatures through a parameter (`arrowComposedMultiPar`).
+    writes the tag the composed facts decide (removed by FNREP R3-5 and R4-6), as a fallback: only
+    for a set no reading of the check's own tried (the set-binding rows, the arrow facts' retry and
+    STORE B2a, a delivery), so each set has one check-time decider. It decides a set the composed
+    facts name and leave closed, whose members are not all closed functions, and that its instances
+    call at two signatures (`arrowComposedTwoSigs`) with two members or more, or at two through a
+    parameter (`arrowComposedMultiPar`), or that is called through a field or element of a hole
+    parameter, which each caller's binding decides (`arrowComposedPerCaller`; a parameter whose
+    type names a type parameter joins it once a call through a field of an `is`-narrowed width
+    parameter has a dispatch over the field's decided storage, which
+    `compiler/ir_build.vl:nonBuiltinMethodRhs` lacks). A set every call reaches at one signature
+    is a closure.
 
 ## Entry points
 
@@ -154,13 +158,14 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 - After the rebuild, every call site's expected type must equal its callee's, or the build fails
   as an internal compiler error. `tests/vl/fnrep_flip_verify.test.vl` injects faults that the rule
   and this assert must refuse.
+- `compiler/arrow_compose.vl:arrowComposeCheck`, after the elaboration, holds the two below.
 - `compiler/arrow_compose.vl:arrowComposeVerify`: every instance call the elaboration's mint
   routes record through a set the check decided from the composed facts meets a composed fact at
   its instance key, call and set, with the same member results, or the build fails as an internal
   error.
 - `compiler/check_fn_tag.vl:fnTagComposeSecondDecider`: a set the check's composed retry refused
-  because a call's arguments are not plain at the late decision's reading too (`ftPlainArgsIn`,
-  read through the one `once` rule `ftArgsOnce`) may not be tagged by the decision after the
+  because a call's arguments are not plain at the late decision's reading too (`ftPlainArgsIn`, at
+  the one-member `once` rule that reading applies) may not be tagged by the decision after the
   elaboration, or the build fails as an internal error.
 - `scripts/fnrep-flip-check.sh` runs every `@run` case with the decision on and off and fails on
   any difference outside `scripts/fnrep-shadow/flip-allow.txt`.
@@ -210,9 +215,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   the binding types at no set, a member result its arguments leave open, a hole function handed as
   an argument, which each member instances apart) is left open and decided after the elaboration;
   removed by FNREP R3-4 and R3-5, which compose every late tag and delete that decision.
-- Legacy: a set handed to a parameter that the composed facts do not own is asked again as the
-  check's retry with no call facts (`compiler/check_fn_tag.vl:ftTry`), a co-decider no verifier
-  holds to facts, open sets included; removed by FNREP R3-2.
+- Legacy: the check's own readings decide first, the arrow facts' retry and STORE B2a among them
+  (`compiler/check_fn_tag.vl:fnTagDecide`, `compiler/check_arrow_facts.vl:arrowFactsBuild`), and
+  the composed facts only a set they did not try; removed by the producer fixes that follow R3-1
+  (a callee's place read from its class, a hole function member keyed at each call, a misfit
+  delivery's refusal raised at its producer), each of which deletes a part of that gate.
 - A set the composed retry refused on any other test (a member unseen at the arms, a hand-back, a
   literal handed to a hole parameter, a parameter taking no composed set, a multi-signature value
   site), or because the facts do not reach a call's callee, may be tagged by the decision after the
@@ -222,8 +229,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   not held to the composed facts; the decision after the elaboration still builds its arms; removed
   by FNREP R3-5.
 - The check-time key routine shares `elabCanon` with the elaboration and writes tables `elabRun`
-  resets before it reads them (`elabSetRepSeen`, `ekDecl`, `elabStoredDefaultKeys`); removed by
-  FNREP R4-4, when the instance key carries no storage.
+  resets before it reads them (`elabSetRepSeen`, `ekDecl`, `elabStoredDefaultKeys`,
+  `elabSetMintSets`; the last is cleared by `elabJoinDemandsReset` before `elabSetRepKeysCheck`
+  reads it, and `arrowComposeCheck`, which keys again, runs after that check); removed by FNREP
+  R4-4, when the instance key carries no storage.
 - Legacy: the decision is written back through the tag channels so the tag query agrees
   (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4-5.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4-5.
