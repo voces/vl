@@ -123,12 +123,16 @@ define an instance.
   (`compiler/inst_lit_rows.vl:arrLitInstRowsSplit`). A template type holding an allocation is no
   instance's answer, as one holding a type variable is not (`tplTyAnswers`): it is read at the key.
 - **An instance's calls are keyed by their own check at the key.** A call's row at key `k` is
-  the call check's at `k`, with every read of a binding on `k`'s chain answered at its declaring
-  frame's key (`elabTplTyAtIn`) without being walked. The key answers a binding's type but not which
-  function it holds, so a function-holding binding the frame's units declare (a `let`, a loop
-  variable, a closed nested function's parameter; not the declaration's own parameters) is read at
-  the binding its unit's check made at the key, a `let` by the checker's `let` typing, with its
-  writes' narrowing. No unit's row reads the body re-check
+  the call check's at `k`. The units run in a body scope of their own, over the declaration's
+  parameters at `k`, so the flow in force at a read is the units' own. A name read of a binding an
+  enclosing frame on `k`'s chain declares is answered at that frame's key (`elabTplTyAtIn`) without
+  being walked; a field or element read is its unit's to check. A binding the frame itself
+  declares is read in the units' scope, with the flow in force there. The key answers a binding's
+  type but not which function it holds, so a function-holding binding the frame's units declare (a
+  `let`, a loop variable, a closed nested function's parameter) is read at the binding its unit's
+  check made at the key, a `let` by the checker's `let` typing, with its writes' narrowing; the
+  declaration's own function-holding parameters are answered at the key. An instance's diagnostics
+  are its units'. No unit's row reads the body re-check
   (`compiler/inst_frame_keys.vl:instFrameCheck`). No answered read covers a call but an allocation
   handed to a call: a place holding one is checked, and only the binding reads inside it are
   answered (`instFrameReadOv`). The units partition the
@@ -973,12 +977,9 @@ instance's (legacy below); its open work list is
   a declared generic's default key is the program's as a hole function's is.
 - An instance's frame check (`instFrameCheck`) still leans on the body re-check, which runs before
   it in the same bracket. The units run in the checker state the re-check left (its pins and
-  adoptions) and in its scope, re-declaring its bindings there. Diagnostics are the re-check's: a unit's read answered by its term at the key, where
-  that term is weaker than the flow in force or answers whole a field or element place that holds
-  no call, would
-  report what the program does not hold or miss what it does, as would a unit at the default key of
-  a hole function no call instances. The re-check's node records stay
-  the frame's record; these are removed when the body re-check is deleted (INST BANK, final step).
+  adoptions); the re-check's body scope closes before the units open theirs, and its diagnostics
+  are dropped before the units run. The re-check's node records stay the frame's record; these are
+  removed when the body re-check is deleted (INST BANK, final step).
   An operator's call (`[]`, `[]=`) keeps the re-check's row: a unit reads its receiver at the
   template where the re-check had it closed; removed when a unit reads that receiver at the key
   (INST BANK PR-UNITS-b).
