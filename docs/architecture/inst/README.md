@@ -330,7 +330,7 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/check_elab_cap.vl:adoptTyNote`: the one writer of a numeric literal's adopted width,
     the column on the template's check and the instance's record on its re-check, which is the
     template's term at the key wherever the template holds that width (`HD_LITW`;
-    `compiler/emit_elab.vl:elabLitWidthBank`, which the bank writes too). Every width
+    `compiler/inst_lit_width.vl:elabLitWidthBank`, which the bank writes too). Every width
     writer in `compiler/check_num_adopt.vl` writes through it or behind `adoptUnrecorded`
     (`litTreeAdoptLeaf`'s re-check table), and it writes nothing while
     `adoptUnrecorded` holds: a quiet probe, or a pin's judge of a node every instance shares
@@ -1070,7 +1070,7 @@ instance's (legacy below); its open work list is
   Removed when they read template types under the key's binding, as the build does.
   A literal's width is the template's under substitution, a derived hole (`HD_LITW`) or its default ([`hole-infer`](../hole-infer/README.md) names the positions); the
   record is the template's term at the key for every node whose template holds it (a literal,
-  and the list, record or join holding one; `compiler/emit_elab.vl:elabLitWidthBank`), where it
+  and the list, record or join holding one; `compiler/inst_lit_width.vl:elabLitWidthBank`), where it
   closes and a literal's value fits it. Two places keep the re-check's width: a part of a value
   leaf of a join the checker keeps apart (`tpIfJoinAt`), whose arms each instance records at its
   own types, removed by L2 S5's one join rule; and a literal argument of a call through a value
