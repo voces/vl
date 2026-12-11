@@ -453,6 +453,7 @@ export function fnTagDecide(rootIx: i32) {
   if !ftLate {
     ftComposeDecided = []
     ftComposeRefused = []
+    ftComposeOwned = []
     ftLateRan = false
     ftCheckTagged = []
     ftFrozen = []
@@ -502,6 +503,30 @@ export function fnTagDecide(rootIx: i32) {
         ftTry(rootIx, s, calls, mint)
       }
     }
+    // After the elaboration, a set an instance's fact names that the composed facts did not own
+    // (one they leave open, or never compose) is tried on those facts, in the order of each set's
+    // first member, not the order the elaboration walked the instances.
+    const viaMint: i32[] = []
+    for r in if ftLate { mint } else { [] } {
+      const s = mintFactSetOf(r)
+      const one = fnTagMembers(s).length == 1
+      if (
+        s >= 0
+        && one == (pass == 1)
+        && !i32ListHas(seen, s)
+        && !i32ListHas(viaMint, s)
+        && !i32ListHas(ftComposeDecided, s)
+        && ftMintTries(s, mint)
+      ) {
+        viaMint.push(s)
+      }
+    }
+    for s in ftByFirstMember(viaMint) {
+      if !i32ListHas(seen, s) {
+        seen.push(s)
+        ftTry(rootIx, s, calls, mint)
+      }
+    }
     // A call an instance the check closes makes through a set calls that set too, tried in the
     // order of each set's first member, not the order of composition.
     if !ftLate {
@@ -511,6 +536,7 @@ export function fnTagDecide(rootIx: i32) {
           && !i32ListHas(seen, s)
           && ftComposedOwns(s) {
           viaInst.push(s)
+          ftComposeOwned.push(s)
         }
       }
       for s in ftByFirstMember(viaInst) {
@@ -939,6 +965,20 @@ function ftArgsOnce(ds: i32[], late: boolean): boolean {
   return late && ds.length == 1
 }
 
+// The sets the check decided on the composed facts (`ftComposedOwns`), tagged or refused there.
+let ftComposeOwned: i32[] = []
+
+// Whether the decision tries set `s` from facts `mint`: a fact a call through a parameter or slot
+// noted, or, where only calls through a `const` holding a call's result reach it, one of those
+// holders called at two signatures in one instance (D18011); a single signature keeps its closure.
+function ftMintTries(s: i32, mint: i32[]): boolean {
+  if mintMultiSigHas(s) { return true }
+  for r in mint {
+    if mintFactSetOf(r) == s && !mintFactHolderOf(r) { return true }
+  }
+  return false
+}
+
 // Sets `xs` ordered by their smallest member declaration.
 function ftByFirstMember(xs: i32[]): i32[] {
   const out: i32[] = []
@@ -986,7 +1026,7 @@ function ftComposedOwns(s: i32): boolean {
     && i32ListHas(arrowComposedSets(), s)
     && (arrowComposedPerCaller(s)
     || arrowComposedMultiSig(s)
-    || arrowComposedViaPlace(s) && !arrowComposedMapSlot(s))
+    && (fnTagMembers(s).length >= 2 || arrowComposedViaPlace(s)))
     && !arrowComposedSetOpen(s)
     && !ftMembersClosed(s)
     && !ftDeliveryMisfits(s)
