@@ -570,6 +570,7 @@ import {
 } from "./check_ty_rep"
 import {
   fnTyHasHole,
+  nonNullNarrowTy,
   numericVariantUncovered,
   operandKind,
   tpApartConcrete,
@@ -12819,6 +12820,8 @@ export function bgWidenAskSet(on: boolean, lit: boolean) {
 // The argument node binding now, -1 outside one, and the `HD_LITJ` bindings it minted.
 let bgArgNode = -1
 let bgArgJoins: i32[] = []
+// Whether the argument binding now, a literal aggregate, kept a variable at a body hole.
+let bgArgKept = false
 
 // Sets the argument node binding now, with no bindings minted; answers the node it replaces,
 // which `bgArgRestore` puts back with that argument's bindings.
@@ -12826,8 +12829,12 @@ export function bgArgSet(node: i32): i32 {
   const was = bgArgNode
   bgArgNode = node
   bgArgJoins = []
+  bgArgKept = false
   return was
 }
+
+// Whether the argument binding now kept a variable at a body hole (`bgKeyedHoleBind`).
+export function bgArgKeptHole(): boolean { return bgArgKept }
 
 export function bgArgRestore(node: i32, joins: i32[]) {
   bgArgNode = node
@@ -13135,18 +13142,30 @@ function bgRebind(bNames: string[], bTys: i32[], name: string, t: i32) {
 // inference hole, or the one hole a union of them reads as (`tyHoleUnionView`); -1 for any other,
 // and on a free call's argument walk, whose later closed argument rebinds an open binding.
 function bgHoleArgOf(t: i32): i32 {
-  if bgCallArg { return -1 }
+  if bgCallArg && !bgKeyedHole(t) { return -1 }
   if bgInferHole(t) { return t }
   return if tyIsHoleUnion(t) { tyHoleUnionView(t) } else { -1 }
 }
 
-// The binding of hole `have`, which the named body being checked keys (`argHoleKeyed`), beside that argument's number type `at` at one type parameter: `have` for a
-// literal aggregate, delivered at it, else their binding by T9.6 at each pin (`numArgJoinHole`),
-// read as the widen arm reads it (`t96Widens`). -1 otherwise.
+// Whether hole `h` is one the named body being checked keys at the argument now binding
+// (`argHoleKeyed`): each pin answers it, so a later argument meets it there.
+function bgKeyedHole(h: i32): boolean {
+  return bgArgNode >= 0
+    && bgInferHole(h)
+    && checkerForceFn(15, -1, bgArgNode, h) != 0
+}
+
+// The binding of hole `have`, which the named body being checked keys (`argHoleKeyed`), beside
+// that argument's type `at` at one type parameter: `have` for a literal aggregate, delivered at
+// it, else for a number their binding by T9.6 at each pin (`numArgJoinHole`), read as the widen
+// arm reads it (`t96Widens`). -1 otherwise.
 function bgKeyedHoleBind(have: i32, at: i32): i32 {
-  if bgArgNode < 0 || !bgInferHole(have) || !isNumericPrimTy(at) { return -1 }
-  if checkerForceFn(15, -1, bgArgNode, have) == 0 { return -1 }
-  if !bgWidenAsk { return have }
+  if !bgKeyedHole(have) { return -1 }
+  if !bgWidenAsk {
+    bgArgKept = true
+    return have
+  }
+  if !isNumericPrimTy(at) { return -1 }
   const j = numArgJoinHole(have, bgArgNode, at, bgWidenLit)
   if j >= 0 { bgArgJoins.push(j) }
   return j
@@ -13273,8 +13292,14 @@ export function bindGenWalk(
       if eh >= 0 { bindGenWalk(tyElemOf(e), eh, bNames, bTys) }
     }
   } else if e is TyNullable {
-    if a is TyNullable { bindGenWalk(e.nInner, a.nInner, bNames, bTys) }
-    else if atIx != TY_NULL { bindGenWalk(e.nInner, atIx, bNames, bTys) }
+    // An inference hole meets the inner type at its non-null face (`HD_GNOT`), as each pin's concrete
+    // walk reads `a.nInner`.
+    if a is TyNullable {
+      bindGenWalk(e.nInner, a.nInner, bNames, bTys)
+    } else if atIx != TY_NULL {
+      const inner = if bgInferHole(atIx) { nonNullNarrowTy(atIx) } else { atIx }
+      bindGenWalk(e.nInner, inner, bNames, bTys)
+    }
   } else if e is TyObj {
     // A record with no type variable binds nothing, and walking a diamond's shared fields
     // pairwise would visit it once per path (D9331). A hole argument's field is its `HD_FLD`.
@@ -15843,6 +15868,7 @@ export function checkRelateCoreStateReset() {
   bgWidenLit = false
   bgArgNode = -1
   bgArgJoins = []
+  bgArgKept = false
   bgWidenNames = []
   bgWidenTys = []
   ceHeldAt = -1
