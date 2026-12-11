@@ -266,6 +266,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   the binding types at no set, a member result its arguments leave open, a hole function handed as
   an argument, which each member instances apart) is left open and decided after the elaboration;
   removed by FNREP R3-4 and R3-5, which compose every late tag and delete that decision.
+- Legacy: a set handed to a parameter that the composed facts do not own is asked again as the
+  check's retry with no call facts (`compiler/check_fn_tag.vl:ftTry`), a co-decider no verifier
+  holds to facts, open sets included; removed by FNREP R3-4.
 - A set the composed retry refused on any other test (a member unseen at the arms, a hand-back, a
   literal handed to a hole parameter, a parameter taking no composed set, a multi-signature value
   site), or because the facts do not reach a call's callee, may be tagged by the decision after the
