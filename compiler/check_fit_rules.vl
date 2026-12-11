@@ -586,7 +586,7 @@ import {
   joinByWant,
   sameDeclaredTyParam,
   tpIfJoinAt,
-  tyDeferredJoinHole,
+  tyDeliveryHole,
   tyIsDeferredJoin,
 } from "./check_tp_join"
 import {
@@ -10848,15 +10848,33 @@ function ctxTyStamp(ix: i32, t: i32): i32 {
   for op in optReadParts[ix] ?? [] { ctxTyStampOne(op, t) }
   const r = ctxTyStampOne(ix, t)
   if !elabCapLive() {
-    if tyIsHole(t) {
-      litLeavesCtxAtHole(ix, t)
-    } else if nodeAt(ix) is ArrayLit || nodeAt(ix) is ObjLit {
-      // At a deferred join a literal's parts are delivered at the hole the join stands for.
-      const jh = tyDeferredJoinHole(t)
-      if jh >= 0 { litLeavesCtxAtHole(ix, jh) }
+    // At a deferred join a literal's parts are delivered at the hole the join stands for, except
+    // one whose own sibling join already typed a nested list or record part on the template.
+    const h = tyDeliveryHole(t)
+    if h >= 0 && (tyIsHole(nonNullTy(t)) || !litHoldsLitPart(ix)) {
+      litLeavesCtxAtHole(ix, h)
     }
   }
   return r
+}
+
+// Whether list or record literal `ix` holds a list or record literal as a part.
+function litHoldsLitPart(ix: i32): boolean {
+  const n = nodeAt(ix)
+  const parts: i32[] = []
+  if n is ArrayLit {
+    for el in n.arrElems { parts.push(el) }
+  } else if n is ObjLit {
+    for fx in n.objFields {
+      const f = nodeAt(fx)
+      if f is FieldInit { parts.push(f.fiValue) }
+    }
+  }
+  for p in parts {
+    const q = parenPeelIx(p)
+    if q >= 0 && (nodeAt(q) is ArrayLit || nodeAt(q) is ObjLit) { return true }
+  }
+  return false
 }
 
 // Records the record or list literal `ix` delivered at hole `h` as adopted there, and each field
