@@ -38,6 +38,7 @@ import {
   elabFnSetOf,
   elabFnSlotWidened,
   elabHoleDeclOf,
+  elabHoleDerivedPinNote,
   elabHolePinNote,
   elabHoleRowCut,
   elabHoleRowMark,
@@ -217,6 +218,7 @@ import {
   chPendHint,
   chPendNodes,
   chPendTys,
+  hdOwnArrow,
   ihPendFn,
   ihPendGiven,
   ihPendHoles,
@@ -320,12 +322,14 @@ import {
   hdField,
   hdInner,
   hdKind,
+  hdKindIs,
   hdLinkOfNamed,
   hdRootTy,
   hdRowOf,
   hdSiteNote,
   hdSiteOf,
   hdTyNamed,
+  holeArgOwnTy,
   holeBaseTy,
   holePinHeld,
   holePinHeldSet,
@@ -10733,11 +10737,25 @@ function holeCallBindsAt(
   return true
 }
 
+// Whether `h` is a parameter (`HD_PARAM`) of a hole callee the binding pins to no hole, or a
+// member of a receiver it pins so (the receiver's pin answers a member call).
+function paramCalleePinned(h: i32, bNames: string[], bTys: i32[]): boolean {
+  const r = hdRowOf(h)
+  if r < 0 || hdKind[r] != HD_PARAM { return false }
+  const c = hdBase[r]
+  const f = substHoleTy(c, bNames, bTys)
+  if f >= 0 { return !tyIsHole(f) }
+  const cr = hdRowOf(c)
+  if cr < 0 || hdKind[cr] != HD_FLD { return false }
+  const recv = substHoleTy(hdBase[cr], bNames, bTys)
+  return recv >= 0 && !tyIsHole(recv)
+}
+
 // The argument arrow of hole call `c`'s `HD_RET` row, -1 when it has none.
 function holeCallShapeOf(c: i32): i32 {
   if c < 0 || c >= P.nodes.length { return -1 }
   const row = hdRowOf(nodeTyOf(c))
-  return if row >= 0 && hdKind[row] == HD_RET && hdAlt[row] == c { hdInner[row] } else { -1 }
+  return if row >= 0 && hdKind[row] == HD_RET && hdAlt[row] == c { hdOwnArrow(hdInner[row], hdBase[row]) } else { -1 }
 }
 
 // Argument `j`'s type at hole call `c`: its `HD_RET` row's arrow `shape`, which carries the
@@ -10747,7 +10765,9 @@ function holeCallArgTy(c: i32, shape: i32, j: i32): i32 {
   if sf is TyFunc && j < sf.fnParamTypes.length { return sf.fnParamTypes[j] }
   if c < 0 || c >= P.nodes.length { return -1 }
   const n = nodeAt(c)
-  if n is Call && j < n.callArgs.length { return nodeTyOf(n.callArgs[j]) }
+  if n is Call && j < n.callArgs.length {
+    return holeArgOwnTy(n, n.callArgs[j])
+  }
   return -1
 }
 
@@ -11250,7 +11270,7 @@ function ftParamCallsAt(body: i32, q: i32, n: i32, at: i32[]): i32 {
         }
         let k = 0
         while k < n {
-          const t = nodeTyIxOf(yn.callArgs[k])
+          const t = holeArgOwnTy(yn, yn.callArgs[k])
           if t < 0 || t >= T.tys.length || !elabTyClosed(t) { return -1 }
           if at.length < n { at.push(t) }
           else if !tySame(at[k], t) { return -1 }
@@ -11770,9 +11790,9 @@ export function substHoleTy(tyIx: i32, bNames: string[], bTys: i32[]) {
   const r = substHoleTyReal(tyIx, bNames, bTys)
   if r >= 0 && hdRowOf(tyIx) >= 0 && !tyIsHole(r) {
     const t = tyAt(tyIx)
-    if t is TyVar {
+    if t is TyVar && !holePinHeld {
       elabPinBindingIs(bNames, bTys)
-      notePinnedHole(t.tvName, r)
+      elabHoleDerivedPinNote(t.tvName, r)
     }
   }
   if ver >= 0 && ver == shMemoVer && shMemoStampSame() { shMemoPut(tyIx, r) }
@@ -11798,7 +11818,7 @@ function pinHasMemberOf(pin: i32, alt: i32): boolean {
 // itself a hole call's result moves with its own call's arrow (`h(x)(x)`).
 function holeCallShapeMoved(row: i32, bNames: string[], bTys: i32[]): i32 {
   if row < 0 || row >= hdBase.length { return -1 }
-  const a = hdInner[row]
+  const a = hdOwnArrow(hdInner[row], hdBase[row])
   if a < 0 { return -1 }
   const br = hdRowOf(hdBase[row])
   const mb = if br >= 0 && hdKind[br] == HD_RET && hdInner[br] >= 0 { holeCallShapeMoved(br, bNames, bTys) } else { -1 }
@@ -11823,16 +11843,17 @@ function holeCallPinRet(
   bNames: string[],
   bTys: i32[],
 ): i32 {
-  const own = holeCallRetAt(fi, hdAlt[row], hdInner[row], bNames, bTys)
+  const shape = hdOwnArrow(hdInner[row], hdBase[row])
+  const own = holeCallRetAt(fi, hdAlt[row], shape, bNames, bTys)
   if own >= 0 { return own }
   // Only a function read out of a hole (`fs[0]`); a parameter called in place is judged per instance.
   if hdRowOf(hdBase[row]) >= 0 {
-    const lam = holeOpenFnRetAt(fi, hdAlt[row], hdInner[row], bNames, bTys)
+    const lam = holeOpenFnRetAt(fi, hdAlt[row], shape, bNames, bTys)
     if lam >= 0 { return lam }
   }
   // A parameter pinned to a set of several runs the member it holds: the set's join, as
   // the instance's own call gives it, not the first member's signature (D16091).
-  const sj = holeSetPinRetAt(fi, hdAlt[row], hdInner[row], bNames, bTys)
+  const sj = holeSetPinRetAt(fi, hdAlt[row], shape, bNames, bTys)
   if sj >= 0 { return sj }
   return ret
 }
@@ -12151,7 +12172,17 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
   }
   // A literal operand's width: the concrete adoption's rule at the pin, else its own type.
   if kind == HD_LITW {
+    // A width at a callee's parameter reads that callee, which banks no pin of it: the call
+    // through the hole is no instance the binding asks for.
+    const atParam = hdKindIs(hdBase[row], HD_PARAM)
+    const held = if atParam { holePinHeldSet(true) } else { holePinHeld }
     const lPin = substHoleTy(hdBase[row], bNames, bTys)
+    // At a pinned callee whose parameter is no closed type, a hole the argument binds or none its
+    // type lists (a built-in method), the literal keeps its own type, as a direct call builds it.
+    const own = (lPin < 0 || tyIsHole(lPin))
+      && paramCalleePinned(hdBase[row], bNames, bTys)
+    if atParam { holePinHeldSet(held) }
+    if own { return hdInner[row] }
     if lPin < 0 { return -1 }
     if tyIsHole(lPin) { return rebaseHoleUnder(row, lPin, bNames, bTys) }
     const lw = numLitWidthAtPin(hdField[row], hdAlt[row], lPin)

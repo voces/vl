@@ -424,7 +424,11 @@ import { fnTagTyIsTagged } from "./check_fn_tag_facts"
 import { lbiNoDest } from "./check_num_lit_state"
 import { RB_CALL_REJOIN, checkMark, checkRollback } from "./check_rollback"
 import { floatIntrWidth, isFloatLitExpr } from "./check_num_lits"
-import { f32LitOperandAt } from "./check_num_adopt"
+import {
+  f32LitOperandAt,
+  numLitAdoptDeep,
+  numLitDstHole,
+} from "./check_num_adopt"
 import { arityWantText, ovPlainHint, paramNamesOfNodes } from "./check_overload"
 import {
   getSiteFnOf,
@@ -6108,6 +6112,8 @@ function checkCallNodeGo(n: Call, ix: i32) {
       let hWho = ""
       if cfn is Ident { hWho = cfn.identName }
       const hpts: i32[] = []
+      // The arguments' own types, at which the judges of the functions a call may run read it.
+      const hown: i32[] = []
       let hj = 0
       while hj < hargs.length {
         // A lambda handed to the hole types its un-annotated parameters as holes, as one bound
@@ -6123,7 +6129,16 @@ function checkCallNodeGo(n: Call, ix: i32) {
         if hexp >= 0 { seedExpected(hargs[hj], hexp) }
         instDeliveryToHoleNote(parenPeelIx(hargs[hj]), fnTy, curFnDeclIx)
         const hat = checkNodeHook(hargs[hj])
-        hpts.push(hat)
+        // A literal is delivered at that parameter as a direct call's is: it holds the width each
+        // pin's parameter gives it (`HD_LITW`), and the call's arrow carries that width.
+        let hw = hat
+        if hat >= 0 && hexp >= 0 {
+          numLitAdoptDeep(hargs[hj], hexp)
+          const lw = numLitDstHole(hargs[hj], hexp)
+          if lw >= 0 { hw = lw }
+        }
+        hpts.push(hw)
+        hown.push(hat)
         if hat >= 0 && hexp >= 0 {
           noteArgCstrAt(hat, hexp, hWho, hj + 1, hargs[hj], ix)
           // The argument is delivered at that parameter, its literal leaves at its fields.
@@ -6133,12 +6148,12 @@ function checkCallNodeGo(n: Call, ix: i32) {
       }
       if paramSolveProbe && ft.tvName != "" {
         holeCallName.push(ft.tvName)
-        holeCallArgs.push(hpts)
+        holeCallArgs.push(hown)
       }
       // The parameter, or the slot read from it, runs each function a caller hands it, at
       // these argument types (D9007, D9280).
       if cfn is Ident || cfn is Index || cfn is Member || cfn is OptMember {
-        holeLetWritesDisagree(n.callFn, hpts)
+        holeLetWritesDisagree(n.callFn, hown)
       }
       if tyIsNonNullHoleRead(fnTy) {
         noteMemCstr(fnTy, OP_CALL_GUARDED_PIN, ix, false)

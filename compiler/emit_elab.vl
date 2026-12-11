@@ -450,6 +450,7 @@ import {
   hdBase,
   hdKind,
   hdRowOf,
+  holeArgOwnTy,
   holePinHeldSet,
 } from "./check_hole_pins"
 import { elabUnkeyedLitDefaults } from "./hole_lit_defaults"
@@ -4612,43 +4613,18 @@ function elabDemandName(k: i32): string {
   return if dn.fnName == "" || dn.fnName.slice(0, 9) == "__lambda_" { "<lambda>" } else { dn.fnName }
 }
 
-// Refuses where the result a re-check typed a call at is not the key's settled one: a demanded
-// key's, and a keyed call's under a storage-keyed ancestor as its caller's instance recorded it,
-// whose inferred result is closed at the parameter's declared type until the term-first template.
+// Refuses where the result a re-check typed a call at is not the key's settled one.
 function elabDemandedAgree() {
-  for ck in elabDemanded.keys() { elabResultAgree(ck, elabDemanded[ck] ?? -1) }
-  for c, ks in elabCallKeys {
-    let j = 0
-    while j + 1 < ks.length {
-      if ks[j] >= 0 && elabUnderStorageKey(ks[j + 1]) {
-        elabResultAgree(ks[j + 1], elabNodeTyRecAt(c, ks[j]))
-      }
-      j = j + 2
+  for ck in elabDemanded.keys() {
+    const a = elabDemanded[ck] ?? -1
+    const b = elabRetOf(ck)
+    if a >= 0 && (b < 0 || !tySameSealed(a, b)) {
+      emitFail(
+        "emitProgram: the result `"
+          + elabDemandName(ck)
+          + "`'s caller was typed at is not its instance's settled result",
+      )
     }
-  }
-  return 0
-}
-
-// Whether a strict ancestor on key `k`'s chain carries a storage entry.
-function elabUnderStorageKey(k: i32): boolean {
-  const a = if k >= 0 && k < ekParent.length { ekParent[k] } else { -1 }
-  if a < 0 || a >= ekNames.length { return false }
-  for nm in ekNames[a] {
-    if elabIsRepEntry(nm) { return true }
-  }
-  return elabUnderStorageKey(a)
-}
-
-// Refuses where closed result `a` a caller typed a call of key `ck` at is not the key's settled one.
-function elabResultAgree(ck: i32, a: i32) {
-  if a < 0 || !elabTyClosed(a) { return 0 }
-  const b = elabRetOf(ck)
-  if b < 0 || !tySameSealed(a, b) {
-    emitFail(
-      "emitProgram: the result `"
-        + elabDemandName(ck)
-        + "`'s caller was typed at is not its instance's settled result",
-    )
   }
   return 0
 }
@@ -9417,7 +9393,7 @@ function elabSlotUnionJoin(t: i32, q: i32, recs: i32[][]) {
   if !(tn is Call) { return 0 }
   const wp: i32[] = []
   for a in tn.callArgs {
-    const at = nodeTyIxOf(a)
+    const at = holeArgOwnTy(tn, a)
     if at < 0 || at >= T.tys.length || !elabTyClosed(at) { return 0 }
     wp.push(widenLitTy(at))
   }
@@ -11077,7 +11053,7 @@ function elabMakerSigOf(lam: i32, t: i32): i32 {
   const wp: i32[] = []
   for a in tn.callArgs {
     const et = elabNodeTy(a, -1)
-    const at = widenLitTy(if et >= 0 { et } else { nodeTyIxOf(a) })
+    const at = widenLitTy(if et >= 0 { et } else { holeArgOwnTy(tn, a) })
     if at < 0 || !elabTyClosed(at) { return -1 }
     wp.push(at)
   }
@@ -11316,10 +11292,9 @@ function elabCallSigMember(c: i32, rec: i32[]): i32 {
     if f is TyFunc && f.fnParamTypes.length == cn.callArgs.length {
       let same = true
       let i = 0
-      while i < cn.callArgs.length {
-        const a = cn.callArgs[i]
+      for a in cn.callArgs {
         const et = elabNodeTy(a, -1)
-        const at = widenLitTy(if et >= 0 { et } else { nodeTyIxOf(a) })
+        const at = widenLitTy(if et >= 0 { et } else { holeArgOwnTy(cn, a) })
         if at < 0 || !tySameSealed(at, f.fnParamTypes[i]) { same = false }
         i = i + 1
       }
@@ -14780,7 +14755,7 @@ export function elabParamCallArgTys(f: FuncDecl, pd: i32, ek: i32): i32[] {
         const tys: i32[] = []
         for a in n.callArgs {
           const at = widenLitTy(
-            if ek >= 0 { elabNodeTy(a, ek) } else { nodeTyIxOf(a) },
+            if ek >= 0 { elabNodeTy(a, ek) } else { holeArgOwnTy(n, a) },
           )
           if at < 0 || !elabTyClosed(at) { return none }
           tys.push(at)
@@ -15069,7 +15044,7 @@ function elabLamCallRep(lam: i32, pi: i32, pt: i32): i32 {
     const cn = nodeAt(c)
     const ats: i32[] = []
     if cn is Call {
-      for a in cn.callArgs { ats.push(widenLitTy(nodeTyIxOf(a))) }
+      for a in cn.callArgs { ats.push(widenLitTy(holeArgOwnTy(cn, a))) }
     }
     if !tysClosed(ats) { return -1 }
     for m in ms {
@@ -15419,7 +15394,7 @@ function elabListCallSig(bd: i32, s: i32): i32 {
     if identDeclOf(ar) != bd { continue }
     const wp: i32[] = []
     for a in cn.callArgs {
-      const at = widenLitTy(nodeTyIxOf(a))
+      const at = widenLitTy(holeArgOwnTy(cn, a))
       if at < 0 || !elabTyClosed(at) { return -1 }
       wp.push(at)
     }
@@ -17264,10 +17239,7 @@ function elabHeldFnTyIn(ds: i32[], holder: i32, path: string[], k: i32): i32 {
     let ds1 = -1
     for kd in elabKidsAt(d, k) {
       if !(elabGuessKeys.get(kd) ?? false) {
-        // A read: substituting a nested member's type under its key notes no hole pin.
-        const held = holePinHeldSet(true)
         const st = elabSubstClosed(nodeTyIxOf(d), kd)
-        holePinHeldSet(held)
         const so = if st >= 0 && st < T.tys.length { tyAt(st) } else { null }
         if (
           so is TyFunc
@@ -18854,7 +18826,7 @@ function elabSlotCallTysOpenFns(
       const tup: i32[] = []
       const fs: i32[] = []
       for a in cn.callArgs {
-        const t = nodeTyIxOf(a)
+        const t = holeArgOwnTy(cn, a)
         if t < 0 || t >= T.tys.length { return false }
         const at = if tyHasTyVar(t) { elabNodeTyAgreed(a) } else { -1 }
         if at >= 0 && !tyHasTyVar(at) {
@@ -19579,7 +19551,7 @@ function elabSlotHeldIn(d: i32, path: string[], flow: boolean): i32[] {
   let k = 0
   while k < ekDecl.length {
     if ekDecl[k] == fd {
-      for m in fnTagSlotMembers(elabNodeTy(o, k), path) {
+      for m in fnTagSlotMembers(elabSubstClosed(elabCheckedTyOf(o), k), path) {
         if !i32ListHas(out, m) { out.push(m) }
       }
     }
@@ -19663,14 +19635,13 @@ export function elabNodeTy(ix: i32, k: i32): i32 {
   const ct = elabCalleeTyOf(ix)
   if ct >= 0 { return ct }
   const t = elabTyIn(ix, k)
-  let raw = elabCheckedTyOf(ix)
   if t >= 0 && t < T.tys.length {
-    const open = tyHasTyVar(t)
     if elabTyClosed(t) { return t }
-    // A part still unknown (an empty literal its later writes type) reads the generic type.
-    if open { raw = t }
+    // A node the key builds whose record is still open reads the template's term at the key.
+    const tm = elabTplTyAtIn(ix, k)
+    return if tm >= 0 && elabTyClosed(tm) && !tyHasTyVar(tm) { tm } else { -1 }
   }
-  return elabSubstClosed(raw, k)
+  return elabSubstClosed(elabCheckedTyOf(ix), k)
 }
 
 // Type `t` under instance `k`'s binding, or -1 where that does not close.
@@ -19717,8 +19688,11 @@ export function elabSubstOpen(t: i32, k: i32): i32 {
     elabStorageVarBinds(k, names, tys)
   }
   // A lambda instance reads its enclosing generic's binding, which speaks for that generic's own
-  // variables only, not another's of the same name the lambda is typed at (D15034).
+  // variables only, not another's of the same name the lambda is typed at (D15034). A read pins
+  // no hole: the keys a pin would mint are the checks' to foresee.
+  const held = holePinHeldSet(true)
   const s = substTyDeepOf(t, names, tys, elabOwnerOf(k))
+  holePinHeldSet(held)
   if s < 0 || s >= T.tys.length || s == TY_ERR { return -1 }
   return s
 }
@@ -21757,7 +21731,7 @@ export function elabArmSigAt(call: i32, fnIx: i32): i32 {
   const ps: i32[] = []
   for a in c.callArgs {
     let t = elabNodeTyAt(a, fnIx)
-    if t < 0 { t = nodeTyIxOf(a) }
+    if t < 0 { t = holeArgOwnTy(c, a) }
     if !elabSigTyClosed(t) { return -1 }
     ps.push(t)
   }
@@ -24157,7 +24131,7 @@ function eplCallTarget(c: i32, fd: i32, k: i32): i32 {
   if !(cn is Call) { return -2 }
   const ps: i32[] = []
   for a in cn.callArgs {
-    const t = if k >= 0 { elabNodeTy(a, k) } else { nodeTyIxOf(a) }
+    const t = if k >= 0 { elabSubstClosed(elabCheckedTyOf(a), k) } else { nodeTyIxOf(a) }
     if t < 0 || t >= T.tys.length || tyHasTyVar(t) { return -2 }
     ps.push(t)
   }
@@ -24456,7 +24430,8 @@ function eplEdgeValTy(t0: i32, val: i32): i32 {
   const open = t1 >= 0
     && t1 < T.tys.length
     && (tyAt(t1) is TyVar || tyHoldsHole(t1))
-  const ti = if open && val >= 0 && EPL.k >= 0 { elabNodeTy(val, EPL.k) } else { -1 }
+  // The plan reads template types under the key's binding, never a node's type at the key.
+  const ti = if open && val >= 0 && EPL.k >= 0 { elabSubstClosed(elabCheckedTyOf(val), EPL.k) } else { -1 }
   return if ti >= 0 && ti < T.tys.length { nonNullTy(ti) } else { t1 }
 }
 
@@ -24583,7 +24558,7 @@ function eplElemTyOf(x: i32): i32 {
 
 function eplStepOfRecv(recv: i32): string {
   // A receiver an instance types its own way (a list at one call, a map at another) steps by it.
-  const te = if EPL.k >= 0 { elabNodeTy(recv, EPL.k) } else { -1 }
+  const te = if EPL.k >= 0 { elabSubstClosed(elabCheckedTyOf(recv), EPL.k) } else { -1 }
   const t = if te >= 0 { te } else { nodeTyIxOf(recv) }
   const nt = if t >= 0 && t < T.tys.length { nonNullTy(t) } else { -1 }
   if nt >= 0 && nt < T.tys.length && tyAt(nt) is TyMap { return "v" }
@@ -26260,7 +26235,7 @@ function eplSlotAgreedCalls(
       const tup: i32[] = []
       // An argument is read at its checked type: one open in the body is open at every instance.
       for a in cn.callArgs {
-        const t = nodeTyIxOf(a)
+        const t = holeArgOwnTy(cn, a)
         if t < 0 || t >= T.tys.length || tyHasTyVar(t) { ok = false }
         tup.push(if ok { widenLitTy(t) } else { -1 })
       }

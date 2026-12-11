@@ -22,7 +22,13 @@ of its holes.
 2. **Body check, once.** Each operation on a hole appends a **bound** to its owner's interface
    instead of judging the hole: a row read or write, a call through it (its result hole carries the call's
    argument arrow, so every binding, the template's included, reads one variable per argument
-   shape; a callee that is itself a call's result moves with its own call's arrow), a container demand, an operator, a lower bound from a write, a narrowing, a deferred
+   shape; a callee that is itself a call's result moves with its own call's arrow; a literal
+   argument takes its width at the callee's parameter, `HD_LITW` over `HD_PARAM`, on its node and in
+   the arrow alike (`compiler/check_num_adopt.vl:numLitDstHole`), and a literal at a parameter its
+   own argument binds keeps its own type, as the direct call builds it; a width the callee's binding
+   decides is not part of a call's shape, so a reader that names the shape or binds the callee's
+   own parameter from the call reads that literal at its own type
+   (`compiler/check_hole_pins.vl:holeArgOwnTy`, `compiler/check_coal.vl:hdOwnArrow`)), a container demand, an operator, a lower bound from a write, a narrowing, a deferred
    member resolution, a nested generic instantiation. A type parameter, written or a hole, handed to
    a bounded parameter of another generic carries that bound the same way: the nested call is
    re-checked at each instance (`compiler/check_call_bounds.vl:checkBoundsAtCall`), and only a parameter
@@ -112,6 +118,9 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - The [`inst`](../inst/README.md) mechanism, which keys instances by the solved instantiation.
   - `compiler/check_arrow_shapes.vl:arrowResultSites` and `arrowSiteOf`: the arrow solve's sites,
     each a hole call's result at the argument arrow its row carries.
+  - `compiler/check_hole_pins.vl:holeArgOwnTy`: an argument's type as its call's shape reads
+    it, a literal whose width the call's own callee decides at its own type; every reader that
+    names a call's shape, or binds its callee's own parameter from the call, reads through it.
   - `compiler/check_fn_decl.vl:lateLetTy`: a lambda binding read before its statement runs (its
     own body, a sibling's) reads the lambda's signature, its holes included, as a letrec.
   - The pending null-hole rows: a `?.` read (`opPend*`) or a `??` left operand (`chPend*`) typed
@@ -150,7 +159,9 @@ bounds as self-recursion, a declaration other than the one its scope resolves, s
 function sharing its encloser's name. An index read or store
 through a hole whose pin is indexed answering no type, or another type than the concrete index
 site at that receiver. A call through a hole read at two argument shapes, as a lambda forwarding its
-parameter to it is, typed at one result variable.
+parameter to it is, typed at one result variable. A literal argument to a call through a hole built at
+another width than a direct call through the function the pin binds builds it, or two calls whose
+shapes differ only by a width the callee's binding decides keyed apart.
 
 ## Status and gaps
 
@@ -201,8 +212,10 @@ still answer part of a hole's type.
   (`compiler/check_program.vl:litHoleKeyed`): an operator
   operand, a match pattern and a delivery that reaches the writer; beside a nullable hole the
   literal meets the hole's value, as the concrete rules strip `null`. These still record the
-  default: a literal argument to a hole callee, a list element, a
-  method argument, an intrinsic's argument
+  default: a list element, a
+  method argument (a hole callee's built-in method of a pinned receiver keeps its literal's own type
+  through the receiver arm of `compiler/check_relate_core.vl:paramCalleePinned`; removed when a
+  built-in method's parameter resolves through `memberCallRetAt`), an intrinsic's argument
   (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32` delivered to a
   destination, a literal tree whose shift count is typed a hole, a literal tree in a lambda's own
   body, a literal in

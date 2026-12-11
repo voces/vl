@@ -163,7 +163,9 @@ define an instance.
   `$rep.<i>` entry, else at the declared element (the root too), so every node the body derives
   from the parameter is typed at the storage, and a call of a `$E` value is typed at the
   per-instance result, with no adapter. The signature keeps the declared type. An inferred result
-  reads `$E` at the bound, and a holder's slot (a list element, a record field, a map value) never
+  reads `$E` at the bound, and every instance's re-check takes that closed result as the
+  declaration's, as it takes a written one (`compiler/check_fn_decl.vl:fnDeclStorageBoundRet`), so
+  a nested declaration's or a lambda's emitted signature is its template's; a holder's slot (a list element, a record field, a map value) never
   names `$E`: each value naming it is delivered to the bound. A `$E`
   value delivered at a closed function type goes through an adapter whatever its spelling, and a
   list of `$E` handed to another storage parameter is handed on at its storage. A variable rather
@@ -286,7 +288,9 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
   - `compiler/emit_elab.vl:eplValueTy`: the type a call argument is built at where the instance
     the call reaches leaves the parameter open only by unreached function values
-    (`elabCallParamTyFrom`, the one reader).
+    (`elabCallParamTyFrom`, the one reader). The plan it builds draws its classes from template
+    types under the key's binding and reads no node's type at an instance, so the term it serves
+    cannot re-enter it.
   - `compiler/check_assignable.vl:instAllocsOf`: the one writer of a frame's or recursion group's
     allocation list, its own open containers and the copies its calls leave unpinned;
     `instGroupChecked` replays a group's calls against the rows their callees record later and
@@ -403,7 +407,10 @@ diagnostics, reported under the gate its re-check's are.
     (`elabStorageVarsDeclared`) at the bound.
   - `compiler/check_inferred_return.vl:finishInferredReturn`: an inferred result read at `$E`'s
     bound (`compiler/check_rec_rows.vl:storageVarsDeclaredIn`), the one producer of the result;
-    `compiler/check_fn_decl.vl:fnDeclStorageTailsAdapt` delivers each tail naming `$E` to it.
+    `compiler/check_fn_decl.vl:fnDeclStorageTailsAdapt` delivers each tail naming `$E` to it. A
+    nested declaration's or lambda's re-check takes that closed result as written
+    (`compiler/check_fn_decl.vl:fnDeclStorageBoundRet`, read by `fnDeclRetMode`); the key's own
+    frame takes it from the template signature (`compiler/emit_elab.vl:elabOneAt`).
   - `compiler/check_assignable.vl:storageVarCstrsAtBound`: the bound's adjudication of the
     constraints the body records on `$E`; `storageHolderSlot`: a holder slot minted at the bound.
   - `compiler/check_assignable.vl:storePinTy`: an open slot's pin from a store (`storageHolderSlot`,
@@ -546,7 +553,8 @@ at a default that substitution cannot correct, such as a literal operand's width
 at an instance typed at the narrowing of the template's open storage where the instance's closed
 storage narrows otherwise; a node derived
 from a storage-keyed parameter typed at its declared type while its operand is built at the
-storage; and, at an
+storage; a node's type at an instance whose evaluation re-enters itself through the delivery
+plan; and, at an
 instance key, an instance holding a union two of whose members share a run-time representation; and a
 decision about which arms run that the template derived from a binding narrowing an instance
 keeps only as a path fact; a declared union, or a join of runtime values, read at an
@@ -837,7 +845,9 @@ instance's (legacy below); its open work list is
     mint's source 3 in `instKeyAllocs`); a row pinned at the root takes
     the call row's entries as they are, so a row holding an open one mints no key and the call is
     keyed under each instance of its frame; a row pinned in a frame takes only the entries that
-    close there. Removed when the drain reads the call's key
+    close there. A derived hole's answer only joins a row its binding's direct pins opened and opens
+    none (`compiler/check_elab_cap.vl:elabHoleDerivedPinNote`), since a read of a template column
+    is no instance of its own. Removed when the drain reads the call's key
     (`elabCallInstFrom`) instead of minting one, and `elabOneKeyCheck` holds for every call.
   - A frame nested in a declaration on the chain counts as on it, so an allocation of a nested
     declaration with an instance of its own, unbound at the outer key, reads at its default.
@@ -943,17 +953,17 @@ instance's (legacy below); its open work list is
   another storage parameter is refused (`convert list -> i32`) though the argument's storage reads
   the chain; the refusing reader is not yet located,
   and the gap closes with the term-first template.
-- A nested declaration's inferred result that reads a storage entry is closed at the parameter's
-  declared type, so `elabRetOf` and the caller's re-check give the template's result, while a
-  lambda's or a plain nested declaration's emitted signature gives the storage's (a builtin
-  callback's `U` alike). Until the term-first template, a keyed call under a storage-keyed ancestor
-  whose caller record is not `elabRetOf` is refused (`compiler/emit_elab.vl:elabResultAgree`),
-  which also refuses a lambda the emitter would build at the caller's record. Removed with the
-  term-first template, every emitted signature reading `elabRetOf`.
 - Legacy (master): the elaboration re-checks each instance's body and the reader prefers its
-  record (`compiler/emit_elab.vl:elabNodeTy`); removed by INST I3, whose reader is on the
-  integration branch. A literal's width is the template's under substitution, a derived hole
-  (`HD_LITW`) or its default ([`hole-infer`](../hole-infer/README.md) names the positions); the
+  record (`compiler/emit_elab.vl:elabNodeTy`) where it is closed at k, the template's term at k
+  where it is open, and the checked type substituted where k recorded nothing or the emitter
+  retyped the node since; removed by INST I3, whose reader is on the integration branch. Mono's reader (`elabInstNodeTy`) still
+  substitutes an open record; removed when mono reads `elabNodeTy` (or the term) and
+  `elabInstNodeTy` is deleted. The plan's read-time reads (`eplBoundOf`, `eplArgTy`,
+  `eplFrameResult`, `eplHolderTy`, and from `eplRebuildLeaf` `eplFrameMember`, `eplUnderFrame`,
+  `eplAnyFrameInst`) still read the node at the key, so a term evaluated through `eplValueTy`
+  can re-enter itself there: `eplBoundOf`'s memo cuts that path, and the others have none.
+  Removed when they read template types under the key's binding, as the build does.
+  A literal's width is the template's under substitution, a derived hole (`HD_LITW`) or its default ([`hole-infer`](../hole-infer/README.md) names the positions); the
   record reads it only in a declaration holding a test decided per instance (below) and where
   its `HD_LITW` derives from an arrowless member call's result, whose base `elabRetHoleRecGate` walks (removed with
   that gate).
