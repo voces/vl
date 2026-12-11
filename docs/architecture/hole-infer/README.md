@@ -28,8 +28,8 @@ of its holes.
    own argument binds keeps its own type, as the direct call builds it; a width the callee's binding
    decides is not part of a call's shape, so a reader that names the shape or binds the callee's
    own parameter from the call reads that literal at its own type
-   (`compiler/check_hole_pins.vl:holeArgOwnTy`, `compiler/check_coal.vl:hdOwnArrow`)), a container demand, an operator (over a number literal operand, `??`'s default too, its result
-   computes beside the literal's own width at the pin, `HD_LITW` rule `op`,
+   (`compiler/check_hole_pins.vl:holeArgOwnTy`, `compiler/check_coal.vl:hdOwnArrow`)), a container demand, an operator (over a number literal operand or default, the result computes
+   beside the literal's own width at the pin, `HD_LITW` rule `op`,
    `compiler/check_coal.vl:litOpHole`), a lower bound from a write, a narrowing, a deferred
    member resolution, a nested generic instantiation. A type parameter, written or a hole, handed to
    a bounded parameter of another generic carries that bound the same way: the nested call is
@@ -163,7 +163,9 @@ through a hole whose pin is indexed answering no type, or another type than the 
 site at that receiver. A call through a hole read at two argument shapes, as a lambda forwarding its
 parameter to it is, typed at one result variable. A literal argument to a call through a hole built at
 another width than a direct call through the function the pin binds builds it, or two calls whose
-shapes differ only by a width the callee's binding decides keyed apart.
+shapes differ only by a width the callee's binding decides keyed apart. An operator's or `??`'s
+result over a number literal operand computed at a pin at another width than the literal takes
+beside the pinned operand, as the direct spelling computes it.
 
 ## Status and gaps
 
@@ -184,7 +186,8 @@ still answer part of a hole's type.
 - A derived hole other than a call's result whose side input is a type (`HD_COAL`, `HD_COALD`,
   `HD_ARMJ`, `HD_LITW`, `HD_TVW`, `HD_DISC`) keeps the template's variable under a binding that
   moves that input but leaves its base open; the call's result re-mints at the moved shape
-  (`compiler/check_relate_core.vl:holeCallShapeMoved`). Removed when the re-mint covers every
+  (`compiler/check_relate_core.vl:holeCallShapeMoved`), and `HD_BINOP` and `HD_COAL` re-mint their
+  own wide operand or literal default in their own arms. Removed when the re-mint covers every
   kind's side inputs (L2 S5).
 - The arrow solve (`compiler/check_arrow_shapes.vl:arrowSiteOf`) reads a call's argument arrow at
   the template's shape, so a closure returned two calls deep has its parameter demands read at one
@@ -213,7 +216,10 @@ still answer part of a hole's type.
   a parameter of the body being checked, or of the lambda whose body holds the literal
   (`compiler/check_program.vl:litHoleKeyed`): an operator
   operand, a match pattern and a delivery that reaches the writer; beside a nullable hole the
-  literal meets the hole's value, as the concrete rules strip `null`. These still record the
+  literal meets the hole's value, as the concrete rules strip `null`. An operator's or `??`'s own
+  copy of the literal's width (`compiler/check_coal.vl:litOpHole`) is minted at every hole base:
+  it is never a node's type, so it binds nothing a key leaves open; the gate scopes only the
+  stamp. These still record the
   default: a list element, a
   method argument (a hole callee's built-in method of a pinned receiver keeps its literal's own type
   through the receiver arm of `compiler/check_relate_core.vl:paramCalleePinned`; removed when a
