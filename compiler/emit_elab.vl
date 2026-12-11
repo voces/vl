@@ -32,6 +32,7 @@ import { shapeDischargeable, shapeSubjDeclOf } from "./check_shape_decl"
 import { shapeElabKeyFnSet, shapeKeyOf } from "./check_shape_record"
 import { brandKeyMark } from "./check_call_brands"
 import {
+  elabArgSetTy,
   elabCallSetSolved,
   elabCallSetSolvedIn,
   elabFsBound,
@@ -50,6 +51,7 @@ import { unionInstArgMemberOf, unionPinReadTy } from "./check_union_inst"
 import { instSrcReset } from "./inst_src"
 import { handBackCalledWiderIx } from "./check_fn_tag"
 import {
+  fnReadsDecl,
   regionCandidates,
   regionStartAt,
   regionStartsOf,
@@ -249,7 +251,9 @@ import {
   recKeptFnDstOf,
   storageVarBoundAt,
   storageVarDecl,
+  storageVarName,
   storageVarNames,
+  storageVarOf,
   storageVarParam,
 } from "./check_rec_rows"
 import {
@@ -860,27 +864,12 @@ export function elabKeyStorageAt(k: i32, i: i32): i32 {
 }
 
 // The storage argument `a` of a call made inside instance `from` is held at: the check's note for
-// it, or, for a read of one of the instance's own storage-keyed parameters, that storage; -1 else.
+// it, or, for a read of a storage-keyed parameter, the entry on `from`'s chain; -1 else.
 function elabArgStorageTy(a: i32, from: i32): i32 {
   const sr = recCovArgOf(a)
-  if (
-    sr >= 0
-    || from < 0
-    || from >= ekDecl.length
-    || a < 0
-    || !(nodeAt(a) is Ident)
-  ) {
-    return sr
-  }
+  if sr >= 0 || from < 0 || a < 0 || !(nodeAt(a) is Ident) { return sr }
   const d = identDeclOf(a)
-  const dn = nodeAt(ekDecl[from])
-  if !(dn is FuncDecl) { return -1 }
-  let i = 0
-  while i < dn.fnParams.length {
-    if dn.fnParams[i] == d { return elabKeyStorageAt(from, i) }
-    i = i + 1
-  }
-  return -1
+  return if d >= 0 && nodeAt(d) is Param { elabRepBindAt(d, from, -1) } else { -1 }
 }
 
 // Whether callee `decl`'s parameter `i` is a readonly list a storage `st` of another type can be
@@ -939,12 +928,6 @@ function elabStorageEntries(
 
 // The storage binding `d` is an alias of (`recCovArgOf`, the one storage accessor), else -1.
 export function elabAliasStorageTy(d: i32): i32 { return recCovArgOf(d) }
-
-// The storage parameter `par` of the function at `fnIx` is held at in that instance, where a
-// storage entry keys it (D17816); else -1.
-export function elabParamStorageTy(par: i32, fnIx: i32): i32 {
-  return elabRepBindingOf(elabKeyAt(fnIx), par)
-}
 
 // Whether `nm` names a storage entry: `$rep.<i>` binds parameter `i` at the storage its argument
 // is held at, so a callee handed two storages is two instances (D17816).
@@ -1432,11 +1415,23 @@ function elabCapReads(d: i32, ix: i32, nm: string): boolean {
 function elabReadsChainOf(d: i32, a: i32): boolean {
   for nm in ekNames[a] {
     if elabReadsOuter(d, nm) { return true }
+    if elabReadsRepEntry(d, ekDecl[a], elabRepEntryParam(nm)) { return true }
   }
   for al in elabAliases {
     if elabDeclReads(d, al) { return true }
   }
   return false
+}
+
+// Whether nested declaration `d` reads the storage entry for parameter `i` of `fd`: the element
+// variable the body types that parameter's elements at, else the parameter itself (D17816).
+function elabReadsRepEntry(d: i32, fd: i32, i: i32): boolean {
+  const fn = if i >= 0 && fd >= 0 { nodeAt(fd) } else { null }
+  if !(fn is FuncDecl) || i >= fn.fnParams.length { return false }
+  if storageVarOf(fd, i) >= 0 {
+    return elabReadsOuter(d, storageVarName(fd, i))
+  }
+  return fnReadsDecl(d, fn.fnParams[i], true)
 }
 
 // Whether nested declaration `d` reads a type variable open declaration `e` binds: one of its
@@ -2432,14 +2427,15 @@ function elabEnqueueOne(
   }
   if ekDecl.length >= ELAB_MAX_KEYS { return -1 }
   // The full substitution: this call's own, then the parent's, which a redeclared name shadows.
+  // A storage entry stays on the key whose declaration owns its parameter (`elabRepBindAt`).
   const fn = names.slice(0)
   const ft = tys.slice(0)
   if parent >= 0 {
-    let i = 0
-    while i < ekNames[parent].length {
-      fn.push(ekNames[parent][i])
-      ft.push(ekTys[parent][i])
-      i = i + 1
+    for nm, i in ekNames[parent] {
+      if !elabIsRepEntry(nm) {
+        fn.push(nm)
+        ft.push(ekTys[parent][i])
+      }
     }
   }
   if !elabParamsClosed(decl, fn, ft) { return -1 }
@@ -4607,18 +4603,43 @@ function elabDemandName(k: i32): string {
   return if dn.fnName == "" || dn.fnName.slice(0, 9) == "__lambda_" { "<lambda>" } else { dn.fnName }
 }
 
-// Refuses where the result a re-check typed a call at is not the key's settled one.
+// Refuses where the result a re-check typed a call at is not the key's settled one: a demanded
+// key's, and a keyed call's under a storage-keyed ancestor as its caller's instance recorded it,
+// whose inferred result is closed at the parameter's declared type until the term-first template.
 function elabDemandedAgree() {
-  for ck in elabDemanded.keys() {
-    const a = elabDemanded[ck] ?? -1
-    const b = elabRetOf(ck)
-    if a >= 0 && (b < 0 || !tySameSealed(a, b)) {
-      emitFail(
-        "emitProgram: the result `"
-          + elabDemandName(ck)
-          + "`'s caller was typed at is not its instance's settled result",
-      )
+  for ck in elabDemanded.keys() { elabResultAgree(ck, elabDemanded[ck] ?? -1) }
+  for c, ks in elabCallKeys {
+    let j = 0
+    while j + 1 < ks.length {
+      if ks[j] >= 0 && elabUnderStorageKey(ks[j + 1]) {
+        elabResultAgree(ks[j + 1], elabNodeTyRecAt(c, ks[j]))
+      }
+      j = j + 2
     }
+  }
+  return 0
+}
+
+// Whether a strict ancestor on key `k`'s chain carries a storage entry.
+function elabUnderStorageKey(k: i32): boolean {
+  const a = if k >= 0 && k < ekParent.length { ekParent[k] } else { -1 }
+  if a < 0 || a >= ekNames.length { return false }
+  for nm in ekNames[a] {
+    if elabIsRepEntry(nm) { return true }
+  }
+  return elabUnderStorageKey(a)
+}
+
+// Refuses where closed result `a` a caller typed a call of key `ck` at is not the key's settled one.
+function elabResultAgree(ck: i32, a: i32) {
+  if a < 0 || !elabTyClosed(a) { return 0 }
+  const b = elabRetOf(ck)
+  if b < 0 || !tySameSealed(a, b) {
+    emitFail(
+      "emitProgram: the result `"
+        + elabDemandName(ck)
+        + "`'s caller was typed at is not its instance's settled result",
+    )
   }
   return 0
 }
@@ -4989,11 +5010,12 @@ function elabSetCallRows(
       i = i + 1
     }
     if mn.length > 0 {
-      if from >= 0 {
-        const ats: i32[] = []
-        for a in cn.callArgs { ats.push(elabNodeTy(parenPeelIx(a), from)) }
-        elabValCallSetSolvedIn(m, ats, mn, mt)
+      const ats: i32[] = []
+      for a in cn.callArgs {
+        const w = if from >= 0 { elabNodeTy(parenPeelIx(a), from) } else { -1 }
+        ats.push(elabArgSetTy(a, w))
       }
+      elabValCallSetSolvedIn(m, ats, mn, mt)
       const mk = elabEnqueue(m, mn, mt, from, mt)
       elabReachNote(from, mk, ix)
       elabValCallNote(from, ix, mk)
@@ -17619,10 +17641,7 @@ function elabSetArgBind(ix: i32, names: string[], tys: i32[], k: i32): i32[] {
   let i = 0
   while i < cn.callArgs.length && i < f.fnParams.length {
     const ax = parenPeelIx(cn.callArgs[i])
-    // A function named where the late decision made it an id carries its set, as mono reads it.
-    const ls = if fnTagTyIsTagged(nodeTyIxOf(ax)) { -1 } else { fnTagLeafSetOf(ax) }
-    // Else an argument holds, at instance `k`, the set its type there names.
-    const st = if ls >= 0 && fnTagSetTy(ls) >= 0 { fnTagSetTy(ls) } else if fnTagTyIsTagged(ats[i]) { ats[i] } else { nodeTyIxOf(ax) }
+    const st = elabArgSetTy(ax, ats[i])
     const named = i < cn.callArgNames.length && cn.callArgNames[i] != ""
     const pn = nodeAt(f.fnParams[i])
     const alone = pn is Param
@@ -18014,7 +18033,7 @@ function elabRecOrStorage(d: i32, k: i32, ps: i32[]): i32 {
     || !(nodeAt(d) is Param) {
     return r
   }
-  const b = elabRepBindingOf(k, d)
+  const b = elabRepBindAt(d, k, -1)
   return if b >= 0 && elabTyClosed(b) { b } else { r }
 }
 
@@ -19697,15 +19716,8 @@ export function elabSubstOpen(t: i32, k: i32): i32 {
 function elabStorageVarBinds(k: i32, names: string[], tys: i32[]) {
   let i = 0
   while i < storageVarNames.length {
-    let b = -1
-    let kk = k
-    while b < 0 && kk >= 0 && kk < ekDecl.length {
-      const d = ekDecl[kk]
-      if d == storageVarDecl[i] || nodeSrcOf(d) == storageVarDecl[i] {
-        b = elabKeyStorageAt(kk, storageVarParam[i])
-      }
-      kk = ekParent[kk]
-    }
+    const fd = nodeAt(storageVarDecl[i])
+    const b = if fd is FuncDecl { elabRepBindAt(fd.fnParams[storageVarParam[i]], k, -1) } else { -1 }
     const bt = if b >= 0 && b < T.tys.length { tyAt(b) } else { null }
     names.push(storageVarNames[i])
     tys.push(if bt is TyArray { tyElemOf(bt) } else { storageVarBoundAt(i) })
@@ -20370,15 +20382,11 @@ export function elabRepBindingOf(k: i32, d: i32): i32 {
   }
   const dn = nodeAt(ekDecl[k])
   if !(dn is FuncDecl) { return -1 }
-  const names = ekNames[k]
-  const tys = ekTys[k]
   let i = 0
-  while i < names.length && i < tys.length {
-    const rp = elabRepEntryParam(names[i])
-    if rp >= 0
-      && rp < dn.fnParams.length
-      && (dn.fnParams[rp] == d || dn.fnParams[rp] == nodeSrcOf(d)) {
-      return tys[i]
+  while i < dn.fnParams.length {
+    const q = dn.fnParams[i]
+    if q == d || q == nodeSrcOf(d) || nodeSrcOf(q) == d {
+      return elabKeyStorageAt(k, i)
     }
     i = i + 1
   }
@@ -20459,7 +20467,7 @@ function elabRepParamOf(x: i32): i32 {
 // read of template type `gen` at the declaration's own (-1: the binding's storage, whatever the
 // read's type), an un-annotated binding's initializer's storage read at `k` where it holds in
 // that closed type; -1 for none.
-function elabRepBindAt(d: i32, k: i32, gen: i32): i32 {
+export function elabRepBindAt(d: i32, k: i32, gen: i32): i32 {
   if d < 0 { return -1 }
   let kk = k
   while kk >= 0 && kk < ekDecl.length {
@@ -23552,7 +23560,7 @@ export function elabTyRecorded(ix: i32, fnIx: i32): boolean {
   if elabRowAt(elabTyRowCol, elabNodeTys, ix) { return true }
   if elabRowAt(elabTyRowCol, elabNodeTys, nodeSrcOf(ix)) { return true }
   if ix < 0 || ix >= P.nodes.length || !(nodeAt(ix) is Param) { return false }
-  return elabRepBindingOf(elabFrameKeyOf(fnIx), ix) >= 0
+  return elabRepBindAt(ix, elabFrameKeyOf(fnIx), -1) >= 0
 }
 
 // Instance `k`'s entry for node `ix` (or the node it copies) in a `[key, type, ...]` bank; -1

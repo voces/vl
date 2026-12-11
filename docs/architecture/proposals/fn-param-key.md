@@ -4,8 +4,9 @@
 
 **Status:** partial. A tagged set a root call hands keys at the bind row's closed arrow beside its
 `$fs.<i>` entry, whether the set holds a declared generic or the arrow takes or returns a function.
-A value call inside an instance keys a tagged set at the closed arrow its substituted parameter
-types bind, carrying the set its argument holds there (`fn_param_key.vl:elabValCallSetSolvedIn`).
+A value call, at the root or inside an instance, keys a tagged set at the closed arrow its parameter
+types bind, carrying the set its argument hands on (`fn_param_key.vl:elabValCallSetSolvedIn`, read
+by `elabArgSetTy`).
 An untagged set and a direct call inside an instance still key at the argument's own type. A call can
 also key at the closed signature with no `$fs` entry: the hole row whose call is -1 (step 4). The set has three records today: the type's set
 (`elabFnSetTy`), `$fs`, and `ekBindSetTy`.
@@ -34,9 +35,10 @@ once the entry is the type.
   `compiler/check_bind_rows.vl:callBindNote`). For a called parameter it is the closed arrow; a
   parameter the body never calls, or hands back, takes the type its row or its destination gives.
   `compiler/fn_param_key.vl:elabCallSetSolved` puts that row's type (`elabRowTys`), carrying the set,
-  in place of a set-typed binding. A value call inside an instance mints the same entry
+  in place of a set-typed binding. A value call mints the same entry
   (`emit_elab.vl:elabSetCallRows` → `elabValCallSetSolvedIn`), at the arrow its parameter types bind
-  under the instance and the set its argument holds there. Every root keying path calls it (`elabSetArgBind`'s exit,
+  and the set its argument hands on: one reader, `elabArgSetTy`, for it and a direct call (a function
+  the late decision made an id, else the argument's type at the instance, else its checked type). Every root keying path calls it (`elabSetArgBind`'s exit,
   `elabDrainHoleRows`, `elabDemandFrom`), and so does the check's shadow key.
 - **Producer of the set entry:** `compiler/fn_param_key.vl:elabFsEntries`, under `elabEnqueueAt`,
   reading the set the type entry carries, or the re-keyed instance's own entry. The entry is

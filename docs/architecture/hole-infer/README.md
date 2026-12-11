@@ -157,7 +157,10 @@ parameter to it is, typed at one result variable.
 Partial: the scheme, the callee-first order and the one solver walk exist, but other deciders
 still answer part of a hole's type.
 - Legacy: per-position `hole*` judges in the relate and fit rules accept, refuse or pin a delivery
-  that meets a hole, beside the scheme; removed by L2 S5.
+  that meets a hole, beside the scheme; removed by L2 S5. `compiler/check_demands.vl:holeDemandOk`
+  still judges a hole's demanded shape at a UFCS receiver and at an operator's operands, and at
+  every hole argument `holeMapDemandPinned` pins a map demand's key and value through
+  `assignableExpr`, a co-producer beside the solver.
 - Readers that key in-progress inference by a bare name, correct only for a top-level
   declaration: `compiler/check_member_call.vl:ufcsCallee` and `ufcsOverloadRefuses`,
   `compiler/check_calls.vl:checkHandedFns`, `compiler/check_relate_core.vl:setMemberInfer` and
