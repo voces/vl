@@ -856,11 +856,6 @@ decision decides at 0).
 **R4-3a. The loop-value carrier takes the decision.** Needs only R2, after R4-2.
 - Deletes: the `held-loop-value` hold; `emit_rewrite.vl` types the carrier from the decision.
 
-**R4-3b. A frame move takes the decision.** After R4-2 and INST I3 (the instance re-check gone).
-- Deletes: the `held-keyed-plain` hold only (`decHeldKeyedPlain`, `keyedOut`); a keyed frame writes
-  no column since #12625 and #12665.
-- Acceptance: D18770 prints `12 12 6 7`.
-
 **R4-4. The instance key carries no storage.** After R3, INST I3, R4-1b's maker half and R4-5's
 caller-binding reader (coordinator ruling, 2026-12-11): once the `$fs` entry goes, calls handing a
 parameter different sets share one instance, whose parameter and result take one class's storage,
