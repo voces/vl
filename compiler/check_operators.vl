@@ -310,6 +310,7 @@ import {
   holeDemandTy,
   holeElemRecLink,
   holeIsArrayWriteDemanded,
+  holeMapIfMapTy,
   holeMapOf,
   isHoleMapDemandTy,
   noteCoalResultHole,
@@ -1200,6 +1201,8 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   // An index-set into an empty `[]` pins its element type to `typeof v` in place —
   // usage-driven inference, clearing the uninferred floor.
   let idxHole = -1
+  let condHole = -1
+  let condName = ""
   if tgt is Index {
     // The whole left-hand side is already checked as `lt` above — read the recorded type
     // instead of re-checking, so a diagnostic inside the receiver subtree isn't reported twice.
@@ -1221,6 +1224,9 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
       if hmw >= 0 {
         idxHole = arrTy0
         arrTy0 = hmw
+      } else {
+        condHole = arrTy0
+        condName = arrH0.tvName
       }
     }
     const arrT0 = tyAt(arrTy0)
@@ -1277,20 +1283,26 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     }
     // An index-set into a bare `Map()` pins its key and value holes the same way `.set(k, v)`
     // does — the two write spellings of one program must infer identically.
-    if arrT0 is TyMap {
-      if tyKeyOpen(arrT0) {
+    // A store through a hole with no map demand pins and joins the demand it meets at a map.
+    const pinTy = if condHole >= 0 { holeMapIfMapTy(condName) } else { arrTy0 }
+    const pinT = tyAt(pinTy)
+    if pinT is TyMap {
+      if tyKeyOpen(pinT) {
         let kt0 = elabLiveTyOf(tgt.idxIndex)
         if kt0 < 0 { kt0 = checkNodeHook(tgt.idxIndex) }
         if kt0 >= 0 {
-          tyPinKey(arrT0, widenLitTy(kt0))
-          checkInferredMapKey(tyKeyOf(arrT0), arrT0.mSet, ix)
+          tyPinKey(pinT, widenLitTy(kt0))
+          // A map binding's instance judges a conditional map's key.
+          if condHole < 0 { checkInferredMapKey(tyKeyOf(pinT), pinT.mSet, ix) }
         }
       }
-      recordMapSlotCtxTy(tgt.idxIndex, idxHole, true, tyKeyOf(arrT0))
-      if tyValOpen(arrT0) {
-        const dmd = isHoleMapDemandTy(arrTy0)
+      if condHole < 0 {
+        recordMapSlotCtxTy(tgt.idxIndex, idxHole, true, tyKeyOf(pinT))
+      }
+      if tyValOpen(pinT) {
+        const dmd = isHoleMapDemandTy(pinTy)
         tyPinVal(
-          arrT0,
+          pinT,
           storePinTy(
             n.binRight,
             nullReadHoleTy(n.binRight, rt),
@@ -1301,17 +1313,17 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
           ),
         )
       } else {
-        cnhFill(tyValOf(arrT0), nullReadHoleTy(n.binRight, rt))
+        cnhFill(tyValOf(pinT), nullReadHoleTy(n.binRight, rt))
         // A later store joins the first one's function sets, and regrows its literals as `set` does
         // (D15806).
-        const jm = elabFnRecJoin(tyValOf(arrT0), rt)
-        if jm != tyValOf(arrT0) {
-          tyPinVal(arrT0, jm)
+        const jm = elabFnRecJoin(tyValOf(pinT), rt)
+        if jm != tyValOf(pinT) {
+          tyPinVal(pinT, jm)
           elabSlotLitsRegrow(tgt.idxArr, jm)
         }
       }
-      elabSlotRecLitGrow(n.binRight, tyValOf(arrT0))
-      cnhNullNote(n.binRight, tyValOf(arrT0))
+      elabSlotRecLitGrow(n.binRight, tyValOf(pinT))
+      cnhNullNote(n.binRight, tyValOf(pinT))
     }
     // Free index-write operator (B14): banked on THIS assignment node, not the target —
     // the target keeps its read resolution, which `x[i] += v` needs (its desugaring re-reads it).
@@ -1387,7 +1399,13 @@ function checkAssignBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
   const st = checkAssignStore(n, ix, lt, rt)
   // A store into a hole's demanded map is delivered at the value each instance's map holds.
   if idxHole >= 0 { recordMapSlotCtxTy(n.binRight, idxHole, false, -1) }
-  noteHoleMapWrite(idxHole, -1, rt, false, n.binRight)
+  noteHoleMapWrite(
+    if idxHole >= 0 { idxHole } else { condHole },
+    -1,
+    rt,
+    false,
+    n.binRight,
+  )
   return st
 }
 

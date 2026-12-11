@@ -300,6 +300,16 @@ diagnostics, reported under the gate its re-check's are.
     (`compiler/check_assignable.vl:instFrameAllocsRebase`), for a named function read only as a
     callee (`compiler/check_write_scan.vl:ikCalledOnly`).
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
+  - `compiler/check_elab_cap.vl:adoptTyNote`: the one writer of a numeric literal's adopted width,
+    the column on the template's check and the instance's record on its re-check. Every width
+    writer in `compiler/check_num_adopt.vl` writes through it or behind `adoptUnrecorded`
+    (`litTreeAdoptLeaf`'s re-check table), and it writes nothing while
+    `adoptUnrecorded` holds: a quiet probe, or a pin's judge of a node every instance shares
+    (`templateMute`, set by `compiler/check_assignable.vl:argCstrFitsAt`), which mutes the rep
+    stamps (`compiler/check_fit_rules.vl:repStamp`) and adoption terms (`adoptEnterAt`) too.
+    It is narrower than `stampsHeld`: the null-leaf stamps
+    (`compiler/check_fit_rules.vl:stampNullLeaves`) are not muted, because an instance's re-check
+    records no null stamp at a hole callee's pin, so the pin's write is the only one.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
   - `compiler/check_elab_cap.vl:elabTestVerdictNote`: each test's verdict at the key, written by
     the `is` check and `compiler/check_shape_tpl.vl:checkShapeTest`; folded into the key's dead
@@ -356,9 +366,12 @@ diagnostics, reported under the gate its re-check's are.
     The row asks no fit of its own, and is re-recorded only while its destination stays a hole's
     slot, because a delivery's reverse pin closes the demand at that delivery's map. At every pin, a delivery
     (`holeMapDemandMet`) or a key's allocation solve, a hole receiver's map type is its demanded
-    map under the pin's bindings; no reader rebuilds it from a write. `HD_ITER1`/`HD_ITER2` are a
-    for-in's binders, the key and value only of a map: a row names them only where the hole holds a
-    map demand, which a non-map binding fails at delivery.
+    map under the pin's bindings; no reader rebuilds it from a write. An index store through a hole
+    with no demand, which a list binding may take too, records a demand conditional on a map
+    binding (`holeMapIfMapOf`), pinned and joined by every store as a demand is; a key's solve pins
+    a map copy from it, a delivery does not ask it, and a use only a map has makes it the demand.
+    `HD_ITER1`/`HD_ITER2` are a for-in's binders, the key and value only of a map: a row names them
+    only where the hole holds a map demand, conditional or not, and asks no fit of its own.
   - `compiler/check_relate_core.vl:holeCallRetAt`: a hole call's result at a declared generic's or
     a hole function value's signature, under the call's bindings; a type variable it reaches is
     admitted only where the binding's allocation entries reach it (`tyOpenOnlyInAllocs`).
@@ -1096,10 +1109,13 @@ instance's (legacy below); its open work list is
   test (`mfNulUnitToRef`) and the open-parameter refusal (`MF_CB_OPEN`) follow a binding to its
   initializer at the read node, and a value whose built type is open or names no interned key is
   keyed by that reader. Removed when the plan takes the builder's key.
+- Legacy: a pin's judge writes the template's null-leaf stamp at that pin's type
+  (`compiler/check_fit_rules.vl:stampNullLeaves`); removed when an instance records its own null
+  stamp.
 - Legacy: other adoptions retype a node outside `litAdoptTyNote`: a numeric literal's width per
   instance (`compiler/check_elab_cap.vl:adoptTyNote`), a built literal
   (`compiler/check_fit_rules.vl:builtTyStamp`), and the column alone for a float or radix literal
-  join (`compiler/check_relate_core.vl:joinFloatLitTails`, `compiler/check_fit_rules.vl:radixLitAdoptWidth`)
+  join (`compiler/check_relate_core.vl:joinFloatLitTails`, `compiler/check_fit_rules.vl:radixLitAdoptWidth`, which an instance's re-check never writes, `radixLitAdoptDst` returning on a quiet check, so a radix tail at a hole destination keeps its 32-bit pattern)
   and a `??` filling a hole (`compiler/check_relate_core.vl:fillCoalHoleNodes`,
   `compiler/check_relate_core.vl:fillJoinRebank`), and a function-value join, `??` or fresh lambda
   (`compiler/check_assignable.vl:fvaAdaptJoin`, `compiler/check_assignable.vl:fvaAdaptCoalesce`,
