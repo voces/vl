@@ -674,8 +674,9 @@ An empty `Map()` or `Set()` nothing annotates is open the same way, and fits eve
 kind. In the then arm of a test it passes this way, the collection is read at the tested type.
 A write through that read, or the read used as a value (bound, passed, returned, stored or
 compared), is a demand: it fixes the collection's type to the tested one, as a direct write
-does. A read that only looks into the collection (`.length`, an index, a `for`, a method's
-receiver) is no demand. All demands on one collection are solved together, so their order
+does. A read that only looks into a collection that is itself unwritten, and so empty forever
+(`.length`, an index, a `for`, a method's receiver), is no demand; one into a list that holds
+unwritten collections is. All demands on one collection are solved together, so their order
 does not matter. Two that need different types are refused at the later one, which names the
 first. A test inside a function the collection is handed to makes its demands on the argument.
 

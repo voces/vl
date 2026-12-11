@@ -170,6 +170,7 @@ import {
   fnSlotAtomToString,
   fnSlotNulDiffers,
   isOpenMemberOf,
+  listElemUnbound,
   mapKeyUnsupportedMsg,
   minMaxPinOk,
   negInAnnotationMsg,
@@ -9372,14 +9373,32 @@ export function narPinWriteAt(recv: i32, ix: i32) {
   return narPinDemandAt(recv, ix)
 }
 
-// A read at `ix` of a place an `is` test narrowed to row `tgt`: a demand on the unwritten collection
-// the test passed vacuously where the read flows on as a value. A read that only looks into the
-// collection (`narReadLooksIn`) observes no element type of an empty one.
-export function narPinUseAt(tgt: i32, ix: i32) {
-  if narPinOpensOf(tgt).length == 0 && holeNarNameOf(tgt) == "" { return 0 }
-  if narReadLooksIn(ix) { return 0 }
+// A read at `ix`, stored at row `st`, of a place an `is` test narrowed to row `tgt`: a demand on
+// `st` where that is the unwritten collection the test passed vacuously and the read flows on as a
+// value. A read that only looks into a collection that is itself unwritten (`narReadLooksIn`) is
+// none, since the collection is empty forever.
+export function narPinUseAt(tgt: i32, st: i32, ix: i32) {
+  const hn = holeNarNameOf(tgt)
+  const own = i32ListHas(narPinOpensOf(tgt), st)
+  if !own && hn == "" { return 0 }
+  const looks = narReadLooksIn(ix)
+  // Through a hole the argument decides whether the look-in read's collection is itself empty.
+  if hn != "" && !narPinLive { holeDemandNote(hn, tgt, ix, looks) }
+  if !own || looks && collectionEmptyForever(st) { return 0 }
   noteRowWritten(tgt)
-  return narPinDemandAt(tgt, ix)
+  const clash = narPinApply(tgt, st)
+  if clash > 0 { narPinClash(tgt, clash, ix) }
+  return 0
+}
+
+// Whether collection type `t` is itself unwritten: a list with an open or default-settled element,
+// or a map or Set with an open key.
+function collectionEmptyForever(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  const a = tyAt(t)
+  if a is TyArray { return tyElemOpen(a) || listElemUnbound(t) }
+  if a is TyMap { return tyKeyOpen(a) || listElemUnbound(t) }
+  return false
 }
 
 // A demand at `ix` through narrowed row `recv`: pins each unwritten collection the row narrows, or
@@ -9387,7 +9406,7 @@ export function narPinUseAt(tgt: i32, ix: i32) {
 // each call handing the hole an unwritten collection makes on it (`holeDemandsAtCall`).
 function narPinDemandAt(recv: i32, ix: i32) {
   const hn = holeNarNameOf(recv)
-  if hn != "" && !narPinLive { holeDemandNote(hn, recv, ix) }
+  if hn != "" && !narPinLive { holeDemandNote(hn, recv, ix, false) }
   const clash = narPinWrite(recv)
   if clash > 0 { narPinClash(recv, clash, ix) }
   return 0
@@ -9411,8 +9430,18 @@ export function holeDemandsAtCall(ix: i32, names: string[], tys: i32[]) {
   if inferQuiet || narPinLive { return 0 }
   let i = 0
   while i < names.length && i < tys.length {
-    for recv in holeDemandsOf(names[i]) {
+    for recv in holeDemandsOf(names[i], false) {
       if isOpenMemberOf(tys[i], recv) == tys[i] {
+        const clash = narPinApply(recv, tys[i])
+        if clash > 0 { narPinClash(recv, clash, ix) }
+      }
+    }
+    // A look-in read demands only where the argument's collection holds values.
+    for recv in holeDemandsOf(names[i], true) {
+      if (
+        isOpenMemberOf(tys[i], recv) == tys[i]
+        && !collectionEmptyForever(tys[i])
+      ) {
         const clash = narPinApply(recv, tys[i])
         if clash > 0 { narPinClash(recv, clash, ix) }
       }

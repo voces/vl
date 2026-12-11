@@ -95,9 +95,10 @@ of its holes.
 6. **Narrowed unwritten collections.** A test an unwritten collection passes vacuously ([records.md
    §T6.1](../../spec/records.md#t6-1)) narrows it to the tested row. A write through that row, or a
    read of it that flows on as a value, is a demand on the collection, which pins it to the tested
-   row (`compiler/check_relate_core.vl:narPinDemandAt`); one already pinned apart is refused. A read
-   that only looks in (a member's object, an index's list, a `for`'s iterable, a test's operand) is
-   no demand. A hole narrowed the same way (`noteHoleNarrow`) makes its demands on each argument a
+   row (`compiler/check_relate_core.vl:narPinUseAt`, `narPinDemandAt`); one already pinned apart is
+   refused. A read that only looks into a collection itself unwritten (a member's object, an index's
+   list, a `for`'s iterable, a test's operand) is no demand, since the collection is empty forever.
+   A hole's narrowing reads at a row of its own, so its demands name that hole. A hole narrowed the same way (`noteHoleNarrow`) makes its demands on each argument a
    call hands it that passes only through an unwritten collection, at any depth
    (`holeDemandsAtCall`).
 

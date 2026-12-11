@@ -1278,11 +1278,9 @@ instance's (legacy below); its open work list is
   over every call's class, or one representation per class.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the
   substitution shadow reports where it fails.
-- An instance's `is` test reads a keyed unwritten argument only at the parameter's own slot. An
-  unwritten collection inside a list it tests (`[Set()]` tested `is Set<string>[]`) is refused at
-  emit. A keyed list, or a keyed union, tested by a union type (`f([])` with `x is string[] | null`)
-  answers as written. Removed by one vacuous-fit rule over the operand at any depth, read by every
-  list arm.
+- A keyed list, or a keyed union, tested by a union type (`f([])` with `x is string[] | null`)
+  answers as written: the list arms test a list type only. Removed by one vacuous-fit rule read by
+  every list arm.
 - A vacuous pass's narrowed read that only looks in (`.length`, `.has`) of an unwritten `Set` or
   `Map` builds an invalid module (`if x is Set<string> { print(x.length) }`); the list's is a fresh
   empty list of the tested type. A read used as a value is a demand that pins the collection
