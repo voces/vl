@@ -346,12 +346,13 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/check_assignable.vl:fvaListSetCopy`, noted by
   `compiler/check_fn_tag_facts.vl:fvaListDecidedNote`). The walk takes the copy as its source's
   place, not as a call of its adapter (`compiler/ir_fnrep.vl:mapFilterMoves`), so the decision
-  decides both lists' element class at once; a spread, or a container node with no type of its
-  own, is built from the list it stands for and is not re-typed itself. Where the decision holds
+  decides both lists' element class at once; a container node with no type of its own (a spread
+  run's synthesized literal) is built at its holder's type (`compiler/wasmEmit.vl:spreadRunLit`)
+  and is not re-typed itself. Where the decision holds
   both at one storage, the builder elides the copy (`compiler/ir_build.vl:copySource`): a view
   shares the source's storage, and a spread pushes the source's elements. A class it holds keeps
-  the copy, so a later write to the source is not seen through that view. Owed by FNREP R2's
-  remaining hold steps (the iteration, map-value and record-field holds): the copy goes once no
+  the copy, so a later write to the source is not seen through that view. Any hold on the class
+  keeps the copy and its adapter; owed by FNREP R2's remaining hold steps: the copy goes once no
   such class is held.
 - Legacy: marking a set tagged forgets the rep layer's answers for every type carrying it by a hand
   list (`compiler/emit_rep.vl:repForgetSet`). No emit epoch names the mark: a bump of
