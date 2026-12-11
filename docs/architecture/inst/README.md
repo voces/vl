@@ -272,6 +272,11 @@ diagnostics, reported under the gate its re-check's are.
     callee (`compiler/check_write_scan.vl:ikCalledOnly`).
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
+  - `compiler/check_elab_cap.vl:elabTestVerdictNote`: each test's verdict at the key, written by
+    the `is` check and `compiler/check_shape_tpl.vl:checkShapeTest`; folded into the key's dead
+    nodes by `compiler/inst_live.vl:instLiveBank`, which `compiler/inst_live.vl:elabDeadAt` (the
+    elaboration's result and narrowing readers, the census) and `instFirstLiveDiag` (the key's
+    error) read.
   - `compiler/emit_elab.vl:eplValueTy`: the type a call argument is built at where the instance
     the call reaches leaves the parameter open only by unreached function values
     (`elabCallParamTyFrom`, the one reader).
@@ -872,8 +877,9 @@ instance's (legacy below); its open work list is
   function value takes the re-check's type, because the key-only read answers the type and not
   which function is held; removed when the reader carries which function a value holds.
 - Liveness at a key (`instLiveBank`) has these gaps:
-  - A verdict written by a check that a rollback undoes at the bracket's own quiet depth stays
-    written. Removed when the verdicts roll back with the checker's marks.
+  - A verdict written by a check that a rollback undoes at the bracket's own quiet depth, or by an
+    adoption term evaluated under `elabCapPush`, stays written. Removed when the verdicts roll back
+    with the checker's marks.
   - A diagnostic anchored outside the declaration, such as a callee's or one with no anchor, is
     graded by that anchor, not by the node of the declaration that raised it. Removed with per-instance
     diagnostics from units (INST BANK).
