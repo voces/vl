@@ -1614,11 +1614,25 @@ function calleeWrittenElem(ty: i32): i32 {
   return first
 }
 
-// Pin a still-open list binding at scope close to the element a hole callee's write gave it;
-// false when no callee wrote it, which leaves the binding's own diagnostic standing (D3746).
+// Pin a still-open list, map or set row at scope close to what a hole callee's write gave it: a
+// list's element, or the closed map the write demanded; false when no callee wrote it, which
+// leaves the row's own diagnostic or default standing (D3746).
 function calleeWritePin(ty: i32): boolean {
   if ty < 0 { return false }
   const t = tyAt(ty)
+  if t is TyMap {
+    if !tyKeyOpen(t) && !tyValOpen(t) { return false }
+    const w = calleeWrittenElem(ty)
+    const wt = if w >= 0 { tyAt(w) } else { null }
+    if !(wt is TyMap) { return false }
+    calleeWritePinMap(t, wt)
+    noteSettledRow(ty)
+    for c in instAllocCopies.get(ty) ?? [] {
+      const ct = tyAt(c)
+      if ct is TyMap { calleeWritePinMap(ct, wt) }
+    }
+    return true
+  }
   if t is TyArray {
     if !tyElemOpen(t) { return false }
     const el = calleeWrittenElem(ty)
@@ -1631,6 +1645,12 @@ function calleeWritePin(ty: i32): boolean {
     return true
   }
   return false
+}
+
+function calleeWritePinMap(t: TyMap, w: TyMap) {
+  if tyKeyOpen(t) { tyPinKey(t, tyKeyOf(w)) }
+  if tyValOpen(t) { tyPinVal(t, tyValOf(w)) }
+  return 0
 }
 
 // D16047: at the program's end, an `is` test that met a union's unwritten collection tests that
@@ -1714,7 +1734,9 @@ function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
   if apply && instAllocCopies.length > 0 {
     // A copy a callee writes settles at that write, as every row this defaults does.
     for c in instAllocCopies.get(ty) ?? [] {
-      if calleeWrittenElem(c) < 0 { defaultOpenHoles(c, depth, true) }
+      if !calleeWritePin(c) && calleeWrittenElem(c) < 0 {
+        defaultOpenHoles(c, depth, true)
+      }
     }
   }
   const t = tyAt(ty)
