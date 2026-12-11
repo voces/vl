@@ -284,7 +284,11 @@ define an instance.
   stamps. A join arm's or a `??` default's destination is the join's own type at the instance, and
   a nested function's result its type there. A width is not decided there: a literal's width is
   the template's under substitution (`HD_LITW`). A node a rewrite copied is built where its source
-  is.
+  is. An empty literal's open mark at an instance is the unwritten fact of the key's binding of its
+  allocation entry (`compiler/check_hole_links.vl:rowUnwrittenAt`, read by
+  `compiler/emit_elab.vl:elabListOpenAt`): open where that copy is unwritten, fixed where a write
+  reached it; a key that binds no copy of it, or a frame with no key, reads the template's tag
+  (`openJoinTagNode`).
 - **An instance with no valid typing.** A stored default whose body does not check at its key
   (`compiler/emit_elab.vl:elabKeyBodyRefused`) is built as a trap naming the instance and key
   (`compiler/trap_build.vl:refusedInstBody`), never as an empty body padded with `unreachable`,
@@ -406,8 +410,9 @@ diagnostics, reported under the gate its re-check's are.
     pins the receiver's copy from the hole's demanded map (`holeMapOf`) under the solve's bindings;
     at a call's replay it records the closed demand as the row's callee write (`calleeWriteNote`),
     which settles the row at that map, as a list's write settles it at its element; each call copy
-    of the allocation settles at the write its own minting call noted, where every such write agrees
-    (`compiler/check_narrow_flow.vl:calleeWritePinCopy`), for a copy minted in a frame no key solves
+    of the allocation settles at every write noted on it, by whichever call hands it to the writer,
+    where every such write agrees (`compiler/check_narrow_flow.vl:calleeWritePinCopy`), for a copy
+    minted in a frame no key solves
     (a function with no instance per binding); a key's copies are its solve's, and a root call's
     keep the root path (gap below). A nested function (lambda or named) joins its encloser's frame
     (`instFrameCollect`) unless it has bindings of its own (`ikOwnBindings`): its constraints are
@@ -688,7 +693,9 @@ declaring frame's key; a nested declaration's free name typed at the encloser's 
 declaration sits, or at whichever key was walked first; and an arm's
 liveness at a key taken from a side effect of checking its condition (a diagnostic raised in it, or
 a test anywhere in it) and not from the condition's value; and an instance's call handed its
-frame's unwritten collection keyed as handed a written one at the default.
+frame's unwritten collection keyed as handed a written one at the default; and an empty literal
+marked unwritten at an instance whose own allocation copy a write reached, or marked written where
+it is not.
 
 ## Status and gaps
 
@@ -852,8 +859,8 @@ instance's (legacy below); its open work list is
   the frame's allocations (`instAllocsOf`) rather than its fact.
 - The program's end pushes an allocation's default onto every copy no call's write settles
   (`defaultOpenHoles`), and a list template's first callee write onto the template itself
-  (`calleeWritePin`), rather than asking whether each call solved it; a copy asks its minting
-  call's write (`calleeWritePinCopy`), and the scope's default walk settles a row a callee's write
+  (`calleeWritePin`), rather than asking whether each call solved it; a copy asks the writes noted
+  on it (`calleeWritePinCopy`), and the scope's default walk settles a row a callee's write
   fixed at that write (`defaultOpenHoles`); a root call's open binding is read at
   `elabHoleContainerClosed`'s default; and
   `flushUnfixedReads`, `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed
