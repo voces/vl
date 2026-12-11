@@ -368,6 +368,8 @@ import {
 } from "./check_generic_args"
 import {
   HD_ELEM,
+  HD_ITER1,
+  HD_ITER2,
   HD_PARAM,
   hdBase,
   hdKind,
@@ -377,7 +379,7 @@ import {
   holePinHeldSet,
   tyFnHoldsThenFace,
 } from "./check_hole_pins"
-import { holeSetEarlyLamHas } from "./check_hole_rows"
+import { holeMapOf, holeSetEarlyLamHas } from "./check_hole_rows"
 import { nodeLineOf } from "./check_capture_loss"
 import { lbiNoteDelivery } from "./check_lbi_notes"
 import {
@@ -3742,7 +3744,7 @@ function nomSlotAccepts(srcExpr: i32, srcTy: i32, dstTy: i32) {
 // Asking the plain predicate where the arm asks the expression invents a false reject — the
 // float-literal-into-f32 rule lives at the expression seam (D551).
 export function bmArgPred(form: i32, got: i32, want: i32, argIx: i32) {
-  if form == BM_PUSH || form == BM_SETVAL || form == BM_KEYMUST {
+  if bmFormDelivers(form) && form != BM_SETKEY && form != BM_ADDKEY {
     return assignableExpr(argIx, got, want)
   }
   if form == BM_SETKEY || form == BM_ADDKEY {
@@ -3752,6 +3754,16 @@ export function bmArgPred(form: i32, got: i32, want: i32, argIx: i32) {
     return nomSlotAccepts(argIx, got, want)
   }
   return assignable(got, want)
+}
+
+// Whether built-in method argument form `form` delivers its argument to its parameter, as a
+// binding does (its literals adopt there), rather than only comparing types.
+export function bmFormDelivers(form: i32): boolean {
+  return form == BM_PUSH
+    || form == BM_SETVAL
+    || form == BM_KEYMUST
+    || form == BM_SETKEY
+    || form == BM_ADDKEY
 }
 
 // `argCstrFits` for demand `ci` at a pin that knows its argument nodes: a hole callee's scalar
@@ -5343,6 +5355,21 @@ export function bmRule(
     if er >= 0 && hdKind[er] == HD_ELEM && !tyHasHole(bg) {
       instAllocPinFrom(substTyDeep(hdBase[er], bNames, bTys), mkArrayTy(bg))
     }
+    // Its map twin: a write into a map or set slot derived from a hole receiver pins, at a key's
+    // allocation solve, the receiver's copy from the receiver's demanded map, every write of the
+    // body joined. A delivery's pin and the write's fit are the demand's (`holeMapDemandMet`).
+    let demandFits = false
+    if er >= 0 && (hdKind[er] == HD_ITER1 || hdKind[er] == HD_ITER2) {
+      const rh = tyAt(hdBase[er])
+      const dm = if rh is TyVar { holeMapOf(rh.tvName) } else { -1 }
+      demandFits = dm >= 0
+      if dm >= 0 && instAllocSolveDepth == quietDepth {
+        const dms = substTyDeep(dm, bNames, bTys)
+        if !tyHasHole(dms) {
+          instAllocPinFrom(substTyDeep(hdBase[er], bNames, bTys), dms)
+        }
+      }
+    }
     let bc = row.b
     if bc >= 0 { bc = substTyDeep(bc, bNames, bTys) }
     // Re-records only when the callee is named — an unnamed call cannot reassign
@@ -5352,13 +5379,14 @@ export function bmRule(
       || substNestMode == SUBST_NESTED
       || substNestMode == SUBST_HOLES
     ) {
-      if bg != row.on || bw != row.a {
+      // A demand's slot row closed at a map not derived from a hole is that delivery's.
+      if (bg != row.on || bw != row.a) && !(demandFits && hdRowOf(bw) < 0) {
         if tyHasHole(bg) || tyHasHole(bw) {
           noteBmCstr(row.c, row.s, bg, bw, bc, row.site)
         }
       }
     }
-    if (!tyHasHole(bg) && !elabSlotSetHolds(row.a, row.site)) {
+    if (!demandFits && !tyHasHole(bg) && !elabSlotSetHolds(row.a, row.site)) {
       if !tyHasHole(bw) {
         const held = stampsHeld
         stampsHeldSet(true)

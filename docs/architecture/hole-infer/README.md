@@ -161,8 +161,9 @@ bounds as self-recursion, a declaration other than the one its scope resolves, s
 function sharing its encloser's name. An index read or store
 through a hole whose pin is indexed answering no type, or another type than the concrete index
 site at that receiver. A call through a hole read at two argument shapes, as a lambda forwarding its
-parameter to it is, typed at one result variable. A literal argument to a call through a hole built at
-another width than a direct call through the function the pin binds builds it, or two calls whose
+parameter to it is, typed at one result variable. A literal delivered at a destination derived from
+a parameter hole (a hole call's parameter, a `.push` argument on a hole receiver) built at
+another width than the direct spelling builds it at each pin, or two calls whose
 shapes differ only by a width the callee's binding decides keyed apart. An operator's or `??`'s
 result over a number literal operand computed at a pin at another width than the literal takes
 beside the pinned operand, as the direct spelling computes it.
@@ -215,24 +216,33 @@ still answer part of a hole's type.
   (`compiler/check_member_call.vl:checkMemberCallNode`; the receiver's pin answers it), from
   a parameter of the body being checked, or of the lambda whose body holds the literal
   (`compiler/check_program.vl:litHoleKeyed`): an operator
-  operand, a match pattern and a delivery that reaches the writer; beside a nullable hole the
+  operand, a match pattern and a delivery that reaches the writer, which a deferred delivery at a
+  hole destination hands it too (a hole callee's argument, `compiler/check_calls.vl`; a `.push`
+  argument at a hole receiver's element hole, `compiler/check_member_call.vl:bmArgOk`, for the
+  forms `bmFormDelivers` names); beside a nullable hole the
   literal meets the hole's value, as the concrete rules strip `null`. An operator's or `??`'s own
   copy of the literal's width (`compiler/check_coal.vl:litOpHole`) is minted at every hole base:
   it is never a node's type, so it binds nothing a key leaves open; the gate scopes only the
   stamp. These still record the
-  default: a list element, a
+  default: a list element, a list or record literal's parts at a hole destination (L2 S4's
+  list-literal half: the delivery gives each part the destination's element or field hole), a map
+  `.set` or `.add` argument on a hole receiver (its key and value are no derived hole; pinned by
+  `holeMapDemandPinned`), a std `self` generic's argument on a hole receiver (`insert`, `fill`,
+  `indexOf`; the generic call at `T` decides it), a
   method argument (a hole callee's built-in method of a pinned receiver keeps its literal's own type
   through the receiver arm of `compiler/check_relate_core.vl:paramCalleePinned`; removed when a
   built-in method's parameter resolves through `memberCallRetAt`), an intrinsic's argument
   (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32` delivered to a
   destination, a literal tree whose shift count is typed a hole, a literal tree in a lambda's own
-  body, a literal in
+  body (removed by INST I3 with the lambda's key), a literal in
   a nested lambda beside an enclosing lambda's parameter, a literal beside the parameter of a lambda
   no instance keys (one stored uncalled, or a callback a method types), which gets its default back
   once the elaboration settles (`compiler/hole_lit_defaults.vl:elabUnkeyedLitDefaults`; removed by
   INST I3, when every lowered lambda has a key, a callback a method types included), and a literal
   beside a call's result minted with an argument arrow
-  or anything derived from it, whose width the arrow facts decide (L2's arrow bound). A literal
+  or anything derived from it, whose width the arrow facts decide (L2's arrow bound); a literal
+  pushed onto such a result's element, or in a callee a caller's frame key instances, takes
+  `HD_LITW` over a hole that key leaves unbound, an open derived hole and not a default (INST I3). A literal
   binding (`let t = 0`) is the literal variable of
   [the L2 design](../../internals/l2-inferred-interfaces-design.md) §3.3, not a derived hole.
 - A valued `if` or `match` whose one non-literal value arm is typed an inference hole of the body
