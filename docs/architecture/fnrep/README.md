@@ -125,10 +125,13 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     places (`compiler/place_class.vl:pcJoin`, from a copy of the module scope's classes): a binding
     is a place; a field, element or map value is a slot of its container's class at any depth; a
     `for` variable is its iterable's element slot; a built-in's result is placed by its declared
-    signature, a declared function's container result by its type under the binding; a named
-    function read as a value holds itself. A nested function's or lambda's instance is composed
-    under its encloser's instance, and its join starts from that instance's, so a binding it
-    captures holds what the encloser's join holds. Every container-typed move unifies its ends, and a container value with no class
+    signature. A declared function's container result is a new place seeded with its checked type
+    under the binding: the check's type holds every member any alias of it holds, so the seed
+    over-approximates it. A nested function's or lambda's instance is composed under the instance
+    of its encloser in whose body the call is composed, its binding extending that instance's, and
+    its join starts from that instance's, so a binding it captures holds what the encloser's join
+    holds; where no such instance is in hand, it starts from the module scope's join. Every
+    container-typed move unifies its ends, and a container value with no class
     makes its destination lost, never fresh; function values flow along the writes by inclusion.
     A place is caller-rooted when every value reaching it comes from a hole parameter's slot, or a
     hole parameter the seed rule follows into it (`acRootedBuild`).
@@ -177,11 +180,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     parameter joins it once a call through a field of an `is`-narrowed width parameter has a
     dispatch over the field's decided storage, which `compiler/ir_build.vl:nonBuiltinMethodRhs`
     lacks), or that its instances call at two signatures (`arrowComposedTwoSigs`) with two members
-    or more, or through a parameter (`arrowComposedMultiPar`), or whose members are all ones the
-    check builds arms for (`ftFactArmsAtCheck`, a gap below), at any signature, unless one closure
-    signature serves it through a caller-decided map value slot (`arrowComposedMapSlot`, a gap
-    below). No delivery of the set may owe a misfit refusal (a gap below). Any other set is left to
-    the decision after the elaboration (see Status and gaps).
+    or more, or through a parameter (`arrowComposedMultiPar`). No delivery of the set may owe a misfit
+    refusal (a gap below). Any other set is left to the decision after the elaboration (see Status and gaps).
 
 ## Entry points
 
@@ -264,7 +264,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`viaMint` in `compiler/check_fn_tag.vl:fnTagDecide`); removed by FNREP R3-4.
 - A set the composition cannot follow (a lost member, an argument with a pending part, a callee
   the binding types at no set, a member result its arguments leave open, a hole function handed as
-  an argument carrying no set, which each member instances apart) is left open and decided after the elaboration;
+  an argument, which each member instances apart) is left open and decided after the elaboration;
   removed by FNREP R3-4 and R3-5, which compose every late tag and delete that decision.
 - A set the composed retry refused on any other test (a member unseen at the arms, a hand-back, a
   literal handed to a hole parameter, a parameter taking no composed set, a multi-signature value
@@ -293,11 +293,14 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   returned past the set, whose calls the composition does not follow back. Removed by FNREP R3-4,
   when the composed facts follow a returned value and the rule is the open mark alone.
 - A place rooted through a map value slot is decided per caller only at a second signature
-  (`compiler/arrow_compose.vl:acCallerRooted`, `acElemSig`), and a set called through one at a
-  single signature whose members' results agree is left a closure (`arrowComposedMapSlot`, read by
-  `compiler/check_fn_tag.vl:ftComposedOwns`), because the IR has no map-to-map
+  (`compiler/arrow_compose.vl:acCallerRooted`, `acElemSig`), because the IR has no map-to-map
   conversion for a caller's map whose values a decision re-types. Removed by FNREP R4-5, when the
   container re-type converts a map's values per value.
+- A value created in one instance of its encloser and called in another is composed under the
+  instance where it is called (`compiler/arrow_compose.vl:acEncFor`), and one called where no
+  instance of its encloser is in hand reads the module scope's join; a write through a declared
+  function's container result is not seen by the callee's container. Removed by FNREP R3-3 and
+  R3-5, when a creation carries its instance and the composition reads place-sig's classes.
 - The composition's per-instance join (`compiler/arrow_compose.vl:acHeldJoin`) is a co-producer of
   the member sets place-sig computes (`compiler/check_place_sig.vl:psBuild`): its instances are
   keyed by the elaboration's routine (`elabCanon`), place-sig's by INST's
