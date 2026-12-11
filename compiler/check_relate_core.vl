@@ -9396,9 +9396,8 @@ export function narPinUseAt(tgt: i32, st: i32, ix: i32) {
 function collectionEmptyForever(t: i32): boolean {
   if t < 0 || t >= T.tys.length { return false }
   const a = tyAt(t)
-  if a is TyArray { return tyElemOpen(a) || listElemUnbound(t) }
-  if a is TyMap { return tyKeyOpen(a) || listElemUnbound(t) }
-  return false
+  const open = a is TyArray && tyElemOpen(a) || a is TyMap && tyKeyOpen(a)
+  return open || (a is TyArray || a is TyMap) && listElemUnbound(t)
 }
 
 // A demand at `ix` through narrowed row `recv`: pins each unwritten collection the row narrows, or
@@ -9461,10 +9460,15 @@ export function holeDemandsAtCall(ix: i32, names: string[], tys: i32[]) {
   return 0
 }
 
+// Per node, whether it is a look-in operand (`narReadLooksIn`), marked up to node `lookInFrom`.
+let lookInOperand: boolean[] = []
+let lookInFrom = 0
+
 // Whether read `ix` only looks into its collection: the object of a member (a `.length`, a method's
 // receiver), the list of an index, the iterable of a `for`, or the operand of a test.
 function narReadLooksIn(ix: i32): boolean {
-  let i = 0
+  let i = lookInFrom
+  while lookInOperand.length < P.nodes.length { lookInOperand.push(false) }
   while i < P.nodes.length {
     const n = nodeAt(i)
     let inner = -1
@@ -9473,14 +9477,17 @@ function narReadLooksIn(ix: i32): boolean {
     else if n is Index { inner = n.idxArr }
     else if n is ForIn { inner = n.fiIter }
     else if n is IsExpr { inner = n.isObj }
-    if inner >= 0 && unwrapParen(inner) == ix { return true }
+    if inner >= 0 { lookInOperand[unwrapParen(inner)] = true }
     i = i + 1
   }
-  return false
+  lookInFrom = P.nodes.length
+  return ix >= 0 && ix < lookInOperand.length && lookInOperand[ix]
 }
 
 // Forgets the reads left for after the pass.
 export function holeSlotLateReset() {
+  lookInOperand = []
+  lookInFrom = 0
   holeLateA = []
   holeLateWp = []
   holeLatePts = []
