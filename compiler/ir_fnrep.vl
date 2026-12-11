@@ -259,6 +259,7 @@ import {
   TSK_CLO_BUNDLE,
   cloSigKeys,
   emitRootIx,
+  fnParent,
   fnStmts,
   fnStmtsPosOf,
   fnValUsed,
@@ -394,6 +395,8 @@ let namesBuilt = false
 // Each `Ident` under `root`, by the declaration it reads, keyed by `keyNN("r", root, decl)`.
 let readsByDecl: {[i64]: i32[]} = Map()
 let readsWalked: {[i32]: boolean} = Map()
+// Each unit's directly nested units (`readsKidsBuild`).
+let readsKids: {[i32]: i32[]} = Map()
 // The classes of places (`place_class.vl`); a class root's container slots are `e` an element,
 // `m` a map value, `f:<name>` a field.
 let PC: PlaceClasses = pcNew()
@@ -612,6 +615,7 @@ export function irFnrepReset() {
   namesBuilt = false
   readsByDecl = Map()
   readsWalked = Map()
+  readsKids = Map()
   instOrigBuilt = false
   cloneSlots = Map()
   dcCallee = []
@@ -3263,6 +3267,7 @@ export function irFnrepRetype(): i32 {
   flipStartsAll = false
   readsByDecl = Map()
   readsWalked = Map()
+  readsKids = Map()
   decHeldShape = 0
   decHeldKeyed = 0
   decHeldKeyedPlain = 0
@@ -4029,6 +4034,7 @@ export function irFnrepRetype(): i32 {
   }
   readsByDecl = Map()
   readsWalked = Map()
+  readsKids = Map()
   lostGuard()
   return decRetyped
 }
@@ -4635,62 +4641,92 @@ function retypeNodes(ps: i32[]): i32[] {
     if n < 0 { return [] }
     const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
     const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
-    const mine: i32[] = [n]
+    // Node, frame pairs: a read takes the frame of the unit it sits in.
+    const mine: i32[] = [n, fx]
     const nd = nodeAt(n)
     if nd is Param || nd is LetDecl {
       const ann = if nd is Param { nd.parType } else if nd is LetDecl { nd.letType } else { -1 }
-      if ann >= 0 { mine.push(ann) }
-      // A start body's locals are read under the program's root, re-typed in the column.
-      readsOf(if fx >= 0 { fx } else { emitRootIx }, n, mine)
+      if ann >= 0 {
+        mine.push(ann)
+        mine.push(fx)
+      }
+      readsOf(if fx >= 0 { u } else { -1 }, n, mine)
     }
-    for x in mine {
-      const k = keyNN("n", x, fx)
+    let i = 0
+    while i < mine.length {
+      const k = keyNN("n", mine[i], mine[i + 1])
       if !(seen[k] ?? false) {
         seen[k] = true
-        out.push(x)
-        out.push(fx)
+        out.push(mine[i])
+        out.push(mine[i + 1])
       }
+      i = i + 2
     }
   }
   return out
 }
 
-// Pushes onto `out` each `Ident` under `root` that reads declaration `d`, in the walk's order. Each
-// root is walked once a re-type (`readsIndex`), since a class's places share their roots.
-function readsOf(root: i32, d: i32, out: i32[]) {
-  if !readsWalked.has(root) { readsIndex(root) }
-  for x in readsByDecl[keyNN("r", root, d)] ?? [] {
-    if !i32ListHas(out, x) { out.push(x) }
+// Pushes onto `out`, as node, frame pairs, each read of declaration `d` in unit `u` (-1 the start
+// body) and in every unit nested in it (`fnParent`), at the frame of the unit it sits in. Each unit
+// is walked once a re-type (`readsIndex`), since a class's places share their units.
+function readsOf(u: i32, d: i32, out: i32[]) {
+  if !readsWalked.has(u) { readsIndex(u) }
+  const fx = if u >= 0 { fnStmts[u] } else { -1 }
+  for x in readsByDecl[keyNN("r", u, d)] ?? [] {
+    out.push(x)
+    out.push(fx)
   }
+  if !readsWalked.has(-2) { readsKidsBuild() }
+  for v in readsKids[u] ?? [] { readsOf(v, d, out) }
   return 0
 }
 
-function readsNote(root: i32, d: i32, x: i32) {
-  const k = keyNN("r", root, d)
+function readsNote(u: i32, d: i32, x: i32) {
+  const k = keyNN("r", u, d)
   const xs = readsByDecl[k] ?? []
   xs.push(x)
   readsByDecl[k] = xs
   return 0
 }
 
-function readsIndex(root: i32) {
-  readsWalked[root] = true
+// Indexes the reads unit `u`'s own code holds (-1 the start body, under the program's root): its
+// root's subtree short of each function it declares, which is a unit of its own.
+function readsIndex(u: i32) {
+  readsWalked[u] = true
+  const root = if u >= 0 { fnStmts[u] } else { emitRootIx }
   const seen: {[i32]: boolean} = Map()
   const stack: i32[] = [root]
   while stack.length > 0 {
     const x = stack.pop() ?? -1
     if x < 0 || x >= P.nodes.length { continue }
+    if x != root && nodeAt(x) is FuncDecl { continue }
     if nodeAt(x) is Ident && !seen.has(x) {
       seen[x] = true
-      readsNote(root, identDeclOf(x), x)
+      readsNote(u, identDeclOf(x), x)
     }
     // An assignment's value is its target's: it, and the parentheses around it, read the target.
     const at = fnrepAssignTargetOf(x)
     if at >= 0 && !seen.has(x) {
       seen[x] = true
-      readsNote(root, identDeclOf(at), x)
+      readsNote(u, identDeclOf(at), x)
     }
     for k in nodeChildren(x) { stack.push(k) }
+  }
+  return 0
+}
+
+// Each unit's directly nested units, by `fnParent` (-1 the top-level ones, under the start body).
+function readsKidsBuild() {
+  readsWalked[-2] = true
+  let v = 0
+  while v < fnStmts.length {
+    const p = if v < fnParent.length { fnParent[v] } else { -1 }
+    if p != v {
+      const ks = readsKids[p] ?? []
+      ks.push(v)
+      readsKids[p] = ks
+    }
+    v = v + 1
   }
   return 0
 }
