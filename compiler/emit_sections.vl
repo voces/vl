@@ -193,7 +193,7 @@ import {
   elabSlotBundleFacts,
   eplFreeze,
 } from "./emit_elab"
-import { elabRedecide } from "./elab_arm_reach"
+import { elabInstanceArms } from "./elab_arm_reach"
 import { instClosureSetSigsCheck } from "./inst_set_sigs"
 import { instCallReachInstall } from "./inst_call_reach"
 import { instFrameKeysInstall } from "./inst_frame_keys"
@@ -5541,8 +5541,8 @@ let emitEpochAt = 0
 // -1 when emit has to run it itself.
 let elabPreparedFor = -1
 
-// The elaboration rounds a growing tag decision may take before it is an internal error.
-const ELAB_TAG_ROUNDS = 16
+// The elaboration rounds its round-end facts may take before it is an internal error.
+const ELAB_ROUNDS = 16
 
 // Resets the per-compile state and runs the elaboration over the checked program at `rootIx`,
 // as the last step of check; `emitProgram` on the same root then builds from it. A diagnostic an
@@ -5562,63 +5562,32 @@ export function elabPrepare(rootIx: i32) {
   const hm = elabHoleRowMark()
   elabJoinDemandsReset()
   elabPrepareRun(rootIx)
-  // A set the elaboration's calls let the tag decision tag, or an arm it builds, is elaborated from
-  // scratch until no decision adds one; each only adds sets and arms, so they bound the rounds.
+  // After each run, one pass builds each tagged set's arms at the instance calls through it; the
+  // check decided every set, so the pass tags nothing. A round-end fact the next run reads (a
+  // join's missing instances, a set's rep, a default a real demand reached) or an arm no walk
+  // keyed runs the elaboration again; each only adds, so they bound the rounds.
   let rounds = 0
-  let grew = if elabMintFacts() > 0 { elabRedecide(rootIx) } else { 0 }
-  // 40 marks an instance call meeting a key the check's facts lacked; 20 one through a tagged set
-  // left without its arms; 10 over the code a set the check refused with every call's facts, which
-  // it then tagged.
-  let keyless = grew >= 40
-  if keyless { grew = 0 }
-  let armless = grew >= 20
-  if armless { grew = 0 }
-  let outside = grew >= 10
-  if grew >= 10 { grew = grew - 10 }
-  // A round-end fact the next round mints from (a join's missing instances, a set's rep, a default
-  // a real demand reached) is taken whatever another take found, so no take's place decides.
-  if elabRoundFactsTake() && grew == 0 { grew = 1 }
-  while grew == 1 && rounds < ELAB_TAG_ROUNDS {
+  elabMintFacts()
+  let arms = elabInstanceArms()
+  let took = elabRoundFactsTake()
+  while (took || arms == 1) && rounds < ELAB_ROUNDS {
     // The rows an earlier round's instances banked are its own, not the program's.
     elabHoleRowCut(hm)
     elabPrepareRun(rootIx)
+    elabMintFacts()
+    arms = elabInstanceArms()
+    took = elabRoundFactsTake()
     rounds = rounds + 1
-    grew = if elabMintFacts() > 0 { elabRedecide(rootIx) } else { 0 }
-    if grew >= 40 {
-      keyless = true
-      grew = 0
-    }
-    if grew >= 20 {
-      armless = true
-      grew = 0
-    }
-    if grew >= 10 {
-      outside = true
-      grew = grew - 10
-    }
-    if elabRoundFactsTake() && grew == 0 { grew = 1 }
   }
-  elabSetRepKeysCheck()
-  if keyless {
-    emitFail(
-      "emitProgram: internal: an instance call through a function set the check decided from the arrow facts meets a key those facts lacked",
-    )
+  if took || arms == 1 {
+    emitFail("emitProgram: internal: the elaboration's round facts did not settle")
   }
-  if armless {
+  if arms == 2 {
     emitFail(
       "emitProgram: internal: an instance call through a tagged function set has no arm for each member",
     )
   }
-  if outside {
-    emitFail(
-      "emitProgram: internal: the tag decision after the elaboration tagged a function set the check refused with every call's facts",
-    )
-  }
-  if grew != 0 {
-    emitFail(
-      "emitProgram: internal: the tag decision after the elaboration did not settle",
-    )
-  }
+  elabSetRepKeysCheck()
   if elabBuiltFieldTagged() {
     emitFail(
       "emitProgram: internal: a record literal built with a closure at a field holds a function the tag decision tagged",
