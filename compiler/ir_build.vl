@@ -22,6 +22,7 @@ import {
 } from "./ir_union"
 import {
   fnrepConvFe,
+  fnrepConvN,
   fnrepConvParamTys,
   fnrepConvRetTy,
   fnrepDecidedSome,
@@ -64,6 +65,7 @@ import {
   irFnrepUnit,
   irTyCount,
   listElemDecide,
+  memberUnitAtTy,
   startPosOf,
 } from "./ir_fnrep"
 import { UNROLL_COPIES, UnrollFact, irLoopShape } from "./ir_unroll"
@@ -74,6 +76,7 @@ import {
   fnTagValueArmFn,
   ftValueConvertKind,
 } from "./check_fn_tag"
+import { fnTagLeafId } from "./check_elab_cap"
 import {
   irInlineCalls,
   irInlineFnCacheReset,
@@ -402,6 +405,7 @@ import {
   irUntypedClosure,
   irVerify,
   irVerifyFlips,
+  movesAlike,
   numKindOf,
   u8sSame,
 } from "./ir_verify"
@@ -515,7 +519,6 @@ import {
   fieldStoreVariantAt,
   fieldTypedNullWrites,
   fnCloFeOf,
-  fnTagLeafEmitted,
   fnValueArmOf,
   fnValueFeOf,
   forInPlainWhy,
@@ -1564,6 +1567,13 @@ export function irHeaderKeep(fnPos: i32): boolean {
 let rebuildOn = false
 let rbSigs: i32[] = []
 let rbBefore: {[i32]: i32[]} = Map()
+let rbLost: i32[] = []
+
+// Notes slot `ci`, built from its header before the decision, as one whose header declines now.
+export function irRebuildLost(ci: i32) {
+  rbLost.push(ci)
+  return 0
+}
 
 // Unit `f`'s built signature: its result rep, then each parameter's.
 function unitSig(f: IrFn): i32[] {
@@ -1596,6 +1606,7 @@ export function irRebuildBegin(units: i32[]) {
   rebuildOn = true
   rbSigs = []
   rbBefore = Map()
+  rbLost = []
   for u in units {
     const k = preKept[u]
     if k != null { rbBefore[u] = unitSig(k) }
@@ -1616,14 +1627,23 @@ function rbNoteSigs(fnPos: i32, f: IrFn) {
   return 0
 }
 
-// Whether built signature `have` takes call signature `want`: the same result, and `want`'s
-// parameters as its last, after the environment and captures a call passes apart.
+// Whether built signature `have` takes call signature `want`, by the verifier's move relation
+// (`movesAlike`): its result into the call's, and `want`'s parameters into its last, after the
+// environment and captures a call passes apart.
 function sigEnds(have: i32[], want: i32[]): boolean {
-  if have.length < want.length || have[0] != want[0] { return false }
+  if have.length < want.length { return false }
+  const vt: {[i32]: u8[]} = Map()
+  for r in have {
+    if r >= 0 { vt[r] = refRepValtype(r) }
+  }
+  for r in want {
+    if r >= 0 { vt[r] = refRepValtype(r) }
+  }
+  if !movesAlike(have[0], want[0], vt) { return false }
   const off = have.length - want.length
   let i = 1
   while i < want.length {
-    if have[off + i] != want[i] { return false }
+    if !movesAlike(want[i], have[off + i], vt) { return false }
     i = i + 1
   }
   return true
@@ -1642,6 +1662,11 @@ function sigsSame(a: i32[], b: i32[]): boolean {
 // The assert's internal compiler error, or "" when every call agrees; `callers` by callee.
 export function irRebuildEnd(units: i32[], callers: {[i32]: i32[]}): string {
   rebuildOn = false
+  for ci in rbLost {
+    return "internal compiler error: after R2a's rebuild, the header of function "
+      + i32ToStr(ci)
+      + " declined where its prebuild kept it"
+  }
   let i = 0
   while i + 3 < rbSigs.length {
     const caller = rbSigs[i]
@@ -18027,7 +18052,7 @@ function tagLeaf(ix: i32): Opnd {
   const own = primRepOf(ix)
   const p = repPrim(own)
   const rep = if p != null && p == "i32" { own } else { repNodeOfTy(TY_I32) }
-  const o: Opnd = { oiRep: rep, oiBits: fnTagLeafEmitted(ix, ibFnIx) as i64 }
+  const o: Opnd = { oiRep: rep, oiBits: fnTagLeafId(ix) as i64 }
   return o
 }
 
@@ -24670,11 +24695,15 @@ function thunkConvTy(fe: i32): i32 {
 // the IR or fails the compile, never written as legacy's tail call.
 export function thunkConverts(fe: i32): boolean { return thunkConvTy(fe) >= 0 }
 
-// The members a converting thunk of `fe` makes closures of, as its conversion picks them
-// (`tagCloMemberFe`): every member of the decided tag set crossing into the closure result.
+// The members a converting thunk of `fe` makes closures of (`convertedMembersAt`).
 export function thunkConvertedMembers(fe: i32): i32[] {
-  const wt = thunkConvTy(fe)
-  if wt < 0 { return [] }
+  return convertedMembersAt(fe, thunkConvTy(fe))
+}
+
+// The members a thunk converting `fe`'s result to closure type `wt` makes closures of, as its
+// conversion picks them (`tagCloMemberFe`): every member of the decided tag set crossing into it.
+function convertedMembersAt(fe: i32, wt: i32): i32[] {
+  if wt < 0 || fe < 0 || fe >= fnStmts.length { return [] }
   const d = fnStmts[fe]
   const fn = nodeAt(d)
   if !(fn is FuncDecl) { return [] }
@@ -24689,9 +24718,9 @@ export function thunkConvertedMembers(fe: i32): i32[] {
   return out
 }
 
-// Before the table's thunks are collected: each member a converting thunk makes a closure of
-// (`thunkConvertedMembers`) has its address taken, as a closure creation's is, and so in turn
-// for that member's own thunk, among the first `n` slots.
+// Before the table's thunks are collected: each member a converting thunk or conversion entry
+// makes a closure of (`convertedMembersAt`) has its address taken, as a closure creation's is,
+// and so in turn for that member's own thunk, among the first `n` slots.
 export function thunkMembersTaken(n: i32) {
   const work: i32[] = []
   let w = 0
@@ -24699,12 +24728,24 @@ export function thunkMembersTaken(n: i32) {
     if fnValUsed && fnAddrTakenAt(w) && !fnHasEnvParam(w) { work.push(w) }
     w = w + 1
   }
+  let j = 0
+  while j < fnrepConvN() {
+    memberTaken(convertedMembersAt(fnrepConvFe(j), fnrepConvRetTy(j)), n, work)
+    j = j + 1
+  }
   while work.length > 0 {
-    for m in thunkConvertedMembers(work.pop() ?? -1) {
-      if m >= 0 && m < n && !fnAddrTakenAt(m) {
-        markFnAddrTaken(m)
-        if !fnHasEnvParam(m) { work.push(m) }
-      }
+    memberTaken(thunkConvertedMembers(work.pop() ?? -1), n, work)
+  }
+  return 0
+}
+
+// Takes each of `ms`' address among the first `n` slots, queueing on `work` each new one with a
+// thunk of its own.
+function memberTaken(ms: i32[], n: i32, work: i32[]) {
+  for m in ms {
+    if m >= 0 && m < n && !fnAddrTakenAt(m) {
+      markFnAddrTaken(m)
+      if !fnHasEnvParam(m) { work.push(m) }
     }
   }
   return 0
@@ -24845,7 +24886,9 @@ function buildConvThunk(j: i32): string {
   }
   const rr = resultRep(fe, fn.fnRet, d)
   const rt = resultTy(fe, fn.fnRet, d)
-  if irTyOpen(rt) { return "conversion thunk open result type" }
+  if irTyOpen(rt) && irTyOpen(repTyOf(rr)) {
+    return "conversion thunk open result type"
+  }
   irSigNote(ib, fe, ps, rr)
   // A capturing target's env is passed before its arguments, where `caCaps` go; a lifted target
   // takes its captures there too, which a table thunk does not hold.
@@ -24873,7 +24916,10 @@ function buildConvThunk(j: i32): string {
   }
   const t = irVarNew(ib, rr, rt, "temp", -1)
   b.push(irNodeNew(ib, { lDst: t, lRhs: c }, rt, rr, -1))
-  const o = irConvert(b, { ov: t }, wr, cr, d)
+  // The conversion may read the call's value more than once, so the helper's one local holds it.
+  const l1 = irVarNew(ib, rr, rt, "local", ib.irParams.length)
+  b.push(irNodeNew(ib, { asDst: l1, asSrc: { ov: t } }, -1, ibNoValue, -1))
+  const o = irConvert(b, { ov: l1 }, wr, cr, d)
   if ibMiss != "" { return ibMiss }
   b.push(irNodeNew(ib, { rtHas: true, rtV: o }, -1, ibNoValue, -1))
   ib.irBody = b
@@ -25647,13 +25693,11 @@ function untypedCloValue(ix: i32): boolean {
 }
 
 // Whether `ix` is a function name whose type is a tagged set's id (`fnTagTyIsTagged`) at a read the
-// set does not write as a member's id (`fnTagLeafEmitted`), and no coercion converts.
+// set does not write as a member's id (`fnTagLeafId`), and no coercion converts.
 function taggedNameCloValue(ix: i32): boolean {
   const u = unwrapParen(ix)
   if u < 0 || u >= P.nodes.length || !(nodeAt(u) is Ident) { return false }
-  if !exprTypedTagId(u, ibFnIx) || fnTagLeafEmitted(u, ibFnIx) >= 0 {
-    return false
-  }
+  if !exprTypedTagId(u, ibFnIx) || fnTagLeafId(u) >= 0 { return false }
   if coerceKindAt(u, ibFnIx) != "none" || exprPrePathWhy(u, ibFnIx) != "" {
     return false
   }
@@ -26160,6 +26204,10 @@ function tagCloMemberFe(d: i32, at: i32, dst: i32, dstTy: i32): i32 {
   const u = if at >= 0 { unwrapParen(at) } else { -1 }
   const id = if u >= 0 { fnTagValueArmFn(u, d, repTyOf(dst)) } else { -1 }
   if id >= 0 { return fnStmtsPosOf(id) }
+  // A generic member's closure is its instance keyed at the closure's signature, else its own
+  // slot where that is at the signature.
+  const gu = memberUnitAtTy(d, if dstTy >= 0 { dstTy } else { repTyOf(dst) })
+  if gu >= 0 { return gu }
   const own = fnStmtsPosOf(d)
   // The closure's signature is its destination type's where that is a function, since a closure
   // rep is shared by every signature.

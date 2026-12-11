@@ -42,7 +42,9 @@ lowered:
    other choice is an optimisation, never a capability; a single-signature `Closure` cannot stand
    in for a class called at two or more signatures.
 4. **Rebuild.** The units on either end of an edge into a decided class are built again reading
-   the decision. Lowering then reads the rep: Direct is `call $m`, Tag an arm chain of direct calls
+   the decision, each from the copy its prebuild built, the one the walk saw: a generic instance
+   built from its header is built from it again, not from mono's clone
+   (`compiler/emit_sections.vl:prebuildAgain`). Lowering then reads the rep: Direct is `call $m`, Tag an arm chain of direct calls
    keyed by member index (a member capturing through its frame is called through the closure the
    frame makes of it, `compiler/ir_build.vl:capturedCallRhs`), Closure a load of the table index and `call_indirect` at the call's
    signature (the closure struct is signature-free), Bundle the entry at the call's key, which the
@@ -61,13 +63,12 @@ lowered:
    unification joins places, not values.
    A generic instance's parameters and result read the decided storage by its slot and the
    parameter's position, and every other node its re-type writes by the node's source, not
-   through a node's type, and a value call's dispatch is keyed by the call's source node. So an
-   instance built again from another copy of its template reads the same decision as the build the
-   walk saw. A creation's id leaf is read by a different walk, along clones rather than by root
+   through a node's type, and a value call's dispatch is keyed by the call's source node. Every
+   unit is built again from the copy the walk saw, so the tables keyed by slot and by source answer
+   every node the rebuild reads. A creation's id leaf is read by a different walk, along clones rather than by root
    source: the node, then each source it copies (`nodeSrcOf`, a mono clone's lambda template),
    stopping at the first creation the decision walked. A declared function read where its class is
-   decided at a tag is that id (`compiler/wasmEmit.vl:fnTagLeafEmitted`, through
-   `compiler/check_elab_cap.vl:fnTagLeafDecided`).
+   decided at a tag is that id (`compiler/check_elab_cap.vl:fnTagLeafId`).
 
 **Shared sets.** A class whose set a place outside it and its containers carries is held
 (`held-shared-set`), since marking the set tagged moves every type carrying it. A place of a
@@ -93,7 +94,9 @@ signature's (`compiler/ir_build.vl:buildThunk`; a converting thunk the IR does n
 internal error, never legacy's tail call), which takes the address of each member it makes a
 closure of (`thunkConvertedMembers`, read by `compiler/emit_sections.vl:collectCloThunks`), and the
 call's value is converted to its own
-class's storage where the builder lets it (`irBLetTempTy`).
+class's storage where the builder lets it (`irBLetTempTy`). One producer owns each key's result
+conversion: the table thunk at the unit's own key, the conversion entry at any other key
+(`compiler/ir_build.vl:buildConvThunk`, [`member-at-signature`](../proposals/member-at-signature.md)).
 
 Functions stored in one place need not return one type: a call through the place dispatches on the
 member, and its result is the join of theirs; requiring one result type would be a guard for a
@@ -176,9 +179,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/check_elab_cap.vl:fnTagLeafId`: the member id a creation is built as, read at the
     node, else at the first source it copies (`nodeSrcOf`, or the lambda template a mono clone was
     made from, one `monoLamTplStep` at a time), stopping at a creation the decision walked
-    (`compiler/fnrep_state.vl:fnrepWalked`). The rebuild re-mints instances and their clones after
-    the decision, so the creation the builder reads is often a copy of the one the walk saw; the
-    stop keeps a copy from reading another instance's leaf, since the leaf table has no unit, and
+    (`compiler/fnrep_state.vl:fnrepWalked`). A lambda clone the builder reads is often a copy of
+    the creation the walk saw; the stop keeps a copy from reading another instance's leaf, since the leaf table has no unit, and
     two instances sharing a creation node are held (`held-shared-node`).
   - `compiler/wasmEmit.vl:tagDispatchArms` and `compiler/emit_bundle.vl:bundleFieldOfCall`: Tag
     dispatch and Bundle component choice at a call.
@@ -234,6 +236,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   elaboration, or the build fails as an internal error.
 - `scripts/fnrep-flip-check.sh` runs every `@run` case with the decision on and off and fails on
   any difference outside `scripts/fnrep-shadow/flip-allow.txt`.
+- `compiler/emit_sections.vl:prebuildAgain`: a generic instance its prebuild built from its header
+  is built from that header again, or the build fails as an internal compiler error where its frame
+  or its build declines after the decision; its clone is never the copy the walk saw.
 - `compiler/ir_fnrep.vl:readersCheck`: every node of a re-typed class must read the class's
   storage through `scopeTyAt`, and in an unkeyed frame in its column too, or the build fails as an
   internal compiler error.
@@ -405,7 +410,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   mint them again; removed by FNREP R2.
 - A class with a generic instance's parameter not of one function type (a record-typed or bundle
   parameter), a result of no function type, or a value
-  place with no node there, is held (`held-keyed`): the instance builds from mono's clone, and the
+  place with no node there, is held (`held-keyed`): an instance whose header declines builds from mono's clone, and the
   tables serve only its function-typed parameters, its function-typed result, and the
   nodes its re-type writes. Removed by FNREP R2 (the parameter step). Two classes that re-type one
   node, by (unit, source) in a keyed unit and by node id elsewhere, are both held
@@ -414,13 +419,6 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   alone, removed by FNREP R4-5 when the leaf is keyed by unit. A
   record container two field classes re-type is not covered, and an undo clears its entry; both are
   safe only while a keyed class is decided at today's storage.
-- A Tag class with a move from a generic instance's frame place to any place outside that frame
-  (another unit's, a global, a container slot or a cell, or a conversion temp, which has no unit) is
-  held (`held-keyed-plain`): the
-  instance's re-check unifies the value against the column the re-type writes there, and the
-  instance's type parameters would read unbound. A slot target counts because a container's own
-  move out marks only the container's class. The family's Tag storage is owed; the hold goes with
-  the column write in FNREP R4.
 - A legacy-emitted caller of a generic instance delivers at the parameter's node, not the decided
   storage. The decision holds such a class only when the walk saw that caller, and a declined unit
   is never walked.
@@ -445,7 +443,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A class with a re-typed node not of one function type (a nullable binding, a loop value that can
   run out) is held (`held-shape`): `elabFnSetTyMint` re-types only a function type. Removed when
   the re-type maps through a union's function arm.
-- A unit the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
+- A unit not built from its header that the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.
 - Two value calls of one unit copied from one source share a dispatch key; their classes are held
@@ -464,14 +462,21 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   loop's conversion.
 - A class holding a maker's result and a lambda the maker makes is held (`held-result-maker`): no
   leaf is read per instance for a member made in an instance body. Removed by FNREP R3-3b.
-- Legacy: mono builds a maker's instances at its result before the decision (the `fnTagRet`
-  channel: `fnTagRetMark`, and `fnTagRetIsTagged`'s readers in `compiler/emit_mono.vl`,
-  `compiler/check_elab_cap.vl:elabMakerOpen` and `compiler/emit_classify.vl:fnReturnsClosure`), and
-  `compiler/wasmEmit.vl:fnTagLeafEmitted` withholds the id from a read such an instance returns
-  (`monoTokenReturnedFe`) unless the decision decided its class. "Decided" is read as a leaf at a
-  creation the decision walked (`fnTagLeafDecided`), which a held class's restored leaf also is.
-  Removed by FNREP R4-1b's channel half, which removes that withholding with it, and R4-5, which
-  keys the leaf by unit.
+- The check's Tag decision takes a set a maker's value converts at a closed result as a
+  candidate (`compiler/check_fn_tag.vl:fnTagDecide` reading `fnTagConvSets`), as a call through
+  it is: the IR cannot build an unfixed generic member's read before the decision, so FNREP's
+  walk never sees that class. Removed by FNREP R4-5, when the builder reads such a member as an id
+  the decision decides.
+- A maker that does not return only declared functions named directly (one returning a lambda,
+  an alias, a relay or a call) keeps its twin at each closed result it is read or called at
+  (`compiler/emit_mono.vl:monoMakerTwin`, behind the check's maker row,
+  `compiler/check_elab_cap.vl:elabMakerRowNote`). FNREP R3-3b removes it for a lambda; the
+  rest have no step yet.
+- A maker's call delivered at a closed result banks a wide row per result
+  (`compiler/check_assignable.vl`'s maker-call and relay loops), so the call is built at a twin of
+  the maker even where the maker returns declared functions only, and a value read of the maker
+  at that result takes that twin, not the conversion. Removed by FNREP R4-1b's call half, which
+  deletes the twin; R4 does not close while it remains.
 - The table's thunks are collected before any thunk body is built, so a converting thunk's
   members are taken from `compiler/ir_build.vl:thunkConvertedMembers`, which `buildThunk` decides
   from, not from the marks its lowering makes (`thunkMembersTaken`). A conversion thunk

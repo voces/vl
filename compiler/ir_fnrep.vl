@@ -2819,6 +2819,13 @@ function instOf(d: i32, sg: i32, hint: i32): i32 {
     ps.push(tys[i])
     i = i + 1
   }
+  return keyedUnitOf(d, orig, ps)
+}
+
+// The unit of generic member `d`, templated at slot `orig`, whose elaboration key takes closed
+// parameter types `ps`: -1 for no such key, -4 where a unit sits at an open key, -2 where the key
+// has no unit.
+function keyedUnitOf(d: i32, orig: i32, ps: i32[]): i32 {
   const k0 = elabMemberKeyAt(d, ps)
   const k = if k0 >= 0 { k0 } else { elabHoleKeyAtPins(d, ps) }
   if k < 0 { return if hasOpenKeyUnit(orig) { -4 } else { -1 } }
@@ -2838,6 +2845,24 @@ function instOf(d: i32, sg: i32, hint: i32): i32 {
     if elabKeyAtPos(c) == k { return c }
   }
   return -2
+}
+
+// The unit a closure of generic member declaration `d` made at closed function type `t` takes:
+// its unit keyed at `t`'s parameters (`keyedUnitOf`), else -1. No checker fit stands behind a
+// conversion, so it never takes `instOf`'s one-unit shortcut.
+export function memberUnitAtTy(d: i32, t: i32): i32 {
+  if d < 0 || d >= P.nodes.length { return -1 }
+  const orig = slotOfDecl(d, -1)
+  if !(orig >= 0 && orig < monoGen.length && monoGen[orig] == 1) { return -1 }
+  const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(f is TyFunc) { return -1 }
+  const ps: i32[] = []
+  for p in f.fnParamTypes {
+    if !tyClosedDeep(p) { return -1 }
+    ps.push(widenLitTy(p))
+  }
+  const u = keyedUnitOf(d, orig, ps)
+  return if u >= 0 { u } else { -1 }
 }
 
 // Creation `c`'s unit `u` at value call `v` (`creationUnitAt`'s), or `IR_STUB_UNIT` where it is the
@@ -2872,10 +2897,15 @@ function memberFitsAt(c: i32, fe: i32, v: i32): i32 {
   return if sigRefuses(own, sg) { 0 } else { 1 }
 }
 
-// Whether a value of closed function type `own` fits a call at type `t`: 1 assignable, 0 not, -1
-// where either is unknown or open.
+// Whether a value of function type `own` fits a call at closed type `t`: 1 assignable, 0 not, -1
+// where either is unknown or open. Only `own`'s parameters must be closed: its result converts
+// where it is delivered (`ir_build.vl:buildConvThunk`).
 function ownFits(own: i32, t: i32): i32 {
-  if !closedFn(own) || !closedFn(t) { return -1 }
+  const o = if own >= 0 && own < T.tys.length { tyAt(own) } else { null }
+  if !(o is TyFunc) || !closedFn(t) { return -1 }
+  for p in o.fnParamTypes {
+    if irTyOpen(p) { return -1 }
+  }
   return if assignable(own, t) { 1 } else { 0 }
 }
 
@@ -3383,7 +3413,6 @@ let flipStarts: {[i32]: boolean} = Map()
 let flipStartsAll = false
 export let decHeldShape = 0
 export let decHeldKeyed = 0
-export let decHeldKeyedPlain = 0
 export let decServedField = 0
 export let decHeldReader = 0
 export let decHeldSharedSet = 0
@@ -3445,7 +3474,6 @@ export function irFnrepRetype(): i32 {
   readsBuilt = false
   decHeldShape = 0
   decHeldKeyed = 0
-  decHeldKeyedPlain = 0
   decServedField = 0
   decHeldReader = 0
   decHeldSharedSet = 0
@@ -3519,19 +3547,6 @@ export function irFnrepRetype(): i32 {
       spellRoots[k] = rs
     }
     sp0 = sp0 + 1
-  }
-  // The classes with a move out of a generic instance: its source a keyed unit's frame place, its
-  // target any place outside that frame (another unit's, a global, a slot or a cell; a slot counts
-  // since a container's own move out marks only its class). A caller's argument is no such move.
-  const keyedOut: {[i32]: boolean} = Map()
-  let e0 = 0
-  while e0 < eFrom.length {
-    const su = if eFrom[e0] < placeUnit.length { placeUnit[eFrom[e0]] } else { -2 }
-    const du = if eTo[e0] < placeUnit.length { placeUnit[eTo[e0]] } else { -2 }
-    if su >= 0 && du != su && elabKeyAtPos(su) >= 0 {
-      keyedOut[find(eFrom[e0])] = true
-    }
-    e0 = e0 + 1
   }
   const sharedNode: {[i32]: boolean} = Map()
   const leafOwner: {[i32]: i32} = Map()
@@ -3775,14 +3790,6 @@ export function irFnrepRetype(): i32 {
     if keyedLocal {
       decHeldKeyed = decHeldKeyed + 1
       decWhy[r] = "held-keyed"
-      continue
-    }
-    // A generic instance's re-check unifies a value it moves out of itself against the column the
-    // re-type writes at the move's target, which loses the instance's type parameters; a Tag class
-    // with such a move keeps today's storage (D18770).
-    if kind == "tag" && (keyedOut[r] ?? false) {
-      decHeldKeyedPlain = decHeldKeyedPlain + 1
-      decWhy[r] = "held-keyed-plain"
       continue
     }
     // A call that never returns is lowered as a dead call, past the flip dispatch; a class whose
