@@ -772,7 +772,9 @@ instance's (legacy below); its open work list is
     mint's source 3 in `instKeyAllocs`); a row pinned at the root takes
     the call row's entries as they are, so a row holding an open one mints no key and the call is
     keyed under each instance of its frame; a row pinned in a frame takes only the entries that
-    close there. Removed when the drain reads the call's key
+    close there. A derived hole's answer only joins a row its binding's direct pins opened and opens
+    none (`compiler/check_elab_cap.vl:elabHoleDerivedPinNote`), since a read of a template column
+    is no instance of its own. Removed when the drain reads the call's key
     (`elabCallInstFrom`) instead of minting one, and `elabOneKeyCheck` holds for every call.
   - A frame nested in a declaration on the chain counts as on it, so an allocation of a nested
     declaration with an instance of its own, unbound at the outer key, reads at its default.
