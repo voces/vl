@@ -79,6 +79,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (`compiler/ir_fnrep.vl:retypeNodeAt`). In an unkeyed frame the re-type also writes the column,
     through `compiler/check_node_tys.vl:nodeTyRecordDecided`, past the check's set pin: the check's
     pin does not co-produce a node the decision re-typed.
+    The nodes it writes for a place are its node, its binding's annotation and reads, and each node
+    the loop-value rewrite made to carry a loop's value (the value `if`, its arms, the carrier and
+    its reads), which `compiler/emit_rewrite.vl:loopValueRewrite` records in `lvValueOf` and
+    `compiler/ir_fnrep.vl:retypeNodes` reads.
   - Legacy co-producers of the id leaf, removed by FNREP R4-5 with `fnTagged`:
     `compiler/check_elab_cap.vl:fnTagMarkSwap` writes each creation the walk saw that names its
     member, at the walked node: its member's id in a Tag class, none in a Closure class, so the
@@ -248,6 +252,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/wasmEmit.vl:emitFnCloDispatch`, `emitTagSetAt`'s fallback to the check's call sets,
   `emitTagParamHolds`, `compiler/emit_classify.vl`'s direct `nodeTyIxOf` reads) read the decision
   in an unkeyed frame only through the column write. Removed by FNREP R4-5 with the column write.
+- A class with a re-typed node not of one function type (a nullable binding, a loop value that can
+  run out) is held (`held-shape`): `elabFnSetTyMint` re-types only a function type. Removed when
+  the re-type maps through a union's function arm.
 - A unit the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.

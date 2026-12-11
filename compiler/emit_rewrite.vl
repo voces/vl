@@ -342,7 +342,6 @@ export function loopValueRewrite(rootIx: i32) {
   exitArmsEndNever()
   lvExitLoops = Map()
   lvValueOf = Map()
-  lvValueAt = -1
   if !loopValAny() { return 0 }
   const todo: i32[] = [rootIx]
   const todoStmt: boolean[] = [true]
@@ -418,10 +417,10 @@ function lvCoalesceIntoArm(q: i32) {
         if st.length == 0 { return 0 }
         const ty = nodeTyIxOf(q)
         const co = mkBinary("??", st[st.length - 1], c.binRight, c.pos)
-        lvValueAt = unwrapParen(c.binLeft)
-        lvValueTy(co, ty)
+        const x = unwrapParen(c.binLeft)
+        lvValueTy(x, co, ty)
         st[st.length - 1] = co
-        lvValueTy(s.ifThen, ty)
+        lvValueTy(x, s.ifThen, ty)
         const w: Node = {
           ifCond: s.ifCond,
           ifThen: s.ifThen,
@@ -429,7 +428,7 @@ function lvCoalesceIntoArm(q: i32) {
           pos: s.pos,
         }
         arenaSetNode(q, w)
-        lvValueTy(q, ty)
+        lvValueTy(x, q, ty)
         valueIfAdd(q)
       }
     }
@@ -443,7 +442,6 @@ function lvRewriteAt(x: i32, ty: i32, atStmt: boolean): i32 {
   const loop = nodeAt(x)
   const pos = loop.pos
   const name = "$lv" + i32ToStr(x)
-  lvValueAt = x
   const nullable = tyBearsNull(ty)
   // A generic body's value names its type parameters, which each instance re-resolves.
   const spell = lvSpellOf(ty)
@@ -454,7 +452,7 @@ function lvRewriteAt(x: i32, ty: i32, atStmt: boolean): i32 {
   if loop is WhileStmt && lvBlockIsOwnValue(x, ty) {
     // Its own value, with no carrier: marked `-2 - x`, which every carrier reader reads as none.
     lvNoteExits(x, loop.whileBody, loop.whileLabel, -2 - x)
-    lvTailBreaks(loop.whileBody, loop.whileLabel, ty, true)
+    lvTailBreaks(x, loop.whileBody, loop.whileLabel, ty, true)
     lvIfAt(x, loop.whileBody, ty, atStmt)
     return x
   }
@@ -503,7 +501,11 @@ function lvRewriteAt(x: i32, ty: i32, atStmt: boolean): i32 {
   // The carrier is typed as the checker joined the exits (`lpPopResult`), or as the index a
   // choice among functions stores.
   const decl = mkLet("let", name, tr, init, pos)
-  if fns.length == 0 { lvValueTy(decl, cty) } else { nodeTyRecord(decl, cty) }
+  if fns.length == 0 {
+    lvValueTy(x, decl, cty)
+  } else {
+    nodeTyRecord(decl, cty)
+  }
   if fns.length == 0 { lvCarrierNote(decl, x) }
   mintDeclAnchorNote(decl, x)
   if loop is WhileStmt {
@@ -518,11 +520,11 @@ function lvRewriteAt(x: i32, ty: i32, atStmt: boolean): i32 {
   thenSt.push(decl)
   thenSt.push(y)
   if fns.length > 0 {
-    thenSt.push(lvChoiceOf(fns, name, decl, ty, pos))
+    thenSt.push(lvChoiceOf(x, fns, name, decl, ty, pos))
   } else {
     const rd = mkIdent(name, pos)
     identFromDecl(rd, decl)
-    lvValueTy(rd, ty)
+    lvValueTy(x, rd, ty)
     // The read is the loop's value, so the loop's facts answer for it.
     nodeSrcNote(rd, x)
     thenSt.push(rd)
@@ -543,14 +545,11 @@ function lvNoteExits(x: i32, body: i32, label: string, mark: i32) {
   }
 }
 
-// The loop or labelled block whose value the rewrite is typing (`lvValueTy`).
-let lvValueAt = -1
-
-// Types node `n`, made or re-made to carry `lvValueAt`'s value, at `ty`, and notes it as that
-// value's (`lvValueOf`), which a re-type of the value's class re-types with it.
-function lvValueTy(n: i32, ty: i32) {
+// Types node `n`, made or re-made to carry loop `x`'s value, at `ty`, and notes it as that value's
+// (`lvValueOf`), which a re-type of the value's class re-types with it.
+function lvValueTy(x: i32, n: i32, ty: i32) {
   nodeTyRecord(n, ty)
-  lvValueOf[n] = lvValueAt
+  lvValueOf[n] = x
   return 0
 }
 
@@ -675,6 +674,7 @@ function lvReadsScopeLocal(ix: i32, scope: i32, fn: i32): boolean {
 // The value `if $lv == 0 { f0 } else if … else { fN }` of type `ty`, choosing among `fns` by
 // the index held in the carrier `name` that `decl` declares.
 function lvChoiceOf(
+  x: i32,
   fns: i32[],
   name: string,
   decl: i32,
@@ -692,9 +692,9 @@ function lvChoiceOf(
     const cond = mkBinary("==", rd, num, pos)
     nodeTyRecord(cond, lvTyBool())
     let els = acc
-    if !(nodeAt(acc) is IfStmt) { els = lvChoiceArm(acc, ty, pos) }
-    const w = mkIf(cond, lvChoiceArm(fns[k], ty, pos), els, pos)
-    lvValueTy(w, ty)
+    if !(nodeAt(acc) is IfStmt) { els = lvChoiceArm(x, acc, ty, pos) }
+    const w = mkIf(cond, lvChoiceArm(x, fns[k], ty, pos), els, pos)
+    lvValueTy(x, w, ty)
     valueIfAdd(w)
     acc = w
   }
@@ -702,10 +702,10 @@ function lvChoiceOf(
 }
 
 // One arm `{ f }` of a choice, typed `ty`.
-function lvChoiceArm(f: i32, ty: i32, pos: i32): i32 {
+function lvChoiceArm(x: i32, f: i32, ty: i32, pos: i32): i32 {
   const st: i32[] = [f]
   const b = mkBlock(st, pos)
-  lvValueTy(b, ty)
+  lvValueTy(x, b, ty)
   return b
 }
 
@@ -727,31 +727,38 @@ function lvBlockIsOwnValue(x: i32, ty: i32): boolean {
     false,
     [],
   )
-  return all == lvTailBreaks(n.whileBody, n.whileLabel, ty, false)
+  return all == lvTailBreaks(x, n.whileBody, n.whileLabel, ty, false)
 }
 
 // The `break`s leaving the block labelled `label` that end block `b` or, through an `if` ending
 // it, an arm; with `strip` each is removed, so its value ends the branch.
-function lvTailBreaks(b: i32, label: string, ty: i32, strip: boolean): i32 {
+function lvTailBreaks(
+  x: i32,
+  b: i32,
+  label: string,
+  ty: i32,
+  strip: boolean,
+): i32 {
   if b < 0 || b >= P.nodes.length { return 0 }
   const n = nodeAt(b)
   if n is IfStmt {
     if n.ifElse < 0 { return 0 }
-    const k = lvTailBreaks(n.ifThen, label, ty, strip)
-      + lvTailBreaks(n.ifElse, label, ty, strip)
+    const k = lvTailBreaks(x, n.ifThen, label, ty, strip)
+      + lvTailBreaks(x, n.ifElse, label, ty, strip)
     if strip && k > 0 {
-      lvValueTy(b, ty)
+      lvValueTy(x, b, ty)
       valueIfAdd(b)
     }
     return k
   }
   if !(n is Block) { return 0 }
-  return lvTailFrom(b, 0, label, ty, strip)
+  return lvTailFrom(x, b, 0, label, ty, strip)
 }
 
 // `lvTailBreaks` over block `b`'s statements from `from`. An `if` with no `else` whose arm ends
 // in such a `break` guards the rest, which `strip` moves into that `if`'s `else`.
 function lvTailFrom(
+  x: i32,
   b: i32,
   from: i32,
   label: string,
@@ -769,11 +776,11 @@ function lvTailFrom(
     if (
       s is IfStmt
       && s.ifElse < 0
-      && lvTailBreaks(s.ifThen, label, ty, false) > 0
+      && lvTailBreaks(x, s.ifThen, label, ty, false) > 0
     ) {
       if !strip {
-        return lvTailBreaks(s.ifThen, label, ty, false)
-          + lvTailFrom(b, i + 1, label, ty, false)
+        return lvTailBreaks(x, s.ifThen, label, ty, false)
+          + lvTailFrom(x, b, i + 1, label, ty, false)
       }
       const rest: i32[] = []
       let j = i + 1
@@ -783,7 +790,7 @@ function lvTailFrom(
       }
       while st.length > i + 1 { st.pop() }
       s.ifElse = mkBlock(rest, s.pos)
-      return lvTailFrom(b, i, label, ty, true)
+      return lvTailFrom(x, b, i, label, ty, true)
     }
     i = i + 1
   }
@@ -806,12 +813,12 @@ function lvTailFrom(
     if strip {
       if trapped { st.pop() }
       st.pop()
-      lvValueTy(b, ty)
+      lvValueTy(x, b, ty)
     }
     return 1
   }
-  const r = lvTailBreaks(st[k - 1], label, ty, strip)
-  if strip && r > 0 { lvValueTy(b, ty) }
+  const r = lvTailBreaks(x, st[k - 1], label, ty, strip)
+  if strip && r > 0 { lvValueTy(x, b, ty) }
   return r
 }
 
@@ -819,7 +826,7 @@ function lvTailFrom(
 // value position unless `atStmt`.
 function lvIfAt(x: i32, thenB: i32, ty: i32, atStmt: boolean) {
   const pos = nodeAt(x).pos
-  lvValueTy(thenB, ty)
+  lvValueTy(x, thenB, ty)
   const trapFn = mkIdent("__trap__", pos)
   identFromDecl(trapFn, IDENT_BUILTIN)
   const trap = mkCall(trapFn, [], pos)
@@ -832,7 +839,7 @@ function lvIfAt(x: i32, thenB: i32, ty: i32, atStmt: boolean) {
   nodeTyRecord(cond, lvTyBool())
   const w: Node = { ifCond: cond, ifThen: thenB, ifElse: elseB, pos: pos }
   arenaSetNode(x, w)
-  lvValueTy(x, ty)
+  lvValueTy(x, x, ty)
   if !atStmt { valueIfAdd(x) }
   return 0
 }
