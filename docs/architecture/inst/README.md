@@ -113,9 +113,9 @@ define an instance.
   function value's open signature) is no open binding there. That solve pins only the copies it
   minted, at its own quiet level. A container node the key or its chain allocates is read at that
   entry's copy, in the frame's unit check and by every reader (`elabTplTyAtIn`), so a call's argument
-  is the key's copy, not the literal's default. A key takes a call's allocation copy that only the
-  unbound default closed only where its own solve has no answer for that allocation, so one decision
-  at the key's intake (`instKeyAllocs`) serves its spelling, its substitution and every reader. A
+  is the key's copy, not the literal's default. A call's allocation copy no write closed (still
+  open, or closed by the unbound default) is a key's entry only where the key's own solve has no
+  answer for that allocation, decided at the key's intake (`instKeyAllocs`). A
   literal holding such a container is read at each
   instance's type through it; where instances that share the literal close it at different list
   kinds, no frameless row is built, and each instance's row is minted and read by its own type
@@ -324,9 +324,10 @@ diagnostics, reported under the gate its re-check's are.
     admitted only where the binding's allocation entries reach it (`tyOpenOnlyInAllocs`).
   - `compiler/inst_frame_keys.vl:elabAllocBoundAt`: a container node's copy as the key or its chain binds
     it, which `elabTplTyAtIn` answers and `compiler/inst_frame_keys.vl:instFrameReadOv` seeds.
-  - `compiler/inst_built_row.vl:instKeyAllocs` at `elabEnqueueAt`, every key's intake: a copy only
-    the unbound default closed (`listElemUnbound`, `instKeyTakesAlloc`) is set aside for the key's
-    own solve, and kept only where that solve has no answer; `instRunEntries` reads the same test.
+  - `compiler/inst_built_row.vl:instKeyAllocs` at `elabEnqueueAt`, every key's intake: a copy no
+    write closed (`listElemUnbound`, `instKeyTakesAlloc`) is set aside for the key's own solve, and
+    kept only where that solve has no answer. `instRunEntries` binds only what the run's re-check
+    pinned and leaves such a copy to the frame's read.
   - `compiler/inst_lit_rows.vl:arrLitInstKind`: the ref-list kind every instance of a shared list
     literal agrees on, read by the intern pass and the literal's element kind.
   - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
@@ -798,6 +799,11 @@ instance's (legacy below); its open work list is
   literal has its own per-instance arm (`compiler/emit_collect.vl:arrLitInstElemRows`) over another instance-type reader,
   and instances of one kind but different rows take the single row. Removed when one enumeration
   keyed by the instance's row interns every split, the struct arm folded into it.
+- `instKeyAllocs` keeps a call's copy no write closed where the key's own solve answers nothing,
+  in place of that solve closing the entry at the default itself, and `instRunEntries` leaves such
+  a copy unbound, so the frame's default read decides it there: two places decide the default, and
+  an unwritten `Map()` a maker returns inside an un-annotated function's instance is closed by
+  neither. Removed when `instAllocSolvedAt` answers every entry it is given, its default included.
 - A key's allocation solve replays only the rows its frame owns (`instAllocSolvedAt`, strict
   ownership): a pin recorded at module scope against the frame's copy (the root calling a closure
   the frame returns), a row owned by a type-test arm (`bndArmOwner`), by another member of a
