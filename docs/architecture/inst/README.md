@@ -131,9 +131,9 @@ define an instance.
   the units' scope at the binding its unit's check made at the key, a `let` by the checker's `let`
   typing, with the flow in force there; the key answers a binding's type but not which function it
   holds. The declaration's own function-holding parameter is answered at the key, which carries the
-  function it holds (`$fs`) where the units' scope does not. An instance's diagnostics are its units', raised before their scope closes. No unit's row
-  reads the body re-check
-  (`compiler/inst_frame_keys.vl:instFrameCheck`). No answered read covers a call but an allocation
+  function it holds (`$fs`) where the units' scope does not. The units are the instance's only
+  check of its body (`compiler/inst_frame_keys.vl:instFrameCheck`): its diagnostics, rows, pins and
+  node records are theirs. No answered read covers a call but an allocation
   handed to a call: a place holding one is checked, and only the binding reads inside it are
   answered (`instFrameReadOv`). The units partition the
   body: each statement, in order, through the body walk's own statement steps
@@ -984,30 +984,17 @@ instance's (legacy below); its open work list is
   reports nothing, where a hole function's is the program's and is judged. Removed when a nested
   instance's key carries its encloser's bindings, and
   a declared generic's default key is the program's as a hole function's is.
-- An instance's frame check (`instFrameCheck`) still leans on the body re-check, which runs before
-  it in the same bracket. The units run in the checker state the re-check left (its pins and
-  adoptions); the re-check's body scope closes before the units open theirs, and its diagnostics
-  are dropped before the units run. The re-check's node records stay the frame's record; these are
-  removed when the body re-check is deleted (INST BANK, final step).
-  An operator's call (`[]`, `[]=`) keeps the re-check's row: a unit reads its receiver at the
-  template where the re-check had it closed; removed when a unit reads that receiver at the key
-  (INST BANK, final step).
-  A `Map()` or `Set()` is answered at its copy only as a call's argument; elsewhere its unit checks
-  it at its open type, because a value join over answered constructors forms a union the
-  re-check's record does not hold. Removed when a unit's join reads its arms at the key (INST BANK,
-  final step).
-  The diagnostics raised when the units' scope closes (an unfixed binding's) are not the
-  instance's, which are read before the re-check ends; removed with the body re-check (INST BANK,
-  final step).
-  A test's verdict is the latest check's at the key, the re-check's or a unit's. Both the
-  re-check and the units bank hole pins, each in rows of its own, so a unit's pin of a derived hole
-  whose base only the re-check's row binds keys apart, an extra instance and not a wrong value;
-  removed with the body re-check (INST BANK, final step), after which the units' pins are the
-  frame's only ones.
-- An own `let`'s set at the key has two answers: the units' `let` check for the frame's own reads,
-  and `compiler/emit_elab.vl:elabLetSets`, banked from the re-check's record, for `elabTplTyAtIn`'s
-  other readers (a nested frame, the emitter). Removed when the frame's record is the units' (INST
-  BANK, final step); the entry itself goes with FNREP R4.
+- An instance's body is checked once, by its units (`instFrameCheck`), in the bracket
+  `compiler/check_assignable.vl:monoRecheckBegin` opens without walking the body. Its gaps:
+  - A `Map()` or `Set()` is answered at its copy only as a call's argument; elsewhere its unit
+    checks it at its open type, because a value join over answered constructors forms a union the
+    frame's record does not hold. Removed when a unit's join reads its arms at the key.
+  - The diagnostics raised when the units' scope closes (an unfixed binding's) are not the
+    instance's, which are read before the bracket closes. Removed when the units' scope closes
+    before the instance's diagnostics are read.
+  - `compiler/emit_elab.vl:elabLetSets` is banked from the units' record for `elabTplTyAtIn`'s
+    other readers (a nested frame, the emitter) beside the units' own `let` check; the entry goes
+    with FNREP R4.
 - Liveness at a key (`instLiveBank`) has these gaps:
   - A `match` arm's pattern and a `while` condition bank no liveness, so their arms are never dead
     at a key. Removed when the IR builder reads the arm choice per test and key (shape-walk).
