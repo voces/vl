@@ -271,9 +271,11 @@ import {
   holeLinkDstTop,
   holeLinkSrcTop,
   instAllocSlotEntry,
+  noteHoleNarrow,
   noteNarPin,
 } from "./check_hole_links"
 import {
+  HDW_NARROW,
   HD_ARMJ,
   HD_DISC,
   HD_GIS,
@@ -281,6 +283,7 @@ import {
   HD_HWR,
   gisTestedTy,
   hdKindIs,
+  hdRootThrough,
   hdRowOf,
   tyIsTvWriteOf,
   tyIsWriteLandRead,
@@ -439,6 +442,7 @@ import {
   crChainWidest,
   crFnNpBase,
   crFnReBase,
+  crIsObj,
   crLoopRdNodes,
   crLoopRdSlots,
   crMayBeWritten,
@@ -543,6 +547,7 @@ import {
   joinVariantTys,
   judgeOptHoleHints,
   litEqNarrows,
+  narPinUseAt,
   njFixSet,
   sharedUnionFieldTy,
   subtractEach,
@@ -654,6 +659,7 @@ import {
   TY_NEVER,
   TY_NULL,
   TY_VOID,
+  Ty,
   TyArray,
   TyErr,
   TyFunc,
@@ -665,6 +671,8 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  addTy,
+  mkListRowApart,
   mkNullableTy,
   nhInnerOpen,
   nomNameOfTy,
@@ -1614,23 +1622,63 @@ function calleeWrittenElem(ty: i32): i32 {
   return first
 }
 
-// Pin a still-open list binding at scope close to the element a hole callee's write gave it;
-// false when no callee wrote it, which leaves the binding's own diagnostic standing (D3746).
+// Pin a still-open list, map or set row at scope close to what a hole callee's write gave it: a
+// list's element, or the closed map the write demanded; false when no callee wrote it, which
+// leaves the row's own diagnostic or default standing (D3746).
 function calleeWritePin(ty: i32): boolean {
   if ty < 0 { return false }
   const t = tyAt(ty)
-  if t is TyArray {
-    if !tyElemOpen(t) { return false }
-    const el = calleeWrittenElem(ty)
-    if el < 0 { return false }
-    tyPinElem(t, el)
-    for c in instAllocCopies.get(ty) ?? [] {
-      const ct = tyAt(c)
-      if ct is TyArray && tyElemOpen(ct) { tyPinElem(ct, el) }
-    }
-    return true
+  return match t {
+    TyMap => calleeWritePinMap(ty, t)
+    TyArray => calleeWritePinList(ty, t)
+    // No other kind is a row a write settles.
+    TyObj | TyNullable | TyFunc | TyPrim | TyErr | TyUnion | TyVar | TyLit | TyNeg => false
   }
-  return false
+}
+
+function calleeWritePinList(ty: i32, t: TyArray): boolean {
+  if !tyElemOpen(t) { return false }
+  const el = calleeWrittenElem(ty)
+  if el < 0 { return false }
+  tyPinElem(t, el)
+  for c in instAllocCopies.get(ty) ?? [] {
+    const ct = tyAt(c)
+    if ct is TyArray && tyElemOpen(ct) { tyPinElem(ct, el) }
+  }
+  return true
+}
+
+function calleeWritePinMap(ty: i32, t: TyMap): boolean {
+  if !tyKeyOpen(t) && !tyValOpen(t) { return false }
+  const rows = [ty]
+  for c in instAllocCopies.get(ty) ?? [] { rows.push(c) }
+  for c in rows { calleeWritePinCopy(c, ty) }
+  noteSettledRow(ty)
+  return calleeWriteOwnGot(ty, ty) >= 0
+}
+
+// Pins map or set copy `c` of allocation `tpl` at the closed map a callee's write demanded of the
+// row itself or its template; a write noted on a row only a hole link joins is another call's.
+function calleeWritePinCopy(c: i32, tpl: i32): boolean {
+  const w = calleeWriteOwnGot(c, tpl)
+  const wt = if w >= 0 { tyAt(w) } else { null }
+  const ct = tyAt(c)
+  if !(wt is TyMap) || !(ct is TyMap) { return false }
+  if tyKeyOpen(ct) { tyPinKey(ct, tyKeyOf(wt)) }
+  if tyValOpen(ct) { tyPinVal(ct, tyValOf(wt)) }
+  return true
+}
+
+// The first write noted on row `a` or `b` itself, -1 for none.
+function calleeWriteOwnGot(a: i32, b: i32): i32 {
+  let i = 0
+  while i < calleeWriteRow.length {
+    if calleeWriteRow[i] == a || calleeWriteRow[i] == b {
+      return calleeWriteGot[i]
+    }
+    i = i + 1
+  }
+  return -1
 }
 
 // D16047: at the program's end, an `is` test that met a union's unwritten collection tests that
@@ -1714,7 +1762,9 @@ function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
   if apply && instAllocCopies.length > 0 {
     // A copy a callee writes settles at that write, as every row this defaults does.
     for c in instAllocCopies.get(ty) ?? [] {
-      if calleeWrittenElem(c) < 0 { defaultOpenHoles(c, depth, true) }
+      if !calleeWritePinCopy(c, ty) && calleeWrittenElem(c) < 0 {
+        defaultOpenHoles(c, depth, true)
+      }
     }
   }
   const t = tyAt(ty)
@@ -6346,7 +6396,24 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
         recTestFaceOnHole(isPl, isCur, chk, places, tys, condIx)
         return 0
       }
-      if c == IST_OPEN_PIN { noteNarPin(chk, isThenOpen) }
+      // A vacuous pass reads at a row of its own, so a demand through it names this collection only:
+      // a tested type the arena interns is shared by every other test of it.
+      if c == IST_OPEN_PIN && isThenTy >= 0 {
+        isThenTy = holeNarrowRow(isThenTy)
+        noteNarPin(isThenTy, isThenOpen)
+      }
+      // A hole narrowed to a collection: a demand through the narrowed row is the hole's.
+      if (
+        !inferQuiet
+        && !elabCapLive()
+        && isThenTy >= 0
+        && tyIsParamHole(isCur)
+        && (tyAt(isThenTy) is TyArray || tyAt(isThenTy) is TyMap)
+      ) {
+        // A row of the hole's own, so its then arm's demands name this hole, not another test's.
+        isThenTy = holeNarrowRow(isThenTy)
+        noteHoleNarrow(isThenTy, holeNameOfTy(isCur))
+      }
       if isThenTy >= 0 {
         pushNarrowFact(isPl, isThenTy, places, tys)
         // A list-union rewrite's arm reads are typed per arm by its override, not by this test.
@@ -7092,6 +7159,10 @@ export function noteNarrowedRead(ix: i32, ty: i32) {
   else if npKeys.length > 0 { st = placeReadStoreTy(ix) }
   if elabCapLive() { return 0 }
   narrowedFromTySet(ix, ty, st)
+  // A narrowed read used as a value, not tested again, is a demand at the narrowed type.
+  if st >= 0 && st != ty && ix != crIsObj && !inferQuiet {
+    narPinUseAt(ty, st, ix)
+  }
   // A path read off an open object has no store here; its test still types it at an instance.
   const open = st < 0 && !(n is Ident) && npKeys.length > 0
   if (open || st >= 0 && st != ty) && !inferQuiet {
@@ -7672,4 +7743,23 @@ function ifNullListFieldPin(v: i32) {
     arrDefPinHoleElem(inner)
   }
   return 0
+}
+
+// The name of the hole `t` narrows, or "" for a type that is no type variable: a test's remainder
+// holds the same value, so its demands are its base's.
+function holeNameOfTy(t: i32): string {
+  const r = hdRootThrough(t, HDW_NARROW)
+  if r < 0 { return "" }
+  const v = tyAt(r)
+  return if v is TyVar { v.tvName } else { "" }
+}
+
+// A row apart from every other with collection row `t`'s slots: a narrowing's own row.
+function holeNarrowRow(t: i32): i32 {
+  const a = tyAt(t)
+  if a is TyMap {
+    const m: Ty = { mKey: tyKeyOf(a), mVal: tyValOf(a), mSet: a.mSet }
+    return addTy(m)
+  }
+  return if a is TyArray { mkListRowApart(tyElemOf(a)) } else { t }
 }
