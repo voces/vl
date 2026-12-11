@@ -339,15 +339,18 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: the decision is written back through the tag channels so the tag query agrees
   (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4-5.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4-5.
-- A list of a function set delivered at a readonly list of a closed function type (a view) is a
-  converting copy at the check (`compiler/check_assignable.vl:fvaListSetCopy`, noted by
-  `compiler/check_fn_tag_facts.vl:fvaListDecidedNote`). The walk takes the copy as its source's place,
-  not as a call of its adapter (`compiler/ir_fnrep.vl:mapFilterMoves`), so the decision decides
-  both lists' element class at once. Where it holds both at one storage, the builder elides the
-  copy and the view shares the source's storage (`compiler/ir_build.vl:copySource`). A class it
-  holds keeps the copy, so a later write to the source is not seen through that view. Owed by
-  FNREP R2's remaining hold steps (R2d's adapters, and the iteration, map-value and record-field
-  holds): the copy goes once no view's class is held.
+- A list of a function set delivered at a readonly list of a closed function type (a view), or
+  spread into a list of one, is a converting copy at the check
+  (`compiler/check_assignable.vl:fvaListSetCopy`, noted by
+  `compiler/check_fn_tag_facts.vl:fvaListDecidedNote`). The walk takes the copy as its source's
+  place, not as a call of its adapter (`compiler/ir_fnrep.vl:mapFilterMoves`), so the decision
+  decides both lists' element class at once; a spread, or a container node with no type of its
+  own, is built from the list it stands for and is not re-typed itself. Where the decision holds
+  both at one storage, the builder elides the copy (`compiler/ir_build.vl:copySource`): a view
+  shares the source's storage, and a spread pushes the source's elements. A class it holds keeps
+  the copy, so a later write to the source is not seen through that view. Owed by FNREP R2's
+  remaining hold steps (the iteration, map-value and record-field holds): the copy goes once no
+  such class is held.
 - Legacy: marking a set tagged forgets the rep layer's answers for every type carrying it by a hand
   list (`compiler/emit_rep.vl:repForgetSet`). No emit epoch names the mark: a bump of
   `tyEmitEpoch` rebuilds the rep tree, whose ids the built IR holds. Removed by FNREP R4-5 with
