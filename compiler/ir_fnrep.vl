@@ -392,11 +392,9 @@ let axTy: i32[] = [-1, -1]
 // By name, the source declarations carrying it, built at the first `srcKey`.
 let nameDecls: {[string]: i32} = Map()
 let namesBuilt = false
-// Each `Ident` under `root`, by the declaration it reads, keyed by `keyNN("r", root, decl)`.
-let readsByDecl: {[i64]: i32[]} = Map()
-let readsWalked: {[i32]: boolean} = Map()
-// Each unit's directly nested units (`readsKidsBuild`).
-let readsKids: {[i32]: i32[]} = Map()
+// Each read of a declaration, by that declaration: node, unit pairs (`readsIndexAll`).
+let readsByDecl: {[i32]: i32[]} = Map()
+let readsBuilt = false
 // The classes of places (`place_class.vl`); a class root's container slots are `e` an element,
 // `m` a map value, `f:<name>` a field.
 let PC: PlaceClasses = pcNew()
@@ -614,8 +612,7 @@ export function irFnrepReset() {
   nameDecls = Map()
   namesBuilt = false
   readsByDecl = Map()
-  readsWalked = Map()
-  readsKids = Map()
+  readsBuilt = false
   instOrigBuilt = false
   cloneSlots = Map()
   dcCallee = []
@@ -3266,8 +3263,7 @@ export function irFnrepRetype(): i32 {
   flipStarts = Map()
   flipStartsAll = false
   readsByDecl = Map()
-  readsWalked = Map()
-  readsKids = Map()
+  readsBuilt = false
   decHeldShape = 0
   decHeldKeyed = 0
   decHeldKeyedPlain = 0
@@ -4033,8 +4029,7 @@ export function irFnrepRetype(): i32 {
     readRepMemoAdvance()
   }
   readsByDecl = Map()
-  readsWalked = Map()
-  readsKids = Map()
+  readsBuilt = false
   lostGuard()
   return decRetyped
 }
@@ -4666,43 +4661,60 @@ function retypeNodes(ps: i32[]): i32[] {
   return out
 }
 
-// Pushes onto `out`, as node, frame pairs, each read of declaration `d` in unit `u` (-1 the start
-// body) and in every unit nested in it (`fnParent`), at the frame of the unit it sits in. Each unit
-// is walked once a re-type (`readsIndex`), since a class's places share their units.
+// Pushes onto `out`, as node, frame pairs, each read of declaration `d` in unit `u0` (-1 the start
+// body) or in a unit nested in it (`fnParent`), at the frame of the unit it sits in. Every unit is
+// indexed once a re-type (`readsIndexAll`), since a class's places share their units.
 function readsOf(u0: i32, d: i32, out: i32[]) {
-  if !readsWalked.has(-2) { readsKidsBuild() }
-  const units: i32[] = [u0]
-  const seen: {[i32]: boolean} = Map()
+  if !readsBuilt { readsIndexAll() }
+  const xs = readsByDecl[d] ?? []
   let i = 0
-  while i < units.length {
-    const u = units[i]
-    i = i + 1
-    if seen.has(u) { continue }
-    seen[u] = true
-    if !readsWalked.has(u) { readsIndex(u) }
-    const fx = if u >= 0 { fnStmts[u] } else { -1 }
-    for x in readsByDecl[keyNN("r", u, d)] ?? [] {
-      out.push(x)
-      out.push(fx)
+  while i < xs.length {
+    const u = xs[i + 1]
+    if readsUnder(u, u0) {
+      out.push(xs[i])
+      out.push(if u >= 0 { fnStmts[u] } else { -1 })
     }
-    for v in readsKids[u] ?? [] { units.push(v) }
+    i = i + 2
   }
   return 0
 }
 
+// Whether unit `u` is unit `u0` or nested in it by `fnParent`; every unit is under -1.
+function readsUnder(u: i32, u0: i32): boolean {
+  if u0 < 0 { return true }
+  let v = u
+  let steps = 0
+  while v >= 0 && steps <= fnParent.length {
+    if v == u0 { return true }
+    v = if v < fnParent.length { fnParent[v] } else { -1 }
+    steps = steps + 1
+  }
+  return false
+}
+
 function readsNote(u: i32, d: i32, x: i32) {
-  const k = keyNN("r", u, d)
-  const xs = readsByDecl[k] ?? []
+  const xs = readsByDecl[d] ?? []
   xs.push(x)
-  readsByDecl[k] = xs
+  xs.push(u)
+  readsByDecl[d] = xs
   return 0
 }
 
-// Indexes the reads unit `u`'s own code holds (-1 the start body, under the program's root): its
-// root's subtree short of each function it declares, which is a unit of its own.
-function readsIndex(u: i32) {
-  readsWalked[u] = true
-  const root = if u >= 0 { fnStmts[u] } else { emitRootIx }
+// Indexes the reads each unit's own code holds, by declaration: the start body's under the
+// program's root (-1), and each unit's under its root, short of each function it declares, which is
+// a unit of its own.
+function readsIndexAll() {
+  readsBuilt = true
+  readsIndex(-1, emitRootIx)
+  let u = 0
+  while u < fnStmts.length {
+    readsIndex(u, fnStmts[u])
+    u = u + 1
+  }
+  return 0
+}
+
+function readsIndex(u: i32, root: i32) {
   const seen: {[i32]: boolean} = Map()
   const stack: i32[] = [root]
   while stack.length > 0 {
@@ -4720,22 +4732,6 @@ function readsIndex(u: i32) {
       readsNote(u, identDeclOf(at), x)
     }
     for k in nodeChildren(x) { stack.push(k) }
-  }
-  return 0
-}
-
-// Each unit's directly nested units, by `fnParent` (-1 the top-level ones, under the start body).
-function readsKidsBuild() {
-  readsWalked[-2] = true
-  let v = 0
-  while v < fnStmts.length {
-    const p = if v < fnParent.length { fnParent[v] } else { -1 }
-    if p != v {
-      const ks = readsKids[p] ?? []
-      ks.push(v)
-      readsKids[p] = ks
-    }
-    v = v + 1
   }
   return 0
 }
