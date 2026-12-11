@@ -48,7 +48,10 @@ of its holes.
    hole's parts (`HD_ELEM`, `HD_FLD`, through `null`; `compiler/check_relate_core.vl:bindGenWalk`),
    so an argument at such a variable is delivered at the hole's part, as each pin of the hole gives
    it. Every reader reaches a derived hole's root by one walk over the kinds it crosses
-   (`compiler/check_hole_pins.vl:hdRootThrough`). A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
+   (`compiler/check_hole_pins.vl:hdRootThrough`). A binding that moves a derivation's type side
+   input (a default, a tested type, a written or joined fact, an operand) but leaves its base open
+   re-mints the derivation at the moved input, one rule for every kind
+   (`compiler/check_relate_core.vl:hdSideReMint`); a call's result re-mints at its argument arrow. A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
    the members that pin's test leaves. A union of inference holes (`_ | _`, an `if` over two
    parameters) reads as one hole that each pin answers as the union substituted
    (`compiler/check_tp_join.vl:tyHoleUnionView`, an `HD_ARMJ` of one fact), so a field, element or
@@ -213,12 +216,6 @@ still answer part of a hole's type.
   value read, and the tentative set (`compiler/check_inferred_return.vl`). Each goes when it reads
   `fnInferKey`; a UFCS call to a nested `self` function shadowing a top-level name is refused at
   emit meanwhile.
-- A derived hole other than a call's result whose side input is a type (`HD_COAL`, `HD_COALD`,
-  `HD_ARMJ`, `HD_LITW`, `HD_TVW`, `HD_DISC`) keeps the template's variable under a binding that
-  moves that input but leaves its base open; the call's result re-mints at the moved shape
-  (`compiler/check_relate_core.vl:holeCallShapeMoved`), and `HD_BINOP` and `HD_COAL` re-mint their
-  own wide operand or literal default in their own arms. Removed when the re-mint covers every
-  kind's side inputs (L2 S5).
 - The arrow solve (`compiler/check_arrow_shapes.vl:arrowSiteOf`) reads a call's argument arrow at
   the template's shape, so a closure returned two calls deep has its parameter demands read at one
   shape for every binding; removed when the arrow solve reads the row moved under the binding
