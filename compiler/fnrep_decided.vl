@@ -1,0 +1,66 @@
+// The storage FNREP decided for a generic instance's nodes, read by the frame's type reader
+// (`emit_capture_frames.vl:scopeTyAt`) and the IR builder: a parameter's at the decided-parameter
+// table, any other node's at the decided-node table by its source. A leaf so both reach it.
+import { BinExpr, FuncDecl, Ident, P, Param, Paren, nodeAt } from "./ast"
+import {
+  fnrepDecidedSome,
+  fnrepLocalAny,
+  fnrepLocalTyOf,
+  fnrepParamAny,
+  fnrepParamTyOf,
+} from "./fnrep_state"
+import { idCanon, identDeclOf } from "./symbols"
+import { fnStmts, fnStmtsPosOf } from "./emit_state"
+
+// The storage decided for the parameter of `fnStmts` slot `pos` that `ix` declares or reads
+// (`fnrepParamTyOf`), or -1.
+export function fnrepParamDeclTy(ix: i32, pos: i32): i32 {
+  if ix < 0 || pos < 0 || pos >= fnStmts.length { return -1 }
+  const d = fnrepReadDecl(ix)
+  const fn = nodeAt(fnStmts[pos])
+  if d < 0 || !(nodeAt(d) is Param) || !(fn is FuncDecl) { return -1 }
+  let i = 0
+  while i < fn.fnParams.length {
+    if idCanon(fn.fnParams[i]) == idCanon(d) { return fnrepParamTyOf(pos, i) }
+    i = i + 1
+  }
+  return -1
+}
+
+// The storage FNREP decided for node `ix` of the generic instance whose frame is `fnIx`: a
+// parameter's declaration or read at the parameter table, any other node its re-type wrote at the
+// decided-node table, by its source; -1 where it decided none.
+export function fnrepDecidedTyAt(ix: i32, fnIx: i32): i32 {
+  if fnIx < 0 || ix < 0 || !fnrepDecidedSome() { return -1 }
+  const pos = fnStmtsPosOf(fnIx)
+  if pos < 0 { return -1 }
+  if fnrepParamAny(pos) {
+    const pt = fnrepParamDeclTy(ix, pos)
+    if pt >= 0 { return pt }
+  }
+  return if fnrepLocalAny(pos) { fnrepLocalTyOf(pos, idCanon(ix)) } else { -1 }
+}
+
+// The declaration node `ix` reads, or -1: a parameter itself, a name's declaration, and an
+// assignment used as a value (parenthesised or not) its target's. FNREP's walk counts the same
+// reads (`ir_fnrep.vl:readsIndex`), so the decision and this reader agree on them.
+function fnrepReadDecl(ix: i32): i32 {
+  if ix < 0 || ix >= P.nodes.length { return -1 }
+  if nodeAt(ix) is Param { return ix }
+  const t = fnrepAssignTargetOf(ix)
+  const r = if t >= 0 { t } else { ix }
+  return if nodeAt(r) is Ident { identDeclOf(r) } else { -1 }
+}
+
+// The `Ident` an assignment `x = v` (or a parenthesised one) at node `n` writes, or -1.
+export function fnrepAssignTargetOf(n: i32): i32 {
+  let x = n
+  while x >= 0 && x < P.nodes.length && nodeAt(x) is Paren {
+    const pn = nodeAt(x)
+    x = if pn is Paren { pn.parInner } else { -1 }
+  }
+  if x < 0 || x >= P.nodes.length { return -1 }
+  const b = nodeAt(x)
+  if !(b is BinExpr) || b.binOp != "=" || b.binCompound != "" { return -1 }
+  return if nodeAt(b.binLeft) is Ident { b.binLeft } else { -1 }
+}
