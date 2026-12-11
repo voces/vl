@@ -57,7 +57,10 @@ signature to borrow: written at one member's, it reaches the others at their own
   recorded creation
   one entry per key (`compiler/fnrep_state.vl:fnrepBundleSet`): its unit's own where `sᵢ` is its
   key, else a conversion entry (`fnrepConvSet`) where its own type is assignable to `sᵢ`'s (T8.3),
-  else its own. The decision reads a class's outcome through its live root, since the walk joins
+  else its own. A conversion entry whose unit returns a tagged set's id converts it to the
+  closure of the member's unit at the entry's result: a generic member's is the unit keyed at
+  that result's parameters (`compiler/ir_fnrep.vl:memberUnitAtTy`, through `instOf`'s key lookup),
+  which mono builds for each maker the check notes converted there (`fnTagConvNote`). The decision reads a class's outcome through its live root, since the walk joins
   after it. The entries take table slots after every function's (`compiler/fnrep_conv.vl`), and
   the IR builds each unit (`compiler/ir_build.vl:irClaimConvThunk`). A creation given entries,
   with or without an environment (`compiler/ir_lower.vl:makeClo` through `closureIdsAt`), stores
@@ -118,8 +121,7 @@ gets only for the sources named above; at a closure creation that storage is a c
 class every call through which the walk recorded takes conversion entries like a decided Closure
 class. The classes held because their storage is a fact of the type (`held-shared-set`: a Direct
 or Tag class's set is marked tagged, and every node typed with that set, places or not, would read
-it so; `held-keyed-plain`) keep the hold itself until FNREP R4, which moves storage out of the
-type.
+it so) keep the hold itself until FNREP R4, which moves storage out of the type.
 
 Left until FNREP R4, which deletes them with the last hold: the check still writes the adapter for
 every delivery, since it runs before the decision; `compiler/check_core_state.vl:fvaAdaptedFrom`
@@ -189,9 +191,9 @@ calls the walk all recorded; the gaps, each removed by the step named:
   already keys at its own signature; deferring to `callKeyedOwn` removes that refusal. Keying every call at its own signature would move calls
   whose callee's key reads storage a type does not name (a bundle parameter's record token) or a
   frame the builder leaves open; it closes with FNREP R4, when a callee's type is its instance's.
-- `compiler/fnrep_state.vl:fnrepConvSet` keeps one entry per slot and key, the first class's: two
-  classes sharing a slot at one key with sealed-different types share its unit, which is harmless
-  while one key is one wasm signature.
+- `compiler/fnrep_state.vl:fnrepConvSet` keeps one entry per slot, key and parameter and result
+  types: a key names no closure result's type, so a maker read at `() => (x: i32) => i32` and at
+  `() => (x: string) => string` takes two entries at one key.
 - A creation through a function-value cell (`compiler/ir_lower.vl:makeCloCell`, and
   `compiler/wasmEmit.vl:emitClosureValueOf`'s cell branch) stores its function's own id: one cell
   serves every read of the function in its frame, so a per-creation id cannot be stored there.
