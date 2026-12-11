@@ -418,7 +418,6 @@ import {
   npSettlePop,
   npSettlePush,
   npSettleSetAt,
-  npSnapRow,
   npStamp,
   npTys,
   npTysPop,
@@ -1615,23 +1614,63 @@ function calleeWrittenElem(ty: i32): i32 {
   return first
 }
 
-// Pin a still-open list binding at scope close to the element a hole callee's write gave it;
-// false when no callee wrote it, which leaves the binding's own diagnostic standing (D3746).
+// Pin a still-open list, map or set row at scope close to what a hole callee's write gave it: a
+// list's element, or the closed map the write demanded; false when no callee wrote it, which
+// leaves the row's own diagnostic or default standing (D3746).
 function calleeWritePin(ty: i32): boolean {
   if ty < 0 { return false }
   const t = tyAt(ty)
-  if t is TyArray {
-    if !tyElemOpen(t) { return false }
-    const el = calleeWrittenElem(ty)
-    if el < 0 { return false }
-    tyPinElem(t, el)
-    for c in instAllocCopies.get(ty) ?? [] {
-      const ct = tyAt(c)
-      if ct is TyArray && tyElemOpen(ct) { tyPinElem(ct, el) }
-    }
-    return true
+  return match t {
+    TyMap => calleeWritePinMap(ty, t)
+    TyArray => calleeWritePinList(ty, t)
+    // No other kind is a row a write settles.
+    TyObj | TyNullable | TyFunc | TyPrim | TyErr | TyUnion | TyVar | TyLit | TyNeg => false
   }
-  return false
+}
+
+function calleeWritePinList(ty: i32, t: TyArray): boolean {
+  if !tyElemOpen(t) { return false }
+  const el = calleeWrittenElem(ty)
+  if el < 0 { return false }
+  tyPinElem(t, el)
+  for c in instAllocCopies.get(ty) ?? [] {
+    const ct = tyAt(c)
+    if ct is TyArray && tyElemOpen(ct) { tyPinElem(ct, el) }
+  }
+  return true
+}
+
+function calleeWritePinMap(ty: i32, t: TyMap): boolean {
+  if !tyKeyOpen(t) && !tyValOpen(t) { return false }
+  const rows = [ty]
+  for c in instAllocCopies.get(ty) ?? [] { rows.push(c) }
+  for c in rows { calleeWritePinCopy(c, ty) }
+  noteSettledRow(ty)
+  return calleeWriteOwnGot(ty, ty) >= 0
+}
+
+// Pins map or set copy `c` of allocation `tpl` at the closed map a callee's write demanded of the
+// row itself or its template; a write noted on a row only a hole link joins is another call's.
+function calleeWritePinCopy(c: i32, tpl: i32): boolean {
+  const w = calleeWriteOwnGot(c, tpl)
+  const wt = if w >= 0 { tyAt(w) } else { null }
+  const ct = tyAt(c)
+  if !(wt is TyMap) || !(ct is TyMap) { return false }
+  if tyKeyOpen(ct) { tyPinKey(ct, tyKeyOf(wt)) }
+  if tyValOpen(ct) { tyPinVal(ct, tyValOf(wt)) }
+  return true
+}
+
+// The first write noted on row `a` or `b` itself, -1 for none.
+function calleeWriteOwnGot(a: i32, b: i32): i32 {
+  let i = 0
+  while i < calleeWriteRow.length {
+    if calleeWriteRow[i] == a || calleeWriteRow[i] == b {
+      return calleeWriteGot[i]
+    }
+    i = i + 1
+  }
+  return -1
 }
 
 // D16047: at the program's end, an `is` test that met a union's unwritten collection tests that
@@ -1715,7 +1754,9 @@ function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
   if apply && instAllocCopies.length > 0 {
     // A copy a callee writes settles at that write, as every row this defaults does.
     for c in instAllocCopies.get(ty) ?? [] {
-      if calleeWrittenElem(c) < 0 { defaultOpenHoles(c, depth, true) }
+      if !calleeWritePinCopy(c, ty) && calleeWrittenElem(c) < 0 {
+        defaultOpenHoles(c, depth, true)
+      }
     }
   }
   const t = tyAt(ty)
@@ -3751,7 +3792,7 @@ export function crPathCallRetire(slot: i32, callIx: i32) {
 // a call there has written the path.
 export function crNoteCaptureRead(p: i32) {
   const slot = narrowedPathIx(p)
-  if slot < 0 || slot >= crFnNpBase() || npSnapRow(slot) { return 0 }
+  if slot < 0 || slot >= crFnNpBase() { return 0 }
   const key = npKeys[slot]
   // An in-place `map`/`filter` callback of the function that made the narrowing has run by the
   // time any later call does.
@@ -3825,8 +3866,6 @@ export function crNoteLostRead(p: i32, ix: i32) {
 // the slot belongs to an enclosing function, and a function between the two escapes — it may run
 // after that function returns, when any holder of the object may have written the path (D2407).
 function crPathCaptureLost(slot: i32, key: string): boolean {
-  // A snapshot's row is one the declaration whose body an instance re-checks keeps.
-  if npSnapRow(slot) { return false }
   if (
     slot >= 0
     && slot < npAsg.length
@@ -3867,28 +3906,6 @@ function crNestEscapes(fnIx: i32, parent: i32, p: i32, key: string): boolean {
     if pf is FuncDecl { body = pf.fnBody }
   }
   return crEscapesIn(body, h)
-}
-
-// The path narrowings nested declaration `decl`, declared here, keeps in its body, oldest first,
-// as `places` and `tys`: each live guard row `crPathCaptureLost` will not drop once it is entered.
-export function crNestKeptPathRows(decl: i32, places: i32[], tys: i32[]) {
-  const top = crRows.fnIxs.length - 1
-  const parent = if top >= 0 { crRows.fnIxs[top] } else { -1 }
-  let i = 0
-  while i < npKeys.length {
-    if (
-      npKind[i] < 0
-      && npInvBy[i] < 0
-      && npAsg[i] == 0
-      && !crPathCaptureLost(i, npKeys[i])
-      && !crNestEscapes(decl, parent, npPlace[i], npKeys[i])
-    ) {
-      places.push(npPlace[i])
-      tys.push(npTys[i])
-    }
-    i = i + 1
-  }
-  return 0
 }
 
 // A call that ends a path narrowing a nested function already read under is refused: that

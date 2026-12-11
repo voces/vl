@@ -24,14 +24,16 @@ import {
   WhileStmt,
   elseIfLink,
   hasNamedArgs,
+  i32ToStr,
   nodeAt,
+  nodeChildren,
   nodeSpineChildren,
   nodeToks,
   unwrapParen,
 } from "./ast"
 import { cexLitPeel } from "./check_num_lits"
 import { placeKeyOf } from "./check_places"
-import { i32ListHas, i32ListPlus } from "./listutil"
+import { i32ListHas, i32ListPlus, strListHas } from "./listutil"
 import { identDeclOf, sidOfNode, sidText } from "./symbols"
 import {
   CW_FR_MOD,
@@ -40,6 +42,7 @@ import {
   cwKeyOfRoot,
   cwKeySame,
   cwKeySid,
+  fnDeclIx,
 } from "./check_write_scan"
 
 export const crNoNames: string[] = []
@@ -793,4 +796,68 @@ export function crFirstAssignOf(ix: i32, name: string): i32 {
     cur = elseIfLink(cur)
   }
   return -1
+}
+
+// Whether function `decl`'s un-annotated `i`th parameter is never read, or only handed on bare
+// to an un-annotated parameter of a declared function that never reads it (D6191). `seen` holds the
+// parameters on this forwarding chain, as `<decl>.<i>`: a revisit is a cycle, counted as a read.
+export function holeParamUnreadIn(decl: i32, i: i32, seen: string[]): boolean {
+  const at = i32ToStr(decl) + "." + i32ToStr(i)
+  if decl < 0 || decl >= P.nodes.length || strListHas(seen, at) { return false }
+  const dn = nodeAt(decl)
+  if !(dn is FuncDecl) || i < 0 || i >= dn.fnParams.length { return false }
+  const pn = nodeAt(dn.fnParams[i])
+  if !(pn is Param) || pn.parRest != 0 || (seen.length > 0 && pn.parType >= 0) {
+    return false
+  }
+  if !crSubtreeMentions(dn.fnBody, pn.parName) { return true }
+  const path = seen.slice(0)
+  path.push(at)
+  return holeNameOnlyForwardedUnread(dn.fnBody, pn.parName, path)
+}
+
+// Whether every read of `name` under `ix` is a bare positional argument of a call of a declared
+// function whose parameter there is unread (`holeParamUnreadIn`).
+function holeNameOnlyForwardedUnread(
+  ix: i32,
+  name: string,
+  seen: string[],
+): boolean {
+  if ix < 0 || ix >= P.nodes.length { return true }
+  const n = nodeAt(ix)
+  if n is Ident { return n.identName != name }
+  if n is FuncDecl {
+    for p in n.fnParams {
+      const pp = nodeAt(p)
+      if pp is Param {
+        if pp.parName == name { return false }
+      }
+    }
+  }
+  if n is Call {
+    if n.callFn < 0 || n.callFn >= P.nodes.length { return false }
+    const cf = nodeAt(n.callFn)
+    let g = -1
+    if cf is Ident { g = fnDeclIx[cf.identName] ?? -1 }
+    const named = hasNamedArgs(n.callArgNames)
+    if !holeNameOnlyForwardedUnread(n.callFn, name, seen) { return false }
+    let j = 0
+    while j < n.callArgs.length {
+      const a = n.callArgs[j]
+      const av = nodeAt(a)
+      let fwd = false
+      if av is Ident { fwd = av.identName == name }
+      if fwd {
+        if g < 0 || named || !holeParamUnreadIn(g, j, seen) { return false }
+      } else if !holeNameOnlyForwardedUnread(a, name, seen) {
+        return false
+      }
+      j = j + 1
+    }
+    return true
+  }
+  for c in nodeChildren(ix) {
+    if !holeNameOnlyForwardedUnread(c, name, seen) { return false }
+  }
+  return true
 }

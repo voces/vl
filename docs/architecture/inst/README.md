@@ -125,17 +125,31 @@ define an instance.
 - **An unwritten collection argument keys its call's instance.** A call handing an un-annotated
   parameter a collection nothing writes, still open or closed only by the default, keys the
   callee's instance with an open-argument entry `~o.<i>` (`compiler/check_elab_cap.vl:openArgEntries`),
-  at a root call and at an instance's call alike; an instance's call also forwards one its own key
+  whether the call names a declared function, a nested one or a lambda (its hole named by
+  `paramHoleName`, the one spelling), at a root call and at an instance's call alike, unless the
+  callee never reads that parameter nor hands it to one it reads
+  (`compiler/check_capture_walks.vl:holeParamUnreadIn`), where no test can observe it; an instance's call also forwards one its own key
   holds (`elabForwardOpenEntries`). At an instance's call a frame allocation is read at the key's
   copy (`compiler/check_hole_links.vl:argOpenAt`), which is unwritten only where the default closed
   it; a key that binds no copy holds no open one. A write is any that reaches the row, a callee's
   replayed one included (`bmRule`). The key's open positions are derived from its names
-  (`openArgEntryPos`), their one source.
+  (`openArgEntryPos`), their one source. The template's unwritten collection passes a test
+  that names its kind as a member (`Set<string> | null`, `isOpenMemberOf`), and so does a keyed
+  map or Set argument.
 - **An instance's calls are keyed by their own check at the key.** A call's row at key `k` is
   the call check's at `k`. The units run in a body scope of their own, over the declaration's
-  parameters at `k`, so the flow in force at a read is the units' own. A name read of a binding an
-  enclosing frame on `k`'s chain declares is answered at that frame's key (`elabTplTyAtIn`) without
-  being walked; a field or element read is its unit's to check. Every binding the frame itself
+  parameters at `k`, so the flow in force at a read is the units' own. A nested declaration's free
+  names resolve at its encloser's key: its units' scope declares each binding of an enclosing frame
+  its body reads, at its declarer key on `k`'s chain (a parameter at that key's parameter type, a
+  storage entry's at its storage), and a place read rooted at one (a name, a field or an element
+  read) with no call under it is answered there (`elabTplTyAtIn`) without being walked, with the
+  narrowings the template kept through the capture (spec [N5.3](../../spec/narrowing.md#n5-3)). A
+  frame enclosing `k`'s declaration that no key on the chain declares is read at the template's
+  (`compiler/inst_frame_keys.vl:instBindKeyAt`, `instNestDeclare`). An encloser's parameter is
+  declared at the parameter type its key's check declares (`elabKeyCheckParamTys`), the producer
+  that check itself uses; a read of it is answered by `elabTplTyAtIn`, which agrees by the key's
+  bindings but is not the same producer. Neither depends on where the
+  declaration sits among its encloser's statements, nor on the order the keys are walked. Every binding the frame itself
   declares (a parameter, a `let`, a loop variable, a closed nested function's parameter) is read in
   the units' scope at the binding its unit's check made at the key, a `let` by the checker's `let`
   typing, with the flow in force there; the key answers a binding's type but not which function it
@@ -387,7 +401,9 @@ diagnostics, reported under the gate its re-check's are.
     receiver's copy from a list of the value. Its map twin: a write into a map or set slot of a hole
     receiver records a row at the receiver's `HD_ITER2` (a value) or `HD_ITER1` (a set's key)
     (`compiler/check_fit_rules.vl:noteHoleMapWrite`), and `bmRule`, at a key's allocation solve,
-    pins the receiver's copy from the hole's demanded map (`holeMapOf`) under the solve's bindings.
+    pins the receiver's copy from the hole's demanded map (`holeMapOf`) under the solve's bindings;
+    at a call's replay it records the closed demand as the row's callee write (`calleeWriteNote`),
+    which settles the row and its copies at that map, as a list's write settles it at its element.
     The row asks no fit of its own, and is re-recorded only while its destination stays a hole's
     slot, because a delivery's reverse pin closes the demand at that delivery's map. At every pin, a delivery
     (`holeMapDemandMet`) or a key's allocation solve, a hole receiver's map type is its demanded
@@ -467,7 +483,10 @@ diagnostics, reported under the gate its re-check's are.
     where those keys agree): substituting the template's result keeps the lambda's hole, which
     every instance shares. `elabSetArgBind` binds an un-annotated parameter handed a call's value
     at that result where it is a closed function type; a value of another type binds from the
-    checker's row.
+    checker's row. At an instance an open binding of a hole or type-parameter parameter is the
+    argument's type at the instance (`elabNodeTy`), a dispatch arm's included, since an arm records
+    its member as its callee (`fnTagArmMemberNote`); `elabHoleContainerClosed`'s default stands only
+    for a root call.
   - `compiler/check_fn_decl.vl:fnDeclDeclareParams` (`fnDeclPushStorageVars`): a storage
     parameter's body type `readonly $E[]`, `$E` bounded by the declared element
     (`compiler/check_types.vl:tvStorageBoundOf`); `compiler/emit_elab.vl:elabSubstOpen`
@@ -641,7 +660,8 @@ a call reaching an
 instance whose body does not check at its key running an unnamed `unreachable` instead of
 stopping on a message naming the instance; and an instance's call keyed at a binding the body
 walk's flow supplied, or at a binding declared outside the frame's units answered other than by its
-declaring frame's key; and an arm's
+declaring frame's key; a nested declaration's free name typed at the encloser's view where the
+declaration sits, or at whichever key was walked first; and an arm's
 liveness at a key taken from a side effect of checking its condition (a diagnostic raised in it, or
 a test anywhere in it) and not from the condition's value; and an instance's call handed its
 frame's unwritten collection keyed as handed a written one at the default.
@@ -806,10 +826,11 @@ instance's (legacy below); its open work list is
   (`ikGeneric`) while that frame's own maker fact is still unwritten, on the pass that decides
   it: a call in a maker's body is sited as a keyless frame's there. Removed when the siting reads
   the frame's allocations (`instAllocsOf`) rather than its fact.
-- The program's end pushes an allocation's default onto every copy (`defaultOpenHoles`,
-  `calleeWritePin`) rather than asking whether each call solved it, and `flushUnfixedReads`,
-  `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed when the end asks
-  each call's copy.
+- The program's end pushes an allocation's default, or a list, map or set's callee write, onto
+  every copy (`defaultOpenHoles`, `calleeWritePin`) rather than asking whether each call solved it;
+  a root call's open binding is read at `elabHoleContainerClosed`'s default; and
+  `flushUnfixedReads`, `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed
+  when the end asks each call's copy and a root call's argument is read at its key.
 - `substLeavesOpen` tests "holds a named allocation" and "reaches an empty hole" over the whole
   member, so a member holding a closed allocation and an unnamed foreign hole is written. Removed
   by one walk asking whether the member reaches an open slot of a named allocation.
@@ -1067,14 +1088,11 @@ instance's (legacy below); its open work list is
   which the reader answers for the declaring `let` (`compiler/emit_elab.vl:elabTplTyAtIn`). A node of
   another kind the hole types (a record field, a list element, a return) reads open. Removed when
   `flushNullHoles` closes the hole's own row to `null`, so every node it types reads that.
-- Legacy: an instance's check of a nested declaration declares what its body read where it is
-  declared in the encloser's instance: the bindings, and the path narrowings it keeps (spec
-  [N5.3](../../spec/narrowing.md#n5-3), decided by `compiler/check_narrow_flow.vl:crNestKeptPathRows`)
-  (`compiler/check_elab_cap.vl:elabNestNote`, `compiler/check_elab_cap.vl:elabSnapDeclare`). A
-  declaration reads an encloser's hole through a read narrowed out of storage that names it
-  (`compiler/emit_elab.vl:elabSubtreeReads`), so it is keyed under the encloser's instance (a test
-  decided per instance, above). Removed when a nested key's units declare each encloser binding
-  at its declarer key (`elabTplTyAtIn`), with its kept narrowings evaluated there.
+- Legacy: a nested declaration reads an encloser's hole through a read narrowed out of storage
+  that names it (`compiler/emit_elab.vl:elabSubtreeReads`), so it is keyed under the encloser's
+  instance (a test decided per instance, above). Removed when the per-encloser split reads the
+  bindings `instNestDeclare` declares at the encloser's key, not a type-variable name in the
+  declaration's subtree.
 - A refusal the template derives from a per-instance narrowing still stands: a `match` over a
   field read narrowed by a layout `is`, in an un-annotated function called with an `A`
   (`{ n: i32 | string }`) whose closure loses the field. And a field read of a binding one
@@ -1266,10 +1284,21 @@ instance's (legacy below); its open work list is
   over every call's class, or one representation per class.
 - The invariant (instance type equals substituted template type) is not checked mechanically; the
   substitution shadow reports where it fails.
-- Open-argument keying reads a list or map row's own slots only: an unwritten allocation inside a
-  structure handed on (`[Set()]`, a nullable join) and a callee that is no declared
-  function (a local lambda) key no open entry. Removed by reading the row's open slots at any
-  depth and keying any callee the call resolves.
+- An instance's `is` test reads a keyed unwritten argument only at the parameter's own slot. An
+  unwritten collection inside a list it tests (`[Set()]` tested `is Set<string>[]`) is refused at
+  emit. A keyed list, or a keyed union, tested by a union type (`f([])` with `x is string[] | null`)
+  answers as written. Removed by one vacuous-fit rule over the operand at any depth, read by every
+  list arm.
+- A vacuous pass's narrowed read is stored at the tested type in the then arm. Over a bare `Set()`
+  that builds an invalid module (`if x is Set<string> { const y = x }`). Over `[]` it is an
+  internal error, and under a union test (`x is Set<string> | null`) a read of it is refused at
+  emit. Removed by deciding one storage for a vacuous pass's narrowed read.
+- A hole callee nested in an un-annotated or generic declaration is keyed open at its call. Its own
+  `is` test still answers as written for a nested function, and is refused at emit for a lambda.
+  Removed by answering a nested declaration's tests at its own key.
+- A callee that only a parameter names (`function apply(k, v) { k(v) }`) resolves to no declaration,
+  so its call keys no open entry. Removed by keying the declarations the parameter's function set
+  holds.
 
 ## Detail
 
