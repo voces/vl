@@ -31,7 +31,11 @@ import {
   nodeChildren,
 } from "./ast"
 import { handBackArgOf } from "./check_hand_back"
-import { composeFwdNote, composeFwdsReset } from "./compose_fwds"
+import {
+  composeFwdNote,
+  composeFwdRead,
+  composeFwdsReset,
+} from "./compose_fwds"
 import {
   T,
   TY_NEVER,
@@ -95,7 +99,7 @@ import {
   cwIxParent,
   cwLetWrittenInClosure,
 } from "./check_write_scan"
-import { valueJoinArmValues } from "./emit_ty_canon"
+import { nodeIsValueJoin, valueJoinArmValues } from "./emit_ty_canon"
 import { collectRetValues } from "./check_nj_join"
 import {
   HOLE_RET_VOID,
@@ -1033,9 +1037,9 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
   return 0
 }
 
-// Notes each parameter of `d` whose value the join carries into an argument of a call in `body` to
-// a named function, as handed on to the callee's parameter at that position: through a literal's
-// slots, a value `if` or `match`, and the edges written into a binding's class or its slots.
+// Notes each parameter of `d`, or of a function nested in `body`, whose value the join carries into
+// an argument of a call in `body` to a named function, as handed on to the callee's parameter at
+// that position; each read it follows is noted too (`composeFwdRead`).
 function acArgFwds(d: i32, body: i32, ps: i32[], ed: i32[], ev: i32[]) {
   const ins: {[i32]: i32[]} = Map()
   let i = 0
@@ -1046,13 +1050,35 @@ function acArgFwds(d: i32, body: i32, ps: i32[], ed: i32[], ev: i32[]) {
     ins[r] = vs
     i = i + 1
   }
+  // Each parameter in scope, by its node: its function and its index there.
+  const owner: {[i32]: i32} = Map()
+  const at: {[i32]: i32} = Map()
+  let j0 = 0
+  while j0 < ps.length {
+    owner[ps[j0]] = d
+    at[ps[j0]] = j0
+    j0 = j0 + 1
+  }
+  const calls: i32[] = []
   const xs: i32[] = [body]
   while xs.length > 0 {
     const x = xs.pop()
     if x < 0 || x >= P.nodes.length { continue }
     for c in nodeChildren(x) { xs.push(c) }
     const n = nodeAt(x)
-    if !(n is Call) || hasNamedArgs(n.callArgNames) { continue }
+    if n is FuncDecl {
+      let k = 0
+      while k < n.fnParams.length {
+        owner[n.fnParams[k]] = x
+        at[n.fnParams[k]] = k
+        k = k + 1
+      }
+    }
+    if n is Call && !hasNamedArgs(n.callArgNames) { calls.push(x) }
+  }
+  for x in calls {
+    const n = nodeAt(x)
+    if !(n is Call) { continue }
     const cf = parenPeelIx(n.callFn)
     const cd = if acAt(cf) is Ident { identDeclOf(cf) } else { 0 - 1 }
     const cn = if cd >= 0 { nodeAt(cd) } else { null }
@@ -1062,19 +1088,21 @@ function acArgFwds(d: i32, body: i32, ps: i32[], ed: i32[], ev: i32[]) {
     let j = 0
     while j < n.callArgs.length && j < cn.fnParams.length {
       const hs: i32[] = []
-      acFlowParams(n.callArgs[j], ps, ins, hs, [])
-      for pj in hs { composeFwdNote(d, pj, cd, j) }
+      acFlowParams(n.callArgs[j], owner, ins, hs, [])
+      for pd in hs {
+        composeFwdNote(owner[pd] ?? (0 - 1), at[pd] ?? (0 - 1), cd, j)
+      }
       j = j + 1
     }
   }
   return 0
 }
 
-// Adds to `out` the index in `ps` of each parameter whose value flows into value `v0`, by the join's
-// edges `ins` (per root, the values written there); `seen` holds the values on the way.
+// Adds to `out` each parameter in `owner` whose value flows into value `v0`, by the join's edges
+// `ins` (per root, the values written there), noting each such read; `seen` holds the values met.
 function acFlowParams(
   v0: i32,
-  ps: i32[],
+  owner: {[i32]: i32},
   ins: {[i32]: i32[]},
   out: i32[],
   seen: i32[],
@@ -1083,32 +1111,27 @@ function acFlowParams(
   if v < 0 || i32ListHas(seen, v) { return 0 }
   seen.push(v)
   const vn = acAt(v)
-  if vn is Ident {
-    const pj = i32ListIndexOf(ps, identDeclOf(v))
-    if pj >= 0 {
-      if !i32ListHas(out, pj) { out.push(pj) }
-      return 0
-    }
+  const pd = if vn is Ident { identDeclOf(v) } else { 0 - 1 }
+  if pd >= 0 && owner.has(pd) {
+    composeFwdRead(v)
+    if !i32ListHas(out, pd) { out.push(pd) }
+    return 0
   }
-  if vn is Spread { return acFlowParams(vn.spdArg, ps, ins, out, seen) }
+  const ys = acYields(v)
+  if ys != null {
+    for y in ys { acFlowParams(y, owner, ins, out, seen) }
+    return 0
+  }
+  if vn is Spread { return acFlowParams(vn.spdArg, owner, ins, out, seen) }
   if vn is ArrayLit {
-    for el in vn.arrElems { acFlowParams(el, ps, ins, out, seen) }
+    for el in vn.arrElems { acFlowParams(el, owner, ins, out, seen) }
     return 0
   }
   if vn is ObjLit {
     for fi in vn.objFields {
       const fn0 = nodeAt(fi)
-      if fn0 is FieldInit { acFlowParams(fn0.fiValue, ps, ins, out, seen) }
+      if fn0 is FieldInit { acFlowParams(fn0.fiValue, owner, ins, out, seen) }
     }
-    return 0
-  }
-  if vn is IfStmt || vn is MatchExpr {
-    for a in valueJoinArmValues(v) { acFlowParams(a, ps, ins, out, seen) }
-    return 0
-  }
-  if vn is BinExpr && vn.binOp == "??" {
-    acFlowParams(vn.binLeft, ps, ins, out, seen)
-    acFlowParams(vn.binRight, ps, ins, out, seen)
     return 0
   }
   // A place carries every value written into its class or a slot under it.
@@ -1117,7 +1140,7 @@ function acFlowParams(
   if r < 0 { return 0 }
   for rr in ins.keys() {
     if acRootUnder(rr, r) {
-      for w in ins[rr] ?? [] { acFlowParams(w, ps, ins, out, seen) }
+      for w in ins[rr] ?? [] { acFlowParams(w, owner, ins, out, seen) }
     }
   }
   return 0
@@ -1503,18 +1526,38 @@ function acUnder(x: i32, root: i32): boolean {
   return false
 }
 
+// The values `v` only passes on, each peeled of parens (-1 for an arm it does not follow): a call
+// handing an argument straight back yields it (D17099), `a ?? b` either side, a value `if` or `match`
+// each arm; [-1] for an `if` with no `else`; null where `v` is no such node.
+function acYields(v: i32): i32[] | null {
+  const hb = handBackArgOf(v)
+  if hb >= 0 { return [parenPeelIx(hb)] }
+  const n = acAt(v)
+  if n is BinExpr && n.binOp == "??" {
+    return [parenPeelIx(n.binLeft), parenPeelIx(n.binRight)]
+  }
+  return if nodeIsValueJoin(v) { acArmYields(v) } else { null }
+}
+
+// Each arm value of the value `if` or `match` at `v`, peeled (-1 for an arm it does not follow);
+// [-1] for an `if` with no `else`.
+function acArmYields(v: i32): i32[] {
+  const arms = valueJoinArmValues(v)
+  if arms.length == 0 { return [0 - 1] }
+  const out: i32[] = []
+  for a in arms { out.push(if a >= 0 { parenPeelIx(a) } else { 0 - 1 }) }
+  return out
+}
+
 // The members value `v` holds under the instance in hand; [-1] where it is not followed.
 function acValueMembers(v: i32): i32[] {
   const n = acAt(v)
   if n == null { return [0 - 1] }
-  // A call that hands an argument straight back yields that argument's value (D17099).
-  const hb = handBackArgOf(v)
-  if hb >= 0 { return acValueMembers(parenPeelIx(hb)) }
-  // `a ?? b` yields `a`'s value or `b`'s.
-  if n is BinExpr && n.binOp == "??" {
+  const ys = acYields(v)
+  if ys != null {
     const out: i32[] = []
-    for side in [n.binLeft, n.binRight] {
-      for m in acValueMembers(parenPeelIx(side)) {
+    for y in ys {
+      for m in if y >= 0 { acValueMembers(y) } else { [0 - 1] } {
         if m == 0 - 1 { return [0 - 1] }
         if !i32ListHas(out, m) { out.push(m) }
       }
@@ -1526,8 +1569,6 @@ function acValueMembers(v: i32): i32[] {
     Ident => acIdentMembers(v)
     ArrayLit => []
     Call => acCallMembers(v, n)
-    // An `if` or `match` in value position holds each arm's value.
-    IfStmt | MatchExpr => acArmsMembers(v)
     _ => acPlaceMembers(v)
   }
 }
@@ -1542,20 +1583,6 @@ function acIdentMembers(v: i32): i32[] {
 
 // The members the place `x` reads holds so far; [-1] where it names no place.
 function acPlaceMembers(x: i32): i32[] { return acSoFar(acPlaceOf(x)) }
-
-// The members each arm of the `if` or `match` at `v` yields; [-1] where one is not followed.
-function acArmsMembers(v: i32): i32[] {
-  const arms = valueJoinArmValues(v)
-  if arms.length == 0 { return [0 - 1] }
-  const out: i32[] = []
-  for a in arms {
-    for m in if a >= 0 { acValueMembers(parenPeelIx(a)) } else { [0 - 1] } {
-      if m == 0 - 1 { return [0 - 1] }
-      if !i32ListHas(out, m) { out.push(m) }
-    }
-  }
-  return out
-}
 
 // The place value `x` is read from in the join in hand, made on first use: a binding's, a slot of
 // its container's class for a field, element or map value at any depth, a `for` variable's

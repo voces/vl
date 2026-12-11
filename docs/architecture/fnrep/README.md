@@ -166,6 +166,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     `compiler/ir_rep.vl:placeRepAt`: -1 where no function can be held there, -2 where the place
     holds a function and the decision does not serve it yet. A record field's, a list element's
     and a map value's; the builder reads the last two through `elemPlaceRepAt` and `mapValRepAt`.
+  - `compiler/arrow_compose.vl:acArgFwds` (table `compiler/compose_fwds.vl`): the parameters a
+    composed instance's join carries into a named callee's argument, read by the elaboration's mint
+    forwards (`compiler/emit_elab.vl:elabMintFactsPass`) and, per read, by `elabMintHandedIn`.
   - Legacy co-producer, read here: `compiler/check_fn_tag.vl:fnTagDecide`, through `ftTryComposed`,
     writes the tag the composed facts decide (removed by FNREP R3-5 and R4-6): the check's tag
     decision of a set the composed facts name and leave closed, whose members are not all closed
@@ -244,17 +247,18 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   from the delivery's own row. A tagged set's plan is not checked again against a later round's
   calls (as a check-tagged set's never was); a set tagged in one round and found partial in a
   later one keeps its tag. Removed by FNREP R3-5.
-- The late decision takes the parameters a joined set's value is handed on to from the composed
-  instances' joins (`compiler/arrow_compose.vl:acArgFwds`, through a literal's slots, a value `if`
-  and a binding's class), seeded into the mint forwards each round; the holder type carries the
-  join from `joinKeepingStorage`. A set the decision still leaves a closure, whose place class
-  delivers it at two signatures, refuses in `compiler/inst_set_sigs.vl:instClosureSetSigsCheck`
-  where a list literal fills it with a closure made elsewhere; a lambda element beside such a
-  closure (`[g, (v) => v]`) is not covered, since the decision reads no leaf for a member made in an
-  instance body. Removed by FNREP R3-5, which decides such a set from the composed instances.
+- The late decision's forwards of a parameter handed on inside a container come from the composed
+  instances' joins (`compiler/arrow_compose.vl:acArgFwds`, through literal slots, `if`, `match` and
+  `??` values, and a binding's class), so only an instance the check closes has them; the
+  elaboration's other `mintParamFwdNote` writers (a whole hand, `elabAliasSetFwd`, `elabMintSetFwd`,
+  `elabMintElemFwd`) co-produce the same table and are removed by FNREP R3-6. A set the decision
+  still leaves a closure, whose place class delivers it at two signatures, refuses in
+  `compiler/inst_set_sigs.vl:instClosureSetSigsCheck` where a list literal fills it with a closure
+  made elsewhere; a lambda element beside such a closure (`[g, (v) => v]`) is not covered, since the
+  decision reads no leaf for a member made in an instance body. Removed by FNREP R3-3b.
 - Legacy: the place class has no return edge, so that check follows an instance's result up through
   the expressions that carry it to the parameter it is handed to
-  (`compiler/inst_set_sigs.vl:instSetSigsAtArg`); removed by FNREP R3-3, when the late decision
+  (`compiler/inst_set_sigs.vl:instSetSigsAtArg`); removed by FNREP R3-3b, when the late decision
   reads place-sig's check-time classes, whose call moves a result into the call's value.
 - Legacy: the decision after the elaboration retries each set an instance's mint fact names
   (`viaMint` in `compiler/check_fn_tag.vl:fnTagDecide`); removed by FNREP R3-4.
