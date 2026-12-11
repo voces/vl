@@ -70,6 +70,12 @@ of these.
   value or builds invalid wasm goes ahead of coverage work. Tell the coordinator in one line.
 - **Measure the population before changing a rep or type derivation.** Count it over the census
   and self, report the count, then build. A self hit is reported at once.
+- **Never fix an old path a step deletes** (owner, 2026-12-11). Find where a failure sits first. If it
+  sits in a path a #11060 step deletes (the frozen files' fallback arms, the late decision, mono's
+  clone, the Bundle deciders, the `hole*` judges), park the row with its `Family:` line against
+  that step and move on. A deletion may turn a case only the old path ran into a loud refusal,
+  named in the PR body against the step that restores it, but never into a wrong value. Why: the
+  new path exists because fixing the old one error by error never converged.
 - **No special-case closes.** A fold or guard that makes one spelling run while its neighbours keep
   refusing is not a fix. Park the general gap with its spellings in one row.
 - **One owner per mechanism.** If your ablation shows your class shares a guard or lowering limit
