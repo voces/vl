@@ -126,13 +126,12 @@ define an instance.
   the call check's at `k`. The units run in a body scope of their own, over the declaration's
   parameters at `k`, so the flow in force at a read is the units' own. A name read of a binding an
   enclosing frame on `k`'s chain declares is answered at that frame's key (`elabTplTyAtIn`) without
-  being walked; a field or element read is its unit's to check. A binding the frame itself
-  declares is read in the units' scope, with the flow in force there. The key answers a binding's
-  type but not which function it holds, so a function-holding binding the frame's units declare (a
-  `let`, a loop variable, a closed nested function's parameter) is read at the binding its unit's
-  check made at the key, a `let` by the checker's `let` typing, with its writes' narrowing; the
-  declaration's own function-holding parameters are answered at the key. An instance's diagnostics
-  are its units'. No unit's row reads the body re-check
+  being walked; a field or element read is its unit's to check. Every binding the frame itself
+  declares (a parameter, a `let`, a loop variable, a closed nested function's parameter) is read in
+  the units' scope at the binding its unit's check made at the key, a `let` by the checker's `let`
+  typing, with the flow in force there; the key answers a binding's type but not which function it
+  holds. An instance's diagnostics are its units', raised before their scope closes. No unit's row
+  reads the body re-check
   (`compiler/inst_frame_keys.vl:instFrameCheck`). No answered read covers a call but an allocation
   handed to a call: a place holding one is checked, and only the binding reads inside it are
   answered (`instFrameReadOv`). The units partition the
@@ -982,13 +981,15 @@ instance's (legacy below); its open work list is
   removed when the body re-check is deleted (INST BANK, final step).
   An operator's call (`[]`, `[]=`) keeps the re-check's row: a unit reads its receiver at the
   template where the re-check had it closed; removed when a unit reads that receiver at the key
-  (INST BANK PR-UNITS-b).
+  (INST BANK, final step).
   A `Map()` or `Set()` is answered at its copy only as a call's argument; elsewhere its unit checks
   it at its open type, because a value join over answered constructors forms a union the
-  re-check's record does not hold. Removed when a unit's join reads its arms at the key (INST BANK
-  PR-UNITS-b).
-  A test's verdict is the latest check's at the key, the re-check's or a unit's, which reads the
-  operand without the flow in force: weaker, never wrong. Both the
+  re-check's record does not hold. Removed when a unit's join reads its arms at the key (INST BANK,
+  final step).
+  The diagnostics raised when the units' scope closes (an unfixed binding's) are not the
+  instance's, which are read before the re-check ends; removed with the body re-check (INST BANK,
+  final step).
+  A test's verdict is the latest check's at the key, the re-check's or a unit's. Both the
   re-check and the units bank hole pins, each in rows of its own, so a unit's pin of a derived hole
   whose base only the re-check's row binds keys apart, an extra instance and not a wrong value;
   removed with the body re-check (INST BANK, final step), after which the units' pins are the
