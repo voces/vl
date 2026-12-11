@@ -42,7 +42,8 @@ of its holes.
    on the hole. A hole argument (a receiver included, a union of holes through its view) at a
    generic's structured parameter binds that parameter's variables to the hole's parts (`HD_ELEM`,
    `HD_FLD`, through `null`; `compiler/check_relate_core.vl:bindGenWalk`), so an argument at such a
-   variable is delivered at the hole's part, as each pin of the hole gives it. Every reader reaches a derived hole's root by one walk over the kinds it crosses
+   variable is delivered at the hole's part, as each pin of the hole gives it. Every reader reaches
+   a derived hole's root by one walk over the kinds it crosses
    (`compiler/check_hole_pins.vl:hdRootThrough`). A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
    the members that pin's test leaves. A union of inference holes (`_ | _`, an `if` over two
    parameters) reads as one hole that each pin answers as the union substituted
@@ -165,7 +166,8 @@ function sharing its encloser's name. An index read or store
 through a hole whose pin is indexed answering no type, or another type than the concrete index
 site at that receiver. A call through a hole read at two argument shapes, as a lambda forwarding its
 parameter to it is, typed at one result variable. A literal delivered at a destination derived from
-a parameter hole (a hole call's parameter, a `.push` argument on a hole receiver, an argument at a generic's variable a hole argument's part binds) built at
+a parameter hole (a hole call's parameter, a `.push` argument on a hole receiver, an argument at a generic's
+variable a hole argument's part binds) built at
 another width than the direct spelling builds it at each pin, or two calls whose
 shapes differ only by a width the callee's binding decides keyed apart. An operator's or `??`'s
 result over a number literal operand computed at a pin at another width than the literal takes
