@@ -128,10 +128,11 @@ define an instance.
   names resolve at its encloser's key: its units' scope declares each binding of an enclosing frame
   its body reads, at its declarer key on `k`'s chain (a parameter at that key's parameter type, a
   storage entry's at its storage), and a place read rooted at one (a name, a field or an element
-  read) is answered there (`elabTplTyAtIn`) without being walked, with the path narrowings the
-  template kept through the capture (spec [N5.3](../../spec/narrowing.md#n5-3))
-  (`compiler/inst_frame_keys.vl:instNestDeclare`). Neither depends on where the declaration sits
-  among its encloser's statements, nor on the order the keys are walked. Every binding the frame itself
+  read) with no call under it is answered there (`elabTplTyAtIn`) without being walked, with the
+  narrowings the template kept through the capture (spec [N5.3](../../spec/narrowing.md#n5-3)). A
+  frame enclosing `k`'s declaration that no key on the chain declares is read at the template's
+  (`compiler/inst_frame_keys.vl:instBindKeyAt`, `instNestDeclare`). Neither depends on where the
+  declaration sits among its encloser's statements, nor on the order the keys are walked. Every binding the frame itself
   declares (a parameter, a `let`, a loop variable, a closed nested function's parameter) is read in
   the units' scope at the binding its unit's check made at the key, a `let` by the checker's `let`
   typing, with the flow in force there; the key answers a binding's type but not which function it
@@ -634,7 +635,8 @@ a call reaching an
 instance whose body does not check at its key running an unnamed `unreachable` instead of
 stopping on a message naming the instance; and an instance's call keyed at a binding the body
 walk's flow supplied, or at a binding declared outside the frame's units answered other than by its
-declaring frame's key; and an arm's
+declaring frame's key; a nested declaration's free name typed at the encloser's view where the
+declaration sits, or at whichever key was walked first; and an arm's
 liveness at a key taken from a side effect of checking its condition (a diagnostic raised in it, or
 a test anywhere in it) and not from the condition's value.
 
@@ -1061,7 +1063,9 @@ instance's (legacy below); its open work list is
   `flushNullHoles` closes the hole's own row to `null`, so every node it types reads that.
 - Legacy: a nested declaration reads an encloser's hole through a read narrowed out of storage
   that names it (`compiler/emit_elab.vl:elabSubtreeReads`), so it is keyed under the encloser's
-  instance (a test decided per instance, above).
+  instance (a test decided per instance, above). Removed when the per-encloser split reads the
+  bindings `instNestDeclare` declares at the encloser's key, not a type-variable name in the
+  declaration's subtree.
 - A refusal the template derives from a per-instance narrowing still stands: a `match` over a
   field read narrowed by a layout `is`, in an un-annotated function called with an `A`
   (`{ n: i32 | string }`) whose closure loses the field. And a field read of a binding one

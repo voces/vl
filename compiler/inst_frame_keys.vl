@@ -133,17 +133,18 @@ function instFrameReadOv(x: i32, k: i32) {
     return 0
   }
   const root = instFramePlaceRoot(x)
-  const dk = if root >= 0 { instFrameDeclarerKey(root, k) } else { -1 }
-  if dk >= 0 {
+  const dk = if root >= 0 { instBindKeyAt(identDeclOf(root), k) } else { -2 }
+  if dk != -2 {
     const t = elabTplTyAtIn(x, dk)
     // A place an enclosing frame declares is answered whole, with the narrowing the template kept
-    // through the capture (N5.3); a field or element read of the frame's own is its unit's to
-    // check. The declaration's own function-holding parameter is answered too: which function it
+    // through the capture (N5.3), unless a call is under it; a field or element read of the
+    // frame's own is its unit's to check. The declaration's own function-holding parameter is answered too: which function it
     // holds is the key's (`$fs`), which the units' scope does not carry.
     const nm = nodeAt(parenPeelIx(x)) is Ident
     if (
       t >= 0
-      && (dk != k || nm && instFrameOwnParam(root, k) && elabTyHoldsFn(t, []))
+      && (dk != k && !instHasCall(x)
+        || nm && instFrameOwnParam(root, k) && elabTyHoldsFn(t, []))
     ) {
       frameArgOv[x] = t
       return 0
@@ -178,19 +179,6 @@ function instFramePlaceRoot(x: i32): i32 {
   return -1
 }
 
-// The key on `k`'s chain whose declaration declares the binding read `a` names (a capture reads
-// its binding at its declaring frame, whose variables a nested declaration may shadow); -1 for a
-// binding an open nested function declares, or a node that reads none.
-function instFrameDeclarerKey(a: i32, k: i32): i32 {
-  return instFrameKeyOfFrame(instFrameDeclFn(a), k)
-}
-
-// The function declaring the binding name read `a` reads; -1 for a module binding or none.
-function instFrameDeclFn(a: i32): i32 {
-  const f = if nodeAt(a) is Ident { cwFrameOfDecl(identDeclOf(a)) } else { -1 }
-  return if f >= 0 { f } else { -1 }
-}
-
 // Declares each binding of a frame enclosing nested declaration `decl` that its body reads, in
 // declaration order, at its declarer key on `k`'s chain, or at `k` where no key on the chain is its
 // frame's; a read of one is answered there (`instFrameReadOv`).
@@ -202,13 +190,9 @@ function instNestDeclare(k: i32, decl: i32): i32 {
     e = cwEnclosingFnOf(e)
   }
   const bs: i32[] = []
-  const reads: i32[] = []
-  instNestReads(decl, encl, bs, reads)
-  for b, i in bs {
-    const f = instNestFrameOf(b)
-    const dk = instFrameKeyOfFrame(f, ekParent[k])
-    const at = if dk >= 0 { dk } else { k }
-    const t = instNestBindTy(b, reads[i], f, at)
+  instNestReads(decl, encl, bs)
+  for b in bs {
+    const t = instNestBindTy(b, instBindKeyAt(b, k))
     if t >= 0 { declareSlot(b, t) }
   }
   return 0
@@ -220,26 +204,22 @@ function instNestSrc(d: i32): i32 {
   return if s >= 0 { s } else { d }
 }
 
-// Adds to `out`, ascending, each binding a name read under `x` reads that a frame in `encl` declares,
-// and to `reads` its first read.
-function instNestReads(x: i32, encl: i32[], out: i32[], reads: i32[]) {
+// Adds to `out`, ascending, each binding a name read under `x` reads that a frame in `encl` declares.
+function instNestReads(x: i32, encl: i32[], out: i32[]) {
   if x < 0 || x >= P.nodes.length { return 0 }
   if nodeAt(x) is Ident {
     const b = identDeclOf(x)
     if b >= 0 && !i32ListHas(out, b) && i32ListHas(encl, instNestFrameOf(b)) {
-      reads.push(x)
       out.push(b)
       let i = out.length - 1
       while i > 0 && out[i - 1] > b {
         out[i] = out[i - 1]
-        reads[i] = reads[i - 1]
         i = i - 1
       }
       out[i] = b
-      reads[i] = x
     }
   }
-  for ch in nodeChildren(x) { instNestReads(ch, encl, out, reads) }
+  for ch in nodeChildren(x) { instNestReads(ch, encl, out) }
   return 0
 }
 
@@ -260,33 +240,51 @@ function instFrameKeyOfFrame(f0: i32, k: i32): i32 {
   return -1
 }
 
-// Binding `b`'s type at key `k`: a parameter of `k`'s own declaration `f` at the key's parameter
-// type, any other binding at its declaration's type there, or its read `r`'s where the declaration
-// has none (a loop variable); a type the key leaves open (a generic function) is its template's
-// under the key.
-function instNestBindTy(b: i32, r: i32, f: i32, k: i32): i32 {
-  const bn = nodeAt(b)
-  if bn is Param && (ekDecl[k] == f || nodeSrcOf(ekDecl[k]) == f) {
-    const fn = nodeAt(ekDecl[k])
-    if fn is FuncDecl {
-      const pTys = elabKeyCheckParamTys(k)
-      for p, i in fn.fnParams {
-        if (p == b || nodeSrcOf(p) == b) && i < pTys.length { return pTys[i] }
-      }
+// Binding `b`'s type at key `k` (-1: the template's): a parameter of `k`'s own declaration at the
+// key's parameter type, any other binding at its declaration's type there, open where the key
+// leaves it open (a generic function).
+function instNestBindTy(b: i32, k: i32): i32 {
+  const fn = if k >= 0 { nodeAt(ekDecl[k]) } else { null }
+  if nodeAt(b) is Param && fn is FuncDecl {
+    const pTys = elabKeyCheckParamTys(k)
+    for p, i in fn.fnParams {
+      if (p == b || nodeSrcOf(p) == b) && i < pTys.length { return pTys[i] }
     }
   }
-  for x in [b, r] {
-    const t = elabTplTyAtIn(x, k)
-    if t >= 0 { return t }
+  const t = elabTplTyAtIn(b, k)
+  if t >= 0 { return t }
+  const g = elabTplTyOf(b)
+  return if k >= 0 && g >= 0 { elabSubstOpen(g, k) } else { g }
+}
+
+// The key binding `b` is read at from key `k`: the key on `k`'s chain declaring its frame, -1 (the
+// template's) for a frame enclosing `k`'s declaration that no key on the chain declares, -2 for a
+// binding no enclosing frame of `k`'s or `k`'s own declares.
+function instBindKeyAt(b: i32, k: i32): i32 {
+  if b < 0 || k < 0 || k >= ekDecl.length { return -2 }
+  const f = instNestFrameOf(b)
+  if f < 0 { return -2 }
+  const dk = instFrameKeyOfFrame(f, k)
+  if dk >= 0 { return dk }
+  let e = cwEnclosingFnOf(instNestSrc(ekDecl[k]))
+  while e >= 0 {
+    if e == f { return -1 }
+    e = cwEnclosingFnOf(e)
   }
-  for x in [b, r] {
-    const g = elabTplTyOf(x)
-    if g >= 0 { return elabSubstOpen(g, k) }
-  }
-  return -1
+  return -2
 }
 
 // The function declaring binding `b`: a function declaration's encloser, any other binding's frame.
 function instNestFrameOf(b: i32): i32 {
   return if nodeAt(b) is FuncDecl { cwEnclosingFnOf(b) } else { cwFrameOfDecl(b) }
+}
+
+// Whether a call is under `x`, which the units check.
+function instHasCall(x: i32): boolean {
+  if x < 0 || x >= P.nodes.length { return false }
+  if nodeAt(x) is Call { return true }
+  for ch in nodeChildren(x) {
+    if instHasCall(ch) { return true }
+  }
+  return false
 }
