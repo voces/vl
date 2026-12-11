@@ -77,21 +77,24 @@ import {
 import {
   elabFnSetTyMint,
   elabTyClosed,
-  fnTagSetIds,
-  fnTagSetsAsking,
   fnTagEtaValue,
   fnTagMembers,
+  fnTagSetIds,
   fnTagSetOfMembers,
   fnTagSetOfTy,
+  fnTagSetsAsking,
 } from "./check_elab_cap"
-import { cwEnclosingFnOf, cwIxParent, cwLetWrittenInClosure } from "./check_write_scan"
+import {
+  cwEnclosingFnOf,
+  cwIxParent,
+  cwLetWrittenInClosure,
+} from "./check_write_scan"
 import { valueJoinArmValues } from "./emit_ty_canon"
 import { collectRetValues } from "./check_nj_join"
 import {
   HOLE_RET_VOID,
   bindGenWalk,
-  holeLamRetAt,
-  setMemberRetAt,
+  memberRetQuiet,
   substTyDeep,
   substTyDeepUnbanked,
 } from "./check_relate_core"
@@ -103,12 +106,6 @@ import {
   instVecTysAt,
 } from "./check_bind_rows"
 import { nodeTyIxOf } from "./check_node_tys"
-import {
-  RB_ALL,
-  quietRunDrop,
-  quietRunEnd,
-  quietRunOpen,
-} from "./check_rollback"
 import { tyHasTyVar, tyHoldsHole } from "./tyquery"
 import { identFnDeclOf } from "./check_scopes"
 import { parenPeelIx } from "./check_places"
@@ -497,7 +494,9 @@ function acInstFacts(q: i32) {
       // A field or element read the join does not follow is answered by its type alone, which
       // names no write into it: its set stays open.
       const cx = parenPeelIx(hn.callFn)
-      if st >= 0 && (acAt(cx) is Member || acAt(cx) is Index) && !acFollowed(cx) {
+      if st >= 0
+        && (acAt(cx) is Member || acAt(cx) is Index)
+        && !acFollowed(cx) {
         arrowComposedOpenNote(st)
         st = 0 - 1
       }
@@ -506,10 +505,15 @@ function acInstFacts(q: i32) {
       }
       // A function value read from a binding or list no set stands for calls something no fact
       // follows: each set an argument carries goes where no instance is composed.
-      if st < 0 && !(acAt(parenPeelIx(hn.callFn)) is Member) && acPlace(parenPeelIx(hn.callFn))[0] != 0 - 1 {
+      if st < 0
+        && !(acAt(parenPeelIx(hn.callFn)) is Member)
+        && acPlace(parenPeelIx(hn.callFn))[0] != 0 - 1 {
         for a in hn.callArgs {
           const ax = parenPeelIx(a)
-          const at = acHeldTyOf(ax, acSubst(nodeTyIxOf(ax), acNames[q], acTys[q]))
+          const at = acHeldTyOf(
+            ax,
+            acSubst(nodeTyIxOf(ax), acNames[q], acTys[q]),
+          )
           const hs1: i32[] = []
           arrowSetsHeld(at, hs1, [])
           if fnTagSetOfTy(at) >= 0 { hs1.push(fnTagSetOfTy(at)) }
@@ -529,7 +533,9 @@ function acInstFacts(q: i32) {
           if a == TY_NEVER { runs = false }
           // A hole function handed as the argument is instanced per member at what each calls it
           // with, which no one fact of the call names: the set is open.
-          if a >= 0 && a < T.tys.length && tyAt(a) is TyFunc && tyHoldsHole(a) { holeArg = true }
+          if a >= 0 && a < T.tys.length && tyAt(a) is TyFunc && tyHoldsHole(a) {
+            holeArg = true
+          }
         }
         const rs = if !closed { [] } else if arrowNamedMembers(st) { acRsAt(st, args) } else { acLamRsAt(st, args, q) }
         // A member result the call's arguments leave open (a hole function handed on) is decided
@@ -544,7 +550,9 @@ function acInstFacts(q: i32) {
         } else if inLam && !closed || !runs {
         } else if rs.length > 0 && !rsOpen {
           arrowComposedFactNote(q, idCanon(x), st, rs)
-          if f is FuncDecl && acKeyedRoot(parenPeelIx(hn.callFn), f) { arrowComposedPerCallerNote(st) }
+          if f is FuncDecl && acKeyedRoot(parenPeelIx(hn.callFn), f) {
+            arrowComposedPerCallerNote(st)
+          }
           if f is FuncDecl {
             arrowComposedTakesNote(
               d,
@@ -592,7 +600,7 @@ function acRsAt(s: i32, args: i32[]): i32[] {
   const ft = mkFuncTy(args, TY_VOID)
   const rs: i32[] = []
   for m in fnTagMembers(s) {
-    const r = acRetSet(m, acQuietRet(m, ft, [], [], false), ft)
+    const r = acRetSet(m, memberRetQuiet(m, ft, [], [], false), ft)
     if r < 0 || !acArgClosed(r) { return [] }
     rs.push(r)
   }
@@ -626,25 +634,6 @@ function acStorageSet(x: i32, held: i32, own: i32): i32 {
   return own
 }
 
-// What member `m` returns at call type `ft` (a lambda under binding `names`/`tys`), asked in a
-// quiet run rolled back whole, so the ask leaves no diagnostic or judgement behind; -1 where it
-// records one.
-function acQuietRet(
-  m: i32,
-  ft: i32,
-  names: string[],
-  tys: i32[],
-  lam: boolean,
-): i32 {
-  const qr = quietRunOpen()
-  const d0 = T.diags.length
-  const r = if lam { holeLamRetAt(m, ft, names, tys) } else { setMemberRetAt(m, ft) }
-  const typed = T.diags.length == d0
-  quietRunEnd(qr)
-  quietRunDrop(qr, RB_ALL, "arrow-compose")
-  return if typed { r } else { 0 - 1 }
-}
-
 // Lambda set `s`'s results at closed argument types `args` in instance `q`, whose binding types
 // what a body reads of its encloser; [] where one is not closed.
 function acLamRsAt(s: i32, args: i32[], q: i32): i32[] {
@@ -653,7 +642,7 @@ function acLamRsAt(s: i32, args: i32[], q: i32): i32[] {
   const ft = mkFuncTy(args, TY_VOID)
   const rs: i32[] = []
   for m in fnTagMembers(s) {
-    const r0 = acQuietRet(m, ft, acNames[q], acTys[q], true)
+    const r0 = memberRetQuiet(m, ft, acNames[q], acTys[q], true)
     const r = if r0 == HOLE_RET_VOID { TY_VOID } else { r0 }
     if r < 0 || !arrowKeyClosed(r, []) { return [] }
     rs.push(r)
@@ -894,7 +883,10 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
   // A `let` a closure writes is a cell every frame reads after the write, which no instance's join
   // follows: it is lost.
   for b, _j in acJoinedH {
-    if b >= 0 && b < P.nodes.length && nodeAt(b) is LetDecl && cwLetWrittenInClosure(b) {
+    if b >= 0
+      && b < P.nodes.length
+      && nodeAt(b) is LetDecl
+      && cwLetWrittenInClosure(b) {
       lostH[b] = true
     }
   }
@@ -1009,9 +1001,7 @@ function acEdgesAt(x: i32, d: i32, ek: i32[], eb: i32[], ev: i32[]) {
     wb = x
     wv = n.letInit
   }
-  if n is BinExpr
-    && n.binOp == "="
-    && nodeAt(parenPeelIx(n.binLeft)) is Ident {
+  if n is BinExpr && n.binOp == "=" && nodeAt(parenPeelIx(n.binLeft)) is Ident {
     wb = identDeclOf(parenPeelIx(n.binLeft))
     wv = n.binRight
   }
@@ -1047,10 +1037,7 @@ function acEdgesAt(x: i32, d: i32, ek: i32[], eb: i32[], ev: i32[]) {
           ev.push(parenPeelIx(fn0.fiValue))
         }
       }
-    } else if vn is Ident
-      && vt >= 0
-      && vt < T.tys.length
-      && tyAt(vt) is TyObj {
+    } else if vn is Ident && vt >= 0 && vt < T.tys.length && tyAt(vt) is TyObj {
       const vo = tyAt(vt)
       for nm in if vo is TyObj { vo.objFieldNames } else { [] } {
         const sl = acFieldSlot(wb, nm)
@@ -1113,7 +1100,9 @@ function acModEdges(root: i32, ek: i32[], eb: i32[], ev: i32[]) {
   let x = 0
   while x < P.nodes.length {
     const n = nodeAt(x)
-    if n is LetDecl || n is BinExpr || n is Call { acEdgesAt(x, 0 - 1, ek, eb, ev) }
+    if n is LetDecl || n is BinExpr || n is Call {
+      acEdgesAt(x, 0 - 1, ek, eb, ev)
+    }
     x = x + 1
   }
   acScanRoot = 0 - 1
@@ -1259,7 +1248,9 @@ function acKeyedRoot(x: i32, f: FuncDecl): boolean {
       if bn is Param {
         return stepped && i32ListHas(f.fnParams, b) && bn.parType < 0
       }
-      if !(bn is LetDecl) || bn.letKw != "const" || bn.letInit < 0 { return false }
+      if !(bn is LetDecl) || bn.letKw != "const" || bn.letInit < 0 {
+        return false
+      }
       c = parenPeelIx(bn.letInit)
     } else {
       return false
@@ -1385,7 +1376,9 @@ function acCallMembers(c: Call): i32[] {
   const out: i32[] = []
   for m in cs {
     if m < 0 { return [0 - 1] }
-    const st = fnTagSetOfTy(acRetSet(m, acQuietRet(m, ft, [], [], false), ft))
+    const st = fnTagSetOfTy(
+      acRetSet(m, memberRetQuiet(m, ft, [], [], false), ft),
+    )
     if st < 0 { return [0 - 1] }
     for x in fnTagMembers(st) {
       if !i32ListHas(out, x) { out.push(x) }
