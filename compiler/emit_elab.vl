@@ -568,7 +568,6 @@ import {
   mkMapTy,
   mkNullableTy,
   mkObjTy,
-  objFieldType,
   structNameOfTy,
   tyAt,
   tyElemOf,
@@ -583,7 +582,6 @@ import {
   tyMayHoldFn,
   tyMentionsErr,
   tyMentionsTyVarNamed,
-  tySame,
   tyToStructStr,
   tyValOf,
 } from "./check_types"
@@ -12713,26 +12711,56 @@ function elabParamRowRoot(x: i32, fn: FuncDecl, depth: i32): i32 {
   return -1
 }
 
-// Whether `ix` is part of the value of a join the checker keeps apart (`tpIfJoinAt`), through
-// the list elements, record fields and arm tails it is a value of: each instance records that
-// join's arms at their own types, so its parts keep the re-check's widths (L2 S5's join rule).
+// Whether `ix` lies within a value leaf of a join the checker keeps apart (`tpIfJoinAt`,
+// `valueTailLeaves`): each instance records that join's arms at their own types, so their parts
+// keep the re-check's widths until L2 S5's one join rule.
 function elabInKeptApartJoin(ix: i32): boolean {
+  const up: i32[] = []
+  let at = ix
+  while at >= 0 && at < cwIxParent.length && up.length < 64 {
+    up.push(at)
+    at = cwIxParent[at]
+  }
+  for j in up {
+    if tpIfJoinAt.has(j) {
+      for lf in valueTailLeaves(j) {
+        if i32ListHas(up, lf) { return true }
+      }
+    }
+  }
+  return false
+}
+
+// The call literal `ix` is an argument of, through the values it is a part of (elements, fields,
+// arm tails, spreads, `??` operands), or -1 where it is none's.
+function elabLitArgCall(ix: i32): i32 {
   let at = ix
   let n = 0
-  while at >= 0 && at < cwIxUp.length && n < 16 {
-    if tpIfJoinAt.has(at) { return true }
+  while at >= 0 && at < cwIxUp.length && n < 64 {
     const kd = cwIxUpKind[at]
-    if !(kd == CW_UP_ELEM
-        || kd == CW_UP_FIELD
-        || kd == CW_UP_OBJ
-        || kd == CW_UP_TAIL
-        || kd == CW_UP_ARM) {
-      return false
+    if kd == CW_UP_ARG { return cwIxUp[at] }
+    if kd == CW_UP_NONE
+      || kd == CW_UP_LETINIT
+      || kd == CW_UP_RET
+      || kd == CW_UP_CALLEE {
+      return -1
     }
     at = cwIxUp[at]
     n = n + 1
   }
-  return false
+  return -1
+}
+
+// Whether call `c` reaches, at key `k`, the instance of the declaration it names: a literal
+// argument's width is that callee's parameter's there. A call through a value (a set, a field, an
+// element) names none, and its literals keep the re-check's widths (D19249).
+function elabCallNamesReached(c: i32, k: i32): boolean {
+  const cn = nodeAt(c)
+  if !(cn is Call) { return false }
+  const cf = parenPeelIx(cn.callFn)
+  const cd = if cf >= 0 && nodeAt(cf) is Ident { identDeclOf(cf) } else { -1 }
+  if cd < 0 || !(nodeAt(cd) is FuncDecl) { return false }
+  return elabCallKeyAt(c, k) >= 0
 }
 
 // Node `ix`'s record at instance `k` where its template holds a literal's width (`HD_LITW`):
@@ -12741,6 +12769,8 @@ function elabInKeptApartJoin(ix: i32): boolean {
 function elabLitWidthBank(ix: i32, k: i32): i32 {
   const gen = elabTplTyOf(ix)
   if gen < 0 || !tyHoldsLitWidth(gen) || elabInKeptApartJoin(ix) { return -1 }
+  const c = elabLitArgCall(ix)
+  if c >= 0 && !elabCallNamesReached(c, k) { return -1 }
   const t = elabTplTyAtIn(ix, k)
   if t < 0 || !elabTyClosed(t) || tyHasTyVar(t) { return -1 }
   if nodeAt(ix) is NumLit && numLitDstTy(ix, t) < 0 { return -1 }
