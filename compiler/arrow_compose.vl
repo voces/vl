@@ -214,6 +214,8 @@ export function arrowComposeStateReset() {
   acDecl = []
   acEnc = []
   acNested = Map()
+  acInstKey = []
+  acSeedU = Map()
   acEd = []
   acEv = []
   acNames = []
@@ -232,6 +234,8 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   acDecl = []
   acEnc = []
   acNested = Map()
+  acInstKey = []
+  acSeedU = Map()
   acNames = []
   acTys = []
   acMemo = Map()
@@ -267,6 +271,7 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   acModBuild(rootIx)
   acWork.push(acDecl.length)
   acEnc.push(0 - 1)
+  acInstKey.push("#module")
   acDecl.push(0 - 1)
   acNames.push([])
   acTys.push([])
@@ -501,7 +506,8 @@ function acAdd(d: i32, rn: string[], out: i32[]) {
   acDecl.push(d)
   acNames.push(cn)
   acTys.push(ct)
-  arrowComposedInstNote(d, acKeyNoFs(d, cn, ct))
+  acInstKey.push(acKeyNoFs(d, cn, ct))
+  arrowComposedInstNote(d, acInstKey[acInstKey.length - 1])
   return acDecl.length - 1
 }
 
@@ -617,7 +623,11 @@ function acInstFacts(q: i32) {
         // A call an argument of which never yields a value never runs, so it has no fact.
         if holeArg {
           arrowComposedOpenNote(st)
-        } else if inLam && !closed || !runs {
+        } else if inLam && !closed {
+        } else if !runs {
+          // A call no argument of which yields a value never runs: it has no fact, and no
+          // dispatch is built for it, so the set stays a closure.
+          arrowComposedOpenNote(st)
         } else if rs.length > 0 && !rsOpen {
           arrowComposedFactNote(q, idCanon(x), st, rs)
           const kr = if f is FuncDecl { acCallerRooted(parenPeelIx(hn.callFn)) } else { 0 }
@@ -1031,33 +1041,10 @@ function acHeldSeed(q: i32, d: i32, ps: i32[], names: string[], tys: i32[]) {
       acLost[pcFind(acPc, p1)] = true
     }
   }
-  // To a fixpoint: members and lost roots only grow, so it ends.
-  let grew = true
-  while grew {
-    grew = false
-    let ei = 0
-    while ei < ed.length {
-      const r = pcFind(acPc, ed[ei])
-      if !(acLost[r] ?? false) {
-        const ms = acValueMembers(ev[ei])
-        if ms.length == 1 && ms[0] == 0 - 1 {
-          acLost[r] = true
-          grew = true
-        } else {
-          const cur = acHeld[r] ?? []
-          for m in ms {
-            if !i32ListHas(cur, m) {
-              cur.push(m)
-              grew = true
-            }
-          }
-          acHeld[r] = cur
-        }
-      }
-      ei = ei + 1
-    }
-  }
-  for r2, _v in acLost { acHeld.delete(r2) }
+  acFlow(ed, ev)
+  // A binding a parameter seeds holds, in an instance keyed alike but for its arguments' own
+  // sets, what it holds in every such instance: the elaboration's one key types it at that join.
+  if acSeedUnion(q, ps, ed, ev, nv, own) { acFlow(ed, ev) }
   // A parameter that is one value of a place holding two or more values is its seed.
   let i = 0
   while i < ed.length {
@@ -1232,6 +1219,105 @@ function acRootUnder(rr: i32, r: i32): boolean {
     c = acUpR[c] ?? (0 - 1)
   }
   return false
+}
+
+// Function values flow along the edges `ed`/`ev` into the join in hand, to a fixpoint: members
+// and lost roots only grow, so it ends. A lost root holds nothing.
+function acFlow(ed: i32[], ev: i32[]) {
+  let grew = true
+  while grew {
+    grew = false
+    let ei = 0
+    while ei < ed.length {
+      const r = pcFind(acPc, ed[ei])
+      if !(acLost[r] ?? false) {
+        const ms = acValueMembers(ev[ei])
+        if ms.length == 1 && ms[0] == 0 - 1 {
+          acLost[r] = true
+          grew = true
+        } else {
+          const cur = acHeld[r] ?? []
+          for m in ms {
+            if !i32ListHas(cur, m) {
+              cur.push(m)
+              grew = true
+            }
+          }
+          acHeld[r] = cur
+        }
+      }
+      ei = ei + 1
+    }
+  }
+  for r2, _v in acLost { acHeld.delete(r2) }
+  return 0
+}
+
+// Per instance key without its arguments' own sets and seeded binding, what the binding holds
+// over the instances keyed so; per instance, that key.
+let acSeedU: {[string]: i32[]} = Map()
+let acInstKey: string[] = []
+
+// Joins each binding a parameter of the instance in hand seeds (two or more values, one a
+// parameter's) into `acSeedU` and back: whether the join in hand gained members. An instance
+// keyed alike that ran before runs again where the join grew.
+function acSeedUnion(
+  q: i32,
+  ps: i32[],
+  ed: i32[],
+  ev: i32[],
+  nv: {[i32]: i32},
+  own: {[i32]: i32[]},
+): boolean {
+  if q < 0 || q >= acInstKey.length { return false }
+  let gained = false
+  let i = 0
+  while i < ed.length {
+    const v = ev[i]
+    const pd = if v >= 0 && v < P.nodes.length && nodeAt(v) is Ident { identDeclOf(v) } else { -1 }
+    const r = pcFind(acPc, ed[i])
+    const hs = own[pd] ?? []
+    if i32ListIndexOf(ps, pd) >= 0
+      && hs.length > 0
+      && !i32ListHas(hs, AC_CLO)
+      && (nv[r] ?? 0) >= 2
+      && !(acLost[r] ?? false) {
+      const gk = acInstKey[q] + "#" + i32ToStr(acSeedKey(ed[i]))
+      const u = acSeedU[gk] ?? []
+      let grewU = false
+      for m in acNoClo(acHeld[r] ?? []) {
+        if !i32ListHas(u, m) {
+          u.push(m)
+          grewU = true
+        }
+      }
+      acSeedU[gk] = u
+      const cur = acHeld[r] ?? []
+      for m in u {
+        if !i32ListHas(cur, m) {
+          cur.push(m)
+          gained = true
+        }
+      }
+      acHeld[r] = cur
+      if grewU { acRequeueKeyed(acInstKey[q], q) }
+    }
+    i = i + 1
+  }
+  return gained
+}
+
+// Runs again each instance keyed `k` that has run, other than `q0`.
+function acRequeueKeyed(k: string, q0: i32) {
+  let q = 0
+  while q < acInstKey.length {
+    if q != q0 && acInstKey[q] == k && (acDone[q] ?? false) {
+      acDone[q] = false
+      acWork.push(q)
+    }
+    q = q + 1
+  }
+  return 0
 }
 
 // The places a container value with no class moves into, in the join in hand.
@@ -1528,6 +1614,35 @@ function acContainerTy(t: i32): boolean {
   return c is TyObj || c is TyArray || c is TyMap
 }
 
+// Whether every function `t` holds at any slot depth carries a set, so a place seeded with `t`
+// holds every member a value of it may: a function slot with none names no member.
+function acSlotsNamed(t: i32, seen: i32[]): boolean {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return true }
+  if fnTagSetOfTy(t) >= 0 { return true }
+  seen.push(t)
+  const c = tyAt(t)
+  let ok = true
+  if c is TyFunc {
+    ok = false
+  } else if c is TyArray {
+    ok = acSlotsNamed(tyElemOf(c), seen)
+  } else if c is TyMap {
+    ok = acSlotsNamed(tyValOf(c), seen)
+  } else if c is TyNullable {
+    ok = acSlotsNamed(c.nInner, seen)
+  } else if c is TyObj {
+    for ft in c.objFieldTypes {
+      if ok && !acSlotsNamed(ft, seen) { ok = false }
+    }
+  } else if c is TyUnion {
+    for ut in c.uMembers {
+      if ok && !acSlotsNamed(ut, seen) { ok = false }
+    }
+  }
+  seen.pop()
+  return ok
+}
+
 // Whether call `c` is a built-in container constructor (`Map()`, `Set()`).
 function acFreshCtor(c: Call): boolean {
   const cf = parenPeelIx(c.callFn)
@@ -1751,7 +1866,7 @@ function acCallPlace(x: i32, c: Call): i32 {
   // instance's result carries every set of.
   if identFnDeclOf(parenPeelIx(c.callFn)) >= 0 {
     const rt = acElemOwner(x)
-    if acContainerTy(rt) && arrowKeyClosed(rt, []) {
+    if acContainerTy(rt) && arrowKeyClosed(rt, []) && acSlotsNamed(rt, []) {
       const rp = pcNewPlace(acPc)
       acSeedTy(rp, rt, [])
       acCallPl[x] = rp
