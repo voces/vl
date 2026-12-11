@@ -229,6 +229,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   decides the rest. A nested instance run again when a captured binding grows keeps the facts its
   first run noted. Both removed when a nested instance is keyed by its encloser's instance and
   reads that instance's join.
+- Legacy: a set handed to a parameter that the composed facts do not own is asked again as the
+  check's retry with no call facts (`compiler/check_fn_tag.vl:ftTry`), a co-decider no verifier
+  holds to facts, open sets included. It still decides a module `const` bound to a hole
+  function's hand-back (`const q = fw(lam)`), whose own type names no set for the composition to
+  carry the members it follows; removed by FNREP R3-2 once the composition carries them.
 - Legacy: the check-time tag decision decides storage for every held class
   (`compiler/check_fn_tag.vl:fnTagDecide`); removed by FNREP R2.
 - Legacy: the decision after the elaboration only adds
