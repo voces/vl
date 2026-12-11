@@ -66,8 +66,8 @@ lowered:
    walk saw. A creation's id leaf is read by a different walk, along clones rather than by root
    source: the node, then each source it copies (`nodeSrcOf`, a mono clone's lambda template),
    stopping at the first creation the decision walked. A declared function read where its class is
-   decided at a tag is that id, also where a maker's instance returns it, which legacy builds as a
-   closure (`compiler/ir_build.vl`'s identifier read).
+   decided at a tag is that id (`compiler/wasmEmit.vl:fnTagLeafEmitted`, through
+   `compiler/check_elab_cap.vl:fnTagLeafDecided`).
 
 A move between two places of one class is the identity by construction: no id-to-closure
 conversion, no per-position delivery arm. The conversions that remain are at a class
@@ -423,6 +423,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   classes decided before it, so one whose calls go through a Tag class decided later is held.
   Removed by FNREP R4-1b (rest): an entry that carries the frame its members capture in, and the
   loop's conversion.
+- Legacy: mono builds a maker's instances at its result before the decision (the `fnTagRet`
+  channel: `fnTagRetMark`, and `fnTagRetIsTagged`'s readers in `compiler/emit_mono.vl`,
+  `compiler/check_elab_cap.vl:elabMakerOpen` and `compiler/emit_classify.vl:fnReturnsClosure`), and
+  `compiler/wasmEmit.vl:fnTagLeafEmitted` withholds the id from a read such an instance returns
+  (`monoTokenReturnedFe`) unless the decision decided its class. Removed by FNREP R4-1b's channel
+  half, which removes that withholding with it.
 - The table's thunks are collected before any thunk body is built, so a converting thunk's
   members are taken from `compiler/ir_build.vl:thunkConvertedMembers`, which `buildThunk` decides
   from, not from the marks its lowering makes (`thunkMembersTaken`). A conversion thunk

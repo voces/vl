@@ -601,7 +601,6 @@ units that only direct calls reach, which the decision holds apart:
 | hold | what it keeps at today's storage |
 | --- | --- |
 | `held-result` | a unit a value of which is called through a closure (a creation's class, or a value call, that does not dispatch by tag, R4-1a) where the result is not converted at the closure's entry and back at the call (R4-1b): the unit carries the env, a member of its class captures, or the call is a `.map`/`.filter` loop's or unseen |
-| `held-result-maker` | a maker, whose instances `emit_mono` builds at its result before the decision |
 | `held-result-declined-caller` | a unit a declined (legacy-emitted) unit calls |
 | `held-result-return` (retired) | was: a unit returning anything but a name or a function literal. The header now reads the decision through `fnReturnsClosure` ([D18390](inventory/D18390.md)) |
 | `held-result-callee` (retired) | was: a unit with a direct call that is another call's callee. The one-member flip dispatch now drops its callee after the arm's value ([D18391](inventory/D18391.md)) |
@@ -815,7 +814,8 @@ decision decides at 0).
   This lifted every `held-result` class whose unit carries no env and whose members capture
   nothing, and deleted `held-result-call` (`resultsAgree`).
 - The maker half's hold is deleted: a declared function a maker's instance returns, read where its
-  class is decided at a tag, is that id in the IR. The `fnTagRet` channel below remains.
+  class is decided at a tag, is that id (`fnTagLeafEmitted` reads `fnTagLeafDecided`), and a module
+  cell takes a function name through `deliverAt`'s conversion. The `fnTagRet` channel below remains.
 - Deletes, the maker half: `held-result-maker`, the `fnTagRet` channel (`fnTagRetMark`, and
   `fnTagRetIsTagged`'s four readers: `emit_mono.vl` twice, `check_elab_cap.vl:elabMakerOpen`, and
   `emit_classify.vl:fnReturnsClosure` behind `fnrepResultTagged`).
