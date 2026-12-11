@@ -85,6 +85,10 @@ producer, because a type-fitting set beside it for effects would be a second pro
   where its class has another member and today's answer is open, not at all; and a call the callee
   producer reads as a direct call is not audited. Each opaque call is counted by the reason its
   class is opaque, and a reason that is a spelling the walk reads no move for is counted apart.
+  The last per-instance build keeps each read's instance and the instances each call reaches
+  (`placeSigReadMembers`, `placeSigCallInsts`); the instance frame's check compares, at each read of
+  a function value, `setOf` over the instances its key maps to with the body walk's record
+  (`$VL_INST_KEYS` `frame-held` rows, `compiler/inst_frame_keys.vl`), and reads nothing from it yet.
 - **Readers:** the check's set-call rows (`placeSigSetCallRows`); the type of a call's callee and
   of each container whose slot reaches it, the elaboration's callee rungs where an aliased write
   reaches that container, the set-call argument judge and the cross-module write judge
