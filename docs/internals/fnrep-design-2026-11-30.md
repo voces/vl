@@ -749,14 +749,21 @@ that PR's branch only.
 - Deletes: the handed no-fact retry in `check_fn_tag.vl`.
 - Acceptance: `d17881_identity_fn_body_capture_unann` runs with the retry gone.
 
-**R3-3. The late decision reads check-time call signatures.** **Now**, after R3-1.
+**R3-3a. The late decision's forwards come from the composed joins.** **Now**, after R3-1.
+- Mechanism: per composed instance, `arrow_compose.vl:acArgFwds` notes each parameter (of the
+  declaration or a function nested in it) whose value the join carries into a named callee's
+  argument; each mint pass seeds its forwards from them, and `elabMintHandedIn` takes each read
+  they follow as accounted for.
+- Deletes: `inst_join.vl:instValueLands`, `emit_elab.vl:elabLitFwdTargets`, `elabRecLitFwdTargets`.
+- Acceptance: the `hole-list-forwarded-*` cases; `null ?? [g, h]` handed on runs.
+
+**R3-3b. The late decision reads check-time call signatures.** After R3-3a.
 - Mechanism: the late decision takes a joined set's call signatures from place-sig's check-time
-  classes (`setOf`, whose call moves a result into the call's value) or R3-1's composed calls,
-  not from the syntactic forward record. No return edge is added to the elaboration's own
-  classes (`eplEdgeAt`).
-- Deletes: `inst_join.vl:instValueLands`, `emit_elab.vl:elabLitFwdTargets`,
-  `elabRecLitFwdTargets`, `inst_set_sigs.vl:instSetSigsAtArg`, `instClosureSetSigsCheck`.
-- Acceptance: D19027; `[g, (v) => v]`, a lambda element beside a held closure.
+  classes (`setOf`, whose call moves a result into the call's value) or R3-1's composed calls, and
+  reads a leaf for a member made in an instance body. No return edge is added to the elaboration's
+  own classes (`eplEdgeAt`).
+- Deletes: `inst_set_sigs.vl:instSetSigsAtArg`, `instClosureSetSigsCheck`.
+- Acceptance: D19027's carrier-walk set; `[g, (v) => v]`, a lambda element beside a held closure.
 
 **R3-4. Composed facts cover every late tag.** After R3-1 and INST I3.
 - Mechanism: the composition joins a written container slot (`xs[0] = b`, `xs[i] = b`,
