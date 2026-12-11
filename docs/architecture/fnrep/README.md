@@ -250,7 +250,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   held for every reader, its storage, entries and containers' types alike.
 - A class with any place in a map value or captured cell is held. A list element place is a
   container slot like a record's field; one with no list node to re-type (a rep-keyed place) is
-  held, and so is a list another container's slot holds (`held-record-nested`).
+  held, and so is a list another container's slot holds (`held-record-nested`). A class whose
+  lists hold the element at two types (a list delivered at another list type, a converting copy
+  the IR has no element converter for) is held (`held-list-convert`).
 - An annotation's rows are minted once, before the decision; a re-type of the annotation does not
   mint them again; removed by FNREP R2.
 - A class with a generic instance's parameter not of one function type (a record-typed or bundle
