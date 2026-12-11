@@ -65,6 +65,7 @@ import {
   arrowComposedMultiNote,
   arrowComposedMultiParNote,
   arrowComposedOpenNote,
+  arrowComposedParamSetNote,
   arrowComposedPerCallerNote,
   arrowComposedReset,
   arrowComposedRsOf,
@@ -167,6 +168,7 @@ let acRowsIn: {[i32]: i32[]} = Map()
 
 // The member a closure at a closed signature stands as in a join.
 const AC_CLO = 0 - 2
+const AC_SEED_U = true
 
 // The bound on composed instances, as the elaboration bounds its keys.
 const AC_MAX = 20000
@@ -465,6 +467,7 @@ function acEnqueue(
     const as0 = fnTagSetOfTy(acHeldTyOf(a, acSubst(nodeTyIxOf(a), names, tys)))
     const ak = i32ToStr(q) + "|" + i32ToStr(i)
     const cur = acArgSets[ak] ?? []
+    if as0 >= 0 { arrowComposedParamSetNote(as0) }
     if as0 >= 0 && !i32ListHas(cur, as0) {
       cur.push(as0)
       acArgSets[ak] = cur
@@ -1055,7 +1058,7 @@ function acHeldSeed(q: i32, d: i32, ps: i32[], names: string[], tys: i32[]) {
   acFlow(ed, ev)
   // A binding a parameter seeds holds, in an instance keyed alike but for its arguments' own
   // sets, what it holds in every such instance: the elaboration's one key types it at that join.
-  if acSeedUnion(q, ps, ed, ev, nv, own) { acFlow(ed, ev) }
+  if AC_SEED_U && acSeedUnion(q, ps, ed, ev, nv, own) { acFlow(ed, ev) }
   // A parameter that is one value of a place holding two or more values is its seed.
   let i = 0
   while i < ed.length {
@@ -1283,7 +1286,7 @@ function acSeedUnion(
   nv: {[i32]: i32},
   own: {[i32]: i32[]},
 ): boolean {
-  if q < 0 || q >= acInstKey.length { return false }
+  if q < 0 || q >= acInstKey.length || acInstKey[q] == "" { return false }
   let gained = false
   let i = 0
   while i < ed.length {
@@ -1291,11 +1294,13 @@ function acSeedUnion(
     const pd = if v >= 0 && v < P.nodes.length && nodeAt(v) is Ident { identDeclOf(v) } else { -1 }
     const r = pcFind(acPc, ed[i])
     const hs = own[pd] ?? []
+    const ms0 = acNoClo(acHeld[r] ?? [])
     if i32ListIndexOf(ps, pd) >= 0
       && hs.length > 0
       && !i32ListHas(hs, AC_CLO)
       && (nv[r] ?? 0) >= 2
-      && !(acLost[r] ?? false) {
+      && !(acLost[r] ?? false)
+      && fnTagSetOfMembers(arrowSortedIds(ms0)) != fnTagSetOfMembers(arrowSortedIds(hs)) {
       const gk = acInstKey[q] + "#" + i32ToStr(acSeedKey(ed[i]))
       const u = acSeedU[gk] ?? []
       let grewU = false
@@ -2319,6 +2324,22 @@ function acInLambda(x: i32): boolean {
 
 // Whether each instance call the elaboration noted through a set the check decided from the
 // composed facts meets a composed fact at its instance key, call and set, at the same results.
+let acVerifyWhy = ""
+// Every mint row and composed fact, spelled (a probe).
+export function acMintDump(): string {
+  let o = " MINT:"
+  for r in mintFactRows() {
+    const sc = mintFactScopeOf(r)
+    const inLam = acInLambda(mintFactCallOf(r))
+    o = o + " [" + (if inLam { "lam " } else { "" }) + acKeyNoFs(mintScopeFnOf(sc), mintScopeNamesOf(sc), mintScopeTysOf(sc)) + "#" + acNodeCanon(mintFactCallOf(r), mintScopeFnOf(sc)) + "#" + i32ToStr(mintFactSetOf(r)) + " rs=" + acRsKey(mintFactRsOf(r)) + "]"
+  }
+  o = o + " FACTS:"
+  for k in arrowComposedFacts() {
+    o = o + " [" + arrowComposedKeyOf(k) + "#" + acNodeCanon(arrowComposedCallOf(k), arrowComposedFnOf(k)) + "#" + i32ToStr(arrowComposedSetOf(k)) + " rs=" + acRsKey(arrowComposedRsOf(k)) + "]"
+  }
+  return o
+}
+export function acVerifyWhyGet(): string { return acVerifyWhy }
 export function arrowComposeVerify(): boolean {
   if ftComposeDecided.length == 0 { return true }
   const have: {[string]: i32} = Map()
@@ -2350,6 +2371,7 @@ export function arrowComposeVerify(): boolean {
         + "#"
         + acRsKey(mintFactRsOf(r))]
         ?? false) {
+      acVerifyWhy = "LAM call " + i32ToStr(mintFactCallOf(r)) + " set " + i32ToStr(s) + " rs=" + acRsKey(mintFactRsOf(r))
       return false
     }
     if !inLam && i32ListHas(ftComposeDecided, s) {
@@ -2366,6 +2388,8 @@ export function arrowComposeVerify(): boolean {
         + i32ToStr(s)]
         ?? -1
       if k < 0 || !i32ListEq(arrowComposedRsOf(k), mintFactRsOf(r)) {
+        acVerifyWhy = "WANT " + key + "#" + acNodeCanon(mintFactCallOf(r), mintScopeFnOf(sc)) + "#" + i32ToStr(s) + " rs=" + acRsKey(mintFactRsOf(r)) + " k=" + i32ToStr(k) + " HAVE:"
+        for hk, hv in have { acVerifyWhy = acVerifyWhy + " [" + hk + " rs=" + acRsKey(arrowComposedRsOf(hv)) + "]" }
         return false
       }
     }

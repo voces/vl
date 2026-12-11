@@ -227,6 +227,7 @@ import {
   arrowComposedInScope,
   arrowComposedMapSlot,
   arrowComposedOpenSets,
+  arrowComposedParamSets,
   arrowComposedMultiPar,
   arrowComposedMultiSig,
   arrowComposedPerCaller,
@@ -466,11 +467,13 @@ export function fnTagDecide(rootIx: i32) {
   ftLeafTys = Map()
   ftShapeBuilt = false
   ftProbe = false
+  ftProbeChk = false
   if P.nodes.length < 20000 {
     let i9 = 0
     while i9 < P.nodes.length {
       const n9 = nodeAt(i9)
       if n9 is FuncDecl && n9.fnName == "PROBE_ON" { ftProbe = true }
+      if n9 is FuncDecl && n9.fnName == "PROBE_CHK" { ftProbeChk = true }
       i9 = i9 + 1
     }
   }
@@ -533,7 +536,7 @@ export function fnTagDecide(rootIx: i32) {
           const mn9 = nodeAt(m9)
           msg = msg + " " + (if mn9 is FuncDecl { mn9.fnName } else { "?" }) + "@" + i32ToStr(m9)
         }
-        tErr(msg, rootIx)
+        if ftProbeChk { tErr(msg, rootIx) }
       }
     }
     if !ftLate {
@@ -933,16 +936,18 @@ function ftTryComposed(rootIx: i32, s: i32, calls: i32[]) {
   return 0
 }
 
-// The program's one-member set of `d`, or -1.
-function ftSingletonOf(d: i32): i32 {
-  for s in fnTagSetIds() {
-    const ms = fnTagMembers(s)
-    if ms.length == 1 && ms[0] == d { return s }
+// A set holding member `d` that an argument hands a composed instance's parameter, within `s`, or
+// -1: `d` reaches `s` through that parameter, so its leaf is in that set's plan.
+function ftSeedHeldWith(s: i32, d: i32): i32 {
+  for h in arrowComposedParamSets() {
+    if h != s && i32ListHas(fnTagMembers(h), d) && fnTagMembersWithin(h, s) { return h }
   }
   return -1
 }
 
 let ftProbe = false
+let ftProbeChk = false
+export function fnTagProbeOn(): boolean { return ftProbe }
 let ftNoAt: i32[] = []
 function ftNo(l: i32): boolean {
   ftNoAt.push(l)
@@ -958,7 +963,7 @@ function ftTryComposedWith(rootIx: i32, s: i32, calls: i32[]) {
   ftTryWith(rootIx, s, calls, arrowComposedFacts())
   ftUseCompose = false
   ftUseArrow = false
-  if ftProbe {
+  if ftProbeChk {
     let m9 = "PROBE composed try " + i32ToStr(s) + (if fnTagSetIsTagged(s) { " TAGGED" } else { " refused" })
     for l9 in ftNoAt { m9 = m9 + " L" + i32ToStr(l9) }
     tErr(m9, rootIx)
@@ -2091,8 +2096,8 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
       && fnTagMembers(s).length >= 2
       && (ftWithinInstancedFn(d) || ftUseCompose)
     const own0 = if t < 0 && inJoin { fnTagSetOfTy(nodeTyOf(d)) } else { -1 }
-    const own = if own0 < 0 && t < 0 && inJoin && ftUseCompose { ftSingletonOf(d) } else { own0 }
-    if t < 0 && ftProbe { tErr("PROBE noleaf d=" + i32ToStr(d) + " own=" + i32ToStr(own) + " ty=" + tyToStr(nodeTyOf(d)), d) }
+    const own = if own0 < 0 && t < 0 && inJoin && ftUseCompose { ftSeedHeldWith(s, d) } else { own0 }
+    if t < 0 && ftProbeChk { tErr("PROBE noleaf d=" + i32ToStr(d) + " own=" + i32ToStr(own) + " ty=" + tyToStr(nodeTyOf(d)), d) }
     if own >= 0
       && own != s
       && fnTagMembersWithin(own, s)
@@ -3940,11 +3945,11 @@ function ftNodeOk(
         || !i32ListHas(ds, x)
         || !ftLambdaIdOk(x)
       ) {
-        if ftProbe { tErr("PROBE lam " + i32ToStr(x) + " lateOk=" + (if lateOk { "1" } else { "0" }) + " plain=" + (if ftUseArrow && ftLamPlainAt(x, p) { "1" } else { "0" }) + " beside=" + (if ftDeclaredBeside(ds) { "1" } else { "0" }) + " written=" + (if ftWrittenAt(x, p) { "1" } else { "0" }) + " inDs=" + (if i32ListHas(ds, x) { "1" } else { "0" }) + " idOk=" + (if ftLambdaIdOk(x) { "1" } else { "0" }), x) }
+        if ftProbeChk { tErr("PROBE lam " + i32ToStr(x) + " lateOk=" + (if lateOk { "1" } else { "0" }) + " plain=" + (if ftUseArrow && ftLamPlainAt(x, p) { "1" } else { "0" }) + " beside=" + (if ftDeclaredBeside(ds) { "1" } else { "0" }) + " written=" + (if ftWrittenAt(x, p) { "1" } else { "0" }) + " inDs=" + (if i32ListHas(ds, x) { "1" } else { "0" }) + " idOk=" + (if ftLambdaIdOk(x) { "1" } else { "0" }), x) }
         return false
       }
       if !ftInstLamIdOk(x, p) {
-        if ftProbe { tErr("PROBE lam instLamIdOk fails", x) }
+        if ftProbeChk { tErr("PROBE lam instLamIdOk fails", x) }
         return false
       }
       if !i32ListHas(leaves, x) {
@@ -4781,10 +4786,26 @@ function ftInstLamIdOk(x: i32, p: i32): boolean {
   if !ftWithinInstancedFn(x) || ftInstLeafOk(x, p) { return true }
   const own = fnTagSetOfTy(nodeTyOf(x))
   if !(ftLate || ftUseCompose) || own < 0 || ftLamNamesEnclTyParam(x) { return false }
+  if !ftLate && ftEnclReturnsSet(x, own) { return false }
   for w in ftAssume {
     if w != own && fnTagMembers(w).length >= 2 && fnTagMembersWithin(own, w) {
       return true
     }
+  }
+  return false
+}
+
+// Whether the function declaring lambda `x` returns a value holding its set `own`: the value
+// leaves the instance whose calls the check's arms are built in.
+function ftEnclReturnsSet(x: i32, own: i32): boolean {
+  const e = fnDeclParent[x] ?? -1
+  const en = if e >= 0 && e < P.nodes.length { nodeAt(e) } else { null }
+  if !(en is FuncDecl) || en.fnBody < 0 { return false }
+  const vs: i32[] = []
+  collectRetValues(en.fnBody, vs)
+  for v in vs {
+    const vs0 = fnTagSetOfTy(nodeTyOf(v))
+    if vs0 >= 0 && fnTagMembersWithin(own, vs0) { return true }
   }
   return false
 }
