@@ -1,3 +1,5 @@
+import { fnrepWalked, fnrepWalkedReset } from "./fnrep_state"
+import { monoLamTplReset, monoLamTplStep } from "./emit_lam_tpl"
 import {
   UM_ELAB_CALL_DECL,
   UM_FN_LET_READ_TY,
@@ -5872,13 +5874,29 @@ export function fnTagTaggedSets(): i32[] {
 }
 
 // The member whose id leaf node `ix` emits, or -1.
-export function fnTagLeafId(ix: i32): i32 {
-  return fnTagLeaf[ix] ?? (fnTagLeaf[nodeSrcOf(ix)] ?? -1)
-}
+export function fnTagLeafId(ix: i32): i32 { return leafAtSource(fnTagLeaf, ix) }
 
 // The tagged set whose id leaf node `ix` emits, or -1.
 export function fnTagLeafSetOf(ix: i32): i32 {
-  return fnTagLeafSet[ix] ?? (fnTagLeafSet[nodeSrcOf(ix)] ?? -1)
+  return leafAtSource(fnTagLeafSet, ix)
+}
+
+// Table `m` at node `ix`, else at the first source it copies (a node copy's source, or the lambda
+// template a mono clone copies), stopping at a creation the decision walked: that node's
+// entry, or its absence, is its own class's, never another instance's.
+function leafAtSource(m: {[i32]: i32}, ix: i32): i32 {
+  let x = ix
+  let n = 0
+  while x >= 0 && n < 64 {
+    const own = m[x] ?? -1
+    if own >= 0 { return own }
+    if fnrepWalked(x) { return -1 }
+    const v = m[nodeSrcOf(x)] ?? -1
+    if v >= 0 { return v }
+    x = monoLamTplStep(x)
+    n = n + 1
+  }
+  return -1
 }
 
 // A function type carrying set `s` itself, not a list of it; -1 when no type does.
@@ -6029,17 +6047,19 @@ export let fnTagFnrepMarked: i32[] = []
 
 // Sets set `s`'s tag fact to `st` and returns the one it replaced, so a second call undoes the
 // first: `st[0]` is 1 for tagged, then each leaf of `leaves` takes its member and set from
-// `st[1 + 2k]` and `st[2 + 2k]`, -2 for none. A malformed `st` changes nothing and returns [].
+// `st[1 + 2k]` and `st[2 + 2k]`, -2 for none. With no set (`s` -1) only the leaves change. A
+// malformed `st` changes nothing and returns [].
 export function fnTagMarkSwap(s: i32, leaves: i32[], st: i32[]): i32[] {
-  if s < 0 || st.length != 1 + 2 * leaves.length { return [] }
-  const was: i32[] = [if fnTagged[s] ?? false { 1 } else { 0 }]
+  if st.length != 1 + 2 * leaves.length { return [] }
+  const was: i32[] = [if s >= 0 && (fnTagged[s] ?? false) { 1 } else { 0 }]
   for x in leaves {
     was.push(fnTagLeaf[x] ?? -2)
     was.push(fnTagLeafSet[x] ?? -2)
   }
-  if st[0] == 1 { fnTagged[s] = true } else { fnTagged.delete(s) }
-  if st[0] == 1 && was[0] == 0 { fnTagFnrepMarked.push(s) }
-  if st[0] == 0 {
+  if s >= 0 && st[0] == 1 { fnTagged[s] = true }
+  else if s >= 0 { fnTagged.delete(s) }
+  if s >= 0 && st[0] == 1 && was[0] == 0 { fnTagFnrepMarked.push(s) }
+  if s >= 0 && st[0] == 0 {
     const kept: i32[] = []
     for m in fnTagFnrepMarked {
       if m != s { kept.push(m) }
@@ -6094,13 +6114,6 @@ export function fnTagLeafJoin(ix: i32, d: i32, t: i32): boolean {
   fnTagLeaf[ix] = d
   fnTagLeafSet[ix] = s
   return true
-}
-
-// Gives `copy`, a lifted instance of the lambda at `orig`, the id leaf `orig` emits.
-export function fnTagLeafCarry(copy: i32, orig: i32) {
-  const id = fnTagLeafId(orig)
-  if id >= 0 && copy >= 0 { fnTagLeaf[copy] = id }
-  return 0
 }
 
 // Records that function declaration `d` returns a value of a tagged set.
@@ -6203,6 +6216,8 @@ export function elabRestampedAt(x: i32): boolean {
 
 // Clears every per-program elaboration table; a compile's rounds each start from none.
 export function elabCapReset() {
+  monoLamTplReset()
+  fnrepWalkedReset()
   ckPassReset()
   elabCapOn = false
   elabRestamped = Map()

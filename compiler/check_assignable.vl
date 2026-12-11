@@ -1,5 +1,6 @@
 import { inferCycleOthers, inferCycleShared } from "./check_infer_groups"
 import { tplInstHomeOf } from "./check_overload"
+import { holeLinkClosure } from "./check_hole_links"
 import {
   explainMemberArg,
   explainMismatch,
@@ -276,6 +277,7 @@ import {
   curFnDeclIx,
   inferQuiet,
   njFnStack,
+  quietDepth,
   quietEnter,
   quietLeave,
   tpEnvNames,
@@ -365,8 +367,10 @@ import {
   genericBodyClosed,
 } from "./check_generic_args"
 import {
+  HD_ELEM,
   HD_PARAM,
   hdBase,
+  hdKind,
   hdKindIs,
   hdRowOf,
   holeArgOwnTy,
@@ -604,7 +608,6 @@ import {
   TY_I64,
   TY_NEVER,
   TY_NULL,
-  TY_OPEN,
   TY_VOID,
   TyArray,
   TyErr,
@@ -620,7 +623,6 @@ import {
   declKeyOf,
   mkArrayTy,
   mkFuncTy,
-  mkMapTy,
   mkNullableTy,
   mkObjTy,
   nestParentOf,
@@ -635,6 +637,7 @@ import {
   tyAt,
   tyBearsNull,
   tyChildrenOf,
+  tyCopyRowSharing,
   tyElemOf,
   tyElemOpen,
   tyEq,
@@ -1667,6 +1670,8 @@ export function checkAssignableStateReset() {
   instCopyOpenCall = []
   instCopyOpenName = []
   instCopyOpenTy = []
+  instAllocSolveDepth = -1
+  instAllocSolveOwn = Map()
   adoptDisagree = Map()
   adoptForwarded = Map()
   adoptPendOn = []
@@ -1803,10 +1808,12 @@ export function instAllocSolvedAt(
   const cT: i32[] = []
   // The copies are minted here, so a pin of one invalidates no emit memo.
   tyFreshBegin()
+  const mT: i32[] = []
   let i = 0
   while i < a.names.length {
     if strListIndexOf(bN, a.names[i]) < 0 {
-      const c = instFreshCopy(a.tys[i])
+      const c = instFreshCopyIn(a.tys[i], mT, cT)
+      mT.push(a.tys[i])
       instFreshCopies.set(c, true)
       bN.push(a.names[i])
       bT.push(c)
@@ -1826,15 +1833,30 @@ export function instAllocSolvedAt(
   at.kinds = (1 << SS_ARG) | (1 << SS_LET) | (1 << SS_BM) | (1 << SS_ADOPT)
   const ep = tyHoleJournalBegin()
   const q = quietEnter()
+  const was = instAllocSolveDepth
+  const wasOwn = instAllocSolveOwn
+  instAllocSolveDepth = quietDepth
+  instAllocSolveOwn = Map()
+  for c in cT { instAllocSolveOwn.set(c, true) }
+  // The frame's own constraints only: an owner-less row is the program's, re-recorded at a call
+  // under that call's bindings, not this key's.
+  const sctx = substCtxStrict(substCtxNow(), true)
+  const sWas = substCtxEnter(sctx)
   ifaceSolveDepth = ifaceSolveDepth + 1
   ifaceSolveSteps(at, SS_BIN, SS_UFCS)
   ifaceSolveDepth = ifaceSolveDepth - 1
+  substCtxLeave(sWas, sctx)
+  instAllocSolveDepth = was
+  instAllocSolveOwn = wasOwn
   quietLeave(q)
   tyFreshEnd()
   if tyHoleJournalEnd(ep) { return 0 }
   i = 0
   while i < cN.length {
-    if !instCopyUnpinned(cT[i]) && !tyHasHole(cT[i]) {
+    if !instCopyUnpinned(cT[i])
+      && !tyHasHole(cT[i])
+      && !tyHasTyVar(cT[i])
+      && !adoptDisagree.has(cT[i]) {
       outN.push(cN[i])
       outT.push(cT[i])
     }
@@ -1973,15 +1995,30 @@ function instCopyUnpinned(c: i32): boolean {
   return t is TyArray && instSlotPerKey(tyElemOf(t))
 }
 
+// The quiet depth `instAllocSolvedAt`'s solve runs at (-1 none), and the copies it minted: the
+// only ones it pins, and only at that depth, not in a probe nested in it.
+let instAllocSolveDepth = -1
+let instAllocSolveOwn: Map<i32, boolean> = Map()
+
+// Whether copy `t` may be pinned now: a fresh call copy, or, in a quiet solve, one it minted.
+function instCopyPinnable(t: i32): boolean {
+  if inferQuiet {
+    return instAllocSolveDepth == quietDepth && instAllocSolveOwn.has(t)
+  }
+  return instFreshCopies.has(t)
+}
+
 // Pins the call copies `lg` holds (`instAllocBound`) from closed destination `lw` a body delivery
 // or join hands it to, by the template's own line-up (`constrainEmpty`): that is the allocation's
-// type here. Only a source whose every open slot is a fresh copy is lined up, and a pre-pass pins none.
+// type here. Only a source whose every open slot is a fresh copy, and that the destination does not
+// hold, is lined up; a pre-pass pins none but `instAllocSolvedAt`'s own copies.
 function instAllocPinFrom(lg: i32, lw: i32) {
-  if inferQuiet
+  if inferQuiet && instAllocSolveDepth != quietDepth
     || lw < 0
     || lw >= T.tys.length
     || tyHasHole(lw)
     || tyReachesEmptyHole(lw)
+    || tyHoldsIx(lw, lg)
     || instCopiesOnlyOpen(lg, []) != 1 {
     return 0
   }
@@ -2011,7 +2048,7 @@ function instCopiesInto(t: i32, out: Map<i32, boolean>, seen: i32[]) {
 function instCopiesOnlyOpen(t: i32, seen: i32[]): i32 {
   if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return 0 }
   seen.push(t)
-  if instFreshCopies.has(t) { return 1 }
+  if instCopyPinnable(t) { return 1 }
   const r = tyAt(t)
   const ch: i32[] = []
   if r is TyArray {
@@ -2089,6 +2126,8 @@ function instFreshOf(fn: i32, ix: i32): InstFresh {
   // solves.
   const had = instFreshByCall.get(ck)
   const m: InstFresh = { names: [], tys: [] }
+  const mT: i32[] = []
+  const mC: i32[] = []
   let i = 0
   while i < a.names.length {
     m.names.push(a.names[i])
@@ -2101,10 +2140,12 @@ function instFreshOf(fn: i32, ix: i32): InstFresh {
       if j >= 0 { c = had.tys[j] }
     }
     if c < 0 {
-      c = instFreshCopy(a.tys[i])
+      c = instFreshCopyIn(a.tys[i], mT, mC)
       instFreshCopies.set(c, true)
       if !elabCapLive() { instCopySiteNote(c, ix, a.names[i]) }
     }
+    mT.push(a.tys[i])
+    mC.push(c)
     m.tys.push(c)
     if elabCapLive() { instRunCopyNote(instCopyName(ix, a.names[i]), c) }
     i = i + 1
@@ -2455,10 +2496,21 @@ function instOpenEmptyCtor(ix: i32, t: i32): boolean {
 }
 
 // A fresh open copy of the container type `t` one of `instAllocsOf`'s allocations has.
-function instFreshCopy(t: i32): i32 {
-  const tt = tyAt(t)
-  if tt is TyMap { return mkMapTy(TY_OPEN, TY_OPEN, tt.mSet) }
-  return mkArrayTy(TY_OPEN)
+function instFreshCopy(t: i32): i32 { return instFreshCopyIn(t, [], []) }
+
+// `instFreshCopy` of template `t` in a batch whose templates `tpls` already have copies `cps`: a
+// template a hole link joins to one of them shares its slots, as the template rows do.
+function instFreshCopyIn(t: i32, tpls: i32[], cps: i32[]): i32 {
+  let share = -1
+  if tpls.length > 0 {
+    const linked = holeLinkClosure(t)
+    let j = 0
+    while share < 0 && j < tpls.length {
+      if i32ListHas(linked, tpls[j]) { share = cps[j] }
+      j = j + 1
+    }
+  }
+  return tyCopyRowSharing(t, share)
 }
 
 function ifaceSolveSteps(at: SolveAt, from: i32, to: i32) {
@@ -3690,7 +3742,7 @@ function nomSlotAccepts(srcExpr: i32, srcTy: i32, dstTy: i32) {
 // Asking the plain predicate where the arm asks the expression invents a false reject — the
 // float-literal-into-f32 rule lives at the expression seam (D551).
 export function bmArgPred(form: i32, got: i32, want: i32, argIx: i32) {
-  if form == BM_PUSH || form == BM_SETVAL || form == BM_KEYMUST {
+  if bmFormDelivers(form) && form != BM_SETKEY && form != BM_ADDKEY {
     return assignableExpr(argIx, got, want)
   }
   if form == BM_SETKEY || form == BM_ADDKEY {
@@ -3700,6 +3752,16 @@ export function bmArgPred(form: i32, got: i32, want: i32, argIx: i32) {
     return nomSlotAccepts(argIx, got, want)
   }
   return assignable(got, want)
+}
+
+// Whether built-in method argument form `form` delivers its argument to its parameter, as a
+// binding does (its literals adopt there), rather than only comparing types.
+export function bmFormDelivers(form: i32): boolean {
+  return form == BM_PUSH
+    || form == BM_SETVAL
+    || form == BM_KEYMUST
+    || form == BM_SETKEY
+    || form == BM_ADDKEY
 }
 
 // `argCstrFits` for demand `ci` at a pin that knows its argument nodes: a hole callee's scalar
@@ -5285,6 +5347,12 @@ export function bmRule(
     const bg = substTyDeep(row.on, bNames, bTys)
     const bw = substTyDeep(row.a, bNames, bTys)
     instAllocPinFrom(bg, bw)
+    // A write into an element derived from a receiver (`HD_ELEM`) also pins the receiver's copy,
+    // from a list of the value: the derivation, not the method, names the receiver's shape.
+    const er = hdRowOf(row.a)
+    if er >= 0 && hdKind[er] == HD_ELEM && !tyHasHole(bg) {
+      instAllocPinFrom(substTyDeep(hdBase[er], bNames, bTys), mkArrayTy(bg))
+    }
     let bc = row.b
     if bc >= 0 { bc = substTyDeep(bc, bNames, bTys) }
     // Re-records only when the callee is named — an unnamed call cannot reassign

@@ -34,7 +34,9 @@ define an instance.
   open is a new value per call, so each call solves it apart: the call's vector binds it as an
   entry `$al.<node>` to a copy only that call's deliveries pin
   (`compiler/check_assignable.vl:instAllocBound`), and substitution reads the entry where the
-  template's type is that allocation's, as it reads a type variable's binding. A call an instance
+  template's type is that allocation's, as it reads a type variable's binding. A call's copies keep
+  the template's slot sharing: allocations whose slots a hole link joins (two `[]` in one literal)
+  share one slot in their copies (`instFreshCopyIn`), so one delivery pins both. A call an instance
   makes gets its own copy, and the call's type is built at it, in every frame; a call with a row
   takes its type from the row's vector, not from a re-walk of the body at its parameters. The row binds every entry: a copy its call leaves with an unpinned slot
   is an allocation of the frame holding the call (`$al.<call>.<node>`), so the frame's key carries
@@ -85,7 +87,9 @@ define an instance.
   frame holding it (its own container node, or the call or read its copy is minted at), never from
   when the frame's list was named: an un-annotated function's, whose keys carry allocation
   entries, and not a container held in a call's argument through literals, fields and
-  parentheses, which that delivery types: one decision
+  parentheses, which that delivery types, unless the delivery's destination derives from a
+  parameter hole of the container's frame or one enclosing it, which only that frame's key types
+  (a call through a hole value): one decision
   (`compiler/check_relate_core.vl:instDeliveryHeld`) that both the frame's list (`instAllocsOf`)
   and the entry's name (`instAllocSiteOf`) read, so a container a bound or returned literal holds
   is the frame's. A re-check at a key reads the key's binding of a call's or
@@ -105,7 +109,17 @@ define an instance.
   row, allocation entries included, whichever row keys it. A key minted with no call row and off
   the frame's chain (a function read as a value, then called through a record field or a
   forwarder) solves each entry its bindings lack at those bindings, as a call solves its copies
-  (`compiler/inst_built_row.vl:instKeyAllocs`). A template type holding an allocation is no
+  (`compiler/inst_built_row.vl:instKeyAllocs`); a binding open only inside a function type (a
+  function value's open signature) is no open binding there. That solve pins only the copies it
+  minted, at its own quiet level. A container node the key or its chain allocates is read at that
+  entry's copy, in the frame's unit check and by every reader (`elabTplTyAtIn`), so a call's argument
+  is the key's copy, not the literal's default. A call's allocation copy no write closed (still
+  open, or closed by the unbound default) is a key's entry only where the key's own solve has no
+  answer for that allocation, decided at the key's intake (`instKeyAllocs`). A
+  literal holding such a container is read at each
+  instance's type through it; where instances that share the literal close it at different list
+  kinds, no frameless row is built, and each instance's row is minted and read by its own type
+  (`compiler/inst_lit_rows.vl:arrLitInstRowsSplit`). A template type holding an allocation is no
   instance's answer, as one holding a type variable is not (`tplTyAnswers`): it is read at the key.
 - **An instance's calls are keyed by their own check at the key.** A call's row at key `k` is
   the call check's at `k`, with every read of a binding on `k`'s chain answered at its declaring
@@ -297,7 +311,9 @@ diagnostics, reported under the gate its re-check's are.
     variable, per entry and slot; `instAllocSiteOf` names the entry and frame from the node.
   - `compiler/check_relate_core.vl:instDeliveryHeld`: the one decision that a container held in a
     call's argument is typed by its delivery; `instAllocsOf` and `instAllocSiteOf` read it (a bare
-    argument: `instArgBare`, gap below).
+    argument: `instArgBare`, gap below). Its one exception, a delivery at a parameter hole of the
+    container's frame chain, is marked where a call through a hole value seeds its argument
+    (`instDeliveryToHoleNote`, `compiler/check_calls.vl:checkCallNodeGo`).
   - `compiler/check_calls.vl:settleHeldPins`: a call that holds a per-binding list for its type
     parameter binds that parameter to the list's slot variable, which each key answers.
   - `compiler/inst_frame_keys.vl:instFrameCheck`: the one writer of an instance's call rows
@@ -318,7 +334,24 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/inst_built_row.vl:instKeyAllocs` at `compiler/emit_elab.vl:elabEnqueueAt`: each
     entry a minted key's bindings lack, solved at its bindings
     (`compiler/check_assignable.vl:instAllocSolvedAt`): a copy pinned by the replay of the
-    declaration's constraints there, bound only when the replay wrote no older type.
+    declaration's own constraints there (strict ownership: a row the program re-recorded at a call
+    is that call's), bound only when the replay wrote no older type, the copy holds no type
+    variable, and no two of its line-ups disagree (`adoptDisagree`); a
+    binding open only inside a function type is solved, but a copy still holding a type variable
+    is not bound, since a key binds closed entries. `instAllocPinFrom` pins those copies only at the replay's own quiet
+    level, and a write into an element derived from a receiver (`bmRule`, `HD_ELEM`) pins the
+    receiver's copy from a list of the value.
+  - `compiler/check_relate_core.vl:holeCallRetAt`: a hole call's result at a declared generic's or
+    a hole function value's signature, under the call's bindings; a type variable it reaches is
+    admitted only where the binding's allocation entries reach it (`tyOpenOnlyInAllocs`).
+  - `compiler/inst_frame_keys.vl:elabAllocBoundAt`: a container node's copy as the key or its chain binds
+    it, which `elabTplTyAtIn` answers and `compiler/inst_frame_keys.vl:instFrameReadOv` seeds.
+  - `compiler/inst_built_row.vl:instKeyAllocs` at `elabEnqueueAt`, every key's intake: a copy no
+    write closed (`listElemUnbound`, `instKeyTakesAlloc`) is set aside for the key's own solve, and
+    kept only where that solve has no answer. `instRunEntries` binds only what the run's re-check
+    pinned and leaves such a copy to the frame's read.
+  - `compiler/inst_lit_rows.vl:arrLitInstKind`: the ref-list kind every instance of a shared list
+    literal agrees on, read by the intern pass and the literal's element kind.
   - `compiler/check_elab_cap.vl:litAdoptTyNote`: a literal adopted at its destination's shape, in
     the column and, where the template adopted it too, in an instance's record.
   - `compiler/check_elab_cap.vl:adoptEnterAt`: the template's adoption terms, at the entries
@@ -769,9 +802,41 @@ instance's (legacy below); its open work list is
   refused it before. Removed when the lambda's result is read at each key.
 - A container that is itself a call's argument is an entry of the frame's list, so the call's own
   copy solves it (`a.push([])` then `a[0].push(x)`), but is no per-binding site: it mints no slot
-  variable, and the delivery types it (`compiler/check_relate_core.vl:instArgBare`), because a
-  call through a value (`a([])` then a write of the result) reads the parameter's row. Removed when
-  the call's copy of a value-call's parameter is pinned by the result's writes.
+  variable, and the delivery types it (`compiler/check_relate_core.vl:instArgBare`). A call through
+  a hole value of the frame is the exception, but the result's writes pin its copy only for a write
+  into a derived element (`push`); a hole receiver's map or set write (`holeMapDemandTy`) derives
+  no hole from the receiver, so a `Map()` or `Set()` handed to the hole keeps its delivery's type,
+  and `a(Map())` then a store is refused, as are a call
+  through a field (`o.f([])`), a call's result (`h(x)([])`) and two containers into one call.
+  Removed, for map and set writes, when a hole receiver's map and set slots derive from the
+  receiver as its element does. The mark is made only where a call through a hole value seeds its
+  argument (`checkCallNodeGo`); removed when every argument delivery marks its container from its
+  destination's type.
+- `compiler/arrow_sites.vl:arrowUnwrittenAt` defaults an unwritten list's element without asking
+  `openSlotsToVars`, a second producer of a container's type in a key's result entries; a key
+  that binds the allocation first reads its copy instead. Removed when it leaves a per-binding
+  allocation slot open.
+- A call's or key's copies share a slot only where a row-level hole link records the join
+  (`compiler/check_assignable.vl:instFreshCopyIn` reads `holeLinkClosure`): lists in record fields
+  joined element to element (`tyLinkOrPinElem`) are not shared, a map linked at its key alone
+  shares its value too, a batch is not seeded with the entries the key already binds, and
+  `instKeyEntryTy` mints its copies one at a time. Removed when a copy's slot is shared by the
+  template slot's hole root, as `holeLink`'s union-find joins it.
+- A literal its instances share is split into per-instance rows only where they build it at
+  different ref-list kinds (`compiler/inst_lit_rows.vl:arrLitInstRowsSplit`); a struct-element
+  literal has its own per-instance arm (`compiler/emit_collect.vl:arrLitInstElemRows`) over another instance-type reader,
+  and instances of one kind but different rows take the single row. Removed when one enumeration
+  keyed by the instance's row interns every split, the struct arm folded into it.
+- `instKeyAllocs` keeps a call's copy no write closed where the key's own solve answers nothing,
+  in place of that solve closing the entry at the default itself, and `instRunEntries` leaves such
+  a copy unbound, so the frame's default read decides it there: two places decide the default, and
+  an unwritten `Map()` a maker returns inside an un-annotated function's instance is closed by
+  neither. Removed when `instAllocSolvedAt` answers every entry it is given, its default included.
+- A key's allocation solve replays only the rows its frame owns (`instAllocSolvedAt`, strict
+  ownership): a pin recorded at module scope against the frame's copy (the root calling a closure
+  the frame returns), a row owned by a type-test arm (`bndArmOwner`), by another member of a
+  recursion group, or by the top level for a nested declaration called off its chain does not pin
+  the key's copy. Removed when those rows are recorded against the frame whose allocation they pin.
 - A literal no item of which fixes its type (an empty list, or a list or record holding only such
   literals) is read at the arm of its delivered type that fits it ahead of its template type,
   because the check closes the template at one call's pin (`compiler/emit_elab.vl:elabTplTyAtIn`).
@@ -885,10 +950,7 @@ instance's (legacy below); its open work list is
   re-check and the units bank hole pins, each in rows of its own, so a unit's pin of a derived hole
   whose base only the re-check's row binds keys apart, an extra instance and not a wrong value;
   removed with the body re-check (INST BANK, final step), after which the units' pins are the
-  frame's only ones. A call whose result is a hole derived from its own result (`HD_RET`,
-  `elabRetHoleRecGate`) and whose row is still open takes the re-check's row: its argument's copy
-  is pinned only by a later use of the result. Removed when the unit's call reads the call's copy at
-  the key (`instTplClosedCopy`), not a fresh one, before the re-check is deleted. A read of a
+  frame's only ones. A read of a
   function value takes the re-check's type, because the key-only read answers the type and not
   which function is held; removed when the reader carries which function a value holds.
 - Liveness at a key (`instLiveBank`) has these gaps:
