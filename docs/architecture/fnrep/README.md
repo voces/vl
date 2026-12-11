@@ -199,8 +199,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     decides (`arrowComposedPerCaller`; a parameter whose type names a type
     parameter joins it once a call through a field of an `is`-narrowed width parameter has a
     dispatch over the field's decided storage, which `compiler/ir_build.vl:nonBuiltinMethodRhs`
-    lacks), or that its instances call at two signatures (`arrowComposedTwoSigs`) with two members
-    or more, or through a parameter (`arrowComposedMultiPar`). No delivery of the set may owe a misfit
+    lacks), or that its instances call at two signatures (`arrowComposedTwoSigs`), whatever its
+    member count. An arm the check builds records its call row at the member's binding
+    (`compiler/check_member_binding.vl:ikMemberBinding`), the binding the composition keys the
+    member's instance at too. No delivery of the set may owe a misfit
     refusal (a gap below). Any other set is left to the decision after the elaboration (see Status and gaps).
 
 ## Entry points
@@ -295,10 +297,18 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (FNREP R4-4, R4-5): a hole function's set the check tagged puts its set type into the
   elaboration's re-check of an instance, where two calls handing two such sets bind one member's
   hole at both, so the second call keys no instance.
-- A one-member set called at two signatures through a holder that is not a parameter
-  (`const g = id(k)`) is not owned by the composed facts (`compiler/check_fn_tag.vl:ftComposedOwns`
-  asks two members or a parameter) and is decided after the elaboration; removed by FNREP R3-4,
-  when such a set's arms key their instances and its results take the dispatch's storage.
+- A call row the composition cannot key (a hole parameter the row leaves unbound, an argument
+  that does not close: `compiler/arrow_compose.vl:acEnqueue`) composes no instance and marks no set
+  open, so a set handed there is decided on the facts of the instances it did compose and
+  `arrowComposeVerify` refuses the elaboration's call as an internal error; removed by FNREP R4-4,
+  when the instance key carries no storage.
+- A one-member set called at two signatures is decided at the check, so the legacy Bundle deciders
+  (§2.3 of the design), which re-derive a one-closure-per-signature record without reading the
+  decision, disagree with it where a maker or a hand-back returns the member
+  (`tests/cases/closures/maker-lambda-held-at-two-signatures.vl`,
+  `bundle-records-apart-only-in-their-closures-types.vl`, loud); removed by FNREP R2, when those
+  deciders read the decision. A tagged dispatch's result read at the type's storage
+  (`tests/cases/functions/global-function-value-called-above-declaration-runs.vl`, loud) goes at R4-5.
 - A set the composition cannot follow (a lost member, an argument with a pending part, a callee
   the binding types at no set, a member result its arguments leave open, a hole function handed as
   an argument, which each member instances apart) is left open and decided after the elaboration;

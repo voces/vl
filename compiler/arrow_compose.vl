@@ -31,6 +31,7 @@ import {
   nodeChildren,
 } from "./ast"
 import { handBackArgOf } from "./check_hand_back"
+import { ikMemberBinding } from "./check_member_binding"
 import { composeFwdNote, composeFwdsReset } from "./compose_fwds"
 import {
   T,
@@ -412,7 +413,8 @@ function acEnqueue(
     if hp is Param
       && hp.parType < 0
       && !strListHas(rn, arrowHolePrefix(f, d) + i32ToStr(h)) {
-      return acReject(cn, names, tys)
+      acRejects = acRejects + 1
+      return 0
     }
     h = h + 1
   }
@@ -436,7 +438,10 @@ function acEnqueue(
       }
       i = i + 1
     }
-    if t == TY_NEVER || !acArgClosed(t) { return acReject(cn, names, tys) }
+    if t == TY_NEVER || !acArgClosed(t) {
+      acRejects = acRejects + 1
+      return 0
+    }
     out.push(t)
     j = j + 1
   }
@@ -458,21 +463,6 @@ function acEnqueue(
       }
     }
     i = i + 1
-  }
-  return 0
-}
-
-// Counts call `cn`'s row as rejected: no instance is composed for it, so each set an argument
-// carries (under the encloser's binding `names`/`tys`) is called there with no fact, and is open.
-function acReject(cn: Call, names: string[], tys: i32[]) {
-  acRejects = acRejects + 1
-  for a in cn.callArgs {
-    const ax = parenPeelIx(a)
-    const at = acHeldTyOf(ax, acSubst(nodeTyIxOf(ax), names, tys))
-    const hs: i32[] = []
-    arrowSetsHeld(at, hs, [])
-    if fnTagSetOfTy(at) >= 0 { hs.push(fnTagSetOfTy(at)) }
-    for o in hs { arrowComposedOpenNote(o) }
   }
   return 0
 }
@@ -2029,21 +2019,12 @@ function acSigStr(args: i32[], ret: i32): string {
   return out + "=>" + elabCanonStr(ret, [])
 }
 
-// Enqueues member `m` at argument types `args`, each bound to its hole parameter.
+// Enqueues member `m` at argument types `args`, bound as an arm the check builds binds it
+// (`ikMemberBinding`); none where that binding does not solve.
 function acMemberAt(m: i32, args: i32[]) {
-  const f = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
-  if !(f is FuncDecl) { return 0 }
   const rn: string[] = []
   const out: i32[] = []
-  let i = 0
-  while i < f.fnParams.length && i < args.length {
-    const pn = nodeAt(f.fnParams[i])
-    if pn is Param && pn.parType < 0 {
-      rn.push(arrowHolePrefix(f, m) + i32ToStr(i))
-      out.push(args[i])
-    }
-    i = i + 1
-  }
+  if !ikMemberBinding(m, args, rn, out) { return 0 }
   return acAdd(m, rn, out)
 }
 
