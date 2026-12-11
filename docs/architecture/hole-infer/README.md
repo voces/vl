@@ -254,7 +254,9 @@ still answer part of a hole's type.
   (`insert(xs, 0, [1.5, 2])`), a later argument of a type other than a number beside a body
   hole, which still rebinds the variable to its own type (the open-binding rule), a value join
   of number literals as the later argument, bound at its joined type where the annotated call
-  types it at the pin (`pick(y, if c { 0.1 } else { 2 })`), a
+  types it at the pin (`pick(y, if c { 0.1 } else { 2 })`), a float literal argument after a
+  value argument the pin does not widen to at the same variable (`pick3(y, w, 0.5)`, `w: i32`),
+  whose width over that binding is not delivered, so emit refuses, a
   method argument (a hole callee's built-in method of a pinned receiver keeps its literal's own type
   through the receiver arm of `compiler/check_relate_core.vl:paramCalleePinned`; removed when a
   built-in method's parameter resolves through `memberCallRetAt`), an intrinsic's argument
@@ -290,7 +292,8 @@ still answer part of a hole's type.
   type where the pin widens to it, else the pin. The later argument is asked at that answer as a
   `BND_ARG` row, a literal at its width there (`compiler/check_calls.vl:callArgJoinCstrs`), which
   refuses it at a pin neither holds. A literal aggregate keeps the hole binding and is delivered
-  at it, as the annotated call binds it. Not yet
+  at it, as the annotated call binds it; one whose literal does not fit the pin is refused by the
+  instance re-check (Legacy, below). Not yet
   one: a join whose non-literal values are two holes, such a join beside a second hole arm, beside
   a recursive call's result; a declared parameter's value `if`, `match`, `??` and multi-`return`
   joins with a literal, a list of two parameters and a literal, and a list element that is itself

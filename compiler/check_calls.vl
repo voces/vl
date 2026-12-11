@@ -439,6 +439,7 @@ import {
   HOLE_BIND_UNCALLED,
   assignable,
   bgArgJoinsOf,
+  bgArgRestore,
   bgArgSet,
   bgCallArgSet,
   bgWidenAskSet,
@@ -2385,10 +2386,11 @@ function callFtyCheckArg(
   // SUBSTITUTED expected type — a later disagreeing use errors here.
   bgCallArgSet(true)
   bgWidenAskSet(!argIsLitAggregate(args[i]), numLitArg(args[i]))
+  const joinsWas = bgArgJoinsOf()
   const argWas = bgArgSet(args[i])
   bindGenWalk(params[i], at, bNames, bTys)
-  argJoinsNow = bgArgJoinsOf()
-  bgArgSet(argWas)
+  const argJoins = bgArgJoinsOf()
+  bgArgRestore(argWas, joinsWas)
   bgWidenAskSet(false, false)
   bgCallArgSet(false)
   bindParamUnionOwn(params, i, at, bNames, bTys)
@@ -2426,6 +2428,7 @@ function callFtyCheckArg(
     }
   }
   callFtyNoteArgCstr(cfn, args, i, at, expected, params[i])
+  callArgJoinCstrs(cfn, args[i], inferRetTyOf(args[i], at), expected, argJoins)
   callFtyHoleParamDemands(n, cfn, params, dParams, args, i, at)
   // The cast this argument itself is (`id(a as? i32)`), whose destination the pin has to
   // re-ask (D1371) — but only when the parameter is not a hole: for a hole parameter,
@@ -2919,20 +2922,22 @@ function callFtyNoteArgCstr(
     if cfn is Ident { cpWho = cfn.identName }
     noteArgCstr(atCstr, expected, cpWho, ACF_COMP, args[i])
   }
-  callArgJoinCstrs(cfn, args[i], atCstr, expected)
 }
 
-// The `HD_LITJ` bindings the argument binding now minted beside a hole argument (`bgArgJoinsOf`).
-let argJoinsNow: i32[] = []
-
-// Asks argument `arg` (typed `atCstr`, expected `expected`) at each pin's binding of the
+// Asks argument `arg` (typed `atCstr`, expected `expected`) at each pin's binding `joins` of the
 // variables it bound beside a hole argument, which refuses it where neither type holds the other
 // (T9.6): a literal argument at its width there, any other whole.
-function callArgJoinCstrs(cfn: Node, arg: i32, atCstr: i32, expected: i32) {
-  if argJoinsNow.length == 0 { return 0 }
+function callArgJoinCstrs(
+  cfn: Node,
+  arg: i32,
+  atCstr: i32,
+  expected: i32,
+  joins: i32[],
+) {
+  if joins.length == 0 { return 0 }
   let who = ""
   if cfn is Ident { who = cfn.identName }
-  for d in argJoinsNow {
+  for d in joins {
     const l = if isLitArgJoin(d) { cexLitPeel(arg) } else { -1 }
     const w = if l >= 0 { numLitDstHole(l, d) } else { -1 }
     if w >= 0 {
