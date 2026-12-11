@@ -1061,9 +1061,13 @@ instance's (legacy below); its open work list is
   can re-enter itself there: `eplBoundOf`'s memo cuts that path, and the others have none.
   Removed when they read template types under the key's binding, as the build does.
   A literal's width is the template's under substitution, a derived hole (`HD_LITW`) or its default ([`hole-infer`](../hole-infer/README.md) names the positions); the
-  record reads it only in a declaration holding a test decided per instance (below) and where
-  its `HD_LITW` derives from an arrowless member call's result, whose base `elabRetHoleRecGate` walks (removed with
-  that gate).
+  record reads it in a declaration holding a test decided per instance (below), where its
+  `HD_LITW` derives from an arrowless member call's result, whose base `elabRetHoleRecGate`
+  walks (removed with that gate), and where the value holding the literal (a list or record
+  literal, a join) is recorded at that width too, or no such value holds it
+  (`compiler/emit_elab.vl:elabLitTplWidth`). A holder recorded at another width keeps the literal
+  at its own, since building the part at the template's width there would convert it; removed
+  when the holder's record is its template type under the key.
   On the branch the record still types a node whose template type is a hole derived from a
   call's result that `compiler/inst_ret_credits.vl:elabReturnCredits` does not credit
   (`compiler/emit_elab.vl:elabRetHoleRecGate`, through `elabRecordDecides`): a hole function a
