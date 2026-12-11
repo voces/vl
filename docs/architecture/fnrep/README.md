@@ -73,8 +73,10 @@ boundary: projecting a Closure class onto an extern's parameter, injecting into 
 several function arms, where the arm is picked per member, and a result called through a closure.
 A closure is called at its `$fnsig`, whose result its type fixes, so a unit whose result class is
 decided at other storage is held in the table by a thunk that converts its result to the
-signature's (`compiler/ir_build.vl:buildThunk`), which takes each member's address as a closure
-creation does (`compiler/emit_sections.vl:collectCloThunks`), and the call's value is converted to its own
+signature's (`compiler/ir_build.vl:buildThunk`; a converting thunk the IR does not build is an
+internal error, never legacy's tail call), which takes the address of each member it makes a
+closure of (`thunkConvertedMembers`, read by `compiler/emit_sections.vl:collectCloThunks`), and the
+call's value is converted to its own
 class's storage where the builder lets it (`irBLetTempTy`).
 
 Functions stored in one place need not return one type: a call through the place dispatches on the
@@ -116,7 +118,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/ir_fnrep.vl:irFnrepConvNote` (`compiler/fnrep_state.vl:fnrepConvSet`): the
     conversion entry a Closure creation stores when its class calls it at another signature.
 - **Readers** (consume it):
-  - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain.
+  - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain, and through
+    `compiler/ir_build.vl:thunkConvertedMembers` the table's thunk collection.
   - `compiler/emit_capture_frames.vl:scopeTyAt` (and `nodeTyAt`): the one node-type reader the IR
     builder, the route classifiers and the decision's own checks share, except
     `compiler/ir_fnrep.vl:containersAgree`, which checks the column the bypassing readers read.
@@ -319,7 +322,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   `.map` or `.filter` loop stores its callback's result as it stands, and a call or move the walk
   did not record may reach the class, `unseenCallClasses`). A class is judged first against the
   classes decided before it, so one whose calls go through a Tag class decided later is held.
-  Owed: an entry that carries the frame its members capture in, and the loop's conversion.
+  Removed by FNREP R4-1b (rest): an entry that carries the frame its members capture in, and the
+  loop's conversion.
+- The table's thunks are collected before any thunk body is built, so a converting thunk's
+  members are taken from `compiler/ir_build.vl:thunkConvertedMembers`, which `buildThunk` decides
+  from, not from the marks its lowering makes. Removed when thunks are collected after their
+  bodies.
 - A class with a member that has no instance at one of its call signatures is held, because
   instances are not yet demanded for the class's signatures.
 - A devirtualized call through a binding the builder keeps no variable for records no value call

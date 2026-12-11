@@ -24621,9 +24621,47 @@ function globalCtxOf(fnPos: i32): GlobalCtx {
   return c
 }
 
+// The result a closure thunk of `fnStmts` slot `fe` converts its target's to: its `$fnsig`'s
+// (`sigResultTy`) where the decision stores the target's result at another rep, else -1.
+function thunkConvTy(fe: i32): i32 {
+  if fe < 0 || fe >= fnStmts.length || fnrepResultTyOf(fe) < 0 { return -1 }
+  const d = fnStmts[fe]
+  const fn = nodeAt(d)
+  if !(fn is FuncDecl) { return -1 }
+  const wt = sigResultTy(fe, fn.fnRet, d)
+  if wt < 0 || irTyOpen(wt) { return -1 }
+  const wr = repNodeOfTy(wt)
+  if repIsNoValue(wr) || wr == resultRep(fe, fn.fnRet, d) { return -1 }
+  return wt
+}
+
+// Whether `fe`'s closure thunk converts its target's result (`thunkConvTy`); it is then built by
+// the IR or fails the compile, never written as legacy's tail call.
+export function thunkConverts(fe: i32): boolean { return thunkConvTy(fe) >= 0 }
+
+// The members a converting thunk of `fe` makes closures of, as its conversion picks them
+// (`tagCloMemberFe`): every member of the decided tag set crossing into the closure result.
+export function thunkConvertedMembers(fe: i32): i32[] {
+  const wt = thunkConvTy(fe)
+  if wt < 0 { return [] }
+  const d = fnStmts[fe]
+  const fn = nodeAt(d)
+  if !(fn is FuncDecl) { return [] }
+  const rr = resultRep(fe, fn.fnRet, d)
+  const wr = repNodeOfTy(wt)
+  const k = tagCrossOf(rr, wr)
+  if k != TAG_CROSS_TO_CLO && k != TAG_CROSS_BOX_TO_CLO { return [] }
+  const out: i32[] = []
+  for m in tagSetMembersOfTy(tagSetTyPast(resultTy(fe, fn.fnRet, d), false)) {
+    out.push(tagCloMemberFe(m, d, wr, wt))
+  }
+  return out
+}
+
 // The closure thunk of the function at `fnStmts` slot `fe`, one `collectCloThunks` gave a thunk:
 // an env parameter it ignores, then the target's parameters forwarded to one call of it, a tail
-// call whatever the target returns, as `emitCloThunkCode` writes it. "" or the miss.
+// call of it, or where it converts (`thunkConvTy`) its result converted to the `$fnsig`'s.
+// "" or the miss.
 function buildThunk(fe: i32): string {
   ib = irFnNew(-1, "@thunk")
   ib.irHelper = true
@@ -24680,9 +24718,9 @@ function buildThunk(fe: i32): string {
   const tt = tt0
   // A decided result is the target's storage; the thunk returns at its signature's result, which
   // the closure's `$fnsig` names, converting the target's.
-  const wt = if fnrepResultTyOf(fe) >= 0 { sigResultTy(fe, fn.fnRet, d) } else { -1 }
-  const wr = if wt >= 0 && !irTyOpen(wt) { repNodeOfTy(wt) } else { -1 }
-  if wr >= 0 && wr != rr && !repIsNoValue(wr) {
+  const wt = thunkConvTy(fe)
+  if wt >= 0 {
+    const wr = repNodeOfTy(wt)
     const b: i32[] = []
     // The conversion may read the call's value more than once, so the helper's one local holds it.
     const t1 = irVarNew(ib, rr, tt, "temp", -1)
@@ -24809,12 +24847,14 @@ export function irClaimThunk(fe: i32, out: u8[]): boolean {
 
 function claimThunk(fe: i32, out: u8[]): boolean {
   const built = buildThunk(fe)
-  if softRefused("thunk ") { return false }
-  if built != "" { return false }
+  // Legacy's thunk converts nothing, so a converting one is the IR's or an internal error.
+  const owed = thunkConverts(fe)
+  if !owed && softRefused("thunk ") { return false }
+  if built != "" { return thunkFellBack(built, owed) }
   claimIce = verifyIce("this closure thunk")
-  if claimIce != "" { return thunkFellBack("verifier") }
+  if claimIce != "" { return thunkFellBack("verifier", owed) }
   const why = irLowerHelper(ib, out)
-  if why != "" { return thunkFellBack(why) }
+  if why != "" { return thunkFellBack(why, owed) }
   count("claimed thunk")
   return true
 }
@@ -24836,8 +24876,13 @@ export function irClaimConvThunk(j: i32, out: u8[]): i32 {
   return fnrepConvFe(j)
 }
 
-function thunkFellBack(why: string): boolean {
+function thunkFellBack(why: string, owed: boolean): boolean {
   count("claim fell back: thunk " + why)
+  if owed && claimIce == "" {
+    claimIce = "internal compiler error: the IR did not build a converting closure thunk ("
+      + why
+      + ")"
+  }
   return false
 }
 
