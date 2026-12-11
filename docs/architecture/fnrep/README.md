@@ -67,10 +67,10 @@ lowered:
    parameter's position, and every other node its re-type writes by the node's source, not
    through a node's type, and a value call's dispatch is keyed by the call's source node. Every
    unit is built again from the copy the walk saw, so the tables keyed by slot and by source answer
-   every node the rebuild reads. A creation's id leaf is read by a different walk, along clones rather than by root
-   source: the node, then each source it copies (`nodeSrcOf`, a mono clone's lambda template),
-   stopping at the first creation the decision walked. A declared function read where its class is
-   decided at a tag is that id (`compiler/check_elab_cap.vl:fnTagLeafId`).
+   every node the rebuild reads. A creation's id leaf is keyed the same way, by the unit that made
+   it and its source, so two instances of one body take their own classes' leaves. A declared
+   function read where its class is decided at a tag is that id
+   (`compiler/fnrep_decided.vl:fnrepLeafIdAt`).
 
 **Shared sets.** A class whose set a place outside it and its containers carries is held
 (`held-shared-set`), since marking the set tagged moves every type carrying it. A place of a
@@ -127,11 +127,12 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     its reads), which `compiler/emit_rewrite.vl:loopValueRewrite` records in
     `compiler/fnrep_state.vl:lvValueOf` and `compiler/ir_fnrep.vl:retypeNodes` reads. A loop's
     value nodes sit in the loop's unit, so they take the unit of the node that reached them.
-  - Legacy co-producers of the id leaf, removed by FNREP R4-5 with `fnTagged`:
-    `compiler/check_elab_cap.vl:fnTagMarkSwap` writes each creation the walk saw that names its
-    member, at the walked node: its member's id in a Tag class, none in a Closure class, so the
-    check's own leaf there never survives the decision; `prior` undoes it if the class is held; the check's own `fnTagMark` and `fnTagLeafJoin` mark the leaves of the
-    sets it tags.
+  - `compiler/fnrep_state.vl:fnrepLeafSet`: the id leaf of each creation the walk saw that names
+    its member, by (`fnStmts` slot, source): its member's id in a Tag class, none in a Closure
+    class; an undo clears it. Two classes creating at one key are both held (`held-shared-node`).
+  - Legacy co-producers of the id leaf, removed by FNREP R4-6 with `fnTagDecide`: the check's own
+    `fnTagMark` and `fnTagLeafJoin` mark the leaves of the sets it tags, read only where the
+    decision walked no creation at the unit and source.
   - `compiler/ir_fnrep.vl:containerWithSlot`: a slot class's containers (each record holding its
     field place, each list holding its element place) take a container type minted with that slot
     at the class's storage, as their node type and as the type each is built at (its rep stamp,
@@ -181,12 +182,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (`compiler/fnrep_param_kind.vl:fnOwnLetKind`, read by `emit_classify.vl:letCellKind`).
   - `compiler/fnrep_state.vl:fnrepParamTagged`: a function's declared parameter kind
     (`compiler/fnrep_param_kind.vl:fnOwnParamKind`), read by its wasm type and by lowering.
-  - `compiler/check_elab_cap.vl:fnTagLeafId`: the member id a creation is built as, read at the
-    node, else at the first source it copies (`nodeSrcOf`, or the lambda template a mono clone was
-    made from, one `monoLamTplStep` at a time), stopping at a creation the decision walked
-    (`compiler/fnrep_state.vl:fnrepWalked`). A lambda clone the builder reads is often a copy of
-    the creation the walk saw; the stop keeps a copy from reading another instance's leaf, since the leaf table has no unit, and
-    two instances sharing a creation node are held (`held-shared-node`).
+  - `compiler/fnrep_decided.vl:fnrepLeafIdAt`: the member id a creation is built as, in its frame:
+    the decided leaf at the frame's unit and the node's source, else the check's
+    (`compiler/check_elab_cap.vl:fnTagLeafId`: at the node, else at the first source it copies,
+    stopping at a creation the decision walked, `compiler/fnrep_state.vl:fnrepWalked`). Its readers
+    are the builder's and the emitter's, all after the decision.
   - `compiler/wasmEmit.vl:tagDispatchArms` and `compiler/emit_bundle.vl:bundleFieldOfCall`: Tag
     dispatch and Bundle component choice at a call.
   - `compiler/ir_lower.vl:closureIdsAt` and `compiler/fnrep_conv.vl`: the creation's stored id
@@ -352,9 +352,16 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   keyed by the elaboration's routine (`elabCanon`), place-sig's by INST's
   (`compiler/check_inst_keys.vl:ikKeyIn`), and a value handed to a callee that writes into it is
   not followed back. Removed by FNREP R3-3, when the composition reads place-sig's classes.
-- Legacy: the decision is written back through the tag channels so the tag query agrees
-  (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4-5.
-- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4-5.
+- Legacy: the decision is written back through the set's tag fact so the tag query agrees
+  (`compiler/ir_fnrep.vl:irFnrepRetype` through `compiler/check_elab_cap.vl:fnTagMarkSwap`,
+  switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4-5a. R4-5 is split by
+  when a reader runs, not by file (coordinator ruling, 2026-12-11, on the architecture-reviewer's
+  plan): R4-5a, before R4-4, moves every reader that runs after the decision onto the decided
+  tables, in five PRs (the id leaf by unit; the node's storage, `fnrepStorageAt`; a call's,
+  `fnrepCallStorage`; the rep layer's storage-free function leaf, its storage answered by
+  `irFnrepPlaceStorage`; then the write-back, `held-shared-set` and `fnrepSwitchOn` go). R4-5b,
+  with R4-6, removes the tag halves read before the decision, the next item's.
+- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4-5a for the readers after the decision and R4-5b for those before it.
 - A list of a function set delivered at a readonly list of a closed function type (a view), or
   spread into a list of one, is a converting copy at the check
   (`compiler/check_assignable.vl:fvaListSetCopy`, noted by
@@ -419,9 +426,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   tables serve only its function-typed parameters, its function-typed result, and the
   nodes its re-type writes. Removed by FNREP R2 (the parameter step). Two classes that re-type one
   node, by (unit, source) in a keyed unit and by node id elsewhere, are both held
-  (`held-shared-node`), the target behaviour while a decided-node entry has one class; so are two
-  classes that create at one node, since the id leaf `fnTagMarkSwap` writes is keyed by node
-  alone, removed by FNREP R4-5 when the leaf is keyed by unit. A
+  (`held-shared-node`), the target behaviour while a decided-node entry has one class, as are two
+  classes that create at one unit and source. A
   record container two field classes re-type is not covered, and an undo clears its entry; both are
   safe only while a keyed class is decided at today's storage.
 - A legacy-emitted caller of a generic instance delivers at the parameter's node, not the decided
