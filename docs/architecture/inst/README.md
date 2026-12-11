@@ -138,9 +138,18 @@ define an instance.
   map or Set argument.
 - **An instance's calls are keyed by their own check at the key.** A call's row at key `k` is
   the call check's at `k`. The units run in a body scope of their own, over the declaration's
-  parameters at `k`, so the flow in force at a read is the units' own. A name read of a binding an
-  enclosing frame on `k`'s chain declares is answered at that frame's key (`elabTplTyAtIn`) without
-  being walked; a field or element read is its unit's to check. Every binding the frame itself
+  parameters at `k`, so the flow in force at a read is the units' own. A nested declaration's free
+  names resolve at its encloser's key: its units' scope declares each binding of an enclosing frame
+  its body reads, at its declarer key on `k`'s chain (a parameter at that key's parameter type, a
+  storage entry's at its storage), and a place read rooted at one (a name, a field or an element
+  read) with no call under it is answered there (`elabTplTyAtIn`) without being walked, with the
+  narrowings the template kept through the capture (spec [N5.3](../../spec/narrowing.md#n5-3)). A
+  frame enclosing `k`'s declaration that no key on the chain declares is read at the template's
+  (`compiler/inst_frame_keys.vl:instBindKeyAt`, `instNestDeclare`). An encloser's parameter is
+  declared at the parameter type its key's check declares (`elabKeyCheckParamTys`), the producer
+  that check itself uses; a read of it is answered by `elabTplTyAtIn`, which agrees by the key's
+  bindings but is not the same producer. Neither depends on where the
+  declaration sits among its encloser's statements, nor on the order the keys are walked. Every binding the frame itself
   declares (a parameter, a `let`, a loop variable, a closed nested function's parameter) is read in
   the units' scope at the binding its unit's check made at the key, a `let` by the checker's `let`
   typing, with the flow in force there; the key answers a binding's type but not which function it
@@ -325,7 +334,10 @@ diagnostics, reported under the gate its re-check's are.
     `adoptUnrecorded` holds: a quiet probe, or a pin's judge of a node every instance shares
     (`templateMute`, set by `compiler/check_assignable.vl:argCstrFitsAt`), which mutes the rep
     stamps (`compiler/check_fit_rules.vl:repStamp`), the box stamps (`boxTyStampOne`), a list
-    literal's shape adoption (`litAdoptTyNote`) and adoption terms (`adoptEnterAt`) too. The
+    literal's shape adoption (`litAdoptTyNote`), adoption terms (`adoptEnterAt`), and a list or
+    record literal's part's destination stamp (`ctxTyStampOne`) over the open one the template's
+    own delivery wrote at a hole's part (`litLeavesCtxAtHole`), which each instance reads as a
+    term, so a string literal or `null` there is stored as each pin stores it. The
     shape loses nothing: a non-empty list delivered at a hole is stamped as the open hole
     (`compiler/check_fit_rules.vl:litLeavesCtxAtHole`), so each instance reads its own adoption
     term; nor does the box, which each instance folds from its own writes. A record literal is
@@ -643,7 +655,8 @@ a call reaching an
 instance whose body does not check at its key running an unnamed `unreachable` instead of
 stopping on a message naming the instance; and an instance's call keyed at a binding the body
 walk's flow supplied, or at a binding declared outside the frame's units answered other than by its
-declaring frame's key; and an arm's
+declaring frame's key; a nested declaration's free name typed at the encloser's view where the
+declaration sits, or at whichever key was walked first; and an arm's
 liveness at a key taken from a side effect of checking its condition (a diagnostic raised in it, or
 a test anywhere in it) and not from the condition's value; and an instance's call handed its
 frame's unwritten collection keyed as handed a written one at the default.
@@ -1069,14 +1082,11 @@ instance's (legacy below); its open work list is
   which the reader answers for the declaring `let` (`compiler/emit_elab.vl:elabTplTyAtIn`). A node of
   another kind the hole types (a record field, a list element, a return) reads open. Removed when
   `flushNullHoles` closes the hole's own row to `null`, so every node it types reads that.
-- Legacy: an instance's check of a nested declaration declares what its body read where it is
-  declared in the encloser's instance: the bindings, and the path narrowings it keeps (spec
-  [N5.3](../../spec/narrowing.md#n5-3), decided by `compiler/check_narrow_flow.vl:crNestKeptPathRows`)
-  (`compiler/check_elab_cap.vl:elabNestNote`, `compiler/check_elab_cap.vl:elabSnapDeclare`). A
-  declaration reads an encloser's hole through a read narrowed out of storage that names it
-  (`compiler/emit_elab.vl:elabSubtreeReads`), so it is keyed under the encloser's instance (a test
-  decided per instance, above). Removed when a nested key's units declare each encloser binding
-  at its declarer key (`elabTplTyAtIn`), with its kept narrowings evaluated there.
+- Legacy: a nested declaration reads an encloser's hole through a read narrowed out of storage
+  that names it (`compiler/emit_elab.vl:elabSubtreeReads`), so it is keyed under the encloser's
+  instance (a test decided per instance, above). Removed when the per-encloser split reads the
+  bindings `instNestDeclare` declares at the encloser's key, not a type-variable name in the
+  declaration's subtree.
 - A refusal the template derives from a per-instance narrowing still stands: a `match` over a
   field read narrowed by a layout `is`, in an un-annotated function called with an `A`
   (`{ n: i32 | string }`) whose closure loses the field. And a field read of a binding one
