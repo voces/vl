@@ -670,6 +670,64 @@ xs.push("a") // refused: push: expected i32, got "a"; the list's element type wa
 > Status: an unwritten empty list passed to a generic `K[] | null` parameter passes `vl check` and
 > is refused at build, since its instance has no element type to key on (D18604).
 
+An unwritten list, or an empty `Map()` or `Set()` nothing annotates ([T7.2](#t7-2)), fits every
+test of its kind. In the then arm of a test it passes this way, it is read at the tested type. A
+write through that read, or a use of it that hands the collection on (binding it, passing it,
+returning it, storing it or comparing it), is a demand: it fixes the collection's type to the
+tested one, as a direct write does. A demand joins the writes and deliveries
+[S2.2](statements.md#s2-2) solves. Writes, annotations and deliveries outside such an arm fix the
+type first, and then a test of another type can never match and its arm demands nothing. A
+collection they leave open takes its type from the arms' demands, and two that need different types
+are refused. A read that only looks into a collection that is itself unwritten (`.length`, an
+index, a `for`, the receiver of a storage operation that does not write it) is no demand: the
+collection is empty forever and reads the same at every type. A function called as `x.f()` is
+handed `x`, as `f(x)` is ([E11.4](expressions.md#e11-4)). A test of an un-annotated parameter makes
+its demands, at each call, on the unwritten collection that call hands it, directly or inside a
+list.
+
+```vl
+const s = Set()
+if s is Set<string> {
+  const t = s
+  t.add("a")
+}
+print(s.length) // prints 1
+print(s is Set<i32>) // prints false
+```
+
+```vl
+function tag(x) {
+  if x is Set<string> { x.add("a") }
+}
+const s = Set()
+tag(s)
+print(s.length) // prints 1
+```
+
+```vl
+const xs = []
+if xs is string[] { print(xs.length) } // the write below fixes `xs` first, so this arm never runs
+xs.push(1)
+print(xs.length) // prints 1
+```
+
+> Why: The test promises the arm a collection of the tested type, so the arm's uses are uses at
+> that type, and the collection has one type. Solving the demands with the collection's other
+> writes keeps the answer independent of statement order; a pin by the first demand would make a
+> later test of another type silently false. A binding of the narrowed read takes the tested type
+> when it is made, so it is a demand even where nothing reads it, an exception to an arm that
+> contributes nothing. That a narrowed read fixes the type is one-way: reversing it changes what a
+> later `is` prints.
+
+> Status: demands are applied in check order, not yet solved together: the first pins the
+> collection, so a later test of another type answers `false` and its arm demands nothing, and a
+> write outside an arm after an arm's demand is refused (D19235). A look-in read of a narrowed
+> unwritten `Set` builds an invalid module, and of a `Map` is refused at emit, where the list's
+> builds as a fresh empty list of the tested type, and a user function called as `x.f()` on a
+> narrowed unwritten collection is taken as a look-in, so it makes no demand where `f(x)` does
+> (D19236). A demand through a parameter handed on by a second un-annotated function builds an
+> invalid module (D19237).
+
 A read of an element nothing has written puts no constraint on a join that types a list:
 `xs[0] = if c { ys[0] } else { x }`, with `ys` an unwritten list, types `xs` as `xs[0] = x` does.
 
@@ -849,7 +907,8 @@ for k, v in m {
 
 <a id="t7-2"></a>**T7.2** `Set<T>` is a distinct type with `add`, `has` and `delete`. It is not a map to
 `boolean`, and it has no index. `==` on two sets compares their members, whatever the order
-they were added in ([expressions.md E3.1](expressions.md#e3-1)).
+they were added in ([expressions.md E3.1](expressions.md#e3-1)). An empty `Map()` or `Set()` nothing annotates is
+open as an empty list is, and its tests and narrowed uses follow [T6.1](#t6-1).
 
 ```vl
 const s = Set<i32>()
