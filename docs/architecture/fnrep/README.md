@@ -74,8 +74,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/ir_fnrep.vl:irFnrepDecide`: the class decision, over the walk's union-find.
   - `compiler/fnrep_state.vl:fnrepResultSet`: the decided storage of a function's result.
   - `compiler/fnrep_state.vl:fnrepParamSet`: the decided storage of a function's parameter.
-  - `compiler/fnrep_state.vl:fnrepLocalSet`: the decided storage of each node a generic instance's
-    re-type writes, by the node's source (`compiler/ir_fnrep.vl:retypeNodeAt`).
+  - `compiler/fnrep_state.vl:fnrepLocalSet`: the decided storage of each node the re-type writes,
+    in every frame (the module and start bodies at slot -1), by the node's source
+    (`compiler/ir_fnrep.vl:retypeNodeAt`). In an unkeyed frame the re-type also writes the column,
+    through `compiler/check_node_tys.vl:nodeTyRecordDecided`, past the check's set pin: the check's
+    pin does not co-produce a node the decision re-typed.
   - Legacy co-producers of the id leaf, removed by FNREP R4-5 with `fnTagged`:
     `compiler/check_elab_cap.vl:fnTagMarkSwap` writes each creation the walk saw that names its
     member, at the walked node: its member's id in a Tag class, none in a Closure class, so the
@@ -88,14 +91,13 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/emit_capture_frames.vl:scopeTyAt` (and `nodeTyAt`): the one node-type reader the IR
     builder, the route classifiers and the decision's own checks share, except
     `compiler/ir_fnrep.vl:containersAgree`, which checks the column the bypassing readers read.
-    In a keyed unit it answers
+    It answers
     the decided storage first (`compiler/fnrep_decided.vl:fnrepDecidedTyAt`): the parameter table, then the decided-node table by
     the node's source (`idCanon`); the frame's type only where neither decided the node.
   - `compiler/fnrep_state.vl:fnrepParamTyOf`, through `compiler/fnrep_decided.vl:fnrepParamDeclTy`:
     the IR builder's parameter type (`compiler/ir_build.vl:paramCheckedTy`) and the type of its reads
     in a keyed unit (`compiler/ir_build.vl:decidedLetReadTy`), on the callee's side and at each
-    caller; `compiler/ir_fnrep.vl:readersAgree` reads the same, so for those nodes it confirms the
-    table rather than re-deriving it.
+    caller.
     A read is a name of the parameter, or an assignment to it used as a value: the reads
     `compiler/ir_fnrep.vl:readsIndex` gives the decision, both resolved through
     `compiler/fnrep_decided.vl:fnrepAssignTargetOf`.
@@ -142,6 +144,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   and this assert must refuse.
 - `scripts/fnrep-flip-check.sh` runs every `@run` case with the decision on and off and fails on
   any difference outside `scripts/fnrep-shadow/flip-allow.txt`.
+- `compiler/ir_fnrep.vl:readersCheck`: every node of a re-typed class must read the class's
+  storage through `scopeTyAt`, and in an unkeyed frame in its column too, or the build fails as an
+  internal compiler error.
 - `scripts/fnrep-holds-check.sh` ratchets held classes by reason against the change's base; `scripts/late-demands.vl` ratchets late tag rows; and
   `scripts/arch-ratchets.vl` holds the frozen files' function counts so they may only shrink.
 
@@ -235,15 +240,14 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   argument readers read the node in every unit; consistent through `held-value-fn` and the
   declined holds; removed by FNREP R4-5.
 - Legacy: a reader that types a keyed node through `nodeTyIxOf`, `nodeTyInOf` or
-  `nodeTyIxAtFrame` instead of `scopeTyAt` is not checked; the assignment re-read
-  (`compiler/emit_classify.vl:asgReReadTy`, the node's column) is one.
-  `compiler/ir_fnrep.vl:readersAgree` requires each class node read through `scopeTyAt` to give
-  the class's storage, and `containersAgree` each keyed record container's field at the frame's
-  own type, which the record row and literal readers read; else the class is held (`held-reader`).
-  `compiler/check_union_inst.vl:unionPinReadTy` and `compiler/emit_fn_ret_kinds.vl:lambdaCheckedRetTy`
-  read past it soundly: the first pins only primitive-union parameters, the second a function's
-  own checked result, which `compiler/ir_build.vl:resultTy` reads after `fnrepResultTyOf`.
-  Removed by FNREP R4-2.
+  `nodeTyIxAtFrame` instead of `scopeTyAt` reads the walked copy's column, which a keyed re-type
+  leaves at today's storage; the assignment re-read (`compiler/emit_classify.vl:asgReReadTy`) is
+  one. `compiler/ir_fnrep.vl:containersAgree` requires each keyed record container's field at the
+  frame's own type, which the record row and literal readers read; else the class is held
+  (`held-reader`). The readers past `nodeTyAt` that decode a set from the column
+  (`compiler/wasmEmit.vl:emitFnCloDispatch`, `emitTagSetAt`'s fallback to the check's call sets,
+  `emitTagParamHolds`, `compiler/emit_classify.vl`'s direct `nodeTyIxOf` reads) read the decision
+  in an unkeyed frame only through the column write. Removed by FNREP R4-5 with the column write.
 - A loop or labelled block's value is handed out through a carrier, or an own-value `if`, that the
   loop-value rewrite typed at today's storage (`compiler/emit_rewrite.vl`); a class one of whose
   values leaves one is held (`held-loop-value`). Removed when the rewrite types the carrier from
@@ -252,7 +256,13 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.
 - Two value calls of one unit copied from one source share a dispatch key; their classes are held
-  (`held-shared-node`) unless one class calls at one signature.
+  (`held-shared-node`) unless one class calls at one signature. A call through an alias of a
+  function in a generic instance (`const g = less; g(a, b)`) is such a class and makes an indirect
+  call. Removed by FNREP R4-2c.
+- A read of a module `let` is re-typed in the module's frame wherever it sits, so a read inside a
+  function body has its decided entry at slot -1, not its own unit's; the readers of its own frame
+  reach the decision only through the unkeyed column write, and a generic instance's or a lambda's
+  per-frame record not at all. Removed by FNREP R4-2b.
 - A class with a member that has no instance at one of its call signatures is held, because
   instances are not yet demanded for the class's signatures.
 - No trap stub exists for a member and signature pair the checker never validated.
