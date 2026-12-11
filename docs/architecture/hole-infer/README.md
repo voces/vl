@@ -174,7 +174,9 @@ a parameter hole (a hole call's parameter, a `.push` argument on a hole receiver
 variable a hole argument's part binds) built at
 another width than the direct spelling builds it at each pin, or two calls whose
 shapes differ only by a width the callee's binding decides keyed apart. A body hole and a later
-number at one type parameter bound by which argument came last, rather than by T9.6 at each pin. An operator's or `??`'s
+number at one type parameter bound by which argument came last, rather than by T9.6 at each pin. A
+free call's structured parameter at a body hole bound by a later argument rather than at the
+hole's parts. An operator's or `??`'s
 result over a number literal operand computed at a pin at another width than the literal takes
 beside the pinned operand, as the direct spelling computes it.
 
@@ -249,9 +251,9 @@ still answer part of a hole's type.
   walk, a hole argument after a closed argument already bound its variable (`both(0.1, xs)`,
   `pick(0.1, y)`), a
   list literal at the first argument after a hole receiver's `self`, read at the receiver's
-  element (a nullable `self` builds an invalid module), a free call's argument walk, which
-  takes no hole arm, so a structured parameter at a hole argument binds from a later argument
-  (`insert(xs, 0, [1.5, 2])`), a lambda's parameter hole beside a later number, which the later argument binds (a lambda no
+  element (a nullable `self` builds an invalid module), a free call's hole argument that
+  `argHoleKeyed` does not key (another declaration's hole, a union of holes), which takes no
+  hole arm and is rebound by a later argument, a lambda's parameter hole beside a later number, which the later argument binds (a lambda no
   instance keys has no pin to answer the binding; removed by INST I3 with the lambda's key), a
   later argument of a type other than a number beside a body
   hole, which still rebinds the variable to its own type (the open-binding rule), a value join
@@ -293,9 +295,12 @@ still answer part of a hole's type.
   the checker's own widen arm decides it (`compiler/check_relate_core.vl:t96Widens`): the later
   type where the pin widens to it, else the pin. The later argument is asked at that answer as a
   `BND_ARG` row, a literal at its width there (`compiler/check_calls.vl:callArgJoinCstrs`), which
-  refuses it at a pin neither holds. A literal aggregate keeps the hole binding and is delivered
-  at it, as the annotated call binds it; one whose literal does not fit the pin is refused by the
-  instance re-check (Legacy, below). Not yet
+  refuses it at a pin neither holds. A free call binds a structured parameter at a keyed hole
+  argument's parts as a member call does (`bindGenWalk`'s hole arm). A literal aggregate keeps
+  that binding and is delivered at it, as the annotated call binds it, and each pin asks the
+  delivery itself of its node, a composite argument's row (`ACF_COMP`), so each part takes the
+  destination the delivery gives it there. A hole argument meeting a part binding is asked at it
+  (`tyParamsOnly` reads a place derivation as its base). Not yet
   one: a join whose non-literal values are two holes, such a join beside a second hole arm, beside
   a recursive call's result; a declared parameter's value `if`, `match`, `??` and multi-`return`
   joins with a literal, a list of two parameters and a literal, and a list element that is itself
