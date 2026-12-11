@@ -65,7 +65,9 @@ lowered:
    instance built again from another copy of its template reads the same decision as the build the
    walk saw. A creation's id leaf is read by a different walk, along clones rather than by root
    source: the node, then each source it copies (`nodeSrcOf`, a mono clone's lambda template),
-   stopping at the first creation the decision walked.
+   stopping at the first creation the decision walked. A declared function read where its class is
+   decided at a tag is that id, also where a maker's instance returns it, which legacy builds as a
+   closure (`compiler/ir_build.vl`'s identifier read).
 
 A move between two places of one class is the identity by construction: no id-to-closure
 conversion, no per-position delivery arm. The conversions that remain are at a class

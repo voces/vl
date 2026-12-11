@@ -814,6 +814,8 @@ decision decides at 0).
   (`irBLetTempTy`); a flip arm whose unit captures through its frame is that frame's closure call.
   This lifted every `held-result` class whose unit carries no env and whose members capture
   nothing, and deleted `held-result-call` (`resultsAgree`).
+- The maker half's hold is deleted: a declared function a maker's instance returns, read where its
+  class is decided at a tag, is that id in the IR. The `fnTagRet` channel below remains.
 - Deletes, the maker half: `held-result-maker`, the `fnTagRet` channel (`fnTagRetMark`, and
   `fnTagRetIsTagged`'s four readers: `emit_mono.vl` twice, `check_elab_cap.vl:elabMakerOpen`, and
   `emit_classify.vl:fnReturnsClosure` behind `fnrepResultTagged`).
@@ -857,7 +859,13 @@ decision decides at 0).
   no column since #12625 and #12665.
 - Acceptance: D18770 prints `12 12 6 7`.
 
-**R4-4. The instance key carries no storage.** After R3 and INST I3.
+**R4-4. The instance key carries no storage.** After R3, INST I3, R4-1b's maker half and R4-5's
+caller-binding reader (coordinator ruling, 2026-12-11): once the `$fs` entry goes, calls handing a
+parameter different sets share one instance, whose parameter and result take one class's storage,
+so each caller's binding must read that class too (`fw(add)` beside `fw(sub)`: the check decides
+`const p = fw(add)` at `{add}`'s id while the shared instance returns a closure). Measured on master
+with the entry off: `regress.vl` −2, the corpus oracle −19; binding the parameter at the union of
+the handed sets instead: −5 and −59.
 - Mechanism: a function-typed parameter or `let` binds its solved type (fn-param-key); its reads
   take the decided storage by slot.
 - Deletes: the key's `$fs.<i>` entry (`fn_param_key.vl:elabFsEntries`, `elabCallSetSolved`,
