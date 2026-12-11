@@ -5,9 +5,7 @@
 
 import { nodeLineOf } from "./check_capture_loss"
 
-import { IrFn } from "./ir"
-
-import { fnStmts, fnrepTwinRows } from "./emit_state"
+import { fnrepTwinRows } from "./emit_state"
 
 import { elabKeyAtPos, elabKeySig } from "./emit_elab"
 
@@ -24,8 +22,6 @@ import { tySameSealed } from "./emit_ty_seal"
 
 import { i32ListHas, strListHas } from "./listutil"
 
-import { globalIndexOfSid } from "./emit_fn_ret_kinds"
-
 import {
   RClosure,
   RList,
@@ -38,22 +34,16 @@ import {
 import { nodeTyAt } from "./emit_capture_frames"
 
 import {
-  AsExpr,
   Call,
   FuncDecl,
   Ident,
   Index,
-  LetDecl,
   Member,
   P,
-  Param,
   Paren,
   i32ToStr,
   nodeAt,
-  nodeChildren,
 } from "./ast"
-
-import { idCanon, identDeclOf, sidOfNode } from "./symbols"
 
 import {
   axCtrAt,
@@ -108,13 +98,12 @@ import {
   declName,
   dvAt,
   dvCallee,
-  dvDecl,
   dvPlace,
   eFrom,
   exPlace,
   fieldPlaceKeys,
   find,
-  fnrepDevirtFn,
+  flipStubArms,
   fnrepFinishFn,
   gFnrepShadow,
   irFnrepFlipArms,
@@ -124,7 +113,6 @@ import {
   irFnrepSitesDone,
   isContainer,
   isCtr,
-  keyN,
   listElemCounts,
   memberOfSlot,
   missRows,
@@ -132,7 +120,6 @@ import {
   placeDiffers,
   placeKind,
   placeNodeOf,
-  placeOf,
   placeRep,
   placeTy,
   placeUnit,
@@ -152,96 +139,15 @@ import {
   strip,
   todayOf,
   unitArity,
-  unitDeclVar,
-  unitParams,
   unitsWalked,
-  unkeyed,
   unkeyedKinds,
   unkeyedN,
-  varPlace,
   vcAt,
   vcPlace,
   vcSig,
   vcToday,
   walkConvs,
 } from "./ir_fnrep"
-
-// A direct call whose source is a call of a `let` or parameter binding: the IR called the member
-// the binding holds, so the call is a value call `today=direct` (plan §3).
-// The variable of the current unit binding declaration `d`: the builder's, or for a parameter
-// its argument in wasm order (an instance's parameter copies the template's position).
-function bindingVar(fnPos: i32, d: i32): i32 {
-  const v = unitDeclVar[idCanon(d)] ?? -1
-  if v >= 0 || !(nodeAt(d) is Param) || fnPos < 0 || fnPos >= fnStmts.length {
-    return v
-  }
-  const fd = nodeAt(fnStmts[fnPos])
-  if !(fd is FuncDecl) { return -1 }
-  let j = 0
-  while j < fd.fnParams.length && idCanon(fd.fnParams[j]) != idCanon(d) {
-    j = j + 1
-  }
-  const k = unitParams.length - fd.fnParams.length + j
-  return if j < fd.fnParams.length && k >= 0 && k < unitParams.length { unitParams[k] } else { -1 }
-}
-
-function devirtNote(fnPos: i32, f: IrFn, id: i32, callee: i32) {
-  if id >= f.irNodeAt.length { return 0 }
-  const at = f.irNodeAt[id]
-  if at < 0 || at >= P.nodes.length { return 0 }
-  const cn = nodeAt(at)
-  if !(cn is Call) || cn.callFn < 0 || cn.callFn >= P.nodes.length { return 0 }
-  if !(nodeAt(cn.callFn) is Ident) { return 0 }
-  const d0 = identDeclOf(cn.callFn)
-  if d0 < 0 || d0 >= P.nodes.length { return 0 }
-  const dn0 = nodeAt(d0)
-  if !(dn0 is LetDecl || dn0 is Param) { return 0 }
-  dvDecl.push(d0)
-  // A `const` copy the builder kept no variable for reads its initializer's binding.
-  let d = d0
-  const seen: i32[] = []
-  while !i32ListHas(seen, d) && (unitDeclVar[idCanon(d)] ?? -1) < 0 {
-    seen.push(d)
-    const dn = nodeAt(d)
-    if !(dn is LetDecl) || dn.letKw != "const" { break }
-    // Through parentheses, casts and the one-child wrappers elaboration puts round a read.
-    let y = dn.letInit
-    const peeled: i32[] = []
-    while (
-      y >= 0
-      && y < P.nodes.length
-      && !(nodeAt(y) is Ident)
-      && !(nodeAt(y) is FuncDecl)
-      && !i32ListHas(peeled, y)
-    ) {
-      peeled.push(y)
-      const pn = nodeAt(y)
-      const ks = nodeChildren(y)
-      y = if pn is AsExpr { pn.asObj } else if ks.length == 1 { ks[0] } else { -1 }
-    }
-    // An initializer that is a function's declaration (a lambda, or the instance elaboration
-    // wrote) is that function: no other member reaches the binding.
-    if y >= 0 && y < P.nodes.length && nodeAt(y) is FuncDecl { return 0 }
-    if y < 0 || y >= P.nodes.length || !(nodeAt(y) is Ident) { break }
-    const d2 = identDeclOf(y)
-    if d2 < 0 || d2 >= P.nodes.length { break }
-    d = d2
-  }
-  // A binding that names a declared function holds that function and nothing else.
-  if nodeAt(d) is FuncDecl { return 0 }
-  const v = bindingVar(fnPos, d)
-  // A module binding is a global: its slot is the binding's place.
-  const g = if v < 0 { globalIndexOfSid(sidOfNode(cn.callFn)) } else { -1 }
-  const p = if v >= 0 { varPlace(fnPos, f, v) } else if g >= 0 { placeOf(keyN("g", g)) } else { -1 }
-  if p < 0 {
-    unkeyed("devirtualized call with no binding place")
-    return 0
-  }
-  dvPlace.push(p)
-  dvCallee.push(callee)
-  dvAt.push(at)
-  return 0
-}
 
 // Classes whose closure members' units take two or more distinct closed signatures: the class
 // property the sig2 verdict decides on.
@@ -651,6 +557,8 @@ function verdictRows(): string[] {
   rows.push(
     "fnrep decide flips="
       + i32ToStr(decFlip)
+      + " stub-arms="
+      + i32ToStr(flipStubArms())
       + " differ="
       + i32ToStr(decDiffer)
       + " rebuild-units="
@@ -940,6 +848,8 @@ function fnrepFinish(): string[] {
       + i32ToStr(closed[11])
       + " inst-grew-by-decide="
       + i32ToStr(closed[12])
+      + " not-taken="
+      + i32ToStr(closed[13])
       + " multi-sig-classes="
       + i32ToStr(multiSigClasses())
       + " signatures="
@@ -957,7 +867,7 @@ function fnrepFinish(): string[] {
       + " direct-calls="
       + i32ToStr(dcCallee.length)
       + " devirtualized="
-      + i32ToStr(dvDecl.length)
+      + i32ToStr(dvPlace.length)
       + " extern="
       + i32ToStr(exPlace.length)
       + " arity-off="
@@ -1083,10 +993,7 @@ function lateStatus(
 // compiling); `k` other than 1 disarms it and uninstalls them.
 export function setFnrepShadow(k: i32) {
   irFnrepShadowSet(k)
-  if gFnrepShadow == 1 {
-    fnrepFinishFn = fnrepFinish
-    fnrepDevirtFn = devirtNote
-  }
+  if gFnrepShadow == 1 { fnrepFinishFn = fnrepFinish }
   return 0
 }
 
