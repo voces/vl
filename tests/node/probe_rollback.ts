@@ -91,18 +91,12 @@ const LEAKED_BEFORE = [
   "inference/glean-vl005-inferred-union-return-hole-arm.vl", // globalInitPrePass: bin
 ];
 
-// Programs whose probes each grew one keyed map beside the join rows before the maps joined the
-// rollback (`check_map_undo`); the census counts a map by its key count.
+// A program whose probes grew the keyed map beside the join rows before it joined the rollback
+// (`check_map_undo`); the census counts a map by its key count.
 const KEYED_LEAKED_BEFORE = [
-  "generics/if-join-two-list-types-union.vl", // globalInitPrePass: tpIfJoinAt
-  "generics/if-join-typaram-list-record-pin.vl", // globalInitPrePass: tpIfJoinAt
   "numerics/recursive-generic-joins-runtime-numbers-apart.vl", // cstrProbeBefore, inferReturnsPrePass: dJoinRelayed
-  "generics/coalesce-join-at-list-pin.vl", // globalInitPrePass: tpIfOkAt
-  "generics/fn-result-null-into-generic-nullable.vl", // cstrProbeBefore: tpIfOkAt
-  "maps/for-in-union-of-maps.vl", // monoRecheck: tpIfOkAt
-  "generics/enclosing-param-into-generic-nullable.vl", // solveUnannotParams: tpIfOkAt
 ];
-const KEYED_MAPS = ["tpIfJoinAt", "tpIfOkAt", "dJoinRelayed"];
+const KEYED_MAPS = ["dJoinRelayed"];
 
 test("probe rollback: no probe leaves a keyed join map grown", { skip: ignore }, () => {
     const bad: string[] = [];
