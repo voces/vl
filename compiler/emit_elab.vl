@@ -74,6 +74,12 @@ import {
   instRepRowReach,
 } from "./inst_call_reach_state"
 import {
+  elabDeadAt,
+  instFirstLiveDiag,
+  instLiveBank,
+  instLiveReset,
+} from "./inst_live"
+import {
   calleeNamesDecl,
   handBackCallParam,
   handBackCloIx,
@@ -327,9 +333,6 @@ import {
   elabCalleeTargets,
   elabCapApartLet,
   elabCapBegin,
-  elabCapDeadDiags,
-  elabCapDeadDiagsSet,
-  elabCapDeadIx,
   elabCapEnd,
   elabCapEntryParamsSwap,
   elabCapKey,
@@ -666,17 +669,6 @@ let elabLetSets: {[string]: i32} = Map()
 // Node `ix`'s `elabGenTy` entry; -1 for a node minted after the elaboration took the column.
 export function elabGenTyOf(ix: i32): i32 {
   return if ix >= 0 && ix < elabGenTy.length { elabGenTy[ix] } else { -1 }
-}
-
-// The instances under which each node sits in the arm of a test the instance makes dead.
-let elabDeadKs: {[i32]: i32[]} = Map()
-
-// Whether node `ix` sits, at instance `k`, in the arm of a test that instance makes dead.
-export function elabDeadAt(ix: i32, k: i32): boolean {
-  for d in elabDeadKs.get(ix) ?? [] {
-    if d == k { return true }
-  }
-  return false
 }
 
 // The cap past which an instance is not enqueued: polymorphic recursion grows without bound.
@@ -4718,6 +4710,8 @@ function elabOneAt(k: i32) {
   const kc = elabKeyCalls[k] ?? []
   elabCapEnd(ed0, if kc.length > 0 { kc[0] } else { -1 })
   elabReadRowsStamp(k)
+  instLiveBank(k, decl)
+  const liveD = instFirstLiveDiag(ed0, k)
   // A default instance only unbound calls key, whose body does not check, stays a guess and its
   // calls are unkeyed after the run: the default raises no diagnostic of its own.
   if (elabUnboundOnly[k] ?? false) && T.diags.length > ed0 {
@@ -4727,18 +4721,18 @@ function elabOneAt(k: i32) {
   if (elabStoredDefaultKeys[k] ?? false) && T.diags.length > ed0 {
     elabStoredDefaultFailed[k] = true
   }
-  if elabGuessKeys[k] ?? false { elabCapDeadDiagsSet(T.diags.length - ed0) }
   // A diagnostic the re-check raises outside a dead arm, in an instance the program needs, is the
   // program's error: the first one is kept past the rollback for check to report.
   // An instance at a set's rep, or at one signature of the generic it holds, is a representation
   // mono builds, as is every instance it makes; the set-keyed instance answers for the program.
   if (
-    T.diags.length - ed0 > elabCapDeadDiags
+    liveD >= 0
+    && !(elabGuessKeys[k] ?? false)
     && !(elabReprKeys[k] ?? false)
     && !(elabCandKeys[k] ?? false)
     && !ekSpecBase.has(k)
   ) {
-    elabErrorNote(T.diags[ed0])
+    elabErrorNote(T.diags[liveD])
   }
   if sv != null { monoRecheckEnd(sv) }
   checkRollback(em, RB_ALL)
@@ -4771,11 +4765,6 @@ function elabOneAt(k: i32) {
     }
   }
   instAdoptBankHook(k)
-  for ix in elabCapDeadIx.keys() {
-    const ds = elabDeadKs[ix] ?? []
-    ds.push(k)
-    elabDeadKs[ix] = ds
-  }
   // The body's closed calls are instances too.
   let c = 0
   while c < elabCallIx.length {
@@ -13310,7 +13299,7 @@ export function elabRun() {
   elabGenTy = []
   elabLetSets = Map()
   elabArmAltTys = Map()
-  elabDeadKs = Map()
+  instLiveReset()
   let g = 0
   const setLams: i32[] = []
   const annDelivs: i32[] = []
@@ -19813,7 +19802,7 @@ function elabRetOfLive(k: i32): i32 {
   let t = -1
   let dropped = false
   for v in vs {
-    const vt = if i32ListHas(elabDeadKs[v] ?? [], k) { TY_NEVER } else { elabNodeTy(v, k) }
+    const vt = if elabDeadAt(v, k) { TY_NEVER } else { elabNodeTy(v, k) }
     if vt == TY_NEVER {
       dropped = true
       continue

@@ -120,10 +120,11 @@ import {
   nodeTySetGrow,
 } from "./check_node_tys"
 import {
+  TEST_ALWAYS,
+  TEST_MAYBE,
+  TEST_NEVER,
   elabBareTyParamOf,
   elabCallDeclNote,
-  elabCapAlwaysTestNote,
-  elabCapDeadTestNote,
   elabCapEntryParamIs,
   elabCapKey,
   elabCapLive,
@@ -135,6 +136,7 @@ import {
   elabLiveTyOf,
   elabSlotLitsRegrow,
   elabSlotRecLitGrow,
+  elabTestVerdictNote,
   elabTyClosed,
   fnLetReadTyOf,
   fnTagSetOfTy,
@@ -4637,11 +4639,13 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
   let objTy = if n.isFit >= 0 { isFitObjTy(n) } else { checkNodeHook(n.isObj) }
   crIsObjSet(savedIsObj)
   wsSlotTestNote(ix, objTy, n.isVariant)
+  elabTestVerdictNote(ix, TEST_MAYBE)
   const chkTy = isTypeTy(n.isVariant, ix)
   // A test of a list type reads the list element fact, so its program is walked for it.
   if chkTy >= 0 && tySoleListMember(chkTy) >= 0 { listIsTestNote() }
   const chkClash = if chkTy < 0 { unkTyClash } else { "" }
   if armlessTargetRefused("is", n.isVariant, n.isObj, objTy, chkTy, ix) {
+    elabTestVerdictNote(ix, TEST_NEVER)
     return TY_BOOL
   }
   // The operand's type at the test, as the narrowing reads it, which an instance keyed by storage
@@ -4653,7 +4657,11 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
   const meet = isTestMeetOf(objTy, chkTy, n.isVariant)
   const wideTy = isTestWideOperand(objTy, chkTy)
   if wideTy < 0 && objTy >= 0 {
-    tErr(constLitNeverMsg(n.isObj, objTy, chkTy, "test is always false"), ix)
+    elabTestVerdictNote(ix, TEST_NEVER)
+    // At an instance a test that never holds is its arm's liveness, not a refusal.
+    if !elabCapLive() {
+      tErr(constLitNeverMsg(n.isObj, objTy, chkTy, "test is always false"), ix)
+    }
     return TY_BOOL
   }
   objTy = wideTy
@@ -4744,11 +4752,8 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
       && (isObjReadsTyVar(n.isObj)
       || strListIndexOf(tpEnvNames, n.isVariant) >= 0)
     if meet == LIT_MEET_NONE {
-      if deadArm {
-        elabCapDeadTestNote()
-      } else {
-        tErr(litSetNeverMsg(n.isObj, objTy, chkTy), ix)
-      }
+      elabTestVerdictNote(ix, TEST_NEVER)
+      if !elabCapLive() { tErr(litSetNeverMsg(n.isObj, objTy, chkTy), ix) }
     } else if meet >= 0 {
     } else if tyTestApart(objTy, chkTy) {
       const vacSt = narrowedUnwrittenStore(n.isObj, chkTy)
@@ -4767,7 +4772,7 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
         // An empty list fits every list type, so the instance's arm is live and is checked: what
         // it delivers the list to is answered there (ruling (c), D4981).
       } else if deadArm {
-        elabCapDeadTestNote()
+        elabTestVerdictNote(ix, TEST_NEVER)
       } else if jwBadMsg != "" {
         tErr(
           "`is` check type '"
@@ -4778,10 +4783,13 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
         )
       } else {
         // A test that can never match is a warning, and its arm reads the operand as `never`.
-        isNeverWarn(n, ix, objTy, chkTy, inUnion)
+        elabTestVerdictNote(ix, TEST_NEVER)
+        if !elabCapLive() { isNeverWarn(n, ix, objTy, chkTy, inUnion) }
       }
     } else {
-      if isAlwaysAtPin(n.isObj, objTy, chkTy) { elabCapAlwaysTestNote() }
+      if isAlwaysAtPin(n.isObj, objTy, chkTy) {
+        elabTestVerdictNote(ix, TEST_ALWAYS)
+      }
       const twin = mapTwinTestMsg([objTy], chkTy, "`is`")
       if twin != "" { tErr(twin, ix) }
       recordCollapsedIsAt(n, ix, objTy, chkTy)
