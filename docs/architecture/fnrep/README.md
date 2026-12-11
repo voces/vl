@@ -42,7 +42,9 @@ lowered:
    other choice is an optimisation, never a capability; a single-signature `Closure` cannot stand
    in for a class called at two or more signatures.
 4. **Rebuild.** The units on either end of an edge into a decided class are built again reading
-   the decision. Lowering then reads the rep: Direct is `call $m`, Tag an arm chain of direct calls
+   the decision, each from the copy its prebuild built, the one the walk saw: a generic instance
+   built from its header is built from it again, not from mono's clone
+   (`compiler/emit_sections.vl:prebuildAgain`). Lowering then reads the rep: Direct is `call $m`, Tag an arm chain of direct calls
    keyed by member index (a member capturing through its frame is called through the closure the
    frame makes of it, `compiler/ir_build.vl:capturedCallRhs`), Closure a load of the table index and `call_indirect` at the call's
    signature (the closure struct is signature-free), Bundle the entry at the call's key, which the
@@ -234,6 +236,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   elaboration, or the build fails as an internal error.
 - `scripts/fnrep-flip-check.sh` runs every `@run` case with the decision on and off and fails on
   any difference outside `scripts/fnrep-shadow/flip-allow.txt`.
+- `compiler/emit_sections.vl:prebuildAgain`: a generic instance its prebuild built from its header
+  is built from it again, or the build fails as an internal compiler error; its clone is never the
+  copy the walk saw.
 - `compiler/ir_fnrep.vl:readersCheck`: every node of a re-typed class must read the class's
   storage through `scopeTyAt`, and in an unkeyed frame in its column too, or the build fails as an
   internal compiler error.
@@ -406,13 +411,6 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   alone, removed by FNREP R4-5 when the leaf is keyed by unit. A
   record container two field classes re-type is not covered, and an undo clears its entry; both are
   safe only while a keyed class is decided at today's storage.
-- A Tag class with a move from a generic instance's frame place to any place outside that frame
-  (another unit's, a global, a container slot or a cell, or a conversion temp, which has no unit) is
-  held (`held-keyed-plain`): the
-  instance's re-check unifies the value against the column the re-type writes there, and the
-  instance's type parameters would read unbound. A slot target counts because a container's own
-  move out marks only the container's class. The family's Tag storage is owed; the hold goes with
-  the column write in FNREP R4.
 - A legacy-emitted caller of a generic instance delivers at the parameter's node, not the decided
   storage. The decision holds such a class only when the walk saw that caller, and a declined unit
   is never walked.
