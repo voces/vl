@@ -25,12 +25,20 @@ import {
   Index,
   Member,
   P,
+  RetStmt,
+  Block,
   fnDeclIsOpen,
   nodeAt,
   nodeChildren,
 } from "./ast"
 import { parenPeelIx } from "./check_places"
-import { T, TyFunc, tyAt, tyHasHole } from "./check_types"
+import { T, TY_ERR, TY_NEVER, TyFunc, tyAt, tyHasHole } from "./check_types"
+import { assignableExpr } from "./check_assignable"
+import { isStmtNode } from "./check_bind_rows"
+import { seedExpected } from "./check_expected"
+import { bodyStmtEnter, bodyStmtLeave } from "./check_narrow_flow"
+import { isBlockBody } from "./block_body"
+import { isVoidTy } from "./tyquery"
 import { cwEnclosingFnOf, cwFrameOfDecl } from "./check_write_scan"
 import {
   ekDecl,
@@ -49,27 +57,14 @@ export function instFrameKeysInstall() {
   return 0
 }
 
-// Checks each unit of declaration `decl`'s body at key `k` (`instFrameUnits`), each read of a
+// Checks each unit of declaration `decl`'s body at key `k` (`instFrameStmtUnits`), each read of a
 // binding on `k`'s chain answered by its type at its declaring frame's key (`elabTplTyAtIn`) and
 // not walked. The calls' rows and callback rows are those units' own checks', as the template's
 // are.
-function instFrameCheck(k: i32, decl: i32): i32 {
+function instFrameCheck(k: i32, decl: i32, wd0: i32): i32 {
   // The body's check recorded them too; the units' checks record them again.
   const bodyT: {[i32]: i32[]} = Map()
   for c, i in elabCallIx { bodyT[c] = elabCallT[i] }
-  // An operator's call (`[]`, `[]=`) is no unit: the body walk's row stays (staged with the walk).
-  const opIx: i32[] = []
-  const opN: string[][] = []
-  const opT: i32[][] = []
-  const opD: i32[] = []
-  for c, i in elabCallIx {
-    if !(nodeAt(c) is Call) {
-      opIx.push(c)
-      opN.push(elabCallN[i])
-      opT.push(elabCallT[i])
-      opD.push(elabCallD[i])
-    }
-  }
   while elabCallIx.length > 0 {
     elabCallIx.pop()
     elabCallN.pop()
@@ -86,27 +81,27 @@ function instFrameCheck(k: i32, decl: i32): i32 {
   const nd = T.diags.length
   // The walk's node records stay the frame's record (staged with it); the units key calls.
   const walk = elabCapTysAside()
-  for ch in nodeChildren(decl) { instFrameUnits(ch, units) }
+  const tailU = instFrameStmtUnits(decl, units)
   for u in units {
     frameArgOv = Map()
     instFrameCallsFresh(u)
     instFrameReadOv(u, k, walk.ty)
     frameArgOvOn = true
-    checkNodeHook(u)
+    const tail = u == tailU
+    if tail { seedExpected(u, T.curRet) }
+    bodyStmtEnter(u)
+    const st = checkNodeHook(u)
+    bodyStmtLeave(u, decl)
+    if tail { assignableExpr(u, st, T.curRet) }
     frameArgOvOn = false
   }
   frameArgOv = Map()
-  // The body walk at the key reports the frame's diagnostics (staged with it): the units key calls.
+  // The units' diagnostics are the frame's: the body walk's are dropped.
+  const keep = T.diags.slice(nd)
   while T.diags.length > nd { T.diags.pop() }
+  while T.diags.length > wd0 { T.diags.pop() }
+  for x in keep { T.diags.push(x) }
   elabCapTysBack(walk)
-  for c, i in opIx {
-    // A unit's own check may have noted the operator's row already.
-    if i32ListHas(elabCallIx, c) { continue }
-    elabCallIx.push(c)
-    elabCallN.push(opN[i])
-    elabCallT.push(opT[i])
-    elabCallD.push(opD[i])
-  }
   // A binding the frame's later flow fixes through a call's result keeps the body walk's type
   // (staged with the walk): a unit's own check leaves it open.
   for c, i in elabCallIx {
@@ -121,37 +116,22 @@ function instFrameCheck(k: i32, decl: i32): i32 {
   return 0
 }
 
-// The units under `ix` the frame checks: each outermost call, and
-// each open nested function holding a call, checked whole so its own bindings are in its scope.
-// A closed nested function's calls are units of the frame: checked whole away from its own
-// statement it would see none of the narrowing in force there.
-function instFrameUnits(ix: i32, out: i32[]) {
-  if ix < 0 || ix >= P.nodes.length { return 0 }
-  const n = nodeAt(ix)
-  if n is FuncDecl {
-    if !fnDeclIsOpen(n) {
-      for ch in nodeChildren(ix) { instFrameUnits(ch, out) }
-    } else if instFrameHasCall(ix) {
-      out.push(ix)
-    }
-    return 0
+// The units of declaration `decl`'s body: each statement, in order. Returns the statement an
+// expression body delivers as its result, else -1.
+function instFrameStmtUnits(decl: i32, out: i32[]): i32 {
+  const dn = nodeAt(decl)
+  if !(dn is FuncDecl) || dn.fnBody < 0 { return -1 }
+  const body = nodeAt(dn.fnBody)
+  if !(body is Block) { return -1 }
+  for st in body.blkStmts { out.push(st) }
+  const want = T.curRet
+  const n = body.blkStmts.length
+  if n == 0 || isBlockBody(dn.fnBody) || want < 0 || want == TY_ERR || isVoidTy(want)
+    || want == TY_NEVER {
+    return -1
   }
-  if n is Call {
-    out.push(ix)
-    return 0
-  }
-  for ch in nodeChildren(ix) { instFrameUnits(ch, out) }
-  return 0
-}
-
-// Whether a call is under `ix`.
-function instFrameHasCall(ix: i32): boolean {
-  if ix < 0 || ix >= P.nodes.length { return false }
-  if nodeAt(ix) is Call { return true }
-  for ch in nodeChildren(ix) {
-    if instFrameHasCall(ch) { return true }
-  }
-  return false
+  const last = body.blkStmts[n - 1]
+  return if nodeAt(last) is RetStmt || isStmtNode(last) { -1 } else { last }
 }
 
 // The unit's calls are noted by its own check: the body walk's callee notes are dropped (undone with
