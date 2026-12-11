@@ -150,28 +150,28 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   asks for none: it pins a member at a delivery's closed signature, which the elaboration keys
   from the delivery's own row. A tagged set's plan is not checked again against a later round's
   calls (as a check-tagged set's never was); a set tagged in one round and found partial in a
-  later one keeps its tag. Removed by FNREP R3b, which decides these sets at the check from the
+  later one keeps its tag. Removed by FNREP R3-5, once R3-1 decides these sets at the check from the
   arrow facts.
 - Legacy: the late decision takes a joined set's call signatures from the syntactic forward record
   (`compiler/inst_join.vl:instValueLands`, read by `compiler/emit_elab.vl:elabLitFwdTargets`), while
   the holder type carries the join from `joinKeepingStorage`; a value holding a list of such a set
   left a closure, whose place class delivers it at two signatures, refuses in
   `compiler/inst_set_sigs.vl:instClosureSetSigsCheck`; a lambda element beside such a closure
-  (`[g, (v) => v]`) is not covered. Removed by FNREP R3.
+  (`[g, (v) => v]`) is not covered. Removed by FNREP R3-3.
 - Legacy: the place class has no return edge, so that check follows an instance's result up through
   the expressions that carry it to the parameter it is handed to
-  (`compiler/inst_set_sigs.vl:instSetSigsAtArg`); removed when the place class joins an instance's
-  result slot with each reaching call's value.
+  (`compiler/inst_set_sigs.vl:instSetSigsAtArg`); removed by FNREP R3-3, when the late decision
+  reads place-sig's check-time classes, whose call moves a result into the call's value.
 - Legacy: the decision is written back through the tag channels so the tag query agrees
-  (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4.
-- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4.
-- Legacy: a function list delivered at a wider element arrow is a converting copy whose elements
-  wrap the source's (`compiler/check_assignable.vl:fvaListSetCopy`), so a later write to the
-  source is not seen through the destination; `compiler/check_relate_core.vl:holeSlotDeliveryJudge`
-  refuses the one-level hole spelling and not the nested one. Removed by FNREP R4.
+  (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4-5.
+- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4-5.
+- Legacy: a list of a function set delivered at a readonly list of any closed function type is a
+  converting copy whose elements wrap the source's (`compiler/check_assignable.vl:fvaListSetCopy`),
+  so a later write to the source is not seen through the destination. Removed by FNREP R2's
+  element flip, when both element places are one decided class.
 - Legacy: an instance key carries the member set a function-typed parameter's storage is decided
   from as its `$fs.<i>` entry (`compiler/fn_param_key.vl:elabFsEntries`), and the substitution binds
-  the parameter at its type carrying that set; removed by FNREP R4.
+  the parameter at its type carrying that set; removed by FNREP R4-4.
 - Legacy: an instance key carries the set the tag decision typed a `let` at as a storage entry
   (`compiler/emit_elab.vl:elabLetSets`), read by substitution as the binding's own variable; removed
   by FNREP R4, when a holder's reads take the decided storage by slot.
@@ -209,7 +209,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: outside generic instances a parameter's storage is its node's re-type
   (`compiler/ir_fnrep.vl:irFnrepRetype`), and the closure-signature, captured-call and bundle
   argument readers read the node in every unit; consistent through `held-value-fn` and the
-  declined holds; removed by FNREP R4.
+  declined holds; removed by FNREP R4-5.
 - Legacy: a generic instance's nodes are typed at the decided tables, but the call-route
   classifiers (`compiler/wasmEmit.vl:callRefPlainKey`, `compiler/emit_classify.vl:exprIsClosure`)
   and `compiler/wasmEmit.vl:eqRouteOf`, and the IR builder's own direct frame reads
@@ -219,7 +219,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   generic instance's class is decided only where the decision equals today's storage. The check
   reads the walked copy only, and the assignment re-read
   (`compiler/emit_classify.vl:asgReReadTy`), which reads the node's column, is not checked.
-  Removed by FNREP R4, whose acceptance includes the classes the base decided through a frame
+  Removed by FNREP R4-2, whose acceptance includes the classes the base decided through a frame
   write that this hold keeps.
 - Legacy: a class whose every keyed place is a parameter the parameter table types, a read of one,
   or a directly called result (`compiler/ir_fnrep.vl:keyedFramed`) is re-typed at the frame's node
@@ -227,14 +227,14 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   frame types (`classNodeTy`). Its frame read is not checked against the decision, and it owns its
   nodes by node id as well as by (unit, source), so a table class at a node another instance's
   frame shares is held (`held-shared-node`). A read through an alias of the parameter
-  (`const g = less`) is not such a class and stays held. Removed by FNREP R4 with the route
+  (`const g = less`) is not such a class and stays held. Removed by FNREP R4-2 with the route
   readers' move to `fnrepLocalTyOf`; its acceptance is `tests/vl/fn_set_rep.test.vl`'s generic
   instance case (no indirect call through `std:array`'s `sort` comparator) and the `sort`
   benchmark's fuel equal to this path's.
 - A loop or labelled block's value is handed out through a carrier, or an own-value `if`, that the
   loop-value rewrite typed at today's storage (`compiler/emit_rewrite.vl`); a class one of whose
   values leaves one is held (`held-loop-value`). Removed when the rewrite types the carrier from
-  the decision (FNREP R4).
+  the decision (FNREP R4-3a).
 - A unit the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.
@@ -256,113 +256,6 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - The checker's set judges refuse from check-time set facts that no class analysis feeds. The
   check-time classes are [`place-sig`](../proposals/place-sig.md), built on the union-find this
   analysis shares; storage stays this mechanism's decision.
-
-## Staging: R3 and R4
-
-R3 deletes the decision after the elaboration; R4 deletes the check's storage decision, so the
-type carries no storage. One PR per step. Each step's acceptance cells are the open rows parked
-against it, re-graded with `check-filed-witnesses.vl --strict`, plus no run lost in `regress.vl`.
-A bug on a path a step deletes is that step's acceptance cell, not a fix on the old path.
-**Now** marks a step that needs neither INST I3 nor any later R3 or R4 step.
-
-**R3-1. The check decides sets from composed instances** (#12471). **Now.**
-- Mechanism: `arrow_compose.vl:arrowComposeBuild` composes the check's call rows, through relays
-  and calls through sets, into the instances the check closes, keyed by the elaboration's own key
-  routine (`emit_elab.vl:elabKeyBinding`); `check_fn_tag.vl:ftTryComposed` decides a set those
-  facts close; `arrowComposeVerify` fails the build where an instance call disagrees with them.
-- Deletes: `check_arrow_facts.vl`, the STORE B2a and fact-retry loops, internal codes 10 and 40.
-- Acceptance: D18160 prints `11`; D18057, D18752, D18941 to D18944.
-
-**R3-2. A lambda's instance reads its encloser's join for a captured `const`.** **Now**, after R3-1.
-- Deletes: the handed no-fact retry (`check_fn_tag.vl`).
-- Acceptance: `d17881_identity_fn_body_capture_unann` runs with the retry gone.
-
-**R3-3. The place class's return edge.** **Now**, after R3-1.
-- Mechanism: `place_class.vl:pcJoin` joins an instance's result slot with each reaching call's
-  value, and the decision reads the composed facts' calls, not the syntactic forward record.
-- Deletes: `inst_set_sigs.vl:instSetSigsAtArg`, `instClosureSetSigsCheck`,
-  `inst_join.vl:instValueLands`; in `emit_elab.vl`, `elabLitFwdTargets`, `elabRecLitFwdTargets`,
-  `elabMintFwdTarget` and the `mintParamFwdNote` writers (`elabMintSetFwd`, `elabAliasSetFwd`,
-  `elabMintElemFwd`, `elabMintElemAliasFwd`, `elabMintHandedIn`, `elabMintHandedNested`).
-- Acceptance: D19027; `[g, (v) => v]`, a lambda element beside a held closure.
-
-**R3-4. Composed facts cover every late tag.** After R3-1 and INST I3.
-- Mechanism: the composition joins a written container slot (`xs[0] = b`) per composed instance,
-  and follows a type parameter seeded through an annotated local (`const b: F = a`).
-- Deletes: the late `viaMint` try (`check_fn_tag.vl:fnTagDecide`).
-- Acceptance: the distilled cells the `viaMint` try carries, among them
-  `late_round_hole_param_list_literal_called_at_two_types`; D19004.
-
-**R3-5. Delete the late decision.** After R3-2 to R3-4.
-- Mechanism: one elaboration, then one pass that builds every tagged set's arms at its instance
-  calls; an instance call through a set with no arm stays an internal error.
-- Deletes: `fnTagRedecide`, every `ftLate` branch, `ftFrozen`, `fnTagLateRows`, the remaining
-  return codes, `elab_arm_reach.vl:elabRedecide`, `emit_sections.vl:elabPrepare`'s round loop
-  (`ELAB_TAG_ROUNDS`), the tag rows of `scripts/late-demands.vl` and
-  `scripts/late-tags-baseline.txt`.
-- Acceptance: the `distilled/named/late_round_*` cells; D18031, D18033; the refutation pins
-  D17956 to D17963, D17966, D17982, D18018, D18021 and D18924 keep running.
-
-**R3-6. Delete the mint facts.** After R3-5.
-- Mechanism: `mintCallSoleSet`, `mintCallSplitSet` and `mintNestedPerEnclOf` read the
-  elaboration's instance tables (`elabCallInstSets`, `elabNodeSet`, the per-instance split), which
-  stay as its outputs; the D18063 split refusal stays.
-- Deletes: `check_mint.vl`, `emit_elab.vl:elabMintFacts`, `elabMintFactsPass` and every
-  `elabMint*` producer left without a reader.
-- Acceptance: no run lost.
-
-**R4-0. Dead arms.** **Now.**
-- Deletes: `ir_build.vl:decidedLetReadTy`'s `FuncDecl` and `LetDecl` arms, which `exprTyOf`'s
-  decided-node read answers first; `check_inst_keys.vl:ikStorageRows`, a diagnostic.
-
-**R4-1. A result's storage is its class's, for every unit.** Needs only R2 (the value-call place).
-- Mechanism: `ir_build.vl:resultTy` reads `fnrepResultTyOf` for every unit, a value call types its
-  result by the callee's class, and each return-expression kind delivers at `irRetRep`.
-- Deletes: the `held-result*` holds, the `fnTagRet` channel (`fnTagRetMark`), the chain's
-  `fRecRetTy` and `fnCheckedRetTy` fallbacks.
-- Acceptance: the pins D18378 to D18380, D18385 to D18388 and D18402 run with their holds gone;
-  `scripts/fnrep-shadow/result-rv-breakers.txt`.
-
-**R4-2. Route classifiers read the decided tables.** Needs only R2 (PR A's one decided-type reader).
-- Mechanism: `wasmEmit.vl:callRefPlainKey`, `eqRouteOf`, `emit_classify.vl:exprIsClosure`,
-  `asgReReadTy` and every `nodeTyIxAtFrame` reader read `fnrepDecidedTyAt`.
-- Deletes: the `held-reader` hold and `readersAgree`'s frame read.
-- Acceptance: `const g = less; g(a, b)` in a generic makes no indirect call;
-  `tests/vl/fn_set_rep.test.vl` and the `sort` benchmark's fuel hold.
-
-**R4-3. Carriers and frame moves take the decision.** Needs only R2, after R4-2.
-- Mechanism: the loop-value rewrite types its carrier from the decision (`emit_rewrite.vl`); a
-  Tag class's move out of a generic instance's frame reads the decided storage at both ends.
-- Deletes: the `held-loop-value` and `held-keyed-plain` holds and the keyed column write.
-
-**R4-4. The instance key carries no storage.** After R3 and INST I3.
-- Mechanism: a function-typed parameter or `let` binds its solved type (fn-param-key); its reads
-  take the decided storage by slot.
-- Deletes: the key's `$fs.<i>` entry (`fn_param_key.vl:elabFsEntries`, `elabCallSetSolved`,
-  `elabValCallSetSolvedIn`), `emit_elab.vl:elabLetSets`, the slot facts (`elabSlotTys`,
-  `elabSlotTyAt`), `elabRepBindingOf`'s storage kinds, `inst_adopt_state.vl:instHeldReps`, and
-  `fnTagSetSplits` with its per-instance split table.
-- Acceptance: D18907, D19185, D19187.
-
-**R4-5. Storage leaves the type.** After R4-1 to R4-4; one PR per reader family.
-- Mechanism: every `fnTagTyIsTagged` and `fnTagSetIsTagged` reader becomes a read of the class's
-  storage or goes.
-- Deletes: `tyClosedGivenTags`, the tag half of `inst_delivered.vl:instDeliveredAt` and of
-  `emit_elab.vl:elabTplTyAtIn`, `emit_rep.vl:repIdGo`'s `TyFunc` storage key, and the write-back
-  `ir_fnrep.vl:irFnrepRetype` with `fnrepSwitchOn`.
-
-**R4-6. A function list's converting copy goes.** After R4-5.
-- Mechanism: a container's element storage is its class's, so a delivery at a wider element arrow
-  is the identity, and a call through it converts per member (member-at-signature). A numeric
-  element's widening stays a copy until [`views`](../proposals/views.md).
-- Deletes: `check_assignable.vl:fvaListSetCopy` and its list helpers, then
-  `check_relate_core.vl:holeSlotDeliveryJudge`.
-- Acceptance: D19182 prints `5`; D19183 prints `1.5`; D19184's spellings run.
-
-**R4-7. Delete the check's storage decision.** After R4-6.
-- Deletes: `fnTagDecide`'s storage half (`ftCommit`'s storage writes and its response re-typing),
-  `fnTagged` and `fnTagMark`, `ftLeafTys`, and `ftLitLet`'s try.
-- Acceptance: `check_fn_tag.vl` under 1,500 lines; D17904's witness keeps running.
 
 ## Detail
 
