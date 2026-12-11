@@ -292,6 +292,16 @@ diagnostics, reported under the gate its re-check's are.
     (`compiler/check_assignable.vl:instFrameAllocsRebase`), for a named function read only as a
     callee (`compiler/check_write_scan.vl:ikCalledOnly`).
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
+  - `compiler/check_elab_cap.vl:adoptTyNote`: the one writer of a numeric literal's adopted width,
+    the column on the template's check and the instance's record on its re-check. Every width
+    writer in `compiler/check_num_adopt.vl` writes through it or behind `adoptUnrecorded`
+    (`litTreeAdoptLeaf`'s re-check table), and it writes nothing while
+    `adoptUnrecorded` holds: a quiet probe, or a pin's judge of a node every instance shares
+    (`templateMute`, set by `compiler/check_assignable.vl:argCstrFitsAt`), which mutes the rep
+    stamps (`compiler/check_fit_rules.vl:repStamp`) and adoption terms (`adoptEnterAt`) too.
+    It is narrower than `stampsHeld`: the null-leaf stamps
+    (`compiler/check_fit_rules.vl:stampNullLeaves`) are not muted, because an instance's re-check
+    records no null stamp at a hole callee's pin, so the pin's write is the only one.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
   - `compiler/check_elab_cap.vl:elabTestVerdictNote`: each test's verdict at the key, written by
     the `is` check and `compiler/check_shape_tpl.vl:checkShapeTest`; folded into the key's dead
@@ -340,7 +350,16 @@ diagnostics, reported under the gate its re-check's are.
     binding open only inside a function type is solved, but a copy still holding a type variable
     is not bound, since a key binds closed entries. `instAllocPinFrom` pins those copies only at the replay's own quiet
     level, and a write into an element derived from a receiver (`bmRule`, `HD_ELEM`) pins the
-    receiver's copy from a list of the value.
+    receiver's copy from a list of the value. Its map twin: a write into a map or set slot of a hole
+    receiver records a row at the receiver's `HD_ITER2` (a value) or `HD_ITER1` (a set's key)
+    (`compiler/check_fit_rules.vl:noteHoleMapWrite`), and `bmRule`, at a key's allocation solve,
+    pins the receiver's copy from the hole's demanded map (`holeMapOf`) under the solve's bindings.
+    The row asks no fit of its own, and is re-recorded only while its destination stays a hole's
+    slot, because a delivery's reverse pin closes the demand at that delivery's map. At every pin, a delivery
+    (`holeMapDemandMet`) or a key's allocation solve, a hole receiver's map type is its demanded
+    map under the pin's bindings; no reader rebuilds it from a write. `HD_ITER1`/`HD_ITER2` are a
+    for-in's binders, the key and value only of a map: a row names them only where the hole holds a
+    map demand, which a non-map binding fails at delivery.
   - `compiler/check_relate_core.vl:holeCallRetAt`: a hole call's result at a declared generic's or
     a hole function value's signature, under the call's bindings; a type variable it reaches is
     admitted only where the binding's allocation entries reach it (`tyOpenOnlyInAllocs`).
@@ -460,7 +479,9 @@ diagnostics, reported under the gate its re-check's are.
     write) records its value's destination once, after its open- and closed-slot branches; into a
     slot of a receiver typed as a hole it records the slot's derivation off that hole, a list's
     `HD_ELEM` and a map's key and value `HD_ITER1`/`HD_ITER2` (`recordMapSlotCtxTy`), because the
-    hole's demanded map is pinned in place to the template's first write and is no term. A
+    hole's demanded map is pinned in place to the template's first write and is no term; it is
+    the one producer both of a hole receiver's map pins read (Interface), and deriving its slots
+    from the hole outright is the step that makes it a term. A
     record or list literal delivered at a hole records its adoption at the hole (an `ADOPT_HOLE`
     term, which an instance evaluates by the delivery's fit rule, so a literal that does not fit
     the closed destination keeps its own type), each field value at the hole's `HD_FLD` and each
@@ -803,13 +824,10 @@ instance's (legacy below); its open work list is
 - A container that is itself a call's argument is an entry of the frame's list, so the call's own
   copy solves it (`a.push([])` then `a[0].push(x)`), but is no per-binding site: it mints no slot
   variable, and the delivery types it (`compiler/check_relate_core.vl:instArgBare`). A call through
-  a hole value of the frame is the exception, but the result's writes pin its copy only for a write
-  into a derived element (`push`); a hole receiver's map or set write (`holeMapDemandTy`) derives
-  no hole from the receiver, so a `Map()` or `Set()` handed to the hole keeps its delivery's type,
-  and `a(Map())` then a store is refused, as are a call
-  through a field (`o.f([])`), a call's result (`h(x)([])`) and two containers into one call.
-  Removed, for map and set writes, when a hole receiver's map and set slots derive from the
-  receiver as its element does. The mark is made only where a call through a hole value seeds its
+  a hole value of the frame is the exception, whose result's writes pin its copy (a derived
+  element's `push`, a map or set slot's write); a call
+  through a field (`o.f([])`), a call's result (`h(x)([])`) and two containers into one call are
+  refused. The mark is made only where a call through a hole value seeds its
   argument (`checkCallNodeGo`); removed when every argument delivery marks its container from its
   destination's type.
 - `compiler/arrow_sites.vl:arrowUnwrittenAt` defaults an unwritten list's element without asking
@@ -1066,10 +1084,13 @@ instance's (legacy below); its open work list is
   test (`mfNulUnitToRef`) and the open-parameter refusal (`MF_CB_OPEN`) follow a binding to its
   initializer at the read node, and a value whose built type is open or names no interned key is
   keyed by that reader. Removed when the plan takes the builder's key.
+- Legacy: a pin's judge writes the template's null-leaf stamp at that pin's type
+  (`compiler/check_fit_rules.vl:stampNullLeaves`); removed when an instance records its own null
+  stamp.
 - Legacy: other adoptions retype a node outside `litAdoptTyNote`: a numeric literal's width per
   instance (`compiler/check_elab_cap.vl:adoptTyNote`), a built literal
   (`compiler/check_fit_rules.vl:builtTyStamp`), and the column alone for a float or radix literal
-  join (`compiler/check_relate_core.vl:joinFloatLitTails`, `compiler/check_fit_rules.vl:radixLitAdoptWidth`)
+  join (`compiler/check_relate_core.vl:joinFloatLitTails`, `compiler/check_fit_rules.vl:radixLitAdoptWidth`, which an instance's re-check never writes, `radixLitAdoptDst` returning on a quiet check, so a radix tail at a hole destination keeps its 32-bit pattern)
   and a `??` filling a hole (`compiler/check_relate_core.vl:fillCoalHoleNodes`,
   `compiler/check_relate_core.vl:fillJoinRebank`), and a function-value join, `??` or fresh lambda
   (`compiler/check_assignable.vl:fvaAdaptJoin`, `compiler/check_assignable.vl:fvaAdaptCoalesce`,
