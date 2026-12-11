@@ -734,9 +734,8 @@ that PR's branch only.
   parameter seed. (2) Ownership is provenance (`acRootedBuild`): a place is caller-rooted when
   every value reaching it comes from a hole parameter's slot, or from a hole parameter the seed rule
   follows into it; a call through a caller-rooted callee is decided per caller. A place rooted
-  through an element or map value slot is decided per caller only once it is called at a second
-  signature: one closure signature serves a single one, and a container's elements convert only
-  whole. A call handing a set to a nested function called directly leaves the set open.
+  through a map value slot is decided per caller only once it is called at a second signature:
+  one closure signature serves a single one, and a map's values convert only whole. A call handing a set to a nested function called directly leaves the set open.
 - Deletes: `arrow_compose.vl:acKeyedRoot`, `acFieldSlot`, `acSlotBinding`, `acLoopIterOf`,
   `acValueElems`, `acPrimHeld` and the binding keying of `acPlace`; the PerCaller/PerCallerLoop
   split (`arrowComposedPerCallerLoop`).

@@ -601,7 +601,7 @@ function acInstFacts(q: i32) {
             if !sigAt.has(pk) { sigAt[pk] = sg }
             if (acSetSig[pk] ?? sg) != sg { arrowComposedTwoSigsNote(st) }
             if !acSetSig.has(pk) { acSetSig[pk] = sg }
-            // Through a caller-decided element slot, one signature a closure serves; a second
+            // Through a caller-decided map value slot, one signature a closure serves; a second
             // makes the callers' bindings decide it.
             if kr == 2 {
               if (acElemSig[pk] ?? sg) != sg { arrowComposedPerCallerNote(st) }
@@ -766,7 +766,7 @@ let acUp: {[i32]: i32} = Map()
 // Per root, its container's root, and whether every value reaching it comes from the caller.
 let acUpR: {[i32]: i32} = Map()
 let acRooted: {[i32]: boolean} = Map()
-// Per caller-rooted root, whether its path from the hole parameter crosses an element slot.
+// Per caller-rooted root, whether its path from the hole parameter crosses a map value slot.
 let acRootedElem: {[i32]: boolean} = Map()
 // A built-in call's result place, per call node; -1 where it has none.
 let acCallPl: {[i32]: i32} = Map()
@@ -1048,7 +1048,7 @@ function acSeedTy(p: i32, t: i32, seen: i32[]) {
       acSeedTy(acKid(p, "e"), tyElemOf(tt), seen)
     }
     TyMap => {
-      if tt.mSet != 1 { acSeedTy(acKid(p, "e"), tyValOf(tt), seen) }
+      if tt.mSet != 1 { acSeedTy(acKid(p, "m"), tyValOf(tt), seen) }
     }
     TyObj => {
       let fj = 0
@@ -1088,7 +1088,8 @@ function acSeedKey(p: i32): i32 {
   if b >= 0 { return b }
   const up = acUp[p] ?? (0 - 1)
   const ub = if up >= 0 { acPlaceBind(up) } else { 0 - 1 }
-  if ub >= 0 && (acKidName[p] ?? "") == "e" { return ub }
+  const kn = acKidName[p] ?? ""
+  if ub >= 0 && (kn == "e" || kn == "m") { return ub }
   return 0 - 10 - p
 }
 
@@ -1153,15 +1154,15 @@ function acRootedBuild(ps: i32[], ed: i32[], ev: i32[], nv: {[i32]: i32}) {
   return 0
 }
 
-// 0 where root `r` is no slot of one of the classes `holes`; 1 where it is, through fields only;
-// 2 where the path crosses an element or map value slot.
+// 0 where root `r` is no slot of one of the classes `holes`; 1 where it is; 2 where the path
+// crosses a map value slot.
 function acUnderHole(r: i32, holes: i32[]): i32 {
   let c = r
   let elem = false
   const seen: i32[] = []
   while c >= 0 && !i32ListHas(seen, c) {
     seen.push(c)
-    if (acUpName[c] ?? "") == "e" { elem = true }
+    if (acUpName[c] ?? "") == "m" { elem = true }
     const up = acUpR[c] ?? (0 - 1)
     if i32ListHas(holes, up) { return if elem { 2 } else { 1 } }
     c = up
@@ -1188,8 +1189,8 @@ function acCalleeNamed(x: i32): boolean {
 }
 
 // 0 where a call through callee `x` is not decided per caller; 1 where its place is rooted in the
-// caller through fields; 2 where the path crosses an element slot, whose one signature a closure
-// serves, so only two signatures make the caller's binding decide it.
+// caller; 2 where the path crosses a map value slot, whose one signature a closure serves and whose
+// values convert only whole, so only a second signature makes the caller's binding decide it.
 function acCallerRooted(x: i32): i32 {
   const p = acPlaceOf(x)
   const r = if p >= 0 { pcFind(acPc, p) } else { 0 - 1 }
@@ -1239,7 +1240,7 @@ function acEdgesAt(x: i32, d: i32, ed: i32[], ev: i32[]) {
       let i = 0
       while rp >= 0 && i < n.callArgs.length && i < params.length {
         if acIsElem(params[i], elTy) {
-          acMoveInto(acKid(rp, "e"), n.callArgs[i], ed, ev)
+          acMoveInto(acKid(rp, acSlotOf(rty)), n.callArgs[i], ed, ev)
         }
         i = i + 1
       }
@@ -1457,8 +1458,9 @@ function acPlaceOf(x: i32): i32 {
       return if o >= 0 { acKid(o, "f:" + n.memProp) } else { 0 - 1 }
     }
     Index => {
-      const o = acPlaceOf(parenPeelIx(n.idxArr))
-      return if o >= 0 { acKid(o, "e") } else { 0 - 1 }
+      const ox = parenPeelIx(n.idxArr)
+      const o = acPlaceOf(ox)
+      return if o >= 0 { acKid(o, acSlotOf(acElemOwner(ox))) } else { 0 - 1 }
     }
     Call => acCallPlace(x, n)
     _ => acNoPlace()
@@ -1515,7 +1517,7 @@ function acLoopPlace(lv: LoopVar): i32 {
   const elemSlot = if tt is TyMap { 1 } else { 0 }
   if lv.lvSlot != elemSlot || !(tt is TyArray || tt is TyMap) { return 0 - 1 }
   const ip = acPlaceOf(it)
-  return if ip >= 0 { acKid(ip, "e") } else { 0 - 1 }
+  return if ip >= 0 { acKid(ip, acSlotOf(t)) } else { 0 - 1 }
 }
 
 // The place built-in call `c` (node `x`) yields: an argument it hands back; its receiver's
@@ -1539,7 +1541,7 @@ function acCallPlace(x: i32, c: Call): i32 {
   if elTy < 0 { return 0 - 1 }
   const rp = acPlaceOf(recv)
   if rp < 0 { return 0 - 1 }
-  const el = acKid(rp, "e")
+  const el = acKid(rp, acSlotOf(rty))
   let res = 0 - 1
   if builtinMethodRunsArgs(cm.memProp) {
     // A callback method's result keeps the elements only where it filters them.
@@ -1579,6 +1581,13 @@ function acElemTyOf(t: i32): i32 {
     TyMap => if c.mSet != 1 { tyValOf(c) } else { 0 - 1 }
     _ => acNoElemTy()
   }
+}
+
+// The slot name a built-in's element slot has on receiver type `t`: `m` for a map's values, `e`
+// for a list's elements.
+function acSlotOf(t: i32): string {
+  const u = nonNullTy(t)
+  return if u >= 0 && u < T.tys.length && tyAt(u) is TyMap { "m" } else { "e" }
 }
 
 // Whether type `t` is the element type `elTy`, up to `| null`.

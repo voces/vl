@@ -120,9 +120,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     signature. Every container-typed move unifies its ends, and a container value with no class
     makes its destination lost, never fresh; function values flow along the writes by inclusion.
     A place is caller-rooted when every value reaching it comes from a hole parameter's slot, or a
-    hole parameter the seed rule follows into it (`acRootedBuild`); one rooted through an element
-    or map value slot is decided per caller only at a second signature, since one closure
-    signature serves a single one and a container's elements convert only whole.
+    hole parameter the seed rule follows into it (`acRootedBuild`); one rooted through a map
+    value slot is decided per caller only at a second signature, since one closure signature
+    serves a single one and a map's values convert only whole.
 - **Readers** (consume it):
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain.
   - `compiler/emit_capture_frames.vl:scopeTyAt` (and `nodeTyAt`): the one node-type reader the IR
