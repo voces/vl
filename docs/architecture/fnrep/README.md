@@ -121,7 +121,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     the check closes, keyed by the elaboration's key routine (`emit_elab.vl:elabCanon`, through
     `arrow_compose.vl:arrowKeyBinding`), and per instance each call it makes through a set with
     each member's result there, into `compiler/check_arrow_facts.vl`'s composed table. A set it cannot follow is left open
-    (`arrowComposedOpenNote`).
+    (`arrowComposedOpenNote`). A lambda's or nested function's instance reads a binding it
+    captures at what that binding holds in every composed instance of its module function
+    (`acCapturedNote`, `acCapturedRead`), since its own join holds no write into it.
 - **Readers** (consume it):
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain, and through
     `compiler/ir_build.vl:thunkConvertedMembers` the table's thunk collection.
@@ -254,9 +256,6 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   the binding types at no set, a member result its arguments leave open, a hole function handed as
   an argument, which each member instances apart) is left open and decided after the elaboration;
   removed by FNREP R3-4 and R3-5, which compose every late tag and delete that decision.
-- Legacy: a set handed to a parameter that the composed facts do not own is asked again as the
-  check's retry with no call facts (`compiler/check_fn_tag.vl:ftTry`), a co-decider no verifier
-  holds to facts, open sets included; removed by FNREP R3-2.
 - A set the composed retry refused on any other test (a member unseen at the arms, a hand-back, a
   literal handed to a hole parameter, a parameter taking no composed set, a multi-signature value
   site), or because the facts do not reach a call's callee, may be tagged by the decision after the
