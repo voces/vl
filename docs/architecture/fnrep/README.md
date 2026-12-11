@@ -43,7 +43,8 @@ lowered:
    in for a class called at two or more signatures.
 4. **Rebuild.** The units on either end of an edge into a decided class are built again reading
    the decision. Lowering then reads the rep: Direct is `call $m`, Tag an arm chain of direct calls
-   keyed by member index, Closure a load of the table index and `call_indirect` at the call's
+   keyed by member index (a member capturing through its frame is called through the closure the
+   frame makes of it, `compiler/ir_build.vl:capturedCallRhs`), Closure a load of the table index and `call_indirect` at the call's
    signature (the closure struct is signature-free), Bundle the entry at the call's key, which the
    decision records per call: a Closure class called at several signatures stores one entry per
    key in `$closure_k` ([`member-at-signature`](../proposals/member-at-signature.md)).
@@ -67,9 +68,13 @@ lowered:
    stopping at the first creation the decision walked.
 
 A move between two places of one class is the identity by construction: no id-to-closure
-conversion, no per-position delivery arm. The two conversions that remain are at a class
-boundary: projecting a Closure class onto an extern's parameter, and injecting into a union with
-several function arms, where the arm is picked per member.
+conversion, no per-position delivery arm. The conversions that remain are at a class
+boundary: projecting a Closure class onto an extern's parameter, injecting into a union with
+several function arms, where the arm is picked per member, and a result called through a closure.
+A closure is called at its `$fnsig`, whose result its type fixes, so a unit whose result class is
+decided at other storage is held in the table by a thunk that converts its result to the
+signature's (`compiler/ir_build.vl:buildThunk`), and the call's value is converted to its own
+class's storage where the builder lets it (`irBLetTempTy`).
 
 Functions stored in one place need not return one type: a call through the place dispatches on the
 member, and its result is the join of theirs; requiring one result type would be a guard for a
@@ -306,12 +311,14 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   function in a generic instance (`const g = less; g(a, b)`) is such a class and makes an indirect
   call. Removed by FNREP R4-2c.
 - A class holding a unit's result is held (`held-result`) where a value of that unit is called
-  through a class that does not dispatch by tag (a closure's creation or value call), or where a
-  call or move the walk did not record may reach it (`unseenCallClasses`): the closure's
-  signature, from its type, fixes the result, which the class's re-type does not reach
-  (`compiler/ir_fnrep.vl:valueResultsAgree`). A class is judged first against the classes decided
-  before it, so one whose calls go through a Tag class decided later is held. Removed by FNREP
-  R4-1b, when every return delivers at the class's storage.
+  through a class that does not dispatch by tag and neither conversion of a closure-called result
+  is built (`compiler/ir_fnrep.vl:valueResultsAgree`, `entryConverts`): the unit carries the env,
+  so its body is its table entry and no thunk converts; a member of the class captures, so only
+  its frame can make its closure from its id; or the call's value is not let by the builder (a
+  `.map` or `.filter` loop stores its callback's result as it stands, and a call or move the walk
+  did not record may reach the class, `unseenCallClasses`). A class is judged first against the
+  classes decided before it, so one whose calls go through a Tag class decided later is held.
+  Owed: an entry that carries the frame its members capture in, and the loop's conversion.
 - A class with a member that has no instance at one of its call signatures is held, because
   instances are not yet demanded for the class's signatures.
 - A devirtualized call through a binding the builder keeps no variable for records no value call
