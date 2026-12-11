@@ -103,7 +103,6 @@ import {
   fnHasHoleParam,
   i32ToStr,
   letNameAt,
-  mkArrayLit,
   mkBinary,
   mkBlock,
   mkBool,
@@ -113,12 +112,8 @@ import {
   mkIf,
   mkMember,
   mkNull,
-  mkNum,
-  mkObjLit,
   mkParam,
   mkParen,
-  mkStr,
-  mkUnary,
   nodeAt,
   nodeChildren,
   nodeContains,
@@ -172,10 +167,6 @@ import {
   fsbOwnRhs,
   fsbOwnTy,
   fsbOwnerReaches,
-  holeLitClaimSet,
-  holeLitClaimedHas,
-  holeLitCopiesOf,
-  holeLitCopyAdd,
   holeLitMovedHas,
   holeLitMovedSet,
   holeLitPinOf,
@@ -451,13 +442,7 @@ import { handBackArgOf } from "./check_hand_back"
 import { collectRetValues, njFnIx, njFnIxSet } from "./check_nj_join"
 import { declIsExportedFn } from "./check_exp_obs"
 import { fsbArgsFit, fsbBindParams } from "./check_node_rules"
-import {
-  nodeTyIx,
-  nodeTyIxOf,
-  nodeTyOf,
-  nodeTyRecord,
-  nodeTySet,
-} from "./check_node_tys"
+import { nodeTyIx, nodeTyIxOf, nodeTyOf, nodeTySet } from "./check_node_tys"
 import {
   f32LitTailsAdopt,
   f64ExactJoinLeaves,
@@ -3188,6 +3173,13 @@ function listArmIn(
   return -1
 }
 
+// Delivers argument `ix` at hole destination `h`: its literals, and a list or record literal's
+// parts, take the width each pin of `h` gives them (`HD_LITW`), and its leaves their box there.
+export function litDeliverAtHole(ix: i32, h: i32): i32 {
+  numLitAdoptDeep(ix, h)
+  return recordCtxTy(ix, h)
+}
+
 // Whether `srcExpr` (of type `srcTy`) delivers to `dstTy`; a delivery that holds where stamps
 // stand records `dstTy` as the node's contextual type.
 export function assignableExpr(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
@@ -3800,8 +3792,6 @@ function argCstrFitsAt(
     if tyMentionsErr(rat) { return true }
     // A literal already retyped for another of the hole's demands is that type now; it is not
     // rebuilt a second time for this one.
-    // A forwarder's literal some caller copied at this type fits it (D5880).
-    if holeLitCopyOf(parenPeelIx(org), rexp) >= 0 { return true }
     const pinned = holeLitPinOf(parenPeelIx(org))
     if pinned >= 0 {
       return pinned == rexp
@@ -4300,7 +4290,11 @@ function argJudgeRow(
     if rat != bndAt(BND_ARG, ci).on || rexp != bndAt(BND_ARG, ci).a {
       let mvNode = -1
       if !tyIsHole(rat) { mvNode = holeArgOriginNode(ci, hNames, hArgNode) }
-      if mvNode >= 0 && !inferQuiet { holeLitMovedSet(parenPeelIx(mvNode)) }
+      // The literal is delivered at the caller's hole as a hole callee's argument is.
+      if mvNode >= 0 && !inferQuiet {
+        holeLitMovedSet(parenPeelIx(mvNode))
+        litDeliverAtHole(mvNode, rexp)
+      }
       if instGroupCall(calleeFn) {
         noteArgCstrCellAt(
           rat,
@@ -4427,19 +4421,12 @@ function adoptHoleLitArg(
   if at < 0 || at >= T.tys.length { return 0 }
   const hv = tyAt(at)
   const rexp = substTyDeep(bndAt(BND_ARG, ci).a, bNames, bTys)
+  // A literal a demand moved out of a forwarder was delivered at the caller's hole there; an
+  // instance's re-check builds it at the type its pin closes that hole at.
   if !(hv is TyVar) {
-    if calleeFn < 0 { return 0 }
     const mv = bndAt(BND_ARG, ci).site
-    if mv < 0 || !holeLitMovedHas(parenPeelIx(mv)) { return 0 }
-    const mvLit = nodeAt(parenPeelIx(mv))
-    if !(mvLit is ArrayLit || mvLit is ObjLit) { return 0 }
-    const lx = parenPeelIx(mv)
-    if holeLitPinOf(lx) >= 0 || holeLitClaimedHas(lx) {
-      holeLitCopyAt(lx, rexp)
-      return 0
-    }
-    if holeLitAdopts(mv, at, rexp) { holeLitAdopt(mv, at, rexp) }
-    if !inferQuiet { holeLitClaimSet(lx) }
+    if calleeFn < 0 || mv < 0 || !holeLitMovedHas(parenPeelIx(mv)) { return 0 }
+    if elabCapLive() && !tyHasHole(rexp) { numLitAdoptDeep(mv, rexp) }
     return 0
   }
   if strListHas(done, hv.tvName) { return 0 }
@@ -4504,90 +4491,6 @@ function holeLitAdopt(org: i32, rat: i32, rexp: i32) {
   }
   return 0
 }
-
-// A copy of forwarder literal `lx`, already retyped for one caller, at the type `rexp` another
-// caller hands it to, so each instance of the forwarder passes its own (D5880). Nothing for a
-// probe, a type the literal already has, or a literal holding anything but literals.
-function holeLitCopyAt(lx: i32, rexp: i32) {
-  if inferQuiet || rexp < 0 || tyHasHole(rexp) { return 0 }
-  let pinned = holeLitPinOf(lx)
-  if pinned < 0 { pinned = nodeTyOf(lx) }
-  if pinned < 0 { return 0 }
-  if pinned == rexp || holeLitCopyOf(lx, rexp) >= 0 { return 0 }
-  if assignable(pinned, rexp) && assignable(rexp, pinned) { return 0 }
-  const cp = holeLitDeepCopy(lx)
-  if cp < 0 { return 0 }
-  nodeTyRecord(cp, rexp)
-  const ct = checkNodeHook(cp)
-  if ct < 0 { return 0 }
-  if holeLitAdopts(cp, ct, rexp) {
-    holeLitAdopt(cp, ct, rexp)
-  } else if ct == rexp || assignable(ct, rexp) && assignable(rexp, ct) {
-    nodeTySet(cp, rexp)
-    holeLitPinSet(cp, rexp)
-  } else {
-    return 0
-  }
-  holeLitCopyAdd(lx, cp)
-  return 0
-}
-
-// The copy of literal `lx` retyped at `ty`, or -1.
-function holeLitCopyOf(lx: i32, ty: i32): i32 {
-  for c in holeLitCopiesOf(lx) {
-    const pt = holeLitPinOf(c)
-    if pt == ty || pt >= 0 && assignable(pt, ty) && assignable(ty, pt) {
-      return c
-    }
-  }
-  return -1
-}
-
-// A fresh copy of literal `ix`, every node of which is a literal; -1 when one is not.
-function holeLitDeepCopy(ix: i32): i32 {
-  if ix < 0 { return -1 }
-  const n = nodeAt(ix)
-  if n is NumLit { return mkNum(n.numText, n.pos) }
-  if n is StrLit { return mkStr(n.strText, n.pos) }
-  if n is BoolLit { return mkBool(n.boolVal, n.pos) }
-  if n is NullLit { return mkNull(n.nullKw, n.pos) }
-  if n is Unary {
-    if n.unOp != "-" { return -1 }
-    const ua = holeLitDeepCopy(n.unArg)
-    if ua < 0 { return -1 }
-    return mkUnary(n.unOp, ua, n.pos)
-  }
-  if n is Paren {
-    const pi = holeLitDeepCopy(n.parInner)
-    if pi < 0 { return -1 }
-    return mkParen(pi, n.pos)
-  }
-  if n is ArrayLit {
-    const es: i32[] = []
-    for e in n.arrElems {
-      const ce = holeLitDeepCopy(e)
-      if ce < 0 { return -1 }
-      es.push(ce)
-    }
-    return mkArrayLit(es, n.pos)
-  }
-  if n is ObjLit {
-    const fs: i32[] = []
-    for f in n.objFields {
-      const fi = nodeAt(f)
-      if !(fi is FieldInit) { return -1 }
-      const cv = holeLitDeepCopy(fi.fiValue)
-      if cv < 0 { return -1 }
-      fs.push(mkFieldInit(fi.fiName, cv, fi.pos))
-    }
-    return mkObjLit(fs, n.pos)
-  }
-  return holeLitNotCopied()
-}
-
-// The answer `holeLitDeepCopy` gives a node of any other kind: it is no literal, so a
-// literal tree holding it is not copied and each caller keeps the shared one (-1).
-function holeLitNotCopied(): i32 { return -1 }
 
 // True when record `wide` carries every field of `narrow` at the identical type, so a wider
 // literal already fits by width and needs no retyping (an extra field stays readable).
