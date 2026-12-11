@@ -24,6 +24,7 @@ import {
   FuncDecl,
   Ident,
   Index,
+  LetDecl,
   Member,
   P,
   RetStmt,
@@ -32,7 +33,7 @@ import {
   nodeChildren,
 } from "./ast"
 import { parenPeelIx } from "./check_places"
-import { T, TY_ERR, TY_NEVER, TyFunc, tyAt, tyHasHole } from "./check_types"
+import { T, TY_ERR, TY_NEVER, tyHasHole } from "./check_types"
 import { assignableExpr } from "./check_assignable"
 import { isStmtNode } from "./check_bind_rows"
 import { seedExpected } from "./check_expected"
@@ -83,7 +84,7 @@ function instFrameCheck(k: i32, decl: i32): i32 {
   for u in units {
     frameArgOv = Map()
     instFrameCallsFresh(u)
-    instFrameReadOv(u, k, walk.ty)
+    instFrameReadOv(u, k)
     frameArgOvOn = true
     const tail = u == tailU
     if tail { seedExpected(u, T.curRet) }
@@ -150,25 +151,22 @@ function instFrameAnyOpen(ts: i32[]): boolean {
 }
 
 // Answers each read under `x` of a binding declared on `k`'s chain by its type at its declaring
-// frame's key, a place read whole with its narrowing.
-function instFrameReadOv(x: i32, k: i32, walkTy: {[i32]: i32}) {
+// frame's key, a place read whole with its narrowing. A `let` the frame's own statements declare
+// is theirs: its unit's check bound it at the key, so a later unit reads that binding, its writes'
+// narrowing and which function it holds, as the template's check does.
+function instFrameReadOv(x: i32, k: i32) {
   if x < 0 || x >= P.nodes.length { return 0 }
   const root = instFramePlaceRoot(x)
   const dk = if root >= 0 { instFrameDeclarerKey(root, k) } else { -1 }
-  if dk >= 0 {
-    // A function value's read keeps which function it holds from the walk (staged): the key-only
-    // read answers its type alone.
-    const t0 = elabTplTyAtIn(x, dk)
-    const cap = walkTy[x] ?? -1
-    const fnv = t0 >= 0 && tyAt(t0) is TyFunc && cap >= 0
-    const t = if fnv { cap } else { t0 }
+  if dk >= 0 && !(dk == k && nodeAt(identDeclOf(root)) is LetDecl) {
+    const t = elabTplTyAtIn(x, dk)
     if t >= 0 {
       frameArgOv[x] = t
       // A call through a field or element checks its object apart, so the object is answered too.
       if nodeAt(parenPeelIx(x)) is Ident { return 0 }
     }
   }
-  for ch in nodeChildren(x) { instFrameReadOv(ch, k, walkTy) }
+  for ch in nodeChildren(x) { instFrameReadOv(ch, k) }
   return 0
 }
 
