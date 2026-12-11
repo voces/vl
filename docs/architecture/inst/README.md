@@ -342,8 +342,10 @@ diagnostics, reported under the gate its re-check's are.
     level, and a write into an element derived from a receiver (`bmRule`, `HD_ELEM`) pins the
     receiver's copy from a list of the value. Its map twin: a write into a map or set slot of a hole
     receiver records a row at the receiver's `HD_ITER2` (a value) or `HD_ITER1` (a set's key)
-    (`compiler/check_fit_rules.vl:noteHoleMapWrite`), and `bmRule` pins the receiver's copy from
-    the hole's demanded map (`holeMapOf`) under the solve's bindings. At every pin, a delivery
+    (`compiler/check_fit_rules.vl:noteHoleMapWrite`), and `bmRule`, at a key's allocation solve,
+    pins the receiver's copy from the hole's demanded map (`holeMapOf`) under the solve's bindings.
+    The row asks no fit of its own, and is re-recorded only while its destination stays a hole's
+    slot, because a delivery's reverse pin closes the demand at that delivery's map. At every pin, a delivery
     (`holeMapDemandMet`) or a key's allocation solve, a hole receiver's map type is its demanded
     map under the pin's bindings; no reader rebuilds it from a write. `HD_ITER1`/`HD_ITER2` are a
     for-in's binders, the key and value only of a map: a row names them only where the hole holds a
