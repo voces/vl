@@ -1075,7 +1075,7 @@ instance's (legacy below); its open work list is
   leaf of a join the checker keeps apart (`tpIfJoinAt`), whose arms each instance records at its
   own types, removed by L2 S5's one join rule; and a literal argument of a call through a value
   (a set, a field, an element), which names no declaration whose instance it reaches, where the
-  template's width is one member's parameter's (D19249).
+  template's width is one member's parameter's.
   On the branch the record still types a node whose template type is a hole derived from a
   call's result that `compiler/inst_ret_credits.vl:elabReturnCredits` does not credit
   (`compiler/emit_elab.vl:elabRetHoleRecGate`, through `elabRecordDecides`): a hole function a
