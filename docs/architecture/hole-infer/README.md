@@ -231,8 +231,9 @@ still answer part of a hole's type.
   default: a list element, a join whose tails are list or record literals at a hole destination
   (refused at check), a map
   `.set` or `.add` argument on a hole receiver (its key and value are no derived hole; pinned by
-  `holeMapDemandPinned`), a std `self` generic's argument on a hole receiver (`insert`, `fill`,
-  `indexOf`; the generic call at `T` decides it), a
+  `holeMapDemandPinned`), a std `self` generic's number argument on a hole receiver (`insert`, `fill`,
+  `indexOf`; the generic call at `T` decides it; a list or record literal there is delivered at
+  the receiver's element hole, `compiler/check_member_call.vl:ufcsHoleRecvLits`), a
   method argument (a hole callee's built-in method of a pinned receiver keeps its literal's own type
   through the receiver arm of `compiler/check_relate_core.vl:paramCalleePinned`; removed when a
   built-in method's parameter resolves through `memberCallRetAt`), an intrinsic's argument
