@@ -246,9 +246,6 @@ import {
 } from "./check_intrinsics"
 import {
   RBox,
-  REP_SCAL_F32,
-  REP_SCAL_F64,
-  REP_SCAL_I64,
   RPrim,
   boxTagOfTy,
   fcHoldFnReset,
@@ -1066,6 +1063,12 @@ import {
   tyAtInstall,
 } from "./inst_ty"
 import { elabKeyAt, elabKeyAtPos } from "./emit_elab"
+import {
+  PrintScanSaw,
+  scanSawAllWide,
+  scanSawFrame,
+  scanSawMask,
+} from "./scan_widths"
 import {
   claimScopeBegin,
   claimScopeEnd,
@@ -4699,16 +4702,6 @@ function initAtCompute() {
   return 0
 }
 
-// What `scanPrintUse`'s node walk saw: a wide-scalar mention of each width, a float `%`, and
-// a `%` with no recorded type.
-type PrintScanSaw = {
-  sawI64Ann: boolean,
-  sawF64: boolean,
-  sawF32: boolean,
-  sawFloatRem: boolean,
-  sawRemUnknown: boolean,
-}
-
 // Assigns the import indices `scanPrintUse` reserves after its node walk: the extern result
 // widths join `saw`, then the wide-scalar prints, the fs floor and the user externs in order.
 function scanPrintAssignImports(saw: PrintScanSaw) {
@@ -4835,12 +4828,7 @@ function scanPrintUse() {
     // Any node the checker typed at a wide scalar, at any depth of its type, flags that width:
     // a value built or read, an annotation, a cast target. An unused import is harmless, a
     // missed one is invalid wasm (D14489).
-    const nscal = repNodeScalarMask(pscan)
-    if nscal > 0 {
-      if (nscal & REP_SCAL_I64) != 0 { saw.sawI64Ann = true }
-      if (nscal & REP_SCAL_F64) != 0 { saw.sawF64 = true }
-      if (nscal & REP_SCAL_F32) != 0 { saw.sawF32 = true }
-    }
+    scanSawMask(saw, repNodeScalarMask(pscan))
     // A map an `is` or `as` names joins its struct's tag family even where no union arm is
     // that map, so a pin whose union lacks it cannot answer with a twin's tag (D2493).
     if pn is IsExpr { mapTwinNotePattern(isVarTyIxOf(pscan), twinDone) }
@@ -4911,6 +4899,12 @@ function scanPrintUse() {
       }
     }
     pscan = pscan + 1
+  }
+  // Each keyed frame's nodes join `saw` at the frame's instance key too.
+  let ipos = 0
+  while ipos < fnStmts.length && !scanSawAllWide(saw) {
+    scanSawFrame(fnStmts[ipos], elabKeyAtPos(ipos), saw)
+    ipos = ipos + 1
   }
   // D1586 — the float-remainder helper. A `%` with no recorded type is only counted when
   // the module mentions a float somewhere, which is what keeps an integer-only program's
