@@ -26,8 +26,7 @@ lowered:
    entering a place. Both operands of a tag/closure conversion are places, so its two ends are one
    class. A call the builder lowers as a direct call through a `let` or parameter binding records
    that binding's variable (`RCall.caVia`), so it is a value call of the binding's class like any
-   other (`compiler/ir_fnrep.vl:directCall`); a binding the builder keeps no variable for is a
-   `const` bound to one creation, has no place, and its call records no value call. Before the first unit is built, every row a declaration names is minted: a
+   other (`compiler/ir_fnrep.vl:directCall`). Before the first unit is built, every row a declaration names is minted: a
    frame's when it is laid out, every module cell's when the global section counts the cells,
    by reading its slot as it does again after the decision (`compiler/ir_build.vl:irCellDeclared`),
    so the walk records the IR the claim builds.
@@ -52,8 +51,8 @@ lowered:
    its own re-makes its arms at them (`compiler/check_elab_cap.vl:fnTagCallCopy`).
    Whether a member fits a call is one predicate (`compiler/ir_fnrep.vl:memberFitsAt`): the
    member's type as a value (its instance's own signature, else its declaration's type in its
-   unit's frame) assignable to the call's type (its keyed signature, else its callee's type, else
-   its own signature where that type is open). A Tag arm of a member with one unit that does not
+   unit's frame) assignable to the call's type (its keyed signature, else its callee's type, where
+   either names the call's `$fnsig`; else its own signature). A Tag arm of a member with one unit that does not
    fit is a trap stub, an `unreachable` arm, not an instance (`armUnitAt`); a Closure class stores
    a conversion entry only where the member fits (`irFnrepConvNote`). The checker checks every
    value reaching a callee against the callee's type, so a pair that does not fit was never
@@ -282,6 +281,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   per-frame record not at all. Removed by FNREP R4-2b.
 - A class with a member that has no instance at one of its call signatures is held, because
   instances are not yet demanded for the class's signatures.
+- A devirtualized call through a binding the builder keeps no variable for records no value call
+  (the shadow counts it as unkeyed); nothing checks that such a binding holds one creation.
 - A trap stub exists only for a Tag arm of a one-unit member; a member with several instances that
   has none at a call holds the class. `compiler/ir_fnrep.vl:instOf` still answers a closure whose
   own signature is not the call's by sealed sameness (its `-6`, which holds the class), a second
