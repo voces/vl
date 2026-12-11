@@ -718,7 +718,7 @@ that PR's branch only.
 **R3-1. The check decides sets from composed instances** (#12471). **Now.**
 - Mechanism: `arrow_compose.vl:arrowComposeBuild` (#12471) composes the check's call rows,
   through relays and calls through sets, into the instances the check closes, keyed by the
-  elaboration's own key routine (`elabKeyBinding`); `check_fn_tag.vl:ftTryComposed` decides a set
+  elaboration's own key routine (`elabCanon`); `check_fn_tag.vl:ftTryComposed` decides a set
   those facts close; `arrowComposeVerify` fails the build where an instance call disagrees.
 - Deletes: the legacy arrow facts' builder and tables (`check_arrow_facts.vl` keeps only the
   composed facts the decision reads), the STORE B2a and fact-retry loops, internal codes 10 and 40.

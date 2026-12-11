@@ -84,9 +84,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/ir_fnrep.vl:irFnrepConvNote` (`compiler/fnrep_state.vl:fnrepConvSet`): the
     conversion entry a Closure creation stores when its class calls it at another signature.
   - `compiler/arrow_compose.vl:arrowComposeBuild`: the composed facts, at the check: each instance
-    the check closes, keyed by the elaboration's key routine (`emit_elab.vl:elabKeyBinding`), and
-    per instance each call it makes through a set with each member's result there, into
-    `compiler/check_arrow_facts.vl`'s composed table. A set it cannot follow is left open
+    the check closes, keyed by the elaboration's key routine (`emit_elab.vl:elabCanon`, through
+    `arrow_compose.vl:arrowKeyBinding`), and per instance each call it makes through a set with
+    each member's result there, into `compiler/check_arrow_facts.vl`'s composed table. A set it cannot follow is left open
     (`arrowComposedOpenNote`).
 - **Readers** (consume it):
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain.
