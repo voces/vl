@@ -90,10 +90,14 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (`compiler/ir_fnrep.vl:retypeNodeAt`). In an unkeyed frame the re-type also writes the column,
     through `compiler/check_node_tys.vl:nodeTyRecordDecided`, past the check's set pin: the check's
     pin does not co-produce a node the decision re-typed.
+    A binding's read is written at the frame of the unit whose code holds it: the units are
+    `fnStmts` (instances and lambda clones included) and their nesting `fnParent`, so a read inside
+    a function, a generic instance or a lambda takes its own slot (`compiler/ir_fnrep.vl:readsOf`).
     The nodes it writes for a place are its node, its binding's annotation and reads, and each node
     the loop-value rewrite made to carry a loop's value (the value `if`, its arms, the carrier and
     its reads), which `compiler/emit_rewrite.vl:loopValueRewrite` records in
-    `compiler/fnrep_state.vl:lvValueOf` and `compiler/ir_fnrep.vl:retypeNodes` reads.
+    `compiler/fnrep_state.vl:lvValueOf` and `compiler/ir_fnrep.vl:retypeNodes` reads. A loop's
+    value nodes sit in the loop's unit, so they take the unit of the node that reached them.
   - Legacy co-producers of the id leaf, removed by FNREP R4-5 with `fnTagged`:
     `compiler/check_elab_cap.vl:fnTagMarkSwap` writes each creation the walk saw that names its
     member, at the walked node: its member's id in a Tag class, none in a Closure class, so the
@@ -219,8 +223,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   from as its `$fs.<i>` entry (`compiler/fn_param_key.vl:elabFsEntries`), and the substitution binds
   the parameter at its type carrying that set; removed by FNREP R4-4.
 - Legacy: an instance key carries the set the tag decision typed a `let` at as a storage entry
-  (`compiler/emit_elab.vl:elabLetSets`), read by substitution as the binding's own variable; removed
-  by FNREP R4, when a holder's reads take the decided storage by slot.
+  (`compiler/emit_elab.vl:elabLetSets`), banked from the instance's body re-check and read by
+  substitution as the binding's own variable; the frame's own reads take the units' `let` check
+  instead (inst gaps); removed by FNREP R4, when a holder's reads take the decided storage by slot.
 - Legacy: the elaboration's bundle record decides a held class called at several signatures, a
   bundle parameter's (`compiler/emit_elab.vl:bundleRecordTyOf`); a decided Closure class's is
   `$closure_k`; removed by FNREP R2 with the `held-keyed` hold of bundle-parameter reads.
@@ -268,6 +273,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/wasmEmit.vl:emitFnCloDispatch`, `emitTagSetAt`'s fallback to the check's call sets,
   `emitTagParamHolds`, `compiler/emit_classify.vl`'s direct `nodeTyIxOf` reads) read the decision
   in an unkeyed frame only through the column write. Removed by FNREP R4-5 with the column write.
+- A unit's nesting is `fnParent`, its capture frame, which is -1 for a `.map` or `.filter` callback
+  clone and a `$cb` specialisation wherever its code sits; a function's local read inside one is
+  written at its source lambda's frame, not the clone's slot, and `readersCheck` sees only the
+  reads collected. Removed when `readsUnder` nests a clone by its template's slot
+  (`monoLamTplSlotNote`).
 - A class with a re-typed node not of one function type (a nullable binding, a loop value that can
   run out) is held (`held-shape`): `elabFnSetTyMint` re-types only a function type. Removed when
   the re-type maps through a union's function arm.
@@ -278,10 +288,6 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`held-shared-node`) unless one class calls at one signature. A call through an alias of a
   function in a generic instance (`const g = less; g(a, b)`) is such a class and makes an indirect
   call. Removed by FNREP R4-2c.
-- A read of a module `let` is re-typed in the module's frame wherever it sits, so a read inside a
-  function body has its decided entry at slot -1, not its own unit's; the readers of its own frame
-  reach the decision only through the unkeyed column write, and a generic instance's or a lambda's
-  per-frame record not at all. Removed by FNREP R4-2b.
 - A class with a member that has no instance at one of its call signatures is held, because
   instances are not yet demanded for the class's signatures.
 - A devirtualized call through a binding the builder keeps no variable for records no value call
