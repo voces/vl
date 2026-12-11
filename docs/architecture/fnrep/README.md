@@ -341,10 +341,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4-5.
 - A list of a function set delivered at a readonly list of a closed function type (a view) is a
   converting copy at the check (`compiler/check_assignable.vl:fvaListSetCopy`, noted by
-  `compiler/check_fn_tag_facts.vl:fvaListViewNote`). The walk takes the copy as its source's place,
+  `compiler/check_fn_tag_facts.vl:fvaListDecidedNote`). The walk takes the copy as its source's place,
   not as a call of its adapter (`compiler/ir_fnrep.vl:mapFilterMoves`), so the decision decides
   both lists' element class at once. Where it holds both at one storage, the builder elides the
-  copy and the view shares the source's storage (`compiler/ir_build.vl:viewSource`). A class it
+  copy and the view shares the source's storage (`compiler/ir_build.vl:copySource`). A class it
   holds keeps the copy, so a later write to the source is not seen through that view. Owed by
   FNREP R2's remaining hold steps (R2d's adapters, and the iteration, map-value and record-field
   holds): the copy goes once no view's class is held.
