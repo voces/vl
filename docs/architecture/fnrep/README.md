@@ -470,7 +470,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A maker's call delivered at a closed result banks a wide row per result
   (`compiler/check_assignable.vl`'s maker-call and relay loops), so the call is built at a twin of
   the maker even where the maker returns declared functions only, and a value read of the maker
-  at that result takes that twin, not the conversion. Unscheduled.
+  at that result takes that twin, not the conversion. Removed by FNREP R4-1b's call half, which
+  deletes the twin; R4 does not close while it remains.
 - The table's thunks are collected before any thunk body is built, so a converting thunk's
   members are taken from `compiler/ir_build.vl:thunkConvertedMembers`, which `buildThunk` decides
   from, not from the marks its lowering makes (`thunkMembersTaken`). A conversion thunk
