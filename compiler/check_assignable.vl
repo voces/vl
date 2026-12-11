@@ -1,6 +1,10 @@
 import { inferCycleOthers, inferCycleShared } from "./check_infer_groups"
 import { tplInstHomeOf } from "./check_overload"
-import { holeLinkClosure } from "./check_hole_links"
+import {
+  copyOpenAtDefault,
+  holeLinkClosure,
+  noteRowWritten,
+} from "./check_hole_links"
 import {
   explainMemberArg,
   explainMismatch,
@@ -1174,6 +1178,7 @@ function tpIfRecheck(
   const d0 = T.diags.length
   let msg = ""
   const sv = monoRecheckBegin(fn, pTys, bNames, bTys)
+  if sv != null { bodyStmtsWalk(fn, bodyStmtPreNone) }
   if sv != null {
     if T.diags.length > d0 { msg = T.diags[d0].tmsg }
     if msg == "" && want >= 0 {
@@ -1767,6 +1772,19 @@ export function instAllocSolvedNote(
       }
     }
     i = i + 1
+  }
+  return 0
+}
+
+// Notes each call copy still open as the program's end starts defaulting (`copyOpenAtDefault`).
+export function instCopiesOpenAtDefaultNote() {
+  for c, _v in instFreshCopies {
+    if instCopyUnpinned(c) || tyHasHole(c) { copyOpenAtDefault.set(c, true) }
+  }
+  for _k, cs in instRunCopyT {
+    for c in cs {
+      if instCopyUnpinned(c) || tyHasHole(c) { copyOpenAtDefault.set(c, true) }
+    }
   }
   return 0
 }
@@ -5371,6 +5389,8 @@ export function bmRule(
     // body joined. A delivery's pin and the write's fit are the demand's (`holeMapDemandMet`).
     let demandFits = false
     const slotRow = hdIterRow(row.a)
+    // A write into a map or set slot writes the receiver the call hands, as a list write does.
+    if slotRow { noteRowWritten(substTyDeep(hdBase[er], bNames, bTys)) }
     if slotRow {
       // An index store's demand holds only where the receiver is a map (`holeMapIfMapOf`).
       const rh = tyAt(hdBase[er])
@@ -5749,6 +5769,7 @@ function dstTyParamAdapts(
 
 // The pinned re-check, opened and closed around the caller's read: begin/end rather than a
 // result selector, because the read must happen inside the isolation, scope and suppression flags still active.
+// The caller checks the body in it: an instance's body is its units' to check (`inst_frame_keys.vl`).
 export function monoRecheckBegin(
   declIx: i32,
   paramTyIxs: i32[],
@@ -5789,13 +5810,12 @@ export function monoRecheckBegin(
   // block), which would push/pop its own scope and drop the local before it can be read back.
   crFnEnter(declIx)
   recheckBodyScopeOpen(declIx, paramTyIxs)
-  bodyStmtsWalk(declIx, bodyStmtPreNone)
   return sv
 }
 
 // Opens declaration `declIx`'s body scope at an instance, its parameters declared at `paramTyIxs`
 // (`TY_ERR` where one is missing).
-export function recheckBodyScopeOpen(declIx: i32, paramTyIxs: i32[]) {
+function recheckBodyScopeOpen(declIx: i32, paramTyIxs: i32[]) {
   const dn = nodeAt(declIx)
   if !(dn is FuncDecl) || dn.fnBody < 0 { return 0 }
   pushScope(dn.fnBody)

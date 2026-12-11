@@ -326,11 +326,12 @@ let writtenRows: i32[] = []
 // Records a write through collection row `r` (a push, index store, map `set` or set `add`, or a
 // hole callee's write into a binding), when an element, key or value of it is still open.
 export function noteRowWritten(r: i32) {
-  // A row only a read-only copy settled at the default is still written here (D18418).
+  // A row only a read-only copy settled at the default, or a call's argument row the default
+  // closed, is still written here (D18418).
   if (
     r < 0
     || r >= T.tys.length
-    || !tyRowOpen(r) && !i32ListHas(readSettledRows, r)
+    || !tyRowOpen(r) && !i32ListHas(readSettledRows, r) && !defaultedArgRow(r)
   ) {
     return 0
   }
@@ -338,6 +339,13 @@ export function noteRowWritten(r: i32) {
     if !i32ListHas(writtenRows, x) { writtenRows.push(x) }
   }
   return 0
+}
+
+// Whether `r` is a call's unwritten-argument row or a call copy that the default closed: a write
+// that reaches it later still writes it. Each is a row of its own, never an interned one.
+function defaultedArgRow(r: i32): boolean {
+  if !rowAtDefault(r) { return false }
+  return copyOpenAtDefault.has(r) || i32ListHas(argOpenRow, r)
 }
 
 // The length of the write record, and its truncation to `n`, which a quiet probe's rollback
@@ -356,6 +364,49 @@ export function rowWritten(r: i32): boolean {
     if i32ListHas(writtenRows, x) { return true }
   }
   return false
+}
+
+// By slot variable: the allocation entry whose binding answers it, and the slot it reads (0 a
+// list's element, 1 a map's key, 2 its value). A named allocation's open slot in a frame with an
+// instance per binding is solved to this variable, not the default, so each key reads it.
+export const instAllocSlotEntry: Map<i32, string> = Map()
+export const instAllocSlotWhich: Map<i32, i32> = Map()
+// The call copies still open when the program's end starts defaulting: one a default then closes is
+// unwritten, as one a replayed write pins first never is (`instCopiesOpenAtDefaultNote`).
+export const copyOpenAtDefault: Map<i32, boolean> = Map()
+
+// Empties the slot-variable tables for a new program.
+export function allocSlotTablesReset() {
+  instAllocSlotEntry.clear()
+  instAllocSlotWhich.clear()
+  copyOpenAtDefault.clear()
+  return 0
+}
+
+// The binding key `kNames`/`kTys` gives the allocation whose slot variable collection row `r`
+// reads: that key's own copy of `r`. -1 where `r` reads no slot variable, -2 where the key binds
+// none for the one it reads.
+function allocCopyOfRow(r: i32, kNames: string[], kTys: i32[]): i32 {
+  if r < 0 || r >= T.tys.length { return -1 }
+  const t = tyAt(r)
+  const slots: i32[] = match t {
+    TyArray => [tyElemOf(t)]
+    TyMap => [tyKeyOf(t), tyValOf(t)]
+    // Only a list or a map is a collection row an allocation's slot variable stands in.
+    TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyNullable | TyVar | TyLit | TyNeg => []
+  }
+  for v in slots {
+    const nm = instAllocSlotEntry.get(v) ?? ""
+    if nm != "" {
+      let j = 0
+      while j < kNames.length && j < kTys.length {
+        if kNames[j] == nm { return kTys[j] }
+        j = j + 1
+      }
+      return -2
+    }
+  }
+  return -1
 }
 
 // Each open collection row a call bound to a parameter (`callBindNote`), with the call and the
@@ -403,13 +454,31 @@ function argOpenRowsAt(t: i32, out: i32[], seen: i32[]) {
 }
 
 // Whether binding `name` of call `ix` holds a collection no write fixed, still open or settled at the
-// default `i32`; asked once the program's end has settled every row.
-export function argOpenAt(ix: i32, name: string): boolean {
+// default `i32`; asked once the program's end has settled every row. Under instance key
+// `kNames`/`kTys` an allocation of the instance's frame is read at that key's copy, which is
+// unwritten only where the default closed it; a key that binds no copy holds no open one.
+export function argOpenAt(
+  ix: i32,
+  name: string,
+  kNames: string[],
+  kTys: i32[],
+): boolean {
   let i = 0
   while i < argOpenCall.length {
     if argOpenCall[i] == ix && argOpenName[i] == name {
-      const r = argOpenRow[i]
-      if (tyRowOpen(r) || rowAtDefault(r)) && !rowWritten(r) { return true }
+      const r0 = argOpenRow[i]
+      // An allocation of an instance's frame is this key's copy of it.
+      const c = allocCopyOfRow(r0, kNames, kTys)
+      const r = if c >= 0 { c } else { r0 }
+      if (
+        c != -2
+        && (c < 0 || copyOpenAtDefault.has(c))
+        && (tyRowOpen(r) || rowAtDefault(r))
+        && !rowWritten(r0)
+        && !rowWritten(r)
+      ) {
+        return true
+      }
     }
     i = i + 1
   }
