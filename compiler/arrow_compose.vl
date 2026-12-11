@@ -60,6 +60,7 @@ import {
   arrowComposedMultiNote,
   arrowComposedMultiParNote,
   arrowComposedOpenNote,
+  arrowComposedPerCallerLoopNote,
   arrowComposedPerCallerNote,
   arrowComposedReset,
   arrowComposedRsOf,
@@ -567,9 +568,9 @@ function acInstFacts(q: i32) {
         } else if inLam && !closed || !runs {
         } else if rs.length > 0 && !rsOpen {
           arrowComposedFactNote(q, idCanon(x), st, rs)
-          if f is FuncDecl && acKeyedRoot(parenPeelIx(hn.callFn), f) {
-            arrowComposedPerCallerNote(st)
-          }
+          const kr = if f is FuncDecl { acKeyedRoot(parenPeelIx(hn.callFn), f) } else { 0 }
+          if kr == 1 { arrowComposedPerCallerNote(st) }
+          if kr == 2 { arrowComposedPerCallerLoopNote(st) }
           if f is FuncDecl {
             arrowComposedTakesNote(
               d,
@@ -1273,11 +1274,13 @@ function acIdentPlace(x: i32): i32[] {
   return [b, 0]
 }
 
-// Whether place `x` is a field or element of a hole parameter of `f`, through `const` aliases: what
-// the instance's caller hands decides it. A call through the parameter itself is `MultiPar`'s.
-function acKeyedRoot(x: i32, f: FuncDecl): boolean {
+// 1 where place `x` is a field or element of a hole parameter of `f`, through `const` aliases, so
+// the instance's caller decides it; 2 where a `for` variable over such a place reaches it; else 0.
+// A call through the parameter itself is `MultiPar`'s.
+function acKeyedRoot(x: i32, f: FuncDecl): i32 {
   let c = x
   let stepped = false
+  let looped = false
   let guard = 0
   while c >= 0 && guard < 64 {
     const n = acAt(c)
@@ -1291,26 +1294,28 @@ function acKeyedRoot(x: i32, f: FuncDecl): boolean {
       const b = identDeclOf(c)
       const bn = acAt(b)
       if bn is Param {
-        return stepped && i32ListHas(f.fnParams, b) && bn.parType < 0
+        if !stepped || !i32ListHas(f.fnParams, b) || bn.parType >= 0 {
+          return 0
+        }
+        return if looped { 2 } else { 1 }
       }
       // A `for` variable is an element, key or value of what its loop iterates.
       const lp = if bn is LoopVar { acAt(bn.lvLoop) } else { null }
       if lp is ForIn {
         c = parenPeelIx(lp.fiIter)
         stepped = true
+        looped = true
         guard = guard + 1
         continue
       }
-      if !(bn is LetDecl) || bn.letKw != "const" || bn.letInit < 0 {
-        return false
-      }
+      if !(bn is LetDecl) || bn.letKw != "const" || bn.letInit < 0 { return 0 }
       c = parenPeelIx(bn.letInit)
     } else {
-      return false
+      return 0
     }
     guard = guard + 1
   }
-  return false
+  return 0
 }
 
 // Node `x`, or null where `x` is no node.
