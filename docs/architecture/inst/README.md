@@ -320,7 +320,10 @@ diagnostics, reported under the gate its re-check's are.
     `adoptUnrecorded` holds: a quiet probe, or a pin's judge of a node every instance shares
     (`templateMute`, set by `compiler/check_assignable.vl:argCstrFitsAt`), which mutes the rep
     stamps (`compiler/check_fit_rules.vl:repStamp`), the box stamps (`boxTyStampOne`), a list
-    literal's shape adoption (`litAdoptTyNote`) and adoption terms (`adoptEnterAt`) too. The
+    literal's shape adoption (`litAdoptTyNote`), adoption terms (`adoptEnterAt`), and a list or
+    record literal's part's destination stamp (`ctxTyStampOne`) over the open one the template's
+    own delivery wrote at a hole's part (`litLeavesCtxAtHole`), which each instance reads as a
+    term, so a string literal or `null` there is stored as each pin stores it. The
     shape loses nothing: a non-empty list delivered at a hole is stamped as the open hole
     (`compiler/check_fit_rules.vl:litLeavesCtxAtHole`), so each instance reads its own adoption
     term; nor does the box, which each instance folds from its own writes. A record literal is

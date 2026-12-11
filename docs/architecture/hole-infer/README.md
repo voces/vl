@@ -226,7 +226,9 @@ still answer part of a hole's type.
   a parameter of the body being checked, or of the lambda whose body holds the literal
   (`compiler/check_program.vl:litHoleKeyed`): an operator
   operand, a match pattern and a delivery that reaches the writer, which a deferred delivery at a
-  hole destination hands it too (a hole callee's argument, `compiler/check_calls.vl`; a `.push`
+  hole destination hands it too (a hole callee's argument, and a literal a forwarder hands on through
+  another call's hole parameter, both by `compiler/check_assignable.vl:litDeliverAtHole`, the second
+  where `argJudgeRow` moves the demand out; a `.push`
   argument at a hole receiver's element hole, `compiler/check_member_call.vl:bmArgOk`, for the
   forms `bmFormDelivers` names; each number literal tail of a join so delivered; each part of a list
   or record literal so delivered, at the destination's element (`HD_ELEM`) or field (`HD_FLD`)
