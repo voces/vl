@@ -113,8 +113,8 @@ define an instance.
   function value's open signature) is no open binding there. That solve pins only the copies it
   minted, at its own quiet level. A container node the key or its chain allocates is read at that
   entry's copy by every reader (`elabTplTyAtIn`), so a call's argument is the key's copy, not the
-  literal's default. In the frame's unit check every allocation is answered at its copy,
-  an allocating call (`Map()`, `Set()`) too. A call's allocation copy no write closed (still
+  literal's default. In the frame's unit check an allocation that is no call is answered at its
+  copy. A call's allocation copy no write closed (still
   open, or closed by the unbound default) is a key's entry only where the key's own solve has no
   answer for that allocation, decided at the key's intake (`instKeyAllocs`). A
   literal holding such a container is read at each
@@ -133,8 +133,8 @@ define an instance.
   holds. The declaration's own function-holding parameter is answered at the key, which carries the
   function it holds (`$fs`) where the units' scope does not. The units are the instance's only
   check of its body (`compiler/inst_frame_keys.vl:instFrameCheck`): its diagnostics, rows, pins and
-  node records are theirs. No answered read covers a call but one that
-  allocates (`Map()`, `Set()`): a place holding another is checked, and only the binding reads inside it are
+  node records are theirs. No answered read covers a call but an allocation
+  handed to a call: a place holding one is checked, and only the binding reads inside it are
   answered (`instFrameReadOv`). The units partition the
   body: each statement, in order, through the body walk's own statement steps
   (`compiler/check_assignable.vl:bodyStmtsWalk`), and a flow fact a unit opens (N3.5) is released
@@ -986,6 +986,10 @@ instance's (legacy below); its open work list is
   a declared generic's default key is the program's as a hole function's is.
 - An instance's body is checked once, by its units (`instFrameCheck`), in the bracket
   `compiler/check_assignable.vl:monoRecheckBegin` opens without walking the body. Its gaps:
+  - A `Map()` or `Set()` is answered at its copy only as a call's argument; elsewhere its unit
+    checks it at its open type. Answered everywhere, a value `if` joining a `Set()` and a `Map()`
+    into a binding handed to a call builds both arms at one member, a wrong value. Removed when a
+    unit's join reads each arm at its own copy.
   - The diagnostics raised when the units' scope closes (an unfixed binding's) are not the
     instance's, which are read before the bracket closes. Removed when the units' scope closes
     before the instance's diagnostics are read.
