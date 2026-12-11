@@ -1880,14 +1880,41 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
   // open read as `never`: a value the body returns as one is one it cannot hold (D14802).
   if !inferQuiet && vNames.length == 0 && cfn is Ident {
     const sd = identFnDeclOf(n.callFn)
-    if sd >= 0 && !nestParentOf.has(sd) {
+    if sd >= 0 {
       const nNames: string[] = []
       const nTys: i32[] = []
       withUnboundAsNever(sd, vNames, vTys, nNames, nTys)
       if nNames.length > 0 {
-        const rAt = solvePlain(nNames, nTys, ix, sd, cfn.identName)
-        rAt.kinds = 1 << SS_RET
-        ifaceSolveAt(rAt, SS_RET, SS_RET)
+        // A nested declaration's deferred bounds are its encloser's, which that encloser solves.
+        if !nestParentOf.has(sd) {
+          const rAt = solvePlain(nNames, nTys, ix, sd, cfn.identName)
+          rAt.kinds = 1 << SS_RET
+          ifaceSolveAt(rAt, SS_RET, SS_RET)
+        }
+        const pN: string[] = []
+        const pT: i32[] = []
+        unboundCallPinsOf(n, sd, nNames, pN, pT)
+        if pN.length > 0 { retTy = nullForNeverArm(substTyDeep(retTy, pN, pT)) }
+      }
+    }
+  }
+  // A parameter the call leaves open, its arguments fixed, is `never` at that call (T9.6): bound
+  // so, beside what the call's arguments bind, wherever the declaration sits.
+  if !inferQuiet && vNames.length > 0 && cfn is Ident {
+    const ud = identFnDeclOf(n.callFn)
+    if ud >= 0 {
+      const aN: string[] = []
+      const aT: i32[] = []
+      withUnboundAsNever(ud, vNames, vTys, aN, aT)
+      const oN = aN.slice(vNames.length, aN.length)
+      const pN: string[] = []
+      const pT: i32[] = []
+      unboundCallPinsOf(n, ud, oN, pN, pT)
+      let k = 0
+      while k < pN.length {
+        vNames.push(pN[k])
+        vTys.push(pT[k])
+        k = k + 1
       }
     }
   }
@@ -1907,21 +1934,6 @@ function checkCallOnFuncTyGo(n: Call, ix: i32, cfn: Node, ft: TyFunc): i32 {
       vTys,
       retTy,
     )
-  }
-  // A parameter the call leaves open, its arguments fixed, is `never` in the call's result (T9.6),
-  // whatever else the call binds and wherever the declaration sits.
-  if !inferQuiet && cfn is Ident {
-    const ud = identFnDeclOf(n.callFn)
-    if ud >= 0 {
-      const aN: string[] = []
-      const aT: i32[] = []
-      withUnboundAsNever(ud, vNames, vTys, aN, aT)
-      const oN = aN.slice(vNames.length, aN.length)
-      const pN: string[] = []
-      const pT: i32[] = []
-      unboundCallPinsOf(n, ud, oN, pN, pT)
-      if pN.length > 0 { retTy = nullForNeverArm(substTyDeep(retTy, pN, pT)) }
-    }
   }
   pinHeldAtCall(ix, vNames, vTys)
   callArmWritePinOpen(n, cDecl, vNames, vTys)
