@@ -586,6 +586,7 @@ import {
   joinByWant,
   sameDeclaredTyParam,
   tpIfJoinAt,
+  tyDeliveryHole,
   tyIsDeferredJoin,
 } from "./check_tp_join"
 import {
@@ -10846,8 +10847,34 @@ function ctxTyStamp(ix: i32, t: i32): i32 {
   // The nodes a `?.` read's rewrite puts in its place are delivered where the read is.
   for op in optReadParts[ix] ?? [] { ctxTyStampOne(op, t) }
   const r = ctxTyStampOne(ix, t)
-  if !elabCapLive() && tyIsHole(t) { litLeavesCtxAtHole(ix, t) }
+  if !elabCapLive() {
+    // At a deferred join a literal's parts are delivered at the hole the join stands for, except
+    // one whose own sibling join already typed a nested list or record part on the template.
+    const h = tyDeliveryHole(t)
+    if h >= 0 && (tyIsHole(nonNullTy(t)) || !litHoldsLitPart(ix)) {
+      litLeavesCtxAtHole(ix, h)
+    }
+  }
   return r
+}
+
+// Whether a value `ix` ends in, through its joins' tails, is a list or record literal with a part
+// ending in one (`joinEndsInLit`), as the delivery walks them.
+function litHoldsLitPart(ix: i32): boolean {
+  for l in valueTailLeaves(ix) {
+    const n = nodeAt(l)
+    if n is ArrayLit {
+      for el in n.arrElems {
+        if joinEndsInLit(el) { return true }
+      }
+    } else if n is ObjLit {
+      for fx in n.objFields {
+        const f = nodeAt(fx)
+        if f is FieldInit && joinEndsInLit(f.fiValue) { return true }
+      }
+    }
+  }
+  return false
 }
 
 // Records the record or list literal `ix` delivered at hole `h` as adopted there, and each field

@@ -39,7 +39,11 @@ of its holes.
    the solver replays them in. A derived hole (a field, element, return or operand read off another
    hole, the width a literal takes beside one, or its join with an arm of literals) records its derivation, so a later pin can
    re-base it on the hole it came from, and the template's column holds it where the type depends
-   on the hole. Every reader reaches a derived hole's root by one walk over the kinds it crosses
+   on the hole. A deferred join (a returned hole beside other returns) is a destination that stands
+   for one hole, its join at each pin (`HD_ARMJ` of one fact, read at its non-null face where the
+   join bears `null`, `compiler/check_tp_join.vl:tyDeliveryHole`, the one resolver of a delivery's
+   hole): a list or record literal delivered there has its parts delivered at that hole, so each
+   pin builds them at the join's own answer. Every reader reaches a derived hole's root by one walk over the kinds it crosses
    (`compiler/check_hole_pins.vl:hdRootThrough`). A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
    the members that pin's test leaves. A union of inference holes (`_ | _`, an `if` over two
    parameters) reads as one hole that each pin answers as the union substituted
@@ -236,7 +240,7 @@ still answer part of a hole's type.
   method argument (a hole callee's built-in method of a pinned receiver keeps its literal's own type
   through the receiver arm of `compiler/check_relate_core.vl:paramCalleePinned`; removed when a
   built-in method's parameter resolves through `memberCallRetAt`), an intrinsic's argument
-  (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32` delivered to a
+  (`max(x, 1)`), a list or record literal holding a nested one, or a join ending in one, at a deferred join (its nested parts keep the template's own element join, which the open stamp at the join's hole would split from the parts' widths, `compiler/check_fit_rules.vl:ctxTyStamp`), a value `if` arm bound to an un-annotated local before it is returned, a radix tree past `i32` delivered to a
   destination, a literal tree whose shift count is typed a hole, a literal tree in a lambda's own
   body (removed by INST I3 with the lambda's key), a literal in
   a nested lambda beside an enclosing lambda's parameter, a literal beside the parameter of a lambda
