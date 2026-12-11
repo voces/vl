@@ -307,6 +307,7 @@ import {
   tyAt,
   tyClosedDeep,
   tyElemOf,
+  tyShapeAgree,
   tyToStrUser,
 } from "./check_types"
 import { nodeLineOf } from "./check_capture_loss"
@@ -2745,7 +2746,7 @@ function slotOfDecl(d: i32, hint: i32): i32 {
 }
 
 // The first slot whose mono original is `d`, or -1: indexed over `monoOrigNode`, rebuilt when it
-// grows or a hit no longer names `d`.
+// grows or a hit does not name `d`.
 let origIdx: {[i32]: i32} = Map()
 let origIdxLen = -1
 
@@ -5111,12 +5112,13 @@ function openApartFromSlot(t: i32, nm: string, s: i32): boolean {
 // in all but their function leaves of the class's set `own`, which the re-type moves to one
 // storage.
 function elemShapesAgree(recN: i32[], nm: string[], own: i32): boolean {
+  shapeOwn = own
   let et = -1
   let i = 0
   while i < recN.length {
     if nm[i / 2] == ELEM_SLOT {
       const t = slotTyOf(nodeTyIn(recN[i], recN[i + 1]), ELEM_SLOT)
-      if et >= 0 && !shapeAgree(et, t, own, 0) { return false }
+      if et >= 0 && !tyShapeAgree(et, t, leafAgree) { return false }
       if et < 0 { et = t }
     }
     i = i + 2
@@ -5124,42 +5126,17 @@ function elemShapesAgree(recN: i32[], nm: string[], own: i32): boolean {
   return true
 }
 
-// Whether types `a` and `b` are one type but for function leaves of the class's set `own`.
-function shapeAgree(a: i32, b: i32, own: i32, depth: i32): boolean {
-  if a == b { return true }
-  if a < 0 || b < 0 || a >= T.tys.length || b >= T.tys.length || depth > 16 {
-    return false
-  }
-  const x = tyAt(a)
-  const y = tyAt(b)
-  // Function leaves agree unless one carries a set with a member outside the class's set `own`:
-  // that leaf is another class's, which this re-type does not move.
-  if x is TyFunc && y is TyFunc {
-    const sa = fnTagSetOfTy(a)
-    const sb = fnTagSetOfTy(b)
-    return (sa < 0 || setWithin(sa, own)) && (sb < 0 || setWithin(sb, own))
-  }
-  if x is TyNullable && y is TyNullable {
-    return shapeAgree(x.nInner, y.nInner, own, depth + 1)
-  }
-  if x is TyArray && y is TyArray {
-    return x.aRead == y.aRead
-      && shapeAgree(tyElemOf(x), tyElemOf(y), own, depth + 1)
-  }
-  if x is TyObj && y is TyObj {
-    if x.objFieldNames.length != y.objFieldNames.length { return false }
-    let k = 0
-    while k < x.objFieldNames.length {
-      if x.objFieldNames[k] != y.objFieldNames[k] { return false }
-      if !shapeAgree(x.objFieldTypes[k], y.objFieldTypes[k], own, depth + 1) {
-        return false
-      }
-      k = k + 1
-    }
-    return true
-  }
-  return false
+// Whether function leaves `a` and `b` of a class of set `own` agree: unless one carries a set with
+// a member outside `own`, which is another class's leaf this re-type does not move.
+function leafAgree(a: i32, b: i32): boolean {
+  const sa = fnTagSetOfTy(a)
+  const sb = fnTagSetOfTy(b)
+  return (sa < 0 || setWithin(sa, shapeOwn))
+    && (sb < 0 || setWithin(sb, shapeOwn))
 }
+
+// The set `elemShapesAgree` compares leaves against, for `leafAgree`.
+let shapeOwn = -1
 
 // The slot name a list's element place takes among a container's slot names.
 const ELEM_SLOT = "[]"
