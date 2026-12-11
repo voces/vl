@@ -851,12 +851,12 @@ instance's (legacy below); its open work list is
   the late tag rows that settle exposes are fixed, and a root call's argument is read at its key.
 - A call's bindings are read at its copies only where its own `instGenFnHolePins` minted them: a
   hole a hole frame hands on (`holeBindForward`, `holeBindSelfForward`, `holeBindLitForward`) or
-  calls from a lambda in the body is bound at the template, so its calls share one row (D19259);
+  calls from a lambda in the body is bound at the template, so its calls share one row;
   `judgeFnArgHoleCalls`'s instance copies and the operator and index call sites' `callBindNote`
   read the binding unrebound; and `holeBindOpenInsts` merges instances by `tySame` apart from
   `holeBindPush`'s rule. Removed when every hole binding is minted under the call's copies.
 - A frame with an instance per binding defaults its call copy (`$al.<call>.<node>`) before the
-  key's write, so a hole callee's write at a non-default type is refused (D19260). Removed with
+  key's write, so a hole callee's write at a non-default type is refused. Removed with
   the key's solve of its call copies.
 - `substLeavesOpen` tests "holds a named allocation" and "reaches an empty hole" over the whole
   member, so a member holding a closed allocation and an unnamed foreign hole is written. Removed
