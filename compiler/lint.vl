@@ -2733,12 +2733,14 @@ const URC_FALL = 2 // some path REACHES THE NEXT statement without a self-call
 // `uncondRecursionVisit`; the analysis below never re-enters the visitor, so a
 // plain assignment (no save/restore) is the whole discipline it needs.
 let urcName = ""
+let urcDecl = -1
 
 function uncondRecursionVisit(ix: i32) {
   const s = nodeAt(ix)
   if s is FuncDecl {
     if s.fnName.length == 0 || s.fnBody < 0 { return 0 }
     urcName = s.fnName
+    urcDecl = ix
     if urcStmtFlags(s.fnBody) == 0 {
       // Falling off the end of the body is a return (the block's implicit value), so
       // `0` — neither a clean exit nor a clean fall-through — means every path recurses.
@@ -2760,13 +2762,14 @@ function uncondRecursionVisit(ix: i32) {
 
 // Is `ix` the callee position of a call to the function under analysis? Every call
 // form the parser produces — plain `f(…)`, UFCS `x.m(…)`, an operator — is a `Call`
-// with an `Ident` callee, so one name test covers them all. Name-keyed, so a local
-// shadowing the function's name reads as the function.
+// with an `Ident` callee, so one name test covers them all; a callee that resolves to
+// another declaration, such as a nested function shadowing the name, is not a self-call.
 function urcIsSelfCallee(ix: i32) {
   if ix < 0 || ix >= P.nodes.length { return false }
   const c = nodeAt(ix)
-  if c is Ident { return c.identName == urcName }
-  return false
+  if !(c is Ident) || c.identName != urcName { return false }
+  const d = identDeclOf(ix)
+  return d < 0 || d == urcDecl
 }
 
 // True when SOME evaluation path of expression `ix` performs no self-call.
@@ -5447,9 +5450,10 @@ const asAllow = [
   "fvaMakerCoverCheck", "paramCopyBuild", "elabSlotFacts", "lamChainSnap",
   "parenNamesCollapse", "elabTpDefaultsPrime", "elabStubArgsPrime",
   "elabInstUnionArmTys", "icraAnyCandidate", "setBindBuild", "ikStorageRows",
-  "frameAnonLambdas", "elabHeldFnLitStamps", "fnTagParamWriteValsFill",
-  "armLeadBuild", "armDeliveriesInto", "tyCensusBuild", "rowCodingsAgreeCheck",
-  "redunEmptyFinish", "nameUserGlobals", "elabUnkeyedLitDefaults",
+  "callOwnSigKeys", "frameAnonLambdas", "elabHeldFnLitStamps",
+  "fnTagParamWriteValsFill", "armLeadBuild", "armDeliveriesInto",
+  "tyCensusBuild", "rowCodingsAgreeCheck", "redunEmptyFinish",
+  "nameUserGlobals", "elabUnkeyedLitDefaults",
 ]
 // Each entry above runs once per module from its caller(s): arena renames, shape and type
 // tables (interning, order, indices, twins, supers, tags), section and global builders, start
@@ -5662,9 +5666,11 @@ const klCliWithheld = ["shown", "std", "prefixed", "import", "exclude"]
 const klCliImportScope = ["linted", "std", "prefixed", "skipped"]
 // `PlTable` — compiler/driver.vl
 const klPlTable = ["plus", "strIdx", "scalar"]
+// `PlaceKind` — compiler/ir_rep.vl
+const klPlaceKind = ["field", "variantField", "element", "mapValue"]
 // `PinPhase` — compiler/check_pins.vl
 const klPinPhase = [
-  "typeof", "tyArg", "lamRet", "expParam", "width", "slot", "literal",
+  "typeof", "tyArg", "lamRet", "expParam", "width", "slot", "literal", "judge",
 ]
 // `PinSolver` — compiler/check_pin_refusals.vl
 const klPinSolver = ["lbi", "recAd", "expParam"]
@@ -6107,7 +6113,7 @@ const klIsArm = [
 ]
 // `VariantIsArm` — compiler/wasmEmit.vl
 const klVariantIsArm = ["row", "recordTrue", "tagChain", "pinFalse", "noArm"]
-// `VariantRowArm` — compiler/wasmEmit.vl
+// `VariantRowArm` — compiler/emit_plan_union.vl
 const klVariantRowArm = [
   "lost",
   "foldTrue",
@@ -6296,7 +6302,7 @@ const klStmtClass = [
 const klHdKind = [
   "HD_FLD", "HD_RET", "HD_ELEM", "HD_GALT", "HD_BINOP", "HD_GNOT", "HD_COAL",
   "HD_ELEMV", "HD_PARAM", "HD_COALD", "HD_TVW", "HD_HWR", "HD_OFLD", "HD_ITER1",
-  "HD_ITER2", "HD_DISC", "HD_ARMJ", "HD_LITW", "HD_LITJ",
+  "HD_ITER2", "HD_DISC", "HD_ARMJ", "HD_LITW", "HD_LITJ", "HD_GIS", "HD_SETR",
 ]
 // One closed set: its name, 1 when its members are type names (`x is TyObj`) and 0 when string
 // literals, and its members.
@@ -6640,6 +6646,11 @@ const klSets: KlSet[] = [
     ksMembers: klPinSolver,
   },
   { ksName: "PlTable", ksType: 0, ksMembers: klPlTable },
+  {
+    ksName: "PlaceKind",
+    ksType: 0,
+    ksMembers: klPlaceKind,
+  },
   { ksName: "PrimName", ksType: 0, ksMembers: klPrimName },
   { ksName: "PrimOp", ksType: 0, ksMembers: klPrimOp },
   { ksName: "PrintArm", ksType: 0, ksMembers: klPrintArm },
@@ -7431,6 +7442,7 @@ const klFields: KlField[] = [
   { kfName: "pass", kfSet: "EmitPass" },
   { kfName: "pkAgainV", kfSet: "Rhs" },
   { kfName: "pkElemV", kfSet: "Rhs" },
+  { kfName: "plKind", kfSet: "PlaceKind" },
   { kfName: "pmL", kfSet: "Opnd" },
   { kfName: "pmV", kfSet: "Opnd" },
   { kfName: "pnV", kfSet: "Opnd" },

@@ -196,7 +196,7 @@ Complete programs, their output, the refusals and what each call compiles to:
     key per entry.
 - **Readers.**
   - The IR builder reads the arm or branch choice for (test node, instance) and builds only that
-    one. The per-key dead-arm fact (`compiler/emit_elab.vl:elabDeadAt`) for a type test, and for a
+    one. The per-key dead-arm fact (`compiler/inst_live.vl:elabDeadAt`) for a type test, and for a
     value test the discharge decides, is derived from the same record, so the type test is not a
     second writer.
   - The existing producers of per-instance deadness for other value tests are legacy that INST

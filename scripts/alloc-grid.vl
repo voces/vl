@@ -1,0 +1,597 @@
+// The returned-allocation grid: a hole function allocating a list, a `Map()` or a record, filled by
+// a callback, crossed with the carriers that take its result or the function itself to a reader
+// and the readers that consume it. Each program's expected output is built with it, not read from
+// a compiler. With seeds it grades every program on each (`lib/probe-grade`) and prints a table.
+// Kind: generator
+//
+//     vl run scripts/alloc-grid.vl -- --out DIR                       # write the programs
+//     vl run scripts/alloc-grid.vl -- --out DIR --grade A.wasm:A/std B.wasm:B/std [--jobs N]
+//
+// `--grade` takes one `seed:std` per tree (`git archive`, then `vl build`), base first.
+// Siblings: scripts/capability-matrix.vl grids one construct's positions; this grids one family.
+// Run by hand: the acceptance set of the inventory rows filed from it, base seed against head.
+
+import { programArgs } from "std:args"
+import { IoError, ensureDir, readTextFile, writeTextFile } from "std:fs"
+import { join, replaceAll, split } from "std:str"
+import { toString } from "std:fmt"
+import { Utf8Error } from "std:utf8"
+import { die, fanOutArgv } from "./lib/common"
+import { Graded, grade, spawn } from "./lib/probe-grade"
+
+type Elem = {
+  cb: string,
+  want: string,
+  lit: string,
+  zero: string,
+  more: string,
+  moreWant: string,
+}
+
+const F64: Elem = {
+  cb: "pf",
+  want: "1.5",
+  lit: "1.5",
+  zero: "0.0",
+  more: "2.5",
+  moreWant: "2.5",
+}
+const STR: Elem = {
+  cb: "ps",
+  want: "s",
+  lit: "\"s\"",
+  zero: "\"\"",
+  more: "\"t\"",
+  moreWant: "t",
+}
+
+// What a program is made of: top-level declarations (deduplicated), statements, imports.
+type Prog = { decls: string[], body: string[], uses: string[] }
+
+function addDecl(p: Prog, d: string) {
+  for x in p.decls {
+    if x == d { return }
+  }
+  p.decls.push(d)
+}
+
+function addUse(p: Prog, u: string) {
+  for x in p.uses {
+    if x == u { return }
+  }
+  p.uses.push(u)
+}
+
+// ── producers ────────────────────────────────────────────────────────────────────────
+
+function allocOf(prod: string): string {
+  if prod == "map" { return "Map()" }
+  return "[]"
+}
+
+// The producer's own result before an inner carrier takes it.
+function rOf(prod: string): string {
+  if prod == "rec" { return "{ xs: r }" }
+  return "r"
+}
+
+function callbacks(prod: string): string[] {
+  if prod == "map" {
+    return [
+      "function pf(_a: i32, m: Map<string, f64>) { m.set(\"k\", 1.5) }",
+      "function ps(_a: i32, m: Map<string, string>) { m.set(\"k\", \"s\") }",
+    ]
+  }
+  return [
+    "function pf(_a: i32, b: f64[]) { b.push(1.5) }",
+    "function ps(_a: i32, b: string[]) { b.push(\"s\") }",
+  ]
+}
+
+// The scalar the program prints from a produced value `x`.
+function readOf(prod: string, e: Elem, x: string): string {
+  if prod == "map" { return "(\{x}.get(\"k\") ?? \{e.zero})" }
+  if prod == "rec" { return "\{x}.xs[0]" }
+  return "\{x}[0]"
+}
+
+// A write into produced value `x` after it is returned, and the read of what it wrote.
+function pushOf(prod: string, e: Elem, x: string): string[] {
+  if prod == "map" {
+    return ["\{x}.set(\"j\", \{e.more})", "(\{x}.get(\"j\") ?? \{e.zero})"]
+  }
+  if prod == "rec" { return ["\{x}.xs.push(\{e.more})", "\{x}.xs[1]"] }
+  return ["\{x}.push(\{e.more})", "\{x}[1]"]
+}
+
+// ── carriers ─────────────────────────────────────────────────────────────────────────
+
+// An inner carrier: statements and the expression the producer returns, from its `R`.
+type Inner = { stmts: string[], expr: string, decls: string[] }
+
+const INNERS = [
+  "in-id", "in-list", "in-field", "in-alias", "in-paren", "in-if", "in-match",
+  "in-closure", "in-pass", "in-ufcs", "in-generic",
+]
+
+function inner(c: string, r: string): Inner {
+  const none: string[] = []
+  if c == "in-list" {
+    return { stmts: none, expr: "[" + r + "][0]", decls: none }
+  }
+  if c == "in-field" {
+    return { stmts: ["const o = { v: \{r} }"], expr: "o.v", decls: none }
+  }
+  if c == "in-alias" {
+    return {
+      stmts: ["const a1 = \{r}", "const a2 = a1"],
+      expr: "a2",
+      decls: none,
+    }
+  }
+  if c == "in-paren" {
+    return { stmts: none, expr: "(" + r + ")", decls: none }
+  }
+  if c == "in-if" {
+    return {
+      stmts: ["const k = 3"],
+      expr: "if k > 1 { \{r} } else { \{r} }",
+      decls: none,
+    }
+  }
+  if c == "in-match" {
+    return {
+      stmts: ["const k = 3"],
+      expr: "match k { 3 => \{r}, _ => \{r} }",
+      decls: none,
+    }
+  }
+  if c == "in-closure" {
+    return { stmts: ["const c = () => \{r}"], expr: "c()", decls: none }
+  }
+  if c == "in-pass" {
+    return {
+      stmts: none,
+      expr: "pass(" + r + ")",
+      decls: ["function pass(o) { return o }"],
+    }
+  }
+  if c == "in-ufcs" {
+    return {
+      stmts: none,
+      expr: "(" + r + ").passs()",
+      decls: ["function passs(self) { return self }"],
+    }
+  }
+  if c == "in-generic" {
+    return {
+      stmts: none,
+      expr: "idg(" + r + ")",
+      decls: ["function idg<T>(x: T): T { return x }"],
+    }
+  }
+  return { stmts: none, expr: r, decls: none }
+}
+
+const OUTERS = [
+  "direct", "list", "field", "alias", "paren", "if", "match", "closure-local",
+  "closure-returned", "rec-self", "rec-self-local", "rec-mutual", "forwarder",
+  "val-local", "val-arg", "val-alias-arg", "recfn-arg", "recfn-local",
+  "listfn-arg", "ufcs",
+]
+
+// An outer carrier of `ret(cb)` at a reader: declarations and statements go into `p`, names
+// carry suffix `s` so one site may hold two; answers the expression.
+function outer(c: string, cb: string, s: string, p: Prog): string {
+  const call = "ret(\{cb})"
+  if c == "list" { return "[\{call}][0]" }
+  if c == "field" {
+    p.body.push("const o\{s} = { v: \{call} }")
+    return "o\{s}.v"
+  }
+  if c == "alias" {
+    p.body.push("const a1\{s} = \{call}")
+    p.body.push("const a2\{s} = a1\{s}")
+    return "a2\{s}"
+  }
+  if c == "paren" { return "(\{call})" }
+  if c == "if" {
+    p.body.push("const k\{s} = 3")
+    return "(if k\{s} > 1 { \{call} } else { \{call} })"
+  }
+  if c == "match" {
+    p.body.push("const k\{s} = 3")
+    return "(match k\{s} { 3 => \{call}, _ => \{call} })"
+  }
+  if c == "closure-local" {
+    p.body.push("const c\{s} = () => \{call}")
+    return "c\{s}()"
+  }
+  if c == "closure-returned" {
+    addDecl(p, "function mk(h) { return () => ret(h) }")
+    return "mk(\{cb})()"
+  }
+  if c == "rec-self" {
+    addDecl(
+      p,
+      "function d3(n: i32, h) { if n == 0 { return ret(h) } ; return d3(n - 1, h) }",
+    )
+    return "d3(2, \{cb})"
+  }
+  if c == "rec-self-local" {
+    addDecl(
+      p,
+      "function d4(n: i32, h) { if n == 0 { return ret(h) } ; const x = d4(n - 1, h); return x }",
+    )
+    return "d4(2, \{cb})"
+  }
+  if c == "rec-mutual" {
+    addDecl(
+      p,
+      "function ev(n: i32, h) { if n <= 0 { return ret(h) } ; return od(n - 1, h) }",
+    )
+    addDecl(p, "function od(n: i32, h) { return ev(n - 1, h) }")
+    return "ev(2, \{cb})"
+  }
+  if c == "forwarder" {
+    addDecl(p, "function twice(h) { return ret(h) }")
+    return "twice(\{cb})"
+  }
+  if c == "val-local" {
+    p.body.push("const g\{s} = ret")
+    return "g\{s}(\{cb})"
+  }
+  if c == "val-arg" {
+    addDecl(p, "function app(f, h) { return f(h) }")
+    return "app(ret, \{cb})"
+  }
+  if c == "val-alias-arg" {
+    addDecl(p, "function app(f, h) { return f(h) }")
+    p.body.push("const g\{s} = ret")
+    return "app(g\{s}, \{cb})"
+  }
+  if c == "recfn-arg" {
+    addDecl(p, "function appo(o, h) { return o.f(h) }")
+    return "appo({ f: ret }, \{cb})"
+  }
+  if c == "recfn-local" {
+    p.body.push("const q\{s} = { f: ret }")
+    return "q\{s}.f(\{cb})"
+  }
+  if c == "listfn-arg" {
+    addDecl(p, "function appl(fs, h) { return fs[0](h) }")
+    return "appl([ret], \{cb})"
+  }
+  if c == "ufcs" {
+    addDecl(p, "function passs(self) { return self }")
+    return "\{call}.passs()"
+  }
+  return call
+}
+
+// ── consumers ────────────────────────────────────────────────────────────────────────
+
+const CONSUMERS = [
+  "read", "map-named", "map-lambda", "filter-named", "filter-lambda",
+  "reduce-named", "reduce-lambda", "some-named", "some-lambda", "find-named",
+  "find-lambda", "push", "generic", "elem-map", "elem-map-for",
+  "elem-map-filter", "elem-map-push", "elem-map-inplace",
+]
+
+const NARROW = ["read", "map-named", "map-lambda", "push"]
+
+// One consumption of carrier expression `ce` at element `e`; answers the expected line.
+function consume(
+  k: string,
+  prod: string,
+  e: Elem,
+  ce: string,
+  s: string,
+  p: Prog,
+): string {
+  const keepBody = "return \{readOf(prod, e, "o")} == \{readOf(prod, e, "o")}"
+  const lam = "(o) => \{readOf(prod, e, "o")} == \{readOf(prod, e, "o")}"
+  if k == "map-named" {
+    addDecl(p, "function wrap(o) { return o }")
+    p.body.push("print(\{readOf(prod, e, "[" + ce + "].map(wrap)[0]")})")
+    return e.want
+  }
+  if k == "map-lambda" {
+    p.body.push("print(\{readOf(prod, e, "[" + ce + "].map((o) => o)[0]")})")
+    return e.want
+  }
+  if k == "filter-named" {
+    addDecl(p, "function keep(o) { \{keepBody} }")
+    p.body.push("print(\{readOf(prod, e, "[" + ce + "].filter(keep)[0]")})")
+    return e.want
+  }
+  if k == "filter-lambda" {
+    p.body.push(
+      "print(\{readOf(prod, e, "[" + ce + "].filter(" + lam + ")[0]")})",
+    )
+    return e.want
+  }
+  if k == "reduce-named" {
+    addUse(p, "reduce")
+    addDecl(p, "function addr(acc, o) { return acc + \{readOf(prod, e, "o")} }")
+    p.body.push("print([\{ce}].reduce(addr, \{e.zero}))")
+    return e.want
+  }
+  if k == "reduce-lambda" {
+    addUse(p, "reduce")
+    p.body.push(
+      "print([\{ce}].reduce((acc, o) => acc + \{readOf(prod, e, "o")}, \{e.zero}))",
+    )
+    return e.want
+  }
+  if k == "some-named" {
+    addUse(p, "some")
+    addDecl(p, "function keep(o) { \{keepBody} }")
+    p.body.push("print([\{ce}].some(keep))")
+    return "true"
+  }
+  if k == "some-lambda" {
+    addUse(p, "some")
+    p.body.push("print([\{ce}].some(\{lam}))")
+    return "true"
+  }
+  if k == "find-named" || k == "find-lambda" {
+    addUse(p, "find")
+    let f = lam
+    if k == "find-named" {
+      addDecl(p, "function keep(o) { \{keepBody} }")
+      f = "keep"
+    }
+    p.body.push("const f\{s} = [\{ce}].find(\{f})")
+    p.body.push(
+      "if f\{s} is null { print(\"none\") } else { print(\{readOf(prod, e, "f" + s)}) }",
+    )
+    return e.want
+  }
+  if k == "push" {
+    const w = pushOf(prod, e, "v\{s}")
+    p.body.push("const v\{s} = \{ce}")
+    p.body.push(w[0])
+    p.body.push("print(\{w[1]})")
+    return e.moreWant
+  }
+  // A lambda over the produced list's elements, through a binding or in place.
+  if k == "elem-map"
+    || k == "elem-map-for"
+    || k == "elem-map-filter"
+    || k == "elem-map-push" {
+    p.body.push("const mv\{s} = \{ce}")
+    if k == "elem-map" { p.body.push("print(mv\{s}.map((x) => x)[0])") }
+    if k == "elem-map-for" {
+      p.body.push("for x in mv\{s}.map((y) => y) { print(x) }")
+    }
+    if k == "elem-map-filter" {
+      p.body.push("print(mv\{s}.filter((x) => x == x)[0])")
+    }
+    if k == "elem-map-push" {
+      p.body.push("const wv\{s} = mv\{s}.map((x) => x)")
+      p.body.push("wv\{s}.push(\{e.more})")
+      p.body.push("print(wv\{s}[1])")
+      return e.moreWant
+    }
+    return e.want
+  }
+  if k == "elem-map-inplace" {
+    p.body.push("print(\{ce}.map((x) => x)[0])")
+    return e.want
+  }
+  if k == "generic" {
+    addDecl(p, "function wrapg<T>(x: T): T { return x }")
+    p.body.push("print(\{readOf(prod, e, "wrapg(" + ce + ")")})")
+    return e.want
+  }
+  p.body.push("print(\{readOf(prod, e, ce)})")
+  return e.want
+}
+
+// ── one program ──────────────────────────────────────────────────────────────────────
+
+type Case = { name: string, src: string, want: string }
+
+// `two` reads the producer at two instances, f64 then string.
+function build(
+  prod: string,
+  inr: string,
+  out: string,
+  k: string,
+  site: string,
+  two: boolean,
+): Case {
+  const p: Prog = { decls: [], body: [], uses: [] }
+  for d in callbacks(prod) { addDecl(p, d) }
+  const i = inner(inr, rOf(prod))
+  for d in i.decls { addDecl(p, d) }
+  const rb: string[] = ["const r = \{allocOf(prod)}", "h(3, r)"]
+  for st in i.stmts { rb.push(st) }
+  rb.push("return \{i.expr}")
+  addDecl(p, "function ret(h) {\n  \{join(rb, "\n  ")}\n}")
+  const elems = [F64]
+  if two { elems.push(STR) }
+  const wants: string[] = []
+  if site == "fn" {
+    const outerBody: Prog = { decls: p.decls, body: [], uses: p.uses }
+    const ce = outer(out, "h", "", outerBody)
+    const ez: Elem = {
+      cb: "h",
+      want: F64.want,
+      lit: F64.lit,
+      zero: "z",
+      more: "m",
+      moreWant: F64.moreWant,
+    }
+    const w0 = consume(k, prod, ez, ce, "", outerBody)
+    addDecl(p, "function site(h, z, m) {\n  \{join(outerBody.body, "\n  ")}\n}")
+    p.body.push("site(pf, \{F64.zero}, \{F64.more})")
+    wants.push(w0)
+    if two {
+      p.body.push("site(ps, \{STR.zero}, \{STR.more})")
+      wants.push(
+        consume(k, prod, STR, "", "", { decls: [], body: [], uses: [] }),
+      )
+    }
+  } else {
+    let n = 0
+    for e in elems {
+      const s = "_\{n.toString()}"
+      wants.push(consume(k, prod, e, outer(out, e.cb, s, p), s, p))
+      n = n + 1
+    }
+  }
+  let src = ""
+  if p.uses.length > 0 {
+    src = "import { \{join(p.uses, ", ")} } from \"std:array\"\n"
+  }
+  src = "\{src}\{join(p.decls, "\n")}\n\{join(p.body, "\n")}\n"
+  let n2 = "one"
+  if two { n2 = "two" }
+  const name = "\{prod}.\{site}.\{n2}.\{inr}.\{out}.\{k}"
+  return { name: name, src: src, want: join(wants, " then ") }
+}
+
+// Every carrier (an inner one with the direct outer, or an outer one) at one consumer.
+function carriers(
+  cs: Case[],
+  prod: string,
+  k: string,
+  site: string,
+  two: boolean,
+) {
+  for o in OUTERS { cs.push(build(prod, "in-id", o, k, site, two)) }
+  for i in INNERS {
+    if i != "in-id" { cs.push(build(prod, i, "direct", k, site, two)) }
+  }
+}
+
+// The grid, at one instance and at two: every carrier crossed with every consumer for a list in
+// a hole frame; the narrow consumer set for the other producers and for a top-level reader.
+function grid(): Case[] {
+  const cs: Case[] = []
+  for two in [false, true] {
+    for prod in ["list", "map", "rec"] {
+      const ks = if prod == "list" { CONSUMERS } else { NARROW }
+      for k in ks { carriers(cs, prod, k, "fn", two) }
+    }
+    for k in NARROW { carriers(cs, "list", k, "top", two) }
+  }
+  return cs
+}
+
+// ── grading ──────────────────────────────────────────────────────────────────────────
+
+function argv(): string[] {
+  const a = programArgs()
+  if a is Utf8Error {
+    die("alloc-grid: arguments are not UTF-8", 2)
+  } else {
+    return a
+  }
+}
+
+function argAfter(args: readonly string[], flag: string, dflt: string): string {
+  let i = 0
+  while i + 1 < args.length {
+    if args[i] == flag { return args[i + 1] }
+    i = i + 1
+  }
+  return dflt
+}
+
+function argsAfter(args: readonly string[], flag: string): string[] {
+  const out: string[] = []
+  let i = 0
+  let on = false
+  while i < args.length {
+    if on {
+      if args[i].length > 1 && args[i][0] == 45 && args[i][1] == 45 {
+        on = false
+      } else {
+        out.push(args[i])
+      }
+    } else if args[i] == flag {
+      on = true
+    }
+    i = i + 1
+  }
+  return out
+}
+
+function oneLine(s: string): string {
+  return replaceAll(replaceAll(replaceAll(s, "\n", " "), "\t", " "), "|", "/")
+}
+
+// Grade one program (`--one`), for the fan-out: prints `name|verdict|detail` per tree.
+function gradeOne(path: string, want: string, trees: string[]) {
+  const vl = argAfter(argv(), "--vl", "scripts/vl-host/target/release/vl")
+  const cells: string[] = []
+  for t in trees {
+    const st = split(t, ":")
+    const g: Graded = grade(
+      {
+        vl: vl,
+        seed: st[0],
+        std: st[1],
+        probe: path,
+        secs: "60",
+      },
+      want,
+    )
+    cells.push("\{g.verdict}|\{oneLine(g.detail)}")
+  }
+  print("\{path}|\{join(cells, "|")}")
+}
+
+function main() {
+  const args = argv()
+  const out = argAfter(args, "--out", "")
+  if out == "" { die("alloc-grid: --out DIR is required", 2) }
+  const trees = argsAfter(args, "--grade")
+  const one = argAfter(args, "--one", "")
+  if one != "" {
+    const w = readTextFile("\{one}.want")
+    if w is IoError {
+      die("alloc-grid: no \{one}.want", 2)
+    } else {
+      gradeOne(one, w, trees)
+    }
+    return
+  }
+  const r = ensureDir(out)
+  if r is IoError { die("alloc-grid: cannot make \{out}", 1) }
+  const cs = grid()
+  const list: string[] = []
+  for c in cs {
+    const f = "\{out}/\{c.name}.vl"
+    writeTextFile(f, c.src)
+    writeTextFile("\{f}.want", c.want)
+    list.push(f)
+  }
+  writeTextFile("\{out}/list.txt", "\{join(list, "\n")}\n")
+  print("alloc-grid: wrote \{cs.length.toString()} programs under \{out}")
+  if trees.length == 0 { return }
+  const jobs = argAfter(args, "--jobs", "4")
+  const self: string[] = []
+  for a in [
+    "scripts/vl-host/target/release/vl",
+    "run",
+    "scripts/alloc-grid.vl",
+    "--",
+    "--out",
+    out,
+    "--grade",
+  ] {
+    self.push(a)
+  }
+  for t in trees { self.push(t) }
+  self.push("--one")
+  const pr = spawn("sh", fanOutArgv("\{out}/list.txt", jobs, self))
+  writeTextFile("\{out}/grades.txt", pr.out)
+  print(pr.out)
+  if pr.err != "" { print(pr.err) }
+}
+
+main()

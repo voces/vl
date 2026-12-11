@@ -319,12 +319,10 @@ export let lbiHoleRoot: {[i32]: string[]} = Map()
 export let lbiHoleJoin: {[i32]: i32[]} = Map()
 export let lbiHoleKinds: {[i32]: i32[]} = Map()
 export let lbiHoleFields: {[i32]: string[]} = Map()
-// Per step of the recipe, whether it is a hole less `null` (the `!= null` narrow, D16566).
-export let lbiHoleLessNull: {[i32]: boolean[]} = Map()
-// The hole-typed leaves a pinned hole joins, by annotation node (`elabHolePinLetTyAt`).
-export let lbiHoleWitness: {[i32]: i32[]} = Map()
-// The binding each literal stored into a hole-pinned one belongs to, by literal node.
-export let lbiHolePinLit: {[i32]: i32} = Map()
+// Per step of the recipe, its derivation's fact (`null` for a hole less `null`, D16566; a call's
+// site) and its name less its base's, so the re-check mints the hole the solve wrote by name.
+export let lbiHoleAlts: {[i32]: i32[]} = Map()
+export let lbiHolePres: {[i32]: string[]} = Map()
 // The hole-pinned bindings whose literal is integer-kind, by declaration: each pin keeps them so.
 export let lbiHolePinInt: {[i32]: boolean} = Map()
 // The reads that hold a literal `const`'s literal, which a check about a literal the author wrote
@@ -357,9 +355,8 @@ export function lbiArenaReset() {
   lbiHoleJoin = Map()
   lbiHoleKinds = Map()
   lbiHoleFields = Map()
-  lbiHoleLessNull = Map()
-  lbiHoleWitness = Map()
-  lbiHolePinLit = Map()
+  lbiHoleAlts = Map()
+  lbiHolePres = Map()
   lbiHolePinInt = Map()
   lbiInlined = Map()
   lbiInlinedName = Map()
@@ -1165,39 +1162,13 @@ export function lbiApplyPins(): i32 {
   return wrote
 }
 
-// Record each literal stored into candidate `c`, its initialiser's included, as binding `d`'s.
-function lbiHoleLitsInto(c: i32, d: i32) {
-  const n = nodeAt(d)
-  if n is LetDecl {
-    const il = cexLitPeel(n.letInit)
-    if il >= 0 { lbiHolePinLit[il] = d }
-  }
-  let r = 0
-  while r < lbiRowCand.length {
-    const l = if lbiRowCand[r] == c && lbiKind[r] == LBI_LIT { cexLitPeel(lbiAt[r]) } else { -1 }
-    if l >= 0 { lbiHolePinLit[l] = d }
-    r = r + 1
-  }
-  return 0
-}
-
-// The hole-typed leaves stored into candidate `c`, each the node its hole row records.
-function lbiHoleLeavesOf(c: i32): i32[] {
-  const out: i32[] = []
-  let r = 0
-  while r < lbiRowCand.length {
-    if lbiRowCand[r] == c && lbiKind[r] == LBI_HOLE { out.push(lbiAt[r]) }
-    r = r + 1
-  }
-  return out
-}
-
 // Write hole `h` as `n`'s annotation by its recipe, which the re-check mints again since its arena
 // is new: the root hole and the derivations off it a name alone spells. 1 once written, else 0.
 function lbiApplyHolePin(n: LetDecl, d: i32, c: i32, h: i32): i32 {
   const kinds: i32[] = []
   const fields: string[] = []
-  const lessNull: boolean[] = []
+  const alts: i32[] = []
+  const pres: string[] = []
   let t = h
   let row = hdRowOf(t)
   let view = -1
@@ -1212,7 +1183,19 @@ function lbiApplyHolePin(n: LetDecl, d: i32, c: i32, h: i32): i32 {
     if !ln && !lbiHoleKindSpelled(hdKind[row]) { return 0 }
     kinds.push(hdKind[row])
     fields.push(hdField[row])
-    lessNull.push(ln)
+    alts.push(
+      if ln { TY_NULL } else if hdKind[row] == HD_RET { hdAlt[row] } else { -1 },
+    )
+    const tv = tyAt(t)
+    const bv = tyAt(hdBase[row])
+    if !(tv is TyVar)
+      || !(bv is TyVar)
+      || tv.tvName.length < bv.tvName.length
+      || tv.tvName.slice(tv.tvName.length - bv.tvName.length, tv.tvName.length)
+        != bv.tvName {
+      return 0
+    }
+    pres.push(tv.tvName.slice(0, tv.tvName.length - bv.tvName.length))
     t = hdBase[row]
     row = hdRowOf(t)
   }
@@ -1231,9 +1214,8 @@ function lbiApplyHolePin(n: LetDecl, d: i32, c: i32, h: i32): i32 {
   if vt is TyUnion { lbiHoleJoin[ann] = [vt.uJoin, vt.uHole] }
   lbiHoleKinds[ann] = kinds
   lbiHoleFields[ann] = fields
-  lbiHoleLessNull[ann] = lessNull
-  lbiHoleWitness[ann] = lbiHoleLeavesOf(c)
-  lbiHoleLitsInto(c, d)
+  lbiHoleAlts[ann] = alts
+  lbiHolePres[ann] = pres
   if lbiIntTy(lbiDef[c]) { lbiHolePinInt[d] = true }
   lbiSynth[ann] = d
   markLetRetyped(d)
@@ -1263,8 +1245,8 @@ function lbiHoleKindSpelled(k: i32): boolean {
   return lbiHoleKindTyped(k)
 }
 
-// `HD_BINOP`, `HD_GALT`, `HD_GNOT`, `HD_COAL`, `HD_COALD`, `HD_PARAM`, `HD_TVW`, `HD_HWR` and
-// `HD_ARMJ` name an arena type or a parameter slot, which the re-check's arena does not keep.
+// `HD_BINOP`, `HD_GALT`, `HD_GIS`, `HD_GNOT`, `HD_COAL`, `HD_COALD`, `HD_PARAM`, `HD_TVW`,
+// `HD_HWR` and `HD_ARMJ` name an arena type or a parameter slot, which the re-check's arena does not keep.
 function lbiHoleKindTyped(_k: i32): boolean { return false }
 
 // Queue a read's note: the diagnostic, its raw message, the note, the declaration it names, the

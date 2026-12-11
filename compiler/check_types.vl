@@ -223,6 +223,9 @@ export let tyMutEpoch = 0
 // innermost open fresh scope (a mono re-check, an alias application), which no emit memo can have
 // read; the emitter's memos stamp with it. A write that names neither moves both.
 export let tyEmitEpoch = 0
+// The `tyEmitEpoch` bumps of writes a hole journal undid (`tyHoleJournalEnd`): the emit window's
+// seal discounts them, since the arena they wrote is restored.
+export let tyEmitUndone = 0
 // Per open fresh scope, outermost first: the arena length and the hole count when it began.
 const tyFreshRowMark: i32[] = []
 const tyFreshHoleMark: i32[] = []
@@ -261,6 +264,7 @@ function tyFillBump(row: i32, hole: i32) {
     && (row >= 0 && row >= tyFreshRowMark[n - 1]
     || row < 0 && hole >= 0 && hole >= tyFreshHoleMark[n - 1])
   if fresh { return 0 }
+  if holeJrnOn && row >= 0 { holeJrnRow = true }
   tyEmitEpoch = tyEmitEpoch + 1
   return 0
 }
@@ -1122,7 +1126,7 @@ function tyToStrGo(ix: i32, nominal: boolean) {
       // identifier-shaped word, since a bareword spelling reads as a type name to write. `_`
       // must never join the LSP's absence filter (`ABSENT_TYPE_MARKERS`): as a substring of
       // ordinary identifiers it would delete hints from healthy code (`{foo_bar: i32}`).
-      if t.tvName[0] == '?' { return "_" }
+      if tvShowsBlank(t.tvName) { return "_" }
       const shown = tvSlotShownAs(t.tvBinder, t.tvIdx)
       if shown >= 0 { return tyToStrAt(shown, nominal) }
       return t.tvName
@@ -1367,7 +1371,7 @@ function tyTsBody(ix: i32): i32 {
       return tsMkKids(TS_MAP, tsText[k], [v])
     }
     TyVar => {
-      if t.tvName[0] == '?' { return tsLeaf(TS_NAME, "_") }
+      if tvShowsBlank(t.tvName) { return tsLeaf(TS_NAME, "_") }
       return tsLeaf(TS_NAME, t.tvName)
     }
     TyLit => {
@@ -1549,6 +1553,8 @@ const tyEqBStack: i32[] = []
 
 // Set only inside `tyEqSameHoles`: `tyEq` then tells two inference holes apart by name.
 let tyEqHolesExact = false
+// Set only inside `tyEqSameCells`: `tyEq` then tells two open lists or maps apart by identity.
+let tyEqCellsExact = false
 
 // `tyEq` with each inference hole equal only to itself, so two types it calls equal name the
 // same holes and substitute alike.
@@ -1558,6 +1564,17 @@ export function tyEqSameHoles(a: i32, b: i32): boolean {
   tyEqHolesExact = true
   const r = tyEq(a, b)
   tyEqHolesExact = was
+  return r
+}
+
+// `tyEqSameHoles` with each open list or map equal only to itself too: two distinct allocations
+// are two cells, as two holes are, so a demand on one is not a demand on the other.
+export function tyEqSameCells(a: i32, b: i32): boolean {
+  if a == b { return true }
+  const was = tyEqCellsExact
+  tyEqCellsExact = true
+  const r = tyEqSameHoles(a, b)
+  tyEqCellsExact = was
   return r
 }
 
@@ -1676,22 +1693,27 @@ function tyEqMemoTag(): i32 {
   return f
 }
 
-// Flattens nested union layers only — a nullable renders `T?` here, not `T | null`, so
-// (unlike `flattenVariantsInto`) it stays opaque rather than being inlined.
+// Flattens nested union layers, and a nullable layer as its inner's members then `null`, as
+// both render: `A | B | null` is one type whether the null is a member or a wrapper.
 function unionMembersInto(ty: i32, out: i32[]) {
-  if ty >= 0 {
-    const t = tyAt(ty)
-    if t is TyUnion {
-      const ms = t.uMembers
-      let i = 0
-      while i < ms.length {
-        unionMembersInto(ms[i], out)
-        i = i + 1
-      }
-      return 0
+  if ty < 0 {
+    out.push(ty)
+    return 0
+  }
+  const t = tyAt(ty)
+  match t {
+    TyUnion => {
+      for m in t.uMembers { unionMembersInto(m, out) }
+    }
+    TyNullable => {
+      unionMembersInto(t.nInner, out)
+      out.push(TY_NULL)
+    }
+    // every other kind is one member
+    TyPrim | TyErr | TyObj | TyFunc | TyArray | TyMap | TyVar | TyLit | TyNeg => {
+      out.push(ty)
     }
   }
-  out.push(ty)
   return 0
 }
 
@@ -1764,6 +1786,7 @@ function tyEqGo(a: i32, b: i32) {
         // A view and its list render differently and accept different operations, so they
         // are not the same type — `readonly Shape[]` never keys a `Shape[]` registry row.
         if ta.aRead != tb.aRead { return false }
+        if tyEqCellsExact && (tyElemOpen(ta) || tyElemOpen(tb)) { return false }
         return tyEq(tyElemOf(ta), tyElemOf(tb))
       }
       return false
@@ -1771,6 +1794,12 @@ function tyEqGo(a: i32, b: i32) {
     TyMap => {
       if tb is TyMap {
         if ta.mSet != tb.mSet { return false }
+        if (
+          tyEqCellsExact
+          && (tyKeyOpen(ta) || tyValOpen(ta) || tyKeyOpen(tb) || tyValOpen(tb))
+        ) {
+          return false
+        }
         return tyEq(tyKeyOf(ta), tyKeyOf(tb)) && tyEq(tyValOf(ta), tyValOf(tb))
       }
       return false
@@ -5672,6 +5701,13 @@ export function tvStorageBoundOf(t: i32): i32 {
 }
 
 // The type a rendering of slot `(binder, idx)` shows in its place, or -1 to show its name.
+// Whether type variable `name` renders as the blank `_`: an inference hole (`?fn.N`), or an
+// allocation's open slot (`$al.<node>#<slot>`), which each call's uses close as a hole's.
+function tvShowsBlank(name: string): boolean {
+  return name.length > 0 && name[0] == '?'
+    || name.length > 4 && name.slice(0, 4) == "$al."
+}
+
 function tvSlotShownAs(binder: i32, idx: i32): i32 {
   if !tvSlotPrintsAsBound(binder, idx) { return -1 }
   return tvSlotBound(binder, idx)
@@ -5771,6 +5807,12 @@ export function pinSiteOfChild(c: i32): i32 {
 export function holeReset() {
   tyFreshRowMark.clear()
   tyFreshHoleMark.clear()
+  holeJrnOn = false
+  holeJrnH = []
+  holeJrnV = []
+  holeJrnP = []
+  holeJrnRow = false
+  tyEmitUndone = 0
   holeSol = []
   holePinAt = []
   pinSiteNow = -1
@@ -5949,11 +5991,54 @@ function holeSolve(c: i32, v: i32): boolean {
   if !isHoleCode(c) { return false }
   if pinGuardArmed { pinGuardNote("holeSolve") }
   const h = -4 - holeRoot(c)
+  if holeJrnOn { jrnHoleNote(h) }
   if holeSol[h] == TY_OPEN {
     while holePinAt.length <= h { holePinAt.push(-1) }
     holePinAt[h] = pinSiteNow
   }
   holeSol[h] = v
+  return true
+}
+
+// A journal of hole writes, open around a replay that must leave the arena as it found it
+// (`tyHoleJournalEnd`): each hole's solution and pin site before its first write.
+let holeJrnOn = false
+let holeJrnH: i32[] = []
+let holeJrnV: i32[] = []
+let holeJrnP: i32[] = []
+let holeJrnRow = false
+
+function jrnHoleNote(h: i32) {
+  holeJrnH.push(h)
+  holeJrnV.push(holeSol[h])
+  holeJrnP.push(if h < holePinAt.length { holePinAt[h] } else { -1 })
+  return 0
+}
+
+// Opens the hole journal; answers `tyEmitEpoch` as it stands.
+export function tyHoleJournalBegin(): i32 {
+  holeJrnOn = true
+  holeJrnH = []
+  holeJrnV = []
+  holeJrnP = []
+  holeJrnRow = false
+  return tyEmitEpoch
+}
+
+// Closes the journal opened at emit epoch `ep`. When a write moved `tyEmitEpoch`, every hole it
+// wrote is restored and true is answered; those bumps count as undone (`tyEmitUndone`) unless the
+// replay wrote an older row in place, which no journal undoes. The epoch itself only rises.
+export function tyHoleJournalEnd(ep: i32): boolean {
+  holeJrnOn = false
+  if tyEmitEpoch == ep { return false }
+  let i = holeJrnH.length - 1
+  while i >= 0 {
+    const h = holeJrnH[i]
+    holeSol[h] = holeJrnV[i]
+    if h < holePinAt.length { holePinAt[h] = holeJrnP[i] }
+    i = i - 1
+  }
+  if !holeJrnRow { tyEmitUndone = tyEmitUndone + (tyEmitEpoch - ep) }
   return true
 }
 
@@ -5977,6 +6062,7 @@ function holeLink(a: i32, b: i32): boolean {
   if holeSol[-4 - ra] != TY_OPEN || holeSol[-4 - rb] != TY_OPEN { return false }
   if pinGuardArmed { pinGuardNote("holeLink") }
   if ra != rb {
+    if holeJrnOn { jrnHoleNote(-4 - ra) }
     holeSol[-4 - ra] = rb
     tyHoleLinks = tyHoleLinks + 1
   }
@@ -6015,6 +6101,7 @@ export function tyValOpen(t: TyMap): boolean { return tyOpen(tyValOf(t)) }
 // Restores this module's per-compile globals to their initial values, as a fresh instance
 // has them (`checkStateReset`).
 export function checkTypesStateReset() {
+  tyEqCellsExact = false
   nomNameCycle = false
   tyNameAtoms = 1
   return 0

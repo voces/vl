@@ -21,10 +21,11 @@ keeps a tag no arm of the destination reads, or is cast to a heap it is not.
 
 ## Interface
 
-- **Producer of the deliveries:** the checker's per-instance box stamps (`ctxTyStamp`,
-  `recordBoxTy`; banked per instance by `compiler/emit_elab.vl:elabBoxDeliveriesInto`, which keeps
-  each row's instance key), closed at each instance as `compiler/emit_plan_coerce.vl:boxRecordTyAt`
-  closes them (`instTyOrSelf`) and read through `holeBoxTyAt`. A bare record boxed into a union is
+- **Producer of the deliveries:** the checker's box stamps at the template (`ctxTyStamp`,
+  `recordBoxTy`), each instance's read as a term at its key by
+  `compiler/inst_delivery.vl:instBoxDeliveriesAt`, which keeps each row's instance key, closed
+  at each instance as `compiler/emit_plan_coerce.vl:boxRecordTyAt` closes them (`instTyOrSelf`)
+  and read through `holeBoxTyAt`. A bare record boxed into a union is
   a row whose source is the record. The bank is filled before any row is minted, and it is the one
   producer of a delivery's destination, with two co-producers named in step 1.
 - **Producer of the layout:** `compiler/emit_plan_arm_lead.vl:armLeadBuild`, from the bank alone: each
@@ -180,7 +181,7 @@ The build, one step each:
    built at its destination row keeps today's path, which runs.
 6. **One enumerator, and a stamp at every delivery (planned).** Each closes a co-producer or an
    open exit of step 1:
-   - `elabBoxDeliveriesInto` also emits the template stamp closed at each instance key that banked
+   - `instBoxDeliveriesAt` also emits the template stamp closed at each instance key that has
      no row of its own, so `armDeliveriesInto` and `boxRecordTyAt` read one closed destination;
    - the rewrite moves a `??` node's stamp onto the child it returns, one rule for every fold
      (left, `null ?? d`, a null-only `x?.f ?? d`), in place of `coalFoldsToLeft` asked at stamp

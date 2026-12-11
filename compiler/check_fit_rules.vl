@@ -1,3 +1,4 @@
+import { mkDerivedHole } from "./check_coal"
 import { explainMismatch, posPlace } from "./check_mismatch"
 import { ubNoteEscape } from "./check_mismatch_notes"
 import { UM_ATOM_SRC_HELD, undoSetNodeBool } from "./check_map_undo"
@@ -121,7 +122,9 @@ import {
   nodeAtomSrcTyIx,
   nodeBoxJoin,
   nodeBoxTyIx,
+  nodeBoxWrites,
   nodeBuiltAtDst,
+  nodeCtxFrom,
   nodeCtxTyIx,
   nodeCtxTyIxOf,
   nodeNumPair,
@@ -153,19 +156,32 @@ import {
   covarValueWriteState,
   covarWriteThrough,
 } from "./check_covar_write"
-import { cstrOwnerTop } from "./check_cstr_rows"
+import { cstrOwnerTop, noteAdoptCstr } from "./check_cstr_rows"
 import { curFnDeclIx, inferQuiet, tpEnvNames } from "./check_cursor"
+import {
+  HD_ELEM,
+  HD_FLD,
+  HD_ITER1,
+  HD_ITER2,
+  tyFnHoldsThenFace,
+} from "./check_hole_pins"
 import { wsNoteSlotAt } from "./check_width"
 import {
+  ADOPT_ARM,
+  ADOPT_HOLE,
+  ADOPT_LIT,
+  ADOPT_NULL_LEAVES,
+  ADOPT_NULL_RET,
+  ADOPT_REP,
+  adoptEnter,
+  adoptEnterAt,
+  adoptEvalOn,
+  adoptLeave,
+  adoptOwnTy,
+  adoptOwnTyHook,
   coerceRecordOpen,
-  elabCapAtomSrc,
-  elabCapBox,
-  elabCapBoxJoin,
-  elabCapCtx,
   elabCapLive,
-  elabCapNumPair,
   elabCapRep,
-  elabCapRepUnion,
   elabCapTy,
   elabFnFieldWidenedAny,
   elabFnIdOf,
@@ -214,8 +230,6 @@ import {
   irwTys,
   keyStepTag,
   listMutableTwin,
-  njApartRet,
-  njApartRetSet,
   njApartSet,
   njFnOpen,
   njFnTyParams,
@@ -413,6 +427,7 @@ import {
   TT_COVERED,
   TT_NONE,
   TT_PARTLY,
+  adoptDestOpen,
   annotResolve,
   assignable,
   bindGenWalk,
@@ -423,9 +438,9 @@ import {
   joinArmLit,
   joinArmTail,
   joinFloatLitTails,
-  joinRetTys,
   joinTys,
-  keepListStorage,
+  retWitnessJoin,
+  retWitnessLit,
   sameVariantTy,
   substTyDeep,
   tErr,
@@ -434,6 +449,7 @@ import {
   tsToTy,
   tyReadViewMeet,
   tyReadViewOf,
+  tySubstOpen,
   tyTestIsMember,
   tyTestMemberFit,
   tyTestMembers,
@@ -566,7 +582,6 @@ import { placeElemTy, tpBoundOfName } from "./check_tp_bound"
 import {
   holeNameIsParamOf,
   joinByWant,
-  markTpJoinApart,
   sameDeclaredTyParam,
   tpIfJoinAt,
   tyIsDeferredJoin,
@@ -688,7 +703,6 @@ import {
   tyHasNullMember,
   tyHasTyVar,
   tyHoldsHole,
-  tyHoldsNumericPrim,
   tyIsListTy,
   tyLitSetMemberLexes,
   tysHaveTyVarIn,
@@ -711,6 +725,12 @@ export function nullReadHoleTy(ix: i32, ty: i32): i32 {
 export function constrainEmptyExpr(srcExpr: i32, srcTy: i32, dstTy: i32) {
   if !inferQuiet && srcExpr >= 0 && tyReachesEmptyHole(srcTy) {
     recordRepTyAdopt(srcExpr, dstTy)
+  }
+  if !inferQuiet
+    && srcExpr >= 0
+    && (tyReachesEmptyHole(srcTy) || tyHasHole(srcTy))
+    && adoptDestOpen(dstTy, cstrOwnerTop()) {
+    noteAdoptCstr(srcTy, dstTy, srcExpr)
   }
   if inferQuiet || srcExpr < 0 { return constrainEmpty(srcTy, dstTy) }
   const src = if tyReachesEmptyHole(dstTy) || nhOpen(dstTy) { nullReadHoleTy(srcExpr, srcTy) } else { srcTy }
@@ -1997,6 +2017,47 @@ export function objShapeAdapterlessAt(
   recordCopySafe(srcExpr, src, dst)
   if objShapeAdapterless(srcExpr, src, dst, 12, true) { return true }
   return listWidenWalk(srcExpr, src, dst, 12)
+}
+
+// The value leaves of join `x` (an `if`, `match` or block) whose own type is a list, a nullable
+// list or a union of lists: each leaf is delivered at the destination, so is judged there (E13.2).
+function listJoinLeaves(x: i32): i32[] {
+  const p = parenPeelIx(x)
+  if p < 0 || p >= P.nodes.length { return [] }
+  const n = nodeAt(p)
+  if !(n is IfStmt || n is MatchExpr || n is Block)
+    || !tyIsListJoin(nodeTyIxOf(p)) {
+    return []
+  }
+  const out: i32[] = []
+  for l in valueTailLeaves(p) {
+    if l != p { out.push(l) }
+  }
+  return out
+}
+
+// Whether `t` is a list, `null`, or a nullable or union whose members all are.
+function tyIsListJoin(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  const a = tyAt(t)
+  match a {
+    TyArray => {
+      return true
+    }
+    TyNullable => {
+      return tyIsListJoin(a.nInner)
+    }
+    TyUnion => {
+      for m in a.uMembers {
+        if m != TY_NULL && !tyIsListJoin(m) { return false }
+      }
+      return true
+    }
+    // no other type is a list or a join of lists
+    TyPrim | TyErr | TyObj | TyFunc | TyMap | TyVar | TyLit | TyNeg => {
+      return false
+    }
+  }
 }
 
 // The values deliveries handed on, and the type each is handed on as, whose `copySafe` is asked
@@ -8260,6 +8321,15 @@ function objShapeAdapterless(
 ): boolean {
   if src < 0 || dst < 0 || depth <= 0 { return false }
   if src == dst { return false }
+  const jl = listJoinLeaves(srcExpr)
+  if jl.length > 0 {
+    for l in jl {
+      if objShapeAdapterless(l, nodeTyIxOf(l), dst, depth - 1, direct) {
+        return true
+      }
+    }
+    return false
+  }
   const s = tyAt(src)
   const d = tyAt(dst)
   // Nullable pairs peel exactly as `assignableGo`'s nullable arm does, and in its order.
@@ -9601,29 +9671,24 @@ export function tpMemberFloorMsg(tvName: string, prop: string) {
 
 // Joins the return witness `g` into `inferObserved`; `lit` says it is a literal.
 export function inferRetJoin(g: i32, lit: boolean) {
-  // A witness holding no number (a `null`, a string) neither adapts nor keeps a join apart;
-  // a list that already exists keeps its own storage, so it is never neutral.
-  const neutral = !tyHoldsNumericPrim(g)
-    && !tyHasTyVar(g)
-    && (lit || !(tyAt(nonNullTy(g)) is TyArray))
-  if inferObserved < 0 {
-    inferObservedSet(g)
-    inferObservedLitSet(neutral || lit)
-    return 0
+  // A hole's `is` then-face is each instance's own member, so two returned function values that
+  // differ, one holding it, need a conversion the template cannot build: refused (D19016).
+  if (
+    inferObserved >= 0
+    && !tySame(inferObserved, g)
+    && (tyFnHoldsThenFace(inferObserved) || tyFnHoldsThenFace(g))
+    && curFnDeclIx >= 0
+  ) {
+    tErr(
+      "two function values this function returns differ, and one takes or returns a value an "
+        + "`is` test narrowed in an un-annotated function, whose type each call decides, so no "
+        + "conversion between them can be built yet. Annotate the parameter the test reads",
+      curFnDeclIx,
+    )
   }
-  njApartRetSet(!inferObservedLit && !lit)
-  inferObservedSet(
-    keepListStorage(
-      inferObserved,
-      !inferObservedLit,
-      g,
-      !lit,
-      joinRetTys(inferObserved, g),
-    ),
-  )
-  if njApartRet { inferObservedSet(markTpJoinApart(inferObserved)) }
-  njApartRetSet(false)
-  if !neutral { inferObservedLitSet(inferObservedLit && lit) }
+  const j = retWitnessJoin(inferObserved, inferObservedLit, g, lit)
+  inferObservedLitSet(retWitnessLit(inferObserved, inferObservedLit, g, lit))
+  inferObservedSet(j)
   return 0
 }
 
@@ -10356,7 +10421,14 @@ function adoptFnChoiceArmsAt(nx: i32, dstTy: i32) {
 // Delivers the fresh literal `x` to `dstTy`, stamping it with that type where `litAtDstStorage`
 // holds: every typed delivery of a literal, a join arm included, stamps through here.
 export function adoptLitAt(x: i32, dstTy: i32) {
+  return adoptLitAtNode(x, dstTy, -1)
+}
+
+// `adoptLitAt` where `dstTy` is node `dn`'s own type.
+export function adoptLitAtNode(x: i32, dstTy: i32, dn: i32) {
+  adoptEnterAt(x, dstTy, dn, ADOPT_LIT, repTemplateMuted)
   if litAtDstStorage(x, dstTy) { recordRepTyAdopt(x, dstTy) }
+  adoptLeave()
   return 0
 }
 
@@ -10401,9 +10473,16 @@ function recCallBuildsFreshRecord(p: i32): boolean {
   return rets.length > 0
 }
 
-// `adoptArmAt` for an `if` or `match` arm, where a call stored as the join is queued as an
-// own-storage delivery too (D15653).
-export function adoptJoinArmAt(x: i32, dstTy: i32) {
+// `adoptArmAt` for an arm of `if` or `match` `j` of type `dstTy`, where a call stored as the join is
+// queued as an own-storage delivery too (D15653).
+export function adoptJoinArmAt(x: i32, dstTy: i32, j: i32) {
+  adoptEnterAt(x, dstTy, j, ADOPT_ARM, repTemplateMuted)
+  adoptJoinArmIn(x, dstTy)
+  adoptLeave()
+  return 0
+}
+
+function adoptJoinArmIn(x: i32, dstTy: i32) {
   adoptArmAt(x, dstTy)
   if x < 0 || x >= P.nodes.length { return 0 }
   const leaves: i32[] = []
@@ -10459,7 +10538,7 @@ export function litAtDstStorage(x: i32, dstTy: i32): boolean {
   if dstTy < 0 || x < 0 || !repStampableLit(x) || holeOutsideFn(dstTy) {
     return false
   }
-  const own = nodeTyIxOf(parenPeelIx(x))
+  const own = adoptOwnTy(parenPeelIx(x))
   if own == dstTy { return false }
   if structNameOfTy(dstTy) == "" && genAppRowOf(dstTy) < 0 && tyEq(own, dstTy) {
     return false
@@ -10578,6 +10657,13 @@ function elemDeliversNullLit(x: i32): boolean {
 // elements, with the type it is consumed at: the join's type `ty`, or a list's element type. A
 // leaf a delivery already stamped keeps that stamp, which names its destination.
 export function stampNullLeaves(x: i32, ty: i32) {
+  adoptEnter(x, ty, ADOPT_NULL_LEAVES, repTemplateMuted)
+  const r = stampNullLeavesIn(x, ty)
+  adoptLeave()
+  return r
+}
+
+function stampNullLeavesIn(x: i32, ty: i32) {
   if x < 0 || ty < 0 || !stampsStand() { return 0 }
   const n = nodeAt(x)
   if n is ArrayLit {
@@ -10601,9 +10687,14 @@ function stampNullJoinLeaves(x: i32, ty: i32, over: boolean) {
 // Stamps a bare `null` an inferred function returns as `v`, itself or among its join leaves, with
 // the function's return type `ret`. A return is a delivery, so it replaces a join's stamp.
 export function stampNullReturn(v: i32, ret: i32) {
-  if v < 0 || ret < 0 || !stampsStand() || !tyAdmitsNull(ret) { return 0 }
-  stampNullAt(parenPeelIx(v), ret, true)
-  return stampNullJoinLeaves(v, ret, true)
+  if v < 0 || ret < 0 || !stampsStand() { return 0 }
+  adoptEnter(v, ret, ADOPT_NULL_RET, repTemplateMuted)
+  if tyAdmitsNull(ret) {
+    stampNullAt(parenPeelIx(v), ret, true)
+    stampNullJoinLeaves(v, ret, true)
+  }
+  adoptLeave()
+  return 0
 }
 
 // Whether a `null` delivered at type `ty` is a null of its own rather than the bottom ref: the
@@ -10665,6 +10756,20 @@ export function recordCtxTy(ix: i32, t: i32): i32 {
   return recordLeafCtxTy(ix, t)
 }
 
+// Records the destination of `ix`, stored into a map slot `slot` (its key where `ofKey`, else its
+// value): where the receiver is hole `hole` (-1 for none), the slot as each pin closes it.
+export function recordMapSlotCtxTy(
+  ix: i32,
+  hole: i32,
+  ofKey: boolean,
+  slot: i32,
+): i32 {
+  if ix < 0 || litPinN.length > 0 || !stampsStand() { return 0 }
+  const kind = if ofKey { HD_ITER1 } else { HD_ITER2 }
+  const d = if hole >= 0 { mkDerivedHole(kind, "", -1, -1, hole) } else { -1 }
+  return recordCtxTy(ix, if d >= 0 { d } else { slot })
+}
+
 // Marks node `ix`, and each value leaf a paren, `if`, block or `match` delivers through it, as
 // the value of field `name` of `owner`, an object literal or a member target.
 export function markFieldValue(ix: i32, owner: i32, name: string): i32 {
@@ -10710,28 +10815,76 @@ export function recordLeafCtxTy(ix: i32, t: i32): i32 {
   return 1
 }
 
-// Records `t` as the destination type node `ix` is delivered at: the instance's where an
-// elaboration re-checks it, else the program's.
+// Records `t` as the destination type node `ix` is delivered at, at the template; an instance
+// reads it as a term (inst). A re-check keeps its own only for `numPairStamp`.
 function ctxTyStamp(ix: i32, t: i32): i32 {
   // The nodes a `?.` read's rewrite puts in its place are delivered where the read is.
   for op in optReadParts[ix] ?? [] { ctxTyStampOne(op, t) }
-  return ctxTyStampOne(ix, t)
+  const r = ctxTyStampOne(ix, t)
+  if !elabCapLive() && tyIsHole(t) { litLeavesCtxAtHole(ix, t) }
+  return r
+}
+
+// Records the record or list literal `ix` delivered at hole `h` as adopted there, and each field
+// value and element at the hole's field (`HD_FLD`) or element (`HD_ELEM`) derivation, so an
+// instance builds the literal and boxes its leaves at the one closed term; a nested literal
+// descends in turn.
+function litLeavesCtxAtHole(ix: i32, h: i32) {
+  const n = nodeAt(ix)
+  // An empty list is the hole's to type (`constrainEmptyExpr`), not an adoption.
+  if n is ObjLit || n is ArrayLit && n.arrElems.length > 0 {
+    adoptEnter(ix, h, ADOPT_HOLE, repTemplateMuted)
+    adoptLeave()
+  } else if (n is IfStmt || n is Block || n is MatchExpr) && joinEndsInLit(ix) {
+    // A join of literals is built where its arms are, as at a closed destination: the instance's
+    // evaluation decides it, so the template's stamp is the open hole.
+    adoptEnter(ix, h, ADOPT_HOLE, repTemplateMuted)
+    repStamp(ix, h)
+    adoptLeave()
+  }
+  if n is ObjLit {
+    for fi in n.objFields {
+      const f = nodeAt(fi)
+      if f is FieldInit {
+        recordCtxTy(f.fiValue, mkDerivedHole(HD_FLD, f.fiName, -1, -1, h))
+      }
+    }
+  } else if n is ArrayLit && n.arrElems.length > 0 {
+    const e = mkDerivedHole(HD_ELEM, "", -1, -1, h)
+    for el in n.arrElems {
+      if !(nodeAt(el) is Spread) { recordCtxTy(el, e) }
+    }
+  }
+  return 0
+}
+
+// Whether a value leaf of join `ix` is a record or non-empty list literal.
+function joinEndsInLit(ix: i32): boolean {
+  for l in valueTailLeaves(ix) {
+    const n = nodeAt(l)
+    if n is ObjLit || n is ArrayLit && n.arrElems.length > 0 { return true }
+  }
+  return false
 }
 
 // `ctxTyStamp` for node `ix` alone.
 function ctxTyStampOne(ix: i32, t: i32): i32 {
   const isBox = tyIsUnionDst(t)
-  if isBox { boxExitsStamp(ix, t) }
+  const live = elabCapLive()
+  // At the template a destination open under substitution is a box an instance may make.
+  const openBox = !isBox && !live && boxTyOpen(t)
+  if isBox || openBox { boxExitsStamp(ix, t) }
   atomSrcStamp(ix)
   numPairStamp(ix, t)
-  if elabCapLive() {
-    elabCapCtx[ix] = t
-    if isBox { boxTyStampOne(ix, t) }
-    return 1
-  }
+  if live { return 1 }
   while nodeCtxTyIx.length <= ix { nodeCtxTyIx.push(-1) }
   nodeCtxTyIx[ix] = t
-  if isBox { boxTyStamp(ix, t) }
+  if boxWriteSrc >= 0 && (openBox || isBox && boxTyOpen(t)) {
+    nodeCtxFrom[ix] = boxWriteSrc
+  } else if nodeCtxFrom.length > 0 && nodeCtxFrom.has(ix) {
+    nodeCtxFrom.delete(ix)
+  }
+  if isBox || openBox { boxTyStamp(ix, t) }
   return 1
 }
 
@@ -10763,13 +10916,11 @@ export function atomHitStamp(ix: i32, t: i32): i32 {
   return 1
 }
 
-// `atomSrcStamp` at the given type `src`, for a node the checker mints but never types.
+// `atomSrcStamp` at the given type `src`, for a node the checker mints but never types. An
+// instance's re-check records nothing: the program's record is every instance's.
 export function atomSrcStampAs(ix: i32, src: i32): i32 {
   if !tyIsAtomSet(src) { return 0 }
-  if elabCapLive() {
-    elabCapAtomSrc[ix] = src
-    return 1
-  }
+  if elabCapLive() { return 1 }
   sparseSet(nodeAtomSrcTyIx, ix, src)
   return 1
 }
@@ -10806,37 +10957,28 @@ function numKindOfTy(t: i32): i32 {
   return 0
 }
 
-// Records the numeric pair node `ix` is delivered at, where destination `t` is a wide number
-// (`i64`, `f64`, `f32`): `src * 8 + dst` of their `numKindOfTy`. Only a converting pair is stored;
-// an identity pair is the ctx record's, so it is stored only over a pair that record cannot rebuild.
-// Runs before the ctx write, so the ctx it reads is the previous stamp's. The final check's write stands.
+// Records at the template the numeric pair node `ix` is delivered at, where `t` is a wide number:
+// `src * 8 + dst` of their `numKindOfTy`. Only a converting pair is stored, an identity pair only
+// over one the ctx record cannot rebuild. Runs before the ctx write, so the ctx it reads is the
+// previous stamp's; the final check's write stands. An instance's pair is the site's widening.
 function numPairStamp(ix: i32, t: i32): i32 {
-  const live = elabCapLive()
-  const has = if live { elabCapNumPair.has(ix) } else { nodeNumPair.has(ix) }
+  if elabCapLive() { return 0 }
+  const has = nodeNumPair.has(ix)
   const dk = numKindOfTy(t)
   if dk < 3 || dk > 5 {
     // A number boxed into a union is boxed at the arm that holds it (`numUnionPairOf`).
-    const uk = numUnionPairOf(
-      if live { elabCapTy[ix] ?? nodeTyIxOf(ix) } else { nodeTyIxOf(ix) },
-      t,
-    )
+    const uk = numUnionPairOf(nodeTyIxOf(ix), t)
     if uk > 0 { return numCodeStamp(ix, uk) }
     // A later non-wide stamp would hide an identity pair the previous wide ctx implied.
     if has { return 0 }
-    const prev = if live { elabCapCtx[ix] ?? -1 } else { nodeCtxTyIxOf(ix) }
-    const pk = numKindOfTy(prev)
+    const pk = numKindOfTy(nodeCtxTyIxOf(ix))
     if pk < 3 || pk > 5 { return 0 }
-    if live { elabCapNumPair[ix] = pk * 9 } else { nodeNumPair[ix] = pk * 9 }
+    nodeNumPair[ix] = pk * 9
     return 1
   }
-  const src = if live { elabCapTy[ix] ?? nodeTyIxOf(ix) } else { nodeTyIxOf(ix) }
-  const sk = numKindOfTy(src)
+  const sk = numKindOfTy(nodeTyIxOf(ix))
   if sk == dk && !has { return 1 }
-  if live {
-    elabCapNumPair[ix] = sk * 8 + dk
-  } else {
-    nodeNumPair[ix] = sk * 8 + dk
-  }
+  nodeNumPair[ix] = sk * 8 + dk
   return 1
 }
 
@@ -10910,7 +11052,7 @@ export function binOperandsStamp(n: BinExpr): i32 {
 // Records node `ix`'s identity numeric pair at its own type, where that is a wide number and the
 // node holds no pair yet. Returns 1 where recorded.
 function numOwnStamp(ix: i32): i32 {
-  const has = if elabCapLive() { elabCapNumPair.has(ix) } else { nodeNumPair.has(ix) }
+  const has = nodeNumPair.has(ix)
   const k = numKindOfTy(numOperandTyOrRow(ix))
   if has || k < 3 || k > 5 { return 0 }
   return numCodeStamp(ix, k * 9)
@@ -11017,7 +11159,7 @@ function numUnionPairOf(src: i32, t: i32): i32 {
 export function numBoxedStamp(ix: i32, hit: i32, t: i32): i32 {
   if ix < 0 || (inferQuiet && !elabCapLive()) { return 0 }
   if !tyIsUnionDst(t) {
-    const has = if elabCapLive() { elabCapNumPair.has(ix) } else { nodeNumPair.has(ix) }
+    const has = nodeNumPair.has(ix)
     if has { return 0 }
     return numDeliverStamp(ix, numScalarTyOf(hit), t)
   }
@@ -11043,10 +11185,7 @@ export function numDeliverStamp(ix: i32, src: i32, dst: i32): i32 {
 
 // Stores numeric pair `code` for node `ix`: the instance's where an elaboration re-checks it.
 function numCodeStamp(ix: i32, code: i32): i32 {
-  if elabCapLive() {
-    elabCapNumPair[ix] = code
-    return 1
-  }
+  if elabCapLive() { return 0 }
   nodeNumPair[ix] = code
   return 1
 }
@@ -11061,11 +11200,10 @@ function tyIsAtomSet(t: i32): boolean {
 
 // Records union `t` as the box destination of node `ix` and each value leaf it delivers through,
 // where stamps stand, without a contextual type: a `??` operand joins its result, it is not
-// delivered to it. Not a union, nothing.
+// delivered to it. A type that is no union is only a write open under substitution (`boxTyOpen`).
 export function recordBoxTy(ix: i32, t: i32): i32 {
-  if ix < 0 || !tyIsUnionDst(t) || litPinN.length > 0 || !stampsStand() {
-    return 0
-  }
+  if ix < 0 || litPinN.length > 0 || !stampsStand() { return 0 }
+  if !tyIsUnionDst(t) && (elabCapLive() || !boxTyOpen(t)) { return 0 }
   const spine: i32[] = []
   const leaves: i32[] = []
   valueTailSplit(ix, spine, leaves)
@@ -11078,18 +11216,54 @@ export function recordBoxTy(ix: i32, t: i32): i32 {
 // Whether the box writes now are a `??` join's (`recordJoinBoxTy`).
 let boxJoinWrite = false
 
+// The join node whose own type the ctx and box writes now are (a value `if` or `match`, a `??`, a
+// valued loop), or -1 where they are a declared or derived type.
+let boxWriteSrc = -1
+
+// Forgets the join a write in progress names, before every compile (`checkStateReset`).
+export function checkFitRulesStateReset() {
+  boxWriteSrc = -1
+  return 0
+}
+
+// `recordBoxTy` of `ix` at `t`, the type of join `src`; 1 where recorded.
+export function recordBoxTyOf(ix: i32, t: i32, src: i32): i32 {
+  const was = boxWriteSrc
+  boxWriteSrc = src
+  const r = recordBoxTy(ix, t)
+  boxWriteSrc = was
+  return r
+}
+
+// `recordCtxTy` of `ix` at `t`, the type of join `src` (-1 for none); 1 where recorded.
+export function recordCtxTyOf(ix: i32, t: i32, src: i32): i32 {
+  const was = boxWriteSrc
+  boxWriteSrc = src
+  const r = recordCtxTy(ix, t)
+  boxWriteSrc = was
+  return r
+}
+
+// `recordLeafCtxTy` of join `ix` at its own type `t`.
+export function recordJoinLeafCtxTy(ix: i32, t: i32): i32 {
+  const was = boxWriteSrc
+  boxWriteSrc = ix
+  const r = recordLeafCtxTy(ix, t)
+  boxWriteSrc = was
+  return r
+}
+
 // `recordBoxTy` for the left operand `ix` of a `??` joining at `t`: the join is not the operand's
 // delivery, so a node that already holds a delivery's record keeps it.
-export function recordJoinBoxTy(ix: i32, t: i32): i32 {
+export function recordJoinBoxTy(ix: i32, t: i32, src: i32): i32 {
   boxJoinWrite = true
-  const r = recordBoxTy(ix, t)
+  const r = recordBoxTyOf(ix, t, src)
   boxJoinWrite = false
   return r
 }
 
-// Records union `t` as the box destination of node `ix`, the instance's where an elaboration
-// re-checks it, else the program's: and of the left operand a `??` folds to (`coalFoldsToLeft`),
-// which is delivered where the `??` is.
+// Records union `t` as the box destination of node `ix` at the template, and of the left operand a
+// `??` folds to (`coalFoldsToLeft`), which is delivered where the `??` is.
 function boxTyStamp(ix: i32, t: i32): i32 {
   for op in optReadParts[ix] ?? [] { boxTyStampOne(op, t) }
   const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
@@ -11097,20 +11271,15 @@ function boxTyStamp(ix: i32, t: i32): i32 {
   return boxTyStampOne(ix, t)
 }
 
-// `boxTyStamp` for node `ix` alone. The record is the final check's write, except that a write
-// with no emit name, one naming an open type parameter over a closed union, or a join's over a
-// delivery's record, keeps the record.
+// `boxTyStamp` for node `ix` alone, at the template: an instance folds its writes (inst). The
+// record is the final check's write, except that a write with no emit name, one naming an open
+// type parameter over a closed union, or a join's over a delivery's record, keeps the record.
 function boxTyStampOne(ix: i32, t: i32): i32 {
-  if elabCapLive() {
-    const cold = elabCapBox[ix] ?? -1
-    if boxJoinWrite && cold >= 0 && !(elabCapBoxJoin[ix] ?? false) { return 1 }
-    if boxTyKeeps(cold, t) { return 1 }
-    elabCapBox[ix] = t
-    elabCapBoxJoin[ix] = boxJoinWrite
-    return 1
-  }
+  if elabCapLive() { return 1 }
   while nodeBoxTyIx.length <= ix { nodeBoxTyIx.push(-1) }
   const old = nodeBoxTyIx[ix]
+  boxWriteNote(ix, t, old)
+  if !tyIsUnionDst(t) { return 1 }
   if boxJoinWrite && old >= 0 && !(nodeBoxJoin[ix] ?? false) { return 1 }
   if boxTyKeeps(old, t) { return 1 }
   nodeBoxTyIx[ix] = t
@@ -11118,8 +11287,40 @@ function boxTyStampOne(ix: i32, t: i32): i32 {
   return 1
 }
 
+// Appends the template's box write `t` to node `ix`'s term, from its first write open under
+// substitution (seeded with the standing record `old`): the join node whose type it is where that
+// is open (encoded `-2 - node`), else `t`; a closed type is every instance's.
+function boxWriteNote(ix: i32, t: i32, old: i32): i32 {
+  const had = if nodeBoxWrites.length > 0 { nodeBoxWrites.get(ix) ?? null } else { null }
+  let ws: i32[] = []
+  if had != null {
+    ws = had
+  } else {
+    if !boxTyOpen(t) { return 0 }
+    if old >= 0 {
+      ws.push(old)
+      ws.push(if nodeBoxJoin[ix] ?? false { 1 } else { 0 })
+    }
+  }
+  ws.push(
+    if boxWriteSrc >= 0 && boxTyOpen(t) { 0 - boxWriteSrc - 2 } else { t },
+  )
+  ws.push(if boxJoinWrite { 1 } else { 0 })
+  nodeBoxWrites[ix] = ws
+  return 1
+}
+
+// Whether box write `t` may close differently at an instance: it holds a variable, an allocation
+// entry or a hole a key binds.
+function boxTyOpen(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  const d = tyAt(t)
+  if d is TyPrim || d is TyLit { return false }
+  return tySubstOpen(t) || tyHasHole(t)
+}
+
 // Whether the standing box record `old` survives a write of `t` (`boxTyStampOne`).
-function boxTyKeeps(old: i32, t: i32): boolean {
+export function boxTyKeeps(old: i32, t: i32): boolean {
   if old < 0 || old == t { return false }
   return boxTyNamesNothing(t) || (tyHasTyVar(t) && !tyHasTyVar(old))
 }
@@ -11189,7 +11390,7 @@ function numBoxStamp(ix: i32, t: i32): i32 {
 }
 
 // Whether `t` is a union or a nullable type: a destination a value may be boxed into.
-function tyIsUnionDst(t: i32): boolean {
+export function tyIsUnionDst(t: i32): boolean {
   if t < 0 || t >= T.tys.length { return false }
   const d = tyAt(t)
   return d is TyUnion || d is TyNullable
@@ -11204,11 +11405,11 @@ export function repTemplateMute(on: boolean): i32 {
   return 1
 }
 
-// Records `t` as the type node `ix` is built at, in the elaboration in progress when one is
-// re-checking an instance; 1.
+// Records `t` as the type node `ix` is built at: in an instance's evaluation of its adoption
+// terms, that evaluation's record; nothing in an instance's re-check; else the column. 1.
 function repStamp(ix: i32, t: i32): i32 {
   if elabCapLive() {
-    elabCapRep[ix] = t
+    if adoptEvalOn { elabCapRep[ix] = t }
     return 1
   }
   if repTemplateMuted { return 1 }
@@ -11226,7 +11427,7 @@ function builtTyStamp(ix: i32, t: i32): i32 {
     return repStamp(ix, t)
   }
   if elabCapLive() {
-    elabCapRep[ix] = t
+    if adoptEvalOn { elabCapRep[ix] = t }
     elabCapTy[ix] = t
     return 1
   }
@@ -11261,13 +11462,10 @@ export function repStampHeldRead(x: i32, t: i32): i32 {
   return builtTyStamp(x, t)
 }
 
-// Records union `u` as the one literal `ix` is adopted into an arm of, beside its rep stamp; 1.
+// Records union `u` as the one literal `ix` is adopted into an arm of, beside its rep stamp, as
+// `repStamp` records the stamp; 1.
 function repStampUnion(ix: i32, u: i32): i32 {
-  if elabCapLive() {
-    elabCapRepUnion[ix] = u
-    return 1
-  }
-  if repTemplateMuted { return 1 }
+  if elabCapLive() || repTemplateMuted { return 1 }
   nodeRepUnionIx[ix] = u
   return 1
 }
@@ -11393,6 +11591,8 @@ export function listLitExactArm(u: i32, ix: i32): i32 {
 
 // The type node `ix` has: the instance's where an elaboration re-checks it, else the program's.
 function liveNodeTyOf(ix: i32): i32 {
+  const h = adoptOwnTyHook(ix)
+  if h >= 0 { return h }
   if elabCapLive() { return elabCapTy[ix] ?? nodeTyIxOf(ix) }
   return nodeTyIxOf(ix)
 }
@@ -11542,6 +11742,14 @@ function valueListArmOf(vt: i32, u: i32): i32 {
 // pin's re-check stamp nothing: their types do not stand, and a pin's literal is a generic body's
 // node.
 export function recordRepTyAdopt(srcExpr: i32, dstTy: i32) {
+  adoptEnter(srcExpr, dstTy, ADOPT_REP, repTemplateMuted)
+  const r = adoptWalk(srcExpr, dstTy)
+  adoptLeave()
+  return r
+}
+
+// `recordRepTyAdopt`'s rule, by the source's node kind.
+function adoptWalk(srcExpr: i32, dstTy: i32) {
   if srcExpr < 0 || dstTy < 0 || litPinN.length > 0 { return 0 }
   if !stampsStand() { return 0 }
   ctxTyStamp(srcExpr, dstTy)
@@ -11593,7 +11801,7 @@ export function recordRepTyAdopt(srcExpr: i32, dstTy: i32) {
         // names correspond — arms may share every field name and differ in a field's type.
         TyUnion => {
           // The union is recorded before the arm is stamped, so a nested union's own record wins.
-          const am = objLitUnionArm(e, nodeTyIxOf(srcExpr), d.uMembers)
+          const am = objLitUnionArm(e, adoptOwnTy(srcExpr), d.uMembers)
           if am >= 0 {
             repStampUnion(srcExpr, dtix)
             return recordRepTyAdopt(srcExpr, am)
@@ -11641,22 +11849,31 @@ export function recordRepTyAdopt(srcExpr: i32, dstTy: i32) {
       return 0
     }
     // A value `if`, `match` or block delivers each arm's value to the same destination, and one
-    // whose arms took a record destination is built as that record too, not as their join (D15020).
+    // whose arms took a record or list destination is built as it too, not as their join (D15020).
     IfStmt | Block | MatchExpr => {
       // At a number its literal tails take the join's rule: all adopt, or none (D16374).
       if d is TyPrim {
-        numLitAdoptDeep(srcExpr, dtix)
+        if !adoptEvalOn { numLitAdoptDeep(srcExpr, dtix) }
         return 0
       }
       // At a union the whole value is built as the one list arm its join fits, so an arm the
       // join has not yet settled is built there too, not at the union's first list member.
-      const va = if d is TyUnion { valueListArmOf(nodeTyIxOf(srcExpr), dtix) } else { -1 }
+      const va = if d is TyUnion { valueListArmOf(adoptOwnTy(srcExpr), dtix) } else { -1 }
       const at = if va >= 0 { va } else { dtix }
       let any = 0
       for l in valueTailLeaves(srcExpr) {
         if l != srcExpr { any = any | recordRepTyAdopt(l, at) }
       }
+      // A list join is stamped at the destination as delivered, whose `null` an arm may yield.
       if any != 0 && d is TyObj { repStamp(srcExpr, dtix) }
+      if any != 0 && d is TyArray {
+        // Each join on the spine yields the same value, so each is built there too.
+        const spine: i32[] = []
+        const leaves: i32[] = []
+        valueTailSplit(srcExpr, spine, leaves)
+        for j in spine { repStamp(j, dstTy) }
+        repStamp(srcExpr, dstTy)
+      }
       return any
     }
     // A call handing a literal back delivers it into a union destination; a fresh `Map()` or
@@ -11678,13 +11895,17 @@ export function recordRepTyAdopt(srcExpr: i32, dstTy: i32) {
     }
     // A number literal takes the numeric width it is built at there.
     NumLit | Unary => {
-      numLitAdoptDst(srcExpr, dtix)
+      if !adoptEvalOn { numLitAdoptDst(srcExpr, dtix) }
       return 0
     }
     // A `??` delivers its value from either operand, so each is built at the destination,
     // unless its number union is no member of it: the union is built, then converted.
     BinExpr => {
-      if e.binOp != "??" || !coalUnionHolds(nodeTyOf(srcExpr), dtix) {
+      if e.binOp != "??"
+        || !coalUnionHolds(
+          if adoptOwnTyHook(srcExpr) >= 0 { adoptOwnTyHook(srcExpr) } else { nodeTyOf(srcExpr) },
+          dtix,
+        ) {
         return 0
       }
       const l = recordRepTyAdopt(e.binLeft, dtix)
@@ -12030,6 +12251,16 @@ export function litPrimMeetTy(obj: i32, chk: i32): i32 {
   if keep.length == 0 { return -1 }
   if keep.length == 1 { return keep[0] }
   return mkUnionTy(keep)
+}
+
+// The meet `is` test against `chkTy` tests over operand type `objTy`, -1 for none: a literal set
+// that only overlaps the operand tests as the overlap (D2205), a base scalar the literal members
+// it is the base of (D3522), else the member or members `chkTy` contains.
+export function isTestMeetOf(objTy: i32, chkTy: i32, variant: string): i32 {
+  let meet = litSetMeetTy(objTy, chkTy)
+  if meet == -1 && variant != "null" { meet = litBaseMeetTy(objTy, chkTy) }
+  if meet == -1 { meet = litPrimMeetTy(objTy, chkTy) }
+  return if meet == -1 { tyTestMeet(objTy, chkTy) } else { meet }
 }
 
 // What a test of `chk` over `obj` tests: for a record, where every member is in or out of `chk`'s

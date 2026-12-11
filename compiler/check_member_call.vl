@@ -26,7 +26,12 @@ import { parenPeelIx } from "./check_places"
 // function, or a free function reached by UFCS, with overload and hole-typed callees.
 
 import { rowSlotBound } from "./check_row_param"
-import { openKeyReadNote, openReadNote } from "./check_side_rows"
+import {
+  openKeyReadNote,
+  openReadNote,
+  slotMapLam,
+  slotMapRecv,
+} from "./check_side_rows"
 import { nodeTyIxOf, nodeTySetGrow } from "./check_node_tys"
 import { cwFnValueDeclOf } from "./check_write_scan"
 import { recFnValueLeaves } from "./check_type_shape"
@@ -86,6 +91,7 @@ import {
   SS_UFCS,
   assignableExpr,
   bmArgPred,
+  callResultTyAt,
   declOwnTyParams,
   dstBindLitTyParams,
   dstBindOpenFnTyParams,
@@ -156,6 +162,7 @@ import {
   dstRetypeLitArgs,
   holeCastPinCheck,
   holeDemandOk,
+  holeMapDemandPinned,
   memberRungAt,
   methodDidYouMean,
   noteUfcsNotMethod,
@@ -192,6 +199,7 @@ import {
   numSlotStamp,
   rcwPend,
   recordCtxTy,
+  recordMapSlotCtxTy,
 } from "./check_fit_rules"
 import { lambdaLastOrder } from "./check_generic_args"
 import { homeModuleOf } from "./check_getter_effects"
@@ -586,8 +594,8 @@ function ufcsCheckArgs(
     const expected = substTyDeep(params[i + 1], bNames, bTys)
     const pHole = tyAt(params[i + 1])
     if pHole is TyVar {
-      // Asked for its map demand's key and value pins; a misfit is refused at the body's read.
-      holeDemandOk(pHole.tvName, args[i], at)
+      // Only its map demand's key and value pins: the shape is judged by the instance's body.
+      holeMapDemandPinned(pHole.tvName, args[i], at)
       // The `as` cast the body parked on this hole, re-asked under the argument. D1342.
       holeCastPinCheck(pHole.tvName, at, declParamNameAt(uDecl, i))
     }
@@ -742,6 +750,8 @@ function ufcsCallTy(plainName: string, recvTy: i32, n: Call, ix: i32) {
       elabCallDeclNote(ix, callee.top)
       if elabCapLive() { elabCallNote(ix, bNames, bTys) }
     }
+    const alN: string[] = []
+    const alT: i32[] = []
     if !inferQuiet {
       if bNames.length > 0 {
         ufcsRevalidatePins(
@@ -753,10 +763,14 @@ function ufcsCallTy(plainName: string, recvTy: i32, n: Call, ix: i32) {
           args,
           bNames,
           bTys,
+          alN,
+          alT,
         )
       }
     }
-    if bNames.length > 0 { retTy = substTyDeep(retTy, bNames, bTys) }
+    if bNames.length > 0 {
+      retTy = callResultTyAt(retTy, bNames, bTys, alN, alT)
+    }
     return heldListRetTy(ix, retTy)
   }
   return -1
@@ -999,6 +1013,8 @@ function ufcsRevalidatePins(
   args: i32[],
   bNames: string[],
   bTys: i32[],
+  alN: string[],
+  alT: i32[],
 ) {
   const sNames: string[] = []
   const sTys: i32[] = []
@@ -1037,7 +1053,7 @@ function ufcsRevalidatePins(
   // The receiver classification of `.length` / `x[i]` (D651) and a `self`-method's receiver
   // (D1005), at the UFCS half too.
   ifaceSolveAt(at, SS_MEM, SS_UFCS)
-  instAllocSolvedNote(top, ix)
+  instAllocSolvedNote(top, ix, alN, alT)
 }
 
 // `recv.get(k)`, `.has(k)`, `.keys()` or `.values()` over a union of maps whose keys agree,
@@ -1149,25 +1165,23 @@ export function checkMemberCallNode(
   if rt is TyMap && prop == "keys" { pinIterKey(recvTy) }
   if rt is TyArray { return memberCallArrayTy(n, ix, recvIx, prop, recvTy, rt) }
   if rt is TyMap {
-    const mr = memberCallMapTy(n, ix, recvIx, prop, recvTy, rt)
-    // The call rides the derivation, so each pin reads `get` by the member-call order: a list's
-    // element or null, a map's value or null, a union of maps' values or null.
-    if mapReadHole >= 0 && prop == "get" && tyValOpen(rt) {
-      const getFld = mkDerivedHole(HD_FLD, "get", -1, -1, mapReadHole)
-      return mkDerivedHole(HD_RET, "", -1, ix, getFld)
-    }
-    // A hole's keys or values no write typed are what a loop over the hole binds at its pin, as
-    // `for k, v in h` does (D16565): a set's values are its keys.
+    const mr = memberCallMapTy(n, ix, recvIx, prop, recvTy, rt, mapReadHole)
+    // A hole's keys or values are what a loop over the hole binds at its pin, as `for k, v in h`
+    // does (D16565): a set's values are its keys.
     if (
       mapReadHole >= 0
       && n.callArgs.length == 0
       && (prop == "keys" || prop == "values")
     ) {
       const ofKey = prop == "keys" || rt.mSet == 1
-      if (ofKey && tyKeyOpen(rt)) || (!ofKey && tyValOpen(rt)) {
-        const k = if ofKey { HD_ITER1 } else { HD_ITER2 }
-        return mkArrayTy(mkDerivedHole(k, "", -1, -1, mapReadHole))
-      }
+      const k = if ofKey { HD_ITER1 } else { HD_ITER2 }
+      return mkArrayTy(mkDerivedHole(k, "", -1, -1, mapReadHole))
+    }
+    // Any other method rides its derivation: each pin answers it by the member-call order, a
+    // map's built-in result or a record field's own.
+    if mapReadHole >= 0 {
+      const fld = mkDerivedHole(HD_FLD, prop, -1, -1, mapReadHole)
+      return mkDerivedHole(HD_RET, "", -1, ix, fld)
     }
     return mr
   }
@@ -1364,8 +1378,6 @@ function checkListPushArgs(
           ),
         )
         numSlotStamp(margs[mi], pat, tyElemOf(rt))
-        // The first value is delivered at the slot it pinned, as a later one is (D16360).
-        recordCtxTy(margs[mi], tyElemOf(rt))
       } else {
         cnhFill(tyElemOf(rt), nullReadHoleTy(margs[mi], pat))
         // A later push joins the first one's function sets (D15929).
@@ -1430,6 +1442,8 @@ function checkListPushArgs(
         }
       }
       cnhNullNote(margs[mi], tyElemOf(rt))
+      // Every value, the first one that pinned an open slot included, is delivered at the slot.
+      recordCtxTy(margs[mi], tyElemOf(rt))
     }
     mi = mi + 1
   }
@@ -1459,6 +1473,7 @@ function pushSpreadLitElems(
         mismatchErrAt(pm, ix, tyElemOf(rt))
       }
     }
+    recordCtxTy(el, tyElemOf(rt))
   }
   return true
 }
@@ -1524,6 +1539,15 @@ function scalarLitNode(x: i32): boolean {
 // `.map(fn)` / `.filter(pred)` over `rt`'s element: the callback's arity and parameter are
 // checked, and the answer is the list of its return or the receiver's list type for `filter`.
 // `TY_ERR` after a refusal of the argument count or a non-function callback.
+// Whether lambda `f` has a parameter with no annotation.
+function lamParamUnannotated(f: FuncDecl): boolean {
+  for p in f.fnParams {
+    const pn = nodeAt(p)
+    if pn is Param && pn.parType < 0 { return true }
+  }
+  return false
+}
+
 function memberCallMapFilterTy(
   n: Call,
   ix: i32,
@@ -1554,6 +1578,13 @@ function memberCallMapFilterTy(
   // An intrinsic named as the callback is a minted lambda; the element picks its width.
   if cbArg is Paren && el >= 0 { ivSeedWidth(cbArg.parInner, [el]) }
   if cbArg is FuncDecl {
+    if cbArg.fnName == ""
+      && !inferQuiet
+      && !elabCapLive()
+      && lamParamUnannotated(cbArg) {
+      slotMapRecv.push(recvTy)
+      slotMapLam.push(cargs[0])
+    }
     if cbArg.fnName == "" && el >= 0 { recordCbExpected(cargs[0], [el]) }
     if cbArg.fnName == "" { cbWantsValueMark(cargs[0]) }
     if !cbElemNarrowFor(recvIx, cargs[0]) { efLeaf[cargs[0]] = -1 }
@@ -1800,6 +1831,7 @@ function memberCallMapTy(
   prop: string,
   recvTy: i32,
   rt: TyMap,
+  hole: i32,
 ): i32 {
   const mp = prop
   const margs2 = n.callArgs
@@ -1832,7 +1864,6 @@ function memberCallMapTy(
       if tyKeyOpen(rt) {
         tyPinKey(rt, widenLitTy(k0))
         numSlotStamp(margs2[0], k0, tyKeyOf(rt))
-        recordCtxTy(margs2[0], tyKeyOf(rt))
         checkInferredMapKey(tyKeyOf(rt), rt.mSet, ix)
       } else if !bmArgOk(BM_SETKEY, "set", k0, tyKeyOf(rt), -1, margs2[0]) {
         const km = explainMemberArg(
@@ -1870,7 +1901,6 @@ function memberCallMapTy(
         )
         if tyValOf(rt) == v0 { recOwnPend(margs2[1], v0) }
         numSlotStamp(margs2[1], v0, tyValOf(rt))
-        recordCtxTy(margs2[1], tyValOf(rt))
         elabSlotRecLitGrow(margs2[1], tyValOf(rt))
       } else {
         cnhFill(tyValOf(rt), nullReadHoleTy(margs2[1], v0))
@@ -1927,6 +1957,8 @@ function memberCallMapTy(
         elabSlotRecLitGrow(margs2[1], tyValOf(rt))
       }
       cnhNullNote(margs2[1], tyValOf(rt))
+      recordMapSlotCtxTy(margs2[0], hole, true, tyKeyOf(rt))
+      recordMapSlotCtxTy(margs2[1], hole, false, tyValOf(rt))
     }
     return TY_VOID
   }
@@ -1971,7 +2003,6 @@ function memberCallMapTy(
       narPinWriteAt(recvTy, ix)
       if tyKeyOpen(rt) {
         tyPinKey(rt, widenLitTy(ka))
-        recordCtxTy(margs2[0], tyKeyOf(rt))
         checkInferredMapKey(tyKeyOf(rt), rt.mSet, ix)
       } else if !bmArgOk(BM_ADDKEY, "add", ka, tyKeyOf(rt), -1, margs2[0]) {
         const am = explainMemberArg(
@@ -1995,6 +2026,7 @@ function memberCallMapTy(
           mismatchErrAt(am, ix, tyKeyOf(rt))
         }
       }
+      recordMapSlotCtxTy(margs2[0], hole, true, tyKeyOf(rt))
     }
     return TY_VOID
   }

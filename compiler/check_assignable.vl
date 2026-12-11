@@ -1,3 +1,4 @@
+import { inferCycleOthers, inferCycleShared } from "./check_infer_groups"
 import { tplInstHomeOf } from "./check_overload"
 import {
   explainMemberArg,
@@ -14,6 +15,7 @@ import {
 
 import { sparseGet } from "./sparse_table"
 import {
+  BND_ADOPT,
   BND_ARG,
   BND_ARRDEF,
   BND_BIN,
@@ -34,11 +36,14 @@ import {
 import { rangeVarFits } from "./check_range_var"
 import { arrowNote } from "./check_arrow"
 import {
+  cwEnclosingFnOf,
   cwFnCalls,
   cwIxCoveredLen,
   cwIxCovers,
   cwIxParent,
   cwPeelValue,
+  ikGeneric,
+  ikResultAlloc,
 } from "./check_write_scan"
 import { recLitOnlyDeclOf } from "./check_rec_fresh"
 import { identTyOf } from "./check_nar_store"
@@ -135,6 +140,7 @@ import {
   IV_DECL,
   IV_FSB,
   callBindAdd,
+  callBindDrop,
   callBindNamesAt,
   callBindRowOf,
   callBindTyOf,
@@ -203,13 +209,15 @@ import {
 import { covarWriteThrough } from "./check_covar_write"
 import { cstrCandAny } from "./check_cstr_probe"
 import {
+  ADOPT_FIT,
+  ADOPT_REP,
   ELAB_MAKER_PER_TWIN,
+  adoptEnter,
+  adoptLeave,
   elabCallBindSet,
   elabCapKey,
   elabCapLive,
   elabCapOn,
-  elabDeadRestClose,
-  elabDeadRestOpen,
   elabEncl,
   elabFnLetMembers,
   elabFnSetOf,
@@ -255,7 +263,9 @@ import {
   cstrOwnerTop,
   cvNow,
   cvPick,
+  noteAdoptCstr,
   noteArgCstrAt,
+  noteArgCstrCellAt,
   noteBinCstrAt,
   noteBmCstr,
   noteLetCstr,
@@ -268,8 +278,10 @@ import {
   njFnStack,
   quietEnter,
   quietLeave,
+  tpEnvNames,
   tpEnvPush,
   tpEnvTyOfName,
+  tpEnvTys,
 } from "./check_cursor"
 import {
   ctnBindingDeclOf,
@@ -291,7 +303,6 @@ import {
   cnhPinTy,
   cstrSiteOfOtherCall,
   ctnRule,
-  holeFnDeliveryDemands,
   isRule,
   memRule,
   monoClobOpen,
@@ -358,7 +369,9 @@ import {
   hdBase,
   hdKindIs,
   hdRowOf,
+  holeArgOwnTy,
   holePinHeldSet,
+  tyFnHoldsThenFace,
 } from "./check_hole_pins"
 import { holeSetEarlyLamHas } from "./check_hole_rows"
 import { nodeLineOf } from "./check_capture_loss"
@@ -483,12 +496,17 @@ import {
 import { recDropAdopt } from "./check_rec_drop"
 import { noteRefListView } from "./check_ref_list_view"
 import {
+  adoptDestOpen,
+  allocEntryHeldRead,
   argCstrFits,
   assignable,
   assignableOrOpen,
   bindGenFnRetUnionArm,
   bindGenWalk,
   constrainEmpty,
+  constrainEmptyUnwatch,
+  constrainEmptyWatch,
+  declOwnsCstrFrame,
   fnValVoidCoerce,
   fvaHeldHoleFnDiffers,
   gnotDeadAtPin,
@@ -499,14 +517,22 @@ import {
   holeLetWritesDisagree,
   holeLetWritesDisagreeAtCall,
   holeSlotDeliveryJudge,
+  instAllocCopies,
   instAllocCopyNote,
+  instAllocIsCopy,
   instAllocNameNote,
   instAllocTablesReset,
+  instAllocTyAt,
+  instCopyName,
+  instCopySiteNote,
+  instDeliveryHeld,
+  instSlotPerKey,
   joinLitsFitAt,
   litLeafFitting,
   substTyDeep,
   tErr,
   tErrCoded,
+  tySubstOpen,
   widenLitTy,
 } from "./check_relate_core"
 import { recordListWidenRetag } from "./check_retag_rows"
@@ -613,9 +639,12 @@ import {
   tyElemOpen,
   tyEq,
   tyFreshBegin,
+  tyFreshEnd,
   tyHasHole,
   tyHasInferHole,
   tyHasNullHole,
+  tyHoleJournalBegin,
+  tyHoleJournalEnd,
   tyIsHole,
   tyIsLitUnion,
   tyIsNewtypeBrand,
@@ -626,12 +655,8 @@ import {
   tyMayHoldFn,
   tyMentionsErr,
   tyMentionsTyVarNamed,
-  tyOpen,
   tyPathCycles,
   tyPathWith,
-  tyPinElem,
-  tyPinKey,
-  tyPinVal,
   tyReachesBrand,
   tyReachesEmptyHole,
   tyReachesUnion,
@@ -832,9 +857,7 @@ function bundleParamCallsFit(
     const u = cwIxNode[ow.row]
     const isCallee = u >= 0 && cwIxCovers(u) && cwIxUpKind[u] == CW_UP_CALLEE
     const pc = if isCallee { nodeAt(cwIxUp[u]) } else { null }
-    if pc is Call && bundleSigFits(got, want, bNames, bTys, pc.callArgs) {
-      return true
-    }
+    if pc is Call && bundleSigFits(got, want, bNames, bTys, pc) { return true }
   }
   return false
 }
@@ -853,14 +876,15 @@ function bundleLamOfHoles(bNames: string[]): i32 {
 }
 
 // Whether `got` fits `want` with each lambda-parameter hole of `bNames` bound at the matching
-// argument of `args` instead (`?#L<n>.<i>` binds parameter `i`).
+// argument of call `c` instead (`?#L<n>.<i>` binds parameter `i`), a literal at its own type.
 function bundleSigFits(
   got: i32,
   want: i32,
   bNames: string[],
   bTys: i32[],
-  args: i32[],
+  c: Call,
 ): boolean {
+  const args = c.callArgs
   const ty: i32[] = []
   let moved = false
   let i = 0
@@ -872,7 +896,7 @@ function bundleSigFits(
     if nm.slice(0, 3) == "?#L" && dot > 0 {
       const ai = bundleHoleIndex(nm, dot + 1)
       if ai >= 0 && ai < args.length {
-        const at = nodeTyIxOf(args[ai])
+        const at = holeArgOwnTy(c, args[ai])
         if at >= 0 { t = widenLitTy(at); moved = true }
       }
     }
@@ -1238,11 +1262,8 @@ function genFnValueCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32) {
   if decl >= P.nodes.length { return 0 }
   if decl < 0 {
     const d0 = T.diags.length
-    holeFnValueCstrsAt(srcExpr, st, dstTy, e.identName)
     const vd = cwFnValueDeclOf(srcExpr)
-    if T.diags.length == d0 && vd >= 0 {
-      holeDeclValueCstrsAt(srcExpr, vd, st, dstTy, e.identName)
-    }
+    if vd >= 0 { holeDeclValueCstrsAt(srcExpr, vd, st, dstTy, e.identName) }
     // A re-pointed `let` delivered at a function type is called at its parameters.
     let fdt = dstTy
     const fdn = tyAt(fdt)
@@ -1256,11 +1277,7 @@ function genFnValueCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32) {
   const fd = nodeAt(decl)
   if !(fd is FuncDecl) { return 0 }
   if fd.fnTyParams.length == 0 {
-    const d0 = T.diags.length
-    holeFnValueCstrsAt(srcExpr, st, dstTy, e.identName)
-    if T.diags.length == d0 {
-      holeDeclValueCstrsAt(srcExpr, decl, st, dstTy, e.identName)
-    }
+    holeDeclValueCstrsAt(srcExpr, decl, st, dstTy, e.identName)
     return 0
   }
   let dt = dstTy
@@ -1558,10 +1575,11 @@ export const SS_ARG = 5
 export const SS_CTN = 6
 export const SS_RET = 7
 export const SS_LET = 8
-export const SS_BM = 9
-export const SS_MEM = 10
-export const SS_UFCS = 11
-export const SS_ALL = 4095
+export const SS_ADOPT = 9
+export const SS_BM = 10
+export const SS_MEM = 11
+export const SS_UFCS = 12
+export const SS_ALL = 8191
 
 // What one call's solve reads: the bindings (`rNames`/`rTys` for the declared return), the call,
 // the callee and its spelling, the hole arguments, the steps it takes (`kinds`, a mask over `SS_*`),
@@ -1607,15 +1625,21 @@ function tplOwnDelivery(): boolean {
     && ifaceSolveDepth == 0
 }
 
-// The containers callee `fn`'s own frame allocates still open when its first call is solved, by
-// node. Keyed by callee, per arena.
-let instAllocs: Map<i32, i32[]> = Map()
 // By call, and by the instance whose re-check makes it: the binding entries its callee's
 // allocations are solved under (`instAllocBound`). An instance's call composes its own copies.
 type InstFresh = { names: string[], tys: i32[] }
+// The open allocations of callee `fn`'s frame when its first call is solved, as entry names and
+// template types (`instAllocsOf`). Keyed by callee, per arena.
+let instAllocs: Map<i32, InstFresh> = Map()
 let instFreshByCall: Map<string, InstFresh> = Map()
+// By re-check key: each call copy (`$al.<call>.<node>`) that key's re-check minted or took, and
+// its type, for the key to bind once its run solves it (`instRunCopiesOf`).
+let instRunCopyN: Map<i32, string[]> = Map()
+let instRunCopyT: Map<i32, i32[]> = Map()
 // The fresh copies `instFreshByCall` holds, by type index.
 let instFreshCopies: Map<i32, boolean> = Map()
+// Set by `instAllocTyOf` when a frame list read a pre-pass's container type.
+let instAllocsProvisional = false
 // By node: the type a declared generic function read as a value is delivered at, which names its
 // instance at each instance of the reading body (`tyAtValueDst`).
 export let genValueDstTy: Map<i32, i32> = Map()
@@ -1628,9 +1652,25 @@ let instArenaLen = 0
 export function checkAssignableStateReset() {
   instAllocs = Map()
   instFreshByCall = Map()
+  instRunCopyN = Map()
+  instRunCopyT = Map()
   instFreshCopies = Map()
+  instAllocsProvisional = false
+  igcAt = []
+  igcCtx = []
+  igcOwner = []
+  igcCur = []
+  igcMark = []
+  igcDone = Map()
   instAllocTablesReset()
   instArenaLen = 0
+  instCopyOpenCall = []
+  instCopyOpenName = []
+  instCopyOpenTy = []
+  adoptDisagree = Map()
+  adoptForwarded = Map()
+  adoptPendOn = []
+  adoptPendA = []
   genValueDstTy = Map()
   ifaceSolveDepth = 0
   fvaAliasConflicted = []
@@ -1663,22 +1703,246 @@ export function instAllocBound(fn: i32, ix: i32, names: string[], tys: i32[]) {
   return 0
 }
 
-// Binds in call `ix`'s row each allocation entry its solve closed (`instAllocBound`): an allocation
-// no delivery at this call solved is read at the template's type, as the key does not name it.
-export function instAllocSolvedNote(fn: i32, ix: i32) {
+// Answers onto `outN`/`outT` every allocation entry of call `ix`'s copies, and binds in its row each
+// its solve closed and, in a template frame, each it leaves open, which is that frame's allocation
+// (`instAllocsOf`) its key solves. A frame with no instance per binding binds an open one too,
+// which the program's end keeps only where it closes the copy (`instCopyOpenDrop`).
+export function instAllocSolvedNote(
+  fn: i32,
+  ix: i32,
+  outN: string[],
+  outT: i32[],
+) {
   const fr = instFreshOf(fn, ix)
   let i = 0
+  const lifts = ikGeneric(curFnDeclIx)
   while i < fr.names.length {
-    if instCopySolved(fr.tys[i]) {
+    const closed = !instCopyUnpinned(fr.tys[i]) && !tyHasHole(fr.tys[i])
+    // A copy two line-ups answer two ways, or one with an adoption the call's bindings leave open
+    // (in a template frame, once closed after handing it on), has no answer of the call's.
+    const c = fr.tys[i]
+    if (closed || !lifts) && adoptForwarded.has(c) {
+      adoptDisagree.set(c, true)
+    }
+    if adoptDisagree.has(c) {
+      // Neither answered nor bound: every reader takes the template's type.
+    } else if lifts || closed {
+      outN.push(fr.names[i])
+      outT.push(fr.tys[i])
       if elabCapLive() {
         if elabCapOn { elabCallBindSet(ix, fr.names[i], fr.tys[i]) }
       } else if !inferQuiet {
         callBindAdd(ix, fr.names[i], fr.tys[i])
+        // The program's end may still mark it (`adoptRootReplay`).
+        if !lifts {
+          instCopyOpenCall.push(ix)
+          instCopyOpenName.push(fr.names[i])
+          instCopyOpenTy.push(fr.tys[i])
+        }
+      }
+    } else if fr.names[i].slice(4, fr.names[i].length).indexOf(".") < 0
+      || ikResultAlloc(fn)
+      || allocEntryHeldRead(fr.names[i]) {
+      // The callee's own allocation, a copy it composes from a call it makes and hands on, or the
+      // copy of a read it holds.
+      outN.push(fr.names[i])
+      outT.push(fr.tys[i])
+      if !elabCapLive() && !inferQuiet && callBindTyOf(ix, fr.names[i]) < 0 {
+        callBindAdd(ix, fr.names[i], fr.tys[i])
+        instCopyOpenCall.push(ix)
+        instCopyOpenName.push(fr.names[i])
+        instCopyOpenTy.push(fr.tys[i])
       }
     }
     i = i + 1
   }
   return 0
+}
+
+// The entries a frame with no instance per binding bound at its call, as (call, entry, copy).
+let instCopyOpenCall: i32[] = []
+let instCopyOpenName: string[] = []
+let instCopyOpenTy: i32[] = []
+
+// At the program's end, after every default: unbinds each such entry whose copy is still open, or
+// that has no answer of the call's (`adoptDisagree`), so the instance reads the template's type.
+// A copy the call's solve, its replayed adoptions (`adoptRule`) or the default closed stays bound.
+export function instCopyOpenDrop() {
+  let i = 0
+  while i < instCopyOpenCall.length {
+    const c = instCopyOpenTy[i]
+    if instCopyUnpinned(c) || tyHasHole(c) || adoptDisagree.has(c) {
+      callBindDrop(instCopyOpenCall[i], instCopyOpenName[i])
+    }
+    i = i + 1
+  }
+  instCopyOpenCall = []
+  instCopyOpenName = []
+  instCopyOpenTy = []
+  return 0
+}
+
+// Onto `outN`/`outT`, each allocation of un-annotated `fn`'s frame that bindings `names`/`tys` lack
+// and `fn`'s deferred constraints close there, at a copy of its own: a key no call's row binds
+// solves its allocations as a call does (`instAllocSolvedNote`). Quiet: it records nothing else.
+export function instAllocSolvedAt(
+  fn: i32,
+  names: string[],
+  tys: i32[],
+  outN: string[],
+  outT: i32[],
+) {
+  if fn < 0 || fn >= P.nodes.length || names.length == 0 { return 0 }
+  const fd = nodeAt(fn)
+  if !(fd is FuncDecl) || fd.fnTyParams.length > 0 { return 0 }
+  const a = instAllocs.get(fn)
+  if a == null || a.names.length == 0 { return 0 }
+  const bN = names.slice(0)
+  const bT = tys.slice(0)
+  const cN: string[] = []
+  const cT: i32[] = []
+  // The copies are minted here, so a pin of one invalidates no emit memo.
+  tyFreshBegin()
+  let i = 0
+  while i < a.names.length {
+    if strListIndexOf(bN, a.names[i]) < 0 {
+      const c = instFreshCopy(a.tys[i])
+      instFreshCopies.set(c, true)
+      bN.push(a.names[i])
+      bT.push(c)
+      cN.push(a.names[i])
+      cT.push(c)
+    }
+    i = i + 1
+  }
+  if cN.length == 0 {
+    tyFreshEnd()
+    return 0
+  }
+  const at = solvePlain(bN, bT, fn, fn, fd.fnName)
+  // Only the steps that pin an allocation copy (`instAllocPinFrom`): a write, a builtin method's
+  // argument and a call's argument. Only the copies minted here may be pinned; a replay that
+  // writes an older type undoes the holes it wrote and binds none.
+  at.kinds = (1 << SS_ARG) | (1 << SS_LET) | (1 << SS_BM) | (1 << SS_ADOPT)
+  const ep = tyHoleJournalBegin()
+  const q = quietEnter()
+  ifaceSolveDepth = ifaceSolveDepth + 1
+  ifaceSolveSteps(at, SS_BIN, SS_UFCS)
+  ifaceSolveDepth = ifaceSolveDepth - 1
+  quietLeave(q)
+  tyFreshEnd()
+  if tyHoleJournalEnd(ep) { return 0 }
+  i = 0
+  while i < cN.length {
+    if !instCopyUnpinned(cT[i]) && !tyHasHole(cT[i]) {
+      outN.push(cN[i])
+      outT.push(cT[i])
+    }
+    i = i + 1
+  }
+  return outN.length
+}
+
+// Read `ix` of un-annotated function `decl` as a value, typed `ty`, at its own copy of each
+// allocation `decl`'s frame makes: a read is its own instance, so every holder of it takes the copy.
+export function instReadAllocTy(ix: i32, decl: i32, ty: i32): i32 {
+  if decl < 0 || decl >= P.nodes.length || ty < 0 || ty >= T.tys.length {
+    return ty
+  }
+  const fd = nodeAt(decl)
+  if !(fd is FuncDecl) || fd.fnTyParams.length > 0 || !(tyAt(ty) is TyFunc) {
+    return ty
+  }
+  const fr = instFreshOf(decl, ix)
+  if fr.names.length == 0 { return ty }
+  return substTyDeep(ty, fr.names, fr.tys)
+}
+
+// The copies of allocations `a` held by the value at `ix` (a call's callee, else `ix` itself), at
+// the type the check being run gives it, when it holds one of each (`instReadAllocTy`): the read
+// the value holds, whatever holds it. None for a read of the declaration itself, which mints them,
+// or of a parameter, which holds what each instance's caller hands it.
+function instCallValueCopies(a: InstFresh, ix: i32): InstFresh {
+  const out: InstFresh = { names: [], tys: [] }
+  const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  if n == null { return out }
+  const cf = if n is Call { parenPeelIx(n.callFn) } else { parenPeelIx(ix) }
+  if cf < 0 { return out }
+  const d = if nodeAt(cf) is Ident { identDeclOf(cf) } else { -1 }
+  if d >= 0 && (nodeAt(d) is FuncDecl || nodeAt(d) is Param) { return out }
+  const t = elabLiveTyOf(cf)
+  if t < 0 { return out }
+  let i = 0
+  while i < a.names.length {
+    let got = -1
+    for c in instAllocCopies.get(a.tys[i]) ?? [] {
+      if got < 0 && tyHoldsIx(t, c) { got = c }
+    }
+    if got < 0 { return { names: [], tys: [] } }
+    out.names.push(a.names[i])
+    out.tys.push(got)
+    i = i + 1
+  }
+  return out
+}
+
+// Onto `names`/`tys`, each allocation entry of `decl` bound to the copy of it value type `srcTy`
+// holds (`instReadAllocTy`): the copies a delivery of that value pins.
+function instReadCopiesInto(
+  decl: i32,
+  srcTy: i32,
+  names: string[],
+  tys: i32[],
+) {
+  const a = instAllocs.get(decl)
+  if a == null { return 0 }
+  let i = 0
+  while i < a.names.length {
+    for c in instAllocCopies.get(a.tys[i]) ?? [] {
+      if strListIndexOf(names, a.names[i]) < 0 && tyHoldsIx(srcTy, c) {
+        names.push(a.names[i])
+        tys.push(c)
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Whether type `t` is or holds type index `c`.
+function tyHoldsIx(t: i32, c: i32): boolean {
+  const seen: Map<i32, boolean> = Map()
+  const todo: i32[] = [t]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x == c { return true }
+    if x >= 0 && x < T.tys.length && !(seen.get(x) ?? false) {
+      seen.set(x, true)
+      tyChildrenOf(x, todo)
+    }
+  }
+  return false
+}
+
+// A call's result: its declared return `retTy` under the call's bindings `names`/`tys` and the
+// allocation entries its row bound (`instAllocSolvedNote`), as its instance builds the value.
+export function callResultTyAt(
+  retTy: i32,
+  names: string[],
+  tys: i32[],
+  alN: string[],
+  alT: i32[],
+): i32 {
+  if alN.length == 0 { return substTyDeep(retTy, names, tys) }
+  const n = names.slice(0)
+  const t = tys.slice(0)
+  let i = 0
+  while i < alN.length {
+    n.push(alN[i])
+    t.push(alT[i])
+    i = i + 1
+  }
+  return substTyDeep(retTy, n, t)
 }
 
 // `names`/`tys` without their allocation entries, onto `outN`/`outT`: a row binds one only once
@@ -1700,29 +1964,77 @@ export function instAllocStripped(
   return 0
 }
 
-// Whether call copy `c` holds no open element, key or value.
-function instCopySolved(c: i32): boolean {
+// Whether call copy `c` still has an element, key or value no delivery pinned.
+function instCopyUnpinned(c: i32): boolean {
   const t = tyAt(c)
-  if t is TyArray { return !tyElemOpen(t) && !tyHasHole(c) }
-  if t is TyMap { return !tyKeyOpen(t) && !tyValOpen(t) && !tyHasHole(c) }
-  return false
+  if t is TyMap {
+    return instSlotPerKey(tyKeyOf(t)) || instSlotPerKey(tyValOf(t))
+  }
+  return t is TyArray && instSlotPerKey(tyElemOf(t))
 }
 
-// Pins call copy `lg` (`instAllocBound`) from closed destination `lw` a body delivery (a write, a
-// builtin method's argument, a call's argument) hands it to: that is the allocation's type here.
+// Pins the call copies `lg` holds (`instAllocBound`) from closed destination `lw` a body delivery
+// or join hands it to, by the template's own line-up (`constrainEmpty`): that is the allocation's
+// type here. Only a source whose every open slot is a fresh copy is lined up, and a pre-pass pins none.
 function instAllocPinFrom(lg: i32, lw: i32) {
-  if !instFreshCopies.has(lg) || lw < 0 || lw >= T.tys.length || tyHasHole(lw) {
+  if inferQuiet
+    || lw < 0
+    || lw >= T.tys.length
+    || tyHasHole(lw)
+    || tyReachesEmptyHole(lw)
+    || instCopiesOnlyOpen(lg, []) != 1 {
     return 0
   }
-  const g = tyAt(lg)
-  const w = tyAt(lw)
-  if g is TyArray && w is TyArray && tyElemOpen(g) && !tyElemOpen(w) {
-    tyPinElem(g, tyElemOf(w))
-  } else if g is TyMap && w is TyMap && g.mSet == w.mSet {
-    if tyKeyOpen(g) && !tyKeyOpen(w) { tyPinKey(g, tyKeyOf(w)) }
-    if tyValOpen(g) && !tyValOpen(w) { tyPinVal(g, tyValOf(w)) }
-  }
+  constrainEmptyWatch(instFreshCopies)
+  constrainEmpty(lg, lw)
+  for c in constrainEmptyUnwatch() { adoptDisagree.set(c, true) }
   return 0
+}
+
+// Adds to `out` each fresh call copy type `t` reaches; `seen` holds the rows already walked.
+function instCopiesInto(t: i32, out: Map<i32, boolean>, seen: i32[]) {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return 0 }
+  seen.push(t)
+  if instFreshCopies.has(t) {
+    out.set(t, true)
+    return 0
+  }
+  const ch: i32[] = []
+  tyChildrenOf(t, ch)
+  for c in ch { instCopiesInto(c, out, seen) }
+  return 0
+}
+
+// 1 when every open container slot type `t` reaches is a fresh call copy and it reaches one, 0
+// when it reaches none, -1 when it reaches an open slot no copy holds; `seen` holds the rows
+// already walked.
+function instCopiesOnlyOpen(t: i32, seen: i32[]): i32 {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return 0 }
+  seen.push(t)
+  if instFreshCopies.has(t) { return 1 }
+  const r = tyAt(t)
+  const ch: i32[] = []
+  if r is TyArray {
+    if tyElemOpen(r) { return -1 }
+    ch.push(tyElemOf(r))
+  } else if r is TyMap {
+    if tyKeyOpen(r) || tyValOpen(r) { return -1 }
+    ch.push(tyKeyOf(r))
+    ch.push(tyValOf(r))
+  } else if r is TyNullable {
+    ch.push(r.nInner)
+  } else if r is TyUnion {
+    for m in r.uMembers { ch.push(m) }
+  } else if r is TyObj {
+    for f in r.objFieldTypes { ch.push(f) }
+  }
+  let out = 0
+  for c in ch {
+    const k = instCopiesOnlyOpen(c, seen)
+    if k < 0 { return -1 }
+    if k > 0 { out = 1 }
+  }
+  return out
 }
 
 function instFreshOf(fn: i32, ix: i32): InstFresh {
@@ -1738,28 +2050,188 @@ function instFreshOf(fn: i32, ix: i32): InstFresh {
     instAllocTablesReset()
   }
   instArenaLen = T.tys.length
-  let a = instAllocs.get(fn) ?? []
-  if !instAllocs.has(fn) {
-    a = []
-    // A body not typed yet is asked again at the next call.
-    if !instAllocsOf(fn, a) { return none }
-    instAllocs.set(fn, a)
+  // A call of a declaration on the frame's chain binds each entry to the frame's own allocation,
+  // which the enclosing key substitutes: it rebinds nothing, and a re-check at a key reads the
+  // key's own binding of it. Its list is not final yet.
+  if instInFrameChain(fn) {
+    const own: InstFresh = { names: [], tys: [] }
+    const fin = instAllocs.get(fn) ?? null
+    if fin != null && monoRecheckDepth > 0 {
+      for x in fin.names { own.names.push(x) }
+      for x in fin.tys { own.tys.push(x) }
+    } else {
+      instAllocsOf(fn, own)
+    }
+    let i = 0
+    while i < own.names.length {
+      const kt = instKeyEntryTy(own.names[i], own.tys[i])
+      if kt >= 0 { own.tys[i] = kt }
+      i = i + 1
+    }
+    return own
   }
-  if a.length == 0 { return none }
+  let a = instAllocs.get(fn) ?? none
+  if !instAllocs.has(fn) {
+    a = { names: [], tys: [] }
+    instAllocsProvisional = false
+    // A body not typed yet is asked again at the next call; one typed only by its pre-pass is too.
+    if !instAllocsOf(fn, a) { return none }
+    if !instAllocsProvisional { instAllocs.set(fn, a) }
+  }
+  if a.names.length == 0 { return none }
+  // A call through a value calls the read that value holds, so it builds at that read's copies.
+  const vc = instCallValueCopies(a, ix)
+  if vc.names.length > 0 { return vc }
   const ck = i32ToStr(ix)
     + (if elabCapLive() { "@" + i32ToStr(elabCapKey) } else { "" })
+  // One copy per call and entry: a later check of the call, the real pass after its pre-pass,
+  // keeps the copy the first minted, so what the pre-pass published at it is what the real pass
+  // solves.
   const had = instFreshByCall.get(ck)
-  if had != null { return had }
   const m: InstFresh = { names: [], tys: [] }
-  for n in a {
-    m.names.push(instAllocEntryName(n))
-    const c = instFreshCopy(nodeTyIxOf(n))
-    instFreshCopies.set(c, true)
-    instAllocCopyNote(nodeTyIxOf(n), c)
+  let i = 0
+  while i < a.names.length {
+    m.names.push(a.names[i])
+    // A re-check at a key reads the key's own binding of this call's copy, as of its own entries.
+    let c = if elabCapLive() { tpEnvTyOfName(instCopyName(ix, a.names[i])) } else { -1 }
+    // A copy the template check pinned is the call's at every key, read under its substitution.
+    if c < 0 && elabCapLive() { c = instTplClosedCopy(ix, a.names[i]) }
+    if c < 0 && had != null {
+      const j = strListIndexOf(had.names, a.names[i])
+      if j >= 0 { c = had.tys[j] }
+    }
+    if c < 0 {
+      c = instFreshCopy(a.tys[i])
+      instFreshCopies.set(c, true)
+      if !elabCapLive() { instCopySiteNote(c, ix, a.names[i]) }
+    }
     m.tys.push(c)
+    if elabCapLive() { instRunCopyNote(instCopyName(ix, a.names[i]), c) }
+    i = i + 1
   }
   instFreshByCall.set(ck, m)
+  // A pre-pass's template type is not the template's: only the final list links its copies.
+  if instAllocs.has(fn) { instCopiesLinked(m, a) }
   return m
+}
+
+// The copy call `ix`'s template check bound entry `nm` to, read at the re-check's key, where that
+// closes it: the template's pins are each key's under substitution. Else -1.
+function instTplClosedCopy(ix: i32, nm: string): i32 {
+  const t = instFreshByCall.get(i32ToStr(ix)) ?? null
+  if t == null { return -1 }
+  const j = strListIndexOf(t.names, nm)
+  if j < 0 || instCopyUnpinned(t.tys[j]) || adoptDisagree.has(t.tys[j]) {
+    return -1
+  }
+  const c = substTyDeep(t.tys[j], tpEnvNames, tpEnvTys)
+  if c < 0 || instCopyUnpinned(c) || tyHasHole(c) || tyHasTyVar(c) { return -1 }
+  return c
+}
+
+// Notes each copy in `m` as a copy of template entry `a`'s type (`instAllocCopies`); a key's
+// binding standing in for one is no copy.
+function instCopiesLinked(m: InstFresh, a: InstFresh) {
+  let i = 0
+  while i < a.names.length && i < m.tys.length {
+    if (
+      instFreshCopies.has(m.tys[i])
+      && !i32ListHas(instAllocCopies.get(a.tys[i]) ?? [], m.tys[i])
+    ) {
+      instAllocCopyNote(a.tys[i], m.tys[i])
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// The type a re-check at a key gives the frame's allocation entry `nm` (template type `tpl`): the
+// key's own binding of it, else, in an elaboration, this re-check's copy at the call it names,
+// minted open on first ask for the replay to pin; -1 outside both, or for a node's own entry.
+function instKeyEntryTy(nm: string, tpl: i32): i32 {
+  const kt = tpEnvTyOfName(nm)
+  if kt >= 0 || !elabCapLive() { return kt }
+  const rest = nm.slice(4, nm.length)
+  const dot = rest.indexOf(".")
+  if dot < 0 || tpl < 0 { return -1 }
+  const ck = rest.slice(0, dot) + "@" + i32ToStr(elabCapKey)
+  const en = "$al." + rest.slice(dot + 1, rest.length)
+  let cf = instFreshByCall.get(ck) ?? null
+  if cf == null {
+    const m: InstFresh = { names: [], tys: [] }
+    instFreshByCall.set(ck, m)
+    cf = m
+  }
+  const j = strListIndexOf(cf.names, en)
+  if j >= 0 { return cf.tys[j] }
+  const c = instFreshCopy(tpl)
+  instFreshCopies.set(c, true)
+  cf.names.push(en)
+  cf.tys.push(c)
+  instRunCopyNote(nm, c)
+  return c
+}
+
+// Notes copy `c` of entry `nm` as one the re-check at `elabCapKey` holds.
+function instRunCopyNote(nm: string, c: i32) {
+  if inferQuiet { return 0 }
+  const ns = instRunCopyN.get(elabCapKey) ?? []
+  const ts = instRunCopyT.get(elabCapKey) ?? []
+  if strListIndexOf(ns, nm) < 0 {
+    ns.push(nm)
+    ts.push(c)
+  }
+  instRunCopyN.set(elabCapKey, ns)
+  instRunCopyT.set(elabCapKey, ts)
+  return 0
+}
+
+// Onto `names`/`tys`, each call copy the re-check at key `k` held that `names` lacks, at its type now.
+export function instRunCopiesOf(k: i32, names: string[], tys: i32[]) {
+  const ns = instRunCopyN.get(k) ?? []
+  const ts = instRunCopyT.get(k) ?? []
+  let i = 0
+  while i < ns.length && i < ts.length {
+    if strListIndexOf(names, ns[i]) < 0 {
+      names.push(ns[i])
+      tys.push(ts[i])
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Whether a run's answer `t` for the entry of template type `tpl` is one: no line-up marked `t` or
+// any copy of the allocation `tpl` is or copies (`instAllocCopies`, `adoptDisagree`).
+export function instRunAnswers(tpl: i32, t: i32): boolean {
+  if adoptDisagree.has(t) || adoptDisagree.has(tpl) { return false }
+  // A copy not on the frame list is its own template: its root is read from it.
+  const root = instAllocRootOf(if tpl >= 0 { tpl } else { t })
+  for c in adoptDisagree.keys() {
+    if instAllocRootOf(c) == root { return false }
+  }
+  return true
+}
+
+// The frame allocation `t` is, or is a copy of at any depth (`instAllocCopies` read back).
+function instAllocRootOf(t: i32): i32 {
+  const seen: i32[] = []
+  let x = t
+  while instAllocIsCopy(x) && !i32ListHas(seen, x) {
+    seen.push(x)
+    let up = -1
+    for a in instAllocCopies.keys() {
+      if up < 0 && i32ListHas(instAllocCopies.get(a) ?? [], x) { up = a }
+    }
+    if up < 0 { return x }
+    x = up
+  }
+  return x
+}
+
+// The allocation entries of declaration `fn`'s frame and their template types, as its list stands once fixed.
+export function instFrameAllocs(fn: i32): InstFresh {
+  return instAllocs.get(fn) ?? { names: [], tys: [] }
 }
 
 // The binding name of the container node `n` allocates.
@@ -1767,19 +2239,107 @@ export function instAllocEntryName(n: i32): string {
   return "$al." + i32ToStr(n)
 }
 
-// Every open empty `[]`, `Map()` or `Set()` in `fn`'s own frame onto `out`, each noted under its
-// binding name (`instAllocNameNote`); false while an empty `[]` there is not typed a list yet. One
-// held in a record literal stays shared: the emitter builds it from the template until record
-// literals build at `tyAt(node, inst)` (INST I1b+).
-function instAllocsOf(fn: i32, out: i32[]): boolean {
+// Onto `names`/`tys`, each allocation entry chain instance `kN`/`kT` binds that they lack: a call
+// of a declaration on the frame's chain rebinds no allocation (`instInFrameChain`). True.
+export function instChainAllocEntries(
+  kN: string[],
+  kT: i32[],
+  names: string[],
+  tys: i32[],
+): boolean {
+  let e = 0
+  while e < kN.length && e < kT.length {
+    const nm = kN[e]
+    if nm.length > 4
+      && nm.slice(0, 4) == "$al."
+      && strListIndexOf(names, nm) < 0 {
+      names.push(nm)
+      tys.push(kT[e])
+    }
+    e = e + 1
+  }
+  return true
+}
+
+// Whether `fn`'s frame names at most one open allocation apart: a call's copy, or an empty
+// container a binding is declared with. Two such values meeting at a join take one answer only
+// where a write ties them (the inst page's gap).
+export function instFrameNamesOneAlloc(fn: i32): boolean {
+  const out: InstFresh = { names: [], tys: [] }
+  const f = nodeAt(fn)
+  if !(f is FuncDecl) || !instAllocsOf(fn, out) { return false }
+  let named = 0
+  for nm in out.names {
+    if nm.slice(4, nm.length).indexOf(".") >= 0 { named = named + 1 }
+  }
+  cwIxBuild()
+  for ix in instFrameNodes(f) {
+    const p = if ix < cwIxParent.length { cwIxParent[ix] } else { -1 }
+    const d = if p >= 0 && p < P.nodes.length { nodeAt(p) } else { null }
+    if d is LetDecl
+      && unwrapParen(d.letInit) == ix
+      && strListHas(out.names, instAllocEntryName(ix)) {
+      named = named + 1
+    }
+  }
+  return named <= 1
+}
+
+// Result `t` of un-annotated `fn` at its frame's allocations as the latest pass types them: a value
+// a self-call observed from an earlier pass holds that pass's type of each. A group of two or more
+// is left as it is (the inst page's gap).
+export function instFrameAllocsRebase(fn: i32, t: i32): i32 {
+  const out: InstFresh = { names: [], tys: [] }
+  if t < 0 || !tySubstOpen(t) || inferCycleOthers(fn).length > 0 { return t }
+  if !instAllocsOf(fn, out) || out.names.length == 0 { return t }
+  return substTyDeep(t, out.names, out.tys)
+}
+
+// Whether declaration `fn` is the frame being checked or encloses it, or shares a frame group with
+// one of those (`inferCycleShared`): a call of it is a recursive one.
+function instInFrameChain(fn: i32): boolean {
+  let e = curFnDeclIx
+  while e >= 0 {
+    if e == fn || inferCycleShared(e, fn) { return true }
+    e = cwEnclosingFnOf(e)
+  }
+  return false
+}
+
+// Whether `fn` is not on the frame's chain but shares a recursion group with a declaration there:
+// its allocations are other members' entries of the one group frame (`instAllocsOf`).
+function instGroupCall(fn: i32): boolean {
+  if fn < 0 { return false }
+  let e = curFnDeclIx
+  while e >= 0 {
+    if e == fn { return false }
+    e = cwEnclosingFnOf(e)
+  }
+  return instInFrameChain(fn)
+}
+
+// `fn`'s frame's open allocations onto `out`, each noted under its entry name: every open empty
+// `[]`, `Map()` or `Set()` it allocates and each copy a call there left open (`$al.<call>.<node>`),
+// a recursion group's members' too, but none a call delivers (`instDeliveryHeld`); false while an
+// empty `[]` is not typed a list yet.
+function instAllocsOf(fn: i32, out: InstFresh): boolean {
   const f = nodeAt(fn)
   if !(f is FuncDecl) { return true }
-  const own = instFrameNodes(f)
-  const held: i32[] = []
+  let own = instFrameNodes(f)
+  const others = inferCycleOthers(fn)
+  if others.length > 0 {
+    for m in others {
+      const mf = nodeAt(m)
+      if mf is FuncDecl {
+        for x in instFrameNodes(mf) { own.push(x) }
+      }
+    }
+    own = instSortedAsc(own)
+  }
+  const lifts = ikGeneric(fn)
   for ix in own {
     const n = nodeAt(ix)
-    if n is ObjLit { recordHeldInto(ix, held) }
-    const t = nodeTyIxOf(ix)
+    const t = instAllocTyOf(ix)
     if (
       n is ArrayLit
       && n.arrElems.length == 0
@@ -1789,25 +2349,28 @@ function instAllocsOf(fn: i32, out: i32[]): boolean {
     }
   }
   for ix in own {
-    if instOpenEmptyList(ix) && !i32ListHas(held, ix) { out.push(ix) }
-  }
-  for ix in out { instAllocNameNote(nodeTyIxOf(ix), instAllocEntryName(ix)) }
-  return true
-}
-
-// The nodes record literal `ix` holds through field initialisers, list literals and parentheses,
-// onto `out`.
-function recordHeldInto(ix: i32, out: i32[]) {
-  for k in nodeChildren(ix) {
-    if k >= 0 && k < P.nodes.length && !i32ListHas(out, k) {
-      const c = nodeAt(k)
-      out.push(k)
-      if c is FieldInit || c is ArrayLit || c is Paren {
-        recordHeldInto(k, out)
+    if instOpenEmptyList(ix) && !instDeliveryHeld(ix) {
+      out.names.push(instAllocEntryName(ix))
+      out.tys.push(instAllocTyOf(ix))
+    }
+    const cf = if lifts { instFreshByCall.get(i32ToStr(ix)) } else { null }
+    if cf != null {
+      let k = 0
+      while k < cf.names.length {
+        if instCopyUnpinned(cf.tys[k]) {
+          out.names.push(instCopyName(ix, cf.names[k]))
+          out.tys.push(cf.tys[k])
+        }
+        k = k + 1
       }
     }
   }
-  return 0
+  let k = 0
+  while k < out.names.length {
+    instAllocNameNote(out.tys[k], out.names[k], fn)
+    k = k + 1
+  }
+  return true
 }
 
 // The nodes of `f`'s own frame in arena order: its parameters and body, a nested function's node
@@ -1856,15 +2419,27 @@ function instFrameCollect(ix: i32, out: i32[]) {
   return 0
 }
 
+// Node `ix`'s recorded type, else the type the template's pre-pass gave the container it allocates
+// there (`instAllocTyAt`); a frame list read from the latter is not final (`instAllocsProvisional`).
+function instAllocTyOf(ix: i32): i32 {
+  const t = nodeTyIxOf(ix)
+  if t >= 0 { return t }
+  const p = instAllocTyAt.get(ix) ?? -1
+  if p >= 0 { instAllocsProvisional = true }
+  return p
+}
+
 // Whether `ix` is an empty `[]`, `Map()` or `Set()` whose element, key or value is still open.
 function instOpenEmptyList(ix: i32): boolean {
   if ix < 0 || ix >= P.nodes.length { return false }
   const n = nodeAt(ix)
-  const t = nodeTyIxOf(ix)
+  const t = instAllocTyOf(ix)
   if t < 0 || t >= T.tys.length { return false }
   const tt = tyAt(t)
   if n is ArrayLit {
-    return n.arrElems.length == 0 && tt is TyArray && tyOpen(tyElemOf(tt))
+    return n.arrElems.length == 0
+      && tt is TyArray
+      && instSlotPerKey(tyElemOf(tt))
   }
   return instOpenEmptyCtor(ix, t)
 }
@@ -1873,7 +2448,9 @@ function instOpenEmptyList(ix: i32): boolean {
 function instOpenEmptyCtor(ix: i32, t: i32): boolean {
   if !ambientCtorCalls.has(ix) { return false }
   const tt = tyAt(t)
-  if tt is TyMap { return tyKeyOpen(tt) || tyValOpen(tt) }
+  if tt is TyMap {
+    return instSlotPerKey(tyKeyOf(tt)) || instSlotPerKey(tyValOf(tt))
+  }
   return false
 }
 
@@ -1922,12 +2499,14 @@ function ruleKindOfStep(st: i32): i32 {
   if st == SS_CTN { return BND_CTN }
   if st == SS_MEM { return BND_MEM }
   if st == SS_UFCS { return BND_UFCS }
+  if st == SS_ADOPT { return BND_ADOPT }
   return -1
 }
 
 // Applies the per-row rule of every bound of `at.callee` whose kind's home step lies in `from` to
 // `to` and in `at.kinds`, in body order (`seq`).
 function solveRules(at: SolveAt, from: i32, to: i32) {
+  if instGroupCall(at.callee) { instGroupCallNote(at) }
   const ks: i32[] = []
   let st = from
   while st <= to {
@@ -2005,6 +2584,7 @@ function solveRule(at: SolveAt, k: i32, ci: i32, told0: i32[]): i32 {
     substCtxLeave(w, c)
     return 0
   }
+  if k == BND_ADOPT { return adoptRule(at, row) }
   if k == BND_LET {
     const c = atSelfCtx(at, at.selfOwner)
     const w = substCtxEnter(c)
@@ -2253,32 +2833,13 @@ export function holeDeclCstrsBind(
     substCtxNest(ctx0, SUBST_DECLARED, ctx0.nestDecl),
     true,
   )
+  // A value read of `decl` builds its own allocations, so the delivery pins the read's copies.
+  const aNames = bNames.slice(0)
+  const aTys = bTys.slice(0)
+  instReadCopiesInto(decl, srcTy, aNames, aTys)
   const was = substCtxEnter(ctx)
-  declCstrsAtBinding(bNames, bTys, srcExpr, decl, fd.fnName)
+  declCstrsAtBinding(aNames, aTys, srcExpr, decl, fd.fnName)
   substCtxLeave(was, ctx)
-  return 0
-}
-
-// A function value `who` whose parameters are inference holes (an un-annotated function, or a
-// lambda bound to an un-annotated `const`) delivered at the concrete function type `dstTy`: its
-// holes take that type's parameters and its body's demands on them are judged there, as a
-// direct call through it would judge them (D5932).
-function holeFnValueCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32, who: string) {
-  if dstTy < 0 || srcTy < 0 { return 0 }
-  let dt = dstTy
-  const dn = tyAt(dt)
-  if dn is TyNullable { dt = dn.nInner }
-  if dt < 0 || tyHasTyVar(dt) || tyHasHole(dt) { return 0 }
-  const s = tyAt(srcTy)
-  const d = tyAt(dt)
-  if !(s is TyFunc) || !(d is TyFunc) { return 0 }
-  if s.fnParamTypes.length != d.fnParamTypes.length { return 0 }
-  let anyHole = false
-  for pt in s.fnParamTypes {
-    if tyIsHole(pt) { anyHole = true }
-  }
-  if !anyHole { return 0 }
-  holeFnDeliveryDemands(srcTy, dt, srcExpr, "`" + who + "`")
   return 0
 }
 
@@ -2298,7 +2859,7 @@ function holeDeclValueCstrsAt(
   if dt < 0 || tyHasTyVar(dt) || tyHasHole(dt) { return 0 }
   const fd = nodeAt(decl)
   if !(fd is FuncDecl) || fd.fnTyParams.length > 0 { return 0 }
-  if fd.fnName != "" && (fnDeclIx[fd.fnName] ?? -1) == decl {
+  if declOwnsCstrFrame(decl) {
     return holeDeclCstrsAt(srcExpr, decl, srcTy, dt)
   }
   // A lambda owns no constraint of its own, so its holes are judged over the constraints its
@@ -2477,7 +3038,10 @@ function assignableLitExpr(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
           // literal into a union slot at a direct binding; this is the checker seam that lets a
           // widening field reach that same rep. The concrete arm is recorded on the literal node.
           TyUnion => {
-            return assignableObjLitUnion(srcExpr, srcTy, dstTy, e)
+            adoptEnter(srcExpr, dstTy, ADOPT_REP, false)
+            const uo = assignableObjLitUnion(srcExpr, srcTy, dstTy, e)
+            adoptLeave()
+            return uo
           }
           // no other target adapts an object literal
           TyPrim | TyErr | TyFunc | TyNullable | TyArray | TyMap | TyVar | TyLit | TyNeg => {}
@@ -2508,7 +3072,10 @@ function assignableLitExpr(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
         // of the ObjLit union-arm adoption above. The concrete arm is recorded on the literal node so
         // the emitter classifies the list with the arm's element rep, not the literal's softened one.
         TyUnion => {
-          return assignableArrLitUnion(srcExpr, srcTy, d)
+          adoptEnter(srcExpr, dstTy, ADOPT_REP, false)
+          const ua = assignableArrLitUnion(srcExpr, srcTy, d)
+          adoptLeave()
+          return ua
         }
         // no other target adapts an array literal
         TyPrim | TyErr | TyObj | TyFunc | TyNullable | TyMap | TyVar | TyLit | TyNeg => {}
@@ -2605,6 +3172,29 @@ function intKindStoreDemand(src: i32, tgt: i32, dstTy: i32) {
   return noteBinCstrAt(dstTy, OP_INTKIND, dstTy, src, d)
 }
 
+// Stamps literal `srcExpr` of type `srcTy` delivered at `dstTy` with the destination, or the list
+// arm of it the literal fits, where it reaches an empty-collection hole or a union, or is built at
+// the destination's storage, and the delivery holds. An adoption entry (`ADOPT_FIT`).
+export function adoptDeliveredLit(srcExpr: i32, srcTy: i32, dstTy: i32) {
+  adoptEnter(srcExpr, dstTy, ADOPT_FIT, false)
+  const rtStamp = stampsStand()
+    && srcExpr >= 0
+    && !joinConvertsAfter(srcExpr, dstTy)
+    && (tyReachesEmptyHole(srcTy)
+    || tyReachesUnion(dstTy)
+    || litAtDstStorage(srcExpr, dstTy)
+    || deliversNullLit(srcExpr))
+  if rtStamp {
+    const q = quietEnter()
+    const sOk = assignableExpr(srcExpr, srcTy, dstTy)
+    const at = if sOk { listArmOfUnionFit(srcExpr, srcTy, dstTy) } else { -1 }
+    quietLeave(q)
+    if sOk { recordRepTyAdopt(srcExpr, if at >= 0 { at } else { dstTy }) }
+  }
+  adoptLeave()
+  return 0
+}
+
 function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   recordCopySafe(srcExpr, srcTy, dstTy)
   if narConvListDelivery(srcExpr, srcTy, dstTy) > 0 { return true }
@@ -2685,19 +3275,8 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   // or a destination union is stamped with the destination so the emitter keys that shape. Only
   // a delivery that holds is stamped: a refused one (`{r: null}` meeting `{r: K}` in a join)
   // stays at its own type. Writes only `nodeRepTyIx`.
-  const rtStamp = stampsStand()
-    && srcExpr >= 0
-    && !joinConvertsAfter(srcExpr, dstTy)
-    && (tyReachesEmptyHole(srcTy)
-    || tyReachesUnion(dstTy)
-    || litAtDstStorage(srcExpr, dstTy)
-    || deliversNullLit(srcExpr))
-  if rtStamp && (repStampableLit(srcExpr) || deliversNullLit(srcExpr)) {
-    const q = quietEnter()
-    const sOk = assignableExpr(srcExpr, srcTy, dstTy)
-    const at = if sOk { listArmOfUnionFit(srcExpr, srcTy, dstTy) } else { -1 }
-    quietLeave(q)
-    if sOk { recordRepTyAdopt(srcExpr, if at >= 0 { at } else { dstTy }) }
+  if srcExpr >= 0 && (repStampableLit(srcExpr) || deliversNullLit(srcExpr)) {
+    adoptDeliveredLit(srcExpr, srcTy, dstTy)
   }
   // A generic function named at a closed function type (an argument, a store, a field, a
   // return) is built at that type.
@@ -3384,7 +3963,11 @@ function validateChoiceCstr(ci: i32, rat: i32, calleeFn: i32) {
   }
   const ft = tyAt(rat)
   if !(ft is TyFunc) { return 0 }
-  holeLetWritesDisagreeAtCall(bndAt(BND_ARG, ci).site, ft.fnParamTypes)
+  holeLetWritesDisagreeAtCall(
+    bndAt(BND_ARG, ci).site,
+    ft.fnParamTypes,
+    bndAt(BND_ARG, ci).b,
+  )
   return 0
 }
 
@@ -3446,6 +4029,117 @@ function argCstrFixedErr(
   return false
 }
 
+// The real pass's group calls (`instGroupCall`): each call's solve, the modes, owner and frame it
+// ran under, and the rows it had judged, so the judge also asks rows its callee records later.
+let igcAt: SolveAt[] = []
+let igcCtx: SubstCtx[] = []
+let igcOwner: i32[] = []
+let igcCur: i32[] = []
+let igcMark: i32[] = []
+// The declarations the real pass has checked, for `instGroupChecked`.
+let igcDone: {[i32]: boolean} = Map()
+
+function instGroupCallNote(at: SolveAt) {
+  if inferQuiet || monoRecheckDepth > 0 || elabCapLive() { return 0 }
+  for x in igcAt {
+    if x.ix == at.ix { return 0 }
+  }
+  igcAt.push(
+    {
+      bNames: at.bNames.slice(0),
+      bTys: at.bTys.slice(0),
+      rNames: at.rNames.slice(0),
+      rTys: at.rTys.slice(0),
+      ix: at.ix,
+      callee: at.callee,
+      who: at.who,
+      hNames: at.hNames.slice(0),
+      hArgNo: at.hArgNo.slice(0),
+      hArgNode: at.hArgNode.slice(0),
+      kinds: at.kinds,
+      toggles: at.toggles,
+      selfOwner: at.selfOwner,
+      argOwner: at.argOwner,
+    },
+  )
+  igcCtx.push(substCtxNow())
+  igcOwner.push(cstrOwnerTop())
+  igcCur.push(curFnDeclIx)
+  igcMark.push(bndCount(BND_ARG))
+  return 0
+}
+
+// Once declaration `fn` is checked by the real pass: a group's members are checked one after
+// another, so each group call's judge (`argRule`) also asks every row its callee recorded since,
+// until none is new; once every member is checked, the group's frame list is fixed (`instAllocs`).
+export function instGroupChecked(fn: i32) {
+  if inferQuiet || monoRecheckDepth > 0 || elabCapLive() { return 0 }
+  igcDone[fn] = true
+  const others = inferCycleOthers(fn)
+  if others.length == 0 { return 0 }
+  let going = true
+  while going {
+    going = false
+    let g = 0
+    while g < igcAt.length {
+      const n = bndCount(BND_ARG)
+      if igcMark[g] < n {
+        const from = igcMark[g]
+        igcMark[g] = n
+        const at = igcAt[g]
+        const curWas = curFnDeclIx
+        curFnDeclIx = igcCur[g]
+        cstrOwnerStack.push(igcOwner[g])
+        const w = substCtxEnter(igcCtx[g])
+        ifaceSolveDepth = ifaceSolveDepth + 1
+        let ci = from
+        while ci < n {
+          if cstrOwnedBy(bndAt(BND_ARG, ci).fn, at.callee) { argRule(at, ci) }
+          ci = ci + 1
+        }
+        ifaceSolveDepth = ifaceSolveDepth - 1
+        substCtxLeave(w, igcCtx[g])
+        cstrOwnerStack.pop()
+        curFnDeclIx = curWas
+        if bndCount(BND_ARG) > n { going = true }
+      }
+      g = g + 1
+    }
+  }
+  for m in others {
+    if !(igcDone[m] ?? false) { return 0 }
+  }
+  const lists: InstFresh[] = []
+  const lifted: boolean[] = []
+  instGroupListFix(fn, lists, lifted)
+  for m in others { instGroupListFix(m, lists, lifted) }
+  return 0
+}
+
+// Member `fn`'s frame list, fixed as the one every call, key and re-check reads. Every member's is
+// the group's union, which depends on the member only by whether it lifts its calls' copies
+// (`ikGeneric`), so `lists`/`lifted` hold the group's lists already built, one per answer.
+function instGroupListFix(fn: i32, lists: InstFresh[], lifted: boolean[]) {
+  if instAllocs.has(fn) { return 0 }
+  const g = ikGeneric(fn)
+  let i = 0
+  while i < lifted.length {
+    if lifted[i] == g {
+      instAllocs.set(fn, lists[i])
+      return 0
+    }
+    i = i + 1
+  }
+  const a: InstFresh = { names: [], tys: [] }
+  instAllocsProvisional = false
+  if instAllocsOf(fn, a) && !instAllocsProvisional {
+    instAllocs.set(fn, a)
+    lists.push(a)
+    lifted.push(g)
+  }
+  return 0
+}
+
 // The judge of call-argument row `ci` that call `at`'s callee owns (`cstrOwnedBy`), substituting
 // the hole to the call's argument type. A hole that substitutes to another hole is re-recorded under
 // it for the outer call that pins it, and only where the callee is named, as `binRule` does.
@@ -3481,6 +4175,7 @@ function argJudgeRow(
   if (
     !cstrOwnedBy(bndAt(BND_ARG, ci).fn, calleeFn)
     || gnotDeadAtPin(bndAt(BND_ARG, ci).on, bNames, bTys)
+    || gnotDeadAtPin(bndAt(BND_ARG, ci).a, bNames, bTys)
     || bndAt(BND_ARG, ci).fn < 0 && cstrSiteOfOtherCall(argCstrFromOf(ci), ix)
   ) {
     return 0
@@ -3537,14 +4232,25 @@ function argJudgeRow(
       let mvNode = -1
       if !tyIsHole(rat) { mvNode = holeArgOriginNode(ci, hNames, hArgNode) }
       if mvNode >= 0 && !inferQuiet { holeLitMovedSet(parenPeelIx(mvNode)) }
-      noteArgCstrAt(
-        rat,
-        rexp,
-        bndAt(BND_ARG, ci).s,
-        bndAt(BND_ARG, ci).c,
-        mvNode,
-        bndAt(BND_ARG, ci).b,
-      )
+      if instGroupCall(calleeFn) {
+        noteArgCstrCellAt(
+          rat,
+          rexp,
+          bndAt(BND_ARG, ci).s,
+          bndAt(BND_ARG, ci).c,
+          mvNode,
+          bndAt(BND_ARG, ci).b,
+        )
+      } else {
+        noteArgCstrAt(
+          rat,
+          rexp,
+          bndAt(BND_ARG, ci).s,
+          bndAt(BND_ARG, ci).c,
+          mvNode,
+          bndAt(BND_ARG, ci).b,
+        )
+      }
     }
   }
   // A side still carrying a hole — bare, or as a deferred-join arm — is undecided at this
@@ -4190,6 +4896,82 @@ function rowLetAnnotated(site: i32): boolean {
   if d < 0 || d >= P.nodes.length { return false }
   const n = nodeAt(d)
   return n is LetDecl && n.letType >= 0
+}
+
+// The call copies the line-up reached closed at another answer (`instAllocPinFrom`), or that a
+// template frame closed after handing on an adoption of them still open (`adoptRule`): the call
+// has no one answer for them.
+let adoptDisagree: Map<i32, boolean> = Map()
+// The call copies a template frame handed on an open adoption of (`adoptRule`).
+let adoptForwarded: Map<i32, boolean> = Map()
+// The adoptions a frame with no instance per binding left open at its call, as (source,
+// destination), which the program's end replays (`adoptRootReplay`).
+let adoptPendOn: i32[] = []
+let adoptPendA: i32[] = []
+
+// At the program's end, after every root write and before any default: replays each adoption a
+// frame with no instance per binding left open at its call (`adoptRule`). One whose destination is
+// still open waits for `adoptRootReplayLate`.
+export function adoptRootReplay() {
+  const on: i32[] = []
+  const a: i32[] = []
+  let i = 0
+  while i < adoptPendOn.length {
+    const w = adoptPendA[i]
+    if w >= 0 && (tyHasHole(w) || tyReachesEmptyHole(w)) {
+      on.push(adoptPendOn[i])
+      a.push(w)
+    } else {
+      instAllocPinFrom(adoptPendOn[i], w)
+    }
+    i = i + 1
+  }
+  adoptPendOn = on
+  adoptPendA = a
+  return 0
+}
+
+// After every default and before `instCopyOpenDrop`: replays each adoption `adoptRootReplay` left,
+// by the same line-up, which marks a copy the default answered another way.
+export function adoptRootReplayLate() {
+  let i = 0
+  while i < adoptPendOn.length {
+    instAllocPinFrom(adoptPendOn[i], adoptPendA[i])
+    i = i + 1
+  }
+  adoptPendOn = []
+  adoptPendA = []
+  return 0
+}
+
+// The rule for one `BND_ADOPT` bound `row`: the call's copy of the empty container takes the
+// destination the template's join or delivery gave it, at the call's bindings. The template's
+// own check judged the adoption, so this raises nothing.
+function adoptRule(at: SolveAt, row: Bound): i32 {
+  if !cstrOwnedBy(row.fn, at.callee) { return 0 }
+  const g = substTyDeep(row.on, at.bNames, at.bTys)
+  const w = substTyDeep(row.a, at.bNames, at.bTys)
+  instAllocPinFrom(g, w)
+  // A destination the call's bindings leave open answers the copy later, maybe another way: in a
+  // frame with no instance per binding, the program's end replays it (`adoptRootReplay`).
+  if !inferQuiet && w >= 0 && (tyHasHole(w) || tyReachesEmptyHole(w)) {
+    if ikGeneric(curFnDeclIx) {
+      instCopiesInto(g, adoptForwarded, [])
+    } else {
+      adoptPendOn.push(g)
+      adoptPendA.push(w)
+    }
+  }
+  // Inside a template frame the call's bindings may leave both sides open: the adoption is the
+  // frame's own then, which each of its calls replays (`noteAdoptCstr`).
+  if !inferQuiet
+    && !stampsHeld
+    && monoRecheckDepth == 0
+    && (tyReachesEmptyHole(g) || tyHasHole(g))
+    && adoptDestOpen(w, cstrOwnerTop()) {
+    noteAdoptCstr(g, w, row.site)
+  }
+  return 0
 }
 
 // The binding rule for one `BND_LET` bound `row` (row `ci` of its kind) of `calleeFn`: a value the
@@ -4914,7 +5696,6 @@ export function monoRecheckBegin(
     pi = pi + 1
   }
   const stmts = body.blkStmts
-  let restMark = -1
   const neMark = bodyWalkOpen(dn.fnBody)
   let s = 0
   // An expression body's value is its implicit return, graded against the pinned result as the
@@ -4934,10 +5715,8 @@ export function monoRecheckBegin(
     const st = checkNodeHook(stmts[s])
     bodyStmtLeave(stmts[s], declIx)
     if tail { assignableExpr(stmts[s], st, want) }
-    restMark = elabDeadRestOpen(restMark)
     s = s + 1
   }
-  elabDeadRestClose(restMark)
   neLeave(neMark)
   return sv
 }
@@ -6753,7 +7532,7 @@ function fvaMakerResultAt(mc: i32, cs: i32): i32 {
 function fvaCallSig(c: Call, ix: i32): i32 {
   const ps: i32[] = []
   for a in c.callArgs {
-    const at = nodeTyIxOf(a)
+    const at = holeArgOwnTy(c, a)
     if at < 0 || at >= T.tys.length || tyHasTyVar(at) { return -1 }
     ps.push(widenLitTy(at))
   }
@@ -6974,6 +7753,24 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
     return false
   }
   const site = srcExpr
+  // A hole's `is` then-face is each instance's own member, so the conversion this delivery needs
+  // is not one the template can build or the pin re-asks: refused until it is (D19016).
+  if (
+    !fvaSameSlots(s, d)
+    && (tyFnHoldsThenFace(srcTy) || tyFnHoldsThenFace(dt))
+  ) {
+    tErr(
+      "a function of type `"
+        + tyToStr(srcTy)
+        + "` cannot be used as `"
+        + tyToStr(dt)
+        + "` here: its signature holds a value an `is` test narrowed in an un-annotated function, "
+        + "whose type each call decides, so the conversion between the two cannot be built yet. "
+        + "Annotate the parameter the test reads",
+      site,
+    )
+    return true
+  }
   const pe = nodeAt(parenPeelIx(site))
   // A generic function named as a value is instantiated by the adapter's direct call, whatever
   // type the checker gave the name (D3112); any other type parameter in the source is an

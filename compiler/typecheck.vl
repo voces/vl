@@ -9,6 +9,9 @@
 // module, so they recurse through `checkNodeHook`, which `checkProgramPass` installs.
 
 import { ovKeyedSplit } from "./check_overload"
+import { instReadAllocTy } from "./check_assignable"
+import { setPinAny } from "./check_set_pins"
+import { setPinApply } from "./check_elab_cap"
 import { identReadFnOfWrite, identTyOf, narTyAtDepth } from "./check_nar_store"
 import { cwFrameReset } from "./check_write_scan"
 import {
@@ -89,6 +92,8 @@ import {
   extFnTyMin,
   extValueSeen,
   extValueSeenSet,
+  frameArgOv,
+  frameArgOvOn,
 } from "./check_core_state"
 import { curFnDeclIx } from "./check_cursor"
 import { lbiNoteRead } from "./check_decl_scan"
@@ -116,7 +121,7 @@ import {
   cexTryFold,
   cexTryFoldBin,
   numInnerJoinsStamp,
-  recordLeafCtxTy,
+  recordJoinLeafCtxTy,
 } from "./check_fit_rules"
 import { checkFuncDeclNode, lateLetTy } from "./check_fn_decl"
 import { noteExitFirstLet } from "./check_if_value"
@@ -128,7 +133,7 @@ import {
   tailSpineNode,
 } from "./check_leaf_steps"
 import { litWide64Of } from "./check_literals"
-import { checkMatchExprNode } from "./check_match"
+import { checkMatchExprNode, matchPinScrutCheck } from "./check_match"
 import { neAssigned, neKeys, neKill } from "./check_narrow_ends"
 import { crReadHook, daCheckRead, letWriteTargetTy } from "./check_narrow_flow"
 import { crIsTestedPlace, crNoteLostName } from "./check_narrow_paths"
@@ -223,7 +228,11 @@ export function checkNode(ix: i32) {
   }
   const savedSite = pinSiteNow
   pinSiteNowSet(ix)
-  const t = checkNodeReal(ix)
+  // A frame's call check answers a read of a binding on its key's chain at the key, unwalked.
+  const ov = if frameArgOvOn { frameArgOv[ix] ?? -1 } else { -1 }
+  const t0 = if ov >= 0 { ov } else { checkNodeReal(ix) }
+  // A callee read or list literal the `judge` phase pinned is typed at its place's members.
+  const t = if setPinAny && ov < 0 { setPinApply(ix, t0) } else { t0 }
   pinSiteNowSet(savedSite)
   if expObsFn >= 0 { expObsRead(ix, t) }
   checkNodeDone(ix, t, savedTail)
@@ -242,7 +251,7 @@ function joinAdoptLits(ix: i32, t: i32): i32 {
 // A value `if` or `match` at `ix`, checked at `t`: each arm's value is delivered to the join.
 // Answers `t`.
 function joinLeavesAt(ix: i32, t: i32): i32 {
-  recordLeafCtxTy(ix, t)
+  recordJoinLeafCtxTy(ix, t)
   numInnerJoinsStamp(ix, t)
   return t
 }
@@ -429,6 +438,10 @@ function checkIdentNode(n: Ident, ix: i32): i32 {
   }
   if ty < 0 { ty = lateLetTy(ix) }
   if ty < 0 { return checkIdentUndeclared(n, ix) }
+  // A function read as a value is its own instance, at its own copy of each allocation.
+  if ix != ckCalleeIx && ix != daWriteTarget {
+    ty = instReadAllocTy(ix, identFnDeclOf(ix), ty)
+  }
   if (
     ix != ckCalleeIx
     && ty < T.tys.length
@@ -655,7 +668,9 @@ function checkNodeReal(ix: i32) {
       return joinLeavesAt(ix, joinAdoptLits(ix, checkMatchExprNode(n, ix)))
     }
     IfStmt => {
-      return joinLeavesAt(ix, joinAdoptLits(ix, checkIfStmtNode(ix)))
+      const it = joinLeavesAt(ix, joinAdoptLits(ix, checkIfStmtNode(ix)))
+      matchPinScrutCheck(ix)
+      return it
     }
     RetStmt => {
       return checkRetStmtNode(n, ix)

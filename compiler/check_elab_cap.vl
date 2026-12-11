@@ -15,9 +15,16 @@ import { ckPassReset } from "./check_stats"
 
 import { cwIxCovers } from "./check_write_scan"
 import { nodeLastTok, nodeStartTok } from "./fmt_util"
+import {
+  setPinAny,
+  setPinAt,
+  setPinPathMembers,
+  setPinPaths,
+  setPinWidenedMark,
+} from "./check_set_pins"
 
 import { decDigitsOf } from "./strutil"
-import { argOpenAt } from "./check_hole_links"
+import { argOpenAt, narPinFromMark } from "./check_hole_links"
 import { parenPeelIx } from "./check_places"
 import { paramHoleName, tpIfJoinAt } from "./check_tp_join"
 import { recHoleIdentityArg } from "./check_hole_identity"
@@ -91,6 +98,7 @@ import {
   mkMapTy,
   mkNullableTy,
   mkObjTy,
+  mkUnionRow,
   nhInnerOpen,
   tyArrayElemIx,
   tyAt,
@@ -203,35 +211,6 @@ export let elabCapTy: {[i32]: i32} = Map()
 // Literal → the type it is built at, for the elaboration in progress: its rep stamp there.
 export let elabCapRep: {[i32]: i32} = Map()
 
-// Node → the destination type it is delivered at, for the elaboration in progress.
-export let elabCapCtx: {[i32]: i32} = Map()
-
-// Node → the union it is delivered into, for the elaboration in progress.
-export let elabCapBox: {[i32]: i32} = Map()
-
-// The nodes whose `elabCapBox` record a `??` join wrote, for the elaboration in progress.
-export let elabCapBoxJoin: {[i32]: boolean} = Map()
-
-// Literal → the union whose arm it is adopted into, for the elaboration in progress.
-export let elabCapRepUnion: {[i32]: i32} = Map()
-
-// Narrowed read → the storage type it reads out of, for the elaboration in progress.
-export let elabCapNarrowed: {[i32]: i32} = Map()
-
-// Narrowed read → the arm it is typed at, for the elaboration in progress.
-export let elabCapNarrowArm: {[i32]: i32} = Map()
-
-// Delivered node → the literal set its value holds, for the elaboration in progress.
-export let elabCapAtomSrc: {[i32]: i32} = Map()
-
-// Delivered node → its converting numeric pair (`numPairCode`), for the elaboration in progress.
-export let elabCapNumPair: {[i32]: i32} = Map()
-
-// `is` test or `match` pattern → the type it tests and its pattern's type, for the elaboration in
-// progress: what `isVarTyIx` and `isPatTyIx` hold for this instance alone.
-export let elabCapIsTy: {[i32]: i32} = Map()
-export let elabCapIsPat: {[i32]: i32} = Map()
-
 // A nested function's un-annotated parameter the template left unsolved → the type its body's
 // use gives it at the elaboration in progress, and the declarations solved there.
 export let elabCapParamTy: {[string]: i32} = Map()
@@ -244,44 +223,35 @@ export let elabCallT: i32[][] = []
 export let elabCallD: i32[] = []
 
 // The record each call of an un-annotated function builds its result at, past a `null`, where it
-// is another record than the call's own, and per function the record all its calls build at (-2
-// where two differ). The record solve writes both (`callBuiltRowsNote`); emit reads them.
+// is another record than the call's own, or -2 where the record solve could not tell. The record
+// solve writes it (`callBuiltRowsNote`); emit reads it per instance key.
 let callBuiltRow: {[i32]: i32} = Map()
-let fnCallsBuiltRow: {[i32]: i32} = Map()
 export function callBuiltRowsReset() {
   callBuiltRow = Map()
-  fnCallsBuiltRow = Map()
   return 0
 }
-// Records call `c` of function `fd` as built at record `row`, its own where that is `own`; a call
-// whose build is unknown (`row` -1) leaves `fd` with no record all its calls agree on.
-export function callBuiltRowNote(c: i32, fd: i32, own: i32, row: i32) {
-  if row >= 0 && !tySame(row, own) { callBuiltRow[c] = row }
-  const prev = fnCallsBuiltRow[fd] ?? -1
-  if row < 0 || (prev >= 0 && !tySame(prev, row)) { fnCallsBuiltRow[fd] = -2 }
-  else if prev == -1 { fnCallsBuiltRow[fd] = row }
+// Records call `c` as built at record `row`, its own where that is `own`, or unknown (`row` -1).
+export function callBuiltRowNote(c: i32, own: i32, row: i32) {
+  if row < 0 { callBuiltRow[c] = -2 }
+  else if !tySame(row, own) { callBuiltRow[c] = row }
   return 0
 }
 // The record call `c` is built at past a `null`, or -1 where it is its own (`callBuiltRowNote`).
-export function callBuiltRowOf(c: i32): i32 { return callBuiltRow[c] ?? -1 }
-// The record every call of `fd` is built at, or -1 where they differ or none is noted.
-export function fnCallsBuiltRowOf(fd: i32): i32 {
-  const r = fnCallsBuiltRow[fd] ?? -1
+export function callBuiltRowOf(c: i32): i32 {
+  const r = callBuiltRow[c] ?? -1
   return if r >= 0 { r } else { -1 }
 }
+// Whether the record solve left call `c`'s build unknown (`callBuiltRowNote` with row -1).
+export function callBuiltRowUnknown(c: i32): boolean {
+  return (callBuiltRow[c] ?? -1) == -2
+}
 
-// How many arms of a test the instance makes dead enclose the check now, the nodes recorded
-// inside one, and the diagnostics raised outside every one.
-export let elabCapDead = 0
-export let elabCapDeadIx: {[i32]: boolean} = Map()
-export let elabCapDeadDiags = 0
-export function elabCapDeadDiagsSet(n: i32) { return elabCapDeadDiags = n }
-// How many tests the elaboration in progress found dead at its pin without a diagnostic.
-export let elabCapDeadTests = 0
-// How many tests the elaboration in progress found always true at its pin, and whether the
-// statement just checked leaves the rest of its block dead there.
-export let elabCapAlwaysTests = 0
-export let elabCapDeadRest = false
+// Per instance key, each test's verdict its own latest check there found: `TEST_NEVER`,
+// `TEST_ALWAYS` or `TEST_MAYBE`. A quiet probe records none (`elabCapLive`); `instLiveBank` takes them.
+export const TEST_MAYBE = -1
+export const TEST_NEVER = 0
+export const TEST_ALWAYS = 1
+let elabTestVerdicts: {[i32]: {[i32]: i32}} = Map()
 
 // Whether what is checked now is the program's own text, not an instance a generic or
 // un-annotated body is checked at: the null-handling findings are reported only there.
@@ -330,13 +300,6 @@ export function templateDecidesLiveness(ix: i32): boolean {
   return !elabLayoutOpenAt(ix)
 }
 
-// Whether template type `t` of node `ix` is every instance's: a type no type variable opens,
-// outside a declaration holding a per-instance record test (inst, tests decided per instance).
-export function tplTyAnswers(t: i32, ix: i32): boolean {
-  if t >= T.tys.length { return true }
-  return !tyHasTyVar(t) && !elabLayoutOpenAt(ix)
-}
-
 // Whether node `ix` lies in a declaration holding a per-instance record test, or one nested in it.
 export function elabLayoutOpenAt(ix: i32): boolean {
   if elabLayoutOpenDecls.length == 0 || ix < 0 { return false }
@@ -380,27 +343,12 @@ export function elabParamUnreadOf(fn: i32, tp: string): boolean {
 
 export function elabCapBegin(depth: i32) {
   elabCapOn = true
+  narPinFromMark(true)
   elabCapQuiet = depth
   elabCapTy = Map()
   elabCapRep = Map()
-  elabCapRepUnion = Map()
-  elabCapCtx = Map()
-  elabCapBox = Map()
-  elabCapBoxJoin = Map()
-  elabCapNarrowed = Map()
-  elabCapNarrowArm = Map()
-  elabCapAtomSrc = Map()
-  elabCapNumPair = Map()
-  elabCapIsTy = Map()
-  elabCapIsPat = Map()
   elabCapParamTy = Map()
   elabCapParamTried = Map()
-  elabCapDead = 0
-  elabCapDeadIx = Map()
-  elabCapDeadDiags = 0
-  elabCapDeadTests = 0
-  elabCapAlwaysTests = 0
-  elabCapDeadRest = false
   elabCallIx = []
   elabCallN = []
   elabCallT = []
@@ -416,6 +364,7 @@ export function elabCapBegin(depth: i32) {
 // the instance (`diagsNameCall`).
 export function elabCapEnd(from: i32, call: i32) {
   elabCapOn = false
+  narPinFromMark(false)
   diagsNameCall(from, call)
   return 0
 }
@@ -438,24 +387,8 @@ type ElabCapSaved = {
   quiet: i32,
   ty: {[i32]: i32},
   rep: {[i32]: i32},
-  repUnion: {[i32]: i32},
-  ctx: {[i32]: i32},
-  box: {[i32]: i32},
-  boxJoin: {[i32]: boolean},
-  narrowed: {[i32]: i32},
-  narrowArm: {[i32]: i32},
-  atomSrc: {[i32]: i32},
-  numPair: {[i32]: i32},
-  isTy: {[i32]: i32},
-  isPat: {[i32]: i32},
   paramTy: {[string]: i32},
   paramTried: {[i32]: boolean},
-  dead: i32,
-  deadIx: {[i32]: boolean},
-  deadDiags: i32,
-  deadTests: i32,
-  alwaysTests: i32,
-  deadRest: boolean,
   callIx: i32[],
   callN: string[][],
   callT: i32[][],
@@ -467,15 +400,37 @@ type ElabCapSaved = {
   sizes: i32[],
 }
 
+// The capture's node records, set aside while a frame's units check at its key (the walk's
+// stay the record) and given back with `elabCapTysBack`.
+export type ElabCapTys = {
+  ty: {[i32]: i32},
+  rep: {[i32]: i32},
+}
+
+function elabMapCopy(m: {[i32]: i32}): {[i32]: i32} {
+  const c: {[i32]: i32} = Map()
+  for k, v in m { c[k] = v }
+  return c
+}
+
+export function elabCapTysAside(): ElabCapTys {
+  const s: ElabCapTys = { ty: elabCapTy, rep: elabCapRep }
+  elabCapTy = elabMapCopy(elabCapTy)
+  elabCapRep = elabMapCopy(elabCapRep)
+  return s
+}
+
+export function elabCapTysBack(s: ElabCapTys) {
+  elabCapTy = s.ty
+  elabCapRep = s.rep
+  return 0
+}
+
 // The tables' sizes, which a restore must give back unchanged.
 function elabCapSizes(): i32[] {
   return [
     elabCapTy.keys().length,
     elabCapRep.keys().length,
-    elabCapCtx.keys().length,
-    elabCapBox.keys().length,
-    elabCapNarrowed.keys().length,
-    elabCapDeadIx.keys().length,
     elabCallIx.length,
     elabCbD.length,
   ]
@@ -487,24 +442,8 @@ function elabCapSave(): ElabCapSaved {
     quiet: elabCapQuiet,
     ty: elabCapTy,
     rep: elabCapRep,
-    repUnion: elabCapRepUnion,
-    ctx: elabCapCtx,
-    box: elabCapBox,
-    boxJoin: elabCapBoxJoin,
-    narrowed: elabCapNarrowed,
-    narrowArm: elabCapNarrowArm,
-    atomSrc: elabCapAtomSrc,
-    numPair: elabCapNumPair,
-    isTy: elabCapIsTy,
-    isPat: elabCapIsPat,
     paramTy: elabCapParamTy,
     paramTried: elabCapParamTried,
-    dead: elabCapDead,
-    deadIx: elabCapDeadIx,
-    deadDiags: elabCapDeadDiags,
-    deadTests: elabCapDeadTests,
-    alwaysTests: elabCapAlwaysTests,
-    deadRest: elabCapDeadRest,
     callIx: elabCallIx,
     callN: elabCallN,
     callT: elabCallT,
@@ -523,24 +462,8 @@ function elabCapRestore(s: ElabCapSaved) {
   elabCapQuiet = s.quiet
   elabCapTy = s.ty
   elabCapRep = s.rep
-  elabCapRepUnion = s.repUnion
-  elabCapCtx = s.ctx
-  elabCapBox = s.box
-  elabCapBoxJoin = s.boxJoin
-  elabCapNarrowed = s.narrowed
-  elabCapNarrowArm = s.narrowArm
-  elabCapAtomSrc = s.atomSrc
-  elabCapNumPair = s.numPair
-  elabCapIsTy = s.isTy
-  elabCapIsPat = s.isPat
   elabCapParamTy = s.paramTy
   elabCapParamTried = s.paramTried
-  elabCapDead = s.dead
-  elabCapDeadIx = s.deadIx
-  elabCapDeadDiags = s.deadDiags
-  elabCapDeadTests = s.deadTests
-  elabCapAlwaysTests = s.alwaysTests
-  elabCapDeadRest = s.deadRest
   elabCallIx = s.callIx
   elabCallN = s.callN
   elabCallT = s.callT
@@ -554,9 +477,7 @@ function elabCapRestore(s: ElabCapSaved) {
 
 // Whether the recording state is the one `s` saved, by flags, counters and table sizes.
 function elabCapIsSaved(s: ElabCapSaved): boolean {
-  if elabCapOn != s.on || elabCapQuiet != s.quiet || elabCapDead != s.dead {
-    return false
-  }
+  if elabCapOn != s.on || elabCapQuiet != s.quiet { return false }
   const now = elabCapSizes()
   let i = 0
   while i < now.length {
@@ -607,6 +528,88 @@ export function adoptTyNote(ix: i32, ty: i32): i32 {
 // The literals the program's check adopted at their destination's shape.
 let litAdoptedAt: {[i32]: boolean} = Map()
 
+// The template's adoption terms, one per literal handed to an adoption entry outside every other
+// adoption: the value, the destination handed to it and the entry (`ADOPT_REP`, `ADOPT_LIT`,
+// `ADOPT_NULL_LEAVES`, `ADOPT_NULL_RET`, `ADOPT_FIT`, `ADOPT_ARM`, `ADOPT_RET`, `ADOPT_HOLE`).
+// Each instance evaluates them at its own destination (`compiler/inst_adopt.vl`).
+export let adoptTermSrc: i32[] = []
+export let adoptTermDst: i32[] = []
+export let adoptTermKind: i32[] = []
+// The node whose own type the destination is, where the entry names one (a join's arms); else -1.
+export let adoptTermDstNode: i32[] = []
+export const ADOPT_REP = 0
+export const ADOPT_LIT = 1
+export const ADOPT_NULL_LEAVES = 2
+export const ADOPT_NULL_RET = 3
+export const ADOPT_FIT = 4
+export const ADOPT_ARM = 5
+export const ADOPT_RET = 6
+// A literal delivered at a hole, at any depth, evaluated by the delivery's fit rule. Kept apart
+// from the delivery's own `ADOPT_FIT`, which may be at one pin's destination; recorded after it,
+// this term is the hole's and its stamps win.
+export const ADOPT_HOLE = 7
+let adoptDepth = 0
+// Set once the program's own check is done: an elaboration's re-check records no term.
+let adoptTermsShut = false
+
+export function adoptTermsShutSet(v: boolean) { return adoptTermsShut = v }
+
+// The node-type reader an instance's evaluation of a term answers with; -1 reads the column.
+export let adoptOwnTyHook: (ix: i32) => i32 = adoptOwnTyNone
+
+// Whether an instance is evaluating its adoption terms now: a literal's width is the template's
+// under substitution, so no width is written.
+export let adoptEvalOn = false
+
+function adoptOwnTyNone(_ix: i32): i32 { return -1 }
+
+// Installs the evaluating instance's node-type reader, which answers -1 outside an evaluation.
+export function adoptOwnTyHookSet(f: (ix: i32) => i32) {
+  return adoptOwnTyHook = f
+}
+
+// Node `ix`'s own type for an adoption: the evaluating instance's, else the column's.
+export function adoptOwnTy(ix: i32): i32 {
+  const h = adoptOwnTyHook(ix)
+  return if h >= 0 { h } else { nodeTyIxOf(ix) }
+}
+
+// Records adoption term (`ix`, `dst`, `kind`) where the program's own check makes it outside every
+// other adoption, then enters it; `adoptLeave` closes it.
+export function adoptEnter(ix: i32, dst: i32, kind: i32, muted: boolean) {
+  return adoptEnterAt(ix, dst, -1, kind, muted)
+}
+
+// `adoptEnter` for a destination that is node `dn`'s own type.
+export function adoptEnterAt(
+  ix: i32,
+  dst: i32,
+  dn: i32,
+  kind: i32,
+  muted: boolean,
+) {
+  if adoptDepth == 0
+    && !adoptTermsShut
+    && ix >= 0
+    && dst >= 0
+    && !muted
+    && ownTextChecked()
+    && !stampsHeld
+    && litPinN.length == 0 {
+    adoptTermSrc.push(ix)
+    adoptTermDst.push(dst)
+    adoptTermKind.push(kind)
+    adoptTermDstNode.push(dn)
+  }
+  adoptDepth = adoptDepth + 1
+  return 0
+}
+
+export function adoptLeave() {
+  adoptDepth = adoptDepth - 1
+  return 0
+}
+
 // Whether a literal's shape adoption records nothing now: a speculative check, a call's re-check
 // of one pin (D4866), or a re-check a constraint holds.
 export function litAdoptUnrecorded(): boolean {
@@ -629,74 +632,25 @@ export function litAdoptTyNote(ix: i32, ty: i32): i32 {
 // Records node `ix` at type `t`; a later record of the node wins.
 export function elabCapNote(ix: i32, t: i32) {
   if ix < 0 { return 0 }
-  elabCapTy[ix] = t
-  if elabCapDead > 0 { elabCapDeadIx[ix] = true }
+  // An instance's type of a pinned callee read carries the pinned set, as the template's does.
+  elabCapTy[ix] = if setPinAny { setPinApply(ix, t) } else { t }
   return 0
 }
 
-// Records `is` test or `match` pattern `ix` as testing `tested`, its pattern typed `pat`, where an
-// elaboration is recording.
-export function elabCapIsNote(ix: i32, tested: i32, pat: i32) {
-  if ix < 0 || !elabCapLive() { return 0 }
-  if tested >= 0 { elabCapIsTy[ix] = tested }
-  if pat >= 0 { elabCapIsPat[ix] = pat }
+// Records that test `ix`, checked at the instance key in progress, has verdict `v` there.
+export function elabTestVerdictNote(ix: i32, v: i32) {
+  if !elabCapLive() || ix < 0 { return 0 }
+  const vs = elabTestVerdicts[elabCapKey] ?? Map()
+  vs[ix] = v
+  elabTestVerdicts[elabCapKey] = vs
   return 0
 }
 
-// Records the read `ix`, typed `t`, as narrowed out of `store`; a read typed at its storage is none.
-export function elabCapNarrowNote(ix: i32, t: i32, store: i32) {
-  if ix < 0 { return 0 }
-  const narrowed = store >= 0 && store != t
-  elabCapNarrowed[ix] = if narrowed { store } else { -1 }
-  elabCapNarrowArm[ix] = if narrowed { t } else { -1 }
-  return 0
-}
-
-// Enters the arm of a test the instance makes dead; whether it is the outermost one.
-export function elabCapDeadEnter(): boolean {
-  elabCapDead = elabCapDead + 1
-  return elabCapDead == 1
-}
-
-// Leaves that arm; the outermost counts the diagnostics raised since `d0` as dead ones.
-export function elabCapDeadLeave(outer: boolean, d0: i32) {
-  elabCapDead = elabCapDead - 1
-  if outer { elabCapDeadDiags = elabCapDeadDiags + T.diags.length - d0 }
-  return 0
-}
-
-// Notes a test the instance makes dead whose refusal the re-check does not raise.
-export function elabCapDeadTestNote() {
-  elabCapDeadTests = elabCapDeadTests + 1
-  return 0
-}
-
-// Notes a test the instance makes always true.
-export function elabCapAlwaysTestNote() {
-  elabCapAlwaysTests = elabCapAlwaysTests + 1
-  return 0
-}
-
-export function elabCapDeadRestSet(v: boolean) { return elabCapDeadRest = v }
-
-// After a block's statement: opens the dead rest of the block when that statement left one,
-// answering the diagnostic mark to close it at; `mark` unchanged when one is open or none is due.
-export function elabDeadRestOpen(mark: i32): i32 {
-  if !elabCapDeadRest { return mark }
-  elabCapDeadRest = false
-  if mark >= 0 || !elabCapLive() { return mark }
-  elabCapDead = elabCapDead + 1
-  return T.diags.length
-}
-
-// At the block's end: closes a dead rest `elabDeadRestOpen` opened at `mark`.
-export function elabDeadRestClose(mark: i32) {
-  if mark < 0 { return 0 }
-  elabCapDead = elabCapDead - 1
-  if elabCapDead == 0 {
-    elabCapDeadDiags = elabCapDeadDiags + T.diags.length - mark
-  }
-  return 0
+// Takes key `k`'s test verdicts, forgetting them.
+export function elabTestVerdictsTake(k: i32): {[i32]: i32} {
+  const vs = elabTestVerdicts[k] ?? Map()
+  elabTestVerdicts.delete(k)
+  return vs
 }
 
 // Whether the instance being re-checked keys `let` node `ix` by its type: `set` (a function set
@@ -710,6 +664,7 @@ export function elabCapApartLet(ix: i32, set: boolean): boolean {
     return false
   }
   const init = parenPeelIx(ld.letInit)
+  if init < 0 || init >= P.nodes.length { return false }
   if tpIfJoinAt.has(init) { return true }
   const src = if nodeAt(init) is Ident { identDeclOf(init) } else { -1 }
   return src >= 0 && src != ix && elabCapApartLet(src, false)
@@ -775,14 +730,6 @@ export function elabCbNote(d: i32, x: i32, names: string[], tys: i32[]) {
   return 0
 }
 
-// Calls of a module binding above its declaration, which the checker types no row for.
-export let elabEarlyCalls: i32[] = []
-
-export function elabEarlyCallNote(ix: i32) {
-  if !inferQuiet && !i32ListHas(elabEarlyCalls, ix) { elabEarlyCalls.push(ix) }
-  return 0
-}
-
 // Each generic call's callee declaration, by call node, as the checker resolved it.
 export let elabCallDecl: {[i32]: i32} = Map()
 
@@ -844,7 +791,7 @@ export function elabKeyOpenSet(k: i32, pos: i32[]) {
 }
 
 // Appends to `names`/`tys` an open-argument entry per un-annotated parameter of `decl`, or one typed
-// exactly as a type parameter only it names and bound to a list (`elabDefaultListTy`), whose argument
+// exactly as a type parameter and bound to a list (`elabDefaultListTy`), whose argument
 // at call `call` is a collection the default settled and nothing writes (`argOpenAt`), so that call
 // keys an instance apart from one handed a written collection (D18217, D18399). Answers the positions.
 export function openArgEntries(
@@ -859,8 +806,8 @@ export function openArgEntries(
   let i = 0
   while i < f.fnParams.length {
     const p = nodeAt(f.fnParams[i])
-    // A parameter typed exactly as a type parameter only it names asks that type parameter's
-    // binding, as an un-annotated one asks its hole.
+    // A parameter typed exactly as a type parameter asks that type parameter's binding, as an
+    // un-annotated one asks its hole.
     const tp = elabBareTyParamOf(f, i)
     const hn = if tp != "" { tp } else { "?" + f.fnName + "." + i32ToStr(i) }
     const hj = strListIndexOf(names, hn)
@@ -915,8 +862,9 @@ export function elabForwardOpenEntries(
   let i = 0
   while i < f.fnParams.length && i < cn.callArgs.length {
     const p = nodeAt(f.fnParams[i])
-    // A parameter typed exactly as one of the callee's type parameters, which no other parameter
-    // names, pairs with that type parameter's binding as an un-annotated one pairs with its hole.
+    // A parameter typed exactly as one of the callee's type parameters pairs with that type
+    // parameter's binding as an un-annotated one pairs with its hole. The entry is the position's:
+    // another parameter the same type parameter types keeps its own answer.
     const tp = elabBareTyParamOf(f, i)
     const hj = strListIndexOf(
       names,
@@ -970,26 +918,13 @@ export function elabForwardOpenEntries(
   return 0
 }
 
-// The type parameter of `fn` that parameter `i` is annotated as exactly, where no other parameter's
-// annotation names it, else "": the argument alone binds it.
+// The type parameter of `fn` that parameter `i` is annotated as exactly, else "". Another parameter
+// may bind it too: an open-argument entry speaks for its own position only (D18398).
 export function elabBareTyParamOf(fn: FuncDecl, i: i32): string {
   if i < 0 || i >= fn.fnParams.length { return "" }
   const p = nodeAt(fn.fnParams[i])
   const r = if p is Param && p.parType >= 0 { nodeAt(p.parType) } else { nodeAt(fn.fnParams[i]) }
   if !(r is TypeRef) || !strListHas(fn.fnTyParams, r.tyName) { return "" }
-  let j = 0
-  while j < fn.fnParams.length {
-    const q = nodeAt(fn.fnParams[j])
-    if (
-      j != i
-      && q is Param
-      && q.parType >= 0
-      && tsMentionsAnyName(annTsOf(q.parType), [r.tyName])
-    ) {
-      return ""
-    }
-    j = j + 1
-  }
   return r.tyName
 }
 
@@ -1249,18 +1184,34 @@ export function openArgEntryName(nm: string): boolean {
   return nm.length > 3 && nm.slice(0, 3) == "~o."
 }
 
-// Whether the instance being re-checked holds an unwritten collection at parameter `pos`: 1 open,
-// 0 not, -1 when no instance is or a call's bind row did not build its key.
-export function elabCapParamOpen(pos: i32): i32 {
-  if (
-    pos < 0
-    || !elabCapLive()
-    || elabCapKey < 0
-    || !elabKeyOpenPos.has(elabCapKey)
-  ) {
-    return -1
+// Whether binding name `nm` is an allocation entry (`$al.`), which types its container node.
+export function allocEntryName(nm: string): boolean {
+  return nm.length > 4 && nm.slice(0, 4) == "$al."
+}
+
+// Whether allocation entry `nm` (`$al.<node>` or `$al.<call>.<node>`) names a node in declaration
+// `decl`'s frame or one nested in it: `decl` reads that entry.
+export function allocEntryIn(decl: i32, nm: string): boolean {
+  if !allocEntryName(nm) { return false }
+  let n = 0
+  let i = 4
+  while i < nm.length && nm.charCodeAt(i) >= 48 && nm.charCodeAt(i) <= 57 {
+    n = n * 10 + (nm.charCodeAt(i) - 48)
+    i = i + 1
   }
-  return if i32ListHas(elabKeyOpenPos[elabCapKey] ?? [], pos) { 1 } else { 0 }
+  let e = cwEnclosingFnOf(n)
+  while e >= 0 {
+    if e == decl { return true }
+    e = cwEnclosingFnOf(e)
+  }
+  return false
+}
+
+// Whether key `k` holds an unwritten collection at parameter `pos`: 1 open, 0 not, -1 for no key
+// or one a call's bind row did not build.
+export function elabKeyParamOpen(k: i32, pos: i32): i32 {
+  if pos < 0 || k < 0 || !elabKeyOpenPos.has(k) { return -1 }
+  return if i32ListHas(elabKeyOpenPos[k] ?? [], pos) { 1 } else { 0 }
 }
 
 // The elaboration keys a call reaches with a type parameter left at the default: the instance's
@@ -1274,11 +1225,6 @@ export function elabDefaultReachedNote(k: i32) {
 // Whether elaboration key `k` is one a call reaches at a type parameter's default.
 export function elabKeyAtDefault(k: i32): boolean {
   return k >= 0 && (elabDefaultReachedKeys[k] ?? false)
-}
-
-// Whether the re-checked instance is one a call reaches at a type parameter's default.
-export function elabCapAtDefault(): boolean {
-  return elabKeyAtDefault(elabCapKey)
 }
 
 // Each nested declaration's enclosing declaration, -1 at module scope, from the generic pass.
@@ -1628,6 +1574,16 @@ export function elabPinRollback(m: ElabPinMark) {
 }
 
 export function elabHolePinNote(name: string, ty: i32) {
+  return elabHolePinAt(name, ty, true)
+}
+
+// `elabHolePinNote` for a derived hole's answer: it joins the row its binding's direct pins
+// opened and opens none, since a read of a template column is no instance of its own.
+export function elabHoleDerivedPinNote(name: string, ty: i32) {
+  return elabHolePinAt(name, ty, false)
+}
+
+function elabHolePinAt(name: string, ty: i32, open: boolean) {
   const live = elabCapLive()
   if !live && elabPinsClosed { return 0 }
   if !elabTyClosed(ty) { return 0 }
@@ -1651,6 +1607,7 @@ export function elabHolePinNote(name: string, ty: i32) {
       return 0
     }
   }
+  if !open { return 0 }
   elabHoleRowDecl.push(d)
   elabHoleRowFrom.push(from)
   elabHoleRowCall.push(elabPinCallNow)
@@ -2415,6 +2372,29 @@ export function elabFnSetOf(t: i32): i32[] {
   return fnSets[s]
 }
 
+// Whether each of `tys` is closed, or a function type carrying its identity set, which the
+// elaboration keys by that set (`Fn#d`) however open its signature.
+export function ikClosed(tys: i32[]): boolean {
+  for t in tys {
+    if t < 0 || tyHasTyVar(t) && elabFnSetOf(t).length == 0 { return false }
+  }
+  return true
+}
+
+// The types a call through a value of type `fnTy` binds its member's parameters at, from its
+// argument types `args`: each parameter type `fnTy` closes, else that argument's type.
+export function ikSlotArgs(fnTy: i32, args: i32[]): i32[] {
+  const f = if fnTy >= 0 && fnTy < T.tys.length { tyAt(fnTy) } else { null }
+  const out: i32[] = []
+  let i = 0
+  while i < args.length {
+    const p = if f is TyFunc && i < f.fnParamTypes.length { f.fnParamTypes[i] } else { -1 }
+    out.push(if p >= 0 && ikClosed([p]) { p } else { args[i] })
+    i = i + 1
+  }
+  return out
+}
+
 // The function `t` is the singleton type of, or -1.
 export function elabFnIdOf(t: i32): i32 {
   const ms = elabFnSetOf(t)
@@ -3158,6 +3138,11 @@ function elabSlotRecJoinTy(bd: i32, t: i32): i32 {
   }
   if !changed { return t }
   const nt = mkObjTy(names, tys)
+  // The holder's own literal is re-typed with its records.
+  const bn = nodeAt(bd)
+  if bn is LetDecl && bn.letInit >= 0 {
+    setPinWidenedMark(parenPeelIx(bn.letInit))
+  }
   // Each literal written into a slot holds the joined field, its named functions' leaves included.
   const vals: i32[] = []
   const ats: i32[] = []
@@ -3178,6 +3163,7 @@ function elabSlotRecJoinTy(bd: i32, t: i32): i32 {
           }
         }
         nodeTySetGrow(v, nt)
+        setPinWidenedMark(v)
       }
     }
   }
@@ -3240,7 +3226,16 @@ export function elabFnFieldTy(
     w = fnSetIntern(fnSetUnion(w, fnSetIntern(fnSetSorted(ds))))
   }
   const u = fnSetIntern(fnSetUnion(s, w))
-  if u == s { return t }
+  // A slot whose set already holds its writes (a pin's, or its literal's own) is widened at it.
+  if u == s {
+    if !elabFnFieldWidened(bd, steps) {
+      fnFieldWidened.push(bd)
+      fnFieldWidenedName.push(name)
+      fnFieldWidenedPath.push(path)
+      fnFieldWidenedElem.push(e)
+    }
+    return t
+  }
   let key = "field:" + i32ToStr(bd)
   for st in path { key = key + "/" + st }
   key = key + "," + i32ToStr(t)
@@ -3507,9 +3502,17 @@ export function elabFnListLetTy(bd: i32, t: i32, closedAt: i32): i32 {
   const s = elabFnSetTy[e] ?? -1
   if s < 0 { return t }
   const w = fnSlotSetOf(bd)
-  if w < 0 || w == s { return t }
+  if w < 0 { return t }
   const u = fnSetIntern(fnSetUnion(s, w))
-  if u == s { return t }
+  // A list whose element set already holds its writes (a pin's, or its literal's own) is widened
+  // at it.
+  if u == s {
+    if !i32ListHas(fnListWidened, bd) {
+      fnListWidened.push(bd)
+      fnListWidenedElem.push(e)
+    }
+    return t
+  }
   const key = "list"
     + i32ToStr(bd)
     + ","
@@ -4026,13 +4029,19 @@ function fnSlotSetIn(bd: i32, inits: boolean): i32 {
   return s
 }
 
-// The functions a call through callee node `callFn` may reach: its type's set, and for a read of
-// a `let`, or a field or element of what a `let` binds, each function its scope stores there.
-// Generic members too, which the checker's own sets leave out.
+// The functions a call through callee node `callFn` may reach: the declaration a name of one
+// denotes, whatever set its type carries (a dispatch arm's callee carries its set's); else its
+// type's set, and for a read of a `let`, or a field or element of what a `let` binds, each
+// function its scope stores there. Generic members too, which the checker's own sets leave out.
 export function elabCalleeTargets(callFn: i32): i32[] {
   const out: i32[] = []
-  for m in elabFnSetOf(elabLiveTyOf(callFn)) { out.push(m) }
   const p = parenPeelIx(callFn)
+  const nd = if p >= 0 && p < P.nodes.length && nodeAt(p) is Ident { identFnDeclOf(p) } else { -1 }
+  if nd >= 0 {
+    out.push(nd)
+    return out
+  }
+  for m in elabFnSetOf(elabLiveTyOf(callFn)) { out.push(m) }
   if p < 0 || p >= P.nodes.length { return out }
   // A `??` holds either side's functions: what its read holds, and its default (D15463).
   const pn = nodeAt(p)
@@ -4322,6 +4331,14 @@ export function fnTagCallRefusal(ix: i32, msg: string, at: i32) {
   return 0
 }
 
+// Whether call `ix` runs a function value whose set holds two or more functions.
+export function fnTagCallThroughSet(ix: i32): boolean {
+  const c = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  if !(c is Call) { return false }
+  return fnTagMembers(fnTagSetOfTy(nodeTyIxOf(parenPeelIx(c.callFn)))).length
+    > 1
+}
+
 // Every call `fnTagCallNote` recorded, in the order first seen.
 export function fnTagCalls(): i32[] { return fnTagCallIxs }
 
@@ -4605,6 +4622,17 @@ function fnSetHoldsAll(outer: i32[], inner: i32[]): boolean {
     if !i32ListHas(outer, m) { return false }
   }
   return true
+}
+
+// Whether call `ix`, typed `r`, through a callee typed open function `t`, is keyed at its own
+// signature, where each member is instanced: not where its set's results split there, as the set
+// decision found or as `r`, a union or nullable like their join (T3.6), shows.
+export function fnTagSiteKeyed(t: i32, ix: i32, r: i32): boolean {
+  if t < 0 || t >= T.tys.length || !(tyAt(t) is TyFunc) || !tyHasTyVar(t) {
+    return false
+  }
+  if fnTagCallSplits(ix) || r < 0 || r >= T.tys.length { return false }
+  return !(tyAt(r) is TyUnion) && !(tyAt(r) is TyNullable)
 }
 
 export function fnTagCallSplits(ix: i32): boolean {
@@ -5332,6 +5360,9 @@ export function fnTagEtaAgain(): boolean {
   fnTagEtaRan = true
   return true
 }
+
+// How many sets of functions the program holds; set ids run from 0 below it.
+export function fnTagSetCount(): i32 { return fnSets.length }
 
 // The members of set `s`, ascending.
 
@@ -6183,7 +6214,6 @@ export function elabCapReset() {
   etcMemo = Map()
   etcN = 0
   etcEpoch = -1
-  elabEarlyCalls = []
   elabCapQuiet = 0
   elabCapTy = Map()
   elabCbD = []
@@ -7436,31 +7466,24 @@ export function fnTagFamilyOf(s: i32): i32[] {
 // Restores this module's per-compile globals to their initial values, as a fresh instance
 // has them (`checkStateReset`).
 export function checkElabCapStateReset() {
+  adoptTermSrc = []
+  adoptTermDst = []
+  adoptTermKind = []
+  adoptTermDstNode = []
+  adoptDepth = 0
+  adoptTermsShut = false
+  adoptOwnTyHook = adoptOwnTyNone
+  adoptEvalOn = false
   litAdoptedAt = Map()
   fnTagFnrepMarked = []
   callBuiltRow = Map()
   elabCallDemandFn = elabCallDemandNone
-  elabCapAlwaysTests = 0
-  elabCapAtomSrc = Map()
-  elabCapBox = Map()
-  elabCapBoxJoin = Map()
-  elabCapCtx = Map()
-  elabCapDead = 0
-  elabCapDeadDiags = 0
-  elabCapDeadIx = Map()
-  elabCapDeadRest = false
+  elabTestVerdicts = Map()
   elabCapEntryParams = []
-  elabCapDeadTests = 0
-  elabCapIsPat = Map()
-  elabCapIsTy = Map()
   elabKeyOpenPos = Map()
   elabCapParamTried = Map()
   elabCapParamTy = Map()
-  elabCapNarrowArm = Map()
-  elabCapNarrowed = Map()
-  elabCapNumPair = Map()
   elabCapRep = Map()
-  elabCapRepUnion = Map()
   elabFnJoinApart = false
   elabFnJoinListRec = false
   elabFnJoinRecLists = false
@@ -7481,7 +7504,6 @@ export function checkElabCapStateReset() {
   elabWideRowT = []
   etcPathO = []
   etcPathT = []
-  fnCallsBuiltRow = Map()
   fnChoiceMisfit = Map()
   fnChoiceVeto = []
   fnChoiceWide = []
@@ -7527,4 +7549,145 @@ export function checkElabCapStateReset() {
   pcWriteSrc = Map()
   stampsHeld = false
   return 0
+}
+
+// Whether type `t`'s set is already members `ms`.
+export function setPinHolds(t: i32, ms: i32[]): boolean {
+  const have = fnTagMembers(fnTagSetOfTy(t))
+  if have.length != ms.length { return false }
+  let i = 0
+  while i < ms.length {
+    if have[i] != ms[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// Type `t` of node `ix` at its pins: a callee's function type carries its pinned set, and a
+// container's type carries each slot path's set at the function type that path reaches. A function
+// type that is no set, as an instance types a callee at the call's closed signature, stays one: a
+// pin moves a set's members, never makes a set.
+export function setPinApply(ix: i32, t: i32): i32 {
+  if t < 0 || t >= T.tys.length { return t }
+  const pin = setPinAt(ix)
+  let out = if pin.length > 0 { setPinFn(pin, t) } else { t }
+  const ps = setPinPaths(ix)
+  const mss = setPinPathMembers(ix)
+  let i = 0
+  while i < ps.length {
+    out = setPinAtPath(setPinSegs(ps[i]), 0, mss[i], out)
+    i = i + 1
+  }
+  return out
+}
+
+// Slot path `p`'s slot names, which never hold "/".
+function setPinSegs(p: string): string[] {
+  const out: string[] = []
+  let from = 0
+  let i = 0
+  while i <= p.length {
+    if i == p.length || p[i] == 47 {
+      out.push(p.slice(from, i))
+      from = i + 1
+    }
+    i = i + 1
+  }
+  return out
+}
+
+function setPinFn(pin: i32[], t: i32): i32 {
+  if !(tyAt(t) is TyFunc) || fnTagSetOfTy(t) < 0 { return t }
+  return setPinMint(t, setPinWith(pin, t))
+}
+
+// Type `t` with the function type slot path `segs` (from `i`) reaches carrying `pin`: `[]` is a
+// list's element or a map's value, `f:<name>` a record's field; a nullable or union is followed
+// into each member the path fits.
+function setPinAtPath(segs: string[], i: i32, pin: i32[], t: i32): i32 {
+  if t < 0 || t >= T.tys.length { return t }
+  const d = tyAt(t)
+  const done = i >= segs.length
+  const k = if done { "" } else { segs[i] }
+  return match d {
+    TyNullable => {
+      const pi = setPinAtPath(segs, i, pin, d.nInner)
+      if pi == d.nInner { t } else { mkNullableTy(pi) }
+    }
+    TyUnion => setPinAtUnion(segs, i, pin, t, d)
+    TyFunc => if done { setPinFn(pin, t) } else { t }
+    TyArray => {
+      const e = tyElemOf(d)
+      const pe = if k == "[]" { setPinAtPath(segs, i + 1, pin, e) } else { e }
+      if pe == e { t } else { mkArrayTy(pe) }
+    }
+    TyMap => {
+      const v = tyValOf(d)
+      const pv = if k == "[]" { setPinAtPath(segs, i + 1, pin, v) } else { v }
+      if pv == v { t } else { mkMapTy(tyKeyOf(d), pv, d.mSet) }
+    }
+    TyObj => setPinAtField(segs, i, pin, t, d)
+    // No slot path reaches a function inside these.
+    TyPrim | TyLit | TyVar | TyErr | TyNeg => t
+  }
+}
+
+function setPinAtUnion(
+  segs: string[],
+  i: i32,
+  pin: i32[],
+  t: i32,
+  d: TyUnion,
+): i32 {
+  const ms: i32[] = []
+  let moved = false
+  for m in d.uMembers {
+    const pm = setPinAtPath(segs, i, pin, m)
+    if pm != m { moved = true }
+    ms.push(pm)
+  }
+  return if moved { mkUnionRow(ms, d.uJoin, d.uHole) } else { t }
+}
+
+// Record `t` (`d`) with field `f:<name>`, slot `i` of `segs`, carrying `pin` along the rest.
+function setPinAtField(
+  segs: string[],
+  i: i32,
+  pin: i32[],
+  t: i32,
+  d: TyObj,
+): i32 {
+  if i >= segs.length || segs[i].length < 3 { return t }
+  const name = segs[i].slice(2, segs[i].length)
+  let j = 0
+  while j < d.objFieldNames.length {
+    if d.objFieldNames[j] == name {
+      const f = d.objFieldTypes[j]
+      const pf = setPinAtPath(segs, i + 1, pin, f)
+      if pf == f { return t }
+      const fts = d.objFieldTypes.slice(0, d.objFieldTypes.length)
+      fts[j] = pf
+      return mkObjTy(d.objFieldNames.slice(0, d.objFieldNames.length), fts)
+    }
+    j = j + 1
+  }
+  return t
+}
+
+// Pin `pin` with the members function type `t` already carries: a writer's later set is kept, so a
+// pin never narrows what any writer records.
+function setPinWith(pin: i32[], t: i32): i32[] {
+  const have = fnTagMembers(fnTagSetOfTy(t))
+  if have.length == 0 { return pin }
+  const out: i32[] = pin.slice(0, pin.length)
+  for m in have {
+    if !i32ListHas(out, m) { out.push(m) }
+  }
+  return fnSetSorted(out)
+}
+
+// Function type `t` carrying members `ms`; `t` itself where it already does, so a pin that moves
+// nothing keeps the writer's type.
+function setPinMint(t: i32, ms: i32[]): i32 {
+  return if setPinHolds(t, ms) { t } else { elabFnSetTyMint(t, ms) }
 }

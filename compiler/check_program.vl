@@ -5,7 +5,7 @@ import { typeofPassReset, typeofTy } from "./check_typeof"
 import { ckPassNote } from "./check_stats"
 import { mkDerivedHole } from "./check_coal"
 import {
-  HDW_NO_CALL,
+  HDW_NO_FN_CALL,
   HD_LITJ,
   HD_LITW,
   hdField,
@@ -24,7 +24,11 @@ import {
 } from "./check_inferred_return"
 import { nestedFnHoist } from "./check_fn_decl"
 import { settleOpenLetNames } from "./check_statements"
-import { defaultInferredRet, settleOpenUnionRows } from "./check_narrow_flow"
+import {
+  defaultInferredRet,
+  isThenFaceTy,
+  settleOpenUnionRows,
+} from "./check_narrow_flow"
 import { cwCallRetsFn, cwIxCovers } from "./check_write_scan"
 import { recDropAdopt } from "./check_rec_drop"
 import { constRangeTrips } from "./check_range_var"
@@ -137,7 +141,6 @@ import {
   ulLitNSet,
   ulTakenSet,
 } from "./check_bind_rows"
-import { refuseSharedMakerRows } from "./check_maker_rows"
 import { refuseMakerLambdaBoxDeliveries } from "./check_maker_lambdas"
 import {
   opBinDeclined,
@@ -593,11 +596,7 @@ import {
   tyParamSplitRun,
   tyParamSplitScan,
 } from "./check_typaram_bare"
-import {
-  nestedUnannotFns,
-  nestedUnannotTys,
-  pgVoidSet,
-} from "./check_side_rows"
+import { nestedUnannotFns, nestedUnannotTys } from "./check_side_rows"
 import { gradualParamOfOpenBody, tyIsDeferredJoin } from "./check_tp_join"
 import {
   REC_STORE_DEPTH,
@@ -807,11 +806,14 @@ import {
   tyTopLevelSplit,
 } from "./tyname"
 import {
+  adoptRootReplay,
+  adoptRootReplayLate,
   assignableExpr,
   fitsExpr,
   fsbRecheckFrom,
   fvaAdaptJoin,
   fvaAdaptListLit,
+  instCopyOpenDrop,
   lamRetFreshFn,
 } from "./check_assignable"
 import { checkNode } from "./typecheck"
@@ -874,6 +876,7 @@ import {
   dupNameErr,
   holeSetEarlyCallsJudge,
   holeSlotCallRetsAt,
+  isThenFaceFn,
   memberStorageDiffers,
   nameToTy,
   opSelfFnKeyFor,
@@ -4887,6 +4890,7 @@ export function checkProgramPass(rootIx: i32) {
   quietPinFn = elabPinQuiet
   cwCallRetsFn = holeSlotCallRetsAt
   lamRetFreshFn = lamRetFreshRetype
+  isThenFaceFn = isThenFaceTy
   // Read here, after every module parsed: `initChecker` can run before the parse.
   lpOnSet(brkValSeen || lblBlkSeen)
   if !checkerArmed {
@@ -4920,7 +4924,6 @@ export function checkProgramPass(rootIx: i32) {
   isVarTyIxReset()
   narIfEndsSet(Map())
   narListDeclReadsSet(Map())
-  pgVoidSet([])
   cFuncPinTyIxSet(-1)
   cObjPinTyIxSet(-1)
   let ntz = 0
@@ -4988,6 +4991,8 @@ export function checkProgramPass(rootIx: i32) {
     }
     bo = bo + 1
   }
+  // Every root write is in and nothing is defaulted yet.
+  adoptRootReplay()
   let la = 0
   while la < listAt.length {
     openJoinNodeNote(listAt[la], listAt[la + 1])
@@ -5013,8 +5018,10 @@ export function checkProgramPass(rootIx: i32) {
   checkArrayNewDefaultElems()
   resolveOpenElemReads()
   flushUnfixedReads()
+  // Every default is in: a call copy still open is unbound from its row.
+  adoptRootReplayLate()
+  instCopyOpenDrop()
   checkCalleeWrites()
-  refuseSharedMakerRows()
   refuseMakerLambdaBoxDeliveries(rootIx)
   synthInlineLitUnionDecls(rootIx)
   // Rewrite literal/intersection annotation names into the emitter's runtime vocabulary —
@@ -6625,10 +6632,9 @@ function voidRetRewrite() {
 }
 
 // What `checkerForceFn` runs once installed: 0 `checkNode(a)`; 1 `assignableExpr` and 4 `fitsExpr`
-// (a, b, c) as 1 or 0; 2 `fvaAdaptJoin`/`fvaAdaptListLit`; 3 `callBuiltTy`; 5 `typeofTy`; 6, 7, 11
-// and 10 a hole of c (`HD_LITW` rule `op`, `dst`, `tree`; `HD_LITJ`) at type a, node b, or -1 where
-// no key binds c;
-// 8 `nestedFnHoist` over block a; 9 `memberCallRetAt`.
+// (a, b, c) as 1 or 0; 2 `fvaAdaptJoin`/`fvaAdaptListLit`; 3 `callBuiltTy`; 5 `typeofTy`; 6, 7, 11,
+// 10 a hole of c (`HD_LITW` rule `op`, `dst`, `tree`; `HD_LITJ`) at type a, node b, or -1 where no
+// key binds c; 8 `nestedFnHoist` over block a; 9 `memberCallRetAt`.
 function checkerForce(k: i32, a: i32, b: i32, c: i32): i32 {
   if k == 0 { return checkNode(a) }
   if k == 8 {
@@ -6672,9 +6678,9 @@ function hdMintPlain(k: i32, a: i32, b: i32, c: i32): i32 {
 // Whether hole `h` derives from a parameter of a body being checked, which that declaration's
 // instance keys bind (a callee's parameter seen at a call would leave the column open where it is
 // lowered), or from a parameter of the lambda whose body holds literal `at`, which that lambda's
-// key binds; and not through a call's result, which the arrow facts decide.
+// key binds; and not through a call's result minted with an arrow, which the arrow facts decide.
 function litHoleKeyed(h: i32, at: i32): boolean {
-  const root = hdRootThrough(h, HDW_NO_CALL)
+  const root = hdRootThrough(h, HDW_NO_FN_CALL)
   return root >= 0 && (gradualParamOfOpenBody(root) || lamParamOfBody(root, at))
 }
 

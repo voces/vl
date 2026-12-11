@@ -3,6 +3,7 @@ import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import { cloLiftCapN, cloLiftWrReset, cloLiftedFes } from "./ir_lift"
 import { reachFirstDeadAt } from "./emit_reach_first"
 import { instPinTysAt } from "./inst_ty"
+import { callOwnSigKeys } from "./fnrep_call_keys"
 import {
   PrimName,
   nhInnerOpen,
@@ -42,10 +43,8 @@ import { chainHasPrelude } from "./emit_if_arm_values"
 import { arrNewAtTop, arrNewInFn } from "./check_decl_scan"
 import { frameOwnSlot, frameParents, rootStmtSet } from "./ir_lift_scan"
 import {
-  elabHoleListAtI32,
-  elabHolePinLetTyAt,
-  elabHolePinned,
   elabInstSigTys,
+  elabLetHoleAnnTyAt,
   elabListFnElemTy,
   elabLitBindingFact,
   elabLitInstTys,
@@ -285,7 +284,6 @@ import {
   FC_I32_LIST,
   FC_MAP,
   FC_NUL_CLOSURE,
-  FC_NUL_I32_LIST,
   FC_NUL_LIT_UNION,
   FC_NUL_NONE,
   FC_NUL_REF_LIST,
@@ -1765,6 +1763,8 @@ export function collectCloSigs() {
     }
     ai = ai + 1
   }
+  // Each own signature a call is keyed at (FNREP), last, so every key above keeps its slot.
+  for k in callOwnSigKeys() { internCloSigKey(k, -1) }
   return 0
 }
 
@@ -3376,7 +3376,8 @@ function checkLocalI32(letIx: i32, fnIx: i32) {
         // own base. `boolean` rides in an i32, so a `boolean` local is the same i32 slot.
         let lcTy = nodeTyIxOf(d.letType)
         if canonRewroteNode(d.letType) { lcTy = canonTyIxOf(d.letType) }
-        if elabHolePinned(d.letType) { lcTy = elabHolePinLetTyAt(letIx, fnIx) }
+        const ht = elabLetHoleAnnTyAt(letIx, fnIx)
+        if ht >= 0 { lcTy = ht }
         const lcBase = tyScalarBasePrim(lcTy)
         if lcBase != "i32" {
           if lcBase != "boolean" {
@@ -6201,12 +6202,8 @@ function anonFieldStoreTyAt(
 // `elab` closers); any other pair is `ty`.
 function holeStoreTy(code: i32, ty: i32): i32 {
   let c = -1
-  if code == FC_I32 {
-    c = elabTyVarAtI32(ty, false)
-  } else if code == FC_I32_LIST || code == FC_NUL_I32_LIST {
-    c = elabHoleListAtI32(ty)
-    if c < 0 && code == FC_I32_LIST { c = elabTyVarAtI32(ty, true) }
-  }
+  if code == FC_I32 { c = elabTyVarAtI32(ty, false) }
+  else if code == FC_I32_LIST { c = elabTyVarAtI32(ty, true) }
   return if c >= 0 { c } else { ty }
 }
 
@@ -8794,8 +8791,12 @@ export function collectU(stmts: i32[]) {
       continue
     }
     const an = nodeAt(iau)
+    const nt = nodeTyIxOf(iau)
     // A numeric union operator's minted result boxes members no annotation names.
-    if an is BinExpr { markNumUnionResultAtoms(an.binOp, nodeTyIxOf(iau)) }
+    if an is BinExpr { markNumUnionResultAtoms(an.binOp, nt) }
+    // A call typed at a value union no annotation spells (a set call's join of members returning
+    // different types, T3.6) registers it, as an inferred binding's union is registered.
+    if an is Call && valueBoxOfTy(nt) { registerValueUnionOfTy(23, nt) }
     if an is ArrayLit {
       const aeu = arrLitInferUnionElemName(iau, -1)
       if aeu != "" {
@@ -8807,7 +8808,7 @@ export function collectU(stmts: i32[]) {
       }
       // A record element's type is the checker's join of the elements, whose fields may hold a
       // union of records only that join spells (D16911).
-      const are = tyArrayElemIx(nodeTyIxOf(iau))
+      const are = tyArrayElemIx(nt)
       if are >= 0 && are < T.tys.length && tyAt(are) is TyObj {
         if collectTyReachRegister(stmts, are, false) < 0 { return -1 }
       }

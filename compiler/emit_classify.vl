@@ -3,6 +3,7 @@ import { memberCallTakesBuiltin } from "./ir_member_rung"
 import { mapShapeAt, mapShapeOfMapAt } from "./emit_plan_map"
 import { fnrepResultTagged } from "./fnrep_state"
 import { fnOwnLetKind } from "./fnrep_param_kind"
+import { callKeyedOwn, callOwnSigKey } from "./fnrep_call_key"
 import {
   mapMonoShapeOfKey,
   mapSetShapeOfKey,
@@ -10,6 +11,7 @@ import {
   mapShapeIsSet,
 } from "./map_shapes"
 import { instHeaderCalleeSlot } from "./inst_ty"
+import { instLitRepUnionAt } from "./inst_delivery"
 import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import { cloLiftCapN, cloLiftWrName, cloLiftWriteSlot } from "./ir_lift"
 import { tyClosedOr, tyHasNullMember } from "./tyquery"
@@ -184,6 +186,7 @@ import {
   fnTagLeafId,
   fnTagListTy,
   fnTagRetIsTagged,
+  fnTagSiteKeyed,
   fnTagTyIsTagged,
 } from "./check_elab_cap"
 import { canonUnionMemberTysOf } from "./check_program"
@@ -203,6 +206,7 @@ import {
   tyIsNulLitUnionNiche,
   tyIsNullUnit,
   tyIsValueUnionBox,
+  tyLitTargetByValue,
 } from "./check_ty_rep"
 import { listDisjointDepth, nameIsNewtypeBrand } from "./check_type_shape"
 import { recLitOnlyDeclOf } from "./check_rec_fresh"
@@ -386,6 +390,7 @@ import {
   elabDeclFnOf,
   elabDeliveredSlotTy,
   elabFnReturnsRecordAt,
+  elabFrameKeyOf,
   elabHasHolderMemberTy,
   elabHasHolderRecords,
   elabHasResultFact,
@@ -395,17 +400,17 @@ import {
   elabHolderRecordAt,
   elabHoldsRecordAnywhere,
   elabHoleFnClosed,
-  elabHolePinLetTyAt,
-  elabHolePinned,
+  elabKeyAt,
   elabKeyAtPos,
   elabLetAssigned,
   elabLetAssignedValues,
+  elabLetHoleAnnTyAt,
   elabListFnElemTy,
-  elabNarrowedFromAt,
+  elabNarrowTermIn,
   elabNodeTyAt,
-  elabParamStorageTy,
   elabPlaceRecordAt,
   elabPlainReturnsRecord,
+  elabRepBindAt,
   elabSlotFieldRecord,
   elabSlotInstTyAt,
   elabSlotTyAt,
@@ -414,7 +419,6 @@ import {
   fnSetTyKeep,
   isStorageRead,
   litRepTyAt,
-  litRepUnionAt,
   luOvGen,
   luOvOn,
   luOvTyOf,
@@ -653,6 +657,7 @@ import {
   nodeRepIs,
   nodeRepIsAtom,
   nodeRepIsNulAtom,
+  nodeRepsNullRefAt,
   ownTagFitsAt,
   ownTagHeldTys,
   repAtomMk,
@@ -998,7 +1003,11 @@ import {
   recUnionRecMember,
   storeLetBuiltOf,
 } from "./check_fit_rules"
-import { holeFnArgRetAtParams, tyProvesNonNull } from "./check_relate_core"
+import {
+  holeFnArgRetAtParams,
+  tyHoldsAllocName,
+  tyProvesNonNull,
+} from "./check_relate_core"
 import {
   flattenVariantsInto,
   isNullTy,
@@ -1052,7 +1061,8 @@ export function fnSigKeyOf(fe: i32) {
 }
 
 // Whether a parameter of lifted function `fe` has a type that no instance closes there, so its
-// `$fnsig` token would be a default and not the value it is called with.
+// `$fnsig` token would be a default and not the value it is called with; one at a frame allocation
+// is each instance's, so the template's signature is none's.
 export function fnSigParamOpen(fe: i32): boolean {
   if fe < 0 || fe >= fnStmts.length { return false }
   const fx = fnStmts[fe]
@@ -1060,12 +1070,8 @@ export function fnSigParamOpen(fe: i32): boolean {
   if !(fn is FuncDecl) { return false }
   for p in fn.fnParams {
     const tn = parTyNode(p)
-    if (
-      fnSigTokOfTy(nodeTyIxOf(if tn >= 0 { tn } else { fnParamSrc(p) }), fx)
-      == ""
-    ) {
-      return true
-    }
+    const pt = nodeTyIxOf(if tn >= 0 { tn } else { fnParamSrc(p) })
+    if fnSigTokOfTy(pt, fx) == "" || tyHoldsAllocName(pt) { return true }
   }
   return false
 }
@@ -2123,12 +2129,14 @@ export function identReadAtomKindAt(ix: i32, fnIx: i32): i32 {
   // Before monomorphize no cell is classified yet; the read's storage type names its rep.
   const sk = if emitPhaseReached("monomorphized") { identStoreClaimed(rx, fnIx) } else { repSigKindOfTy(readNarrowedStoreAt(rx, fnIx)) }
   if sk != "union" { return -1 }
+  // A re-read of an assignment's target is the value just stored (E7.1), whose atom the pin names;
+  // the target's own type is its cell's, so no elaboration of it is asked.
   const pt = asgReReadPinAt(rx, fnIx)
-  return if pt >= 0 { readAtomAgreed(rx, pt, fnIx) } else { readTypeVerdict(rx, fnIx) }
+  return if pt >= 0 { readAtomAgreed(-1, pt, fnIx) } else { readTypeVerdict(rx, fnIx) }
 }
 
-// The atom type `t` is, when the instance's elaboration of `rx` names the same one, else -1: a
-// pinned hole can make the read wider than the generic body's type.
+// The atom type `t` is, when the instance's elaboration of `rx` (none for -1) names the same one,
+// else -1: a pinned hole can make the read wider than the generic body's type.
 function readAtomAgreed(rx: i32, t: i32, fnIx: i32): i32 {
   const k = readAtomKindOfTy(t)
   if k < 0 || k == 6 { return -1 }
@@ -3431,7 +3439,7 @@ function letCellKindGo(letIx: i32, fnIx: i32): VKind {
   if nk != null && bk != null && nk != bk { return nk }
   const ck = if letBindRepClaims(letIx, fnIx) { letBindRep(letIx, fnIx).rdKind } else { null }
   if ck != null { return ck }
-  const ht = if d0 is LetDecl && elabHolePinned(d0.letType) { elabHolePinLetTyAt(letIx, fnIx) } else { -1 }
+  const ht = elabLetHoleAnnTyAt(letIx, fnIx)
   if ht >= 0 { return repSigKindOfTy(ht) ?? "i32" }
   if d0 is LetDecl && d0.letType >= 0 { return vtKindOfType(d0.letType) }
   const ow = letOpenCallWidth(letIx, fnIx)
@@ -5637,20 +5645,19 @@ function ifExprRefKindOf(ifIx: i32, fnIx: i32): VKind | null {
   }
 }
 
-// Join `ifIx`'s rep: the record it is stamped as built at where it is typed as a union of records
-// whose every arm is built there (a kept maker's call beside a literal, D16979), else its own.
+// Join `ifIx`'s rep: the container it is stamped built at (`joinStampedContainerTy`), else its own.
 function ifJoinRep(ifIx: i32, fnIx: i32): RepDesc {
-  const own = nodeTyAt(ifIx, fnIx)
-  if (
-    own >= 0
-    && own < T.tys.length
-    && tyAt(own) is TyUnion
-    && nodeRepStamped(ifIx)
-  ) {
-    const s = nodeRepTyIxOf(ifIx)
-    if s >= 0 && s < T.tys.length && tyAt(s) is TyObj { return repOfTy(s) }
-  }
-  return repOfNode(ifIx, fnIx)
+  const s = joinStampedContainerTy(ifIx, fnIx)
+  return if s >= 0 { repOfTy(s) } else { repOfNode(ifIx, fnIx) }
+}
+
+// The record or list join `ix` is stamped built at in function `fnIx`, the instance's where it
+// decides one (its arms adopted at a destination, D15020, D16979); else -1.
+export function joinStampedContainerTy(ix: i32, fnIx: i32): i32 {
+  if !nodeRepStamped(ix) { return -1 }
+  const s = nodeRepTyAt(ix, fnIx)
+  if !builtContainerTy(s) || tySameSealed(s, nodeTyAt(ix, fnIx)) { return -1 }
+  return s
 }
 
 // The `fbValtype` slot (second arg) for a ref-typed if-expression join of `kind`: the
@@ -5740,9 +5747,7 @@ function spineFloatLeafBits(exprIx: i32, fnIx: i32) {
   if exprIx < 0 { return 0 }
   const e = nodeAt(exprIx)
   if e is Paren { return spineFloatLeafBits(e.parInner, fnIx) }
-  if e is Unary {
-    if e.unOp == "-" { return spineFloatLeafBits(e.unArg, fnIx) }
-  }
+  if e is Unary && e.unOp == "-" { return spineFloatLeafBits(e.unArg, fnIx) }
   if e is BinExpr {
     const op = e.binOp
     if op == "+" || op == "-" || op == "*" || op == "/" || op == "%" {
@@ -5840,8 +5845,7 @@ export function exprValueTyAt(exprIx0: i32, fnIx: i32): i32 {
 function openReadTy(exprIx: i32, fnIx: i32): i32 {
   if !(nodeAt(exprIx) is Ident) { return -1 }
   const d = identLetOfRead(exprIx, fnIx)
-  const ht = elabHolePinLetTyAt(d, fnIx)
-  return if ht >= 0 { ht } else { letOpenCallTy(d, fnIx) }
+  return letOpenCallTy(d, fnIx)
 }
 
 // The type binding `letIx` is stored and read at where `letOpenCallWidth` gives it a width; -1
@@ -5946,22 +5950,6 @@ export function topLambdaRecordFe(cfx: i32): i32 {
   return fe
 }
 
-// The `$fnsig` key of call `c` at its arguments' types and its own result type, or "" where a
-// token has no rep.
-function cloCallSiteSigKey(c: Call, callIx: i32, fnIx: i32): string {
-  let key = ""
-  for a in c.callArgs {
-    const tk = repSigTokOfTy(nodeTyAt(a, fnIx))
-    if tk == "" { return "" }
-    key = key + tk
-  }
-  const rk = repSigRetTokOfTy(nodeTyAt(callIx, fnIx))
-  if rk == "" { return "" }
-  return key + rk
-}
-
-// The callee's interned `$fnsig` KEY for a value call (`f(x)`, `(o.field)(x)`, `fs[i](x)`), or "" —
-// the param tokens drive argument coercion and the key resolves the functype the `call_ref` casts to.
 export function cloCallSigKey(callIx: i32, fnIx: i32) {
   const c = nodeAt(callIx)
   if c is Call {
@@ -5970,6 +5958,9 @@ export function cloCallSigKey(callIx: i32, fnIx: i32) {
     // below, which answers "" for a callee the checker left an inference hole (D1626).
     const cfx = unwrapParen(c.callFn)
     if cfx < 0 { return "" }
+    // A call whose set's results split there is at its own signature, T9.14's join, where FNREP
+    // gives each member an entry: no member's signature serves it.
+    if callKeyedOwn(callIx) { return callOwnSigKey(callIx, fnIx) }
     // Under INST's header, a callee typed by a type parameter bound to a function is at the
     // signature of the instance the elaboration keyed the call to.
     const crt = nodeTyAt(cfx, -1)
@@ -6014,9 +6005,7 @@ export function cloCallSigKey(callIx: i32, fnIx: i32) {
           || (gLitUnionUsed != 0 && calleeRetIsNulLitUnion(c.callFn, fnIx))
         ) {
           const ak = sigKeyOfTy(nodeTyIxOf(c.callFn))
-          if ak != "" && ak != k {
-            if cloSigPosOfKey(ak) >= 0 { return ak }
-          }
+          if ak != "" && ak != k && cloSigPosOfKey(ak) >= 0 { return ak }
         }
         return k
       }
@@ -6090,7 +6079,8 @@ export function cloCallSigKey(callIx: i32, fnIx: i32) {
     // uniformly for any callee the syntactic resolvers miss (an indexed closure-array element
     // returning a struct/union, a value inferred from a factory call). `sigKeyOfTy` walks the
     // `TyFunc` spine directly, with no per-position sig producer or string spine scan.
-    const ck = sigKeyOfTy(nodeTyAt(c.callFn, fnIx))
+    let open = nodeTyAt(c.callFn, fnIx)
+    const ck = sigKeyOfTy(open)
     if ck != "" { return ck }
     // A field callee read at the instance's type parameters (D7201).
     if cre is Member {
@@ -6101,12 +6091,14 @@ export function cloCallSigKey(callIx: i32, fnIx: i32) {
       const hf = tyFieldTyOf(nonNullTy(nodeTyAt(cre.memObj, fnIx)), cre.memProp)
       const rk = sigKeyOfTy(hf)
       if rk != "" && cloSigPosOfKey(rk) >= 0 { return rk }
-      // A field read typed an open function is at the call's own argument and result types,
-      // where a closure of that signature is built (D16830).
-      if hf >= 0 && tyAt(hf) is TyFunc && tyHasTyVar(hf) {
-        const sk = cloCallSiteSigKey(c, callIx, fnIx)
-        if sk != "" && cloSigPosOfKey(sk) >= 0 { return sk }
-      }
+      open = hf
+    }
+    // A callee typed an open function (a set of generic members, a field read at an open type)
+    // is at the call's own argument and result types, where each member is instanced (D16830);
+    // not a set whose members' results split there, which has no one signature.
+    if fnTagSiteKeyed(open, callIx, nodeTyAt(callIx, fnIx)) {
+      const sk = callOwnSigKey(callIx, fnIx)
+      if sk != "" && cloSigPosOfKey(sk) >= 0 { return sk }
     }
     // A read the capture rewrite minted (`d[0]`) carries no type of its own; the cell's list
     // type names the element's function type (D3846).
@@ -6393,7 +6385,11 @@ function forInIterTyAt(iterIx: i32, fnIx: i32): i32 {
     if ov >= 0 { return ov }
   }
   const el = elabClosedTyAt(r, fnIx)
-  if el >= 0 && elabNarrowedFromAt(r, fnIx) == -1 { return el }
+  if el >= 0
+    && elabFrameKeyOf(fnIx) >= 0
+    && elabNarrowTermIn(r, elabFrameKeyOf(fnIx)) == -1 {
+    return el
+  }
   return readContainerTyAt(iterIx, fnIx)
 }
 
@@ -10599,11 +10595,7 @@ export function asExprBoxToLitUnion(ix: i32, fnIx: i32): boolean {
   if !exprUnion(n.asObj, fnIx) { return false }
   let tty = nodeTyIxOf(ix)
   if n.asMode == "null" { tty = tyPeelNul(tty) }
-  if litUnionAtomTy(tty) { return true }
-  return tty >= 0
-    && tty < T.tys.length
-    && tyAt(tty) is TyLit
-    && tyLitMemberTexts(tty).length == 1
+  return tyLitTargetByValue(tty)
 }
 
 // Whether `as` node `ix` casts a numeric literal-union scalar to a numeric literal union of the
@@ -10984,30 +10976,35 @@ function exprUnionBin(e: BinExpr, exprIx: i32, fnIx: i32): boolean {
   return false
 }
 
-// Whether join `ix`, whose checked type is a union of records, is built as one record: it is
-// stamped as that record, or every value it yields is.
-export function ifBuiltAtRecord(ix: i32): boolean {
+// Whether join `ix`, whose checked type is a union, is built as one record or list: it is stamped
+// as that container, or every value it yields is, at the instance being emitted.
+export function ifBuiltAtContainer(ix: i32): boolean {
   const t = nodeTyAt(ix, emitCurFnIx)
   if t < 0 || t >= T.tys.length || !(tyAt(t) is TyUnion) { return false }
-  const r = nodeRepTyIxOf(ix)
-  if r >= 0 && r < T.tys.length && tyAt(r) is TyObj { return true }
+  if joinStampedContainerTy(ix, emitCurFnIx) >= 0 { return true }
   let one = -1
   for l in valueTailLeaves(ix) {
-    const lr = nodeRepTyIxOf(l)
-    if lr < 0 || lr >= T.tys.length || !(tyAt(lr) is TyObj) { return false }
+    const lr = nodeRepTyAt(l, emitCurFnIx)
+    if !builtContainerTy(lr) { return false }
     if one < 0 { one = lr }
     else if !tySameSealed(one, lr) { return false }
   }
   return one >= 0
 }
 
+// Whether `t` is a record, a list or a nullable list.
+function builtContainerTy(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  return tyAt(t) is TyObj || tyAt(nonNullTy(t)) is TyArray
+}
+
 // True if the if-expression at `exprIx` yields the union box: its join is a union neither
 // arm is, or its then arm is a union. False for a numeric literal union join, or a join
 // that is a bare primitive or a list.
 function exprUnionIf(exprIx: i32, fnIx: i32): boolean {
-  // …unless the checker builds the join as the one record its arms are delivered to (D15020):
-  // that record is the value, not the union of the arms' own records.
-  if ifBuiltAtRecord(exprIx) { return false }
+  // …unless the checker builds the join as the one record or list its arms are delivered to
+  // (D15020): that container is the value, not the union of the arms' own types.
+  if ifBuiltAtContainer(exprIx) { return false }
   // …unless the join is a numeric literal union, whose rep is the `i32` and never the box (D2531).
   if nodeTyIsNumLitUnion(exprIx, fnIx) { return false }
   // …unless the JOIN is a union neither arm is: `if c { "green" } else { 7 }` joins to
@@ -11035,7 +11032,9 @@ function exprUnionIf(exprIx: i32, fnIx: i32): boolean {
   }
   if ijp >= 0 && ijp < T.tys.length {
     const ijt = tyAt(ijp)
-    if ijt is TyPrim { return false }
+    // …nor when the join reps as a nullable reference (`A | null`): its arm narrowed to the record
+    // is delivered unboxed, whatever the arm's own read is.
+    if ijt is TyPrim || nodeRepsNullRefAt(exprIx, ijp) { return false }
     if ijt is TyArray && iuTv >= 0 {
       const tvt = nodeTyAt(iuTv, fnIx)
       if tvt >= 0 && tvt < T.tys.length && !tyHasTyVar(tvt) { return false }
@@ -12125,7 +12124,7 @@ export function objVariantNameCtx(objIx: i32, fnIx: i32) {
 // The variant row of literal `objIx` built at record type `ty` in function `fnIx`: the arm's row in
 // the union the checker adopted the literal through, else the first row of `ty`'s shape; -1 for none.
 export function litArmRowOf(objIx: i32, fnIx: i32, ty: i32): i32 {
-  const au = litRepUnionAt(objIx, fnIx)
+  const au = instLitRepUnionAt(objIx, fnIx)
   const inU = if au >= 0 { variantRowInRowOfTy(unRowOfTyKey(au), ty) } else { -1 }
   return if inU >= 0 { inU } else { repVariantShapeRowOf(ty) }
 }
@@ -12989,7 +12988,7 @@ function exprStoredRepTy(exprIx: i32, fnIx: i32, depth: i32): i32 {
     }
     // A parameter an instance is keyed by the storage of is held at that storage (D17816).
     if dn is Param {
-      const st = elabParamStorageTy(d, fnIx)
+      const st = elabRepBindAt(d, elabKeyAt(fnIx), -1)
       if st >= 0 { return st }
     }
     // A parameter stored at a wider build than its type reads its annotation's.

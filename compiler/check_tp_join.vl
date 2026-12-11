@@ -21,6 +21,7 @@ import {
   HD_ARMJ,
   HD_BINOP,
   HD_GALT,
+  HD_GIS,
   HD_GNOT,
   hdAlt,
   hdBase,
@@ -167,12 +168,13 @@ function bodyParamRead(t: i32): boolean {
   return r >= 0 && tyIsNamedParamHole(r) && tyParamOfInnermostBody(r)
 }
 
-// The value derived hole `t` reads through an `is` test's narrowing of (`HD_GALT`, `HD_GNOT`), or
-// -1 when its chain crosses no narrowing.
+// The value derived hole `t` reads through an `is` test's narrowing of (`HD_GALT`, `HD_GIS`,
+// `HD_GNOT`), or -1 when its chain crosses no narrowing.
 function narrowedBase(t: i32): i32 {
   let row = hdRowOf(t)
   while row >= 0 {
-    if hdKind[row] == HD_GALT || hdKind[row] == HD_GNOT { return hdBase[row] }
+    const nk = hdKind[row]
+    if nk == HD_GALT || nk == HD_GIS || nk == HD_GNOT { return hdBase[row] }
     // A base is minted before the row deriving from it, so the chain only descends.
     const next = hdRowOf(hdBase[row])
     if next >= row { return -1 }
@@ -447,8 +449,9 @@ function paramArithHole(t: i32, wide: boolean): boolean {
 
 // The join of `a` and `b` when every member is a declared type parameter, a null, or a
 // parameter's arithmetic where one member is beside a wide operand (`paramArithHole`), and one
-// parameter is the checked body's own: each member once, re-joined at each pin. -1 otherwise.
-export function tpOpenJoin(a: i32, b: i32): i32 {
+// parameter is the checked body's own: each member once, marked by the caller's rule `apart`.
+// -1 otherwise.
+export function tpOpenJoin(a: i32, b: i32, apart: boolean): i32 {
   const ms0: i32[] = []
   flattenVariantsInto(a, ms0)
   flattenVariantsInto(b, ms0)
@@ -501,10 +504,11 @@ export function tpOpenJoin(a: i32, b: i32): i32 {
     return mkNullableTy(kept[0])
   }
   // A lambda's holes alone read as the hole-union view, one hole each pin answers as the union.
-  const u = if allLam { tyHoleUnionView(mkHoleJoinUnionTy(kept, 0, 1)) } else { mkJoinUnionTy(kept, 1) }
+  const jm = if apart { 2 } else { 1 }
+  const u = if allLam { tyHoleUnionView(mkHoleJoinUnionTy(kept, 0, jm)) } else { mkJoinUnionTy(kept, jm) }
   noteHoleTpJoin(u)
   if !hasNull { return u }
-  return mkJoinNullableTy(u, 1)
+  return mkJoinNullableTy(u, jm)
 }
 
 // Whether `t` is a bare parameter hole of a lambda whose body is being checked (no derived hole),
@@ -769,7 +773,9 @@ export function tyIsDeferredJoin(tyIx: i32) {
     TyUnion => {
       let i = 0
       while i < t.uMembers.length {
-        if tyIsHole(t.uMembers[i]) { return true }
+        // A declared parameter is a member the instance binds, not a hole a pin re-folds.
+        const m = t.uMembers[i]
+        if tyIsHole(m) && !tyIsDeclaredParam(m) { return true }
         i = i + 1
       }
       return false

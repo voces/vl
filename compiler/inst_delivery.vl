@@ -1,0 +1,142 @@
+// A delivery's destination, its box and a literal's adopted union at an instance (inst): the
+// template's terms (a declared type, a join node's type, a call parameter through the reach),
+// read at the instance's key; the box is the checker's keep rule over the template's ordered
+// writes (`compiler/check_fit_rules.vl:boxTyStampOne`), never an instance re-check's record.
+
+import {
+  nodeBoxJoin,
+  nodeBoxTyIxOf,
+  nodeBoxWrites,
+  nodeCtxFrom,
+  nodeCtxTyIxOf,
+  nodeRepUnionIx,
+  nodeStampTy,
+} from "./check_core_state"
+import { boxTyKeeps, tyIsUnionDst } from "./check_fit_rules"
+import {
+  ekByDecl,
+  ekDecl,
+  elabEnclosingFn,
+  elabInstTyAt,
+  elabKeyAt,
+  elabNodeTy,
+  elabNodeTyAt,
+  elabSubstClosed,
+} from "./emit_elab"
+import { instDeliveredParamAt } from "./inst_delivered"
+import { tplTyAnswers } from "./inst_tpl_answers"
+import { nodeSrcOf } from "./symbols"
+
+// The destination type node `ix` is delivered at in emitted function `fnIx`'s instance: a join's
+// own type there, an argument's parameter under the reach (`instDeliveredAt`, else the callee's
+// own type in the frame), else the template's substituted; -1 where the template's is every
+// instance's, there is none, or it does not close.
+export function instCtxAt(ix: i32, fnIx: i32): i32 {
+  if ix < 0 || fnIx < 0 || ekDecl.length == 0 { return -1 }
+  const k = elabKeyAt(fnIx)
+  if k < 0 { return -1 }
+  const at = instFactNode(ix, nodeCtxTyIxOf(ix) >= 0)
+  const j = nodeCtxFrom.get(at) ?? -1
+  if j >= 0 { return elabNodeTyAt(j, fnIx) }
+  const d = instDeliveredParamAt(ix, k)
+  if d >= 0 { return d }
+  const t = nodeCtxTyIxOf(at)
+  if t < 0 || tplTyAnswers(t, at) { return -1 }
+  return elabInstTyAt(t, fnIx)
+}
+
+// The union node `ix` is delivered into in emitted function `fnIx`'s instance, or -1.
+export function instBoxAt(ix: i32, fnIx: i32): i32 {
+  if ix < 0 || fnIx < 0 || ekDecl.length == 0 { return -1 }
+  return instBoxIn(ix, elabKeyAt(fnIx), fnIx)
+}
+
+// Whether any instance key exists, so `instBoxDeliveriesAt` can answer anything.
+export function instBoxDeliveriesOn(): boolean { return ekDecl.length > 0 }
+
+// Node `ix`'s box delivery at each instance as triples onto `out`: the node, the union it is boxed
+// into at that instance, and the node's own type there.
+export function instBoxDeliveriesAt(ix: i32, out: i32[]) {
+  if nodeBoxTyIxOf(ix) < 0 && !nodeBoxWrites.has(ix) { return 0 }
+  for k in instKeysOver(ix) {
+    const u = instBoxIn(ix, k, -1)
+    if u >= 0 {
+      out.push(ix)
+      out.push(u)
+      out.push(elabNodeTy(ix, k))
+    }
+  }
+  return 0
+}
+
+// The union whose arm literal `ix` (or its copy source) is adopted into in emitted function
+// `fnIx`'s instance: the checker's record under that instance's substitution where it closes,
+// else the record; -1 where no adoption went through a union.
+export function instLitRepUnionAt(ix: i32, fnIx: i32): i32 {
+  if ix < 0 { return -1 }
+  const at = if nodeStampTy(ix) >= 0 { ix } else { nodeSrcOf(ix) }
+  const u = nodeRepUnionIx[at] ?? (-1)
+  if u < 0 || fnIx < 0 || ekDecl.length == 0 || tplTyAnswers(u, at) { return u }
+  const s = elabInstTyAt(u, fnIx)
+  return if s >= 0 { s } else { u }
+}
+
+// The union node `ix` is delivered into at instance `k` (emitted function `fnIx`, or -1 where the
+// reader has only the key): the template's box writes, each a join node's type there or a type
+// under `k`'s substitution, folded by the checker's keep rule; -1 for none.
+function instBoxIn(ix: i32, k: i32, fnIx: i32): i32 {
+  if ix < 0 || k < 0 { return -1 }
+  const at = instFactNode(ix, nodeBoxTyIxOf(ix) >= 0 || nodeBoxWrites.has(ix))
+  const ws = nodeBoxWrites.get(at) ?? null
+  let cur = -1
+  let curJoin = false
+  if ws == null {
+    const b = nodeBoxTyIxOf(at)
+    cur = if b < 0 || tplTyAnswers(b, at) { b } else { elabSubstClosed(b, k) }
+    if !tyIsUnionDst(cur) { cur = -1 }
+    curJoin = nodeBoxJoin[at] ?? false
+  } else {
+    let i = 0
+    while i + 1 < ws.length {
+      const s = instBoxWriteTy(ws[i], k, fnIx)
+      const j = ws[i + 1] == 1
+      i = i + 2
+      if !tyIsUnionDst(s) || (j && cur >= 0 && !curJoin) || boxTyKeeps(cur, s) {
+        continue
+      }
+      cur = s
+      curJoin = j
+    }
+  }
+  // An argument's delivery is a write of its parameter at the instance (`instDeliveredParamAt`).
+  const d = if fnIx >= 0 { instDeliveredParamAt(ix, k) } else { -1 }
+  if tyIsUnionDst(d) && !boxTyKeeps(cur, d) { return d }
+  return cur
+}
+
+// Box write `w` at instance `k`: a type substituted, or a join node (`-2 - node`) read at the
+// frame, or at the key where the reader has no frame.
+function instBoxWriteTy(w: i32, k: i32, fnIx: i32): i32 {
+  if w >= 0 { return elabSubstClosed(w, k) }
+  return if fnIx >= 0 { elabNodeTyAt(0 - w - 2, fnIx) } else { elabNodeTy(0 - w - 2, k) }
+}
+
+// The node whose template delivery facts node `ix` reads: `ix` where it `has` them, else the
+// checked node a node minted after check copies.
+function instFactNode(ix: i32, has: boolean): i32 {
+  if has { return ix }
+  const src = nodeSrcOf(ix)
+  return if src >= 0 { src } else { ix }
+}
+
+// The instance keys node `ix`'s body is elaborated under: those of the nearest declaration
+// around it that has any; none at the top level.
+function instKeysOver(ix: i32): i32[] {
+  let d = elabEnclosingFn(ix)
+  while d >= 0 {
+    const ks = ekByDecl[d] ?? []
+    if ks.length > 0 { return ks }
+    d = elabEnclosingFn(d)
+  }
+  return []
+}

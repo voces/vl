@@ -247,6 +247,7 @@ import {
   MAP_KEY_STR,
   mapKeyKindOfTy,
   mapTwinUnionMember,
+  nulDisciplineOfTy,
   tyIsValueUnionBox,
   valueRowKind,
 } from "./check_ty_rep"
@@ -601,8 +602,8 @@ function repFieldLitAsSet(ty: i32): i32[] {
 
 // Which equivalence a rep key renders: `canon` structural; `elem` the ref-list element key; `mv`
 // the map-value key; `row` a struct row's identity, a closure keyed as one cell; `store` is
-// `canon` but a tagged set's function keys as its stored `i32` id, as `row` and `mv` key it, so a
-// row's list and map fields key by storage at every depth.
+// `canon` but keyed by storage. Every key but `canon` keys a tagged set's function as its stored
+// `i32` id (`repKeyStoresTaggedFn`), so storage keys agree at every depth.
 type RepKeyMode = "canon" | "elem" | "mv" | "row" | "store"
 
 // Whether `mode` is the full structural key: it expands a declared struct, softens a
@@ -638,6 +639,18 @@ function repKeyFoldsLeafList(mode: RepKeyMode): boolean {
       return true
     }
     "canon" | "mv" | "row" | "store" => {
+      return false
+    }
+  }
+}
+
+// Whether `mode` keys a tagged set's function as the `i32` id it is stored as: every storage key.
+function repKeyStoresTaggedFn(mode: RepKeyMode): boolean {
+  match mode {
+    "elem" | "mv" | "row" | "store" => {
+      return true
+    }
+    "canon" => {
       return false
     }
   }
@@ -1746,9 +1759,9 @@ function hcMemoPut(ty: i32, mode: RepKeyMode, r: i32) {
   return 0
 }
 
-// The identity walk, arm for arm the id of `repKeyGo`'s string, with one deliberate
-// difference: a union's members, and under `canon` an object's fields, are sorted, so a
-// reordered spelling of one type is one id (D1712) where the string keeps spelling order.
+// The identity walk, arm for arm the id of `repKeyGo`'s string, with two deliberate
+// differences: a union's members, and under `canon` an object's fields, are sorted (D1712); and
+// a storage key folds a tagged set's function to `i32`, which the string does not.
 function repIdGo(ty: i32, mode: RepKeyMode): i32 {
   const t = tyAt(ty)
   match t {
@@ -1817,7 +1830,7 @@ function repIdGo(ty: i32, mode: RepKeyMode): i32 {
     TyFunc => {
       // A tagged set's function is stored as its member's `i32` id: so a map value holds it,
       // and so a row keys it at every depth.
-      const stored = mode == "mv" || mode == "row" || mode == "store"
+      const stored = repKeyStoresTaggedFn(mode)
       if stored && fnTagTyIsTagged(ty) && fnTagSetOfTy(ty) >= 0 {
         return hcPrimId("i32")
       }
@@ -4832,6 +4845,12 @@ export function nodeRepIsNullRef(ix: i32, fnIx: i32): boolean {
   return repDescIsNullRef(nodeRep(ix, fnIx))
 }
 
+// Whether node `ix`, read at closed type `ty`, reps as a nullable reference (`A | null`); false
+// for an open type.
+export function nodeRepsNullRefAt(ix: i32, ty: i32): boolean {
+  return !tyHasTyVar(ty) && repDescIsNullRef(repOfNodeAt(ix, ty))
+}
+
 // Whether rep `d` is a nullable reference, whose null test is `ref.is_null`.
 export function repDescIsNullRef(d: RepDesc): boolean {
   return d.rdNul == 1 && repIsNullRefKind(d)
@@ -5926,59 +5945,6 @@ function rtOfUnion(ty: i32, members: i32[]): i32 {
     return rtComplete(ix, ty)
   }
   return rtUnsup("union:unclassified", ty)
-}
-
-// The nullable DISCIPLINE for inner type `inner` — `rdNul`'s vocabulary
-// (1 nullable ref niche · 2 i32 sentinel 2 · 3 atom sentinel -1 · 4 boxed),
-// or 0 when no discipline exists (the nullable is a policy gap).
-export function nulDisciplineOfTy(inner: i32): i32 {
-  const it = tyAt(inner)
-  return match it {
-    TyPrim => {
-      // Exhaustive over `PrimName` and `_`-less: `0` is "no nullable discipline (a policy gap)",
-      // a real answer, so a new prim must declare its discipline here.
-      match it.primName {
-        "string" => 1
-        "boolean" => 2
-        "i32" | "i64" | "f64" | "f32" | "v128" => 4
-        // No nullable discipline.
-        "void" | "null" | "never" | "u8" | "i8" | "u16" | "i16" => 0
-      }
-    }
-    // A function takes its own rep's discipline: a tagged set's i32 id, else the closure ref.
-    TyFunc => {
-      if fnTagTyIsTagged(inner) { return 4 }
-      1
-    }
-    TyObj | TyArray | TyMap => 1
-    TyUnion => {
-      // Any string-literal-union inner, aliased or inline, takes the atom sentinel.
-      if tyIsLitUnion(inner) { return 3 }
-      if tyIsValueUnionBox(inner) { return 4 }
-      // A numeric literal union takes its base scalar's discipline.
-      const nb = numLitUnionBaseTy(inner)
-      if nb >= 0 { return nulDisciplineOfTy(nb) }
-      // Lists that all spell one list take a list's discipline.
-      if oneListUnionRender(inner) != "" { return 1 }
-      // A one-member union takes its member's; `Json`'s `TyUnion[TyNullable(rest)]` holds its null.
-      if it.uMembers.length == 1 { return nulDisciplineOfTy(it.uMembers[0]) }
-      // Maps nothing can tell apart take their one map's niche.
-      if mapTwinUnionMember(inner) >= 0 { return 1 }
-      0
-    }
-    // A doubled nullable takes the single one's discipline.
-    TyNullable => {
-      if nhInnerOpen(it.nInner) { return 0 }
-      nulDisciplineOfTy(it.nInner)
-    }
-    // `"x" | null` is the atom sentinel; `1 | null` takes its base scalar's discipline.
-    TyLit => {
-      if it.litKind == "str" { return 3 }
-      nulDisciplineOfTy(litBaseTy(it))
-    }
-    // Negation and unnarrowable leaves — no discipline.
-    TyNeg | TyVar | TyErr => 0
-  }
 }
 
 function rtOfNullable(ty: i32, inner: i32): i32 {

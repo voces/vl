@@ -1,4 +1,5 @@
 import { shapeArmAt, shapeElabKeyFn } from "./check_shape_record"
+import { VariantRowArm, variantRowArmOf } from "./emit_plan_union"
 import { testFault } from "./test_fault"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
@@ -22,10 +23,11 @@ import {
   fnrepConvFe,
   fnrepConvParamTys,
   fnrepConvRetTy,
+  fnrepLocalAny,
   fnrepLocalTyOf,
-  fnrepParamTyOf,
   fnrepResultTyOf,
 } from "./fnrep_state"
+import { fnrepParamDeclTy } from "./fnrep_param_kind"
 import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
 import {
   instDeclSlotsMany,
@@ -201,7 +203,7 @@ import {
 import { irTyF64, irTyI64 } from "./ir_helper"
 import { fnSigIdxOfFn } from "./emit_closure_sites"
 import { numUnionMinted } from "./check_union_mint"
-import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
+import { i32ListHas, strListHas } from "./listutil"
 import {
   ArrayLit,
   AsExpr,
@@ -442,7 +444,6 @@ import {
   UnionEqNulPlan,
   VariantFieldArm,
   VariantIsArm,
-  VariantRowArm,
   armIndexWriteArmsOf,
   armSiteAtLitSet,
   arrCopyCallNamed,
@@ -670,7 +671,6 @@ import {
   variantFieldBoxTy,
   variantFieldStoreValueArmOf,
   variantIsArmOf,
-  variantRowArmOf,
   zextLoadName,
   zextLoadOf,
 } from "./wasmEmit"
@@ -899,8 +899,6 @@ import {
   elabFnWrapSigs,
   elabHasHolderRecords,
   elabHasRetRecords,
-  elabHolePinLetTyAt,
-  elabHolePinLitTyAt,
   elabInstTyAt,
   elabLamProducerSigs,
   elabMakerLamOf,
@@ -973,6 +971,7 @@ import {
   holderRecordTy,
   identIsEnvCapture,
   identNameIsUserBound,
+  joinStampedContainerTy,
   letArmCellRow,
   letAtomCellTy,
   letBindIsAtom,
@@ -1077,6 +1076,7 @@ import {
   PLACE_REP_UNDECIDED,
   PlaceKind,
   elemOfIterableTyAt,
+  elemPlaceRepAt,
   mapValIsAtomAt,
   mapValIsNulBoolAt,
   placeRepAt,
@@ -2500,7 +2500,7 @@ function memberEqMissOf(recvIx: i32, ix: i32, r: i32): string {
     const ok = match a {
       "str" => repPrim(r) == "str"
       "nulStr" => rn is RNullable && repPrim(rn.rnInner) == "str"
-      "union" => repIsBoxShaped(r) && boxLitsMissOf(recvIx, [quoteLex(texts[i])]) == ""
+      "union" => repIsBoxShaped(r) && boxLitsMissOf(ix, recvIx, [quoteLex(texts[i])]) == ""
       "num" => false
     }
     if !ok { return "is literal member " + a + " at " + repWhat(r) }
@@ -2511,10 +2511,10 @@ function memberEqMissOf(recvIx: i32, ix: i32, r: i32): string {
 
 // Why a box receiver `recvIx` is not tested against each literal of `lexes` by a tag test (or a
 // static false) the IR writes, else "": `emitUnionLitIs` refuses the literal.
-function boxLitsMissOf(recvIx: i32, lexes: string[]): string {
+function boxLitsMissOf(isIx: i32, recvIx: i32, lexes: string[]): string {
   if lexes.length == 0 { return "is literal box none" }
   for lex in lexes {
-    const a = unionLitIsPlanOf(recvIx, lex, ibFnIx).ulArm
+    const a = unionLitIsPlanOf(isIx, recvIx, lex, ibFnIx).ulArm
     if a == "noSet" || a == "noArm" { return "is literal box " + a }
   }
   return ""
@@ -2545,7 +2545,7 @@ function isLitArmsTest(
     "mapNull" | "mapHas" | "nicheNever" | "nicheTest" | "atomTrue" | "memberNoRecv" | "memberTrue" | "none" => false
   }
   if !ok { return irBMiss("is literal arms operand rep") }
-  const why = if la == "memberEq" { memberEqMissOf(n.isObj, ix, irBOpRep(v)) } else if la == "boxLits" || la == "numBox" { boxLitsMissOf(n.isObj, litIsBoxLexes(ix, la)) } else { "" }
+  const why = if la == "memberEq" { memberEqMissOf(n.isObj, ix, irBOpRep(v)) } else if la == "boxLits" || la == "numBox" { boxLitsMissOf(ix, n.isObj, litIsBoxLexes(ix, la)) } else { "" }
   if why != "" { return irBMiss(why) }
   // A receiver read more than once is read again as the builder read it (`irHoistRecv`); a temp
   // no read writes again is held in a local, read once (it reads no effect).
@@ -4379,14 +4379,6 @@ function letSharedFieldAtomTy(d: i32): i32 {
   return if m is Member { sharedFieldAtomTy(m, iv) } else { -1 }
 }
 
-// The rep literal `ix` (a negation peeled) has as a store into a hole-pinned binding, or -1.
-function holePinLitRep(ix: i32): i32 {
-  const n = nodeAt(ix)
-  const l = if n is Unary && n.unOp == "-" { unwrapParen(n.unArg) } else { ix }
-  const t = elabHolePinLitTyAt(l, ibFnIx)
-  return if t >= 0 { repNodeOfTy(t) } else { -1 }
-}
-
 // The rep of `openCoalMapTy`'s type, or -1.
 function openCoalMapRep(ix: i32): i32 {
   const t = openCoalMapTy(ix)
@@ -4521,8 +4513,9 @@ function globalCellRecordTy(ix: i32): i32 {
   return if ct >= 0 && !irTyOpen(ct) { ct } else { -1 }
 }
 
-// The storage FNREP decided for read `ix` in the unit being built (`fnrepLocalTyOf`): a `let`'s read
-// by its source declaration, a lambda or a named function read as a value by its own source; or -1.
+// The storage FNREP decided for read `ix` in the unit being built: a `let`'s read by its source
+// declaration, a parameter's by its position, a lambda or named function read as a value by its own
+// source; or -1.
 // Every copy of a keyed instance's template reads one entry.
 function decidedLetReadTy(ix: i32): i32 {
   if ix < 0 || ix >= P.nodes.length { return -1 }
@@ -4532,6 +4525,7 @@ function decidedLetReadTy(ix: i32): i32 {
   const d = identDeclOf(ix)
   if d < 0 { return -1 }
   if nodeAt(d) is LetDecl { return fnrepLocalTyOf(ibFnPos, srcNodeOf(d)) }
+  if nodeAt(d) is Param { return fnrepParamDeclTy(ix, ibFnPos) }
   // A named function read as a value is created at the storage decided for that read.
   return if nodeAt(d) is FuncDecl { fnrepLocalTyOf(ibFnPos, srcNodeOf(ix)) } else { -1 }
 }
@@ -4539,6 +4533,9 @@ function decidedLetReadTy(ix: i32): i32 {
 // `ix`'s type: its callee's result for an untyped call of a declaration (an operator a generic
 // instance rewrote to its overload), else its recorded type.
 export function exprTyOf(ix: i32): i32 {
+  // A keyed unit's node the decision re-typed is of its decided-node entry, by its source.
+  const kt = if ix >= 0 && fnrepLocalAny(ibFnPos) { fnrepLocalTyOf(ibFnPos, srcNodeOf(ix)) } else { -1 }
+  if kt >= 0 { return kt }
   // An assignment's re-read of its target is of the value just stored, as legacy's `readTyHere`.
   const ra = asgReReadOf(ix)
   if ra >= 0 {
@@ -4564,6 +4561,8 @@ export function exprTyOf(ix: i32): i32 {
   // A read of a parameter held at the row legacy declares it at reads that row.
   const pv = declRowParamVarOf(ix)
   if pv >= 0 { return ib.irVars[pv].vTy }
+  const jl = joinBuiltListTy(ix)
+  if jl >= 0 { return jl }
   const t = nodeTyAt(ix, ibFnIx)
   // A read typed open reads its binding's storage where the IR holds that variable closed.
   if t >= 0 && irTyOpen(t) {
@@ -5213,8 +5212,6 @@ function openListLocalTy(d: i32): i32 {
 // a binding, at the type that call is built at; else `t`.
 function openLocalInitTy(d: i32, t: i32): i32 {
   if t >= 0 && !irTyOpen(t) { return t }
-  const ht = elabHolePinLetTyAt(d, ibFnIx)
-  if ht >= 0 { return ht }
   const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   if !(dn is LetDecl) || dn.letType >= 0 || dn.letInit < 0 { return t }
   // A binding holding a call its frame types open is stored at the width legacy's one reader
@@ -5763,7 +5760,15 @@ function condIsTest(ix: i32): boolean {
 // A value `if`: a join temp at `rep` each arm's one value is delivered into (`ifArm`), so an
 // `else if` is that arm's own value. A missing `else` is the rep's null.
 function ifExpr(b: i32[], n0: IfStmt, ix0: i32, rep0: i32): Opnd {
-  return ifExprAt(b, n0, ix0, rep0, -1)
+  // A join the checker builds at a list is typed there, its arms delivered at it (`exprTyOf`).
+  const jl = joinBuiltListTy(ix0)
+  return ifExprAt(
+    b,
+    n0,
+    ix0,
+    rep0,
+    if jl >= 0 && repNodeOfTy(jl) == rep0 { jl } else { -1 },
+  )
 }
 
 // `ifExpr` at type `ty0` where that is not -1: a destination's own, whose rep `rep0` each arm
@@ -5911,6 +5916,15 @@ function spineLinkOf(elseIx: i32): i32 {
   return tv
 }
 
+// The list, or nullable list, value `if` `ix` is stamped built at, other than its own type; -1.
+function joinBuiltListTy(ix: i32): i32 {
+  if ix < 0 || ix >= P.nodes.length || !(nodeAt(ix) is IfStmt) { return -1 }
+  const t = joinStampedContainerTy(ix, ibFnIx)
+  const r = if t >= 0 { repNodeAt(repNodeOfTy(t)) } else { null }
+  const l = if r is RNullable { repNodeAt(r.rnInner) } else { r }
+  return if l is RList { t } else { -1 }
+}
+
 // Whether value `if` `n` (node `ix`), a record join on legacy's reference arm with a nested value
 // `if` arm, is delivered at plain record `dst` other than its own rep.
 function nestedJoinAt(n: IfStmt, ix: i32, dst: i32): boolean {
@@ -5982,7 +5996,10 @@ function ifRefExpr(b: i32[], n: IfStmt, ix: i32, rep: i32, rj: RefJoin): Opnd {
   const nestedAt = kind == "struct" && rn is RRecord && ifArmNested(n)
   if kind == "struct" && (rj.rjSlot < 0 || nestedAt) {
     const ut = repTyOf(rep)
-    const us = if ut >= 0 && !irTyOpen(ut) { structIndexOfTy(ut) } else { -1 }
+    // A nullable join opens at its record's row.
+    const ur = repNodeAt(rep)
+    const rt = repTyOf(if ur is RNullable { ur.rnInner } else { rep })
+    const us = if ut >= 0 && !irTyOpen(ut) { structIndexOfTy(rt) } else { -1 }
     if us < 0 || repNodeOfTy(ut) != rep { return irBMiss("if record join row") }
     return refIfLink(b, n, ix, rep, ut, kind, us, false, false)
   }
@@ -9780,14 +9797,7 @@ function capturedArgDelivers(arm: CapturedArgArm): boolean {
 // call before the claim declines, inside a claim only (`callRefSplitKind`).
 function callSplitRefuse(c: Call, ix: i32) {
   if !emitSoftFail { return 0 }
-  const k = callRefSplitKind(ix, c.callFn, ibFnIx)
-  if k == 1 {
-    emitFailAt(
-      "emitProgram: this call runs functions that return different types, and one of them is also held where it cannot be stored as one of the functions this value may hold, so the call has no one signature",
-      ix,
-    )
-  }
-  if k == 2 {
+  if callRefSplitKind(ix, c.callFn, ibFnIx) == 2 {
     emitFailAt(
       "emitProgram: this call runs a function value that may hold any of a set of functions returning different types, held where the instance keeps them at one signature; dispatching such a call per function is not built yet",
       ix,
@@ -12174,11 +12184,12 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const at = b.length
   const v = pushRecvExpr(b, m.memObj)
   const ln = repNodeAt(irBOpRep(v))
+  const se = elemPlaceRepAt(irBOpRep(v), ibFnIx)
   if ibMiss != "" || !(ln is RList) { return missRhs("push operand coercion") }
   // A packed list's element, at any sub-word width, is pushed as a plain i32, which its backing
   // truncates.
-  const nulPush = repPrim(ln.rlsElem) == "null"
-  const er = if repSubWord(ln.rlsElem) || nulPush { repNodeOfTy(TY_I32) } else { ln.rlsElem }
+  const nulPush = repPrim(se) == "null"
+  const er = if repSubWord(se) || nulPush { repNodeOfTy(TY_I32) } else { se }
   const xAt = b.length
   // A `null[]`'s element is its i32 storage's sentinel, as an element store writes it.
   const x0 = if nulPush { nulSentinelStore(b, c.callArgs[0], er) } else { deliver(b, c.callArgs[0], er, -1) }
@@ -12303,8 +12314,9 @@ function pushValueAssignsRecv(b: i32[], v: Opnd, at: i32): boolean {
 // rep. The lowering writes the value, then reads that local or the receiver variable's own.
 function pushLateRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const ln = repNodeAt(exprRepOf(m.memObj))
+  const se = elemPlaceRepAt(exprRepOf(m.memObj), ibFnIx)
   if !(ln is RList) { return missRhs("push operand coercion") }
-  const er = if repSubWord(ln.rlsElem) { repNodeOfTy(TY_I32) } else { ln.rlsElem }
+  const er = if repSubWord(se) { repNodeOfTy(TY_I32) } else { se }
   const at = b.length
   const v0 = pushRecvExpr(b, m.memObj)
   if ibMiss != "" || irBOpRep(v0) != exprRepOf(m.memObj) {
@@ -15539,16 +15551,17 @@ function arrNew(b: i32[], n: Call, ix: i32, rep: i32): Opnd {
   const boxTy = arrNewFillBoxTy(ix, fill, ibFnIx)
   const ln = repNodeAt(rep)
   if !(ln is RList) { return irBMiss("array new rep") }
+  const se = elemPlaceRepAt(rep, ibFnIx)
   const lenAt = b.length
   const len0 = irBExpr(b, n.callArgs[0])
   const fillAt = b.length
   // The fill is delivered at the element rep, as a literal element of the same value is; one
   // legacy boxes is boxed at its union (`arrNewFillBoxTy`), as a union element is.
   // Otherwise at the element rep's own type, so a fill already boxed at that union passes as is.
-  const et = repTyOf(ln.rlsElem)
+  const et = repTyOf(se)
   // A `null[]`'s fill is its i32 storage's sentinel, as an element store writes it.
-  const nulFill = repPrim(ln.rlsElem) == "null"
-  const v0 = if nulFill { nulSentinelStore(b, fill, repNodeOfTy(TY_I32)) } else if boxTy >= 0 { boxTempRetag(b, unionElemValue(b, fill), fill, ln.rlsElem, -1, boxTy) } else { deliver(b, fill, ln.rlsElem, et) }
+  const nulFill = repPrim(se) == "null"
+  const v0 = if nulFill { nulSentinelStore(b, fill, repNodeOfTy(TY_I32)) } else if boxTy >= 0 { boxTempRetag(b, unionElemValue(b, fill), fill, se, -1, boxTy) } else { deliver(b, fill, se, et) }
   if ibMiss != "" { return v0 }
   const ops: Opnd[] = [len0, v0]
   if (
@@ -15567,7 +15580,7 @@ function arrNew(b: i32[], n: Call, ix: i32, rep: i32): Opnd {
   if repPrim(irBOpRep(len)) != "i32" {
     return irBMiss("array new length coercion")
   }
-  if irBOpRep(v) != (if nulFill { repNodeOfTy(TY_I32) } else { ln.rlsElem }) {
+  if irBOpRep(v) != (if nulFill { repNodeOfTy(TY_I32) } else { se }) {
     return irBMiss("array new fill coercion")
   }
   return irBLetTemp(b, { lnLen: len, lnFill: v, lnAt: ix }, ix, rep)
@@ -16041,17 +16054,18 @@ function arrayLit(
   const lrep = if atBt { repNodeOfTy(bt) } else { rep }
   const ln = repNodeAt(lrep)
   if !(ln is RList) { return irBMiss("array rep") }
+  const se = elemPlaceRepAt(lrep, ibFnIx)
   // A union-box slot's elements are boxes: a list the instance reps at its bound member is not one.
   if (
     arm == "ref"
     && (arrLitUnionBoxSlot(ix, ibFnIx, lb) >= 0 || uslot >= 0)
-    && !heldAsBox(ln.rlsElem)
+    && !heldAsBox(se)
   ) {
     return irBMiss("array union element rep")
   }
   // A packed list's elements are built as plain i32s, which its backing truncates; a `null[]`'s
   // too, its i32 storage holding each `null` as the sentinel.
-  const er = if arm == "u8" || repPrim(ln.rlsElem) == "null" { repNodeOfTy(TY_I32) } else { ln.rlsElem }
+  const er = if arm == "u8" || repPrim(se) == "null" { repNodeOfTy(TY_I32) } else { se }
   const elems: Opnd[] = []
   const starts: i32[] = []
   // A `for` iterable's signed number literal at a number element is one immediate, as legacy's
@@ -19108,8 +19122,6 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
   const pr = if own < 0 && !nv { irBOpenLocalReadRep(ix) } else { -1 }
   // An arithmetic operator whose own type has no rep computes at legacy's width (`binNumWidth`).
   const br = if own < 0 && !nv && pr < 0 { openBinRep(ix) } else { -1 }
-  // A literal stored into a hole-pinned binding is at that binding's type in this instance.
-  const hr = if own < 0 && (n is NumLit || n is Unary) { holePinLitRep(ix) } else { -1 }
   // An array literal whose own type has no rep is at the type legacy builds it at.
   const ar = if own < 0 && n is ArrayLit { openArrLitRep(ix) } else { -1 }
   // A shared field read off a hole receiver is at its arms' one storage type (`ir_build_ref`).
@@ -19128,7 +19140,7 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
     && !nv
     && n is NullLit
     && nullOwnAt(ix, ibFnIx) == NULL_OWN_NONE
-  const rep = if un { repNodeOfNullUnit() } else if nv { repNodeOfTy(TY_I32) } else if pr >= 0 { pr } else if br >= 0 { br } else if hr >= 0 { hr } else if ar >= 0 { ar } else if mr >= 0 { mr } else if cr >= 0 { cr } else if ir >= 0 { ir } else if xr >= 0 { xr } else { own }
+  const rep = if un { repNodeOfNullUnit() } else if nv { repNodeOfTy(TY_I32) } else if pr >= 0 { pr } else if br >= 0 { br } else if ar >= 0 { ar } else if mr >= 0 { mr } else if cr >= 0 { cr } else if ir >= 0 { ir } else if xr >= 0 { xr } else { own }
   // A direct call whose own type has no rep is at its callee's result rep.
   if rep < 0 && n is Call && !nv { return openCallValue(b, n, ix) }
   // A desugared optional call's minted callee has no type: it is the field the plain `.f` call reads
@@ -19602,7 +19614,19 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
         if repStoresAs(rep, sr) { return irBLetTemp(b, rhs, ix, rep) }
         // Any other call is built at the callee's rep: legacy's direct call writes the value the
         // callee returns as it stands, and the call's consumer meets that rep.
-        return irBLetTempTy(b, rhs, ix, sr, calleeResultTyAt(rhs.caCallee, sr))
+        const cv = irBLetTempTy(
+          b,
+          rhs,
+          ix,
+          sr,
+          calleeResultTyAt(rhs.caCallee, sr),
+        )
+        // A call typed at a union its callee's scalar result is one member of (a set call's
+        // join, T3.6) holds that result boxed at the union; `irConvert` refuses any other.
+        if repNodeAt(rep) is RBox && repPrim(sr) != null {
+          return irConvert(b, cv, rep, nodeTyAt(ix, ibFnIx), ix)
+        }
+        return cv
       }
     }
     // A result the elaboration stamped at another record than its checked type is laid out at
@@ -21116,16 +21140,17 @@ function elemStore(b: i32[], n: BinExpr, t: Index, ix: i32) {
   const i = irBExpr(b, t.idxIndex)
   const ln = repNodeAt(irBOpRep(v))
   if !(ln is RList) { return skip("store operand coercion") }
+  const se = elemPlaceRepAt(irBOpRep(v), ibFnIx)
   // A packed list's element is stored as a plain i32, which its backing truncates; a `null[]`'s
   // as its i32 storage's sentinel.
-  const er = if repSubWord(ln.rlsElem) || repPrim(ln.rlsElem) == "null" { repNodeOfTy(TY_I32) } else { ln.rlsElem }
+  const er = if repSubWord(se) || repPrim(se) == "null" { repNodeOfTy(TY_I32) } else { se }
   const xat = b.length
   // Its sentinel is an i32 only where the list's own rep holds `null[]`'s i32 storage.
-  if nulStore && repPrim(ln.rlsElem) != "null" {
+  if nulStore && repPrim(se) != "null" {
     return skip("store null unit sentinel rep")
   }
   // Every value a `null[]` element takes is its sentinel, the value read for its effects.
-  const x0 = if nulStore || repPrim(ln.rlsElem) == "null" { nulSentinelStore(b, n.binRight, er) } else if site { boxTempRetag(b, unionElemValue(b, n.binRight), n.binRight, er, -1, st.unionTy) } else { deliver(b, n.binRight, er, -1) }
+  const x0 = if nulStore || repPrim(se) == "null" { nulSentinelStore(b, n.binRight, er) } else if site { boxTempRetag(b, unionElemValue(b, n.binRight), n.binRight, er, -1, st.unionTy) } else { deliver(b, n.binRight, er, -1) }
   if ibMiss != "" { return 0 }
   // A value at another rep goes into the element's slot through the one converter.
   const x = if irBOpRep(x0) != er { irConvertStored(b, x0, er, repTyOf(er), n.binRight) } else { x0 }
@@ -21975,7 +22000,8 @@ function forInStmtAt(
   const lpr = repPrim(lr)
   let er = -1
   if ln is RList {
-    er = if repSubWord(ln.rlsElem) { repNodeOfTy(TY_I32) } else { ln.rlsElem }
+    const se = elemPlaceRepAt(lr, ibFnIx)
+    er = if repSubWord(se) { repNodeOfTy(TY_I32) } else { se }
   }
   if lpr != null && lpr == "str" { er = repNodeOfTy(TY_I32) }
   if mr >= 0 { er = repNodeOfTy(elemOfIterableTyAt(n.fiIter, ibFnIx)) }
@@ -24101,22 +24127,16 @@ function calleeParamTy(p: i32, fnIx: i32, pos: i32): i32 {
 let ibCalleeParamAt: {[i32]: i32} = Map()
 let ibCalleeParamFn: {[i32]: i32} = Map()
 
-// The storage FNREP decided for parameter `p` of `fnIx` at `fnStmts` slot `pos`, or -1.
-function paramDecidedTy(p: i32, fnIx: i32, pos: i32): i32 {
-  const fn = if fnIx >= 0 && fnIx < P.nodes.length { nodeAt(fnIx) } else { null }
-  if !(fn is FuncDecl) { return -1 }
-  const i = i32ListIndexOf(fn.fnParams, p)
-  if i < 0 { return -1 }
-  return fnrepParamTyOf(pos, i)
-}
-
 // Parameter `p`'s type in `fnIx` at `fnStmts` slot `pos`: the storage FNREP decided for it, else its
-// scope's, else, in a clone whose nodes carry none, the annotation legacy's valtype reads.
+// scope's where closed, else the annotation legacy's valtype reads: a clone pinned at an instance
+// carries the closed annotation its instance pins, where its nodes read the template's open type.
 function paramCheckedTy(p: i32, fnIx: i32, pos: i32): i32 {
-  const dec = paramDecidedTy(p, fnIx, pos)
+  const dec = fnrepParamDeclTy(p, pos)
   if dec >= 0 { return dec }
   const t = scopeTyAt(p, fnIx)
-  return if t >= 0 { t } else { annTyOf(parTyNode(p)) }
+  if t >= 0 && !irTyOpen(t) { return t }
+  const an = annTyOf(parTyNode(p))
+  return if t < 0 || an >= 0 && !irTyOpen(an) { an } else { t }
 }
 
 // The record type struct row `si` stores (`slotRowTyOf`) where it is closed and its row is `si`

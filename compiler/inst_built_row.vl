@@ -1,0 +1,360 @@
+// `inst_built_row.vl` — the record an instance's result is built at, read from the rows the record
+// solve notes per call (`callBuiltRowOf`), each in the frames the call reaches the instance from;
+// and a stamp read at an instance, its allocations under the instance's key. An allocation no
+// binding replaces is never read at its default. The elaboration asks through the hooks in
+// `inst_built_row_state.vl`, which `instBuiltRowInstall` sets before each run.
+
+import { inferCycleShared } from "./check_infer_groups"
+import {
+  instAllocSolvedAt,
+  instChainAllocEntries,
+  instFrameAllocs,
+  instRunAnswers,
+  instRunCopiesOf,
+} from "./check_assignable"
+import { callBindAllocsInto } from "./check_bind_rows"
+import {
+  callBuiltRowOf,
+  callBuiltRowUnknown,
+  elabCallDeclOf,
+  elabCapTy,
+  elabHoleRowCall,
+  elabHoleRowDecl,
+  elabHoleRowFrom,
+  elabHoleRowN,
+  elabHoleRowT,
+  elabTyClosed,
+} from "./check_elab_cap"
+import {
+  instAllocFrame,
+  instAllocIsCopy,
+  instAllocName,
+  instAllocNodeOf,
+  instKeyDeclaresHook,
+} from "./check_relate_core"
+import {
+  T,
+  TyObj,
+  tyAt,
+  tyChildrenOf,
+  tyHasHole,
+  tyHoldsObj,
+} from "./check_types"
+import { P, i32ToStr } from "./ast"
+import { recArgBuiltTyIn } from "./check_bind_adopt"
+import { nodeTyIxOf } from "./check_node_tys"
+import { recBuildTable } from "./check_rec_rows"
+import { cwEnclosingFnOf } from "./check_write_scan"
+import {
+  ekDecl,
+  ekIndex,
+  ekNames,
+  ekParent,
+  ekTys,
+  elabCallKeys,
+  elabKeyAt,
+  elabKeyCalls,
+  elabKeyOf,
+  elabStampAt,
+  elabSubstClosed,
+} from "./emit_elab"
+import { tySameSealed } from "./emit_ty_seal"
+import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
+import {
+  KeyBind,
+  instHoldsAllocHook,
+  instHoleRowHook,
+  instKeyAllocsHook,
+  instKeyBuiltRowHook,
+  instRunEntriesHook,
+  instStampAtHook,
+} from "./inst_built_row_state"
+import { tyHasTyVar } from "./tyquery"
+
+// Installs the built-row reader into the elaboration; the driver calls it before each run.
+export function instBuiltRowInstall() {
+  instKeyBuiltRowHook = instKeyBuiltRowOf
+  instStampAtHook = instStampAt
+  instHoldsAllocHook = instTyHoldsAlloc
+  instHoleRowHook = instHoleRowComplete
+  instKeyAllocsHook = instKeyAllocs
+  instKeyDeclaresHook = instKeyDeclares
+  instRunEntriesHook = instRunEntries
+  return 0
+}
+
+// Whether instance `k`'s chain instances declaration `d` or a member of its recursion group.
+function instKeyDeclares(k: i32, d: i32): boolean {
+  let kk = k
+  while kk >= 0 && kk < ekDecl.length {
+    if ekDecl[kk] == d || inferCycleShared(ekDecl[kk], d) { return true }
+    kk = ekParent[kk]
+  }
+  return false
+}
+
+// Hole-pin row `r`, completed with the allocation entries the instance it keys binds: its call's
+// row's (`callBindAllocsInto`), read in the row's frame; for a declaration on the frame's chain or
+// in a frame group with one there, that frame's own (`instChainAllocEntries`). A name the row
+// binds, or an entry that does not close in the frame, is left. Answers `r`.
+function instHoleRowComplete(r: i32): i32 {
+  if r >= elabHoleRowDecl.length { return r }
+  const d = elabHoleRowDecl[r]
+  const pc = if r < elabHoleRowCall.length { elabHoleRowCall[r] } else { -1 }
+  const from = elabHoleRowFrom[r]
+  const nm: string[] = []
+  const ty: i32[] = []
+  if pc >= 0 && elabCallDeclOf(pc) == d {
+    callBindAllocsInto(pc, nm, ty)
+  } else if from >= 0 && from < ekDecl.length && instFrameOnChain(d, from) {
+    let kk = from
+    while (
+      kk >= 0
+      && kk < ekDecl.length
+      && ekDecl[kk] != d
+      && !inferCycleShared(ekDecl[kk], d)
+    ) {
+      kk = ekParent[kk]
+    }
+    if kk >= 0 && kk < ekDecl.length {
+      instChainAllocEntries(ekNames[kk], ekTys[kk], nm, ty)
+    }
+    return instHoleRowAppend(r, nm, ty, -1)
+  }
+  return instHoleRowAppend(r, nm, ty, from)
+}
+
+// Bindings `names`/`tys` of a key minted for `d` from instance `from`, completed with each
+// allocation entry they lack, solved at them (`instAllocSolvedAt`): a key no call's row or chain
+// binds builds its allocations at its own bindings. As given for `d` on `from`'s chain, whose key
+// binds them, or for open bindings.
+function instKeyAllocs(
+  d: i32,
+  names: string[],
+  tys: i32[],
+  from: i32,
+): KeyBind {
+  const same: KeyBind = { names: names, tys: tys }
+  if names.length == 0 || instFrameOnChain(d, from) { return same }
+  for t in tys {
+    if t < 0 || t >= T.tys.length || tyHasTyVar(t) { return same }
+  }
+  const aN: string[] = []
+  const aT: i32[] = []
+  if instAllocSolvedAt(d, names, tys, aN, aT) == 0 { return same }
+  const out: KeyBind = { names: names.slice(0), tys: tys.slice(0) }
+  let i = 0
+  while i < aN.length {
+    out.names.push(aN[i])
+    out.tys.push(aT[i])
+    i = i + 1
+  }
+  return out
+}
+
+// Binds on key `k` (of `decl`) each allocation entry of its frame its bindings lack that the re-check
+// just run answered: an own entry at its container's type there, a call's copy at the copy the
+// re-check held; an entry a line-up marked has no answer. Each key nested under `k` carries it too.
+// Indexes `k` by its own bindings with them.
+function instRunEntries(k: i32): i32 {
+  const decl = ekDecl[k]
+  const cn: string[] = []
+  const ct: i32[] = []
+  const own = instFrameAllocs(decl)
+  let i = 0
+  while i < own.names.length && i < own.tys.length {
+    const n = instAllocNodeOf(own.tys[i])
+    if n >= 0 && !instAllocIsCopy(own.tys[i]) {
+      cn.push(own.names[i])
+      ct.push(elabCapTy[n] ?? -1)
+    }
+    i = i + 1
+  }
+  instRunCopiesOf(k, cn, ct)
+  const ns: string[] = []
+  const ts: i32[] = []
+  i = 0
+  while i < cn.length {
+    const t = ct[i]
+    if !strListHas(ekNames[k], cn[i])
+      && t >= 0
+      && elabTyClosed(t)
+      && !tyHasHole(t)
+      && instRunAnswers(instRunTplOf(own.names, own.tys, cn[i]), t) {
+      ns.push(cn[i])
+      ts.push(t)
+    }
+    i = i + 1
+  }
+  if ns.length == 0 { return 0 }
+  const p = ekParent[k]
+  const ownN = ekNames[k].slice(
+    0,
+    ekNames[k].length - (if p >= 0 { ekNames[p].length } else { 0 }),
+  )
+  const ownT = ekTys[k].slice(0, ownN.length)
+  let d = k
+  while d < ekDecl.length {
+    if d == k || instKeyUnder(d, k) {
+      let j = 0
+      while j < ns.length {
+        if !strListHas(ekNames[d], ns[j]) {
+          ekNames[d].push(ns[j])
+          ekTys[d].push(ts[j])
+        }
+        j = j + 1
+      }
+    }
+    d = d + 1
+  }
+  let j = 0
+  while j < ns.length {
+    ownN.push(ns[j])
+    ownT.push(ts[j])
+    j = j + 1
+  }
+  const rk = i32ToStr(p) + "^" + elabKeyOf(decl, ownN, ownT)
+  if !ekIndex.has(rk) { ekIndex[rk] = k }
+  return 0
+}
+
+// The template type frame list `names`/`tys` holds for entry `nm`, or -1.
+function instRunTplOf(names: string[], tys: i32[], nm: string): i32 {
+  const j = strListIndexOf(names, nm)
+  return if j >= 0 && j < tys.length { tys[j] } else { -1 }
+}
+
+// Whether key `d` is nested, at any depth, under key `k`.
+function instKeyUnder(d: i32, k: i32): boolean {
+  let x = if d >= 0 && d < ekParent.length { ekParent[d] } else { -1 }
+  while x >= 0 && x < ekParent.length {
+    if x == k { return true }
+    x = ekParent[x]
+  }
+  return false
+}
+
+// Appends to row `r` each of `nm`/`ty` it lacks, read under frame `from` (as is at -1) where that
+// closes.
+function instHoleRowAppend(r: i32, nm: string[], ty: i32[], from: i32): i32 {
+  let i = 0
+  while i < nm.length {
+    if !strListHas(elabHoleRowN[r], nm[i]) {
+      const t = if from >= 0 { elabSubstClosed(ty[i], from) } else if elabTyClosed(ty[i]) { ty[i] } else { -1 }
+      if t >= 0 {
+        elabHoleRowN[r].push(nm[i])
+        elabHoleRowT[r].push(t)
+      } else if elabHoleRowFrom[r] < 0 && ty[i] >= 0 {
+        // Open in a root row, the entry is the call's frame's: each of its instances keys the call.
+        elabHoleRowN[r].push(nm[i])
+        elabHoleRowT[r].push(ty[i])
+      }
+    }
+    i = i + 1
+  }
+  return r
+}
+
+// The record-bearing type argument `x` is built at in emitted function `fnIx`'s instance: the
+// record solve's build, else its stamp, each read at the instance (`instStampAt`); -1 for none.
+export function instArgBuildTy(x: i32, fnIx: i32): i32 {
+  if x < 0 || x >= P.nodes.length { return -1 }
+  const k = elabKeyAt(fnIx)
+  const b = instStampAt(recArgBuiltTyIn(x, nodeTyIxOf(x), recBuildTable()), k)
+  if b >= 0 && b < T.tys.length && !tyHasTyVar(b) && tyHoldsObj(b, 8) {
+    return b
+  }
+  const st = instStampAt(elabStampAt(x, fnIx), k)
+  return if st >= 0 && st < T.tys.length && !tyHasTyVar(st) && tyHoldsObj(st, 8) { st } else { -1 }
+}
+
+// The record every call reaching instance `k` is built at (its noted row read in the call's
+// frames, else `own`, the instance's result), when they agree and it is closed; else -1.
+function instKeyBuiltRowOf(k: i32, own: i32): i32 {
+  if k < 0 || k >= ekDecl.length { return -1 }
+  let row = -1
+  for c in elabKeyCalls[k] ?? [] {
+    if callBuiltRowUnknown(c) { return -1 }
+    const b = callBuiltRowOf(c)
+    const s = if b >= 0 { instCallRowAt(b, c, k) } else { own }
+    if s < 0 || s >= T.tys.length || !(tyAt(s) is TyObj) { return -1 }
+    if row >= 0 && !tySameSealed(row, s) { return -1 }
+    row = s
+  }
+  return row
+}
+
+// Type `t`, which call `c`'s frame gives it, read in each frame `c` reaches instance `k` from:
+// under that frame's key, as is at the root; -1 where two frames disagree or an allocation stays
+// unbound.
+export function instCallRowAt(t: i32, c: i32, k: i32): i32 {
+  if t < 0 || t >= T.tys.length { return -1 }
+  const ps = elabCallKeys[c] ?? []
+  let r = -1
+  let i = 0
+  while i + 1 < ps.length {
+    if ps[i + 1] == k {
+      const from = ps[i]
+      const s = if from >= 0 { elabSubstClosed(t, from) } else if instTyHoldsAlloc(t, t, -1) { -1 } else { t }
+      if s < 0 || r >= 0 && !tySameSealed(r, s) { return -1 }
+      r = s
+    }
+    i = i + 2
+  }
+  return r
+}
+
+// Stamp `t` read at instance `k`: one with no type variable has its allocations under `k`'s
+// bindings, -1 where one stays unbound; as is at the root or with a type variable.
+function instStampAt(t: i32, k: i32): i32 {
+  if t < 0 || k < 0 || t >= T.tys.length || tyHasTyVar(t) { return t }
+  const s = elabSubstClosed(t, k)
+  return if s >= 0 { s } else if instTyHoldsAlloc(t, t, k) { -1 } else { t }
+}
+
+// Whether `s`, read from `t` under instance `k` (-1: the root), still holds an allocation
+// (`instAllocName`) `t` held of a frame off `k`'s chain: `k` cannot bind it, so it would stand at
+// the allocation's default. One a binding brings in, or `k`'s own frame leaves unbound, is an answer.
+function instTyHoldsAlloc(t: i32, s: i32, k: i32): boolean {
+  if t < 0 || s < 0 || instAllocName.length == 0 { return false }
+  const off: i32[] = []
+  instAllocsWalk(t, k, off, false)
+  if off.length == 0 { return false }
+  return instAllocsWalk(s, k, off, true)
+}
+
+// Walks the types reachable from `t`. Collecting, pushes onto `off` each allocation of a frame off
+// `k`'s chain and answers false; else answers whether one of `off` is reachable.
+function instAllocsWalk(t: i32, k: i32, off: i32[], find: boolean): boolean {
+  const seen: {[i32]: boolean} = Map()
+  const todo: i32[] = [t]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < T.tys.length && !(seen[x] ?? false) {
+      seen[x] = true
+      if find {
+        if i32ListHas(off, x) { return true }
+      } else if instAllocName.has(x)
+        && !instFrameOnChain(instAllocFrame.get(x) ?? -1, k) {
+        off.push(x)
+      }
+      tyChildrenOf(x, todo)
+    }
+  }
+  return false
+}
+
+// Whether declaration `fn`, or one enclosing it, is the declaration of `k` or of a key on its chain,
+// or shares a frame group with one (`inferCycleShared`).
+function instFrameOnChain(fn: i32, k: i32): boolean {
+  let kk = k
+  while kk >= 0 && kk < ekDecl.length {
+    let e = fn
+    while e >= 0 {
+      if e == ekDecl[kk] || inferCycleShared(e, ekDecl[kk]) { return true }
+      e = cwEnclosingFnOf(e)
+    }
+    kk = ekParent[kk]
+  }
+  return false
+}

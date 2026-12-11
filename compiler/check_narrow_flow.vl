@@ -27,6 +27,7 @@ import {
 import {
   isOpenMemberOf,
   listElemUnbound,
+  njApartSet,
   openMemberRows,
 } from "./check_leaf_steps"
 import { objSigSame } from "./check_union_arm_msgs"
@@ -51,6 +52,7 @@ import {
   cwLetWritesStraight,
   cwOccNext,
   cwOccWalk,
+  fnInferKey,
 } from "./check_write_scan"
 import { a20RetWalk } from "./check_nj_gate"
 import { recFreshMapDeclOf } from "./check_rec_fresh"
@@ -193,6 +195,7 @@ import {
   chainProvenCond,
   checkNodeHook,
   checkerForceFn,
+  chkStmtBlk,
   condProvenTrue,
   efLeaf,
   efSteps,
@@ -206,9 +209,6 @@ import {
   narIfEnds,
   narListDeclReads,
   narNoteChainEnd,
-  pgPreIx,
-  pgPreKeys,
-  pgPreTys,
   rtpOpenCallIx,
 } from "./check_core_state"
 import {
@@ -250,7 +250,7 @@ import {
   objShapeAdapterlessAt,
   recFitNarrowKeepsRep,
   recIsFitsAcrossTags,
-  recordBoxTy,
+  recordBoxTyOf,
   recordRepTyAdopt,
   tyTestMeet,
 } from "./check_fit_rules"
@@ -275,8 +275,10 @@ import {
 import {
   HD_ARMJ,
   HD_DISC,
+  HD_GIS,
   HD_GNOT,
   HD_HWR,
+  gisTestedTy,
   hdKindIs,
   hdRowOf,
   tyIsTvWriteOf,
@@ -501,7 +503,6 @@ import {
 } from "./check_node_tys"
 import {
   elabCapLive,
-  elabCapNarrowNote,
   elabCapNote,
   elabFnLetMembers,
   elabFnWriteTy,
@@ -532,13 +533,20 @@ import {
   assignable,
   elseFaceEmpty,
   instAllocCopies,
+  instAllocIsCopy,
+  instAllocName,
+  instAllocPerBinding,
+  instAllocSlotEntry,
+  instAllocSlotFor,
   joinArmLit,
   joinArmTys,
   joinTys,
   joinVariantTys,
   judgeOptHoleHints,
   litEqNarrows,
+  njFixSet,
   sharedUnionFieldTy,
+  subtractEach,
   subtractLeavesNothing,
   subtractTy,
   tErr,
@@ -578,6 +586,7 @@ import {
 } from "./check_scopes"
 import {
   deadArmNote,
+  deadRestNote,
   deferredDefaultAts,
   neverIsRefusedNow,
   neverIsSeenNote,
@@ -604,6 +613,8 @@ import {
   readOnlyDefaultRows,
   readOnlyKeyRows,
   recordDeadTest,
+  slotMapLam,
+  slotMapRecv,
 } from "./check_side_rows"
 import { symEnabled, symMemGetter, symMemGetterDecl } from "./check_state"
 import { joinClashMsg, joinClashMsgSet } from "./check_subst"
@@ -655,7 +666,6 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
-  litRegularTy,
   mkNullableTy,
   nhInnerOpen,
   nomNameOfTy,
@@ -674,6 +684,7 @@ import {
   tyKeyOf,
   tyKeyOpen,
   tyMemberWithin,
+  tyMentionsTyVarNamed,
   tyPathCycles,
   tyPathWith,
   tyPinElem,
@@ -714,6 +725,7 @@ import {
   litSetBaseTy,
   nhOpen,
   nonNullTy,
+  numLitByValueMembers,
   tyAdmitsNull,
   tyFloatIntLitTest,
   tyHasTyVar,
@@ -742,6 +754,10 @@ function narJoinTys(a: i32, b: i32): i32 {
   if numericVariantUncovered(a, b) || numericVariantUncovered(b, a) {
     return joinVariantTys(a, b)
   }
+  // Both are values the place holds: each record already exists and stays a member, and the
+  // join keeps the two apart at each instance too.
+  njApartSet(true)
+  njFixSet(true, true)
   return joinTys(a, b)
 }
 
@@ -857,7 +873,6 @@ export function applyArmJoins(
   sumPlaces: i32[],
   sumTys: i32[],
   sumPrev: i32[],
-  sumRet: i32[],
 ) {
   const a = armPathsOpen(
     f.ifIx,
@@ -870,10 +885,9 @@ export function applyArmJoins(
   armPathAdd(a, f.thenLo, f.thenHi, f.thenOwnDepth, thenDiverges)
   armPathAdd(a, f.elseLo, elseHi, f.elseOwnDepth, elseDiverges)
   a.isLink = f.isElseArm
-  a.guarded = true
   armPathFacts(a, 0, f.tnPlaces, f.tnTys, f.tnEnt)
   armPathFacts(a, 1, f.enPlaces, f.enTys, f.enEnt)
-  return narJoinPaths(a, sumPlaces, sumTys, sumPrev, sumRet)
+  return narJoinPaths(a, sumPlaces, sumTys, sumPrev)
 }
 
 // A construct at node `ix` with no path yet, whose ledger rows start at `clobMark` and whose head
@@ -904,7 +918,6 @@ function armPathsOpen(
     factEnt: [],
     openLo: -1,
     openIp: -1,
-    guarded: false,
     isLink: false,
     condIx: condIx,
   }
@@ -988,16 +1001,15 @@ export function armPathsClose(a: ArmPaths) {
   const sumPlaces: i32[] = []
   const sumTys: i32[] = []
   const sumPrev: i32[] = []
-  const sumRet: i32[] = []
   // With no row, only a path that exits gives a fact a key to carry below (spec N3.2).
   let exits = false
   for e in a.exits {
     if e { exits = true }
   }
   if narClobPlace.length > a.clobMark || (exits && a.factPlace.length > 0) {
-    narJoinPaths(a, sumPlaces, sumTys, sumPrev, sumRet)
+    narJoinPaths(a, sumPlaces, sumTys, sumPrev)
   }
-  return narCompactIf(a.clobMark, sumPlaces, sumTys, sumPrev, sumRet)
+  return narCompactIf(a.clobMark, sumPlaces, sumTys, sumPrev)
 }
 
 export function armPathFacts(
@@ -1022,30 +1034,27 @@ export function armPathFacts(
 // in `ty`, what each path left it at.
 type ArmKeys = {
   keys: i32[],
-  slot: {[i32]: i32},
+  // Per key and path, whether the path starts from a fact of its own for the key.
+  own: boolean[],
   ent: i32[],
   ty: i32[],
   cond: boolean[],
   ok: boolean[],
-  ret: i32[],
   lastSeen: boolean[],
 }
 
 // The key of place `pl` in `t`, opened at its entry if new: a place a path's fact names starts that
 // path at the fact, from the entry the head saw. Any other place enters every path at what it held
 // on entry (or at `prev`, the row's own), which a row inside a path's narrowing cannot tell (D4198).
-function armKeyOpen(
-  a: ArmPaths,
-  t: ArmKeys,
-  pl: i32,
-  prev: i32,
-  live: i32,
-): i32 {
-  const known = t.slot[pl] ?? -1
-  if known >= 0 { return known }
+function armKeyOpen(a: ArmPaths, t: ArmKeys, pl: i32, prev: i32): i32 {
+  // A join holds a few keys, so a scan finds one sooner than a map is built.
+  let known = 0
+  while known < t.keys.length {
+    if t.keys[known] == pl { return known }
+    known = known + 1
+  }
   const n = a.lo.length
   const k = t.keys.length
-  t.slot[pl] = k
   t.keys.push(pl)
   let ent = narHeadTy(a, pl)
   if ent < 0 { ent = prev }
@@ -1072,15 +1081,24 @@ function armKeyOpen(
   p = 0
   while p < n {
     t.ty.push(if fk[p] >= 0 { a.factTy[fk[p]] } else { ent })
+    t.own.push(fk[p] >= 0)
+    p = p + 1
+  }
+  // A place with no entry type (a path under a root its test narrows) meets only where every
+  // path that falls through carries its own fact.
+  let factEach = cond
+  p = 0
+  while p < n {
+    if !a.exits[p] && fk[p] < 0 { factEach = false }
     p = p + 1
   }
   t.ent.push(ent)
   t.cond.push(cond)
-  // An `if`'s condition fact over a path one arm leaves is its post-guard rule's, not this join's.
+  // A retiring write in the condition is the test's to read when every such path has its own
+  // fact (`crFilterRhsRetired`); otherwise it ends the key.
   t.ok.push(
-    ent >= 0 && !crCondRetired(a.condIx, pl) && !(a.guarded && cond && live < n),
+    (ent >= 0 || factEach) && (factEach || !crCondRetired(a.condIx, pl)),
   )
-  t.ret.push(0)
   t.lastSeen.push(false)
   return k
 }
@@ -1093,7 +1111,6 @@ function narJoinPaths(
   sumPlaces: i32[],
   sumTys: i32[],
   sumPrev: i32[],
-  sumRet: i32[],
 ) {
   const n = a.lo.length
   let live = 0
@@ -1105,38 +1122,39 @@ function narJoinPaths(
   const ix = a.ix
   const t: ArmKeys = {
     keys: [],
-    slot: Map(),
+    own: [],
     ent: [],
     ty: [],
     cond: [],
     ok: [],
-    ret: [],
     lastSeen: [],
   }
-  // A construct with no post-guard rule of its own carries its paths' facts past an exiting path:
-  // each place a fact names reads below at the meet of the surviving paths' facts.
-  if !a.guarded && live < n {
-    for pl in a.factPlace { armKeyOpen(a, t, pl, -1, live) }
+  // Past an exiting path each place a fact names reads below at the meet of the surviving paths'
+  // facts (spec N3.2).
+  if live < n {
+    for pl in a.factPlace { armKeyOpen(a, t, pl, -1) }
   }
   // One pass over the subtree's rows, in order, folding each into its key's paths.
   let i = a.clobMark
   const end = narClobPlace.length
   while i < end {
     const pl = narClobPlace[i]
-    const k = armKeyOpen(a, t, pl, narClobPrev[i], live)
+    const k = armKeyOpen(a, t, pl, narClobPrev[i])
     // A call that can write the place leaves it unknown, and a merged entry would hand the
     // fact back (D1849).
     const r = narClobRetired[i]
-    if r == 1 { t.ret[k] = 1 }
     const b = k * n
     if i < a.lo[0] {
-      // A write in the head may or may not have run on any path.
-      if t.cond[k] || r == 2 {
+      // A write in the head may or may not have run on any path. A path's own fact is the test's,
+      // which already read the head's writes (D2589).
+      if r == 2 {
         t.ok[k] = false
       } else {
         let p = 0
         while p < n {
-          t.ty[b + p] = narJoinTys(t.ty[b + p], narClobTys[i])
+          if !t.own[b + p] {
+            t.ty[b + p] = narJoinTys(t.ty[b + p], narClobTys[i])
+          }
           p = p + 1
         }
       }
@@ -1256,10 +1274,12 @@ function narJoinPaths(
         sumPlaces.push(pl)
         sumTys.push(jt)
         sumPrev.push(t.ent[k])
-        sumRet.push(t.ret[k])
         // A chain link's code below is its parent's, which joins it through `chainEnd`. Any
         // other construct installs where it ends, in a statement or inside an expression.
-        if !a.isLink { narInstallJoin(pl, jt) }
+        if !a.isLink {
+          narInstallJoin(pl, jt)
+          if jt == TY_NEVER { deadRestNote(ix, chkStmtBlk) }
+        }
       }
     }
     k = k + 1
@@ -1271,11 +1291,26 @@ function narJoinPaths(
 // as a member of the other.
 function narSameMembers(a: i32, b: i32): boolean {
   if tySame(a, b) { return true }
+  // Only two types of as many members, more than one, can differ by member order; false keeps
+  // the join's own spelling.
+  const na = narMemberCount(a)
+  if na < 2 || na != narMemberCount(b) { return false }
   const xs: i32[] = []
   flattenVariantsInto(a, xs)
   const ys: i32[] = []
   flattenVariantsInto(b, ys)
   return narMembersIn(xs, ys) && narMembersIn(ys, xs)
+}
+
+// How many members `t` holds: a union's, a nullable's inner members and `null`, else 1.
+function narMemberCount(t: i32): i32 {
+  if t < 0 { return 0 }
+  const u = tyAt(t)
+  return match u {
+    TyUnion => u.uMembers.length
+    TyNullable => narMemberCount(u.nInner) + 1
+    TyErr | TyObj | TyFunc | TyArray | TyMap | TyVar | TyLit | TyNeg | TyPrim => 1
+  }
 }
 
 function narMembersIn(xs: i32[], ys: i32[]): boolean {
@@ -1552,9 +1587,9 @@ export function arrDefPinHoleElem(ty: i32) {
     if tyElemOpen(t) {
       // A literal-union element is stored at its base primitive, whose zero the intrinsic
       // writes; the `i32` default only when no callee wrote the row.
-      let el = litMembersBaseTy(calleeWrittenElem(ty))
-      if el < 0 { el = TY_I32 }
-      tyPinElem(t, el)
+      const el = litMembersBaseTy(calleeWrittenElem(ty))
+      if el >= 0 { tyPinElem(t, el) }
+      else if !openSlotsToVars(ty) { tyPinElem(t, TY_I32) }
     }
     return tyElemOf(t)
   }
@@ -1603,7 +1638,7 @@ function calleeWritePin(ty: i32): boolean {
 // unbound default, as an unwritten binding does.
 export function settleOpenUnionRows() {
   for r in openUnionRows {
-    if unresolvedHole(r) {
+    if unresolvedHole(r) && !openSlotsToVars(r) {
       const t = tyAt(r)
       if t is TyArray && tyElemOpen(t) {
         tyPinElem(t, unboundDefaultTy())
@@ -1677,7 +1712,10 @@ function vacArmsSettle(test: i32, matches: boolean) {
 function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
   if ty < 0 || ty >= T.tys.length || depth <= 0 { return false }
   if apply && instAllocCopies.length > 0 {
-    for c in instAllocCopies.get(ty) ?? [] { defaultOpenHoles(c, depth, true) }
+    // A copy a callee writes settles at that write, as every row this defaults does.
+    for c in instAllocCopies.get(ty) ?? [] {
+      if calleeWrittenElem(c) < 0 { defaultOpenHoles(c, depth, true) }
+    }
   }
   const t = tyAt(ty)
   return match t {
@@ -1685,8 +1723,10 @@ function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
       if !tyElemOpen(t) {
         return defaultOpenHoles(tyElemOf(t), depth - 1, apply)
       }
-      if openReadHas(ty) { return true }
-      if apply {
+      // A per-binding allocation's slot is each key's, read or not.
+      const pb = instAllocPerBinding(ty)
+      if !pb && openReadHas(ty) { return true }
+      if apply && !openSlotsToVars(ty) {
         tyPinElem(t, unboundDefaultTy())
         noteSettledRow(ty)
       }
@@ -1694,8 +1734,9 @@ function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
     }
     TyMap => {
       if tyKeyOpen(t) || tyValOpen(t) {
-        if openReadHas(ty) { return true }
-        if apply {
+        const pb = instAllocPerBinding(ty)
+        if !pb && openReadHas(ty) { return true }
+        if apply && !openSlotsToVars(ty) {
           if tyKeyOpen(t) {
             const rk = openKeyReadIx(ty)
             tyPinKey(
@@ -1721,6 +1762,36 @@ function defaultOpenHoles(ty: i32, depth: i32, apply: boolean): boolean {
     // A union or scalar holds no container a literal left open.
     TyPrim | TyErr | TyUnion | TyVar | TyLit | TyNeg => false
   }
+}
+
+// At the program's end, after every write: each named allocation's open slot is solved to its
+// slot variable, which each instance key answers from its own binding of the allocation.
+function instAllocSlotsSolve() {
+  for t, _nm in instAllocName {
+    if instAllocPerBinding(t) && calleeWrittenElem(t) < 0 {
+      defaultOpenHoles(t, 1, true)
+    }
+  }
+  return 0
+}
+
+// Every place that defaults an open container asks this first: an allocation of a frame with an
+// instance per binding solves each open slot to its slot variable (`instAllocSlotFor`), which
+// each key answers, whatever settled it or when. False, pinning nothing, for any other row, which
+// takes its default.
+export function openSlotsToVars(ty: i32): boolean {
+  if ty < 0 || ty >= T.tys.length || !instAllocPerBinding(ty) { return false }
+  const t = tyAt(ty)
+  if t is TyArray {
+    if tyElemOpen(t) { tyPinElem(t, instAllocSlotFor(ty, 0)) }
+  } else if t is TyMap {
+    if tyKeyOpen(t) { tyPinKey(t, instAllocSlotFor(ty, 1)) }
+    if tyValOpen(t) { tyPinVal(t, instAllocSlotFor(ty, 2)) }
+  } else {
+    return false
+  }
+  noteSettledRow(ty)
+  return true
 }
 
 // Whether `ty` holds an open container no read reached, which the program's end may default.
@@ -1778,6 +1849,7 @@ export function defaultReadOnlyContainer(ty: i32): boolean {
   if ty < 0 || ty >= T.tys.length || calleeWrittenElem(ty) >= 0 { return false }
   // A `__array_new_default__(n)` list holds values; its own default is `arrDefHoleToI32`'s.
   if arrDefRowIsCall(ty) { return false }
+  if openSlotsToVars(ty) { return true }
   // A list a call held open for its type parameter settles with the program's writes (D16782).
   if i32ListHas(ceHeldRow, ty) { return false }
   const t = tyAt(ty)
@@ -2188,6 +2260,7 @@ export function flushUninferred(depth: i32) {
     fi = fi + 1
   }
   flushNulListPins(depth)
+  if depth == 0 && instAllocName.length > 0 { instAllocSlotsSolve() }
   const keepN: string[] = []
   const keepT: i32[] = []
   const keepA: i32[] = []
@@ -2267,6 +2340,48 @@ export function flushUninferred(depth: i32) {
       if holdsDefaultableHole(lt) { defaultUnfixed(lt) }
     }
     pendLitTysSet([])
+    refuseSlotElemMaps()
+  }
+  return 0
+}
+
+// Whether a parameter of lambda `lam` still reads its own hole or a slot variable, which no key of
+// the enclosing frame answers; a hole of the frame's own parameters is that key's.
+function lamParamOpen(lam: i32): boolean {
+  const f = nodeAt(lam)
+  if !(f is FuncDecl) { return false }
+  let i = 0
+  while i < f.fnParams.length {
+    const t = nodeTyIxOf(f.fnParams[i])
+    // A lambda's hole names are `?#L<node>.<param>` (`check_arrow_facts.vl:arrowHolePrefix`).
+    const own = "?#L" + i32ToStr(lam) + "." + i32ToStr(i)
+    if instAllocSlotEntry.has(t) || tyMentionsTyVarNamed(t, own) { return true }
+    i = i + 1
+  }
+  return false
+}
+
+// Refuses each builtin `.map`/`.filter` over a call's or read's copy of a per-binding allocation,
+// or a list whose element is a slot variable, whose lambda's parameter still reads its own hole or a
+// slot variable at the program's end: the lambda is keyed at the root, not at each key that
+// solves the list. Annotating the parameter or the list's binding closes it.
+function refuseSlotElemMaps() {
+  let i = 0
+  while i < slotMapRecv.length {
+    const t = tyAt(slotMapRecv[i])
+    const r = slotMapRecv[i]
+    const el = if t is TyArray && !tyElemOpen(t) { tyElemOf(t) } else { -1 }
+    const perKey = el >= 0 && instAllocSlotEntry.has(el)
+      || instAllocPerBinding(r) && instAllocIsCopy(r)
+    if t is TyArray && perKey && lamParamOpen(slotMapLam[i]) {
+      tErr(
+        "a lambda over the elements of a list a hole function makes is not yet built at each instance"
+          + " that list is solved at; annotate the lambda's parameter, or the binding the list is read"
+          + " through",
+        slotMapLam[i],
+      )
+    }
+    i = i + 1
   }
   return 0
 }
@@ -3477,7 +3592,9 @@ export function letFnWriteNarrows(s: i32, dcl: i32, m: i32): boolean {
     const fti = if rec >= 0 { rec } else { declTyOf(f) }
     if fti < 0 || fti >= T.tys.length { return false }
     const pend = tyAt(fti)
-    if pend is TyFunc && pend.fnRet == RET_PENDING && !onInferStack(fn.fnName) {
+    if pend is TyFunc
+      && pend.fnRet == RET_PENDING
+      && !onInferStack(fnInferKey(f)) {
       checkNodeHook(f)
     }
     const ft = tyAt(fti)
@@ -3900,7 +4017,35 @@ export function narFitCompanions(p: i32, declTy: i32, nt: i32) {
   if nt < 0 || declTy < 0 { return 0 }
   const r = tyAt(nt)
   if r is TyObj { narFitFields(p, declTy, nt, r) }
+  else if tyIsHole(declTy) { narFitHoleFace(p, gisTestedTy(nt)) }
   narFitElems(p, declTy, nt)
+  return 0
+}
+
+// A record test's then-face over a hole (`HD_GIS`) of record `chk`: any pin may store each of
+// its fields wider, so each takes an entry.
+function narFitHoleFace(p: i32, chk: i32) {
+  const r = tyAt(chk)
+  if !(r is TyObj) { return 0 }
+  let f = 0
+  while f < r.objFieldNames.length {
+    narFitEntry(p, r.objFieldNames[f], r.objFieldTypes[f])
+    f = f + 1
+  }
+  return 0
+}
+
+// The path entry `p.<field>` at `ft` that ends `p`'s narrowing with a write through it.
+function narFitEntry(p: i32, field: string, ft: i32) {
+  nfSlotsPush(npKeys.length)
+  nfNamesPush(placeText(p))
+  npKeysPush(placeWith(p, "." + field))
+  npTysPush(ft)
+  npInvByPush(-1)
+  npEpochsPush(narFnEpoch)
+  npSettlePush(-2)
+  npCapByPush(-1)
+  npAsgPush(0)
   return 0
 }
 
@@ -4309,7 +4454,9 @@ export function narRecFitDeclTy(ix: i32): i32 {
 }
 
 // Whether the binding `s`, spelled `name`, holds a live field entry of a narrowing to a record.
+// A hole's entries (`narFitHoleFace`) only end a capture: each pin decides the rest (inst).
 function narRecFitLive(s: i32, name: string): boolean {
+  if tyIsHole(declTyOf(s)) { return false }
   let i = npKeys.length - 1
   while i >= 0 {
     if (
@@ -4391,17 +4538,7 @@ function narFitMembers(p: i32, nt: i32, r: TyObj, mems: i32[]) {
         }
       }
     }
-    if wider {
-      nfSlotsPush(npKeys.length)
-      nfNamesPush(placeText(p))
-      npKeysPush(placeWith(p, "." + r.objFieldNames[f]))
-      npTysPush(ft)
-      npInvByPush(-1)
-      npEpochsPush(narFnEpoch)
-      npSettlePush(-2)
-      npCapByPush(-1)
-      npAsgPush(0)
-    }
+    if wider { narFitEntry(p, r.objFieldNames[f], ft) }
     f = f + 1
   }
   return 0
@@ -5507,11 +5644,8 @@ export function matchRestNarrows(
   if removed.length == 0 { return 0 }
   const place = asgTestedPlace(scrut)
   if place < 0 || placeHasOptionalHop(place) { return 0 }
-  let cur = placeCurTy(place, places, tys)
-  for r in removed {
-    if cur < 0 { return 0 }
-    cur = subtractTy(cur, r)
-  }
+  const cur = subtractEach(placeCurTy(place, places, tys), removed)
+  if cur < 0 { return 0 }
   pushNarrowFact(place, cur, places, tys)
   // A scrutinee that is a union's tag narrows the union as the `if` test of it does (spec N2.4).
   return pushDiscrimParentFact(place, cur, places, tys, "intersect")
@@ -5605,6 +5739,11 @@ export function tyMembersMeet(st: i32, chk: i32): boolean {
   return litSetMeetTy(st, chk) >= 0
 }
 
+// The type `is` operand `isObj` is tested at, as the narrowing reads it (`isTestCurTy`), or -1.
+export function isTestCurTyOf(isObj: i32): i32 {
+  return isTestCurTy(asgTestedPlace(isObj), [], [])
+}
+
 // The type an `is` test narrows the place `ix` from: a `let` a write narrowed is tested at its
 // storage, as the test is lowered (`isOperandAtStorage`), else `placeCurTy`.
 function isTestCurTy(ix: i32, places: i32[], tys: i32[]): i32 {
@@ -5654,6 +5793,128 @@ function recFieldReadFacts(
     f = f + 1
   }
   return 0
+}
+
+// Whether `is chk` on place `isPl` holding `cur` is a closed record test on a bare name holding
+// a hole, which is decided per instance (inst, tests decided per instance).
+function recTestOnHole(isPl: i32, cur: i32, chk: i32): boolean {
+  if isPl < 0 || !tyIsHole(cur) || chk < 0 || isPathKey(placeKeyOf(isPl)) {
+    return false
+  }
+  if placeOf(isPl) < 0 { return false }
+  return tyAt(chk) is TyObj && !tyHasTyVar(chk) && !tyHasHole(chk)
+}
+
+// Pushes the then-face of a record test `is chk` that `recTestOnHole` admits: the derived face
+// (`HD_GIS`) and the tested record's field types on its field reads.
+function recTestFaceOnHole(
+  isPl: i32,
+  cur: i32,
+  chk: i32,
+  places: i32[],
+  tys: i32[],
+  condIx: i32,
+) {
+  const ct = tyAt(chk)
+  if !(ct is TyObj) { return 0 }
+  const base = placeOf(isPl)
+  const face = mkDerivedHole(HD_GIS, "", -1, chk, cur)
+  if face < 0 { return 0 }
+  pushNarrowFact(isPl, face, places, tys)
+  // A read the face types is a term over this test, which each instance decides (`elabIsReadAt`).
+  if !inferQuiet && !elabCapLive() { isTestLiveNote(base, face, condIx) }
+  let f = 0
+  while f < ct.objFieldNames.length {
+    const pt = placeWith(base, "." + ct.objFieldNames[f])
+    if pt >= 0 {
+      places.push(pt)
+      tys.push(ct.objFieldTypes[f])
+    }
+    f = f + 1
+  }
+  return 0
+}
+
+// The type the then arm of `x is t` gives `x` held at closed type `cur` at a pin (spec N2.2):
+// `never` where no member can pass a record test, else `isThenFaceCore`'s.
+export function isThenFaceTy(cur: i32, t: i32): i32 {
+  if cur < 0 || t < 0 { return t }
+  if tyAt(t) is TyObj {
+    const ms: i32[] = []
+    flattenVariantsInto(cur, ms)
+    let any = false
+    for m in ms {
+      if tyTestMemberFit(m, t) != TT_NONE { any = true }
+    }
+    if !any { return TY_NEVER }
+  }
+  const f = isThenFaceCore(cur, t)
+  return if f >= 0 { f } else { cur }
+}
+
+// The type `x is t0` narrows an `x` of type `cur` to, past the open-member and never cases: the
+// one member a record test passes by its fields' values, a float holding integer literals, the
+// tested type where the value takes its storage; `cur` without `null` where it keeps the binding
+// and `cur` where the test narrows nothing.
+function isThenFaceCore(cur: i32, t0: i32): i32 {
+  const part = recPartFitArm(cur, t0)
+  if part >= 0 { return part }
+  const fh = numLitValueHolders(cur, t0)
+  if fh >= 0 { return fh }
+  return isThenFaceOf(cur, t0, isTestMeetOf(cur, t0))
+}
+
+// `isThenFaceCore` past the part-fit and float-holder cases, the test's meet `meet` (-1 for none)
+// given, so a caller that already asked for it asks once.
+function isThenFaceOf(cur: i32, t0: i32, meet: i32): i32 {
+  const t = if meet >= 0 { meet } else { t0 }
+  if meet < 0 && tyUnionCovers(t, cur) { return cur }
+  if t < 0 { return cur }
+  return isThenFaceAt(cur, t, isThenFaceCase(cur, t))
+}
+
+// Which way a test against `t` narrows a `cur` it meets: kept with its field or element reads
+// narrowed (`THEN_KEPT`), stored at `t` (`THEN_AT`), kept whole (`THEN_WHOLE`), or kept less
+// `null` with its field reads narrowed (`THEN_FIELDS`). Each predicate is asked once.
+const THEN_KEPT = 1
+const THEN_ELEMS = 2
+const THEN_AT = 3
+const THEN_WHOLE = 4
+const THEN_FIELDS = 5
+
+function isThenFaceCase(cur: i32, t: i32): i32 {
+  if (
+    recIsFitsAcrossTags(cur, t)
+    || listIsFitsAcrossReps(cur, t)
+    || listIsFitsAcrossRecs(cur, t)
+  ) {
+    return THEN_KEPT
+  }
+  if listNarrowsElemsOnly(cur, t) { return THEN_ELEMS }
+  if recFitNarrowKeepsRep(cur, t) {
+    return if listFitNarrowKeepsRep(cur, t) { THEN_AT } else { THEN_WHOLE }
+  }
+  return THEN_FIELDS
+}
+
+// The face case `c` of `isThenFaceCase` gives a `cur` tested against `t`.
+function isThenFaceAt(cur: i32, t: i32, c: i32): i32 {
+  if c == THEN_AT { return t }
+  if c == THEN_WHOLE { return cur }
+  return nonNullFaceOf(cur)
+}
+
+// `cur` without its `null`, as a test that keeps the binding narrows it.
+function nonNullFaceOf(cur: i32): i32 {
+  const nn = nonNullNarrowTy(cur)
+  return if nn >= 0 { nn } else { cur }
+}
+
+// What `x is t` tests an `x` of type `cur` against: the overlap of a literal set or the members
+// the test meets, -1 when neither (the test is against `t` itself).
+function isTestMeetOf(cur: i32, t: i32): i32 {
+  const lit = litSetMeetTy(cur, t)
+  return if lit >= 0 { lit } else { tyTestMeet(cur, t) }
 }
 
 // Whether `t` names a string literal set, stored as an atom.
@@ -5975,6 +6236,7 @@ const IST_ELEMS = 9
 const IST_KEEP = 10
 const IST_REC_KEEP = 11
 const IST_OTHER = 12
+const IST_HOLE_REC = 13
 
 // `isThenCase`'s outputs: the type the tested place as a whole narrows to (-1: it keeps its
 // type), the test after its meet with the operand, and the open member an unwritten pass pins.
@@ -5984,12 +6246,14 @@ let isThenOpen = -1
 
 // What `is` test `condIx` of type `test` narrows a place of type `cur` to in its then arm: the one
 // decision the checker's flow and an instance's narrowed read share. Only the checker's own walk
-// marks the test seen for the never-test refusal. Returns the rule (`IST_*`).
+// marks the test seen for the never-test refusal; `isPl` is the tested place there, -1 at an
+// instance. Returns the rule (`IST_*`).
 export function isThenCase(
   cur: i32,
   test: i32,
   condIx: i32,
   atInstance: boolean,
+  isPl: i32,
 ): i32 {
   isThenTy = -1
   isThenChk = test
@@ -6016,6 +6280,9 @@ export function isThenCase(
     isThenTy = TY_NEVER
     return IST_NEVER
   }
+  // A record test on a hole is decided per instance: the face is derived and answered at each pin
+  // as the concrete test answers it (`recTestFaceOnHole`).
+  if recTestOnHole(isPl, cur, test) { return IST_HOLE_REC }
   // A record test only one union member may pass by its fields' values narrows to that member,
   // the arm its minted check unboxes (`recPartFitBuild`, D4089).
   const partArm = recPartFitArm(cur, test)
@@ -6023,7 +6290,7 @@ export function isThenCase(
     isThenTy = partArm
     return IST_PART
   }
-  const fh = floatIntLitHolders(cur, test)
+  const fh = numLitValueHolders(cur, test)
   if fh >= 0 {
     if !tySame(fh, cur) { isThenTy = fh }
     return IST_FLOAT_INT
@@ -6096,8 +6363,13 @@ function collectThenNarrowsRaw(condIx: i32, places: i32[], tys: i32[]) {
         isTypeTyRead(cond.isVariant, condIx),
         condIx,
         false,
+        isPl,
       )
       const chk = isThenChk
+      if c == IST_HOLE_REC {
+        recTestFaceOnHole(isPl, isCur, chk, places, tys, condIx)
+        return 0
+      }
       if c == IST_OPEN_PIN { noteNarPin(chk, isThenOpen) }
       if isThenTy >= 0 {
         pushNarrowFact(isPl, isThenTy, places, tys)
@@ -6230,22 +6502,17 @@ function isTestKindOf(ty: i32): i32 {
   }
 }
 
-// Whether operand `obj`, which has a float member, is tested against integer literals `chk`
-// (`tyFloatIntLitTest`, D3689).
+// Whether operand `obj`'s members testing integer literals `chk` by value are floats, the literal
+// converted to the float (`tyFloatIntLitTest`, D3689).
 export function isFloatIntLitTest(obj: i32, chk: i32): boolean {
   return tyFloatIntLitTest(obj, chk)
 }
 
-// The float members of `obj`, which hold a member of integer literal set `chk` by value where
-// `tyFloatIntLitTest` holds; -1 where it fails.
-export function floatIntLitHolders(obj: i32, chk: i32): i32 {
-  if !tyFloatIntLitTest(obj, chk) { return -1 }
-  const ms: i32[] = []
-  flattenVariantsInto(obj, ms)
-  const keep: i32[] = []
-  for m in ms {
-    if tyIsFloatPrim(m) { keep.push(m) }
-  }
+// The members of `obj` that test integer literal set `chk` by value and keep their own type in
+// the tested branch (`numLitByValueMembers`), as one type; -1 for none.
+export function numLitValueHolders(obj: i32, chk: i32): i32 {
+  const keep = numLitByValueMembers(obj, chk)
+  if keep.length == 0 { return -1 }
   if keep.length == 1 { return keep[0] }
   return mkUnionTy(keep)
 }
@@ -6342,8 +6609,10 @@ function isTestMemberAnswer(m: i32, t: i32, depth: i32): i32 {
     if meet >= 0 { return -1 }
     const bm = if lbm >= 0 { lbm } else { m }
     const bt = if lbt >= 0 { lbt } else { t }
-    // A float holds an integer literal by value, the literal converted to it (D3689).
+    // A float, or an integer of the other width, holds an integer literal by value, the literal
+    // converted to it (D3689).
     if isFloatIntPair(bm, bt) || isFloatIntPair(bt, bm) { return -1 }
+    if tyIsIntPrim(bm) && tyIsIntPrim(bt) && !tySame(bm, bt) { return -1 }
     return if tySame(bm, bt) { -1 } else { 0 }
   }
   if mt is TyPrim && tt is TyPrim {
@@ -6826,14 +7095,15 @@ function placeTyNote(ix: i32) {
 }
 
 // The one writer of `narrowedFromTyIx`: at the read `ix`, typed `ty`, the storage type its binding,
-// field or cell holds when a narrowing gave the read another type. An instance's re-check records it
-// for that instance instead. A path read is narrowed only under a live path narrowing.
+// field or cell holds when a narrowing gave the read another type. An instance reads the read as a
+// term over the template's (`readNarrowedStoreAt`), so its re-check records nothing. A path read
+// is narrowed only under a live path narrowing.
 export function noteNarrowedRead(ix: i32, ty: i32) {
   const n = nodeAt(ix)
   let st = -1
   if n is Ident { st = identStoreTyOf(ix, n.identName) }
   else if npKeys.length > 0 { st = placeReadStoreTy(ix) }
-  if elabCapLive() { return elabCapNarrowNote(ix, ty, st) }
+  if elabCapLive() { return 0 }
   narrowedFromTySet(ix, ty, st)
   // A path read off an open object has no store here; its test still types it at an instance.
   const open = st < 0 && !(n is Ident) && npKeys.length > 0
@@ -7101,18 +7371,8 @@ export function ifChainExhausts(ifIx: i32) {
   if !allIsArms { return false }
   // No place is discriminated (shouldn't happen) — not exhaustive.
   if !havePlace { return false }
-  // Uses the pre-subtraction type first (`pgPreIx`): this chain's own post-guard narrowing
-  // has already replaced the place's binding with the residue of the arms being counted, so
-  // the binding alone would report "covered" for every chain whose arms actually diverge. The
-  // bank is keyed by this chain's node, so it answers only when this chain did the subtracting; the binding is the fallback otherwise.
-  let pty = -1
-  if pgPreIx == ifIx {
-    let pk = 0
-    while pk < pgPreKeys.length {
-      if placeText(pgPreKeys[pk]) == placeName { pty = pgPreTys[pk] }
-      pk = pk + 1
-    }
-  }
+  // The place as the head test read it, before the chain: past it the place may read `never`.
+  let pty = nodeTyIxOf(placeIx)
   if pty < 0 { pty = identTyOf(placeIx, placeName) }
   if pty < 0 { return false }
   const pt = tyAt(pty)
@@ -7376,7 +7636,7 @@ export function lpPopResult(
   if used == 1 && tl >= 0 { recordRepTyAdopt(tl, t) }
   // Each exit is boxed into the loop's own join until a delivery of the loop stamps its union.
   if used == 1 {
-    for x in arms { recordBoxTy(x, t) }
+    for x in arms { recordBoxTyOf(x, t, ix) }
     numExitsStamp(arms, armTys, t)
   }
   return t

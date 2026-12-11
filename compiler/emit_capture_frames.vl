@@ -1,8 +1,11 @@
+import { tplTyAnswers } from "./inst_tpl_answers"
+
 // `emit_capture_frames.vl` — which frame, loop or `let` a captured binding belongs
 // to, and whether a module-level loop holds it.
 
 import { unionPinReadTy } from "./check_union_inst"
 import { tySameSealed } from "./emit_ty_seal"
+import { fnTagCallThroughSet } from "./check_elab_cap"
 import {
   Block,
   Call,
@@ -27,6 +30,7 @@ import {
   nodeBoxTyIxOf,
   nodeCtxTyIxOf,
   nodeNumPairOf,
+  nodeRepStamped,
   nodeRepTyIxOf,
 } from "./check_core_state"
 import { numLitDstTy } from "./check_num_lits"
@@ -46,10 +50,6 @@ import {
   elabCheckedTyOf,
   elabHoleContainerClosed,
   elabKeyAt,
-  elabNodeAtomSrcAt,
-  elabNodeBoxAt,
-  elabNodeCtxAt,
-  elabNodeNumPairAt,
   elabNodeTyAt,
   elabTyRecorded,
   elabTyWidensTo,
@@ -85,6 +85,8 @@ import {
 export { fnStmtsPosOf } from "./emit_state"
 import { memoKeyNew } from "./memo"
 import { builtAtKeyOf } from "./check_bind_rows"
+import { instTyOpenAt } from "./inst_alloc_open"
+import { instBoxAt, instCtxAt } from "./inst_delivery"
 import { isNullTy, nhOpen, primNameOf, tyHasTyVar } from "./tyquery"
 import { identDeclOf, sidArrGet, sidOf, sidOfNode } from "./symbols"
 
@@ -589,6 +591,9 @@ function callTyAt(ix: i32, raw: i32, fnIx: i32): i32 {
   if !emitPhaseReached("monomorphized") || !(nodeAt(ix) is Call) { return raw }
   const t = elabNodeTyAt(ix, fnIx)
   if t < 0 || t >= T.tys.length || tyHasTyVar(t) { return raw }
+  // A call through a value of two or more functions is typed at the join of their results
+  // (T3.6), which no one member's instance narrows.
+  if fnTagCallThroughSet(ix) { return raw }
   // An open container the call's instance closed reads at that instance's type (D16207).
   const opened = tyHasTyVar(raw) || elabHoleContainerClosed(raw) >= 0
   return if opened || elabTyWidensTo(raw, t) || elabTyWidensTo(t, raw) { t } else { raw }
@@ -630,10 +635,10 @@ export function readNarrowedBoxToNull(ix: i32, fnIx: i32): boolean {
   return tyIsValueUnion(s) || tyIsNulValueUnionBox(s)
 }
 
-// The type of node `ix` inside function `fnIx` (module scope at -1): once instances exist, the type
-// its elaboration gives it there where its checker type is open or some instance recorded it;
-// else its checker type. A copy the emitter never typed has its source's types, from its first
-// instance on. Asked at module scope only of a binding.
+// The type of node `ix` inside function `fnIx` (-1: module scope, asked only of a binding): once
+// instances exist, its elaboration's there where its checker type is open (in a keyed frame, one
+// holding an allocation the key binds is) or an instance recorded it; else its checker type. A copy
+// the emitter never typed has its source's types, from its first instance on.
 export function scopeTyAt(ix: i32, fnIx: i32): i32 {
   if luOvOn != 0 {
     const ov = luOvTyOf(ix)
@@ -649,7 +654,7 @@ export function scopeTyAt(ix: i32, fnIx: i32): i32 {
     !emitPhaseReached("monomorphized") && raw >= 0
     || gen < 0
     || gen >= T.tys.length
-    || !tyHasTyVar(gen) && !nhOpen(gen) && !elabTyRecorded(ix)
+    || !instTyOpenAt(gen, fnIx) && !nhOpen(gen) && !elabTyRecorded(ix, fnIx)
   ) {
     return callNarrowTyAt(ix, gen, fnIx)
   }
@@ -680,26 +685,26 @@ export function numLitWidth(ix: i32, fnIx: i32): string {
   return w
 }
 
-// The destination type node `ix` is delivered at inside `fnIx`: its instance's record where one
-// re-checked it, else the program's; -1 where no delivery recorded one.
+// The destination type node `ix` is delivered at inside `fnIx`: the template's at that instance
+// (`instCtxAt`), else the program's; -1 where no delivery recorded one.
 export function ctxTyAt(ix: i32, fnIx: i32): i32 {
   if ix < 0 { return -1 }
   if fnIx >= 0 {
-    const e = elabNodeCtxAt(ix, fnIx)
+    const e = instCtxAt(ix, fnIx)
     if e >= 0 { return e }
   }
   return nodeCtxTyIxOf(ix)
 }
 
-// The union node `ix` is delivered into inside `fnIx`: its instance's record where one re-checked
-// it, else the program's; -1 where no delivery at a union recorded one. A node minted after check
+// The union node `ix` is delivered into inside `fnIx`: the template's at that instance
+// (`instBoxAt`), else the program's; -1 where no delivery at a union recorded one. A node minted after check
 // is read at the checked node it carries its type from (`tyCarrySrcOf`), a bounded chain.
 export function boxDstTyAt(ix: i32, fnIx: i32): i32 {
   let at = ix
   let hops = 0
   while at >= 0 && hops < 8 {
     if fnIx >= 0 {
-      const e = elabNodeBoxAt(at, fnIx)
+      const e = instBoxAt(at, fnIx)
       if e >= 0 { return e }
     }
     const t = nodeBoxTyIxOf(at)
@@ -710,15 +715,12 @@ export function boxDstTyAt(ix: i32, fnIx: i32): i32 {
   return -1
 }
 
-// The literal set delivered node `ix`'s value holds inside `fnIx`: its instance's record where one
-// re-checked it, else the program's; -1 where no delivery took a literal-set value. The read-side
-// twin of `boxDstTyAt`, through the same carry chain.
-export function atomSrcTyAt(ix: i32, fnIx: i32): i32 {
+// The literal set delivered node `ix`'s value holds: the program's record, through the carry
+// chain; -1 where no delivery took a literal-set value. The read-side twin of `boxDstTyAt`.
+export function atomSrcTyAt(ix: i32): i32 {
   let at = ix
   let hops = 0
   while at >= 0 && hops < 8 {
-    const e = elabNodeAtomSrcAt(at, fnIx)
-    if e >= 0 { return e }
     const t = nodeAtomSrcTyIxOf(at)
     if t >= 0 { return t }
     at = tyCarrySrcOf(at)
@@ -727,16 +729,14 @@ export function atomSrcTyAt(ix: i32, fnIx: i32): i32 {
   return -1
 }
 
-// The numeric pair (`numPairCode`) delivered node `ix` is fitted at inside `fnIx`: its instance's
-// record where one re-checked it, else the program's; -1 where no delivery took it to a wide
-// number. A record holds only converting pairs, so a wide ctx with none is the identity pair.
+// The numeric pair (`numPairCode`) delivered node `ix` is fitted at inside `fnIx`: the identity of
+// a wide destination there (`instCtxAt`), else the template's record; -1 where none took it to a
+// wide number. A record holds only converting pairs, so a wide ctx with none is the identity pair.
 export function numPairAt(ix: i32, fnIx: i32): i32 {
   let at = ix
   let hops = 0
   while at >= 0 && hops < 8 {
-    const e = elabNodeNumPairAt(at, fnIx)
-    if e >= 0 { return e }
-    const ek = numIdentityOf(elabNodeCtxAt(at, fnIx))
+    const ek = numIdentityOf(instCtxAt(at, fnIx))
     if ek >= 0 { return ek }
     const t = nodeNumPairOf(at)
     if t >= 0 { return t }
@@ -757,21 +757,21 @@ function numIdentityOf(t: i32): i32 {
   if p == "f32" { return 45 }
   return -1
 }
-
 // The rep type of node `ix` inside function `fnIx`: the checker's stamp (else its type) where
-// that is closed, else the type the instance `fnIx` builds it at. A stamp is recorded once, at
-// the template, so a generic body that reads it raw reads every instance as the template.
+// that is every instance's (`tplTyAnswers`), else the type the instance `fnIx` builds it at. A
+// stamp is recorded once, at the template, so a raw read reads every instance as the template.
 export function nodeRepTyAt(ix: i32, fnIx: i32): i32 {
   const raw = nodeRepTyIxOf(ix)
   if (
     fnIx < 0
     || !emitPhaseReached("arenaFinal")
     || raw < 0
-    || raw >= T.tys.length
-    || !tyHasTyVar(raw)
+    || tplTyAnswers(raw, ix)
   ) {
     return raw
   }
-  const t = litRepTyAt(ix, fnIx)
+  // A closed type in a declaration holding a per-instance test is the instance's (inst).
+  const st = tyHasTyVar(raw) || nodeRepStamped(ix)
+  const t = if st { litRepTyAt(ix, fnIx) } else { nodeTyAt(ix, fnIx) }
   return if t >= 0 && t < T.tys.length && !tyHasTyVar(t) { t } else { raw }
 }

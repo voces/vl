@@ -5,7 +5,9 @@
 // `mapPinReadTy` mints the value type a read off a map yields, and the `nodeTyMapVal*` queries
 // read a node's recorded map type. `hdReset` clears every table per program.
 
+import { Call } from "./ast"
 import { nodeTyIxOf } from "./check_node_tys"
+import { i32ListHas } from "./listutil"
 import {
   mapTyValExcludesNull,
   mapTyValIsLitUnion,
@@ -25,9 +27,15 @@ import {
   TY_NULL,
   TY_VOID,
   TyArray,
+  TyErr,
+  TyFunc,
+  TyLit,
   TyMap,
+  TyNeg,
+  TyNullable,
   TyObj,
   TyPrim,
+  TyUnion,
   TyVar,
   mkNullableTy,
   nullableInnerOrNone,
@@ -91,6 +99,7 @@ export const HD_OFLD = 12
 
 // The first and second variable of a `for` over hole `hdBase`, as the loop binds them at the pin:
 // an array's element and index, a map's key and value, a string's code point and index (D2197).
+// A map or set store's key and value slot over the hole are the same two (`recordMapSlotCtxTy`).
 export const HD_ITER1 = 13
 export const HD_ITER2 = 14
 
@@ -115,6 +124,16 @@ export const HD_LITW = 17
 // literal, of type `hdInner` (`if c { x } else { 1.5 }`). Answered at the pin by T3.6: the pin
 // where each literal holds its value there, else the pin joined with the literals' own type.
 export const HD_LITJ = 18
+
+// The guard's then-face: hole `hdBase` past an `is` of record `hdAlt`. A record test is decided
+// per instance (an `A` may pass `is B` by its fields' values and keep its storage), so the face is
+// the one the concrete test gives at each pin (`isThenFaceTy`), `never` where none can pass.
+export const HD_GIS = 19
+
+// A call through a set of two or more functions at arguments open at hole `hdBase`: `hdAlt` the
+// call, `hdInner` its argument arrow. Answered at the pin by the set call's join at the pinned
+// arguments (`holeSetCallRetOf`), as the instance's re-check types the call.
+export const HD_SETR = 20
 
 // The type `HD_ITER1` (`second` false) or `HD_ITER2` takes at the pinned iterable `t`, or -1 when
 // `t` is not one, which the loop's check at that pin refuses.
@@ -154,9 +173,28 @@ export let hdDepth: i32[] = []
 // not a derived hole.
 export let hdRowOfTy: i32[] = []
 
+// Derived hole name → its type, the latest minted under that name.
+let hdTyOfName: {[string]: i32} = Map()
+
+// Notes that derived hole `nm` is type `ix` (`hdMint`).
+export function hdTyNameNote(nm: string, ix: i32) {
+  hdTyOfName[nm] = ix
+  return 0
+}
+
+// The derived hole minted last under name `nm`, or -1.
+export function hdTyNamed(nm: string): i32 { return hdTyOfName[nm] ?? -1 }
+
 // Root hole name → the derived hole it fills: a lambda literal's un-annotated parameter handed
 // to a hole callee, and the callee's own parameter there (`HD_PARAM` of its arrow).
 let hdLinkOfName: {[string]: i32} = Map()
+
+// By call node: the argument arrows of its `HD_RET` rows, one per shape
+// `tyEqSameHoles` tells apart; a shape's position is its id in the row's name.
+export let hdRetShapes: Map<i32, i32[]> = Map()
+// By name and base: the `HD_RET` hole minted there, so re-reading one call shape under one
+// binding names one variable with one row.
+export let hdRetMinted: Map<string, i32> = Map()
 
 // Base hole → the arena indices of the `HD_RET` and non-null-face holes read off it, so a call
 // can re-ask the demands a body put on them without scanning every row.
@@ -259,11 +297,12 @@ export function holeBaseTy(tyIx: i32) {
   }
   if k == HD_GALT { return holeBaseTy(hdBase[row]) }
   if k == HD_GNOT { return holeBaseTy(hdBase[row]) }
+  if k == HD_GIS { return holeBaseTy(hdBase[row]) }
   if k == HD_COAL { return holeBaseTy(hdBase[row]) }
   if k == HD_OFLD { return holeBaseTy(hdBase[row]) }
   if k == HD_DISC { return holeBaseTy(hdBase[row]) }
   // Every other derivation is a hole of its own: a call's result, an element, an operator's
-  // answer, a written place, an arm join.
+  // answer, a written place, an arm join, a set call's result.
   if k == HD_RET { return tyIx }
   if k == HD_ELEM { return tyIx }
   if k == HD_BINOP { return tyIx }
@@ -277,6 +316,7 @@ export function holeBaseTy(tyIx: i32) {
   if k == HD_ARMJ { return tyIx }
   if k == HD_LITW { return tyIx }
   if k == HD_LITJ { return tyIx }
+  if k == HD_SETR { return tyIx }
   return tyIx
 }
 
@@ -311,6 +351,58 @@ export function gnotRecordBase(ty: i32): i32 {
   return hdBase[row]
 }
 
+// Whether type `t` holds a hole's derived `is` then-face (`HD_GIS`), or a derivation off one,
+// inside a function type: a result or parameter each instance types as its own member. A guarded
+// return member is read through to its value.
+export function tyFnHoldsThenFace(t: i32): boolean {
+  return holdsThenFaceGo(t, false, [])
+}
+
+function holdsThenFaceGo(t: i32, inFn: boolean, seen: i32[]): boolean {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return false }
+  seen.push(t)
+  let row = hdRowOf(t)
+  while row >= 0 {
+    if hdKind[row] == HD_GIS { return inFn }
+    if hdKind[row] == HD_GALT && holdsThenFaceGo(hdInner[row], inFn, seen) {
+      return true
+    }
+    const next = hdRowOf(hdBase[row])
+    if next >= row { break }
+    row = next
+  }
+  const ty = tyAt(t)
+  return match ty {
+    TyFunc => {
+      for p in ty.fnParamTypes {
+        if holdsThenFaceGo(p, true, seen) { return true }
+      }
+      holdsThenFaceGo(ty.fnRet, true, seen)
+    }
+    TyUnion => {
+      for m in ty.uMembers {
+        if holdsThenFaceGo(m, inFn, seen) { return true }
+      }
+      false
+    }
+    TyNullable => holdsThenFaceGo(ty.nInner, inFn, seen)
+    TyArray => holdsThenFaceGo(tyElemOf(ty), inFn, seen)
+    TyObj => {
+      for f in ty.objFieldTypes {
+        if holdsThenFaceGo(f, inFn, seen) { return true }
+      }
+      false
+    }
+    TyPrim | TyErr | TyVar | TyMap | TyLit | TyNeg => false
+  }
+}
+
+// The record a test's then-face `ty` (`HD_GIS`) tests, else `ty` itself.
+export function gisTestedTy(ty: i32): i32 {
+  const row = hdRowOf(ty)
+  return if row >= 0 && hdKind[row] == HD_GIS { hdAlt[row] } else { ty }
+}
+
 // Records that the root hole named `hole` fills derived hole `fills`; the first link stands.
 export function hdLinkSet(hole: string, fills: i32) {
   if hole == "" || fills < 0 || hdLinkOfName[hole] != null { return 0 }
@@ -328,6 +420,26 @@ export function hdRowOf(tyIx: i32) {
   if tyIx < 0 { return -1 }
   if tyIx >= hdRowOfTy.length { return -1 }
   return hdRowOfTy[tyIx]
+}
+
+// Argument node `a`'s type at call `c` as the call's shape reads it: the literal's own type where
+// its width is decided at `c`'s own parameter for it (`HD_LITW` over `HD_PARAM`), else its node's.
+export function holeArgOwnTy(c: Call, a: i32): i32 {
+  const t = nodeTyIxOf(a)
+  const r = hdRowOf(t)
+  if r < 0 || hdKind[r] != HD_LITW || hdAlt[r] != a { return t }
+  const pr = hdRowOf(hdBase[r])
+  if pr < 0 || hdKind[pr] != HD_PARAM { return t }
+  const pj = hdInner[pr]
+  return if pj >= 0 && pj < c.callArgs.length && c.callArgs[pj] == a { hdInner[r] } else { t }
+}
+
+// Argument type `t` of a call of hole `callee`: a literal's own type where its width is decided at
+// that callee's own parameter (`HD_LITW` over its `HD_PARAM`), else `t`.
+export function hdOwnArgTy(t: i32, callee: i32): i32 {
+  const r = hdRowOf(t)
+  const pr = if r >= 0 && hdKind[r] == HD_LITW { hdRowOf(hdBase[r]) } else { -1 }
+  return if pr >= 0 && hdKind[pr] == HD_PARAM && hdBase[pr] == callee { hdInner[r] } else { t }
 }
 
 // Whether `at` and `exp` both hold type parameters only and differ, as `U` and `T` or two
@@ -361,11 +473,12 @@ function tyParamsOnly(ty: i32, depth: i32): boolean {
 
 // The kinds a root walk crosses (`hdRootThrough`): every derivation; place reads only (a field,
 // an element, a narrowing, an iteration); those and a call's, operator's or default's result;
-// every one but a call's result, whose type the arrow facts decide.
+// every one but a call's result minted with an argument arrow, which the arrow facts decide (a
+// member call's minted with none is the receiver's pin's).
 export const HDW_ALL = 0
 export const HDW_PLACE = 1
 export const HDW_PLACE_RESULT = 2
-export const HDW_NO_CALL = 3
+export const HDW_NO_FN_CALL = 3
 
 // The hole a derivation chain bottoms out at: `tyIx` itself when it is not a derived hole.
 export function hdRootTy(tyIx: i32): i32 { return hdRootThrough(tyIx, HDW_ALL) }
@@ -383,6 +496,9 @@ export function hdRootThrough(tyIx: i32, w: i32): i32 {
   let guard = 0
   let row = hdRowOf(t)
   while row >= 0 && guard <= HOLE_REBASE_MAX {
+    if w == HDW_NO_FN_CALL && hdKind[row] == HD_RET && !hdIsMethodRet(row) {
+      return -1
+    }
     if !hdWalkCrosses(hdKind[row], w) { return -1 }
     t = hdBase[row]
     row = hdRowOf(t)
@@ -391,9 +507,15 @@ export function hdRootThrough(tyIx: i32, w: i32): i32 {
   return t
 }
 
+// Whether call-result row `row` is a member call's the receiver's pin answers: minted with no
+// argument arrow, so no binding re-mints it.
+function hdIsMethodRet(row: i32): boolean {
+  const fr = hdRowOf(hdBase[row])
+  return hdInner[row] < 0 && fr >= 0 && hdKind[fr] == HD_FLD
+}
+
 function hdWalkCrosses(k: i32, w: i32): boolean {
-  if w == HDW_ALL { return true }
-  if w == HDW_NO_CALL { return k != HD_RET }
+  if w == HDW_ALL || w == HDW_NO_FN_CALL { return true }
   // A join of a hole with literals holds its base's value at every pin where it is not a literal.
   if hdKindIsPlaceRead(k) || k == HD_LITJ { return true }
   return w == HDW_PLACE_RESULT && (k == HD_RET || k == HD_BINOP || k == HD_COAL)
@@ -407,6 +529,7 @@ export function hdKindIsPlaceRead(k: i32): boolean {
     || k == HD_OFLD
     || k == HD_GNOT
     || k == HD_GALT
+    || k == HD_GIS
     || k == HD_DISC
     || k == HD_ITER1
     || k == HD_ITER2
@@ -493,8 +616,11 @@ export function hdReset() {
   hdBase = []
   hdDepth = []
   hdRowOfTy = []
+  hdTyOfName = Map()
   hdLinkOfName = Map()
   hdKidsOfBase = Map()
+  hdRetShapes = Map()
+  hdRetMinted = Map()
   hdSite = Map()
   hdUnionView = Map()
   holePinHeld = false

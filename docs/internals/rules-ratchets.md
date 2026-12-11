@@ -38,7 +38,8 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
   A fall or an equal count passes with nothing written. A rise fails unless an entry the change
   **adds** in `scripts/ratchet-ledger.d/<branch>.txt` names that row and its exact rise (`row<TAB>+delta<TAB>plan step<TAB>+A/-D<TAB>mechanism`; an entry for a total
   covers its `<total>:<file>` rows, and a file row that rose under a flat total is named alone); an
-  entry whose row did not rise so fails too. `legacy-emit-lines` (`wasmEmit.vl` and the `emit_*.vl` the IR
+  entry whose row did not rise so fails too. A red check prints each line it needs, the row and
+  delta filled in and the last three columns as placeholders. `legacy-emit-lines` (`wasmEmit.vl` and the `emit_*.vl` the IR
   does not own) accepts no entry: new semantics go in `ir_*.vl`. There is no committed baseline and
   no `--write-baseline`: the conflict source was one shared committed line every compiler PR
   rewrote, and measuring the base removes it by construction (coordinator ruling, 2026-12-05;
@@ -128,15 +129,13 @@ counts, it makes the soundness review's freeze mechanical (coordinator ruled, 20
 `scripts/ratchet-ledger.d/<branch>.txt` entry names the row and the exact rise. A fall needs
 nothing.
 
-**Compiler code lines** (coordinator ruled, 2026-12-04): the same run counts the non-blank,
-non-`//` lines of `compiler/*.vl`, in total and for `check_fn_tag.vl`, `emit_elab.vl`,
+**Compiler code lines are a report, not a gate** (owner, 2026-12-08): the same run counts the
+non-blank, non-`//` lines of `compiler/*.vl`, in total and for `check_fn_tag.vl`, `emit_elab.vl`,
 `emit_mono.vl`, `check_calls.vl`, `check_operators.vl`, `wasmEmit.vl`, `ir_build.vl` and
-`ir_lower.vl`. A rise lands only with an entry the PR adds in `scripts/ratchet-ledger.d/<branch>.txt`
-(`compiler-lines<TAB>+delta<TAB>plan step<TAB>+A/-D<TAB>what it retires`, the plan step from
-`soundness-architecture-review-2026-11-30.md` §5.1); one such entry covers the per-file rows, and an
-entry whose row did not rise reds. The orchestrator folds merged entries into
-`scripts/compiler-lines-ledger.txt` (`scripts/ratchet-ledger-fold.sh`), so no lane appends to a
-shared file.
+`ir_lower.vl`, and prints each rise; a rise never fails and takes no ledger entry, and an entry
+naming a `compiler-lines` row is ignored. Why: a small compiler is wanted, but not at the cost of
+progress or a sound, performant architecture; a PR reports its +A/-D in its body instead.
+`scripts/compiler-lines-ledger.txt` keeps the folded archive of earlier entries.
 
 **`legacy-emit-lines` may only fall, with no ledger** (coordinator ruled, 2026-12-04): the code
 lines of `wasmEmit.vl` and every `emit_*.vl` but the ones the IR path owns (the `emit_plan_*`
@@ -187,8 +186,8 @@ speed and never make fuel the target): fuel counts instructions, so it rewards c
 less inlining that make the code slower; it stays as the deterministic tripwire because wall time
 is too noisy to grade every PR.
 
-plumb-shape drift refresh, coordinator ruled 2026-12-06, +4.78% main / +4.77% tail cumulative
-since 9f4fe0bfc, attribution in PR #12149.
+plumb-shape drift refresh, coordinator ruled 2026-12-10, +4.88% main / +4.84% tail cumulative
+since 9f4fe0bfc, attribution in PR #12589.
 
 The coordinator rules on a refresh of `scripts/self-compile-baseline.json` that names no single
 mechanism. Its `scripts/self-compile-ledger.txt` line gives the PR range and the cumulative rise

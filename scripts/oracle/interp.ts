@@ -95,6 +95,78 @@ const unionAtOf = new WeakMap<object, { arm: string | undefined; ty: Ty; env: En
 
 // Whether an `is` subject's static type has an integer arm, by subject node (D3689).
 const intArmOf = new WeakMap<object, boolean>();
+// The integer types (`i32`, `i64`) among an `is` subject's static arms, by subject node (T3.3).
+const intOwnArmsOf = new WeakMap<object, Set<string>>();
+// The types flow has removed from a bare-name `is` subject before its test, by subject node: a
+// statement `if x is T { … }` whose block always leaves removes `T` for the statements after it,
+// and the `else` arm of `if x is T` removes it there. An integer literal set tests the members of
+// the subject's type where it is tested (T3.3).
+const isExcludedOf = new WeakMap<object, Ty[]>();
+
+function scanIsFlow(body: Stmt[]): void {
+  const leaves = (b: Stmt[]) => {
+    const l = b[b.length - 1];
+    return !!l && (l.k === "return" || l.k === "break" || l.k === "continue");
+  };
+  const tested = (c: Expr): { name: string; ty: Ty } | null =>
+    c.k === "is" && !c.neg && c.e.k === "id" ? { name: c.e.name, ty: c.ty } : null;
+  const without = (ex: Map<string, Ty[]>, name: string, ty: Ty) => new Map([...ex, [name, [...(ex.get(name) ?? []), ty]]]);
+  const fresh = (f: FnDecl) => { if (Array.isArray(f.body)) stmts(f.body, new Map()); else expr(f.body, new Map()); };
+  function stmts(b: Stmt[], ex0: Map<string, Ty[]>) {
+    let ex = ex0;
+    for (const x of b) {
+      switch (x.k) {
+        case "let": if (x.e) expr(x.e, ex); if (ex.has(x.name)) { ex = new Map(ex); ex.delete(x.name); } break;
+        case "fn": fresh(x.fn); break;
+        case "expr": {
+          expr(x.e, ex);
+          const t = x.e.k === "if" && !x.e.f ? tested(x.e.c) : null;
+          if (t && x.e.k === "if" && leaves(x.e.t)) ex = without(ex, t.name, t.ty);
+          // A write gives the name its stored type back.
+          if (x.e.k === "assign" && x.e.target.k === "id" && ex.has(x.e.target.name)) { ex = new Map(ex); ex.delete(x.e.target.name); }
+          break;
+        }
+        case "return": if (x.e) expr(x.e, ex); break;
+        case "break": if (x.e) expr(x.e, ex); break;
+        case "while": expr(x.c, ex); stmts(x.body, new Map()); break;
+        case "forIn": expr(x.e, ex); stmts(x.body, new Map()); break;
+        case "forRange": expr(x.a, ex); expr(x.b, ex); if (x.step) expr(x.step, ex); stmts(x.body, new Map()); break;
+        case "type": case "import": case "continue": break;
+      }
+    }
+  }
+  function expr(e: Expr, ex: Map<string, Ty[]>) {
+    switch (e.k) {
+      case "is":
+        if (e.e.k === "id" && ex.has(e.e.name)) isExcludedOf.set(e.e, ex.get(e.e.name)!);
+        expr(e.e, ex);
+        return;
+      case "interp": for (const p of e.parts) if (typeof p !== "string") expr(p, ex); return;
+      case "list": for (const x of e.items) expr(x, ex); return;
+      case "obj": for (const f of e.fields) expr(f.e, ex); return;
+      case "spread": case "un": case "member": case "as": expr(e.e, ex); return;
+      case "bin": expr(e.l, ex); expr(e.r, ex); return;
+      case "index": expr(e.e, ex); expr(e.i, ex); return;
+      case "assign": expr(e.target, ex); expr(e.e, ex); return;
+      case "incdec": expr(e.target, ex); return;
+      case "call": expr(e.f, ex); for (const a of e.args) expr(a.e, ex); return;
+      case "lambda": fresh(e.fn); return;
+      case "if": {
+        expr(e.c, ex);
+        stmts(e.t, ex);
+        const t = tested(e.c);
+        if (e.f) stmts(e.f, t ? without(ex, t.name, t.ty) : ex);
+        return;
+      }
+      case "block": case "lblock": stmts(e.body, ex); return;
+      case "loop": stmts([e.s], new Map()); return;
+      case "match": expr(e.e, ex); for (const a of e.arms) Array.isArray(a.body) ? stmts(a.body, new Map()) : expr(a.body, new Map()); return;
+      default: return;
+    }
+  }
+  stmts(body, new Map());
+}
+
 // Whether an operand node's static type is a two-width integer literal set (D3512).
 const mixedSetOf = new WeakMap<object, boolean>();
 // The instance-typed oracle's recorder (design note 2026-11-30-oracle-instance-typing.md): off
@@ -1356,7 +1428,13 @@ export class Interp {
       case "typeof": return this.fits(v, this.typeofTy(t.path, env), env, memo, exact);
       case "lit":
         if (typeof t.v === "bigint") {
-          if (((typeof v === "number" || typeof v === "bigint") && BigInt(v) === t.v) || (v instanceof Lit && v.i === t.v)) return true;
+          if ((typeof v === "number" || typeof v === "bigint") && BigInt(v) === t.v) {
+            // A subject with an arm of the literal's own type passes only that arm (T3.3, D19083).
+            const base = t.v >= -2147483648n && t.v <= 2147483647n ? "i32" : "i64";
+            const vk = typeof v === "number" ? "i32" : "i64";
+            return !(exact && this.litOwnArms.has(base) && vk !== base);
+          }
+          if (v instanceof Lit && v.i === t.v) return true;
           // `is` tests an integer literal type by value, so a float holding it fits.
           const f = v instanceof Flt ? v.v : v instanceof Lit && v.f !== null ? v.f : null;
           return exact && this.litByValue && f !== null && Number.isInteger(f) && BigInt(f) === t.v;
@@ -1615,6 +1693,9 @@ export class Interp {
 
   // Whether an `is` compares a float with an integer literal type by value (D3689).
   litByValue = true;
+  // The integer types among an `is` subject's arms, so an integer literal tests its own type's
+  // arm only when the subject has one (T3.3).
+  litOwnArms: Set<string> = new Set();
 
   // Whether every value of `a` is a value of `b`: a literal type or a union of them by its
   // members, a record by its fields (width), anything else by its canonical spelling.
@@ -1707,17 +1788,24 @@ export class Interp {
     // A subject with an integer arm tests that arm against an integer literal; only one with no
     // integer arm compares a float by value (D3689). The subject's type is read once per node.
     let intArm = intArmOf.get(opnd);
-    if (intArm === undefined) {
+    let ownArms = intOwnArmsOf.get(opnd);
+    if (intArm === undefined || ownArms === undefined) {
+      ownArms = new Set();
       try {
         const st = this.staticTy(opnd, env);
         const rs = st ? this.resolve(st, env) : null;
-        const arms = !rs ? [] : rs.k === "union" ? this.unionArms(rs, env) : [rs];
+        // The subject's type where it is tested: the arms flow removed before the test are gone.
+        const gone = new Set((isExcludedOf.get(opnd) ?? []).flatMap((t) => this.unionArms(t, env).map((a) => this.canonTy(a, env))));
+        const arms = (!rs ? [] : rs.k === "union" ? this.unionArms(rs, env) : [rs]).filter((a) => !gone.has(this.canonTy(a, env)));
         // An integer literal arm owns its literal too (D2221).
         intArm = arms.some((a) => (a.k === "name" && ["i32", "i64", "u8", "u16", "u32", "i8", "i16"].includes(a.name)) || (a.k === "lit" && typeof a.v === "bigint"));
+        for (const a of arms) if (a.k === "name" && (a.name === "i32" || a.name === "i64")) ownArms.add(a.name);
       } catch { intArm = false; }
       intArmOf.set(opnd, intArm);
+      intOwnArmsOf.set(opnd, ownArms);
     }
     this.litByValue = !intArm;
+    this.litOwnArms = ownArms;
     // Over a box whose arm is a bound type parameter, a map or record answers by that arm's tag:
     // a structurally fitting type that is not the arm is not it (the instance's exact key).
     const rv = v instanceof VMap || v instanceof Rec;
@@ -1725,7 +1813,7 @@ export class Interp {
     const boxArm = rv ? this.boundParamArm(st, v, env) : null;
     if (boxArm) { try { return this.canonTy(boxArm, env) === this.canonTy(t, env); } catch { /* by value */ } }
     let hit: boolean;
-    try { hit = this.isTest(v, t, env, true); } finally { this.litByValue = true; }
+    try { hit = this.isTest(v, t, env, true); } finally { this.litByValue = true; this.litOwnArms = new Set(); }
     if (hit) return true;
     if (!(v instanceof Rec) || this.resolve(t, env).k !== "rec") return false;
     const stv = st ?? this.staticTy(opnd, env);
@@ -2207,6 +2295,7 @@ export class Interp {
   run(src: string, prog = parse(src), dir: string | null = null): string[] {
     // The ambient names live a scope above the module, so a declaration of one shadows it.
     collectConstNames(prog);
+    scanIsFlow(prog);
     const ambient = new Env(null);
     installBuiltins(ambient);
     const env = new Env(ambient);

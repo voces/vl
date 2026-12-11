@@ -1,6 +1,9 @@
 import { reachFirstDeadAt } from "./emit_reach_first"
+import { instKeyBindTy, instKeyRepinTys } from "./inst_key_bind"
+import { instIsPatAt, instIsTestAt } from "./inst_is"
+import { instArgBuildTy } from "./inst_built_row"
 import { heldRetParamsOf } from "./held_flow"
-import { instHeldRetTy } from "./inst_ty"
+import { instHeldRetTy, instLamPinsUnderWalk } from "./inst_ty"
 import {
   monoLamTplNote,
   monoLamTplReset,
@@ -20,6 +23,7 @@ import {
   substTyDeep,
   substTyDeepOf,
   tyProvesNonNull,
+  tySubstOpen,
 } from "./check_relate_core"
 import { aliasRootParam } from "./check_call_resolve"
 import { tyCanonFoldKey, tyEqSealed, tySameSealed } from "./emit_ty_seal"
@@ -94,8 +98,6 @@ import {
   elabFnTyRetAt,
   elabHolderStorageTy,
   elabInstNodeTy,
-  elabIsPatTyIn,
-  elabIsTyIn,
   elabKeySig,
   elabLamDeliveredNumRet,
   elabLamDeliveredParams,
@@ -195,12 +197,7 @@ import {
   cwSlotWrittenValues,
 } from "./check_write_scan"
 import { tyLeavesDisjoint } from "./check_type_shape"
-import {
-  callArgRepTy,
-  cbaArgHoldsHeld,
-  recArgBuiltTyIn,
-  recRepWidens,
-} from "./check_bind_adopt"
+import { callArgRepTy, cbaArgHoldsHeld, recRepWidens } from "./check_bind_adopt"
 import { recordClonedCallRetire } from "./check_asg_rows"
 import {
   isPatTyIxOf,
@@ -583,6 +580,7 @@ import {
   unNames,
 } from "./emit_state"
 import { emitFail, emitFailAt } from "./emit_bytes"
+import { refusedInstBody } from "./trap_build"
 import { layoutFirstRowOf } from "./emit_shape_intern"
 import { fieldCodeOfTy } from "./emit_field_codes"
 import { mapStoredTyOf } from "./check_fn_tag_facts"
@@ -704,13 +702,11 @@ import {
 } from "./emit_ty_canon"
 import {
   ELAB_REP_NO_ROW,
-  SET_MEMBERS_DIFFER_MSG,
   bundleRecordTyOf,
   ekNames,
   ekTys,
   elabAliasNote,
   elabArgBuiltRep,
-  elabArgBuiltTy,
   elabArgDeliveredTy,
   elabArmSigAt,
   elabBindUnionArmsFromCall,
@@ -733,7 +729,6 @@ import {
   elabCbAnnKeyedAny,
   elabCbParamRowTy,
   elabClosedSigAtPins,
-  elabCopyTyOwn,
   elabDeclOnePin,
   elabDeliveredBundleSigs,
   elabDeliveredBundles,
@@ -757,7 +752,6 @@ import {
   elabLamInheritedOwn,
   elabLamKeyOf,
   elabLamParamSigs,
-  elabLamPinsUnderWalk,
   elabLamProducerList,
   elabLamProducerSigs,
   elabListFnElemTyAt,
@@ -765,7 +759,6 @@ import {
   elabMakerTwinHeld,
   elabMemberKeyAt,
   elabMemberKeyAtTys,
-  elabNarrowedCarry,
   elabNodeRepAt,
   elabNodeTyAgreed,
   elabNodeTyAt,
@@ -781,7 +774,6 @@ import {
   elabRetOf,
   elabRetParamOf,
   elabRetTaggedJoinTy,
-  elabSetCallArmParamTy,
   elabSigTyClosed,
   elabSlotFieldRecord,
   elabSlotNote,
@@ -795,7 +787,6 @@ import {
   elabSlotUnionReadersAt,
   elabSlotUnionRecsAt,
   elabSpecBindOf,
-  elabSpecHoleBind,
   elabSrcDecl,
   elabStampAt,
   elabTestsTyVar,
@@ -859,9 +850,9 @@ import {
   tyIsNumericBox,
   tyMapValOf,
 } from "./tyquery"
-import { tyIsWriteLandRead } from "./check_hole_pins"
+import { holeArgOwnTy, tyIsWriteLandRead } from "./check_hole_pins"
 import { recLitOnlyDeclOf } from "./check_rec_fresh"
-import { recArgRepOf, recBuildTable, recBuildTyOf } from "./check_rec_rows"
+import { recArgRepOf, recBuildTyOf } from "./check_rec_rows"
 import { valueUnionRetName } from "./check_ret_names"
 import {
   holeNamesTpJoin,
@@ -2301,8 +2292,7 @@ export function monoArgClosedPinTy(ix: i32, fnIx: i32): i32[] {
   const none: i32[] = [0 - 1, 0]
   const cax = unwrapParen(ix)
   if cax < 0 || cax >= P.nodes.length { return none }
-  let t = monoArgClosedTyIn(cax, fnIx, monoArgPinTyAt(cax, fnIx))
-  if t < 0 { t = elabArgBuiltTy(cax) }
+  const t = monoArgClosedTyIn(cax, fnIx, monoArgPinTyAt(cax, fnIx))
   if t < 0 || t >= T.tys.length { return none }
   // A record is handed as the reference it is stored as: a narrowed record read takes the type its
   // place holds; a structural record waits on its build row (a4cf's row-key fact).
@@ -2416,18 +2406,6 @@ function monoPinOfClosedTy(ty: i32): string {
     if nb != "" { return nb }
   }
   return monoClosedTyPin(ty)
-}
-
-// The closed record type argument `x` is built at in frame `ctx`: the checker's recorded build
-// (`recArgBuiltTyIn` over the last pass's table), else its per-instance stamp; -1 for neither.
-function monoArgBuildTy(x: i32, ctx: i32): i32 {
-  if x < 0 || x >= P.nodes.length { return -1 }
-  const b = recArgBuiltTyIn(x, nodeTyIxOf(x), recBuildTable())
-  if b >= 0 && b < T.tys.length && !tyHasTyVar(b) && tyHoldsObj(b, 8) {
-    return b
-  }
-  const st = elabStampAt(x, ctx)
-  return if st >= 0 && st < T.tys.length && !tyHasTyVar(st) && tyHoldsObj(st, 8) { st } else { -1 }
 }
 
 // The pin of closed record-bearing type `ty`: its declared name, else the row recorded for it,
@@ -2693,11 +2671,6 @@ function monoSubstLetType(
     && bound != annTy
     && tyAt(annTy) is TyVar
     && tyAt(bound) is TyVar
-  // A copy of a parameter takes the type the elaboration closes that parameter at.
-  const ct = if seeded { -1 } else { elabCopyTyOwn(letIx) }
-  if ct >= 0 && tyAt(ct) is TyFunc {
-    return monoSynthPinRef(monoPinOfClosedTy(ct), ct, -1)
-  }
   const tn = nodeAt(letType)
   if tn is TypeRef && (seeded || monoAnnMentionsTyParam(letType, typarams)) {
     // The open type substituted at the instance, spelled by the naming rule with an anonymous
@@ -3111,7 +3084,6 @@ function monoExprRemake(ix: i32, kids: i32[]): i32 {
     nodeSrcNote(nx, ix)
     recordClonedCallRetire(ix, nx)
     narrowedFromTyCopy(ix, nx)
-    elabNarrowedCarry(ix, nx, false)
   }
   monoKeepTplHole(ix, nx)
   return nx
@@ -3784,11 +3756,11 @@ function monoLamParamPinAnn(
   if lt is TyFunc {
     if pi >= lt.fnParamTypes.length { return -1 }
     const pty = lt.fnParamTypes[pi]
-    if pty < 0 || !tyHasTyVar(pty) { return -1 }
+    if pty < 0 || !tySubstOpen(pty) { return -1 }
     let st = substTyDeepOf(pty, bN, bT, monoBuild.own)
     // A type variable of another declaration (the generic initializing the binding) is
     // pinned by the elaboration's typing of the lambda in this instance (D7181).
-    if st >= 0 && tyHasTyVar(st) {
+    if st >= 0 && tySubstOpen(st) {
       st = elabLamParamTy(fnIx, pi, lt.fnParamTypes.length)
     } else if st >= 0 {
       // Where the binding pins it, the elaboration's type for the parameter at this instance;
@@ -3796,7 +3768,7 @@ function monoLamParamPinAnn(
       const et = elabLamInstParamTy(fnIx, pi, lt.fnParamTypes.length)
       if et >= 0 { st = et }
     }
-    if st < 0 || tyHasTyVar(st) || !tyIsEmitRepresentable(st) { return -1 }
+    if st < 0 || tySubstOpen(st) || !tyIsEmitRepresentable(st) { return -1 }
     return synthTypeRefOfTy(st, -1)
   }
   return -1
@@ -3841,10 +3813,11 @@ function monoCloneLambdaSubst(
       bT = []
       monoJoinBinding(bN0, bT0, monoPinHoleN, monoPinHoleT, bN, bT)
     }
-    // A lambda the elaboration keyed under this instance takes that key's pins too (M5).
+    // A lambda the elaboration keyed under this instance takes that key's pins too (M5), and the
+    // instance's allocation entries, which substitute in the same binding.
     const lN: string[] = []
     const lT: i32[] = []
-    if elabLamPinsUnderWalk(elabSrcDecl(fnIx), lN, lT) {
+    if instLamPinsUnderWalk(elabSrcDecl(fnIx), lN, lT) {
       const jN: string[] = []
       const jT: i32[] = []
       monoJoinBinding(bN, bT, lN, lT, jN, jT)
@@ -4106,7 +4079,7 @@ function monoLamPinRetAnn(fnIx: i32, nret: i32) {
     && tyHasTyVar(kept)
     && tyBearsNull(kept)
   if nulJoin && isNullTy(rty) { rty = nonNullTy(kept) }
-  if rty >= 0 && tyHasTyVar(rty) {
+  if rty >= 0 && tySubstOpen(rty) {
     // The instance's elaboration types the lambda's result; `er` is that answer at a hole
     // instance, which alone registers the result's box and lifts the literal-member gate.
     const ea = monoLamElabRet(fnIx)
@@ -4116,7 +4089,7 @@ function monoLamPinRetAnn(fnIx: i32, nret: i32) {
     const rs = if er < 0 && tyVarOwnedByOtherGeneric(rty, monoBuild.own) { rty } else { ea }
     if rs >= 0 && rs != rty {
       const litGate = rex < 0 && monoTyHasLitMember(rs) && !keptJoin && er < 0
-      if !tyHasTyVar(rs) && !litGate {
+      if !tySubstOpen(rs) && !litGate {
         const dr = elabLamDeliveredNumRet(fnIx, rs, -1)
         if dr >= 0 { return synthTypeRefOfTy(dr, -1) }
         const rnm = monoPinAnnSpelling(rs)
@@ -4136,7 +4109,7 @@ function monoLamElabRet(fnIx: i32): i32 {
   if et >= 0 {
     const ft = tyAt(et)
     if ft is TyFunc && ft.fnRet >= 0 {
-      if !tyHasTyVar(ft.fnRet) { return ft.fnRet }
+      if !tySubstOpen(ft.fnRet) { return ft.fnRet }
       open = true
     }
   }
@@ -4991,8 +4964,8 @@ function monoLamNodeIsTemplateCore(fnIx: i32, typarams: string[]) {
         let pi = 0
         while pi < ps.length && pi < lt.fnParamTypes.length {
           const pp = nodeAt(ps[pi])
-          if pp is Param {
-            if pp.parType < 0 && tyHasTyVar(lt.fnParamTypes[pi]) { return true }
+          if pp is Param && pp.parType < 0 && tySubstOpen(lt.fnParamTypes[pi]) {
+            return true
           }
           pi = pi + 1
         }
@@ -5432,8 +5405,8 @@ function monoReIsExpr(ix: i32, io: i32) {
     if n.isFit >= 0 { isFitSet(nx, io) }
     // Under an instance, its own check of the shared test; else the column.
     const k = elabWalkTop()
-    const kt = elabIsTyIn(ix, k)
-    const kp = elabIsPatTyIn(ix, k)
+    const kt = instIsTestAt(ix, k)
+    const kp = instIsPatAt(ix, k)
     const tt = if kt >= 0 && !tyHasTyVar(kt) { kt } else { isVarTyIxOf(ix) }
     const pt = if kp >= 0 && !tyHasTyVar(kp) { kp } else { isPatTyIxOf(ix) }
     recordClonedIsVarTyIx(nx, tt)
@@ -5468,7 +5441,7 @@ function monoSubstIsExpr(ix: i32, io: i32, variant: string) {
     if sub >= 0 && !tyHasTyVar(sub) { recordClonedIsVarTyIx(nx, sub) }
     // The type is this instance's own check of the shared test (D15710), whether or not its
     // spelling parses back; an encloser's parameter left unbound keeps a type variable.
-    const rec = elabIsPatTyIn(ix, elabWalkTop())
+    const rec = instIsPatAt(ix, elabWalkTop())
     if rec >= 0 && !tyHasTyVar(rec) {
       recordClonedIsVarTyIx(nx, rec)
     } else if aty < 0 && (sub < 0 || tyHasTyVar(sub)) {
@@ -6545,8 +6518,8 @@ function monoCloneGenericCalls(ix: i32) {
   // instance an open type is the elaboration's where that closes it, as no pin substitutes a hole's.
   if nodeTyIxOf(nx) < 0 {
     const t = nodeTyIxOf(ix)
-    const e = if t >= 0 && tyHasTyVar(t) && monoCgcHoleN.length > 0 { elabWalkTy(ix) } else { -1 }
-    if e >= 0 && !tyHasTyVar(e) { nodeTyRecord(nx, e) }
+    const e = if t >= 0 && tySubstOpen(t) && monoCgcHoleN.length > 0 { elabWalkTy(ix) } else { -1 }
+    if e >= 0 && !tySubstOpen(e) { nodeTyRecord(nx, e) }
     else if t >= 0 { nodeTyRecord(nx, t) }
   }
   return nx
@@ -7867,7 +7840,7 @@ function monoFoldLayoutAt(
           emitFail("emitProgram: `is` names a type that is not a union variant")
           return ix
         }
-        const er = elabIsPatTyIn(ix, elabWalkTop())
+        const er = instIsPatAt(ix, elabWalkTop())
         const sub = if er >= 0 && !tyHasTyVar(er) { monoPinSpellShaped(er) } else { "" }
         // A row-slot test is minted per instance even where the spelling is unchanged: the
         // template's banked type is whichever instance checked last (D18129).
@@ -10306,9 +10279,6 @@ function monoMakeInstanceGo(
       )
     }
     monoShAliasBind(origFe, letBN, letBT)
-    if !fromKey {
-      elabSpecHoleBind(monoOrigNode[origFe], params, req.specK, holeN, holeT)
-    }
     // The worklist instance this one is: demanded here, its body checked once at this binding.
     const ekN0: string[] = []
     const ekT0: i32[] = []
@@ -10444,8 +10414,9 @@ function monoMakeInstanceGo(
       k.exSubN,
       k.exSubT,
     )
-    // A stored default whose body does not check is reached by no call: built with no body.
-    const builtBody = if elabKeyBodyRefused(ek) { mkBlock([], fn.pos) } else { instBody }
+    // A stored default whose body does not check is expected to be reached by no call: built as a
+    // trap naming it, so a call that does reach it stops loudly (`docs/architecture/inst`).
+    const builtBody = if elabKeyBodyRefused(ek) { refusedInstBody(instName, ek, fn.pos) } else { instBody }
     const nfn = monoMakeInstanceFunc(
       fn,
       origFe,
@@ -19128,7 +19099,7 @@ function monoElemPinTysUnder(
     const tys: i32[] = []
     for a in cn.callArgs {
       // An argument the check left open takes the type every instance agrees on.
-      const at = nodeTyIxOf(a)
+      const at = holeArgOwnTy(cn, a)
       const et = if tyHasTyVar(at) { elabNodeTyAgreed(a) } else { -1 }
       tys.push(if et >= 0 { et } else { at })
     }
@@ -19233,10 +19204,10 @@ function monoGenArgsAtInstanceParams(n: Call, ix: i32, ctx: i32): i32 {
       && tyHasTyVar(pt)
       && monoNamesDeclaredGeneric(n.callArgs[i], ctx)
     ) {
-      // A call through a set at no instance of its own reads its members' arms (D17940).
-      const ip0 = if closes && g is TyFunc { g.fnParamTypes[i] } else { -1 }
-      const ip = if ip0 < 0 { elabSetCallArmParamTy(ix, i, if ctx >= 0 { elabKeyAt(ctx) } else { -1 }) } else { ip0 }
-      if ip == -2 { return emitFailAt(SET_MEMBERS_DIFFER_MSG, ix) }
+      // A callee open at this parameter delivers the argument at what its reach agrees on (D17940).
+      const ip1 = if closes && g is TyFunc { g.fnParamTypes[i] } else { -1 }
+      const ip0 = if ip1 >= 0 && tyHasTyVar(ip1) { -1 } else { ip1 }
+      const ip = if ip0 < 0 { elabNodeTyAt(unwrapParen(n.callArgs[i]), ctx) } else { ip0 }
       if (
         ip < 0
         || ip >= T.tys.length
@@ -19251,8 +19222,7 @@ function monoGenArgsAtInstanceParams(n: Call, ix: i32, ctx: i32): i32 {
           ix,
         )
       }
-      // The members' agreed parameter is a type, not an annotation node.
-      const cr = if ip0 < 0 { monoCoerceFnValueName(n.callArgs[i], ctx, ip) } else { monoCoerceFnValue(n.callArgs[i], ip, ctx) }
+      const cr = monoCoerceFnValueName(n.callArgs[i], ctx, ip)
       if cr < 0 { return -1 }
     }
     i = i + 1
@@ -19465,26 +19435,10 @@ function monoPreBindPastEmptyLit(
   return 0
 }
 
-// The closed type the elaboration binds type parameter `tp` to at call `callIx` of the template
-// in slot `origFe`, under the instance being walked; -1 for a call it did not key, a value
-// declaration, or a binding that stays open.
+// `instKeyBindTy` at call `callIx` of the template in slot `origFe`.
 function monoElabBindTy(origFe: i32, callIx: i32, tp: string): i32 {
   if origFe < 0 || origFe >= monoOrigNode.length { return -1 }
-  const d = monoOrigNode[origFe]
-  const tc = monoCallTplOf(callIx)
-  if tc < 0 || elabDeclIsValue(d) { return -1 }
-  const k = elabWalkKeyOf(tc, true, d)
-  if k < 0 || k >= ekNames.length || k >= ekTys.length { return -1 }
-  let i = 0
-  while i < ekNames[k].length && i < ekTys[k].length {
-    if ekNames[k][i] == tp {
-      const t = ekTys[k][i]
-      if t < 0 || t >= T.tys.length || tyHasTyVar(t) { return -1 }
-      return t
-    }
-    i = i + 1
-  }
-  return -1
+  return instKeyBindTy(monoOrigNode[origFe], monoCallTplOf(callIx), tp)
 }
 
 // The index in `ms` of the one member naming a type parameter in `typarams`, or -1 when none or
@@ -20360,8 +20314,9 @@ function monoCallArgsMisfit(n: Call, pf: TyFunc): boolean {
   if n.callArgs.length != pf.fnParamTypes.length { return false }
   let k = 0
   while k < n.callArgs.length {
-    const at = nodeTyIxOf(n.callArgs[k])
-    if at >= 0 && !tyHasTyVar(at) && !monoArgRelated(at, pf.fnParamTypes[k]) {
+    const at = holeArgOwnTy(n, n.callArgs[k])
+    // An allocation the body makes is solved per instance, as a type variable is (`instAllocName`).
+    if at >= 0 && !tySubstOpen(at) && !monoArgRelated(at, pf.fnParamTypes[k]) {
       return true
     }
     k = k + 1
@@ -20910,6 +20865,7 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
       )
       // The elaboration's binding replaces a closed one of another representation; one of the
       // same representation keeps mono's spelling, and one mono left open stays mono's.
+      const rebound: string[] = []
       for tp in fn.fnTyParams {
         const et = monoElabBindTy(origFe, callIx, tp)
         let j = 0
@@ -20927,10 +20883,24 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
             if sp != "" {
               tvT[j] = et
               tvV[j] = sp
+              rebound.push(tp)
             }
           }
           j = j + 1
         }
+      }
+      // A value declaration's call is pinned at its key's binding (D19144); another call keeps
+      // mono's pins, which may hold the storage row its argument is built at (D17641).
+      const rp = if elabDeclIsValue(oDecl) { instKeyRepinTys(params, rebound, tvN, tvT) } else { [] }
+      let ri = 0
+      while ri < rp.length && ri < pinTys.length && ri < pinOwn.length {
+        const sp = if rp[ri] >= 0 { monoClosedTyPin(rp[ri]) } else { "" }
+        if sp != "" {
+          pinned[ri] = sp
+          pinTys[ri] = rp[ri]
+          pinOwn[ri] = rp[ri]
+        }
+        ri = ri + 1
       }
       monoExactPinTys(pinTys, ctx)
       monoPinOwnClose(pinOwn, pinTys, ctx)
@@ -21669,7 +21639,7 @@ function monoPinHoleParam(
       if an != "" { anTy = et }
     }
     if an == "" && etShut {
-      const bt = monoArgBuildTy(unwrapParen(args[i]), ctx)
+      const bt = instArgBuildTy(unwrapParen(args[i]), ctx)
       const rt = if bt >= 0 { bt } else { et }
       an = monoRecordRowPin(rt)
       if an != "" { anTy = rt }
@@ -25788,7 +25758,7 @@ function monoRetypePinCalls(d: i32, path: string[]): i32 {
       ) {
         let ps: i32[] = []
         for a in c.callArgs {
-          const at = nodeTyIxOf(a)
+          const at = holeArgOwnTy(c, a)
           if at >= 0 && !tyHasTyVar(at) { ps.push(at) }
         }
         let r = rt

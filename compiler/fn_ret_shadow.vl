@@ -70,7 +70,7 @@ import {
   elabHeldValTy,
   elabHoleFnClosed,
   elabKeyAtPos,
-  elabNestedResultOf,
+  elabKeyCalls,
   elabResultOf,
   elabSlotTyAt,
   elabSrcDecl,
@@ -78,6 +78,8 @@ import {
   elabUnboundTpTy,
 } from "./emit_elab"
 import { unwrapParen } from "./emit_base"
+import { instCallRowAt } from "./inst_built_row"
+import { tyOpenUnderKey } from "./check_relate_core"
 import { scopeTyAt } from "./emit_capture_frames"
 import { callsOfCallee, globalIndexOfSid } from "./emit_fn_ret_kinds"
 import { fnBundleRetRow, fnRetHeldAsBundle, letBindTy } from "./emit_classify"
@@ -190,7 +192,7 @@ function frsRecordedRetCore(fe: i32): i32 {
     // A nullable record result is built as the nullable of its record's build.
     const ri = if r >= 0 && r < T.tys.length { nonNullTy(r) } else { -1 }
     const nul = ri >= 0 && ri != r
-    const cr = frsCallsBuiltRow(fx, ri)
+    const cr = frsCallsBuiltRow(fx, ri, k)
     // Past a `null`, only the calls' agreed build is the record's; the delivered row is a non-null
     // result's alone.
     const dr = if cr >= 0 { cr } else if !nul { elabDeliveredRowOf(k) } else { -1 }
@@ -211,7 +213,7 @@ function frsRecordedRetCore(fe: i32): i32 {
       if kd >= 0 { r = kd }
       // A value built by a call keeps that call's row whatever the delivery; else the calls'.
       const vr = if r < T.tys.length && tyAt(r) is TyObj { frsValuesBuiltRow(fx) } else { -1 }
-      const cr = if vr >= 0 { vr } else { frsCallsBuiltRow(fx, r) }
+      const cr = if vr >= 0 { vr } else { frsCallsBuiltRow(fx, r, -1) }
       if cr >= 0 { r = cr }
     }
   }
@@ -219,7 +221,7 @@ function frsRecordedRetCore(fe: i32): i32 {
   // its own only there (D14901 class D).
   const obj = r >= 0 && r < T.tys.length && tyAt(r) is TyObj
   if obj || r >= 0 && r < T.tys.length && repSigRetTokOfTy(r) == "" {
-    const sr = frsValuesStampRow(fx, r, obj || frsIsPlainFn(fx))
+    const sr = frsValuesStampRow(fx, r, obj || frsIsPlainFn(fx), k)
     if sr >= 0 { r = sr }
   }
   if r >= 0 && r < T.tys.length && repSigRetTokOfTy(r) == "" {
@@ -229,10 +231,6 @@ function frsRecordedRetCore(fe: i32): i32 {
   if r >= 0 { return frsClosedHoleRet(fx, r) }
   const tr = frsTemplateRet(fe, nested, k)
   if tr >= 0 { return tr }
-  // A function nested in an instance whose template leaves its result open takes the type the
-  // instance gives its values.
-  const nr = if nested && k >= 0 { elabNestedResultOf(fx, k) } else { -1 }
-  if nr >= 0 { return frsClosedHoleRet(fx, nr) }
   const vr = frsValuesRet(fe)
   if vr >= 0 { return frsClosedHoleRet(fx, vr) }
   return frsHoleLambdaRet(fe)
@@ -466,17 +464,19 @@ function frsValueRet(v: i32, fe: i32): i32 {
 }
 
 // The record every call of plain function `fx` is stamped at, when its result `r` is a record and
-// they all agree: the row its value is built at where a delivery widens it (D14900); else -1.
-function frsCallsBuiltRow(fx: i32, r: i32): i32 {
+// they all agree: the row its value is built at where a delivery widens it (D14900); else -1. At
+// instance `k` (>= 0) only the calls reaching `k` count, each read in its own frames.
+function frsCallsBuiltRow(fx: i32, r: i32, k: i32): i32 {
   if r < 0 || r >= T.tys.length || !(tyAt(r) is TyObj) { return -1 }
   if fx < 0 || fx >= P.nodes.length { return -1 }
   const fn = nodeAt(fx)
   if !(fn is FuncDecl) { return -1 }
-  const cs = callsOfCallee(fn.fnName)
+  const cs = if k >= 0 { elabKeyCalls[k] ?? [] } else { callsOfCallee(fn.fnName) }
   if cs.length == 0 { return -1 }
   let row = -1
   for c in cs {
-    const st = frsCallBuiltAt(c, 0)
+    const st0 = frsCallBuiltAt(c, 0)
+    const st = if k >= 0 { instCallRowAt(st0, c, k) } else { st0 }
     if st < 0 || st >= T.tys.length || !(tyAt(st) is TyObj) || tyHasTyVar(st) {
       return -1
     }
@@ -650,8 +650,8 @@ function frsValueBuiltAt(v: i32): i32 {
 // The record, list or map every value function `fx` returns is stamped at, a literal at its own
 // stamp, a call-built value at its root call's and, where `reads` (a plain function's own nodes),
 // any other value at its own, when they agree on one closed type of `r`'s shape that has a row;
-// else -1. The lowering builds such a value at that stamp.
-function frsValuesStampRow(fx: i32, r: i32, reads: boolean): i32 {
+// else -1. Under instance `k`, a stamp holding an allocation the key binds is not closed.
+function frsValuesStampRow(fx: i32, r: i32, reads: boolean, k: i32): i32 {
   if !frsSameShape(r, r) { return -1 }
   if fx < 0 || fx >= P.nodes.length { return -1 }
   const fn = nodeAt(fx)
@@ -669,7 +669,7 @@ function frsValuesStampRow(fx: i32, r: i32, reads: boolean): i32 {
     }
     const gt = if root < 0 { frsGlobalCellTy(pv) } else { -1 }
     const st = if gt >= 0 { gt } else { nodeRepTyIxOf(if root >= 0 { root } else { pv }) }
-    if st < 0 || st >= T.tys.length || tyHasTyVar(st) { return -1 }
+    if st < 0 || st >= T.tys.length || tyOpenUnderKey(st, k) { return -1 }
     if !frsSameShape(st, r) { return -1 }
     if repSigRetTokOfTy(st) == "" { return -1 }
     if row >= 0 && !tySame(row, st) { return -1 }

@@ -1,0 +1,143 @@
+// `inst_call_reach.vl` — the one reader of the instances a call reaches from a frame's key (inst
+// page, Interface): a call by name's keyed callee, a tagged set's arms' recorded instances, the
+// value calls the frame ran, the call's own keys there, and at the root the instances its row's
+// rep keyed. The elaboration reads it through `inst_call_reach_state.vl`'s hooks.
+import { Call, P, nodeAt } from "./ast"
+import { fnTagCallArms, fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
+import { nodeTyIxOf } from "./check_node_tys"
+import { parenPeelIx } from "./check_places"
+import { tySameSealed } from "./emit_ty_seal"
+import {
+  ekDecl,
+  elabCallInstFrom,
+  elabCallKeys,
+  elabFnIdsIn,
+  elabGuessKeys,
+  elabOwnBindsAlike,
+  elabResultOf,
+  elabSrcDecl,
+  elabSubstOpen,
+  elabTplTyOf,
+  elabValCalls,
+} from "./emit_elab"
+import {
+  elabCallReachHook,
+  elabReachResultHook,
+  instCallByNameDecl,
+  instRepRowReach,
+} from "./inst_call_reach_state"
+import { i32ListHas } from "./listutil"
+
+// Installs the reach readers into the elaboration; the driver calls it before each run.
+export function instCallReachInstall() {
+  elabCallReachHook = instCallReachAt
+  elabReachResultHook = instReachResultOf
+  return 0
+}
+
+// The instances call `c` reaches from frame key `k`, one per declaration where they bind alike:
+// a call by name, its keyed callee; a call through a value, per declaration the first of its
+// tagged arms' recorded instances, the call's own latest key under `k`, the value calls `k`'s body
+// ran, and at the root the instances its row's rep keyed.
+export function instCallReachAt(c: i32, k: i32): i32[] {
+  const out: i32[] = []
+  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+  if !(cn is Call) { return out }
+  const cf = parenPeelIx(cn.callFn)
+  if instCallByNameDecl(c) >= 0 {
+    instReachAdd(out, elabCallInstFrom(c, k), [])
+    return out
+  }
+  // A tagged set's arms are calls by name: each arm's recorded instances of its set's members.
+  const ms = fnTagMembers(fnTagSetOfTy(nodeTyIxOf(cf)))
+  for a in fnTagCallArms(c) {
+    const ar = elabCallKeys[a] ?? []
+    let i = 0
+    while i + 1 < ar.length {
+      if ar[i] == k && instReachHas(ms, ekDecl[ar[i + 1]]) {
+        instReachAdd(out, ar[i + 1], [])
+      }
+      i = i + 2
+    }
+  }
+  // Each later source adds only declarations an earlier one gives none of: the call's own latest
+  // key (`elabCallInstFrom`), then the value calls `k`'s body ran.
+  const armed: i32[] = []
+  for r in out { armed.push(ekDecl[r]) }
+  instReachAdd(out, elabCallInstFrom(c, k), armed)
+  for r in out {
+    if !i32ListHas(armed, ekDecl[r]) { armed.push(ekDecl[r]) }
+  }
+  const vc = elabValCalls[k] ?? []
+  let j = 0
+  while j + 1 < vc.length {
+    if vc[j] == c { instReachAdd(out, vc[j + 1], armed) }
+    j = j + 2
+  }
+  for r in out {
+    if !i32ListHas(armed, ekDecl[r]) { armed.push(ekDecl[r]) }
+  }
+  if k < 0 {
+    for rk in instRepRowReach[c] ?? [] {
+      if !(elabGuessKeys[rk] ?? false) { instReachAdd(out, rk, armed) }
+    }
+  }
+  return out
+}
+
+// `instCallReachAt`, where it holds an instance of every function the callee's type at `k` may
+// hold; else none: an
+// agreed read over a reach missing a member would answer for that member's callers alone.
+export function instCallReachFull(c: i32, k: i32): i32[] {
+  const r = instCallReachAt(c, k)
+  const cn = if r.length > 0 { nodeAt(c) } else { null }
+  if !(cn is Call) { return r }
+  const none: i32[] = []
+  const cf = parenPeelIx(cn.callFn)
+  const ct = if k >= 0 { elabSubstOpen(elabTplTyOf(cf), k) } else { elabTplTyOf(cf) }
+  const ms: i32[] = []
+  elabFnIdsIn(ct, ms, [])
+  for m in fnTagMembers(fnTagSetOfTy(ct)) {
+    if !i32ListHas(ms, m) { ms.push(m) }
+  }
+  for m in ms {
+    let has = false
+    for o in r {
+      if ekDecl[o] == m || ekDecl[o] == elabSrcDecl(m) { has = true }
+    }
+    if !has { return none }
+  }
+  return r
+}
+
+// Adds instance `r` to reach `out` unless it is none, one an earlier source's declaration in
+// `skip` has, or one `out` already holds bound alike.
+function instReachAdd(out: i32[], r: i32, skip: i32[]) {
+  if r < 0 || r >= ekDecl.length || i32ListHas(skip, ekDecl[r]) { return 0 }
+  for o in out {
+    if o == r || ekDecl[o] == ekDecl[r] && elabOwnBindsAlike(o, r) { return 0 }
+  }
+  out.push(r)
+  return 0
+}
+
+// Whether members `ms` hold declaration `d` (or the member it copies).
+function instReachHas(ms: i32[], d: i32): boolean {
+  for m in ms {
+    if m == d || elabSrcDecl(m) == d { return true }
+  }
+  return false
+}
+
+// The one result every instance call `c` reaches from key `k` returns; -1 where the reach is
+// empty or one has none, -2 where two differ.
+function instReachResultOf(c: i32, k: i32): i32 {
+  let t = -1
+  for kc in instCallReachFull(c, k) {
+    const q = elabResultOf(kc)
+    if q < 0 { return -1 }
+    if t >= 0 && !tySameSealed(t, q) { return -2 }
+    t = q
+  }
+  return t
+}

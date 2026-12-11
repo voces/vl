@@ -518,10 +518,50 @@ type X = 1.5 // refused: a float literal cannot be a type
 > value. No `is` or `==` could test such a set honestly, which is also why Python's `Literal`
 > excludes floats.
 
-`x is 2` is a type test first. When `x`'s type has an integer member (an integer type or an
-integer literal), it holds only for a value of an integer member equal to 2. When `x`'s type has
-no integer member, it compares by value, the literal converted to `x`'s float type as `==` does,
-and `x` keeps its type.
+`x is 2` is a type test first. When `x`'s type has a member of the literal's type, the test holds
+only for a value of that member equal to 2, which narrows to the literal. Otherwise, when it has
+an integer member, the test holds for a value of an integer member equal to 2, the literal
+converted to it, and that member keeps its type. When `x`'s type has no integer member, it
+compares by value, the literal converted to the float member holding the value as `==` does, and
+`x` keeps its type.
+The same holds for a set of integer literals of one type.
+
+```vl
+type L = 1 | 2
+function f(x: i64 | null) {
+  if x is L {
+    const y: i64 = x
+    print(y)
+  }
+}
+f(2) // prints 2
+```
+
+```vl
+type L = 1 | 2
+function g(x: i64 | null) {
+  if x is L {
+    const y: L = x // refused: `y`: expected L (1 | 2), got i64
+  }
+}
+```
+
+The members are those of `x`'s type where it is tested (a type parameter read as its argument, as
+at each instance, [expressions.md §E8.7](expressions.md#e8-7)), not of the type a value had before
+it was converted to it: an `f64` passed as `i32 | f64` is the `f64` member.
+
+```vl
+type L = 1 | 2
+function h(x: i32 | f64) {
+  if x is L { print("hit") } else { print("miss") }
+}
+const d: f64 = 2.0
+h(d) // prints miss
+h(2) // prints hit
+```
+
+> Open question: a set mixing integer types (`1 | 3000000000`) has no one literal type. Today a
+> test of it over an integer is a loud emit refusal (D19079).
 
 ```vl
 const x: f64 = 2.0
@@ -534,7 +574,9 @@ print(z is 0) // prints true
 
 > Why: A pattern that matched a float and narrowed it to an integer member would be unsound. The
 > pattern selects the member of its own kind when one exists, which is the one reading consistent
-> with distinct integer and float members.
+> with distinct integer and float members. A number of another type than the literal holds its
+> value but is not of the literal's type, so it keeps its own. The door is one-way: answering
+> `false` for an `i64` holding `2` would change what `f(2)` prints.
 
 <a id="t3-4"></a>**T3.4** `x is T` is true when the value of `x` fits `T`. It tests the value, not the
 declaration the value was built from. When `T` is a literal type, `is` is a value test, and
@@ -585,8 +627,8 @@ print(g(a1)) // prints 1
 > Why: with exact field sets, a `{ x, z }` delivered to `A` would fit no arm of `A | B`, and the
 > fall-through would read a field the value lacks.
 
-> Status: `is` reads the arm a value is stored at, so a record that fits `B` but is held at a
-> narrower record `A` answers `false`: `const a1: A = b; print(a1 is B)` prints `false` (D18663).
+A record `T` with a field the record a value is held at does not declare is within no arm of it,
+so `a1 is B` with `a1: A` above is refused ([narrowing.md §N2.2](narrowing.md#n2-2)).
 
 <a id="t3-5"></a>**T3.5** `A & B` is the type of a value that is both. `!T` is a negation type and may be
 written only as the right-hand side of `!is`, or inside an intersection that narrows a
@@ -609,8 +651,12 @@ type N = !string // refused: `!string` is a NEGATION, which says what a value is
 
 <a id="t3-6"></a>**T3.6** Two numeric values of different types that meet at a join (`if` arms,
 `match` arms, `??`, list literal elements, `break` values
-([statements.md §S6.4](statements.md#s6-4)), the returns of a function with no written return type)
-have the union of their types. A numeric literal joined with a typed numeric value adopts that
+([statements.md §S6.4](statements.md#s6-4)), the returns of a function with no written return type,
+the results of the functions a call through a function value may run, as
+[functions.md §T9.14](functions.md#t9-14) combines them)
+have the union of their types. Each function's result at that call is a typed value, so a literal one
+function returns does not adopt another's type there: `[one, two]` with `one(a)` returning `a + 1`
+and `two(a)` returning `2.5` is called at `i32 | f64`, as `if k { one(a) } else { two(a) }` is. A numeric literal joined with a typed numeric value adopts that
 value's type when it fits: an integer literal when the type holds it exactly, a float literal at
 `f64`, and at `f32` when `f32` holds its nearest value ([T2.2](#t2-2)), rounding as
 `let x: f32 = 0.1` does. A literal that does not fit keeps its default type ([T2.1](#t2-1),
@@ -674,6 +720,46 @@ function f(c: boolean, a: i64, b: f64): f64 {
 }
 ```
 
+```vl
+function inc(a) { return a + 1 }
+function half(a) { return a / 2.0 }
+function g() {
+  const xs = [inc, half] // a call through xs is i32 | f64
+  print(xs[0](4) / 2) // prints 2
+  print(xs[1](4) / 2) // prints 1
+}
+g()
+```
+
+```vl
+function one(a) { return a + 1 }
+function two(_a) { return 2.5 }
+function g(a: i32) {
+  const xs = [one, two] // two's 2.5 is a typed f64 at the call, so one's result stays i32
+  const v = xs[0](a)
+  print(v is f64) // prints false
+  print(v / 2) // prints 2
+}
+g(4)
+```
+
+```vl
+function inc(a) { return a + 1 }
+function half(a) { return a / 2.0 }
+function g() {
+  const xs = [inc, half]
+  const r: i32 = xs[0](4) // refused: `r`: expected i32, got i32 | f64
+}
+```
+
+The door is one-way for a call through several functions too: widening the call would change what
+the first `g` above prints.
+
+> Status: a set of un-annotated functions one of which returns a nullable is refused at build
+> (D19064). A call followed by a write into its set of a function with a wider
+> result is refused ("write the lambda before this call"), though
+> [functions.md §T9.14](functions.md#t9-14) counts it (D18931).
+
 > Why: No annotation should be required, and two typed values keep apart because each carries a type
 > an annotation chose; a literal that does not fit chose only its kind, so the join meets it where
 > [expressions.md §E2.2](expressions.md#e2-2) meets two operands, and `x ?? 0.5` divides as
@@ -686,6 +772,9 @@ function f(c: boolean, a: i64, b: f64): f64 {
 > promotion without its lossy pairs (`long` with `double`); Go, Swift, Rust and Kotlin refuse the mix.
 > A union where no exact conversion exists has no direct precedent; Julia comes nearest, since its
 > branches keep their own types and arithmetic dispatches on the member.
+> A call through several functions has the union of their results, as TypeScript types a call
+> through a union of function types and Crystal a call on a union receiver; Rust, OCaml, Go and
+> Zig refuse a list of functions whose results differ.
 
 > The acceptance grid is `scripts/oracle/join-grid.ts` (4 literals × 4 types × 4 join forms).
 

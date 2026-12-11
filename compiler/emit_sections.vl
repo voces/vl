@@ -194,6 +194,15 @@ import {
   eplFreeze,
 } from "./emit_elab"
 import { elabRedecide } from "./elab_arm_reach"
+import { instClosureSetSigsCheck } from "./inst_set_sigs"
+import { instCallReachInstall } from "./inst_call_reach"
+import { instFrameKeysInstall } from "./inst_frame_keys"
+import { instCallReachReset } from "./inst_call_reach_state"
+import { instLiveReset } from "./inst_live"
+import { instDeliveredInstall } from "./inst_delivered"
+import { instCreditsInstall } from "./inst_ret_credits"
+import { instBuiltRowInstall } from "./inst_built_row"
+import { instAdoptInstall, instAdoptStateReset } from "./inst_adopt"
 import { arrowComposeVerify } from "./arrow_compose"
 import { fnTagComposeSecondDecider } from "./check_fn_tag"
 import {
@@ -240,9 +249,6 @@ import {
 } from "./check_intrinsics"
 import {
   RBox,
-  REP_SCAL_F32,
-  REP_SCAL_F64,
-  REP_SCAL_I64,
   RPrim,
   boxTagOfTy,
   fcHoldFnReset,
@@ -1043,7 +1049,13 @@ import {
   userGlobalIdx,
   wasmEmitStateReset,
 } from "./wasmEmit"
-import { i32ListHas, strListHas } from "./listutil"
+import {
+  i32ColsPack,
+  i32ColsUnpack,
+  i32ListHas,
+  i32PairsMap,
+  strListHas,
+} from "./listutil"
 import { ulebWidth } from "./wasm_names"
 import { memoCompileReset, memoPassAdvance } from "./memo"
 import { MAP_KEY_F64, MAP_KEY_I64, MAP_KEY_STR } from "./check_ty_rep"
@@ -1060,6 +1072,12 @@ import {
   tyAtInstall,
 } from "./inst_ty"
 import { elabKeyAt, elabKeyAtPos } from "./emit_elab"
+import {
+  PrintScanSaw,
+  scanSawAllWide,
+  scanSawFrame,
+  scanSawMask,
+} from "./scan_widths"
 import {
   claimScopeBegin,
   claimScopeEnd,
@@ -1398,14 +1416,8 @@ export type LocalFrame = {
   lfUnionSink: boolean,
   lfUnionLetSink: boolean,
   lfIsRef: VKind[],
-  lfStructIdx: i32[],
-  lfLoopVar: i32[],
-  lfLoopIter: i32[],
-  lfPairIter: i32[],
-  lfDeclIx: i32[],
-  lfSlotOfDecl: {[i32]: i32} | null,
-  lfUnset: i32[],
-  lfByNode: i32[],
+  // The frame's `i32` columns, then its slots' declarations and slots (`i32ColsPack`).
+  lfCols: i32[],
   lfDeclSlotByNode: {[i32]: i32} | null,
   lfRows: LazyRows | null,
 }
@@ -1426,14 +1438,19 @@ export function localFrameTake(
     lfUnionSink: pr.fpUnionSink,
     lfUnionLetSink: pr.fpUnionLetSink,
     lfIsRef: localIsRef,
-    lfStructIdx: localStructIdx,
-    lfLoopVar: localLoopVar,
-    lfLoopIter: localLoopIter,
-    lfPairIter: localPairIter,
-    lfDeclIx: localDeclIx,
-    lfSlotOfDecl: if localSlotOfDecl.length > 0 { localSlotOfDecl } else { null },
-    lfUnset: localUnset,
-    lfByNode: localByNode,
+    lfCols: i32ColsPack(
+      [
+        localStructIdx,
+        localLoopVar,
+        localLoopIter,
+        localPairIter,
+        localDeclIx,
+        localUnset,
+        localByNode,
+        localSlotOfDecl.keys(),
+        localSlotOfDecl.values(),
+      ],
+    ),
     lfDeclSlotByNode: if declSlotByNode.length > 0 { declSlotByNode } else { null },
     lfRows: if kept { fbLazyRowsTake() } else { null },
   }
@@ -1444,14 +1461,15 @@ export function localFrameTake(
 function localFramePut(f: LocalFrame) {
   localFrameNote()
   localIsRef = f.lfIsRef
-  localStructIdx = f.lfStructIdx
-  localLoopVar = f.lfLoopVar
-  localLoopIter = f.lfLoopIter
-  localPairIter = f.lfPairIter
-  localDeclIx = f.lfDeclIx
-  localSlotOfDecl = f.lfSlotOfDecl ?? Map()
-  localUnset = f.lfUnset
-  localByNode = f.lfByNode
+  const cs = i32ColsUnpack(f.lfCols)
+  localStructIdx = cs[0]
+  localLoopVar = cs[1]
+  localLoopIter = cs[2]
+  localPairIter = cs[3]
+  localDeclIx = cs[4]
+  localUnset = cs[5]
+  localByNode = cs[6]
+  localSlotOfDecl = i32PairsMap(cs[7], cs[8])
   declSlotByNode = f.lfDeclSlotByNode ?? Map()
   scopeNames = []
   scopeSlots = []
@@ -4693,16 +4711,6 @@ function initAtCompute() {
   return 0
 }
 
-// What `scanPrintUse`'s node walk saw: a wide-scalar mention of each width, a float `%`, and
-// a `%` with no recorded type.
-type PrintScanSaw = {
-  sawI64Ann: boolean,
-  sawF64: boolean,
-  sawF32: boolean,
-  sawFloatRem: boolean,
-  sawRemUnknown: boolean,
-}
-
 // Assigns the import indices `scanPrintUse` reserves after its node walk: the extern result
 // widths join `saw`, then the wide-scalar prints, the fs floor and the user externs in order.
 function scanPrintAssignImports(saw: PrintScanSaw) {
@@ -4829,12 +4837,7 @@ function scanPrintUse() {
     // Any node the checker typed at a wide scalar, at any depth of its type, flags that width:
     // a value built or read, an annotation, a cast target. An unused import is harmless, a
     // missed one is invalid wasm (D14489).
-    const nscal = repNodeScalarMask(pscan)
-    if nscal > 0 {
-      if (nscal & REP_SCAL_I64) != 0 { saw.sawI64Ann = true }
-      if (nscal & REP_SCAL_F64) != 0 { saw.sawF64 = true }
-      if (nscal & REP_SCAL_F32) != 0 { saw.sawF32 = true }
-    }
+    scanSawMask(saw, repNodeScalarMask(pscan))
     // A map an `is` or `as` names joins its struct's tag family even where no union arm is
     // that map, so a pin whose union lacks it cannot answer with a twin's tag (D2493).
     if pn is IsExpr { mapTwinNotePattern(isVarTyIxOf(pscan), twinDone) }
@@ -4905,6 +4908,12 @@ function scanPrintUse() {
       }
     }
     pscan = pscan + 1
+  }
+  // Each keyed frame's nodes join `saw` at the frame's instance key too.
+  let ipos = 0
+  while ipos < fnStmts.length && !scanSawAllWide(saw) {
+    scanSawFrame(fnStmts[ipos], elabKeyAtPos(ipos), saw)
+    ipos = ipos + 1
   }
   // D1586 — the float-remainder helper. A `%` with no recorded type is only counted when
   // the module mentions a float somewhere, which is what keeps an integer-only program's
@@ -5154,6 +5163,9 @@ function emitProgramReset(rootIx: i32) {
   irPrebuildReset()
   startFramesReset()
   instHeaderReset()
+  instCallReachReset()
+  instLiveReset()
+  instAdoptStateReset()
   fpkReset()
   bcReset()
   bignumReset()
@@ -5602,6 +5614,8 @@ export function elabPrepare(rootIx: i32) {
   }
 
   elabReachRows()
+  // After the reach rows, whose bundles it excepts; before the slot facts they settle.
+  instClosureSetSigsCheck(rootIx)
   elabSlotBundleFacts()
   elabLitSlotCallees()
   elabCallOwnersBuild(rootIx)
@@ -5641,6 +5655,12 @@ function elabPrepareRun(rootIx: i32) {
   canonShowWritten()
   recordRowsRun()
   elabDeliveredRowClassFn = recordRowClassOf
+  instCreditsInstall()
+  instDeliveredInstall()
+  instBuiltRowInstall()
+  instAdoptInstall()
+  instCallReachInstall()
+  instFrameKeysInstall()
   unionInstNote(true, unionArmsStoreMembers)
   elabRun()
   elabKeyResultsSettle()

@@ -13,7 +13,6 @@ import {
   P,
   Param,
   TypeRef,
-  fnDeclIsOpenAt,
   fnNameIsLambda,
   i32ToStr,
   nodeAt,
@@ -27,7 +26,13 @@ import {
   instVecPathAt,
   instVecTysAt,
 } from "./check_bind_rows"
-import { cwEnclosingFnOf, cwIxBuild, cwLetUnwritten } from "./check_write_scan"
+import {
+  cwEnclosingFnOf,
+  cwIxBuild,
+  cwLetUnwritten,
+  ikGeneric,
+  ikOwnBindings,
+} from "./check_write_scan"
 import { arrowArgsOf, arrowCount } from "./check_arrow"
 import {
   arrowHolePrefix,
@@ -44,6 +49,7 @@ import {
   fnTagMembers,
   fnTagSetIsTagged,
   fnTagSetOfTy,
+  ikClosed,
 } from "./check_elab_cap"
 import { idSetOf } from "./elab_fn_id"
 import { nodeTyIxOf } from "./check_node_tys"
@@ -870,9 +876,9 @@ export function ikReadIn(r: i32, encFn: i32): boolean {
 }
 
 // Whether nested declaration `d` is instanced with its enclosing frame: a function or lambda with
-// no type parameter or un-annotated parameter of its own.
+// no bindings of its own (`ikOwnBindings`).
 export function ikSharesEncloser(d: i32): boolean {
-  return cwEnclosingFnOf(d) >= 0 && !fnDeclIsOpenAt(d)
+  return cwEnclosingFnOf(d) >= 0 && !ikOwnBindings(d)
 }
 
 // The key row `r` closes to, read inside the instance of `encFn` bound at `encNames`/`encTys`
@@ -946,7 +952,7 @@ function ikRootSolved(r: i32, d: i32, tys: i32[]): i32[] {
 // Whether row `r` left one of its callee's names unbound: the check padded it with `never`, or
 // named none of them.
 function ikUnbound(r: i32): boolean {
-  if instVecNamesAt(r).length == 0 && fnDeclIsOpenAt(instVecCalleeAt(r)) {
+  if instVecNamesAt(r).length == 0 && ikOwnBindings(instVecCalleeAt(r)) {
     return true
   }
   for t in instVecTysAt(r) {
@@ -958,24 +964,13 @@ function ikUnbound(r: i32): boolean {
 // Whether key `k` of declaration `d` binds none of `d`'s own variables: the row named another
 // declaration's, so it says nothing about `d`'s instance.
 function ikBindsNothing(d: i32, k: string): boolean {
-  return k.length > 0 && k[k.length - 1] == 124 && fnDeclIsOpenAt(d)
-}
-
-// Whether declaration `d` has an instance per binding: it has a type parameter or an
-// un-annotated one, or sits in a declaration that does.
-export function ikGeneric(d: i32): boolean {
-  let e = d
-  while e >= 0 {
-    if fnDeclIsOpenAt(e) { return true }
-    e = cwEnclosingFnOf(e)
-  }
-  return false
+  return k.length > 0 && k[k.length - 1] == 124 && ikOwnBindings(d)
 }
 
 // Whether row `r` is read under an instance of its enclosing declaration: its binding is open, or
 // its callee is nested in an un-annotated or generic declaration whose names it may read.
 function ikRelative(r: i32): boolean {
-  if !ikClosed(ikRowTys(r)) { return true }
+  if !ikClosedOutsideSets(ikRowTys(r)) { return true }
   const d = instVecCalleeAt(r)
   const e = cwEnclosingFnOf(d)
   const en = if e >= 0 && e < P.nodes.length { nodeAt(e) } else { null }
@@ -1009,20 +1004,6 @@ export function ikKeyAtArgs(
   if k == "" { return "?canon" }
   if ikBindsNothing(m, k) { return "?unbound" }
   return k
-}
-
-// The types a call through a value of type `fnTy` binds its member's parameters at, from its
-// argument types `args`: each parameter type `fnTy` closes, else that argument's type.
-export function ikSlotArgs(fnTy: i32, args: i32[]): i32[] {
-  const f = if fnTy >= 0 && fnTy < T.tys.length { tyAt(fnTy) } else { null }
-  const out: i32[] = []
-  let i = 0
-  while i < args.length {
-    const p = if f is TyFunc && i < f.fnParamTypes.length { f.fnParamTypes[i] } else { -1 }
-    out.push(if p >= 0 && ikClosed([p]) { p } else { args[i] })
-    i = i + 1
-  }
-  return out
 }
 
 // Member `m`'s binding at argument types `args`: a parameter with no annotation binds its hole,
@@ -1070,15 +1051,6 @@ function ikReadsTyParam(f: FuncDecl, p: i32): boolean {
   if f.fnTyParams.length == 0 { return false }
   const ty = nodeTyIxOf(p)
   return ty < 0 || tyHasTyVar(ty)
-}
-
-// Whether each of `tys` is closed, or a function type carrying its identity set, which the
-// elaboration keys by that set (`Fn#d`) however open its signature.
-export function ikClosed(tys: i32[]): boolean {
-  for t in tys {
-    if t < 0 || tyHasTyVar(t) && elabFnSetOf(t).length == 0 { return false }
-  }
-  return true
 }
 
 // Whether each of `tys` is closed outside the function sets it holds, as the check reads a set

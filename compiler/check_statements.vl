@@ -1,8 +1,11 @@
+import { inferCycleShared } from "./check_infer_groups"
+
 // The statements: `let`, `if` with its narrowing head, `while`, `for` over a range or a
 // collection, `return` and a block.
 
 import { shapeArmEnter, shapeArmLeave } from "./check_shape_tpl"
 import { bindDestAnnots, bindSlotStored } from "./check_rec_fresh"
+import { setPinWidenedMark } from "./check_set_pins"
 import {
   KIND_COLLECTION,
   explainKind,
@@ -15,7 +18,12 @@ import { recCovArgOf, recInferRetPend } from "./check_rec_rows"
 import { checkTailArmsAgainst } from "./check_fn_decl"
 import { noteOpenUnionRows, noteVacArms } from "./check_hole_links"
 import { openMemberRows } from "./check_leaf_steps"
-import { HD_ITER1, HD_ITER2, gnotRecordBase } from "./check_hole_pins"
+import {
+  HD_ITER1,
+  HD_ITER2,
+  gisTestedTy,
+  gnotRecordBase,
+} from "./check_hole_pins"
 import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 import { exprIsCollCtorCall } from "./check_list_origin"
 import {
@@ -92,16 +100,9 @@ import {
   valueIfAdd,
 } from "./ast"
 import {
-  elabCapAlwaysTests,
-  elabCapDeadEnter,
-  elabCapDeadLeave,
-  elabCapDeadRestSet,
-  elabCapDeadTests,
   elabCapLive,
   elabCapNote,
   elabCapOn,
-  elabDeadRestClose,
-  elabDeadRestOpen,
   elabFnFieldTy,
   elabFnLetTy,
   elabFnListClosedNote,
@@ -144,7 +145,7 @@ import {
   markObjLitBinding,
 } from "./check_bind_rows"
 import { strLitRecvAt } from "./check_builtin_methods"
-import { hdMint, mkDerivedHole } from "./check_coal"
+import { hdMintAs, mkDerivedHole } from "./check_coal"
 import { mkTyVarOwned, unannotParamTy } from "./check_subst"
 import {
   brkPrevIxSet,
@@ -164,7 +165,6 @@ import {
   moduleBeforeDecl,
   pgUpArmIx,
   pgUpArmIxSet,
-  pgUpKeys,
   retNaturalErrSet,
   valueArmAt,
   valueArmAtSet,
@@ -337,10 +337,11 @@ import {
 import { nhHoistedOf, noteNullHole } from "./check_null_holes"
 import {
   lbiDeferRedundant,
+  lbiHoleAlts,
   lbiHoleFields,
   lbiHoleJoin,
   lbiHoleKinds,
-  lbiHoleLessNull,
+  lbiHolePres,
   lbiHoleRoot,
   lbiIsSynth,
   lbiKeepName,
@@ -360,6 +361,7 @@ import {
   assignable,
   bindGenWalk,
   holeSlotCallRetRecs,
+  instAllocSlotFrameOf,
   luElemTy,
   mintedAnnTy,
   nameToTyAt,
@@ -503,11 +505,15 @@ function lbiHolePinTy(ann: i32): i32 {
   }
   const kinds = lbiHoleKinds[ann] ?? []
   const fields = lbiHoleFields[ann] ?? []
-  const lessNull = lbiHoleLessNull[ann] ?? []
+  const alts = lbiHoleAlts[ann] ?? []
+  const pres = lbiHolePres[ann] ?? []
   let j = kinds.length - 1
-  while j >= 0 && t >= 0 && j < fields.length {
-    const alt = if j < lessNull.length && lessNull[j] { TY_NULL } else { -1 }
-    t = hdMint(kinds[j], fields[j], -1, alt, false, t)
+  while j >= 0
+    && t >= 0
+    && j < fields.length
+    && j < alts.length
+    && j < pres.length {
+    t = hdMintAs(kinds[j], fields[j], alts[j], pres[j], t)
     j = j - 1
   }
   return t
@@ -1339,7 +1345,8 @@ function letDeclInitVerdicts(
   }
   // A `never` initializer leaves nothing to bind, and an un-annotated binding would take a type
   // no value has; a declared type gives the dead binding a real one (D1972).
-  // In a dead arm the operand reads as `never`, and every use of it checks (D16006).
+  // In a dead arm, or where no path reaches, the operand reads as `never`, and every use of it
+  // checks (D16006).
   if n.letInit >= 0 && annot < 0 && initTy == TY_NEVER && !inDeadArm(ix) {
     tErr(
       "`"
@@ -1514,13 +1521,6 @@ export function checkIfStmtNode(ix: i32) {
   const savedTails: boolean[] = []
   let cur = ix
   let elseRes = TY_VOID
-  // A link whose test is always true at the pin leaves every later link dead, and when it and
-  // every link before it exit, the rest of the block.
-  let chainDead = false
-  let chainOuter = false
-  let chainD0 = 0
-  let allExit = true
-  let restDead = false
   while cur >= 0 {
     const c = nodeAt(cur)
     const at = cur
@@ -1528,17 +1528,10 @@ export function checkIfStmtNode(ix: i32) {
     if c is IfStmt {
       const head = checkIfHead(c, at)
       frames.push(head)
-      allExit = allExit && head.thenExits
-      if head.elseDead && !chainDead && allExit { restDead = true }
       // A discarded chain discards every link and arm under it.
       if c.ifElse >= 0 && valDiscarded(at) { markValDiscard(c.ifElse) }
       if c.ifElse >= 0 {
         if nodeAt(c.ifElse) is IfStmt {
-          if head.elseDead && !chainDead {
-            chainDead = true
-            chainOuter = elabCapDeadEnter()
-            chainD0 = T.diags.length
-          }
           // A link of literals beside a literal-union then arm types as that union (D4037).
           seedJoinWant(c.ifElse, linkOwnLitUnion(at, head.thenTy, c.ifElse))
           // `checkNode`'s entry for the inner link; an `if` is a tail-spine node.
@@ -1549,19 +1542,15 @@ export function checkIfStmtNode(ix: i32) {
           const elseArm = valueArmAt
           if !valDiscarded(at) { valueArmAtSet(c.ifElse) }
           if ifChainSpine { spineAtSet(c.ifElse) }
-          const edOuter = head.elseDead && elabCapDeadEnter()
-          const edD0 = T.diags.length
           const eArm = shapeArmEnter(c.ifCond, c.ifElse)
           elseRes = checkNodeHook(c.ifElse)
           shapeArmLeave(eArm)
-          if head.elseDead { elabCapDeadLeave(edOuter, edD0) }
           spineAtSet(elseSpine)
           valueArmAtSet(elseArm)
         }
       }
     }
   }
-  if chainDead { elabCapDeadLeave(chainOuter, chainD0) }
   const savedOnTail = ifChainOnFnTail
   ifChainOnFnTailSet(ifChainSpine)
   const savedVloOn = vloMemoOn
@@ -1582,15 +1571,7 @@ export function checkIfStmtNode(ix: i32) {
   vloMemoSet(savedVlo)
   ifChainOnFnTailSet(savedOnTail)
   ifChainSpineSet(savedChainSpine)
-  if restDead { elabCapDeadRestSet(true) }
   return res
-}
-
-// Whether `if` condition `c` is a `!` over its test, through parentheses.
-function ifCondIsNot(c: i32): boolean {
-  const e = nodeAt(parenPeelIx(c))
-  if e is Unary { return e.unOp == "!" }
-  return false
 }
 
 // Registers the `is`-guard alternatives of the then-narrows `tnPlaces`/`tnTys` that refine a
@@ -1605,16 +1586,18 @@ function ifNoteGuardAlts(
   let ai = 0
   while ai < tnPlaces.length {
     const curIx = placeNameTy(tnPlaces[ai])
+    // A record test's then-face is derived; its alternative is the tested record.
+    const tt = gisTestedTy(tnTys[ai])
     // A record test's deferred remainder is open: an argument cannot be held to it (D16008).
-    if curIx >= 0 && gnotRecordBase(tnTys[ai]) == tnTys[ai] {
+    if curIx >= 0 && gnotRecordBase(tt) == tt {
       const cur = tyAt(curIx)
       if cur is TyVar {
-        const row = noteHoleAlt(curIx, cur.tvName, tnTys[ai])
+        const row = noteHoleAlt(curIx, cur.tvName, tt)
         if row >= 0 {
           altRows.push(row)
           guardRows.push(row)
         } else {
-          const seen = holeAltRowOf(cur.tvName, tnTys[ai])
+          const seen = holeAltRowOf(cur.tvName, tt)
           if seen >= 0 { guardRows.push(seen) }
         }
       }
@@ -1670,8 +1653,8 @@ function ifEnterElseArm(
   // An `else if` chain: the else node's VALUE is its own branch join, since `blockTailTy`
   // holds only the innermost block's tail and under-joins a mixed chain.
   const enElse = nodeAt(n.ifElse)
-  // A chain link post-narrows the PARENT's fall-through, not its own — marked so its own
-  // `checkIfStmtNode` banks into `pgUpKeys` instead of a scope that is about to be popped.
+  // A chain link's code below is its parent's: marked so its own join installs nothing and the
+  // parent's join reads it.
   if enElse is IfStmt { pgUpArmIxSet(n.ifElse) }
   retTailPosSet(ifTail)
   return 0
@@ -1793,10 +1776,9 @@ function ifCheckThenBody(n: IfStmt, ix: i32) {
 // The head of one link: everything up to checking its else arm.
 function checkIfHead(n: IfStmt, ix: i32): IfChk {
   // Am I the else arm of an enclosing `if`? Read and cleared here, so the flag reaches
-  // exactly one callee and every `if` inside a branch body sees `-1` (`pgUpKeys`).
+  // exactly one callee and every `if` inside a branch body sees `-1`.
   const isElseArm = ix >= 0 && ix == pgUpArmIx
   pgUpArmIxSet(-1)
-  const pgUpMark = pgUpKeys.length
   // What this `if`'s own subtree writes; read by the post-guard leg below (D1736).
   const clobMark = narClobPlace.length
   // Where its places stood on entry, for a key the join first meets inside an arm (`narHeadTy`).
@@ -1816,18 +1798,7 @@ function checkIfHead(n: IfStmt, ix: i32): IfChk {
   const tnTys: i32[] = []
   const enPlaces: i32[] = []
   const enTys: i32[] = []
-  const rwD0 = T.diags.length
-  const rwT0 = elabCapDeadTests
-  const rwA0 = elabCapAlwaysTests
   ifCheckCondNarrows(n, tnPlaces, tnTys, enPlaces, enTys)
-  // An elaboration marks the arm of a test its instance makes dead.
-  // Under `!(…)` the arms swap: a test the instance makes always true leaves the `then` arm
-  // dead, and one it makes dead leaves the `else` arm dead (D16007).
-  const condNot = ifCondIsNot(n.ifCond)
-  const negElseDead = condNot && elabCapLive() && elabCapDeadTests > rwT0
-  const neverHolds = T.diags.length > rwD0 || elabCapDeadTests > rwT0
-  const rwDead = elabCapLive()
-    && (if condNot { elabCapAlwaysTests > rwA0 } else { neverHolds })
   // What each tested place held on entry, before either arm's fact: the arm join's start for a
   // path that carries no fact of its own.
   const tnEnt = narKeysNowTys(tnPlaces)
@@ -1863,18 +1834,14 @@ function checkIfHead(n: IfStmt, ix: i32): IfChk {
   const thenOwnDepth = T.frames.length + 1
   const thenLo = narClobPlace.length
   const thenIpLo = narIpAt.length
-  const rwOuter = rwDead && elabCapDeadEnter()
   const tArm = shapeArmEnter(n.ifCond, n.ifThen)
   ifCheckThenBody(n, ix)
   shapeArmLeave(tArm)
-  if rwDead { elabCapDeadLeave(rwOuter, rwD0) }
   const thenHi = narClobPlace.length
   // The guard-clause divergence test, asked once the arm is checked so a `never` call in it is
   // marked (D1972): the post-guard leg and the `else if` hand-up ask the
   // same predicate.
   const thenExits = stmtAlwaysExits(n.ifThen)
-  // A test always true at the pin leaves its `else` arm dead (`checkIfStmtNode` decides the rest).
-  const elseDead = if condNot { negElseDead } else { elabCapLive() && elabCapAlwaysTests > rwA0 }
   if guardedRet { guardAltStackPop() }
   retTailPosSet(false)
   const thenTy = blockTailTy
@@ -1913,9 +1880,7 @@ function checkIfHead(n: IfStmt, ix: i32): IfChk {
   }
   return {
     ifIx: ix,
-    elseDead: elseDead,
     isElseArm: isElseArm,
-    pgUpMark: pgUpMark,
     clobMark: clobMark,
     ipMark: ipMark,
     headDepth: headDepth,
@@ -2754,7 +2719,6 @@ export function checkBlockNode(n: Block, ix: i32) {
   // A tail after a statement that always exits never runs, so the block has no value (D8720).
   // Asked once the predecessors are checked, since a `never` call is marked by its check.
   let tailDead = false
-  let restMark = -1
   // A push's non-empty fact lasts to the end of its block (narrowing.md N3.5).
   const neMark = bodyWalkOpen(ix)
   let i = 0
@@ -2783,7 +2747,6 @@ export function checkBlockNode(n: Block, ix: i32) {
       sty = checkNodeHook(stmts[i])
     }
     bodyStmtLeave(stmts[i], curFnDeclIx)
-    restMark = elabDeadRestOpen(restMark)
     if lpOn {
       brkPrevTySet(sty)
       brkPrevIxSet(stmts[i])
@@ -2824,7 +2787,6 @@ export function checkBlockNode(n: Block, ix: i32) {
     }
     i = i + 1
   }
-  elabDeadRestClose(restMark)
   neLeave(neMark)
   retTailPosSet(savedRTP)
   popScope()
@@ -3068,9 +3030,13 @@ function letLitListsWidenAt(bd: i32, lit: i32, t: i32, pre: string[]): i32 {
     if w < 0 { w = we }
   }
   if w < 0 || w == tyElemOf(ta) { return t }
-  for e in ln.arrElems { nodeTySetGrow(parenPeelIx(e), w) }
+  for e in ln.arrElems {
+    nodeTySetGrow(parenPeelIx(e), w)
+    setPinWidenedMark(parenPeelIx(e))
+  }
   const nt = mkArrayTy(w)
   nodeTySetGrow(lit, nt)
+  setPinWidenedMark(lit)
   return nt
 }
 
@@ -3178,7 +3144,10 @@ function letFieldListsWidenAt(bd: i32, lit: i32, t: i32, pre: string[]): i32 {
         }
         if w != ft {
           // A parameter's read keeps its own set, whose ids the widened field holds (D15455).
-          if !paramRead && !listRead { nodeTySetGrow(v, w) }
+          if !paramRead && !listRead {
+            nodeTySetGrow(v, w)
+            setPinWidenedMark(v)
+          }
           ft = w
           changed = true
         }
@@ -3192,6 +3161,7 @@ function letFieldListsWidenAt(bd: i32, lit: i32, t: i32, pre: string[]): i32 {
   for nm in to.objFieldNames { names.push(nm) }
   const nt = mkObjTy(names, tys)
   nodeTySetGrow(lit, nt)
+  setPinWidenedMark(lit)
   return nt
 }
 
@@ -3219,9 +3189,17 @@ function tyUnscopedVarFrom(ty: i32): string {
   return tyUnscopedVarName(ty, seen)
 }
 
-// The name of the first type variable in `ty` that is no inference hole and that no enclosing body
-// declares, through lists, nullables, maps, records and unions; "" for none. A function type's own
-// type variables are its generics', so it is not entered.
+// Whether `v` is the slot variable of an allocation of the function being checked or of its
+// recursion group, which that function's key answers.
+function slotOfThisFrame(v: i32): boolean {
+  const f = instAllocSlotFrameOf(v)
+  return f >= 0 && (f == curFnDeclIx || inferCycleShared(f, curFnDeclIx))
+}
+
+// The name of the first type variable in `ty` that is no inference hole, no slot variable of this
+// frame's allocations (its key answers it) and that no enclosing body declares, through lists,
+// nullables, maps, records and unions; "" for none. A function type's own type variables are its generics', so it
+// is not entered.
 function tyUnscopedVarName(ty: i32, seen: {[i32]: boolean}): string {
   if ty < 0 || ty >= T.tys.length || seen.has(ty) { return "" }
   seen[ty] = true
@@ -3229,7 +3207,11 @@ function tyUnscopedVarName(ty: i32, seen: {[i32]: boolean}): string {
   return match t {
     TyVar => {
       const hole = t.tvName.length > 0 && t.tvName.slice(0, 1) == "?"
-      if hole || strListHas(tpEnvNames, t.tvName) { "" } else { t.tvName }
+      if hole || slotOfThisFrame(ty) || strListHas(tpEnvNames, t.tvName) {
+        ""
+      } else {
+        t.tvName
+      }
     }
     TyArray => tyUnscopedVarName(tyElemOf(t), seen)
     TyNullable => tyUnscopedVarName(t.nInner, seen)

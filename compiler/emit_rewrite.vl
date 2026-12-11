@@ -1,4 +1,5 @@
 import { reachFirstDeadAt } from "./emit_reach_first"
+import { mkTrapNever } from "./trap_build"
 import { recConsKindAt } from "./check_rec_cons"
 import { emitFail } from "./emit_bytes"
 
@@ -12,7 +13,6 @@ import { tyEqSealed, tySameSealed } from "./emit_ty_seal"
 import { monoPinSpellNoAnon } from "./pin_spell"
 import { cwDeclAssigned, cwFieldNameWritten } from "./check_write_scan"
 import {
-  elabNarrowedCarry,
   elabNodeInstTys,
   elabValueHeldTy,
   readNarrowedStoreAt,
@@ -86,7 +86,6 @@ import {
   TY_BOOL,
   TY_I32,
   TY_I64,
-  TY_NEVER,
   TY_NULL,
   TY_STR,
   TY_VOID,
@@ -292,7 +291,6 @@ import {
   identFrom,
   identFromDecl,
   identRedirect,
-  identSet,
   lvCarrierNote,
   memberDeclOf,
   memberIsTypeBound,
@@ -449,6 +447,8 @@ function lvRewriteAt(x: i32, ty: i32, atStmt: boolean): i32 {
     return -1
   }
   if loop is WhileStmt && lvBlockIsOwnValue(x, ty) {
+    // Its own value, with no carrier: marked `-2 - x`, which every carrier reader reads as none.
+    lvNoteExits(x, loop.whileBody, loop.whileLabel, -2 - x)
     lvTailBreaks(loop.whileBody, loop.whileLabel, ty, true)
     lvIfAt(x, loop.whileBody, ty, atStmt)
     return x
@@ -457,7 +457,7 @@ function lvRewriteAt(x: i32, ty: i32, atStmt: boolean): i32 {
   const body = lvBodyOf(x)
   // A choice among functions of an open signature carries the index of the one chosen.
   const fns = lvOpenFnChoice(x, ty)
-  lvNoteExits(x, body, label)
+  lvNoteExits(x, body, label, x)
   let cty = ty
   if fns.length > 0 { cty = TY_I32 }
   // The loop moves to a fresh node, and the if-expression takes its place.
@@ -527,14 +527,14 @@ function lvRewriteAt(x: i32, ty: i32, atStmt: boolean): i32 {
   return y
 }
 
-// Notes each value the loop at `x` hands out, under `lvExitLoops`.
-function lvNoteExits(x: i32, body: i32, label: string) {
+// Notes each value the loop at `x` hands out, under `lvExitLoops` as `mark`.
+function lvNoteExits(x: i32, body: i32, label: string, mark: i32) {
   const vals: i32[] = []
   lvRewriteBreaks(body, label, "", -1, -1, 0, false, vals)
-  const n = nodeAt(x)
-  if n is WhileStmt && n.whileBlk == 1 { vals.push(loopValTailOf(x)) }
+  // A labelled block's tail value; -1 for any other loop.
+  vals.push(loopValTailOf(x))
   for v in vals {
-    if v >= 0 { lvExitLoops[unwrapParen(v)] = x }
+    if v >= 0 { lvExitLoops[unwrapParen(v)] = mark }
   }
 }
 
@@ -2413,14 +2413,11 @@ function drwOptFaceTy(r: i32): i32 {
 }
 
 // `drwRecvClone` of `src` typed `ty`, the type a null test narrowed it to. A name read also
-// records the storage it reads, for the program and for each instance, as the checker does.
+// records the storage it reads, as the checker does.
 function drwNarrowedClone(src: i32, ty: i32) {
   const c = drwRecvClone(src)
   nodeTyRecord(c, ty)
-  if c >= 0 && nodeAt(c) is Ident {
-    narrowedFromTyCarry(c, unwrapParen(src))
-    elabNarrowedCarry(unwrapParen(src), c, true)
-  }
+  if c >= 0 && nodeAt(c) is Ident { narrowedFromTyCarry(c, unwrapParen(src)) }
   return c
 }
 
@@ -5047,15 +5044,7 @@ function cboxUnsetRead(
 ): i32 {
   nodeTyRecord(rd, elemTy)
   // A literal's text is its raw spelling, quotes included.
-  const msg = mkStr("\"" + text + "\"", -1)
-  nodeTyRecord(msg, TY_STR)
-  const trapFn = mkIdent("__trap__", -1)
-  identSet(trapFn, IDENT_BUILTIN)
-  const args: i32[] = []
-  args.push(msg)
-  const trap = mkCall(trapFn, args, -1)
-  nodeTyRecord(trap, TY_NEVER)
-  markCallNever(trap)
+  const trap = mkTrapNever("\"" + text + "\"", -1)
   const co = mkBinary("??", rd, trap, -1)
   if nest {
     nodeTyRecord(co, nonNullTy(elemTy))

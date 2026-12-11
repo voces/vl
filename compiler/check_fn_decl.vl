@@ -1,11 +1,13 @@
 // A function declaration: its parameters and their defaults, the solve for un-annotated
 // parameters, its body and its return.
 
+import { monoRecheckDepth } from "./check_list_union"
 import { selfDeclTy } from "./check_callee"
 import {
   fnStorageParametric,
   recInferRetPend,
   roFnListTy,
+  storageBoundRetOf,
   storageVarName,
   storageVarNames,
   storageVarNote,
@@ -31,8 +33,6 @@ import {
   elabCapLive,
   elabCapParamTried,
   elabCapParamTy,
-  elabDeadRestClose,
-  elabDeadRestOpen,
   elabNestNote,
   elabSnapPathsSet,
 } from "./check_elab_cap"
@@ -88,6 +88,7 @@ import {
   fsbRecheckFrom,
   fvaAdapt,
   fvaDeliveredTy,
+  instGroupChecked,
   storageVarCstrsAtBound,
 } from "./check_assignable"
 import {
@@ -213,7 +214,7 @@ import {
   inferTentativeTake,
   onInferStack,
 } from "./check_infer_rows"
-import { inferCycleMembers } from "./check_infer_groups"
+import { inferCycleMembers, inferFrameGroups } from "./check_infer_groups"
 import { finishInferredReturn } from "./check_inferred_return"
 import {
   braceNameTail,
@@ -356,7 +357,7 @@ import {
 } from "./check_types"
 import { blockHasBareReturn, fnResultUnconsumed } from "./check_unconsumed"
 import { wsBodyErr } from "./check_width"
-import { fnDeclIx } from "./check_write_scan"
+import { fnDeclIx, fnInferKey } from "./check_write_scan"
 import { bindLateDeclOf } from "./bind"
 import {
   IDENT_BUILTIN,
@@ -653,6 +654,7 @@ export function checkFuncDeclNode(n: FuncDecl, fnIx: i32) {
     if isTop { hid = scopeHideEnter() }
     if n.fnRet < 0 { settleBefore(n, fnIx, !isTop) }
     r = checkFuncDeclNodeReal(n, fnIx)
+    instGroupChecked(fnIx)
     if !isTop && n.fnRet < 0 { settledMemoCheck(fnIx) }
     if hid >= 0 { scopeHideLeave(hid) }
     if T.diags.length > wsDiags { wsBodyErr[fnIx] = true }
@@ -737,6 +739,7 @@ function blockCycleGroup(fnIx: i32): i32[] {
   }
   if !i32ListHas(fns, fnIx) { return out }
   const cyc = inferCycleMembers(fns)
+  inferFrameGroups(fns)
   if !i32ListHas(cyc, fnIx) { return out }
   return cyc
 }
@@ -1027,7 +1030,7 @@ function fnDeclSaveInference(): FnDeclSaved {
 // detected, or `#L<fnIx>` for an anonymous lambda, so two nested lambdas never share one.
 function fnDeclInferKey(n: FuncDecl, fnIx: i32): string {
   if n.fnName == "" { return "#L" + i32ToStr(fnIx) }
-  return n.fnName
+  return fnInferKey(fnIx)
 }
 
 // A named `self`-first declaration is checked as reachable from its receiver type.
@@ -1172,7 +1175,8 @@ type FnRetMode = { inferring: boolean, bareRetVoid: boolean, ucVoided: boolean }
 // The return mode of declaration `n` at node `fnIx`. An un-annotated return is inferred unless a
 // void context, a bare `return` or an unread result makes it `: void`.
 function fnDeclRetMode(n: FuncDecl, fnIx: i32): FnRetMode {
-  let inferring = n.fnRet < 0
+  // A re-check takes a result the first check closed at a storage bound as written.
+  let inferring = n.fnRet < 0 && fnDeclStorageBoundRet(fnIx) < 0
   // Void-context lambda adoption: an un-annotated lambda literal whose contextual expected
   // return is `void` is checked as if annotated `: void` rather than inferred, so an explicit
   // `return expr` fails the same anchored mismatch a named `: void` spelling produces, and a
@@ -1409,7 +1413,8 @@ function fnDeclResolveRet(
 ): i32 {
   let ret = -2
   if !inferring {
-    ret = TY_VOID
+    const sb = fnDeclStorageBoundRet(fnIx)
+    ret = if n.fnRet < 0 && sb >= 0 { sb } else { TY_VOID }
     // A VOID-adopted lambda has NO annotation node (`n.fnRet` is -1) — the guard
     // leaves `ret` at the `TY_VOID` default, which IS its adopted return.
     if n.fnRet >= 0 {
@@ -1839,7 +1844,6 @@ function fnDeclCheckBody(
     const body = nodeAt(n.fnBody)
     if body is Block {
       const stmts = body.blkStmts
-      let restMark = -1
       const neMark = bodyWalkOpen(n.fnBody)
       let s = 0
       while s < stmts.length {
@@ -1883,7 +1887,6 @@ function fnDeclCheckBody(
         const stTy = checkNodeHook(stmts[s])
         spineAtSet(savedSpine)
         bodyStmtLeave(stmts[s], curFnDeclIx)
-        restMark = elabDeadRestOpen(restMark)
         retTailPosSet(savedRTPbody)
         if ucVoided && tailIsReturn {
           ucShowRet = discardedTailTy(stmts[s], stTy)
@@ -1916,7 +1919,6 @@ function fnDeclCheckBody(
         }
         s = s + 1
       }
-      elabDeadRestClose(restMark)
       neLeave(neMark)
     }
   }
@@ -2398,4 +2400,10 @@ export function lateLetTy(ix: i32): i32 {
   quietRunEnd(run)
   quietRunDrop(run, RB_RETURNS, "lateLetTy")
   return t
+}
+
+// The result declaration `fnIx`'s first check closed at a storage bound, read in a re-check only;
+// else -1.
+function fnDeclStorageBoundRet(fnIx: i32): i32 {
+  return if monoRecheckDepth > 0 { storageBoundRetOf(fnIx) } else { -1 }
 }

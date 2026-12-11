@@ -1,0 +1,126 @@
+// `check_adopt_terms.vl` — the template's adoption terms (`compiler/check_elab_cap.vl:adoptEnterAt`)
+// grouped by declaration and evaluated by the entries that made them, at an instance's
+// destinations and node types; the instance side is `compiler/inst_adopt.vl`. Not a check pass:
+// it runs once the program's own check is done.
+
+import { i32ToStr } from "./ast"
+import { adoptDeliveredLit } from "./check_assignable"
+import { quietDepth } from "./check_cursor"
+import {
+  ADOPT_ARM,
+  ADOPT_FIT,
+  ADOPT_HOLE,
+  ADOPT_LIT,
+  ADOPT_NULL_LEAVES,
+  ADOPT_NULL_RET,
+  ADOPT_RET,
+  adoptEvalOn,
+  adoptOwnTy,
+  adoptTermDstNode,
+  adoptTermKind,
+  adoptTermSrc,
+  elabCapBegin,
+  elabCapPop,
+  elabCapPush,
+  elabCapRep,
+} from "./check_elab_cap"
+import {
+  adoptJoinArmAt,
+  adoptLitAtNode,
+  recordRepTyAdopt,
+  stampNullLeaves,
+  stampNullReturn,
+} from "./check_fit_rules"
+import { adoptRetLitsAt } from "./check_inferred_return"
+import { T } from "./check_types"
+
+// The evaluating instance's hooks, installed once (`compiler/inst_adopt.vl`): a node's enclosing
+// declarations, and a term's destination at the instance (-1: none).
+export let adoptOwnersHook: (x: i32) => i32[] = adoptOwnersNone
+export let adoptDstHook: (i: i32) => i32 = adoptDstNone
+
+function adoptOwnersNone(_x: i32): i32[] { return [] }
+
+function adoptDstNone(_i: i32): i32 { return -1 }
+
+let adoptTermsByDecl: {[i32]: i32[]} = Map()
+let adoptTermsByDeclN = -1
+
+// The adoption terms made inside declaration `d` (`adoptOwnersHook` names each node's enclosing ones),
+// each the last the check made of its value and entry: the check re-infers a result before it
+// settles, and its later stamps replace the earlier. Grouped again when `gen` (the key count) moves.
+export function adoptTermsOf(d: i32, gen: i32): i32[] {
+  if adoptTermsByDeclN != gen {
+    adoptTermsByDeclN = gen
+    adoptTermsByDecl = Map()
+    const last: {[string]: i32} = Map()
+    let j = 0
+    while j < adoptTermSrc.length {
+      last[i32ToStr(adoptTermSrc[j]) + ":" + i32ToStr(adoptTermKind[j])] = j
+      j = j + 1
+    }
+    let i = 0
+    while i < adoptTermSrc.length {
+      const key = i32ToStr(adoptTermSrc[i]) + ":" + i32ToStr(adoptTermKind[i])
+      if (last[key] ?? -1) == i {
+        for e in adoptOwnersHook(adoptTermSrc[i]) {
+          const ts = adoptTermsByDecl[e] ?? []
+          ts.push(i)
+          adoptTermsByDecl[e] = ts
+        }
+      }
+      i = i + 1
+    }
+  }
+  return adoptTermsByDecl[d] ?? []
+}
+
+// Evaluates adoption terms `terms`, each by its entry's rule at destination `adoptDstHook(i)`
+// (none at -1) with the evaluating instance's node types (`adoptOwnTyHook`), into the
+// elaboration's capture kept around it. Raises no diagnostic,
+// and writes no width (`adoptEvalOn`). Answers [node, rep, ...].
+export function adoptTermsEval(terms: i32[]): i32[] {
+  const out: i32[] = []
+  elabCapPush()
+  elabCapBegin(quietDepth)
+  const savedOn = adoptEvalOn
+  adoptEvalOn = true
+  const nd = T.diags.length
+  for i in terms {
+    const d = adoptDstHook(i)
+    if d >= 0 { adoptTermEval(i, d) }
+  }
+  while T.diags.length > nd { T.diags.pop() }
+  for ix in elabCapRep.keys() {
+    out.push(ix)
+    out.push(elabCapRep[ix] ?? -1)
+  }
+  adoptEvalOn = savedOn
+  elabCapPop()
+  return out
+}
+
+// Evaluates adoption term `i` at destination `dst` by the entry that made it.
+function adoptTermEval(i: i32, dst: i32) {
+  const x = adoptTermSrc[i]
+  const kd = adoptTermKind[i]
+  const dn = adoptTermDstNode[i]
+  if kd == ADOPT_LIT { return adoptLitAtNode(x, dst, dn) }
+  if kd == ADOPT_NULL_LEAVES { return stampNullLeaves(x, dst) }
+  if kd == ADOPT_NULL_RET { return stampNullReturn(x, dst) }
+  if kd == ADOPT_FIT || kd == ADOPT_HOLE {
+    return adoptDeliveredLit(x, adoptOwnTy(x), dst)
+  }
+  if kd == ADOPT_ARM { return adoptJoinArmAt(x, dst, dn) }
+  if kd == ADOPT_RET { return adoptRetLitsAt(x, dst) }
+  return recordRepTyAdopt(x, dst)
+}
+
+// Back to the initial state, per compile.
+export function checkAdoptTermsStateReset() {
+  adoptOwnersHook = adoptOwnersNone
+  adoptDstHook = adoptDstNone
+  adoptTermsByDecl = Map()
+  adoptTermsByDeclN = -1
+  return 0
+}

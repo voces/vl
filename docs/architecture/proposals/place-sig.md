@@ -3,7 +3,9 @@
 [Architecture](../README.md) › [Proposals](README.md) › `place-sig`
 
 **Status:** partial: the producer runs at every check that has a call through a set, before the
-set decision; the check's set-call rows read it; the judges, effects and emit do not.
+set decision; the check's set-call rows, the type of a call's callee and of the containers that
+read reaches (the `judge` phase's pins), and the set-call argument and cross-module write judges
+read it; the slot and `let` judges, effects and emit do not.
 
 **Invariant.** Every function-holding place, a place being per instance (per call signature for a
 hole or generic parameter, never per template), has one member set, `setOf`, decided at check once
@@ -83,7 +85,11 @@ producer, because a type-fitting set beside it for effects would be a second pro
   where its class has another member and today's answer is open, not at all; and a call the callee
   producer reads as a direct call is not audited. Each opaque call is counted by the reason its
   class is opaque, and a reason that is a spelling the walk reads no move for is counted apart.
-- **Readers:** the check's set-call rows (`placeSigSetCallRows`); to come: call-result typing (the join of each member's result at the call's argument types),
+- **Readers:** the check's set-call rows (`placeSigSetCallRows`); the type of a call's callee and
+  of each container whose slot reaches it, the elaboration's callee rungs where an aliased write
+  reaches that container, the set-call argument judge and the cross-module write judge
+  (`placeSigJudgeSets`, step 4); to come: the result of a lambda written after a call it may run
+  at, typed each pass,
   the slot, set, choice and `let` judges, write effects (`compiler/check_write_effects.vl:fnWriteEffects`),
   and the sharing check's freshness question, all through `setOf`.
 - **Order independence:** walk and closure alternate until no closure queues a walk; each closure
@@ -142,16 +148,15 @@ producer, because a type-fitting set beside it for effects would be a second pro
    walk writes its captures into its creator's frame. The deferred open walk is gated per
    declaration: every route that runs it under another parent (a direct or value call, an escape,
    a callback) queues that instance itself, so the gate costs only an uncalled function's walk.
-   Left: a direct call whose key stays open because an argument
-   is itself an open arrow (a list of hole functions handed to a hole parameter), which closes
-   with the arrow facts the instance keys take from call sites; until then a direct call's row is
-   closed by `ikClosed`, where a value call closes over sets (`ikClosedOutsideSets`, step 4). The
+   A direct call's row, as a value call's, is closed when its types are closed outside the
+   function sets they hold (`ikClosedOutsideSets`), so a function handed a list of hole functions
+   is walked at the instance its call closes. The
    shadow (`instKeys`) moves onto the composed chain, and the audit counts the walk's keys the
    elaboration does not mint.
 4. Switch the readers. Built: a call through a value binds each open member that reaches it at the
    parameter types of the function type the call's callee is typed at, closed by substitution; an
    argument type stands in only for a parameter that type leaves open
-   (`compiler/check_inst_keys.vl:ikSlotArgs`, `ikKeyAtArgs`), read in the walking instance under
+   (`compiler/check_elab_cap.vl:ikSlotArgs`, `ikKeyAtArgs`), read in the walking instance under
    its composed chain, so `setOf` reads no set-call row; a built-in's callback binds at the
    receiver's element type. A type whose open parts all sit inside function sets (a record, list,
    union or nullable of sets) is closed, as a bare set is, since the elaboration instances a set's
@@ -167,7 +172,77 @@ producer, because a type-fitting set beside it for effects would be a second pro
    a set call's members from `setOf`, a member `fnTagMembers` lists that `setOf` lacks has no
    set-call row, and its hole calls take no fact from that call while the arrow facts still count
    the call covered (`covered` is kept per call and set): keying it per member makes such a
-   member's facts open by construction. The slot and `let` judges switch only after steps 2 and 3, since a judge
+   member's facts open by construction. Built: a pass's types stand, then the `judge` phase
+   (`compiler/check_place_sig.vl:placeSigJudgeSets`) pins each callee read of a call through a set,
+   and every field, element and `?.` read of a set-holding place, to the function members `setOf`
+   gives it where every instance that walks the read agrees on them (`psAgreed`), unioned with those
+   the pass typed it at (`fnTagMembers` and the literal-index callee rung, the co-producers a pin
+   still unions with, so a round never narrows), and checks again while a pin moves a type. A place
+   with no named-function member (an opaque supplier, or lambdas only) neither cancels a pin nor
+   joins it. A name's value read reads its binding's storage, and a read a flow narrowing types
+   keeps that type ([narrowing.md §N4.1](../../spec/narrowing.md#n4-1)); either is pinned only as a
+   callee, since T9.14 counts every write for the set a call runs. A read whose instances give
+   different members takes no pin: it reads an instance's binding, which each instance types (the
+   key's `$fs` entry, the set of the argument's type, `compiler/fn_param_key.vl:elabFsEntries`), and
+   a field or element argument read at the caller is itself pinned; that entry stays a co-producer
+   where the argument is a name, a call result or a literal, and goes when the binding reads the
+   argument place's `setOf`. Each container
+   whose slot moves into the callee is pinned at that slot's path (`[]` an element or map value,
+   `f:<name>` a field) to the union of the sets its reads are called at; `psPinReaching` follows
+   the closure's moves backwards with the path still to read, a read pushing its slot onto the
+   path at its receiver, and containers that share a place share their pins, since that place
+   has one type. It does so where a write through a place that may hold two or more containers
+   reaches one (the alias a binding's own write scan cannot give to one container), or where the
+   callee's pin widened the pass's set; elsewhere the containers' types already hold the read's
+   set. That choice between `setOf` and the binding's own write scan, and the callee rungs' below,
+   go when the write scan's co-producers (`cwSlotWrittenValues`, the `holeSlot*` lifts) are
+   deleted. A place whose type its own writes give (a container's slot, an annotated binding,
+   or a binding written after its initialiser) holds a copy of a function moved into it, so the
+   walk stops at one reached with no path left: the container the function was read out of keeps
+   its own set. A literal pinned at a one-slot path types
+   the functions it stores there at that set too, as the pass types a literal's elements at its
+   element type. A container whose type a declaration writes (`psWrittenTy`, below) is stored at that
+   type and takes no pin. Where an aliased write reaches a callee's container, the elaboration's callee rungs
+   (`compiler/elab_reads.vl:elabReadFns`) read the pin, not the literal's element. An open callee
+   is keyed at its call's own signature, where each member is instanced, only where the set
+   decision found no split and the call's result is no union or nullable
+   (`compiler/check_elab_cap.vl:fnTagSiteKeyed`); that shape test stands in for a split the
+   decision does not record, and goes with the call-result reader. The pins live in a side table of member declarations
+   (`compiler/check_set_pins.vl`), never in the tree and never as a type, and the checker's
+   writers of a node's type apply them (`compiler/check_elab_cap.vl:setPinApply`). A pin moves the
+   members of a set the pass typed and never makes a set of a function type that carries none,
+   since an instance types a callee at the call's closed signature as a plain function. A pin is
+   rewritten only with a superset, since it unions the pass's set. A member
+   whose annotated parameter cannot take the call's argument refuses the call, judged at each
+   closed instance whose set holds two or more functions, at that instance's argument types
+   (`psArgMisfits`, T9.14's one owner); a set of one is the call's own callee, which the
+   instance's re-check judges with the call's contextual types. A write from another module into
+   a container is not moved into its slot: it is judged against that slot's own set
+   (`psImportWrites`, M7.1), except in a container whose type a declaration writes (one reaching
+   an annotated binding's place, or a slot of such a container, `psWrittenTy`), where the checker
+   checks the write against that type. Gaps: a list or record held in a literal and written through an
+   alias is pinned at its path, but its set, whose members' results split, is left untagged, so
+   the call refuses at emit (the set decision's tag rule, FNREP); a write an open
+   instance makes reaches an opaque receiver, so it is neither judged nor pinned; a map's value
+   set comes from its stores (`elabFnMapLetTy`), which a pin does not reach; a container pin is one per node, unioned over the instances
+   that read it, until the elaboration's callee rungs (`elabReadFns`) and the container read key
+   their pins by instance; a demand a template call recorded at the pass's narrower set (a
+   lambda checked at the binding's first signature, `compiler/check_shape_discharge.vl`) refuses
+   before the pin widens it, until the demand pin below; a nested or
+   multi-slot container pin is dropped where the literal-element widener re-typed that literal
+   (`compiler/check_set_pins.vl:setPinWidenedAt`), so the widener alone decides that literal's
+   set, and the slot judge and write leaves read a slot as widened wherever its set already holds
+   its writes (`elabFnListLetTy`, `elabFnFieldTy`), and a nested literal's stored functions keep
+   the widener's set (`psNested`); all go when the widener is deleted and the
+   slot and `let` judges read `setOf`; and a value
+   join (`??`, `||`, a valued `if` or `match`) as a callee takes no pin of its own and keeps the
+   pass's join of its operands, though the containers its operands read are pinned, because the
+   map read and `??` lowering deliver no function set into a wider one (FNREP). The judge
+   phase's budget refuses where one more round would still move a pin, naming the node
+   (`placeSigJudgeUnsettled`). The
+   walk gives no place to a value whose checked type holds no function and no open part
+   (`psInert`): no move through it can carry a member or a container that holds one, so every set
+   is the same and the walk's size follows the function-holding values, not the program. The slot and `let` judges switch only after steps 2 and 3, since a judge
    that requires one signature per written place refuses a program whose set is wider than what
    flows into the read. This deletes the co-producers and the
    arms that replace a set:
@@ -219,12 +294,30 @@ producer, because a type-fitting set beside it for effects would be a second pro
      that read and files the row against the set-half step, and each newly accepted program is
      added as a running probe.
    **The call-result reader.** Today a call through a set is typed at the join of its members'
-   results (`compiler/check_relate_core.vl:holeSetCallRet`, `holeSetCallRetOf`, widened by
-   `holeSetBindingWider`), over `fnTagMembers`; this reader keeps that producer and moves its
-   source to `setOf`, so every reader of the call's type reads one fact, the join over the
-   members `setOf` gives the callee. It is the call's type as the returns of one function with no
-   written return type would be ([types.md §T3.6](../../spec/types.md#t3-6) for numbers,
-   [expressions.md §E13.2](../../spec/expressions.md#e13-2) for the rest); a function-valued
+   results (`compiler/check_relate_core.vl:holeSetCallRet`, `holeSetCallRetOf`), over the set the
+   callee's read is typed at, which its pin moves to `setOf`'s members; this reader keeps that
+   producer and moves its source to `setOf`, so every reader of the call's type reads one fact, the join over the
+   members `setOf` gives the callee. It is the join a function returning each member's call would
+   have ([types.md §T3.6](../../spec/types.md#t3-6) for numbers,
+   [expressions.md §E13.2](../../spec/expressions.md#e13-2) for the rest): each member's result is
+   a typed value, so a literal one member returns does not adopt another's type. Built: the
+   checker keeps typed numeric members apart at that join (`holeSetCallRetOf`); at a template's
+   open arguments the call is typed at a derived hole (`HD_SETR`) that each pin answers with that
+   join at its own arguments, minted again off the hole a pin leaves open, so the template's
+   result is each instance's (the pin reads the callee node's set, the judge-phase pin
+   `setPinApply` writes, which is the fact an instance's re-check reads there too); and a
+   member's result is converted to the join at the call, the caller-side form of "each member
+   adapted to return the join" (`compiler/ir_build.vl`'s Call fallback, `irConvert`), its union
+   registered so its boxes exist (`compiler/emit_collect.vl:collectU`); the literal-element join
+   keeps two function types' results apart through its own join
+   (`compiler/check_relate_core.vl:fnSetResultJoin`), a co-producer until it reads the member-result
+   join. A member's result at the call's argument types is joined as a function's inferred result
+   joins its returns (`compiler/check_relate_core.vl:retWitnessJoin`); within one member's body
+   (`holeRetJoin`) only where the results that differ are all scalars, since the template's hole join
+   keeps a record's or list's parts apart. Left: where `holeSetCallRetOf` declines (a member whose
+   results differ in a non-scalar part, an open function-typed argument, a member it cannot type),
+   the call keeps its callee's own result (`compiler/check_calls.vl`'s set-call branch), a
+   co-producer deleted when every decline answers; a function-valued
    result is the set `setOf` gives the call's value place, so the set `holeSetCallRetOf` takes
    from `joinRetTys` (minted by `compiler/check_elab_cap.vl:elabFnJoinDeepTy` and
    `elabFnJoinMapTy`) is a co-producer, deleted at this read; the arm, literal-element and
@@ -240,7 +333,11 @@ producer, because a type-fitting set beside it for effects would be a second pro
      dispatched per member or lowered as a closure at the joined result, each member adapted to
      return the join. Until that lowering exists (the set decision or emit FNREP, step 5), the
      refusal stays at each split call the decision leaves a closure, and the judges that compute
-     it are not deleted.
+     it are not deleted. Where the judge has no call to defer to (a set handed to a hole callee at
+     a template's open argument, whose demand names no call) or the call is not typed at
+     the join (a re-pointed `let` called at a pin), `holeSetJudge` and `holeLetJudge`
+     refuse at once; each moves to the decision when its call is: a hand when its demand names
+     the callee's call, a `let` when the call-result reader types its call at the join.
    - A member that returns nothing and one that returns a value: a `let` seeded with the value
      member refuses the void write; a `let` seeded with the void member takes the value write,
      its calls' result dropped and a read of it refused; a slot holding both is called at `void`
@@ -259,8 +356,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
      `tests/cases/closures/hole-maker-value-used-at-two-results.vl` pin that order.
    - Call-scoped state: a read made under a quiet or held probe (`holePinHeld`, a destination
      probe whose tables do not stand) is not judged, and the flag stays for its other note sites;
-     whether a split call defers to the set decision (`holeSetCallAt`) and whether a delivery
-     handed on defers to it (`holeJudgingCall`) become the phase's question to that decision,
+     whether a split call defers to the set decision (`holeSetCallAt`) and whether the judge runs
+     for a call at its pin (`holeJudgingCall`) become the phase's question to that decision,
      which runs after the phase, so these refusals stay the decision's until the lowering above.
    - A demand from the join is written on the place the call's value flows into (a binding, a
      parameter, a return of an un-annotated function, a field or element of a literal);

@@ -54,12 +54,15 @@ import { rcoal } from "./check_state"
 import {
   T,
   TY_ERR,
+  TyFunc,
   TyNullable,
   TyUnion,
   TyVar,
   demangleMsg,
+  mkFuncTy,
   primNameStr,
   tyAt,
+  tyEqSameHoles,
   tyHasHole,
   tyIsHole,
   tyToStrUser,
@@ -79,6 +82,7 @@ import {
   HD_ELEMV,
   HD_FLD,
   HD_GALT,
+  HD_GIS,
   HD_GNOT,
   HD_HWR,
   HD_ITER1,
@@ -88,6 +92,7 @@ import {
   HD_OFLD,
   HD_PARAM,
   HD_RET,
+  HD_SETR,
   HD_TVW,
   hdAlt,
   hdAltAdopts,
@@ -98,8 +103,11 @@ import {
   hdInner,
   hdKidsOfBase,
   hdKind,
-  hdKindIs,
+  hdOwnArgTy,
+  hdRetMinted,
+  hdRetShapes,
   hdRowOfTy,
+  hdTyNameNote,
 } from "./check_hole_pins"
 import { tyVarOwnerOf } from "./check_types"
 import { narDeclaredTy } from "./check_nar_store"
@@ -442,7 +450,7 @@ export function hdFldName(field: string, baseName: string): string {
 // The hole NAME a derivation renders to. This is the one direction that stays
 // stringly: the name is the hole's IDENTITY — generic bindings, demanded shapes,
 // array demands and alternative rows are all keyed by it — and rendering a type is
-// allowed. Nothing parses it back.
+// allowed. Only the declaring parameter is read back off it (`elabHoleDeclOf`).
 function hdRenderName(
   kind: i32,
   field: string,
@@ -454,7 +462,11 @@ function hdRenderName(
   if kind == HD_FLD { return hdFldName(field, baseName) }
   // A call's result is one hole per call site (`alt`), so two shapes of one callee are two
   // variables an instance key can bind apart (L2 §2.2: one arrow bound per call shape).
-  if kind == HD_RET { return "?ret@" + i32ToStr(alt) + "." + baseName }
+  // A call's argument arrow rides it too (`inner`), so the call read at two argument types is
+  // two variables and at one type the same one (L2 §2.2).
+  if kind == HD_RET {
+    return "?ret@" + i32ToStr(alt) + "." + hdCallShapeKey(alt, inner) + baseName
+  }
   if kind == HD_ELEM { return "?elem." + baseName }
   if kind == HD_ELEMV { return "?elemv." + baseName }
   if kind == HD_ITER1 { return "?it1." + baseName }
@@ -472,6 +484,7 @@ function hdRenderName(
   // The tested type rides the name because it is the derivation: two `else` arms over one
   // hole testing different types are different remainders.
   if kind == HD_GNOT { return "?gnot." + i32ToStr(alt) + "." + baseName }
+  if kind == HD_GIS { return "?gis." + i32ToStr(alt) + "." + baseName }
   // The default's type rides the name for the same reason: two `??` sites over one hole with
   // different defaults reach different answers and are different holes.
   if kind == HD_COAL {
@@ -506,6 +519,9 @@ function hdRenderName(
   if kind == HD_LITJ {
     return "?litj." + i32ToStr(alt) + "." + i32ToStr(inner) + "." + baseName
   }
+  if kind == HD_SETR {
+    return "?setr." + i32ToStr(alt) + "." + i32ToStr(inner) + "." + baseName
+  }
   if kind == HD_ARMJ {
     return "?armj." + i32ToStr(inner) + "." + i32ToStr(alt) + "." + baseName
   }
@@ -531,6 +547,22 @@ function hdRenderName(
     + i32ToStr(alt)
     + "."
     + baseName
+}
+
+// The name key of call `alt`'s argument arrow `inner`: its shape's id among the arrows of the call's
+// rows, equal shapes (`tyEqSameHoles`) sharing one; "" without an arrow.
+function hdCallShapeKey(alt: i32, inner: i32): string {
+  if inner < 0 || inner >= T.tys.length || !(tyAt(inner) is TyFunc) {
+    return ""
+  }
+  const reps = hdRetShapes.get(alt) ?? []
+  let k = 0
+  while k < reps.length && !tyEqSameHoles(reps[k], inner) { k = k + 1 }
+  if k == reps.length {
+    reps.push(inner)
+    hdRetShapes.set(alt, reps)
+  }
+  return "s" + i32ToStr(k) + "."
 }
 
 // MINT a derived hole: a fresh `TyVar` plus the derivation row that says what it
@@ -577,10 +609,58 @@ export function hdMint(
   if base < 0 { return -1 }
   const bt = tyAt(base)
   if !(bt is TyVar) { return -1 }
-  const ix = mkTyVarOwned(
-    hdRenderName(kind, field, inner, alt, adopts, bt.tvName),
-    tyVarOwnerOf(base),
-  )
+  const shape = if kind == HD_RET { hdOwnArrow(inner, base) } else { inner }
+  const nm = hdRenderName(kind, field, shape, alt, adopts, bt.tvName)
+  return hdMintNamed(kind, field, inner, alt, adopts, base, nm)
+}
+
+// Arrow `inner` of a call of hole `callee`, each argument read by `hdOwnArgTy`: the callee's
+// binding decides such a width, so it makes no shape of its own. `inner` itself where none moves.
+export function hdOwnArrow(inner: i32, callee: i32): i32 {
+  if inner < 0 || inner >= T.tys.length { return inner }
+  const f = tyAt(inner)
+  if !(f is TyFunc) { return inner }
+  const ps: i32[] = []
+  let moved = false
+  for p in f.fnParamTypes {
+    const o = hdOwnArgTy(p, callee)
+    if o != p { moved = true }
+    ps.push(o)
+  }
+  return if moved { mkFuncTy(ps, f.fnRet) } else { inner }
+}
+
+// Derivation `kind` with fact `alt` off hole `base`, named `pre` before `base`'s name: a hole
+// another arena's derivation rendered, minted again by that name (its arena type facts unkept).
+export function hdMintAs(
+  kind: i32,
+  field: string,
+  alt: i32,
+  pre: string,
+  base: i32,
+) {
+  if base < 0 { return -1 }
+  const bt = tyAt(base)
+  if !(bt is TyVar) { return -1 }
+  return hdMintNamed(kind, field, -1, alt, false, base, pre + bt.tvName)
+}
+
+function hdMintNamed(
+  kind: i32,
+  field: string,
+  inner: i32,
+  alt: i32,
+  adopts: boolean,
+  base: i32,
+  nm: string,
+) {
+  const mk = nm + ":" + i32ToStr(base)
+  if kind == HD_RET && inner >= 0 {
+    const had = hdRetMinted.get(mk)
+    if had != null { return had }
+  }
+  const ix = mkTyVarOwned(nm, tyVarOwnerOf(base))
+  if kind == HD_RET && inner >= 0 { hdRetMinted.set(mk, ix) }
   const row = hdKind.length
   hdKind.push(kind)
   hdField.push(field)
@@ -591,6 +671,7 @@ export function hdMint(
   hdDepth.push(hdDepthOf(base) + 1)
   while hdRowOfTy.length <= ix { hdRowOfTy.push(-1) }
   hdRowOfTy[ix] = row
+  hdTyNameNote(nm, ix)
   if (
     kind == HD_RET
     || kind == HD_FLD

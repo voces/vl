@@ -2,6 +2,7 @@
 // a mono frame `tyAtIn`, which every frame read goes through. Each answers today's producer;
 // `tyAtIsWould` is the `is` order INST B0's shadow build reads (`instShadowReaders`).
 
+import { instIsPatAt, instIsTestAt } from "./inst_is"
 import {
   nodeTyFrameRead,
   nodeTyInstKeyFn,
@@ -19,16 +20,17 @@ import {
   elabBundleSigs,
   elabCallInstFrom,
   elabCheckedTyOf,
-  elabIsPatTyIn,
-  elabIsTyIn,
   elabKeyAt,
   elabKeyAtPos,
+  elabKeyBodyRefused,
   elabKeySig,
+  elabLamPinsUnderWalk,
   elabMemberKeyAtTys,
   elabNodeTy,
   elabNodeTys,
   elabSubstClosed,
   elabTyIn,
+  elabWalkTop,
 } from "./emit_elab"
 import {
   fnParamsOfDecl,
@@ -160,7 +162,7 @@ function instOptCallRet(ix: i32, inst0: i32, fx: i32): i32 {
 }
 
 // Whether `inst` is an instance of a declaration with type parameters of its own.
-function tyAtDeclaredInst(inst: i32): boolean {
+export function tyAtDeclaredInst(inst: i32): boolean {
   if inst < 0 || inst >= ekDecl.length { return false }
   const d = ekDecl[inst]
   if d < 0 || d >= P.nodes.length { return false }
@@ -211,10 +213,10 @@ export function tyAtIsWouldArm(ix: i32, inst: i32, col: i32): i32 {
 // test or the template test a clone copies; -1 for none.
 function tyAtIsRec(ix: i32, inst: i32): i32 {
   if inst < 0 { return -1 }
-  const own = elabIsTyIn(ix, inst)
+  const own = instIsTestAt(ix, inst)
   if own >= 0 { return own }
   const src = nodeSrcOf(ix)
-  return if src >= 0 { elabIsTyIn(src, inst) } else { -1 }
+  return if src >= 0 { instIsTestAt(src, inst) } else { -1 }
 }
 
 // The elaboration's closed record of node `ix` at instance `inst`; -1 for none, an open one, or
@@ -643,7 +645,7 @@ export function instHeaderOn(): boolean { return instHeaderKey >= 0 }
 export function luIsTyAt(ix: i32): i32 {
   const lu = luIsTyOf(ix)
   if !instLuMarkOpen(lu) { return lu }
-  const r = elabIsPatTyIn(ix, instHeaderKey)
+  const r = instIsPatAt(ix, instHeaderKey)
   if r >= 0 && !tyHasTyVar(r) { return r }
   const t = isVarTyIxOf(ix)
   return if t >= 0 && !tyHasTyVar(t) { t } else { lu }
@@ -727,6 +729,8 @@ export function instHeaderDeclineWhy(
   fnFree: boolean,
 ): string {
   if key < 0 || key >= ekTys.length { return "keyless" }
+  // The template's body does not check at this key: the clone's trap body is the one to lower.
+  if elabKeyBodyRefused(key) { return "fallback: body refused at its key" }
   if fnFree { return "" }
   if instBodyHandsSeveral(t.fnBody) {
     return "fallback: hands on a function at several instances"
@@ -948,4 +952,30 @@ export function instCloneKindDiff(
     return "lambda unnamed copy"
   }
   return ""
+}
+
+// The pins of the key lambda `d` takes under the instance being walked (`elabLamPinsUnderWalk`,
+// M5), then that instance's allocation entries it lacks: a type at the instance is its template's
+// with these substituted, as its variables are. False when there are none.
+export function instLamPinsUnderWalk(d: i32, nm: string[], ty: i32[]): boolean {
+  elabLamPinsUnderWalk(d, nm, ty)
+  const k = elabWalkTop()
+  if k >= 0 && k < ekNames.length {
+    let i = 0
+    while i < ekNames[k].length && i < ekTys[k].length {
+      const s = ekNames[k][i]
+      if s.length > 4 && s.slice(0, 4) == "$al." && !strListHas(nm, s) {
+        nm.push(s)
+        ty.push(ekTys[k][i])
+      }
+      i = i + 1
+    }
+    // A pin at an allocation's slot variable is that slot of the instance's entry.
+    let j = 0
+    while j < ty.length {
+      if tyHasTyVar(ty[j]) { ty[j] = substTyDeep(ty[j], nm, ty) }
+      j = j + 1
+    }
+  }
+  return nm.length > 0
 }

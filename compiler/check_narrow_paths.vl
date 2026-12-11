@@ -189,17 +189,6 @@ export let narClobRetired: i32[] = []
 export function narClobRetiredPush(v: i32) { return narClobRetired.push(v) }
 export function narClobRetiredSet(v: i32[]) { return narClobRetired = v }
 
-// Did a write at or after `mark` re-narrow place `p` away from its narrowing? `checkIfStmtNode`
-// asks it of its own subtree before handing a residual down (D1736).
-export function narClobberedSince(mark: i32, p: i32) {
-  let i = mark
-  while i < narClobPlace.length {
-    if narClobPlace[i] == p && narClobRetired[i] == 1 { return true }
-    i = i + 1
-  }
-  return false
-}
-
 // The in-place writes a join has to see past, with both values: a bare name's narrowing retired
 // in place (`narIpSlot` its binding, `narIpAt` the depth of its row) or a path slot's
 // invalidation (`narIpSlot` -1, `npInvBy[narIpAt]`).
@@ -254,7 +243,6 @@ export function narCompactIf(
   sumPlaces: i32[],
   sumTys: i32[],
   sumPrev: i32[],
-  sumRet: i32[],
 ) {
   if sumPlaces.length == 0 { return 0 }
   const joined: {[i32]: boolean} = Map()
@@ -290,7 +278,7 @@ export function narCompactIf(
     narClobTys.push(sumTys[s])
     narClobPrev.push(sumPrev[s])
     narClobDepths.push(T.frames.length)
-    narClobRetired.push(sumRet[s])
+    narClobRetired.push(0)
     s = s + 1
   }
   return 0
@@ -472,9 +460,12 @@ export function pathReadsDeclared(p: i32, by: i32, ix: i32): boolean {
   if pathRetiredByAssign(by) { return true }
   // The place an `is` test tests reads its storage, which the test lowers against (D2449).
   if crIsTestedPlace(ix) { return true }
-  // A hole's field reads its own hole after the narrowing ends, which the pin then re-asks (D3197).
+  // A hole's field reads its own hole after the narrowing ends, which the pin then re-asks (D3197),
+  // whether the path narrowed to a hole or a hole's field narrowed to a type (D19003).
   const hs = narrowedPathIx(p)
   if hs >= 0 && tyIsHole(npTys[hs]) { return true }
+  const rd = placeDecl(p)
+  if rd != -1 && tyIsHole(declTyOf(rd)) { return true }
   const slot = pathCallSettledSlot(p)
   if slot < 0 { return false }
   const key = placeText(p)
@@ -1297,8 +1288,6 @@ export type ArmPaths = {
   // Where a region that may not run opened (`skipRegionOpen`): its first ledger and in-place rows.
   openLo: i32,
   openIp: i32,
-  // An `if`: a fact beside a path that exits is its post-guard rule's (spec N3.2), not the join's.
-  guarded: boolean,
   // An `else if` link installs nothing: its parent's join reads it.
   isLink: boolean,
   condIx: i32,
@@ -1309,9 +1298,7 @@ export type ArmPaths = {
 export type IfChk = {
   ifIx: i32,
   // Whether the instance being elaborated never reaches the `else` arm.
-  elseDead: boolean,
   isElseArm: boolean,
-  pgUpMark: i32,
   clobMark: i32,
   ipMark: i32,
   headDepth: i32,

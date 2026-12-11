@@ -25,6 +25,7 @@ import {
   TyVar,
   tyAt,
   tyElemOf,
+  tyEqSameCells,
   tyEqSameHoles,
   tyHasHole,
   tyHasInferHole,
@@ -39,6 +40,7 @@ import { i32ListHas } from "./listutil"
 import { identFnDeclOf } from "./check_scopes"
 import { cwPeel, fnDeclIx } from "./check_write_scan"
 import {
+  BND_ADOPT,
   BND_ARG,
   BND_ARRDEF,
   BND_BIN,
@@ -345,7 +347,7 @@ export function noteArgCstrFrom(
   form: i32,
   from: i32,
 ) {
-  return noteArgCstrRow(at, exp, who, form, -1, -1, from)
+  return noteArgCstrRow(at, exp, who, form, -1, -1, from, false)
 }
 
 // The argument node a `BND_ARG` row came from: its site, else the node
@@ -370,7 +372,21 @@ export function noteArgCstrAt(
   node: i32,
   call: i32,
 ) {
-  return noteArgCstrRow(at, exp, who, form, node, call, -1)
+  return noteArgCstrRow(at, exp, who, form, node, call, -1, false)
+}
+
+// `noteArgCstrAt` for a demand a call of another member of the frame's recursion group moves out:
+// its allocation is that member's, so it is a row of its own beside an equal-looking one on the
+// frame's (`tyEqSameCells`).
+export function noteArgCstrCellAt(
+  at: i32,
+  exp: i32,
+  who: string,
+  form: i32,
+  node: i32,
+  call: i32,
+) {
+  return noteArgCstrRow(at, exp, who, form, node, call, -1, true)
 }
 
 function noteArgCstrRow(
@@ -381,6 +397,7 @@ function noteArgCstrRow(
   node: i32,
   call: i32,
   from: i32,
+  cells: boolean,
 ) {
   if tyIsDeferredJoin(exp) { return 0 }
   const owner = bndOwnerNow()
@@ -390,8 +407,8 @@ function noteArgCstrRow(
       b.c == form
       && b.site == node
       && b.b == call
-      && tyEqSameHoles(b.on, at)
-      && tyEqSameHoles(b.a, exp)
+      && (if cells { tyEqSameCells(b.on, at) } else { tyEqSameHoles(b.on, at) })
+      && (if cells { tyEqSameCells(b.a, exp) } else { tyEqSameHoles(b.a, exp) })
     ) {
       return 0
     }
@@ -644,6 +661,34 @@ export function noteLetCstr(got: i32, want: i32, ix: i32, name: string) {
     }
     letCstrRow(got, want, ix, name, owner)
   }
+  return 0
+}
+
+// Records that the value at `ix`, typed `got` (an empty container or a hole), adopts destination
+// `want` in a generic body whose call bindings can still close `want` (the caller asks
+// `adoptDestOpen`): each call pins its copies of the frame's allocations `got` reaches from it
+// (`adoptRule`).
+export function noteAdoptCstr(got: i32, want: i32, ix: i32) {
+  const owner = bndOwnerNow()
+  if owner < 0 || want < 0 { return 0 }
+  for k in bndOwnRows(BND_ADOPT, owner) {
+    const b = bndAt(BND_ADOPT, k)
+    if b.site == ix && tyEqSameHoles(b.on, got) && tyEqSameHoles(b.a, want) {
+      return 0
+    }
+  }
+  const row: Bound = {
+    on: got,
+    a: want,
+    b: -1,
+    c: -1,
+    site: ix,
+    fn: owner,
+    s: "",
+    seq: -1,
+    more: bndNoMore,
+  }
+  bndPush(BND_ADOPT, row)
   return 0
 }
 

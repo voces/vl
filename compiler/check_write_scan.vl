@@ -54,7 +54,10 @@ import {
   WhileStmt,
   arenaEpochNow,
   elseIfLink,
+  fnDeclIsOpenAt,
+  fnNameIsLambda,
   hasNamedArgs,
+  i32ToStr,
   loopVarLoop,
   nodeAt,
   nodeChildren,
@@ -63,6 +66,7 @@ import {
   unwrapParen,
 } from "./ast"
 import {
+  declOrigOf,
   identDeclOf,
   memberDeclOf,
   memberMovesNow,
@@ -84,6 +88,18 @@ export { unwrapParen as cwPeel } from "./ast"
 // A top-level function's name to its `FuncDecl` arena index, so a forward call can infer the
 // callee on demand and a call site here can name its callee. The checker fills and resets it.
 export let fnDeclIx: {[string]: i32} = Map()
+
+// The key declaration `d` is on the infer stack under: a registered top-level function's name, an
+// anonymous one's node, and any other named one's name at its (original) node, so a nested
+// function sharing an enclosing function's name is not taken for it.
+export function fnInferKey(d: i32): string {
+  const n = nodeAt(d)
+  if !(n is FuncDecl) { return "" }
+  if n.fnName == "" { return "#L" + i32ToStr(d) }
+  const o = if declOrigOf(d) >= 0 { declOrigOf(d) } else { d }
+  const top = fnDeclIx[n.fnName] ?? -1
+  return if top == d || top == o { n.fnName } else { n.fnName + "@" + i32ToStr(o) }
+}
 // Whether every write of `let` `bd` is a statement of its declaring block storing a function's
 // name or a `let`'s read, and no nested function names it, so each read follows one most recent
 // write. A read handed to a call pushes its destination's annotation node and the part stored
@@ -189,7 +205,7 @@ export const CW_FR_UNKNOWN = -2
 export let cwFrameOf: i32[] = []
 // Per arena node, 1 where the frame walk filed it as a declaration. A filed declaration is its
 // own key: the occurrence index files a binding's rows under it, one per emitted local.
-let cwDeclFiled: i32[] = []
+let cwDeclFiled: u8[] = []
 // The enclosing frame of a frame, indexed by its `FuncDecl` node — the chain a name walks out
 // along. A lambda is a `FuncDecl` with an empty name, so capture needs no arm of its own.
 // Keyed by the frames only: a node that opens none reads `CW_FR_MOD`. A map, not an
@@ -247,7 +263,7 @@ export let cwIxKind: i32[] = []
 // Per arena node: the container a place projects out of (`w` in `w.f`) and -1 elsewhere;
 // whether the node IS such an object; and whether a named destination consumes this call.
 let cwIxObj: i32[] = []
-let cwIxIsObj: i32[] = []
+let cwIxIsObj: u8[] = []
 let cwIxHeld: SparseTable = sparseNew(0)
 // The arena length `cwIxHeld` covers: a call past it, minted after the build, is never held.
 let cwIxHeldLen = 0
@@ -372,6 +388,7 @@ function cwIxReset() {
   cwIxAnyWrite = 0
   cwIxFieldWrites = Map()
   cwIxBuilt = false
+  cwIxBuilding = false
   cwIxParentFiled = false
   cwFvSlot = Map()
   cwFvSets = []
@@ -790,11 +807,12 @@ function cwFrParentCurrent(len: i32): boolean {
 // so a note may file a fact about a node it has not reached — a parent naming its own child,
 // which arena order does not promise.
 export function cwIxBuild() {
-  if cwIxBuilt { return 0 }
+  if cwIxBuilt || cwIxBuilding { return 0 }
+  cwIxBuilding = true
   cwBuildFrames()
   const len = P.nodes.length
   cwIxObj = __array_new__(len, -1)
-  cwIxIsObj = __array_new__(len, 0)
+  cwIxIsObj = __array_new_default__(len)
   cwIxHeld = sparseNew(0)
   cwIxHeldLen = len
   cwIxUp = __array_new__(len, -1)
@@ -815,8 +833,11 @@ export function cwIxBuild() {
   }
   cwKids = []
   cwIxBuilt = true
+  cwIxBuilding = false
   return 0
 }
+
+let cwIxBuilding = false
 
 // A walk of one declaration's rows and its name's unresolved rows, the larger row first, so
 // newest first; with `all`, of every row of the name instead.
@@ -1061,7 +1082,7 @@ export function cwBuildFrames() {
   const roots: i32[] = []
   const len = P.nodes.length
   cwFrameOf = __array_new__(len, CW_FR_UNKNOWN)
-  cwDeclFiled = __array_new__(len, 0)
+  cwDeclFiled = __array_new_default__(len)
   let at = 0
   for nd in P.nodes {
     if nd is Program { roots.push(at) }
@@ -1716,8 +1737,66 @@ export function cwSoleReadInit(v: i32): i32 {
   return unwrapParen(dn.letInit)
 }
 
+// Whether declaration `d` has an instance per binding: it has a type parameter or an
+// un-annotated one, or sits in a declaration that does.
+export function ikGeneric(d: i32): boolean {
+  let e = d
+  while e >= 0 {
+    if ikOwnBindings(e) { return true }
+    e = cwEnclosingFnOf(e)
+  }
+  return false
+}
+
+// By declaration: whether its inferred result holds an allocation of its own frame, so each call
+// binds that allocation apart, as it binds a hole. Written once per template check of the result.
+let ikResultAllocs: Map<i32, boolean> = Map()
+
+// Whether declaration `d`'s inferred result holds an allocation of its own frame.
+export function ikResultAlloc(d: i32): boolean {
+  return ikResultAllocs.get(d) ?? false
+}
+
+// Whether declaration `d` has bindings of its own: a type parameter or un-annotated parameter, or
+// a result holding an allocation of its own frame.
+export function ikOwnBindings(d: i32): boolean {
+  return fnDeclIsOpenAt(d) || ikResultAlloc(d)
+}
+
+// Whether declaration `d` is a named function every read of which is a call's callee: a lambda,
+// or a function read as a value, is one value every holder shares, so its calls share its frame.
+export function ikCalledOnly(d: i32): boolean {
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(f is FuncDecl) || fnNameIsLambda(f.fnName) { return false }
+  cwIxBuild()
+  const ow = cwOccWalk(d)
+  while cwOccNext(ow) {
+    if cwIxKind[ow.row] == CW_OCC_USE {
+      const u = cwIxNode[ow.row]
+      const p = if u >= 0 && u < cwIxParent.length { cwIxParent[u] } else { -1 }
+      const c = if p >= 0 && p < P.nodes.length { nodeAt(p) } else { null }
+      if !(c is Call) || c.callFn != u { return false }
+    }
+  }
+  return true
+}
+
+// Records whether declaration `d`'s inferred result holds an allocation of its own frame.
+export function ikResultAllocNote(d: i32, on: boolean) {
+  if on { ikResultAllocs.set(d, true) }
+  else if ikResultAllocs.has(d) { ikResultAllocs.delete(d) }
+  return 0
+}
+
+export function ikResultAllocReset() {
+  ikResultAllocs = Map()
+  return 0
+}
+
 // The function declaration nearest above node `x`, -1 at module scope.
 export function cwEnclosingFnOf(x: i32): i32 {
+  // The parent links are the occurrence index's, built here: no answer depends on another reader.
+  cwIxBuild()
   let cur = if x >= 0 && x < cwIxParent.length { cwIxParent[x] } else { -1 }
   let guard = 0
   while cur >= 0 && cur < P.nodes.length && guard < 4096 {
@@ -2988,13 +3067,19 @@ export function cwUfcsDeclOf(callFnIx: i32): i32 {
   const cf = unwrapParen(callFnIx)
   if cf < 0 || cf >= P.nodes.length { return -1 }
   const m = nodeAt(cf)
+  // `x?.f(…)` calls the same `self`-function as `x.f(…)` where `x` is not null.
+  const prop = match m {
+    Member => m.memProp
+    OptMember => m.omProp
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => ""
+  }
+  if prop == "" { return -1 }
   if m is Member {
     const r = cwRecordedMethodOf(cf)
     if r != -2 { return r }
-    if !declFirstParamIsSelf(m.memProp) { return -1 }
-    return fnDeclIx[m.memProp] ?? -1
   }
-  return -1
+  if !declFirstParamIsSelf(prop) { return -1 }
+  return fnDeclIx[prop] ?? -1
 }
 
 // The function member callee `memIx`'s recorded declaration declares as a method: a declared

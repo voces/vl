@@ -1369,7 +1369,6 @@ import {
 } from "./emit_value_sites"
 import {
   crossTagFitRows,
-  isFitsAcrossTagRows,
   variantFieldIndex,
   variantRowFieldTysSame,
 } from "./emit_variant_sig"
@@ -1424,7 +1423,6 @@ import {
 import {
   fnTagArmsAt,
   fnTagCallSetOf,
-  fnTagCallSplits,
   fnTagLeafId,
   fnTagMembers,
   fnTagSetIsTagged,
@@ -1613,6 +1611,7 @@ import {
   coerceTakesAtomAsStr,
   eqAtomOperandOk,
   eqOperandRecovers,
+  fieldLitEqOk,
   holeBoxPlanOf,
   isArmOf,
   isArmPatTy,
@@ -1626,6 +1625,7 @@ import {
   listIsArmTag,
   listLeafTyOf,
   listWrapHeapOfKind,
+  litIsLaksAt,
   litIsMemberTexts,
   mapSoftTwinClashOf,
   memReadArmOf,
@@ -1648,6 +1648,8 @@ import {
   scalarAtomNameOfKind,
   strLexSameValue,
   tagIsArmOf,
+  testedCrossRowsAt,
+  testedRecordMembers,
   unionArmRowsOfTy,
   unionArmTagClash,
   unionBoxEqColumns,
@@ -1655,6 +1657,7 @@ import {
   unionEqNamesOf,
   unionEqStagedPlan,
   unionEqStructFirst,
+  variantFieldSpanOk,
   variantFieldsComparable,
   variantHasCrossTagFits,
   variantNeedsDiscrim,
@@ -2461,17 +2464,6 @@ function emitCaptureRead(name: string, fnIx: i32) {
 }
 
 // ── the variant field-span invariant, enforced rather than assumed ───────────
-
-// Whether variant row `vi`'s field span lies inside the parallel field tables.
-function variantFieldSpanOk(vi: i32): boolean {
-  if vi < 0 || vi >= uFieldStart.length || vi >= uFieldCount.length {
-    return false
-  }
-  const end = uFieldStart[vi] + uFieldCount[vi]
-  return uFieldStart[vi] >= 0
-    && uFieldCount[vi] >= 0
-    && end <= sFieldNames.length
-}
 
 // `uFieldStart` / `uFieldCount` are parallel to `uVariants` and slice the flat `armFieldNames`
 // and `armFieldStoreTy` stores, and nothing keeps the lengths in step: a registration helper that
@@ -4088,30 +4080,6 @@ export function discrimFieldEqTail(vi: i32, fi: i32, lex: string, fnIx: i32) {
   boxPayloadAs(variantHeap(vi))
   fbStructGet(variantHeap(vi), fi)
   return emitFieldLitEq(uFieldStart[vi] + fi, lex, fnIx)
-}
-
-// Whether `emitFieldLitEq` has a compare for a field stored at flat row `r`.
-function fieldLitEqOk(r: i32): boolean {
-  if fieldRowIsStr(r, false) || fieldRowIsStr(r, true) { return true }
-  const nk = fieldRowNumKind(r)
-  return nk == 0 || nk == 3 || nk == 4
-}
-
-// Whether `emitVariantDiscrimTest` writes arm `vi`'s discriminant fields without a refusal:
-// its spans laid out, and every needed field holding literals its storage can compare.
-function variantDiscrimPlanOk(vi: i32): boolean {
-  if vi < 0 || vi >= uFieldCount.length || !variantFieldSpanOk(vi) {
-    return false
-  }
-  let fi = 0
-  while fi < uFieldCount[vi] {
-    if variantDiscrimFieldNeeded(vi, fi) {
-      if variantFieldLitLexes(vi, fi).length == 0 { return false }
-      if !fieldLitEqOk(uFieldStart[vi] + fi) { return false }
-    }
-    fi = fi + 1
-  }
-  return true
 }
 
 // Compares the field value on the stack, stored at flat field row `r`, with the literal `lex`.
@@ -6424,8 +6392,9 @@ export function litArmsReadsOf(
   for lex in lexes {
     const union = arm != "memberEq"
       || litMemberEqArmOf(recvIx, lex, fnIx) == "union"
-    const p = if union { unionLitIsPlanOf(recvIx, lex, fnIx) } else { noUnionLitIsPlan() }
-    n = n + if union && p.ulArm == "tag" && !p.ulOnce { 2 } else { 1 }
+    const p = if union { unionLitIsPlanOf(isIx, recvIx, lex, fnIx) } else { noUnionLitIsPlan() }
+    n = n
+      + if union && p.ulArm == "tag" && !p.ulOnce { 2 * p.ulLaks.length } else { 1 }
   }
   return n
 }
@@ -6510,14 +6479,6 @@ export function numLitOnceMember(slot: i32, base: string, lv: string, i: i32) {
   return 0
 }
 
-// Whether no value of the closed record type `rcv` can be record arm `arm`: `rcv` is out of
-// `arm`'s arm set (`isArmSetFit`), as the checker refuses it.
-function recNeverFitsArm(arm: i32, rcv: i32): boolean {
-  if arm < 0 || rcv < 0 || tyHasTyVar(rcv) { return false }
-  if !(tyAt(arm) is TyObj) || !(tyAt(rcv) is TyObj) { return false }
-  return isArmSetKind(arm, rcv) == 0
-}
-
 // After a box: whether its tag is variant `vi`'s.
 export function variantTagTail(vi: i32) {
   fbStructGet(uBoxIdx, 0)
@@ -6527,9 +6488,9 @@ export function variantTagTail(vi: i32) {
 }
 
 // How the variant rung tests `recv is V` past its plain tag: at `V`'s tested row (`row`,
-// `isTestedRowOf`, into `tags`), else a record the receiver always is (`recordTrue`), the tag chain
-// of a union alias arm, its tags into `tags` (`tagChain`), a pin whose join holds no such arm
-// (`pinFalse`), or none (`noArm`). The constant arms evaluate the receiver and drop it.
+// `isTestedRowOf`, into `tags`, -1 for only its set's rows), else a record the receiver always is
+// (`recordTrue`), the tag chain of a union alias arm, its tags into `tags` (`tagChain`), a pin
+// whose join holds no such arm (`pinFalse`), or none (`noArm`). Constant arms drop the receiver.
 export type VariantIsArm = "row"
   | "recordTrue"
   | "tagChain"
@@ -6576,6 +6537,11 @@ export function variantIsArmOf(
       return "tagChain"
     }
   }
+  // A tested type with no row is tested at the set rows the box holds (is-width).
+  if testedCrossRowsAt(isVarTyIxOf(isIx), nd.isObj, fnIx) {
+    tags.push(-1)
+    return "row"
+  }
   // A record no union of the program has as a variant is in no box, so a box's test of it is
   // false, as a pin whose join lacks it answers (D3344). A `K | null` niche holds no record and
   // no value of a primitive other than `string`.
@@ -6605,71 +6571,6 @@ export function variantIsArmOf(
   return "noArm"
 }
 
-// How `emitIsTestVariantRow` answers `recv is V` at tested row `vi`: lost, a static fold (the
-// receiver unread), a closed record that never fits (evaluated, dropped), no union value, the tag
-// alone, the tag and its discriminant over a re-readable receiver, or the full `chain`.
-export type VariantRowArm = "lost"
-  | "foldTrue"
-  | "foldFalse"
-  | "neverFits"
-  | "notUnion"
-  | "plainTag"
-  | "discrim"
-  | "chain"
-
-export function variantRowArmOf(
-  isIx: i32,
-  nd: IsExpr,
-  fnIx: i32,
-  vi: i32,
-): VariantRowArm {
-  if vi < 0 || vi >= uVarTyIx.length { return "lost" }
-  // A row holding several members, or only partly in the pattern's set, answers from the
-  // value's fields after its tag (D5157, is-width).
-  const shared = armRowSharedAtRecv(nd.isObj, vi)
-    || isArmSetKind(isVarTyIxOf(isIx), uVarTyIx[vi]) == 2
-  const rvi = exprVariantIndex(nd.isObj, fnIx)
-  if rvi >= 0 && !shared {
-    // The static fold is only sound where the row is the answer (D1023).
-    // `exprVariantIndex` resolves an object literal by its field-name set, so where two arms
-    // share a shape it names whichever row it matched first — and folding `rvi == vi` would
-    // answer `is` by the row a value happened to be built under, the nominal answer.
-
-    // A non-box receiver still folds, because for it the row really is all there is: a slot
-    // holding the raw variant ref has no tag and no payload to read, so there is no value to
-    // ask. Only a boxed receiver whose shape carries a discriminant falls through to the
-    // runtime chain.
-    const foldOk = !exprUnion(nd.isObj, fnIx)
-      || (!variantHasDiscrimField(rvi)
-      && !variantHasDiscrimField(vi)
-      && !isFitsAcrossTagRows(vi, isVarTyIxOf(isIx), nd.isObj, fnIx))
-    if foldOk { return if rvi == vi { "foldTrue" } else { "foldFalse" } }
-  }
-  if !exprUnion(nd.isObj, fnIx) {
-    // An instance's closed record receiver answers by value fit: a record whose fields can
-    // never fit the tested arm's is not it (D12520).
-    if (
-      recNeverFitsArm(isVarTyIxOf(isIx), nodeTyAt(unwrapParen(nd.isObj), fnIx))
-    ) {
-      return "neverFits"
-    }
-    return "notUnion"
-  }
-  const rows: i32[] = []
-  const kinds: i32[] = []
-  crossTagFitRows(vi, isVarTyIxOf(isIx), nd.isObj, rows, kinds, fnIx)
-  if (
-    shared
-    || rows.length > 0
-    || isFitsAcrossTagRows(vi, isVarTyIxOf(isIx), nd.isObj, fnIx)
-  ) {
-    return "chain"
-  }
-  if !variantNeedsDiscrim(vi) { return "plainTag" }
-  if unionEqOperandOk(nd.isObj) && variantDiscrimPlanOk(vi) { return "discrim" }
-  return "chain"
-}
-
 // The `chain` and `discrim` rows of `emitIsTestVariantRow` past the receiver's staging: the tag,
 // the discriminant, the shared row's fits and the cross-row fits, each receiver read from `ctSlot`
 // or, at -1, through `fitRecvReadHook`.
@@ -6680,10 +6581,18 @@ export function variantRowChainTail(
   vi: i32,
   ctSlot: i32,
 ): i32 {
-  if vi < 0 || vi >= uVarTyIx.length {
+  if vi < -1 || vi >= uVarTyIx.length {
     return emitFail(
       "emitProgram: internal: the variant rung lost its tested row",
     )
+  }
+  // A tested type with no row is only its members' arm sets' rows.
+  if vi == -1 {
+    fbI32Const(0)
+    for m in testedRecordMembers(isVarTyIxOf(isIx)) {
+      if emitCrossTagFits(nd.isObj, -1, m, fnIx, ctSlot) < 0 { return -1 }
+    }
+    return 0
   }
   const shared = armRowSharedAtRecv(nd.isObj, vi)
     || isArmSetKind(isVarTyIxOf(isIx), uVarTyIx[vi]) == 2
@@ -6763,6 +6672,8 @@ function emitCrossTagFits(
     fbStructGet(uBoxIdx, 0)
     fbI32Const(uTags[yi])
     fbI32Bin(70)
+    // A tag shared with a row out of the set is told apart by its discriminant first.
+    if emitVariantDiscrimTest(recv, yi, fnIx) < 0 { return -1 }
     if kinds[i] == 2 {
       fbIf(127)
       const ff = emitArmFieldsFit(recv, yi, uVarTyIx[yi], xTy, fnIx, slot)
@@ -9919,39 +9830,27 @@ function unionUnionEqTail(lIx: i32, rIx: i32, isNe: boolean, fnIx: i32) {
   return emitUnionBoxEqStagedX(arms, vis, aks, rKs, isNe, fnIx)
 }
 
-// Whether union set `usid`'s only number arm is `f64`.
-function unionNumIsF64Only(usid: i32): boolean {
-  return unionHasAtomK(usid, "f64", 4) && unionHasNoIntArm(usid)
-}
-
-// Whether union set `usid`'s only number arm is `f32`.
-function unionNumIsF32Only(usid: i32): boolean {
-  return unionHasAtomK(usid, "f32", 5)
-    && !unionHasAtomK(usid, "f64", 4)
-    && unionHasNoIntArm(usid)
-}
-
-function unionHasNoIntArm(usid: i32): boolean {
-  return !unionHasAtomK(usid, "i32", 0) && !unionHasAtomK(usid, "i64", 3)
-}
-
 // How `emitUnionLitIs` tests a box against literal `lit`: no recorded members, no arm of the
-// literal's rep in a box that cannot hold it (both refused), a rep with no arm (statically false),
-// or the tag test then the payload compare; `ulLak` the literal's ABI code, `ulOnce` a stash.
+// literal's rep in a box that cannot hold it (both refused), no arm it compares at (statically
+// false), or each arm's tag test then its payload compare, or-ed; `ulLaks` the arms' ABI codes,
+// `ulOnce` a stash.
 export type UnionLitIsArm = "noSet" | "noArm" | "never" | "tag"
 export type UnionLitIsPlan = {
   ulArm: UnionLitIsArm,
-  ulLak: i32,
+  ulLaks: i32[],
   ulOnce: boolean,
 }
 
 // The plan of no box test, for a member compared as a string or a number.
 export function noUnionLitIsPlan(): UnionLitIsPlan {
-  const p: UnionLitIsPlan = { ulArm: "never", ulLak: 0, ulOnce: true }
+  const p: UnionLitIsPlan = { ulArm: "never", ulLaks: [], ulOnce: true }
   return p
 }
 
+// The plan of `is` test `isIx` comparing box `objIx` with literal `lit`: a quoted one's string arm,
+// else the arms `litIsLaksAt` names, that the box has.
 export function unionLitIsPlanOf(
+  isIx: i32,
   objIx: i32,
   lit: string,
   fnIx: i32,
@@ -9959,58 +9858,30 @@ export function unionLitIsPlanOf(
   const isOnce = !unionEqOperandOk(objIx)
   // D-VALUNION / D-SETONCE — see `emitUnionConcreteEq`.
   const usid = msSetOfUnionBox(objIx, fnIx)
-  const noSet: UnionLitIsPlan = { ulArm: "noSet", ulLak: 0, ulOnce: isOnce }
+  const noSet: UnionLitIsPlan = { ulArm: "noSet", ulLaks: [], ulOnce: isOnce }
   if usid < 0 { return noSet }
-  // The literal's rep atom: a quoted lexeme is a string, a float f64, an integer i32 — widening
-  // to i64 when out of range or when the union's only integer arm is i64, the `emitUnionCoerce`
-  // default. The ladder settles the ABI code alongside the spelling, and the map is a bijection
-  // on its own image, so the code assigned is the code a parse of its output would return.
-  let atom = "i32"
-  let lak = 0
-  // The quoted-leaf test at its home (`tyname.nameIsQuotedLeaf`). This site carries no bound of
-  // its own: every caller passes a non-empty lexeme, a tested literal's or one set member's.
-  if nameIsQuotedLeaf(lit) {
-    atom = "string"
-    lak = 2
-  } else if !numLexIsFloat(lit) && unionNumIsF32Only(usid) {
-    // A box whose only number is a float holds an integer by value there (D3689).
-    atom = "f32"
-    lak = 5
-  } else if numLexIsFloat(lit) || unionNumIsF64Only(usid) {
-    atom = "f64"
-    lak = 4
-  } else if !numLexFitsI32(lit) {
-    atom = "i64"
-    lak = 3
-  } else if (!unionHasAtomK(usid, "i32", 0) && unionHasAtomK(usid, "i64", 3)) {
-    atom = "i64"
-    lak = 3
+  const want = if nameIsQuotedLeaf(lit) { [2] } else { litIsLaksAt(isIx, objIx, lit, fnIx) }
+  // A quoted literal has a rep arm whenever the box can carry it as a string ref: a plain
+  // `string` arm or a literal-union arm (`msSetTakesAtomAsStr`).
+  const laks: i32[] = []
+  for k in want {
+    const has = unionHasAtomK(usid, scalarAtomNameOfKind(k), k)
+      || k == 2 && msSetTakesAtomAsStr(usid)
+    if has { laks.push(k) }
   }
-  // A quoted literal has a rep arm whenever the box can carry it as a string ref — a plain
-  // `string` arm or a literal-union arm, which is exactly `msSetTakesAtomAsStr`'s question.
-  // Without its second leg a `K | f64` box statically answers `is "aa"` false: the member kinds
-  // bank only `f64`, so the arm that holds the value looks absent. It is the gate's third disjunct.
-  let litHasArm = unionHasAtomK(usid, atom, lak)
-  if !litHasArm && lak == 2 && msSetTakesAtomAsStr(usid) { litHasArm = true }
   // A union carrying a literal-union alias arm (`K | string`, `K | f64`) is a box like any value
-  // union — the arm rides it as its member string — but `isValueUnionName` declines it because
-  // `valueAtomKind("K")` is -1. Same box, same tags, so the lowering below is unchanged; only the
-  // gate has to know the second spelling.
-
-  // D1047 — and the third disjunct, `litHasArm`, mirrors the `==` twin's `eqMixedOk`: a mixed
-  // union is testable against a scalar literal over the same tag-then-payload shape. The compare
-  // is arm-agnostic, so a struct or container arm simply has a tag that does not match. Widened
-  // only where the literal's own rep has an arm, which the static-false fold below already trusts.
-  const noArm: UnionLitIsPlan = { ulArm: "noArm", ulLak: lak, ulOnce: isOnce }
+  // union, though `isValueUnionName` declines it; a mixed union is testable against a scalar
+  // literal over the same tag-then-payload shape where the literal's rep has an arm (D1047).
+  const noArm: UnionLitIsPlan = { ulArm: "noArm", ulLaks: want, ulOnce: isOnce }
   if (
     msIsValueUnion(usid) != 1
     && msSetCarriesLitUnionArm(usid) != 1
-    && !litHasArm
+    && laks.length == 0
   ) {
     return noArm
   }
-  const arm: UnionLitIsArm = if litHasArm { "tag" } else { "never" }
-  const plan: UnionLitIsPlan = { ulArm: arm, ulLak: lak, ulOnce: isOnce }
+  const arm: UnionLitIsArm = if laks.length > 0 { "tag" } else { "never" }
+  const plan: UnionLitIsPlan = { ulArm: arm, ulLaks: laks, ulOnce: isOnce }
   return plan
 }
 
@@ -10021,21 +9892,20 @@ export function unionLitNeverTail() {
   return 0
 }
 
-// After the box: its tag tested against the literal's rep, opening the `if` whose then arm reads
-// the box again, here the stash when plan `p` stashes it.
-export function unionLitTagHead(p: UnionLitIsPlan) {
+// After the box: its tag tested against arm `lak`, opening the `if` whose then arm reads the box
+// again, here the stash when plan `p` stashes it.
+export function unionLitTagHead(p: UnionLitIsPlan, lak: i32) {
   const s = unionLitIsStashSlot()
   if p.ulOnce { fbLocalTee(s) }
   fbStructGet(uBoxIdx, 0) // 0xfb 0x02 <box ht> field 0: tag
-  fbI32Const(scalarTagOfKind(p.ulLak))
+  fbI32Const(scalarTagOfKind(lak))
   fbI32Bin(70)            // 0x46 i32.eq
   fbIf(127)               // 0x04 if, 0x7f i32 result blocktype
   if p.ulOnce { fbLocalGet(s) }
 }
 
-// After the box again: its payload unboxed and compared with literal `lit`, else 0.
-export function unionLitPayloadTail(p: UnionLitIsPlan, lit: string, fnIx: i32) {
-  const lak = p.ulLak
+// After the box again: its payload unboxed at arm `lak` and compared with literal `lit`, else 0.
+export function unionLitPayloadTail(lak: i32, lit: string, fnIx: i32) {
   boxPayload(BOX_ARM_ANY) // field 1: value (anyref)
   if emitUnionPayloadUnbox(lak) < 0 { return -1 }
   if lak == 2 {
@@ -24658,8 +24528,7 @@ function callRefPlainArgsTail(
   const n = c.callArgs.length
   if n > 0 && sigParamKindAt(ckey, n - 1) == null { return "" }
   if (
-    fnTagCallSplits(callIx) && !fnTagSetIsTagged(fnTagCallSetOf(callIx))
-    || closureCallSetSplits(nodeTyAt(c.callFn, fnIx), elabSrcDecl(fnIx))
+    closureCallSetSplits(nodeTyAt(c.callFn, fnIx), elabSrcDecl(fnIx))
     || callInstSplitUntagged(callIx)
   ) {
     return ""
@@ -31206,9 +31075,9 @@ function atomRecordTexts(ix: i32, fnIx: i32): AtomStrPlan {
 // The literal set the checker recorded for the atom `ix` at instance `fnIx`, at the node, its
 // unparenthesised form or the node it stands in for; -1 for none.
 export function atomRecordAt(ix: i32, fnIx: i32): i32 {
-  let r = atomSrcTyAt(ix, fnIx)
-  if r < 0 { r = atomSrcTyAt(unwrapParen(ix), fnIx) }
-  if r < 0 { r = atomSrcTyAt(nodeSrcOf(ix), fnIx) }
+  let r = atomSrcTyAt(ix)
+  if r < 0 { r = atomSrcTyAt(unwrapParen(ix)) }
+  if r < 0 { r = atomSrcTyAt(nodeSrcOf(ix)) }
   return instTyOrSelf(r, fnIx)
 }
 
@@ -31272,10 +31141,7 @@ export function atomStrTail(p: AtomStrPlan): i32 {
 // The `select` tower for `emitAtomToStr`: member `i`'s string if its interned id matches
 // the atom stashed in local `idSlot`, else the chain for `i+1`. The last member is the default arm.
 function emitAtomToStrChain(texts: string[], i: i32, idSlot: i32) {
-  if i >= texts.length - 1 {
-    const rd = emitStr(mkStr(quoteLex(texts[i]), -1), -1)
-    return rd
-  }
+  if i >= texts.length - 1 { return emitStr(mkStr(quoteLex(texts[i]), -1), -1) }
   // val1 = this member's string constant
   if emitStr(mkStr(quoteLex(texts[i]), -1), -1) < 0 { return -1 }
   // val2 = the remaining chain
@@ -32755,14 +32621,9 @@ export function asgWiderRowTail(asgIx: i32, fnIx: i32): i32 {
 }
 
 // Which refusal closure call `callIx` (callee `calleeIx`) meets because its function set returns
-// different types and has no one signature: 0 none, 1 the tag split left untagged, 2 the set kept
-// at one signature in the instance. Legacy and the IR's claim each raise the matching sentence.
+// different types and has no one signature: 0 none, 2 the set kept at one signature in the
+// instance. A split the set decision left untagged is keyed at the call's own signature instead.
 export function callRefSplitKind(callIx: i32, calleeIx: i32, fnIx: i32): i32 {
-  // The judge let a call whose members return different types through for its set to be
-  // tagged; left a closure set, the call would run each member at one signature (D15926).
-  if fnTagCallSplits(callIx) && !fnTagSetIsTagged(fnTagCallSetOf(callIx)) {
-    return 1
-  }
   // A set of functions with different results, handed to an un-annotated parameter and left
   // closures, is typed in the instance at one member's signature: the call would run the others
   // at it (D16747).

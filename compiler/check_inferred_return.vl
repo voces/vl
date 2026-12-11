@@ -2,14 +2,22 @@
 // checked, with the object-literal returns widened to the record they adopt.
 
 import { collectRetValues } from "./check_nj_join"
-import { fvaAdapt } from "./check_assignable"
+import {
+  fvaAdapt,
+  instFrameAllocsRebase,
+  instFrameNamesOneAlloc,
+} from "./check_assignable"
 import { fvaAnnot } from "./check_annot_resolve"
 import { inferRetWroteNote } from "./check_infer_ret"
 import { noteOpenUnionRows } from "./check_hole_links"
 import { openMemberRows } from "./check_leaf_steps"
 import { declTyOf } from "./check_nar_store"
 import { parenPeelIx } from "./check_places"
-import { recPend, storageVarsDeclaredIn } from "./check_rec_rows"
+import {
+  recPend,
+  storageBoundRetNote,
+  storageVarsDeclaredIn,
+} from "./check_rec_rows"
 import { declDepthOf, declareDecl } from "./check_scopes"
 import {
   ArrayLit,
@@ -47,7 +55,17 @@ import {
   selfCallPendIx,
 } from "./check_core_state"
 import { inferQuiet } from "./check_cursor"
-import { elabFnSetsWiden, stampsStand } from "./check_elab_cap"
+import {
+  ADOPT_RET,
+  adoptEnterAt,
+  adoptEvalOn,
+  adoptLeave,
+  adoptOwnTy,
+  elabCapLive,
+  elabFnSetsWiden,
+  stampsStand,
+} from "./check_elab_cap"
+import { monoRecheckDepth } from "./check_list_union"
 import { bareBraceDeliver, noteRetJoinValues } from "./check_demands"
 import { paramSolveProbe } from "./check_exp_obs"
 import { cbExpectedRetFor, lambdaBodyTail } from "./check_expected"
@@ -86,6 +104,7 @@ import { isClassifiableRetName } from "./check_redundant_ret"
 import {
   assignable,
   fnSlotAssignable,
+  instTyHoldsOwnAlloc,
   tErrUnsupported,
   widenLitTy,
 } from "./check_relate_core"
@@ -201,7 +220,7 @@ import {
   tyToStructStr,
   tyUnionAllLists,
 } from "./check_types"
-import { fnDeclIx } from "./check_write_scan"
+import { fnDeclIx, ikCalledOnly, ikResultAllocNote } from "./check_write_scan"
 import { numLexFitsI32, numLexIsFloat } from "./emit_bignum"
 import { strListHas } from "./listutil"
 import {
@@ -1472,9 +1491,28 @@ export function finishInferredReturn(
   }
   // A result a body derived from a storage element variable leaves it at the declared element;
   // each tail naming the variable is delivered to it in the body's scope (D17816).
-  inferred = storageVarsDeclaredIn(-1, inferred)
+  const atBound = storageVarsDeclaredIn(-1, inferred)
+  const closedAtBound = atBound != inferred
+  inferred = atBound
   ret = inferred
-  if stampsStand() { adoptRetLits(n, inferred) }
+  // A result holding an allocation of this frame is the producer every per-binding reader reads.
+  if monoRecheckDepth == 0 && !elabCapLive() && n.fnTyParams.length == 0 {
+    inferred = instFrameAllocsRebase(fnIx, inferred)
+    ret = inferred
+    // Each first check states whether it closed a result at a storage bound: a closed one is every
+    // instance's, which the re-check takes as written.
+    const sb = closedAtBound
+      && !tyHasTyVar(inferred)
+      && !unresolvedHole(inferred)
+    storageBoundRetNote(fnIx, if sb { inferred } else { -1 })
+    ikResultAllocNote(
+      fnIx,
+      instTyHoldsOwnAlloc(inferred, fnIx)
+        && ikCalledOnly(fnIx)
+        && instFrameNamesOneAlloc(fnIx),
+    )
+  }
+  if stampsStand() { adoptRetLitsAt(fnIx, inferred) }
   inferRetPublish(n, fnIx, paramTys, inferred, objRetAdopted)
   retTailsWidenAdapt(n.fnBody, inferred)
   inferObservedSet(savedObserved)
@@ -1485,7 +1523,18 @@ export function finishInferredReturn(
 
 // Stamps each literal the function `n` returns, each `return` and the tail, with its inferred
 // result `ret` when that holds a record: a fresh returned value is stored as the result (D3339).
-export function adoptRetLits(n: FuncDecl, ret: i32) {
+// `adoptRetLits` for declaration `fx`: an adoption entry (`ADOPT_RET`) whose destination is the
+// declaration's result.
+export function adoptRetLitsAt(fx: i32, ret: i32) {
+  const n = if fx >= 0 && fx < P.nodes.length { nodeAt(fx) } else { null }
+  if !(n is FuncDecl) { return 0 }
+  adoptEnterAt(fx, ret, fx, ADOPT_RET, false)
+  adoptRetLits(n, ret)
+  adoptLeave()
+  return 0
+}
+
+function adoptRetLits(n: FuncDecl, ret: i32) {
   const vals: i32[] = []
   a20RetWalk(n.fnBody, true, vals)
   for v in vals {
@@ -1496,17 +1545,20 @@ export function adoptRetLits(n: FuncDecl, ret: i32) {
     const ln = if lv >= 0 && lv < P.nodes.length { nodeAt(lv) } else { null }
     if (
       (ln is ArrayLit || ln is ObjLit)
-      && elabFnSetsWiden(nodeTyIxOf(lv), ret)
+      && elabFnSetsWiden(adoptOwnTy(lv), ret)
     ) {
       recordRepTyAdopt(v, ret)
     }
-    numLitAdoptDeep(v, ret)
+    // An instance's evaluation of the result's adoption writes no width and queues no copy.
+    if !adoptEvalOn { numLitAdoptDeep(v, ret) }
     stampNullReturn(v, ret)
     // A returned value is delivered to the inferred result, as a `let`'s initializer is to its
     // binding: a returned join of `const` literals lowers as the widened result's strings (D14800).
     if ret >= 0 { recordCtxTy(v, ret) }
     const vt = nodeTyIxOf(v)
-    if ret >= 0 && vt >= 0 && vt != ret { recPend(v, vt, ret, v) }
+    if !adoptEvalOn && ret >= 0 && vt >= 0 && vt != ret {
+      recPend(v, vt, ret, v)
+    }
   }
   // A value `if` at the tail is delivered to the result as a whole, as its arms are.
   if ret >= 0 {
@@ -1588,7 +1640,7 @@ export function lamRetFreshRetype(lx: i32, own: i32, dst: i32): boolean {
   ) {
     return false
   }
-  if stampsStand() { adoptRetLits(ln, dst) }
+  if stampsStand() { adoptRetLitsAt(lx, dst) }
   // A returned null-only list is built at the bound result it is delivered to.
   for v in vals { nolNoteDelivery(v, dst) }
   return true

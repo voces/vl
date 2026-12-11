@@ -3,6 +3,7 @@
 // (`holeBoxPlanOf`), and how two union or atom operands compare.
 // It writes no bytes and imports nothing from `wasmEmit.vl` or `ir_*.vl`.
 
+import { instIsTestAt } from "./inst_is"
 import { mapShapeAt } from "./emit_plan_map"
 import { recArmMisarmedText, recArmOf } from "./check_union_arm"
 import { recordHeapOfTy } from "./emit_shape_intern"
@@ -27,14 +28,14 @@ import {
   isDefaultGlobalRef,
   nodeAt,
 } from "./ast"
-import { recFitNarrowedFields } from "./check_fit_rules"
-import { isPatTyIxOf, isVarTyIxOf } from "./check_list_union"
+import { fnSetIsAnswers, recFitNarrowedFields } from "./check_fit_rules"
+import { elabFnSetOf } from "./check_elab_cap"
+import { isObjTyAtClosedOf, isPatTyIxOf, isVarTyIxOf } from "./check_list_union"
 import { luIsTyAt } from "./inst_ty"
 import { litNumUnionBasesOf } from "./check_literals"
 import { isTestAnswer, isTestBrandApart } from "./check_narrow_flow"
 import {
   nodeLitMembersWithin,
-  nodeNumScalarBaseName,
   nodeTyHasTyVar,
   nodeTyIsLitUnion,
   nodeTyIsNullable,
@@ -79,7 +80,6 @@ import {
   tyIsLitUnionOrLit,
   tyIsOneStrLit,
   tyIsPrimIx,
-  tyIsPrimNamed,
   tyIsRecord,
   tyLitMemberTexts,
   tyPrimNameOf,
@@ -93,7 +93,9 @@ import { recFieldsHeldAlike } from "./check_ty_relate"
 import { numUnionMinted } from "./check_union_mint"
 import { nodeHasWideStrLit, nodeWideStrLitText } from "./check_wide_lits"
 import {
+  fieldRowIsStr,
   fieldRowIsUnionBox,
+  fieldRowNumKind,
   fieldRowSlotTable,
   fieldRowStorageKind,
   sFieldTgtStructIdx,
@@ -154,6 +156,7 @@ import {
   exprNullableStruct,
   exprPackedRow,
   exprRefArray,
+  exprScalarWidth,
   exprString,
   exprStringArray,
   exprU8Array,
@@ -195,7 +198,6 @@ import {
 import {
   elabFnSetIsPassing,
   elabFnSetIsSet,
-  elabIsTyIn,
   elabKeyAt,
   readNarrowedStoreAt,
 } from "./emit_elab"
@@ -225,9 +227,10 @@ import {
   refArrSlotTag,
   unionTyMemberTys,
   variantDiscrimFieldNeeded,
+  variantFieldLitLexes,
+  variantHasDiscrimField,
 } from "./emit_map_twins"
 import { unMemRefArrArmSlot } from "./emit_map_value_slots"
-import { monoArgClosedPinTy } from "./emit_mono"
 import { variantRowInRowOfTy } from "./emit_mv_slots"
 import {
   armRowSharedAtRecv,
@@ -389,6 +392,7 @@ import {
 } from "./emit_union_casts"
 import {
   msHasNull,
+  msMemberTysOfSet,
   msSetOfRow,
   msSetOfTyAny,
   msSetTakesAtomAsStr,
@@ -425,10 +429,14 @@ import {
   isNullTy,
   nonNullTy,
   nullableInnerOrNone,
+  numLitByValueAmong,
+  numLitByValueMembers,
   numLitUnionHasBase,
   numPrimTyOfKind,
   tyAdmitsNull,
   tyEmitPrimOf,
+  tyFloatIntLitTest,
+  tyHasNullMember,
   tyHasTyVar,
   tyIntLitWideTexts,
   tyIsNumericBox,
@@ -470,8 +478,14 @@ export function monoStaticIsResult(isIx: i32, fnIx: i32) {
       return -1
     }
     if exprUnion(nd.isObj, fnIx) { return -1 }
-    // A function set answers member by member, at run time.
-    if isFnSetOperandTy(nd.isObj, fnIx) >= 0 { return -1 }
+    // A non-null function set's value is one of its members, never null, and a set whose members
+    // all answer alike answers that; one whose members differ answers member by member, at run time.
+    const fsTy = isFnSetOperandTy(nd.isObj, fnIx)
+    if fsTy >= 0 {
+      if nodeTyIsNullable(nd.isObj) || tyHasNullMember(fsTy) { return -1 }
+      if isTestsNull(isIx) { return 0 }
+      return fnSetAlikeAnswer(fsTy, isVarTyIxOf(isIx))
+    }
     const objTy = nodeTyAt(unwrapParen(nd.isObj), fnIx)
     if isWholeOfOneListUnion(objTy, isVarTyIxOf(isIx)) { return 1 }
 
@@ -517,6 +531,17 @@ function isFnSetOperandTy(x: i32, fnIx: i32): i32 {
   if elabFnSetIsSet(pin) { return pin }
   const t = nodeTyAt(unwrapParen(x), fnIx)
   return if elabFnSetIsSet(t) { t } else { -1 }
+}
+
+// The answer every member of function set type `fsTy` gives a test at `t`: 1 or 0, else -1 where
+// they differ or one does not answer.
+function fnSetAlikeAnswer(fsTy: i32, t: i32): i32 {
+  const as = fnSetIsAnswers(elabFnSetOf(fsTy), t)
+  if as.length == 0 { return -1 }
+  for a in as {
+    if a < 0 || a != as[0] { return -1 }
+  }
+  return as[0]
 }
 
 // The members of tagged set operand `x` an `is` test `isIx` passes where they differ: the ids the
@@ -617,21 +642,11 @@ function numLitOnceReadOk(base: string, texts: string[]): boolean {
   return narrow || base == "i64"
 }
 
-// The base numeric scalar an `is` receiver reps as in this instance — `"i32"`/`"i64"`/
-// `"f64"`, or `""` otherwise. `nodeNumScalarBaseName` reads the checker's bank; an
-// un-annotated parameter has none, so its pin type answers per instance. A nullable
-// receiver is refused, since its name would drop the `null`.
+// The numeric scalar an unboxed `is` receiver is in this instance, the width its member compares
+// are written at (`exprScalarWidth`): `"i32"`, `"i64"`, `"f64"` or `"f32"`, else `""`.
 function isNumRecvBaseName(recvIx: i32, fnIx: i32) {
-  const nb = nodeNumScalarBaseName(recvIx)
-  if nb != "" { return nb }
-  if tyIsPrimNamed(nodeTyIxOf(unwrapParen(recvIx)), "f32") { return "f32" }
-  if nodeTyIsNullable(recvIx) { return "" }
-  const t = monoArgClosedPinTy(recvIx, fnIx)[0]
-  if t < 0 || t >= T.tys.length { return "" }
-  if tyIsPrimNamed(t, "i32") { return "i32" }
-  if tyIsPrimNamed(t, "i64") { return "i64" }
-  if tyIsPrimNamed(t, "f64") { return "f64" }
-  return if tyAt(t) is TyUnion { numLitUnionBaseName(t) } else { "" }
+  const w = exprScalarWidth(recvIx, fnIx)
+  return if w == "i32" || w == "i64" || w == "f64" || w == "f32" { w } else { "" }
 }
 
 // True when the union with member set `s` and type `ty` carries a literal-union arm beside another
@@ -1493,10 +1508,7 @@ export function isRecvStageRep(isIx: i32, fnIx: i32): i32 {
   if !(nd is IsExpr) || unionEqOperandOk(nd.isObj) { return -1 }
   const ity = isVarTyIxOf(isIx)
   // A box tested against integers by value reads it twice (D3689).
-  if (
-    exprUnion(nd.isObj, fnIx)
-    && emFloatIntLitTest(nodeTyAt(unwrapParen(nd.isObj), fnIx), ity)
-  ) {
+  if (exprUnion(nd.isObj, fnIx) && numLitFloatAtTest(isIx, nd.isObj, fnIx)) {
     return 0
   }
   if tyLitMemberTexts(ity).length < 2 && tyNumLitMemberTexts(ity).length < 2 {
@@ -1554,14 +1566,16 @@ export function isArmOf(
   if from <= 1 && nullInstanceIsResult(isIx, fnIx) >= 0 { return "nullInst" }
   if (
     from <= 2
-    && (t == TY_NEVER || elabIsTyIn(isIx, elabKeyAt(fnIx)) == TY_NEVER)
+    && (t == TY_NEVER
+      || instIsTestAt(isIx, elabKeyAt(fnIx)) == TY_NEVER
+      || !box && numLitDeclNever(isIx, nd.isObj, fnIx, t))
   ) {
     return "never"
   }
   if (
     from <= 3
     && box
-    && emFloatIntLitTest(nodeTyAt(unwrapParen(nd.isObj), fnIx), t)
+    && numLitFloatAtTest(isIx, nd.isObj, fnIx)
     && (unionEqOperandOk(nd.isObj) || staged)
   ) {
     return "floatLits"
@@ -3102,20 +3116,70 @@ export function unionUnionEqStagedOf(e: BinExpr, fnIx: i32): boolean {
 // Whether `obj` has a float member and no integer arm and `chk` is a set of integer literals:
 // the test compares by value, the literal converted to the float (`tyFloatIntLitTest`, D3689).
 export function emFloatIntLitTest(obj: i32, chk: i32): boolean {
-  const tx = tyNumLitMemberTexts(chk)
-  if tx.length == 0 || obj < 0 { return false }
-  for t in tx {
-    if numLexIsFloat(t) { return false }
-  }
+  return tyFloatIntLitTest(obj, chk)
+}
+
+// The members of `is` test `isIx`'s operand `objIx` in `fnIx` that compare its integer literal
+// set by value (T3.3, `numLitByValueMembers`), over the operand's type at the test where the
+// template banked it closed (`isObjTyAtClosedOf`), else over its storage: a box's members or the
+// instance type.
+function numLitByValueAtTest(isIx: i32, objIx: i32, fnIx: i32): i32[] {
+  const chk = isVarTyIxOf(isIx)
+  const at = isObjTyAtClosedOf(isIx)
+  if at >= 0 { return numLitByValueMembers(at, chk) }
   const ms: i32[] = []
-  flattenVariantsInto(obj, ms)
-  let float = false
-  for m in ms {
-    if tyIsPrimNamed(m, "i32") || tyIsPrimNamed(m, "i64") { return false }
-    if tyNumLitMemberTexts(m).length > 0 { return false }
-    if tyIsPrimNamed(m, "f64") || tyIsPrimNamed(m, "f32") { float = true }
+  if (
+    exprUnion(objIx, fnIx)
+    && msMemberTysOfSet(msSetOfUnionBox(objIx, fnIx), ms)
+  ) {
+    return numLitByValueAmong(ms, chk)
   }
-  return float
+  return numLitByValueMembers(nodeTyAt(unwrapParen(objIx), fnIx), chk)
+}
+
+// Whether `is` test `isIx` compares its integer literals by value with a float (D3689).
+function numLitFloatAtTest(isIx: i32, objIx: i32, fnIx: i32): boolean {
+  const ms = numLitByValueAtTest(isIx, objIx, fnIx)
+  if ms.length == 0 { return false }
+  return tySame(ms[0], numPrimTyOfKind(4)) || tySame(ms[0], numPrimTyOfKind(5))
+}
+
+// The ABI codes `is` test `isIx` compares number literal `lit` of its set at over a box `objIx`: a
+// float as `f64` (4), an integer at each member holding the set by value (`numLitByValueAtTest`),
+// else at `i32` (0), or `i64` (3) out of its range.
+export function litIsLaksAt(
+  isIx: i32,
+  objIx: i32,
+  lit: string,
+  fnIx: i32,
+): i32[] {
+  if numLexIsFloat(lit) { return [4] }
+  const out: i32[] = []
+  for m in numLitByValueAtTest(isIx, objIx, fnIx) {
+    for k in [0, 3, 4, 5] {
+      // An `i32` arm cannot hold a literal out of its range: the test is false there.
+      const fits = k != 0 || numLexFitsI32(lit)
+      if fits && tySame(m, numPrimTyOfKind(k)) { out.push(k) }
+    }
+  }
+  if out.length == 0 { out.push(if numLexFitsI32(lit) { 0 } else { 3 }) }
+  return out
+}
+
+// Whether operand `objIx`, a number of type `it` in `fnIx`, is never in integer literal set `chk`:
+// an instance keyed by an argument's storage holds it at `it`, which is neither the set's type nor
+// a member its type at the test, banked by the template's check, tests by value (T3.3,
+// `numLitByValueMembers`, `isObjTyAtClosedOf`).
+function numLitDeclNever(isIx: i32, objIx: i32, fnIx: i32, chk: i32): boolean {
+  const o = unwrapParen(objIx)
+  const it = nodeTyAt(o, fnIx)
+  if numLitByValueMembers(it, chk).length == 0 { return false }
+  const decl = isObjTyAtClosedOf(isIx)
+  if decl < 0 || tySame(decl, it) { return false }
+  for m in numLitByValueMembers(decl, chk) {
+    if tySame(m, it) { return false }
+  }
+  return true
 }
 
 // The SPELLING of a scalar value-atom kind — the inverse of `valueAtomKind` over exactly
@@ -3970,9 +4034,9 @@ export type IsPreArm = "storage"
   | "test"
 
 // The type `is` test `isIx` tests in function `fnIx`: an instance's own check of the shared test
-// (`elabIsTyIn`), else the checker's column, which holds whichever check ran last.
+// (`instIsTestAt`), else the checker's column, which holds whichever check ran last.
 export function isTestedTyAt(isIx: i32, fnIx: i32): i32 {
-  const kt = elabIsTyIn(isIx, elabKeyAt(fnIx))
+  const kt = instIsTestAt(isIx, elabKeyAt(fnIx))
   return if kt >= 0 && !tyHasTyVar(kt) { kt } else { isVarTyIxOf(isIx) }
 }
 
@@ -4224,4 +4288,135 @@ export function deepestArmOfRow(row: i32, arms: i32[]): i32 {
     if all { return c }
   }
   return -1
+}
+
+// The members of tested type `t` when each is a record, else none.
+export function testedRecordMembers(t: i32): i32[] {
+  const ms: i32[] = []
+  if t >= 0 { flattenVariantsInto(t, ms) }
+  for m in ms {
+    if m < 0 || !tyIsRecord(m) { return [] }
+  }
+  return ms
+}
+
+// Whether box `recvIx` holds a row of the arm set of a record member of tested type `t`, so a
+// test of `t` with no row of its own is the chain over those rows (is-width).
+export function testedCrossRowsAt(t: i32, recvIx: i32, fnIx: i32): boolean {
+  if !exprUnion(recvIx, fnIx) { return false }
+  for m in testedRecordMembers(t) {
+    const rows: i32[] = []
+    crossTagFitRows(-1, m, recvIx, rows, [], fnIx)
+    if rows.length > 0 { return true }
+  }
+  return false
+}
+
+// Whether variant row `vi`'s field span lies inside the parallel field tables.
+export function variantFieldSpanOk(vi: i32): boolean {
+  if vi < 0 || vi >= uFieldStart.length || vi >= uFieldCount.length {
+    return false
+  }
+  const end = uFieldStart[vi] + uFieldCount[vi]
+  return uFieldStart[vi] >= 0
+    && uFieldCount[vi] >= 0
+    && end <= sFieldNames.length
+}
+
+// Whether `emitFieldLitEq` has a compare for a field stored at flat row `r`.
+export function fieldLitEqOk(r: i32): boolean {
+  if fieldRowIsStr(r, false) || fieldRowIsStr(r, true) { return true }
+  const nk = fieldRowNumKind(r)
+  return nk == 0 || nk == 3 || nk == 4
+}
+
+// Whether `emitVariantDiscrimTest` writes arm `vi`'s discriminant fields without a refusal:
+// its spans laid out, and every needed field holding literals its storage can compare.
+export function variantDiscrimPlanOk(vi: i32): boolean {
+  if vi < 0 || vi >= uFieldCount.length || !variantFieldSpanOk(vi) {
+    return false
+  }
+  let fi = 0
+  while fi < uFieldCount[vi] {
+    if variantDiscrimFieldNeeded(vi, fi) {
+      if variantFieldLitLexes(vi, fi).length == 0 { return false }
+      if !fieldLitEqOk(uFieldStart[vi] + fi) { return false }
+    }
+    fi = fi + 1
+  }
+  return true
+}
+
+// Whether no value of the closed record type `rcv` can be record arm `arm`: `rcv` is out of
+// `arm`'s arm set (`isArmSetFit`), as the checker refuses it.
+export function recNeverFitsArm(arm: i32, rcv: i32): boolean {
+  if arm < 0 || rcv < 0 || tyHasTyVar(rcv) { return false }
+  if !(tyAt(arm) is TyObj) || !(tyAt(rcv) is TyObj) { return false }
+  return isArmSetKind(arm, rcv) == 0
+}
+
+// How `emitIsTestVariantRow` answers `recv is V` at tested row `vi`: lost, a static fold (the
+// receiver unread), a closed record that never fits (evaluated, dropped), no union value, the tag
+// alone, the tag and its discriminant over a re-readable receiver, or the full `chain`.
+export type VariantRowArm = "lost"
+  | "foldTrue"
+  | "foldFalse"
+  | "neverFits"
+  | "notUnion"
+  | "plainTag"
+  | "discrim"
+  | "chain"
+
+export function variantRowArmOf(
+  isIx: i32,
+  nd: IsExpr,
+  fnIx: i32,
+  vi: i32,
+): VariantRowArm {
+  if vi == -1 { return "chain" }
+  if vi < 0 || vi >= uVarTyIx.length { return "lost" }
+  // A row holding several members, or only partly in the pattern's set, answers from the
+  // value's fields after its tag (D5157, is-width).
+  const shared = armRowSharedAtRecv(nd.isObj, vi)
+    || isArmSetKind(isVarTyIxOf(isIx), uVarTyIx[vi]) == 2
+  const rvi = exprVariantIndex(nd.isObj, fnIx)
+  if rvi >= 0 && !shared {
+    // The static fold is only sound where the row is the answer (D1023).
+    // `exprVariantIndex` resolves an object literal by its field-name set, so where two arms
+    // share a shape it names whichever row it matched first — and folding `rvi == vi` would
+    // answer `is` by the row a value happened to be built under, the nominal answer.
+
+    // A non-box receiver still folds, because for it the row really is all there is: a slot
+    // holding the raw variant ref has no tag and no payload to read, so there is no value to
+    // ask. Only a boxed receiver whose shape carries a discriminant falls through to the
+    // runtime chain.
+    const foldOk = !exprUnion(nd.isObj, fnIx)
+      || (!variantHasDiscrimField(rvi)
+      && !variantHasDiscrimField(vi)
+      && !isFitsAcrossTagRows(vi, isVarTyIxOf(isIx), nd.isObj, fnIx))
+    if foldOk { return if rvi == vi { "foldTrue" } else { "foldFalse" } }
+  }
+  if !exprUnion(nd.isObj, fnIx) {
+    // An instance's closed record receiver answers by value fit: a record whose fields can
+    // never fit the tested arm's is not it (D12520).
+    if (
+      recNeverFitsArm(isVarTyIxOf(isIx), nodeTyAt(unwrapParen(nd.isObj), fnIx))
+    ) {
+      return "neverFits"
+    }
+    return "notUnion"
+  }
+  const rows: i32[] = []
+  const kinds: i32[] = []
+  crossTagFitRows(vi, isVarTyIxOf(isIx), nd.isObj, rows, kinds, fnIx)
+  if (
+    shared
+    || rows.length > 0
+    || isFitsAcrossTagRows(vi, isVarTyIxOf(isIx), nd.isObj, fnIx)
+  ) {
+    return "chain"
+  }
+  if !variantNeedsDiscrim(vi) { return "plainTag" }
+  if unionEqOperandOk(nd.isObj) && variantDiscrimPlanOk(vi) { return "discrim" }
+  return "chain"
 }

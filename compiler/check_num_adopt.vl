@@ -931,10 +931,13 @@ export function litTreeHoleNote(tree: i32, hole: i32): boolean {
 // The nodes `litTreeAdopt` types for the literal tree at `ix`, into `out`: a shift's count only
 // where it is a literal, as `litTreeAdopt` types it.
 function litTreeNodesInto(ix: i32, out: i32[]) {
-  out.push(ix)
   const e = nodeAt(ix)
-  if e is Paren { return litTreeNodesInto(e.parInner, out) }
+  if e is Paren {
+    out.push(ix)
+    return litTreeNodesInto(e.parInner, out)
+  }
   if e is IfStmt || e is MatchExpr || e is Block {
+    out.push(ix)
     const spine: i32[] = []
     const leaves: i32[] = []
     valueTailSplit(ix, spine, leaves)
@@ -942,23 +945,36 @@ function litTreeNodesInto(ix: i32, out: i32[]) {
     for sp in spine { out.push(sp) }
     return 0
   }
-  if e is Unary { return litTreeNodesInto(e.unArg, out) }
+  if e is Unary {
+    out.push(ix)
+    return litTreeNodesInto(e.unArg, out)
+  }
   if e is BinExpr {
+    out.push(ix)
     litTreeNodesInto(e.binLeft, out)
     if !binShiftOp(e.binOp) { return litTreeNodesInto(e.binRight, out) }
     if numLitOwnTy(e.binRight) >= 0 {
       for n in numLitChain(e.binRight) { out.push(n) }
     }
+    return 0
   }
+  return litTreeLeafInto(ix, out)
+}
+
+// A tree's other nodes are its literals (`litTreeOps` admits no other), each typed alone.
+function litTreeLeafInto(ix: i32, out: i32[]) {
+  out.push(ix)
   return 0
 }
 
 // Types each node literal operand `root` would adopt at hole `hole` as a derived hole of it
 // (`HD_LITW`), which a pin answers by `numLitWidthAtPin`: the template's column then substitutes
 // to the width each instance takes. Only the program's own check writes; answers whether it did.
-function numLitHoleNote(root: i32, hole: i32, rule: string): boolean {
+function numLitHoleNote(root: i32, hole0: i32, rule: string): boolean {
   // An instance's re-check (`elabCapLive`) records its own width; a speculative check stamps none.
   if !stampsStand() || elabCapLive() || litPinN.length > 0 { return false }
+  // Beside a nullable hole the literal meets the value, as the concrete rules strip `null`.
+  const hole = nonNullTy(hole0)
   if root < 0 || hole < 0 || hole >= T.tys.length || !(tyAt(hole) is TyVar) {
     return false
   }
@@ -983,18 +999,29 @@ function numLitHoleNote(root: i32, hole: i32, rule: string): boolean {
     const pre = nodeTyOf(n)
     if pre < 0 || tyHasTyVar(pre) { return false }
   }
+  // A bare literal at a destination takes the one hole its arrow carries too (`numLitDstHole`).
+  const dh = if rule == "dst" && lix < 0 { numLitDstHole(root, hole) } else { -1 }
   for n in nodes {
-    const h = numLitHoleMintFn(
+    const h = if dh >= 0 { dh } else { numLitHoleMintFn(
       if rule == "op" { 6 } else if rule == "dst" { 7 } else { 11 },
       nodeTyOf(n),
       root,
       hole,
-    )
+    ) }
     if h < 0 { return false }
     nodeTySet(n, h)
   }
   if lix >= 0 { tailParensSync(root) }
   return true
+}
+
+// The width a bare literal `ix` takes at hole destination `dst` (`HD_LITW`, `dst`), minted alike
+// by every pass, stamping or not; -1 where `ix` is no literal or no key binds `dst`.
+export function numLitDstHole(ix: i32, dst: i32): i32 {
+  const own = numLitOwnTy(ix)
+  const d = nonNullTy(dst)
+  if own < 0 || d < 0 || d >= T.tys.length || !(tyAt(d) is TyVar) { return -1 }
+  return numLitHoleMintFn(7, own, ix, d)
 }
 
 // A literal a join widened past its own type (`-1` beside `3000000000`), delivered on its own
