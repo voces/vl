@@ -5,6 +5,7 @@
 // `inst_built_row_state.vl`, which `instBuiltRowInstall` sets before each run.
 
 import { inferCycleShared } from "./check_infer_groups"
+import { listElemUnbound } from "./check_leaf_steps"
 import {
   instAllocSolvedAt,
   instChainAllocEntries,
@@ -14,6 +15,7 @@ import {
 } from "./check_assignable"
 import { callBindAllocsInto } from "./check_bind_rows"
 import {
+  allocEntryName,
   callBuiltRowOf,
   callBuiltRowUnknown,
   elabCallDeclOf,
@@ -34,7 +36,9 @@ import {
 } from "./check_relate_core"
 import {
   T,
+  TyFunc,
   TyObj,
+  TyVar,
   tyAt,
   tyChildrenOf,
   tyHasHole,
@@ -137,19 +141,58 @@ function instKeyAllocs(
   const same: KeyBind = { names: names, tys: tys }
   if names.length == 0 || instFrameOnChain(d, from) { return same }
   for t in tys {
-    if t < 0 || t >= T.tys.length || tyHasTyVar(t) { return same }
+    if t < 0 || t >= T.tys.length || tyOpenOutsideFns(t) { return same }
+  }
+  // A copy no write closed is the key's entry only where its own solve has none.
+  const kN: string[] = []
+  const kT: i32[] = []
+  for nm, j in names {
+    if instKeyTakesAlloc(nm, tys[j]) {
+      kN.push(nm)
+      kT.push(tys[j])
+    }
   }
   const aN: string[] = []
   const aT: i32[] = []
-  if instAllocSolvedAt(d, names, tys, aN, aT) == 0 { return same }
-  const out: KeyBind = { names: names.slice(0), tys: tys.slice(0) }
+  if instAllocSolvedAt(d, kN, kT, aN, aT) == 0 { return same }
+  const out: KeyBind = { names: kN, tys: kT }
   let i = 0
   while i < aN.length {
     out.names.push(aN[i])
     out.tys.push(aT[i])
     i = i + 1
   }
+  for nm, j in names {
+    if !strListHas(out.names, nm) {
+      out.names.push(nm)
+      out.tys.push(tys[j])
+    }
+  }
   return out
+}
+
+// Whether a key takes binding `nm` at `t` ahead of its own solve: any but an allocation entry
+// whose copy no write closed (still open, or closed by the unbound default).
+function instKeyTakesAlloc(nm: string, t: i32): boolean {
+  return !allocEntryName(nm) || !listElemUnbound(t)
+}
+
+// Whether `t` reaches a type variable outside every function type it holds: a function value's
+// open signature names which functions it holds, not an open binding.
+function tyOpenOutsideFns(t: i32): boolean {
+  if !tyHasTyVar(t) { return false }
+  const todo: i32[] = [t]
+  const seen: i32[] = []
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < T.tys.length && !i32ListHas(seen, x) {
+      seen.push(x)
+      const v = tyAt(x)
+      if v is TyVar { return true }
+      if !(v is TyFunc) { tyChildrenOf(x, todo) }
+    }
+  }
+  return false
 }
 
 // Binds on key `k` (of `decl`) each allocation entry of its frame its bindings lack that the re-check
@@ -178,6 +221,7 @@ function instRunEntries(k: i32): i32 {
     const t = ct[i]
     if !strListHas(ekNames[k], cn[i])
       && t >= 0
+      && instKeyTakesAlloc(cn[i], t)
       && elabTyClosed(t)
       && !tyHasHole(t)
       && instRunAnswers(instRunTplOf(own.names, own.tys, cn[i]), t) {

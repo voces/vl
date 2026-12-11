@@ -703,3 +703,122 @@ annotation's descriptor (`fRetKind`, written by `buildFnMap` before the decide: 
 are values elsewhere, 6 lambdas). Re-typing the result of an un-annotated declaration outside these
 is sound but frees 1 class (branch `cov-union-fnrep-held-result`, parked; coordinator ruling,
 2026-12-02). These close when headers read the class's storage, not the legacy descriptor.
+
+## 5. R3 and R4: staging
+
+R3 deletes the decision after the elaboration; R4 deletes the check's storage decision, so the
+type carries no storage. One PR per step. A step's acceptance is its rows, re-graded with
+`check-filed-witnesses.vl --strict`, and no run lost in `regress.vl`. A bug on a path a step
+deletes is that step's acceptance cell, never a fix on the old path (owner direction). **Now**
+marks a step that needs neither INST I3 nor a later R3 or R4 step. Mono runs before the decision
+and reads the late round's tagged set types and the tag channels, so a step that removes a fact
+mono or the late decision reads waits on I3 (§5.1 of the review). Names marked (#12471) exist on
+that PR's branch only.
+
+**R3-1. The check decides sets from composed instances** (#12471). **Now.**
+- Mechanism: `arrow_compose.vl:arrowComposeBuild` (#12471) composes the check's call rows,
+  through relays and calls through sets, into the instances the check closes, keyed by the
+  elaboration's own key routine (`elabKeyBinding`); `check_fn_tag.vl:ftTryComposed` decides a set
+  those facts close; `arrowComposeVerify` fails the build where an instance call disagrees.
+- Deletes: the legacy arrow facts' builder and tables (`check_arrow_facts.vl` keeps only the
+  composed facts the decision reads), the STORE B2a and fact-retry loops, internal codes 10 and 40.
+- Acceptance: D18160 prints `11`; D18752, D18941, D18943.
+
+**R3-2. A lambda's instance reads its encloser's join for a captured `const`.** **Now**, after R3-1.
+- Deletes: the handed no-fact retry in `check_fn_tag.vl`.
+- Acceptance: `d17881_identity_fn_body_capture_unann` runs with the retry gone.
+
+**R3-3. The late decision reads check-time call signatures.** **Now**, after R3-1.
+- Mechanism: the late decision takes a joined set's call signatures from place-sig's check-time
+  classes (`setOf`, whose call moves a result into the call's value) or R3-1's composed calls,
+  not from the syntactic forward record. No return edge is added to the elaboration's own
+  classes (`eplEdgeAt`).
+- Deletes: `inst_join.vl:instValueLands`, `emit_elab.vl:elabLitFwdTargets`,
+  `elabRecLitFwdTargets`, `inst_set_sigs.vl:instSetSigsAtArg`, `instClosureSetSigsCheck`.
+- Acceptance: D19027; `[g, (v) => v]`, a lambda element beside a held closure.
+
+**R3-4. Composed facts cover every late tag.** After R3-1 and INST I3.
+- Mechanism: the composition joins a written container slot (`xs[0] = b`, `xs[i] = b`,
+  `xs.push(b)`) per composed instance, and follows a type parameter seeded through an annotated
+  local (`const b: F = a`) at any lambda depth.
+- Deletes: `fnTagDecide`'s late `viaMint` try.
+- Acceptance: the distilled cells the `viaMint` try carries, among them
+  `late_round_hole_param_list_literal_called_at_two_types`.
+
+**R3-5. Delete the late decision.** After R3-2 to R3-4 and R2d (every hold over a class the late
+decision decides at 0).
+- Mechanism: one elaboration, then one pass that builds every tagged set's arms at its instance
+  calls; an instance call through a set with no arm stays an internal error.
+- Deletes: `fnTagRedecide`, every `ftLate` branch, `ftFrozen`, `fnTagLateRows`, the remaining
+  return codes, `elab_arm_reach.vl:elabRedecide`, `emit_sections.vl:elabPrepare`'s round loop
+  (`ELAB_TAG_ROUNDS`), the tag rows of `scripts/late-demands.vl` and
+  `scripts/late-tags-baseline.txt`.
+- Acceptance: the `distilled/named/late_round_*` cells; D18031, D18033; the refutation pins
+  D17956 to D17963, D17966, D17982, D18018, D18021 and D18924 keep running.
+
+**R3-6. Delete the mint facts.** After R3-5.
+- Mechanism: `mintCallSoleSet`, `mintCallSplitSet` and `mintNestedPerEnclOf` read the
+  elaboration's instance tables (`elabCallInstSets`, `elabNodeSet`, the per-instance split),
+  which stay as its outputs; the D18063 split refusal stays.
+- Deletes: `check_mint.vl`, `emit_elab.vl:elabMintFacts`, `elabMintFactsPass`,
+  `elabMintFwdTarget`, `elabMintHandedIn`, `elabMintHandedNested`, the `mintParamFwdNote` writers
+  (`elabMintSetFwd`, `elabAliasSetFwd`, `elabMintElemFwd`, `elabMintElemAliasFwd`), and every
+  other `elabMint*` producer left without a reader.
+
+**R4-0. A dead arm.** **Now.**
+- Deletes: `ir_build.vl:decidedLetReadTy`'s two `FuncDecl` arms, which read the key `exprTyOf`
+  reads first. Its `LetDecl` arm goes only after an `emitFail` in its place runs the corpus clean.
+
+**R4-1a. A value call's result is its callee's class.** Needs only R2 (PR B's value-call place).
+- Mechanism: a value call types its result by the callee value's class (`fnrepResultTyOf`).
+- Acceptance: D18378 to D18380 run with `held-result` narrowed to lambdas.
+
+**R4-1b. Results read the class, not the tag channel.** After R4-1a and INST I3.
+- Mechanism: every return delivers through one `irConvert` at `irRetRep`; a result holding no
+  function keeps the type chain (`fRecRetTy`, `fnCheckedRetTy`).
+- Deletes: `held-result-maker` and the rest of `held-result*`, the `fnTagRet` channel
+  (`fnTagRetMark`, `fnTagRetIsTagged`'s readers in `emit_mono.vl` and `check_elab_cap.vl`).
+- Acceptance: D18385 to D18388 and D18402 run with their holds gone;
+  `scripts/fnrep-shadow/result-rv-breakers.txt`.
+
+**R4-2. Route classifiers read the decided tables.** Needs only R2 (PR A's one reader, #12657).
+- Mechanism: `wasmEmit.vl:callRefPlainKey`, `eqRouteOf`, `emit_classify.vl:exprIsClosure`,
+  `asgReReadTy` and every `nodeTyIxAtFrame` reader read the decided storage first.
+- Deletes: the `held-reader` hold and `readersAgree`'s frame read.
+- Acceptance: `const g = less; g(a, b)` in a generic makes no indirect call;
+  `tests/vl/fn_set_rep.test.vl` and the `sort` benchmark's fuel hold.
+
+**R4-3a. The loop-value carrier takes the decision.** Needs only R2, after R4-2.
+- Deletes: the `held-loop-value` hold; `emit_rewrite.vl` types the carrier from the decision.
+
+**R4-3b. A frame move takes the decision.** After R4-2 and INST I3 (the instance re-check gone).
+- Deletes: the `held-keyed-plain` hold and the keyed column write.
+
+**R4-4. The instance key carries no storage.** After R3 and INST I3.
+- Mechanism: a function-typed parameter or `let` binds its solved type (fn-param-key); its reads
+  take the decided storage by slot.
+- Deletes: the key's `$fs.<i>` entry (`fn_param_key.vl:elabFsEntries`, `elabCallSetSolved`,
+  `elabValCallSetSolvedIn`), `emit_elab.vl:elabLetSets`, the slot facts (`elabSlotTys`,
+  `elabSlotTyAt`), `elabRepBindingOf`'s storage kinds, `inst_adopt_state.vl:instHeldReps`, and
+  `fnTagSetSplits` with its per-instance split table.
+- Acceptance: D18942, D18944, D19185, D19187.
+
+**R4-5. Storage leaves the type.** After R4-1b to R4-4; one PR per reader family.
+- Mechanism: every `fnTagTyIsTagged` and `fnTagSetIsTagged` reader becomes a read of the class's
+  storage or goes.
+- Deletes: `tyClosedGivenTags`, the tag half of `inst_delivered.vl:instDeliveredAt` and of
+  `emit_elab.vl:elabTplTyAtIn`, `emit_rep.vl:repIdGo`'s `TyFunc` storage key, and the write-back
+  `ir_fnrep.vl:irFnrepRetype` with `fnrepSwitchOn`.
+
+**R4-6. Delete the check's storage decision.** After R4-5.
+- Deletes: `fnTagDecide`'s storage half (`ftCommit`'s storage writes and its response re-typing),
+  `fnTagged` and `fnTagMark`, `ftLeafTys`, and `ftLitLet`'s try.
+- Acceptance: `check_fn_tag.vl` under 1,500 lines; D17904's witness keeps running.
+
+**Not R4: the function list's converting copy.** `check_assignable.vl:fvaListSetCopy` copies a
+list whose element type is a set type, so it goes with R2's element flip (§4, R2c/R2d's `fva*`
+adapters): once both element places are one decided class, the delivery is the identity and a
+call converts per member (member-at-signature). Then `check_relate_core.vl:holeSlotDeliveryJudge`
+goes. Acceptance: D19182 prints `5`, D19183 prints `1.5`, D19184's spellings run; and the same
+copy delivered at its own arrow, to a readonly parameter, into a record field, and seen through
+`push`.
