@@ -121,8 +121,7 @@ gets only for the sources named above; at a closure creation that storage is a c
 class every call through which the walk recorded takes conversion entries like a decided Closure
 class. The classes held because their storage is a fact of the type (`held-shared-set`: a Direct
 or Tag class's set is marked tagged, and every node typed with that set, places or not, would read
-it so; `held-keyed-plain`) keep the hold itself until FNREP R4, which moves storage out of the
-type.
+it so) keep the hold itself until FNREP R4, which moves storage out of the type.
 
 Left until FNREP R4, which deletes them with the last hold: the check still writes the adapter for
 every delivery, since it runs before the decision; `compiler/check_core_state.vl:fvaAdaptedFrom`
