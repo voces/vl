@@ -1,5 +1,4 @@
 import { holeArgOwnTy } from "./check_hole_pins"
-import { acOpenWhyOf } from "./check_arrow_facts"
 import { ikMemberBinding } from "./check_member_binding"
 import { callBindNamesAt, callBindNote, callBindRowOf, callBindTysAt } from "./check_bind_rows"
 import { nodePos } from "./fmt_util"
@@ -227,7 +226,6 @@ import {
   arrowComposedFnOf,
   arrowComposedInScope,
   arrowComposedMapSlot,
-  arrowComposedOpenSets,
   arrowComposedParamSets,
   arrowComposedHandersOf,
   arrowComposedHandsOf,
@@ -469,17 +467,6 @@ export function fnTagDecide(rootIx: i32) {
   ftNestedJoinsFollow()
   ftLeafTys = Map()
   ftShapeBuilt = false
-  ftProbe = false
-  ftProbeChk = false
-  if P.nodes.length < 20000 {
-    let i9 = 0
-    while i9 < P.nodes.length {
-      const n9 = nodeAt(i9)
-      if n9 is FuncDecl && n9.fnName == "PROBE_ON" { ftProbe = true }
-      if n9 is FuncDecl && n9.fnName == "PROBE_CHK" { ftProbeChk = true }
-      i9 = i9 + 1
-    }
-  }
   const calls = fnTagCalls()
   const mint = mintFactRows()
   const sbTry = if ftLate { [] } else { setBindTrySets(P.nodes.length) }
@@ -521,27 +508,6 @@ export function fnTagDecide(rootIx: i32) {
     }
     // A call an instance the check closes makes through a set calls that set too, tried in the
     // order of each set's first member, not the order of composition.
-    if !ftLate && pass == 0 && ftProbe {
-      const all9: i32[] = fnTagSetIds().slice(0, fnTagSetIds().length)
-      for s8 in arrowComposedSets() { if !i32ListHas(all9, s8) { all9.push(s8) } }
-      for s8 in arrowComposedOpenSets() { if !i32ListHas(all9, s8) { all9.push(s8) } }
-      for s9 in all9 {
-        let msg = "PROBE set " + i32ToStr(s9) + " n=" + i32ToStr(fnTagMembers(s9).length)
-        if i32ListHas(arrowComposedSets(), s9) { msg = msg + " composed" }
-        if arrowComposedPerCaller(s9) { msg = msg + " percaller" }
-        if arrowComposedMultiSig(s9) { msg = msg + " multisig" }
-        if arrowComposedMapSlot(s9) { msg = msg + " mapslot" }
-        if arrowComposedSetOpen(s9) { msg = msg + " OPEN" + acOpenWhyOf(s9) }
-        if ftMembersClosed(s9) { msg = msg + " membersclosed" }
-        if ftDeliveryMisfits(s9) { msg = msg + " misfit" }
-        if i32ListHas(seen, s9) { msg = msg + " seen" }
-        for m9 in fnTagMembers(s9) {
-          const mn9 = nodeAt(m9)
-          msg = msg + " " + (if mn9 is FuncDecl { mn9.fnName } else { "?" }) + "@" + i32ToStr(m9)
-        }
-        if ftProbeChk { tErr(msg, rootIx) }
-      }
-    }
     if !ftLate {
       const viaInst: i32[] = []
       for s in arrowComposedSets() {
@@ -948,29 +914,14 @@ function ftSeedHeldWith(s: i32, d: i32): i32 {
   return -1
 }
 
-let ftProbe = false
-let ftProbeChk = false
-export function fnTagProbeOn(): boolean { return ftProbe }
-let ftNoAt: i32[] = []
-function ftNo(l: i32): boolean {
-  ftNoAt.push(l)
-  return false
-}
-
 // `ftTryWith` reading the composed facts; a set it tags is held to them (`arrowComposeVerify`).
 function ftTryComposedWith(rootIx: i32, s: i32, calls: i32[]) {
   if fnTagSetIsTagged(s) { return 0 }
   ftUseArrow = true
   ftUseCompose = true
-  ftNoAt = []
   ftTryWith(rootIx, s, calls, arrowComposedFacts())
   ftUseCompose = false
   ftUseArrow = false
-  if ftProbeChk {
-    let m9 = "PROBE composed try " + i32ToStr(s) + (if fnTagSetIsTagged(s) { " TAGGED" } else { " refused" })
-    for l9 in ftNoAt { m9 = m9 + " L" + i32ToStr(l9) }
-    tErr(m9, rootIx)
-  }
   if fnTagSetIsTagged(s) {
     for x in ftP.s { ftComposeDecided.push(x) }
   }
@@ -1953,11 +1904,11 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
   const ds = fnTagMembers(s)
   // A set tried for a holder called at two signatures holds ids only where no value of it is
   // delivered at a closed function type; a set the check tagged has its value arms from the check.
-  if ftMultiSig(s) && ftValueSiteOfSet(s) { return ftNo(1917) }
+  if ftMultiSig(s) && ftValueSiteOfSet(s) { return false }
   // A member the elaboration closed at its delivery is built as a closure, so no id stands for it.
   if ftLate {
     for d in ds {
-      if mintLamClosed(d) { return ftNo(1921) }
+      if mintLamClosed(d) { return false }
     }
   }
   const leaves: i32[] = []
@@ -1969,8 +1920,8 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
   ftHeldCur = []
   // Before the elaboration, a set some call reaches at open argument types, or at results that
   // differ by caller, has no fact to build that call's arms from.
-  if ftUseCompose && arrowComposedSetOpen(s) { return ftNo(1933) }
-  if !ftScan(rootIx, s, ds, leaves, ids) { return ftNo(1934) }
+  if ftUseCompose && arrowComposedSetOpen(s) { return false }
+  if !ftScan(rootIx, s, ds, leaves, ids) { return false }
   // A function a member's tail returns into `s` returns each member it names as `s`'s id, though
   // nothing calls it (D15457).
   for rf in ftRetJoinFns[s] ?? [] {
@@ -2100,18 +2051,17 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
       && (ftWithinInstancedFn(d) || ftUseCompose)
     const own0 = if t < 0 && inJoin { fnTagSetOfTy(nodeTyOf(d)) } else { -1 }
     const own = if own0 < 0 && t < 0 && inJoin && ftUseCompose { ftSeedHeldWith(s, d) } else { own0 }
-    if t < 0 && ftProbeChk { tErr("PROBE noleaf d=" + i32ToStr(d) + " own=" + i32ToStr(own) + " ty=" + tyToStr(nodeTyOf(d)), d) }
     if own >= 0
       && own != s
       && fnTagMembersWithin(own, s)
       && !i32ListHas(ftSubNeed, own) {
       ftSubNeed.push(own)
     }
-    if t < 0 && ftSubNeed.length == 0 { return ftNo(2069) }
+    if t < 0 && ftSubNeed.length == 0 { return false }
     leafTy.push(t)
   }
   for d in ds {
-    if !ftMemberSeenAtArms(d, s, calls, mint) { return ftNo(2073) }
+    if !ftMemberSeenAtArms(d, s, calls, mint) { return false }
   }
   // A set a composed call through `s` hands as a hole function's argument binds the members'
   // instances at its ids: it is decided with `s`.
@@ -2141,7 +2091,7 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
   // handed through it is built at one row whichever member runs.
   for c in calls {
     if fnTagCallSetOf(c) == s && !ftArgsAdmit(c, s, once, ftWideSeen) {
-      return ftNo(2082)
+      return false
     }
   }
   for r in mint {
@@ -2153,16 +2103,16 @@ function ftPlan(rootIx: i32, s: i32, calls: i32[], mint: i32[]): boolean {
       if !ftPlainArgsIn(ftFactCallOf(r), ftArgsOnce(ds, true), false, s) {
         ftComposeRefusal(s)
       }
-      return ftNo(2094)
+      return false
     }
   }
   // A call whose callee the facts do not reach is the facts missing, not refusing.
   for r in mint {
-    if ftFactSetOf(r) == s && !ftMintComplete(r, s) { return ftNo(2099) }
+    if ftFactSetOf(r) == s && !ftMintComplete(r, s) { return false }
   }
   // After the elaboration, a set the check left a closure is tagged only where every instance
   // of a function calling through it binds it there.
-  if ftLate && mintSetPartial(s) { return ftNo(2103) }
+  if ftLate && mintSetPartial(s) { return false }
   ftP.s.push(s)
   ftP.leaves.push(leaves)
   ftP.ids.push(ids)
@@ -3061,7 +3011,7 @@ function ftScan(
             || cn.callFn != x
             && (ftArgDstTy(cn, x) != nodeTyIxOf(x) || !ftValueSigned(x)))
         ) {
-          return ftNo(2989)
+          return false
         }
       }
       // A member leaf of another set's join is an id only when that set is tagged too, since
@@ -3069,7 +3019,7 @@ function ftScan(
       // (D15036).
       const ot = if ftIsS(x, s) { ftOtherTail(x, p, g, fn, s, ds) } else { -1 }
       if ot >= 0 && !fnTagSetIsTagged(ot) && !i32ListHas(ftAssume, ot) {
-        if !fnTagMembersWithin(s, ot) { return ftNo(2997) }
+        if !fnTagMembersWithin(s, ot) { return false }
         if !i32ListHas(ftSubNeed, ot) { ftSubNeed.push(ot) }
       }
       // A function nothing names never returns, so a member it returns is no leaf (D15070).
@@ -3081,12 +3031,12 @@ function ftScan(
       const rp = if p >= 0 { nodeAt(p) } else { null }
       const slot = if isJoin { nodeTyIxOf(x) } else if rp is RetStmt && rp.retArg == x && fn >= 0 { rcwInferredRetTy(fn) } else { -1 }
       if !ftIsS(x, s) && ftTyIsSetOrNul(slot, s) {
-        if isJoin && !ok { return ftNo(3009) }
-        if !ftDeliverInto(x, s, ds, leaves, ids) { return ftNo(3010) }
+        if isJoin && !ok { return false }
+        if !ftDeliverInto(x, s, ds, leaves, ids) { return false }
       }
       if ftIsS(x, s) && ot < 0 && !deadRet && !ftNamedAtClosed(x, p, g, s) {
-        if !ok || !ftNodeOk(x, p, s, ds, leaves, ids) { return ftNo(3013) }
-        if !ftCtxOk(x, p, g, fn, s) { return ftNo(3014) }
+        if !ok || !ftNodeOk(x, p, s, ds, leaves, ids) { return false }
+        if !ftCtxOk(x, p, g, fn, s) { return false }
         const pn = nodeAt(p)
         // A written binding is read as a callee, a binding, a join's value, a delivery to a
         // closed function type, which the adapter built there reads once (a function it is
@@ -3095,16 +3045,16 @@ function ftScan(
         if xn is Ident && fnLetIsWide(nodeTyIxOf(x)) {
           const esc = i32ListHas(ftEscapes, fnTagEtaOrig(x))
             || fnTagEtaOrig(x) != x
-          if esc && !ftWideEscOk(s) { return ftNo(3023) }
+          if esc && !ftWideEscOk(s) { return false }
           if pn is Call && pn.callFn != x && !esc && !fnLetOpenHandAt(x) {
-            return ftNo(3025)
+            return false
           }
           ftWideSeen = true
         }
         // A binding of the set written: what the write stores is an id of it.
         if pn is BinExpr && ftIsStore(pn) && pn.binLeft == x {
           const wv = ftWrittenNamedSource(pn.binRight, nodeTyIxOf(x))
-          if !ftJoinAt(wv, nodeTyIxOf(x), s, ds, leaves, ids) { return ftNo(3032) }
+          if !ftJoinAt(wv, nodeTyIxOf(x), s, ds, leaves, ids) { return false }
         }
       }
       // A record literal written whole into a binding the field widener widened, or a field or
@@ -3144,14 +3094,14 @@ function ftScan(
           const wx = parenPeelIx(wl)
           // A record binding read elsewhere too keeps its own row, which a write of it here
           // cannot re-type: the set stays a closure where that record's differs (D16919).
-          if ftRecSourceKeepsRow(wx, nodeTyIxOf(x)) { return ftNo(3072) }
+          if ftRecSourceKeepsRow(wx, nodeTyIxOf(x)) { return false }
           if (
             (recAsgFnWidenedTy(wx) >= 0
               || ftStoredAt(wx, s)
               || i32ListHas(soleLits, wx))
             && !ftRecWriteJoins(wx, nodeTyIxOf(x), s, ds, leaves, ids)
           ) {
-            return ftNo(3079)
+            return false
           }
           if ftStoredAt(wx, s) || i32ListHas(soleLits, wx) {
             ftP.storeLits.push(wx)
@@ -3176,7 +3126,7 @@ function ftScan(
       if st >= 0 {
         const sn = nodeAt(p)
         if sn is BinExpr && !ftJoinAt(sn.binRight, st, s, ds, leaves, ids) {
-          return ftNo(3104)
+          return false
         }
       }
       // A `??` whose left side is the holder takes its default at the join's type, as a write
@@ -3188,7 +3138,7 @@ function ftScan(
         && parenPeelIx(cp.binLeft) == x
         && !ftRecWriteJoins(cp.binRight, nodeTyIxOf(p), s, ds, leaves, ids)
       ) {
-        return ftNo(3116)
+        return false
       }
       // A value join of maps of the set holds each tail's map; a tail of a smaller set within it
       // is decided with it, as a list literal's element is (D15393).
@@ -3215,7 +3165,7 @@ function ftScan(
         && !ftHolderCoerced(x, s)
         && !ftHoldCtxOk(x, p, g, fn, s)
       ) {
-        return ftNo(3143)
+        return false
       }
       // A value a slot method writes into the holder is an id of the set, as a store's is.
       for v in ftSlotWrites(x, p, g, s) {
@@ -3231,26 +3181,26 @@ function ftScan(
           && xt is TyMap
           && !ftMapEntryLitJoins(v, recTy, s, ds, leaves, ids)
         ) {
-          return ftNo(3159)
+          return false
         }
         if (
           rec
           && !(xt is TyMap)
           && !ftRecWriteJoins(v, recTy, s, ds, leaves, ids)
         ) {
-          return ftNo(3166)
+          return false
         }
         if hk == 7 && xt is TyArray {
-          if !ftMapElemOk(v, s) { return ftNo(3169) }
+          if !ftMapElemOk(v, s) { return false }
         } else if hk == 4 && xt is TyArray {
           // A list written into a list of lists is an inner literal of the set, or of a smaller
           // set re-typed to the element, as the literal's own elements are (D16805).
-          if !ftListElemOk(v, tyElemOf(xt), s, ds, leaves, ids) { return ftNo(3173) }
+          if !ftListElemOk(v, tyElemOf(xt), s, ds, leaves, ids) { return false }
         } else if (
           !rec
           && !ftJoinAt(v, ftSlotTyOf(nodeTyIxOf(x), s), s, ds, leaves, ids)
         ) {
-          return ftNo(3178)
+          return false
         }
       }
       const n = nodeAt(x)
@@ -3259,7 +3209,7 @@ function ftScan(
         && !ftHolderCoerced(x, s)
         && !ftLitJoin(x, n, s, ds, leaves, ids)
       ) {
-        return ftNo(3187)
+        return false
       }
       if n is FuncDecl {
         fn = x
@@ -3982,11 +3932,9 @@ function ftNodeOk(
         || !i32ListHas(ds, x)
         || !ftLambdaIdOk(x)
       ) {
-        if ftProbeChk { tErr("PROBE lam " + i32ToStr(x) + " lateOk=" + (if lateOk { "1" } else { "0" }) + " plain=" + (if ftUseArrow && ftLamPlainAt(x, p) { "1" } else { "0" }) + " beside=" + (if ftDeclaredBeside(ds) { "1" } else { "0" }) + " written=" + (if ftWrittenAt(x, p) { "1" } else { "0" }) + " inDs=" + (if i32ListHas(ds, x) { "1" } else { "0" }) + " idOk=" + (if ftLambdaIdOk(x) { "1" } else { "0" }), x) }
         return false
       }
       if !ftInstLamIdOk(x, p) {
-        if ftProbeChk { tErr("PROBE lam instLamIdOk fails", x) }
         return false
       }
       if !i32ListHas(leaves, x) {
