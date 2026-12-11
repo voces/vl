@@ -63,9 +63,9 @@ lowered:
    unification joins places, not values.
    A generic instance's parameters and result read the decided storage by its slot and the
    parameter's position, and every other node its re-type writes by the node's source, not
-   through a node's type, and a value call's dispatch is keyed by the call's source node. So an
-   instance built again from another copy of its template reads the same decision as the build the
-   walk saw. A creation's id leaf is read by a different walk, along clones rather than by root
+   through a node's type, and a value call's dispatch is keyed by the call's source node. Every
+   unit is built again from the copy the walk saw, so the tables keyed by slot and by source answer
+   every node the rebuild reads. A creation's id leaf is read by a different walk, along clones rather than by root
    source: the node, then each source it copies (`nodeSrcOf`, a mono clone's lambda template),
    stopping at the first creation the decision walked. A declared function read where its class is
    decided at a tag is that id (`compiler/wasmEmit.vl:fnTagLeafEmitted`, through
@@ -178,9 +178,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/check_elab_cap.vl:fnTagLeafId`: the member id a creation is built as, read at the
     node, else at the first source it copies (`nodeSrcOf`, or the lambda template a mono clone was
     made from, one `monoLamTplStep` at a time), stopping at a creation the decision walked
-    (`compiler/fnrep_state.vl:fnrepWalked`). The rebuild re-mints instances and their clones after
-    the decision, so the creation the builder reads is often a copy of the one the walk saw; the
-    stop keeps a copy from reading another instance's leaf, since the leaf table has no unit, and
+    (`compiler/fnrep_state.vl:fnrepWalked`). A lambda clone the builder reads is often a copy of
+    the creation the walk saw; the stop keeps a copy from reading another instance's leaf, since the leaf table has no unit, and
     two instances sharing a creation node are held (`held-shared-node`).
   - `compiler/wasmEmit.vl:tagDispatchArms` and `compiler/emit_bundle.vl:bundleFieldOfCall`: Tag
     dispatch and Bundle component choice at a call.
@@ -237,8 +236,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 - `scripts/fnrep-flip-check.sh` runs every `@run` case with the decision on and off and fails on
   any difference outside `scripts/fnrep-shadow/flip-allow.txt`.
 - `compiler/emit_sections.vl:prebuildAgain`: a generic instance its prebuild built from its header
-  is built from it again, or the build fails as an internal compiler error; its clone is never the
-  copy the walk saw.
+  is built from that header again, or the build fails as an internal compiler error where its frame
+  or its build declines after the decision; its clone is never the copy the walk saw.
 - `compiler/ir_fnrep.vl:readersCheck`: every node of a re-typed class must read the class's
   storage through `scopeTyAt`, and in an unkeyed frame in its column too, or the build fails as an
   internal compiler error.
@@ -402,7 +401,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   mint them again; removed by FNREP R2.
 - A class with a generic instance's parameter not of one function type (a record-typed or bundle
   parameter), a result of no function type, or a value
-  place with no node there, is held (`held-keyed`): the instance builds from mono's clone, and the
+  place with no node there, is held (`held-keyed`): an instance whose header declines builds from mono's clone, and the
   tables serve only its function-typed parameters, its function-typed result, and the
   nodes its re-type writes. Removed by FNREP R2 (the parameter step). Two classes that re-type one
   node, by (unit, source) in a keyed unit and by node id elsewhere, are both held
@@ -435,7 +434,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A class with a re-typed node not of one function type (a nullable binding, a loop value that can
   run out) is held (`held-shape`): `elabFnSetTyMint` re-types only a function type. Removed when
   the re-type maps through a union's function arm.
-- A unit the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
+- A unit not built from its header that the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.
 - Two value calls of one unit copied from one source share a dispatch key; their classes are held
