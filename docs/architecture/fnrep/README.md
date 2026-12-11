@@ -462,12 +462,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   it is: the IR cannot build an unfixed generic member's read before the decision, so FNREP's
   walk never sees that class. Removed by FNREP R4-5, when the builder reads such a member as an id
   the decision decides.
-- A maker returning a lambda keeps its twin at the result it is read at
-  (`compiler/emit_mono.vl:monoMakerTwin`, behind the check's maker row). Removed by FNREP R3-3b,
-  with `held-result-maker`.
-- A maker's call delivered at a closed result still banks a wide row per result
-  (`compiler/check_assignable.vl`'s maker-call and relay loops, `elabMakerRowNote`), so the call is
-  built at a twin of the maker even where the maker returns declared functions only. Unscheduled.
+- A maker that does not return only declared functions named directly (one returning a lambda,
+  an alias, a relay or a call) keeps its twin at each closed result it is read or called at
+  (`compiler/emit_mono.vl:monoMakerTwin`, behind the check's maker row,
+  `compiler/check_elab_cap.vl:elabMakerRowNote`). FNREP R3-3b removes it for a lambda; the
+  rest have no step yet.
 - The table's thunks are collected before any thunk body is built, so a converting thunk's
   members are taken from `compiler/ir_build.vl:thunkConvertedMembers`, which `buildThunk` decides
   from, not from the marks its lowering makes (`thunkMembersTaken`). A conversion thunk
