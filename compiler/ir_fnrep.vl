@@ -40,6 +40,7 @@ import {
   fnrepResultTyOf,
   fnrepResultsClear,
   fnrepWalkedNote,
+  lvValueOf,
 } from "./fnrep_state"
 import {
   IR_STUB_UNIT,
@@ -261,6 +262,7 @@ import {
   TSK_CLO_BUNDLE,
   cloSigKeys,
   emitRootIx,
+  fnParent,
   fnStmts,
   fnStmtsPosOf,
   fnValUsed,
@@ -388,9 +390,9 @@ let axTy: i32[] = [-1, -1]
 // By name, the source declarations carrying it, built at the first `srcKey`.
 let nameDecls: {[string]: i32} = Map()
 let namesBuilt = false
-// Each `Ident` under `root`, by the declaration it reads, keyed by `keyNN("r", root, decl)`.
-let readsByDecl: {[i64]: i32[]} = Map()
-let readsWalked: {[i32]: boolean} = Map()
+// Each read of a declaration, by that declaration: node, unit pairs (`readsIndexAll`).
+let readsByDecl: {[i32]: i32[]} = Map()
+let readsBuilt = false
 // The classes of places (`place_class.vl`); a class root's container slots are `e` an element,
 // `m` a map value, `f:<name>` a field.
 let PC: PlaceClasses = pcNew()
@@ -607,7 +609,7 @@ export function irFnrepReset() {
   nameDecls = Map()
   namesBuilt = false
   readsByDecl = Map()
-  readsWalked = Map()
+  readsBuilt = false
   instOrigBuilt = false
   cloneSlots = Map()
   dcCallee = []
@@ -3341,7 +3343,6 @@ export let decHeldForeignCall = 0
 export let decHeldForeignRoots: i32[] = []
 export let decHeldNeverCall = 0
 export let decHeldGenericAlias = 0
-export let decHeldLoopValue = 0
 export let decHeldMapResult = 0
 export let decHeldIdentity = 0
 export let decHeldHigher = 0
@@ -3391,7 +3392,7 @@ export function irFnrepRetype(): i32 {
   flipStarts = Map()
   flipStartsAll = false
   readsByDecl = Map()
-  readsWalked = Map()
+  readsBuilt = false
   decHeldShape = 0
   decHeldKeyed = 0
   decHeldKeyedPlain = 0
@@ -3405,7 +3406,6 @@ export function irFnrepRetype(): i32 {
   decHeldForeignRoots = []
   decHeldNeverCall = 0
   decHeldGenericAlias = 0
-  decHeldLoopValue = 0
   decHeldMapResult = 0
   decHeldIdentity = 0
   decHeldHigher = 0
@@ -3707,29 +3707,6 @@ export function irFnrepRetype(): i32 {
     if genericAlias {
       decHeldGenericAlias = decHeldGenericAlias + 1
       decWhy[r] = "held-generic-alias"
-      continue
-    }
-    // A loop or labelled block's value reaches its binding through a carrier, or an own-value `if`,
-    // the loop-value rewrite typed at today's storage; a class one of whose values leaves such a
-    // loop keeps it.
-    let loopValue = false
-    for c3 in crOf[r] ?? [] {
-      if (
-        c3 >= 0
-        && c3 < crNode.length
-        && lvExitLoops.has(unwrapParen(crNode[c3]))
-      ) {
-        loopValue = true
-      }
-    }
-    let i5 = 0
-    while i5 < nodes.length {
-      if lvExitLoops.has(nodes[i5]) { loopValue = true }
-      i5 = i5 + 2
-    }
-    if loopValue {
-      decHeldLoopValue = decHeldLoopValue + 1
-      decWhy[r] = "held-loop-value"
       continue
     }
     // Each arm returns a map at its own unit's row, where today's closure call joins them at the
@@ -4157,7 +4134,7 @@ export function irFnrepRetype(): i32 {
     readRepMemoAdvance()
   }
   readsByDecl = Map()
-  readsWalked = Map()
+  readsBuilt = false
   lostGuard()
   return decRetyped
 }
@@ -4837,60 +4814,126 @@ function retypeNodes(ps: i32[]): i32[] {
     if n < 0 { return [] }
     const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
     const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
-    const mine: i32[] = [n]
-    const nd = nodeAt(n)
-    if nd is Param || nd is LetDecl {
-      const ann = if nd is Param { nd.parType } else if nd is LetDecl { nd.letType } else { -1 }
-      if ann >= 0 { mine.push(ann) }
-      // A start body's locals are read under the program's root, re-typed in the column.
-      readsOf(if fx >= 0 { fx } else { emitRootIx }, n, mine)
-    }
-    for x in mine {
-      const k = keyNN("n", x, fx)
-      if !(seen[k] ?? false) {
-        seen[k] = true
-        out.push(x)
-        out.push(fx)
+    // Node, unit pairs (-1 the start body), each written at its unit's frame: a binding's read
+    // takes the unit it sits in, and a loop value's nodes (each node the loop-value rewrite typed
+    // at it, and each binding among them with its reads) the unit of the node that reached them.
+    const mine: i32[] = [n, if fx >= 0 { u } else { -1 }]
+    let j = 0
+    while j < mine.length {
+      const m = mine[j]
+      const mu = mine[j + 1]
+      j = j + 2
+      const k = keyNN("n", m, mu)
+      if seen[k] ?? false { continue }
+      seen[k] = true
+      out.push(m)
+      out.push(if mu >= 0 { fnStmts[mu] } else { -1 })
+      const nd = nodeAt(m)
+      if nd is Param || nd is LetDecl {
+        const ann = if nd is Param { nd.parType } else if nd is LetDecl { nd.letType } else { -1 }
+        if ann >= 0 {
+          mine.push(ann)
+          mine.push(mu)
+        }
+        readsOf(mu, m, mine)
       }
+      lvValueJoin(lvValueOf[m] ?? -1, mu, mine)
+      const mk = lvExitLoops[m] ?? -1
+      lvValueJoin(if mk <= -2 { -2 - mk } else { mk }, mu, mine)
     }
   }
   return out
 }
 
-// Pushes onto `out` each `Ident` under `root` that reads declaration `d`, in the walk's order. Each
-// root is walked once a re-type (`readsIndex`), since a class's places share their roots.
-function readsOf(root: i32, d: i32, out: i32[]) {
-  if !readsWalked.has(root) { readsIndex(root) }
-  for x in readsByDecl[keyNN("r", root, d)] ?? [] {
-    if !i32ListHas(out, x) { out.push(x) }
+// Pushes onto `out`, as node, unit pairs, the nodes carrying loop `lv`'s value (`lvValueOf`) and
+// the values its exits hand out (`lvExitLoops`), each at unit `mu`.
+function lvValueJoin(lv: i32, mu: i32, out: i32[]) {
+  if lv < 0 { return 0 }
+  for x in lvValueOf.keys() {
+    if (lvValueOf[x] ?? -1) == lv {
+      out.push(x)
+      out.push(mu)
+    }
+  }
+  for v in lvExitLoops.keys() {
+    const mk = lvExitLoops[v] ?? -1
+    if mk == lv || mk == -2 - lv {
+      out.push(v)
+      out.push(mu)
+    }
   }
   return 0
 }
 
-function readsNote(root: i32, d: i32, x: i32) {
-  const k = keyNN("r", root, d)
-  const xs = readsByDecl[k] ?? []
-  xs.push(x)
-  readsByDecl[k] = xs
+// Pushes onto `out`, as node, unit pairs, each read of declaration `d` in unit `u0` (-1 the start
+// body) or in a unit nested in it (`fnParent`), with the unit it sits in. Every unit is
+// indexed once a re-type (`readsIndexAll`), since a class's places share their units.
+function readsOf(u0: i32, d: i32, out: i32[]) {
+  if !readsBuilt { readsIndexAll() }
+  const xs = readsByDecl[d] ?? []
+  let i = 0
+  while i < xs.length {
+    const u = xs[i + 1]
+    if readsUnder(u, u0) {
+      out.push(xs[i])
+      out.push(u)
+    }
+    i = i + 2
+  }
   return 0
 }
 
-function readsIndex(root: i32) {
-  readsWalked[root] = true
+// Whether unit `u` is unit `u0` or nested in it by `fnParent`; every unit is under -1.
+function readsUnder(u: i32, u0: i32): boolean {
+  if u0 < 0 { return true }
+  let v = u
+  let steps = 0
+  while v >= 0 && steps <= fnParent.length {
+    if v == u0 { return true }
+    v = if v < fnParent.length { fnParent[v] } else { -1 }
+    steps = steps + 1
+  }
+  return false
+}
+
+function readsNote(u: i32, d: i32, x: i32) {
+  const xs = readsByDecl[d] ?? []
+  xs.push(x)
+  xs.push(u)
+  readsByDecl[d] = xs
+  return 0
+}
+
+// Indexes the reads each unit's own code holds, by declaration: the start body's under the
+// program's root (-1), and each unit's under its root, short of each function it declares, which is
+// a unit of its own.
+function readsIndexAll() {
+  readsBuilt = true
+  readsIndex(-1, emitRootIx)
+  let u = 0
+  while u < fnStmts.length {
+    readsIndex(u, fnStmts[u])
+    u = u + 1
+  }
+  return 0
+}
+
+function readsIndex(u: i32, root: i32) {
   const seen: {[i32]: boolean} = Map()
   const stack: i32[] = [root]
   while stack.length > 0 {
     const x = stack.pop() ?? -1
     if x < 0 || x >= P.nodes.length { continue }
+    if x != root && nodeAt(x) is FuncDecl { continue }
     if nodeAt(x) is Ident && !seen.has(x) {
       seen[x] = true
-      readsNote(root, identDeclOf(x), x)
+      readsNote(u, identDeclOf(x), x)
     }
     // An assignment's value is its target's: it, and the parentheses around it, read the target.
     const at = fnrepAssignTargetOf(x)
     if at >= 0 && !seen.has(x) {
       seen[x] = true
-      readsNote(root, identDeclOf(at), x)
+      readsNote(u, identDeclOf(at), x)
     }
     for k in nodeChildren(x) { stack.push(k) }
   }
