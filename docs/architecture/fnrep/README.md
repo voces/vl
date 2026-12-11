@@ -248,10 +248,6 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/wasmEmit.vl:emitFnCloDispatch`, `emitTagSetAt`'s fallback to the check's call sets,
   `emitTagParamHolds`, `compiler/emit_classify.vl`'s direct `nodeTyIxOf` reads) read the decision
   in an unkeyed frame only through the column write. Removed by FNREP R4-5 with the column write.
-- A loop or labelled block's value is handed out through a carrier, or an own-value `if`, that the
-  loop-value rewrite typed at today's storage (`compiler/emit_rewrite.vl`); a class one of whose
-  values leaves one is held (`held-loop-value`). Removed when the rewrite types the carrier from
-  the decision (FNREP R4-3a).
 - A unit the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.

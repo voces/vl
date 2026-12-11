@@ -266,6 +266,8 @@ import {
   fnrepMintedNote,
   fnrepSwitchOn,
   lvExitLoops,
+  lvValueNodes,
+  lvValueOf,
   mAllocType,
   monoGen,
   monoInstFe,
@@ -3212,7 +3214,6 @@ export let decHeldForeignCall = 0
 export let decHeldForeignRoots: i32[] = []
 export let decHeldNeverCall = 0
 export let decHeldGenericAlias = 0
-export let decHeldLoopValue = 0
 export let decHeldMapResult = 0
 export let decHeldIdentity = 0
 export let decHeldHigher = 0
@@ -3276,7 +3277,6 @@ export function irFnrepRetype(): i32 {
   decHeldForeignRoots = []
   decHeldNeverCall = 0
   decHeldGenericAlias = 0
-  decHeldLoopValue = 0
   decHeldMapResult = 0
   decHeldIdentity = 0
   decHeldHigher = 0
@@ -3578,29 +3578,6 @@ export function irFnrepRetype(): i32 {
     if genericAlias {
       decHeldGenericAlias = decHeldGenericAlias + 1
       decWhy[r] = "held-generic-alias"
-      continue
-    }
-    // A loop or labelled block's value reaches its binding through a carrier, or an own-value `if`,
-    // the loop-value rewrite typed at today's storage; a class one of whose values leaves such a
-    // loop keeps it.
-    let loopValue = false
-    for c3 in crOf[r] ?? [] {
-      if (
-        c3 >= 0
-        && c3 < crNode.length
-        && lvExitLoops.has(unwrapParen(crNode[c3]))
-      ) {
-        loopValue = true
-      }
-    }
-    let i5 = 0
-    while i5 < nodes.length {
-      if lvExitLoops.has(nodes[i5]) { loopValue = true }
-      i5 = i5 + 2
-    }
-    if loopValue {
-      decHeldLoopValue = decHeldLoopValue + 1
-      decWhy[r] = "held-loop-value"
       continue
     }
     // Each arm returns a map at its own unit's row, where today's closure call joins them at the
@@ -4636,12 +4613,22 @@ function retypeNodes(ps: i32[]): i32[] {
     const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
     const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
     const mine: i32[] = [n]
-    const nd = nodeAt(n)
-    if nd is Param || nd is LetDecl {
-      const ann = if nd is Param { nd.parType } else if nd is LetDecl { nd.letType } else { -1 }
-      if ann >= 0 { mine.push(ann) }
-      // A start body's locals are read under the program's root, re-typed in the column.
-      readsOf(if fx >= 0 { fx } else { emitRootIx }, n, mine)
+    // A loop value's nodes are its class's: each node the loop-value rewrite typed at it, and
+    // each binding among them with its reads.
+    let j = 0
+    while j < mine.length {
+      const m = mine[j]
+      j = j + 1
+      const nd = nodeAt(m)
+      if nd is Param || nd is LetDecl {
+        const ann = if nd is Param { nd.parType } else if nd is LetDecl { nd.letType } else { -1 }
+        if ann >= 0 && !i32ListHas(mine, ann) { mine.push(ann) }
+        // A start body's locals are read under the program's root, re-typed in the column.
+        readsOf(if fx >= 0 { fx } else { emitRootIx }, m, mine)
+      }
+      lvValueJoin(lvValueOf[m] ?? -1, mine)
+      const mk = lvExitLoops[m] ?? -1
+      lvValueJoin(if mk <= -2 { -2 - mk } else { mk }, mine)
     }
     for x in mine {
       const k = keyNN("n", x, fx)
@@ -4653,6 +4640,20 @@ function retypeNodes(ps: i32[]): i32[] {
     }
   }
   return out
+}
+
+// Pushes onto `out` the nodes carrying loop `lv`'s value (`lvValueNodes`) and the values its exits
+// hand out (`lvExitLoops`), each once.
+function lvValueJoin(lv: i32, out: i32[]) {
+  if lv < 0 { return 0 }
+  for x in lvValueNodes[lv] ?? [] {
+    if !i32ListHas(out, x) { out.push(x) }
+  }
+  for v in lvExitLoops.keys() {
+    const mk = lvExitLoops[v] ?? -1
+    if (mk == lv || mk == -2 - lv) && !i32ListHas(out, v) { out.push(v) }
+  }
+  return 0
 }
 
 // Pushes onto `out` each `Ident` under `root` that reads declaration `d`, in the walk's order. Each
