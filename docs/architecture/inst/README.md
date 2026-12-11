@@ -407,9 +407,11 @@ diagnostics, reported under the gate its re-check's are.
     of the allocation settles at the write its own minting call noted, where every such write agrees
     (`compiler/check_narrow_flow.vl:calleeWritePinCopy`), for a copy minted in a frame no key solves
     (a function with no instance per binding); a key's copies are its solve's, and a root call's
-    keep the root path (gap below). A lambda's allocations are its encloser's frame entries
-    (`instFrameCollect`): its constraints are the encloser's, replayed under the encloser's call
-    bindings, so each call of the encloser copies them. A call's bindings name its own copies: a generic function
+    keep the root path (gap below). A nested function (lambda or named) joins its encloser's frame
+    (`instFrameCollect`) unless it has bindings of its own (`ikOwnBindings`): its constraints are
+    the encloser's, replayed under the encloser's call bindings, so each call of the encloser copies
+    its allocations. One key binds each entry: a keyed nested function's allocations are its own
+    key's and the encloser's frame does not hold them; the encloser's hold the rest. A call's bindings name its own copies: a generic function
     handed to a hole parameter the body calls directly, instantiated there at an allocation
     (`instGenFnHolePins`), is read at the call's copy as soon as it is pinned, through any call
     that composes it (`$al.<call>.<node>`, a template one entry alone copies), before the call
@@ -854,8 +856,9 @@ instance's (legacy below); its open work list is
   `flushUnfixedReads`, `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed
   when the end asks each call's copy, the root asking its call's copy like any keyless frame once
   the late tag rows that settle exposes are fixed, and a root call's argument is read at its key.
-- A lambda's allocations are its encloser's frame entries, so a lambda called twice in one call
-  of its encloser shares one copy;
+- A nested function's allocations are its encloser's frame entries, so one called twice in one
+  call of its encloser shares one copy, and a hole-free one (`() => []` pushed at two types) and a
+  keyed one forwarded a hole (`(h) => h([])`) are D19261;
   `judgeFnArgHoleCalls`'s instance copies and the operator and index call sites' `callBindNote`
   read the binding unrebound; and `holeBindOpenInsts` merges instances by `tySame` apart from
   `holeBindPush`'s rule. Removed when every hole binding is minted under the call's copies.
