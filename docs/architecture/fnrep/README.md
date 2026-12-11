@@ -249,7 +249,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   later one keeps its tag. Removed by FNREP R3-5.
 - The late decision's forwards of a parameter handed on inside a container come from the composed
   instances' joins (`compiler/arrow_compose.vl:acArgFwds`, through literal slots, `if`, `match` and
-  `??` values, and a binding's class), so only an instance the check closes has them; the
+  `??` values, and a binding's class), so only an instance the check closes has them. The
+  elaboration notes one only at a read whose direct parent is a list or record literal
+  (`compiler/emit_elab.vl:elabMintHandedIn`), so a read reaching the literal through an `if` or a
+  `const` element alias falls to the partial mark, until R3-3b. The
   elaboration's other `mintParamFwdNote` writers (a whole hand, `elabAliasSetFwd`, `elabMintSetFwd`,
   `elabMintElemFwd`) co-produce the same table and are removed by FNREP R3-6. A set the decision
   still leaves a closure, whose place class delivers it at two signatures, refuses in
