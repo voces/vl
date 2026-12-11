@@ -96,7 +96,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     The nodes it writes for a place are its node, its binding's annotation and reads, and each node
     the loop-value rewrite made to carry a loop's value (the value `if`, its arms, the carrier and
     its reads), which `compiler/emit_rewrite.vl:loopValueRewrite` records in
-    `compiler/fnrep_state.vl:lvValueOf` and `compiler/ir_fnrep.vl:retypeNodes` reads.
+    `compiler/fnrep_state.vl:lvValueOf` and `compiler/ir_fnrep.vl:retypeNodes` reads. A loop's
+    value nodes sit in the loop's unit, so they take the unit of the node that reached them.
   - Legacy co-producers of the id leaf, removed by FNREP R4-5 with `fnTagged`:
     `compiler/check_elab_cap.vl:fnTagMarkSwap` writes each creation the walk saw that names its
     member, at the walked node: its member's id in a Tag class, none in a Closure class, so the
