@@ -405,7 +405,9 @@ diagnostics, reported under the gate its re-check's are.
     at a call's replay it records the closed demand as the row's callee write (`calleeWriteNote`),
     which settles the row at that map, as a list's write settles it at its element; each call copy
     of the allocation settles at the write its own minting call noted, where every such write agrees
-    (`compiler/check_narrow_flow.vl:calleeWritePinCopy`), whatever holds the copy.
+    (`compiler/check_narrow_flow.vl:calleeWritePinCopy`), for a copy minted in a frame no key solves
+    (a function with no instance per binding); a key's copies are its solve's, and a root call's
+    keep the root path (gap below).
     The row asks no fit of its own, and is re-recorded only while its destination stays a hole's
     slot, because a delivery's reverse pin closes the demand at that delivery's map. At every pin, a delivery
     (`holeMapDemandMet`) or a key's allocation solve, a hole receiver's map type is its demanded
@@ -831,10 +833,12 @@ instance's (legacy below); its open work list is
 - The program's end pushes an allocation's default onto every copy no call's write settles
   (`defaultOpenHoles`), and a list template's first callee write onto the template itself
   (`calleeWritePin`), rather than asking whether each call solved it; a copy asks its minting
-  call's write (`calleeWritePinCopy`); a root call's open binding is read at
+  call's write (`calleeWritePinCopy`), except a root call's copy read in place with no binding,
+  which its call's write does not settle; a root call's open binding is read at
   `elabHoleContainerClosed`'s default; and
   `flushUnfixedReads`, `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed
-  when the end asks each call's copy and a root call's argument is read at its key.
+  when the end asks each call's copy, the root asking its call's copy like any keyless frame once
+  the late tag rows that settle exposes are fixed, and a root call's argument is read at its key.
 - `substLeavesOpen` tests "holds a named allocation" and "reaches an empty hole" over the whole
   member, so a member holding a closed allocation and an unnamed foreign hole is written. Removed
   by one walk asking whether the member reaches an open slot of a named allocation.
