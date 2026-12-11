@@ -209,6 +209,11 @@ export function arrowComposeStateReset() {
   acArgSets = Map()
   acMemo = Map()
   acDecl = []
+  acEnc = []
+  acNested = Map()
+  acEd = []
+  acEv = []
+  acNv = Map()
   acNames = []
   acTys = []
   acWork = []
@@ -222,6 +227,8 @@ export function arrowComposeStateReset() {
 // Builds the composed instances and their facts from the call rows the last check left.
 export function arrowComposeBuild(rootIx: i32): i32 {
   acDecl = []
+  acEnc = []
+  acNested = Map()
   acNames = []
   acTys = []
   acMemo = Map()
@@ -255,6 +262,7 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   acRoot = rootIx
   acModBuild(rootIx)
   acWork.push(acDecl.length)
+  acEnc.push(0 - 1)
   acDecl.push(0 - 1)
   acNames.push([])
   acTys.push([])
@@ -310,6 +318,13 @@ function acRunWork(w0: i32): i32 {
     for r1 in acRowsIn[d] ?? [] { acRowCompose(r1, acNames[q], acTys[q]) }
     acInstFacts(q)
     acDone[q] = true
+    // A nested instance's join reads its encloser's, so it runs again after it.
+    for n in acNested[q] ?? [] {
+      if acDone[n] ?? false {
+        acDone[n] = false
+        acWork.push(n)
+      }
+    }
     w = w + 1
   }
   return w
@@ -453,7 +468,8 @@ function acAdd(d: i32, rn: string[], out: i32[]) {
   for t in ct {
     if acTyDeeper(t, AC_DEPTH) { return 0 - 1 }
   }
-  let k = i32ToStr(d)
+  const enc = acEncFor(d)
+  let k = i32ToStr(d) + "@" + i32ToStr(enc)
   let o = 0
   while o < cn.length && o < ct.length {
     k = k + "|" + cn[o] + "=" + i32ToStr(ct[o])
@@ -463,6 +479,12 @@ function acAdd(d: i32, rn: string[], out: i32[]) {
   if had >= 0 { return had }
   acMemo[k] = acDecl.length
   acWork.push(acDecl.length)
+  acEnc.push(enc)
+  if enc >= 0 {
+    const ks = acNested[enc] ?? []
+    ks.push(acDecl.length)
+    acNested[enc] = ks
+  }
   acDecl.push(d)
   acNames.push(cn)
   acTys.push(ct)
@@ -495,8 +517,8 @@ function acInstFacts(q: i32) {
     if hn is Call && identFnDeclOf(parenPeelIx(hn.callFn)) < 0 {
       const ct = acSubst(
         nodeTyIxOf(fnTagEtaValue(parenPeelIx(hn.callFn))),
-        acNames[q],
-        acTys[q],
+        acCurNames,
+        acCurTys,
       )
       let st = acStorageSet(
         parenPeelIx(hn.callFn),
@@ -548,7 +570,7 @@ function acInstFacts(q: i32) {
           const ax = parenPeelIx(a)
           const at = acHeldTyOf(
             ax,
-            acSubst(nodeTyIxOf(ax), acNames[q], acTys[q]),
+            acSubst(nodeTyIxOf(ax), acCurNames, acCurTys),
           )
           const hs1: i32[] = []
           arrowSetsHeld(at, hs1, [])
@@ -559,7 +581,7 @@ function acInstFacts(q: i32) {
       if st >= 0 {
         const args: i32[] = []
         for a in hn.callArgs {
-          args.push(acSubst(nodeTyIxOf(parenPeelIx(a)), acNames[q], acTys[q]))
+          args.push(acSubst(nodeTyIxOf(parenPeelIx(a)), acCurNames, acCurTys))
         }
         let closed = true
         let runs = true
@@ -715,7 +737,7 @@ function acLamRsAt(s: i32, args: i32[], q: i32): i32[] {
   const ft = mkFuncTy(args, TY_VOID)
   const rs: i32[] = []
   for m in fnTagMembers(s) {
-    const r0 = memberRetQuiet(m, ft, acNames[q], acTys[q], true)
+    const r0 = memberRetQuiet(m, ft, acCurNames, acCurTys, true)
     const r = if r0 == HOLE_RET_VOID { TY_VOID } else { r0 }
     if r < 0 || !arrowKeyClosed(r, []) { return [] }
     rs.push(r)
@@ -798,7 +820,51 @@ function acHeldBuild(q: i32) {
   if d < 0 { return 0 }
   const f = nodeAt(d)
   if !(f is FuncDecl) || f.fnBody < 0 { return 0 }
+  // A nested function's instance starts from its encloser instance's join, which holds every
+  // write under the encloser's body, its own included; its binding extends the encloser's.
+  const e = if q < acEnc.length { acEnc[q] } else { 0 - 1 }
+  if e >= 0 && e != q {
+    const q0 = acCurQ
+    acCurQ = e
+    acHeldBuild(e)
+    acCurQ = q0
+    const ns = acCurNames.slice(0, acCurNames.length)
+    const ts = acCurTys.slice(0, acCurTys.length)
+    for n in acNames[q] { ns.push(n) }
+    for t in acTys[q] { ts.push(t) }
+    return acHeldSeed(d, f.fnParams, ns, ts)
+  }
   return acHeldJoin(d, f.fnBody, f.fnParams, acNames[q], acTys[q])
+}
+
+// Per instance, the instance of its nested declaration's encloser it was composed under; -1 for a
+// module function, or a nested one whose encloser's instance is not known.
+let acEnc: i32[] = []
+// Per instance, the nested instances composed under it.
+let acNested: {[i32]: i32[]} = Map()
+
+// The encloser instance a nested declaration `d` is composed under: the instance in hand or one
+// enclosing it, where it is `d`'s encloser's, else that encloser's one instance; -1 otherwise.
+function acEncFor(d: i32): i32 {
+  const e = cwEnclosingFnOf(d)
+  if e < 0 { return 0 - 1 }
+  let q = acCurQ
+  let guard = 0
+  while q >= 0 && q < acDecl.length && guard < 64 {
+    if acDecl[q] == e { return q }
+    q = if q < acEnc.length { acEnc[q] } else { 0 - 1 }
+    guard = guard + 1
+  }
+  let one = 0 - 1
+  let i = 0
+  while i < acDecl.length {
+    if acDecl[i] == e {
+      if one >= 0 { return 0 - 1 }
+      one = i
+    }
+    i = i + 1
+  }
+  return one
 }
 
 // The module scope's join, which every instance's starts from: each global holds every value
@@ -879,12 +945,10 @@ function acFlagCopy(m: {[i32]: boolean}): {[i32]: boolean} {
 // joins its two ends first; function values then flow along the write edges to a fixpoint.
 function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
   acSeedsWider = Map()
-  acCurNames = names
-  acCurTys = tys
-  const f = if d >= 0 { nodeAt(d) } else { null }
-  // Each edge: the place written, and the value written there.
-  const ed: i32[] = []
-  const ev: i32[] = []
+  acEd = []
+  acEv = []
+  const ed = acEd
+  const ev = acEv
   acLoseAt = []
   if d < 0 {
     acModEdges(body, ed, ev)
@@ -900,6 +964,39 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
   acUpBuild()
   // A container value with no class leaves the place it is moved into, and its slots, lost.
   for lp in acLoseAt { acLost[pcFind(acPc, lp)] = true }
+  // Per written root, how many values are written to it.
+  acNv = Map()
+  for p0 in ed {
+    const r0 = pcFind(acPc, p0)
+    acNv[r0] = (acNv[r0] ?? 0) + 1
+    acJoined[r0] = true
+  }
+  // A `let` a closure writes is a cell every frame reads after the write, which no instance's join
+  // follows: it is lost.
+  for p1 in ed {
+    const b1 = acPlaceBind(p1)
+    if b1 >= 0 && nodeAt(b1) is LetDecl && cwLetWrittenInClosure(b1) {
+      acLost[pcFind(acPc, p1)] = true
+    }
+  }
+  return acHeldSeed(d, ps, names, tys)
+}
+
+// The edges of the join in hand (each place written, and the value written there), and per
+// written root how many values are written to it.
+let acEd: i32[] = []
+let acEv: i32[] = []
+let acNv: {[i32]: i32} = Map()
+
+// Seeds declaration `d`'s parameters `ps`, bound by `names`/`tys`, into the join in hand over its
+// edges, and joins what each place holds to a fixpoint.
+function acHeldSeed(d: i32, ps: i32[], names: string[], tys: i32[]) {
+  acCurNames = names
+  acCurTys = tys
+  const f = if d >= 0 { nodeAt(d) } else { null }
+  const ed = acEd
+  const ev = acEv
+  const nv = acNv
   // Each parameter holds its type under the binding: a hole's entry, or its declared type with
   // the type parameters substituted, at every slot depth. The join grows its lists in place, so
   // each is a copy of the set's members, never the interned list itself.
@@ -922,21 +1019,6 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
     }
     own[ps[j]] = (acHeld[pcFind(acPc, pp)] ?? []).slice(0)
     j = j + 1
-  }
-  // Per written root, how many values are written to it.
-  const nv: {[i32]: i32} = Map()
-  for p0 in ed {
-    const r0 = pcFind(acPc, p0)
-    nv[r0] = (nv[r0] ?? 0) + 1
-    acJoined[r0] = true
-  }
-  // A `let` a closure writes is a cell every frame reads after the write, which no instance's join
-  // follows: it is lost.
-  for p1 in ed {
-    const b1 = acPlaceBind(p1)
-    if b1 >= 0 && nodeAt(b1) is LetDecl && cwLetWrittenInClosure(b1) {
-      acLost[pcFind(acPc, p1)] = true
-    }
   }
   // To a fixpoint: members and lost roots only grow, so it ends.
   let grew = true
@@ -1751,6 +1833,11 @@ function acHeldTyOf(x: i32, t: i32): i32 {
       }
     }
     elem = true
+  } else if n is Ident && acAt(identDeclOf(x)) is FuncDecl {
+    // A named function read as a value is that function alone.
+    const fd = identDeclOf(x)
+    const fn = nodeAt(fd)
+    if fn is FuncDecl && fn.fnName != "" { ms = [fd] }
   } else {
     const p = acPlaceOf(x)
     if p >= 0 {
