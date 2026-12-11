@@ -126,14 +126,15 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     holds a function and the decision does not serve it yet. A record field's, a list element's
     and a map value's; the builder reads the last two through `elemPlaceRepAt` and `mapValRepAt`.
   - Legacy co-producer, read here: `compiler/check_fn_tag.vl:fnTagDecide`, through `ftTryComposed`,
-    writes the tag the composed facts decide (removed by FNREP R3-5 and R4-6): the check's tag decision of a
-    set the composed facts name and leave closed, whose members are not all closed functions, and
-    that has two members or more, or one member and either of two producer facts: called through a
-    field or element of a hole parameter, which each caller's binding decides (`arrowComposedPerCaller`;
-    a parameter whose type names a type parameter joins it once a call through a field of an
-    `is`-narrowed width parameter has a dispatch over the field's decided storage, which
-    `compiler/ir_build.vl:nonBuiltinMethodRhs` lacks), or called at two
-    signatures through a parameter (`arrowComposedMultiPar`).
+    writes the tag the composed facts decide (removed by FNREP R3-5 and R4-6): the check's tag
+    decision of a set the composed facts name and leave closed, whose members are not all closed
+    functions, and that is called through a field or element of a hole parameter, which each
+    caller's binding decides (`arrowComposedPerCaller`; a parameter whose type names a type
+    parameter joins it once a call through a field of an `is`-narrowed width parameter has a
+    dispatch over the field's decided storage, which `compiler/ir_build.vl:nonBuiltinMethodRhs`
+    lacks), or that its instances call at two signatures (`arrowComposedTwoSigs`) with two members
+    or more, through a parameter (`arrowComposedMultiPar`) or through a `for` variable over such a
+    place (`arrowComposedPerCallerLoop`). A set every call reaches at one signature is a closure.
 
 ## Entry points
 
@@ -222,8 +223,22 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   not held to the composed facts; the decision after the elaboration still builds its arms; removed
   by FNREP R3-5.
 - The check-time key routine shares `elabCanon` with the elaboration and writes tables `elabRun`
-  resets before it reads them (`elabSetRepSeen`, `ekDecl`, `elabStoredDefaultKeys`); removed by
-  FNREP R4-4, when the instance key carries no storage.
+  resets before it reads them (`elabSetRepSeen`, `ekDecl`, `elabStoredDefaultKeys`,
+  `elabSetMintSets`: `arrowComposeVerify` keys again after `elabSetRepKeysCheck` has read the
+  last); removed by FNREP R4-4, when the instance key carries no storage.
+- The composed reader finds a caller-decided place by walking the callee's syntax through `const`
+  aliases, fields, elements and `for` variables (`compiler/arrow_compose.vl:acKeyedRoot`), and
+  takes a `for` variable's at two signatures only; a `let` alias, an alias of the parameter, and a
+  `for` over a method's result name none. Removed by the producer-fix PR that follows R3-1, which
+  reads the callee's place class.
+- The check builds no composed fact's arm for a hole function member
+  (`compiler/check_fn_tag.vl:ftFactArmsAtCheck`): the decision after the elaboration builds it, so
+  such a set's tag and arms have two producers. Removed by the producer-fix PR that follows R3-1,
+  which keys a hole function member's instance at each call's binding.
+- A set a delivery owes a misfit refusal is left to the decision after the elaboration
+  (`compiler/check_fn_tag.vl:ftDeliveryMisfits`), so that refusal, not the adapter's, stands.
+  Removed by the producer-fix PR that follows R3-1, which raises the refusal at its producer
+  before either decider runs.
 - Legacy: the decision is written back through the tag channels so the tag query agrees
   (`compiler/ir_fnrep.vl:irFnrepRetype`, switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4-5.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4-5.
