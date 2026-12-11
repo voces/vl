@@ -45,7 +45,7 @@ of its holes.
    hole): a list or record literal delivered there has its parts delivered at that hole, so each
    pin builds them at the join's own answer. A hole argument (a receiver included, a union of holes
    through its view) at a generic's structured parameter binds that parameter's variables to the
-   hole's parts (`HD_ELEM`, `HD_FLD`, through `null`; `compiler/check_relate_core.vl:bindGenWalk`),
+   hole's parts (`HD_ELEM`, `HD_FLD`, through `null` at the hole's non-null face, `HD_GNOT`; `compiler/check_relate_core.vl:bindGenWalk`),
    so an argument at such a variable is delivered at the hole's part, as each pin of the hole gives
    it. Every reader reaches a derived hole's root by one walk over the kinds it crosses
    (`compiler/check_hole_pins.vl:hdRootThrough`). A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
@@ -253,7 +253,9 @@ still answer part of a hole's type.
   list literal at the first argument after a hole receiver's `self`, read at the receiver's
   element (a nullable `self` builds an invalid module), a free call's hole argument that
   `argHoleKeyed` does not key (another declaration's hole, a union of holes), which takes no
-  hole arm and is rebound by a later argument, a lambda's parameter hole beside a later number, which the later argument binds (a lambda no
+  hole arm and is rebound by a later argument, a literal aggregate's part that is a generic
+  call (`two(xs, [id(0.1)])`), which each pin asks at the call's own type where the annotated
+  call binds the call from its destination, a lambda's parameter hole beside a later number, which the later argument binds (a lambda no
   instance keys has no pin to answer the binding; removed by INST I3 with the lambda's key), a
   later argument of a type other than a number beside a body
   hole, which still rebinds the variable to its own type (the open-binding rule), a value join
