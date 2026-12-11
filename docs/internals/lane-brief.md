@@ -6,11 +6,12 @@ and your brief's step; nothing else up front. The coordinator's side is
 
 ## Lane life
 
-- A lane is one cloud session that owns one #11060 step or one PR family. It ends when its step's
-  box is ticked or after 3 to 4 merged PRs (a mechanical lane, such as a port, 6 to 8): post a
-  handoff comment on #11060 (what landed, what is open, the next PR), send `DONE` to the
-  coordinator, and stop while its context is small. Why: lanes that ran long degraded and stalled
-  mid-item; a fresh lane from a good handoff is cheaper (coordinator ruling, 2026-12-07).
+- A lane is one cloud session that owns one #11060 step or one PR family. It keeps taking the
+  next PR in its step or family until its context nears about 800k tokens (of a 1M window), then
+  posts a handoff comment on #11060 (what landed, what is open, the next PR), sends `DONE` to the
+  coordinator, and stops. A merged PR or a parked attempt is not a reason to stop. Why: a fresh
+  lane re-reads the same code before its first PR, and lanes handing off at 250k to 640k spent
+  that ramp again for every step (coordinator ruling, 2026-12-11).
 - Never end a turn while work remains. When blocked on a tool, a permission or the coordinator,
   call `send_later` to wake in about 10 minutes and proceed on the option cheapest to reverse
   (coordinator ruling, 2026-12-07).
