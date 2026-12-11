@@ -157,7 +157,7 @@ import {
 } from "./check_types"
 import { anyParamMentionsTyParam } from "./check_fn_lit_sites"
 import { valueTailLeaves } from "./check_num_adopt"
-import { numLexIsFloat } from "./emit_bignum"
+import { numLitDstTy } from "./check_num_lits"
 import { paramHoleName } from "./check_tp_join"
 import { decDigitsOf } from "./strutil"
 import {
@@ -369,6 +369,7 @@ import {
   elabHoleRowN,
   elabHoleRowT,
   elabKeyAtDefault,
+  elabLitBankHook,
   elabMakerBlock,
   elabNestOpen,
   elabPinCallClear,
@@ -449,13 +450,13 @@ import {
   tyHoldsUnwrittenRow,
 } from "./check_leaf_steps"
 import {
-  HD_LITW,
   HD_RET,
   hdBase,
   hdKind,
   hdRowOf,
   holeArgOwnTy,
   holePinHeldSet,
+  tyHoldsLitWidth,
 } from "./check_hole_pins"
 import { elabUnkeyedLitDefaults } from "./hole_lit_defaults"
 import { a20RetWalk } from "./check_nj_gate"
@@ -608,7 +609,6 @@ import {
   isNumericPrimTy,
   nonNulTyOf,
   nonNullTy,
-  primNameOf,
   tyHasTyVar,
   tyHoldsHole,
   tyMapValOf,
@@ -4694,6 +4694,7 @@ function elabOneAt(k: i32) {
     instNestDeclareHook(k, decl)
   }
   const savedKey = elabCapKey
+  elabLitBankHook = elabLitWidthBank
   elabCapKeySet(k)
   const savedEntries = elabCapEntryParamsSwap(entryParams)
   elabCapBegin(quietDepth + 1)
@@ -4754,7 +4755,7 @@ function elabOneAt(k: i32) {
     if ix >= elabGenTy.length { continue }
     const ps = elabNodeTys[ix] ?? []
     ps.push(k)
-    const lw = elabLitTplWidth(ix, k)
+    const lw = elabLitWidthBank(ix, k)
     ps.push(if lw >= 0 { lw } else { elabCapValueTy(ix, elabCapTy[ix] ?? -1) })
     elabNodeTys[ix] = ps
     elabRowNote(elabTyRowCol, ix)
@@ -12712,57 +12713,16 @@ function elabParamRowRoot(x: i32, fn: FuncDecl, depth: i32): i32 {
   return -1
 }
 
-// The width number literal `ix` is built at in instance `k`: its template width (`HD_LITW`)
-// substituted at `k`, where that closes to a number type of the literal's kind and the value
-// holding it there (`elabLitHolderAgrees`) is recorded at it too; else -1.
-function elabLitTplWidth(ix: i32, k: i32): i32 {
-  const n = nodeAt(ix)
-  if !(n is NumLit) { return -1 }
-  const g = nodeTyIxOf(ix)
-  const r = hdRowOf(g)
-  if r < 0 || hdKind[r] != HD_LITW { return -1 }
-  const s = elabSubstClosed(g, k)
-  if s < 0 || !isNumericPrimTy(s) { return -1 }
-  // A float literal keeps a float type: its kind is its spelling's (T2.5).
-  const pn = primNameOf(s)
-  if numLexIsFloat(n.numText) && pn != "f32" && pn != "f64" { return -1 }
-  return if elabLitHolderAgrees(ix, s) { s } else { -1 }
-}
-
-// Whether the value literal `ix` is a part of, past parentheses and a sign, is recorded holding it
-// at `s`: a list literal's element, a record literal's field, a join's tail. A literal no such
-// value holds agrees.
-function elabLitHolderAgrees(ix: i32, s: i32): boolean {
-  let at = ix
-  let p = elabLitParentOf(at)
-  while p >= 0 && (nodeAt(p) is Paren || nodeAt(p) is Unary) {
-    at = p
-    p = elabLitParentOf(at)
-  }
-  if p < 0 { return true }
-  const pn = nodeAt(p)
-  if pn is FieldInit {
-    const o = elabLitParentOf(p)
-    const ot = if o >= 0 { elabCapTy[o] ?? -1 } else { -1 }
-    if ot < 0 { return false }
-    const ot2 = tyAt(ot)
-    const ft = if ot2 is TyObj { objFieldType(ot2, pn.fiName) } else { -1 }
-    return ft >= 0 && tySame(ft, s)
-  }
-  if pn is ArrayLit {
-    const lt = elabCapTy[p] ?? -1
-    const la = if lt >= 0 { tyAt(lt) } else { null }
-    return la is TyArray && tySame(tyElemOf(la), s)
-  }
-  if pn is IfStmt || pn is MatchExpr || pn is Block {
-    const jt = elabCapTy[p] ?? -1
-    return jt < 0 || tySame(jt, s)
-  }
-  return true
-}
-
-function elabLitParentOf(ix: i32): i32 {
-  return if ix >= 0 && ix < cwIxParent.length { cwIxParent[ix] } else { -1 }
+// Node `ix`'s record at instance `k` where its template holds a literal's width (`HD_LITW`):
+// the template's term at the key (`elabTplTyAtIn`), the type the build reads there, where it
+// closes and a literal's value fits it; else -1, and the re-check's record stands.
+function elabLitWidthBank(ix: i32, k: i32): i32 {
+  const gen = elabTplTyOf(ix)
+  if gen < 0 || !tyHoldsLitWidth(gen) { return -1 }
+  const t = elabTplTyAtIn(ix, k)
+  if t < 0 || !elabTyClosed(t) || tyHasTyVar(t) { return -1 }
+  if nodeAt(ix) is NumLit && numLitDstTy(ix, t) < 0 { return -1 }
+  return t
 }
 
 // Call `ix`'s type in the instance the walk just checked, `t` as captured: a call whose value is a
