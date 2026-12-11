@@ -109,10 +109,11 @@ define an instance.
   instance's answer, as one holding a type variable is not (`tplTyAnswers`): it is read at the key.
 - **An instance's calls are keyed by their own check at the key.** A call's row at key `k` is
   the call check's at `k`, with every read of a binding on `k`'s chain answered at its declaring
-  frame's key (`elabTplTyAtIn`) without being walked, except a `let` the frame's own statements
-  declare: its statement's check binds it at the key by the checker's `let` typing, and later units
-  read that binding with its writes' narrowing, so which function a function-valued `let` holds is
-  the check's, not the key-only read's (`instFrameReadOv`). No unit's row reads the body re-check
+  frame's key (`elabTplTyAtIn`) without being walked, except a binding the frame's units declare
+  (a `let`, a loop variable, a closed nested function's parameter; not the declaration's own
+  parameters): its unit's check binds it at the key, a `let` by the checker's `let` typing, and later
+  units read that binding with its writes' narrowing, so which function a function-valued binding
+  holds is the check's, not the key-only read's (`instFrameReadOv`). No unit's row reads the body re-check
   (`compiler/inst_frame_keys.vl:instFrameCheck`). The units partition the
   body: each statement, in order, through the body walk's own statement steps
   (`compiler/check_assignable.vl:bodyStmtsWalk`), so an operator's dispatch (`[]`, `[]=`) is keyed
@@ -306,7 +307,7 @@ diagnostics, reported under the gate its re-check's are.
     parameter binds that parameter to the list's slot variable, which each key answers.
   - `compiler/inst_frame_keys.vl:instFrameCheck`: the one writer of an instance's call rows
     (`elabCallIx`, `elabCbD`): its body's calls checked at the key, reads answered by key except
-    a `let` its units declare, which their check binds.
+    a binding its units declare, which their check binds.
   - `compiler/check_assignable.vl:instTplClosedCopy`: a call's pinned copy at a re-check's key, read
     from `instAllocBound`'s copy by substitution.
   - `compiler/check_assignable.vl:instKeyEntryTy`: an entry's type at a re-check, the key's
@@ -900,8 +901,7 @@ instance's (legacy below); its open work list is
 - An own `let`'s set at the key has two answers: the units' `let` check for the frame's own reads,
   and `compiler/emit_elab.vl:elabLetSets`, banked from the re-check's record, for `elabTplTyAtIn`'s
   other readers (a nested frame, the emitter). Removed when the frame's record is the units' (INST
-  BANK, final step); the entry itself goes with FNREP R4. A loop variable and a closed nested
-  function's parameter, which the units also declare, stay key-only reads.
+  BANK, final step); the entry itself goes with FNREP R4.
 - Liveness at a key (`instLiveBank`) has these gaps:
   - A `match` arm's pattern and a `while` condition bank no liveness, so their arms are never dead
     at a key. Removed when the IR builder reads the arm choice per test and key (shape-walk).
