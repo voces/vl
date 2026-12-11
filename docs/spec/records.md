@@ -698,18 +698,14 @@ tag(s)
 print(s.length) // prints 1
 ```
 
-```vl
-const xs = []
-if xs is string[] { xs.push("a") }
-if xs is i32[] { xs.push(1) } // refused: this narrowed write or use needs the collection as i32[], but the one at line 2 needs it as string[]
-```
-
 > Why: The test promises the arm a collection of the tested type, so the arm's uses are uses at
 > that type, and the collection has one type. Solving the demands together keeps the answer
 > independent of statement order. A pin by the first demand would make a later test of another
 > type silently false. A read that only looks in observes nothing an empty collection's type decides.
 
-> Status: a look-in read of a narrowed unwritten `Set` or `Map` (`.length`, `.has`) builds an
+> Status: two demands are not yet solved together. The first pins the collection, and a later
+> test of another type answers `false`, so its arm's demands are never made, instead of the pair
+> being refused. A look-in read of a narrowed unwritten `Set` or `Map` (`.length`, `.has`) builds an
 > invalid module, where the list's builds as a fresh empty list of the tested type.
 
 A read of an element nothing has written puts no constraint on a join that types a list:

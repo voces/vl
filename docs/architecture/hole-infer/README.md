@@ -94,12 +94,12 @@ of its holes.
    such functions is keyed at the `() => void` stub, so the caller's instance is still closed.
 6. **Narrowed unwritten collections.** A test an unwritten collection passes vacuously ([records.md
    §T6.1](../../spec/records.md#t6-1)) narrows it to the tested row. A write through that row, or a
-   read of it that flows on as a value, is a demand on the collection: noted during the check, and
-   solved with every other demand on it once every root write is in
-   (`compiler/check_relate_core.vl:narPinSolve`). Demands that agree pin the collection, and two that
-   disagree are refused. A read that only looks in (a member's object, an index's list, a `for`'s
-   iterable, a test's operand) is no demand. A hole narrowed the same way (`noteHoleNarrow`) takes its
-   demands to each argument a call hands it that passes only through an unwritten collection.
+   read of it that flows on as a value, is a demand on the collection, which pins it to the tested
+   row (`compiler/check_relate_core.vl:narPinDemandAt`); one already pinned apart is refused. A read
+   that only looks in (a member's object, an index's list, a `for`'s iterable, a test's operand) is
+   no demand. A hole narrowed the same way (`noteHoleNarrow`) makes its demands on each argument a
+   call hands it that passes only through an unwritten collection, at any depth
+   (`holeDemandsAtCall`).
 
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
@@ -189,6 +189,10 @@ beside the pinned operand, as the direct spelling computes it.
 
 Partial: the scheme, the callee-first order and the one solver walk exist, but other deciders
 still answer part of a hole's type.
+- Narrowing demands are applied in check order: the first pins the collection, so a later test of
+  another type answers false and its arm's demands are never made, where the spec refuses the pair.
+  Removed by solving every demand on one collection together while forward inference reads the
+  pinned type.
 - Legacy: per-position `hole*` judges in the relate and fit rules accept, refuse or pin a delivery
   that meets a hole, beside the scheme; removed by L2 S5. `compiler/check_demands.vl:holeDemandOk`
   still judges a hole's demanded shape at a UFCS receiver and at an operator's operands, and at
