@@ -155,7 +155,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     dispatch over the field's decided storage, which `compiler/ir_build.vl:nonBuiltinMethodRhs`
     lacks), or that its instances call at two signatures (`arrowComposedTwoSigs`) with two members
     or more, through a parameter (`arrowComposedMultiPar`) or through a `for` variable over such a
-    place (`arrowComposedPerCallerLoop`). A set every call reaches at one signature is a closure.
+    place (`arrowComposedPerCallerLoop`), and no delivery of which owes a misfit refusal (a gap
+    below). Any other set is left to the decision after the elaboration (see Status and gaps).
 
 ## Entry points
 
@@ -257,9 +258,13 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   last); removed by FNREP R4-4, when the instance key carries no storage.
 - The composed reader finds a caller-decided place by walking the callee's syntax through `const`
   aliases, fields, elements and `for` variables (`compiler/arrow_compose.vl:acKeyedRoot`), and
-  takes a `for` variable's at two signatures only; a `let` alias, an alias of the parameter, and a
-  `for` over a method's result name none. Removed by the producer-fix PR that follows R3-1, which
-  reads the callee's place class.
+  takes a `for` variable's at two signatures only; a `let` alias and a `for` over a method's result
+  name none. The completeness rule (`compiler/check_fn_tag.vl:ftMintComplete`) names a `for`
+  variable's calls, and a call's result as its callee, by spelling too. Removed by the producer-fix
+  PR that follows R3-1, which reads the callee's place class.
+- The composition's join keys a field or element place by the binding it reads through
+  (`compiler/arrow_compose.vl:acFieldPlace`, `acLoopIterOf`), not the parameter an alias names, so
+  `const s = r; s.f` reads no slot of `r`. Removed by the producer-fix PR that follows R3-1.
 - The check builds no composed fact's arm for a hole function member
   (`compiler/check_fn_tag.vl:ftFactArmsAtCheck`): the decision after the elaboration builds it, so
   such a set's tag and arms have two producers. Removed by the producer-fix PR that follows R3-1,

@@ -1034,7 +1034,8 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
   return 0
 }
 
-// The edges node `x` writes in the join of declaration `d` (`acHeldJoin`), pushed to `ek`/`eb`/`ev`.
+// The edges node `x` writes in the join of declaration `d` (`acHeldJoin`), pushed to `ek`/`eb`/`ev`;
+// a binding, an assignment and a writing call are the only nodes that write one.
 function acEdgesAt(x: i32, d: i32, ek: i32[], eb: i32[], ev: i32[]) {
   const n = nodeAt(x)
   // A binding written whole holds the value, and its elements the value's elements: a list
@@ -1134,20 +1135,23 @@ function acEdgesAt(x: i32, d: i32, ek: i32[], eb: i32[], ev: i32[]) {
       ev.push(parenPeelIx(n.callArgs[n.callArgs.length - 1]))
     }
   }
-  return 0
+  return "a node of any other kind writes no edge of the join"
 }
 
-// The module scope's edges: each write node under `root`, found by kind rather than by walking
-// every node, since only a binding, assignment or writing call has one.
+// The module scope's edges: each write node under `root`, a binding, an assignment or a writing
+// call, the only nodes that have one.
 function acModEdges(root: i32, ek: i32[], eb: i32[], ev: i32[]) {
   acScanRoot = root
-  let x = 0
-  while x < P.nodes.length {
-    const n = nodeAt(x)
+  const todo: i32[] = [root]
+  while todo.length > 0 {
+    const x = todo.pop() ?? 0 - 1
+    const n = acAt(x)
     if n is LetDecl || n is BinExpr || n is Call {
       acEdgesAt(x, 0 - 1, ek, eb, ev)
     }
-    x = x + 1
+    if n != null {
+      for k in nodeChildren(x) { todo.push(k) }
+    }
   }
   acScanRoot = 0 - 1
   acUnderX = 0 - 1
@@ -1280,8 +1284,9 @@ function acKeyedRoot(x: i32, f: FuncDecl): i32 {
   let c = x
   let stepped = false
   let looped = false
-  let guard = 0
-  while c >= 0 && guard < 64 {
+  const seen: i32[] = []
+  while c >= 0 && !i32ListHas(seen, c) {
+    seen.push(c)
     const n = acAt(c)
     if n is Member {
       c = parenPeelIx(n.memObj)
@@ -1304,7 +1309,6 @@ function acKeyedRoot(x: i32, f: FuncDecl): i32 {
         c = parenPeelIx(lp.fiIter)
         stepped = true
         looped = true
-        guard = guard + 1
         continue
       }
       if !(bn is LetDecl) || bn.letKw != "const" || bn.letInit < 0 { return 0 }
@@ -1312,7 +1316,6 @@ function acKeyedRoot(x: i32, f: FuncDecl): i32 {
     } else {
       return 0
     }
-    guard = guard + 1
   }
   return 0
 }
@@ -1481,35 +1484,36 @@ function acPrimHeld(b: i32, elem: boolean): boolean {
     const c = tyAt(t)
     t = if c is TyArray { tyElemOf(c) } else if c is TyMap { tyValOf(c) } else { 0 - 1 }
   }
-  return acNoFnTy(t, 0)
+  return acNoFnTy(t)
 }
 
 // Whether type `t` holds no function at any depth, nor a type variable that could be one; memoised
-// per build.
+// per build. A type met again while it is asked is a cycle, which answers no.
 let acNoFnMemo: {[i32]: boolean} = Map()
-function acNoFnTy(t: i32, depth: i32): boolean {
-  if t < 0 || t >= T.tys.length || depth > 16 { return false }
+function acNoFnTy(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
   const m = acNoFnMemo.get(t)
   if m != null { return m }
+  acNoFnMemo[t] = false
   const c = tyAt(t)
   let r = false
   if c is TyPrim || c is TyLit {
     r = true
   } else if c is TyArray {
-    r = acNoFnTy(tyElemOf(c), depth + 1)
+    r = acNoFnTy(tyElemOf(c))
   } else if c is TyMap {
-    r = acNoFnTy(tyValOf(c), depth + 1)
+    r = acNoFnTy(tyValOf(c))
   } else if c is TyNullable {
-    r = acNoFnTy(c.nInner, depth + 1)
+    r = acNoFnTy(c.nInner)
   } else if c is TyObj {
     r = true
     for ft in c.objFieldTypes {
-      if r && !acNoFnTy(ft, depth + 1) { r = false }
+      if r && !acNoFnTy(ft) { r = false }
     }
   } else if c is TyUnion {
     r = true
     for ut in c.uMembers {
-      if r && !acNoFnTy(ut, depth + 1) { r = false }
+      if r && !acNoFnTy(ut) { r = false }
     }
   }
   acNoFnMemo[t] = r
