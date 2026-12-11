@@ -226,6 +226,7 @@ import {
   ihPendOthers,
   ihPendWant,
   mkBinOpHole,
+  mkCoalHole,
   mkDerivedHole,
   opPendBases,
   opPendHint,
@@ -317,7 +318,6 @@ import {
   coalDeadAtPin,
   forInPinTy,
   hdAlt,
-  hdAltAdopts,
   hdBase,
   hdField,
   hdInner,
@@ -11878,8 +11878,9 @@ export function discrimKeepTy(
 }
 
 // The type of the `??` whose `HD_COAL` hole is `row`, its operand pinned at `cPin` and its
-// default typed `cDft` (-1 or a hole when unknown): the concrete `??`'s own typing.
-export function coalJoinAtPin(row: i32, cPin: i32, cDft: i32): i32 {
+// default typed `cDft` (-1 or a hole when unknown), a number literal's width there `lw` (else -1):
+// the concrete `??`'s own typing.
+export function coalJoinAtPin(row: i32, cPin: i32, cDft: i32, lw: i32): i32 {
   const cInner = nonNullTy(cPin)
   // A pin that is only ever `null` always takes the default at its own type, as the concrete `??`
   // types it: a literal default's type is its base, as the literal is checked alone.
@@ -11887,8 +11888,8 @@ export function coalJoinAtPin(row: i32, cPin: i32, cDft: i32): i32 {
     const nDt = tyAt(cDft)
     return if nDt is TyLit { litBaseTy(nDt) } else { widenLitTy(cDft) }
   }
-  // A literal default an `f32` face adopts keeps the result `f32`, as the concrete `??` does.
-  if hdAltAdopts[row] && primNameOf(cInner) == "f32" { return cInner }
+  // A literal default the face adopts keeps the result the face, as the concrete `??` does.
+  if lw >= 0 && lw == cInner { return cInner }
   if cDft < 0 || tyHasHole(cDft) { return cInner }
   if assignable(cDft, cInner) { return cInner }
   // A literal default the face does not hold widens to its base, as the concrete `??` types it.
@@ -12056,11 +12057,31 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
   if kind == HD_COAL {
     const cPin = substHoleTy(hdBase[row], bNames, bTys)
     if cPin < 0 { return -1 }
-    if tyIsHole(cPin) { return rebaseHoleUnder(row, cPin, bNames, bTys) }
+    // The literal default's width reads the same base, so it is re-based with the result.
+    const cLit = hdAlt[row]
+    const cLw = if cLit >= 0 { substHoleTy(cLit, bNames, bTys) } else { -1 }
+    if tyIsHole(cPin) {
+      if cLw < 0 || cLw == cLit {
+        return rebaseHoleUnder(row, cPin, bNames, bTys)
+      }
+      const cRe = mkCoalHole(
+        substTyDeep(hdInner[row], bNames, bTys),
+        cLw,
+        hdField[row],
+        cPin,
+      )
+      hdSiteNote(cRe, hdSiteOf(row))
+      return cRe
+    }
     // A declared parameter's pin that cannot be null leaves the default dead, as the concrete
     // `??` types it; a hole's keeps the join its instance lowers (D2951).
     if coalDeadAtPin(row, cPin) { return cPin }
-    return coalJoinAtPin(row, cPin, substTyDeep(hdInner[row], bNames, bTys))
+    return coalJoinAtPin(
+      row,
+      cPin,
+      substTyDeep(hdInner[row], bNames, bTys),
+      cLw,
+    )
   }
   // The `??` result over a hole default: the concrete tail, now that the default has a type.
   if kind == HD_COALD {
@@ -12069,7 +12090,7 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     if tyIsHole(dPin) { return rebaseHoleUnder(row, dPin, bNames, bTys) }
     const dFace = substTyDeep(hdInner[row], bNames, bTys)
     if dFace < 0 || tyHasHole(dFace) { return -1 }
-    return coalJoinAtPin(row, dFace, dPin)
+    return coalJoinAtPin(row, dFace, dPin, -1)
   }
   // A place holding a written parameter value: the member of its declaration the pin lands on.
   if kind == HD_TVW {
@@ -12196,13 +12217,7 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
       }
       let rInner = hdInner[row]
       if rInner == hdBase[row] { rInner = innerB }
-      const re = mkBinOpHole(
-        hdField[row],
-        rInner,
-        bAlt,
-        hdAltAdopts[row],
-        innerB,
-      )
+      const re = mkBinOpHole(hdField[row], rInner, bAlt, innerB)
       hdSiteNote(re, hdSiteOf(row))
       return re
     }
@@ -12211,7 +12226,7 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
       if innerB == TY_I32 || innerB == TY_I64 || innerB == TY_F64 {
         let w = innerB
         if w == TY_I32 { w = -1 }
-        const rw = mkBinOpHole(hdField[row], bAlt, w, hdAltAdopts[row], bAlt)
+        const rw = mkBinOpHole(hdField[row], bAlt, w, bAlt)
         hdSiteNote(rw, hdSiteOf(row))
         return rw
       }
@@ -12241,7 +12256,7 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
             bTys,
           )
           if nu >= 0 { return nu }
-          return binArithPinTy(hdField[row], innerB, bAlt, hdAltAdopts[row])
+          return binArithPinTy(hdField[row], innerB, bAlt)
         }
       }
     }
@@ -12255,7 +12270,7 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
         bTys,
       )
       if nu >= 0 { return nu }
-      return binArithPinTy(hdField[row], bAns, bAlt, hdAltAdopts[row])
+      return binArithPinTy(hdField[row], bAns, bAlt)
     }
     return bAns
   }
