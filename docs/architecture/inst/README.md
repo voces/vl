@@ -405,7 +405,24 @@ diagnostics, reported under the gate its re-check's are.
     (`compiler/check_fit_rules.vl:noteHoleMapWrite`), and `bmRule`, at a key's allocation solve,
     pins the receiver's copy from the hole's demanded map (`holeMapOf`) under the solve's bindings;
     at a call's replay it records the closed demand as the row's callee write (`calleeWriteNote`),
-    which settles the row and its copies at that map, as a list's write settles it at its element.
+    which settles the row at that map, as a list's write settles it at its element; each call copy
+    of the allocation settles at the write its own minting call noted, where every such write agrees
+    (`compiler/check_narrow_flow.vl:calleeWritePinCopy`), for a copy minted in a frame no key solves
+    (a function with no instance per binding); a key's copies are its solve's, and a root call's
+    keep the root path (gap below). A call's bindings name its own copies: a generic function
+    handed to a hole parameter the body calls directly, instantiated there at an allocation
+    (`instGenFnHolePins`), is read at the call's copy as soon as it is pinned, through any call
+    that composes it (`$al.<call>.<node>`, a template one entry alone copies), before the call
+    records or replays anything (`compiler/check_assignable.vl:instAllocRebindCall`), and calls of
+    the hole at two open containers take no one instance (`holeBindPush`), so that hole call's
+    result is each call's copy, never the template, and an arrow the binding moves only at the
+    frame's allocations is the same call-shape variable (`holeCallShapeMoved`), so reading the
+    call at its copy mints no key the elaboration did not foresee; a template's write answers no copy
+    (`calleeWriteOwnGot`). A replayed write whose place stays derived from a receiver the call's
+    bindings close is that call's, and is not re-recorded for later calls (`bmRule`): a list
+    element's place is kept apart from a map slot's (`slotRow`) because only the latter's demand
+    judges its write, and one predicate over any derived place whose base the bindings close
+    replaces both.
     The row asks no fit of its own, and is re-recorded only while its destination stays a hole's
     slot, because a delivery's reverse pin closes the demand at that delivery's map. At every pin, a delivery
     (`holeMapDemandMet`) or a key's allocation solve, a hole receiver's map type is its demanded
@@ -828,11 +845,24 @@ instance's (legacy below); its open work list is
   (`ikGeneric`) while that frame's own maker fact is still unwritten, on the pass that decides
   it: a call in a maker's body is sited as a keyless frame's there. Removed when the siting reads
   the frame's allocations (`instAllocsOf`) rather than its fact.
-- The program's end pushes an allocation's default, or a list, map or set's callee write, onto
-  every copy (`defaultOpenHoles`, `calleeWritePin`) rather than asking whether each call solved it;
-  a root call's open binding is read at `elabHoleContainerClosed`'s default; and
+- The program's end pushes an allocation's default onto every copy no call's write settles
+  (`defaultOpenHoles`), and a list template's first callee write onto the template itself
+  (`calleeWritePin`), rather than asking whether each call solved it; a copy asks its minting
+  call's write (`calleeWritePinCopy`), and the scope's default walk settles a row a callee's write
+  fixed at that write (`defaultOpenHoles`); a root call's open binding is read at
+  `elabHoleContainerClosed`'s default; and
   `flushUnfixedReads`, `flushOpenArgMaps` and `flushNullOnlyLits` read the template alone. Removed
-  when the end asks each call's copy and a root call's argument is read at its key.
+  when the end asks each call's copy, the root asking its call's copy like any keyless frame once
+  the late tag rows that settle exposes are fixed, and a root call's argument is read at its key.
+- A call's bindings are read at its copies only where its frame holds the allocation: a hole a
+  lambda in the body calls allocates in the lambda's frame, which no call copies, so its calls
+  share one row;
+  `judgeFnArgHoleCalls`'s instance copies and the operator and index call sites' `callBindNote`
+  read the binding unrebound; and `holeBindOpenInsts` merges instances by `tySame` apart from
+  `holeBindPush`'s rule. Removed when every hole binding is minted under the call's copies.
+- A frame with an instance per binding defaults its call copy (`$al.<call>.<node>`) before the
+  key's write, so a hole callee's write at a non-default type is refused. Removed with
+  the key's solve of its call copies.
 - `substLeavesOpen` tests "holds a named allocation" and "reaches an empty hole" over the whole
   member, so a member holding a closed allocation and an unnamed foreign hole is written. Removed
   by one walk asking whether the member reaches an open slot of a named allocation.

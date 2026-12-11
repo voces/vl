@@ -24,6 +24,7 @@ import {
 import {
   T,
   TY_I32,
+  TY_NEVER,
   TY_NULL,
   TY_VOID,
   TyArray,
@@ -43,6 +44,7 @@ import {
   tyAt,
   tyElemOf,
   tyEqSameHoles,
+  tyHasInferHole,
   tyKeyOf,
   tySame,
   tyValOf,
@@ -135,6 +137,20 @@ export const HD_GIS = 19
 // call, `hdInner` its argument arrow. Answered at the pin by the set call's join at the pinned
 // arguments (`holeSetCallRetOf`), as the instance's re-check types the call.
 export const HD_SETR = 20
+
+// Whether kind `k`'s `hdInner`, and its `hdAlt`, hold a type a binding can move (a side input):
+// every kind's `hdInner` but a parameter's index (where unused it is -1, a literal's own type is
+// closed); `hdAlt` is otherwise a node or a flag.
+export function hdInnerIsTy(k: i32): boolean { return k != HD_PARAM }
+
+export function hdAltIsTy(k: i32): boolean {
+  return k == HD_GALT
+    || k == HD_GNOT
+    || k == HD_GIS
+    || k == HD_COAL
+    || k == HD_ARMJ
+    || k == HD_BINOP
+}
 
 // The type `HD_ITER1` (`second` false) or `HD_ITER2` takes at the pinned iterable `t`, or -1 when
 // `t` is not one, which the loop's check at that pin refuses.
@@ -530,12 +546,11 @@ function tyParamsOnly(ty: i32, depth: i32): boolean {
 // The kinds a root walk crosses (`hdRootThrough`): every derivation; place reads only (a field,
 // an element, a narrowing, an iteration); those and a call's, operator's or default's result;
 // every one but a call's result minted with an argument arrow, which the arrow facts decide (a
-// member call's minted with none is the receiver's pin's); narrowings only, the same value.
+// member call's minted with none is the receiver's pin's).
 export const HDW_ALL = 0
 export const HDW_PLACE = 1
 export const HDW_PLACE_RESULT = 2
 export const HDW_NO_FN_CALL = 3
-export const HDW_NARROW = 4
 
 // The hole a derivation chain bottoms out at: `tyIx` itself when it is not a derived hole.
 export function hdRootTy(tyIx: i32): i32 { return hdRootThrough(tyIx, HDW_ALL) }
@@ -575,6 +590,22 @@ export function hdRootThrough(tyIx: i32, w: i32): i32 {
   return t
 }
 
+// The hole narrowing remainder `tyIx` holds the value of: its base through every test's remainder
+// (`?gnot`, `?gis`, `?galt`, a discriminant), up to the first other derivation or `tyIx` itself.
+export function hdNarrowBase(tyIx: i32): i32 {
+  let t = tyIx
+  const seen: i32[] = []
+  let row = hdRowOf(t)
+  while row >= 0 && !i32ListHas(seen, row) {
+    const k = hdKind[row]
+    if k != HD_GNOT && k != HD_GIS && k != HD_GALT && k != HD_DISC { return t }
+    seen.push(row)
+    t = hdBase[row]
+    row = hdRowOf(t)
+  }
+  return t
+}
+
 // Whether call-result row `row` is a member call's the receiver's pin answers: minted with no
 // argument arrow, so no binding re-mints it.
 function hdIsMethodRet(row: i32): boolean {
@@ -584,9 +615,6 @@ function hdIsMethodRet(row: i32): boolean {
 
 function hdWalkCrosses(k: i32, w: i32): boolean {
   if w == HDW_ALL || w == HDW_NO_FN_CALL { return true }
-  if w == HDW_NARROW {
-    return k == HD_GNOT || k == HD_GIS || k == HD_GALT || k == HD_DISC
-  }
   // A join of a hole with literals holds its base's value at every pin where it is not a literal.
   if hdKindIsPlaceRead(k) || k == HD_LITJ { return true }
   return w == HDW_PLACE_RESULT && (k == HD_RET || k == HD_BINOP || k == HD_COAL)
@@ -619,7 +647,8 @@ export function hdDepthOf(tyIx: i32) {
 // record pin keeps the join, since its instance still lowers the `??` at that box.
 export function coalDeadAtPin(row: i32, pin: i32): boolean {
   if pin < 0 || pin >= T.tys.length || !(tyAt(pin) is TyPrim) { return false }
-  if pin == TY_VOID || isNullTy(pin) { return false }
+  // A `never` pin holds no value, so the left is only ever its `null` and the default runs.
+  if pin == TY_VOID || pin == TY_NEVER || isNullTy(pin) { return false }
   if row < 0 || row >= hdBase.length { return false }
   const b = hdBase[row]
   if b < 0 || b >= T.tys.length { return false }

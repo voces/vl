@@ -48,7 +48,10 @@ of its holes.
    hole's parts (`HD_ELEM`, `HD_FLD`, through `null` at the hole's non-null face, `HD_GNOT`; `compiler/check_relate_core.vl:bindGenWalk`),
    so an argument at such a variable is delivered at the hole's part, as each pin of the hole gives
    it. Every reader reaches a derived hole's root by one walk over the kinds it crosses
-   (`compiler/check_hole_pins.vl:hdRootThrough`). A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
+   (`compiler/check_hole_pins.vl:hdRootThrough`). A binding that moves a derivation's type side
+   input (a default, a tested type, a written or joined fact, an operand) but leaves its base open
+   re-mints the derivation at the moved input, one rule for every kind
+   (`compiler/check_relate_core.vl:hdSideReMint`); a call's result re-mints at its argument arrow. A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
    the members that pin's test leaves. A union of inference holes (`_ | _`, an `if` over two
    parameters) reads as one hole that each pin answers as the union substituted
    (`compiler/check_tp_join.vl:tyHoleUnionView`, an `HD_ARMJ` of one fact), so a field, element or
@@ -99,9 +102,14 @@ of its holes.
    row (`compiler/check_relate_core.vl:narPinUseAt`, `narPinDemandAt`); one already pinned apart is
    refused. A read that only looks into a collection itself unwritten (a member's object, an index's
    list, a `for`'s iterable, a test's operand) is no demand, since the collection is empty forever.
-   A hole's narrowing reads at a row of its own, so its demands name that hole. A hole narrowed the same way (`noteHoleNarrow`) makes its demands on each argument a
-   call hands it that passes only through an unwritten collection, at any depth
-   (`holeDemandsAtCall`).
+   A hole's narrowing reads at a row of its own, mapped to the hole it narrows (`noteHoleNarrow`,
+   through a test's remainder to its base), so a demand through that row is a `BND_NARROW` bound of
+   the body's scheme (`compiler/check_cstr_rows.vl:noteNarrowCstr`). Each call solves a callee's
+   narrowing bounds together at its `SS_NARROW` step (`compiler/check_assignable.vl:narrowRule`):
+   the value bound to each hole, a field or element hole included, meets every demand it passes
+   only through an unwritten collection at once, so two that disagree are refused and one pins it
+   (`narrowDemandsJudge`). A bound the call's bindings leave a hole is the caller's own, which its
+   calls make.
 
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
@@ -114,6 +122,8 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_coal.vl:mkDerivedHole`: a derived hole and its derivation, answered at a pin
     by `compiler/check_relate_core.vl:substHoleTyReal`.
   - `compiler/check_hole_rows.vl:holeDemandTy`: a hole's demanded shape from its body's uses.
+  - `compiler/check_calls.vl:unboundCallPinsOf`: the type parameters a call leaves open, its
+    arguments fixed, each `never` in the call's result (functions.md T9.6), at every named call.
   - `compiler/check_inferred_return.vl:finishInferredReturn`: an un-annotated function's return.
   - `compiler/elab_stub.vl:elabStubArgsPrime`: the stub key of an argument of uncalled hole
     functions.
@@ -194,16 +204,10 @@ beside the pinned operand, as the direct spelling computes it.
 
 Partial: the scheme, the callee-first order and the one solver walk exist, but other deciders
 still answer part of a hole's type.
-- A hole narrowing's demands live in a table beside the scheme (`holeDemandNote`), applied where a
-  call binds the hole directly (`holeDemandsAtCall`), so a forwarding caller, a field or an element
-  off the hole carries none. Removed by recording the demand through `bndPush` and replaying it in
-  `ifaceSolveAt`, and rooting the narrowed place with `hdRootThrough`.
-- `narReadLooksIn` finds a read's parent by scanning the arena. Removed by the parent's check
-  marking its look-in child, as `crIsObjSet` marks a test operand.
-- Narrowing demands are applied in check order: the first pins the collection, so a later test of
-  another type answers false and its arm's demands are never made, where the spec refuses the pair.
-  Removed by solving every demand on one collection together while forward inference reads the
-  pinned type.
+- Narrowing demands agree within one call's solve only: across two calls, or a call and the
+  caller's own test, the first pins the collection, so a later test of another type answers false
+  and its arm's demands are never made, where the spec refuses the pair. Removed by solving
+  every demand on one collection together while forward inference reads the pinned type.
 - Legacy: per-position `hole*` judges in the relate and fit rules accept, refuse or pin a delivery
   that meets a hole, beside the scheme; removed by L2 S5. `compiler/check_demands.vl:holeDemandOk`
   still judges a hole's demanded shape at a UFCS receiver and at an operator's operands, and at
@@ -216,12 +220,11 @@ still answer part of a hole's type.
   value read, and the tentative set (`compiler/check_inferred_return.vl`). Each goes when it reads
   `fnInferKey`; a UFCS call to a nested `self` function shadowing a top-level name is refused at
   emit meanwhile.
-- A derived hole other than a call's result whose side input is a type (`HD_COAL`, `HD_COALD`,
-  `HD_ARMJ`, `HD_LITW`, `HD_TVW`, `HD_DISC`) keeps the template's variable under a binding that
-  moves that input but leaves its base open; the call's result re-mints at the moved shape
-  (`compiler/check_relate_core.vl:holeCallShapeMoved`), and `HD_BINOP` and `HD_COAL` re-mint their
-  own wide operand or literal default in their own arms. Removed when the re-mint covers every
-  kind's side inputs (L2 S5).
+- `HD_BINOP`'s arm re-mints its own operand in place, beside the shared rule (L2 S5).
+- A binding call's open type parameters are computed twice: `callFtyPinCstrs` keys the instance
+  with every unbound one at `never` (`withUnboundAsNever`), and `checkCallOnFuncTyGo` substitutes
+  those its arguments fix into the result after the call's own result chain. Removed by computing
+  the open set once before the solve and handing it to the result substitution and the key alike.
 - The arrow solve (`compiler/check_arrow_shapes.vl:arrowSiteOf`) reads a call's argument arrow at
   the template's shape, so a closure returned two calls deep has its parameter demands read at one
   shape for every binding; removed when the arrow solve reads the row moved under the binding
