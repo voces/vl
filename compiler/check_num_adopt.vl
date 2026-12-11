@@ -1109,32 +1109,24 @@ function numLitAdoptBody(ix: i32, dstTy: i32): i32 {
   const e = nodeAt(ix)
   if (e is ArrayLit || e is ObjLit) && numLitPartsAtHole(ix, dstTy) { return 0 }
   if e is ArrayLit {
-    const at = numSoleArm(dstTy, true)
-    if at < 0 { return 0 }
-    const a = tyAt(at)
-    if a is TyArray && tyHoldsNonI32Num(tyElemOf(a)) {
-      for el in e.arrElems {
-        const sp = nodeAt(el)
-        if sp is Spread {
-          numLitAdoptDeep(sp.spdArg, at)
-        } else {
-          numLitAdoptDeep(el, tyElemOf(a))
-        }
+    const pe = numDstPartTy(dstTy, true, "")
+    if pe < 0 { return 0 }
+    for el in e.arrElems {
+      const sp = nodeAt(el)
+      if sp is Spread {
+        numLitAdoptDeep(sp.spdArg, numSoleArm(dstTy, true))
+      } else {
+        numLitAdoptDeep(el, pe)
       }
     }
     return 0
   }
   if e is ObjLit {
-    const ot = numSoleArm(dstTy, false)
-    if ot < 0 { return 0 }
-    const o = tyAt(ot)
-    if o is TyObj && tyHoldsNonI32Num(ot) {
-      for fx in e.objFields {
-        const f = nodeAt(fx)
-        if f is FieldInit {
-          const ft = objFieldType(o, f.fiName)
-          if ft >= 0 { numLitAdoptDeep(f.fiValue, ft) }
-        }
+    for fx in e.objFields {
+      const f = nodeAt(fx)
+      if f is FieldInit {
+        const ft = numDstPartTy(dstTy, false, f.fiName)
+        if ft >= 0 { numLitAdoptDeep(f.fiValue, ft) }
       }
     }
   }
@@ -1143,27 +1135,62 @@ function numLitAdoptBody(ix: i32, dstTy: i32): i32 {
 
 // A list or record literal delivered at hole `dst`: each part is delivered at the hole's element
 // (`HD_ELEM`) or field (`HD_FLD`), so its literals take the width each pin's part gives them
-// (`HD_LITW`, `dst`). A spread is delivered at the hole itself. Answers whether `dst` is a hole.
+// (`HD_LITW`, `dst`). A spread is delivered at the hole itself; a part holding no number literal
+// mints nothing. Answers whether `dst` is a hole.
 function numLitPartsAtHole(ix: i32, dst: i32): boolean {
   const d = nonNullTy(dst)
   if d < 0 || d >= T.tys.length || !(tyAt(d) is TyVar) { return false }
   const e = nodeAt(ix)
   if e is ArrayLit {
-    const eh = numLitHoleMintFn(12, -1, -1, d)
+    let eh = -2
     for el in e.arrElems {
       const sp = nodeAt(el)
-      if sp is Spread { numLitAdoptDeep(sp.spdArg, d) } else if eh >= 0 { numLitAdoptDeep(el, eh) }
+      if sp is Spread {
+        numLitAdoptDeep(sp.spdArg, d)
+      } else if numPartHasLit(el) {
+        if eh == -2 { eh = numLitHoleMintFn(12, -1, ix, d) }
+        if eh >= 0 { numLitAdoptDeep(el, eh) }
+      }
     }
   } else if e is ObjLit {
     for fx in e.objFields {
       const f = nodeAt(fx)
-      if f is FieldInit {
-        const fh = numLitHoleMintFn(13, -1, fx, d)
+      if f is FieldInit && numPartHasLit(f.fiValue) {
+        const fh = numLitHoleMintFn(13, fx, ix, d)
         if fh >= 0 { numLitAdoptDeep(f.fiValue, fh) }
       }
     }
   }
   return true
+}
+
+// Whether delivered part `ix` holds a number literal `numLitAdoptDeep` reaches: a literal, or a
+// join, list or record literal holding one.
+function numPartHasLit(ix: i32): boolean {
+  const at = cwPeel(ix)
+  if at < 0 || at >= P.nodes.length { return false }
+  if numLitOwnTy(at) >= 0 || litTreeOps(at) >= 0 { return true }
+  const e = nodeAt(at)
+  if e is IfStmt || e is MatchExpr || e is Block {
+    for lf in valueTailLeaves(at) {
+      if lf != at && numPartHasLit(lf) { return true }
+    }
+    return false
+  }
+  if e is ArrayLit {
+    for el in e.arrElems {
+      const sp = nodeAt(el)
+      if numPartHasLit(if sp is Spread { sp.spdArg } else { el }) { return true }
+    }
+    return false
+  }
+  if e is ObjLit {
+    for fx in e.objFields {
+      const f = nodeAt(fx)
+      if f is FieldInit && numPartHasLit(f.fiValue) { return true }
+    }
+  }
+  return false
 }
 
 // The part of destination `dstTy` a list literal's element (`list`) or a record literal's field

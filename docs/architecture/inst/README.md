@@ -298,8 +298,13 @@ diagnostics, reported under the gate its re-check's are.
     (`litTreeAdoptLeaf`'s re-check table), and it writes nothing while
     `adoptUnrecorded` holds: a quiet probe, or a pin's judge of a node every instance shares
     (`templateMute`, set by `compiler/check_assignable.vl:argCstrFitsAt`), which mutes the rep
-    stamps (`compiler/check_fit_rules.vl:repStamp`), the box stamps (`boxTyStampOne`), a list or
-    record literal's shape adoption (`litAdoptTyNote`) and adoption terms (`adoptEnterAt`) too.
+    stamps (`compiler/check_fit_rules.vl:repStamp`), the box stamps (`boxTyStampOne`), a list
+    literal's shape adoption (`litAdoptTyNote`) and adoption terms (`adoptEnterAt`) too. The
+    shape loses nothing: a non-empty list delivered at a hole is stamped as the open hole
+    (`compiler/check_fit_rules.vl:litLeavesCtxAtHole`), so each instance reads its own adoption
+    term; nor does the box, which each instance folds from its own writes. A record literal is
+    neither judged under the mute (`argCstrFitsAt` asks `fitsExpr` of it, quietly) nor stamped
+    as the hole: the record solve's closed stamp is where it is built.
     A radix literal's 64-bit width (`compiler/check_fit_rules.vl:radixLitAdoptDst`) is written
     neither under the mute nor while a pin holds the stamps (`stampsHeld`): each instance takes
     its pin's width (`HD_LITW`).
