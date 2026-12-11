@@ -124,8 +124,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (`arrowComposedOpenNote`). A lambda's or nested function's instance reads a binding it
     captures at what that binding holds in every composed instance of its module function
     (`acCapturedNote`, `acCapturedRead`), since its own join holds no write into it; only a
-    binding whose type names nothing its encloser's instance binds (`acCapClosed`), which holds
-    alike in every instance and needs no substitution in the nested one.
+    binding whose type names nothing its encloser's instance binds (`acCapClosed`): every
+    instance's join of it fits that type, so the merge over instances is wider than any one
+    instance's and never wider than the type the nested instance would otherwise read.
 - **Readers** (consume it):
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain, and through
     `compiler/ir_build.vl:thunkConvertedMembers` the table's thunk collection.
@@ -225,8 +226,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A nested function's or lambda's composed instance is not keyed by its encloser's instance, so a
   binding it captures whose type names the encloser's hole or type parameter is not read there:
   its calls compose as the encloser instance's own facts (`acInstFacts`), and the elaboration
-  decides the rest. Removed when a nested instance is keyed by its encloser's instance and reads
-  that instance's join.
+  decides the rest. A nested instance run again when a captured binding grows keeps the facts its
+  first run noted. Both removed when a nested instance is keyed by its encloser's instance and
+  reads that instance's join.
 - Legacy: the check-time tag decision decides storage for every held class
   (`compiler/check_fn_tag.vl:fnTagDecide`); removed by FNREP R2.
 - Legacy: the decision after the elaboration only adds
