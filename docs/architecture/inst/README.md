@@ -412,7 +412,9 @@ diagnostics, reported under the gate its re-check's are.
     (`instGenFnHolePins`), is read at the call's copy as soon as it is pinned, before the call
     records or replays anything (`compiler/check_assignable.vl:instAllocRebindCall`), and calls of
     the hole at two open containers take no one instance (`holeBindPush`), so that hole call's
-    result is each call's copy, never the template; a template's write answers no copy
+    result is each call's copy, never the template, and an arrow the binding moves only at the
+    frame's allocations is the same call-shape variable (`holeCallShapeMoved`), so reading the
+    call at its copy mints no key the elaboration did not foresee; a template's write answers no copy
     (`calleeWriteOwnGot`). A replayed write whose place stays derived from a receiver the call's
     bindings close is that call's, and is not re-recorded for later calls (`bmRule`): a list
     element's place is kept apart from a map slot's (`slotRow`) because only the latter's demand
