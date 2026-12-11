@@ -1334,12 +1334,14 @@ function radixLitAdoptWidth(litIx: i32, width: i32) {
   return 0
 }
 
-// Pin the radix literal `srcExpr` delivers into `dstTy` to the destination's width. A value
-// `if`, `match` or block delivers its tails, and an object or array literal its fields and
-// elements, so each reaches its own destination here too (D2617). A negated literal is a literal
-// tree, which `litTreeAdoptDst` pins below (D3049).
+// Pin the radix literal `srcExpr` delivers into `dstTy` to the destination's width, through a
+// join's tails and a list's or record's parts (D2617); a negated literal is a tree
+// (`litTreeAdoptDst`, D3049). A pin's judge, muted or holding the stamps, writes no width: each
+// instance's literal takes its pin's (`HD_LITW`).
 export function radixLitAdoptDst(srcExpr: i32, dstTy: i32) {
-  if inferQuiet || srcExpr < 0 || dstTy < 0 { return 0 }
+  if inferQuiet || templateMuted || !stampsStand() || srcExpr < 0 || dstTy < 0 {
+    return 0
+  }
   const lix = parenPeelIx(srcExpr)
   if lix < 0 || lix >= P.nodes.length { return 0 }
   const e = nodeAt(lix)
@@ -10855,7 +10857,13 @@ function ctxTyStamp(ix: i32, t: i32): i32 {
 function litLeavesCtxAtHole(ix: i32, h: i32) {
   const n = nodeAt(ix)
   // An empty list is the hole's to type (`constrainEmptyExpr`), not an adoption.
-  if n is ObjLit || n is ArrayLit && n.arrElems.length > 0 {
+  if n is ArrayLit && n.arrElems.length > 0 {
+    // Its elements take each pin's width there, so the instance's evaluation decides the list's
+    // type too: the template's stamp is the open hole.
+    adoptEnter(ix, h, ADOPT_HOLE)
+    repStamp(ix, h)
+    adoptLeave()
+  } else if n is ObjLit {
     adoptEnter(ix, h, ADOPT_HOLE)
     adoptLeave()
   } else if (n is IfStmt || n is Block || n is MatchExpr) && joinEndsInLit(ix) {
@@ -11294,11 +11302,12 @@ function boxTyStamp(ix: i32, t: i32): i32 {
   return boxTyStampOne(ix, t)
 }
 
-// `boxTyStamp` for node `ix` alone, at the template: an instance folds its writes (inst). The
-// record is the final check's write, except that a write with no emit name, one naming an open
-// type parameter over a closed union, or a join's over a delivery's record, keeps the record.
+// `boxTyStamp` for node `ix` alone, at the template: an instance folds its writes (inst), and a
+// pin's judge (`templateMuted`) writes none. The record is the final check's write, except that a
+// write with no emit name, one naming an open type parameter over a closed union, or a join's over
+// a delivery's record, keeps the record.
 function boxTyStampOne(ix: i32, t: i32): i32 {
-  if elabCapLive() { return 1 }
+  if elabCapLive() || templateMuted { return 1 }
   while nodeBoxTyIx.length <= ix { nodeBoxTyIx.push(-1) }
   const old = nodeBoxTyIx[ix]
   boxWriteNote(ix, t, old)
