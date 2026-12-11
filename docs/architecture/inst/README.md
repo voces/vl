@@ -411,7 +411,8 @@ diagnostics, reported under the gate its re-check's are.
     (`instFrameCollect`) unless it has bindings of its own (`ikOwnBindings`): its constraints are
     the encloser's, replayed under the encloser's call bindings, so each call of the encloser copies
     its allocations. One key binds each entry: a keyed nested function's allocations are its own
-    key's and the encloser's frame does not hold them; the encloser's hold the rest. A call's bindings name its own copies: a generic function
+    key's, the encloser's hold the rest. This is the allocation frame; `cwFrameOf` files scopes
+    (where a name resolves) and keeps every nested function's body under it. A call's bindings name its own copies: a generic function
     handed to a hole parameter the body calls directly, instantiated there at an allocation
     (`instGenFnHolePins`), is read at the call's copy as soon as it is pinned, through any call
     that composes it (`$al.<call>.<node>`, a template one entry alone copies), before the call
@@ -857,8 +858,10 @@ instance's (legacy below); its open work list is
   when the end asks each call's copy, the root asking its call's copy like any keyless frame once
   the late tag rows that settle exposes are fixed, and a root call's argument is read at its key.
 - A nested function's allocations are its encloser's frame entries, so one called twice in one
-  call of its encloser shares one copy, and a hole-free one (`() => []` pushed at two types) and a
-  keyed one forwarded a hole (`(h) => h([])`) are D19261;
+  call of its encloser shares one copy. A hole-free one's allocation (`() => []` pushed at two
+  types) and a keyed one's forwarded a hole (`(h) => h([])`, `(y) => a([])` handed to a callee)
+  are entries no key binds. Removed when each nested function's allocations are entries of the key
+  that solves them;
   `judgeFnArgHoleCalls`'s instance copies and the operator and index call sites' `callBindNote`
   read the binding unrebound; and `holeBindOpenInsts` merges instances by `tySame` apart from
   `holeBindPush`'s rule. Removed when every hole binding is minted under the call's copies.
