@@ -706,8 +706,8 @@ print(s.length) // prints 1
 
 > Status: two demands are not yet solved together. The first pins the collection, and a later
 > test of another type answers `false`, so its arm's demands are never made, instead of the pair
-> being refused. A look-in read of a narrowed unwritten `Set` or `Map` (`.length`, `.has`) builds an
-> invalid module, where the list's builds as a fresh empty list of the tested type.
+> being refused (D19235). A look-in read of a narrowed unwritten `Set` or `Map` (`.length`, `.has`)
+> builds an invalid module, where the list's builds as a fresh empty list of the tested type (D19236).
 
 A read of an element nothing has written puts no constraint on a join that types a list:
 `xs[0] = if c { ys[0] } else { x }`, with `ys` an unwritten list, types `xs` as `xs[0] = x` does.
