@@ -722,6 +722,24 @@ that PR's branch only.
   composed facts the decision reads), the STORE B2a and fact-retry loops, internal codes 10 and 40.
 - Acceptance: D18160 prints `11`; D18752, D18941, D18943.
 
+**R3-1c. The composition's producers read place classes.** After R3-1.
+- Mechanism: (1) the composition's join is a union-find of places per instance
+  (`place_class.vl:pcJoin`): a binding is a place, a field, element, map value or key is a slot of
+  its container's class at any depth, a `for` variable is its iterable's element slot, and a
+  container-typed alias (`const s = r`, `let s = r.f`) joins the two places, so aliases share
+  slots; function values flow into a class along the join's write edges as before. A call through
+  a value is caller-decided when its callee's class is a slot, at any depth, of a hole parameter's
+  class. (2) A hole function member's instance at a call through its set is keyed at that call's
+  binding, so the check builds that member's arm. (3) A delivery that holds a set at a closed
+  function type one member's result does not fit is refused where the delivery is checked, before
+  either decider runs. The completeness rule reads the composed open mark, not the callee's spelling.
+- Deletes: `arrow_compose.vl:acKeyedRoot`, `acFieldSlot`, `acSlotBinding`, `acLoopIterOf` and the
+  binding keying of `acFieldPlace`/`acElemPlace`; the PerCaller/PerCallerLoop split;
+  `check_fn_tag.vl:ftFactArmsAtCheck`, `ftDeliveryMisfits`, and `ftMintComplete`'s spelling
+  entries for a `for` variable and a composed `let`.
+- Acceptance: D19200 (`r.f.g`), D19201 (`for f in m.values()`), D19202 (`let g = r.f`), D19203
+  (`const s = r; s.f`); D18007 keeps running.
+
 **R3-2. A lambda's instance reads its encloser's join for a captured `const`.** **Now**, after R3-1.
 - Deletes: the handed no-fact retry in `check_fn_tag.vl`.
 - Acceptance: `d17881_identity_fn_body_capture_unann` runs with the retry gone.
