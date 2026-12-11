@@ -12,6 +12,7 @@ import { boxRecordTyAt } from "./emit_plan_coerce"
 // builder, and trap order (rule 9) with the first pass that moves a check. Until steps I2-I7
 // build them, the arms for records, lists, casts, tags, maps and closures have no input.
 import {
+  IR_STUB_UNIT,
   IrFn,
   IrNode,
   OImm,
@@ -4450,7 +4451,8 @@ const noRead: Rhs = { ggSym: -1, ggNonNull: false, ggNn: -1 }
 
 // Rule 11, R2a's flip dispatch, on unit `f` as built: each call `irFlipArms` records tests every
 // member id of its class but the one its final `else` takes, and each arm's direct call is that
-// member's unit at the call's signature; a single member is one direct call of its unit.
+// member's unit at the call's signature, or a trap stub where the decision recorded one; a single
+// member is one direct call of its unit.
 export function irVerifyFlips(f: IrFn): IrVerdict {
   vf = f
   vfRule = 0
@@ -4482,7 +4484,7 @@ function flipCallsIn(ids: i32[], at: i32): i32[] {
   for id in ids {
     if id < 0 || id >= vf.irNodes.length || vf.irNodeAt[id] != at { continue }
     const c = flipCallOf(vf.irNodes[id])
-    if c >= 0 { out.push(c) }
+    if c >= 0 || c == IR_STUB_UNIT { out.push(c) }
   }
   return out
 }
@@ -4494,8 +4496,9 @@ function flipCallOf(n: IrNode): i32 {
   return flipNoCall("no other statement kind holds a flipped arm's direct call")
 }
 
+// A trap stub (`RDeadNever`) counts as the stub unit, so only an arm recorded as a stub may be one.
 function flipRhsCallee(r: Rhs): i32 {
-  return if r is RCall { r.caCallee } else { -1 }
+  return if r is RCall { r.caCallee } else if r is RDeadNever { IR_STUB_UNIT } else { -1 }
 }
 
 function flipNoCall(_why: string): i32 { return -1 }
@@ -4596,7 +4599,7 @@ function flipChain(at: i32, ms: i32[], us: i32[]) {
     if !(n is SIf) || !(n.siCond is OVar) { break }
     const m = flipTestId(n.siCond.ov, at)
     const u = flipUnitOf(ms, us, m)
-    if u < 0 || i32ListHas(seen, m) {
+    if (u < 0 && u != IR_STUB_UNIT) || i32ListHas(seen, m) {
       return fail(
         11,
         at,

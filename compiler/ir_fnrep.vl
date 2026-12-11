@@ -39,8 +39,10 @@ import {
   fnrepResultTyOf,
   fnrepResultsClear,
   fnrepWalkedNote,
+  lvValueOf,
 } from "./fnrep_state"
 import {
+  IR_STUB_UNIT,
   IrFn,
   IrNode,
   OImm,
@@ -324,25 +326,19 @@ import {
 export let gFnrepShadow = 0
 export function setFnrepShadow(k: i32) { return irFnrepShadowSet(k) }
 
-// Arms or disarms the shadow and uninstalls the row hooks; the shadow entry's `setFnrepShadow`
-// installs them after this while armed, so they hold only then.
+// Arms or disarms the shadow and uninstalls the row hook; the shadow entry's `setFnrepShadow`
+// installs it after this while armed, so it holds only then.
 export function irFnrepShadowSet(k: i32) {
   gFnrepShadow = if k == 1 { 1 } else { 0 }
   fnrepFinishFn = fnrepFinishNone
-  fnrepDevirtFn = fnrepDevirtNone
   return 0
 }
 
-// The shadow's row hooks, which only `fnrep_shadow.vl` installs (`entry_tooling.vl`'s build); the
-// default seed answers no rows and notes no devirtualised call.
+// The shadow's row hook, which only `fnrep_shadow.vl` installs (`entry_tooling.vl`'s build); the
+// default seed answers no rows.
 export let fnrepFinishFn: () => string[] = fnrepFinishNone
-export let fnrepDevirtFn: (fnPos: i32, f: IrFn, id: i32, callee: i32) => i32 = fnrepDevirtNone
 
 function fnrepFinishNone(): string[] { return [] }
-
-function fnrepDevirtNone(_fnPos: i32, _f: IrFn, _id: i32, _callee: i32): i32 {
-  return 0
-}
 
 // Places by key, and the union-find over them: a place is a node, a root is a class. A class's
 // pointee (`pcPtee`, -1 for none) is its cell content's place (plan §2, Steensgaard).
@@ -474,7 +470,6 @@ export let dcArity: i32[] = []
 let dcAtIx: i32[] = []
 let dcFrom: i32[] = []
 export let unitArity: {[i32]: i32} = Map()
-export let dvDecl: i32[] = []
 // Each devirtualized call's binding place, its one callee slot and its source call node: `lost`
 // reads what reaches the binding against that callee.
 export let dvPlace: i32[] = []
@@ -624,7 +619,6 @@ export function irFnrepReset() {
   fnrepParamsReset()
   fnrepLocalsReset()
   unitArity = Map()
-  dvDecl = []
   dvPlace = []
   dvCallee = []
   dvAt = []
@@ -2008,7 +2002,22 @@ function directCall(fnPos: i32, f: IrFn, id: i32, dst: i32, r: RCall) {
     if id >= 0 && id < f.irNodeAt.length { f.irNodeAt[id] } else { -1 },
   )
   dcFrom.push(fnPos)
-  if gFnrepShadow == 1 { fnrepDevirtFn(fnPos, f, id, r.caCallee) }
+  // A devirtualized call is a value call of its binding's class at the call's signature, so the
+  // class's members are called there too.
+  const via = r.caVia
+  if via != null {
+    const vp = if via is OVar && via.ov < 0 { -1 } else { opPlace(fnPos, f, via) }
+    if vp < 0 {
+      unkeyed("devirtualized call with no binding place")
+    } else {
+      dvPlace.push(vp)
+      dvCallee.push(r.caCallee)
+      dvAt.push(
+        if id >= 0 && id < f.irNodeAt.length { f.irNodeAt[id] } else { -1 },
+      )
+      valueCall(fnPos, f, id, via, r.caArgs, dst, "direct", -1)
+    }
+  }
   return 0
 }
 
@@ -2738,13 +2747,9 @@ function instOf(d: i32, sg: i32, hint: i32): i32 {
     return if sigTakes(ks, hp) { hint } else { -6 }
   }
   // A generic member mono instanced only into its own slot has that one unit at every signature.
-  let more = false
-  let q0 = 0
-  while q0 < monoInstFe.length && q0 < monoInstOrig.length && !more {
-    if monoInstOrig[q0] == orig && monoInstFe[q0] != orig { more = true }
-    q0 = q0 + 1
+  if !instancedElsewhere(orig) {
+    return if i32ListHas(monoStubSlots, orig) { -3 } else { orig }
   }
-  if !more { return if i32ListHas(monoStubSlots, orig) { -3 } else { orig } }
   if sg < 0 || sg >= sigTys.length { return -1 }
   const tys = sigTys[sg]
   for t in tys {
@@ -2775,6 +2780,112 @@ function instOf(d: i32, sg: i32, hint: i32): i32 {
     if elabKeyAtPos(c) == k { return c }
   }
   return -2
+}
+
+// Creation `c`'s unit `u` at value call `v` (`creationUnitAt`'s), or `IR_STUB_UNIT` where it is the
+// member's one unit (`oneUnitOf`) and the member does not fit the call (`memberFitsAt`). The
+// checker checks each value reaching a callee against the callee's type and validated no such
+// pair, so no value of the member reaches the call: its arm is a trap stub.
+function armUnitAt(c: i32, v: i32, u: i32): i32 {
+  if v < 0
+    || v >= vcSig.length
+    || c < 0
+    || c >= crDecl.length
+    || c >= crSlot.length {
+    return -1
+  }
+  if u < 0 || oneUnitOf(crDecl[c], crSlot[c]) != u { return u }
+  return if memberFitsAt(c, u, v) == 0 { IR_STUB_UNIT } else { u }
+}
+
+// Whether creation `c`'s member, as `fnStmts` slot `fe`, fits value call `v`: 1 where its type
+// (`memberOwnTy`) is assignable to the call's (`callTyOf`), 0 where not, -1 where either is
+// unknown or open. An open call type is read as the call's own signature (`sigRefuses`).
+function memberFitsAt(c: i32, fe: i32, v: i32): i32 {
+  if v < 0 || v >= vcSig.length { return -1 }
+  const own = memberOwnTy(c, fe)
+  const f = ownFits(own, callTyOf(v))
+  if f >= 0 || !closedFn(own) { return f }
+  const sg = vcSig[v]
+  if sg < 0 || sg >= sigTys.length { return -1 }
+  for x in sigTys[sg] {
+    if x < 0 || irTyOpen(x) { return -1 }
+  }
+  return if sigRefuses(own, sg) { 0 } else { 1 }
+}
+
+// Whether a value of closed function type `own` fits a call at type `t`: 1 assignable, 0 not, -1
+// where either is unknown or open.
+function ownFits(own: i32, t: i32): i32 {
+  if !closedFn(own) || !closedFn(t) { return -1 }
+  return if assignable(own, t) { 1 } else { 0 }
+}
+
+function closedFn(t: i32): boolean {
+  return t >= 0 && t < T.tys.length && tyAt(t) is TyFunc && !irTyOpen(t)
+}
+
+// The type creation `c` has as a value of slot `fe`: that instance's own signature where its key
+// names it (`slotOwnTy`), else its declaration's type in the frame of the unit it is created in.
+function memberOwnTy(c: i32, fe: i32): i32 {
+  const inst = slotOwnTy(fe, crDecl[c])
+  if inst >= 0 { return inst }
+  const u = if crPlace[c] >= 0 && crPlace[c] < placeUnit.length { placeUnit[crPlace[c]] } else { -2 }
+  return nodeTyAt(
+    crDecl[c],
+    if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 },
+  )
+}
+
+// The function type value call `v` is made at: its own signature where the builder keyed it there,
+// else the callee's type as the builder typed its operand in the unit's own frame, never a place's
+// (a shared container row may join unrelated record types); -1 where that type names another
+// `$fnsig` than the call's.
+function callTyOf(v: i32): i32 {
+  if v < 0 || v >= vcKeyTy.length { return -1 }
+  const t = if vcKeyTy[v] >= 0 { vcKeyTy[v] } else { vcCalleeTy[v] }
+  return if t >= 0 && fnsigOfTy(t) == vcFnsig[v] { t } else { -1 }
+}
+
+// Whether closed function type `ft` refuses a call at closed signature `sg`, typed as a function
+// type is: an argument not assignable to its parameter, or its result not to the call's. Another
+// arity refuses nothing.
+function sigRefuses(ft: i32, sg: i32): boolean {
+  const t = tyAt(ft)
+  if !(t is TyFunc) { return false }
+  const tys = sigTys[sg]
+  const n = t.fnParamTypes.length
+  if tys.length != n + 1 { return false }
+  let i = 0
+  while i < n {
+    if !assignable(tys[i], t.fnParamTypes[i]) { return true }
+    i = i + 1
+  }
+  return !assignable(t.fnRet, tys[n])
+}
+
+// Whether mono instanced the generic templated at slot `orig` into a slot other than its own.
+function instancedElsewhere(orig: i32): boolean {
+  let q = 0
+  while q < monoInstFe.length && q < monoInstOrig.length {
+    if monoInstOrig[q] == orig && monoInstFe[q] != orig { return true }
+    q = q + 1
+  }
+  return false
+}
+
+// The one unit member `d` (its closure's slot `hint`) has at every signature, as `instOf` answers
+// it without reading the signature: a non-generic member's, or a generic's mono instanced only into
+// its own slot; -1 for any other member.
+function oneUnitOf(d: i32, hint: i32): i32 {
+  if d < 0 || d >= P.nodes.length { return -1 }
+  const orig = slotOfDecl(d, hint)
+  const generic = orig >= 0 && orig < monoGen.length && monoGen[orig] == 1
+  if !generic { return if hint >= 0 { hint } else { orig } }
+  if hint >= 0 || instancedElsewhere(orig) || i32ListHas(monoStubSlots, orig) {
+    return -1
+  }
+  return orig
 }
 
 // Whether function type `ft` takes parameter types `ps`, each the same sealed type.
@@ -2825,6 +2936,7 @@ export function closeOverMembers(): i32[] {
   let foreign = 0
   let foreignAtSig = 0
   let tagArm = 0
+  let notTaken = 0
   let grew = true
   while grew {
     grew = false
@@ -2846,12 +2958,15 @@ export function closeOverMembers(): i32[] {
           done[k] = true
           grew = true
           const u0 = instOf(crDecl[c2], vcSig[v], crSlot[c2])
-          const u = if u0 == -6 { creationUnitAt(c2, vcSig[v]) } else { u0 }
+          const u1 = if u0 == -6 { creationUnitAt(c2, vcSig[v]) } else { u0 }
+          const u = if u1 >= 0 { armUnitAt(c2, v, u1) } else { u1 }
           if u0 == -6 && u >= 0 { foreignAtSig = foreignAtSig + 1 }
-          if u < 0 { noInstCall.push(vcPlace[v]) }
+          if u < 0 && u != IR_STUB_UNIT { noInstCall.push(vcPlace[v]) }
           // A tag call's units are its dispatch's arms, walked as direct calls; it joins nothing.
           if vcToday[v] == "tag" && (u == -1 || u == -2 || u == -4) {
             tagArm = tagArm + 1
+          } else if u == IR_STUB_UNIT {
+            notTaken = notTaken + 1
           } else if u == -6 {
             foreign = foreign + 1
           } else if u == -5 {
@@ -2906,6 +3021,7 @@ export function closeOverMembers(): i32[] {
     foreignAtSig,
     resolvedLateAtDecide,
     instGrewByDecide,
+    notTaken,
   ]
 }
 
@@ -3212,7 +3328,6 @@ export let decHeldForeignCall = 0
 export let decHeldForeignRoots: i32[] = []
 export let decHeldNeverCall = 0
 export let decHeldGenericAlias = 0
-export let decHeldLoopValue = 0
 export let decHeldMapResult = 0
 export let decHeldIdentity = 0
 export let decHeldHigher = 0
@@ -3276,7 +3391,6 @@ export function irFnrepRetype(): i32 {
   decHeldForeignRoots = []
   decHeldNeverCall = 0
   decHeldGenericAlias = 0
-  decHeldLoopValue = 0
   decHeldMapResult = 0
   decHeldIdentity = 0
   decHeldHigher = 0
@@ -3578,29 +3692,6 @@ export function irFnrepRetype(): i32 {
     if genericAlias {
       decHeldGenericAlias = decHeldGenericAlias + 1
       decWhy[r] = "held-generic-alias"
-      continue
-    }
-    // A loop or labelled block's value reaches its binding through a carrier, or an own-value `if`,
-    // the loop-value rewrite typed at today's storage; a class one of whose values leaves such a
-    // loop keeps it.
-    let loopValue = false
-    for c3 in crOf[r] ?? [] {
-      if (
-        c3 >= 0
-        && c3 < crNode.length
-        && lvExitLoops.has(unwrapParen(crNode[c3]))
-      ) {
-        loopValue = true
-      }
-    }
-    let i5 = 0
-    while i5 < nodes.length {
-      if lvExitLoops.has(nodes[i5]) { loopValue = true }
-      i5 = i5 + 2
-    }
-    if loopValue {
-      decHeldLoopValue = decHeldLoopValue + 1
-      decWhy[r] = "held-loop-value"
       continue
     }
     // Each arm returns a map at its own unit's row, where today's closure call joins them at the
@@ -4185,6 +4276,20 @@ function inBox(ps: i32[], home: {[i32]: i32}, box: {[i32]: boolean}): boolean {
 // signature, kept by the calling unit and the call node, in member order without repeats.
 let flipArms: {[i64]: i32[]} = Map()
 
+// The trap-stub arms the decision recorded over every dispatched call (`IR_STUB_UNIT`).
+export function flipStubArms(): i32 {
+  let n = 0
+  for k in flipArms.keys() {
+    const a = flipArms[k] ?? []
+    let i = 1
+    while i < a.length {
+      if a[i] == IR_STUB_UNIT { n = n + 1 }
+      i = i + 2
+    }
+  }
+  return n
+}
+
 function flipArmsOf(v: i32, crs: i32[]): i32[] {
   const vp = vcPlace[v]
   const u = if vp >= 0 && vp < placeUnit.length { placeUnit[vp] } else { -2 }
@@ -4199,8 +4304,8 @@ function flipArmsOf(v: i32, crs: i32[]): i32[] {
       i = i + 2
     }
     if seen { continue }
-    const fe = creationUnitAt(c, vcSig[v])
-    if fe < 0 { return [] }
+    const fe = armUnitAt(c, v, creationUnitAt(c, vcSig[v]))
+    if fe < 0 && fe != IR_STUB_UNIT { return [] }
     arms.push(d)
     arms.push(fe)
   }
@@ -4539,7 +4644,8 @@ function unnamedPlace(ps: i32[]): boolean {
 
 // The function type the decided-parameter table records for parameter place `q` of keyed unit `u`
 // (`fnrepParamSet`, by its wasm slot), or -1 where the builder does not read the table there: a
-// capture, a bundle parameter, or a type that is not one closed function type.
+// capture, a bundle parameter, or a type that is not one function type. An open one is served: a
+// call through it at a signature a member's unit does not take is a trap stub (`armUnitAt`).
 function keyedParTy(ps: i32[], u: i32, q: i32): i32 {
   const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
   const fd = if fx >= 0 { nodeAt(fx) } else { null }
@@ -4556,9 +4662,7 @@ function keyedParTy(ps: i32[], u: i32, q: i32): i32 {
     const n = placeNodeOf(v)
     if n >= 0 && idCanon(n) == pd { ty = placeTy[v] }
   }
-  if ty < 0 || ty >= T.tys.length || !(tyAt(ty) is TyFunc) || irTyOpen(ty) {
-    return -1
-  }
+  if ty < 0 || ty >= T.tys.length || !(tyAt(ty) is TyFunc) { return -1 }
   return ty
 }
 
@@ -4636,12 +4740,22 @@ function retypeNodes(ps: i32[]): i32[] {
     const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
     const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
     const mine: i32[] = [n]
-    const nd = nodeAt(n)
-    if nd is Param || nd is LetDecl {
-      const ann = if nd is Param { nd.parType } else if nd is LetDecl { nd.letType } else { -1 }
-      if ann >= 0 { mine.push(ann) }
-      // A start body's locals are read under the program's root, re-typed in the column.
-      readsOf(if fx >= 0 { fx } else { emitRootIx }, n, mine)
+    // A loop value's nodes are its class's: each node the loop-value rewrite typed at it, and
+    // each binding among them with its reads.
+    let j = 0
+    while j < mine.length {
+      const m = mine[j]
+      j = j + 1
+      const nd = nodeAt(m)
+      if nd is Param || nd is LetDecl {
+        const ann = if nd is Param { nd.parType } else if nd is LetDecl { nd.letType } else { -1 }
+        if ann >= 0 && !i32ListHas(mine, ann) { mine.push(ann) }
+        // A start body's locals are read under the program's root, re-typed in the column.
+        readsOf(if fx >= 0 { fx } else { emitRootIx }, m, mine)
+      }
+      lvValueJoin(lvValueOf[m] ?? -1, mine)
+      const mk = lvExitLoops[m] ?? -1
+      lvValueJoin(if mk <= -2 { -2 - mk } else { mk }, mine)
     }
     for x in mine {
       const k = keyNN("n", x, fx)
@@ -4653,6 +4767,20 @@ function retypeNodes(ps: i32[]): i32[] {
     }
   }
   return out
+}
+
+// Pushes onto `out` the nodes carrying loop `lv`'s value (`lvValueOf`) and the values its exits
+// hand out (`lvExitLoops`), each once.
+function lvValueJoin(lv: i32, out: i32[]) {
+  if lv < 0 { return 0 }
+  for x in lvValueOf.keys() {
+    if (lvValueOf[x] ?? -1) == lv && !i32ListHas(out, x) { out.push(x) }
+  }
+  for v in lvExitLoops.keys() {
+    const mk = lvExitLoops[v] ?? -1
+    if (mk == lv || mk == -2 - lv) && !i32ListHas(out, v) { out.push(v) }
+  }
+  return 0
 }
 
 // Pushes onto `out` each `Ident` under `root` that reads declaration `d`, in the walk's order. Each
@@ -5682,11 +5810,7 @@ export function irFnrepConvNote() {
       // The call's key is the `$fnsig` type the builder wrote it at; its key text names that type.
       const fs = vcFnsig[v]
       const key = keyAt[fs] ?? ""
-      // The call's own signature where the builder keyed it there, else the callee's type as the
-      // builder typed its operand in the unit's own frame, never a place's (a shared container row
-      // may join unrelated record types); a type naming another `$fnsig` than `vcFnsig` takes none.
-      const t0 = if vcKeyTy[v] >= 0 { vcKeyTy[v] } else { vcCalleeTy[v] }
-      const t = if t0 >= 0 && fnsigOfTy(t0) == fs { t0 } else { -1 }
+      const t = callTyOf(v)
       const ck = flipCallKey(v)
       const other = callOf[ck] ?? r
       callOf[ck] = r
@@ -5718,11 +5842,7 @@ export function irFnrepConvNote() {
     let any = false
     for c2 in byClass[r] ?? [] {
       const fe = crSlot[c2]
-      const u = placeUnit[crPlace[c2]]
-      // A creation stored at an instance of its own declaration has that instance's signature;
-      // any other, its declaration's type in its unit's frame.
-      const inst = slotOwnTy(fe, crDecl[c2])
-      const own = if inst >= 0 { inst } else { nodeTyAt(crDecl[c2], if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }) }
+      const own = memberOwnTy(c2, fe)
       const sigOk = cloSigKeyExt(fe) != "" && !cloLifted(fe)
       const js: i32[] = []
       let i = 0
@@ -5732,9 +5852,7 @@ export function irFnrepConvNote() {
           && cloSigTypeIdxAt(cloSigPosOfKey(ks[i]))
             != cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(fe)))
           && ft is TyFunc
-          && own >= 0
-          && !irTyOpen(own)
-          && assignable(own, ts[i]) {
+          && ownFits(own, ts[i]) == 1 {
           js.push(fnrepConvSet(fe, ks[i], ft.fnParamTypes, ft.fnRet))
           conv[convKey(c2, cloSigTypeIdxAt(cloSigPosOfKey(ks[i])))] = true
           any = true
