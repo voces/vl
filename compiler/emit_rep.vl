@@ -4891,6 +4891,7 @@ let repMaskMemo: i32[] = []
 let repGen = 0
 
 export function repReset() {
+  rfIdxReset()
   canonRepUnready()
   rtCountReset()
   rofMemo = Map()
@@ -6291,93 +6292,114 @@ export let repForgetGen = 0
 export function repForgetSet(s: i32) {
   if s < 0 { return 0 }
   repForgetGen = repForgetGen + 1
-  const memo: {[i32]: i32} = Map()
-  let i = 0
-  while i < rtByTy.length {
-    if rtByTy[i] >= 0 && tyCarriesSet(i, s, memo) { rtByTy[i] = -1 }
-    i = i + 1
+  let hit = false
+  for t in tysCarryingSet(s) {
+    if rfForgetAt(t) { hit = true }
   }
-  i = 0
-  while i < rtNulByInner.length {
-    if rtNulByInner[i] >= 0 && tyCarriesSet(i, s, memo) { rtNulByInner[i] = -1 }
-    i = i + 1
-  }
-  rfForgetI32(hcCanonMemo, s, memo)
-  rfForgetI32(hcRowMemo, s, memo)
-  rfForgetI32(hcStoreMemo, s, memo)
-  rfForgetI32(hcElemMemo, s, memo)
-  rfForgetI32(hcMvMemo, s, memo)
-  rfForgetStr(repKeyMemo, s, memo)
-  rfForgetStr(repElemMemo, s, memo)
-  const gone: i32[] = []
-  for t, _d in rofMemo {
-    if tyCarriesSet(t, s, memo) { gone.push(t) }
-  }
-  for t in gone { rofMemo.delete(t) }
-  // The answers keyed by slot or layout rather than by type, dropped whole.
-  nulAtomTyMemoReset()
-  repSlotRepEpoch = -1
-  canonRepDirty()
-  return 0
-}
-
-function rfForgetI32(m: i32[], s: i32, memo: {[i32]: i32}) {
-  let i = 0
-  while i < m.length {
-    if m[i] != -1 && tyCarriesSet(i, s, memo) { m[i] = -1 }
-    i = i + 1
+  // The answers keyed by slot or layout rather than by type, dropped whole where a type moved.
+  if hit {
+    nulAtomTyMemoReset()
+    repSlotRepEpoch = -1
+    canonRepDirty()
   }
   return 0
 }
 
-function rfForgetStr(m: string[], s: i32, memo: {[i32]: i32}) {
-  let i = 0
-  while i < m.length {
-    if m[i] != "" && tyCarriesSet(i, s, memo) { m[i] = "" }
-    i = i + 1
+// Forgets every per-type rep answer at type `t`; whether any was held.
+function rfForgetAt(t: i32): boolean {
+  let had = false
+  if t < rtByTy.length && rtByTy[t] >= 0 {
+    rtByTy[t] = -1
+    had = true
   }
+  if t < rtNulByInner.length && rtNulByInner[t] >= 0 {
+    rtNulByInner[t] = -1
+    had = true
+  }
+  for m in [hcCanonMemo, hcRowMemo, hcStoreMemo, hcElemMemo, hcMvMemo] {
+    if t < m.length && m[t] != -1 {
+      m[t] = -1
+      had = true
+    }
+  }
+  for m in [repKeyMemo, repElemMemo] {
+    if t < m.length && m[t] != "" {
+      m[t] = ""
+      had = true
+    }
+  }
+  if rofMemo.has(t) {
+    rofMemo.delete(t)
+    had = true
+  }
+  return had
+}
+
+// The types carrying each set, indexed over the arena up to `rfIdxUpTo` and extended on each ask,
+// so a decision marking many sets reads each type once.
+let rfIdx: {[i32]: i32[]} = Map()
+let rfIdxUpTo = 0
+let rfIdxEpoch = -1
+
+// Forgets the carrier index, at the start of a compile.
+export function rfIdxReset() {
+  rfIdx = Map()
+  rfIdxUpTo = 0
   return 0
 }
 
-// Whether type `t` holds set `s`'s function type anywhere in it; `memo` is 1 no, 2 yes, 3 walking.
-export function tyCarriesSet(t: i32, s: i32, memo: {[i32]: i32}): boolean {
-  if t < 0 || t >= T.tys.length { return false }
-  const m = memo[t] ?? 0
-  if m != 0 { return m == 2 }
-  memo[t] = 3
+// Every arena type carrying set `s`.
+export function tysCarryingSet(s: i32): i32[] {
+  // An in-place type write may move a type's sets: the index is rebuilt.
+  if rfIdxEpoch != tyEmitEpoch {
+    rfIdxReset()
+    rfIdxEpoch = tyEmitEpoch
+  }
+  while rfIdxUpTo < T.tys.length {
+    const t = rfIdxUpTo
+    const seen: {[i32]: boolean} = Map()
+    const out: i32[] = []
+    tySetsInto(t, seen, out)
+    for x in out {
+      const l = rfIdx[x] ?? []
+      l.push(t)
+      rfIdx[x] = l
+    }
+    rfIdxUpTo = rfIdxUpTo + 1
+  }
+  return rfIdx[s] ?? []
+}
+
+// Pushes onto `out` each set a function type within `t` belongs to, once.
+function tySetsInto(t: i32, seen: {[i32]: boolean}, out: i32[]) {
+  if t < 0 || t >= T.tys.length || seen.has(t) { return 0 }
+  seen[t] = true
   const o = tyAt(t)
-  let r = false
   match o {
     TyFunc => {
-      r = fnTagSetOfTy(t) == s
-      for pt in o.fnParamTypes {
-        if tyCarriesSet(pt, s, memo) { r = true }
-      }
-      if tyCarriesSet(o.fnRet, s, memo) { r = true }
+      const fs = fnTagSetOfTy(t)
+      if fs >= 0 && !i32ListHas(out, fs) { out.push(fs) }
+      for pt in o.fnParamTypes { tySetsInto(pt, seen, out) }
+      tySetsInto(o.fnRet, seen, out)
     }
     TyObj => {
-      for ft in o.objFieldTypes {
-        if tyCarriesSet(ft, s, memo) { r = true }
-      }
+      for ft in o.objFieldTypes { tySetsInto(ft, seen, out) }
     }
     TyArray => {
-      r = tyCarriesSet(tyElemOf(o), s, memo)
+      tySetsInto(tyElemOf(o), seen, out)
     }
     TyNullable => {
-      r = tyCarriesSet(o.nInner, s, memo)
+      tySetsInto(o.nInner, seen, out)
     }
     TyMap => {
-      r = tyCarriesSet(tyValOf(o), s, memo)
+      tySetsInto(tyValOf(o), seen, out)
     }
     TyUnion => {
-      for um in o.uMembers {
-        if tyCarriesSet(um, s, memo) { r = true }
-      }
+      for um in o.uMembers { tySetsInto(um, seen, out) }
     }
     TyPrim | TyNeg | TyVar | TyLit | TyErr => {}
   }
-  memo[t] = if r { 2 } else { 1 }
-  return r
+  return 0
 }
 
 // The `null` unit's rep: the one value of a type that is only `null`, the bottom ref.

@@ -333,7 +333,7 @@ import {
   repRecordFieldNames,
   repSigKindOfTy,
   repTyOf,
-  tyCarriesSet,
+  tysCarryingSet,
 } from "./emit_rep"
 
 export let gFnrepShadow = 0
@@ -517,6 +517,8 @@ let lwUnplaced = false
 let alWritten: {[i32]: boolean} = Map()
 
 export function irFnrepReset() {
+  origIdx = Map()
+  origIdxLen = -1
   setKids = []
   setFieldWrite = false
   decWhy = Map()
@@ -2734,13 +2736,33 @@ export function startPosOf(k: i32): i32 { return -4 - k }
 
 // The `fnStmts` slot that holds member `d`'s template: mono's original slot for it, else its own.
 function slotOfDecl(d: i32, hint: i32): i32 {
-  let orig = 0
-  while orig < monoOrigNode.length && monoOrigNode[orig] != d {
-    orig = orig + 1
-  }
-  if orig < monoOrigNode.length { return orig }
+  const orig = origSlotOf(d)
+  if orig >= 0 { return orig }
   const own = fnStmtsPosOf(d)
   return if own >= 0 { own } else { hint }
+}
+
+// The first slot whose mono original is `d`, or -1: indexed over `monoOrigNode`, rebuilt when it
+// grows or a hit no longer names `d`.
+let origIdx: {[i32]: i32} = Map()
+let origIdxLen = -1
+
+function origSlotOf(d: i32): i32 {
+  const hit = origIdx[d] ?? -1
+  if (
+    origIdxLen == monoOrigNode.length
+    && (hit < 0 || hit < monoOrigNode.length && monoOrigNode[hit] == d)
+  ) {
+    return hit
+  }
+  origIdx = Map()
+  origIdxLen = monoOrigNode.length
+  let i = monoOrigNode.length - 1
+  while i >= 0 {
+    origIdx[monoOrigNode[i]] = i
+    i = i - 1
+  }
+  return origIdx[d] ?? -1
 }
 
 // The unit of member `d` a call at signature `sg` reaches (plan §4.1 `inst`): a closure's slot
@@ -3570,6 +3592,17 @@ export function irFnrepRetype(): i32 {
   for r9, i9 in decRoot {
     setKeyOf[r9] = membersKey(decMembers[i9]) + "|" + (unitsOfRoot[r9] ?? "")
   }
+  // Each place type's places, so a set's carriers are found from its types (`setHeldApart`).
+  const tyPlaces: {[i32]: i32[]} = Map()
+  let tq = 0
+  while tq < placeTy.length {
+    if placeTy[tq] >= 0 {
+      const l = tyPlaces[placeTy[tq]] ?? []
+      l.push(tq)
+      tyPlaces[placeTy[tq]] = l
+    }
+    tq = tq + 1
+  }
   // The set keys of the decided classes whose slots each container class holds.
   const boxKeys: {[i32]: string[]} = Map()
   for q0, cr0 in kidHome {
@@ -3581,6 +3614,7 @@ export function irFnrepRetype(): i32 {
       boxKeys[cr0] = ks0
     }
   }
+  boxesMemo = Map()
   const allOf: {[i32]: i32[]} = Map()
   let pa = 0
   while pa < pcCount(PC) {
@@ -3909,7 +3943,7 @@ export function irFnrepRetype(): i32 {
       && fnTagSetTy(s) >= 0
       && (recN.length == 0
         || keyedContainer(recN)
-        || setHeldApart(s, r, recN, setKeyOf[r] ?? "", boxKeys, setKeyOf))
+        || setHeldApart(s, r, recN, setKeyOf[r] ?? "", boxKeys, setKeyOf, tyPlaces))
     ) {
       decHeldSharedSet = decHeldSharedSet + 1
       decWhy[r] = "held-shared-set"
@@ -4441,6 +4475,7 @@ function setHeldApart(
   key: string,
   boxKeys: {[i32]: string[]},
   setKeyOf: {[i32]: string},
+  tyPlaces: {[i32]: i32[]},
 ): boolean {
   const boxes: {[i32]: boolean} = Map()
   let i = 0
@@ -4448,16 +4483,11 @@ function setHeldApart(
     boxes[recN[i]] = true
     i = i + 2
   }
-  const memo: {[i32]: i32} = Map()
   const same: {[i32]: boolean} = Map()
-  let q = 0
-  while q < placeTy.length {
-    const rq = find(q)
-    if (
-      rq != r
-      && !(boxes[placeNodeOf(q)] ?? false)
-      && tyCarriesSet(placeTy[q], s, memo)
-    ) {
+  for t in tysCarryingSet(s) {
+    for q in tyPlaces[t] ?? [] {
+      const rq = find(q)
+      if rq == r || (boxes[placeNodeOf(q)] ?? false) { continue }
       if !same.has(rq) {
         const di = decRoot[rq] ?? -1
         same[rq] = di >= 0
@@ -4467,7 +4497,6 @@ function setHeldApart(
       }
       if !(same[rq] ?? false) { return true }
     }
-    q = q + 1
   }
   return false
 }
@@ -4541,6 +4570,10 @@ function inBox(
 
 // The container classes slot place `q` sits in, from its own out through each container holding it.
 function boxesOut(q: i32, home: {[i32]: i32}, allOf: {[i32]: i32[]}): i32[] {
+  const cr = if isSlotPlace(q) { home[q] ?? -1 } else { -1 }
+  if cr < 0 { return [] }
+  const got = boxesMemo.get(cr)
+  if got != null { return got }
   const out: i32[] = []
   const work: i32[] = [q]
   let k = 0
@@ -4548,13 +4581,17 @@ function boxesOut(q: i32, home: {[i32]: i32}, allOf: {[i32]: i32[]}): i32[] {
     const w = work[k]
     k = k + 1
     if !isSlotPlace(w) { continue }
-    const cr = home[w] ?? -1
-    if cr < 0 || i32ListHas(out, cr) { continue }
-    out.push(cr)
-    for c in allOf[cr] ?? [] { work.push(c) }
+    const c = home[w] ?? -1
+    if c < 0 || i32ListHas(out, c) { continue }
+    out.push(c)
+    for x in allOf[c] ?? [] { work.push(x) }
   }
+  boxesMemo[cr] = out
   return out
 }
+
+// `boxesOut`'s answers by a slot's container class, for one decision's `home` and `allOf`.
+let boxesMemo: {[i32]: i32[]} = Map()
 
 // Value call `v`'s arms through a flipped class: each creation's member and its unit at the call's
 // signature, kept by the calling unit and the call node, in member order without repeats.
