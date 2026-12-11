@@ -47,7 +47,9 @@ of its holes.
    through its view) at a generic's structured parameter binds that parameter's variables to the
    hole's parts (`HD_ELEM`, `HD_FLD`, through `null`; `compiler/check_relate_core.vl:bindGenWalk`),
    so an argument at such a variable is delivered at the hole's part, as each pin of the hole gives
-   it. Every reader reaches a derived hole's root by one walk over the kinds it crosses
+   it. A variable bound to the body's own parameter, or to a read off it through places, is a
+   binding a later closed argument does not replace (`bgOpenBinding`); one bound to a call's
+   result or another function's hole is open, and the later argument fixes it. Every reader reaches a derived hole's root by one walk over the kinds it crosses
    (`compiler/check_hole_pins.vl:hdRootThrough`). A read off a narrowed hole derives from the narrowed hole, so at each pin it reads
    the members that pin's test leaves. A union of inference holes (`_ | _`, an `if` over two
    parameters) reads as one hole that each pin answers as the union substituted
@@ -248,9 +250,9 @@ still answer part of a hole's type.
   walk, a hole argument after a closed argument already bound its variable (`both(0.1, xs)`), a
   list literal at the first argument after a hole receiver's `self`, read at the receiver's
   element (a nullable `self` builds an invalid module), and a free call's argument walk, which
-  takes no hole arm and rebinds a variable bound to a hole off the body's parameter at a later
-  closed argument (the open-binding rule: `insert(xs, 0, [1.5, 2])`, `pick(r.v, 0.1)`;
-  removed when `bgOpenBinding` reads the hole's root), a
+  takes no hole arm (`insert(xs, 0, [1.5, 2])`): a later closed argument then meets the part as
+  a judged bound, which the call-site judge does not yet record, so its refusal would move to the
+  instance's check, a
   method argument (a hole callee's built-in method of a pinned receiver keeps its literal's own type
   through the receiver arm of `compiler/check_relate_core.vl:paramCalleePinned`; removed when a
   built-in method's parameter resolves through `memberCallRetAt`), an intrinsic's argument
