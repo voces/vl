@@ -235,7 +235,15 @@ still answer part of a hole's type.
   default: a list element, a join whose tails are list or record literals at a hole destination
   (refused at check), a map
   `.set` or `.add` argument on a hole receiver (its key and value are no derived hole; pinned by
-  `holeMapDemandPinned`), an argument at a generic's variable bound through an overloaded `self` (`ovHoleCallTy`), a hole nested in a concrete argument (`[x].f(…)` at `self: T[][]`), a map `self` or a `self` whose element is a union of arms, which `bindGenWalk`'s hole arm does not walk, and a list literal at the first argument after a hole receiver's `self`, read at the receiver's element;   method argument (a hole callee's built-in method of a pinned receiver keeps its literal's own type
+  `holeMapDemandPinned`), an argument at a generic's variable bound through an overloaded `self`
+  (`ovHoleCallTy`), a hole nested in a concrete argument (`[x].f(…)` at `self: T[][]`), a map
+  `self` or a `self` whose element is a union of arms, which `bindGenWalk`'s hole arm does not
+  walk, a hole argument after a closed argument already bound its variable (`both(0.1, xs)`), a
+  list literal at the first argument after a hole receiver's `self`, read at the receiver's
+  element (a nullable `self` builds an invalid module), a variable bound to a read off the body's
+  parameter that the arm did not mint (`pick(r.v, 0.1)`: `bgPartHoles` keys a binding's
+  closedness by its mint, removed when `bgOpenBinding` reads the hole's root), a
+  method argument (a hole callee's built-in method of a pinned receiver keeps its literal's own type
   through the receiver arm of `compiler/check_relate_core.vl:paramCalleePinned`; removed when a
   built-in method's parameter resolves through `memberCallRetAt`), an intrinsic's argument
   (`max(x, 1)`), a return delivered through `adoptRetLits`, a radix tree past `i32` delivered to a
