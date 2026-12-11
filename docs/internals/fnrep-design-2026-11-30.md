@@ -721,6 +721,30 @@ that PR's branch only.
   composed facts the decision reads), the STORE B2a and fact-retry loops, internal codes 10 and 40.
 - Acceptance: D18160 prints `11`; D18752, D18941, D18943.
 
+**R3-1c. The composition's producers read place classes.** After R3-1.
+- Mechanism: (1) the composition's join is a union-find of places per instance
+  (`place_class.vl:pcJoin`), started from a copy of the module's classes: a binding is a place;
+  a field, element or map value is a slot of its container's class at any depth; a `for`
+  variable is its iterable's element slot; a built-in's result is placed by its declared signature
+  (`builtinSigOf`), an unsigned one has no place. Every container-typed move (judged under the
+  instance's binding, through `| null`) unifies its two ends; a container value with no class makes
+  its destination lost, never fresh. All unions finish before the members fixpoint; function values
+  flow into a class root along the write edges by inclusion, so a binding may hold more than its
+  parameter seed. (2) Ownership is provenance (`acRootedBuild`): a place is caller-rooted when
+  every value reaching it comes from a hole parameter's slot, or from a hole parameter the seed rule
+  follows into it; a call through a caller-rooted callee is decided per caller. A place rooted
+  through a map value slot is decided per caller only once it is called at a second signature:
+  one closure signature serves a single one, and a map's values convert only whole. A call handing a set to a nested function called directly leaves the set open.
+- Deletes: `arrow_compose.vl:acKeyedRoot`, `acFieldSlot`, `acSlotBinding`, `acLoopIterOf`,
+  `acValueElems`, `acPrimHeld` and the binding keying of `acPlace`; the PerCaller/PerCallerLoop
+  split (`arrowComposedPerCallerLoop`).
+- Left as gaps (fnrep page): the check's arms for a hole function member (`ftFactArmsAtCheck`,
+  R3-5), the misfit decline (`ftDeliveryMisfits`, R3-5), the completeness rule's spellings
+  (`ftMintComplete`, R3-4), and the map value slot's second-signature term (`acElemSig`, R4-5).
+- Acceptance: D19200 (`r.f.g`), D19201 (`for f in m.values()`), D19202 (`let g = r.f`), D19203
+  (`const s = r; s.f`); D18007, D18122 and `fn-param-{index,set}-into-map-param-one-call-two-sigs`
+  keep running.
+
 **R3-2. A lambda's instance reads its encloser's join for a captured `const`.** **Now**, after R3-1.
 - Deletes: the handed no-fact retry in `check_fn_tag.vl`.
 - Acceptance: `d17881_identity_fn_body_capture_unann` runs with the retry gone.

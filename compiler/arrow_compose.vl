@@ -22,6 +22,7 @@ import {
   P,
   Param,
   Program,
+  Spread,
   fnDeclIsNamedPlainAt,
   i32ToStr,
   nodeAt,
@@ -60,7 +61,6 @@ import {
   arrowComposedMultiNote,
   arrowComposedMultiParNote,
   arrowComposedOpenNote,
-  arrowComposedPerCallerLoopNote,
   arrowComposedPerCallerNote,
   arrowComposedReset,
   arrowComposedRsOf,
@@ -108,7 +108,21 @@ import {
   instVecTysAt,
 } from "./check_bind_rows"
 import { nodeTyIxOf } from "./check_node_tys"
-import { tyHasTyVar, tyHoldsHole } from "./tyquery"
+import { nonNullTy, tyHasTyVar, tyHoldsHole } from "./tyquery"
+import {
+  PlaceClasses,
+  pcCopy,
+  pcFind,
+  pcJoin,
+  pcKeySet,
+  pcKeyed,
+  pcKid,
+  pcKidSet,
+  pcNew,
+  pcNewPlace,
+} from "./place_class"
+import { builtinSigOf } from "./check_builtin_methods"
+import { builtinMethodRunsArgs } from "./check_callee"
 import { identFnDeclOf } from "./check_scopes"
 import { parenPeelIx } from "./check_places"
 import { idCanon, identDeclOf, instTemplateOf } from "./symbols"
@@ -160,33 +174,38 @@ const AC_DEPTH = 24
 // first any instance calls it at.
 let acParSig: {[string]: string} = Map()
 let acSetSig: {[string]: string} = Map()
+let acElemSig: {[string]: string} = Map()
 
 // Restores this module's per-compile tables to their initial values (`checkStateReset`), so no
 // program's composition reaches the next on a shared instance.
 export function arrowComposeStateReset() {
-  acCurLostE = Map()
-  acCurLostH = Map()
-  acDone = Map()
-  acElem = Map()
+  acPc = pcNew()
   acHeld = Map()
-  acJoinedE = Map()
-  acJoinedH = Map()
-  acLostE = Map()
-  acLostH = Map()
-  acModAll = Map()
-  acModAllE = Map()
-  acModAllLostE = Map()
-  acModAllLostH = Map()
-  acModElem = Map()
+  acLost = Map()
+  acJoined = Map()
+  acUp = Map()
+  acUpR = Map()
+  acUpName = Map()
+  acRooted = Map()
+  acRootedElem = Map()
+  acCallPl = Map()
+  acPlaceDecl = Map()
+  acKidName = Map()
+  acModPc = pcNew()
   acModHeld = Map()
-  acModLostE = Map()
-  acModLostH = Map()
+  acModLost = Map()
+  acModJoined = Map()
+  acModUp = Map()
+  acModUpR = Map()
+  acModPlaceDecl = Map()
+  acModKidName = Map()
+  acDone = Map()
   acNoFnMemo = Map()
   acRowsIn = Map()
   acSeedsWider = Map()
-  acSlotIds = Map()
   acParSig = Map()
   acSetSig = Map()
+  acElemSig = Map()
   acArgSets = Map()
   acMemo = Map()
   acDecl = []
@@ -194,7 +213,7 @@ export function arrowComposeStateReset() {
   acTys = []
   acWork = []
   acLostMs = []
-  acSlotBind = []
+  acLoseAt = []
   acCurNames = []
   acCurTys = []
   return 0
@@ -213,10 +232,9 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   acRowsIn = Map()
   acLostMs = []
   acRejects = 0
-  acSlotIds = Map()
-  acSlotBind = []
   acParSig = Map()
   acSetSig = Map()
+  acElemSig = Map()
   acNoFnMemo = Map()
   arrowComposedReset()
   // A program holding no set of functions makes no call through one: nothing to compose.
@@ -524,7 +542,7 @@ function acInstFacts(q: i32) {
       // follows: each set an argument carries goes where no instance is composed.
       if st < 0
         && !(acAt(parenPeelIx(hn.callFn)) is Member)
-        && acPlace(parenPeelIx(hn.callFn))[0] != 0 - 1 {
+        && acCalleeNamed(parenPeelIx(hn.callFn)) {
         for a in hn.callArgs {
           const ax = parenPeelIx(a)
           const at = acHeldTyOf(
@@ -567,9 +585,8 @@ function acInstFacts(q: i32) {
         } else if inLam && !closed || !runs {
         } else if rs.length > 0 && !rsOpen {
           arrowComposedFactNote(q, idCanon(x), st, rs)
-          const kr = if f is FuncDecl { acKeyedRoot(parenPeelIx(hn.callFn), f) } else { 0 }
+          const kr = if f is FuncDecl { acCallerRooted(parenPeelIx(hn.callFn)) } else { 0 }
           if kr == 1 { arrowComposedPerCallerNote(st) }
-          if kr == 2 { arrowComposedPerCallerLoopNote(st) }
           if f is FuncDecl {
             arrowComposedTakesNote(
               d,
@@ -585,6 +602,12 @@ function acInstFacts(q: i32) {
             if !sigAt.has(pk) { sigAt[pk] = sg }
             if (acSetSig[pk] ?? sg) != sg { arrowComposedTwoSigsNote(st) }
             if !acSetSig.has(pk) { acSetSig[pk] = sg }
+            // Through a caller-decided map value slot, one signature a closure serves; a second
+            // makes the callers' bindings decide it.
+            if kr == 2 {
+              if (acElemSig[pk] ?? sg) != sg { arrowComposedPerCallerNote(st) }
+              if !acElemSig.has(pk) { acElemSig[pk] = sg }
+            }
             // Through parameters, the signatures of every instance count together.
             if f is FuncDecl && i32ListHas(f.fnParams, cd0) {
               if (acParSig[pk] ?? sg) != sg { arrowComposedMultiParNote(st) }
@@ -734,50 +757,54 @@ function acRetSet(m: i32, r0: i32, ft: i32): i32 {
   return if fnTagSetOfTy(sty) >= 0 { sty } else { 0 - 1 }
 }
 
-// Per binding of the instance in hand (a parameter, `let` or `const`), the members it holds, and
-// per binding holding a list, the members its elements hold; a binding some value of which is
-// not followed is absent, and its type answers.
+// The join in hand: its places (a class per binding, a slot per field, element or map value at
+// any depth), each root's members, its lost roots, the roots an edge writes, each slot's container.
+let acPc: PlaceClasses = pcNew()
 let acHeld: {[i32]: i32[]} = Map()
-let acElem: {[i32]: i32[]} = Map()
-// The bindings, and the lists by their binding, some value of which the join does not follow.
-let acLostH: {[i32]: boolean} = Map()
-let acLostE: {[i32]: boolean} = Map()
-// The members a call through a lost binding may reach: each set sharing one is left open.
+let acLost: {[i32]: boolean} = Map()
+let acJoined: {[i32]: boolean} = Map()
+let acUp: {[i32]: i32} = Map()
+// Per root, its container's root, and whether every value reaching it comes from the caller.
+let acUpR: {[i32]: i32} = Map()
+let acRooted: {[i32]: boolean} = Map()
+// Per caller-rooted root, whether its path from the hole parameter crosses a map value slot.
+let acRootedElem: {[i32]: boolean} = Map()
+// A built-in call's result place, per call node; -1 where it has none.
+let acCallPl: {[i32]: i32} = Map()
 let acLostMs: i32[] = []
 
-// Fills `acHeld`/`acElem` for composed instance `q`: each parameter holds what the instance hands
-// it, each binding its initialiser, and each holds every value written to it, its slots or by a
-// push, joined to a fixpoint. The elaboration binds each at that join.
+// Fills the join for composed instance `q`, starting from the module scope's: each parameter's
+// class holds what the instance hands it, each binding's every value written to it, its slots or
+// by a built-in, joined to a fixpoint. The elaboration binds each at that join.
 function acHeldBuild(q: i32) {
+  acPc = pcCopy(acModPc)
   acHeld = acMapCopy(acModHeld)
-  acElem = acMapCopy(acModElem)
-  acLostH = acFlagCopy(acModLostH)
-  acLostE = acFlagCopy(acModLostE)
+  acLost = acFlagCopy(acModLost)
+  acJoined = acFlagCopy(acModJoined)
+  acUp = acIntCopy(acModUp)
+  acUpR = acIntCopy(acModUpR)
+  acPlaceDecl = acIntCopy(acModPlaceDecl)
+  acKidName = acStrCopy(acModKidName)
+  acRooted = Map()
+  acRootedElem = Map()
+  acCallPl = Map()
   const d = acDecl[q]
-  if d < 0 {
-    acHeld = acMapCopy(acModAll)
-    acElem = acMapCopy(acModAllE)
-    acLostH = acFlagCopy(acModAllLostH)
-    acLostE = acFlagCopy(acModAllLostE)
-    return 0
-  }
+  if d < 0 { return 0 }
   const f = nodeAt(d)
   if !(f is FuncDecl) || f.fnBody < 0 { return 0 }
   return acHeldJoin(d, f.fnBody, f.fnParams, acNames[q], acTys[q])
 }
 
-// The module scope's join, which every instance starts from: each global holds every value
+// The module scope's join, which every instance's starts from: each global holds every value
 // written to it anywhere in the program.
+let acModPc: PlaceClasses = pcNew()
 let acModHeld: {[i32]: i32[]} = Map()
-let acModElem: {[i32]: i32[]} = Map()
-let acModLostH: {[i32]: boolean} = Map()
-let acModLostE: {[i32]: boolean} = Map()
-
-// The module scope's whole join, which its own instance reads.
-let acModAll: {[i32]: i32[]} = Map()
-let acModAllE: {[i32]: i32[]} = Map()
-let acModAllLostH: {[i32]: boolean} = Map()
-let acModAllLostE: {[i32]: boolean} = Map()
+let acModLost: {[i32]: boolean} = Map()
+let acModJoined: {[i32]: boolean} = Map()
+let acModUp: {[i32]: i32} = Map()
+let acModUpR: {[i32]: i32} = Map()
+let acModPlaceDecl: {[i32]: i32} = Map()
+let acModKidName: {[i32]: string} = Map()
 let acRoot = 0 - 1
 
 // The declaration whose instance a node is composed in: its module-level function, a lambda or
@@ -795,44 +822,42 @@ function acOwnerOf(x: i32): i32 {
 }
 
 function acModBuild(rootIx: i32) {
+  acPc = pcNew()
   acHeld = Map()
-  acElem = Map()
-  acLostH = Map()
-  acLostE = Map()
+  acLost = Map()
+  acJoined = Map()
+  acUp = Map()
+  acUpR = Map()
+  acRooted = Map()
+  acRootedElem = Map()
+  acCallPl = Map()
+  acPlaceDecl = Map()
+  acKidName = Map()
   if rootIx >= 0 { acHeldJoin(0 - 1, rootIx, [], [], []) }
-  acModAll = acMapCopy(acHeld)
-  acModAllE = acMapCopy(acElem)
-  acModAllLostH = acFlagCopy(acLostH)
-  acModAllLostE = acFlagCopy(acLostE)
-  acModHeld = Map()
-  acModElem = Map()
-  acModLostH = Map()
-  acModLostE = Map()
-  // Only the globals: a function's own bindings are joined in each of its instances.
-  for b, v in acHeld {
-    if cwEnclosingFnOf(acSlotBinding(b)) < 0 { acModHeld[b] = v }
-  }
-  for b, v in acElem {
-    if cwEnclosingFnOf(acSlotBinding(b)) < 0 { acModElem[b] = v }
-  }
-  for b, v in acLostH {
-    if cwEnclosingFnOf(acSlotBinding(b)) < 0 { acModLostH[b] = v }
-  }
-  for b, v in acLostE {
-    if cwEnclosingFnOf(acSlotBinding(b)) < 0 { acModLostE[b] = v }
-  }
+  acModPc = pcCopy(acPc)
+  acModHeld = acMapCopy(acHeld)
+  acModLost = acFlagCopy(acLost)
+  acModJoined = acFlagCopy(acJoined)
+  acModUp = acIntCopy(acUp)
+  acModUpR = acIntCopy(acUpR)
+  acModPlaceDecl = acIntCopy(acPlaceDecl)
+  acModKidName = acStrCopy(acKidName)
   return 0
-}
-
-// Set `s`'s members, as a list of the caller's own.
-function acMembersCopy(s: i32): i32[] {
-  const ms = fnTagMembers(s)
-  return ms.slice(0, ms.length)
 }
 
 function acMapCopy(m: {[i32]: i32[]}): {[i32]: i32[]} {
   const out: {[i32]: i32[]} = Map()
   for k, v in m { out[k] = v.slice(0, v.length) }
+  return out
+}
+function acStrCopy(m: {[i32]: string}): {[i32]: string} {
+  const out: {[i32]: string} = Map()
+  for k, v in m { out[k] = v }
+  return out
+}
+function acIntCopy(m: {[i32]: i32}): {[i32]: i32} {
+  const out: {[i32]: i32} = Map()
+  for k, v in m { out[k] = v }
   return out
 }
 
@@ -842,28 +867,37 @@ function acFlagCopy(m: {[i32]: boolean}): {[i32]: boolean} {
   return out
 }
 
-// Joins, into the maps in hand, what each binding under `body` holds: declaration `d`'s
+// Joins, into the classes in hand, what each place under `body` holds: declaration `d`'s
 // parameters `ps` bound by `names`/`tys`, every value written anywhere under `body`, nested
-// functions included, since a closure's write reaches the binding too.
+// functions included, since a closure's write reaches the binding too. Every container-typed move
+// joins its two ends first; function values then flow along the write edges to a fixpoint.
 function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
   acSeedsWider = Map()
   acCurNames = names
   acCurTys = tys
   const f = if d >= 0 { nodeAt(d) } else { null }
-  // Each edge: kind (0 the binding, 1 its elements), binding, value; -1 kind values hold
-  // nothing a dispatch reads.
-  const ek: i32[] = []
-  const eb: i32[] = []
+  // Each edge: the place written, and the value written there.
+  const ed: i32[] = []
   const ev: i32[] = []
-  const lostH: {[i32]: boolean} = Map()
-  const lostE: {[i32]: boolean} = Map()
-  acCurLostH = lostH
-  acCurLostE = lostE
-  acJoinedH = Map()
-  acJoinedE = Map()
+  acLoseAt = []
+  if d < 0 {
+    acModEdges(body, ed, ev)
+  } else {
+    const xs: i32[] = [body]
+    while xs.length > 0 {
+      const x = xs.pop()
+      if x < 0 || x >= P.nodes.length { continue }
+      acEdgesAt(x, d, ed, ev)
+      for c in nodeChildren(x) { xs.push(c) }
+    }
+  }
+  acUpBuild()
+  // A container value with no class leaves the place it is moved into, and its slots, lost.
+  for lp in acLoseAt { acLost[pcFind(acPc, lp)] = true }
   // Each parameter holds its type under the binding: a hole's entry, or its declared type with
-  // the type parameters substituted. The join grows its lists in place, so each is a copy of the
-  // set's members, never the interned list itself.
+  // the type parameters substituted, at every slot depth. The join grows its lists in place, so
+  // each is a copy of the set's members, never the interned list itself.
+  const own: {[i32]: i32[]} = Map()
   let j = 0
   while f is FuncDecl && j < ps.length {
     const nm = arrowHolePrefix(f, d) + i32ToStr(j)
@@ -873,133 +907,88 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
       if names[k] == nm { t = tys[k] }
       k = k + 1
     }
-    const hs = arrowSetAt(t)
-    const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-    const es = if tt is TyArray { arrowSetAt(tyElemOf(tt)) } else if tt is TyMap { arrowSetAt(tyValOf(tt)) } else { -1 }
-    if hs >= 0 { acHeld[ps[j]] = acMembersCopy(hs) }
-    // A record parameter's fields hold their types' sets.
-    if tt is TyObj {
-      let fj = 0
-      while fj < tt.objFieldNames.length && fj < tt.objFieldTypes.length {
-        const fs0 = arrowSetAt(tt.objFieldTypes[fj])
-        const sl = acFieldSlot(ps[j], tt.objFieldNames[fj])
-        if fs0 >= 0 && sl != 0 - 1 { acHeld[sl] = acMembersCopy(fs0) }
-        fj = fj + 1
-      }
-    }
+    const pp = acBind(ps[j])
+    acSeedTy(pp, t, [])
     // A closure at a closed signature is no set's member: a binding it joins stores closures.
-    if hs < 0 && tt is TyFunc && !tyHasTyVar(t) { acHeld[ps[j]] = [AC_CLO] }
-    if es >= 0 { acElem[ps[j]] = acMembersCopy(es) }
+    const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+    if arrowSetAt(t) < 0 && tt is TyFunc && !tyHasTyVar(t) {
+      acHeld[pcFind(acPc, pp)] = [AC_CLO]
+    }
+    own[ps[j]] = (acHeld[pcFind(acPc, pp)] ?? []).slice(0)
     j = j + 1
   }
-  if d < 0 {
-    acModEdges(body, ek, eb, ev)
-  } else {
-    const xs: i32[] = [body]
-    while xs.length > 0 {
-      const x = xs.pop()
-      if x < 0 || x >= P.nodes.length { continue }
-      acEdgesAt(x, d, ek, eb, ev)
-      for c in nodeChildren(x) { xs.push(c) }
-    }
-  }
-  // A parameter that is one value of a binding or list holding two or more values is its seed.
-  const nv: {[string]: i32} = Map()
-  let i = 0
-  while i < ek.length {
-    const nk = acEdgeKey(ek[i], eb[i])
-    nv[nk] = (nv[nk] ?? 0) + 1
-    i = i + 1
-  }
-  const ne = ek.length
-  const own: {[i32]: i32[]} = Map()
-  for p0 in ps { own[p0] = acHeld[p0] ?? [] }
-  // A binding with an edge holds what its edges join; one with none, and no seed, is not followed.
-  let e0 = 0
-  while e0 < ek.length {
-    if acHeldEdge(ek[e0]) {
-      acJoinedH[eb[e0]] = true
-    } else {
-      acJoinedE[eb[e0]] = true
-    }
-    e0 = e0 + 1
+  // Per written root, how many values are written to it.
+  const nv: {[i32]: i32} = Map()
+  for p0 in ed {
+    const r0 = pcFind(acPc, p0)
+    nv[r0] = (nv[r0] ?? 0) + 1
+    acJoined[r0] = true
   }
   // A `let` a closure writes is a cell every frame reads after the write, which no instance's join
   // follows: it is lost.
-  for b, _j in acJoinedH {
-    if b >= 0
-      && b < P.nodes.length
-      && nodeAt(b) is LetDecl
-      && cwLetWrittenInClosure(b) {
-      lostH[b] = true
+  for p1 in ed {
+    const b1 = acPlaceBind(p1)
+    if b1 >= 0 && nodeAt(b1) is LetDecl && cwLetWrittenInClosure(b1) {
+      acLost[pcFind(acPc, p1)] = true
     }
   }
-  // To a fixpoint: members and lost bindings only grow, so it ends.
+  // To a fixpoint: members and lost roots only grow, so it ends.
   let grew = true
   while grew {
     grew = false
     let ei = 0
-    while ei < ek.length {
-      const b = eb[ei]
-      const held = acHeldEdge(ek[ei])
-      const isLost = if held { lostH[b] ?? false } else { lostE[b] ?? false }
-      if !isLost {
-        const ms = acEdgeMembers(ek[ei], ev[ei])
+    while ei < ed.length {
+      const r = pcFind(acPc, ed[ei])
+      if !(acLost[r] ?? false) {
+        const ms = acValueMembers(ev[ei])
         if ms.length == 1 && ms[0] == 0 - 1 {
-          if held { lostH[b] = true } else { lostE[b] = true }
+          acLost[r] = true
           grew = true
         } else {
-          const cur = if held { acHeld[b] ?? [] } else { acElem[b] ?? [] }
+          const cur = acHeld[r] ?? []
           for m in ms {
             if !i32ListHas(cur, m) {
               cur.push(m)
               grew = true
             }
           }
-          if held { acHeld[b] = cur } else { acElem[b] = cur }
+          acHeld[r] = cur
         }
       }
       ei = ei + 1
     }
   }
-  for b, _v in lostH {
-    acHeld.delete(b)
-    acLostH[b] = true
-  }
-  for b, _v in lostE {
-    acElem.delete(b)
-    acLostE[b] = true
-  }
-  // Such a parameter is the binding's seed.
-  i = 0
-  while i < ne {
+  for r2, _v in acLost { acHeld.delete(r2) }
+  // A parameter that is one value of a place holding two or more values is its seed.
+  let i = 0
+  while i < ed.length {
     const v = ev[i]
     const pd = if v >= 0 && v < P.nodes.length && nodeAt(v) is Ident { identDeclOf(v) } else { -1 }
-    const pj = if ek[i] == 2 { 0 - 1 } else { i32ListIndexOf(ps, pd) }
-    // A closure the binding also holds is no member of the set it is seeded with.
-    const ms = acNoClo(
-      if ek[i] == 0 { acHeld[eb[i]] ?? [] } else { acElem[eb[i]] ?? [] },
-    )
+    const pj = i32ListIndexOf(ps, pd)
+    const r = pcFind(acPc, ed[i])
+    // A closure the place also holds is no member of the set it is seeded with.
+    const ms = acNoClo(acHeld[r] ?? [])
     const hs = own[pd] ?? []
     if pj >= 0
       && ms.length > 0
       && hs.length > 0
       && !i32ListHas(hs, AC_CLO)
-      && (nv[acEdgeKey(ek[i], eb[i])] ?? 0) >= 2 {
+      && (nv[r] ?? 0) >= 2 {
       const ws = fnTagSetOfMembers(arrowSortedIds(ms))
       if ws != fnTagSetOfMembers(arrowSortedIds(hs)) { acSeedsWider[pd] = true }
       // The parameter holds, per call, that call's argument set.
+      const sb = acSeedKey(ed[i])
       const vs = acArgSets[i32ToStr(acCurQ) + "|" + i32ToStr(pj)] ?? []
       if vs.length == 0 {
         arrowComposedSeedNote(
           d,
           pj,
           fnTagSetOfMembers(arrowSortedIds(hs)),
-          eb[i],
+          sb,
           ws,
         )
       }
-      for v0 in vs { arrowComposedSeedNote(d, pj, v0, eb[i], ws) }
+      for v0 in vs { arrowComposedSeedNote(d, pj, v0, sb, ws) }
     }
     i = i + 1
   }
@@ -1009,8 +998,9 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
   while pj2 < ps.length {
     const p0 = ps[pj2]
     const hs = own[p0] ?? []
-    const ms = acHeld[p0] ?? []
-    if (nv[acEdgeKey(0, p0)] ?? 0) >= 1
+    const r = pcFind(acPc, acBind(p0))
+    const ms = acHeld[r] ?? []
+    if (nv[r] ?? 0) >= 1
       && !cwLetWrittenInClosure(p0)
       && hs.length > 0
       && ms.length > 0
@@ -1031,124 +1021,337 @@ function acHeldJoin(d: i32, body: i32, ps: i32[], names: string[], tys: i32[]) {
     }
     pj2 = pj2 + 1
   }
+  if f is FuncDecl { acRootedBuild(ps, ed, ev, nv) }
   return 0
 }
 
-// The edges node `x` writes in the join of declaration `d` (`acHeldJoin`), pushed to `ek`/`eb`/`ev`;
-// a binding, an assignment and a writing call are the only nodes that write one.
-function acEdgesAt(x: i32, d: i32, ek: i32[], eb: i32[], ev: i32[]) {
+// The places a container value with no class moves into, in the join in hand.
+let acLoseAt: i32[] = []
+
+// Seeds place `p` with the sets type `t` holds: its own, and each slot's at its field, element or
+// map value type, through `| null`; `seen` are the types on the path, where a revisit is a cycle.
+function acSeedTy(p: i32, t: i32, seen: i32[]) {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return 0 }
+  const hs = arrowSetAt(t)
+  if hs >= 0 {
+    const r = pcFind(acPc, p)
+    const cur = acHeld[r] ?? []
+    for m in fnTagMembers(hs) {
+      if !i32ListHas(cur, m) { cur.push(m) }
+    }
+    acHeld[r] = cur
+    return 0
+  }
+  seen.push(t)
+  const tt = tyAt(nonNullTy(t))
+  match tt {
+    TyArray => {
+      acSeedTy(acKid(p, "e"), tyElemOf(tt), seen)
+    }
+    TyMap => {
+      if tt.mSet != 1 { acSeedTy(acKid(p, "m"), tyValOf(tt), seen) }
+    }
+    TyObj => {
+      let fj = 0
+      while fj < tt.objFieldNames.length && fj < tt.objFieldTypes.length {
+        acSeedTy(
+          acKid(p, "f:" + tt.objFieldNames[fj]),
+          tt.objFieldTypes[fj],
+          seen,
+        )
+        fj = fj + 1
+      }
+    }
+    _ => acNoSlotTy()
+  }
+  seen.pop()
+  return 0
+}
+
+// Every other value names no place the join follows: a literal, a lambda, an operator's or a
+// user function's result.
+function acNoPlace(): i32 { return 0 - 1 }
+
+// Every other type has no element slot a built-in reads: a set, a record, a primitive.
+function acNoElemTy(): i32 { return 0 - 1 }
+
+// Every other type has no slot that holds a function: a primitive, a function with no set, a
+// type variable or union the binding leaves open.
+function acNoSlotTy(): i32 { return 0 }
+
+// The binding place `p` stands for, or -1 for a slot.
+function acPlaceBind(p: i32): i32 { return acPlaceDecl[p] ?? (0 - 1) }
+
+// The key a seed through place `p` is noted under: its binding, or the binding whose elements it
+// is; else a number no node has.
+function acSeedKey(p: i32): i32 {
+  const b = acPlaceBind(p)
+  if b >= 0 { return b }
+  const up = acUp[p] ?? (0 - 1)
+  const ub = if up >= 0 { acPlaceBind(up) } else { 0 - 1 }
+  const kn = acKidName[p] ?? ""
+  if ub >= 0 && (kn == "e" || kn == "m") { return ub }
+  return 0 - 10 - p
+}
+
+// Per root, whether every value reaching it comes from the caller: a slot of a hole parameter's
+// class the body writes nothing else into, or a place every value of which is read from one. A
+// hole parameter's own value counts where the seed rule follows it (two or more values), so a
+// place it alone fills is decided with the parameter.
+function acRootedBuild(ps: i32[], ed: i32[], ev: i32[], nv: {[i32]: i32}) {
+  const holes: i32[] = []
+  for p in ps {
+    const pn = nodeAt(p)
+    if pn is Param && pn.parType < 0 { holes.push(pcFind(acPc, acBind(p))) }
+  }
+  if holes.length == 0 { return 0 }
+  const ins: {[i32]: i32[]} = Map()
+  let i = 0
+  while i < ed.length {
+    const r = pcFind(acPc, ed[i])
+    const vs = ins[r] ?? []
+    vs.push(ev[i])
+    ins[r] = vs
+    i = i + 1
+  }
+  // Greatest fixpoint: every candidate starts rooted and loses it on a value from elsewhere.
+  for r0 in acUpR.keys() {
+    const uh = acUnderHole(r0, holes)
+    if uh > 0 && !(acLost[r0] ?? false) {
+      acRooted[r0] = true
+      if uh == 2 { acRootedElem[r0] = true }
+    }
+  }
+  for r1 in ins.keys() {
+    if !(acLost[r1] ?? false) && !i32ListHas(holes, r1) { acRooted[r1] = true }
+  }
+  let changed = true
+  while changed {
+    changed = false
+    for r2, _v in acRooted {
+      if !(acRooted[r2] ?? false) { continue }
+      let ok = true
+      for v in ins[r2] ?? [] {
+        const vd = if acAt(v) is Ident { identDeclOf(v) } else { 0 - 1 }
+        const vp = acPlaceOf(v)
+        const vr = if vp >= 0 { pcFind(acPc, vp) } else { 0 - 1 }
+        const fromHole = vd >= 0 && i32ListHas(holes, vr) && i32ListHas(ps, vd)
+        if !(fromHole && (nv[r2] ?? 0) >= 2 || vr >= 0 && (acRooted[vr] ?? false)) {
+          ok = false
+        }
+        if vr >= 0
+          && (acRootedElem[vr] ?? false)
+          && !(acRootedElem[r2] ?? false) {
+          acRootedElem[r2] = true
+          changed = true
+        }
+      }
+      if !ok {
+        acRooted[r2] = false
+        changed = true
+      }
+    }
+  }
+  return 0
+}
+
+// 0 where root `r` is no slot of one of the classes `holes`; 1 where it is; 2 where the path
+// crosses a map value slot.
+function acUnderHole(r: i32, holes: i32[]): i32 {
+  let c = r
+  let elem = false
+  const seen: i32[] = []
+  while c >= 0 && !i32ListHas(seen, c) {
+    seen.push(c)
+    if (acUpName[c] ?? "") == "m" { elem = true }
+    const up = acUpR[c] ?? (0 - 1)
+    if i32ListHas(holes, up) { return if elem { 2 } else { 1 } }
+    c = up
+  }
+  return 0
+}
+
+// Whether root `r`, or a container it is a slot of, is lost.
+function acLostUp(r: i32): boolean {
+  let c = r
+  const seen: i32[] = []
+  while c >= 0 && !i32ListHas(seen, c) {
+    if acLost[c] ?? false { return true }
+    seen.push(c)
+    c = acUpR[c] ?? (0 - 1)
+  }
+  return false
+}
+
+// Whether callee `x` is read from a place, or names a declaration no instance is composed for by
+// name (a nested function called directly), so what it is handed goes where no fact follows.
+function acCalleeNamed(x: i32): boolean {
+  return acPlaceOf(x) >= 0 || acAt(x) is Ident && identDeclOf(x) >= 0
+}
+
+// 0 where a call through callee `x` is not decided per caller; 1 where its place is rooted in the
+// caller; 2 where the path crosses a map value slot, whose one signature a closure serves and whose
+// values convert only whole, so only a second signature makes the caller's binding decide it.
+function acCallerRooted(x: i32): i32 {
+  const p = acPlaceOf(x)
+  const r = if p >= 0 { pcFind(acPc, p) } else { 0 - 1 }
+  if r < 0 || !(acRooted[r] ?? false) { return 0 }
+  return if acRootedElem[r] ?? false { 2 } else { 1 }
+}
+
+// Fills `acUpR` from `acUp`, once the join's classes are merged.
+function acUpBuild() {
+  acUpR = Map()
+  acUpName = Map()
+  for q, up in acUp {
+    acUpR[pcFind(acPc, q)] = pcFind(acPc, up)
+    acUpName[pcFind(acPc, q)] = acKidName[q] ?? ""
+  }
+  return 0
+}
+
+// Per slot root, the slot name it is under its container's root.
+let acUpName: {[i32]: string} = Map()
+
+// The writes node `x` makes in the join of declaration `d` (`acHeldJoin`): a container-typed move
+// joins its ends; a function value is an edge, its place pushed to `ed` and its value to `ev`. A
+// binding, an assignment and a built-in that stores its argument are the only nodes that write.
+function acEdgesAt(x: i32, d: i32, ed: i32[], ev: i32[]) {
   const n = nodeAt(x)
-  // A binding written whole holds the value, and its elements the value's elements: a list
-  // literal's each, another list's (kind 2), so a re-pointed list joins every list written.
-  let wb = 0 - 1
-  let wv = 0 - 1
-  if n is LetDecl && n.letInit >= 0 {
-    wb = x
-    wv = n.letInit
-  }
-  if n is BinExpr && n.binOp == "=" && nodeAt(parenPeelIx(n.binLeft)) is Ident {
-    wb = identDeclOf(parenPeelIx(n.binLeft))
-    wv = n.binRight
-  }
-  // A binding of a primitive type holds no function: no edge of it is ever read.
-  if wb >= 0 && !acPrimHeld(wb, false) && acKeep(d, wb, x) {
-    const v = parenPeelIx(wv)
-    const vn = acAt(v)
-    ek.push(0)
-    eb.push(wb)
-    ev.push(v)
-    const vt = nodeTyIxOf(v)
-    if vn is ArrayLit {
-      if !acElem.has(wb) { acElem[wb] = [] }
-      for e in vn.arrElems {
-        ek.push(1)
-        eb.push(wb)
-        ev.push(parenPeelIx(e))
-      }
-    } else if vt >= 0 && vt < T.tys.length && tyAt(vt) is TyArray {
-      ek.push(2)
-      eb.push(wb)
-      ev.push(v)
-    }
-    // A record written whole: each field's slot holds the field's value, or the copied
-    // record's field (kind 3, the value a slot).
-    if vn is ObjLit {
-      for fi in vn.objFields {
-        const fn0 = nodeAt(fi)
-        const sl = if fn0 is FieldInit { acFieldSlot(wb, fn0.fiName) } else { 0 - 1 }
-        if fn0 is FieldInit && sl != 0 - 1 {
-          ek.push(0)
-          eb.push(sl)
-          ev.push(parenPeelIx(fn0.fiValue))
-        }
-      }
-    } else if vn is Ident && vt >= 0 && vt < T.tys.length && tyAt(vt) is TyObj {
-      const vo = tyAt(vt)
-      for nm in if vo is TyObj { vo.objFieldNames } else { [] } {
-        const sl = acFieldSlot(wb, nm)
-        const sv = acFieldSlot(identDeclOf(v), nm)
-        if sl != 0 - 1 && sv != 0 - 1 {
-          ek.push(3)
-          eb.push(sl)
-          ev.push(sv)
-        }
-      }
-    }
+  if n is LetDecl && n.letInit >= 0 && acKeep(d, x, x) {
+    acMoveInto(acBind(x), n.letInit, ed, ev)
   }
   if n is BinExpr && n.binOp == "=" {
     const l = parenPeelIx(n.binLeft)
-    const ln = acAt(l)
-    const v = parenPeelIx(n.binRight)
-    if ln is Index
-      && nodeAt(parenPeelIx(ln.idxArr)) is Ident
-      && !acPrimHeld(identDeclOf(parenPeelIx(ln.idxArr)), true)
-      && acKeep(d, identDeclOf(parenPeelIx(ln.idxArr)), x) {
-      ek.push(1)
-      eb.push(identDeclOf(parenPeelIx(ln.idxArr)))
-      ev.push(v)
-    }
-    if ln is Member
-      && nodeAt(parenPeelIx(ln.memObj)) is Ident
-      && acKeep(d, identDeclOf(parenPeelIx(ln.memObj)), x) {
-      const sl = acFieldSlot(identDeclOf(parenPeelIx(ln.memObj)), ln.memProp)
-      if sl != 0 - 1 {
-        ek.push(0)
-        eb.push(sl)
-        ev.push(v)
-      }
-    }
+    const b = acBaseDecl(l)
+    const p = if acKeep(d, b, x) { acPlaceOf(l) } else { 0 - 1 }
+    if p >= 0 { acMoveInto(p, n.binRight, ed, ev) }
   }
-  // A push, or a map's `set`, writes its last argument into the container's elements.
+  // A built-in that takes the receiver's element type stores that argument in its elements.
   if n is Call && n.callArgs.length >= 1 {
-    const cf = parenPeelIx(n.callFn)
-    const cm = acAt(cf)
-    if (
-      cm is Member
-      && (cm.memProp == "push" && n.callArgs.length == 1
-        || cm.memProp == "set" && n.callArgs.length == 2)
-      && nodeAt(parenPeelIx(cm.memObj)) is Ident
-      && !acPrimHeld(identDeclOf(parenPeelIx(cm.memObj)), true)
-      && acKeep(d, identDeclOf(parenPeelIx(cm.memObj)), x)
-    ) {
-      ek.push(1)
-      eb.push(identDeclOf(parenPeelIx(cm.memObj)))
-      ev.push(parenPeelIx(n.callArgs[n.callArgs.length - 1]))
+    const cm = acAt(parenPeelIx(n.callFn))
+    if cm is Member && !builtinMethodRunsArgs(cm.memProp) {
+      const recv = parenPeelIx(cm.memObj)
+      const b = acBaseDecl(recv)
+      const rty = acElemOwner(recv)
+      const elTy = acElemTyOf(rty)
+      const params: i32[] = []
+      const res = if elTy >= 0 && acKeep(d, b, x) { builtinSigOf(rty, cm.memProp, n.callArgs.length, params) } else { 0 - 1 }
+      const rp = if res >= 0 { acPlaceOf(recv) } else { 0 - 1 }
+      let i = 0
+      while rp >= 0 && i < n.callArgs.length && i < params.length {
+        if acIsElem(params[i], elTy) {
+          acMoveInto(acKid(rp, acSlotOf(rty)), n.callArgs[i], ed, ev)
+        }
+        i = i + 1
+      }
     }
   }
   return "a node of any other kind writes no edge of the join"
 }
 
+// Moves value `v` into place `p`: a container literal writes each slot; another container's
+// place joins `p`'s class; a container with no class leaves `p` lost; a function value is an edge.
+function acMoveInto(p: i32, v0: i32, ed: i32[], ev: i32[]) {
+  const v = parenPeelIx(v0)
+  const vn = acAt(v)
+  if vn == null { return 0 }
+  const vt = acSubst(nodeTyIxOf(v), acCurNames, acCurTys)
+  // A value of a type that holds no function anywhere writes nothing a dispatch reads.
+  if acNoFnTy(vt) { return 0 }
+  if !acContainerTy(vt) {
+    ed.push(p)
+    ev.push(v)
+    return 0
+  }
+  if vn is ObjLit {
+    for fi in vn.objFields {
+      const fn0 = nodeAt(fi)
+      if fn0 is FieldInit {
+        acMoveInto(acKid(p, "f:" + fn0.fiName), fn0.fiValue, ed, ev)
+      } else {
+        acLoseAt.push(p)
+      }
+    }
+    return 0
+  }
+  if vn is ArrayLit {
+    const e = acKid(p, "e")
+    for el in vn.arrElems {
+      const en = acAt(parenPeelIx(el))
+      if en is Spread {
+        const sp = acPlaceOf(parenPeelIx(en.spdArg))
+        if sp >= 0 {
+          pcJoin(acPc, e, acKid(sp, "e"), [])
+        } else {
+          acLoseAt.push(e)
+        }
+      } else {
+        acMoveInto(e, el, ed, ev)
+      }
+    }
+    return 0
+  }
+  const arms = if vn is IfStmt || vn is MatchExpr { valueJoinArmValues(v) } else { [] }
+  if arms.length > 0 {
+    for a in arms {
+      if a >= 0 { acMoveInto(p, a, ed, ev) } else { acLoseAt.push(p) }
+    }
+    return 0
+  }
+  if vn is BinExpr && vn.binOp == "??" {
+    acMoveInto(p, vn.binLeft, ed, ev)
+    acMoveInto(p, vn.binRight, ed, ev)
+    return 0
+  }
+  // A built-in constructor makes a fresh container: nothing joins it yet.
+  if vn is Call && acFreshCtor(vn) { return 0 }
+  const q = acPlaceOf(v)
+  if q >= 0 { pcJoin(acPc, p, q, []) } else { acLoseAt.push(p) }
+  return 0
+}
+
+// Whether type `t`, through `| null`, is a record, list or map: a value with slots.
+function acContainerTy(t: i32): boolean {
+  const u = nonNullTy(t)
+  if u < 0 || u >= T.tys.length { return false }
+  const c = tyAt(u)
+  return c is TyObj || c is TyArray || c is TyMap
+}
+
+// Whether call `c` is a built-in container constructor (`Map()`, `Set()`).
+function acFreshCtor(c: Call): boolean {
+  const cf = parenPeelIx(c.callFn)
+  const cn = acAt(cf)
+  return cn is Ident
+    && identDeclOf(cf) < 0
+    && (cn.identName == "Map" || cn.identName == "Set")
+}
+
+// The binding at the bottom of a field, element or method chain `x`, or -1.
+function acBaseDecl(x: i32): i32 {
+  const n = acAt(x)
+  return match n {
+    Ident => identDeclOf(x)
+    Member => acBaseDecl(parenPeelIx(n.memObj))
+    Index => acBaseDecl(parenPeelIx(n.idxArr))
+    Call => {
+      const cm = acAt(parenPeelIx(n.callFn))
+      return if cm is Member { acBaseDecl(parenPeelIx(cm.memObj)) } else { 0 - 1 }
+    }
+    _ => acNoPlace()
+  }
+}
+
 // The module scope's edges: each write node under `root`, a binding, an assignment or a writing
 // call, the only nodes that have one.
-function acModEdges(root: i32, ek: i32[], eb: i32[], ev: i32[]) {
+function acModEdges(root: i32, ed: i32[], ev: i32[]) {
   acScanRoot = root
   const todo: i32[] = [root]
   while todo.length > 0 {
     const x = todo.pop() ?? 0 - 1
     const n = acAt(x)
-    if n is LetDecl || n is BinExpr || n is Call {
-      acEdgesAt(x, 0 - 1, ek, eb, ev)
-    }
+    if n is LetDecl || n is BinExpr || n is Call { acEdgesAt(x, 0 - 1, ed, ev) }
     if n != null {
       for k in nodeChildren(x) { todo.push(k) }
     }
@@ -1212,7 +1415,7 @@ function acValueMembers(v: i32): i32[] {
     FuncDecl => [v]
     Ident => acIdentMembers(v)
     ArrayLit => []
-    Call => acCallMembers(n)
+    Call => acCallMembers(v, n)
     // An `if` or `match` in value position holds each arm's value.
     IfStmt | MatchExpr => acArmsMembers(v)
     _ => acPlaceMembers(v)
@@ -1228,10 +1431,7 @@ function acIdentMembers(v: i32): i32[] {
 }
 
 // The members the place `x` reads holds so far; [-1] where it names no place.
-function acPlaceMembers(x: i32): i32[] {
-  const pl = acPlace(x)
-  return acSoFar(pl[0], pl[1] == 1)
-}
+function acPlaceMembers(x: i32): i32[] { return acSoFar(acPlaceOf(x)) }
 
 // The members each arm of the `if` or `match` at `v` yields; [-1] where one is not followed.
 function acArmsMembers(v: i32): i32[] {
@@ -1247,77 +1447,153 @@ function acArmsMembers(v: i32): i32[] {
   return out
 }
 
-// The join key of the place `x` reads, and 1 where it is the key's elements: a binding, a loop
-// variable's iterated list, a list's element, a record binding's field; -1 for any other.
-function acPlace(x: i32): i32[] {
-  return if acAt(x) is Ident { acIdentPlace(x) } else { acElemPlace(x) }
-}
-
-// `acPlace` of a list's element `xs[i]`, else of a field.
-function acElemPlace(x: i32): i32[] {
+// The place value `x` is read from in the join in hand, made on first use: a binding's, a slot of
+// its container's class for a field, element or map value at any depth, a `for` variable's
+// iterable's element slot, or what a built-in's declared signature reads; -1 for any other value.
+function acPlaceOf(x: i32): i32 {
   const n = acAt(x)
-  if !(n is Index) { return acFieldPlace(x) }
-  const o = parenPeelIx(n.idxArr)
-  return if acAt(o) is Ident { [identDeclOf(o), 1] } else { [0 - 1, 0] }
+  return match n {
+    Ident => acIdentPlace(x)
+    Member => {
+      const o = acPlaceOf(parenPeelIx(n.memObj))
+      return if o >= 0 { acKid(o, "f:" + n.memProp) } else { 0 - 1 }
+    }
+    Index => {
+      const ox = parenPeelIx(n.idxArr)
+      const o = acPlaceOf(ox)
+      return if o >= 0 { acKid(o, acSlotOf(acElemOwner(ox))) } else { 0 - 1 }
+    }
+    Call => acCallPlace(x, n)
+    _ => acNoPlace()
+  }
 }
 
-// `acPlace` of a record binding's field `r.f`; -1 for any other node.
-function acFieldPlace(x: i32): i32[] {
-  const n = acAt(x)
-  if !(n is Member) { return [0 - 1, 0] }
-  const o = parenPeelIx(n.memObj)
-  return if acAt(o) is Ident { [acFieldSlot(identDeclOf(o), n.memProp), 0] } else { [0 - 1, 0] }
-}
-
-// `acPlace` of identifier `x`: its binding, or the list a loop variable iterates.
-function acIdentPlace(x: i32): i32[] {
+// The place identifier `x` reads: its binding's, a `for` variable's element slot; -1 for a
+// declared function.
+function acIdentPlace(x: i32): i32 {
   const b = identDeclOf(x)
   const bn = acAt(b)
-  if bn is LoopVar { return [acLoopIterOf(bn), 1] }
-  return [b, 0]
+  if bn == null || bn is FuncDecl { return 0 - 1 }
+  if bn is LoopVar { return acLoopPlace(bn) }
+  return acBind(b)
 }
 
-// 1 where place `x` is a field or element of a hole parameter of `f`, through `const` aliases, so
-// the instance's caller decides it; 2 where a `for` variable over such a place reaches it; else 0.
-// A call through the parameter itself is `MultiPar`'s.
-function acKeyedRoot(x: i32, f: FuncDecl): i32 {
-  let c = x
-  let stepped = false
-  let looped = false
-  const seen: i32[] = []
-  while c >= 0 && !i32ListHas(seen, c) {
-    seen.push(c)
-    const n = acAt(c)
-    if n is Member {
-      c = parenPeelIx(n.memObj)
-      stepped = true
-    } else if n is Index {
-      c = parenPeelIx(n.idxArr)
-      stepped = true
-    } else if n is Ident {
-      const b = identDeclOf(c)
-      const bn = acAt(b)
-      if bn is Param {
-        if !stepped || !i32ListHas(f.fnParams, b) || bn.parType >= 0 {
-          return 0
-        }
-        return if looped { 2 } else { 1 }
-      }
-      // A `for` variable is an element, key or value of what its loop iterates.
-      const lp = if bn is LoopVar { acAt(bn.lvLoop) } else { null }
-      if lp is ForIn {
-        c = parenPeelIx(lp.fiIter)
-        stepped = true
-        looped = true
-        continue
-      }
-      if !(bn is LetDecl) || bn.letKw != "const" || bn.letInit < 0 { return 0 }
-      c = parenPeelIx(bn.letInit)
-    } else {
-      return 0
+// Per place, the binding it stands for, and the slot name it is.
+let acPlaceDecl: {[i32]: i32} = Map()
+let acKidName: {[i32]: string} = Map()
+
+// Binding `b`'s place.
+function acBind(b: i32): i32 {
+  const k = b as i64
+  const got = pcKeyed(acPc, k)
+  if got >= 0 { return got }
+  const p = pcNewPlace(acPc)
+  pcKeySet(acPc, k, p)
+  acPlaceDecl[p] = b
+  return p
+}
+
+// Slot `k` of place `p`'s class, made on first use.
+function acKid(p: i32, k: string): i32 {
+  const r = pcFind(acPc, p)
+  const got = pcKid(acPc, r, k)
+  if got >= 0 { return got }
+  const q = pcNewPlace(acPc)
+  pcKidSet(acPc, r, k, q)
+  acUp[q] = r
+  acUpR[q] = r
+  acKidName[q] = k
+  acUpName[q] = k
+  return q
+}
+
+// The element slot a `for` variable reads: its iterable's elements, a map's values; -1 for a key
+// or an index.
+function acLoopPlace(lv: LoopVar): i32 {
+  const l = acAt(lv.lvLoop)
+  if !(l is ForIn) { return 0 - 1 }
+  const it = parenPeelIx(l.fiIter)
+  const t = nonNullTy(acSubst(nodeTyIxOf(it), acCurNames, acCurTys))
+  const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  const elemSlot = if tt is TyMap { 1 } else { 0 }
+  if lv.lvSlot != elemSlot || !(tt is TyArray || tt is TyMap) { return 0 - 1 }
+  const ip = acPlaceOf(it)
+  return if ip >= 0 { acKid(ip, acSlotOf(t)) } else { 0 - 1 }
+}
+
+// The place built-in call `c` (node `x`) yields: an argument it hands back; its receiver's
+// element slot where its declared result is the element; a container whose elements are that
+// slot where its result is a list of them; -1 otherwise.
+function acCallPlace(x: i32, c: Call): i32 {
+  const memo = acCallPl.get(x)
+  if memo != null { return memo }
+  acCallPl[x] = 0 - 1
+  const hb = handBackArgOf(x)
+  if hb >= 0 {
+    const hp = acPlaceOf(parenPeelIx(hb))
+    acCallPl[x] = hp
+    return hp
+  }
+  const cm = acAt(parenPeelIx(c.callFn))
+  if !(cm is Member) { return 0 - 1 }
+  const recv = parenPeelIx(cm.memObj)
+  const rty = acElemOwner(recv)
+  const elTy = acElemTyOf(rty)
+  if elTy < 0 { return 0 - 1 }
+  const rp = acPlaceOf(recv)
+  if rp < 0 { return 0 - 1 }
+  const el = acKid(rp, acSlotOf(rty))
+  let res = 0 - 1
+  if builtinMethodRunsArgs(cm.memProp) {
+    // A callback method's result keeps the elements only where it filters them.
+    if cm.memProp != "filter" { return 0 - 1 }
+    res = mkArrayTy(elTy)
+  } else {
+    const params: i32[] = []
+    res = builtinSigOf(rty, cm.memProp, c.callArgs.length, params)
+  }
+  let out = 0 - 1
+  if res >= 0 && acIsElem(res, elTy) {
+    out = el
+  } else if res >= 0 {
+    const rt = nonNullTy(res)
+    const rtt = if rt >= 0 && rt < T.tys.length { tyAt(rt) } else { null }
+    if rtt is TyArray && acIsElem(tyElemOf(rtt), elTy) {
+      out = pcNewPlace(acPc)
+      pcKidSet(acPc, out, "e", el)
     }
   }
-  return 0
+  acCallPl[x] = out
+  return out
+}
+
+// Receiver `recv`'s type under the instance in hand, through `| null`.
+function acElemOwner(recv: i32): i32 {
+  return nonNullTy(acSubst(nodeTyIxOf(recv), acCurNames, acCurTys))
+}
+
+// The type a built-in's element slot holds on receiver type `t`: a list's element, a map's value;
+// -1 for any other receiver.
+function acElemTyOf(t: i32): i32 {
+  if t < 0 || t >= T.tys.length { return 0 - 1 }
+  const c = tyAt(t)
+  return match c {
+    TyArray => tyElemOf(c)
+    TyMap => if c.mSet != 1 { tyValOf(c) } else { 0 - 1 }
+    _ => acNoElemTy()
+  }
+}
+
+// The slot name a built-in's element slot has on receiver type `t`: `m` for a map's values, `e`
+// for a list's elements.
+function acSlotOf(t: i32): string {
+  const u = nonNullTy(t)
+  return if u >= 0 && u < T.tys.length && tyAt(u) is TyMap { "m" } else { "e" }
+}
+
+// Whether type `t` is the element type `elTy`, up to `| null`.
+function acIsElem(t: i32, elTy: i32): boolean {
+  return t >= 0 && (t == elTy || nonNullTy(t) == nonNullTy(elTy))
 }
 
 // Node `x`, or null where `x` is no node.
@@ -1325,76 +1601,17 @@ function acAt(x: i32): Node | null {
   return if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
 }
 
-// The slot standing for field `name` of record binding `b` in the join: a negative id below -9,
-// so no node, numbered per build; -1 where there is none.
-let acSlotIds: {[string]: i32} = Map()
-let acSlotBind: i32[] = []
-function acFieldSlot(b: i32, name: string): i32 {
-  if b < 0 || b >= P.nodes.length { return 0 - 1 }
-  const k = i32ToStr(b) + "." + name
-  let id = acSlotIds[k] ?? (0 - 1)
-  if id < 0 {
-    id = acSlotBind.length
-    acSlotBind.push(b)
-    acSlotIds[k] = id
-  }
-  return 0 - 10 - id
-}
-
-// The binding a join key stands for: itself, or a field slot's record binding.
-function acSlotBinding(k: i32): i32 {
-  if k > 0 - 10 { return k }
-  const id = 0 - 10 - k
-  return if id < acSlotBind.length { acSlotBind[id] } else { 0 - 1 }
-}
-
-// Whether an edge of kind `k` writes its binding whole (else its elements).
-function acHeldEdge(k: i32): boolean { return k == 0 || k == 3 }
-
-// The members edge value `v` of kind `k` carries under the instance in hand.
-function acEdgeMembers(k: i32, v: i32): i32[] {
-  if k == 2 { return acValueElems(v) }
-  if k == 3 { return acSoFar(v, false) }
-  return acValueMembers(v)
-}
-
-// The count key of an edge of kind `k` into binding `b`: the binding, or its elements.
-function acEdgeKey(k: i32, b: i32): string {
-  const pre = if k == 0 { "0|" } else { "1|" }
-  return pre + i32ToStr(b)
-}
-
-// The members list value `v`'s elements hold under the instance in hand; [-1] where not followed.
-function acValueElems(v: i32): i32[] {
-  const n = if v >= 0 && v < P.nodes.length { nodeAt(v) } else { null }
-  if n is Ident {
-    const vd = identDeclOf(v)
-    const dn = if vd >= 0 && vd < P.nodes.length { nodeAt(vd) } else { null }
-    if !(dn is LoopVar) { return acSoFar(vd, true) }
-  }
-  return [0 - 1]
-}
-
 // The parameters of the join in hand that seed a binding holding a wider set: the elaboration
 // retypes one at that set where it is decided, so a call through it has no one set to stand at.
 let acSeedsWider: {[i32]: boolean} = Map()
 
-// The join in hand's lost bindings and lists, and the bindings and lists it has an edge into.
-let acCurLostH: {[i32]: boolean} = Map()
-let acCurLostE: {[i32]: boolean} = Map()
-let acJoinedH: {[i32]: boolean} = Map()
-let acJoinedE: {[i32]: boolean} = Map()
-
-// What binding `b` (its elements under `elem`) holds so far in the join in hand: [-1] where it is
-// lost or nothing joins into it, [] where its edges have joined nothing yet.
-function acSoFar(b: i32, elem: boolean): i32[] {
-  if b == 0 - 1 { return [0 - 1] }
-  if elem {
-    if (acCurLostE[b] ?? false) || (acLostE[b] ?? false) { return [0 - 1] }
-    return acElem[b] ?? (if acJoinedE[b] ?? false { [] } else { [0 - 1] })
-  }
-  if (acCurLostH[b] ?? false) || (acLostH[b] ?? false) { return [0 - 1] }
-  return acHeld[b] ?? (if acJoinedH[b] ?? false { [] } else { [0 - 1] })
+// What place `p` holds so far in the join in hand: [-1] where it, or a container it is a slot of,
+// is lost, or nothing joins into it; [] where its edges have joined nothing yet.
+function acSoFar(p: i32): i32[] {
+  if p < 0 { return [0 - 1] }
+  const r = pcFind(acPc, p)
+  if acLostUp(r) { return [0 - 1] }
+  return acHeld[r] ?? (if acJoined[r] ?? false { [] } else { [0 - 1] })
 }
 
 // The binding the join in hand runs under.
@@ -1403,15 +1620,12 @@ let acCurTys: i32[] = []
 
 // The members call `c` returns under the instance in hand: each callee's result at the call's
 // argument types, where each is a function set; [-1] where one is not.
-function acCallMembers(c: Call): i32[] {
+function acCallMembers(cx: i32, c: Call): i32[] {
   const cf = parenPeelIx(c.callFn)
-  // A container's method returning a function returns one of its elements: std builds none.
+  // A container's built-in yields what its declared signature reads (`acCallPlace`).
   const cm = acAt(cf)
-  if cm is Member && nodeAt(parenPeelIx(cm.memObj)) is Ident {
-    const od = identDeclOf(parenPeelIx(cm.memObj))
-    const ot = acSubst(nodeTyIxOf(parenPeelIx(cm.memObj)), acCurNames, acCurTys)
-    const oo = if ot >= 0 && ot < T.tys.length { tyAt(ot) } else { null }
-    if oo is TyArray || oo is TyMap { return acSoFar(od, true) }
+  if cm is Member && acElemTyOf(acElemOwner(parenPeelIx(cm.memObj))) >= 0 {
+    return acSoFar(acPlaceOf(cx))
   }
   const args: i32[] = []
   for a in c.callArgs {
@@ -1447,26 +1661,11 @@ function acCallMembers(c: Call): i32[] {
   return out
 }
 
-// The binding a `for` variable's loop iterates, where it names its elements (a list's value, a
-// map's value), or -1.
-function acLoopIterOf(lv: LoopVar): i32 {
-  const l = if lv.lvLoop >= 0 && lv.lvLoop < P.nodes.length { nodeAt(lv.lvLoop) } else { null }
-  if !(l is ForIn) { return 0 - 1 }
-  const it = parenPeelIx(l.fiIter)
-  if it < 0 || !(nodeAt(it) is Ident) { return 0 - 1 }
-  const t = nodeTyIxOf(it)
-  const tt = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-  const elemSlot = if tt is TyMap { 1 } else { 0 }
-  return if lv.lvSlot == elemSlot { identDeclOf(it) } else { 0 - 1 }
-}
-
-// The set members callee `x`'s binding, or list's elements, holds beside a closure.
+// The set members callee `x`'s place holds beside a closure.
 function acHeldNoClo(x: i32): i32[] {
-  const pl = acPlace(x)
-  if pl[0] == 0 - 1 { return [] }
-  return acNoClo(
-    if pl[1] == 1 { acElem[pl[0]] ?? [] } else { acHeld[pl[0]] ?? [] },
-  )
+  const p = acPlaceOf(x)
+  if p < 0 { return [] }
+  return acNoClo(acHeld[pcFind(acPc, p)] ?? [])
 }
 
 // Whether the join of declaration `d` keeps binding `b`'s edges: every one of an instance's; the
@@ -1474,17 +1673,6 @@ function acHeldNoClo(x: i32): i32[] {
 // that function's instances.
 function acEdgeOwned(d: i32, b: i32): boolean {
   return d >= 0 || b < 0 || acOwnerOf(b) < 0
-}
-
-// Whether binding `b` (its elements, `elem`) is of a type that holds no function anywhere.
-function acPrimHeld(b: i32, elem: boolean): boolean {
-  let t = nodeTyIxOf(b)
-  if t < 0 || t >= T.tys.length { return false }
-  if elem {
-    const c = tyAt(t)
-    t = if c is TyArray { tyElemOf(c) } else if c is TyMap { tyValOf(c) } else { 0 - 1 }
-  }
-  return acNoFnTy(t)
 }
 
 // Whether type `t` holds no function at any depth, nor a type variable that could be one; memoised
@@ -1520,33 +1708,27 @@ function acNoFnTy(t: i32): boolean {
   return r
 }
 
-// Whether the join holds what value `x` is read from: a binding, field slot or list it follows.
+// Whether the join holds what value `x` is read from: a place an edge or a seed fills.
 function acFollowed(x: i32): boolean {
-  const pl = acPlace(x)
-  if pl[0] == 0 - 1 { return false }
-  return if pl[1] == 1 { acElem.has(pl[0]) } else { acHeld.has(pl[0]) }
+  const p = acPlaceOf(x)
+  return p >= 0 && acHeld.has(pcFind(acPc, p))
 }
 
-// Whether callee `x` is read off a binding, or a list's elements, that stores a closure.
+// Whether callee `x` is read off a place that stores a closure.
 function acHoldsClosure(x: i32): boolean {
-  const pl = acPlace(x)
-  if pl[0] == 0 - 1 { return false }
-  return i32ListHas(
-    if pl[1] == 1 { acElem[pl[0]] ?? [] } else { acHeld[pl[0]] ?? [] },
-    AC_CLO,
-  )
+  const p = acPlaceOf(x)
+  return p >= 0 && i32ListHas(acHeld[pcFind(acPc, p)] ?? [], AC_CLO)
 }
 
-// Whether callee `x` is read off a binding, a list's elements or a loop variable some value of
-// which the join does not follow, so its type may not name every member it holds.
+// Whether callee `x` is read off a place some value of which the join does not follow, so its type
+// may not name every member it holds.
 function acCalleeLost(x: i32): boolean {
-  const pl = acPlace(x)
-  if pl[0] == 0 - 1 { return false }
-  return if pl[1] == 1 { acLostE[pl[0]] ?? false } else { acLostH[pl[0]] ?? false }
+  const p = acPlaceOf(x)
+  return p >= 0 && acLostUp(pcFind(acPc, p))
 }
 
-// The type value `x` has under the instance in hand: the set its binding or its list's elements
-// hold where the join is followed, else `t`.
+// The type value `x` has under the instance in hand: the set its place, or its list's elements,
+// holds where the join is followed, else `t`.
 function acHeldTyOf(x: i32, t: i32): i32 {
   const n = acAt(x)
   let ms: i32[] = []
@@ -1561,12 +1743,14 @@ function acHeldTyOf(x: i32, t: i32): i32 {
     }
     elem = true
   } else {
-    const pl = acPlace(x)
-    if pl[0] != 0 - 1 {
-      ms = if pl[1] == 1 { acElem[pl[0]] ?? [] } else { acHeld[pl[0]] ?? [] }
+    const p = acPlaceOf(x)
+    if p >= 0 {
+      const r = pcFind(acPc, p)
+      ms = acHeld[r] ?? []
       // A binding holding a list holds its elements' members.
-      if ms.length == 0 && n is Ident && pl[1] == 0 {
-        ms = acElem[pl[0]] ?? []
+      if ms.length == 0 && n is Ident {
+        const e = pcKid(acPc, r, "e")
+        ms = if e >= 0 { acHeld[pcFind(acPc, e)] ?? [] } else { [] }
         elem = true
       }
     }
