@@ -2317,7 +2317,18 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     RListCopy => {
       site(dP)
       for o in r.lcArgs { listWrite(ctrOf(fnPos, f, o)) }
-      for o in r.lcArgs { ctrCopy(fnPos, f, o, dRep, dP, "e") }
+      // The source list's elements (operand 2) move into the target's (operand 0).
+      if r.lcArgs.length > 2 {
+        const to = r.lcArgs[0]
+        ctrCopy(
+          fnPos,
+          f,
+          r.lcArgs[2],
+          irOpndRep(f, to),
+          ctrOf(fnPos, f, to),
+          "e",
+        )
+      }
     }
     RListSlice => {
       site(dP)
@@ -3849,8 +3860,8 @@ export function irFnrepRetype(): i32 {
       decWhy[r] = "held-record-sig"
       continue
     }
-    // So is a container another record's field holds: the outer record keeps its field's type.
-    if recordContainerIn(ps, kidHome, allOf, "f", "f") {
+    // So is a container another container's slot holds: the outer one keeps its slot's type.
+    if recordContainerIn(ps, kidHome, allOf, "*", "*") {
       decHeldRecordNested = decHeldRecordNested + 1
       decWhy[r] = "held-record-nested"
       continue
@@ -4544,7 +4555,8 @@ function recordNodes(
   return true
 }
 
-// Whether the class of a container of field places `ps` holds a place of kind `k1` or `k2`.
+// Whether the class of a container of slot places `ps` holds a place of kind `k1` or `k2`, or
+// any slot place for `k1` "*".
 function recordContainerIn(
   ps: i32[],
   home: {[i32]: i32},
@@ -4560,6 +4572,7 @@ function recordContainerIn(
     seen[cr] = true
     for c in allOf[cr] ?? [] {
       if placeKind[c] == k1 || placeKind[c] == k2 { return true }
+      if k1 == "*" && isSlotPlace(c) { return true }
     }
   }
   return false
@@ -4571,9 +4584,7 @@ function recordsHaveRows(recN: i32[]): boolean {
   while i < recN.length {
     const t = nodeTyIn(recN[i], recN[i + 1])
     if (retypedRecs[recN[i]] ?? false) && t >= 0 && tyAt(t) is TyObj {
-      if structRowOfRecordTy(t) < 0 {
-        return false
-      }
+      if structRowOfRecordTy(t) < 0 { return false }
     }
     i = i + 2
   }
@@ -4685,7 +4696,9 @@ function namesMember(x: i32): boolean {
 function unnamedPlace(ps: i32[]): boolean {
   for q in ps {
     const kd = placeKind[q]
-    if kd == "p" || kd == "r" || kd == "t" || kd == "f" || kd == "e" { continue }
+    if kd == "p" || kd == "r" || kd == "t" || kd == "f" || kd == "e" {
+      continue
+    }
     if placeNodeOf(q) < 0 { return true }
   }
   return false
@@ -4783,7 +4796,9 @@ function retypeNodes(ps: i32[]): i32[] {
   const seen: {[i64]: boolean} = Map()
   for q in ps {
     const kd = placeKind[q]
-    if kd == "p" || kd == "r" || kd == "t" || kd == "f" || kd == "e" { continue }
+    if kd == "p" || kd == "r" || kd == "t" || kd == "f" || kd == "e" {
+      continue
+    }
     const n = placeNodeOf(q)
     if n < 0 { return [] }
     const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
