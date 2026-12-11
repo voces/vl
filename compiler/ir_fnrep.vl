@@ -222,6 +222,7 @@ import {
   ObjLit,
   P,
   Param,
+  Paren,
   RetStmt,
   i32ToStr,
   nodeAt,
@@ -671,6 +672,10 @@ export function placeOf(key: i64): i32 {
   const kt = keyTag(key)
   if p >= 0 && p < placeKind.length { placeKind[p] = kt }
   if kt == "v" || kt == "p" || kt == "r" { placeUnit[p] = keyA(key) }
+  // A global's place is its module declaration's, whether a walked unit writes it or a constant
+  // cell holds its initializer.
+  const gd = if kt == "g" { globalDeclOf(keyA(key)) } else { -1 }
+  if gd >= 0 { setPlaceNode(p, gd) }
   return p
 }
 
@@ -1257,14 +1262,6 @@ export function placeNodeOf(p: i32): i32 {
 
 // The units reading each global place, rebuilt when its class is re-typed.
 let globalReaders: {[i32]: i32[]} = Map()
-// A global's place is typed by its module declaration, which the walked write is or assigns.
-function globalPlaceNode(p: i32) {
-  if p < 0 || placeNodeOf(p) >= 0 || walkNode < 0 { return 0 }
-  const w = nodeAt(walkNode)
-  const d = if w is LetDecl { walkNode } else if w is BinExpr && nodeAt(w.binLeft) is Ident { identDeclOf(w.binLeft) } else { -1 }
-  if d >= 0 && nodeAt(d) is LetDecl { setPlaceNode(p, d) }
-  return 0
-}
 
 // The `LetDecl` of module global `g`, or -1.
 function globalDeclOf(g: i32): i32 {
@@ -2173,10 +2170,6 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
       const g = globalRep(f, r.ggSym)
       readSlot(dRep, dP, keyN("g", r.ggSym), g, globalTy(f, r.ggSym))
       const gp = placeOf(keyN("g", r.ggSym))
-      // A global whose initializer is a constant cell is written by no walked unit: its place is
-      // its declaration's all the same.
-      const gd = globalDeclOf(r.ggSym)
-      if gp >= 0 && placeNodeOf(gp) < 0 && gd >= 0 { setPlaceNode(gp, gd) }
       const rs = globalReaders[gp] ?? []
       if !i32ListHas(rs, fnPos) { rs.push(fnPos) }
       globalReaders[gp] = rs
@@ -2581,7 +2574,6 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
     SGlobalSet => {
       const g = globalRep(f, n.gsSym)
       writeSlot(keyN("g", n.gsSym), g, globalTy(f, n.gsSym), fnPos, f, n.gsSrc)
-      globalPlaceNode(placeOf(keyN("g", n.gsSym)))
     }
     SReturn => {
       if n.rtHas {
@@ -5292,15 +5284,16 @@ function retypeNodes(ps: i32[]): i32[] {
           mine.push(ann)
           mine.push(mu)
         }
-        // A module cell's initializer literal is lowered as a constant cell, outside the walked
-        // units, so it is the cell's container too; a local's the walk joins already. A literal
-        // nested in it is another container no walked place names.
-        const ini = if nd is LetDecl && mu < 0 && !globalIsNonConst(m) { nd.letInit } else { -1 }
-        const inn = if ini >= 0 { nodeAt(ini) } else { null }
-        if inn is ArrayLit || inn is ObjLit {
-          if holdsLiteral(ini) { return [] }
+        // A constant module cell's value is its initializer as the constant lowering builds it,
+        // outside the walked units, so each node of it down its parens is the cell's node too; a
+        // local's the walk joins already. A container nested in it is one no walked place names.
+        let ini = if nd is LetDecl && mu < 0 && !globalIsNonConst(m) { nd.letInit } else { -1 }
+        if ini >= 0 && holdsLiteral(unwrapParen(ini)) { return [] }
+        while ini >= 0 {
           mine.push(ini)
           mine.push(mu)
+          const pn = nodeAt(ini)
+          ini = if pn is Paren { pn.parInner } else { -1 }
         }
         readsOf(mu, m, mine)
       }
