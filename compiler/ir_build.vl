@@ -112,6 +112,7 @@ import {
 } from "./wasmEmit"
 import {
   exprValueTyAt,
+  fnHasEnvParam,
   identLetOfRead,
   letOpenCallTy,
   lmForUnionArms,
@@ -1041,9 +1042,11 @@ import {
   fRetKind,
   fRetStructIdx,
   fRetVoid,
+  fnAddrTakenAt,
   fnMemAddrFoldCount,
   fnStmts,
   fnStmtsPosOf,
+  fnValUsed,
   gConstExprEmit,
   gInitProgAfter,
   gInitProgIdx,
@@ -1053,6 +1056,7 @@ import {
   globalStmtOrd,
   localIsRef,
   maFoldScratchBase,
+  markFnAddrTaken,
   monoGen,
   monoInstFe,
   monoInstOrig,
@@ -4904,6 +4908,18 @@ export function irBLetTempTy(
   rep: i32,
   ty0: i32,
 ): Opnd {
+  // A closure call's value is its signature's result, the closure's; held at a rep across a tag and
+  // a closure, which the decision gives the call's class, it crosses there.
+  if rhs is RCallRef && !rhs.crNever && !rhs.crVoid {
+    const fr = repNodeAt(irBOpRep(rhs.crFn))
+    if fr is RClosure
+      && fr.rcRet >= 0
+      && fr.rcRet != rep
+      && tagCrossOf(fr.rcRet, rep) != TAG_CROSS_NONE {
+      const cv = irBLetTempTy(b, rhs, ix, fr.rcRet, repTyOf(fr.rcRet))
+      return irConvert(b, cv, rep, ty0, ix)
+    }
+  }
   // A byte value's temp holds the i32 it is built at (`byteHeld`).
   const ty1 = if repPrim(rep) == "i32" { byteHeld(ty0) } else { ty0 }
   // A scalar value typed at a still-open variable holds the scalar its rep names whatever instance
@@ -8673,6 +8689,12 @@ function globalTyRep(ty: i32): i32 {
 function resultTy(pos: i32, ann: i32, d: i32): i32 {
   const dec = fnrepResultTyOf(pos)
   if dec >= 0 { return dec }
+  return sigResultTy(pos, ann, d)
+}
+
+// That function's result type as its type gives it, whatever storage the decision gave its result:
+// the result its `$fnsig` key names, which a closure entry of it returns at.
+function sigResultTy(pos: i32, ann: i32, d: i32): i32 {
   if ann >= 0 {
     const at = nodeTyAt(ann, d)
     const adt = retDeclRowTy(pos, at)
@@ -18454,6 +18476,15 @@ function flipArm(b: i32[], c: Call, ix: i32, fe: i32, rep: i32, ty: i32): Opnd {
   }
   const r = directCallAt(b, c, ix, fe, -1)
   if ibMiss != "" { return irBMiss(ibMiss) }
+  // A unit capturing through its frame is called through the closure the frame makes of it
+  // (`capturedCallRhs`), at that closure's result.
+  if r is RCallRef {
+    const fr = repNodeAt(irBOpRep(r.crFn))
+    if !(fr is RClosure) || r.crVoid { return flipIce() }
+    if fr.rcRet == rep { return irBLetTempTy(b, r, ix, rep, ty) }
+    const cv = irBLetTempTy(b, r, ix, fr.rcRet, repTyOf(fr.rcRet))
+    return tagArmConverted(b, cv, ix, rep, ty)
+  }
   if !(r is RCall) { return flipIce() }
   const si = irSigOf(ib, r.caCallee)
   if si < 0 { return flipIce() }
@@ -24594,9 +24625,68 @@ function globalCtxOf(fnPos: i32): GlobalCtx {
   return c
 }
 
+// The result a closure thunk of `fnStmts` slot `fe` converts its target's to: its `$fnsig`'s
+// (`sigResultTy`) where the decision stores the target's result at another rep, else -1.
+function thunkConvTy(fe: i32): i32 {
+  if fe < 0 || fe >= fnStmts.length || fnrepResultTyOf(fe) < 0 { return -1 }
+  const d = fnStmts[fe]
+  const fn = nodeAt(d)
+  if !(fn is FuncDecl) { return -1 }
+  const wt = sigResultTy(fe, fn.fnRet, d)
+  if wt < 0 || irTyOpen(wt) { return -1 }
+  const wr = repNodeOfTy(wt)
+  if repIsNoValue(wr) || wr == resultRep(fe, fn.fnRet, d) { return -1 }
+  return wt
+}
+
+// Whether `fe`'s closure thunk converts its target's result (`thunkConvTy`); it is then built by
+// the IR or fails the compile, never written as legacy's tail call.
+export function thunkConverts(fe: i32): boolean { return thunkConvTy(fe) >= 0 }
+
+// The members a converting thunk of `fe` makes closures of, as its conversion picks them
+// (`tagCloMemberFe`): every member of the decided tag set crossing into the closure result.
+export function thunkConvertedMembers(fe: i32): i32[] {
+  const wt = thunkConvTy(fe)
+  if wt < 0 { return [] }
+  const d = fnStmts[fe]
+  const fn = nodeAt(d)
+  if !(fn is FuncDecl) { return [] }
+  const rr = resultRep(fe, fn.fnRet, d)
+  const wr = repNodeOfTy(wt)
+  const k = tagCrossOf(rr, wr)
+  if k != TAG_CROSS_TO_CLO && k != TAG_CROSS_BOX_TO_CLO { return [] }
+  const out: i32[] = []
+  for m in tagSetMembersOfTy(tagSetTyPast(resultTy(fe, fn.fnRet, d), false)) {
+    out.push(tagCloMemberFe(m, d, wr, wt))
+  }
+  return out
+}
+
+// Before the table's thunks are collected: each member a converting thunk makes a closure of
+// (`thunkConvertedMembers`) has its address taken, as a closure creation's is, and so in turn
+// for that member's own thunk, among the first `n` slots.
+export function thunkMembersTaken(n: i32) {
+  const work: i32[] = []
+  let w = 0
+  while w < n {
+    if fnValUsed && fnAddrTakenAt(w) && !fnHasEnvParam(w) { work.push(w) }
+    w = w + 1
+  }
+  while work.length > 0 {
+    for m in thunkConvertedMembers(work.pop() ?? -1) {
+      if m >= 0 && m < n && !fnAddrTakenAt(m) {
+        markFnAddrTaken(m)
+        if !fnHasEnvParam(m) { work.push(m) }
+      }
+    }
+  }
+  return 0
+}
+
 // The closure thunk of the function at `fnStmts` slot `fe`, one `collectCloThunks` gave a thunk:
 // an env parameter it ignores, then the target's parameters forwarded to one call of it, a tail
-// call whatever the target returns, as `emitCloThunkCode` writes it. "" or the miss.
+// call of it, or where it converts (`thunkConvTy`) its result converted to the `$fnsig`'s.
+// "" or the miss.
 function buildThunk(fe: i32): string {
   ib = irFnNew(-1, "@thunk")
   ib.irHelper = true
@@ -24651,6 +24741,25 @@ function buildThunk(fe: i32): string {
     return ""
   }
   const tt = tt0
+  // A decided result is the target's storage; the thunk returns at its signature's result, which
+  // the closure's `$fnsig` names, converting the target's.
+  const wt = thunkConvTy(fe)
+  if wt >= 0 {
+    const wr = repNodeOfTy(wt)
+    const b: i32[] = []
+    // The conversion may read the call's value more than once, so the helper's one local holds it.
+    const t1 = irVarNew(ib, rr, tt, "temp", -1)
+    b.push(irNodeNew(ib, { lDst: t1, lRhs: c }, tt, rr, -1))
+    const l1 = irVarNew(ib, rr, tt, "local", ib.irParams.length)
+    b.push(irNodeNew(ib, { asDst: l1, asSrc: { ov: t1 } }, -1, ibNoValue, -1))
+    const o = irConvert(b, { ov: l1 }, wr, wt, d)
+    if ibMiss != "" { return ibMiss }
+    b.push(irNodeNew(ib, { rtHas: true, rtV: o }, -1, ibNoValue, -1))
+    ib.irRetTy = wt
+    ib.irRetRep = wr
+    ib.irBody = b
+    return ""
+  }
   ib.irRetTy = if odt >= 0 { odt } else { thunkRetTy(tt, rr) }
   ib.irRetFromRep = ib.irRetTy != tt
   if irTyOpen(ib.irRetTy) { return "thunk open result type" }
@@ -24763,12 +24872,14 @@ export function irClaimThunk(fe: i32, out: u8[]): boolean {
 
 function claimThunk(fe: i32, out: u8[]): boolean {
   const built = buildThunk(fe)
-  if softRefused("thunk ") { return false }
-  if built != "" { return false }
+  // Legacy's thunk converts nothing, so a converting one is the IR's or an internal error.
+  const owed = thunkConverts(fe)
+  if !owed && softRefused("thunk ") { return false }
+  if built != "" { return thunkFellBack(built, owed) }
   claimIce = verifyIce("this closure thunk")
-  if claimIce != "" { return thunkFellBack("verifier") }
+  if claimIce != "" { return thunkFellBack("verifier", owed) }
   const why = irLowerHelper(ib, out)
-  if why != "" { return thunkFellBack(why) }
+  if why != "" { return thunkFellBack(why, owed) }
   count("claimed thunk")
   return true
 }
@@ -24790,8 +24901,13 @@ export function irClaimConvThunk(j: i32, out: u8[]): i32 {
   return fnrepConvFe(j)
 }
 
-function thunkFellBack(why: string): boolean {
+function thunkFellBack(why: string, owed: boolean): boolean {
   count("claim fell back: thunk " + why)
+  if owed && claimIce == "" {
+    claimIce = "internal compiler error: the IR did not build a converting closure thunk ("
+      + why
+      + ")"
+  }
   return false
 }
 
