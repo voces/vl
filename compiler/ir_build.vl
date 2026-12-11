@@ -365,6 +365,7 @@ import {
   strNullable,
 } from "./ir"
 import {
+  IR_STUB_UNIT,
   boxListRetag,
   boxMapRetag,
   boxRetag,
@@ -8925,7 +8926,7 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
   // A `const` bound to a lambda that captures nothing holds no other function: its call is the
   // direct call of that lambda, at its signature's rep.
   const kl = if lf < 0 && d >= 0 { constLambdaCallee(c.callFn, d) } else { -1 }
-  if kl >= 0 { return directCallAt(b, c, ix, kl, -1) }
+  if kl >= 0 { return viaBinding(directCallAt(b, c, ix, kl, -1), c.callFn, d) }
   if lf < 0 && d >= 0 && (nodeAt(d) is LetDecl || nodeAt(d) is Param) {
     if bundleParamOfRead(c.callFn, ibFnIx) >= 0 {
       return bundleCallRhs(b, c, ix)
@@ -8957,12 +8958,35 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
   if dt >= 0 {
     const at = instSlotAtSig(pos, dt)
     if at < 0 { return closureCallRhs(b, c, ix) }
-    if at != pos { return directCallAt(b, c, ix, at, -1) }
+    if at != pos {
+      return viaBinding(directCallAt(b, c, ix, at, -1), c.callFn, d)
+    }
   }
   if lf >= 0 && directCallInstanceArgMisfit(c.callArgs, lf, ibFnIx) >= 0 {
     return missRhs("binding call misfit")
   }
-  return directCallAt(b, c, ix, pos, -1)
+  return viaBinding(directCallAt(b, c, ix, pos, -1), c.callFn, d)
+}
+
+// Direct call `r` with its `caVia`: where callee `cf` reads a `let` or parameter binding `d`, the
+// variable the binding is held in, so the call is a value call of its class; with none kept, an
+// unknown variable (-1), which the walk records as unkeyed.
+function viaBinding(r: Rhs, cf: i32, d: i32): Rhs {
+  const dn = if d >= 0 { nodeAt(d) } else { null }
+  if !(r is RCall) || !(dn is LetDecl || dn is Param) { return r }
+  const w = if dn is Param { localIndexOf(ibFnIx, cf) } else { -1 }
+  const v = if dn is Param { if w >= 0 { paramVarAt(w) } else { -1 } } else { ibDeclVar[d] ?? -1 }
+  const via: Opnd = { ov: v }
+  const out: RCall = {
+    caCallee: r.caCallee,
+    caArgs: r.caArgs,
+    caNever: r.caNever,
+    caEnv: r.caEnv,
+    caCaps: r.caCaps,
+    caWb: r.caWb,
+    caVia: via,
+  }
+  return out
 }
 
 // Whether a call of declaration `d` the header's key names no slot for has no target: a header
@@ -9425,6 +9449,7 @@ function directCallAt(b: i32[], c: Call, ix: i32, pos: i32, recv: i32): Rhs {
     caEnv: env,
     caCaps: caps,
     caWb: wb,
+    caVia: null,
   }
   return r
 }
@@ -18185,7 +18210,7 @@ function flipDispatchAt(b: i32[], ix: i32, decided: i32[], want: i32): Opnd {
   // off one, is not read at all, so no read is left unconsumed.
   if arms.length == 2 && c.callFn >= 0 && plainCallee(c.callFn) {
     if want == FLIP_DROP {
-      const r1 = directCallAt(b, c, ix, arms[1], -1)
+      const r1 = flipArmRhs(b, c, ix, arms[1])
       if ibMiss == "" { irBNode(b, { efRhs: r1 }, -1, ibNoValue, ix) }
       const none: Opnd = { oiRep: -1, oiBits: 0 }
       return none
@@ -18327,7 +18352,7 @@ function flipDropArms(b: i32[], c: Call, ix: i32, arms: i32[], f: Opnd): i32 {
   const n = arms.length / 2
   // One member is a direct call, in tail form where a direct call would be.
   if n == 1 {
-    const r1 = directCallAt(b, c, ix, arms[1], -1)
+    const r1 = flipArmRhs(b, c, ix, arms[1])
     if ibMiss != "" { return 0 }
     irBNode(b, { efRhs: r1 }, -1, ibNoValue, ix)
     return 0
@@ -18341,7 +18366,7 @@ function flipDropArms(b: i32[], c: Call, ix: i32, arms: i32[], f: Opnd): i32 {
   while k < n - 1 {
     const cv = tagIsTemp(cb, arms[2 * k], ix)
     const th: i32[] = []
-    tagArmCall(th, directCallAt(th, c, ix, arms[2 * k + 1], -1), ix)
+    tagArmCall(th, flipArmRhs(th, c, ix, arms[2 * k + 1]), ix)
     if ibMiss != "" { return 0 }
     bs.push(cb)
     conds.push(cv)
@@ -18350,7 +18375,7 @@ function flipDropArms(b: i32[], c: Call, ix: i32, arms: i32[], f: Opnd): i32 {
     cb = eb
     k = k + 1
   }
-  tagArmCall(cb, directCallAt(cb, c, ix, arms[2 * (n - 1) + 1], -1), ix)
+  tagArmCall(cb, flipArmRhs(cb, c, ix, arms[2 * (n - 1) + 1]), ix)
   if ibMiss != "" { return 0 }
   let elseB = cb
   let j = bs.length - 1
@@ -18393,8 +18418,19 @@ function flipCallee(b: i32[], f: i32): Opnd {
   return tagCallee(b, f)
 }
 
+// One arm's right-hand side: the direct call of unit `fe` at call `c`, or for a member the call
+// does not take (`IR_STUB_UNIT`) a trap stub, which no value reaches.
+function flipArmRhs(b: i32[], c: Call, ix: i32, fe: i32): Rhs {
+  if fe != IR_STUB_UNIT { return directCallAt(b, c, ix, fe, -1) }
+  const d: Rhs = { dnAt: ix, dnPad: false, dnRead: [] }
+  return d
+}
+
 // One arm of `flipDispatchAt`: the direct call of unit `fe` at call `c`, at the call's rep.
 function flipArm(b: i32[], c: Call, ix: i32, fe: i32, rep: i32, ty: i32): Opnd {
+  if fe == IR_STUB_UNIT {
+    return irBLetTempTy(b, flipArmRhs(b, c, ix, fe), ix, rep, ty)
+  }
   const r = directCallAt(b, c, ix, fe, -1)
   if ibMiss != "" { return irBMiss(ibMiss) }
   if !(r is RCall) { return flipIce() }
@@ -24587,6 +24623,7 @@ function buildThunk(fe: i32): string {
     caEnv: false,
     caCaps: [],
     caWb: [],
+    caVia: null,
   }
   if repIsNoValue(rr) {
     ib.irRetTy = TY_NEVER
@@ -24667,6 +24704,7 @@ function buildConvThunk(j: i32): string {
     caEnv: false,
     caCaps: caps,
     caWb: [],
+    caVia: null,
   }
   const wr = repNodeOfTy(cr)
   ib.irRetTy = cr
