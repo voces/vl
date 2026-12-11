@@ -242,7 +242,6 @@ import {
   fvaRetRowsNote,
   instChainAllocEntries,
   monoRecheckBegin,
-  instAllocEntryName,
 } from "./check_assignable"
 import { deliveredSlotTyOf, stubValueAt } from "./check_side_rows"
 import { fieldStorageEq, numWidens } from "./check_ty_relate"
@@ -469,7 +468,6 @@ import {
   nodeTyInstOf,
   nodeTyIxOf,
 } from "./check_node_tys"
-import { rowUnwrittenAt } from "./check_hole_links"
 import {
   fvaAdaptedOr,
   nodeCtxTyIxOf,
@@ -4564,20 +4562,8 @@ function elabCallDemand(ix: i32): i32 {
       return -1
     }
     elabDemandChain.push(ck)
-    elabCapPush()
     elabOne(ck)
-    const kept = elabCapPop()
     elabDemandChain.pop()
-    if !kept {
-      emitFail(
-        "emitProgram: the re-check of `"
-          + elabDemandName(k)
-          + "` lost its recording after walking `"
-          + elabDemandName(ck)
-          + "`",
-      )
-      return -1
-    }
   }
   const r = elabResultNow(ck)
   if r < 0 || r >= T.tys.length || !elabTyClosed(r) || tyHasInferHole(r) {
@@ -4628,9 +4614,21 @@ function elabDemandedAgree() {
 
 // Walks key `k`, with `k` the key every hole row its walk banks records.
 function elabOne(k: i32) {
+  // A walk started while another key's rows are read keeps that key's recording.
+  const outer = elabCapKey
+  elabCapPush()
   const was = elabWalkNowSet(k)
   const r = elabOneAt(k)
   elabWalkNowSet(was)
+  if !elabCapPop() {
+    emitFail(
+      "emitProgram: the re-check of `"
+        + elabDemandName(outer)
+        + "` lost its recording after walking `"
+        + elabDemandName(k)
+        + "`",
+    )
+  }
   while elabWalkedKeys.length <= k { elabWalkedKeys.push(false) }
   elabWalkedKeys[k] = true
   return r
@@ -26678,15 +26676,4 @@ export function elabFnSetIsPassing(opTy: i32, t: i32): i32[] {
     k = k + 1
   }
   return if out.length > 0 && out.length < ms.length { out } else { none }
-}
-
-// The open mark of empty list literal `lit` at instance key `k`, where the key binds a copy of its
-// allocation (`instAllocEntryName`): 1 where that copy is unwritten (`rowUnwrittenAt`), 0 where a
-// write reached it, -1 where the template's mark stands (no key, or no copy the key binds).
-export function elabListOpenAt(lit: i32, k: i32): i32 {
-  if k < 0 || k >= ekNames.length { return -1 }
-  const src = nodeSrcOr(lit)
-  const j = strListIndexOf(ekNames[k], instAllocEntryName(src))
-  if j < 0 || j >= ekTys[k].length { return -1 }
-  return if rowUnwrittenAt(nodeTyIxOf(src), ekTys[k][j]) { 1 } else { 0 }
 }
