@@ -557,7 +557,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   with no unit at a call's signature holds the class (`held-inst`); removed by FNREP R2's
   nested-key demand and the capturing member's entry per key. A closure class kept at today's
   storage with no entry at a call's key (a capturing member's, or a call keyed at an open
-  signature, D19320) is refused at that call (`convRefuse`) rather than called at the creation's
+  signature) is refused at that call (`convRefuse`) rather than called at the creation's
   own entry. A maker's lambda is exempt only at a closed callee type, where the check
   adapts it, and a declared function read into a list only where the list stores it at its
   element type (a lambda value is stored as its creation made it). A keyed field class reads its

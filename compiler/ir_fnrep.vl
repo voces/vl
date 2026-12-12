@@ -2896,20 +2896,30 @@ function armUnitAt(c: i32, v: i32, u: i32): i32 {
 
 // Whether creation `c`'s member, as `fnStmts` slot `fe`, fits value call `v`: 1 where its type
 // (`memberOwnTy`) is assignable to the call's (`sealedCallTy`), 0 where not, -1 where either is
-// unknown or open.
+// unknown or open. A call with no such type, its signature naming another `$fnsig`, is read
+// against that signature position by position (`sigRefuses`).
 function memberFitsAt(c: i32, fe: i32, v: i32): i32 {
   if v < 0 || v >= vcSig.length { return -1 }
-  return ownFits(memberOwnTy(c, fe), sealedCallTy(v))
+  const own = memberOwnTy(c, fe)
+  const f = ownFits(own, sealedCallTy(v))
+  if f >= 0 || !closedFn(own) { return f }
+  const sg = vcSig[v]
+  if sg < 0 || sg >= sigTys.length { return -1 }
+  for x in sigTys[sg] {
+    if x < 0 || irTyOpen(x) { return -1 }
+  }
+  return if sigRefuses(own, sg) { 0 } else { 1 }
 }
 
-// The unit creation `c` (slot `fe`, own type `own`) is called through at closed key type `t`: its
-// own where it fits, else, for a member with no environment, its declaration's unit keyed at `t`
-// (`memberUnitAtTy`); -1 where neither, so the class has no entry there.
-function keyUnitOf(c: i32, fe: i32, own: i32, t: i32): i32 {
-  if ownFits(own, t) == 1 { return fe }
-  if !plainMember(c) || envSlotShift(fnStmts[fe]) != 0 { return -1 }
+// The unit creation `c` (slot `fe`, own type `own`) is called through at closed key type `t`, as a
+// conversion entry: its own where it fits at a key other than its own (`ownKey`), else, for a
+// member with no environment, its declaration's unit keyed at `t` (`memberUnitAtTy`); -1 for its
+// own entry, or none.
+function keyUnitOf(c: i32, fe: i32, own: i32, t: i32, ownKey: boolean): i32 {
+  if ownFits(own, t) == 1 { return if ownKey { -1 } else { fe } }
+  if !plainMember(c) { return -1 }
   const u = memberUnitAtTy(crDecl[c], t)
-  return if u >= 0 && u != fe { u } else { -1 }
+  return if u >= 0 && u != fe && envSlotShift(fnStmts[u]) == 0 { u } else { -1 }
 }
 
 // Whether a value of function type `own` fits a call at closed type `t`: 1 assignable, 0 not, -1
@@ -2963,6 +2973,23 @@ function sealedCallTy(v: i32): i32 {
   }
   const st = mkFuncTy(tys.slice(0, tys.length - 1), tys[tys.length - 1])
   return if fnsigOfTy(st) == vcFnsig[v] { st } else { t }
+}
+
+// Whether closed function type `ft` refuses a call at closed signature `sg`, typed as a function
+// type is: an argument not assignable to its parameter, or its result not to the call's. Another
+// arity refuses nothing.
+function sigRefuses(ft: i32, sg: i32): boolean {
+  const t = tyAt(ft)
+  if !(t is TyFunc) { return false }
+  const tys = sigTys[sg]
+  const n = t.fnParamTypes.length
+  if tys.length != n + 1 { return false }
+  let i = 0
+  while i < n {
+    if !assignable(tys[i], t.fnParamTypes[i]) { return true }
+    i = i + 1
+  }
+  return !assignable(t.fnRet, tys[n])
 }
 
 // Whether mono instanced the generic templated at slot `orig` into a slot other than its own.
@@ -6664,9 +6691,8 @@ export function irFnrepConvNote() {
       while i < ks.length {
         const ft = tyAt(ts[i])
         const at = cloSigTypeIdxAt(cloSigPosOfKey(ks[i]))
-        const u = if !sigOk
-          || at == cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(fe)))
-          || !(ft is TyFunc) { -1 } else { keyUnitOf(c2, fe, own, ts[i]) }
+        const ownKey = at == cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(fe)))
+        const u = if !sigOk || !(ft is TyFunc) { -1 } else { keyUnitOf(c2, fe, own, ts[i], ownKey) }
         if u >= 0 && ft is TyFunc {
           js.push(fnrepConvSet(u, ks[i], ft.fnParamTypes, ft.fnRet))
           conv[convKey(c2, at)] = true
