@@ -172,7 +172,10 @@ of its holes.
    earlier in body order reads the element open and re-defers; no other pass over a callee's
    rows decides a type in body order. A pin, like every rule, runs under the call's strict
    context, so an owner-less row is not pinned in an instance re-check. The method spelling
-   (`ufcsRevalidatePins`) applies the element pins but not the lambda pins. The
+   (`ufcsRevalidatePins`) applies the element pins but not the lambda pins. The walk's head
+   (`compiler/check_assignable.vl:solveHeadAt`) runs before the notes and every rule step: it
+   rebinds the call's binding by each literal argument a hole call takes, from the callee's
+   hole-call `BND_ARG` rows grouped by hole. The
    instance-allocation, elaboration and binding notes, the declared bounds
    (`checkBoundsAtCall`), record-delivery validation (`validateRcwPins`), the coalesce bank
    (`bankCoalHoles`) and the return chain run around the walk by design: they record the call
@@ -224,8 +227,9 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_value_join.vl:valueJoinEnd`: a join over a parameter, the join term
     (`HD_JOIN`) its forms' exit mints, answered at each pin by `armJoinAt`.
   - `compiler/check_cstr_rows.vl:noteDstRow`: a hole parameter delivered to a closed destination
-    in the body, a `BND_DST` row per owner and site, which `compiler/check_pins.vl:expInferParam`
-    reads by the parameter's hole for an exported function no call instances.
+    in its function's own body check, a fresh literal's parts included
+    (`compiler/check_leaf_steps.vl:noteDstParts`), a `BND_DST` row owned by that function, one per
+    site.
   - `compiler/check_poly_growth.vl:pgrRefusals`: the refusal of a reached recursion whose calls
     bind a hole or type parameter to a type built from itself ([functions.md
     §T9.8](../../spec/functions.md#t9-8)), decided once over the call edges of declarations and
@@ -233,6 +237,15 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
 - **Readers** (consume it):
   - `compiler/check_assignable.vl:ifaceSolveAt`: the call-site solver, which walks the callee's
     bounds in body order.
+  - `compiler/check_relate_core.vl:dstPreBind`: at each call, ahead of its argument, binds a hole
+    parameter at the first destination row that binds (`dstBindTy`; a union of several reps, a
+    function type met at two or called otherwise, and a write into a nullable place only check),
+    so the argument is delivered there as at an annotated parameter; the call's shape reads the
+    argument at that type (`compiler/check_hole_pins.vl:holeArgOwnTy`).
+  - `compiler/check_relate_core.vl:dstRowsHold`: a function value instanced at a closed function
+    type holds each destination row at its binding.
+  - `compiler/check_pins.vl:expInferParam`: an exported function no call instances, by the
+    parameter's hole.
   - `compiler/check_calls.vl:callFtyPinCstrs`: validates a call's pins against the callee's
     bounds and answers the substituted return.
   - `compiler/check_demands.vl:validateRcwPins`: asks each record delivery row at a call's
@@ -331,11 +344,6 @@ still answer part of a hole's type.
   arrow, outside step 2's claim. The literal solve's annotation re-mints its pin hole by the
   recorded name (`compiler/check_statements.vl:lbiHolePinTy`, `compiler/check_coal.vl:hdMintAs`),
   which keeps a call's site but not its arrow; removed with the literal variable of L2 §3.3.
-- Legacy: a quiet body probe solves a top-level hole from its first concrete destination
-  (`compiler/check_fn_decl.vl:solveUnannotParams`), and the `BND_DST` rows it records outlive it
-  (`RB_SOLVE` leaves out `RB_DST`), and a hole on an operator's left, delivered to the operator's
-  `self` parameter, is a flow with no node and no row; removed when each call delivers its argument at the
-  destination rows (T9.5) and the probe is deleted.
 - A literal's width is a derived hole only where the shared adoption writer
   (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`, and `litTreeHoleNote` beside
   an operand, which types every node of a literal tree as the tree's width at the pin, rule `tree`,
@@ -504,11 +512,12 @@ still answer part of a hole's type.
   call edges do not record; removed when every call edge, through any function-holding place,
   is recorded.
 - The invariant is not checked mechanically.
-- The call keeps fixed pin steps ahead of the solver walk: the literal-argument rebinding
-  (`compiler/check_assignable.vl:adoptHoleLitArgs`) and the instance group step
-  (`instGenFnHolePins`, `pinHoleLambdaVals`, `pinUnreadGenFnArgs`, `judgeFnArgHoleCalls`), which
-  read the rebinding first. Removed when the group step runs at the walk's head over the hole
-  calls' `BND_ARG` rows and performs the rebinding first.
+- The call keeps fixed instance steps ahead of the solver walk, after its head's literal
+  rebinding: the hole-call judges (`compiler/check_calls.vl:judgeFnArgHoleCalls`,
+  `judgeSetMemberFieldCalls`) and the instance pins (`instGenFnHolePins`, `pinUnreadGenFnArgs`,
+  `pinHoleLambdaVals`), which find the callee's hole calls by walking its body
+  (`compiler/check_relate_core.vl:holeBindAt`). Removed when forwarders record hand-on rows:
+  `holeBindAt`'s body walk is then replaced by rows and the steps run in the walk.
 - A lambda argument's type is also read from callee `BND_ARG` rows outside the walk, by folds
   that refuse when two rows disagree (`compiler/check_assignable.vl:holeLambdaSeedTy`,
   `holeLambdaDefers`, `holeFnArgRetTy`, `compiler/check_calls.vl:holeHandOnAdopt`); they filter
