@@ -123,6 +123,7 @@ const HD_LITW = 17
 const HD_LITJ = 18
 const HD_GIS = 19
 const HD_SETR = 20
+const HD_JOIN = 21
 function holed(k: i32): i32 {
   if k == HD_FLD { return 1 }
   if k == HD_RET { return 2 }
@@ -152,12 +153,13 @@ function whole(k: i32): i32 {
   if k == HD_LITJ { return 18 }
   if k == HD_GIS { return 19 }
   if k == HD_SETR { return 20 }
+  if k == HD_JOIN { return 21 }
   return -1
 }
 `,
-    incomplete: [23],
+    incomplete: [24],
     split: [],
-    says: { code: INCOMPLETE, text: "tests 3 of 21 HdKind kinds and ends without naming the rest" },
+    says: { code: INCOMPLETE, text: "tests 3 of 22 HdKind kinds and ends without naming the rest" },
   },
   {
     // D981's shape. `walkStmt`'s default hands the rest to `walkExpr`; `walkExpr`

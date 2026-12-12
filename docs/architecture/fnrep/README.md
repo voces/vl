@@ -57,6 +57,15 @@ lowered:
    signature (the closure struct is signature-free), Bundle the entry at the call's key, which the
    decision records per call: a Closure class called at several signatures stores one entry per
    key in `$closure_k` ([`member-at-signature`](../proposals/member-at-signature.md)).
+   A member's instance at each call key of its class is demanded once, from the class's composed
+   calls, before the elaboration round that reads it; no instance is demanded from a binding's set
+   or an argument's spelling. The check-time composition unites the parameter places whose
+   elaboration keys (`elabKeyStrFor`) agree once a parameter bound to one function called at one
+   signature is re-bound to that closed signature (`acClassKey`, the composition's rule; see
+   Status and gaps), and the places a caller hands its own parameter on whole into, and demands each
+   member a class holds at each closed signature called through it
+   (`compiler/arrow_compose.vl:acClassDemands`); the elaboration enqueues those at its round start
+   (`compiler/emit_elab.vl:elabClassDemandsEnqueue`), and `instSigDemands` reads the keys.
    Each member has a unit at each signature of its class: mono instances every call-signature key
    the elaboration makes for a hole lambda (a key binding only its own parameter holes, beside what
    its enclosing key binds) that no unit serves (`compiler/inst_sig_demand.vl:instSigDemands`): a
@@ -158,6 +167,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     A binding's read is written at the frame of the unit whose code holds it: the units are
     `fnStmts` (instances and lambda clones included) and their nesting `fnParent`, so a read inside
     a function, a generic instance or a lambda takes its own slot (`compiler/ir_fnrep.vl:readsOf`).
+    A place's node is its binding's declaration, or for a temp the statement defining it; for a
+    valued statement (`compiler/ir.vl:irOutVarOf`), the statement itself, not an arm
+    (`compiler/ir_fnrep.vl:valuedOut`).
     The nodes it writes for a place are its node, its binding's annotation and reads, and each node
     the loop-value rewrite made to carry a loop's value (the value `if`, its arms, the carrier and
     its reads), which `compiler/emit_rewrite.vl:loopValueRewrite` records in
@@ -195,7 +207,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     container-typed move unifies its ends, and a container value with no class
     makes its destination lost, never fresh; function values flow along the writes by inclusion.
     A place is caller-rooted when every value reaching it comes from a hole parameter's slot, or a
-    hole parameter the seed rule follows into it (`acRootedBuild`).
+    hole parameter the seed rule follows into it (`acRootedBuild`). It exports each storage class
+    of parameters' member instances (`check_arrow_facts.vl:arrowComposedClassDemands`): every
+    member the class holds at every closed signature called through it, a `null` argument and a
+    member nested in a generic or hole-parameter function included: the elaboration keys an
+    instance at each.
   - `compiler/ir_fnrep.vl:irFnrepRebuildUnits`: the units built again after the decision, read by
     `compiler/emit_sections.vl:buildCodePayload`: each unit holding a re-typed node, by the node's
     frame, and each holding a place of a re-typed class or calling its parameter or result.
@@ -289,7 +305,14 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     through a parameter only where every member of every set composed through it takes it there: a
     named member by its instance keyed at the set, a lambda member only where it never reads the
     parameter (`ftParamSetsTake`); every call through a parameter notes its set, fact or not
-    (`arrowComposedTakesNote`).
+    (`arrowComposedTakesNote`). A holder handed to a hole parameter is held at the type its
+    instance's key binds the parameter to: every composed instance the call reaches, noted per call
+    and parameter (`arrowComposedArgBindNote`); a call the composition makes no instance for is
+    keyed at the argument's checked type ([fn-param-key](../proposals/fn-param-key.md)'s chain),
+    which holds the set. A literal-rooted argument's checked type is not its key until the
+    elaboration re-types it, so before the decision after the elaboration it is held only through a
+    composed instance (`ftLitRooted`). A spread's operand is held nowhere: the check refuses every
+    holder under a spread, so its set is left to the decision after the elaboration.
     No delivery of a set of the class may owe a misfit refusal (a gap below). Any other set is left to the decision after the elaboration (see Status and gaps).
 
   - `compiler/check_member_binding.vl:memberArmRowNote`: every arm the check builds, composed or
@@ -342,7 +365,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 - `compiler/ir_fnrep.vl:readersCheck`: every node of a re-typed class must read the class's
   storage through `scopeTyAt`, and in an unkeyed frame in its column too, or the build fails as an
   internal compiler error.
-- `scripts/fnrep-holds-check.sh` ratchets held classes by reason against the change's base; `scripts/late-demands.vl` ratchets late tag rows; and
+- `scripts/fnrep-holds-check.sh` ratchets held classes by reason against the change's base. A hold
+  is a class whose storage the hold keeps from the decision: an agreeing class (its decided storage
+  is today's at every place, `compiler/ir_fnrep.vl:decAgreeing`) keeps nothing, so it counts under
+  no reason but `held-agrees-moved` (`compiler/fnrep_shadow.vl:heldNet`). `scripts/late-demands.vl` ratchets late tag rows; and
   `scripts/arch-ratchets.vl` holds the frozen files' function counts so they may only shrink.
 
 ## Prevents by construction
@@ -352,7 +378,8 @@ or `$fnsig` key dealt from a set's storage before the decision that disagrees wi
 after it. A list cell, local or read declared at another row than the one the IR builds its value
 at. A dispatch arm, an
 instance demand or a parameter join made for a (member, call) pair no value of the member reaches:
-a pair that does not fit is a trap stub, and joins nothing. A closure whose env is built at one
+a pair that does not fit is a trap stub, and joins nothing. A member instance demanded from a
+binding's set or a syntactic argument rather than the storage class it is called through. A closure whose env is built at one
 struct type and read at another: units with one env layout take one env type. A call at one sealed
 signature running a unit built at another its `$fnsig` also lowers, including a unit keyed under an
 enclosing instance: each key is its own entry, and each unit is found at its key.
@@ -360,6 +387,16 @@ enclosing instance: each key is its own entry, and each unit is found at its key
 ## Status and gaps
 
 Partial: the decision runs over whole-program IR, but owns only the classes it covers.
+- Gap: `compiler/check_fn_tag.vl:ftLitRooted` reads the elaboration's re-typing of a literal from
+  its syntax (a literal, or a field, element or choice tail of one), since the check's first pass
+  has no key for a hole argument; removed when that pass reads a handed-back key fact.
+- Gap: the check's slot dispatch has two copies, a list literal's element join
+  (`compiler/check_fn_tag.vl:ftLitJoin`) and a slot write's (`ftScan`); one dispatch would take
+  their two differences as parameters: the literal's admits an `S | null` slot, and joins a record
+  slot's write only for a splitting set.
+- Gap: a spread is a move into its literal (place-sig's Orientation), but the check holds no set
+  under one, and mono's slot delivery (`compiler/emit_mono.vl:monoStoredSlotFnTy`) does not follow
+  a value through a spread.
 - Legacy: the check-time tag decision decides storage for every held class
   (`compiler/check_fn_tag.vl:fnTagDecide`); removed by FNREP R2.
 - Legacy: the decision after the elaboration only adds
@@ -461,6 +498,16 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   instance of its encloser is in hand reads the module scope's join; a write through a declared
   function's container result is not seen by the callee's container. Removed by FNREP R3-3 and
   R3-5, when a creation carries its instance and the composition reads place-sig's classes.
+- A bundle chain's join still enumerates its members from the binding's set and the syntactic
+  arguments (`compiler/emit_elab.vl:elabChainMembersBuilt`), only to refuse one its class left
+  unbuilt; removed by R4-5b's next step. The set-call rows (`elabCalleeTargets`) and the arms
+  (`fnTagInstanceArms`) still read the binding's set, and `mintScopeRows` and the call-bind loop
+  still demand instances beside the class: co-producers, removed with A+B and R4-4. The class
+  union's own reading of which instances the elaboration keys alike (`acClassKey`, re-binding a
+  one-function parameter to its one called signature before `elabKeyStrFor`) and its call
+  signatures at raw argument types rather than the call's bind row are a second statement of the
+  elaboration's key: removed when the decision is made before mono on check-time classes
+  (R4-6/R3-3).
 - The composition's per-instance join (`compiler/arrow_compose.vl:acHeldJoin`) is a co-producer of
   the member sets place-sig computes (`compiler/check_place_sig.vl:psBuild`): its instances are
   keyed by the elaboration's routine (`elabCanon`), place-sig's by INST's
