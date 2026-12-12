@@ -100,11 +100,14 @@ of its holes.
    (`compiler/check_relate_core.vl:substRejoinApart`): the literal's freshness is its member's
    term. An instance records such a join at the template's term
    (`compiler/inst_lit_width.vl:elabLitWidthBank`), and a read over a union of lists one of whose
-   elements is such a term is typed and lowered per arm (`compiler/check_list_union.vl:luReadsPerArm`).
+   elements is such a term is typed and lowered per arm (`compiler/check_list_union.vl:luReadsPerArm`),
+   at a record pin too: a record element enters the element union at the arm its producer
+   injects it at (`compiler/ir_union.vl:injectRecArm`, read by `compiler/wasmEmit.vl:armElemRowOf`),
+   an element stored as a union box is read as stored, and any value holding the union but an
+   element read is a receiver each arm re-reads (`compiler/emit_classify.vl:armSiteReads`).
    Not yet: a fresh literal with no term (`[t]`, a list beside two parameters) is stored as built
    at the pin, where the concrete join may build it at another list; the concrete `if` and
-   `match` meet `[1]` beside `i32[]` and `[2.5]` differently; and a per-arm read cannot walk a
-   union at a record pin, or read one through a record field. A `??` default is delivered at the
+   `match` meet `[1]` beside `i32[]` and `[2.5]` differently. A `??` default is delivered at the
    left side's value (`valueJoinArmTys` at a destination), its list's elements at their widths
    one by one, where the concrete `if` joins a list literal arm by T2.6 over its element type, so
    `xs ?? [1.5]` and its `if` spelling build different lists at `f32`; removed when the
@@ -388,9 +391,11 @@ still answer part of a hole's type.
 - A pin-dependent join check (a stored record arm the join widens in place at one pin) has no row
   the call asks, so it is an emit refusal, not a check refusal at the call; removed by a bound row
   that carries the arm's delivery to the call.
-- A per-arm read over a union of lists whose receiver is not a place (`[f(x)][0][0]`) or is a
-  record field (`o.f.length`), and a walk at a record pin, have no lowering at the instance, and a
-  printed one builds invalid wasm at the second of two instances.
+- A per-arm read over a union of lists whose receiver is not a place (`[f(x)][0][0]`) has no
+  lowering at the instance, and a printed one builds invalid wasm at the second of two instances;
+  a union of maps whose value holds a record declines its per-arm read at the pin
+  (`luPinDeclines`), removed when a map arm's value enters the value union by the element-union
+  arm rule.
 - A derived hole's answer at a pin (`compiler/check_relate_core.vl:substHoleTyReal`) restates the
   checker's rule per derivation kind. `HD_GNOT`, `HD_GIS` and `HD_HWR` read the checker's
   predicates (`elseFaceEmpty`, `isThenFaceTy`, `tyIsMapCellRecv`) and a coverage fact recorded at
