@@ -101,9 +101,13 @@ of its holes.
    has the pre-type `own | null`, its nullable bit: `null` comes with the width where the pin takes
    it, else the part keeps its own type (`numLitWidthAtPin`, every rule). Beside two or more
    distinct parameters a literal keeps its own type. Beside one parameter, or a part of one, a
-   list literal of numbers only meets that part's element (`HD_ELEM`): its width is derived there
+   list or record literal of numbers only meets that part's element (`HD_ELEM`) or fields
+   (`HD_FLD`, each naming the literal): its width is derived there
    (`compiler/check_value_join.vl:paramPartCps`) and answered at each pin where the pin has that
-   part, else at the literal's own type (`compiler/check_relate_core.vl:litDstPartAt`). A list
+   part, else at the literal's own type (`compiler/check_relate_core.vl:litDstPartAt`). A record
+   literal's field is its part only where the whole literal fits the pin's record
+   (`compiler/check_num_adopt.vl:numLitRecFitsAt`), as a fresh record adopts its destination
+   ([records.md §T4.5](../../spec/records.md#t4-5)). A list
    whose numbers take two widths fits a pin only where every number does (see the gaps). A list
    holding anything else fits a pin only as a whole, so it keeps its own type. In the body the
    join is gradual: a member whose only variables are width terms is closed at its own face
@@ -263,9 +267,10 @@ number at one type parameter bound by which argument came last, rather than by T
 free call's structured parameter at a body hole bound by a later argument rather than at the
 hole's parts. An operator's or `??`'s
 result over a number literal operand computed at a pin at another width than the literal takes
-beside the pinned operand, as the direct spelling computes it. A stored record arm of an `if`,
-`match` or list-literal join over a parameter stored at a pin's join the concrete join refuses, or
-refused where the concrete join adopts the held record.
+beside the pinned operand, as the direct spelling computes it. A list or record literal of numbers
+joined beside one parameter built at another type than the concrete join builds it at each pin. A
+stored record arm of an `if`, `match` or list-literal join over a parameter stored at a pin's join
+the concrete join refuses, or refused where the concrete join adopts the held record.
 
 ## Status and gaps
 
@@ -406,9 +411,10 @@ still answer part of a hole's type.
   of them fit (`[1, 2.5]` at `T := i32[]`), re-joins as one list where the concrete join keeps it
   apart, an emit refusal; removed when the return set's re-join builds a width-term list at its
   own type wherever a member's element does not hold every number.
-- A record literal beside a bare parameter keeps its own type, so at a record pin the bound join
-  keeps it apart where the concrete join builds it at the pin; removed when a record literal's
-  fields meet the parameter's fields (`HD_FLD`) as a list literal's element does.
+- In an arm join beside one parameter, a record literal holding a part that is not a number (a
+  string, `null`) keeps its own type, so at a record pin the bound join keeps it apart where the
+  concrete join builds it at the pin; removed when the arm join gives a record literal's parts the
+  delivery path's treatment (`numLitPartsAtHole`).
 - A literal beside a written union of parameters (`[a, b, 2.5]`) keeps its own type, and the pin
   folds it into the union's members, kept apart, through a table keyed by the join's type index
   (`compiler/check_tp_join.vl:tpParamLitJoins`, read by `paramLitRejoin`); removed when a literal's
