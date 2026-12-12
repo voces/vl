@@ -3,10 +3,19 @@
 // table, any other node's at the decided-node table by its source. A leaf so both reach it.
 import { BinExpr, FuncDecl, Ident, P, Param, Paren, nodeAt } from "./ast"
 import {
+  fnTagLeafId,
+  fnTagSetIsTagged,
+  fnTagTyIsTagged,
+} from "./check_elab_cap"
+import { nodeTyIxOf } from "./check_node_tys"
+import {
   fnrepDecidedSome,
+  fnrepLeafAt,
   fnrepLocalAny,
+  fnrepLocalTagged,
   fnrepLocalTyOf,
   fnrepParamAny,
+  fnrepParamTagged,
   fnrepParamTyOf,
 } from "./fnrep_state"
 import { idCanon, identDeclOf } from "./symbols"
@@ -15,16 +24,62 @@ import { fnStmts, fnStmtsPosOf } from "./emit_state"
 // The storage decided for the parameter of `fnStmts` slot `pos` that `ix` declares or reads
 // (`fnrepParamTyOf`), or -1.
 export function fnrepParamDeclTy(ix: i32, pos: i32): i32 {
+  const i = fnrepParamIxOf(ix, pos)
+  return if i >= 0 { fnrepParamTyOf(pos, i) } else { -1 }
+}
+
+// Whether node `ix` of frame `fnIx` is stored as a member id: the storage FNREP decided there, else
+// whether type `t`, the reader's type of it, carries a tagged set (the legacy co-producer).
+export function fnrepIdAt(ix: i32, fnIx: i32, t: i32): boolean {
+  const d = fnrepStorageAt(ix, fnIx)
+  return if d >= 0 { d == 1 } else { fnTagTyIsTagged(t) }
+}
+
+// `fnrepIdAt` of a node whose type carries set `s`: the decided storage, else whether `s` is tagged.
+export function fnrepSetIdAt(ix: i32, fnIx: i32, s: i32): boolean {
+  const d = fnrepStorageAt(ix, fnIx)
+  return if d >= 0 { d == 1 } else { fnTagSetIsTagged(s) }
+}
+
+// Whether declared parameter `i` of `fnStmts` slot `pos` is stored as a member id: the storage
+// FNREP decided for it, else whether its annotation carries a tagged set (the legacy co-producer).
+export function fnrepParamIdAt(pos: i32, i: i32): boolean {
+  const d = fnrepParamTagged(pos, i)
+  if d >= 0 { return d == 1 }
+  const fn = if pos >= 0 && pos < fnStmts.length { nodeAt(fnStmts[pos]) } else { null }
+  const pn = if fn is FuncDecl && i < fn.fnParams.length { nodeAt(fn.fnParams[i]) } else { null }
+  return pn is Param
+    && pn.parType >= 0
+    && fnTagTyIsTagged(nodeTyIxOf(pn.parType))
+}
+
+// The declared index of the parameter of `fnStmts` slot `pos` that `ix` declares or reads, or -1.
+function fnrepParamIxOf(ix: i32, pos: i32): i32 {
   if ix < 0 || pos < 0 || pos >= fnStmts.length { return -1 }
   const d = fnrepReadDecl(ix)
   const fn = nodeAt(fnStmts[pos])
   if d < 0 || !(nodeAt(d) is Param) || !(fn is FuncDecl) { return -1 }
   let i = 0
   while i < fn.fnParams.length {
-    if idCanon(fn.fnParams[i]) == idCanon(d) { return fnrepParamTyOf(pos, i) }
+    if idCanon(fn.fnParams[i]) == idCanon(d) { return i }
     i = i + 1
   }
   return -1
+}
+
+// The storage FNREP decided for node `ix` of frame `fnIx` (-1 the module): 1 a tag, 0 a closure,
+// -1 where it decided none there, which the reader takes from the node's type (the check's
+// storage, the legacy co-producer FNREP R4-5a and R4-6 remove). Keyed as `fnrepDecidedTyAt` is.
+export function fnrepStorageAt(ix: i32, fnIx: i32): i32 {
+  if ix < 0 || !fnrepDecidedSome() { return -1 }
+  const pos = if fnIx >= 0 { fnStmtsPosOf(fnIx) } else { -1 }
+  if fnIx >= 0 && pos < 0 { return -1 }
+  if pos >= 0 && fnrepParamAny(pos) {
+    const i = fnrepParamIxOf(ix, pos)
+    const pt = if i >= 0 { fnrepParamTagged(pos, i) } else { -1 }
+    if pt >= 0 { return pt }
+  }
+  return if fnrepLocalAny(pos) { fnrepLocalTagged(pos, idCanon(ix)) } else { -1 }
 }
 
 // The storage FNREP decided for node `ix` of frame `fnIx` (-1 the module): a parameter's
@@ -39,6 +94,23 @@ export function fnrepDecidedTyAt(ix: i32, fnIx: i32): i32 {
     if pt >= 0 { return pt }
   }
   return if fnrepLocalAny(pos) { fnrepLocalTyOf(pos, idCanon(ix)) } else { -1 }
+}
+
+// The member creation `ix` of frame `fnIx` (-1 the module) is built as the id of, or -1: the
+// decision's leaf for its unit and source, else, where the decision walked no creation there, the
+// check's own (`fnTagLeafId`, the legacy co-producer FNREP R4-6 removes with `fnTagDecide`).
+export function fnrepLeafIdAt(ix: i32, fnIx: i32): i32 {
+  const pos = if fnIx >= 0 { fnStmtsPosOf(fnIx) } else { -1 }
+  return if fnIx >= 0 && pos < 0 { fnTagLeafId(ix) } else { fnrepLeafIdAtPos(ix, pos) }
+}
+
+// `fnrepLeafIdAt` in the unit at `fnStmts` slot `pos` (-1 the module and start bodies), the slot
+// the builder walks a unit at.
+export function fnrepLeafIdAtPos(ix: i32, pos: i32): i32 {
+  if ix < 0 { return -1 }
+  const d = fnrepLeafAt(pos, idCanon(ix))
+  if d != -1 { return if d >= 0 { d } else { -1 } }
+  return fnTagLeafId(ix)
 }
 
 // The declaration node `ix` reads, or -1: a parameter itself, a name's declaration, and an

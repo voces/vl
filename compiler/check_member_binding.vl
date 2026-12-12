@@ -1,0 +1,94 @@
+// `check_member_binding.vl` — a set member's binding at a call's argument types, as an instance key
+// reads it: a hole parameter binds its hole name, a parameter annotated with a type parameter binds
+// that name. Shared by the instance keys, place-sig's set-call rows, the composition's member
+// instances and the rows of the arms the tag decision builds, so the last two key one binding.
+import { FuncDecl, P, Param, TypeRef, i32ToStr, nodeAt } from "./ast"
+import { arrowHolePrefix, arrowKeyClosed } from "./check_arrow_facts"
+import { callBindNote } from "./check_bind_rows"
+import { elabCallDeclNote, elabTyClosed } from "./check_elab_cap"
+import { nodeTyIxOf } from "./check_node_tys"
+import { parenPeelIx } from "./check_places"
+import { tyHasTyVar } from "./tyquery"
+
+// Whether argument type `a` is closed as an instance key's: a set's value is, though its members'
+// signatures read type variables; any other type reads none and has no pending part.
+export function memberArgClosed(a: i32): boolean {
+  if a < 0 || !arrowKeyClosed(a, []) { return false }
+  return tyHasTyVar(a) || elabTyClosed(a)
+}
+
+// Member `m`'s binding at argument types `args` (`ikMemberBinding`) where it solves and each entry
+// is closed as a key (`memberArgClosed`): the instance the composition keys, else false. A call
+// whose arity differs from the member's keys none.
+export function memberBindingAt(
+  m: i32,
+  args: i32[],
+  names: string[],
+  tys: i32[],
+): boolean {
+  if !ikMemberBinding(m, args, names, tys) { return false }
+  for t in tys {
+    if !memberArgClosed(t) { return false }
+  }
+  return true
+}
+
+// Records arm `arm`'s call row, member `d` at the types of `args`, at the binding the composition
+// keys `d`'s instance at (`memberBindingAt`); an arm with none is keyed by the elaboration.
+export function memberArmRowNote(arm: i32, d: i32, args: i32[]) {
+  const ats: i32[] = []
+  for a in args { ats.push(nodeTyIxOf(parenPeelIx(a))) }
+  const names: string[] = []
+  const tys: i32[] = []
+  if !memberBindingAt(d, ats, names, tys) || names.length == 0 { return 0 }
+  elabCallDeclNote(arm, d)
+  callBindNote(arm, names, tys)
+  return 0
+}
+
+// Member `m`'s binding at argument types `args`: a parameter with no annotation binds its hole,
+// one annotated with a type parameter of `m` binds that name. False when an annotation reads a
+// type parameter in a shape this does not solve, or the arity differs.
+export function ikMemberBinding(
+  m: i32,
+  args: i32[],
+  names: string[],
+  tys: i32[],
+): boolean {
+  const f = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
+  if !(f is FuncDecl) || f.fnParams.length != args.length { return false }
+  let i = 0
+  while i < f.fnParams.length {
+    const pn = nodeAt(f.fnParams[i])
+    if pn is Param {
+      if pn.parType < 0 {
+        names.push(arrowHolePrefix(f, m) + i32ToStr(i))
+        tys.push(args[i])
+      } else {
+        const tn = nodeAt(pn.parType)
+        if tn is TypeRef && ikNamesTyParam(f, tn.tyName) {
+          names.push(tn.tyName)
+          tys.push(args[i])
+        } else if ikReadsTyParam(f, f.fnParams[i]) {
+          return false
+        }
+      }
+    }
+    i = i + 1
+  }
+  return true
+}
+
+function ikNamesTyParam(f: FuncDecl, nm: string): boolean {
+  for tp in f.fnTyParams {
+    if tp == nm { return true }
+  }
+  return false
+}
+
+// Whether parameter node `p` of `f` is typed with one of `f`'s type parameters inside it.
+function ikReadsTyParam(f: FuncDecl, p: i32): boolean {
+  if f.fnTyParams.length == 0 { return false }
+  const ty = nodeTyIxOf(p)
+  return ty < 0 || tyHasTyVar(ty)
+}

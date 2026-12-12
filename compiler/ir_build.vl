@@ -1,3 +1,8 @@
+import { tagSetAtPos } from "./tag_set_at"
+import {
+  fnTagArmsAt as dispatchArmsAt,
+  fnTagMembers as dispatchIdsOf,
+} from "./check_elab_cap"
 import { fvaListDecidedAt } from "./check_fn_tag_facts"
 import { shapeArmAt, shapeElabKeyFn } from "./check_shape_record"
 import {
@@ -34,7 +39,7 @@ import {
   fnrepLocalTyOf,
   fnrepResultTyOf,
 } from "./fnrep_state"
-import { fnrepParamDeclTy } from "./fnrep_decided"
+import { fnrepLeafIdAtPos, fnrepParamDeclTy } from "./fnrep_decided"
 import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
 import {
   instDeclSlotsMany,
@@ -80,7 +85,6 @@ import {
   fnTagValueArmFn,
   ftValueConvertKind,
 } from "./check_fn_tag"
-import { fnTagLeafId } from "./check_elab_cap"
 import {
   irInlineCalls,
   irInlineFnCacheReset,
@@ -652,9 +656,7 @@ import {
   structFieldArmOf,
   structFieldBoxTy,
   tagArmLambdaCallee,
-  tagDispatchArms,
   tagDispatchBoxes,
-  tagDispatchIds,
   tagDispatchTy,
   tagDispatchTyIsVoid,
   tagValueIds,
@@ -1036,6 +1038,7 @@ import {
   elseLessNullableTail,
   exprIsStrIndexOf,
   lastStmtIsValueIf,
+  printUnionPlan,
   tailIsValueOrNever,
 } from "./emit_fn_scans"
 import {
@@ -11529,7 +11532,13 @@ function printStmt(b: i32[], c: Call, ix: i32) {
   if arm == "nulNone" {
     const e = nulNoneEffect(b, c.callArgs[0], ix, null)
     if ibMiss != "" { return 0 }
-    irBNode(b, { efRhs: { pnV: e, pnAt: ix, pnOpened: -1 } }, -1, ibNoValue, ix)
+    irBNode(
+      b,
+      { efRhs: { pnV: e, pnAt: ix, pnOpened: -1, pnArm: "nulNone", pnKinds: [] } },
+      -1,
+      ibNoValue,
+      ix,
+    )
     return 0
   }
   if arm == "boxNull" { return printBoxNull(b, c.callArgs[0], ix) }
@@ -11573,9 +11582,12 @@ function printStmt(b: i32[], c: Call, ix: i32) {
   if want == "nulAtom" { ok = atomNullable(vr) || repNodeAt(vr) is RAtom }
   if want == "union" { ok = repNodeAt(vr) is RBox || boxedNullable(vr) }
   if !ok { return skip("print operand rep") }
+  // The lowering prints at the arm and box kinds decided here, where the operand is built.
+  const kinds: i32[] = []
+  if arm == "union" { printUnionPlan(c.callArgs[0], ibFnIx, kinds) }
   irBNode(
     b,
-    { efRhs: { pnV: v, pnAt: ix, pnOpened: opened } },
+    { efRhs: { pnV: v, pnAt: ix, pnOpened: opened, pnArm: arm, pnKinds: kinds } },
     -1,
     ibNoValue,
     ix,
@@ -11590,6 +11602,8 @@ function printBoxNull(b: i32[], arg: i32, ix: i32) {
   const mark = storageReadEnter(arg)
   const was = printPlanPinNull(true)
   const inner = printArmOf(arg, ibFnIx)
+  const kinds: i32[] = []
+  if inner == "union" { printUnionPlan(arg, ibFnIx, kinds) }
   const v = if inner == "union" { irBExpr(b, arg) } else { irBMiss("print boxNull arm " + inner) }
   printPlanPinNull(was)
   storageReadLeave(mark)
@@ -11598,7 +11612,15 @@ function printBoxNull(b: i32[], arg: i32, ix: i32) {
   if !(repNodeAt(vr) is RBox) && !boxedNullable(vr) {
     return skip("print operand rep")
   }
-  irBNode(b, { efRhs: { pnV: v, pnAt: ix, pnOpened: -1 } }, -1, ibNoValue, ix)
+  irBNode(
+    b,
+    {
+      efRhs: { pnV: v, pnAt: ix, pnOpened: -1, pnArm: "boxNull", pnKinds: kinds },
+    },
+    -1,
+    ibNoValue,
+    ix,
+  )
   return 0
 }
 
@@ -11614,7 +11636,15 @@ function printNulRefNiche(b: i32[], arg: i32, ix: i32) {
   storageReadLeave(mark)
   if ibMiss != "" { return 0 }
   if !refNullable(irBOpRep(v)) { return skip("print operand rep") }
-  irBNode(b, { efRhs: { pnV: v, pnAt: ix, pnOpened: -1 } }, -1, ibNoValue, ix)
+  irBNode(
+    b,
+    {
+      efRhs: { pnV: v, pnAt: ix, pnOpened: -1, pnArm: "nulRefNiche", pnKinds: [] },
+    },
+    -1,
+    ibNoValue,
+    ix,
+  )
   return 0
 }
 
@@ -11711,7 +11741,13 @@ function trapMessage(b: i32[], arg: i32, ix: i32): string {
   const vr = irBOpRep(v)
   const ok = if arm == "atom" { repNodeAt(vr) is RAtom } else { repPrim(vr) == "str" }
   if !ok { return "trap message rep" }
-  irBNode(b, { efRhs: { pnV: v, pnAt: ix, pnOpened: -1 } }, -1, ibNoValue, ix)
+  irBNode(
+    b,
+    { efRhs: { pnV: v, pnAt: ix, pnOpened: -1, pnArm: arm, pnKinds: [] } },
+    -1,
+    ibNoValue,
+    ix,
+  )
   return ""
 }
 
@@ -18068,7 +18104,7 @@ function tagLeaf(ix: i32): Opnd {
   const own = primRepOf(ix)
   const p = repPrim(own)
   const rep = if p != null && p == "i32" { own } else { repNodeOfTy(TY_I32) }
-  const o: Opnd = { oiRep: rep, oiBits: fnTagLeafId(ix) as i64 }
+  const o: Opnd = { oiRep: rep, oiBits: fnrepLeafIdAtPos(ix, ibFnPos) as i64 }
   return o
 }
 
@@ -18201,8 +18237,9 @@ function tagDispatch(b: i32[], ix: i32): Opnd {
 function tagDispatchAt(b: i32[], ix: i32, read: boolean): Opnd {
   const c = nodeAt(unwrapParen(ix))
   if !(c is Call) { return irBMiss("tag dispatch node") }
-  const arms = tagDispatchArms(ix, ibFnIx)
-  const ids = tagDispatchIds(ix, ibFnIx)
+  const ds = dispatchSetHere(ix)
+  const arms = dispatchArmsAt(ix, ds)
+  const ids = dispatchIdsOf(ds)
   if arms.length == 0 || ids.length != arms.length {
     return irBMiss("tag dispatch members")
   }
@@ -18543,6 +18580,12 @@ function flipArm(b: i32[], c: Call, ix: i32, fe: i32, rep: i32, ty: i32): Opnd {
   return tagArmConverted(b, lv, ix, rep, ty)
 }
 
+// The tagged set call `ix` dispatches through in the unit being built (`tagSetAt` at its position),
+// the one set its arms and member ids are both read from.
+function dispatchSetHere(ix: i32): i32 {
+  return tagSetAtPos(ix, ibFnIx, if ibFnIx >= 0 { ibFnPos } else { startPos })
+}
+
 // The arms R2a recorded for call `ix` in the unit being built: a start body at its position.
 function flipArmsHere(ix: i32): i32[] {
   if !fnrepFlipOn() { return [] }
@@ -18720,7 +18763,7 @@ function tagCallee(b: i32[], f: i32): Opnd {
 
 // Whether tagged call `ix` leaves no value (`tagDispatchTyIsVoid` at its dispatch type).
 function tagDispatchStmtIsVoid(ix: i32): boolean {
-  const arms = tagDispatchArms(ix, ibFnIx)
+  const arms = dispatchArmsAt(ix, dispatchSetHere(ix))
   if arms.length == 0 { return false }
   return tagDispatchTyIsVoid(tagDispatchTy(ix, arms, ibFnIx))
 }
@@ -18732,8 +18775,9 @@ function tagDispatchStmtIsVoid(ix: i32): boolean {
 function tagDispatchVoid(b: i32[], ix: i32): i32 {
   const c = nodeAt(unwrapParen(ix))
   if !(c is Call) { return skip("tag dispatch node") }
-  const arms = tagDispatchArms(ix, ibFnIx)
-  const ids = tagDispatchIds(ix, ibFnIx)
+  const ds = dispatchSetHere(ix)
+  const arms = dispatchArmsAt(ix, ds)
+  const ids = dispatchIdsOf(ds)
   if arms.length == 0 || ids.length != arms.length {
     return skip("tag dispatch members")
   }
@@ -25713,7 +25757,9 @@ function untypedCloValue(ix: i32): boolean {
 function taggedNameCloValue(ix: i32): boolean {
   const u = unwrapParen(ix)
   if u < 0 || u >= P.nodes.length || !(nodeAt(u) is Ident) { return false }
-  if !exprTypedTagId(u, ibFnIx) || fnTagLeafId(u) >= 0 { return false }
+  if !exprTypedTagId(u, ibFnIx) || fnrepLeafIdAtPos(u, ibFnPos) >= 0 {
+    return false
+  }
   if coerceKindAt(u, ibFnIx) != "none" || exprPrePathWhy(u, ibFnIx) != "" {
     return false
   }
