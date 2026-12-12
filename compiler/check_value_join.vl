@@ -47,6 +47,9 @@ import {
 import { joinTys, retWitnessJoin, retWitnessLit } from "./check_relate_core"
 import { armLit } from "./check_nj_join"
 import { isNullTy, isNumericPrimTy, nonNullTy, tyHasTyVar } from "./tyquery"
+import { mkJoinHole } from "./check_coal"
+import { rcwPinNote } from "./check_covar_pins"
+import { cstrOwnerTop } from "./check_cstr_rows"
 
 // The types of the arms `arms` (value nodes, typed `tys`) a join meets: each list or record
 // literal arm's type with its numbers at their width beside the other arms' parts that hold a
@@ -124,7 +127,6 @@ export function valueJoinRetFold(
       moved = true
     }
   }
-  if !moved { return -1 }
   // A `null` return joins as a neutral witness: it adds the null once the others have joined.
   let j = -1
   let jLit = false
@@ -140,9 +142,63 @@ export function valueJoinRetFold(
     jLit = retWitnessLit(j, jLit, t, lit)
     j = nj
   }
-  if !hasNull { return j }
-  if j < 0 { return TY_NULL }
-  return mkJoinNullableTy(nonNullTy(j), tyJoinMark(nonNullTy(j)))
+  const face = if !hasNull { j } else if j < 0 { TY_NULL } else { mkJoinNullableTy(nonNullTy(j), tyJoinMark(nonNullTy(j))) }
+  const term = valueJoinEnd(face, arms, atys)
+  if term >= 0 { return term }
+  return if moved { face } else { -1 }
+}
+
+// The join term (`HD_JOIN`) of a join whose face `face` holds a type parameter, of arms `arms`
+// typed `tys`, where among its leaves are a fresh record literal and a held value: each pin
+// answers it as the concrete join (`armJoinAt`), and each held leaf is a delivery into it the pin
+// asks by the storage rule (`validateRcwPins`). -1 where no term is minted. Every join form's exit.
+export function valueJoinEnd(face: i32, arms: i32[], tys: i32[]): i32 {
+  if cstrOwnerTop() < 0
+    || face < 0
+    || face >= T.tys.length
+    || !tyHasTyVar(face) {
+    return -1
+  }
+  const leaves: i32[] = []
+  const lts: i32[] = []
+  for a, k in arms {
+    const ls: i32[] = []
+    if a >= 0 { tailValueLeaves(a, ls) }
+    if ls.length < 2 {
+      leaves.push(if ls.length == 1 { ls[0] } else { a })
+      lts.push(tys[k])
+      continue
+    }
+    for lf in ls {
+      leaves.push(lf)
+      lts.push(nodeTyIxOf(lf))
+    }
+  }
+  let fresh = false
+  let held = false
+  for lf, k in leaves {
+    const n = if lf >= 0 { nodeAt(parenPeelIx(lf)) } else { null }
+    if n is ObjLit { fresh = true }
+    else if joinLeafHeld(lf, lts[k]) { held = true }
+  }
+  if !fresh || !held { return -1 }
+  const j = mkJoinHole(face, leaves, lts)
+  if j < 0 { return -1 }
+  for lf, k in leaves {
+    if joinLeafHeld(lf, lts[k]) { rcwPinNote(lf, lts[k], j) }
+  }
+  return j
+}
+
+// Whether join leaf `lf` typed `t` is a held value a fresh record literal may adapt to: a value
+// that exists already, typed a record or a type parameter, past a `null`.
+function joinLeafHeld(lf: i32, t: i32): boolean {
+  const n = if lf >= 0 { nodeAt(parenPeelIx(lf)) } else { null }
+  if n is ObjLit || n is ArrayLit || t < 0 || t >= T.tys.length || isNullTy(t) {
+    return false
+  }
+  const v = tyAt(nonNullTy(t))
+  return v is TyObj || v is TyVar
 }
 
 // The type of value node `ix` (typed `t`) delivered at destination `dst`, each number literal in a

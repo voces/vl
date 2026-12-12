@@ -54,18 +54,24 @@ import { rcoal } from "./check_state"
 import {
   T,
   TY_ERR,
+  TyArray,
   TyFunc,
+  TyMap,
   TyNullable,
+  TyObj,
   TyUnion,
   TyVar,
   demangleMsg,
   mkFuncTy,
   primNameStr,
   tyAt,
+  tyElemOf,
   tyEqSameHoles,
   tyHasHole,
   tyIsHole,
+  tyKeyOf,
   tyToStrUser,
+  tyValOf,
 } from "./check_types"
 import { parenPeelIx, placeKeyOf } from "./check_places"
 import { nePopKeyOf } from "./check_narrow_ends"
@@ -87,6 +93,7 @@ import {
   HD_HWR,
   HD_ITER1,
   HD_ITER2,
+  HD_JOIN,
   HD_LITJ,
   HD_LITW,
   HD_OFLD,
@@ -100,11 +107,15 @@ import {
   hdDepthOf,
   hdField,
   hdInner,
+  hdJoinArms,
+  hdJoinTys,
   hdKidsOfBase,
   hdKind,
   hdOwnArgTy,
   hdRetMinted,
   hdRetShapes,
+  hdRootTy,
+  hdRowOf,
   hdRowOfTy,
   hdTyNameNote,
 } from "./check_hole_pins"
@@ -113,6 +124,8 @@ import { narDeclaredTy } from "./check_nar_store"
 import { jwTokIsGenerated } from "./check_sym_occ"
 import { findingEndCol, findingStartTok } from "./check_bind_rows"
 import { mkTyVarOwned } from "./check_subst"
+import { gradualParamOfOpenBody } from "./check_tp_join"
+import { rowParamIsSlot } from "./check_row_param"
 
 // The cast's mode ("prop" / "trap" / "null"), its target arena row and spelling, the node,
 // and `T.curRet` as seen at the cast — the enclosing return the propagation must fit, which
@@ -526,6 +539,7 @@ function hdRenderName(
   if kind == HD_SETR {
     return "?setr." + i32ToStr(alt) + "." + i32ToStr(inner) + "." + baseName
   }
+  if kind == HD_JOIN { return "?join." + i32ToStr(alt) + "." + baseName }
   if kind == HD_ARMJ {
     return "?armj." + i32ToStr(inner) + "." + i32ToStr(alt) + "." + baseName
   }
@@ -617,6 +631,59 @@ export function hdMint(
   const shape = if kind == HD_RET { hdOwnArrow(inner, base) } else { inner }
   const nm = hdRenderName(kind, field, shape, alt, bt.tvName)
   return hdMintNamed(kind, field, inner, alt, base, nm)
+}
+
+// The join term (`HD_JOIN`) of arms `arms` typed `tys`, whose template face `face` holds a type
+// parameter of a body being checked, rooted at the first one met; -1 where none is met.
+export function mkJoinHole(face: i32, arms: i32[], tys: i32[]): i32 {
+  const base = tyFirstOpenParam(face, [])
+  if base < 0 || arms.length == 0 { return -1 }
+  const j = hdMint(HD_JOIN, "", face, arms[0], base)
+  const row = hdRowOf(j)
+  if row < 0 { return -1 }
+  hdJoinArms[row] = arms
+  hdJoinTys[row] = tys
+  return j
+}
+
+// The first type variable met in `ty` rooted at a parameter of a body being checked
+// (`gradualParamOfOpenBody`), walking at most `depth` levels; -1 where none is met.
+function tyFirstOpenParam(ty: i32, seen: i32[]): i32 {
+  if ty < 0 || ty >= T.tys.length || !tyHasTyVar(ty) { return -1 }
+  for s in seen {
+    if s == ty { return -1 }
+  }
+  seen.push(ty)
+  const t = tyAt(ty)
+  if t is TyVar {
+    const r = hdRootTy(ty)
+    const rv = if r >= 0 && r < T.tys.length { tyAt(r) } else { null }
+    // A record-width row slot joins as its declared record, the rewrite keeping a wider row apart.
+    const slot = rv is TyVar && rowParamIsSlot(rv.tvName)
+    return if gradualParamOfOpenBody(r) && !slot { ty } else { -1 }
+  }
+  const kids: i32[] = []
+  if t is TyArray { kids.push(tyElemOf(t)) }
+  if t is TyNullable { kids.push(t.nInner) }
+  if t is TyUnion {
+    for m in t.uMembers { kids.push(m) }
+  }
+  if t is TyObj {
+    for f in t.objFieldTypes { kids.push(f) }
+  }
+  if t is TyMap {
+    kids.push(tyKeyOf(t))
+    kids.push(tyValOf(t))
+  }
+  if t is TyFunc {
+    for q in t.fnParamTypes { kids.push(q) }
+    kids.push(t.fnRet)
+  }
+  for k in kids {
+    const v = tyFirstOpenParam(k, seen)
+    if v >= 0 { return v }
+  }
+  return -1
 }
 
 // Arrow `inner` of a call of hole `callee`, each argument read by `hdOwnArgTy`: the callee's

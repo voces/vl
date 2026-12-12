@@ -230,6 +230,7 @@ import {
   ihPendWant,
   mkBinOpHole,
   mkDerivedHole,
+  mkJoinHole,
   opPendBases,
   opPendHint,
   opPendHoles,
@@ -323,6 +324,7 @@ import {
   HD_HWR,
   HD_ITER1,
   HD_ITER2,
+  HD_JOIN,
   HD_LITJ,
   HD_LITW,
   HD_OFLD,
@@ -340,6 +342,8 @@ import {
   hdField,
   hdInner,
   hdInnerIsTy,
+  hdJoinArms,
+  hdJoinTys,
   hdKind,
   hdKindIs,
   hdLinkOfNamed,
@@ -401,7 +405,12 @@ import {
   unkTyPartSet,
 } from "./check_messages"
 import { zeroBytesFixIx } from "./check_mismatch_notes"
-import { collectRetValues, isTopLevelStmt, joinArmIsLit } from "./check_nj_join"
+import {
+  armLit,
+  collectRetValues,
+  isTopLevelStmt,
+  joinArmIsLit,
+} from "./check_nj_join"
 import { nodeTyIx, nodeTyIxOf, nodeTyOf, nodeTySet } from "./check_node_tys"
 import {
   litTakesFloat,
@@ -409,7 +418,6 @@ import {
   numCmpOp,
   numDstPartTy,
   numLitAdoptDst,
-  numLitArmAdopts,
   numLitRecFitsAt,
   numLitWidthAtPin,
   numPairTy,
@@ -12518,8 +12526,7 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
       const al = hdField[row] == ARGJ_LIT
       return if t96Widens(jlPin, hdInner[row], al) { hdInner[row] } else { jlPin }
     }
-    if numLitArmAdopts(hdAlt[row], jlPin) { return jlPin }
-    return joinTys(jlPin, hdInner[row])
+    return litJoinAtPin(hdAlt[row], jlPin, hdInner[row], bNames, bTys)
   }
   if kind == HD_OFLD {
     const oPin = substHoleTy(hdBase[row], bNames, bTys)
@@ -12528,6 +12535,26 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     return optFieldAtPin(oPin, hdField[row])
   }
   if kind == HD_SETR { return setCallPinRet(row, bNames, bTys) }
+  if kind == HD_JOIN {
+    const subs: i32[] = []
+    let open = false
+    for jt in hdJoinTys[row] ?? [] {
+      const sub = substTyDeep(jt, bNames, bTys)
+      if sub < 0 { return -1 }
+      if tyHasHole(sub) { open = true }
+      subs.push(sub)
+    }
+    // A binding that leaves a leaf open (a caller's own parameter) re-mints the term over the
+    // substituted leaves, rooted at that parameter, so the caller's pin answers it.
+    if open {
+      return mkJoinHole(
+        substTyDeep(hdInner[row], bNames, bTys),
+        hdJoinArms[row] ?? [],
+        subs,
+      )
+    }
+    return armJoinAt(hdJoinArms[row] ?? [], subs, bNames, bTys)
+  }
   if kind == HD_RET {
     // The call at the argument shape the binding gives it is its own variable, which the binding
     // may name directly; it is answered as that variable.
@@ -15026,14 +15053,137 @@ export function bindExplicitTyArgs(
   return true
 }
 
+// The held arms' types (`helds`) and the record-literal arms (`lits`, typed `litTys`) of a join
+// among `arms` (typed `tys`).
+export function heldJoinParts(
+  arms: i32[],
+  tys: i32[],
+  helds: i32[],
+  lits: i32[],
+  litTys: i32[],
+) {
+  for a, k in arms {
+    const tail = joinArmTail(a)
+    if tail >= 0 && nodeAt(tail) is ObjLit {
+      lits.push(a)
+      litTys.push(tys[k])
+    } else {
+      helds.push(tys[k])
+    }
+  }
+  return 0
+}
+
+// The record a join of held arms typed `helds` beside the record-literal arms `lits` (typed
+// `litTys`) is, or -1: every held arm the same record and every literal fitting it, so the
+// literals adapt and nothing widens (owner ruling 4.3).
+export function heldJoinOf(
+  helds: i32[],
+  lits: i32[],
+  litTys: i32[],
+  bNames: string[],
+  bTys: i32[],
+): i32 {
+  if helds.length == 0 { return -1 }
+  const held = helds[0]
+  for t in helds {
+    if t != held && !tyEq(held, t) { return -1 }
+  }
+  for a, k in lits {
+    if !armFitsAt(a, litTys[k], held, bNames, bTys) { return -1 }
+  }
+  return held
+}
+
+// Join node `j` of one hole arm, pinned at `pin`, beside literal arms of type `litTy`: its leaves
+// joined at the pin as the concrete join (`armJoinAt`), each literal at its own type.
+function litJoinAtPin(
+  j: i32,
+  pin: i32,
+  litTy: i32,
+  bNames: string[],
+  bTys: i32[],
+): i32 {
+  const leaves: i32[] = []
+  if j >= 0 { tailValueLeaves(j, leaves) }
+  const tys: i32[] = []
+  let lits = 0
+  for lf in leaves {
+    const own = numLitOwnTy(lf)
+    if own >= 0 { lits += 1 }
+    tys.push(if own >= 0 { own } else { pin })
+  }
+  if lits == 0 || lits == leaves.length { return joinTys(pin, litTy) }
+  return armJoinAt(leaves, tys, bNames, bTys)
+}
+
+// The concrete join of arms `arms` typed `tys`: the held record where every held arm is it and
+// every record literal fits it (`heldJoinOf`), else the arms joined as an `if` joins them.
+export function armJoinAt(
+  arms: i32[],
+  tys: i32[],
+  bNames: string[],
+  bTys: i32[],
+): i32 {
+  const helds: i32[] = []
+  const lits: i32[] = []
+  const litTys: i32[] = []
+  heldJoinParts(arms, tys, helds, lits, litTys)
+  if lits.length > 0 {
+    const h = heldJoinOf(helds, lits, litTys, bNames, bTys)
+    if h >= 0 { return h }
+  }
+  let j = -1
+  let jLit = true
+  for t, k in tys {
+    const lit = armLit(t, arms[k])
+    j = joinArmLit(j, jLit, t, lit)
+    jLit = jLit && lit
+  }
+  return j
+}
+
 // Whether arm `armIx`, valued `armTy`, fits destination `want`: by its type, or as its tail
 // delivered to `want` (`assignableExpr`, asked quietly), the contextual typing a bare tail
 // at that destination gets — a literal its type already widened, a record literal's arm.
 export function joinArmFits(armIx: i32, armTy: i32, want: i32): boolean {
+  return armFitsAt(armIx, armTy, want, [], [])
+}
+
+// `joinArmFits` at a pin (`bNames` its bindings): a record literal tail whose type-only fit fails is
+// asked part by part, a part its template node types at a parameter by its type in `armTy`, the arm
+// at the pin, any other part as its tail delivered to the field.
+function armFitsAt(
+  armIx: i32,
+  armTy: i32,
+  want: i32,
+  bNames: string[],
+  bTys: i32[],
+): boolean {
   if armTy < 0 || assignable(armTy, want) { return true }
   const tail = joinArmTail(armIx)
   if tail < 0 { return false }
-  return checkerForceFn(4, tail, armTy, want) != 0
+  const n = nodeAt(tail)
+  const w = if want >= 0 && want < T.tys.length { tyAt(want) } else { null }
+  const at = if armTy < T.tys.length { tyAt(armTy) } else { null }
+  if bNames.length == 0 || !(n is ObjLit) || !(w is TyObj) || !(at is TyObj) {
+    return checkerForceFn(4, tail, armTy, want) != 0
+  }
+  if n.objFields.length != w.objFieldNames.length { return false }
+  for fx in n.objFields {
+    const f = nodeAt(fx)
+    if !(f is FieldInit) { return false }
+    const ft = objFieldType(w, f.fiName)
+    const pt = objFieldType(at, f.fiName)
+    if ft < 0 || pt < 0 { return false }
+    const v = parenPeelIx(f.fiValue)
+    const vt = nodeTyIxOf(v)
+    if v < 0 { return false }
+    const lit = nodeAt(v) is ObjLit
+    const fits = if !lit && vt >= 0 && tyHasTyVar(vt) { assignable(pt, ft) } else { armFitsAt(v, pt, ft, bNames, bTys) }
+    if !fits { return false }
+  }
+  return true
 }
 
 // The expression arm `armIx` of a join yields, through a block's last statement, or -1.
