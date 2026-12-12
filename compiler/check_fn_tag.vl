@@ -3127,7 +3127,39 @@ function ftScan(
       }
       // A value a slot method writes into the holder is an id of the set, as a store's is.
       for v in ftSlotWrites(x, p, g, s) {
-        if !ftSlotJoin(v, nodeTyIxOf(x), s, ds, leaves, ids) { return false }
+        const xti = nodeTyIxOf(x)
+        const xt = if xti >= 0 && xti < T.tys.length { tyAt(xti) } else { null }
+        const hk = ftHoldKind(xti, s)
+        const rec = hk == 6 && xt is TyArray || hk == 8 && xt is TyMap
+        // A list's or a map's record slot takes the written record's fields as its own.
+        const recTy = if xt is TyArray { tyElemOf(xt) } else if xt is TyMap { tyValOf(xt) } else { -1 }
+        // A map's entry literal, a record or a list of records, is built at the map's value row.
+        if (
+          rec
+          && xt is TyMap
+          && !ftMapEntryLitJoins(v, recTy, s, ds, leaves, ids)
+        ) {
+          return false
+        }
+        if (
+          rec
+          && !(xt is TyMap)
+          && !ftRecWriteJoins(v, recTy, s, ds, leaves, ids)
+        ) {
+          return false
+        }
+        if hk == 7 && xt is TyArray {
+          if !ftMapElemOk(v, s) { return false }
+        } else if hk == 4 && xt is TyArray {
+          // A list written into a list of lists is an inner literal of the set, or of a smaller
+          // set re-typed to the element, as the literal's own elements are (D16805).
+          if !ftListElemOk(v, tyElemOf(xt), s, ds, leaves, ids) { return false }
+        } else if (
+          !rec
+          && !ftJoinAt(v, ftSlotTyOf(nodeTyIxOf(x), s), s, ds, leaves, ids)
+        ) {
+          return false
+        }
       }
       const n = nodeAt(x)
       if (
@@ -6090,7 +6122,7 @@ function ftCtxOk(x: i32, p: i32, g: i32, fn: i32, s: i32): boolean {
   }
 }
 
-// Whether list literal `x` joins every element into set `s` as a write into its slot does.
+// Whether list literal `x` joins every element into set `s`, the set its element type carries.
 function ftLitJoin(
   x: i32,
   n: ArrayLit,
@@ -6100,39 +6132,41 @@ function ftLitJoin(
   ids: i32[],
 ): boolean {
   const lt = nodeTyIxOf(x)
-  if lt < 0 || lt >= T.tys.length || !(tyAt(lt) is TyArray) { return true }
+  if lt < 0 || lt >= T.tys.length { return true }
+  const at = tyAt(lt)
+  if !(at is TyArray) { return true }
+  // A list of lists is built from inner literals, or names of them, that hold the set. An inner
+  // literal of fewer members holds their ids too, and is re-typed to the list's element row.
+  if ftHoldKind(lt, s) == 4 {
+    for el in n.arrElems {
+      if !ftListElemOk(el, tyElemOf(at), s, ds, leaves, ids) { return false }
+    }
+    return true
+  }
+  // A list of maps of the set holds only maps whose own value is the set (D15187), or a smaller
+  // set decided with this one, whose ids are this set's (D15234).
+  if ftHoldKind(lt, s) == 7 {
+    for el in n.arrElems {
+      if !ftMapElemOk(el, s) { return false }
+    }
+    return true
+  }
+  // A list of records of a set whose members' results differ at a call stores each record
+  // literal's fields as ids, as a record written into a holder of them does: no one closure
+  // signature runs every member.
+  if ftHoldKind(lt, s) == 6 && fnTagSetSplits(s) {
+    for el in n.arrElems {
+      if !ftRecWriteJoins(el, tyElemOf(at), s, ds, leaves, ids) { return false }
+    }
+    return true
+  }
+  if !ftTyIsSetOrNul(tyElemOf(at), s) { return true }
   for el in n.arrElems {
-    if !ftIsS(el, s) && !ftSlotJoin(el, lt, s, ds, leaves, ids) { return false }
+    if !ftIsS(el, s) && !ftJoinAt(el, tyElemOf(at), s, ds, leaves, ids) {
+      return false
+    }
   }
   return true
-}
-
-// Whether value `v` written into a slot of a holder of type `ht` of set `s` joins it: an inner
-// list or map, a record (a map's entry literal), or an id of the set at the slot's type.
-function ftSlotJoin(
-  v: i32,
-  ht: i32,
-  s: i32,
-  ds: i32[],
-  leaves: i32[],
-  ids: i32[],
-): boolean {
-  const xt = if ht >= 0 && ht < T.tys.length { tyAt(ht) } else { null }
-  const hk = ftHoldKind(ht, s)
-  const recTy = if xt is TyArray { tyElemOf(xt) } else if xt is TyMap { tyValOf(xt) } else { -1 }
-  if hk == 8 && xt is TyMap {
-    return ftMapEntryLitJoins(v, recTy, s, ds, leaves, ids)
-  }
-  if hk == 6 && xt is TyArray {
-    return ftRecWriteJoins(v, recTy, s, ds, leaves, ids)
-  }
-  if hk == 7 && xt is TyArray { return ftMapElemOk(v, s) }
-  if hk == 4 && xt is TyArray {
-    return ftListElemOk(v, tyElemOf(xt), s, ds, leaves, ids)
-  }
-  const st = ftSlotTyOf(ht, s)
-  if st < 0 { return true }
-  return ftJoinAt(v, st, s, ds, leaves, ids)
 }
 
 // Whether `el`, an element of a list of maps of set `s`, is a map of `s` itself, or of a smaller set
@@ -7001,7 +7035,6 @@ function ftHoldCtxOk(x: i32, p: i32, g: i32, fn: i32, s: i32): boolean {
         && (ftHoldKind(tx, s) == 1 || ftHoldKind(tx, s) == 4)
         && ftSetListHeldOnly(s)
         && ftHandOnReadsIds(p, x, s, [])
-
       // A field or element read, or a named call's result, handed on is held, so its place's
       // rep is stamped on it.
       const xp = parenPeelIx(x)
