@@ -203,7 +203,7 @@ export function arrowComposeStateReset() {
   acDone = Map()
   acNoFnMemo = Map()
   acRowsIn = Map()
-  acSeedWide = Map()
+  acSeedsWider = Map()
   acElemSig = Map()
   acArgSets = Map()
   acMemo = Map()
@@ -238,7 +238,6 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   acArgSets = Map()
   acCurQ = 0 - 1
   acRowsIn = Map()
-  acSeedWide = Map()
   acLostMs = []
   acRejects = 0
   acElemSig = Map()
@@ -537,10 +536,12 @@ function acInstFacts(q: i32) {
         fnTagSetOfTy(acHeldTyOf(parenPeelIx(hn.callFn), ct)),
         fnTagSetOfTy(nodeTyIxOf(fnTagEtaValue(parenPeelIx(hn.callFn)))),
       )
+      const cd0 = identDeclOf(parenPeelIx(hn.callFn))
       // A parameter seeding a binding that holds a wider set is typed at that set where the
-      // elaboration decides the two as one: its calls stand at that set.
-      const sw = acSeedWide[identDeclOf(parenPeelIx(hn.callFn))] ?? (0 - 1)
-      if st >= 0 && sw >= 0 { st = sw }
+      // elaboration decides the two as one, so its calls have no one set to stand at.
+      if cd0 >= 0 && (acSeedsWider[cd0] ?? false) {
+        for m in fnTagMembers(fnTagSetOfTy(ct)) { acLostMs.push(m) }
+      }
       // A callee held as a closure runs it; one whose type under the binding carries no set
       // calls members no fact follows.
       if acHoldsClosure(parenPeelIx(hn.callFn)) || st < 0 && !acClosureTy(ct) {
@@ -943,7 +944,7 @@ function acHeldJoin(
   names: string[],
   tys: i32[],
 ) {
-  acSeedWide = Map()
+  acSeedsWider = Map()
   acEd = []
   acEv = []
   acLitAt = []
@@ -1057,7 +1058,7 @@ function acHeldSeed(q: i32, d: i32, ps: i32[], names: string[], tys: i32[]) {
     if !(acLost[r] ?? false) {
       const b = acPlaceBind(ed[ci])
       const bt = if b >= 0 { fnTagSetOfTy(nonNullTy(acSubst(nodeTyIxOf(b), names, tys))) } else { 0 - 1 }
-      // The place's storage holds both the set its type names and the set it holds.
+      // A value moved in joins both the set the place's type names and the set it holds.
       acCoMove(bt, ev[ci])
       acCoMove(acMembersSet(acNoClo(acHeld[r] ?? [])), ev[ci])
     }
@@ -1085,7 +1086,7 @@ function acHeldSeed(q: i32, d: i32, ps: i32[], names: string[], tys: i32[]) {
       && !i32ListHas(hs, AC_CLO)
       && (nv[r] ?? 0) >= 2 {
       const ws = fnTagSetOfMembers(arrowSortedIds(ms))
-      if ws != fnTagSetOfMembers(arrowSortedIds(hs)) { acSeedWide[pd] = ws }
+      if ws != fnTagSetOfMembers(arrowSortedIds(hs)) { acSeedsWider[pd] = true }
       // The parameter holds, per call, that call's argument set.
       const sb = acSeedKey(ed[i])
       const vs = acArgSets[i32ToStr(q) + "|" + i32ToStr(pj)] ?? []
@@ -1902,12 +1903,12 @@ function acIsElem(t: i32, elTy: i32): boolean {
 }
 
 // Node `x`, or null where `x` is no node.
-// Per parameter of the join in hand that seeds a binding holding a wider set, that set.
-let acSeedWide: {[i32]: i32} = Map()
-
 function acAt(x: i32): Node | null {
   return if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
 }
+
+// The parameters of the join in hand that seed a binding holding a wider set.
+let acSeedsWider: {[i32]: boolean} = Map()
 
 // What place `p` holds so far in the join in hand: [-1] where it, or a container it is a slot of,
 // is lost, or nothing joins into it; [] where its edges have joined nothing yet.
@@ -1925,6 +1926,9 @@ let acCurTys: i32[] = []
 // The members call `c` returns under the instance in hand: each callee's result at the call's
 // argument types, where each is a function set; [-1] where one is not.
 function acCallMembers(cx: i32, c: Call): i32[] {
+  // A call handing back its argument returns what that argument holds (`acCallPlace`).
+  const hb = handBackArgOf(cx)
+  if hb >= 0 { return acValueMembers(parenPeelIx(hb)) }
   const cf = parenPeelIx(c.callFn)
   // A container's built-in yields what its declared signature reads (`acCallPlace`).
   const cm = acAt(cf)
@@ -2031,8 +2035,8 @@ function acCalleeLost(x: i32): boolean {
   return p >= 0 && acLostUp(pcFind(acPc, p))
 }
 
-// The type value `x` has under the instance in hand: the set its place, or its list's elements,
-// holds where the join is followed, else `t`.
+// The type value `x` has under the instance in hand: the set it holds (`acValueMembers`), or its
+// list's elements hold, where the join is followed, else `t`.
 function acHeldTyOf(x: i32, t: i32): i32 {
   const n = acAt(x)
   let ms: i32[] = []
@@ -2046,20 +2050,15 @@ function acHeldTyOf(x: i32, t: i32): i32 {
       }
     }
     elem = true
-  } else if n is Ident && acAt(identDeclOf(x)) is FuncDecl {
-    // A declared function read as a value is the one member of its set.
-    ms = acValueMembers(x)
   } else {
-    const p = acPlaceOf(x)
+    ms = acValueMembers(x)
+    if i32ListHas(ms, 0 - 1) { return t }
+    // A binding holding a list holds its elements' members.
+    const p = if ms.length == 0 && n is Ident { acPlaceOf(x) } else { 0 - 1 }
     if p >= 0 {
-      const r = pcFind(acPc, p)
-      ms = acHeld[r] ?? []
-      // A binding holding a list holds its elements' members.
-      if ms.length == 0 && n is Ident {
-        const e = pcKid(acPc, r, "e")
-        ms = if e >= 0 { acHeld[pcFind(acPc, e)] ?? [] } else { [] }
-        elem = true
-      }
+      const e = pcKid(acPc, pcFind(acPc, p), "e")
+      ms = if e >= 0 { acHeld[pcFind(acPc, e)] ?? [] } else { [] }
+      elem = true
     }
   }
   if ms.length == 0 || i32ListHas(ms, AC_CLO) { return t }
