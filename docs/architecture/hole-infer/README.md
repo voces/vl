@@ -347,8 +347,8 @@ still answer part of a hole's type.
   (`compiler/check_fn_decl.vl:solveUnannotParams`), except a parameter a destination row binds
   (`compiler/check_relate_core.vl:dstBindsParam`), which each call binds; its rows outlive it
   (`RB_SOLVE` leaves out `RB_DST`). Removed when the rows bind a nested lambda's holes at each
-  instance of its encloser (D19368) and a list of hole functions into a closed list of function
-  types (D19366, FNREP).
+  instance of its encloser and a list of hole functions into a closed list of function types
+  (FNREP).
 - A literal's width is a derived hole only where the shared adoption writer
   (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`, and `litTreeHoleNote` beside
   an operand, which types every node of a literal tree as the tree's width at the pin, rule `tree`,
