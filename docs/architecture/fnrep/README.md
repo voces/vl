@@ -532,6 +532,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   held (`held-list-convert`); a nullable function slot keeps its `| null` when re-typed. Containers along a slot path are
   re-typed outward, each at the container type minted with the slot below it
   (`compiler/ir_fnrep.vl:containerWithSlot`).
+- A class whose set the decision mints, with a list whose element is a list type with an inference
+  hole, is held (`held-open-list`): the container re-type keeps the checked type's hole, and no row
+  is minted for a list type with a hole (`listBuildOfTy`), so the decided cell would name no row.
+  Removed when a slot's leaf is minted at its set's closed type.
 - An annotation's rows are minted once, before the decision; a re-type of the annotation does not
   mint them again; removed by FNREP R2.
 - A class with a generic instance's parameter not of one function type (a record-typed or bundle
