@@ -304,7 +304,7 @@ import {
 import { Cex, cexDecText, cexIsWhole, cexNeg, cexOfLexeme } from "./const_exact"
 import { numLexIs2Pow31, numLexIsFloat, parseI64Pair } from "./emit_bignum"
 import { nodeStartTok } from "./fmt_util"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, strListIndexOf } from "./listutil"
 import { memberDeclOf, methodFnOfDecl } from "./symbols"
 import { arrElemNameRaw } from "./tyname"
 import { collectRetValues } from "./check_nj_join"
@@ -2153,17 +2153,50 @@ export function holeArgOriginNode(
   return bndAt(BND_ARG, ci).site
 }
 
-// Records the delivery of `at` as a destination row (`noteDstRow`), and a hole's flow into a
-// concrete destination while the parameter-solve probe runs. The destination must be fully
-// concrete — anything still reaching a `TyVar` carries no answer and is skipped. A demanded
-// shape (`{bar: _}`, from field usage) is a lower bound, never adopted as the parameter's type.
-export function noteHoleFlow(src: i32, dst: i32, at: i32) {
-  noteDstRow(src, dst, at)
-  if !paramSolveProbe { return 0 }
-  // A parameter written into a place that admits `null` is not answered by it: the place then
-  // reads at the pin's member (`tvPlaceWrite`), as a type parameter's write does.
-  if tyIsParamHole(src) && holeWriteIntoNullable(src, dst) { return 0 }
-  return noteHoleFlowGo(src, dst, 6)
+// Records the delivery of `at`, typed `src`, to `dst`: the hole's flow while the parameter-solve
+// probe runs, and a destination row (`noteDstRow`) when `own`, the template's own check. A
+// parameter written into a place that admits `null` is not answered by it, as a type parameter's
+// write is not (`tvPlaceWrite`): it is no flow, and its row only checks.
+export function noteHoleFlow(src: i32, dst: i32, at: i32, own: boolean) {
+  const wn = tyIsParamHole(src) && holeWriteIntoNullable(src, dst)
+  if paramSolveProbe && !wn { noteHoleFlowGo(src, dst, 6) }
+  if !own { return 0 }
+  if !tyIsParamHole(src) { return noteDstParts(at, dst) }
+  return noteDstRow(src, dst, at, if wn { 1 } else { 0 })
+}
+
+// Records the destination rows of the parts of a fresh list or record literal `at` delivered to
+// `dst`: each element or field that reads a parameter's hole meets `dst`'s element or field.
+function noteDstParts(at: i32, dst: i32) {
+  if at < 0 || dst < 0 || dst >= T.tys.length { return 0 }
+  const n = nodeAt(unwrapParen(at))
+  const d = tyAt(dst)
+  if d is TyNullable { return noteDstParts(at, d.nInner) }
+  if n is ArrayLit && d is TyArray {
+    for e in n.arrElems { noteDstPart(e, tyElemOf(d)) }
+    return 0
+  }
+  if n is ObjLit && d is TyObj {
+    for f in n.objFields {
+      const fi = nodeAt(f)
+      if fi is FieldInit {
+        const k = strListIndexOf(d.objFieldNames, fi.fiName)
+        if k >= 0 { noteDstPart(fi.fiValue, d.objFieldTypes[k]) }
+      }
+    }
+    return 0
+  }
+  return dstNoParts()
+}
+
+// Every other value (a name, a call, an operator) is no fresh literal, so has no part to record.
+function dstNoParts(): i32 { return 0 }
+
+// One part `x` of a fresh literal delivered to `dst`: a row when it reads a parameter's hole.
+function noteDstPart(x: i32, dst: i32) {
+  const t = nodeTyIxOf(x)
+  if tyIsParamHole(t) { return noteDstRow(t, dst, x, 0) }
+  return noteDstParts(x, dst)
 }
 
 // Whether `src` is the value of the assignment being delivered (`nlAsgTgt`) and `dst`, the place's

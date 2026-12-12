@@ -224,8 +224,9 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_value_join.vl:valueJoinEnd`: a join over a parameter, the join term
     (`HD_JOIN`) its forms' exit mints, answered at each pin by `armJoinAt`.
   - `compiler/check_cstr_rows.vl:noteDstRow`: a hole parameter delivered to a closed destination
-    in the body, a `BND_DST` row per owner and site, which `compiler/check_pins.vl:expInferParam`
-    reads by the parameter's hole for an exported function no call instances.
+    in its function's own body check, a fresh literal's parts included
+    (`compiler/check_leaf_steps.vl:noteDstParts`), a `BND_DST` row owned by that function, one per
+    site.
   - `compiler/check_poly_growth.vl:pgrRefusals`: the refusal of a reached recursion whose calls
     bind a hole or type parameter to a type built from itself ([functions.md
     §T9.8](../../spec/functions.md#t9-8)), decided once over the call edges of declarations and
@@ -233,6 +234,17 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
 - **Readers** (consume it):
   - `compiler/check_assignable.vl:ifaceSolveAt`: the call-site solver, which walks the callee's
     bounds in body order.
+  - `compiler/check_relate_core.vl:dstPreBind`: at each call, ahead of its argument, binds a hole
+    parameter at the first destination row that binds (`dstBindTy`; a union of several reps, a
+    function type met at two or called otherwise, and a write into a nullable place only check),
+    so the argument is delivered there as at an annotated parameter; the call's shape reads the
+    argument at that type (`compiler/check_hole_pins.vl:holeArgOwnTy`). It binds at the argument
+    check, not in `ifaceSolveAt`, because by the solve the argument is already delivered at its
+    own type and the solve has already written the call's key from it.
+  - `compiler/check_relate_core.vl:dstRowsHold`: a function value instanced at a closed function
+    type holds each destination row at its binding.
+  - `compiler/check_pins.vl:expInferParam`: an exported function no call instances, by the
+    parameter's hole.
   - `compiler/check_calls.vl:callFtyPinCstrs`: validates a call's pins against the callee's
     bounds and answers the substituted return.
   - `compiler/check_demands.vl:validateRcwPins`: asks each record delivery row at a call's
@@ -332,10 +344,11 @@ still answer part of a hole's type.
   recorded name (`compiler/check_statements.vl:lbiHolePinTy`, `compiler/check_coal.vl:hdMintAs`),
   which keeps a call's site but not its arrow; removed with the literal variable of L2 §3.3.
 - Legacy: a quiet body probe solves a top-level hole from its first concrete destination
-  (`compiler/check_fn_decl.vl:solveUnannotParams`), and the `BND_DST` rows it records outlive it
-  (`RB_SOLVE` leaves out `RB_DST`), and a hole on an operator's left, delivered to the operator's
-  `self` parameter, is a flow with no node and no row; removed when each call delivers its argument at the
-  destination rows (T9.5) and the probe is deleted.
+  (`compiler/check_fn_decl.vl:solveUnannotParams`), except a parameter a destination row binds
+  (`compiler/check_relate_core.vl:dstBindsParam`), which each call binds; its rows outlive it
+  (`RB_SOLVE` leaves out `RB_DST`). Removed when the rows bind a nested lambda's holes at each
+  instance of its encloser (D19368) and a list of hole functions into a closed list of function
+  types (D19366, FNREP).
 - A literal's width is a derived hole only where the shared adoption writer
   (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`, and `litTreeHoleNote` beside
   an operand, which types every node of a literal tree as the tree's width at the pin, rule `tree`,

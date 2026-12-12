@@ -20,10 +20,13 @@ import { udMemberTyAt, udMemberTySet } from "./check_canon_raw"
 import {
   BND_ARG,
   BND_BIN,
+  BND_DST,
   BND_LET,
   BND_PRINT,
+  Bound,
   bndAt,
   bndCount,
+  bndOwnRows,
 } from "./check_iface"
 import {
   allocEntryName,
@@ -334,6 +337,7 @@ import {
   HD_TVW,
   HOLE_REBASE_MAX,
   coalDeadAtPin,
+  dstArgNote,
   forInPinTy,
   hdAlt,
   hdAltIsTy,
@@ -534,6 +538,7 @@ import { nullableFlatInner, substUnionNullFolded } from "./check_subst_fold"
 import { demangleName } from "./check_suggest"
 import {
   holeNameIsParamOf,
+  holeParamDecl,
   joinTyParamNull,
   markTpJoinApart,
   noteHoleTpJoin,
@@ -642,6 +647,7 @@ import {
   nestParentOf,
   nhInnerOpen,
   nomNameOfTy,
+  numLitUnionBaseTy,
   nwTyIxs,
   objFieldType,
   objLacksField,
@@ -3871,7 +3877,9 @@ function genericFnAssignable(srcTy: i32, dstTy: i32) {
       for gm in gms {
         if !binCstrsHold(bNames, bTys, gm) { return false }
       }
-      if !argCstrsHold(bNames, bTys) { return false }
+      if !argCstrsHold(bNames, bTys) || !dstRowsHold(bNames, bTys) {
+        return false
+      }
       // No `retCstrsHold` rung: a function value names no declaration, so `cstrOwnedBy` would put
       // every generic's return constraint in scope and refuse unrelated instantiations by name.
       // The result compared is the one the body gives (D8160), under a function slot's result
@@ -6433,6 +6441,133 @@ function argCstrsHold(bNames: string[], bTys: i32[]) {
     ci = ci + 1
   }
   return true
+}
+
+// The type a call binds parameter hole `p` of a declared function to before its argument: the
+// first destination row of that function, in body order, that binds; -1 when none does, and the
+// argument then binds it. Every other row only checks that binding; a lambda's rows only check.
+export function dstBindTy(p: i32): i32 {
+  const v = if p >= 0 && p < T.tys.length { tyAt(p) } else { null }
+  if !(v is TyVar) || !tyIsParamHole(p) { return -1 }
+  const d = holeParamDecl(v.tvName)
+  const fd = if d >= 0 { nodeAt(d) } else { null }
+  if !(fd is FuncDecl) || v.tvName.slice(0, 3) == "?#L" { return -1 }
+  const rows = bndOwnRows(BND_DST, d)
+  for k in rows {
+    const b = bndAt(BND_DST, k)
+    if b.c == 0 && dstRowOf(b, v.tvName) && dstRowBinds(rows, v.tvName, b.a) {
+      return b.a
+    }
+  }
+  return -1
+}
+
+// Whether the parameter-solve probe leaves hole `p` to its calls: a destination row binds it
+// (`dstBindTy`) at a type its argument is checked at as written, not a list or map, whose literal
+// argument is built at its own element (D19366).
+export function dstBindsParam(p: i32): boolean {
+  const d = dstBindTy(p)
+  if d < 0 { return false }
+  const t = tyAt(d)
+  const u = if t is TyNullable { tyAt(t.nInner) } else { t }
+  return !(u is TyArray) && !(u is TyMap)
+}
+
+// Binds parameter `p` into `bNames`/`bTys`, ahead of its argument node `a`, at the type its
+// destination rows answer (`dstBindTy`), unless it is no such hole or is bound already; the call's
+// shape then reads `a` at that type (`dstArgNote`). True when bound.
+export function dstPreBind(
+  p: i32,
+  a: i32,
+  bNames: string[],
+  bTys: i32[],
+): boolean {
+  const v = if p >= 0 && p < T.tys.length { tyAt(p) } else { null }
+  if !(v is TyVar) || strListHas(bNames, v.tvName) { return false }
+  const d = dstBindTy(p)
+  if d < 0 { return false }
+  bNames.push(v.tvName)
+  bTys.push(d)
+  if a >= 0 {
+    dstArgNote(a, d)
+    dstArgNote(parenPeelIx(a), d)
+  }
+  return true
+}
+
+// Whether each parameter hole `bNames` binds to a closed type of `bTys` fits every destination
+// row of it: a function value instanced at a closed function type delivers its parameters there.
+export function dstRowsHold(bNames: string[], bTys: i32[]): boolean {
+  let i = 0
+  while i < bNames.length && i < bTys.length {
+    const t = bTys[i]
+    if t >= 0 && !tyHasHole(t) && !tyHasTyVar(t) {
+      for k in bndOwnRows(BND_DST, holeParamDecl(bNames[i])) {
+        const b = bndAt(BND_DST, k)
+        if b.c < 2 && dstRowOf(b, bNames[i]) && !assignable(t, b.a) {
+          return false
+        }
+      }
+    }
+    i = i + 1
+  }
+  return true
+}
+
+// Whether destination row `b` delivers the hole named `name` itself.
+function dstRowOf(b: Bound, name: string): boolean {
+  const o = if b.on >= 0 && b.on < T.tys.length { tyAt(b.on) } else { null }
+  return o is TyVar && o.tvName == name
+}
+
+// Whether destination `d` of hole `name`, among its function's rows `rows`, may answer the hole:
+// not a union of several reps, which is a choice (D1520), and not a function type the hole also
+// meets at another function type or is called at other arguments, which makes it generic.
+function dstRowBinds(rows: i32[], name: string, d: i32): boolean {
+  const dt = tyAt(d)
+  const u = if dt is TyNullable { dt.nInner } else { d }
+  if tyAt(u) is TyUnion && !tyIsLitUnion(u) && numLitUnionBaseTy(u) < 0 {
+    return false
+  }
+  if !(dt is TyFunc) { return true }
+  for k in rows {
+    const b = bndAt(BND_DST, k)
+    const bt = if b.a >= 0 && b.a < T.tys.length { tyAt(b.a) } else { null }
+    if dstRowOf(b, name) && bt is TyFunc && !tyEq(b.a, d) { return false }
+  }
+  return !holeCalledOtherwise(name, dt)
+}
+
+// Whether the hole named `name` is called, through an argument row (`BND_ARG`, form N >= 1), at
+// an arity function type `ft` does not have or with a closed argument it does not take (D15576).
+function holeCalledOtherwise(name: string, ft: TyFunc): boolean {
+  let i = 0
+  while i < bndCount(BND_ARG) {
+    const b = bndAt(BND_ARG, i)
+    const c = if b.c >= 1 && b.b >= 0 && b.b < P.nodes.length { nodeAt(b.b) } else { null }
+    if c is Call && holeCallOf(c, name) {
+      if c.callArgs.length != ft.fnParamTypes.length { return true }
+      if (
+        b.c <= ft.fnParamTypes.length
+        && b.on >= 0
+        && !tyHasHole(b.on)
+        && !tyHasTyVar(b.on)
+        && !assignable(b.on, ft.fnParamTypes[b.c - 1])
+      ) {
+        return true
+      }
+    }
+    i = i + 1
+  }
+  return false
+}
+
+// Whether call `c` calls the hole named `name` directly.
+function holeCallOf(c: Call, name: string): boolean {
+  const f = unwrapParen(c.callFn)
+  const t = if f >= 0 && f < P.nodes.length && nodeAt(f) is Ident { nodeTyIxOf(f) } else { -1 }
+  const v = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  return v is TyVar && v.tvName == name
 }
 
 // `holeBindInstance`'s answer for a hole whose callee's body never calls it.
@@ -11876,48 +12011,6 @@ function holeArgLamDecl(a: i32): i32 {
     return -1
   }
   return lx
-}
-
-// The function, declared or a lambda, one of whose parameters is the hole `name`, or -1.
-function holeParamDecl(name: string): i32 {
-  if name.length < 4 || name.charCodeAt(0) != 63 { return -1 }
-  let i = name.length - 1
-  while i > 1 && name.charCodeAt(i) != 46 { i = i - 1 }
-  if i <= 1 { return -1 }
-  let d = -1
-  const lam = name.charCodeAt(1) == 35 && name.charCodeAt(2) == 76
-  if lam {
-    d = holeDigitsOf(name.slice(3, i))
-  } else {
-    d = fnDeclIx[name.slice(1, i)] ?? -1
-    // A nested function's hole names its declaration after `@`.
-    let at = i - 1
-    while at > 1 && name.charCodeAt(at) != 64 { at = at - 1 }
-    if d < 0 && at > 1 { d = holeDigitsOf(name.slice(at + 1, i)) }
-  }
-  if d < 0 || d >= P.nodes.length { return -1 }
-  const f = nodeAt(d)
-  if !(f is FuncDecl) { return -1 }
-  let pi = 0
-  while pi < f.fnParams.length {
-    if paramHoleName(f.fnName, d, pi) == name { return d }
-    pi = pi + 1
-  }
-  return -1
-}
-
-// The non-negative decimal `s` spells, or -1.
-function holeDigitsOf(s: string): i32 {
-  if s.length == 0 || s.length > 9 { return -1 }
-  let v = 0
-  let i = 0
-  while i < s.length {
-    const c = s.charCodeAt(i)
-    if c < 48 || c > 57 { return -1 }
-    v = v * 10 + (c - 48)
-    i = i + 1
-  }
-  return v
 }
 
 // The pin `ty` that a hole named `name` took, for the elaboration's capture to record; not from a
