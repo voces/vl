@@ -10,6 +10,7 @@ import { stampsHeld, stampsHeldSet, stampsStand } from "./check_elab_cap"
 import {
   numLitDstHole,
   numLitJoinHole,
+  numLitListHole,
   numValConvHole,
 } from "./check_num_adopt"
 import { nodeTyIxOf, nodeTySet } from "./check_node_tys"
@@ -187,6 +188,14 @@ function freshListAt(ix: i32, t: i32, tt: TyArray, cps: i32[]): i32 {
     }
   }
   if !open { return t }
+  // Number literal elements hold one width, the one every element holds its value at (T3.6).
+  const lw = litElemsAt(ix, n, tyElemOf(tt), ecps)
+  if lw >= 0 && lw != tyElemOf(tt) {
+    const lr = mkArrayTy(lw)
+    if stampsStand() { nodeTySet(ix, lr) }
+    return lr
+  }
+  if lw >= 0 || litElemsOnly(n) { return t }
   let ej = -1
   let changed = false
   for el in n.arrElems {
@@ -199,6 +208,45 @@ function freshListAt(ix: i32, t: i32, tt: TyArray, cps: i32[]): i32 {
   const r = mkArrayTy(ej)
   if stampsStand() { nodeTySet(ix, r) }
   return r
+}
+
+// Whether every element of list literal `n` is a number literal.
+function litElemsOnly(n: ArrayLit): boolean {
+  for el in n.arrElems {
+    if numLitOwnTy(parenPeelIx(el)) < 0 { return false }
+  }
+  return true
+}
+
+// The element type list literal `n` (node `lix`), every element a number literal joined at `j`, is built at
+// beside the element parts `cps`: a concrete part every element fits, else the one parameter's
+// width for the elements together (`HD_LITW` rooted at the list), each element typed at it; -1
+// where no part decides one.
+function litElemsAt(lix: i32, n: ArrayLit, j: i32, cps: i32[]): i32 {
+  if !litElemsOnly(n) { return -1 }
+  for cp in cps {
+    const c = nonNullTy(cp)
+    if c < 0 || c >= T.tys.length || tyHasTyVar(c) || !isNumericPrimTy(c) {
+      continue
+    }
+    let fits = true
+    for el in n.arrElems {
+      if numLitDstTy(parenPeelIx(el), c) < 0 { fits = false }
+    }
+    if !fits { continue }
+    if stampsStand() {
+      for el in n.arrElems { nodeTySet(parenPeelIx(el), c) }
+    }
+    return if cp != c { mkNullableTy(c) } else { c }
+  }
+  const ps = paramParts(cps)
+  if ps.length != 1 { return -1 }
+  const w = numLitListHole(lix, j, ps[0], false)
+  if w < 0 { return -1 }
+  if stampsStand() {
+    for el in n.arrElems { nodeTySet(parenPeelIx(el), w) }
+  }
+  return if cpsNullable(cps) { numLitListHole(lix, j, ps[0], true) } else { w }
 }
 
 // Record literal `ix` (typed `t`) beside the parts `cps`: rebuilt from its fields at the fields of
