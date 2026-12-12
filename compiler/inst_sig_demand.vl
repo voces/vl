@@ -11,10 +11,11 @@ import {
   elabKeyAtPos,
   elabKeyCheckParamTys,
   elabSlotOfKey,
+  elabSrcDecl,
 } from "./emit_elab"
 import { envShareKey, envShareable } from "./env_share"
 import { criFnIsAnonLambda } from "./emit_local_scope"
-import { monoGen, monoInstFe, monoInstOrig, monoOrigNode } from "./emit_state"
+import { fnParent, fnStmts, monoGen, monoOrigNode } from "./emit_state"
 
 // A hole lambda's template slot, the parameter types of a key no unit of it serves, and the
 // enclosing instance the key sits under (-1 the top frame).
@@ -33,7 +34,11 @@ export function instSigDemands(nDecl: i32): SigDemand[] {
         if !isSigKey(k) || sigKeyServed(fe, k) { continue }
         const pk = ekParent[k]
         const frame = if pk >= 0 { elabSlotOfKey(pk) } else { -1 }
-        const keyed = if pk < 0 { envShareable(fe) } else { frame >= 0 && envShareKey(fe) != "" }
+        const keyed = if pk < 0 {
+          envShareable(fe)
+        } else {
+          frame >= 0 && envShareKey(fe) != "" && ekDecl[pk] == enclDecl(fe)
+        }
         if keyed {
           out.push({ sdFe: fe, sdTys: elabKeyCheckParamTys(k), sdFrame: frame })
         }
@@ -42,6 +47,12 @@ export function instSigDemands(nDecl: i32): SigDemand[] {
     fe = fe + 1
   }
   return out
+}
+
+// The declaration whose body slot `fe` is lifted from; -1 at the top.
+function enclDecl(fe: i32): i32 {
+  const p = if fe < fnParent.length { fnParent[fe] } else { -1 }
+  return if p >= 0 && p < fnStmts.length { elabSrcDecl(fnStmts[p]) } else { -1 }
 }
 
 // Whether key `k` binds only its lambda's own parameter holes, beside what its enclosing key binds:
@@ -70,13 +81,14 @@ function namesHas(names: string[], nm: string): boolean {
   return false
 }
 
-// Whether a unit of the lambda templated at slot `fe` sits at key `k`: the template's own slot or
-// one of its instances, as `ir_fnrep.vl:keyedUnitOf` finds it.
+// Whether a unit of the lambda templated at slot `fe` sits at key `k`: any emitted slot of its
+// declaration keyed `k`, the template's own, an instance, or its copy in an enclosing instance.
 function sigKeyServed(fe: i32, k: i32): boolean {
   if elabKeyAtPos(fe) == k { return true }
+  const d = ekDecl[k]
   let q = 0
-  while q < monoInstFe.length && q < monoInstOrig.length {
-    if monoInstOrig[q] == fe && elabKeyAtPos(monoInstFe[q]) == k { return true }
+  while q < fnStmts.length {
+    if elabSrcDecl(fnStmts[q]) == d && elabKeyAtPos(q) == k { return true }
     q = q + 1
   }
   return false

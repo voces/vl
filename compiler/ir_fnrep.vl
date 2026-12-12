@@ -309,8 +309,11 @@ import {
   Ty,
   TyArray,
   TyFunc,
+  TyLit,
   TyNullable,
   TyObj,
+  TyUnion,
+  litBaseTy,
   mkFuncTy,
   mkNullableTy,
   tyAt,
@@ -3006,9 +3009,40 @@ function sealedCallTy(v: i32): i32 {
   const t = callTyOf(v)
   const sg = if v >= 0 && v < vcSig.length { vcSig[v] } else { -1 }
   const closed = t >= 0 && !irTyOpen(t)
-  const fits = !(closed && sg >= 0 && sg < sigTys.length && sigClosed(sg) && sigRefuses(t, sg))
+  const fits = !(closed && sg >= 0 && sg < sigTys.length && sigClosed(sg) && argsRefuse(t, sg))
   if closed && fits { return t }
   return ownSigTy(v, if fits { t } else { -1 })
+}
+
+// Whether closed function type `ft` refuses an argument of closed signature `sg`, each side read
+// at its literals' base (`litBaseOf`): the signature records an argument at a widened type.
+function argsRefuse(ft: i32, sg: i32): boolean {
+  const t = tyAt(ft)
+  if !(t is TyFunc) { return false }
+  const tys = sigTys[sg]
+  if tys.length != t.fnParamTypes.length + 1 { return false }
+  let i = 0
+  while i < t.fnParamTypes.length {
+    if !assignable(litBaseOf(tys[i]), litBaseOf(t.fnParamTypes[i])) { return true }
+    i = i + 1
+  }
+  return false
+}
+
+// `t`'s base scalar where it is a literal or a union of literals of one base, else `t`.
+function litBaseOf(t: i32): i32 {
+  const ty = tyAt(t)
+  if ty is TyLit { return litBaseTy(ty) }
+  if !(ty is TyUnion) || ty.uMembers.length == 0 { return t }
+  let b = -1
+  for m in ty.uMembers {
+    const mt = tyAt(m)
+    if !(mt is TyLit) { return t }
+    const mb = litBaseTy(mt)
+    if b >= 0 && mb != b { return t }
+    b = mb
+  }
+  return b
 }
 
 function sigClosed(sg: i32): boolean {
