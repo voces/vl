@@ -1161,7 +1161,7 @@ import {
   parseI32,
   parseI64Pair,
 } from "./emit_bignum"
-import { isVoidTy, tyMapValOf } from "./tyquery"
+import { isVoidTy, nonNullTy, tyMapValOf } from "./tyquery"
 import { subtractTy } from "./check_relate_core"
 import { forInBindTy } from "./check_leaf_steps"
 import {
@@ -10213,7 +10213,22 @@ function closureCallAt(b: i32[], c: Call, ix: i32, key: string, f: Opnd): Rhs {
     // A hole-typed argument (a captured un-annotated parameter) is written as its slot holds it,
     // converted to the scalar the key's parameter names, as legacy's general arm writes it.
     const hp = if arm == "general" && exprHoleTyped(c.callArgs[i], ibFnIx) { keyScalarRep(sigParamKindAt(key, i)) } else { -1 }
-    const a = if hp >= 0 { irConvert(b, a0, hp, -1, c.callArgs[i]) } else { a0 }
+    const a1 = if hp >= 0 { irConvert(b, a0, hp, -1, c.callArgs[i]) } else { a0 }
+    // A function value at another rep than the closure parameter crosses into it.
+    const cpr = closureParamRep(f, i)
+    const a = if (
+      ibMiss == ""
+      && wt < 0
+      && bx < 0
+      && cpr >= 0
+      && irBOpRep(a1) != cpr
+      && repNodeAt(cpr) is RClosure
+      && fnValueAt(c.callArgs[i])
+    ) {
+      irConvert(b, a1, cpr, -1, c.callArgs[i])
+    } else {
+      a1
+    }
     if ibMiss != "" { return missRhsKept() }
     // An argument that writes a statement stages the call's head, and the arguments before it,
     // ahead of that statement, as legacy writes them before it (`RCallRefHead`).
@@ -13361,7 +13376,17 @@ function coalDefaultHoldsAt(n: BinExpr, dst: i32): boolean {
 function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   const o = deliverAt(b, ix, dst, dstTy)
   if dst < 0 { return o }
+  // A function value held at another rep than the closure it is delivered at crosses there.
+  if ibMiss == "" && irBOpRep(o) != dst && repNodeAt(dst) is RClosure && fnValueAt(ix) {
+    return irConvert(b, o, dst, dstTy, ix)
+  }
   return unionRetagged(b, o, dstTy, ix)
+}
+
+// Whether node `ix` is typed a function in the function being built.
+function fnValueAt(ix: i32): boolean {
+  const t = nonNullTy(heldTy(nodeTyAt(unwrapParen(ix), ibFnIx)))
+  return t >= 0 && tyAt(t) is TyFunc
 }
 
 // Union box `v` of delivered node `at` at union type `dstTy`: retagged where its type's members sit
@@ -18181,14 +18206,13 @@ function tagLeaf(ix: i32): Opnd {
 }
 
 // The closure signature key every member of a tagged set's dispatch `arms` shares (`cloSigKeyExt`
-// of each named member); "" for a lambda arm, no arms, or members whose keys differ.
+// of each member's instance there); "" for no arms, or members whose keys differ.
 function tagSetCloKey(arms: i32[]): string {
   let key = ""
   for a in arms {
-    if tagArmLambdaCallee(a) >= 0 { return "" }
-    const an = nodeAt(a)
-    if !(an is Call) { return "" }
-    const fe = cloValueFeOf(unwrapParen(an.callFn))
+    const lc = tagArmLambdaCallee(a)
+    if !(nodeAt(a) is Call) { return "" }
+    const fe = if lc >= 0 { cloValueFeOf(lc) } else { namedArmFe(a) }
     if fe < 0 { return "" }
     const k = cloSigKeyExt(fe)
     if key != "" && k != key { return "" }
