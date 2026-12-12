@@ -289,7 +289,14 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     through a parameter only where every member of every set composed through it takes it there: a
     named member by its instance keyed at the set, a lambda member only where it never reads the
     parameter (`ftParamSetsTake`); every call through a parameter notes its set, fact or not
-    (`arrowComposedTakesNote`).
+    (`arrowComposedTakesNote`). A holder handed to a hole parameter is held at the type its
+    instance's key binds the parameter to: every composed instance the call reaches, noted per call
+    and parameter (`arrowComposedArgBindNote`); a call the composition makes no instance for is
+    keyed at the argument's checked type ([fn-param-key](../proposals/fn-param-key.md)'s chain),
+    which holds the set. A literal-rooted argument's checked type is not its key until the
+    elaboration re-types it, so before the decision after the elaboration it is held only through a
+    composed instance (`ftLitRooted`). A spread's operand is held nowhere: the check refuses every
+    holder under a spread, so its set is left to the decision after the elaboration.
     No delivery of a set of the class may owe a misfit refusal (a gap below). Any other set is left to the decision after the elaboration (see Status and gaps).
 
   - `compiler/check_member_binding.vl:memberArmRowNote`: every arm the check builds, composed or
@@ -360,6 +367,16 @@ enclosing instance: each key is its own entry, and each unit is found at its key
 ## Status and gaps
 
 Partial: the decision runs over whole-program IR, but owns only the classes it covers.
+- Gap: `compiler/check_fn_tag.vl:ftLitRooted` reads the elaboration's re-typing of a literal from
+  its syntax (a literal, or a field, element or choice tail of one), since the check's first pass
+  has no key for a hole argument; removed when that pass reads a handed-back key fact.
+- Gap: the check's slot dispatch has two copies, a list literal's element join
+  (`compiler/check_fn_tag.vl:ftLitJoin`) and a slot write's (`ftScan`); one dispatch would take
+  their two differences as parameters: the literal's admits an `S | null` slot, and joins a record
+  slot's write only for a splitting set.
+- Gap: a spread is a move into its literal (place-sig's Orientation), but the check holds no set
+  under one, and mono's slot delivery (`compiler/emit_mono.vl:monoStoredSlotFnTy`) does not follow
+  a value through a spread.
 - Legacy: the check-time tag decision decides storage for every held class
   (`compiler/check_fn_tag.vl:fnTagDecide`); removed by FNREP R2.
 - Legacy: the decision after the elaboration only adds
