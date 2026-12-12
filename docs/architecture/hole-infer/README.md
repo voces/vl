@@ -85,10 +85,11 @@ of its holes.
    whose element type is a number, or a union of numbers, takes one `conv` term for its elements, rooted at the list, as
    the concrete join of two lists meets their element types; that term is the list's one term,
    which the list's delivery and a later join of the same value read as built
-   (`compiler/check_hole_pins.vl:tyConvListRoot`). A `dst` or `conv` term answers at each pin
-   either its base's pin or its own type (`litWidthOwnTy`, read alike by the pin's answer), so an
-   `is` test of a member's own type leaves the member at its base
-   (`compiler/check_narrow_flow.vl:elseRemainderTy`, `tyLitWidthFace`). Beside `T | null` a list part's term
+   (`compiler/check_hole_pins.vl:tyConvListRoot`). A rule whose answer at a pin that is no union
+   is that pin or the term's own type (`compiler/check_num_adopt.vl:numLitRulePinOrOwn`: `conv`,
+   `dst`) leaves a member at its base under an `is` test of the member's own type
+   (`compiler/check_narrow_flow.vl:elseRemainderTy`, `tyLitWidthFace`; the own type is the pin's
+   reading, `litWidthOwnTy`). Beside `T | null` a list part's term
    has the pre-type `own | null`, its nullable bit: `null` comes with the width where the pin takes
    it, else the part keeps its own type (`numLitWidthAtPin`, every rule). Beside two or more
    distinct parameters a literal keeps its own type. A width term parts from another and from a
@@ -106,10 +107,12 @@ of its holes.
    union at a record pin, or read one through a record field. A `??` default is delivered at the
    left side's value (`valueJoinArmTys` at a destination), its list's elements at their widths
    one by one, where the concrete `if` joins a list literal arm by T2.6 over its element type, so
-   `xs ?? [1.5]` and its `if` spelling build different lists at `f32` (D19303); removed when the
+   `xs ?? [1.5]` and its `if` spelling build different lists at `f32`; removed when the
    concrete `??` and `if` meet a list literal by one rule. An `is` else's remainder is fixed at
    the template, so at a pin where a member's answer is the tested type a later test reads a box
-   as one list (D19302); removed when the remainder is re-read at each pin.
+   as one list; removed when the remainder is re-read at each pin. At a union pin a list
+   element's `dst` term answers the member its literal adopts, not the list's element slot the
+   concrete delivery builds; removed when a list part's width at a pin is its slot.
    Not yet: at a brand and its base, a record field or a closure result the return set joins still
    reads as the first binding at the pin, which emit then refuses. Two reads through the two sides of one `is` test are the guard
    view's (`readsOneTest`).

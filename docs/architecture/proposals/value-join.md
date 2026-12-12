@@ -15,7 +15,7 @@ inference-hole member joins that member at its pin, through [hole-infer](../hole
 `HD_COAL` derivation, and its other members by `coalJoinTys` (`coalHoleFaceJoin`); those members
 skip the concrete `??` rule's `f32` adoption and literal-union fit. The concrete `??` builds a list
 literal default at its left side's value, while the value `if` joins a list literal arm by T2.6 over
-its element type, so the two forms build different lists beside an `f32[]` (D19303); the template
+its element type, so the two forms build different lists beside an `f32[]`; the template
 mirrors each.
 
 **Invariant.** `??`, the value `if` and `match` arms share one covariant join, and a literal checked

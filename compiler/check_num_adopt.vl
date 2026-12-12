@@ -1,7 +1,18 @@
 // Numeric operator typing over a numeric union, and literal adoption: the tails of a value
 // join, an `f32` peer, and a literal tree taking its destination's width.
 // Does not import the checker.
-import { HDW_ALL, hdRootThrough, tyConvListRoot } from "./check_hole_pins"
+import {
+  HDW_ALL,
+  HD_LITW,
+  hdBase,
+  hdField,
+  hdInner,
+  hdKind,
+  hdRootThrough,
+  hdRowOf,
+  litWidthOwnTy,
+  tyConvListRoot,
+} from "./check_hole_pins"
 import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import {
   ArrayLit,
@@ -76,7 +87,9 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  mkArrayTy,
   mkNullableTy,
+  mkUnionRow,
   objFieldType,
   tyAt,
   tyElemOf,
@@ -806,6 +819,46 @@ export function numTyOrUnion(t: i32): boolean {
     if !isNumericPrimTy(m) { return false }
   }
   return ms.length > 0
+}
+
+// Whether `numLitWidthRuleAt` under `rule` answers only `pin` or -1 (the term's own type) at a
+// pin that is no union: `conv`, whose members reach the pin or not, and `dst`, a literal that fits
+// the pin or not. At a union pin `dst` may take one member.
+export function numLitRulePinOrOwn(rule: string): boolean {
+  return rule == "conv" || rule == "dst"
+}
+
+// Type `t` with each width term whose rule `numLitRulePinOrOwn` names, through list elements, nullables and
+// unions, read as one of its two answers: its own type where `own`, else its base (with `null`
+// beside `T | null`). -1 where `t` holds no such term.
+export function tyLitWidthFace(t: i32, own: boolean): i32 {
+  if t < 0 || t >= T.tys.length || !tyHasTyVar(t) { return -1 }
+  const r = hdRowOf(t)
+  if r >= 0 {
+    if hdKind[r] != HD_LITW || !numLitRulePinOrOwn(hdField[r]) { return -1 }
+    if own { return litWidthOwnTy(r) }
+    return if hdInner[r] != litWidthOwnTy(r) { mkNullableTy(hdBase[r]) } else { hdBase[r] }
+  }
+  const v = tyAt(t)
+  if v is TyArray {
+    const e = tyLitWidthFace(tyElemOf(v), own)
+    return if e >= 0 { mkArrayTy(e) } else { -1 }
+  }
+  if v is TyNullable {
+    const i = tyLitWidthFace(v.nInner, own)
+    return if i >= 0 { mkNullableTy(i) } else { -1 }
+  }
+  if !(v is TyUnion) { return -1 }
+  const ms: i32[] = []
+  let hit = false
+  for m in v.uMembers {
+    const f = tyLitWidthFace(m, own)
+    if f >= 0 { hit = true }
+    const fm = if f >= 0 { f } else { m }
+    if !i32ListHas(ms, fm) { ms.push(fm) }
+  }
+  if !hit { return -1 }
+  return if ms.length == 1 { ms[0] } else { mkUnionRow(ms, v.uJoin, 0) }
 }
 
 function numLitWidthRuleAt(rule: string, root: i32, own: i32, pin: i32): i32 {
