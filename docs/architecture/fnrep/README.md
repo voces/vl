@@ -355,8 +355,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   and reads capture from the declaration's body (`check_capture_widen.vl:crBodyReads`). After the
   IR decision it counts, per decided parameter, whether the two agree on id or closure storage. It
   also counts the places the composition did not compose and the keys two slots share, the switch's
-  preconditions. `$VL_TEST_FAULT=nofs=1` builds every key without its set entries
-  (`compiler/fn_param_key.vl:elabFsEntries`), as R4-4's will be. Removed when R4-6's switch makes
+  preconditions. Removed when R4-6's switch makes
   it the producer.
 - `compiler/ir_verify.vl:irVerifyFlips` (verifier rule 11): each dispatch over a decided Tag class
   tests every member but its final arm's, and each arm calls that member's unit at the call's
@@ -586,9 +585,6 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   intern-minted row) are read after the decision too; removed by FNREP R4-6 with
   `fnTagHeldRepOf`. A function's list result (`fnRetRefListSlot`) and a captured parameter's
   annotation row read the type, not `fnrepResultTyOf` or `fnrepParamDeclTy`.
-- Legacy: an instance key carries the member set a function-typed parameter's storage is decided
-  from as its `$fs.<i>` entry (`compiler/fn_param_key.vl:elabFsEntries`), and the substitution binds
-  the parameter at its type carrying that set; removed by FNREP R4-4.
 - Legacy: an instance key carries the set the tag decision typed a `let` at as a storage entry
   (`compiler/emit_elab.vl:elabLetSets`), banked from the units' record at the instance's key and read by
   substitution as the binding's own variable; the frame's own reads take the units' `let` check
