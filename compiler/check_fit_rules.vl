@@ -149,6 +149,7 @@ import {
   rcwPendSrc,
   rcwPendSrcTy,
   rcwPinNote,
+  rcwPinNoteHeld,
 } from "./check_covar_pins"
 import {
   covarRootFreshLocal,
@@ -9792,8 +9793,8 @@ function tyInMembers(t: i32, ms: i32[]): boolean {
 
 // The record type every held arm of a join holds, when each fresh record-literal arm fits it,
 // or -1: a fresh literal adapts to its held sibling, as a numeric literal does (owner ruling
-// 4.3), so the held record is never asked to fit the literal's widened fields. A join over a
-// type parameter is left to its re-check at each pin.
+// 4.3), so the held record is never asked to fit the literal's widened fields. Over a type
+// parameter each pin asks the held arms' storage at its own join (`heldArmsPinNote`).
 export function heldRecJoinOf(join: i32, arms: i32[], tys: i32[]): i32 {
   if join < 0 || join >= T.tys.length || !(tyAt(join) is TyObj) { return -1 }
   // The shape first, which most joins fail: one held arm and one fresh record literal.
@@ -9809,24 +9810,68 @@ export function heldRecJoinOf(join: i32, arms: i32[], tys: i32[]): i32 {
     i = i + 1
   }
   if held < 0 || !fresh || held == join { return -1 }
-  i = 0
-  while i < arms.length {
-    const t = tys[i]
-    if tyHasTyVar(t) { return -1 }
-    const tail = joinArmTail(arms[i])
-    const lit = tail >= 0 && nodeAt(tail) is ObjLit
-    if !lit && t != held && !tyEq(held, t) { return -1 }
-    i = i + 1
+  for t in tys {
+    if tyHasTyVar(t) { return heldArmsPinNote(join, arms, tys) }
   }
   if tyEq(held, join) { return -1 }
-  i = 0
-  while i < arms.length {
-    const tail = joinArmTail(arms[i])
-    const lit = tail >= 0 && nodeAt(tail) is ObjLit
-    if lit && !joinArmFits(arms[i], tys[i], held) { return -1 }
-    i = i + 1
+  const helds: i32[] = []
+  const lits: i32[] = []
+  const litTys: i32[] = []
+  heldJoinParts(arms, tys, helds, lits, litTys)
+  return heldJoinOf(helds, lits, litTys)
+}
+
+// The held arms' types (`helds`) and the record-literal arms (`lits`, typed `litTys`) of a join
+// among `arms` (typed `tys`).
+function heldJoinParts(
+  arms: i32[],
+  tys: i32[],
+  helds: i32[],
+  lits: i32[],
+  litTys: i32[],
+) {
+  for a, k in arms {
+    const tail = joinArmTail(a)
+    if tail >= 0 && nodeAt(tail) is ObjLit {
+      lits.push(a)
+      litTys.push(tys[k])
+    } else {
+      helds.push(tys[k])
+    }
+  }
+  return 0
+}
+
+// The record a join of held arms typed `helds` beside the record-literal arms `lits` (typed
+// `litTys`) is, or -1: every held arm the same record and every literal fitting it, so the
+// literals adapt and nothing widens (owner ruling 4.3).
+export function heldJoinOf(helds: i32[], lits: i32[], litTys: i32[]): i32 {
+  if helds.length == 0 { return -1 }
+  const held = helds[0]
+  for t in helds {
+    if t != held && !tyEq(held, t) { return -1 }
+  }
+  for a, k in lits {
+    if !joinArmFits(a, litTys[k], held) { return -1 }
   }
   return held
+}
+
+// Notes each held arm of a join `join` over a type parameter beside its record-literal arms: each
+// pin asks the join as the concrete one (`validateRcwPins`). -1.
+function heldArmsPinNote(join: i32, arms: i32[], tys: i32[]): i32 {
+  if cstrOwnerTop() < 0 { return -1 }
+  const helds: i32[] = []
+  const lits: i32[] = []
+  const litTys: i32[] = []
+  heldJoinParts(arms, tys, helds, lits, litTys)
+  for a, k in arms {
+    const tail = joinArmTail(a)
+    if tail >= 0 && !(nodeAt(tail) is ObjLit) && tys[k] != join {
+      rcwPinNoteHeld(tail, tys[k], join, helds, lits, litTys)
+    }
+  }
+  return -1
 }
 
 // Delivers the tail of an arm a join adopted `jw` for, when its own type does not already fit,
