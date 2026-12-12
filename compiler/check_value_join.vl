@@ -9,12 +9,13 @@ import { ArrayLit, FieldInit, ObjLit, P, nodeAt, tailValueLeaves } from "./ast"
 import { stampsHeld, stampsHeldSet, stampsStand } from "./check_elab_cap"
 import {
   numLitDstHole,
+  numLitHoleMintFn,
   numLitJoinHole,
   numTyOrUnion,
   numValConvHole,
 } from "./check_num_adopt"
 import { nodeTyIxOf, nodeTySet } from "./check_node_tys"
-import { tyConvListRoot } from "./check_hole_pins"
+import { hdBase, hdIsPartRow, hdRowOf, tyConvListRoot } from "./check_hole_pins"
 import { parenPeelIx } from "./check_places"
 import { lamCheckDepth } from "./check_cursor"
 import { numLitOwnTy } from "./check_num_lits"
@@ -160,12 +161,39 @@ function freshLitAt(
   const ps = paramParts(cps)
   if numLitOwnTy(ix) >= 0 { return freshNumAt(ix, t, cps, inField) }
   const agg = valueIsLitAgg(ix)
-  // A literal aggregate inside an arm, beside a parameter above it, is delivered at it.
-  if ps.length == 1 && (inElem || inField) && agg { return ps[0] }
-  if ps.length > 0 || !agg || t < 0 || t >= T.tys.length { return t }
+  if !agg || t < 0 || t >= T.tys.length { return t }
+  // A literal aggregate beside one parameter meets its parts: an element or field is built where
+  // the parameter's part holds it at each pin, else keeps its own type (`litDstPartAt`).
+  const pcs = if ps.length == 1 { paramPartCps(ix, ps[0], cpsNullable(cps)) } else { cps }
+  if ps.length > 1 || pcs.length == 0 { return t }
   const tt = tyAt(t)
-  if tt is TyArray { return freshListAt(ix, t, tt, cps, atDst) }
-  return freshRecordAt(ix, t, cps, atDst)
+  if tt is TyArray { return freshListAt(ix, t, tt, pcs, atDst) }
+  return freshRecordAt(ix, t, pcs, atDst)
+}
+
+// The parts of parameter `p` (nullable where `nul`) aggregate literal `ix` meets: its element for a
+// list literal, its fields for a record literal (`HD_ELEM`, `HD_FLD`); none where no key binds `p`.
+function paramPartCps(ix: i32, p: i32, nul: boolean): i32[] {
+  const n = nodeAt(ix)
+  if n is ArrayLit {
+    const e = numLitHoleMintFn(12, -1, ix, p)
+    if e < 0 { return [] }
+    return [if nul { mkNullableTy(mkArrayTy(e)) } else { mkArrayTy(e) }]
+  }
+  if !(n is ObjLit) { return [] }
+  const names: string[] = []
+  const ftys: i32[] = []
+  for fx in n.objFields {
+    const f = nodeAt(fx)
+    if f is FieldInit {
+      const fh = numLitHoleMintFn(13, fx, ix, p)
+      if fh < 0 { return [] }
+      names.push(f.fiName)
+      ftys.push(fh)
+    }
+  }
+  const o = mkObjTy(names, ftys)
+  return [if nul { mkNullableTy(o) } else { o }]
 }
 
 // Number literal `ix` (typed `t`) beside the parts `cps`: its width at the one parameter, as a
@@ -298,8 +326,19 @@ function freshElemAt(ix: i32, t: i32, cps: i32[], atDst: boolean): i32 {
   return freshLitAt(ix, t, cps, false, true, atDst)
 }
 
-// The distinct type parameters of a body being checked the parts `cps` are, through a nullable:
-// a callee's parameter a call is solving is no part a literal takes its width at.
+// The parameter part hole `p` is a path of (`HD_ELEM`, `HD_FLD`), or `p` itself.
+function partPathRoot(p: i32): i32 {
+  let h = p
+  let r = hdRowOf(h)
+  while r >= 0 && hdIsPartRow(r) {
+    h = hdBase[r]
+    r = hdRowOf(h)
+  }
+  return h
+}
+
+// The distinct type parameters of a body being checked, or parts of one, the parts `cps` are,
+// through a nullable: a callee's parameter a call is solving is no part a literal takes its width at.
 function paramParts(cps: i32[]): i32[] {
   const out: i32[] = []
   for cp in cps {
@@ -308,7 +347,7 @@ function paramParts(cps: i32[]): i32[] {
       p >= 0
       && p < T.tys.length
       && tyAt(p) is TyVar
-      && gradualParamOfOpenBody(p)
+      && gradualParamOfOpenBody(partPathRoot(p))
       && !i32ListHas(out, p)
     ) {
       out.push(p)
