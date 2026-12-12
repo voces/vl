@@ -249,9 +249,9 @@ import { globalIndexOfSid } from "./emit_fn_ret_kinds"
 import { globalIsNonConst } from "./emit_query"
 import { monoGenericAliasFe } from "./emit_mono"
 import {
-  elabFnSetTyMintSet,
-  fnSetDecidedTag,
+  elabFnSetTyMint,
   fnTagCallSetOf,
+  fnTagMarkSwap,
   fnTagMembers,
   fnTagSetIsTagged,
   fnTagSetOfMembers,
@@ -262,7 +262,6 @@ import {
 import { nodeTyIxIn, nodeTyRecordDecided } from "./check_node_tys"
 import { unwrapParen } from "./emit_base"
 import { emitFailAt } from "./emit_bytes"
-import { fnTagLateMove } from "./check_fn_tag_facts"
 import { gckDrop } from "./emit_nullable_rets"
 import { rlSlotOfTyOrTwin, structRowOfRecordTy } from "./emit_shape_rows"
 import { irTyOpen } from "./ir_verify"
@@ -316,7 +315,6 @@ import {
   tyAt,
   tyClosedDeep,
   tyElemOf,
-  tyHasInferHole,
   tyShapeAgree,
   tyToStrUser,
 } from "./check_types"
@@ -339,6 +337,7 @@ import {
   RRaw,
   RRecord,
   RUnsup,
+  repForgetSet,
   repNodeAt,
   repNodeKids,
   repNodeOfTy,
@@ -3533,7 +3532,6 @@ export let decHeldHigher = 0
 export let decHeldArg = 0
 export let decHeldRecordShape = 0
 export let decHeldRecordRow = 0
-export let decHeldOpenList = 0
 export let decHeldOpenRecord = 0
 export let decHeldRecordSig = 0
 export let decHeldRecordNested = 0
@@ -3596,7 +3594,6 @@ export function irFnrepRetype(): i32 {
   decHeldArg = 0
   decHeldRecordShape = 0
   decHeldRecordRow = 0
-  decHeldOpenList = 0
   decHeldOpenRecord = 0
   decHeldRecordSig = 0
   decHeldRecordNested = 0
@@ -3764,8 +3761,8 @@ export function irFnrepRetype(): i32 {
   const rtRecN: i32[][] = []
   const rtRecOlds: i32[][] = []
   const rtS: i32[] = []
-  const rtDecided: boolean[] = []
   const rtLeaves: i32[][] = []
+  const rtPrior: i32[][] = []
   const rtCalls: i32[][] = []
   const rtArms: i32[][][] = []
   const rtResU: i32[][] = []
@@ -4070,31 +4067,21 @@ export function irFnrepRetype(): i32 {
       continue
     }
     const sorted = sortedI32(ms)
-    // A set's storage is fixed when it is minted: a Tag class whose members' set is not tagged
-    // takes the set its siblings share, tagged at its mint (`fnSetDecidedTag`).
-    const s0 = if kind == "closure" { -1 } else { fnTagSetOfMembers(sorted) }
-    // A set a type outside this class and its containers carries keeps that storage there, and
-    // no conversion makes a closure-held value of it an id: such a class keeps today's storage.
+    const s = if kind == "closure" { -1 } else { fnTagSetOfMembers(sorted) }
+    // Marking a set tagged moves every type carrying it; a set legacy already holds untagged
+    // somewhere outside this class and its containers is not ours to mark.
     if (
-      s0 >= 0
-      && !fnTagSetIsTagged(s0)
-      && fnTagSetTy(s0) >= 0
+      s >= 0
+      && !fnTagSetIsTagged(s)
+      && fnTagSetTy(s) >= 0
       && (recN.length == 0
         || keyedContainer(recN)
-        || setHeldApart(s0, r, recN, setKeyOf[r] ?? "", boxKeys, setKeyOf, tyPlaces))
+        || setHeldApart(s, r, recN, setKeyOf[r] ?? "", boxKeys, setKeyOf, tyPlaces))
     ) {
       decHeldSharedSet = decHeldSharedSet + 1
       decWhy[r] = "held-shared-set"
       continue
     }
-    // A list's row is minted from its element type: a list of lists whose element type is still
-    // open names no row its decided storage could take, so the class is held.
-    if s0 >= 0 && !fnTagSetIsTagged(s0) && openContainer(recN) {
-      decHeldOpenList = decHeldOpenList + 1
-      decWhy[r] = "held-open-list"
-      continue
-    }
-    const s = if s0 >= 0 && !fnTagSetIsTagged(s0) { fnSetDecidedTag(sorted, setKeyOf[r] ?? "") } else { s0 }
     // A value of a result unit is called at its own signature unless the class it is called
     // through dispatches by tag: judged against the classes decided so far, and again once the
     // undos below are known.
@@ -4200,7 +4187,7 @@ export function irFnrepRetype(): i32 {
       retypeNodeAt(
         n,
         fx,
-        if s >= 0 { elabFnSetTyMintSet(t0, s) } else { untaggedCopy(t0) },
+        if s >= 0 { elabFnSetTyMint(t0, sorted) } else { untaggedCopy(t0) },
         s,
       )
     }
@@ -4213,12 +4200,12 @@ export function irFnrepRetype(): i32 {
       const fx = recN[r2 + 1]
       const t0 = nodeTyIn(n, fx)
       recOlds.push(t0)
-      const t1 = containerWithSlot(t0, recNm[r2 / 2], s)
+      const t1 = containerWithSlot(t0, recNm[r2 / 2], s, sorted)
       if t1 != t0 {
         retypeNodeAt(n, fx, t1, s)
         retypedRecs[n] = true
       }
-      recOlds.push(stampMove(n, fx, recNm[r2 / 2], s))
+      recOlds.push(stampMove(n, fx, recNm[r2 / 2], s, sorted))
       r2 = r2 + 2
     }
     // A keyed unit's parameter is typed by its key's signature, which no node re-type reaches: the
@@ -4233,7 +4220,7 @@ export function irFnrepRetype(): i32 {
         fnrepParamSet(
           u,
           (placeParSlot[q] ?? -1) - envSlotShift(fnStmts[u]),
-          if s >= 0 { elabFnSetTyMintSet(qt, s) } else { untaggedCopy(qt) },
+          if s >= 0 { elabFnSetTyMint(qt, sorted) } else { untaggedCopy(qt) },
           if s >= 0 { 1 } else { 0 },
         )
       }
@@ -4244,7 +4231,7 @@ export function irFnrepRetype(): i32 {
       if qt >= 0 && qt < T.tys.length && tyAt(qt) is TyFunc {
         fnrepResultSet(
           resU[ru],
-          if s >= 0 { elabFnSetTyMintSet(qt, s) } else { untaggedCopy(qt) },
+          if s >= 0 { elabFnSetTyMint(qt, sorted) } else { untaggedCopy(qt) },
           if s >= 0 { 1 } else { 0 },
         )
       }
@@ -4266,6 +4253,8 @@ export function irFnrepRetype(): i32 {
         )
       }
     }
+    // The set's legacy tag fact, R4's to remove with `fnTagged`; `prior` undoes it if held.
+    const prior = markSwap(s, [if s >= 0 { 1 } else { 0 }])
     // A minted record is laid out at a struct row, and rows are final before this decision: a
     // class whose minted record no row stores keeps today's storage, a counted fallback.
     const rowless = !recordsHaveRows(recN, recNm)
@@ -4277,7 +4266,7 @@ export function irFnrepRetype(): i32 {
     if rowless || !readers {
       for u0 in resU { fnrepResultSet(u0, -1, -1) }
       keyedTablesClear(parQ)
-      undoRetype(nodes, olds, recN, recOlds, leaves)
+      undoRetype(nodes, olds, recN, recOlds, s, leaves, prior)
       undone = undone + 1
       if rowless {
         decHeldRecordRow = decHeldRecordRow + 1
@@ -4300,8 +4289,8 @@ export function irFnrepRetype(): i32 {
     rtRecN.push(recN)
     rtRecOlds.push(recOlds)
     rtS.push(s)
-    rtDecided.push(s != s0)
     rtLeaves.push(leaves)
+    rtPrior.push(prior)
     rtCalls.push(calls)
     rtArms.push(callArms)
     rtResU.push(resU)
@@ -4317,8 +4306,8 @@ export function irFnrepRetype(): i32 {
       markBoxes(placesOf[r6] ?? [], kidHome, allOf, heldBox)
     }
   }
-  // A class held with the same members keeps their set at today's storage, so a class that took a
-  // decided set beside it is undone too, as is every class it re-typed at that set's siblings.
+  // A class not re-typed keeps its members' set at today's storage: a set the decision newly
+  // tagged is untagged again, with every class it re-typed at that set.
   const heldSets: {[string]: boolean} = Map()
   for ek in earlyHeldKeys { heldSets[ek] = true }
   for r8, i8 in decRoot {
@@ -4326,6 +4315,16 @@ export function irFnrepRetype(): i32 {
     if w8 != "retyped" && w8 != "served-field" && decKind[i8] != "closure" {
       heldSets[membersKey(decMembers[i8])] = true
     }
+  }
+  // Whether each set a class re-typed is tagged ahead of the decision: its first re-type's prior.
+  const tagBefore: {[i32]: boolean} = Map()
+  let kb = 0
+  while kb < rtRoot.length {
+    const sb = rtS[kb]
+    if sb >= 0 && !tagBefore.has(sb) {
+      tagBefore[sb] = rtPrior[kb].length > 0 && rtPrior[kb][0] == 1
+    }
+    kb = kb + 1
   }
   const undo: boolean[] = []
   const byResult: boolean[] = []
@@ -4352,10 +4351,11 @@ export function irFnrepRetype(): i32 {
     let k = 0
     while k < rtRoot.length {
       const mk = membersKey(decMembers[decRoot[rtRoot[k]] ?? 0])
+      const newSet = rtS[k] >= 0 && !(tagBefore[rtS[k]] ?? true)
       if (
         !undo[k]
         && (inBox(rtPs[k], kidHome, allOf, heldBox)
-          || rtDecided[k] && (heldSets[mk] ?? false))
+          || newSet && (heldSets[mk] ?? false))
       ) {
         undo[k] = true
         markBoxes(rtPs[k], kidHome, allOf, heldBox)
@@ -4390,7 +4390,9 @@ export function irFnrepRetype(): i32 {
         rtOlds[k2],
         rtRecN[k2],
         rtRecOlds[k2],
+        rtS[k2],
         rtLeaves[k2],
+        rtPrior[k2],
       )
       decRetyped = decRetyped - 1
       if rtRecN[k2].length > 0 { decRetypedContainer = decRetypedContainer - 1 }
@@ -4458,15 +4460,6 @@ export function irFnrepRetype(): i32 {
   readsByDecl = Map()
   readsBuilt = false
   lostGuard()
-  // A set's storage is fixed before any rep reads it (`fnSetDecidedTag`): a later move is an ICE.
-  if fnTagLateMove >= 0 {
-    emitFailAt(
-      "internal compiler error: set "
-        + i32ToStr(fnTagLateMove)
-        + "'s storage moved after the rep layer read it",
-      -1,
-    )
-  }
   return decRetyped
 }
 
@@ -4659,16 +4652,27 @@ function setHeldApart(
   return false
 }
 
+// `fnTagMarkSwap`, and where it moves set `s`'s tag the rep answers of the types carrying `s`
+// are forgotten, since their storage moves with it.
+function markSwap(s: i32, st: i32[]): i32[] {
+  const was = fnTagMarkSwap(s, st)
+  if s >= 0 && was.length > 0 && was[0] != st[0] { repForgetSet(s) }
+  return was
+}
+
 // Restores the types a class's re-type gave its nodes `nodes` and containers `recN` (node, frame
-// pairs) from `olds`/`recOlds` (type, stamp pairs), and clears the decided leaves `leaves` (unit,
-// source pairs). A set's storage is fixed when it is minted, so no undo touches it.
+// pairs) from `olds`/`recOlds` (type, stamp pairs), set `s`'s tag fact from `prior`, and clears
+// the decided leaves `leaves` (unit, source pairs).
 function undoRetype(
   nodes: i32[],
   olds: i32[],
   recN: i32[],
   recOlds: i32[],
+  s: i32,
   leaves: i32[],
+  prior: i32[],
 ) {
+  markSwap(s, prior)
   let l3 = 0
   while l3 < leaves.length {
     fnrepLeafSet(leaves[l3], leaves[l3 + 1], -1)
@@ -5162,24 +5166,24 @@ function rowsLaidOut(t: i32): boolean {
 
 // Container type `t` with the function type at slot path `name` carrying set `s` (untagged when
 // `s` < 0), each container on the path minted once per pair; `t` itself when it has no such slot.
-function containerWithSlot(t: i32, name: string, s: i32): i32 {
+function containerWithSlot(t: i32, name: string, s: i32, ms: i32[]): i32 {
   if t < 0 || t >= T.tys.length { return t }
   const cut = name.indexOf(SLOT_SEP)
   const head = if cut < 0 { name } else { name.slice(0, cut) }
   const v0 = slotTyOf(t, head)
   if v0 < 0 { return t }
-  const v1 = if cut >= 0 { containerWithSlot(v0, name.slice(cut + SLOT_SEP.length, name.length), s) } else { slotLeafMint(v0, s) }
+  const v1 = if cut >= 0 { containerWithSlot(v0, name.slice(cut + SLOT_SEP.length, name.length), s, ms) } else { slotLeafMint(v0, s, ms) }
   return slotReplaced(t, head, v1)
 }
 
 // Function slot type `v0` carrying set `s` (untagged when `s` < 0), its `| null` kept.
-function slotLeafMint(v0: i32, s: i32): i32 {
+function slotLeafMint(v0: i32, s: i32, ms: i32[]): i32 {
   const o = tyAt(v0)
   if o is TyNullable && o.nJoin == 0 {
-    const inner = slotLeafMint(o.nInner, s)
+    const inner = slotLeafMint(o.nInner, s, ms)
     return if inner == o.nInner { v0 } else { mkNullableTy(inner) }
   }
-  return if s >= 0 { elabFnSetTyMintSet(v0, s) } else { untaggedCopy(v0) }
+  return if s >= 0 { elabFnSetTyMint(v0, ms) } else { untaggedCopy(v0) }
 }
 
 // Container type `t` with slot `name` (a record's field, or a list's `ELEM_SLOT`) at type `v1`:
@@ -5230,11 +5234,11 @@ let recordMintMemo: {[i64]: i32} = Map()
 // Moves slot `nm` of the type container node `n` is built at (its rep stamp, which a literal's
 // build reads ahead of its node type) as the re-type moved its node type; the stamp it replaced,
 // or -1 when it has none or keeps it. A keyed frame's node is typed past the column, as there.
-function stampMove(n: i32, fx: i32, nm: string, s: i32): i32 {
+function stampMove(n: i32, fx: i32, nm: string, s: i32, ms: i32[]): i32 {
   if keyedPos(fx) >= 0 || n < 0 || n >= nodeRepTyIx.length { return -1 }
   const st = nodeRepTyIx[n]
   if st < 0 { return -1 }
-  const s1 = containerWithSlot(st, nm, s)
+  const s1 = containerWithSlot(st, nm, s, ms)
   if s1 == st { return -1 }
   nodeRepTyIx[n] = s1
   return st
@@ -5545,20 +5549,6 @@ function retypeNodes(ps: i32[]): i32[] {
     }
   }
   return out
-}
-
-// Whether a container among `recN` (node, frame pairs) is a list whose element is a list with an
-// inference hole: no row is minted for that element (`rlArmRowMint`), so none for its storage.
-function openContainer(recN: i32[]): boolean {
-  let i = 0
-  while i < recN.length {
-    const t = nodeTyIn(recN[i], recN[i + 1])
-    const o = if t >= 0 { tyAt(t) } else { null }
-    const e = if o is TyArray { tyElemOf(o) } else { -1 }
-    if e >= 0 && tyAt(e) is TyArray && tyHasInferHole(e) { return true }
-    i = i + 2
-  }
-  return false
 }
 
 // Whether a list or record literal among the containers `recN` (node, frame pairs) sits a slot
