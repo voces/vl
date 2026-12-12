@@ -88,8 +88,8 @@ of its holes.
    ([records.md §T4.2](../../spec/records.md#t4-2); `compiler/check_demands.vl:dstPinAsk`). A
    binding that leaves a leaf open (a caller's own parameter) re-mints the term over the
    substituted leaves, rooted at that parameter, so the caller's pin answers it; the fit
-   (`joinArmFits`) reads a part its template node types at a parameter at its type in the arm at
-   the pin. In an `if`, a
+   (`joinArmFits`) walks a record literal part by part, reading a non-literal part its template
+   node types at a parameter at its type in the arm at the pin. In an `if`, a
    `match`, a `??`, a list literal's elements, a return set and a loop's `break` values, a number in
    a list or record literal arm takes its width where another arm's part at the same path, through
    a list element, a nullable or a record field, is one parameter
