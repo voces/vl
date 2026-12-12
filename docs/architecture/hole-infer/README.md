@@ -240,8 +240,9 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_relate_core.vl:dstPreBind`: at each call, ahead of its argument, binds a hole
     parameter at the first destination row that binds (`dstBindTy`; a union of several reps, a
     function type met at two or called otherwise, and a write into a nullable place only check),
-    so the argument is delivered there as at an annotated parameter; the call's shape reads the
-    argument at that type (`compiler/check_hole_pins.vl:holeArgOwnTy`).
+    so the argument is delivered there as at an annotated parameter, a lambda's too; the call's
+    shape reads the argument at that type (`compiler/check_hole_pins.vl:holeArgOwnTy`), and so
+    does a function-holding place's call slot (`compiler/emit_elab.vl:eplArgTy`).
   - `compiler/check_relate_core.vl:dstRowsHold`: a function value instanced at a closed function
     type holds each destination row at its binding.
   - `compiler/check_pins.vl:expInferParam`: an exported function no call instances, by the
@@ -350,7 +351,9 @@ still answer part of a hole's type.
   decided by `litTreePeerWidth` as the concrete operator decides it) meets a hole that derives, through
   a member call's result minted with no argument arrow too
   (`compiler/check_member_call.vl:checkMemberCallNode`; the receiver's pin answers it), from
-  a parameter of the body being checked, or of the lambda whose body holds the literal
+  a parameter of the body being checked (a nested declaration's own included, though its encloser
+  owns its constraints, `compiler/check_tp_join.vl:gradualParamOfOpenBody`), or of the lambda whose
+  body holds the literal, that body known while it is checked
   (`compiler/check_program.vl:litHoleKeyed`): an operator
   operand, a match pattern and a delivery that reaches the writer, which a deferred delivery at a
   hole destination hands it too (a hole callee's argument, and a literal a forwarder hands on through
