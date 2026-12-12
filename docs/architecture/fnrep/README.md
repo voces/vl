@@ -225,7 +225,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (1), a closure (0), or undecided (-1), keyed as `fnrepDecidedTyAt` is, over the parameter and
     decided-node tables' tag flags. It is -1 where the decision wrote no entry (a held or served
     class, a node outside every class, a typed parameter of an unkeyed unit, a node with no type of
-    its own), and for a decided nullable place, whose readers read its decided type; there the reader takes the node's type's set (the check's storage, the legacy
+    its own), and for a decided nullable place, whose readers read its decided type (a flag of 1
+    would read its `i32 | null` box as a bare id); there the reader takes the node's type's set (the check's storage, the legacy
     co-producer). Read by `compiler/emit_classify.vl:exprTypedTagId`
     (and through it `blockTailIsClosure` and `ifExprRefKind`), `identIsBoundClosureGo`'s
     initializer rung and `fnHandsBackTaggedParam`, which reads the parameter table by position.
