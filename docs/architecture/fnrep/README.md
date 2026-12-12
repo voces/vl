@@ -57,15 +57,23 @@ lowered:
    the elaboration makes for a hole lambda capturing nothing (a key binding only its own parameter
    holes) that no unit serves (`compiler/inst_sig_demand.vl:instSigDemands`), and a creation
    capturing nothing is its declaration's unit at any signature
-   (`compiler/ir_fnrep.vl:creationUnitAt`).
+   (`compiler/ir_fnrep.vl:creationUnitAt`); "capturing nothing" is read from the creation record,
+   not the declaration's environment, so a Closure entry also gates on the target unit's
+   environment (`keyUnitOf`); the Tag arms move onto that fact with the capturing member's entry
+   per key.
    A Tag arm passes its dispatching call's arguments: a copy of the call that takes arguments of
    its own re-makes its arms at them (`compiler/check_elab_cap.vl:fnTagCallCopy`).
    Whether a member fits a call is one predicate (`compiler/ir_fnrep.vl:memberFitsAt`): the
    member's type as a value (its instance's own signature, else its declaration's type in its
    unit's frame) assignable to the call's type (its keyed signature, else its callee's type, where
-   either names the call's `$fnsig`; else its own signature). A Tag arm of a member with one unit that does not
-   fit is a trap stub, an `unreachable` arm, not an instance (`armUnitAt`); a Closure class stores
-   a conversion entry only where the member fits (`irFnrepConvNote`). The checker checks every
+   either names the call's `$fnsig`; else, for a closed member, its own signature, position by
+   position, even where it names another `$fnsig`). A Closure entry's key type is a different
+   reading (`sealedCallTy`): it must name its `$fnsig`, and it never stubs an arm. A Tag arm of a member with one unit that does not
+   fit is a trap stub, an `unreachable` arm, not an instance (`armUnitAt`). A Closure class's entry
+   at a call's key is the member's unit at that key: its own unit, a conversion of it where it
+   fits, else the declaration's unit keyed there for a member with no environment (`keyUnitOf`,
+   `memberUnitAtTy`); a call whose callee type is open is keyed at its own sealed signature
+   (`sealedCallTy`). The checker checks every
    value reaching a callee against the callee's type, so a pair that does not fit was never
    validated and no value of the member reaches the call; the class holds the member only because
    unification joins places, not values.
@@ -238,10 +246,20 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     parameter joins it once a call through a field of an `is`-narrowed width parameter has a
     dispatch over the field's decided storage, which `compiler/ir_build.vl:nonBuiltinMethodRhs`
     lacks), or that its instances call at two signatures (`arrowComposedTwoSigs`), whatever its
-    member count. A member the composition cannot key at a call through the set
+    member count. Both tests read the set's co-decision class
+    (`compiler/check_arrow_facts.vl:arrowComposedCoNote`, pooled by `arrowComposedPool`): sets
+    joined by a move the composition sees between places of two sets share one storage, so their
+    signatures and callers count together. One rule forms the class: a value read from a place
+    and moved into a place of another set (a binding, a container slot, a list literal's element
+    slot), the set the place's type names under the binding or else the set it holds, joins the two
+    sets (`compiler/arrow_compose.vl:acCoMove`); a join of values (`if`, `match`, `??`) moves each
+    value it passes on. A named function or lambda written is a member, not storage, so it joins
+    nothing. On the composed facts a class is planned whole, so a member whose leaf no node of the
+    set carries takes it from another set of its class (`ftTryWith`). A member the composition
+    cannot key at a call through the set
     (`compiler/check_member_binding.vl:memberBindingAt`: the member's binding at the call's
-    argument types, solved, closed as a key, at the member's arity) marks the set open. No delivery of the set may owe a misfit
-    refusal (a gap below). Any other set is left to the decision after the elaboration (see Status and gaps).
+    argument types, solved, closed as a key, at the member's arity) marks the set open.
+    No delivery of a set of the class may owe a misfit refusal (a gap below). Any other set is left to the decision after the elaboration (see Status and gaps).
 
   - `compiler/check_member_binding.vl:memberArmRowNote`: every arm the check builds, composed or
     late, records its call row at the binding the composition keys the member at
@@ -352,16 +370,22 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A call row the composition cannot key (a hole parameter the row leaves unbound, an argument
   that does not close: `compiler/arrow_compose.vl:acEnqueue`) composes no instance and marks no set
   open, so a set handed there is decided on the facts of the instances it did compose; the
-  verifier holds the elaboration's call only where a mint route records it. Removed by FNREP
-  R4-4, when the instance key carries no storage.
+  verifier holds the elaboration's call only where a mint route records it. A set of a co-decision
+  class with no composed fact of its own is planned on the facts of the set that owns the class.
+  Removed by FNREP R4-4, when the instance key carries no storage.
+- The check's first try of a set on its own reading (`ftTry` before `ftTryComposed`) and the
+  decision after the elaboration decide a co-decision class's sets one at a time; removed by
+  FNREP R3-5, which deletes the late decision.
+- The composed join has no result place, so a value returned into a wider result set joins no
+  co-decision class; removed by FNREP R3-4's returned-value follow.
 - A one-member set called at two signatures is decided at the check. The maker record
   (`compiler/emit_elab.vl:elabMakerLamRecord`, one of the legacy Bundle deciders of
   [§2.3 of the design](../../internals/fnrep-design-2026-11-30.md)) stands down for a set the check
   tagged, whose value is one id, and decides a class the check left untagged; the other Bundle
   deciders do not read the decision. A capture-free hole lambda has an instance at each of its
-  signature keys (`compiler/inst_sig_demand.vl`), but a held class's entries convert only its
-  creation's own unit, so the record stays the producer for a held class (`held-shared-set`) and
-  for a capturing member; removed by FNREP R2 with the member's unit as a key's entry. Where a
+  signature keys (`compiler/inst_sig_demand.vl`), and a held class's entry at a key is its
+  member's unit there, but a capturing lambda's key is not demanded, so the record stays the
+  producer for a capturing member; removed by FNREP R2 with the capturing member's entry per key. Where a
   hand-back returns it (`lap(f) { ...; return f }`), the composition does not follow the returned
   parameter, so its facts lack the caller's calls (loud, at the verifier); removed by FNREP R3-4's
   returned-value follow. A tagged dispatch's result read at the type's storage is loud too; it
@@ -562,16 +586,14 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   collected after their bodies.
 - A key under an enclosing instance, and a capturing lambda's key, is not demanded, and a member
   with no unit at a call's signature holds the class (`held-inst`); removed by FNREP R2's
-  nested-key demand and the capturing member's entry per key. A held class's entry at a key is
-  a conversion of its creation's own unit only, so a hole lambda held in a record field or in two
-  makers' shared list type and called at two signatures is refused (`convRefuse`) though its unit
-  at the other key exists: a closure class kept at today's storage whose creation's unit does not
-  take a call's signature, with no entry there, is refused at that call rather than called at the
-  creation's own entry. A maker's lambda is exempt only at a closed callee type, where the check
+  nested-key demand and the capturing member's entry per key. A closure class kept at today's
+  storage with no entry at a call's key (a capturing member's, or a call keyed at an open
+  signature) is refused at that call (`convRefuse`) rather than called at the creation's
+  own entry. A maker's lambda is exempt only at a closed callee type, where the check
   adapts it, and a declared function read into a list only where the list stores it at its
   element type (a lambda value is stored as its creation made it). A keyed field class reads its
   set's members at the key's reps whatever its storage (`served-field`, `carriesSet`). Removed by
-  FNREP R2, when the entry at a key is the member's unit there.
+  FNREP R2 with the capturing member's entry per key; the open-signature call has no step yet.
 - Legacy: mono's earlier lambda-instance producers (`compiler/emit_mono.vl`: the maker pin through
   `monoBundlePinArg`, the `elabLamProducerList` loop, `monoPinLamFromFlow`,
   `monoPinLamAtDelivery`) instance some of the same keys before the demand; removed by FNREP R2
