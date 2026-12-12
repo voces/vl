@@ -479,9 +479,6 @@ still answer part of a hole's type.
 - The term is minted for a fresh record literal at a join's top only: `[{ f: t }]` beside a held
   `{f: i64}[]` keeps the template join, refused at check where the concrete join adopts; removed
   when the gate looks through list and record literal nesting.
-- A fresh literal arm of a term that adopts the held record is built at its own type and converted
-  at emit, which has no conversion into a literal-union field or between lambda reps; removed
-  when the fresh literal is built at the term's answer.
 - Only a union whose every member is an inference hole reads as one view
   (`compiler/check_tp_join.vl:tyIsHoleUnion`). A union holding a hole beside a concrete member reads
   as its concrete part in the template, and one beside a declared type parameter as its first
