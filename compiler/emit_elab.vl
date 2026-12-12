@@ -521,7 +521,6 @@ import {
   mintMultiSigNote,
   mintMultiSigReset,
   mintMultiSigTake,
-  mintNestedPerEnclNote,
   mintParamFwdInsOf,
   mintParamFwdNote,
   mintParamHeldNote,
@@ -2995,6 +2994,38 @@ function elabCallBindSets(from: i32, k: i32, ix: i32) {
 // By `instance|call`, the set each instance's call through a parameter goes through, as
 // `elabMintFactAt` notes it (nested-per-encloser-2026-11.md, slice 1).
 let elabCallInstSets: {[string]: i32} = Map()
+// By call, the instance spellings a set fact for it was noted at; by `spelling|call`, the set that
+// fact goes through and whether its members return different types there. A later note at one
+// spelling replaces the earlier.
+let elabCallFactScopes: {[i32]: i32[]} = Map()
+let elabCallFactSet: {[string]: i32} = Map()
+let elabCallFactSplit: {[string]: boolean} = Map()
+
+// The one set every noted fact for call `call` goes through, or -1 (none noted, or two).
+export function elabCallSoleSet(call: i32): i32 {
+  let s = -1
+  for sc in elabCallFactScopes[call] ?? [] {
+    const f = elabCallFactSet[i32ToStr(sc) + "|" + i32ToStr(call)] ?? -1
+    if s >= 0 && f != s { return -1 }
+    s = f
+  }
+  return s
+}
+
+// A set a noted fact for call `call` goes through where its members return different types at
+// the call's argument types, or -1.
+export function elabCallSplitSet(call: i32): i32 {
+  for sc in elabCallFactScopes[call] ?? [] {
+    const key = i32ToStr(sc) + "|" + i32ToStr(call)
+    if elabCallFactSplit[key] ?? false { return elabCallFactSet[key] ?? -1 }
+  }
+  return -1
+}
+
+// Whether nested declaration `d` is instanced per instance of its encloser.
+export function elabPerEnclHas(d: i32): boolean {
+  return elabPerEnclDecls[d] ?? false
+}
 
 // The set call `ix` goes through at the instance being walked, as the mint facts noted it; -1 for
 // none.
@@ -5617,7 +5648,6 @@ let elabRowFwdKnown: {[string]: boolean} = Map()
 
 function elabMintFactsPass(): i32 {
   mintReset()
-  for pe in elabPerEnclDecls.keys() { mintNestedPerEnclNote(pe) }
   elabHandBackMemo = Map()
   elabMintValueFns = elabFnSetMembersUntagged()
   elabMintCalls = Map()
@@ -5629,6 +5659,9 @@ function elabMintFactsPass(): i32 {
   elabLamSigInst = Map()
   elabMintSets = Map()
   elabCallInstSets = Map()
+  elabCallFactScopes = Map()
+  elabCallFactSet = Map()
+  elabCallFactSplit = Map()
   let n = 0
   let k = 0
   while k < ekDecl.length {
@@ -11982,6 +12015,20 @@ function elabMintNoteAt(
   const at = elabMintCalls[ix] ?? []
   at.push(k)
   elabMintCalls[ix] = at
+  if sc >= 0 {
+    const key = i32ToStr(sc) + "|" + i32ToStr(ix)
+    if !elabCallFactSet.has(key) {
+      const scs = elabCallFactScopes[ix] ?? []
+      scs.push(sc)
+      elabCallFactScopes[ix] = scs
+    }
+    elabCallFactSet[key] = set
+    let split = false
+    for r in rets.tys {
+      if r != rets.tys[0] { split = true }
+    }
+    elabCallFactSplit[key] = split
+  }
   return 0
 }
 
