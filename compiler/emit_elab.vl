@@ -21564,11 +21564,14 @@ export function elabKeySig(k: i32): i32 {
   return mkFuncTy(ps, r)
 }
 
-// Whether instance `k` of `d`, typed `f`, takes parameter types `pTys`, reading a hole parameter's
-// type from the binding `k` holds for its hole name.
-function elabKeyBindsParams(k: i32, d: i32, f: TyFunc, pTys: i32[]): boolean {
+// Whether instance `k` of `d`, typed `f`, takes parameter types `pTys`: 1 where it binds each to
+// that type, -1 where it binds some parameter to another closed type than the closed one there, 0
+// where neither is known. A hole parameter's type is read from the binding `k` holds for its name.
+function elabKeyParamsAgree(k: i32, d: i32, f: TyFunc, pTys: i32[]): i32 {
+  if f.fnParamTypes.length != pTys.length { return 0 }
   const fd = nodeAt(d)
   const nm = if fd is FuncDecl { fd.fnName } else { "" }
+  let all = true
   let i = 0
   while i < pTys.length {
     let st = substTyDeep(f.fnParamTypes[i], ekNames[k], ekTys[k])
@@ -21576,10 +21579,20 @@ function elabKeyBindsParams(k: i32, d: i32, f: TyFunc, pTys: i32[]): boolean {
       const at = strListIndexOf(ekNames[k], paramHoleName(nm, d, i))
       st = if at >= 0 && at < ekTys[k].length { ekTys[k][at] } else { -1 }
     }
-    if st < 0 || !tySameSealed(widenLitTy(st), pTys[i]) { return false }
+    const p = pTys[i]
+    if st < 0 || p < 0 || !tySameSealed(widenLitTy(st), p) {
+      all = false
+      const closed = st >= 0
+        && p >= 0
+        && !tyHasTyVar(st)
+        && !tyHasHole(st)
+        && !tyHasTyVar(p)
+        && !tyHasHole(p)
+      if closed { return -1 }
+    }
     i = i + 1
   }
-  return true
+  return if all { 1 } else { 0 }
 }
 
 // The key the elaboration noted for function value `x` of `decl` under the instance being walked;
@@ -21601,7 +21614,7 @@ export function elabValueKeyAt(x: i32, decl: i32, pTys: i32[]): i32 {
       if (
         f is TyFunc
         && f.fnParamTypes.length == pTys.length
-        && elabKeyBindsParams(k, d, f, pTys)
+        && elabKeyParamsAgree(k, d, f, pTys) == 1
       ) {
         return k
       }
@@ -21610,43 +21623,13 @@ export function elabValueKeyAt(x: i32, decl: i32, pTys: i32[]): i32 {
   }
   if (first >= 0 && f is TyFunc && f.fnParamTypes.length == pTys.length) {
     for k in elabKidsAt(d, top) {
-      if elabKeyBindsParams(k, d, f, pTys) { return k }
+      if elabKeyParamsAgree(k, d, f, pTys) == 1 { return k }
     }
   }
   // A noted or sole key stands for this read only where it does not bind another parameter type
   // than the read's: a value spread into two lists at two types is two instances (D19342).
   const k1 = if first >= 0 || cwFnValueDeclOf(x) != d { first } else { elabSoleHoleKeys.get(d) ?? -1 }
-  return if k1 >= 0 && f is TyFunc && elabKeyOtherParams(k1, d, f, pTys) { -1 } else { k1 }
-}
-
-// Whether instance `k` of `d`, typed `f`, binds some parameter to a closed type other than the
-// closed one `pTys` holds there.
-function elabKeyOtherParams(k: i32, d: i32, f: TyFunc, pTys: i32[]): boolean {
-  if f.fnParamTypes.length != pTys.length { return false }
-  const fd = nodeAt(d)
-  const nm = if fd is FuncDecl { fd.fnName } else { "" }
-  let i = 0
-  while i < pTys.length {
-    let st = substTyDeep(f.fnParamTypes[i], ekNames[k], ekTys[k])
-    if st >= 0 && tyHasHole(st) {
-      const at = strListIndexOf(ekNames[k], paramHoleName(nm, d, i))
-      st = if at >= 0 && at < ekTys[k].length { ekTys[k][at] } else { -1 }
-    }
-    const p = pTys[i]
-    if (
-      st >= 0
-      && p >= 0
-      && !tyHasTyVar(st)
-      && !tyHasHole(st)
-      && !tyHasTyVar(p)
-      && !tyHasHole(p)
-      && !tySameSealed(widenLitTy(st), p)
-    ) {
-      return true
-    }
-    i = i + 1
-  }
-  return false
+  return if k1 >= 0 && f is TyFunc && elabKeyParamsAgree(k1, d, f, pTys) < 0 { -1 } else { k1 }
 }
 
 // The instance of `decl` a function value at `x` delivered to a typed slot is: the one the
@@ -21699,7 +21682,7 @@ export function elabHoleKeyAtPins(decl: i32, pTys: i32[]): i32 {
   let r = -1
   let under = -1
   for k in elabHoleDeclKeys.get(d) ?? [] {
-    if elabKeyBindsParams(k, d, f, pTys) {
+    if elabKeyParamsAgree(k, d, f, pTys) == 1 {
       if r >= 0 && !elabKeysBindHolesAlike(r, k, d) { return -1 }
       if r < 0 { r = k }
       if under < 0 && top >= 0 && elabReaches(top, k) { under = k }
