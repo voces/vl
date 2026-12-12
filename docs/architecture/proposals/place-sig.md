@@ -183,7 +183,7 @@ producer, because a type-fitting set beside it for effects would be a second pro
    keeps that type ([narrowing.md §N4.1](../../spec/narrowing.md#n4-1)); either is pinned only as a
    callee, since T9.14 counts every write for the set a call runs. A read whose instances give
    different members takes no pin: it reads an instance's binding, which each instance types (the
-   key's `$fs` entry, the set of the argument's type, `compiler/fn_param_key.vl:elabFsEntries`), and
+   set of the argument's type the key's binding carries, `compiler/fn_param_key.vl:elabCallSetSolved`), and
    a field or element argument read at the caller is itself pinned; that entry stays a co-producer
    where the argument is a name, a call result or a literal, and goes when the binding reads the
    argument place's `setOf`. Each container

@@ -153,8 +153,8 @@ define an instance.
   declares (a parameter, a `let`, a loop variable, a closed nested function's parameter) is read in
   the units' scope at the binding its unit's check made at the key, a `let` by the checker's `let`
   typing, with the flow in force there; the key answers a binding's type but not which function it
-  holds. The declaration's own function-holding parameter is answered at the key, which carries the
-  function it holds (`$fs`) where the units' scope does not. The units are the instance's only
+  holds. The declaration's own function-holding parameter is answered at the key, whose binding
+  carries the set it holds where the units' scope does not. The units are the instance's only
   check of its body (`compiler/inst_frame_keys.vl:instFrameCheck`): its diagnostics, rows, pins and
   node records are theirs. No answered read covers a call but an allocation
   handed to a call: a place holding one is checked, and only the binding reads inside it are
@@ -1262,17 +1262,14 @@ instance's (legacy below); its open work list is
 - Legacy: a storage alias's element read is still recognised by its spelling
   (`compiler/check_assignable.vl:fvaCovRead`'s `recCovArgOf` arm). Removed when a storage alias is
   typed at `$E` as the parameter is.
-- Legacy: a parameter a root call hands a tagged function set keys at the closed arrow the call's
-  bind row solves, and the set legacy storage is decided from is a `$fs.<i>` entry beside it
-  ([`fn-param-key`](../proposals/fn-param-key.md), `compiler/fn_param_key.vl:elabFsEntries`); removed
-  by FNREP R4. An untagged set and a call inside an instance still key at the argument's own open
-  type.
+- Legacy: an untagged set and a call inside an instance key at the argument's own open type
+  ([`fn-param-key`](../proposals/fn-param-key.md)).
 - Legacy: a `let` whose instance's tag decision types it at a function set where its template has
   a variable it shares with its seed, there or under it through a nullable's inner type, an
   element, a map value or a field, four levels at most (an un-annotated copy of a parameter, a
   literal over one, or an annotation another value overrides), carries its instance type as a
   storage entry of the instance key, outside the key's identity (`compiler/emit_elab.vl:elabLetSets`,
-  written where `elabOneAt` banks the instance's types); removed by FNREP R4 with `$fs`. A binding
+  written where `elabOneAt` banks the instance's types); removed by FNREP R4. A binding
   typed structurally (a hole function's own type), or whose variable sits above the set (`let r =
   a` with `a` holding a record of a set), has no variable at the set and takes no entry; a union is
   not walked. The slot facts (`compiler/emit_elab.vl:elabSlotTys`, read by `elabSlotTyAt`, an
