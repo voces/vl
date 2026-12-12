@@ -346,6 +346,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Gap: `compiler/check_fn_tag.vl:ftLitRooted` reads the elaboration's re-typing of a literal from
   its syntax (a literal, or a field, element or choice tail of one), since the check's first pass
   has no key for a hole argument; removed when that pass reads a handed-back key fact.
+- Gap: the check's slot dispatch has two copies, a list literal's element join
+  (`compiler/check_fn_tag.vl:ftLitJoin`) and a slot write's (`ftScan`); one dispatch would take
+  their two differences as parameters: the literal's admits an `S | null` slot, and joins a record
+  slot's write only for a splitting set.
 - Gap: a spread is a move into its literal (place-sig's Orientation), but the check holds no set
   under one, and mono's slot delivery (`compiler/emit_mono.vl:monoStoredSlotFnTy`) does not follow
   a value through a spread.
