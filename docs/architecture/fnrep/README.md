@@ -338,8 +338,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 ## How it is checked
 
 - `compiler/fnrep_early.vl:fnrepDecideEarly` and `fnrepEarlyCensus` (under `$VL_FNREP_SHADOW`,
-  rows under `$VL_IR_SHADOW`): FNREP R4-6's early decision in shadow. At the end of the
-  elaboration it decides each instance's function-typed parameter classes from the composition's
+  rows under `$VL_IR_SHADOW`): FNREP R4-6's early decision in shadow. Beside the IR's decision
+  (`compiler/ir_build.vl:irFnrepDecideOnce`), from the elaboration's instance table and nothing the
+  IR built, it decides each instance's function-typed parameter classes from the composition's
   parameter places (`compiler/arrow_compose.vl:arrowComposedParamPlaces`), keyed by the instance
   key without set entries. It uses the IR decision's own rule (`compiler/fnrep_state.vl:fnrepRepOf`)
   and reads capture from the declaration's body (`check_capture_widen.vl:crBodyReads`). After the
