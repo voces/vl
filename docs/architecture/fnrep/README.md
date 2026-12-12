@@ -321,6 +321,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   routes record through a set the check decided from the composed facts meets a composed fact at
   its instance key, call and set, with the same member results, or the build fails as an internal
   error.
+- `compiler/ir_fnrep.vl:convRefuse`: a call of a closure class at a signature its storage does not
+  hold, list storage included (a declared member at its place's element type), with no conversion
+  entry there, fails the build at the call.
 - `compiler/check_fn_tag.vl:fnTagComposeSecondDecider`: a set the check's composed retry refused
   because a call's arguments are not plain at the late decision's reading too (`ftPlainArgsIn`,
   read through the one `once` rule `ftArgsOnce`) may not be tagged by the decision after the
@@ -376,19 +379,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/emit_elab.vl:elabMintHandedIn`), so a read reaching the literal through an `if` or a
   `const` element alias falls to the partial mark, until R3-3b. The
   elaboration's other `mintParamFwdNote` writers (a whole hand, `elabAliasSetFwd`, `elabMintSetFwd`,
-  `elabMintElemFwd`) co-produce the same table and are removed by FNREP R3-6. A set the decision
-  still leaves a closure, whose place class delivers it at two signatures, refuses in
-  `compiler/inst_set_sigs.vl:instClosureSetSigsCheck` where a list literal fills it with a closure
-  made elsewhere. After the elaboration, a lambda made in an instance body stands as its id where its own one-member set
+  `elabMintElemFwd`) co-produce the same table and are removed by FNREP R3-6. After the elaboration, a lambda made in an instance body stands as its id where its own one-member set
   is decided with a wider join of the plan in hand and no node of its body is typed with an
   encloser's type parameter (`compiler/check_fn_tag.vl:ftInstLamIdOk`, read by every lambda leaf), so each instance
-  builds the join's ids at its calls' arms; the guard reads the literal's set from the template's
-  type, not the elaboration's. Removed by
-  FNREP R3-3b, once a returned list's set is followed to its callers' calls (R3-4).
-- Legacy: the place class has no return edge, so that check follows an instance's result up through
-  the expressions that carry it to the parameter it is handed to
-  (`compiler/inst_set_sigs.vl:instSetSigsAtArg`); removed by FNREP R3-3b, when the late decision
-  reads place-sig's check-time classes, whose call moves a result into the call's value.
+  builds the join's ids at its calls' arms. Removed by FNREP R3-3b, once a returned list's set is
+  followed to its callers' calls (R3-4).
 - Legacy: the decision after the elaboration retries each set an instance's mint fact names
   (`viaMint` in `compiler/check_fn_tag.vl:fnTagDecide`); removed once storage leaves the type
   (FNREP R4-4, R4-5): a hole function's set the check tagged puts its set type into the
@@ -543,10 +538,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   held (`held-list-convert`); a nullable function slot keeps its `| null` when re-typed. Containers along a slot path are
   re-typed outward, each at the container type minted with the slot below it
   (`compiler/ir_fnrep.vl:containerWithSlot`).
-- A class whose set the decision mints, with a list whose element is a list type with an inference
-  hole, is held (`held-open-list`): the container re-type keeps the checked type's hole, and no row
-  is minted for a list type with a hole (`listBuildOfTy`), so the decided cell would name no row.
-  Removed when a slot's leaf is minted at its set's closed type.
+- A class whose set the decision mints, with a list whose element is an open list type (an
+  inference hole or a type variable), is held (`held-open-list`): the container re-type keeps the
+  checked type's openness, and no row is minted for an open list type (`listBuildOfTy`), so the
+  decided cell would name no row. Removed when a slot's leaf is minted at its set's closed type.
 - An annotation's rows are minted once, before the decision; a re-type of the annotation does not
   mint them again; removed by FNREP R2.
 - A class with a generic instance's parameter not of one function type (a record-typed or bundle
@@ -635,8 +630,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   built at the call's parameters at its `$fnsig` (`unitBuiltAt`: a lambda keyed under an enclosing
   instance called at `i32` and `boolean`), is refused at that call (`convRefuse`) rather than called at the creation's
   own entry. A maker's lambda is exempt only at a closed callee type, where the check
-  adapts it, and a declared function read into a list only where the list stores it at its
-  element type (a lambda value is stored as its creation made it). A keyed field class reads its
+  adapts it. A class kept at today's list storage is judged at its element's storage signature: a
+  declared function that owns its bindings, read into a list whose element type is closed, is
+  stored at that type, and a call at any other signature is refused (a lambda value is stored as
+  its creation made it; at an open element type the storage is not known and nothing is judged). A keyed field class reads its
   set's members at the key's reps whatever its storage (`served-field`, `carriesSet`). Removed by
   FNREP R2 with the capturing member's entry per key; the open-signature call has no step yet.
 - Legacy: mono's earlier lambda-instance producers (`compiler/emit_mono.vl`: the
