@@ -762,6 +762,7 @@ import {
   declFirstParamIsSelf,
   fnDeclIx,
   ikGeneric,
+  ikResultAlloc,
   ikResultAllocReset,
 } from "./check_write_scan"
 import { cexNeg, cexNotConst, cexOfLexeme, cexOk } from "./const_exact"
@@ -14208,6 +14209,30 @@ function instAllocSiteOf(t: i32, fr: i32[]): string {
 // a slot still open: a result holding it hands each caller that allocation, which the call binds.
 export function instTyHoldsOwnAlloc(t: i32, fn: i32): boolean {
   return fn >= 0 && t >= 0 && tyAllocWalk(t, fn)
+}
+
+// Whether call copy `c` is one every call of a frame with no instance per binding reads: its minting
+// call sits in a declaration that is no maker (`ikResultAlloc`) and whose result holds it or another
+// allocation of that frame, so the frame's callers share it (the inst page's gap).
+export function instCopySharedOut(c: i32): boolean {
+  const site = instCopySiteOf(c)
+  const fr = if site >= 0 { cwEnclosingFnOf(site) } else { -1 }
+  if fr < 0 || ikResultAlloc(fr) { return false }
+  const ft = nodeTyIxOf(fr)
+  const f = if ft >= 0 && ft < T.tys.length { tyAt(ft) } else { null }
+  if !(f is TyFunc) { return false }
+  const seen: {[i32]: boolean} = Map()
+  const todo: i32[] = [f.fnRet]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < T.tys.length && !(seen[x] ?? false) {
+      seen[x] = true
+      const at: i32[] = [-1]
+      if x == c || instAllocSiteOf(x, at) != "" && at[0] == fr { return true }
+      tyChildrenOf(x, todo)
+    }
+  }
+  return false
 }
 
 // Whether a call's bindings can still close adoption destination `want` in body `fn`: it holds a
