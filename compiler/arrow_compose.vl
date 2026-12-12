@@ -62,7 +62,9 @@ import {
   arrowComposedFacts,
   arrowComposedFnOf,
   arrowComposedInstNote,
-  arrowComposedMapSlotNote,
+  arrowComposedCoNote,
+  arrowComposedPool,
+  arrowComposedSigNote,
   arrowComposedKeyOf,
   arrowComposedMultiNote,
   arrowComposedOpenNote,
@@ -286,6 +288,8 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   }
   w = acRunWork(w)
   acCurQ = 0 - 1
+  // Sets one storage holds are decided as one: their signatures and callers count together.
+  arrowComposedPool()
   // A set sharing a member with a call through a lost binding may be what that call reaches.
   for s in arrowComposedSets() {
     for m in fnTagMembers(s) {
@@ -617,9 +621,16 @@ function acInstFacts(q: i32) {
         } else if rs.length > 0 && !rsOpen {
           arrowComposedFactNote(q, idCanon(x), st, rs)
           const kr = if f is FuncDecl { acCallerRooted(parenPeelIx(hn.callFn)) } else { 0 }
-          // A map's values are converted by no decision (the IR has no map-to-map conversion), so
-          // a set a map value slot holds is decided only at a second signature.
-          if kr == 2 || acUnderMapValue(parenPeelIx(hn.callFn)) { arrowComposedMapSlotNote(st) }
+          // A callee typed at another set under the binding holds this set's values in that
+          // set's place: the two share storage, so they are decided as one.
+          const sct = fnTagSetOfTy(nonNullTy(ct))
+          if sct >= 0 && sct != st { arrowComposedCoNote(st, sct) }
+          // A set handed as an argument is a value each member's instance is keyed by: decided
+          // with the set it is handed through.
+          for a1 in args {
+            const as1 = fnTagSetOfTy(nonNullTy(a1))
+            if as1 >= 0 && as1 != st { arrowComposedCoNote(st, as1) }
+          }
           if kr == 1 { arrowComposedPerCallerNote(st) }
           if f is FuncDecl {
             arrowComposedTakesNote(
@@ -634,6 +645,7 @@ function acInstFacts(q: i32) {
           if !acClosureTy(ct) {
             if (sigAt[pk] ?? sg) != sg { arrowComposedMultiNote(st) }
             if !sigAt.has(pk) { sigAt[pk] = sg }
+            arrowComposedSigNote(st, sg)
             if (acSetSig[pk] ?? sg) != sg { arrowComposedTwoSigsNote(st) }
             if !acSetSig.has(pk) { acSetSig[pk] = sg }
             // Through a caller-decided map value slot, one signature a closure serves; a second
@@ -1367,19 +1379,6 @@ function acUnderHole(r: i32, holes: i32[]): i32 {
     c = up
   }
   return 0
-}
-
-// Whether callee `x`'s place is a map value slot, or a slot of one, in the join in hand.
-function acUnderMapValue(x: i32): boolean {
-  const p = acPlaceOf(x)
-  let c = if p >= 0 { pcFind(acPc, p) } else { 0 - 1 }
-  const seen: i32[] = []
-  while c >= 0 && !i32ListHas(seen, c) {
-    seen.push(c)
-    if (acUpName[c] ?? "") == "m" { return true }
-    c = acUpR[c] ?? (0 - 1)
-  }
-  return false
 }
 
 // Whether root `r`, or a container it is a slot of, is lost.
