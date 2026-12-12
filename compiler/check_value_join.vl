@@ -168,13 +168,15 @@ function freshLitAt(
   const ps = paramParts(cps)
   if numLitOwnTy(ix) >= 0 { return freshNumAt(ix, t, cps, inField) }
   const agg = valueIsLitAgg(ix)
-  // A list literal holding a number literal, beside one parameter, meets its element: a number is
-  // built where the parameter's element holds it at each pin, else keeps its own type
-  // (`litDstPartAt`). Any other aggregate, inside an arm, is delivered at the parameter.
+  // A list literal holding a number, beside one parameter or a part of one, meets its element: a
+  // number is built where that element holds it at each pin, else keeps its own type
+  // (`litDstPartAt`). Any other aggregate keeps its own type, save one inside an arm beside the
+  // parameter itself, which is delivered at it.
   if ps.length == 1
     && agg
-    && (!(nodeAt(ix) is ArrayLit) || !numPartHasLit(ix)) {
-    return if inElem || inField { ps[0] } else { t }
+    && (!(nodeAt(ix) is ArrayLit) || !aggHoldsNumber(ix)) {
+    const bare = partPathRoot(ps[0]) == ps[0]
+    return if (inElem || inField) && bare { ps[0] } else { t }
   }
   if !agg || t < 0 || t >= T.tys.length { return t }
   const pcs = if ps.length == 1 { paramPartCps(ix, ps[0], cpsNullable(cps)) } else { cps }
@@ -182,6 +184,29 @@ function freshLitAt(
   const tt = tyAt(t)
   if tt is TyArray { return freshListAt(ix, t, tt, pcs, atDst) }
   return freshRecordAt(ix, t, pcs, atDst)
+}
+
+// Whether list or record literal `ix` holds a number at any depth: a number literal, or an element
+// or field typed a number.
+function aggHoldsNumber(ix: i32): boolean {
+  const n = nodeAt(ix)
+  const parts: i32[] = []
+  if n is ArrayLit {
+    for el in n.arrElems { parts.push(parenPeelIx(el)) }
+  } else if n is ObjLit {
+    for fx in n.objFields {
+      const f = nodeAt(fx)
+      if f is FieldInit { parts.push(parenPeelIx(f.fiValue)) }
+    }
+  }
+  for x in parts {
+    if x < 0 { continue }
+    if numLitOwnTy(x) >= 0 || numPartHasLit(x) { return true }
+    const xt = nodeTyIxOf(x)
+    if xt >= 0 && xt < T.tys.length && isNumericPrimTy(xt) { return true }
+    if valueIsLitAgg(x) && aggHoldsNumber(x) { return true }
+  }
+  return false
 }
 
 // The part of parameter `p` (nullable where `nul`) list literal `ix` meets, its element
