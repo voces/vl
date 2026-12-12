@@ -233,9 +233,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     signatures and callers count together. One rule forms the class: a value read from a place
     and moved into a place of another set (a binding, a container slot, a list literal's element
     slot), the set the place's type names under the binding or else the set it holds, joins the two
-    sets (`compiler/arrow_compose.vl:acHeldSeed`). A named function or lambda written is a member,
-    not storage, so it joins nothing. A class is planned whole, so a member whose leaf no node of
-    the set carries takes it from another set of its class (`ftTryWith`). A member the composition
+    sets (`compiler/arrow_compose.vl:acCoMove`); a join of values (`if`, `match`, `??`) moves each
+    value it passes on. A named function or lambda written is a member, not storage, so it joins
+    nothing. On the composed facts a class is planned whole, so a member whose leaf no node of the
+    set carries takes it from another set of its class (`ftTryWith`). A member the composition
     cannot key at a call through the set
     (`compiler/check_member_binding.vl:memberBindingAt`: the member's binding at the call's
     argument types, solved, closed as a key, at the member's arity) marks the set open.
@@ -330,7 +331,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   `elabMintElemFwd`) co-produce the same table and are removed by FNREP R3-6. A set the decision
   still leaves a closure, whose place class delivers it at two signatures, refuses in
   `compiler/inst_set_sigs.vl:instClosureSetSigsCheck` where a list literal fills it with a closure
-  made elsewhere. A lambda made in an instance body stands as its id where its own one-member set
+  made elsewhere. After the elaboration, a lambda made in an instance body stands as its id where its own one-member set
   is decided with a wider join of the plan in hand and no node of its body is typed with an
   encloser's type parameter (`compiler/check_fn_tag.vl:ftInstLamIdOk`, read by every lambda leaf), so each instance
   builds the join's ids at its calls' arms; the guard reads the literal's set from the template's
@@ -348,8 +349,14 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A call row the composition cannot key (a hole parameter the row leaves unbound, an argument
   that does not close: `compiler/arrow_compose.vl:acEnqueue`) composes no instance and marks no set
   open, so a set handed there is decided on the facts of the instances it did compose; the
-  verifier holds the elaboration's call only where a mint route records it. Removed by FNREP
-  R4-4, when the instance key carries no storage.
+  verifier holds the elaboration's call only where a mint route records it. A set of a co-decision
+  class with no composed fact of its own is planned on the facts of the set that owns the class.
+  Removed by FNREP R4-4, when the instance key carries no storage.
+- The check's first try of a set on its own reading (`ftTry` before `ftTryComposed`) and the
+  decision after the elaboration decide a co-decision class's sets one at a time; removed by
+  FNREP R3-5, which deletes the late decision.
+- The composed join has no result place, so a value returned into a wider result set joins no
+  co-decision class; removed by FNREP R3-4's returned-value follow.
 - A one-member set called at two signatures is decided at the check. The maker record
   (`compiler/emit_elab.vl:elabMakerLamRecord`, one of the legacy Bundle deciders of
   [§2.3 of the design](../../internals/fnrep-design-2026-11-30.md)) stands down for a set the check
