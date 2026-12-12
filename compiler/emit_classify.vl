@@ -1,9 +1,14 @@
 import { tagCallArms } from "./tag_set_at"
-import { fnrepIdAt, fnrepLeafIdAt, fnrepParamIdAt } from "./fnrep_decided"
+import {
+  fnrepDecidedTyAt,
+  fnrepIdAt,
+  fnrepLeafIdAt,
+  fnrepParamIdAt,
+} from "./fnrep_decided"
 import { reachFirstDeadAt } from "./emit_reach_first"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
 import { mapShapeAt, mapShapeOfMapAt } from "./emit_plan_map"
-import { fnrepResultTagged } from "./fnrep_state"
+import { fnrepDecidedSome, fnrepResultTagged } from "./fnrep_state"
 import { fnOwnLetKind } from "./fnrep_param_kind"
 import { callKeyedOwn, callOwnSigKey } from "./fnrep_call_key"
 import {
@@ -303,7 +308,6 @@ import {
   fieldRowNumKind,
   fieldRowSlotTable,
   fieldScalarKindOf,
-  olTagFieldTy,
   sFieldFlatRow,
   sFieldIsLitUnion,
   sFieldTgtStructIdx,
@@ -2502,7 +2506,8 @@ export function letRecBuiltTy(d: i32, frame: i32): i32 {
 export function letBindTy(letIx: i32, fnIx: i32): i32 {
   const d = nodeAt(letIx)
   if d is LetDecl {
-    // A storage alias holds its storage (D17816).
+    // A binding FNREP decided holds that storage; else a storage alias holds its storage (D17816).
+    if fnrepDecidedTyAt(letIx, fnIx) >= 0 { return scopeTyAt(letIx, fnIx) }
     const ast = elabAliasStorageTy(letIx)
     if ast >= 0 { return ast }
     // An annotation the instance leaves open holds the value written, as the check binds it (D17870).
@@ -4850,14 +4855,19 @@ export function structIndexOfObjCtx(objIx: i32, fnIx: i32) {
   return own
 }
 
+// The struct memo's version: the row count, and whether FNREP's decision has re-typed any node.
+function sioVer(): i32 {
+  return sNames.length * 2 + (if fnrepDecidedSome() { 1 } else { 0 })
+}
+
 function structIndexOfObjCtxMemo(objIx: i32, fnIx: i32) {
   if (
     sparseGet(sioMemoIx, objIx) != 0 - 2
     && sparseGet(sioMemoFn, objIx) == fnIx
   ) {
-    // A hit requires the row and union counts unchanged: an append can mint the row a
-    // remembered miss waits for.
-    const fresh = sparseGet(sioMemoVer, objIx) == sNames.length
+    // A hit requires the row and union counts unchanged, as an append can mint the row a
+    // remembered miss waits for, and no decision since, as FNREP re-types the literal's values.
+    const fresh = sparseGet(sioMemoVer, objIx) == sioVer()
       && sparseGet(sioMemoUn, objIx) == unNames.length
     if fresh { return sparseGet(sioMemoIx, objIx) }
   }
@@ -4868,7 +4878,7 @@ function structIndexOfObjCtxMemo(objIx: i32, fnIx: i32) {
   if r < 0 && (ot < 0 || tyHasTyVar(ot)) { return r }
   sparseSet(sioMemoIx, objIx, r)
   sparseSet(sioMemoFn, objIx, fnIx)
-  sparseSet(sioMemoVer, objIx, sNames.length)
+  sparseSet(sioMemoVer, objIx, sioVer())
   sparseSet(sioMemoUn, objIx, unNames.length)
   return r
 }
@@ -4893,7 +4903,7 @@ function structIndexOfObjCtxGo(objIx: i32, fnIx: i32) {
     }
     // A field holding tagged function ids keys by its value's recorded type, which a write's
     // widening restamps while the record type around it keeps the literal's own set (D15560).
-    const fr = objLitTaggedFieldRow(objIx)
+    const fr = objLitTaggedFieldRow(objIx, fnIx)
     if fr >= 0 { return fr }
     // A literal is built at the row of the record the checker stored it as: its own field types
     // would name a different row, or several (D2437).
@@ -4930,21 +4940,17 @@ function structIndexOfObjCtxGo(objIx: i32, fnIx: i32) {
 
 // The row of record literal `objIx` with each field holding tagged function ids typed by its
 // value's own recorded type; -1 when no such field's value type differs from the record's.
-function objLitTaggedFieldRow(objIx: i32): i32 {
-  const own = nodeTyAt(objIx, emitCurFnIx)
+function objLitTaggedFieldRow(objIx: i32, fnIx: i32): i32 {
+  const own = nodeTyAt(objIx, fnIx)
   const ot = if own >= 0 && own < T.tys.length { tyAt(own) } else { null }
   if !(ot is TyObj) { return -1 }
-  const hit = olTagFieldTy[objIx] ?? -2
-  if hit != -2 {
-    return if hit < 0 { -1 } else { repRowOfTyStruct(hit, sScanLim()) }
-  }
   const tys: i32[] = []
   let moved = false
   let i = 0
   while i < ot.objFieldNames.length {
     const ft = ot.objFieldTypes[i]
     const fv = objFieldVal(objIx, ot.objFieldNames[i])
-    const vt = if fv >= 0 { nodeTyAt(fv, emitCurFnIx) } else { -1 }
+    const vt = if fv >= 0 { nodeTyAt(fv, fnIx) } else { -1 }
     const tagged = vt >= 0 && (fnTagTyIsTagged(vt) || fnTagHoldsTy(vt))
     if tagged && vt != ft {
       tys.push(vt)
@@ -4954,9 +4960,7 @@ function objLitTaggedFieldRow(objIx: i32): i32 {
     }
     i = i + 1
   }
-  const nt = if moved { mkObjTy(ot.objFieldNames, tys) } else { -1 }
-  olTagFieldTy[objIx] = nt
-  return if nt < 0 { -1 } else { repRowOfTyStruct(nt, sScanLim()) }
+  return if moved { repRowOfTyStruct(mkObjTy(ot.objFieldNames, tys), sScanLim()) } else { -1 }
 }
 
 // The flat field row of an optional chain's leaf (`x?.y`, `o?.inner?.y`), or -1 when `exprIx`

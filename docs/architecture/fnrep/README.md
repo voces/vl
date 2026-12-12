@@ -52,14 +52,27 @@ lowered:
    signature (the closure struct is signature-free), Bundle the entry at the call's key, which the
    decision records per call: a Closure class called at several signatures stores one entry per
    key in `$closure_k` ([`member-at-signature`](../proposals/member-at-signature.md)).
+   Each member has a unit at each signature of its class: mono instances every call-signature key
+   the elaboration makes for a hole lambda capturing nothing (a key binding only its own parameter
+   holes) that no unit serves (`compiler/inst_sig_demand.vl:instSigDemands`), and a creation
+   capturing nothing is its declaration's unit at any signature
+   (`compiler/ir_fnrep.vl:creationUnitAt`); "capturing nothing" is read from the creation record,
+   not the declaration's environment, so a Closure entry also gates on the target unit's
+   environment (`keyUnitOf`); the Tag arms move onto that fact with the capturing member's entry
+   per key.
    A Tag arm passes its dispatching call's arguments: a copy of the call that takes arguments of
    its own re-makes its arms at them (`compiler/check_elab_cap.vl:fnTagCallCopy`).
    Whether a member fits a call is one predicate (`compiler/ir_fnrep.vl:memberFitsAt`): the
    member's type as a value (its instance's own signature, else its declaration's type in its
    unit's frame) assignable to the call's type (its keyed signature, else its callee's type, where
-   either names the call's `$fnsig`; else its own signature). A Tag arm of a member with one unit that does not
-   fit is a trap stub, an `unreachable` arm, not an instance (`armUnitAt`); a Closure class stores
-   a conversion entry only where the member fits (`irFnrepConvNote`). The checker checks every
+   either names the call's `$fnsig`; else, for a closed member, its own signature, position by
+   position, even where it names another `$fnsig`). A Closure entry's key type is a different
+   reading (`sealedCallTy`): it must name its `$fnsig`, and it never stubs an arm. A Tag arm of a member with one unit that does not
+   fit is a trap stub, an `unreachable` arm, not an instance (`armUnitAt`). A Closure class's entry
+   at a call's key is the member's unit at that key: its own unit, a conversion of it where it
+   fits, else the declaration's unit keyed there for a member with no environment (`keyUnitOf`,
+   `memberUnitAtTy`); a call whose callee type is open is keyed at its own sealed signature
+   (`sealedCallTy`). The checker checks every
    value reaching a callee against the callee's type, so a pair that does not fit was never
    validated and no value of the member reaches the call; the class holds the member only because
    unification joins places, not values.
@@ -361,8 +374,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/emit_elab.vl:elabMakerLamRecord`, one of the legacy Bundle deciders of
   [§2.3 of the design](../../internals/fnrep-design-2026-11-30.md)) stands down for a set the check
   tagged, whose value is one id, and decides a class the check left untagged; the other Bundle
-  deciders do not read the decision. Removed by FNREP R2 when the decision demands a member's
-  instance at each signature of its class, the record's only other source of them. Where a
+  deciders do not read the decision. A capture-free hole lambda has an instance at each of its
+  signature keys (`compiler/inst_sig_demand.vl`), and a held class's entry at a key is its
+  member's unit there, but a capturing lambda's key is not demanded, so the record stays the
+  producer for a capturing member; removed by FNREP R2 with the capturing member's entry per key. Where a
   hand-back returns it (`lap(f) { ...; return f }`), the composition does not follow the returned
   parameter, so its facts lack the caller's calls (loud, at the verifier); removed by FNREP R3-4's
   returned-value follow. A tagged dispatch's result read at the type's storage is loud too; it
@@ -534,8 +549,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   classes decided before it, so one whose calls go through a Tag class decided later is held.
   Removed by FNREP R4-1b (rest): an entry that carries the frame its members capture in, and the
   loop's conversion.
-- A class holding a maker's result and a lambda the maker makes is held (`held-result-maker`): no
-  leaf is read per instance for a member made in an instance body. Removed by FNREP R3-3b.
+- A class holding a maker instance's result and a lambda the maker makes is held
+  (`held-result-maker`): no leaf is read per instance for a member made in an instance body.
+  Removed by FNREP R3-3b.
 - The check's Tag decision takes a set a maker's value converts at a closed result as a
   candidate (`compiler/check_fn_tag.vl:fnTagDecide` reading `fnTagConvSets`), as a call through
   it is: the IR cannot build an unfixed generic member's read before the decision, so FNREP's
@@ -558,15 +574,28 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   when it carries the env. A member with no instance at the closure's signature
   (`tagCloMemberFe` -1) fails the compile loudly at the conversion. Removed when thunks are
   collected after their bodies.
-- A class with a member that has no instance at one of its call signatures is held, because
-  instances are not yet demanded for the class's signatures.
+- A key under an enclosing instance, and a capturing lambda's key, is not demanded, and a member
+  with no unit at a call's signature holds the class (`held-inst`); removed by FNREP R2's
+  nested-key demand and the capturing member's entry per key. A closure class kept at today's
+  storage with no entry at a call's key (a capturing member's, or a call keyed at an open
+  signature) is refused at that call (`convRefuse`) rather than called at the creation's
+  own entry. A maker's lambda is exempt only at a closed callee type, where the check
+  adapts it, and a declared function read into a list only where the list stores it at its
+  element type (a lambda value is stored as its creation made it). A keyed field class reads its
+  set's members at the key's reps whatever its storage (`served-field`, `carriesSet`). Removed by
+  FNREP R2 with the capturing member's entry per key; the open-signature call has no step yet.
+- Legacy: mono's earlier lambda-instance producers (`compiler/emit_mono.vl`: the maker pin through
+  `monoBundlePinArg`, the `elabLamProducerList` loop, `monoPinLamFromFlow`,
+  `monoPinLamAtDelivery`) instance some of the same keys before the demand; removed by FNREP R2
+  with the Bundle deciders, when the demand reads the composed calls.
 - A devirtualized call through a binding the builder keeps no variable for records no value call
   (the shadow counts it as unkeyed); nothing checks that such a binding holds one creation.
 - A trap stub exists only for a Tag arm of a one-unit member; a member with several instances that
   has none at a call holds the class. `compiler/ir_fnrep.vl:instOf` still answers a closure whose
-  own signature is not the call's by sealed sameness (its `-6`, which holds the class), a second
-  decider beside `memberFitsAt`; removed when a value call's reach and result are
-  its callee's class and `instOf` reads `memberFitsAt`.
+  own signature is not the call's by sealed sameness (its `-6`), a second decider beside
+  `memberFitsAt`. A creation capturing nothing is its declaration's instance at the call's
+  signature (`creationUnitAt`); a capturing one's `-6` holds the class. Removed when a value
+  call's reach and result are its callee's class and `instOf` reads `memberFitsAt`.
 - Legacy: the elaboration keeps place classes of its own, a co-producer of this walk's
   (`compiler/emit_elab.vl:eplEdgeAt`, `eplUnion`; read by inst through `eplValueTy` and
   `EPL.boundSrc`), which decides the signature a held member is instanced and created at; removed
