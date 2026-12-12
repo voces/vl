@@ -59,7 +59,7 @@ import {
   regionsUse,
 } from "./binding_regions"
 import { recHoleIdentityArg } from "./check_hole_identity"
-import { arrowComposedInstPts } from "./check_arrow_facts"
+import { arrowComposedInstPts, arrowComposedMemberDemands } from "./check_arrow_facts"
 import { emitFail, emitFailAt } from "./emit_bytes"
 import {
   instAdoptBankHook,
@@ -11056,7 +11056,7 @@ function elabMembersAt(d: i32, sigs: i32[]): boolean {
     if !(f is TyFunc) {
       ok = false
     } else if elabMemberKeyAt(d, f.fnParamTypes) < 0 {
-      if !elabClassDemands(d, f.fnParamTypes) {
+      if elabParamsBind(d, f.fnParamTypes) && !elabClassDemands(d, f.fnParamTypes) {
         const sd = elabSrcDecl(d)
         const dn0 = nodeAt(d)
         emitFail(
@@ -11074,6 +11074,47 @@ function elabMembersAt(d: i32, sigs: i32[]): boolean {
     }
   }
   return ok
+}
+
+// Probe: the composed member instances the elaboration did not build, spelled; "" for none.
+export function elabClassDemandsUnbuilt(): string {
+  const ds = arrowComposedMemberDemands()
+  let o = ""
+  let n = 0
+  let i = 0
+  while i + 1 < ds.length {
+    const d = ds[i]
+    const c = ds[i + 1]
+    const pts = ds.slice(i + 2, i + 2 + c)
+    i = i + 2 + c
+    if elabParamsBind(d, pts) {
+      if elabMemberKeyAt(d, pts) < 0 {
+        n = n + 1
+        if n <= 3 {
+          const dn = nodeAt(d)
+          o = o + (if dn is FuncDecl { dn.fnName } else { "?" }) + "@" + i32ToStr(d)
+          for t in pts { o = o + " " + elabCanonStr(t, []) }
+          o = o + "; "
+        }
+      }
+    }
+  }
+  return if n == 0 { "" } else { i32ToStr(n) + " unbuilt: " + o }
+}
+
+// Whether `d`'s signature against parameter types `pts` binds a closed name (`elabEnqueueAtParams`).
+function elabParamsBind(d: i32, pts: i32[]): boolean {
+  const sig = nodeTyIxOf(d)
+  const f = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+  if !(f is TyFunc) || f.fnParamTypes.length != pts.length { return false }
+  const names: string[] = []
+  const tys: i32[] = []
+  let j = 0
+  while j < pts.length {
+    bindGenWalk(f.fnParamTypes[j], pts[j], names, tys)
+    j = j + 1
+  }
+  return names.length > 0 && tysClosed(tys)
 }
 
 // Whether the composition demands `d` at parameter types `pts`.
