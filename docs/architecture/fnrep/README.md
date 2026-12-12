@@ -58,7 +58,7 @@ lowered:
    (`compiler/inst_sig_demand.vl:instSigDemands`). A creation capturing nothing is its
    declaration's unit at any signature (`compiler/ir_fnrep.vl:creationUnitAt`), and a capturing
    creation is its lambda's unit there that takes the creation's environment: one env layout, no
-   enclosing instance (`sharesEnv`). "Capturing nothing" is read from the creation record, not the
+   encloser with keyed instances (`sharesEnv`, `compiler/env_share.vl:envShareable`). "Capturing nothing" is read from the creation record, not the
    declaration's environment, so a Closure entry also gates on the target unit's environment
    (`keyUnitOf`).
    A Tag arm passes its dispatching call's arguments: a copy of the call that takes arguments of
