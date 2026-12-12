@@ -606,8 +606,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   instance called at `i32` and `boolean`), is refused at that call (`convRefuse`) rather than called at the creation's
   own entry. A maker's lambda is exempt only at a closed callee type, where the check
   adapts it. A class kept at today's list storage is judged at its element's storage signature: a
-  declared function read into a list is stored at its place's element type, and a call at any other
-  signature is refused (a lambda value is stored as its creation made it). A keyed field class reads its
+  declared function that owns its bindings, read into a list whose element type is closed, is
+  stored at that type, and a call at any other signature is refused (a lambda value is stored as
+  its creation made it; at an open element type the storage is not known and nothing is judged). A keyed field class reads its
   set's members at the key's reps whatever its storage (`served-field`, `carriesSet`). Removed by
   FNREP R2 with the capturing member's entry per key; the open-signature call has no step yet.
 - Legacy: mono's earlier lambda-instance producers (`compiler/emit_mono.vl`: the
