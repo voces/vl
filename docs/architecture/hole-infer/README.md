@@ -493,8 +493,17 @@ still answer part of a hole's type.
   call edges do not record; removed when every call edge, through any function-holding place,
   is recorded.
 - The invariant is not checked mechanically.
-- The call keeps fixed pin steps around the solver walk, so part of the solve is a replay in a
-  fixed order rather than the bounds' body order.
+- The call keeps some fixed pin steps around the solver walk, so part of the solve is a replay in
+  a fixed order rather than the bounds' body order. The element pins of `.push` arguments and
+  element stores (`compiler/check_demands.vl:elemPinArm`, the pin arm of the `BND_BM` and
+  `BND_LET` rules) and the hole lambda argument pins
+  (`compiler/check_assignable.vl:lamPinArm`, the pin arm of the `BND_ARG` rule) run inside the
+  walk, in body order. Still outside it: the literal-argument rebinding
+  (`compiler/check_assignable.vl:adoptHoleLitArgs`), which the instance steps read first; the
+  instance group step (`instGenFnHolePins`, `pinHoleLambdaVals`, `pinUnreadGenFnArgs`,
+  `judgeFnArgHoleCalls`), which moves into the walk as one step at its head; and the
+  instance-allocation, elaboration and binding notes, the declared bounds (`checkBoundsAtCall`),
+  `validateRcwPins`, `bankCoalHoles` and the return chain, which stay outside.
 - The substitution context the solver runs under is ambient module state, so a rule's answer can
   depend on its caller's mode.
 - A never-filled hole is a nullable of the sentinel `-1` rather than a type index

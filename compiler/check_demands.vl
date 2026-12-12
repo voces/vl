@@ -2815,18 +2815,46 @@ function pinRowsAddOpenLists(ty: i32, pinRows: i32[], depth: i32) {
   return 0
 }
 
-// The pins a body's deferred `.push` arguments and element stores owe the open lists written at
-// this call, in check order, ahead of every validation that reads those elements: the first
-// write decides the element, as at the direct spelling (D2218).
-export function pinBmCstrElems(
+// The pins a call's walk applies ahead of a row's rule: with `elemOn`, the open list element a
+// body's `.push` argument or element store reaches, at binding `elemNames`/`elemTys`, among the
+// open lists `elemRows` written at the call (`elemGrow`: the body's own lists too); with `lamOn`,
+// a hole lambda argument's parameters, at binding `lamNames`/`lamTys`.
+export type CallPins = {
+  elemOn: boolean,
+  elemNames: string[],
+  elemTys: i32[],
+  elemRows: i32[],
+  elemGrow: boolean,
+  lamOn: boolean,
+  lamNames: string[],
+  lamTys: i32[],
+}
+
+// A walk that applies no pin.
+export function callPinsNone(): CallPins {
+  return {
+    elemOn: false,
+    elemNames: [],
+    elemTys: [],
+    elemRows: [],
+    elemGrow: false,
+    lamOn: false,
+    lamNames: [],
+    lamTys: [],
+  }
+}
+
+// The element pins a call of `calleeFn` with arguments `args` owes the open lists written at it,
+// at binding `bNames`/`bTys`: the walk applies them in body order, so the first write decides
+// the element ahead of every rule that reads it, as at the direct spelling (D2218).
+export function callElemPins(
   bNames: string[],
   bTys: i32[],
-  ix: i32,
   calleeFn: i32,
   args: i32[],
-) {
+): CallPins {
   const pinRows = callSiteOpenListRows(args)
-  // A literal written at the call owns the open lists inside it, as a bare `[]` does (D16422).
+  // A literal written at the call owns the open lists inside it, as a bare `[]` does.
   for a in args {
     const ax = unwrapParen(a)
     if ax >= 0 && ax < P.nodes.length {
@@ -2838,53 +2866,34 @@ export function pinBmCstrElems(
         }
         pinRowsAddOpenLists(lt, pinRows, 4)
       }
-      // So does a call holding its result's lists open (D18230).
+      // So does a call holding its result's lists open.
       rtpHeldOpenRows(ax, pinRows)
     }
   }
+  const p = callPinsNone()
+  p.elemOn = true
+  p.elemNames = bNames
+  p.elemTys = bTys
+  p.elemRows = pinRows
   // A body's own lists are pinned in place only once pass 2 has checked it; a call above the
-  // declaration of a body that writes its parameter is checked after it (D16426).
-  const grow = calleeFn >= 0 && nodeTyOf(calleeFn) >= 0
-  const nb = bndCount(BND_BM)
-  const nl = bndCount(BND_LET)
-  let ci = 0
-  let li = 0
-  while ci < nb || li < nl {
-    while ci < nb && !cstrOwnedBy(bndAt(BND_BM, ci).fn, calleeFn) {
-      ci = ci + 1
-    }
-    while li < nl && !cstrOwnedBy(bndAt(BND_LET, li).fn, calleeFn) {
-      li = li + 1
-    }
-    let takeBm = ci < nb
-    if ci < nb && li < nl {
-      takeBm = bndAt(BND_BM, ci).seq <= bndAt(BND_LET, li).seq
-    }
-    if takeBm && ci < nb {
-      pinOpenElemFrom(
-        bndAt(BND_BM, ci).on,
-        bndAt(BND_BM, ci).a,
-        bNames,
-        bTys,
-        ix,
-        pinRows,
-        grow,
-      )
-      ci = ci + 1
-    } else if li < nl {
-      pinOpenElemFrom(
-        bndAt(BND_LET, li).on,
-        bndAt(BND_LET, li).a,
-        bNames,
-        bTys,
-        ix,
-        pinRows,
-        grow,
-      )
-      li = li + 1
-    }
-  }
-  return 0
+  // declaration of a body that writes its parameter is checked after it.
+  p.elemGrow = calleeFn >= 0 && nodeTyOf(calleeFn) >= 0
+  return p
+}
+
+// The pin arm of the `.push` and element-store rules: row `row`, of a call `ix` of `calleeFn`,
+// writes its value into the open list element it reaches.
+export function elemPinArm(p: CallPins, row: Bound, calleeFn: i32, ix: i32) {
+  if !p.elemOn || !cstrOwnedBy(row.fn, calleeFn) { return 0 }
+  return pinOpenElemFrom(
+    row.on,
+    row.a,
+    p.elemNames,
+    p.elemTys,
+    ix,
+    p.elemRows,
+    p.elemGrow,
+  )
 }
 
 // One deferred write of `got` into `want` at the pin: an open list element adopts it.
