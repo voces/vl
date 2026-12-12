@@ -157,12 +157,14 @@ import {
   ACF_COMP,
   ACF_EXACT,
   ACF_EXACT_RET,
+  ACF_HOLE_CALL,
   ACF_PLAIN,
   ACF_TPL,
   OP_AS,
   OP_BNOT,
   OP_LITFIT,
   OP_NEG,
+  acfIsHoleUse,
   annotDiagAt,
   annotDiagAtSet,
   bindOf,
@@ -550,7 +552,6 @@ import {
   tpArmJoinDepth,
   tpGradualView,
   tpOpenJoin,
-  tpParamLitJoins,
   tyHoleUnionView,
   tyIsDeferredJoin,
   tyIsGradualParam,
@@ -705,6 +706,8 @@ import {
   tyPrintsAsRef,
   tyReachesEmptyHole,
   tyReachesSelf,
+  tyRejoinOf,
+  tyRejoinSet,
   tySame,
   tyToStr,
   tyToStrUser,
@@ -2616,10 +2619,10 @@ function gradualUnionJoin(a: i32, b: i32, apart: boolean): i32 {
     joinRuleMark(apart),
   )
   // A join of runtime arms beside a concrete type keeps its members apart at the pin, the other
-  // folding into them (`paramLitRejoin`, D3534).
+  // folding into them (`TyUnion.uRejoin`, D3534).
   if concreteBeside {
     const rt = if ta { a } else { b }
-    if tyJoinMark(rt) == 2 && tyAt(rt) is TyUnion { tpParamLitJoins[tc] = rt }
+    if tyJoinMark(rt) == 2 && tyAt(rt) is TyUnion { tyRejoinSet(tc, rt) }
   }
   return tc
 }
@@ -2946,7 +2949,7 @@ function paramUnionBesideConcrete(a: i32, b: i32, apart: boolean): i32 {
     joinVariantGo(jaNone, u, c, apart),
     joinRuleMark(apart),
   )
-  tpParamLitJoins[tc] = u
+  tyRejoinSet(tc, u)
   noteHoleTpJoin(tc)
   return tc
 }
@@ -6427,6 +6430,10 @@ export function joinLitsFitAt(ix: i32, dst: i32): boolean {
 function argCstrsHold(bNames: string[], bTys: i32[]) {
   let ci = 0
   while ci < bndCount(BND_ARG) {
+    if acfIsHoleUse(bndAt(BND_ARG, ci).c) {
+      ci = ci + 1
+      continue
+    }
     const rat = substTyDeep(bndAt(BND_ARG, ci).on, bNames, bTys)
     const rexp = substTyDeep(bndAt(BND_ARG, ci).a, bNames, bTys)
     if !tyHasHole(rat) && !tyIsDeferredJoin(rat) {
@@ -6637,21 +6644,24 @@ function holeBindDelivery(
   return holeBindPush(ex, out)
 }
 
-// The calls in declared function `calleeFn`'s body, nested lambdas included, that call its hole
-// parameter `vNames[k]` by name.
-function holeBindCalls(vNames: string[], k: i32, calleeFn: i32): i32[] {
+// The calls whose use rows on `owner` name hole `names[k]`, in body order: a call through it as
+// itself, a call handing it on as `-2 - call`.
+function holeUseCalls(names: string[], k: i32, owner: i32): i32[] {
   const out: i32[] = []
-  const f = holeBindOwnerNode(vNames, k, calleeFn)
-  if !(f is FuncDecl) { return out }
-  const own = holeBindOwner(vNames, k, calleeFn)
-  const todo: i32[] = [f.fnBody]
-  while todo.length > 0 {
-    const ix = todo.pop() ?? -1
-    if ix >= 0 && ix < P.nodes.length {
-      const n = nodeAt(ix)
-      if n is Call && holeBindCallsHole(n, vNames, k, own) { out.push(ix) }
-      for ch in nodeChildren(ix) { todo.push(ch) }
+  if k < 0 || k >= names.length { return out }
+  const fwd: i32[] = []
+  for ci in bndOwnRows(BND_ARG, owner) {
+    const r = bndAt(BND_ARG, ci)
+    if acfIsHoleUse(r.c) && r.s == names[k] {
+      if r.c == ACF_HOLE_CALL {
+        if !i32ListHas(out, r.b) { out.push(r.b) }
+      } else if !i32ListHas(fwd, r.b) {
+        fwd.push(r.b)
+      }
     }
+  }
+  for c in fwd {
+    if !i32ListHas(out, c) { out.push(-2 - c) }
   }
   return out
 }
@@ -6800,9 +6810,10 @@ export function holeBindOpenInsts(
   if k < 0 || k >= vNames.length || vt < 0 || vt >= T.tys.length { return 0 }
   const vf = tyAt(vt)
   if !(vf is TyFunc) { return 0 }
-  for c in holeBindCalls(vNames, k, calleeFn) {
-    const n = nodeAt(c)
+  for c in holeUseCalls(vNames, k, holeBindOwner(vNames, k, calleeFn)) {
+    const n = if c >= 0 { nodeAt(c) } else { nodeAt(0) }
     if n is Call
+      && c >= 0
       && n.callArgs.length == vf.fnParamTypes.length
       && !hasNamedArgs(n.callArgNames) {
       const rats: i32[] = []
@@ -6853,6 +6864,8 @@ function holeBindInstanceIn(
   return out[0]
 }
 
+// Each call `owner`'s use rows name for hole `names[k]`: a call through it is noted, a hand-on
+// followed into what the call runs.
 function holeBindAt(
   w: HoleBindWalk,
   names: string[],
@@ -6865,20 +6878,15 @@ function holeBindAt(
   if owner < 0 || owner >= P.nodes.length || depth > HOLE_CALL_NODE_MAX {
     return 0
   }
-  const f = nodeAt(owner)
-  if !(f is FuncDecl) { return 0 }
+  if !(nodeAt(owner) is FuncDecl) { return 0 }
   const vt = tys[k]
-  const todo: i32[] = [f.fnBody]
-  while todo.length > 0 {
-    const ix = todo.pop() ?? -1
-    if ix >= 0 && ix < P.nodes.length {
-      const n = nodeAt(ix)
-      if n is Call && holeBindCallsHole(n, names, k, owner) {
-        holeBindNoteCall(w, ix, n, k, names, tys, owner, vt, out)
-      } else if n is Call {
-        holeBindForward(w, n, names, tys, k, owner, depth, out)
-      }
-      for ch in nodeChildren(ix) { todo.push(ch) }
+  for c in holeUseCalls(names, k, owner) {
+    const ix = if c >= 0 { c } else { -2 - c }
+    const n = nodeAt(ix)
+    if n is Call && c >= 0 {
+      holeBindNoteCall(w, ix, n, k, names, tys, owner, vt, out)
+    } else if n is Call {
+      holeBindForward(w, n, names, tys, k, owner, depth, out)
     }
   }
   return 0
@@ -7237,22 +7245,6 @@ function holeBindValueDecl(fx: i32): i32 {
     }
   }
   return -1
-}
-
-// Whether call `n` in `owner`'s body calls a value typed `names[k]`, or its hole parameter by name.
-function holeBindCallsHole(
-  n: Call,
-  names: string[],
-  k: i32,
-  owner: i32,
-): boolean {
-  if holeParamIndexOfCall(n, names, owner) == k { return true }
-  const fx = n.callFn
-  if fx < 0 || fx >= P.nodes.length { return false }
-  const t = nodeTyOf(fx)
-  if t < 0 || t >= T.tys.length { return false }
-  const tv = tyAt(t)
-  return tv is TyVar && tv.tvName == names[k]
 }
 
 // The instance of `names[k]`'s value that call `c` through it takes at its own arguments.
@@ -14672,44 +14664,38 @@ function substRejoinApart(tyIx: i32, tms: i32[], ms: i32[]): i32 {
       if tyJoinMark(tyIx) > 0 { tyJoinMark(tyIx) } else { 1 },
     )
   }
-  const pl = tpParamLitJoins.get(tyIx)
-  if pl != null && tyJoinMark(tyIx) == 1 {
-    const pj = paramLitRejoin(tyIx, pl, ms)
-    if pj >= 0 { return pj }
+  // A join beside a concrete type re-joins its written union's members apart, the rest folding in.
+  const wu = tyRejoinOf(tyIx)
+  const tu = tyAt(tyIx)
+  const wun = if wu >= 0 { tyAt(wu) } else { tu }
+  if (
+    tyJoinMark(tyIx) == 1
+    && tu is TyUnion
+    && wun is TyUnion
+    && tu.uMembers.length == ms.length
+  ) {
+    const grp: i32[] = []
+    const rest: i32[] = []
+    for m, k in ms {
+      if i32ListHas(wun.uMembers, tu.uMembers[k]) {
+        grp.push(m)
+      } else {
+        rest.push(m)
+      }
+    }
+    if grp.length > 0 {
+      njRejoinApartSet(true)
+      const gFixed: boolean[] = []
+      for _ in grp { gFixed.push(true) }
+      let r = rejoinMembers(grp, gFixed)
+      for m in rest { r = joinTys(r, m) }
+      return rejoinDropSubsumed(r)
+    }
   }
   njRejoinApartSet(tyJoinMark(tyIx) == 2)
   const fixed: boolean[] = []
   for m, k in ms { fixed.push(tyLitWidthRows(tms[k]).length == 0) }
   return rejoinMembers(ms, fixed)
-}
-
-// The pin of join `tyIx` of written union `wu` and a concrete type, members `out` substituted:
-// `wu`'s members re-join apart, as runtime values, and the rest join into them; -1 when the
-// members do not line up with `tyIx`'s.
-function paramLitRejoin(tyIx: i32, wu: i32, out: i32[]): i32 {
-  const t = tyAt(tyIx)
-  const w = tyAt(wu)
-  if !(t is TyUnion) || !(w is TyUnion) || t.uMembers.length != out.length {
-    return -1
-  }
-  const grp: i32[] = []
-  const rest: i32[] = []
-  let i = 0
-  while i < out.length {
-    if i32ListHas(w.uMembers, t.uMembers[i]) {
-      grp.push(out[i])
-    } else {
-      rest.push(out[i])
-    }
-    i = i + 1
-  }
-  if grp.length == 0 { return -1 }
-  njRejoinApartSet(true)
-  const gFixed: boolean[] = []
-  for _ in grp { gFixed.push(true) }
-  let r = rejoinMembers(grp, gFixed)
-  for m in rest { r = joinTys(r, m) }
-  return rejoinDropSubsumed(r)
 }
 
 // `substTyDeep` over nullable `t` at `tyIx`: the inner type substituted, rebuilt only when it changed.
