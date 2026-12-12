@@ -249,7 +249,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     holds (`compiler/arrow_compose.vl:acCoMove`); a join of values (`if`, `match`, `??`) moves each
     value it passes on. A named function or lambda written is a member, not storage, so it joins
     nothing. On the composed facts a class is planned whole, so a member whose leaf no node of the
-    set carries takes it from another set of its class (`ftTryWith`). A call's composed fact stands at its set's co-decision class: the elaboration may type the callee at any set of that class (a parameter seeding a wider binding is typed at the wider set), and the check meets its calls member by member (`compiler/arrow_compose.vl:arrowComposeVerify`, `acRsMeet`). A member the composition
+    set carries takes it from another set of its class (`ftTryWith`). A member the composition
     cannot key at a call through the set
     (`compiler/check_member_binding.vl:memberBindingAt`: the member's binding at the call's
     argument types, solved, closed as a key, at the member's arity) marks the set open.

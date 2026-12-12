@@ -58,7 +58,6 @@ import {
 import {
   arrowComposedCallOf,
   arrowComposedCoNote,
-  arrowComposedCoSets,
   arrowComposedFactNote,
   arrowComposedFacts,
   arrowComposedFnOf,
@@ -150,7 +149,7 @@ import {
   mintScopeTysOf,
 } from "./check_mint"
 import { ftComposeDecided } from "./check_fn_tag"
-import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
+import { i32ListEq, i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
 
 let acDecl: i32[] = []
 let acNames: string[][] = []
@@ -204,6 +203,7 @@ export function arrowComposeStateReset() {
   acDone = Map()
   acNoFnMemo = Map()
   acRowsIn = Map()
+  acSeedsWider = Map()
   acElemSig = Map()
   acArgSets = Map()
   acMemo = Map()
@@ -536,6 +536,12 @@ function acInstFacts(q: i32) {
         fnTagSetOfTy(acHeldTyOf(parenPeelIx(hn.callFn), ct)),
         fnTagSetOfTy(nodeTyIxOf(fnTagEtaValue(parenPeelIx(hn.callFn)))),
       )
+      const cd0 = identDeclOf(parenPeelIx(hn.callFn))
+      // A parameter seeding a binding that holds a wider set is typed at that set where the
+      // elaboration decides the two as one, so its calls have no one set to stand at.
+      if cd0 >= 0 && (acSeedsWider[cd0] ?? false) {
+        for m in fnTagMembers(fnTagSetOfTy(ct)) { acLostMs.push(m) }
+      }
       // A callee held as a closure runs it; one whose type under the binding carries no set
       // calls members no fact follows.
       if acHoldsClosure(parenPeelIx(hn.callFn)) || st < 0 && !acClosureTy(ct) {
@@ -938,6 +944,7 @@ function acHeldJoin(
   names: string[],
   tys: i32[],
 ) {
+  acSeedsWider = Map()
   acEd = []
   acEv = []
   acLitAt = []
@@ -1079,6 +1086,7 @@ function acHeldSeed(q: i32, d: i32, ps: i32[], names: string[], tys: i32[]) {
       && !i32ListHas(hs, AC_CLO)
       && (nv[r] ?? 0) >= 2 {
       const ws = fnTagSetOfMembers(arrowSortedIds(ms))
+      if ws != fnTagSetOfMembers(arrowSortedIds(hs)) { acSeedsWider[pd] = true }
       // The parameter holds, per call, that call's argument set.
       const sb = acSeedKey(ed[i])
       const vs = acArgSets[i32ToStr(q) + "|" + i32ToStr(pj)] ?? []
@@ -1899,6 +1907,9 @@ function acAt(x: i32): Node | null {
   return if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
 }
 
+// The parameters of the join in hand that seed a binding holding a wider set.
+let acSeedsWider: {[i32]: boolean} = Map()
+
 // What place `p` holds so far in the join in hand: [-1] where it, or a container it is a slot of,
 // is lost, or nothing joins into it; [] where its edges have joined nothing yet.
 function acSoFar(p: i32): i32[] {
@@ -2246,24 +2257,6 @@ function acInLambda(x: i32): boolean {
 
 // Whether each instance call the elaboration noted through a set the check decided from the
 // composed facts meets a composed fact at its instance key, call and set, at the same results.
-// Whether results `ra` of set `a`'s members and `rb` of set `b`'s agree on every member both sets
-// hold, and they hold one: a member only one holds is an arm no value of the other reaches.
-function acRsMeet(a: i32, ra: i32[], b: i32, rb: i32[]): boolean {
-  const ma = fnTagMembers(a)
-  const mb = fnTagMembers(b)
-  let both = false
-  let i = 0
-  while i < ma.length {
-    const j = i32ListIndexOf(mb, ma[i])
-    if j >= 0 {
-      if i >= ra.length || j >= rb.length || ra[i] != rb[j] { return false }
-      both = true
-    }
-    i = i + 1
-  }
-  return both
-}
-
 export function arrowComposeVerify(): boolean {
   if ftComposeDecided.length == 0 { return true }
   const have: {[string]: i32} = Map()
@@ -2304,19 +2297,15 @@ export function arrowComposeVerify(): boolean {
         mintScopeNamesOf(sc),
         mintScopeTysOf(sc),
       )
-      // A composed fact at any set of `s`'s co-decision class meets it, member by member.
-      const at = key
+      const k = have[key
         + "#"
         + acNodeCanon(mintFactCallOf(r), mintScopeFnOf(sc))
         + "#"
-      let met = false
-      for c in arrowComposedCoSets(s) {
-        const k = have[at + i32ToStr(c)] ?? -1
-        if k >= 0 && acRsMeet(c, arrowComposedRsOf(k), s, mintFactRsOf(r)) {
-          met = true
-        }
+        + i32ToStr(s)]
+        ?? -1
+      if k < 0 || !i32ListEq(arrowComposedRsOf(k), mintFactRsOf(r)) {
+        return false
       }
-      if !met { return false }
     }
   }
   return true
