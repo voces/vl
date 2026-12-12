@@ -1,0 +1,153 @@
+// `fnrep_early.vl` — FNREP R4-6's early decision, in shadow: the storage class of every elaboration
+// instance's function-typed parameter, decided before mono from the check-time classes (the
+// composition's parameter places, `arrowComposedParamPlaces`), and its census against the IR's
+// decision. Nothing reads its tables yet; it runs only under `gFnrepShadow` and its counts print
+// as IR shadow rows. The rep rule is the IR decision's own (`fnrep_state.vl:fnrepRepOf`).
+import { FuncDecl, P, i32ToStr, nodeAt } from "./ast"
+import { arrowComposedParamPlaces } from "./arrow_compose"
+import { elabFnSetOf } from "./check_elab_cap"
+import { substTyDeep } from "./check_relate_core"
+import { nodeTyIxOf } from "./check_node_tys"
+import { ekDecl, ekNames, ekTys, elabKeyOf } from "./emit_elab"
+import { captureNamesOf } from "./emit_classify"
+import { fnStmts } from "./emit_state"
+import { elabIsFsEntry } from "./fn_param_key"
+import { fnrepParamTagged, fnrepRepOf } from "./fnrep_state"
+import { instSlotOfKey } from "./inst_src"
+import { irShadowNote } from "./ir_build"
+import { gFnrepShadow } from "./ir_fnrep"
+import { i32ListHas } from "./listutil"
+
+// Per early parameter place (an instance's key without set entries, then `|` and the index), the
+// rep its class is decided at.
+let feRep: {[string]: string} = Map()
+// How many function-typed parameter places the composition composed, and how many it did not.
+let feComposed = 0
+let feUncomposed = 0
+
+// Clears the early decision, once per program.
+export function fnrepEarlyReset() {
+  feRep = Map()
+  feComposed = 0
+  feUncomposed = 0
+  return 0
+}
+
+// Instance `k`'s elaboration key without its `$fs.<i>` set entries: the key FNREP R4-4 keeps.
+function earlyKeyOf(k: i32): string {
+  const n1: string[] = []
+  const t1: i32[] = []
+  let j = 0
+  while j < ekNames[k].length && j < ekTys[k].length {
+    if !elabIsFsEntry(ekNames[k][j]) {
+      n1.push(ekNames[k][j])
+      t1.push(ekTys[k][j])
+    }
+    j = j + 1
+  }
+  return elabKeyOf(ekDecl[k], n1, t1)
+}
+
+// Whether function declaration `d`, as a lifted function, captures a binding.
+function declCaptures(d: i32): boolean {
+  let fe = 0
+  while fe < fnStmts.length {
+    if fnStmts[fe] == d { return captureNamesOf(fe).length > 0 }
+    fe = fe + 1
+  }
+  return false
+}
+
+// Decides every elaboration instance's function-typed parameters' classes, in shadow: a place the
+// composition composed takes its storage class there; one it did not is a class of its own.
+export function fnrepDecideEarly(): i32 {
+  if gFnrepShadow != 1 { return 0 }
+  fnrepEarlyReset()
+  const rootOf: {[string]: string} = Map()
+  for row in arrowComposedParamPlaces() {
+    const t1 = row.indexOf("\t")
+    const rest = if t1 > 0 { row.slice(t1 + 1, row.length) } else { "" }
+    const t2 = rest.indexOf("\t")
+    if t1 > 0 && t2 > 0 { rootOf[row.slice(0, t1)] = rest.slice(0, t2) }
+  }
+  const placeRoot: {[string]: string} = Map()
+  const members: {[string]: i32[]} = Map()
+  const caps: {[string]: boolean} = Map()
+  let k = 0
+  while k < ekDecl.length {
+    const dn = if ekDecl[k] >= 0 && ekDecl[k] < P.nodes.length { nodeAt(ekDecl[k]) } else { null }
+    const key = if dn is FuncDecl { earlyKeyOf(k) } else { "" }
+    let i = 0
+    while dn is FuncDecl && i < dn.fnParams.length {
+      const ms = elabFnSetOf(substTyDeep(nodeTyIxOf(dn.fnParams[i]), ekNames[k], ekTys[k]))
+      if ms.length > 0 {
+        const pk = key + "|" + i32ToStr(i)
+        const composed = rootOf.has(pk)
+        if composed { feComposed = feComposed + 1 } else { feUncomposed = feUncomposed + 1 }
+        const r = rootOf[pk] ?? "U" + pk
+        placeRoot[pk] = r
+        const cur = members[r] ?? []
+        for m in ms {
+          if !i32ListHas(cur, m) {
+            cur.push(m)
+            if declCaptures(m) { caps[r] = true }
+          }
+        }
+        members[r] = cur
+      }
+      i = i + 1
+    }
+    k = k + 1
+  }
+  for pk, r in placeRoot {
+    feRep[pk] = fnrepRepOf((members[r] ?? []).length, caps[r] ?? false, false)
+  }
+  return 0
+}
+
+// The census after the IR's decision, in shadow: per mono slot of an elaboration instance and
+// function-typed parameter, the IR's decided storage beside the early rep; and each early key
+// two slots of differing instances share.
+export function fnrepEarlyCensus(): i32 {
+  if gFnrepShadow != 1 { return 0 }
+  let n = 0
+  while n < feComposed {
+    irShadowNote("fnrep early place composed")
+    n = n + 1
+  }
+  n = 0
+  while n < feUncomposed {
+    irShadowNote("fnrep early place uncomposed")
+    n = n + 1
+  }
+  const keySlot: {[string]: i32} = Map()
+  let k = 0
+  while k < ekDecl.length {
+    const slot = instSlotOfKey.get(k) ?? -1
+    const dn = if ekDecl[k] >= 0 && ekDecl[k] < P.nodes.length { nodeAt(ekDecl[k]) } else { null }
+    if slot >= 0 && dn is FuncDecl {
+      const key = earlyKeyOf(k)
+      const had = keySlot[key] ?? -1
+      if had >= 0 && had != slot { irShadowNote("fnrep early key two slots") }
+      keySlot[key] = slot
+      let i = 0
+      while i < dn.fnParams.length {
+        const pk = key + "|" + i32ToStr(i)
+        if feRep.has(pk) {
+          const t = fnrepParamTagged(slot, i)
+          const ir = if t == 1 { "tag" } else if t == 0 { "closure" } else { "undecided" }
+          const early = feRep[pk] ?? ""
+          irShadowNote("fnrep early param ir=" + ir + " early=" + early)
+          // A direct class and a tag class are both stored as an id.
+          const ids = early == "direct" || early == "tag"
+          if t >= 0 {
+            irShadowNote(if ids == (t == 1) { "fnrep early param agrees" } else { "fnrep early param differs" })
+          }
+        }
+        i = i + 1
+      }
+    }
+    k = k + 1
+  }
+  return 0
+}
