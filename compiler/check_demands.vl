@@ -275,7 +275,11 @@ import {
   rcwPinDecl,
   rcwPinDstTy,
   rcwPinFn,
+  rcwPinHelds,
+  rcwPinLitTys,
+  rcwPinLits,
   rcwPinNoteAt,
+  rcwPinNoteHeld,
   rcwPinPi,
   rcwPinSrc,
   rcwPinSrcTy,
@@ -325,6 +329,7 @@ import {
   boundMembersOf,
   constrainEmptyExpr,
   covarWriteThroughErrAt,
+  heldJoinOf,
   objShapeAdapterlessAt,
   objShapeAdapterlessErr,
   rcwPend,
@@ -1336,7 +1341,9 @@ export function validateRcwPins(
   const n = rcwPinSrc.length
   let i = 0
   while i < n {
-    if cstrOwnedBy(rcwPinFn[i], calleeFn) {
+    if cstrOwnedBy(rcwPinFn[i], calleeFn) && rcwPinLits[i].length > 0 {
+      heldPinAsk(i, bNames, bTys)
+    } else if cstrOwnedBy(rcwPinFn[i], calleeFn) {
       const sub = substTyDeep(rcwPinSrcTy[i], bNames, bTys)
       if sub >= 0 && sub != rcwPinSrcTy[i] {
         if tyHasHole(sub) {
@@ -1376,6 +1383,46 @@ export function validateRcwPins(
     i = i + 1
   }
   return 0
+}
+
+// Held-arm row `i` at this call's bindings: the join the concrete one builds (`heldJoinOf`)
+// is asked of the arm by the storage rule, or the row is re-noted for the caller's pins.
+function heldPinAsk(i: i32, bNames: string[], bTys: i32[]) {
+  const sx = rcwPinSrc[i]
+  const sub = substTyDeep(rcwPinSrcTy[i], bNames, bTys)
+  const dsub = substTyDeep(rcwPinDstTy[i], bNames, bTys)
+  let open = sub < 0 || dsub < 0 || tyHasHole(sub) || tyHasHole(dsub)
+  const hs = pinSubstAll(rcwPinHelds[i], bNames, bTys)
+  const lts = pinSubstAll(rcwPinLitTys[i], bNames, bTys)
+  for t in hs {
+    if t < 0 || tyHasHole(t) { open = true }
+  }
+  for t in lts {
+    if t < 0 || tyHasHole(t) { open = true }
+  }
+  if open {
+    if cstrOwnerTop() >= 0 {
+      rcwPinNoteHeld(sx, sub, dsub, hs, rcwPinLits[i], lts)
+    }
+    return 0
+  }
+  if heldJoinOf(hs, rcwPinLits[i], lts) >= 0 || !assignable(sub, dsub) {
+    return 0
+  }
+  if objShapeAdapterlessAt(sx, sub, dsub) {
+    objShapeAdapterlessErr(sx, sub, dsub)
+  } else {
+    rcwPend(sx, sub, dsub)
+    recPend(sx, sub, dsub, sx)
+  }
+  return 0
+}
+
+// Each of `ts` at a call's bindings.
+function pinSubstAll(ts: i32[], bNames: string[], bTys: i32[]): i32[] {
+  const out: i32[] = []
+  for t in ts { out.push(substTyDeep(t, bNames, bTys)) }
+  return out
 }
 
 // Notes pin `i`'s delivery of `sx`, typed `sub` at this call, as a width candidate when it fills a
