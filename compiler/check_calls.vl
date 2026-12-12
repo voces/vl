@@ -13,7 +13,6 @@ import {
   explainKind,
   posArg,
 } from "./check_mismatch"
-import { paramSolveProbe } from "./check_exp_obs"
 import { tpArmWriteClash, tpArmWriteTy } from "./check_tp_arm_writes"
 import { nodeLineOf } from "./check_capture_loss"
 import { unresolvedHole } from "./check_leaf_steps"
@@ -128,7 +127,6 @@ import {
   SS_RET,
   SS_UFCS,
   SolveAt,
-  adoptHoleLitArgs,
   assignableExpr,
   callResultTyAt,
   ctnWrittenCstrsAtCall,
@@ -155,6 +153,7 @@ import {
   lamRetFreshFn,
   litDeliverAtHole,
   moveElemArgCstrs,
+  solveHeadAt,
   solvePlain,
 } from "./check_assignable"
 import {
@@ -278,6 +277,7 @@ import {
 import {
   bankCoalHoles,
   callElemPins,
+  callPinsNone,
   ctnRefusedOp,
   dstRetypeLitArgs,
   holeCastPinCheck,
@@ -344,6 +344,7 @@ import {
   HD_ELEM,
   HD_PARAM,
   HD_RET,
+  dstArgTyOf,
   hdLinkSet,
   holePinHeld,
   isLitArgJoin,
@@ -353,12 +354,7 @@ import {
   writeLandAdmitsNull,
 } from "./check_hole_pins"
 import { writeLandNestedTy } from "./check_type_shape"
-import {
-  ctnParamOps,
-  holeCallArgs,
-  holeCallName,
-  holeIsArrayWriteDemanded,
-} from "./check_hole_rows"
+import { ctnParamOps, holeIsArrayWriteDemanded } from "./check_hole_rows"
 import { inferRetTyOf } from "./check_if_value"
 import { inferStack, onInferStack } from "./check_infer_rows"
 import {
@@ -457,6 +453,7 @@ import {
   ceHeldReset,
   declOwnsCstrFrame,
   directHoleBodyRet,
+  dstPreBind,
   genericDeclRetMisfit,
   holeBindCalled,
   holeBindHeld,
@@ -2295,10 +2292,10 @@ function argParamsApart(at: i32, exp: i32, param: i32): boolean {
     && (tyParamsApart(at, exp) || tyArithMeetsParam(at, exp))
 }
 
-// Argument `i` of an ordinary call: seeded from its parameter under the bindings so far,
-// checked, and bound into `bNames`/`bTys` and `uNames`/`uTys`, its expected type kept in
-// `argExp[i]`. -1 to go on; otherwise the call's own answer (a handled template hole, or
-// `TY_ERR` for a void argument at a generic parameter).
+// Argument `i` of an ordinary call: seeded from its parameter under the bindings so far, a hole
+// one first bound at its destination (`dstPreBind`, T9.5), checked, and bound into `bNames`/`bTys`
+// and `uNames`/`uTys`, its expected type kept in `argExp[i]`. -1 to go on; otherwise the call's own
+// answer (a handled template hole, or `TY_ERR` for a void argument at a generic parameter).
 function callFtyCheckArg(
   n: Call,
   ix: i32,
@@ -2317,6 +2314,7 @@ function callFtyCheckArg(
   // param type into it so an un-annotated literal param infers from the signature
   // (matching `.map`/`.filter`), substituting type-param bindings from earlier arguments
   // first — `mapArr(xs: T[], f: (T) => R)` called with `[1,2,3]` binds `T = i32` before seeding `f`'s param as `i32`.
+  dstPreBind(params[i], args[i], bNames, bTys)
   const seedTy = callFtyArgSeedTy(cfn, n.callFn, params, args, i, bNames, bTys)
   const guess = i < params.length && tyHasTyVar(params[i])
   if guess { cbSeedGuessingAdd(1) }
@@ -3645,13 +3643,40 @@ function callFtyPinCstrs(
   const nestCtx = substCtxNest(ownersCtx, nestMode, nestDecl)
   const nestWas = substCtxEnter(nestCtx)
   const wsVd = T.diags.length
-  adoptHoleLitArgs(vNames, vTys, cstrCallee, dhNames, dhArgNode)
   let opFn = cstrCallee
   if opFn < 0 { opFn = namedFn }
   const holeArgs = dhNames.length > 0
   if opFn < 0 && holeArgs { opFn = constLambdaOf(cfn, n.callFn) }
   let fnValue = ""
   if opFn < 0 && holeArgs { fnValue = calleeReassignedFnValue(cfn, n.callFn) }
+  // The callee's binding speaks for its own type parameters only: an operator or a write on
+  // another generic's variable of the same name, read through a value of its type, stays open (D12212).
+  // A callee with no declaration (an element read) speaks for the generic its type's variables
+  // belong to.
+  let calleeOwner = topFnOwnerOf(cstrCallee)
+  if cstrCallee == CSTR_NODECL {
+    calleeOwner = tyFirstVarOwner(nodeTyOf(n.callFn), 64)
+  }
+  const rNames: string[] = []
+  const rTys: i32[] = []
+  const at: SolveAt = {
+    bNames: vNames,
+    bTys: vTys,
+    rNames: rNames,
+    rTys: rTys,
+    ix: ix,
+    callee: cstrCallee,
+    who: cstrWho,
+    hNames: dhNames,
+    hArgNo: dhArgNo,
+    hArgNode: dhArgNode,
+    kinds: SS_ALL,
+    toggles: true,
+    selfOwner: calleeOwner,
+    argOwner: topFnOwnerOf(cstrCallee),
+    pins: callPinsNone(),
+  }
+  solveHeadAt(at)
   judgeFnArgHoleCalls(
     vNames,
     vTys,
@@ -3706,33 +3731,9 @@ function callFtyPinCstrs(
   // the module's top-level code, which that code's own pins ask.
   const strictCtx = substCtxStrict(nestCtx, nestCtx.strict || elabCapLive())
   const strictWas = substCtxEnter(strictCtx)
-  // The callee's binding speaks for its own type parameters only: an operator or a write on
-  // another generic's variable of the same name, read through a value of its type, stays open (D12212).
-  // A callee with no declaration (an element read) speaks for the generic its type's variables
-  // belong to.
-  let calleeOwner = topFnOwnerOf(cstrCallee)
-  if cstrCallee == CSTR_NODECL {
-    calleeOwner = tyFirstVarOwner(nodeTyOf(n.callFn), 64)
-  }
-  const rNames: string[] = []
-  const rTys: i32[] = []
-  const at: SolveAt = {
-    bNames: cNames,
-    bTys: cTys,
-    rNames: rNames,
-    rTys: rTys,
-    ix: ix,
-    callee: cstrCallee,
-    who: cstrWho,
-    hNames: dhNames,
-    hArgNo: dhArgNo,
-    hArgNode: dhArgNode,
-    kinds: SS_ALL,
-    toggles: true,
-    selfOwner: calleeOwner,
-    argOwner: topFnOwnerOf(cstrCallee),
-    pins: pins,
-  }
+  at.bNames = cNames
+  at.bTys = cTys
+  at.pins = pins
   forElemArgCstrs(n.callFn, ft, vNames, vTys)
   // The declared return rides the same pin: the body's mismatch check is vacuous under
   // a hole, and this is the first position that knows the instance.
@@ -5579,13 +5580,15 @@ function listElemsWritten(ix: i32): boolean {
 export function checkCallNode(n: Call, ix: i32) {
   if n.callFn >= 0 && nodeAt(n.callFn) is Ident { memCalleeMark(n.callFn, ix) }
   const t = checkCallNodeAt(n, ix)
-  // A call through a function value notes the set its callee holds, for `fnSetCalledWithAny`.
+  // A call through a function value notes the set its callee holds, for `fnSetCalledWithAny`,
+  // each argument at the type the call bound its parameter to ahead of it (`dstArgTyOf`).
   if n.callFn >= 0 {
     const cf = nodeAt(n.callFn)
     const argTys: i32[] = []
     const argGens: i32[] = []
     for a in n.callArgs {
-      argTys.push(nodeTyIxOf(a))
+      const da = dstArgTyOf(a)
+      argTys.push(if da >= 0 { da } else { nodeTyIxOf(a) })
       const pa = parenPeelIx(a)
       argGens.push(
         if pa >= 0 && nodeAt(pa) is Ident { identFnDeclOf(pa) } else { -1 },
@@ -6012,10 +6015,12 @@ function checkCallNodeGo(n: Call, ix: i32) {
   ckCalleeIxSet(n.callFn)
   const fnTy0 = checkNodeHook(n.callFn)
   ckCalleeIxSet(savedCallee)
-  // A union of inference holes is called as the one hole each pin answers, as it is read.
-  const fnTy = if tyIsHoleUnion(fnTy0) { tyHoleUnionView(fnTy0) } else { fnTy0 }
-  // A call of a value off a guarded chain is skipped with it (types.md T5.2a).
-  if !(cfn is OptMember) && optStepOwes(n.callFn, fnTy) {
+  // A union of inference holes is called as the one hole each pin answers, as it is read; a `?.`
+  // callee off a hole is its hole beside `null`, called as the hole the guard leaves (`OP_CALL_OPT_PIN`).
+  const fnTy = if tyIsHoleUnion(fnTy0) { tyHoleUnionView(fnTy0) } else if cfn is OptMember { optHoleCallee(fnTy0) } else { fnTy0 }
+  // A call of a value off a guarded chain is skipped with it (types.md T5.2a); so is one whose
+  // `?.` callee its own check just lowered, as each instance reads it.
+  if !(nodeAt(n.callFn) is OptMember) && optStepOwes(n.callFn, fnTy) {
     return optStepLower(ix, n.callFn, fnTy)
   }
   if fnTy >= 0 && fnTy < T.tys.length {
@@ -6090,10 +6095,6 @@ function checkCallNodeGo(n: Call, ix: i32) {
         }
         hj = hj + 1
       }
-      if paramSolveProbe && ft.tvName != "" {
-        holeCallName.push(ft.tvName)
-        holeCallArgs.push(hown)
-      }
       // The parameter, or the slot read from it, runs each function a caller hands it, at
       // these argument types (D9007, D9280).
       if cfn is Ident || cfn is Index || cfn is Member || cfn is OptMember {
@@ -6157,6 +6158,18 @@ function checkCallNodeGo(n: Call, ix: i32) {
   }
   tErr("called value is not a function (" + tyToStr(fnTy) + ")", ix)
   return TY_ERR
+}
+
+// The hole `t`, a `?.` callee's type, holds beside `null` (`_ | null`), else `t`.
+function optHoleCallee(t: i32): i32 {
+  const u = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if u is TyNullable { return if tyIsHole(u.nInner) { u.nInner } else { t } }
+  if !(u is TyUnion) { return t }
+  let h = -1
+  for m in u.uMembers {
+    if tyIsHole(m) && h < 0 { h = m } else if !isNullTy(m) { return t }
+  }
+  return if h >= 0 { h } else { t }
 }
 
 // `len(x)` with no `len` in scope: refused at the callee with the VL spelling, `x.length`.
