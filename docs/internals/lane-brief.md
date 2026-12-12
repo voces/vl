@@ -7,11 +7,16 @@ and your brief's step; nothing else up front. The coordinator's side is
 ## Lane life
 
 - A lane is one cloud session that owns one #11060 step or one PR family. It keeps taking the
-  next PR in its step or family until its context nears about 800k tokens (of a 1M window), then
-  posts a handoff comment on #11060 (what landed, what is open, the next PR), sends `DONE` to the
-  coordinator, and stops. A merged PR or a parked attempt is not a reason to stop. Why: a fresh
-  lane re-reads the same code before its first PR, and lanes handing off at 250k to 640k spent
-  that ramp again for every step (coordinator ruling, 2026-12-11).
+  next PR until its box is ticked; it has no context limit to stop at, because the session
+  compacts its own context and carries on. When the box is ticked, or the coordinator ends the
+  lane, it posts a handoff comment on #11060 (what landed, what is open, the next PR), sends
+  `DONE` and stops. A merged PR, a parked attempt or a large context is not a reason to stop. Why:
+  each restart cost a fresh clone, a rebuild, the same code re-read and the probes rebuilt, about an
+  hour a time, and lanes stopped at 460k to 550k under a token limit (coordinator ruling,
+  2026-12-12).
+- Before a compaction can lose it, keep what the next hour needs in the scratchpad (probes, the
+  branch, the open question), and post a handoff-style comment on #11060 at each landed PR, so
+  the record survives the session.
 - Never end a turn while work remains. When blocked on a tool, a permission or the coordinator,
   call `send_later` to wake in about 10 minutes and proceed on the option cheapest to reverse
   (coordinator ruling, 2026-12-07).
