@@ -264,7 +264,12 @@ import { emitFailAt } from "./emit_bytes"
 import { gckDrop } from "./emit_nullable_rets"
 import { rlSlotOfTyOrTwin, structRowOfRecordTy } from "./emit_shape_rows"
 import { irTyOpen } from "./ir_verify"
-import { cloSigKeyExt, envSlotShift, readRepMemoAdvance } from "./emit_classify"
+import {
+  cloSigKeyExt,
+  envShareKey,
+  envSlotShift,
+  readRepMemoAdvance,
+} from "./emit_classify"
 import { cloSigPosOfKey, cloSigTypeIdxAt } from "./emit_fn_ret_kinds"
 import { sigKeyOfTy } from "./emit_sig_tokens"
 import { bundleSigsOfParam } from "./emit_bundle"
@@ -291,6 +296,7 @@ import {
 import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 import {
   ekDecl,
+  ekParent,
   elabHoleKeyAtPins,
   elabKeyAtPos,
   elabKeySig,
@@ -2918,9 +2924,10 @@ function memberFitsAt(c: i32, fe: i32, v: i32): i32 {
 function keyUnitOf(c: i32, fe: i32, own: i32, t: i32, ownKey: boolean): i32 {
   if ownFits(own, t) == 1 { return if ownKey { -1 } else { fe } }
   if c < 0 || c >= crDecl.length { return -1 }
-  if !plainMember(c) && !crCapturing[c] { return -1 }
   const u = memberUnitAtTy(crDecl[c], t)
-  return if u >= 0 && u != fe && envSlotShift(fnStmts[u]) == envSlotShift(fnStmts[fe]) { u } else { -1 }
+  if u < 0 || u == fe { return -1 }
+  if plainMember(c) { return if envSlotShift(fnStmts[u]) == 0 { u } else { -1 } }
+  return if crCapturing[c] && sharesEnv(u, fe) { u } else { -1 }
 }
 
 // Whether a value of function type `own` fits a call at closed type `t`: 1 assignable, 0 not, -1
@@ -3165,13 +3172,15 @@ function plainMember(c: i32): boolean {
 }
 
 // Creation `c`'s unit at signature `sg`: its own slot where that slot's key takes `sg`, else, for
-// a declared function capturing nothing, the declaration's instance at `sg`; a call through a
+// a declared function capturing nothing, the declaration's instance at `sg`, and for a capturing
+// one, its instance there that takes the creation's environment (`sharesEnv`); a call through a
 // record carries the member, not the instance that made it. -6 when no instance takes `sg`.
 function creationUnitAt(c: i32, sg: i32): i32 {
   const u = instOf(crDecl[c], sg, crSlot[c])
-  if u != -6 || !plainMember(c) { return u }
+  if u != -6 || !plainMember(c) && !crCapturing[c] { return u }
   const at = instOf(crDecl[c], sg, -1)
   if at < 0 { return -6 }
+  if crCapturing[c] && !sharesEnv(at, crSlot[c]) { return -6 }
   if gFnrepShadow == 1 {
     let q = 0
     while q < monoInstFe.length && monoInstFe[q] != at { q = q + 1 }
@@ -3180,6 +3189,17 @@ function creationUnitAt(c: i32, sg: i32): i32 {
     }
   }
   return at
+}
+
+// Whether unit `u` of a lambda takes the environment its unit `fe` is created with: one env layout
+// (`envShareKey`), `u` keyed under no enclosing instance.
+function sharesEnv(u: i32, fe: i32): boolean {
+  if u < 0 || fe < 0 || u >= fnStmts.length || fe >= fnStmts.length { return false }
+  const k = elabKeyAtPos(u)
+  if k < 0 || k >= ekParent.length || ekParent[k] >= 0 { return false }
+  if envSlotShift(fnStmts[u]) != 1 || envSlotShift(fnStmts[fe]) != 1 { return false }
+  const a = envShareKey(u)
+  return a != "" && a == envShareKey(fe)
 }
 
 // Under the shadow: resolutions to an instance registered after the walk began, and, at the
