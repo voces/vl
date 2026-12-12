@@ -53,13 +53,14 @@ lowered:
    decision records per call: a Closure class called at several signatures stores one entry per
    key in `$closure_k` ([`member-at-signature`](../proposals/member-at-signature.md)).
    Each member has a unit at each signature of its class: mono instances every call-signature key
-   the elaboration makes for a hole lambda capturing nothing (a key binding only its own parameter
-   holes) that no unit serves (`compiler/inst_sig_demand.vl:instSigDemands`), and a creation
-   capturing nothing is its declaration's unit at any signature
-   (`compiler/ir_fnrep.vl:creationUnitAt`); "capturing nothing" is read from the creation record,
-   not the declaration's environment, so a Closure entry also gates on the target unit's
-   environment (`keyUnitOf`); the Tag arms move onto that fact with the capturing member's entry
-   per key.
+   the elaboration makes for a hole lambda (a key binding only its own parameter holes) whose units
+   can take a creation's environment, that no unit serves
+   (`compiler/inst_sig_demand.vl:instSigDemands`). A creation capturing nothing is its
+   declaration's unit at any signature (`compiler/ir_fnrep.vl:creationUnitAt`), and a capturing
+   creation is its lambda's unit there that takes the creation's environment: one env layout, no
+   encloser with keyed instances (`sharesEnv`, `compiler/env_share.vl:envShareable`). "Capturing nothing" is read from the creation record, not the
+   declaration's environment, so a Closure entry also gates on the target unit's environment
+   (`keyUnitOf`).
    A Tag arm passes its dispatching call's arguments: a copy of the call that takes arguments of
    its own re-makes its arms at them (`compiler/check_elab_cap.vl:fnTagCallCopy`).
    Whether a member fits a call is one predicate (`compiler/ir_fnrep.vl:memberFitsAt`): the
@@ -70,7 +71,8 @@ lowered:
    reading (`sealedCallTy`): it must name its `$fnsig`, and it never stubs an arm. A Tag arm of a member with one unit that does not
    fit is a trap stub, an `unreachable` arm, not an instance (`armUnitAt`). A Closure class's entry
    at a call's key is the member's unit at that key: its own unit, a conversion of it where it
-   fits, else the declaration's unit keyed there for a member with no environment (`keyUnitOf`,
+   fits, else the declaration's unit keyed there for a member with no environment, or, for a
+   capturing member, its lambda's unit there sharing its environment (`keyUnitOf`,
    `memberUnitAtTy`); a call whose callee type is open is keyed at its own sealed signature
    (`sealedCallTy`). The checker checks every
    value reaching a callee against the callee's type, so a pair that does not fit was never
@@ -118,7 +120,9 @@ member, and its result is the join of theirs; requiring one result type would be
 missing lowering, not a language rule. Two closures share a functype exactly when their rendered
 signatures are byte-identical, and that is decided where the bytes exist: the type section renders
 each signature-pool entry once and points a later identical entry at the first, since heap indices
-are not assigned when signatures are interned. A slot token's kind letter is a coercion contract
+are not assigned when signatures are interned. Units with one env layout take one env struct type
+(`compiler/env_share.vl:envTypeFor`, by `envShareKey`): types
+in one rec group are nominal, so a creation's env must be the type its unit's body casts to. A slot token's kind letter is a coercion contract
 read at the call, so two kinds that share a heap type still keep distinct tokens.
 
 ## Interface
@@ -309,7 +313,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 
 Two places a function value moves between disagreeing on its storage. A dispatch arm, an
 instance demand or a parameter join made for a (member, call) pair no value of the member reaches:
-a pair that does not fit is a trap stub, and joins nothing.
+a pair that does not fit is a trap stub, and joins nothing. A closure whose env is built at one
+struct type and read at another: units with one env layout take one env type.
 
 ## Status and gaps
 
@@ -376,8 +381,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   tagged, whose value is one id, and decides a class the check left untagged; the other Bundle
   deciders do not read the decision. A capture-free hole lambda has an instance at each of its
   signature keys (`compiler/inst_sig_demand.vl`), and a held class's entry at a key is its
-  member's unit there, but a capturing lambda's key is not demanded, so the record stays the
-  producer for a capturing member; removed by FNREP R2 with the capturing member's entry per key. Where a
+  member's unit there, capturing or not, but a list element place is not decided, so the record
+  stays the producer where a list holds a maker's values (`fs = [mk(1), mk(2)]`); removed by FNREP
+  R2 with the list element's entries. Where a
   hand-back returns it (`lap(f) { ...; return f }`), the composition does not follow the returned
   parameter, so its facts lack the caller's calls (loud, at the verifier); removed by FNREP R3-4's
   returned-value follow. A tagged dispatch's result read at the type's storage is loud too; it
@@ -574,11 +580,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   when it carries the env. A member with no instance at the closure's signature
   (`tagCloMemberFe` -1) fails the compile loudly at the conversion. Removed when thunks are
   collected after their bodies.
-- A key under an enclosing instance, and a capturing lambda's key, is not demanded, and a member
-  with no unit at a call's signature holds the class (`held-inst`); removed by FNREP R2's
-  nested-key demand and the capturing member's entry per key. A closure class kept at today's
-  storage with no entry at a call's key (a capturing member's, or a call keyed at an open
-  signature) is refused at that call (`convRefuse`) rather than called at the creation's
+- A key under an enclosing instance is not demanded (a capturing lambda inside a generic or hole
+  maker), nor a capturing lambda's key whose env layout has no key, and a member with no unit at a
+  call's signature holds the class (`held-inst`); removed by FNREP R2's nested-key demand. A closure
+  class kept at today's storage with no entry at a call's key (a call keyed at an open signature,
+  or a place written with two different hole lambdas made in place) is refused at that call (`convRefuse`) rather than called at the creation's
   own entry. A maker's lambda is exempt only at a closed callee type, where the check
   adapts it, and a declared function read into a list only where the list stores it at its
   element type (a lambda value is stored as its creation made it). A keyed field class reads its
