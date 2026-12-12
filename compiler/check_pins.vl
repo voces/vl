@@ -85,7 +85,9 @@ import { expInfPinLets } from "./check_state"
 import { lamRetApply, lamRetReset } from "./check_fn_decl"
 import { pinHint, pinHintDrop, pinHintReport } from "./check_pin_hints"
 import { nodeStartTok } from "./fmt_util"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, i32ListIndexOf } from "./listutil"
+import { BND_DST, Bound, bndAt, bndCount } from "./check_iface"
+import { paramHoleName } from "./check_tp_join"
 import { identDeclOf } from "./symbols"
 import { strContains } from "./strutil"
 import { checkRestart, fvaBuiltReset } from "./check_core_state"
@@ -134,9 +136,6 @@ import { crRows } from "./check_capture_rows"
 import { vrIndex, vrOuterReadsInert, vrReset, vrSetFollow } from "./value_reach"
 import {
   declIsExportedFn,
-  expObsPinAt,
-  expObsPinParam,
-  expObsPinTy,
   expObsReadAt,
   expObsReadParam,
   expObsReset,
@@ -189,6 +188,8 @@ import {
 } from "./check_num_lit_state"
 import {
   T,
+  TyVar,
+  tyAt,
   tyEq,
   tyFillMisuse,
   tyFillMisuseReset,
@@ -1061,7 +1062,7 @@ function expParamInfer(): i32 {
           const p = nodeAt(px)
           if p is Param {
             if p.parType < 0 && !i32ListHas(expInfDone, px) {
-              if expInferParam(f, px, p.parName, up) { made = made + 1 }
+              if expInferParam(f, fx, px, p.parName, up) { made = made + 1 }
             }
           }
         }
@@ -1107,11 +1108,12 @@ function expUnparen(ix: i32, up: {[i32]: i32}): i32 {
   }
 }
 
-// Infers parameter `px` (named `nm`) of exported function `f` from what the parameter solve saw
-// of it: annotates it and records the hint when its pinning uses agree on one type, else queues
-// the refusal. True when annotated.
+// Infers parameter `px` (named `nm`) of exported function `f` (node `fx`) from its reads and its
+// destination rows: annotates it and records the hint when its pinning uses agree on one type,
+// else queues the refusal. True when annotated.
 function expInferParam(
   f: FuncDecl,
+  fx: i32,
   px: i32,
   nm: string,
   up: {[i32]: i32},
@@ -1153,10 +1155,14 @@ function expInferParam(
   const pinTy: i32[] = []
   const pinAt: i32[] = []
   const pinUse: string[] = []
+  const hole = paramHoleName(f.fnName, fx, i32ListIndexOf(f.fnParams, px))
+  const seen: i32[] = []
   i = 0
-  while i < expObsPinParam.length {
-    if expObsPinParam[i] == px {
-      expPinOf(f, nm, expObsPinAt[i], expObsPinTy[i], up, pinTy, pinAt, pinUse)
+  while i < bndCount(BND_DST) {
+    const b = bndAt(BND_DST, i)
+    if expDstReads(b, hole, nm) && !i32ListHas(seen, b.site) {
+      seen.push(b.site)
+      expPinOf(f, nm, b.site, b.a, up, pinTy, pinAt, pinUse)
     }
     i = i + 1
   }
@@ -1237,6 +1243,18 @@ function expInferParam(
   expInfDone.push(px)
   expInfHintAdd(px, nm, tyToStrUser(pinTy[0]), pinUse[0])
   return true
+}
+
+// Whether destination row `b` delivers a read of the parameter named `nm` whose hole is `hole`:
+// a binding initialised from the parameter is not it.
+function expDstReads(b: Bound, hole: string, nm: string): boolean {
+  if b.on < 0 || b.on >= T.tys.length { return false }
+  const v = tyAt(b.on)
+  const n = nodeAt(b.site)
+  if v is TyVar {
+    if n is Ident { return v.tvName == hole && n.identName == nm }
+  }
+  return false
 }
 
 // Adds the pin read `at` of `nm` delivered whole to `ty` makes, when the delivery is one a
