@@ -1,4 +1,6 @@
 import { inferCycleShared } from "./check_infer_groups"
+import { valueAtDstTy } from "./check_value_join"
+import { valueTailLeaves } from "./check_num_adopt"
 
 // The statements: `let`, `if` with its narrowing head, `while`, `for` over a range or a
 // collection, `return` and a block.
@@ -220,7 +222,6 @@ import {
   inferRetTyOf,
   lpPush,
   markValDiscard,
-  tpIfMarkOk,
   valDiscarded,
 } from "./check_if_value"
 import {
@@ -917,7 +918,20 @@ function letDeclGradeAnnotated(n: LetDecl, ix: i32, annot: i32, initTy: i32) {
   } else if !neverAnnot {
     // The check above is vacuous whenever a side is a hole — record the pair for the pin to
     // re-ask under substitution, only on the PASSING side (a failing one already reported, D572).
-    noteLetCstr(initTy, annot, n.letInit, n.letName)
+    // A join's arms are each delivered at the annotation (E13.2), so each is re-asked on its own.
+    const leaves = valueTailLeaves(n.letInit)
+    if leaves.length > 1 && tyHasTyVar(annot) {
+      for lf in leaves {
+        noteLetCstr(
+          valueAtDstTy(lf, nodeTyIxOf(lf), annot),
+          annot,
+          lf,
+          n.letName,
+        )
+      }
+    } else {
+      noteLetCstr(initTy, annot, n.letInit, n.letName)
+    }
     // The literal of a binding the solve gave a hole is built at each instance's pin.
     if (
       tyIsHole(annot)
@@ -1068,10 +1082,7 @@ export function checkLetDeclNodeIn(n: LetDecl, ix: i32) {
   }
   const keptJoin = if annot < 0 { letKeptJoinAtPin(n.letInit) } else { -1 }
   const initD0 = T.diags.length
-  if n.letInit >= 0 {
-    if tpEnvNames.length > 0 { tpIfMarkOk(n.letInit) }
-    initTy = checkNodeHook(n.letInit)
-  }
+  if n.letInit >= 0 { initTy = checkNodeHook(n.letInit) }
   if keptJoin >= 0 && initTy >= 0 { initTy = keptJoin }
   if annot < 0 && T.frames.length == 1 && (moduleGlobals[n.letName] ?? false) {
     initTy = letHoistedOpenCtn(ix, n.letInit, initTy)
@@ -2558,7 +2569,6 @@ function retIfArmsYield(ix: i32): boolean {
 
 export function checkRetStmtNode(n: RetStmt, ix: i32) {
   const want = T.curRet
-  if tpEnvNames.length > 0 { tpIfMarkOk(n.retArg) }
   // `T.curRet` is only ever `-1` at its `initChecker` reset, never written by a
   // function-body check (`checkFuncDeclNode` always saves/restores a real return type or
   // the `-2` inferring sentinel) — so `-1` here means this `return` is not inside any

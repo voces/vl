@@ -199,10 +199,6 @@ import {
   nodeCtxTyIxOf,
   nodeRepStamped,
   nodeRepTyIxOf,
-  retNatural,
-  retNaturalErr,
-  retNaturalErrSet,
-  retNaturalSet,
 } from "./check_core_state"
 import { covarWriteThrough } from "./check_covar_write"
 import { cstrCandAny } from "./check_cstr_probe"
@@ -310,14 +306,12 @@ import {
   memRule,
   monoClobOpen,
   monoNatOpen,
-  monoRecheckEnd,
   omitFieldNullDeliver,
   pinBmCstrElems,
   printRule,
   tplInstPick,
   ufcsRule,
 } from "./check_demands"
-import { tpMembersListText } from "./check_diag_text"
 import { isBlockBody } from "./block_body"
 import {
   callDstTyForGeneric,
@@ -414,12 +408,6 @@ import {
   luTrap,
   monoRecheckDepth,
   monoRecheckDepthSet,
-  tpIfCmpBad,
-  tpIfCmpBadSet,
-  tpIfCmpNamesSet,
-  tpIfCmpOnSet,
-  tpIfCmpTysSet,
-  tpIfRowBuilt,
 } from "./check_list_union"
 import {
   lexValueCapped,
@@ -545,9 +533,6 @@ import {
 import { recordListWidenRetag } from "./check_retag_rows"
 import {
   QuietRun,
-  RB_PINNED,
-  checkMark,
-  checkRollback,
   prbArmed,
   prbEnter,
   prbLeave,
@@ -572,23 +557,11 @@ import {
   tyVarsOfEnclosingGeneric,
 } from "./check_subst"
 import {
-  noteTpIfRe,
   paramHoleName,
-  tpIfFn,
-  tpIfFnHasRow,
-  tpIfJoin,
-  tpIfNode,
-  tpIfReCount,
-  tpIfReFn,
-  tpIfReNames,
-  tpIfReOwner,
-  tpIfReParams,
-  tpIfReStart,
-  tpIfReTys,
   tyIsDeferredJoin,
   tyParamsApartIn,
 } from "./check_tp_join"
-import { atCallWhere, atCallWhereAs } from "./check_at_call"
+import { atCallWhereAs } from "./check_at_call"
 import {
   fvaFnMayDiffer,
   fvaNestedFnDiffers,
@@ -723,8 +696,6 @@ import {
   tyHasTyVar,
   tyHoldsHole,
   tyIsLitUnionLike,
-  tysHaveTyVarIn,
-  unionMemberCountOf,
 } from "./tyquery"
 import {
   fvaListCopyAt,
@@ -1010,204 +981,6 @@ function fsbNoteFnDelivery(src: i32, dst: i32) {
   const noIx: i32[] = []
   const noNode: i32[] = []
   return fsbNoteCall(src, d, CSTR_ANYFN, "", none, noIx, noNode, args)
-}
-
-// The if-joins of `calleeFn` a call re-asks at its bindings: a join that stays apart there
-// re-checks the callee's body at the pinned parameter types `pTys`, and one still open (a
-// generic caller) is parked until the caller's own pin (D2832).
-export function validateTpIfJoins(
-  bNames: string[],
-  bTys: i32[],
-  pTys: i32[],
-  retTy: i32,
-  ix: i32,
-  calleeFn: i32,
-) {
-  if calleeFn < 0 || monoRecheckDepth > 0 || inferQuiet { return 0 }
-  const owner = cstrOwnerTop()
-  if tysHaveTyVarIn(bTys) {
-    if owner >= 0 && tpIfFnHasRow(calleeFn) {
-      noteTpIfRe(calleeFn, owner, bNames, bTys, pTys)
-    }
-  } else {
-    tpIfPinCheck(calleeFn, pTys, bNames, bTys, retTy, ix)
-  }
-  // The joins a generic callee of this body left open, now pinned in this body's terms.
-  const n0 = tpIfReFn.length
-  let r = 0
-  while r < n0 {
-    if tpIfReOwner[r] == calleeFn {
-      const rNames: string[] = []
-      const rTys: i32[] = []
-      let q = 0
-      while q < tpIfReCount[r] {
-        rNames.push(tpIfReNames[tpIfReStart[r] + q])
-        rTys.push(substTyDeep(tpIfReTys[tpIfReStart[r] + q], bNames, bTys))
-        q = q + 1
-      }
-      const rParams: i32[] = []
-      const ps = tpIfReParams[r]
-      let pi = 0
-      while pi < ps.length {
-        rParams.push(substTyDeep(ps[pi], bNames, bTys))
-        pi = pi + 1
-      }
-      if tysHaveTyVarIn(rTys) {
-        if owner >= 0 { noteTpIfRe(tpIfReFn[r], owner, rNames, rTys, rParams) }
-      } else {
-        // The parked call's result is held to the callee's own result at these bindings, as a
-        // direct call holds it to its type (D16946).
-        const rRet = tpIfReRetTy(tpIfReFn[r], rNames, rTys)
-        tpIfPinCheck(tpIfReFn[r], rParams, rNames, rTys, rRet, ix)
-      }
-    }
-    r = r + 1
-  }
-  return 0
-}
-
-// The result of function `fn` at the bindings `bNames`/`bTys`, or -1 where it stays open.
-function tpIfReRetTy(fn: i32, bNames: string[], bTys: i32[]): i32 {
-  const ft = nodeTyIxOf(fn)
-  if ft < 0 || ft >= T.tys.length { return -1 }
-  const f = tyAt(ft)
-  if !(f is TyFunc) || f.fnRet < 0 { return -1 }
-  const r = substTyDeep(f.fnRet, bNames, bTys)
-  return if r >= 0 && !tyHasTyVar(r) { r } else { -1 }
-}
-
-// The joins of `fn` at the concrete bindings `bNames`/`bTys`: one that stays apart where it is
-// not built as a union refuses the call, and otherwise the body is re-checked there.
-function tpIfPinCheck(
-  fn: i32,
-  pTys: i32[],
-  bNames: string[],
-  bTys: i32[],
-  retTy: i32,
-  ix: i32,
-) {
-  let apartJ = -1
-  let apartK = -1
-  let unbuilt = -1
-  let unbuiltK = -1
-  let k = 0
-  while k < tpIfFn.length {
-    if tpIfFn[k] == fn {
-      const sj = substTyDeep(tpIfJoin[k], bNames, bTys)
-      if sj >= 0 && !tyHasTyVar(sj) && tyReachesUnion(sj) {
-        // The widest names the whole chain of an `else if`, whose links are rows too.
-        if apartJ < 0 || unionMemberCountOf(sj) > unionMemberCountOf(apartJ) {
-          apartJ = sj
-          apartK = k
-        }
-        if unbuilt < 0 && !tpIfRowBuilt(k) {
-          unbuilt = sj
-          unbuiltK = k
-        }
-      }
-    }
-    k = k + 1
-  }
-  if apartJ < 0 { return 0 }
-  let msg = ""
-  if unbuilt >= 0 {
-    apartJ = unbuilt
-    apartK = unbuiltK
-    msg = "no one list holds it where its value goes — bind it to a `const`, or deliver it where its union is declared"
-  } else {
-    msg = tpIfRecheck(fn, pTys, bNames, bTys, retTy)
-  }
-  if msg == "" { return 0 }
-  let fName = ""
-  const fd = nodeAt(fn)
-  if fd is FuncDecl { fName = fd.fnName }
-  tErr(
-    "the branches of an `if`, `match` or `??` join "
-      + tpMembersListText(apartJ)
-      + " ("
-      + atCallWhere(fn, fName, tpIfJoin[apartK], tpIfNode[apartK], ix)
-      + "): "
-      + msg,
-    ix,
-  )
-  return 0
-}
-
-// Re-checks the body of `fn` at the pinned parameter types `pTys`, where a join of its is a
-// union of lists, and answers the first sentence that body earns there ("" for none). A value
-// the body hands back is held to the call's type `retTy` (-1: not asked), and a list or record
-// the instance would build of the join at the template's one-list type is refused.
-function tpIfRecheck(
-  fn: i32,
-  pTys: i32[],
-  bNames: string[],
-  bTys: i32[],
-  retTy: i32,
-): string {
-  const dn = nodeAt(fn)
-  if !(dn is FuncDecl) { return "" }
-  let i = 0
-  while i < pTys.length {
-    if pTys[i] < 0 || tyHasTyVar(pTys[i]) { return "" }
-    i = i + 1
-  }
-  let want = retTy
-  if want >= 0 && (tyHasTyVar(want) || want == TY_ERR || isVoidTy(want)) {
-    want = -1
-  }
-  if prbArmed { prbEnter() }
-  const cs = checkMark()
-  const savedRet = T.curRet
-  const savedFn = curFnDeclIx
-  const savedNat = retNatural
-  const savedNatErr = retNaturalErr
-  // An unasked return is `TY_ERR`, which every value passes: `-2` would bank the returns as
-  // witnesses of whatever function is being inferred around this call.
-  if want >= 0 { T.curRet = want } else { T.curRet = TY_ERR }
-  curFnDeclIx = fn
-  const savedNjFn = njFnIx
-  njFnIxSet(fn)
-  cstrOwnerStack.push(fn)
-  tpIfCmpNamesSet(bNames)
-  tpIfCmpTysSet(bTys)
-  tpIfCmpBadSet("")
-  tpIfCmpOnSet(true)
-  const d0 = T.diags.length
-  let msg = ""
-  const sv = monoRecheckBegin(fn, pTys, bNames, bTys)
-  if sv != null { bodyStmtsWalk(fn, bodyStmtPreNone) }
-  if sv != null {
-    if T.diags.length > d0 { msg = T.diags[d0].tmsg }
-    if msg == "" && want >= 0 {
-      const rets: i32[] = []
-      collectRetValues(dn.fnBody, rets)
-      let r = 0
-      while r < rets.length && msg == "" {
-        const rt = checkNodeHook(rets[r])
-        if rt >= 0 && rt != TY_ERR && rt != TY_VOID && rt != TY_NEVER {
-          if !assignable(rt, want) {
-            msg = "it returns "
-              + tyToStr(rt)
-              + ", which the call reads as "
-              + tyToStr(want)
-          }
-        }
-        r = r + 1
-      }
-    }
-    monoRecheckEnd(sv)
-  }
-  tpIfCmpOnSet(false)
-  if msg == "" { msg = tpIfCmpBad }
-  cstrOwnerStack.pop()
-  curFnDeclIx = savedFn
-  njFnIxSet(savedNjFn)
-  T.curRet = savedRet
-  retNaturalSet(savedNat)
-  retNaturalErrSet(savedNatErr)
-  checkRollback(cs, RB_PINNED)
-  if prbArmed { prbLeave("tpIfRecheck") }
-  return msg
 }
 
 // A declared generic function delivered by name as a value to the concrete function type
@@ -5903,8 +5676,6 @@ function recheckBodyScopeOpen(declIx: i32, paramTyIxs: i32[]) {
   }
   return 0
 }
-
-function bodyStmtPreNone(_s: i32): i32 { return 0 }
 
 // Checks declaration `declIx`'s body statements in order through the statement steps, each handed
 // to `pre` before its check; an expression body's value is its implicit return, graded against

@@ -97,7 +97,8 @@ import {
   oerIsPending,
   oerSourceRead,
 } from "./check_asg_rows"
-import { curFnDeclIx, inferQuiet, tpEnvNames } from "./check_cursor"
+import { curFnDeclIx, inferQuiet } from "./check_cursor"
+import { valueJoinArmTys } from "./check_value_join"
 import { boundObjRootOf } from "./check_decl_scan"
 import {
   daJoinArms,
@@ -117,7 +118,6 @@ import {
   objShapeAdapterlessAt,
   objShapeAdapterlessErr,
   stampNullLeaves,
-  tpIfCmpNode,
 } from "./check_fit_rules"
 import {
   anyParamMentionsTyParam,
@@ -179,8 +179,7 @@ import {
   retTailPosSet,
   voidSlotExemptExpr,
 } from "./check_leaf_steps"
-import { monoRecheckDepth, noteTpJoinRow, tpIfCmpOn } from "./check_list_union"
-import { tpIfJoinAt, tpIfOkAt } from "./check_tp_join"
+import { monoRecheckDepth } from "./check_list_union"
 import { constIntExprIs, constIntExprVal, u8LexValue } from "./check_literals"
 import { cmpLitTyOf } from "./check_match_desugar"
 import {
@@ -223,8 +222,6 @@ import {
   instAllocTyNote,
   joinArmLit,
   joinFloatLitTails,
-  joinTys,
-  joinVariantTys,
   noteIfHoleJoin,
   sameVariantTy,
   substTyDeep,
@@ -233,7 +230,6 @@ import {
   tErrCodedData,
   tErrPushTok,
   tErrUnsupported,
-  tyParamArmAbsorbs,
   voidValueErr,
   widenLitTy,
 } from "./check_relate_core"
@@ -241,11 +237,6 @@ import { inDeadArm } from "./check_side_rows"
 import { joinClashMsg, joinClashMsgSet } from "./check_subst"
 import { tpBoundOfName } from "./check_tp_bound"
 import { mapKeyTySupported } from "./check_ty_rep"
-import {
-  tpApartConcrete,
-  tpApartConcreteSet,
-  tyParamsPart,
-} from "./check_type_shape"
 import {
   T,
   TY_ERR,
@@ -265,7 +256,6 @@ import {
   tyAt,
   tyBearsNull,
   tyEq,
-  tyJoinMark,
   tyMentionsTyVarNamed,
   tyToStr,
 } from "./check_types"
@@ -534,27 +524,6 @@ function fsbRefuse(decl: i32, rt: i32, ix: i32) {
     CODE_GENERIC_BINDING_CONCRETE_WRITE,
     data,
   )
-}
-
-// Records the if-join `ix` of `a` and `b`, collapsed to `j`, when the return-set rule would
-// keep a type parameter's list apart in it; a pin that re-joins it apart re-checks the body.
-// `ok` says the join is delivered where an instance can build it as a union (`tpIfMarkOk`).
-export function noteTpIfJoin(ix: i32, a: i32, b: i32, j: i32, ok: boolean) {
-  if tpEnvNames.length == 0 || monoRecheckDepth > 0 { return 0 }
-  if ix < 0 || a < 0 || b < 0 || j < 0 { return 0 }
-  if !tyHasTyVar(a) && !tyHasTyVar(b) { return 0 }
-  const saved = tpApartConcrete
-  tpApartConcreteSet(true)
-  let aj = -1
-  if (
-    tyParamsPart(a, b, 0)
-    || tyParamArmAbsorbs(a, b)
-    || tyParamArmAbsorbs(b, a)
-  ) {
-    aj = joinTys(a, b)
-  }
-  tpApartConcreteSet(saved)
-  return noteTpJoinRow(ix, aj, j, ok)
 }
 
 // A `self`-function the member-call order can never reach is refused at its declaration
@@ -1311,7 +1280,6 @@ export function checkNodeDone(ix: i32, t: i32, savedTail: boolean) {
     }
     noteNestCstr(t, ix)
   }
-  if tpIfCmpOn { tpIfCmpNode(ix, t) }
   return 0
 }
 
@@ -1639,7 +1607,6 @@ function checkIfTail(
       daElseDiverges,
       elseIsLink,
       f32Keep,
-      ifTail,
     )
     // A join of a hole arm with literal arms holds every arm seed below it at every pin, so it
     // stands for them in the inferred return as one seed (`HD_LITJ`).
@@ -1676,13 +1643,22 @@ function ifWaitsOnOpenElem(
   return true
 }
 
-// The join of `if` `ix`'s arm values `a` (arm `aArm`) and `b`: `joinArmLit`'s, except that an
-// instance re-checking an `if` its generic body kept apart (D2760) keeps two lists apart, as the
-// instance's own type of the `if` does, so each arm is built at its own list.
-export function ifArmsJoin(ix: i32, a: i32, aArm: i32, b: i32, bArm: i32): i32 {
-  if elabCapLive() && tyJoinMark(nodeTyIxOf(ix)) > 0 && listsApart(a, b) {
-    return joinVariantTys(a, b)
-  }
+// The join of `if` `ix`'s arm values `a` (arm `aArm`) and `b` (arm `bArm`): a literal arm beside
+// a hole arm is their `HD_LITJ` join, else `joinArmLit`'s.
+export function ifArmsJoin(
+  ix: i32,
+  a0: i32,
+  aArm: i32,
+  b0: i32,
+  bArm: i32,
+): i32 {
+  const vt = valueJoinArmTys(
+    [oerArmTail(aArm), oerArmTail(bArm)],
+    [a0, b0],
+    joinWantAt.get(ix) ?? -1,
+  )
+  const a = vt[0]
+  const b = vt[1]
   const aLit = armLit(a, aArm)
   const bLit = armLit(b, bArm)
   const lj = litArmJoinHole(a, aLit, b, ix, bLit)
@@ -1690,12 +1666,6 @@ export function ifArmsJoin(ix: i32, a: i32, aArm: i32, b: i32, bArm: i32): i32 {
   const lk = litArmJoinHole(b, bLit, a, ix, aLit)
   if lk >= 0 { return lk }
   return joinArmLit(a, aLit, b, bLit)
-}
-
-// Whether `a` and `b` are two list types of different element types.
-function listsApart(a: i32, b: i32): boolean {
-  if a < 0 || b < 0 || a >= T.tys.length || b >= T.tys.length { return false }
-  return tyAt(a) is TyArray && tyAt(b) is TyArray && !tyEq(a, b)
 }
 
 // The value type of `checkIfTail`'s `if` node `ix` with an `else`: the join of the two arm
@@ -1709,7 +1679,6 @@ function ifTailElseJoin(
   daElseDiverges: boolean,
   elseIsLink: boolean,
   f32Keep: boolean,
-  ifTail: boolean,
 ): i32 {
   let thenPlain = thenTy
   let elsePlain = elseTy
@@ -1770,17 +1739,6 @@ function ifTailElseJoin(
       elsePlain,
       plainJoin,
       joinWantAt.get(ix) ?? -1,
-    )
-  }
-  if tpEnvNames.length > 0 && !thenExits && !daElseDiverges {
-    let elseApart = elsePlain
-    if elseIsLink { elseApart = tpIfJoinAt.get(n.ifElse) ?? elsePlain }
-    noteTpIfJoin(
-      ix,
-      thenPlain,
-      elseApart,
-      plainJoin,
-      ifTail || tpIfOkAt.has(ix),
     )
   }
   return plainJoin
