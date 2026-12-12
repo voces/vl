@@ -3,7 +3,8 @@
 [Architecture](../README.md) › [Proposals](README.md) › `value-join`
 
 **Status:** planned. Built in part: in a generic template `if`, `match`, `??`, a list literal's
-elements, the return set and a loop's `break` values meet their arms through one producer
+elements, the return set and a loop's `break` values meet their arms through one producer, with
+the gaps [hole-infer](../hole-infer/README.md) names
 (`compiler/check_value_join.vl:valueJoinArmTys`, a list or record literal arm's numbers at their
 width beside another arm's parameter) and one apart rule
 (`compiler/check_type_shape.vl:tyParamsPart`, in every join form). At a banked destination `??` and `if` share

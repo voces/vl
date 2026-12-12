@@ -353,6 +353,7 @@ import {
   holePinHeld,
   holePinHeldSet,
   mapPinReadTy,
+  tyLitWidthRows,
 } from "./check_hole_pins"
 import {
   f32JoinAdoptCount,
@@ -12494,13 +12495,13 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     if own { return lOwn }
     if root != hdBase[row] && rPin >= 0 && !tyIsHole(rPin) {
       const pt = litDstPartAt(hdBase[row], root, rPin)
-      const pw = if pt >= 0 { numLitWidthAtPin("dst", hdAlt[row], pt, lNull) } else { -1 }
+      const pw = if pt >= 0 { numLitWidthAtPin("dst", hdAlt[row], lOwn, pt, lNull) } else { -1 }
       return if pw >= 0 { pw } else { lOwn }
     }
     const lPin = if root == hdBase[row] { rPin } else { substHoleTy(hdBase[row], bNames, bTys) }
     if lPin < 0 { return -1 }
     if tyIsHole(lPin) { return rebaseHoleUnder(row, lPin, bNames, bTys) }
-    const lw = numLitWidthAtPin(hdField[row], hdAlt[row], lPin, lNull)
+    const lw = numLitWidthAtPin(hdField[row], hdAlt[row], lOwn, lPin, lNull)
     return if lw >= 0 { lw } else { lOwn }
   }
   // A hole arm's join with a literal arm (T3.6): the pin where every literal holds its value there.
@@ -13830,18 +13831,20 @@ function genAppCarry(origTy: i32, newTy: i32, bNames: string[], bTys: i32[]) {
   return 0
 }
 
-// The members of a union re-joined one at a time, as the join that made it would at these types,
-// each a list that keeps its own storage (`joinKeepingStorage`).
-function rejoinMembers(ms: i32[]): i32 {
+// The members of a union re-joined one at a time, as the join that made it would at these types.
+// `fixed[i]` says member `i` is an existing value, which keeps its storage (`joinKeepingStorage`).
+function rejoinMembers(ms: i32[], fixed: boolean[]): i32 {
   const apart = njRejoinApart
   njRejoinApartSet(false)
   if ms.length == 0 { return -1 }
   let r = ms[0]
+  let rFixed = fixed[0]
   let i = 1
   while i < ms.length {
     njApartSet(apart)
-    r = joinKeepingStorage(r, true, ms[i], true)
+    r = joinKeepingStorage(r, rFixed, ms[i], fixed[i])
     njApartSet(false)
+    rFixed = rFixed || fixed[i]
     i = i + 1
   }
   return rejoinDropSubsumed(r)
@@ -14522,8 +14525,10 @@ function substLeavesOpen(m: i32): boolean {
 }
 
 // Re-joins the substituted members `ms` of a union a join kept apart at `tyIx`, under the rule
-// that kept them apart, each stored as built: a fresh literal's width is already its member's term.
-function substRejoinApart(tyIx: i32, ms: i32[]): i32 {
+// that kept them apart. A template member `tms[i]` holding a literal's width term (`HD_LITW`) is
+// a fresh literal, which the re-join may still build at another member; any other is stored as
+// built. `tms` of another length than `ms` marks every member stored as built.
+function substRejoinApart(tyIx: i32, tms: i32[], ms: i32[]): i32 {
   // Members the vector leaves open (a forwarder's own parameters, the template's own allocation)
   // are not decided here: the join stays apart over them, and the instance that pins them
   // re-joins it (D14734). Substitution writes no type but the call's own copies.
@@ -14545,7 +14550,11 @@ function substRejoinApart(tyIx: i32, ms: i32[]): i32 {
     if pj >= 0 { return pj }
   }
   njRejoinApartSet(tyJoinMark(tyIx) == 2)
-  return rejoinMembers(ms)
+  const fixed: boolean[] = []
+  for m, k in ms {
+    fixed.push(tms.length != ms.length || tyLitWidthRows(tms[k]).length == 0)
+  }
+  return rejoinMembers(ms, fixed)
 }
 
 // The pin of join `tyIx` of written union `wu` and a concrete type, members `out` substituted:
@@ -14570,7 +14579,9 @@ function paramLitRejoin(tyIx: i32, wu: i32, out: i32[]): i32 {
   }
   if grp.length == 0 { return -1 }
   njRejoinApartSet(true)
-  let r = rejoinMembers(grp)
+  const gFixed: boolean[] = []
+  for _ in grp { gFixed.push(true) }
+  let r = rejoinMembers(grp, gFixed)
   for m in rest { r = joinTys(r, m) }
   return rejoinDropSubsumed(r)
 }
@@ -14592,7 +14603,9 @@ function substNullableTy(
     // A kept-apart join's null wraps its union: the members re-join as one set (D3267).
     const flat: i32[] = []
     flattenVariantsInto(n2, flat)
-    n2 = substRejoinApart(tyIx, flat)
+    const tflat: i32[] = []
+    flattenVariantsInto(t.nInner, tflat)
+    n2 = substRejoinApart(tyIx, tflat, flat)
   }
   if n2 != t.nInner {
     // `T | null` at `T = null` is `null`: the language has no second null (D10271).
@@ -14682,7 +14695,7 @@ function substUnionTy(
   if kout.length == 0 { return TY_NEVER }
   if kout.length == 1 && kout.length < ms.length { return kout[0] }
   // A union the return-set join kept apart re-joins under the same rule (D2784).
-  if tyJoinMark(tyIx) > 0 { return substRejoinApart(tyIx, kout) }
+  if tyJoinMark(tyIx) > 0 { return substRejoinApart(tyIx, kms, kout) }
   return substUnionRebuild(kms, kout)
 }
 

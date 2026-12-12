@@ -77,21 +77,28 @@ of its holes.
    `match`, a `??`, a list literal's elements, a return set and a loop's `break` values, a number in
    a list or record literal arm takes its width where another arm's part at the same path, through
    a list element, a nullable or a record field, is one parameter
-   (`compiler/check_value_join.vl:valueJoinArmTys`; the return set meets its logged witnesses so
-   once the body ends, `valueJoinRetFold`, deciding member types while the return's delivery at
-   the result types the nodes): a literal list element `HD_LITW` rule `dst`, a typed list element
-   rule `conv` (the part at the pin where T2.6 converts it, else its own type), a record field the
-   field's join. A list literal whose elements are all number literals takes one width for them,
-   the one every element holds its value at (T3.6). Beside `T | null` the term's pre-type is
-   `own | null`, its nullable bit: `null` comes with the width where the pin takes the literal,
-   else the literal keeps its own type (`numLitWidthAtPin`, every rule). Beside a concrete list
-   part a number takes that part's width where it fits, as the join adopts it. Beside two or more
-   distinct parameters a literal keeps its own type. So `[t]` beside `[1]` is `T[] | W[]`, one
-   `f64[]` at `T := f64` and `string[] | i32[]` at `T := string`, as the concrete joins are. A pin
-   re-joins the members it substitutes, each stored as built: the literal's freshness is its
-   member's term. An instance records such a join at the template's term
+   (`compiler/check_value_join.vl:valueJoinArmTys`; the return set meets its logged witnesses, a
+   returned `if` or `match` by each value leaf, once the body ends, `valueJoinRetFold`, deciding
+   member types while the return's delivery at the result types the nodes): a literal list
+   element `HD_LITW` rule `dst`, a typed list element rule `conv` (the part at the pin where it is
+   that type or T2.6 converts it, else its own type), a record field the field's join. A list
+   whose element type is a number takes one `conv` term for its elements, rooted at the list, as
+   the concrete join of two lists meets their element types. Beside `T | null` a list part's term
+   has the pre-type `own | null`, its nullable bit: `null` comes with the width where the pin takes
+   it, else the part keeps its own type (`numLitWidthAtPin`, every rule). Beside two or more
+   distinct parameters a literal keeps its own type. A width term parts from another and from a
+   closed type under a constructor (`tyParamsPart`), so a moved arm stays its own member until the
+   pin. So `[t]` beside `[1]` is `T[] | W[]`, one `f64[]` at `T := f64` and `string[] | i32[]` at
+   `T := string`. A pin re-joins the members it substitutes: a member holding a width term is a
+   fresh literal, which the re-join may build at another member, and any other is stored as built
+   (`compiler/check_relate_core.vl:substRejoinApart`): the literal's freshness is its member's
+   term. An instance records such a join at the template's term
    (`compiler/inst_lit_width.vl:elabLitWidthBank`), and a read over a union of lists one of whose
    elements is such a term is typed and lowered per arm (`compiler/check_list_union.vl:luReadsPerArm`).
+   Not yet: a fresh literal with no term (`[t]`, a list beside two parameters) is stored as built
+   at the pin, where the concrete join may build it at another list; the concrete `if` and
+   `match` meet `[1]` beside `i32[]` and `[2.5]` differently; and a per-arm read cannot walk a
+   union at a record pin, or read one through a record field (D19298).
    Not yet: at a brand and its base, a record field or a closure result the return set joins still
    reads as the first binding at the pin, which emit then refuses. Two reads through the two sides of one `is` test are the guard
    view's (`readsOneTest`).
