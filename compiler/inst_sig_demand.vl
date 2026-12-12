@@ -1,7 +1,7 @@
 // `inst_sig_demand.vl` — the per-signature instance demand: each call-signature key the
 // elaboration made for a hole lambda has a unit, so a member of a function-value class has its
 // instance at every signature its class is called at (`docs/architecture/fnrep`).
-import { FuncDecl, nodeAt } from "./ast"
+import { FuncDecl, i32ToStr, nodeAt } from "./ast"
 import { arrowHolePrefix } from "./check_arrow_facts"
 import {
   ekByDecl,
@@ -10,25 +10,44 @@ import {
   ekParent,
   elabKeyAtPos,
   elabKeyCheckParamTys,
+  elabSrcDecl,
 } from "./emit_elab"
-import { envShareable } from "./env_share"
+import { envKeyed, envShareable } from "./env_share"
 import { criFnIsAnonLambda } from "./emit_local_scope"
-import { monoGen, monoInstFe, monoInstOrig, monoOrigNode } from "./emit_state"
+import { fnParent, fnStmts, monoGen, monoOrigNode } from "./emit_state"
 
-// A hole lambda's template slot and the parameter types of a key no unit of it serves.
-export type SigDemand = { sdFe: i32, sdTys: i32[] }
+// A hole lambda's template slot, the parameter types of a key no unit of it serves, and the
+// enclosing instance the key sits under (-1 the top frame).
+export type SigDemand = { sdFe: i32, sdTys: i32[], sdFrame: i32 }
 
-// Each top-frame signature key of a hole lambda templated below slot `nDecl` whose units can take a
-// creation's environment (`envShareable`) that no unit serves
-// (`sigKeyServed`), for mono to instance.
+// Each signature key of a hole lambda templated below slot `nDecl` that no unit serves, for mono
+// to instance: a top-frame key where its units can take a creation's environment
+// (`envShareable`), and a key under an enclosing instance in its encloser's slot there, whose
+// bindings give every unit the lambda's one env layout (`envKeyed`).
 export function instSigDemands(nDecl: i32): SigDemand[] {
   const out: SigDemand[] = []
+  // Each emitted slot by its declaration and the key it resolves to (`elabKeyAtPos`): a key's unit
+  // is its declaration's slot there, and a nested key is demanded in the encloser's slot there.
+  const slotAt: {[string]: i32} = Map()
+  let q = 0
+  while q < fnStmts.length {
+    const kq = elabKeyAtPos(q)
+    const at = i32ToStr(elabSrcDecl(fnStmts[q])) + "@" + i32ToStr(kq)
+    if kq >= 0 && !slotAt.has(at) { slotAt[at] = q }
+    q = q + 1
+  }
   let fe = 0
   while fe < nDecl {
-    if monoGen[fe] == 1 && criFnIsAnonLambda(fe) && envShareable(fe) {
+    if monoGen[fe] == 1 && criFnIsAnonLambda(fe) {
       for k in ekByDecl[monoOrigNode[fe]] ?? [] {
-        if ekParent[k] < 0 && isSigKey(k) && !sigKeyServed(fe, k) {
-          out.push({ sdFe: fe, sdTys: elabKeyCheckParamTys(k) })
+        if !isSigKey(k) || slotAt.has(i32ToStr(ekDecl[k]) + "@" + i32ToStr(k)) {
+          continue
+        }
+        const pk = ekParent[k]
+        const frame = if pk >= 0 { slotAt[i32ToStr(enclDecl(fe)) + "@" + i32ToStr(pk)] ?? -1 } else { -1 }
+        const keyed = if pk < 0 { envShareable(fe) } else { frame >= 0 && envKeyed(fe) }
+        if keyed {
+          out.push({ sdFe: fe, sdTys: elabKeyCheckParamTys(k), sdFrame: frame })
         }
       }
     }
@@ -37,26 +56,31 @@ export function instSigDemands(nDecl: i32): SigDemand[] {
   return out
 }
 
-// Whether key `k` binds only its lambda's own parameter holes: a call's signature, as the
-// composition keys a member (`check_member_binding.vl:memberBindingAt`), not a storage or row key.
+// The declaration whose body slot `fe` is lifted from; -1 at the top.
+function enclDecl(fe: i32): i32 {
+  const p = if fe < fnParent.length { fnParent[fe] } else { -1 }
+  return if p >= 0 && p < fnStmts.length { elabSrcDecl(fnStmts[p]) } else { -1 }
+}
+
+// Whether key `k` binds only its lambda's own parameter holes, beside what its enclosing key binds:
+// a call's signature, as the composition keys a member (`check_member_binding.vl:memberBindingAt`),
+// not a storage or row key.
 function isSigKey(k: i32): boolean {
   const f = nodeAt(ekDecl[k])
   if !(f is FuncDecl) || ekNames[k].length == 0 { return false }
   const pre = arrowHolePrefix(f, ekDecl[k])
+  const pk = ekParent[k]
+  let own = 0
   for nm in ekNames[k] {
-    if nm.slice(0, pre.length) != pre { return false }
+    if nm.slice(0, pre.length) == pre { own = own + 1 }
+    else if pk < 0 || !namesHas(ekNames[pk], nm) { return false }
   }
-  return true
+  return own > 0
 }
 
-// Whether a unit of the lambda templated at slot `fe` sits at key `k`: the template's own slot or
-// one of its instances, as `ir_fnrep.vl:keyedUnitOf` finds it.
-function sigKeyServed(fe: i32, k: i32): boolean {
-  if elabKeyAtPos(fe) == k { return true }
-  let q = 0
-  while q < monoInstFe.length && q < monoInstOrig.length {
-    if monoInstOrig[q] == fe && elabKeyAtPos(monoInstFe[q]) == k { return true }
-    q = q + 1
+function namesHas(names: string[], nm: string): boolean {
+  for x in names {
+    if x == nm { return true }
   }
   return false
 }

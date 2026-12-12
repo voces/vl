@@ -54,12 +54,17 @@ lowered:
    decision records per call: a Closure class called at several signatures stores one entry per
    key in `$closure_k` ([`member-at-signature`](../proposals/member-at-signature.md)).
    Each member has a unit at each signature of its class: mono instances every call-signature key
-   the elaboration makes for a hole lambda (a key binding only its own parameter holes) whose units
-   can take a creation's environment, that no unit serves
-   (`compiler/inst_sig_demand.vl:instSigDemands`). A creation capturing nothing is its
-   declaration's unit at any signature (`compiler/ir_fnrep.vl:creationUnitAt`), and a capturing
-   creation is its lambda's unit there that takes the creation's environment: one env layout, no
-   encloser with keyed instances (`sharesEnv`, `compiler/env_share.vl:envShareable`). "Capturing nothing" is read from the creation record, not the
+   the elaboration makes for a hole lambda (a key binding only its own parameter holes, beside what
+   its enclosing key binds) that no unit serves (`compiler/inst_sig_demand.vl:instSigDemands`): a
+   top-frame key whose units can take a creation's environment, and a key under the instance its
+   encloser's slot resolves to, built in that slot's frame (`compiler/emit_mono.vl:monoPinLamAtTys`)
+   where the lambda has one env layout. A slot is a unit of a key where it resolves to the key and
+   is the key's declaration emitted. A creation capturing nothing is its declaration's unit at any
+   signature (`compiler/ir_fnrep.vl:creationUnitAt`); a creation lifted into a keyed instance's
+   frame takes its declaration's key under that instance (`keyedUnitOf`), and a capturing creation
+   is its lambda's unit there that takes the creation's environment: one env layout, and either no
+   encloser with keyed instances or a unit lifted into the same instance's frame (`sharesEnv`,
+   `compiler/env_share.vl:envShareable`). "Capturing nothing" is read from the creation record, not the
    declaration's environment, so a Closure entry also gates on the target unit's environment
    (`keyUnitOf`).
    A Tag arm passes its dispatching call's arguments: a copy of the call that takes arguments of
@@ -74,8 +79,9 @@ lowered:
    at a call's key is the member's unit at that key: its own unit, a conversion of it where it
    fits, else the declaration's unit keyed there for a member with no environment, or, for a
    capturing member, its lambda's unit there sharing its environment (`keyUnitOf`,
-   `memberUnitAtTy`); a call whose callee type is open is keyed at its own sealed signature
-   (`sealedCallTy`). A key is a sealed signature, not its `$fnsig`: two signatures one `$fnsig`
+   `memberUnitAtTy`); a call whose callee type is open, or whose own arguments do not fit its
+   callee's type, is keyed at its own sealed signature (`sealedCallTy`): a place's type can be
+   pinned by its first call, while the signature, whose literals are widened, is the call's own. A key is a sealed signature, not its `$fnsig`: two signatures one `$fnsig`
    lowers (`(i32) => i32` and `(boolean) => boolean`) are two entries (`keyIndexOf`). The checker checks every
    value reaching a callee against the callee's type, so a pair that does not fit was never
    validated and no value of the member reaches the call; the class holds the member only because
@@ -340,7 +346,9 @@ after it. A list cell, local or read declared at another row than the one the IR
 at. A dispatch arm, an
 instance demand or a parameter join made for a (member, call) pair no value of the member reaches:
 a pair that does not fit is a trap stub, and joins nothing. A closure whose env is built at one
-struct type and read at another: units with one env layout take one env type.
+struct type and read at another: units with one env layout take one env type. A call at one sealed
+signature running a unit built at another its `$fnsig` also lowers, including a unit keyed under an
+enclosing instance: each key is its own entry, and each unit is found at its key.
 
 ## Status and gaps
 
@@ -611,14 +619,21 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   when it carries the env. A member with no instance at the closure's signature
   (`tagCloMemberFe` -1) fails the compile loudly at the conversion. Removed when thunks are
   collected after their bodies.
-- A key under an enclosing instance is not demanded (a capturing lambda inside a generic or hole
-  maker), nor a capturing lambda's key whose env layout has no key, and a member with no unit at a
-  call's signature holds the class (`held-inst`); removed by FNREP R2's nested-key demand. A closure
-  class kept at today's storage with no entry at a call's key (a call keyed at an open signature,
-  or a place written with two different hole lambdas made in place), or whose creation has no unit
-  built at the call's parameters at its `$fnsig` (`unitBuiltAt`: a lambda keyed under an enclosing
-  instance called at `i32` and `boolean`), is refused at that call (`convRefuse`) rather than called at the creation's
-  own entry. A maker's lambda is exempt only at a closed callee type, where the check
+- A key under an instance other than the lambda's direct encloser's is not demanded, nor a
+  capturing lambda's key whose env layout has no key, nor a key no call made (a place's call outside
+  a maker that wrote and called it inside), and a member with no unit at a call's signature
+  holds the class (`held-inst`). A creation's own slot in an instance holding several of its keys
+  resolves to none (`elabKeyAtPos` -3) and is typed at the template, so a capture two instances type
+  apart misses its binding. Both instances' creations are recorded at the template's site, which
+  holds one bundle, so classes sharing a site at different keys get none and are judged as kept at
+  today's storage. The step that removes these types a creation in its frame's
+  instance and demands every key a value call makes. A place's type pinned by its first call is
+  corrected only where the call's arguments contradict it (`sealedCallTy`); the producer keeping a
+  hole lambda's place at its open type removes that reading. A closure class kept at today's
+  storage with no entry at a call's key (a call keyed at an open signature, or a place written with
+  two different hole lambdas made in place), or whose creation has no unit built at the call's
+  parameters at its `$fnsig` (`unitBuiltAt`), is refused at that call (`convRefuse`) rather than
+  called at the creation's own entry. A maker's lambda is exempt only at a closed callee type, where the check
   adapts it. A class kept at today's list storage is judged at its element's storage signature: a
   declared function that owns its bindings, read into a list whose element type is closed, is
   stored at that type, and a call at any other signature is refused (a lambda value is stored as
