@@ -4216,6 +4216,15 @@ export let irListCatHook: (ix: i32, fnIx: i32) => string = listCatNone
 // The function being built, its declaration, and the rep a statement node carries.
 export function irBFn(): IrFn { return ib }
 
+// Whether operand `o` reads the same where it is written again: an immediate, a parameter, or a
+// variable with its own slot. A slotless one (a temp, a valued `if`'s out) is read once from the stack.
+export function readsAgain(o: Opnd): boolean {
+  if o is OImm { return true }
+  if !(o is OVar) || o.ov < 0 || o.ov >= ib.irVars.length { return false }
+  const v = ib.irVars[o.ov]
+  return v.vSlot >= 0 || v.vKind == "param"
+}
+
 export function irBFnIx(): i32 { return ibFnIx }
 
 export function irBNoValue(): i32 { return ibNoValue }
@@ -6074,11 +6083,17 @@ function ifRefExpr(b: i32[], n: IfStmt, ix: i32, rep: i32, rj: RefJoin): Opnd {
   const rn = repNodeAt(rep)
   const nestedAt = kind == "struct" && rn is RRecord && ifArmNested(n)
   if kind == "struct" && (rj.rjSlot < 0 || nestedAt) {
-    const ut = repTyOf(rep)
+    // Typed at its own type where that is its rep: a hash-consed rep's first minter may be a
+    // record no row stores, as a decided record's is.
+    const ot = heldTy(nodeTyAt(ix, ibFnIx))
+    const ut = if ot >= 0 && repNodeOfTy(ot) == rep { ot } else { repTyOf(rep) }
     // A nullable join opens at its record's row.
     const ur = repNodeAt(rep)
-    const rt = repTyOf(if ur is RNullable { ur.rnInner } else { rep })
-    const us = if ut >= 0 && !irTyOpen(ut) { structIndexOfTy(rt) } else { -1 }
+    const rt = if ur is RNullable { repTyOf(ur.rnInner) } else { ut }
+    // A record no row records by its index (one FNREP minted) is at its record's row, as
+    // `freshRowOf`'s is.
+    const own = if ut >= 0 && !irTyOpen(ut) { structIndexOfTy(rt) } else { -1 }
+    const us = if own >= 0 || ut < 0 || irTyOpen(ut) { own } else { structRowOfRecordTy(rt) }
     if us < 0 || repNodeOfTy(ut) != rep { return irBMiss("if record join row") }
     return refIfLink(b, n, ix, rep, ut, kind, us, false, false)
   }
@@ -26359,10 +26374,7 @@ function tagCrossInto(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
   const st = tagCloTy(v, at)
   const ms = tagSetMembersOfTy(st)
   const nul = k == TAG_CROSS_BOX_TO_CLO || k == TAG_CROSS_NUL_TO_BOX
-  const held = v is OVar
-    && v.ov >= 0
-    && v.ov < ib.irVars.length
-    && ib.irVars[v.ov].vKind != "temp"
+  const held = v is OVar && readsAgain(v)
   const t = if held { -1 } else { irVarNew(ib, irBOpRep(v), repTyOf(irBOpRep(v)), "local", -1) }
   if t >= 0 { irBNode(b, { asDst: t, asSrc: v }, -1, ibNoValue, at) }
   const o: Opnd = if t >= 0 { { ov: t } } else { v }
