@@ -41,7 +41,13 @@ lowered:
    signatures is a `Bundle`: one value holding one instance per signature, never a widened join.
    `Bundle(S)`, one component per call signature in the class, is correct for any class, so every
    other choice is an optimisation, never a capability; a single-signature `Closure` cannot stand
-   in for a class called at two or more signatures.
+   in for a class called at two or more signatures. A nullable place (`F | null`) is decided as
+   its function type and keeps its `| null` (`compiler/ir_fnrep.vl:slotLeafMint`): a Tag stores
+   the id in the `i32 | null` box, registered where the reach walk meets a closed `F | null`
+   (`compiler/nul_fn_test.vl:nulFnIdTyNoted`, through `collectTyReachRegisterGo`), and the re-type
+   refuses a Tag when the walk met none. Its
+   `!= null` and its `is F` read the null, never the tag (`compiler/nul_fn_test.vl:testsNonNull`),
+   by its decided rep's discipline (`compiler/ir_build.vl:nulTestAt`).
 4. **Rebuild.** Every unit whose frame holds a node the decision re-typed (a place's node, its
    binding's reads, its loop-value nodes, a container of a slot class), and every unit holding a
    place of the class or calling a re-typed parameter or result, is built again reading the
@@ -237,14 +243,16 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (1), a closure (0), or undecided (-1), keyed as `fnrepDecidedTyAt` is, over the parameter and
     decided-node tables' tag flags. It is -1 where the decision wrote no entry (a held or served
     class, a node outside every class, a typed parameter of an unkeyed unit, a node with no type of
-    its own); there the reader takes the node's type's set (the check's storage, the legacy
+    its own), and for a decided nullable place, whose readers read its decided type (a flag of 1
+    would read its `i32 | null` box as a bare id); there the reader takes the node's type's set (the check's storage, the legacy
     co-producer). Read by `compiler/emit_classify.vl:exprTypedTagId`
     (and through it `blockTailIsClosure` and `ifExprRefKind`), `identIsBoundClosureGo`'s
     initializer rung and `fnHandsBackTaggedParam`, which reads the parameter table by position.
-  - `compiler/fnrep_state.vl:fnrepLocalTagged`: a decided function-typed node's kind in the locals layout
-    (`compiler/fnrep_param_kind.vl:fnOwnLetKind`, read by `emit_classify.vl:letCellKind`).
-  - `compiler/fnrep_state.vl:fnrepParamTagged`: a function's declared parameter kind
-    (`compiler/fnrep_param_kind.vl:fnOwnParamKind`), read by its wasm type and by lowering.
+  - `compiler/fnrep_state.vl:fnrepLocalTagged` and `fnrepParamTagged`: a decided node's and
+    parameter's tag flag, read by `fnrepStorageAt` and `fnrepParamIdAt` alone. The locals layout
+    and a function's parameter and result kinds read the decided type
+    (`compiler/fnrep_param_kind.vl:fnOwnLetKind`, `fnOwnParamKind`,
+    `compiler/emit_sections.vl:fnOwnResultKind`, through `repSigKindOfTy`).
   - `compiler/fnrep_decided.vl:fnrepLeafIdAt`: the member id a creation is built as, in its frame:
     the decided leaf at the frame's unit and the node's source, else the check's
     (`compiler/check_elab_cap.vl:fnTagLeafId`: at the node, else at the first source it copies,
@@ -460,8 +468,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   co-decision class; removed by FNREP R3-4's returned-value follow.
 - A one-member set called at two signatures is decided at the check. A maker's lambda with a
   nullable result held in a container place (a record field or a list element) and called through
-  it has no call key (`callRefPlainKey` keys no nullable result), so its call is refused; removed by
-  FNREP R2's nullable Tag storage. Where a
+  it has no call key (`callRefPlainKey` keys no nullable result), so its call is refused; removed when
+  `callRefPlainKey` keys a nullable result. Where a
   hand-back returns it (`lap(f) { ...; return f }`), the composition does not follow the returned
   parameter, so its facts lack the caller's calls (loud, at the verifier); removed by FNREP R3-4's
   returned-value follow. A tagged dispatch's result read at the type's storage is loud too; it
@@ -610,7 +618,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   binding of the class names, is held (`held-record-nested`): such a container builds at the type
   recorded before the decision. The re-type moves a list's function leaves only, so a class whose
   lists' elements differ elsewhere (a `| null`, a record's shape, a leaf of another class's set) is
-  held (`held-list-convert`); a nullable function slot keeps its `| null` when re-typed. Containers along a slot path are
+  held (`held-list-convert`); a nullable function slot is held (`held-shape`). Containers along a slot path are
   re-typed outward, each at the container type minted with the slot below it
   (`compiler/ir_fnrep.vl:containerWithSlot`).
 - A class whose set the decision mints, with a list whose element is an open list type (an
@@ -619,8 +627,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   decided cell would name no row. Removed when a slot's leaf is minted at its set's closed type.
 - An annotation's rows are minted once, before the decision; a re-type of the annotation does not
   mint them again; removed by FNREP R2.
-- A class with a generic instance's parameter not of one function type (a record-typed or bundle
-  parameter), a result of no function type, or a value
+- A class with a generic instance's parameter not of one function type or its nullable (a
+  record-typed or bundle parameter), a result of neither, or a value
   place with no node there, is held (`held-keyed`): an instance whose header declines builds from mono's clone, and the
   tables serve only its function-typed parameters, its function-typed result, and the
   nodes its re-type writes. Removed by FNREP R2 (the parameter step). Two classes that re-type one
@@ -632,6 +640,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A legacy-emitted caller of a generic instance delivers at the parameter's node, not the decided
   storage. The decision holds such a class only when the walk saw that caller, and a declined unit
   is never walked.
+- Legacy: `compiler/emit_classify.vl:nulTagIdRepTy` answers a nullable function's `i32 | null`
+  storage from the check's tag of its inner type, read by `coalStashTy`
+  (`compiler/emit_plan_null.vl`), `unionNameOfCall` and `wasmEmit.vl`'s `recU` through the node
+  column, which a keyed re-type leaves at today's storage; removed by FNREP R4-5 with the column
+  write.
 - Legacy: outside generic instances a parameter's storage is its node's re-type
   (`compiler/ir_fnrep.vl:irFnrepRetype`), and the closure-signature, captured-call and bundle
   argument readers read the node in every unit; consistent through `held-value-fn` and the
@@ -652,9 +665,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   written at its source lambda's frame, not the clone's slot, and `readersCheck` sees only the
   reads collected. Removed when `readsUnder` nests a clone by its template's slot
   (`monoLamTplSlotNote`).
-- A class with a re-typed node not of one function type (a nullable binding, a loop value that can
-  run out) is held (`held-shape`): `elabFnSetTyMint` re-types only a function type. Removed when
-  the re-type maps through a union's function arm.
+- A class with a re-typed node not of one function type or its nullable (a loop value that can
+  run out, a union with a non-null arm), or a container slot of a nullable function, is held
+  (`held-shape`): `elabFnSetTyMint` re-types a function type, `slotLeafMint` keeps a nullable's
+  `| null`, and a container's rows are minted before the decision, none holding the nullable's
+  box. Removed when the re-type maps through a union's function arm and container rows are
+  minted at the decided type.
 - A unit not built from its header that the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.
@@ -666,7 +682,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   through a class that does not dispatch by tag and neither conversion of a closure-called result
   is built (`compiler/ir_fnrep.vl:valueResultsAgree`, `entryConverts`): the unit carries the env,
   so its body is its table entry and no thunk converts; a member of the class captures, so only
-  its frame can make its closure from its id; or the call's value is not let by the builder (a
+  its frame can make its closure from its id; the unit's result is nullable, which `buildThunk`
+  does not convert from `i32 | null` to a nullable closure; or the call's value is not let by the builder (a
   `.map` or `.filter` loop stores its callback's result as it stands, and a call or move the walk
   did not record may reach the class, `unseenCallClasses`). A class is judged first against the
   classes decided before it, so one whose calls go through a Tag class decided later is held.

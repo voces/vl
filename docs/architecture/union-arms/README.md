@@ -56,7 +56,8 @@ monomorphization. No reader re-derives it from a spelling.
    test adds a membership compare on the payload. The tag is read rather than a WasmGC `ref.test` on
    the arm's heap type because structurally identical arms share one heap type, which no type test
    can tell apart; where arms are distinct, `ref.test` saves nothing, since the narrowed read's cast
-   follows either way.
+   follows either way. A receiver `X | null` tested at `X` is its null test, whichever box holds
+   it (`compiler/nul_fn_test.vl:testsNonNull`, read by the `is` rung and the IR builder).
 
 The rung an `is`, a boxing site or a narrowed read takes is a function of the union's rep alone.
 
@@ -190,6 +191,10 @@ the rep, and several conversions between disciplines are missing.
   through `irConvert` and pass their type. A box of numbers delivered at a float whose union
   registered no float value box is refused (`atomPayloadTail`, "union atom has no value box"), the
   box-allocation gap below.
+- Legacy: a narrowed read of a nullable reference past its null is legacy's recover, counted per
+  read (`compiler/ir_build.vl:nullNarrowArmOf`'s "plain" and "held", a global's `ggNn`, a capture's
+  `captureRecover`); a scalar's box is `readNonNull`'s. Removed by the unboxing design's U5–U9
+  with the plan ladders below.
 - Legacy: plan ladders choose the `is` rung, the boxing arm and the narrowed read per node, asked by
   the IR builder and the legacy writers (`compiler/emit_plan_union.vl:isArmOf`,
   `compiler/emit_plan_union.vl:holeBoxPlanOf`); removed by the unboxing design's U5–U9.
