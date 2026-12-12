@@ -173,7 +173,10 @@ define an instance.
 - **A union under substitution.** A union's join mark is written only by the join that formed
   it and records that join's rule (1 re-folds its members at each instance, 2 keeps them apart);
   a union no join formed, a declared type or its substitution, carries none. Substitution re-joins
-  a union only by its mark, and otherwise merges two members only when they are one type.
+  a union only by its mark, and otherwise merges two members only when they are one type. A
+  re-join joins its members as existing values: it never widens an existing record, and keeps a
+  stored list apart where the fold would store it differently. Of two records each assignable to
+  the other, any join names the declared one, in either arm order.
   Substitution writes no type but the call's own copies: a member it leaves open keeps a re-join
   apart. A member reaching a frame allocation's open template type, which no binding of the
   substitution writes, stays apart under either rule (`compiler/check_relate_core.vl:substLeavesOpen`);
@@ -694,12 +697,10 @@ Partial: one reader exists. On the integration branch `claude/integ-subst` (#124
 read (`elabNodeTyAt`) answers from substitution, except where the template's type is not every
 instance's (legacy below); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
-- A kept-apart join with a record-width row slot member is not banked at its term: the instance
-  re-join of the slot's bound beside a structurally equal record literal names the anonymous
-  record, where the concrete join names the declared one, so the re-check's record stands
-  (`compiler/inst_lit_width.vl:joinHoldsRowSlot`). The same join reached through an `if` or a
-  return set refuses at emit. Removed when the instance re-join names the declared record as the
-  concrete join does.
+- A function's return set re-joins its members by its own member table
+  (`compiler/check_list_union.vl:tpRetJoinTys`), not as existing values, so a row slot's wide
+  record beside a record literal folds to the literal's record and refuses at emit. Removed when
+  the return set joins through the one join rule and the table is deleted (L2 S5).
 - Some delivery sites record no destination or box at the template where its type is open, so
   an instance has no term for them: a store into a receiver whose template type is a join of
   holes, a record field at an open object (`storeWritesResolve`), a fused map-read `??` default
