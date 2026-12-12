@@ -94,7 +94,7 @@ import {
   irMemFoldAdds,
 } from "./ir_inline"
 import { coerceTakesAtomAsStr } from "./emit_plan_union"
-import { testsNonNullFn } from "./nul_fn_test"
+import { testsNonNull } from "./nul_fn_test"
 import { msSetOfRow } from "./emit_union_registry"
 import { unRowOfTyKey } from "./emit_union_tykey_text"
 import {
@@ -2856,8 +2856,8 @@ function isNulTest(b: i32[], n: IsExpr, ix: i32, rep: i32): Opnd {
   if isNulTestImpossible(ix, ibFnIx) { return isConstTest(b, n, 0, ix, rep) }
   if rep != ibBool { return irBMiss("is result rep") }
   const invert = !isTestsNull(ix)
-  // A nullable function tested at its function type is its `!= null` (`testsNonNullFn`).
-  if testsNonNullFn(ix, n, ibFnIx) {
+  // A nullable function tested at its function type is its `!= null` (`testsNonNull`).
+  if testsNonNull(ix, n, ibFnIx) {
     const bt: BinNulTest = { bnRef: n.isObj, bnInvert: invert }
     return nulTestAt(b, bt, ix, rep)
   }
@@ -7150,18 +7150,9 @@ function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
     }
     // A union cell (`globalCellKind`) stores the box, which a narrowed read unboxes; a boxed
     // `T | null` cell read at the box inside it is that box, its null one more tag.
-    const cn = repNodeAt(cellRep)
-    const boxCore = cellRep != rep
-      && globalCellKind(d) == "union"
-      && cn is RNullable
-      && cn.rnDisc == 4
-      && cn.rnInner == rep
-      && nullNarrowArmOf(ix, cellRep, rep) == "plain"
-    const nna = if cellRep != rep && globalCellKind(d) != "union" { nullNarrowArmOf(ix, cellRep, rep) } else { "none" }
-    // A read whose type keeps the null its narrowing removed (`held`) is typed at the recovered
-    // read's type, as a local's is (`narrowedLocalRead`).
-    const heldNarrow = nna == "held"
-    if nna == "box" {
+    // A scalar's box read past its null is `readNonNull`'s, whatever the cell's kind.
+    const nna0 = if cellRep != rep { nullNarrowArmOf(ix, cellRep, rep) } else { "none" }
+    if nna0 == "box" {
       const st = bindingStorage(d, -1, true)
       if st.stMiss != "" || st.stRep != cellRep {
         return irBMiss("global read coercion")
@@ -7169,6 +7160,17 @@ function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
       const bo = globalStoredRead(b, g, ix, cellRep, st.stTy)
       return if ibMiss != "" { bo } else { readNonNull(b, bo, ix) }
     }
+    const cn = repNodeAt(cellRep)
+    const boxCore = cellRep != rep
+      && globalCellKind(d) == "union"
+      && cn is RNullable
+      && cn.rnDisc == 4
+      && cn.rnInner == rep
+      && nna0 == "plain"
+    const nna = if globalCellKind(d) != "union" { nna0 } else { "none" }
+    // A read whose type keeps the null its narrowing removed (`held`) is typed at the recovered
+    // read's type, as a local's is (`narrowedLocalRead`).
+    const heldNarrow = nna == "held"
     const narrowed = boxCore || nna == "plain" || heldNarrow
     // In a build whose initializer stored the cell at its storage row (`globalInitValue`), a read
     // the checker typed at the binding reads the cell as it is, at that row.
@@ -8504,11 +8506,9 @@ function boxNarrowArmOf(
   return "none"
 }
 
-// How read `ix` of a cell at rep `cellRep` takes the non-null member `rep` the checker narrowed it
-// to, for a local's and a global's read alike: "plain" the cell's read and legacy's recover, "held"
-// a read the checker left nullable (an assignment's re-read) held at its non-null type, "miss" any
-// other recover, "none" when `cellRep` is not `rep | null`; "box" a scalar atom's box, read past
-// its null by `readNonNull`.
+// How read `ix` of cell rep `cellRep` takes its narrowed member `rep`: "box" a scalar's box past its
+// null (`readNonNull`), "plain" legacy's recover, "held" one at the checker's nullable re-read
+// type, "miss" any other recover, "none" when `cellRep` is not `rep | null`.
 type NullNarrowArm = "none" | "plain" | "held" | "miss" | "box"
 function nullNarrowArmOf(ix: i32, cellRep: i32, rep: i32): NullNarrowArm {
   const c = repNodeAt(cellRep)
@@ -25269,7 +25269,7 @@ function globalInit(b: i32[], gi: i32, gst: i32) {
   // stored there as an assignment to it is, through the conversion it owes, whatever arm legacy's
   // cell kind takes.
   const dt = fnrepLocalTyOf(-1, idCanon(gst))
-  if dt >= 0 && !(tyAt(dt) is TyArray) {
+  if dt >= 0 {
     const drep = globalRep(gi, gst)
     if drep < 0 { return skip("global initializer rep") }
     const sv = storeValue(b, g.letInit, drep, gst)
@@ -25432,11 +25432,7 @@ function globalInitValue(b: i32[], gi: i32, gst: i32, init: i32): Opnd {
   if rep < 0 { return irBMiss("global initializer rep") }
   // A list literal whose binding's storage row (`letBindTy`, D14434) is another list, a wider
   // record's, is built at that row, which the cell then stores, in the start body as in a constant.
-  // A cell FNREP decided holds its decided storage, ahead of a row recorded before the decision.
-  const decided = gst >= 0
-    && nodeAt(gst) is LetDecl
-    && fnrepLocalTyOf(-1, idCanon(gst)) >= 0
-  const bindRep = if noted < 0 && !decided { globalTyRep(letBindTy(gst, -1)) } else { -1 }
+  const bindRep = if noted < 0 { globalTyRep(letBindTy(gst, -1)) } else { -1 }
   const iu = unwrapParen(init)
   const atBind = bindRep >= 0
     && bindRep != rep
