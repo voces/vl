@@ -65,9 +65,9 @@ lowered:
    Whether a member fits a call is one predicate (`compiler/ir_fnrep.vl:memberFitsAt`): the
    member's type as a value (its instance's own signature, else its declaration's type in its
    unit's frame) assignable to the call's type (its keyed signature, else its callee's type, where
-   either names the call's `$fnsig`; else its own signature, position by position, even where it
-   names another `$fnsig`, since a fit is judged on types while a key's type, `sealedCallTy`, must
-   name its `$fnsig`). A Tag arm of a member with one unit that does not
+   either names the call's `$fnsig`; else, for a closed member, its own signature, position by
+   position, even where it names another `$fnsig`). A Closure entry's key type is a different
+   reading (`sealedCallTy`): it must name its `$fnsig`, and it never stubs an arm. A Tag arm of a member with one unit that does not
    fit is a trap stub, an `unreachable` arm, not an instance (`armUnitAt`). A Closure class's entry
    at a call's key is the member's unit at that key: its own unit, a conversion of it where it
    fits, else the declaration's unit keyed there for a member with no environment (`keyUnitOf`,
