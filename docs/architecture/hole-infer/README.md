@@ -212,8 +212,8 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_value_join.vl:valueJoinEnd`: a join over a parameter, the join term
     (`HD_JOIN`) its forms' exit mints, answered at each pin by `armJoinAt`.
   - `compiler/check_cstr_rows.vl:noteDstRow`: a hole parameter delivered to a closed destination
-    in the body, a `BND_DST` row per owner and site, which an exported function's interface reads
-    (`compiler/check_pins.vl:expInferParam`).
+    in the body, a `BND_DST` row per owner and site, which `compiler/check_pins.vl:expInferParam`
+    reads by the parameter's hole for an exported function no call instances.
   - `compiler/check_poly_growth.vl:pgrRefusals`: the refusal of a reached recursion whose calls
     bind a hole or type parameter to a type built from itself ([functions.md
     §T9.8](../../spec/functions.md#t9-8)), decided once over the call edges of declarations and
@@ -321,7 +321,8 @@ still answer part of a hole's type.
   which keeps a call's site but not its arrow; removed with the literal variable of L2 §3.3.
 - Legacy: a quiet body probe solves a top-level hole from its first concrete destination
   (`compiler/check_fn_decl.vl:solveUnannotParams`), and the `BND_DST` rows it records outlive it
-  (`RB_SOLVE` leaves out `RB_DST`); removed when each call delivers its argument at the
+  (`RB_SOLVE` leaves out `RB_DST`), and a hole on an operator's left, delivered to the operator's
+  `self` parameter, is a flow with no node and no row; removed when each call delivers its argument at the
   destination rows (T9.5) and the probe is deleted.
 - A literal's width is a derived hole only where the shared adoption writer
   (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`, and `litTreeHoleNote` beside
