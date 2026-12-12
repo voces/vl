@@ -316,6 +316,7 @@ import {
   tyElemOf,
   tyShapeAgree,
   tyToStrUser,
+  tyHasInferHole,
 } from "./check_types"
 import { nodeLineOf } from "./check_capture_loss"
 import {
@@ -3476,7 +3477,7 @@ export let decHeldHigher = 0
 export let decHeldArg = 0
 export let decHeldRecordShape = 0
 export let decHeldRecordRow = 0
-export let decHeldDecidedList = 0
+export let decHeldOpenList = 0
 export let decHeldOpenRecord = 0
 export let decHeldRecordSig = 0
 export let decHeldRecordNested = 0
@@ -3539,7 +3540,7 @@ export function irFnrepRetype(): i32 {
   decHeldArg = 0
   decHeldRecordShape = 0
   decHeldRecordRow = 0
-  decHeldDecidedList = 0
+  decHeldOpenList = 0
   decHeldOpenRecord = 0
   decHeldRecordSig = 0
   decHeldRecordNested = 0
@@ -4030,12 +4031,11 @@ export function irFnrepRetype(): i32 {
       decWhy[r] = "held-shared-set"
       continue
     }
-    // A list's row is named by its element type, which names a set and not its storage: a list of
-    // a decided set would share the row of its members' set, laid out at closure storage. The
-    // class is held before its set is minted, so no reader sees a set no kept class holds.
-    if s0 >= 0 && !fnTagSetIsTagged(s0) && slotsHaveList(recNm) {
-      decHeldDecidedList = decHeldDecidedList + 1
-      decWhy[r] = "held-decided-list"
+    // A list's row is minted from its element type: a list of lists whose element type is still
+    // open names no row its decided storage could take, so the class is held.
+    if s0 >= 0 && openContainer(recN) {
+      decHeldOpenList = decHeldOpenList + 1
+      decWhy[r] = "held-open-list"
       continue
     }
     const s = if s0 >= 0 && !fnTagSetIsTagged(s0) { fnSetDecidedTag(sorted, setKeyOf[r] ?? "") } else { s0 }
@@ -5491,10 +5491,16 @@ function retypeNodes(ps: i32[]): i32[] {
   return out
 }
 
-// Whether a slot path among `recNm` passes through a list's element.
-function slotsHaveList(recNm: string[]): boolean {
-  for nm in recNm {
-    if nm == ELEM_SLOT || nm.indexOf(ELEM_SLOT) >= 0 { return true }
+// Whether a container among `recN` (node, frame pairs) is a list whose element is a list with an
+// inference hole: no row is minted for that element (`rlArmRowMint`), so none for its storage.
+function openContainer(recN: i32[]): boolean {
+  let i = 0
+  while i < recN.length {
+    const t = nodeTyIn(recN[i], recN[i + 1])
+    const o = if t >= 0 { tyAt(t) } else { null }
+    const e = if o is TyArray { tyElemOf(o) } else { -1 }
+    if e >= 0 && tyAt(e) is TyArray && tyHasInferHole(e) { return true }
+    i = i + 2
   }
   return false
 }
