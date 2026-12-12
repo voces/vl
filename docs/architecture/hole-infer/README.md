@@ -4,9 +4,9 @@
 
 **Status:** partial
 
-**Invariant.** An un-annotated (hole) parameter's type is solved from one constraint scheme over
-its body's demands and its call sites; no reader decides it. A join's type at a pin is the
-concrete join of its arms' types at that pin.
+**Invariant.** A hole's type, and a join's type over a parameter, are solved at each pin from one
+constraint scheme over the body's demands and its call sites, a join as the concrete join of its
+arms' types there; no reader decides either.
 
 ## How it works
 
@@ -81,11 +81,15 @@ of its holes.
    (`compiler/check_value_join.vl:valueJoinEnd`, `compiler/check_coal.vl:mkJoinHole`). Each pin
    answers it as the concrete join of its leaves' types there
    (`compiler/check_relate_core.vl:armJoinAt`): the held record where every held leaf is that
-   record and every literal fits it (`heldJoinOf`, owner ruling 4.3), else the leaves joined as an
+   record and every literal fits it (`heldJoinOf`, [records.md §T4.5](../../spec/records.md#t4-5)),
+   else the leaves joined as an
    `if` joins them; `HD_LITJ`'s arm join answers by the same function. Each held leaf is a delivery
    into the term the pin asks by the storage rule
-   ([records.md §T4.2](../../spec/records.md#t4-2); `compiler/check_demands.vl:dstPinAsk`), and a
-   member read off the term is checked against its face at the declaration. In an `if`, a
+   ([records.md §T4.2](../../spec/records.md#t4-2); `compiler/check_demands.vl:dstPinAsk`). A
+   binding that leaves a leaf open (a caller's own parameter) re-mints the term over the
+   substituted leaves, rooted at that parameter, so the caller's pin answers it; the fit
+   (`joinArmFits`) reads a part its template node types at a parameter at its type in the arm at
+   the pin. In an `if`, a
    `match`, a `??`, a list literal's elements, a return set and a loop's `break` values, a number in
    a list or record literal arm takes its width where another arm's part at the same path, through
    a list element, a nullable or a record field, is one parameter
@@ -468,9 +472,16 @@ still answer part of a hole's type.
 - The delivery seam's contextual typing (`assignableExpr`, through `joinArmDeliver` and
   `adoptJoinArmAt`) restates the fit `joinArmFits` answers, the one fit both the concrete join and
   the pin read; removed with value-join's contextual rule. A divergence there is a loud refusal.
-- A join term whose leaves stay open at a pin answers nothing there, left to the caller's pin; a
-  hole lambda's join (no key binds a lambda's own hole) mints no term and is an emit refusal;
+- A hole lambda's join (no key binds a lambda's own hole) mints no term and is an emit refusal;
   removed when a lambda's call reads its scheme's solve (INST I3).
+- `HD_LITJ` still mints its own term for a hole arm beside number literals, answered by
+  `armJoinAt`; removed when `valueJoinEnd` mints for number-literal leaves too.
+- The term is minted for a fresh record literal at a join's top only: `[{ f: t }]` beside a held
+  `{f: i64}[]` keeps the template join, refused at check where the concrete join adopts; removed
+  when the gate looks through list and record literal nesting.
+- A fresh literal arm of a term that adopts the held record is built at its own type and converted
+  at emit, which has no conversion into a literal-union field or between lambda reps; removed
+  when the fresh literal is built at the term's answer.
 - Only a union whose every member is an inference hole reads as one view
   (`compiler/check_tp_join.vl:tyIsHoleUnion`). A union holding a hole beside a concrete member reads
   as its concrete part in the template, and one beside a declared type parameter as its first
