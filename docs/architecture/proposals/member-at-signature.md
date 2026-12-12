@@ -166,9 +166,11 @@ calls the walk all recorded; the gaps, each removed by the step named:
   which is step 1's signature check run in the producer, so the builder writes such a call without
   asking whether its class will take entries; at any other call only for a generic or hole member,
   until reach is per instance (FNREP R4), since two instances sharing a call node share its class.
-  A member with no closure signature of its own is not refused at either. At any other call, a
-  class with a list element place is not judged: today's list storage stores a generic at
-  the list's written element type, not at its recorded creation's; it closes with FNREP R2c. A
+  A member with no closure signature of its own is not refused at either. A class with a list
+  element place is judged at its element's storage signature where that type is closed: today's
+  list storage stores a declared member at its place's element type, not at its recorded creation's,
+  so a call at any other signature is refused there. At an open element type the storage is not
+  known and the member is not judged; storage at the creation's own closes with FNREP R2c. A
   class left out of the producer (unseen, met after the walk, a creation with no closure node) and
   a member with no closure signature are not refused either; they close when those calls are
   walked. The refusal goes with [`bundle-at-creation`](bundle-at-creation.md) step 2, which
