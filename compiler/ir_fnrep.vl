@@ -495,6 +495,8 @@ let cloneSlots: {[i32]: i32[]} = Map()
 export let dcCallee: i32[] = []
 export let dcArity: i32[] = []
 export let unitArity: {[i32]: i32} = Map()
+// Per walked unit, its parameters' types as built, in wasm order (captures first).
+let unitParTys: {[i32]: i32[]} = Map()
 // Each devirtualized call's binding place, its one callee slot and its source call node: `lost`
 // reads what reaches the binding against that callee.
 export let dvPlace: i32[] = []
@@ -648,6 +650,7 @@ export function irFnrepReset() {
   fnrepLeavesReset()
   fnrepCallsReset()
   unitArity = Map()
+  unitParTys = Map()
   dvPlace = []
   dvCallee = []
   dvAt = []
@@ -2710,6 +2713,9 @@ export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
   }
   unitArity[fnPos] = ps.length
   unitParams = ps
+  const pts: i32[] = []
+  for pv in ps { pts.push(varTy(f, pv)) }
+  unitParTys[fnPos] = pts
   let k = 0
   while k < ps.length {
     const p = varPlace(fnPos, f, ps[k])
@@ -2971,6 +2977,12 @@ function callTyOf(v: i32): i32 {
 function sealedCallTy(v: i32): i32 {
   const t = callTyOf(v)
   if t >= 0 && !irTyOpen(t) { return t }
+  return ownSigTy(v, t)
+}
+
+// Value call `v`'s own sealed signature (`vcSig`) as a function type where it is closed and names
+// the call's `$fnsig`, else `t`.
+function ownSigTy(v: i32, t: i32): i32 {
   const sg = if v >= 0 && v < vcSig.length { vcSig[v] } else { -1 }
   if sg < 0 || sg >= sigTys.length || sigTys[sg].length == 0 { return t }
   const tys = sigTys[sg]
@@ -3022,7 +3034,28 @@ function oneUnitOf(d: i32, hint: i32): i32 {
   return orig
 }
 
-// Whether function type `ft` takes parameter types `ps`, each the same sealed type.
+// Whether walked unit `fe` takes closed key type `t`'s parameters as built: its built argument
+// types each the same sealed type as the key's. A unit built at an open parameter takes no
+// signature a check knows, so not `t`; true for a unit the walk did not see.
+function unitBuiltAt(fe: i32, t: i32): boolean {
+  const built = unitParTys[fe] ?? []
+  const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(f is TyFunc) || fe < 0 || fe >= fnStmts.length || !unitParTys.has(fe) {
+    return true
+  }
+  // The arguments are the last parameters, after any captures the unit takes as parameters.
+  const shift = built.length - f.fnParamTypes.length
+  if shift < 0 { return true }
+  let i = 0
+  while i < f.fnParamTypes.length {
+    const bt = built[i + shift]
+    if bt < 0 || irTyOpen(bt) { return false }
+    if !tySameSealed(widenLitTy(bt), f.fnParamTypes[i]) { return false }
+    i = i + 1
+  }
+  return true
+}
+
 function sigTakes(ft: i32, ps: i32[]): boolean {
   const t = tyAt(ft)
   if !(t is TyFunc) || t.fnParamTypes.length != ps.length { return false }
@@ -6594,11 +6627,13 @@ function slotOwnTy(fe: i32, decl: i32): i32 {
   return t
 }
 
-// The index of `x` in `xs`, or -1.
-function strIndexOf(xs: string[], x: string): i32 {
+// The index of a class's entry for a call at `$fnsig` key `key` and sealed type `t` among its keys
+// `ks` and their types `ts`, or -1: two signatures one `$fnsig` lowers (`i32` and `boolean`) are
+// two entries, each its member's unit at that signature.
+function keyIndexOf(ks: string[], ts: i32[], key: string, t: i32): i32 {
   let i = 0
-  while i < xs.length {
-    if xs[i] == x { return i }
+  while i < ks.length && i < ts.length {
+    if ks[i] == key && tySameSealed(ts[i], t) { return i }
     i = i + 1
   }
   return -1
@@ -6656,6 +6691,7 @@ export function irFnrepConvNote() {
     c = c + 1
   }
   const conv: {[i64]: boolean} = Map()
+  const miss: {[i64]: boolean} = Map()
   const keysOf: {[i32]: string[]} = Map()
   const tysOf: {[i32]: i32[]} = Map()
   const bad: {[i32]: boolean} = Map()
@@ -6685,11 +6721,8 @@ export function irFnrepConvNote() {
       }
       const ks = keysOf[r] ?? []
       const ts = tysOf[r] ?? []
-      const at = strIndexOf(ks, key)
-      if key == ""
-        || t < 0
-        || irTyOpen(t)
-        || at >= 0 && !tySameSealed(ts[at], t) {
+      const at = if t >= 0 { keyIndexOf(ks, ts, key, t) } else { -1 }
+      if key == "" || t < 0 || irTyOpen(t) {
         bad[r] = true
       } else if at < 0 {
         ks.push(key)
@@ -6727,6 +6760,33 @@ export function irFnrepConvNote() {
       }
       rows.push(js)
     }
+    // A call whose entry for a creation is its own unit, of an open type no check judged, has no
+    // unit to call there where that unit's built parameters are not the key's or the call's own
+    // (`unitBuiltAt`). A member known not to fit is never reached (`memberFitsAt`).
+    let wm = 0
+    while wm < vcPlace.length {
+      const qm = vcPlace[wm]
+      if qm >= 0 && find(qm) == r {
+        const im = keyIndexOf(
+          ks,
+          ts,
+          keyAt[vcFnsig[wm]] ?? "",
+          sealedCallTy(wm),
+        )
+        let cm = 0
+        for c4 in byClass[r] ?? [] {
+          if im >= 0
+            && rows[cm][im] < 0
+            && ownFits(memberOwnTy(c4, crSlot[c4]), ts[im]) == -1
+            && !(unitBuiltAt(crSlot[c4], ts[im])
+              && unitBuiltAt(crSlot[c4], ownSigTy(wm, ts[im]))) {
+            miss[convKey(c4, wm)] = true
+          }
+          cm = cm + 1
+        }
+      }
+      wm = wm + 1
+    }
     // A class every creation of which stores its own entry at every key needs no fields.
     if !any { continue }
     if fnrepBundleTy(ks.length) < 0 {
@@ -6741,7 +6801,12 @@ export function irFnrepConvNote() {
     while w < vcPlace.length {
       const q = vcPlace[w]
       if q >= 0 && vcAt[w] >= 0 && find(q) == r {
-        const i2 = strIndexOf(ks, keyAt[vcFnsig[w]] ?? "")
+        const i2 = keyIndexOf(
+          ks,
+          tysOf[r] ?? [],
+          keyAt[vcFnsig[w]] ?? "",
+          sealedCallTy(w),
+        )
         fnrepCallFieldSet(
           placeUnit[q],
           idCanon(vcAt[w]),
@@ -6753,10 +6818,45 @@ export function irFnrepConvNote() {
       w = w + 1
     }
   }
-  convRefuse(byClass, conv)
+  // A call of a class kept at today's storage reaches each creation's own unit; one built at closed
+  // parameters other than the call's, at the call's `$fnsig`, would read the arguments as another
+  // type (`i32` as `boolean`), so it has no unit there either.
+  let wv = 0
+  while wv < vcPlace.length {
+    const qv = vcPlace[wv]
+    const rv = if qv >= 0 { find(qv) } else { -1 }
+    if rv >= 0 && !keysOf.has(rv) {
+      let cv = 0
+      while cv < crPlace.length {
+        const fev = crSlot[cv]
+        if crPlace[cv] >= 0
+          && find(crPlace[cv]) == rv
+          && fev >= 0
+          && cloSigKeyExt(fev) == (keyAt[vcFnsig[wv]] ?? "")
+          && unitBuiltClosed(fev)
+          && !unitBuiltAt(fev, sealedCallTy(wv))
+          && !unitBuiltAt(fev, ownSigTy(wv, -1)) {
+          miss[convKey(cv, wv)] = true
+        }
+        cv = cv + 1
+      }
+    }
+    wv = wv + 1
+  }
+  convRefuse(byClass, conv, miss)
   return 0
 }
 
+// Whether walked unit `fe`'s built parameters are all closed types.
+function unitBuiltClosed(fe: i32): boolean {
+  if !unitParTys.has(fe) { return false }
+  for t in unitParTys[fe] ?? [] {
+    if t < 0 || irTyOpen(t) { return false }
+  }
+  return true
+}
+
+// Creation `c` paired with a `$fnsig` index, or with a value call.
 function convKey(c: i32, fs: i32): i64 {
   return (c as i64) * 1048576 + (fs as i64)
 }
@@ -6765,7 +6865,11 @@ function convKey(c: i32, fs: i32): i64 {
 // another `$fnsig` with no conversion entry there, so its own entry would be called at the wrong
 // signature (D18976): any member at a call keyed at its own signature, a generic or hole member at
 // any other. A maker's lambda, adapted at each delivery the check adapts (`fvaAdapt`), is not refused.
-function convRefuse(byClass: {[i32]: i32[]}, conv: {[i64]: boolean}) {
+function convRefuse(
+  byClass: {[i32]: i32[]},
+  conv: {[i64]: boolean},
+  miss: {[i64]: boolean},
+) {
   // A class with a list element place the decision did not re-type keeps today's list storage,
   // which stores a declared function read into it at the list's written element type, not at its
   // recorded creation's; a lambda is stored as its creation made it.
@@ -6824,6 +6928,11 @@ function convRefuse(byClass: {[i32]: i32[]}, conv: {[i64]: boolean}) {
       }
     }
     v = v + 1
+  }
+  // A call with no unit at its signature for a creation (`irFnrepConvNote`'s `miss`).
+  for mk, _b in miss {
+    cand.push((mk % 1048576) as% i32)
+    candC.push((mk / 1048576) as% i32)
   }
   if cand.length == 0 { return 0 }
   // The class merges unrelated containers' slots, so a creation is refused only at a call it

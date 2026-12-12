@@ -74,7 +74,8 @@ lowered:
    fits, else the declaration's unit keyed there for a member with no environment, or, for a
    capturing member, its lambda's unit there sharing its environment (`keyUnitOf`,
    `memberUnitAtTy`); a call whose callee type is open is keyed at its own sealed signature
-   (`sealedCallTy`). The checker checks every
+   (`sealedCallTy`). A key is a sealed signature, not its `$fnsig`: two signatures one `$fnsig`
+   lowers (`(i32) => i32` and `(boolean) => boolean`) are two entries (`keyIndexOf`). The checker checks every
    value reaching a callee against the callee's type, so a pair that does not fit was never
    validated and no value of the member reaches the call; the class holds the member only because
    unification joins places, not values.
@@ -376,15 +377,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   FNREP R3-5, which deletes the late decision.
 - The composed join has no result place, so a value returned into a wider result set joins no
   co-decision class; removed by FNREP R3-4's returned-value follow.
-- A one-member set called at two signatures is decided at the check. The maker record
-  (`compiler/emit_elab.vl:elabMakerLamRecord`, one of the legacy Bundle deciders of
-  [§2.3 of the design](../../internals/fnrep-design-2026-11-30.md)) stands down for a set the check
-  tagged, whose value is one id, and decides a class the check left untagged; the other Bundle
-  deciders do not read the decision. A capture-free hole lambda has an instance at each of its
-  signature keys (`compiler/inst_sig_demand.vl`), and a held class's entry at a key is its
-  member's unit there, capturing or not, but a list element place is not decided, so the record
-  stays the producer where a list holds a maker's values (`fs = [mk(1), mk(2)]`); removed by FNREP
-  R2 with the list element's entries. Where a
+- A one-member set called at two signatures is decided at the check. A maker's lambda with a
+  nullable result held in a container place (a record field or a list element) and called through
+  it has no call key (`callRefPlainKey` keys no nullable result), so its call is refused; removed by
+  FNREP R2's nullable Tag storage. Where a
   hand-back returns it (`lap(f) { ...; return f }`), the composition does not follow the returned
   parameter, so its facts lack the caller's calls (loud, at the verifier); removed by FNREP R3-4's
   returned-value follow. A tagged dispatch's result read at the type's storage is loud too; it
@@ -594,14 +590,16 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   maker), nor a capturing lambda's key whose env layout has no key, and a member with no unit at a
   call's signature holds the class (`held-inst`); removed by FNREP R2's nested-key demand. A closure
   class kept at today's storage with no entry at a call's key (a call keyed at an open signature,
-  or a place written with two different hole lambdas made in place) is refused at that call (`convRefuse`) rather than called at the creation's
+  or a place written with two different hole lambdas made in place), or whose creation has no unit
+  built at the call's parameters at its `$fnsig` (`unitBuiltAt`: a lambda keyed under an enclosing
+  instance called at `i32` and `boolean`), is refused at that call (`convRefuse`) rather than called at the creation's
   own entry. A maker's lambda is exempt only at a closed callee type, where the check
   adapts it, and a declared function read into a list only where the list stores it at its
   element type (a lambda value is stored as its creation made it). A keyed field class reads its
   set's members at the key's reps whatever its storage (`served-field`, `carriesSet`). Removed by
   FNREP R2 with the capturing member's entry per key; the open-signature call has no step yet.
-- Legacy: mono's earlier lambda-instance producers (`compiler/emit_mono.vl`: the maker pin through
-  `monoBundlePinArg`, the `elabLamProducerList` loop, `monoPinLamFromFlow`,
+- Legacy: mono's earlier lambda-instance producers (`compiler/emit_mono.vl`: the
+  `elabLamProducerList` loop, `monoPinListElems`'s one-pin branch, `monoPinLamFromFlow`,
   `monoPinLamAtDelivery`) instance some of the same keys before the demand; removed by FNREP R2
   with the Bundle deciders, when the demand reads the composed calls.
 - A devirtualized call through a binding the builder keeps no variable for records no value call
