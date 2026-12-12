@@ -3132,8 +3132,7 @@ export function closeOverMembers(): i32[] {
 // any signature is the declaration's own instance there.
 function plainMember(c: i32): boolean {
   const d = crDecl[c]
-  if d < 0 || crCapturing[c] || !(nodeAt(d) is FuncDecl) { return false }
-  return declName(d).slice(0, 2) != "__"
+  return d >= 0 && !crCapturing[c] && nodeAt(d) is FuncDecl
 }
 
 // Creation `c`'s unit at signature `sg`: its own slot where that slot's key takes `sg`, else, for
@@ -3168,7 +3167,7 @@ let instAtWalk = -1
 export function todayOf(p: i32): string {
   if p < 0 || p >= placeRep.length { return "" }
   const ty = placeTy[p]
-  if ty >= 0 && fnTagSetOfTy(ty) >= 0 { return "tag" }
+  if ty >= 0 && fnTagSetIsTagged(fnTagSetOfTy(ty)) { return "tag" }
   const r = strip(placeRep[p])
   if repNodeAt(r) is RClosure { return "closure" }
   if r >= 0 && !isContainer(r) && holdsFn(ty) { return "tag" }
@@ -3227,13 +3226,20 @@ function armsTakeCalls(calls: i32[], callArms: i32[][]): boolean {
   return true
 }
 
-// Whether class places `ps` hold a field and every place with a storage today is a tag id.
+// Whether place `q`'s type carries a set, tagged or not: a keyed field reads its set's members at
+// the key's reps (`served-field`), whatever its storage.
+function carriesSet(q: i32): boolean {
+  return q < placeTy.length && placeTy[q] >= 0 && fnTagSetOfTy(placeTy[q]) >= 0
+}
+
+// Whether class places `ps` hold a field, and each place with a storage today is a tag id or
+// carries a set.
 function tagFieldClass(ps: i32[]): boolean {
   let field = false
   for q in ps {
     if placeKind[q] == "f" { field = true }
     const t = todayOf(q)
-    if t != "" && t != "tag" { return false }
+    if t != "" && t != "tag" && !carriesSet(q) { return false }
   }
   return field
 }
@@ -3876,10 +3882,10 @@ export function irFnrepRetype(): i32 {
     }
     // A maker's instance builds a lambda it makes and returns before this decision, and no leaf
     // is read per instance for a member made in an instance body (FNREP R3-3b), so a class holding
-    // a maker's result and such a lambda keeps today's storage.
+    // a maker instance's result and such a lambda keeps today's storage.
     let makerLam = false
     for u2 in resU {
-      if fvaIsMaker(srcDecl(memberOfSlot(u2))) {
+      if elabKeyAtPos(u2) >= 0 && fvaIsMaker(srcDecl(memberOfSlot(u2))) {
         for m2 in ms {
           const mn = if m2 >= 0 && m2 < P.nodes.length { nodeAt(m2) } else { null }
           if mn is FuncDecl && fnNameIsLambda(mn.fnName) { makerLam = true }
@@ -6711,7 +6717,8 @@ function convKey(c: i32, fs: i32): i64 {
 // any other. A maker's lambda, adapted at each delivery the check adapts (`fvaAdapt`), is not refused.
 function convRefuse(byClass: {[i32]: i32[]}, conv: {[i64]: boolean}) {
   // A class with a list element place the decision did not re-type keeps today's list storage,
-  // which stores a generic at the list's written element type, not at its recorded creation's.
+  // which stores a declared function read into it at the list's written element type, not at its
+  // recorded creation's; a lambda is stored as its creation made it.
   const listed: {[i32]: boolean} = Map()
   let p = 0
   while p < placeKind.length {
@@ -6747,12 +6754,17 @@ function convRefuse(byClass: {[i32]: i32[]}, conv: {[i64]: boolean}) {
       && (decWhy[r] ?? "") == "retyped"
       && decKind[di] != "closure"
     const own = vcKeyTy[v] >= 0 && !byTag
-    if r >= 0 && fs >= 0 && (own || byClass.has(r) && !(listed[r] ?? false)) {
+    // A maker's value the check adapts at a delivery is called at the closed type it adapts to;
+    // a call at the lambda's open type calls the creation's own closure.
+    const adapted = vcCalleeTy[v] >= 0 && !irTyOpen(vcCalleeTy[v])
+    if r >= 0 && fs >= 0 && (own || byClass.has(r)) {
       for c in if own { allOf[r] ?? [] } else { byClass[r] ?? [] } {
         const ms = cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(crSlot[c])))
         const u = placeUnit[crPlace[c]]
-        if (own || ikOwnBindings(crDecl[c]))
-          && !(u >= 0 && fvaIsMaker(srcDecl(memberOfSlot(u))))
+        const listedDecl = (listed[r] ?? false)
+          && !fnNameIsLambda(declName(crDecl[c]))
+        if (own || ikOwnBindings(crDecl[c]) && !listedDecl)
+          && !(u >= 0 && fvaIsMaker(srcDecl(memberOfSlot(u))) && adapted)
           && ms >= 0
           && ms != fs
           && !(conv[convKey(c, fs)] ?? false) {
@@ -6779,8 +6791,8 @@ function convRefuse(byClass: {[i32]: i32[]}, conv: {[i64]: boolean}) {
     const at = all[vcPlace[v2]] ?? []
     if at.length == 0 || i32ListHas(at, candC[i]) {
       emitFailAt(
-        "a function value holding two or more functions is called here at two function types, `"
-          + tyToStrUser(if vcKeyTy[v2] >= 0 { vcKeyTy[v2] } else { vcCalleeTy[v2] })
+        "a function value is called here at two function types, `"
+          + callTyStr(v2)
           + "` and `"
           + convOtherTy(v2, candC[i])
           + "`; one value called at several function types is not built yet (D18976)",
@@ -6795,6 +6807,28 @@ function convRefuse(byClass: {[i32]: i32[]}, conv: {[i64]: boolean}) {
 
 // The other function type call `v` of its class meets: another call's at another `$fnsig`, else
 // creation `c`'s own.
+// Call `v`'s function type as the user reads it: its key's or callee's, else, where that is open,
+// its own sealed signature.
+function callTyStr(v: i32): string {
+  const t = if vcKeyTy[v] >= 0 { vcKeyTy[v] } else { vcCalleeTy[v] }
+  const sg = vcSig[v]
+  if t >= 0 && !irTyOpen(t)
+    || sg < 0
+    || sg >= sigTys.length
+    || sigTys[sg].length == 0 {
+    return tyToStrUser(t)
+  }
+  const tys = sigTys[sg]
+  let o = "("
+  let i = 0
+  while i + 1 < tys.length {
+    if i > 0 { o = o + ", " }
+    o = o + tyToStrUser(tys[i])
+    i = i + 1
+  }
+  return o + ") => " + tyToStrUser(tys[tys.length - 1])
+}
+
 function convOtherTy(v: i32, c: i32): string {
   const r = find(vcPlace[v])
   let w = 0
@@ -6805,7 +6839,7 @@ function convOtherTy(v: i32, c: i32): string {
       && vcFnsig[w] >= 0
       && vcFnsig[w] != vcFnsig[v]
       && vcCalleeTy[w] >= 0 {
-      return tyToStrUser(vcCalleeTy[w])
+      return callTyStr(w)
     }
     w = w + 1
   }
