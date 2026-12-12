@@ -127,7 +127,6 @@ import {
   SS_RET,
   SS_UFCS,
   SolveAt,
-  adoptHoleLitArgs,
   assignableExpr,
   callResultTyAt,
   ctnWrittenCstrsAtCall,
@@ -154,6 +153,7 @@ import {
   lamRetFreshFn,
   litDeliverAtHole,
   moveElemArgCstrs,
+  solveHeadAt,
   solvePlain,
 } from "./check_assignable"
 import {
@@ -277,6 +277,7 @@ import {
 import {
   bankCoalHoles,
   callElemPins,
+  callPinsNone,
   ctnRefusedOp,
   dstRetypeLitArgs,
   holeCastPinCheck,
@@ -3642,13 +3643,40 @@ function callFtyPinCstrs(
   const nestCtx = substCtxNest(ownersCtx, nestMode, nestDecl)
   const nestWas = substCtxEnter(nestCtx)
   const wsVd = T.diags.length
-  adoptHoleLitArgs(vNames, vTys, cstrCallee, dhNames, dhArgNode)
   let opFn = cstrCallee
   if opFn < 0 { opFn = namedFn }
   const holeArgs = dhNames.length > 0
   if opFn < 0 && holeArgs { opFn = constLambdaOf(cfn, n.callFn) }
   let fnValue = ""
   if opFn < 0 && holeArgs { fnValue = calleeReassignedFnValue(cfn, n.callFn) }
+  // The callee's binding speaks for its own type parameters only: an operator or a write on
+  // another generic's variable of the same name, read through a value of its type, stays open (D12212).
+  // A callee with no declaration (an element read) speaks for the generic its type's variables
+  // belong to.
+  let calleeOwner = topFnOwnerOf(cstrCallee)
+  if cstrCallee == CSTR_NODECL {
+    calleeOwner = tyFirstVarOwner(nodeTyOf(n.callFn), 64)
+  }
+  const rNames: string[] = []
+  const rTys: i32[] = []
+  const at: SolveAt = {
+    bNames: vNames,
+    bTys: vTys,
+    rNames: rNames,
+    rTys: rTys,
+    ix: ix,
+    callee: cstrCallee,
+    who: cstrWho,
+    hNames: dhNames,
+    hArgNo: dhArgNo,
+    hArgNode: dhArgNode,
+    kinds: SS_ALL,
+    toggles: true,
+    selfOwner: calleeOwner,
+    argOwner: topFnOwnerOf(cstrCallee),
+    pins: callPinsNone(),
+  }
+  solveHeadAt(at)
   judgeFnArgHoleCalls(
     vNames,
     vTys,
@@ -3703,33 +3731,9 @@ function callFtyPinCstrs(
   // the module's top-level code, which that code's own pins ask.
   const strictCtx = substCtxStrict(nestCtx, nestCtx.strict || elabCapLive())
   const strictWas = substCtxEnter(strictCtx)
-  // The callee's binding speaks for its own type parameters only: an operator or a write on
-  // another generic's variable of the same name, read through a value of its type, stays open (D12212).
-  // A callee with no declaration (an element read) speaks for the generic its type's variables
-  // belong to.
-  let calleeOwner = topFnOwnerOf(cstrCallee)
-  if cstrCallee == CSTR_NODECL {
-    calleeOwner = tyFirstVarOwner(nodeTyOf(n.callFn), 64)
-  }
-  const rNames: string[] = []
-  const rTys: i32[] = []
-  const at: SolveAt = {
-    bNames: cNames,
-    bTys: cTys,
-    rNames: rNames,
-    rTys: rTys,
-    ix: ix,
-    callee: cstrCallee,
-    who: cstrWho,
-    hNames: dhNames,
-    hArgNo: dhArgNo,
-    hArgNode: dhArgNode,
-    kinds: SS_ALL,
-    toggles: true,
-    selfOwner: calleeOwner,
-    argOwner: topFnOwnerOf(cstrCallee),
-    pins: pins,
-  }
+  at.bNames = cNames
+  at.bTys = cTys
+  at.pins = pins
   forElemArgCstrs(n.callFn, ft, vNames, vTys)
   // The declared return rides the same pin: the body's mismatch check is vacuous under
   // a hole, and this is the first position that knows the instance.

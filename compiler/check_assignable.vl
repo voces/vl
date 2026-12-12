@@ -940,11 +940,11 @@ function fsbRecheckOne(c: i32, o: i32, rt: i32, rhs: i32[]) {
   const mode = if o >= 0 { SUBST_DECLARED } else { SUBST_ALL }
   const ctx = substCtxStrict(substCtxNest(ctx0, mode, ctx0.nestDecl), o >= 0)
   const was = substCtxEnter(ctx)
-  adoptHoleLitArgs(nm, ty, callee, fsbCallHNames[c], fsbCallHNode[c])
   const at = solvePlain(nm, ty, ix, callee, who)
   at.hNames = fsbCallHNames[c]
   at.hArgNo = fsbCallHNo[c]
   at.hArgNode = fsbCallHNode[c]
+  solveHeadAt(at)
   at.kinds = SS_ALL - (1 << SS_NEST) - (1 << SS_UFCS)
   ifaceSolveAt(at, SS_BIN, SS_UFCS)
   substCtxLeave(was, ctx)
@@ -4327,80 +4327,82 @@ export function moveElemArgCstrs(bNames: string[], bTys: i32[], calleeFn: i32) {
   return 0
 }
 
-// A literal argument handed to a hole parameter that the body delivers to a function value's
-// concrete parameter takes that parameter's type, as it does at the direct call, so the instance
-// passes `call_ref` the callee's own rep (D5840). Rebinds `bTys` in place, once per hole.
-export function adoptHoleLitArgs(
-  bNames: string[],
-  bTys: i32[],
-  calleeFn: i32,
-  hNames: string[],
-  hArgNode: i32[],
-) {
-  if calleeFn < 0 && calleeFn != CSTR_NODECL { return 0 }
-  const done: string[] = []
+// The head of call `at`'s solve, ahead of every rule step: the callee's hole-call rows (`BND_ARG`,
+// c ≥ 1) grouped by the hole each argument is. A literal handed to a hole parameter the body
+// delivers to a function value's concrete parameter takes that parameter's type, as at the direct
+// call (D5840): `at.bTys` is rebound in place, each hole at its first such row.
+export function solveHeadAt(at: SolveAt) {
+  if at.callee < 0 && at.callee != CSTR_NODECL { return 0 }
+  const keys: string[] = []
+  const rows: i32[][] = []
   let ci = 0
   while ci < bndCount(BND_ARG) {
-    if (
-      bndAt(BND_ARG, ci).c > 0
-      && cstrOwnedBy(bndAt(BND_ARG, ci).fn, calleeFn)
-    ) {
-      adoptHoleLitArg(ci, bNames, bTys, calleeFn, hNames, hArgNode, done)
+    const row = bndAt(BND_ARG, ci)
+    if row.c > 0 && cstrOwnedBy(row.fn, at.callee) {
+      const hv = if row.on >= 0 && row.on < T.tys.length { tyAt(row.on) } else { null }
+      const key = if hv is TyVar { hv.tvName } else { "" }
+      const g = if key == "" { -1 } else { strListIndexOf(keys, key) }
+      if g >= 0 {
+        rows[g].push(ci)
+      } else {
+        keys.push(key)
+        rows.push([ci])
+      }
     }
     ci = ci + 1
+  }
+  let g = 0
+  while g < keys.length {
+    let r = 0
+    while r < rows[g].length && !adoptHoleLitArg(rows[g][r], at) { r = r + 1 }
+    g = g + 1
   }
   return 0
 }
 
-// `adoptHoleLitArgs` for demand `ci`; `done` holds the holes already rebound. A demand moved out
-// of a forwarder carries its literal and that literal's own type in place of the hole. A call
-// with no declaration (a hole lambda) adopts only for the holes it binds itself.
-function adoptHoleLitArg(
-  ci: i32,
-  bNames: string[],
-  bTys: i32[],
-  calleeFn: i32,
-  hNames: string[],
-  hArgNode: i32[],
-  done: string[],
-) {
-  const at = bndAt(BND_ARG, ci).on
-  if at < 0 || at >= T.tys.length { return 0 }
-  const hv = tyAt(at)
+// `solveHeadAt` for demand `ci` at call `at`: true when it rebinds the hole its argument is.
+// A demand moved out of a forwarder carries its literal and that literal's own type in place of
+// the hole. A call with no declaration (a hole lambda) adopts only for the holes it binds itself.
+function adoptHoleLitArg(ci: i32, at: SolveAt): boolean {
+  const bNames = at.bNames
+  const bTys = at.bTys
+  const on = bndAt(BND_ARG, ci).on
+  if on < 0 || on >= T.tys.length { return false }
+  const hv = tyAt(on)
   const rexp = substTyDeep(bndAt(BND_ARG, ci).a, bNames, bTys)
   // A list or record literal a demand moved out of a forwarder is delivered at the caller's hole
   // (`argJudgeRow`); an instance's re-check builds it at the type its pin closes that hole at. A
   // bare number literal takes its width from the delivery's `HD_LITW`.
   if !(hv is TyVar) {
     const mv = bndAt(BND_ARG, ci).site
-    if calleeFn < 0 || mv < 0 || !holeLitMovedHas(parenPeelIx(mv)) { return 0 }
+    if at.callee < 0 || mv < 0 || !holeLitMovedHas(parenPeelIx(mv)) {
+      return false
+    }
     const mvLit = nodeAt(parenPeelIx(mv))
     if elabCapLive()
       && !tyHasHole(rexp)
       && (mvLit is ArrayLit || mvLit is ObjLit) {
       numLitAdoptDeep(mv, rexp)
     }
-    return 0
+    return false
   }
-  if strListHas(done, hv.tvName) { return 0 }
-  if calleeFn < 0 && !strListHas(hNames, hv.tvName) { return 0 }
+  if at.callee < 0 && !strListHas(at.hNames, hv.tvName) { return false }
   let k = 0
   while k < bNames.length && bNames[k] != hv.tvName { k = k + 1 }
-  if k >= bNames.length || k >= bTys.length { return 0 }
-  const org = holeArgOriginNode(ci, hNames, hArgNode)
-  if org < 0 { return 0 }
+  if k >= bNames.length || k >= bTys.length { return false }
+  const org = holeArgOriginNode(ci, at.hNames, at.hArgNode)
+  if org < 0 { return false }
   const lit = nodeAt(parenPeelIx(org))
   if lit is NumLit || holeNegNumLit(lit) {
     // A number literal is built at the width the hole's use demands, as the direct call builds it.
-    if !holeNumLitAdopts(org, bTys[k], rexp) { return 0 }
+    if !holeNumLitAdopts(org, bTys[k], rexp) { return false }
   } else {
-    if !(lit is ArrayLit || lit is ObjLit || lit is StrLit) { return 0 }
-    if !holeLitAdopts(org, bTys[k], rexp) { return 0 }
+    if !(lit is ArrayLit || lit is ObjLit || lit is StrLit) { return false }
+    if !holeLitAdopts(org, bTys[k], rexp) { return false }
   }
   holeLitAdopt(org, bTys[k], rexp)
   bTys[k] = rexp
-  done.push(hv.tvName)
-  return 0
+  return true
 }
 
 // Whether literal `org` of type `rat` is rebuilt at `rexp`: the direct call would retype it, and

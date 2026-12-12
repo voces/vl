@@ -172,7 +172,10 @@ of its holes.
    earlier in body order reads the element open and re-defers; no other pass over a callee's
    rows decides a type in body order. A pin, like every rule, runs under the call's strict
    context, so an owner-less row is not pinned in an instance re-check. The method spelling
-   (`ufcsRevalidatePins`) applies the element pins but not the lambda pins. The
+   (`ufcsRevalidatePins`) applies the element pins but not the lambda pins. The walk's head
+   (`compiler/check_assignable.vl:solveHeadAt`) runs before the notes and every rule step: it
+   rebinds the call's binding by each literal argument a hole call takes, from the callee's
+   hole-call `BND_ARG` rows grouped by hole. The
    instance-allocation, elaboration and binding notes, the declared bounds
    (`checkBoundsAtCall`), record-delivery validation (`validateRcwPins`), the coalesce bank
    (`bankCoalHoles`) and the return chain run around the walk by design: they record the call
@@ -509,11 +512,12 @@ still answer part of a hole's type.
   call edges do not record; removed when every call edge, through any function-holding place,
   is recorded.
 - The invariant is not checked mechanically.
-- The call keeps fixed pin steps ahead of the solver walk: the literal-argument rebinding
-  (`compiler/check_assignable.vl:adoptHoleLitArgs`) and the instance group step
-  (`instGenFnHolePins`, `pinHoleLambdaVals`, `pinUnreadGenFnArgs`, `judgeFnArgHoleCalls`), which
-  read the rebinding first. Removed when the group step runs at the walk's head over the hole
-  calls' `BND_ARG` rows and performs the rebinding first.
+- The call keeps fixed instance steps ahead of the solver walk, after its head's literal
+  rebinding: the hole-call judges (`compiler/check_calls.vl:judgeFnArgHoleCalls`,
+  `judgeSetMemberFieldCalls`) and the instance pins (`instGenFnHolePins`, `pinUnreadGenFnArgs`,
+  `pinHoleLambdaVals`), which find the callee's hole calls by walking its body
+  (`compiler/check_relate_core.vl:holeBindAt`). Removed when forwarders record hand-on rows:
+  `holeBindAt`'s body walk is then replaced by rows and the steps run in the walk.
 - A lambda argument's type is also read from callee `BND_ARG` rows outside the walk, by folds
   that refuse when two rows disagree (`compiler/check_assignable.vl:holeLambdaSeedTy`,
   `holeLambdaDefers`, `holeFnArgRetTy`, `compiler/check_calls.vl:holeHandOnAdopt`); they filter
