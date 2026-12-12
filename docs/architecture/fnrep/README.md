@@ -316,7 +316,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 
 Two places a function value moves between disagreeing on its storage. A rep, row, field code, seal
 or `$fnsig` key dealt from a set's storage before the decision that disagrees with that storage
-after it. A dispatch arm, an
+after it. A list cell, local or read declared at another row than the one the IR builds its value
+at. A dispatch arm, an
 instance demand or a parameter join made for a (member, call) pair no value of the member reaches:
 a pair that does not fit is a trap stub, and joins nothing.
 
@@ -466,8 +467,17 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   such class is held.
 - A decided container's storage is read from the decision only for a list: `fnOwnLetKind`
   (`compiler/fnrep_param_kind.vl`), `compiler/ir_build.vl:globalStorage` and `globalInitValue`,
-  since a record's kind also carries its holder row and nullability, which the type does not
-  state. Owed by FNREP R2 with the record holds (`held-record-nested`).
+  and its row too (`compiler/emit_classify.vl:letRefListSlot` and `exprStoredRepTy` read the
+  decided type first, its row minted on a miss by
+  `compiler/emit_ref_list_kinds.vl:listBuildOfTy`; a decided list cell declared at another row
+  than its value is an internal compiler error, `compiler/ir_build.vl:cellDeclStores`), since a
+  record's kind also carries its holder row and nullability, which the type does not state. Owed
+  by FNREP R2 with the record holds (`held-record-nested`).
+- Legacy: the row rungs that serve a list binding or node the decision did not decide (the
+  checker's held rep, `heldRepOf`; the slot fact, `letDeliveredSlotTy`; the literal's
+  intern-minted row) are read after the decision too; removed by FNREP R4-5b with
+  `fnTagHeldRepOf`. A function's list result (`fnRetRefListSlot`) and a captured parameter's
+  annotation row read the type, not `fnrepResultTyOf` or `fnrepParamDeclTy`.
 - Legacy: an instance key carries the member set a function-typed parameter's storage is decided
   from as its `$fs.<i>` entry (`compiler/fn_param_key.vl:elabFsEntries`), and the substitution binds
   the parameter at its type carrying that set; removed by FNREP R4-4.
