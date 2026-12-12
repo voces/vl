@@ -2,12 +2,11 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `value-join`
 
-**Status:** planned. Built in part: in a generic template `if`, `match`, `??` and a list
-literal's elements meet their arms
-through one producer (`compiler/check_value_join.vl:valueJoinArmTys`, a list or record literal
-arm's numbers at their width beside another arm's parameter) and one apart rule
-(`compiler/check_type_shape.vl:tyParamsPart`, in every join form); the return set still keeps its
-own member table. At a banked destination `??` and `if` share
+**Status:** planned. Built in part: in a generic template `if`, `match`, `??`, a list literal's
+elements, the return set and a loop's `break` values meet their arms through one producer
+(`compiler/check_value_join.vl:valueJoinArmTys`, a list or record literal arm's numbers at their
+width beside another arm's parameter) and one apart rule
+(`compiler/check_type_shape.vl:tyParamsPart`, in every join form). At a banked destination `??` and `if` share
 `compiler/check_fit_rules.vl:litJoinOf`, and `compiler/check_unconsumed.vl:joinLeavesOf` banks it on
 every `if`, `match`, loop and `??` a value reaches; `match` joins by `matchArmsJoin`, and with no
 destination `??` joins by `compiler/check_operators.vl:coalJoinTys`. A `??` whose left has an

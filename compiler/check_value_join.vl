@@ -1,13 +1,15 @@
-// `check_value_join.vl` — the template side of one join rule for every join form (value-join):
-// a number literal inside a fresh arm takes its width where another arm's part at the same path
-// holds a type parameter, as a derived term (`HD_LITW` rule `dst`), so the join's members carry
-// each pin's concrete answer and substitution re-joins them. Design:
+// `check_value_join.vl` — the template side of one join rule for every join form (value-join),
+// the return set and a loop's `break` values included: a number literal inside a fresh arm takes
+// its width where another arm's part at the same path holds a type parameter, as a derived term
+// (`HD_LITW` rule `dst`, `dstn` beside `T | null`), so the join's members carry each pin's
+// concrete answer and substitution re-joins them. Design:
 // docs/architecture/proposals/value-join.md, docs/architecture/hole-infer/README.md.
 
-import { ArrayLit, FieldInit, ObjLit, P, nodeAt } from "./ast"
+import { ArrayLit, FieldInit, IfStmt, ObjLit, P, nodeAt } from "./ast"
 import { stampsStand } from "./check_elab_cap"
 import {
   numLitDstHole,
+  numLitDstNullHole,
   numLitJoinHole,
   numValConvHole,
 } from "./check_num_adopt"
@@ -29,7 +31,9 @@ import {
   tyAt,
   tyElemOf,
 } from "./check_types"
-import { joinTys } from "./check_relate_core"
+import { armLit, collectRetValues } from "./check_nj_join"
+import { a20RetWalk } from "./check_nj_gate"
+import { joinTys, retWitnessJoin, retWitnessLit } from "./check_relate_core"
 import { isNumericPrimTy, nonNullTy, tyHasTyVar } from "./tyquery"
 
 // The types of the arms `arms` (value nodes, typed `tys`) a join meets: each list or record
@@ -59,6 +63,46 @@ export function valueJoinArmTys(arms: i32[], tys: i32[], dst: i32): i32[] {
     out.push(if agg { freshLitAt(at, t, others, false, false) } else { t })
   }
   return out
+}
+
+// The inferred return `ret` of the body at `body`, its return values met as a join's arms: each
+// value at its `valueJoinArmTys` type, re-joined as the returns join; `ret` when none moves.
+export function valueJoinRetTy(ret: i32, body: i32): i32 {
+  if ret < 0 || ret >= T.tys.length || !tyHasTyVar(ret) { return ret }
+  const rets: i32[] = []
+  collectRetValues(body, rets)
+  const vals: i32[] = []
+  const tys: i32[] = []
+  let i = 0
+  while i < rets.length {
+    const r = rets[i]
+    i = i + 1
+    // A value `if` yields its arms.
+    const x = parenPeelIx(r)
+    if x >= 0 && x < P.nodes.length && nodeAt(x) is IfStmt {
+      a20RetWalk(x, true, rets)
+      continue
+    }
+    const t = nodeTyIxOf(r)
+    if t < 0 { return ret }
+    vals.push(r)
+    tys.push(t)
+  }
+  const vt = valueJoinArmTys(vals, tys, -1)
+  let moved = false
+  for t, k in vt {
+    if t != tys[k] { moved = true }
+  }
+  if !moved { return ret }
+  let j = -1
+  let jLit = false
+  for t, k in vt {
+    const lit = armLit(tys[k], vals[k])
+    const nj = retWitnessJoin(j, jLit, t, lit)
+    jLit = retWitnessLit(j, jLit, t, lit)
+    j = nj
+  }
+  return j
 }
 
 // The type of value node `ix` (typed `t`) delivered at destination `dst`, each number literal in a
@@ -107,8 +151,11 @@ function freshNumAt(
   const p = ps[0]
   const w = if inField { fieldLitJoin(p, ix, t) } else { numLitDstHole(ix, p) }
   if w >= 0 {
+    // A list element beside `T | null` takes `null` only where its width lands at `T`.
+    const nw = if nullable && !inField { numLitDstNullHole(ix, p) } else { -1 }
     if stampsStand() { nodeTySet(ix, w) }
-    return if nullable { mkNullableTy(w) } else { w }
+    if nw >= 0 || !nullable { return if nw >= 0 { nw } else { w } }
+    return mkNullableTy(w)
   }
   return if lamCheckDepth > 0 { p } else { t }
 }
@@ -127,7 +174,9 @@ function freshListAt(ix: i32, t: i32, tt: TyArray, cps: i32[]): i32 {
   const ecps: i32[] = []
   for cp in cps {
     const c = tyAt(nonNullTy(cp))
-    if c is TyArray && tyElemOf(c) >= 0 && tyHasTyVar(tyElemOf(c)) {
+    if c is TyArray && tyElemOf(c) >= 0 {
+      // Beside a concrete list the literal adopts it as the join does, not a parameter's width.
+      if !tyHasTyVar(tyElemOf(c)) { return t }
       ecps.push(tyElemOf(c))
     }
   }

@@ -374,8 +374,6 @@ import {
   luAnnTy,
   luMembersAt,
   luPinDeclines,
-  tpRetJoinFixed,
-  tpRetJoinTys,
 } from "./check_list_union"
 import {
   funcArrowAt,
@@ -481,7 +479,6 @@ import {
 import { rcwWhere } from "./check_record_writes"
 import { sameTypePairs } from "./check_state"
 import {
-  carryRetJoin,
   fillDone,
   markFillDone,
   nhLink,
@@ -13819,20 +13816,18 @@ function genAppCarry(origTy: i32, newTy: i32, bNames: string[], bTys: i32[]) {
   return 0
 }
 
-// The members of a union re-joined one at a time, as the join that made it would at these types.
-// `fixed[i]` says member `i` is a list that keeps its own storage (`joinKeepingStorage`).
-function rejoinMembers(ms: i32[], fixed: boolean[]): i32 {
+// The members of a union re-joined one at a time, as the join that made it would at these types,
+// each a list that keeps its own storage (`joinKeepingStorage`).
+function rejoinMembers(ms: i32[]): i32 {
   const apart = njRejoinApart
   njRejoinApartSet(false)
   if ms.length == 0 { return -1 }
   let r = ms[0]
-  let rFixed = fixed[0]
   let i = 1
   while i < ms.length {
     njApartSet(apart)
-    r = joinKeepingStorage(r, rFixed, ms[i], fixed[i])
+    r = joinKeepingStorage(r, true, ms[i], true)
     njApartSet(false)
-    rFixed = rFixed || fixed[i]
     i = i + 1
   }
   return rejoinDropSubsumed(r)
@@ -13905,52 +13900,6 @@ function listLandsApart(m: i32, js: i32[]): boolean {
     }
   }
   return fits
-}
-
-// The members of the return join at row `key` at this pin, one return value at a time: each
-// value's recorded type substituted, with `fixed` saying whether it keeps its own storage: a
-// list stored as built, or a list literal over a type parameter that the body's join `gen`
-// already kept as its own member, which the pin keeps apart too. False when no return set.
-function retJoinMembersAt(
-  key: i32,
-  gen: i32,
-  bNames: string[],
-  bTys: i32[],
-  ms: i32[],
-  fixed: boolean[],
-  vals: i32[],
-): boolean {
-  const tys = tpRetJoinTys.get(key) ?? []
-  const fl = tpRetJoinFixed.get(key) ?? []
-  if tys.length == 0 || fl.length != tys.length { return false }
-  const genMs: i32[] = []
-  flattenVariantsInto(gen, genMs)
-  let k = 0
-  while k < tys.length {
-    const s = substTyDeep(tys[k], bNames, bTys)
-    vals.push(s)
-    const keep = fl[k] || retValueKeptApart(tys[k], genMs)
-    const one: i32[] = []
-    flattenVariantsInto(s, one)
-    for m in one {
-      ms.push(m)
-      fixed.push(keep)
-    }
-    k = k + 1
-  }
-  return ms.length > 0
-}
-
-// Whether return value type `t` is a list over a type parameter that the body's join kept as
-// one of its members `genMs`, of two or more: a list is invariant, so no binding of that
-// parameter merges it into another member. A concrete list literal still adapts (D4862).
-function retValueKeptApart(t: i32, genMs: i32[]): boolean {
-  if genMs.length < 2 || t < 0 || t >= T.tys.length { return false }
-  if !(tyAt(t) is TyArray) || !tyHasTyVar(t) { return false }
-  for g in genMs {
-    if g == t || tySame(g, t) { return true }
-  }
-  return false
 }
 
 // Drops from binding `names`/`tys`, in order, each derived hole that substituting from the
@@ -14561,25 +14510,9 @@ function substLeavesOpen(m: i32): boolean {
   return tyHoldsAllocName(m) && tyReachesEmptyHole(m)
 }
 
-// Re-joins the members of a union the return-set join kept apart at `tyIx`, under the rule
-// that kept them apart. The members come from row `key`'s return set, or from `fallback`
-// (each stored as built) when the row records none.
-function substRejoinApart(
-  tyIx: i32,
-  key: i32,
-  fallback: i32[],
-  bNames: string[],
-  bTys: i32[],
-): i32 {
-  let ms: i32[] = []
-  let fixed: boolean[] = []
-  const vals: i32[] = []
-  const recorded = retJoinMembersAt(key, tyIx, bNames, bTys, ms, fixed, vals)
-  if !recorded {
-    ms = fallback
-    fixed = []
-    for _ in fallback { fixed.push(true) }
-  }
+// Re-joins the substituted members `ms` of a union a join kept apart at `tyIx`, under the rule
+// that kept them apart, each stored as built: a fresh literal's width is already its member's term.
+function substRejoinApart(tyIx: i32, ms: i32[]): i32 {
   // Members the vector leaves open (a forwarder's own parameters, the template's own allocation)
   // are not decided here: the join stays apart over them, and the instance that pins them
   // re-joins it (D14734). Substitution writes no type but the call's own copies.
@@ -14590,22 +14523,18 @@ function substRejoinApart(
     if !i32ListHas(uniq, m) { uniq.push(m) }
   }
   if holes > 0 && uniq.length > 1 {
-    const r = mkJoinUnionTy(
+    return mkJoinUnionTy(
       uniq,
       if tyJoinMark(tyIx) > 0 { tyJoinMark(tyIx) } else { 1 },
     )
-    if recorded { carryRetJoin(r, key, vals) }
-    return r
   }
   const pl = tpParamLitJoins.get(tyIx)
-  if pl != null && !recorded && tyJoinMark(tyIx) == 1 {
+  if pl != null && tyJoinMark(tyIx) == 1 {
     const pj = paramLitRejoin(tyIx, pl, ms)
     if pj >= 0 { return pj }
   }
   njRejoinApartSet(tyJoinMark(tyIx) == 2)
-  const res = rejoinMembers(ms, fixed)
-  if recorded { carryRetJoin(res, key, vals) }
-  return res
+  return rejoinMembers(ms)
 }
 
 // The pin of join `tyIx` of written union `wu` and a concrete type, members `out` substituted:
@@ -14618,13 +14547,11 @@ function paramLitRejoin(tyIx: i32, wu: i32, out: i32[]): i32 {
     return -1
   }
   const grp: i32[] = []
-  const fixed: boolean[] = []
   const rest: i32[] = []
   let i = 0
   while i < out.length {
     if i32ListHas(w.uMembers, t.uMembers[i]) {
       grp.push(out[i])
-      fixed.push(true)
     } else {
       rest.push(out[i])
     }
@@ -14632,7 +14559,7 @@ function paramLitRejoin(tyIx: i32, wu: i32, out: i32[]): i32 {
   }
   if grp.length == 0 { return -1 }
   njRejoinApartSet(true)
-  let r = rejoinMembers(grp, fixed)
+  let r = rejoinMembers(grp)
   for m in rest { r = joinTys(r, m) }
   return rejoinDropSubsumed(r)
 }
@@ -14652,11 +14579,9 @@ function substNullableTy(
     && tyAt(t.nInner) is TyUnion
   ) {
     // A kept-apart join's null wraps its union: the members re-join as one set (D3267).
-    let key = tyIx
-    if !tpRetJoinTys.has(tyIx) { key = t.nInner }
     const flat: i32[] = []
     flattenVariantsInto(n2, flat)
-    n2 = substRejoinApart(tyIx, key, flat, bNames, bTys)
+    n2 = substRejoinApart(tyIx, flat)
   }
   if n2 != t.nInner {
     // `T | null` at `T = null` is `null`: the language has no second null (D10271).
@@ -14747,7 +14672,7 @@ function substUnionTy(
   if kout.length == 1 && kout.length < ms.length { return kout[0] }
   // A union the return-set join kept apart re-joins under the same rule (D2784).
   if tyJoinMark(tyIx) > 0 {
-    return substRejoinApart(tyIx, tyIx, kout, bNames, bTys)
+    return substRejoinApart(tyIx, kout)
   }
   return substUnionRebuild(kms, kout)
 }
