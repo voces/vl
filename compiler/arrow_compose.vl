@@ -1058,10 +1058,9 @@ function acHeldSeed(q: i32, d: i32, ps: i32[], names: string[], tys: i32[]) {
     if !(acLost[r] ?? false) {
       const b = acPlaceBind(ed[ci])
       const bt = if b >= 0 { fnTagSetOfTy(nonNullTy(acSubst(nodeTyIxOf(b), names, tys))) } else { 0 - 1 }
-      acCoMove(
-        if bt >= 0 { bt } else { acMembersSet(acNoClo(acHeld[r] ?? [])) },
-        ev[ci],
-      )
+      // A value moved in joins both the set the place's type names and the set it holds.
+      acCoMove(bt, ev[ci])
+      acCoMove(acMembersSet(acNoClo(acHeld[r] ?? [])), ev[ci])
     }
     ci = ci + 1
   }
@@ -1927,6 +1926,9 @@ let acCurTys: i32[] = []
 // The members call `c` returns under the instance in hand: each callee's result at the call's
 // argument types, where each is a function set; [-1] where one is not.
 function acCallMembers(cx: i32, c: Call): i32[] {
+  // A call handing back its argument returns what that argument holds (`acCallPlace`).
+  const hb = handBackArgOf(cx)
+  if hb >= 0 { return acValueMembers(parenPeelIx(hb)) }
   const cf = parenPeelIx(c.callFn)
   // A container's built-in yields what its declared signature reads (`acCallPlace`).
   const cm = acAt(cf)
@@ -2033,8 +2035,8 @@ function acCalleeLost(x: i32): boolean {
   return p >= 0 && acLostUp(pcFind(acPc, p))
 }
 
-// The type value `x` has under the instance in hand: the set its place, or its list's elements,
-// holds where the join is followed, else `t`.
+// The type value `x` has under the instance in hand: the set it holds (`acValueMembers`), or its
+// list's elements hold, where the join is followed, else `t`.
 function acHeldTyOf(x: i32, t: i32): i32 {
   const n = acAt(x)
   let ms: i32[] = []
@@ -2049,16 +2051,14 @@ function acHeldTyOf(x: i32, t: i32): i32 {
     }
     elem = true
   } else {
-    const p = acPlaceOf(x)
+    ms = acValueMembers(x)
+    if i32ListHas(ms, 0 - 1) { return t }
+    // A binding holding a list holds its elements' members.
+    const p = if ms.length == 0 && n is Ident { acPlaceOf(x) } else { 0 - 1 }
     if p >= 0 {
-      const r = pcFind(acPc, p)
-      ms = acHeld[r] ?? []
-      // A binding holding a list holds its elements' members.
-      if ms.length == 0 && n is Ident {
-        const e = pcKid(acPc, r, "e")
-        ms = if e >= 0 { acHeld[pcFind(acPc, e)] ?? [] } else { [] }
-        elem = true
-      }
+      const e = pcKid(acPc, pcFind(acPc, p), "e")
+      ms = if e >= 0 { acHeld[pcFind(acPc, e)] ?? [] } else { [] }
+      elem = true
     }
   }
   if ms.length == 0 || i32ListHas(ms, AC_CLO) { return t }
