@@ -21,19 +21,34 @@ import { fnParent, fnStmts, monoGen, monoOrigNode } from "./emit_state"
 // enclosing instance the key sits under (-1 the top frame).
 export type SigDemand = { sdFe: i32, sdTys: i32[], sdFrame: i32 }
 
-// Each signature key of a hole lambda templated below slot `nDecl` that no unit serves
-// (`sigKeyServed`), for mono to instance: a top-frame key where its units can take a creation's
-// environment (`envShareable`), and a key under an enclosing instance in that instance's frame,
-// whose bindings give every unit there one env layout (`envShareKey`).
+// Each signature key of a hole lambda templated below slot `nDecl` that no unit serves, for mono
+// to instance: a top-frame key where its units can take a creation's environment
+// (`envShareable`), and a key under its direct encloser's instance in that instance's frame, whose
+// bindings give every unit there one env layout (`envShareKey`).
 export function instSigDemands(nDecl: i32): SigDemand[] {
   const out: SigDemand[] = []
+  // A key is served by any emitted slot of its declaration keyed there: the template's own, an
+  // instance, or its copy in an enclosing instance.
+  const served: {[i32]: boolean} = Map()
+  let q = 0
+  while q < fnStmts.length {
+    const kq = elabKeyAtPos(q)
+    if kq >= 0 && kq < ekDecl.length && elabSrcDecl(fnStmts[q]) == ekDecl[kq] {
+      served[kq] = true
+    }
+    q = q + 1
+  }
+  const slotOf: {[i32]: i32} = Map()
+  for pos, kk in elabSlotKeys {
+    if kk >= 0 && !slotOf.has(kk) { slotOf[kk] = pos }
+  }
   let fe = 0
   while fe < nDecl {
     if monoGen[fe] == 1 && criFnIsAnonLambda(fe) {
       for k in ekByDecl[monoOrigNode[fe]] ?? [] {
-        if !isSigKey(k) || sigKeyServed(fe, k) { continue }
+        if !isSigKey(k) || (served[k] ?? false) { continue }
         const pk = ekParent[k]
-        const frame = if pk >= 0 { elabSlotOfKey(pk) } else { -1 }
+        const frame = if pk >= 0 { slotOf[pk] ?? -1 } else { -1 }
         const keyed = if pk < 0 { envShareable(fe) } else { frame >= 0 && envShareKey(fe) != "" && ekDecl[pk] == enclDecl(fe) }
         if keyed {
           out.push({ sdFe: fe, sdTys: elabKeyCheckParamTys(k), sdFrame: frame })
@@ -43,14 +58,6 @@ export function instSigDemands(nDecl: i32): SigDemand[] {
     fe = fe + 1
   }
   return out
-}
-
-// The emitted slot that is instance `k`; -1 none.
-function elabSlotOfKey(k: i32): i32 {
-  for pos, kk in elabSlotKeys {
-    if kk == k { return pos }
-  }
-  return -1
 }
 
 // The declaration whose body slot `fe` is lifted from; -1 at the top.
@@ -78,19 +85,6 @@ function isSigKey(k: i32): boolean {
 function namesHas(names: string[], nm: string): boolean {
   for x in names {
     if x == nm { return true }
-  }
-  return false
-}
-
-// Whether a unit of the lambda templated at slot `fe` sits at key `k`: any emitted slot of its
-// declaration keyed `k`, the template's own, an instance, or its copy in an enclosing instance.
-function sigKeyServed(fe: i32, k: i32): boolean {
-  if elabKeyAtPos(fe) == k { return true }
-  const d = ekDecl[k]
-  let q = 0
-  while q < fnStmts.length {
-    if elabSrcDecl(fnStmts[q]) == d && elabKeyAtPos(q) == k { return true }
-    q = q + 1
   }
   return false
 }
