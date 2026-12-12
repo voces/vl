@@ -24922,7 +24922,7 @@ function monoPinLamFromFlow(fe: i32): i32 {
   if lt >= 0 && lt < T.tys.length && tyAt(lt) is TyFunc && !tyHasTyVar(lt) {
     return 0
   }
-  return monoPinLamAtTys(fe, elabDeclOnePin(fnStmts[fe]), false)
+  return monoPinLamAtTys(fe, elabDeclOnePin(fnStmts[fe]), false, -1)
 }
 
 // The instance the last `monoMakeInstance` minted or hit; -1 before one.
@@ -26412,7 +26412,7 @@ function monoPinLamAtDelivery(fe: i32) {
     const tys = elabLamDeliveredParams(fnStmts[fe], fn.fnParams.length)
     // A callback of a built-in `.map` / `.filter` is called at its element's own spelling; one
     // handed to a function takes that function's parameter type, keyed by its render (D3834).
-    return monoPinLamAtTys(fe, tys, monoIsBuiltinCallback(fnStmts[fe]))
+    return monoPinLamAtTys(fe, tys, monoIsBuiltinCallback(fnStmts[fe]), -1)
   }
   return 0
 }
@@ -26446,10 +26446,11 @@ function monoCbFnListRowSpell(lam: i32, rowTy: i32[]): string {
   return if se != "" { se } else { sp.slice(0, sp.length - 2) }
 }
 
-// Instantiates the lambda in slot `fe` at parameter types `tys`, each pinned by its declared
-// record's name, else its render (`builtin`: the spelling a built-in callback's element takes).
+// Instantiates the lambda in slot `fe` at parameter types `tys` in enclosing instance `at` (-1
+// none), each pinned by its declared record's name, else its render (`builtin`: the spelling a
+// built-in callback's element takes).
 // 0 when the count differs or a type cannot be pinned, -1 on a failed mint.
-function monoPinLamAtTys(fe: i32, tys: i32[], builtin: boolean): i32 {
+function monoPinLamAtTys(fe: i32, tys: i32[], builtin: boolean, at: i32): i32 {
   if fe < 0 || fe >= fnStmts.length { return 0 }
   const fn = nodeAt(fnStmts[fe])
   if fn is FuncDecl {
@@ -26464,7 +26465,14 @@ function monoPinLamAtTys(fe: i32, tys: i32[], builtin: boolean): i32 {
       pins.push(nm)
       i = i + 1
     }
-    return monoInstanceFor(fe, pins, fnStmts[fe], -1, [], tys)
+    // Built under the frame's instance, as its body's own demands are (`monoWalkFnBody`).
+    const inFrame = at >= 0 && at < fnStmts.length
+    if inFrame { elabWalkPush(elabKeyAtPos(at)) }
+    if inFrame { cadWalkFn.push(monoCadInstOf(fnStmts[at])) }
+    const req = instReqAt(at)
+    const r = monoInstanceForReq(req, fe, pins, fnStmts[fe], -1, [], tys)
+    if inFrame { monoBuildPop() }
+    return r
   }
   return 0
 }
@@ -27247,7 +27255,7 @@ export function monomorphize(stmts: i32[]) {
     fe3 = fe3 + 1
   }
   for sd in instSigDemands(nDecl) {
-    if monoPinLamAtTys(sd.sdFe, sd.sdTys, false) < 0 { return -1 }
+    if monoPinLamAtTys(sd.sdFe, sd.sdTys, false, sd.sdFrame) < 0 { return -1 }
   }
   // Every element is instanced or rewritten: a stamped literal's open element no path instanced
   // (an empty `monoElemInst` row) is delivered at the stamp's element, its holder's one fact.

@@ -67,6 +67,7 @@ import { numLexFitsI32, numLexIsFloat } from "./emit_bignum"
 import { mixesNumeric, numWidens, widerNumeric } from "./check_ty_relate"
 import {
   flattenVariantsInto,
+  isNullTy,
   isNumericPrimTy,
   nonNullTy,
   primNameOf,
@@ -92,6 +93,7 @@ import {
   mkUnionRow,
   objFieldType,
   tyAt,
+  tyBearsNull,
   tyElemOf,
   tyIsDeclaredParam,
   tyJoinMarked,
@@ -1360,6 +1362,58 @@ export function numDstPartTy(dstTy: i32, list: boolean, name: string): i32 {
   }
   if t is TyObj && tyHoldsNonI32Num(a) { return objFieldType(t, name) }
   return numNoPartTy()
+}
+
+// Whether record literal `lit` fits `dstTy`'s one record member as a whole: the same field names,
+// each value fitting its field (`numLitPartFits`). A literal that does not keeps its own type.
+export function numLitRecFitsAt(lit: i32, dstTy: i32): boolean {
+  const a = numSoleArm(dstTy, false)
+  const n = nodeAt(lit)
+  if a < 0 || !(n is ObjLit) { return false }
+  const t = tyAt(a)
+  if !(t is TyObj) || n.objFields.length != t.objFieldNames.length {
+    return false
+  }
+  for fx in n.objFields {
+    const f = nodeAt(fx)
+    if !(f is FieldInit) { return false }
+    const ft = objFieldType(t, f.fiName)
+    if ft < 0 || !numLitPartFits(parenPeelIx(f.fiValue), ft) { return false }
+  }
+  return true
+}
+
+// Whether value `v` of a literal fits `ft`: a number holding its value there (`numLitDstTy`), a
+// literal or join whose every part or leaf does, `null` where `ft` bears it, a typed value
+// widening to it; a value whose type holds a variable is decided at its own pin.
+function numLitPartFits(v: i32, ft: i32): boolean {
+  if v < 0 { return false }
+  if numLitOwnTy(v) >= 0 { return numLitDstTy(v, ft) >= 0 }
+  const n = nodeAt(v)
+  if n is ObjLit { return numLitRecFitsAt(v, ft) }
+  if n is ArrayLit {
+    const a = numSoleArm(ft, true)
+    const at = if a >= 0 { tyAt(a) } else { null }
+    if !(at is TyArray) { return false }
+    for el in n.arrElems {
+      if !numLitPartFits(parenPeelIx(el), tyElemOf(at)) { return false }
+    }
+    return true
+  }
+  const leaves = valueTailLeaves(v)
+  if leaves.length > 1 || leaves.length == 1 && leaves[0] != v {
+    for lf in leaves {
+      if !numLitPartFits(parenPeelIx(lf), ft) { return false }
+    }
+    return true
+  }
+  const vt = nodeTyOf(v)
+  if vt < 0 || tyHasTyVar(vt) { return true }
+  if isNullTy(vt) { return tyBearsNull(ft) }
+  const fu = if ft >= 0 && ft < T.tys.length { tyAt(ft) } else { null }
+  return vt == ft
+    || numWidens(vt, ft)
+    || fu is TyUnion && i32ListHas(fu.uMembers, vt)
 }
 
 // `numSoleArm` answers only a list or a record, so no other arm has a part.

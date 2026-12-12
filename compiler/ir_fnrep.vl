@@ -297,6 +297,7 @@ import {
   ekDecl,
   ekParent,
   elabHoleKeyAtPins,
+  elabKeyAtPins,
   elabKeyAtPos,
   elabKeySig,
   elabMemberKeyAt,
@@ -308,11 +309,15 @@ import { tySameSealed } from "./emit_ty_seal"
 import {
   T,
   TY_NEVER,
+  TY_NULL,
   Ty,
   TyArray,
   TyFunc,
+  TyLit,
   TyNullable,
   TyObj,
+  TyUnion,
+  litBaseTy,
   mkFuncTy,
   mkNullableTy,
   tyAt,
@@ -2799,7 +2804,7 @@ function origSlotOf(d: i32): i32 {
 // (`hint`), a one-unit member's unit, else the instance whose key takes the signature. Else -1 no
 // key, -2 no slot, -3 a stub, -4 an open key, -5 an open signature, -6 no candidate: a closure
 // whose own signature does not take the call's (its class holds two; coordinator ruling).
-function instOf(d: i32, sg: i32, hint: i32): i32 {
+function instOf(d: i32, sg: i32, hint: i32, frame: i32): i32 {
   if d < 0 || d >= P.nodes.length { return hint }
   const orig = slotOfDecl(d, hint)
   const generic = orig >= 0 && orig < monoGen.length && monoGen[orig] == 1
@@ -2844,16 +2849,28 @@ function instOf(d: i32, sg: i32, hint: i32): i32 {
     ps.push(tys[i])
     i = i + 1
   }
-  return keyedUnitOf(d, orig, ps)
+  return keyedUnitOf(d, orig, ps, frame)
 }
 
 // The unit of generic member `d`, templated at slot `orig`, whose elaboration key takes closed
-// parameter types `ps`: -1 for no such key, -4 where a unit sits at an open key, -2 where the key
-// has no unit.
-function keyedUnitOf(d: i32, orig: i32, ps: i32[]): i32 {
-  const k0 = elabMemberKeyAt(d, ps)
-  const k = if k0 >= 0 { k0 } else { elabHoleKeyAtPins(d, ps) }
+// parameter types `ps`: for a creation lifted into keyed instance `frame`, its key under that
+// instance, else the first key taking them. -1 for no such key, -4 where a unit sits at an open
+// key, -2 where the key has no unit.
+function keyedUnitOf(d: i32, orig: i32, ps: i32[], frame: i32): i32 {
+  const from = if frame >= 0 { elabKeyAtPos(frame) } else { -1 }
+  const k0 = if from >= 0 { elabKeyAtPins(d, [], [], ps, from) } else { elabMemberKeyAt(d, ps) }
+  const k = if k0 >= 0 || from >= 0 { k0 } else { elabHoleKeyAtPins(d, ps) }
   if k < 0 { return if hasOpenKeyUnit(orig) { -4 } else { -1 } }
+  return unitAtKey(d, orig, k)
+}
+
+// The slot creation slot `fe` is lifted into; -1 none.
+function frameOf(fe: i32): i32 {
+  return if fe >= 0 && fe < fnParent.length { fnParent[fe] } else { -1 }
+}
+
+// The unit of declaration `d` (template slot `orig`) at instance `k`; -2 none.
+function unitAtKey(d: i32, orig: i32, k: i32): i32 {
   if elabKeyAtPos(orig) == k { return orig }
   let q = 0
   while q < monoInstFe.length && q < monoInstOrig.length {
@@ -2876,6 +2893,11 @@ function keyedUnitOf(d: i32, orig: i32, ps: i32[]): i32 {
 // its unit keyed at `t`'s parameters (`keyedUnitOf`), else -1. No checker fit stands behind a
 // conversion, so it never takes `instOf`'s one-unit shortcut.
 export function memberUnitAtTy(d: i32, t: i32): i32 {
+  return memberUnitAtTyIn(d, t, -1)
+}
+
+// `memberUnitAtTy` for a creation lifted into `frame` (-1 none).
+function memberUnitAtTyIn(d: i32, t: i32, frame: i32): i32 {
   if d < 0 || d >= P.nodes.length { return -1 }
   const orig = slotOfDecl(d, -1)
   if !(orig >= 0 && orig < monoGen.length && monoGen[orig] == 1) { return -1 }
@@ -2886,7 +2908,7 @@ export function memberUnitAtTy(d: i32, t: i32): i32 {
     if !tyClosedDeep(p) { return -1 }
     ps.push(widenLitTy(p))
   }
-  const u = keyedUnitOf(d, orig, ps)
+  const u = keyedUnitOf(d, orig, ps, frame)
   return if u >= 0 { u } else { -1 }
 }
 
@@ -2930,7 +2952,7 @@ function memberFitsAt(c: i32, fe: i32, v: i32): i32 {
 function keyUnitOf(c: i32, fe: i32, own: i32, t: i32, ownKey: boolean): i32 {
   if ownFits(own, t) == 1 { return if ownKey { -1 } else { fe } }
   if c < 0 || c >= crDecl.length { return -1 }
-  const u = memberUnitAtTy(crDecl[c], t)
+  const u = memberUnitAtTyIn(crDecl[c], t, frameOf(fe))
   if u < 0 || u == fe { return -1 }
   if plainMember(c) {
     return if envSlotShift(fnStmts[u]) == 0 { u } else { -1 }
@@ -2976,12 +2998,71 @@ function callTyOf(v: i32): i32 {
   return if t >= 0 && fnsigOfTy(t) == vcFnsig[v] { t } else { -1 }
 }
 
-// The closed function type value call `v` is made at: `callTyOf`'s where closed, else the call's
-// own sealed signature (`vcSig`) where that names the call's `$fnsig`; -1 otherwise.
+// The closed function type value call `v` is made at: `callTyOf`'s where closed and its arguments
+// fit it, else the call's own sealed signature (`vcSig`) where that names the call's `$fnsig`; -1
+// otherwise. A callee type its call's own arguments do not fit is not the type it is made at.
 function sealedCallTy(v: i32): i32 {
   const t = callTyOf(v)
-  if t >= 0 && !irTyOpen(t) { return t }
-  return ownSigTy(v, t)
+  const sg = if v >= 0 && v < vcSig.length { vcSig[v] } else { -1 }
+  const closed = t >= 0 && !irTyOpen(t)
+  const fits = !(closed
+    && sg >= 0
+    && sg < sigTys.length
+    && sigClosed(sg)
+    && argsRefuse(t, sg))
+  if closed && fits { return t }
+  return ownSigTy(v, if fits { t } else { -1 })
+}
+
+// Whether closed function type `ft` refuses an argument of closed signature `sg`, each side read
+// at its literals' base (`litBaseOf`), as the signature records a widened type (D19360).
+function argsRefuse(ft: i32, sg: i32): boolean {
+  const t = tyAt(ft)
+  if !(t is TyFunc) { return false }
+  const tys = sigTys[sg]
+  if tys.length != t.fnParamTypes.length + 1 { return false }
+  let i = 0
+  while i < t.fnParamTypes.length {
+    if !assignable(litBaseOf(tys[i]), litBaseOf(t.fnParamTypes[i])) {
+      return true
+    }
+    i = i + 1
+  }
+  return false
+}
+
+// `t`'s base scalar where it is a literal or a union of literals of one base, beside `null` the
+// nullable base, else `t`.
+function litBaseOf(t: i32): i32 {
+  const ty = tyAt(t)
+  if ty is TyLit { return litBaseTy(ty) }
+  if ty is TyNullable {
+    const ib = litBaseOf(ty.nInner)
+    return if ib == ty.nInner { t } else { mkNullableTy(ib) }
+  }
+  if !(ty is TyUnion) || ty.uMembers.length == 0 { return t }
+  let b = -1
+  let nul = false
+  for m in ty.uMembers {
+    const mt = tyAt(m)
+    if m == TY_NULL {
+      nul = true
+    } else {
+      if !(mt is TyLit) { return t }
+      const mb = litBaseTy(mt)
+      if b >= 0 && mb != b { return t }
+      b = mb
+    }
+  }
+  if b < 0 { return t }
+  return if nul { mkNullableTy(b) } else { b }
+}
+
+function sigClosed(sg: i32): boolean {
+  for x in sigTys[sg] {
+    if x < 0 || irTyOpen(x) { return false }
+  }
+  return true
 }
 
 // Value call `v`'s own sealed signature (`vcSig`) as a function type where it is closed and names
@@ -3128,7 +3209,7 @@ export function closeOverMembers(): i32[] {
         if !(done[k] ?? false) {
           done[k] = true
           grew = true
-          const u0 = instOf(crDecl[c2], vcSig[v], crSlot[c2])
+          const u0 = instOf(crDecl[c2], vcSig[v], crSlot[c2], -1)
           const u1 = if u0 == -6 { creationUnitAt(c2, vcSig[v]) } else { u0 }
           const u = if u1 >= 0 { armUnitAt(c2, v, u1) } else { u1 }
           if u0 == -6 && u >= 0 { foreignAtSig = foreignAtSig + 1 }
@@ -3211,9 +3292,9 @@ function plainMember(c: i32): boolean {
 // one, its instance there that takes the creation's environment (`sharesEnv`); a call through a
 // record carries the member, not the instance that made it. -6 when no instance takes `sg`.
 function creationUnitAt(c: i32, sg: i32): i32 {
-  const u = instOf(crDecl[c], sg, crSlot[c])
+  const u = instOf(crDecl[c], sg, crSlot[c], -1)
   if u != -6 || !plainMember(c) && !crCapturing[c] { return u }
-  const at = instOf(crDecl[c], sg, -1)
+  const at = instOf(crDecl[c], sg, -1, frameOf(crSlot[c]))
   if at < 0 { return -6 }
   if crCapturing[c] && !sharesEnv(at, crSlot[c]) { return -6 }
   if gFnrepShadow == 1 {
@@ -3227,18 +3308,26 @@ function creationUnitAt(c: i32, sg: i32): i32 {
 }
 
 // Whether unit `u` of a lambda takes the environment its unit `fe` is created with: one env layout
-// (`envShareKey`), `u` keyed under no enclosing instance.
+// (`envShareKey`), and `u` keyed under no enclosing instance or lifted into `fe`'s frame.
 function sharesEnv(u: i32, fe: i32): boolean {
   if u < 0 || fe < 0 || u >= fnStmts.length || fe >= fnStmts.length {
     return false
   }
-  const k = elabKeyAtPos(u)
-  if k < 0 || k >= ekParent.length || ekParent[k] >= 0 { return false }
   if envSlotShift(fnStmts[u]) != 1 || envSlotShift(fnStmts[fe]) != 1 {
     return false
   }
   const a = envShareKey(u)
-  return envShareable(fe) && a != "" && a == envShareKey(fe)
+  if a == "" || a != envShareKey(fe) { return false }
+  const k = elabKeyAtPos(u)
+  if k >= 0 && k < ekParent.length && ekParent[k] < 0 {
+    return envShareable(fe)
+  }
+  // A unit keyed under an enclosing instance shares the creation's env where both sit in that one
+  // instance's frame, whose bindings give each capture its one type.
+  return u < fnParent.length
+    && fe < fnParent.length
+    && fnParent[u] >= 0
+    && fnParent[u] == fnParent[fe]
 }
 
 // Under the shadow: resolutions to an instance registered after the walk began, and, at the
@@ -6802,6 +6891,28 @@ export function irFnrepConvNote() {
     }
     v = v + 1
   }
+  // A creation site holds one bundle (`fnrepBundleSet`): classes sharing one at different keys cannot
+  // both be served there, so neither is.
+  const siteOf: {[i64]: i32} = Map()
+  const siteKeys: {[i64]: string} = Map()
+  for r, ks in keysOf {
+    let lay = ""
+    let li = 0
+    for t in tysOf[r] ?? [] {
+      lay = lay + ks[li] + "=" + i32ToStr(t) + ";"
+      li = li + 1
+    }
+    for cs in byClass[r] ?? [] {
+      const site = convKey(crSlot[cs], crMcAt[cs])
+      const o = siteOf[site] ?? r
+      if o != r && (siteKeys[site] ?? "") != lay {
+        bad[r] = true
+        bad[o] = true
+      }
+      siteOf[site] = r
+      siteKeys[site] = lay
+    }
+  }
   for r, ks in keysOf {
     if bad[r] ?? false { continue }
     const ts = tysOf[r] ?? []
@@ -6894,7 +7005,7 @@ export function irFnrepConvNote() {
   while wv < vcPlace.length {
     const qv = vcPlace[wv]
     const rv = if qv >= 0 { find(qv) } else { -1 }
-    if rv >= 0 && !keysOf.has(rv) {
+    if rv >= 0 && (!keysOf.has(rv) || (bad[rv] ?? false)) {
       let cv = 0
       while cv < crPlace.length {
         const fev = crSlot[cv]

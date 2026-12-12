@@ -476,10 +476,12 @@ diagnostics, reported under the gate its re-check's are.
     instance. A parameter of a lambda delivered at a hole (`compiler/check_expected.vl:seedExpected`,
     linked by `compiler/check_calls.vl:lambdaHoleDstLink`) binds what that instance closes the
     destination's parameter to, where it closes to a function type; elsewhere the lambda's own
-    call demands key it (gap below). An allocation entry the enclosing instance binds alike is
+    call demands key it (gap below). An allocation entry, or a name the declaration does not
+    declare (`compiler/check_elab_cap.vl:elabOwnName`), the enclosing instance binds alike is
     that instance's frame's, not the key's own row, so a declaration nested in one instance is
-    keyed once for that allocation, whichever demand minted it; an entry bound otherwise stays
-    in the key, a disagreement kept, not hidden.
+    keyed once for that binding, whichever demand minted it; an entry bound otherwise stays in
+    the key, a disagreement kept, not hidden. Every key text is spelled through
+    `compiler/emit_elab.vl:elabKeyStrUnder`, so a lookup reads the key a demand minted.
   - `compiler/inst_call_reach.vl:instCallReachAt`: the instances a call reaches from a frame's key, one
     per declaration where they bind alike, read from four recorded sources: a call by name's keyed
     callee (`elabCallInstFrom`, from `elabCallKeys`); a tagged set's arms' recorded instances; the

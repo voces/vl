@@ -169,13 +169,11 @@ function freshLitAt(
   const ps = paramParts(cps)
   if numLitOwnTy(ix) >= 0 { return freshNumAt(ix, t, cps, inField) }
   const agg = valueIsLitAgg(ix)
-  // A list literal holding a number, beside one parameter or a part of one, meets its element: a
-  // number is built where that element holds it at each pin, else keeps its own type
+  // A list or record literal of numbers, beside one parameter or a part of one, meets its parts:
+  // a number is built where that part holds it at each pin, else keeps its own type
   // (`litDstPartAt`). Any other aggregate keeps its own type, save one inside an arm beside the
   // parameter itself, which is delivered at it.
-  if ps.length == 1
-    && agg
-    && (!(nodeAt(ix) is ArrayLit) || !aggOnlyNumbers(ix)) {
+  if ps.length == 1 && agg && !aggOnlyNumbers(ix) {
     const bare = hdPartRoot(ps[0]) == ps[0]
     return if (inElem || inField) && bare { ps[0] } else { t }
   }
@@ -224,12 +222,30 @@ function aggOnlyNumbers(ix: i32): boolean {
   return parts.length > 0
 }
 
-// The part of parameter `p` (nullable where `nul`) list literal `ix` meets, its element
-// (`HD_ELEM`); none where no key binds `p`.
+// The part of parameter `p` (nullable where `nul`) literal `ix` meets: a list's element
+// (`HD_ELEM`), a record's fields (`HD_FLD`, each naming the literal); none where no key binds `p`.
 function paramPartCps(ix: i32, p: i32, nul: boolean): i32[] {
-  const e = numLitHoleMintFn(12, -1, ix, p)
-  if e < 0 { return [] }
-  return [if nul { mkNullableTy(mkArrayTy(e)) } else { mkArrayTy(e) }]
+  const n = nodeAt(ix)
+  let c = -1
+  if n is ObjLit {
+    const names: string[] = []
+    const fts: i32[] = []
+    for fx in n.objFields {
+      const f = nodeAt(fx)
+      if f is FieldInit {
+        const h = numLitHoleMintFn(13, fx, ix, p)
+        if h < 0 { return [] }
+        names.push(f.fiName)
+        fts.push(h)
+      }
+    }
+    c = mkObjTy(names, fts)
+  } else {
+    const e = numLitHoleMintFn(12, -1, ix, p)
+    if e < 0 { return [] }
+    c = mkArrayTy(e)
+  }
+  return [if nul { mkNullableTy(c) } else { c }]
 }
 
 // Number literal `ix` (typed `t`) beside the parts `cps`: its width at the one parameter, as a
@@ -301,7 +317,7 @@ function freshListAt(
   let changed = false
   for el in n.arrElems {
     const own = nodeTyIxOf(el)
-    const et = freshElemAt(parenPeelIx(el), own, ecps, atDst)
+    const et = freshPartAt(parenPeelIx(el), own, ecps, false, atDst)
     if et != own || tyLitWidthRows(et).length > 0 { changed = true }
     ej = if ej < 0 { et } else { joinTys(ej, et) }
   }
@@ -333,7 +349,7 @@ function freshRecordAt(ix: i32, t: i32, cps: i32[], atDst: boolean): i32 {
     }
     const fv = if fcps.length > 0 { objLitFieldValue(n, nm) } else { -1 }
     if fv >= 0 {
-      const nt = freshLitAt(parenPeelIx(fv), ft, fcps, true, false, atDst)
+      const nt = freshPartAt(parenPeelIx(fv), ft, fcps, true, atDst)
       if nt != ft {
         ft = nt
         changed = true
@@ -345,10 +361,16 @@ function freshRecordAt(ix: i32, t: i32, cps: i32[], atDst: boolean): i32 {
   return mkObjTy(names, ftys)
 }
 
-// A list literal's element `ix` (typed `t`) beside the parts `cps`: a typed number beside one
-// parameter where T2.6 converts it there (`conv`, with `null` beside `T | null`); any other
-// element as `freshLitAt`.
-function freshElemAt(ix: i32, t: i32, cps: i32[], atDst: boolean): i32 {
+// A list element (`inField` false) or record field value `ix` (typed `t`) beside the parts
+// `cps`: a typed number beside one parameter where T2.6 converts it there (`conv`, with `null`
+// beside `T | null`); any other value as `freshLitAt`.
+function freshPartAt(
+  ix: i32,
+  t: i32,
+  cps: i32[],
+  inField: boolean,
+  atDst: boolean,
+): i32 {
   if (
     ix >= 0
     && numLitOwnTy(ix) < 0
@@ -361,7 +383,7 @@ function freshElemAt(ix: i32, t: i32, cps: i32[], atDst: boolean): i32 {
     const cv = numValConvHole(ix, t, ps[0], cpsNullable(cps))
     return if cv >= 0 { cv } else { t }
   }
-  return freshLitAt(ix, t, cps, false, true, atDst)
+  return freshLitAt(ix, t, cps, inField, !inField, atDst)
 }
 
 // The distinct type parameters of a body being checked, or parts of one, the parts `cps` are,
