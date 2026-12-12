@@ -35,7 +35,9 @@ import {
   hdViewUnionOf,
   holeBaseTy,
   tyIsNonNullHoleRead,
+  tyLitWidthRows,
   tyParamsApart,
+  tyVarsOnlyLitWidth,
 } from "./check_hole_pins"
 import { tyParamOfDecl, tyVarOwnerOf, tyVarsOneParam } from "./check_types"
 import { UM_DJOIN_RELAYED, undoReplayBool, undoSetBool } from "./check_map_undo"
@@ -113,6 +115,8 @@ export function joinTyParamNull(a: i32, b: i32) {
     // A hole's name starts with `?`; a declared parameter's is an identifier. A parameter's
     // hole in the body declaring it is one as well (D3303).
     if t.tvName.length > 0 && t.tvName[0] != "?"[0] { return mkNullableTy(tv) }
+    // So is a literal's width term, a number at every pin (`[1, null]` beside `T`).
+    if tyVarsOnlyLitWidth(tv) { return mkNullableTy(tv) }
     // So is a value computed off one (`v.tag`, `v.f(5)`, `v.n + 1`), which each pin re-joins
     // with the null: the pin's answer may exclude it (D18869).
     const pr = if tyIsNamedParamHole(tv) { tv } else { paramHoleRootVia(tv, true) }
@@ -281,7 +285,8 @@ export function tpGradualView(ty: i32): i32 {
       if tpGradualMember(m) { tp = true }
       if hole < 0 { hole = m }
     } else {
-      if tyHasTyVar(m) { return ty }
+      // A member whose only variables are a literal's width terms is closed at its own face.
+      if tyHasTyVar(m) && !tyVarsOnlyLitWidth(m) { return ty }
       keep.push(m)
     }
   }
@@ -569,6 +574,7 @@ export function tyParamBesideBare(p: i32, c: i32): boolean {
     // A join an earlier arm kept apart is as closed as its members (`x.s | true` beside `x.m`),
     // and another read off a parameter is a value of its own (`x.s` beside `x.m`).
     const closed = !tyHasTyVar(c)
+      || tyVarsOnlyLitWidth(c)
       || tyIsTpJoinUnion(c)
       || (c != p
       && (hdRowOf(p) >= 0 || hdRowOf(c) >= 0)
@@ -579,7 +585,12 @@ export function tyParamBesideBare(p: i32, c: i32): boolean {
       && tyIsNamedParamHole(pr)
       && tyParamOfInnermostBody(pr)
   }
-  return tyParamBesideConcrete(p, c) && tyParamOfOpenBody(p)
+  // A literal aggregate whose numbers a part of `p` derives is closed at its own face (`C[]`).
+  const face = c != TY_ERR
+    && tyHasTyVar(c)
+    && tyVarsOnlyLitWidth(c)
+    && tyIsDeclaredParam(p)
+  return (tyParamBesideConcrete(p, c) || face) && tyParamOfOpenBody(p)
 }
 
 // The inner parameter of `p`, a nullable bare declared parameter of a body being checked beside
@@ -596,13 +607,15 @@ export function nullParamBesideBare(p: i32, c: i32): i32 {
 }
 
 // Whether `p` is a declared type parameter of a body being checked and `h` an operator's pending
-// answer there (`a ?? 5`): the answer resolves at each pin, so taking it alone drops `p`'s values.
+// answer there (`a ?? 5`), or a type holding a literal's width term (`[[1]]` beside `T[]`): the
+// answer resolves at each pin, so taking it alone drops `p`'s values.
 export function tyParamBesideDerived(p: i32, h: i32): boolean {
   if p < 0 || h < 0 || p >= T.tys.length || h >= T.tys.length || p == h {
     return false
   }
   const tp = tyAt(p)
-  if !(tp is TyVar) || tp.tvName.length == 0 || hdRowOf(h) < 0 { return false }
+  if !(tp is TyVar) || tp.tvName.length == 0 { return false }
+  if hdRowOf(h) < 0 && tyLitWidthRows(h).length == 0 { return false }
   // A parameter's hole of the body being checked is an implicit type parameter.
   if tyIsNamedParamHole(p) { return tyParamOfInnermostBody(p) }
   return tp.tvName[0] != "?"[0] && tyParamOfOpenBody(p)
