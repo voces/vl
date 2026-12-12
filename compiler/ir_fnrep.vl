@@ -308,13 +308,13 @@ import {
   TyFunc,
   TyNullable,
   TyObj,
+  mkFuncTy,
   mkNullableTy,
   tyAt,
   tyClosedDeep,
   tyElemOf,
   tyShapeAgree,
   tyToStrUser,
-  mkFuncTy,
 } from "./check_types"
 import { nodeLineOf } from "./check_capture_loss"
 import {
@@ -2895,19 +2895,21 @@ function armUnitAt(c: i32, v: i32, u: i32): i32 {
 }
 
 // Whether creation `c`'s member, as `fnStmts` slot `fe`, fits value call `v`: 1 where its type
-// (`memberOwnTy`) is assignable to the call's (`callTyOf`), 0 where not, -1 where either is
-// unknown or open. An open call type is read as the call's own signature (`sigRefuses`).
+// (`memberOwnTy`) is assignable to the call's (`sealedCallTy`), 0 where not, -1 where either is
+// unknown or open.
 function memberFitsAt(c: i32, fe: i32, v: i32): i32 {
   if v < 0 || v >= vcSig.length { return -1 }
-  const own = memberOwnTy(c, fe)
-  const f = ownFits(own, callTyOf(v))
-  if f >= 0 || !closedFn(own) { return f }
-  const sg = vcSig[v]
-  if sg < 0 || sg >= sigTys.length { return -1 }
-  for x in sigTys[sg] {
-    if x < 0 || irTyOpen(x) { return -1 }
-  }
-  return if sigRefuses(own, sg) { 0 } else { 1 }
+  return ownFits(memberOwnTy(c, fe), sealedCallTy(v))
+}
+
+// The unit creation `c` (slot `fe`, own type `own`) is called through at closed key type `t`: its
+// own where it fits, else, for a member with no environment, its declaration's unit keyed at `t`
+// (`memberUnitAtTy`); -1 where neither, so the class has no entry there.
+function keyUnitOf(c: i32, fe: i32, own: i32, t: i32): i32 {
+  if ownFits(own, t) == 1 { return fe }
+  if !plainMember(c) || envSlotShift(fnStmts[fe]) != 0 { return -1 }
+  const u = memberUnitAtTy(crDecl[c], t)
+  return if u >= 0 && u != fe { u } else { -1 }
 }
 
 // Whether a value of function type `own` fits a call at closed type `t`: 1 assignable, 0 not, -1
@@ -2961,23 +2963,6 @@ function sealedCallTy(v: i32): i32 {
   }
   const st = mkFuncTy(tys.slice(0, tys.length - 1), tys[tys.length - 1])
   return if fnsigOfTy(st) == vcFnsig[v] { st } else { t }
-}
-
-// Whether closed function type `ft` refuses a call at closed signature `sg`, typed as a function
-// type is: an argument not assignable to its parameter, or its result not to the call's. Another
-// arity refuses nothing.
-function sigRefuses(ft: i32, sg: i32): boolean {
-  const t = tyAt(ft)
-  if !(t is TyFunc) { return false }
-  const tys = sigTys[sg]
-  const n = t.fnParamTypes.length
-  if tys.length != n + 1 { return false }
-  let i = 0
-  while i < n {
-    if !assignable(tys[i], t.fnParamTypes[i]) { return true }
-    i = i + 1
-  }
-  return !assignable(t.fnRet, tys[n])
 }
 
 // Whether mono instanced the generic templated at slot `orig` into a slot other than its own.
@@ -6572,7 +6557,7 @@ function strIndexOf(xs: string[], x: string): i32 {
 // member-at-signature: a class stored as closures whose calls the walk all recorded, one type per
 // `$fnsig` key, none at another class's call node, gives each recorded
 // creation one entry per key (`fnrepBundleSet`): its slot's own at its own key, else a conversion
-// entry where its type is assignable to the key's (T8.3), else its own.
+// entry of the member's unit at the key (`keyUnitOf`), else its own.
 export function irFnrepConvNote() {
   fnrepConvsReset()
   const unseen = unseenCallClasses()
@@ -6678,22 +6663,13 @@ export function irFnrepConvNote() {
       let i = 0
       while i < ks.length {
         const ft = tyAt(ts[i])
-        if sigOk
-          && cloSigTypeIdxAt(cloSigPosOfKey(ks[i]))
-            != cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(fe)))
-          && ft is TyFunc
-          && ownFits(own, ts[i]) == 1 {
-          js.push(fnrepConvSet(fe, ks[i], ft.fnParamTypes, ft.fnRet))
-          conv[convKey(c2, cloSigTypeIdxAt(cloSigPosOfKey(ks[i])))] = true
-          any = true
-        } else if sigOk
-          && ft is TyFunc
-          && plainMember(c2)
-          && ownFits(own, ts[i]) != 1
-          && memberUnitAtTy(crDecl[c2], ts[i]) >= 0
-          && memberUnitAtTy(crDecl[c2], ts[i]) != fe {
-          js.push(fnrepConvSet(memberUnitAtTy(crDecl[c2], ts[i]), ks[i], ft.fnParamTypes, ft.fnRet))
-          conv[convKey(c2, cloSigTypeIdxAt(cloSigPosOfKey(ks[i])))] = true
+        const at = cloSigTypeIdxAt(cloSigPosOfKey(ks[i]))
+        const u = if !sigOk
+          || at == cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(fe)))
+          || !(ft is TyFunc) { -1 } else { keyUnitOf(c2, fe, own, ts[i]) }
+        if u >= 0 && ft is TyFunc {
+          js.push(fnrepConvSet(u, ks[i], ft.fnParamTypes, ft.fnRet))
+          conv[convKey(c2, at)] = true
           any = true
         } else {
           js.push(-1)

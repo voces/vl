@@ -57,7 +57,8 @@ signature to borrow: written at one member's, it reaches the others at their own
   recorded creation
   one entry per key (`compiler/fnrep_state.vl:fnrepBundleSet`): its unit's own where `sᵢ` is its
   key, else a conversion entry (`fnrepConvSet`) where its own type is assignable to `sᵢ`'s (T8.3),
-  else its own. A conversion entry whose unit returns a tagged set's id converts it to the
+  else, for a member whose declaration has no environment, a conversion entry to its unit at `sᵢ`
+  (`compiler/ir_fnrep.vl:keyUnitOf`, `memberUnitAtTy`), else its own. A conversion entry whose unit returns a tagged set's id converts it to the
   closure of the member's unit at the entry's result: a generic member's is the unit keyed at
   that result's parameters (`compiler/ir_fnrep.vl:memberUnitAtTy`, through `instOf`'s key lookup),
   which mono builds for each maker the check notes converted there (`fnTagConvNote`). The decision reads a class's outcome through its live root, since the walk joins
