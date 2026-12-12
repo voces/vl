@@ -3040,7 +3040,9 @@ function oneUnitOf(d: i32, hint: i32): i32 {
 function unitBuiltAt(fe: i32, t: i32): boolean {
   const built = unitParTys[fe] ?? []
   const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-  if !(f is TyFunc) || fe < 0 || fe >= fnStmts.length || !unitParTys.has(fe) { return true }
+  if !(f is TyFunc) || fe < 0 || fe >= fnStmts.length || !unitParTys.has(fe) {
+    return true
+  }
   // The arguments are the last parameters, after any captures the unit takes as parameters.
   const shift = built.length - f.fnParamTypes.length
   if shift < 0 { return true }
@@ -6817,8 +6819,42 @@ export function irFnrepConvNote() {
       w = w + 1
     }
   }
+  // A call of a class kept at today's storage reaches each creation's own unit; one built at closed
+  // parameters other than the call's, at the call's `$fnsig`, would read the arguments as another
+  // type (`i32` as `boolean`), so it has no unit there either.
+  let wv = 0
+  while wv < vcPlace.length {
+    const qv = vcPlace[wv]
+    const rv = if qv >= 0 { find(qv) } else { -1 }
+    if rv >= 0 && !keysOf.has(rv) {
+      let cv = 0
+      while cv < crPlace.length {
+        const fev = crSlot[cv]
+        if crPlace[cv] >= 0
+          && find(crPlace[cv]) == rv
+          && fev >= 0
+          && cloSigKeyExt(fev) == (keyAt[vcFnsig[wv]] ?? "")
+          && unitBuiltClosed(fev)
+          && !unitBuiltAt(fev, sealedCallTy(wv))
+          && !unitBuiltAt(fev, ownSigTy(wv, -1)) {
+          miss[convKey(cv, wv)] = true
+        }
+        cv = cv + 1
+      }
+    }
+    wv = wv + 1
+  }
   convRefuse(byClass, conv, miss)
   return 0
+}
+
+// Whether walked unit `fe`'s built parameters are all closed types.
+function unitBuiltClosed(fe: i32): boolean {
+  if !unitParTys.has(fe) { return false }
+  for t in unitParTys[fe] ?? [] {
+    if t < 0 || irTyOpen(t) { return false }
+  }
+  return true
 }
 
 // Creation `c` paired with a `$fnsig` index, or with a value call.
@@ -6883,17 +6919,21 @@ function convRefuse(
         const listedDecl = (listed[r] ?? false)
           && !fnNameIsLambda(declName(crDecl[c]))
         if (own || ikOwnBindings(crDecl[c]) && !listedDecl)
-            && !(u >= 0 && fvaIsMaker(srcDecl(memberOfSlot(u))) && adapted)
-            && ms >= 0
-            && ms != fs
-            && !(conv[convKey(c, fs)] ?? false)
-          || (miss[convKey(c, v)] ?? false) {
+          && !(u >= 0 && fvaIsMaker(srcDecl(memberOfSlot(u))) && adapted)
+          && ms >= 0
+          && ms != fs
+          && !(conv[convKey(c, fs)] ?? false) {
           cand.push(v)
           candC.push(c)
         }
       }
     }
     v = v + 1
+  }
+  // A call with no unit at its signature for a creation (`irFnrepConvNote`'s `miss`).
+  for mk, _b in miss {
+    cand.push((mk % 1048576) as% i32)
+    candC.push((mk / 1048576) as% i32)
   }
   if cand.length == 0 { return 0 }
   // The class merges unrelated containers' slots, so a creation is refused only at a call it
