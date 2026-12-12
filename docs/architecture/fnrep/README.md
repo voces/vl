@@ -366,7 +366,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   `elabMintElemFwd`) co-produce the same table and are removed by FNREP R3-6. After the elaboration, a lambda made in an instance body stands as its id where its own one-member set
   is decided with a wider join of the plan in hand and no node of its body is typed with an
   encloser's type parameter (`compiler/check_fn_tag.vl:ftInstLamIdOk`, read by every lambda leaf), so each instance
-  builds the join's ids at its calls' arms. Removed by FNREP R3-3b's holder-context rule.
+  builds the join's ids at its calls' arms. Removed by FNREP R3-3b, once a returned list's set is
+  followed to its callers' calls (R3-4).
 - Legacy: the decision after the elaboration retries each set an instance's mint fact names
   (`viaMint` in `compiler/check_fn_tag.vl:fnTagDecide`); removed once storage leaves the type
   (FNREP R4-4, R4-5): a hole function's set the check tagged puts its set type into the
