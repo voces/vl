@@ -41,6 +41,7 @@ import {
   TyVar,
   mkArrayTy,
   mkNullableTy,
+  mkUnionRow,
   nullableInnerOrNone,
   tyArrayElemIx,
   tyAt,
@@ -492,22 +493,47 @@ export function tyArithMeetsParam(at: i32, exp: i32): boolean {
   return tyParamsOnly(exp, 0)
 }
 
-// Type `t`, a `conv` width term (`HD_LITW`) or a list of one, read as one of the two answers a pin
-// gives the term: its own type where `own`, else its base, the parameter it is built at. -1 where
-// `t` is neither.
-export function tyConvFace(t: i32, own: boolean): i32 {
-  if t < 0 || t >= T.tys.length { return -1 }
+// The type width term (`HD_LITW`) row `r` answers where its width does not land: its pre-type,
+// without the `null` a part beside `T | null` carries there.
+export function litWidthOwnTy(r: i32): i32 { return nonNullTy(hdInner[r]) }
+
+// Whether width term row `r` answers its base's pin, or its own type (`litWidthOwnTy`), at every
+// pin: a literal at a destination (`dst`) and a number converted by T2.6 (`conv`).
+function litWidthPinOrOwn(r: i32): boolean {
+  return hdField[r] == "dst" || hdField[r] == "conv"
+}
+
+// Type `t` with each width term `litWidthPinOrOwn` holds, through list elements, nullables and
+// unions, read as one of its two answers: its own type where `own`, else its base (with `null`
+// beside `T | null`). -1 where `t` holds no such term.
+export function tyLitWidthFace(t: i32, own: boolean): i32 {
+  if t < 0 || t >= T.tys.length || !tyHasTyVar(t) { return -1 }
   const r = hdRowOf(t)
   if r >= 0 {
-    if hdKind[r] != HD_LITW || hdField[r] != "conv" { return -1 }
-    const inner = hdInner[r]
-    if own { return inner }
-    return if nonNullTy(inner) != inner { mkNullableTy(hdBase[r]) } else { hdBase[r] }
+    if hdKind[r] != HD_LITW || !litWidthPinOrOwn(r) { return -1 }
+    if own { return litWidthOwnTy(r) }
+    return if hdInner[r] != litWidthOwnTy(r) { mkNullableTy(hdBase[r]) } else { hdBase[r] }
   }
   const v = tyAt(t)
-  if !(v is TyArray) { return -1 }
-  const e = tyConvFace(tyElemOf(v), own)
-  return if e >= 0 { mkArrayTy(e) } else { -1 }
+  if v is TyArray {
+    const e = tyLitWidthFace(tyElemOf(v), own)
+    return if e >= 0 { mkArrayTy(e) } else { -1 }
+  }
+  if v is TyNullable {
+    const i = tyLitWidthFace(v.nInner, own)
+    return if i >= 0 { mkNullableTy(i) } else { -1 }
+  }
+  if !(v is TyUnion) { return -1 }
+  const ms: i32[] = []
+  let hit = false
+  for m in v.uMembers {
+    const f = tyLitWidthFace(m, own)
+    if f >= 0 { hit = true }
+    const fm = if f >= 0 { f } else { m }
+    if !i32ListHas(ms, fm) { ms.push(fm) }
+  }
+  if !hit { return -1 }
+  return if ms.length == 1 { ms[0] } else { mkUnionRow(ms, v.uJoin, 0) }
 }
 
 // The list literal whose `conv` width term (`HD_LITW`) list type `t` holds as its element, so a
