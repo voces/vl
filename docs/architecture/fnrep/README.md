@@ -240,10 +240,20 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     parameter joins it once a call through a field of an `is`-narrowed width parameter has a
     dispatch over the field's decided storage, which `compiler/ir_build.vl:nonBuiltinMethodRhs`
     lacks), or that its instances call at two signatures (`arrowComposedTwoSigs`), whatever its
-    member count. A member the composition cannot key at a call through the set
+    member count. Both tests read the set's co-decision class
+    (`compiler/check_arrow_facts.vl:arrowComposedCoNote`, pooled by `arrowComposedPool`): sets
+    joined by a move the composition sees between places of two sets share one storage, so their
+    signatures and callers count together. One rule forms the class: a value read from a place
+    and moved into a place of another set (a binding, a container slot, a list literal's element
+    slot), the set the place's type names under the binding or else the set it holds, joins the two
+    sets (`compiler/arrow_compose.vl:acCoMove`); a join of values (`if`, `match`, `??`) moves each
+    value it passes on. A named function or lambda written is a member, not storage, so it joins
+    nothing. On the composed facts a class is planned whole, so a member whose leaf no node of the
+    set carries takes it from another set of its class (`ftTryWith`). A member the composition
+    cannot key at a call through the set
     (`compiler/check_member_binding.vl:memberBindingAt`: the member's binding at the call's
-    argument types, solved, closed as a key, at the member's arity) marks the set open. No delivery of the set may owe a misfit
-    refusal (a gap below). Any other set is left to the decision after the elaboration (see Status and gaps).
+    argument types, solved, closed as a key, at the member's arity) marks the set open.
+    No delivery of a set of the class may owe a misfit refusal (a gap below). Any other set is left to the decision after the elaboration (see Status and gaps).
 
   - `compiler/check_member_binding.vl:memberArmRowNote`: every arm the check builds, composed or
     late, records its call row at the binding the composition keys the member at
@@ -352,8 +362,14 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A call row the composition cannot key (a hole parameter the row leaves unbound, an argument
   that does not close: `compiler/arrow_compose.vl:acEnqueue`) composes no instance and marks no set
   open, so a set handed there is decided on the facts of the instances it did compose; the
-  verifier holds the elaboration's call only where a mint route records it. Removed by FNREP
-  R4-4, when the instance key carries no storage.
+  verifier holds the elaboration's call only where a mint route records it. A set of a co-decision
+  class with no composed fact of its own is planned on the facts of the set that owns the class.
+  Removed by FNREP R4-4, when the instance key carries no storage.
+- The check's first try of a set on its own reading (`ftTry` before `ftTryComposed`) and the
+  decision after the elaboration decide a co-decision class's sets one at a time; removed by
+  FNREP R3-5, which deletes the late decision.
+- The composed join has no result place, so a value returned into a wider result set joins no
+  co-decision class; removed by FNREP R3-4's returned-value follow.
 - A one-member set called at two signatures is decided at the check. The maker record
   (`compiler/emit_elab.vl:elabMakerLamRecord`, one of the legacy Bundle deciders of
   [§2.3 of the design](../../internals/fnrep-design-2026-11-30.md)) stands down for a set the check
