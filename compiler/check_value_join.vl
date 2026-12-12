@@ -5,24 +5,25 @@
 // and substitution re-joins them, each stored as built. Design:
 // docs/architecture/proposals/value-join.md, docs/architecture/hole-infer/README.md.
 
-import { ArrayLit, FieldInit, ObjLit, P, nodeAt, tailValueLeaves } from "./ast"
+import {
+  ArrayLit,
+  FieldInit,
+  ObjLit,
+  P,
+  Spread,
+  nodeAt,
+  tailValueLeaves,
+} from "./ast"
 import { stampsHeld, stampsHeldSet, stampsStand } from "./check_elab_cap"
 import {
   numLitDstHole,
   numLitHoleMintFn,
   numLitJoinHole,
-  numPartHasLit,
   numTyOrUnion,
   numValConvHole,
 } from "./check_num_adopt"
 import { nodeTyIxOf, nodeTySet } from "./check_node_tys"
-import {
-  hdBase,
-  hdIsPartRow,
-  hdRowOf,
-  tyConvListRoot,
-  tyLitWidthRows,
-} from "./check_hole_pins"
+import { hdPartRoot, tyConvListRoot, tyLitWidthRows } from "./check_hole_pins"
 import { parenPeelIx } from "./check_places"
 import { lamCheckDepth } from "./check_cursor"
 import { numLitOwnTy } from "./check_num_lits"
@@ -174,8 +175,8 @@ function freshLitAt(
   // parameter itself, which is delivered at it.
   if ps.length == 1
     && agg
-    && (!(nodeAt(ix) is ArrayLit) || !aggHoldsNumber(ix)) {
-    const bare = partPathRoot(ps[0]) == ps[0]
+    && (!(nodeAt(ix) is ArrayLit) || !aggOnlyNumbers(ix)) {
+    const bare = hdPartRoot(ps[0]) == ps[0]
     return if (inElem || inField) && bare { ps[0] } else { t }
   }
   if !agg || t < 0 || t >= T.tys.length { return t }
@@ -186,27 +187,41 @@ function freshLitAt(
   return freshRecordAt(ix, t, pcs, atDst)
 }
 
-// Whether list or record literal `ix` holds a number at any depth: a number literal, or an element
-// or field typed a number.
-function aggHoldsNumber(ix: i32): boolean {
+// Whether list or record literal `ix` holds only numbers at every depth: number literals, parts
+// typed a number, and literals of such. Its numbers then fit a pin exactly where the literal does.
+function aggOnlyNumbers(ix: i32): boolean {
   const n = nodeAt(ix)
   const parts: i32[] = []
   if n is ArrayLit {
-    for el in n.arrElems { parts.push(parenPeelIx(el)) }
+    for el in n.arrElems {
+      const sp = nodeAt(el)
+      // A spread's elements are parts too.
+      if sp is Spread {
+        const st = nodeTyIxOf(sp.spdArg)
+        const sv = if st >= 0 && st < T.tys.length { tyAt(st) } else { null }
+        if !(sv is TyArray) || !isNumericPrimTy(tyElemOf(sv)) { return false }
+      } else {
+        parts.push(parenPeelIx(el))
+      }
+    }
   } else if n is ObjLit {
     for fx in n.objFields {
       const f = nodeAt(fx)
-      if f is FieldInit { parts.push(parenPeelIx(f.fiValue)) }
+      if f is FieldInit {
+        parts.push(parenPeelIx(f.fiValue))
+      } else {
+        return false
+      }
     }
   }
   for x in parts {
-    if x < 0 { continue }
-    if numLitOwnTy(x) >= 0 || numPartHasLit(x) { return true }
+    if x < 0 { return false }
     const xt = nodeTyIxOf(x)
-    if xt >= 0 && xt < T.tys.length && isNumericPrimTy(xt) { return true }
-    if valueIsLitAgg(x) && aggHoldsNumber(x) { return true }
+    const num = numLitOwnTy(x) >= 0
+      || xt >= 0 && xt < T.tys.length && isNumericPrimTy(xt)
+    if !num && !(valueIsLitAgg(x) && aggOnlyNumbers(x)) { return false }
   }
-  return false
+  return parts.length > 0
 }
 
 // The part of parameter `p` (nullable where `nul`) list literal `ix` meets, its element
@@ -349,17 +364,6 @@ function freshElemAt(ix: i32, t: i32, cps: i32[], atDst: boolean): i32 {
   return freshLitAt(ix, t, cps, false, true, atDst)
 }
 
-// The parameter part hole `p` is a path of (`HD_ELEM`, `HD_FLD`), or `p` itself.
-function partPathRoot(p: i32): i32 {
-  let h = p
-  let r = hdRowOf(h)
-  while r >= 0 && hdIsPartRow(r) {
-    h = hdBase[r]
-    r = hdRowOf(h)
-  }
-  return h
-}
-
 // The distinct type parameters of a body being checked, or parts of one, the parts `cps` are,
 // through a nullable: a callee's parameter a call is solving is no part a literal takes its width at.
 function paramParts(cps: i32[]): i32[] {
@@ -370,7 +374,7 @@ function paramParts(cps: i32[]): i32[] {
       p >= 0
       && p < T.tys.length
       && tyAt(p) is TyVar
-      && gradualParamOfOpenBody(partPathRoot(p))
+      && gradualParamOfOpenBody(hdPartRoot(p))
       && !i32ListHas(out, p)
     ) {
       out.push(p)
