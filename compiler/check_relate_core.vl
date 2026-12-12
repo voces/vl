@@ -12263,8 +12263,15 @@ export function coalJoinAtPin(row: i32, cPin: i32, cDft: i32, lw: i32): i32 {
   const cDt = tyAt(cDft)
   if cDt is TyLit { return joinTys(cInner, litBaseTy(cDt)) }
   // An existing record is never widened in place, as the concrete `??` joins it.
-  njFixSet(hdField[row].includes("l"), hdField[row].includes("r"))
-  return joinTys(cInner, widenLitTy(cDft))
+  const fx = hdField[row]
+  return coalTailJoin(
+    cInner,
+    fx.includes("l"),
+    false,
+    widenLitTy(cDft),
+    fx.includes("r"),
+    false,
+  )
 }
 
 // The binding of type variable `t` in `bNames`/`bTys`: a declaration's parameter looked up in the
@@ -12558,7 +12565,10 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
         hdField[row],
       )
     }
-    if hdField[row].length == 4 && hdField[row][0] == '?' { return coalJoinAt(jArms, subs, hdField[row]) }
+    const jf = hdField[row]
+    if jf.length >= 2 && jf[0] == '?' && jf[1] == '?' {
+      return coalJoinAt(jArms, subs, jf)
+    }
     return armJoinAt(jArms, subs, bNames, bTys)
   }
   if kind == HD_RET {
@@ -15123,18 +15133,38 @@ function litJoinAtPin(
   return armJoinAt(leaves, tys, bNames, bTys)
 }
 
-// The `??` join of operands `arms` typed `tys` (the left past its null), as the concrete `??`'s
-// tail joins them: an operand fixed by `form` keeps its record as a member, a held list its
-// storage, and functions join by their sets.
-function coalJoinAt(arms: i32[], tys: i32[], form: string): i32 {
-  if arms.length != 2 || tys.length != 2 || form.length < 4 { return -1 }
-  const l = nonNullTy(tys[0])
-  const r = tys[1]
-  njFixSet(form[2] == '1', form[3] == '1')
+// The `??` tail's join of left `l` and default `r`: an operand that may already exist (`lFix`,
+// `rFix`) keeps its record as a member, a held list (`lHeld`, `rHeld`) its storage, and functions
+// join by their sets. The concrete `??` and each pin's answer of one both call it.
+export function coalTailJoin(
+  l: i32,
+  lFix: boolean,
+  lHeld: boolean,
+  r: i32,
+  rFix: boolean,
+  rHeld: boolean,
+): i32 {
+  njFixSet(lFix, rFix)
   fnJoinSetsOnlySet(true)
   const j = joinTys(l, r)
   fnJoinSetsOnlySet(false)
-  return keepListStorage(l, !armLit(l, arms[0]), r, !armLit(r, arms[1]), j)
+  return keepListStorage(l, lHeld, r, rHeld, j)
+}
+
+// The `??` join term's answer over operands `arms` typed `tys` (the left past its null) at a pin;
+// `form` carries the operands' fixed flags, which read the nodes alone (`coalFixOf`).
+function coalJoinAt(arms: i32[], tys: i32[], form: string): i32 {
+  if arms.length != 2 || tys.length != 2 { return -1 }
+  const l = nonNullTy(tys[0])
+  const r = tys[1]
+  return coalTailJoin(
+    l,
+    form.includes("l"),
+    !armLit(l, arms[0]),
+    r,
+    form.includes("r"),
+    !armLit(r, arms[1]),
+  )
 }
 
 // The concrete join of arms `arms` typed `tys`: the held record where every held arm is it and

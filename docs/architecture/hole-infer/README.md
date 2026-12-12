@@ -423,9 +423,10 @@ still answer part of a hole's type.
   folds it into the union's members, kept apart, through a table keyed by the join's type index
   (`compiler/check_tp_join.vl:tpParamLitJoins`, read by `paramLitRejoin`); removed when a literal's
   width is derived over two or more parameters.
-- A `??` over a nullable record beside a record literal over a parameter joins as one record
-  (`{f: i32 | T}`) where the concrete `??` keeps the two apart, so at a pin that widens a field it
-  is an emit refusal; removed when `??` joins its operands by the arm joins' rule.
+- A `??` whose default is itself a join of fresh record literals over a parameter (`r ?? (if b {
+  { f: t } } else { { f: 3 } })`) is answered over the whole operand, and the instance builds the
+  inner join's arms otherwise, an emit refusal at a widening pin; removed when an operand's own
+  join is built at the term's answer.
 - A per-arm read over a union of lists whose receiver is not a place (`[f(x)][0][0]`) has no
   lowering at the instance, and a printed one builds invalid wasm at the second of two instances;
   a union of maps whose value holds a record declines its per-arm read at the pin
