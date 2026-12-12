@@ -567,7 +567,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   binding of the class names, is held (`held-record-nested`): such a container builds at the type
   recorded before the decision. The re-type moves a list's function leaves only, so a class whose
   lists' elements differ elsewhere (a `| null`, a record's shape, a leaf of another class's set) is
-  held (`held-list-convert`); a nullable function slot keeps its `| null` when re-typed. Containers along a slot path are
+  held (`held-list-convert`); a nullable function slot is held (`held-shape`). Containers along a slot path are
   re-typed outward, each at the container type minted with the slot below it
   (`compiler/ir_fnrep.vl:containerWithSlot`).
 - A class whose set the decision mints, with a list whose element is an open list type (an
