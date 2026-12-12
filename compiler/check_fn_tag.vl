@@ -219,6 +219,7 @@ import {
   mintStoreSetOf,
 } from "./check_mint"
 import {
+  arrowComposedArgBindsSet,
   arrowComposedCallOf,
   arrowComposedFacts,
   arrowComposedFnOf,
@@ -7024,7 +7025,7 @@ function ftHoldCtxOk(x: i32, p: i32, g: i32, fn: i32, s: i32): boolean {
         || ftTyParamListTakes(p, x, s)
         || ftTyParamMapTakes(p, x, s)
         || ftHoleArg(pn, x)
-        && ftHandedHolder(x)
+        && (if ftUseCompose { arrowComposedArgBindsSet(p, i32ListIndexOf(pn.callArgs, x), s) } else { ftLate || !ftLitRooted(x) })
         && ftDeclsOnly(s)
         && !mintSetPartial(s)
         && !ftArgHandedBack(pn, x)
@@ -7117,28 +7118,23 @@ function ftHoldCtxOk(x: i32, p: i32, g: i32, fn: i32, s: i32): boolean {
   }
 }
 
-// Whether `x`, handed to a hole parameter, is a holder the parameter's instance binds as it binds
-// a name of it: a binding, a named call, a literal (after the elaboration, or on the check's
-// retry), or a value `if` or `match` each of whose tails is one.
-function ftHandedHolder(x: i32): boolean {
+// Whether value `x` is a literal, or reads one through a field, an element or a choice's tail. A
+// hole argument is held where every composed instance the call reaches binds it at the set, else at
+// its checked type, which a literal's is not until the elaboration re-types it.
+function ftLitRooted(x: i32): boolean {
   const v = parenPeelIx(x)
   if v < 0 || v >= P.nodes.length { return false }
   const vn = nodeAt(v)
-  if vn is IfStmt || vn is MatchExpr {
-    const ts: i32[] = []
-    tailValueLeaves(v, ts)
-    if ts.length == 0 { return false }
-    for t in ts {
-      if t == v || !ftHandedHolder(t) { return false }
-    }
-    return true
+  if vn is ArrayLit || vn is ObjLit { return true }
+  if vn is Member { return ftLitRooted(vn.memObj) }
+  if vn is Index { return ftLitRooted(vn.idxArr) }
+  // Any other kind reads a literal only as a choice's tail, which `tailValueLeaves` names.
+  const ts: i32[] = []
+  if vn is IfStmt || vn is MatchExpr { tailValueLeaves(v, ts) }
+  for t in ts {
+    if t != v && ftLitRooted(t) { return true }
   }
-  // A field or element of a handed holder is the place it reads, rooted as that holder is.
-  if vn is Member { return ftHandedHolder(vn.memObj) }
-  if vn is Index { return ftHandedHolder(vn.idxArr) }
-  return vn is Ident
-    || ftNamedCallOf(v)
-    || (ftLate || ftUseCompose) && (ftInnerLit(v) || vn is ObjLit)
+  return false
 }
 
 // The record the record solve builds literal `x` at where a write or push places it, or -1:

@@ -142,7 +142,10 @@ invariant.
   read by `recFreshConvert` at IR build; removed by the built-type step of TOTAL, where one
   check-time freshness fact feeds both.
 - Legacy: the stored type of a tagged leaf (`check_elab_cap.vl:fnTagRepTyStep`) and a row's key of
-  it (`emit_rep.vl:repIdGo`) are decided apart; removed when the row key reads the stored type.
+  it (`emit_rep.vl:repIdGo`) are decided apart, and so is a tagged literal's row in an instance:
+  `emit_collect.vl:mintPinnedObjLit` tests its checked type before the anonymous mint and its
+  stored form only after it, since a maker record's mint row is the row its readers read; removed
+  when the row key reads the stored type.
 - A storage that would hold records of two layouts (a slot fed two shapes, a join, a map value, a
   capture) is refused until a view rep exists.
 - A wider record in a list element or map value position is not lifted into a union arm.
