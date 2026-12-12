@@ -1,3 +1,4 @@
+import { fnrepLeafIdAt } from "./fnrep_decided"
 import { reachFirstDeadAt } from "./emit_reach_first"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
 import { mapShapeAt, mapShapeOfMapAt } from "./emit_plan_map"
@@ -183,7 +184,6 @@ import {
   fnTagBindHolds,
   fnTagCallArms,
   fnTagHoldsTy,
-  fnTagLeafId,
   fnTagListTy,
   fnTagSiteKeyed,
   fnTagTyIsTagged,
@@ -7294,7 +7294,7 @@ export function arrLitUnionElemName(arrIx: i32, fnIx: i32): string {
 // its first element is a struct or variant object literal, or its type there is a ref list.
 // An empty literal is not detectable here; its kind comes from the destination.
 export function arrLitIsRef(arrIx: i32, fnIx: i32) {
-  return arrLitIsRefTpl(arrIx) || arrLitFrameRefTy(arrIx, fnIx) >= 0
+  return arrLitIsRefTpl(arrIx, fnIx) || arrLitFrameRefTy(arrIx, fnIx) >= 0
 }
 
 // The list type literal `arrIx` has in frame `fnIx` when the frame's type of it is a ref list
@@ -7313,7 +7313,7 @@ export function arrLitFrameRefTy(arrIx: i32, fnIx: i32): i32 {
     if arrLitLeadFrameRef(arrIx, fnIx) { return it }
     return -1
   }
-  if it == nodeTyIxOf(arrIx) || tyIsArray(e) || arrLitIsRefTpl(arrIx) {
+  if it == nodeTyIxOf(arrIx) || tyIsArray(e) || arrLitIsRefTpl(arrIx, fnIx) {
     return -1
   }
   return it
@@ -7331,8 +7331,9 @@ function arrLitLeadFrameRef(arrIx: i32, fnIx: i32): boolean {
   return false
 }
 
-// `arrLitIsRef` read off the literal's own recorded type, the answer every frame shares.
-function arrLitIsRefTpl(arrIx: i32) {
+// `arrLitIsRef` read off the literal's own recorded type, the answer every frame shares, but for a
+// lambda leaf's id, which is the decision's in frame `fnIx` (-1 the module unit).
+function arrLitIsRefTpl(arrIx: i32, fnIx: i32) {
   const a = nodeAt(arrIx)
   if a is ArrayLit {
     if a.arrElems.length < 1 { return false }
@@ -7347,13 +7348,13 @@ function arrLitIsRefTpl(arrIx: i32) {
     // `exprArray` claims it by default, the inferred-return scan mints an i32-list closure
     // signature, and a closure value returning it miscompiles.
     // A lambda that is a tagged set's leaf is its id, so its list is the i32 list of ids.
-    if e0 is FuncDecl { return fnTagLeafId(a.arrElems[0]) < 0 }
+    if e0 is FuncDecl { return fnrepLeafIdAt(a.arrElems[0], fnIx) < 0 }
     // A nested array literal is a ref list whose element is the inner list's wrapper (kind
     // 4, or 6/7/8 for a string/f64/i64 leaf). Keying every scalar leaf, not only i32, avoids
     // a wrapper-heap mismatch between the outer key and the inner literal's own build. A ref
     // inner literal falls through to the arena rung below instead, one level short here.
     if e0 is ArrayLit {
-      if !arrLitIsRefTpl(a.arrElems[0]) { return true }
+      if !arrLitIsRefTpl(a.arrElems[0], fnIx) { return true }
     }
     // A checker-typed union element: the kind-2 box list. Last rung, deliberately — every
     // literal that classifies by its first element keeps that classification, so this arm
@@ -15450,7 +15451,7 @@ function blockTailIsClosure(blockIx: i32, fnIx: i32) {
     const s = nodeAt(last)
     const tx = if s is RetStmt { s.retArg } else { last }
     if tx < 0 || fnTagTyIsTagged(nodeTyAt(tx, fnIx)) { return false }
-    return fnTagLeafId(unwrapParen(tx)) < 0 && nodeTyIsFunc(tx)
+    return fnrepLeafIdAt(unwrapParen(tx), fnIx) < 0 && nodeTyIsFunc(tx)
   }
   return false
 }
