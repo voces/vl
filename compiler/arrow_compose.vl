@@ -31,6 +31,7 @@ import {
   nodeChildren,
 } from "./ast"
 import { handBackArgOf } from "./check_hand_back"
+import { memberArgClosed, memberBindingAt } from "./check_member_binding"
 import { composeFwdNote, composeFwdsReset } from "./compose_fwds"
 import {
   T,
@@ -62,7 +63,6 @@ import {
   arrowComposedInstNote,
   arrowComposedKeyOf,
   arrowComposedMultiNote,
-  arrowComposedMultiParNote,
   arrowComposedOpenNote,
   arrowComposedPerCallerNote,
   arrowComposedReset,
@@ -173,9 +173,6 @@ const AC_MAX = 20000
 // its own (D2721, refused by the check) grows one level per call and would not end.
 const AC_DEPTH = 24
 
-// Per set, the first signature an instance calls it at through one of its parameters, and the
-// first any instance calls it at.
-let acParSig: {[string]: string} = Map()
 let acSetSig: {[string]: string} = Map()
 let acElemSig: {[string]: string} = Map()
 
@@ -206,7 +203,6 @@ export function arrowComposeStateReset() {
   acNoFnMemo = Map()
   acRowsIn = Map()
   acSeedsWider = Map()
-  acParSig = Map()
   acSetSig = Map()
   acElemSig = Map()
   acArgSets = Map()
@@ -242,7 +238,6 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   acRowsIn = Map()
   acLostMs = []
   acRejects = 0
-  acParSig = Map()
   acSetSig = Map()
   acElemSig = Map()
   acNoFnMemo = Map()
@@ -443,7 +438,7 @@ function acEnqueue(
       }
       i = i + 1
     }
-    if t == TY_NEVER || !acArgClosed(t) {
+    if t == TY_NEVER || !memberArgClosed(t) {
       acRejects = acRejects + 1
       return 0
     }
@@ -599,7 +594,7 @@ function acInstFacts(q: i32) {
         let runs = true
         let holeArg = false
         for a in args {
-          if !acArgClosed(a) { closed = false }
+          if !memberArgClosed(a) { closed = false }
           if a == TY_NEVER { runs = false }
           // A hole function handed as the argument is instanced per member at what each calls it
           // with, which no one fact of the call names: the set is open.
@@ -643,12 +638,6 @@ function acInstFacts(q: i32) {
               if (acElemSig[pk] ?? sg) != sg { arrowComposedPerCallerNote(st) }
               if !acElemSig.has(pk) { acElemSig[pk] = sg }
             }
-            // Through parameters, its own or an encloser's, the signatures of every instance
-            // count together.
-            if f is FuncDecl && acAt(cd0) is Param {
-              if (acParSig[pk] ?? sg) != sg { arrowComposedMultiParNote(st) }
-              if !acParSig.has(pk) { acParSig[pk] = sg }
-            }
           }
           for r1 in rs {
             if elabCanonStr(r1, []) != elabCanonStr(rs[0], []) {
@@ -660,7 +649,10 @@ function acInstFacts(q: i32) {
         }
         // A call through the set instances each member at the call's arguments.
         if closed {
-          for m in fnTagMembers(st) { acMemberAt(m, args) }
+          for m in fnTagMembers(st) {
+            // A member no instance keys has calls no fact names: the set is open.
+            if acMemberAt(m, args) < 0 { arrowComposedOpenNote(st) }
+          }
         }
       }
     }
@@ -704,17 +696,10 @@ function acRsAt(s: i32, args: i32[]): i32[] {
   const rs: i32[] = []
   for m in fnTagMembers(s) {
     const r = acRetSet(m, memberRetQuiet(m, ft, [], [], false), ft)
-    if r < 0 || !acArgClosed(r) { return [] }
+    if r < 0 || !memberArgClosed(r) { return [] }
     rs.push(r)
   }
   return rs
-}
-
-// Whether argument type `a` is closed as a fact's key: a set's value is, though its members'
-// signatures read type variables; any other type reads none and has no pending part.
-function acArgClosed(a: i32): boolean {
-  if a < 0 || !arrowKeyClosed(a, []) { return false }
-  return tyHasTyVar(a) || elabTyClosed(a)
 }
 
 // The set a call through callee `x` dispatches on: `held`, what the join holds there, where `x`
@@ -2030,21 +2015,12 @@ function acSigStr(args: i32[], ret: i32): string {
   return out + "=>" + elabCanonStr(ret, [])
 }
 
-// Enqueues member `m` at argument types `args`, each bound to its hole parameter.
-function acMemberAt(m: i32, args: i32[]) {
-  const f = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
-  if !(f is FuncDecl) { return 0 }
+// Enqueues member `m` at argument types `args`, at the binding an arm the check builds records
+// (`memberBindingAt`); -1 where none keys it.
+function acMemberAt(m: i32, args: i32[]): i32 {
   const rn: string[] = []
   const out: i32[] = []
-  let i = 0
-  while i < f.fnParams.length && i < args.length {
-    const pn = nodeAt(f.fnParams[i])
-    if pn is Param && pn.parType < 0 {
-      rn.push(arrowHolePrefix(f, m) + i32ToStr(i))
-      out.push(args[i])
-    }
-    i = i + 1
-  }
+  if !memberBindingAt(m, args, rn, out) { return 0 - 1 }
   return acAdd(m, rn, out)
 }
 

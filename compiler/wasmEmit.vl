@@ -1,5 +1,6 @@
 import { strEqCoreIsStr, strScrField } from "./ir_str_view_bytes"
 import { callRefBundleTail } from "./fnrep_conv"
+import { tagSetAt } from "./tag_set_at"
 import {
   mapShapeFoldSet,
   mapShapeIsMono,
@@ -57,7 +58,7 @@ import {
   bundleRetParamOf,
   bundleSigsOfParam,
 } from "./emit_bundle"
-import { mintCallSoleSet, mintCallSplitSet } from "./check_mint"
+import { mintCallSplitSet } from "./check_mint"
 import {
   nodeArrayElemIsNulLitUnion,
   nodeEqCmpKind,
@@ -1422,7 +1423,6 @@ import {
 } from "./emit_rep"
 import {
   fnTagArmsAt,
-  fnTagCallSetOf,
   fnTagLeafId,
   fnTagMembers,
   fnTagSetIsTagged,
@@ -20328,7 +20328,7 @@ export function exprPrePathWhy(ix: i32, fnIx: i32): string {
   const w = unwrapParen(ix)
   if w < 0 || w >= P.nodes.length { return "pre-path no node" }
   if exprReadsDeadNever(ix, fnIx) { return "pre-path dead never" }
-  if nodeAt(w) is Call && fnTagArmsAt(ix, emitTagSetAt(ix, fnIx)).length > 0 {
+  if nodeAt(w) is Call && fnTagArmsAt(ix, tagSetAt(ix, fnIx)).length > 0 {
     return "pre-path tag dispatch"
   }
   // The table's coercions, a function tag and the atom hooks convert lists, functions, maps,
@@ -23299,56 +23299,10 @@ export function callEndsNever(callIx: i32): boolean {
   return callIsNever(callIx) && !callIsTrapIntrinsic(callIx)
 }
 
-// The tagged set call `ix` goes through in function `fnIx`: the one its callee carries there,
-// which an instance decides for itself, else the set noted at the call; -1 for none.
-function emitTagSetAt(ix: i32, fnIx: i32): i32 {
-  const c = nodeAt(ix)
-  if c is Call && c.callFn >= 0 {
-    const s = fnTagSetOfTy(nodeTyAt(c.callFn, fnIx))
-    if fnTagSetIsTagged(s) { return s }
-  }
-  const noted = fnTagCallSetOf(ix)
-  if noted >= 0 { return noted }
-  // A call an instance makes through its parameter is noted only as that instance's fact.
-  const ms = mintCallSoleSet(ix)
-  if fnTagSetIsTagged(ms) && c is Call && emitTagParamHolds(c.callFn, ms) {
-    return ms
-  }
-  return noted
-}
-
-// Whether the callee `f` reads a parameter whose recorded type in this function is tagged set
-// `s`, or an element chain off one whose list holds `s`, so its value is a member's id.
-function emitTagParamHolds(f: i32, s: i32): boolean {
-  let r = unwrapParen(f)
-  let chain = false
-  let hops = 0
-  while r >= 0 && hops < 16 {
-    const n = nodeAt(r)
-    if n is Index { r = unwrapParen(n.idxArr) } else { hops = 16 }
-    if hops < 16 {
-      chain = true
-      hops = hops + 1
-    }
-  }
-  const d = identDeclOf(r)
-  if d < 0 || !(nodeAt(d) is Param) { return false }
-  if !chain { return fnTagSetOfTy(nodeTyIxOf(d)) == s }
-  let t = nodeTyIxOf(d)
-  let depth = 0
-  while t >= 0 && t < T.tys.length && depth < 16 {
-    const a = tyAt(t)
-    if !(a is TyArray) { return depth > 0 && fnTagSetOfTy(t) == s }
-    t = tyElemOf(a)
-    depth = depth + 1
-  }
-  return false
-}
-
 // Whether call statement `stmtIx` is a call through a tagged function set, which `emitCallStmt`
 // writes as its dispatch. The IR's builder routes on the same answer.
 export function callStmtDispatches(stmtIx: i32, fnIx: i32): boolean {
-  return fnTagArmsAt(stmtIx, emitTagSetAt(stmtIx, fnIx)).length > 0
+  return fnTagArmsAt(stmtIx, tagSetAt(stmtIx, fnIx)).length > 0
 }
 
 // The one result type every member call `arms` gives in function `fnIx`, or -1 when they differ.
@@ -23408,7 +23362,7 @@ export function tagDispatchTy(callIx: i32, arms: i32[], fnIx: i32): i32 {
 
 // The arm calls of call `callIx` through its tagged set, in member order, or none.
 export function tagDispatchArms(callIx: i32, fnIx: i32): i32[] {
-  return fnTagArmsAt(callIx, emitTagSetAt(callIx, fnIx))
+  return fnTagArmsAt(callIx, tagSetAt(callIx, fnIx))
 }
 
 // The member ids of the tagged set value `ix` holds in `fnIx`, in id order; none when it holds no
@@ -23420,7 +23374,7 @@ export function tagValueIds(ix: i32, fnIx: i32): i32[] {
 
 // The member ids of call `callIx`'s tagged set, one per arm.
 export function tagDispatchIds(callIx: i32, fnIx: i32): i32[] {
-  return fnTagMembers(emitTagSetAt(callIx, fnIx))
+  return fnTagMembers(tagSetAt(callIx, fnIx))
 }
 
 // The lambda callee of dispatch arm `a`, the arms legacy stages at their instance
@@ -24457,7 +24411,7 @@ export function callRefPlainKey(callIx: i32, fnIx: i32): string {
     return ""
   }
   if cloTailRefusal(callIx, fnIx) != "" { return "" }
-  if fnTagArmsAt(callIx, emitTagSetAt(callIx, fnIx)).length > 0 { return "" }
+  if fnTagArmsAt(callIx, tagSetAt(callIx, fnIx)).length > 0 { return "" }
   if holderRecordSigs(d, fnIx).length > 0 { return "" }
   // Routed as `emitCallCoreUserFn` routes it; a bundle parameter is `bundleCallRefPlainKey`'s.
   if (

@@ -122,12 +122,25 @@ function main() {
 main()
 `;
 
-// One alias, two pins: both calls are renamed to instances.
+// One alias, two pins: the alias's set is decided at the check, so both calls dispatch over it.
+// Its results are bound before they print: a tagged dispatch's result printed in place is loud
+// until FNREP R4-5's dispatch-result reader, which restores the direct `print(f(1))` spelling.
 const I05 = `function id<T>(x: T): T { return x }
 function main() {
   const f = id
-  print(f(1))
-  print(f("s"))
+  const a = f(1)
+  const b = f("s")
+  print(a)
+  print(b)
+}
+main()
+`;
+
+// One generic called by name at two pins: mono renames both calls to instances.
+const I05D = `function id<T>(x: T): T { return x }
+function main() {
+  print(id(1))
+  print(id("s"))
 }
 main()
 `;
@@ -280,7 +293,7 @@ test("ident audit fires: a capture-cell read with no declaration is counted at c
   });
 
 test("ident audit fires: a renamed instance callee with no declaration is counted at monomorphize", { skip: ignore }, () => {
-    firesAt("i05", audit(I05, DROP_MONO_CALLEE), "monomorphize");
+    firesAt("i05d", audit(I05D, DROP_MONO_CALLEE), "monomorphize");
   });
 
 test("ident audit fires: a function or parameter use with its declaration unrecorded is counted as builtin although declared", { skip: ignore }, () => {
