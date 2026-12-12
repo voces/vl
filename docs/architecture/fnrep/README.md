@@ -140,7 +140,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/fnrep_state.vl:fnrepResultSet`: the decided storage of a function's result.
   - `compiler/fnrep_state.vl:fnrepParamSet`: the decided storage of a function's parameter.
   - `compiler/fnrep_state.vl:fnrepLocalSet`: the decided storage of each node the re-type writes,
-    in every frame (the module and start bodies at slot -1), by the node's source
+    for every decided class, one whose storage already agrees included (a decided class is one
+    that passed every hold of `compiler/ir_fnrep.vl:irFnrepRetype`), in every frame (the module and start bodies at slot -1), by the node's source
     (`compiler/ir_fnrep.vl:retypeNodeAt`). In an unkeyed frame the re-type also writes the column,
     through `compiler/check_node_tys.vl:nodeTyRecordDecided`, past the check's set pin: the check's
     pin does not co-produce a node the decision re-typed.
@@ -208,8 +209,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (`compiler/ir_build.vl:exprTyOf`, `irBDeclVar`, `decidedLetReadTy`).
   - `compiler/fnrep_decided.vl:fnrepStorageAt`: whether a node of a frame is stored as a member id
     (1), a closure (0), or undecided (-1), keyed as `fnrepDecidedTyAt` is, over the parameter and
-    decided-node tables' tag flags; where it is -1 the reader takes the node's type's set (the
-    check's storage, the legacy co-producer). Read by `compiler/emit_classify.vl:exprTypedTagId`
+    decided-node tables' tag flags. It is -1 only in a held class, outside every class, or at a
+    node the walk names no place for; there the reader takes the node's type's set (the check's
+    storage, the legacy co-producer). Read by `compiler/emit_classify.vl:exprTypedTagId`
     (and through it `blockTailIsClosure` and `ifExprRefKind`), `identIsBoundClosureGo`'s
     initializer rung and `fnHandsBackTaggedParam`, which reads the parameter table by position.
   - `compiler/fnrep_state.vl:fnrepLocalTagged`: a decided function-typed node's kind in the locals layout
