@@ -200,8 +200,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     goes through a tag (1) or a closure (0), by (unit position, source), keyed as the dispatch arms
     are (`compiler/ir_fnrep.vl:flipCallKey`); written for every call of a kept or served class.
     Read by `compiler/tag_set_at.vl:tagSetAt` first: a call decided a closure dispatches by no
-    tag, one decided a tag at its callee's set. A frame-less emitter reader (a start body's) names
-    no unit and reads the set's tag fact only.
+    tag, one decided a tag at its callee's set. The IR builder reads the dispatch's arms and
+    member ids from the one set it answers at the unit's position.
   - `compiler/tag_set_at.vl:tagCallArms`: the one answer to which member calls a call dispatches
     between by tag, read by the IR builder (at its unit position), the emitter, the classifiers
     (`exprString`, a call statement's value) and mono; `compiler/emit_bundle.vl:bundleFieldOfCall`
@@ -485,10 +485,15 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   read the decision in an unkeyed frame only through the column write; mono reads `tagSetAt`
   before the decision and the emitter after it, so the two walk one set only where the decision
   does not re-type the callee. Removed by FNREP R4-5 with the column write. A closure call's own
-  signature key (`compiler/fnrep_call_key.vl:callKeyedOwn`, `wasmEmit.vl:callInstSplitUntagged`)
+  signature key (`compiler/fnrep_call_key.vl:callKeyedOwn`, `compiler/wasmEmit.vl:callInstSplitUntagged`)
   reads the set's tag fact, not the call's decided storage, because the `$fnsig` pool interns
   those keys before the decision; removed with the write-back (FNREP R4-5a), when the pool interns
   after it.
+- An emitter or classifier reader in a start body (frame -1) names no unit, so
+  `compiler/tag_set_at.vl:tagSetAt` reads the set's tag fact there while the IR builder reads the
+  decided call storage at the start body's position (`compiler/ir_fnrep.vl:startPosOf`); the two
+  agree while the decision's tag is written back. Removed when the emitter's start-body walk
+  carries its position, or with the write-back (FNREP R4-5a).
 - A unit's nesting is `fnParent`, its capture frame, which is -1 for a `.map` or `.filter` callback
   clone and a `$cb` specialisation wherever its code sits; a function's local read inside one is
   written at its source lambda's frame, not the clone's slot, and `readersCheck` sees only the
