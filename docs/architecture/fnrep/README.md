@@ -585,9 +585,14 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   written at its source lambda's frame, not the clone's slot, and `readersCheck` sees only the
   reads collected. Removed when `readsUnder` nests a clone by its template's slot
   (`monoLamTplSlotNote`).
-- A class with a re-typed node not of one function type (a nullable binding, a loop value that can
-  run out) is held (`held-shape`): `elabFnSetTyMint` re-types only a function type. Removed when
-  the re-type maps through a union's function arm.
+- A class with a re-typed node not of one function type or its nullable (a loop value that can
+  run out, a union with a non-null arm) is held (`held-shape`): `elabFnSetTyMint` re-types a
+  function type, and `slotLeafMint` keeps a nullable's `| null`. Removed when the re-type maps
+  through a union's function arm.
+- A nullable function decided at a tag is stored as `i32 | null`; the id box is registered once
+  (`nulFnIdBoxNote`) when the arena holds such a type, and `slotLeafMint` refuses a tag decision
+  without it. A `!= null` or `is F` test of its value reads the null arm (`testsNonNullFn`), never
+  the tag.
 - A unit not built from its header that the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.
