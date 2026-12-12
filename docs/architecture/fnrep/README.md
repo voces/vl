@@ -209,9 +209,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     A place is caller-rooted when every value reaching it comes from a hole parameter's slot, or a
     hole parameter the seed rule follows into it (`acRootedBuild`). It exports each storage class
     of parameters' member instances (`check_arrow_facts.vl:arrowComposedClassDemands`): every
-    member the class holds at every closed signature called through it, except at an argument of
-    type `null` (the elaboration widens it to the parameter's binding, so it keys no instance) and
-    for a member nested under a binder (its instances are its encloser's clones').
+    member the class holds at every closed signature called through it, a `null` argument and a
+    member nested in a generic or hole-parameter function included: the elaboration keys an
+    instance at each.
   - `compiler/ir_fnrep.vl:irFnrepRebuildUnits`: the units built again after the decision, read by
     `compiler/emit_sections.vl:buildCodePayload`: each unit holding a re-typed node, by the node's
     frame, and each holding a place of a re-typed class or calling its parameter or result.
