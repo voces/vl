@@ -1,7 +1,7 @@
 // `inst_sig_demand.vl` — the per-signature instance demand: each call-signature key the
 // elaboration made for a hole lambda has a unit, so a member of a function-value class has its
 // instance at every signature its class is called at (`docs/architecture/fnrep`).
-import { FuncDecl, nodeAt } from "./ast"
+import { FuncDecl, i32ToStr, nodeAt } from "./ast"
 import { arrowHolePrefix } from "./check_arrow_facts"
 import {
   ekByDecl,
@@ -22,33 +22,30 @@ export type SigDemand = { sdFe: i32, sdTys: i32[], sdFrame: i32 }
 
 // Each signature key of a hole lambda templated below slot `nDecl` that no unit serves, for mono
 // to instance: a top-frame key where its units can take a creation's environment
-// (`envShareable`), and a key under its direct encloser's instance in that instance's frame, whose
-// bindings give every unit there the lambda's one env layout (`envKeyed`).
+// (`envShareable`), and a key under an enclosing instance in its encloser's slot there, whose
+// bindings give every unit the lambda's one env layout (`envKeyed`).
 export function instSigDemands(nDecl: i32): SigDemand[] {
   const out: SigDemand[] = []
-  // A slot is a unit of key `k` where it resolves to `k` and is `k`'s declaration emitted: the
-  // template's own slot, an instance, or a copy in an enclosing instance. A key with one is served,
-  // and a parent key's is the frame its nested keys are demanded in.
-  const unitOf: {[i32]: i32} = Map()
+  // Each emitted slot by its declaration and the key it resolves to (`elabKeyAtPos`): a key's unit
+  // is its declaration's slot there, and a nested key is demanded in the encloser's slot there.
+  const slotAt: {[string]: i32} = Map()
   let q = 0
   while q < fnStmts.length {
     const kq = elabKeyAtPos(q)
-    if kq >= 0
-      && kq < ekDecl.length
-      && elabSrcDecl(fnStmts[q]) == ekDecl[kq]
-      && !unitOf.has(kq) {
-      unitOf[kq] = q
-    }
+    const at = i32ToStr(elabSrcDecl(fnStmts[q])) + "@" + i32ToStr(kq)
+    if kq >= 0 && !slotAt.has(at) { slotAt[at] = q }
     q = q + 1
   }
   let fe = 0
   while fe < nDecl {
     if monoGen[fe] == 1 && criFnIsAnonLambda(fe) {
       for k in ekByDecl[monoOrigNode[fe]] ?? [] {
-        if !isSigKey(k) || unitOf.has(k) { continue }
+        if !isSigKey(k) || slotAt.has(i32ToStr(ekDecl[k]) + "@" + i32ToStr(k)) {
+          continue
+        }
         const pk = ekParent[k]
-        const frame = if pk >= 0 { unitOf[pk] ?? -1 } else { -1 }
-        const keyed = if pk < 0 { envShareable(fe) } else { frame >= 0 && envKeyed(fe) && ekDecl[pk] == enclDecl(fe) }
+        const frame = if pk >= 0 { slotAt[i32ToStr(enclDecl(fe)) + "@" + i32ToStr(pk)] ?? -1 } else { -1 }
+        const keyed = if pk < 0 { envShareable(fe) } else { frame >= 0 && envKeyed(fe) }
         if keyed {
           out.push({ sdFe: fe, sdTys: elabKeyCheckParamTys(k), sdFrame: frame })
         }
