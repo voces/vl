@@ -47,7 +47,11 @@ lowered:
    place of the class or calling a re-typed parameter or result, is built again reading the
    decision (`compiler/ir_fnrep.vl:irFnrepRebuildUnits`), each from the copy its prebuild built,
    the one the walk saw: a generic instance built from its header is built from it again, not
-   from mono's clone (`compiler/emit_sections.vl:prebuildAgain`). Lowering then reads the rep: Direct is `call $m`, Tag an arm chain of direct calls
+   from mono's clone (`compiler/emit_sections.vl:prebuildAgain`). A class whose storage already
+   agrees is decided on the same path; its tables are kept only where every node, container,
+   parameter, result and leaf it writes is what its readers built before the decision read, so it
+   rebuilds nothing, and otherwise it keeps today's storage unwritten (`held-agrees-moved`).
+   Lowering then reads the rep: Direct is `call $m`, Tag an arm chain of direct calls
    keyed by member index (a member capturing through its frame is called through the closure the
    frame makes of it, `compiler/ir_build.vl:capturedCallRhs`), Closure a load of the table index and `call_indirect` at the call's
    signature (the closure struct is signature-free), Bundle the entry at the call's key, which the
@@ -140,8 +144,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/fnrep_state.vl:fnrepResultSet`: the decided storage of a function's result.
   - `compiler/fnrep_state.vl:fnrepParamSet`: the decided storage of a function's parameter.
   - `compiler/fnrep_state.vl:fnrepLocalSet`: the decided storage of each node the re-type writes,
-    for every decided class, one whose storage already agrees included (a decided class is one
-    that passed every hold of `compiler/ir_fnrep.vl:irFnrepRetype`), in every frame (the module and start bodies at slot -1), by the node's source
+    for every decided class (one that passed every hold of `compiler/ir_fnrep.vl:irFnrepRetype`,
+    an agreeing class included), in every frame (the module and start bodies at slot -1), by the node's source
     (`compiler/ir_fnrep.vl:retypeNodeAt`). In an unkeyed frame the re-type also writes the column,
     through `compiler/check_node_tys.vl:nodeTyRecordDecided`, past the check's set pin: the check's
     pin does not co-produce a node the decision re-typed.
@@ -209,9 +213,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (`compiler/ir_build.vl:exprTyOf`, `irBDeclVar`, `decidedLetReadTy`).
   - `compiler/fnrep_decided.vl:fnrepStorageAt`: whether a node of a frame is stored as a member id
     (1), a closure (0), or undecided (-1), keyed as `fnrepDecidedTyAt` is, over the parameter and
-    decided-node tables' tag flags. It is -1 only in a held class, outside every class, or at a
-    node the walk names no place for; there the reader takes the node's type's set (the check's
-    storage, the legacy co-producer). Read by `compiler/emit_classify.vl:exprTypedTagId`
+    decided-node tables' tag flags. It is -1 where the decision wrote no entry (a held or served
+    class, a node outside every class, a typed parameter of an unkeyed unit, a node with no type of
+    its own); there the reader takes the node's type's set (the check's storage, the legacy
+    co-producer). Read by `compiler/emit_classify.vl:exprTypedTagId`
     (and through it `blockTailIsClosure` and `ifExprRefKind`), `identIsBoundClosureGo`'s
     initializer rung and `fnHandsBackTaggedParam`, which reads the parameter table by position.
   - `compiler/fnrep_state.vl:fnrepLocalTagged`: a decided function-typed node's kind in the locals layout
@@ -464,6 +469,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   R4-5 is split by when a reader runs: R4-5a moves every reader after the decision onto the decided
   tables (the id leaf, `fnrepStorageAt`, `fnrepCallStorage`) and fixes a set's storage at its mint;
   R4-5b, with R4-6, removes the tag halves read before the decision and `fnTagHeldRepOf`.
+- An agreeing class whose tables would change a reader's answer is held unwritten
+  (`held-agrees-moved`): the reader's legacy rung (`letBindTy`'s annotation and alias rungs, the
+  held rep stamp, `vtKindOfParam`, the check's leaf) answered for code built before the decision,
+  which the class does not rebuild. Removed with those rungs (FNREP R4-5b, R4-6).
 - A class whose members' set a type outside it and its containers carries is held
   (`held-shared-set`): the builder's closure-to-id cross (`compiler/ir_build.vl:tagCrossTakes`,
   through `tagCloTy`) finds the members on a tagged type, not the class the decision decided at the

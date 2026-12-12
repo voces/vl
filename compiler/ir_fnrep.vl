@@ -252,6 +252,7 @@ import {
   elabFnSetTyMintSet,
   fnSetDecidedTag,
   fnTagCallSetOf,
+  fnTagLeafId,
   fnTagMembers,
   fnTagSetIsTagged,
   fnTagSetOfMembers,
@@ -259,6 +260,7 @@ import {
   fnTagSetTy,
   fnTagTaggedSets,
 } from "./check_elab_cap"
+import { fnOwnParamKind } from "./fnrep_param_kind"
 import { nodeTyIxIn, nodeTyRecordDecided } from "./check_node_tys"
 import { unwrapParen } from "./emit_base"
 import { emitFailAt } from "./emit_bytes"
@@ -3534,6 +3536,7 @@ export let decHeldArg = 0
 export let decHeldRecordShape = 0
 export let decHeldRecordRow = 0
 export let decHeldOpenList = 0
+export let decHeldAgreesMoved = 0
 export let decHeldOpenRecord = 0
 export let decHeldRecordSig = 0
 export let decHeldRecordNested = 0
@@ -3560,9 +3563,9 @@ export function irFnrepRebuildUnits(): i32[] {
 // Each unit's direct callers the walk saw, by callee.
 export function irFnrepCallers(): {[i32]: i32[]} { return callersByCallee() }
 
-// R2a's bridge (fnrep-design §4, R2a): each decided class whose storage today differs from its
-// rep is re-typed through the tag channel's own writers, so every legacy reader agrees; R3/R4
-// remove those readers. A class whose places this cannot re-type keeps today's storage.
+// R2a's bridge (fnrep-design §4, R2a): each decided class is re-typed at its rep through the tag
+// channel's own writers, so every legacy reader agrees; R3/R4 remove those readers. A class whose
+// places this cannot re-type keeps today's storage.
 export function irFnrepRetype(): i32 {
   flipUnits = []
   fnrepResultsClear()
@@ -3597,6 +3600,7 @@ export function irFnrepRetype(): i32 {
   decHeldRecordShape = 0
   decHeldRecordRow = 0
   decHeldOpenList = 0
+  decHeldAgreesMoved = 0
   decHeldOpenRecord = 0
   decHeldRecordSig = 0
   decHeldRecordNested = 0
@@ -3767,6 +3771,7 @@ export function irFnrepRetype(): i32 {
   const rtDecided: boolean[] = []
   const rtMoved: boolean[] = []
   const agreedAt: {[i32]: boolean} = Map()
+  const agreeing: {[i32]: boolean} = Map()
   const rtLeaves: i32[][] = []
   const rtCalls: i32[][] = []
   const rtArms: i32[][][] = []
@@ -3805,6 +3810,7 @@ export function irFnrepRetype(): i32 {
     for q in ps {
       if placeDiffers(q, kind, msKeys) { differs = true }
     }
+    if !differs { agreeing[r] = true }
     // An agreeing class is decided as any other (one path: its holds, re-type and reader checks), so
     // its tables answer; it rebuilds only what its re-type moved.
     // A value call through the class dispatches over the members' units at its signature, which
@@ -4194,8 +4200,10 @@ export function irFnrepRetype(): i32 {
       const t0 = nodeTyIn(n, fx)
       olds.push(t0)
       if t0 < 0 { continue }
+      // Moved against what the readers built before the decision read, not the decision's read.
+      const rd = if fx >= 0 { scopeTyAt(n, fx) } else { nodeTyAt(n, -1) }
       const nt = storedAt(t0, s)
-      if nt != t0 { moved = true }
+      if nt != t0 || nt != rd { moved = true }
       retypeNodeAt(n, fx, nt, s)
     }
     // A slot class's containers take a container type whose slot carries the class's storage, at
@@ -4226,13 +4234,12 @@ export function irFnrepRetype(): i32 {
       if qt >= 0 {
         parQ.push(q)
         const pt = storedAt(qt, s)
-        if pt != qt { moved = true }
-        fnrepParamSet(
-          u,
-          (placeParSlot[q] ?? -1) - envSlotShift(fnStmts[u]),
-          pt,
-          if s >= 0 { 1 } else { 0 },
-        )
+        const pi = (placeParSlot[q] ?? -1) - envSlotShift(fnStmts[u])
+        const was = fnOwnParamKind(u, pi)
+        if pt != qt || was != (if s >= 0 { "i32" } else { "closure" }) {
+          moved = true
+        }
+        fnrepParamSet(u, pi, pt, if s >= 0 { 1 } else { 0 })
       }
     }
     let ru = 0
@@ -4245,12 +4252,6 @@ export function irFnrepRetype(): i32 {
       }
       ru = ru + 1
     }
-    // A node is re-typed in its unit's frame, which an instance's re-check records and reads
-    // ahead of the column, and in the column. These are legacy tag facts, R3/R4's to remove.
-    if moved {
-      markStarts(ps, callers)
-      if recN.length > 0 { flipStartsAll = true }
-    }
     // Each creation's leaf is the decision's, by its unit and source: its member's id in a Tag
     // class, none in a Closure class, whatever the check marked there.
     const leaves: i32[] = []
@@ -4260,12 +4261,32 @@ export function irFnrepRetype(): i32 {
       if namesMember(crNode[c2]) {
         leaves.push(crUnit[c2])
         leaves.push(idCanon(crNode[c2]))
+        if (if s >= 0 { crDecl[c2] } else { -1 }) != fnTagLeafId(crNode[c2]) {
+          moved = true
+        }
         fnrepLeafSet(
           crUnit[c2],
           idCanon(crNode[c2]),
           if s >= 0 { crDecl[c2] } else { -2 },
         )
       }
+    }
+    // An agreeing class whose writes would change what a reader built before the decision (a
+    // node's, parameter's, result's or leaf's answer) keeps today's storage, unwritten: nothing
+    // is rebuilt for it, so its tables answer only where they equal the built code.
+    if !differs && moved {
+      undoRetype(nodes, olds, recN, recOlds, leaves)
+      keyedTablesClear(parQ)
+      for u1 in resU { fnrepResultSet(u1, -1, -1) }
+      decHeldAgreesMoved = decHeldAgreesMoved + 1
+      decWhy[r] = "held-agrees-moved"
+      continue
+    }
+    // A node is re-typed in its unit's frame, which an instance's re-check records and reads
+    // ahead of the column, and in the column. These are legacy tag facts, R3/R4's to remove.
+    if moved {
+      markStarts(ps, callers)
+      if recN.length > 0 { flipStartsAll = true }
     }
     // A minted record is laid out at a struct row, and rows are final before this decision: a
     // class whose minted record no row stores keeps today's storage, a counted fallback.
@@ -4318,7 +4339,8 @@ export function irFnrepRetype(): i32 {
   const heldBox: {[i32]: boolean} = Map()
   for r6, _i6 in decRoot {
     const w6 = decWhy[r6] ?? ""
-    if w6.slice(0, 5) == "held-" {
+    // An agreeing class keeps today's storage whether or not it is held, so it holds no box.
+    if w6.slice(0, 5) == "held-" && !(agreeing[r6] ?? false) {
       markBoxes(placesOf[r6] ?? [], kidHome, allOf, heldBox)
     }
   }
