@@ -47,6 +47,7 @@ import {
   instHeaderMemberSlot,
   instHeaderOn,
   instHeaderReadOpen,
+  instHeaderArmSlot,
   instHeaderValueSlot,
   instSlotAtSig,
   luAlikeMemberTyAt,
@@ -18109,13 +18110,13 @@ function tagLeaf(ix: i32): Opnd {
 
 // The closure signature key every member of a tagged set's dispatch `arms` shares (`cloSigKeyExt`
 // of each named member); "" for a lambda arm, no arms, or members whose keys differ.
-function tagSetCloKey(arms: i32[]): string {
+function tagSetCloKey(arms: i32[], callee: i32): string {
   let key = ""
   for a in arms {
     if tagArmLambdaCallee(a) >= 0 { return "" }
     const an = nodeAt(a)
     if !(an is Call) { return "" }
-    const fe = cloValueFeOf(unwrapParen(an.callFn))
+    const fe = armMemberFe(unwrapParen(an.callFn), callee)
     if fe < 0 { return "" }
     const k = cloSigKeyExt(fe)
     if key != "" && k != key { return "" }
@@ -18264,7 +18265,7 @@ function tagDispatchAt(b: i32[], ix: i32, read: boolean): Opnd {
   // A callee its place stores as a closure (D17665) is called through that closure, at the
   // signature every member of the set shares.
   if repNodeAt(irBOpRep(f)) is RClosure {
-    const key = tagSetCloKey(arms)
+    const key = tagSetCloKey(arms, unwrapParen(c.callFn))
     if key == "" { return irBMiss("tag dispatch closure key") }
     const r = closureCallAt(b, c, ix, key, f)
     if ibMiss != "" { return irBMiss(ibMiss) }
@@ -25670,6 +25671,16 @@ function cloInit(b: i32[], gi: i32, gst: i32, init: i32): Opnd {
   )
   if ibMiss == "" { globalNoteAt(gi, gst, rep) }
   return v
+}
+
+// The function an arm's member read `ix` names in a dispatch through `callee`: its own value
+// (`cloValueFeOf`), else under a header the member's instance at the callee's signature.
+function armMemberFe(ix: i32, callee: i32): i32 {
+  const n = nodeAt(ix)
+  if ibHeaderKey < 0 || !(n is Ident) { return cloValueFeOf(ix) }
+  const fe0 = fnValueFeOf(n, sidOfNode(ix), ix, ibFnIx)
+  const fe = if fe0 >= 0 && instHeaderValueSlot(fe0, ix) < 0 { instHeaderArmSlot(fe0, callee) } else { -2 }
+  return if fe == -2 { cloValueFeOf(ix) } else { fe }
 }
 
 // The function closure value `ix` names: a lifted function literal, or a bare name the read
