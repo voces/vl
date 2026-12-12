@@ -196,8 +196,17 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (`compiler/check_elab_cap.vl:fnTagLeafId`: at the node, else at the first source it copies,
     stopping at a creation the decision walked, `compiler/fnrep_state.vl:fnrepWalked`). Its readers
     are the builder's and the emitter's, all after the decision.
-  - `compiler/wasmEmit.vl:tagDispatchArms` and `compiler/emit_bundle.vl:bundleFieldOfCall`: Tag
-    dispatch and Bundle component choice at a call.
+  - `compiler/fnrep_state.vl:fnrepCallStorage`: whether a value call of a class the decision kept
+    goes through a tag (1) or a closure (0), by (unit position, source), keyed as the dispatch arms
+    are (`compiler/ir_fnrep.vl:flipCallKey`); written for every call of a kept or served class.
+    Read by `compiler/tag_set_at.vl:tagSetAt` first: a call decided a closure dispatches by no
+    tag, one decided a tag at its callee's set. A frame-less emitter reader (a start body's) names
+    no unit and reads the set's tag fact only.
+  - `compiler/tag_set_at.vl:tagCallArms`: the one answer to which member calls a call dispatches
+    between by tag, read by the IR builder (at its unit position), the emitter, the classifiers
+    (`exprString`, a call statement's value) and mono; `compiler/emit_bundle.vl:bundleFieldOfCall`
+    chooses a Bundle component at a call. `compiler/wasmEmit.vl:tagValueIds` and
+    `callRefArgPlain` read a value's id storage from the node (`fnrepSetIdAt`).
   - `compiler/ir_lower.vl:closureIdsAt` and `compiler/fnrep_conv.vl`: the creation's stored id
     and the conversion entries' table slots and thunks (member-at-signature).
   - `compiler/ir_fnrep.vl:irFnrepPlaceStorage`: a place's storage answer, read by
@@ -224,8 +233,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     late, records its call row at the binding the composition keys the member at
     (`memberBindingAt`), so the elaboration keys the arm's instance at its own call.
   - `compiler/tag_set_at.vl:tagSetAt`: the one set a call dispatches through in a function, read
-    by the emitter's dispatch (`compiler/wasmEmit.vl:tagDispatchArms`) and by mono's walk of its
-    arms (`compiler/emit_mono.vl:monoWalk`). Legacy co-producer: `compiler/emit_mono.vl:monoTagSetAt`
+    through `tagCallArms` by the emitter's dispatch and by mono's walk of its arms
+    (`compiler/emit_mono.vl:monoWalk`). Legacy co-producer: `compiler/emit_mono.vl:monoTagSetAt`
     decides a cloned call's set for itself and copies it onto the clone (`fnTagCallCopy`), which
     `tagSetAt` then reads as the noted set; removed by FNREP R3-5 with the mint facts it reads.
 
@@ -475,7 +484,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   check's call sets and `tagParamHolds`, `compiler/emit_classify.vl`'s direct `nodeTyIxOf` reads)
   read the decision in an unkeyed frame only through the column write; mono reads `tagSetAt`
   before the decision and the emitter after it, so the two walk one set only where the decision
-  does not re-type the callee. Removed by FNREP R4-5 with the column write.
+  does not re-type the callee. Removed by FNREP R4-5 with the column write. A closure call's own
+  signature key (`compiler/fnrep_call_key.vl:callKeyedOwn`, `wasmEmit.vl:callInstSplitUntagged`)
+  reads the set's tag fact, not the call's decided storage, because the `$fnsig` pool interns
+  those keys before the decision; removed with the write-back (FNREP R4-5a), when the pool interns
+  after it.
 - A unit's nesting is `fnParent`, its capture frame, which is -1 for a `.map` or `.filter` callback
   clone and a `$cb` specialisation wherever its code sits; a function's local read inside one is
   written at its source lambda's frame, not the clone's slot, and `readersCheck` sees only the

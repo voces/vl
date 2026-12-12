@@ -2,25 +2,40 @@
 // (its dispatch arms) and by mono (the arms it instances), so the two walk one set.
 import { Call, Index, P, Param, nodeAt, unwrapParen } from "./ast"
 import {
+  fnTagArmsAt,
   fnTagCallSetOf,
   fnTagSetIsTagged,
   fnTagSetOfTy,
 } from "./check_elab_cap"
+import { fnStmtsPosOf } from "./emit_state"
+import { fnrepCallStorage } from "./fnrep_state"
 import { mintCallSoleSet } from "./check_mint"
 import { nodeTyIxOf } from "./check_node_tys"
 import { T, TyArray, tyAt, tyElemOf } from "./check_types"
 import { nodeTyAt } from "./emit_capture_frames"
 import { i32ListHas } from "./listutil"
-import { identDeclOf } from "./symbols"
+import { idCanon, identDeclOf } from "./symbols"
 
-// The tagged set call `ix` goes through in function `fnIx`: the one its callee carries there,
-// which an instance decides for itself, else the set noted at the call; -1 for none.
+// The position no unit is known at: a frame `fnIx` -1 names no one start body.
+const NO_POS = -3
+
+// The tagged set call `ix` goes through in function `fnIx`: none where FNREP decided the call a
+// closure; its callee's set there where FNREP decided it a tag or the set is tagged, which an
+// instance decides for itself; else the set noted at the call; -1 for none.
 export function tagSetAt(ix: i32, fnIx: i32): i32 {
+  const pos = if fnIx >= 0 { fnStmtsPosOf(fnIx) } else { -1 }
+  return tagSetAtPos(ix, fnIx, if pos >= 0 { pos } else { NO_POS })
+}
+
+// `tagSetAt` in the unit at position `pos` (a start body's negative one), the IR builder's.
+export function tagSetAtPos(ix: i32, fnIx: i32, pos: i32): i32 {
   if ix < 0 || ix >= P.nodes.length { return -1 }
+  const d = if pos != NO_POS { fnrepCallStorage(pos, idCanon(ix)) } else { -1 }
+  if d == 0 { return -1 }
   const c = nodeAt(ix)
   if c is Call && c.callFn >= 0 {
     const s = fnTagSetOfTy(nodeTyAt(c.callFn, fnIx))
-    if fnTagSetIsTagged(s) { return s }
+    if s >= 0 && (d == 1 || fnTagSetIsTagged(s)) { return s }
   }
   const noted = fnTagCallSetOf(ix)
   if noted >= 0 { return noted }
@@ -30,6 +45,18 @@ export function tagSetAt(ix: i32, fnIx: i32): i32 {
     return ms
   }
   return noted
+}
+
+// The member calls call `ix` dispatches between in function `fnIx`, at its tagged set
+// (`tagSetAt`), in member order; none where it does not dispatch by tag. The emitter, the IR
+// builder, the classifiers and mono read this one answer.
+export function tagCallArms(ix: i32, fnIx: i32): i32[] {
+  return fnTagArmsAt(ix, tagSetAt(ix, fnIx))
+}
+
+// `tagCallArms` in the unit at position `pos`.
+export function tagCallArmsAtPos(ix: i32, fnIx: i32, pos: i32): i32[] {
+  return fnTagArmsAt(ix, tagSetAtPos(ix, fnIx, pos))
 }
 
 // Whether the callee `f` reads a parameter whose recorded type in this function is tagged set

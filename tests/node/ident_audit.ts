@@ -123,15 +123,11 @@ main()
 `;
 
 // One alias, two pins: the alias's set is decided at the check, so both calls dispatch over it.
-// Its results are bound before they print: a tagged dispatch's result printed in place is loud
-// until FNREP R4-5's dispatch-result reader, which restores the direct `print(f(1))` spelling.
 const I05 = `function id<T>(x: T): T { return x }
 function main() {
   const f = id
-  const a = f(1)
-  const b = f("s")
-  print(a)
-  print(b)
+  print(f(1))
+  print(f("s"))
 }
 main()
 `;
