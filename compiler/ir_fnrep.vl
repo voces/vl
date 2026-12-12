@@ -294,6 +294,7 @@ import {
   ekDecl,
   ekParent,
   elabHoleKeyAtPins,
+  elabKeyAtPins,
   elabKeyAtPos,
   elabKeySig,
   elabMemberKeyAt,
@@ -2799,7 +2800,7 @@ function origSlotOf(d: i32): i32 {
 // (`hint`), a one-unit member's unit, else the instance whose key takes the signature. Else -1 no
 // key, -2 no slot, -3 a stub, -4 an open key, -5 an open signature, -6 no candidate: a closure
 // whose own signature does not take the call's (its class holds two; coordinator ruling).
-function instOf(d: i32, sg: i32, hint: i32): i32 {
+function instOf(d: i32, sg: i32, hint: i32, frame: i32): i32 {
   if d < 0 || d >= P.nodes.length { return hint }
   const orig = slotOfDecl(d, hint)
   const generic = orig >= 0 && orig < monoGen.length && monoGen[orig] == 1
@@ -2821,7 +2822,7 @@ function instOf(d: i32, sg: i32, hint: i32): i32 {
       hp.push(ht[j])
       j = j + 1
     }
-    const kc0 = elabMemberKeyAt(d, hp, 0)
+    const kc0 = elabMemberKeyAt(d, hp)
     const kc = if kc0 >= 0 { kc0 } else { elabHoleKeyAtPins(d, hp) }
     if kc == kh { return hint }
     // No key, or another: the closure's own closed signature decides; an open one joins.
@@ -2844,32 +2845,24 @@ function instOf(d: i32, sg: i32, hint: i32): i32 {
     ps.push(tys[i])
     i = i + 1
   }
-  return keyedUnitOf(d, orig, ps, -1)
+  return keyedUnitOf(d, orig, ps, frame)
 }
 
 // The unit of generic member `d`, templated at slot `orig`, whose elaboration key takes closed
-// parameter types `ps`, one lifted into `frame` first where that is not -1: -1 for no such key, -4
-// where a unit sits at an open key, -2 where the key has no unit.
+// parameter types `ps`: for a creation lifted into keyed instance `frame`, its key under that
+// instance, else the first key taking them. -1 for no such key, -4 where a unit sits at an open
+// key, -2 where the key has no unit.
 function keyedUnitOf(d: i32, orig: i32, ps: i32[], frame: i32): i32 {
-  const k0 = elabMemberKeyAt(d, ps, 0)
-  const k = if k0 >= 0 { k0 } else { elabHoleKeyAtPins(d, ps) }
+  const from = if frame >= 0 { elabKeyAtPos(frame) } else { -1 }
+  const k0 = if from >= 0 { elabKeyAtPins(d, [], [], ps, from) } else { elabMemberKeyAt(d, ps) }
+  const k = if k0 >= 0 || from >= 0 { k0 } else { elabHoleKeyAtPins(d, ps) }
   if k < 0 { return if hasOpenKeyUnit(orig) { -4 } else { -1 } }
-  let kf = if frame >= 0 { k0 } else { -1 }
-  while kf >= 0 {
-    const uf = unitAtKey(d, orig, kf)
-    if uf >= 0 && uf < fnParent.length && fnParent[uf] == frame { return uf }
-    kf = elabMemberKeyAt(d, ps, kf + 1)
-  }
-  const u = unitAtKey(d, orig, k)
-  if u != -2 || k0 < 0 { return u }
-  // Another instance taking `ps`, as one keyed under the enclosing instance a creation sits in.
-  let k1 = elabMemberKeyAt(d, ps, k0 + 1)
-  while k1 >= 0 {
-    const u1 = unitAtKey(d, orig, k1)
-    if u1 >= 0 { return u1 }
-    k1 = elabMemberKeyAt(d, ps, k1 + 1)
-  }
-  return -2
+  return unitAtKey(d, orig, k)
+}
+
+// The slot creation slot `fe` is lifted into; -1 none.
+function frameOf(fe: i32): i32 {
+  return if fe >= 0 && fe < fnParent.length { fnParent[fe] } else { -1 }
 }
 
 // The unit of declaration `d` (template slot `orig`) at instance `k`; -2 none.
@@ -2899,7 +2892,7 @@ export function memberUnitAtTy(d: i32, t: i32): i32 {
   return memberUnitAtTyIn(d, t, -1)
 }
 
-// `memberUnitAtTy`, preferring a unit lifted into `frame` (-1 none).
+// `memberUnitAtTy` for a creation lifted into `frame` (-1 none).
 function memberUnitAtTyIn(d: i32, t: i32, frame: i32): i32 {
   if d < 0 || d >= P.nodes.length { return -1 }
   const orig = slotOfDecl(d, -1)
@@ -2955,8 +2948,7 @@ function memberFitsAt(c: i32, fe: i32, v: i32): i32 {
 function keyUnitOf(c: i32, fe: i32, own: i32, t: i32, ownKey: boolean): i32 {
   if ownFits(own, t) == 1 { return if ownKey { -1 } else { fe } }
   if c < 0 || c >= crDecl.length { return -1 }
-  const frame = if crCapturing[c] && fe < fnParent.length { fnParent[fe] } else { -1 }
-  const u = memberUnitAtTyIn(crDecl[c], t, frame)
+  const u = memberUnitAtTyIn(crDecl[c], t, frameOf(fe))
   if u < 0 || u == fe { return -1 }
   if plainMember(c) {
     return if envSlotShift(fnStmts[u]) == 0 { u } else { -1 }
@@ -3213,7 +3205,7 @@ export function closeOverMembers(): i32[] {
         if !(done[k] ?? false) {
           done[k] = true
           grew = true
-          const u0 = instOf(crDecl[c2], vcSig[v], crSlot[c2])
+          const u0 = instOf(crDecl[c2], vcSig[v], crSlot[c2], -1)
           const u1 = if u0 == -6 { creationUnitAt(c2, vcSig[v]) } else { u0 }
           const u = if u1 >= 0 { armUnitAt(c2, v, u1) } else { u1 }
           if u0 == -6 && u >= 0 { foreignAtSig = foreignAtSig + 1 }
@@ -3296,9 +3288,9 @@ function plainMember(c: i32): boolean {
 // one, its instance there that takes the creation's environment (`sharesEnv`); a call through a
 // record carries the member, not the instance that made it. -6 when no instance takes `sg`.
 function creationUnitAt(c: i32, sg: i32): i32 {
-  const u = instOf(crDecl[c], sg, crSlot[c])
+  const u = instOf(crDecl[c], sg, crSlot[c], -1)
   if u != -6 || !plainMember(c) && !crCapturing[c] { return u }
-  const at = instOf(crDecl[c], sg, -1)
+  const at = instOf(crDecl[c], sg, -1, frameOf(crSlot[c]))
   if at < 0 { return -6 }
   if crCapturing[c] && !sharesEnv(at, crSlot[c]) { return -6 }
   if gFnrepShadow == 1 {
@@ -3312,7 +3304,7 @@ function creationUnitAt(c: i32, sg: i32): i32 {
 }
 
 // Whether unit `u` of a lambda takes the environment its unit `fe` is created with: one env layout
-// (`envShareKey`), `u` keyed under no enclosing instance.
+// (`envShareKey`), and `u` keyed under no enclosing instance or lifted into `fe`'s frame.
 function sharesEnv(u: i32, fe: i32): boolean {
   if u < 0 || fe < 0 || u >= fnStmts.length || fe >= fnStmts.length {
     return false

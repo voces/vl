@@ -10,10 +10,9 @@ import {
   ekParent,
   elabKeyAtPos,
   elabKeyCheckParamTys,
-  elabSlotKeys,
   elabSrcDecl,
 } from "./emit_elab"
-import { envShareKey, envShareable } from "./env_share"
+import { envKeyed, envShareable } from "./env_share"
 import { criFnIsAnonLambda } from "./emit_local_scope"
 import { fnParent, fnStmts, monoGen, monoOrigNode } from "./emit_state"
 
@@ -24,32 +23,32 @@ export type SigDemand = { sdFe: i32, sdTys: i32[], sdFrame: i32 }
 // Each signature key of a hole lambda templated below slot `nDecl` that no unit serves, for mono
 // to instance: a top-frame key where its units can take a creation's environment
 // (`envShareable`), and a key under its direct encloser's instance in that instance's frame, whose
-// bindings give every unit there one env layout (`envShareKey`).
+// bindings give every unit there the lambda's one env layout (`envKeyed`).
 export function instSigDemands(nDecl: i32): SigDemand[] {
   const out: SigDemand[] = []
-  // A key is served by any emitted slot of its declaration keyed there: the template's own, an
-  // instance, or its copy in an enclosing instance.
-  const served: {[i32]: boolean} = Map()
+  // A slot is a unit of key `k` where it resolves to `k` and is `k`'s declaration emitted: the
+  // template's own slot, an instance, or a copy in an enclosing instance. A key with one is served,
+  // and a parent key's is the frame its nested keys are demanded in.
+  const unitOf: {[i32]: i32} = Map()
   let q = 0
   while q < fnStmts.length {
     const kq = elabKeyAtPos(q)
-    if kq >= 0 && kq < ekDecl.length && elabSrcDecl(fnStmts[q]) == ekDecl[kq] {
-      served[kq] = true
+    if kq >= 0
+      && kq < ekDecl.length
+      && elabSrcDecl(fnStmts[q]) == ekDecl[kq]
+      && !unitOf.has(kq) {
+      unitOf[kq] = q
     }
     q = q + 1
-  }
-  const slotOf: {[i32]: i32} = Map()
-  for pos, kk in elabSlotKeys {
-    if kk >= 0 && !slotOf.has(kk) { slotOf[kk] = pos }
   }
   let fe = 0
   while fe < nDecl {
     if monoGen[fe] == 1 && criFnIsAnonLambda(fe) {
       for k in ekByDecl[monoOrigNode[fe]] ?? [] {
-        if !isSigKey(k) || (served[k] ?? false) { continue }
+        if !isSigKey(k) || unitOf.has(k) { continue }
         const pk = ekParent[k]
-        const frame = if pk >= 0 { slotOf[pk] ?? -1 } else { -1 }
-        const keyed = if pk < 0 { envShareable(fe) } else { frame >= 0 && envShareKey(fe) != "" && ekDecl[pk] == enclDecl(fe) }
+        const frame = if pk >= 0 { unitOf[pk] ?? -1 } else { -1 }
+        const keyed = if pk < 0 { envShareable(fe) } else { frame >= 0 && envKeyed(fe) && ekDecl[pk] == enclDecl(fe) }
         if keyed {
           out.push({ sdFe: fe, sdTys: elabKeyCheckParamTys(k), sdFrame: frame })
         }

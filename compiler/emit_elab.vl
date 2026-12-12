@@ -94,7 +94,6 @@ import {
   handBackShared,
 } from "./check_hand_back"
 import { tyEqSealed, tySameSealed } from "./emit_ty_seal"
-import { elabOwnName, parentBoundDrop } from "./key_parent_drop"
 import { unboundDefaultTy } from "./check_decl_scan"
 import {
   cwEnclosingFnOf,
@@ -124,6 +123,7 @@ import {
   elabListJoinSource,
   elabListParamSource,
   elabMakerTwinNote,
+  elabOwnName,
   elabParamCopyOf,
   elabParamUnreadOf,
   elabRestampNote,
@@ -1609,7 +1609,14 @@ function elabHoleRowBindKey(r: i32, from: i32): string {
     }
   }
   if !elabParamsClosed(d, fn, ft) { return "" }
-  return i32ToStr(parent) + "^" + elabKeyOf(d, names, tys)
+  return elabKeyStrUnder(parent, d, names, tys)
+}
+
+// The index text of declaration `d`'s key at `ns`/`ts` under key `p` (-1 the root), its rows read
+// from the parent (`linkedRowsAt`), which `ns`/`ts` are left holding.
+export function elabKeyStrUnder(p: i32, d: i32, ns: string[], ts: i32[]) {
+  if p >= 0 { linkedRowsAt(d, ns, ts, ekNames[p], ekTys[p]) }
+  return i32ToStr(p) + "^" + elabKeyOf(d, ns, ts)
 }
 
 // Root hole rows of a declaration that reads its enclosing declaration's open types, and the
@@ -2394,11 +2401,7 @@ function elabEnqueueOne(
   const closed = elabLamHoleTysClose(tys)
   const parent = elabParentFor(decl, from)
   if parent == 0 - 2 { return -1 }
-  if parent >= 0 {
-    linkedRowsAt(names, tys, ekNames[parent], ekTys[parent])
-    parentBoundDrop(decl, names, tys, ekNames[parent], ekTys[parent])
-  }
-  const key = i32ToStr(parent) + "^" + elabKeyOf(decl, names, tys)
+  const key = elabKeyStrUnder(parent, decl, names, tys)
   const have = ekIndex[key] ?? -1
   const realDemand = !elabGuessing
     && !(from >= 0 && (elabGuessKeys[from] ?? false))
@@ -3459,7 +3462,7 @@ function elabNullOnlyBind(decl: i32, call: i32, names: string[], tys: i32[]) {
 
 // The instance of `decl` under `from` already keyed by `names0`/`tys0` with each parameter bound
 // at its closed pin in `pTys`; -1 when the elaboration holds none.
-function elabKeyAtPins(
+export function elabKeyAtPins(
   decl: i32,
   names0: string[],
   tys0: i32[],
@@ -3490,7 +3493,7 @@ function elabKeyAtPins(
   if !elabCanon(decl, bn, bt, names, tys) { return -1 }
   const parent = elabParentFor(decl, from)
   if parent == 0 - 2 { return -1 }
-  return ekIndex[i32ToStr(parent) + "^" + elabKeyOf(decl, names, tys)] ?? -1
+  return ekIndex[elabKeyStrUnder(parent, decl, names, tys)] ?? -1
 }
 
 // The tagged set, or list of one, argument `p` of call `call` to `decl` hands an un-annotated
@@ -4342,7 +4345,7 @@ function elabSubtreeReads(ix: i32, name: string): boolean {
 }
 
 // Emitted function slot → the instance it is, or -2 for one no demand keyed.
-export let elabSlotKeys: {[i32]: i32} = Map()
+let elabSlotKeys: {[i32]: i32} = Map()
 
 export function elabSlotNote(pos: i32, k: i32) {
   elabSlotKeys[pos] = if k >= 0 { k } else { 0 - 2 }
@@ -11051,7 +11054,7 @@ function elabMembersAt(d: i32, sigs: i32[]): boolean {
     const f = tyAt(t)
     if !(f is TyFunc) {
       ok = false
-    } else if elabMemberKeyAt(d, f.fnParamTypes, 0) < 0 {
+    } else if elabMemberKeyAt(d, f.fnParamTypes) < 0 {
       elabJoinDemandNote(d, f.fnParamTypes)
       ok = false
     }
@@ -12508,13 +12511,12 @@ export function elabDeclOnePin(d: i32): i32[] {
   return pick
 }
 
-// The first instance of `d` from key `k0` on that takes parameter types `pTys`; -1 none.
-export function elabMemberKeyAt(d: i32, pTys: i32[], k0: i32): i32 {
+export function elabMemberKeyAt(d: i32, pTys: i32[]): i32 {
   const sig = if d >= 0 && d < P.nodes.length { nodeTyIxOf(d) } else { -1 }
   if sig < 0 || sig >= T.tys.length { return -1 }
   const f = tyAt(sig)
   if !(f is TyFunc) || f.fnParamTypes.length != pTys.length { return -1 }
-  let k = if k0 > 0 { k0 } else { 0 }
+  let k = 0
   while k < ekDecl.length {
     if ekDecl[k] == d && elabKeyTakesTys(k, f, pTys) { return k }
     k = k + 1
@@ -12555,7 +12557,7 @@ function elabMemberResultAt(d: i32, pTys: i32[]): i32 {
   if sig < 0 || sig >= T.tys.length { return -1 }
   const f = tyAt(sig)
   if !(f is TyFunc) || f.fnParamTypes.length != pTys.length { return -1 }
-  const ek = elabMemberKeyAt(d, pTys, 0)
+  const ek = elabMemberKeyAt(d, pTys)
   if ek >= 0 { return elabResultOf(ek) }
   // No instance at exactly these types: the one instance whose parameters accept them, as a
   // `null` argument lands at `T | null`.
@@ -14250,7 +14252,7 @@ function elabSlotLamCandidates() {
             const pts = elabKeyParamTys(k)
             if pts.length > 0 {
               for l in lams {
-                if elabMemberKeyAt(l, pts, 0) < 0 {
+                if elabMemberKeyAt(l, pts) < 0 {
                   elabDemandCandidate(l, pts, -1, -1)
                   any = true
                 }
@@ -21776,7 +21778,7 @@ export function elabMemberKeyAtTys(tys: i32[], decl: i32): i32 {
   const d = elabSrcDecl(decl)
   const kw = elabMemberKeyUnderWalk(d, tys)
   if kw >= 0 { return kw }
-  return elabMemberKeyAt(d, tys, 0)
+  return elabMemberKeyAt(d, tys)
 }
 
 // The member instances the elaboration ran through function-holding value `x` read under
