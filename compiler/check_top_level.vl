@@ -433,7 +433,9 @@ function progCheckCalleeFirst(
       && !readsModuleLet(fnBodyOf(d))
     // A later generic is checked ahead of its caller, so the constraints it records are there
     // when the caller's call reads them; it takes its callees with it.
-    const cand = k > j && free && cstrCalleeFirst(d)
+    const cand = k > j
+      && free
+      && (cstrCalleeFirst(d) || cstrCalleeAhead(stmts, j, k))
     const first = k >= 0
       && !done[k]
       && (all
@@ -480,6 +482,25 @@ function cstrCalleeFirst(d: i32): boolean {
     && ownFactsStand(d)
 }
 
+// Whether candidate statement `k` may be checked ahead of function statement `j` though it reads a
+// module `let`: only function declarations lie between them, so no module code runs between, and
+// its parameters' facts stand (`ownParamsStand`).
+function cstrCalleeAhead(stmts: i32[], j: i32, k: i32): boolean {
+  const d = stmts[k]
+  const fd = nodeAt(d)
+  if !(nodeAt(stmts[j]) is FuncDecl)
+    || !(fd is FuncDecl)
+    || (cstrCandIx[fd.fnName] ?? -1) != d {
+    return false
+  }
+  let i = j + 1
+  while i < k {
+    if !(nodeAt(stmts[i]) is FuncDecl) { return false }
+    i = i + 1
+  }
+  return ownParamsStand(fd)
+}
+
 // Whether unchecked top-level function `d` may be checked ahead of the statement that names it:
 // no fact it needs comes from that statement. Not when an un-annotated parameter's calls decide
 // it (`callDecidesParam`), it reads a module `let` (a later write narrows it), it is on a call
@@ -492,18 +513,9 @@ function eagerCheckable(
 ): boolean {
   if i32ListHas(path, d) || path.length > 16 { return false }
   const fd = nodeAt(d)
-  if !(fd is FuncDecl) { return false }
-  for p in fd.fnParams {
-    const pn = nodeAt(p)
-    if (
-      pn is Param
-      && pn.parType < 0
-      && callDecidesParam(fd.fnBody, pn.parName)
-    ) {
-      return false
-    }
+  if !(fd is FuncDecl) || !ownParamsStand(fd) || readsModuleLet(fd.fnBody) {
+    return false
   }
-  if readsModuleLet(fd.fnBody) { return false }
   path.push(d)
   for c in weFnRefs(d, false) {
     const k = stmtAt[c] ?? -1
@@ -530,18 +542,20 @@ function fnBodyOf(d: i32): i32 {
 // nothing of `d`'s callees.
 function ownFactsStand(d: i32): boolean {
   const fd = nodeAt(d)
-  if !(fd is FuncDecl) { return false }
+  return fd is FuncDecl && ownParamsStand(fd) && !readsModuleLet(fd.fnBody)
+}
+
+// Whether no un-annotated parameter of `fd` is one only its calls decide (`callDecidesParam`).
+function ownParamsStand(fd: FuncDecl): boolean {
   for p in fd.fnParams {
     const pn = nodeAt(p)
-    if (
-      pn is Param
+    if pn is Param
       && pn.parType < 0
-      && callDecidesParam(fd.fnBody, pn.parName)
-    ) {
+      && callDecidesParam(fd.fnBody, pn.parName) {
       return false
     }
   }
-  return !readsModuleLet(fd.fnBody)
+  return true
 }
 
 // Whether the body at `root` uses parameter `nm` where only its calls decide it: as a map (a
