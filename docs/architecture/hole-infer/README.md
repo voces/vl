@@ -448,9 +448,9 @@ still answer part of a hole's type.
   apart, an emit refusal; removed when the return set's re-join builds a width-term list at its
   own type wherever a member's element does not hold every number.
 - A literal beside a written union of parameters (`[a, b, 2.5]`) keeps its own type, and the pin
-  folds it into the union's members, kept apart, through a table keyed by the join's type index
-  (`compiler/check_tp_join.vl:tpParamLitJoins`, read by `paramLitRejoin`); removed when a literal's
-  width is derived over two or more parameters.
+  folds it into the union's members, kept apart, by the written union its join row names
+  (`compiler/check_types.vl:TyUnion.uRejoin`, read by `substRejoinApart`); removed when a
+  literal's width is derived over two or more parameters.
 - A `??` whose default is itself a join of fresh record literals over a parameter (`r ?? (if b {
   { f: t } } else { { f: 3 } })`) is answered over the whole operand, and the instance builds the
   inner join's arms otherwise, an emit refusal at a widening pin; removed when an operand's own

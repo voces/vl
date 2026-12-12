@@ -107,8 +107,15 @@ export type TyFunc = { fnParamTypes: i32[], fnRet: i32 }
 
 // A union `A | B | …`: member type-arena indices, and how a join formed it, which equality ignores
 // and identity does not: `uJoin` a join of type parameters (`tyJoinMark`), `uHole` a join with a
-// hole member (`tyHoleJoin`), `uElse` the base an `is` else's remainder re-reads (`tyElseBase`).
-export type TyUnion = { uMembers: i32[], uJoin: i32, uHole: i32, uElse: i32 }
+// hole member (`tyHoleJoin`), `uElse` the base an `is` else's remainder re-reads (`tyElseBase`),
+// `uRejoin` the written union of parameters a join beside a concrete type re-joins apart at a pin.
+export type TyUnion = {
+  uMembers: i32[],
+  uJoin: i32,
+  uHole: i32,
+  uElse: i32,
+  uRejoin: i32,
+}
 
 // A nullable `T?` / `T | null`: the inner type-arena index, and `nJoin`, the join mark of a join
 // whose null is kept as this wrapper (as `TyUnion.uJoin`). The mark is the nullable's own, never its
@@ -5141,7 +5148,13 @@ export function strLitAsSet(elem: i32): i32 {
 // `mkUnionRow`'s row, interned by its members and its join and hole marks unless a writer can
 // change it in place.
 function unionRowInterned(members: i32[], join: i32, hole: i32): i32 {
-  const t: Ty = { uMembers: members, uJoin: join, uHole: hole, uElse: -1 }
+  const t: Ty = {
+    uMembers: members,
+    uJoin: join,
+    uHole: hole,
+    uElse: -1,
+    uRejoin: -1,
+  }
   // A declared union's placeholder is minted empty and filled in place (D17835).
   if members.length == 0 { return addTy(t) }
   for m in members {
@@ -5150,6 +5163,21 @@ function unionRowInterned(members: i32[], join: i32, hole: i32): i32 {
   // A null-fold wrapper is rewritten by the tie (D17836).
   if members.length == 1 && tyAt(members[0]) is TyNullable { return addTy(t) }
   return tyInternRow(unionKeyOf(join, hole, -1, members), t)
+}
+
+// The written union join row `t` re-joins apart at a pin (`TyUnion.uRejoin`), else -1.
+export function tyRejoinOf(t: i32): i32 {
+  if t < 0 || t >= T.tys.length { return -1 }
+  const u = tyAt(t)
+  return if u is TyUnion { u.uRejoin } else { -1 }
+}
+
+// Marks join row `t` to re-join written union `wu`'s members apart at a pin.
+export function tyRejoinSet(t: i32, wu: i32) {
+  if t < 0 || t >= T.tys.length { return 0 }
+  const u = tyAt(t)
+  if u is TyUnion { u.uRejoin = wu }
+  return 0
 }
 
 // A union row's intern key: `U<join>/<hole>:`, or `U<join>/0/<else>:` for an else remainder,
@@ -5322,7 +5350,13 @@ export function mkElseRemUnionRow(base: TyUnion, baseIx: i32): i32 {
   tyElseMinted = true
   const ms: i32[] = []
   for m in base.uMembers { ms.push(m) }
-  const t: Ty = { uMembers: ms, uJoin: base.uJoin, uHole: 0, uElse: baseIx }
+  const t: Ty = {
+    uMembers: ms,
+    uJoin: base.uJoin,
+    uHole: 0,
+    uElse: baseIx,
+    uRejoin: -1,
+  }
   return tyInternRow(unionKeyOf(base.uJoin, 0, baseIx, ms), t)
 }
 
@@ -5377,6 +5411,7 @@ export function tyJoinMarked(t: i32, join: i32): i32 {
         uJoin: join,
         uHole: a.uHole,
         uElse: a.uElse,
+        uRejoin: -1,
       }
       return addTy(u)
     }
