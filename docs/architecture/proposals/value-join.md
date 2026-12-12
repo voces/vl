@@ -2,18 +2,21 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `value-join`
 
-**Status:** planned. Built in part: in a generic template `if`, `match`, `??` and a list
-literal's elements meet their arms
-through one producer (`compiler/check_value_join.vl:valueJoinArmTys`, a list or record literal
-arm's numbers at their width beside another arm's parameter) and one apart rule
-(`compiler/check_type_shape.vl:tyParamsPart`, in every join form); the return set still keeps its
-own member table. At a banked destination `??` and `if` share
+**Status:** planned. Built in part: in a generic template `if`, `match`, `??`, a list literal's
+elements, the return set and a loop's `break` values meet their arms through one producer, with
+the gaps [hole-infer](../hole-infer/README.md) names
+(`compiler/check_value_join.vl:valueJoinArmTys`, a list or record literal arm's numbers at their
+width beside another arm's parameter) and one apart rule
+(`compiler/check_type_shape.vl:tyParamsPart`, in every join form). At a banked destination `??` and `if` share
 `compiler/check_fit_rules.vl:litJoinOf`, and `compiler/check_unconsumed.vl:joinLeavesOf` banks it on
 every `if`, `match`, loop and `??` a value reaches; `match` joins by `matchArmsJoin`, and with no
 destination `??` joins by `compiler/check_operators.vl:coalJoinTys`. A `??` whose left has an
 inference-hole member joins that member at its pin, through [hole-infer](../hole-infer/README.md)'s
 `HD_COAL` derivation, and its other members by `coalJoinTys` (`coalHoleFaceJoin`); those members
-skip the concrete `??` rule's `f32` adoption and literal-union fit.
+skip the concrete `??` rule's `f32` adoption and literal-union fit. The concrete `??` builds a list
+literal default at its left side's value, while the value `if` joins a list literal arm by T2.6 over
+its element type, so the two forms build different lists beside an `f32[]`; the template
+mirrors each.
 
 **Invariant.** `??`, the value `if` and `match` arms share one covariant join, and a literal checked
 against a union picks its arm by one contextual-typing rule.

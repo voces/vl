@@ -1,6 +1,7 @@
 // A function declaration: its parameters and their defaults, the solve for un-annotated
 // parameters, its body and its return.
 
+import { valueJoinRetFold } from "./check_value_join"
 import { monoRecheckDepth } from "./check_list_union"
 import { selfDeclTy } from "./check_callee"
 import {
@@ -113,6 +114,7 @@ import {
   fnSawValueRet,
   fnSawValueRetSet,
   inferDroppedLit,
+  inferDroppedNode,
   inferDroppedTy,
   inferObserved,
   inferObservedLit,
@@ -206,6 +208,7 @@ import {
 } from "./check_if_value"
 import {
   inferRetLogLit,
+  inferRetLogNode,
   inferRetLogSeed,
   inferRetLogTy,
   inferStack,
@@ -220,6 +223,7 @@ import {
   inRetArg,
   inRetArgSet,
   inferRetNextLitSet,
+  inferRetNextNodeSet,
   noteInferRetWitness,
   pushInferRetHoles,
   retInfluencedByAnnot,
@@ -924,6 +928,7 @@ function checkFuncDeclNodeReal(n: FuncDecl, fnIx: i32) {
     ret,
     ucVoided,
   )
+  fnDeclRetSetJoin(inferring, saved.retLogLen, saved.droppedLen)
   fnDeclLeaveBody(
     n,
     fnIx,
@@ -1156,6 +1161,7 @@ function inferRetLogTruncate(len: i32) {
     inferRetLogTy.pop()
     inferRetLogSeed.pop()
     inferRetLogLit.pop()
+    inferRetLogNode.pop()
   }
   return 0
 }
@@ -1761,6 +1767,7 @@ function fnTailInferWitness(tail: i32, stTy: i32) {
     noteInferRetWitness(tail, stTy)
     recInferRetPend(tail, stTy)
     inferRetNextLitSet(armLit(stTy, tail))
+    inferRetNextNodeSet(tail)
     noteInferredRet(ifTailValTyOf(tail, inferRetTyOf(tail, stTy)))
   }
   // The soundness check for an inferred return: `inferObserved` is the join of the
@@ -1917,6 +1924,35 @@ function fnDeclCheckBody(
   return bodyTotalForRet
 }
 
+// The return witnesses logged since `logLen`, then those dropped since `droppedLen`, met as a
+// join's arms while the body's parameters are still open: where one moves, the observed return
+// is their fold (`valueJoinRetFold`) and the dropped log is truncated, its rows joined.
+function fnDeclRetSetJoin(inferring: boolean, logLen: i32, droppedLen: i32) {
+  if !inferring || inferObserved < 0 { return 0 }
+  const vals: i32[] = []
+  const tys: i32[] = []
+  const lits: boolean[] = []
+  let k = logLen
+  while k < inferRetLogTy.length {
+    vals.push(inferRetLogNode[k])
+    tys.push(inferRetLogTy[k])
+    lits.push(inferRetLogLit[k])
+    k = k + 1
+  }
+  let dk = droppedLen
+  while dk < inferDroppedTy.length {
+    vals.push(inferDroppedNode[dk])
+    tys.push(inferDroppedTy[dk])
+    lits.push(inferDroppedLit[dk])
+    dk = dk + 1
+  }
+  const j = valueJoinRetFold(vals, tys, lits)
+  if j < 0 { return 0 }
+  inferObservedSet(j)
+  inferDroppedTruncate(droppedLen)
+  return 0
+}
+
 // Joins the return witnesses an inferring body dropped since `savedDroppedLen` into the
 // observed return (only once an observation exists), then truncates the dropped log to that mark.
 function fnDeclJoinDropped(inferring: boolean, savedDroppedLen: i32) {
@@ -1927,9 +1963,14 @@ function fnDeclJoinDropped(inferring: boolean, savedDroppedLen: i32) {
       dk = dk + 1
     }
   }
-  while inferDroppedTy.length > savedDroppedLen {
+  inferDroppedTruncate(savedDroppedLen)
+}
+
+function inferDroppedTruncate(len: i32) {
+  while inferDroppedTy.length > len {
     inferDroppedTy.pop()
     inferDroppedLit.pop()
+    inferDroppedNode.pop()
   }
 }
 

@@ -1,4 +1,5 @@
 import { mkTvElseRemTy } from "./check_tp_join"
+import { tyLitWidthFace } from "./check_num_adopt"
 import {
   MW_APPENDS,
   methodWriteKind,
@@ -204,6 +205,7 @@ import {
   efSteps,
   getWriteTarget,
   inferDroppedLit,
+  inferDroppedNode,
   inferDroppedTy,
   inferObservedLitSet,
   inferObservedSet,
@@ -313,9 +315,11 @@ import {
   valDiscarded,
 } from "./check_if_value"
 import { armLit } from "./check_nj_join"
+import { valueJoinArmTys } from "./check_value_join"
 import { nePushClear, nePushStmt, neWalkOpen } from "./check_narrow_ends"
 import {
   inferRetLogLit,
+  inferRetLogNode,
   inferRetLogSeed,
   inferRetLogTy,
   onInferStack,
@@ -6819,7 +6823,8 @@ export function deadElseSince(mark: i32): string {
 // in every join. The else of `is T[]` beside a member a pin may bind apart from it or as it reads
 // as the whole union here and as the remainder at each pin (`mkTvElseRemTy`).
 function elseRemainderTy(cur: i32, tIdx: i32): i32 {
-  const sub = subtractTy(cur, tIdx)
+  const s0 = subtractTy(cur, tIdx)
+  const sub = litWidthRemainder(if s0 >= 0 { s0 } else { cur }, tIdx, s0)
   if sub < 0 || !tyHasTyVar(tIdx) { return sub }
   const rest: i32[] = []
   flattenVariantsInto(sub, rest)
@@ -6830,6 +6835,29 @@ function elseRemainderTy(cur: i32, tIdx: i32): i32 {
     }
   }
   return sub
+}
+
+// Remainder `sub` of a test of `tIdx` with each member whose width terms read as their own types
+// is the tested type, read with them at their bases instead: such a term is its own type or its
+// base's pin at every pin, so the test leaves the base (`tyLitWidthFace`). `none` where no member
+// moves.
+function litWidthRemainder(sub: i32, tIdx: i32, none: i32): i32 {
+  if sub < 0 || tIdx < 0 { return none }
+  const ms: i32[] = []
+  flattenVariantsInto(sub, ms)
+  const pms: i32[] = []
+  let moved = false
+  for m in ms {
+    const own = tyLitWidthFace(m, true)
+    const hit = own >= 0 && (own == tIdx || tySame(own, tIdx))
+    const pm = if hit { tyLitWidthFace(m, false) } else { m }
+    if pm != m { moved = true }
+    pms.push(pm)
+  }
+  if !moved { return none }
+  let r = -1
+  for pm in pms { r = if r < 0 { pm } else { joinVariantTys(r, pm) } }
+  return r
 }
 
 // Collect the narrowings that hold when `cond` is false: `x == null` strips the null in the else
@@ -7229,16 +7257,19 @@ export function dropTailIfSeeds(
   if logMark > inferRetLogTy.length { return 0 }
   const keepTy: i32[] = []
   const keepLit: boolean[] = []
+  const keepNode: i32[] = []
   let i = logMark
   while i < inferRetLogTy.length {
     if inferRetLogSeed[i] {
       if rejoin {
         inferDroppedTy.push(inferRetLogTy[i])
         inferDroppedLit.push(inferRetLogLit[i])
+        inferDroppedNode.push(inferRetLogNode[i])
       }
     } else {
       keepTy.push(inferRetLogTy[i])
       keepLit.push(inferRetLogLit[i])
+      keepNode.push(inferRetLogNode[i])
     }
     i = i + 1
   }
@@ -7246,6 +7277,7 @@ export function dropTailIfSeeds(
     inferRetLogTy.pop()
     inferRetLogSeed.pop()
     inferRetLogLit.pop()
+    inferRetLogNode.pop()
   }
   inferObservedSet(obsMark)
   inferObservedLitSet(obsLit)
@@ -7254,6 +7286,7 @@ export function dropTailIfSeeds(
     inferRetLogTy.push(keepTy[k])
     inferRetLogSeed.push(false)
     inferRetLogLit.push(keepLit[k])
+    inferRetLogNode.push(keepNode[k])
     inferRetJoin(keepTy[k], keepLit[k])
     k = k + 1
   }
@@ -7614,6 +7647,22 @@ export function lpJoinArm(k: i32, ty: i32, ix: i32) {
   return 0
 }
 
+// The join `t` of a loop's exit values `arms` (typed `tys`) with each at its `valueJoinArmTys`
+// type, joined as `lpJoinArm` joins them; `t` when none moves.
+function lpArmsJoin(t: i32, arms: i32[], tys: i32[]): i32 {
+  const vt = valueJoinArmTys(arms, tys, -1)
+  let j = -1
+  let jLit = true
+  let moved = false
+  for v, k in vt {
+    if v != tys[k] { moved = true }
+    const lit = armLit(tys[k], arms[k])
+    j = joinArmLit(j, jLit, v, lit)
+    jLit = jLit && lit
+  }
+  return if moved { j } else { t }
+}
+
 // Pops the innermost entry, for the loop `ix`: its value type from the `break` values, the
 // block tail `tailTy` (-1 for none) and `runsOut` (an exit with no value), else void.
 export function lpPopResult(
@@ -7637,6 +7686,7 @@ export function lpPopResult(
   const armTys: i32[] = []
   lpArmsTake(top, arms, armTys)
   lpExitsSet(ix, arms)
+  if t >= 0 { t = lpArmsJoin(t, arms, armTys) }
   if t >= 0 {
     const lj = litJoinOf(ix, t, arms, armTys)
     if lj >= 0 { t = lj }

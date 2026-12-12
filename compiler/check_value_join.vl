@@ -1,17 +1,20 @@
-// `check_value_join.vl` — the template side of one join rule for every join form (value-join):
-// a number literal inside a fresh arm takes its width where another arm's part at the same path
-// holds a type parameter, as a derived term (`HD_LITW` rule `dst`), so the join's members carry
-// each pin's concrete answer and substitution re-joins them. Design:
+// `check_value_join.vl` — the template side of one join rule for every join form (value-join),
+// the return set and a loop's `break` values included: a number literal inside a fresh arm takes
+// its width where another arm's part at the same path holds a type parameter, as a derived term
+// (`HD_LITW`, nullable beside `T | null`), so the join's members carry each pin's concrete answer
+// and substitution re-joins them, each stored as built. Design:
 // docs/architecture/proposals/value-join.md, docs/architecture/hole-infer/README.md.
 
-import { ArrayLit, FieldInit, ObjLit, P, nodeAt } from "./ast"
-import { stampsStand } from "./check_elab_cap"
+import { ArrayLit, FieldInit, ObjLit, P, nodeAt, tailValueLeaves } from "./ast"
+import { stampsHeld, stampsHeldSet, stampsStand } from "./check_elab_cap"
 import {
   numLitDstHole,
   numLitJoinHole,
+  numTyOrUnion,
   numValConvHole,
 } from "./check_num_adopt"
 import { nodeTyIxOf, nodeTySet } from "./check_node_tys"
+import { tyConvListRoot } from "./check_hole_pins"
 import { parenPeelIx } from "./check_places"
 import { lamCheckDepth } from "./check_cursor"
 import { numLitOwnTy } from "./check_num_lits"
@@ -19,18 +22,22 @@ import { i32ListHas } from "./listutil"
 import { gradualParamOfOpenBody } from "./check_tp_join"
 import {
   T,
+  TY_NULL,
   TyArray,
   TyObj,
   TyVar,
   mkArrayTy,
+  mkJoinNullableTy,
   mkNullableTy,
   mkObjTy,
   objFieldType,
   tyAt,
   tyElemOf,
+  tyJoinMark,
 } from "./check_types"
-import { joinTys } from "./check_relate_core"
-import { isNumericPrimTy, nonNullTy, tyHasTyVar } from "./tyquery"
+import { joinTys, retWitnessJoin, retWitnessLit } from "./check_relate_core"
+import { armLit } from "./check_nj_join"
+import { isNullTy, isNumericPrimTy, nonNullTy, tyHasTyVar } from "./tyquery"
 
 // The types of the arms `arms` (value nodes, typed `tys`) a join meets: each list or record
 // literal arm's type with its numbers at their width beside the other arms' parts that hold a
@@ -56,9 +63,77 @@ export function valueJoinArmTys(arms: i32[], tys: i32[], dst: i32): i32[] {
     const agg = at >= 0
       && at < P.nodes.length
       && (nodeAt(at) is ArrayLit || nodeAt(at) is ObjLit)
-    out.push(if agg { freshLitAt(at, t, others, false, false) } else { t })
+    out.push(
+      if agg { freshLitAt(at, t, others, false, false, dst >= 0) } else { t },
+    )
   }
   return out
+}
+
+// The return witnesses `vals` (value nodes, -1 for none), typed `tys` and literals where `lits`,
+// met as a join's arms (`valueJoinArmTys`), a returned `if` or `match` by each value leaf, and
+// folded in order as the returns join; -1 where no arm moves, so the fold already made stands.
+export function valueJoinRetFold(
+  vals: i32[],
+  tys: i32[],
+  lits: boolean[],
+): i32 {
+  const arms: i32[] = []
+  const atys: i32[] = []
+  const alits: boolean[] = []
+  // A value node is one witness, however often the log holds it; its first entry is the current.
+  for v, k in vals {
+    const leaves: i32[] = []
+    if v >= 0 { tailValueLeaves(v, leaves) }
+    if leaves.length < 2 {
+      const a = if leaves.length == 1 { leaves[0] } else { v }
+      if a >= 0 && i32ListHas(arms, a) { continue }
+      arms.push(a)
+      atys.push(tys[k])
+      alits.push(lits[k])
+      continue
+    }
+    for lf in leaves {
+      if i32ListHas(arms, lf) { continue }
+      const lt = nodeTyIxOf(lf)
+      if lt < 0 { return -1 }
+      arms.push(lf)
+      atys.push(lt)
+      alits.push(armLit(lt, lf))
+    }
+  }
+  // The return's delivery at the result types the nodes; the fold decides the members alone.
+  const held = stampsHeld
+  stampsHeldSet(true)
+  const vt = valueJoinArmTys(arms, atys, -1)
+  stampsHeldSet(held)
+  let moved = false
+  for t, k in vt {
+    // A list a join built at its width term is a member the fold decides, moved here or before.
+    const root = tyConvListRoot(t)
+    if t != atys[k] || root >= 0 && root == parenPeelIx(arms[k]) {
+      moved = true
+    }
+  }
+  if !moved { return -1 }
+  // A `null` return joins as a neutral witness: it adds the null once the others have joined.
+  let j = -1
+  let jLit = false
+  let hasNull = false
+  for t, k in vt {
+    if isNullTy(t) {
+      hasNull = true
+      continue
+    }
+    // A moved arm is its own member until the pin, whose re-join builds it as a fresh literal.
+    const lit = alits[k] && t == atys[k]
+    const nj = retWitnessJoin(j, jLit, t, lit)
+    jLit = retWitnessLit(j, jLit, t, lit)
+    j = nj
+  }
+  if !hasNull { return j }
+  if j < 0 { return TY_NULL }
+  return mkJoinNullableTy(nonNullTy(j), tyJoinMark(nonNullTy(j)))
 }
 
 // The type of value node `ix` (typed `t`) delivered at destination `dst`, each number literal in a
@@ -66,49 +141,46 @@ export function valueJoinArmTys(arms: i32[], tys: i32[], dst: i32): i32[] {
 // is delivered at the destination on its own).
 export function valueAtDstTy(ix: i32, t: i32, dst: i32): i32 {
   if t < 0 || dst < 0 || dst >= T.tys.length || !tyHasTyVar(dst) { return t }
-  return freshLitAt(parenPeelIx(ix), t, [dst], false, false)
+  return freshLitAt(parenPeelIx(ix), t, [dst], false, false, true)
 }
 
 // Value node `ix` (typed `t`) beside the other arms' parts `cps` at its path, walked by the apart
 // rule's steps (`tyParamsPart`): a number literal beside one parameter at its width there, a
-// typed list element at `conv`, a list or record literal rebuilt from its parts, else `t`.
+// typed list element at `conv`, a list or record literal rebuilt from its parts, else `t`. At a
+// destination (`atDst`) each part is delivered on its own, a list's elements included.
 function freshLitAt(
   ix: i32,
   t: i32,
   cps: i32[],
   inField: boolean,
   inElem: boolean,
+  atDst: boolean,
 ): i32 {
   if ix < 0 || ix >= P.nodes.length || cps.length == 0 { return t }
   const ps = paramParts(cps)
-  if numLitOwnTy(ix) >= 0 {
-    return freshNumAt(ix, t, ps, cpsNullable(cps), inField)
-  }
+  if numLitOwnTy(ix) >= 0 { return freshNumAt(ix, t, cps, inField) }
   const agg = valueIsLitAgg(ix)
   // A literal aggregate inside an arm, beside a parameter above it, is delivered at it.
   if ps.length == 1 && (inElem || inField) && agg { return ps[0] }
   if ps.length > 0 || !agg || t < 0 || t >= T.tys.length { return t }
   const tt = tyAt(t)
-  if tt is TyArray { return freshListAt(ix, t, tt, cps) }
-  return freshRecordAt(ix, t, cps)
+  if tt is TyArray { return freshListAt(ix, t, tt, cps, atDst) }
+  return freshRecordAt(ix, t, cps, atDst)
 }
 
-// Number literal `ix` (typed `t`) beside the parameters `ps` (one nullable where `nullable`): its
-// width at the one parameter, as a record field its join with it; else `t`. In a lambda's body no
-// key binds the width, so the literal is delivered at the parameter.
-function freshNumAt(
-  ix: i32,
-  t: i32,
-  ps: i32[],
-  nullable: boolean,
-  inField: boolean,
-): i32 {
+// Number literal `ix` (typed `t`) beside the parts `cps`: its width at the one parameter, as a
+// record field its join with it, as a list element with `null` beside `T | null`; else `t`. In a
+// lambda's body no key binds the width, so the literal is delivered at the parameter.
+function freshNumAt(ix: i32, t: i32, cps: i32[], inField: boolean): i32 {
+  const ps = paramParts(cps)
   if ps.length != 1 { return t }
   const p = ps[0]
-  const w = if inField { fieldLitJoin(p, ix, t) } else { numLitDstHole(ix, p) }
+  const w = if inField { fieldLitJoin(p, ix, t) } else { numLitDstHole(ix, p, false) }
   if w >= 0 {
     if stampsStand() { nodeTySet(ix, w) }
-    return if nullable { mkNullableTy(w) } else { w }
+    if !cpsNullable(cps) { return w }
+    // A field's type is its join with `T | null`, which holds the `null`.
+    return if inField { mkNullableTy(w) } else { numLitDstHole(ix, p, true) }
   }
   return if lamCheckDepth > 0 { p } else { t }
 }
@@ -121,9 +193,17 @@ function valueIsLitAgg(ix: i32): boolean {
 
 // List literal `ix` (typed `t`, list `tt`) beside the parts `cps`: rebuilt from its elements at
 // the elements of `cps`, else `t`.
-function freshListAt(ix: i32, t: i32, tt: TyArray, cps: i32[]): i32 {
+function freshListAt(
+  ix: i32,
+  t: i32,
+  tt: TyArray,
+  cps: i32[],
+  atDst: boolean,
+): i32 {
   const n = nodeAt(ix)
   if !(n is ArrayLit) || n.arrElems.length == 0 { return t }
+  // A list an earlier join built at its one width term keeps it.
+  if tyConvListRoot(t) == ix { return t }
   const ecps: i32[] = []
   for cp in cps {
     const c = tyAt(nonNullTy(cp))
@@ -132,11 +212,30 @@ function freshListAt(ix: i32, t: i32, tt: TyArray, cps: i32[]): i32 {
     }
   }
   if ecps.length == 0 { return t }
+  // A list of numbers joins as its element type does (T2.6): one width for every element.
+  const j = tyElemOf(tt)
+  if !atDst && numTyOrUnion(j) {
+    const ps = paramParts(ecps)
+    if ps.length != 1 { return t }
+    const h = numValConvHole(ix, j, ps[0], false)
+    if h < 0 { return t }
+    if stampsStand() {
+      for el in n.arrElems {
+        const lx = parenPeelIx(el)
+        if numLitOwnTy(lx) >= 0 { nodeTySet(lx, h) }
+      }
+    }
+    const r = mkArrayTy(
+      if cpsNullable(ecps) { numValConvHole(ix, j, ps[0], true) } else { h },
+    )
+    if stampsStand() { nodeTySet(ix, r) }
+    return r
+  }
   let ej = -1
   let changed = false
   for el in n.arrElems {
     const own = nodeTyIxOf(el)
-    const et = freshElemAt(parenPeelIx(el), own, ecps)
+    const et = freshElemAt(parenPeelIx(el), own, ecps, atDst)
     if et != own { changed = true }
     ej = if ej < 0 { et } else { joinTys(ej, et) }
   }
@@ -148,7 +247,7 @@ function freshListAt(ix: i32, t: i32, tt: TyArray, cps: i32[]): i32 {
 
 // Record literal `ix` (typed `t`) beside the parts `cps`: rebuilt from its fields at the fields of
 // `cps`, else `t`. Its node keeps `t`: emit has no storage for a derived field term.
-function freshRecordAt(ix: i32, t: i32, cps: i32[]): i32 {
+function freshRecordAt(ix: i32, t: i32, cps: i32[], atDst: boolean): i32 {
   const n = nodeAt(ix)
   const tt = tyAt(t)
   if !(n is ObjLit) || !(tt is TyObj) { return t }
@@ -168,7 +267,7 @@ function freshRecordAt(ix: i32, t: i32, cps: i32[]): i32 {
     }
     const fv = if fcps.length > 0 { objLitFieldValue(n, nm) } else { -1 }
     if fv >= 0 {
-      const nt = freshLitAt(parenPeelIx(fv), ft, fcps, true, false)
+      const nt = freshLitAt(parenPeelIx(fv), ft, fcps, true, false, atDst)
       if nt != ft {
         ft = nt
         changed = true
@@ -181,22 +280,22 @@ function freshRecordAt(ix: i32, t: i32, cps: i32[]): i32 {
 }
 
 // A list literal's element `ix` (typed `t`) beside the parts `cps`: a typed number beside one
-// parameter is built where T2.6 converts it there (`conv`), any other element as `freshLitAt`.
-function freshElemAt(ix: i32, t: i32, cps: i32[]): i32 {
-  const ps = paramParts(cps)
+// parameter where T2.6 converts it there (`conv`, with `null` beside `T | null`); any other
+// element as `freshLitAt`.
+function freshElemAt(ix: i32, t: i32, cps: i32[], atDst: boolean): i32 {
   if (
-    ps.length == 1
-    && ix >= 0
+    ix >= 0
     && numLitOwnTy(ix) < 0
     && t >= 0
     && t < T.tys.length
     && isNumericPrimTy(t)
   ) {
-    const cv = numValConvHole(ix, t, ps[0])
-    if cv >= 0 { return if cpsNullable(cps) { mkNullableTy(cv) } else { cv } }
-    return t
+    const ps = paramParts(cps)
+    if ps.length != 1 { return t }
+    const cv = numValConvHole(ix, t, ps[0], cpsNullable(cps))
+    return if cv >= 0 { cv } else { t }
   }
-  return freshLitAt(ix, t, cps, false, true)
+  return freshLitAt(ix, t, cps, false, true, atDst)
 }
 
 // The distinct type parameters of a body being checked the parts `cps` are, through a nullable:
@@ -231,7 +330,7 @@ function cpsNullable(cps: i32[]): boolean {
 // the field's join keeps apart from `p` (`p | W`).
 function fieldLitJoin(p: i32, ix: i32, t: i32): i32 {
   const h = numLitJoinHole(p, ix, t)
-  return if h >= 0 { h } else { numLitDstHole(ix, p) }
+  return if h >= 0 { h } else { numLitDstHole(ix, p, false) }
 }
 
 // The value node of field `name` in record literal `n`, or -1.
