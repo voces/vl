@@ -31,7 +31,6 @@ import {
   nodeChildren,
 } from "./ast"
 import { handBackArgOf } from "./check_hand_back"
-import { argOpenAny } from "./check_hole_links"
 import { memberArgClosed, memberBindingAt } from "./check_member_binding"
 import { composeFwdNote, composeFwdsReset } from "./compose_fwds"
 import {
@@ -287,14 +286,14 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   }
   w = acRunWork(w)
   acCurQ = 0 - 1
-  // Sets one storage holds are decided as one: their signatures and callers count together.
-  arrowComposedPool()
   // A set sharing a member with a call through a lost binding may be what that call reaches.
   for s in arrowComposedSets() {
     for m in fnTagMembers(s) {
       if i32ListHas(acLostMs, m) { arrowComposedOpenNote(s) }
     }
   }
+  // Sets one storage holds are decided as one: their signatures and callers count together.
+  arrowComposedPool()
   // What a key or substitution asked here reports (`arrowKeyBinding`, `substTyDeepUnbanked`) is
   // no diagnostic of the program.
   while T.diags.length > d0 { T.diags.pop() }
@@ -614,18 +613,12 @@ function acInstFacts(q: i32) {
           if !elabTyClosed(r0) || tyHoldsHole(r0) { rsOpen = true }
         }
         // A call an argument of which never yields a value never runs, so it has no fact.
-        // One handing an argument the default settled is keyed by the elaboration at that
-        // argument's entry (`openArgEntries`), which no member binding here forms: it is open.
-        if holeArg || argOpenAny(x) {
+        if holeArg {
           arrowComposedOpenNote(st)
         } else if inLam && !closed || !runs {
         } else if rs.length > 0 && !rsOpen {
           arrowComposedFactNote(q, idCanon(x), st, rs)
           const kr = if f is FuncDecl { acCallerRooted(parenPeelIx(hn.callFn)) } else { 0 }
-          // A callee typed at another set under the binding holds this set's values in that
-          // set's place: the two share storage, so they are decided as one.
-          const sct = fnTagSetOfTy(nonNullTy(ct))
-          if sct >= 0 && sct != st { arrowComposedCoNote(st, sct) }
           if kr == 1 { arrowComposedPerCallerNote(st) }
           if f is FuncDecl {
             arrowComposedTakesNote(
@@ -1054,6 +1047,21 @@ function acHeldSeed(q: i32, d: i32, ps: i32[], names: string[], tys: i32[]) {
     }
   }
   for r2, _v in acLost { acHeld.delete(r2) }
+  // A value of one set moved into a place of another set, the set the place's type names under the
+  // binding or else the set it holds, shares that place's storage: the two are one co-decision
+  // class.
+  let ci = 0
+  while ci < ed.length {
+    const r = pcFind(acPc, ed[ci])
+    if !(acLost[r] ?? false) {
+      const b = acPlaceBind(ed[ci])
+      const bt = if b >= 0 { fnTagSetOfTy(nonNullTy(acSubst(nodeTyIxOf(b), names, tys))) } else { 0 - 1 }
+      const ds = if bt >= 0 { bt } else { acMembersSet(acNoClo(acHeld[r] ?? [])) }
+      const vs = acMembersSet(acNoClo(acValueMembers(ev[ci])))
+      if ds >= 0 && vs >= 0 && ds != vs { arrowComposedCoNote(vs, ds) }
+    }
+    ci = ci + 1
+  }
   // A parameter that is one value of a place holding two or more values is its seed.
   let i = 0
   while i < ed.length {
@@ -1164,41 +1172,11 @@ function acArgFwds(d: i32, body: i32, ps: i32[], ed: i32[], ev: i32[]) {
     while j < n.callArgs.length && j < cn.fnParams.length {
       const rs: i32[] = []
       acFlowParams(n.callArgs[j], owner, ins, rs, [])
-      // The argument holds each forwarded parameter's set inside a set holding its members: the
-      // two share storage.
-      const ax = parenPeelIx(n.callArgs[j])
-      const ahs: i32[] = []
-      arrowSetsHeld(
-        acHeldTyOf(ax, acSubst(nodeTyIxOf(ax), acCurNames, acCurTys)),
-        ahs,
-        [],
-      )
-      for rd in rs {
-        composeFwdNote(rd, cd, j)
-        const rset = fnTagSetOfTy(
-          acHeldTyOf(
-            rd,
-            acSubst(nodeTyIxOf(rd), acCurNames, acCurTys),
-          ),
-        )
-        for w in ahs {
-          if rset >= 0 && w != rset && acMembersWithin(rset, w) {
-            arrowComposedCoNote(rset, w)
-          }
-        }
-      }
+      for rd in rs { composeFwdNote(rd, cd, j) }
       j = j + 1
     }
   }
   return 0
-}
-
-// Whether every member of set `a` is a member of set `b`.
-function acMembersWithin(a: i32, b: i32): boolean {
-  for m in fnTagMembers(a) {
-    if !i32ListHas(fnTagMembers(b), m) { return false }
-  }
-  return true
 }
 
 // Adds to `out` each read of a parameter in `owner` whose value flows into value `v0`, by the
@@ -1714,6 +1692,12 @@ function acIdentMembers(v: i32): i32[] {
 
 // The members the place `x` reads holds so far; [-1] where it names no place.
 function acPlaceMembers(x: i32): i32[] { return acSoFar(acPlaceOf(x)) }
+
+// The set whose members are `ms`, or -1 where one is not followed.
+function acMembersSet(ms: i32[]): i32 {
+  if ms.length == 0 || i32ListHas(ms, 0 - 1) { return 0 - 1 }
+  return fnTagSetOfMembers(arrowSortedIds(ms))
+}
 
 // The place value `x` is read from in the join in hand, made on first use: a binding's, a slot of
 // its container's class for a field, element or map value at any depth, a `for` variable's
