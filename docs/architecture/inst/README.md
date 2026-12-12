@@ -288,9 +288,7 @@ define an instance.
   allocation entry (`compiler/check_hole_links.vl:rowUnwrittenAt`, read by
   `compiler/inst_ty.vl:instListOpenAt`): open where that copy is unwritten, fixed where a write
   or a context closed it; a key that binds no copy of it, or a frame with no key, reads the
-  template's mark (`compiler/wasmEmit.vl:arrLitMarkOf`), as does a copy every call of a frame that is
-  no maker shares (`compiler/check_relate_core.vl:instCopySharedOut`, the gap below). The copy is
-  found by the key's entry name
+  template's mark (`compiler/wasmEmit.vl:arrLitMarkOf`). The copy is found by the key's entry name
   (`instAllocEntryName`), since at emit the literal's own row is no allocation row the slot readers
   (`allocCopyOfRow`, `instAllocPerBinding`) answer.
 - **An instance with no valid typing.** A stored default whose body does not check at its key
@@ -855,9 +853,9 @@ instance's (legacy below); its open work list is
 - Two values a frame names apart (two bindings declared with an empty container, or two copies of
   calls it makes) that meet at a join or two returns take one answer per key only where a write
   ties them, so such a frame is no maker (`instFrameNamesOneAlloc`) and its calls read the
-  template's one row; the same join in a hole function is refused at emit; and an empty literal
-  whose copy such a frame hands out keeps the template's mark (`instCopySharedOut`), so a call that
-  writes the row answers as unwritten where another call does not write it. Removed when a join's destination at an instance is a term the
+  template's one row; the same join in a hole function is refused at emit; and an empty literal of
+  that one row is marked by its unwritten fact, so a call that nothing writes answers as written
+  where another call writes the row. Removed when a join's destination at an instance is a term the
   join's sources adopt.
 - `instAllocSolvedNote` reads whether the frame holding a call has an instance per binding
   (`ikGeneric`) while that frame's own maker fact is still unwritten, on the pass that decides
