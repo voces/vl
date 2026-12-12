@@ -6,8 +6,7 @@
 
 **Invariant.** Representation is decided from the rep alone: a rep names the heap its value is
 held at, so one function over an exhaustive `RepNode` match gives every value's wasm valtype, and
-the verifier checks every move and every declared slot against it. A function leaf's storage is
-its set's, fixed before any rep reads it.
+the verifier checks every move and every declared slot against it.
 
 ## How it works
 

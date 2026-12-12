@@ -166,7 +166,7 @@ import {
   fnTagTyIsTagged,
 } from "./check_elab_cap"
 import { recNarrowArmOf } from "./check_bind_adopt"
-import { fnTagRepReadNote, tyClosedGivenTags } from "./check_fn_tag_facts"
+import { tyClosedGivenTags } from "./check_fn_tag_facts"
 import {
   PrimName,
   T,
@@ -1833,7 +1833,6 @@ function repIdGo(ty: i32, mode: RepKeyMode): i32 {
       // A tagged set's function is stored as its member's `i32` id: so a map value holds it,
       // and so a row keys it at every depth.
       const stored = repKeyStoresTaggedFn(mode)
-      if stored { fnTagRepReadNote(ty) }
       if stored && fnTagTyIsTagged(ty) && fnTagSetOfTy(ty) >= 0 {
         return hcPrimId("i32")
       }
@@ -5501,7 +5500,6 @@ function rtGo(ty0: i32): i32 {
       return rtOfPrim(t.primName, ty)
     }
     TyFunc => {
-      fnTagRepReadNote(ty)
       if fnTagTyIsTagged(ty) { return rtOfPrim("i32", ty) }
       return rtOfFunc(ty, t.fnParamTypes, t.fnRet)
     }
@@ -6285,6 +6283,59 @@ function descKindTy(k: VKind): i32 {
 export function repNodeOfTy(ty: i32): i32 {
   if ty < 0 || ty >= T.tys.length { return -1 }
   return repTreeOfTy(ty)
+}
+
+// How many times `repForgetSet` has run: a per-type memo over rep answers kept outside this module
+// is stale once it moves.
+export let repForgetGen = 0
+
+// Forgets the rep layer's answers for each type carrying set `s`'s function type, whose storage
+// marking `s` tagged moves. No emit epoch names the mark: a bump rebuilds the rep tree, whose ids
+// built IR holds, while a node already built stays valid for the types still mapped to it.
+export function repForgetSet(s: i32) {
+  if s < 0 { return 0 }
+  repForgetGen = repForgetGen + 1
+  let hit = false
+  for t in tysCarryingSet(s) {
+    if rfForgetAt(t) { hit = true }
+  }
+  // The answers keyed by slot or layout rather than by type, dropped whole where a type moved.
+  if hit {
+    nulAtomTyMemoReset()
+    repSlotRepEpoch = -1
+    canonRepDirty()
+  }
+  return 0
+}
+
+// Forgets every per-type rep answer at type `t`; whether it held any.
+function rfForgetAt(t: i32): boolean {
+  let had = false
+  if t < rtByTy.length && rtByTy[t] >= 0 {
+    rtByTy[t] = -1
+    had = true
+  }
+  if t < rtNulByInner.length && rtNulByInner[t] >= 0 {
+    rtNulByInner[t] = -1
+    had = true
+  }
+  for m in [hcCanonMemo, hcRowMemo, hcStoreMemo, hcElemMemo, hcMvMemo] {
+    if t < m.length && m[t] != -1 {
+      m[t] = -1
+      had = true
+    }
+  }
+  for m in [repKeyMemo, repElemMemo] {
+    if t < m.length && m[t] != "" {
+      m[t] = ""
+      had = true
+    }
+  }
+  if rofMemo.has(t) {
+    rofMemo.delete(t)
+    had = true
+  }
+  return had
 }
 
 // The types carrying each set, indexed over the arena up to `rfIdxUpTo` and extended on each ask,
