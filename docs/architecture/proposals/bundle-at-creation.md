@@ -43,7 +43,7 @@ flip filter, and a field place in a generic instance is held (`held-keyed`).
   conversion entry (`fnrepConvSet`, T8.3). For a generic or hole member it is the member's instance
   at `sᵢ`, demanded by the producer per class key. That demand is the one producer of the
   per-signature instances the record's deciders demand today (`compiler/emit_elab.vl:elabFnValueAt`,
-  `compiler/emit_mono.vl:monoBundleNamedPin`, `monoBundlePinArg`, `elabMakerLamRecord`). It is the
+  `compiler/emit_mono.vl:monoBundleNamedPin`, `monoBundlePinArg`). It is the
   `member-at-signature` gap "a member that is a generic or hole function".
 - **Served:** a class is served when the producer gives its creations entries. The producer
   writes a per-class served column (`compiler/fnrep_state.vl`) beside `fnrepBundleSet`. The builder
@@ -75,7 +75,7 @@ flip filter, and a field place in a generic instance is held (`held-keyed`).
 3. **The closure for served classes.** The served column is read only by passes after the
    decision, or it is produced before mono by the same keys as step 2. Mono pins a bundle
    parameter's type before the decision runs. For a served class, every reader of `elabBundleSigs`,
-   `elabHolderRecs`, `elabMakerLams` and `elabLamProducers` in the builder, the IR and legacy is
+   `elabHolderRecs` and `elabLamProducers` in the builder, the IR and legacy is
    replaced by the plain value. This covers the record's builders, its picks (`RBundlePick`,
    `RHandPick`, `RHolderPick`, `RResultPick`) and its call paths (`bundleCallRhs`, `holderCallRhs`,
    `resultMemberCallRhs`, and legacy's `bundlePickOf` and `holderPickOf` families). Acceptance:
@@ -83,7 +83,7 @@ flip filter, and a field place in a generic instance is held (`held-keyed`).
 4. **The deletion**, once no class reaching a record is unserved:
    - **Deleted** (pure readings of the record):
      - `compiler/emit_elab.vl`: `elabCallBundleSigsFrom`, `elabReturnedBundleSigs`,
-       `elabHolderRecordNote`, `elabHolderRecordWith`, `elabMakerLamRecord` and `elabFnValueAt`;
+       `elabHolderRecordNote`, `elabHolderRecordWith` and `elabFnValueAt`;
      - `compiler/emit_mono.vl:monoMakeInstanceParams`'s `bundleParamNote` branch;
      - `compiler/emit_bundle.vl`: `bundleParamNote`, `bundleSigsOfParam`, `bundleParamOfRead`,
        `bundleFieldOfCall` and `bundleCallSig`;

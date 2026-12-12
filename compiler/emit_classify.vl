@@ -1,3 +1,4 @@
+import { luOvElemRow } from "./lu_arm_row"
 import { tagCallArms } from "./tag_set_at"
 import { decidedListSlot } from "./fnrep_list_slot"
 import {
@@ -4315,7 +4316,7 @@ function capturedFrameOf(fnIx: i32, name: string): i32 {
 // `fe`, or -1 (D1142) — the third storage class of a capture, and the one with no declaration
 // node, so `captureValKind` would fall to its i32 default whatever the iterated element is.
 // Asked only where `parentBindingOf` declines, which is the right precedence by construction.
-function captureLoopVarIterOf(fe: i32, name: string): i32 {
+export function captureLoopVarIterOf(fe: i32, name: string): i32 {
   const lp = captureLoopNodeOf(fe, name)
   if lp < 0 { return -1 }
   const ln = nodeAt(lp)
@@ -4356,7 +4357,7 @@ function frameBlindIter(it: i32, fnIx: i32): i32 {
 // The `for-in` variable an un-annotated captured binding `name` of lifted frame `fe` is a bare
 // copy of, or "". The copy's own cell is typed with the frame's locals in force, which the env
 // field is not, so the field takes the loop variable's type as a direct capture of it does.
-function captureLoopCopySrc(fe: i32, name: string): string {
+export function captureLoopCopySrc(fe: i32, name: string): string {
   return captureLoopCopySrcAt(fe, name, 0)
 }
 
@@ -10305,6 +10306,9 @@ function variantFieldStructRow(vi: i32, prop: string): i32 {
 // The row an element read is stored at: a ref list's element row, or a struct-valued map
 // read's mv slot; -2 for a map of arm values.
 function structIndexOfIndexStore(e: Index, exprIx: i32, fnIx: i32): i32 {
+  // A read off a union-of-lists arm reads that arm's element row (D16930).
+  const ovr = luOvElemRow(unwrapParen(e.idxArr))
+  if ovr >= 0 { return ovr }
   if exprRefArray(e.idxArr, fnIx) {
     const els = refListSlotOfExpr(e.idxArr, fnIx)
     if els >= 0 {
@@ -10828,15 +10832,10 @@ export function luArmIndexReads(ix: i32, fnIx: i32): boolean {
 export function armSiteReads(ix: i32, fnIx: i32): boolean {
   const recv = armSiteRecv(ix)
   if recv < 0 { return false }
-  // The receiver is a name, a call whose result is such a box (D17102, D17443), or (for `.length`)
-  // an element read that is itself one; a receiver that is no name is read once into the stash.
-  const named = nodeAt(recv) is Ident && exprUnion(recv, fnIx)
-  const called = nodeAt(recv) is Call && exprUnion(recv, fnIx)
-  if (
-    !named
-    && !called
-    && !(nodeAt(ix) is Member && luArmIndexBoxes(recv, fnIx))
-  ) {
+  // The receiver is any value such a box holds (D17102, D17443, D19298), or (for `.length`) an
+  // element read that is itself one; a receiver that is no name is read once into the stash.
+  const boxRecv = !(nodeAt(recv) is Index) && exprUnion(recv, fnIx)
+  if (!boxRecv && !(nodeAt(ix) is Member && luArmIndexBoxes(recv, fnIx))) {
     return false
   }
   return ctnArmsAt(nodeTyAt(recv, fnIx)).length > 0

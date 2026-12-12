@@ -697,10 +697,9 @@ Partial: one reader exists. On the integration branch `claude/integ-subst` (#124
 read (`elabNodeTyAt`) answers from substitution, except where the template's type is not every
 instance's (legacy below); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
-- A function's return set re-joins its members by its own member table
-  (`compiler/check_list_union.vl:tpRetJoinTys`), not as existing values, so a row slot's wide
-  record beside a record literal folds to the literal's record and refuses at emit. Removed when
-  the return set joins through the one join rule and the table is deleted (L2 S5).
+- A returned row slot's wide record beside a record literal, in a return set or a returned
+  `if`, is delivered arm by arm at the inferred result, which names the declared record, so the
+  slot's record converts by dropping a field and refuses at emit; through a binding it runs.
 - Some delivery sites record no destination or box at the template where its type is open, so
   an instance has no term for them: a store into a receiver whose template type is a join of
   holes, a record field at an open object (`storeWritesResolve`), a fused map-read `??` default

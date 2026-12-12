@@ -148,6 +148,7 @@ import {
 } from "./check_if_value"
 import {
   inferRetLogLit,
+  inferRetLogNode,
   inferRetLogSeed,
   inferRetLogTy,
 } from "./check_infer_rows"
@@ -170,6 +171,8 @@ import {
   ifChainOnFnTail,
   inferRetNextLit,
   inferRetNextLitSet,
+  inferRetNextNode,
+  inferRetNextNodeSet,
   joinMayAdoptFloat,
   matchBodyDeclares,
   mkGuardedRetTy,
@@ -223,7 +226,6 @@ import {
   joinArmLit,
   joinFloatLitTails,
   noteIfHoleJoin,
-  sameVariantTy,
   substTyDeep,
   tErr,
   tErrCoded,
@@ -270,9 +272,7 @@ import {
   mimpSpecsFor,
 } from "./missing_import"
 import {
-  flattenVariantsInto,
   isLitBearing,
-  isNullTy,
   isVoidTy,
   nonNullTy,
   tyHasTyVar,
@@ -644,25 +644,6 @@ export function undeclaredNearNote(name: string, ix: i32): string {
   const specs = mimpSpecsFor(ex, from, -1)
   if specs.length == 0 { return "" }
   return "; did you mean '" + ex + "'?" + mimpExportedByNote(ex, specs, from)
-}
-
-// Whether every non-null member of the join `inner` is a member of one of the values `tys`: a
-// value whose node type does not show what it yields leaves the join without a return set.
-export function retValuesCover(inner: i32, tys: i32[]): boolean {
-  const want: i32[] = []
-  flattenVariantsInto(inner, want)
-  const have: i32[] = []
-  for t in tys { flattenVariantsInto(t, have) }
-  for w in want {
-    if !isNullTy(w) {
-      let found = false
-      for h in have {
-        if h == w || sameVariantTy(h, w) { found = true }
-      }
-      if !found { return false }
-    }
-  }
-  return true
 }
 
 // Subsumption: does the bound on `srcTp` grant everything the callee's bound `dstAnn`
@@ -1088,17 +1069,21 @@ export function noteInferredRet(t: i32) {
   const g = mkGuardedRetTy(t)
   const lit = inferRetNextLit
   inferRetNextLitSet(false)
+  const node = inferRetNextNode
+  inferRetNextNodeSet(-1)
   inferRetLogTy.push(g)
+  inferRetLogNode.push(node)
   inferRetLogSeed.push(inferRetSeeding)
   inferRetLogLit.push(lit)
   inferRetJoin(g, lit)
   return 0
 }
 
-// A tail `if` arm's value, noted as a seed so `dropTailIfSeeds` can take it back.
-export function noteInferredSeed(t: i32, lit: boolean) {
+// A tail `if` arm's value (node `node`), noted as a seed so `dropTailIfSeeds` can take it back.
+export function noteInferredSeed(t: i32, lit: boolean, node: i32) {
   inferRetSeedingSet(true)
   inferRetNextLitSet(lit)
+  inferRetNextNodeSet(node)
   noteInferredRet(t)
   inferRetSeedingSet(false)
   return 0
@@ -1392,7 +1377,7 @@ function ifTailLeaveElse(
       if refuseOpenElemRet(elseIx, el.ty, n.ifElse) {
         noteInferredRet(TY_ERR)
       } else {
-        noteInferredSeed(seedElse, armLit(seedElse, n.ifElse))
+        noteInferredSeed(seedElse, armLit(seedElse, n.ifElse), n.ifElse)
       }
     }
   }
@@ -1612,7 +1597,7 @@ function checkIfTail(
     // stands for them in the inferred return as one seed (`HD_LITJ`).
     if ifTail && isLitJoinHole(ej, ix) {
       dropTailIfSeeds(f.seedLogMark, f.seedObsMark, f.seedObsLit, false)
-      noteInferredSeed(ej, false)
+      noteInferredSeed(ej, false, -1)
     }
     return ej
   }

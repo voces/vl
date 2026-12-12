@@ -3,6 +3,7 @@
 // (`arrowKeyBinding`), and per instance each call through a function value with each member's
 // result there. The facts go to `check_arrow_facts.vl`'s composed table, which the check's tag
 // decision reads; `arrowComposeVerify` holds the elaboration's instance calls to them.
+import { arrowMemberResultAt } from "./arrow_sites"
 import {
   ArrayLit,
   BinExpr,
@@ -63,6 +64,7 @@ import {
   arrowComposedFnOf,
   arrowComposedInstNote,
   arrowComposedKeyOf,
+  arrowComposedKeyedAtNote,
   arrowComposedMultiNote,
   arrowComposedOpenNote,
   arrowComposedPerCallerNote,
@@ -431,13 +433,8 @@ function acEnqueue(
       if pn is Param
         && pn.parType < 0
         && rn[j] == arrowHolePrefix(f, d) + i32ToStr(i) {
-        const at = acHeldTyOf(
-          parenPeelIx(cn.callArgs[i]),
-          acSubst(nodeTyIxOf(parenPeelIx(cn.callArgs[i])), names, tys),
-        )
-        const hs: i32[] = []
-        arrowSetsHeld(at, hs, [])
-        if fnTagSetOfTy(at) >= 0 || hs.length > 0 { t = at }
+        const at = acArgSetTy(parenPeelIx(cn.callArgs[i]), names, tys)
+        if at >= 0 { t = at }
       }
       i = i + 1
     }
@@ -581,28 +578,24 @@ function acInstFacts(q: i32) {
             ax,
             acSubst(nodeTyIxOf(ax), acCurNames, acCurTys),
           )
-          const hs1: i32[] = []
-          arrowSetsHeld(at, hs1, [])
-          if fnTagSetOfTy(at) >= 0 { hs1.push(fnTagSetOfTy(at)) }
-          for o in hs1 { arrowComposedOpenNote(o) }
+          for o in acSetsHeldIn(at) { arrowComposedOpenNote(o) }
         }
       }
       if st >= 0 {
         const args: i32[] = []
+        // Each argument is keyed at the set it holds, as a named callee's is (`acArgSetTy`).
         for a in hn.callArgs {
-          args.push(acSubst(nodeTyIxOf(parenPeelIx(a)), acCurNames, acCurTys))
+          const ax = parenPeelIx(a)
+          const at = acArgSetTy(ax, acCurNames, acCurTys)
+          args.push(
+            if at >= 0 { at } else { acSubst(nodeTyIxOf(ax), acCurNames, acCurTys) },
+          )
         }
         let closed = true
         let runs = true
-        let holeArg = false
         for a in args {
           if !memberArgClosed(a) { closed = false }
           if a == TY_NEVER { runs = false }
-          // A hole function handed as the argument is instanced per member at what each calls it
-          // with, which no one fact of the call names: the set is open.
-          if a >= 0 && a < T.tys.length && tyAt(a) is TyFunc && tyHoldsHole(a) {
-            holeArg = true
-          }
         }
         const rs = if !closed { [] } else if arrowNamedMembers(st) { acRsAt(st, args) } else { acLamRsAt(st, args) }
         // A member result the call's arguments leave open (a hole function handed on) is decided
@@ -611,21 +604,28 @@ function acInstFacts(q: i32) {
         for r0 in rs {
           if !elabTyClosed(r0) || tyHoldsHole(r0) { rsOpen = true }
         }
+        // Every call through a parameter notes the set it reaches through it, fact or not: a set handed
+        // into the parameter is taken there only where each such set's members take it.
+        if f is FuncDecl {
+          arrowComposedTakesNote(
+            d,
+            i32ListIndexOf(f.fnParams, identDeclOf(parenPeelIx(hn.callFn))),
+            st,
+          )
+        }
         // A call an argument of which never yields a value never runs, so it has no fact.
-        if holeArg {
-          arrowComposedOpenNote(st)
-        } else if inLam && !closed || !runs {
+        if inLam && !closed || !runs {
         } else if rs.length > 0 && !rsOpen {
           arrowComposedFactNote(q, idCanon(x), st, rs)
+          // Each member's instance here is keyed at every set an argument holds, so `st` is decided
+          // no earlier than those sets: a key names a set, its storage is decided with it.
+          for a1 in args {
+            for as1 in acSetsHeldIn(a1) {
+              if as1 != st { arrowComposedKeyedAtNote(st, as1) }
+            }
+          }
           const kr = if f is FuncDecl { acCallerRooted(parenPeelIx(hn.callFn)) } else { 0 }
           if kr == 1 { arrowComposedPerCallerNote(st) }
-          if f is FuncDecl {
-            arrowComposedTakesNote(
-              d,
-              i32ListIndexOf(f.fnParams, identDeclOf(parenPeelIx(hn.callFn))),
-              st,
-            )
-          }
           // A call through a closure at its own closed type is that closure's one signature.
           const pk = i32ToStr(st)
           const sg = acSigStr(args, rs[0])
@@ -696,7 +696,14 @@ function acRsAt(s: i32, args: i32[]): i32[] {
   const ft = mkFuncTy(args, TY_VOID)
   const rs: i32[] = []
   for m in fnTagMembers(s) {
-    const r = acRetSet(m, memberRetQuiet(m, ft, [], [], false), ft)
+    // The result the instance the member is keyed at gives, its calls through a function-valued
+    // argument keyed first (`arrowMemberResultAt`); else the member's re-checked result.
+    const r1 = arrowMemberResultAt(m, args)
+    const r = acRetSet(
+      m,
+      if r1 >= 0 { r1 } else { memberRetQuiet(m, ft, [], [], false) },
+      ft,
+    )
     if r < 0 || !memberArgClosed(r) { return [] }
     rs.push(r)
   }
@@ -1058,10 +1065,9 @@ function acHeldSeed(q: i32, d: i32, ps: i32[], names: string[], tys: i32[]) {
     if !(acLost[r] ?? false) {
       const b = acPlaceBind(ed[ci])
       const bt = if b >= 0 { fnTagSetOfTy(nonNullTy(acSubst(nodeTyIxOf(b), names, tys))) } else { 0 - 1 }
-      acCoMove(
-        if bt >= 0 { bt } else { acMembersSet(acNoClo(acHeld[r] ?? [])) },
-        ev[ci],
-      )
+      // A value moved in joins both the set the place's type names and the set it holds.
+      acCoMove(bt, ev[ci])
+      acCoMove(acMembersSet(acNoClo(acHeld[r] ?? [])), ev[ci])
     }
     ci = ci + 1
   }
@@ -1927,6 +1933,9 @@ let acCurTys: i32[] = []
 // The members call `c` returns under the instance in hand: each callee's result at the call's
 // argument types, where each is a function set; [-1] where one is not.
 function acCallMembers(cx: i32, c: Call): i32[] {
+  // A call handing back its argument returns what that argument holds (`acCallPlace`).
+  const hb = handBackArgOf(cx)
+  if hb >= 0 { return acValueMembers(parenPeelIx(hb)) }
   const cf = parenPeelIx(c.callFn)
   // A container's built-in yields what its declared signature reads (`acCallPlace`).
   const cm = acAt(cf)
@@ -2033,8 +2042,8 @@ function acCalleeLost(x: i32): boolean {
   return p >= 0 && acLostUp(pcFind(acPc, p))
 }
 
-// The type value `x` has under the instance in hand: the set its place, or its list's elements,
-// holds where the join is followed, else `t`.
+// The type value `x` has under the instance in hand: the set it holds (`acValueMembers`), or its
+// list's elements hold, where the join is followed, else `t`.
 function acHeldTyOf(x: i32, t: i32): i32 {
   const n = acAt(x)
   let ms: i32[] = []
@@ -2049,16 +2058,14 @@ function acHeldTyOf(x: i32, t: i32): i32 {
     }
     elem = true
   } else {
-    const p = acPlaceOf(x)
+    ms = acValueMembers(x)
+    if i32ListHas(ms, 0 - 1) { return t }
+    // A binding holding a list holds its elements' members.
+    const p = if ms.length == 0 && n is Ident { acPlaceOf(x) } else { 0 - 1 }
     if p >= 0 {
-      const r = pcFind(acPc, p)
-      ms = acHeld[r] ?? []
-      // A binding holding a list holds its elements' members.
-      if ms.length == 0 && n is Ident {
-        const e = pcKid(acPc, r, "e")
-        ms = if e >= 0 { acHeld[pcFind(acPc, e)] ?? [] } else { [] }
-        elem = true
-      }
+      const e = pcKid(acPc, pcFind(acPc, p), "e")
+      ms = if e >= 0 { acHeld[pcFind(acPc, e)] ?? [] } else { [] }
+      elem = true
     }
   }
   if ms.length == 0 || i32ListHas(ms, AC_CLO) { return t }
@@ -2067,6 +2074,22 @@ function acHeldTyOf(x: i32, t: i32): i32 {
   const sty = elabFnSetTyMint(base, arrowSortedIds(ms))
   if fnTagSetOfTy(sty) < 0 { return t }
   return if elem { mkArrayTy(sty) } else { sty }
+}
+
+// The set-carrying type argument `a` has where it holds a function set, at any depth, under
+// binding `names`/`tys`; -1 where it holds none.
+function acArgSetTy(a: i32, names: string[], tys: i32[]): i32 {
+  const at = acHeldTyOf(a, acSubst(nodeTyIxOf(a), names, tys))
+  return if acSetsHeldIn(at).length > 0 { at } else { 0 - 1 }
+}
+
+// The function sets type `t` holds: its own set, and each a slot of it holds at any depth.
+function acSetsHeldIn(t: i32): i32[] {
+  const hs: i32[] = []
+  arrowSetsHeld(t, hs, [])
+  const s = fnTagSetOfTy(t)
+  if s >= 0 && !i32ListHas(hs, s) { hs.push(s) }
+  return hs
 }
 
 // Whether `t` is a closed function type carrying no set: a closure's.

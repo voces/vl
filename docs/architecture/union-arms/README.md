@@ -113,6 +113,8 @@ member, and the union then never holds a value.
 - **Readers** (consume it): `compiler/emit_rep.vl:boxTagOfTy` (the tag a value boxes under),
   `compiler/ir_union.vl:unionArmOf` (one member's tag and payload rep, for a compare's `$eq`),
   `compiler/wasmEmit.vl:armSelfBoxed` (whether an arm is its own box),
+  `compiler/wasmEmit.vl:armElemRowOf` (the arm a per-arm read's element enters, through
+  `compiler/ir_union.vl:injectRecArm` for a record),
   `compiler/ir.vl:RTest` (the IR's tag compare).
 - **Member choice** (which member a value lands in, spec T3.1): the checker's, recorded on the
   value and read by the emitter's boxing. For a list literal it is
@@ -223,6 +225,9 @@ the rep, and several conversions between disciplines are missing.
   family's storage (`compiler/ir_build.vl:atomToStr`, and the string-operand coercion), so a
   narrowed read of a field its family stores at the string is refused; removed by reading the
   field's storage from its row.
+- A per-arm read over a union of lists re-reads its receiver after its index
+  (`compiler/emit_classify.vl:armSiteReads`), so an index that writes its own receiver has no order
+  the lowering keeps; removed when such a read reads its receiver once, ahead of the index.
 
 ## Detail
 

@@ -1,7 +1,18 @@
 // Numeric operator typing over a numeric union, and literal adoption: the tails of a value
 // join, an `f32` peer, and a literal tree taking its destination's width.
 // Does not import the checker.
-import { HDW_ALL, hdRootThrough } from "./check_hole_pins"
+import {
+  HDW_ALL,
+  HD_LITW,
+  hdBase,
+  hdField,
+  hdInner,
+  hdKind,
+  hdRootThrough,
+  hdRowOf,
+  litWidthOwnTy,
+  tyConvListRoot,
+} from "./check_hole_pins"
 import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import {
   ArrayLit,
@@ -55,6 +66,7 @@ import { cexDecText, cexOk } from "./const_exact"
 import { numLexFitsI32, numLexIsFloat } from "./emit_bignum"
 import { mixesNumeric, numWidens, widerNumeric } from "./check_ty_relate"
 import {
+  flattenVariantsInto,
   isNumericPrimTy,
   nonNullTy,
   primNameOf,
@@ -75,6 +87,9 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  mkArrayTy,
+  mkNullableTy,
+  mkUnionRow,
   objFieldType,
   tyAt,
   tyElemOf,
@@ -770,14 +785,85 @@ export function numLitAdoptPeer(ix: i32, peer: i32, holeInScope: boolean) {
   return 0
 }
 
-// The width literal operand `root` takes at pin `pin` under `rule` (`op` beside a peer, `dst` at
-// a destination, `tree` a literal tree beside a peer): the rule the concrete adoption applies
-// there; -1 where it keeps its own.
-export function numLitWidthAtPin(rule: string, root: i32, pin: i32): i32 {
-  if rule == "tree" { return litTreePeerWidth(root, pin) }
-  if rule == "conv" {
-    return if numWidens(nodeTyOf(root), pin) { pin } else { -1 }
+// The width literal operand `root` (of pre-type `own`) takes at pin `pin` under `rule` (`op`
+// beside a peer, `dst` at a destination, `tree` a literal tree beside a peer, `conv` a number or a
+// list of numbers joined at the pin by T2.6): the rule the concrete adoption applies there,
+// `| null` where `nullable` (a part beside `T | null`); -1 where it keeps its own.
+export function numLitWidthAtPin(
+  rule: string,
+  root: i32,
+  own: i32,
+  pin: i32,
+  nullable: boolean,
+): i32 {
+  const w = numLitWidthRuleAt(rule, root, own, pin)
+  return if w >= 0 && nullable { mkNullableTy(w) } else { w }
+}
+
+// Whether every member of number type `own` is `pin` or T2.6 widens it to `pin`.
+function numMembersReach(own: i32, pin: i32): boolean {
+  const ms: i32[] = []
+  flattenVariantsInto(own, ms)
+  for m in ms {
+    if m != pin && !numWidens(m, pin) { return false }
   }
+  return ms.length > 0
+}
+
+// Whether `t` is a number type or a union of number types.
+export function numTyOrUnion(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  const ms: i32[] = []
+  flattenVariantsInto(t, ms)
+  for m in ms {
+    if !isNumericPrimTy(m) { return false }
+  }
+  return ms.length > 0
+}
+
+// Whether `numLitWidthRuleAt` under `rule` answers only `pin` or -1 (the term's own type) at a
+// pin that is no union: `conv`, whose members reach the pin or not, and `dst`, a literal that fits
+// the pin or not. At a union pin `dst` may take one member.
+export function numLitRulePinOrOwn(rule: string): boolean {
+  return rule == "conv" || rule == "dst"
+}
+
+// Type `t` with each width term whose rule `numLitRulePinOrOwn` names, through list elements, nullables and
+// unions, read as one of its two answers: its own type where `own`, else its base (with `null`
+// beside `T | null`). -1 where `t` holds no such term.
+export function tyLitWidthFace(t: i32, own: boolean): i32 {
+  if t < 0 || t >= T.tys.length || !tyHasTyVar(t) { return -1 }
+  const r = hdRowOf(t)
+  if r >= 0 {
+    if hdKind[r] != HD_LITW || !numLitRulePinOrOwn(hdField[r]) { return -1 }
+    if own { return litWidthOwnTy(r) }
+    return if hdInner[r] != litWidthOwnTy(r) { mkNullableTy(hdBase[r]) } else { hdBase[r] }
+  }
+  const v = tyAt(t)
+  if v is TyArray {
+    const e = tyLitWidthFace(tyElemOf(v), own)
+    return if e >= 0 { mkArrayTy(e) } else { -1 }
+  }
+  if v is TyNullable {
+    const i = tyLitWidthFace(v.nInner, own)
+    return if i >= 0 { mkNullableTy(i) } else { -1 }
+  }
+  if !(v is TyUnion) { return -1 }
+  const ms: i32[] = []
+  let hit = false
+  for m in v.uMembers {
+    const f = tyLitWidthFace(m, own)
+    if f >= 0 { hit = true }
+    const fm = if f >= 0 { f } else { m }
+    if !i32ListHas(ms, fm) { ms.push(fm) }
+  }
+  if !hit { return -1 }
+  return if ms.length == 1 { ms[0] } else { mkUnionRow(ms, v.uJoin, 0) }
+}
+
+function numLitWidthRuleAt(rule: string, root: i32, own: i32, pin: i32): i32 {
+  if rule == "tree" { return litTreePeerWidth(root, pin) }
+  if rule == "conv" { return if numMembersReach(own, pin) { pin } else { -1 } }
   if rule == "op" {
     const p = numLitPeerPrim(pin)
     return if p < 0 { -1 } else { numLitTailsTy(root, p) }
@@ -1042,7 +1128,7 @@ function numLitHoleNote(root: i32, hole0: i32, rule: string): boolean {
     if pre < 0 || tyHasTyVar(pre) { return false }
   }
   // A bare literal at a destination takes the one hole its arrow carries too (`numLitDstHole`).
-  const dh = if rule == "dst" && lix < 0 { numLitDstHole(root, hole) } else { -1 }
+  const dh = if rule == "dst" && lix < 0 { numLitDstHole(root, hole, false) } else { -1 }
   for n in nodes {
     const h = if dh >= 0 { dh } else { numLitHoleMintFn(
       if rule == "op" { 6 } else if rule == "dst" { 7 } else { 11 },
@@ -1058,22 +1144,39 @@ function numLitHoleNote(root: i32, hole0: i32, rule: string): boolean {
 }
 
 // The width a bare literal `ix` takes at hole destination `dst` (`HD_LITW`, `dst`), minted alike
-// by every pass, stamping or not; -1 where `ix` is no literal or no key binds `dst`.
-export function numLitDstHole(ix: i32, dst: i32): i32 {
+// by every pass, stamping or not; with `null` where `nullable` and the width lands at `dst`'s pin
+// (its pre-type `own | null`). -1 where `ix` is no literal or no key binds `dst`.
+export function numLitDstHole(ix: i32, dst: i32, nullable: boolean): i32 {
   const own = numLitOwnTy(ix)
   const d = nonNullTy(dst)
   if own < 0 || d < 0 || d >= T.tys.length || !(tyAt(d) is TyVar) { return -1 }
-  return numLitHoleMintFn(7, own, ix, d)
+  return numLitHoleMintFn(
+    7,
+    if nullable { mkNullableTy(own) } else { own },
+    ix,
+    d,
+  )
 }
 
-// The width typed number `ix` (of type `own`), a part of a fresh list literal, is built at beside
-// destination type parameter `dst`: the pin where T2.6 converts `own` to it, else `own` (`HD_LITW`,
-// `conv`); -1 where `own` is no number or no key binds `dst`.
-export function numValConvHole(ix: i32, own: i32, dst: i32): i32 {
+// The width typed number `ix` (of type `own`), a part of a fresh list literal, or list literal
+// `ix` of number elements joined at `own`, is built at beside destination type parameter `dst`:
+// the pin where it is `own` or T2.6 converts `own` to it, else `own` (`HD_LITW`, `conv`), with
+// `null` as `numLitDstHole`; -1 where `own` is no number or no key binds `dst`.
+export function numValConvHole(
+  ix: i32,
+  own: i32,
+  dst: i32,
+  nullable: boolean,
+): i32 {
   const d = nonNullTy(dst)
   if own < 0 || d < 0 || d >= T.tys.length || !(tyAt(d) is TyVar) { return -1 }
-  if !isNumericPrimTy(own) { return -1 }
-  return numLitHoleMintFn(17, own, ix, d)
+  if !numTyOrUnion(own) { return -1 }
+  return numLitHoleMintFn(
+    17,
+    if nullable { mkNullableTy(own) } else { own },
+    ix,
+    d,
+  )
 }
 
 // A literal a join widened past its own type (`-1` beside `3000000000`), delivered on its own
@@ -1144,6 +1247,8 @@ function numLitAdoptDeepJoin(at: i32, dstTy: i32) {
 // destination holds its literals at that width: its own check or join adopted them.
 function numLitAdoptPart(ix: i32, dstTy: i32): i32 {
   if nodeTyOf(ix) == dstTy { return 0 }
+  // A list of numbers a join built at its one width term is delivered as built.
+  if tyConvListRoot(nodeTyOf(ix)) == ix { return 0 }
   return numLitAdoptBody(ix, dstTy)
 }
 
