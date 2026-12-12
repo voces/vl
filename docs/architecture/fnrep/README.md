@@ -55,8 +55,8 @@ lowered:
    Each member has a unit at each signature of its class: mono instances every call-signature key
    the elaboration makes for a hole lambda (a key binding only its own parameter holes, beside what
    its enclosing key binds) that no unit serves (`compiler/inst_sig_demand.vl:instSigDemands`): a
-   top-frame key whose units can take a creation's environment, and a key under its direct
-   encloser's instance, built in that instance's frame (`compiler/emit_mono.vl:monoPinLamAtTys`)
+   top-frame key whose units can take a creation's environment, and a key under the instance its
+   encloser's slot resolves to, built in that slot's frame (`compiler/emit_mono.vl:monoPinLamAtTys`)
    where the lambda has one env layout. A slot is a unit of a key where it resolves to the key and
    is the key's declaration emitted. A creation capturing nothing is its declaration's unit at any
    signature (`compiler/ir_fnrep.vl:creationUnitAt`); a creation lifted into a keyed instance's
@@ -616,7 +616,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   a maker that wrote and called it inside), and a member with no unit at a call's signature
   holds the class (`held-inst`). A creation's own slot in an instance holding several of its keys
   resolves to none (`elabKeyAtPos` -3) and is typed at the template, so a capture two instances type
-  apart misses its binding. The step that removes these types a creation in its frame's
+  apart misses its binding. Both instances' creations are recorded at the template's site, which
+  holds one bundle, so classes sharing a site at different keys get none and are judged as kept at
+  today's storage. The step that removes these types a creation in its frame's
   instance and demands every key a value call makes. A place's type pinned by its first call is
   corrected only where the call's arguments contradict it (`sealedCallTy`); the producer keeping a
   hole lambda's place at its open type removes that reading. A closure class kept at today's
