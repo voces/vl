@@ -5,7 +5,8 @@
 **Status:** partial
 
 **Invariant.** Every class of function-holding places joined by moves has exactly one
-representation (Direct, Tag, Closure or Bundle), decided once over whole-program IR.
+representation (Direct, Tag, Closure or Bundle), decided once over whole-program IR, carried by a
+set whose storage is written before any reader of storage reads it.
 
 ## How it works
 
@@ -88,14 +89,20 @@ lowered:
    function read where its class is decided at a tag is that id
    (`compiler/fnrep_decided.vl:fnrepLeafIdAt`).
 
-**Shared sets.** A class whose set a place outside it and its containers carries is held
-(`held-shared-set`), since marking the set tagged moves every type carrying it. A place of a
-sibling class (the same members, in the same units) or of a container holding one is not outside:
-siblings are decided together, and undone together where one is held (`heldSets`, keyed by
-members alone). A class with a container in a keyed unit keeps the hold: an instance's literal
-builds at the rep stamped before the decision. The units are in the sibling key because a key of members alone would re-type
-together the classes of one member set in different generic instances, which are called at
-different signatures.
+**Sets.** Every write of a set's storage goes through
+`compiler/check_fn_tag_facts.vl:fnTagStorageWrite`; the decision never moves a set's storage, so no
+rep, row or `$fnsig` key dealt before the decision reads a fact that later moves. A write moving a
+set the rep layer has read (`fnTagRepReadNote`, in `compiler/emit_rep.vl:rtGo` and `repIdGo`) is an
+internal compiler error at the decision's end. A Tag class whose members' set is tagged takes
+it; otherwise it takes the set its siblings (the same members, in the same units) share, minted
+tagged (`compiler/check_elab_cap.vl:fnSetDecidedTag`). The units are in the sibling key because a
+key of members alone would re-type together the classes of one member set in different generic
+instances, which are called at different signatures. A class whose members' set a place outside
+it and its containers carries is held (`held-shared-set`): that place keeps the members' set at
+closure storage (a gap below). A place of a sibling class or of a container holding one is not
+outside; a class that took a decided set is undone where a class of the same members is held, so
+the two never carry one member list at two storages. A class with a container in a keyed unit keeps the hold: an instance's literal
+builds at the rep stamped before the decision.
 
 **Module cells.** A global's place is its declaration's, minted with the place. A constant module
 cell's initializer is built outside the walked units, so each of its nodes down its parens is the
@@ -327,8 +334,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 
 ## Prevents by construction
 
-Two places a function value moves between disagreeing on its storage. A list cell, local or read
-declared at another row than the one the IR builds its value at. A dispatch arm, an
+Two places a function value moves between disagreeing on its storage. A rep, row, field code, seal
+or `$fnsig` key dealt from a set's storage before the decision that disagrees with that storage
+after it. A list cell, local or read declared at another row than the one the IR builds its value
+at. A dispatch arm, an
 instance demand or a parameter join made for a (member, call) pair no value of the member reaches:
 a pair that does not fit is a trap stub, and joins nothing. A closure whose env is built at one
 struct type and read at another: units with one env layout take one env type.
@@ -442,16 +451,20 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   keyed by the elaboration's routine (`elabCanon`), place-sig's by INST's
   (`compiler/check_inst_keys.vl:ikKeyIn`), and a value handed to a callee that writes into it is
   not followed back. Removed by FNREP R3-3, when the composition reads place-sig's classes.
-- Legacy: the decision is written back through the set's tag fact so the tag query agrees
-  (`compiler/ir_fnrep.vl:irFnrepRetype` through `compiler/check_elab_cap.vl:fnTagMarkSwap`,
-  switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4-5a. R4-5 is split by
-  when a reader runs: R4-5a moves every reader after the decision onto the decided tables (the id
-  leaf, `fnrepStorageAt`, `fnrepCallStorage`), then makes a set's storage fixed when it is minted:
-  the decision keeps the check's set where its storage already matches the class's, and otherwise
-  interns a set of the same members born at the class's storage, so no rep, row or `$fnsig` key
-  dealt before the decision reads a fact that later moves; the write-back, `repForgetSet` and
-  `held-shared-set` then go. R4-5b, with R4-6, removes the tag halves read before the decision
-  and `fnTagHeldRepOf`.
+- Legacy: the decision's own sets are listed apart from the late tags
+  (`compiler/check_elab_cap.vl:fnTagFnrepMarked`, read by `compiler/check_fn_tag.vl:fnTagLateRows`),
+  and the decision is switched by `compiler/emit_state.vl:fnrepSwitchOn`; removed by FNREP R4-5a.
+  R4-5 is split by when a reader runs: R4-5a moves every reader after the decision onto the decided
+  tables (the id leaf, `fnrepStorageAt`, `fnrepCallStorage`) and fixes a set's storage at its mint;
+  R4-5b, with R4-6, removes the tag halves read before the decision and `fnTagHeldRepOf`.
+- A class whose members' set a type outside it and its containers carries is held
+  (`held-shared-set`): the builder's closure-to-id cross (`compiler/ir_build.vl:tagCrossTakes`,
+  through `tagCloTy`) finds the members on a tagged type, not the class the decision decided at the
+  node. Removed by FNREP R4-5a when the cross reads the decided class at its node.
+- The check's tag decision and the late decision write a set's storage after its mint
+  (`compiler/check_elab_cap.vl:fnTagMark`), and the guard sees only the rep layer's reads
+  (`rtGo`, `repIdGo`), not the other storage readers (the field codes, the shape rows, the seal
+  key, `compiler/fn_param_key.vl`); removed by FNREP R4-5b with `fnTagged`.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4-5a for the readers after the decision and R4-5b for those before it.
 - A list of a function set delivered at a readonly list of a closed function type (a view), or
   spread into a list of one, is a converting copy at the check
@@ -466,10 +479,6 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   the copy, so a later write to the source is not seen through that view. Any hold on the class
   keeps the copy and its adapter; owed by FNREP R2's remaining hold steps: the copy goes once no
   such class is held.
-- Legacy: marking a set tagged forgets the rep layer's answers for every type carrying it by a hand
-  list (`compiler/emit_rep.vl:repForgetSet`). No emit epoch names the mark: a bump of
-  `tyEmitEpoch` rebuilds the rep tree, whose ids the built IR holds. Removed by FNREP R4-5 with
-  `fnTagged`, when storage is no longer a fact of the type.
 - A decided container's storage is read from the decision only for a list: `fnOwnLetKind`
   (`compiler/fnrep_param_kind.vl`), `compiler/ir_build.vl:globalStorage` and `globalInitValue`,
   and its row too (`compiler/emit_classify.vl:letRefListSlot` and `exprStoredRepTy` read the
@@ -518,6 +527,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   held (`held-list-convert`); a nullable function slot keeps its `| null` when re-typed. Containers along a slot path are
   re-typed outward, each at the container type minted with the slot below it
   (`compiler/ir_fnrep.vl:containerWithSlot`).
+- A class whose set the decision mints, with a list whose element is an open list type (an
+  inference hole or a type variable), is held (`held-open-list`): the container re-type keeps the
+  checked type's openness, and no row is minted for an open list type (`listBuildOfTy`), so the
+  decided cell would name no row. Removed when a slot's leaf is minted at its set's closed type.
 - An annotation's rows are minted once, before the decision; a re-type of the annotation does not
   mint them again; removed by FNREP R2.
 - A class with a generic instance's parameter not of one function type (a record-typed or bundle
