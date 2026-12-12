@@ -40,7 +40,7 @@ import { instVecNamesAt, instVecTysAt } from "./check_bind_rows"
 import { nodeTyIxOf } from "./check_node_tys"
 import { tyHasTyVar } from "./tyquery"
 import { identDeclOf } from "./symbols"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, strListHas } from "./listutil"
 
 // The composed facts (`arrow_compose.vl`): per instance the check closes, each call its body makes
 // through a set with each member's result there. Instance `q` is declaration `acDecl[q]` at the
@@ -61,6 +61,10 @@ let acMulti: i32[] = []
 let acTwoSigs: i32[] = []
 // The sets some instance calls through a place every value of which its caller decides.
 let acPerCaller: i32[] = []
+// Per set, the parent in its co-decision class (`arrowComposedCoNote`), and the signatures it is
+// called at.
+let acCo: {[i32]: i32} = Map()
+let acSigs: {[i32]: string[]} = Map()
 // Per composed seed: parameter `acsPar` of `acsDecl`, holding set `acsHeld`, is a value of written
 // binding or list `acsBind`, which holds set `acsWide` in that instance.
 let acsDecl: i32[] = []
@@ -84,6 +88,8 @@ export function arrowComposedReset() {
   acMulti = []
   acTwoSigs = []
   acPerCaller = []
+  acCo = Map()
+  acSigs = Map()
   acsDecl = []
   acsPar = []
   acsHeld = []
@@ -143,6 +149,72 @@ export function arrowComposedMultiNote(s: i32) {
 // Notes that an instance calls set `s` through a place every value of which its caller decides.
 export function arrowComposedPerCallerNote(s: i32) {
   if s >= 0 && !i32ListHas(acPerCaller, s) { acPerCaller.push(s) }
+  return 0
+}
+
+// Notes that sets `a` and `b` share one storage: a value of one moves into a place of the other.
+export function arrowComposedCoNote(a: i32, b: i32) {
+  if a < 0 || b < 0 { return 0 }
+  const ra = acCoFind(a)
+  const rb = acCoFind(b)
+  if ra != rb { acCo[ra] = rb }
+  return 0
+}
+
+// The representative of set `s`'s co-decision class.
+function acCoFind(s: i32): i32 {
+  let r = s
+  while (acCo[r] ?? r) != r { r = acCo[r] ?? r }
+  return r
+}
+
+// The sets in set `s`'s co-decision class, `s` included.
+export function arrowComposedCoSets(s: i32): i32[] {
+  const out: i32[] = [s]
+  const r = acCoFind(s)
+  for x, p in acCo {
+    if acCoFind(x) == r && !i32ListHas(out, x) { out.push(x) }
+    if acCoFind(p) == r && !i32ListHas(out, p) { out.push(p) }
+  }
+  return out
+}
+
+// Notes that a composed instance calls set `s` at signature `sg`.
+export function arrowComposedSigNote(s: i32, sg: string) {
+  const cur = acSigs[s] ?? []
+  if s >= 0 && !strListHas(cur, sg) {
+    cur.push(sg)
+    acSigs[s] = cur
+  }
+  return 0
+}
+
+// Pools each co-decision class: a class called at two signatures, or through a place its caller
+// decides, is so for each set in it.
+export function arrowComposedPool() {
+  const sigs: {[i32]: string[]} = Map()
+  const pc: {[i32]: boolean} = Map()
+  for s, ss in acSigs {
+    const r = acCoFind(s)
+    const cur = sigs[r] ?? []
+    for g in ss {
+      if !strListHas(cur, g) { cur.push(g) }
+    }
+    sigs[r] = cur
+  }
+  for s in acPerCaller { pc[acCoFind(s)] = true }
+  // A set with no co-move is a class of its own.
+  const all: i32[] = []
+  for s, _g in acSigs { all.push(s) }
+  for s, p in acCo {
+    if !i32ListHas(all, s) { all.push(s) }
+    if !i32ListHas(all, p) { all.push(p) }
+  }
+  for s in all {
+    const r = acCoFind(s)
+    if (sigs[r] ?? []).length > 1 { arrowComposedTwoSigsNote(s) }
+    if pc[r] ?? false { arrowComposedPerCallerNote(s) }
+  }
   return 0
 }
 

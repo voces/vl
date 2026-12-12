@@ -57,7 +57,9 @@ signature to borrow: written at one member's, it reaches the others at their own
   recorded creation
   one entry per key (`compiler/fnrep_state.vl:fnrepBundleSet`): its unit's own where `sᵢ` is its
   key, else a conversion entry (`fnrepConvSet`) where its own type is assignable to `sᵢ`'s (T8.3),
-  else its own. A conversion entry whose unit returns a tagged set's id converts it to the
+  else, for a member whose declaration has no environment, a conversion entry to its unit at `sᵢ`,
+  or, for a capturing member, to its lambda's unit at `sᵢ` that shares the creation's environment
+  (`compiler/ir_fnrep.vl:keyUnitOf`, `memberUnitAtTy`, `sharesEnv`), else its own. A conversion entry whose unit returns a tagged set's id converts it to the
   closure of the member's unit at the entry's result: a generic member's is the unit keyed at
   that result's parameters (`compiler/ir_fnrep.vl:memberUnitAtTy`, through `instOf`'s key lookup),
   which mono builds for each maker the check notes converted there (`fnTagConvNote`). The decision reads a class's outcome through its live root, since the walk joins
@@ -153,7 +155,8 @@ calls the walk all recorded; the gaps, each removed by the step named:
 - A value call the decision finds no unit for (`noInstCall`) records no move for its arguments or
   result and marks their classes unseen nowhere. It goes with FNREP R4, when a callee's type is its
   instance's.
-- A member with no entry at a key (its own type not assignable to the key's, or a lifted member
+- A member with no entry at a key (its own type not assignable to the key's and no unit there
+  that takes its environment, or a lifted member
   or one with no closure signature of its own) stores its own entry there, and a call at that
   key meets its own signature.
 - Where that member is not a maker's lambda (adapted at each delivery the check adapts) and its

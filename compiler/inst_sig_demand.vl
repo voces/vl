@@ -1,0 +1,62 @@
+// `inst_sig_demand.vl` — the per-signature instance demand: each call-signature key the
+// elaboration made for a hole lambda has a unit, so a member of a function-value class has its
+// instance at every signature its class is called at (`docs/architecture/fnrep`).
+import { FuncDecl, nodeAt } from "./ast"
+import { arrowHolePrefix } from "./check_arrow_facts"
+import {
+  ekByDecl,
+  ekDecl,
+  ekNames,
+  ekParent,
+  elabKeyAtPos,
+  elabKeyCheckParamTys,
+} from "./emit_elab"
+import { envShareable } from "./env_share"
+import { criFnIsAnonLambda } from "./emit_local_scope"
+import { monoGen, monoInstFe, monoInstOrig, monoOrigNode } from "./emit_state"
+
+// A hole lambda's template slot and the parameter types of a key no unit of it serves.
+export type SigDemand = { sdFe: i32, sdTys: i32[] }
+
+// Each top-frame signature key of a hole lambda templated below slot `nDecl` whose units can take a
+// creation's environment (`envShareable`) that no unit serves
+// (`sigKeyServed`), for mono to instance.
+export function instSigDemands(nDecl: i32): SigDemand[] {
+  const out: SigDemand[] = []
+  let fe = 0
+  while fe < nDecl {
+    if monoGen[fe] == 1 && criFnIsAnonLambda(fe) && envShareable(fe) {
+      for k in ekByDecl[monoOrigNode[fe]] ?? [] {
+        if ekParent[k] < 0 && isSigKey(k) && !sigKeyServed(fe, k) {
+          out.push({ sdFe: fe, sdTys: elabKeyCheckParamTys(k) })
+        }
+      }
+    }
+    fe = fe + 1
+  }
+  return out
+}
+
+// Whether key `k` binds only its lambda's own parameter holes: a call's signature, as the
+// composition keys a member (`check_member_binding.vl:memberBindingAt`), not a storage or row key.
+function isSigKey(k: i32): boolean {
+  const f = nodeAt(ekDecl[k])
+  if !(f is FuncDecl) || ekNames[k].length == 0 { return false }
+  const pre = arrowHolePrefix(f, ekDecl[k])
+  for nm in ekNames[k] {
+    if nm.slice(0, pre.length) != pre { return false }
+  }
+  return true
+}
+
+// Whether a unit of the lambda templated at slot `fe` sits at key `k`: the template's own slot or
+// one of its instances, as `ir_fnrep.vl:keyedUnitOf` finds it.
+function sigKeyServed(fe: i32, k: i32): boolean {
+  if elabKeyAtPos(fe) == k { return true }
+  let q = 0
+  while q < monoInstFe.length && q < monoInstOrig.length {
+    if monoInstOrig[q] == fe && elabKeyAtPos(monoInstFe[q]) == k { return true }
+    q = q + 1
+  }
+  return false
+}

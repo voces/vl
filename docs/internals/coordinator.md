@@ -50,10 +50,10 @@ Put the readings in the lane table's header so the next update shows the delta.
 ## Starting a lane
 
 - **A lane is one cloud session that owns one #11060 box or one PR family.** It runs until the box
-  is ticked or its context nears about 800k tokens (`lane-brief.md`, "Lane life"), then posts a
-  handoff comment on #11060 (what landed, what is open, the next PR). Why: one box took up to 11
-  lanes in two days when lanes stopped at 3 to 4 PRs, and each restart re-read the same code
-  (coordinator ruling, 2026-12-11).
+  is ticked or the coordinator ends it, with no context limit: the session compacts and carries on
+  (`lane-brief.md`, "Lane life"). It then posts a handoff comment on #11060 (what landed, what is
+  open, the next PR). Why: each restart cost about an hour of re-clone, rebuild and re-reading,
+  and a token limit made lanes stop early (coordinator ruling, 2026-12-12).
 - Create it with `create_session` on the personal `vl` environment, with
   `source_url: https://github.com/voces/vl` (without it the session has no checkout). Its setup script installs
   Deno, the npm tools, the prebuilt host (`scripts/fetch-host.sh`), the seed and the compiler. A

@@ -1,0 +1,80 @@
+// `env_share.vl` — a closure env's struct type, one per env layout: units whose captures resolve
+// to the same bindings take one env type, so a creation's env is the type any of its lambda's
+// units casts to (`docs/architecture/fnrep`).
+import { i32ToStr } from "./ast"
+import {
+  captureCountOf,
+  captureLoopCopySrc,
+  captureLoopVarIterOf,
+  captureNamesOf,
+} from "./emit_classify"
+import {
+  captureLoopVarIsPair,
+  parentBindingFrameArenaOf,
+  parentBindingOf,
+} from "./emit_capture_frames"
+import {
+  TSK_CLO_ENV,
+  fnParent,
+  fnStmts,
+  mAllocType,
+  monoGen,
+} from "./emit_state"
+import { ekByDecl } from "./emit_elab"
+
+// The identity of `fe`'s env layout: per capture, what its field's kind and slot are read from
+// (`captureValKind`): a loop copy's source, a binding and its frame, or a loop variable's
+// iteration; "" where one resolves to none. Units with one key take one env type.
+export function envShareKey(fe: i32): string {
+  let key = ""
+  for nm in captureNamesOf(fe) {
+    const ck = captureShareKey(fe, nm)
+    if ck == "" { return "" }
+    key = key + nm + "=" + ck + ";"
+  }
+  return key
+}
+
+// Whether a unit of the lambda at slot `fe` made at a signature key can take a creation's env: it
+// captures nothing, or its env layout has a key and every enclosing frame has one unit, so a
+// capture's type is its binding frame's, not one of that frame's keyed instances'.
+export function envShareable(fe: i32): boolean {
+  if captureCountOf(fe) == 0 { return true }
+  if envShareKey(fe) == "" { return false }
+  let p = if fe < fnParent.length { fnParent[fe] } else { -1 }
+  let guard = 0
+  while p >= 0 && p < fnParent.length && guard < fnParent.length {
+    if p < monoGen.length && monoGen[p] == 1 { return false }
+    if p < fnStmts.length && (ekByDecl[fnStmts[p]] ?? []).length > 0 {
+      return false
+    }
+    p = fnParent[p]
+    guard = guard + 1
+  }
+  return guard < fnParent.length
+}
+
+function captureShareKey(fe: i32, name: string): string {
+  const cps = captureLoopCopySrc(fe, name)
+  if cps != "" { return captureShareKey(fe, cps) }
+  const fr = i32ToStr(parentBindingFrameArenaOf(fe, name))
+  const b = parentBindingOf(fe, name)
+  if b >= 0 { return "b" + i32ToStr(b) + "@" + fr }
+  const lv = captureLoopVarIterOf(fe, name)
+  if lv < 0 { return "" }
+  const pair = if captureLoopVarIsPair(fe, name) { "p" } else { "v" }
+  return "l" + pair + i32ToStr(lv) + "@" + fr
+}
+
+// The env struct type of function `fe` (`fnEnvIdx`'s entry): -1 for one capturing nothing (its env
+// is `ref.null structref`), else the type its env layout (`envShareKey`) took in `envAt`, allocated
+// on its first unit.
+export function envTypeFor(fe: i32, envAt: {[string]: i32}): i32 {
+  if captureCountOf(fe) == 0 { return -1 }
+  const ek = envShareKey(fe)
+  const shared = if ek == "" { -1 } else { envAt[ek] ?? -1 }
+  if shared >= 0 { return shared }
+  const ix = mAllocType(TSK_CLO_ENV, fe)
+  if ek != "" { envAt[ek] = ix }
+  return ix
+}
