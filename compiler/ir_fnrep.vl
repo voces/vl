@@ -3566,8 +3566,12 @@ export function irFnrepCallers(): {[i32]: i32[]} { return callersByCallee() }
 // R2a's bridge (fnrep-design §4, R2a): each decided class is re-typed at its rep through the tag
 // channel's own writers, so every legacy reader agrees; R3/R4 remove those readers. A class whose
 // places this cannot re-type keeps today's storage.
+// The agreeing classes kept at their tables with nothing rebuilt (`irFnrepRetype`).
+let agreedRoots: {[i32]: boolean} = Map()
+
 export function irFnrepRetype(): i32 {
   flipUnits = []
+  agreedRoots = Map()
   fnrepResultsClear()
   fnrepParamsReset()
   fnrepLocalsReset()
@@ -3770,7 +3774,6 @@ export function irFnrepRetype(): i32 {
   const rtS: i32[] = []
   const rtDecided: boolean[] = []
   const rtMoved: boolean[] = []
-  const agreedAt: {[i32]: boolean} = Map()
   const agreeing: {[i32]: boolean} = Map()
   const rtLeaves: i32[][] = []
   const rtCalls: i32[][] = []
@@ -4222,6 +4225,7 @@ export function irFnrepRetype(): i32 {
         retypedRecs[n] = true
       }
       recOlds.push(stampMove(n, fx, recNm[r2 / 2], s))
+      if recOlds[recOlds.length - 1] >= 0 { moved = true }
       r2 = r2 + 2
     }
     // A keyed unit's parameter is typed by its key's signature, which no node re-type reaches: the
@@ -4247,7 +4251,9 @@ export function irFnrepRetype(): i32 {
       const qt = placeTy[resQ[ru]]
       if qt >= 0 && qt < T.tys.length && tyAt(qt) is TyFunc {
         const rt = storedAt(qt, s)
-        if rt != qt { moved = true }
+        // A result's readers built before the decision are not compared here, so an agreeing
+        // class's result write counts as a move.
+        if rt != qt || !differs { moved = true }
         fnrepResultSet(resU[ru], rt, if s >= 0 { 1 } else { 0 })
       }
       ru = ru + 1
@@ -4279,6 +4285,7 @@ export function irFnrepRetype(): i32 {
       keyedTablesClear(parQ)
       for u1 in resU { fnrepResultSet(u1, -1, -1) }
       decHeldAgreesMoved = decHeldAgreesMoved + 1
+      undone = undone + 1
       decWhy[r] = "held-agrees-moved"
       continue
     }
@@ -4316,7 +4323,7 @@ export function irFnrepRetype(): i32 {
       decRetypedContainer = decRetypedContainer + 1
     }
     decWhy[r] = "retyped"
-    if !differs && s == s0 { agreedAt[r] = true }
+    if !differs && s == s0 { agreedRoots[r] = true }
     if s >= 0 { tagSoFar[r] = true } else { cloSoFar[r] = true }
     rtRoot.push(r)
     rtPs.push(ps)
@@ -4351,7 +4358,7 @@ export function irFnrepRetype(): i32 {
   for r8, i8 in decRoot {
     const w8 = decWhy[r8] ?? ""
     const atToday = w8 != "retyped" && w8 != "served-field"
-      || (agreedAt[r8] ?? false)
+      || (agreedRoots[r8] ?? false)
     if atToday && decKind[i8] != "closure" {
       heldSets[membersKey(decMembers[i8])] = true
     }
@@ -4525,7 +4532,9 @@ function lostGuard() {
   for kp in setKids { fieldRoot[find(kp)] = true }
   const decided: {[i32]: boolean} = Map()
   for r0, w in decWhy {
-    if w == "retyped" || w == "served-field" { decided[find(r0)] = true }
+    // A class kept as it was built dispatches over the set its prebuild read, which this guard checks.
+    const built = w == "retyped" && !(agreedRoots[r0] ?? false)
+    if built || w == "served-field" { decided[find(r0)] = true }
   }
   const msOf: {[i32]: string[]} = Map()
   let c = 0
