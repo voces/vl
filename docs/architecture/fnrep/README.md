@@ -56,13 +56,18 @@ lowered:
    the elaboration makes for a hole lambda capturing nothing (a key binding only its own parameter
    holes) that no unit serves (`compiler/inst_sig_demand.vl:instSigDemands`), and a creation
    capturing nothing is its declaration's unit at any signature
-   (`compiler/ir_fnrep.vl:creationUnitAt`).
+   (`compiler/ir_fnrep.vl:creationUnitAt`); "capturing nothing" is read from the creation record,
+   not the declaration's environment, so a Closure entry also gates on the target unit's
+   environment (`keyUnitOf`); the Tag arms move onto that fact with the capturing member's entry
+   per key.
    A Tag arm passes its dispatching call's arguments: a copy of the call that takes arguments of
    its own re-makes its arms at them (`compiler/check_elab_cap.vl:fnTagCallCopy`).
    Whether a member fits a call is one predicate (`compiler/ir_fnrep.vl:memberFitsAt`): the
    member's type as a value (its instance's own signature, else its declaration's type in its
    unit's frame) assignable to the call's type (its keyed signature, else its callee's type, where
-   either names the call's `$fnsig`; else its own signature). A Tag arm of a member with one unit that does not
+   either names the call's `$fnsig`; else its own signature, position by position, even where it
+   names another `$fnsig`, since a fit is judged on types while a key's type, `sealedCallTy`, must
+   name its `$fnsig`). A Tag arm of a member with one unit that does not
    fit is a trap stub, an `unreachable` arm, not an instance (`armUnitAt`). A Closure class's entry
    at a call's key is the member's unit at that key: its own unit, a conversion of it where it
    fits, else the declaration's unit keyed there for a member with no environment (`keyUnitOf`,
