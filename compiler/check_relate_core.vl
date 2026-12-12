@@ -2815,6 +2815,17 @@ function joinTysRule(acc: JoinAcc, a: i32, b: i32, apart: boolean): i32 {
     ) {
       return b
     }
+    // Of two records each assignable to the other, the join names the declared one, in either
+    // arm order, as a literal adopts a typed record's type (T3.6).
+    if (
+      tyAt(a) is TyObj
+      && structNameOfTy(a) == ""
+      && structNameOfTy(b) != ""
+      && assignable(a, b)
+      && !(fixA && joinWidensRec(a, b))
+    ) {
+      return b
+    }
     return a
   }
   if (
@@ -13838,8 +13849,9 @@ function rejoinMembers(ms: i32[], fixed: boolean[]): i32 {
   return rejoinDropSubsumed(r)
 }
 
-// The join of `a` and `b`, or the two apart when it collapsed onto a list that a side stored as
-// built (`aFixed`, `bFixed`) keeps differently: only a fresh list literal is built at a join (D4862).
+// The join of `a` and `b`, or the two apart when it collapsed onto a list or a record that a side
+// stored as built (`aFixed`, `bFixed`) keeps differently: only a fresh literal is built at a join
+// (D4862), and no conversion drops a stored record's fields.
 function joinKeepingStorage(
   a: i32,
   aFixed: boolean,
@@ -13847,13 +13859,20 @@ function joinKeepingStorage(
   bFixed: boolean,
 ): i32 {
   // Function values of two sets join holding both, as the join that made the union does.
-  return keepListStorage(
-    a,
-    aFixed,
-    b,
-    bFixed,
-    elabFnJoinDeepTy(joinTys(a, b), a, b),
-  )
+  const j = elabFnJoinDeepTy(joinTys(a, b), a, b)
+  if (aFixed && recordFoldDrops(a, j)) || (bFixed && recordFoldDrops(b, j)) {
+    return joinVariantTys(a, b)
+  }
+  return keepListStorage(a, aFixed, b, bFixed, j)
+}
+
+// Whether record `m` joined as record `j` loses a field: a fold no conversion builds.
+function recordFoldDrops(m: i32, j: i32): boolean {
+  if m < 0 || j < 0 || m >= T.tys.length || j >= T.tys.length { return false }
+  const mt = tyAt(nonNullTy(m))
+  const jt = tyAt(nonNullTy(j))
+  if !(mt is TyObj) || !(jt is TyObj) { return false }
+  return jt.objFieldNames.length < mt.objFieldNames.length
 }
 
 // `j`, the join of `a` and `b`, or the two apart where `joinKeepingStorage` keeps them so.
