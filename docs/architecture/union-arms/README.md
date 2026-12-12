@@ -113,6 +113,8 @@ member, and the union then never holds a value.
 - **Readers** (consume it): `compiler/emit_rep.vl:boxTagOfTy` (the tag a value boxes under),
   `compiler/ir_union.vl:unionArmOf` (one member's tag and payload rep, for a compare's `$eq`),
   `compiler/wasmEmit.vl:armSelfBoxed` (whether an arm is its own box),
+  `compiler/wasmEmit.vl:armElemRowOf` (the arm a per-arm read's element enters, through
+  `compiler/ir_union.vl:injectRecArm` for a record),
   `compiler/ir.vl:RTest` (the IR's tag compare).
 - **Member choice** (which member a value lands in, spec T3.1): the checker's, recorded on the
   value and read by the emitter's boxing. For a list literal it is

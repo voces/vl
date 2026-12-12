@@ -1,3 +1,4 @@
+import { injectRecArm } from "./ir_union"
 import { fnrepLeafIdAt, fnrepSetIdAt } from "./fnrep_decided"
 import { strEqCoreIsStr, strScrField } from "./ir_str_view_bytes"
 import { callRefBundleTail } from "./fnrep_conv"
@@ -875,7 +876,6 @@ import {
   sFieldIsLitUnionArray,
   sFieldRowTyAt,
   sFieldTgtStructIdx,
-  sScanLim,
   structIndexOfTy,
   uFieldElemTyIxAt,
   variantFieldElemName,
@@ -1403,6 +1403,7 @@ import {
   nulAtomTyMemoReset,
   nullBoxTag,
   nullValKind,
+  repBoxesTy,
   repDescRet,
   repDescTy,
   repNodeOfTy,
@@ -29878,7 +29879,7 @@ export function luForBoxPlanOf(arms: i32[]): LuForBoxPlan {
   for m in arms {
     const t = listIsArmTag(m)
     const h = listArmHeapOf(m)
-    const row = armElemRowOf(tyArrayElemIx(m))
+    const row = armElemRowOf(tyArrayElemIx(m), luElemTy(arms))
     if t < 0 || h < 0 || listBackOfWrap(h) < 0 || row.et == -1 {
       return {
         lbWhy: "emitProgram: a union-of-lists `for` arm has no tag, wrapper or element box",
@@ -29920,19 +29921,19 @@ export function luForBoxPlanOf(arms: i32[]): LuForBoxPlan {
 // element that is itself a value box, -1 for none), the value box a scalar is wrapped in
 // (`ebox`, -1 for none), and whether a `null` rides beside it (`nul`).
 type ArmElemRow = { et: i32, ebox: i32, nul: boolean }
-function armElemRowOf(e: i32): ArmElemRow {
+function armElemRowOf(e: i32, ut: i32): ArmElemRow {
   // A numeric literal-union element is boxed at its base scalar's tag (D4770).
   const en0 = if e >= 0 { nonNullTy(e) } else { -1 }
   const nb = if en0 >= 0 { numLitUnionBaseTy(en0) } else { -1 }
   const en = if nb >= 0 { nb } else { en0 }
   const ek = if en >= 0 { boxTagOfTy(en) } else { -1 }
   const scalar = ek >= 0 && !atomIsRefKind(ek)
-  // An element that is itself a value box is stored as one and read as it is.
-  const boxed = e >= 0 && valueBoxOfTy(e)
+  // An element the rep stores as a union box is read as it is: its tags are the module's.
+  const boxed = e >= 0 && (valueBoxOfTy(e) || repBoxesTy(e))
   const nul = !boxed && en0 != e
   let et = -2
   if !boxed { et = if en >= 0 { isArmTagOfTy(en) } else { -1 } }
-  if !boxed && et < 0 && en >= 0 { et = recordArmTagOfTy(en) }
+  if !boxed && et < 0 && en >= 0 { et = recordArmTagOfTy(en, ut) }
   if !boxed && scalar && nul { et = -1 }
   return {
     et: et,
@@ -29941,16 +29942,12 @@ function armElemRowOf(e: i32): ArmElemRow {
   }
 }
 
-// The box tag record type `ty` enters a union under, its variant's, where the record's own row is
-// that variant's, so its struct is the payload as stored; -1 otherwise.
-function recordArmTagOfTy(ty: i32): i32 {
-  if !(tyAt(ty) is TyObj) { return -1 }
-  const vi = repVariantShapeRowOf(ty)
+// The box tag record type `ty` enters union `ut` under: the arm its producer injects it at
+// (`injectRecArm`); -1 where none.
+function recordArmTagOfTy(ty: i32, ut: i32): i32 {
+  if !(tyAt(ty) is TyObj) || ut < 0 { return -1 }
+  const vi = injectRecArm(repNodeOfTy(ty), ty, ut, -1, -1)
   if vi < 0 || vi >= uTags.length { return -1 }
-  const own = repRowOfTyStruct(ty, sScanLim())
-  if own < 0 || own >= sHeapIdx.length || sHeapIdx[own] != variantHeap(vi) {
-    return -1
-  }
   return uTags[vi]
 }
 
@@ -30013,7 +30010,7 @@ export function mapUnionForArmEnter(
   const mt = tyAt(m)
   const isMap = mt is TyMap && mt.mSet == 0
   const boxV = s.fiVar2 != "" && isMap && boxTyName(luElemTy(arms)) != ""
-  const row = armElemRowOf(tyMapValOf(m))
+  const row = armElemRowOf(tyMapValOf(m), luElemTy(arms))
   if boxV && (row.et == -1 || row.nul) { return [] }
   const mark = luOvEnter(s.fiIter, m)
   const lmark = luOvLocalEnter(s.fiIter, loc)
