@@ -5,7 +5,8 @@
 **Status:** partial
 
 **Invariant.** Every class of function-holding places joined by moves has exactly one
-representation (Direct, Tag, Closure or Bundle), decided once over whole-program IR.
+representation (Direct, Tag, Closure or Bundle), decided once over whole-program IR, carried by a
+set whose storage is fixed when it is minted.
 
 ## How it works
 
@@ -77,14 +78,19 @@ lowered:
    function read where its class is decided at a tag is that id
    (`compiler/fnrep_decided.vl:fnrepLeafIdAt`).
 
-**Shared sets.** A class whose set a place outside it and its containers carries is held
-(`held-shared-set`), since marking the set tagged moves every type carrying it. A place of a
-sibling class (the same members, in the same units) or of a container holding one is not outside:
-siblings are decided together, and undone together where one is held (`heldSets`, keyed by
-members alone). A class with a container in a keyed unit keeps the hold: an instance's literal
-builds at the rep stamped before the decision. The units are in the sibling key because a key of members alone would re-type
-together the classes of one member set in different generic instances, which are called at
-different signatures.
+**Sets.** A set's storage is written once, when the set is minted
+(`compiler/check_fn_tag_facts.vl:fnTagStorageWrite`); the decision never moves it, so no rep, row
+or `$fnsig` key dealt before the decision reads a fact that later moves. A write moving a set the
+rep layer has read (`fnTagRepReadNote`, in `compiler/emit_rep.vl:rtGo` and `repIdGo`) is an
+internal compiler error at the decision's end. A Tag class whose members' set is tagged takes
+it; otherwise it takes the set its siblings (the same members, in the same units) share, minted
+tagged (`compiler/check_elab_cap.vl:fnSetDecidedTag`). The units are in the sibling key because a
+key of members alone would re-type together the classes of one member set in different generic
+instances, which are called at different signatures. A class whose members' set a place outside
+it and its containers carries is held (`held-shared-set`): that place keeps closure storage, and no
+conversion makes a closure-held value an id. A place of a sibling class or of a container holding
+one is not outside. A class with a container in a keyed unit keeps the hold: an instance's literal
+builds at the rep stamped before the decision.
 
 **Module cells.** A global's place is its declaration's, minted with the place. A constant module
 cell's initializer is built outside the walked units, so each of its nodes down its parens is the
@@ -403,16 +409,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   keyed by the elaboration's routine (`elabCanon`), place-sig's by INST's
   (`compiler/check_inst_keys.vl:ikKeyIn`), and a value handed to a callee that writes into it is
   not followed back. Removed by FNREP R3-3, when the composition reads place-sig's classes.
-- Legacy: the decision is written back through the set's tag fact so the tag query agrees
-  (`compiler/ir_fnrep.vl:irFnrepRetype` through `compiler/check_elab_cap.vl:fnTagMarkSwap`,
-  switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4-5a. R4-5 is split by
-  when a reader runs: R4-5a moves every reader after the decision onto the decided tables (the id
-  leaf, `fnrepStorageAt`, `fnrepCallStorage`), then makes a set's storage fixed when it is minted:
-  the decision keeps the check's set where its storage already matches the class's, and otherwise
-  interns a set of the same members born at the class's storage, so no rep, row or `$fnsig` key
-  dealt before the decision reads a fact that later moves; the write-back, `repForgetSet` and
-  `held-shared-set` then go. R4-5b, with R4-6, removes the tag halves read before the decision
-  and `fnTagHeldRepOf`.
+- Legacy: the decision's own sets are listed apart from the late tags
+  (`compiler/check_elab_cap.vl:fnTagFnrepMarked`, read by `compiler/check_fn_tag.vl:fnTagLateRows`),
+  and the decision is switched by `compiler/emit_state.vl:fnrepSwitchOn`; removed by FNREP R4-5a.
+  R4-5 is split by when a reader runs: R4-5a moves every reader after the decision onto the decided
+  tables (the id leaf, `fnrepStorageAt`, `fnrepCallStorage`) and fixes a set's storage at its mint;
+  R4-5b, with R4-6, removes the tag halves read before the decision and `fnTagHeldRepOf`.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4-5a for the readers after the decision and R4-5b for those before it.
 - A list of a function set delivered at a readonly list of a closed function type (a view), or
   spread into a list of one, is a converting copy at the check
@@ -427,10 +429,6 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   the copy, so a later write to the source is not seen through that view. Any hold on the class
   keeps the copy and its adapter; owed by FNREP R2's remaining hold steps: the copy goes once no
   such class is held.
-- Legacy: marking a set tagged forgets the rep layer's answers for every type carrying it by a hand
-  list (`compiler/emit_rep.vl:repForgetSet`). No emit epoch names the mark: a bump of
-  `tyEmitEpoch` rebuilds the rep tree, whose ids the built IR holds. Removed by FNREP R4-5 with
-  `fnTagged`, when storage is no longer a fact of the type.
 - A decided container's storage is read from the decision only for a list: `fnOwnLetKind`
   (`compiler/fnrep_param_kind.vl`), `compiler/ir_build.vl:globalStorage` and `globalInitValue`,
   since a record's kind also carries its holder row and nullability, which the type does not
