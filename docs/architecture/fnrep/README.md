@@ -131,8 +131,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     its member, by (`fnStmts` slot, source): its member's id in a Tag class, none in a Closure
     class; an undo clears it. Two classes creating at one key are both held (`held-shared-node`).
   - Legacy co-producers of the id leaf, removed by FNREP R4-6 with `fnTagDecide`: the check's own
-    `fnTagMark` and `fnTagLeafJoin` mark the leaves of the sets it tags, read only where the
-    decision walked no creation at the unit and source.
+    `fnTagMark` and `fnTagLeafJoin` mark the leaves (`fnTagLeafId`) and their sets
+    (`fnTagLeafSetOf`, read before the decision only) of the sets it tags. After the decision they
+    are read where the decided table has no entry at the reader's unit and source: a creation the
+    decision did not walk or held, or one read under a key other than the walk's, where the
+    check's mark answers.
   - `compiler/ir_fnrep.vl:containerWithSlot`: a slot class's containers (each record holding its
     field place, each list holding its element place) take a container type minted with that slot
     at the class's storage, as their node type and as the type each is built at (its rep stamp,
@@ -355,12 +358,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: the decision is written back through the set's tag fact so the tag query agrees
   (`compiler/ir_fnrep.vl:irFnrepRetype` through `compiler/check_elab_cap.vl:fnTagMarkSwap`,
   switched by `compiler/emit_state.vl:fnrepSwitchOn`); removed by FNREP R4-5a. R4-5 is split by
-  when a reader runs, not by file (coordinator ruling, 2026-12-11, on the architecture-reviewer's
-  plan): R4-5a, before R4-4, moves every reader that runs after the decision onto the decided
-  tables, in five PRs (the id leaf by unit; the node's storage, `fnrepStorageAt`; a call's,
-  `fnrepCallStorage`; the rep layer's storage-free function leaf, its storage answered by
-  `irFnrepPlaceStorage`; then the write-back, `held-shared-set` and `fnrepSwitchOn` go). R4-5b,
-  with R4-6, removes the tag halves read before the decision, the next item's.
+  when a reader runs: R4-5a moves every reader after the decision onto the decided tables (the id
+  leaf, `fnrepStorageAt`, `fnrepCallStorage`, the rep layer's function leaf, then the write-back,
+  `held-shared-set` and `fnrepSwitchOn` go); R4-5b, with R4-6, removes the tag halves read before
+  it, the next item's.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4-5a for the readers after the decision and R4-5b for those before it.
 - A list of a function set delivered at a readonly list of a closed function type (a view), or
   spread into a list of one, is a converting copy at the check
