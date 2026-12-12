@@ -59,6 +59,7 @@ import {
   regionsUse,
 } from "./binding_regions"
 import { recHoleIdentityArg } from "./check_hole_identity"
+import { arrowComposedClassDemands } from "./check_arrow_facts"
 import { emitFail, emitFailAt } from "./emit_bytes"
 import {
   instAdoptBankHook,
@@ -10982,8 +10983,8 @@ function elabCallsNamedFn(c: i32): boolean {
 }
 
 // Whether every function each key of the chain rooted at `r` in `up` binds its parameter to, or
-// is handed there by a call, has an instance at each of `sigs`. Each one that has none is a
-// demand the next round of the elaboration makes (`elabJoinDemandNote`).
+// is handed there by a call, has an instance at each of `sigs`: its storage class demands each
+// before this round (`elabClassDemandsEnqueue`), so one that has none is refused.
 function elabChainMembersBuilt(
   up: Map<i32, i32>,
   r: i32,
@@ -11046,8 +11047,7 @@ function elabKeyMembersBuilt(key: i32, sigs: i32[]): boolean {
   return ok
 }
 
-// Whether function `d` has an instance at each of `sigs`; each one it has none at is noted as a
-// demand.
+// Whether function `d` has an instance at each of `sigs`.
 function elabMembersAt(d: i32, sigs: i32[]): boolean {
   let ok = true
   for t in sigs {
@@ -11055,18 +11055,36 @@ function elabMembersAt(d: i32, sigs: i32[]): boolean {
     if !(f is TyFunc) {
       ok = false
     } else if elabMemberKeyAt(d, f.fnParamTypes) < 0 {
-      elabJoinDemandNote(d, f.fnParamTypes)
+      // The class demanded every member at every signature before this round (`elabClassDemandsEnqueue`).
+      if elabParamsBind(d, f.fnParamTypes, [], []) {
+        emitFail(
+          "emitProgram: internal: a bundle chain's member has no instance its storage class demanded",
+        )
+      }
       ok = false
     }
   }
   return ok
 }
 
-// The instances a chain's join found missing, carried from one round of the elaboration to the
-// next and enqueued at its start: each function and the parameter types it is wanted at.
-let elabJoinDemDecls: i32[] = []
-let elabJoinDemTys: i32[][] = []
-let elabJoinDemNew = false
+// Binds `d`'s signature against parameter types `pts` into `names`/`tys`; whether that binds a
+// closed name, the binding `elabEnqueueAtParams` enqueues.
+function elabParamsBind(
+  d: i32,
+  pts: i32[],
+  names: string[],
+  tys: i32[],
+): boolean {
+  const sig = nodeTyIxOf(d)
+  const f = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+  if !(f is TyFunc) || f.fnParamTypes.length != pts.length { return false }
+  let j = 0
+  while j < pts.length {
+    bindGenWalk(f.fnParamTypes[j], pts[j], names, tys)
+    j = j + 1
+  }
+  return names.length > 0 && tysClosed(tys)
+}
 
 // An untagged set of named functions and its rep are one value, stored as one closure: a hole's
 // binding of the set is keyed at the rep an earlier round carried once its members' instances agreed
@@ -11251,11 +11269,10 @@ function elabHoleRowSite(r: i32): boolean {
 
 // After a round: takes every carried fact, each whatever another found; true when any is new.
 export function elabRoundFactsTake(): boolean {
-  const j = elabJoinDemandsTake()
   const r = elabRealReachTake()
   const s = elabSetRepFactsTake()
   const m = mintMultiSigTake()
-  return j || r || s || m
+  return r || s || m
 }
 
 // After a round: carries each default instance a non-guess demand reached; true when one is new.
@@ -11302,31 +11319,6 @@ export function elabJoinDemandsReset() {
   elabSetRepCarried = Map()
   elabSetRepNever = []
   elabSetRepSeen = []
-  elabJoinDemDecls = []
-  elabJoinDemTys = []
-  elabJoinDemNew = false
-  return 0
-}
-
-// Whether the last join noted a demand no earlier round carried, which a further round makes.
-function elabJoinDemandsTake(): boolean {
-  const grew = elabJoinDemNew
-  elabJoinDemNew = false
-  return grew
-}
-
-// Notes function `d` wanted at parameter types `pts`, once.
-function elabJoinDemandNote(d: i32, pts: i32[]) {
-  let i = 0
-  while i < elabJoinDemDecls.length && i < elabJoinDemTys.length {
-    if elabJoinDemDecls[i] == d && elabTyListSame(elabJoinDemTys[i], pts) {
-      return 0
-    }
-    i = i + 1
-  }
-  elabJoinDemDecls.push(d)
-  elabJoinDemTys.push(pts.slice(0))
-  elabJoinDemNew = true
   return 0
 }
 
@@ -11341,12 +11333,14 @@ function elabTyListSame(a: i32[], b: i32[]): boolean {
   return true
 }
 
-// Enqueues each carried demand, so this round mints it on time.
-function elabJoinDemandsEnqueue() {
+// Enqueues each instance a storage class of parameters demands (`arrowComposedClassDemands`):
+// every member it holds at every signature called through it, before the round that reads them.
+function elabClassDemandsEnqueue() {
+  const ds = arrowComposedClassDemands()
   let i = 0
-  while i < elabJoinDemDecls.length && i < elabJoinDemTys.length {
-    elabEnqueueAtParams(elabJoinDemDecls[i], elabJoinDemTys[i])
-    i = i + 1
+  while i + 1 < ds.length {
+    elabEnqueueAtParams(ds[i], ds.slice(i + 2, i + 2 + ds[i + 1]))
+    i = i + 2 + ds[i + 1]
   }
   return 0
 }
@@ -13146,8 +13140,8 @@ export function elabRun() {
       )
     }
   }
-  // The instances an earlier round's join found missing are this round's demands.
-  elabJoinDemandsEnqueue()
+  // Each member a storage class of parameters holds, at each signature called through it.
+  elabClassDemandsEnqueue()
   elabSettle(0)
   elabRepRowInstances()
   // A row binding a set of functions is also the instance at the set's rep, which mono builds.
@@ -14615,23 +14609,12 @@ function elabInstParamTys(d: i32): i32[] {
 
 // Enqueues `d` bound by its signature against parameter types `pts`.
 function elabEnqueueAtParams(d: i32, pts: i32[]) {
-  const sig = nodeTyIxOf(d)
-  if sig < 0 || sig >= T.tys.length { return 0 }
-  const f = tyAt(sig)
-  if !(f is TyFunc) || f.fnParamTypes.length != pts.length { return 0 }
   const names: string[] = []
   const tys: i32[] = []
-  let i = 0
-  while i < pts.length {
-    bindGenWalk(f.fnParamTypes[i], pts[i], names, tys)
-    i = i + 1
-  }
-  if names.length > 0 && tysClosed(tys) {
-    const k = elabEnqueue(d, names, tys, -1, tys)
-    elabReachNote(-1, k, -1)
-    return k
-  }
-  return -1
+  if !elabParamsBind(d, pts, names, tys) { return -1 }
+  const k = elabEnqueue(d, names, tys, -1, tys)
+  elabReachNote(-1, k, -1)
+  return k
 }
 
 // Whether node `g` is a lambda, enclosed by nothing that binds, a parameter of which holds a set
@@ -21564,22 +21547,27 @@ export function elabKeySig(k: i32): i32 {
   return mkFuncTy(ps, r)
 }
 
-// Whether instance `k` of `d`, typed `f`, takes parameter types `pTys`, reading a hole parameter's
-// type from the binding `k` holds for its hole name.
-function elabKeyBindsParams(k: i32, d: i32, f: TyFunc, pTys: i32[]): boolean {
-  const fd = nodeAt(d)
+// Whether instance `k` of `d`, typed `f`, takes parameter types `pTys`: 1 where it binds each to
+// that type, -1 where it binds some parameter to another closed type than the closed one there, 0
+// where neither is known. A hole parameter's type is read from the binding `k` holds for its name.
+function elabKeyParamsAgree(k: i32, d: i32, f: TyFunc, pTys: i32[]): i32 {
+  if k < 0 || k >= ekNames.length || k >= ekTys.length { return 0 }
+  if f.fnParamTypes.length != pTys.length { return 0 }
+  const fd = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   const nm = if fd is FuncDecl { fd.fnName } else { "" }
-  let i = 0
-  while i < pTys.length {
+  let all = 1
+  for p, i in pTys {
     let st = substTyDeep(f.fnParamTypes[i], ekNames[k], ekTys[k])
     if st >= 0 && tyHasHole(st) {
       const at = strListIndexOf(ekNames[k], paramHoleName(nm, d, i))
       st = if at >= 0 && at < ekTys[k].length { ekTys[k][at] } else { -1 }
     }
-    if st < 0 || !tySameSealed(widenLitTy(st), pTys[i]) { return false }
-    i = i + 1
+    if st < 0 || p < 0 || !tySameSealed(widenLitTy(st), p) {
+      if st >= 0 && p >= 0 && elabTyClosed(st) && elabTyClosed(p) { return -1 }
+      all = 0
+    }
   }
-  return true
+  return all
 }
 
 // The key the elaboration noted for function value `x` of `decl` under the instance being walked;
@@ -21598,24 +21586,17 @@ export function elabValueKeyAt(x: i32, decl: i32, pTys: i32[]): i32 {
     const k = vs[j + 1]
     if vs[j] == top && ekDecl[k] == d {
       if first < 0 { first = k }
-      if (
-        f is TyFunc
-        && f.fnParamTypes.length == pTys.length
-        && elabKeyBindsParams(k, d, f, pTys)
-      ) {
-        return k
-      }
+      if f is TyFunc && elabKeyParamsAgree(k, d, f, pTys) == 1 { return k }
     }
     j = j + 2
   }
-  if (first >= 0 && f is TyFunc && f.fnParamTypes.length == pTys.length) {
-    for k in elabKidsAt(d, top) {
-      if elabKeyBindsParams(k, d, f, pTys) { return k }
-    }
+  for k in if first >= 0 { elabKidsAt(d, top) } else { [] } {
+    if f is TyFunc && elabKeyParamsAgree(k, d, f, pTys) == 1 { return k }
   }
-  if first >= 0 || cwFnValueDeclOf(x) != d { return first }
-  // A hole function's one root instance is that instance at every read, a clone's included.
-  return elabSoleHoleKeys.get(d) ?? -1
+  // A noted or sole key stands for this read only where it does not bind another parameter type
+  // than the read's: a value spread into two lists at two types is two instances (D19342).
+  const k1 = if first >= 0 || cwFnValueDeclOf(x) != d { first } else { elabSoleHoleKeys.get(d) ?? -1 }
+  return if k1 >= 0 && f is TyFunc && elabKeyParamsAgree(k1, d, f, pTys) < 0 { -1 } else { k1 }
 }
 
 // The instance of `decl` a function value at `x` delivered to a typed slot is: the one the
@@ -21668,7 +21649,7 @@ export function elabHoleKeyAtPins(decl: i32, pTys: i32[]): i32 {
   let r = -1
   let under = -1
   for k in elabHoleDeclKeys.get(d) ?? [] {
-    if elabKeyBindsParams(k, d, f, pTys) {
+    if elabKeyParamsAgree(k, d, f, pTys) == 1 {
       if r >= 0 && !elabKeysBindHolesAlike(r, k, d) { return -1 }
       if r < 0 { r = k }
       if under < 0 && top >= 0 && elabReaches(top, k) { under = k }

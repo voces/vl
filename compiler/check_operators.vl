@@ -404,7 +404,7 @@ import {
   writeBarredByLoop,
 } from "./check_narrow_paths"
 import { armLit } from "./check_nj_join"
-import { valueJoinArmTys } from "./check_value_join"
+import { valueJoinArmTys, valueJoinEnd } from "./check_value_join"
 import { tyParamsPart } from "./check_type_shape"
 import {
   checkInferredMapKey,
@@ -471,6 +471,7 @@ import {
   assignable,
   bindGenWalk,
   cnhFill,
+  coalTailJoin,
   constrainEmpty,
   eqKeepsWideLit,
   eqNonNullMutual,
@@ -480,11 +481,9 @@ import {
   joinArmLit,
   joinArmTys,
   joinTys,
-  keepListStorage,
   nameToTyAt,
   narPinWriteAt,
   nhFillLinked,
-  njFixSet,
   numScalarMixMsg,
   numUnionBinTy,
   opDeclFor,
@@ -1580,7 +1579,8 @@ function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     // so does a default the join keeps apart from a parameter under a constructor (`T[]` beside
     // `boolean[]`, or beside a literal's width there).
     if coalParamDefault(innerFull, rt) || tyParamsPart(innerFull, rt, 0) {
-      return joinArmLit(innerFull, false, rt, armLit(rt, n.binRight))
+      const pj = joinArmLit(innerFull, false, rt, armLit(rt, n.binRight))
+      return coalJoinTerm(n, innerFull, rt, pj)
     }
     // When the default fits the non-null LHS type (with contextual coercion), the `??` result
     // IS that LHS type, not `joinTys`' LUB — which would widen a litunion field to `string`. An
@@ -1617,19 +1617,19 @@ function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     }
     // An existing record on either side is never widened in place: the join keeps it as a
     // member (record covariance A).
-    njFixSet(recJoinFixed(n.binLeft), recJoinFixed(n.binRight))
     // A list on either side that already exists keeps its own storage: the join holds both.
-    const jt = keepListStorage(
+    const jt = coalTailJoin(
       innerFull,
+      recJoinFixed(n.binLeft),
       !armLit(innerFull, n.binLeft),
       rt,
+      recJoinFixed(n.binRight),
       !armLit(rt, n.binRight),
-      coalJoinTys(innerFull, rt),
     )
     // An element read from a map or list is delivered at the join, which its bindings adopt.
     coalPendContainerRead(n.binLeft, innerFull, jt)
     coalPendContainerRead(n.binRight, rt, jt)
-    return jt
+    return coalJoinTerm(n, innerFull, rt, jt)
   }
   // A hole left operand defers the whole tail above to the pin (`HD_COAL`): answering `lt` kept
   // the null `??` removed (D1693).
@@ -1640,6 +1640,18 @@ function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     return cd
   }
   return lt
+}
+
+// The `??` `n` joined at `jt` over left `lt` (past its null) and default `rt`: over a parameter, the
+// join term each pin answers as the tail below joins the operands' types there (`coalJoinAt`).
+function coalJoinTerm(n: BinExpr, lt: i32, rt: i32, jt: i32): i32 {
+  const term = valueJoinEnd(
+    jt,
+    [n.binLeft, n.binRight],
+    [lt, rt],
+    "??" + coalFixOf(n),
+  )
+  return if term >= 0 { term } else { jt }
 }
 
 // Queue operand `x` (a `ty`) as delivered at the `??` result `jt` when it reads an element of a
