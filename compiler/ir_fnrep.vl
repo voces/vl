@@ -47,6 +47,7 @@ import {
   fnrepResultsClear,
   fnrepWalkedNote,
   lvValueOf,
+  nulFnIdBoxRegistered,
 } from "./fnrep_state"
 import {
   IR_STUB_UNIT,
@@ -225,6 +226,7 @@ import {
   LetDecl,
   Member,
   ObjLit,
+  OptMember,
   P,
   Param,
   Paren,
@@ -265,7 +267,7 @@ import {
 import { fnOwnParamKind } from "./fnrep_param_kind"
 import { nodeTyIxIn, nodeTyRecordDecided } from "./check_node_tys"
 import { unwrapParen } from "./emit_base"
-import { emitFailAt } from "./emit_bytes"
+import { emitFail, emitFailAt } from "./emit_bytes"
 import { fnTagLateMove } from "./check_fn_tag_facts"
 import { gckDrop } from "./emit_nullable_rets"
 import { rlSlotOfTyOrTwin, structRowOfRecordTy } from "./emit_shape_rows"
@@ -868,6 +870,41 @@ export function unkeyed(kind: string) {
   const n = unkeyedN[kind] ?? 0
   if n == 0 { unkeyedKinds.push(kind) }
   unkeyedN[kind] = n + 1
+  return 0
+}
+
+// A `?.` chain's value (`ROptRead`): the leaf field of its root `orV` (`optChainRootOf`, below the
+// last `?.`), read link by link through each record's field slot; a link whose container is no
+// plain record reads every field of a matching rep (`fieldReadByRep`).
+function optReadFlow(fnPos: i32, f: IrFn, dRep: i32, dP: i32, r: ROptRead) {
+  const props: string[] = []
+  let n = unwrapParen(r.orAt)
+  let guard = 0
+  while n >= 0 && n < P.nodes.length && guard < P.nodes.length {
+    const nd = nodeAt(n)
+    if nd is OptMember {
+      props.push(nd.omProp)
+      n = unwrapParen(nd.omObj)
+    } else {
+      n = -1
+    }
+    guard = guard + 1
+  }
+  let c = ctrOf(fnPos, f, r.orV)
+  let rec = strip(irOpndRep(f, r.orV))
+  let ty = opTy(f, r.orV)
+  let i = props.length - 1
+  while i >= 0 {
+    const names = if repNodeAt(rec) is RRecord { repRecordFieldNames(rec) } else { [] }
+    const k = strListIndexOf(names, props[i])
+    if k < 0 { return fieldReadByRep(dRep, dP, c, rec, ty, "ROptRead") }
+    if i == 0 { return fieldRead(dRep, dP, c, rec, k, ty) }
+    const ks = repNodeKids(rec)
+    c = kidOf(c, fieldKid(rec, k))
+    ty = fieldTy(ty, rec, k)
+    rec = strip(ks[k])
+    i = i - 1
+  }
   return 0
 }
 
@@ -2131,7 +2168,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     RListStage => flowVO(fnPos, f, dst, r.rsgV)
     RNicheRead => flowVO(fnPos, f, dst, r.nrV)
     RNulNoneBox => flowVO(fnPos, f, dst, r.nnV)
-    ROptRead => flowVO(fnPos, f, dst, r.orV)
+    ROptRead => optReadFlow(fnPos, f, dRep, dP, r)
     RRecDown => flowVO(fnPos, f, dst, r.rdV)
     RRecover => flowVO(fnPos, f, dst, r.rcV)
     RRetag => flowVO(fnPos, f, dst, r.rgV)
@@ -4217,7 +4254,17 @@ export function irFnrepRetype(): i32 {
     if (
       resUnknown
       || resU.length > 0 && (unseen[r] ?? false)
-      || !valueResultsAgree(resU, r, s, tagSoFar, cloSoFar, crBySrc, capR, unconv)
+      || !valueResultsAgree(
+        resU,
+        r,
+        ps,
+        s,
+        tagSoFar,
+        cloSoFar,
+        crBySrc,
+        capR,
+        unconv,
+      )
     ) {
       decHeldResult = decHeldResult + 1
       decWhy[r] = "held-result"
@@ -4232,17 +4279,15 @@ export function irFnrepRetype(): i32 {
       const pv = t0 < 0
         && nodeAt(nodes[i1]) is Param
         && paramTabled(ps, nodes[i1])
-      if !pv && (t0 < 0 || t0 >= T.tys.length || !(tyAt(t0) is TyFunc)) {
-        ok = false
-      }
+      if !pv && !fnLeafTy(t0) { ok = false }
       i1 = i1 + 2
     }
-    // A container node is re-typed only where its type has the slot.
+    // A container node is re-typed only where its type has the slot, and a nullable slot not
+    // at all: its rows are minted before the decision, and none holds the nullable's box.
     let r1 = 0
     while r1 < recN.length {
-      if slotTyOf(nodeTyIn(recN[r1], recN[r1 + 1]), recNm[r1 / 2]) < 0 {
-        ok = false
-      }
+      const lt = slotTyOf(nodeTyIn(recN[r1], recN[r1 + 1]), recNm[r1 / 2])
+      if lt < 0 || !(tyAt(lt) is TyFunc) { ok = false }
       r1 = r1 + 2
     }
     // A record re-typed in an open frame mints an open record, which every reader takes past to
@@ -4312,7 +4357,7 @@ export function irFnrepRetype(): i32 {
       if t0 < 0 { continue }
       // Moved against what the readers built before the decision read, not the decision's read.
       const rd = if fx >= 0 { scopeTyAt(n, fx) } else { nodeTyAt(n, -1) }
-      const nt = storedAt(t0, s)
+      const nt = slotLeafMint(t0, s)
       if nt != t0 || nt != rd { moved = true }
       retypeNodeAt(n, fx, nt, s)
     }
@@ -4344,24 +4389,22 @@ export function irFnrepRetype(): i32 {
       const qt = if placeKind[q] == "p" && tabled { keyedParTy(ps, u, q) } else { -1 }
       if qt >= 0 {
         parQ.push(q)
-        const pt = storedAt(qt, s)
+        const pt = slotLeafMint(qt, s)
         const pi = (placeParSlot[q] ?? -1) - envSlotShift(fnStmts[u])
         const was = fnOwnParamKind(u, pi)
-        if pt != qt || was != (if s >= 0 { "i32" } else { "closure" }) {
-          moved = true
-        }
-        fnrepParamSet(u, pi, pt, if s >= 0 { 1 } else { 0 })
+        if pt != qt || was != (repSigKindOfTy(pt) ?? was) { moved = true }
+        fnrepParamSet(u, pi, pt, leafTagFlag(pt, s))
       }
     }
     let ru = 0
     while ru < resU.length {
       const qt = placeTy[resQ[ru]]
-      if qt >= 0 && qt < T.tys.length && tyAt(qt) is TyFunc {
-        const rt = storedAt(qt, s)
+      if fnLeafTy(qt) {
+        const rt = slotLeafMint(qt, s)
         // A result's readers built before the decision are not compared here, so an agreeing
         // class's result write counts as a move.
         if rt != qt || !differs { moved = true }
-        fnrepResultSet(resU[ru], rt, if s >= 0 { 1 } else { 0 })
+        fnrepResultSet(resU[ru], rt)
       }
       ru = ru + 1
     }
@@ -4390,7 +4433,7 @@ export function irFnrepRetype(): i32 {
     if !differs && moved {
       undoRetype(nodes, olds, recN, recOlds, leaves)
       keyedTablesClear(parQ)
-      for u1 in resU { fnrepResultSet(u1, -1, -1) }
+      for u1 in resU { fnrepResultSet(u1, -1) }
       decHeldAgreesMoved = decHeldAgreesMoved + 1
       undone = undone + 1
       decWhy[r] = "held-agrees-moved"
@@ -4411,7 +4454,7 @@ export function irFnrepRetype(): i32 {
       && containersAgree(recN, recNm, s)
       && nodesRead(nodes, s)
     if rowless || !readers {
-      for u0 in resU { fnrepResultSet(u0, -1, -1) }
+      for u0 in resU { fnrepResultSet(u0, -1) }
       keyedTablesClear(parQ)
       undoRetype(nodes, olds, recN, recOlds, leaves)
       undone = undone + 1
@@ -4508,6 +4551,7 @@ export function irFnrepRetype(): i32 {
         && !valueResultsAgree(
           rtResU[k],
           rtRoot[k],
+          rtPs[k],
           rtS[k],
           tagRoot,
           cloRoot,
@@ -4539,7 +4583,7 @@ export function irFnrepRetype(): i32 {
       if rtMoved[k2] && rtRecN[k2].length > 0 {
         decRetypedContainer = decRetypedContainer - 1
       }
-      for u1 in rtResU[k2] { fnrepResultSet(u1, -1, -1) }
+      for u1 in rtResU[k2] { fnrepResultSet(u1, -1) }
       keyedTablesClear(rtParQ[k2])
       decRetypedResult = decRetypedResult - rtResU[k2].length
       if byResult[k2] {
@@ -5082,8 +5126,10 @@ function returnsPlainAll(units: i32[]): boolean {
 }
 
 // Whether type `t` is a value of set `s`, or for `s` -1 a closure.
-function tyHolds(t: i32, s: i32): boolean {
-  if t < 0 { return false }
+function tyHolds(t0: i32, s: i32): boolean {
+  if t0 < 0 { return false }
+  const o = if t0 < T.tys.length { tyAt(t0) } else { null }
+  const t = if o is TyNullable && o.nJoin == 0 { o.nInner } else { t0 }
   const rs = fnTagSetOfTy(t)
   if s >= 0 && rs != s { return false }
   if s < 0 && rs >= 0 { return false }
@@ -5099,6 +5145,7 @@ function tyHolds(t: i32, s: i32): boolean {
 function valueResultsAgree(
   units: i32[],
   r: i32,
+  ps: i32[],
   s: i32,
   tagRoot: {[i32]: boolean},
   cloRoot: {[i32]: boolean},
@@ -5107,7 +5154,7 @@ function valueResultsAgree(
   unconv: {[i32]: boolean},
 ): boolean {
   for u in units {
-    const conv = entryConverts(u, r, capR)
+    const conv = entryConverts(u, r, ps, capR)
     for v in vcByUnit[u] ?? [] {
       if vcToday[v] == "direct" { continue }
       const vr = find(vcPlace[v])
@@ -5131,11 +5178,25 @@ function valueResultsAgree(
 
 // Whether unit `u`'s closure entry converts its decided result, class `r`'s storage, to the
 // result of the `$fnsig` it is called at: `u` carries no env, so the table holds it through its
-// thunk (`ir_build.vl:buildThunk`), and no member of `r` captures, so no frame is needed to make
-// a member's closure from its id.
-function entryConverts(u: i32, r: i32, capR: {[i32]: boolean}): boolean {
+// thunk (`ir_build.vl:buildThunk`), no member of `r` captures, so no frame is needed to make a
+// member's closure from its id, and the result is no nullable, which the thunk does not convert.
+function entryConverts(
+  u: i32,
+  r: i32,
+  ps: i32[],
+  capR: {[i32]: boolean},
+): boolean {
   if u < 0 || u >= fnStmts.length || envSlotShift(fnStmts[u]) != 0 {
     return false
+  }
+  for q in ps {
+    const t = if q < placeTy.length { placeTy[q] } else { -1 }
+    if placeKind[q] == "r"
+      && placeUnit[q] == u
+      && t >= 0
+      && tyAt(t) is TyNullable {
+      return false
+    }
   }
   return !(capR[r] ?? false)
 }
@@ -5328,6 +5389,12 @@ function containerWithSlot(t: i32, name: string, s: i32): i32 {
 function slotLeafMint(v0: i32, s: i32): i32 {
   const o = tyAt(v0)
   if o is TyNullable && o.nJoin == 0 {
+    // A set's nullable id is stored in `i32 | null`, registered before the decision.
+    if s >= 0 && !nulFnIdBoxRegistered() {
+      emitFail(
+        "internal compiler error: a nullable function decided at a tag has no id box",
+      )
+    }
     const inner = slotLeafMint(o.nInner, s)
     return if inner == o.nInner { v0 } else { mkNullableTy(inner) }
   }
@@ -5570,8 +5637,7 @@ function keyedParTy(ps: i32[], u: i32, q: i32): i32 {
     const n = placeNodeOf(v)
     if n >= 0 && idCanon(n) == pd { ty = placeTy[v] }
   }
-  if ty < 0 || ty >= T.tys.length || !(tyAt(ty) is TyFunc) { return -1 }
-  return ty
+  return if fnLeafTy(ty) { ty } else { -1 }
 }
 
 // Whether place `q` of keyed unit `u` is one the builder reads from the decided tables, not from a
@@ -5582,7 +5648,7 @@ function keyedServed(ps: i32[], u: i32, q: i32): boolean {
   if k == "p" { return keyedParTy(ps, u, q) >= 0 }
   if k == "r" {
     const qt = if q < placeTy.length { placeTy[q] } else { -1 }
-    return qt >= 0 && qt < T.tys.length && tyAt(qt) is TyFunc
+    return fnLeafTy(qt)
   }
   // A value place's node is re-typed into the decided-node table (`retypeNodeAt`), which the
   // builder reads first.
@@ -7204,4 +7270,19 @@ function convOtherTy(v: i32, c: i32): string {
     if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 },
   )
   return if own >= 0 { tyToStrUser(own) } else { "?" }
+}
+
+// Whether `t` is one function type, or one with a `| null` (`slotLeafMint` keeps it).
+function fnLeafTy(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  const o = tyAt(t)
+  if o is TyNullable && o.nJoin == 0 { return fnLeafTy(o.nInner) }
+  return o is TyFunc
+}
+
+// A decided parameter's tag flag at storage `t` of set `s`: a function type's id (1) or closure
+// (0); a nullable one takes none, its readers reading the type.
+function leafTagFlag(t: i32, s: i32): i32 {
+  if !(tyAt(t) is TyFunc) { return -1 }
+  return if s >= 0 { 1 } else { 0 }
 }
