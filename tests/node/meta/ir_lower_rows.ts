@@ -131,7 +131,6 @@ const TABLE: Record<string, string> = {
   mapRecvTyIn: "a map receiver's type",
   lmForUnionArms: "the map arms of a `for` over a union of maps",
   armSiteRecv: "the receiver of an arm-site read",
-  printUnionPlan: "whether a print of a union lowers",
   printPlanPinNull: "whether the print plan reads a null-pinned box",
   memberCallYieldsValue: "whether a member call yields a value",
   callSpillsFcpArg: "whether a `fromCodePoints` argument spills",
