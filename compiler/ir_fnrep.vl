@@ -495,6 +495,8 @@ let cloneSlots: {[i32]: i32[]} = Map()
 export let dcCallee: i32[] = []
 export let dcArity: i32[] = []
 export let unitArity: {[i32]: i32} = Map()
+// Per walked unit, its parameters' types as built, in wasm order (captures first).
+let unitParTys: {[i32]: i32[]} = Map()
 // Each devirtualized call's binding place, its one callee slot and its source call node: `lost`
 // reads what reaches the binding against that callee.
 export let dvPlace: i32[] = []
@@ -648,6 +650,7 @@ export function irFnrepReset() {
   fnrepLeavesReset()
   fnrepCallsReset()
   unitArity = Map()
+  unitParTys = Map()
   dvPlace = []
   dvCallee = []
   dvAt = []
@@ -2710,6 +2713,9 @@ export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
   }
   unitArity[fnPos] = ps.length
   unitParams = ps
+  const pts: i32[] = []
+  for pv in ps { pts.push(varTy(f, pv)) }
+  unitParTys[fnPos] = pts
   let k = 0
   while k < ps.length {
     const p = varPlace(fnPos, f, ps[k])
@@ -3028,37 +3034,23 @@ function oneUnitOf(d: i32, hint: i32): i32 {
   return orig
 }
 
-// Whether function type `ft` takes parameter types `ps`, each the same sealed type.
-// Whether value call `v`'s own sealed signature takes other parameters than key type `t` while
-// naming the same `$fnsig` (an `i32` key's call passing a `boolean`): the key's unit is not known to
-// take the call's arguments.
-function ownArgsDiffer(v: i32, t: i32): boolean {
-  const o = ownSigTy(v, -1)
-  const ot = if o >= 0 { tyAt(o) } else { null }
-  const kt = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-  if !(ot is TyFunc)
-    || !(kt is TyFunc)
-    || ot.fnParamTypes.length != kt.fnParamTypes.length {
-    return false
-  }
+// Whether walked unit `fe` was built at closed key type `t`'s parameters: its built parameter types,
+// past its env, each the same sealed type as the key's. A unit built at an open parameter was built
+// at no signature a check knows, so it is not built at `t`; true where `fe` was not walked.
+function unitBuiltAt(fe: i32, t: i32): boolean {
+  const built = unitParTys[fe] ?? []
+  const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(f is TyFunc) || fe < 0 || fe >= fnStmts.length || !unitParTys.has(fe) { return true }
+  const shift = envSlotShift(fnStmts[fe])
+  if built.length != f.fnParamTypes.length + shift { return true }
   let i = 0
-  while i < ot.fnParamTypes.length {
-    if !tySameSealed(ot.fnParamTypes[i], kt.fnParamTypes[i]) { return true }
+  while i < f.fnParamTypes.length {
+    const bt = built[i + shift]
+    if bt < 0 || irTyOpen(bt) { return false }
+    if !tySameSealed(widenLitTy(bt), f.fnParamTypes[i]) { return false }
     i = i + 1
   }
-  return false
-}
-
-// Whether a creation's entries `js` store its own unit at key `i` and at another key of the same
-// `$fnsig` text: one unit at two signatures one `$fnsig` lowers (`i32` and `boolean`).
-function ownTwice(js: i32[], ks: string[], i: i32): boolean {
-  if i < 0 || i >= js.length || js[i] >= 0 { return false }
-  let j = 0
-  while j < ks.length && j < js.length {
-    if j != i && ks[j] == ks[i] && js[j] < 0 { return true }
-    j = j + 1
-  }
-  return false
+  return true
 }
 
 function sigTakes(ft: i32, ps: i32[]): boolean {
@@ -6766,9 +6758,9 @@ export function irFnrepConvNote() {
       rows.push(js)
     }
     // A call whose entry for a creation is its own unit, of an open type no check judged, has no
-    // unit to call there where that unit is stored at two signatures one `$fnsig` lowers, or where
-    // the call passes other arguments than the key's. A member known to fit or not to fit is judged
-    // already: one that does not fit is never reached (`memberFitsAt`).
+    // unit to call there where that unit was built at other parameters than the key's
+    // (`unitBuiltAt`). A member known to fit or not to fit is judged already: one that does not
+    // fit is never reached (`memberFitsAt`).
     let wm = 0
     while wm < vcPlace.length {
       const qm = vcPlace[wm]
@@ -6783,8 +6775,8 @@ export function irFnrepConvNote() {
         for c4 in byClass[r] ?? [] {
           if im >= 0
             && rows[cm][im] < 0
-            && (ownTwice(rows[cm], ks, im) || ownArgsDiffer(wm, ts[im]))
-            && ownFits(memberOwnTy(c4, crSlot[c4]), ts[im]) == -1 {
+            && ownFits(memberOwnTy(c4, crSlot[c4]), ts[im]) == -1
+            && !unitBuiltAt(crSlot[c4], ts[im]) {
             miss[convKey(c4, wm)] = true
           }
           cm = cm + 1
