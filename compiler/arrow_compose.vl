@@ -31,6 +31,7 @@ import {
   nodeChildren,
 } from "./ast"
 import { handBackArgOf } from "./check_hand_back"
+import { argOpenAny } from "./check_hole_links"
 import { memberArgClosed, memberBindingAt } from "./check_member_binding"
 import { composeFwdNote, composeFwdsReset } from "./compose_fwds"
 import {
@@ -61,6 +62,7 @@ import {
   arrowComposedFacts,
   arrowComposedFnOf,
   arrowComposedInstNote,
+  arrowComposedMapSlotNote,
   arrowComposedKeyOf,
   arrowComposedMultiNote,
   arrowComposedOpenNote,
@@ -609,12 +611,17 @@ function acInstFacts(q: i32) {
           if !elabTyClosed(r0) || tyHoldsHole(r0) { rsOpen = true }
         }
         // A call an argument of which never yields a value never runs, so it has no fact.
-        if holeArg {
+        // One handing an argument the default settled is keyed by the elaboration at that
+        // argument's entry (`openArgEntries`), which no member binding here forms: it is open.
+        if holeArg || argOpenAny(x) {
           arrowComposedOpenNote(st)
         } else if inLam && !closed || !runs {
         } else if rs.length > 0 && !rsOpen {
           arrowComposedFactNote(q, idCanon(x), st, rs)
           const kr = if f is FuncDecl { acCallerRooted(parenPeelIx(hn.callFn)) } else { 0 }
+          // A map's values are converted by no decision (the IR has no map-to-map conversion), so
+          // a set a map value slot holds is decided only at a second signature.
+          if kr == 2 || acUnderMapValue(parenPeelIx(hn.callFn)) { arrowComposedMapSlotNote(st) }
           if kr == 1 { arrowComposedPerCallerNote(st) }
           if f is FuncDecl {
             arrowComposedTakesNote(
@@ -1362,6 +1369,19 @@ function acUnderHole(r: i32, holes: i32[]): i32 {
     c = up
   }
   return 0
+}
+
+// Whether callee `x`'s place is a map value slot, or a slot of one, in the join in hand.
+function acUnderMapValue(x: i32): boolean {
+  const p = acPlaceOf(x)
+  let c = if p >= 0 { pcFind(acPc, p) } else { 0 - 1 }
+  const seen: i32[] = []
+  while c >= 0 && !i32ListHas(seen, c) {
+    seen.push(c)
+    if (acUpName[c] ?? "") == "m" { return true }
+    c = acUpR[c] ?? (0 - 1)
+  }
+  return false
 }
 
 // Whether root `r`, or a container it is a slot of, is lost.
