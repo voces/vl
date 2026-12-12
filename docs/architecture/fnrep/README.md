@@ -57,6 +57,14 @@ lowered:
    signature (the closure struct is signature-free), Bundle the entry at the call's key, which the
    decision records per call: a Closure class called at several signatures stores one entry per
    key in `$closure_k` ([`member-at-signature`](../proposals/member-at-signature.md)).
+   A member's instance at each call key of its class is demanded once, from the class's composed
+   calls, before the elaboration round that reads it; no instance is demanded from a binding's set
+   or an argument's spelling. The check-time composition unites the parameter places the
+   elaboration keys alike (a parameter bound to one function keyed by the signatures called
+   through it) and the places a caller hands its own parameter on whole into, and demands each
+   member a class holds at each closed signature called through it
+   (`compiler/arrow_compose.vl:acClassDemands`); the elaboration enqueues those at its round start
+   (`compiler/emit_elab.vl:elabClassDemandsEnqueue`), and `instSigDemands` reads the keys.
    Each member has a unit at each signature of its class: mono instances every call-signature key
    the elaboration makes for a hole lambda (a key binding only its own parameter holes, beside what
    its enclosing key binds) that no unit serves (`compiler/inst_sig_demand.vl:instSigDemands`): a
@@ -195,7 +203,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     container-typed move unifies its ends, and a container value with no class
     makes its destination lost, never fresh; function values flow along the writes by inclusion.
     A place is caller-rooted when every value reaching it comes from a hole parameter's slot, or a
-    hole parameter the seed rule follows into it (`acRootedBuild`).
+    hole parameter the seed rule follows into it (`acRootedBuild`). It exports each storage class
+    of parameters' member instances (`check_arrow_facts.vl:arrowComposedClassDemands`): every
+    member the class holds at every closed signature called through it, a bare `null` argument
+    and a member nested under a binder excepted, since neither names an instance of its own.
   - `compiler/ir_fnrep.vl:irFnrepRebuildUnits`: the units built again after the decision, read by
     `compiler/emit_sections.vl:buildCodePayload`: each unit holding a re-typed node, by the node's
     frame, and each holding a place of a re-typed class or calling its parameter or result.
@@ -359,7 +370,8 @@ or `$fnsig` key dealt from a set's storage before the decision that disagrees wi
 after it. A list cell, local or read declared at another row than the one the IR builds its value
 at. A dispatch arm, an
 instance demand or a parameter join made for a (member, call) pair no value of the member reaches:
-a pair that does not fit is a trap stub, and joins nothing. A closure whose env is built at one
+a pair that does not fit is a trap stub, and joins nothing. A member instance demanded from a
+binding's set or a syntactic argument rather than the storage class it is called through. A closure whose env is built at one
 struct type and read at another: units with one env layout take one env type. A call at one sealed
 signature running a unit built at another its `$fnsig` also lowers, including a unit keyed under an
 enclosing instance: each key is its own entry, and each unit is found at its key.
@@ -478,6 +490,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   instance of its encloser is in hand reads the module scope's join; a write through a declared
   function's container result is not seen by the callee's container. Removed by FNREP R3-3 and
   R3-5, when a creation carries its instance and the composition reads place-sig's classes.
+- A bundle chain's join still enumerates its members from the binding's set and the syntactic
+  arguments (`compiler/emit_elab.vl:elabChainMembersBuilt`), only to refuse one its class left
+  unbuilt; removed by R4-5b's next step. The set-call rows (`elabCalleeTargets`) and the arms
+  (`fnTagInstanceArms`) still read the binding's set, and `mintScopeRows` and the call-bind loop
+  still demand instances beside the class: co-producers, removed with A+B and R4-4.
 - The composition's per-instance join (`compiler/arrow_compose.vl:acHeldJoin`) is a co-producer of
   the member sets place-sig computes (`compiler/check_place_sig.vl:psBuild`): its instances are
   keyed by the elaboration's routine (`elabCanon`), place-sig's by INST's
