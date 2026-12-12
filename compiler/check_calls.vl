@@ -128,7 +128,6 @@ import {
   SS_RET,
   SS_UFCS,
   SolveAt,
-  adoptHoleLitArgs,
   assignableExpr,
   callResultTyAt,
   ctnWrittenCstrsAtCall,
@@ -155,6 +154,7 @@ import {
   lamRetFreshFn,
   litDeliverAtHole,
   moveElemArgCstrs,
+  solveHeadAt,
   solvePlain,
 } from "./check_assignable"
 import {
@@ -278,6 +278,7 @@ import {
 import {
   bankCoalHoles,
   callElemPins,
+  callPinsNone,
   ctnRefusedOp,
   dstRetypeLitArgs,
   holeCastPinCheck,
@@ -3645,31 +3646,48 @@ function callFtyPinCstrs(
   const nestCtx = substCtxNest(ownersCtx, nestMode, nestDecl)
   const nestWas = substCtxEnter(nestCtx)
   const wsVd = T.diags.length
-  adoptHoleLitArgs(vNames, vTys, cstrCallee, dhNames, dhArgNode)
   let opFn = cstrCallee
   if opFn < 0 { opFn = namedFn }
   const holeArgs = dhNames.length > 0
   if opFn < 0 && holeArgs { opFn = constLambdaOf(cfn, n.callFn) }
-  let fnValue = ""
-  if opFn < 0 && holeArgs { fnValue = calleeReassignedFnValue(cfn, n.callFn) }
-  judgeFnArgHoleCalls(
-    vNames,
-    vTys,
-    cstrCallee,
-    opFn,
-    fnValue,
-    cstrWho,
-    dhNames,
-    dhArgNode,
-  )
-  if cstrCallee == CSTR_NODECL && setOwners.length > 0 {
-    judgeSetMemberFieldCalls(setOwners, params, args, vNames, vTys)
+  const grp = callPinsNone()
+  grp.grpOpFn = opFn
+  if opFn < 0 && holeArgs {
+    grp.grpFnValue = calleeReassignedFnValue(cfn, n.callFn)
   }
-  instGenFnHolePins(vNames, vTys, cstrCallee)
-  // The instances just pinned are read at this call's own allocation copies from here on.
-  instAllocRebindCall(cstrCallee, ix, vNames, vTys)
-  pinUnreadGenFnArgs(vNames, vTys, cstrCallee, dhNames, dhArgNode)
-  pinHoleLambdaVals(vNames, vTys, ix, cstrCallee, opFn)
+  if cstrCallee == CSTR_NODECL {
+    grp.grpSetOwners = setOwners
+    grp.grpSetParams = params
+    grp.grpSetArgs = args
+  }
+  // The callee's binding speaks for its own type parameters only: an operator or a write on
+  // another generic's variable of the same name, read through a value of its type, stays open (D12212).
+  // A callee with no declaration (an element read) speaks for the generic its type's variables
+  // belong to.
+  let calleeOwner = topFnOwnerOf(cstrCallee)
+  if cstrCallee == CSTR_NODECL {
+    calleeOwner = tyFirstVarOwner(nodeTyOf(n.callFn), 64)
+  }
+  const rNames: string[] = []
+  const rTys: i32[] = []
+  const at: SolveAt = {
+    bNames: vNames,
+    bTys: vTys,
+    rNames: rNames,
+    rTys: rTys,
+    ix: ix,
+    callee: cstrCallee,
+    who: cstrWho,
+    hNames: dhNames,
+    hArgNo: dhArgNo,
+    hArgNode: dhArgNode,
+    kinds: SS_ALL,
+    toggles: true,
+    selfOwner: calleeOwner,
+    argOwner: topFnOwnerOf(cstrCallee),
+    pins: grp,
+  }
+  solveHeadAt(at, callInstGroup)
   if fsbName.length > 0 {
     fsbGenFnHolePins(fsbDeclAtNode(n.callFn), vNames, vTys, cstrCallee)
   }
@@ -3706,33 +3724,9 @@ function callFtyPinCstrs(
   // the module's top-level code, which that code's own pins ask.
   const strictCtx = substCtxStrict(nestCtx, nestCtx.strict || elabCapLive())
   const strictWas = substCtxEnter(strictCtx)
-  // The callee's binding speaks for its own type parameters only: an operator or a write on
-  // another generic's variable of the same name, read through a value of its type, stays open (D12212).
-  // A callee with no declaration (an element read) speaks for the generic its type's variables
-  // belong to.
-  let calleeOwner = topFnOwnerOf(cstrCallee)
-  if cstrCallee == CSTR_NODECL {
-    calleeOwner = tyFirstVarOwner(nodeTyOf(n.callFn), 64)
-  }
-  const rNames: string[] = []
-  const rTys: i32[] = []
-  const at: SolveAt = {
-    bNames: cNames,
-    bTys: cTys,
-    rNames: rNames,
-    rTys: rTys,
-    ix: ix,
-    callee: cstrCallee,
-    who: cstrWho,
-    hNames: dhNames,
-    hArgNo: dhArgNo,
-    hArgNode: dhArgNode,
-    kinds: SS_ALL,
-    toggles: true,
-    selfOwner: calleeOwner,
-    argOwner: topFnOwnerOf(cstrCallee),
-    pins: pins,
-  }
+  at.bNames = cNames
+  at.bTys = cTys
+  at.pins = pins
   forElemArgCstrs(n.callFn, ft, vNames, vTys)
   // The declared return rides the same pin: the body's mismatch check is vacuous under
   // a hole, and this is the first position that knows the instance.
@@ -3991,6 +3985,40 @@ function holeOpenCallsWait(
     const of = tyAt(oi)
     if of is TyFunc { holeChoiceWaits(a, of.fnParamTypes, -1) }
   }
+  return 0
+}
+
+// The instance group at the head of call `at`'s solve, over its binding as its literal arguments
+// rebound it: the function values handed to holes the callee calls are judged at the instances
+// those calls ask for, generic ones pinned there and read at the call's allocation copies, then
+// the unread ones defaulted and the lambdas pinned; `at.pins` carries the group's `grp*` inputs.
+function callInstGroup(at: SolveAt): i32 {
+  const p = at.pins
+  const vNames = at.bNames
+  const vTys = at.bTys
+  judgeFnArgHoleCalls(
+    vNames,
+    vTys,
+    at.callee,
+    p.grpOpFn,
+    p.grpFnValue,
+    at.who,
+    at.hNames,
+    at.hArgNode,
+  )
+  if p.grpSetOwners.length > 0 {
+    judgeSetMemberFieldCalls(
+      p.grpSetOwners,
+      p.grpSetParams,
+      p.grpSetArgs,
+      vNames,
+      vTys,
+    )
+  }
+  instGenFnHolePins(vNames, vTys, at.callee)
+  instAllocRebindCall(at.callee, at.ix, vNames, vTys)
+  pinUnreadGenFnArgs(vNames, vTys, at.callee, at.hNames, at.hArgNode)
+  pinHoleLambdaVals(vNames, vTys, at.ix, at.callee, p.grpOpFn)
   return 0
 }
 
