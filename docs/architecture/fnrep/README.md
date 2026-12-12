@@ -158,6 +158,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     A binding's read is written at the frame of the unit whose code holds it: the units are
     `fnStmts` (instances and lambda clones included) and their nesting `fnParent`, so a read inside
     a function, a generic instance or a lambda takes its own slot (`compiler/ir_fnrep.vl:readsOf`).
+    A place's node is its binding's declaration, or for a temp the statement defining it; for a
+    valued statement (`compiler/ir.vl:irOutVarOf`), the statement itself, not an arm
+    (`compiler/ir_fnrep.vl:valuedOut`).
     The nodes it writes for a place are its node, its binding's annotation and reads, and each node
     the loop-value rewrite made to carry a loop's value (the value `if`, its arms, the carrier and
     its reads), which `compiler/emit_rewrite.vl:loopValueRewrite` records in
