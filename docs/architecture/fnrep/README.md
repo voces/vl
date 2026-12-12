@@ -329,10 +329,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   open, so a set handed there is decided on the facts of the instances it did compose; the
   verifier holds the elaboration's call only where a mint route records it. Removed by FNREP
   R4-4, when the instance key carries no storage.
-- A one-member set called at two signatures is decided at the check, so the legacy Bundle deciders
-  ([§2.3 of the design](../../internals/fnrep-design-2026-11-30.md)), which re-derive a
-  one-closure-per-signature record without reading the decision, disagree with it where a maker
-  returns the member (loud); removed by FNREP R2, when those deciders read the decision. Where a
+- A one-member set called at two signatures is decided at the check. The maker record
+  (`compiler/emit_elab.vl:elabMakerLamRecord`, one of the legacy Bundle deciders of
+  [§2.3 of the design](../../internals/fnrep-design-2026-11-30.md)) stands down for a set the check
+  tagged, whose value is one id, and decides a class the check left untagged; the other Bundle
+  deciders do not read the decision. Removed by FNREP R2 when the decision demands a member's
+  instance at each signature of its class, the record's only other source of them. Where a
   hand-back returns it (`lap(f) { ...; return f }`), the composition does not follow the returned
   parameter, so its facts lack the caller's calls (loud, at the verifier); removed by FNREP R3-4's
   returned-value follow. A tagged dispatch's result read at the type's storage is loud too; it
