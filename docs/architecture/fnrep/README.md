@@ -74,7 +74,8 @@ lowered:
    fits, else the declaration's unit keyed there for a member with no environment, or, for a
    capturing member, its lambda's unit there sharing its environment (`keyUnitOf`,
    `memberUnitAtTy`); a call whose callee type is open is keyed at its own sealed signature
-   (`sealedCallTy`). The checker checks every
+   (`sealedCallTy`). A key is a sealed signature, not its `$fnsig`: two signatures one `$fnsig`
+   lowers (`(i32) => i32` and `(boolean) => boolean`) are two entries (`keyIndexOf`). The checker checks every
    value reaching a callee against the callee's type, so a pair that does not fit was never
    validated and no value of the member reaches the call; the class holds the member only because
    unification joins places, not values.
@@ -359,10 +360,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   open, so a set handed there is decided on the facts of the instances it did compose; the
   verifier holds the elaboration's call only where a mint route records it. Removed by FNREP
   R4-4, when the instance key carries no storage.
-- A one-member set called at two signatures is decided at the check, and a held class's entry at
-  a key is its member's unit there, capturing or not. A maker's lambda with a nullable result held
-  in a record field and called at two keys has no call key (`callRefPlainKey` keys no nullable
-  result), so its call is refused; removed by FNREP R2's nullable Tag storage. Where a
+- A one-member set called at two signatures is decided at the check. A maker's lambda with a
+  nullable result held in a container place (a record field or a list element) and called through
+  it has no call key (`callRefPlainKey` keys no nullable result), so its call is refused; removed by
+  FNREP R2's nullable Tag storage. Where a
   hand-back returns it (`lap(f) { ...; return f }`), the composition does not follow the returned
   parameter, so its facts lack the caller's calls (loud, at the verifier); removed by FNREP R3-4's
   returned-value follow. A tagged dispatch's result read at the type's storage is loud too; it
@@ -570,7 +571,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   set's members at the key's reps whatever its storage (`served-field`, `carriesSet`). Removed by
   FNREP R2 with the capturing member's entry per key; the open-signature call has no step yet.
 - Legacy: mono's earlier lambda-instance producers (`compiler/emit_mono.vl`: the
-  `elabLamProducerList` loop, `monoPinLamFromFlow`,
+  `elabLamProducerList` loop, `monoPinListElems`'s one-pin branch, `monoPinLamFromFlow`,
   `monoPinLamAtDelivery`) instance some of the same keys before the demand; removed by FNREP R2
   with the Bundle deciders, when the demand reads the composed calls.
 - A devirtualized call through a binding the builder keeps no variable for records no value call
