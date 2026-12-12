@@ -395,8 +395,7 @@ still answer part of a hole's type.
   lowering at the instance, and a printed one builds invalid wasm at the second of two instances;
   a union of maps whose value holds a record declines its per-arm read at the pin
   (`luPinDeclines`), removed when a map arm's value enters the value union by the element-union
-  arm rule; and an index that writes its own receiver is lowered out of order, removed when a
-  per-arm read whose index may write the receiver reads it once, ahead of the index.
+  arm rule.
 - A derived hole's answer at a pin (`compiler/check_relate_core.vl:substHoleTyReal`) restates the
   checker's rule per derivation kind. `HD_GNOT`, `HD_GIS` and `HD_HWR` read the checker's
   predicates (`elseFaceEmpty`, `isThenFaceTy`, `tyIsMapCellRecv`) and a coverage fact recorded at

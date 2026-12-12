@@ -225,6 +225,9 @@ the rep, and several conversions between disciplines are missing.
   family's storage (`compiler/ir_build.vl:atomToStr`, and the string-operand coercion), so a
   narrowed read of a field its family stores at the string is refused; removed by reading the
   field's storage from its row.
+- A per-arm read over a union of lists re-reads its receiver after its index
+  (`compiler/emit_classify.vl:armSiteReads`), so an index that writes its own receiver has no order
+  the lowering keeps; removed when such a read reads its receiver once, ahead of the index.
 
 ## Detail
 
