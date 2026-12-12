@@ -54,18 +54,24 @@ import { rcoal } from "./check_state"
 import {
   T,
   TY_ERR,
+  TyArray,
   TyFunc,
+  TyMap,
   TyNullable,
+  TyObj,
   TyUnion,
   TyVar,
   demangleMsg,
   mkFuncTy,
   primNameStr,
   tyAt,
+  tyElemOf,
   tyEqSameHoles,
   tyHasHole,
   tyIsHole,
+  tyKeyOf,
   tyToStrUser,
+  tyValOf,
 } from "./check_types"
 import { parenPeelIx, placeKeyOf } from "./check_places"
 import { nePopKeyOf } from "./check_narrow_ends"
@@ -87,6 +93,7 @@ import {
   HD_HWR,
   HD_ITER1,
   HD_ITER2,
+  HD_JOIN,
   HD_LITJ,
   HD_LITW,
   HD_OFLD,
@@ -100,11 +107,15 @@ import {
   hdDepthOf,
   hdField,
   hdInner,
+  hdJoinArms,
+  hdJoinTys,
   hdKidsOfBase,
   hdKind,
   hdOwnArgTy,
   hdRetMinted,
   hdRetShapes,
+  hdRootTy,
+  hdRowOf,
   hdRowOfTy,
   hdTyNameNote,
 } from "./check_hole_pins"
@@ -526,6 +537,7 @@ function hdRenderName(
   if kind == HD_SETR {
     return "?setr." + i32ToStr(alt) + "." + i32ToStr(inner) + "." + baseName
   }
+  if kind == HD_JOIN { return "?join." + i32ToStr(alt) + "." + baseName }
   if kind == HD_ARMJ {
     return "?armj." + i32ToStr(inner) + "." + i32ToStr(alt) + "." + baseName
   }
@@ -617,6 +629,54 @@ export function hdMint(
   const shape = if kind == HD_RET { hdOwnArrow(inner, base) } else { inner }
   const nm = hdRenderName(kind, field, shape, alt, bt.tvName)
   return hdMintNamed(kind, field, inner, alt, base, nm)
+}
+
+// The join term (`HD_JOIN`) of arms `arms` typed `tys` whose template face `face` holds a type
+// variable, rooted at the first one met; -1 where none is met.
+export function mkJoinHole(face: i32, arms: i32[], tys: i32[]): i32 {
+  const base = tyFirstVar(face, 16)
+  if base < 0 || arms.length == 0 { return -1 }
+  const j = hdMint(HD_JOIN, "", face, arms[0], base)
+  const row = hdRowOf(j)
+  if row < 0 { return -1 }
+  hdJoinArms[row] = arms
+  hdJoinTys[row] = tys
+  return j
+}
+
+// The first type variable met in `ty` not rooted at a lambda's own parameter hole (a lambda's
+// call answers it, not a pin), walking at most `depth` levels; -1 where none is met.
+function tyFirstVar(ty: i32, depth: i32): i32 {
+  if ty < 0 || ty >= T.tys.length || depth <= 0 || !tyHasTyVar(ty) { return -1 }
+  const t = tyAt(ty)
+  if t is TyVar {
+    const r = hdRootTy(ty)
+    const rv = if r >= 0 && r < T.tys.length { tyAt(r) } else { null }
+    const nm = if rv is TyVar { rv.tvName } else { "" }
+    return if nm.length > 3 && nm.slice(0, 3) == "?#L" { -1 } else { ty }
+  }
+  const kids: i32[] = []
+  if t is TyArray { kids.push(tyElemOf(t)) }
+  if t is TyNullable { kids.push(t.nInner) }
+  if t is TyUnion {
+    for m in t.uMembers { kids.push(m) }
+  }
+  if t is TyObj {
+    for f in t.objFieldTypes { kids.push(f) }
+  }
+  if t is TyMap {
+    kids.push(tyKeyOf(t))
+    kids.push(tyValOf(t))
+  }
+  if t is TyFunc {
+    for q in t.fnParamTypes { kids.push(q) }
+    kids.push(t.fnRet)
+  }
+  for k in kids {
+    const v = tyFirstVar(k, depth - 1)
+    if v >= 0 { return v }
+  }
+  return -1
 }
 
 // Arrow `inner` of a call of hole `callee`, each argument read by `hdOwnArgTy`: the callee's

@@ -322,6 +322,7 @@ import {
   HD_HWR,
   HD_ITER1,
   HD_ITER2,
+  HD_JOIN,
   HD_LITJ,
   HD_LITW,
   HD_OFLD,
@@ -339,6 +340,8 @@ import {
   hdField,
   hdInner,
   hdInnerIsTy,
+  hdJoinArms,
+  hdJoinTys,
   hdKind,
   hdKindIs,
   hdLinkOfNamed,
@@ -400,7 +403,12 @@ import {
   unkTyPartSet,
 } from "./check_messages"
 import { zeroBytesFixIx } from "./check_mismatch_notes"
-import { collectRetValues, isTopLevelStmt, joinArmIsLit } from "./check_nj_join"
+import {
+  armLit,
+  collectRetValues,
+  isTopLevelStmt,
+  joinArmIsLit,
+} from "./check_nj_join"
 import { nodeTyIx, nodeTyIxOf, nodeTyOf, nodeTySet } from "./check_node_tys"
 import {
   litTakesFloat,
@@ -12526,6 +12534,15 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     return optFieldAtPin(oPin, hdField[row])
   }
   if kind == HD_SETR { return setCallPinRet(row, bNames, bTys) }
+  if kind == HD_JOIN {
+    const subs: i32[] = []
+    for t in hdJoinTys[row] ?? [] {
+      const sub = substTyDeep(t, bNames, bTys)
+      if sub < 0 || tyHasHole(sub) { return -1 }
+      subs.push(sub)
+    }
+    return armJoinAt(hdJoinArms[row] ?? [], subs)
+  }
   if kind == HD_RET {
     // The call at the argument shape the binding gives it is its own variable, which the binding
     // may name directly; it is answered as that variable.
@@ -15022,6 +15039,63 @@ export function bindExplicitTyArgs(
     }
   }
   return true
+}
+
+// The held arms' types (`helds`) and the record-literal arms (`lits`, typed `litTys`) of a join
+// among `arms` (typed `tys`).
+export function heldJoinParts(
+  arms: i32[],
+  tys: i32[],
+  helds: i32[],
+  lits: i32[],
+  litTys: i32[],
+) {
+  for a, k in arms {
+    const tail = joinArmTail(a)
+    if tail >= 0 && nodeAt(tail) is ObjLit {
+      lits.push(a)
+      litTys.push(tys[k])
+    } else {
+      helds.push(tys[k])
+    }
+  }
+  return 0
+}
+
+// The record a join of held arms typed `helds` beside the record-literal arms `lits` (typed
+// `litTys`) is, or -1: every held arm the same record and every literal fitting it, so the
+// literals adapt and nothing widens (owner ruling 4.3).
+export function heldJoinOf(helds: i32[], lits: i32[], litTys: i32[]): i32 {
+  if helds.length == 0 { return -1 }
+  const held = helds[0]
+  for t in helds {
+    if t != held && !tyEq(held, t) { return -1 }
+  }
+  for a, k in lits {
+    if !joinArmFits(a, litTys[k], held) { return -1 }
+  }
+  return held
+}
+
+// The concrete join of arms `arms` typed `tys`: the held record where every held arm is it and
+// every record literal fits it (`heldJoinOf`), else the arms joined as an `if` joins them.
+export function armJoinAt(arms: i32[], tys: i32[]): i32 {
+  const helds: i32[] = []
+  const lits: i32[] = []
+  const litTys: i32[] = []
+  heldJoinParts(arms, tys, helds, lits, litTys)
+  if lits.length > 0 {
+    const h = heldJoinOf(helds, lits, litTys)
+    if h >= 0 { return h }
+  }
+  let j = -1
+  let jLit = true
+  for t, k in tys {
+    const lit = armLit(t, arms[k])
+    j = joinArmLit(j, jLit, t, lit)
+    jLit = jLit && lit
+  }
+  return j
 }
 
 // Whether arm `armIx`, valued `armTy`, fits destination `want`: by its type, or as its tail
