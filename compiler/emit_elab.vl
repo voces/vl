@@ -59,7 +59,7 @@ import {
   regionsUse,
 } from "./binding_regions"
 import { recHoleIdentityArg } from "./check_hole_identity"
-import { arrowComposedClassDemands, arrowComposedDbg } from "./check_arrow_facts"
+import { arrowComposedClassDemands } from "./check_arrow_facts"
 import { emitFail, emitFailAt } from "./emit_bytes"
 import {
   instAdoptBankHook,
@@ -10983,8 +10983,8 @@ function elabCallsNamedFn(c: i32): boolean {
 }
 
 // Whether every function each key of the chain rooted at `r` in `up` binds its parameter to, or
-// is handed there by a call, has an instance at each of `sigs`. Each one that has none is a
-// demand the next round of the elaboration makes (`elabJoinDemandNote`).
+// is handed there by a call, has an instance at each of `sigs`: each was demanded by its storage
+// class before this round (`elabClassDemandsEnqueue`), so one that has none is refused.
 function elabChainMembersBuilt(
   up: Map<i32, i32>,
   r: i32,
@@ -11047,8 +11047,7 @@ function elabKeyMembersBuilt(key: i32, sigs: i32[]): boolean {
   return ok
 }
 
-// Whether function `d` has an instance at each of `sigs`; each one it has none at is noted as a
-// demand.
+// Whether function `d` has an instance at each of `sigs`.
 function elabMembersAt(d: i32, sigs: i32[]): boolean {
   let ok = true
   for t in sigs {
@@ -11056,49 +11055,16 @@ function elabMembersAt(d: i32, sigs: i32[]): boolean {
     if !(f is TyFunc) {
       ok = false
     } else if elabMemberKeyAt(d, f.fnParamTypes) < 0 {
-      if elabParamsBind(d, f.fnParamTypes) && !elabClassDemands(d, f.fnParamTypes) {
-        const sd = elabSrcDecl(d)
-        const dn0 = nodeAt(d)
+      // The class demanded every member at every signature before this round (`elabClassDemandsEnqueue`).
+      if elabParamsBind(d, f.fnParamTypes) {
         emitFail(
-          "stepc-shadow: "
-            + (if dn0 is FuncDecl { dn0.fnName } else { "?" })
-            + " d=" + i32ToStr(d) + " src=" + i32ToStr(sd)
-            + " srcHit=" + (if elabClassDemands(sd, f.fnParamTypes) { "y" } else { "n" })
-            + " closed=" + (if elabTyClosed(nodeTyIxOf(d)) && !tyHasTyVar(nodeTyIxOf(d)) { "y" } else { "n" })
-            + " at " + elabCanonStr(t, []) + " DBG" + arrowComposedDbg(),
+          "emitProgram: internal: a bundle chain's member has no instance its storage class demanded",
         )
       }
-      elabJoinDemandNote(d, f.fnParamTypes)
       ok = false
     }
   }
   return ok
-}
-
-// Probe: the composed member instances the elaboration did not build, spelled; "" for none.
-export function elabClassDemandsUnbuilt(): string {
-  const ds = arrowComposedClassDemands()
-  let o = ""
-  let n = 0
-  let i = 0
-  while i + 1 < ds.length {
-    const d = ds[i]
-    const c = ds[i + 1]
-    const pts = ds.slice(i + 2, i + 2 + c)
-    i = i + 2 + c
-    if elabParamsBind(d, pts) {
-      if elabMemberKeyAt(d, pts) < 0 {
-        n = n + 1
-        if n <= 3 {
-          const dn = nodeAt(d)
-          o = o + (if dn is FuncDecl { dn.fnName } else { "?" }) + "@" + i32ToStr(d)
-          for t in pts { o = o + " " + elabCanonStr(t, []) }
-          o = o + "; "
-        }
-      }
-    }
-  }
-  return if n == 0 { "" } else { i32ToStr(n) + " unbuilt: " + o }
 }
 
 // Whether `d`'s signature against parameter types `pts` binds a closed name (`elabEnqueueAtParams`).
@@ -11115,35 +11081,6 @@ function elabParamsBind(d: i32, pts: i32[]): boolean {
   }
   return names.length > 0 && tysClosed(tys)
 }
-
-// Whether the composition demands `d` at parameter types `pts`.
-function elabClassDemands(d: i32, pts: i32[]): boolean {
-  const ds = arrowComposedClassDemands()
-  let i = 0
-  while i + 1 < ds.length {
-    const c0 = ds[i + 1]
-    const cs = ds.slice(i + 2, i + 2 + c0)
-    const dd = ds[i]
-    i = i + 2 + c0
-    if dd == d && cs.length == pts.length {
-      let same = true
-      let j = 0
-      while j < pts.length {
-        const c = elabSetRepCanonOf(cs[j])
-        if !tySameSealed(widenLitTy(c), pts[j]) && !tySameSealed(widenLitTy(cs[j]), pts[j]) { same = false }
-        j = j + 1
-      }
-      if same { return true }
-    }
-  }
-  return false
-}
-
-// The instances a chain's join found missing, carried from one round of the elaboration to the
-// next and enqueued at its start: each function and the parameter types it is wanted at.
-let elabJoinDemDecls: i32[] = []
-let elabJoinDemTys: i32[][] = []
-let elabJoinDemNew = false
 
 // An untagged set of named functions and its rep are one value, stored as one closure: a hole's
 // binding of the set is keyed at the rep an earlier round carried once its members' instances agreed
@@ -11328,11 +11265,10 @@ function elabHoleRowSite(r: i32): boolean {
 
 // After a round: takes every carried fact, each whatever another found; true when any is new.
 export function elabRoundFactsTake(): boolean {
-  const j = elabJoinDemandsTake()
   const r = elabRealReachTake()
   const s = elabSetRepFactsTake()
   const m = mintMultiSigTake()
-  return j || r || s || m
+  return r || s || m
 }
 
 // After a round: carries each default instance a non-guess demand reached; true when one is new.
@@ -11379,31 +11315,6 @@ export function elabJoinDemandsReset() {
   elabSetRepCarried = Map()
   elabSetRepNever = []
   elabSetRepSeen = []
-  elabJoinDemDecls = []
-  elabJoinDemTys = []
-  elabJoinDemNew = false
-  return 0
-}
-
-// Whether the last join noted a demand no earlier round carried, which a further round makes.
-function elabJoinDemandsTake(): boolean {
-  const grew = elabJoinDemNew
-  elabJoinDemNew = false
-  return grew
-}
-
-// Notes function `d` wanted at parameter types `pts`, once.
-function elabJoinDemandNote(d: i32, pts: i32[]) {
-  let i = 0
-  while i < elabJoinDemDecls.length && i < elabJoinDemTys.length {
-    if elabJoinDemDecls[i] == d && elabTyListSame(elabJoinDemTys[i], pts) {
-      return 0
-    }
-    i = i + 1
-  }
-  elabJoinDemDecls.push(d)
-  elabJoinDemTys.push(pts.slice(0))
-  elabJoinDemNew = true
   return 0
 }
 
@@ -11418,12 +11329,15 @@ function elabTyListSame(a: i32[], b: i32[]): boolean {
   return true
 }
 
-// Enqueues each carried demand, so this round mints it on time.
-function elabJoinDemandsEnqueue() {
+// Enqueues each instance a storage class of parameters demands (`arrowComposedClassDemands`):
+// every member it holds at every signature called through it, before the round that reads them.
+function elabClassDemandsEnqueue() {
+  const ds = arrowComposedClassDemands()
   let i = 0
-  while i < elabJoinDemDecls.length && i < elabJoinDemTys.length {
-    elabEnqueueAtParams(elabJoinDemDecls[i], elabJoinDemTys[i])
-    i = i + 1
+  while i + 1 < ds.length {
+    const pts = ds.slice(i + 2, i + 2 + ds[i + 1])
+    if elabParamsBind(ds[i], pts) { elabEnqueueAtParams(ds[i], pts) }
+    i = i + 2 + ds[i + 1]
   }
   return 0
 }
@@ -13223,8 +13137,8 @@ export function elabRun() {
       )
     }
   }
-  // The instances an earlier round's join found missing are this round's demands.
-  elabJoinDemandsEnqueue()
+  // Each member a storage class of parameters holds, at each signature called through it.
+  elabClassDemandsEnqueue()
   elabSettle(0)
   elabRepRowInstances()
   // A row binding a set of functions is also the instance at the set's rep, which mono builds.
