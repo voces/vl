@@ -8292,7 +8292,6 @@ function elabResultScanReset() {
   elabFnCalleeReads = Map()
   elabRetRecMemo = Map()
   elabPlainRecMemo = Map()
-  elabMakerLams = Map()
   elabLamProducers = []
   elabLamProducerAt = []
   elabFnWraps = Map()
@@ -10610,26 +10609,12 @@ function elabPlainRetRecord(d: i32): i32[] {
   const dn = nodeAt(d)
   if !(dn is FuncDecl) || !elabRetRecordShape(d) { return none }
   const rv = elabRetValuesRecord(dn.fnBody, -1)
-  const rec = if rv.length > 0 { rv } else { elabMakerLamRecord(d, dn) }
+  const rec = rv
   elabPlainRecMemo[d] = rec
   // A maker handing back a record of members is built whole, never at the one member's result
   // a destination or a use names (D15243).
   if rec.length >= 2 { elabMakerBlock(d) }
   return rec
-}
-
-// The record plain maker `d` returns where every value it returns is one hole lambda it creates:
-// one closure per signature the holders of its calls call through, their union (D16845). None for
-// fewer than two signatures, or where the check tagged the lambda's set: a Tag value is one id.
-function elabMakerLamRecord(d: i32, dn: FuncDecl): i32[] {
-  const none: i32[] = []
-  const lam = elabMakerRetLam(dn)
-  if lam >= 0 { return none }
-  if lam < 0 || fnTagSetIsTagged(fnTagSetOfTy(elabTplTyOf(lam))) { return none }
-  const sigs: i32[] = []
-  if !elabMakerCallsSigs(lam, d, sigs, [d]) || sigs.length < 2 { return none }
-  elabMakerLams[d] = lam
-  return sigs
 }
 
 // Each hole lambda a slot holding a record is written with, and the record (an index into
@@ -10724,80 +10709,6 @@ function elabWrapFnOf(x: i32, rec: i32[]): i32 {
 
 // The hole lambdas `elabLamProducerSigs` answers for, in noting order.
 export function elabLamProducerList(): i32[] { return elabLamProducers }
-
-// Per plain maker whose returned lambda the elaboration made a record of, that lambda.
-let elabMakerLams: {[i32]: i32} = Map()
-
-// The hole lambda maker `d` returns as a record of its signatures (`elabMakerLamRecord`), or -1.
-export function elabMakerLamOf(d: i32): i32 {
-  return elabMakerLams[nodeSrcOr(d)] ?? -1
-}
-
-// Adds to `sigs` the signatures every call of plain function `d` is called at through the
-// destinations its value flows to (`elabMakerDestSigs`), the functions in `seen`'s chain returning
-// such a call whole included. False where one stays open or a destination is not a call-through:
-// the maker converts only when every call's value is, all or nothing.
-function elabMakerCallsSigs(
-  lam: i32,
-  d: i32,
-  sigs: i32[],
-  seen: i32[],
-): boolean {
-  for c in elabResPlainCalls.keys() {
-    if (elabResPlainCalls[c] ?? -1) != d { continue }
-    if !elabMakerDestSigs(lam, d, c, sigs, seen) { return false }
-  }
-  return true
-}
-
-// The destination walk for call `c` of maker `d`: a holder and its copies, a slot of a field or
-// list and its reads, or a function returning the call whole. Each arm adds the signatures its
-// calls-through take; false where the value reaches anything else.
-function elabMakerDestSigs(
-  lam: i32,
-  d: i32,
-  c: i32,
-  sigs: i32[],
-  seen: i32[],
-): boolean {
-  const h = elabResHolder[c] ?? -1
-  if h >= 0 {
-    const ws: i32[] = [h]
-    for w in elabCopiesDeep(h) { ws.push(w) }
-    const mine: i32[] = []
-    for w in ws {
-      // Every read of the holder or a copy is a call through it, a further copy, or a write or
-      // link of the holder itself.
-      const th = elabResThrough[w] ?? []
-      const own = th.length
-        + (elabResCopies[w] ?? []).length
-        + elabResWriteReads(w)
-        + elabResLinkReads(w)
-      if (elabResReads[w] ?? 0) != own { return false }
-      for t in th {
-        if !elabMakerSigAdd(lam, t, sigs, mine) { return false }
-      }
-    }
-    // A holder calling one signature alone, with no copy or link to share the record, is a plain
-    // closure's, which a record does not serve.
-    return mine.length >= 2 || ws.length >= 2 || elabResLinkReads(h) > 0
-  }
-  const sr = elabMakerSlotSigs(lam, d, c, sigs)
-  if sr >= 0 { return sr == 1 }
-  // A function returning the call whole hands it to its own callers' destinations.
-  const f = elabEnclosingFn(c)
-  const fn = if f >= 0 { nodeAt(f) } else { null }
-  if !(fn is FuncDecl) || i32ListHas(seen, f) { return false }
-  const rv: i32[] = []
-  collectRetValues(fn.fnBody, rv)
-  let ret = false
-  for v in rv {
-    if parenPeelIx(v) == c { ret = true }
-  }
-  if !ret { return false }
-  seen.push(f)
-  return elabMakerCallsSigs(lam, f, sigs, seen)
-}
 
 // Adds the signature call `t` takes lambda `lam` at to `sigs` and `mine`; false where it stays open.
 function elabMakerSigAdd(lam: i32, t: i32, sigs: i32[], mine: i32[]): boolean {
@@ -10950,24 +10861,6 @@ function elabTyListHolds(tys: i32[], t: i32): boolean {
     if tySameSealed(g, t) { return true }
   }
   return false
-}
-
-// The one hole lambda every value maker `dn` returns is, written in the `return` itself; -1 for
-// anything else, a `const` bound to the lambda included.
-function elabMakerRetLam(dn: FuncDecl): i32 {
-  const vs: i32[] = []
-  collectRetValues(dn.fnBody, vs)
-  let lam = -1
-  for v0 in vs {
-    const x = parenPeelIx(v0)
-    const xn = if x >= 0 { nodeAt(x) } else { null }
-    if !(xn is FuncDecl) || xn.fnName != "" || !elabDeclHasHoleParam(x) {
-      return -1
-    }
-    if lam >= 0 && lam != x { return -1 }
-    lam = x
-  }
-  return lam
 }
 
 // The signature call `t` through a holder calls lambda `lam` at: its arguments' widened closed
