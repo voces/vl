@@ -168,6 +168,7 @@ import {
   fitsExpr,
   storageHolderSlot,
   storePinTy,
+  tplOwnBody,
 } from "./check_assignable"
 import { recOriginExpr } from "./check_rec_fresh"
 import { recPend, storageVarsDeclaredIn } from "./check_rec_rows"
@@ -2207,9 +2208,11 @@ function checkBinArithTail(n: BinExpr, ix: i32, lt0: i32, rt0: i32): i32 {
     } else {
       // A hole on the LEFT never reached the operator table at all: the lookup above is gated
       // on the left operand ALREADY being an object, and it is `opSelfFnTy`'s own trailing
-      // `assignableExpr` that seeds a hole on the RIGHT. Record the mirror flow so the
-      // parameter solve binds it too; it has no node, so it writes no `BND_DST` row (D1891).
-      if tyIsHole(lt) { noteHoleFlow(lt, opSelfParamTy(op, ix), -1) }
+      // `assignableExpr` that seeds a hole on the RIGHT. The left operand is delivered to the
+      // operator's `self` parameter, a destination row as the right one's is (D1891).
+      if tyIsHole(lt) && tplOwnBody() {
+        noteHoleFlow(lt, opSelfParamTy(op, ix), n.binLeft)
+      }
       opPickFnNote(lt, op)
       // The site's own decision, recorded (D491): a non-object left operand takes the
       // language's own lowering with no declaration consulted — recorded for the declaration side.
@@ -2234,6 +2237,9 @@ function checkBinCmpTail(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     // records the constraint and `binRule` adjudicates it at the call, mirroring `+`'s deferral.
     if isStringTy(olt) && tyIsHole(ort) { return TY_BOOL }
     if tyIsHole(olt) && isStringTy(ort) { return TY_BOOL }
+    // So does a hole on the left of an operand whose type declares the operator: the pin
+    // resolves its overload from the row noted above (`binNoteHoleCstr`).
+    if tyIsHole(olt) && opDeclFor(op, ort, ix) != "" { return TY_BOOL }
     // A hole operand reaching a numeric comparison is used numerically — record the demand.
     if !isNumeric(olt) || !isNumeric(ort) {
       // The void operand, when one is, is the side named, so its note describes that side.
@@ -2353,6 +2359,9 @@ function checkBinNumTail(n: BinExpr, ix: i32, lt0: i32, rt0: i32): i32 {
   const rtWrote = rt
   lt = softenLitOpTy(lt)
   rt = softenLitOpTy(rt)
+  // A hole on the left of an operand whose type declares the operator is the pin's to resolve,
+  // from the row noted for it (`binNoteHoleCstr`); its result is the hole's (`mkBinOpRetTy`).
+  if tyIsHole(lt) && opDeclFor(op, rt, ix) != "" { return lt }
   // A hole operand reaching arithmetic is used numerically — record the demand so the call-arg
   // check enforces a numeric (or operator-overloaded) argument (`isNumeric(TyVar)` passes below).
   if !isNumeric(lt) || !isNumeric(rt) {
