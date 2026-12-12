@@ -142,7 +142,7 @@ import {
   elabIsRowEntry,
   elabKeyStrFor,
 } from "./emit_elab"
-import { elabIsFsEntry } from "./fn_param_key"
+import { elabIsFsEntry, elabParamTyVarName } from "./fn_param_key"
 import {
   mintFactCallOf,
   mintFactRows,
@@ -154,7 +154,13 @@ import {
   mintScopeTysOf,
 } from "./check_mint"
 import { ftComposeDecided } from "./check_fn_tag"
-import { i32ListEq, i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
+import {
+  i32ListEq,
+  i32ListHas,
+  i32ListIndexOf,
+  strListHas,
+  strListIndexOf,
+} from "./listutil"
 
 let acDecl: i32[] = []
 let acNames: string[][] = []
@@ -163,7 +169,7 @@ let acTys: i32[][] = []
 let acEk: string[] = []
 // The parameter places (`acPlaceKey`) one storage class holds: hands of a parameter on whole unite.
 let acPlUp: {[string]: string} = Map()
-// Per parameter place, the argument types each call through it passes.
+// Per parameter place, the argument types each call through it passes, its result last.
 let acPlSigs: {[string]: i32[][]} = Map()
 let acMemo: {[string]: i32} = Map()
 // The instances to run, in order, an instance again when it gains an argument set; which have run.
@@ -539,39 +545,28 @@ function acPlaceKey(q: i32, i: i32): string {
   return i32ToStr(q) + "|" + i32ToStr(i)
 }
 
-// Instance `q`'s elaboration key, each parameter it binds to one function spelled by the signatures
-// called through it there, as the elaboration keys that function once its instance is closed.
+// Instance `q`'s elaboration key (`elabKeyStrFor`) at its binding with each parameter bound to one
+// function called through it at one signature re-bound to that closed signature: the type the
+// elaboration binds once the member's instance there is closed.
 function acClassKey(q: i32): string {
-  let out = ""
-  let rest = acEk[q]
-  while rest.length > 0 {
-    const semi = rest.indexOf(";")
-    const e = if semi >= 0 { rest.slice(0, semi) } else { rest }
-    rest = if semi >= 0 { rest.slice(semi + 1, rest.length) } else { "" }
-    const eq = e.indexOf("=")
-    const v = if eq >= 0 { e.slice(eq + 1, e.length) } else { "" }
-    let dot = 0 - 1
-    let c = 0
-    while c < eq {
-      if e.slice(c, c + 1) == "." { dot = c }
-      c = c + 1
+  const f = nodeAt(acDecl[q])
+  if !(f is FuncDecl) { return "" }
+  const tys = acTys[q].slice(0)
+  let i = 0
+  while i < f.fnParams.length {
+    const j = strListIndexOf(acNames[q], elabParamTyVarName(f, i))
+    const sigs = acPlSigs[acPlaceKey(q, i)] ?? []
+    if j >= 0
+      && j < tys.length
+      && sigs.length == 1
+      && fnTagMembers(fnTagSetOfTy(tys[j])).length == 1 {
+      const sg = sigs[0]
+      const ret = sg[sg.length - 1]
+      if ret >= 0 { tys[j] = mkFuncTy(sg.slice(0, sg.length - 1), ret) }
     }
-    if v.indexOf("Fn#") == 0
-      && v.slice(3, v.length).indexOf("#") < 0
-      && dot >= 0 {
-      const pk = i32ToStr(q) + "|" + e.slice(dot + 1, eq)
-      let sp = ""
-      for a in acPlSigs[pk] ?? [] { sp = sp + acSigStr(a, TY_VOID) + "/" }
-      out = out
-        + e.slice(0, eq)
-        + "="
-        + (if sp == "" { v } else { "Fn@" + sp })
-        + ";"
-    } else {
-      out = out + e + ";"
-    }
+    i = i + 1
   }
-  return out
+  return elabKeyStrFor(acDecl[q], acNames[q], tys)
 }
 
 // The root of parameter place `p`'s storage class.
@@ -593,9 +588,10 @@ function acPlUnite(a: string, b: string) {
   return 0
 }
 
-// Notes a call through parameter `i` of instance `q` at argument types `args`.
-function acPlSigNote(q: i32, i: i32, args: i32[]) {
-  // A bare `null` argument binds no type the elaboration keys an instance at.
+// Notes a call through parameter `i` of instance `q` at argument types `args`, its result `ret`
+// (-1 where open) last.
+function acPlSigNote(q: i32, i: i32, args: i32[], ret: i32) {
+  // An argument of type `null` is widened to the parameter's binding, so it keys no instance.
   for a in args {
     if !elabTyClosed(a) || tyHasTyVar(a) || tyHoldsHole(a) || isNullTy(a) {
       return 0
@@ -603,10 +599,12 @@ function acPlSigNote(q: i32, i: i32, args: i32[]) {
   }
   const k = acPlaceKey(q, i)
   const cur = acPlSigs[k] ?? []
+  const sg = args.slice(0)
+  sg.push(ret)
   for c in cur {
-    if acSigStr(c, TY_VOID) == acSigStr(args, TY_VOID) { return 0 }
+    if acSigStr(c, TY_VOID) == acSigStr(sg, TY_VOID) { return 0 }
   }
-  cur.push(args.slice(0))
+  cur.push(sg)
   acPlSigs[k] = cur
   return 0
 }
@@ -654,7 +652,8 @@ function acClassDemands() {
   for r, mm in ms {
     for m in mm {
       const mf = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
-      for a in sg[r] ?? [] {
+      for sg0 in sg[r] ?? [] {
+        const a = sg0.slice(0, sg0.length - 1)
         if mf is FuncDecl
           && mf.fnParams.length == a.length
           && !acUnderBinder(m) {
@@ -812,7 +811,14 @@ function acInstFacts(q: i32) {
             identDeclOf(parenPeelIx(hn.callFn)),
           )
           arrowComposedTakesNote(d, tj, st)
-          if closed && tj >= 0 { acPlSigNote(q, tj, args) }
+          if closed && tj >= 0 {
+            acPlSigNote(
+              q,
+              tj,
+              args,
+              if rs.length > 0 && !rsOpen { rs[0] } else { 0 - 1 },
+            )
+          }
         }
         // A call an argument of which never yields a value never runs, so it has no fact.
         if inLam && !closed || !runs {

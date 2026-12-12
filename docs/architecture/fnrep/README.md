@@ -59,9 +59,10 @@ lowered:
    key in `$closure_k` ([`member-at-signature`](../proposals/member-at-signature.md)).
    A member's instance at each call key of its class is demanded once, from the class's composed
    calls, before the elaboration round that reads it; no instance is demanded from a binding's set
-   or an argument's spelling. The check-time composition unites the parameter places the
-   elaboration keys alike (a parameter bound to one function keyed by the signatures called
-   through it) and the places a caller hands its own parameter on whole into, and demands each
+   or an argument's spelling. The check-time composition unites the parameter places whose
+   elaboration keys (`elabKeyStrFor`) agree once a parameter bound to one function called at one
+   signature is re-bound to that closed signature (`acClassKey`, the composition's rule; see
+   Status and gaps), and the places a caller hands its own parameter on whole into, and demands each
    member a class holds at each closed signature called through it
    (`compiler/arrow_compose.vl:acClassDemands`); the elaboration enqueues those at its round start
    (`compiler/emit_elab.vl:elabClassDemandsEnqueue`), and `instSigDemands` reads the keys.
@@ -205,8 +206,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     A place is caller-rooted when every value reaching it comes from a hole parameter's slot, or a
     hole parameter the seed rule follows into it (`acRootedBuild`). It exports each storage class
     of parameters' member instances (`check_arrow_facts.vl:arrowComposedClassDemands`): every
-    member the class holds at every closed signature called through it, a bare `null` argument
-    and a member nested under a binder excepted, since neither names an instance of its own.
+    member the class holds at every closed signature called through it, except at an argument of
+    type `null` (the elaboration widens it to the parameter's binding, so it keys no instance) and
+    for a member nested under a binder (its instances are its encloser's clones').
   - `compiler/ir_fnrep.vl:irFnrepRebuildUnits`: the units built again after the decision, read by
     `compiler/emit_sections.vl:buildCodePayload`: each unit holding a re-typed node, by the node's
     frame, and each holding a place of a re-typed class or calling its parameter or result.
@@ -494,7 +496,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   arguments (`compiler/emit_elab.vl:elabChainMembersBuilt`), only to refuse one its class left
   unbuilt; removed by R4-5b's next step. The set-call rows (`elabCalleeTargets`) and the arms
   (`fnTagInstanceArms`) still read the binding's set, and `mintScopeRows` and the call-bind loop
-  still demand instances beside the class: co-producers, removed with A+B and R4-4.
+  still demand instances beside the class: co-producers, removed with A+B and R4-4. The class
+  union's own reading of which instances the elaboration keys alike (`acClassKey`, re-binding a
+  one-function parameter to its one called signature before `elabKeyStrFor`) and its call
+  signatures at raw argument types rather than the call's bind row are a second statement of the
+  elaboration's key: removed when the decision is made before mono on check-time classes
+  (R4-6/R3-3).
 - The composition's per-instance join (`compiler/arrow_compose.vl:acHeldJoin`) is a co-producer of
   the member sets place-sig computes (`compiler/check_place_sig.vl:psBuild`): its instances are
   keyed by the elaboration's routine (`elabCanon`), place-sig's by INST's
