@@ -3302,6 +3302,8 @@ export let decWhy: {[i32]: string} = Map()
 export let decHeldDeclined = 0
 let decFrozen = false
 export let decHeldInst = 0
+// The member sets of the classes held ahead of any decision (`held-declined`, `held-inst`).
+let earlyHeldKeys: string[] = []
 let decKind: string[] = []
 let decMembers: i32[][] = []
 
@@ -3355,16 +3357,19 @@ export function irFnrepDecide(): i32 {
   }
   decHeldDeclined = 0
   decHeldInst = 0
+  earlyHeldKeys = []
   for r, ms in membersOf {
     if ms.length == 0 { continue }
     if byDeclined[r] ?? false {
       decHeldDeclined = decHeldDeclined + 1
       decWhy[r] = "held-declined"
+      earlyHeldKeys.push(membersKey(ms))
       continue
     }
     if noInst[r] ?? false {
       decHeldInst = decHeldInst + 1
       decWhy[r] = "held-inst"
+      earlyHeldKeys.push(membersKey(ms))
       continue
     }
     const cap = capOf[r] ?? false
@@ -3700,6 +3705,7 @@ export function irFnrepRetype(): i32 {
   const rtRecN: i32[][] = []
   const rtRecOlds: i32[][] = []
   const rtS: i32[] = []
+  const rtDecided: boolean[] = []
   const rtLeaves: i32[][] = []
   const rtCalls: i32[][] = []
   const rtArms: i32[][][] = []
@@ -4228,6 +4234,7 @@ export function irFnrepRetype(): i32 {
     rtRecN.push(recN)
     rtRecOlds.push(recOlds)
     rtS.push(s)
+    rtDecided.push(s != s0)
     rtLeaves.push(leaves)
     rtCalls.push(calls)
     rtArms.push(callArms)
@@ -4242,6 +4249,16 @@ export function irFnrepRetype(): i32 {
     const w6 = decWhy[r6] ?? ""
     if w6.slice(0, 5) == "held-" {
       markBoxes(placesOf[r6] ?? [], kidHome, allOf, heldBox)
+    }
+  }
+  // A class held with the same members keeps their set at today's storage, so a class that took a
+  // decided set beside it is undone too, as is every class it re-typed at that set's siblings.
+  const heldSets: {[string]: boolean} = Map()
+  for ek in earlyHeldKeys { heldSets[ek] = true }
+  for r8, i8 in decRoot {
+    const w8 = decWhy[r8] ?? ""
+    if w8 != "retyped" && w8 != "served-field" && decKind[i8] != "closure" {
+      heldSets[membersKey(decMembers[i8])] = true
     }
   }
   const undo: boolean[] = []
@@ -4268,9 +4285,15 @@ export function irFnrepRetype(): i32 {
     }
     let k = 0
     while k < rtRoot.length {
-      if !undo[k] && inBox(rtPs[k], kidHome, allOf, heldBox) {
+      const mk = membersKey(decMembers[decRoot[rtRoot[k]] ?? 0])
+      if (
+        !undo[k]
+        && (inBox(rtPs[k], kidHome, allOf, heldBox)
+          || rtDecided[k] && (heldSets[mk] ?? false))
+      ) {
         undo[k] = true
         markBoxes(rtPs[k], kidHome, allOf, heldBox)
+        if rtS[k] >= 0 { heldSets[mk] = true }
         grew = true
       } else if !undo[k]
         && !valueResultsAgree(
@@ -4286,6 +4309,7 @@ export function irFnrepRetype(): i32 {
         undo[k] = true
         byResult[k] = true
         markBoxes(rtPs[k], kidHome, allOf, heldBox)
+        if rtS[k] >= 0 { heldSets[mk] = true }
         grew = true
       }
       k = k + 1

@@ -97,7 +97,8 @@ key of members alone would re-type together the classes of one member set in dif
 instances, which are called at different signatures. A class whose members' set a place outside
 it and its containers carries is held (`held-shared-set`): that place keeps the members' set at
 closure storage (a gap below). A place of a sibling class or of a container holding one is not
-outside. A class with a container in a keyed unit keeps the hold: an instance's literal
+outside; a class that took a decided set is undone where a class of the same members is held, so
+the two never carry one member list at two storages. A class with a container in a keyed unit keeps the hold: an instance's literal
 builds at the rep stamped before the decision.
 
 **Module cells.** A global's place is its declaration's, minted with the place. A constant module
@@ -444,9 +445,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A class whose members' set a type outside it and its containers carries is held
   (`held-shared-set`): the builder's closure-to-id cross (`compiler/ir_build.vl:tagCrossTakes`,
   through `tagCloTy`) finds the members on a tagged type, not the class the decision decided at the
-  node. A sibling class's place is not counted outside, so a sibling undone after the hold's test
-  carries the members' set at closure storage unchecked. Removed by FNREP R4-5a when the cross
-  reads the decided class at its node.
+  node. Removed by FNREP R4-5a when the cross reads the decided class at its node.
 - The check's tag decision and the late decision write a set's storage after its mint
   (`compiler/check_elab_cap.vl:fnTagMark`), and the guard sees only the rep layer's reads
   (`rtGo`, `repIdGo`), not the other storage readers (the field codes, the shape rows, the seal
