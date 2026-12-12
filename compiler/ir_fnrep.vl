@@ -2971,6 +2971,12 @@ function callTyOf(v: i32): i32 {
 function sealedCallTy(v: i32): i32 {
   const t = callTyOf(v)
   if t >= 0 && !irTyOpen(t) { return t }
+  return ownSigTy(v, t)
+}
+
+// Value call `v`'s own sealed signature (`vcSig`) as a function type where it is closed and names
+// the call's `$fnsig`, else `t`.
+function ownSigTy(v: i32, t: i32): i32 {
   const sg = if v >= 0 && v < vcSig.length { vcSig[v] } else { -1 }
   if sg < 0 || sg >= sigTys.length || sigTys[sg].length == 0 { return t }
   const tys = sigTys[sg]
@@ -3023,6 +3029,26 @@ function oneUnitOf(d: i32, hint: i32): i32 {
 }
 
 // Whether function type `ft` takes parameter types `ps`, each the same sealed type.
+// Whether value call `v`'s own sealed signature takes other parameters than key type `t` while
+// naming the same `$fnsig` (an `i32` key's call passing a `boolean`): the key's unit is not known to
+// take the call's arguments.
+function ownArgsDiffer(v: i32, t: i32): boolean {
+  const o = ownSigTy(v, -1)
+  const ot = if o >= 0 { tyAt(o) } else { null }
+  const kt = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(ot is TyFunc)
+    || !(kt is TyFunc)
+    || ot.fnParamTypes.length != kt.fnParamTypes.length {
+    return false
+  }
+  let i = 0
+  while i < ot.fnParamTypes.length {
+    if !tySameSealed(ot.fnParamTypes[i], kt.fnParamTypes[i]) { return true }
+    i = i + 1
+  }
+  return false
+}
+
 // Whether a creation's entries `js` store its own unit at key `i` and at another key of the same
 // `$fnsig` text: one unit at two signatures one `$fnsig` lowers (`i32` and `boolean`).
 function ownTwice(js: i32[], ks: string[], i: i32): boolean {
@@ -6740,20 +6766,27 @@ export function irFnrepConvNote() {
       rows.push(js)
     }
     // A call whose entry for a creation is its own unit, which does not take the call's signature
-    // (it does not fit, or it is stored at two signatures one `$fnsig` lowers and is not known to
-    // fit this one), has no unit to call there.
+    // (it does not fit; or it is stored at two signatures one `$fnsig` lowers, or the call passes
+    // other arguments than the key's, and it is not known to fit), has no unit to call there.
     let wm = 0
     while wm < vcPlace.length {
       const qm = vcPlace[wm]
       if qm >= 0 && find(qm) == r {
-        const im = keyIndexOf(ks, ts, keyAt[vcFnsig[wm]] ?? "", sealedCallTy(wm))
+        const im = keyIndexOf(
+          ks,
+          ts,
+          keyAt[vcFnsig[wm]] ?? "",
+          sealedCallTy(wm),
+        )
         let cm = 0
         for c4 in byClass[r] ?? [] {
           if im >= 0
             && rows[cm][im] < 0
             && (ownFits(memberOwnTy(c4, crSlot[c4]), ts[im]) == 0
               || ownTwice(rows[cm], ks, im)
-                && ownFits(memberOwnTy(c4, crSlot[c4]), ts[im]) != 1) {
+              && ownFits(memberOwnTy(c4, crSlot[c4]), ts[im]) != 1
+              || ownArgsDiffer(wm, ts[im])
+              && ownFits(memberOwnTy(c4, crSlot[c4]), ownSigTy(wm, -1)) != 1) {
             miss[convKey(c4, wm)] = true
           }
           cm = cm + 1
@@ -6858,10 +6891,10 @@ function convRefuse(
         const listedDecl = (listed[r] ?? false)
           && !fnNameIsLambda(declName(crDecl[c]))
         if (own || ikOwnBindings(crDecl[c]) && !listedDecl)
-          && !(u >= 0 && fvaIsMaker(srcDecl(memberOfSlot(u))) && adapted)
-          && ms >= 0
-          && ms != fs
-          && !(conv[convKey(c, fs)] ?? false)
+            && !(u >= 0 && fvaIsMaker(srcDecl(memberOfSlot(u))) && adapted)
+            && ms >= 0
+            && ms != fs
+            && !(conv[convKey(c, fs)] ?? false)
           || (miss[convKey(c, v)] ?? false) {
           cand.push(v)
           candC.push(c)
