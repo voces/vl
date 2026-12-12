@@ -14,6 +14,7 @@ import {
   numValConvHole,
 } from "./check_num_adopt"
 import { nodeTyIxOf, nodeTySet } from "./check_node_tys"
+import { tyConvListRoot } from "./check_hole_pins"
 import { parenPeelIx } from "./check_places"
 import { lamCheckDepth } from "./check_cursor"
 import { numLitOwnTy } from "./check_num_lits"
@@ -62,7 +63,9 @@ export function valueJoinArmTys(arms: i32[], tys: i32[], dst: i32): i32[] {
     const agg = at >= 0
       && at < P.nodes.length
       && (nodeAt(at) is ArrayLit || nodeAt(at) is ObjLit)
-    out.push(if agg { freshLitAt(at, t, others, false, false) } else { t })
+    out.push(
+      if agg { freshLitAt(at, t, others, false, false, dst >= 0) } else { t },
+    )
   }
   return out
 }
@@ -78,16 +81,20 @@ export function valueJoinRetFold(
   const arms: i32[] = []
   const atys: i32[] = []
   const alits: boolean[] = []
+  // A value node is one witness, however often it was logged; its first logging is the current.
   for v, k in vals {
     const leaves: i32[] = []
     if v >= 0 { tailValueLeaves(v, leaves) }
     if leaves.length < 2 {
-      arms.push(if leaves.length == 1 { leaves[0] } else { v })
+      const a = if leaves.length == 1 { leaves[0] } else { v }
+      if a >= 0 && i32ListHas(arms, a) { continue }
+      arms.push(a)
       atys.push(tys[k])
       alits.push(lits[k])
       continue
     }
     for lf in leaves {
+      if i32ListHas(arms, lf) { continue }
       const lt = nodeTyIxOf(lf)
       if lt < 0 { return -1 }
       arms.push(lf)
@@ -102,7 +109,10 @@ export function valueJoinRetFold(
   stampsHeldSet(held)
   let moved = false
   for t, k in vt {
-    if t != atys[k] { moved = true }
+    // A list a join built at its width term is a member the fold decides, moved here or before.
+    if t != atys[k] || tyConvListRoot(t) == parenPeelIx(arms[k]) {
+      moved = true
+    }
   }
   if !moved { return -1 }
   // A `null` return joins as a neutral witness: it adds the null once the others have joined.
@@ -130,18 +140,20 @@ export function valueJoinRetFold(
 // is delivered at the destination on its own).
 export function valueAtDstTy(ix: i32, t: i32, dst: i32): i32 {
   if t < 0 || dst < 0 || dst >= T.tys.length || !tyHasTyVar(dst) { return t }
-  return freshLitAt(parenPeelIx(ix), t, [dst], false, false)
+  return freshLitAt(parenPeelIx(ix), t, [dst], false, false, true)
 }
 
 // Value node `ix` (typed `t`) beside the other arms' parts `cps` at its path, walked by the apart
 // rule's steps (`tyParamsPart`): a number literal beside one parameter at its width there, a
-// typed list element at `conv`, a list or record literal rebuilt from its parts, else `t`.
+// typed list element at `conv`, a list or record literal rebuilt from its parts, else `t`. At a
+// destination (`atDst`) each part is delivered on its own, a list's elements included.
 function freshLitAt(
   ix: i32,
   t: i32,
   cps: i32[],
   inField: boolean,
   inElem: boolean,
+  atDst: boolean,
 ): i32 {
   if ix < 0 || ix >= P.nodes.length || cps.length == 0 { return t }
   const ps = paramParts(cps)
@@ -151,8 +163,8 @@ function freshLitAt(
   if ps.length == 1 && (inElem || inField) && agg { return ps[0] }
   if ps.length > 0 || !agg || t < 0 || t >= T.tys.length { return t }
   const tt = tyAt(t)
-  if tt is TyArray { return freshListAt(ix, t, tt, cps) }
-  return freshRecordAt(ix, t, cps)
+  if tt is TyArray { return freshListAt(ix, t, tt, cps, atDst) }
+  return freshRecordAt(ix, t, cps, atDst)
 }
 
 // Number literal `ix` (typed `t`) beside the parts `cps`: its width at the one parameter, as a
@@ -180,9 +192,17 @@ function valueIsLitAgg(ix: i32): boolean {
 
 // List literal `ix` (typed `t`, list `tt`) beside the parts `cps`: rebuilt from its elements at
 // the elements of `cps`, else `t`.
-function freshListAt(ix: i32, t: i32, tt: TyArray, cps: i32[]): i32 {
+function freshListAt(
+  ix: i32,
+  t: i32,
+  tt: TyArray,
+  cps: i32[],
+  atDst: boolean,
+): i32 {
   const n = nodeAt(ix)
   if !(n is ArrayLit) || n.arrElems.length == 0 { return t }
+  // A list an earlier join built at its one width term keeps it.
+  if tyConvListRoot(t) == ix { return t }
   const ecps: i32[] = []
   for cp in cps {
     const c = tyAt(nonNullTy(cp))
@@ -193,7 +213,7 @@ function freshListAt(ix: i32, t: i32, tt: TyArray, cps: i32[]): i32 {
   if ecps.length == 0 { return t }
   // A list of numbers joins as its element type does (T2.6): one width for every element.
   const j = tyElemOf(tt)
-  if numTyOrUnion(j) {
+  if !atDst && numTyOrUnion(j) {
     const ps = paramParts(ecps)
     if ps.length != 1 { return t }
     const h = numValConvHole(ix, j, ps[0], false)
@@ -214,7 +234,7 @@ function freshListAt(ix: i32, t: i32, tt: TyArray, cps: i32[]): i32 {
   let changed = false
   for el in n.arrElems {
     const own = nodeTyIxOf(el)
-    const et = freshElemAt(parenPeelIx(el), own, ecps)
+    const et = freshElemAt(parenPeelIx(el), own, ecps, atDst)
     if et != own { changed = true }
     ej = if ej < 0 { et } else { joinTys(ej, et) }
   }
@@ -226,7 +246,7 @@ function freshListAt(ix: i32, t: i32, tt: TyArray, cps: i32[]): i32 {
 
 // Record literal `ix` (typed `t`) beside the parts `cps`: rebuilt from its fields at the fields of
 // `cps`, else `t`. Its node keeps `t`: emit has no storage for a derived field term.
-function freshRecordAt(ix: i32, t: i32, cps: i32[]): i32 {
+function freshRecordAt(ix: i32, t: i32, cps: i32[], atDst: boolean): i32 {
   const n = nodeAt(ix)
   const tt = tyAt(t)
   if !(n is ObjLit) || !(tt is TyObj) { return t }
@@ -246,7 +266,7 @@ function freshRecordAt(ix: i32, t: i32, cps: i32[]): i32 {
     }
     const fv = if fcps.length > 0 { objLitFieldValue(n, nm) } else { -1 }
     if fv >= 0 {
-      const nt = freshLitAt(parenPeelIx(fv), ft, fcps, true, false)
+      const nt = freshLitAt(parenPeelIx(fv), ft, fcps, true, false, atDst)
       if nt != ft {
         ft = nt
         changed = true
@@ -261,7 +281,7 @@ function freshRecordAt(ix: i32, t: i32, cps: i32[]): i32 {
 // A list literal's element `ix` (typed `t`) beside the parts `cps`: a typed number beside one
 // parameter where T2.6 converts it there (`conv`, with `null` beside `T | null`); any other
 // element as `freshLitAt`.
-function freshElemAt(ix: i32, t: i32, cps: i32[]): i32 {
+function freshElemAt(ix: i32, t: i32, cps: i32[], atDst: boolean): i32 {
   if (
     ix >= 0
     && numLitOwnTy(ix) < 0
@@ -274,7 +294,7 @@ function freshElemAt(ix: i32, t: i32, cps: i32[]): i32 {
     const cv = numValConvHole(ix, t, ps[0], cpsNullable(cps))
     return if cv >= 0 { cv } else { t }
   }
-  return freshLitAt(ix, t, cps, false, true)
+  return freshLitAt(ix, t, cps, false, true, atDst)
 }
 
 // The distinct type parameters of a body being checked the parts `cps` are, through a nullable:

@@ -83,7 +83,12 @@ of its holes.
    element `HD_LITW` rule `dst`, a typed list element rule `conv` (the part at the pin where it is
    that type or T2.6 converts it, else its own type), a record field the field's join. A list
    whose element type is a number, or a union of numbers, takes one `conv` term for its elements, rooted at the list, as
-   the concrete join of two lists meets their element types. Beside `T | null` a list part's term
+   the concrete join of two lists meets their element types; that term is the list's one term,
+   which the list's delivery and a later join of the same value read as built
+   (`compiler/check_hole_pins.vl:tyConvListRoot`), and an `is` test of its own type leaves its
+   parameter, the term's other answer (`tyConvFace`, `elseRemainderTy`). A `??` default is
+   delivered at the left side's value, as the concrete `??` builds it, so its list's elements
+   take their widths one by one. Beside `T | null` a list part's term
    has the pre-type `own | null`, its nullable bit: `null` comes with the width where the pin takes
    it, else the part keeps its own type (`numLitWidthAtPin`, every rule). Beside two or more
    distinct parameters a literal keeps its own type. A width term parts from another and from a
