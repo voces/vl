@@ -4052,17 +4052,7 @@ fn compile_vl_instance(
             set.call(&mut store, k.parse().unwrap_or(0))?;
         }
     }
-    // `$VL_TEST_FAULT=<name>=<k>[,<name>=<k>…]`: the compiler's test-only faults (`fnrep`,
-    // `verify-move`, …), each read by name in the guest (`compiler/test_fault.vl`). The spec goes over
-    // a byte at a time, then 0. A seed without the export ignores it.
-    if let Ok(spec) = std::env::var("VL_TEST_FAULT") {
-        if let Ok(push) = inst.get_typed_func::<i32, i32>(&mut store, "testFaultByte") {
-            for b in spec.bytes().filter(|b| *b != 0) {
-                push.call(&mut store, i32::from(b))?;
-            }
-            push.call(&mut store, 0)?;
-        }
-    }
+    arm_test_fault(inst, &mut *store)?;
     // `$VL_IR_GRAPH=1`: each claimed function banks its IR def-use as shadow rows, which
     // `$VL_IR_SHADOW` prints (the analyses' test instrument). A seed without the export ignores it.
     if std::env::var("VL_IR_GRAPH").is_ok_and(|v| v == "1") {
@@ -4447,6 +4437,22 @@ fn place_sig_on() -> bool {
 
 /// Under `$VL_PLACE_SIG=1`, arm the guest's place-class audit, which the check builds at its last
 /// step while its callee facts stand. A seed without the export ignores it.
+/// `$VL_TEST_FAULT=<name>=<k>[,<name>=<k>…]`: the compiler's test-only faults (`fnrep`, `nofs`,
+/// `verify-move`, …), each read by name in the guest (`compiler/test_fault.vl`), armed on every
+/// compiler instance a command compiles through (a single compile and a batch session alike). The
+/// spec goes over a byte at a time, then 0. A seed without the export ignores it.
+fn arm_test_fault(inst: &Instance, store: &mut Store<()>) -> wasmtime::Result<()> {
+    if let Ok(spec) = std::env::var("VL_TEST_FAULT") {
+        if let Ok(push) = inst.get_typed_func::<i32, i32>(&mut *store, "testFaultByte") {
+            for b in spec.bytes().filter(|b| *b != 0) {
+                push.call(&mut *store, i32::from(b))?;
+            }
+            push.call(&mut *store, 0)?;
+        }
+    }
+    Ok(())
+}
+
 fn arm_place_sig(inst: &Instance, store: &mut Store<()>) -> wasmtime::Result<()> {
     if place_sig_on() {
         if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut *store, "setPlaceSig") {
@@ -9502,6 +9508,7 @@ fn pump_session(
     let keep_dir = keep_modules_dir(&mut store, &inst)?;
     arm_cls_census(&inst, &mut store);
     arm_place_sig(&inst, &mut store)?;
+    arm_test_fault(&inst, &mut store)?;
     // `$VL_IR_SHADOW`: as `compile_vl_instance` sets it, for the rows this pump reports.
     if ir_shadow_on() {
         if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIrShadow") {
