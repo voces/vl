@@ -77,16 +77,17 @@ of its holes.
    beside `string[]` is `T[] | string[]`, which each pin's substitution re-joins. A join whose face holds a parameter of the body being
    checked, and whose leaves hold a fresh record literal beside a held value (a record or a
    parameter), is a join term (`HD_JOIN`), minted once at the value join's exit for an `if`, a
-   `match`, a list literal's elements, a return set and a loop's `break` values
+   `match`, a list literal's elements, a return set, a loop's `break` values and a `??`
    (`compiler/check_value_join.vl:valueJoinEnd`, `compiler/check_coal.vl:mkJoinHole`). Each pin
-   answers it as the concrete join of its leaves' types there
-   (`compiler/check_relate_core.vl:armJoinAt`): the held record where every held leaf is that
+   answers it as the concrete join of its leaves' types there, by its form's own rule: a `??`'s as
+   the concrete `??` joins its operands (`compiler/check_relate_core.vl:coalJoinAt`), every other
+   form's (`compiler/check_relate_core.vl:armJoinAt`) the held record where every held leaf is that
    record and every literal fits it (`heldJoinOf`, [records.md §T4.5](../../spec/records.md#t4-5)),
    else the leaves joined as an
    `if` joins them; `HD_LITJ`'s arm join answers by the same function. Each held leaf is a delivery
    into the term the pin asks by the storage rule
    ([records.md §T4.2](../../spec/records.md#t4-2); `compiler/check_demands.vl:dstPinAsk`). A
-   binding that leaves a leaf open (a caller's own parameter) re-mints the term over the
+   binding that leaves a held leaf open (a caller's own parameter) re-mints the term over the
    substituted leaves, rooted at that parameter, so the caller's pin answers it; the fit
    (`joinArmFits`) walks a record literal part by part, reading a non-literal part its template
    node types at a parameter at its type in the arm at the pin. In an `if`, a
@@ -422,9 +423,10 @@ still answer part of a hole's type.
   folds it into the union's members, kept apart, through a table keyed by the join's type index
   (`compiler/check_tp_join.vl:tpParamLitJoins`, read by `paramLitRejoin`); removed when a literal's
   width is derived over two or more parameters.
-- A `??` over a nullable record beside a record literal over a parameter joins as one record
-  (`{f: i32 | T}`) where the concrete `??` keeps the two apart, so at a pin that widens a field it
-  is an emit refusal; removed when `??` joins its operands by the arm joins' rule.
+- A `??` whose default is itself a join of fresh record literals over a parameter (`r ?? (if b {
+  { f: t } } else { { f: 3 } })`) is answered over the whole operand, and the instance builds the
+  inner join's arms otherwise, an emit refusal at a widening pin; removed when an operand's own
+  join is built at the term's answer.
 - A per-arm read over a union of lists whose receiver is not a place (`[f(x)][0][0]`) has no
   lowering at the instance, and a printed one builds invalid wasm at the second of two instances;
   a union of maps whose value holds a record declines its per-arm read at the pin
@@ -465,10 +467,6 @@ still answer part of a hole's type.
 - A written union with no fresh arm is re-joined at the pin by `substRejoinApart` /
   `joinKeepingStorage`, a second answer to "a value adapts to an existing sibling"; removed when it
   calls `armJoinAt` on its members.
-- A `??` keeps its own join (`coalJoinTys`, which keeps two records apart where an `if` joins
-  their fields) and is no join term, so a `??` over a nullable held record beside a record literal
-  over a parameter is an emit refusal at a widening pin; removed when `armJoinAt` answers by the
-  join form's own rule.
 - The delivery seam's contextual typing (`assignableExpr`, through `joinArmDeliver` and
   `adoptJoinArmAt`) restates the fit `joinArmFits` answers, the one fit both the concrete join and
   the pin read; removed with value-join's contextual rule. A divergence there is a loud refusal.
