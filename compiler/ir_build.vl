@@ -1200,6 +1200,8 @@ import {
   TY_NULL,
   TY_NUL_STR,
   TY_STR,
+  TyArray,
+  TyFunc,
   TyNullable,
   TyObj,
   mkArrayTy,
@@ -1208,13 +1210,14 @@ import {
   mkObjTy,
   tyArrayElemIx,
   tyAt,
+  tyElemOf,
   tyHasHole,
   tyIsRecord,
   tyScalarBasePrim,
   tyToStr,
 } from "./check_types"
 import { declSlotPinned } from "./emit_collect"
-import { ListBuild } from "./emit_ref_list_kinds"
+import { ListBuild, listBuildOfTy } from "./emit_ref_list_kinds"
 
 let ibRowKey: string[] = []
 let ibRowN: i32[] = []
@@ -16143,33 +16146,49 @@ function freshListAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd | null {
   ) {
     return null
   }
-  const lb = arrLitListBuild(u, ibFnIx)
-  if arrLitArmOf(u, ibFnIx, lb) == "spread" { return null }
+  const own = arrLitListBuild(u, ibFnIx)
+  if arrLitArmOf(u, ibFnIx, own) == "spread" { return null }
   const abt = arrLitBuiltTyOf(u, ibFnIx)
   if (
     abt < 0
     || irTyOpen(abt)
-    || !elemsGoNullableInto(n.arrElems, dst, repNodeOfTy(abt))
+    || !elemsGoInto(n.arrElems, dst, repNodeOfTy(abt))
   ) {
     return null
   }
-  return arrayLit(
-    b,
-    n,
-    u,
-    dst,
-    lb,
-    if dstTy >= 0 { dstTy } else { repTyOf(dst) },
-  )
+  const ty = if dstTy >= 0 { dstTy } else { repTyOf(dst) }
+  // A list of function values is built by the destination's list build, at its function storage (a
+  // member's id or a closure); a nullable element by the literal's own.
+  const dn = repNodeAt(dst)
+  const sn = repNodeAt(repNodeOfTy(abt))
+  const nul = dn is RList && repNodeAt(dn.rlsElem) is RNullable
+  const plain = dn is RList
+    && sn is RList
+    && fnElemRep(dn.rlsElem)
+    && fnElemRep(sn.rlsElem)
+    && listOfFn(heldTy(nodeTyAt(u, ibFnIx)))
+  if !nul && !plain { return null }
+  const dlb = if nul || ty < 0 || irTyOpen(ty) { null } else { listBuildOfTy(ty) }
+  if !nul && dlb == null { return null }
+  return arrayLit(b, n, u, dst, dlb ?? own, ty)
 }
 
-// Whether list rep `dst`, apart from the built list `src`, holds a nullable element each of
-// `elems` goes into by an `irConvert` case from its own rep.
-function elemsGoNullableInto(elems: i32[], dst: i32, src: i32): boolean {
+// Whether `t` is a list of a function type.
+function listOfFn(t: i32): boolean {
+  const a = tyAt(t)
+  return a is TyArray && tyAt(tyElemOf(a)) is TyFunc
+}
+
+// Whether element rep `r` stores a function: a closure or a member's `i32` id.
+function fnElemRep(r: i32): boolean {
+  return repNodeAt(r) is RClosure || repPrim(r) == "i32"
+}
+
+// Whether list rep `dst`, apart from the built list `src`, holds an element each of `elems` goes
+// into by an `irConvert` case from its own rep.
+function elemsGoInto(elems: i32[], dst: i32, src: i32): boolean {
   const d = repNodeAt(dst)
-  if dst == src || !(d is RList) || !(repNodeAt(d.rlsElem) is RNullable) {
-    return false
-  }
+  if dst == src || !(d is RList) { return false }
   for e in elems {
     const v: Opnd = { oiRep: exprRepOf(e), oiBits: 0 }
     if (
