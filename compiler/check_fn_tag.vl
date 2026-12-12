@@ -6090,7 +6090,7 @@ function ftCtxOk(x: i32, p: i32, g: i32, fn: i32, s: i32): boolean {
 }
 
 // Whether list literal `x` joins every element into set `s` as a write into its slot does; a
-// spread moves its operand's elements, so it joins as a holder of the literal's own type.
+// spread's operand is a holder judged where it moves (`ftHoldCtxOk`).
 function ftLitJoin(
   x: i32,
   n: ArrayLit,
@@ -6102,11 +6102,7 @@ function ftLitJoin(
   const lt = nodeTyIxOf(x)
   if lt < 0 || lt >= T.tys.length || !(tyAt(lt) is TyArray) { return true }
   for el in n.arrElems {
-    const en = nodeAt(parenPeelIx(el))
-    const v = if en is Spread { en.spdArg } else { el }
-    if en is Spread {
-      if !ftDstTakes(lt, parenPeelIx(v), s) { return false }
-    } else if !ftIsS(v, s) && !ftSlotJoin(v, lt, s, ds, leaves, ids) {
+    if !(nodeAt(parenPeelIx(el)) is Spread) && !ftIsS(el, s) && !ftSlotJoin(el, lt, s, ds, leaves, ids) {
       return false
     }
   }
@@ -6991,7 +6987,7 @@ function ftHoldCtxOk(x: i32, p: i32, g: i32, fn: i32, s: i32): boolean {
         || ftTyParamListTakes(p, x, s)
         || ftTyParamMapTakes(p, x, s)
         || ftHoleArg(pn, x)
-        && ftHandedHolder(x)
+        && ftTyClosed(tx)
         && ftDeclsOnly(s)
         && !mintSetPartial(s)
         && !ftArgHandedBack(pn, x)
@@ -7078,34 +7074,19 @@ function ftHoldCtxOk(x: i32, p: i32, g: i32, fn: i32, s: i32): boolean {
         && (ftHolds(g, s) || ftTyHoldsDecided(nodeTyIxOf(g), s))
     }
     // A spelled type, a condition, an operand or a copy into a literal names no set.
-    Param | WhileStmt | NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | ErrExpr | TypeRef | BreakStmt | ContinueStmt | FieldDef | TypeDecl | ObjLit | UnionDecl | IsExpr | AsExpr | ForRange | ImportDecl | Spread | LoopVar | ShapeForm => {
+    // A spread moves its operand's elements into the literal around it, at that literal's type.
+    Spread => {
+      return pn.spdArg == x && g >= 0 && nodeAt(g) is ArrayLit && ftDstTakes(nodeTyIxOf(g), x, s)
+    }
+    Param | WhileStmt | NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | ErrExpr | TypeRef | BreakStmt | ContinueStmt | FieldDef | TypeDecl | ObjLit | UnionDecl | IsExpr | AsExpr | ForRange | ImportDecl | LoopVar | ShapeForm => {
       return false
     }
   }
 }
 
-// Whether `x`, handed to a hole parameter, is a holder the parameter's instance binds as it binds
-// a name of it: a binding, a named call, a literal (after the elaboration, or on the check's
-// retry), or a value `if` or `match` each of whose tails is one.
-function ftHandedHolder(x: i32): boolean {
-  const v = parenPeelIx(x)
-  if v < 0 || v >= P.nodes.length { return false }
-  const vn = nodeAt(v)
-  if vn is IfStmt || vn is MatchExpr {
-    const ts: i32[] = []
-    tailValueLeaves(v, ts)
-    if ts.length == 0 { return false }
-    for t in ts {
-      if t == v || !ftHandedHolder(t) { return false }
-    }
-    return true
-  }
-  // A field or element of a handed holder is the place it reads, rooted as that holder is.
-  if vn is Member { return ftHandedHolder(vn.memObj) }
-  if vn is Index { return ftHandedHolder(vn.idxArr) }
-  return vn is Ident
-    || ftNamedCallOf(v)
-    || (ftLate || ftUseCompose) && (ftInnerLit(v) || vn is ObjLit)
+// Whether type `t` is closed: a hole parameter handed a value of it is bound to it in the instance.
+function ftTyClosed(t: i32): boolean {
+  return t >= 0 && !tyHasTyVar(t)
 }
 
 // The record the record solve builds literal `x` at where a write or push places it, or -1:
