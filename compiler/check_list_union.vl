@@ -60,7 +60,7 @@ import {
 import { luAnyTyVar, nonNullTy, tyHasTyVar, tyMapValOf } from "./tyquery"
 import { nodeTyIsAt, nodeTyIx } from "./check_node_tys"
 import { IDENT_BUILTIN, identFromDecl, identSet } from "./symbols"
-import { hdRowOf } from "./check_hole_pins"
+import { hdRowOf, tyLitWidthRows } from "./check_hole_pins"
 
 // The `Index` and `Member` nodes an assignment writes through, which the list-union read
 // rewrite leaves alone.
@@ -280,10 +280,14 @@ export function luMembers(ty: i32): i32[] {
 // lowering it per arm (D16897): in a pin's re-check, and where a member's element is a term each
 // pin answers (a literal's width beside a type parameter), which no `is` test can spell.
 export function luReadsPerArm(ms: i32[]): boolean {
-  if monoRecheckDepth > 0 { return true }
+  return monoRecheckDepth > 0 || luHoldsWidthArm(ms)
+}
+
+// Whether a list member of `ms` has an element holding a literal's width term.
+function luHoldsWidthArm(ms: i32[]): boolean {
   for m in ms {
     const mt = tyAt(m)
-    if mt is TyArray && hdRowOf(tyElemOf(mt)) >= 0 { return true }
+    if mt is TyArray && tyLitWidthRows(tyElemOf(mt)).length > 0 { return true }
   }
   return false
 }
@@ -300,12 +304,17 @@ export function luMembersAt(ty: i32): i32[] {
     let anyRo = false
     let anyView = false
     let lits = 0
+    // Beside a member whose element holds a literal's width term, read per arm at each pin, a
+    // parameter's list is answered there too.
+    const perArm = luHoldsWidthArm(t.uMembers)
     while i < t.uMembers.length {
       const m = t.uMembers[i]
       if m < 0 { return none }
       const mt = tyAt(m)
       if mt is TyArray {
-        if tyElemOpen(mt) && hdRowOf(tyElemOf(mt)) < 0 { return none }
+        if tyElemOpen(mt) && hdRowOf(tyElemOf(mt)) < 0 && !perArm {
+          return none
+        }
         if luHasLit(tyElemOf(mt)) {
           if lits > 0 || !luLitUnionElem(tyElemOf(mt)) { return none }
           lits += 1

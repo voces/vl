@@ -74,6 +74,14 @@ of its holes.
    form a declared parameter or a parameter's hole under a constructor is apart from a concrete
    type and from a term derived beside it, through a null (`compiler/check_type_shape.vl:tyParamsPart`): `T[]`
    beside `string[]` is `T[] | string[]`, which each pin's substitution re-joins. In an `if`, a
+   `match` or a list literal whose held arm is a closed record beside record-literal arms over a
+   parameter (`if b { r } else { { f: t } }`), the join depends on the pin: the join records each
+   held arm with the literal arms as a pin row (`compiler/check_fit_rules.vl:heldRecJoinOf`), and
+   each call asks it the producer's own question (`heldJoinOf`): where every held arm is one
+   record and every literal fits it the join is that record, else the held arm is asked by the storage rule at the
+   pin's join and refused where it stores a field wider
+   ([records.md §T4.2](../../spec/records.md#t4-2);
+   `compiler/check_demands.vl:heldPinAsk`). In an `if`, a
    `match`, a `??`, a list literal's elements, a return set and a loop's `break` values, a number in
    a list or record literal arm takes its width where another arm's part at the same path, through
    a list element, a nullable or a record field, is one parameter
@@ -92,7 +100,15 @@ of its holes.
    reading, `litWidthOwnTy`). Beside `T | null` a list part's term
    has the pre-type `own | null`, its nullable bit: `null` comes with the width where the pin takes
    it, else the part keeps its own type (`numLitWidthAtPin`, every rule). Beside two or more
-   distinct parameters a literal keeps its own type. A width term parts from another and from a
+   distinct parameters a literal keeps its own type. Beside one parameter, or a part of one, a
+   list literal of numbers only meets that part's element (`HD_ELEM`): its width is derived there
+   (`compiler/check_value_join.vl:paramPartCps`) and answered at each pin where the pin has that
+   part, else at the literal's own type (`compiler/check_relate_core.vl:litDstPartAt`). A list
+   whose numbers take two widths fits a pin only where every number does (see the gaps). A list
+   holding anything else fits a pin only as a whole, so it keeps its own type. In the body the
+   join is gradual: a member whose only variables are width terms is closed at its own face
+   (`tpGradualView`), and a read over a parameter's list beside such a list is typed per arm and
+   lowered by each instance (`luReadsPerArm`). A width term parts from another and from a
    closed type under a constructor (`tyParamsPart`), so a moved arm stays its own member until the
    pin. So `[t]` beside `[1]` is `T[] | W[]`, one `f64[]` at `T := f64` and `string[] | i32[]` at
    `T := string`. A pin re-joins the members it substitutes: a member holding a width term is a
@@ -181,6 +197,8 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_write_scan.vl:fnInferKey`: the key a declaration is inferred under, read by
     the infer stack's readers: its name for the registered top-level declaration, its name at its
     original node for any other named one, its node for a lambda.
+  - `compiler/check_covar_pins.vl:rcwPinNoteHeld`: a held record arm of a join over a parameter,
+    with its record-literal arms, asked at each pin.
   - `compiler/check_poly_growth.vl:pgrRefusals`: the refusal of a reached recursion whose calls
     bind a hole or type parameter to a type built from itself ([functions.md
     §T9.8](../../spec/functions.md#t9-8)), decided once over the call edges of declarations and
@@ -190,6 +208,8 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
     bounds in body order.
   - `compiler/check_calls.vl:callFtyPinCstrs`: validates a call's pins against the callee's
     bounds and answers the substituted return.
+  - `compiler/check_demands.vl:validateRcwPins`: asks each record delivery row at a call's
+    bindings, a held-arm row by `heldPinAsk`.
   - The [`inst`](../inst/README.md) mechanism, which keys instances by the solved instantiation.
   - `compiler/check_arrow_shapes.vl:arrowResultSites` and `arrowSiteOf`: the arrow solve's sites,
     each a hole call's result at the argument arrow its row carries.
@@ -243,7 +263,9 @@ number at one type parameter bound by which argument came last, rather than by T
 free call's structured parameter at a body hole bound by a later argument rather than at the
 hole's parts. An operator's or `??`'s
 result over a number literal operand computed at a pin at another width than the literal takes
-beside the pinned operand, as the direct spelling computes it.
+beside the pinned operand, as the direct spelling computes it. A stored record arm of an `if`,
+`match` or list-literal join over a parameter stored at a pin's join the concrete join refuses, or
+refused where the concrete join adopts the held record.
 
 ## Status and gaps
 
@@ -380,17 +402,20 @@ still answer part of a hole's type.
   (the template's collapse), so at a pin where the concrete join keeps them apart only the
   instance's re-check refuses it, and at a module-scope binding emit does; removed when a
   literal's width is derived at a part of a parameter.
-- A literal arm beside a bare parameter at the top (`if c { t } else { [1] }` at `T := f64[]`)
-  keeps its own type, and a list literal arm whose literals take two widths beside one parameter
-  (`[1, 2.5]` beside `T[]` at `T := i32`) has no instance build and is an emit refusal; removed
-  when a literal's width is derived at a part of a bare parameter.
+- A list literal of numbers of two widths, returned beside a bare parameter at a pin only some
+  of them fit (`[1, 2.5]` at `T := i32[]`), re-joins as one list where the concrete join keeps it
+  apart, an emit refusal; removed when the return set's re-join builds a width-term list at its
+  own type wherever a member's element does not hold every number.
+- A record literal beside a bare parameter keeps its own type, so at a record pin the bound join
+  keeps it apart where the concrete join builds it at the pin; removed when a record literal's
+  fields meet the parameter's fields (`HD_FLD`) as a list literal's element does.
 - A literal beside a written union of parameters (`[a, b, 2.5]`) keeps its own type, and the pin
   folds it into the union's members, kept apart, through a table keyed by the join's type index
   (`compiler/check_tp_join.vl:tpParamLitJoins`, read by `paramLitRejoin`); removed when a literal's
   width is derived over two or more parameters.
-- A pin-dependent join check (a stored record arm the join widens in place at one pin) has no row
-  the call asks, so it is an emit refusal, not a check refusal at the call; removed by a bound row
-  that carries the arm's delivery to the call.
+- A `??` over a nullable record beside a record literal over a parameter joins as one record
+  (`{f: i32 | T}`) where the concrete `??` keeps the two apart, so at a pin that widens a field it
+  is an emit refusal; removed when `??` joins its operands by the arm joins' rule.
 - A per-arm read over a union of lists whose receiver is not a place (`[f(x)][0][0]`) has no
   lowering at the instance, and a printed one builds invalid wasm at the second of two instances;
   a union of maps whose value holds a record declines its per-arm read at the pin
@@ -423,8 +448,17 @@ still answer part of a hole's type.
   mechanism does not yet record: a lambda parameter linked to the hole callee's parameter it fills.
 - A read off a parameter is kept apart from a closed type only in the innermost body declaring
   it; a read inside a lambda joined with a closed type other than an arm of literals still folds into the read; the template's join
-  also skips the checker's literal-union and held-record steps
-  (`litJoinOf`, `heldRecJoinOf`), which the instance's re-check applies. Removed by L2 S5.
+  skips the checker's literal-union step (`litJoinOf`), and where a held-record join adopts the
+  held record at a pin (`heldJoinOf`), the instance still types the join as the template's
+  join substituted (`{f: i64 | i32}`), an emit refusal; removed when the instance's join reads
+  the pin's held-record answer.
+- A stored record beside a record literal over a parameter outside the held-record join's shape
+  (a nullable held arm, an `else if` chain, a return set, a held arm typed at a parameter's hole)
+  records no pin row, and a row whose literal arm holds a number literal's width term stays open
+  at a top-level call, as does a hole lambda's row, which no encloser's pin asks; so a pin that
+  widens the arm is an emit refusal where the concrete join refuses at check; removed when every
+  join form records its held arms by the arm joins' rule and a row reads its literals' widths at
+  the pin.
 - Only a union whose every member is an inference hole reads as one view
   (`compiler/check_tp_join.vl:tyIsHoleUnion`). A union holding a hole beside a concrete member reads
   as its concrete part in the template, and one beside a declared type parameter as its first
