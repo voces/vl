@@ -198,7 +198,6 @@ import {
   elabSlotBundleFacts,
   eplFreeze,
 } from "./emit_elab"
-import { elabRedecide } from "./elab_arm_reach"
 import { instCallReachInstall } from "./inst_call_reach"
 import { instFrameKeysInstall } from "./inst_frame_keys"
 import { instCallReachReset } from "./inst_call_reach_state"
@@ -208,7 +207,6 @@ import { instCreditsInstall } from "./inst_ret_credits"
 import { instBuiltRowInstall } from "./inst_built_row"
 import { instAdoptInstall, instAdoptStateReset } from "./inst_adopt"
 import { arrowComposeVerify } from "./arrow_compose"
-import { fnTagComposeSecondDecider } from "./check_fn_tag"
 import {
   elabHoleRowCut,
   elabHoleRowMark,
@@ -5551,8 +5549,8 @@ let emitEpochAt = 0
 // -1 when emit has to run it itself.
 let elabPreparedFor = -1
 
-// The elaboration rounds a growing tag decision may take before it is an internal error.
-const ELAB_TAG_ROUNDS = 16
+// The elaboration rounds a growing round-end fact may take before it is an internal error.
+const ELAB_ROUNDS = 16
 
 // Resets the per-compile state and runs the elaboration over the checked program at `rootIx`,
 // as the last step of check; `emitProgram` on the same root then builds from it. A diagnostic an
@@ -5572,27 +5570,19 @@ export function elabPrepare(rootIx: i32) {
   const hm = elabHoleRowMark()
   elabJoinDemandsReset()
   elabPrepareRun(rootIx)
-  // A set the elaboration's calls let the tag decision tag, or an arm it builds, is elaborated from
-  // scratch until no decision adds one; each only adds sets and arms, so they bound the rounds.
+  // The mint facts the elaboration's set readers take (`elabMintFacts`) follow each run; a
+  // round-end fact the next round mints from (a join's missing instances, a set's rep, a default a
+  // real demand reached) runs it again, whatever another take found, so no take's place decides.
+  elabMintFacts()
   let rounds = 0
-  let grew = if elabMintFacts() > 0 { elabRedecide(rootIx) } else { 0 }
-  // 20 marks an instance call through a tagged set left without its arms.
-  let armless = grew >= 20
-  if armless { grew = 0 }
-  // A round-end fact the next round mints from (a join's missing instances, a set's rep, a default
-  // a real demand reached) is taken whatever another take found, so no take's place decides.
-  if elabRoundFactsTake() && grew == 0 { grew = 1 }
-  while grew == 1 && rounds < ELAB_TAG_ROUNDS {
+  let grew = elabRoundFactsTake()
+  while grew && rounds < ELAB_ROUNDS {
     // The rows an earlier round's instances banked are its own, not the program's.
     elabHoleRowCut(hm)
     elabPrepareRun(rootIx)
     rounds = rounds + 1
-    grew = if elabMintFacts() > 0 { elabRedecide(rootIx) } else { 0 }
-    if grew >= 20 {
-      armless = true
-      grew = 0
-    }
-    if elabRoundFactsTake() && grew == 0 { grew = 1 }
+    elabMintFacts()
+    grew = elabRoundFactsTake()
   }
   elabSetRepKeysCheck()
   if !arrowComposeVerify() {
@@ -5600,20 +5590,8 @@ export function elabPrepare(rootIx: i32) {
       "emitProgram: internal: an instance call through a function set the check decided from the composed facts meets an instance or result those facts lacked",
     )
   }
-  if fnTagComposeSecondDecider() >= 0 {
-    emitFail(
-      "emitProgram: internal: the tag decision after the elaboration tagged a function set the check refused on the composed facts",
-    )
-  }
-  if armless {
-    emitFail(
-      "emitProgram: internal: an instance call through a tagged function set has no arm for each member",
-    )
-  }
-  if grew != 0 {
-    emitFail(
-      "emitProgram: internal: the tag decision after the elaboration did not settle",
-    )
+  if grew {
+    emitFail("emitProgram: internal: the elaboration's round-end facts did not settle")
   }
   if elabBuiltFieldTagged() {
     emitFail(
