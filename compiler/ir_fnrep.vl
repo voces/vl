@@ -297,6 +297,7 @@ import {
   elabKeyAtPos,
   elabKeySig,
   elabMemberKeyAt,
+  elabMemberKeyFrom,
   elabSrcDecl,
 } from "./emit_elab"
 import { nodeTyAt, scopeTyAt } from "./emit_capture_frames"
@@ -2840,16 +2841,36 @@ function instOf(d: i32, sg: i32, hint: i32): i32 {
     ps.push(tys[i])
     i = i + 1
   }
-  return keyedUnitOf(d, orig, ps)
+  return keyedUnitOf(d, orig, ps, -1)
 }
 
 // The unit of generic member `d`, templated at slot `orig`, whose elaboration key takes closed
-// parameter types `ps`: -1 for no such key, -4 where a unit sits at an open key, -2 where the key
-// has no unit.
-function keyedUnitOf(d: i32, orig: i32, ps: i32[]): i32 {
+// parameter types `ps`, one lifted into `frame` first where that is not -1: -1 for no such key, -4
+// where a unit sits at an open key, -2 where the key has no unit.
+function keyedUnitOf(d: i32, orig: i32, ps: i32[], frame: i32): i32 {
   const k0 = elabMemberKeyAt(d, ps)
   const k = if k0 >= 0 { k0 } else { elabHoleKeyAtPins(d, ps) }
   if k < 0 { return if hasOpenKeyUnit(orig) { -4 } else { -1 } }
+  let kf = if frame >= 0 { k0 } else { -1 }
+  while kf >= 0 {
+    const uf = unitAtKey(d, orig, kf)
+    if uf >= 0 && uf < fnParent.length && fnParent[uf] == frame { return uf }
+    kf = elabMemberKeyFrom(d, ps, kf + 1)
+  }
+  const u = unitAtKey(d, orig, k)
+  if u != -2 || k0 < 0 { return u }
+  // Another instance taking `ps`, as one keyed under the enclosing instance a creation sits in.
+  let k1 = elabMemberKeyFrom(d, ps, k0 + 1)
+  while k1 >= 0 {
+    const u1 = unitAtKey(d, orig, k1)
+    if u1 >= 0 { return u1 }
+    k1 = elabMemberKeyFrom(d, ps, k1 + 1)
+  }
+  return -2
+}
+
+// The unit of declaration `d` (template slot `orig`) at instance `k`; -2 none.
+function unitAtKey(d: i32, orig: i32, k: i32): i32 {
   if elabKeyAtPos(orig) == k { return orig }
   let q = 0
   while q < monoInstFe.length && q < monoInstOrig.length {
@@ -2872,6 +2893,11 @@ function keyedUnitOf(d: i32, orig: i32, ps: i32[]): i32 {
 // its unit keyed at `t`'s parameters (`keyedUnitOf`), else -1. No checker fit stands behind a
 // conversion, so it never takes `instOf`'s one-unit shortcut.
 export function memberUnitAtTy(d: i32, t: i32): i32 {
+  return memberUnitAtTyIn(d, t, -1)
+}
+
+// `memberUnitAtTy`, preferring a unit lifted into `frame` (-1 none).
+function memberUnitAtTyIn(d: i32, t: i32, frame: i32): i32 {
   if d < 0 || d >= P.nodes.length { return -1 }
   const orig = slotOfDecl(d, -1)
   if !(orig >= 0 && orig < monoGen.length && monoGen[orig] == 1) { return -1 }
@@ -2882,7 +2908,7 @@ export function memberUnitAtTy(d: i32, t: i32): i32 {
     if !tyClosedDeep(p) { return -1 }
     ps.push(widenLitTy(p))
   }
-  const u = keyedUnitOf(d, orig, ps)
+  const u = keyedUnitOf(d, orig, ps, frame)
   return if u >= 0 { u } else { -1 }
 }
 
@@ -2926,7 +2952,8 @@ function memberFitsAt(c: i32, fe: i32, v: i32): i32 {
 function keyUnitOf(c: i32, fe: i32, own: i32, t: i32, ownKey: boolean): i32 {
   if ownFits(own, t) == 1 { return if ownKey { -1 } else { fe } }
   if c < 0 || c >= crDecl.length { return -1 }
-  const u = memberUnitAtTy(crDecl[c], t)
+  const frame = if crCapturing[c] && fe < fnParent.length { fnParent[fe] } else { -1 }
+  const u = memberUnitAtTyIn(crDecl[c], t, frame)
   if u < 0 || u == fe { return -1 }
   if plainMember(c) {
     return if envSlotShift(fnStmts[u]) == 0 { u } else { -1 }
@@ -2972,12 +2999,23 @@ function callTyOf(v: i32): i32 {
   return if t >= 0 && fnsigOfTy(t) == vcFnsig[v] { t } else { -1 }
 }
 
-// The closed function type value call `v` is made at: `callTyOf`'s where closed, else the call's
-// own sealed signature (`vcSig`) where that names the call's `$fnsig`; -1 otherwise.
+// The closed function type value call `v` is made at: `callTyOf`'s where closed and its arguments
+// fit it, else the call's own sealed signature (`vcSig`) where that names the call's `$fnsig`; -1
+// otherwise. A callee type its call's own arguments do not fit is not the type it is made at.
 function sealedCallTy(v: i32): i32 {
   const t = callTyOf(v)
-  if t >= 0 && !irTyOpen(t) { return t }
-  return ownSigTy(v, t)
+  const sg = if v >= 0 && v < vcSig.length { vcSig[v] } else { -1 }
+  const closed = t >= 0 && !irTyOpen(t)
+  const fits = !(closed && sg >= 0 && sg < sigTys.length && sigClosed(sg) && sigRefuses(t, sg))
+  if closed && fits { return t }
+  return ownSigTy(v, if fits { t } else { -1 })
+}
+
+function sigClosed(sg: i32): boolean {
+  for x in sigTys[sg] {
+    if x < 0 || irTyOpen(x) { return false }
+  }
+  return true
 }
 
 // Value call `v`'s own sealed signature (`vcSig`) as a function type where it is closed and names
@@ -3228,13 +3266,16 @@ function sharesEnv(u: i32, fe: i32): boolean {
   if u < 0 || fe < 0 || u >= fnStmts.length || fe >= fnStmts.length {
     return false
   }
-  const k = elabKeyAtPos(u)
-  if k < 0 || k >= ekParent.length || ekParent[k] >= 0 { return false }
   if envSlotShift(fnStmts[u]) != 1 || envSlotShift(fnStmts[fe]) != 1 {
     return false
   }
   const a = envShareKey(u)
-  return envShareable(fe) && a != "" && a == envShareKey(fe)
+  if a == "" || a != envShareKey(fe) { return false }
+  const k = elabKeyAtPos(u)
+  if k >= 0 && k < ekParent.length && ekParent[k] < 0 { return envShareable(fe) }
+  // A unit keyed under an enclosing instance shares the creation's env where both sit in that one
+  // instance's frame, whose bindings give each capture its one type.
+  return u < fnParent.length && fe < fnParent.length && fnParent[u] >= 0 && fnParent[u] == fnParent[fe]
 }
 
 // Under the shadow: resolutions to an instance registered after the walk began, and, at the

@@ -10,25 +10,32 @@ import {
   ekParent,
   elabKeyAtPos,
   elabKeyCheckParamTys,
+  elabSlotOfKey,
 } from "./emit_elab"
-import { envShareable } from "./env_share"
+import { envShareKey, envShareable } from "./env_share"
 import { criFnIsAnonLambda } from "./emit_local_scope"
 import { monoGen, monoInstFe, monoInstOrig, monoOrigNode } from "./emit_state"
 
-// A hole lambda's template slot and the parameter types of a key no unit of it serves.
-export type SigDemand = { sdFe: i32, sdTys: i32[] }
+// A hole lambda's template slot, the parameter types of a key no unit of it serves, and the
+// enclosing instance the key sits under (-1 the top frame).
+export type SigDemand = { sdFe: i32, sdTys: i32[], sdFrame: i32 }
 
-// Each top-frame signature key of a hole lambda templated below slot `nDecl` whose units can take a
-// creation's environment (`envShareable`) that no unit serves
-// (`sigKeyServed`), for mono to instance.
+// Each signature key of a hole lambda templated below slot `nDecl` that no unit serves
+// (`sigKeyServed`), for mono to instance: a top-frame key where its units can take a creation's
+// environment (`envShareable`), and a key under an enclosing instance in that instance's frame,
+// whose bindings give every unit there one env layout (`envShareKey`).
 export function instSigDemands(nDecl: i32): SigDemand[] {
   const out: SigDemand[] = []
   let fe = 0
   while fe < nDecl {
-    if monoGen[fe] == 1 && criFnIsAnonLambda(fe) && envShareable(fe) {
+    if monoGen[fe] == 1 && criFnIsAnonLambda(fe) {
       for k in ekByDecl[monoOrigNode[fe]] ?? [] {
-        if ekParent[k] < 0 && isSigKey(k) && !sigKeyServed(fe, k) {
-          out.push({ sdFe: fe, sdTys: elabKeyCheckParamTys(k) })
+        if !isSigKey(k) || sigKeyServed(fe, k) { continue }
+        const pk = ekParent[k]
+        const frame = if pk >= 0 { elabSlotOfKey(pk) } else { -1 }
+        const keyed = if pk < 0 { envShareable(fe) } else { frame >= 0 && envShareKey(fe) != "" }
+        if keyed {
+          out.push({ sdFe: fe, sdTys: elabKeyCheckParamTys(k), sdFrame: frame })
         }
       }
     }
@@ -37,16 +44,30 @@ export function instSigDemands(nDecl: i32): SigDemand[] {
   return out
 }
 
-// Whether key `k` binds only its lambda's own parameter holes: a call's signature, as the
-// composition keys a member (`check_member_binding.vl:memberBindingAt`), not a storage or row key.
+// Whether key `k` binds only its lambda's own parameter holes, beside what its enclosing key binds:
+// a call's signature, as the composition keys a member (`check_member_binding.vl:memberBindingAt`),
+// not a storage or row key.
 function isSigKey(k: i32): boolean {
   const f = nodeAt(ekDecl[k])
   if !(f is FuncDecl) || ekNames[k].length == 0 { return false }
   const pre = arrowHolePrefix(f, ekDecl[k])
+  const pk = ekParent[k]
+  let own = 0
   for nm in ekNames[k] {
-    if nm.slice(0, pre.length) != pre { return false }
+    if nm.slice(0, pre.length) == pre {
+      own = own + 1
+    } else if pk < 0 || !namesHas(ekNames[pk], nm) {
+      return false
+    }
   }
-  return true
+  return own > 0
+}
+
+function namesHas(names: string[], nm: string): boolean {
+  for x in names {
+    if x == nm { return true }
+  }
+  return false
 }
 
 // Whether a unit of the lambda templated at slot `fe` sits at key `k`: the template's own slot or
