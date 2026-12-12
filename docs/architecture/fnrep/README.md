@@ -359,15 +359,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   open, so a set handed there is decided on the facts of the instances it did compose; the
   verifier holds the elaboration's call only where a mint route records it. Removed by FNREP
   R4-4, when the instance key carries no storage.
-- A one-member set called at two signatures is decided at the check. The maker record
-  (`compiler/emit_elab.vl:elabMakerLamRecord`, one of the legacy Bundle deciders of
-  [§2.3 of the design](../../internals/fnrep-design-2026-11-30.md)) stands down for a set the check
-  tagged, whose value is one id, and decides a class the check left untagged; the other Bundle
-  deciders do not read the decision. A capture-free hole lambda has an instance at each of its
-  signature keys (`compiler/inst_sig_demand.vl`), and a held class's entry at a key is its
-  member's unit there, capturing or not, but a list element place is not decided, so the record
-  stays the producer where a list holds a maker's values (`fs = [mk(1), mk(2)]`); removed by FNREP
-  R2 with the list element's entries. Where a
+- A one-member set called at two signatures is decided at the check, and a held class's entry at
+  a key is its member's unit there, capturing or not. A maker's lambda with a nullable result held
+  in a record field and called at two keys has no call key (`callRefPlainKey` keys no nullable
+  result), so its call is refused; removed by FNREP R2's nullable Tag storage. Where a
   hand-back returns it (`lap(f) { ...; return f }`), the composition does not follow the returned
   parameter, so its facts lack the caller's calls (loud, at the verifier); removed by FNREP R3-4's
   returned-value follow. A tagged dispatch's result read at the type's storage is loud too; it
@@ -574,8 +569,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   element type (a lambda value is stored as its creation made it). A keyed field class reads its
   set's members at the key's reps whatever its storage (`served-field`, `carriesSet`). Removed by
   FNREP R2 with the capturing member's entry per key; the open-signature call has no step yet.
-- Legacy: mono's earlier lambda-instance producers (`compiler/emit_mono.vl`: the maker pin through
-  `monoBundlePinArg`, the `elabLamProducerList` loop, `monoPinLamFromFlow`,
+- Legacy: mono's earlier lambda-instance producers (`compiler/emit_mono.vl`: the
+  `elabLamProducerList` loop, `monoPinLamFromFlow`,
   `monoPinLamAtDelivery`) instance some of the same keys before the demand; removed by FNREP R2
   with the Bundle deciders, when the demand reads the composed calls.
 - A devirtualized call through a binding the builder keeps no variable for records no value call
