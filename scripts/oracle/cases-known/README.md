@@ -8,7 +8,7 @@ oracle lacks a rule the compiler implements by a ruling, `spec:` the spec is sil
 filed row, `pin:` a wrong pin). A `msg:` family is grouped by the oracle's fault message, not by
 an ablation.
 
-Twelve families are filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
+Eleven families are filed; every other `@run` case the oracle runs agrees with its pin. A new divergence is
 delta-debugged to a minimal witness (a line stays removed only while VL still runs and the
 oracle's fault message holds) and confirmed by a one-line probe before its family is named.
 
@@ -25,7 +25,6 @@ oracle's fault message holds) and confirmed by a one-line probe before its famil
 | `shape-type-match` | a type match or type test over a type parameter (`match T { string => …, _ => … }`, `if T is string`) takes, at each instance, the first arm its type argument fits; the oracle erases `T` and has no type match, so it refuses `T` as undeclared. Oracle gap, VL correct | T9.11 | `generics/shape-type-match-runs.vl` |
 | `narrowed-demand` | a write or value use through a read an `is` test narrowed an unwritten collection to fixes the collection at the tested type, so a later `is` of another type is false; the oracle answers an unwritten collection's `is` by its emptiness and fixes nothing. Oracle gap, VL correct | T6.1 | `narrowing/narrowed-unwritten-collection-demands.vl` |
 | `hole-pin-width` | a body hole and a later number at one type parameter bind at each pin's width (`pick(y, 0.1)` at `y: f32` computes at f32); the oracle erases the hole's pin, so it computes at f64. Oracle gap, VL correct | T9.6 | `generics/hole-beside-number-at-one-type-param.vl` |
-| `maker-per-call-list` | each call of an un-annotated function returning a fresh list takes its own list, typed by that call's uses, so `tw(mk()); rd(mk())` answers the second call's `is f64[]` as an unwritten list (true) though the first call's list was written `boolean[]`; the oracle types the maker's list once, by the first call's write, so it answers false. Oracle gap, VL correct | T9.6, T6.1 | `generics/maker-list-written-after-test-per-call-copy.vl` |
 
 ## Scope: what the oracle skips on purpose
 
