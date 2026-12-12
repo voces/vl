@@ -314,7 +314,6 @@ import {
   isHoleMapDemandTy,
   noteCoalResultHole,
 } from "./check_hole_rows"
-import { tpIfMarkOk } from "./check_if_value"
 import { onInferStack } from "./check_infer_rows"
 import { lbiNoteOperands } from "./check_lbi_notes"
 import {
@@ -404,11 +403,12 @@ import {
   writeBarredByLoop,
 } from "./check_narrow_paths"
 import { armLit } from "./check_nj_join"
+import { valueJoinArmTys } from "./check_value_join"
+import { tyParamsPart } from "./check_type_shape"
 import {
   checkInferredMapKey,
   fsbNoteStore,
   ifArmsJoin,
-  noteTpIfJoin,
   voidValueSlotErr,
 } from "./check_node_rules"
 import {
@@ -528,7 +528,6 @@ import { noteArrayWriteDemand } from "./check_subst"
 import {
   coalParamDefault,
   tpGradualView,
-  tpIfOkAt,
   unionHasDeclaredParam,
 } from "./check_tp_join"
 import {
@@ -1576,8 +1575,10 @@ function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     const apart = coalJoinApart(innerFull, rt, n.binRight)
     if apart >= 0 { return apart }
     // A declared parameter takes any default inside its body and its pin need not, so the
-    // operator joins as the `if` it spells and the default keeps its own type (D3580, D3619).
-    if coalParamDefault(innerFull, rt) {
+    // operator joins as the `if` it spells and the default keeps its own type (D3580, D3619);
+    // so does a default the join keeps apart from a parameter under a constructor (`T[]` beside
+    // `boolean[]`, or beside a literal's width there).
+    if coalParamDefault(innerFull, rt) || tyParamsPart(innerFull, rt, 0) {
       return joinArmLit(innerFull, false, rt, armLit(rt, n.binRight))
     }
     // When the default fits the non-null LHS type (with contextual coercion), the `??` result
@@ -2576,12 +2577,7 @@ function binCheckRightOperand(
   // read of the same place inside the value can pin the element rather than answer `TY_ERR`.
   const savedAsgRow = asgOpenElemRow
   asgOpenElemRowSet(-1)
-  if op == "=" {
-    asgOpenElemRowSet(asgOpenElemRowOf(n.binLeft))
-    if tpEnvNames.length > 0 && nodeAt(n.binLeft) is Ident {
-      tpIfMarkOk(n.binRight)
-    }
-  }
+  if op == "=" { asgOpenElemRowSet(asgOpenElemRowOf(n.binLeft)) }
   const savedCmpdInner = nlCmpdInner
   const savedCmpdTgt = nlCmpdTgt
   if op == "=" && n.binCompound != "" {
@@ -2924,15 +2920,14 @@ function binTyOfSides(n: BinExpr, ix: i32, lt0: i32, rt0: i32, ltOut: i32[]) {
   // here, below both the `=` arm's own pin and the operand peek, rather than trapping (D1462).
   if lt < 0 { return TY_ERR }
   if op == "??" {
+    // The default is the join's other arm beside the left side's value (`valueJoinArmTys`).
+    const lv = tyAt(lt)
+    const lInner = if lv is TyNullable { lv.nInner } else { lt }
+    rt = valueJoinArmTys([-1, n.binRight], [lInner, rt], -1)[1]
     const ct0 = checkCoalesceBinNode(n, ix, lt, rt)
     // A `??` checks its default against its destination, as a valued `if` checks its arms (D17565).
     const cw = coalLitJoinOf(n, ix, lt, rt, ct0)
     const ct = if cw >= 0 { cw } else { ct0 }
-    // A generic `??` is the `if` it spells, so a pin that joins its sides apart re-asks it (D2846).
-    const clt = tyAt(lt)
-    if clt is TyNullable && !nhInnerOpen(clt.nInner) {
-      noteTpIfJoin(ix, clt.nInner, rt, ct, tpIfOkAt.has(ix))
-    }
     adoptLitAtNode(n.binRight, ct, ix)
     // A string default outside a closed result (`k ?? "n"` at `k: K`, whose default never runs)
     // is delivered at the join the nullable spelling widens to, not at the result it cannot hold.

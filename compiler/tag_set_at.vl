@@ -1,0 +1,66 @@
+// `tag_set_at.vl` — the tagged set a call dispatches through in one function, read by the emitter
+// (its dispatch arms) and by mono (the arms it instances), so the two walk one set.
+import { Call, Index, P, Param, nodeAt, unwrapParen } from "./ast"
+import {
+  fnTagCallSetOf,
+  fnTagSetIsTagged,
+  fnTagSetOfTy,
+} from "./check_elab_cap"
+import { mintCallSoleSet } from "./check_mint"
+import { nodeTyIxOf } from "./check_node_tys"
+import { T, TyArray, tyAt, tyElemOf } from "./check_types"
+import { nodeTyAt } from "./emit_capture_frames"
+import { i32ListHas } from "./listutil"
+import { identDeclOf } from "./symbols"
+
+// The tagged set call `ix` goes through in function `fnIx`: the one its callee carries there,
+// which an instance decides for itself, else the set noted at the call; -1 for none.
+export function tagSetAt(ix: i32, fnIx: i32): i32 {
+  if ix < 0 || ix >= P.nodes.length { return -1 }
+  const c = nodeAt(ix)
+  if c is Call && c.callFn >= 0 {
+    const s = fnTagSetOfTy(nodeTyAt(c.callFn, fnIx))
+    if fnTagSetIsTagged(s) { return s }
+  }
+  const noted = fnTagCallSetOf(ix)
+  if noted >= 0 { return noted }
+  // A call an instance makes through its parameter is noted only as that instance's fact.
+  const ms = mintCallSoleSet(ix)
+  if fnTagSetIsTagged(ms) && c is Call && tagParamHolds(c.callFn, ms) {
+    return ms
+  }
+  return noted
+}
+
+// Whether the callee `f` reads a parameter whose recorded type in this function is tagged set
+// `s`, or an element chain off one whose list holds `s`, so its value is a member's id.
+function tagParamHolds(f: i32, s: i32): boolean {
+  let r = unwrapParen(f)
+  let chain = false
+  const seen: i32[] = []
+  let walking = true
+  while walking && r >= 0 && !i32ListHas(seen, r) {
+    seen.push(r)
+    const n = nodeAt(r)
+    if n is Index {
+      r = unwrapParen(n.idxArr)
+      chain = true
+    } else {
+      walking = false
+    }
+  }
+  const d = identDeclOf(r)
+  if d < 0 || !(nodeAt(d) is Param) { return false }
+  if !chain { return fnTagSetOfTy(nodeTyIxOf(d)) == s }
+  let t = nodeTyIxOf(d)
+  let depth = 0
+  const tseen: i32[] = []
+  while t >= 0 && t < T.tys.length && !i32ListHas(tseen, t) {
+    tseen.push(t)
+    const a = tyAt(t)
+    if !(a is TyArray) { return depth > 0 && fnTagSetOfTy(t) == s }
+    t = tyElemOf(a)
+    depth = depth + 1
+  }
+  return false
+}

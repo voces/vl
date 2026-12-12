@@ -15,10 +15,8 @@ import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import { identFnDeclOf } from "./check_scopes"
 import { i32ListHas } from "./listutil"
 import {
-  Block,
   Call,
   Ident,
-  IfStmt,
   Node,
   P,
   adoptNodeTok,
@@ -62,14 +60,7 @@ import {
 import { luAnyTyVar, nonNullTy, tyHasTyVar, tyMapValOf } from "./tyquery"
 import { nodeTyIsAt, nodeTyIx } from "./check_node_tys"
 import { IDENT_BUILTIN, identFromDecl, identSet } from "./symbols"
-import { cstrOwnerTop } from "./check_cstr_rows"
-import {
-  tpIfFn,
-  tpIfJoin,
-  tpIfJoinAtSet,
-  tpIfNode,
-  tpIfOk,
-} from "./check_tp_join"
+import { hdRowOf } from "./check_hole_pins"
 
 // Of a body's kept-apart return join (and its null wrapper), each return value's type and whether
 // it is a list stored as built: a pin re-joins those values, not the join's members.
@@ -197,95 +188,6 @@ export function isTyColCapSet(v: i32) { return isTyColCap = v }
 export let isVarTyIxCap = 0
 export function isVarTyIxCapSet(v: i32) { return isVarTyIxCap = v }
 
-// Whether the `match` being checked is delivered where its union is built (`tpIfMarkOk`).
-export let tpMatchOk = false
-export function tpMatchOkSet(v: boolean) { return tpMatchOk = v }
-
-// Records the join at `ix` that a generic body reads collapsed to `j` while the return-set rule
-// keeps it apart as `aj` (-1: none), for its pins to re-ask (D2832).
-export function noteTpJoinRow(ix: i32, aj: i32, j: i32, ok: boolean) {
-  if ix < 0 || aj < 0 || j < 0 || monoRecheckDepth > 0 { return 0 }
-  if aj == j || tyEq(aj, j) { return 0 }
-  if !tyHasTyVar(aj) { return 0 }
-  tpIfJoinAtSet(ix, aj)
-  const owner = cstrOwnerTop()
-  if owner < 0 { return 0 }
-  let k = 0
-  while k < tpIfFn.length {
-    if tpIfFn[k] == owner && tpIfNode[k] == ix {
-      tpIfJoin[k] = aj
-      tpIfOk[k] = ok
-      return 0
-    }
-    k = k + 1
-  }
-  tpIfFn.push(owner)
-  tpIfJoin.push(aj)
-  tpIfNode.push(ix)
-  tpIfOk.push(ok)
-  return 0
-}
-
-// Whether the if-expression `child` is an arm value, or an `else if` link, of the if-expression
-// `parent`, at any depth through such arms: it is built wherever `parent` is.
-function tpIfArmOf(parent: i32, child: i32, depth: i32): boolean {
-  if parent < 0 || depth > 16 { return false }
-  const p = nodeAt(parent)
-  if p is IfStmt {
-    if tpIfArmTailIs(p.ifThen, child, depth) { return true }
-    if p.ifElse >= 0 {
-      if nodeAt(p.ifElse) is IfStmt {
-        if p.ifElse == child { return true }
-        return tpIfArmOf(p.ifElse, child, depth + 1)
-      }
-      return tpIfArmTailIs(p.ifElse, child, depth)
-    }
-  }
-  return false
-}
-
-function tpIfArmTailIs(blockIx: i32, child: i32, depth: i32): boolean {
-  if blockIx < 0 { return false }
-  const b = nodeAt(blockIx)
-  if b is Block {
-    if b.blkStmts.length == 0 { return false }
-    const tv = unwrapParen(b.blkStmts[b.blkStmts.length - 1])
-    if tv == child { return true }
-    if tv >= 0 && nodeAt(tv) is IfStmt {
-      return tpIfArmOf(tv, child, depth + 1)
-    }
-  }
-  return false
-}
-
-// Whether row `k`'s join is built where it is delivered: its own position, or an arm of a join
-// of the same body that is.
-export function tpIfRowBuilt(k: i32): boolean {
-  if tpIfOk[k] { return true }
-  let q = 0
-  while q < tpIfFn.length {
-    if q != k && tpIfFn[q] == tpIfFn[k] && tpIfOk[q] {
-      if tpIfArmOf(tpIfNode[q], tpIfNode[k], 0) { return true }
-    }
-    q = q + 1
-  }
-  return false
-}
-
-// Set while `tpIfRecheck` runs, with its bindings: each node the re-check types is compared with
-// the type the template recorded for it, as the instance will build it (`tpIfCmpNode`).
-export let tpIfCmpOn = false
-export function tpIfCmpOnSet(v: boolean) { return tpIfCmpOn = v }
-
-export let tpIfCmpNames: string[] = []
-export function tpIfCmpNamesSet(v: string[]) { return tpIfCmpNames = v }
-
-export let tpIfCmpTys: i32[] = []
-export function tpIfCmpTysSet(v: i32[]) { return tpIfCmpTys = v }
-
-export let tpIfCmpBad = ""
-export function tpIfCmpBadSet(v: string) { return tpIfCmpBad = v }
-
 // The arena type the `is` test at node `ix` checks AGAINST — what the narrowing binds the
 // tested place to — or -1 for a node the checker never resolved (an emitter-synthesized
 // `is`, or a non-`IsExpr` node). Recorded by `checkIsExprNode`; read under a frame's instance.
@@ -388,6 +290,18 @@ export function luMembers(ty: i32): i32[] {
   return luMembersAt(ty)
 }
 
+// Whether a read over the union of lists `ms` is typed and left unrewritten, its instance
+// lowering it per arm (D16897): in a pin's re-check, and where a member's element is a term each
+// pin answers (a literal's width beside a type parameter), which no `is` test can spell.
+export function luReadsPerArm(ms: i32[]): boolean {
+  if monoRecheckDepth > 0 { return true }
+  for m in ms {
+    const mt = tyAt(m)
+    if mt is TyArray && hdRowOf(tyElemOf(mt)) >= 0 { return true }
+  }
+  return false
+}
+
 // `luMembers` without its pinned re-check guard: a pin reads the union's members to type a read
 // it does not rewrite, which its instance lowers per arm (D16897).
 export function luMembersAt(ty: i32): i32[] {
@@ -405,7 +319,7 @@ export function luMembersAt(ty: i32): i32[] {
       if m < 0 { return none }
       const mt = tyAt(m)
       if mt is TyArray {
-        if tyElemOpen(mt) { return none }
+        if tyElemOpen(mt) && hdRowOf(tyElemOf(mt)) < 0 { return none }
         if luHasLit(tyElemOf(mt)) {
           if lits > 0 || !luLitUnionElem(tyElemOf(mt)) { return none }
           lits += 1

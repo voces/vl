@@ -208,9 +208,20 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     decides (`arrowComposedPerCaller`; a parameter whose type names a type
     parameter joins it once a call through a field of an `is`-narrowed width parameter has a
     dispatch over the field's decided storage, which `compiler/ir_build.vl:nonBuiltinMethodRhs`
-    lacks), or that its instances call at two signatures (`arrowComposedTwoSigs`) with two members
-    or more, or through a parameter (`arrowComposedMultiPar`). No delivery of the set may owe a misfit
+    lacks), or that its instances call at two signatures (`arrowComposedTwoSigs`), whatever its
+    member count. A member the composition cannot key at a call through the set
+    (`compiler/check_member_binding.vl:memberBindingAt`: the member's binding at the call's
+    argument types, solved, closed as a key, at the member's arity) marks the set open. No delivery of the set may owe a misfit
     refusal (a gap below). Any other set is left to the decision after the elaboration (see Status and gaps).
+
+  - `compiler/check_member_binding.vl:memberArmRowNote`: every arm the check builds, composed or
+    late, records its call row at the binding the composition keys the member at
+    (`memberBindingAt`), so the elaboration keys the arm's instance at its own call.
+  - `compiler/tag_set_at.vl:tagSetAt`: the one set a call dispatches through in a function, read
+    by the emitter's dispatch (`compiler/wasmEmit.vl:tagDispatchArms`) and by mono's walk of its
+    arms (`compiler/emit_mono.vl:monoWalk`). Legacy co-producer: `compiler/emit_mono.vl:monoTagSetAt`
+    decides a cloned call's set for itself and copies it onto the clone (`fnTagCallCopy`), which
+    `tagSetAt` then reads as the noted set; removed by FNREP R3-5 with the mint facts it reads.
 
 ## Entry points
 
@@ -307,10 +318,19 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (FNREP R4-4, R4-5): a hole function's set the check tagged puts its set type into the
   elaboration's re-check of an instance, where two calls handing two such sets bind one member's
   hole at both, so the second call keys no instance.
-- A one-member set called at two signatures through a holder that is not a parameter
-  (`const g = id(k)`) is not owned by the composed facts (`compiler/check_fn_tag.vl:ftComposedOwns`
-  asks two members or a parameter) and is decided after the elaboration; removed by FNREP R3-4,
-  when such a set's arms key their instances and its results take the dispatch's storage.
+- A call row the composition cannot key (a hole parameter the row leaves unbound, an argument
+  that does not close: `compiler/arrow_compose.vl:acEnqueue`) composes no instance and marks no set
+  open, so a set handed there is decided on the facts of the instances it did compose; the
+  verifier holds the elaboration's call only where a mint route records it. Removed by FNREP
+  R4-4, when the instance key carries no storage.
+- A one-member set called at two signatures is decided at the check, so the legacy Bundle deciders
+  ([§2.3 of the design](../../internals/fnrep-design-2026-11-30.md)), which re-derive a
+  one-closure-per-signature record without reading the decision, disagree with it where a maker
+  returns the member (loud); removed by FNREP R2, when those deciders read the decision. Where a
+  hand-back returns it (`lap(f) { ...; return f }`), the composition does not follow the returned
+  parameter, so its facts lack the caller's calls (loud, at the verifier); removed by FNREP R3-4's
+  returned-value follow. A tagged dispatch's result read at the type's storage is loud too; it
+  goes at R4-5.
 - A set the composition cannot follow (a lost member, an argument with a pending part, a callee
   the binding types at no set, a member result its arguments leave open, a hole function handed as
   an argument, which each member instances apart) is left open and decided after the elaboration;
@@ -329,9 +349,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   last); removed by FNREP R4-4, when the instance key carries no storage.
 - The check builds no composed fact's arm for a hole function member
   (`compiler/check_fn_tag.vl:ftFactArmsAtCheck`): the decision after the elaboration builds it, so
-  such a set's tag and arms have two producers. An arm the check builds is not keyed at its call's
-  binding, so the member's instance is another call's. Removed by FNREP R3-5, which deletes that
-  decision and keys each arm's instance by the elaboration's routine.
+  such a set's tag and arms have two producers. An arm whose member's binding `memberBindingAt`
+  does not solve or close records no call row and is keyed by the elaboration (`elabArmKeyFrom`,
+  else the late round's walk). Removed by FNREP R3-5, which deletes that decision and keys each
+  arm's instance by the elaboration's routine.
 - A set a delivery owes a misfit refusal is left to the decision after the elaboration
   (`compiler/check_fn_tag.vl:ftDeliveryMisfits`), so that refusal, not the adapter's, stands: the
   refusal is raised only where the set stays untagged, and the late decision may tag it and accept
@@ -444,9 +465,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   one. `compiler/ir_fnrep.vl:containersAgree` requires each keyed record container's field at the
   frame's own type, which the record row and literal readers read; else the class is held
   (`held-reader`). The readers past `nodeTyAt` that decode a set from the column
-  (`compiler/wasmEmit.vl:emitFnCloDispatch`, `emitTagSetAt`'s fallback to the check's call sets,
-  `emitTagParamHolds`, `compiler/emit_classify.vl`'s direct `nodeTyIxOf` reads) read the decision
-  in an unkeyed frame only through the column write. Removed by FNREP R4-5 with the column write.
+  (`compiler/wasmEmit.vl:emitFnCloDispatch`, `compiler/tag_set_at.vl:tagSetAt`'s fallback to the
+  check's call sets and `tagParamHolds`, `compiler/emit_classify.vl`'s direct `nodeTyIxOf` reads)
+  read the decision in an unkeyed frame only through the column write; mono reads `tagSetAt`
+  before the decision and the emitter after it, so the two walk one set only where the decision
+  does not re-type the callee. Removed by FNREP R4-5 with the column write.
 - A unit's nesting is `fnParent`, its capture frame, which is -1 for a `.map` or `.filter` callback
   clone and a `$cb` specialisation wherever its code sits; a function's local read inside one is
   written at its source lambda's frame, not the clone's slot, and `readersCheck` sees only the

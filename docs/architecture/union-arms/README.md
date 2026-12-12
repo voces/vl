@@ -8,7 +8,8 @@
 niche discipline for a nullable, an interned atom for a string-literal union, a record arm that is
 its own box by heap prefix), `is` reads the tag, or the niche or atom that stands in its place, and
 a union value delivered at another union type is retagged by a function of the two types alone,
-since one box rep serves every union.
+since one box rep serves every union; a box of numbers delivered at a number is converted at the
+member it holds, by a function of its type past its null test and the destination's.
 
 ## How it works
 
@@ -126,6 +127,11 @@ member, and the union then never holds a value.
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
   types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
   writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.
+- **Box-to-number producer**: `compiler/ir_build.vl:convertKindOf` (`CONVERT_NUMBOX`,
+  `numBoxSrcTy`: a numeric union, or an integer-literal union over two bases, each member of which
+  the destination holds exactly), building `compiler/ir.vl:RNumUnionConvert` at that type's members;
+  a box read past its null test is typed past it (`compiler/ir_build.vl:readNonNull`). Writer:
+  `compiler/wasmEmit.vl:numUnionConvertTail`.
 
 ## Entry points
 
@@ -154,7 +160,8 @@ member, and the union then never holds a value.
 Two sites disagreeing on how a value of one union type is laid out, or on which tag one arm
 carries; and a delivery between two union types that one owner of the retag covers and another
 misses, so the box keeps a tag the destination reads as a different member; and a union whose
-members share one representation held by a binding or a tag read the checker admits.
+members share one representation held by a binding or a tag read the checker admits; and a box
+of numbers delivered at a number that one delivery site converts and another refuses.
 
 ## Status and gaps
 
@@ -176,6 +183,11 @@ the rep, and several conversions between disciplines are missing.
   keeps its own per-kind ladder (`compiler/wasmEmit.vl:emitAsUnionOpt`). Removed when one
   box-to-niche conversion in `compiler/ir_build.vl:irConvert` serves the cast, the narrowed read and
   `as?`.
+- Legacy: `compiler/ir_build.vl:widenTo`'s box arm, `asNumUnion` and the literal-set negation build
+  `RNumUnionConvert` from the node's members (`njMembersOf`, `nuTy` -1); removed when they deliver
+  through `irConvert` and pass their type. A box of numbers delivered at a float whose union
+  registered no float value box is refused (`atomPayloadTail`, "union atom has no value box"), the
+  box-allocation gap below.
 - Legacy: plan ladders choose the `is` rung, the boxing arm and the narrowed read per node, asked by
   the IR builder and the legacy writers (`compiler/emit_plan_union.vl:isArmOf`,
   `compiler/emit_plan_union.vl:holeBoxPlanOf`); removed by the unboxing design's U5–U9.
