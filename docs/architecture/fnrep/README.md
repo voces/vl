@@ -327,8 +327,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/emit_elab.vl:elabMakerLamRecord`, one of the legacy Bundle deciders of
   [§2.3 of the design](../../internals/fnrep-design-2026-11-30.md)) stands down for a set the check
   tagged, whose value is one id, and decides a class the check left untagged; the other Bundle
-  deciders do not read the decision. Removed by FNREP R2 when the decision demands a member's
-  instance at each signature of its class, the record's only other source of them. Where a
+  deciders do not read the decision. A hole lambda now has an instance at each of its signature
+  keys (`compiler/inst_sig_demand.vl`), but the record stays the producer for a capturing member
+  called at another signature than its own unit's (`held-inst`) and for a class a place outside
+  it carries (`held-shared-set`); removed by FNREP R2 with those two holds. Where a
   hand-back returns it (`lap(f) { ...; return f }`), the composition does not follow the returned
   parameter, so its facts lack the caller's calls (loud, at the verifier); removed by FNREP R3-4's
   returned-value follow. A tagged dispatch's result read at the type's storage is loud too; it
@@ -497,8 +499,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   classes decided before it, so one whose calls go through a Tag class decided later is held.
   Removed by FNREP R4-1b (rest): an entry that carries the frame its members capture in, and the
   loop's conversion.
-- A class holding a maker's result and a lambda the maker makes is held (`held-result-maker`): no
-  leaf is read per instance for a member made in an instance body. Removed by FNREP R3-3b.
+- A class holding a maker instance's result and a lambda the maker makes is held
+  (`held-result-maker`): no leaf is read per instance for a member made in an instance body.
+  Removed by FNREP R3-3b.
 - The check's Tag decision takes a set a maker's value converts at a closed result as a
   candidate (`compiler/check_fn_tag.vl:fnTagDecide` reading `fnTagConvSets`), as a call through
   it is: the IR cannot build an unfixed generic member's read before the decision, so FNREP's
@@ -521,15 +524,25 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   when it carries the env. A member with no instance at the closure's signature
   (`tagCloMemberFe` -1) fails the compile loudly at the conversion. Removed when thunks are
   collected after their bodies.
-- A class with a member that has no instance at one of its call signatures is held, because
-  instances are not yet demanded for the class's signatures.
+- Each call-signature key the elaboration makes for a hole lambda, one binding only the lambda's
+  own parameter holes, has a unit: mono instances each one no unit serves once its pin loops are
+  done (`compiler/inst_sig_demand.vl:instSigDemands`). A key under an enclosing instance is not
+  demanded (D19311), and a member with no key at a call's signature holds the class (`held-inst`).
+- A lambda instanced at several keys, read as a closure at a type that names one, is that
+  instance; at a type naming none (an open hole type) it is its slot's own instance, which is
+  right only where the decision gives the creation an entry per key or every call of its class is
+  at that instance's signature. A build the decision does not replace is refused otherwise
+  (`compiler/ir_fnrep.vl:fnrepAmbiguousNote`, `irFnrepAmbiguousCheck`), the loud form of a class
+  held at today's storage while called at two signatures (`held-open-record` among others).
+  Removed when no hold keeps a class's closure storage.
 - A devirtualized call through a binding the builder keeps no variable for records no value call
   (the shadow counts it as unkeyed); nothing checks that such a binding holds one creation.
 - A trap stub exists only for a Tag arm of a one-unit member; a member with several instances that
   has none at a call holds the class. `compiler/ir_fnrep.vl:instOf` still answers a closure whose
-  own signature is not the call's by sealed sameness (its `-6`, which holds the class), a second
-  decider beside `memberFitsAt`; removed when a value call's reach and result are
-  its callee's class and `instOf` reads `memberFitsAt`.
+  own signature is not the call's by sealed sameness (its `-6`), a second decider beside
+  `memberFitsAt`. A creation capturing nothing is its declaration's instance at the call's
+  signature (`creationUnitAt`); a capturing one's `-6` holds the class. Removed when a value
+  call's reach and result are its callee's class and `instOf` reads `memberFitsAt`.
 - Legacy: the elaboration keeps place classes of its own, a co-producer of this walk's
   (`compiler/emit_elab.vl:eplEdgeAt`, `eplUnion`; read by inst through `eplValueTy` and
   `EPL.boundSrc`), which decides the signature a held member is instanced and created at; removed
