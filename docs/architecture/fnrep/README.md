@@ -231,9 +231,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (`compiler/check_arrow_facts.vl:arrowComposedCoNote`, pooled by `arrowComposedPool`): sets
     joined by a move the composition sees between places of two sets share one storage, so their
     signatures and callers count together. One rule forms the class: a value read from a place
-    and moved into a place of another set (a binding, a container slot, a list literal's element
-    slot), the set the place's type names under the binding or else the set it holds, joins the two
-    sets (`compiler/arrow_compose.vl:acCoMove`); a join of values (`if`, `match`, `??`) moves each
+    and moved into a place (a binding, a container slot, a list literal's element slot) joins its
+    set with the place's sets, both the one the place's type names under the binding and the one it
+    holds (`compiler/arrow_compose.vl:acCoMove`); a join of values (`if`, `match`, `??`) moves each
     value it passes on. A named function or lambda written is a member, not storage, so it joins
     nothing. On the composed facts a class is planned whole, so a member whose leaf no node of the
     set carries takes it from another set of its class (`ftTryWith`). A member the composition
