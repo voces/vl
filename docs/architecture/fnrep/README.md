@@ -181,6 +181,12 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     `compiler/fnrep_decided.vl:fnrepAssignTargetOf`.
   - `compiler/fnrep_state.vl:fnrepLocalTyOf`: the IR builder's type of a generic instance's node
     (`compiler/ir_build.vl:exprTyOf`, `irBDeclVar`, `decidedLetReadTy`).
+  - `compiler/fnrep_decided.vl:fnrepStorageAt`: whether a node of a frame is stored as a member id
+    (1), a closure (0), or undecided (-1), keyed as `fnrepDecidedTyAt` is, over the parameter and
+    decided-node tables' tag flags; where it is -1 the reader takes the node's type's set (the
+    check's storage, the legacy co-producer). Read by `compiler/emit_classify.vl:exprTypedTagId`
+    (and through it `blockTailIsClosure` and `ifExprRefKind`), `identIsBoundClosureGo`'s
+    initializer rung and `fnHandsBackTaggedParam`, which reads the parameter table by position.
   - `compiler/fnrep_state.vl:fnrepLocalTagged`: a decided function-typed node's kind in the locals layout
     (`compiler/fnrep_param_kind.vl:fnOwnLetKind`, read by `emit_classify.vl:letCellKind`).
   - `compiler/fnrep_state.vl:fnrepParamTagged`: a function's declared parameter kind

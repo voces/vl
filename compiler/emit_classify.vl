@@ -1,4 +1,4 @@
-import { fnrepLeafIdAt } from "./fnrep_decided"
+import { fnrepIdAt, fnrepLeafIdAt, fnrepParamIdAt } from "./fnrep_decided"
 import { reachFirstDeadAt } from "./emit_reach_first"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
 import { mapShapeAt, mapShapeOfMapAt } from "./emit_plan_map"
@@ -5580,7 +5580,7 @@ export function ifExprRefKind(ifIx: i32, fnIx: i32): VKind | null {
   // arm predicates keeps a nest of `if` arms linear, since each of them asks this of its arm.
   if ifJoinIsScalarPrim(ifIx) { return null }
   // Nor does a join of a tagged set, whose value is its member's i32 id.
-  if fnTagTyIsTagged(nodeTyAt(ifIx, fnIx)) { return null }
+  if exprTypedTagId(ifIx, fnIx) { return null }
   let i = 0
   while i < irkMemoIx.length {
     if irkMemoIx[i] == ifIx && irkMemoFn[i] == fnIx {
@@ -14682,16 +14682,19 @@ function identIsBoundClosureGo(readIx: i32, fnIx: i32): boolean {
         if ld.letType >= 0 { return tyIsFuncType(ld.letType) }
         // The initializer's recorded type, so an alias of a closure parameter or global is one.
         const it = unwrapParen(ld.letInit)
-        return it >= 0 && !fnTagTyIsTagged(nodeTyIxOf(it)) && nodeTyIsFunc(it)
+        return it >= 0
+          && !fnrepIdAt(it, fnIx, nodeTyIxOf(it))
+          && nodeTyIsFunc(it)
       }
     }
   }
   return false
 }
 
-// Whether the checker typed expression `exprIx` as a tagged function set's member id.
+// Whether expression `exprIx` of frame `fnIx` is a member id: the storage FNREP decided there,
+// else its type's set is tagged.
 export function exprTypedTagId(exprIx: i32, fnIx: i32): boolean {
-  return exprIx >= 0 && fnTagTyIsTagged(nodeTyAt(exprIx, fnIx))
+  return exprIx >= 0 && fnrepIdAt(exprIx, fnIx, nodeTyAt(exprIx, fnIx))
 }
 
 // True if the expression at `exprIx` evaluates to a function value (a closure
@@ -15380,7 +15383,7 @@ export function fnReturnsClosure(t: i32) {
   if dec >= 0 { return dec == 0 }
   const fn = nodeAt(fnStmts[t])
   if fn is FuncDecl {
-    if fnHandsBackTaggedParam(fn) { return false }
+    if fnHandsBackTaggedParam(fn, t) { return false }
     // A function returning another's record as a call's value returns the record (D15144).
     if calleeReturnsRecord(fnStmts[t]).length >= 2 { return false }
     // An annotated function-type return is a closure result regardless of how the body yields
@@ -15400,21 +15403,16 @@ export function fnReturnsClosure(t: i32) {
   return false
 }
 
-// Whether every value instance `fn` returns reads one parameter typed at a tagged set: it hands
-// the argument's id back.
-function fnHandsBackTaggedParam(fn: FuncDecl): boolean {
+// Whether every value instance `fn`, at `fnStmts` slot `pos`, returns reads one parameter stored
+// as a member id: it hands the argument's id back.
+function fnHandsBackTaggedParam(fn: FuncDecl, pos: i32): boolean {
   if fn.fnBody < 0 { return false }
   // Most functions take no tagged set at all, so ask that before walking the body.
   let any = false
-  for q in fn.fnParams {
-    const pn = nodeAt(q)
-    if (
-      pn is Param
-      && pn.parType >= 0
-      && fnTagTyIsTagged(nodeTyIxOf(pn.parType))
-    ) {
-      any = true
-    }
+  let i = 0
+  while i < fn.fnParams.length {
+    if fnrepParamIdAt(pos, i) { any = true }
+    i = i + 1
   }
   if !any { return false }
   const vs: i32[] = []
@@ -15427,11 +15425,13 @@ function fnHandsBackTaggedParam(fn: FuncDecl): boolean {
     const rd = nodeAt(identDeclOf(x))
     if !(rd is Param) { return false }
     let typed = false
-    for q in fn.fnParams {
-      const pn = nodeAt(q)
-      if pn is Param && pn.parName == rd.parName && pn.parType >= 0 {
-        typed = fnTagTyIsTagged(nodeTyIxOf(pn.parType))
+    let j = 0
+    while j < fn.fnParams.length {
+      const pn = nodeAt(fn.fnParams[j])
+      if pn is Param && pn.parName == rd.parName {
+        typed = fnrepParamIdAt(pos, j)
       }
+      j = j + 1
     }
     if !typed { return false }
   }
@@ -15450,7 +15450,7 @@ function blockTailIsClosure(blockIx: i32, fnIx: i32) {
     const last = b.blkStmts[n - 1]
     const s = nodeAt(last)
     const tx = if s is RetStmt { s.retArg } else { last }
-    if tx < 0 || fnTagTyIsTagged(nodeTyAt(tx, fnIx)) { return false }
+    if tx < 0 || exprTypedTagId(tx, fnIx) { return false }
     return fnrepLeafIdAt(unwrapParen(tx), fnIx) < 0 && nodeTyIsFunc(tx)
   }
   return false
