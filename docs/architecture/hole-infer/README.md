@@ -77,8 +77,8 @@ of its holes.
    `match` or a list literal whose held arm is a closed record beside record-literal arms over a
    parameter (`if b { r } else { { f: t } }`), the join depends on the pin: the join records each
    held arm with the literal arms as a pin row (`compiler/check_fit_rules.vl:heldRecJoinOf`), and
-   each call asks it the producer's own question (`heldJoinAdopts`): where every literal fits the
-   held record the join is that record, else the held arm is asked by the storage rule at the
+   each call asks it the producer's own question (`heldJoinOf`): where every held arm is one
+   record and every literal fits it the join is that record, else the held arm is asked by the storage rule at the
    pin's join and refused where it stores a field wider
    ([records.md §T4.2](../../spec/records.md#t4-2);
    `compiler/check_demands.vl:heldPinAsk`). In an `if`, a
@@ -438,13 +438,16 @@ still answer part of a hole's type.
 - A read off a parameter is kept apart from a closed type only in the innermost body declaring
   it; a read inside a lambda joined with a closed type other than an arm of literals still folds into the read; the template's join
   skips the checker's literal-union step (`litJoinOf`), and where a held-record join adopts the
-  held record at a pin (`heldJoinAdopts`), the instance still types the join as the template's
+  held record at a pin (`heldJoinOf`), the instance still types the join as the template's
   join substituted (`{f: i64 | i32}`), an emit refusal; removed when the instance's join reads
   the pin's held-record answer.
 - A stored record beside a record literal over a parameter outside the held-record join's shape
   (a nullable held arm, an `else if` chain, a return set, a held arm typed at a parameter's hole)
-  records no pin row, so a pin that widens it is an emit refusal where the concrete join refuses
-  at check; removed when every join form records its held arms by the arm joins' rule.
+  records no pin row, and a row whose literal arm holds a number literal's width term stays open
+  at a top-level call, as does a hole lambda's row, which no encloser's pin asks; so a pin that
+  widens the arm is an emit refusal where the concrete join refuses at check; removed when every
+  join form records its held arms by the arm joins' rule and a row reads its literals' widths at
+  the pin.
 - Only a union whose every member is an inference hole reads as one view
   (`compiler/check_tp_join.vl:tyIsHoleUnion`). A union holding a hole beside a concrete member reads
   as its concrete part in the template, and one beside a declared type parameter as its first
