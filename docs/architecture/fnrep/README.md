@@ -46,7 +46,9 @@ lowered:
    place of the class or calling a re-typed parameter or result, is built again reading the
    decision (`compiler/ir_fnrep.vl:irFnrepRebuildUnits`), each from the copy its prebuild built,
    the one the walk saw: a generic instance built from its header is built from it again, not
-   from mono's clone (`compiler/emit_sections.vl:prebuildAgain`). Lowering then reads the rep: Direct is `call $m`, Tag an arm chain of direct calls
+   from mono's clone (`compiler/emit_sections.vl:prebuildAgain`). A place's node is its binding's
+   declaration, or, for a temp, the statement defining it: a valued `if`, block or switch, whose
+   value its arms write (`compiler/ir_fnrep.vl:valuedOut`). Lowering then reads the rep: Direct is `call $m`, Tag an arm chain of direct calls
    keyed by member index (a member capturing through its frame is called through the closure the
    frame makes of it, `compiler/ir_build.vl:capturedCallRhs`), Closure a load of the table index and `call_indirect` at the call's
    signature (the closure struct is signature-free), Bundle the entry at the call's key, which the
