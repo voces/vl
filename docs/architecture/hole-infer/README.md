@@ -165,7 +165,18 @@ of its holes.
    subtyping, arrows against the argument's function type or each member of its set at the call
    shape, operators by the operator table, narrowings by subtraction). A failed bound is reported
    against the call (where: see Open questions). The solved instantiation is a vector of `TyId`s,
-   which is the instance key the [`inst`](../inst/README.md) mechanism builds from.
+   which is the instance key the [`inst`](../inst/README.md) mechanism builds from. Every pin a
+   call owes its callee's rows (an open list's first write, a hole lambda argument's parameters)
+   is an arm of its row's rule in this one walk (`compiler/check_demands.vl:elemPinArm`,
+   `compiler/check_assignable.vl:lamPinArm`), so a pin is in force from its row on, and a row
+   earlier in body order reads the element open and re-defers; no other pass over a callee's
+   rows decides a type in body order. A pin, like every rule, runs under the call's strict
+   context, so an owner-less row is not pinned in an instance re-check. The method spelling
+   (`ufcsRevalidatePins`) applies the element pins but not the lambda pins. The
+   instance-allocation, elaboration and binding notes, the declared bounds
+   (`checkBoundsAtCall`), record-delivery validation (`validateRcwPins`), the coalesce bank
+   (`bankCoalHoles`) and the return chain run around the walk by design: they record the call
+   or produce its result, and judge no row.
 5. **Uncalled holes.** A hole function no call reaches has no instance. An argument made only of
    such functions is keyed at the `() => void` stub, so the caller's instance is still closed.
 6. **Narrowed unwritten collections.** An unwritten collection a vacuous test narrows has one type,
@@ -498,8 +509,15 @@ still answer part of a hole's type.
   call edges do not record; removed when every call edge, through any function-holding place,
   is recorded.
 - The invariant is not checked mechanically.
-- The call keeps fixed pin steps around the solver walk, so part of the solve is a replay in a
-  fixed order rather than the bounds' body order.
+- The call keeps fixed pin steps ahead of the solver walk: the literal-argument rebinding
+  (`compiler/check_assignable.vl:adoptHoleLitArgs`) and the instance group step
+  (`instGenFnHolePins`, `pinHoleLambdaVals`, `pinUnreadGenFnArgs`, `judgeFnArgHoleCalls`), which
+  read the rebinding first. Removed when the group step runs at the walk's head over the hole
+  calls' `BND_ARG` rows and performs the rebinding first.
+- A lambda argument's type is also read from callee `BND_ARG` rows outside the walk, by folds
+  that refuse when two rows disagree (`compiler/check_assignable.vl:holeLambdaSeedTy`,
+  `holeLambdaDefers`, `holeFnArgRetTy`, `compiler/check_calls.vl:holeHandOnAdopt`); they filter
+  by declaration rather than by the walk's ownership. Removed when they read the walk's rows.
 - The substitution context the solver runs under is ambient module state, so a rule's answer can
   depend on its caller's mode.
 - A never-filled hole is a nullable of the sentinel `-1` rather than a type index
