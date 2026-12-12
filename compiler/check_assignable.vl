@@ -217,6 +217,7 @@ import {
   elabFnLetMembers,
   elabFnSetOf,
   elabFnSetsNone,
+  elabHolePinNote,
   elabHoleRowCut,
   elabHoleRowMark,
   elabLiveTyOf,
@@ -227,6 +228,7 @@ import {
   elabMakerOpen,
   elabMakerReadCalled,
   elabMakerRowNote,
+  elabPinBindingIs,
   elabRelayPerResult,
   elabRelayPerResultNote,
   elabSlotSetHolds,
@@ -294,20 +296,23 @@ import {
   wrUnreachedBy,
 } from "./check_decl_scan"
 import {
+  CallPins,
   argCstrErr,
   argFlowErr,
   arrDefRule,
   bareBraceDeliver,
   binRule,
+  callElemPins,
+  callPinsNone,
   cnhPinTy,
   cstrSiteOfOtherCall,
   ctnRule,
+  elemPinArm,
   isRule,
   memRule,
   monoClobOpen,
   monoNatOpen,
   omitFieldNullDeliver,
-  pinBmCstrElems,
   printRule,
   tplInstPick,
   ufcsRule,
@@ -1108,8 +1113,14 @@ function genFnValueCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32) {
     cvNow = srcExpr
   }
   const was = substCtxEnter(ctx)
-  pinBmCstrElems(bNames, bTys, srcExpr, owner, noArgs)
-  declCstrsAtBinding(bNames, bTys, srcExpr, owner, who)
+  declCstrsAtBinding(
+    bNames,
+    bTys,
+    srcExpr,
+    owner,
+    who,
+    callElemPins(bNames, bTys, owner, noArgs),
+  )
   substCtxLeave(was, ctx)
   cvNow = cvWas
   return 0
@@ -1370,7 +1381,7 @@ export const SS_ALL = 16383
 // What one call's solve reads: the bindings (`rNames`/`rTys` for the declared return), the call,
 // the callee and its spelling, the hole arguments, the steps it takes (`kinds`, a mask over `SS_*`),
 // and, when `toggles`, the `substSelfOwner` its bin, let and ufcs steps (`selfOwner`) and its arg
-// step (`argOwner`) run under, each entered and left as a `SubstCtx`.
+// step (`argOwner`) run under, each entered and left as a `SubstCtx`; `pins` are its rows' pin arms.
 export type SolveAt = {
   bNames: string[],
   bTys: i32[],
@@ -1386,6 +1397,7 @@ export type SolveAt = {
   toggles: boolean,
   selfOwner: string,
   argOwner: string,
+  pins: CallPins,
 }
 
 // Re-asks the callee's bounds for steps `from` to `to` of `at`, in step order; the steps whose kind
@@ -2494,6 +2506,7 @@ function solveRule(at: SolveAt, k: i32, ci: i32, told0: i32[]): i32 {
     return retRule(at.rNames, at.rTys, at.ix, at.callee, at.who, ci, row)
   }
   if k == BND_BM {
+    elemPinArm(at.pins, row, at.callee, at.ix)
     return bmRule(at.bNames, at.bTys, at.ix, at.callee, at.who, ci, row)
   }
   if k == BND_BIN {
@@ -2517,6 +2530,7 @@ function solveRule(at: SolveAt, k: i32, ci: i32, told0: i32[]): i32 {
   if k == BND_ADOPT { return adoptRule(at, row) }
   if k == BND_NARROW { return narrowRule(at, ci) }
   if k == BND_LET {
+    elemPinArm(at.pins, row, at.callee, at.ix)
     const c = atSelfCtx(at, at.selfOwner)
     const w = substCtxEnter(c)
     letRule(at.bNames, at.bTys, at.ix, at.callee, at.who, ci, row)
@@ -2531,7 +2545,8 @@ function solveRule(at: SolveAt, k: i32, ci: i32, told0: i32[]): i32 {
   }
   if k == BND_ARG {
     arrowRule(at, row)
-    return argRule(at, ci)
+    argRule(at, ci)
+    return lamPinArm(at.pins, row, at.callee)
   }
   if k == BND_CTN {
     return ctnRule(
@@ -2656,6 +2671,7 @@ export function solvePlain(
     toggles: false,
     selfOwner: "",
     argOwner: "",
+    pins: callPinsNone(),
   }
 }
 
@@ -2709,9 +2725,11 @@ function declCstrsAtBinding(
   srcExpr: i32,
   owner: i32,
   who: string,
+  pins: CallPins,
 ) {
   instVecNoteNever(srcExpr, IV_DECL, owner, owner, bNames, bTys)
   const at = solvePlain(bNames, bTys, srcExpr, owner, who)
+  at.pins = pins
   at.kinds = SS_ALL - (1 << SS_IS)
   return ifaceSolveAt(at, SS_BIN, SS_UFCS)
 }
@@ -2769,7 +2787,7 @@ export function holeDeclCstrsBind(
   const aTys = bTys.slice(0)
   instReadCopiesInto(decl, srcTy, aNames, aTys)
   const was = substCtxEnter(ctx)
-  declCstrsAtBinding(aNames, aTys, srcExpr, decl, fd.fnName)
+  declCstrsAtBinding(aNames, aTys, srcExpr, decl, fd.fnName, callPinsNone())
   substCtxLeave(was, ctx)
   return 0
 }
@@ -2811,7 +2829,7 @@ function holeDeclValueCstrsAt(
   if bNames.length == 0 { return 0 }
   const ctx = substCtxNest(substCtxNow(), SUBST_NESTED, decl)
   const was = substCtxEnter(ctx)
-  declCstrsAtBinding(bNames, bTys, srcExpr, CSTR_NODECL, who)
+  declCstrsAtBinding(bNames, bTys, srcExpr, CSTR_NODECL, who, callPinsNone())
   substCtxLeave(was, ctx)
   return 0
 }
@@ -4004,6 +4022,7 @@ function instGroupCallNote(at: SolveAt) {
       toggles: at.toggles,
       selfOwner: at.selfOwner,
       argOwner: at.argOwner,
+      pins: callPinsNone(),
     },
   )
   igcCtx.push(substCtxNow())
@@ -4103,6 +4122,37 @@ function argRule(at: SolveAt, ci: i32): i32 {
   )
   cvNow = cvWas
   substCtxLeave(w, c)
+  return 0
+}
+
+// The pin arm of the call-argument rule: a lambda literal handed to a hole callee, at row `row` a
+// call of `calleeFn` owns, takes the parameter types of the function type it is delivered at,
+// the elaboration's instance of it.
+function lamPinArm(p: CallPins, row: Bound, calleeFn: i32): i32 {
+  if !p.lamOn || row.c <= 0 || !cstrOwnedBy(row.fn, calleeFn) { return 0 }
+  const rat = substTyDeep(row.on, p.lamNames, p.lamTys)
+  const rexp = substTyDeep(row.a, p.lamNames, p.lamTys)
+  const lf = if rat >= 0 && rat < T.tys.length { tyAt(rat) } else { tyAt(TY_I32) }
+  const df = if rexp >= 0 && rexp < T.tys.length { tyAt(rexp) } else { tyAt(TY_I32) }
+  if (
+    !(lf is TyFunc)
+    || !(df is TyFunc)
+    || tyHasHole(rexp)
+    || lf.fnParamTypes.length != df.fnParamTypes.length
+  ) {
+    return 0
+  }
+  elabPinBindingIs(p.lamNames, p.lamTys)
+  let pi = 0
+  while pi < lf.fnParamTypes.length {
+    const pv = tyAt(lf.fnParamTypes[pi])
+    if pv is TyVar
+      && tyIsHole(lf.fnParamTypes[pi])
+      && pv.tvName.slice(0, 3) == "?#L" {
+      elabHolePinNote(pv.tvName, df.fnParamTypes[pi])
+    }
+    pi = pi + 1
+  }
   return 0
 }
 
