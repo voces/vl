@@ -121,7 +121,7 @@ missing lowering, not a language rule. Two closures share a functype exactly whe
 signatures are byte-identical, and that is decided where the bytes exist: the type section renders
 each signature-pool entry once and points a later identical entry at the first, since heap indices
 are not assigned when signatures are interned. Units with one env layout take one env struct type
-(`compiler/env_share.vl:allocEnvTypes`, by `envShareKey`): types
+(`compiler/env_share.vl:envTypeFor`, by `envShareKey`): types
 in one rec group are nominal, so a creation's env must be the type its unit's body casts to. A slot token's kind letter is a coercion contract
 read at the call, so two kinds that share a heap type still keep distinct tokens.
 
