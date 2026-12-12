@@ -544,7 +544,8 @@ diagnostics, reported under the gate its re-check's are.
     and `isTestWideOperand`): the type an `is` test or a `match` type arm tests, the template's
     check and an instance alike; `compiler/inst_is.vl:instIsTestAt` evaluates it at a key over
     the operand's type there and the template's pattern under the key's substitution
-    (`instIsPatAt`).
+    (`instIsPatAt`); at a key an operand neither unwritten nor open that the type tests' rule
+    keeps apart from the tested type answers `never` (`tyTestApart`), as the concrete test does.
   - `compiler/check_elab_cap.vl:isTestedTyRecord`: a test decided per instance, for an `is`, a
     `match` type arm and a record cast over a hole, flagging its declaration and recording the
     tested type as written.

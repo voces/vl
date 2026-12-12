@@ -85,7 +85,11 @@ of its holes.
    whose element type is a number, or a union of numbers, takes one `conv` term for its elements, rooted at the list, as
    the concrete join of two lists meets their element types; that term is the list's one term,
    which the list's delivery and a later join of the same value read as built
-   (`compiler/check_hole_pins.vl:tyListWidthRoot`). A rule whose answer at a pin that is no union
+   (`compiler/check_hole_pins.vl:tyListWidthRoot`). At a destination a list of number literals
+   takes one list-rooted `dst` term, the destination's element where every literal adopts it, a
+   union too, as the concrete delivery builds the list (`compiler/check_num_adopt.vl:numLitListDstTy`);
+   each element takes its width from that term, the member it adopts where the list is built at
+   the destination, else its own type. A rule whose answer at a pin that is no union
    is that pin or the term's own type (`compiler/check_num_adopt.vl:numLitRulePinOrOwn`: `conv`,
    `dst`) leaves a member at its base under an `is` test of the member's own type
    (`compiler/check_narrow_flow.vl:elseRemainderTy`, `tyLitWidthFace`; the own type is the pin's
@@ -105,9 +109,7 @@ of its holes.
    at the pin, where the concrete join may build it at another list; the concrete `if` and
    `match` meet `[1]` beside `i32[]` and `[2.5]` differently; and a per-arm read cannot walk a
    union at a record pin, or read one through a record field. A `??` default is delivered at the
-   left side's value (`valueJoinArmTys` at a destination); a list of number literals there takes
-   one list-rooted `dst` term, the destination's element where every literal adopts it, a union
-   too, as the concrete delivery builds the list (`numLitListDstTy`); the concrete `if` joins a
+   left side's value (`valueJoinArmTys` at a destination); the concrete `if` joins a
    list literal arm by T2.6 over its element type instead, so
    `xs ?? [1.5]` and its `if` spelling build different lists at `f32`; removed when the
    concrete `??` and `if` meet a list literal by one rule. An `is` else's remainder is fixed at
