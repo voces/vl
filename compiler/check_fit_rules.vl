@@ -149,6 +149,7 @@ import {
   rcwPendSrc,
   rcwPendSrcTy,
   rcwPinNote,
+  rcwPinNoteHeld,
 } from "./check_covar_pins"
 import {
   covarRootFreshLocal,
@@ -9821,25 +9822,44 @@ export function heldRecJoinOf(join: i32, arms: i32[], tys: i32[]): i32 {
     i = i + 1
   }
   if tyEq(held, join) { return -1 }
-  i = 0
-  while i < arms.length {
-    const tail = joinArmTail(arms[i])
-    const lit = tail >= 0 && nodeAt(tail) is ObjLit
-    if lit && !joinArmFits(arms[i], tys[i], held) { return -1 }
-    i = i + 1
-  }
-  return held
+  const lits: i32[] = []
+  const litTys: i32[] = []
+  heldJoinLits(arms, tys, lits, litTys)
+  return if heldJoinAdopts(lits, litTys, held) { held } else { -1 }
 }
 
-// Notes each closed held arm of a join `join` over a type parameter, which a pin's join may store
-// wider than the arm: the pin refuses it as the concrete join does (`validateRcwPins`). -1.
-function heldArmsPinNote(join: i32, arms: i32[], tys: i32[]): i32 {
-  if cstrOwnerTop() < 0 { return -1 }
+// The record-literal arms of a join among `arms` (typed `tys`), into `lits` and `litTys`.
+function heldJoinLits(arms: i32[], tys: i32[], lits: i32[], litTys: i32[]) {
   for a, k in arms {
     const tail = joinArmTail(a)
-    const t = tys[k]
-    if tail >= 0 && !(nodeAt(tail) is ObjLit) && !tyHasTyVar(t) && t != join {
-      rcwPinNote(tail, t, join)
+    if tail >= 0 && nodeAt(tail) is ObjLit {
+      lits.push(a)
+      litTys.push(tys[k])
+    }
+  }
+  return 0
+}
+
+// Whether a join of a held record `held` beside the record-literal arms `lits` (typed `litTys`)
+// is `held`: every literal fits it, so it adapts and nothing widens (owner ruling 4.3).
+export function heldJoinAdopts(lits: i32[], litTys: i32[], held: i32): boolean {
+  for a, k in lits {
+    if !joinArmFits(a, litTys[k], held) { return false }
+  }
+  return true
+}
+
+// Notes each held arm of a join `join` over a type parameter beside its record-literal arms: each
+// pin asks the join as the concrete one (`validateRcwPins`). -1.
+function heldArmsPinNote(join: i32, arms: i32[], tys: i32[]): i32 {
+  if cstrOwnerTop() < 0 { return -1 }
+  const lits: i32[] = []
+  const litTys: i32[] = []
+  heldJoinLits(arms, tys, lits, litTys)
+  for a, k in arms {
+    const tail = joinArmTail(a)
+    if tail >= 0 && !(nodeAt(tail) is ObjLit) && tys[k] != join {
+      rcwPinNoteHeld(tail, tys[k], join, lits, litTys)
     }
   }
   return -1
