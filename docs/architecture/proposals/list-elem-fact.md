@@ -7,6 +7,8 @@ and solo rows (`compiler/check_open_join.vl:openJoinTagNode`) and the statement-
 (`compiler/check_operators.vl:listTestReturnOpen` with `compiler/wasmEmit.vl:listLitIsOpen`), which
 marks every empty literal it can follow to reads only, in a program with a test left to the open
 mark, and so also answers the lone literals the solo rows answer; the two agree and are combined.
+At an instance whose key binds a copy of the literal's allocation a third reader answers instead,
+the copy's unwritten fact (`compiler/inst_ty.vl:instListOpenAt`); step 2 deletes it with the two.
 It answers the literal a function returns from a statement, which the rows cannot: the return's
 replay joins pin the joined member before the rows settle. Both producers are deleted
 by step 2 below, the emit-side fact. A join member's element is solved when its row is minted
