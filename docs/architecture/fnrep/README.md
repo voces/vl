@@ -259,11 +259,12 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     argument types, solved, closed as a key, at the member's arity) marks the set open. An
     argument is keyed at the set it holds (`acArgSetTy`), and a member's result at a call is read
     from the instance it is keyed at (`compiler/arrow_sites.vl:arrowMemberResultAt`, through
-    `elabCanon`'s call-result entries), else re-checked (`memberRetQuiet`, legacy, until R4-4). A
-    set is decided no earlier than every set a call through it keys a member's instance at
-    (`arrowComposedKeyedAtNote`, read with the class by `arrowComposedPlanSets`); a key names a
-    set, not its storage, so only the order of the decisions is constrained, and a set of closed
-    functions, a closure at its one signature, takes no order. A set's id is handed into a call
+    `elabCanon`'s call-result entries), else re-checked (`memberRetQuiet`, legacy, until R4-4). A set is planned with every set a call through it keys a member's instance at
+    (`arrowComposedKeyedAtNote`, read with the class by `arrowComposedPlanSets`): tagging it tags
+    those sets in the same plan, and it is owned only where none of them is open or owes a misfit.
+    The relation is directed, so a keyed-at set is still decided on its own; a set of closed
+    functions is never planned this way, since the composed facts decide none
+    (`arrowSetMembersClosed`) and a key names the set, not its storage. A set's id is handed into a call
     through a parameter only where every member of every set composed through it takes it there: a
     named member by its instance keyed at the set, a lambda member only where it never reads the
     parameter (`ftParamSetsTake`); every call through a parameter notes its set, fact or not
@@ -402,6 +403,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A set the composition cannot follow (a lost member, an argument with a pending part, a callee
   the binding types at no set, a member result its arguments leave open) is left open and decided after the elaboration;
   removed by FNREP R3-4 and R3-5, which compose every late tag and delete that decision.
+- Legacy: a member's result at a call through a set is re-checked
+  (`compiler/arrow_compose.vl:acRsAt` reading `memberRetQuiet`) where `arrowMemberResultAt` gives
+  none; removed by FNREP R4-4.
 - The decision after the elaboration decides a class one set at a time and reads no keyed-at
   order, so a calling set it tags may meet a handed set it leaves a closure; removed by FNREP R3-5,
   which deletes that decision.
