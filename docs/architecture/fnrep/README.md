@@ -230,16 +230,16 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     member count. Both tests read the set's co-decision class
     (`compiler/check_arrow_facts.vl:arrowComposedCoNote`, pooled by `arrowComposedPool`): sets
     joined by a move the composition sees between places of two sets share one storage, so their
-    signatures and callers count together. The moves are a callee the instance's binding types at
-    another set holding this set's values, a composed seed (a parameter's set into a wider written
-    binding's), and a forward (a parameter read carried into a named callee's argument whose type
-    holds a wider set with its members). A member whose leaf no node of the set carries takes it from a
-    smaller set of its class (`ftPlan`). A member the composition cannot key at a call through the set
+    signatures and callers count together. One rule forms the class: a value read from a place
+    and moved into a place of another set (a binding, a container slot, a list literal's element
+    slot), the set the place's type names under the binding or else the set it holds, joins the two
+    sets (`compiler/arrow_compose.vl:acHeldSeed`). A named function or lambda written is a member,
+    not storage, so it joins nothing. A class is planned whole, so a member whose leaf no node of
+    the set carries takes it from another set of its class (`ftTryWith`). A member the composition
+    cannot key at a call through the set
     (`compiler/check_member_binding.vl:memberBindingAt`: the member's binding at the call's
-    argument types, solved, closed as a key, at the member's arity) marks the set open, and so does
-    a call handing an argument the default settled (`compiler/check_hole_links.vl:argOpenAny`),
-    which the elaboration keys with open-argument entries that binding does not form. No delivery of the set may owe a misfit
-    refusal (a gap below). Any other set is left to the decision after the elaboration (see Status and gaps).
+    argument types, solved, closed as a key, at the member's arity) marks the set open.
+    No delivery of a set of the class may owe a misfit refusal (a gap below). Any other set is left to the decision after the elaboration (see Status and gaps).
 
   - `compiler/check_member_binding.vl:memberArmRowNote`: every arm the check builds, composed or
     late, records its call row at the binding the composition keys the member at
@@ -334,9 +334,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   is decided with a wider join of the plan in hand and no node of its body is typed with an
   encloser's type parameter (`compiler/check_fn_tag.vl:ftInstLamIdOk`, read by every lambda leaf), so each instance
   builds the join's ids at its calls' arms; the guard reads the literal's set from the template's
-  type, not the elaboration's. On the composed facts it excludes a lambda its encloser returns
-  (`compiler/check_hand_back.vl:lamEnclReturnsSet`), whose value leaves the instance the composed
-  arms are built at, until R3-4's returned-value follow. Removed by
+  type, not the elaboration's. Removed by
   FNREP R3-3b, once a returned list's set is followed to its callers' calls (R3-4).
 - Legacy: the place class has no return edge, so that check follows an instance's result up through
   the expressions that carry it to the parameter it is handed to
