@@ -31,8 +31,12 @@ import {
   fnrepBundleTy,
   fnrepBundleTySet,
   fnrepCallFieldSet,
+  fnrepCallStorageSet,
+  fnrepCallsReset,
   fnrepConvSet,
   fnrepConvsReset,
+  fnrepLeafSet,
+  fnrepLeavesReset,
   fnrepLocalSet,
   fnrepLocalsReset,
   fnrepParamSet,
@@ -557,6 +561,7 @@ export function irFnrepReset() {
   crAxC = []
   crAxK = []
   crNode = []
+  crUnit = []
   kindStrs = []
   placeNode = []
   eqPlaces = []
@@ -637,6 +642,8 @@ export function irFnrepReset() {
   fnrepResultsClear()
   fnrepParamsReset()
   fnrepLocalsReset()
+  fnrepLeavesReset()
+  fnrepCallsReset()
   unitArity = Map()
   dvPlace = []
   dvCallee = []
@@ -1292,8 +1299,11 @@ export function irFnrepDeclined(fnPos: i32) {
 // The node the walk is at, and each variable of the unit's declaration node.
 let walkNode = -1
 let unitVarDecl: {[i32]: i32} = Map()
-// Each creation's node, beside `crPlace`.
+// Each creation's node, beside `crPlace`, and the slot of the unit that made it (-1 the module
+// and start bodies), the unit its id leaf is keyed by.
 let crNode: i32[] = []
+let crUnit: i32[] = []
+let walkUnit = -1
 
 function varTy(f: IrFn, v: i32): i32 {
   return if v >= 0 && v < f.irVars.length { f.irVars[v].vTy } else { -1 }
@@ -1748,7 +1758,7 @@ function valueCall(
     sg,
     fnsig,
     opTy(f, fo),
-    if cn >= 0 && callKeyedOwn(cn) { callOwnSigTy(cn, fx) } else { -1 },
+    if cn >= 0 && callKeyedOwn(cn, fx) { callOwnSigTy(cn, fx) } else { -1 },
   )
 }
 
@@ -1982,6 +1992,7 @@ function creation(dP: i32, decl: i32, capturing: boolean) {
   crAxC.push(if a >= 0 { axCtr[a] } else { -1 })
   crAxK.push(if a >= 0 { axKid[a] } else { "" })
   crNode.push(walkNode)
+  crUnit.push(walkUnit)
   fnrepWalkedNote(walkNode)
   crMember.push(skeyN("n", decl))
   crDecl.push(decl)
@@ -2640,6 +2651,7 @@ export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
   unitVarDecl = Map()
   for kd2, kv2 in declVar { unitVarDecl[kv2] = kd2 }
   walkNode = -1
+  walkUnit = if fnPos >= 0 && fnPos < fnStmts.length { fnPos } else { -1 }
   if gFnrepShadow == 1 {
     for kd, kv in declVar { unitDeclVar[idCanon(kd)] = kv }
   }
@@ -3464,6 +3476,8 @@ export function irFnrepRetype(): i32 {
   fnrepResultsClear()
   fnrepParamsReset()
   fnrepLocalsReset()
+  fnrepLeavesReset()
+  fnrepCallsReset()
   decRetypedResult = 0
   decHeldResultDeclinedCaller = 0
   decHeldResultHole = 0
@@ -3549,7 +3563,7 @@ export function irFnrepRetype(): i32 {
     sp0 = sp0 + 1
   }
   const sharedNode: {[i32]: boolean} = Map()
-  const leafOwner: {[i32]: i32} = Map()
+  const leafOwner: {[i64]: i32} = Map()
   for r0, _i0 in decRoot {
     const ns0 = retypeNodes(placesOf[r0] ?? [])
     let j0 = 0
@@ -3564,17 +3578,18 @@ export function irFnrepRetype(): i32 {
       if ku >= 0 { keyedOwner[ok0] = r0 } else { nodeOwner[ns0[j0]] = r0 }
       j0 = j0 + 2
     }
-    // A creation's id leaf is keyed by node alone (`fnTagMarkSwap`), so two classes creating at one
-    // node (two instances sharing a body) own it together and are held, whatever their units.
+    // A creation's id leaf is keyed by its unit and source (`fnrepLeafSet`): two classes creating
+    // at one key would build one another's leaf, so both are held.
     for c0 in crOf[r0] ?? [] {
       const x0 = crNode[c0]
       if !namesMember(x0) { continue }
-      const o = leafOwner[x0] ?? -1
+      const lk = keyNN("c", crUnit[c0], idCanon(x0))
+      const o = leafOwner[lk] ?? -1
       if o >= 0 && o != r0 {
         sharedNode[o] = true
         sharedNode[r0] = true
       }
-      leafOwner[x0] = r0
+      leafOwner[lk] = r0
     }
   }
   // A value call's arms are keyed by its source node (`flipCallKey`), so a unit's build and its
@@ -3781,6 +3796,7 @@ export function irFnrepRetype(): i32 {
         flipArms[flipCallKey(calls[ci])] = callArms[ci]
         ci = ci + 1
       }
+      for v in calls { callStorageNote(v, 1) }
       for q in ps {
         const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
         if u >= 0 { units[u] = true }
@@ -4131,25 +4147,24 @@ export function irFnrepRetype(): i32 {
       }
       ru = ru + 1
     }
-    // Each creation's leaf is the decision's: its member's id in a Tag class, none in a Closure
-    // class, whatever the check marked there.
+    // Each creation's leaf is the decision's, by its unit and source: its member's id in a Tag
+    // class, none in a Closure class, whatever the check marked there.
     const leaves: i32[] = []
-    const ids: i32[] = []
     for c2 in crOf[r] ?? [] {
       // A leaf names its member: a creation walked at an enclosing node (an immediate inside a
       // record literal) names none, and marking that node would deliver it as the id.
       if namesMember(crNode[c2]) {
-        leaves.push(crNode[c2])
-        ids.push(if s >= 0 { crDecl[c2] } else { -2 })
+        leaves.push(crUnit[c2])
+        leaves.push(idCanon(crNode[c2]))
+        fnrepLeafSet(
+          crUnit[c2],
+          idCanon(crNode[c2]),
+          if s >= 0 { crDecl[c2] } else { -2 },
+        )
       }
     }
     // The set's legacy tag fact, R4's to remove with `fnTagged`; `prior` undoes it if held.
-    const mark: i32[] = [if s >= 0 { 1 } else { 0 }]
-    for id in ids {
-      mark.push(id)
-      mark.push(if s >= 0 { s } else { -2 })
-    }
-    const prior = markSwap(s, leaves, mark)
+    const prior = markSwap(s, [if s >= 0 { 1 } else { 0 }])
     // A minted record is laid out at a struct row, and rows are final before this decision: a
     // class whose minted record no row stores keeps today's storage, a counted fallback.
     const rowless = !recordsHaveRows(recN, recNm)
@@ -4313,6 +4328,7 @@ export function irFnrepRetype(): i32 {
     }
     const calls = rtCalls[k3]
     const arms = rtArms[k3]
+    for v in calls { callStorageNote(v, if rtS[k3] >= 0 { 1 } else { 0 }) }
     let ci2 = 0
     while ci2 < arms.length {
       flipArms[flipCallKey(calls[ci2])] = arms[ci2]
@@ -4548,14 +4564,15 @@ function setHeldApart(
 
 // `fnTagMarkSwap`, and where it moves set `s`'s tag the rep answers of the types carrying `s`
 // are forgotten, since their storage moves with it.
-function markSwap(s: i32, leaves: i32[], st: i32[]): i32[] {
-  const was = fnTagMarkSwap(s, leaves, st)
+function markSwap(s: i32, st: i32[]): i32[] {
+  const was = fnTagMarkSwap(s, st)
   if s >= 0 && was.length > 0 && was[0] != st[0] { repForgetSet(s) }
   return was
 }
 
 // Restores the types a class's re-type gave its nodes `nodes` and containers `recN` (node, frame
-// pairs) from `olds`/`recOlds` (type, stamp pairs), and set `s`'s tag fact over `leaves` from `prior`.
+// pairs) from `olds`/`recOlds` (type, stamp pairs), set `s`'s tag fact from `prior`, and clears
+// the decided leaves `leaves` (unit, source pairs).
 function undoRetype(
   nodes: i32[],
   olds: i32[],
@@ -4565,7 +4582,12 @@ function undoRetype(
   leaves: i32[],
   prior: i32[],
 ) {
-  markSwap(s, leaves, prior)
+  markSwap(s, prior)
+  let l3 = 0
+  while l3 < leaves.length {
+    fnrepLeafSet(leaves[l3], leaves[l3 + 1], -1)
+    l3 = l3 + 2
+  }
   let i3 = 0
   while i3 < nodes.length {
     const t0 = olds[i3 / 2]
@@ -4676,6 +4698,13 @@ function flipArmsOf(v: i32, crs: i32[]): i32[] {
     arms.push(fe)
   }
   return arms
+}
+
+// Records value call `v`'s decided storage at its unit and source, the key `flipCallKey` takes.
+function callStorageNote(v: i32, tagged: i32) {
+  const vp = vcPlace[v]
+  const u = if vp >= 0 && vp < placeUnit.length { placeUnit[vp] } else { -2 }
+  return if u == -2 { 0 } else { fnrepCallStorageSet(u, idCanon(vcAt[v]), tagged) }
 }
 
 function flipCallKey(v: i32): i64 {

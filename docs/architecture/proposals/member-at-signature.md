@@ -82,7 +82,7 @@ signature to borrow: written at one member's, it reaches the others at their own
   reader outside the class (a union unbox, a direct call of a captured function) meets the
   member's own signature. A class called at several signatures is the
   Bundle of [`fnrep`](../fnrep/README.md) "Decide"; `k = 1` is the single-signature case.
-- **Legacy co-readers:** `compiler/wasmEmit.vl:tagDispatchArms` (the check-time tag set) and
+- **Legacy co-readers:** `compiler/tag_set_at.vl:tagCallArms` (the decided call storage, else the check-time tag set) and
   `compiler/emit_bundle.vl:bundleFieldOfCall` (the legacy bundle record, which splits its value
   per signature before a call) serve held classes. They write no `$closure_k`, and a call they
   build reads a field only where its key's type is the one the decision recorded.
