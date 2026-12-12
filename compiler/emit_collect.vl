@@ -5119,11 +5119,33 @@ export function collectUnionAndHeldRows() {
   return 0
 }
 
+// Whether `registerReachRows` registered the nullable id box `i32 | null` a decided nullable
+// function is stored at (`irFnrepRetype` asserts it before minting one).
+export let nulFnIdBoxRegistered = false
+
+// Whether the type arena holds a function type with `| null`.
+function arenaHoldsNulFn(): boolean {
+  let i = 0
+  while i < T.tys.length {
+    const t = tyAt(i)
+    if t is TyNullable && !nhInnerOpen(t.nInner) && tyAt(t.nInner) is TyFunc { return true }
+    i = i + 1
+  }
+  return false
+}
+
 // The one registration step, after the passes that mint rows for instance types: every union and
 // record row a node's closed type or its held rep reaches, and every variant arm's field row, is
 // registered here, so no row is registered after a rep is read (D16953).
 export function registerReachRows(stmts: i32[]): i32 {
   const before = uVariants.length
+  // A function's `F | null` may be stored as its nullable id, `i32 | null`, which the decision
+  // fixes after this step, so that union registers wherever the arena holds one.
+  nulFnIdBoxRegistered = false
+  if arenaHoldsNulFn() {
+    if collectTyReachRegister(stmts, mkNullableTy(TY_I32), false) < 0 { return -1 }
+    nulFnIdBoxRegistered = true
+  }
   let ix = 0
   while ix < P.nodes.length {
     heldRepOf(ix)
@@ -8043,12 +8065,6 @@ function collectTyReachRegisterGo(stmts: i32[], tyIx: i32, underFunc: boolean) {
       const nn = reachRegisterName(tyIx, underFunc)
       if nn != "" {
         if registerInlineUnionAt(stmts, nn, 41, tyIx, tyIx) < 0 { return -1 }
-      }
-      // A function's `F | null` may be stored as its nullable id, `i32 | null`, which a decision
-      // fixes after this walk, so that union registers for every one (`irFnrepRetype` asserts it).
-      const fnInner = !nhInnerOpen(t.nInner) && tyAt(t.nInner) is TyFunc
-      if fnInner && collectTyReachRegister(stmts, mkNullableTy(TY_I32), underFunc) < 0 {
-        return -1
       }
       return collectTyReachRegister(stmts, t.nInner, underFunc)
     }

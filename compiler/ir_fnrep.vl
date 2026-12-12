@@ -222,6 +222,7 @@ import {
   Ident,
   LetDecl,
   Member,
+  OptMember,
   ObjLit,
   P,
   Param,
@@ -263,7 +264,8 @@ import {
 import { fnOwnParamKind } from "./fnrep_param_kind"
 import { nodeTyIxIn, nodeTyRecordDecided } from "./check_node_tys"
 import { unwrapParen } from "./emit_base"
-import { emitFailAt } from "./emit_bytes"
+import { emitFail, emitFailAt } from "./emit_bytes"
+import { nulFnIdBoxRegistered } from "./emit_collect"
 import { fnTagLateMove } from "./check_fn_tag_facts"
 import { gckDrop } from "./emit_nullable_rets"
 import { rlSlotOfTyOrTwin, structRowOfRecordTy } from "./emit_shape_rows"
@@ -865,6 +867,44 @@ export function unkeyed(kind: string) {
   const n = unkeyedN[kind] ?? 0
   if n == 0 { unkeyedKinds.push(kind) }
   unkeyedN[kind] = n + 1
+  return 0
+}
+
+// A `?.` chain's value (`ROptRead`): the leaf field of its root `orV`, read link by link through
+// each record's field slot; a link whose container is no plain record reads every field of a
+// matching rep (`fieldReadByRep`).
+function optReadFlow(fnPos: i32, f: IrFn, dRep: i32, dP: i32, r: ROptRead) {
+  const props: string[] = []
+  let n = unwrapParen(r.orAt)
+  let guard = 0
+  while n >= 0 && n < P.nodes.length && guard < P.nodes.length {
+    const nd = nodeAt(n)
+    if nd is OptMember {
+      props.push(nd.omProp)
+      n = unwrapParen(nd.omObj)
+    } else if nd is Member {
+      props.push(nd.memProp)
+      n = unwrapParen(nd.memObj)
+    } else {
+      n = -1
+    }
+    guard = guard + 1
+  }
+  let c = ctrOf(fnPos, f, r.orV)
+  let rec = strip(irOpndRep(f, r.orV))
+  let ty = opTy(f, r.orV)
+  let i = props.length - 1
+  while i >= 0 {
+    const names = if repNodeAt(rec) is RRecord { repRecordFieldNames(rec) } else { [] }
+    const k = strListIndexOf(names, props[i])
+    if k < 0 { return fieldReadByRep(dRep, dP, c, rec, ty, "ROptRead") }
+    if i == 0 { return fieldRead(dRep, dP, c, rec, k, ty) }
+    const ks = repNodeKids(rec)
+    c = kidOf(c, fieldKid(rec, k))
+    ty = fieldTy(ty, rec, k)
+    rec = strip(ks[k])
+    i = i - 1
+  }
   return 0
 }
 
@@ -2128,7 +2168,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     RListStage => flowVO(fnPos, f, dst, r.rsgV)
     RNicheRead => flowVO(fnPos, f, dst, r.nrV)
     RNulNoneBox => flowVO(fnPos, f, dst, r.nnV)
-    ROptRead => flowVO(fnPos, f, dst, r.orV)
+    ROptRead => optReadFlow(fnPos, f, dRep, dP, r)
     RRecDown => flowVO(fnPos, f, dst, r.rdV)
     RRecover => flowVO(fnPos, f, dst, r.rcV)
     RRetag => flowVO(fnPos, f, dst, r.rgV)
@@ -5312,6 +5352,10 @@ function containerWithSlot(t: i32, name: string, s: i32): i32 {
 function slotLeafMint(v0: i32, s: i32): i32 {
   const o = tyAt(v0)
   if o is TyNullable && o.nJoin == 0 {
+    // A set's nullable id is stored in `i32 | null`, registered before the decision.
+    if s >= 0 && !nulFnIdBoxRegistered {
+      emitFail("internal compiler error: a nullable function decided at a tag has no id box")
+    }
     const inner = slotLeafMint(o.nInner, s)
     return if inner == o.nInner { v0 } else { mkNullableTy(inner) }
   }
