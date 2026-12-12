@@ -73,7 +73,12 @@ of its holes.
    return set) a join of only a lambda's own holes is kept apart too (`tpOpenJoin`). In every join
    form a declared parameter or a parameter's hole under a constructor is apart from a concrete
    type and from a term derived beside it, through a null (`compiler/check_type_shape.vl:tyParamsPart`): `T[]`
-   beside `string[]` is `T[] | string[]`, which each pin's substitution re-joins. In an `if`, a
+   beside `string[]` is `T[] | string[]`, which each pin's substitution re-joins. A stored record
+   arm beside a record literal over a parameter (`if b { r } else { { f: t } }`) is a delivery
+   whose storage check depends on the pin: the join records it as a pin row
+   (`compiler/check_fit_rules.vl:heldRecJoinOf`, `rcwPinNote`), and each call asks it at its own
+   join (`compiler/check_demands.vl:validateRcwPins`), refusing a join that stores a field wider
+   than the record, as the concrete join does (T4.2). In an `if`, a
    `match`, a `??`, a list literal's elements, a return set and a loop's `break` values, a number in
    a list or record literal arm takes its width where another arm's part at the same path, through
    a list element, a nullable or a record field, is one parameter
@@ -388,9 +393,9 @@ still answer part of a hole's type.
   folds it into the union's members, kept apart, through a table keyed by the join's type index
   (`compiler/check_tp_join.vl:tpParamLitJoins`, read by `paramLitRejoin`); removed when a literal's
   width is derived over two or more parameters.
-- A pin-dependent join check (a stored record arm the join widens in place at one pin) has no row
-  the call asks, so it is an emit refusal, not a check refusal at the call; removed by a bound row
-  that carries the arm's delivery to the call.
+- A `??` over a nullable record beside a record literal over a parameter joins as one record
+  (`{f: i32 | T}`) where the concrete `??` keeps the two apart, so at a pin that widens a field it
+  is an emit refusal; removed when `??` joins its operands by the arm joins' rule.
 - A per-arm read over a union of lists whose receiver is not a place (`[f(x)][0][0]`) has no
   lowering at the instance, and a printed one builds invalid wasm at the second of two instances;
   a union of maps whose value holds a record declines its per-arm read at the pin
