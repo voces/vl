@@ -98,7 +98,8 @@ of its holes.
    (`compiler/check_value_join.vl:paramPartCps`) and answered at each pin where the pin has that
    part, else at the literal's own type (`compiler/check_relate_core.vl:litDstPartAt`). A record
    literal's field is its part only where the whole literal fits the pin's record
-   (`compiler/check_num_adopt.vl:numLitRecFitsAt`), as T3.6 builds a record literal. A list
+   (`compiler/check_num_adopt.vl:numLitRecFitsAt`), as a fresh record adopts its destination
+   ([records.md §T4.5](../../spec/records.md#t4-5)). A list
    whose numbers take two widths fits a pin only where every number does (see the gaps). A list
    holding anything else fits a pin only as a whole, so it keeps its own type. In the body the
    join is gradual: a member whose only variables are width terms is closed at its own face
@@ -254,7 +255,8 @@ number at one type parameter bound by which argument came last, rather than by T
 free call's structured parameter at a body hole bound by a later argument rather than at the
 hole's parts. An operator's or `??`'s
 result over a number literal operand computed at a pin at another width than the literal takes
-beside the pinned operand, as the direct spelling computes it.
+beside the pinned operand, as the direct spelling computes it. A list or record literal of numbers
+joined beside one parameter built at another type than the concrete join builds it at each pin.
 
 ## Status and gaps
 
@@ -395,6 +397,10 @@ still answer part of a hole's type.
   of them fit (`[1, 2.5]` at `T := i32[]`), re-joins as one list where the concrete join keeps it
   apart, an emit refusal; removed when the return set's re-join builds a width-term list at its
   own type wherever a member's element does not hold every number.
+- In an arm join beside one parameter, a record literal holding a part that is not a number (a
+  string, `null`) keeps its own type, so at a record pin the bound join keeps it apart where the
+  concrete join builds it at the pin; removed when the arm join gives a record literal's parts the
+  delivery path's treatment (`numLitPartsAtHole`).
 - A literal beside a written union of parameters (`[a, b, 2.5]`) keeps its own type, and the pin
   folds it into the union's members, kept apart, through a table keyed by the join's type index
   (`compiler/check_tp_join.vl:tpParamLitJoins`, read by `paramLitRejoin`); removed when a literal's
