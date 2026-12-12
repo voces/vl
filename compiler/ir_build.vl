@@ -47,6 +47,7 @@ import {
 } from "./fnrep_decided"
 import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
 import {
+  instCallSlotFrom,
   instDeclSlotsMany,
   instHeaderCallSlot,
   instHeaderMemberSlot,
@@ -4697,7 +4698,7 @@ export function exprTyOf(ix: i32): i32 {
   if n is Call {
     if n.callFn < 0 || !(nodeAt(n.callFn) is Ident) { return t }
     const d = identDeclOf(n.callFn)
-    const pos = directCallPosOf(n, d)
+    const pos = directCallPosOf(n, ix, d)
     if d < 0 || pos < 0 || pos >= fnStmts.length { return t }
     const fn = nodeAt(fnStmts[pos])
     // Where legacy picks a member of the bundle record after the call, the value is that member.
@@ -4727,12 +4728,12 @@ export function exprTyOf(ix: i32): i32 {
 // The `fnStmts` slot call `c` of a name declared at `d` calls directly, as `callRhs` routes it: a
 // binding of a lambda-lifted function or of a capture-free lambda calls that lambda, a named
 // function itself; -1 for a call through a closure.
-function directCallPosOf(c: Call, d: i32): i32 {
+function directCallPosOf(c: Call, ix: i32, d: i32): i32 {
   if d < 0 || d >= P.nodes.length { return -1 }
   const bound = nodeAt(d) is LetDecl || nodeAt(d) is Param
   const lf = if bound { cloLiftCalleeOf(c.callFn, ibFnIx) } else { -1 }
   if lf >= 0 { return lf }
-  if bound { return constLambdaCallee(c.callFn, d) }
+  if bound { return constLambdaCallee(c.callFn, ix, d) }
   const pos = fnIndexOfNode(c.callFn)
   return if pos >= 0 && pos < fnStmts.length && callTargetIs(pos, d) { pos } else { -1 }
 }
@@ -5326,7 +5327,7 @@ function openLocalInitTy(d: i32, t: i32): i32 {
     && (nodeAt(cf) is LetDecl || nodeAt(cf) is Param)
   // A copy of a read the IR holds closed (`storedVarOf`) is that read's type too.
   const copy = cn is Ident && storedVarOf(c, t) >= 0
-  if !copy && (!bound || !(cn is Call) || directCallPosOf(cn, cf) < 0) {
+  if !copy && (!bound || !(cn is Call) || directCallPosOf(cn, c, cf) < 0) {
     return t
   }
   const it = exprTyOf(c)
@@ -9054,7 +9055,7 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
   const lf = if d >= 0 && (nodeAt(d) is LetDecl || nodeAt(d) is Param) { cloLiftCalleeOf(c.callFn, ibFnIx) } else { -1 }
   // A `const` bound to a lambda that captures nothing holds no other function: its call is the
   // direct call of that lambda, at its signature's rep.
-  const kl = if lf < 0 && d >= 0 { constLambdaCallee(c.callFn, d) } else { -1 }
+  const kl = if lf < 0 && d >= 0 { constLambdaCallee(c.callFn, ix, d) } else { -1 }
   if kl >= 0 { return viaBinding(directCallAt(b, c, ix, kl, -1), c.callFn, d) }
   if lf < 0 && d >= 0 && (nodeAt(d) is LetDecl || nodeAt(d) is Param) {
     if bundleParamOfRead(c.callFn, ibFnIx) >= 0 {
@@ -9159,17 +9160,17 @@ function declaredCalleeTy(cf: i32, call: i32): i32 {
   return nodeTyAt(li, ibFnIx)
 }
 
-// The lambda `constLambdaPos` names for callee read `cf`, declared at `d`: the binding this
-// instance reads (`identLetOfRead`), a generic instance's own clone, else `d` itself.
-function constLambdaCallee(cf: i32, d: i32): i32 {
+// The lambda `constLambdaPos` names for callee read `cf` of call `call`, declared at `d`: the
+// binding this instance reads (`identLetOfRead`), a generic instance's own clone, else `d` itself.
+function constLambdaCallee(cf: i32, call: i32, d: i32): i32 {
   const dl = identLetOfRead(cf, ibFnIx)
-  return constLambdaPos(if dl >= 0 { dl } else { d })
+  return constLambdaPos(if dl >= 0 { dl } else { d }, call)
 }
 
-// The `fnStmts` slot of the lambda `const` declaration `d` binds, when the slot holds that very
-// lambda (not an instance's clone of it), which captures nothing, declares no type parameter and
-// annotates every parameter; -1 for any other binding.
-function constLambdaPos(d: i32): i32 {
+// The `fnStmts` slot call `call` reaches through the lambda `const` declaration `d` binds, which
+// declares no type parameter: the slot holding that very lambda, else the instance the
+// elaboration keyed the call at, where that slot is called directly; -1 for any other binding.
+function constLambdaPos(d: i32, call: i32): i32 {
   const ld = nodeAt(d)
   if !(ld is LetDecl) || ld.letKw != "const" || ld.letInit < 0 { return -1 }
   const init = unwrapParen(ld.letInit)
@@ -9184,15 +9185,19 @@ function constLambdaPos(d: i32): i32 {
   }
   const pos = fnStmtsPosOf(init)
   const viaHeader = fnPosHeaderOn && (fnPosHeader.get(init) ?? -1) == pos
-  if (
-    pos < 0
-    || fnStmts[pos] != init && !viaHeader
-    || captureCountOf(pos) > 0
-    || fnHasUnannotatedParam(pos)
-  ) {
+  if pos >= 0 && (fnStmts[pos] == init || viaHeader) && constLambdaSlotDirect(pos) {
+    return pos
+  }
+  const at = instCallSlotFrom(call, ibHeaderKey)
+  if at < 0 || at >= fnStmts.length || instTemplateOf(fnStmts[at]) != init {
     return -1
   }
-  return pos
+  return if constLambdaSlotDirect(at) { at } else { -1 }
+}
+
+// Whether slot `fe` is called directly: it captures nothing and annotates every parameter.
+function constLambdaSlotDirect(fe: i32): boolean {
+  return captureCountOf(fe) == 0 && !fnHasUnannotatedParam(fe)
 }
 
 // Call `c` with named arguments, as `emitCallCoreUserFn` sends it to `emitDirectCall`: a name
