@@ -10301,6 +10301,15 @@ function variantFieldStructRow(vi: i32, prop: string): i32 {
 // The row an element read is stored at: a ref list's element row, or a struct-valued map
 // read's mv slot; -2 for a map of arm values.
 function structIndexOfIndexStore(e: Index, exprIx: i32, fnIx: i32): i32 {
+  // A read off a union-of-lists arm reads that arm's element row (D16930).
+  if luOvOn != 0 {
+    const ov = luOvTyOf(unwrapParen(e.idxArr))
+    const oa = if ov >= 0 { tyAt(ov) } else { null }
+    if oa is TyArray {
+      const er = repRowOfTyStruct(nonNullTy(tyElemOf(oa)), sScanLim())
+      if er >= 0 { return er }
+    }
+  }
   if exprRefArray(e.idxArr, fnIx) {
     const els = refListSlotOfExpr(e.idxArr, fnIx)
     if els >= 0 {
@@ -10824,10 +10833,12 @@ export function luArmIndexReads(ix: i32, fnIx: i32): boolean {
 export function armSiteReads(ix: i32, fnIx: i32): boolean {
   const recv = armSiteRecv(ix)
   if recv < 0 { return false }
-  // The receiver is a name, a call whose result is such a box (D17102, D17443), or (for `.length`)
-  // an element read that is itself one; a receiver that is no name is read once into the stash.
-  const named = nodeAt(recv) is Ident && exprUnion(recv, fnIx)
-  const called = nodeAt(recv) is Call && exprUnion(recv, fnIx)
+  // The receiver is a name, a record field (D19298), a call whose result is such a box (D17102,
+  // D17443), or (for `.length`) an element read that is itself one; a receiver that is no name is
+  // read once into the stash.
+  const rn = nodeAt(recv)
+  const named = (rn is Ident || rn is Member) && exprUnion(recv, fnIx)
+  const called = rn is Call && exprUnion(recv, fnIx)
   if (
     !named
     && !called
