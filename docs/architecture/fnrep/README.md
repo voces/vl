@@ -45,7 +45,8 @@ lowered:
    its function type and keeps its `| null` (`compiler/ir_fnrep.vl:slotLeafMint`): a Tag stores
    the id in the `i32 | null` box, registered once when the arena holds a nullable function
    (`compiler/fnrep_state.vl:nulFnIdBoxNote`), and the re-type refuses a Tag without it. Its
-   `!= null` and its `is F` read the null, never the tag (`compiler/nul_fn_test.vl:testsNonNull`).
+   `!= null` and its `is F` read the null, never the tag (`compiler/nul_fn_test.vl:testsNonNull`),
+   by its decided rep's discipline (`compiler/ir_build.vl:nulTestAt`).
 4. **Rebuild.** Every unit whose frame holds a node the decision re-typed (a place's node, its
    binding's reads, its loop-value nodes, a container of a slot class), and every unit holding a
    place of the class or calling a re-typed parameter or result, is built again reading the
@@ -614,9 +615,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   reads collected. Removed when `readsUnder` nests a clone by its template's slot
   (`monoLamTplSlotNote`).
 - A class with a re-typed node not of one function type or its nullable (a loop value that can
-  run out, a union with a non-null arm) is held (`held-shape`): `elabFnSetTyMint` re-types a
-  function type, and `slotLeafMint` keeps a nullable's `| null`. Removed when the re-type maps
-  through a union's function arm.
+  run out, a union with a non-null arm), or a container slot of a nullable function, is held
+  (`held-shape`): `elabFnSetTyMint` re-types a function type, `slotLeafMint` keeps a nullable's
+  `| null`, and a container's rows are minted before the decision, none holding the nullable's
+  box. Removed when the re-type maps through a union's function arm and container rows are
+  minted at the decided type.
 - A unit not built from its header that the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.
