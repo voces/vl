@@ -124,6 +124,8 @@ import { narDeclaredTy } from "./check_nar_store"
 import { jwTokIsGenerated } from "./check_sym_occ"
 import { findingEndCol, findingStartTok } from "./check_bind_rows"
 import { mkTyVarOwned } from "./check_subst"
+import { gradualParamOfOpenBody } from "./check_tp_join"
+import { rowParamIsSlot } from "./check_row_param"
 
 // The cast's mode ("prop" / "trap" / "null"), its target arena row and spelling, the node,
 // and `T.curRet` as seen at the cast — the enclosing return the propagation must fit, which
@@ -631,10 +633,10 @@ export function hdMint(
   return hdMintNamed(kind, field, inner, alt, base, nm)
 }
 
-// The join term (`HD_JOIN`) of arms `arms` typed `tys` whose template face `face` holds a type
-// variable, rooted at the first one met; -1 where none is met.
+// The join term (`HD_JOIN`) of arms `arms` typed `tys`, whose template face `face` holds a type
+// parameter of a body being checked, rooted at the first one met; -1 where none is met.
 export function mkJoinHole(face: i32, arms: i32[], tys: i32[]): i32 {
-  const base = tyFirstVar(face, 16)
+  const base = tyFirstOpenParam(face, 16)
   if base < 0 || arms.length == 0 { return -1 }
   const j = hdMint(HD_JOIN, "", face, arms[0], base)
   const row = hdRowOf(j)
@@ -644,16 +646,17 @@ export function mkJoinHole(face: i32, arms: i32[], tys: i32[]): i32 {
   return j
 }
 
-// The first type variable met in `ty` not rooted at a lambda's own parameter hole (a lambda's
-// call answers it, not a pin), walking at most `depth` levels; -1 where none is met.
-function tyFirstVar(ty: i32, depth: i32): i32 {
+// The first type variable met in `ty` rooted at a parameter of a body being checked
+// (`gradualParamOfOpenBody`), walking at most `depth` levels; -1 where none is met.
+function tyFirstOpenParam(ty: i32, depth: i32): i32 {
   if ty < 0 || ty >= T.tys.length || depth <= 0 || !tyHasTyVar(ty) { return -1 }
   const t = tyAt(ty)
   if t is TyVar {
     const r = hdRootTy(ty)
     const rv = if r >= 0 && r < T.tys.length { tyAt(r) } else { null }
-    const nm = if rv is TyVar { rv.tvName } else { "" }
-    return if nm.length > 3 && nm.slice(0, 3) == "?#L" { -1 } else { ty }
+    // A record-width row slot joins as its declared record, the rewrite keeping a wider row apart.
+    const slot = rv is TyVar && rowParamIsSlot(rv.tvName)
+    return if gradualParamOfOpenBody(r) && !slot { ty } else { -1 }
   }
   const kids: i32[] = []
   if t is TyArray { kids.push(tyElemOf(t)) }
@@ -673,7 +676,7 @@ function tyFirstVar(ty: i32, depth: i32): i32 {
     kids.push(t.fnRet)
   }
   for k in kids {
-    const v = tyFirstVar(k, depth - 1)
+    const v = tyFirstOpenParam(k, depth - 1)
     if v >= 0 { return v }
   }
   return -1
