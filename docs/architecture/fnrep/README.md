@@ -256,7 +256,18 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     set carries takes it from another set of its class (`ftTryWith`). A member the composition
     cannot key at a call through the set
     (`compiler/check_member_binding.vl:memberBindingAt`: the member's binding at the call's
-    argument types, solved, closed as a key, at the member's arity) marks the set open.
+    argument types, solved, closed as a key, at the member's arity) marks the set open. An
+    argument is keyed at the set it holds (`acArgSetTy`), and a member's result at a call is read
+    from the instance it is keyed at (`compiler/arrow_sites.vl:arrowMemberResultAt`, through
+    `elabCanon`'s call-result entries), else re-checked (`memberRetQuiet`, legacy, until R4-4). A
+    set is decided no earlier than every set a call through it keys a member's instance at
+    (`arrowComposedKeyedAtNote`, read with the class by `arrowComposedPlanSets`); a key names a
+    set, not its storage, so only the order of the decisions is constrained, and a set of closed
+    functions, a closure at its one signature, takes no order. A set's id is handed into a call
+    through a parameter only where every member of every set composed through it takes it there: a
+    named member by its instance keyed at the set, a lambda member only where it never reads the
+    parameter (`ftParamSetsTake`); every call through a parameter notes its set, fact or not
+    (`arrowComposedTakesNote`).
     No delivery of a set of the class may owe a misfit refusal (a gap below). Any other set is left to the decision after the elaboration (see Status and gaps).
 
   - `compiler/check_member_binding.vl:memberArmRowNote`: every arm the check builds, composed or
@@ -389,9 +400,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   returned-value follow. A tagged dispatch's result read at the type's storage is loud too; it
   goes at R4-5.
 - A set the composition cannot follow (a lost member, an argument with a pending part, a callee
-  the binding types at no set, a member result its arguments leave open, a hole function handed as
-  an argument, which each member instances apart) is left open and decided after the elaboration;
+  the binding types at no set, a member result its arguments leave open) is left open and decided after the elaboration;
   removed by FNREP R3-4 and R3-5, which compose every late tag and delete that decision.
+- The decision after the elaboration decides a class one set at a time and reads no keyed-at
+  order, so a calling set it tags may meet a handed set it leaves a closure; removed by FNREP R3-5,
+  which deletes that decision.
 - A set the composed retry refused on any other test (a member unseen at the arms, a hand-back, a
   literal handed to a hole parameter, a parameter taking no composed set, a multi-signature value
   site), or because the facts do not reach a call's callee, may be tagged by the decision after the
