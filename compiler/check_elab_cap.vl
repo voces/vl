@@ -186,6 +186,9 @@ import {
 import {
   elabFnSetTy,
   fnSetRep,
+  fnTagLateMove,
+  fnTagRepRead,
+  fnTagStorageWrite,
   fnTagged,
   fvaListCopyReset,
 } from "./check_fn_tag_facts"
@@ -2077,6 +2080,21 @@ export function elabFnRecJoin(held: i32, stored: i32): i32 {
   return mkObjTy(names, tys)
 }
 
+// The set of members `ms` (ascending) FNREP decided at a tag for the classes of sibling key `key`
+// whose members' own set is not tagged: minted once and tagged at its mint, so no rep read
+// before the decision sees a set's storage move.
+export function fnSetDecidedTag(ms: i32[], key: string): i32 {
+  const k = "decided|" + key
+  const have = fnSetByKey[k] ?? -1
+  if have >= 0 { return have }
+  fnSets.push(ms)
+  const s = fnSets.length - 1
+  fnSetByKey[k] = s
+  fnTagStorageWrite(s, true)
+  fnTagFnrepMarked.push(s)
+  return s
+}
+
 // The id of the set holding `ms`, which is ascending and duplicate-free.
 function fnSetIntern(ms: i32[]): i32 {
   let key = ""
@@ -2192,9 +2210,14 @@ export function elabFnValNote(t: i32, d: i32) {
 // does or is no function type, else a copy of its signature, minted once per `t` and set.
 export function elabFnSetTyMint(t: i32, ms: i32[]): i32 {
   if t < 0 || t >= T.tys.length || ms.length == 0 { return t }
+  return elabFnSetTyMintSet(t, fnSetIntern(ms))
+}
+
+// Function type `t` carrying set `s`: a copy minted once per type and set, `t` where it carries it.
+export function elabFnSetTyMintSet(t: i32, s: i32): i32 {
+  if t < 0 || t >= T.tys.length || s < 0 { return t }
   const tf = tyAt(t)
   if !(tf is TyFunc) { return t }
-  const s = fnSetIntern(ms)
   if (elabFnSetTy[t] ?? -1) == s { return t }
   const key = "id" + i32ToStr(s) + "," + i32ToStr(t)
   const memo = fnJoinMemo[key] ?? -1
@@ -5982,26 +6005,9 @@ export function fnTagArmsAtSet(ix: i32, s: i32, arms: i32[]) {
 // `fnTagLateRows` reports apart from a late tag.
 export let fnTagFnrepMarked: i32[] = []
 
-// Sets set `s`'s tag fact to `st` (`st[0]` 1 for tagged) and returns the one it replaced, so a
-// second call undoes the first; a malformed `st` changes nothing and returns [].
-export function fnTagMarkSwap(s: i32, st: i32[]): i32[] {
-  if st.length != 1 || s < 0 { return [] }
-  const was: i32[] = [if fnTagged[s] ?? false { 1 } else { 0 }]
-  if st[0] == 1 { fnTagged[s] = true } else { fnTagged.delete(s) }
-  if st[0] == 1 && was[0] == 0 { fnTagFnrepMarked.push(s) }
-  if st[0] == 0 {
-    const kept: i32[] = []
-    for m in fnTagFnrepMarked {
-      if m != s { kept.push(m) }
-    }
-    fnTagFnrepMarked = kept
-  }
-  return was
-}
-
 // Records set `s` as tagged, with leaf `leaves[k]` naming member `ids[k]`.
 export function fnTagMark(s: i32, leaves: i32[], ids: i32[]) {
-  fnTagged[s] = true
+  fnTagStorageWrite(s, true)
   let k = 0
   while k < leaves.length {
     fnTagLeaf[leaves[k]] = ids[k]
@@ -6100,6 +6106,8 @@ function fnTagArmsAtArgs(nc: i32, tpl: i32, arms: i32[]): i32[] {
 export function fnTagUndecide() {
   fnTagHeldRep = Map()
   fnTagged = Map()
+  fnTagRepRead = Map()
+  fnTagLateMove = -1
   fnTagLeaf = Map()
   fnTagLeafSet = Map()
   return 0
@@ -6210,6 +6218,8 @@ export function elabCapReset() {
   fnTagCallMsg = Map()
   fnTagCallMsgAt = Map()
   fnTagged = Map()
+  fnTagRepRead = Map()
+  fnTagLateMove = -1
   fnTagHeldRep = Map()
   mintReset()
   fnTagLeaf = Map()
