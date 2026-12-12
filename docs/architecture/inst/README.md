@@ -286,7 +286,7 @@ define an instance.
   the template's under substitution (`HD_LITW`). A node a rewrite copied is built where its source
   is. An empty literal's open mark at an instance is the unwritten fact of the key's binding of its
   allocation entry (`compiler/check_hole_links.vl:rowUnwrittenAt`, read by
-  `compiler/emit_elab.vl:elabListOpenAt`): open where that copy is unwritten, fixed where a write
+  `compiler/inst_ty.vl:instListOpenAt`): open where that copy is unwritten, fixed where a write
   or a context closed it; a key that binds no copy of it, or a frame with no key, reads the
   template's mark (`compiler/wasmEmit.vl:arrLitMarkOf`). The copy is found by the key's entry name
   (`instAllocEntryName`), since at emit the literal's own row is no allocation row the slot readers
