@@ -82,7 +82,7 @@ of its holes.
    member types while the return's delivery at the result types the nodes): a literal list
    element `HD_LITW` rule `dst`, a typed list element rule `conv` (the part at the pin where it is
    that type or T2.6 converts it, else its own type), a record field the field's join. A list
-   whose element type is a number takes one `conv` term for its elements, rooted at the list, as
+   whose element type is a number, or a union of numbers, takes one `conv` term for its elements, rooted at the list, as
    the concrete join of two lists meets their element types. Beside `T | null` a list part's term
    has the pre-type `own | null`, its nullable bit: `null` comes with the width where the pin takes
    it, else the part keeps its own type (`numLitWidthAtPin`, every rule). Beside two or more
@@ -98,7 +98,7 @@ of its holes.
    Not yet: a fresh literal with no term (`[t]`, a list beside two parameters) is stored as built
    at the pin, where the concrete join may build it at another list; the concrete `if` and
    `match` meet `[1]` beside `i32[]` and `[2.5]` differently; and a per-arm read cannot walk a
-   union at a record pin, or read one through a record field (D19298).
+   union at a record pin, or read one through a record field.
    Not yet: at a brand and its base, a record field or a closure result the return set joins still
    reads as the first binding at the pin, which emit then refuses. Two reads through the two sides of one `is` test are the guard
    view's (`readsOneTest`).

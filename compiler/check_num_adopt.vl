@@ -55,6 +55,7 @@ import { cexDecText, cexOk } from "./const_exact"
 import { numLexFitsI32, numLexIsFloat } from "./emit_bignum"
 import { mixesNumeric, numWidens, widerNumeric } from "./check_ty_relate"
 import {
+  flattenVariantsInto,
   isNumericPrimTy,
   nonNullTy,
   primNameOf,
@@ -786,11 +787,30 @@ export function numLitWidthAtPin(
   return if w >= 0 && nullable { mkNullableTy(w) } else { w }
 }
 
+// Whether every member of number type `own` is `pin` or T2.6 widens it to `pin`.
+function numMembersReach(own: i32, pin: i32): boolean {
+  const ms: i32[] = []
+  flattenVariantsInto(own, ms)
+  for m in ms {
+    if m != pin && !numWidens(m, pin) { return false }
+  }
+  return ms.length > 0
+}
+
+// Whether `t` is a number type or a union of number types.
+export function numTyOrUnion(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
+  const ms: i32[] = []
+  flattenVariantsInto(t, ms)
+  for m in ms {
+    if !isNumericPrimTy(m) { return false }
+  }
+  return ms.length > 0
+}
+
 function numLitWidthRuleAt(rule: string, root: i32, own: i32, pin: i32): i32 {
   if rule == "tree" { return litTreePeerWidth(root, pin) }
-  if rule == "conv" {
-    return if own == pin || numWidens(own, pin) { pin } else { -1 }
-  }
+  if rule == "conv" { return if numMembersReach(own, pin) { pin } else { -1 } }
   if rule == "op" {
     const p = numLitPeerPrim(pin)
     return if p < 0 { -1 } else { numLitTailsTy(root, p) }
@@ -1097,7 +1117,7 @@ export function numValConvHole(
 ): i32 {
   const d = nonNullTy(dst)
   if own < 0 || d < 0 || d >= T.tys.length || !(tyAt(d) is TyVar) { return -1 }
-  if !isNumericPrimTy(own) { return -1 }
+  if !numTyOrUnion(own) { return -1 }
   return numLitHoleMintFn(
     17,
     if nullable { mkNullableTy(own) } else { own },
