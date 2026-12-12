@@ -362,9 +362,9 @@ still answer part of a hole's type.
 - A pin-dependent join check (a stored record arm the join widens in place at one pin) has no row
   the call asks, so it is an emit refusal, not a check refusal at the call; removed by a bound row
   that carries the arm's delivery to the call.
-- A per-arm read over a union of lists whose receiver is not a place (`[f(x)][0][0]`, D19295) or
-  is a record field (`o.f.length`), and a walk at a record pin, have no lowering at the instance
-  (D19298), and a printed one builds invalid wasm at the second of two instances (D19297).
+- A per-arm read over a union of lists whose receiver is not a place (`[f(x)][0][0]`) or is a
+  record field (`o.f.length`), and a walk at a record pin, have no lowering at the instance, and a
+  printed one builds invalid wasm at the second of two instances.
 - A derived hole's answer at a pin (`compiler/check_relate_core.vl:substHoleTyReal`) restates the
   checker's rule per derivation kind. `HD_GNOT`, `HD_GIS` and `HD_HWR` read the checker's
   predicates (`elseFaceEmpty`, `isThenFaceTy`, `tyIsMapCellRecv`) and a coverage fact recorded at
