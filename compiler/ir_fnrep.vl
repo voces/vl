@@ -27,7 +27,6 @@ import {
   pcPteeSet,
 } from "./place_class"
 import {
-  fnrepBundleAt,
   fnrepBundleSet,
   fnrepBundleTy,
   fnrepBundleTySet,
@@ -565,8 +564,6 @@ export function irFnrepReset() {
   placeNode = []
   eqPlaces = []
   noInstCall = []
-  ambPending = []
-  ambNotes = []
   declinedUnit = Map()
   decFrozen = false
   decRoot = Map()
@@ -1293,64 +1290,7 @@ let declinedUnit: {[i32]: boolean} = Map()
 
 export function irFnrepDeclined(fnPos: i32) {
   declinedUnit[fnPos] = true
-  ambPending = []
   return 0
-}
-
-// The closures the builder made of a lambda instanced at several keys, at a type that names none
-// of them (`fnrepAmbiguousNote`): each holds the slot of one instance. Pending until its unit's
-// walk takes them as (unit, node) pairs.
-let ambPending: i32[] = []
-let ambNotes: i32[] = []
-
-// Notes such a closure at node `ix` of the unit being built, before the decision, and answers
-// true; after it, answers whether the closure serves every call its class makes
-// (`closureServesCalls`), the build being the one emitted.
-export function fnrepAmbiguousNote(ix: i32, fe: i32): boolean {
-  if decFrozen { return closureServesCalls(ix, fe) }
-  ambPending.push(ix)
-  ambPending.push(fe)
-  return true
-}
-
-const AMBIGUOUS_CLO_MSG = "emitProgram: a lambda instanced at several signatures is stored here as one closure, which holds only one of them"
-
-// After the decision's entries are noted: a noted closure whose unit is not built again is emitted
-// as made; one that does not serve its class's calls would trap at the others, so it is refused.
-export function irFnrepAmbiguousCheck() {
-  let i = 0
-  while i + 2 < ambNotes.length {
-    const u = ambNotes[i]
-    const again = if u >= 0 { i32ListHas(flipUnits, u) } else { flipStartsAll || (flipStarts[u] ?? false) }
-    if !again && !closureServesCalls(ambNotes[i + 1], ambNotes[i + 2]) {
-      return emitFailAt(AMBIGUOUS_CLO_MSG, ambNotes[i + 1])
-    }
-    i = i + 3
-  }
-  return 0
-}
-
-// Whether the closure of slot `fe` made at node `ix` serves each value call of its class: the
-// decision gave it an entry per key (`fnrepBundleAt`), or every call is at a signature `fe` takes.
-function closureServesCalls(ix: i32, fe: i32): boolean {
-  if fnrepBundleAt(fe, ix).length > 0 { return true }
-  let c = 0
-  while c < crPlace.length {
-    if crMcAt[c] == ix && crPlace[c] >= 0 && crDecl[c] >= 0 {
-      const r = find(crPlace[c])
-      let v = 0
-      while v < vcPlace.length {
-        if vcPlace[v] >= 0
-          && find(vcPlace[v]) == r
-          && instOf(crDecl[c], vcSig[v], fe) == -6 {
-          return false
-        }
-        v = v + 1
-      }
-    }
-    c = c + 1
-  }
-  return true
 }
 
 // The node the walk is at, and each variable of the unit's declaration node.
@@ -2701,14 +2641,6 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
 export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
   // The decision is frozen once made: a unit built again after it adds nothing (ruling 1).
   if decFrozen { return 0 }
-  let ap = 0
-  while ap + 1 < ambPending.length {
-    ambNotes.push(fnPos)
-    ambNotes.push(ambPending[ap])
-    ambNotes.push(ambPending[ap + 1])
-    ap = ap + 2
-  }
-  ambPending = []
   if instAtWalk < 0 { instAtWalk = monoInstFe.length }
   unitsWalked = unitsWalked + 1
   // By source declaration: an instance's binding copies its template's.
@@ -3232,7 +3164,7 @@ let instAtWalk = -1
 export function todayOf(p: i32): string {
   if p < 0 || p >= placeRep.length { return "" }
   const ty = placeTy[p]
-  if ty >= 0 && fnTagSetOfTy(ty) >= 0 { return "tag" }
+  if ty >= 0 && fnTagSetIsTagged(fnTagSetOfTy(ty)) { return "tag" }
   const r = strip(placeRep[p])
   if repNodeAt(r) is RClosure { return "closure" }
   if r >= 0 && !isContainer(r) && holdsFn(ty) { return "tag" }
@@ -3292,12 +3224,18 @@ function armsTakeCalls(calls: i32[], callArms: i32[][]): boolean {
 }
 
 // Whether class places `ps` hold a field and every place with a storage today is a tag id.
+// Whether place `q`'s type carries a set, tagged or not: a keyed field reads its set's members at
+// the key's reps (`served-field`), whatever its storage.
+function carriesSet(q: i32): boolean {
+  return q < placeTy.length && placeTy[q] >= 0 && fnTagSetOfTy(placeTy[q]) >= 0
+}
+
 function tagFieldClass(ps: i32[]): boolean {
   let field = false
   for q in ps {
     if placeKind[q] == "f" { field = true }
     const t = todayOf(q)
-    if t != "" && t != "tag" { return false }
+    if t != "" && t != "tag" && !carriesSet(q) { return false }
   }
   return field
 }
@@ -3305,10 +3243,7 @@ function tagFieldClass(ps: i32[]): boolean {
 // Whether place `q`'s storage today differs from class rep `rep` over members `msKeys`: a closure
 // against an id, or a tagged set other than the class's members (its indices would move).
 export function placeDiffers(q: i32, rep: string, msKeys: string[]): boolean {
-  const t0 = todayOf(q)
-  const t = if t0 == "tag"
-    && !fnTagSetIsTagged(fnTagSetOfTy(placeTy[q]))
-    && repNodeAt(strip(placeRep[q])) is RClosure { "closure" } else { t0 }
+  const t = todayOf(q)
   if t == "" { return false }
   if rep == "closure" { return t != "closure" }
   if t == "closure" { return true }
@@ -3941,7 +3876,7 @@ export function irFnrepRetype(): i32 {
     }
     // A maker's instance builds a lambda it makes and returns before this decision, and no leaf
     // is read per instance for a member made in an instance body (FNREP R3-3b), so a class holding
-    // a maker's result and such a lambda keeps today's storage.
+    // a maker instance's result and such a lambda keeps today's storage.
     let makerLam = false
     for u2 in resU {
       if elabKeyAtPos(u2) >= 0 && fvaIsMaker(srcDecl(memberOfSlot(u2))) {
@@ -6768,7 +6703,8 @@ function convKey(c: i32, fs: i32): i64 {
 // any other. A maker's lambda, adapted at each delivery the check adapts (`fvaAdapt`), is not refused.
 function convRefuse(byClass: {[i32]: i32[]}, conv: {[i64]: boolean}) {
   // A class with a list element place the decision did not re-type keeps today's list storage,
-  // which stores a generic at the list's written element type, not at its recorded creation's.
+  // which stores a declared function read into it at the list's written element type, not at its
+  // recorded creation's; a lambda is stored as its creation made it.
   const listed: {[i32]: boolean} = Map()
   let p = 0
   while p < placeKind.length {
@@ -6804,12 +6740,17 @@ function convRefuse(byClass: {[i32]: i32[]}, conv: {[i64]: boolean}) {
       && (decWhy[r] ?? "") == "retyped"
       && decKind[di] != "closure"
     const own = vcKeyTy[v] >= 0 && !byTag
-    if r >= 0 && fs >= 0 && (own || byClass.has(r) && !(listed[r] ?? false)) {
+    // A maker's value the check adapts at a delivery is called at the closed type it adapts to;
+    // a call at the lambda's open type calls the creation's own closure.
+    const adapted = vcCalleeTy[v] >= 0 && !irTyOpen(vcCalleeTy[v])
+    if r >= 0 && fs >= 0 && (own || byClass.has(r)) {
       for c in if own { allOf[r] ?? [] } else { byClass[r] ?? [] } {
         const ms = cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(crSlot[c])))
         const u = placeUnit[crPlace[c]]
-        if (own || ikOwnBindings(crDecl[c]))
-          && !(u >= 0 && fvaIsMaker(srcDecl(memberOfSlot(u))))
+        const listedDecl = (listed[r] ?? false)
+          && !fnNameIsLambda(declName(crDecl[c]))
+        if (own || ikOwnBindings(crDecl[c]) && !listedDecl)
+          && !(u >= 0 && fvaIsMaker(srcDecl(memberOfSlot(u))) && adapted)
           && ms >= 0
           && ms != fs
           && !(conv[convKey(c, fs)] ?? false) {
