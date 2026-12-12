@@ -11,11 +11,18 @@ import {
   numLitDstHole,
   numLitHoleMintFn,
   numLitJoinHole,
+  numPartHasLit,
   numTyOrUnion,
   numValConvHole,
 } from "./check_num_adopt"
 import { nodeTyIxOf, nodeTySet } from "./check_node_tys"
-import { hdBase, hdIsPartRow, hdRowOf, tyConvListRoot } from "./check_hole_pins"
+import {
+  hdBase,
+  hdIsPartRow,
+  hdRowOf,
+  tyConvListRoot,
+  tyLitWidthRows,
+} from "./check_hole_pins"
 import { parenPeelIx } from "./check_places"
 import { lamCheckDepth } from "./check_cursor"
 import { numLitOwnTy } from "./check_num_lits"
@@ -161,9 +168,15 @@ function freshLitAt(
   const ps = paramParts(cps)
   if numLitOwnTy(ix) >= 0 { return freshNumAt(ix, t, cps, inField) }
   const agg = valueIsLitAgg(ix)
+  // A list literal holding a number literal, beside one parameter, meets its element: a number is
+  // built where the parameter's element holds it at each pin, else keeps its own type
+  // (`litDstPartAt`). Any other aggregate, inside an arm, is delivered at the parameter.
+  if ps.length == 1
+    && agg
+    && (!(nodeAt(ix) is ArrayLit) || !numPartHasLit(ix)) {
+    return if inElem || inField { ps[0] } else { t }
+  }
   if !agg || t < 0 || t >= T.tys.length { return t }
-  // A literal aggregate beside one parameter meets its parts: an element or field is built where
-  // the parameter's part holds it at each pin, else keeps its own type (`litDstPartAt`).
   const pcs = if ps.length == 1 { paramPartCps(ix, ps[0], cpsNullable(cps)) } else { cps }
   if ps.length > 1 || pcs.length == 0 { return t }
   const tt = tyAt(t)
@@ -171,29 +184,12 @@ function freshLitAt(
   return freshRecordAt(ix, t, pcs, atDst)
 }
 
-// The parts of parameter `p` (nullable where `nul`) aggregate literal `ix` meets: its element for a
-// list literal, its fields for a record literal (`HD_ELEM`, `HD_FLD`); none where no key binds `p`.
+// The part of parameter `p` (nullable where `nul`) list literal `ix` meets, its element
+// (`HD_ELEM`); none where no key binds `p`.
 function paramPartCps(ix: i32, p: i32, nul: boolean): i32[] {
-  const n = nodeAt(ix)
-  if n is ArrayLit {
-    const e = numLitHoleMintFn(12, -1, ix, p)
-    if e < 0 { return [] }
-    return [if nul { mkNullableTy(mkArrayTy(e)) } else { mkArrayTy(e) }]
-  }
-  if !(n is ObjLit) { return [] }
-  const names: string[] = []
-  const ftys: i32[] = []
-  for fx in n.objFields {
-    const f = nodeAt(fx)
-    if f is FieldInit {
-      const fh = numLitHoleMintFn(13, fx, ix, p)
-      if fh < 0 { return [] }
-      names.push(f.fiName)
-      ftys.push(fh)
-    }
-  }
-  const o = mkObjTy(names, ftys)
-  return [if nul { mkNullableTy(o) } else { o }]
+  const e = numLitHoleMintFn(12, -1, ix, p)
+  if e < 0 { return [] }
+  return [if nul { mkNullableTy(mkArrayTy(e)) } else { mkArrayTy(e) }]
 }
 
 // Number literal `ix` (typed `t`) beside the parts `cps`: its width at the one parameter, as a
@@ -259,14 +255,17 @@ function freshListAt(
     if stampsStand() { nodeTySet(ix, r) }
     return r
   }
-  // The elements' join against the list's own element: an element node an earlier pass typed
-  // keeps that type, so the list compares its element, not each node's.
+  // An element holding a width term an earlier pass stamped on its node is changed still: the
+  // list is built at it.
   let ej = -1
+  let changed = false
   for el in n.arrElems {
-    const et = freshElemAt(parenPeelIx(el), nodeTyIxOf(el), ecps, atDst)
+    const own = nodeTyIxOf(el)
+    const et = freshElemAt(parenPeelIx(el), own, ecps, atDst)
+    if et != own || tyLitWidthRows(et).length > 0 { changed = true }
     ej = if ej < 0 { et } else { joinTys(ej, et) }
   }
-  if ej < 0 || ej == tyElemOf(tt) { return t }
+  if !changed || ej < 0 || ej == tyElemOf(tt) { return t }
   const r = mkArrayTy(ej)
   if stampsStand() { nodeTySet(ix, r) }
   return r

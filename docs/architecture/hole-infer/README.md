@@ -92,7 +92,11 @@ of its holes.
    reading, `litWidthOwnTy`). Beside `T | null` a list part's term
    has the pre-type `own | null`, its nullable bit: `null` comes with the width where the pin takes
    it, else the part keeps its own type (`numLitWidthAtPin`, every rule). Beside two or more
-   distinct parameters a literal keeps its own type. A width term parts from another and from a
+   distinct parameters a literal keeps its own type. Beside one bare parameter a list literal of
+   numbers meets the parameter's element (`HD_ELEM`), so its width is derived at that part
+   (`compiler/check_value_join.vl:paramPartCps`) and answered at each pin where the pin has that
+   part, else at the literal's own type (`compiler/check_relate_core.vl:litDstPartAt`); a
+   parameter is apart from such a list at the top too (`tyParamsPart`). A width term parts from another and from a
    closed type under a constructor (`tyParamsPart`), so a moved arm stays its own member until the
    pin. So `[t]` beside `[1]` is `T[] | W[]`, one `f64[]` at `T := f64` and `string[] | i32[]` at
    `T := string`. A pin re-joins the members it substitutes: a member holding a width term is a
@@ -380,10 +384,11 @@ still answer part of a hole's type.
   (the template's collapse), so at a pin where the concrete join keeps them apart only the
   instance's re-check refuses it, and at a module-scope binding emit does; removed when a
   literal's width is derived at a part of a parameter.
-- A literal arm beside a bare parameter at the top (`if c { t } else { [1] }` at `T := f64[]`)
-  keeps its own type, and a list literal arm whose literals take two widths beside one parameter
-  (`[1, 2.5]` beside `T[]` at `T := i32`) has no instance build and is an emit refusal; removed
-  when a literal's width is derived at a part of a bare parameter.
+- A record literal beside a bare parameter keeps its own type (a list literal meets the
+  parameter's element), and a list literal of two widths beside a bare parameter re-joins as one
+  list at a list pin the concrete join keeps apart (`[1, 2.5]` beside `t` at `T := i32[]`), an
+  emit refusal; removed when the record's fields meet the parameter's fields and the top-level
+  join of a parameter and a width term is kept apart at the pin.
 - A literal beside a written union of parameters (`[a, b, 2.5]`) keeps its own type, and the pin
   folds it into the union's members, kept apart, through a table keyed by the join's type index
   (`compiler/check_tp_join.vl:tpParamLitJoins`, read by `paramLitRejoin`); removed when a literal's
