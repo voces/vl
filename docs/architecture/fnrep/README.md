@@ -349,7 +349,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 - `compiler/ir_fnrep.vl:readersCheck`: every node of a re-typed class must read the class's
   storage through `scopeTyAt`, and in an unkeyed frame in its column too, or the build fails as an
   internal compiler error.
-- `scripts/fnrep-holds-check.sh` ratchets held classes by reason against the change's base; `scripts/late-demands.vl` ratchets late tag rows; and
+- `scripts/fnrep-holds-check.sh` ratchets held classes by reason against the change's base. A hold
+  is a class whose storage the hold keeps from the decision: an agreeing class (its decided storage
+  is today's at every place, `compiler/ir_fnrep.vl:decAgreeing`) keeps nothing, so it counts under
+  no reason but `held-agrees-moved` (`compiler/fnrep_shadow.vl:heldNet`). `scripts/late-demands.vl` ratchets late tag rows; and
   `scripts/arch-ratchets.vl` holds the frozen files' function counts so they may only shrink.
 
 ## Prevents by construction
