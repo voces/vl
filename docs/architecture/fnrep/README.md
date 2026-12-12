@@ -276,7 +276,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     through a parameter only where every member of every set composed through it takes it there: a
     named member by its instance keyed at the set, a lambda member only where it never reads the
     parameter (`ftParamSetsTake`); every call through a parameter notes its set, fact or not
-    (`arrowComposedTakesNote`).
+    (`arrowComposedTakesNote`). A holder handed to a hole parameter is held at the type its
+    instance's key binds the parameter to: every composed instance the call reaches, noted per call
+    and parameter (`arrowComposedArgBindNote`); a call the composition makes no instance for is
+    keyed at the argument's checked type ([fn-param-key](../proposals/fn-param-key.md)'s chain),
+    which holds the set.
     No delivery of a set of the class may owe a misfit refusal (a gap below). Any other set is left to the decision after the elaboration (see Status and gaps).
 
   - `compiler/check_member_binding.vl:memberArmRowNote`: every arm the check builds, composed or
