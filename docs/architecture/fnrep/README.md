@@ -56,11 +56,7 @@ lowered:
    the elaboration makes for a hole lambda capturing nothing (a key binding only its own parameter
    holes) that no unit serves (`compiler/inst_sig_demand.vl:instSigDemands`), and a creation
    capturing nothing is its declaration's unit at any signature
-   (`compiler/ir_fnrep.vl:creationUnitAt`). A closure class kept at today's storage whose
-   creation's unit does not take a call's signature, with no entry there, is refused at that call
-   (`compiler/ir_fnrep.vl:convRefuse`) rather than called at the creation's own entry: a maker's
-   lambda is exempt only at a closed callee type, where the check adapts it, and a declared
-   function read into a list only there, where the list stores it at its element type.
+   (`compiler/ir_fnrep.vl:creationUnitAt`).
    A Tag arm passes its dispatching call's arguments: a copy of the call that takes arguments of
    its own re-makes its arms at them (`compiler/check_elab_cap.vl:fnTagCallCopy`).
    Whether a member fits a call is one predicate (`compiler/ir_fnrep.vl:memberFitsAt`): the
@@ -538,7 +534,13 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   nested-key demand and the capturing member's entry per key. A held class's entry at a key is
   a conversion of its creation's own unit only, so a hole lambda held in a record field or in two
   makers' shared list type and called at two signatures is refused (`convRefuse`) though its unit
-  at the other key exists; removed by FNREP R2, when the entry at a key is the member's unit there.
+  at the other key exists: a closure class kept at today's storage whose creation's unit does not
+  take a call's signature, with no entry there, is refused at that call rather than called at the
+  creation's own entry. A maker's lambda is exempt only at a closed callee type, where the check
+  adapts it, and a declared function read into a list only where the list stores it at its
+  element type (a lambda value is stored as its creation made it). A keyed field class reads its
+  set's members at the key's reps whatever its storage (`served-field`, `carriesSet`). Removed by
+  FNREP R2, when the entry at a key is the member's unit there.
 - Legacy: mono's earlier lambda-instance producers (`compiler/emit_mono.vl`: the maker pin through
   `monoBundlePinArg`, the `elabLamProducerList` loop, `monoPinLamFromFlow`,
   `monoPinLamAtDelivery`) instance some of the same keys before the demand; removed by FNREP R2
