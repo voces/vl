@@ -38,7 +38,7 @@ import { parenPeelIx } from "./check_places"
 import { setMemberRetsQuiet } from "./check_relate_core"
 import { instVecNamesAt, instVecTysAt } from "./check_bind_rows"
 import { nodeTyIxOf } from "./check_node_tys"
-import { tyHasTyVar } from "./tyquery"
+import { tyHasTyVar, tyHoldsHole } from "./tyquery"
 import { identDeclOf } from "./symbols"
 import { i32ListHas, strListHas } from "./listutil"
 
@@ -65,6 +65,8 @@ let acPerCaller: i32[] = []
 // called at.
 let acCo: {[i32]: i32} = Map()
 let acSigs: {[i32]: string[]} = Map()
+// Per set, the sets a call through it keys a member's instance at (`arrowComposedKeyedAtNote`).
+let acKeyedAt: {[i32]: i32[]} = Map()
 // Per composed seed: parameter `acsPar` of `acsDecl`, holding set `acsHeld`, is a value of written
 // binding or list `acsBind`, which holds set `acsWide` in that instance.
 let acsDecl: i32[] = []
@@ -90,6 +92,7 @@ export function arrowComposedReset() {
   acPerCaller = []
   acCo = Map()
   acSigs = Map()
+  acKeyedAt = Map()
   acsDecl = []
   acsPar = []
   acsHeld = []
@@ -169,7 +172,7 @@ function acCoFind(s: i32): i32 {
 }
 
 // The sets in set `s`'s co-decision class, `s` included.
-export function arrowComposedCoSets(s: i32): i32[] {
+function arrowComposedCoSets(s: i32): i32[] {
   const out: i32[] = [s]
   const r = acCoFind(s)
   for x, p in acCo {
@@ -177,6 +180,50 @@ export function arrowComposedCoSets(s: i32): i32[] {
     if acCoFind(p) == r && !i32ListHas(out, p) { out.push(p) }
   }
   return out
+}
+
+// Notes that a call through set `s` keys a member's instance at set `a`: `s` is decided no
+// earlier than `a`.
+export function arrowComposedKeyedAtNote(s: i32, a: i32) {
+  const cur = acKeyedAt[s] ?? []
+  if s >= 0 && a >= 0 && !i32ListHas(cur, a) {
+    cur.push(a)
+    acKeyedAt[s] = cur
+  }
+  return 0
+}
+
+// The sets decided with set `s`: its co-decision class, and every set a set of it is keyed at, to
+// a fixpoint.
+export function arrowComposedPlanSets(s: i32): i32[] {
+  const out: i32[] = []
+  const work: i32[] = [s]
+  while work.length > 0 {
+    const x = work.pop()
+    for c in arrowComposedCoSets(x) {
+      if !i32ListHas(out, c) {
+        out.push(c)
+        // The composed facts decide no set of closed functions, so a plan of one has no leaves.
+        for k in acKeyedAt[c] ?? [] {
+          if !arrowSetMembersClosed(k) { work.push(k) }
+        }
+      }
+    }
+  }
+  return out
+}
+
+// Whether every member of set `s` is a function the check types at a closed signature: each has
+// one, so a closure holds it and the composed facts decide nothing for it.
+export function arrowSetMembersClosed(s: i32): boolean {
+  for d in fnTagMembers(s) {
+    const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+    const t = nodeTyIxOf(d)
+    if !(f is FuncDecl) || t < 0 || tyHasTyVar(t) || tyHoldsHole(t) {
+      return false
+    }
+  }
+  return true
 }
 
 // Notes that a composed instance calls set `s` at signature `sg`.
