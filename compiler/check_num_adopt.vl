@@ -772,16 +772,23 @@ export function numLitAdoptPeer(ix: i32, peer: i32, holeInScope: boolean) {
 }
 
 // The width literal operand `root` takes at pin `pin` under `rule` (`op` beside a peer, `dst` at
-// a destination, `tree` a literal tree beside a peer): the rule the concrete adoption applies
-// there; -1 where it keeps its own.
-export function numLitWidthAtPin(rule: string, root: i32, pin: i32): i32 {
+// a destination, `tree` a literal tree beside a peer, `conv` a typed number T2.6 converts): the
+// rule the concrete adoption applies there, `| null` where `nullable` (a part beside `T | null`);
+// -1 where it keeps its own.
+export function numLitWidthAtPin(
+  rule: string,
+  root: i32,
+  pin: i32,
+  nullable: boolean,
+): i32 {
+  const w = numLitWidthRuleAt(rule, root, pin)
+  return if w >= 0 && nullable { mkNullableTy(w) } else { w }
+}
+
+function numLitWidthRuleAt(rule: string, root: i32, pin: i32): i32 {
   if rule == "tree" { return litTreePeerWidth(root, pin) }
   if rule == "conv" {
     return if numWidens(nodeTyOf(root), pin) { pin } else { -1 }
-  }
-  if rule == "dstn" {
-    const w = numLitJoinDstTy(root, pin)
-    return if w < 0 { -1 } else { mkNullableTy(w) }
   }
   if rule == "op" {
     const p = numLitPeerPrim(pin)
@@ -1047,7 +1054,7 @@ function numLitHoleNote(root: i32, hole0: i32, rule: string): boolean {
     if pre < 0 || tyHasTyVar(pre) { return false }
   }
   // A bare literal at a destination takes the one hole its arrow carries too (`numLitDstHole`).
-  const dh = if rule == "dst" && lix < 0 { numLitDstHole(root, hole) } else { -1 }
+  const dh = if rule == "dst" && lix < 0 { numLitDstHole(root, hole, false) } else { -1 }
   for n in nodes {
     const h = if dh >= 0 { dh } else { numLitHoleMintFn(
       if rule == "op" { 6 } else if rule == "dst" { 7 } else { 11 },
@@ -1063,32 +1070,38 @@ function numLitHoleNote(root: i32, hole0: i32, rule: string): boolean {
 }
 
 // The width a bare literal `ix` takes at hole destination `dst` (`HD_LITW`, `dst`), minted alike
-// by every pass, stamping or not; -1 where `ix` is no literal or no key binds `dst`.
-export function numLitDstHole(ix: i32, dst: i32): i32 {
+// by every pass, stamping or not; with `null` where `nullable` and the width lands at `dst`'s pin
+// (its pre-type `own | null`). -1 where `ix` is no literal or no key binds `dst`.
+export function numLitDstHole(ix: i32, dst: i32, nullable: boolean): i32 {
   const own = numLitOwnTy(ix)
   const d = nonNullTy(dst)
   if own < 0 || d < 0 || d >= T.tys.length || !(tyAt(d) is TyVar) { return -1 }
-  return numLitHoleMintFn(7, own, ix, d)
-}
-
-// The type number literal `ix`, a fresh list literal's part, takes beside a nullable type parameter
-// `dst` (`T | null`): its width there and `null` where `T`'s pin takes the literal, else its own
-// type (`HD_LITW`, `dstn`); -1 where `ix` is no literal or no key binds `dst`.
-export function numLitDstNullHole(ix: i32, dst: i32): i32 {
-  const own = numLitOwnTy(ix)
-  const d = nonNullTy(dst)
-  if own < 0 || d < 0 || d >= T.tys.length || !(tyAt(d) is TyVar) { return -1 }
-  return numLitHoleMintFn(18, own, ix, d)
+  return numLitHoleMintFn(
+    7,
+    if nullable { mkNullableTy(own) } else { own },
+    ix,
+    d,
+  )
 }
 
 // The width typed number `ix` (of type `own`), a part of a fresh list literal, is built at beside
 // destination type parameter `dst`: the pin where T2.6 converts `own` to it, else `own` (`HD_LITW`,
-// `conv`); -1 where `own` is no number or no key binds `dst`.
-export function numValConvHole(ix: i32, own: i32, dst: i32): i32 {
+// `conv`), with `null` as `numLitDstHole`; -1 where `own` is no number or no key binds `dst`.
+export function numValConvHole(
+  ix: i32,
+  own: i32,
+  dst: i32,
+  nullable: boolean,
+): i32 {
   const d = nonNullTy(dst)
   if own < 0 || d < 0 || d >= T.tys.length || !(tyAt(d) is TyVar) { return -1 }
   if !isNumericPrimTy(own) { return -1 }
-  return numLitHoleMintFn(17, own, ix, d)
+  return numLitHoleMintFn(
+    17,
+    if nullable { mkNullableTy(own) } else { own },
+    ix,
+    d,
+  )
 }
 
 // A literal a join widened past its own type (`-1` beside `3000000000`), delivered on its own
