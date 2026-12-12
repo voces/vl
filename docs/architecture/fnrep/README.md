@@ -613,10 +613,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   collected after their bodies.
 - A key under an instance other than the lambda's direct encloser's is not demanded, nor a
   capturing lambda's key whose env layout has no key, nor a key no call made (a place's call outside
-  a maker that wrote and called it inside, D19328), and a member with no unit at a call's signature
+  a maker that wrote and called it inside), and a member with no unit at a call's signature
   holds the class (`held-inst`). A creation's own slot in an instance holding several of its keys
   resolves to none (`elabKeyAtPos` -3) and is typed at the template, so a capture two instances type
-  apart misses its binding (D19327). The step that removes these types a creation in its frame's
+  apart misses its binding. The step that removes these types a creation in its frame's
   instance and demands every key a value call makes. A place's type pinned by its first call is
   corrected only where the call's arguments contradict it (`sealedCallTy`); the producer keeping a
   hole lambda's place at its open type removes that reading. A closure class kept at today's
