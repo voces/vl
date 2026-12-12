@@ -43,8 +43,9 @@ lowered:
    other choice is an optimisation, never a capability; a single-signature `Closure` cannot stand
    in for a class called at two or more signatures. A nullable place (`F | null`) is decided as
    its function type and keeps its `| null` (`compiler/ir_fnrep.vl:slotLeafMint`): a Tag stores
-   the id in the `i32 | null` box, registered once when the arena holds a nullable function
-   (`compiler/fnrep_state.vl:nulFnIdBoxNote`), and the re-type refuses a Tag without it. Its
+   the id in the `i32 | null` box, registered where the reach walk meets a closed `F | null`
+   (`compiler/nul_fn_test.vl:nulFnIdTyNoted`, through `collectTyReachRegisterGo`), and the re-type
+   refuses a Tag when the walk met none. Its
    `!= null` and its `is F` read the null, never the tag (`compiler/nul_fn_test.vl:testsNonNull`),
    by its decided rep's discipline (`compiler/ir_build.vl:nulTestAt`).
 4. **Rebuild.** Every unit whose frame holds a node the decision re-typed (a place's node, its
@@ -661,7 +662,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   through a class that does not dispatch by tag and neither conversion of a closure-called result
   is built (`compiler/ir_fnrep.vl:valueResultsAgree`, `entryConverts`): the unit carries the env,
   so its body is its table entry and no thunk converts; a member of the class captures, so only
-  its frame can make its closure from its id; or the call's value is not let by the builder (a
+  its frame can make its closure from its id; the unit's result is nullable, which `buildThunk`
+  does not convert from `i32 | null` to a nullable closure; or the call's value is not let by the builder (a
   `.map` or `.filter` loop stores its callback's result as it stands, and a call or move the walk
   did not record may reach the class, `unseenCallClasses`). A class is judged first against the
   classes decided before it, so one whose calls go through a Tag class decided later is held.
