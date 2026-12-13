@@ -535,6 +535,7 @@ import {
   substCtxSelf,
   substNestMode,
   substSelfOwner,
+  substSigIsSelfs,
   substSkipsForeignSig,
   substSkipsForeignVar,
   tyIsForeignGenericSig,
@@ -12169,10 +12170,16 @@ export let isThenFaceFn: (cur: i32, t: i32) => i32 = isThenFaceNone
 
 function isThenFaceNone(_cur: i32, t: i32): i32 { return t }
 
+// A narrowing's tested type at the pin: a test written at a type variable (`u is T[]`) tests the
+// variable's binding there.
+function hdTestAtPin(alt: i32, bNames: string[], bTys: i32[]): i32 {
+  return if alt >= 0 && tyHasTyVar(alt) { substTyDeep(alt, bNames, bTys) } else { alt }
+}
+
 // Whether the `HD_GNOT` remainder at derivation row `row` is empty at the pin: every variant its
 // base pins to is the alternative the test took away.
 function gnotEmptyAtPin(row: i32, bNames: string[], bTys: i32[]): boolean {
-  const nAlt = hdAlt[row]
+  const nAlt = hdTestAtPin(hdAlt[row], bNames, bTys)
   if nAlt < 0 { return false }
   const nPin = substHoleTy(hdBase[row], bNames, bTys)
   if nPin < 0 || tyIsHole(nPin) || tyHasTyVar(nPin) { return false }
@@ -12499,7 +12506,7 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
   // guard's tested type makes the branch live, otherwise it stays unresolved and drops out.
   if kind == HD_GALT {
     const gInner = hdInner[row]
-    const gAlt = hdAlt[row]
+    const gAlt = hdTestAtPin(hdAlt[row], bNames, bTys)
     if gInner < 0 || gAlt < 0 { return -1 }
     const gPin = substHoleTy(hdBase[row], bNames, bTys)
     if gPin < 0 { return -1 }
@@ -12514,12 +12521,12 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     const sPin = substHoleTy(hdBase[row], bNames, bTys)
     if sPin < 0 { return -1 }
     if tyIsHole(sPin) { return rebaseHoleUnder(row, sPin, bNames, bTys) }
-    return isThenFaceFn(sPin, hdAlt[row])
+    return isThenFaceFn(sPin, hdTestAtPin(hdAlt[row], bNames, bTys))
   }
   // The guard's complement (`else` on a hole): the pin is the first place a remainder exists
   // (`subtractTy` needs a member list); a pin it cannot reduce keeps itself, as the un-narrowed `else` already meant.
   if kind == HD_GNOT {
-    const nAlt = hdAlt[row]
+    const nAlt = hdTestAtPin(hdAlt[row], bNames, bTys)
     if nAlt < 0 { return -1 }
     const nPin = substHoleTy(hdBase[row], bNames, bTys)
     if nPin < 0 { return -1 }
@@ -14621,8 +14628,13 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
   const cyc = substCyclicApp(tyIx, bNames, bTys)
   if cyc >= 0 { return cyc }
   if substOnSeenStack(tyIx) || substSkipsForeignSig(tyIx) { return tyIx }
-  // A tagged set is an id: its signature names its members' own parameters, never the instance's.
-  if t is TyFunc && fnTagTyIsTagged(tyIx) { return tyIx }
+  // A tagged set is an id: its signature names its members' own parameters, never the instance's,
+  // unless it names the instance's own parameters alone.
+  if t is TyFunc
+    && fnTagTyIsTagged(tyIx)
+    && !substSigIsSelfs(tyIx, fnTagMembers(fnTagSetOfTy(tyIx))) {
+    return tyIx
+  }
   stSeenStackPush(tyIx)
   let res = tyIx
   if t is TyArray {
