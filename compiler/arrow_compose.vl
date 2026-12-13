@@ -58,7 +58,6 @@ import {
 import {
   arrowComposedClassDemandNote,
   arrowComposedReset,
-  arrowComposedSeedNote,
   arrowHolePrefix,
   arrowKeyClosed,
   arrowLamRsAt,
@@ -197,8 +196,6 @@ export function arrowComposeStateReset() {
   acEnc = []
   acNested = Map()
   acEd = []
-  acLitAt = []
-  acLitEl = []
   acEv = []
   acNames = []
   acTys = []
@@ -1070,8 +1067,6 @@ function acHeldJoin(
   acSeedsWider = Map()
   acEd = []
   acEv = []
-  acLitAt = []
-  acLitEl = []
   const ed = acEd
   const ev = acEv
   acLoseAt = []
@@ -1095,9 +1090,6 @@ function acHeldJoin(
 // The edges of the join in hand: each place written, and the value written there.
 let acEd: i32[] = []
 let acEv: i32[] = []
-// Per element of a list literal under the join in hand, the literal and the element.
-let acLitAt: i32[] = []
-let acLitEl: i32[] = []
 
 // Seeds declaration `d`'s parameters `ps`, bound by `names`/`tys` in instance `q`, into the join in
 // hand over its edges, and joins what each place holds to a fixpoint.
@@ -1172,24 +1164,6 @@ function acHeldSeed(q: i32, d: i32, ps: i32[], names: string[], tys: i32[]) {
     }
   }
   for r2, _v in acLost { acHeld.delete(r2) }
-  // A value read from a place of one set and moved into a place of another set, the set the
-  // place's type names under the binding or else the set it holds, shares that place's storage:
-  // the two are one co-decision class. A named function or lambda written is a member, no storage.
-  let ci = 0
-  while ci < ed.length {
-    const r = pcFind(acPc, ed[ci])
-    if !(acLost[r] ?? false) {
-      const b = acPlaceBind(ed[ci])
-      const bt = if b >= 0 { fnTagSetOfTy(nonNullTy(acSubst(nodeTyIxOf(b), names, tys))) } else { 0 - 1 }
-      // A value moved in joins both the set the place's type names and the set it holds.
-    }
-    ci = ci + 1
-  }
-  ci = 0
-  while ci < acLitAt.length {
-    const lt = nonNullTy(acSubst(nodeTyIxOf(acLitAt[ci]), names, tys))
-    ci = ci + 1
-  }
   // A parameter that is one value of a place holding two or more values is its seed.
   let i = 0
   while i < ed.length {
@@ -1207,50 +1181,8 @@ function acHeldSeed(q: i32, d: i32, ps: i32[], names: string[], tys: i32[]) {
       && (nv[r] ?? 0) >= 2 {
       const ws = fnTagSetOfMembers(arrowSortedIds(ms))
       if ws != fnTagSetOfMembers(arrowSortedIds(hs)) { acSeedsWider[pd] = true }
-      // The parameter holds, per call, that call's argument set.
-      const sb = acSeedKey(ed[i])
-      const vs = acArgSets[i32ToStr(q) + "|" + i32ToStr(pj)] ?? []
-      if vs.length == 0 {
-        arrowComposedSeedNote(
-          d,
-          pj,
-          fnTagSetOfMembers(arrowSortedIds(hs)),
-          sb,
-          ws,
-        )
-      }
-      for v0 in vs { arrowComposedSeedNote(d, pj, v0, sb, ws) }
     }
     i = i + 1
-  }
-  // A written parameter is a binding its own argument seeds, beside each value written to it; one
-  // a closure writes is a cell the frames hold, which no instance rebinds.
-  let pj2 = 0
-  while pj2 < ps.length {
-    const p0 = ps[pj2]
-    const hs = own[p0] ?? []
-    const r = pcFind(acPc, acBind(p0))
-    const ms = acHeld[r] ?? []
-    if (nv[r] ?? 0) >= 1
-      && !cwLetWrittenInClosure(p0)
-      && hs.length > 0
-      && ms.length > 0
-      && !i32ListHas(ms, AC_CLO)
-      && !i32ListHas(hs, AC_CLO) {
-      const ws = fnTagSetOfMembers(arrowSortedIds(ms))
-      const vs = acArgSets[i32ToStr(q) + "|" + i32ToStr(pj2)] ?? []
-      if vs.length == 0 {
-        arrowComposedSeedNote(
-          d,
-          pj2,
-          fnTagSetOfMembers(arrowSortedIds(hs)),
-          p0,
-          ws,
-        )
-      }
-      for v0 in vs { arrowComposedSeedNote(d, pj2, v0, p0, ws) }
-    }
-    pj2 = pj2 + 1
   }
   if f is FuncDecl {
     acRootedBuild(ps, ed, ev, nv)
@@ -1423,18 +1355,6 @@ function acNoSlotTy(): i32 { return 0 }
 // The binding place `p` stands for, or -1 for a slot.
 function acPlaceBind(p: i32): i32 { return acPlaceDecl[p] ?? (0 - 1) }
 
-// The key a seed through place `p` is noted under: its binding, or the binding whose elements it
-// is; else a number no node has.
-function acSeedKey(p: i32): i32 {
-  const b = acPlaceBind(p)
-  if b >= 0 { return b }
-  const up = acUp[p] ?? (0 - 1)
-  const ub = if up >= 0 { acPlaceBind(up) } else { 0 - 1 }
-  const kn = acKidName[p] ?? ""
-  if ub >= 0 && (kn == "e" || kn == "m") { return ub }
-  return 0 - 10 - p
-}
-
 // Per root, whether every value reaching it comes from the caller: a slot of a hole parameter's
 // class the body writes nothing else into, or a place every value of which is read from one. A
 // hole parameter's own value counts where the seed rule follows it (two or more values), so a
@@ -1562,10 +1482,7 @@ function acEdgesAt(x: i32, d: i32, ed: i32[], ev: i32[]) {
   // A list literal's element slot is a place of its own: each element is moved into it.
   if n is ArrayLit && acKeep(d, x, x) {
     for el in n.arrElems {
-      if !(acAt(parenPeelIx(el)) is Spread) {
-        acLitAt.push(x)
-        acLitEl.push(el)
-      }
+      if !(acAt(parenPeelIx(el)) is Spread) {}
     }
   }
   if n is LetDecl && n.letInit >= 0 && acKeep(d, x, x) {
