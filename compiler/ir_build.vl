@@ -3404,23 +3404,20 @@ function objLitAt(
     // writes the minted `null`; a decided omitted field took its rep's null above.
     const omitOwn = if given < 0 && own < 0 && arm == "variant" { nullOwnOfRep(dk) } else { -1 }
     const omitNul = omitOwn >= 0 && nullOwnRepFits(omitOwn, dk)
-    // A function name typed at a tagged set's id, into a field the row stores as a closure, is the
-    // function's closure: the row's storage decides, not the set's id (D17665).
-    const idAsClo = own < 0 && !typed && tagIdIntoClosure(valIx, dk)
     // A nested struct literal laid out at another row than the one this field targets is built at
     // the field's rep, by the targeted row's layout (D17666).
-    const tgtRow = if arm == "struct" && own < 0 && !typed && !idAsClo { freshRowAt(valIx, dk, storageOf({ spFieldRow: row, spFieldIx: fi }).stRow) } else { -1 }
+    const tgtRow = if arm == "struct" && own < 0 && !typed { freshRowAt(valIx, dk, storageOf({ spFieldRow: row, spFieldIx: fi }).stRow) } else { -1 }
     const hold = arm == "struct"
       && !decided
       && structFieldArmOf(row, fi, valIx, ibFnIx, false) == "holder"
-    const v0 = if nulSlot { nulUnitSlotValue(b, valIx, dk) } else if hold { fieldHolderPick(b, valIx, dk) } else if idAsClo { cloValue(b, unwrapParen(valIx), dk, fieldSiteTy(arm, row, fi)) } else if tgtRow >= 0 { objLitAt(
+    const v0 = if nulSlot { nulUnitSlotValue(b, valIx, dk) } else if hold { fieldHolderPick(b, valIx, dk) } else if tgtRow >= 0 { objLitAt(
       b,
       unwrapParen(valIx),
       dk,
       nestedLitTy(dk, fieldSiteTy(arm, row, fi)),
       tgtRow,
       false,
-    ) } else if omitNul { repTemp(b, { nuAt: valIx, nuOwn: omitOwn, nuRead: [] }, valIx, dk) } else if own >= 0 { repTemp(b, { nuAt: valIx, nuOwn: own, nuRead: [] }, valIx, dk) } else if typed { fieldNullTemp(b, row, fi, valIx, dk) } else { deliver(b, valIx, dk, fieldSiteTy(arm, row, fi)) }
+    ) } else if omitNul { repTemp(b, { nuAt: valIx, nuOwn: omitOwn, nuRead: [] }, valIx, dk) } else if own >= 0 { repTemp(b, { nuAt: valIx, nuOwn: own, nuRead: [] }, valIx, dk) } else if typed { fieldNullTemp(b, row, fi, valIx, dk) } else { deliver(b, valIx, dk, fieldDeliverTy(arm, row, fi, ty, name)) }
     if ibMiss != "" { return v0 }
     // A value built at its own rep, into a field the row holds as that rep's nullable (a record
     // built at a wider row, D16957), is widened to it.
@@ -14669,6 +14666,15 @@ function cloNicheRetag(b: i32[], v: Opnd, dst: i32, ix: i32): Opnd {
   return repTemp(b, { rgV: c }, ix, dst)
 }
 
+// The type literal row `row`'s field `fi`, named `name`, of a literal typed `ty` is delivered at:
+// a function field's own type there, whose signature a closure rep does not carry, else the union
+// the field writer boxes at (`fieldSiteTy`).
+function fieldDeliverTy(arm: ObjLitArm, row: i32, fi: i32, ty: i32, name: string): i32 {
+  const ft = if ty >= 0 { recFieldTyOf(heldTy(ty), name) } else { -1 }
+  if ft >= 0 && tyAt(nonNullTy(ft)) is TyFunc && !irTyOpen(ft) { return ft }
+  return fieldSiteTy(arm, row, fi)
+}
+
 // The union legacy's field writer boxes literal row `row`'s field `fi` at.
 function fieldSiteTy(arm: ObjLitArm, row: i32, fi: i32): i32 {
   return if arm == "variant" { variantFieldBoxTy(row, fi) } else { structFieldBoxTy(row, fi) }
@@ -24148,21 +24154,6 @@ function nestedLitTy(fr: i32, ft: i32): i32 {
   return if ft >= 0 && repNodeOfTy(ft) == fr { ft } else { repTyOf(fr) }
 }
 
-// Whether value `valIx` is a function name read at a tagged set's i32 id (`exprTypedTagId`) that a
-// slot of closure rep `dst` holds as the function's closure instead.
-function tagIdIntoClosure(valIx: i32, dst: i32): boolean {
-  const u = if valIx >= 0 { unwrapParen(valIx) } else { -1 }
-  if u < 0 || !(nodeAt(u) is Ident) || !(repNodeAt(dst) is RClosure) {
-    return false
-  }
-  // Its pre-path is the leaf's id, the write this replaces.
-  const pre = exprPrePathWhy(u, ibFnIx)
-  if !exprTypedTagId(u, ibFnIx) || pre != "" && pre != "pre-path tag leaf" {
-    return false
-  }
-  return cloValueFeOf(u) >= 0
-}
-
 // Returned value `v` of `arg` at the result's rep where legacy's plain return writes a
 // `ref.as_non_null` after it (`retNeedsNonNullRecover`): a nullable value whose inner rep is the
 // result's. Any other value as it stands.
@@ -25638,7 +25629,10 @@ function globalInitValue(b: i32[], gi: i32, gst: i32, init: i32): Opnd {
   }
   if vr != rep && !stored && !bottom {
     // A fresh call no rule stores converts here, where nothing else would take it.
-    const fc = if rc == null { recFreshConvert(b, d0, rep, -1, init, true) } else { null }
+    // Else it converts as any delivery does (`irConvert`), at the binding's type.
+    const fc0 = if rc == null { recFreshConvert(b, d0, rep, -1, init, true) } else { null }
+    if ibMiss != "" { return irBMiss(ibMiss) }
+    const fc = if fc0 == null && rc == null { irConvert(b, d0, rep, letBindTy(gst, -1), init) } else { fc0 }
     if ibMiss != "" { return irBMiss(ibMiss) }
     if fc == null || irBOpRep(fc) != rep {
       return irBMiss("global initializer coercion")
@@ -26118,7 +26112,26 @@ function irConvertGo(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
   if nu != null { return nu }
   const fc = fnIdIntoClosure(b, v, at, dst, dstTy)
   if fc != null { return fc }
+  const rf = recFieldsConvert(b, v, dst, dstTy, at)
+  if rf != null { return rf }
   return irBMiss("convert " + repWhat(irBOpRep(v)) + " -> " + repWhat(dst))
+}
+
+// Record `v` into record rep `dst` (or its nullable) field by field, each field converted as any
+// value is (`irConvert`: a tagged set's id crosses into the closure a field of `dst` holds), built at
+// `dst`'s row; null where either is no plain record or a field converts by none.
+function recFieldsConvert(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd | null {
+  if !(repNodeAt(irBOpRep(v)) is RRecord) { return null }
+  const vt = if v is OVar && v.ov >= 0 && v.ov < ib.irVars.length { ib.irVars[v.ov].vTy } else { -1 }
+  const u = unwrapParen(at)
+  const srcTy = heldTy(if vt >= 0 { vt } else if u >= 0 { nodeTyAt(u, ibFnIx) } else { -1 })
+  const dn = repNodeAt(dst)
+  if dn is RNullable && repNodeAt(dn.rnInner) is RRecord {
+    const ic = recFreshConvertAt(b, v, dn.rnInner, srcTy, repTyOf(dn.rnInner), at)
+    if ic == null || ibMiss != "" { return ic }
+    return repTempTy(b, { rgV: ic }, at, dst, if dstTy >= 0 { dstTy } else { repTyOf(dst) })
+  }
+  return recFreshConvertAt(b, v, dst, srcTy, if dstTy >= 0 { dstTy } else { repTyOf(dst) }, at)
 }
 
 // A function's id held as an immediate (a tag leaf, or a binding of one member), into closure rep
