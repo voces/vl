@@ -1,3 +1,5 @@
+import { tyOfMembers } from "./check_union_mint"
+import { HD_JOIN, hdInner, hdKind, hdRowOf } from "./check_hole_pins"
 import { userSpellingOfValue } from "./check_user_spelling"
 // The redundant-annotation hint: `recordRedundantAnnot` records `let x: T = init` when the
 // initializer's own type is already `T` and nothing the annotation supplies built it, with the
@@ -80,6 +82,7 @@ import {
   TY_BOOL,
   TY_ERR,
   TY_I32,
+  TY_NULL,
   TY_STR,
   TyArray,
   TyErr,
@@ -92,6 +95,8 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  mkArrayTy,
+  mkFuncTy,
   tyArrayElemIx,
   tyAt,
   tyElemOf,
@@ -107,13 +112,56 @@ import {
 } from "./check_types"
 import { isWideLitJoin, nodeUnwidenedTyOf } from "./check_wide_lits"
 import { fnDeclIx, ikOwnBindings } from "./check_write_scan"
-import { i32ListHas } from "./listutil"
+import { i32ListEq, i32ListHas } from "./listutil"
 
 // Whether `ty` is an unresolved hole an inlay hint should suppress: a generic type variable, an
 // error placeholder, or a union whose members are all holes — `any | any` is not a type VL can
 // spell, and a union with any resolved member keeps its hint. Deliberately not extended to
 // `TyNullable`, whose `_ | null` is determined. Depth-bounded; exhausting the budget keeps it.
 export function inlayHole(ty: i32) { return inlayHoleDeep(ty) }
+
+// Type `t` with each join term in it, through lists, nullables, unions and a function's result,
+// read at its template face (`mkJoinHole`'s `face`): the type a reader at the template sees, as a
+// hint or an inlay does.
+export function joinTermFace(t: i32): i32 { return joinFaceIn(t, 0) }
+
+function joinFaceIn(t: i32, depth: i32): i32 {
+  if t < 0 || t >= T.tys.length || depth > 8 { return t }
+  const row = hdRowOf(t)
+  if row >= 0 && hdKind[row] == HD_JOIN {
+    return joinFaceIn(hdInner[row], depth + 1)
+  }
+  const o = tyAt(t)
+  if o is TyArray {
+    const e = joinFaceIn(tyElemOf(o), depth + 1)
+    return if e == tyElemOf(o) { t } else { mkArrayTy(e) }
+  }
+  if o is TyFunc {
+    const r = joinFaceIn(o.fnRet, depth + 1)
+    return if r == o.fnRet { t } else { mkFuncTy(o.fnParamTypes, r) }
+  }
+  if o is TyNullable {
+    const i = joinFaceIn(o.nInner, depth + 1)
+    return if i == o.nInner { t } else { faceMembersTy([i, TY_NULL]) }
+  }
+  if !(o is TyUnion) { return t }
+  const fs: i32[] = []
+  for m in o.uMembers { fs.push(joinFaceIn(m, depth + 1)) }
+  return if i32ListEq(fs, o.uMembers) { t } else { faceMembersTy(fs) }
+}
+
+// The type whose members are those of `ts`, a union or a nullable spread into its members.
+function faceMembersTy(ts: i32[]): i32 {
+  const ms: i32[] = []
+  for x in ts {
+    const o = if x >= 0 && x < T.tys.length { tyAt(x) } else { null }
+    const parts = if o is TyUnion { o.uMembers } else if o is TyNullable { [o.nInner, TY_NULL] } else { [x] }
+    for p in parts {
+      if !i32ListHas(ms, p) { ms.push(p) }
+    }
+  }
+  return tyOfMembers(ms)
+}
 
 function inlayHoleDeep(ty: i32): boolean {
   const path: i32[] = []
@@ -209,9 +257,10 @@ function arrayLitElemsOf(ix: i32): i32[] {
 export function recordRedundantAnnot(
   n: LetDecl,
   declIx: i32,
-  initTy: i32,
+  initTy0: i32,
   annot: i32,
 ) {
+  const initTy = joinTermFace(initTy0)
   // Only a concrete init type that renders identically to the annotation. A hole (an empty
   // `[]`/`Map()`, a lone `null`), an error, or `never` is never redundant.
   if inlayHole(initTy) { return 0 }
