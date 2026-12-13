@@ -25,7 +25,7 @@ import { instHeaderCalleeSlot } from "./inst_ty"
 import { instLitRepUnionAt } from "./inst_delivery"
 import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import { cloLiftCapN, cloLiftWrName, cloLiftWriteSlot } from "./ir_lift"
-import { tyClosedOr, tyHasNullMember } from "./tyquery"
+import { tyClosedOr, tyHasNullMember, tyHoldsHole } from "./tyquery"
 import { tyEqSealed, tySameSealed } from "./emit_ty_seal"
 import { sharedFieldArmNulSet } from "./emit_obj_lit_fits"
 import { unRowOfNullableKey } from "./emit_union_tykey_text"
@@ -193,6 +193,7 @@ import {
   callBuiltRowOf,
   elabTyClosed,
   fnTagBindHolds,
+  fnTagCallSplits,
   fnTagHoldsTy,
   fnTagListTy,
   fnTagSiteKeyed,
@@ -6000,6 +6001,16 @@ export function topLambdaRecordFe(cfx: i32): i32 {
   return fe
 }
 
+// Whether a call `ix` through a callee typed `t`, a function type holding a hole, is keyed at its
+// own signature: not where its set's results split there.
+function calleeHoleKeyed(t: i32, ix: i32): boolean {
+  return t >= 0
+    && t < T.tys.length
+    && tyAt(t) is TyFunc
+    && tyHoldsHole(t)
+    && !fnTagCallSplits(ix)
+}
+
 export function cloCallSigKey(callIx: i32, fnIx: i32) {
   const c = nodeAt(callIx)
   if c is Call {
@@ -6145,8 +6156,10 @@ export function cloCallSigKey(callIx: i32, fnIx: i32) {
     }
     // A callee typed an open function (a set of generic members, a field read at an open type)
     // is at the call's own argument and result types, where each member is instanced (D16830);
-    // not a set whose members' results split there, which has no one signature.
-    if fnTagSiteKeyed(open, callIx, nodeTyAt(callIx, fnIx)) {
+    // not a set whose members' results split there, which has no one signature. So is a callee
+    // holding a hole (a hole lambda's value), whose each call's result is that call's own (D19323).
+    if fnTagSiteKeyed(open, callIx, nodeTyAt(callIx, fnIx))
+      || calleeHoleKeyed(open, callIx) {
       const sk = callOwnSigKey(callIx, fnIx)
       if sk != "" && cloSigPosOfKey(sk) >= 0 { return sk }
     }
