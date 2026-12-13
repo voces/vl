@@ -341,7 +341,13 @@ import {
   tyShapeAgree,
   tyToStrUser,
 } from "./check_types"
-import { isNullTy, listTyOpen, nonNullTy } from "./tyquery"
+import {
+  isNullTy,
+  listTyOpen,
+  nonNullTy,
+  tyHasTyVar,
+  tyHoldsHole,
+} from "./tyquery"
 import { nodeLineOf } from "./check_capture_loss"
 import {
   tyElemIn,
@@ -4254,7 +4260,16 @@ export function irFnrepRetype(): i32 {
     }
     // A container a parameter or result carries is typed by its signature, which the record
     // re-type does not move; such a class keeps today's storage, a counted fallback.
-    if anySigPlace(containerPlaces(ps, kidHome, allOf)) {
+    // ...unless each is a result or a tabled parameter, which takes the container at its slot's
+    // storage from the decided tables (`fnrepResultSet`, `fnrepParamSet`).
+    const sigQ: i32[] = []
+    const sigNm: string[] = []
+    if (
+      anySigPlace(containerPlaces(ps, kidHome, allOf))
+      && !(containerSigPlaces(ps, kidHome, kidName, allOf, sigQ, sigNm)
+        && sigTabled(sigQ)
+        && sigCovered(containerPlaces(ps, kidHome, allOf), sigQ))
+    ) {
       decHeldRecordSig = decHeldRecordSig + 1
       decWhy[r] = "held-record-sig"
       continue
@@ -4463,6 +4478,32 @@ export function irFnrepRetype(): i32 {
         const was = fnOwnParamKind(u, pi)
         if pt != qt || was != (repSigKindOfTy(pt) ?? was) { moved = true }
         fnrepParamSet(u, pi, pt, leafTagFlag(pt, s))
+      }
+    }
+    // A container a result or tabled parameter carries takes its slot's storage there.
+    let sq = 0
+    while sq < sigQ.length {
+      const q = sigQ[sq]
+      const u = placeUnit[q]
+      const qt = placeTy[q]
+      const ct = containerWithSlot(qt, sigNm[sq], s)
+      sq = sq + 1
+      if ct == qt { continue }
+      moved = true
+      if placeKind[q] == "r" {
+        if !i32ListHas(resU, u) {
+          resU.push(u)
+          resQ.push(q)
+        }
+        fnrepResultSet(u, ct)
+      } else {
+        parQ.push(q)
+        fnrepParamSet(
+          u,
+          (placeParSlot[q] ?? -1) - envSlotShift(fnStmts[u]),
+          ct,
+          -1,
+        )
       }
     }
     let ru = 0
@@ -5194,6 +5235,28 @@ function returnsPlainAll(units: i32[]): boolean {
   return true
 }
 
+// Whether every `return` of unit `u` hands back a name whose type holds no type variable or hole.
+function returnsClosedNames(u: i32): boolean {
+  const f = if u >= 0 && u < fnStmts.length { nodeAt(fnStmts[u]) } else { null }
+  if !(f is FuncDecl) { return false }
+  const stack = [f.fnBody]
+  while stack.length > 0 {
+    const x = stack.pop() ?? -1
+    if x < 0 || x >= P.nodes.length { continue }
+    const nx = nodeAt(x)
+    if nx is FuncDecl { continue }
+    if nx is RetStmt && nx.retArg >= 0 {
+      const ra = unwrapParen(nx.retArg)
+      const t = nodeTyAt(ra, -1)
+      if !(nodeAt(ra) is Ident) || t < 0 || tyHasTyVar(t) || tyHoldsHole(t) {
+        return false
+      }
+    }
+    for c in nodeChildren(x) { stack.push(c) }
+  }
+  return true
+}
+
 // Whether type `t` is a value of set `s`, or for `s` -1 a closure.
 function tyHolds(t0: i32, s: i32): boolean {
   if t0 < 0 { return false }
@@ -5406,6 +5469,77 @@ function containerPlaces(
     }
   }
   return out
+}
+
+// The parameter and result places of the containers holding the slot places of `ps` (`outQ`),
+// each with its slot path (`outNm`), as `containerNodes` walks them; false where it fails.
+function containerSigPlaces(
+  ps: i32[],
+  home: {[i32]: i32},
+  names: {[i32]: string},
+  allOf: {[i32]: i32[]},
+  outQ: i32[],
+  outNm: string[],
+): boolean {
+  const crs: i32[] = []
+  const paths: string[] = []
+  for q in ps {
+    if !slotStep(q, "", home, names, crs, paths) { return false }
+  }
+  const seen: {[string]: boolean} = Map()
+  let k = 0
+  while k < crs.length {
+    const cr = crs[k]
+    const path = paths[k]
+    k = k + 1
+    const key = i32ToStr(cr) + ":" + path
+    if seen[key] ?? false { continue }
+    seen[key] = true
+    for q3 in allOf[cr] ?? [] {
+      if placeKind[q3] == "p" || placeKind[q3] == "r" {
+        outQ.push(q3)
+        outNm.push(path)
+      }
+    }
+    for q2 in allOf[cr] ?? [] {
+      if !slotStep(q2, path, home, names, crs, paths) { return false }
+    }
+  }
+  return true
+}
+
+// Whether each place of `qs` is a result of a unit, or a parameter the builder reads from the
+// decided table (a keyed unit's, or one its frame leaves untyped), and has a type.
+function sigTabled(qs: i32[]): boolean {
+  for q in qs {
+    const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
+    if u < 0 || u >= fnStmts.length || q >= placeTy.length || placeTy[q] < 0 {
+      return false
+    }
+    if placeKind[q] == "p" && !(elabKeyAtPos(u) >= 0 || paramUntyped(u, q)) {
+      return false
+    }
+    // A result its declaration writes, or a lambda's its function type gives, is built there.
+    const fd = nodeAt(fnStmts[u])
+    if placeKind[q] == "r"
+      && (!(fd is FuncDecl) || fd.fnRet >= 0 || fnNameIsLambda(fd.fnName)) {
+      return false
+    }
+    // A returned literal is built at its row before this decision, and a returned value whose type
+    // holds a hole at its bindings' storage (`retRefusedWhy`): the result takes neither.
+    if placeKind[q] == "r" && !returnsClosedNames(u) { return false }
+  }
+  return true
+}
+
+// Whether each parameter and result place of `qs` is one of `sig`.
+function sigCovered(qs: i32[], sig: i32[]): boolean {
+  for q in qs {
+    if (placeKind[q] == "p" || placeKind[q] == "r") && !i32ListHas(sig, q) {
+      return false
+    }
+  }
+  return true
 }
 
 // Whether a place of `qs` is a parameter or a result, whose type its signature fixes.
