@@ -6078,6 +6078,45 @@ export function fnTagSharedJoinSet(f: FuncDecl, i: i32, args: i32[]): i32 {
 // other parameters (`elabListJoinSource`, slot writes) and `args` (each closed at the call's
 // instance) hands them different sets: the union every call of `fd` hands them, joined with each
 // function the body writes to the parameter (`fnTagParamWritesJoin`); -1 for any other (D15577).
+// Mints, before the decision, the join each written slot holds at each call of a declared
+// function: a list its un-annotated parameters fill, and a parameter its own body writes with
+// declared functions (`fnTagListJoinSet`), so the rule decides them with the rest. A parameter a
+// nested function or a lambda writes is a cell or a bundle the decision leaves.
+export function fnTagWriteJoinsMint() {
+  let x = 0
+  while x < P.nodes.length {
+    const c = nodeAt(x)
+    const cf = if c is Call && c.callFn >= 0 && nodeAt(parenPeelIx(c.callFn)) is Ident { identFnDeclOf(parenPeelIx(c.callFn)) } else { -1 }
+    const f = if cf >= 0 { nodeAt(cf) } else { null }
+    if c is Call && f is FuncDecl {
+      const ats: i32[] = []
+      for a in c.callArgs { ats.push(nodeTyIxOf(parenPeelIx(a))) }
+      let i = 0
+      while i < ats.length && i < f.fnParams.length {
+        if fnTagWritesDeclared(f.fnParams[i], cf) { fnTagListJoinSet(cf, f, i, ats) }
+        i = i + 1
+      }
+    }
+    x = x + 1
+  }
+  return 0
+}
+
+// Whether un-annotated parameter `p` of `fd` is written only by `fd`'s own body, with declared
+// functions.
+function fnTagWritesDeclared(p: i32, fd: i32): boolean {
+  const pn = nodeAt(p)
+  if !(pn is Param) || pn.parType >= 0 { return false }
+  for w in cwDeclFnWrites(p) {
+    const wn = if w >= 0 { nodeAt(w) } else { null }
+    if !(wn is FuncDecl) || wn.fnName == "" || fnNameIsLambda(wn.fnName) { return false }
+  }
+  for v in cwDeclWriteValues(p) {
+    if cwEnclosingFnOf(v) != fd { return false }
+  }
+  return true
+}
+
 export function fnTagListJoinSet(
   fd: i32,
   f: FuncDecl,
