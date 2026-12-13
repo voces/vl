@@ -439,6 +439,10 @@ import {
   tyHoldsUnwrittenRow,
 } from "./check_leaf_steps"
 import {
+  HD_DISC,
+  HD_GALT,
+  HD_GIS,
+  HD_GNOT,
   HD_RET,
   dstArgTyOf,
   forInPinTy,
@@ -5544,8 +5548,33 @@ export function elabCallFacts(): i32 {
     }
     k = k + 1
   }
+  elabRootConvReach()
   elabBundleForwardsJoin()
   return n
+}
+
+// The conversion reach (`elabArgConvReach`) of each call outside every instance: at the top level
+// or in a declaration with no instance, read at its checked types.
+function elabRootConvReach() {
+  let x = 0
+  while x < P.nodes.length {
+    const c = nodeAt(x)
+    if c is Call && elabCallHandsSet(c) {
+      const d = elabEnclosingFn(x)
+      if d == -1 || d >= 0 && (ekByDecl[d] ?? []).length == 0 { elabArgConvReach(x, c, -1) }
+    }
+    x = x + 1
+  }
+  return 0
+}
+
+// Whether an argument of call `c` is checked at a function set's type.
+function elabCallHandsSet(c: Call): boolean {
+  for a in c.callArgs {
+    const t = nodeTyIxOf(parenPeelIx(a))
+    if t >= 0 && fnTagSetOfTy(nonNullTy(t)) >= 0 { return true }
+  }
+  return false
 }
 
 // Each declared function → the parameter it hands back (`handBackIx`), else -1; a property of
@@ -16946,6 +16975,8 @@ function elabFieldReadAt(ix: i32, k: i32): i32 {
     const w = if st >= 0 && elabTyClosed(st) && !tyHasHole(st) { writeMemberTy(st, vt) } else { -1 }
     return if w >= 0 && w != st && elabTyClosed(w) { w } else { -1 }
   }
+  // So does a read its template types at a test's fact over the place: the fact is its term.
+  if elabTplIsFact(elabTplTyOf(x)) { return -1 }
   const lv = if n is Ident { identDeclOf(x) } else { -1 }
   const lp = loopVarLoop(lv)
   const l = if lp >= 0 { nodeAt(lp) } else { null }
@@ -16956,6 +16987,14 @@ function elabFieldReadAt(ix: i32, k: i32): i32 {
   const v = if lv >= 0 { nodeAt(lv) } else { null }
   const f = if n is Member { if tyAt(rt) is TyObj { tyFieldTyOf(rt, n.memProp) } else { -1 } } else if v is LoopVar { forInPinTy(rt, v.lvSlot == 1) } else { -1 }
   return if f >= 0 && elabTyClosed(f) && !tyHasHole(f) { f } else { -1 }
+}
+
+// Whether template type `t` is a test's fact over a place (an `is`, `!is` or discriminant arm).
+function elabTplIsFact(t: i32): boolean {
+  const r = hdRowOf(t)
+  if r < 0 { return false }
+  const k = hdKind[r]
+  return k == HD_GNOT || k == HD_GIS || k == HD_GALT || k == HD_DISC
 }
 
 // Node `ix`, whose type `t` the frame leaves open, read at what seeded its variables there: an
@@ -23556,6 +23595,7 @@ function elabWalkFacts(body: i32, k: i32, sc: i32): i32 {
       && !fnNameIsLambda(xn.fnName) {
       continue
     }
+    if xn is Call { elabArgConvReach(x, xn, k) }
     if xn is Call && xn.callFn >= 0 {
       const set = elabWalkCallSet(parenPeelIx(xn.callFn), k)
       const args = if set >= 0 { elabMintArgTys(xn, k) } else { { ok: false, tys: [], split: false } }
@@ -23589,6 +23629,66 @@ function elabWalkFacts(body: i32, k: i32, sc: i32): i32 {
     for c in nodeChildren(x) { todo.push(c) }
   }
   return n
+}
+
+// Each argument of call `x` in instance `k` holding a function set and delivered at a closed
+// function type converts to a closure there, which reaches each member at that type's parameters
+// as a call through it does: the member is instanced there, and the site reaches that instance.
+function elabArgConvReach(x: i32, c: Call, k: i32) {
+  let i = 0
+  while i < c.callArgs.length {
+    const a = parenPeelIx(c.callArgs[i])
+    const s = if a >= 0 { elabArgSetIn(a, k) } else { -1 }
+    const kt = if s >= 0 { elabCallParamTyFrom(x, i, k) } else { -1 }
+    // A callee with no instance takes the argument at its declared parameter type.
+    const cf = if c.callFn >= 0 { parenPeelIx(c.callFn) } else { -1 }
+    const cd = if cf >= 0 && nodeAt(cf) is Ident { identDeclOf(cf) } else { -1 }
+    const pt = if kt >= 0 || s < 0 { kt } else { elabDeclParamTy(cd, i) }
+    if pt >= 0 { elabConvReach(a, s, pt, k) }
+    i = i + 1
+  }
+  return 0
+}
+
+// The type parameter `i` of declaration `d` is written at, where it is closed; -1 otherwise.
+function elabDeclParamTy(d: i32, i: i32): i32 {
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  const pn = if f is FuncDecl && i >= 0 && i < f.fnParams.length { nodeAt(f.fnParams[i]) } else { null }
+  if !(pn is Param) || pn.parType < 0 { return -1 }
+  const t = nodeTyIxOf(pn.parType)
+  return if t >= 0 && elabTyClosed(t) { t } else { -1 }
+}
+
+// Set `s`'s value at site `a` in instance `k`, converted to a closure at function type `pt`: each
+// member is instanced at `pt`'s parameters (`elabMintRetsAt`) and the site reaches that instance
+// (`elabKeyCalls`), as a call through the value does.
+function elabConvReach(a: i32, s: i32, pt: i32, k: i32) {
+  const pf = if pt >= 0 && pt < T.tys.length { tyAt(nonNullTy(pt)) } else { null }
+  if !(pf is TyFunc) || !elabTyClosed(pt) { return 0 }
+  const ps = pf.fnParamTypes.map(widenLitTy)
+  elabMintRetsAt(fnTagMembers(s), ps, MINT_INST_ANY)
+  for d in fnTagMembers(s) {
+    const mk = elabMemberKeyAt(d, ps)
+    if mk >= 0 {
+      const cs = elabKeyCalls[mk] ?? []
+      if !i32ListHas(cs, a) { cs.push(a) }
+      elabKeyCalls[mk] = cs
+      if k >= 0 && k < ekReach.length && !i32ListHas(ekReach[k], mk) { ekReach[k].push(mk) }
+    }
+  }
+  return 0
+}
+
+// The function set value `a` holds in instance `k` (`elabWalkCallSet`), else, for a read of one of
+// the instance's parameters, the set its bound type names; -1 for none.
+function elabArgSetIn(a: i32, k: i32): i32 {
+  if k < 0 { return fnTagSetOfTy(nonNullTy(nodeTyIxOf(a))) }
+  const s = elabWalkCallSet(a, k)
+  if s >= 0 || !(nodeAt(a) is Ident) || k < 0 || k >= ekDecl.length { return s }
+  const dn = nodeAt(ekDecl[k])
+  const pi = if dn is FuncDecl { i32ListIndexOf(dn.fnParams, identDeclOf(a)) } else { -1 }
+  const pt = if pi >= 0 { elabParamTyOf(k, pi, false) } else { -1 }
+  return if pt >= 0 { fnTagSetOfTy(nonNullTy(pt)) } else { -1 }
 }
 
 // Notes the signature call `c` in instance `k` makes through `pd`, a parameter of a function

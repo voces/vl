@@ -41,6 +41,8 @@ import {
   fnrepLocalAny,
   fnrepLocalTyOf,
   fnrepResultTyOf,
+  unitParamTysReset,
+  unitParamTysSet,
 } from "./fnrep_state"
 import {
   fnrepDecidedTyAt,
@@ -1415,6 +1417,7 @@ export function irPrebuildReset() {
   ibRc = Map()
   ibRcN = 0
   preKept = Map()
+  unitParamTysReset()
   startKept = Map()
   startPos = 0
   preDecl = Map()
@@ -1557,6 +1560,16 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
 
 // Keeps the unit just built and verified as slot `fnPos`'s IR, which its claim lowers.
 function keepBuilt(fnPos: i32) {
+  // The unit's parameter types are its vars' (`buildParams`), which its header and callers read.
+  const kfn = if fnPos >= 0 && fnPos < fnStmts.length { nodeAt(fnStmts[fnPos]) } else { null }
+  if kfn is FuncDecl {
+    const pts: i32[] = []
+    for kp in kfn.fnParams {
+      const kv = ibDeclVar.get(kp) ?? -1
+      pts.push(if kv >= 0 && kv < ib.irVars.length { ib.irVars[kv].vTy } else { -1 })
+    }
+    unitParamTysSet(fnPos, pts)
+  }
   // The shadow reads the unit's node reps, which compaction drops on a non-leaf.
   if fnrepWalkOn() { irFnrepUnit(fnPos, ib, ibDeclVar) }
   irLeafNote(fnPos, ib)
@@ -8176,6 +8189,9 @@ function narrowedLocalRead(
   cell: boolean,
 ): Opnd {
   const o: Opnd = { ov: v }
+  // A set's id read where its narrowing types it a closure crosses into one first, as `irConvert`
+  // takes a crossing before any other case (`convertKindOf`).
+  if tagCrossTakes(o, rep, ix) { return tagCrossInto(b, o, rep, -1, ix) }
   // A list nothing ever writes is empty forever: read at another list rep, it is a fresh empty
   // list of that rep (D17972).
   if repNodeAt(ib.irVars[v].vRep) is RList && rep != ib.irVars[v].vRep {
@@ -8340,8 +8356,6 @@ function narrowedLocalRead(
   ) {
     return repTemp(b, { rgV: o }, ix, rep)
   }
-  // A set's id read where its narrowing types it a closure crosses into one (`tagCrossInto`).
-  if tagCrossTakes(o, rep, ix) { return tagCrossInto(b, o, rep, -1, ix) }
   return irBMiss("narrowed read")
 }
 
