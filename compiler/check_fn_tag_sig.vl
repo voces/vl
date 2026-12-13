@@ -1,13 +1,14 @@
-// Whether a function set's member has one signature a closure could take: the tag rule's read of
-// a member's own type (`check_fn_tag`'s rep rule asks it).
+// Whether a function set's members have one signature a closure could take: the tag rule's reads
+// of a member's own type (`check_fn_tag`'s rep rule asks them).
 
 import { Call, FuncDecl, fnNameIsLambda, nodeAt } from "./ast"
+import { fnTagMembers } from "./check_elab_cap"
 import { nodeTyOf } from "./check_node_tys"
 import { parenPeelIx } from "./check_places"
 import { identFnDeclOf } from "./check_scopes"
-import { tyHasHole } from "./check_types"
+import { TyFunc, tyAt, tyHasHole } from "./check_types"
 import { cwIxCovers, cwIxUp, cwIxUpAux, cwParamInLit } from "./check_write_scan"
-import { tyHasTyVar } from "./tyquery"
+import { nonNullTy, tyHasTyVar } from "./tyquery"
 
 // Whether function `d` has no one signature a closure could take: its own type is open, at a type
 // parameter, an un-annotated parameter or the result. A lambda is a bundle of its instances unless
@@ -21,4 +22,35 @@ export function ftNoOneSig(d: i32): boolean {
   const held = cd >= 0 && cwParamInLit(cd, cwIxUpAux[d])
   const t = if named || held { nodeTyOf(d) } else { -1 }
   return t >= 0 && (tyHasHole(t) || tyHasTyVar(t))
+}
+
+// Whether no one closure covers set `e`'s members where it is delivered at type `t`: a member has no
+// one signature and the delivery is a function or a record, which converts field by field, so the
+// set stays tagged and the destination takes each member at its own signature (D15642, D17786);
+// not a join holding a declared generic, which no arm instances (D4892).
+export function ftNoOneClo(e: i32, t: i32): boolean {
+  let no = false
+  for m in fnTagMembers(e) {
+    const mn = nodeAt(m)
+    if ftNoOneSig(m) { no = true }
+    // A declared generic is instanced at its calls' type arguments, never by an arm: it closes.
+    if mn is FuncDecl
+      && mn.fnTyParams.length > 0
+      && fnTagMembers(e).length >= 2 {
+      return false
+    }
+  }
+  const o = if t >= 0 { tyAt(nonNullTy(t)) } else { null }
+  return no && o is TyFunc && fnTagMembers(e).length >= 2
+}
+
+// Whether delivery at type `t` makes set `e` a new extern: not one already, not armed (D17104), and
+// covered by one closure there (`ftNoOneClo`).
+export function ftExtOk(
+  ext: {[i32]: boolean},
+  armed: {[i32]: boolean},
+  e: i32,
+  t: i32,
+): boolean {
+  return !(ext[e] ?? false) && !(armed[e] ?? false) && !ftNoOneClo(e, t)
 }
