@@ -1,4 +1,4 @@
-import { ftNoOneSig } from "./check_fn_tag_sig"
+import { ftExtOk, ftNoOneSig } from "./check_fn_tag_sig"
 import { holeArgOwnTy } from "./check_hole_pins"
 import { memberArmRowNote } from "./check_member_binding"
 import { nodePos } from "./fmt_util"
@@ -277,16 +277,14 @@ function ftIdOk(d: i32): boolean {
 }
 
 // Pushes onto `out` each function set a value of type `t` holds, through lists, maps and records.
-function ftHeldSets(t: i32, out: i32[], depth: i32) {
+function ftHeldSets(t: i32, out: i32[], seen: i32[]) {
   const u = nonNullTy(t)
-  const n = if u >= 0 && depth < 4 { tyAt(u) } else { null }
+  const n = if u >= 0 && !i32ListHas(seen, u) { tyAt(u) } else { null }
   const own = if n is TyFunc { fnTagSetOfTy(u) } else { -1 }
   if own >= 0 && !i32ListHas(out, own) { out.push(own) }
-  if n is TyArray { ftHeldSets(tyElemOf(n), out, depth + 1) }
-  if n is TyMap { ftHeldSets(tyValOf(n), out, depth + 1) }
-  if n is TyObj {
-    for ft in n.objFieldTypes { ftHeldSets(ft, out, depth + 1) }
-  }
+  if n != null { seen.push(u) }
+  const kids = if n is TyArray { [tyElemOf(n)] } else if n is TyMap { [tyValOf(n)] } else if n is TyObj { n.objFieldTypes } else { [] }
+  for k in kids { ftHeldSets(k, out, seen) }
   return 0
 }
 
@@ -380,8 +378,9 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       es.push(
         fnTagSetOfTy(nodeTyIxOf(fnTagEtaValue(parenPeelIx(ftEscapes[ei])))),
       )
+      const dt = if ei < escDsts.length { escDsts[ei] } else { -1 }
       for e in es {
-        if e >= 0 && !(ext[e] ?? false) && !(armed[e] ?? false) {
+        if e >= 0 && ftExtOk(ext, armed, e, dt) {
           ext[e] = true
           work.push(e)
         }
@@ -402,7 +401,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     const rd = if r >= 0 && nodeAt(r) is Ident { identDeclOf(r) } else { -1 }
     for v in if rd >= 0 { w.slice(0, w.length - 1) } else { [] } {
       const l: i32[] = (storedIn[rd] ?? []).slice(0)
-      ftHeldSets(nodeTyIxOf(parenPeelIx(v)), l, 0)
+      ftHeldSets(nodeTyIxOf(parenPeelIx(v)), l, [])
       storedIn[rd] = l
     }
     qx = qx + 1
@@ -414,7 +413,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   while lx < P.nodes.length {
     const ln = nodeAt(lx)
     const vs: i32[] = []
-    // Each value's written type where it is a union of function types, else -1.
+    // Each value's written type, else -1.
     const us: i32[] = []
     // A value bound or stored under a written type, which a type parameter is not: each instance
     // stores that as its own.
@@ -425,7 +424,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     const st = if sn is LetDecl && sn.letType >= 0 && sv >= 0 { nodeTyIxOf(sx) } else { -1 }
     if st >= 0 && !(tyAt(st) is TyVar) {
       vs.push(sv)
-      us.push(ftFnUnion(st))
+      us.push(st)
     }
     // A value returned at a written result type, or an arrow's body value, is held as it stores it.
     const rv = if ln is RetStmt { ln.retArg } else { exprBodyOf(lx) }
@@ -433,7 +432,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     const rfn = if rf >= 0 { nodeAt(rf) } else if rv >= 0 { ln } else { null }
     if rfn is FuncDecl && rfn.fnRet >= 0 {
       vs.push(rv)
-      us.push(-1)
+      us.push(nodeTyIxOf(rfn.fnRet))
     }
     const lm = if ln is Call && ln.callFn >= 0 { nodeAt(parenPeelIx(ln.callFn)) } else { null }
     const lf = if ln is Call && lm is Ident { identFnDeclOf(parenPeelIx(ln.callFn)) } else { -1 }
@@ -447,7 +446,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
           && pn.parType >= 0
           && (ftSetlessIn(pt, 0) || ftFnUnion(pt) >= 0 || fnTagUnionHoldsFn(pt)) {
           vs.push(ln.callArgs[i])
-          us.push(ftFnUnion(pt))
+          us.push(pt)
         }
         i = i + 1
       }
@@ -500,14 +499,14 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       // A set the value carries into a union of function types each member fits is boxed per member
       // by its id (D17864); a join typed at the union holds its arms' sets as each arm stores them.
       const own: i32[] = []
-      ftHeldSets(nodeTyIxOf(parenPeelIx(v)), own, 0)
+      ftHeldSets(nodeTyIxOf(parenPeelIx(v)), own, [])
       for e in own {
-        if us[vi] < 0 || !ftUnionSiteTakes(e, us[vi]) { held.push(e) }
+        if !ftUnionSiteTakes(e, ftFnUnion(us[vi])) { held.push(e) }
       }
       const tails: i32[] = []
       tailValueLeaves(parenPeelIx(v), tails)
       for t in tails {
-        if t != parenPeelIx(v) { ftHeldSets(nodeTyIxOf(t), held, 0) }
+        if t != parenPeelIx(v) { ftHeldSets(nodeTyIxOf(t), held, []) }
       }
       const vn = nodeAt(parenPeelIx(v))
       for r in if vn is ArrayLit { vn.arrElems } else { [parenPeelIx(v)] } {
@@ -515,7 +514,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
         for e in storedIn[rd] ?? [] { held.push(e) }
       }
       for e in held {
-        if !(ext[e] ?? false) && !(armed[e] ?? false) {
+        if ftExtOk(ext, armed, e, us[vi]) {
           ext[e] = true
           work.push(e)
         }
@@ -523,13 +522,17 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     }
     lx = lx + 1
   }
+  // A join holding an extern is one, unless that set is an extern only as another holds it.
+  const heldOnly: {[i32]: boolean} = Map()
   while work.length > 0 {
     const e = work.pop() ?? -1
     for m in fnTagMembers(e) {
       for t in setsOf[m] ?? [] {
+        const inE = fnTagMembersWithin(t, e)
         if !(ext[t] ?? false)
-          && (fnTagMembersWithin(t, e) || fnTagMembersWithin(e, t)) {
+          && (inE || !(heldOnly[e] ?? false) && fnTagMembersWithin(e, t)) {
           ext[t] = true
+          heldOnly[t] = inE
           work.push(t)
         }
       }
@@ -581,7 +584,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     }
     for v in hv {
       const held: i32[] = []
-      ftHeldSets(nodeTyIxOf(parenPeelIx(v)), held, 0)
+      ftHeldSets(nodeTyIxOf(parenPeelIx(v)), held, [])
       for e in held { stored[e] = true }
     }
     sx = sx + 1
@@ -806,19 +809,12 @@ export function fnTagValueArms(c: i32): i32[] {
   return out
 }
 
-// Whether call `c`'s fresh record result is delivered where a record type closes a set's field,
-// so the destination converts it field by field.
-export function ftValueConvertAt(c: i32): boolean {
-  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
-  return cn is Call && fnTagValueDstOf(c) >= 0 && ftCallFreshLits(cn)
-}
-
-// How call `c`'s fresh record result converts at a closing destination: 1 where the checker noted
-// the delivery (`ftValueConvertAt`), 2 where it is fresh at every depth (`ftCallFreshDeep`) and is
-// noted nowhere, 0 for neither.
+// How call `c`'s fresh record result converts at a closing destination: 1 where a record type closes
+// a set's field there, so the destination converts it field by field; 2 where it is fresh at every
+// depth (`ftCallFreshDeep`) and is noted nowhere; 0 for neither.
 export function ftValueConvertKind(c: i32): i32 {
-  if ftValueConvertAt(c) { return 1 }
   const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+  if cn is Call && fnTagValueDstOf(c) >= 0 && ftCallFreshLits(cn) { return 1 }
   return if cn is Call && ftCallFreshDeep(cn) { 2 } else { 0 }
 }
 
