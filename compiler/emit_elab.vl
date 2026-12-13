@@ -11292,7 +11292,7 @@ export function elabArgRepProbe(): i32 {
 // type, -1 where it is, and `ELAB_REP_NO_ROW` where the run recorded neither reach.
 export function elabCallArgRep(ix: i32, k: i32, from: i32, i: i32): i32 {
   const r0 = erRowAt[ix] ?? -1
-  if r0 < 0 { return ELAB_REP_NO_ROW }
+  if r0 < 0 { return elabCallArgRepLate(ix, k, from, i) }
   let r = r0
   let hit = -1
   while r < erCall.length && erCall[r] == ix {
@@ -11304,10 +11304,26 @@ export function elabCallArgRep(ix: i32, k: i32, from: i32, i: i32): i32 {
     if erFrom[r] == from { hit = r }
     r = r + 1
   }
-  if hit < 0 { return ELAB_REP_NO_ROW }
+  if hit < 0 { return elabCallArgRepLate(ix, k, from, i) }
   const at = erArgAt[hit] + i
   const end = if hit + 1 < erArgAt.length { erArgAt[hit + 1] } else { erArgRep.length }
   return if i >= 0 && at < end { erArgRep[at] } else { ELAB_REP_NO_ROW }
+}
+
+// `elabCallArgRep` for a reach noted after the rows were built (a demand's late key): the rep the
+// row would hold (`elabArgRepFrom`), where call `ix` reaches `k`, or is reached from `from`.
+function elabCallArgRepLate(ix: i32, k: i32, from: i32, i: i32): i32 {
+  const ks = elabCallKeys[ix] ?? []
+  let j = 0
+  while j + 1 < ks.length {
+    if ks[j + 1] == k || ks[j] == from {
+      const dn = nodeAt(ekDecl[ks[j + 1]])
+      if i < 0 || !(dn is FuncDecl) || i >= dn.fnParams.length { return ELAB_REP_NO_ROW }
+      return elabArgRepFrom(ix, i, ks[j])
+    }
+    j = j + 2
+  }
+  return ELAB_REP_NO_ROW
 }
 
 // The parameter of function `decl` every value its body returns reads whole, directly or through
@@ -23809,6 +23825,12 @@ function elabWalkFacts(body: i32, k: i32, sc: i32): i32 {
       if rets.ok && set >= 0 {
         elabFactNote(sc, x, set, rets.tys)
         elabCallInstSets[i32ToStr(k) + "|" + i32ToStr(x)] = set
+        // Each dispatch arm is reached at the call's arguments, as the direct call it spells is.
+        for a in fnTagCallArms(x) {
+          const an = nodeAt(a)
+          const ad = if an is Call && an.callFn >= 0 { identDeclOf(parenPeelIx(an.callFn)) } else { -1 }
+          if ad >= 0 && i32ListHas(fnTagMembers(set), ad) { elabDeclReachAt(ad, args.tys, a, k) }
+        }
         if rets.split { elabMultiSigNote(set) }
         n = n + 1
         const cf = parenPeelIx(xn.callFn)
@@ -23913,6 +23935,12 @@ function elabDeclReachAt(d: i32, ps: i32[], site: i32, from: i32): i32 {
   elabMintRetsAt([d], ps, MINT_INST_ANY)
   const mk = elabMemberKeyAt(d, ps)
   if mk < 0 { return -1 }
+  // A call naming `d` reaches it as any call does, its reach row included (`elabReachNote`).
+  const sn = if site >= 0 && site < P.nodes.length { nodeAt(site) } else { null }
+  if sn is Call && sn.callFn >= 0 && identDeclOf(parenPeelIx(sn.callFn)) == d {
+    elabReachNote(from, mk, site)
+    return mk
+  }
   const cs = elabKeyCalls[mk] ?? []
   if !i32ListHas(cs, site) { cs.push(site) }
   elabKeyCalls[mk] = cs

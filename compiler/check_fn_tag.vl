@@ -233,7 +233,7 @@ export function fnTagDecide(rootIx: i32) {
   ftEscapes = fnTagEscapesTake()
   const escTys = fnTagEscapeTysTake()
   const escDsts = fnTagEscapeDstsTake()
-  ftDecideByRule(calls, escTys)
+  ftDecideByRule(calls, escTys, escDsts)
   let ei = 0
   while ei < ftEscapes.length && ei < escTys.length {
     const et = escTys[ei]
@@ -345,7 +345,7 @@ function ftSetlessIn(t: i32, depth: i32): boolean {
 // type and nested with no set that is (FNREP's rep rule, such a delivery an extern), and each
 // one-member set a tagged set holds; its leaves are the member reads typed at it, and its calls'
 // arms, value arms and holders are built.
-function ftDecideByRule(calls: i32[], escTys: i32[]) {
+function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   const all = fnTagSetIds()
   const setsOf: {[i32]: i32[]} = Map()
   for s in all {
@@ -359,6 +359,13 @@ function ftDecideByRule(calls: i32[], escTys: i32[]) {
   // parameter is coerced at each instance (`fnTagEtaWant`); a set nested with an extern is one.
   const ext: {[i32]: boolean} = Map()
   const work: i32[] = []
+  // A set whose members return differently at a closed type taking each is no one closure: it is
+  // delivered there by value arms over its id (D17104).
+  const armed: {[i32]: boolean} = Map()
+  for site, ai in ftEscapes {
+    const e = if ai < escTys.length { fnTagSetOfTy(escTys[ai]) } else { -1 }
+    if ai < escDsts.length && ftValueSiteRets(site, escDsts[ai], e).length >= 2 { armed[e] = true }
+  }
   let ei = 0
   while ei < escTys.length && ei < ftEscapes.length {
     if !ftGenFnParamHand(ftEscapes[ei]) {
@@ -367,7 +374,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[]) {
         fnTagSetOfTy(nodeTyIxOf(fnTagEtaValue(parenPeelIx(ftEscapes[ei])))),
       )
       for e in es {
-        if e >= 0 && !(ext[e] ?? false) {
+        if e >= 0 && !(ext[e] ?? false) && !(armed[e] ?? false) {
           ext[e] = true
           work.push(e)
         }
@@ -497,7 +504,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[]) {
         for e in storedIn[rd] ?? [] { held.push(e) }
       }
       for e in held {
-        if !(ext[e] ?? false) {
+        if !(ext[e] ?? false) && !(armed[e] ?? false) {
           ext[e] = true
           work.push(e)
         }
@@ -875,7 +882,7 @@ function ftBuildValueArms(c: i32, dt: i32, s: i32, ds: i32[], leafTy: i32[]) {
   const so = tyAt(ct)
   const dob = tyAt(dn)
   if dob is TyFunc {
-    if !ftValueSiteTakes(c, dt, s) { return 0 }
+    if ftValueSiteRets(c, dt, s).length == 0 { return 0 }
     return ftValueArmsAtSig(c, s, dn, ds, leafTy)
   }
   // Into a union of function types each member is called at the arm it fits (D17864).
@@ -923,13 +930,6 @@ function ftBuildValueArms(c: i32, dt: i32, s: i32, ds: i32[], leafTy: i32[]) {
   return 0
 }
 
-// Whether site `c`, a value carrying set `s` (or one its holes leave open, typed at the set in the
-// instance that reads it), delivered at closed function type `dt`, is built there by a value arm
-// per member: each member's result at `dt`'s parameters fits `dt`'s result.
-function ftValueSiteTakes(c: i32, dt: i32, s: i32): boolean {
-  return ftValueSiteMisfit(c, dt, s) == -1
-}
-
 // Whether a value carrying set `s`, delivered into union `dt` of function types, is boxed per member:
 // each member fits one arm by the check's own fit (`fnMemberArmOf`), so the set is tagged and its
 // id switches to each arm's box (D17864).
@@ -957,18 +957,18 @@ function ftValueSiteCarries(site: i32, dt: i32, s: i32): boolean {
   return fnTagSetOfTy(ct) < 0 && tyHasHole(ct) && ftMembersTakeArity(s, dob)
 }
 
-// `ftValueSiteTakes`'s reason: -1 where the site takes the set, the member whose result at `dt`'s
-// parameters `dt`'s result does not take, or -2 where the site is no such delivery.
-function ftValueSiteMisfit(site: i32, dt: i32, s: i32): i32 {
-  if !ftValueSiteCarries(site, dt, s) { return -2 }
-  const dob = tyAt(nonNullTy(dt))
-  if !(dob is TyFunc) { return -2 }
-  for d in fnTagMembers(s) {
-    const r = ftMemberRetAt(d, dob.fnParamTypes)
-    if r < 0 { return -2 }
-    if !assignable(r, dob.fnRet) { return d }
+// The distinct results of `s`'s members at closed function type `dt`'s parameters where site `site`
+// carries `s` there and `dt`'s result takes each, which a value arm per member builds; [] else.
+function ftValueSiteRets(site: i32, dt: i32, s: i32): i32[] {
+  const dob = if ftValueSiteCarries(site, dt, s) { tyAt(nonNullTy(dt)) } else { null }
+  const pt = if dob is TyFunc { dob.fnParamTypes } else { null }
+  const rs: i32[] = []
+  for d in if dob is TyFunc { fnTagMembers(s) } else { [] } {
+    const r = ftMemberRetAt(d, pt ?? [])
+    if r < 0 || !(dob is TyFunc) || !assignable(r, dob.fnRet) { return [] }
+    if rs.length == 0 || !tySame(rs[0], r) { rs.push(r) }
   }
-  return -1
+  return rs
 }
 
 // The value arms of set `s` at site `c` at closed function type `sig`.
