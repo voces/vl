@@ -1,6 +1,7 @@
 import {
   fnTagTyIsTagged,
   fnTagWrittenHoldsFn,
+  fnTagWrittenHoldsFnIn,
   fvaListDecidedAt,
 } from "./check_fn_tag_facts"
 import { fnrepAssignTargetOf } from "./fnrep_decided"
@@ -569,6 +570,7 @@ let alWritten: {[i32]: boolean} = Map()
 
 export function irFnrepReset() {
   boxesMemo = Map()
+  boxedLists = []
   origIdx = Map()
   origIdxLen = -1
   setKids = []
@@ -1282,6 +1284,18 @@ function kidJoin(ka: i64, kb: i64, ra: i32, rb: i32) {
 
 // A move of a value at rep `sRep` (place `sP`, -1 for none) to one at `dRep` (place `dP`): into a
 // box joins the arm's place, out of one reads it, between containers joins their reps' places.
+// The places of the non-record containers held in a box's arm, which no place joins (`flow`).
+let boxedLists: i32[] = []
+
+// Notes container place `p` at rep `r` as held in a box's arm where it is no record: a union's
+// slot moves only through a record member, the one twinned under its origin's tag (D19380).
+function boxedNote(r: i32, p: i32) {
+  if p >= 0 && isCtr(r) && !(repNodeAt(strip(r)) is RRecord) {
+    boxedLists.push(p)
+  }
+  return 0
+}
+
 function flow(dRep: i32, dP: i32, sRep: i32, sP: i32) {
   // Containers, and boxes holding one, move as places: their classes, so their slots, meet.
   const ctrs = isCtr(dRep) && isCtr(sRep) && dP >= 0 && sP >= 0
@@ -1292,8 +1306,10 @@ function flow(dRep: i32, dP: i32, sRep: i32, sP: i32) {
     joinReps(dRep, sRep)
   } else if dBox {
     if sP >= 0 && !isHeap(sRep) { move(sP, armPlace(dRep, strip(sRep))) }
+    boxedNote(sRep, sP)
   } else if sBox {
     if dP >= 0 && !isHeap(dRep) { move(armPlace(sRep, strip(dRep)), dP) }
+    boxedNote(dRep, dP)
   } else if isContainer(dRep) || isContainer(sRep) {
     if !ctrs { joinReps(dRep, sRep) }
   } else if dP >= 0 && sP >= 0 {
@@ -3381,9 +3397,16 @@ export function closeOverMembers(): i32[] {
             if vcArgsKnown[v] && want >= 0 && want != as.length {
               arityOff = arityOff + 1
             }
+            // A call through a closure reaches its member at the closure's signature: a parameter
+            // that signature holds functions at is a boundary, as a direct call's written one is.
+            const cft = if vcToday[v] == "value" && vcCalleeTy[v] >= 0 { tyAt(nonNullTy(vcCalleeTy[v])) } else { null }
             let i = 0
             while i < as.length {
-              if as[i] >= 0 { move(as[i], placeOf(keyNN("p", u, i))) }
+              const atSig = cft is TyFunc
+                && i < cft.fnParamTypes.length
+                && fnTagWrittenHoldsFnIn(cft.fnParamTypes[i])
+              if atSig { exPlace.push(placeOf(keyNN("p", u, i))) }
+              else if as[i] >= 0 { move(as[i], placeOf(keyNN("p", u, i))) }
               i = i + 1
             }
             if vcDst[v] >= 0 { move(placeOf(keyN("r", u)), vcDst[v]) }
@@ -4400,6 +4423,12 @@ export function irFnrepRetype(): i32 {
       }
       r1 = r1 + 2
     }
+    // So does a container a box holds as no record (`boxedNote`).
+    for bq in boxedLists {
+      for cq in containerPlaces(ps, kidHome, allOf) {
+        if find(bq) == find(cq) { ok = false }
+      }
+    }
     // A record re-typed in an open frame mints an open record, which every reader takes past to
     // the closure storage it types; such a class keeps today's storage, a counted fallback.
     let openRec = false
@@ -4511,7 +4540,7 @@ export function irFnrepRetype(): i32 {
     while sq < sigQ.length {
       const q = sigQ[sq]
       const u = placeUnit[q]
-      const qt = sigPlaceTy(q)
+      const qt = placeTy[q]
       const ct = containerWithSlot(qt, sigNm[sq], s)
       sq = sq + 1
       if ct == qt { continue }
@@ -5570,10 +5599,12 @@ function containerSigPlaces(
 function sigTabled(qs: i32[]): boolean {
   for q in qs {
     const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
-    if u < 0 || u >= fnStmts.length || sigPlaceTy(q) < 0 { return false }
+    if u < 0 || u >= fnStmts.length || q >= placeTy.length || placeTy[q] < 0 {
+      return false
+    }
     // An annotated parameter is taken at its decided record by its unit and its callers
     // (`calleeParamTy`); any other annotated one keeps its annotation.
-    const rec = tyIsRecord(nonNullTy(sigPlaceTy(q)))
+    const rec = tyIsRecord(nonNullTy(placeTy[q]))
     if placeKind[q] == "p"
       && !(elabKeyAtPos(u) >= 0 || paramUntyped(u, q) || rec) {
       return false
@@ -5589,28 +5620,6 @@ function sigTabled(qs: i32[]): boolean {
     if placeKind[q] == "r" && !returnsMovable(u, []) { return false }
   }
   return true
-}
-
-// Signature place `q`'s type: its place's, else an un-annotated parameter's in its frame where its
-// key closes it; -1 for none.
-function sigPlaceTy(q: i32): i32 {
-  const t = if q < placeTy.length { placeTy[q] } else { -1 }
-  const u = if q < placeUnit.length { placeUnit[q] } else { -2 }
-  const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
-  const fd = if fx >= 0 { nodeAt(fx) } else { null }
-  const i = (placeParSlot[q] ?? -1) - envSlotShift(fx)
-  if t >= 0
-    || placeKind[q] != "p"
-    || !(fd is FuncDecl)
-    || i < 0
-    || i >= fd.fnParams.length {
-    return t
-  }
-  // Annotated in its source, not as an instance's clone spells it.
-  const pn = nodeAt(idCanon(fd.fnParams[i]))
-  const ft = if pn is Param && pn.parType < 0 { nodeTyIn(fd.fnParams[i], fx) } else { -1 }
-  // A frame type its key leaves open names no storage.
-  return if ft >= 0 && !tyHoldsHole(ft) && !tyHasTyVar(ft) { ft } else { t }
 }
 
 // Whether each parameter and result place of `qs` is one of `sig`.
