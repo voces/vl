@@ -45,6 +45,7 @@ import {
   fnrepResultTyOf,
   unitParamTysReset,
   unitParamTysSet,
+  fnrepConvSet,
 } from "./fnrep_state"
 import {
   fnrepDecidedTyAt,
@@ -88,6 +89,7 @@ import {
   listElemDecide,
   memberUnitAtTy,
   startPosOf,
+  slotOwnTy,
 } from "./ir_fnrep"
 import { UNROLL_COPIES, UnrollFact, irLoopShape } from "./ir_unroll"
 import { CopyFact } from "./ir_loop_copy"
@@ -1169,8 +1171,8 @@ import {
   parseI32,
   parseI64Pair,
 } from "./emit_bignum"
-import { isVoidTy, nonNullTy, tyMapValOf } from "./tyquery"
-import { subtractTy } from "./check_relate_core"
+import { isVoidTy, nonNullTy, tyMapValOf, tyPeelNul } from "./tyquery"
+import { assignable, subtractTy } from "./check_relate_core"
 import { forInBindTy } from "./check_leaf_steps"
 import {
   RCF_BUILT,
@@ -26454,6 +26456,22 @@ function tagCrossTakes(v: Opnd, dst: i32, at: i32): boolean {
   return true
 }
 
+// The conversion entry member `d`'s closure calls its own slot through where no unit is at closure
+// rep `dst`'s signature: the slot's closed type fits it, as a wrapper would (T8.3, `fnrepConvSet`);
+// -1 for none.
+function tagCloMemberConv(d: i32, dst: i32, dstTy: i32): i32 {
+  const t = tyPeelNul(if dstTy >= 0 { dstTy } else { repTyOf(dst) })
+  const f = if t >= 0 { tyAt(t) } else { null }
+  const fe = fnStmtsPosOf(d)
+  if !(f is TyFunc) || irTyOpen(t) || fe < 0 || closureValueIsGeneric(fe) { return -1 }
+  const own = slotOwnTy(fe, d)
+  const key = cloNameSigKeyTy(t)
+  if own < 0 || irTyOpen(own) || key == "" || cloSigKeyExt(fe) == "" || !assignable(own, t) {
+    return -1
+  }
+  return fnrepConvSet(fe, key, f.fnParamTypes, f.fnRet)
+}
+
 // The slot member `d`'s closure is taken at where node `at` converts a set's id into closure
 // rep `dst`: the instance the value arm at `at` pins, else its own slot when that is at `dst`'s
 // signature; -1 when neither, which the lowering refuses rather than take another instance.
@@ -26512,8 +26530,14 @@ function tagCrossInto(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
   const o: Opnd = if t >= 0 { { ov: t } } else { v }
   const toClo = k == TAG_CROSS_TO_CLO || k == TAG_CROSS_BOX_TO_CLO
   const fes: i32[] = []
-  for d in ms { fes.push(tagCloMemberFe(d, at, dst, dstTy)) }
-  const r: Rhs = if toClo { { tcV: o, tcFns: ms, tcFes: fes, tcTy: st, tcBox: nul } } else { { ckV: o, ckFns: ms, ckTy: st, ckNul: nul, ckBox: k != TAG_CROSS_TO_ID } }
+  const convs: i32[] = []
+  for d in ms {
+    const fe = tagCloMemberFe(d, at, dst, dstTy)
+    const j = if fe < 0 && toClo { tagCloMemberConv(d, dst, dstTy) } else { -1 }
+    fes.push(if j >= 0 { fnStmtsPosOf(d) } else { fe })
+    convs.push(j)
+  }
+  const r: Rhs = if toClo { { tcV: o, tcFns: ms, tcFes: fes, tcConv: convs, tcTy: st, tcBox: nul } } else { { ckV: o, ckFns: ms, ckTy: st, ckNul: nul, ckBox: k != TAG_CROSS_TO_ID } }
   return irBLetTempTy(
     b,
     r,
