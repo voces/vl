@@ -47,6 +47,7 @@ import {
 import { nodeTyIxOf, nodeTyOf, nodeTySetGrow } from "./check_node_tys"
 
 import {
+  cwEnclosingFnOf,
   cwIxBuild,
   cwIxCovers,
   cwIxUp,
@@ -423,13 +424,16 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     const vs: i32[] = []
     // Each value's written type where it is a union of function types, else -1.
     const us: i32[] = []
-    // A type parameter is no written type: each instance stores it as its own.
-    if ln is LetDecl
-      && ln.letType >= 0
-      && ln.letInit >= 0
-      && !(nodeTyIxOf(lx) >= 0 && tyAt(nodeTyIxOf(lx)) is TyVar) {
-      vs.push(ln.letInit)
-      us.push(ftFnUnion(nodeTyIxOf(lx)))
+    // A value bound or stored under a written type, which a type parameter is not: each instance
+    // stores that as its own.
+    const sl = if ln is BinExpr && ln.binOp == "=" { parenPeelIx(ln.binLeft) } else { -1 }
+    const sx = if sl >= 0 && nodeAt(sl) is Ident { identDeclOf(sl) } else { lx }
+    const sv = if ln is BinExpr { ln.binRight } else if ln is LetDecl { ln.letInit } else { -1 }
+    const sn = if sx >= 0 { nodeAt(sx) } else { null }
+    const st = if sn is LetDecl && sn.letType >= 0 && sv >= 0 { nodeTyIxOf(sx) } else { -1 }
+    if st >= 0 && !(tyAt(st) is TyVar) {
+      vs.push(sv)
+      us.push(ftFnUnion(st))
     }
     // A value returned at a written result type is held as that type stores it.
     const rf = if ln is RetStmt && ln.retArg >= 0 { recEnclosingFn(lx) } else { -1 }
@@ -675,7 +679,10 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   for pass in [0, 1] {
     let h = 0
     while h < P.nodes.length {
-      const hn = nodeAt(h)
+      const hfx = cwEnclosingFnOf(h)
+      const hf = if hfx >= 0 { nodeAt(hfx) } else { null }
+      // A generic's body is typed per instance: one stamp per node would hold one instance's type.
+      const hn = if hf is FuncDecl && hf.fnTyParams.length > 0 { nodeAt(0) } else { nodeAt(h) }
       const ht = nodeTyIxOf(h)
       const bs = if hn is LetDecl && ht >= 0 { fnTagSetOfTy(ht) } else { -1 }
       if pass == 0 && bs >= 0 && (isTag[bs] ?? false) { fnTagBindNote(h, bs) }
@@ -949,10 +956,8 @@ function ftValueSiteCarries(site: i32, dt: i32, s: i32): boolean {
   const c = fnTagEtaValue(site)
   const ct = if c >= 0 && c < P.nodes.length { nonNullTy(nodeTyIxOf(c)) } else { -1 }
   const dn = if dt >= 0 { nonNullTy(dt) } else { -1 }
-  if ct < 0 || dn < 0 || ct >= T.tys.length || dn >= T.tys.length {
-    return false
-  }
-  const dob = tyAt(dn)
+  const ok = ct >= 0 && dn >= 0 && ct < T.tys.length && dn < T.tys.length
+  const dob = if ok { tyAt(dn) } else { null }
   if !(dob is TyFunc) || tyHasTyVar(dn) || tyHasHole(dn) { return false }
   if fnTagSetOfTy(ct) == s { return true }
   return fnTagSetOfTy(ct) < 0 && tyHasHole(ct)
@@ -1205,13 +1210,9 @@ function ftGenFnParamHand(site: i32): boolean {
 // The sets an escape of type `t` delivers: its own, or those of its parameters and result.
 function ftEscSets(t: i32): i32[] {
   const out: i32[] = []
-  if t < 0 || t >= T.tys.length { return out }
   const own = fnTagSetOfTy(t)
-  if own >= 0 {
-    out.push(own)
-    return out
-  }
-  const ft = tyAt(t)
+  if own >= 0 { return [own] }
+  const ft = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
   if !(ft is TyFunc) { return out }
   const slots = ft.fnParamTypes.slice(0, ft.fnParamTypes.length)
   slots.push(ft.fnRet)
@@ -1224,8 +1225,7 @@ function ftEscSets(t: i32): i32[] {
 
 // Whether function type `t` takes or returns a tagged set.
 function ftSigTagged(t: i32): boolean {
-  if t < 0 || t >= T.tys.length { return false }
-  const ft = tyAt(t)
+  const ft = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
   if !(ft is TyFunc) { return false }
   if fnTagSetIsTagged(fnTagSetOfTy(ft.fnRet)) { return true }
   for q in ft.fnParamTypes {
