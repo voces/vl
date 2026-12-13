@@ -18,6 +18,7 @@ import {
 } from "./check_types"
 import { tySameSealed } from "./emit_ty_seal"
 import {
+  cloCallSigKey,
   exprPackedRow,
   fnRetBuiltTy,
   fnRetOpenListBuiltTy,
@@ -54,6 +55,8 @@ import {
   elabLitInstTys,
   elabNodeInstTys,
   elabNodeTyAt,
+  elabEnclosingFn,
+  elabSrcDecl,
   elabTyVarAtI32,
   litRepTyAt,
   litRepTyOneClosed,
@@ -274,6 +277,7 @@ import {
   unwrapParen,
 } from "./emit_base"
 import {
+  identDeclOf,
   nodeSrcCopiesList,
   nodeSrcOf,
   sidArrGet,
@@ -1767,7 +1771,55 @@ export function collectCloSigs() {
   }
   // Each own signature a call is keyed at (FNREP), last, so every key above keeps its slot.
   for k in callOwnSigKeys() { internCloSigKey(k, -1) }
+  // Each call through a function value is at a closure signature in every frame its body is built
+  // in, whether or not a closure of it is created where the collector looks: a set's member
+  // converted to a closure at a call's signature is one (FNREP's rule decision).
+  for k in closureCallSigKeys() { internCloSigKey(k, -1) }
   return 0
+}
+
+// The closure-call signature (`cloCallSigKey`) of each live call whose callee is no declared
+// function, in each frame of the declaration that holds it.
+function closureCallSigKeys(): string[] {
+  const out: string[] = []
+  const framesOf: {[i32]: i32[]} = Map()
+  for sx in fnStmts {
+    const d = elabSrcDecl(sx)
+    const fs = framesOf[d] ?? []
+    fs.push(sx)
+    framesOf[d] = fs
+  }
+  let ci = 0
+  while ci < P.nodes.length {
+    const c = nodeAt(ci)
+    if c is Call && c.callFn >= 0 && !reachFirstDeadAt(ci) && closureCallee(c.callFn) {
+      const up = elabEnclosingFn(ci)
+      const d = if up >= 0 { elabSrcDecl(up) } else { -1 }
+      const fs: i32[] = if d >= 0 { framesOf[d] ?? [] } else { [-1] }
+      for fx in fs {
+        const k = cloCallSigKey(ci, fx)
+        if k != "" { out.push(k) }
+      }
+    }
+    ci = ci + 1
+  }
+  return out
+}
+
+// Whether callee `cf` is a function value: a call result, an element or field read, or a name
+// bound by a `let`, parameter or loop variable, not a declared function or builtin.
+function closureCallee(cf: i32): boolean {
+  const x = unwrapParen(cf)
+  if x < 0 || x >= P.nodes.length { return false }
+  const n = nodeAt(x)
+  if n is Call || n is Index { return true }
+  if n is Ident {
+    const d = identDeclOf(x)
+    if d < 0 || d >= P.nodes.length { return false }
+    const dn = nodeAt(d)
+    return dn is LetDecl || dn is Param || dn is LoopVar
+  }
+  return false
 }
 
 // Mints the value slot of each map parameter of function `sx` before its key reads them: a map
