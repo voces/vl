@@ -592,7 +592,10 @@ import {
   heldRepOf,
   lvExitLoops,
   monoLamCloneTmpl,
+  emitPhaseReached,
 } from "./emit_state"
+import { emitPassGen, memoKeyNew, memoMoved, memoMoved3 } from "./memo"
+import { tyEmitEpoch } from "./check_types"
 import {
   isNullTy,
   isNumericPrimTy,
@@ -12291,6 +12294,7 @@ function elabSetRepRowFor(
   const valN: string[] = []
   const valT: i32[] = []
   let moved = false
+  let otherMoved = false
   elabRepStubbed = false
   let i0 = 0
   for t in tys {
@@ -12325,7 +12329,19 @@ function elabSetRepRowFor(
       rt = t
     }
     elabRepStubbed = elabRepStubbed || stubbed0
-    if rt != t { moved = true }
+    if rt != t {
+      moved = true
+      // A call reaches the instance at its rep only where each moved argument is a function
+      // value whose set is untagged and captures nothing: a closure at its rep, as FNREP delivers it.
+      if (
+        held.length == 0
+        || !(tyAt(t) is TyFunc)
+        || fnTagSetIsTagged(fnTagSetOfTy(t))
+        || fnSetHasCapturingLambda(fnTagSetOfTy(t))
+      ) {
+        otherMoved = true
+      }
+    }
     rep.push(rt)
     i0 = i0 + 1
   }
@@ -12337,7 +12353,11 @@ function elabSetRepRowFor(
     moved = true
     vi = vi + 1
   }
-  if elabSeedReps(decl, rowN, tys, rep) { moved = true }
+  if valN.length > 0 { otherMoved = true }
+  if elabSeedReps(decl, rowN, tys, rep) {
+    moved = true
+    otherMoved = true
+  }
   if ck < 0 {
     elabListSigRows.push(ix)
     elabListSigNames.push(rowN)
@@ -12353,7 +12373,7 @@ function elabSetRepRowFor(
     const rk = elabEnqueue(decl, rowN, rep, -1, tys)
     elabSigAlting = false
     elabRepresenting = false
-    elabReachNote(-1, rk, -1)
+    elabReachNote(-1, rk, if direct && !otherMoved { ix } else { -1 })
     if rk >= 0 {
       const rc = elabRepRowCalls[rk] ?? []
       if !i32ListHas(rc, ix) { rc.push(ix) }
@@ -16498,8 +16518,32 @@ function elabSpreadSources(d: i32): i32[] {
 // (`elabTplTyAtIn`), the one producer; -1 where that is still open. A function value's own
 // type variables do not open it.
 export function elabNodeTy(ix: i32, k: i32): i32 {
-  const t = if k >= 0 { elabTplTyAtIn(ix, k) } else { -1 }
-  return if t >= 0 && elabTyClosed(t) { t } else { -1 }
+  if k < 0 { return -1 }
+  const memo = ix >= 0 && luOvOn == 0 && emitPhaseReached("arenaFinal")
+  if memo {
+    if elabNodeTyMoved() { ntMemo = [] }
+    const h = if k < ntMemo.length { ntMemo[k].get(ix) } else { null }
+    if h != null { return h }
+  }
+  const t0 = elabTplTyAtIn(ix, k)
+  const t = if t0 >= 0 && elabTyClosed(t0) { t0 } else { -1 }
+  if memo {
+    while ntMemo.length <= k { ntMemo.push(Map()) }
+    ntMemo[k].set(ix, t)
+  }
+  return t
+}
+
+// `elabNodeTy`'s answers once the arena is final, by key then node: a read evaluates its term at
+// the key once, so every read of a node there is one type. Forgotten when an input it reads moves.
+const ntKey = memoKeyNew(5)
+let ntMemo: {[i32]: i32}[] = []
+
+function elabNodeTyMoved(): boolean {
+  let moved = memoMoved3(ntKey, emitPassGen, tyEmitEpoch, P.nodes.length)
+  moved = memoMoved(ntKey, 3, ekDecl.length) || moved
+  moved = memoMoved(ntKey, 4, luOvGen) || moved
+  return moved
 }
 
 // The emitter's closed type of node `ix` at instance `k`: the elaboration's banked record (a
