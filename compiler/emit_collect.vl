@@ -165,6 +165,7 @@ import {
   litUnionAliasOfLitTexts,
   litUnionInlineNameOfTy,
   mkArrayTy,
+  mkUnionRow,
   nullableInnerOrNone,
   numLitUnionBaseTy,
   objFieldType,
@@ -404,6 +405,7 @@ import {
   fnValUsed,
   fnrepSwitchOn,
   fnrepTwinRowNote,
+  fnrepTwinUnionUnusable,
   gCellIdx,
   gFoldAt,
   gFoldLen,
@@ -5158,6 +5160,7 @@ function collectAIsExpr(i: i32, nd: IsExpr) {
 // mints the rows each registered union's arms are read at. Returns 0.
 export function collectUnionAndHeldRows() {
   collectTyParamNames()
+  twinTagPairs = []
   arrLitMintDone = sparseNew(0)
   annMintedAtKey = Map()
   arrLitMintOn(nodeMintOnRead)
@@ -5232,7 +5235,10 @@ export function registerReachRows(stmts: i32[]): i32 {
     }
     vi = vi + 1
   }
-  if fnrepSwitchOn() { twinRows() }
+  if fnrepSwitchOn() {
+    twinRows()
+    if twinUnions(stmts) < 0 { return -1 }
+  }
   if uVariants.length != before { return assignTags() }
   return 0
 }
@@ -5269,8 +5275,152 @@ function twinRows() {
   return 0
 }
 
-// Record `tt` with fields `fs` held as i32, given a row where no row stores that rep.
-function twinRow(tt: TyObj, fs: i32[]) {
+// A union a re-typed record is held in keys its box at the record's twin (`utkFieldStoredTy`):
+// each registered union with a record member holding untagged function fields takes a twin union,
+// that member at its twin with every such field an i32, registered with its rows.
+function twinUnions(stmts: i32[]): i32 {
+  const n = unTyIx.length
+  let u = 0
+  while u < n {
+    const t = unTyIx[u]
+    u = u + 1
+    const tu = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+    if !(tu is TyUnion) || tyHasTyVar(t) { continue }
+    let i = 0
+    while i < tu.uMembers.length {
+      const mo = if tu.uMembers[i] >= 0 && tu.uMembers[i] < T.tys.length { tyAt(tu.uMembers[i]) } else { null }
+      const fs: i32[] = if mo is TyObj { untaggedFnFields(mo) } else { [] }
+      // As `twinRows`: each such field alone, and all of them at once.
+      const subsets: i32[][] = []
+      for f in fs { subsets.push([f]) }
+      if fs.length > 1 { subsets.push(fs) }
+      for sub in subsets {
+        if mo is TyObj && twinUnionAt(stmts, t, tu, i, twinRow(mo, sub)) < 0 {
+          return -1
+        }
+      }
+      i = i + 1
+    }
+  }
+  return 0
+}
+
+// Registers union `tu` (type `t`) with member `i` at type `m`; the variant `m` takes there is
+// paired with the one member `i` takes in `t`, whose box tag it shares (`twinTagsShare`).
+function twinUnionAt(stmts: i32[], t: i32, tu: TyUnion, i: i32, m: i32): i32 {
+  const ms: i32[] = []
+  let j = 0
+  while j < tu.uMembers.length {
+    ms.push(if j == i { m } else { tu.uMembers[j] })
+    j = j + 1
+  }
+  const tw = mkUnionRow(ms, tu.uJoin, tu.uHole)
+  if collectTyReachRegister(stmts, tw, false) < 0 { return -1 }
+  const tr = unRowOfTyKey(tw)
+  const tv = rowVariantOf(tr, m)
+  const ov = rowVariantOf(unRowOfTyKey(t), tu.uMembers[i])
+  if tv >= 0 && ov >= 0 && tv != ov {
+    twinTagPairs.push(tv)
+    twinTagPairs.push(ov)
+    twinTagPairs.push(tr)
+  } else {
+    fnrepTwinUnionUnusable(tr)
+  }
+  return 0
+}
+
+// The variant of union row `u` whose type is `m`, or -1.
+function rowVariantOf(u: i32, m: i32): i32 {
+  if u < 0 || u >= unVarStart.length { return -1 }
+  let k = 0
+  while k < unVarCount[u] {
+    const vi = unVarStart[u] + k
+    if vi < uVarTyIx.length
+      && uVarTyIx[vi] >= 0
+      && tySameSealed(uVarTyIx[vi], m) {
+      return vi
+    }
+    k = k + 1
+  }
+  return -1
+}
+
+// Twin variant, origin variant and twin union row triples (`twinUnionAt`), flat.
+let twinTagPairs: i32[] = []
+
+// Gives each twin variant its origin's box tag: a re-typed union holds its origin's members under
+// its origin's tags, only a function field's storage moved, so every tag read off the checker's
+// types (a box, a test, a retag) is the twin's too. A record row carries its tag, so a twin whose
+// row another variant holds under another tag keeps its own, and its union is not used.
+function twinTagsShare() {
+  const own: i32[] = []
+  let i = 0
+  while i + 2 < twinTagPairs.length {
+    const tv = twinTagPairs[i]
+    const ov = twinTagPairs[i + 1]
+    own.push(if tv < uTags.length { uTags[tv] } else { -1 })
+    if tv < uTags.length && ov < uTags.length { uTags[tv] = uTags[ov] }
+    i = i + 3
+  }
+  const tagAt: {[i32]: i32} = Map()
+  const clash: {[i32]: boolean} = Map()
+  // One twin variant two origins share is held under one tag only where those agree.
+  const twinTag: {[i32]: i32} = Map()
+  i = 0
+  while i + 2 < twinTagPairs.length {
+    const tv = twinTagPairs[i]
+    const ov = twinTagPairs[i + 1]
+    const want = if ov < uTags.length { uTags[ov] } else { -1 }
+    const had = twinTag[tv] ?? -1
+    if had >= 0 && had != want && tv < uVarTyIx.length {
+      clash[repRowId(uVarTyIx[tv])] = true
+    }
+    if had < 0 { twinTag[tv] = want }
+    i = i + 3
+  }
+  let v = 0
+  while v < uVarTyIx.length && v < uTags.length {
+    const ty = uVarTyIx[v]
+    if ty >= 0 && ty < T.tys.length && tyAt(ty) is TyObj {
+      const k = repRowId(ty)
+      const t0 = tagAt[k] ?? -1
+      if t0 >= 0 && t0 != uTags[v] { clash[k] = true }
+      if t0 < 0 { tagAt[k] = uTags[v] }
+    }
+    v = v + 1
+  }
+  i = 0
+  while i + 2 < twinTagPairs.length {
+    const tv = twinTagPairs[i]
+    if tv < uVarTyIx.length && (clash[repRowId(uVarTyIx[tv])] ?? false) {
+      uTags[tv] = own[i / 3]
+      fnrepTwinUnionUnusable(twinTagPairs[i + 2])
+    }
+    i = i + 3
+  }
+  return 0
+}
+
+// The indices of record `tt`'s function fields no tagged set stores.
+function untaggedFnFields(tt: TyObj): i32[] {
+  const fs: i32[] = []
+  let k = 0
+  while k < tt.objFieldTypes.length {
+    const ft = tt.objFieldTypes[k]
+    if ft >= 0
+      && ft < T.tys.length
+      && tyAt(ft) is TyFunc
+      && !fnTagTyIsTagged(ft) {
+      fs.push(k)
+    }
+    k = k + 1
+  }
+  return fs
+}
+
+// Record `tt` with fields `fs` held as i32, given a row where no row stores that rep; the twin's
+// type.
+function twinRow(tt: TyObj, fs: i32[]): i32 {
   const ts: i32[] = []
   let k = 0
   while k < tt.objFieldTypes.length {
@@ -5287,12 +5437,12 @@ function twinRow(tt: TyObj, fs: i32[]) {
   }
   T.tys.push(g)
   const twin = T.tys.length - 1
-  if repRowOfTyStruct(twin, sScanLim()) >= 0 { return 0 }
+  if repRowOfTyStruct(twin, sScanLim()) >= 0 { return twin }
   const before = sNames.length
   internOwnShapeOfTy(twin)
   const si = repRowOfTyStruct(twin, sScanLim())
   if si >= before { fnrepTwinRowNote(si) }
-  return 0
+  return twin
 }
 
 // Gives closed record `t` and each record field it nests, innermost first, a row of its own where
@@ -7458,6 +7608,7 @@ export function assignTags() {
     }
     p = q
   }
+  twinTagsShare()
   return 0
 }
 
