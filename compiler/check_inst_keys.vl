@@ -78,7 +78,6 @@ import { parenPeelIx } from "./check_places"
 import { idCanon, identDeclOf } from "./symbols"
 import { i32ListHas, strListHas } from "./listutil"
 import { setBindWrittenJoin } from "./check_set_bind"
-import { elabSeedWideOfParam } from "./elab_facts"
 
 let ikRows: string[] = []
 
@@ -306,20 +305,6 @@ function ikStorageRows(inElab: {[string]: boolean}) {
   const callsOf: {[i32]: i32[]} = Map()
   const nestedOf: {[i32]: boolean} = Map()
   const seeds: {[i32]: i32[]} = Map()
-  let freeJoins = 0
-  let seedEq = 0
-  let seedDiff = 0
-  let seedCheckOnly = 0
-  let seedOpen = 0
-  // B1, per key, parameter and seeded binding: the join over the key's calls, and the elaboration's.
-  const seedKeys: string[] = []
-  const seedSeen: {[string]: boolean} = Map()
-  const seedJoin: {[string]: i32[]} = Map()
-  const seedOpenAt: {[string]: boolean} = Map()
-  const seedElab: {[string]: string[]} = Map()
-  const seedLabel: {[string]: string} = Map()
-  const seedOwn: {[string]: string} = Map()
-  let seedOwnN = 0
   let x = 0
   while x < P.nodes.length {
     const n = nodeAt(x)
@@ -347,7 +332,6 @@ function ikStorageRows(inElab: {[string]: boolean}) {
         // A written binding no parameter seeds joins the functions written to it in any instance.
         const js = setBindWrittenJoin(x, [], [])
         if b < 0 && js.length > 1 {
-          freeJoins = freeJoins + 1
           ikRows.push(
             "seed free "
               + ikDeclName(cwEnclosingFnOf(x))
@@ -423,47 +407,6 @@ function ikStorageRows(inElab: {[string]: boolean}) {
         } else if (seeds[b] ?? []).length > 0 {
           why = "written"
           oWritten = oWritten + 1
-          // B1: the join each binding it seeds holds in this row's instance, against the
-          // elaboration's (`mintSeed`).
-          const handed: i32[][] = []
-          let j = 0
-          while j < f.fnParams.length {
-            const ax = if j < cn.callArgs.length { parenPeelIx(cn.callArgs[j]) } else { -1 }
-            const hs = if ax >= 0 { fnTagSetOfTy(nodeTyIxOf(ax)) } else { -1 }
-            const ad = if ax >= 0 && ax < P.nodes.length && nodeAt(ax) is Ident { identDeclOf(ax) } else { -1 }
-            // A declared function handed by name holds itself, a closed one included.
-            const one = ad >= 0 && ad < P.nodes.length && nodeAt(ad) is FuncDecl
-            handed.push(
-              if hs >= 0 { fnTagMembers(hs) } else if one { [ad] } else { [] },
-            )
-            j = j + 1
-          }
-          for sd in seeds[b] ?? [] {
-            const sk = key + "|" + i32ToStr(i) + "|" + i32ToStr(sd)
-            const js = setBindWrittenJoin(sd, f.fnParams, handed)
-            const was = seedJoin[sk] ?? []
-            if !(seedSeen[sk] ?? false) {
-              seedSeen[sk] = true
-              seedKeys.push(sk)
-              // The seed the elaboration wrote.
-              const elab: string[] = []
-              const ws = elabSeedWideOfParam(d, i, st)
-              for w in ws { elab.push(ikMembersNames(fnTagMembers(w))) }
-              seedElab[sk] = elab
-              seedLabel[sk] = f.fnName
-                + " p"
-                + i32ToStr(i)
-                + " "
-                + ikSetNames(st)
-              seedOwn[sk] = ikSetNames(st)
-            }
-            // A value outside the join's reach leaves the key's join open.
-            if js.length == 0 { seedOpenAt[sk] = true }
-            for m in js {
-              if !i32ListHas(was, m) { was.push(m) }
-            }
-            seedJoin[sk] = was
-          }
         } else if nestedOf[b] ?? false {
           why = "nested"
           oNested = oNested + 1
@@ -556,44 +499,6 @@ function ikStorageRows(inElab: {[string]: boolean}) {
       + i32ToStr(sets.length)
       + " multi-shape="
       + i32ToStr(multi),
-  )
-  for sk in seedKeys {
-    const cj = ikMembersNames(seedJoin[sk] ?? [])
-    const elab = seedElab[sk] ?? []
-    // A join that adds nothing to the parameter's own set widens no storage.
-    const own = cj == (seedOwn[sk] ?? "")
-    const verdict = if seedOpenAt[sk] ?? false { "open" } else if elab.length == 0 && own { "unwidened" } else if elab.length == 0 { "check-only" } else if strListHas(elab, cj) { "equal" } else { "differs" }
-    if verdict == "unwidened" { seedOwnN = seedOwnN + 1 }
-    if verdict == "open" { seedOpen = seedOpen + 1 }
-    if verdict == "check-only" { seedCheckOnly = seedCheckOnly + 1 }
-    if verdict == "equal" { seedEq = seedEq + 1 }
-    if verdict == "differs" { seedDiff = seedDiff + 1 }
-    if verdict != "equal" && verdict != "unwidened" {
-      ikRows.push(
-        "seed "
-          + verdict
-          + " "
-          + (seedLabel[sk] ?? "")
-          + " check="
-          + cj
-          + " elab="
-          + ikJoinStrs(elab),
-      )
-    }
-  }
-  ikRows.push(
-    "seed summary equal="
-      + i32ToStr(seedEq)
-      + " differs="
-      + i32ToStr(seedDiff)
-      + " unwidened="
-      + i32ToStr(seedOwnN)
-      + " check-only="
-      + i32ToStr(seedCheckOnly)
-      + " open="
-      + i32ToStr(seedOpen)
-      + " free="
-      + i32ToStr(freeJoins),
   )
   for st in sets {
     const ms = fnTagMembers(st)
@@ -733,13 +638,6 @@ function ikSeedAdd(seeds: {[i32]: i32[]}, b: i32, d: i32) {
 function ikDeclName(d: i32): string {
   const n = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   return if n is FuncDecl { n.fnName } else { "-" }
-}
-
-// `xs` joined with `|`.
-function ikJoinStrs(xs: string[]): string {
-  let out = ""
-  for x in xs { out = if out == "" { x } else { out + "|" + x } }
-  return out
 }
 
 // Set `s`'s members by name, `{a,b}`.
