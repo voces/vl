@@ -1,7 +1,8 @@
 // `inst_sig_demand.vl` — the per-signature instance demand: each call-signature key the
 // elaboration made for a hole lambda has a unit, so a member of a function-value class has its
 // instance at every signature its class is called at (`docs/architecture/fnrep`).
-import { FuncDecl, i32ToStr, nodeAt } from "./ast"
+import { Call, FuncDecl, Ident, P, i32ToStr, nodeAt, unwrapParen } from "./ast"
+import { identDeclOf } from "./symbols"
 import { arrowHolePrefix } from "./check_arrow_facts"
 import {
   ekByDecl,
@@ -17,10 +18,11 @@ import {
 import { envKeyed, envShareable } from "./env_share"
 import { criFnIsAnonLambda } from "./emit_local_scope"
 import { fnParent, fnStmts, monoGen, monoOrigNode } from "./emit_state"
+import { tySameSealed } from "./emit_ty_seal"
 
-// A hole lambda's template slot, the parameter types of a key no unit of it serves, and the
-// enclosing instance the key sits under (-1 the top frame).
-export type SigDemand = { sdFe: i32, sdTys: i32[], sdFrame: i32 }
+// A template slot, the parameter types of a key no unit of it serves, the enclosing instance the
+// key sits under (-1 the top frame), and the key itself, which the unit is built at.
+export type SigDemand = { sdFe: i32, sdTys: i32[], sdFrame: i32, sdKey: i32 }
 
 // Each signature key of a hole lambda templated below slot `nDecl` that no unit serves, for mono
 // to instance: a top-frame key where its units can take a creation's environment
@@ -48,20 +50,57 @@ export function instSigDemands(nDecl: i32): SigDemand[] {
         if elabKeyIsCand(k) || slotAt.has(i32ToStr(ekDecl[k]) + "@" + i32ToStr(k)) {
           continue
         }
-        // A lambda's key is demanded at its call signature; a declaration's, where a call reached it.
-        if lam && !isSigKey(k) || !lam && (elabKeyCalls[k] ?? []).length == 0 { continue }
+        // A lambda's key is demanded at its call signature; a declaration's where a reference reached
+        // it, and no unit of another of its keys at the same parameter types serves it. A direct call
+        // of the declaration is mono's call walk's to serve.
+        if lam && !isSigKey(k) || !lam && !reachedByReference(k) { continue }
+        if !lam && servedAtSameTys(k, slotAt) { continue }
         const pk = ekParent[k]
         const frame = if pk >= 0 { slotAt[i32ToStr(enclDecl(fe)) + "@" + i32ToStr(pk)] ?? -1 } else { -1 }
         // A lambda's units share its one environment layout; a declaration captures nothing.
         const keyed = if !lam { pk < 0 || frame >= 0 } else if pk < 0 { envShareable(fe) } else { frame >= 0 && envKeyed(fe) }
         if keyed {
-          out.push({ sdFe: fe, sdTys: elabKeyCheckParamTys(k), sdFrame: frame })
+          out.push({ sdFe: fe, sdTys: elabKeyCheckParamTys(k), sdFrame: frame, sdKey: k })
         }
       }
     }
     fe = fe + 1
   }
   return out
+}
+
+// Whether a site other than a direct call naming key `k`'s declaration reached `k`: a call through
+// a value, a conversion, or a reference to the declaration (`elabKeyCalls`).
+function reachedByReference(k: i32): boolean {
+  for x in elabKeyCalls[k] ?? [] {
+    const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
+    if !(n is Call) { return true }
+    const cf = if n.callFn >= 0 { unwrapParen(n.callFn) } else { -1 }
+    const cd = if cf >= 0 && nodeAt(cf) is Ident { identDeclOf(cf) } else { -1 }
+    if elabSrcDecl(cd) != ekDecl[k] { return true }
+  }
+  return false
+}
+
+// Whether another key of key `k`'s declaration, at the same parameter types, has a unit in `slotAt`.
+function servedAtSameTys(k: i32, slotAt: {[string]: i32}): boolean {
+  const ps = elabKeyCheckParamTys(k)
+  for o in ekByDecl[ekDecl[k]] ?? [] {
+    if o != k && slotAt.has(i32ToStr(ekDecl[o]) + "@" + i32ToStr(o)) {
+      const os = elabKeyCheckParamTys(o)
+      if os.length == ps.length && tysSame(os, ps) { return true }
+    }
+  }
+  return false
+}
+
+function tysSame(a: i32[], b: i32[]): boolean {
+  let i = 0
+  while i < a.length {
+    if !tySameSealed(a[i], b[i]) { return false }
+    i = i + 1
+  }
+  return true
 }
 
 // The declaration whose body slot `fe` is lifted from; -1 at the top.

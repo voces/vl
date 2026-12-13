@@ -1,3 +1,5 @@
+import { letAnnIsTyParamOf } from "./check_statements"
+
 // `emit_elab.vl` — elaboration: every function instance the program reaches, keyed by its
 // declaration and its closed type arguments, checked once, with each body node's type at the
 // instance. Roots are the generic pass's closed calls; an instance's own closed calls enqueue.
@@ -91,7 +93,7 @@ import {
   handBackShared,
 } from "./check_hand_back"
 import { tyEqSealed, tySameSealed } from "./emit_ty_seal"
-import { unboundDefaultTy } from "./check_decl_scan"
+import { letDeclFn, unboundDefaultTy } from "./check_decl_scan"
 import {
   cwEnclosingFnOf,
   cwIxCoveredLen,
@@ -380,6 +382,7 @@ import {
   elabWideRowRet,
   elabWideRowT,
   fnDeclNameIs,
+  fnLetJoinTy,
   fnSetCallArgsOf,
   fnSetCallGenAt,
   fnSetCalledWithAny,
@@ -450,6 +453,7 @@ import {
   hdBase,
   hdInner,
   hdKind,
+  hdRootTy,
   hdRowOf,
   holeArgOwnTy,
   holePinHeldSet,
@@ -651,9 +655,24 @@ function elabSetAtVar(g: i32, t: i32, path: i32[]): boolean {
   return hit
 }
 
-// Instance key and `let` declaration → the function set the instance's tag decision typed the
-// binding at: a storage entry of the key, as `$rep.<i>` is a parameter's, outside its identity.
-let elabLetSets: {[string]: i32} = Map()
+// The function set `let` `d` holds at key `k`, where its template holds a variable at that set, as
+// the binding's check types it: an annotation at the key, or the seed's type there where the
+// annotation is a parameter's type variable the key leaves open; un-annotated, the seed's type
+// joined with what the writes store (`fnLetJoinTy`). -1 otherwise.
+function elabLetSetAt(d: i32, k: i32): i32 {
+  const n = nodeAt(d)
+  if !(n is LetDecl) || n.letInit < 0 { return -1 }
+  const g = elabGenTyOf(d)
+  if g < 0 { return -1 }
+  const an = if n.letType >= 0 { elabSubstOpen(g, k) } else { -1 }
+  const seeded = n.letType < 0
+    || (an < 0 || tyHasTyVar(an))
+    && letAnnIsTyParamOf(n, letDeclFn.get(d) ?? -1)
+  const it = if seeded { elabTplTyAtIn(n.letInit, k) } else { an }
+  if it < 0 { return -1 }
+  const lt = if n.letType < 0 { fnLetJoinTy(d, it) } else { it }
+  return if elabSetAtVar(g, lt, []) { lt } else { -1 }
+}
 
 // Node `ix`'s `elabGenTy` entry; -1 for a node minted after the elaboration took the column.
 export function elabGenTyOf(ix: i32): i32 {
@@ -4300,12 +4319,21 @@ function elabDeclReads(decl: i32, name: string): boolean {
   return r
 }
 
-// Whether type `t` names type variable `nm`, or is a join term whose face names it: the key
-// evaluates such a term.
+// Whether type `t` names type variable `nm`, or is a join term, or a hole derived from one, whose
+// face or root names it: the key evaluates such a term. The bound guards a malformed row.
 function elabTyNamesVar(t: i32, nm: string): boolean {
   if tyMentionsTyVarNamed(t, nm) { return true }
-  const r = hdRowOf(t)
-  return r >= 0 && hdKind[r] == HD_JOIN && tyMentionsTyVarNamed(hdInner[r], nm)
+  let r = hdRowOf(t)
+  let n = 0
+  while r >= 0 && n < 16 {
+    if hdKind[r] == HD_JOIN {
+      return tyMentionsTyVarNamed(hdInner[r], nm)
+        || tyMentionsTyVarNamed(hdRootTy(hdBase[r]), nm)
+    }
+    r = hdRowOf(hdBase[r])
+    n = n + 1
+  }
+  return false
 }
 
 // Whether a node in the subtree at `ix` has a type, or a bind row, naming type variable `name`.
@@ -4314,7 +4342,7 @@ function elabSubtreeReads(ix: i32, name: string): boolean {
   let cur = ix
   while cur >= 0 {
     if elabTyNamesVar(nodeTyIxOf(cur), name) { return true }
-    if tyMentionsTyVarNamed(narrowedFromTyOf(cur), name) { return true }
+    if elabTyNamesVar(narrowedFromTyOf(cur), name) { return true }
     const row = callBindRowOf(cur)
     if row >= 0 {
       for t in callBindTysAt(row) {
@@ -4714,13 +4742,6 @@ function elabOneAt(k: i32) {
     ps.push(elabCapBankTy(ix, k, elabCapValueTy(ix, elabCapTy[ix] ?? -1)))
     elabNodeTys[ix] = ps
     elabRowNote(elabTyRowCol, ix)
-  }
-  // A `let` the decision typed at a function set where its template has a variable it shares with
-  // its seed, whole or in a slot, is keyed by that type in this instance; a structural type is not.
-  for ix in elabCapTy.keys() {
-    const g = if ix < elabGenTy.length && nodeAt(ix) is LetDecl { elabGenTy[ix] } else { -1 }
-    const lt = if g >= 0 { elabCapTy[ix] ?? -1 } else { -1 }
-    if elabSetAtVar(g, lt, []) { elabLetSets[elabSlotKey(ix, k)] = lt }
   }
   instAdoptBankHook(k)
   // The body's closed calls are instances too.
@@ -5543,8 +5564,16 @@ export function elabCallFacts(): i32 {
   elabLamSigs = Map()
   elabLamSigInst = Map()
   elabCallInstSets = Map()
+  let n = elabFactsFrom(0)
+  elabRootConvReach()
+  elabBundleForwardsJoin()
+  return n
+}
+
+// The per-call facts (`elabWalkFacts`) of each key from `k0` on; the number noted.
+function elabFactsFrom(k0: i32): i32 {
   let n = 0
-  let k = 0
+  let k = k0
   while k < ekDecl.length {
     const dn = nodeAt(ekDecl[k])
     if dn is FuncDecl && dn.fnBody >= 0 && !(elabCandKeys[k] ?? false) {
@@ -5558,8 +5587,6 @@ export function elabCallFacts(): i32 {
     }
     k = k + 1
   }
-  elabRootConvReach()
-  elabBundleForwardsJoin()
   return n
 }
 
@@ -10121,7 +10148,6 @@ export function elabRun() {
   elabSlotTys = Map()
   elabHandBackMemo = Map()
   elabGenTy = []
-  elabLetSets = Map()
   elabArmAltTys = Map()
   instLiveReset()
   let g = 0
@@ -10963,7 +10989,7 @@ function elabAliasGenFn(at: i32): i32 {
   let hops = 0
   while d >= 0 && d < P.nodes.length && hops < 64 {
     const n = nodeAt(d)
-    if !(n is LetDecl) || n.letType >= 0 || n.letInit < 0 { return -1 }
+    if !(n is LetDecl) || n.letInit < 0 { return -1 }
     if (
       n.letKw != "const"
       && ((cboxCellDecls[d] ?? 0) == 1 || cwDeclAssigned(d))
@@ -15621,9 +15647,11 @@ function elabSlotCallTysOpenFns(
       for a in cn.callArgs {
         const t = holeArgOwnTy(cn, a)
         if t < 0 || t >= T.tys.length { return false }
-        const at = if tyHasTyVar(t) { elabNodeTyAgreed(a) } else { -1 }
-        if at >= 0 && !tyHasTyVar(at) {
-          // An argument open at check takes the one type every instance gives it.
+        const at0 = if tyHasTyVar(t) { elabNodeTyAgreed(a) } else { -1 }
+        const at = if at0 < 0 && tyHasTyVar(t) { elabNodeTyOneKey(a) } else { at0 }
+        if at >= 0 && (!tyHasTyVar(at) || fnTagTyIsTagged(at)) {
+          // An argument open at check takes the one type every instance gives it; a tagged set is
+          // closed as its id, whatever its members' own types.
           const w = widenLitTy(at)
           tup.push(w)
           fs.push(-1)
@@ -15656,6 +15684,14 @@ function elabSlotCallTysOpenFns(
   elabSlotCallRet = ret
   elabSlotLastHits = hits
   return have
+}
+
+// The type node `a` holds in the one instance of the declaration enclosing it, or -1 where that
+// declaration has no instance or several.
+function elabNodeTyOneKey(a: i32): i32 {
+  const d = elabEnclosingFn(a)
+  const ks = if d >= 0 { ekByDecl[d] ?? [] } else { [] }
+  return if ks.length == 1 { elabEmitNodeTy(a, ks[0]) } else { -1 }
 }
 
 // Whether call tuple `tup`, `fs` agrees with the earlier one `tys`, `fas`: the same function
@@ -15866,6 +15902,16 @@ let elabLitCallHits: i32[] = []
 // by source callee node (`elabLitSlotCallees`); -2 where two slots disagree. A copy of the callee
 // reads its source's.
 let elabCalleeTys: {[i32]: i32} = Map()
+// Each literal slot's closed call type (`elabLitSlotCallTy`), keyed by the literal and its step.
+let elabLitSlotSigs: {[string]: i32} = Map()
+
+// The closed signature the calls through it give element `e` of list literal `a`, where its own
+// type is open; -1 otherwise. A function value built there is taken at that signature.
+export function elabLitElemSig(a: i32, e: i32): i32 {
+  const n = if a >= 0 && a < P.nodes.length { nodeAt(a) } else { null }
+  if !(n is ArrayLit) || !i32ListHas(n.arrElems.map(parenPeelIx), parenPeelIx(e)) { return -1 }
+  return elabLitSlotSigs[i32ToStr(a) + "e"] ?? (elabLitSlotSigs[i32ToStr(nodeSrcOf(a)) + "e"] ?? -1)
+}
 
 // The closed type `elabLitSlotCallees` recorded for callee node `ix` or the node it copies, while
 // `ix`'s own type is still open; -1 otherwise, so an instance's copy already typed closed keeps it.
@@ -15884,6 +15930,7 @@ export function elabCalleeTyOf(ix: i32): i32 {
 // tag decision has settled, since a tagged set is not recorded.
 export function elabLitSlotCallees() {
   elabCalleeTys = Map()
+  elabLitSlotSigs = Map()
   const n = cwIxCoveredLen()
   let a = 0
   while a < n {
@@ -15937,6 +15984,8 @@ function elabLitSlotCalleesAt(a: i32, st: i32, step: string) {
   if fnTagTyIsTagged(st) || !tyHasTyVar(st) { return 0 }
   const ct = elabLitSlotCallTy(a, step, 0)
   if ct < 0 { return 0 }
+  elabLitSlotSigs[i32ToStr(a) + step] = ct
+  elabLitSlotReach(a, step, ct)
   const qs: i32[] = []
   const vals: i32[] = []
   if !elabLitSlotCallTys(a, step, qs, vals) { return 0 }
@@ -15956,6 +16005,32 @@ function elabLitSlotCalleesAt(a: i32, st: i32, step: string) {
       }
     }
   }
+  return 0
+}
+
+// Each declared function a list literal `a`'s elements name, taken as a value at slot signature
+// `ct`, is reached there as a call through the slot reaches it: instanced at `ct`'s parameters
+// and the element recorded as reaching that instance (`elabKeyCalls`).
+function elabLitSlotReach(a: i32, step: string, ct: i32) {
+  const n = nodeAt(a)
+  const f = if ct >= 0 && ct < T.tys.length { tyAt(ct) } else { null }
+  if !(n is ArrayLit) || step != "e" || !(f is TyFunc) { return 0 }
+  const n0 = ekDecl.length
+  for e0 in n.arrElems {
+    const e = parenPeelIx(e0)
+    const d = if e >= 0 && nodeAt(e) is Ident { identDeclOf(e) } else { -1 }
+    if d >= 0 && nodeAt(d) is FuncDecl {
+      elabMintRetsAt([d], f.fnParamTypes, MINT_INST_ANY)
+      const mk = elabMemberKeyAt(d, f.fnParamTypes)
+      if mk >= 0 {
+        const cs = elabKeyCalls[mk] ?? []
+        if !i32ListHas(cs, e) { cs.push(e) }
+        elabKeyCalls[mk] = cs
+      }
+    }
+  }
+  // An instance minted here, after the run's facts, takes its own (`elabCallFacts`).
+  elabFactsFrom(n0)
   return 0
 }
 
@@ -17206,7 +17281,7 @@ export function elabRepBindingOf(k: i32, d: i32): i32 {
   if k >= ekNames.length || k >= ekTys.length { return -1 }
   if nodeAt(d) is LetDecl {
     const hs = nodeSrcOf(d)
-    return elabLetSets[elabSlotKey(if hs >= 0 { hs } else { d }, k)] ?? -1
+    return elabLetSetAt(if hs >= 0 { hs } else { d }, k)
   }
   const dn = nodeAt(ekDecl[k])
   if !(dn is FuncDecl) { return -1 }

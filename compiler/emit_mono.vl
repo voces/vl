@@ -8496,6 +8496,8 @@ type InstReq = {
   retWidenTy: i32,
   retTy: i32,
   argLit: boolean[],
+  // The elaboration key a demand builds the instance at, so it mints no second key (-1 none).
+  demandKey: i32,
 }
 
 // `monoInstanceForReq` with no request.
@@ -8520,6 +8522,7 @@ function instReqAt(frame: i32): InstReq {
     retWidenTy: -1,
     retTy: -1,
     argLit: [],
+    demandKey: -1,
   }
 }
 
@@ -10302,7 +10305,8 @@ function monoMakeInstanceGo(
       tplCall,
       req.retWidenTy,
     )
-    const ek = ekDemand
+    // A demand names the key it serves; a call's build demands its own.
+    const ek = if req.demandKey >= 0 { req.demandKey } else { ekDemand }
     elabOneKeyCheck(tplCall, elabWalkTop(), ek)
     // The parameter the body hands back whole, and the rep its call delivers it at (`-1` the type).
     const retParam = elabRetParamOf(monoOrigNode[origFe])
@@ -10588,14 +10592,14 @@ function monoInstanceForReq(
     const pinTys: i32[] = []
     let j = 0
     while j < pinnedNames.length {
-      // A recorded type still open at a type variable pins nothing.
+      // A recorded type still open at a type variable or a hole pins nothing.
       let pt = if j < vty.length && !tyHasTyVar(vty[j]) { vty[j] } else { -1 }
       // Else the type the caller spelled the pin from.
       if (
         pt < 0
         && j < pinTyCol.length
         && pinTyCol[j] >= 0
-        && !tyHasTyVar(pinTyCol[j])
+        && (!tyHasTyVar(pinTyCol[j]) || fnTagTyIsTagged(pinTyCol[j]))
       ) {
         pt = pinTyCol[j]
       }
@@ -26456,6 +26460,11 @@ function monoCbFnListRowSpell(lam: i32, rowTy: i32[]): string {
 // built-in callback's element takes).
 // 0 when the count differs or a type cannot be pinned, -1 on a failed mint.
 function monoPinLamAtTys(fe: i32, tys: i32[], builtin: boolean, at: i32): i32 {
+  return monoPinLamAtTysKey(fe, tys, builtin, at, -1)
+}
+
+// `monoPinLamAtTys` building the instance at elaboration key `key` (-1 the one its pins demand).
+function monoPinLamAtTysKey(fe: i32, tys: i32[], builtin: boolean, at: i32, key: i32): i32 {
   if fe < 0 || fe >= fnStmts.length { return 0 }
   const fn = nodeAt(fnStmts[fe])
   if fn is FuncDecl {
@@ -26463,8 +26472,11 @@ function monoPinLamAtTys(fe: i32, tys: i32[], builtin: boolean, at: i32): i32 {
     const pins: string[] = []
     let i = 0
     while i < tys.length {
-      if !monoLamPinTyPlain(tys[i], 8) { return 0 }
-      const sn = if builtin { monoLamPinName(tys[i]) } else { structNameOfTy(tys[i]) }
+      // A declaration's tagged-set parameter is pinned by its id, keyed apart by its set
+      // (`monoSetPinDiscrim`), as a call's key keys it; the instance types it at the set itself.
+      const sd = if !criFnIsAnonLambda(fe) && fnTagTyIsTagged(tys[i]) { monoSetPinDiscrim(tys[i]) } else { "" }
+      if sd == "" && !monoLamPinTyPlain(tys[i], 8) { return 0 }
+      const sn = if sd != "" { sd } else if builtin { monoLamPinName(tys[i]) } else { structNameOfTy(tys[i]) }
       const nm = if sn == "" && !builtin { monoPinSpellShaped(tys[i]) } else { sn }
       if nm == "" { return 0 }
       pins.push(nm)
@@ -26475,6 +26487,7 @@ function monoPinLamAtTys(fe: i32, tys: i32[], builtin: boolean, at: i32): i32 {
     if inFrame { elabWalkPush(elabKeyAtPos(at)) }
     if inFrame { cadWalkFn.push(monoCadInstOf(fnStmts[at])) }
     const req = instReqAt(at)
+    req.demandKey = key
     const r = monoInstanceForReq(req, fe, pins, fnStmts[fe], -1, [], tys)
     if inFrame { monoBuildPop() }
     return r
@@ -27260,7 +27273,7 @@ export function monomorphize(stmts: i32[]) {
     fe3 = fe3 + 1
   }
   for sd in instSigDemands(nDecl) {
-    if monoPinLamAtTys(sd.sdFe, sd.sdTys, false, sd.sdFrame) < 0 { return -1 }
+    if monoPinLamAtTysKey(sd.sdFe, sd.sdTys, false, sd.sdFrame, sd.sdKey) < 0 { return -1 }
   }
   // Every element is instanced or rewritten: a stamped literal's open element no path instanced
   // (an empty `monoElemInst` row) is delivered at the stamp's element, its holder's one fact.
