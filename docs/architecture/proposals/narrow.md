@@ -13,7 +13,9 @@ no path.
 
 A narrowing and a coverage or reachability verdict that disagree about one place at one node: a
 `match` or `if` chain the facts leave at `never` refused as falling through, or passed as total
-while a member falls through; an arm the facts make unreachable left unwarned; a fact the emitter
+while a member falls through; an arm the facts make unreachable left unwarned; a write through
+another place that a hole or generic body treats as ending a fact its instances keep, or the
+reverse; a fact the emitter
 holds where the checker dropped it; a test spelling that narrows on one side or one place kind only;
 a null-handling finding that disagrees with the type the checker gives the same read, through an
 exemption that silences a dead operator or a finding that fires where the read is not dead; a
@@ -61,6 +63,33 @@ lands the value on another.
   proves nothing after it, and no fact reaches a re-check of the same body. It is a second row
   kind in the `.length` test's store (`neKeys`), not yet a row of the one fact store; the module's
   own statement walk is not hooked, since it does not check statements in source order.
+- **Producer (write through another place):** a write through one place ends a path fact on
+  another when the written cell may be one of the path's cells. That is one predicate over types,
+  `cellsMayAlias(w, k)`: the written cell's container type `w` and the path's step-prefix container
+  type `k` may alias when some type reachable from one (itself included, through elements, field
+  types, union members and nullables) is assignable to or from the other, so a record aliases its
+  width subtypes and a self-reaching recursive list aliases every level; they are apart only when
+  no such pair exists. A receiver no other place refers to is apart whatever the types
+  (`recvFresh`, `crSoleRefHolds`), and that test composes with the predicate. The write ends the
+  fact when the cells may alias and the member written is not within the narrowing by
+  `writeLandsWithin`, the write producer above. Today the answer is assembled from several places
+  that each decide on their own:
+  - `compiler/check_narrow_flow.vl:aliasWriteHitsKey` (direct writes) and `shapesHitKey` (a call's
+    write summary), through `shapeHitsStep`'s cell tags
+    (`compiler/check_fit_rules.vl:cellTagsMayAlias`, which answers "may alias" for an empty tag,
+    and `keyStepTag` gives an empty tag for any type holding a variable);
+  - `objTysMayAlias`, which answers "may alias" for any hole or variable;
+  - the keep half of `aliasWriteHitsKey` (its own `assignable(stored, narrowed)`, the `is`-else
+    arm over `holeElseTested`, `numericVariantUncovered`), `shapeStoresWithin` and
+    `elemOnlyStoreKeeps`, each a second copy of `writeLandsWithin`;
+  - a loop's pre-retirement `compiler/check_narrow_flow.vl:loopWriteMayReach`, which compares last
+    steps only;
+  - the "killed for sure" reads `compiler/check_narrow_paths.vl:killedNarrowingSure` (`npKillSure`)
+    and the `aliasWr` arm of `holeRemainderEndedSure`, with `aliasWr`'s other readers.
+
+  In a hole or generic body the operands are open, so each of these decides "may alias" early.
+  The instance's re-check, at closed types, may decide "apart", and then the template term and the
+  instance disagree on one read.
 - **Producer (region and join):** the check walk installs a side where it dominates
   (`compiler/check_statements.vl:checkIfHead`, `compiler/check_statements.vl:checkWhileStmtNode`,
   `compiler/check_operators.vl:checkLogicalBinNode`); a `match` arm in its own scope
@@ -158,11 +187,47 @@ which a test decided per instance keeps ([`inst`](../inst/README.md)). Each othe
 (`compiler/emit_classify.vl:asgReadNarrowTy`, `compiler/emit_local_scope.vl:narrowedArmTyAt` and
 their kind) reads it.
 
+**An alias write is one predicate, decided where its operands close.** The type half of
+`aliasWriteHitsKey`, `shapeHitsStep` and `loopWriteMayReach` becomes the one predicate
+`cellsMayAlias(prefix, receiver)` over the two container types at a hit step (the receiver's
+widest member for an every-element key, `listUnionWidest`). Direct writes, call summaries and the
+loop pre-pass call it. The write ends the fact when that holds and the member written is not within
+the narrowing by `writeLandsWithin`; the keep half's copies (`aliasWriteHitsKey`'s own
+`assignable`, its `is`-else arm, `numericVariantUncovered`'s arm, `shapeStoresWithin`,
+`elemOnlyStoreKeeps`) read `writeLandsWithin` and are deleted. `writeLandsWithin` is asked at the
+receiver's storage type for the written cell. For a call summary, the member written is the
+summary's stored cell type (its container's element or field type), and `keyStoresNarrowedTy`
+reads `writeLandsWithin` at it and is deleted. So are `objTysMayAlias`,
+`cellTagsMayAlias`'s empty-tag answer and the alias use of `keyStepTag`'s type-variable empty tag.
+Where every operand is closed the conjunction decides now. Where any operand is open (a hole or a
+type variable), the entry is not retired: its type becomes a deferred term, a derived-hole row
+holding the operands, the narrowed type and the retired type (the place's declared type through its
+prefixes, or a map cell's value type). At an instance the term is evaluated by
+[`inst`](../inst/README.md)'s substitution like any narrowed read's term; a hole's pin answers it
+through [`hole-infer`](../hole-infer/README.md) by the same conjunction; when this step is built,
+hole-infer's list of derivations gains the alias-write term as one of its producers. A pin that leaves an
+operand open rebases the term, as the guarded-complement rows do. A later write composes by
+wrapping the term. At `narJoinPaths` a path carrying the term joins the other paths' facts by
+[`value-join`](value-join.md)'s join as a held term, which the pin answers as the concrete join.
+Every operation on a read of the term is a bound of the term, as hole-infer records any operation
+on a hole, and the pin judges it at the answered type. `npKillSure`, the `aliasWr` arm of
+`holeRemainderEndedSure` and `aliasWr`'s readers read the term, and their own decisions are
+deleted. The template's loop and capture refusals (`crLoopReadCheck`, `crCaptureCallCheck`) become
+rows the pin answers. The term's row is keyed by (write, place), so the quiet and real passes and
+repeated loop walks mint one. An entry of an enclosing function (`aliasNestSlots`) is pinned at
+that function's key. The `is`-else record (`holeElseTested`) is keyed by place, not by the
+narrowed type's id.
+
 ## How it is checked
 
 By the corpus, the capability probes and the distilled `regress.vl` cells; the proposal adds no
 checker of its own. Its acceptance set is the else-less chain spellings the residue rule closes
-(a discriminant field, a field path under `is`, null then non-null, two boolean literals).
+(a discriminant field, a field path under `is`, null then non-null, two boolean literals), and for
+the alias predicate a hole or generic body whose instances keep a fact through a disjoint write: a
+field write through a second hole parameter of an unrelated record type, a declared `<T>` list of
+lists, the same body inside a loop with the guard outside it, and the same write made through a
+call. Each annotated twin keeps running, and a self-reaching recursive list keeps aliasing every
+level.
 
 ## Spec rules it owns
 
@@ -184,6 +249,10 @@ coverage bitmaps (`compiler/check_match.vl:matchArmRemoved`,
 residue fold deletes both, and the arm's fact becomes the test rule's holding side after the
 earlier tests' failing sides. The test rule's `||` holding side gives no discriminant fact, so a
 multi-pattern arm is narrower than its `if` spelling until the one test rule composes `||`.
+
+Gap: a write through another place decides "may alias" early wherever an operand is open, so a
+hole or generic body drops a fact an instance keeps (or refuses where the instance runs); the one
+alias predicate with its deferred term closes it.
 
 Gap: where the paths that fall through mix own facts and none, a retiring write in the condition
 ends the key (`compiler/check_cr_walk.vl:crCondRetired`) instead of folding into the paths without
