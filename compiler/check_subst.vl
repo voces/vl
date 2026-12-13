@@ -39,7 +39,7 @@ import {
   tyPathWith,
   tyValOf,
 } from "./check_types"
-import { fnDeclIx } from "./check_write_scan"
+import { cwIxCovers, cwIxParent, fnDeclIx } from "./check_write_scan"
 import { tyHasTyVarGo } from "./tyquery"
 import { nodeTyIxOf } from "./check_node_tys"
 import { TvKind, declKeyOf, tyVarOwner, tyVarOwnerOf } from "./check_types"
@@ -436,6 +436,56 @@ export function substSkipsForeignVar(row: i32): boolean {
   if !(t is TyVar) { return false }
   return topFnDeclaresTyParam(owner, t.tvName)
     && topFnDeclaresTyParam(substSelfOwner, t.tvName)
+}
+
+// Whether set signature `ty` names type parameters of `substSelfOwner`'s declaration alone, and
+// each of the set's `members` is a function written inside that declaration's body: lambdas the
+// instance types afresh, as against a signature naming a member's own parameters.
+export function substSigIsSelfs(ty: i32, members: i32[]): boolean {
+  if substSelfOwner == "" || members.length == 0 { return false }
+  const d = fnDeclIx[substSelfOwner] ?? -1
+  if d < 0 { return false }
+  for m in members {
+    let cur = if m != d && cwIxCovers(m) { cwIxParent[m] } else { -1 }
+    while cur >= 0 && cur != d {
+      cur = if cwIxCovers(cur) { cwIxParent[cur] } else { -1 }
+    }
+    if cur != d { return false }
+  }
+  return sigSelfVars(ty, d, 64) > 0
+}
+
+// The count of type variables in `ty` bound by declaration `d`'s parameters; -1 where another is.
+function sigSelfVars(ty: i32, d: i32, depth: i32): i32 {
+  if ty < 0 || ty >= T.tys.length { return 0 }
+  if depth <= 0 { return -1 }
+  const t = tyAt(ty)
+  let kids: i32[] = []
+  if t is TyVar {
+    return if t.tvKind == "param" && t.tvBinder == d { 1 } else { -1 }
+  } else if t is TyArray {
+    kids = [tyElemOf(t)]
+  } else if t is TyNullable {
+    kids = [t.nInner]
+  } else if t is TyMap {
+    kids = [tyKeyOf(t), tyValOf(t)]
+  } else if t is TyObj {
+    kids = t.objFieldTypes
+  } else if t is TyFunc {
+    kids = t.fnParamTypes.slice(0)
+    kids.push(t.fnRet)
+  } else if t is TyUnion {
+    kids = t.uMembers
+  } else {
+    return if tyHasTyVarGo(ty, depth) { -1 } else { 0 }
+  }
+  let n = 0
+  for c in kids {
+    const m = sigSelfVars(c, d, depth - 1)
+    if m < 0 { return -1 }
+    n = n + m
+  }
+  return n
 }
 
 // Whether type-variable row `row` belongs to a top-level generic other than `self`, one that
