@@ -147,6 +147,7 @@ import {
   Ty,
   nhInnerOpen,
   nomNameOfTy,
+  objFieldType,
   tyArrayElemIx,
   tyChildrenOf,
   tyHoldsObj,
@@ -1405,11 +1406,7 @@ function elabCapReads(d: i32, ix: i32, nm: string): boolean {
   let cur = ix
   while cur >= 0 {
     const dc = identDeclOf(cur)
-    if (
-      dc >= 0
-      && !nodeContains(d, dc)
-      && elabTyNamesVar(nodeTyIxOf(dc), nm)
-    ) {
+    if (dc >= 0 && !nodeContains(d, dc) && elabTyNamesVar(nodeTyIxOf(dc), nm)) {
       return true
     }
     for kid in nodeSpineChildren(cur) {
@@ -5599,9 +5596,12 @@ function elabRootConvReach() {
   let x = 0
   while x < P.nodes.length {
     const c = nodeAt(x)
-    if c is Call && elabCallHandsSet(c) {
-      const d = elabEnclosingFn(x)
-      if d == -1 || d >= 0 && (ekByDecl[d] ?? []).length == 0 { elabArgConvReach(x, c, -1) }
+    const d = if c is Call || c is LetDecl { elabEnclosingFn(x) } else { -2 }
+    const root = d == -1 || d >= 0 && (ekByDecl[d] ?? []).length == 0
+    if c is Call && root && elabCallHandsSet(c) { elabArgConvReach(x, c, -1) }
+    // A binding written at a type converts its value there.
+    if c is LetDecl && root && c.letType >= 0 && c.letInit >= 0 {
+      elabWrittenConvReach(parenPeelIx(c.letInit), nodeTyIxOf(x), -1, 0)
     }
     x = x + 1
   }
@@ -15912,8 +15912,12 @@ let elabLitSlotSigs: {[string]: i32} = Map()
 // type is open; -1 otherwise. A function value built there is taken at that signature.
 export function elabLitElemSig(a: i32, e: i32): i32 {
   const n = if a >= 0 && a < P.nodes.length { nodeAt(a) } else { null }
-  if !(n is ArrayLit) || !i32ListHas(n.arrElems.map(parenPeelIx), parenPeelIx(e)) { return -1 }
-  return elabLitSlotSigs[i32ToStr(a) + "e"] ?? (elabLitSlotSigs[i32ToStr(nodeSrcOf(a)) + "e"] ?? -1)
+  if !(n is ArrayLit)
+    || !i32ListHas(n.arrElems.map(parenPeelIx), parenPeelIx(e)) {
+    return -1
+  }
+  return elabLitSlotSigs[i32ToStr(a) + "e"]
+    ?? (elabLitSlotSigs[i32ToStr(nodeSrcOf(a)) + "e"] ?? -1)
 }
 
 // The closed type `elabLitSlotCallees` recorded for callee node `ix` or the node it copies, while
@@ -16022,7 +16026,9 @@ function elabLitSlotReach(a: i32, step: string, ct: i32) {
   for e0 in n.arrElems {
     const e = parenPeelIx(e0)
     const d = if e >= 0 && nodeAt(e) is Ident { identDeclOf(e) } else { -1 }
-    if d >= 0 && nodeAt(d) is FuncDecl { elabDeclReachAt(d, f.fnParamTypes, e, -1) }
+    if d >= 0 && nodeAt(d) is FuncDecl {
+      elabDeclReachAt(d, f.fnParamTypes, e, -1)
+    }
   }
   // An instance minted here, after the run's facts, takes its own (`elabCallFacts`).
   elabFactsFrom(n0)
@@ -23735,6 +23741,36 @@ function elabWalkFacts(body: i32, k: i32, sc: i32): i32 {
   return n
 }
 
+// Value `a` in instance `k`, delivered at written type `wt`: each set it holds where `wt` holds a
+// closed function type converts there (`elabConvReach`), through a record or list literal's own
+// fields and elements, each delivered at its written type; a whole record or list is not converted.
+function elabWrittenConvReach(a: i32, wt: i32, k: i32, depth: i32) {
+  const w = if wt >= 0 && depth < 4 { nonNullTy(wt) } else { -1 }
+  if a < 0 || a >= P.nodes.length || w < 0 || w >= T.tys.length { return 0 }
+  const wn = tyAt(w)
+  const v = nonNullTy(nodeTyIxOf(a))
+  const s = if v >= 0 && v < T.tys.length && tyAt(v) is TyFunc { fnTagSetOfTy(v) } else { -1 }
+  if s >= 0 && wn is TyFunc && fnTagSetOfTy(w) < 0 {
+    return elabConvReach(a, s, w, k)
+  }
+  const an = nodeAt(a)
+  if an is ArrayLit && wn is TyArray {
+    for el in an.arrElems {
+      elabWrittenConvReach(parenPeelIx(el), tyElemOf(wn), k, depth + 1)
+    }
+  }
+  if an is ObjLit && wn is TyObj {
+    for fi in an.objFields {
+      const f = nodeAt(fi)
+      const ft = if f is FieldInit { objFieldType(wn, f.fiName) } else { -1 }
+      if f is FieldInit && ft >= 0 {
+        elabWrittenConvReach(parenPeelIx(f.fiValue), ft, k, depth + 1)
+      }
+    }
+  }
+  return 0
+}
+
 // Each argument of call `x` in instance `k` holding a function set and delivered at a closed
 // function type converts to a closure there, which reaches each member at that type's parameters
 // as a call through it does: the member is instanced there, and the site reaches that instance.
@@ -23784,7 +23820,9 @@ function elabDeclReachAt(d: i32, ps: i32[], site: i32, from: i32): i32 {
   const cs = elabKeyCalls[mk] ?? []
   if !i32ListHas(cs, site) { cs.push(site) }
   elabKeyCalls[mk] = cs
-  if from >= 0 && from < ekReach.length && !i32ListHas(ekReach[from], mk) { ekReach[from].push(mk) }
+  if from >= 0 && from < ekReach.length && !i32ListHas(ekReach[from], mk) {
+    ekReach[from].push(mk)
+  }
   return mk
 }
 
