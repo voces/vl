@@ -277,20 +277,15 @@ function ftIdOk(d: i32): boolean {
   return ftLambdaIdOk(d)
 }
 
-// Pushes onto `out` each function set a value of type `t` holds, through lists, maps and records;
-// at a written type (`depth` < 0) not a function field of a record there, which converts it.
-function ftHeldSets(t: i32, out: i32[], depth: i32) {
+// Pushes onto `out` each function set a value of type `t` holds, through lists, maps and records.
+function ftHeldSets(t: i32, out: i32[], seen: i32[]) {
   const u = nonNullTy(t)
-  const n = if u >= 0 && depth < 4 { tyAt(u) } else { null }
+  const n = if u >= 0 && !i32ListHas(seen, u) { tyAt(u) } else { null }
   const own = if n is TyFunc { fnTagSetOfTy(u) } else { -1 }
   if own >= 0 && !i32ListHas(out, own) { out.push(own) }
-  if n is TyArray { ftHeldSets(tyElemOf(n), out, depth + 1) }
-  if n is TyMap { ftHeldSets(tyValOf(n), out, depth + 1) }
-  for ft in if n is TyObj { n.objFieldTypes } else { [] } {
-    if depth >= 0 || !(tyAt(nonNullTy(ft)) is TyFunc) {
-      ftHeldSets(ft, out, depth + 1)
-    }
-  }
+  if n != null { seen.push(u) }
+  const kids = if n is TyArray { [tyElemOf(n)] } else if n is TyMap { [tyValOf(n)] } else if n is TyObj { n.objFieldTypes } else { [] }
+  for k in kids { ftHeldSets(k, out, seen) }
   return 0
 }
 
@@ -407,7 +402,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     const rd = if r >= 0 && nodeAt(r) is Ident { identDeclOf(r) } else { -1 }
     for v in if rd >= 0 { w.slice(0, w.length - 1) } else { [] } {
       const l: i32[] = (storedIn[rd] ?? []).slice(0)
-      ftHeldSets(nodeTyIxOf(parenPeelIx(v)), l, 0)
+      ftHeldSets(nodeTyIxOf(parenPeelIx(v)), l, [])
       storedIn[rd] = l
     }
     qx = qx + 1
@@ -507,7 +502,14 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       // A set the value carries into a union of function types each member fits is boxed per member
       // by its id (D17864); a join typed at the union holds its arms' sets as each arm stores them.
       const own: i32[] = []
-      ftHeldSets(nodeTyIxOf(parenPeelIx(v)), own, if pin { 0 } else { -1 })
+      const vt = nonNullTy(nodeTyIxOf(parenPeelIx(v)))
+      const vo = if vt >= 0 && !pin { tyAt(vt) } else { null }
+      // At a written record type a function field converts at its own type; the rest are held.
+      for k in if vo is TyObj { vo.objFieldTypes } else { [nodeTyIxOf(parenPeelIx(v))] } {
+        if !(vo is TyObj && tyAt(nonNullTy(k)) is TyFunc) {
+          ftHeldSets(k, own, [])
+        }
+      }
       for e in own {
         if !ftUnionSiteTakes(e, ftFnUnion(us[vi])) { held.push(e) }
       }
@@ -516,7 +518,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       // A record literal's field values are delivered at its written fields' types.
       for t in tails {
         const lit = nodeAt(t) is ObjLit && !pin
-        if t != parenPeelIx(v) || lit { ftHeldSets(nodeTyIxOf(t), held, 0) }
+        if t != parenPeelIx(v) || lit { ftHeldSets(nodeTyIxOf(t), held, []) }
       }
       const vn = nodeAt(parenPeelIx(v))
       for r in if vn is ArrayLit { vn.arrElems } else { [parenPeelIx(v)] } {
@@ -594,7 +596,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     }
     for v in hv {
       const held: i32[] = []
-      ftHeldSets(nodeTyIxOf(parenPeelIx(v)), held, 0)
+      ftHeldSets(nodeTyIxOf(parenPeelIx(v)), held, [])
       for e in held { stored[e] = true }
     }
     sx = sx + 1
@@ -1291,7 +1293,12 @@ export function ftCallFreshLits(c: Call): boolean {
   for lf in leaves {
     const l = parenPeelIx(lf)
     const ln = if l >= 0 && l < P.nodes.length { nodeAt(l) } else { null }
-    if !(ln is ObjLit) && !ftListOfRecLits(l) { return false }
+    // A record literal, or a non-empty list literal of record literals, none spread.
+    const es = if ln is ObjLit { [] } else if ln is ArrayLit && ln.arrElems.length > 0 { ln.arrElems } else { [-1] }
+    for e in es {
+      const x = if e >= 0 { parenPeelIx(e) } else { -1 }
+      if x < 0 || x >= P.nodes.length || !(nodeAt(x) is ObjLit) { return false }
+    }
   }
   return true
 }
@@ -1339,17 +1346,6 @@ function ftLitFreshDeep(l: i32, path: i32[]): boolean {
     if rec && !ftLitFreshDeep(v, path) { return false }
   }
   path.pop()
-  return true
-}
-
-// Whether node `l` is a list literal of record literals, none spread.
-function ftListOfRecLits(l: i32): boolean {
-  const n = if l >= 0 && l < P.nodes.length { nodeAt(l) } else { null }
-  if !(n is ArrayLit) || n.arrElems.length == 0 { return false }
-  for e in n.arrElems {
-    const x = parenPeelIx(e)
-    if x < 0 || x >= P.nodes.length || !(nodeAt(x) is ObjLit) { return false }
-  }
   return true
 }
 
