@@ -1,3 +1,4 @@
+import { fnNameIsLambda } from "./ast"
 import { fnrepWalked, fnrepWalkedReset } from "./fnrep_state"
 import { monoLamTplReset, monoLamTplStep } from "./emit_lam_tpl"
 import {
@@ -15,7 +16,7 @@ import { ckPassReset } from "./check_stats"
 // `elabPinCallNow` is ambient by choice: a hole pin is noted deep in the relate code, which has
 // no call to hand it, so the call check sets it and restores it (D17926 threads it instead).
 
-import { cwIxCovers } from "./check_write_scan"
+import { cwIxCovers, cwIxReadCovered } from "./check_write_scan"
 import { nodeLastTok, nodeStartTok } from "./fmt_util"
 import {
   setPinAny,
@@ -1209,8 +1210,43 @@ export function elabKeyAtDefault(k: i32): boolean {
   return k >= 0 && (elabDefaultReachedKeys[k] ?? false)
 }
 
-// Each nested declaration's enclosing declaration, -1 at module scope, from the generic pass.
-export let elabEncl: {[i32]: i32} = Map()
+// Declaration `d`'s enclosing function declaration, -1 at module scope.
+export function elabEnclOf(d: i32): i32 {
+  cwIxBuild()
+  // A node minted since the index's build (a clone) answers as its source.
+  const x = if d >= 0 && !cwIxReadCovered(d) { nodeSrcOf(d) } else { d }
+  let cur = if x >= 0 && cwIxReadCovered(x) { cwIxParent[x] } else { -1 }
+  let guard = 0
+  while cur >= 0 && cur < P.nodes.length && guard < 4096 {
+    if nodeAt(cur) is FuncDecl { return cur }
+    cur = if cwIxReadCovered(cur) { cwIxParent[cur] } else { -1 }
+    guard = guard + 1
+  }
+  return -1
+}
+
+// Whether `d` is a nested declaration: a lambda anywhere, or a named function inside another.
+export function elabIsNested(d: i32): boolean {
+  if d < 0 || d >= P.nodes.length { return false }
+  const n = nodeAt(d)
+  return n is FuncDecl && (n.fnName == "" || fnNameIsLambda(n.fnName) || elabEnclOf(d) >= 0)
+}
+
+// Every nested declaration, in node order; recomputed when the arena grows.
+let elabNestedMemo: i32[] = []
+let elabNestedMemoLen = -1
+export function elabNestedDecls(): i32[] {
+  if elabNestedMemoLen == P.nodes.length { return elabNestedMemo }
+  const out: i32[] = []
+  let d = 0
+  while d < P.nodes.length {
+    if elabIsNested(d) { out.push(d) }
+    d = d + 1
+  }
+  elabNestedMemo = out
+  elabNestedMemoLen = P.nodes.length
+  return out
+}
 
 // The nested declarations whose template check found them open: a signature or type parameter, or
 // an encloser's open signature, that its instances bind.
@@ -1225,7 +1261,6 @@ export function elabNestNote(
   paramTys: i32[],
 ) {
   if elabCapLive() || inferQuiet { return 0 }
-  elabEncl[decl] = enclDecl
   let open = nTyParams > 0
   for p in paramTys {
     if p >= 0 && p < T.tys.length && tyHasTyVar(p) { open = true }
@@ -1245,7 +1280,7 @@ export function elabNestNote(
     if en is FuncDecl && en.fnName == "" && en.fnParams.length == 1 {
       open = true
     }
-    enc = elabEncl[enc] ?? -1
+    enc = elabEnclOf(enc)
     up = up + 1
   }
   if open { elabNestOpen[decl] = true }
@@ -5836,7 +5871,7 @@ export function elabCapReset() {
   elabDefaultReachedKeys = Map()
   elabCapStack = []
   elabCapKeyStack = []
-  elabEncl = Map()
+  elabNestedMemoLen = -1
   elabLayoutOpenDecls = Map()
   elabNestOpen = Map()
   elabHoleRowDecl = []
