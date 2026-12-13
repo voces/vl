@@ -279,9 +279,13 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     `compiler/ir_rep.vl:placeRepAt`: -1 where no function can be held there, -2 where the place
     holds a function and the decision does not serve it yet. A record field's, a list element's
     and a map value's; the builder reads the last two through `elemPlaceRepAt` and `mapValRepAt`.
-  - `compiler/arrow_compose.vl:acArgFwds` (table `compiler/compose_fwds.vl`): the parameters a
-    composed instance's join carries into a named callee's argument, read by the elaboration's mint
-    forwards (`compiler/emit_elab.vl:elabMintFactsPass`) and, per read, by `elabMintHandedIn`.
+  - `compiler/emit_elab.vl:elabCallFacts` (store `compiler/elab_facts.vl`): each instance's
+    per-call facts, read off the elaboration's own types once each run's walk is over: a call whose
+    callee holds a function set at the instance (its instance type, else its set twin's) notes the
+    set, what each member returns at the call's argument types, the instance's call set, the
+    parameter's bundle signature and a binding called at two signatures. Read after the walk, not
+    inside it: instancing a member at a call's types settles new keys, and doing that in the middle
+    of a key's walk reorders the walk (the `d18081` cells then trap).
   - Legacy co-producer, read here: `compiler/check_fn_tag.vl:fnTagDecide`, through `ftTryComposed`,
     writes the tag the composed facts decide (removed by FNREP R3-5 and R4-6): the check's tag
     decision of a set the composed facts name and leave closed, whose members are not all closed
@@ -331,7 +335,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     through `tagCallArms` by the emitter's dispatch and by mono's walk of its arms
     (`compiler/emit_mono.vl:monoWalk`). Legacy co-producer: `compiler/emit_mono.vl:monoTagSetAt`
     decides a cloned call's set for itself and copies it onto the clone (`fnTagCallCopy`), which
-    `tagSetAt` then reads as the noted set; removed by FNREP R3-5 with the mint facts it reads.
+    `tagSetAt` then reads as the noted set; it reads the elaboration's call facts
+    (`elabFactSoleSet`).
 
 ## Entry points
 
@@ -431,11 +436,6 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   encloser's type parameter (`compiler/check_fn_tag.vl:ftInstLamIdOk`, read by every lambda leaf), so each instance
   builds the join's ids at its calls' arms. Removed by FNREP R3-3b, once a returned list's set is
   followed to its callers' calls (R3-4).
-- Legacy: the decision after the elaboration retries each set an instance's mint fact names
-  (`viaMint` in `compiler/check_fn_tag.vl:fnTagDecide`); removed once storage leaves the type
-  (FNREP R4-4, R4-5): a hole function's set the check tagged puts its set type into the
-  elaboration's re-check of an instance, where two calls handing two such sets bind one member's
-  hole at both, so the second call keys no instance.
 - A call row the composition cannot key (a hole parameter the row leaves unbound, an argument
   that does not close: `compiler/arrow_compose.vl:acEnqueue`) composes no instance and marks no set
   open, so a set handed there is decided on the facts of the instances it did compose; the

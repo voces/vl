@@ -1025,8 +1025,8 @@ instance's (legacy below); its open work list is
 - An instance's test reads its operand's type at the key through `elabNodeTy`, the
   units' record, so its answer is the units' operand. Removed when that reader answers by
   substitution (I3's `elabNodeTys` bank step).
-- A call through a parameter a key binds to a function set (a mint fact,
-  `compiler/check_mint.vl:mintFactNote`) has no type at the instance by substitution: its template
+- A call through a parameter a key binds to a function set (a per-call fact,
+  `compiler/elab_facts.vl:elabFactNote`) has no type at the instance by substitution: its template
   is a hole the key binds open, and the members' agreed result is only in the fact, which
   `elabNodeTy` does not read. Removed when the call's term is evaluated through the set's reach
   from that fact.

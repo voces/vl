@@ -32,7 +32,6 @@ import {
 } from "./ast"
 import { handBackArgOf } from "./check_hand_back"
 import { memberArgClosed, memberBindingAt } from "./check_member_binding"
-import { composeFwdNote, composeFwdsReset } from "./compose_fwds"
 import {
   T,
   TY_NEVER,
@@ -204,7 +203,6 @@ export function arrowComposeStateReset() {
   acLoseAt = []
   acCurNames = []
   acCurTys = []
-  composeFwdsReset()
   return 0
 }
 
@@ -227,7 +225,6 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   acRejects = 0
   acElemSig = Map()
   acNoFnMemo = Map()
-  composeFwdsReset()
   arrowComposedReset()
   // A program holding no set of functions makes no call through one: nothing to compose.
   if fnTagSetIds().length == 0 { return 0 }
@@ -1184,118 +1181,8 @@ function acHeldSeed(q: i32, d: i32, ps: i32[], names: string[], tys: i32[]) {
     }
     i = i + 1
   }
-  if f is FuncDecl {
-    acRootedBuild(ps, ed, ev, nv)
-    acArgFwds(d, f.fnBody, ps, ed, ev)
-  }
+  if f is FuncDecl { acRootedBuild(ps, ed, ev, nv) }
   return 0
-}
-
-// Notes each read of a parameter of `d`, or of a function nested in `body`, whose value the join
-// carries into an argument of a call in `body` to a named function, as handed on to the callee's
-// parameter at that position (`composeFwdNote`).
-function acArgFwds(d: i32, body: i32, ps: i32[], ed: i32[], ev: i32[]) {
-  const ins: {[i32]: i32[]} = Map()
-  let i = 0
-  while i < ed.length {
-    const r = pcFind(acPc, ed[i])
-    const vs = ins[r] ?? []
-    vs.push(ev[i])
-    ins[r] = vs
-    i = i + 1
-  }
-  // Each parameter in scope, by its node: the function declaring it.
-  const owner: {[i32]: i32} = Map()
-  for p0 in ps { owner[p0] = d }
-  const calls: i32[] = []
-  const xs: i32[] = [body]
-  while xs.length > 0 {
-    const x = xs.pop()
-    if x < 0 || x >= P.nodes.length { continue }
-    for c in nodeChildren(x) { xs.push(c) }
-    const n = nodeAt(x)
-    if n is FuncDecl {
-      for p1 in n.fnParams { owner[p1] = x }
-    }
-    if n is Call && !hasNamedArgs(n.callArgNames) { calls.push(x) }
-  }
-  for x in calls {
-    const n = nodeAt(x)
-    if !(n is Call) { continue }
-    const cf = parenPeelIx(n.callFn)
-    const cd = if acAt(cf) is Ident { identDeclOf(cf) } else { 0 - 1 }
-    const cn = if cd >= 0 { nodeAt(cd) } else { null }
-    if !(cn is FuncDecl) || cn.fnName == "" || fnNameIsLambda(cn.fnName) {
-      continue
-    }
-    let j = 0
-    while j < n.callArgs.length && j < cn.fnParams.length {
-      const rs: i32[] = []
-      acFlowParams(n.callArgs[j], owner, ins, rs, [])
-      for rd in rs { composeFwdNote(rd, cd, j) }
-      j = j + 1
-    }
-  }
-  return 0
-}
-
-// Adds to `out` each read of a parameter in `owner` whose value flows into value `v0`, by the
-// join's edges `ins` (per root, the values written there); `seen` holds the values met.
-function acFlowParams(
-  v0: i32,
-  owner: {[i32]: i32},
-  ins: {[i32]: i32[]},
-  out: i32[],
-  seen: i32[],
-) {
-  const v = parenPeelIx(v0)
-  if v < 0 || i32ListHas(seen, v) { return 0 }
-  seen.push(v)
-  const vn = acAt(v)
-  const pd = if vn is Ident { identDeclOf(v) } else { 0 - 1 }
-  if pd >= 0 && owner.has(pd) {
-    if !i32ListHas(out, v) { out.push(v) }
-    return 0
-  }
-  const ys = acYields(v)
-  if ys != null {
-    for y in ys { acFlowParams(y, owner, ins, out, seen) }
-    return 0
-  }
-  if vn is Spread { return acFlowParams(vn.spdArg, owner, ins, out, seen) }
-  if vn is ArrayLit {
-    for el in vn.arrElems { acFlowParams(el, owner, ins, out, seen) }
-    return 0
-  }
-  if vn is ObjLit {
-    for fi in vn.objFields {
-      const fn0 = nodeAt(fi)
-      if fn0 is FieldInit { acFlowParams(fn0.fiValue, owner, ins, out, seen) }
-    }
-    return 0
-  }
-  // A place carries every value written into its class or a slot under it.
-  const q = acPlaceOf(v)
-  const r = if q >= 0 { pcFind(acPc, q) } else { 0 - 1 }
-  if r < 0 { return 0 }
-  for rr in ins.keys() {
-    if acRootUnder(rr, r) {
-      for w in ins[rr] ?? [] { acFlowParams(w, owner, ins, out, seen) }
-    }
-  }
-  return 0
-}
-
-// Whether root `rr` is root `r` or a slot under it, at any depth.
-function acRootUnder(rr: i32, r: i32): boolean {
-  let c = rr
-  const seen: i32[] = []
-  while c >= 0 && !i32ListHas(seen, c) {
-    if c == r { return true }
-    seen.push(c)
-    c = acUpR[c] ?? (0 - 1)
-  }
-  return false
 }
 
 // The places a container value with no class moves into, in the join in hand.
@@ -2102,45 +1989,6 @@ function acSigStr(args: i32[], ret: i32): string {
   let out = ""
   for a in args { out = out + elabCanonStr(a, []) + "," }
   return out + "=>" + elabCanonStr(ret, [])
-}
-
-// Enqueues member `m` at argument types `args`, at the binding an arm the check builds records
-// (`memberBindingAt`); -1 where none keys it.
-function acMemberAt(m: i32, args: i32[]): i32 {
-  const rn: string[] = []
-  const out: i32[] = []
-  if !memberBindingAt(m, args, rn, out) { return 0 - 1 }
-  return acAdd(m, rn, out)
-}
-
-// Type `t` spelled with every function type, in any list or record, as `F`.
-function acSpell(t: i32, seen: i32[]): string {
-  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) {
-    return elabCanonStr(t, [])
-  }
-  if fnTagSetOfTy(t) >= 0 { return "F" }
-  seen.push(t)
-  const tt = tyAt(t)
-  const o = match tt {
-    TyFunc => "F"
-    TyArray => acSpell(tyElemOf(tt), seen) + "[]"
-    TyObj => acSpellFields(tt, seen)
-    // Neither holds a function a key spells apart, or one holding one is keyed whole.
-    TyVar | TyNullable | TyNeg | TyMap | TyUnion | TyPrim | TyErr | TyLit => elabCanonStr(t, [])
-  }
-  seen.pop()
-  return o
-}
-
-// Record type `tt`'s fields spelled by `acSpell`.
-function acSpellFields(tt: TyObj, seen: i32[]): string {
-  let o = "{"
-  let i = 0
-  while i < tt.objFieldNames.length && i < tt.objFieldTypes.length {
-    o = o + tt.objFieldNames[i] + ":" + acSpell(tt.objFieldTypes[i], seen) + ","
-    i = i + 1
-  }
-  return o + "}"
 }
 
 // The binding `decl` is instanced at for call binding `names0`/`tys0`, into `names`/`tys`: the
