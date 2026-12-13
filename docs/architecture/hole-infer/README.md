@@ -175,7 +175,18 @@ of its holes.
    (`ufcsRevalidatePins`) applies the element pins but not the lambda pins. The walk's head
    (`compiler/check_assignable.vl:solveHeadAt`) runs before the notes and every rule step: it
    rebinds the call's binding by each literal argument a hole call takes, from the callee's
-   hole-call `BND_ARG` rows grouped by hole. The
+   hole-call `BND_ARG` rows grouped by hole. Its group step
+   (`compiler/check_calls.vl:holeCallSteps`) then judges and pins each function value a hole is
+   bound to at the instances the calls through that hole ask. It finds those calls from the
+   callee's use rows (`compiler/check_relate_core.vl:holeUseCalls`): a body's own check records,
+   on the declaration whose variable it is, a `BND_ARG` row for each call through a type
+   variable (`ACF_HOLE_CALL`) and for each hand-on of one, as another call's argument
+   (`ACF_HANDON`, followed into what that call runs) or inside a literal argument
+   (`ACF_HANDON_LIT`, open) (`compiler/check_calls.vl:noteCallHoleUses`), and each name read of
+   an un-annotated parameter (`ACF_HOLE_READ`), from which a literal hand-on's follow counts the
+   receiver's other reads (`holeBindLitForward`). The group runs ahead of the rows because its
+   pins feed the call's binding notes and `cstrPinBinding`, which builds the walk's own binding.
+   The
    instance-allocation, elaboration and binding notes, the declared bounds
    (`checkBoundsAtCall`), record-delivery validation (`validateRcwPins`), the coalesce bank
    (`bankCoalHoles`) and the return chain run around the walk by design: they record the call
@@ -448,9 +459,9 @@ still answer part of a hole's type.
   apart, an emit refusal; removed when the return set's re-join builds a width-term list at its
   own type wherever a member's element does not hold every number.
 - A literal beside a written union of parameters (`[a, b, 2.5]`) keeps its own type, and the pin
-  folds it into the union's members, kept apart, through a table keyed by the join's type index
-  (`compiler/check_tp_join.vl:tpParamLitJoins`, read by `paramLitRejoin`); removed when a literal's
-  width is derived over two or more parameters.
+  folds it into the union's members, kept apart, by the written union its join row names
+  (`compiler/check_types.vl:TyUnion.uRejoin`, read by `substRejoinApart`); removed when a
+  literal's width is derived over two or more parameters.
 - A `??` whose default is itself a join of fresh record literals over a parameter (`r ?? (if b {
   { f: t } } else { { f: 3 } })`) is answered over the whole operand, and the instance builds the
   inner join's arms otherwise, an emit refusal at a widening pin; removed when an operand's own
@@ -515,12 +526,6 @@ still answer part of a hole's type.
   call edges do not record; removed when every call edge, through any function-holding place,
   is recorded.
 - The invariant is not checked mechanically.
-- The call keeps fixed instance steps ahead of the solver walk, after its head's literal
-  rebinding: the hole-call judges (`compiler/check_calls.vl:judgeFnArgHoleCalls`,
-  `judgeSetMemberFieldCalls`) and the instance pins (`instGenFnHolePins`, `pinUnreadGenFnArgs`,
-  `pinHoleLambdaVals`), which find the callee's hole calls by walking its body
-  (`compiler/check_relate_core.vl:holeBindAt`). Removed when forwarders record hand-on rows:
-  `holeBindAt`'s body walk is then replaced by rows and the steps run in the walk.
 - A lambda argument's type is also read from callee `BND_ARG` rows outside the walk, by folds
   that refuse when two rows disagree (`compiler/check_assignable.vl:holeLambdaSeedTy`,
   `holeLambdaDefers`, `holeFnArgRetTy`, `compiler/check_calls.vl:holeHandOnAdopt`); they filter
