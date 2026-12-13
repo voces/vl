@@ -119,6 +119,7 @@ import {
   tyPathCycles,
   tyPathWith,
   tySame,
+  tyValMinted,
   tyValOf,
   tyValOpen,
 } from "./check_types"
@@ -195,7 +196,7 @@ import {
   fnTagged,
   fvaListCopyReset,
 } from "./check_fn_tag_facts"
-export { fnTagTyIsTagged } from "./check_fn_tag_facts"
+export { fnTagTyIsTagged, fnTagUnionHoldsFn } from "./check_fn_tag_facts"
 export { fnDeclNameIs } from "./ast"
 
 // Whether an elaboration is recording, and the quiet depth it records at.
@@ -2055,7 +2056,6 @@ export function fnSetDecidedTag(ms: i32[], key: string): i32 {
   const s = fnSets.length - 1
   fnSetByKey[k] = s
   fnTagStorageWrite(s, true)
-  fnTagFnrepMarked.push(s)
   return s
 }
 
@@ -5724,8 +5724,6 @@ export function fnTagArmsAtSet(ix: i32, s: i32, arms: i32[]) {
   return 0
 }
 
-// The sets FNREP's re-type tagged beyond the check's (`fnTagMarkSwap`): its own decision.
-export let fnTagFnrepMarked: i32[] = []
 
 // Records set `s` as tagged, with leaf `leaves[k]` naming member `ids[k]`.
 export function fnTagMark(s: i32, leaves: i32[], ids: i32[]) {
@@ -5877,6 +5875,9 @@ export function elabCapReset() {
   elabCapStack = []
   elabCapKeyStack = []
   elabNestedMemoLen = -1
+  elabNestedMemo = []
+  fnFieldHandTys = Map()
+  fnFieldHandFrom = Map()
   elabLayoutOpenDecls = Map()
   elabHoleRowDecl = []
   elabHoleRowFrom = []
@@ -6226,7 +6227,7 @@ function fnTagHeldFnTyOf(t: i32): i32 {
   const u = if t >= 0 { nonNullTy(t) } else { -1 }
   const n = if u >= 0 && u < T.tys.length { tyAt(u) } else { null }
   if n is TyArray { return fnTagHeldFnTyOf(tyElemOf(n)) }
-  if n is TyMap { return fnTagHeldFnTyOf(n.mVal) }
+  if n is TyMap { return fnTagHeldFnTyOf(tyValMinted(n)) }
   return if n is TyFunc && fnTagSetOfTy(u) >= 0 { u } else { -1 }
 }
 
@@ -6285,7 +6286,7 @@ function fnTagFieldWritesJoin(p: i32, at: i32) {
     const ft = o.objFieldTypes[k]
     const base = fnTagSetOfTy(ft)
     const ws = if base >= 0 { cwDeclFieldFnWrites(p, o.objFieldNames[k]) } else { [] }
-    if ws.length > 0 && ws[0] >= 0 && tyAt(ft) is TyFunc {
+    if ws.length > 0 && ws[0] >= 0 && tyAt(ft) is TyFunc && fnTagWritesLambda(ws) {
       const key = i32ToStr(p) + "|" + o.objFieldNames[k]
       const had = fnParamFieldJoins[key] ?? -1
       const b0 = if had >= 0 { fnSetIntern(fnSetUnion(had, base)) } else { base }
@@ -6307,6 +6308,16 @@ function fnTagFieldWritesJoin(p: i32, at: i32) {
     k = k + 1
   }
   return 0
+}
+
+// Whether functions `ws` written to a field hold a lambda, which the read after the write cannot
+// narrow to as it does a declared function, so the field's set must hold it.
+function fnTagWritesLambda(ws: i32[]): boolean {
+  for w in ws {
+    const wn = if w >= 0 && w < P.nodes.length { nodeAt(w) } else { null }
+    if wn is FuncDecl && (wn.fnName == "" || fnNameIsLambda(wn.fnName)) { return true }
+  }
+  return false
 }
 
 // Record type `at` handed un-annotated parameter `p`, with each written field at the joined set
@@ -7248,7 +7259,6 @@ export function checkElabCapStateReset() {
   elabLitBankHook = elabLitBankNone
   adoptEvalOn = false
   litAdoptedAt = Map()
-  fnTagFnrepMarked = []
   callBuiltRow = Map()
   elabCallDemandFn = elabCallDemandNone
   elabCapEntryParams = []
