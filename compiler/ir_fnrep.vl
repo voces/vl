@@ -325,11 +325,13 @@ import {
   TyArray,
   TyFunc,
   TyLit,
+  TyMap,
   TyNullable,
   TyObj,
   TyUnion,
   litBaseTy,
   mkFuncTy,
+  mkMapTy,
   mkNullableTy,
   mkUnionRow,
   nhInnerOpen,
@@ -5332,6 +5334,11 @@ function containerNodes(
         i = i + 2
         continue
       }
+      // A map's value slot is re-typed only where the path reaches a function leaf there.
+      if path.indexOf(MAP_SLOT) >= 0
+        && !fnLeafTy(slotTyOf(nodeTyIn(ns[i], ns[i + 1]), path)) {
+        return false
+      }
       outNodes.push(ns[i])
       outNodes.push(ns[i + 1])
       outNames.push(path)
@@ -5356,18 +5363,16 @@ function slotStep(
   crs: i32[],
   paths: string[],
 ): boolean {
-  // A container held as a map's value or key has no slot path here: its class is held.
-  if inner != ""
-    && isSlotPlace(q)
-    && placeKind[q] != "f"
-    && placeKind[q] != "e" {
+  // A container held as a map's key has no slot path here: its class is held.
+  const kd = placeKind[q]
+  if inner != "" && isSlotPlace(q) && kd != "f" && kd != "e" && kd != "m" {
     return false
   }
-  if placeKind[q] != "f" && placeKind[q] != "e" { return true }
+  if kd != "f" && kd != "e" && kd != "m" { return true }
   const cr = home[q] ?? -1
   // A list's element storage is its rep's, so an element place with no container is held.
-  if cr < 0 { return placeKind[q] != "e" }
-  const nm = if placeKind[q] == "e" { ELEM_SLOT } else { names[q] ?? "" }
+  if cr < 0 { return kd != "e" }
+  const nm = if kd == "e" { ELEM_SLOT } else if kd == "m" { MAP_SLOT } else { names[q] ?? "" }
   if nm == "" || slotSteps(inner).length >= MAX_SLOT_DEPTH { return false }
   crs.push(cr)
   paths.push(if inner == "" { nm } else { nm + SLOT_SEP + inner })
@@ -5389,7 +5394,9 @@ function containerPlaces(
   while k < work.length {
     const q = work[k]
     k = k + 1
-    if placeKind[q] != "f" && placeKind[q] != "e" { continue }
+    if placeKind[q] != "f" && placeKind[q] != "e" && placeKind[q] != "m" {
+      continue
+    }
     const cr = home[q] ?? -1
     if cr < 0 || (seen[cr] ?? false) { continue }
     seen[cr] = true
@@ -5487,6 +5494,12 @@ function slotReplaced(t: i32, name: string, v1: i32): i32 {
     const u1 = mkUnionRow(ms, o.uJoin, o.uHole)
     fnrepOriginNote(u1, fnrepOriginOf(t))
     return u1
+  }
+  if o is TyMap && name == MAP_SLOT {
+    if v1 == o.mVal { return t }
+    const mt = mkMapTy(o.mKey, v1, o.mSet)
+    fnrepMintedNote(mt)
+    return mt
   }
   if o is TyArray && name == ELEM_SLOT {
     if v1 == tyElemOf(o) { return t }
@@ -5591,6 +5604,8 @@ function leafAgree(a: i32, b: i32, own: i32): boolean {
 
 // The slot name a list's element place takes among a container's slot names.
 const ELEM_SLOT = "[]"
+// The slot name a map's value place takes among a container's slot names.
+const MAP_SLOT = "{}"
 // The separator of a slot path's names, outermost first; no field name holds it.
 const SLOT_SEP = "/"
 // The most slots a path crosses; a longer one is a recursive container, held.
@@ -5634,6 +5649,7 @@ function slotTyOfOne(t: i32, nm: string): i32 {
   }
   const o = o0
   if o is TyArray { return if nm == ELEM_SLOT { tyElemOf(o) } else { -1 } }
+  if o is TyMap { return if nm == MAP_SLOT { o.mVal } else { -1 } }
   if !(o is TyObj) { return -1 }
   const k = strListIndexOf(o.objFieldNames, nm)
   return if k < 0 { -1 } else { o.objFieldTypes[k] }
@@ -5866,7 +5882,12 @@ function retypeNodes(ps: i32[]): i32[] {
   }
   for q in ps {
     const kd = placeKind[q]
-    if kd == "p" || kd == "r" || kd == "t" || kd == "f" || kd == "e" {
+    if kd == "p"
+      || kd == "r"
+      || kd == "t"
+      || kd == "f"
+      || kd == "e"
+      || kd == "m" {
       continue
     }
     const n = placeNodeOf(q)
