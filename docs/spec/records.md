@@ -259,11 +259,7 @@ print(j.b) // prints 2
 > record, which a copy would split, at any depth. Only a storage that actually receives two
 > layouts becomes a view, so programs that never mix layouts pay nothing.
 
-> Status: a top-level binding that narrows a record inside a nullable passes `vl check` and
-> fails to build (D18497).
-
 ```vl
-// diverges: D18497
 type A = { x: i32 }
 type B = { x: i32, y: i32 }
 const b: B = { x: 1, y: 2 }

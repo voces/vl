@@ -308,17 +308,12 @@ print(p(3)) // prints 3
 print(p("s")) // prints s
 ```
 
-> Status: a generic value handed back inside a closure and called at two types checks clean and
-> fails to build, "a generic function taken as a value reaches no call that fixes its type"
-> (D16934).
-
 ```vl
 function a<T>(x: T): T { return x }
 function wrap<F>(f: F) { return () => f }
 const w = wrap(a)
 print(w()(3)) // prints 3
 print(w()("s")) // prints s
-// diverges: D16934
 ```
 
 <a id="t9-4"></a>**T9.4** A type alias may take type parameters.
