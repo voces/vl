@@ -1,4 +1,5 @@
 import { holeArgOwnTy } from "./check_hole_pins"
+import { crParamOnlyCalled } from "./check_call_retire"
 import { memberArmRowNote } from "./check_member_binding"
 import { nodePos } from "./fmt_util"
 import { quietEnterFlat, quietLeaveFlat } from "./check_cursor"
@@ -50,6 +51,7 @@ import {
   cwIxBuild,
   cwIxCovers,
   cwIxUp,
+  cwIxUpAux,
   cwUseCaptures,
 } from "./check_write_scan"
 
@@ -275,11 +277,17 @@ function ftIdOk(d: i32): boolean {
   return ftLambdaIdOk(d)
 }
 
-// Whether named function `d` has no one signature a closure could take: its own type is open, at a
-// type parameter, an un-annotated parameter or the result. A lambda is a bundle of its instances.
+// Whether function `d` has no one signature a closure could take: its own type is open, at a type
+// parameter, an un-annotated parameter or the result. A lambda is a bundle of its instances unless
+// the function it is handed to reads that parameter other than as a callee (`crParamOnlyCalled`).
 function ftNoOneSig(d: i32): boolean {
   const f = nodeAt(d)
-  const t = if f is FuncDecl && f.fnName != "" && !fnNameIsLambda(f.fnName) { nodeTyOf(d) } else { -1 }
+  const named = f is FuncDecl && f.fnName != "" && !fnNameIsLambda(f.fnName)
+  const up = if !named && cwIxCovers(d) { cwIxUp[d] } else { -1 }
+  const cn = if up >= 0 { nodeAt(up) } else { null }
+  const cd = if cn is Call { identFnDeclOf(parenPeelIx(cn.callFn)) } else { -1 }
+  const held = cd >= 0 && !crParamOnlyCalled(cd, cwIxUpAux[d])
+  const t = if named || held { nodeTyOf(d) } else { -1 }
   return t >= 0 && (tyHasHole(t) || tyHasTyVar(t))
 }
 
@@ -860,18 +868,6 @@ export function fnTagValueArmFn(c: i32, d: i32, sig: i32): i32 {
   return -1
 }
 
-// Whether every member of set `s` takes as many parameters as function type `f`.
-function ftMembersTakeArity(s: i32, f: TyFunc): boolean {
-  for d in fnTagMembers(s) {
-    const t = nodeTyIxOf(d)
-    const ft = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-    if !(ft is TyFunc) || ft.fnParamTypes.length != f.fnParamTypes.length {
-      return false
-    }
-  }
-  return true
-}
-
 // The value arms of set `s` at site `c`, where a value carrying `s` is delivered at type `dt`: a
 // closed function type, or a record closing the fields that hold `s`. Each member is called at
 // each such signature, so its instance there exists for the conversion to a closure to take.
@@ -959,7 +955,7 @@ function ftValueSiteCarries(site: i32, dt: i32, s: i32): boolean {
   const dob = tyAt(dn)
   if !(dob is TyFunc) || tyHasTyVar(dn) || tyHasHole(dn) { return false }
   if fnTagSetOfTy(ct) == s { return true }
-  return fnTagSetOfTy(ct) < 0 && tyHasHole(ct) && ftMembersTakeArity(s, dob)
+  return fnTagSetOfTy(ct) < 0 && tyHasHole(ct)
 }
 
 // The distinct results of `s`'s members at closed function type `dt`'s parameters where site `site`
