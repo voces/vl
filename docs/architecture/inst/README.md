@@ -1110,7 +1110,14 @@ instance's (legacy below); its open work list is
   (`compiler/emit_elab.vl:elabEmitNodeTy`) prefers it where it is closed at k, the template's term
   at k where it is open, and the checked type substituted where k recorded nothing or the emitter
   retyped the node since, and `compiler/inst_ty.vl:tyAt`'s derivation (adoption's join
-  destinations) reads it the same way. Removed by the emit half's step. Mono's reader (`elabInstNodeTy`) still
+  destinations) reads it the same way. That derivation moves once the template's term at the key
+  answers what the record does for: a value join (`if`, `match`, `??`) of open arms, whose
+  template join names no instance's and whose members keep the arms' order; a literal beside an
+  open arm, at its width there; a method or function field read off a hole receiver; a record
+  read at its declared name; a list slot a test narrows; a lambda in a tagged set's list; and a
+  hole parameter read as a union of its callers' types. A field read over a receiver the template
+  types at a variable is already the field at the key (`compiler/emit_elab.vl:elabFieldReadAt`).
+  The rest are removed by the emit half's step. Mono's reader (`elabInstNodeTy`) still
   substitutes an open record; removed when mono reads `elabNodeTy` (or the term) and
   `elabInstNodeTy` is deleted. The plan's read-time reads (`eplBoundOf`, `eplArgTy`,
   `eplFrameResult`, `eplHolderTy`, and from `eplRebuildLeaf` `eplFrameMember`, `eplUnderFrame`,
