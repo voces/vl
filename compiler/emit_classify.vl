@@ -189,6 +189,7 @@ import {
 } from "./check_node_tys"
 import {
   callBuiltRowOf,
+  elabTyClosed,
   fnTagBindHolds,
   fnTagHoldsTy,
   fnTagListTy,
@@ -394,6 +395,8 @@ import {
   elabCallResultTy,
   elabDeclFnOf,
   elabDeliveredSlotTy,
+  elabEmitNodeTy,
+  elabEnclosingFn,
   elabFnReturnsRecordAt,
   elabFrameKeyOf,
   elabHasHolderMemberTy,
@@ -2502,6 +2505,27 @@ export function letRecBuiltTy(d: i32, frame: i32): i32 {
   return if letBindTy(d, frame) == rb { rb } else { -1 }
 }
 
+// Annotated binding `letIx`'s type in function `fnIx`. A spelled type is the binding's type at the
+// instance's key: an instance's clone of the annotation copies the type column the template held,
+// which is one instance's adoption (D19269). A bare type parameter is the frame's binding of it,
+// which follows the storage its value is built at (D14426). -1 for an unannotated binding.
+export function letAnnTyAt(letIx: i32, fnIx: i32): i32 {
+  const d = nodeAt(letIx)
+  if !(d is LetDecl) || d.letType < 0 { return -1 }
+  const own = nodeTyAt(d.letType, fnIx)
+  const src = nodeSrcOr(letIx)
+  const sd = if src >= 0 && src < P.nodes.length { nodeAt(src) } else { null }
+  const st = if sd is LetDecl && sd.letType >= 0 { nodeAt(sd.letType) } else { null }
+  const sfx = elabEnclosingFn(src)
+  const sf = if sfx >= 0 && sfx < P.nodes.length { nodeAt(sfx) } else { null }
+  if st is TypeRef && sf is FuncDecl && strListHas(sf.fnTyParams, st.tyName) {
+    return own
+  }
+  const k = elabKeyOfFn(fnIx)
+  const kt = if k >= 0 { elabEmitNodeTy(src, k) } else { -1 }
+  return if kt >= 0 && elabTyClosed(kt) { kt } else { own }
+}
+
 // The type binding `letIx` holds inside `fnIx`: a storage alias's storage, its annotation's, else
 // its own.
 export function letBindTy(letIx: i32, fnIx: i32): i32 {
@@ -2512,7 +2536,7 @@ export function letBindTy(letIx: i32, fnIx: i32): i32 {
     const ast = elabAliasStorageTy(letIx)
     if ast >= 0 { return ast }
     // An annotation the instance leaves open holds the value written, as the check binds it (D17870).
-    const at = if d.letType >= 0 { nodeTyAt(d.letType, fnIx) } else { 0 - 1 }
+    const at = letAnnTyAt(letIx, fnIx)
     if at >= 0 && !tyHasTyVar(at) { return at }
     if d.letType < 0 || at >= 0 {
       const held = letHeldTyOf(letIx, d.letInit, fnIx)
@@ -10425,12 +10449,13 @@ export function structIndexOfLet(letIx: i32, fnIx: i32) {
     if d.letType >= 0 {
       const lt = nodeAt(d.letType)
       if lt is TypeRef {
-        // The arena rung: this is the emitter's hottest name query and it holds a node, so it
-        // can ask by type. `structIndexByName` finds the row interned under this spelling,
-        // while `structIndexOfTy` finds the first row denoting this type, possibly a
-        // structurally identical twin. Revert this rung if a pair ever surfaces with `repStructSlotsTwin == 0`.
-        let si = structIndexOfTy(nodeTyIxOf(d.letType))
-        if si < 0 { si = structRowOfRecordTy(nodeTyIxOf(d.letType)) }
+        // A literal initializer's row is the binding's: one row per instance type, the one the
+        // literal is built at (D19269: two instances' records are structural twins).
+        const ini = if d.letInit >= 0 { nodeAt(unwrapParen(d.letInit)) } else { null }
+        if ini is ObjLit || ini is ArrayLit {
+          return structIndexOfExpr(d.letInit, fnIx)
+        }
+        const si = structRowOfRecordTy(nodeTyAt(d.letType, fnIx))
         if si >= 0 { return si }
         // A nullable annotation resolves its non-null part, as `collectAnnShapes` interned it:
         // needed when the initializer is a bare `null`, with no struct literal to infer from.
