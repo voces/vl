@@ -69,6 +69,7 @@ import {
   TyNullable,
   TyObj,
   TyUnion,
+  TyVar,
   mkFuncTy,
   tyAt,
   tyElemOf,
@@ -122,9 +123,9 @@ import {
   fnTagEtaValue,
   fnTagEtaWant,
   fnTagHeldNote,
+  fnTagLitHeldRep,
   fnTagMark,
   fnTagMembers,
-  fnTagRepTyOf,
   fnTagSetIsTagged,
   fnTagSetOfTy,
   fnTagTaggedSets,
@@ -268,7 +269,7 @@ let ftTopStmts: {[i32]: boolean} = Map()
 function ftIdOk(d: i32): boolean {
   const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   if !(f is FuncDecl) { return false }
-  if ftNamedDecl(d) && !fnNameIsLambda(f.fnName) {
+  if f.fnName != "" && !fnNameIsLambda(f.fnName) {
     return ftTopStmts[d] ?? false
   }
   return ftLambdaIdOk(d)
@@ -359,12 +360,12 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   // parameter is coerced at each instance (`fnTagEtaWant`); a set nested with an extern is one.
   const ext: {[i32]: boolean} = Map()
   const work: i32[] = []
-  // A set whose members return differently at a closed type taking each is no one closure: it is
-  // delivered there by value arms over its id (D17104).
+  // A closed delivery taking each member's differing result keeps the set tagged (D17104).
   const armed: {[i32]: boolean} = Map()
   for site, ai in ftEscapes {
-    const e = if ai < escTys.length { fnTagSetOfTy(escTys[ai]) } else { -1 }
-    if ai < escDsts.length && ftValueSiteRets(site, escDsts[ai], e).length >= 2 { armed[e] = true }
+    const e = if ai < escTys.length && ai < escDsts.length { fnTagSetOfTy(escTys[ai]) } else { -1 }
+    const n = if e >= 0 { ftValueSiteRets(site, escDsts[ai], e).length } else { 0 }
+    if n >= 2 { armed[e] = true }
   }
   let ei = 0
   while ei < escTys.length && ei < ftEscapes.length {
@@ -414,7 +415,11 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     const vs: i32[] = []
     // Each value's written type where it is a union of function types, else -1.
     const us: i32[] = []
-    if ln is LetDecl && ln.letType >= 0 && ln.letInit >= 0 {
+    // A type parameter is no written type: each instance stores it as its own.
+    if ln is LetDecl
+      && ln.letType >= 0
+      && ln.letInit >= 0
+      && !(tyAt(nodeTyIxOf(lx)) is TyVar) {
       vs.push(ln.letInit)
       us.push(ftFnUnion(nodeTyIxOf(lx)))
     }
@@ -551,8 +556,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     // An open slot (`ftSlotOpen`) has no signature a closure could take: what it holds stays an id.
     const recv = if into && sm is Member { sm.memObj } else if sl is Index { sl.idxArr } else { -1 }
     const open = recv >= 0 && ftSlotOpen(nodeTyIxOf(parenPeelIx(recv)), sx)
-    // So is a value handed to an un-annotated parameter whose slots its function stores into: the
-    // container is the caller's, so the slot is one storage with what is stored there.
+    // So is a value handed to an un-annotated parameter its function stores into.
     const hf = if sn is Call && sm is Ident { identFnDeclOf(parenPeelIx(sn.callFn)) } else { -1 }
     const hfn = if hf >= 0 { nodeAt(hf) } else { null }
     const hv: i32[] = if open { [] } else { sv.slice(0) }
@@ -560,8 +564,9 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       let i = 0
       while i < sn.callArgs.length && i < hfn.fnParams.length {
         const pn = nodeAt(hfn.fnParams[i])
-        const pw = storedIn.has(hfn.fnParams[i])
-        if pn is Param && pn.parType < 0 && pw { hv.push(sn.callArgs[i]) }
+        if pn is Param && pn.parType < 0 && storedIn.has(hfn.fnParams[i]) {
+          hv.push(sn.callArgs[i])
+        }
         i = i + 1
       }
     }
@@ -673,8 +678,8 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
         || hn is Call {
         fnTagHeldNote(h)
       }
-      const orp = if pass == 1 && hn is ObjLit && ht >= 0 { fnTagRepTyOf(ht) } else { -1 }
-      if orp >= 0 && orp != ht { repStampHeldRead(h, orp) }
+      const orp = if pass == 1 && hn is ObjLit && ht >= 0 { fnTagLitHeldRep(ht) } else { -1 }
+      if orp >= 0 { repStampHeldRead(h, orp) }
       h = h + 1
     }
   }
@@ -961,11 +966,11 @@ function ftValueSiteCarries(site: i32, dt: i32, s: i32): boolean {
 // carries `s` there and `dt`'s result takes each, which a value arm per member builds; [] else.
 function ftValueSiteRets(site: i32, dt: i32, s: i32): i32[] {
   const dob = if ftValueSiteCarries(site, dt, s) { tyAt(nonNullTy(dt)) } else { null }
-  const pt = if dob is TyFunc { dob.fnParamTypes } else { null }
   const rs: i32[] = []
-  for d in if dob is TyFunc { fnTagMembers(s) } else { [] } {
-    const r = ftMemberRetAt(d, pt ?? [])
-    if r < 0 || !(dob is TyFunc) || !assignable(r, dob.fnRet) { return [] }
+  if !(dob is TyFunc) { return rs }
+  for d in fnTagMembers(s) {
+    const r = ftMemberRetAt(d, dob.fnParamTypes)
+    if r < 0 || !assignable(r, dob.fnRet) { return [] }
     if rs.length == 0 || !tySame(rs[0], r) { rs.push(r) }
   }
   return rs
@@ -1199,13 +1204,6 @@ function ftGenFnParamHand(site: i32): boolean {
     i = i + 1
   }
   return false
-}
-
-// Whether node `d` declares a named function, generic or not.
-function ftNamedDecl(d: i32): boolean {
-  if d < 0 || d >= P.nodes.length { return false }
-  const f = nodeAt(d)
-  return f is FuncDecl && f.fnName != ""
 }
 
 // The sets an escape of type `t` delivers: its own, or those of its parameters and result.
