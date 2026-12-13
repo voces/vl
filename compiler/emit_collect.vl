@@ -357,7 +357,6 @@ import {
   cloSigBase,
   cloSigKeys,
   cloSigPosBy,
-  cloSigRepFn,
   cloSigTagIds,
   cloSigTagNames,
   cloSigTwin,
@@ -1490,7 +1489,6 @@ export function collectFns(stmts: i32[]) {
   // return kind is known only once inference ran.
   cloSigKeys = []
   cloSigPosBy = Map()
-  cloSigRepFn = []
   // The pool's twin column is rebuilt at the pool's own emit; clear it with the two columns it
   // parallels so a long-lived process cannot read the previous module's folds through a
   // same-length coincidence.
@@ -1498,35 +1496,12 @@ export function collectFns(stmts: i32[]) {
   return fnStmts.length
 }
 
-// The one home of the `$fnsig` intern. Append `key` to the signature table under representative
-// lifted-function `rep` (a real `fnStmts` index, or -1 for a key synthesized from an
-// annotation). A "" key interns nothing; a present key keeps its original slot, so every pass
-// below is idempotent. The paired push is what keeps the two columns the same length.
-function internCloSigKey(key: string, rep: i32) {
-  if key == "" { return 0 }
-  const at = cloSigPosOfKey(key)
-  // A concrete lambda's rep supersedes the synth sentinel, whichever loop interned the key first.
-  if at >= 0 {
-    if rep >= 0 && at < cloSigRepFn.length && cloSigRepFn[at] < 0 {
-      return cloSigRepRefine(at, rep, key)
-    }
-    return 0
-  }
+// The one home of the `$fnsig` intern: append `key` to the signature table. A "" key interns
+// nothing and a present key keeps its original slot, so every pass below is idempotent.
+function internCloSigKey(key: string) {
+  if key == "" || cloSigPosOfKey(key) >= 0 { return 0 }
   cloSigPosBy[key] = cloSigKeys.length
   cloSigKeys.push(key)
-  cloSigRepFn.push(rep)
-  return 0
-}
-
-// The one write of a key's rep after its push: the synth sentinel refined to a concrete lambda.
-// Monotone by contract: a concrete rep is never replaced, and a second write is an internal fault.
-function cloSigRepRefine(at: i32, rep: i32, key: string) {
-  if at < 0 || at >= cloSigRepFn.length || cloSigRepFn[at] >= 0 {
-    return emitFail(
-      "internal: the $fnsig rep of key " + key + " is written twice",
-    )
-  }
-  cloSigRepFn[at] = rep
   return 0
 }
 
@@ -1538,12 +1513,12 @@ function internCloSigOfArmTy(kIn: string, ty: i32) {
   if k == "" { k = unionArmSigKeyTy(ty) }
   if k == "" { return 0 }
   if nulCloMixedUnionUnregisteredTy(ty) { return 0 }
-  return internCloSigKey(k, -1)
+  return internCloSigKey(k)
 }
 
 // Intern the `$fnsig` of function type `ty` at rep -1, keyed by `sigKeyOfTy`. A type the key
 // declines (-1, a type parameter, a part outside the value-call ABI) interns nothing.
-function internCloSigOfTy(ty: i32) { internCloSigKey(sigKeyOfTy(ty), -1) }
+function internCloSigOfTy(ty: i32) { internCloSigKey(sigKeyOfTy(ty)) }
 
 // `internCloSigOfTy` for a nullable closure's inner function type `ty`, skipping the mixed
 // scalar-plus-composite union result `nulCloMixedUnionUnregisteredTy` names.
@@ -1551,7 +1526,7 @@ function internNulCloSigOfTy(ty: i32) {
   const k = sigKeyOfTy(ty)
   if k == "" { return 0 }
   if nulCloMixedUnionUnregisteredTy(ty) { return 0 }
-  return internCloSigKey(k, -1)
+  return internCloSigKey(k)
 }
 
 // Intern every closure `$fnsig` reachable through the result chain of a function type — a
@@ -1593,7 +1568,7 @@ function internCloResultSpineTy(ty: i32, wideShape: boolean) {
     if !takes && wideShape && rt is TyObj {
       takes = structNameOfTy(retTy) == ""
     }
-    if takes { internCloSigKey(sigKeyOfTy(curTy), -1) }
+    if takes { internCloSigKey(sigKeyOfTy(curTy)) }
     if !retIsClosure { return 0 }
     curTy = retTy
   }
@@ -1607,7 +1582,6 @@ function internCloResultSpineTy(ty: i32, wideShape: boolean) {
 export function collectCloSigs() {
   cloSigKeys = []
   cloSigPosBy = Map()
-  cloSigRepFn = []
   // The pool's twin column is rebuilt at the pool's own emit; clear it with the two columns it
   // parallels so a long-lived process cannot read the previous module's folds through a
   // same-length coincidence.
@@ -1765,8 +1739,7 @@ export function collectCloSigs() {
         if f is FieldInit {
           const ffe = fieldValueFeOf(f.fiValue)
           if ffe >= 0 {
-            // The field closure is concrete, so its rep is the lifted function `ffe`.
-            if fnSigKeyOf(ffe) == "" { internCloSigKey(cloSigKeyExt(ffe), ffe) }
+            if fnSigKeyOf(ffe) == "" { internCloSigKey(cloSigKeyExt(ffe)) }
           }
         }
         fi = fi + 1
@@ -1775,11 +1748,11 @@ export function collectCloSigs() {
     ai = ai + 1
   }
   // Each own signature a call is keyed at (FNREP), last, so every key above keeps its slot.
-  for k in callOwnSigKeys() { internCloSigKey(k, -1) }
+  for k in callOwnSigKeys() { internCloSigKey(k) }
   // Each call through a function value is at a closure signature in every frame its body is built
   // in, whether or not a closure of it is created where the collector looks: a set's member
   // converted to a closure at a call's signature is one (FNREP's rule decision).
-  for k in closureCallSigKeys() { internCloSigKey(k, -1) }
+  for k in closureCallSigKeys() { internCloSigKey(k) }
   return 0
 }
 
@@ -1848,9 +1821,7 @@ function collectLiftedCloSig(fe: i32, sx: i32) {
   // sig interned too — the value-eligible key above excludes both. `cloSigKeyExt` yields ""
   // for the kinds still outside the value ABI, so those stay unminted.
   if key == "" { key = cloSigKeyExt(fe) }
-  // The concrete-lambda rep: this key's representative is the lifted function itself, not the
-  // -1 synth sentinel.
-  internCloSigKey(key, fe)
+  internCloSigKey(key)
   // A nullable-closure result (key `…>C`): intern the inner closure's `$fnsig` too, since the
   // inner closure is never constructed and a narrowed value call would find no interned sig.
   // The inner type rides the lambda's pinned `fnRet` nullable part, and `unionArmSigKeyTy`
@@ -8633,7 +8604,7 @@ function collectTyReachCloSigsArm(tyIx: i32): i32 {
       if !funcRetUnrepresentable(t.fnRet) || cloResultMaybeMixed(tyIx) {
         // `sigKeyOfTy(tyIx)` gets the key directly off the type.
         const kAr = sigKeyOfTy(tyIx)
-        if kAr != "" && !cloResultMaybeMixed(tyIx) { internCloSigKey(kAr, -1) }
+        if kAr != "" && !cloResultMaybeMixed(tyIx) { internCloSigKey(kAr) }
         else if !tyHoldsHole(tyIx) { internCloSigOfArmTy(kAr, tyIx) }
       }
       // Descend params + result to reach closures nested inside them (a result struct's

@@ -2,7 +2,6 @@ import { holeArgOwnTy } from "./check_hole_pins"
 import { memberArmRowNote } from "./check_member_binding"
 import { nodePos } from "./fmt_util"
 import { quietEnterFlat, quietLeaveFlat } from "./check_cursor"
-
 import { setBindTrySets } from "./check_set_bind"
 
 // Which sets of functions a value holds as the i32 id of its member rather than as a closure
@@ -78,11 +77,12 @@ import {
   tyFieldTyOf,
   tyHasHole,
   tySame,
+  tyValMinted,
 } from "./check_types"
 import { parenPeelIx } from "./check_places"
 import { nonNullTy, tyHasTyVar, tyHoldsHole } from "./tyquery"
 
-import { i32ListHas } from "./listutil"
+import { i32ListHas, i32ListPlus, strListHas } from "./listutil"
 import { elabFactSoleSet } from "./elab_facts"
 
 import {
@@ -132,6 +132,7 @@ import {
   fnTagSetOfTy,
   fnTagTaggedSets,
   fnTagUndecide,
+  fnTagUnionHoldsFn,
   fnTagValueArmsAt,
   fnTagValueArmsAtSet,
 } from "./check_elab_cap"
@@ -298,7 +299,7 @@ function ftHeldSets(t: i32, out: i32[], depth: i32) {
   const own = if n is TyFunc { fnTagSetOfTy(u) } else { -1 }
   if own >= 0 && !i32ListHas(out, own) { out.push(own) }
   if n is TyArray { ftHeldSets(tyElemOf(n), out, depth + 1) }
-  if n is TyMap { ftHeldSets(n.mVal, out, depth + 1) }
+  if n is TyMap { ftHeldSets(tyValMinted(n), out, depth + 1) }
   if n is TyObj {
     for ft in n.objFieldTypes { ftHeldSets(ft, out, depth + 1) }
   }
@@ -316,13 +317,26 @@ function ftFnUnion(t: i32): i32 {
   return u
 }
 
+// The container write `ix` makes (`.set`, `.push`, `.unshift`, `b[k] = v`): its values, then its receiver.
+function ftWritesOf(ix: i32): i32[] {
+  const sn = nodeAt(ix)
+  const sm = if sn is Call && sn.callFn >= 0 { nodeAt(parenPeelIx(sn.callFn)) } else { null }
+  const sl = if sn is BinExpr && sn.binOp == "=" { nodeAt(sn.binLeft) } else { null }
+  if sn is Call
+    && sm is Member
+    && strListHas(["set", "push", "unshift"], sm.memProp) {
+    return i32ListPlus(sn.callArgs, sm.memObj)
+  }
+  return if sl is Index && sn is BinExpr { [sn.binRight, sl.idxArr] } else { [] }
+}
+
 // Whether list or map type `t`'s slot, written at node `at`, is a function type open at a hole or
 // a type variable, outside any body instanced per copy (generic, or with a hole parameter), whose
 // copies instance what it stores.
 function ftSlotOpen(t: i32, at: i32): boolean {
   const u = nonNullTy(t)
   const n = if u >= 0 { tyAt(u) } else { null }
-  const e = if n is TyArray { tyElemOf(n) } else if n is TyMap { n.mVal } else { -1 }
+  const e = if n is TyArray { tyElemOf(n) } else if n is TyMap { tyValMinted(n) } else { -1 }
   const en = if e >= 0 { tyAt(nonNullTy(e)) } else { null }
   if !(en is TyFunc) || !(tyHoldsHole(e) || tyHasTyVar(e)) { return false }
   let f = recEnclosingFn(at)
@@ -341,7 +355,7 @@ function ftSetlessIn(t: i32, depth: i32): boolean {
   const n = if u >= 0 && depth < 4 { tyAt(u) } else { null }
   if n is TyFunc { return depth > 0 && fnTagSetOfTy(u) < 0 }
   if n is TyArray { return ftSetlessIn(tyElemOf(n), depth + 1) }
-  if n is TyMap { return ftSetlessIn(n.mVal, depth + 1) }
+  if n is TyMap { return ftSetlessIn(tyValMinted(n), depth + 1) }
   if n is TyObj {
     for ft in n.objFieldTypes {
       if ftSetlessIn(ft, depth + 1) { return true }
@@ -395,22 +409,13 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   const storedIn: {[i32]: i32[]} = Map()
   let qx = 0
   while qx < P.nodes.length {
-    const sn = nodeAt(qx)
-    const sm = if sn is Call && sn.callFn >= 0 { nodeAt(parenPeelIx(sn.callFn)) } else { null }
-    const into = sm is Member
-      && (sm.memProp == "set"
-      || sm.memProp == "push"
-      || sm.memProp == "unshift")
-    const sl = if sn is BinExpr && sn.binOp == "=" { nodeAt(sn.binLeft) } else { null }
-    const recv = if into && sm is Member { sm.memObj } else if sl is Index { sl.idxArr } else { -1 }
-    const sv = if sn is Call && into { sn.callArgs } else if sl is Index && sn is BinExpr { [sn.binRight] } else { [] }
-    const rd = if recv >= 0 && nodeAt(parenPeelIx(recv)) is Ident { identDeclOf(parenPeelIx(recv)) } else { -1 }
-    for v in sv {
-      if rd >= 0 {
-        const l: i32[] = (storedIn[rd] ?? []).slice(0)
-        ftHeldSets(nodeTyIxOf(parenPeelIx(v)), l, 0)
-        storedIn[rd] = l
-      }
+    const w = ftWritesOf(qx)
+    const r = if w.length > 0 { parenPeelIx(w[w.length - 1]) } else { -1 }
+    const rd = if r >= 0 && nodeAt(r) is Ident { identDeclOf(r) } else { -1 }
+    for v in if rd >= 0 { w.slice(0, w.length - 1) } else { [] } {
+      const l: i32[] = (storedIn[rd] ?? []).slice(0)
+      ftHeldSets(nodeTyIxOf(parenPeelIx(v)), l, 0)
+      storedIn[rd] = l
     }
     qx = qx + 1
   }
@@ -451,7 +456,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
         const pt = nodeTyIxOf(lfn.fnParams[i])
         if pn is Param
           && pn.parType >= 0
-          && (ftSetlessIn(pt, 0) || ftFnUnion(pt) >= 0) {
+          && (ftSetlessIn(pt, 0) || ftFnUnion(pt) >= 0 || fnTagUnionHoldsFn(pt)) {
           vs.push(ln.callArgs[i])
           us.push(ftFnUnion(pt))
         }
@@ -558,19 +563,14 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   while sx < P.nodes.length {
     const sn = nodeAt(sx)
     const sm = if sn is Call && sn.callFn >= 0 { nodeAt(parenPeelIx(sn.callFn)) } else { null }
-    const into = sm is Member
-      && (sm.memProp == "set"
-      || sm.memProp == "push"
-      || sm.memProp == "unshift")
-    const sl = if sn is BinExpr && sn.binOp == "=" { nodeAt(sn.binLeft) } else { null }
-    const sv = if sl is Index && sn is BinExpr { [sn.binRight] } else if sn is Call && into { sn.callArgs } else { [] }
     // An open slot (`ftSlotOpen`) has no signature a closure could take: what it holds stays an id.
-    const recv = if into && sm is Member { sm.memObj } else if sl is Index { sl.idxArr } else { -1 }
-    const open = recv >= 0 && ftSlotOpen(nodeTyIxOf(parenPeelIx(recv)), sx)
+    const w = ftWritesOf(sx)
+    const open = w.length > 0
+      && ftSlotOpen(nodeTyIxOf(parenPeelIx(w[w.length - 1])), sx)
     // So is a value handed to an un-annotated parameter its function stores into.
     const hf = if sn is Call && sm is Ident { identFnDeclOf(parenPeelIx(sn.callFn)) } else { -1 }
     const hfn = if hf >= 0 { nodeAt(hf) } else { null }
-    const hv: i32[] = if open { [] } else { sv.slice(0) }
+    const hv: i32[] = if open || w.length == 0 { [] } else { w.slice(0, w.length - 1) }
     if sn is Call && hfn is FuncDecl {
       let i = 0
       while i < sn.callArgs.length && i < hfn.fnParams.length {
