@@ -57,10 +57,7 @@ import {
 } from "./check_types"
 import {
   arrowComposedClassDemandNote,
-  arrowComposedFactNote,
-  arrowComposedInstNote,
   arrowComposedReset,
-  arrowComposedSeedNote,
   arrowHolePrefix,
   arrowKeyClosed,
   arrowLamRsAt,
@@ -199,8 +196,6 @@ export function arrowComposeStateReset() {
   acEnc = []
   acNested = Map()
   acEd = []
-  acLitAt = []
-  acLitEl = []
   acEv = []
   acNames = []
   acTys = []
@@ -256,7 +251,6 @@ export function arrowComposeBuild(rootIx: i32): i32 {
   acDecl.push(0 - 1)
   acNames.push([])
   acTys.push([])
-  arrowComposedInstNote(0 - 1, "#module")
   // A named function no hole or type parameter opens has one instance, whoever calls it.
   const top = acModuleFns(rootIx)
   for fd in top {
@@ -642,7 +636,6 @@ function acAdd(d: i32, rn: string[], out: i32[]) {
   acDecl.push(d)
   acNames.push(cn)
   acTys.push(ct)
-  arrowComposedInstNote(d, acKeyNoFs(d, cn, ct))
   return acDecl.length - 1
 }
 
@@ -764,7 +757,6 @@ function acInstFacts(q: i32) {
         // A call an argument of which never yields a value never runs, so it has no fact.
         if inLam && !closed || !runs {
         } else if rs.length > 0 && !rsOpen {
-          arrowComposedFactNote(q, idCanon(x), st, rs)
           // Each member's instance here is keyed at every set an argument holds, so `st` is decided
           // no earlier than those sets: a key names a set, its storage is decided with it.
           const kr = if f is FuncDecl { acCallerRooted(parenPeelIx(hn.callFn)) } else { 0 }
@@ -1075,8 +1067,6 @@ function acHeldJoin(
   acSeedsWider = Map()
   acEd = []
   acEv = []
-  acLitAt = []
-  acLitEl = []
   const ed = acEd
   const ev = acEv
   acLoseAt = []
@@ -1100,9 +1090,6 @@ function acHeldJoin(
 // The edges of the join in hand: each place written, and the value written there.
 let acEd: i32[] = []
 let acEv: i32[] = []
-// Per element of a list literal under the join in hand, the literal and the element.
-let acLitAt: i32[] = []
-let acLitEl: i32[] = []
 
 // Seeds declaration `d`'s parameters `ps`, bound by `names`/`tys` in instance `q`, into the join in
 // hand over its edges, and joins what each place holds to a fixpoint.
@@ -1177,24 +1164,6 @@ function acHeldSeed(q: i32, d: i32, ps: i32[], names: string[], tys: i32[]) {
     }
   }
   for r2, _v in acLost { acHeld.delete(r2) }
-  // A value read from a place of one set and moved into a place of another set, the set the
-  // place's type names under the binding or else the set it holds, shares that place's storage:
-  // the two are one co-decision class. A named function or lambda written is a member, no storage.
-  let ci = 0
-  while ci < ed.length {
-    const r = pcFind(acPc, ed[ci])
-    if !(acLost[r] ?? false) {
-      const b = acPlaceBind(ed[ci])
-      const bt = if b >= 0 { fnTagSetOfTy(nonNullTy(acSubst(nodeTyIxOf(b), names, tys))) } else { 0 - 1 }
-      // A value moved in joins both the set the place's type names and the set it holds.
-    }
-    ci = ci + 1
-  }
-  ci = 0
-  while ci < acLitAt.length {
-    const lt = nonNullTy(acSubst(nodeTyIxOf(acLitAt[ci]), names, tys))
-    ci = ci + 1
-  }
   // A parameter that is one value of a place holding two or more values is its seed.
   let i = 0
   while i < ed.length {
@@ -1212,50 +1181,8 @@ function acHeldSeed(q: i32, d: i32, ps: i32[], names: string[], tys: i32[]) {
       && (nv[r] ?? 0) >= 2 {
       const ws = fnTagSetOfMembers(arrowSortedIds(ms))
       if ws != fnTagSetOfMembers(arrowSortedIds(hs)) { acSeedsWider[pd] = true }
-      // The parameter holds, per call, that call's argument set.
-      const sb = acSeedKey(ed[i])
-      const vs = acArgSets[i32ToStr(q) + "|" + i32ToStr(pj)] ?? []
-      if vs.length == 0 {
-        arrowComposedSeedNote(
-          d,
-          pj,
-          fnTagSetOfMembers(arrowSortedIds(hs)),
-          sb,
-          ws,
-        )
-      }
-      for v0 in vs { arrowComposedSeedNote(d, pj, v0, sb, ws) }
     }
     i = i + 1
-  }
-  // A written parameter is a binding its own argument seeds, beside each value written to it; one
-  // a closure writes is a cell the frames hold, which no instance rebinds.
-  let pj2 = 0
-  while pj2 < ps.length {
-    const p0 = ps[pj2]
-    const hs = own[p0] ?? []
-    const r = pcFind(acPc, acBind(p0))
-    const ms = acHeld[r] ?? []
-    if (nv[r] ?? 0) >= 1
-      && !cwLetWrittenInClosure(p0)
-      && hs.length > 0
-      && ms.length > 0
-      && !i32ListHas(ms, AC_CLO)
-      && !i32ListHas(hs, AC_CLO) {
-      const ws = fnTagSetOfMembers(arrowSortedIds(ms))
-      const vs = acArgSets[i32ToStr(q) + "|" + i32ToStr(pj2)] ?? []
-      if vs.length == 0 {
-        arrowComposedSeedNote(
-          d,
-          pj2,
-          fnTagSetOfMembers(arrowSortedIds(hs)),
-          p0,
-          ws,
-        )
-      }
-      for v0 in vs { arrowComposedSeedNote(d, pj2, v0, p0, ws) }
-    }
-    pj2 = pj2 + 1
   }
   if f is FuncDecl {
     acRootedBuild(ps, ed, ev, nv)
@@ -1428,18 +1355,6 @@ function acNoSlotTy(): i32 { return 0 }
 // The binding place `p` stands for, or -1 for a slot.
 function acPlaceBind(p: i32): i32 { return acPlaceDecl[p] ?? (0 - 1) }
 
-// The key a seed through place `p` is noted under: its binding, or the binding whose elements it
-// is; else a number no node has.
-function acSeedKey(p: i32): i32 {
-  const b = acPlaceBind(p)
-  if b >= 0 { return b }
-  const up = acUp[p] ?? (0 - 1)
-  const ub = if up >= 0 { acPlaceBind(up) } else { 0 - 1 }
-  const kn = acKidName[p] ?? ""
-  if ub >= 0 && (kn == "e" || kn == "m") { return ub }
-  return 0 - 10 - p
-}
-
 // Per root, whether every value reaching it comes from the caller: a slot of a hole parameter's
 // class the body writes nothing else into, or a place every value of which is read from one. A
 // hole parameter's own value counts where the seed rule follows it (two or more values), so a
@@ -1567,10 +1482,7 @@ function acEdgesAt(x: i32, d: i32, ed: i32[], ev: i32[]) {
   // A list literal's element slot is a place of its own: each element is moved into it.
   if n is ArrayLit && acKeep(d, x, x) {
     for el in n.arrElems {
-      if !(acAt(parenPeelIx(el)) is Spread) {
-        acLitAt.push(x)
-        acLitEl.push(el)
-      }
+      if !(acAt(parenPeelIx(el)) is Spread) {}
     }
   }
   if n is LetDecl && n.letInit >= 0 && acKeep(d, x, x) {
@@ -2201,115 +2113,6 @@ function acMemberAt(m: i32, args: i32[]): i32 {
   return acAdd(m, rn, out)
 }
 
-// Whether binding name `nm` of `decl` is a hole, or a type parameter a parameter's type reads: one
-// no parameter reads takes the elaboration's default, which no call decides.
-function acSigNames(decl: i32, nm: string): boolean {
-  if nm.indexOf("?") == 0 { return true }
-  const f = nodeAt(decl)
-  if !(f is FuncDecl) { return true }
-  for p in f.fnParams {
-    if tyMentionsTyVarNamed(nodeTyIxOf(p), nm) { return true }
-  }
-  return false
-}
-
-// The instance key the composed facts and the elaboration's facts are matched at: `decl`'s
-// binding from `names0`/`tys0` with no row or result-hole entries (a result hole is its
-// call's result at the parameters' binding), a function-typed entry spelled `F`.
-function acKeyNoFs(decl: i32, names0: string[], tys0: i32[]): string {
-  if decl < 0 || decl >= P.nodes.length || !(nodeAt(decl) is FuncDecl) {
-    return ""
-  }
-  const names: string[] = []
-  const tys: i32[] = []
-  if !arrowKeyBinding(decl, names0, tys0, names, tys) { return "" }
-  const es: string[] = []
-  let o = 0
-  while o < names.length && o < tys.length {
-    if !elabIsRowEntry(names[o])
-      && names[o].indexOf("$") != 0
-      && names[o].indexOf("?ret@") != 0
-      && acSigNames(decl, names[o]) {
-      es.push(acNameCanon(names[o], decl) + "=" + acSpell(tys[o], []))
-    }
-    o = o + 1
-  }
-  // Sorted, since the canonical names need not keep the binding's order.
-  let a = 1
-  while a < es.length {
-    let b = a
-    while b > 0 && es[b - 1] > es[b] {
-      const x = es[b - 1]
-      es[b - 1] = es[b]
-      es[b] = x
-      b = b - 1
-    }
-    a = a + 1
-  }
-  let k = acNodeCanon(decl, decl)
-  for e in es { k = k + ";" + e }
-  return k
-}
-
-// Node `x` of instance declaration `d` as both sides of the match name it: inside a mono instance
-// (a `$m` name, cloned again by each round) by that name and its offset from `d`, else at its
-// source.
-function acNodeCanon(x: i32, d: i32): string {
-  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  if f is FuncDecl && f.fnName.indexOf("$m") > 0 {
-    return f.fnName + "+" + i32ToStr(x - d)
-  }
-  return if x == d { i32ToStr(acDeclCanon(d)) } else { i32ToStr(idCanon(x)) }
-}
-
-// The source declaration `d` is a copy of, through mono instances and node copies.
-function acDeclCanon(d: i32): i32 {
-  let at = idCanon(d)
-  let n = 0
-  while n < 64 && instTemplateOf(at) >= 0 {
-    at = idCanon(instTemplateOf(at))
-    n = n + 1
-  }
-  return at
-}
-
-// Binding name `nm` with each hole's function prefix dropped and each node id it names read at
-// its source, so two copies of one function spell one name.
-function acNameCanon(nm: string, d: i32): string {
-  let out = ""
-  let i = 0
-  while i < nm.length {
-    const c = nm[i]
-    if c == '?' {
-      // A hole prefix runs to its `.`; a result hole `?ret@<id>.` keeps its id, at its source.
-      if nm.slice(i, i + 5) == "?ret@" {
-        let j = i + 5
-        let v = 0
-        let neg = false
-        if j < nm.length && nm[j] == '-' {
-          neg = true
-          j = j + 1
-        }
-        while j < nm.length && nm[j] >= '0' && nm[j] <= '9' {
-          v = v * 10 + (nm[j] - '0')
-          j = j + 1
-        }
-        out = out + "?ret@" + (if neg { "-1" } else { acNodeCanon(v, d) })
-        i = j
-      } else {
-        let j = i + 1
-        while j < nm.length && nm[j] != '.' { j = j + 1 }
-        out = out + "?"
-        i = j
-      }
-    } else {
-      out = out + nm.slice(i, i + 1)
-      i = i + 1
-    }
-  }
-  return out
-}
-
 // Type `t` spelled with every function type, in any list or record, as `F`.
 function acSpell(t: i32, seen: i32[]): string {
   if t < 0 || t >= T.tys.length || i32ListHas(seen, t) {
@@ -2338,20 +2141,6 @@ function acSpellFields(tt: TyObj, seen: i32[]): string {
     i = i + 1
   }
   return o + "}"
-}
-
-// Results `rs` spelled as a key.
-function acRsKey(rs: i32[]): string {
-  let o = ""
-  for r in rs { o = o + elabCanonStr(r, []) + "," }
-  return o
-}
-
-// Whether node `x` lies in a lambda or a nested function, or at module scope.
-function acInLambda(x: i32): boolean {
-  const e = cwEnclosingFnOf(x)
-  const en = if e >= 0 && e < P.nodes.length { nodeAt(e) } else { null }
-  return !(en is FuncDecl) || en.fnName == "" || cwEnclosingFnOf(e) >= 0
 }
 
 // The binding `decl` is instanced at for call binding `names0`/`tys0`, into `names`/`tys`: the
