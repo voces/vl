@@ -155,6 +155,7 @@ import {
   moveElemArgCstrs,
   solveHeadAt,
   solvePlain,
+  tplOwnBody,
 } from "./check_assignable"
 import {
   IV_CALL,
@@ -257,6 +258,7 @@ import {
   noteArgCstrFrom,
   noteArrDefCstr,
   noteBinCstrAt,
+  noteHoleUseRow,
   noteMemCstr,
   notePrintCstr,
 } from "./check_cstr_rows"
@@ -346,6 +348,7 @@ import {
   HD_RET,
   dstArgTyOf,
   hdLinkSet,
+  hdRootTy,
   holePinHeld,
   isLitArgJoin,
   tyArithMeetsParam,
@@ -365,6 +368,10 @@ import {
 } from "./check_intrinsics"
 import {
   ACF_COMP,
+  ACF_HANDON,
+  ACF_HANDON_LIT,
+  ACF_HOLE_CALL,
+  ACF_HOLE_READ,
   ACF_PLAIN,
   ACF_TPL,
   NO_DST_NAMES,
@@ -542,6 +549,7 @@ import {
   tyIsHoleGenericSig,
 } from "./check_subst"
 import {
+  holeParamDecl,
   joinOverOwnParams,
   keptParamUnion,
   paramHoleName,
@@ -629,6 +637,7 @@ import {
   cwFnValueDeclOf,
   cwGetRecv,
   cwHeldFnOf,
+  cwIxReadCovered,
   cwKeyOfRoot,
   cwLambdaDeclOf,
   cwOccWalkUse,
@@ -3677,27 +3686,7 @@ function callFtyPinCstrs(
     pins: callPinsNone(),
   }
   solveHeadAt(at)
-  judgeFnArgHoleCalls(
-    vNames,
-    vTys,
-    cstrCallee,
-    opFn,
-    fnValue,
-    cstrWho,
-    dhNames,
-    dhArgNode,
-  )
-  if cstrCallee == CSTR_NODECL && setOwners.length > 0 {
-    judgeSetMemberFieldCalls(setOwners, params, args, vNames, vTys)
-  }
-  instGenFnHolePins(vNames, vTys, cstrCallee)
-  // The instances just pinned are read at this call's own allocation copies from here on.
-  instAllocRebindCall(cstrCallee, ix, vNames, vTys)
-  pinUnreadGenFnArgs(vNames, vTys, cstrCallee, dhNames, dhArgNode)
-  pinHoleLambdaVals(vNames, vTys, ix, cstrCallee, opFn)
-  if fsbName.length > 0 {
-    fsbGenFnHolePins(fsbDeclAtNode(n.callFn), vNames, vTys, cstrCallee)
-  }
+  holeCallSteps(at, opFn, fnValue, setOwners, params, args, n.callFn)
   let eDecl = if namedFn >= 0 { namedFn } else { opFn }
   if eDecl < 0 { eDecl = elabCalleeFnId(n.callFn) }
   elabCallDeclNote(ix, eDecl)
@@ -3906,6 +3895,45 @@ function callFtyPinCstrs(
   substCtxLeave(ownersWas, ownersCtx)
   holeBindHeldSet(heldWas)
   return retTy
+}
+
+// The head's group step of call `at`, after its literal rebinding: each function value a hole
+// parameter is bound to is judged and pinned at the instances its calls through the hole ask
+// (found from the callee's use rows), which the call's binding notes and solve then read.
+function holeCallSteps(
+  at: SolveAt,
+  opFn: i32,
+  fnValue: string,
+  setOwners: i32[],
+  params: i32[],
+  args: i32[],
+  callFn: i32,
+) {
+  const vNames = at.bNames
+  const vTys = at.bTys
+  const callee = at.callee
+  judgeFnArgHoleCalls(
+    vNames,
+    vTys,
+    callee,
+    opFn,
+    fnValue,
+    at.who,
+    at.hNames,
+    at.hArgNode,
+  )
+  if callee == CSTR_NODECL && setOwners.length > 0 {
+    judgeSetMemberFieldCalls(setOwners, params, args, vNames, vTys)
+  }
+  instGenFnHolePins(vNames, vTys, callee)
+  // The instances just pinned are read at this call's own allocation copies from here on.
+  instAllocRebindCall(callee, at.ix, vNames, vTys)
+  pinUnreadGenFnArgs(vNames, vTys, callee, at.hNames, at.hArgNode)
+  pinHoleLambdaVals(vNames, vTys, at.ix, callee, opFn)
+  if fsbName.length > 0 {
+    fsbGenFnHolePins(fsbDeclAtNode(callFn), vNames, vTys, callee)
+  }
+  return 0
 }
 
 // A lambda typed `lam` with hole parameters, delivered at a concrete function type with its
@@ -5580,6 +5608,7 @@ function listElemsWritten(ix: i32): boolean {
 export function checkCallNode(n: Call, ix: i32) {
   if n.callFn >= 0 && nodeAt(n.callFn) is Ident { memCalleeMark(n.callFn, ix) }
   const t = checkCallNodeAt(n, ix)
+  if tplOwnBody() { noteCallHoleUses(n, ix) }
   // A call through a function value notes the set its callee holds, for `fnSetCalledWithAny`,
   // each argument at the type the call bound its parameter to ahead of it (`dstArgTyOf`).
   if n.callFn >= 0 {
@@ -5957,6 +5986,136 @@ function nameDeclaredAround(x: i32, nm: string): boolean {
     f = recEnclosingFn(f)
   }
   return false
+}
+
+// The use rows call `ix` records in its body's own check: a call through a type variable of a
+// declaration around it (a hole or a written parameter), and each such variable an argument hands
+// on by name or inside a literal.
+function noteCallHoleUses(n: Call, ix: i32) {
+  if n.callFn < 0 || n.callFn >= P.nodes.length || !cwIxReadCovered(ix) {
+    return 0
+  }
+  noteHoleUses(parenPeelIx(n.callFn), ACF_HOLE_CALL, -1, ix, true)
+  for a in n.callArgs {
+    if !noteHoleUses(parenPeelIx(a), ACF_HANDON, a, ix, false) {
+      const vals: i32[] = []
+      litHandOnVals(a, vals)
+      for v in vals { noteHoleUses(v, ACF_HANDON_LIT, a, ix, false) }
+    }
+  }
+  return 0
+}
+
+// Records name read `ix`, in its body's own check, as a use row of the un-annotated parameter's own
+// hole it reads.
+export function noteParamReadRow(ix: i32) {
+  if !tplOwnBody() || !cwIxReadCovered(ix) { return 0 }
+  const d = identDeclOf(ix)
+  const pn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { nodeAt(ix) }
+  if !(pn is Param) || pn.parType >= 0 || !cwIxReadCovered(d) { return 0 }
+  const f = recEnclosingFn(d)
+  const fn = if f >= 0 { nodeAt(f) } else { pn }
+  if !(fn is FuncDecl) { return 0 }
+  const pi = i32ListIndexOf(fn.fnParams, d)
+  if pi < 0 { return 0 }
+  return noteHoleUseRow(
+    paramHoleName(fn.fnName, f, pi),
+    nodeTyOf(d),
+    ACF_HOLE_READ,
+    ix,
+    ix,
+    f,
+  )
+}
+
+// Records use `form` at call `ix` of the type variable node `x` is typed as (any node when `any`,
+// else a name), and of the un-annotated parameter's own hole a name reads; true when it records.
+function noteHoleUses(
+  x: i32,
+  form: i32,
+  site: i32,
+  ix: i32,
+  any: boolean,
+): boolean {
+  if x < 0 || x >= P.nodes.length { return false }
+  const xn = nodeAt(x)
+  let did = false
+  const t = nodeTyOf(x)
+  if any || xn is Ident {
+    const o = tyVarOwnerAround(t, ix)
+    const tv = if o >= 0 { tyAt(t) } else { tyAt(TY_I32) }
+    if tv is TyVar {
+      noteHoleUseRow(tv.tvName, t, form, site, ix, o)
+      did = true
+    }
+  }
+  const d = if xn is Ident { identDeclOf(x) } else { -1 }
+  const pn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { xn }
+  const f = if pn is Param && pn.parType < 0 && cwIxReadCovered(d) { recEnclosingFn(d) } else { -1 }
+  const fn = if f >= 0 { nodeAt(f) } else { xn }
+  if fn is FuncDecl {
+    const pi = i32ListIndexOf(fn.fnParams, d)
+    if pi >= 0 {
+      noteHoleUseRow(paramHoleName(fn.fnName, f, pi), t, form, site, ix, f)
+      did = true
+    }
+  }
+  return did
+}
+
+// The declaration around node `ix` whose type variable `t` is: a hole's parameter's (a derived
+// hole's root's), else the innermost one declaring its name. A hole of a declaration not around
+// `ix` (a written `let`'s lambda typed by its initializer's) is the innermost one's.
+function tyVarOwnerAround(t: i32, ix: i32): i32 {
+  if t < 0 || t >= T.tys.length || !(tyAt(t) is TyVar) { return -1 }
+  const r = hdRootTy(t)
+  if r < 0 || r >= T.tys.length { return -1 }
+  const v = tyAt(r)
+  if !(v is TyVar) { return -1 }
+  const d = if tyIsParamHole(r) { holeParamDecl(v.tvName) } else { -1 }
+  const inner = recEnclosingFn(ix)
+  let f = inner
+  while f >= 0 {
+    const fn = nodeAt(f)
+    if d >= 0 && f == d { return f }
+    if d < 0 && fn is FuncDecl && strListHas(fn.fnTyParams, v.tvName) {
+      return f
+    }
+    f = recEnclosingFn(f)
+  }
+  return if d >= 0 { inner } else { -1 }
+}
+
+// The value nodes literal argument `a` holds as fields of a record literal or elements of a list
+// literal at any depth, the literal written there or a `const` it initialises.
+function litHandOnVals(a: i32, out: i32[]) {
+  let lx = parenPeelIx(a)
+  if lx < 0 || lx >= P.nodes.length { return 0 }
+  const an = nodeAt(lx)
+  if an is Ident {
+    const d = identDeclOf(lx)
+    const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { an }
+    if !(dn is LetDecl) || dn.letKw != "const" { return 0 }
+    lx = parenPeelIx(dn.letInit)
+    if lx < 0 || lx >= P.nodes.length { return 0 }
+  }
+  const ln = nodeAt(lx)
+  if ln is ObjLit {
+    for f in ln.objFields {
+      const fv = nodeAt(f)
+      if fv is FieldInit { out.push(parenPeelIx(fv.fiValue)) }
+    }
+  } else if ln is ArrayLit {
+    for e in ln.arrElems {
+      const ex = parenPeelIx(e)
+      if ex >= 0 && ex < P.nodes.length && nodeAt(ex) is ArrayLit {
+        litHandOnVals(ex, out)
+      } else {
+        out.push(ex)
+      }
+    }
+  }
+  return 0
 }
 
 // `checkCallNode`'s dispatch.
