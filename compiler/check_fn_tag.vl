@@ -41,6 +41,7 @@ import {
   nodeAt,
   nodeChildren,
   nodeChildrenPush,
+  tailValueLeaves,
 } from "./ast"
 import { nodeTyIxOf, nodeTyOf, nodeTySetGrow } from "./check_node_tys"
 
@@ -287,6 +288,17 @@ function ftHeldSets(t: i32, out: i32[], depth: i32) {
   return 0
 }
 
+// `t` where it is a union every arm of which is a function type, else -1.
+function ftFnUnion(t: i32): i32 {
+  const u = if t >= 0 { nonNullTy(t) } else { -1 }
+  const n = if u >= 0 && u < T.tys.length { tyAt(u) } else { null }
+  if !(n is TyUnion) { return -1 }
+  for m in n.uMembers {
+    if m < 0 || !(tyAt(m) is TyFunc) { return -1 }
+  }
+  return u
+}
+
 // Whether container type `t` holds, through lists, maps and records, a function type at no set.
 function ftSetlessIn(t: i32, depth: i32): boolean {
   const u = nonNullTy(t)
@@ -366,13 +378,19 @@ function ftDecideByRule(calls: i32[], escTys: i32[]) {
   while lx < P.nodes.length {
     const ln = nodeAt(lx)
     const vs: i32[] = []
+    // Each value's written type where it is a union of function types, else -1.
+    const us: i32[] = []
     if ln is LetDecl && ln.letType >= 0 && ln.letInit >= 0 {
       vs.push(ln.letInit)
+      us.push(ftFnUnion(nodeTyIxOf(lx)))
     }
     // A value returned at a written result type is held as that type stores it.
     const rf = if ln is RetStmt && ln.retArg >= 0 { recEnclosingFn(lx) } else { -1 }
     const rfn = if rf >= 0 { nodeAt(rf) } else { null }
-    if ln is RetStmt && rfn is FuncDecl && rfn.fnRet >= 0 { vs.push(ln.retArg) }
+    if ln is RetStmt && rfn is FuncDecl && rfn.fnRet >= 0 {
+      vs.push(ln.retArg)
+      us.push(-1)
+    }
     const lm = if ln is Call && ln.callFn >= 0 { nodeAt(parenPeelIx(ln.callFn)) } else { null }
     const lf = if ln is Call && lm is Ident { identFnDeclOf(parenPeelIx(ln.callFn)) } else { -1 }
     const lfn = if lf >= 0 { nodeAt(lf) } else { null }
@@ -380,20 +398,35 @@ function ftDecideByRule(calls: i32[], escTys: i32[]) {
       let i = 0
       while i < ln.callArgs.length && i < lfn.fnParams.length {
         const pn = nodeAt(lfn.fnParams[i])
-        if pn is Param
-          && pn.parType >= 0
-          && ftSetlessIn(nodeTyIxOf(lfn.fnParams[i]), 0) {
+        const pt = nodeTyIxOf(lfn.fnParams[i])
+        if pn is Param && pn.parType >= 0 && (ftSetlessIn(pt, 0) || ftFnUnion(pt) >= 0) {
           vs.push(ln.callArgs[i])
+          us.push(ftFnUnion(pt))
         }
         i = i + 1
       }
     }
     if ln is Call && lm is Member && ftSetlessIn(nodeTyIxOf(lm.memObj), 0) {
-      for a in ln.callArgs { vs.push(a) }
+      for a in ln.callArgs {
+        vs.push(a)
+        us.push(-1)
+      }
     }
-    for v in vs {
+    for v, vi in vs {
       const held: i32[] = []
-      ftHeldSets(nodeTyIxOf(parenPeelIx(v)), held, 0)
+      // A set the value carries into a union of function types each member fits is boxed per
+      // member by its id (D17864); a join typed at the union holds its arms' sets as each arm stores
+      // them.
+      const own: i32[] = []
+      ftHeldSets(nodeTyIxOf(parenPeelIx(v)), own, 0)
+      for e in own {
+        if us[vi] < 0 || !ftUnionSiteTakes(e, us[vi]) { held.push(e) }
+      }
+      const tails: i32[] = []
+      tailValueLeaves(parenPeelIx(v), tails)
+      for t in tails {
+        if t != parenPeelIx(v) { ftHeldSets(nodeTyIxOf(t), held, 0) }
+      }
       const vn = nodeAt(parenPeelIx(v))
       for r in if vn is ArrayLit { vn.arrElems } else { [parenPeelIx(v)] } {
         const rd = if nodeAt(parenPeelIx(r)) is Ident { identDeclOf(parenPeelIx(r)) } else { -1 }
