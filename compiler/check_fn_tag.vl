@@ -119,11 +119,7 @@ import {
   mintFactRsOf,
   mintFactSetOf,
 } from "./check_mint"
-import {
-  arrowComposedCallOf,
-  arrowComposedRsOf,
-  arrowComposedSetOf,
-} from "./check_arrow_facts"
+
 import { fnDeclParent } from "./check_decl_scan"
 import {
   declOrigOf,
@@ -135,12 +131,14 @@ import { recFnValueLeaves } from "./check_type_shape"
 import { identFnDeclOf } from "./check_scopes"
 
 import {
+  fnTagBindNote,
   fnTagMembersWithin,
   fnTagSetIds,
   fnTagValueDstOf,
   fnTagValueSites,
   handBackCalledIx,
 } from "./check_elab_cap"
+
 import {
   elabLiveTyOf,
   fnTagArmMemberNote,
@@ -296,82 +294,128 @@ export function fnTagDecide(rootIx: i32) {
   return 0
 }
 
+// Whether member `d` can be held as its id: a top-level declaration, or a function that captures
+// nothing, is called by its declaration.
+function ftIdOk(d: i32): boolean {
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(f is FuncDecl) { return false }
+  return ftNamedDecl(d) && recEnclosingFn(d) < 0 || ftLambdaIdOk(d)
+}
+
+// Whether function `d` has no one signature a closure could take: it is generic, or a parameter
+// is un-annotated.
+function ftNoOneSig(d: i32): boolean {
+  const f = nodeAt(d)
+  if !(f is FuncDecl) { return false }
+  if f.fnTyParams.length > 0 { return true }
+  for p in f.fnParams {
+    const pn = nodeAt(p)
+    if pn is Param && pn.parType < 0 { return true }
+  }
+  return false
+}
+
 // Tags each set of two or more declared functions, none capturing, delivered at no closed function
 // type and nested with no set that is (FNREP's rep rule, such a delivery an extern), and each
 // one-member set a tagged set holds; its leaves are the member reads typed at it, and its calls'
 // arms, value arms and holders are built.
 function ftDecideByRule(calls: i32[], mint: i32[], escTys: i32[]) {
+  const all = fnTagSetIds()
+  const setsOf: {[i32]: i32[]} = Map()
+  for s in all {
+    for m in fnTagMembers(s) {
+      const l = setsOf[m] ?? []
+      l.push(s)
+      setsOf[m] = l
+    }
+  }
   // A delivery at a closed function type is an extern, but a hand to a generic's function-typed
-  // parameter is coerced at each instance (`fnTagEtaWant`).
-  const ext: i32[] = []
+  // parameter is coerced at each instance (`fnTagEtaWant`); a set nested with an extern is one.
+  const ext: {[i32]: boolean} = Map()
+  const work: i32[] = []
   let ei = 0
   while ei < escTys.length && ei < ftEscapes.length {
     if !ftGenFnParamHand(ftEscapes[ei]) {
-      for e in ftEscSets(escTys[ei]) {
-        if !i32ListHas(ext, e) { ext.push(e) }
-      }
-      const own = fnTagSetOfTy(
-        nodeTyIxOf(fnTagEtaValue(parenPeelIx(ftEscapes[ei]))),
+      const es = ftEscSets(escTys[ei])
+      es.push(
+        fnTagSetOfTy(nodeTyIxOf(fnTagEtaValue(parenPeelIx(ftEscapes[ei])))),
       )
-      if own >= 0 && !i32ListHas(ext, own) { ext.push(own) }
+      for e in es {
+        if e >= 0 && !(ext[e] ?? false) {
+          ext[e] = true
+          work.push(e)
+        }
+      }
     }
     ei = ei + 1
   }
-  const all = fnTagSetIds()
-  let grew = true
-  while grew {
-    grew = false
-    for s in all {
-      if !i32ListHas(ext, s) {
-        for e in ext {
-          if !i32ListHas(ext, s)
-            && (fnTagMembersWithin(s, e) || fnTagMembersWithin(e, s)) {
-            ext.push(s)
-            grew = true
-          }
+  while work.length > 0 {
+    const e = work.pop() ?? -1
+    for m in fnTagMembers(e) {
+      for t in setsOf[m] ?? [] {
+        if !(ext[t] ?? false)
+          && (fnTagMembersWithin(t, e) || fnTagMembersWithin(e, t)) {
+          ext[t] = true
+          work.push(t)
         }
       }
     }
   }
   const tagged: i32[] = []
+  const isTag: {[i32]: boolean} = Map()
   for s in all {
-    if i32ListHas(ext, s) { continue }
-    const ds = fnTagMembers(s)
-    let ok = ds.length > 0
-    for d in ds {
-      const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-      // A top-level declaration, or one that captures nothing, is called by its declaration.
-      const top = ftNamedDecl(d) && recEnclosingFn(d) < 0
-      if !(f is FuncDecl) || !(top || ftLambdaIdOk(d)) { ok = false }
+    let ok = !(ext[s] ?? false) && fnTagMembers(s).length >= 2
+    for d in fnTagMembers(s) {
+      if !ftIdOk(d) { ok = false }
     }
-    if ok && ds.length >= 2 { tagged.push(s) }
+    if ok {
+      tagged.push(s)
+      isTag[s] = true
+    }
   }
-  // A one-member set's value is its member, known where it is read; it is an id only as a leaf
-  // of a tagged join holding it.
-  for s in all {
-    if !i32ListHas(ext, s)
-      && fnTagMembers(s).length == 1
-      && !i32ListHas(tagged, s) {
-      let held = false
-      for t in tagged {
-        if fnTagMembers(t).length >= 2 && fnTagMembersWithin(s, t) {
-          held = true
-        }
+  // A one-member set's value is its member, known where it is read; it is an id as a leaf of a
+  // tagged join holding it, or where its member has no one signature a closure could take.
+  const best: {[i32]: i32} = Map()
+  for t in tagged {
+    for m in fnTagMembers(t) {
+      const b0 = best[m] ?? -1
+      if b0 < 0 || fnTagMembers(t).length < fnTagMembers(b0).length {
+        best[m] = t
       }
-      if held { tagged.push(s) }
     }
   }
+  for s in all {
+    const ms = fnTagMembers(s)
+    if !(ext[s] ?? false)
+      && ms.length == 1
+      && ftIdOk(ms[0])
+      && ((best[ms[0]] ?? -1) >= 0 || ftNoOneSig(ms[0])) {
+      tagged.push(s)
+      isTag[s] = true
+      if (best[ms[0]] ?? -1) < 0 { best[ms[0]] = s }
+    }
+  }
+  // Leaves are the member reads typed at a tagged set, and a member read whose type names no set
+  // (not a direct call's callee) is one of the smallest tagged set holding it.
+  const callee: {[i32]: boolean} = Map()
   const leavesOf: {[i32]: i32[]} = Map()
   const idsOf: {[i32]: i32[]} = Map()
   let x = 0
   while x < P.nodes.length {
+    const cn = nodeAt(x)
+    if cn is Call && cn.callFn >= 0 { callee[parenPeelIx(cn.callFn)] = true }
+    x = x + 1
+  }
+  x = 0
+  while x < P.nodes.length {
     const n = nodeAt(x)
     const t = if n is FuncDecl { nodeTyOf(x) } else if n is Ident { nodeTyIxOf(x) } else { -1 }
-    const s = if t >= 0 { fnTagSetOfTy(t) } else { -1 }
     const d = if n is Ident { identFnDeclOf(x) } else if n is FuncDecl { x } else { -1 }
+    const own = if t >= 0 { fnTagSetOfTy(t) } else { -1 }
+    const s = if own >= 0 { own } else if n is Ident && d >= 0 && !(callee[x] ?? false) { best[d] ?? -1 } else { -1 }
     if s >= 0
       && d >= 0
-      && i32ListHas(tagged, s)
+      && (isTag[s] ?? false)
       && i32ListHas(fnTagMembers(s), d) {
       const l = leavesOf[s] ?? []
       l.push(x)
@@ -383,12 +427,16 @@ function ftDecideByRule(calls: i32[], mint: i32[], escTys: i32[]) {
     x = x + 1
   }
   for s in tagged { fnTagMark(s, leavesOf[s] ?? [], idsOf[s] ?? []) }
-  // Every holder of a tagged set takes its rep, twice so a binding of a read of another holder
-  // sees that holder's stamp; a record literal holding one is built at its rep.
-  for _pass in [0, 1] {
+  // A binding holding a tagged set's value is that set's id cell; every holder of one takes its
+  // rep, twice so a binding of a read of another holder sees that holder's stamp; a record literal
+  // holding one is built at its rep.
+  for pass in [0, 1] {
     let h = 0
     while h < P.nodes.length {
       const hn = nodeAt(h)
+      const ht = nodeTyIxOf(h)
+      const bs = if hn is LetDecl && ht >= 0 { fnTagSetOfTy(ht) } else { -1 }
+      if pass == 0 && bs >= 0 && (isTag[bs] ?? false) { fnTagBindNote(h, bs) }
       if hn is LetDecl
         || hn is ArrayLit
         || hn is Member
@@ -396,17 +444,10 @@ function ftDecideByRule(calls: i32[], mint: i32[], escTys: i32[]) {
         || hn is Call {
         fnTagHeldNote(h)
       }
+      const orp = if pass == 1 && hn is ObjLit && ht >= 0 { fnTagRepTyOf(ht) } else { -1 }
+      if orp >= 0 && orp != ht { repStampHeldRead(h, orp) }
       h = h + 1
     }
-  }
-  let ol = 0
-  while ol < P.nodes.length {
-    if nodeAt(ol) is ObjLit {
-      const ot = nodeTyIxOf(ol)
-      const orp = if ot >= 0 { fnTagRepTyOf(ot) } else { -1 }
-      if orp >= 0 && orp != ot { repStampHeldRead(ol, orp) }
-    }
-    ol = ol + 1
   }
   for s in tagged {
     const ds = fnTagMembers(s)
@@ -427,8 +468,8 @@ function ftDecideByRule(calls: i32[], mint: i32[], escTys: i32[]) {
       if fnTagCallSetOf(c) == s { ftBuildArms(c, s, ds, leafTy) }
     }
     for fr in mint {
-      if ftFactSetOf(fr) == s && ftFactArmsAtCheck(ds) {
-        ftBuildArmsAt(ftFactCallOf(fr), s, ds, leafTy, ftFactRsOf(fr))
+      if mintFactSetOf(fr) == s && ftFactArmsAtCheck(ds) {
+        ftBuildArmsAt(mintFactCallOf(fr), s, ds, leafTy, mintFactRsOf(fr))
       }
     }
     for vc in fnTagValueSites() {
@@ -1156,9 +1197,6 @@ function ftLambdaIdOk(x: i32): boolean {
   return true
 }
 
-// The root the decision in progress walks, for a question asked without it.
-export let ftDecideRoot = 0 - 1
-
 // Whether `x` is declared inside a generic or hole function, whose body each instance re-checks.
 export function ftWithinInstancedFn(x: i32): boolean {
   let f = fnDeclParent[x] ?? -1
@@ -1338,28 +1376,6 @@ function ftOpenFn(f: i32): boolean {
     }
   }
   return false
-}
-
-// Whether the check's retry in progress reads the composed facts (`arrowComposedFacts`): per
-// instance the check closes, not per call.
-export let ftUseCompose = false
-// The sets the check decided from the composed facts; `arrowComposeVerify` holds the
-// elaboration's instance calls through them to those facts.
-export let ftComposeDecided: i32[] = []
-
-// Fact `r`'s set.
-function ftFactSetOf(r: i32): i32 {
-  return if ftUseCompose { arrowComposedSetOf(r) } else { mintFactSetOf(r) }
-}
-
-// Fact `r`'s call node.
-function ftFactCallOf(r: i32): i32 {
-  return if ftUseCompose { arrowComposedCallOf(r) } else { mintFactCallOf(r) }
-}
-
-// What each member of fact `r`'s set returns at its call.
-function ftFactRsOf(r: i32): i32[] {
-  return if ftUseCompose { arrowComposedRsOf(r) } else { mintFactRsOf(r) }
 }
 
 // The parameter of callee `d` (or of the one `call` names, for `d` -1) handed back though also
