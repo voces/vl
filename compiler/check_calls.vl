@@ -184,6 +184,7 @@ import {
   elabDefaultRowNote,
   elabFnFieldWidened,
   elabFnSetOf,
+  elabFnSetTyMintSet,
   elabFnSetWidenSource,
   elabHoleDeclOf,
   elabHoleRowCut,
@@ -4472,7 +4473,8 @@ function holeFieldCallAdopt(recv: i32, field: string, inst: i32, at: i32) {
   if fi < 0 || !fnTyTakesHole(ro.objFieldTypes[fi]) { return 0 }
   const tys: i32[] = []
   for ft in ro.objFieldTypes { tys.push(ft) }
-  tys[fi] = inst
+  // The pin names the call's signature; a field holding a set keeps that set as its storage.
+  tys[fi] = elabFnSetTyMintSet(inst, fnTagSetOfTy(ro.objFieldTypes[fi]))
   const s: HoleRecSrcs = {
     decls: [],
     dPaths: [],
@@ -4481,8 +4483,12 @@ function holeFieldCallAdopt(recv: i32, field: string, inst: i32, at: i32) {
     recs: [],
   }
   if !holeRecSrcsOf(recv, [], false, s, []) { return 0 }
-  // Records whose functions there return different types at `inst` keep the field's set (D15801).
-  if holeRecsFieldRetsDiffer(s.recs, field, inst) { return 0 }
+  // Records whose functions there return different types at `inst` keep the field's set (D15801),
+  // and so do records holding two functions there: the call's pin names no set's storage.
+  if holeRecsFieldRetsDiffer(s.recs, field, inst)
+    || holeRecsFieldFns(s.recs, field) > 1 {
+    return 0
+  }
   const grp = recAdSetGroup()
   // A binding a call initialises whose field the elaboration widened holds the set there, so its
   // call dispatches and builds no record, nor lets another call build its literal (D15270).
@@ -4524,6 +4530,24 @@ function holeRecsFieldRetsDiffer(
     }
   }
   return false
+}
+
+// The number of distinct functions record literals `recs` hold at field `field`.
+function holeRecsFieldFns(recs: i32[], field: string): i32 {
+  const ds: i32[] = []
+  for rx in recs {
+    const rn = if rx >= 0 && rx < P.nodes.length { nodeAt(rx) } else { null }
+    if rn is ObjLit {
+      for fx in rn.objFields {
+        const f = nodeAt(fx)
+        if f is FieldInit && f.fiName == field {
+          const d = cwHeldFnOf(f.fiValue)
+          if d >= 0 && !i32ListHas(ds, d) { ds.push(d) }
+        }
+      }
+    }
+  }
+  return ds.length
 }
 
 // The field read `recv.field` the read `x` copies through un-annotated `const` bindings; -1 when
