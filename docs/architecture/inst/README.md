@@ -1115,8 +1115,10 @@ instance's (legacy below); its open work list is
   template join names no instance's and whose members keep the arms' order; a literal beside an
   open arm, at its width there; a method or function field read off a hole receiver; a record
   read at its declared name; a list slot a test narrows; a lambda in a tagged set's list; and a
-  hole parameter read as a union of its callers' types. A field read over a receiver the template
-  types at a variable is already the field at the key (`compiler/emit_elab.vl:elabFieldReadAt`).
+  hole parameter read as a union of its callers' types. A read off a receiver the template types
+  at a variable is already its term at the key (`compiler/emit_elab.vl:elabFieldReadAt`): a field
+  read the receiver's field there, a loop variable the iterable's slot there, and a narrowed read
+  the member of its storage there that its value there lands on (`writeMemberTy`).
   The rest are removed by the emit half's step. Mono's reader (`elabInstNodeTy`) still
   substitutes an open record; removed when mono reads `elabNodeTy` (or the term) and
   `elabInstNodeTy` is deleted. The plan's read-time reads (`eplBoundOf`, `eplArgTy`,
