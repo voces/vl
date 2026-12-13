@@ -5469,10 +5469,27 @@ function fnTagRepTyOfIn(t: i32, deep: boolean): i32 {
 
 // `fnTagRepTyOfIn` under the types on `path`; a recursive type met again is left as it is. A
 // tagged record field keeps its set's type, closed given its sets; its `i32` id where `ids` spells
-// the storage, and where a type parameter leaves the set open, which each instance closes apart.
+// the storage, and where a declared type parameter leaves the set open (`fnTagTyHasTyParam`).
 function fnTagRepTyIn(t: i32, deep: boolean, path: i32[], ids: boolean): i32 {
   if t < 0 || t >= T.tys.length || tyPathCycles(t, path) { return t }
   return fnTagRepTyStep(t, deep, tyPathWith(t, path), ids)
+}
+
+// Whether type `t` holds a declared type parameter, within `depth` steps: an enclosing generic's,
+// which each instance closes apart, where an inference hole is a member's own.
+function fnTagTyHasTyParam(t: i32, depth: i32): boolean {
+  if t < 0 || t >= T.tys.length || depth <= 0 { return false }
+  const o = tyAt(t)
+  if o is TyVar { return o.tvKind == "param" }
+  if o is TyArray { return fnTagTyHasTyParam(tyElemOf(o), depth - 1) }
+  if o is TyNullable { return fnTagTyHasTyParam(o.nInner, depth - 1) }
+  if o is TyMap { return fnTagTyHasTyParam(tyValOf(o), depth - 1) }
+  if o is TyFunc && fnTagTyHasTyParam(o.fnRet, depth - 1) { return true }
+  const ks: i32[] = if o is TyFunc { o.fnParamTypes } else if o is TyObj { o.objFieldTypes } else if o is TyUnion { o.uMembers } else { [] }
+  for k in ks {
+    if fnTagTyHasTyParam(k, depth - 1) { return true }
+  }
+  return false
 }
 
 // One step of `fnTagRepTyIn`.
@@ -5488,7 +5505,7 @@ function fnTagRepTyStep(t: i32, deep: boolean, path: i32[], ids: boolean): i32 {
       const tys: i32[] = []
       let changed = false
       for f in o.objFieldTypes {
-        const r = if fnTagTyIsTagged(f) { if ids || tyHasTyVar(f) { TY_I32 } else { f } } else { fnTagRepTyIn(f, deep, path, ids) }
+        const r = if fnTagTyIsTagged(f) { if ids || fnTagTyHasTyParam(f, 8) { TY_I32 } else { f } } else { fnTagRepTyIn(f, deep, path, ids) }
         if r != f { changed = true }
         tys.push(r)
       }
