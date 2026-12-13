@@ -107,7 +107,9 @@ import {
 } from "./check_types"
 import { isWideLitJoin, nodeUnwidenedTyOf } from "./check_wide_lits"
 import { fnDeclIx, ikOwnBindings } from "./check_write_scan"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, strListHas } from "./listutil"
+import { HD_JOIN, hdInner, hdKind, hdRowOf } from "./check_hole_pins"
+import { substTyDeep } from "./check_relate_core"
 
 // Whether `ty` is an unresolved hole an inlay hint should suppress: a generic type variable, an
 // error placeholder, or a union whose members are all holes — `any | any` is not a type VL can
@@ -204,14 +206,68 @@ function arrayLitElemsOf(ix: i32): i32[] {
   return []
 }
 
+// `t` with each join term (`HD_JOIN`) in it read as its template face, the join the user wrote: a
+// hint shows and compares that, not the term the pin answers by.
+export function tyJoinFaces(t: i32): i32 {
+  const names: string[] = []
+  const faces: i32[] = []
+  joinFacesIn(t, names, faces, [], 0)
+  if names.length == 0 { return t }
+  const s = substTyDeep(t, names, faces)
+  return if s >= 0 && s < T.tys.length && s != TY_ERR { s } else { t }
+}
+
+function joinFacesIn(
+  t: i32,
+  names: string[],
+  faces: i32[],
+  seen: i32[],
+  depth: i32,
+) {
+  if t < 0 || t >= T.tys.length || depth > 16 || i32ListHas(seen, t) {
+    return 0
+  }
+  seen.push(t)
+  const x = tyAt(t)
+  const r = hdRowOf(t)
+  if x is TyVar && r >= 0 && hdKind[r] == HD_JOIN {
+    if !strListHas(names, x.tvName) {
+      names.push(x.tvName)
+      const fn: string[] = []
+      const ff: i32[] = []
+      joinFacesIn(hdInner[r], fn, ff, [], depth + 1)
+      const f = if fn.length > 0 { substTyDeep(hdInner[r], fn, ff) } else { hdInner[r] }
+      faces.push(if f >= 0 && f != TY_ERR { f } else { hdInner[r] })
+    }
+    return 0
+  }
+  const kids: i32[] = []
+  if x is TyUnion {
+    for m in x.uMembers { kids.push(m) }
+  }
+  if x is TyArray { kids.push(x.aElem) }
+  if x is TyNullable { kids.push(x.nInner) }
+  if x is TyMap { kids.push(x.mKey); kids.push(x.mVal) }
+  if x is TyObj {
+    for f in x.objFieldTypes { kids.push(f) }
+  }
+  if x is TyFunc {
+    for p in x.fnParamTypes { kids.push(p) }
+    kids.push(x.fnRet)
+  }
+  for k in kids { joinFacesIn(k, names, faces, seen, depth + 1) }
+  return 0
+}
+
 // Record `let <name>: T = init` as redundant when init's own type == the annotation.
 // `declIx` is the LetDecl node (for its name token); `n` carries letName/letInit.
 export function recordRedundantAnnot(
   n: LetDecl,
   declIx: i32,
-  initTy: i32,
+  initTy0: i32,
   annot: i32,
 ) {
+  const initTy = tyJoinFaces(initTy0)
   // Only a concrete init type that renders identically to the annotation. A hole (an empty
   // `[]`/`Map()`, a lone `null`), an error, or `never` is never redundant.
   if inlayHole(initTy) { return 0 }
