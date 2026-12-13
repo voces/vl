@@ -3735,6 +3735,7 @@ function elabReadsParamOf(d: i32, e: i32): boolean {
 function elabBodyReadsOpen(d: i32): boolean {
   const dn = nodeAt(d)
   if !(dn is FuncDecl) { return false }
+  const vars = elabEnclVarNames(d)
   const stack: i32[] = [dn.fnBody]
   while stack.length > 0 {
     const ix = stack.pop()
@@ -3743,14 +3744,11 @@ function elabBodyReadsOpen(d: i32): boolean {
       if n is Ident {
         const dd = identDeclOf(ix)
         const t = nodeTyIxOf(ix)
-        if (
-          dd >= 0
-          && !nodeContains(d, dd)
-          && t >= 0
-          && t < T.tys.length
-          && tyHasTyVar(t)
-        ) {
-          return true
+        if dd >= 0 && !nodeContains(d, dd) && t >= 0 && t < T.tys.length && tyHasTyVar(t) {
+          // Only a variable an encloser binds is open here: a generic's name is typed at its own.
+          for nm in vars {
+            if tyMentionsTyVarNamed(t, nm) { return true }
+          }
         }
       }
       if !(n is FuncDecl) {
@@ -3759,6 +3757,29 @@ function elabBodyReadsOpen(d: i32): boolean {
     }
   }
   return false
+}
+
+// The type variables the enclosers of declaration `d` bind: their type parameters and their
+// un-annotated parameters' holes.
+function elabEnclVarNames(d: i32): string[] {
+  const out: string[] = []
+  let e = elabEnclOf(d)
+  let up = 0
+  while e >= 0 && e < P.nodes.length && up < 64 {
+    const en = nodeAt(e)
+    if en is FuncDecl {
+      for tp in en.fnTyParams { out.push(tp) }
+      let i = 0
+      while i < en.fnParams.length {
+        const p = nodeAt(en.fnParams[i])
+        if p is Param && p.parType < 0 { out.push(paramHoleName(en.fnName, e, i)) }
+        i = i + 1
+      }
+    }
+    e = elabEnclOf(e)
+    up = up + 1
+  }
+  return out
 }
 
 // Whether every parameter of `f` carries a written annotation.
@@ -10684,7 +10705,8 @@ function elabReachBuilt() {
 // or pins it at its rep and that is another record than its own type; -1 otherwise.
 function elabArgBuiltOf(ix: i32, i: i32, a: i32): i32 {
   const own = nodeTyIxOf(a)
-  if own < 0 || own >= T.tys.length { return -1 }
+  // A value holding functions is built where the call's instance takes it (FNREP's storage).
+  if own < 0 || own >= T.tys.length || tyMayHoldFn(own) { return -1 }
   const row = callBindRowOf(ix)
   if row < 0 || !(callBindRepKeyedAt(row) || callBindRepMixedAt(row)) {
     return -1

@@ -1,4 +1,4 @@
-import { nulFnIdBoxNote } from "./fnrep_state"
+import { nulFnIdBoxNote, nulFnIdBoxRegistered } from "./fnrep_state"
 import { nulFnIdTyNoted } from "./nul_fn_test"
 import { envTypeFor } from "./env_share"
 import { rowFieldOrder } from "./emit_plan_arm_lead"
@@ -165,6 +165,7 @@ import {
   litUnionAliasOfLitTexts,
   litUnionInlineNameOfTy,
   mkArrayTy,
+  mkNullableTy,
   mkUnionRow,
   nullableInnerOrNone,
   numLitUnionBaseTy,
@@ -465,6 +466,7 @@ import {
   mvLateSlotsOn,
   mvMapTypeIdx,
   mvTwin,
+  mvTyMint,
   mvTyMintOn,
   mvValArmSig,
   mvValClassOf,
@@ -5235,9 +5237,11 @@ export function registerReachRows(stmts: i32[]): i32 {
     }
     vi = vi + 1
   }
+  if nulFnBoxReach(stmts) < 0 { return -1 }
   if fnrepSwitchOn() {
     twinRows()
     if twinUnions(stmts) < 0 { return -1 }
+    if twinMapValues(stmts) < 0 { return -1 }
   }
   if uVariants.length != before { return assignTags() }
   return 0
@@ -5273,6 +5277,37 @@ function twinRows() {
     if fs.length > 1 { twinRow(tt, fs) }
   }
   return 0
+}
+
+// A nullable function, open or closed, may be decided at a tag and stored in its id's box
+// (`i32 | null`), which whatever type holds it registers once (D17875).
+function nulFnBoxReach(stmts: i32[]): i32 {
+  if nulFnIdBoxRegistered() { return 0 }
+  let n = 0
+  while n < P.nodes.length {
+    if nulFnIn(nodeTyIxOf(n), 0) {
+      nulFnIdBoxNote(true)
+      return collectTyReachRegister(stmts, mkNullableTy(TY_I32), false)
+    }
+    n = n + 1
+  }
+  return 0
+}
+
+// Whether type `t` is, or holds in a list or record, a nullable function.
+function nulFnIn(t: i32, depth: i32): boolean {
+  if t < 0 || t >= T.tys.length || depth > 4 { return false }
+  const o = tyAt(t)
+  if o is TyNullable {
+    return o.nInner >= 0 && o.nInner < T.tys.length && tyAt(o.nInner) is TyFunc
+  }
+  if o is TyArray { return nulFnIn(tyElemOf(o), depth + 1) }
+  if o is TyObj {
+    for ft in o.objFieldTypes {
+      if nulFnIn(ft, depth + 1) { return true }
+    }
+  }
+  return false
 }
 
 // A union a re-typed record is held in keys its box at the record's twin (`utkFieldStoredTy`):
@@ -5399,6 +5434,46 @@ function twinTagsShare() {
     i = i + 3
   }
   return 0
+}
+
+// A map a re-typed value is stored in keys its value slot at the twin its ids lay out: each
+// registered map value slot holding untagged function leaves takes its twin's slot (`fnLeafTwin`).
+function twinMapValues(stmts: i32[]): i32 {
+  const n = mvValTyIx.length
+  let i = 0
+  while i < n {
+    const v = mvValTyIx[i]
+    const tw = fnLeafTwin(v, 0)
+    if tw != v {
+      mvTyMint(tw, mvSlotKeyKind(i))
+      if collectTyReachRegister(stmts, tw, false) < 0 { return -1 }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Type `t` with each function leaf no tagged set stores at its `i32`, through lists, nullables and
+// record fields (a record at its twin); `t` itself where it holds none.
+function fnLeafTwin(t: i32, depth: i32): i32 {
+  if t < 0 || t >= T.tys.length || depth > 4 { return t }
+  const o = tyAt(t)
+  if o is TyFunc {
+    return if fnTagTyIsTagged(t) || tyHasTyVar(t) { t } else { TY_I32 }
+  }
+  if o is TyArray {
+    const e = fnLeafTwin(tyElemOf(o), depth + 1)
+    return if e == tyElemOf(o) { t } else { mkArrayTy(e) }
+  }
+  if o is TyNullable && o.nJoin == 0 {
+    const n = fnLeafTwin(o.nInner, depth + 1)
+    return if n == o.nInner { t } else { mkNullableTy(n) }
+  }
+  if o is TyObj {
+    const fs = untaggedFnFields(o)
+    return if fs.length == 0 || tyHasTyVar(t) { t } else { twinRow(o, fs) }
+  }
+  return t
 }
 
 // The indices of record `tt`'s function fields no tagged set stores.
