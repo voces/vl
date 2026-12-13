@@ -31,20 +31,17 @@ import { i32ListHas } from "./listutil"
 import { gradualParamOfOpenBody } from "./check_tp_join"
 import {
   T,
-  TY_NULL,
   TyArray,
   TyObj,
   TyVar,
   mkArrayTy,
-  mkJoinNullableTy,
   mkNullableTy,
   mkObjTy,
   objFieldType,
   tyAt,
   tyElemOf,
-  tyJoinMark,
 } from "./check_types"
-import { joinTys, retWitnessJoin, retWitnessLit } from "./check_relate_core"
+import { joinTys, retFoldTys } from "./check_relate_core"
 import { armLit } from "./check_nj_join"
 import { isNullTy, isNumericPrimTy, nonNullTy, tyHasTyVar } from "./tyquery"
 import { mkJoinHole } from "./check_coal"
@@ -127,31 +124,19 @@ export function valueJoinRetFold(
       moved = true
     }
   }
-  // A `null` return joins as a neutral witness: it adds the null once the others have joined.
-  let j = -1
-  let jLit = false
-  let hasNull = false
-  for t, k in vt {
-    if isNullTy(t) {
-      hasNull = true
-      continue
-    }
-    // A moved arm is its own member until the pin, whose re-join builds it as a fresh literal.
-    const lit = alits[k] && t == atys[k]
-    const nj = retWitnessJoin(j, jLit, t, lit)
-    jLit = retWitnessLit(j, jLit, t, lit)
-    j = nj
-  }
-  const face = if !hasNull { j } else if j < 0 { TY_NULL } else { mkJoinNullableTy(nonNullTy(j), tyJoinMark(nonNullTy(j))) }
-  const term = valueJoinEnd(face, arms, atys, "")
+  // A moved arm is its own member until the pin, whose re-join builds it as a fresh literal.
+  const flits: boolean[] = []
+  for t, k in vt { flits.push(alits[k] && t == atys[k]) }
+  const face = retFoldTys(vt, flits)
+  const term = valueJoinEnd(face, arms, atys, "ret")
   if term >= 0 { return term }
   return if moved { face } else { -1 }
 }
 
-// The join term (`HD_JOIN`, `form` as `mkJoinHole` takes it) of a join whose face `face` holds a
-// type parameter, of arms `arms` typed `tys`, whose leaves hold a fresh record literal and a held
-// value; each held leaf is a delivery into it the pin asks by the storage rule (`validateRcwPins`).
-// -1 where no term is minted. Every join form's exit.
+// The join term (`HD_JOIN`, `form` as `mkJoinHole` takes it) of a join of two or more values whose
+// face `face` holds a type parameter, of arms `arms` typed `tys`; each held leaf is a delivery into
+// it the pin asks by the storage rule (`validateRcwPins`). -1 where no term is minted. Every join
+// form's exit.
 export function valueJoinEnd(
   face: i32,
   arms: i32[],
@@ -179,16 +164,11 @@ export function valueJoinEnd(
       lts.push(nodeTyIxOf(lf))
     }
   }
-  let fresh = false
-  let held = false
-  for lf, k in leaves {
-    const n = if lf >= 0 { nodeAt(parenPeelIx(lf)) } else { null }
-    if n is ObjLit { fresh = true }
-    else if joinLeafHeld(lf, lts[k]) { held = true }
-  }
-  if !fresh || !held { return -1 }
+  // A join of one value is that value.
+  if leaves.length < 2 { return -1 }
   // A `??`'s rule joins its two operands, so its term keeps them whole.
-  const j = if form == "" { mkJoinHole(face, leaves, lts, form) } else { mkJoinHole(face, arms, tys, form) }
+  const coal = form.length >= 2 && form[0] == '?'
+  const j = if !coal { mkJoinHole(face, leaves, lts, form) } else { mkJoinHole(face, arms, tys, form) }
   if j < 0 { return -1 }
   for lf, k in leaves {
     if joinLeafHeld(lf, lts[k]) { rcwPinNote(lf, lts[k], j) }
