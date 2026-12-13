@@ -119,7 +119,6 @@ import {
   tyPathCycles,
   tyPathWith,
   tySame,
-  tyValMinted,
   tyValOf,
   tyValOpen,
 } from "./check_types"
@@ -5437,7 +5436,8 @@ export function fnTagRepTyOf(t: i32): i32 { return fnTagRepTyOfIn(t, false) }
 // a pin's name or a row's key, never a type a value is read at.
 export function fnTagStoredTyOf(t: i32): i32 {
   const path: i32[] = []
-  return fnTagRepTyIn(t, false, path, true)
+  const memo: {[i32]: i32} = Map()
+  return fnTagRepTyIn(t, false, path, true, memo, [0])
 }
 
 // Type `t` with every list element and record field that is a tagged set its `i32` id, through
@@ -5445,15 +5445,36 @@ export function fnTagStoredTyOf(t: i32): i32 {
 // where nothing is rewritten. `deep` is `t` inside a list's element list (D15350).
 function fnTagRepTyOfIn(t: i32, deep: boolean): i32 {
   const path: i32[] = []
-  return fnTagRepTyIn(t, deep, path, false)
+  const memo: {[i32]: i32} = Map()
+  return fnTagRepTyIn(t, deep, path, false, memo, [0])
 }
 
-// `fnTagRepTyOfIn` under the types on `path`; a recursive type met again is left as it is. A
-// tagged record field keeps its set's type, closed given its sets; its `i32` id where `ids` spells
-// the storage, and where a declared type parameter leaves the set open (`fnTagTyHasTyParam`).
-function fnTagRepTyIn(t: i32, deep: boolean, path: i32[], ids: boolean): i32 {
-  if t < 0 || t >= T.tys.length || tyPathCycles(t, path) { return t }
-  return fnTagRepTyStep(t, deep, tyPathWith(t, path), ids)
+// `fnTagRepTyOfIn` under `path`; a recursive type met again is left as it is (counted in `cut[0]`).
+// A tagged record field keeps its set's type; its `i32` id where `ids` spells the storage or a
+// type parameter leaves the set open. `memo` holds each walk's record reps with no cut beneath
+// them, so a record held by several paths (a diamond) is walked once per walk.
+function fnTagRepTyIn(
+  t: i32,
+  deep: boolean,
+  path: i32[],
+  ids: boolean,
+  memo: {[i32]: i32},
+  cut: i32[],
+): i32 {
+  if t < 0 || t >= T.tys.length { return t }
+  if tyPathCycles(t, path) {
+    cut[0] = cut[0] + 1
+    return t
+  }
+  // A record is the one row that fans out, so keeping records alone bounds the walk.
+  if !(tyAt(t) is TyObj) { return fnTagRepTyStep(t, deep, path, ids, memo, cut) }
+  const key = t * 2 + (if ids { 1 } else { 0 })
+  const hit = memo[key] ?? -1
+  if hit >= 0 { return hit }
+  const c0 = cut[0]
+  const r = fnTagRepTyStep(t, deep, tyPathWith(t, path), ids, memo, cut)
+  if cut[0] == c0 { memo[key] = r }
+  return r
 }
 
 // Whether type `t` holds a declared type parameter, within `depth` steps: an enclosing generic's,
@@ -5474,19 +5495,26 @@ function fnTagTyHasTyParam(t: i32, depth: i32): boolean {
 }
 
 // One step of `fnTagRepTyIn`.
-function fnTagRepTyStep(t: i32, deep: boolean, path: i32[], ids: boolean): i32 {
+function fnTagRepTyStep(
+  t: i32,
+  deep: boolean,
+  path: i32[],
+  ids: boolean,
+  memo: {[i32]: i32},
+  cut: i32[],
+): i32 {
   const o = tyAt(t)
   match o {
     TyArray => {
       if fnTagTyIsTagged(tyElemOf(o)) { return mkArrayTy(TY_I32) }
-      const e = fnTagRepTyIn(tyElemOf(o), deep, path, ids)
+      const e = fnTagRepTyIn(tyElemOf(o), deep, path, ids, memo, cut)
       return if e == tyElemOf(o) { t } else { mkArrayTy(e) }
     }
     TyObj => {
       const tys: i32[] = []
       let changed = false
       for f in o.objFieldTypes {
-        const r = if fnTagTyIsTagged(f) { if ids || fnTagTyHasTyParam(f, 8) { TY_I32 } else { f } } else { fnTagRepTyIn(f, deep, path, ids) }
+        const r = if fnTagTyIsTagged(f) { if ids || fnTagTyHasTyParam(f, 8) { TY_I32 } else { f } } else { fnTagRepTyIn(f, deep, path, ids, memo, cut) }
         if r != f { changed = true }
         tys.push(r)
       }
@@ -5498,7 +5526,7 @@ function fnTagRepTyStep(t: i32, deep: boolean, path: i32[], ids: boolean): i32 {
     TyNullable => {
       // A tagged set's `F | null` is its nullable id, as every holder stores it.
       if fnTagTyIsTagged(o.nInner) { return mkNullableTy(TY_I32) }
-      const r = fnTagRepTyIn(o.nInner, deep, path, ids)
+      const r = fnTagRepTyIn(o.nInner, deep, path, ids, memo, cut)
       return if r == o.nInner { t } else { mkNullableTy(r) }
     }
     // A map's value record is minted by no literal of the map's own, so its tagged function
@@ -5510,6 +5538,8 @@ function fnTagRepTyStep(t: i32, deep: boolean, path: i32[], ids: boolean): i32 {
         true,
         path,
         ids || tyHasTyVar(v) || tyHasInferHole(v),
+        memo,
+        cut,
       )
       return if r == tyValOf(o) { t } else { mkMapTy(tyKeyOf(o), r, o.mSet) }
     }
@@ -6214,7 +6244,7 @@ function fnTagHeldFnTyOf(t: i32): i32 {
   const u = if t >= 0 { nonNullTy(t) } else { -1 }
   const n = if u >= 0 && u < T.tys.length { tyAt(u) } else { null }
   if n is TyArray { return fnTagHeldFnTyOf(tyElemOf(n)) }
-  if n is TyMap { return fnTagHeldFnTyOf(tyValMinted(n)) }
+  if n is TyMap { return fnTagHeldFnTyOf(tyValOf(n)) }
   return if n is TyFunc && fnTagSetOfTy(u) >= 0 { u } else { -1 }
 }
 
