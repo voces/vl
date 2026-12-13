@@ -33,6 +33,7 @@ import {
   Param,
   Program,
   RetStmt,
+  Spread,
   fnNameIsLambda,
   i32ToStr,
   loopVarLoop,
@@ -60,7 +61,6 @@ import {
   memberRetTermAt,
   tErr,
 } from "./check_relate_core"
-
 import {
   T,
   TY_I32,
@@ -77,7 +77,7 @@ import {
   tyFieldTyOf,
   tyHasHole,
   tySame,
-  tyValMinted,
+  tyValOf,
 } from "./check_types"
 import { parenPeelIx } from "./check_places"
 import { nonNullTy, tyHasTyVar, tyHoldsHole } from "./tyquery"
@@ -184,8 +184,7 @@ function ftArmOnlyIndexStoreNote(x: i32) {
   const n = nodeAt(x)
   if !(n is BinExpr) || !ftIsStore(n) { return 0 }
   const l = parenPeelIx(n.binLeft)
-  if l < 0 || l >= P.nodes.length { return 0 }
-  const ln = nodeAt(l)
+  const ln = if l >= 0 && l < P.nodes.length { nodeAt(l) } else { null }
   if !(ln is Index) { return 0 }
   const ht = nodeTyIxOf(ln.idxArr)
   if ht >= 0 && ht < T.tys.length && tyAt(ht) is TyArray {
@@ -210,8 +209,7 @@ function ftArmOnlyLetStoreNote(x: i32, written: {[i32]: boolean}) {
 // Marks `v` in `ftArmOnlyLams` when it is a lambda literal.
 function ftArmOnlyLamMark(v: i32) {
   const x = parenPeelIx(v)
-  if x < 0 || x >= P.nodes.length { return 0 }
-  const f = nodeAt(x)
+  const f = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
   if f is FuncDecl && f.fnName == "" { ftArmOnlyLams[x] = true }
   return 0
 }
@@ -299,7 +297,7 @@ function ftHeldSets(t: i32, out: i32[], depth: i32) {
   const own = if n is TyFunc { fnTagSetOfTy(u) } else { -1 }
   if own >= 0 && !i32ListHas(out, own) { out.push(own) }
   if n is TyArray { ftHeldSets(tyElemOf(n), out, depth + 1) }
-  if n is TyMap { ftHeldSets(tyValMinted(n), out, depth + 1) }
+  if n is TyMap { ftHeldSets(tyValOf(n), out, depth + 1) }
   if n is TyObj {
     for ft in n.objFieldTypes { ftHeldSets(ft, out, depth + 1) }
   }
@@ -336,7 +334,7 @@ function ftWritesOf(ix: i32): i32[] {
 function ftSlotOpen(t: i32, at: i32): boolean {
   const u = nonNullTy(t)
   const n = if u >= 0 { tyAt(u) } else { null }
-  const e = if n is TyArray { tyElemOf(n) } else if n is TyMap { tyValMinted(n) } else { -1 }
+  const e = if n is TyArray { tyElemOf(n) } else if n is TyMap { tyValOf(n) } else { -1 }
   const en = if e >= 0 { tyAt(nonNullTy(e)) } else { null }
   if !(en is TyFunc) || !(tyHoldsHole(e) || tyHasTyVar(e)) { return false }
   let f = recEnclosingFn(at)
@@ -355,7 +353,7 @@ function ftSetlessIn(t: i32, depth: i32): boolean {
   const n = if u >= 0 && depth < 4 { tyAt(u) } else { null }
   if n is TyFunc { return depth > 0 && fnTagSetOfTy(u) < 0 }
   if n is TyArray { return ftSetlessIn(tyElemOf(n), depth + 1) }
-  if n is TyMap { return ftSetlessIn(tyValMinted(n), depth + 1) }
+  if n is TyMap { return ftSetlessIn(tyValOf(n), depth + 1) }
   if n is TyObj {
     for ft in n.objFieldTypes {
       if ftSetlessIn(ft, depth + 1) { return true }
@@ -500,7 +498,9 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     }
     if ln is Call && lm is Member && ftSetlessIn(nodeTyIxOf(lm.memObj), 0) {
       for a in ln.callArgs {
-        vs.push(a)
+        // A spread hands its list's elements.
+        const sa = nodeAt(parenPeelIx(a))
+        vs.push(if sa is Spread { sa.spdArg } else { a })
         us.push(-1)
       }
     }
@@ -768,8 +768,7 @@ type FtRec = {
 function ftValueSigs(c: i32): i32[] {
   const out: i32[] = []
   const dn = nonNullTy(fnTagValueDstOf(c))
-  if dn < 0 || dn >= T.tys.length { return out }
-  const d = tyAt(dn)
+  const d = if dn >= 0 && dn < T.tys.length { tyAt(dn) } else { null }
   if d is TyFunc {
     out.push(dn)
   } else if d is TyUnion {
