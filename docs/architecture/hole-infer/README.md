@@ -175,7 +175,16 @@ of its holes.
    (`ufcsRevalidatePins`) applies the element pins but not the lambda pins. The walk's head
    (`compiler/check_assignable.vl:solveHeadAt`) runs before the notes and every rule step: it
    rebinds the call's binding by each literal argument a hole call takes, from the callee's
-   hole-call `BND_ARG` rows grouped by hole. The
+   hole-call `BND_ARG` rows grouped by hole. Its group step
+   (`compiler/check_calls.vl:holeCallSteps`) then judges and pins each function value a hole is
+   bound to at the instances the calls through that hole ask. It finds those calls from the
+   callee's use rows (`compiler/check_relate_core.vl:holeUseCalls`): a body's own check records,
+   on the declaration whose variable it is, a `BND_ARG` row for each call through a type
+   variable (`ACF_HOLE_CALL`) and for each hand-on of one, as another call's argument
+   (`ACF_HANDON`, followed into what that call runs) or inside a literal argument
+   (`ACF_HANDON_LIT`, open) (`compiler/check_calls.vl:noteCallHoleUses`). The group step runs in
+   the head, not among the rule steps, because the call's binding notes and the walk's own
+   binding are built from the instances it pins. The
    instance-allocation, elaboration and binding notes, the declared bounds
    (`checkBoundsAtCall`), record-delivery validation (`validateRcwPins`), the coalesce bank
    (`bankCoalHoles`) and the return chain run around the walk by design: they record the call
@@ -515,12 +524,9 @@ still answer part of a hole's type.
   call edges do not record; removed when every call edge, through any function-holding place,
   is recorded.
 - The invariant is not checked mechanically.
-- The call keeps fixed instance steps ahead of the solver walk, after its head's literal
-  rebinding: the hole-call judges (`compiler/check_calls.vl:judgeFnArgHoleCalls`,
-  `judgeSetMemberFieldCalls`) and the instance pins (`instGenFnHolePins`, `pinUnreadGenFnArgs`,
-  `pinHoleLambdaVals`), which find the callee's hole calls by walking its body
-  (`compiler/check_relate_core.vl:holeBindAt`). Removed when forwarders record hand-on rows:
-  `holeBindAt`'s body walk is then replaced by rows and the steps run in the walk.
+- A literal hand-on followed for a call's result (`compiler/check_relate_core.vl:holeBindLitForward`)
+  still reads the receiving declaration's body for the parameter's other reads; removed when a
+  parameter's reads are rows.
 - A lambda argument's type is also read from callee `BND_ARG` rows outside the walk, by folds
   that refuse when two rows disagree (`compiler/check_assignable.vl:holeLambdaSeedTy`,
   `holeLambdaDefers`, `holeFnArgRetTy`, `compiler/check_calls.vl:holeHandOnAdopt`); they filter
