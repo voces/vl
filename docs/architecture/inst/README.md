@@ -15,9 +15,15 @@ the reach), and the box is the checker's keep rule over the template's ordered w
 at the key. A literal's rep at an instance is a term, its adoption entry and destination, which
 substitution evaluates by the checker's own adoption rule.
 
-A node's type at an instance has one producer outside the instance check's own scratch: the
-template's term evaluated at the key (`compiler/emit_elab.vl:elabTplTyAtIn`, read closed through
-`elabNodeTy`). The instance check's node table (`compiler/check_elab_cap.vl:elabCapTy`) is its
+A node's type at an instance has one producer for the checker's and the elaboration's readers,
+outside the instance check's own scratch: the template's term evaluated at the key
+(`compiler/emit_elab.vl:elabTplTyAtIn`, read closed through `elabNodeTy`). The emitter's readers
+have a co-producer, a gap: `compiler/emit_elab.vl:elabEmitNodeTy` answers the elaboration's banked
+record first (a callee's slot type before it), then the template's term at the key, then the
+checked type under the key's substitution. An instance's write over a column the template holds
+open lives in the instance's frame record alone (`compiler/check_node_tys.vl:nodeTyRecord` under
+a frame with an instance key); the template's column is the template's, so one instance never
+reads another's type off it. The instance check's node table (`compiler/check_elab_cap.vl:elabCapTy`) is its
 scratch: the checker reads it only inside the check's bracket, and no checker reader takes its
 banked copy. An optional call's guarded return, a test's verdict, a delivered parameter's read
 row and a literal's rep at an instance are terms at the key like any other node's type.

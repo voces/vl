@@ -184,12 +184,35 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/fnrep_state.vl:fnrepLeafSet`: the id leaf of each creation the walk saw that names
     its member, by (`fnStmts` slot, source): its member's id in a Tag class, none in a Closure
     class; an undo clears it. Two classes creating at one key are both held (`held-shared-node`).
-  - Legacy co-producers of the id leaf, removed by FNREP R4-6 with `fnTagDecide`: the check's own
-    `fnTagMark` and `fnTagLeafJoin` mark the leaves (`fnTagLeafId`) and their sets
-    (`fnTagLeafSetOf`, read before the decision only) of the sets it tags. After the decision they
-    are read where the decided table has no entry at the reader's unit and source: a creation the
-    decision did not walk or held, or one read under a key other than the walk's, where the
-    check's mark answers.
+  - Co-producer, run first: `compiler/check_fn_tag.vl:fnTagDecide`, the check's tag decision (its
+    rule is `ftDecideByRule`, below). It marks each set it tags and that set's leaves through
+    `compiler/check_elab_cap.vl:fnTagMark` and `fnTagLeafJoin` (`fnTagLeafId`, `fnTagLeafSetOf`),
+    so the storage the check writes is read as a fact of the set's type until the IR decision
+    runs. `compiler/ir_fnrep.vl:irFnrepDecide` runs second, over the prebuilt IR, and its tables
+    win: every reader below takes the decided entry at the reader's unit and source first and
+    falls back to the check's mark only where the decision wrote none (a creation it did not
+    walk or held, or one read under a key other than the walk's).
+  - The check's rule (`ftDecideByRule`): it tags each set of two or more declared functions, none
+    capturing, delivered at no closed function type and nested with no set that is, and each
+    one-member set a tagged set holds. A member is an id only where it is called by its
+    declaration (`ftIdOk`: a module-level declaration, or a lambda capturing nothing); a set
+    is one closure exactly where its members have one signature a closure can take
+    (`ftNoOneSig`: a member whose own type is open, at a type parameter, an un-annotated
+    parameter or its result, has none, so its one-member set is an id). The leaves are the member
+    reads typed at the set; a read of a member whose type names no set (not a direct callee) is
+    a leaf of the smallest tagged set holding it, so a write into a holder of the set stores the
+    id. It then asks the next check for an adapter at each delivery of a tagged set, or one whose
+    result widens, and refuses a call through an untagged set that owes one.
+  - The written-destination rule, one predicate for both decisions: a parameter or binding
+    written at a type holding a closed function type no set tags (or a union one of whose members
+    is such a type) is a destination where a set handed to it is an extern, held as a closure
+    (`compiler/check_fn_tag_facts.vl:fnTagWrittenHoldsFn`, `fnTagUnionHoldsFn`). The check reads
+    it in `ftDecideByRule`; the IR decision reads it for a parameter's source declaration
+    (`compiler/ir_fnrep.vl:paramWrittenClosedFn`), where an instance's annotation mono wrote is no
+    boundary.
+  - The one crossing between the two storages is `compiler/ir_build.vl:irConvert`: a value held as
+    an id (or a tag) and delivered at a closure, or handed as a closure call's argument, is
+    converted there (tag to closure, id to closure); no other site builds a closure from an id.
   - `compiler/ir_fnrep.vl:containerWithSlot`: a slot class's containers (each record holding its
     field place, each list holding its element place) take a container type minted with that slot
     at the class's storage, as their node type and as the type each is built at (its rep stamp,
@@ -286,19 +309,6 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     parameter's bundle signature and a binding called at two signatures. Read after the walk, not
     inside it: instancing a member at a call's types settles new keys, and doing that in the middle
     of a key's walk reorders the walk (the `d18081` cells then trap).
-  - `compiler/check_fn_tag.vl:fnTagDecide`: the check's tag decision, which is FNREP's rep rule
-    (`ftDecideByRule`). It tags each set of two or more declared functions, none capturing,
-    delivered at no closed function type and nested with no set that is (such a delivery is an
-    extern), and each one-member set a tagged set holds; a one-member set is an id also where its
-    member has no one signature a closure could take. The leaves are the member reads typed at the
-    set; a read of a member whose type names no set (not a direct callee) is a leaf of the smallest
-    tagged set holding it, so a write into a holder of the set stores the id. The calls' arms, value
-    arms and holder stamps are built by the existing builders. It then asks the next check for an
-    adapter at each delivery of a tagged set, or one whose result widens, and refuses a call through
-    an untagged set that owes one. A hand to a generic's function-typed parameter is coerced per
-    instance, and a value held at another rep is converted into the closure rep where it is
-    delivered and at a closure call's argument (`irConvert`: tag to closure, id to closure).
-
   - `compiler/check_member_binding.vl:memberArmRowNote`: every arm the check builds, composed or
     late, records its call row at the binding the composition keys the member at
     (`memberBindingAt`), so the elaboration keys the arm's instance at its own call.
@@ -378,52 +388,22 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Gap: a spread is a move into its literal (place-sig's Orientation), but the check holds no set
   under one, and mono's slot delivery (`compiler/emit_mono.vl:monoStoredSlotFnTy`) does not follow
   a value through a spread.
-- Legacy: the check-time tag decision decides storage for every held class
-  (`compiler/check_fn_tag.vl:fnTagDecide`); removed by FNREP R2.
-- A call row the composition cannot key (a hole parameter the row leaves unbound, an argument
-  that does not close: `compiler/arrow_compose.vl:acEnqueue`) composes no instance and marks no set
-  open, so a set handed there is decided on the facts of the instances it did compose; the
-  verifier holds the elaboration's call only where a mint route records it. A set of a co-decision
-  class with no composed fact of its own is planned on the facts of the set that owns the class.
-  Removed by FNREP R4-4, when the instance key carries no storage.
-- The composed join has no result place, so a value returned into a wider result set joins no
-  co-decision class; removed by FNREP R3-4's returned-value follow.
-- A one-member set called at two signatures is decided at the check. A maker's lambda with a
-  nullable result held in a container place (a record field or a list element) and called through
-  it has no call key (`callRefPlainKey` keys no nullable result), so its call is refused; removed when
-  `callRefPlainKey` keys a nullable result. Where a
-  hand-back returns it (`lap(f) { ...; return f }`), the composition does not follow the returned
-  parameter, so its facts lack the caller's calls (loud, at the verifier); removed by FNREP R3-4's
-  returned-value follow. A tagged dispatch's result read at the type's storage is loud too; it
-  goes at R4-5.
-- A set the composition cannot follow (a lost member, an argument with a pending part, a callee
-  the binding types at no set, a member result its arguments leave open) is left open and decided after the elaboration;
-  removed by FNREP R3-4 and R3-5, which compose every late tag and delete that decision.
+- A maker's lambda with a nullable result held in a container place (a record field or a list
+  element) and called through it has no call key (`compiler/wasmEmit.vl:callRefPlainKey` keys no
+  nullable result), so its call is refused; removed when `callRefPlainKey` keys a nullable result.
 - Legacy: a member's result at a call through a set is re-checked
   (`compiler/arrow_compose.vl:acRsAt` reading `memberRetQuiet`) where `arrowMemberResultAt` gives
   none; removed by FNREP R4-4.
-- The decision after the elaboration decides a class one set at a time and reads no keyed-at
-  order, so a calling set it tags may meet a handed set it leaves a closure; removed by FNREP R3-5,
-  which deletes that decision.
-- The verifier holds only the calls a mint route records: a call through a holder of a set with a
-  lambda member, through a binding written more than once, or at arguments that do not close is
-  not held to the composed facts; the decision after the elaboration still builds its arms; removed
-  by FNREP R3-5.
 - The check-time key routine shares `elabCanon` with the elaboration and writes tables `elabRun`
   resets before it reads them (`elabSetRepSeen`, `ekDecl`, `elabStoredDefaultKeys`,
   `elabSetMintSets`); removed by FNREP R4-4, when the instance key carries no storage.
-- A place rooted through a map value slot is decided per caller only at a second signature
-  (`compiler/arrow_compose.vl:acCallerRooted`, `acElemSig`), because the IR has no map-to-map
-  conversion for a caller's map whose values a decision re-types. Removed by FNREP R4-5, when the
-  container re-type converts a map's values per value.
 - A value created in one instance of its encloser and called in another is composed under the
   instance where it is called (`compiler/arrow_compose.vl:acEncFor`), and one called where no
   instance of its encloser is in hand reads the module scope's join; a write through a declared
-  function's container result is not seen by the callee's container. Removed by FNREP R3-3 and
-  R3-5, when a creation carries its instance and the composition reads place-sig's classes.
+  function's container result is not seen by the callee's container. Removed by FNREP R3-3, when a
+  creation carries its instance and the composition reads place-sig's classes.
 - The set-call rows (`elabCalleeTargets`) and the arms (`fnTagInstanceArms`) still read the
-  binding's set, and `mintScopeRows` and the call-bind loop still demand instances beside the
-  class: co-producers, removed by FNREP R4-4 and R4-6. The class
+  binding's set, and the call-bind loop still demands instances beside the class: co-producers, removed by FNREP R4-4 and R4-6. The class
   union's own reading of which instances the elaboration keys alike (`acClassKey`, re-binding a
   one-function parameter to its one called signature before `elabKeyStrFor`) and its call
   signatures at raw argument types rather than the call's bind row are a second statement of the
@@ -455,11 +435,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`held-shared-set`): the builder's closure-to-id cross (`compiler/ir_build.vl:tagCrossTakes`,
   through `tagCloTy`) finds the members on a tagged type, not the class the decision decided at the
   node. Removed by FNREP R4-5a when the cross reads the decided class at its node.
-- The check's tag decision and the late decision write a set's storage after its mint
+- The check's tag decision writes a set's storage after its mint
   (`compiler/check_elab_cap.vl:fnTagMark`), and the guard sees only the rep layer's reads
   (`rtGo`, `repIdGo`), not the other storage readers (the field codes, the shape rows, the seal
   key, `compiler/fn_param_key.vl`); removed by FNREP R4-6 with `fnTagged`.
-- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value; removed by FNREP R4-5a for the readers after the decision and R4-6 for those before it.
+- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value. The branch added more readers of the type fact, each read after the decision: `compiler/ir_build.vl:mfElemIdIntoClosure`, `compiler/ir_fnrep.vl:directCall` and `memberUnitAtTyIn`, `compiler/emit_union_tykey_text.vl:utkFieldStoredTy`, and `compiler/emit_mono.vl:monoElemTagged`, `monoCoerceListCbArg` and `monoPinLamAtTysKey`. Removed by FNREP R4-5a for the readers after the decision and R4-6 for those before it.
 - A list of a function set delivered at a readonly list of a closed function type (a view), or
   spread into a list of one, is a converting copy at the check
   (`compiler/check_assignable.vl:fvaListSetCopy`, noted by
