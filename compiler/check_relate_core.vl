@@ -31,8 +31,6 @@ import {
 import {
   allocEntryName,
   elabEnclOf,
-  elabIsNested,
-  elabNestedDecls,
   elabFnArmJoinNote,
   elabFnFieldWidened,
   elabFnJoinDeepTy,
@@ -47,6 +45,8 @@ import {
   elabHolePinNote,
   elabHoleRowCut,
   elabHoleRowMark,
+  elabIsNested,
+  elabNestedDecls,
   elabOwnName,
   elabPinBindingIs,
   elabPinMark,
@@ -419,6 +419,7 @@ import {
   collectRetValues,
   isTopLevelStmt,
   joinArmIsLit,
+  njMayPart,
 } from "./check_nj_join"
 import { nodeTyIx, nodeTyIxOf, nodeTyOf, nodeTySet } from "./check_node_tys"
 import {
@@ -3647,6 +3648,25 @@ export function retWitnessJoin(
   if njApartRet { j = markTpJoinApart(j) }
   njApartRetSet(false)
   return j
+}
+
+// Return witnesses typed `tys` (each a literal where `lits`) folded in order as a function's
+// returns join (`retWitnessJoin`), a `null` neutral and added once the others have joined.
+export function retFoldTys(tys: i32[], lits: boolean[]): i32 {
+  let j = -1
+  let jLit = false
+  let hasNull = false
+  for t, k in tys {
+    if isNullTy(t) {
+      hasNull = true
+      continue
+    }
+    const nj = retWitnessJoin(j, jLit, t, lits[k])
+    jLit = retWitnessLit(j, jLit, t, lits[k])
+    j = nj
+  }
+  if !hasNull { return j }
+  return if j < 0 { TY_NULL } else { mkJoinNullableTy(nonNullTy(j), tyJoinMark(nonNullTy(j))) }
 }
 
 // Whether every witness `retWitnessJoin` joined is a literal, given `accLit` for `acc` (-1 for
@@ -12667,6 +12687,12 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     if jf.length >= 2 && jf[0] == '?' && jf[1] == '?' {
       return coalJoinAt(jArms, subs, jf)
     }
+    // A return set's term re-joins its witnesses as the returns join, each literal a fresh one.
+    if jf == "ret" {
+      const lits: boolean[] = []
+      for t, q in subs { lits.push(q < jArms.length && armLit(t, jArms[q])) }
+      return retFoldTys(subs, lits)
+    }
     return armJoinAt(jArms, subs, bNames, bTys)
   }
   if kind == HD_RET {
@@ -15244,11 +15270,13 @@ export function coalTailJoin(
 }
 
 // The `??` join term's answer over operands `arms` typed `tys` (the left past its null) at a pin;
-// `form` carries the operands' fixed flags, which read the nodes alone (`coalFixOf`).
+// `form` carries the operands' fixed flags (`coalFixOf`) and, `p`, that its body joins apart.
 function coalJoinAt(arms: i32[], tys: i32[], form: string): i32 {
   if arms.length != 2 || tys.length != 2 { return -1 }
   const l = nonNullTy(tys[0])
   const r = tys[1]
+  const ap = if form.includes("p") { coalPartJoin(l, r, arms[1]) } else { -1 }
+  if ap >= 0 { return ap }
   return coalTailJoin(
     l,
     form.includes("l"),
@@ -15257,6 +15285,19 @@ function coalJoinAt(arms: i32[], tys: i32[], form: string): i32 {
     form.includes("r"),
     !armLit(r, arms[1]),
   )
+}
+
+// `coalJoinApart` where the `??`'s function joins apart (a recheck of a body that declares type
+// parameters): the operands joined apart when they could part, else -1.
+export function coalPartJoin(l: i32, dt: i32, d: i32): i32 {
+  if l < 0
+    || l >= T.tys.length
+    || !njMayPart(l, dt)
+    || tyIsHole(dt)
+    || armLit(dt, d) {
+    return -1
+  }
+  return joinArmLit(l, false, dt, false)
 }
 
 // The concrete join of arms `arms` typed `tys`: the held record where every held arm is it and
