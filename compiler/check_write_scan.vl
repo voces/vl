@@ -362,6 +362,10 @@ let cwFvLow = 1000000000
 // `cwBoundInitOf` memo: a binding's declaration to its answer, so a binding named at every call
 // of a long body is resolved once.
 let cwBiSlot: {[i32]: i32} = Map()
+// `cwEnclosingFnOf` memo by node, -2 where not yet asked.
+let cwEfSlot: i32[] = []
+// `cwLetUnwritten` memo, by the same rule: a binding's declaration to its answer.
+let cwLuSlot: {[i32]: boolean} = Map()
 
 function cwIxReset() {
   cwIxHead = []
@@ -395,6 +399,8 @@ function cwIxReset() {
   cwFvDepth = 0
   cwFvLow = 1000000000
   cwBiSlot = Map()
+  cwLuSlot = Map()
+  cwEfSlot = []
   return 0
 }
 
@@ -1752,7 +1758,12 @@ export function cwDeclWriteValues(d: i32): i32[] {
 export function cwLetUnwritten(bd: i32): boolean {
   if bd < 0 || bd >= P.nodes.length || !(nodeAt(bd) is LetDecl) { return false }
   cwIxWant()
-  return cwBindingWrittenValues(bd).length == 1
+  cwIxBuild()
+  const m = cwLuSlot.get(bd)
+  if m != null { return m }
+  const r = cwBindingWrittenValues(bd).length == 1
+  if cwIxBuilt { cwLuSlot[bd] = r }
+  return r
 }
 
 // The peeled initialiser of the un-annotated binding the read `v` names, where `v` is that
@@ -1838,14 +1849,40 @@ export function ikResultAllocReset() {
 export function cwEnclosingFnOf(x: i32): i32 {
   // The parent links are the occurrence index's, built here: no answer depends on another reader.
   cwIxBuild()
-  let cur = if x >= 0 && x < cwIxParent.length { cwIxParent[x] } else { -1 }
+  if x < 0 || x >= cwIxParent.length { return -1 }
+  // Once built the links never move, so each node's answer is kept (`cwEfSlot`), every node
+  // walked past taking it too: a walk per node of a deep body is its depth, not the product.
+  if cwIxBuilt && cwEfSlot.length != cwIxParent.length {
+    cwEfSlot = __array_new__(cwIxParent.length, -2)
+  }
+  const kept = cwIxBuilt && cwEfSlot.length == cwIxParent.length
+  const passed: i32[] = []
+  let at = x
+  let r = -1
   let guard = 0
-  while cur >= 0 && cur < P.nodes.length && guard < 4096 {
-    if nodeAt(cur) is FuncDecl { return cur }
-    cur = if cur < cwIxParent.length { cwIxParent[cur] } else { -1 }
+  while at >= 0 && guard < 4096 {
+    const known = if kept { cwEfSlot[at] } else { -2 }
+    const cur = if known == -2 { cwIxParent[at] } else { -1 }
+    if known != -2 {
+      r = known
+      at = -1
+    } else if cur < 0 || cur >= P.nodes.length {
+      passed.push(at)
+      at = -1
+    } else if nodeAt(cur) is FuncDecl {
+      passed.push(at)
+      r = cur
+      at = -1
+    } else {
+      passed.push(at)
+      at = if cur < cwIxParent.length { cur } else { -1 }
+    }
     guard = guard + 1
   }
-  return -1
+  if kept && guard < 4096 {
+    for n in passed { cwEfSlot[n] = r }
+  }
+  return r
 }
 
 // Whether the `let` node `bd` is written from another function than the one that declares it, a
