@@ -27,7 +27,7 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
   (the gate's `arch ratchets` row) runs HEAD's counters (`scripts/arch-ratchets.vl`) over the
   change's base and over its tree: `hole*` functions, `inferQuiet` references, IR decline templates,
   names `ir_build.vl` imports from legacy, staging-helper references, the frozen files' functions,
-  the late tag rows, and **code lines in `compiler/*.vl`** (non-blank, non-`//`), in total and for
+  and **code lines in `compiler/*.vl`** (non-blank, non-`//`), in total and for
   the eight largest legacy files; and the phase-state census (`scripts/phase-state-census.vl`:
   hidden-argument globals, cross-phase tables and checker surface, in total and per module). The
   base is the merge-base with `origin/master` (`scripts/ci-merge-base.sh`; run `git fetch origin
@@ -54,11 +54,9 @@ each rule is in [`working-rules-evidence.md`](working-rules-evidence.md), under 
   `scripts/late-demands-baseline.txt`. A rise fails; a fall passes and is named, and the PR that
   earned it runs `--write-baseline`, **written from a FIXPOINT seed** (refresh until a second
   `refresh-compiler.sh` is byte-identical). `$VL_LATE_DEMANDS=1` prints the keys for one build.
-  The same run ratchets **late tag rows** (`scripts/late-tags-baseline.txt`): a function set the
-  tag decision after the elaboration changes that the baseline does not name fails; fix it, or
-  `--write-baseline` and name the set and its mechanism in the PR body. "May only fall" means no
-  existing program gains a late row; a program that newly builds may add one, named, naming the
-  arch ratchet's `late-tag-rows` rise in its `scripts/ratchet-ledger.d/` entry (coordinator ruling, 2026-12-01).
+  The same run ratchets **FNREP's re-type rows** (`scripts/late-tags-baseline.txt`): their count
+  may only fall; a rise names each set and its mechanism in the PR body and is recorded with
+  `--write-baseline`.
 
 Why: [evidence](working-rules-evidence.md#gates).
 
@@ -119,7 +117,6 @@ counts, it makes the soundness review's freeze mechanical (coordinator ruled, 20
 
 - the function count of each P1-frozen file: `check_fn_tag.vl`, `emit_elab.vl` and `emit_mono.vl`,
   and of `recFreshConvert*` functions anywhere in `compiler/`;
-- the rows of `scripts/late-tags-baseline.txt`;
 - I1a's three old type producers, read outside INST's one reader: `nodeTyIx*`, `elab*TyAt` and
   `monoRecheckDepth` references in `compiler/`. Exception: the INST L2 solver (ARROW-2), +2 on
   `nodeTyIx*`, coordinator ruling 2026-12-03; its reads funnel through `arrowTyAt` in
