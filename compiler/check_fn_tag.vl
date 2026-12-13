@@ -1,3 +1,4 @@
+import { ftNoOneSig, ftSigless } from "./check_fn_tag_sig"
 import { holeArgOwnTy } from "./check_hole_pins"
 import { memberArmRowNote } from "./check_member_binding"
 import { nodePos } from "./fmt_util"
@@ -49,8 +50,6 @@ import {
   cwIxBuild,
   cwIxCovers,
   cwIxUp,
-  cwIxUpAux,
-  cwParamInLit,
   cwUseCaptures,
 } from "./check_write_scan"
 
@@ -277,20 +276,6 @@ function ftIdOk(d: i32): boolean {
   return ftLambdaIdOk(d)
 }
 
-// Whether function `d` has no one signature a closure could take: its own type is open, at a type
-// parameter, an un-annotated parameter or the result. A lambda is a bundle of its instances unless
-// the function it is handed to puts that parameter in a literal, where no bundle is read.
-function ftNoOneSig(d: i32): boolean {
-  const f = nodeAt(d)
-  const named = f is FuncDecl && f.fnName != "" && !fnNameIsLambda(f.fnName)
-  const up = if !named && cwIxCovers(d) { cwIxUp[d] } else { -1 }
-  const cn = if up >= 0 { nodeAt(up) } else { null }
-  const cd = if cn is Call { identFnDeclOf(parenPeelIx(cn.callFn)) } else { -1 }
-  const held = cd >= 0 && cwParamInLit(cd, cwIxUpAux[d])
-  const t = if named || held { nodeTyOf(d) } else { -1 }
-  return t >= 0 && (tyHasHole(t) || tyHasTyVar(t))
-}
-
 // Pushes onto `out` each function set a value of type `t` holds, through lists, maps and records.
 function ftHeldSets(t: i32, out: i32[], depth: i32) {
   const u = nonNullTy(t)
@@ -396,7 +381,10 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
         fnTagSetOfTy(nodeTyIxOf(fnTagEtaValue(parenPeelIx(ftEscapes[ei])))),
       )
       for e in es {
-        if e >= 0 && !(ext[e] ?? false) && !(armed[e] ?? false) {
+        if e >= 0
+          && !(ext[e] ?? false)
+          && !(armed[e] ?? false)
+          && !ftSigless(e, escTys[ei]) {
           ext[e] = true
           work.push(e)
         }
@@ -524,7 +512,9 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
         for e in storedIn[rd] ?? [] { held.push(e) }
       }
       for e in held {
-        if !(ext[e] ?? false) && !(armed[e] ?? false) {
+        if !(ext[e] ?? false)
+          && !(armed[e] ?? false)
+          && !ftSigless(e, nodeTyIxOf(parenPeelIx(v))) {
           ext[e] = true
           work.push(e)
         }
@@ -674,6 +664,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   // A binding holding a tagged set's value is that set's id cell; every holder of one takes its
   // rep, twice so a binding of a read of another holder sees that holder's stamp; a record literal
   // holding one is built at its rep.
+  const litAt: {[i32]: i32} = Map()
   for pass in [0, 1] {
     let h = 0
     while h < P.nodes.length {
@@ -688,7 +679,13 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
         || hn is Call {
         fnTagHeldNote(h)
       }
-      const orp = if pass == 1 && hn is ObjLit && ht >= 0 { fnTagLitHeldRep(ht) } else { -1 }
+      // A literal a written `let` binds is built at that type's row.
+      const li = if hn is LetDecl && hn.letType >= 0 { parenPeelIx(hn.letInit) } else { -1 }
+      if pass == 0 && li >= 0 && nodeAt(li) is ObjLit && ht >= 0 {
+        litAt[li] = ht
+      }
+      const lt = litAt[h] ?? ht
+      const orp = if pass == 1 && hn is ObjLit && lt >= 0 { fnTagLitHeldRep(lt) } else { -1 }
       if orp >= 0 { repStampHeldRead(h, orp) }
       h = h + 1
     }
