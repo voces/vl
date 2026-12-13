@@ -1,4 +1,4 @@
-import { fvaListDecidedAt, fnTagTyIsTagged } from "./check_fn_tag_facts"
+import { fnTagTyIsTagged, fvaListDecidedAt } from "./check_fn_tag_facts"
 import { fnrepAssignTargetOf } from "./fnrep_decided"
 import { ikOwnBindings } from "./check_write_scan"
 import { nodeRepTyIx } from "./check_core_state"
@@ -325,6 +325,7 @@ import {
   litBaseTy,
   mkFuncTy,
   mkNullableTy,
+  nhInnerOpen,
   tyAt,
   tyClosedDeep,
   tyElemOf,
@@ -2067,7 +2068,8 @@ function directCall(fnPos: i32, f: IrFn, id: i32, dst: i32, r: RCall) {
     const p = opPlace(fnPos, f, ops[i])
     // A parameter written at a closed function type is a boundary: it holds a closure at that
     // type whatever reaches it, and an argument converts there instead of joining its class.
-    const bound = i >= r.caCaps.length && paramWrittenClosedFn(r.caCallee, i - r.caCaps.length)
+    const bound = i >= r.caCaps.length
+      && paramWrittenClosedFn(r.caCallee, i - r.caCaps.length)
     if bound {
       exPlace.push(placeOf(keyNN("p", r.caCallee, i)))
     } else if p >= 0 {
@@ -5432,6 +5434,10 @@ function slotLeafMint(v0: i32, s: i32): i32 {
 // minted once per pair, `t` itself where it already holds `v1` there.
 function slotReplaced(t: i32, name: string, v1: i32): i32 {
   const o = tyAt(t)
+  if o is TyNullable && o.nJoin == 0 && !nhInnerOpen(o.nInner) {
+    const inner = slotReplaced(o.nInner, name, v1)
+    return if inner == o.nInner { t } else { mkNullableTy(inner) }
+  }
   if o is TyArray && name == ELEM_SLOT {
     if v1 == tyElemOf(o) { return t }
     const lk = keyNN("L", t, v1)
@@ -5566,7 +5572,12 @@ function slotSteps(nm: string): string[] {
 }
 
 function slotTyOfOne(t: i32, nm: string): i32 {
-  const o = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  const o0 = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  // A nullable container's slot is its inner container's.
+  if o0 is TyNullable && o0.nJoin == 0 && !nhInnerOpen(o0.nInner) {
+    return slotTyOfOne(o0.nInner, nm)
+  }
+  const o = o0
   if o is TyArray { return if nm == ELEM_SLOT { tyElemOf(o) } else { -1 } }
   if !(o is TyObj) { return -1 }
   const k = strListIndexOf(o.objFieldNames, nm)
