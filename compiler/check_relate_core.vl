@@ -352,6 +352,7 @@ import {
   hdInner,
   hdInnerIsTy,
   hdJoinArms,
+  hdJoinRoots,
   hdJoinTys,
   hdKind,
   hdKindIs,
@@ -12859,7 +12860,11 @@ function joinTermAt(row: i32, bNames: string[], bTys: i32[]): i32 {
       subs,
       hdField[row],
     )
-    if re >= 0 { return re }
+    if re >= 0 {
+      const rr = hdRowOf(re)
+      if rr >= 0 && hdJoinRoots.has(row) { hdJoinRoots[rr] = hdJoinRoots[row] ?? [] }
+      return re
+    }
     // Leaves open only at holes no parameter or allocation roots (a function value's own)
     // join below, as closed leaves do.
     for sub in subs {
@@ -12876,7 +12881,51 @@ function joinTermAt(row: i32, bNames: string[], bTys: i32[]): i32 {
     for t, q in subs { lits.push(q < jArms.length && armLit(t, jArms[q])) }
     return retFoldTys(subs, lits)
   }
+  // Arms an `if` or `match` arm holds whole join nested, as their `if`s join; a join holding a
+  // fresh record literal is the held-record rule's over its leaves (`armJoinAt`).
+  const roots = hdJoinRoots[row] ?? []
+  const hs: i32[] = []
+  const ls: i32[] = []
+  const lts: i32[] = []
+  heldJoinParts(jArms, subs, hs, ls, lts)
+  if roots.length > 0 && ls.length == 0 {
+    const rsubs: i32[] = []
+    for r in roots { rsubs.push(joinTreeAt(r, jArms, subs)) }
+    let ok = true
+    for t in rsubs {
+      if t < 0 { ok = false }
+    }
+    if ok && roots.length == 1 { return rsubs[0] }
+    if ok { return armJoinAt(roots, rsubs, bNames, bTys) }
+  }
   return armJoinAt(jArms, subs, bNames, bTys)
+}
+
+// The value tree `x` yields at a pin, leaf `leaves[q]` typed `subs[q]`: an `if`'s arms joined as
+// the check joins them (`joinArmLit`), a block by its tail. -2 where it yields none, -1 where a
+// leaf has no type or a `match` is not yet lowered.
+function joinTreeAt(x: i32, leaves: i32[], subs: i32[]): i32 {
+  const at = parenPeelIx(x)
+  if at < 0 || at >= P.nodes.length { return -1 }
+  const n = nodeAt(at)
+  if n is IfStmt {
+    if n.ifElse < 0 { return -1 }
+    const a = joinTreeAt(n.ifThen, leaves, subs)
+    const b = joinTreeAt(n.ifElse, leaves, subs)
+    if a == -1 || b == -1 { return -1 }
+    if a == -2 || b == -2 { return if a == -2 { b } else { a } }
+    return joinArmLit(a, armLit(a, n.ifThen), b, armLit(b, n.ifElse))
+  }
+  if n is Block {
+    const k = n.blkStmts.length
+    if k == 0 || k > 1 && stmtAlwaysExits(n.blkStmts[k - 2]) { return -2 }
+    return joinTreeAt(n.blkStmts[k - 1], leaves, subs)
+  }
+  if n is MatchExpr { return -1 }
+  for lf, q in leaves {
+    if parenPeelIx(lf) == at && q < subs.length { return subs[q] }
+  }
+  return -1
 }
 
 // Operator site `site` whose operand typed at hole `hole` pins to number or numeric union `pin`:
