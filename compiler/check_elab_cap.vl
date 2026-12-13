@@ -119,6 +119,7 @@ import {
   tyPathCycles,
   tyPathWith,
   tySame,
+  tyValMinted,
   tyValOf,
   tyValOpen,
 } from "./check_types"
@@ -195,7 +196,7 @@ import {
   fnTagged,
   fvaListCopyReset,
 } from "./check_fn_tag_facts"
-export { fnTagTyIsTagged } from "./check_fn_tag_facts"
+export { fnTagTyIsTagged, fnTagUnionHoldsFn } from "./check_fn_tag_facts"
 export { fnDeclNameIs } from "./ast"
 
 // Whether an elaboration is recording, and the quiet depth it records at.
@@ -384,11 +385,7 @@ type ElabCapSaved = {
 
 // The tables' sizes, which a restore must give back unchanged.
 function elabCapSizes(): i32[] {
-  return [
-    elabCapTy.keys().length,
-    elabCallIx.length,
-    elabCbD.length,
-  ]
+  return [elabCapTy.keys().length, elabCallIx.length, elabCbD.length]
 }
 
 function elabCapSave(): ElabCapSaved {
@@ -1227,7 +1224,8 @@ export function elabEnclOf(d: i32): i32 {
 export function elabIsNested(d: i32): boolean {
   if d < 0 || d >= P.nodes.length { return false }
   const n = nodeAt(d)
-  return n is FuncDecl && (n.fnName == "" || fnNameIsLambda(n.fnName) || elabEnclOf(d) >= 0)
+  return n is FuncDecl
+    && (n.fnName == "" || fnNameIsLambda(n.fnName) || elabEnclOf(d) >= 0)
 }
 
 // Every nested declaration, in node order; recomputed when the arena grows.
@@ -1256,7 +1254,9 @@ export function elabNestIsOpen(decl: i32): boolean {
   if n.fnTyParams.length > 0 { return true }
   for p in n.fnParams {
     const t = nodeTyIxOf(p)
-    if t >= 0 && t < T.tys.length && (tyHasTyVar(t) || tyIsPrimUnion(t)) { return true }
+    if t >= 0 && t < T.tys.length && (tyHasTyVar(t) || tyIsPrimUnion(t)) {
+      return true
+    }
   }
   let enc = elabEnclOf(decl)
   let up = 0
@@ -1264,7 +1264,9 @@ export function elabNestIsOpen(decl: i32): boolean {
     const es = nodeTyIxOf(enc)
     if es >= 0 && es < T.tys.length && tyHasTyVar(es) { return true }
     const en = nodeAt(enc)
-    if en is FuncDecl && en.fnName == "" && en.fnParams.length == 1 { return true }
+    if en is FuncDecl && en.fnName == "" && en.fnParams.length == 1 {
+      return true
+    }
     enc = elabEnclOf(enc)
     up = up + 1
   }
@@ -2874,9 +2876,7 @@ export function elabSlotJoinTy(recv: i32, t: i32): i32 {
 // also holds every function written into its slots, through an alias or a map it is re-pointed to,
 // as `elabFnListLetTy` joins a list's elements. `t` when nothing widens it.
 export function elabFnMapLetTy(bd: i32, t: i32): i32 {
-  if bd < 0 || t < 0 || t >= T.tys.length {
-    return t
-  }
+  if bd < 0 || t < 0 || t >= T.tys.length { return t }
   const tm = tyAt(t)
   if !(tm is TyMap) || tyValOpen(tm) || tyValOf(tm) >= T.tys.length { return t }
   const tf = tyAt(tyValOf(tm))
@@ -3065,9 +3065,7 @@ export function elabFnFieldTy(
   t: i32,
   seeds: i32[],
 ): i32 {
-  if bd < 0 || t < 0 || t >= T.tys.length {
-    return t
-  }
+  if bd < 0 || t < 0 || t >= T.tys.length { return t }
   const ta = tyAt(t)
   const listed = ta is TyArray
   const mapped = ta is TyMap && ta.mSet == 0
@@ -5014,8 +5012,7 @@ export function fnChoiceVetoed(at: i32): boolean {
 // Whether `let` node `bd` is one the first check widens: the re-check reads it at its whole set,
 // as the first check does.
 export function fnLetKeptWide(bd: i32): boolean {
-  return fnTagEtaRan
-    && i32ListHas(fnLetWideKept, bd)
+  return fnTagEtaRan && i32ListHas(fnLetWideKept, bd)
 }
 
 // Whether `t` is the type a `let` written with other functions than its initialiser gives its reads.
@@ -5035,12 +5032,7 @@ export function fnTagEtaAgain(): boolean {
     }
     i = i + 1
   }
-  if (
-    fnTagEtaSites.length == 0
-    && fnChoiceVeto.length == 0
-  ) {
-    return false
-  }
+  if (fnTagEtaSites.length == 0 && fnChoiceVeto.length == 0) { return false }
   fnTagEtaRan = true
   return true
 }
@@ -5139,9 +5131,11 @@ export function fnTagHeldNote(x: i32) {
   const recs = !deep && fnTagRecLitsOnly(v0, t, n is LetDecl)
   const r = fnTagRepTyOfIn(t, deep || recs)
   if r >= 0 { fnTagHeldStamp(x, r, t) }
-  // The inner literals of a list of lists are built at the same rep's elements (D15350).
-  if deep { fnTagHeldInner(v0, r, 0) }
-  if recs { fnTagHeldRecLits(v0, r) }
+  // The inner literals of a list of lists are built at the same rep's elements (D15350), where
+  // the stamp's rule moves it.
+  const moves = r >= 0 && (r != t || fnTagHoldsTy(r))
+  if deep && moves { fnTagHeldInner(v0, r, 0) }
+  if recs && moves { fnTagHeldRecLits(v0, r) }
   // A bound record literal is built at the rep's record, and each list of lists it holds in a
   // field at the rep's field, as a bound list of lists is (D16806).
   if (n is LetDecl || n is ObjLit) && r >= 0 && (r != t || fnTagHoldsTy(t)) {
@@ -5757,7 +5751,6 @@ export function fnTagArmsAtSet(ix: i32, s: i32, arms: i32[]) {
   return 0
 }
 
-
 // Records set `s` as tagged, with leaf `leaves[k]` naming member `ids[k]`.
 export function fnTagMark(s: i32, leaves: i32[], ids: i32[]) {
   fnTagStorageWrite(s, true)
@@ -5908,6 +5901,9 @@ export function elabCapReset() {
   elabCapStack = []
   elabCapKeyStack = []
   elabNestedMemoLen = -1
+  elabNestedMemo = []
+  fnFieldHandTys = Map()
+  fnFieldHandFrom = Map()
   elabLayoutOpenDecls = Map()
   elabHoleRowDecl = []
   elabHoleRowFrom = []
@@ -6162,13 +6158,17 @@ export function fnTagWriteJoinsMint() {
     const c = nodeAt(x)
     const cf = if c is Call && c.callFn >= 0 && nodeAt(parenPeelIx(c.callFn)) is Ident { identFnDeclOf(parenPeelIx(c.callFn)) } else { -1 }
     const f = if cf >= 0 { nodeAt(cf) } else { null }
-    if c is LetDecl && c.letInit >= 0 { fnTagValueJoinMint(parenPeelIx(c.letInit)) }
+    if c is LetDecl && c.letInit >= 0 {
+      fnTagValueJoinMint(parenPeelIx(c.letInit))
+    }
     if c is Call && f is FuncDecl {
       const ats: i32[] = []
       for a in c.callArgs { ats.push(nodeTyIxOf(parenPeelIx(a))) }
       let i = 0
       while i < ats.length && i < f.fnParams.length {
-        if fnTagWritesDeclared(f.fnParams[i], cf) { fnTagListJoinSet(cf, f, i, ats) }
+        if fnTagWritesDeclared(f.fnParams[i], cf) {
+          fnTagListJoinSet(cf, f, i, ats)
+        }
         fnTagFieldHandNote(f.fnParams[i], parenPeelIx(c.callArgs[i]), ats[i])
         i = i + 1
       }
@@ -6257,7 +6257,7 @@ function fnTagHeldFnTyOf(t: i32): i32 {
   const u = if t >= 0 { nonNullTy(t) } else { -1 }
   const n = if u >= 0 && u < T.tys.length { tyAt(u) } else { null }
   if n is TyArray { return fnTagHeldFnTyOf(tyElemOf(n)) }
-  if n is TyMap { return fnTagHeldFnTyOf(n.mVal) }
+  if n is TyMap { return fnTagHeldFnTyOf(tyValMinted(n)) }
   return if n is TyFunc && fnTagSetOfTy(u) >= 0 { u } else { -1 }
 }
 
@@ -6268,7 +6268,9 @@ function fnTagWritesDeclared(p: i32, fd: i32): boolean {
   if !(pn is Param) || pn.parType >= 0 { return false }
   for w in cwDeclFnWrites(p) {
     const wn = if w >= 0 { nodeAt(w) } else { null }
-    if !(wn is FuncDecl) || wn.fnName == "" || fnNameIsLambda(wn.fnName) { return false }
+    if !(wn is FuncDecl) || wn.fnName == "" || fnNameIsLambda(wn.fnName) {
+      return false
+    }
   }
   for v in cwDeclWriteValues(p) {
     if cwEnclosingFnOf(v) != fd { return false }
@@ -6316,7 +6318,10 @@ function fnTagFieldWritesJoin(p: i32, at: i32) {
     const ft = o.objFieldTypes[k]
     const base = fnTagSetOfTy(ft)
     const ws = if base >= 0 { cwDeclFieldFnWrites(p, o.objFieldNames[k]) } else { [] }
-    if ws.length > 0 && ws[0] >= 0 && tyAt(ft) is TyFunc && fnTagWritesLambda(ws) {
+    if ws.length > 0
+      && ws[0] >= 0
+      && tyAt(ft) is TyFunc
+      && fnTagWritesLambda(ws) {
       const key = i32ToStr(p) + "|" + o.objFieldNames[k]
       const had = fnParamFieldJoins[key] ?? -1
       const b0 = if had >= 0 { fnSetIntern(fnSetUnion(had, base)) } else { base }
@@ -6345,7 +6350,9 @@ function fnTagFieldWritesJoin(p: i32, at: i32) {
 function fnTagWritesLambda(ws: i32[]): boolean {
   for w in ws {
     const wn = if w >= 0 && w < P.nodes.length { nodeAt(w) } else { null }
-    if wn is FuncDecl && (wn.fnName == "" || fnNameIsLambda(wn.fnName)) { return true }
+    if wn is FuncDecl && (wn.fnName == "" || fnNameIsLambda(wn.fnName)) {
+      return true
+    }
   }
   return false
 }

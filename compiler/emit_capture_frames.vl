@@ -41,6 +41,7 @@ import { nodeTyIxAtFrame, nodeTyIxOf, tyCarrySrcOf } from "./check_node_tys"
 import {
   T,
   TY_NEVER,
+  TyFunc,
   TyNullable,
   tyAt,
   tyIsHole,
@@ -89,7 +90,7 @@ import { memoKeyNew } from "./memo"
 import { builtAtKeyOf } from "./check_bind_rows"
 import { instTyOpenAt } from "./inst_alloc_open"
 import { instBoxAt, instCtxAt } from "./inst_delivery"
-import { isNullTy, nhOpen, primNameOf, tyHasTyVar } from "./tyquery"
+import { isNullTy, nhOpen, nonNullTy, primNameOf, tyHasTyVar } from "./tyquery"
 import { identDeclOf, sidArrGet, sidOf, sidOfNode } from "./symbols"
 
 // The `fnStmts` position of a lifted function named `name` whose parent frame is the `fnStmts`
@@ -646,6 +647,10 @@ export function readNarrowedBoxToNull(ix: i32, fnIx: i32): boolean {
 export function scopeTyAt(ix: i32, fnIx: i32): i32 {
   const dt = fnrepDecidedTyAt(ix, fnIx)
   if dt >= 0 { return dt }
+  // A read of a function-typed binding that has no function type of its own (a callee its call
+  // typed by its own hole) holds the binding's type there.
+  const bd = scopeHoleReadDecl(ix, fnIx)
+  if bd >= 0 { return scopeTyAt(bd, fnIx) }
   if luOvOn != 0 {
     const ov = luOvTyOf(ix)
     if ov >= 0 { return ov }
@@ -788,4 +793,21 @@ export function nodeRepTyAt(ix: i32, fnIx: i32): i32 {
   const st = tyHasTyVar(raw) || nodeRepStamped(ix)
   const t = if st { litRepTyAt(ix, fnIx) } else { nodeTyAt(ix, fnIx) }
   return if t >= 0 && t < T.tys.length && !tyHasTyVar(t) { t } else { raw }
+}
+
+// The binding read `ix` reads where the read has no function type in frame `fnIx` and the binding
+// does (a callee its call typed by its own hole), else -1.
+function scopeHoleReadDecl(ix: i32, fnIx: i32): i32 {
+  if ix < 0 || ix >= P.nodes.length || !(nodeAt(ix) is Ident) { return -1 }
+  const raw0 = nodeTyIxAtFrame(ix, fnIx)
+  const raw = if raw0 >= 0 { raw0 } else { elabCheckedTyOf(ix) }
+  if raw >= 0 && raw < T.tys.length && tyAt(nonNullTy(raw)) is TyFunc {
+    return -1
+  }
+  const d = identDeclOf(ix)
+  if d < 0 || d == ix || !(nodeAt(d) is LetDecl || nodeAt(d) is Param) {
+    return -1
+  }
+  const dt = scopeTyAt(d, fnIx)
+  return if dt >= 0 && dt < T.tys.length && tyAt(dt) is TyFunc { d } else { -1 }
 }
