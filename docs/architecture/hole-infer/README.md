@@ -182,9 +182,11 @@ of its holes.
    on the declaration whose variable it is, a `BND_ARG` row for each call through a type
    variable (`ACF_HOLE_CALL`) and for each hand-on of one, as another call's argument
    (`ACF_HANDON`, followed into what that call runs) or inside a literal argument
-   (`ACF_HANDON_LIT`, open) (`compiler/check_calls.vl:noteCallHoleUses`). The group step runs in
-   the head, not among the rule steps, because the call's binding notes and the walk's own
-   binding are built from the instances it pins. The
+   (`ACF_HANDON_LIT`, open) (`compiler/check_calls.vl:noteCallHoleUses`), and each name read of
+   an un-annotated parameter (`ACF_HOLE_READ`), from which a literal hand-on's follow counts the
+   receiver's other reads (`holeBindLitForward`). The group runs ahead of the rows because its
+   pins feed the call's binding notes and `cstrPinBinding`, which builds the walk's own binding.
+   The
    instance-allocation, elaboration and binding notes, the declared bounds
    (`checkBoundsAtCall`), record-delivery validation (`validateRcwPins`), the coalesce bank
    (`bankCoalHoles`) and the return chain run around the walk by design: they record the call
@@ -524,9 +526,6 @@ still answer part of a hole's type.
   call edges do not record; removed when every call edge, through any function-holding place,
   is recorded.
 - The invariant is not checked mechanically.
-- A literal hand-on followed for a call's result (`compiler/check_relate_core.vl:holeBindLitForward`)
-  still reads the receiving declaration's body for the parameter's other reads; removed when a
-  parameter's reads are rows.
 - A lambda argument's type is also read from callee `BND_ARG` rows outside the walk, by folds
   that refuse when two rows disagree (`compiler/check_assignable.vl:holeLambdaSeedTy`,
   `holeLambdaDefers`, `holeFnArgRetTy`, `compiler/check_calls.vl:holeHandOnAdopt`); they filter
