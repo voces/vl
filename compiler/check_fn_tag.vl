@@ -93,11 +93,11 @@ import { identFnDeclOf } from "./check_scopes"
 
 import {
   fnTagBindNote,
-  fnTagWriteJoinsMint,
   fnTagMembersWithin,
   fnTagSetIds,
   fnTagValueDstOf,
   fnTagValueSites,
+  fnTagWriteJoinsMint,
   handBackCalledIx,
 } from "./check_elab_cap"
 
@@ -326,12 +326,6 @@ function ftSlotOpen(t: i32, at: i32): boolean {
   return true
 }
 
-// Whether `t` is a closed function type at no set.
-function ftClosedFnSetless(t: i32): boolean {
-  const u = if t >= 0 { nonNullTy(t) } else { -1 }
-  return u >= 0 && u < T.tys.length && tyAt(u) is TyFunc && fnTagSetOfTy(u) < 0 && !tyHasHole(u) && !tyHasTyVar(u)
-}
-
 // Whether container type `t` holds, through lists, maps and records, a function type at no set.
 function ftSetlessIn(t: i32, depth: i32): boolean {
   const u = nonNullTy(t)
@@ -441,25 +435,23 @@ function ftDecideByRule(calls: i32[], escTys: i32[]) {
         i = i + 1
       }
     }
-    // A call handing a callback whose parameter is written at a closed function type delivers the
-    // call's other values whose sets that parameter takes at that type (one closure, one signature).
-    for cb in if ln is Call { ln.callArgs } else { [] } {
-      const cx = parenPeelIx(cb)
-      const cd = if nodeAt(cx) is FuncDecl { cx } else if nodeAt(cx) is Ident { identFnDeclOf(cx) } else { -1 }
+    // A call handing a callback whose parameter is written at a function type delivers its other
+    // values (and a binding's initialiser) at that type: one closure, one signature.
+    const hd: i32[] = if lm is Member { [lm.memObj] } else { [] }
+    for a in if ln is Call { ln.callArgs } else { [] } { hd.push(a) }
+    for cb in hd {
+      const cn = nodeAt(parenPeelIx(cb))
+      const cd = if cn is FuncDecl { parenPeelIx(cb) } else if cn is Ident { identFnDeclOf(parenPeelIx(cb)) } else { -1 }
       const cfd = if cd >= 0 { nodeAt(cd) } else { null }
       for q in if cfd is FuncDecl { cfd.fnParams } else { [] } {
         const qn = nodeAt(q)
-        if qn is Param && qn.parType >= 0 && ftClosedFnSetless(nodeTyIxOf(qn.parType)) && ln is Call {
-          const vals: i32[] = if lm is Member { [lm.memObj] } else { [] }
-          for a in ln.callArgs { if a != cb { vals.push(a) } }
-          // A binding handed on holds what it was initialised with.
-          for a in vals.slice(0) {
-            const ad = if nodeAt(parenPeelIx(a)) is Ident { identDeclOf(parenPeelIx(a)) } else { -1 }
-            const an = if ad >= 0 { nodeAt(ad) } else { null }
-            if an is LetDecl && an.letInit >= 0 { vals.push(an.letInit) }
-          }
-          for a in vals {
-            vs.push(a)
+        for a in if qn is Param && qn.parType >= 0 && ftSetlessIn(nodeTyIxOf(qn.parType), 1) { hd } else { [] } {
+          const ad = if nodeAt(parenPeelIx(a)) is Ident { identDeclOf(parenPeelIx(a)) } else { -1 }
+          const an = if ad >= 0 { nodeAt(ad) } else { null }
+          if a != cb {
+            vs.push(
+              if an is LetDecl && an.letInit >= 0 { an.letInit } else { a },
+            )
             us.push(-1)
           }
         }
