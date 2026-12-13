@@ -32,6 +32,7 @@ import {
   ObjLit,
   P,
   Param,
+  Program,
   RetStmt,
   fnNameIsLambda,
   i32ToStr,
@@ -214,6 +215,11 @@ function ftArmOnlyLamMark(v: i32) {
 // adapter at each delivery of a tagged set, or one whose result widens, and refuses a call through
 // an untagged set that owes one.
 export function fnTagDecide(rootIx: i32) {
+  ftTopStmts = Map()
+  const rp = if rootIx >= 0 && rootIx < P.nodes.length { nodeAt(rootIx) } else { null }
+  if rp is Program {
+    for st in rp.progStmts { ftTopStmts[st] = true }
+  }
   ftArmOnlyLamsNote(rootIx)
   fnTagUndecide()
   ftLeafTys = Map()
@@ -251,20 +257,26 @@ export function fnTagDecide(rootIx: i32) {
   return 0
 }
 
-// Whether member `d` can be held as its id: a top-level declaration, or a function that captures
-// nothing, is called by its declaration.
+// The module's own statements, which `ftIdOk` reads.
+let ftTopStmts: {[i32]: boolean} = Map()
+
+// Whether member `d` can be held as its id: a declaration among the module's own statements, or a
+// lambda that captures nothing, is called by its declaration. A declaration in a block or a body is
+// declared there each time it runs.
 function ftIdOk(d: i32): boolean {
   const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   if !(f is FuncDecl) { return false }
-  return ftNamedDecl(d) && recEnclosingFn(d) < 0 || ftLambdaIdOk(d)
+  if ftNamedDecl(d) && !fnNameIsLambda(f.fnName) {
+    return ftTopStmts[d] ?? false
+  }
+  return ftLambdaIdOk(d)
 }
 
-// Whether module-level function `d` has no one signature a closure could take: it is generic, or a
-// parameter is un-annotated. A lambda called at several signatures, or a nested declaration
-// instanced per encloser instance, is a bundle of its instances.
+// Whether named function `d` has no one signature a closure could take: it is generic, or a
+// parameter is un-annotated. A lambda called at several signatures is a bundle of its instances.
 function ftNoOneSig(d: i32): boolean {
   const f = nodeAt(d)
-  if !(f is FuncDecl) || f.fnName == "" || fnNameIsLambda(f.fnName) || recEnclosingFn(d) >= 0 {
+  if !(f is FuncDecl) || f.fnName == "" || fnNameIsLambda(f.fnName) {
     return false
   }
   if f.fnTyParams.length > 0 { return true }
@@ -419,7 +431,9 @@ function ftDecideByRule(calls: i32[], escTys: i32[]) {
       while i < ln.callArgs.length && i < lfn.fnParams.length {
         const pn = nodeAt(lfn.fnParams[i])
         const pt = nodeTyIxOf(lfn.fnParams[i])
-        if pn is Param && pn.parType >= 0 && (ftSetlessIn(pt, 0) || ftFnUnion(pt) >= 0) {
+        if pn is Param
+          && pn.parType >= 0
+          && (ftSetlessIn(pt, 0) || ftFnUnion(pt) >= 0) {
           vs.push(ln.callArgs[i])
           us.push(ftFnUnion(pt))
         }
@@ -510,9 +524,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[]) {
       while i < sn.callArgs.length && i < hfn.fnParams.length {
         const pn = nodeAt(hfn.fnParams[i])
         const pw = storedIn.has(hfn.fnParams[i])
-        if pn is Param && pn.parType < 0 && pw {
-          hv.push(sn.callArgs[i])
-        }
+        if pn is Param && pn.parType < 0 && pw { hv.push(sn.callArgs[i]) }
         i = i + 1
       }
     }
