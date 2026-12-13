@@ -335,8 +335,32 @@ function ftDecideByRule(calls: i32[], escTys: i32[]) {
     }
     ei = ei + 1
   }
-  // So is a value bound under a written type, or stored into a container whose slot holds a
-  // function at no set: it is held as that slot stores it.
+  // The sets each container binding is stored with (`.set`, `.push`, `.unshift`, `b[k] = v`).
+  const storedIn: {[i32]: i32[]} = Map()
+  let qx = 0
+  while qx < P.nodes.length {
+    const sn = nodeAt(qx)
+    const sm = if sn is Call && sn.callFn >= 0 { nodeAt(parenPeelIx(sn.callFn)) } else { null }
+    const into = sm is Member
+      && (sm.memProp == "set"
+      || sm.memProp == "push"
+      || sm.memProp == "unshift")
+    const sl = if sn is BinExpr && sn.binOp == "=" { nodeAt(sn.binLeft) } else { null }
+    const recv = if into && sm is Member { sm.memObj } else if sl is Index { sl.idxArr } else { -1 }
+    const sv = if sn is Call && into { sn.callArgs } else if sl is Index && sn is BinExpr { [sn.binRight] } else { [] }
+    const rd = if recv >= 0 && nodeAt(parenPeelIx(recv)) is Ident { identDeclOf(parenPeelIx(recv)) } else { -1 }
+    for v in sv {
+      if rd >= 0 {
+        const l: i32[] = (storedIn[rd] ?? []).slice(0)
+        ftHeldSets(nodeTyIxOf(parenPeelIx(v)), l, 0)
+        storedIn[rd] = l
+      }
+    }
+    qx = qx + 1
+  }
+  // So is a value bound under a written type, handed to a parameter whose written container type
+  // holds a function at no set, or stored into a container whose slot does: it is held as that
+  // slot stores it, and so is what a container binding it reads was stored with.
   let lx = 0
   while lx < P.nodes.length {
     const ln = nodeAt(lx)
@@ -345,12 +369,31 @@ function ftDecideByRule(calls: i32[], escTys: i32[]) {
       vs.push(ln.letInit)
     }
     const lm = if ln is Call && ln.callFn >= 0 { nodeAt(parenPeelIx(ln.callFn)) } else { null }
+    const lf = if ln is Call && lm is Ident { identFnDeclOf(parenPeelIx(ln.callFn)) } else { -1 }
+    const lfn = if lf >= 0 { nodeAt(lf) } else { null }
+    if ln is Call && lfn is FuncDecl {
+      let i = 0
+      while i < ln.callArgs.length && i < lfn.fnParams.length {
+        const pn = nodeAt(lfn.fnParams[i])
+        if pn is Param
+          && pn.parType >= 0
+          && ftSetlessIn(nodeTyIxOf(lfn.fnParams[i]), 0) {
+          vs.push(ln.callArgs[i])
+        }
+        i = i + 1
+      }
+    }
     if ln is Call && lm is Member && ftSetlessIn(nodeTyIxOf(lm.memObj), 0) {
       for a in ln.callArgs { vs.push(a) }
     }
     for v in vs {
       const held: i32[] = []
       ftHeldSets(nodeTyIxOf(parenPeelIx(v)), held, 0)
+      const vn = nodeAt(parenPeelIx(v))
+      for r in if vn is ArrayLit { vn.arrElems } else { [parenPeelIx(v)] } {
+        const rd = if nodeAt(parenPeelIx(r)) is Ident { identDeclOf(parenPeelIx(r)) } else { -1 }
+        for e in storedIn[rd] ?? [] { held.push(e) }
+      }
       for e in held {
         if !(ext[e] ?? false) {
           ext[e] = true
