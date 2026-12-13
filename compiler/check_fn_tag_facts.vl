@@ -23,7 +23,7 @@ import {
   tyKeyOf,
   tyValOf,
 } from "./check_types"
-import { tyHasTyVar } from "./tyquery"
+import { nonNullTy, tyHasTyVar } from "./tyquery"
 import { testFault } from "./test_fault"
 
 // The set id a function type's values may be, by type index.
@@ -62,6 +62,43 @@ export function fnSetRep(s: i32): FnSetRep {
 export function fnTagTyIsTagged(t: i32): boolean {
   if t < 0 { return false }
   return fnSetRep(elabFnSetTy[t] ?? -1) == "id"
+}
+
+// Whether a parameter written at type `t` is a written destination for a function value, where a
+// set it is handed is an extern held as a closure: `t`'s non-null face is a closed function type
+// no set tags, or a union one of whose members is.
+export function fnTagWrittenHoldsFn(t: i32): boolean {
+  const u = if t >= 0 && t < T.tys.length { nonNullTy(t) } else { -1 }
+  const n = if u >= 0 { tyAt(u) } else { null }
+  if n is TyUnion {
+    for m in n.uMembers {
+      if fnTagWrittenHoldsFn(m) { return true }
+    }
+    return false
+  }
+  return n is TyFunc
+    && !tyHasTyVar(u)
+    && !tyHasInferHole(u)
+    && !fnTagTyIsTagged(u)
+}
+
+// `fnTagWrittenHoldsFn` of `t` or of an element, value or field type it holds, at any depth.
+export function fnTagWrittenHoldsFnIn(t: i32): boolean {
+  const u = if t >= 0 && t < T.tys.length { nonNullTy(t) } else { -1 }
+  const n = if u >= 0 { tyAt(u) } else { null }
+  if n is TyArray { return fnTagWrittenHoldsFnIn(tyElemOf(n)) }
+  if n is TyMap { return fnTagWrittenHoldsFnIn(tyValOf(n)) }
+  if n is TyObj {
+    for ft in n.objFieldTypes {
+      if fnTagWrittenHoldsFnIn(ft) { return true }
+    }
+  }
+  return fnTagWrittenHoldsFn(t)
+}
+
+// `fnTagWrittenHoldsFn` of a union: a set its id would be told apart from by rep is held as a closure.
+export function fnTagUnionHoldsFn(t: i32): boolean {
+  return fnTagWrittenHoldsFn(t) && t >= 0 && tyAt(nonNullTy(t)) is TyUnion
 }
 
 // Whether type `t` is closed given the tag decision: every part it leaves open is a tagged set's

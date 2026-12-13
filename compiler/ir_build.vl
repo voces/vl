@@ -8206,9 +8206,9 @@ function narrowedLocalRead(
   cell: boolean,
 ): Opnd {
   const o: Opnd = { ov: v }
-  // A set's id read where its narrowing types it a closure crosses into one first, as `irConvert`
-  // takes a crossing before any other case (`convertKindOf`).
-  if tagCrossTakes(o, rep, ix) { return tagCrossInto(b, o, rep, -1, ix) }
+  // A set's id read where its narrowing types it a closure crosses into one first, through
+  // `irConvert`, which takes a crossing before any other case (`convertKindOf`).
+  if tagCrossTakes(o, rep, ix) { return irConvert(b, o, rep, -1, ix) }
   // A list nothing ever writes is empty forever: read at another list rep, it is a fresh empty
   // list of that rep (D17972).
   if repNodeAt(ib.irVars[v].vRep) is RList && rep != ib.irVars[v].vRep {
@@ -10263,8 +10263,8 @@ function closureCallAt(b: i32[], c: Call, ix: i32, key: string, f: Opnd): Rhs {
       && bx < 0
       && cpr >= 0
       && irBOpRep(a1) != cpr
-      && repNodeAt(cpr) is RClosure
-      && fnValueAt(c.callArgs[i])) { irConvert(b, a1, cpr, -1, c.callArgs[i]) } else { a1 }
+      && (repNodeAt(cpr) is RClosure && fnValueAt(c.callArgs[i])
+      || cloNicheRep(cpr) && tagIdBoxRep(irBOpRep(a1)))) { irConvert(b, a1, cpr, -1, c.callArgs[i]) } else { a1 }
     if ibMiss != "" { return missRhsKept() }
     // An argument that writes a statement stages the call's head, and the arguments before it,
     // ahead of that statement, as legacy writes them before it (`RCallRefHead`).
@@ -12777,17 +12777,24 @@ function closureEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const l0 = irBExpr(b, n.binLeft)
   if ibMiss != "" { return l0 }
   const at = b.length
-  const r = irBExpr(b, n.binRight)
-  if ibMiss != "" { return r }
+  const r0c = irBExpr(b, n.binRight)
+  if ibMiss != "" { return r0c }
   // A right operand holding a statement has the left staged below it, by the one lead rule.
   const lead: Opnd[] = [l0]
   if (
     ifBelowLeadHas(b, at, b.length)
     && !stageLeadBelow(b, lAt, at, lead, n.binLeft)
   ) {
-    return r
+    return r0c
   }
-  const l = lead[0]
+  const l0c = lead[0]
+  // An operand held at another rep than the other's closure (a set's id) is delivered there by
+  // the one crossing (`irConvert`), as a value of its function type (T8.3).
+  const lc = repNodeAt(irBOpRep(l0c)) is RClosure
+  const rc = repNodeAt(irBOpRep(r0c)) is RClosure
+  const l = if !lc && rc { irConvert(b, l0c, irBOpRep(r0c), -1, n.binLeft) } else { l0c }
+  const r = if lc && !rc { irConvert(b, r0c, irBOpRep(l0c), -1, n.binRight) } else { r0c }
+  if ibMiss != "" { return if lc { r } else { l } }
   if (
     !(repNodeAt(irBOpRep(l)) is RClosure)
     || !(repNodeAt(irBOpRep(r)) is RClosure)
@@ -26364,7 +26371,8 @@ function recFreshConvertAt(
     // The field is typed at the source's field type, which carries the set its ids name, where
     // that type is stored at the field's rep: a tagged set's at its id.
     const fs = recFieldTyOf(srcTy, nm)
-    const ft0 = if fs >= 0 && (repNodeOfTy(fs) == fr || tagSetTyPast(fs, false) >= 0 && repPrim(fr) == "i32") { fs } else { -1 }
+    const ft0 = if fs >= 0
+      && (repNodeOfTy(fs) == fr || tagSetTyPast(fs, false) >= 0 && repPrim(fr) == "i32") { fs } else { -1 }
     const fv = irBLetTempTy(
       b,
       g,
@@ -26647,9 +26655,7 @@ function nicheIntoTakes(v: Opnd, dst: i32, at: i32): boolean {
   if irBOpRep(v) == dn.rnInner { return true }
   if exprPrePathWhy(at, ibFnIx) != "" { return false }
   const k = convertKindOf(v, dn.rnInner, repTyOf(dn.rnInner), at)
-  return cloNicheTakes(v, dst, at)
-    || k == CONVERT_RETAG
-    || k == CONVERT_TAGCLO
+  return cloNicheTakes(v, dst, at) || k == CONVERT_RETAG || k == CONVERT_TAGCLO
 }
 
 // Value `v` retagged to niche nullable rep `dst`'s inner rep where it is apart, then into the niche.
