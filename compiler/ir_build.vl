@@ -39,13 +39,13 @@ import {
   fnrepConvN,
   fnrepConvParamTys,
   fnrepConvRetTy,
+  fnrepConvSet,
   fnrepDecidedSome,
   fnrepLocalAny,
   fnrepLocalTyOf,
   fnrepResultTyOf,
   unitParamTysReset,
   unitParamTysSet,
-  fnrepConvSet,
 } from "./fnrep_state"
 import {
   fnrepDecidedTyAt,
@@ -88,8 +88,8 @@ import {
   irTyCount,
   listElemDecide,
   memberUnitAtTy,
-  startPosOf,
   slotOwnTy,
+  startPosOf,
 } from "./ir_fnrep"
 import { UNROLL_COPIES, UnrollFact, irLoopShape } from "./ir_unroll"
 import { CopyFact } from "./ir_loop_copy"
@@ -14669,7 +14669,13 @@ function cloNicheRetag(b: i32[], v: Opnd, dst: i32, ix: i32): Opnd {
 // The type literal row `row`'s field `fi`, named `name`, of a literal typed `ty` is delivered at:
 // a function field's own type there, whose signature a closure rep does not carry, else the union
 // the field writer boxes at (`fieldSiteTy`).
-function fieldDeliverTy(arm: ObjLitArm, row: i32, fi: i32, ty: i32, name: string): i32 {
+function fieldDeliverTy(
+  arm: ObjLitArm,
+  row: i32,
+  fi: i32,
+  ty: i32,
+  name: string,
+): i32 {
   const ft = if ty >= 0 { recFieldTyOf(heldTy(ty), name) } else { -1 }
   if ft >= 0 && tyAt(nonNullTy(ft)) is TyFunc && !irTyOpen(ft) { return ft }
   return fieldSiteTy(arm, row, fi)
@@ -24446,6 +24452,10 @@ function paramHeldTy(p: i32, fnIx: i32, pos: i32): i32 {
 // The type a call to `fnIx` delivers parameter `p` at, which its signature notes: a struct
 // parameter at legacy's declared row where its checked type's row is another (`paramHeldTy`).
 function calleeParamTy(p: i32, fnIx: i32, pos: i32): i32 {
+  // A parameter FNREP decided is at that type, whatever row its annotation names.
+  if fnrepParamDeclTy(p, pos) >= 0 {
+    return bundleHeldTy(p, fnrepParamDeclTy(p, pos))
+  }
   const ty = bundleHeldTy(p, paramCheckedTy(p, fnIx, pos))
   if !tyIsRecord(ty) || irTyOpen(ty) { return ty }
   const k = ibCalleeParamAt[p] ?? -1
@@ -26120,18 +26130,46 @@ function irConvertGo(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
 // Record `v` into record rep `dst` (or its nullable) field by field, each field converted as any
 // value is (`irConvert`: a tagged set's id crosses into the closure a field of `dst` holds), built at
 // `dst`'s row; null where either is no plain record or a field converts by none.
-function recFieldsConvert(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd | null {
+function recFieldsConvert(
+  b: i32[],
+  v: Opnd,
+  dst: i32,
+  dstTy: i32,
+  at: i32,
+): Opnd | null {
   if !(repNodeAt(irBOpRep(v)) is RRecord) { return null }
   const vt = if v is OVar && v.ov >= 0 && v.ov < ib.irVars.length { ib.irVars[v.ov].vTy } else { -1 }
   const u = unwrapParen(at)
-  const srcTy = heldTy(if vt >= 0 { vt } else if u >= 0 { nodeTyAt(u, ibFnIx) } else { -1 })
+  const srcTy = heldTy(
+    if vt >= 0 { vt } else if u >= 0 { nodeTyAt(u, ibFnIx) } else { -1 },
+  )
   const dn = repNodeAt(dst)
   if dn is RNullable && repNodeAt(dn.rnInner) is RRecord {
-    const ic = recFreshConvertAt(b, v, dn.rnInner, srcTy, repTyOf(dn.rnInner), at)
+    const ic = recFreshConvertAt(
+      b,
+      v,
+      dn.rnInner,
+      srcTy,
+      repTyOf(dn.rnInner),
+      at,
+    )
     if ic == null || ibMiss != "" { return ic }
-    return repTempTy(b, { rgV: ic }, at, dst, if dstTy >= 0 { dstTy } else { repTyOf(dst) })
+    return repTempTy(
+      b,
+      { rgV: ic },
+      at,
+      dst,
+      if dstTy >= 0 { dstTy } else { repTyOf(dst) },
+    )
   }
-  return recFreshConvertAt(b, v, dst, srcTy, if dstTy >= 0 { dstTy } else { repTyOf(dst) }, at)
+  return recFreshConvertAt(
+    b,
+    v,
+    dst,
+    srcTy,
+    if dstTy >= 0 { dstTy } else { repTyOf(dst) },
+    at,
+  )
 }
 
 // A function's id held as an immediate (a tag leaf, or a binding of one member), into closure rep
@@ -26489,10 +26527,16 @@ function tagCloMemberConv(d: i32, dst: i32, dstTy: i32): i32 {
   const t = tyPeelNul(if dstTy >= 0 { dstTy } else { repTyOf(dst) })
   const f = if t >= 0 { tyAt(t) } else { null }
   const fe = fnStmtsPosOf(d)
-  if !(f is TyFunc) || irTyOpen(t) || fe < 0 || closureValueIsGeneric(fe) { return -1 }
+  if !(f is TyFunc) || irTyOpen(t) || fe < 0 || closureValueIsGeneric(fe) {
+    return -1
+  }
   const own = slotOwnTy(fe, d)
   const key = cloNameSigKeyTy(t)
-  if own < 0 || irTyOpen(own) || key == "" || cloSigKeyExt(fe) == "" || !assignable(own, t) {
+  if own < 0
+    || irTyOpen(own)
+    || key == ""
+    || cloSigKeyExt(fe) == ""
+    || !assignable(own, t) {
     return -1
   }
   return fnrepConvSet(fe, key, f.fnParamTypes, f.fnRet)
