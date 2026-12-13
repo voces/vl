@@ -15,6 +15,13 @@ the reach), and the box is the checker's keep rule over the template's ordered w
 at the key. A literal's rep at an instance is a term, its adoption entry and destination, which
 substitution evaluates by the checker's own adoption rule.
 
+A node's type at an instance has one producer outside the instance check's own scratch: the
+template's term evaluated at the key (`compiler/emit_elab.vl:elabTplTyAtIn`, read closed through
+`elabNodeTy`). The instance check's node table (`compiler/check_elab_cap.vl:elabCapTy`) is its
+scratch: the checker reads it only inside the check's bracket, and no checker reader takes its
+banked copy. An optional call's guarded return, a test's verdict, a delivered parameter's read
+row and a literal's rep at an instance are terms at the key like any other node's type.
+
 ## How it works
 
 A generic function (declared `<T>`, or un-annotated, whose holes are solved per call) is compiled
@@ -163,8 +170,10 @@ define an instance.
   (`compiler/check_assignable.vl:bodyStmtsWalk`), and a flow fact a unit opens (N3.5) is released
   at the walk's end. A call in an arm
   the key makes dead is checked too: the key's liveness is banked after its units run.
-- **Liveness is each test's verdict at the key.** A test's own latest check at key `k` records
-  whether it never holds, always holds, or may hold there (`compiler/check_elab_cap.vl:elabTestVerdictNote`).
+- **Liveness is each test's verdict at the key.** A test's verdict at key `k` is whether it never
+  holds, always holds, or may hold there: a type test's arm the discharge recorded at the key, else
+  an `is` test's rule over its operand and pattern at the key
+  (`compiler/inst_is.vl:instTestVerdictAt`, `compiler/check_operators.vl:isVerdictAt`).
   An arm is dead at `k` exactly where its condition, folded through `!`, `&&`, `||` and parentheses
   from those verdicts, never holds (the then arm) or always holds (the else arm and every later
   link), and a block's rest is dead after a chain every live path of which exits
@@ -353,8 +362,8 @@ diagnostics, reported under the gate its re-check's are.
     (`compiler/check_fit_rules.vl:stampNullLeaves`) are not muted, because an instance's re-check
     records no null stamp at a hole callee's pin, so the pin's write is the only one.
   - `compiler/emit_elab.vl:elabRun`: enumerates instance keys.
-  - `compiler/check_elab_cap.vl:elabTestVerdictNote`: each test's verdict at the key, written by
-    the `is` check and `compiler/check_shape_tpl.vl:checkShapeTest`; folded into the key's dead
+  - `compiler/inst_is.vl:instTestVerdictAt`: each test's verdict at the key, the `is` rule
+    (`compiler/check_operators.vl:isVerdictAt`) or the type test's discharged arm; folded into the key's dead
     nodes by `compiler/inst_live.vl:instLiveBank`, which `compiler/inst_live.vl:elabDeadAt` (the
     elaboration's result and narrowing readers, the census) and `instFirstLiveDiag` (the key's
     error) read.
@@ -595,8 +604,8 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/check_assignable.vl:instReadAllocTy`: a function read by name as a value, typed at
     its own copy of each allocation, which every holder inherits.
   - `compiler/emit_elab.vl:elabNodeTyAt`: the emitter's per-frame read, by substitution except
-    where the template's type is not every instance's (`compiler/emit_elab.vl:elabRecordDecides`,
-    legacy below) (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet;
+    where the template's type is a call-result hole no credit types
+    (`compiler/emit_elab.vl:elabRecordDecides`, below) (`elabCallOwnersBuild` names each node's owning call; `elabRepReadTy` the storage-entry meet;
     `compiler/inst_delivered.vl:instDeliveredAt` the delivery fact).
   - `compiler/inst_ty.vl:tyAt` and `compiler/inst_ty.vl:tyAtIn`: the one reader, with and without
     a mono frame.
@@ -621,8 +630,7 @@ diagnostics, reported under the gate its re-check's are.
     (`elabClosedLamRootKeys`, `monoLamNodeIsTemplateCore`, `monoLamParamPinAnn`,
     `monoLamPinRetAnn`, `monoLamElabRet`, `monoCloneGenericCalls`, `scopeTyAt`), and a lambda's
     clone substitutes its enclosing instance key's allocation entries in the one binding that
-    substitutes its type variables (`compiler/inst_ty.vl:instLamPinsUnderWalk`); `elabLayoutOpenAt` is also read by
-    `compiler/emit_elab.vl:elabRecordDecides`.
+    substitutes its type variables (`compiler/inst_ty.vl:instLamPinsUnderWalk`);.
   - `compiler/inst_delivered.vl:instDeliveredParamAt`: the one producer of an argument's
     parameter at an instance, agreed under the reach, else the callee's closed type in the frame;
     `instDeliveredAt` reads it for an unfixed literal alone.
@@ -729,12 +737,12 @@ instance's (legacy below); its open work list is
   (`instReadCopiesInto`). Removed by `holeDeclCstrsBind` walking the read's signature.
 - A literal's rep at an instance is read from the adoption terms (`compiler/inst_adopt.vl`), with
   these deviations:
-  - The elaboration's own passes still hold a literal's rep beside the terms
-    (`compiler/inst_adopt_state.vl:instHeldReps`): a read of a parameter its key delivers at a row
-    is built at that row (`elabReadRowsStamp`), and a held literal whose instance type holds open
-    closure lists is built at the type its instance's calls close them to (`elabHeldListFacts`,
-    `elabHeldFnLitInstFacts`), each where no adoption builds it. They read the units' type record
-    at the key; removed with the type record and FNREP R4's holder storage.
+  - A read of a parameter its key delivers at a row is built at that row, a term at the key
+    (`compiler/emit_elab.vl:elabReadRowAt`). The elaboration's own passes still hold a literal's
+    rep beside the terms (`compiler/inst_adopt_state.vl:instHeldReps`): a held literal whose
+    instance type holds open closure lists is built at the type its instance's calls close them to
+    (`elabHeldListFacts`, `elabHeldFnLitInstFacts`), where no adoption builds it. They read the
+    emit bank (`elabNodeTys`); removed with the bank.
   - A join arm's destination is the join node's type through `tyAt`, which reads the units' type
     record at the key for a join the template's type loses a member of (`{ f: 1 }` beside `{ f: t }`
     joins to `{ f: T }`). Removed when such a structural join carries its join mark.
@@ -1022,9 +1030,6 @@ instance's (legacy below); its open work list is
   rule (`isTestedAt` at no key), and its dead-arm path asks `isFixedListApartAt` at the
   key; a reader the evaluator leaves without an answer falls back to that column. Removed when
   every such reader takes the test's verdict at the key.
-- An instance's test reads its operand's type at the key through `elabNodeTy`, the
-  units' record, so its answer is the units' operand. Removed when that reader answers by
-  substitution (I3's `elabNodeTys` bank step).
 - A call through a parameter a key binds to a function set (a per-call fact,
   `compiler/elab_facts.vl:elabFactNote`) has no type at the instance by substitution: its template
   is a hole the key binds open, and the members' agreed result is only in the fact, which
@@ -1073,8 +1078,8 @@ instance's (legacy below); its open work list is
     instance's, which are read before the bracket closes. Removed when the units' scope closes
     before the instance's diagnostics are read.
   - `compiler/emit_elab.vl:elabLetSets` is banked from the units' record for `elabTplTyAtIn`'s
-    other readers (a nested frame, the emitter) beside the units' own `let` check; the entry goes
-    with FNREP R4.
+    other readers (a nested frame, the emitter) beside the units' own `let` check: a written
+    `let`'s set at a key is the join of its writes' there, which no term evaluates yet.
 - Liveness at a key (`instLiveBank`) has these gaps:
   - A `match` arm's pattern and a `while` condition bank no liveness, so their arms are never dead
     at a key. Removed when the IR builder reads the arm choice per test and key (shape-walk).
@@ -1101,10 +1106,11 @@ instance's (legacy below); its open work list is
   another storage parameter is refused (`convert list -> i32`) though the argument's storage reads
   the chain; the refusing reader is not yet located,
   and the gap closes with the term-first template.
-- Legacy (master): the units check each instance's body and the reader prefers their
-  record (`compiler/emit_elab.vl:elabNodeTy`) where it is closed at k, the template's term at k
-  where it is open, and the checked type substituted where k recorded nothing or the emitter
-  retyped the node since; removed by INST I3, whose reader is on the integration branch. Mono's reader (`elabInstNodeTy`) still
+- The emit half still reads the units' banked record (`elabNodeTys`): the emitter's reader
+  (`compiler/emit_elab.vl:elabEmitNodeTy`) prefers it where it is closed at k, the template's term
+  at k where it is open, and the checked type substituted where k recorded nothing or the emitter
+  retyped the node since, and `compiler/inst_ty.vl:tyAt`'s derivation (adoption's join
+  destinations) reads it the same way. Removed by the emit half's step. Mono's reader (`elabInstNodeTy`) still
   substitutes an open record; removed when mono reads `elabNodeTy` (or the term) and
   `elabInstNodeTy` is deleted. The plan's read-time reads (`eplBoundOf`, `eplArgTy`,
   `eplFrameResult`, `eplHolderTy`, and from `eplRebuildLeaf` `eplFrameMember`, `eplUnderFrame`,
@@ -1153,12 +1159,10 @@ instance's (legacy below); its open work list is
   impossible-test finding, for any test in it, a closed operand's included; a test checked before
   the flagging one is still decided by the template. Removed with the legacy reader below.
 - Legacy: in a test decided per instance a node's type is its instance's re-check record
-  (`compiler/emit_elab.vl:elabRecordDecides`, `compiler/emit_ty_canon.vl:nodeTyInOf` through
+  (`compiler/emit_ty_canon.vl:nodeTyInOf` through
   `compiler/inst_tpl_answers.vl:tplTyAnswers`,
   `compiler/emit_classify.vl:readTypeVerdictGo`); where the instance recorded none, or a pass
-  retyped the node since, the read takes substitution as master's reader takes the column. A
-  hole function's frame read in mono's clone (`compiler/inst_ty.vl:instTyIn`) is the clone's
-  re-check of the body. A reader of the template's stamp or column that bypasses `nodeRepTyAt` and
+  retyped the node since, the read takes substitution as master's reader takes the column. A reader of the template's stamp or column that bypasses `nodeRepTyAt` and
   `nodeTyAt` (`nodeRepTyIxOf`, `nodeTyIxOf`, `fnInferredRetTy`) still reads the template there. A
   name read's narrowing there is its record against its binding's
   (`compiler/emit_elab.vl:elabNarrowByDeclIn`), which a record `as?` or `as!` over an open operand
