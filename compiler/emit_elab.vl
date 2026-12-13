@@ -5624,6 +5624,7 @@ function elabMintFactsPass(): i32 {
       // The hand-back first: the reads below ask it.
       n = n + elabMintRetFact(k)
       n = n + elabMintFactsIn(dn.fnBody, ekDecl[k], k, sc)
+      n = n + elabWalkFacts(dn.fnBody, k, sc)
     }
     k = k + 1
   }
@@ -11449,7 +11450,6 @@ function elabMintFactAt(c: Call, ix: i32, decl: i32, k: i32, sc: i32): boolean {
       elabBundleSigNote(k, i32ListIndexOf(dn.fnParams, pd), ds, wp, rs[0])
     }
   }
-  elabCallInstSets[i32ToStr(k) + "|" + i32ToStr(ix)] = fnTagSetOfTy(st)
   elabMintSets[ix] = fnTagSetOfTy(st)
   return true
 }
@@ -11535,6 +11535,8 @@ const MINT_INST_LAMBDA = 1
 const MINT_INST_HOLE = 2
 // A generic declaration's, for a parameter bound to a set of them (D18283).
 const MINT_INST_GENERIC = 3
+// Any member, for a call the walk finds through a set.
+const MINT_INST_ANY = 4
 
 // The closed argument types of call `c` in instance `k`.
 function elabMintArgTys(c: Call, k: i32): MintTys {
@@ -11561,7 +11563,8 @@ function elabMintRetsAt(ds: i32[], wp: i32[], inst: i32): MintTys {
     const gen = inst == MINT_INST_GENERIC
       && dn is FuncDecl
       && dn.fnTyParams.length > 0
-    if r < 0 && (lam || gen || inst == MINT_INST_HOLE && elabHoleFnDecl(d)) {
+    const any = inst == MINT_INST_ANY && dn is FuncDecl
+    if r < 0 && (lam || gen || any || inst == MINT_INST_HOLE && elabHoleFnDecl(d)) {
       const n0 = ekDecl.length
       elabEnqueueAtParams(d, wp)
       elabSettle(n0)
@@ -11585,7 +11588,6 @@ function elabMintNoteAt(
   rets: MintTys,
   holder: boolean,
 ) {
-  elabFactNote(sc, ix, set, rets.tys)
   return 0
 }
 
@@ -11691,7 +11693,6 @@ function elabMintParamRowFactAt(
   const rets = elabMintRetsAt(ds, wp, MINT_INST_HOLE)
   if !rets.ok { return false }
   elabMintNoteAt(sc, ix, k, set, rets, false)
-  elabCallInstSets[i32ToStr(k) + "|" + i32ToStr(ix)] = set
   elabMintSets[ix] = set
   if nodeAt(cf) is Member {
     elabRowFwdTaken.push(decl)
@@ -25816,4 +25817,41 @@ export function elabFnSetIsPassing(opTy: i32, t: i32): i32[] {
     k = k + 1
   }
   return if out.length > 0 && out.length < ms.length { out } else { none }
+}
+
+// The function set call callee `cf` holds in instance `k`: the set its instance type names, else
+// the set its type names in the instance's set twin (`elabSetTwin`); -1 for none.
+function elabWalkCallSet(cf: i32, k: i32): i32 {
+  const s = fnTagSetOfTy(nonNullTy(elabNodeTy(cf, k)))
+  if s >= 0 { return s }
+  const tw = elabSetTwin(k)
+  const tt = if tw >= 0 { elabTyIn(cf, tw) } else { -1 }
+  return if tt >= 0 { elabTySetIn(nonNullTy(tt), []) } else { -1 }
+}
+
+// The per-call facts of instance `k` at scope `sc`: each call in its body, lambdas included, whose
+// callee holds a function set there notes the set and what each member returns at the call's
+// argument types, a member with no instance there instanced at them. The number noted.
+function elabWalkFacts(body: i32, k: i32, sc: i32): i32 {
+  let n = 0
+  const todo: i32[] = [body]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x < 0 || x >= P.nodes.length { continue }
+    const xn = nodeAt(x)
+    if xn is FuncDecl && x != body && xn.fnName != "" && !fnNameIsLambda(xn.fnName) { continue }
+    if xn is Call && xn.callFn >= 0 {
+      const set = elabWalkCallSet(parenPeelIx(xn.callFn), k)
+      const args = if set >= 0 { elabMintArgTys(xn, k) } else { { ok: false, tys: [], split: false } }
+      const rets = if args.ok { elabMintRetsAt(fnTagMembers(set), args.tys, MINT_INST_ANY) } else { args }
+      if rets.ok && set >= 0 {
+        elabFactNote(sc, x, set, rets.tys)
+        elabCallInstSets[i32ToStr(k) + "|" + i32ToStr(x)] = set
+        if rets.split { elabMultiSigNote(set) }
+        n = n + 1
+      }
+    }
+    for c in nodeChildren(x) { todo.push(c) }
+  }
+  return n
 }
