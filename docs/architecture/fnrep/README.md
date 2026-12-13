@@ -419,24 +419,6 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   a value through a spread.
 - Legacy: the check-time tag decision decides storage for every held class
   (`compiler/check_fn_tag.vl:fnTagDecide`); removed by FNREP R2.
-- Legacy: the decision after the elaboration only adds
-  (`compiler/check_fn_tag.vl:fnTagRedecide`, looped by `compiler/emit_sections.vl:elabPrepare`
-  through `compiler/elab_arm_reach.vl:elabRedecide`): it tags the sets still undecided from the
-  instances' calls, and applies every tagged set's kept plan again: its arms at every call through
-  the set, the round's instance calls and value sites included, and its leaves, holders and literal
-  stamps at the nodes the plan recorded, which the round's elaboration wrote again. Applying a plan
-  again writes the same facts at the same nodes and builds an arm only where a call has none, so it
-  neither tags a set nor makes an arm a round would count; only a newly tagged set or a new arm asks
-  for another round. A round that tags a set asks for another. An arm it
-  builds takes the reach its walk would take (`compiler/emit_elab.vl:elabArmKeyFrom`, the rule the
-  walk reads, inst's arm key); only an arm with no such instance asks for another round, so the
-  elaboration walks it. The arm's walk records nothing else a reader needs where that instance
-  exists: its row entries only extend the binding an arm with none is keyed at, and its argument
-  rows are the dispatching call's, at the same argument nodes. A value arm (`fnTagValueArmsAtSet`)
-  asks for none: it pins a member at a delivery's closed signature, which the elaboration keys
-  from the delivery's own row. A tagged set's plan is not checked again against a later round's
-  calls (as a check-tagged set's never was); a set tagged in one round and found partial in a
-  later one keeps its tag. Removed by FNREP R3-5.
 - The late decision's forwards of a parameter handed on inside a container come from the composed
   instances' joins (`compiler/arrow_compose.vl:acArgFwds`, through literal slots, `if`, `match` and
   `??` values, and a binding's class), so only an instance the check closes has them. The
