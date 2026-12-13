@@ -1,4 +1,4 @@
-// THE INSTANCES' CALL FACTS (`compiler/check_mint.vl`, D14430).
+// THE INSTANCES' CALL FACTS (`compiler/elab_facts.vl`, D14430).
 //
 // While an un-annotated function's body is typed at one tuple of its hole parameters, a call of
 // a parameter bound to a function set records one fact for that instance. Nothing reads the
@@ -36,7 +36,7 @@ const facts = (src: string) => {
   exp.srcReset();
   for (const ch of src) exp.srcPush(ch.codePointAt(0)!);
   exp.checkSrc();
-  return exp.mintFactCount();
+  return exp.elabFactCount();
 };
 
 const THROUGH_SET = `function inc2(a) { return a + 2 }

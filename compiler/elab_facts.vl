@@ -1,0 +1,343 @@
+// `elab_facts.vl` — the elaboration's per-call facts: the calls an instance makes through a
+// set-typed value. One fact per such call: the set, and what each member returns at the call's
+// argument types (D14430). Scopes are rows by instance key; facts are rows by scope and call node,
+// a later note of one replacing the earlier, and both are cleared before each elaboration run.
+import { i32ToStr } from "./ast"
+import { i32ListHas } from "./listutil"
+
+// The check's generation: a restart re-mints every type, so no row of an earlier one is read.
+let efGen = 0
+
+// One row per instance: its declared function, the key spelling its bindings, those bindings,
+// its generation.
+let efScopeFn: i32[] = []
+let efScopeNames: string[][] = []
+let efScopeTys: i32[][] = []
+let efScopeGen: i32[] = []
+let efScopeOf: {[string]: i32} = Map()
+// By scope row: its call nodes' fact rows.
+let efScopeFacts: Map<i32, i32>[] = []
+
+// One row per fact: its scope row, call node, set id, whether the members' results differ,
+// those results, and the row it replaced for the same scope and call (-1 for none).
+let efFactScope: i32[] = []
+let efFactCall: i32[] = []
+let efFactSet: i32[] = []
+let efFactRs: i32[][] = []
+let efFactPrev: i32[] = []
+
+// Forgets every row; once per check, and again on each restart of it.
+export function elabFactsReset() {
+  efGen = efGen + 1
+  efScopeFn = []
+  efScopeNames = []
+  efScopeTys = []
+  efScopeGen = []
+  efScopeOf = Map()
+  efScopeFacts = []
+  efFactScope = []
+  efCloAt = []
+  efCloTy = []
+  efCloSet = []
+  efFactCall = []
+  efFactSet = []
+  efFactRs = []
+  efFactPrev = []
+  efSeedDecl = []
+  efSeedPar = []
+  efSeedHeld = []
+  efSeedWide = []
+  efSeedBind = []
+  efParamFwdIns = Map()
+  efRetParams = Map()
+  return 0
+}
+
+// Each declared function → the positions of the parameters it hands back: every value it returns
+// is a read of that parameter, at an instance binding the parameter to a function.
+let efRetParams: {[i32]: i32[]} = Map()
+
+// Records that declared function `fn` hands back its parameter `i`; 1 when the fact is new.
+export function elabRetNote(fn: i32, i: i32): i32 {
+  const at = efRetParams[fn] ?? []
+  for j in at {
+    if j == i { return 0 }
+  }
+  at.push(i)
+  efRetParams[fn] = at
+  return 1
+}
+
+// The parameter positions declared function `fn` hands back, as `elabRetNote` noted them.
+export function elabRetParamsOf(fn: i32): i32[] { return efRetParams[fn] ?? [] }
+
+// Records that parameter `i` of `decl` is handed on to parameter `j` of `d2`.
+export function elabParamFwdNote(decl: i32, i: i32, d2: i32, j: i32) {
+  const back = i32ToStr(d2) + "|" + i32ToStr(j)
+  const ins = efParamFwdIns[back] ?? []
+  ins.push(decl)
+  ins.push(i)
+  efParamFwdIns[back] = ins
+  return 0
+}
+
+// Each parameter, keyed `decl|index`, → the parameters handed on to it.
+let efParamFwdIns: {[string]: i32[]} = Map()
+
+// The parameters handed on to parameter `j` of `d2`, as `[decl, index, ...]`.
+export function elabParamFwdInsOf(d2: i32, j: i32): i32[] {
+  return efParamFwdIns[i32ToStr(d2) + "|" + i32ToStr(j)] ?? []
+}
+
+// One row per instance where parameter `efSeedPar` of `efSeedDecl`, holding set
+// `efSeedHeld`, initialises written binding `efSeedBind`, which holds set `efSeedWide` there.
+let efSeedDecl: i32[] = []
+let efSeedPar: i32[] = []
+let efSeedHeld: i32[] = []
+let efSeedWide: i32[] = []
+let efSeedBind: i32[] = []
+
+// Records that parameter `i` of `decl`, holding set `s`, initialises written binding `d`, which
+// holds set `w` in the same instance.
+export function elabSeedNote(decl: i32, i: i32, s: i32, d: i32, w: i32) {
+  let r = 0
+  while r < efSeedDecl.length {
+    if (
+      efSeedDecl[r] == decl
+      && efSeedPar[r] == i
+      && efSeedHeld[r] == s
+      && efSeedBind[r] == d
+      && efSeedWide[r] == w
+    ) {
+      return 0
+    }
+    r = r + 1
+  }
+  efSeedDecl.push(decl)
+  efSeedPar.push(i)
+  efSeedHeld.push(s)
+  efSeedBind.push(d)
+  efSeedWide.push(w)
+  return 0
+}
+
+// The sets of the bindings parameter `i` of `decl` initialises while it holds set `s`.
+export function elabSeedWideOfParam(decl: i32, i: i32, s: i32): i32[] {
+  const out: i32[] = []
+  let r = 0
+  while r < efSeedDecl.length {
+    if (
+      efSeedDecl[r] == decl
+      && efSeedPar[r] == i
+      && efSeedHeld[r] == s
+      && !i32ListHas(out, efSeedWide[r])
+    ) {
+      out.push(efSeedWide[r])
+    }
+    r = r + 1
+  }
+  return out
+}
+
+// Parameter reads an instance hands to a named function's parameter of a closed function type
+// while binding them to a set of one named function: the read, that type and the set. A read two
+// instances bind to different sets has set -2.
+let efCloAt: i32[] = []
+let efCloTy: i32[] = []
+let efCloSet: i32[] = []
+
+// Notes that read `ix` is delivered to closed function type `ty` as set `s`'s one member; false
+// once an instance delivered it as another set or at another type.
+export function elabCloDeliveryNote(ix: i32, ty: i32, s: i32): boolean {
+  let i = 0
+  while i < efCloAt.length {
+    if efCloAt[i] == ix {
+      if efCloSet[i] != s || efCloTy[i] != ty { efCloSet[i] = -2 }
+      return efCloSet[i] >= 0
+    }
+    i = i + 1
+  }
+  efCloAt.push(ix)
+  efCloTy.push(ty)
+  efCloSet.push(s)
+  return true
+}
+
+// The scope row of the instance of function `fn` binding `names` to `tys`, spelled `key`, made
+// on first ask.
+export function elabScopeAt(
+  fn: i32,
+  key: string,
+  names: string[],
+  tys: i32[],
+): i32 {
+  const sk = key + "@" + i32ToStr(fn)
+  const had = efScopeOf[sk] ?? -1
+  if had >= 0 && had < efScopeGen.length && efScopeGen[had] == efGen {
+    return had
+  }
+  const r = efScopeFn.length
+  efScopeFn.push(fn)
+  efScopeNames.push(names.slice(0, names.length))
+  efScopeTys.push(tys.slice(0, tys.length))
+  efScopeGen.push(efGen)
+  efScopeOf[sk] = r
+  efScopeFacts.push(Map())
+  return r
+}
+
+// Records that call `call`, typed in scope row `scope`, goes through set `s`, its members
+// returning `rs` at its parameter types. A later note of the same scope and call replaces it.
+export function elabFactNote(scope: i32, call: i32, s: i32, rs: i32[]) {
+  if scope < 0 || scope >= efScopeFacts.length { return 0 }
+  const at = efScopeFacts[scope]
+  efFactPrev.push(at[call] ?? -1)
+  at[call] = efFactScope.length
+  efFactScope.push(scope)
+  efFactCall.push(call)
+  efFactSet.push(s)
+  efFactRs.push(rs)
+  return 0
+}
+
+// How many fact rows stand; a probe's mark.
+export function elabFactCount(): i32 { return efFactScope.length }
+
+// Drops every fact row from `n` on, putting back the row each one replaced.
+export function elabFactsTruncate(n: i32) {
+  while efFactScope.length > n {
+    const r = efFactScope.length - 1
+    const sc = efFactScope[r]
+    if sc >= 0 && sc < efScopeFacts.length {
+      efScopeFacts[sc][efFactCall[r]] = efFactPrev[r]
+    }
+    efFactScope.pop()
+    efFactCall.pop()
+    efFactSet.pop()
+    efFactRs.pop()
+    efFactPrev.pop()
+  }
+  return 0
+}
+
+// The fact rows that stand: each scope and call's latest note, in the order noted.
+export function elabFactRows(): i32[] {
+  const out: i32[] = []
+  let r = 0
+  while r < efFactScope.length {
+    const sc = efFactScope[r]
+    if (
+      sc >= 0
+      && sc < efScopeFacts.length
+      && (efScopeFacts[sc][efFactCall[r]] ?? -1) == r
+    ) {
+      out.push(r)
+    }
+    r = r + 1
+  }
+  return out
+}
+
+export function elabFactCallOf(r: i32): i32 {
+  if r < 0 || r >= efFactCall.length { return -1 }
+  return efFactCall[r]
+}
+export function elabFactSetOf(r: i32): i32 {
+  if r < 0 || r >= efFactSet.length { return -1 }
+  return efFactSet[r]
+}
+
+// The sets a `const` holding a call's result holds where one instance calls it at two closed
+// signatures: each round's notes, and those carried from earlier rounds of the compile (D18011).
+let efMultiSigNew: i32[] = []
+let efMultiSigCarried: i32[] = []
+
+export function elabMultiSigNote(s: i32) {
+  if s >= 0 && !i32ListHas(efMultiSigNew, s) { efMultiSigNew.push(s) }
+  return 0
+}
+
+// After a round: carries the round's notes; true when one is new. Facts only grow.
+export function elabMultiSigTake(): boolean {
+  let grew = false
+  for s in efMultiSigNew {
+    if !i32ListHas(efMultiSigCarried, s) {
+      efMultiSigCarried.push(s)
+      grew = true
+    }
+  }
+  efMultiSigNew = []
+  return grew
+}
+
+// Forgets the carried sets, once per preparation of a program.
+export function elabMultiSigReset() {
+  efMultiSigNew = []
+  efMultiSigCarried = []
+  return 0
+}
+
+// What each member of fact row `r`'s set returns at its call, in set order.
+export function elabFactRsOf(r: i32): i32[] {
+  const none: i32[] = []
+  if r < 0 || r >= efFactRs.length { return none }
+  return efFactRs[r]
+}
+
+// The one set every standing fact for call `call` goes through, or -1 when none does or two
+// differ.
+export function elabFactSoleSet(call: i32): i32 {
+  let s = -1
+  for r in elabFactRows() {
+    if efFactCall[r] == call {
+      if s >= 0 && efFactSet[r] != s { return -1 }
+      s = efFactSet[r]
+    }
+  }
+  return s
+}
+
+// The scope rows some standing fact row is in, each once, in the order first noted.
+export function elabScopeRows(): i32[] {
+  const out: i32[] = []
+  const seen: boolean[] = []
+  while seen.length < efScopeFn.length { seen.push(false) }
+  for r in elabFactRows() {
+    const sc = efFactScope[r]
+    if sc >= 0 && sc < seen.length && !seen[sc] {
+      seen[sc] = true
+      out.push(sc)
+    }
+  }
+  return out
+}
+
+// Scope row `sc`'s declared function, and the names and types its bindings pair.
+export function elabScopeFnOf(sc: i32): i32 {
+  if sc < 0 || sc >= efScopeFn.length { return -1 }
+  return efScopeFn[sc]
+}
+export function elabScopeNamesOf(sc: i32): string[] {
+  const none: string[] = []
+  if sc < 0 || sc >= efScopeNames.length { return none }
+  return efScopeNames[sc]
+}
+export function elabScopeTysOf(sc: i32): i32[] {
+  const none: i32[] = []
+  if sc < 0 || sc >= efScopeTys.length { return none }
+  return efScopeTys[sc]
+}
+
+// A set a standing fact for call `call` goes through where its members return different types at
+// the call's argument types, or -1.
+export function elabFactSplitSet(call: i32): i32 {
+  for r in elabFactRows() {
+    if efFactCall[r] == call {
+      const rs = efFactRs[r]
+      for x in rs {
+        if x != rs[0] { return efFactSet[r] }
+      }
+    }
+  }
+  return -1
+}
