@@ -26,7 +26,6 @@ import { cloLiftCalleeOf, rootStmtSet } from "./ir_lift_scan"
 import { cloLiftWriteCount, cloLifted, cloLiftedFes } from "./ir_lift"
 import {
   asgNameWiderRow,
-  cloRetValSlot,
   identLetOfRead,
   letOpenCallWidth,
   memObjVariantIndex,
@@ -215,7 +214,6 @@ import {
   tyIsStructBearingUnion,
   tyIxIsFunc,
   tyLitMemberTexts,
-  tyMayHoldFn,
   tyNulLitUnionInner,
   tyPrimNameOf,
   tySame,
@@ -1614,6 +1612,7 @@ import {
   isBoxGuardPlain,
   isRecvStageRep,
   isTestValuePrimName,
+  isTestedTyAt,
   isTestsStorage,
   isWholeOfOneListUnion,
   listArmHeapOf,
@@ -6359,10 +6358,11 @@ function emitListIsAcrossRepsAt(
 
 const LIST_ARM_STRS = 2
 
-// The literals the box arms of `is` test `isIx` compare, in order: `boxLits`' quoted members, or
-// `numBox`' number members; none at any other arm.
-export function litIsBoxLexes(isIx: i32, arm: LitIsArm): string[] {
-  const t = isVarTyIxOf(isIx)
+// The literals the box arms of `is` test `isIx` compare in `fnIx`, of the type it tests there
+// (`isTestedTyAt`), in order: `boxLits`' quoted members, or `numBox`' number members; none at any
+// other arm.
+export function litIsBoxLexes(isIx: i32, arm: LitIsArm, fnIx: i32): string[] {
+  const t = isTestedTyAt(isIx, fnIx)
   if arm == "numBox" { return tyNumLitMemberTexts(t) }
   const out: string[] = []
   if arm != "boxLits" { return out }
@@ -6379,10 +6379,10 @@ export function litArmsReadsOf(
   fnIx: i32,
 ): i32 {
   if arm == "nicheRaw" || arm == "atomNotNul" { return 1 }
-  if arm == "atomEq" { return litIsMemberTexts(isIx).length }
-  const lexes: string[] = if arm == "memberEq" { [] } else { litIsBoxLexes(isIx, arm) }
+  if arm == "atomEq" { return litIsMemberTexts(isIx, fnIx).length }
+  const lexes: string[] = if arm == "memberEq" { [] } else { litIsBoxLexes(isIx, arm, fnIx) }
   if arm == "memberEq" {
-    for m in litIsMemberTexts(isIx) { lexes.push(quoteLex(m)) }
+    for m in litIsMemberTexts(isIx, fnIx) { lexes.push(quoteLex(m)) }
   }
   let n = 0
   for lex in lexes {
@@ -6554,13 +6554,14 @@ export function variantIsArmOf(
     && boxNm != ""
     && (isValueUnionOfSet(msSetOfRow(boxr[0]), boxr[1])
     || unionCarriesLitUnionArmOfSet(msSetOfRow(boxr[0]), boxr[1]))
-  // Only a join the checker kept apart over declared parameters reaches here by design.
+  // The operand is read at the instance's key: one closed there is the instance's own value; one
+  // open there may be a value typed elsewhere, whose join the instance did not build (D3358).
   if (
     (nlNo || boxNo)
     && fnInPinnedInstance(fnIx)
-    && holeOperandTyOf(nd.isObj, fnIx) < 0
     && !criFnIsAnonLambda(fnStmtsPosOf(fnIx))
-    && !readIsCallResult(nd.isObj, fnIx)
+    && (!tyHasTyVar(nodeTyInOf(unwrapParen(nd.isObj), fnIx))
+    || !readIsCallResult(nd.isObj, fnIx))
   ) {
     return "pinFalse"
   }
