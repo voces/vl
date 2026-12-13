@@ -158,6 +158,7 @@ import {
   ACF_EXACT,
   ACF_EXACT_RET,
   ACF_HOLE_CALL,
+  ACF_HOLE_READ,
   ACF_PLAIN,
   ACF_TPL,
   OP_AS,
@@ -756,6 +757,8 @@ import {
   cwHeldFnOf,
   cwIxCovers,
   cwIxNode,
+  cwIxParent,
+  cwIxReadCovered,
   cwIxUp,
   cwIxUpKind,
   cwIxWant,
@@ -6655,7 +6658,7 @@ function holeUseCalls(names: string[], k: i32, owner: i32): i32[] {
     if acfIsHoleUse(r.c) && r.s == names[k] {
       if r.c == ACF_HOLE_CALL {
         if !i32ListHas(out, r.b) { out.push(r.b) }
-      } else if !i32ListHas(fwd, r.b) {
+      } else if r.c != ACF_HOLE_READ && !i32ListHas(fwd, r.b) {
         fwd.push(r.b)
       }
     }
@@ -7086,23 +7089,33 @@ function holeBindLitForward(
   const gk = gNames.length
   gNames.push("?#litfwd")
   gTys.push(tys[k])
+  // Each read of the parameter, from its use rows: a field the literal does not hold (a list's
+  // length) is quiet, an element or held field called is a call, and any other read refuses.
   const calls: i32[] = []
   let refs = 0
   let quiet = 0
-  const todo: i32[] = [gf.fnBody]
-  while todo.length > 0 {
-    const ix = todo.pop() ?? -1
-    if ix >= 0 && ix < P.nodes.length {
-      const m = nodeAt(ix)
-      if m is Ident && identDeclOf(ix) == pd { refs = refs + 1 }
+  const pname = paramHoleName(gf.fnName, g, j)
+  const seen: i32[] = []
+  for ci in bndOwnRows(BND_ARG, g) {
+    const r = bndAt(BND_ARG, ci)
+    if r.c == ACF_HOLE_READ && r.s == pname && !i32ListHas(seen, r.site) {
+      seen.push(r.site)
+      refs = refs + 1
+      const p = holeBindUpPeel(r.site)
+      const m = if p >= 0 { nodeAt(p) } else { nodeAt(r.site) }
       if m is Member && holeBindNamesParam(m.memObj, pd) {
         if ln is ObjLit && !strListHas(flds, m.memProp) { quiet = quiet + 1 }
         if ln is ArrayLit && m.memProp == "length" { quiet = quiet + 1 }
       }
-      if m is Call && holeBindLitCallee(m.callFn, pd, flds, ln is ArrayLit) {
-        calls.push(ix)
+      const c = if p >= 0 { holeBindUpPeel(p) } else { -1 }
+      const cn = if c >= 0 { nodeAt(c) } else { nodeAt(r.site) }
+      if (
+        cn is Call
+        && parenPeelIx(cn.callFn) == p
+        && holeBindLitCallee(cn.callFn, pd, flds, ln is ArrayLit)
+      ) {
+        calls.push(c)
       }
-      for ch in nodeChildren(ix) { todo.push(ch) }
     }
   }
   if refs != calls.length + quiet { return false }
@@ -7114,6 +7127,15 @@ function holeBindLitForward(
     }
   }
   return true
+}
+
+// The node holding `x`, past any parentheses; -1 for a node the scan's index does not hold.
+function holeBindUpPeel(x: i32): i32 {
+  let p = if cwIxReadCovered(x) { cwIxParent[x] } else { -1 }
+  while p >= 0 && p < P.nodes.length && nodeAt(p) is Paren {
+    p = if cwIxReadCovered(p) { cwIxParent[p] } else { -1 }
+  }
+  return p
 }
 
 // Whether `x` is a read of parameter declaration `pd` by name.
