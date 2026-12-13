@@ -1,3 +1,4 @@
+import { recAdProg } from "./check_rec_adopt_rows"
 import { holeArgOwnTy } from "./check_hole_pins"
 import { memberArmRowNote } from "./check_member_binding"
 import { nodePos } from "./fmt_util"
@@ -283,7 +284,8 @@ function ftNoOneSig(d: i32): boolean {
   return t >= 0 && (tyHasHole(t) || tyHasTyVar(t))
 }
 
-// Pushes onto `out` each function set a value of type `t` holds, through lists, maps and records.
+// Pushes onto `out` each function set a value of type `t` holds, through lists, maps and records;
+// at a written type (`depth` < 0) not records, which convert field by field.
 function ftHeldSets(t: i32, out: i32[], depth: i32) {
   const u = nonNullTy(t)
   const n = if u >= 0 && depth < 4 { tyAt(u) } else { null }
@@ -291,8 +293,8 @@ function ftHeldSets(t: i32, out: i32[], depth: i32) {
   if own >= 0 && !i32ListHas(out, own) { out.push(own) }
   if n is TyArray { ftHeldSets(tyElemOf(n), out, depth + 1) }
   if n is TyMap { ftHeldSets(n.mVal, out, depth + 1) }
-  if n is TyObj {
-    for ft in n.objFieldTypes { ftHeldSets(ft, out, depth + 1) }
+  for ft in if n is TyObj && depth >= 0 { n.objFieldTypes } else { [] } {
+    ftHeldSets(ft, out, depth + 1)
   }
   return 0
 }
@@ -494,14 +496,16 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       // member by its id (D17864); a join typed at the union holds its arms' sets as each arm stores
       // them.
       const own: i32[] = []
-      ftHeldSets(nodeTyIxOf(parenPeelIx(v)), own, 0)
+      ftHeldSets(nodeTyIxOf(parenPeelIx(v)), own, -8)
       for e in own {
         if us[vi] < 0 || !ftUnionSiteTakes(e, us[vi]) { held.push(e) }
       }
       const tails: i32[] = []
       tailValueLeaves(parenPeelIx(v), tails)
+      // A record literal's field values are delivered at its written fields' types.
       for t in tails {
-        if t != parenPeelIx(v) { ftHeldSets(nodeTyIxOf(t), held, 0) }
+        const lit = nodeAt(t) is ObjLit && !(recAdProg.pinned[lx] ?? false)
+        if t != parenPeelIx(v) || lit { ftHeldSets(nodeTyIxOf(t), held, 0) }
       }
       const vn = nodeAt(parenPeelIx(v))
       for r in if vn is ArrayLit { vn.arrElems } else { [parenPeelIx(v)] } {
@@ -1209,13 +1213,9 @@ function ftGenFnParamHand(site: i32): boolean {
 // The sets an escape of type `t` delivers: its own, or those of its parameters and result.
 function ftEscSets(t: i32): i32[] {
   const out: i32[] = []
-  if t < 0 || t >= T.tys.length { return out }
   const own = fnTagSetOfTy(t)
-  if own >= 0 {
-    out.push(own)
-    return out
-  }
-  const ft = tyAt(t)
+  if own >= 0 { return [own] }
+  const ft = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
   if !(ft is TyFunc) { return out }
   const slots = ft.fnParamTypes.slice(0, ft.fnParamTypes.length)
   slots.push(ft.fnRet)
