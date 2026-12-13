@@ -4491,6 +4491,23 @@ export function irFnrepRetype(): i32 {
       if ct == qt { continue }
       moved = true
       if placeKind[q] == "r" {
+        // Each returned record literal is built at the result's storage, as a local's is
+        // (`retypedRecs`).
+        const lits: i32[] = []
+        returnsMovable(u, lits)
+        for lit in lits {
+          const lt0 = nodeTyIn(lit, fnStmts[u])
+          const lt1 = containerWithSlot(lt0, sigNm[sq - 1], s)
+          recN.push(lit)
+          recN.push(fnStmts[u])
+          recNm.push(sigNm[sq - 1])
+          recOlds.push(lt0)
+          if lt1 != lt0 {
+            retypeNodeAt(lit, fnStmts[u], lt1, s)
+            retypedRecs[lit] = true
+          }
+          recOlds.push(stampMove(lit, fnStmts[u], sigNm[sq - 1], s))
+        }
         if !i32ListHas(resU, u) {
           resU.push(u)
           resQ.push(q)
@@ -5235,8 +5252,9 @@ function returnsPlainAll(units: i32[]): boolean {
   return true
 }
 
-// Whether every `return` of unit `u` hands back a name whose type holds no type variable or hole.
-function returnsClosedNames(u: i32): boolean {
+// Whether every `return` of unit `u` hands back a name whose type holds no type variable or hole,
+// or a record literal, pushed onto `lits` to be re-typed as a local's literal is.
+function returnsMovable(u: i32, lits: i32[]): boolean {
   const f = if u >= 0 && u < fnStmts.length { nodeAt(fnStmts[u]) } else { null }
   if !(f is FuncDecl) { return false }
   const stack = [f.fnBody]
@@ -5248,7 +5266,12 @@ function returnsClosedNames(u: i32): boolean {
     if nx is RetStmt && nx.retArg >= 0 {
       const ra = unwrapParen(nx.retArg)
       const t = nodeTyAt(ra, -1)
-      if !(nodeAt(ra) is Ident) || t < 0 || tyHasTyVar(t) || tyHoldsHole(t) {
+      if nodeAt(ra) is ObjLit {
+        lits.push(ra)
+      } else if !(nodeAt(ra) is Ident)
+        || t < 0
+        || tyHasTyVar(t)
+        || tyHoldsHole(t) {
         return false
       }
     }
@@ -5527,7 +5550,7 @@ function sigTabled(qs: i32[]): boolean {
     }
     // A returned literal is built at its row before this decision, and a returned value whose type
     // holds a hole at its bindings' storage (`retRefusedWhy`): the result takes neither.
-    if placeKind[q] == "r" && !returnsClosedNames(u) { return false }
+    if placeKind[q] == "r" && !returnsMovable(u, []) { return false }
   }
   return true
 }
