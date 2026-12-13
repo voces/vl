@@ -507,23 +507,23 @@ import {
   strListIndexOf,
 } from "./listutil"
 import {
-  mintCloDeliveryNote,
-  mintFactNote,
-  mintMultiSigNote,
-  mintMultiSigReset,
-  mintMultiSigTake,
-  mintParamFwdInsOf,
-  mintParamFwdNote,
-  mintReset,
-  mintRetNote,
-  mintRetParamsOf,
-  mintScopeAt,
-  mintScopeFnOf,
-  mintScopeNamesOf,
-  mintScopeRows,
-  mintScopeTysOf,
-  mintSeedNote,
-} from "./check_mint"
+  elabCloDeliveryNote,
+  elabFactNote,
+  elabFactsReset,
+  elabMultiSigNote,
+  elabMultiSigReset,
+  elabMultiSigTake,
+  elabParamFwdInsOf,
+  elabParamFwdNote,
+  elabRetNote,
+  elabRetParamsOf,
+  elabScopeAt,
+  elabScopeFnOf,
+  elabScopeNamesOf,
+  elabScopeRows,
+  elabScopeTysOf,
+  elabSeedNote,
+} from "./elab_facts"
 import {
   T,
   TDiag,
@@ -2979,34 +2979,6 @@ function elabCallBindSets(from: i32, k: i32, ix: i32) {
 // By `instance|call`, the set each instance's call through a parameter goes through, as
 // `elabMintFactAt` notes it (nested-per-encloser-2026-11.md, slice 1).
 let elabCallInstSets: {[string]: i32} = Map()
-// By call, the instance spellings a set fact for it was noted at; by `spelling|call`, the set that
-// fact goes through and whether its members return different types there. A later note at one
-// spelling replaces the earlier.
-let elabCallFactScopes: {[i32]: i32[]} = Map()
-let elabCallFactSet: {[string]: i32} = Map()
-let elabCallFactSplit: {[string]: boolean} = Map()
-
-// The one set every noted fact for call `call` goes through, or -1 (none noted, or two).
-export function elabCallSoleSet(call: i32): i32 {
-  let s = -1
-  for sc in elabCallFactScopes[call] ?? [] {
-    const f = elabCallFactSet[i32ToStr(sc) + "|" + i32ToStr(call)] ?? -1
-    if s >= 0 && f != s { return -1 }
-    s = f
-  }
-  return s
-}
-
-// A set a noted fact for call `call` goes through where its members return different types at
-// the call's argument types, or -1.
-export function elabCallSplitSet(call: i32): i32 {
-  for sc in elabCallFactScopes[call] ?? [] {
-    const key = i32ToStr(sc) + "|" + i32ToStr(call)
-    if elabCallFactSplit[key] ?? false { return elabCallFactSet[key] ?? -1 }
-  }
-  return -1
-}
-
 // Whether nested declaration `d` is instanced per instance of its encloser.
 export function elabPerEnclHas(d: i32): boolean {
   return elabPerEnclDecls[d] ?? false
@@ -5607,7 +5579,7 @@ export function elabMintFacts(): i32 {
   let i = 0
   while i + 1 < elabRowFwdTaken.length {
     if (
-      mintParamFwdInsOf(elabRowFwdTaken[i], elabRowFwdTaken[i + 1]).length
+      elabParamFwdInsOf(elabRowFwdTaken[i], elabRowFwdTaken[i + 1]).length
       > 0
     ) {
       elabRowFwdKnown[i32ToStr(elabRowFwdTaken[i]) + "|" + i32ToStr(elabRowFwdTaken[i + 1])] = true
@@ -5628,9 +5600,8 @@ let elabRowFwdTaken: i32[] = []
 let elabRowFwdKnown: {[string]: boolean} = Map()
 
 function elabMintFactsPass(): i32 {
-  mintReset()
+  elabFactsReset()
   elabHandBackMemo = Map()
-  elabMintCalls = Map()
   elabBundleSigs = Map()
   elabBundleJoinRoot = Map()
   elabHandMembers = Map()
@@ -5639,27 +5610,17 @@ function elabMintFactsPass(): i32 {
   elabLamSigInst = Map()
   elabMintSets = Map()
   elabCallInstSets = Map()
-  elabCallFactScopes = Map()
-  elabCallFactSet = Map()
-  elabCallFactSplit = Map()
   let n = 0
   let k = 0
   while k < ekDecl.length {
     const dn = nodeAt(ekDecl[k])
     if dn is FuncDecl && dn.fnBody >= 0 && !(elabCandKeys[k] ?? false) {
-      const sc = mintScopeAt(
+      const sc = elabScopeAt(
         ekDecl[k],
         elabInstSpelling(k),
         ekNames[k],
         ekTys[k],
       )
-      // The set each hole parameter a copy lists holds at this instance, for the decision to try.
-      for pd in dn.fnParams {
-        const pn = nodeAt(pd)
-        if pn is Param && pn.parType < 0 && ftParamListCopied(dn, pd) {
-          n = n + 1
-        }
-      }
       // The hand-back first: the reads below ask it.
       n = n + elabMintRetFact(k)
       n = n + elabMintFactsIn(dn.fnBody, ekDecl[k], k, sc)
@@ -5667,216 +5628,7 @@ function elabMintFactsPass(): i32 {
     k = k + 1
   }
   elabBundleForwardsJoin()
-  // A set one instance calls through a parameter that another instance of the same function
-  // binds to no set has no one rep there, so it is partial. A call only uncalled instances of a
-  // named function make is no instance's call: which of them the walk reached first is not the
-  // program's fact. A lambda's instance is called through a binding, which no call row records.
-  for c in elabMintCalls.keys() {
-    const at = elabMintCalls[c] ?? []
-    let called = false
-    for a in at {
-      if !elabKeyUncalled(a) || !elabKeyOfNamedFn(a) { called = true }
-    }
-    const d = if at.length > 0 { ekDecl[at[0]] } else { -1 }
-    let all = d >= 0 || !called
-    let kk = 0
-    while all && called && kk < ekDecl.length {
-      if (
-        ekDecl[kk] == d
-        && !i32ListHas(at, kk)
-        && !(elabGuessKeys[kk] ?? false)
-        && !(elabCbRepKeys[kk] ?? false)
-        && !(elabSigAltKeys[kk] ?? false)
-        && !elabKeyUncalled(kk)
-        && !elabKeyCallsHandSet(kk, c, d)
-        && !elabKeyCallsHandClosure(kk, c, d)
-        && !elabKeyCallsHandRecClosure(kk, c, d)
-        && !elabKeyCallsHandSetValue(kk, c, d)
-      ) {
-        all = false
-      }
-      kk = kk + 1
-    }
-  }
   return n
-}
-
-// Whether instance `k` is reached by no call, as a checker pin a later decision outdated is.
-function elabKeyOfNamedFn(k: i32): boolean {
-  const dn = nodeAt(ekDecl[k])
-  return dn is FuncDecl && !fnNameIsLambda(dn.fnName)
-}
-
-function elabKeyUncalled(k: i32): boolean {
-  return (elabKeyCalls[k] ?? []).length == 0
-    && (elabRepRowCalls[k] ?? []).length == 0
-}
-
-// Whether instance `k` is a guess, a callback rep or a signature alternative.
-function elabKeySpeculative(k: i32): boolean {
-  return (elabGuessKeys[k] ?? false)
-    || (elabCbRepKeys[k] ?? false)
-    || (elabSigAltKeys[k] ?? false)
-}
-
-// Whether every call reaching instance `k` names the function `d` itself, or goes through a value
-// whose call set is `d` alone, and hands, at the parameter `c` calls through, a member of `c`'s set
-// by name: the set's decision re-keys that pin to the set, so it binds the parameter to no other
-// set (G2e). An empty or unknown call set is no such value.
-function elabKeyCallsHandSet(k: i32, c: i32, d: i32): boolean {
-  const cs = elabKeyCalls[k] ?? []
-  if cs.length == 0 || (elabRepRowCalls[k] ?? []).length > 0 { return false }
-  const dn = nodeAt(d)
-  const cn = nodeAt(c)
-  if !(dn is FuncDecl) || dn.fnName == "" || !(cn is Call) { return false }
-  const pi = i32ListIndexOf(dn.fnParams, identDeclOf(parenPeelIx(cn.callFn)))
-  const ms = fnTagMembers(elabMintSets[c] ?? -1)
-  if pi < 0 || ms.length == 0 { return false }
-  for x in cs {
-    const xn = nodeAt(x)
-    if !(xn is Call) || pi >= xn.callArgs.length { return false }
-    const xm = fnTagMembers(fnTagCallSetOf(x))
-    if calleeNamesDecl(xn.callFn) != d && !(xm.length == 1 && xm[0] == d) {
-      return false
-    }
-    const a = parenPeelIx(xn.callArgs[pi])
-    if a < 0 || !(nodeAt(a) is Ident) || !i32ListHas(ms, identDeclOf(a)) {
-      return false
-    }
-  }
-  return true
-}
-
-// Whether every call reaching instance `k` names the function `d` itself and hands, at the
-// parameter `c` calls through, a value the reaching instance types as one set `c` goes through in
-// some instance: `k` is that call's instance at the set's rep, which a tagged set's direct call
-// does not build (D15622).
-function elabKeyCallsHandSetValue(k: i32, c: i32, d: i32): boolean {
-  const cn = nodeAt(c)
-  if !(cn is Call) { return false }
-  const dn = nodeAt(d)
-  if !(dn is FuncDecl) { return false }
-  const pi = i32ListIndexOf(dn.fnParams, identDeclOf(parenPeelIx(cn.callFn)))
-  if elabReachHandsSet(k, d, pi, elabMintSets[c] ?? -1) { return true }
-  for a in elabMintCalls[c] ?? [] {
-    const s = elabCallInstSets[i32ToStr(a) + "|" + i32ToStr(c)] ?? -1
-    if s != (elabMintSets[c] ?? -1) && elabReachHandsSet(k, d, pi, s) {
-      return true
-    }
-  }
-  return false
-}
-
-// Whether every call reaching instance `k` of `d` hands, at parameter `pi`, a value its reaching
-// instance types as set `s`: a closure-keyed instance on a chain the set entered (D15400).
-function elabReachHandsSet(k: i32, d: i32, pi: i32, s: i32): boolean {
-  const cs = elabKeyCalls[k] ?? []
-  if cs.length == 0 || (elabRepRowCalls[k] ?? []).length > 0 { return false }
-  const dn = nodeAt(d)
-  if !(dn is FuncDecl) || dn.fnName == "" || pi < 0 || s < 0 { return false }
-  for x in cs {
-    const xn = nodeAt(x)
-    if !(xn is Call) || pi >= xn.callArgs.length { return false }
-    if calleeNamesDecl(xn.callFn) != d { return false }
-    const ks = elabCallKeys[x] ?? []
-    let j = 0
-    while j + 1 < ks.length {
-      // A reach from a speculative instance is that instance's own guess, not this call's value.
-      if ks[j + 1] == k && !(ks[j] >= 0 && elabKeySpeculative(ks[j])) {
-        // A reach from module scope types the value as the template does.
-        const ax = xn.callArgs[pi]
-        const at = if ks[j] < 0 { nodeTyIxOf(ax) } else { elabNodeTy(ax, ks[j]) }
-        if fnTagSetOfTy(at) != s { return false }
-      }
-      j = j + 2
-    }
-  }
-  return true
-}
-
-// Whether every call reaching instance `k` hands, at the parameter of `d` that call `c` calls
-// through, a read of a parameter written with a closed function type: a closure no set's id
-// reaches, so `k` is an instance of its own apart from the ones binding the set.
-function elabKeyCallsHandClosure(k: i32, c: i32, d: i32): boolean {
-  const cs = elabKeyCalls[k] ?? []
-  if cs.length == 0 || (elabRepRowCalls[k] ?? []).length > 0 { return false }
-  const dn = nodeAt(d)
-  const cn = nodeAt(c)
-  if !(dn is FuncDecl) || !(cn is Call) { return false }
-  const pi = i32ListIndexOf(dn.fnParams, identDeclOf(parenPeelIx(cn.callFn)))
-  if pi < 0 { return false }
-  for x in cs {
-    const xn = nodeAt(x)
-    if !(xn is Call) || pi >= xn.callArgs.length { return false }
-    if pi < xn.callArgNames.length && xn.callArgNames[pi] != "" { return false }
-    const a = parenPeelIx(xn.callArgs[pi])
-    if a < 0 || !(nodeAt(a) is Ident) { return false }
-    const pd = identDeclOf(a)
-    if pd < 0 || pd >= P.nodes.length { return false }
-    const pn = nodeAt(pd)
-    if !(pn is Param) || pn.parType < 0 { return false }
-    const t = nodeTyIxOf(pd)
-    if t < 0 || t >= T.tys.length || !(tyAt(t) is TyFunc) { return false }
-    if !elabTyClosed(t) || fnTagSetOfTy(t) >= 0 { return false }
-  }
-  return true
-}
-
-// Whether every call reaching instance `k` names `d` and hands, at the parameter whose field or
-// element call `c` calls through, a record or list literal holding there only functions of a
-// closed type outside `c`'s set: `k` keys that holder apart from the set's (D15646).
-function elabKeyCallsHandRecClosure(k: i32, c: i32, d: i32): boolean {
-  const cs = elabKeyCalls[k] ?? []
-  const dn = nodeAt(d)
-  const cn = nodeAt(c)
-  if cs.length == 0 || !(dn is FuncDecl) || !(cn is Call) { return false }
-  const rn = nodeAt(parenPeelIx(cn.callFn))
-  const prop = if rn is Member { rn.memProp } else { "" }
-  let obj = -1
-  if rn is Member { obj = parenPeelIx(rn.memObj) }
-  if rn is Index { obj = parenPeelIx(rn.idxArr) }
-  const pi = if obj >= 0 { i32ListIndexOf(dn.fnParams, identDeclOf(obj)) } else { -1 }
-  const ms = fnTagMembers(elabMintSets[c] ?? -1)
-  if pi < 0 || ms.length == 0 { return false }
-  for x in cs {
-    const xn = nodeAt(x)
-    if !(xn is Call) || pi >= xn.callArgs.length { return false }
-    if calleeNamesDecl(xn.callFn) != d { return false }
-    if pi < xn.callArgNames.length && xn.callArgNames[pi] != "" { return false }
-    const ln = nodeAt(parenPeelIx(xn.callArgs[pi]))
-    const vs: i32[] = []
-    if ln is ObjLit && prop != "" {
-      for fi in ln.objFields {
-        const fn = nodeAt(fi)
-        if fn is FieldInit && fn.fiName == prop {
-          vs.push(parenPeelIx(fn.fiValue))
-        }
-      }
-    } else if ln is ArrayLit && prop == "" {
-      for e in ln.arrElems { vs.push(parenPeelIx(e)) }
-    }
-    if vs.length == 0 { return false }
-    for v in vs {
-      if !elabClosedFnOutside(v, ms) { return false }
-    }
-  }
-  return true
-}
-
-// Whether node `v` is a lambda, or names a function, whose every parameter is annotated and that
-// is not one of `ms`.
-function elabClosedFnOutside(v: i32, ms: i32[]): boolean {
-  if v < 0 || v >= P.nodes.length { return false }
-  const fd = if nodeAt(v) is Ident { identDeclOf(v) } else { v }
-  if fd < 0 || fd >= P.nodes.length || i32ListHas(ms, fd) { return false }
-  const fdn = nodeAt(fd)
-  if !(fdn is FuncDecl) || fdn.fnTyParams.length > 0 { return false }
-  if fd == v && fdn.fnName != "" { return false }
-  for pd in fdn.fnParams {
-    const pn = nodeAt(pd)
-    if !(pn is Param) || pn.parType < 0 { return false }
-  }
-  return true
 }
 
 // Each declared function → the parameter it hands back (`handBackIx`), else -1; a property of
@@ -5908,7 +5660,7 @@ function elabMintRetFact(k: i32): i32 {
     let pt = elabTyIn(dn.fnParams[at], k)
     if pt < 0 { pt = elabParamBoundTy(dn.fnParams[at], k) }
     if pt >= 0 && pt < T.tys.length && tyAt(pt) is TyFunc {
-      noted = noted + mintRetNote(ekDecl[k], at)
+      noted = noted + elabRetNote(ekDecl[k], at)
     }
   }
   return if noted > 0 { 1 } else { 0 }
@@ -5922,7 +5674,7 @@ function elabRetHandsBack(decl: i32, ix: i32, i: i32, st: i32): boolean {
   // hold it, which the tag plan reads (`handBackCalledIx`), though the check, typing those calls,
   // does not take it as handed back.
   const called = handBackCalledWiderIx(decl, -1, st) == i
-  if !i32ListHas(mintRetParamsOf(decl), i) && !called { return false }
+  if !i32ListHas(elabRetParamsOf(decl), i) && !called { return false }
   const vs: i32[] = []
   collectRetValues(dn.fnBody, vs)
   const rets: i32[] = []
@@ -5962,8 +5714,6 @@ let elabCbRepKeys: {[i32]: boolean} = Map()
 let elabSigAltKeys: {[i32]: boolean} = Map()
 let elabSigAlting = false
 
-// Each call `elabMintFacts` noted → the instances it noted it in, and the set it went through.
-let elabMintCalls: {[i32]: i32[]} = Map()
 let elabMintSets: {[i32]: i32} = Map()
 
 // By instance and parameter (`elabBundleKey`): the closed signatures the instance calls a lambda
@@ -6018,7 +5768,7 @@ function elabMintSetFwd(
   if to.length == 0 { return false }
   let a = 1
   while a < to.length {
-    mintParamFwdNote(decl, i, to[a], to[0])
+    elabParamFwdNote(decl, i, to[a], to[0])
     a = a + 1
   }
   return true
@@ -6150,7 +5900,7 @@ function elabAliasSetFwd(
   for to in tos {
     let a = 1
     while a < to.length {
-      mintParamFwdNote(decl, i, to[a], to[0])
+      elabParamFwdNote(decl, i, to[a], to[0])
       a = a + 1
     }
   }
@@ -6475,7 +6225,7 @@ function elabMintElemFwd(ix: i32, p: i32, decl: i32, k: i32): boolean {
   if i < 0 || elabHeldSetOf(elabNodeTy(ob, k)) < 0 { return false }
   const to = elabMintFwdTarget(ix, p)
   if to.length != 2 { return false }
-  mintParamFwdNote(decl, i, to[0], to[1])
+  elabParamFwdNote(decl, i, to[0], to[1])
   return true
 }
 
@@ -6515,7 +6265,7 @@ function elabMintElemAliasFwd(d: i32, decl: i32, k: i32): boolean {
   if tos.length == 0 { return false }
   let a = 0
   while a + 1 < tos.length {
-    mintParamFwdNote(decl, i, tos[a], tos[a + 1])
+    elabParamFwdNote(decl, i, tos[a], tos[a + 1])
     a = a + 2
   }
   return true
@@ -7589,7 +7339,7 @@ function elabMintHandedIn(ix: i32, p: i32, decl: i32, k: i32, sc: i32) {
         const to = composeFwdsOf(ix)
         let a = 0
         while a + 1 < to.length {
-          mintParamFwdNote(
+          elabParamFwdNote(
             decl,
             i32ListIndexOf(dn.fnParams, pd),
             to[a],
@@ -7665,7 +7415,7 @@ function elabMintHandedIn(ix: i32, p: i32, decl: i32, k: i32, sc: i32) {
         const ss = fnTagSetOfTy(elabNodeTy(ix, k))
         const ws = fnTagSetOfTy(elabNodeTy(fed, k))
         if ss >= 0 && ws >= 0 {
-          mintSeedNote(decl, i32ListIndexOf(dn.fnParams, pd), ss, fed, ws)
+          elabSeedNote(decl, i32ListIndexOf(dn.fnParams, pd), ss, fed, ws)
           return 0
         }
       }
@@ -7678,7 +7428,7 @@ function elabMintHandedIn(ix: i32, p: i32, decl: i32, k: i32, sc: i32) {
         const la = if lt >= 0 && lt < T.tys.length { tyAt(lt) } else { null }
         const ws = if la is TyArray { fnTagSetOfTy(tyElemOf(la)) } else { -1 }
         if ss >= 0 && ws >= 0 {
-          mintSeedNote(decl, i32ListIndexOf(dn.fnParams, pd), ss, ls, ws)
+          elabSeedNote(decl, i32ListIndexOf(dn.fnParams, pd), ss, ls, ws)
           return 0
         }
       }
@@ -7690,7 +7440,7 @@ function elabMintHandedIn(ix: i32, p: i32, decl: i32, k: i32, sc: i32) {
         const ss = fnTagSetOfTy(elabNodeTy(ix, k))
         const ws = fnTagSetOfTy(recFieldTyOf(elabNodeTy(rs, k), rfld[0]))
         if ss >= 0 && ws >= 0 {
-          mintSeedNote(decl, i32ListIndexOf(dn.fnParams, pd), ss, rs, ws)
+          elabSeedNote(decl, i32ListIndexOf(dn.fnParams, pd), ss, rs, ws)
           return 0
         }
       }
@@ -7729,11 +7479,11 @@ function elabMintHandedIn(ix: i32, p: i32, decl: i32, k: i32, sc: i32) {
       // A set-holding list handed whole to a named function's open parameter is that parameter's
       // value there, as its element would be (D15621).
       if st < 0 && to.length == 2 && elabHeldSetOf(elabNodeTy(ix, k)) >= 0 {
-        mintParamFwdNote(decl, i32ListIndexOf(dn.fnParams, pd), to[0], to[1])
+        elabParamFwdNote(decl, i32ListIndexOf(dn.fnParams, pd), to[0], to[1])
         return 0
       }
       if to.length == 2 && st >= 0 {
-        mintParamFwdNote(decl, i32ListIndexOf(dn.fnParams, pd), to[0], to[1])
+        elabParamFwdNote(decl, i32ListIndexOf(dn.fnParams, pd), to[0], to[1])
       } else {
         elabMintSetFwd(decl, i32ListIndexOf(dn.fnParams, pd), ix, p, k, st)
       }
@@ -7742,7 +7492,7 @@ function elabMintHandedIn(ix: i32, p: i32, decl: i32, k: i32, sc: i32) {
       const to = elabMintFwdTarget(ix, p)
       for src in elabWrittenParamSources(pd, dn) {
         if to.length == 2 {
-          mintParamFwdNote(decl, i32ListIndexOf(dn.fnParams, src), to[0], to[1])
+          elabParamFwdNote(decl, i32ListIndexOf(dn.fnParams, src), to[0], to[1])
         }
       }
     }
@@ -7866,7 +7616,7 @@ function elabCloNoteAt(ix: i32, p: i32, pd: i32, k: i32): boolean {
   if ms.length != 1 || ms[0] < 0 || ms[0] >= P.nodes.length { return false }
   const m = nodeAt(ms[0])
   if !(m is FuncDecl) || m.fnName == "" { return false }
-  if !mintCloDeliveryNote(ix, dt, st) { return false }
+  if !elabCloDeliveryNote(ix, dt, st) { return false }
   return true
 }
 
@@ -7910,7 +7660,7 @@ function elabMintHandedNested(ix: i32, p: i32, decl: i32, k: i32, sc: i32) {
       const pn = if p >= 0 { nodeAt(p) } else { nodeAt(ix) }
       // A forward through a set from here would be one body's for every instance (D14842).
       if to.length == 2 && st >= 0 {
-        mintParamFwdNote(decl, i32ListIndexOf(dn.fnParams, pd), to[0], to[1])
+        elabParamFwdNote(decl, i32ListIndexOf(dn.fnParams, pd), to[0], to[1])
       } else if pn is Call && pn.callFn == ix {
         elabMintFactAt(pn, p, decl, k, sc)
       }
@@ -11062,7 +10812,7 @@ function elabHoleRowSite(r: i32): boolean {
 export function elabRoundFactsTake(): boolean {
   const r = elabRealReachTake()
   const s = elabSetRepFactsTake()
-  const m = mintMultiSigTake()
+  const m = elabMultiSigTake()
   return r || s || m
 }
 
@@ -11102,7 +10852,7 @@ export function elabJoinDemandsReset() {
   elabGenTy = []
   elabCallOwnersReset()
   elabHolderSig = Map()
-  mintMultiSigReset()
+  elabMultiSigReset()
   elabRealReachCarried = Map()
   elabRealReachNew = Map()
   elabSetMintSets = []
@@ -11752,9 +11502,7 @@ function elabMintHolderFactAt(c: Call, ix: i32, k: i32, sc: i32): boolean {
   if cf < 0 || cf >= P.nodes.length || !elabOneSourcePlace(cf) { return false }
   const set = fnTagSetOfTy(nonNullTy(elabNodeTy(cf, k)))
   const ds = fnTagMembers(set)
-  if set < 0 || ds.length == 0 || fnTagSetIsTagged(set) {
-    return false
-  }
+  if set < 0 || ds.length == 0 || fnTagSetIsTagged(set) { return false }
   for d in ds {
     const dn = nodeAt(d)
     if !(dn is FuncDecl) || dn.fnName == "" { return false }
@@ -11766,7 +11514,7 @@ function elabMintHolderFactAt(c: Call, ix: i32, k: i32, sc: i32): boolean {
   elabMintNoteAt(sc, ix, k, set, rets, true)
   // Members returning different types at one call are served only by dispatch, never by one
   // closure signature, as two signatures are.
-  if rets.split { mintMultiSigNote(set) }
+  if rets.split { elabMultiSigNote(set) }
   elabHolderSigNote(
     elabPlaceKeyOf(cf, []),
     k,
@@ -11837,24 +11585,7 @@ function elabMintNoteAt(
   rets: MintTys,
   holder: boolean,
 ) {
-  mintFactNote(sc, ix, set, rets.tys)
-  const at = elabMintCalls[ix] ?? []
-  at.push(k)
-  elabMintCalls[ix] = at
-  if sc >= 0 {
-    const key = i32ToStr(sc) + "|" + i32ToStr(ix)
-    if !elabCallFactSet.has(key) {
-      const scs = elabCallFactScopes[ix] ?? []
-      scs.push(sc)
-      elabCallFactScopes[ix] = scs
-    }
-    elabCallFactSet[key] = set
-    let split = false
-    for r in rets.tys {
-      if r != rets.tys[0] { split = true }
-    }
-    elabCallFactSplit[key] = split
-  }
+  elabFactNote(sc, ix, set, rets.tys)
   return 0
 }
 
@@ -11915,7 +11646,7 @@ function elabHolderSigNote(bd: i32, k: i32, set: i32, sig: i32) {
   const key = i32ToStr(bd) + ":" + i32ToStr(k)
   const first = elabHolderSig.get(key) ?? -1
   if first < 0 { elabHolderSig[key] = sig }
-  else if !tySameSealed(first, sig) { mintMultiSigNote(set) }
+  else if !tySameSealed(first, sig) { elabMultiSigNote(set) }
   return 0
 }
 
@@ -11942,7 +11673,7 @@ function elabMintParamRowFactAt(
   const pri = i32ListIndexOf(dn.fnParams, prr)
   if (
     nodeAt(cf) is Member
-    && (mintParamFwdInsOf(decl, pri).length > 0
+    && (elabParamFwdInsOf(decl, pri).length > 0
       || (elabRowFwdKnown[i32ToStr(decl) + "|" + i32ToStr(pri)] ?? false))
   ) {
     // The call goes through that set all the same, so the parameter takes it, and the decision
@@ -12848,12 +12579,12 @@ export function elabRun() {
     }
   }
   // Each instance the checker typed a call through a set-bound parameter in, at its bindings.
-  for sc in mintScopeRows() {
-    const tys = mintScopeTysOf(sc)
+  for sc in elabScopeRows() {
+    const tys = elabScopeTysOf(sc)
     if tysClosed(tys) {
       elabReachNote(
         -1,
-        elabEnqueue(mintScopeFnOf(sc), mintScopeNamesOf(sc), tys, -1, tys),
+        elabEnqueue(elabScopeFnOf(sc), elabScopeNamesOf(sc), tys, -1, tys),
         -1,
       )
     }
