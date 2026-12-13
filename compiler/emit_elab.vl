@@ -345,7 +345,9 @@ import {
   elabCbX,
   elabDefaultReachedNote,
   elabDefaultRowHas,
-  elabEncl,
+  elabEnclOf,
+  elabIsNested,
+  elabNestedDecls,
   elabFnLetBindings,
   elabFnLetMembers,
   elabFnListWideSet,
@@ -362,7 +364,7 @@ import {
   elabHoleRowT,
   elabKeyAtDefault,
   elabMakerBlock,
-  elabNestOpen,
+  elabNestIsOpen,
   elabPinCallClear,
   elabPinsClosedSet,
   elabTyClosed,
@@ -960,11 +962,11 @@ function elabRowPairsOf(k: i32): i32[] {
 // Whether declaration `d` is nested, at any depth, in declaration `e`.
 function elabDeclNestedIn(d: i32, e: i32): boolean {
   const seen: i32[] = []
-  let x = elabEncl.get(d) ?? -1
+  let x = elabEnclOf(d)
   while x >= 0 && !i32ListHas(seen, x) {
     if x == e { return true }
     seen.push(x)
-    x = elabEncl.get(x) ?? -1
+    x = elabEnclOf(x)
   }
   return false
 }
@@ -1314,7 +1316,7 @@ function elabParentFor(d: i32, from: i32): i32 {
 // `elabParentFor`, where `lam` says whether an anonymous lambda takes its open encloser's instance
 // as parent though it reads none of its type variables.
 function elabParentForAt(d: i32, from: i32, lam: boolean): i32 {
-  let e = elabEncl.get(d) ?? -1
+  let e = elabEnclOf(d)
   let anyOpen = false
   let guard = 0
   while e >= 0 && guard < 64 {
@@ -1337,7 +1339,7 @@ function elabParentForAt(d: i32, from: i32, lam: boolean): i32 {
       g2 = g2 + 1
     }
     if declOpen(e) && elabReadsOpenOf(d, e) { anyOpen = true }
-    e = elabEncl.get(e) ?? -1
+    e = elabEnclOf(e)
     guard = guard + 1
   }
   if anyOpen { return 0 - 2 }
@@ -1674,7 +1676,7 @@ function elabDrainHoleRows() {
         elabOneKeyCheck(pc, from, k0)
         // A lambda pinned by the template check is also keyed under each instance of its
         // encloser, which is where mono asks for it.
-        if from < 0 && elabLamPerEncl(d) && elabEncl.has(d) {
+        if from < 0 && elabLamPerEncl(d) && elabIsNested(d) {
           elabHoleDeferred.push(r)
           elabHoleDeferredAt.push(0)
           elabHoleDeferredOwn.push(true)
@@ -1716,7 +1718,7 @@ function elabDrainHoleRows() {
   while i < elabHoleDeferred.length {
     const r = elabHoleDeferred[i]
     const d = elabHoleRowDecl[r]
-    const e = elabEncl.get(d) ?? -1
+    const e = elabEnclOf(d)
     // A template row of a lambda keyed per encloser instance fills only an instance whose own
     // walk pinned it nowhere: an instance that did holds its own pins (D15112). So it waits, in
     // the row's pending list, until the instance's walk has finished.
@@ -3076,7 +3078,7 @@ function elabEnclOwner(decl: i32): string {
   while d >= 0 && hops < 32 {
     const o = topFnOwnerOf(d)
     if o != "" { return o }
-    d = elabEncl.get(d) ?? -1
+    d = elabEnclOf(d)
     hops = hops + 1
   }
   return ""
@@ -3595,10 +3597,10 @@ function elabBindsNothing(decl: i32): boolean {
     if sig < 0 || sig >= T.tys.length || tyHasTyVar(sig) { return false }
     // A nested declaration typed from its context is checked under its enclosing instance
     // where its body calls a generic.
-    if elabEncl.has(d) && !elabParamsAnnotated(f) && elabBodyCallsGeneric(d) {
+    if elabIsNested(d) && !elabParamsAnnotated(f) && elabBodyCallsGeneric(d) {
       return false
     }
-    d = elabEncl[d] ?? -1
+    d = elabEnclOf(d)
     guard = guard + 1
   }
   return d < 0
@@ -3615,7 +3617,7 @@ function elabNestedOwnInstance(d: i32): boolean {
   }
   const sig = nodeTyIxOf(d)
   if sig < 0 || sig >= T.tys.length || tyHasTyVar(sig) { return false }
-  const e = elabEncl[d] ?? -1
+  const e = elabEnclOf(d)
   return (e < 0 || elabBindsNothing(e)) && elabBodyCallsGeneric(d)
 }
 
@@ -3623,9 +3625,9 @@ function elabNestedOwnInstance(d: i32): boolean {
 // encloser, at that instance's bindings, as mono builds a nested declaration per enclosing
 // instance.
 function elabNestedPerEncl() {
-  for d in elabEncl.keys() {
+  for d in elabNestedDecls() {
     const f = nodeAt(d)
-    const e = elabEncl[d] ?? -1
+    const e = elabEnclOf(d)
     const sig = nodeTyIxOf(d)
     if (
       e >= 0
@@ -3636,7 +3638,7 @@ function elabNestedPerEncl() {
       && sig < T.tys.length
       && !tyHasTyVar(sig)
       && ((!elabParamsAnnotated(f) && elabBodyCallsGeneric(d))
-        || (elabBodyReadsOpen(d) && (elabNestOpen[d] ?? false)))
+        || (elabBodyReadsOpen(d) && elabNestIsOpen(d)))
     ) {
       let a = 0
       const n = ekDecl.length
@@ -3688,7 +3690,7 @@ function elabReadsEnclParam(d: i32, e: i32): boolean {
     return false
   }
   if elabReadsParamOf(d, e) { return true }
-  const up = elabEncl[e] ?? -1
+  const up = elabEnclOf(e)
   return (elabPerEnclDecls[e] ?? false) && elabReadsEnclParam(d, up)
 }
 
@@ -4626,7 +4628,7 @@ function elabOneAt(k: i32) {
   curFnDeclIx = decl
   cstrOwnerStack.push(decl)
   // A nested declaration's free names resolve at its encloser's key.
-  const nest = elabEncl.has(decl)
+  const nest = elabIsNested(decl)
   if nest {
     pushScope(-1)
     instNestDeclareHook(k, decl)
@@ -9152,7 +9154,7 @@ function elabBundledBeside(d: i32): boolean {
 // Whether declaration `d` is nested in functions none of which is generic or has an un-annotated
 // parameter: its one body serves one encloser instance, so a closure per signature is its own.
 function elabNestedInClosed(d: i32): boolean {
-  let e = elabEncl.get(d) ?? -1
+  let e = elabEnclOf(d)
   if e < 0 { return false }
   let guard = 0
   while e >= 0 && guard < 64 {
@@ -9162,7 +9164,7 @@ function elabNestedInClosed(d: i32): boolean {
       const pn = nodeAt(p)
       if !(pn is Param) || pn.parType < 0 { return false }
     }
-    e = elabEncl.get(e) ?? -1
+    e = elabEnclOf(e)
     guard = guard + 1
   }
   return true
@@ -9173,7 +9175,7 @@ function elabNestedInClosed(d: i32): boolean {
 // (D15595, D15596).
 function elabNestedGeneric(d: i32): boolean {
   const n = nodeAt(d)
-  if ((elabEncl.get(d) ?? -1) < 0 || !(n is FuncDecl)) { return false }
+  if ((elabEnclOf(d)) < 0 || !(n is FuncDecl)) { return false }
   let hole = false
   for p in n.fnParams {
     const pn = nodeAt(p)
@@ -9901,7 +9903,7 @@ function elabSoleCalleeHole(c: i32): i32 {
   const iv = parenPeelIx(ld.letInit)
   if iv < 0 || !(nodeAt(iv) is Ident) { return -1 }
   const d = identDeclOf(iv)
-  if !elabIsHoleFn(d) || (elabEncl[d] ?? -1) >= 0 { return -1 }
+  if !elabIsHoleFn(d) || (elabEnclOf(d)) >= 0 { return -1 }
   return d
 }
 
@@ -10241,7 +10243,7 @@ export function elabRun() {
   }
   // A nested declaration typed from its context, with nothing to bind, whose body calls a
   // generic is checked as an instance of its own: the call is typed there.
-  for nd in elabEncl.keys() {
+  for nd in elabNestedDecls() {
     if elabNestedOwnInstance(nd) {
       const none: string[] = []
       const noTys: i32[] = []
@@ -11300,8 +11302,8 @@ function elabHeldFnLitInstFacts() {
 // Keys at the root each lambda keyed per encloser instance whose checked type the checker closed:
 // it is one lambda at every instance, and mono pins it from that type outside every walk.
 function elabClosedLamRootKeys() {
-  for d in elabEncl.keys() {
-    const e = elabEncl.get(d) ?? -1
+  for d in elabNestedDecls() {
+    const e = elabEnclOf(d)
     if elabLamPerEncl(d) && e >= 0 && declOpen(e) {
       const t = nodeTyIxOf(d)
       if t >= 0 && elabTyClosed(t) && !tySubstOpen(t) {
@@ -11448,7 +11450,7 @@ function elabSlotHoleLams(c: i32): i32[] {
 function elabMemberEnclKeys(m: i32): i32[] {
   const out: i32[] = []
   const f = nodeAt(m)
-  const e = if f is FuncDecl && f.fnName == "" { elabEncl.get(m) ?? -1 } else { -1 }
+  const e = if f is FuncDecl && f.fnName == "" { elabEnclOf(m) } else { -1 }
   if e >= 0 {
     let k = 0
     while k < ekDecl.length {
@@ -11743,7 +11745,7 @@ function elabLamTakesSet(g: i32): boolean {
   if !(f is FuncDecl) || f.fnName != "" || f.fnTyParams.length > 0 {
     return false
   }
-  const e = elabEncl[g] ?? -1
+  const e = elabEnclOf(g)
   if e >= 0 && !elabBindsNothing(e) { return false }
   const sig = nodeTyIxOf(g)
   if sig < 0 || sig >= T.tys.length { return false }
@@ -14887,10 +14889,10 @@ function elabCbAtBuild(c: i32, from: i32) {
     )
   } else if (
     from < 0
-    && (elabEncl[fd] ?? -1) >= 0
-    && declOpen(elabEncl[fd] ?? -1)
+    && (elabEnclOf(fd)) >= 0
+    && declOpen(elabEnclOf(fd))
   ) {
-    const e = elabEncl[fd] ?? -1
+    const e = elabEnclOf(fd)
     const cs = elabCbOpenCalls[e] ?? []
     if !i32ListHas(cs, c) { cs.push(c) }
     elabCbOpenCalls[e] = cs
