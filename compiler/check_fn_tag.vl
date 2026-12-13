@@ -287,6 +287,25 @@ function ftHeldSets(t: i32, out: i32[], depth: i32) {
   return 0
 }
 
+// Whether list or map type `t`'s slot, written at node `at`, is a function type open at a hole or
+// a type variable, outside any body instanced per copy (generic, or with a hole parameter), whose
+// copies instance what it stores.
+function ftSlotOpen(t: i32, at: i32): boolean {
+  const u = nonNullTy(t)
+  const n = if u >= 0 { tyAt(u) } else { null }
+  const e = if n is TyArray { tyElemOf(n) } else if n is TyMap { n.mVal } else { -1 }
+  const en = if e >= 0 { tyAt(nonNullTy(e)) } else { null }
+  if !(en is TyFunc) || !(tyHoldsHole(e) || tyHasTyVar(e)) { return false }
+  let f = recEnclosingFn(at)
+  let guard = 0
+  while f >= 0 && guard < 64 {
+    if ftNoOneSig(f) { return false }
+    f = recEnclosingFn(f)
+    guard = guard + 1
+  }
+  return true
+}
+
 // Whether container type `t` holds, through lists, maps and records, a function type at no set.
 function ftSetlessIn(t: i32, depth: i32): boolean {
   const u = nonNullTy(t)
@@ -442,8 +461,12 @@ function ftDecideByRule(calls: i32[], escTys: i32[]) {
       && (sm.memProp == "set"
       || sm.memProp == "push"
       || sm.memProp == "unshift")
-    const sv = if sn is BinExpr && sn.binOp == "=" && nodeAt(sn.binLeft) is Index { [sn.binRight] } else if sn is Call && into { sn.callArgs } else { [] }
-    for v in sv {
+    const sl = if sn is BinExpr && sn.binOp == "=" { nodeAt(sn.binLeft) } else { null }
+    const sv = if sl is Index && sn is BinExpr { [sn.binRight] } else if sn is Call && into { sn.callArgs } else { [] }
+    // An open slot (`ftSlotOpen`) has no signature a closure could take: what it holds stays an id.
+    const recv = if into && sm is Member { sm.memObj } else if sl is Index { sl.idxArr } else { -1 }
+    const open = recv >= 0 && ftSlotOpen(nodeTyIxOf(parenPeelIx(recv)), sx)
+    for v in if open { [] } else { sv } {
       const held: i32[] = []
       ftHeldSets(nodeTyIxOf(parenPeelIx(v)), held, 0)
       for e in held { stored[e] = true }
