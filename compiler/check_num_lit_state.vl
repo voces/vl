@@ -62,12 +62,14 @@ import {
   HD_GNOT,
   HD_ITER1,
   HD_ITER2,
+  HD_JOIN,
   HD_OFLD,
   HD_RET,
   hdAlt,
   hdBase,
   hdField,
   hdInner,
+  hdJoinKey,
   hdKind,
   hdRowOf,
 } from "./check_hole_pins"
@@ -154,7 +156,7 @@ import {
   tyToTs,
   tyVarOwnerOf,
 } from "./check_types"
-import { cwPeel } from "./check_write_scan"
+import { cwEnclosingFnOf, cwPeel, fnDeclIx } from "./check_write_scan"
 import {
   Cex,
   cexAdd,
@@ -317,6 +319,8 @@ let lbiSynth: {[i32]: i32} = Map()
 // a union of holes' view lists each member's name and owner, and its two join marks.
 export let lbiHoleRoot: {[i32]: string[]} = Map()
 export let lbiHoleJoin: {[i32]: i32[]} = Map()
+// A root that is a join term (`HD_JOIN`): its key (`hdJoinKey`), where the re-check mints it again.
+export let lbiHoleJoinAt: {[i32]: string} = Map()
 export let lbiHoleKinds: {[i32]: i32[]} = Map()
 export let lbiHoleFields: {[i32]: string[]} = Map()
 // Per step of the recipe, its derivation's fact (`null` for a hole less `null`, D16566; a call's
@@ -353,6 +357,7 @@ export function lbiArenaReset() {
   lbiSynth = Map()
   lbiHoleRoot = Map()
   lbiHoleJoin = Map()
+  lbiHoleJoinAt = Map()
   lbiHoleKinds = Map()
   lbiHoleFields = Map()
   lbiHoleAlts = Map()
@@ -1172,7 +1177,18 @@ function lbiApplyHolePin(n: LetDecl, d: i32, c: i32, h: i32): i32 {
   let t = h
   let row = hdRowOf(t)
   let view = -1
+  let joinAt = ""
   while row >= 0 {
+    // A join term is spelled by its first arm and root: a re-check of its own body, or of one
+    // its root's function encloses, mints it again.
+    if hdKind[row] == HD_JOIN {
+      const own = cwEnclosingFnOf(hdAlt[row]) == cwEnclosingFnOf(d)
+      if !own && !lbiFnEncloses(fnDeclIx[tyVarOwnerOf(hdBase[row])] ?? -1, d) {
+        return 0
+      }
+      joinAt = hdJoinKey(hdAlt[row], hdBase[row])
+      break
+    }
     // A union of holes' view (`tyHoleUnionView`) spells as the union: the walk stops there.
     if hdKind[row] == HD_ARMJ && hdInner[row] == hdAlt[row] {
       view = hdInner[row]
@@ -1201,8 +1217,8 @@ function lbiApplyHolePin(n: LetDecl, d: i32, c: i32, h: i32): i32 {
   }
   const root: string[] = []
   const vt = if view >= 0 { tyAt(view) } else { tyAt(t) }
-  const ms = if vt is TyUnion { vt.uMembers } else { [t] }
-  if vt is TyUnion && vt.uElse >= 0 { return 0 }
+  const ms = if joinAt != "" { [] } else if vt is TyUnion { vt.uMembers } else { [t] }
+  if joinAt == "" && vt is TyUnion && vt.uElse >= 0 { return 0 }
   for m in ms {
     const mt = tyAt(m)
     if !(mt is TyVar) || hdRowOf(m) >= 0 { return 0 }
@@ -1211,7 +1227,8 @@ function lbiApplyHolePin(n: LetDecl, d: i32, c: i32, h: i32): i32 {
   }
   const ann = mkTypeRef(tyToStr(h), n.pos)
   lbiHoleRoot[ann] = root
-  if vt is TyUnion { lbiHoleJoin[ann] = [vt.uJoin, vt.uHole] }
+  if joinAt != "" { lbiHoleJoinAt[ann] = joinAt }
+  if joinAt == "" && vt is TyUnion { lbiHoleJoin[ann] = [vt.uJoin, vt.uHole] }
   lbiHoleKinds[ann] = kinds
   lbiHoleFields[ann] = fields
   lbiHoleAlts[ann] = alts
@@ -1228,6 +1245,16 @@ function lbiApplyHolePin(n: LetDecl, d: i32, c: i32, h: i32): i32 {
   }
   arenaSetNode(d, nn)
   return 1
+}
+
+// Whether function declaration `f` is node `x`'s nearest enclosing function or one above it.
+function lbiFnEncloses(f: i32, x: i32): boolean {
+  let cur = cwEnclosingFnOf(x)
+  while cur >= 0 {
+    if cur == f { return true }
+    cur = cwEnclosingFnOf(cur)
+  }
+  return false
 }
 
 // Is derivation `k` named by its field alone? The rest carry an arena type in their name.
