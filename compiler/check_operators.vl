@@ -136,7 +136,6 @@ import {
   elabLiveTyOf,
   elabSlotLitsRegrow,
   elabSlotRecLitGrow,
-  elabTestVerdictNote,
   elabTyClosed,
   fnLetReadTyOf,
   fnTagSetOfTy,
@@ -3851,10 +3850,10 @@ function unTyOfArg(n: Unary, ix: i32, arg: i32) {
   return arg2
 }
 
-// Whether an instance's re-check tests a pinned parameter against a type its one concrete pin
-// always holds, so the test cannot fail there.
-function isAlwaysAtPin(obj: i32, cur: i32, chk: i32): boolean {
-  if !elabCapLive() || cur < 0 || chk < 0 { return false }
+// Whether a test of `obj`, a read of a pinned parameter, typed `cur` at an instance, against `chk`
+// holds for every value there.
+function isAlwaysAt(obj: i32, cur: i32, chk: i32): boolean {
+  if cur < 0 || chk < 0 { return false }
   if !tyHasHole(nodeTyIxOf(obj)) && !isObjReadsTyVar(obj) { return false }
   if tyHasHole(cur) || tyHasTyVar(cur) || tyAdmitsNull(cur) { return false }
   return !(tyAt(cur) is TyUnion) && assignable(cur, chk)
@@ -4641,6 +4640,47 @@ export function isTestWideOperand(objTy: i32, chkTy: i32): i32 {
   return if assignable(chkTy, objTy) { objTy } else { widenLitTy(objTy) }
 }
 
+// Test `ix` of `variant` over `obj`, typed `objTy0`, against `chkTy` at instance key `k` of `decl`:
+// `TEST_NEVER` where no value passes there (a dead arm), `TEST_ALWAYS` where every value does,
+// else `TEST_MAYBE`; the liveness rule an instance's arms take (`inst_live.vl`).
+export function isVerdictAt(
+  ix: i32,
+  obj: i32,
+  objTy0: i32,
+  chkTy: i32,
+  variant: string,
+  decl: i32,
+  k: i32,
+): i32 {
+  if chkTy < 0 || objTy0 < 0 { return TEST_MAYBE }
+  const objTy = isTestWideOperand(objTy0, chkTy)
+  if objTy < 0 { return TEST_NEVER }
+  if variant == "null" { return TEST_MAYBE }
+  const meet = isTestMeetOf(objTy0, chkTy, variant)
+  if meet == LIT_MEET_NONE { return TEST_NEVER }
+  if meet >= 0 { return TEST_MAYBE }
+  const ot = tyAt(objTy)
+  const base = if ot is TyNullable { ot.nInner } else { objTy }
+  if base < 0 { return TEST_MAYBE }
+  if tyTestApart(objTy, chkTy) {
+    // An empty list fits every list type, so a pinned read's list arm stays live (D4981).
+    const pinned = isObjReadsTyVar(obj) || fnDeclTyParamNamed(decl, variant)
+    if pinned
+      && !isFixedListApartAt(obj, objTy, chkTy, ix, decl, k)
+      && isListFitsWhenEmpty(chkTy, base) {
+      return TEST_MAYBE
+    }
+    return TEST_NEVER
+  }
+  return if isAlwaysAt(obj, objTy, chkTy) { TEST_ALWAYS } else { TEST_MAYBE }
+}
+
+// Whether declaration `d` declares a type parameter named `name`.
+function fnDeclTyParamNamed(d: i32, name: string): boolean {
+  const n = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  return n is FuncDecl && strListIndexOf(n.fnTyParams, name) >= 0
+}
+
 // The type `is` test `ix` over `obj`, typed `objTy`, tests against `chkTy` (meet `meet`) at
 // instance key `k` of `decl`, -1 the template's own check: the test's one rule, which an
 // instance's evaluation asks at its key (`compiler/inst_is.vl:instIsTestAt`).
@@ -4705,13 +4745,11 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
   let objTy = if n.isFit >= 0 { isFitObjTy(n) } else { checkNodeHook(n.isObj) }
   crIsObjSet(savedIsObj)
   wsSlotTestNote(ix, objTy, n.isVariant)
-  elabTestVerdictNote(ix, TEST_MAYBE)
   const chkTy = isTypeTy(n.isVariant, ix)
   // A test of a list type reads the list element fact, so its program is walked for it.
   if chkTy >= 0 && tySoleListMember(chkTy) >= 0 { listIsTestNote() }
   const chkClash = if chkTy < 0 { unkTyClash } else { "" }
   if armlessTargetRefused("is", n.isVariant, n.isObj, objTy, chkTy, ix) {
-    elabTestVerdictNote(ix, TEST_NEVER)
     return TY_BOOL
   }
   // The operand's type at the test, as the narrowing reads it, which an instance keyed by storage
@@ -4723,7 +4761,6 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
   const meet = isTestMeetOf(objTy, chkTy, n.isVariant)
   const wideTy = isTestWideOperand(objTy, chkTy)
   if wideTy < 0 && objTy >= 0 {
-    elabTestVerdictNote(ix, TEST_NEVER)
     // At an instance a test that never holds is its arm's liveness, not a refusal.
     if !elabCapLive() {
       tErr(constLitNeverMsg(n.isObj, objTy, chkTy, "test is always false"), ix)
@@ -4818,7 +4855,6 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
       && (isObjReadsTyVar(n.isObj)
       || strListIndexOf(tpEnvNames, n.isVariant) >= 0)
     if meet == LIT_MEET_NONE {
-      elabTestVerdictNote(ix, TEST_NEVER)
       if !elabCapLive() { tErr(litSetNeverMsg(n.isObj, objTy, chkTy), ix) }
     } else if meet >= 0 {
     } else if tyTestApart(objTy, chkTy) {
@@ -4838,7 +4874,7 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
         // An empty list fits every list type, so the instance's arm is live and is checked: what
         // it delivers the list to is answered there (ruling (c), D4981).
       } else if deadArm {
-        elabTestVerdictNote(ix, TEST_NEVER)
+        // An instance's dead arm is its liveness (`isVerdictAt`), not an error.
       } else if jwBadMsg != "" {
         tErr(
           "`is` check type '"
@@ -4849,13 +4885,9 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
         )
       } else {
         // A test that can never match is a warning, and its arm reads the operand as `never`.
-        elabTestVerdictNote(ix, TEST_NEVER)
         if !elabCapLive() { isNeverWarn(n, ix, objTy, chkTy, inUnion) }
       }
     } else {
-      if isAlwaysAtPin(n.isObj, objTy, chkTy) {
-        elabTestVerdictNote(ix, TEST_ALWAYS)
-      }
       const twin = mapTwinTestMsg([objTy], chkTy, "`is`")
       if twin != "" { tErr(twin, ix) }
       recordCollapsedIsAt(n, ix, objTy, chkTy)
