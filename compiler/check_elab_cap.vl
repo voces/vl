@@ -45,6 +45,7 @@ import {
   cwBindingOnlyRead,
   cwCalleeDeclOf,
   cwDeclAssigned,
+  cwDeclFieldFnWrites,
   cwDeclFnWrites,
   cwDeclWriteValues,
   cwEnclosingFnOf,
@@ -5865,6 +5866,7 @@ export function elabCapReset() {
   fnSetAsked = Map()
   fnSetAsking = false
   fnParamWriteJoins = Map()
+  fnParamFieldJoins = Map()
   fnParamWriteVals = Map()
   fnParamWriteFns = Map()
   fnParamWriteValsFilled = false
@@ -6093,11 +6095,63 @@ export function fnTagWriteJoinsMint() {
       let i = 0
       while i < ats.length && i < f.fnParams.length {
         if fnTagWritesDeclared(f.fnParams[i], cf) { fnTagListJoinSet(cf, f, i, ats) }
+        fnTagFieldHandNote(f.fnParams[i], parenPeelIx(c.callArgs[i]), ats[i])
         i = i + 1
       }
     }
     x = x + 1
   }
+  fnTagFieldHandsJoin()
+  return 0
+}
+
+// By un-annotated parameter: the record types its calls hand it, and the parameters that hand it
+// theirs on, so a record forwarded through another function's parameter reaches its writer.
+let fnFieldHandTys: {[i32]: i32[]} = Map()
+let fnFieldHandFrom: {[i32]: i32[]} = Map()
+
+// Notes argument `a` of type `at` handed to parameter `p`: a record type, or a parameter forwarded.
+function fnTagFieldHandNote(p: i32, a: i32, at: i32) {
+  const an = if a >= 0 && a < P.nodes.length { nodeAt(a) } else { null }
+  const ad = if an is Ident { identDeclOf(a) } else { -1 }
+  if ad >= 0 && ad < P.nodes.length && nodeAt(ad) is Param {
+    const fs = fnFieldHandFrom[p] ?? []
+    if !i32ListHas(fs, ad) { fs.push(ad) }
+    fnFieldHandFrom[p] = fs
+  } else if at >= 0 && at < T.tys.length && tyAt(at) is TyObj {
+    const ts = fnFieldHandTys[p] ?? []
+    if !i32ListHas(ts, at) { ts.push(at) }
+    fnFieldHandTys[p] = ts
+  }
+  return 0
+}
+
+// Joins each parameter's written fields over every record type it is handed, forwarded ones
+// included (`fnTagFieldWritesJoin`).
+function fnTagFieldHandsJoin() {
+  let grew = true
+  let guard = 0
+  while grew && guard < 16 {
+    grew = false
+    for p, fs in fnFieldHandFrom {
+      const ts = fnFieldHandTys[p] ?? []
+      for q in fs {
+        for t in fnFieldHandTys[q] ?? [] {
+          if !i32ListHas(ts, t) {
+            ts.push(t)
+            grew = true
+          }
+        }
+      }
+      fnFieldHandTys[p] = ts
+    }
+    guard = guard + 1
+  }
+  for p, ts in fnFieldHandTys {
+    for t in ts { fnTagFieldWritesJoin(p, t) }
+  }
+  fnFieldHandTys = Map()
+  fnFieldHandFrom = Map()
   return 0
 }
 
@@ -6141,6 +6195,79 @@ export function fnTagListJoinSet(
 
 // The written parameters `fnTagParamWritesJoin` bound at each set.
 let fnParamWriteJoins: {[i32]: i32[]} = Map()
+// By `p|name`: the set an un-annotated record parameter's field holds, the join of what its calls
+// hand there and the functions its body writes to the field (`fnTagFieldWritesJoin`).
+let fnParamFieldJoins: {[string]: i32} = Map()
+
+// Mints, for un-annotated parameter `p` handed record type `at`, each written field's set: what
+// the field holds joined with the functions written to it, as a written slot holds (D18288).
+function fnTagFieldWritesJoin(p: i32, at: i32) {
+  const pn = nodeAt(p)
+  const o = if at >= 0 && at < T.tys.length { tyAt(at) } else { null }
+  if !(pn is Param) || pn.parType >= 0 || !(o is TyObj) { return 0 }
+  let k = 0
+  while k < o.objFieldNames.length {
+    const ft = o.objFieldTypes[k]
+    const base = fnTagSetOfTy(ft)
+    const ws = if base >= 0 { cwDeclFieldFnWrites(p, o.objFieldNames[k]) } else { [] }
+    if ws.length > 0 && ws[0] >= 0 && tyAt(ft) is TyFunc && fnTagWritesLambda(ws) {
+      const key = i32ToStr(p) + "|" + o.objFieldNames[k]
+      const had = fnParamFieldJoins[key] ?? -1
+      const b0 = if had >= 0 { fnSetIntern(fnSetUnion(had, base)) } else { base }
+      const u = fnSetIntern(fnSetUnion(b0, fnSetIntern(fnSetSorted(ws))))
+      if u != base {
+        fnParamFieldJoins[key] = u
+        if fnTagSetTy(u) < 0 {
+          const af = tyAt(ft)
+          if af is TyFunc {
+            const ps: i32[] = []
+            for q in af.fnParamTypes { ps.push(q) }
+            const g: Ty = { fnParamTypes: ps, fnRet: af.fnRet }
+            T.tys.push(g)
+            elabFnSetTy[T.tys.length - 1] = u
+          }
+        }
+      }
+    }
+    k = k + 1
+  }
+  return 0
+}
+
+// Whether functions `ws` written to a field hold a lambda, which the read after the write cannot
+// narrow to as it does a declared function, so the field's set must hold it.
+function fnTagWritesLambda(ws: i32[]): boolean {
+  for w in ws {
+    const wn = if w >= 0 && w < P.nodes.length { nodeAt(w) } else { null }
+    if wn is FuncDecl && (wn.fnName == "" || fnNameIsLambda(wn.fnName)) { return true }
+  }
+  return false
+}
+
+// Record type `at` handed un-annotated parameter `p`, with each written field at the joined set
+// it holds (`fnTagFieldWritesJoin`); `at` itself where none is.
+export function fnTagParamFieldJoinTy(p: i32, at: i32): i32 {
+  const o = if at >= 0 && at < T.tys.length { tyAt(at) } else { null }
+  if !(o is TyObj) { return at }
+  const tys: i32[] = []
+  let moved = false
+  let k = 0
+  while k < o.objFieldNames.length {
+    const u = fnParamFieldJoins[i32ToStr(p) + "|" + o.objFieldNames[k]] ?? -1
+    const jt = if u >= 0 { fnTagSetTy(u) } else { -1 }
+    if jt >= 0 && fnTagSetOfTy(o.objFieldTypes[k]) >= 0 {
+      tys.push(jt)
+      moved = true
+    } else {
+      tys.push(o.objFieldTypes[k])
+    }
+    k = k + 1
+  }
+  if !moved { return at }
+  const names: string[] = []
+  for nm in o.objFieldNames { names.push(nm) }
+  return mkObjTy(names, tys)
+}
 
 // The written parameters bound at the join of their hands and their writes that is set `s`.
 export function fnTagParamWriteJoinsOf(s: i32): i32[] {
