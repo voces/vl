@@ -287,7 +287,10 @@ import {
   fnValUsed,
   fnrepFaultNow,
   fnrepMintedNote,
+  fnrepOriginNote,
+  fnrepOriginOf,
   fnrepSwitchOn,
+  fnrepTwinUnionUsable,
   globalStmts,
   lvExitLoops,
   mAllocType,
@@ -299,18 +302,19 @@ import {
 } from "./emit_state"
 import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
 import {
+  ekByDecl,
   ekDecl,
   ekParent,
   elabHoleKeyAtPins,
   elabKeyAtPins,
   elabKeyAtPos,
+  elabKeyCheckParamTys,
   elabKeySig,
   elabMemberKeyAt,
   elabSrcDecl,
-  ekByDecl,
-  elabKeyCheckParamTys,
 } from "./emit_elab"
 import { nodeTyAt, scopeTyAt } from "./emit_capture_frames"
+import { unRowOfTyKey } from "./emit_union_tykey_text"
 import { assignable, widenLitTy } from "./check_relate_core"
 import { tySameSealed } from "./emit_ty_seal"
 import {
@@ -327,6 +331,7 @@ import {
   litBaseTy,
   mkFuncTy,
   mkNullableTy,
+  mkUnionRow,
   nhInnerOpen,
   tyAt,
   tyClosedDeep,
@@ -2071,7 +2076,8 @@ function directCall(fnPos: i32, f: IrFn, id: i32, dst: i32, r: RCall) {
     // A parameter written at a closed function type is a boundary for a set's id: it holds a
     // closure at that type, and the id converts there instead of joining its class.
     const bound = i >= r.caCaps.length
-      && (isTaggedId(ops[i]) || fnTagTyIsTagged(nonNullTy(opTy(f, ops[i]))))
+      && (isTaggedId(ops[i])
+      || fnTagTyIsTagged(nonNullTy(opTy(f, ops[i]))))
       && paramWrittenClosedFn(r.caCallee, i - r.caCaps.length)
     if bound {
       exPlace.push(placeOf(keyNN("p", r.caCallee, i)))
@@ -4332,6 +4338,14 @@ export function irFnrepRetype(): i32 {
     while r1 < recN.length {
       const lt = slotTyOf(nodeTyIn(recN[r1], recN[r1 + 1]), recNm[r1 / 2])
       if lt < 0 || !fnLeafTy(lt) { ok = false }
+      // A union the move mints is laid out at a row registered before the decision (its twin).
+      if ok
+        && !unionsHaveRows(
+          containerWithSlot(nodeTyIn(recN[r1], recN[r1 + 1]), recNm[r1 / 2], s),
+          recNm[r1 / 2],
+        ) {
+        ok = false
+      }
       r1 = r1 + 2
     }
     // A record re-typed in an open frame mints an open record, which every reader takes past to
@@ -5453,6 +5467,18 @@ function slotReplaced(t: i32, name: string, v1: i32): i32 {
     const inner = slotReplaced(o.nInner, name, v1)
     return if inner == o.nInner { t } else { mkNullableTy(inner) }
   }
+  // A union moves its one member holding the slot.
+  if o is TyUnion {
+    const m = unionSlotMember(t, name)
+    if m < 0 { return t }
+    const m1 = slotReplaced(m, name, v1)
+    if m1 == m { return t }
+    const ms: i32[] = []
+    for x in o.uMembers { ms.push(if x == m { m1 } else { x }) }
+    const u1 = mkUnionRow(ms, o.uJoin, o.uHole)
+    fnrepOriginNote(u1, fnrepOriginOf(t))
+    return u1
+  }
   if o is TyArray && name == ELEM_SLOT {
     if v1 == tyElemOf(o) { return t }
     const lk = keyNN("L", t, v1)
@@ -5592,11 +5618,46 @@ function slotTyOfOne(t: i32, nm: string): i32 {
   if o0 is TyNullable && o0.nJoin == 0 && !nhInnerOpen(o0.nInner) {
     return slotTyOfOne(o0.nInner, nm)
   }
+  // A union's slot is that of its one member holding it (`unionSlotMember`).
+  if o0 is TyUnion {
+    const m = unionSlotMember(t, nm)
+    return if m < 0 { -1 } else { slotTyOfOne(m, nm) }
+  }
   const o = o0
   if o is TyArray { return if nm == ELEM_SLOT { tyElemOf(o) } else { -1 } }
   if !(o is TyObj) { return -1 }
   const k = strListIndexOf(o.objFieldNames, nm)
   return if k < 0 { -1 } else { o.objFieldTypes[k] }
+}
+
+// Whether each union container type `t` holds along slot path `nm` has a union row.
+function unionsHaveRows(t: i32, nm: string): boolean {
+  let cur = t
+  for step in slotSteps(nm) {
+    const o = if cur >= 0 && cur < T.tys.length { tyAt(cur) } else { null }
+    const u = if o is TyNullable { o.nInner } else { cur }
+    if u >= 0 && u < T.tys.length && tyAt(u) is TyUnion {
+      const ur = unRowOfTyKey(u)
+      if ur < 0 || !fnrepTwinUnionUsable(ur) { return false }
+    }
+    cur = slotTyOfOne(cur, step)
+    if cur < 0 { return true }
+  }
+  return true
+}
+
+// The one member of union type `t` that has slot `nm`, or -1 when none or several do.
+function unionSlotMember(t: i32, nm: string): i32 {
+  const o = tyAt(t)
+  if !(o is TyUnion) { return -1 }
+  let got = -1
+  for m in o.uMembers {
+    if slotTyOfOne(m, nm) >= 0 {
+      if got >= 0 { return -1 }
+      got = m
+    }
+  }
+  return got
 }
 
 // The container nodes the record re-type moved to a minted record: a literal among them is built
