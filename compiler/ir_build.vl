@@ -1073,6 +1073,7 @@ import {
   fnStmts,
   fnStmtsPosOf,
   fnValUsed,
+  fnrepIsMinted,
   fnrepOriginOf,
   gConstExprEmit,
   gInitProgAfter,
@@ -1172,6 +1173,7 @@ import {
   parseI64Pair,
 } from "./emit_bignum"
 import { isVoidTy, nonNullTy, tyMapValOf, tyPeelNul } from "./tyquery"
+import { mapShapeFoldSet } from "./map_shapes"
 import { assignable, subtractTy } from "./check_relate_core"
 import { forInBindTy } from "./check_leaf_steps"
 import {
@@ -4627,6 +4629,17 @@ function globalCellRecordTy(ix: i32): i32 {
   if cr < 0 || !(repNodeAt(cr) is RRecord) { return -1 }
   const ct = repTyOf(cr)
   return if ct >= 0 && !irTyOpen(ct) { ct } else { -1 }
+}
+
+// The map shape of receiver `recv`: a binding FNREP re-typed is at its decided map's shape, else
+// the receiver's own (`mapRecvShapeOf`).
+function irMapRecvShapeOf(recv: i32, fnIx: i32): i32 {
+  const dt = decidedLetReadTy(unwrapParen(recv))
+  if dt >= 0 && fnrepIsMinted(nonNullTy(dt)) {
+    const sh = mapShapeOfTyPeeled(dt)
+    if sh != -3 { return mapShapeFoldSet(sh) }
+  }
+  return mapRecvShapeOf(recv, fnIx)
 }
 
 // The storage FNREP decided for read `ix` in the unit being built: a `let`'s read by its source
@@ -11227,7 +11240,7 @@ function numKindPrim(k: i32): string {
 // `recv.has(key)` at node `ix` (a call, or a map read's null test) on a map read plainly, with a
 // key written as itself (`mapKeyArmOf`), as legacy's `emitMapHas` writes it.
 function mapHasRhs(b: i32[], recvIx: i32, keyIx: i32, ix: i32): Rhs {
-  const sh = mapRecvShapeOf(recvIx, ibFnIx)
+  const sh = irMapRecvShapeOf(recvIx, ibFnIx)
   if sh == -3 { return missRhs("map has value type") }
   const ka = mapKeyArmOf(recvIx, keyIx, ibFnIx, sh)
   if ka != "plain" && ka != "i64" && ka != "f64" && ka != "atom" {
@@ -11248,7 +11261,7 @@ function mapHasRhs(b: i32[], recvIx: i32, keyIx: i32, ix: i32): Rhs {
 
 // `m.delete(k)` on legacy's arm: its receiver and key as `m.has(k)` takes them.
 function mapDeleteRhs(b: i32[], recvIx: i32, keyIx: i32, ix: i32): Rhs {
-  const sh = mapRecvShapeOf(recvIx, ibFnIx)
+  const sh = irMapRecvShapeOf(recvIx, ibFnIx)
   if sh == -3 { return missRhs("map delete value type") }
   const ka = mapKeyArmOf(recvIx, keyIx, ibFnIx, sh)
   if ka != "plain" && ka != "i64" && ka != "f64" && ka != "atom" {
@@ -11577,7 +11590,7 @@ function printMapScalar(b: i32[], argIx: i32, ix: i32) {
   if k < 0 || ai < 0 || ai >= P.nodes.length { return skip("print mapScalar") }
   const rd = nodeAt(ai)
   if !(rd is Index) { return skip("print mapScalar node") }
-  const sh = mapRecvShapeOf(rd.idxArr, ibFnIx)
+  const sh = irMapRecvShapeOf(rd.idxArr, ibFnIx)
   const ka = mapKeyArmOf(rd.idxArr, rd.idxIndex, ibFnIx, sh)
   if ka != "plain" && ka != "i64" && ka != "f64" {
     return skip("print mapScalar key " + ka)
@@ -11918,7 +11931,7 @@ function mapSet(b: i32[], recv: i32, key: i32, val: i32, ix: i32) {
   const recvAt = b.length
   const loc = mapRecvLoc(b, recv, g, "map store receiver")
   if ibMiss != "" { return 0 }
-  const sh = mapRecvShapeOf(recv, ibFnIx)
+  const sh = irMapRecvShapeOf(recv, ibFnIx)
   if sh == -3 { return skip("map store value type") }
   if val >= 0 && heldValuesCopyAt(val, ibFnIx) { return skip(HELD_COPY_WHY) }
   const ka = mapKeyArmOf(recv, key, ibFnIx, sh)
@@ -12360,7 +12373,7 @@ function mapClearStmt(b: i32[], c: Call, ix: i32) {
   }
   const f = nodeAt(c.callFn)
   if !(f is Member) { return skip("map clear callee") }
-  if mapRecvShapeOf(f.memObj, ibFnIx) == -3 {
+  if irMapRecvShapeOf(f.memObj, ibFnIx) == -3 {
     return skip("map clear value type")
   }
   const g = mapGlobalOf(f.memObj)
@@ -13089,7 +13102,7 @@ function scalarMapEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
     rd.idxArr,
     rd.idxIndex,
     ibFnIx,
-    mapRecvShapeOf(rd.idxArr, ibFnIx),
+    irMapRecvShapeOf(rd.idxArr, ibFnIx),
   )
   if ka != "plain" { return irBMiss("map key " + ka) }
   const left = p.smRead == n.binLeft
@@ -17101,7 +17114,7 @@ function coalMapScalarJoin(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
     return irBMiss("coalesce mapScalarJoin row")
   }
   if !heldAsBox(rep) { return irBMiss("coalesce mapScalarJoin rep") }
-  const sh = mapRecvShapeOf(rd.idxArr, ibFnIx)
+  const sh = irMapRecvShapeOf(rd.idxArr, ibFnIx)
   const ka = mapKeyArmOf(rd.idxArr, rd.idxIndex, ibFnIx, sh)
   if ka != "plain" && ka != "i64" && ka != "f64" {
     return irBMiss("map key " + ka)
@@ -17163,7 +17176,7 @@ function mapGetOrScalarBox(
     return irBMiss("map read scalarBox kind")
   }
   if !heldAsBox(rep) { return irBMiss("map read scalarBox rep") }
-  const sh = mapRecvShapeOf(rd.idxArr, ibFnIx)
+  const sh = irMapRecvShapeOf(rd.idxArr, ibFnIx)
   const ka = mapKeyArmOf(rd.idxArr, rd.idxIndex, ibFnIx, sh)
   if ka != "plain" && ka != "i64" && ka != "f64" && ka != "atom" {
     return irBMiss("map key " + ka)
@@ -17594,7 +17607,7 @@ function mapGetOrFused(n: BinExpr, ix: i32): boolean {
   }
   if arm != "mv" { return false }
   if mapGetOrMvPlain(rd.idxArr, n.binRight, ibFnIx) { return true }
-  const sh = mapRecvShapeOf(rd.idxArr, ibFnIx)
+  const sh = irMapRecvShapeOf(rd.idxArr, ibFnIx)
   const uq = mapGetOrUnionScalarPlanOf(sh, n.binRight, rk)
   if uq != null && uq.muKind >= 0 { return true }
   return mapGetOrNicheStash(rd.idxArr, n.binRight, ibFnIx)
@@ -17616,7 +17629,7 @@ function mapGetOr(b: i32[], n: BinExpr, ix: i32, repIn: i32): Opnd {
   if arm == "scalarBox" { return mapGetOrScalarBox(b, n, rd, ix, rep) }
   const mv = arm == "mv" && mapGetOrMvPlain(rd.idxArr, n.binRight, ibFnIx)
   // A `scalar | null` union value peels to its scalar, the default in the result's kind.
-  const uq = if arm == "mv" && !mv { mapGetOrUnionScalarPlanOf(mapRecvShapeOf(rd.idxArr, ibFnIx), n.binRight, rk) } else { null }
+  const uq = if arm == "mv" && !mv { mapGetOrUnionScalarPlanOf(irMapRecvShapeOf(rd.idxArr, ibFnIx), n.binRight, rk) } else { null }
   const mvu = uq != null && uq.muKind >= 0
   const nz = arm == "mv"
     && !mv
@@ -17626,7 +17639,7 @@ function mapGetOr(b: i32[], n: BinExpr, ix: i32, repIn: i32): Opnd {
     && !mv
     && !mvu
     && !nz
-    && mapGetOrUnionBoxOf(mapRecvShapeOf(rd.idxArr, ibFnIx), n.binRight)
+    && mapGetOrUnionBoxOf(irMapRecvShapeOf(rd.idxArr, ibFnIx), n.binRight)
   // An atom-valued map's read is the plain `i32` read; a nullable atom or boolean value's, its
   // sentinel's. Each default is delivered at the read's rep, as `emitMonoMapDefault` writes it.
   const at = arm == "atom"
@@ -17651,7 +17664,7 @@ function mapGetOr(b: i32[], n: BinExpr, ix: i32, repIn: i32): Opnd {
     rd.idxArr,
     rd.idxIndex,
     ibFnIx,
-    mapRecvShapeOf(rd.idxArr, ibFnIx),
+    irMapRecvShapeOf(rd.idxArr, ibFnIx),
   )
   if ka != "plain" && ka != "i64" && ka != "f64" && ka != "atom" {
     return irBMiss("map key " + ka)
@@ -17677,7 +17690,7 @@ function mapGetOr(b: i32[], n: BinExpr, ix: i32, repIn: i32): Opnd {
   rep = mapReadStoredRep(ix, rep, mapValRepOf(rcvMapRep(rcv)))
   // The default is written in the miss arm: in place there, or as the body a fused read's arm holds.
   const db: i32[] = []
-  const sh = mapRecvShapeOf(rd.idxArr, ibFnIx)
+  const sh = irMapRecvShapeOf(rd.idxArr, ibFnIx)
   const ub = mv && mvValKindAt(sh) == "union"
   const um = if ub { mapGetOrUnionMiss(rcv, n.binRight, rep, sh) } else { "" }
   if um != "" { return irBMiss(um) }
@@ -17768,7 +17781,7 @@ function mapGetAt(
   const rd = nodeAt(ix)
   if !(rd is Index) { return irBMiss("map get") }
   const arm = mapGetArmOf(ix, ibFnIx)
-  const sh = mapRecvShapeOf(rd.idxArr, ibFnIx)
+  const sh = irMapRecvShapeOf(rd.idxArr, ibFnIx)
   const ka = mapKeyArmOf(rd.idxArr, rd.idxIndex, ibFnIx, sh)
   if ka != "plain" && ka != "i64" && ka != "f64" && ka != "atom" {
     return irBMiss("map key " + ka)
@@ -18104,7 +18117,7 @@ function mapKeyAt(b: i32[], recvIx: i32, keyIx: i32, wide: i32): Opnd {
   }
   // An atom key of a string-keyed map is decoded to its member text (`mapKeyArmOf`'s `atom`).
   if (
-    mapKeyArmOf(recvIx, keyIx, ibFnIx, mapRecvShapeOf(recvIx, ibFnIx))
+    mapKeyArmOf(recvIx, keyIx, ibFnIx, irMapRecvShapeOf(recvIx, ibFnIx))
     == "atom"
   ) {
     return deliver(b, keyIx, repNodeOfTy(TY_STR), TY_STR)
@@ -18214,7 +18227,7 @@ function bodyAssigns(body: i32[], v: i32): boolean {
 function mapSlotHeldTy(ty: i32, recvIx: i32): i32 {
   const m = repNodeAt(repNodeOfTy(ty))
   if !(m is RMap) || recvIx < 0 { return ty }
-  const sh = mapRecvShapeOf(recvIx, ibFnIx)
+  const sh = irMapRecvShapeOf(recvIx, ibFnIx)
   if sh < 0 { return ty }
   const st = mvValTyIxAt(sh)
   if st < 0 || irTyOpen(st) || repNodeOfTy(st) == m.rmVal { return ty }
