@@ -1248,43 +1248,29 @@ export function elabNestedDecls(): i32[] {
   return out
 }
 
-// The nested declarations whose template check found them open: a signature or type parameter, or
-// an encloser's open signature, that its instances bind.
-export let elabNestOpen: {[i32]: boolean} = Map()
-
-// Notes nested declaration `decl` (checked under `enclDecl`), and whether its signature `paramTys`
-// or its type parameters are open (`elabNestOpen`).
-export function elabNestNote(
-  decl: i32,
-  enclDecl: i32,
-  nTyParams: i32,
-  paramTys: i32[],
-) {
-  if elabCapLive() || inferQuiet { return 0 }
-  let open = nTyParams > 0
-  for p in paramTys {
-    if p >= 0 && p < T.tys.length && tyHasTyVar(p) { open = true }
-    // A parameter union-member instancing may copy at a member is re-checked at that member.
-    if tyIsPrimUnion(p) { open = true }
+// Whether nested declaration `decl` is open: it has type parameters, a parameter typed open or at a
+// primitive union (which union-member instancing copies at a member), or an encloser on its chain
+// is open or is a one-parameter lambda an elaboration may key at a list's build (D4046, D16789).
+export function elabNestIsOpen(decl: i32): boolean {
+  if decl < 0 || decl >= P.nodes.length { return false }
+  const n = nodeAt(decl)
+  if !(n is FuncDecl) { return false }
+  if n.fnTyParams.length > 0 { return true }
+  for p in n.fnParams {
+    const t = nodeTyIxOf(p)
+    if t >= 0 && t < T.tys.length && (tyHasTyVar(t) || tyIsPrimUnion(t)) { return true }
   }
-  // A closed declaration in an open encloser reads the encloser's open captures (D4046), and so
-  // does one whose encloser is closed but nested in an open one.
-  let enc = enclDecl
+  let enc = elabEnclOf(decl)
   let up = 0
-  while !open && enc >= 0 && enc < P.nodes.length && up < P.nodes.length {
+  while enc >= 0 && enc < P.nodes.length && up < P.nodes.length {
     const es = nodeTyIxOf(enc)
-    if es >= 0 && es < T.tys.length && tyHasTyVar(es) { open = true }
-    // A lambda an elaboration may key at a list's build (`elabCbAtBuild`) is re-checked there
-    // (D16789).
+    if es >= 0 && es < T.tys.length && tyHasTyVar(es) { return true }
     const en = nodeAt(enc)
-    if en is FuncDecl && en.fnName == "" && en.fnParams.length == 1 {
-      open = true
-    }
+    if en is FuncDecl && en.fnName == "" && en.fnParams.length == 1 { return true }
     enc = elabEnclOf(enc)
     up = up + 1
   }
-  if open { elabNestOpen[decl] = true }
-  return 0
+  return false
 }
 
 // Whether `name` is a binding declaration `decl` makes itself: a type parameter, a hole, or an
@@ -4771,7 +4757,6 @@ export function fnTyFactsReset() {
   fnTagEscapes = []
   fnTagEscapeTys = []
   fnTagEscapeDsts = []
-  elabNestOpen = Map()
   return 0
 }
 
@@ -5873,7 +5858,6 @@ export function elabCapReset() {
   elabCapKeyStack = []
   elabNestedMemoLen = -1
   elabLayoutOpenDecls = Map()
-  elabNestOpen = Map()
   elabHoleRowDecl = []
   elabHoleRowFrom = []
   elabHoleRowCall = []
