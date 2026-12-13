@@ -12002,6 +12002,10 @@ function mapSetValue(
   if mr is RMap && repPrim(mr.rmVal) == "null" {
     return nulSentinelStore(b, val, repNodeOfTy(TY_I32))
   }
+  // A function value is delivered at the map's value rep, crossing into its closure there.
+  if mr is RMap && fnValueAt(val) && arm == "plain" {
+    return deliver(b, val, mr.rmVal, -1)
+  }
   // A hole lambda the map's record slot is written with is built as that record (D17572).
   if (
     mr is RMap
@@ -13377,12 +13381,19 @@ function coalDefaultHoldsAt(n: BinExpr, dst: i32): boolean {
 function deliver(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   const o = deliverAt(b, ix, dst, dstTy)
   if dst < 0 { return o }
-  // A function value held at another rep than the closure it is delivered at crosses there.
+  // A function value held at another rep than the closure it is delivered at crosses there; into
+  // a nullable closure, at its closure and then into its niche.
+  const dn = repNodeAt(dst)
+  const cd = if dn is RClosure { dst } else if dn is RNullable && repNodeAt(dn.rnInner) is RClosure { dn.rnInner } else { -1 }
+  const or = irBOpRep(o)
   if ibMiss == ""
-    && irBOpRep(o) != dst
-    && repNodeAt(dst) is RClosure
+    && cd >= 0
+    && or != dst
+    && or != cd
+    && !(repNodeAt(or) is RNullable)
     && fnValueAt(ix) {
-    return irConvert(b, o, dst, dstTy, ix)
+    const c = irConvert(b, o, cd, if cd == dst { dstTy } else { -1 }, ix)
+    return if cd == dst || ibMiss != "" { c } else { irConvert(b, c, dst, dstTy, ix) }
   }
   return unionRetagged(b, o, dstTy, ix)
 }
