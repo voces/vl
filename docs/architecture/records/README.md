@@ -56,7 +56,8 @@ asks for a copy of a record another name can reach.
 6. **No copy on delivery.** The checker queues every delivery and join that could widen an
    existing record and judges them once per pass (`recRunPending`). An existing record delivered
    where the destination stores a field differently (`fieldStorageEq`) is refused, with the
-   copy-it-yourself fix named; a fresh literal is built at its destination's row, and a fresh call
+   copy-it-yourself fix named; a fresh literal, a list literal and its elements at any depth included,
+   is built at its destination's row (`compiler/ir_build.vl:freshRouteOf`), and a fresh call
    result is copied field by field into the destination's row: at the same field set with
    different storage by `compiler/check_fit_rules.vl:recSitesLandAt` (its storage test is
    `compiler/check_fit_rules.vl:recCopyNarrows`), and at another row, width included, by
