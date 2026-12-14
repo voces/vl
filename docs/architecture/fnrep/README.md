@@ -722,8 +722,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/ir_build.vl:freshRouteOf`), at any depth; a bound container or a call's result the
   decision tables is not, and is refused, until the decision stores such a container at its join's
   row. A class with a
-  slot in a container a call returns, where the decision does not table that result, is held
-  (`held-call-result`): the container is built at the type the call's instance recorded before the
+  slot in a container a declared function's call returns (not a builtin list or map method's, whose
+  result shares its source's class, nor a value call's, which `held-result` decides), where the
+  decision does not table that result, is held (`held-call-result`): the container is built at the type the call's instance recorded before the
   decision. Removed when the decision stores such a container at its join's row. The re-type moves a list's function leaves only, so a class whose
   lists' elements differ elsewhere (a `| null`, a record's shape, a leaf of another class's set) is
   held (`held-list-convert`); a nullable function slot is held (`held-shape`). Containers along a slot path are
