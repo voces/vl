@@ -1903,6 +1903,25 @@ function tempAsLocal(v: i32): boolean {
 // else -1.
 let lwTempGlobalNn: i32[] = []
 
+// Whether plain global `g`'s declared cell heap takes closure value `src` (`heapFits`): a closure
+// stored into a cell declared at another heap (a set's id box) is refused, never written past it.
+function cellTakesHeap(g: i32, src: Opnd): boolean {
+  const r = opRepOf(src)
+  const rn = if r >= 0 { repNodeAt(r) } else { null }
+  const inner = if rn is RNullable { repNodeAt(rn.rnInner) } else { rn }
+  if g < 0 || g >= globalStmts.length || !(inner is RClosure) { return true }
+  const sub = valtypeHeapIdx(refRepValtype(r))
+  if sub < 0 { return true }
+  const st = globalStmts[g]
+  const ck = globalCellKind(st)
+  const vt: u8[] = []
+  const p = wTarget(vt)
+  fbValtypeNullable(ck, letCellSlot(st, -1, ck))
+  wTarget(p)
+  const heap = valtypeHeapIdx(vt)
+  return heap < 0 || heapFits(sub, heap)
+}
+
 // A plain global's read is at its cell's valtype, nullable, which its temp's rep need not name;
 // empty for any other temp.
 function tempGlobalValtype(v: i32, r: Rhs): u8[] {
@@ -7350,6 +7369,9 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       match userGlobalWriteClass(n.gsSym, lwGlobalCtx) {
         "plain" => {
           if !globalMinted(n.gsSym) { return irLMiss("global index") }
+          if !cellTakesHeap(n.gsSym, n.gsSrc) {
+            return irLMiss("global store at another rep")
+          }
           cond(n.gsSrc, pending)
           fbGlobalSet(userGlobalIdx(n.gsSym))
           const bit = initBitOf(n.gsSym)
