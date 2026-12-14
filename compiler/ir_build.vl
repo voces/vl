@@ -16401,14 +16401,22 @@ function ifArmLeaves(n: IfStmt, out: i32[]): boolean {
 function recIfAtDst(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd | null {
   const u = unwrapParen(ix)
   const n = if u >= 0 && u < P.nodes.length { nodeAt(u) } else { null }
+  const ty = recIfJoinTy(ix, dst, dstTy)
+  return if n is IfStmt && ty >= 0 { ifExprAt(b, n, u, dst, ty) } else { null }
+}
+
+// The type `recIfAtDst` builds `if` `ix` at for `R | null` rep `dst`, or -1 where it builds none.
+function recIfJoinTy(ix: i32, dst: i32, dstTy: i32): i32 {
+  const u = unwrapParen(ix)
+  const n = if u >= 0 && u < P.nodes.length { nodeAt(u) } else { null }
   if !(n is IfStmt) || exprRepOf(u) == dst || exprPrePathWhy(u, ibFnIx) != "" {
-    return null
+    return -1
   }
   const dn = repNodeAt(dst)
-  if !(dn is RNullable) || !(repNodeAt(dn.rnInner) is RRecord) { return null }
+  if !(dn is RNullable) || !(repNodeAt(dn.rnInner) is RRecord) { return -1 }
   const rec = dn.rnInner
   const leaves: i32[] = []
-  if !ifArmLeaves(n, leaves) { return null }
+  if !ifArmLeaves(n, leaves) { return -1 }
   let any = false
   let nul = false
   for l in leaves {
@@ -16423,16 +16431,16 @@ function recIfAtDst(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd | null {
     ) {
       any = true
     } else {
-      return null
+      return -1
     }
   }
-  if !any || !nul { return null }
+  if !any || !nul { return -1 }
   // The join's type is one whose rep is `dst`: a nullable rep's own type can be its inner record's.
   const t0 = if dstTy >= 0 { dstTy } else { repTyOf(dst) }
   const rt = repTyOf(rec)
   const ty = if t0 >= 0 && repNodeOfTy(t0) == dst { t0 } else if rt >= 0 { mkNullableTy(rt) } else { -1 }
-  if ty < 0 || irTyOpen(ty) || repNodeOfTy(ty) != dst { return null }
-  return ifExprAt(b, n, u, dst, ty)
+  if ty < 0 || irTyOpen(ty) || repNodeOfTy(ty) != dst { return -1 }
+  return ty
 }
 
 // Assignment `ix` to a `K | null` local, used as a value delivered at that local's own rep `dst`:
@@ -16456,73 +16464,112 @@ function asgAtCellRep(b: i32[], ix: i32, dst: i32): Opnd | null {
   return assignValueGo(b, n, u, dst)
 }
 
-// List literal `ix` built at the list `dst` (type `dstTy`) it is delivered into, where that list's
-// element is the nullable of the literal's own: each element goes in as a nullable does. Null where
-// it is not such a literal.
+// List literal `ix` built at the list `dst` (type `dstTy`) it is delivered into: at the
+// destination's list build, each element going in by its own route (`freshRouteOf`); a nullable
+// element by the literal's own build. Null where it is not such a literal.
 function freshListAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd | null {
   const u = unwrapParen(ix)
   const n = if u >= 0 && u < P.nodes.length { nodeAt(u) } else { null }
-  if (
-    !(n is ArrayLit)
-    || n.arrElems.length == 0
-    || exprPrePathWhy(u, ibFnIx) != ""
-  ) {
-    return null
-  }
-  const own = arrLitListBuild(u, ibFnIx)
-  if arrLitArmOf(u, ibFnIx, own) == "spread" { return null }
-  if fnrepDecidedTyAt(u, ibFnIx) >= 0 { return null }
-  const abt = arrLitBuiltTyOf(u, ibFnIx)
-  if (
-    abt < 0
-    || irTyOpen(abt)
-    || !elemsGoInto(n.arrElems, dst, repNodeOfTy(abt))
-  ) {
-    return null
-  }
-  const ty = if dstTy >= 0 { dstTy } else { repTyOf(dst) }
-  // A list of function values is built by the destination's list build, at its function storage (a
-  // member's id or a closure); a nullable element by the literal's own.
+  if !(n is ArrayLit) { return null }
   const dn = repNodeAt(dst)
-  const sn = repNodeAt(repNodeOfTy(abt))
-  const nul = dn is RList && repNodeAt(dn.rlsElem) is RNullable
-  const plain = dn is RList
-    && sn is RList
-    && fnElemRep(dn.rlsElem)
-    && fnElemRep(sn.rlsElem)
-    && listOfFn(heldTy(nodeTyAt(u, ibFnIx)))
-  if !nul && !plain { return null }
-  const dlb = if nul || ty < 0 || irTyOpen(ty) { null } else { listBuildOfTy(ty) }
-  if !nul && dlb == null { return null }
-  return arrayLit(b, n, u, dst, dlb ?? own, ty)
+  if dn is RList && repNodeAt(dn.rlsElem) is RNullable {
+    return if freshListOwn(u, dst) { arrayLit(
+      b,
+      n,
+      u,
+      dst,
+      arrLitListBuild(u, ibFnIx),
+      if dstTy >= 0 { dstTy } else { repTyOf(dst) },
+    ) } else { null }
+  }
+  const ty = freshListTy(u, dst, dstTy)
+  if ty < 0 { return null }
+  return arrayLit(
+    b,
+    n,
+    u,
+    dst,
+    listBuildOfTy(ty) ?? arrLitListBuild(u, ibFnIx),
+    ty,
+  )
 }
 
-// Whether `t` is a list of a function type.
-function listOfFn(t: i32): boolean {
-  const a = tyAt(t)
-  return a is TyArray && tyAt(tyElemOf(a)) is TyFunc
+// Whether list literal `u` is one `freshListAt` may build away from its own rep: non-empty, its
+// pre-path clear, no spread, and no storage FNREP decided for it.
+function freshListLit(u: i32): boolean {
+  const n = nodeAt(u)
+  if !(n is ArrayLit)
+    || n.arrElems.length == 0
+    || exprPrePathWhy(u, ibFnIx) != "" {
+    return false
+  }
+  if arrLitArmOf(u, ibFnIx, arrLitListBuild(u, ibFnIx)) == "spread" {
+    return false
+  }
+  return fnrepDecidedTyAt(u, ibFnIx) < 0
 }
 
-// Whether element rep `r` stores a function: a closure or a member's `i32` id.
-function fnElemRep(r: i32): boolean {
-  return repNodeAt(r) is RClosure || repPrim(r) == "i32"
-}
-
-// Whether list rep `dst`, apart from the built list `src`, holds an element each of `elems` goes
-// into by an `irConvert` case from its own rep.
-function elemsGoInto(elems: i32[], dst: i32, src: i32): boolean {
+// Whether list literal `u` goes into list rep `dst` of nullable elements by its own build: each
+// element converts into the nullable from its own rep.
+function freshListOwn(u: i32, dst: i32): boolean {
+  const n = nodeAt(u)
   const d = repNodeAt(dst)
-  if dst == src || !(d is RList) { return false }
-  for e in elems {
+  if !(n is ArrayLit) || !(d is RList) || !freshListLit(u) { return false }
+  if exprRepOf(u) == dst { return false }
+  for e in n.arrElems {
     const v: Opnd = { oiRep: exprRepOf(e), oiBits: 0 }
-    if (
-      irBOpRep(v) < 0
-      || irBOpRep(v) != d.rlsElem && convertKindOf(v, d.rlsElem, -1, e) < 0
-    ) {
+    if irBOpRep(v) < 0
+      || irBOpRep(v) != d.rlsElem && convertKindOf(v, d.rlsElem, -1, e) < 0 {
       return false
     }
   }
   return true
+}
+
+// The type list literal `u` is built at for list rep `dst` (type `dstTy`, else `dst`'s own) where
+// every element goes in by its route (`freshRouteOf`): a closed type whose rep is `dst`; -1 for none.
+function freshListTy(u: i32, dst: i32, dstTy: i32): i32 {
+  const n = nodeAt(u)
+  const d = repNodeAt(dst)
+  if !(n is ArrayLit) || !(d is RList) || !freshListLit(u) { return -1 }
+  if exprRepOf(u) == dst { return -1 }
+  const ty = if dstTy >= 0 { dstTy } else { repTyOf(dst) }
+  if ty < 0
+    || irTyOpen(ty)
+    || repNodeOfTy(ty) != dst
+    || listBuildOfTy(ty) == null {
+    return -1
+  }
+  for e in n.arrElems {
+    if freshRouteOf(e, d.rlsElem) == ROUTE_NONE { return -1 }
+  }
+  return ty
+}
+
+// How value `e` goes into rep `rep` at a join: as it stands, a record literal built at that row
+// (`freshRowOf`), a list literal built there (`freshListTy`), an `if` built there (`recIfJoinTy`), a
+// fresh call's record copied field by field (`recFreshConvert`), or a conversion from its own rep.
+// The builder each route names asks the same predicate, so going in and being built agree.
+const ROUTE_NONE = 0
+const ROUTE_AS_IS = 1
+const ROUTE_RECORD = 2
+const ROUTE_LIST = 3
+const ROUTE_IF = 4
+const ROUTE_CALL = 5
+const ROUTE_CONVERT = 6
+function freshRouteOf(e: i32, rep: i32): i32 {
+  const u = unwrapParen(e)
+  if u < 0 || u >= P.nodes.length || rep < 0 { return ROUTE_NONE }
+  const own = exprRepOf(u)
+  if own == rep { return ROUTE_AS_IS }
+  if freshRowOf(u, rep, -1) >= 0 { return ROUTE_RECORD }
+  if freshListTy(u, rep, -1) >= 0 { return ROUTE_LIST }
+  if recIfJoinTy(u, rep, -1) >= 0 { return ROUTE_IF }
+  if nodeAt(u) is Call && ftValueConvertKind(u) >= 1 && recordRepOrNull(rep) {
+    return ROUTE_CALL
+  }
+  const v: Opnd = { oiRep: own, oiBits: 0 }
+  return if own >= 0 && convertKindOf(v, rep, -1, u) >= 0 { ROUTE_CONVERT } else { ROUTE_NONE }
 }
 
 // A list literal along legacy's short build (`arrLitArmOf`, `arrLitShortWhy`): an i32, f64, i64, f32,
