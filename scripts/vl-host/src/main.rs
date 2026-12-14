@@ -742,6 +742,10 @@ static GC_COLLECTIONS: AtomicU64 = AtomicU64::new(0);
 /// allocated bytes = 0x…"): the peak live set as seen at a collection.
 static GC_MAX_LIVE: AtomicU64 = AtomicU64::new(0);
 
+/// The collections `$VL_GC_PEAK_FUEL` forced, counted in `GC_COLLECTIONS` too and reported apart
+/// from it, so the collection count stays the heap's own.
+static GC_FORCED: AtomicU64 = AtomicU64::new(0);
+
 /// What this thread's collections last reported, for `SeedGcHeadroom`: how many there
 /// were, the live bytes the latest left, and the heap's size before and after its latest
 /// growth. Per thread because a store collects on the thread that runs it.
@@ -882,9 +886,15 @@ fn print_compile_gc_stats() {
     } else {
         format!(", live at compile end: {} KiB", end >> 10)
     };
+    let forced = GC_FORCED.load(Ordering::Relaxed);
+    let forced_tail = if forced == 0 {
+        String::new()
+    } else {
+        format!(", forced collections: {forced}")
+    };
     eprintln!(
-        "vl: compile gc collections: {}, peak live after a collection: {} KiB{tail}",
-        GC_COLLECTIONS.load(Ordering::Relaxed),
+        "vl: compile gc collections: {}, peak live after a collection: {} KiB{tail}{forced_tail}",
+        GC_COLLECTIONS.load(Ordering::Relaxed).saturating_sub(forced),
         GC_MAX_LIVE.load(Ordering::Relaxed) >> 10
     );
 }
@@ -3925,7 +3935,8 @@ fn arm_seed_store(store: &mut Store<()>) {
 
 /// `$VL_GC_PEAK_FUEL=<n>` under `$VL_GC_STATS=1` and `$VL_FUEL=1`: force a collection each `n` units of
 /// guest fuel, so the peak live set is sampled at points fixed by the work done rather than by when
-/// the heap filled (`scripts/heap-headroom.vl`). Fuel stands in for allocation, which the host cannot count.
+/// the heap filled (`scripts/heap-headroom.vl`). Fuel stands in for allocation, which the host cannot
+/// count, and a collection burns none, so the fuel reading is unchanged.
 fn gc_peak_quantum() -> Option<u64> {
     if std::env::var("VL_GC_STATS").ok().as_deref() != Some("1") || !guest_fuel_on() {
         return None;
@@ -3954,7 +3965,9 @@ impl GcPeakQuantum {
         while self.next <= burned {
             self.next += self.quantum;
         }
-        let _ = cx.gc(None);
+        if cx.gc(None).is_ok() {
+            GC_FORCED.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 

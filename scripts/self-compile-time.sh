@@ -107,10 +107,6 @@ alloc_of() {
 }
 ( alloc_of "$(realpath "$SEED")" "$ROOT" "$WORK/ac.cand.err" > "$WORK/ac.cand" ) &
 CAND_ALLOC_PID=$!
-# The heap headroom, the candidate compiling the compiler under a forced collection quantum
-# (scripts/heap-headroom.vl), also runs beside it.
-"$VL" run scripts/heap-headroom.vl -- measure "$VL" "$SEED" "$SRC" > "$WORK/hh" 2>&1 &
-HEADROOM_PID=$!
 
 if [ -n "$PAIR" ]; then
   # The pair's stage 4 is this row's L2 build: the candidate compiling the compiler under
@@ -140,17 +136,17 @@ if [ "$PHASES" = 1 ]; then
   VL_FUEL=1 timeout 600 "$VL" build "$WORK/warm.vl" -o "$WORK/warm.wasm" --compiler "$WORK/names.wasm" > /dev/null 2>&1
   L2SEED="$WORK/names.wasm"; PROFENV="VL_PROFILE_GUEST=$WORK/profile.json VL_PROFILE_GUEST_FUEL=1"
 fi
-{ time -p env VL_FUEL=1 VL_GC_STATS=1 $PROFENV \
-    timeout 600 "$VL" build "$SRC" -o "$WORK/l2.wasm" --compiler "$L2SEED"; } \
+{ time -p env VL_FUEL=1 VL_GC_STATS=1 VL_GC_PEAK_FUEL="$SELF_COMPILE_PEAK_FUEL" $PROFENV \
+    timeout 900 "$VL" build "$SRC" -o "$WORK/l2.wasm" --compiler "$L2SEED"; } \
   2> "$WORK/t" || { echo "L2 self-compile FAILED (rc above; 124 is a real hang)"; cat "$WORK/t"; exit 1; }
 fi
 CPU=$(awk '/^user/{u=$2} /^sys/{s=$2} END{printf "%.1f", u + s}' "$WORK/t")
 FUEL=$(awk '/^\[fuel\] guest: [0-9]+$/{print $3}' "$WORK/t")
 [ -n "$FUEL" ] || { echo "this host prints no \`[fuel]\` line (it predates \$VL_FUEL); rebuild scripts/vl-host"; exit 1; }
 
-# HEAP HEADROOM: the peak live set under a forced collection quantum, against what a copying heap
-# can hold (scripts/heap-headroom.vl). Not a ratchet: the live set may grow, it may not approach
-# the cap unnoticed. This run's own reading below feeds the per-PR memory tier.
+# HEAP HEADROOM: this run's peak live set, sampled by a collection every $SELF_COMPILE_PEAK_FUEL
+# fuel, against what a copying heap can hold (scripts/heap-headroom.vl). Not a ratchet: the live
+# set may grow, it may not approach the cap unnoticed.
 LIVE_KIB=$(sed -n 's/.*peak live after a collection: \([0-9][0-9]*\) KiB.*/\1/p' "$WORK/t")
 [ -n "$LIVE_KIB" ] || { echo "this host prints no peak live set under \$VL_GC_STATS=1; rebuild scripts/vl-host"; exit 1; }
 COLL=$(sed -n 's/.*compile gc collections: \([0-9][0-9]*\),.*/\1/p' "$WORK/t")
@@ -158,8 +154,7 @@ COLL=$(sed -n 's/.*compile gc collections: \([0-9][0-9]*\),.*/\1/p' "$WORK/t")
 wait "$CAND_ALLOC_PID" || { echo "the allocation census of the candidate failed:"; cat "$WORK/ac.cand.err"; exit 1; }
 read -r ALLOCS ALLOC_BYTES < "$WORK/ac.cand"
 [ -n "$ALLOC_BYTES" ] || { echo "the allocation census of the candidate failed:"; cat "$WORK/ac.cand.err"; exit 1; }
-wait "$HEADROOM_PID" || { echo "the heap headroom's self-compile failed:"; cat "$WORK/hh"; exit 1; }
-"$VL" run scripts/heap-headroom.vl -- grade "$WORK/hh"
+"$VL" run scripts/heap-headroom.vl -- grade "$WORK/t"
 
 if [ "$WRITE" = 1 ]; then
   COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
@@ -215,7 +210,7 @@ awk -v c="$FUEL" -v b="$BASE" -v d="$DRIFT" 'BEGIN{exit !(c > b * (1 + d))}' && 
 # A base entry's key: the base's compiler/ tree, its fixpoint seed, this host and the build env.
 BF_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/vl/base-fuel-seed"
 bf_key() { # <tree> <seed>
-  { echo "$1"; sha256sum < "$2"; sha256sum < "$VL"; echo "$SRC $VL_COMPILE_GC $VL_COMPILE_GC_HEAP"; } \
+  { echo "$1"; sha256sum < "$2"; sha256sum < "$VL"; echo "$SRC $VL_COMPILE_GC $VL_COMPILE_GC_HEAP $SELF_COMPILE_PEAK_FUEL"; } \
     | sha256sum | cut -c1-24
 }
 # A cached fixpoint of <tree>: an entry whose key recomputes from its own seed, so the tree, the
@@ -272,7 +267,8 @@ base_fuel() {
   # Rung 3, fueled: the fixpoint builds the base compiler again, which is the base's L2.
   ( cd "$dir" || exit 1
     VL_FUEL=1 timeout 600 "$vl" build "$WORK/warm.vl" -o "$WORK/warm.wasm" --compiler "$fix" > /dev/null 2>&1
-    VL_FUEL=1 VL_GC_STATS=1 timeout 600 "$vl" build "$SRC" -o "$WORK/b3.wasm" --compiler "$fix" \
+    VL_FUEL=1 VL_GC_STATS=1 VL_GC_PEAK_FUEL="$SELF_COMPILE_PEAK_FUEL" \
+      timeout 900 "$vl" build "$SRC" -o "$WORK/b3.wasm" --compiler "$fix" \
       > /dev/null 2> "$WORK/bt" ) \
     || { echo "base $ref: rung 3 (the fueled rebuild) failed, rc $?:" >&2; tail -n 20 "$WORK/bt" >&2; return 1; }
   cmp -s "$fix" "$WORK/b3.wasm" || { echo "base $ref: its seed does not rebuild itself, not a fixpoint" >&2; return 1; }
