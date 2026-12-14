@@ -4,9 +4,10 @@ import {
   ftCalledParamSigs,
   ftExtOk,
   ftFnUnion,
-  ftMemberCalledApart,
+  ftLitParamReads,
   ftNoOneSig,
   ftParamOnlyCalled,
+  ftPathRootDecl,
   ftSigsDiffer,
   ftUnionSiteTakes,
   ftValueCalls,
@@ -579,6 +580,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   // The sets each container binding is stored with (`.set`, `.push`, `.unshift`, `b[k] = v`), and
   // each direct call's callee.
   const storedIn: {[i32]: i32[]} = Map()
+  const storedRoot: {[i32]: i32[]} = Map()
   const callee: {[i32]: boolean} = Map()
   const wk = ftWalksNew()
   let qi = 0
@@ -591,6 +593,11 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     const rd = if r >= 0 && nodeAt(r) is Ident { identDeclOf(r) } else { -1 }
     for v in if rd >= 0 { w.slice(0, w.length - 1) } else { [] } {
       ftHeldSets(nodeTyIxOf(parenPeelIx(v)), ftPushTo(storedIn, rd), [])
+    }
+    // A write through a slot path (`r.a.push(v)`) is stored with the binding at its root.
+    const rr = if rd < 0 && r >= 0 { ftPathRootDecl(r) } else { -1 }
+    for v in if rr >= 0 { w.slice(0, w.length - 1) } else { [] } {
+      ftHeldSets(nodeTyIxOf(parenPeelIx(v)), ftPushTo(storedRoot, rr), [])
     }
     qi = qi + 1
     qx = ftWalkAt(wk, wk.wsQs, qi)
@@ -909,6 +916,26 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       work.push(s)
     }
   }
+  // A set reaching a parameter a binding's literal holds is stored with whatever is written into
+  // a slot of that binding: one missing a written member is no id space for it, so it is held as closures.
+  for rd, ts0 in storedRoot {
+    const ts = ts0.slice(0, ts0.length)
+    for t0 in storedIn[rd] ?? [] { ts.push(t0) }
+    const bn = nodeAt(rd)
+    const init = if bn is LetDecl && bn.letInit >= 0 { parenPeelIx(bn.letInit) } else { -1 }
+    for pk in if init >= 0 { ftLitParamReads(init) } else { [] } {
+      for e in meetAt[pk] ?? [] {
+        for t in ts {
+          for m in fnTagMembers(t) {
+            if !i32ListHas(fnTagMembers(e), m) && !(ext[e] ?? false) {
+              ext[e] = true
+              work.push(e)
+            }
+          }
+        }
+      }
+    }
+  }
   // A set nested with an extern is one: a closure converts to no id. So is a set read through one
   // slot with a held one (`fnTagSlotJoins`): one slot reads one storage.
   const joins = fnTagSlotJoins()
@@ -1051,29 +1078,28 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       if en is FuncDecl && en.fnTyParams.length > 0 { keyHeld[e] = true }
     }
   }
-  // So is one a closure body's parameter takes (`oneBody`) that its body calls at two signatures.
+  // A one-member set a closure body's parameter takes (`oneBody`), whose member has no one
+  // signature and whose calls pass two, is no one closure and no id: a closure at several keys.
+  const apart: {[i32]: boolean} = Map()
   for pk, hs in oneBody {
     for e in hs {
       const em = fnTagMembers(e)
-      if em.length == 1 && ftMemberCalledApart(em[0], pk) {
-        keyHeld[e] = true
+      if em.length == 1
+        && ftNoOneSig(em[0])
+        && ftCalledAtTwoSigs(uses[e] ?? []) {
+        apart[e] = true
         ftApartNote(cwEnclosingFnOf(pk))
       }
     }
   }
-  // Any other one-member set handed to a parameter its body calls at two signatures has no one
-  // closure either: it is an id, each call dispatching to the member's instance at its signature.
-  const twoTag: {[i32]: boolean} = Map()
+  // Any other one-member set whose calls pass two signatures, at parameters that only call it, is
+  // an id: each call dispatches to the member's instance at its signature.
+  const escapes: {[i32]: boolean} = Map()
   for pk, hs in meetAt {
     const pf = cwEnclosingFnOf(pk)
     const pn = if pf >= 0 { nodeAt(pf) } else { null }
-    const two = pn is FuncDecl
-      && ftSigsDiffer(ftCalledParamSigs(pn, pk))
-      && ftParamOnlyCalled(pn, pk)
-    for e in if two { hs } else { [] } {
-      if fnTagMembers(e).length == 1 && !(keyHeld[e] ?? false) {
-        twoTag[e] = true
-      }
+    if !(pn is FuncDecl) || !ftParamOnlyCalled(pn, pk) {
+      for e in hs { escapes[e] = true }
     }
   }
   // A set a capture cell of an un-annotated parameter holds (`ftCopyHeldSets`) is a closure, as the
@@ -1093,8 +1119,10 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       && !inClosure
       && ms.length == 1
       && ftIdOk(ms[0])
+      && !(apart[s] ?? false)
       && ((best[ms[0]] ?? -1) >= 0
-        || (twoTag[s] ?? false)
+        || ftCalledAtTwoSigs(uses[s] ?? [])
+        && !(escapes[s] ?? false)
         && !(cloHanded[s] ?? false)
         && !(stored[s] ?? false)
         && !(copyHeld[s] ?? false)

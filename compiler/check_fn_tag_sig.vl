@@ -2,9 +2,12 @@
 // of a member's own type (`check_fn_tag`'s rep rule asks them).
 
 import {
+  ArrayLit,
   Call,
+  FieldInit,
   FuncDecl,
   Ident,
+  Index,
   LetDecl,
   Member,
   ObjLit,
@@ -24,11 +27,12 @@ import { nodeTyIxOf, nodeTyOf } from "./check_node_tys"
 import { fnMemberArmOf } from "./check_fit_rules"
 import { widenLitTy } from "./check_relate_core"
 import { parenPeelIx } from "./check_places"
-import { identFnDeclOf } from "./check_scopes"
+import { calleeFnDeclOf, identFnDeclOf } from "./check_scopes"
 import { i32ListHas } from "./listutil"
 import { ftApartHas } from "./check_core_state"
 import {
   T,
+  TY_NEVER,
   TyArray,
   TyErr,
   TyFunc,
@@ -52,7 +56,6 @@ import {
   CW_UP_ARG,
   CW_UP_ELEM,
   CW_UP_FIELD,
-  cwEnclosingFnOf,
   cwIxBuild,
   cwIxCovers,
   cwIxKind,
@@ -233,6 +236,8 @@ export function ftValueCalls(): {[i32]: i32[]} {
   const fieldCalls: {[i32]: string[]} = Map()
   const fieldCallAt: {[i32]: i32[]} = Map()
   const handed: {[i32]: i32[]} = Map()
+  // The parameters each hole parameter is handed on to.
+  const passOn: {[i32]: i32[]} = Map()
   let x = 0
   while x < P.nodes.length {
     const n = nodeAt(x)
@@ -244,7 +249,7 @@ export function ftValueCalls(): {[i32]: i32[]} {
     const m = if cf >= 0 { nodeAt(cf) } else { null }
     // The hole parameter called, directly (`g(x)`, field "") or through a field (`r.f(x)`).
     const mo = if m is Member { parenPeelIx(m.memObj) } else if direct { -1 } else { cf }
-    const pd = if mo >= 0 && nodeAt(mo) is Ident { identDeclOf(mo) } else { -1 }
+    const pd = if mo >= 0 && nodeAt(mo) is Ident { ftAliasParam(identDeclOf(mo)) } else { -1 }
     const pn = if pd >= 0 { nodeAt(pd) } else { null }
     if s < 0 && pn is Param && pn.parType < 0 {
       const fs = fieldCalls[pd] ?? []
@@ -252,15 +257,59 @@ export function ftValueCalls(): {[i32]: i32[]} {
       fieldCalls[pd] = fs
       ftPushAt(fieldCallAt, pd, x)
     }
-    const fd = if direct { nodeAt(identFnDeclOf(cf)) } else { null }
-    if n is Call && fd is FuncDecl {
-      for a, i in n.callArgs {
-        if i < fd.fnParams.length {
+    // What a call hands each parameter of the function it runs: its declaration by name or by an
+    // un-annotated `const` (`calleeFnDeclOf`), else each member of the set its callee holds.
+    const cd = if cf >= 0 && nodeAt(cf) is Ident { calleeFnDeclOf(cf) } else { -1 }
+    const runs: i32[] = if cd >= 0 { [cd] } else if s >= 0 { fnTagMembers(s) } else { [] }
+    for r in if n is Call { runs } else { [] } {
+      const fd = nodeAt(r)
+      for a, i in if n is Call && fd is FuncDecl { n.callArgs } else { [] } {
+        if fd is FuncDecl && i < fd.fnParams.length {
           ftPushAt(handed, fd.fnParams[i], nodeTyIxOf(parenPeelIx(a)))
+          // A hole parameter handed on hands on what it is handed.
+          const ax = parenPeelIx(a)
+          const ap = if ftIsIdentAt(ax) { ftAliasParam(identDeclOf(ax)) } else { -1 }
+          if ap >= 0 { ftPushAt(passOn, ap, fd.fnParams[i]) }
         }
       }
     }
     x = x + 1
+  }
+  // A call through a hole parameter runs each member of the sets its callers hand it, so it hands
+  // those members' parameters its arguments, to a fixpoint.
+  let grew = true
+  while grew {
+    grew = false
+    for ap, fps in passOn {
+      for fp in fps {
+        for t in handed[ap] ?? [] {
+          if !i32ListHas(handed[fp] ?? [], t) {
+            ftPushAt(handed, fp, t)
+            grew = true
+          }
+        }
+      }
+    }
+    for pd, fs in fieldCalls {
+      const at = fieldCallAt[pd] ?? []
+      for t in handed[pd] ?? [] {
+        const e = if t >= 0 { fnTagSetOfTy(nonNullTy(t)) } else { -1 }
+        for f, k in if e >= 0 { fs } else { [] } {
+          const cn = if f == "" && k < at.length { nodeAt(at[k]) } else { null }
+          for r in if cn is Call { fnTagMembers(e) } else { [] } {
+            const fd = nodeAt(r)
+            for a, i in if cn is Call && fd is FuncDecl { cn.callArgs } else { [] } {
+              const pi = if fd is FuncDecl && i < fd.fnParams.length { fd.fnParams[i] } else { -1 }
+              const at2 = nodeTyIxOf(parenPeelIx(a))
+              if pi >= 0 && !i32ListHas(handed[pi] ?? [], at2) {
+                ftPushAt(handed, pi, at2)
+                grew = true
+              }
+            }
+          }
+        }
+      }
+    }
   }
   for pd, fs in fieldCalls {
     const at = fieldCallAt[pd] ?? []
@@ -273,6 +322,60 @@ export function ftValueCalls(): {[i32]: i32[]} {
     }
   }
   return out
+}
+
+// The un-annotated parameter declaration `d` names, through a chain of un-annotated bindings each
+// initialized by the name before it; -1 where it names none.
+function ftAliasParam(d: i32): i32 {
+  let x = d
+  const seen: i32[] = []
+  while x >= 0 && !i32ListHas(seen, x) {
+    seen.push(x)
+    const n = nodeAt(x)
+    if n is Param { return if n.parType < 0 { x } else { -1 } }
+    const li = if n is LetDecl && n.letType < 0 && n.letInit >= 0 { parenPeelIx(n.letInit) } else { -1 }
+    x = if li >= 0 && nodeAt(li) is Ident { identDeclOf(li) } else { -1 }
+  }
+  return -1
+}
+
+// Whether `x` is a node of the arena and an `Ident`.
+function ftIsIdentAt(x: i32): boolean {
+  return x >= 0 && x < P.nodes.length && nodeAt(x) is Ident
+}
+
+// The un-annotated parameters literal `lit` holds as list elements or field values, nested
+// literals included.
+export function ftLitParamReads(lit: i32): i32[] {
+  const out: i32[] = []
+  const todo: i32[] = [lit]
+  while todo.length > 0 {
+    const x = parenPeelIx(todo.pop() ?? -1)
+    const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
+    if n is ArrayLit {
+      for el in n.arrElems { todo.push(el) }
+    }
+    if n is ObjLit {
+      for fi in n.objFields { todo.push(fi) }
+    }
+    if n is FieldInit { todo.push(n.fiValue) }
+    const pd = if n is Ident { ftAliasParam(identDeclOf(x)) } else { -1 }
+    if pd >= 0 && !i32ListHas(out, pd) { out.push(pd) }
+  }
+  return out
+}
+
+// The declaration at the root of slot path `x` (`r` of `r.a[0]`), or -1 where it has none.
+export function ftPathRootDecl(x: i32): i32 {
+  let y = parenPeelIx(x)
+  const seen: i32[] = []
+  while y >= 0 && y < P.nodes.length && !i32ListHas(seen, y) {
+    seen.push(y)
+    const n = nodeAt(y)
+    if n is Ident { return identDeclOf(y) }
+    y = if n is Member { parenPeelIx(n.memObj) } else if n is Index { parenPeelIx(n.idxArr) } else { -1 }
+  }
+  return -1
 }
 
 // Appends `v` to `m[k]`.
@@ -308,11 +411,18 @@ export function ftCalledAtTwoSigs(calls: i32[]): boolean {
   for c in calls {
     const cn = nodeAt(c)
     const ts: i32[] = []
+    let dead = false
     for a in if cn is Call { cn.callArgs } else { [] } {
-      const at = nodeTyIxOf(parenPeelIx(a))
+      // An argument the template leaves open is read at its own type, as a hole call binds it.
+      const at0 = nodeTyIxOf(parenPeelIx(a))
+      const open0 = at0 < 0 || tyHasHole(at0) || tyHasTyVar(at0)
+      const at = if open0 && cn is Call { holeArgOwnTy(cn, a) } else { at0 }
       if at < 0 || tyHasHole(at) || tyHasTyVar(at) { return false }
       ts.push(at)
+      if at == TY_NEVER { dead = true }
     }
+    // A call an argument of type `never` reaches never runs, so it has no signature.
+    if dead { continue }
     if first.length == 0 {
       first = ts
     } else if ts.length != first.length {
@@ -349,18 +459,6 @@ export function ftUnionSiteTakes(s: i32, dt: i32): boolean {
   return true
 }
 
-// Whether member `d`, with no one signature (`ftNoOneSig`), is handed to parameter `par` of a
-// function whose one body takes it, no per-signature instance (the caller's fact), and which that
-// body calls at two signatures: one closure has one signature, so its set is no one closure there.
-export function ftMemberCalledApart(d: i32, par: i32): boolean {
-  const f = cwEnclosingFnOf(par)
-  const fn = if f >= 0 { nodeAt(f) } else { null }
-  return fn is FuncDecl
-    && i32ListHas(fn.fnParams, par)
-    && ftNoOneSig(d)
-    && ftSigsDiffer(ftCalledParamSigs(fn, par))
-}
-
 // Whether untagged set `s`'s closure is no instance a call reaches at its rep: a lambda member
 // captures, or a member's parameter takes a set that is no one closure (`ftApartNote`).
 export function ftSetOffRep(s: i32): boolean {
@@ -382,25 +480,63 @@ export function ftSigsDiffer(ts: i32[][]): boolean {
   return false
 }
 
-// Whether every read of parameter `par` in `dn`'s body is a call's callee: its value goes nowhere
-// but those calls.
+// Whether parameter `par`'s value goes nowhere in `dn`'s body but calls: every read of it is a
+// callee, the initializer of a binding whose value goes nowhere but calls, or an argument to a
+// function by name at a parameter whose value goes nowhere but calls (`ftOnlyCalledIn`).
 export function ftParamOnlyCalled(dn: FuncDecl, par: i32): boolean {
-  const callees: i32[] = []
-  const reads: i32[] = []
-  const todo: i32[] = [dn.fnBody]
+  return ftOnlyCalledIn(dn.fnBody, par, [])
+}
+
+// `ftParamOnlyCalled` for declaration `d` read in the tree at `root`; `seen` holds the
+// declarations already asked, each answering true, so a cycle of hand-offs closes.
+function ftOnlyCalledIn(root: i32, d: i32, seen: i32[]): boolean {
+  if i32ListHas(seen, d) { return true }
+  seen.push(d)
+  const todo: i32[] = [root]
   while todo.length > 0 {
     const x = todo.pop() ?? -1
-    if x >= 0 && x < P.nodes.length {
-      const n = nodeAt(x)
-      if n is Call && n.callFn >= 0 { callees.push(parenPeelIx(n.callFn)) }
-      if n is Ident && identDeclOf(x) == par { reads.push(x) }
-      for k in nodeChildren(x) { todo.push(k) }
+    const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
+    if n is Call && n.callFn >= 0 {
+      const cf = parenPeelIx(n.callFn)
+      const fd0 = if ftIsIdentAt(cf) { calleeFnDeclOf(cf) } else { -1 }
+      const fd = if fd0 >= 0 { nodeAt(fd0) } else { null }
+      for a, ai in n.callArgs {
+        const ax = parenPeelIx(a)
+        if ftIsIdentAt(ax) && identDeclOf(ax) == d {
+          const fp = if fd is FuncDecl && ai < fd.fnParams.length { fd.fnParams[ai] } else { -1 }
+          if !(fd is FuncDecl)
+            || fp < 0
+            || !ftOnlyCalledIn(fd.fnBody, fp, seen) {
+            return false
+          }
+        }
+      }
     }
-  }
-  for r in reads {
-    if !i32ListHas(callees, r) { return false }
+    if n is LetDecl && n.letType < 0 && n.letInit >= 0 {
+      const li = parenPeelIx(n.letInit)
+      if ftIsIdentAt(li)
+        && identDeclOf(li) == d
+        && !ftOnlyCalledIn(root, x, seen) {
+        return false
+      }
+    }
+    if n is Ident && identDeclOf(x) == d && !ftReadIsPassed(x) { return false }
+    for k in if n != null { nodeChildren(x) } else { [] } { todo.push(k) }
   }
   return true
+}
+
+// Whether read `r` is a call's callee, a call's argument or a binding's initializer: the places
+// `ftOnlyCalledIn` follows.
+function ftReadIsPassed(r: i32): boolean {
+  if !cwIxCovers(r) { return false }
+  const up = cwIxUp[r]
+  const un = if up >= 0 { nodeAt(up) } else { null }
+  if un is Call {
+    if un.callFn >= 0 && parenPeelIx(un.callFn) == r { return true }
+    return cwIxUpKind[r] == CW_UP_ARG
+  }
+  return un is LetDecl
 }
 
 // The argument types of each call through parameter `par` in `dn`'s body, a tuple per call with
