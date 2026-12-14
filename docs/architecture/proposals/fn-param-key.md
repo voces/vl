@@ -9,6 +9,11 @@ member at each call key ([`fnrep`](../fnrep/README.md)).
 A value call, at the root or inside an instance, keys a tagged set at the closed arrow its parameter
 types bind, carrying the set its argument hands on (`fn_param_key.vl:elabValCallSetSolvedIn`, read
 by `elabArgSetTy`).
+A set held in a list or record that a root call hands keys at its argument's held-set type
+(`elabCallArgSetTy` through `elabCkHeldSetTy`), one producer (`emit_elab.vl:elabHeldSetBind`) the
+demand and the hole-row drain both read; the other root keying paths (`elabHoleRowBindKey`, the
+drain's short-row fallback, the check's shadow key) do not yet, removed when `elabCallSetSolved`
+states it for every root key.
 An untagged set and a direct call inside an instance still key at the argument's own type. A call can
 also key at the closed signature: the hole row whose call is -1 (step 3). The set has two records
 today: the type's set (`elabFnSetTy`) and `ekBindSetTy`, which takes the type's set wherever no
