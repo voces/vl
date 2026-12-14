@@ -103,6 +103,7 @@ import {
   tyParamIsBareOnly,
 } from "./check_scopes"
 import {
+  allocEntryName,
   elabArgAtKey,
   elabFnSetTyMint,
   elabLayoutOpenAt,
@@ -2359,12 +2360,12 @@ export function elabLateAt(i: i32, j: i32): i32 {
   return if i >= 0 && i < elabLateList.length && j >= 0 && j < elabLateList[i].length { elabLateList[i][j] } else { 0 }
 }
 
-// The explicit "no binding holds a function set" for `elabEnqueue`'s `setSrc`.
+// No binding's set stated, for `elabEnqueue`'s `setSrc`: each takes its own type's, if any.
 const ELAB_NO_SETS: i32[] = []
 
 // Instance `decl` at binding `names0`/`tys1` under `from`, its index, or -1. `setSrc`, parallel to
-// `names0`, is each binding's type that still names the function set its value holds (`tys1` itself
-// where canonicalising may erase it), or `ELAB_NO_SETS`; the producer states it, the store keeps it.
+// `names0`, is each binding's type that still names the function set its value holds, -1 where the
+// producer states none (read as the binding's own type when that names a set), -2 ambiguous.
 export function elabEnqueue(
   decl: i32,
   names0: string[],
@@ -2387,11 +2388,34 @@ function elabEnqueueAt(
 ): i32 {
   // A key binds every allocation of its declaration's frame (`instKeyAllocsHook`).
   const b = instKeyAllocsHook(decl, names0, tys1, from)
-  const k = elabEnqueueOne(decl, b.names, b.tys, from, setSrc, site)
+  const src = elabSetSrcOwn(names0, setSrc, b.names, b.tys)
+  const k = elabEnqueueOne(decl, b.names, b.tys, from, src, site)
   if k >= 0 && elabFillsDefault(decl, b.names, b.tys) {
     elabDefaultReachedNote(k)
   }
   return k
+}
+
+// The set source of each binding `names`/`tys`, matched by name to the producer's `names0`/`setSrc`:
+// its stated source, else (-1) the binding's own type where that names a set; -2 (ambiguous) stays,
+// and an allocation entry, which no producer states, takes none.
+function elabSetSrcOwn(
+  names0: string[],
+  setSrc: i32[],
+  names: string[],
+  tys: i32[],
+): i32[] {
+  const out: i32[] = []
+  for nm, i in names {
+    const j = strListIndexOf(names0, nm)
+    const st = if j >= 0 && j < setSrc.length { setSrc[j] } else { -1 }
+    const own = st == -1
+      && !allocEntryName(nm)
+      && i < tys.length
+      && elabTySetIn(tys[i], []) >= 0
+    out.push(if own { tys[i] } else { st })
+  }
+  return out
 }
 
 // Whether `elabCanon` gives one of `decl`'s type parameters the D4551 default for binding
@@ -2437,7 +2461,7 @@ function elabEnqueueOne(
         elabRealReachNew[st] = true
       }
     }
-    elabEnqueueSets(decl, have, names0, tys1, setSrc)
+    elabEnqueueSets(decl, have, names0, setSrc)
     elabKeySetsJoin(have, names, tys, names0, setSrc)
     return have
   }
@@ -2490,7 +2514,7 @@ function elabEnqueueOne(
   ekParent.push(parent)
   ekDone.push(false)
   ekReach.push([])
-  elabEnqueueSets(decl, k, names0, tys1, setSrc)
+  elabEnqueueSets(decl, k, names0, setSrc)
   // Instances of one declaration agree on what a binding taken from the parent holds.
   elabKeySetsCopy(parent, k, names)
   return k
@@ -2552,24 +2576,13 @@ function elabKeySetsJoin(
 }
 
 // Records, for instance `k` of `decl`, each binding of `names0` its producer's `setSrc` names a
-// function set at (`elabBindSetNote`), under the name the key spells it with; a binding whose
-// producer states none (-1) is at the set its own type `tys[i]` names, if any.
-function elabEnqueueSets(
-  decl: i32,
-  k: i32,
-  names0: string[],
-  tys: i32[],
-  setSrc: i32[],
-) {
+// function set at (`elabBindSetNote`), under the name the key spells it with.
+function elabEnqueueSets(decl: i32, k: i32, names0: string[], setSrc: i32[]) {
   let i = 0
-  while i < names0.length {
+  while i < names0.length && i < setSrc.length {
     const al = names0[i]
     const nm = if (elabAliasDecl.get(al) ?? -1) == decl { elabAliasOf[al] ?? al } else { al }
-    const st = if i < setSrc.length { setSrc[i] } else { -1 }
-    const own = st == -1 && i < tys.length && elabTySetIn(tys[i], []) >= 0
-    if i < setSrc.length || own {
-      elabBindSetNote(k, nm, if own { tys[i] } else { st })
-    }
+    elabBindSetNote(k, nm, setSrc[i])
     i = i + 1
   }
   return 0
