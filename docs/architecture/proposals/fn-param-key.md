@@ -20,7 +20,12 @@ key) removes. A `.map`/`.filter` callback states its receiver's set only where t
 is a name (`elabArgSetSrc`) and the callback is noted with it (`elabCbNote`); a derived receiver
 (`xs.slice(1).map(f)`), a callback keyed at the element's build (`emit_elab.vl:elabCbAtBuild`) and
 the other list methods still key at the element's own type, removed when each callback enqueue
-reads `instCbSrc`.
+reads `instCbSrc`. A nested key's inherited set is a copy of its parent's, joined again on each
+change (`elabKidSetsCopy`, `elabKidSetsNote`); removed when every reader of `elabBindSetOf` for an
+inherited binding reads the declaring ancestor's key, as `elabArgSetSrc` does. A binding annotated
+with a closed signature does not count its calls as its initialiser's (`elabBindingCalls`), so a set
+handed on through one (`const keep: Sig = f; keep(g)`) is a gap until the annotated delivery
+states its place's class (`setOf`); an annotated function-typed parameter's argument is the same gap.
 
 **Spec:** [T9](../../spec/functions.md#t9) (a generic body's node types are its template's under the
 instance's binding) and [T8](../../spec/functions.md#t8) (a function value's type is its signature);
@@ -73,8 +78,9 @@ argument or its parent held.
   through an un-annotated binding no write re-points that it initialises, an alias or the binding
   a lambda initialises (`compiler/check_write_scan.vl:elabBindingCalls`). A nested key states, for
   every binding it inherits (one its own declaration does not declare), the set its parent states:
-  copied when it is minted (`emit_elab.vl:elabKeySetsCopy`), and joined again each time the
-  parent's set changes after it, a widening or an ambiguity included (`emit_elab.vl:elabKidSetsNote`).
+  joined in when it is minted (`emit_elab.vl:elabKidSetsCopy`) and again each time the parent's
+  set changes after it, a widening or an ambiguity included (`emit_elab.vl:elabKidSetsNote`), by
+  one test (`elabInheritsBind`).
 - **Readers:** the instance's substitution binds the parameter at
   `compiler/check_elab_cap.vl:elabFnSetTyMint` of the type and its set: closed, and carrying
   the set every legacy storage reader (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged` and its
