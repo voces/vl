@@ -3877,7 +3877,8 @@ fn arm_seed_store(store: &mut Store<()>) {
         .as_ref()
         .map(|g| g.profiler.clone());
     let policy = seed_gc_policy(store.engine());
-    if prof.is_none() && policy.is_none() {
+    let mut peak = gc_peak_quantum().map(GcPeakQuantum::new);
+    if prof.is_none() && policy.is_none() && peak.is_none() {
         return;
     }
     store.set_epoch_deadline(1);
@@ -3915,8 +3916,46 @@ fn arm_seed_store(store: &mut Store<()>) {
         if let Some(h) = headroom.as_mut() {
             h.check(&mut cx);
         }
+        if let Some(q) = peak.as_mut() {
+            q.check(&mut cx);
+        }
         Ok(UpdateDeadline::Continue(1))
     });
+}
+
+/// `$VL_GC_PEAK_FUEL=<n>` under `$VL_GC_STATS=1` and `$VL_FUEL=1`: force a collection each `n` units of
+/// guest fuel, so the peak live set is sampled at points fixed by the work done rather than by when
+/// the heap filled (`scripts/heap-headroom.vl`). Fuel stands in for allocation, which the host cannot count.
+fn gc_peak_quantum() -> Option<u64> {
+    if std::env::var("VL_GC_STATS").ok().as_deref() != Some("1") || !guest_fuel_on() {
+        return None;
+    }
+    std::env::var("VL_GC_PEAK_FUEL").ok()?.parse().ok().filter(|&n| n > 0)
+}
+
+/// The burn at which `$VL_GC_PEAK_FUEL` next collects, counted from the `u64::MAX` fuel
+/// `arm_guest_fuel` starts a store with; checked on each epoch tick, so a collection lands within
+/// one tick of its quantum.
+struct GcPeakQuantum {
+    quantum: u64,
+    next: u64,
+}
+
+impl GcPeakQuantum {
+    fn new(quantum: u64) -> Self {
+        GcPeakQuantum { quantum, next: quantum }
+    }
+    fn check(&mut self, cx: &mut StoreContextMut<'_, ()>) {
+        let Ok(left) = cx.get_fuel() else { return };
+        let burned = u64::MAX - left;
+        if burned < self.next {
+            return;
+        }
+        while self.next <= burned {
+            self.next += self.quantum;
+        }
+        let _ = cx.gc(None);
+    }
 }
 
 /// Set by SIGINT under `$VL_PROFILE_GUEST_SIGINT=1`; the next sample traps the guest.
