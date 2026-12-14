@@ -260,7 +260,7 @@ import { monoGenericAliasFe } from "./emit_mono"
 import {
   elabFnSetTyMintSet,
   fnSetDecidedTag,
-  fnTagCallSetOf,
+  fnTagArmsAt,
   fnTagLeafId,
   fnTagMembers,
   fnTagSetIsTagged,
@@ -281,6 +281,7 @@ import { cloSigKeyExt, envSlotShift, readRepMemoAdvance } from "./emit_classify"
 import { cloSigPosOfKey, cloSigTypeIdxAt } from "./emit_fn_ret_kinds"
 import { sigKeyOfTy } from "./emit_sig_tokens"
 import { bundleSigsOfParam } from "./emit_bundle"
+import { tagSetAtPos } from "./tag_set_at"
 import {
   TSK_CLO_BUNDLE,
   cloSigKeys,
@@ -489,6 +490,8 @@ export let crCapturing: boolean[] = []
 // The places of the callbacks a `.map` or `.filter` loop builds (`mapFilterMoves`).
 let loopCrPlaces: i32[] = []
 export let vcPlace: i32[] = []
+// Each value call's unit: the walked unit making it, which a temp callee's place does not record.
+let vcUnit: i32[] = []
 export let vcToday: string[] = []
 // Each value call's argument places (-1 where an argument is no place) and destination place.
 let vcArgs: i32[][] = []
@@ -632,6 +635,7 @@ export function irFnrepReset() {
   crCapturing = []
   loopCrPlaces = []
   vcPlace = []
+  vcUnit = []
   vcToday = []
   vcArgs = []
   vcArgsKnown = []
@@ -1847,6 +1851,7 @@ function valueCall(
   const cn = callNodeOf(f, id)
   const fx = if fnPos >= 0 && fnPos < fnStmts.length { fnStmts[fnPos] } else { -1 }
   return callAt(
+    fnPos,
     id,
     f,
     p,
@@ -1860,9 +1865,10 @@ function valueCall(
   )
 }
 
-// A value call at node `id` of `f` through callee place `p` (type `calleeTy`) at signature `sg`,
+// A value call in unit `fnPos` at node `id` of `f` through callee place `p` (type `calleeTy`) at signature `sg`,
 // its arguments' places `ps` and its result's place `dP`, -1 where none holds a function.
 function callAt(
+  fnPos: i32,
   id: i32,
   f: IrFn,
   p: i32,
@@ -1879,6 +1885,7 @@ function callAt(
     return 0
   }
   vcPlace.push(p)
+  vcUnit.push(fnPos)
   vcToday.push(today)
   vcArgs.push(ps)
   vcArgsKnown.push(today == "value")
@@ -1924,6 +1931,7 @@ function mapFilterMoves(
     const cbTy = opTy(f, r.hfC)
     const p = opPlace(fnPos, f, r.hfC)
     return callAt(
+      fnPos,
       id,
       f,
       p,
@@ -4856,10 +4864,12 @@ const READER_MISS_MSG = "emitProgram: internal error: a node FNREP re-typed read
 
 const LOST_FIELD_MSG = "emitProgram: a function written into this record field cannot yet be dispatched at this call, which would run a function the record held before (D18427)"
 
-// A tag call through a class holding a field some statement assigns, which the decision neither
-// re-typed nor served, dispatches over its type's set. The class test is a prefilter; a hit is
-// judged by the members reaching the call's callee place (`reachSets`, `reachSites`), and one
-// outside that set would run another function, so the program is refused here.
+const LOST_MSG = "emitProgram: a function reaching this call is not among the ones its dispatch covers, which would run another function (D19407)"
+
+// A tag call through a class the decision neither re-typed nor served dispatches over its type's
+// set. A class member outside that set is a prefilter; a hit is judged by the members reaching the
+// call's callee place (`reachSets`, `reachSites`), and one outside that set would run another
+// function, so the program is refused here: a lost call is never emitted.
 function lostGuard() {
   const fieldRoot: {[i32]: boolean} = Map()
   for kp in setKids { fieldRoot[find(kp)] = true }
@@ -4874,12 +4884,10 @@ function lostGuard() {
   while c < crPlace.length {
     if crDecl[c] >= 0 {
       const r = find(crPlace[c])
-      if fieldRoot[r] ?? false {
-        const l = msOf[r] ?? []
-        const k = srcKey(crDecl[c])
-        if !strListHas(l, k) { l.push(k) }
-        msOf[r] = l
-      }
+      const l = msOf[r] ?? []
+      const k = srcKey(crDecl[c])
+      if !strListHas(l, k) { l.push(k) }
+      msOf[r] = l
     }
     c = c + 1
   }
@@ -4888,10 +4896,18 @@ function lostGuard() {
   let v = 0
   while v < vcPlace.length {
     const r = find(vcPlace[v])
-    const s = if vcToday[v] == "tag" && !(decided[r] ?? false) { fnTagCallSetOf(vcAt[v]) } else { -1 }
-    if s >= 0 && (fieldRoot[r] ?? false) {
-      const today: string[] = []
-      for t in fnTagMembers(s) { today.push(srcKey(t)) }
+    // The members of the arms the call's own unit dispatches over (`tagSetAtPos`), not of one
+    // instance's noted set.
+    const u = vcUnit[v]
+    const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
+    const s = if vcToday[v] == "tag" && !(decided[r] ?? false) && fx >= 0 { tagSetAtPos(vcAt[v], fx, u) } else { -1 }
+    const today: string[] = []
+    for a in if s >= 0 { fnTagArmsAt(vcAt[v], s) } else { [] } {
+      const an = nodeAt(a)
+      const ad = if an is Call && an.callFn >= 0 { identDeclOf(unwrapParen(an.callFn)) } else { -1 }
+      if ad >= 0 { today.push(srcKey(ad)) }
+    }
+    if today.length > 0 {
       let miss = false
       for m in msOf[r] ?? [] {
         if !strListHas(today, m) { miss = true }
@@ -4911,10 +4927,12 @@ function lostGuard() {
   let i = 0
   while i < cand.length {
     const p = vcPlace[cand[i]]
-    for ms in [gate[p] ?? [], all[p] ?? []] {
+    // Outside a written field, a member reaching only through a container slot is not judged here.
+    const fr = fieldRoot[find(p)] ?? false
+    for ms in if fr { [gate[p] ?? [], all[p] ?? []] } else { [gate[p] ?? []] } {
       for m in ms {
         if m < reachKeys.length && !strListHas(todays[i], reachKeys[m]) {
-          emitFailAt(LOST_FIELD_MSG, vcAt[cand[i]])
+          emitFailAt(if fr { LOST_FIELD_MSG } else { LOST_MSG }, vcAt[cand[i]])
           return 0
         }
       }
@@ -5143,9 +5161,7 @@ export function flipStubArms(): i32 {
 }
 
 function flipArmsOf(v: i32, crs: i32[]): i32[] {
-  const vp = vcPlace[v]
-  const u = if vp >= 0 && vp < placeUnit.length { placeUnit[vp] } else { -2 }
-  if u == -2 || vcAt[v] < 0 { return [] }
+  if vcUnit[v] == -2 || vcAt[v] < 0 { return [] }
   const arms: i32[] = []
   for c in crs {
     const d = crDecl[c]
@@ -5166,15 +5182,12 @@ function flipArmsOf(v: i32, crs: i32[]): i32[] {
 
 // Records value call `v`'s decided storage at its unit and source, the key `flipCallKey` takes.
 function callStorageNote(v: i32, tagged: i32) {
-  const vp = vcPlace[v]
-  const u = if vp >= 0 && vp < placeUnit.length { placeUnit[vp] } else { -2 }
+  const u = vcUnit[v]
   return if u == -2 { 0 } else { fnrepCallStorageSet(u, idCanon(vcAt[v]), tagged) }
 }
 
 function flipCallKey(v: i32): i64 {
-  const vp = vcPlace[v]
-  const u = if vp >= 0 && vp < placeUnit.length { placeUnit[vp] } else { -2 }
-  return keyNN("x", u, idCanon(vcAt[v]))
+  return keyNN("x", vcUnit[v], idCanon(vcAt[v]))
 }
 
 // The one unit value call `call` in unit `fnPos` reaches whatever its callee's storage, when its
