@@ -132,7 +132,10 @@ builds at the rep stamped before the decision.
 **Module cells.** A global's place is its declaration's, minted with the place. A constant module
 cell's initializer is built outside the walked units, so each of its nodes down its parens is the
 cell's node too (`compiler/ir_fnrep.vl:retypeNodes`); a cell whose initializer nests another
-container is held.
+container is held. A non-constant cell holding a function (or `| null` of one) is declared at its
+binding's decided storage, read after the decision (`compiler/ir_build.vl:cellDecided`): the
+global section and a read's temp take that one valtype (`compiler/ir_lower.vl:cellDeclValtype`),
+and every write into the cell is checked against it, a misfit an internal error at the unit.
 
 A move between two places of one class is the identity by construction: no id-to-closure
 conversion, no per-position delivery arm. The conversions that remain are at a class
@@ -397,6 +400,12 @@ binding a shared type parameter at a set that misses a value the body writes to 
 ## Status and gaps
 
 Partial: the decision runs over whole-program IR, but owns only the classes it covers.
+- Gap: module cells other than function cells are still declared at the legacy kind
+  (`globalCellKind`), which their builders' store rules (`cellDeclStores`, `cellHeapHolds`,
+  `holderCellTakesNull`) and a global's narrowed read (`boxCore`'s `"union"` test) read too;
+  moving those readers onto `cellDeclValtype` lets every non-constant cell take its decided
+  storage. A read of a decided cell is not checked against the declaration: it trusts the rebuild
+  rule, which builds every unit holding a place of a re-typed class again.
 - Gap: the type-parameter flow fact (`tvFlowNote`) is a type-keyed co-producer beside place-sig's
   per-place sets, folded in when the join reads place-sig's classes (R3-3). It does not yet cover a
   type parameter that also annotates a non-bare parameter (`xs: F[]`): the holder readers
