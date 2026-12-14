@@ -103,7 +103,8 @@ producer, because a type-fitting set beside it for effects would be a second pro
   result holds the union over that instance's callers, so its class can be wider than the set the
   elaboration's key for that call holds; the elaboration states such a class only where its set is
   tagged.
-- **Readers:** the tag decision, per container slot (`fnTagSlotReaches`); the
+- **Readers:** the tag decision, per container slot (`fnTagSlotReaches`) and its slot joins
+  (`placeSigDecisionReach` → `psDecisionJoins` → `fnTagSlotJoins`); the
   check's set-call rows (`placeSigSetCallRows`); the type of a call's callee and
   of each container whose slot reaches it, the elaboration's callee rungs where an aliased write
   reaches that container, the set-call argument judge and the cross-module write judge
