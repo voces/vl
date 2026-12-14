@@ -208,8 +208,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     place-sig's decision build reaches in the slot (`fnTagSlotReaches`) is held as closures; so is,
     for a slot whose container's type names no set and that no access reads at a set holding all
     its members, each set a value stored into the slot is typed at (a value read whose place flows
-    into the slot), unless a member is generic (it has no one closure) or one of those sets, or the
-    slot's own type at the slot's instance, already holds them all (the join the slot is read at).
+    into the slot), unless a member is generic (it has no one closure) or the slot's own type at the
+    slot's instance, or the set one of its container literal's own initializers for it is typed at,
+    already holds them all (the join the slot is read at; a later write does not widen it).
     Slots read through one slot hold one storage: slots of one name join where their containers
     are held by one slot class, to a fixpoint (a nested slot joins as its holder does). The sets
     stored at joined slots are one storage: one held as closures holds the others

@@ -2658,8 +2658,9 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
   // A slot whose type names no set, and no access reads at a set holding all its members, is read at
   // whatever set a value stored into it is typed at: each such set missing one of the slot's members
   // reaches them all. Each value read whose place flows into the slot (`psSucc`, walked back) names
-  // its set; such a set, or the slot's own type at its instance, holding them all is the join the
-  // slot is read at, and a generic member, having no one closure, is read at its tag.
+  // its set; the slot's own type at its instance, or the set one of its container literal's own
+  // initializers for it is typed at, holding them all is the join the slot is read at (a later
+  // write does not widen it), and a generic member, having no one closure, is read at its tag.
   const pred: {[i32]: i32[]} = Map()
   for src, ds in psSucc {
     for d in ds {
@@ -2689,8 +2690,7 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
     if generic { continue }
     const inSets = psFlowReadSets(q, pred, readsAt)
     let joined = false
-    const flowSets: i32[] = []
-    for s1 in inSets { flowSets.push(s1) }
+    const flowSets = psSlotInitSets(q)
     for s1 in accSets[q] ?? [] { flowSets.push(s1) }
     const instSet = fnTagSetOfTy(nonNullTy(psInstTy(psSlotTyOf(q), psSlotInst[q] ?? -1)))
     if instSet >= 0 { flowSets.push(instSet) }
@@ -2838,13 +2838,27 @@ function psIsAdapter(m: i32): boolean {
   return false
 }
 
+// The sets slot `q`'s container literal's own initializers for it are typed at, each read at the
+// slot's instance where that closes it.
+function psSlotInitSets(q: i32): i32[] {
+  const o = psSlotObj[q] ?? -1
+  const out: i32[] = []
+  for e in if o >= 0 && o < P.nodes.length { psLitSlotValues(o, psSlotKey[q] ?? "") } else { [] } {
+    const t = nodeTyIxOf(e)
+    const si = if t >= 0 { fnTagSetOfTy(nonNullTy(psInstTy(t, psSlotInst[q] ?? -1))) } else { -1 }
+    const s = if si >= 0 || t < 0 { si } else { fnTagSetOfTy(nonNullTy(t)) }
+    if s >= 0 && !psHasI(out, s) { out.push(s) }
+  }
+  return out
+}
+
 // Slot `q`'s own type, the element or field its container's type gives it there, else -1.
 function psSlotTyOf(q: i32): i32 {
   const o = psSlotObj[q] ?? -1
   const ct = if o >= 0 && o < P.nodes.length { nonNullTy(nodeTyIxOf(o)) } else { -1 }
   const k = psSlotKey[q] ?? ""
   if ct < 0 || ct >= T.tys.length || k == "" { return -1 }
-  const st = if k == "[]" { psElemTyOf(ct) } else { tyFieldTyOf(ct, k) }
+  const st = if k == "[]" { psElemTyOf(ct) } else if k.length > 2 && k.slice(0, 2) == "f:" { tyFieldTyOf(ct, k.slice(2, k.length)) } else { -1 }
   return if st >= 0 { nonNullTy(st) } else { -1 }
 }
 
