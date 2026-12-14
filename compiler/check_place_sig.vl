@@ -78,7 +78,6 @@ import {
   fnTagSetIds,
   fnTagSetOfTy,
   fnTagSlotReachNote,
-  fnTagSlotShareNote,
   ikSlotArgs,
   setPinApply,
   setPinHolds,
@@ -205,6 +204,9 @@ let psAccWrite: boolean[] = []
 let psAccNode: i32[] = []
 // Slot places by container, instance and slot name; the containers handed to an unknown callee.
 let psSlots: {[string]: i32} = Map()
+// Each slot place's container node and slot name, as `psSlot` mints it.
+let psSlotObj: {[i32]: i32} = Map()
+let psSlotKey: {[i32]: string} = Map()
 let psObjSlots: {[i64]: i32[]} = Map()
 let psObjEscaped: {[i64]: boolean} = Map()
 // The closure, by place: members as (declaration, instance) keys, and the reasons an opaque
@@ -310,6 +312,8 @@ function psSlot(o: i32, oi: i32, k: string): i32 {
   if got >= 0 { return got }
   const q = pcNewPlace(PS)
   psSlots[key] = q
+  psSlotObj[q] = o
+  psSlotKey[q] = k
   const ok = psKeyOf(o, oi)
   const os = psObjSlots[ok] ?? []
   os.push(q)
@@ -1350,6 +1354,8 @@ function psBuild() {
   psCopyBind = Map()
   psObjWritten = Map()
   psSlots = Map()
+  psSlotObj = Map()
+  psSlotKey = Map()
   psObjSlots = Map()
   psObjEscaped = Map()
   psLoopLabel = []
@@ -2581,24 +2587,10 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
   const slotSet: {[i32]: i32} = Map()
   // The set each slot's values are stored at, joined or not, for the reads it shares.
   const slotStore: {[i32]: i32} = Map()
-  for key, q in psSlots {
-    // The key is `o/oi/k` (`psSlot`): the container node, its instance and the slot.
-    let p1 = -1
-    let p2 = -1
-    let i = 0
-    while i < key.length {
-      if key[i] == 47 && p1 < 0 { p1 = i }
-      else if key[i] == 47 && p2 < 0 { p2 = i }
-      i = i + 1
-    }
-    let o = 0
-    let j = 0
-    while j < p1 {
-      o = o * 10 + (key[j] - 48)
-      j = j + 1
-    }
-    const ct = if p2 > p1 && p1 > 0 && o < P.nodes.length { nonNullTy(nodeTyIxOf(o)) } else { -1 }
-    const t = if ct >= 0 { psSlotSetOf(ct, key.slice(p2 + 1, key.length)) } else { -1 }
+  for _key, q in psSlots {
+    const o = psSlotObj[q] ?? -1
+    const ct = if o >= 0 && o < P.nodes.length { nonNullTy(nodeTyIxOf(o)) } else { -1 }
+    const t = if ct >= 0 { psSlotSetOf(ct, psSlotKey[q] ?? "") } else { -1 }
     const sq = setOf(q)
     let joined = -1
     for js in accSets[q] ?? [] {
@@ -2611,32 +2603,29 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
     slotSet[q] = if joined < 0 { t } else { -1 }
     slotStore[q] = if joined >= 0 { joined } else { t }
   }
-  // A slot holds its own members, and a read reaching several slots mixes theirs: each slot's set
-  // must hold every member any one access of it reaches.
+  // A slot holds its own members (its writes are its accesses), and a read reaching an id-stored
+  // slot beside one stored at no set mixes the latter's members into it.
   let b = 0
   while b < psAccPlace.length {
     const qs: i32[] = []
-    const u: i32[] = []
     for k in psSet[psAccPlace[b]] ?? [] {
       const sq = if k != PS_OPAQUE_KEY && !psKeyIsFn(k) { psSlots[i32ToStr(psKeyDecl(k)) + "/" + i32ToStr(psKeyInst(k)) + "/" + psAccName[b]]
         ?? -1 } else { -1 }
-      if sq >= 0 && !psHasI(qs, sq) {
-        qs.push(sq)
-        for m in setOf(sq) {
-          if !psHasI(u, m) { u.push(m) }
-        }
+      if sq >= 0 && !psHasI(qs, sq) { qs.push(sq) }
+    }
+    const u: i32[] = []
+    for sq in qs {
+      for m in if (slotStore[sq] ?? -1) < 0 || qs.length == 1 { setOf(sq) } else { [] } {
+        if !psHasI(u, m) { u.push(m) }
       }
     }
-    const ts: i32[] = []
-    for sq in qs {
-      const t0 = slotStore[sq] ?? -1
-      if t0 >= 0 && !psHasI(ts, t0) { ts.push(t0) }
-    }
-    if ts.length > 1 { fnTagSlotShareNote(ts) }
     for sq in qs {
       const t = slotSet[sq] ?? -1
       const ms = if t >= 0 { out[t] ?? [] } else { [] }
       for m in if t >= 0 { u } else { [] } {
+        if !psHasI(ms, m) { ms.push(m) }
+      }
+      for m in if t >= 0 { setOf(sq) } else { [] } {
         if !psHasI(ms, m) { ms.push(m) }
       }
       if t >= 0 { out[t] = ms }
