@@ -165,3 +165,9 @@ unless it is `emit_reject` or `check_reject` (no clause-1 outcome is ever re-gra
 row's first status line to `**<loud emit reject|loud check reject> · lost on the #11060 integration
 branch, owed (landing rule, owner 2026-12-13) · was: <old status>`, then re-run the witnesses: those
 rows read "as filed". It is the last bookkeeping commit before the landing PR (N1's procedure).
+
+## Fixture re-grades (coordinator-confirmed)
+
+| fixture | commit | why it is not a loss |
+| --- | --- | --- |
+| `generics/hole-list-join-storage-apart` (`x0` @hint added) | `ea986418` (L2) | The hint is true: master's check refusal (D18554) suppressed every hint in the file, so this re-grade is honest and not a loss (coordinator, 2026-12-14). |
