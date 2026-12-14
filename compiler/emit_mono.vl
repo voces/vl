@@ -28,6 +28,7 @@ import {
   substTyDeepOf,
   tyProvesNonNull,
   tySubstOpen,
+  widenLitTy,
 } from "./check_relate_core"
 import { aliasRootParam } from "./check_call_resolve"
 import { tyCanonFoldKey, tyEqSealed, tySameSealed } from "./emit_ty_seal"
@@ -193,10 +194,16 @@ import {
 } from "./check_subst"
 import { unionTyIxOfIdentAt } from "./emit_start_block"
 import {
+  CW_OCC_USE,
   cwBindingWrittenValues,
   cwIxBuild,
   cwIxCoveredLen,
+  cwIxKind,
+  cwIxNode,
+  cwIxParent,
   cwKeyOfDecl,
+  cwOccNext,
+  cwOccWalk,
   cwSlotWrittenAfter,
   cwSlotWrittenValues,
 } from "./check_write_scan"
@@ -17367,6 +17374,68 @@ function monoBlockTailInto(b: i32, out: i32[]) {
   return 0
 }
 
+// The one closed function type list literal `ix` holds its elements at in the instance at `ctx`
+// (`elabListFnElemTyAt`), else, where they are open, the one signature every call through them
+// takes, each dispatching by tag (`monoListCallSig`); -1 otherwise.
+function monoListFnElemTy(ix: i32, ctx: i32): i32 {
+  const et = elabListFnElemTyAt(ix, ctx)
+  return if et >= 0 { et } else { monoListCallSig(ix, ctx) }
+}
+
+// The one closed signature the calls through `const`-bound list literal `ix`'s elements take in
+// the instance at `ctx`: every read a one-variable for-in whose variable is read only as the
+// callee of a call dispatching by tag (`tagCallArms`, the check's stamp: FNREP has not run).
+function monoListCallSig(ix0: i32, ctx: i32): i32 {
+  cwIxBuild()
+  // An instance's copy is read at its template's nodes, which the occurrence index covers.
+  const ix = nodeSrcOr(unwrapParen(ix0))
+  const up = if ix >= 0 && ix < cwIxParent.length { cwIxParent[ix] } else { -1 }
+  const ld = if up >= 0 { nodeAt(up) } else { null }
+  if !(ld is LetDecl) || ld.letKw != "const" || unwrapParen(ld.letInit) != ix {
+    return -1
+  }
+  let sig = -1
+  const w = cwOccWalk(up)
+  while cwOccNext(w) {
+    const u = cwIxNode[w.row]
+    const fp = if cwIxKind[w.row] == CW_OCC_USE && u < cwIxParent.length { cwIxParent[u] } else { -1 }
+    const fi = if fp >= 0 { nodeAt(fp) } else { null }
+    if cwIxKind[w.row] == CW_OCC_USE {
+      if !(fi is ForIn) || unwrapParen(fi.fiIter) != u || fi.fiDecl2 >= 0 {
+        return -1
+      }
+      const s = monoLoopCallSig(fi.fiDecl1, ctx, sig)
+      if s < 0 { return -1 }
+      sig = s
+    }
+  }
+  return sig
+}
+
+// `monoListCallSig`'s answer through loop variable `d`, agreeing with `sig` where that is set.
+function monoLoopCallSig(d: i32, ctx: i32, sig: i32): i32 {
+  let out = sig
+  const vw = cwOccWalk(d)
+  while cwOccNext(vw) {
+    const v = cwIxNode[vw.row]
+    const cp = if cwIxKind[vw.row] == CW_OCC_USE && v < cwIxParent.length { cwIxParent[v] } else { -1 }
+    const c = if cp >= 0 { nodeAt(cp) } else { null }
+    if cwIxKind[vw.row] == CW_OCC_USE {
+      if !(c is Call)
+        || unwrapParen(c.callFn) != v
+        || tagCallArms(cp, -2).length == 0 {
+        return -1
+      }
+      const ps: i32[] = []
+      for a in c.callArgs { ps.push(widenLitTy(elabNodeTyAt(a, ctx))) }
+      const s = mkFuncTy(ps, elabNodeTyAt(cp, ctx))
+      if !elabTyClosed(s) || out >= 0 && !tySameSealed(out, s) { return -1 }
+      out = s
+    }
+  }
+  return out
+}
+
 // The refusal for an alias of a capture cell's read stored in a list, at node `at`.
 function monoCellAliasListFail(at: i32): i32 {
   return emitFailAt(
@@ -24034,7 +24103,7 @@ function monoWalk(ix: i32, ctx: i32) {
         ) {
           // Where the instance holds every element at one closed function type, the cell is
           // coerced at it, as a typed delivery coerces it.
-          const et = elabListFnElemTyAt(ix, ctx)
+          const et = monoListFnElemTy(ix, ctx)
           if et < 0 { return monoCellAliasListFail(es[i3]) }
           const etf = tyAt(et)
           const eps: i32[] = if etf is TyFunc { etf.fnParamTypes } else { [] }
@@ -24125,7 +24194,7 @@ function monoWalkLetDecl(n: LetDecl, ix: i32, ctx: i32): i32 {
       || !monoListOnlyCalled(ctx, n.letName, ix, monoListLitLength(n.letInit))
     ) {
       // One closed element type at this instance is taken by the literal's own walk.
-      if elabListFnElemTyAt(n.letInit, ctx) < 0 {
+      if monoListFnElemTy(n.letInit, ctx) < 0 {
         return monoCellAliasListFail(n.letInit)
       }
     } else {
