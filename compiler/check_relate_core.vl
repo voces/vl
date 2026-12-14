@@ -132,6 +132,7 @@ import {
   i32ToStr,
   nodeAt,
   nodeChildren,
+  nodeContains,
   nodeChildrenPush,
   ovFnHead,
   ovHeadCovers,
@@ -350,6 +351,7 @@ import {
   hdInner,
   hdInnerIsTy,
   hdJoinArms,
+  hdJoinRetBody,
   hdJoinRoots,
   hdJoinTys,
   hdKind,
@@ -12772,62 +12774,57 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
 // Join term `row` at the binding: its leaves substituted and joined by the term's rule; a term whose
 // leaves stay open at a caller's own parameter is re-minted over them. -1 where a leaf does not close.
 function joinTermAt(row: i32, bNames: string[], bTys: i32[]): i32 {
-  const subs: i32[] = []
   const jArms = hdJoinArms[row] ?? []
+  const jTys = hdJoinTys[row] ?? []
+  // A leaf in an arm the pin never runs joins nothing and leaves nothing open
+  // (`joinDeadLeavesAt`), whatever its read would give at the pin.
+  const roots = hdJoinRoots[row] ?? []
+  const dead = joinDeadLeavesAt(roots, jArms, bNames, bTys)
+  const rb = hdJoinRetBody[row] ?? -1
+  if rb >= 0 { retStmtDeadInto(rb, false, jArms, dead, bNames, bTys) }
+  let nLive = 0
+  for d in dead {
+    if !d { nLive = nLive + 1 }
+  }
+  const cut = nLive > 0 && nLive < jTys.length
+  const arms: i32[] = []
+  const vals: i32[] = []
+  // Per leaf, its type at the pin; -2 for a dead one.
+  const subs: i32[] = []
   let open = false
-  for jt, q in hdJoinTys[row] ?? [] {
-    const sub = substTyDeep(jt, bNames, bTys)
-    if sub < 0 { return -1 }
-    const lf = if q < jArms.length { parenPeelIx(jArms[q]) } else { -1 }
-    const fresh = lf >= 0 && nodeAt(lf) is ObjLit
-    if !fresh && tyHasHole(sub) { open = true }
-    subs.push(sub)
+  for jt, q in jTys {
+    if cut && q < dead.length && dead[q] {
+      subs.push(-2)
+    } else {
+      const sub = substTyDeep(jt, bNames, bTys)
+      if sub < 0 { return -1 }
+      const lf = if q < jArms.length { parenPeelIx(jArms[q]) } else { -1 }
+      const fresh = lf >= 0 && nodeAt(lf) is ObjLit
+      if !fresh && tyHasHole(sub) { open = true }
+      arms.push(if q < jArms.length { jArms[q] } else { -1 })
+      vals.push(sub)
+      subs.push(sub)
+    }
   }
   // A binding that leaves a held leaf open (a caller's own parameter) re-mints the term over
   // the substituted leaves, rooted at that parameter, so the caller's pin answers it; a fresh
   // literal's own holes are adapted by the fit.
   if open {
-    const re = mkJoinHole(
-      substTyDeep(hdInner[row], bNames, bTys),
-      hdJoinArms[row] ?? [],
-      subs,
-      hdField[row],
-    )
+    const re = mkJoinHole(substTyDeep(hdInner[row], bNames, bTys), arms, vals, hdField[row])
     if re >= 0 {
       const rr = hdRowOf(re)
       if rr >= 0 && hdJoinRoots.has(row) {
         hdJoinRoots[rr] = hdJoinRoots[row] ?? []
       }
+      if rr >= 0 && rb >= 0 { hdJoinRetBody[rr] = rb }
       return re
     }
     // Leaves open only at holes no parameter or allocation roots (a function value's own)
     // join below, as closed leaves do.
-    for sub in subs {
+    for sub in vals {
       if substLeavesOpen(sub) { return -1 }
     }
   }
-  // A leaf in an arm the pin never runs joins nothing (`joinDeadLeavesAt`).
-  const roots = hdJoinRoots[row] ?? []
-  const dead = joinDeadLeavesAt(roots, jArms, bNames, bTys)
-  let nLive = 0
-  for d in dead {
-    if !d { nLive = nLive + 1 }
-  }
-  const cut = nLive > 0 && nLive < subs.length
-  const liveArms: i32[] = []
-  const liveSubs: i32[] = []
-  let li = 0
-  while li < subs.length {
-    if cut && li < dead.length && dead[li] {
-      subs[li] = -2
-    } else {
-      liveArms.push(if li < jArms.length { jArms[li] } else { -1 })
-      liveSubs.push(subs[li])
-    }
-    li = li + 1
-  }
-  const arms = if cut { liveArms } else { jArms }
-  const vals = if cut { liveSubs } else { subs }
   const jf = hdField[row]
   if jf.length >= 2 && jf[0] == '?' && jf[1] == '?' {
     return coalJoinAt(arms, vals, jf)
@@ -12904,6 +12901,58 @@ function joinTreeDeadInto(
     }
   }
   return 0
+}
+
+// Walks statement `x` of a return set's body (dead when `off`), marking in `dead` the returned
+// leaves the pin never reaches: in an arm an `is` test rules out, or after a statement that
+// always exits once the pin decides its tests.
+function retStmtDeadInto(
+  x: i32,
+  off: boolean,
+  leaves: i32[],
+  dead: boolean[],
+  bNames: string[],
+  bTys: i32[],
+) {
+  if x < 0 || x >= P.nodes.length { return 0 }
+  const n = nodeAt(x)
+  if n is Block {
+    let o = off
+    for st in n.blkStmts {
+      retStmtDeadInto(st, o, leaves, dead, bNames, bTys)
+      if !o && retStmtExitsAt(st, bNames, bTys) { o = true }
+    }
+    return 0
+  }
+  if n is IfStmt {
+    const d = if off { -1 } else { isCondAtPin(n.ifCond, bNames, bTys) }
+    retStmtDeadInto(n.ifThen, off || d == 0, leaves, dead, bNames, bTys)
+    if n.ifElse >= 0 {
+      retStmtDeadInto(n.ifElse, off || d == 1, leaves, dead, bNames, bTys)
+    }
+    return 0
+  }
+  if n is RetStmt {
+    if n.retArg >= 0 { joinTreeDeadInto(n.retArg, off, leaves, dead, bNames, bTys) }
+    return 0
+  }
+  if off {
+    for lf, q in leaves {
+      if lf >= 0 && nodeContains(x, parenPeelIx(lf)) { dead[q] = true }
+    }
+  }
+  return 0
+}
+
+// Whether statement `s` always exits at the pin: an `if` by the arm its `is` test leaves there.
+function retStmtExitsAt(s: i32, bNames: string[], bTys: i32[]): boolean {
+  const n = nodeAt(s)
+  if n is IfStmt {
+    const d = isCondAtPin(n.ifCond, bNames, bTys)
+    if d == 1 { return stmtAlwaysExits(n.ifThen) }
+    if d == 0 { return n.ifElse >= 0 && stmtAlwaysExits(n.ifElse) }
+  }
+  return stmtAlwaysExits(s)
 }
 
 // The arm `is` condition `c` leaves at the pin: 1 the then-arm alone, 0 the else-arm alone, -1
