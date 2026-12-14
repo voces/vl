@@ -14,6 +14,8 @@ import {
   fnrepCallField,
   fnrepCallK,
   fnrepCallSig,
+  unitParamRepOf,
+  unitParamTyOf,
 } from "./fnrep_state"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { irOnceRefSlotAt } from "./emit_union_casts"
@@ -42,7 +44,6 @@ import {
 } from "./ir_stackify"
 import { fnEnvIdxOf, readNarrowedBoxToNull } from "./emit_capture_frames"
 import { heapFits, recIsVariant, valtypeHeapIdx } from "./ir_verify"
-import { rlSlotOfTyOrTwin } from "./emit_shape_rows"
 import {
   cloRetValSlot,
   fnReturnsClosure,
@@ -52,8 +53,7 @@ import { fnSigIsClosure } from "./emit_closure_sites"
 import { paramStructIdxOf } from "./emit_nullable_rets"
 import { fnOwnParamKind } from "./fnrep_param_kind"
 import { cloLifted } from "./ir_lift"
-import { tyRefArrElemOf } from "./emit_map_value_slots"
-import { refRepValtype } from "./ir_verify_facts"
+import { refRepValtype, refRepValtypeAt, rlSlotKeyed } from "./ir_verify_facts"
 import {
   armIdxSlot,
   irOnceRefSlot,
@@ -905,6 +905,8 @@ import {
   emitFail,
   fbOpenIf,
   fbRefNullValtype,
+  fbShapedSlot,
+  fbTableKind,
   fbValtype,
   fbValtypeNullable,
 } from "./emit_bytes"
@@ -1289,6 +1291,46 @@ function coalNodeAt(ix: i32): boolean {
   return e is BinExpr && e.binOp == "??"
 }
 
+// Writes the valtype slot `ti` declares parameter `pi` at: `unitParamDeclValtype`'s, else legacy's
+// kind `k` and slot `sl`. Where legacy names a valtype too, one that differs is refused as an
+// internal error: legacy's callers build the argument at it.
+export function unitParamDecl(ti: i32, pi: i32, k: VKind, sl: i32) {
+  const dv = unitParamDeclValtype(ti, pi)
+  if dv.length == 0 { return fbValtype(k, sl) }
+  wBytes(dv)
+  if fbShapedSlot(k, sl) < 0 && fbTableKind(k) { return 0 }
+  const lv: u8[] = []
+  const p = wTarget(lv)
+  fbValtype(k, sl)
+  wTarget(p)
+  if u8sSame(lv, dv) { return 0 }
+  return emitFail(
+    "emitProgram: internal: a kept unit's parameter is declared at its IR rep's valtype, which its legacy callers' kind and slot do not build",
+  )
+}
+
+// The valtype slot `ti`'s kept IR function declares parameter `pi` at: its rep's value valtype
+// at the parameter's type (`repValueValtype`). [] where the slot kept no IR for the parameter, or
+// its rep declares no valtype.
+export function unitParamDeclValtype(ti: i32, pi: i32): u8[] {
+  const r = unitParamRepOf(ti, pi)
+  return if r >= 0 { repValueValtype(r, unitParamTyOf(ti, pi)) } else { [] }
+}
+
+// The valtype a value of rep `r` (typed `ty` where given) is held at once set: its local valtype,
+// non-null unless its null is the bottom ref (discipline 1; a boxed null is a tag in its box). A
+// local is nullable only for wasm's set-before-get rule, which a parameter or a helper set on
+// entry does not meet.
+export function repValueValtype(r: i32, ty: i32): u8[] {
+  const out = repLocalValtype(r, ty)
+  const d0 = repOfTy(if ty >= 0 { ty } else { repTyOf(r) })
+  const d = if ty >= 0 && recSlotMissing(d0) { repOfTy(repTyOf(r)) } else { d0 }
+  const rn = repNodeAt(r)
+  const refNull = d.rdNul == 1 || rn is RNullable && rn.rnDisc == 1
+  if !refNull && out.length > 1 && out[0] == 99 { out[0] = 100 }
+  return out
+}
+
 // The valtype bytes a value of rep `r` (typed `ty` where given, whose row its rep may not name) is
 // declared at: a ref list's or closure's as `refRepValtype` keys it, a nullable reference's or
 // boxed nullable's nullable, an i32 niche's i32; none for one with no kind or no keyed shape.
@@ -1312,11 +1354,11 @@ export function repLocalValtype(r: i32, ty: i32): u8[] {
   const boxNul = d.rdNul == 4 && k == "union"
   if k == null || d.rdNul != 0 && d.rdNul != 1 && !boxNul { return out }
   if k == "reflist" || k == "closure" || k == "nulreflist" {
-    if d.rdNul == 0 { return refRepValtype(r) }
+    if d.rdNul == 0 { return refRepValtypeAt(r, ty) }
     // A nullable one is its inner's valtype, nullable (`(ref $h)` becomes `(ref null $h)`).
     const rn = repNodeAt(r)
     if d.rdNul != 1 || !(rn is RNullable) { return out }
-    const inner = refRepValtype(rn.rnInner)
+    const inner = refRepValtypeAt(rn.rnInner, ty)
     if inner.length == 0 || inner[0] != 100 { return out }
     inner[0] = 99
     return inner
@@ -1463,8 +1505,8 @@ function lwRepHeap(r: i32, ty: i32): i32 {
   if h >= 0 { return h }
   if k == "reflist" || k == "nulreflist" {
     // A nullable ref list is its inner's heap; a list's type keys its wrapper by its element.
-    if rn is RNullable { return lwRepHeap(rn.rnInner, -1) }
-    const slot = if d.rdSlot < 0 { rlSlotOfTyOrTwin(tyRefArrElemOf(repTyOf(r))) } else { d.rdSlot }
+    if rn is RNullable { return lwRepHeap(rn.rnInner, ty) }
+    const slot = if d.rdSlot < 0 { rlSlotKeyed(r, ty) } else { d.rdSlot }
     return i32At(rlWrapIdx, slot)
   }
   return lwKindHeap(k, d.rdSlot)
@@ -1567,11 +1609,13 @@ function lwNoteBuilt(heap: i32) {
 }
 
 // The heap type function `ti` declares its parameter `i` at, as its function type reads it
-// (`emitOneFuncType`: `fnOwnParamKind`, `paramStructIdxOf`), or -1.
+// (`unitParamDeclValtype`'s heap, else `fnOwnParamKind` and `paramStructIdxOf`), or -1.
 function lwCalleeParamHeap(ti: i32, i: i32): i32 {
   if ti < 0 || ti >= fnStmts.length { return -1 }
   const fn = nodeAt(fnStmts[ti])
   if !(fn is FuncDecl) || i < 0 || i >= fn.fnParams.length { return -1 }
+  const dv = unitParamDeclValtype(ti, i)
+  if dv.length > 0 { return valtypeHeapIdx(dv) }
   const p = fn.fnParams[i]
   return lwKindHeap(fnOwnParamKind(ti, i), paramStructIdxOf(p))
 }
@@ -9726,11 +9770,10 @@ function helperValtype(r: i32) {
   }
   const t = valtypeOf(r)
   if t >= 0 { return wU8(t) }
-  const b = repLocalValtype(r, -1)
-  if b.length == 0 { return irLMiss("helper local rep") }
   // A helper sets its one local before any read on a straight line, so it is declared at the
-  // rep's value valtype: non-null where no value of the rep is null.
-  if b[0] == 99 && repOfTy(repTyOf(r)).rdNul != 1 { b[0] = 100 }
+  // rep's value valtype.
+  const b = repValueValtype(r, -1)
+  if b.length == 0 { return irLMiss("helper local rep") }
   return wBytes(b)
 }
 

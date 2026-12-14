@@ -44,8 +44,8 @@ import {
   fnrepLocalAny,
   fnrepLocalTyOf,
   fnrepResultTyOf,
-  unitParamTysReset,
-  unitParamTysSet,
+  unitParamsReset,
+  unitParamsSet,
 } from "./fnrep_state"
 import {
   fnrepDecidedTyAt,
@@ -1438,7 +1438,7 @@ export function irPrebuildReset() {
   ibRc = Map()
   ibRcN = 0
   preKept = Map()
-  unitParamTysReset()
+  unitParamsReset()
   startKept = Map()
   startPos = 0
   preDecl = Map()
@@ -1565,6 +1565,7 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
     irFnrepDeclined(fnPos)
     // A build again after R2a's re-type that declines leaves no IR from before the re-type.
     preKept.delete(fnPos)
+    unitParamsSet(fnPos, [])
     preDecl[fnPos] = {
       pdBuilt: built,
       pdMissAt: missAtOr(fnIx),
@@ -1584,14 +1585,18 @@ function keepBuilt(fnPos: i32) {
   // The unit's parameter types are its vars' (`buildParams`), which its header and callers read.
   const kfn = if fnPos >= 0 && fnPos < fnStmts.length { nodeAt(fnStmts[fnPos]) } else { null }
   if kfn is FuncDecl {
-    const pts: i32[] = []
+    const ps: { upTy: i32, upRep: i32 }[] = []
     for kp in kfn.fnParams {
       const kv = ibDeclVar.get(kp) ?? -1
-      pts.push(
-        if kv >= 0 && kv < ib.irVars.length { ib.irVars[kv].vTy } else { -1 },
+      const has = kv >= 0 && kv < ib.irVars.length
+      ps.push(
+        {
+          upTy: if has { ib.irVars[kv].vTy } else { -1 },
+          upRep: if has { ib.irVars[kv].vRep } else { -1 },
+        },
       )
     }
-    unitParamTysSet(fnPos, pts)
+    unitParamsSet(fnPos, ps)
   }
   // The shadow reads the unit's node reps, which compaction drops on a non-leaf.
   if fnrepWalkOn() { irFnrepUnit(fnPos, ib, ibDeclVar) }
@@ -13522,8 +13527,13 @@ function builtAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
 function deliverFresh(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd | null {
   const row = freshRowOf(ix, dst, dstTy)
   if row < 0 { return null }
-  const ty = if dstTy >= 0 { dstTy } else { repTyOf(dst) }
-  return objLitAt(b, unwrapParen(ix), dst, ty, row, false)
+  return objLitAt(b, unwrapParen(ix), dst, dstTyAt(dst, dstTy), row, false)
+}
+
+// The type a value delivered at rep `dst` is built at: `dstTy` where its rep is `dst`, else `dst`'s
+// own. A delivery's site type can name a part of `dst` (a list field's element), never another rep.
+function dstTyAt(dst: i32, dstTy: i32): i32 {
+  return if dstTy >= 0 && repNodeOfTy(dstTy) == dst { dstTy } else { repTyOf(dst) }
 }
 
 // Whether `ix` is an object literal on the struct arm, not already at plain record rep `dst`,
@@ -13555,7 +13565,7 @@ function freshRowAt(ix: i32, dst: i32, st: i32): i32 {
 // A literal at `dst` already, laid out at another row the destination type has (a same-layout
 // twin), is fresh there too, the type's row naming the layout where the type is open.
 function freshRowOf(ix: i32, dst: i32, dstTy: i32): i32 {
-  const ty = if dstTy >= 0 { dstTy } else { repTyOf(dst) }
+  const ty = dstTyAt(dst, dstTy)
   if ty < 0 || repNodeOfTy(ty) != dst { return -1 }
   const own = structIndexOfTy(ty)
   if own >= 0 && freshTwinAt(ix, dst, own) { return own }
@@ -13936,7 +13946,7 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     && cloValueIsTwin(unwrapParen(ix))
     && instanceAt(unwrapParen(ix), dst)
   ) {
-    const ty = if dstTy >= 0 && repNodeOfTy(dstTy) == dst { dstTy } else { repTyOf(dst) }
+    const ty = dstTyAt(dst, dstTy)
     return cloValue(b, unwrapParen(ix), dst, ty)
   }
   // A function name typed as a tagged set's id, read where the set marks no leaf, is the closure
@@ -13947,7 +13957,7 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     && repNodeAt(dst) is RClosure
     && taggedNameCloValue(ix)
   ) {
-    const ty = if dstTy >= 0 && repNodeOfTy(dstTy) == dst { dstTy } else { repTyOf(dst) }
+    const ty = dstTyAt(dst, dstTy)
     return cloValue(b, unwrapParen(ix), dst, ty)
   }
   // A box local narrowed to a record arm at a record destination: the box, then the table's
@@ -14180,7 +14190,7 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
     && exprRepOf(mc) < 0
     && exprPrePathWhy(mc, ibFnIx) == ""
   ) {
-    const mt = if dstTy >= 0 && repNodeOfTy(dstTy) == dst { dstTy } else { repTyOf(dst) }
+    const mt = dstTyAt(dst, dstTy)
     return irBLetTempTy(b, { mnAt: mc }, ix, dst, mt)
   }
   // A hole's map read `l ?? d` into a box is legacy's null-test `if` (`coalHoleMapIfOf`), each
@@ -16533,7 +16543,7 @@ function freshListTy(u: i32, dst: i32, dstTy: i32): i32 {
   const d = repNodeAt(dst)
   if !(n is ArrayLit) || !(d is RList) || !freshListLit(u) { return -1 }
   if exprRepOf(u) == dst { return -1 }
-  const ty = if dstTy >= 0 { dstTy } else { repTyOf(dst) }
+  const ty = dstTyAt(dst, dstTy)
   if ty < 0
     || irTyOpen(ty)
     || repNodeOfTy(ty) != dst
@@ -19600,7 +19610,7 @@ function recordArmsUnboxTemp(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   if !(repNodeAt(irBOpRep(v)) is RBox) {
     return irBMiss("record arms unbox operand")
   }
-  const ut = if dstTy >= 0 && repNodeOfTy(dstTy) == dst { dstTy } else { repTyOf(dst) }
+  const ut = dstTyAt(dst, dstTy)
   return irBLetTempTy(
     b,
     {
