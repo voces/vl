@@ -206,6 +206,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - Each set a container slot is stored at (its container's element or field type, or the set an
     access of the slot is typed at where that set holds every member) that misses a known member
     place-sig's decision build reaches in the slot (`fnTagSlotReaches`) is held as closures.
+    Slots read through one slot hold one storage: slots of one name join where their containers
+    are held by one slot class, to a fixpoint (a nested slot joins as its holder does), and the
+    sets stored at joined slots are held together (`fnTagSlotJoins`, closed in the final extern
+    worklist).
   - The check's rule (`ftDecideByRule`): it tags each set of two or more declared functions, none
     capturing, delivered at no closed function type and nested with no set that is, and each
     one-member set a tagged set holds. A member is an id only where it is called by its
