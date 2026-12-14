@@ -398,8 +398,11 @@ binding a shared type parameter at a set that misses a value the body writes to 
 Partial: the decision runs over whole-program IR, but owns only the classes it covers.
 - Gap: the type-parameter flow fact (`tvFlowNote`) is a type-keyed co-producer beside place-sig's
   per-place sets, folded in when the join reads place-sig's classes (R3-3). It does not yet cover a
-  type parameter that also annotates a non-bare parameter (`xs: F[]`, which
-  `compiler/emit_elab.vl:elabSetArgBind` and `elabCallArgSetTy` key at the holder's set), a flow
+  type parameter that also annotates a non-bare parameter (`xs: F[]`): the holder readers
+  `compiler/emit_elab.vl:elabSetArgBind` and `elabCallArgSetTy` key it at the holder argument's set
+  only where every argument reaching it carries that set (`elabHolderSetCovers`), and otherwise
+  hold it as a closure, whose holder conversion is refused, until the shared join covers nested
+  annotation positions. Nor does it cover a flow
   crossing declarations (a nested generic's own parameter written to the encloser's slot), or a
   value join built without `assignable` (an `if` value).
 - Gap: a spread is a move into its literal (place-sig's Orientation), but the check holds no set
