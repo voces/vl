@@ -1,4 +1,9 @@
-import { fnNameIsLambda, tailValueLeaves } from "./ast"
+import {
+  fnNameIsLambda,
+  hasNamedArgs,
+  orderArgsByParamNames,
+  tailValueLeaves,
+} from "./ast"
 import { fnrepWalked, fnrepWalkedReset } from "./fnrep_state"
 import { monoLamTplReset, monoLamTplStep } from "./emit_lam_tpl"
 import {
@@ -43,6 +48,7 @@ import {
   cwBindingOf,
   cwBindingOnlyRead,
   cwCalleeDeclOf,
+  cwCalleeRecvOf,
   cwDeclAssigned,
   cwDeclFieldFnWrites,
   cwDeclFnWrites,
@@ -6196,8 +6202,31 @@ export function fnTagWriteJoinsMint() {
   let x = 0
   while x < P.nodes.length {
     const c = nodeAt(x)
-    const cf = if c is Call && c.callFn >= 0 && nodeAt(parenPeelIx(c.callFn)) is Ident { identFnDeclOf(parenPeelIx(c.callFn)) } else { -1 }
+    // A method call `r.m(a)` hands `m`'s parameters what the free call `m(r, a)` does, and a
+    // named argument the parameter it names.
+    const cf = if c is Call && c.callFn >= 0 { cwCalleeDeclOf(c.callFn) } else { -1 }
     const f = if cf >= 0 { nodeAt(cf) } else { null }
+    const recv = if cf >= 0 && c is Call { cwCalleeRecvOf(c.callFn) } else { -1 }
+    const args: i32[] = if recv >= 0 { [recv] } else { [] }
+    if c is Call && f is FuncDecl {
+      if hasNamedArgs(c.callArgNames) {
+        const pns: string[] = []
+        let k = args.length
+        while k < f.fnParams.length {
+          const pn = nodeAt(f.fnParams[k])
+          pns.push(if pn is Param { pn.parName } else { "" })
+          k = k + 1
+        }
+        // An unfilled slot (-1) ends the list; the parameters after it take their defaults.
+        let gap = false
+        for a in orderArgsByParamNames(pns, c.callArgs, c.callArgNames) {
+          if a < 0 { gap = true }
+          if !gap { args.push(a) }
+        }
+      } else {
+        for a in c.callArgs { args.push(a) }
+      }
+    }
     if c is LetDecl && c.letInit >= 0 {
       fnTagValueJoinMint(parenPeelIx(c.letInit), jn, ju)
     }
@@ -6206,13 +6235,13 @@ export function fnTagWriteJoinsMint() {
     }
     if c is Call && f is FuncDecl {
       const ats: i32[] = []
-      for a in c.callArgs { ats.push(nodeTyIxOf(parenPeelIx(a))) }
+      for a in args { ats.push(nodeTyIxOf(parenPeelIx(a))) }
       let i = 0
       while i < ats.length && i < f.fnParams.length {
         if fnTagWritesDeclared(f.fnParams[i], cf) {
           fnTagListJoinSet(cf, f, i, ats)
         }
-        fnTagFieldHandNote(f.fnParams[i], parenPeelIx(c.callArgs[i]), ats[i])
+        fnTagFieldHandNote(f.fnParams[i], parenPeelIx(args[i]), ats[i])
         i = i + 1
       }
     }
