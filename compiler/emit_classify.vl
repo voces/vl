@@ -698,7 +698,7 @@ import {
   repSigTokOfTy,
   repSlotOfKind,
 } from "./emit_rep_slot"
-import { nameFieldCodeTy } from "./emit_shape_intern"
+import { internShapeDeepTy, nameFieldCodeTy } from "./emit_shape_intern"
 import {
   ALK_F64,
   ALK_I64,
@@ -919,6 +919,7 @@ import {
   declaredSlotOf,
   rlElemTyIxAt,
   rlSlotOfTy,
+  rlTagOpenKeyTy,
   sFieldIndex,
 } from "./emit_struct_order"
 import {
@@ -3338,7 +3339,10 @@ export function letCellSlot(stmtIx: i32, fnIx: i32, k: VKind): i32 {
   // A map's shape is read off its type; a list's row is what its stores and initializer
   // deliver, which its type's rep cannot see.
   if k == "map" || k == "nulmap" { return letMapShapeOfTy(stmtIx, fnIx) }
-  if k == "reflist" { return letRefListSlot(stmtIx, fnIx) }
+  if k == "reflist" {
+    const ls = letRefListSlot(stmtIx, fnIx)
+    return if ls >= 0 { ls } else { letTagOpenRowMint(stmtIx, fnIx) }
+  }
   // A packed list's row is a function of its type alone.
   if k == "u8list" || k == "nulu8list" {
     return repSlotOfKind(k, letBindTy(stmtIx, fnIx))
@@ -3371,6 +3375,19 @@ function letListRowMint(letIx: i32, fnIx: i32) {
   const e = tyRefArrElemOf(t)
   if e >= 0 && tyAt(e) is TyArray && rlSlotOfTy(e) < 0 { unMemRefArrArmSlot(t) }
   return 0
+}
+
+// The row binding `letIx`'s list cell takes where `letRefListSlot` finds none and its element is
+// a record open only in tagged sets: the record's struct row and its list row, minted by their rep
+// (`rlTagOpenKeyTy`). -1 for any other binding.
+function letTagOpenRowMint(letIx: i32, fnIx: i32): i32 {
+  const t = tyPeelNul(letBindTy(letIx, fnIx))
+  if t < 0 || !unMemIsRefElemArray(t) { return -1 }
+  const e = tyRefArrElemOf(t)
+  if e < 0 || !(tyAt(e) is TyObj) || rlTagOpenKeyTy(e) == e { return -1 }
+  if structRowOfRecordTy(e) < 0 { internShapeDeepTy(e) }
+  unMemRefArrArmSlot(t)
+  return letRefListSlot(letIx, fnIx)
 }
 
 // Mints the rows binding `letIx`'s annotation names, on the read of its cell's slot.
