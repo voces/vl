@@ -78,6 +78,7 @@ import {
   fnTagMembers,
   fnTagSetIds,
   fnTagSetOfTy,
+  fnTagSlotJoinNote,
   fnTagSlotReachNote,
   ikSlotArgs,
   setPinApply,
@@ -1939,6 +1940,7 @@ export function placeSigSetCallRows() {
   // The tag decision's reach of each container slot, where some set could be decided.
   if fnTagSetIds().length > 0 {
     for t, ms in placeSigDecisionReach() { fnTagSlotReachNote(t, ms) }
+    for t, js in placeSigDecisionJoins() { fnTagSlotJoinNote(t, js) }
   }
   // The sets are built only when some call reads them.
   if calls.length == 0 { return 0 }
@@ -2588,10 +2590,13 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
   }
   // The set each slot is stored at, -1 where none or an access is typed at a set holding it all.
   const slotSet: {[i32]: i32} = Map()
+  // Each slot's own storage set, the set its container's type carries there, else -1.
+  const ownSet: {[i32]: i32} = Map()
   for _key, q in psSlots {
     const o = psSlotObj[q] ?? -1
     const ct = if o >= 0 && o < P.nodes.length { nonNullTy(nodeTyIxOf(o)) } else { -1 }
     const t = if ct >= 0 { psSlotSetOf(ct, psSlotKey[q] ?? "") } else { -1 }
+    ownSet[q] = t
     const sq = setOf(q)
     let joined = -1
     for js in accSets[q] ?? [] {
@@ -2622,7 +2627,66 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
     }
     b = b + 1
   }
+  // Containers stored in one container slot: a read of that slot sees their slots of each name
+  // (`psJoinSlots`). A parameter or binding handed each at a different time joins none.
+  psDecisionJoins = Map()
+  for _sk, sq0 in psSlots {
+    const cks: i64[] = []
+    for k in psSet[sq0] ?? [] {
+      if k != PS_OPAQUE_KEY && !psKeyIsFn(k) && psObjSlots.has(k) {
+        cks.push(k)
+      }
+    }
+    if cks.length >= 2 { psJoinSlots(cks, ownSet, out) }
+  }
   return out
+}
+
+// Per storage set, the other storage sets of slots stored beside its own in one container slot.
+let psDecisionJoins: {[i32]: i32[]} = Map()
+export function placeSigDecisionJoins(): {[i32]: i32[]} {
+  return psDecisionJoins
+}
+
+// The slots of one name of containers `cks`, stored together in one container slot, hold one
+// storage: their storage sets join (`psDecisionJoins`), and a slot stored at no set holds its
+// members in each of those sets' slots (`out`).
+function psJoinSlots(cks: i64[], ownSet: {[i32]: i32}, out: {[i32]: i32[]}) {
+  const byName: {[string]: i32[]} = Map()
+  for k in cks {
+    for q in psObjSlots[k] ?? [] {
+      const n = psSlotKey[q] ?? ""
+      const l = byName[n] ?? []
+      if !psHasI(l, q) { l.push(q) }
+      byName[n] = l
+    }
+  }
+  for _n, qs in byName {
+    if qs.length < 2 { continue }
+    const ts: i32[] = []
+    for q in qs {
+      const t = ownSet[q] ?? -1
+      if t >= 0 && !psHasI(ts, t) { ts.push(t) }
+    }
+    for t in ts {
+      const jl = psDecisionJoins[t] ?? []
+      for u in ts {
+        if u != t && !psHasI(jl, u) { jl.push(u) }
+      }
+      psDecisionJoins[t] = jl
+    }
+    for q in qs {
+      if (ownSet[q] ?? -1) >= 0 { continue }
+      for t in ts {
+        const ms = out[t] ?? []
+        for m in setOf(q) {
+          if !psHasI(ms, m) && !psIsAdapter(m) { ms.push(m) }
+        }
+        out[t] = ms
+      }
+    }
+  }
+  return 0
 }
 
 // Whether `m` is a function-value adapter the check minted (its parameters are named `$...`, which
