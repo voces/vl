@@ -1,3 +1,4 @@
+import { instCallByNameDecl } from "./inst_call_reach_state"
 import {
   fnTagTyIsTagged,
   fnTagWrittenHoldsFn,
@@ -3972,6 +3973,7 @@ export let decHeldForeignCall = 0
 export let decHeldForeignRoots: i32[] = []
 export let decHeldNeverCall = 0
 export let decHeldGenericAlias = 0
+export let decHeldGenericResult = 0
 export let decHeldMapResult = 0
 export let decHeldIdentity = 0
 export let decHeldHigher = 0
@@ -4012,6 +4014,30 @@ export function irFnrepCallers(): {[i32]: i32[]} { return callersByCallee() }
 // The agreeing classes kept at their tables with nothing rebuilt (`irFnrepRetype`).
 let agreedRoots: {[i32]: boolean} = Map()
 
+// Whether a place of `ps` sits inside a container a call of a generic declaration returns.
+function inGenericResult(ps: i32[], kidHome: {[i32]: i32}): boolean {
+  for q in ps {
+    let h = kidHome[q] ?? -1
+    while h >= 0 {
+      if declIsGeneric(instCallByNameDecl(placeNodeOf(h))) { return true }
+      h = kidHome[h] ?? -1
+    }
+  }
+  return false
+}
+
+// Whether function declaration `d` is generic: a type parameter, or a parameter with no annotation.
+function declIsGeneric(d: i32): boolean {
+  const n = if d >= 0 { nodeAt(d) } else { null }
+  if !(n is FuncDecl) { return false }
+  if n.fnTyParams.length > 0 { return true }
+  for pi in n.fnParams {
+    const pn = nodeAt(pi)
+    if pn is Param && pn.parType < 0 { return true }
+  }
+  return false
+}
+
 export function irFnrepRetype(): i32 {
   flipUnits = []
   fnrepResultsClear()
@@ -4042,6 +4068,7 @@ export function irFnrepRetype(): i32 {
   decHeldForeignRoots = []
   decHeldNeverCall = 0
   decHeldGenericAlias = 0
+  decHeldGenericResult = 0
   decHeldMapResult = 0
   decHeldIdentity = 0
   decHeldHigher = 0
@@ -4371,6 +4398,13 @@ export function irFnrepRetype(): i32 {
     if neverCall {
       decHeldNeverCall = decHeldNeverCall + 1
       decWhy[r] = "held-never-call"
+      continue
+    }
+    // A container a generic's call returns is typed at the generic's instance, which no re-type of
+    // this class moves; a class holding a place inside one keeps today's storage.
+    if inGenericResult(ps, kidHome) {
+      decHeldGenericResult = decHeldGenericResult + 1
+      decWhy[r] = "held-generic-result"
       continue
     }
     // A global holding a generic's alias is written as that generic's closure core, which the
