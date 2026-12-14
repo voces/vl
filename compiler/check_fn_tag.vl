@@ -34,8 +34,10 @@ import {
   ForIn,
   FuncDecl,
   Ident,
+  IfStmt,
   Index,
   LetDecl,
+  MatchExpr,
   Member,
   ObjLit,
   P,
@@ -91,7 +93,7 @@ import {
 import { parenPeelIx } from "./check_places"
 import { nonNullTy, tyHasTyVar, tyHoldsHole } from "./tyquery"
 
-import { i32ListHas, i32ListPlus, strListHas } from "./listutil"
+import { i32ListHas, i32ListPlus, strListHas, strListIndexOf } from "./listutil"
 import { elabFactSoleSet } from "./elab_facts"
 
 import {
@@ -104,16 +106,6 @@ import { recFnValueLeaves } from "./check_type_shape"
 import { identFnDeclOf } from "./check_scopes"
 
 import {
-  fnTagBindNote,
-  fnTagMembersWithin,
-  fnTagSetIds,
-  fnTagValueDstOf,
-  fnTagValueSites,
-  fnTagWriteJoinsMint,
-  handBackCalledIx,
-} from "./check_elab_cap"
-
-import {
   elabLiveTyOf,
   fnTagArmMemberNote,
   fnTagArmMemberOf,
@@ -121,6 +113,7 @@ import {
   fnTagArmsAtSet,
   fnTagArmsBoundIs,
   fnTagArmsBoundNote,
+  fnTagBindNote,
   fnTagCallArms,
   fnTagCallMsgAtOf,
   fnTagCallMsgOf,
@@ -134,9 +127,12 @@ import {
   fnTagEtaValue,
   fnTagEtaWant,
   fnTagHeldNote,
+  fnTagJoinReads,
   fnTagLitHeldRep,
   fnTagMark,
   fnTagMembers,
+  fnTagMembersWithin,
+  fnTagSetIds,
   fnTagSetIsTagged,
   fnTagSetOfTy,
   fnTagTaggedSets,
@@ -144,6 +140,10 @@ import {
   fnTagUnionHoldsFn,
   fnTagValueArmsAt,
   fnTagValueArmsAtSet,
+  fnTagValueDstOf,
+  fnTagValueSites,
+  fnTagWriteJoinsMint,
+  handBackCalledIx,
 } from "./check_elab_cap"
 
 // The lambda literals every call of which is an arm's: one whose one position is a list element,
@@ -277,8 +277,8 @@ let ftTopStmts: {[i32]: boolean} = Map()
 function ftIdOk(d: i32): boolean {
   const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   if !(f is FuncDecl) { return false }
-  if f.fnName != "" && !fnNameIsLambda(f.fnName) {
-    return ftTopStmts[d] ?? false
+  if f.fnName != "" && !fnNameIsLambda(f.fnName) && (ftTopStmts[d] ?? false) {
+    return true
   }
   return ftLambdaIdOk(d)
 }
@@ -421,6 +421,13 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       vs.push(sv)
       us.push(st)
     }
+    // So is a value join whose own closed type holds a function at no set: its arms' values meet
+    // there.
+    const jt = if ln is IfStmt || ln is MatchExpr { nodeTyIxOf(lx) } else { -1 }
+    if jt >= 0 && !tyHoldsHole(jt) && !tyHasTyVar(jt) && ftSetlessIn(jt, 0) {
+      vs.push(lx)
+      us.push(jt)
+    }
     // A value returned at a written result type, or an arrow's body value, is held as it stores it.
     const rv = if ln is RetStmt { ln.retArg } else { exprBodyOf(lx) }
     const rf = if ln is RetStmt && rv >= 0 { recEnclosingFn(lx) } else { -1 }
@@ -494,6 +501,26 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     }
     // A pinned binding's synthesized annotation is no written record type.
     const pin = recAdProg.pinned[sx] ?? false
+    // A record literal at a written record type delivers each function field's value at that
+    // field's written type, as a binding written there does.
+    const nv = if pin { 0 } else { vs.length }
+    let fi0 = 0
+    while fi0 < nv {
+      const fo = if us[fi0] >= 0 { tyAt(nonNullTy(us[fi0])) } else { null }
+      const fl = nodeAt(parenPeelIx(vs[fi0]))
+      if fo is TyObj && fl is ObjLit {
+        for fx in fl.objFields {
+          const fe = nodeAt(fx)
+          const fj = if fe is FieldInit { strListIndexOf(fo.objFieldNames, fe.fiName) } else { -1 }
+          const ft = if fj >= 0 { fo.objFieldTypes[fj] } else { -1 }
+          if fe is FieldInit && ft >= 0 && ftSetlessIn(ft, 1) {
+            vs.push(fe.fiValue)
+            us.push(ft)
+          }
+        }
+      }
+      fi0 = fi0 + 1
+    }
     for v, vi in vs {
       const held: i32[] = []
       // A set the value carries into a union of function types each member fits is boxed per member
@@ -531,14 +558,15 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     }
     lx = lx + 1
   }
-  // A set nested with an extern is one; a join does not inherit an extern a delivery alone made.
+  // A set nested with an extern is one; a join inherits one only through a shared read or held.
   const held: {[i32]: boolean} = Map()
   while work.length > 0 {
     const e = work.pop() ?? -1
     for m in fnTagMembers(e) {
       for t in setsOf[m] ?? [] {
         if !(ext[t] ?? false)
-          && (fnTagMembersWithin(t, e) || held.has(e) && fnTagMembersWithin(e, t)) {
+          && (fnTagMembersWithin(t, e)
+          || (held.has(e) || i32ListHas(fnTagJoinReads[t] ?? [], e)) && fnTagMembersWithin(e, t)) {
           ext[t] = true
           held[t] = true
           work.push(t)
@@ -647,7 +675,9 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       unnoted[us] = ul
     }
     const t = if n is FuncDecl { nodeTyOf(x) } else if n is Ident { nodeTyIxOf(x) } else { -1 }
-    const d = if n is Ident { identFnDeclOf(x) } else if n is FuncDecl { x } else { -1 }
+    // The read's resolved declaration: a nested one's scope is closed once the check has walked it.
+    const rd = if n is Ident { identDeclOf(x) } else if n is FuncDecl { x } else { -1 }
+    const d = if rd >= 0 && nodeAt(rd) is FuncDecl { rd } else { -1 }
     const own = if t >= 0 { fnTagSetOfTy(t) } else { -1 }
     const s = if own >= 0 { own } else if (n is Ident || n is FuncDecl && fnNameIsLambda(n.fnName))
       && d >= 0
@@ -1201,15 +1231,14 @@ function ftSigTagged(t: i32): boolean {
   return false
 }
 
-// Whether lambda `x` can stand as an id: it reads only its own bindings and the module's, so a
-// call by its declaration needs no environment, and calls none of its parameters, whose instance
-// is chosen by the function a caller hands it rather than by the one arm an id calls, unless every
-// call of it is an arm's (`ftArmOnlyLams`).
+// Whether lambda `x` can stand as an id: it reads only its own bindings, the module's and top-level
+// functions (a local's captures fold in, D1761), so a call by its declaration needs no environment,
+// and calls none of its parameters, whose instance the caller's function chooses, not the one arm
+// an id calls, unless every call of it is an arm's (`ftArmOnlyLams`).
 function ftLambdaIdOk(x: i32): boolean {
   const f = nodeAt(x)
   if !(f is FuncDecl) { return false }
-  // A lambda cloned per instance of a body of no one signature, written to a holder declared
-  // outside that body, is one storage for several creations: it has no one id.
+  // A lambda cloned per instance of an open body, written to a holder outside it, has no one id.
   const ef = recEnclosingFn(x)
   const up = if ef >= 0 && ftNoOneSig(ef) && cwIxCovers(x) { cwIxUp[x] } else { -1 }
   const un = if up >= 0 { nodeAt(up) } else { null }
@@ -1231,7 +1260,9 @@ function ftLambdaIdOk(x: i32): boolean {
     const yn = nodeAt(y)
     if yn is Ident {
       const d = identDeclOf(y)
-      if d >= 0 && !(inside[d] ?? false) && cwUseCaptures(y) { return false }
+      const cap = d >= 0
+        && (cwUseCaptures(y) || nodeAt(d) is FuncDecl && !ftIdOk(d))
+      if cap && !(inside[d] ?? false) { return false }
     }
     if (
       yn is Call
@@ -1244,7 +1275,6 @@ function ftLambdaIdOk(x: i32): boolean {
   return true
 }
 
-// The deliveries of a choice to a closed function type noted by this check.
 // Whether closed function type `dt`'s result is a union or nullable that function type `et`'s
 // result is not: a value returning a member's own type is boxed into it to be returned at `dt`.
 function ftEscRetWidens(et: i32, dt: i32): boolean {
