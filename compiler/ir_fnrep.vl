@@ -260,7 +260,7 @@ import { monoGenericAliasFe } from "./emit_mono"
 import {
   elabFnSetTyMintSet,
   fnSetDecidedTag,
-  fnTagCallSetOf,
+  fnTagArmsAt,
   fnTagLeafId,
   fnTagMembers,
   fnTagSetIsTagged,
@@ -281,6 +281,7 @@ import { cloSigKeyExt, envSlotShift, readRepMemoAdvance } from "./emit_classify"
 import { cloSigPosOfKey, cloSigTypeIdxAt } from "./emit_fn_ret_kinds"
 import { sigKeyOfTy } from "./emit_sig_tokens"
 import { bundleSigsOfParam } from "./emit_bundle"
+import { tagSetAtPos } from "./tag_set_at"
 import {
   TSK_CLO_BUNDLE,
   cloSigKeys,
@@ -4863,10 +4864,12 @@ const READER_MISS_MSG = "emitProgram: internal error: a node FNREP re-typed read
 
 const LOST_FIELD_MSG = "emitProgram: a function written into this record field cannot yet be dispatched at this call, which would run a function the record held before (D18427)"
 
-// A tag call through a class holding a field some statement assigns, which the decision neither
-// re-typed nor served, dispatches over its type's set. The class test is a prefilter; a hit is
-// judged by the members reaching the call's callee place (`reachSets`, `reachSites`), and one
-// outside that set would run another function, so the program is refused here.
+const LOST_MSG = "emitProgram: a function reaching this call is not among the ones its dispatch covers, which would run another function (D19407)"
+
+// A tag call through a class the decision neither re-typed nor served dispatches over its type's
+// set. A class member outside that set is a prefilter; a hit is judged by the members reaching the
+// call's callee place (`reachSets`, `reachSites`), and one outside that set would run another
+// function, so the program is refused here: a lost call is never emitted.
 function lostGuard() {
   const fieldRoot: {[i32]: boolean} = Map()
   for kp in setKids { fieldRoot[find(kp)] = true }
@@ -4881,12 +4884,10 @@ function lostGuard() {
   while c < crPlace.length {
     if crDecl[c] >= 0 {
       const r = find(crPlace[c])
-      if fieldRoot[r] ?? false {
-        const l = msOf[r] ?? []
-        const k = srcKey(crDecl[c])
-        if !strListHas(l, k) { l.push(k) }
-        msOf[r] = l
-      }
+      const l = msOf[r] ?? []
+      const k = srcKey(crDecl[c])
+      if !strListHas(l, k) { l.push(k) }
+      msOf[r] = l
     }
     c = c + 1
   }
@@ -4895,10 +4896,18 @@ function lostGuard() {
   let v = 0
   while v < vcPlace.length {
     const r = find(vcPlace[v])
-    const s = if vcToday[v] == "tag" && !(decided[r] ?? false) { fnTagCallSetOf(vcAt[v]) } else { -1 }
-    if s >= 0 && (fieldRoot[r] ?? false) {
-      const today: string[] = []
-      for t in fnTagMembers(s) { today.push(srcKey(t)) }
+    // The members of the arms the call's own unit dispatches over (`tagSetAtPos`), not of one
+    // instance's noted set.
+    const u = vcUnit[v]
+    const fx = if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 }
+    const s = if vcToday[v] == "tag" && !(decided[r] ?? false) && fx >= 0 { tagSetAtPos(vcAt[v], fx, u) } else { -1 }
+    const today: string[] = []
+    for a in if s >= 0 { fnTagArmsAt(vcAt[v], s) } else { [] } {
+      const an = nodeAt(a)
+      const ad = if an is Call && an.callFn >= 0 { identDeclOf(unwrapParen(an.callFn)) } else { -1 }
+      if ad >= 0 { today.push(srcKey(ad)) }
+    }
+    if today.length > 0 {
       let miss = false
       for m in msOf[r] ?? [] {
         if !strListHas(today, m) { miss = true }
@@ -4918,10 +4927,12 @@ function lostGuard() {
   let i = 0
   while i < cand.length {
     const p = vcPlace[cand[i]]
-    for ms in [gate[p] ?? [], all[p] ?? []] {
+    // Outside a written field, a member reaching only through a container slot is not judged here.
+    const fr = fieldRoot[find(p)] ?? false
+    for ms in if fr { [gate[p] ?? [], all[p] ?? []] } else { [gate[p] ?? []] } {
       for m in ms {
         if m < reachKeys.length && !strListHas(todays[i], reachKeys[m]) {
-          emitFailAt(LOST_FIELD_MSG, vcAt[cand[i]])
+          emitFailAt(if fr { LOST_FIELD_MSG } else { LOST_MSG }, vcAt[cand[i]])
           return 0
         }
       }
