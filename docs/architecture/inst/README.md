@@ -732,6 +732,11 @@ template's type is not every instance's (legacy below), beside its co-producer
   the template (`compiler/check_assignable.vl:assignableExpr`), and writes made where stamps do
   not stand at the template (`stampsStand`). Removed by recording each such destination as a term
   unconditionally where stamps stand, as the store sites do.
+- The re-check of a generic's body at an instance retypes a member typed at the generic's type
+  parameter, and the reads of a slot holding it, without the function set the tag decision gave
+  the template (`compiler/emit_classify.vl:letLitHeldTy`); `elabLetSets` banks a literal over a
+  parameter only, not one over a lambda or a nested function. FNREP holds such members as closures
+  (`compiler/check_fn_tag.vl:ftIdOk`) until the re-check carries decided sets.
 - A join of same-shape record literals delivered at a hole is fitted at its own record type at
   the instance, not arm by arm, so where the closed record stores a field differently it is not
   built there and emit has no conversion. Removed when an instance fits a join's hole term arm by

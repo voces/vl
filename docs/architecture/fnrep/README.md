@@ -220,10 +220,22 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     adds its members to each joined set's slot reach. A binding, parameter or result holding
     several containers joins none: a read through it is typed at its own set, and a container
     moved into a slot joins there.
+  - A value call whose callee's type is closed and names no set (an instance's copy, read across
+    a return or a binding) calls set `t` where every instance agrees its callee holds exactly
+    `t`'s members, no unknown supplier among them (`setOf`), and the callee is a read of slots
+    whose containers' types each store them at `t`, none a type a declaration writes stores (its
+    storage is the written type's, which the check delivers) (`compiler/check_place_sig.vl:
+    placeSigDecisionCallSets`, noted as `fnTagSiteCalls`). A callee typed open at the call (a
+    hole or a type parameter) is each instance's to bind, and a call whose callee's type is
+    generic at the call is an instantiation the check binds (`IV_CALL`), no set call. Those calls
+    take `t`'s set-call instances and, where it is tagged, its arms (`ftDecideByRule`'s unnoted
+    calls); they read the set the slot's container type stores, not the storage the rule decides,
+    and are no input to that decision (`ftValueCalls`).
   - The check's rule (`ftDecideByRule`): it tags each set of two or more declared functions, none
     capturing, delivered at no closed function type and nested with no set that is, and each
     one-member set a tagged set holds. A member is an id only where it is called by its
-    declaration (`ftIdOk`: a module-level declaration, or a lambda capturing nothing); a set
+    declaration (`ftIdOk`: a module-level declaration, or a lambda capturing nothing; neither
+    typed at a type parameter of a function enclosing it); a set
     is one closure exactly where its members have one signature a closure can take
     (`ftNoOneSig`: a member whose own type is open, at a type parameter, an un-annotated
     parameter or its result, has none, a lambda's own type counting only where it is held: put in
@@ -538,6 +550,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   the closure-body meet (`oneBody`); and the called-parameter rule's escape guard
   (`ftParamOnlyCalled`) follows hand-offs over `meetAt`, not `ftValueCalls`' reach. Removed when
   each reads `ftValueCalls`' per-parameter calls and reads.
+- Gap: a member typed at an enclosing generic's declared type parameter is no id (`ftIdOk`),
+  because the instance re-check retypes it and its holders' reads without the
+  set the rule decided at the template; ids for it are owed to INST, when the re-check carries
+  decided sets.
 - Gap: a slot whose type names no set and that holds a generic member keeps a narrower set reaching
   it as an id; its members are read at their tag only where a join is minted.
 - Gap: a set a key holds and that any value call calls at two signatures stays an id (storage is
@@ -641,8 +657,13 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Gap: a container slot whose decision-build reach holds an unknown supplier (an import, an
   unresolved method, a spread copy) keeps the rest of the rule's decision; one read reaching two
   slots stored at different sets is left to the check's joins; and a call through a value read out
-  of a slot builds its arms only at emit, not with the decision. They close when the decision joins
-  a read's slots into one set and builds a value call's arms at it.
+  of a slot builds its arms with the decision only where its callee is that slot read and every
+  slot it reads is stored at one set (`placeSigDecisionCallSets`): one reading a join of literals
+  at two sets, a slot stored at no set, a callee typed open at the call, or a callee that is a
+  binding or loop variable fed from a slot rather than the slot read itself refuses at emit. Nor
+  does the rule's per-set signature test (`ftCalledAtTwoSigs`, `ftUsedOffSig`, `ftNoOneClo`) see
+  those calls. They close when the decision joins a read's slots into one set and builds a value
+  call's arms at it.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value. Further readers re-read off the type what the decided class states. After the decision: `compiler/ir_build.vl:mfElemIdIntoClosure`, `compiler/ir_fnrep.vl:directCall` and `memberUnitAtTyIn`, and `compiler/emit_union_tykey_text.vl:utkFieldStoredTy`; removed by FNREP R4-5a. Before it, in mono: `compiler/emit_mono.vl:monoElemTagged`, `monoCoerceListCbArg` and `monoPinLamAtTysKey`; removed by FNREP R4-6.
 - A list of a function set delivered at a readonly list of a closed function type (a view), or
   spread into a list of one, is a converting copy at the check
