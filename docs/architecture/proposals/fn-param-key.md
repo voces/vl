@@ -16,8 +16,8 @@ drain's short-row fallback, the deferred nested-row path, the check's shadow key
 the drain adds no name its hole row lacks where the demand does. The held-set read finds a
 parameter's argument through `fpkArgOfParam` (a self-function call's receiver, a named argument),
 and a method call notes its pins as that call's; the other readers of a row's call are still
-positional ([`call-bind`](call-bind.md)), and a method call has no bind row, so a bare-set receiver
-is keyed late. Stating it inside
+positional (`elabCallSetSrc`, `elabCallBindSets`, `elabPinsUnheld`, `elabStorageEntries`), removed
+when they read the one binding [`call-bind`](call-bind.md)'s column states. Stating it inside
 `elabCallSetSolved` re-keys `elabSetArgBind`'s exit and the shadow key, which other readers still
 read at the row type; it moves there when those readers read this producer.
 An untagged set and a direct call inside an instance still key at the argument's own type. A call can

@@ -45,7 +45,7 @@ and its per-instance calls in `emit_mono.vl`; `compiler/wasmEmit.vl:orderedDirec
 `compiler/check_pins.vl`; and the elaboration's reader `compiler/fn_param_key.vl:fpkArgOfParam`
 (a self-function call's receiver, then `orderArgsByParamNames`), with the positional readers of a
 hole row's call it does not yet serve (`emit_elab.vl:elabCallSetSrc`, `elabCallBindSets`,
-`elabPinsUnheld`, `elabStorageEntries`). `restCallPack`, which already rewrites the arena once, is
+`elabPinsUnheld`, `elabStorageEntries`, `elabRetParamArg`, `elabArgRowTy`). `restCallPack`, which already rewrites the arena once, is
 the model.
 The arity readers in `emit_rewrite.vl`, `inst_ty.vl`, `check_overload.vl`, `check_demands.vl`,
 `check_member_call.vl`, `check_leaf_steps.vl` and `std_exports.vl` move onto the type's marks.
