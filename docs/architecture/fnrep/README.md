@@ -272,8 +272,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     its list wrapper keyed by the parameter's type, non-null unless its null is the bottom ref.
     Read by `compiler/emit_sections.vl:emitOneFuncType` and, for the call-argument row check, by
     `compiler/ir_lower.vl:lwCalleeParamHeap`. Legacy's kind and slot declare a parameter only where
-    it gives no bytes; where legacy names a valtype too (`compiler/emit_bytes.vl:fbValtypeNamed`),
-    `compiler/emit_sections.vl:paramDeclAgrees` refuses one that differs as an internal error.
+    it gives no bytes; where legacy names a valtype too, `compiler/ir_lower.vl:unitParamDecl` (the
+    writer `emitOneFuncType` calls) refuses one that differs as an internal error.
     `compiler/fnrep_param_kind.vl:fnOwnParamKind` reads `unitParamTyOf`, then its own fallbacks.
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain, and through
     `compiler/ir_build.vl:thunkConvertedMembers` the table's thunk collection.
