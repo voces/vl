@@ -757,12 +757,14 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A unit not built from its header that the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.
-- A kept unit's result is declared from its IR result rep only where legacy's columns named nothing:
-  where they did, the IR rep's valtype need not be the one its body returns at, so legacy's header
-  stands. `fnOwnResultKind` (the ABI and `.d.ts` kinds), `repOfFnSlot`, `retResultVKind` and
-  `cloRetValKind` read `fRetKind` unchecked against `unitResultDecl`; a value-eligible unit's result
-  is its `$fnsig`'s and a closure-returning unit's is `closure`, neither read from the unit. Removed
-  when each reads the kept unit's result at the valtype its body returns.
+- A kept unit's result, value-eligible or not, is declared from its IR result rep only where
+  legacy's columns named nothing: where they did, the IR rep's valtype need not be the one its body
+  returns at, so legacy's header stands. `fnOwnResultKind` (the ABI and `.d.ts` kinds),
+  `repOfFnSlot`, `retResultVKind` and `cloRetValKind` read `fRetKind` unchecked against
+  `unitResultDecl`; a closure-returning unit's result is `closure`, not read from the unit. A
+  value-eligible unit's table thunk converts its result to its `$fnsig`'s only where the decision
+  stored it elsewhere (`thunkConvTy`), not where the IR rep and the key merely render apart.
+  Removed when each reads the kept unit's result at the valtype its body returns.
 - A kept unit's parameter is checked against legacy's kind and slot only where legacy names a
   valtype. Where it names none (a table kind with no row), a function value's signature
   (`compiler/emit_fn_ret_kinds.vl:cloParamTok`), legacy's argument fit
