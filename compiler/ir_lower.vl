@@ -48,6 +48,7 @@ import { fnEnvIdxOf, readNarrowedBoxToNull } from "./emit_capture_frames"
 import { heapFits, recIsVariant, valtypeHeapIdx } from "./ir_verify"
 import {
   cloRetValSlot,
+  fnRetBuiltTy,
   fnReturnsClosure,
   objLitBuildVariantRow,
 } from "./emit_classify"
@@ -1040,6 +1041,7 @@ import {
   emitSoftFail,
   emitSoftMsg,
   fRetKind,
+  fRetTy,
   fRetVoid,
   fbEagerScratch,
   fbFrameParams,
@@ -1320,14 +1322,17 @@ export function unitParamDeclValtype(ti: i32, pi: i32): u8[] {
 }
 
 // Writes the valtype slot `ti` declares its result at: its kept IR unit's result rep's value
-// valtype, else legacy's kind `k` and slot `sl`. Where legacy `named` a valtype for it too, one that
-// differs is refused as an internal error: legacy's callers read the result at it.
-export function unitResultDecl(ti: i32, k: VKind, sl: i32, named: boolean) {
+// valtype, else legacy's kind `k` and slot `sl`. Where legacy's columns name it too
+// (`fnOwnResultNamed`), one that differs is refused as an internal error: legacy's callers read
+// the result at it.
+export function unitResultDecl(ti: i32, k: VKind, sl: i32) {
   const r = unitResultRepOf(ti)
   const dv = if r >= 0 { repValueValtype(r, unitResultTyOf(ti)) } else { [] }
   if dv.length == 0 { return fbValtype(k, sl) }
   wBytes(dv)
-  if !named || fbShapedSlot(k, sl) < 0 && fbTableKind(k) { return 0 }
+  if !fnOwnResultNamed(ti) || fbShapedSlot(k, sl) < 0 && fbTableKind(k) {
+    return 0
+  }
   const lv: u8[] = []
   const p = wTarget(lv)
   fbValtype(k, sl)
@@ -1336,6 +1341,18 @@ export function unitResultDecl(ti: i32, k: VKind, sl: i32, named: boolean) {
   return emitFail(
     "emitProgram: internal: a kept unit's result is declared at its IR rep's valtype, which its legacy callers' kind and slot do not read",
   )
+}
+
+// Whether legacy's result columns for user function `ti` name its result: its annotation does, or
+// they were read off its built result (`fnRetColsAt`, a closure keyed `i32`), so its kind is that
+// type's. A kind left at its default where no column could be read names nothing.
+function fnOwnResultNamed(ti: i32): boolean {
+  const fn = if ti >= 0 && ti < fnStmts.length { nodeAt(fnStmts[ti]) } else { null }
+  if !(fn is FuncDecl) || fn.fnRet >= 0 || ti >= fRetKind.length { return true }
+  const t = if ti < fRetTy.length && fRetTy[ti] >= 0 { fRetTy[ti] } else { fnRetBuiltTy(ti) }
+  const k = if t >= 0 { repOfTy(t).rdKind } else { null }
+  if k == null { return true }
+  return fRetKind[ti] == (if k == "closure" { "i32" } else { k })
 }
 
 // The valtype a value of rep `r` (typed `ty` where given) is held at once set: its local valtype,

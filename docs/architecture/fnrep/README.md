@@ -295,7 +295,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     type declares its result at its IR result rep's value valtype, the one its body returns at, so
     each parameter and the result are declared from the IR unit. Legacy's kind and slot declare it
     only where the unit kept no result rep. Where legacy's columns named the result (its annotation,
-    or a kind read off its built type, `compiler/emit_sections.vl:fnOwnResultNamed`), one that
+    or a kind read off its built type, `compiler/ir_lower.vl:fnOwnResultNamed`), one that
     differs is refused as an internal error; a kind left at its default where no column could be read
     names nothing.
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain, and through
