@@ -21,17 +21,21 @@ import {
   fnSetHasCapturingLambda,
   fnTagCallSetOf,
   fnTagMembers,
+  fnTagMembersWithin,
   fnTagSetOfTy,
+  fnTagSlotJoins,
 } from "./check_elab_cap"
 import { nodeTyIxOf, nodeTyOf } from "./check_node_tys"
 import { fnMemberArmOf } from "./check_fit_rules"
-import { widenLitTy } from "./check_relate_core"
+import { holeLamRetAt, widenLitTy } from "./check_relate_core"
+import { quietEnterFlat, quietLeaveFlat } from "./check_cursor"
 import { parenPeelIx } from "./check_places"
 import { calleeFnDeclOf, identFnDeclOf } from "./check_scopes"
 import { i32ListHas } from "./listutil"
 import { ftApartHas } from "./check_core_state"
 import {
   T,
+  TY_I32,
   TY_NEVER,
   TyArray,
   TyErr,
@@ -44,6 +48,7 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  mkFuncTy,
   tyAt,
   tyElemOf,
   tyFieldTyOf,
@@ -139,7 +144,7 @@ function ftConstInLit(ld: i32, d: i32): boolean {
 // one signature and the delivery is a function or a record, which converts field by field, so the
 // set stays tagged and the destination takes each member at its own signature (D15642, D17786);
 // not a join holding a declared generic, which no arm instances (D4892).
-export function ftNoOneClo(e: i32, t: i32, v: i32): boolean {
+function ftNoOneClo(e: i32, t: i32, v: i32): boolean {
   let no = false
   for m in fnTagMembers(e) {
     const mn = nodeAt(m)
@@ -155,6 +160,118 @@ export function ftNoOneClo(e: i32, t: i32, v: i32): boolean {
   return no
     && (o is TyFunc && fnTagMembers(e).length >= 2
     || o is TyObj && ftRecLitAt(e, o, v))
+}
+
+// Every set, and each set's whole deliveries: the set, the destination's type, the value; and per
+// set the function types it is delivered at.
+export type FtDels = {
+  dlAll: i32[],
+  dlSet: i32[],
+  dlTy: i32[],
+  dlVal: i32[],
+  dlFnTys: {[i32]: i32[]},
+}
+
+// No deliveries yet, among sets `all`.
+export function ftDeliveriesNew(all: i32[]): FtDels {
+  return { dlAll: all, dlSet: [], dlTy: [], dlVal: [], dlFnTys: Map() }
+}
+
+// Notes set `e` delivered as value `v` (-1 for none) at type `t`.
+export function ftDelivery(d: FtDels, e: i32, t: i32, v: i32) {
+  d.dlSet.push(e)
+  d.dlTy.push(t)
+  d.dlVal.push(v)
+  const o = if t >= 0 { tyAt(nonNullTy(t)) } else { null }
+  if o is TyFunc {
+    const fs = d.dlFnTys[e] ?? []
+    let seen = false
+    for f in fs {
+      if tySame(f, nonNullTy(t)) { seen = true }
+    }
+    if !seen {
+      fs.push(nonNullTy(t))
+      d.dlFnTys[e] = fs
+    }
+  }
+}
+
+// Whether one closure represents set `e` delivered at `t`: no member without one signature where
+// the destination takes each at its own (`ftNoOneClo`) while it, or a reached set holding it, is
+// called by value; its delivered signatures agree (`ftSigsAgree`); and, at a function type, every
+// set the worklist reaches from it (`ftExternReach`) agrees too and returns one type there.
+export function ftCloCovers(
+  e: i32,
+  t: i32,
+  v: i32,
+  d: FtDels,
+  uses: {[i32]: i32[]},
+): boolean {
+  if !ftSigsAgree(e, d) { return false }
+  const reach = ftExternReach(e, d)
+  if ftNoOneClo(e, t, v) {
+    for s in reach {
+      if fnTagMembersWithin(e, s) && (uses[s] ?? []).length > 0 { return false }
+    }
+  }
+  const o = if t >= 0 { tyAt(nonNullTy(t)) } else { null }
+  if !(o is TyFunc) { return true }
+  for s in reach {
+    if s != e && (ftRetsApart(s, o.fnParamTypes) || !ftSigsAgree(s, d)) {
+      return false
+    }
+  }
+  return true
+}
+
+// Set `e` and every set the extern worklist reaches from it: by nesting, either way, and by a
+// slot join (`fnTagSlotJoins`).
+function ftExternReach(e: i32, d: FtDels): i32[] {
+  const joins = fnTagSlotJoins()
+  const seen: i32[] = [e]
+  let i = 0
+  while i < seen.length {
+    const x = seen[i]
+    for j in joins[x] ?? [] {
+      if !i32ListHas(seen, j) { seen.push(j) }
+    }
+    for s in d.dlAll {
+      if fnTagMembers(s).length > 0
+        && !i32ListHas(seen, s)
+        && (fnTagMembersWithin(x, s) || fnTagMembersWithin(s, x)) {
+        seen.push(s)
+      }
+    }
+    i = i + 1
+  }
+  return seen
+}
+
+// Whether set `e`, a join or a lambda being one storage, is delivered at one function type
+// wherever a member's type, holding a hole or a type parameter, takes its signature from there.
+function ftSigsAgree(e: i32, d: FtDels): boolean {
+  const ms = fnTagMembers(e)
+  if (d.dlFnTys[e] ?? []).length < 2 { return true }
+  for m in ms {
+    const mn = nodeAt(m)
+    const one = ms.length >= 2
+      || mn is FuncDecl && (mn.fnName == "" || fnNameIsLambda(mn.fnName))
+    const mt = nodeTyOf(m)
+    if one && mt >= 0 && (tyHasHole(mt) || tyHasTyVar(mt)) { return false }
+  }
+  return true
+}
+
+// Whether two of set `e`'s members give known results that differ at parameter types `pt`: no
+// one closure at those parameters returns both.
+function ftRetsApart(e: i32, pt: i32[]): boolean {
+  let r0 = -1
+  for m in fnTagMembers(e) {
+    const r = ftMemberRetAt(m, pt)
+    if r >= 0 && r0 >= 0 && !tySame(r, r0) { return true }
+    if r0 < 0 { r0 = r }
+  }
+  return false
 }
 
 // Whether value `v` is a record literal built at record `o`, which converts its function fields one
@@ -208,21 +325,21 @@ function ftFieldsHoldFn(fs: i32[], seen: i32[]): boolean {
   return false
 }
 
-// Whether delivery at type `t` makes set `e` a new extern: not one already, not armed (D17104),
-// covered by one closure there (`ftNoOneClo`, which blocks only a set called by value), called by
-// value (`uses`) at that signature only, and no union of function types taking each member at its
-// own arm (`ftUnionSiteTakes`).
+// Whether delivery `di` makes its set a new extern at its type: not one already, not armed
+// (D17104), one closure represents it there (`ftCloCovers`), called by value (`uses`) at that
+// signature only, and no union of function types taking each member at its own arm.
 export function ftExtOk(
   ext: {[i32]: boolean},
   armed: {[i32]: boolean},
   uses: {[i32]: i32[]},
-  e: i32,
-  t: i32,
-  v: i32,
+  d: FtDels,
+  di: i32,
 ): boolean {
+  const e = d.dlSet[di]
+  const t = d.dlTy[di]
   return !(ext[e] ?? false)
     && !(armed[e] ?? false)
-    && !(ftNoOneClo(e, t, v) && (uses[e] ?? []).length > 0)
+    && ftCloCovers(e, t, d.dlVal[di], d, uses)
     && !ftUsedOffSig(uses[e] ?? [], t)
     && !ftUnionSiteTakes(e, ftFnUnion(t))
 }
@@ -564,4 +681,34 @@ export function ftCalledParamSigs(dn: FuncDecl, par: i32): i32[][] {
     }
   }
   return out
+}
+
+// The result function `d` gives at parameter types `pt`: its declared type's where that takes
+// exactly `pt`, else, for a hole member, its body's there (`holeLamRetAt`); -1 where neither.
+export function ftMemberRetAt(d: i32, pt: i32[]): i32 {
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(dn is FuncDecl) || dn.fnParams.length != pt.length { return -1 }
+  let holes = false
+  for p in dn.fnParams {
+    const pn = nodeAt(p)
+    if !(pn is Param) || pn.parType < 0 { holes = true }
+  }
+  if !holes {
+    const t = nodeTyIxOf(d)
+    const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+    if !(f is TyFunc) || f.fnParamTypes.length != pt.length { return -1 }
+    let j = 0
+    while j < pt.length {
+      if !tySame(f.fnParamTypes[j], pt[j]) { return -1 }
+      j = j + 1
+    }
+    return f.fnRet
+  }
+  const noN: string[] = []
+  const noT: i32[] = []
+  // A read-only ask: a body that does not type at `pt` reports nothing here.
+  const q = quietEnterFlat()
+  const r = holeLamRetAt(d, mkFuncTy(pt, TY_I32), noN, noT)
+  quietLeaveFlat(q)
+  return if r >= 0 && !tyHasTyVar(r) { r } else { -1 }
 }
