@@ -79,6 +79,7 @@ import {
   cwSlotPath,
   cwSlotValuesFrom,
   cwSlotWrittenValues,
+  cwUfcsDeclOf,
   cwUseCaptures,
   cwUseOnlyReads,
   fnDeclIx,
@@ -135,6 +136,7 @@ import {
   LetDecl,
   MatchExpr,
   Member,
+  OptMember,
   ObjLit,
   P,
   Param,
@@ -6196,8 +6198,16 @@ export function fnTagWriteJoinsMint() {
   let x = 0
   while x < P.nodes.length {
     const c = nodeAt(x)
-    const cf = if c is Call && c.callFn >= 0 && nodeAt(parenPeelIx(c.callFn)) is Ident { identFnDeclOf(parenPeelIx(c.callFn)) } else { -1 }
+    // A method call `r.m(a)` hands `m`'s parameters what the free call `m(r, a)` does.
+    const cfn = if c is Call && c.callFn >= 0 { parenPeelIx(c.callFn) } else { -1 }
+    const recvCall = cfn >= 0
+      && !(nodeAt(cfn) is Ident)
+      && cwUfcsDeclOf(cfn) >= 0
+    const cf = if cfn >= 0 && nodeAt(cfn) is Ident { identFnDeclOf(cfn) } else if recvCall { cwUfcsDeclOf(cfn) } else { -1 }
     const f = if cf >= 0 { nodeAt(cf) } else { null }
+    const recv = if recvCall { nodeAt(cfn) } else { null }
+    const args: i32[] = if recv is Member { [recv.memObj] } else if recv is OptMember { [recv.omObj] } else { [] }
+    for a in if c is Call { c.callArgs } else { [] } { args.push(a) }
     if c is LetDecl && c.letInit >= 0 {
       fnTagValueJoinMint(parenPeelIx(c.letInit), jn, ju)
     }
@@ -6206,13 +6216,13 @@ export function fnTagWriteJoinsMint() {
     }
     if c is Call && f is FuncDecl {
       const ats: i32[] = []
-      for a in c.callArgs { ats.push(nodeTyIxOf(parenPeelIx(a))) }
+      for a in args { ats.push(nodeTyIxOf(parenPeelIx(a))) }
       let i = 0
       while i < ats.length && i < f.fnParams.length {
         if fnTagWritesDeclared(f.fnParams[i], cf) {
           fnTagListJoinSet(cf, f, i, ats)
         }
-        fnTagFieldHandNote(f.fnParams[i], parenPeelIx(c.callArgs[i]), ats[i])
+        fnTagFieldHandNote(f.fnParams[i], parenPeelIx(args[i]), ats[i])
         i = i + 1
       }
     }
