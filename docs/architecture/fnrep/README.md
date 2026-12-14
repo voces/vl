@@ -230,9 +230,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - A second source of what a list slot holds, beside the rule: the write scan,
     `compiler/check_write_scan.vl:cwSlotWrittenAfter`, read by `compiler/emit_mono.vl:monoFlowListWritten`
     and `compiler/check_relate_core.vl`. Both read one fact for where a container goes when a call
-    takes it: the argument -> parameter edge, `cwArgParamKey`, which gives a method call's receiver
-    as argument 0 (`x.f(a)` is `f(x, a)`). A reader that pairs a call's arguments with its callee's
-    parameters by itself lets the two sources disagree.
+    takes it: the argument -> parameter edge, `cwArgParamKey` for a use and `cwCallArgsOf` for a
+    call (the rule's call-site readers), each giving a method call's receiver as argument 0
+    (`x.f(a)` is `f(x, a)`). A reader that pairs a call's arguments with its callee's parameters by
+    itself lets the two sources disagree.
   - The one crossing between the two storages is `compiler/ir_build.vl:irConvert`: a value held as
     an id (or a tag) and delivered at a closure, handed as a closure call's argument, or handed as a
     list method's callback (`compiler/ir_build.vl:mapFilterRhs`), is converted there (tag to closure, id to closure); no other site builds a closure from an id.
