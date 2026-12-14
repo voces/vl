@@ -34,8 +34,10 @@ import {
   ForIn,
   FuncDecl,
   Ident,
+  IfStmt,
   Index,
   LetDecl,
+  MatchExpr,
   Member,
   ObjLit,
   P,
@@ -91,7 +93,7 @@ import {
 import { parenPeelIx } from "./check_places"
 import { nonNullTy, tyHasTyVar, tyHoldsHole } from "./tyquery"
 
-import { i32ListHas, i32ListPlus, strListHas } from "./listutil"
+import { i32ListHas, i32ListPlus, strListHas, strListIndexOf } from "./listutil"
 import { elabFactSoleSet } from "./elab_facts"
 
 import {
@@ -421,6 +423,13 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       vs.push(sv)
       us.push(st)
     }
+    // So is a value join whose own closed type holds a function at no set: its arms' values meet
+    // there.
+    const jt = if ln is IfStmt || ln is MatchExpr { nodeTyIxOf(lx) } else { -1 }
+    if jt >= 0 && !tyHoldsHole(jt) && !tyHasTyVar(jt) && ftSetlessIn(jt, 0) {
+      vs.push(lx)
+      us.push(jt)
+    }
     // A value returned at a written result type, or an arrow's body value, is held as it stores it.
     const rv = if ln is RetStmt { ln.retArg } else { exprBodyOf(lx) }
     const rf = if ln is RetStmt && rv >= 0 { recEnclosingFn(lx) } else { -1 }
@@ -494,6 +503,26 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     }
     // A pinned binding's synthesized annotation is no written record type.
     const pin = recAdProg.pinned[sx] ?? false
+    // A record literal at a written record type delivers each function field's value at that
+    // field's written type, as a binding written there does.
+    const nv = if pin { 0 } else { vs.length }
+    let fi0 = 0
+    while fi0 < nv {
+      const fo = if us[fi0] >= 0 { tyAt(nonNullTy(us[fi0])) } else { null }
+      const fl = nodeAt(parenPeelIx(vs[fi0]))
+      if fo is TyObj && fl is ObjLit {
+        for fx in fl.objFields {
+          const fe = nodeAt(fx)
+          const fj = if fe is FieldInit { strListIndexOf(fo.objFieldNames, fe.fiName) } else { -1 }
+          const ft = if fj >= 0 { fo.objFieldTypes[fj] } else { -1 }
+          if fe is FieldInit && ft >= 0 && ftSetlessIn(ft, 1) {
+            vs.push(fe.fiValue)
+            us.push(ft)
+          }
+        }
+      }
+      fi0 = fi0 + 1
+    }
     for v, vi in vs {
       const held: i32[] = []
       // A set the value carries into a union of function types each member fits is boxed per member
