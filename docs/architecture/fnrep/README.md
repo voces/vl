@@ -207,9 +207,12 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     access of the slot is typed at where that set holds every member) that misses a known member
     place-sig's decision build reaches in the slot (`fnTagSlotReaches`) is held as closures.
     Slots read through one slot hold one storage: slots of one name join where their containers
-    are held by one slot class, to a fixpoint (a nested slot joins as its holder does), and the
-    sets stored at joined slots are held together (`fnTagSlotJoins`, closed in the final extern
-    worklist).
+    are held by one slot class, to a fixpoint (a nested slot joins as its holder does). The sets
+    stored at joined slots are one storage: one held as closures holds the others
+    (`fnTagSlotJoins`, closed in the final extern worklist), and a joined slot stored at no set
+    adds its members to each joined set's slot reach. A binding, parameter or result holding
+    several containers joins none: a read through it is typed at its own set, and a container
+    moved into a slot joins there.
   - The check's rule (`ftDecideByRule`): it tags each set of two or more declared functions, none
     capturing, delivered at no closed function type and nested with no set that is, and each
     one-member set a tagged set holds. A member is an id only where it is called by its
@@ -473,7 +476,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   decision (`compiler/check_fn_tag.vl:fnTagDecide`), by its rule `ftDecideByRule` and the
   clauses beside it: `compiler/check_fn_tag_sig.vl` (`ftNoOneSig`, `ftMemberCalledApart`,
   `ftSetOffRep`), `ftLamArgsAgree`, `ftCopyHeldSets`, the generic member's exception
-  (`compiler/check_elab_cap.vl:fnKeyHeldNote`) and the slot-reach hold (`fnTagSlotReaches`); and
+  (`compiler/check_elab_cap.vl:fnKeyHeldNote`) and the slot-reach hold and its slot joins
+  (`fnTagSlotReaches`, `fnTagSlotJoins`); and
   the pre-unit hold `compiler/ir_fnrep.vl:irFnrepParamHolds`. Each is a co-producer of the class's
   storage beside `irFnrepDecide`; removed by FNREP R4-6, when the IR decision decides every held
   class and the check writes no mark (with R4-6's storage half).
