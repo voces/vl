@@ -469,7 +469,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Gap: a set a key holds and that any value call calls at two signatures stays an id (storage is
   per set, program-wide), and mono has no spelling for a type parameter bound at it; nor does the
   closure-body or the called-parameter exception see a parameter called at two signatures through
-  an alias, a helper, a sink beside the calls or a record field, or at an open argument (D19447), or
+  an alias, a helper, a sink beside the calls or a record field, or at an open argument, or
   a set of two members; nor does the
   key-held note reach a call inside a body typed per copy (a hole function's, a generic's), a set
   entering through another call's result, or a UFCS receiver alone; removed when the decision is
