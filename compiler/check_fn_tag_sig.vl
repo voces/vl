@@ -6,6 +6,7 @@ import {
   FuncDecl,
   Ident,
   LetDecl,
+  ObjLit,
   P,
   fnNameIsLambda,
   nodeAt,
@@ -93,7 +94,7 @@ function ftConstInLit(ld: i32, d: i32): boolean {
 // one signature and the delivery is a function or a record, which converts field by field, so the
 // set stays tagged and the destination takes each member at its own signature (D15642, D17786);
 // not a join holding a declared generic, which no arm instances (D4892).
-export function ftNoOneClo(e: i32, t: i32): boolean {
+export function ftNoOneClo(e: i32, t: i32, v: i32): boolean {
   let no = false
   for m in fnTagMembers(e) {
     const mn = nodeAt(m)
@@ -106,7 +107,53 @@ export function ftNoOneClo(e: i32, t: i32): boolean {
     }
   }
   const o = if t >= 0 { tyAt(nonNullTy(t)) } else { null }
-  return no && o is TyFunc && fnTagMembers(e).length >= 2
+  return no
+    && (o is TyFunc && fnTagMembers(e).length >= 2
+    || o is TyObj && ftRecLitAt(e, o, v))
+}
+
+// Whether value `v` is a record literal built at record `o`, which converts its function fields one
+// by one, none of its set `e`'s members a declared generic, which only its own instance closes.
+function ftRecLitAt(e: i32, o: TyObj, v: i32): boolean {
+  const x = if v >= 0 { parenPeelIx(v) } else { -1 }
+  if x < 0
+    || x >= P.nodes.length
+    || !(nodeAt(x) is ObjLit)
+    || !ftRecFnFieldsDirect(o) {
+    return false
+  }
+  for m in fnTagMembers(e) {
+    const mn = nodeAt(m)
+    if mn is FuncDecl && mn.fnTyParams.length > 0 { return false }
+  }
+  return true
+}
+
+// Whether every field of record `o` that holds a function holds it directly, a field the record's
+// conversion converts one by one; a list or map of functions in a field converts as no copy does.
+function ftRecFnFieldsDirect(o: TyObj): boolean {
+  for f in o.objFieldTypes {
+    const ft = if f >= 0 && f < T.tys.length { tyAt(nonNullTy(f)) } else { null }
+    if ft is TyArray || ft is TyMap || ft is TyObj {
+      if ftHoldsFn(f, 0) { return false }
+    }
+  }
+  return true
+}
+
+// Whether type `t` holds a function type through lists, maps, records and nullables.
+function ftHoldsFn(t: i32, depth: i32): boolean {
+  if t < 0 || t >= T.tys.length || depth > 8 { return false }
+  const o = tyAt(nonNullTy(t))
+  if o is TyFunc { return true }
+  if o is TyArray { return ftHoldsFn(tyElemOf(o), depth + 1) }
+  if o is TyMap { return ftHoldsFn(tyValOf(o), depth + 1) }
+  if o is TyObj {
+    for f in o.objFieldTypes {
+      if ftHoldsFn(f, depth + 1) { return true }
+    }
+  }
+  return false
 }
 
 // Whether delivery at type `t` makes set `e` a new extern: not one already, not armed (D17104),
@@ -118,10 +165,11 @@ export function ftExtOk(
   uses: {[i32]: i32[]},
   e: i32,
   t: i32,
+  v: i32,
 ): boolean {
   return !(ext[e] ?? false)
     && !(armed[e] ?? false)
-    && !ftNoOneClo(e, t)
+    && !ftNoOneClo(e, t, v)
     && !ftUsedOffSig(uses[e] ?? [], t)
     && !ftUnionSiteTakes(e, ftFnUnion(t))
 }
