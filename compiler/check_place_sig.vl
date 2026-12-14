@@ -72,6 +72,7 @@ import {
 } from "./check_bind_rows"
 import { arrowHandsSet } from "./check_arrow_facts"
 import {
+  fnTagCallReachNote,
   fnTagCallSetOf,
   fnTagCalls,
   fnTagMembers,
@@ -142,6 +143,8 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  mkArrayTy,
+  mkMapTy,
   strLitRecvTy,
   tyAt,
   tyElemOf,
@@ -257,6 +260,9 @@ let psArmed = false
 // The control: every function walked once, at one instance, so a member `setOf` lacks there is a
 // move the walk missed, never an instance split.
 let psTemplate = false
+// Whether this build is the tag decision's: every in-module caller is routed into an open
+// instance, which only a module boundary or an escape leaves opaque.
+let psOpenFlow = false
 
 function psKey(tag: i32, node: i32, inst: i32): i64 {
   return ((tag as i64) * 8388608 + (node as i64)) * 2097152 + (inst as i64)
@@ -531,7 +537,7 @@ function psWalkFn(d: i32, inst: i32) {
     }
     const bp = psPlace(PS_BIND, pp, inst)
     if declExported(d) { psOpaqueAt(bp, "boundary") }
-    else if psIsOpen(inst) { psOpaqueAt(bp, "open-instance") }
+    else if psIsOpen(inst) && !psOpenFlow { psOpaqueAt(bp, "open-instance") }
     if pn is Param && pn.parDefault >= 0 {
       psMove(bp, psVal(pn.parDefault, inst, d))
     }
@@ -1131,6 +1137,7 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   const ci = if cut { PS_INST_OPEN } else { psCalleeInst(e, d, inst, psParentInst(inst, d)) }
   if psIsOpen(ci) && !cut { psOpenCalls = psOpenCalls + 1 }
   const cutWhy = if cut { "boundary" } else { "open-instance" }
+  const routed = psOpenFlow && psIsOpen(ci) && !cut
   const args: i32[] = []
   if psRecv(cn.callFn) >= 0 { args.push(psRecv(cn.callFn)) }
   for a in cn.callArgs { args.push(a) }
@@ -1138,15 +1145,15 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   let i = 0
   while i < args.length {
     const v = psVal(args[i], inst, cur)
-    if psIsOpen(ci) { psEscapeAt(v, cutWhy) }
+    if psIsOpen(ci) && !routed { psEscapeAt(v, cutWhy) }
     else if i < f.fnParams.length { psMoveTo(PS_BIND, f.fnParams[i], ci, v) }
     i = i + 1
   }
   psReached[d] = true
   // A call this module cannot close runs the open walk.
   if psIsOpen(ci) && !cut { psEnqueue(d, ci) }
-  if psIsOpen(ci) { return psOpaqueVal(e, inst, cutWhy) }
-  psEnqueue(d, ci)
+  if psIsOpen(ci) && !routed { return psOpaqueVal(e, inst, cutWhy) }
+  if !routed { psEnqueue(d, ci) }
   return if psInert(e) { -1 } else { psPlace(PS_RES, d, ci) }
 }
 
@@ -1176,7 +1183,16 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   )
   const recv = psVal(psRecv(cn.callFn), inst, cur)
   const el = psKidOf(recv, "[]")
-  const elTy = psElemTyOf(rty)
+  // The decision's build reads a built-in on a receiver an open instance leaves a type variable at
+  // the container whose built-in signature has it, with that variable as its element.
+  const open = psOpenFlow
+    && psElemTyOf(rty) < 0
+    && rty >= 0
+    && tyAt(rty) is TyVar
+  const asMap = if open { mkMapTy(rty, rty, 0) } else { -1 }
+  const mp: i32[] = []
+  const rty2 = if !open { rty } else if builtinSigOf(asMap, prop, vs.length, mp) >= 0 { asMap } else { mkArrayTy(rty) }
+  const elTy = psElemTyOf(rty2)
   if builtinMethodRunsArgs(prop) && vs.length == 1 && elTy >= 0 {
     const out = psPlace(PS_VAL, e, inst)
     psObj(out, e, inst)
@@ -1192,7 +1208,7 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
     return out
   }
   const params: i32[] = []
-  const res = if elTy >= 0 { builtinSigOf(rty, prop, vs.length, params) } else { -1 }
+  const res = if elTy >= 0 { builtinSigOf(rty2, prop, vs.length, params) } else { -1 }
   if res < 0 {
     for v in vs { psEscapeAt(v, "builtin-unsigned") }
     psEscapeAt(recv, "builtin-unsigned")
@@ -1685,7 +1701,7 @@ function psResolve(c: i32, k: i64, ws: string[]) {
   }
   if (
     k == PS_OPAQUE_KEY
-    || psIsOpen(mi)
+    || psIsOpen(mi) && !psOpenFlow
     || mi == PS_INST_CUT
     || !(f is FuncDecl)
   ) {
@@ -1908,6 +1924,10 @@ export function placeSigSetCallRows() {
       calls.push(c)
     }
   }
+  // The tag decision's reach of each value call, where some set could hold its callee.
+  const vcs = if fnTagSetIds().length > 0 { psValueCalls() } else { [] }
+  const reach = placeSigDecisionReach(vcs)
+  for c in vcs { fnTagCallReachNote(c, reach[c] ?? []) }
   // The sets are built only when some call reads them.
   if calls.length == 0 { return 0 }
   psTemplate = false
@@ -2528,6 +2548,41 @@ function psCallMembers(e: i32): i32[] {
     }
   }
   return psSorted(out)
+}
+
+// For the tag decision: the members each value call in `calls` may run, every in-module caller
+// routed into the open instances it calls (`psOpenFlow`); -1 where an unknown supplier may add one.
+export function placeSigDecisionReach(calls: i32[]): {[i32]: i32[]} {
+  const out: {[i32]: i32[]} = Map()
+  if calls.length == 0 { return out }
+  psOpenFlow = true
+  psTemplate = false
+  psBuild()
+  psOpenFlow = false
+  for c in calls {
+    const ms: i32[] = []
+    for p in psCallPlaces(c) {
+      for m in setOf(p) {
+        if !psHasI(ms, m) { ms.push(m) }
+      }
+    }
+    out[c] = ms
+  }
+  return out
+}
+
+// The calls whose callee is a value, not a declaration named directly.
+function psValueCalls(): i32[] {
+  const out: i32[] = []
+  let x = 0
+  while x < P.nodes.length {
+    const n = nodeAt(x)
+    const cf = if n is Call && n.callFn >= 0 { parenPeelIx(n.callFn) } else { -1 }
+    const cd = if cf >= 0 && nodeAt(cf) is Ident { identDeclOf(cf) } else { -1 }
+    if cf >= 0 && !(cd >= 0 && nodeAt(cd) is FuncDecl) { out.push(x) }
+    x = x + 1
+  }
+  return out
 }
 
 // The callee places of value call `e`, one per instance it is walked in.
