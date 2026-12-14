@@ -266,6 +266,7 @@ import {
   cwIxWant,
   cwKeyOfDecl,
   cwKeyOfRoot,
+  cwLetUnwritten,
   cwOccNext,
   cwOccWalk,
   cwPathFnTargets,
@@ -7521,6 +7522,35 @@ export function elabPlaceRecordAt(c: i32, k: i32): i32[] {
   return if at >= 0 && at < elabRecTable.length { elabRecTable[at] } else { [] }
 }
 
+// The parameter of instance `k`'s function that binding `d` is, through its alias chain
+// (`elabAliasSeed`), where every call into `k` hands that parameter a lambda; -1 otherwise.
+function elabLamParamOf(d: i32, k: i32): i32 {
+  if k < 0 || k >= ekDecl.length { return -1 }
+  let r = d
+  let hop = 0
+  while hop < 8 && elabAliasSeed(r) >= 0 {
+    r = elabAliasSeed(r)
+    hop = hop + 1
+  }
+  const dn = nodeAt(ekDecl[k])
+  const i = if dn is FuncDecl { i32ListIndexOf(dn.fnParams, r) } else { -1 }
+  if i < 0 || !elabKeyHandsLambdas(k, i) { return -1 }
+  // Only a bundle's: the parameter binds an untagged set (`elabCallBundleSigsFrom`).
+  const st = fnTagSetOfTy(substTyDeep(nodeTyIxOf(r), ekNames[k], ekTys[k]))
+  return if st >= 0 && !fnTagSetIsTagged(st) { r } else { -1 }
+}
+
+// Whether every call into instance `k` hands its parameter `i` a lambda literal.
+function elabKeyHandsLambdas(k: i32, i: i32): boolean {
+  const cs = elabKeyCalls[k] ?? []
+  for x in cs {
+    const n = nodeAt(x)
+    const a = if n is Call && i < n.callArgs.length { parenPeelIx(n.callArgs[i]) } else { -1 }
+    if a < 0 || !(nodeAt(a) is FuncDecl) { return false }
+  }
+  return cs.length > 0
+}
+
 // For each instance of a function whose parameter a call hands a record whole, each copy of that
 // parameter in the function's own body holds the same record, keyed by that instance.
 function elabCopyRecordsNote() {
@@ -7530,9 +7560,23 @@ function elabCopyRecordsNote() {
     if dn is FuncDecl {
       let i = 0
       while i < dn.fnParams.length && i < 64 {
-        const cs = elabResCopies.get(dn.fnParams[i]) ?? []
+        const cs = elabCopiesDeep(dn.fnParams[i])
+        // A parameter takes its bundle's record where a call hands it one, or where every call
+        // hands it a lambda and every read of it, its aliases' included, is a call
+        // (`elabCallBundleSigsFrom`'s test).
+        const lamRec = cs.length > 0
+          && (elabBundleSigs.get(elabBundleKey(k, i)) ?? []).length
+          >= 2
+          && elabLamParamOf(dn.fnParams[i], k) >= 0
+          && !elabBodyReadsOtherThanCalled(
+          dn.fnBody,
+          dn.fnParams[i],
+          true,
+          k,
+        )
         const taken = cs.length > 0
-          && (elabRecParams.get(elabBundleKey(k, i)) ?? false)
+          && ((elabRecParams.get(elabBundleKey(k, i)) ?? false)
+          || lamRec)
           && !(elabCopyNoted.get(elabBundleKey(k, i)) ?? false)
         if taken { elabCopyNoted[elabBundleKey(k, i)] = true }
         const rec = if taken { elabBundleSigs.get(elabBundleKey(k, i)) ?? [] } else { [] }
@@ -9524,10 +9568,20 @@ function elabBodyReadsOtherThanCalled(
   if !(b is Block) {
     return elabParamReadOtherThanCalled(body, par, true, fwd, fwd)
   }
+  // An alias of a parameter every call hands a lambda is the parameter: its reads are read as
+  // the parameter's (`elabCopyRecordsNote` holds the bundle's record in it).
+  const al = elabLamParamOf(par, hk) >= 0
+  for st in if al { b.blkStmts } else { [] } {
+    if elabAliasSeed(st) == par
+      && elabBodyReadsOtherThanCalled(body, st, fwd, hk) {
+      return true
+    }
+  }
   if !fwd {
     for st in b.blkStmts {
       if (
         !elabCopyHeld(st, par, hk)
+        && !(al && elabAliasSeed(st) == par)
         && elabParamReadOtherThanCalled(st, par, true, false, false)
       ) {
         return true
@@ -9542,13 +9596,25 @@ function elabBodyReadsOtherThanCalled(
   while i < b.blkStmts.length && !other {
     const st = b.blkStmts[i]
     const last = i == b.blkStmts.length - 1
-    if !(last && elabIsParamRead(st, par)) && elabStmtReadsOther(st, par, hk) {
+    const alias = al && elabAliasSeed(st) == par
+    if !(last && elabIsParamRead(st, par))
+      && !alias
+      && elabStmtReadsOther(st, par, hk) {
       other = true
     }
     i = i + 1
   }
   elabHeldCopyHk = was
   return other
+}
+
+// The declaration binding `d` aliases: an unwritten `let` or `const` seeded with a name read, that
+// name's declaration; -1 for any other.
+function elabAliasSeed(d: i32): i32 {
+  if !cwLetUnwritten(d) { return -1 }
+  const n = nodeAt(d)
+  const i = if n is LetDecl { parenPeelIx(n.letInit) } else { -1 }
+  return if i >= 0 && nodeAt(i) is Ident { identDeclOf(i) } else { -1 }
 }
 
 // Whether node `x` is a read of parameter `par`, under parentheses.
@@ -23911,7 +23977,10 @@ function elabWalkFacts(body: i32, k: i32, sc: i32): i32 {
         if rets.split { elabMultiSigNote(set) }
         n = n + 1
         const cf = parenPeelIx(xn.callFn)
-        const bd = if nodeAt(cf) is Ident { identDeclOf(cf) } else { -1 }
+        // A call through an alias of a parameter handed lambdas is a call through the parameter.
+        const bd0 = if nodeAt(cf) is Ident { identDeclOf(cf) } else { -1 }
+        const lp = elabLamParamOf(bd0, k)
+        const bd = if lp >= 0 { lp } else { bd0 }
         // A binding called at two argument signatures in one instance calls its set at both.
         if bd >= 0 {
           const sk = i32ToStr(bd)
