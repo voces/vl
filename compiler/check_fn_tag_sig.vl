@@ -2,6 +2,7 @@
 // of a member's own type (`check_fn_tag`'s rep rule asks them).
 
 import {
+  ArrayLit,
   Call,
   FuncDecl,
   Ident,
@@ -27,8 +28,6 @@ import {
   tyAt,
   tyElemOf,
   tyHasHole,
-  tyPathCycles,
-  tyPathWith,
   tySame,
   tyValOf,
 } from "./check_types"
@@ -91,8 +90,8 @@ function ftConstInLit(ld: i32, d: i32): boolean {
 }
 
 // Whether no one closure covers set `e`'s members where it is delivered at type `t`: a member has no
-// one signature and the delivery is a function or a record, which converts field by field, so the
-// set stays tagged and the destination takes each member at its own signature (D15642, D17786);
+// one signature and the delivery is a function, a record or a list of record literals, which convert
+// field by field, so the set stays tagged and the destination takes each member at its own signature (D15642, D17786);
 // not a join holding a declared generic, which no arm instances (D4892).
 export function ftNoOneClo(e: i32, t: i32, v: i32): boolean {
   let no = false
@@ -109,7 +108,21 @@ export function ftNoOneClo(e: i32, t: i32, v: i32): boolean {
   const o = if t >= 0 { tyAt(nonNullTy(t)) } else { null }
   return no
     && (o is TyFunc && fnTagMembers(e).length >= 2
-    || o is TyObj && ftRecLitAt(e, o, v))
+    || o is TyObj && ftRecLitAt(e, o, v)
+    || o is TyArray && ftRecListLitAt(e, o, v))
+}
+
+// Whether value `v` is a list literal of record literals each built at `o`'s element record, so
+// each element converts its function fields as `ftRecLitAt`'s record does.
+function ftRecListLitAt(e: i32, o: TyArray, v: i32): boolean {
+  const el = tyAt(nonNullTy(tyElemOf(o)))
+  const x = if v >= 0 { parenPeelIx(v) } else { -1 }
+  const xn = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
+  if !(el is TyObj) || !(xn is ArrayLit) || xn.arrElems.length == 0 { return false }
+  for a in xn.arrElems {
+    if !ftRecLitAt(e, el, a) { return false }
+  }
+  return true
 }
 
 // Whether value `v` is a record literal built at record `o`, which converts its function fields one
@@ -197,33 +210,7 @@ export function ftValueCalls(): {[i32]: i32[]} {
 // Whether a call of `calls` passes an argument of another type than closed function type `t`'s:
 // one closure has one signature, so a set called there too is no extern at `t`.
 function ftUsedOffSig(calls: i32[], t: i32): boolean {
-  // A container destination holds the set at each of its function slots' signatures.
-  const sigs: i32[] = []
-  ftSlotSigs(t, [], sigs)
-  for f in sigs {
-    if ftUsedOffOne(calls, f) { return true }
-  }
-  return false
-}
-
-// Pushes onto `out` each function type `t` is, or holds through lists, maps and records.
-function ftSlotSigs(t: i32, path: i32[], out: i32[]) {
-  const u = if t >= 0 { nonNullTy(t) } else { -1 }
-  if u < 0 || u >= T.tys.length || tyPathCycles(u, path) { return 0 }
-  const at = tyPathWith(u, path)
-  const n = tyAt(u)
-  if n is TyFunc { out.push(u) }
-  if n is TyArray { ftSlotSigs(tyElemOf(n), at, out) }
-  if n is TyMap { ftSlotSigs(tyValOf(n), at, out) }
-  if n is TyObj {
-    for ft in n.objFieldTypes { ftSlotSigs(ft, at, out) }
-  }
-  return 0
-}
-
-// `ftUsedOffSig` at one function type `t`.
-function ftUsedOffOne(calls: i32[], t: i32): boolean {
-  const o = tyAt(t)
+  const o = if t >= 0 { tyAt(nonNullTy(t)) } else { null }
   if !(o is TyFunc) { return false }
   for c in calls {
     const cn = nodeAt(c)
