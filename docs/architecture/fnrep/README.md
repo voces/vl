@@ -219,7 +219,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     declaration (`ftIdOk`: a module-level declaration, or a lambda capturing nothing); a set
     is one closure exactly where its members have one signature a closure can take
     (`ftNoOneSig`: a member whose own type is open, at a type parameter, an un-annotated
-    parameter or its result, has none, so its one-member set is an id, except a generic member's set
+    parameter or its result, has none, a lambda's own type counting only where it is held: put in
+    a literal a call receives, or bound whole by an un-annotated `const` that a call receives or
+    that is called at two signatures (`compiler/check_fn_tag_sig.vl:ftConstInLit`); so its
+    one-member set is an id, except a generic member's set
     the check bound inside a type parameter's list, function or record slot
     (`compiler/check_elab_cap.vl:fnKeyHeldNote`): the key binding that parameter holds it, so it is
     a closure there unless its value calls pass two signatures), and except one
@@ -511,6 +514,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   higher-order or function-returning slot) joins the parameter's class, so the decision can
   re-type the parameter after `collectCloSigs` keyed its `$fnsig`, and the table thunk refuses;
   removed when the boundary converts a function-holding slot through its conversion entry.
+- Gap: the check's rule does not see a hole parameter called at two signatures through an alias
+  (`const v = a; v(3); v("w")`): `ftValueCalls` reads no set for it, as the handed type names none.
+  `ftConstInLit` stands in for that alias only where an un-annotated `const` binds the lambda
+  itself, not for an inline lambda, an alias of the binding, a lambda a call returns or a UFCS
+  receiver; removed by FNREP R4-6, when mono reads the IR decision's class for the parameter.
 - Gap: the tag rule's other call-site readers (`ftValueCalls`' handed types, `ftNoOneSig`, the
   list-literal typed-parameter test, `ftGenFnParamHand`, `handBackCalledWiderIx`) resolve only a
   named callee and pair `callArgs` by position, so a method call is invisible to them; removed by
