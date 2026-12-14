@@ -268,8 +268,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     decline and by `irPrebuildReset`.
 - **Readers** (consume it):
   - `compiler/ir_lower.vl:unitParamDeclValtype`: a kept unit's function type declares each
-    parameter at the valtype its IR built the parameter at, the one its body reads: its rep's,
-    its list wrapper keyed by the parameter's type, non-null unless its null is the bottom ref.
+    parameter at the valtype its IR built the parameter at, the one its body reads: its rep's
+    value valtype at the parameter's type (`compiler/ir_lower.vl:repValueValtype`, which a helper
+    local reads too), non-null unless its null is the bottom ref.
     Read by `compiler/emit_sections.vl:emitOneFuncType` and, for the call-argument row check, by
     `compiler/ir_lower.vl:lwCalleeParamHeap`. Legacy's kind and slot declare a parameter only where
     it gives no bytes; where legacy names a valtype too, `compiler/ir_lower.vl:unitParamDecl` (the

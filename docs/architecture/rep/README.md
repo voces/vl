@@ -119,6 +119,10 @@ function-storage class below, a box rep does not, and several paths turn a value
   its signature) share a node and can sit on two heaps; the row beside the value names the heap
   (`irVarRow`, `irVarHeapOf`), and a hole record is filled per unit
   (`compiler/ir.vl:irRecHeapNote`). Removed with R4's tag decision.
+- List types whose ref-list wrappers differ (a map element's key type, for one) share a list node;
+  the type beside the value names the wrapper (`compiler/ir_verify_facts.vl:rlSlotKeyed`, read by
+  `refRepValtypeAt`, `compiler/ir_lower.vl:repLocalValtype` and `lwRepHeap`), the node's own type
+  only where none is given. Removed when the list node names its wrapper.
 - A record with no row of its own that is stored at a declared record's struct row keeps a node of
   its own; its storage row is read beside it (`compiler/emit_rep.vl:askRecordRowTy`, and a map
   value's through `rtMapValTy`), because that row is not final when the node is minted and nothing
