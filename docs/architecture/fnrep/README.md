@@ -132,7 +132,12 @@ builds at the rep stamped before the decision.
 **Module cells.** A global's place is its declaration's, minted with the place. A constant module
 cell's initializer is built outside the walked units, so each of its nodes down its parens is the
 cell's node too (`compiler/ir_fnrep.vl:retypeNodes`); a cell whose initializer nests another
-container is held.
+container is held. A non-constant cell holding a function (or `| null` of one) is declared at its
+binding's decided storage, read after the decision (`compiler/ir_build.vl:cellDecided`): the
+global section, a read's temp and the store's check all take that one valtype
+(`compiler/ir_lower.vl:cellDeclValtype`), and a store whose value does not fit it is refused. Any
+other non-constant cell is still declared at the legacy kind (`globalCellKind`), which its
+builders' store rules (`cellDeclStores`, `cellHeapHolds`, `holderCellTakesNull`) read too.
 
 A move between two places of one class is the identity by construction: no id-to-closure
 conversion, no per-position delivery arm. The conversions that remain are at a class
