@@ -12,14 +12,21 @@ import {
   Param,
   fnNameIsLambda,
   nodeAt,
+  nodeChildren,
 } from "./ast"
-import { fnTagCallSetOf, fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
+import {
+  fnSetHasCapturingLambda,
+  fnTagCallSetOf,
+  fnTagMembers,
+  fnTagSetOfTy,
+} from "./check_elab_cap"
 import { nodeTyIxOf, nodeTyOf } from "./check_node_tys"
 import { fnMemberArmOf } from "./check_fit_rules"
 import { widenLitTy } from "./check_relate_core"
 import { parenPeelIx } from "./check_places"
 import { identFnDeclOf } from "./check_scopes"
 import { i32ListHas } from "./listutil"
+import { ftApartHas } from "./check_core_state"
 import {
   T,
   TyArray,
@@ -45,6 +52,7 @@ import {
   CW_UP_ARG,
   CW_UP_ELEM,
   CW_UP_FIELD,
+  cwEnclosingFnOf,
   cwIxBuild,
   cwIxCovers,
   cwIxKind,
@@ -56,6 +64,7 @@ import {
   cwOccWalk,
   cwParamInLit,
 } from "./check_write_scan"
+import { holeArgOwnTy } from "./check_hole_pins"
 import { identDeclOf } from "./symbols"
 import { nonNullTy, tyHasTyVar } from "./tyquery"
 
@@ -331,4 +340,64 @@ export function ftUnionSiteTakes(s: i32, dt: i32): boolean {
     if fnMemberArmOf(d, dt) < 0 { return false }
   }
   return true
+}
+
+// Whether member `d`, with no one signature (`ftNoOneSig`), is handed to parameter `par` of a
+// function whose one body takes it, no per-signature instance (the caller's fact), and which that
+// body calls at two signatures: one closure has one signature, so its set is no one closure there.
+export function ftMemberCalledApart(d: i32, par: i32): boolean {
+  const f = cwEnclosingFnOf(par)
+  const fn = if f >= 0 { nodeAt(f) } else { null }
+  return fn is FuncDecl
+    && i32ListHas(fn.fnParams, par)
+    && ftNoOneSig(d)
+    && ftSigsDiffer(ftCalledParamSigs(fn, par))
+}
+
+// Whether untagged set `s`'s closure is no instance a call reaches at its rep: a lambda member
+// captures, or a member's parameter takes a set that is no one closure (`ftApartNote`).
+export function ftSetOffRep(s: i32): boolean {
+  if fnSetHasCapturingLambda(s) { return true }
+  for m in if s >= 0 { fnTagMembers(s) } else { [] } {
+    if ftApartHas(m) { return true }
+  }
+  return false
+}
+
+// Whether argument tuples `ts` hold two that differ.
+export function ftSigsDiffer(ts: i32[][]): boolean {
+  for t in ts {
+    if t.length != ts[0].length { return true }
+    for a, i in t {
+      if !tySame(a, ts[0][i]) { return true }
+    }
+  }
+  return false
+}
+
+// The argument types of each call through parameter `par` in `dn`'s body, a tuple per call with
+// every argument closed; [] where one is open.
+export function ftCalledParamSigs(dn: FuncDecl, par: i32): i32[][] {
+  const out: i32[][] = []
+  const todo: i32[] = [dn.fnBody]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < P.nodes.length {
+      const n = nodeAt(x)
+      if n is Call {
+        const cf = parenPeelIx(n.callFn)
+        if cf >= 0 && nodeAt(cf) is Ident && identDeclOf(cf) == par {
+          const tup: i32[] = []
+          for a in n.callArgs {
+            const t = holeArgOwnTy(n, a)
+            if t < 0 || tyHasTyVar(t) { return [] }
+            tup.push(t)
+          }
+          out.push(tup)
+        }
+      }
+      for k in nodeChildren(x) { todo.push(k) }
+    }
+  }
+  return out
 }
