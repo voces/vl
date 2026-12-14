@@ -24078,22 +24078,30 @@ function elabArgConvReach(x: i32, c: Call, k: i32) {
 }
 
 // A `.map`/`.filter` call `x` in instance `k` whose callback holds a function set delivers it at
-// the closure the loop calls: the receiver's element (and the index), returning the result's
-// element or `filter`'s boolean.
+// the closure the loop calls (`elabListCbTy`).
 function elabListCbConvReach(x: i32, c: Call, k: i32) {
-  const m = if c.callFn >= 0 && c.callArgs.length == 1 { nodeAt(parenPeelIx(c.callFn)) } else { null }
-  if !(m is Member) || m.memProp != "map" && m.memProp != "filter" { return 0 }
+  if c.callArgs.length != 1 { return 0 }
   const a = parenPeelIx(c.callArgs[0])
   const s = if a >= 0 { elabArgSetIn(a, k) } else { -1 }
-  const at = if s >= 0 { nonNullTy(nodeTyIxOf(a)) } else { -1 }
+  const t = if s >= 0 { elabListCbTy(x, nonNullTy(nodeTyIxOf(a)), k) } else { -1 }
+  return if t >= 0 { elabConvReach(a, s, t, k) } else { 0 }
+}
+
+// The closed function type `.map`/`.filter` call `x` in instance `k` (-1 for none) takes its
+// callback, of function type `at`, at: `at` where it closes there, else the receiver's element to
+// the result's element (`filter`'s boolean); -1 for any other call.
+export function elabListCbTy(x: i32, at: i32, k: i32): i32 {
+  const c = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
+  if !(c is Call) || c.callFn < 0 || c.callArgs.length != 1 { return -1 }
+  const m = nodeAt(parenPeelIx(c.callFn))
+  if !(m is Member) || m.memProp != "map" && m.memProp != "filter" { return -1 }
   const af = if at >= 0 && at < T.tys.length { tyAt(at) } else { null }
-  if !(af is TyFunc) { return 0 }
+  if !(af is TyFunc) { return -1 }
+  const own = elabTyClosedIn(at, k)
+  if own >= 0 && !tyHasTyVar(own) && !tyHoldsHole(own) { return own }
   const el = tyStepElem(elabTyClosedIn(nonNullTy(nodeTyIxOf(m.memObj)), k))
   const ret = if m.memProp == "filter" { TY_BOOL } else { tyStepElem(elabTyClosedIn(nodeTyIxOf(x), k)) }
-  if el < 0 || ret < 0 { return 0 }
-  const ps = [el]
-  if af.fnParamTypes.length > 1 { ps.push(TY_I32) }
-  return elabConvReach(a, s, mkFuncTy(ps, ret), k)
+  return if el < 0 || ret < 0 { -1 } else { mkFuncTy([el], ret) }
 }
 
 // Type `t` closed under instance `k` (as it stands outside one), or -1.
