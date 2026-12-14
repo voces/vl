@@ -1240,6 +1240,7 @@ import {
   tyArrayElemIx,
   tyAt,
   tyElemOf,
+  tyFieldTyOf,
   tyHasHole,
   tyIsRecord,
   tyScalarBasePrim,
@@ -26939,8 +26940,9 @@ function tagCloMembers(v: Opnd, at: i32): i32[] {
   return tagSetMembersOfTy(tagCloTy(v, at))
 }
 
-// Value `v`'s type past its null that carries a tagged set: its variable's, its node's, or for an
-// index read its container's element (a read's own type is a fresh one).
+// Value `v`'s type past its null that carries a tagged set: its variable's, its node's, for an
+// index read its container's element, or for a field read off a name the field of the record its
+// variable holds (a read's own type is a fresh one).
 function tagCloTy(v: Opnd, at: i32): i32 {
   const vt = if v is OVar && v.ov >= 0 && v.ov < ib.irVars.length { tagSetTyPast(ib.irVars[v.ov].vTy, false) } else { -1 }
   if vt >= 0 { return vt }
@@ -26949,7 +26951,15 @@ function tagCloTy(v: Opnd, at: i32): i32 {
   const nt = tagSetTyPast(heldTy(nodeTyAt(u, ibFnIx)), false)
   if nt >= 0 { return nt }
   const n = nodeAt(u)
-  return if n is Index { tagSetTyPast(heldTy(nodeTyAt(n.idxArr, ibFnIx)), true) } else { -1 }
+  if n is Index {
+    return tagSetTyPast(heldTy(nodeTyAt(n.idxArr, ibFnIx)), true)
+  }
+  const o = if n is Member { unwrapParen(n.memObj) } else { -1 }
+  const d = if o >= 0 && nodeAt(o) is Ident { identDeclOf(o) } else { -1 }
+  const rv = if d >= 0 && nodeAt(d) is LoopVar { ibDeclVar[d] ?? -1 } else if d >= 0 { boundVarOf(o) } else { -1 }
+  const rt = if rv >= 0 && rv < ib.irVars.length { heldTy(ib.irVars[rv].vTy) } else { -1 }
+  const ft = if rt >= 0 && n is Member && tyAt(rt) is TyObj { tyFieldTyOf(rt, n.memProp) } else { -1 }
+  return if ft >= 0 { tagSetTyPast(ft, false) } else { -1 }
 }
 
 // Value `v` crossed into rep `dst` (`tagCrossOf`), held first in a local, which the lowering
