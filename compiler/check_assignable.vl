@@ -514,6 +514,7 @@ import {
   holeLamRetAt,
   holeLetWritesDisagree,
   holeLetWritesDisagreeAtCall,
+  holeLetWritesDisagreeAtClosed,
   holeSlotDeliveryJudge,
   instAllocCopies,
   instAllocCopyNote,
@@ -999,24 +1000,45 @@ export function genFnValueCstrs(srcExpr: i32, srcTy: i32, dstTy: i32) {
   const anyCand = cstrCandAny || valBindLambda.length > 0
   if genFnCstrBusy || !anyCand || !tyMayHoldFn(dstTy) { return 0 }
   genFnCstrBusySet(true)
-  genFnValueCstrsAt(srcExpr, srcTy, dstTy)
+  genFnValueCstrsAt(
+    srcExpr,
+    srcTy,
+    dstTy,
+    if genFnDeclDst >= 0 { genFnDeclDst } else { dstTy },
+  )
   genFnCstrBusySet(false)
   return 0
 }
 
+// The declared type of the argument `genFnValueCstrs` is judging (a callee's parameter as written,
+// before its type parameters are bound); -1 outside an argument.
+let genFnDeclDst = -1
+
+// Sets `decl` as the declared destination `genFnValueCstrs` walks beside the bound one; the last.
+export function genFnDeclDstSet(decl: i32): i32 {
+  const was = genFnDeclDst
+  genFnDeclDst = decl
+  return was
+}
+
 // `genFnValueCstrs` at `srcExpr`, reaching through the fields of an object literal and the
-// elements of a list literal delivered to a record or list type, at any depth.
-function genFnValueCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32) {
+// elements of a list literal delivered to a record or list type, at any depth; `declTy` is the
+// destination as declared at the same position.
+function genFnValueCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32, declTy: i32) {
   if srcExpr < 0 || dstTy < 0 { return 0 }
   const lit = nodeAt(parenPeelIx(srcExpr))
   if lit is ObjLit {
     const dobj = tyAt(dstTy)
+    const dd = if declTy >= 0 && declTy < T.tys.length { tyAt(declTy) } else { null }
     if dobj is TyObj {
       for fi in lit.objFields {
         const f = nodeAt(fi)
         if f is FieldInit {
           const ft = objFieldType(dobj, f.fiName)
-          if ft >= 0 { genFnValueCstrsAt(f.fiValue, nodeTyOf(f.fiValue), ft) }
+          const fd = if dd is TyObj { objFieldType(dd, f.fiName) } else { ft }
+          if ft >= 0 {
+            genFnValueCstrsAt(f.fiValue, nodeTyOf(f.fiValue), ft, fd)
+          }
         }
       }
     }
@@ -1024,9 +1046,11 @@ function genFnValueCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32) {
   }
   if lit is ArrayLit {
     const darr = tyAt(dstTy)
+    const da = if declTy >= 0 && declTy < T.tys.length { tyAt(declTy) } else { null }
     if darr is TyArray {
+      const ed = if da is TyArray { tyElemOf(da) } else { tyElemOf(darr) }
       for el in lit.arrElems {
-        genFnValueCstrsAt(el, nodeTyOf(el), tyElemOf(darr))
+        genFnValueCstrsAt(el, nodeTyOf(el), tyElemOf(darr), ed)
       }
     }
     return 0
@@ -1060,7 +1084,17 @@ function genFnValueCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32) {
     if fdn is TyNullable { fdt = fdn.nInner }
     const fdf = tyAt(fdt)
     if T.diags.length == d0 && vd < 0 && fdf is TyFunc {
-      holeLetWritesDisagree(srcExpr, fdf.fnParamTypes)
+      // A position its declaration types open (a generic's function-typed parameter) is coerced
+      // per instance, so its set dispatches there; a closed one is one closure (D9003).
+      const dt = if declTy >= 0 { declTy } else { fdt }
+      if tyHasTyVar(dt)
+        || tyHoldsHole(dt)
+        || tyHasTyVar(fdt)
+        || tyHoldsHole(fdt) {
+        holeLetWritesDisagree(srcExpr, fdf.fnParamTypes)
+      } else {
+        holeLetWritesDisagreeAtClosed(srcExpr, fdf.fnParamTypes)
+      }
     }
     return 0
   }
