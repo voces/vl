@@ -5663,8 +5663,9 @@ function elabRootConvReach() {
     const root = d == -1 || d >= 0 && (ekByDecl[d] ?? []).length == 0
     if c is Call && root && elabCallHandsSet(c) { elabArgConvReach(x, c, -1) }
     // A binding written at a type converts its value there.
-    if c is LetDecl && root && c.letType >= 0 && c.letInit >= 0 {
-      elabWrittenConvReach(parenPeelIx(c.letInit), nodeTyIxOf(x), -1, 0)
+    const li = if c is LetDecl && c.letType >= 0 { c.letInit } else { -1 }
+    if root && li >= 0 {
+      elabWrittenConvReach(parenPeelIx(li), nodeTyIxOf(x), -1, 0)
     }
     x = x + 1
   }
@@ -7553,8 +7554,9 @@ export function elabPlaceRecordAt(c: i32, k: i32): i32[] {
 }
 
 // The parameter of instance `k`'s function that binding `d` is, through its alias chain
-// (`elabAliasSeed`), where every call into `k` hands that parameter a lambda; -1 otherwise.
-function elabLamParamOf(d: i32, k: i32): i32 {
+// (`elabAliasSeed`), where the parameter binds an untagged set (a bundle's,
+// `elabCallBundleSigsFrom`) and, with `handed`, every call into `k` hands it a lambda; else -1.
+function elabLamParamOf(d: i32, k: i32, handed: boolean): i32 {
   if k < 0 || k >= ekDecl.length { return -1 }
   let r = d
   let hop = 0
@@ -7564,8 +7566,7 @@ function elabLamParamOf(d: i32, k: i32): i32 {
   }
   const dn = nodeAt(ekDecl[k])
   const i = if dn is FuncDecl { i32ListIndexOf(dn.fnParams, r) } else { -1 }
-  if i < 0 || !elabKeyHandsLambdas(k, i) { return -1 }
-  // Only a bundle's: the parameter binds an untagged set (`elabCallBundleSigsFrom`).
+  if i < 0 || handed && !elabKeyHandsLambdas(k, i) { return -1 }
   const st = fnTagSetOfTy(substTyDeep(nodeTyIxOf(r), ekNames[k], ekTys[k]))
   return if st >= 0 && !fnTagSetIsTagged(st) { r } else { -1 }
 }
@@ -7597,7 +7598,7 @@ function elabCopyRecordsNote() {
         const lamRec = cs.length > 0
           && (elabBundleSigs.get(elabBundleKey(k, i)) ?? []).length
           >= 2
-          && elabLamParamOf(dn.fnParams[i], k) >= 0
+          && elabLamParamOf(dn.fnParams[i], k, true) >= 0
           && !elabBodyReadsOtherThanCalled(
           dn.fnBody,
           dn.fnParams[i],
@@ -9600,7 +9601,7 @@ function elabBodyReadsOtherThanCalled(
   }
   // An alias of a parameter every call hands a lambda is the parameter: its reads are read as
   // the parameter's (`elabCopyRecordsNote` holds the bundle's record in it).
-  const al = elabLamParamOf(par, hk) >= 0
+  const al = elabLamParamOf(par, hk, true) >= 0
   for st in if al { b.blkStmts } else { [] } {
     if elabAliasSeed(st) == par
       && elabBodyReadsOtherThanCalled(body, st, fwd, hk) {
@@ -9641,7 +9642,7 @@ function elabBodyReadsOtherThanCalled(
 // The declaration binding `d` aliases: an unwritten `let` or `const` seeded with a name read, that
 // name's declaration; -1 for any other.
 function elabAliasSeed(d: i32): i32 {
-  if !cwLetUnwritten(d) { return -1 }
+  if d < 0 || d >= P.nodes.length || !cwLetUnwritten(d) { return -1 }
   const n = nodeAt(d)
   const i = if n is LetDecl { parenPeelIx(n.letInit) } else { -1 }
   return if i >= 0 && nodeAt(i) is Ident { identDeclOf(i) } else { -1 }
@@ -24007,9 +24008,9 @@ function elabWalkFacts(body: i32, k: i32, sc: i32): i32 {
         if rets.split { elabMultiSigNote(set) }
         n = n + 1
         const cf = parenPeelIx(xn.callFn)
-        // A call through an alias of a parameter handed lambdas is a call through the parameter.
-        const bd0 = if nodeAt(cf) is Ident { identDeclOf(cf) } else { -1 }
-        const lp = elabLamParamOf(bd0, k)
+        // A call through an alias of a parameter handed lambdas, or holding a bundle, is a call through the parameter.
+        const bd0 = if cf >= 0 && cf < P.nodes.length && nodeAt(cf) is Ident { identDeclOf(cf) } else { -1 }
+        const lp = elabLamParamOf(bd0, k, false)
         const bd = if lp >= 0 { lp } else { bd0 }
         // A binding called at two argument signatures in one instance calls its set at both.
         if bd >= 0 {
@@ -24048,10 +24049,9 @@ function elabWrittenConvReach(a: i32, wt: i32, k: i32, depth: i32) {
     return elabConvReach(a, s, w, k)
   }
   const an = nodeAt(a)
-  if an is ArrayLit && wn is TyArray {
-    for el in an.arrElems {
-      elabWrittenConvReach(parenPeelIx(el), tyElemOf(wn), k, depth + 1)
-    }
+  const we = if wn is TyArray { tyElemOf(wn) } else { -1 }
+  for el in if an is ArrayLit && we >= 0 { an.arrElems } else { [] } {
+    elabWrittenConvReach(parenPeelIx(el), we, k, depth + 1)
   }
   if an is ObjLit && wn is TyObj {
     for fi in an.objFields {
@@ -24137,11 +24137,11 @@ function elabDeclReachAt(d: i32, ps: i32[], site: i32, from: i32): i32 {
 // The function set value `a` holds in instance `k` (`elabWalkCallSet`), else, for a read of one of
 // the instance's parameters, the set its bound type names; -1 for none.
 function elabArgSetIn(a: i32, k: i32): i32 {
-  if k < 0 { return fnTagSetOfTy(nonNullTy(nodeTyIxOf(a))) }
+  if k < 0 || a < 0 { return fnTagSetOfTy(nonNullTy(nodeTyIxOf(a))) }
   const s = elabWalkCallSet(a, k)
-  if s >= 0 || !(nodeAt(a) is Ident) || k < 0 || k >= ekDecl.length { return s }
+  if s >= 0 || a >= P.nodes.length || k >= ekDecl.length { return s }
   const dn = nodeAt(ekDecl[k])
-  const pi = if dn is FuncDecl { i32ListIndexOf(dn.fnParams, identDeclOf(a)) } else { -1 }
+  const pi = if dn is FuncDecl && nodeAt(a) is Ident { i32ListIndexOf(dn.fnParams, identDeclOf(a)) } else { -1 }
   const pt = if pi >= 0 { elabParamTyOf(k, pi, false) } else { -1 }
   return if pt >= 0 { fnTagSetOfTy(nonNullTy(pt)) } else { -1 }
 }

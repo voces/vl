@@ -186,6 +186,10 @@ is too noisy to grade every PR.
 plumb-shape drift refresh, coordinator ruled 2026-12-10, +4.88% main / +4.84% tail cumulative
 since 9f4fe0bfc, attribution in PR #12589.
 
+plumb-shape drift refresh, coordinator ruled 2026-12-14 (accepted to land #12789; fusing the
+decider's per-node walks is a post-landing perf item), +6.8% main / +6.8% tail on the 2026-12-10
+baseline, which was already about 3% under master; attribution in PR #12795.
+
 The coordinator rules on a refresh of `scripts/self-compile-baseline.json` that names no single
 mechanism. Its `scripts/self-compile-ledger.txt` line gives the PR range and the cumulative rise
 since the last attributed baseline. Under +3% cumulative the refresh is routine. Past +3% it first
