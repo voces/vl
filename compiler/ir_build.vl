@@ -46,6 +46,7 @@ import {
   fnrepResultTyOf,
   unitParamsReset,
   unitParamsSet,
+  unitResultSet,
 } from "./fnrep_state"
 import {
   fnrepDecidedTyAt,
@@ -110,6 +111,8 @@ import {
 import { coerceTakesAtomAsStr } from "./emit_plan_union"
 import { testsNonNull } from "./nul_fn_test"
 import { msSetOfRow } from "./emit_union_registry"
+import { cloParamTok } from "./emit_fn_ret_kinds"
+import { repSigTokOfTy } from "./emit_rep_slot"
 import { unRowOfTyKey } from "./emit_union_tykey_text"
 import {
   boxAtomKindOfMemberTy,
@@ -1566,6 +1569,7 @@ export function irPrebuildFn(fnIx: i32, fnPos: i32): boolean {
     // A build again after R2a's re-type that declines leaves no IR from before the re-type.
     preKept.delete(fnPos)
     unitParamsSet(fnPos, [])
+    unitResultSet(fnPos, -1, -1)
     preDecl[fnPos] = {
       pdBuilt: built,
       pdMissAt: missAtOr(fnIx),
@@ -1597,6 +1601,12 @@ function keepBuilt(fnPos: i32) {
       )
     }
     unitParamsSet(fnPos, ps)
+    // Its result is held at the unit's result rep, which its header reads too.
+    unitResultSet(
+      fnPos,
+      ib.irRetTy,
+      if repIsNoValue(ib.irRetRep) { -1 } else { ib.irRetRep },
+    )
   }
   // The shadow reads the unit's node reps, which compaction drops on a non-leaf.
   if fnrepWalkOn() { irFnrepUnit(fnPos, ib, ibDeclVar) }
@@ -10018,6 +10028,12 @@ function capturedCallRhs(b: i32[], c: Call, ix: i32, pos: i32): Rhs {
     const a = if delivers { deliver(b, c.callArgs[i], dst, pty) } else { irBExpr(b, c.callArgs[i]) }
     if ibMiss != "" { return missRhsKept() }
     if irBOpRep(a) != dst { return missRhs("captured call argument rep") }
+    // The instance's own parameter is the storage the argument must arrive at.
+    const ptok = cloParamTok(callee.fnParams[i])
+    const atok = repSigTokOfTy(repTyOf(dst))
+    if ptok != "" && atok != "" && ptok != atok {
+      return missRhs("captured call argument rep")
+    }
     ops.push(a)
     i = i + 1
   }
@@ -16593,10 +16609,15 @@ function arrayLit(
   lb: ListBuild,
   bt: i32,
 ): Opnd {
-  // A list of functions whose rep holds i32 elements holds a set's ids, and builds as the i32 list,
-  // whatever a keyed frame's checker type says its elements are.
+  // Typed at the type legacy's build decision takes (`arrLitBuiltTyOf`): an instance's `[1.5]` at
+  // `T[]` is an f32 list where its stamp says f64. Its own-shape route keeps the stamp. `bt` is the
+  // type behind `lb`, the build the literal's delivery threaded.
+  const atBt = bt >= 0 && repNodeAt(repNodeOfTy(bt)) is RList
+  const lrep = if atBt { repNodeOfTy(bt) } else { rep }
+  // A list of functions whose built rep holds i32 elements holds a set's ids, and builds as the i32
+  // list, whatever a keyed frame's checker type says its elements are.
   const arm0 = arrLitArmOf(ix, ibFnIx, lb)
-  const rn = repNodeAt(rep)
+  const rn = repNodeAt(lrep)
   const lt = if arm0 == "ref" && rn is RList && valtypeOf(rn.rlsElem) == 127 { nodeTyAt(ix, ibFnIx) } else { -1 }
   const la = if lt >= 0 && lt < T.tys.length { tyAt(lt) } else { null }
   const le = if la is TyArray { tyElemOf(la) } else { -1 }
@@ -16654,11 +16675,6 @@ function arrayLit(
   // A `null[]` element seeding an i32 list is the sentinel 2 (`emitArrI32`).
   const nulSent = sw == "null sentinel"
   if sw != "" && sw != "long" && !nulSent { return irBMiss("array " + sw) }
-  // Typed at the type legacy's build decision takes (`arrLitBuiltTyOf`): an instance's `[1.5]` at
-  // `T[]` is an f32 list where its stamp says f64. Its own-shape route keeps the stamp. `bt` is the
-  // type behind `lb`, the build the literal's delivery threaded.
-  const atBt = bt >= 0 && repNodeAt(repNodeOfTy(bt)) is RList
-  const lrep = if atBt { repNodeOfTy(bt) } else { rep }
   const ln = repNodeAt(lrep)
   if !(ln is RList) { return irBMiss("array rep") }
   const se = elemPlaceRepAt(lrep, ibFnIx)

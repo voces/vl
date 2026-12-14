@@ -6,6 +6,7 @@ import {
   ftFnUnion,
   ftMemberCalledApart,
   ftNoOneSig,
+  ftParamOnlyCalled,
   ftSigsDiffer,
   ftUnionSiteTakes,
   ftValueCalls,
@@ -68,7 +69,6 @@ import {
   cwIxBuild,
   cwIxCovers,
   cwIxUp,
-  cwLetWrittenInClosure,
   cwProjRootNode,
   cwUseCaptures,
 } from "./check_write_scan"
@@ -128,10 +128,11 @@ import { recFnValueLeaves } from "./check_type_shape"
 import { identFnDeclOf } from "./check_scopes"
 
 import {
+  elabLetParamSeed,
   elabLiveTyOf,
-  elabParamCopyOf,
   fnChoiceMisfitNote,
   fnKeyHeldTysOf,
+  fnParamHandPlaces,
   fnParamHandSets,
   fnTagArmMemberNote,
   fnTagArmMemberOf,
@@ -147,6 +148,7 @@ import {
   fnTagCallRsOf,
   fnTagCallSetOf,
   fnTagCalls,
+  fnTagCopyCells,
   fnTagEscapeDstsTake,
   fnTagEscapeTysTake,
   fnTagEscapesTake,
@@ -160,6 +162,7 @@ import {
   fnTagSetIds,
   fnTagSetIsTagged,
   fnTagSetOfTy,
+  fnTagSlotJoins,
   fnTagSlotReaches,
   fnTagTaggedSets,
   fnTagUndecide,
@@ -388,7 +391,8 @@ function ftSetlessIn(t: i32, depth: i32): boolean {
 // Whether handed parameter `pk`'s body calls it at two signatures, memoized in `memo`; false for a
 // parameter `fns` does not name.
 function ftTwoSig(pk: i32, fns: {[i32]: i32}, memo: {[i32]: boolean}): boolean {
-  if memo.has(pk) { return memo[pk] ?? false }
+  const known = memo[pk]
+  if known != null { return known }
   const d = fns[pk] ?? -1
   const dn = if d >= 0 { nodeAt(d) } else { null }
   const two = dn is FuncDecl && ftSigsDiffer(ftCalledParamSigs(dn, pk))
@@ -905,9 +909,17 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       work.push(s)
     }
   }
-  // A set nested with an extern is one: a closure converts to no id.
+  // A set nested with an extern is one: a closure converts to no id. So is a set read through one
+  // slot with a held one (`fnTagSlotJoins`): one slot reads one storage.
+  const joins = fnTagSlotJoins()
   while work.length > 0 {
     const e = work.pop() ?? -1
+    for j in joins[e] ?? [] {
+      if !(ext[j] ?? false) {
+        ext[j] = true
+        work.push(j)
+      }
+    }
     for m in fnTagMembers(e) {
       for t in setsOf[m] ?? [] {
         if !(ext[t] ?? false)
@@ -975,7 +987,6 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   let sx = ftWalkAt(wk, wk.wsQs, si)
   while sx >= 0 {
     const sn = nodeAt(sx)
-    const sm = if sn is Call && sn.callFn >= 0 { nodeAt(parenPeelIx(sn.callFn)) } else { null }
     // An open slot (`ftSlotOpen`) has no signature a closure could take: what it holds stays an id.
     const w = ftWritesOf(sx)
     const open = w.length > 0
@@ -1050,6 +1061,21 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       }
     }
   }
+  // Any other one-member set handed to a parameter its body calls at two signatures has no one
+  // closure either: it is an id, each call dispatching to the member's instance at its signature.
+  const twoTag: {[i32]: boolean} = Map()
+  for pk, hs in meetAt {
+    const pf = cwEnclosingFnOf(pk)
+    const pn = if pf >= 0 { nodeAt(pf) } else { null }
+    const two = pn is FuncDecl
+      && ftSigsDiffer(ftCalledParamSigs(pn, pk))
+      && ftParamOnlyCalled(pn, pk)
+    for e in if two { hs } else { [] } {
+      if fnTagMembers(e).length == 1 && !(keyHeld[e] ?? false) {
+        twoTag[e] = true
+      }
+    }
+  }
   // A set a capture cell of an un-annotated parameter holds (`ftCopyHeldSets`) is a closure, as the
   // cell the instance types apart from the parameter stores it, unless its value calls pass two
   // signatures (as `keyHeld`).
@@ -1068,6 +1094,10 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       && ms.length == 1
       && ftIdOk(ms[0])
       && ((best[ms[0]] ?? -1) >= 0
+        || (twoTag[s] ?? false)
+        && !(cloHanded[s] ?? false)
+        && !(stored[s] ?? false)
+        && !(copyHeld[s] ?? false)
         || ftNoOneSig(ms[0])
         && (!(keyHeld[s] ?? false) || ftCalledAtTwoSigs(uses[s] ?? []))
         && (!(copyHeld[s] ?? false) || ftCalledAtTwoSigs(uses[s] ?? []))
@@ -1927,39 +1957,32 @@ function ftMemberRetAt(d: i32, pt: i32[]): i32 {
   return if r >= 0 && !tyHasTyVar(r) { r } else { -1 }
 }
 
-// The sets each capture cell of an un-annotated parameter holds: an un-annotated `let` seeded by
-// the parameter or a copy of it (`elabParamCopyOf`), written from another function than its own
-// (`cwLetWrittenInClosure`); what every call hands the parameter and what each write stores. A cell
-// is taken whole or not at all: not where a hand or a write has no set, nor where one of its sets is
-// handed to a parameter called at two signatures, which one closure cannot take.
+// The sets each capture cell of an un-annotated parameter holds (`fnTagCopyCells`): what every call
+// hands the parameter and what each write stores. A cell is taken whole or not at all: not where a
+// hand or a write has no set, nor where a set is handed to a parameter called at two signatures.
 function ftCopyHeldSets(): {[i32]: boolean} {
   const apart: {[i32]: boolean} = Map()
-  let fx = 0
-  while fx < P.nodes.length {
-    const fn = nodeAt(fx)
-    let pi = 0
-    while fn is FuncDecl && pi < fn.fnParams.length {
-      const hs = fnParamHandSets(fx, pi)
-      if hs.length > 0 && ftSigsDiffer(ftCalledParamSigs(fn, fn.fnParams[pi])) {
+  const at = fnParamHandPlaces()
+  let k = 0
+  while k + 1 < at.length {
+    const fn = if at[k] >= 0 && at[k] < P.nodes.length { nodeAt(at[k]) } else { null }
+    const pi = at[k + 1]
+    if fn is FuncDecl && pi < fn.fnParams.length {
+      const hs = fnParamHandSets(at[k], pi)
+      if ftSigsDiffer(ftCalledParamSigs(fn, fn.fnParams[pi])) {
         for e in hs { apart[e] = true }
       }
-      pi = pi + 1
     }
-    fx = fx + 1
+    k = k + 2
   }
   const out: {[i32]: boolean} = Map()
-  let d = 0
-  while d < P.nodes.length {
-    const ln = nodeAt(d)
-    const v = if ln is LetDecl && ln.letType < 0 { parenPeelIx(ln.letInit) } else { -1 }
-    const src = if v >= 0 && nodeAt(v) is Ident { identDeclOf(v) } else { -1 }
-    const fd = if src >= 0 { cwEnclosingFnOf(d) } else { -1 }
+  for d in fnTagCopyCells() {
+    const pd = elabLetParamSeed(d)
+    const fd = if pd >= 0 { cwEnclosingFnOf(pd) } else { -1 }
     const f = if fd >= 0 { nodeAt(fd) } else { null }
-    const pd = if f is FuncDecl && i32ListHas(f.fnParams, src) { src } else if f is FuncDecl { elabParamCopyOf(src, f) } else { -1 }
-    const pn = if pd >= 0 { nodeAt(pd) } else { null }
-    const i = if f is FuncDecl && pn is Param && pn.parType < 0 { i32ListIndexOf(f.fnParams, pd) } else { -1 }
+    const i = if f is FuncDecl { i32ListIndexOf(f.fnParams, pd) } else { -1 }
     const cell: i32[] = []
-    let whole = i >= 0 && cwLetWrittenInClosure(d)
+    let whole = i >= 0
     const hands = if whole { fnParamHandSets(fd, i) } else { [] }
     if hands.length == 0 { whole = false }
     for e in hands {
@@ -1975,7 +1998,6 @@ function ftCopyHeldSets(): {[i32]: boolean} {
       if apart[e] ?? false { whole = false }
     }
     for e in if whole { cell } else { [] } { out[e] = true }
-    d = d + 1
   }
   return out
 }

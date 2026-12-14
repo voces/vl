@@ -81,6 +81,7 @@ import {
   fnTagSetHolding,
   fnTagSetIds,
   fnTagSetOfTy,
+  fnTagSlotJoinNote,
   fnTagSlotReachNote,
   ikSlotArgs,
   setPinApply,
@@ -1368,6 +1369,7 @@ function psBuild(openFlow: boolean = false) {
   psSlotObj = Map()
   psSlotKey = Map()
   psObjSlots = Map()
+  psDecisionJoins = Map()
   psObjEscaped = Map()
   psLoopLabel = []
   psLoopPlace = []
@@ -1958,6 +1960,7 @@ export function placeSigSetCallRows() {
   fnTagBindSetReset()
   if fnTagSetIds().length > 0 {
     for t, ms in placeSigDecisionReach() { fnTagSlotReachNote(t, ms) }
+    for t, js in placeSigDecisionJoins() { fnTagSlotJoinNote(t, js) }
   }
   // The sets are built only when some call reads them.
   if calls.length == 0 { return 0 }
@@ -2608,10 +2611,13 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
   }
   // The set each slot is stored at, -1 where none or an access is typed at a set holding it all.
   const slotSet: {[i32]: i32} = Map()
+  // Each slot's own storage set, the set its container's type carries there, else -1.
+  const ownSet: {[i32]: i32} = Map()
   for _key, q in psSlots {
     const o = psSlotObj[q] ?? -1
     const ct = if o >= 0 && o < P.nodes.length { nonNullTy(nodeTyIxOf(o)) } else { -1 }
     const t = if ct >= 0 { psSlotSetOf(ct, psSlotKey[q] ?? "") } else { -1 }
+    ownSet[q] = t
     const sq = setOf(q)
     let joined = -1
     for js in accSets[q] ?? [] {
@@ -2642,7 +2648,94 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
     }
     b = b + 1
   }
+  // Slots read through one slot hold one storage: slots of one name join where their containers
+  // are held by one slot class, to a fixpoint, so a nested slot joins as its holder does.
+  psDecisionJoins = Map()
+  const up: {[i32]: i32} = Map()
+  let grew = true
+  while grew {
+    grew = false
+    const held: {[i32]: i64[]} = Map()
+    const seen: {[i32]: {[i64]: boolean}} = Map()
+    for _sk, q in psSlots {
+      const r = psUfFind(up, q)
+      const hl = held[r] ?? []
+      const hs = seen[r] ?? Map()
+      for k in psSet[q] ?? [] {
+        if k != PS_OPAQUE_KEY
+          && !psKeyIsFn(k)
+          && psObjSlots.has(k)
+          && !hs.has(k) {
+          hs[k] = true
+          hl.push(k)
+        }
+      }
+      held[r] = hl
+      seen[r] = hs
+    }
+    for _r, ks in held {
+      if ks.length < 2 { continue }
+      const firstOf: {[string]: i32} = Map()
+      for k in ks {
+        for q in psObjSlots[k] ?? [] {
+          const n = psSlotKey[q] ?? ""
+          const f = firstOf[n] ?? -1
+          if f < 0 {
+            firstOf[n] = q
+          } else if psUfFind(up, f) != psUfFind(up, q) {
+            psUfJoin(up, f, q)
+            grew = true
+          }
+        }
+      }
+    }
+  }
+  const classes: {[i32]: i32[]} = Map()
+  for _sk, q in psSlots {
+    const r = psUfFind(up, q)
+    const l = classes[r] ?? []
+    l.push(q)
+    classes[r] = l
+  }
+  for _r, qs in classes {
+    if qs.length >= 2 { psJoinSlots(qs, ownSet, out) }
+  }
   return out
+}
+
+// Per storage set, the other storage sets of slots read through one slot with its own.
+let psDecisionJoins: {[i32]: i32[]} = Map()
+export function placeSigDecisionJoins(): {[i32]: i32[]} {
+  return psDecisionJoins
+}
+
+// The slots `qs`, read through one slot, hold one storage: their storage sets join
+// (`psDecisionJoins`), and a slot stored at no set holds its members in each of those sets' slots
+// (`out`).
+function psJoinSlots(qs: i32[], ownSet: {[i32]: i32}, out: {[i32]: i32[]}) {
+  const ts: i32[] = []
+  for q in qs {
+    const t = ownSet[q] ?? -1
+    if t >= 0 && !psHasI(ts, t) { ts.push(t) }
+  }
+  for t in ts {
+    const jl = psDecisionJoins[t] ?? []
+    for u in ts {
+      if u != t && !psHasI(jl, u) { jl.push(u) }
+    }
+    psDecisionJoins[t] = jl
+  }
+  for q in qs {
+    if (ownSet[q] ?? -1) >= 0 { continue }
+    for t in ts {
+      const ms = out[t] ?? []
+      for m in setOf(q) {
+        if !psHasI(ms, m) && !psIsAdapter(m) { ms.push(m) }
+      }
+      out[t] = ms
+    }
+  }
+  return 0
 }
 
 // Whether `m` is a function-value adapter the check minted (its parameters are named `$...`, which

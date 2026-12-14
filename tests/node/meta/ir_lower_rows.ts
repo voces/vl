@@ -55,6 +55,7 @@ const TABLE: Record<string, string> = {
   fnReturnsClosure: "whether a function returns a function value, which no row check compares",
   fnSigIsClosure: "whether a function's result is its closure signature's, which no row check compares",
   fRetKind: "the kind each function's declared result is held at",
+  fRetColsRead: "whether legacy read each function's result columns off its built result",
   fRetVoid: "whether each function's result is void",
   fnValUsed: "whether the program uses function values",
   gMapDeletes: "whether the program deletes from or clears a map, so its maps carry entry sequences",

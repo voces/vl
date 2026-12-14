@@ -10,14 +10,19 @@ A value call, at the root or inside an instance, keys a tagged set at the closed
 types bind, carrying the set its argument hands on (`fn_param_key.vl:elabValCallSetSolvedIn`, read
 by `elabArgSetTy`).
 A set held in a list or record that a root call hands keys at its argument's held-set type
-(`elabCallArgSetTy` through `elabCkHeldSetTy`), one producer (`emit_elab.vl:elabHeldSetBind`) the
+(`elabCallArgSetTy` through `elabCkHeldSetTy`), one producer (`fn_param_key.vl:elabHeldSetBind`) the
 demand and the hole-row drain both read; the other root keying paths (`elabHoleRowBindKey`, the
 drain's short-row fallback, the deferred nested-row path, the check's shadow key) do not yet, and
-the drain adds no name its hole row lacks where the demand does. Stating it inside
+the drain adds no name its hole row lacks where the demand does. The held-set read finds a
+parameter's argument through `fpkArgOfParam` (a self-function call's receiver, a named argument),
+and a method call notes its pins as that call's; the other readers of a row's call are still
+positional (`elabCallSetSrc`, `elabCallBindSets`, `elabPinsUnheld`, `elabStorageEntries`), removed
+when they read the one binding [`call-bind`](call-bind.md)'s column states. Stating it inside
 `elabCallSetSolved` re-keys `elabSetArgBind`'s exit and the shadow key, which other readers still
 read at the row type; it moves there when those readers read this producer.
-An untagged set and a direct call inside an instance still key at the argument's own type. A call can
-also key at the closed signature: the hole row whose call is -1 (step 3). The set has two records
+An untagged set and a direct call inside an instance still key at the argument's own type. A hole
+row whose call is -1 still keys at the closed signature, which step 3 removes once measured (Open
+questions). The set has two records
 today: the type's set (`elabFnSetTy`) and `ekBindSetTy`, which takes the type's set wherever no
 producer states one. A binding at a set's rep whose type names no set is still a gap where no
 encloser key states its argument's set. An argument read with no instance joins the encloser keys
@@ -27,7 +32,10 @@ key) removes. A `.map`/`.filter` callback states its receiver's set only where t
 is a name (`elabArgSetSrc`) and the callback is noted with it (`elabCbNote`); a derived receiver
 (`xs.slice(1).map(f)`), a callback keyed at the element's build (`emit_elab.vl:elabCbAtBuild`) and
 the other list methods still key at the element's own type, removed when each callback enqueue
-reads `instCbSrc`. A nested key's inherited set is a copy of its parent's, joined again on each
+reads `instCbSrc`. The callback readers name `.map` and `.filter` only, each on its own
+(`emit_elab.vl:elabArgConvReach`, `ir_build.vl:mfCallbackCloTy`, `inst_built_row.vl:instCbSrc`);
+removed when one table from a built-in list method to its callback signature, or the argument's
+ordinary edge to the std method's declared parameter, serves all three. A nested key's inherited set is a copy of its parent's, joined again on each
 change (`elabKidSetsCopy`, `elabKidSetsNote`); removed when every reader of `elabBindSetOf` for an
 inherited binding reads the declaring ancestor's key, as `elabArgSetSrc` does. A per-encloser key
 of a nested lambda (`emit_elab.vl:elabNestedPerEncl`) still copies every set its encloser's key
@@ -43,6 +51,19 @@ none); an untagged class stays unstated because the direct-call and value-call k
 (`elabArgSetTy`) do not read the class and key at the argument's own type, so stating it at a hole
 row alone would split siblings. All three are removed when `elabArgSetTy` reads `fnTagBindSetOf`
 and the note interns the class it reads.
+A binding's stated set has several producers today, tried in turn or joined: the argument's checked
+type, its leaf set (`elabArgSetTy`), its place class (`fnTagBindSetOf`), the declaring ancestor's
+key (`elabBindSetOf`), the encloser join (`instEnclSetHook`), the binding's own type
+(`instKeySrcOwn`), the larger of two notes (`elabBindSetNote`), a parent's copy
+(`elabKidSetsCopy`, `elabKidSetsNote`, `elabKeySetsCopy`), `elabKeySetsJoin`, the hole row's
+binding calls (`elabHoleRowSetSrc`) and the callback's receiver (`cbOf`). Removed when place-sig's `setOf`, noted per place instance and read at `from`'s
+key, is the one producer, after place-sig's two builds are one, each link deleted as it does.
+A one-member set whose member has no one signature keys its instance with the member's identity
+where the keyed declaration's body calls through a value, read from the syntax: an identifier
+callee naming no declaration (`emit_elab.vl:elabCalledMemberKey`, `elabBodyCallsValue`), against
+this page's invariant; its gate `elabNoOneSig` is a second statement of
+`compiler/check_fn_tag_sig.vl:ftNoOneSig` that differs from it. Removed when the member is carried
+as the set entry; until FNREP R4-6 the gate reads `ftNoOneSig`.
 
 **Spec:** [T9](../../spec/functions.md#t9) (a generic body's node types are its template's under the
 instance's binding) and [T8](../../spec/functions.md#t8) (a function value's type is its signature);
@@ -76,7 +97,8 @@ argument or its parent held.
   and the set its argument hands on: one reader, `elabArgSetTy`, for it and a direct call (a function
   the late decision made an id, else the argument's type at the instance, else its checked type). Every root keying path calls it (`elabSetArgBind`'s exit,
   `elabDrainHoleRows`, `elabDemandFrom`), and so does the check's shadow key. A key's stated set for
-  a binding (`ekBindSetTy`) is the set its argument hands: the argument's type where it names one,
+  a binding (`ekBindSetTy`) is the set its argument hands (target: place-sig `setOf` at `from`'s key;
+  the chain below is the Status gap): the argument's type where it names one,
   else the tagged set the decision made the read a leaf of (`elabArgSetSrc` through
   `elabArgSetTy`), else, for a read of a binding, the set its place class holds exactly at the
   instance `from` holds (place-sig `setOf`, noted at the set-call rows:
