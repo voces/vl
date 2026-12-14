@@ -675,8 +675,21 @@ export function elabKeyStrs(): string[] {
 function elabCalledMemberKey(decl: i32, t: i32): string {
   const fs = elabFnSetOf(t)
   if fs.length != 1 || tyHasTyVar(t) || !elabNoOneSig(fs[0]) { return "" }
+  const memo = elabValueCallMemo[decl]
+  if memo != null { return if memo { elabFnIdsStr(fs) + "@" } else { "" } }
+  const calls = elabBodyCallsValue(decl)
+  elabValueCallMemo[decl] = calls
+  return if calls { elabFnIdsStr(fs) + "@" } else { "" }
+}
+
+// Per declaration, whether its body calls through a value (`elabBodyCallsValue`); reset per compile.
+let elabValueCallMemo: {[i32]: boolean} = Map()
+
+// Whether the body of function declaration `decl` calls through a value: a callee that is not a
+// declared function.
+function elabBodyCallsValue(decl: i32): boolean {
   const dn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
-  if !(dn is FuncDecl) { return "" }
+  if !(dn is FuncDecl) { return false }
   const stack: i32[] = [dn.fnBody]
   while stack.length > 0 {
     const ix = stack.pop() ?? -1
@@ -689,14 +702,14 @@ function elabCalledMemberKey(decl: i32, t: i32): string {
         && identFnDeclOf(cf) < 0
         && !elabNamesFnDecl(cf)
       ) {
-        return elabFnIdsStr(fs) + "@"
+        return true
       }
       if !(n is FuncDecl) || ix == dn.fnBody {
         for c in nodeChildren(ix) { stack.push(c) }
       }
     }
   }
-  return ""
+  return false
 }
 
 // Whether name `x` resolves to a function declaration, nested ones included.
@@ -2666,6 +2679,20 @@ export function elabKeyBodyRefused(k: i32): boolean {
   return k >= 0
     && (elabStoredDefaultFailed[k] ?? false)
     && (elabGuessKeys[k] ?? false)
+}
+
+// The key template slot `pos` stands for (`elabKeyAtPos`) where that key's body is refused
+// (`elabKeyBodyRefused`) and it is its declaration's only key: the slot is then built as that key's
+// trap, as mono builds a refused instance it clones. -1 otherwise.
+export function elabSlotRefusedKey(pos: i32): i32 {
+  const k = elabKeyAtPos(pos)
+  if k < 0 || !elabKeyBodyRefused(k) { return -1 }
+  let i = 0
+  while i < ekDecl.length {
+    if ekDecl[i] == ekDecl[k] && i != k { return -1 }
+    i = i + 1
+  }
+  return k
 }
 
 // Whether each instance's body has been checked.
@@ -9173,6 +9200,7 @@ export function elabKeyInputsReset() {
   elabAliasDecl = Map()
   ekByDecl = Map()
   elabStoredDefaultKeys = Map()
+  elabValueCallMemo = Map()
   ntMemo = []
   return 0
 }
@@ -10313,6 +10341,7 @@ export function elabRun() {
   elabKeyRefines = Map()
   elabUnboundFailed = Map()
   elabStoredDefaultKeys = Map()
+  elabValueCallMemo = Map()
   elabStoredDefaultFailed = Map()
   elabCandKeys = Map()
   elabPerEnclDecls = Map()
