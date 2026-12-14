@@ -230,6 +230,14 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     type slot for slot with no slot holding a function, a union or a record
     (`compiler/ir_fnrep.vl:argAtWrittenFn`); any other argument joins the parameter's class, which
     a conversion entry serves.
+  - A second source of what a list slot holds, beside the rule: the write scan,
+    `compiler/check_write_scan.vl:cwSlotWrittenAfter`, read by `compiler/emit_mono.vl:monoFlowListWritten`
+    and `compiler/check_relate_core.vl`. Both read one fact for where a container goes when a call
+    takes it: the argument -> parameter edge, `cwArgParamKey` for a use and `cwCallArgsOf` for a
+    call (the rule's call-site readers), each giving a method call's receiver as argument 0
+    (`x.f(a)` is `f(x, a)`) and a named argument at the parameter it names. A
+    reader that pairs a call's arguments with its callee's parameters by itself lets the two
+    sources disagree.
   - The one crossing between the two storages is `compiler/ir_build.vl:irConvert`: a value held as
     an id (or a tag) and delivered at a closure, handed as a closure call's argument, or handed as a
     list method's callback (`compiler/ir_build.vl:mapFilterRhs`), is converted there (tag to closure, id to closure); no other site builds a closure from an id.
@@ -434,6 +442,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   higher-order or function-returning slot) joins the parameter's class, so the decision can
   re-type the parameter after `collectCloSigs` keyed its `$fnsig`, and the table thunk refuses;
   removed when the boundary converts a function-holding slot through its conversion entry.
+- Gap: the tag rule's other call-site readers (`ftValueCalls`' handed types, `ftNoOneSig`, the
+  list-literal typed-parameter test, `ftGenFnParamHand`, `handBackCalledWiderIx`) resolve only a
+  named callee and pair `callArgs` by position, so a method call is invisible to them; removed by
+  reading `cwCallArgsOf` and `cwCalleeDeclOf`. A named call no positional rewrite
+  (`compiler/check_pins.vl:namedCallPositional`) could order is bound by name in `cwCallArgsOf`
+  and declined by `cwArgParamKey`, so the write scan does not follow it.
 - Gap: module cells other than function cells are still declared at the legacy kind
   (`globalCellKind`), which their builders' store rules (`cellDeclStores`, `cellHeapHolds`,
   `holderCellTakesNull`) and a global's narrowed read (`boxCore`'s `"union"` test) read too;
