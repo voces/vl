@@ -10462,6 +10462,7 @@ export function elabRun() {
   elabCallOwnersReset()
   elabUnboundRestart()
   erRowAt = Map()
+  erKeyRow = Map()
   elabValCalls = Map()
   elabValueKeys = Map()
   elabSoleHoleKeys = Map()
@@ -10916,6 +10917,8 @@ let erArgConv: i32[] = []
 let erBundles: i32[] = []
 let erBundleSigs: {[i32]: i32[]} = Map()
 let erRowAt: {[i32]: i32} = Map()
+// Each instance key's first reach row.
+let erKeyRow: {[i32]: i32} = Map()
 
 // `elabCallArgRep`'s answer where the run recorded no reach of the call from that instance.
 export const ELAB_REP_NO_ROW = -2
@@ -10934,6 +10937,7 @@ export function elabReachRows() {
   erBundles = []
   erBundleSigs = Map()
   erRowAt = Map()
+  erKeyRow = Map()
   for ix in elabCallKeys.keys() {
     if ix < 0 || ix >= P.nodes.length { continue }
     const ks = elabCallKeys[ix] ?? []
@@ -10941,6 +10945,7 @@ export function elabReachRows() {
     while j + 1 < ks.length {
       if j == 0 { erRowAt[ix] = erCall.length }
       const k = ks[j + 1]
+      if !erKeyRow.has(k) { erKeyRow[k] = erCall.length }
       erCall.push(ix)
       erFrom.push(ks[j])
       erKey.push(k)
@@ -11578,10 +11583,20 @@ export function elabArgRepProbe(): i32 {
   return bad * 1000000 + bundles * 1000 + wides
 }
 
-// The rep parameter `i` of the instance call `ix` reaches is delivered at, that instance being `k`
-// or the one the call reaches from instance `from`: a type where that rep is not the parameter's
-// type, -1 where it is, and `ELAB_REP_NO_ROW` where the run recorded neither reach.
+// The rep parameter `i` of instance `k` is delivered at, or, with no key, of the instance call `ix`
+// reaches from instance `from`: a type where that rep is not the parameter's type, -1 where it is,
+// and `ELAB_REP_NO_ROW` where the run recorded no reach. A key is one instance, so every reach of
+// it delivers one rep, read by the key alone.
 export function elabCallArgRep(ix: i32, k: i32, from: i32, i: i32): i32 {
+  if k >= 0 {
+    const kr = erKeyRow[k] ?? -1
+    if kr >= 0 { return elabCallArgRepAtRow(kr, i) }
+    for c in elabKeyCalls[k] ?? [] {
+      const late = elabCallArgRepLate(c, k, -2, i)
+      if late != ELAB_REP_NO_ROW { return late }
+    }
+    return ELAB_REP_NO_ROW
+  }
   const r0 = erRowAt[ix] ?? -1
   if r0 < 0 { return elabCallArgRepLate(ix, k, from, i) }
   let r = r0
@@ -11596,6 +11611,11 @@ export function elabCallArgRep(ix: i32, k: i32, from: i32, i: i32): i32 {
     r = r + 1
   }
   if hit < 0 { return elabCallArgRepLate(ix, k, from, i) }
+  return elabCallArgRepAtRow(hit, i)
+}
+
+// The rep reach row `hit` delivers its parameter `i` at, `ELAB_REP_NO_ROW` past its parameters.
+function elabCallArgRepAtRow(hit: i32, i: i32): i32 {
   const at = erArgAt[hit] + i
   const end = if hit + 1 < erArgAt.length { erArgAt[hit + 1] } else { erArgRep.length }
   return if i >= 0 && at < end { erArgRep[at] } else { ELAB_REP_NO_ROW }
