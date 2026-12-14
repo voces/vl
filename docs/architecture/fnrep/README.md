@@ -212,7 +212,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     parameter or its result, has none, so its one-member set is an id, except a generic member's set
     the check bound inside a type parameter's list, function or record slot
     (`compiler/check_elab_cap.vl:fnKeyHeldNote`): the key binding that parameter holds it, so it is
-    a closure there unless its value calls pass two signatures; coordinator ruling). The leaves are the member
+    a closure there unless its value calls pass two signatures; coordinator ruling; and a set a
+    capture cell holds, an un-annotated `let` copy of an un-annotated parameter that a nested
+    function re-points: the instance types the cell apart from the parameter, so it is a closure
+    there unless a parameter it is handed is called at two signatures). The leaves are the member
     reads typed at the set; a read of a member whose type names no set (not a direct callee) is
     a leaf of the smallest tagged set holding it, so a write into a holder of the set stores the
     id. A set a call hands a hole lambda that two members provably call at differing closed
