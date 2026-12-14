@@ -87,6 +87,7 @@ import {
   cwSlotWrittenValues,
   cwUseCaptures,
   cwUseOnlyReads,
+  cwValueFns,
   fnDeclIx,
 } from "./check_write_scan"
 import {
@@ -6705,7 +6706,7 @@ function fnTagListJoinSetOf(
   const jp = elabListJoinSource(d, f)
   if jp < 0 { return -1 }
   const ps: i32[] = [i32ListIndexOf(f.fnParams, jp)]
-  // The declared functions the body writes into the list's slots, each a hand of its own set.
+  // The functions the body writes into the list's slots that no parameter hands (`cwFvAddValue`).
   const fws: i32[] = []
   const todo: i32[] = [f.fnBody]
   while todo.length > 0 {
@@ -6714,36 +6715,32 @@ function fnTagListJoinSetOf(
       if elabSlotWriteList(x) == d {
         const w = i32ListIndexOf(f.fnParams, elabAssignedParamOf(x, f))
         if w >= 0 && !i32ListHas(ps, w) { ps.push(w) }
-        const fw = if w < 0 { elabAssignedDeclFnOf(x) } else { -1 }
-        if fw >= 0 { fws.push(fw) }
+        for fw in if w < 0 { elabSlotWriteFns(x) } else { [] } {
+          if fw < 0 { return -1 }
+          if !i32ListHas(fws, fw) { fws.push(fw) }
+        }
       }
       for c in nodeChildren(x) { todo.push(c) }
     }
   }
   if ps.length + fws.length < 2 || !i32ListHas(ps, i) { return -1 }
+  const wset = if fws.length > 0 { fnSetIntern(fnSetSorted(fws)) } else { -1 }
   let jt = -1
-  let diff = false
+  let diff = wset >= 0
   for q in ps {
     if q < 0 || q >= args.length { return -1 }
     const qt = args[q]
-    if fnTagSetOfTy(qt) < 0 { return fnTagListJoinOpenSet(fd, ps, args) }
+    if fnTagSetOfTy(qt) < 0 { return fnTagListJoinOpenSet(fd, ps, args, wset) }
     if jt >= 0 && fnTagSetOfTy(qt) != fnTagSetOfTy(jt) { diff = true }
     jt = if jt < 0 { qt } else { fnTagJoinedSetTy(jt, qt) }
     if jt < 0 { return -1 }
   }
-  for fw in fws {
-    const wt = nodeTyIxOf(fw)
-    if fnTagSetOfTy(wt) < 0 { return -1 }
-    if fnTagSetOfTy(wt) != fnTagSetOfTy(jt) { diff = true }
-    jt = fnTagJoinedSetTy(jt, wt)
-    if jt < 0 { return -1 }
-  }
-  // Every call joins at the union of what all calls hand the joined parameters, so one instance
-  // types the list for them all (D15574, D15577).
-  const js = fnTagSetOfTy(jt)
-  const hs = fnTagSetOfTy(fnTagHandsJoinTy(fd, ps, 0))
+  // Every call joins at the union of what all calls hand the joined parameters and what the body
+  // writes, so one instance types the list for them all (D15574, D15577).
+  const js = fnTagSetWith(fnTagSetOfTy(jt), wset, jt)
+  const hs = fnTagSetWith(fnTagSetOfTy(fnTagHandsJoinTy(fd, ps, 0)), wset, jt)
   if hs >= 0 && fnTagMembersWithin(js, hs) {
-    return if hs != js || diff { hs } else { -1 }
+    return if hs != fnTagSetOfTy(jt) || diff { hs } else { -1 }
   }
   // A call whose hands carry no set reads the list literal's element set instead.
   const ldn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
@@ -6755,11 +6752,34 @@ function fnTagListJoinSetOf(
   return js
 }
 
+// The functions slot write `g` stores (`cwValueFns`); [] for another node.
+function elabSlotWriteFns(g: i32): i32[] {
+  const n = if elabSlotWriteList(g) >= 0 { nodeAt(g) } else { null }
+  return if n is BinExpr { cwValueFns(n.binRight) } else { [] }
+}
+
+// Set `s` joined with written set `w` (-1 for none), its function type minted at the signature of
+// `like` where no type carries it yet; -1 where `s` is -1.
+function fnTagSetWith(s: i32, w: i32, like: i32): i32 {
+  if s < 0 || w < 0 { return s }
+  const u = fnSetIntern(fnSetUnion(s, w))
+  const af = if like >= 0 && like < T.tys.length { tyAt(like) } else { null }
+  if fnTagSetTy(u) < 0 && af is TyFunc {
+    const ps: i32[] = []
+    for q in af.fnParamTypes { ps.push(q) }
+    const g: Ty = { fnParamTypes: ps, fnRet: af.fnRet }
+    T.tys.push(g)
+    elabFnSetTy[T.tys.length - 1] = u
+  }
+  return u
+}
+
 // `fnTagListJoinSetOf` where some joined argument is open, as a forwarder's parameter is in its
-// template: the union every call of `fd` hands `ps`, when it has two members or more and holds
+// template: the union every call of `fd` hands `ps`, with written set `wset`, when it has two members or more and holds
 // each closed argument's set; else -1 (D15578).
-function fnTagListJoinOpenSet(fd: i32, ps: i32[], args: i32[]): i32 {
-  const hs = fnTagSetOfTy(fnTagHandsJoinTy(fd, ps, 0))
+function fnTagListJoinOpenSet(fd: i32, ps: i32[], args: i32[], wset: i32): i32 {
+  const ht = fnTagHandsJoinTy(fd, ps, 0)
+  const hs = fnTagSetWith(fnTagSetOfTy(ht), wset, ht)
   if hs < 0 || fnTagMembers(hs).length < 2 { return -1 }
   for q in ps {
     const qs = if q >= 0 && q < args.length { fnTagSetOfTy(args[q]) } else { -1 }
@@ -7320,7 +7340,7 @@ function elabListSourceOf(d: i32, fn: FuncDecl, join: boolean): i32 {
           || elabSlotWriteList(g) == d
           && (elabAssignedParamOf(g, fn) == pd
           || join && elabAssignedParamOf(g, fn) >= 0
-          || join && elabAssignedDeclFnOf(g) >= 0)
+          || join && (elabSlotWriteFns(g)[0] ?? -1) >= 0)
         if !kept && (!(pn is Index) || pn.idxArr != x) { return -1 }
         if !kept && (!(gn is Call) || parenPeelIx(gn.callFn) != p) { return -1 }
       }
@@ -7358,18 +7378,6 @@ export function elabAssignedParamOf(g: i32, fn: FuncDecl): i32 {
   if v < 0 || v >= P.nodes.length || !(nodeAt(v) is Ident) { return -1 }
   const src = identDeclOf(v)
   return if i32ListHas(fn.fnParams, src) { src } else { elabParamCopyOf(src, fn) }
-}
-
-// The named declared function the value assigned at `g` reads, as a slot write holds it; -1 for
-// another node or value.
-function elabAssignedDeclFnOf(g: i32): i32 {
-  const n = if g >= 0 && g < P.nodes.length { nodeAt(g) } else { null }
-  if !(n is BinExpr) { return -1 }
-  const v = parenPeelIx(n.binRight)
-  if v < 0 || v >= P.nodes.length || !(nodeAt(v) is Ident) { return -1 }
-  const d = identFnDeclOf(v)
-  const dn = if d >= 0 { nodeAt(d) } else { null }
-  return if dn is FuncDecl && dn.fnName != "" && !fnNameIsLambda(dn.fnName) { v } else { -1 }
 }
 
 // Whether list read `x` is a positional argument of call `p` to a named function whose parameter
