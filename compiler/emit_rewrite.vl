@@ -242,13 +242,11 @@ import {
   bodyRebuiltFrom,
   cboxCellDecls,
   cboxCellLits,
+  cboxCellShapes,
   cboxCellTyOfKey,
   cboxDeclKey,
-  cboxNestCells,
   cboxReadTy,
   cboxStoreCells,
-  cboxUnsetCells,
-  cboxVecCells,
   cboxWriteCells,
   emitRootIx,
   fRetVoid,
@@ -4433,7 +4431,8 @@ function cboxBoxLet(ix: i32, key: i32) {
       const elemTy = nodeTyIxOf(n.letType)
       const unset = (cboxUnsetCells[key] ?? 0) == 1
       const nest = (cboxNestCells[key] ?? 0) == 1
-      const boxedTy = cboxCellTyOfKey(key, elemTy)
+      if unset { cboxCellShapes[cboxDeclKey(key)] = if nest { 2 } else { 1 } }
+      const boxedTy = cboxCellTyOfKey(cboxDeclKey(key), elemTy)
       if boxedTy >= 0 { cboxCellTy[key] = boxedTy }
       let elemName = cboxElemName(n.letType, lt.tyName, elemTy)
       if cboxElemNeedsParens(n.letType, elemTy) {
@@ -4455,7 +4454,9 @@ function cboxBoxLet(ix: i32, key: i32) {
     // A binding read as a tagged set holds an id, whichever member seeds it.
     const lr = fnLetReadTyOf(ix)
     if lr >= 0 && fnTagTyIsTagged(lr) { initTy = lr }
-    if initTy >= 0 { cboxCellTy[key] = cboxCellTyOfKey(key, initTy) }
+    if initTy >= 0 {
+      cboxCellTy[key] = cboxCellTyOfKey(cboxDeclKey(key), initTy)
+    }
     // The binding's inferred value union described the value, which is now the cell's
     // element: left standing, it would box the cell literal itself (D2392).
     nliForgetLet(ix)
@@ -4502,6 +4503,14 @@ function cboxElemNeedsParens(ann: i32, elemTy: i32): boolean {
   return atoms != 1
 }
 
+// A vector has no list backing, so its cell is a list of `v128 | null` boxes: every read
+// unboxes with `as!`, and a store boxes (D2826). Keeps such a cell in `cboxVecCells`.
+let cboxVecCells: {[i32]: i32} = Map()
+// The shared `let`s with no init, by declaration: their cell is `T | null`.
+let cboxUnsetCells: {[i32]: i32} = Map()
+// Of those, the ones whose type admits `null`: the cell holds `null` until the first write, then
+// a one-element list holding the value, so an unassigned binding is not its own `null`.
+let cboxNestCells: {[i32]: i32} = Map()
 // The block statement `cboxWalk` is at, when it is not its block's last: its value is unread.
 let cboxBareStmt = -1
 // Set while `cboxWalk` rewrites the bare target of an `=`, which a vector cell stores into
@@ -4518,6 +4527,7 @@ function cboxVecBoxLet(ix: i32, n: LetDecl, key: i32): boolean {
   const cellTy = mkArrayTy(mkNullableTyOf(vty))
   cboxCellTy[key] = cellTy
   cboxVecCells[key] = 1
+  cboxCellShapes[cboxDeclKey(key)] = 3
   if n.letType < 0 { nliForgetLet(ix) }
   n.letType = synthTypeRefTy("(v128|null)[]", -1, cellTy)
   const els: i32[] = []
