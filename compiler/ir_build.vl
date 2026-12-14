@@ -190,10 +190,12 @@ import {
 } from "./emit_sig_tokens"
 import {
   litAliasTyOrSelf,
+  monoBuiltSigOf,
   monoBundleFe,
   monoBundleReadFe,
   monoFnBuiltRetLitTy,
   monoGenericAliasFe,
+  monoLamRowFe,
 } from "./emit_mono"
 import {
   boxTagOfTy,
@@ -231,7 +233,7 @@ import {
 import { irTyF64, irTyI64 } from "./ir_helper"
 import { fnSigIdxOfFn } from "./emit_closure_sites"
 import { numUnionMinted } from "./check_union_mint"
-import { i32ListHas, strListHas } from "./listutil"
+import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
 import {
   ArrayLit,
   AsExpr,
@@ -8928,13 +8930,49 @@ function calleeSig(pos: i32): boolean {
   for p in fn.fnParams {
     const pt = calleeParamTy(p, d, pos)
     const r = repNodeOfTy(pt)
-    if !valueRep(r, pt) { return false }
+    // A lambda slot whose template parameter stays open is called at the closed signature mono
+    // built it at (the closure row's): the walked build is the emitted build.
+    if !valueRep(r, pt) { return builtSigNoted(pos, monoBuiltSigOf(pos), fn) }
     ps.push(r)
   }
   const rr = resultRep(pos, fn.fnRet, d)
   if !(valueRep(rr, resultTy(pos, fn.fnRet, d)) || repIsNoValue(rr)) {
     return false
   }
+  irSigNote(ib, pos, ps, rr)
+  return true
+}
+
+// Parameter `p`'s type in the closed signature mono built slot `pos` (declaration `fnIx`) at, or -1.
+function builtParamTy(p: i32, fnIx: i32, pos: i32): i32 {
+  const bs = monoBuiltSigOf(pos)
+  const fn = if fnIx >= 0 && fnIx < P.nodes.length { nodeAt(fnIx) } else { null }
+  const f = if bs >= 0 { tyAt(bs) } else { null }
+  if !(fn is FuncDecl)
+    || !(f is TyFunc)
+    || f.fnParamTypes.length != fn.fnParams.length {
+    return -1
+  }
+  const i = i32ListIndexOf(fn.fnParams, p)
+  return if i >= 0 { f.fnParamTypes[i] } else { -1 }
+}
+
+// Notes slot `pos`'s signature as built signature `bs`, where each of its parameters and its result
+// has a value rep there and `fn` takes as many parameters; false else.
+function builtSigNoted(pos: i32, bs: i32, fn: FuncDecl): boolean {
+  if bs < 0 { return false }
+  const f = tyAt(bs)
+  if !(f is TyFunc) || f.fnParamTypes.length != fn.fnParams.length {
+    return false
+  }
+  const ps: i32[] = []
+  for pt in f.fnParamTypes {
+    const r = repNodeOfTy(pt)
+    if !valueRep(r, pt) { return false }
+    ps.push(r)
+  }
+  const rr = repNodeOfTy(f.fnRet)
+  if !(valueRep(rr, f.fnRet) || repIsNoValue(rr)) { return false }
   irSigNote(ib, pos, ps, rr)
   return true
 }
@@ -19075,7 +19113,12 @@ function lambdaArmUnbuilt(a: i32): boolean {
 
 function lambdaArmFe(a: i32): i32 {
   const f = tagArmLambdaCallee(a)
-  return if f < 0 { -1 } else { monoBundleReadFe(f, ibFnIx, elabArmSigAt(a, ibFnIx)) }
+  if f < 0 { return -1 }
+  // The closure row keys a lambda by its declaration and this instance (M3): a lambda cloned per
+  // instance is that instance's own member (D15102).
+  const sig = elabArmSigAt(a, ibFnIx)
+  const own = monoLamRowFe(identDeclOf(f), ibFnIx, sig)
+  return if own >= 0 { own } else { monoBundleReadFe(f, ibFnIx, sig) }
 }
 
 // Dispatch arm call `a`, delivered at the call's rep `rep` (type `ty`) into body `b`. A lambda arm
@@ -24501,7 +24544,10 @@ function calleeParamTy(p: i32, fnIx: i32, pos: i32): i32 {
   if fnrepParamDeclTy(p, pos) >= 0 {
     return bundleHeldTy(p, fnrepParamDeclTy(p, pos))
   }
-  const ty = bundleHeldTy(p, paramCheckedTy(p, fnIx, pos))
+  const ty0 = bundleHeldTy(p, paramCheckedTy(p, fnIx, pos))
+  // A lambda slot's open parameter takes the closed signature mono built the slot at (`calleeSig`).
+  const bt = if irTyOpen(ty0) || !valueRep(repNodeOfTy(ty0), ty0) { builtParamTy(p, fnIx, pos) } else { -1 }
+  const ty = if bt >= 0 { bt } else { ty0 }
   if !tyIsRecord(ty) || irTyOpen(ty) { return ty }
   const k = ibCalleeParamAt[p] ?? -1
   if k >= 0 && (ibCalleeParamFn[p] ?? -1) == fnIx { return k }
