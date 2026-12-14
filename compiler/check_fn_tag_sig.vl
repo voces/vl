@@ -197,35 +197,54 @@ export function ftDelivery(d: FtDels, e: i32, t: i32, v: i32) {
 }
 
 // Whether one closure represents set `e` delivered at `t`: no member without one signature where
-// the destination takes each at its own (`ftNoOneClo`), its delivered signatures agree
-// (`ftSigsAgree`), and at a function type so do those of every set the extern worklist reaches
-// from it by nesting or a slot join, each then a closure too, whose members return one type there.
-export function ftCloCovers(e: i32, t: i32, v: i32, d: FtDels): boolean {
-  if ftNoOneClo(e, t, v) || !ftSigsAgree(e, d) { return false }
+// the destination takes each at its own (`ftNoOneClo`) while it, or a reached set holding it, is
+// called by value; its delivered signatures agree (`ftSigsAgree`); and, at a function type, every
+// set the worklist reaches from it (`ftExternReach`) agrees too and returns one type there.
+export function ftCloCovers(
+  e: i32,
+  t: i32,
+  v: i32,
+  d: FtDels,
+  uses: {[i32]: i32[]},
+): boolean {
+  if !ftSigsAgree(e, d) { return false }
+  const reach = ftExternReach(e, d)
+  if ftNoOneClo(e, t, v) {
+    for s in reach {
+      if fnTagMembersWithin(e, s) && (uses[s] ?? []).length > 0 { return false }
+    }
+  }
   const o = if t >= 0 { tyAt(nonNullTy(t)) } else { null }
   if !(o is TyFunc) { return true }
+  for s in reach {
+    if s != e && (ftRetsApart(s, o.fnParamTypes) || !ftSigsAgree(s, d)) {
+      return false
+    }
+  }
+  return true
+}
+
+// Set `e` and every set the extern worklist reaches from it: by nesting, either way, and by a
+// slot join (`fnTagSlotJoins`).
+function ftExternReach(e: i32, d: FtDels): i32[] {
   const joins = fnTagSlotJoins()
   const seen: i32[] = [e]
   let i = 0
   while i < seen.length {
     const x = seen[i]
-    const next: i32[] = []
-    for j in joins[x] ?? [] { next.push(j) }
+    for j in joins[x] ?? [] {
+      if !i32ListHas(seen, j) { seen.push(j) }
+    }
     for s in d.dlAll {
       if fnTagMembers(s).length > 0
+        && !i32ListHas(seen, s)
         && (fnTagMembersWithin(x, s) || fnTagMembersWithin(s, x)) {
-        next.push(s)
-      }
-    }
-    for s in next {
-      if !i32ListHas(seen, s) {
-        if ftRetsApart(s, o.fnParamTypes) || !ftSigsAgree(s, d) { return false }
         seen.push(s)
       }
     }
     i = i + 1
   }
-  return true
+  return seen
 }
 
 // Whether set `e`, a join or a lambda being one storage, is delivered at one function type
@@ -320,7 +339,7 @@ export function ftExtOk(
   const t = d.dlTy[di]
   return !(ext[e] ?? false)
     && !(armed[e] ?? false)
-    && ftCloCovers(e, t, d.dlVal[di], d)
+    && ftCloCovers(e, t, d.dlVal[di], d, uses)
     && !ftUsedOffSig(uses[e] ?? [], t)
     && !ftUnionSiteTakes(e, ftFnUnion(t))
 }
