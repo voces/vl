@@ -215,7 +215,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     parameter or its result, has none, so its one-member set is an id, except a generic member's set
     the check bound inside a type parameter's list, function or record slot
     (`compiler/check_elab_cap.vl:fnKeyHeldNote`): the key binding that parameter holds it, so it is
-    a closure there unless its value calls pass two signatures; coordinator ruling). The leaves are the member
+    a closure there unless its value calls pass two signatures; coordinator ruling), and except one
+    handed to a parameter of a function whose one closure body takes it, which that body calls at two
+    signatures (`compiler/check_fn_tag_sig.vl:ftMemberCalledApart`): no per-signature instance exists
+    there, so the set is a closure at several keys, and a call handing that function a closure does
+    not reach the instance at its rep (`ftSetOffRep`). The leaves are the member
     reads typed at the set; a read of a member whose type names no set (not a direct callee) is
     a leaf of the smallest tagged set holding it, so a write into a holder of the set stores the
     id. A set a call hands a hole lambda that two members provably call at differing closed
@@ -450,6 +454,8 @@ A tag dispatch over a set that misses a member written into the place it is call
 Partial: the decision runs over whole-program IR, but owns only the classes it covers.
 - Gap: a set a key holds and that any value call calls at two signatures stays an id (storage is
   per set, program-wide), and mono has no spelling for a type parameter bound at it; nor does the
+  closure-body exception see a parameter called at two signatures through an alias, a helper or a
+  record field, or a set of two members; nor does the
   key-held note reach a call inside a body typed per copy (a hole function's, a generic's), a set
   entering through another call's result, or a UFCS receiver alone; removed when the decision is
   per class (FNREP R4-6).
