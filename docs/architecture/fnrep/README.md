@@ -203,7 +203,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     parameter or its result, has none, so its one-member set is an id). The leaves are the member
     reads typed at the set; a read of a member whose type names no set (not a direct callee) is
     a leaf of the smallest tagged set holding it, so a write into a holder of the set stores the
-    id. It then asks the next check for an adapter at each delivery of a tagged set, or one whose
+    id. A set a call hands a hole lambda that two members provably call at differing closed
+    argument lists is an extern, no tagged dispatch: the lambda would have no one id
+    (`ftLamArgsAgree`, each member's instance read from `holeBindInstance`). It then asks the next check for an adapter at each delivery of a tagged set, or one whose
     result widens, and refuses a call through an untagged set that owes one.
   - The written-destination rule, one predicate for both decisions: a parameter or binding
     written at a type holding a closed function type no set tags (or a union one of whose members
