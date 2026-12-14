@@ -463,17 +463,18 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/check_elab_cap.vl:fnKeyHeldNote`) and the slot-reach hold (`fnTagSlotReaches`); and
   the pre-unit hold `compiler/ir_fnrep.vl:irFnrepParamHolds`. Each is a co-producer of the class's
   storage beside `irFnrepDecide`; removed by FNREP R4-6, when the IR decision decides every held
-  class and the check writes no mark.
-- Legacy: a list literal's open function elements take one call signature in mono where every read
-  of the literal (itself or a `const` binding of it) is a one-variable for-in whose variable is only
-  a callee dispatching by tag (`compiler/emit_mono.vl:monoListCallSig`, `monoLoopCallSig`,
-  `monoListFnElemTy`): a reading of the syntax, so a `let` binding, an indexed call or a helper the
-  element is handed to takes none. Removed when the signature is read from the instance's call
-  facts (`compiler/elab_facts.vl`) or the element slot's place-sig class.
+  class and the check writes no mark (with R4-6's storage half).
+- Legacy: a list literal holding an alias of a captured, reassigned function binding takes one call
+  signature in mono only where every read of the literal (itself or a `const` binding of it) is a
+  one-variable for-in whose variable is only a callee dispatching by tag
+  (`compiler/emit_mono.vl:monoListCallSig`, `monoLoopCallSig`, `monoListFnElemTy`): a reading of the
+  syntax, so any other read (a `let` binding, an indexed call, a helper the element is handed to)
+  is refused (`monoCellAliasListFail`). Removed when the signature is read from the instance's call
+  facts (`compiler/elab_facts.vl`).
 - The set interner has an asking mode (`compiler/check_elab_cap.vl:fnTagSetsAsking`, switched by
   `compiler/arrow_compose.vl` around a composition): a set interned in it is left out of
   `fnTagSetIds` and `fnTagSetHolding` until interned again, so their answer for one member list
-  depends on what interned after it. Removed when the composition asks through a lookup that interns
+  depends on what interned after it (a tagged one excepted, from `fnTagSetIds`). Removed when the composition asks through a lookup that interns
   nothing, or interns into a table of its own.
 - Legacy: the check's copy-held clause (`compiler/check_fn_tag.vl:ftCopyHeldSets`) keeps a closure
   every set a capture cell of an un-annotated parameter holds (a `let` the parameter seeds, written
@@ -579,7 +580,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   slots stored at different sets is left to the check's joins; and a call through a value read out
   of a slot builds its arms only at emit, not with the decision. They close when the decision joins
   a read's slots into one set and builds a value call's arms at it.
-- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value. Further readers of the type fact, each read after the decision, are gaps of their own: `compiler/ir_build.vl:mfElemIdIntoClosure`, `compiler/ir_fnrep.vl:directCall` and `memberUnitAtTyIn`, `compiler/emit_union_tykey_text.vl:utkFieldStoredTy`, and `compiler/emit_mono.vl:monoElemTagged`, `monoCoerceListCbArg` and `monoPinLamAtTysKey`. Removed by FNREP R4-5a for the readers after the decision and R4-6 for those before it.
+- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value. Further readers re-read off the type what the decided class states. After the decision: `compiler/ir_build.vl:mfElemIdIntoClosure`, `compiler/ir_fnrep.vl:directCall` and `memberUnitAtTyIn`, and `compiler/emit_union_tykey_text.vl:utkFieldStoredTy`; removed by FNREP R4-5a. Before it, in mono: `compiler/emit_mono.vl:monoElemTagged`, `monoCoerceListCbArg` and `monoPinLamAtTysKey`; removed by FNREP R4-6.
 - A list of a function set delivered at a readonly list of a closed function type (a view), or
   spread into a list of one, is a converting copy at the check
   (`compiler/check_assignable.vl:fvaListSetCopy`, noted by

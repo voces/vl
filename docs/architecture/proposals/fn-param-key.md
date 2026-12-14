@@ -53,12 +53,13 @@ key (`elabBindSetOf`), the encloser join (`instEnclSetHook`), the binding's own 
 (`instKeySrcOwn`), the larger of two notes (`elabBindSetNote`), a parent's copy
 (`elabKidSetsCopy`, `elabKidSetsNote`, `elabKeySetsCopy`), `elabKeySetsJoin`, the hole row's
 binding calls (`elabHoleRowSetSrc`) and the callback's receiver (`cbOf`). Removed when place-sig's `setOf`, noted per place instance and read at `from`'s
-key, is the one producer, each link deleted as it does.
-A one-member set whose member has no one signature and whose body calls through a value keys its
-instance with the member's identity (`emit_elab.vl:elabCalledMemberKey`), against this page's
-invariant, gated by `elabNoOneSig`, a second statement of
-`compiler/check_fn_tag_sig.vl:ftNoOneSig` that differs from it; removed when the member is carried
-as the set entry and the gate reads `ftNoOneSig`.
+key, is the one producer, after place-sig's two builds are one, each link deleted as it does.
+A one-member set whose member has no one signature keys its instance with the member's identity
+where the keyed declaration's body calls through a value, read from the syntax: an identifier
+callee naming no declaration (`emit_elab.vl:elabCalledMemberKey`, `elabBodyCallsValue`), against
+this page's invariant; its gate `elabNoOneSig` is a second statement of
+`compiler/check_fn_tag_sig.vl:ftNoOneSig` that differs from it. Removed when the member is carried
+as the set entry; until FNREP R4-6 the gate reads `ftNoOneSig`.
 
 **Spec:** [T9](../../spec/functions.md#t9) (a generic body's node types are its template's under the
 instance's binding) and [T8](../../spec/functions.md#t8) (a function value's type is its signature);
@@ -92,7 +93,8 @@ argument or its parent held.
   and the set its argument hands on: one reader, `elabArgSetTy`, for it and a direct call (a function
   the late decision made an id, else the argument's type at the instance, else its checked type). Every root keying path calls it (`elabSetArgBind`'s exit,
   `elabDrainHoleRows`, `elabDemandFrom`), and so does the check's shadow key. A key's stated set for
-  a binding (`ekBindSetTy`) is the set its argument hands: the argument's type where it names one,
+  a binding (`ekBindSetTy`) is the set its argument hands (target: place-sig `setOf` at `from`'s key;
+  the chain below is the Status gap): the argument's type where it names one,
   else the tagged set the decision made the read a leaf of (`elabArgSetSrc` through
   `elabArgSetTy`), else, for a read of a binding, the set its place class holds exactly at the
   instance `from` holds (place-sig `setOf`, noted at the set-call rows:
