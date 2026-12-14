@@ -302,13 +302,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     it gives no bytes; where legacy names a valtype too, `compiler/ir_lower.vl:unitParamDecl` (the
     writer `emitOneFuncType` calls) refuses one that differs as an internal error.
     `compiler/fnrep_param_kind.vl:fnOwnParamKind` reads `unitParamTyOf`, then its own fallbacks.
-  - `compiler/ir_lower.vl:unitResultDecl`: the same rule for the result. A kept unit's function
-    type declares its result at its IR result rep's value valtype, the one its body returns at, so
-    each parameter and the result are declared from the IR unit. Legacy's kind and slot declare it
-    only where the unit kept no result rep. Where legacy's columns named the result (its annotation,
-    or a kind read off its built type, `compiler/ir_lower.vl:fnOwnResultNamed`), one that
-    differs is refused as an internal error; a kind left at its default where no column could be read
-    names nothing.
+  - `compiler/ir_lower.vl:unitResultDecl`: a kept unit's function type declares its result at its
+    IR result rep's value valtype where legacy's columns named nothing for it (`fRetColsRead`, which
+    `compiler/emit_collect.vl:criColsFromRecorded` writes when it reads them off the built result,
+    and an annotation), and at legacy's kind and slot where they did.
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain, and through
     `compiler/ir_build.vl:thunkConvertedMembers` the table's thunk collection.
   - `compiler/emit_capture_frames.vl:scopeTyAt` (and `nodeTyAt`): the one node-type reader the IR
@@ -438,8 +435,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 
 Two places a function value moves between disagreeing on its storage. A rep, row, field code, seal
 or `$fnsig` key dealt from a set's storage before the decision that disagrees with that storage
-after it. A list cell, local, parameter or read declared at another row than the one the IR builds its
-value at. A dispatch arm, an
+after it. A list cell, local, parameter, result or read declared at another row than the one the IR
+builds its value at. A dispatch arm, an
 instance demand or a parameter join made for a (member, call) pair no value of the member reaches:
 a pair that does not fit is a trap stub, and joins nothing. A member instance demanded from a
 binding's set or a syntactic argument rather than the storage class it is called through. A closure whose env is built at one
@@ -656,6 +653,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A unit not built from its header that the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.
+- A kept unit's result is declared from its IR result rep only where legacy's columns named nothing:
+  where they did, the IR rep's valtype need not be the one its body returns at, so legacy's header
+  stands. `fnOwnResultKind` (the ABI and `.d.ts` kinds), `repOfFnSlot`, `retResultVKind` and
+  `cloRetValKind` read `fRetKind` unchecked against `unitResultDecl`; a value-eligible unit's result
+  is its `$fnsig`'s and a closure-returning unit's is `closure`, neither read from the unit. Removed
+  when each reads the kept unit's result at the valtype its body returns.
 - A kept unit's parameter is checked against legacy's kind and slot only where legacy names a
   valtype. Where it names none (a table kind with no row), a function value's signature
   (`compiler/emit_fn_ret_kinds.vl:cloParamTok`), legacy's argument fit
