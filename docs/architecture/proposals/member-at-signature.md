@@ -45,8 +45,10 @@ signature to borrow: written at one member's, it reaches the others at their own
   `s₀ … sₖ₋₁`, each the `$fnsig` type the builder wrote the call at (`RCallRef.crSig`, which the
   walk records as `vcFnsig`; a list's `map` or `filter` calling its callback, the loop's
   `RMapFilter.hfSig`), whatever path wrote it, with one type per key. Where the callee's type names
-  no one result (the set's members' results split there and it is stored as closures:
-  `compiler/fnrep_call_key.vl:callKeyedOwn`), the key is the call's own signature, which
+  no one signature and it is stored as closures (`compiler/fnrep_call_key.vl:callKeyedOwn`: the
+  check notes its set's results split, an instance's fact for the call or the template call it
+  copies finds them split, or the check left the callee's type open), the key is the call's own
+  signature, which
   `compiler/emit_classify.vl:cloCallSigKey`, the one key producer, answers first from
   `callOwnSigKey`: each parameter the
   callee's type closes, else the argument's type (`ikSlotArgs`), and the call's checked result,
@@ -185,12 +187,19 @@ calls the walk all recorded; the gaps, each removed by the step named:
   type in its unit's frame; a member created in a keyed instance whose template type is open there
   takes its own entry. The instance-signature read is staged: it closes when the producer reads the
   creation's built type, which the walk does not record yet.
-- The call's own signature is the key only where the set's results split (`callKeyedOwn`); every
-  other call keeps a callee-typed key. `cloCallSigKey`'s late open-callee arm also answers the own
-  signature, but its key is neither interned at collection nor recorded by the walk, so it answers
-  only where that key is interned for another reason, and its class demands nothing (the guard
-  below); an open callee an earlier arm keys at the template's signature inside an instance meets
-  a member at another signature. Both join `callKeyedOwn` with FNREP R4.
+- The call's own signature is the key only where `callKeyedOwn` holds; every other call keeps a
+  callee-typed key. `cloCallSigKey`'s late open-callee arm (`calleeHoleKeyed`) answers the own
+  signature only for an open callee with no set, or one its set dispatches by tag: its key is
+  neither interned at collection nor recorded by the walk, so it answers only where that key is
+  interned for another reason, and its class demands nothing (the guard below); an open callee an
+  earlier arm keys at the template's signature inside an instance meets a member at another
+  signature. That remainder joins `callKeyedOwn` with FNREP R4.
+- A call an instance's split fact keys at its own signature is judged only by `convRefuse`, so its
+  exemptions (above) apply to it.
+- An instance's set type binds each member's result variable to the join of the members' results
+  (`compiler/emit_elab.vl:elabOutTyVia`, by `tyOfMembers` over the members it reaches), so the
+  instance's key reads the set's joined signature; it is built apart from the check's join for the
+  call (`holeSetCallRet`), and reading that one join closes with FNREP R4.
 - `compiler/wasmEmit.vl:callRefPlainArgsTail` and `callRefSplitKind` still read
   `closureCallSetSplits` and decline a call it splits; an instance's split fact already keys the
   call at its own signature (`callKeyedOwn`). Keying every call at its own signature would move calls
