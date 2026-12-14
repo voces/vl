@@ -68,6 +68,19 @@ second-parent chain, base checked good). The routing rule gives each to its prod
 | probe `uncalled-hole-fn-param-written-in-closure` | `f6b9ad5254` (R4b) ² | D17999 |
 | `closures/two-generics-set-as-records-of-one-map-called-at-their-types` | merge `ce1b592192` (brings R4b `226e9b5ef9`, `02ac710799`, `6a4464fdec`, R2 `f6eeffbee5`, L2 `e7a32c9c27`; not descended) ² | D15339 |
 
+## Suite reds (explicit tests outside the corpus)
+
+From N1's run 6 of #12790 (482d4417, run 49183578477), re-measured on the tip; producers bisected
+2026-12-14 against a seed that passes each test (the run-4 snapshot `7d750661` passes the first three).
+
+| test | producer | kind |
+| --- | --- | --- |
+| `tests/vl/fn_set_rep.test.vl` "a set with no dispatching call is the closure its annotation forces" (`deliveredToDeclared` 468 bytes against the annotated spelling's 400) | `a1c27be6c5` (R4b; parent `cbe98a27bd` passes) | a written destination now makes the set an extern only where one closure covers its members, so the bare spelling no longer builds the annotation's closure: a shape change under FNREP's extern rule, owed a ruling (keep the identity, or re-grade the expectation) |
+| `tests/vl/place_sig.test.vl` "a row naming a hole lambda's own parameter and its encloser's closes" (check-only and elab-only keys for `outer`) | `7030f116eb` (R3; parent `7d75066128` passes) | the check's key for `outer` names its argument's set (`Fn#8#17@…`) where the elaboration's names the closed function type: a key disagreement, a regression |
+| `tests/vl-opt/closure_lift_shape.test.vl` "an exported function reads its parameter's field, never renames it" (the un-exported control no longer renames its read) | `7673a8c13f` (L2; the one commit merge `855fa596b5` brings) | the control's read keeps its `struct.get` once a callee dispatching by tag keeps its read: a lost optimisation in the control, owed a ruling or a fix |
+| `tests/vl-opt/union_inst.test.vl` named set, `closures/bundle-record-param-copied-into-a-const` (plain build: `monomorphize: unsupported argument type for \`a\` in a call to \`take\``) | `8cd592e680` (R2; merge `ceeecd7e42`) | a cell that ran now refuses: a regression |
+| `tests/vl-scripts/checker_state_ratchet.test.vl` (two baselines) | `4e13e28421` deleted check_set_bind's tables | fixed in `157fb81719` (baselines lowered) |
+
 ## PINNED rows (block landing)
 
 | row | test | refusal today |
