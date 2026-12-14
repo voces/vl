@@ -74,6 +74,7 @@ import {
   cwLetRepointFnTargets,
   cwLetSlotFnTargets,
   cwLetUnwritten,
+  cwLetWrittenInClosure,
   cwListElemFnTargets,
   cwListElemWriteFnTargets,
   cwOccNext,
@@ -6232,6 +6233,7 @@ export function fnTagSharedJoinSet(f: FuncDecl, i: i32, args: i32[]): i32 {
 export function fnTagWriteJoinsMint() {
   const jn: {[i32]: i32} = Map()
   const ju: {[i32]: i32} = Map()
+  const copies = fnTagRepointedCopies()
   let x = 0
   while x < P.nodes.length {
     const c = nodeAt(x)
@@ -6275,6 +6277,9 @@ export function fnTagWriteJoinsMint() {
           fnTagListJoinSet(cf, f, i, ats)
         }
         fnTagFieldHandNote(f.fnParams[i], parenPeelIx(args[i]), ats[i])
+        for w in copies[f.fnParams[i]] ?? [] {
+          fnTagSetWith(fnTagSetOfTy(ats[i]), w, ats[i])
+        }
         i = i + 1
       }
     }
@@ -6767,6 +6772,39 @@ function fnTagListJoinSetOf(
   if ws >= 0 && ws != js && fnTagMembersWithin(js, ws) { return ws }
   if !diff { return -1 }
   return js
+}
+
+// By un-annotated parameter: the set of the functions each un-annotated `let` copy of it (the
+// parameter or a copy, `elabParamCopyOf`) is re-pointed to in its own function's body. Each call
+// joins it with what it hands the parameter, the copy's set at that instance, so the decision sees
+// it. A copy written from another function is a capture cell (`check_fn_tag.vl:ftCopyHeldSets`).
+function fnTagRepointedCopies(): {[i32]: i32[]} {
+  const out: {[i32]: i32[]} = Map()
+  let d = 0
+  while d < P.nodes.length {
+    const ln = nodeAt(d)
+    const v = if ln is LetDecl && ln.letType < 0 { parenPeelIx(ln.letInit) } else { -1 }
+    const src = if v >= 0 && nodeAt(v) is Ident { identDeclOf(v) } else { -1 }
+    const fd = if src >= 0 { cwEnclosingFnOf(d) } else { -1 }
+    const f = if fd >= 0 { nodeAt(fd) } else { null }
+    const pd = if f is FuncDecl && i32ListHas(f.fnParams, src) { src } else if f is FuncDecl { elabParamCopyOf(src, f) } else { -1 }
+    const pn = if pd >= 0 { nodeAt(pd) } else { null }
+    const ws = if pn is Param && pn.parType < 0 && !cwLetWrittenInClosure(d) { cwDeclWriteValues(d) } else { [] }
+    const fns: i32[] = []
+    let ok = ws.length > 0
+    for w in ws {
+      for fw in cwValueFns(w) {
+        if fw < 0 { ok = false } else if !i32ListHas(fns, fw) { fns.push(fw) }
+      }
+    }
+    if ok && fns.length > 0 {
+      const l = out[pd] ?? []
+      l.push(fnSetIntern(fnSetSorted(fns)))
+      out[pd] = l
+    }
+    d = d + 1
+  }
+  return out
 }
 
 // The functions slot write `g` stores (`cwValueFns`); [] for another node.

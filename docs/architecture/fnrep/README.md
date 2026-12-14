@@ -222,8 +222,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - The joins the rule decides are minted before it (`compiler/check_elab_cap.vl:fnTagWriteJoinsMint`):
     each holder an un-annotated parameter's value moves into in its own body (the parameter, a
     record field it is handed, a list it seeds) holds the union of what every call hands it and
-    every function the body writes there (`compiler/check_write_scan.vl:cwFvAddValue`). A list's
-    union binds the parameter too, so the two are one set before any unit is built. Gaps, removed
+    every function the body writes there (`compiler/check_write_scan.vl:cwFvAddValue`); a `let`
+    copy the body re-points (`fnTagRepointedCopies`) is that union's own set, the copy's at the
+    instance, so the decision decides it. A list's union binds the parameter too, so the two are one set before any unit is built. Gaps, removed
     when FNREP decides a seeded holder's class per instance: the parameter's own calls are checked
     at every member of the list's union, written or handed by another call, which one of them may
     not take; and a list joins only where each of its reads is a call of a slot, a push of the
