@@ -222,7 +222,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (`compiler/check_fn_tag_facts.vl:fnTagWrittenHoldsFn`, `fnTagUnionHoldsFn`). The check reads
     it in `ftDecideByRule`; the IR decision reads it for a parameter's source declaration
     (`compiler/ir_fnrep.vl:paramWrittenClosedFn`), where an instance's annotation mono wrote is no
-    boundary.
+    boundary. There a written closed parameter is a boundary for an argument the check tagged, or,
+    at a lambda's parameter (a lambda is held as a value), one whose function type is the written
+    type slot for slot with no slot holding a function, a union or a record
+    (`compiler/ir_fnrep.vl:argAtWrittenFn`); any other argument joins the parameter's class, which
+    a conversion entry serves.
   - The one crossing between the two storages is `compiler/ir_build.vl:irConvert`: a value held as
     an id (or a tag) and delivered at a closure, handed as a closure call's argument, or handed as a
     list method's callback (`compiler/ir_build.vl:mapFilterRhs`), is converted there (tag to closure, id to closure); no other site builds a closure from an id.
@@ -406,6 +410,10 @@ binding a shared type parameter at a set that misses a value the body writes to 
 ## Status and gaps
 
 Partial: the decision runs over whole-program IR, but owns only the classes it covers.
+- Gap: a function value handed at a written closed parameter whose signature holds a function (a
+  higher-order or function-returning slot) joins the parameter's class, so the decision can
+  re-type the parameter after `collectCloSigs` keyed its `$fnsig`, and the table thunk refuses;
+  removed when the boundary converts a function-holding slot through its conversion entry.
 - Gap: module cells other than function cells are still declared at the legacy kind
   (`globalCellKind`), which their builders' store rules (`cellDeclStores`, `cellHeapHolds`,
   `holderCellTakesNull`) and a global's narrowed read (`boxCore`'s `"union"` test) read too;
