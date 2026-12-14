@@ -1,4 +1,4 @@
-import { monoSlotLoopsRetype } from "./mono_slot_loops"
+import { monoListLitPinnedAt, monoSlotLoopsRetype } from "./mono_slot_loops"
 import { elabFactSoleSet } from "./elab_facts"
 import { elabBindingCalls } from "./check_write_scan"
 import { memCalleeMark } from "./check_cstr_rows"
@@ -14346,19 +14346,10 @@ function monoPinListElems(d: LetDecl, at: i32, ctx: i32): i32 {
     const lt = fnTagListMapCarry(elabSlotTyAt(at, [], ctx), lit.arrElems)
     const et = tyArrayElemIx(lt)
     let spread = false
-    let pinned = lit.arrElems.length > 0
     for e in lit.arrElems {
       if nodeAt(e) is Spread { spread = true }
-      const bd = if nodeAt(e) is Ident { monoReadLetFrame(e, ctx)[1] } else { -1 }
-      const b = if bd >= 0 { nodeAt(bd) } else { null }
-      if (
-        !(b is LetDecl)
-        || b.letType < 0
-        || !tySameSealed(elabSlotTyAt(bd, [], ctx), et)
-      ) {
-        pinned = false
-      }
     }
+    const pinned = monoListLitPinnedAt(d.letInit, et, ctx, monoReadLetFrame)
     if (
       (pinned || elabSlotUncalled(at, ["e", "v"]))
       && !spread
@@ -16719,6 +16710,8 @@ function monoRetypeMapReads(ctx: i32, at: i32, nt: i32, ft: i32, fld: string) {
   const loops: i32[] = []
   // The loops over the list binding itself when the slot is its element (`[]`).
   const elemLoops: i32[] = []
+  // The unannotated copies of the list binding, which `monoSlotLoopsRetype` takes as the list.
+  const listAliases: i32[] = []
   // Every node reading the slot's value, whose calls take the value's result.
   const reads: i32[] = []
   for ix in nodes {
@@ -16734,8 +16727,12 @@ function monoRetypeMapReads(ctx: i32, at: i32, nt: i32, ft: i32, fld: string) {
     if n is ForIn && monoReadsSlotOf(n.fiIter, dn, fld, ctx, at) {
       loops.push(ix)
     }
-    if n is ForIn && fld == "[]" && monoReadsBinding(n.fiIter, dn, ctx, at) {
-      elemLoops.push(ix)
+    // A `for` over the list binding, or an unannotated copy of it, when the slot is its element.
+    const lr = if n is ForIn { n.fiIter } else if n is LetDecl && n.letType < 0 { n.letInit } else { -1 }
+    if fld == "[]"
+      && lr >= 0
+      && monoReadsBinding(unwrapParen(lr), dn, ctx, at) {
+      if n is ForIn { elemLoops.push(ix) } else { listAliases.push(ix) }
     }
     const stale = monoFnReadTyStale(ty, ft, ctx)
     if stale && monoIsMapValueRead(ix, dn, fld, ctx, at) {
@@ -16807,12 +16804,15 @@ function monoRetypeMapReads(ctx: i32, at: i32, nt: i32, ft: i32, fld: string) {
     nodes,
     loops,
     elemLoops,
+    listAliases,
     nt,
     ft,
     reads,
     monoFnReadTyStale,
     monoTyOpen,
     monoRetypeMapReads,
+    monoReadLetFrame,
+    monoLetWholeWrites,
   )
   monoRetypeCallsAt(nodes, reads, ft)
   if isMap { monoCloseMapListLits(ctx, nodes) }
