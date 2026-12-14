@@ -70,11 +70,11 @@ argument or its parent held.
   reason. A hole row pinned at a call that does not call the
   declaration joins its binding calls by equality (`elabHoleRowSetSrc`), so nested sets go
   ambiguous there until one join serves all three. A declaration's binding calls include those
-  through a binding no write re-points that it initialises, an alias or the binding a lambda
-  initialises (`compiler/check_write_scan.vl:elabBindingCalls`). A nested key states, for every
-  binding it inherits, the set its parent states: copied when it is minted
-  (`emit_elab.vl:elabKeySetsCopy`), and noted again when the parent's set is noted after it
-  (`emit_elab.vl:elabKidSetsNote`).
+  through an un-annotated binding no write re-points that it initialises, an alias or the binding
+  a lambda initialises (`compiler/check_write_scan.vl:elabBindingCalls`). A nested key states, for
+  every binding it inherits (one its own declaration does not declare), the set its parent states:
+  copied when it is minted (`emit_elab.vl:elabKeySetsCopy`), and joined again each time the
+  parent's set changes after it, a widening or an ambiguity included (`emit_elab.vl:elabKidSetsNote`).
 - **Readers:** the instance's substitution binds the parameter at
   `compiler/check_elab_cap.vl:elabFnSetTyMint` of the type and its set: closed, and carrying
   the set every legacy storage reader (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged` and its
