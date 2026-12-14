@@ -298,8 +298,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     Read through `compiler/tag_set_at.vl:callStorageAt`, at the frame's unit position (a start
     body's, `compiler/emit_state.vl:emitCurStartPos`): by `tagSetAt` first, where a call decided a
     closure dispatches by no tag and one decided a tag at its callee's set, and by the own-signature
-    keys (`compiler/fnrep_call_key.vl:callKeyedOwn`, `compiler/wasmEmit.vl:callInstSplitUntagged`,
-    through `callDispatchesTag`). The IR builder reads the dispatch's arms and
+    key (`compiler/fnrep_call_key.vl:callKeyedOwn`, through `callDispatchesTag`): a closure call
+    whose callee's type names no one signature (a split the check notes or an instance's fact
+    finds, or an open callee type) is keyed at its own, at the members' join. The IR builder reads the dispatch's arms and
     member ids from the one set it answers at the unit's position.
   - `compiler/tag_set_at.vl:tagCallArms`: the one answer to which member calls a call dispatches
     between by tag, read by the IR builder (at its unit position), the emitter, the classifiers
