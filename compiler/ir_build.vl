@@ -13731,6 +13731,8 @@ function deliverAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd {
   }
   const fl = if ibMiss == "" && dst >= 0 { freshListAt(b, ix, dst, dstTy) } else { null }
   if fl != null { return fl }
+  const fb = if ibMiss == "" && dst >= 0 { freshBoxAt(b, ix, dst, dstTy) } else { null }
+  if fb != null { return fb }
   const ifV = if ibMiss == "" && dst >= 0 { recIfAtDst(b, ix, dst, dstTy) } else { null }
   if ifV != null { return ifV }
   const cellV = if ibMiss == "" && dst >= 0 && atomNullable(dst) { asgAtCellRep(b, ix, dst) } else { null }
@@ -16471,6 +16473,7 @@ function freshListAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd | null {
   const u = unwrapParen(ix)
   const n = if u >= 0 && u < P.nodes.length { nodeAt(u) } else { null }
   if !(n is ArrayLit) { return null }
+  if P.nodes.length < 160 && n.arrElems.length == 2 { irBMiss("DBG reached ty=" + i32ToStr(freshListTy(u, dst, dstTy)) + " nulelem=" + (if repNodeAt(dst) is RList { "list" } else { "notlist " + repWhat(dst) })) }
   const dn = repNodeAt(dst)
   if dn is RList && repNodeAt(dn.rlsElem) is RNullable {
     return if freshListOwn(u, dst) { arrayLit(
@@ -16548,7 +16551,8 @@ function freshListTy(u: i32, dst: i32, dstTy: i32): i32 {
 
 // How value `e` goes into rep `rep` at a join: as it stands, a record literal built at that row
 // (`freshRowOf`), a list literal built there (`freshListTy`), an `if` built there (`recIfJoinTy`), a
-// fresh call's record copied field by field (`recFreshConvert`), or a conversion from its own rep.
+// fresh call's record copied field by field (`recFreshConvert`), a literal built at the union box
+// arm it fits and boxed (`freshBoxArm`), or a conversion from its own rep.
 // The builder each route names asks the same predicate, so going in and being built agree.
 const ROUTE_NONE = 0
 const ROUTE_AS_IS = 1
@@ -16557,6 +16561,7 @@ const ROUTE_LIST = 3
 const ROUTE_IF = 4
 const ROUTE_CALL = 5
 const ROUTE_CONVERT = 6
+const ROUTE_BOX = 7
 function freshRouteOf(e: i32, rep: i32): i32 {
   const u = unwrapParen(e)
   if u < 0 || u >= P.nodes.length || rep < 0 { return ROUTE_NONE }
@@ -16565,11 +16570,44 @@ function freshRouteOf(e: i32, rep: i32): i32 {
   if freshRowOf(u, rep, -1) >= 0 { return ROUTE_RECORD }
   if freshListTy(u, rep, -1) >= 0 { return ROUTE_LIST }
   if recIfJoinTy(u, rep, -1) >= 0 { return ROUTE_IF }
+  if freshBoxArm(u, rep) >= 0 { return ROUTE_BOX }
   if nodeAt(u) is Call && ftValueConvertKind(u) >= 1 && recordRepOrNull(rep) {
     return ROUTE_CALL
   }
   const v: Opnd = { oiRep: own, oiBits: 0 }
   return if own >= 0 && convertKindOf(v, rep, -1, u) >= 0 { ROUTE_CONVERT } else { ROUTE_NONE }
+}
+
+// The arm of union box rep `rep` that fresh literal `u` is built at before it is boxed: the one arm
+// its own type is assignable to whose row it goes into by a record or list route; -1 for none.
+function freshBoxArm(u: i32, rep: i32): i32 {
+  const bn = repNodeAt(rep)
+  const n = if u >= 0 && u < P.nodes.length { nodeAt(u) } else { null }
+  if !(bn is RBox) || !(n is ObjLit || n is ArrayLit) || exprRepOf(u) == rep {
+    return -1
+  }
+  const ut = nodeTyAt(u, ibFnIx)
+  let found = -1
+  for a in bn.rbArms {
+    const at = repTyOf(a)
+    const r = if at >= 0 && ut >= 0 && assignable(ut, at) { freshRouteOf(u, a) } else { ROUTE_NONE }
+    if r == ROUTE_RECORD || r == ROUTE_LIST || r == ROUTE_AS_IS {
+      if found >= 0 { return -1 }
+      found = a
+    }
+  }
+  return found
+}
+
+// Fresh literal `ix` delivered at union box rep `dst`: built at the arm it fits (`freshBoxArm`) by
+// that arm's route, then boxed. Null where it fits no one arm.
+function freshBoxAt(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd | null {
+  const u = unwrapParen(ix)
+  const a = freshBoxArm(u, dst)
+  if a < 0 { return null }
+  const v = deliver(b, u, a, repTyOf(a))
+  if ibMiss != "" { return v }
+  return irConvert(b, v, dst, if dstTy >= 0 { dstTy } else { repTyOf(dst) }, u)
 }
 
 // A list literal along legacy's short build (`arrLitArmOf`, `arrLitShortWhy`): an i32, f64, i64, f32,
@@ -16674,7 +16712,7 @@ function arrayLit(
   for e in n.arrElems {
     const at = b.length
     starts.push(at)
-    const v = if dataConst || dataComputed && arrLitElemIsConst(e) { longConstElem(e, er) } else if ibArmLitBuild && heldAsBox(er) { irConvert(
+    const v = if dataConst || dataComputed && arrLitElemIsConst(e) { longConstElem(e, er) } else if freshBoxArm(unwrapParen(e), er) >= 0 { freshBoxAt(b, e, er, -1) ?? irBMiss("fresh box element") } else if ibArmLitBuild && heldAsBox(er) { irConvert(
       b,
       unionElemValue(b, e),
       er,
