@@ -58,7 +58,9 @@ argument or its parent held.
   `emit_elab.vl:elabArgSetSrc`): the larger of two nested sets, -2 where neither holds the other,
   and none where a key binding it at a function type states none, whose own fact no sibling's
   fills (two sets share one signature). It sits behind a hook beside `instKeySrcOwn` because the
-  legacy emit files may only shrink; a nested key states, for every binding it inherits, the set its parent states
+  legacy emit files may only shrink. A hole row pinned at a call that does not call the
+  declaration joins its binding calls by equality (`elabHoleRowSetSrc`), so nested sets go
+  ambiguous there until one join serves all three; a nested key states, for every binding it inherits, the set its parent states
   (`emit_elab.vl:elabParentSetsCopy`).
 - **Readers:** the instance's substitution binds the parameter at
   `compiler/check_elab_cap.vl:elabFnSetTyMint` of the type and its set: closed, and carrying
