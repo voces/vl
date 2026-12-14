@@ -209,7 +209,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     declaration (`ftIdOk`: a module-level declaration, or a lambda capturing nothing); a set
     is one closure exactly where its members have one signature a closure can take
     (`ftNoOneSig`: a member whose own type is open, at a type parameter, an un-annotated
-    parameter or its result, has none, so its one-member set is an id). The leaves are the member
+    parameter or its result, has none, so its one-member set is an id, except a generic member's set
+    the check bound inside a type parameter's list, function or record slot
+    (`compiler/check_elab_cap.vl:fnKeyHeldNote`): the key binding that parameter holds it, so it is
+    a closure there unless its value calls pass two signatures; coordinator ruling). The leaves are the member
     reads typed at the set; a read of a member whose type names no set (not a direct callee) is
     a leaf of the smallest tagged set holding it, so a write into a holder of the set stores the
     id. A set a call hands a hole lambda that two members provably call at differing closed
@@ -410,6 +413,11 @@ binding a shared type parameter at a set that misses a value the body writes to 
 ## Status and gaps
 
 Partial: the decision runs over whole-program IR, but owns only the classes it covers.
+- Gap: a set a key holds and that any value call calls at two signatures stays an id (storage is
+  per set, program-wide), and mono has no spelling for a type parameter bound at it; nor does the
+  key-held note reach a call inside a body typed per copy (a hole function's, a generic's), a set
+  entering through another call's result, or a UFCS receiver alone; removed when the decision is
+  per class (FNREP R4-6).
 - Gap: a function value handed at a written closed parameter whose signature holds a function (a
   higher-order or function-returning slot) joins the parameter's class, so the decision can
   re-type the parameter after `collectCloSigs` keyed its `$fnsig`, and the table thunk refuses;
