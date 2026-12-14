@@ -170,11 +170,19 @@ export type FtDels = {
   dlTy: i32[],
   dlVal: i32[],
   dlFnTys: {[i32]: i32[]},
+  dlCbTys: {[i32]: i32[]},
 }
 
 // No deliveries yet, among sets `all`.
 export function ftDeliveriesNew(all: i32[]): FtDels {
-  return { dlAll: all, dlSet: [], dlTy: [], dlVal: [], dlFnTys: Map() }
+  return {
+    dlAll: all,
+    dlSet: [],
+    dlTy: [],
+    dlVal: [],
+    dlFnTys: Map(),
+    dlCbTys: Map(),
+  }
 }
 
 // Notes set `e` delivered as value `v` (-1 for none) at type `t`.
@@ -182,16 +190,31 @@ export function ftDelivery(d: FtDels, e: i32, t: i32, v: i32) {
   d.dlSet.push(e)
   d.dlTy.push(t)
   d.dlVal.push(v)
+  ftDeliverySig(d, e, t)
+}
+
+// Notes that set `e` is delivered whole at type `t`, as `ftSigsAgree` reads it.
+export function ftDeliverySig(d: FtDels, e: i32, t: i32) {
+  ftSigNote(d.dlFnTys, e, t)
+}
+
+// Notes that set `e` is handed to a callback at closed function type `t`.
+export function ftDeliveryCbSig(d: FtDels, e: i32, t: i32) {
+  ftSigNote(d.dlCbTys, e, t)
+}
+
+// Adds function type `t` to `sigs[e]` unless one the same is there.
+function ftSigNote(sigs: {[i32]: i32[]}, e: i32, t: i32) {
   const o = if t >= 0 { tyAt(nonNullTy(t)) } else { null }
   if o is TyFunc {
-    const fs = d.dlFnTys[e] ?? []
+    const fs = sigs[e] ?? []
     let seen = false
     for f in fs {
       if tySame(f, nonNullTy(t)) { seen = true }
     }
     if !seen {
       fs.push(nonNullTy(t))
-      d.dlFnTys[e] = fs
+      sigs[e] = fs
     }
   }
 }
@@ -247,10 +270,12 @@ function ftExternReach(e: i32, d: FtDels): i32[] {
   return seen
 }
 
-// Whether set `e`, a join or a lambda being one storage, is delivered at one function type
-// wherever a member's type, holding a hole or a type parameter, takes its signature from there.
+// Whether set `e` has one closure's signature: handed to callbacks at no two closed function types,
+// and, a join or a lambda being one storage, delivered whole at one function type wherever a
+// member's type, holding a hole or a type parameter, takes its signature from there.
 function ftSigsAgree(e: i32, d: FtDels): boolean {
   const ms = fnTagMembers(e)
+  if (d.dlCbTys[e] ?? []).length >= 2 { return false }
   if (d.dlFnTys[e] ?? []).length < 2 { return true }
   for m in ms {
     const mn = nodeAt(m)
