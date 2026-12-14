@@ -11,7 +11,8 @@ types bind, carrying the set its argument hands on (`fn_param_key.vl:elabValCall
 by `elabArgSetTy`).
 An untagged set and a direct call inside an instance still key at the argument's own type. A call can
 also key at the closed signature: the hole row whose call is -1 (step 3). The set has two records
-today: the type's set (`elabFnSetTy`) and `ekBindSetTy`.
+today: the type's set (`elabFnSetTy`) and `ekBindSetTy`, which takes the type's set wherever no
+producer states one. A binding at a set's rep whose type names no set is still a gap.
 
 **Spec:** [T9](../../spec/functions.md#t9) (a generic body's node types are its template's under the
 instance's binding) and [T8](../../spec/functions.md#t8) (a function value's type is its signature);
@@ -46,7 +47,9 @@ argument or its parent held.
   `elabDrainHoleRows`, `elabDemandFrom`), and so does the check's shadow key. A key's stated set for
   a binding (`ekBindSetTy`) is the set its argument hands: the argument's type where it names one,
   else the tagged set the decision made the read a leaf of (`elabArgSetSrc` through
-  `elabArgSetTy`); a nested key states, for every binding it inherits, the set its parent states
+  `elabArgSetTy`), else the binding's own type where it names a set and no producer states one
+  (`inst_built_row.vl:instKeySrcOwn`, applied once where a key's bindings are completed); a
+  nested key states, for every binding it inherits, the set its parent states
   (`emit_elab.vl:elabParentSetsCopy`).
 - **Readers:** the instance's substitution binds the parameter at
   `compiler/check_elab_cap.vl:elabFnSetTyMint` of the type and its set: closed, and carrying
