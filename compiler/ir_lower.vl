@@ -1943,12 +1943,14 @@ function cellTakesHeap(g: i32, src: Opnd): boolean {
   // A cell declared at its storage decision takes a value of that valtype only.
   const dv = cellDecidedValtype(globalStmts[g])
   const vv = if dv.length > 0 { repLocalValtype(r, -1) } else { [] }
-  if dv.length == 1 && vv.length > 0 { return vv.length == 1 && vv[0] == dv[0] }
+  if dv.length > 0 && vv.length == 0 { return false }
+  if dv.length == 1 { return vv.length == 1 && vv[0] == dv[0] }
   if dv.length > 1 && vv.length == 1 { return false }
-  if dv.length > 1 && vv.length > 1 {
+  if dv.length > 1 {
     const vh = valtypeHeapIdx(vv)
     const dh = valtypeHeapIdx(dv)
-    return vh < 0 || dh < 0 || heapFits(vh, dh)
+    if vh < 0 || dh < 0 { return u8sSame(vv, dv) }
+    return heapFits(vh, dh)
   }
   if !(inner is RClosure) { return true }
   const sub = valtypeHeapIdx(refRepValtype(r))
@@ -7408,12 +7410,16 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       fbLocalSet(s)
     }
     SGlobalSet => {
-      match userGlobalWriteClass(n.gsSym, lwGlobalCtx) {
+      const wc = userGlobalWriteClass(n.gsSym, lwGlobalCtx)
+      // A write into the cell itself takes its declaration's valtype; a misfit is a builder fault.
+      if (wc == "plain" || wc == "guard") && !cellTakesHeap(n.gsSym, n.gsSrc) {
+        return irLMiss(
+          "internal: a module cell stored at another valtype than it is declared at",
+        )
+      }
+      match wc {
         "plain" => {
           if !globalMinted(n.gsSym) { return irLMiss("global index") }
-          if !cellTakesHeap(n.gsSym, n.gsSrc) {
-            return irLMiss("global store at another rep")
-          }
           cond(n.gsSrc, pending)
           fbGlobalSet(userGlobalIdx(n.gsSym))
           const bit = initBitOf(n.gsSym)
