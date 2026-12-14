@@ -203,6 +203,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     win: every reader below takes the decided entry at the reader's unit and source first and
     falls back to the check's mark only where the decision wrote none (a creation it did not
     walk or held, or one read under a key other than the walk's).
+  - A set holding some but not all of the known members place-sig's decision build reaches at one
+    callee place of a value call (`fnTagCallReaches`) is held as closures: a tag is an id space
+    only for a place whose every known member it holds. A place with an unknown supplier keeps the
+    rest of the rule's decision.
   - The check's rule (`ftDecideByRule`): it tags each set of two or more declared functions, none
     capturing, delivered at no closed function type and nested with no set that is, and each
     one-member set a tagged set holds. A member is an id only where it is called by its
@@ -402,6 +406,7 @@ struct type and read at another: units with one env layout take one env type. A 
 signature running a unit built at another its `$fnsig` also lowers, including a unit keyed under an
 enclosing instance: each key is its own entry, and each unit is found at its key. An instance
 binding a shared type parameter at a set that misses a value the body writes to one of its slots.
+A tag dispatch over a set that misses a member written into the place it is called through.
 
 ## Status and gaps
 
@@ -478,6 +483,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/check_elab_cap.vl:fnTagMark`), and the guard sees only the rep layer's reads
   (`rtGo`, `repIdGo`), not the other storage readers (the field codes, the shape rows, the seal
   key, `compiler/fn_param_key.vl`); removed by FNREP R4-6 with `fnTagged`.
+- Gap: a callee place whose decision-build reach holds an unknown supplier (an import, an
+  unresolved method, a spread copy) keeps the rest of the rule's decision, and a call through such
+  a place builds its arms only at emit, not with the decision; both close when the decision builds
+  a value call's arms at the tagged set covering its place's reach.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value. The branch added more readers of the type fact, each read after the decision: `compiler/ir_build.vl:mfElemIdIntoClosure`, `compiler/ir_fnrep.vl:directCall` and `memberUnitAtTyIn`, `compiler/emit_union_tykey_text.vl:utkFieldStoredTy`, and `compiler/emit_mono.vl:monoElemTagged`, `monoCoerceListCbArg` and `monoPinLamAtTysKey`. Removed by FNREP R4-5a for the readers after the decision and R4-6 for those before it.
 - A list of a function set delivered at a readonly list of a closed function type (a view), or
   spread into a list of one, is a converting copy at the check

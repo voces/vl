@@ -143,8 +143,6 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
-  mkArrayTy,
-  mkMapTy,
   strLitRecvTy,
   tyAt,
   tyElemOf,
@@ -1183,16 +1181,14 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   )
   const recv = psVal(psRecv(cn.callFn), inst, cur)
   const el = psKidOf(recv, "[]")
-  // The decision's build reads a built-in on a receiver an open instance leaves a type variable at
-  // the container whose built-in signature has it, with that variable as its element.
-  const open = psOpenFlow
-    && psElemTyOf(rty) < 0
-    && rty >= 0
-    && tyAt(rty) is TyVar
-  const asMap = if open { mkMapTy(rty, rty, 0) } else { -1 }
-  const mp: i32[] = []
-  const rty2 = if !open { rty } else if builtinSigOf(asMap, prop, vs.length, mp) >= 0 { asMap } else { mkArrayTy(rty) }
-  const elTy = psElemTyOf(rty2)
+  // In the decision's build a built-in on a receiver an open instance leaves a type variable moves
+  // every argument into the receiver's elements and reads its result from them: an over-reading
+  // of every container's signature.
+  if psOpenFlow && psElemTyOf(rty) < 0 && rty >= 0 && tyAt(rty) is TyVar {
+    for v in vs { psMove(psKidWrite(recv, "[]", e), v) }
+    return el
+  }
+  const elTy = psElemTyOf(rty)
   if builtinMethodRunsArgs(prop) && vs.length == 1 && elTy >= 0 {
     const out = psPlace(PS_VAL, e, inst)
     psObj(out, e, inst)
@@ -1208,7 +1204,7 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
     return out
   }
   const params: i32[] = []
-  const res = if elTy >= 0 { builtinSigOf(rty2, prop, vs.length, params) } else { -1 }
+  const res = if elTy >= 0 { builtinSigOf(rty, prop, vs.length, params) } else { -1 }
   if res < 0 {
     for v in vs { psEscapeAt(v, "builtin-unsigned") }
     psEscapeAt(recv, "builtin-unsigned")
@@ -1924,10 +1920,10 @@ export function placeSigSetCallRows() {
       calls.push(c)
     }
   }
-  // The tag decision's reach of each value call, where some set could hold its callee.
-  const vcs = if fnTagSetIds().length > 0 { psValueCalls() } else { [] }
-  const reach = placeSigDecisionReach(vcs)
-  for c in vcs { fnTagCallReachNote(c, reach[c] ?? []) }
+  // The tag decision's reach of each value call, where some set could be decided.
+  if fnTagSetIds().length > 0 {
+    for c, ps in placeSigDecisionReach() { fnTagCallReachNote(c, ps) }
+  }
   // The sets are built only when some call reads them.
   if calls.length == 0 { return 0 }
   psTemplate = false
@@ -2550,37 +2546,21 @@ function psCallMembers(e: i32): i32[] {
   return psSorted(out)
 }
 
-// For the tag decision: the members each value call in `calls` may run, every in-module caller
-// routed into the open instances it calls (`psOpenFlow`); -1 where an unknown supplier may add one.
-export function placeSigDecisionReach(calls: i32[]): {[i32]: i32[]} {
-  const out: {[i32]: i32[]} = Map()
-  if calls.length == 0 { return out }
+// For the tag decision: per value call the walk records, the members each of its callee places
+// may hold, every in-module caller routed into the open instances it calls (`psOpenFlow`); -1 where
+// an unknown supplier may add one.
+export function placeSigDecisionReach(): {[i32]: i32[][]} {
+  const out: {[i32]: i32[][]} = Map()
   psOpenFlow = true
   psTemplate = false
   psBuild()
   psOpenFlow = false
-  for c in calls {
-    const ms: i32[] = []
-    for p in psCallPlaces(c) {
-      for m in setOf(p) {
-        if !psHasI(ms, m) { ms.push(m) }
-      }
-    }
-    out[c] = ms
-  }
-  return out
-}
-
-// The calls whose callee is a value, not a declaration named directly.
-function psValueCalls(): i32[] {
-  const out: i32[] = []
-  let x = 0
-  while x < P.nodes.length {
-    const n = nodeAt(x)
-    const cf = if n is Call && n.callFn >= 0 { parenPeelIx(n.callFn) } else { -1 }
-    const cd = if cf >= 0 && nodeAt(cf) is Ident { identDeclOf(cf) } else { -1 }
-    if cf >= 0 && !(cd >= 0 && nodeAt(cd) is FuncDecl) { out.push(x) }
-    x = x + 1
+  let i = 0
+  while i < psCallIx.length && i < psCallPlace.length {
+    const l = out[psCallIx[i]] ?? []
+    l.push(setOf(psCallPlace[i]))
+    out[psCallIx[i]] = l
+    i = i + 1
   }
   return out
 }
