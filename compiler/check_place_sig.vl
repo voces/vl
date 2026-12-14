@@ -53,6 +53,7 @@ import {
   Unary,
   UnionDecl,
   WhileStmt,
+  binderNameAt,
   declExported,
   fnNameIsLambda,
   i32ToStr,
@@ -77,6 +78,7 @@ import {
   fnTagMembers,
   fnTagSetIds,
   fnTagSetOfTy,
+  fnTagSlotReachNote,
   ikSlotArgs,
   setPinApply,
   setPinHolds,
@@ -145,6 +147,7 @@ import {
   strLitRecvTy,
   tyAt,
   tyElemOf,
+  tyFieldTyOf,
   tyKeyOf,
   tyValOf,
 } from "./check_types"
@@ -202,6 +205,9 @@ let psAccWrite: boolean[] = []
 let psAccNode: i32[] = []
 // Slot places by container, instance and slot name; the containers handed to an unknown callee.
 let psSlots: {[string]: i32} = Map()
+// Each slot place's container node and slot name, as `psSlot` mints it.
+let psSlotObj: {[i32]: i32} = Map()
+let psSlotKey: {[i32]: string} = Map()
 let psObjSlots: {[i64]: i32[]} = Map()
 let psObjEscaped: {[i64]: boolean} = Map()
 // The closure, by place: members as (declaration, instance) keys, and the reasons an opaque
@@ -257,6 +263,9 @@ let psArmed = false
 // The control: every function walked once, at one instance, so a member `setOf` lacks there is a
 // move the walk missed, never an instance split.
 let psTemplate = false
+// Whether this build is the tag decision's: every in-module caller is routed into an open
+// instance, which only a module boundary or an escape leaves opaque.
+let psOpenFlow = false
 
 function psKey(tag: i32, node: i32, inst: i32): i64 {
   return ((tag as i64) * 8388608 + (node as i64)) * 2097152 + (inst as i64)
@@ -304,6 +313,8 @@ function psSlot(o: i32, oi: i32, k: string): i32 {
   if got >= 0 { return got }
   const q = pcNewPlace(PS)
   psSlots[key] = q
+  psSlotObj[q] = o
+  psSlotKey[q] = k
   const ok = psKeyOf(o, oi)
   const os = psObjSlots[ok] ?? []
   os.push(q)
@@ -317,10 +328,13 @@ function psSlot(o: i32, oi: i32, k: string): i32 {
 
 // A read of slot `k` of whatever container the value at `p` holds: a fresh place each such slot
 // moves into, once the closure knows the containers.
-function psKidOf(p: i32, k: string): i32 {
+function psKidOf(p: i32, k: string): i32 { return psKidAt(p, k, -1) }
+
+// `psKidOf`, the read made at node `at` (-1 none).
+function psKidAt(p: i32, k: string, at: i32): i32 {
   if p < 0 { return -1 }
   const q = pcNewPlace(PS)
-  psAccess(p, k, q, false, -1)
+  psAccess(p, k, q, false, at)
   return q
 }
 
@@ -531,7 +545,7 @@ function psWalkFn(d: i32, inst: i32) {
     }
     const bp = psPlace(PS_BIND, pp, inst)
     if declExported(d) { psOpaqueAt(bp, "boundary") }
-    else if psIsOpen(inst) { psOpaqueAt(bp, "open-instance") }
+    else if psIsOpen(inst) && !psOpenFlow { psOpaqueAt(bp, "open-instance") }
     if pn is Param && pn.parDefault >= 0 {
       psMove(bp, psVal(pn.parDefault, inst, d))
     }
@@ -1131,6 +1145,7 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   const ci = if cut { PS_INST_OPEN } else { psCalleeInst(e, d, inst, psParentInst(inst, d)) }
   if psIsOpen(ci) && !cut { psOpenCalls = psOpenCalls + 1 }
   const cutWhy = if cut { "boundary" } else { "open-instance" }
+  const routed = psOpenFlow && psIsOpen(ci) && !cut
   const args: i32[] = []
   if psRecv(cn.callFn) >= 0 { args.push(psRecv(cn.callFn)) }
   for a in cn.callArgs { args.push(a) }
@@ -1138,15 +1153,15 @@ function psDirectCall(e: i32, cn: Call, d: i32, inst: i32, cur: i32): i32 {
   let i = 0
   while i < args.length {
     const v = psVal(args[i], inst, cur)
-    if psIsOpen(ci) { psEscapeAt(v, cutWhy) }
+    if psIsOpen(ci) && !routed { psEscapeAt(v, cutWhy) }
     else if i < f.fnParams.length { psMoveTo(PS_BIND, f.fnParams[i], ci, v) }
     i = i + 1
   }
   psReached[d] = true
   // A call this module cannot close runs the open walk.
   if psIsOpen(ci) && !cut { psEnqueue(d, ci) }
-  if psIsOpen(ci) { return psOpaqueVal(e, inst, cutWhy) }
-  psEnqueue(d, ci)
+  if psIsOpen(ci) && !routed { return psOpaqueVal(e, inst, cutWhy) }
+  if !routed { psEnqueue(d, ci) }
   return if psInert(e) { -1 } else { psPlace(PS_RES, d, ci) }
 }
 
@@ -1175,9 +1190,12 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
     ),
   )
   const recv = psVal(psRecv(cn.callFn), inst, cur)
-  const el = psKidOf(recv, "[]")
+  const el = psKidAt(recv, "[]", e)
   const elTy = psElemTyOf(rty)
-  if builtinMethodRunsArgs(prop) && vs.length == 1 && elTy >= 0 {
+  // In the decision's build a receiver an open instance leaves a type variable is read as a list
+  // of its type variable.
+  const open = psOpenFlow && elTy < 0 && rty >= 0 && tyAt(rty) is TyVar
+  if builtinMethodRunsArgs(prop) && vs.length == 1 && (elTy >= 0 || open) {
     const out = psPlace(PS_VAL, e, inst)
     psObj(out, e, inst)
     const cb = psValueCall(
@@ -1186,10 +1204,16 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
       psPlace(PS_CB, e, inst),
       inst,
       -1,
-      [elTy],
+      [if elTy >= 0 { elTy } else { rty }],
     )
     psMove(psSlot(e, inst, "[]"), if prop == "map" { cb } else { el })
     return out
+  }
+  // Any other built-in on it moves every argument into its elements and reads its result from
+  // them: an over-reading of every container's signature.
+  if open {
+    for v in vs { psMove(psKidWrite(recv, "[]", e), v) }
+    return el
   }
   const params: i32[] = []
   const res = if elTy >= 0 { builtinSigOf(rty, prop, vs.length, params) } else { -1 }
@@ -1302,8 +1326,10 @@ function psResInert(d: i32): boolean {
   return ft is TyFunc && ft.fnRet >= 0 && !psCarries(ft.fnRet)
 }
 
-// Builds the classes over every program root, then closes each class's member set.
-function psBuild() {
+// Builds the classes over every program root, then closes each class's member set; `openFlow` is
+// the decision's build (`psOpenFlow`).
+function psBuild(openFlow: boolean = false) {
+  psOpenFlow = openFlow
   PS = pcNew()
   psCarryMemo = []
   psOpaque = []
@@ -1333,6 +1359,8 @@ function psBuild() {
   psCopyBind = Map()
   psObjWritten = Map()
   psSlots = Map()
+  psSlotObj = Map()
+  psSlotKey = Map()
   psObjSlots = Map()
   psObjEscaped = Map()
   psLoopLabel = []
@@ -1685,7 +1713,7 @@ function psResolve(c: i32, k: i64, ws: string[]) {
   }
   if (
     k == PS_OPAQUE_KEY
-    || psIsOpen(mi)
+    || psIsOpen(mi) && !psOpenFlow
     || mi == PS_INST_CUT
     || !(f is FuncDecl)
   ) {
@@ -1907,6 +1935,10 @@ export function placeSigSetCallRows() {
     if cn is Call && fnTagCallSetOf(c) >= 0 && arrowHandsSet(cn) {
       calls.push(c)
     }
+  }
+  // The tag decision's reach of each container slot, where some set could be decided.
+  if fnTagSetIds().length > 0 {
+    for t, ms in placeSigDecisionReach() { fnTagSlotReachNote(t, ms) }
   }
   // The sets are built only when some call reads them.
   if calls.length == 0 { return 0 }
@@ -2528,6 +2560,89 @@ function psCallMembers(e: i32): i32[] {
     }
   }
   return psSorted(out)
+}
+
+// For the tag decision: per set a container slot is stored at (the set its container's type
+// carries there), the members those slots may hold, every in-module caller routed into the open
+// instances it calls (`psOpenFlow`); -1 where an unknown supplier may add one.
+export function placeSigDecisionReach(): {[i32]: i32[]} {
+  const out: {[i32]: i32[]} = Map()
+  psTemplate = false
+  psBuild(true)
+  // The sets each slot's reads and writes are typed at: a slot one of them covers is stored at it.
+  const accSets: {[i32]: i32[]} = Map()
+  let a = 0
+  while a < psAccPlace.length {
+    const at = psAccNode[a]
+    const st = if at >= 0 && at < P.nodes.length { fnTagSetOfTy(nonNullTy(nodeTyIxOf(at))) } else { -1 }
+    for k in if st >= 0 { psSet[psAccPlace[a]] ?? [] } else { [] } {
+      const sq = if k != PS_OPAQUE_KEY && !psKeyIsFn(k) { psSlots[i32ToStr(psKeyDecl(k)) + "/" + i32ToStr(psKeyInst(k)) + "/" + psAccName[a]]
+        ?? -1 } else { -1 }
+      if sq >= 0 {
+        const l = accSets[sq] ?? []
+        l.push(st)
+        accSets[sq] = l
+      }
+    }
+    a = a + 1
+  }
+  // The set each slot is stored at, -1 where none or an access is typed at a set holding it all.
+  const slotSet: {[i32]: i32} = Map()
+  for _key, q in psSlots {
+    const o = psSlotObj[q] ?? -1
+    const ct = if o >= 0 && o < P.nodes.length { nonNullTy(nodeTyIxOf(o)) } else { -1 }
+    const t = if ct >= 0 { psSlotSetOf(ct, psSlotKey[q] ?? "") } else { -1 }
+    const sq = setOf(q)
+    let joined = -1
+    for js in accSets[q] ?? [] {
+      let all = true
+      for m in sq {
+        if m >= 0 && !psHasI(fnTagMembers(js), m) { all = false }
+      }
+      if all { joined = js }
+    }
+    slotSet[q] = if joined < 0 { t } else { -1 }
+  }
+  // A slot holds its own members: its writes are its accesses.
+  let b = 0
+  while b < psAccPlace.length {
+    const qs: i32[] = []
+    for k in psSet[psAccPlace[b]] ?? [] {
+      const sq = if k != PS_OPAQUE_KEY && !psKeyIsFn(k) { psSlots[i32ToStr(psKeyDecl(k)) + "/" + i32ToStr(psKeyInst(k)) + "/" + psAccName[b]]
+        ?? -1 } else { -1 }
+      if sq >= 0 && !psHasI(qs, sq) { qs.push(sq) }
+    }
+    for sq in qs {
+      const t = slotSet[sq] ?? -1
+      const ms = if t >= 0 { out[t] ?? [] } else { [] }
+      for m in if t >= 0 { setOf(sq) } else { [] } {
+        if !psHasI(ms, m) && !psIsAdapter(m) { ms.push(m) }
+      }
+      if t >= 0 { out[t] = ms }
+    }
+    b = b + 1
+  }
+  return out
+}
+
+// Whether `m` is a function-value adapter the check minted (its parameters are named `$...`, which
+// no source binder can be): it carries one signature of its own and is no member of a set.
+function psIsAdapter(m: i32): boolean {
+  const f = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
+  if !(f is FuncDecl) { return false }
+  for q in f.fnParams {
+    const nm = binderNameAt(q)
+    if nm.length > 0 && nm[0] == 36 { return true }
+  }
+  return false
+}
+
+// The set a container of type `ct` stores its slot `k` at: its elements' (`[]`) or field `k`'s; -1
+// for none.
+function psSlotSetOf(ct: i32, k: string): i32 {
+  if ct < 0 || ct >= T.tys.length || k == "" { return -1 }
+  const st = if k == "[]" { psElemTyOf(ct) } else { tyFieldTyOf(ct, k) }
+  return if st >= 0 { fnTagSetOfTy(nonNullTy(st)) } else { -1 }
 }
 
 // The callee places of value call `e`, one per instance it is walked in.

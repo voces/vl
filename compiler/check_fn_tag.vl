@@ -1,13 +1,16 @@
+import { ftApartNote } from "./check_core_state"
 import {
   ftCalledAtTwoSigs,
+  ftCalledParamSigs,
   ftExtOk,
   ftFnUnion,
+  ftMemberCalledApart,
   ftNoOneSig,
+  ftSigsDiffer,
   ftUnionSiteTakes,
   ftValueCalls,
 } from "./check_fn_tag_sig"
 import { recAdProg } from "./check_rec_adopt_rows"
-import { holeArgOwnTy } from "./check_hole_pins"
 import { memberArmRowNote } from "./check_member_binding"
 import { nodePos } from "./fmt_util"
 import { quietEnterFlat, quietLeaveFlat } from "./check_cursor"
@@ -52,7 +55,6 @@ import {
   mkCallN,
   mkIdent,
   nodeAt,
-  nodeChildren,
   nodeChildrenPush,
   tailValueLeaves,
 } from "./ast"
@@ -158,6 +160,7 @@ import {
   fnTagSetIds,
   fnTagSetIsTagged,
   fnTagSetOfTy,
+  fnTagSlotReaches,
   fnTagTaggedSets,
   fnTagUndecide,
   fnTagUnionHoldsFn,
@@ -393,17 +396,6 @@ function ftTwoSig(pk: i32, fns: {[i32]: i32}, memo: {[i32]: boolean}): boolean {
   return two
 }
 
-// Whether argument tuples `ts` hold two that differ.
-function ftSigsDiffer(ts: i32[][]): boolean {
-  for t in ts {
-    if t.length != ts[0].length { return true }
-    for a, i in t {
-      if !tySame(a, ts[0][i]) { return true }
-    }
-  }
-  return false
-}
-
 // The list `m[k]`, made empty where it is missing.
 function ftPushTo(m: {[i32]: i32[]}, k: i32): i32[] {
   const l = m[k] ?? []
@@ -486,6 +478,46 @@ function ftTysAgree(a: i32[], b: i32[]): boolean {
   return true
 }
 
+// The nodes each of `ftDecideByRule`'s walks reads, ascending, by the kinds its body acts on (a
+// walk does nothing at any other node): writes and calls (`wsQs`), the held-value rules (`wsLx`),
+// leaves (`wsX`) and holders (`wsH`). Filled up to `wsUpto`, and extended as the arena grows.
+type FtWalks = { wsQs: i32[], wsLx: i32[], wsX: i32[], wsH: i32[], wsUpto: i32 }
+
+function ftWalksNew(): FtWalks {
+  return { wsQs: [], wsLx: [], wsX: [], wsH: [], wsUpto: 0 }
+}
+
+// The `i`th node of walk list `l` of `w`, classifying nodes the arena gained since; -1 past its end.
+function ftWalkAt(w: FtWalks, l: i32[], i: i32): i32 {
+  while i >= l.length && w.wsUpto < P.nodes.length {
+    const x = w.wsUpto
+    const n = nodeAt(x)
+    const call = n is Call
+    if call || n is BinExpr { w.wsQs.push(x) }
+    if call
+      || n is BinExpr
+      || n is LetDecl
+      || n is IfStmt
+      || n is MatchExpr
+      || n is RetStmt
+      || n is FuncDecl
+      || n is ArrayLit {
+      w.wsLx.push(x)
+    }
+    if call || n is FuncDecl || n is Ident { w.wsX.push(x) }
+    if call
+      || n is LetDecl
+      || n is ArrayLit
+      || n is Member
+      || n is Index
+      || n is ObjLit {
+      w.wsH.push(x)
+    }
+    w.wsUpto = x + 1
+  }
+  return if i < l.length { l[i] } else { -1 }
+}
+
 // Tags each set of two or more declared functions, none capturing, delivered at no closed function
 // type and nested with no set that is (FNREP's rep rule, such a delivery an extern), and each
 // one-member set a tagged set holds; its leaves are the member reads typed at it, and its calls'
@@ -530,23 +562,34 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     }
     ei = ei + 1
   }
+  // A set a container slot is stored at that misses a member place-sig reaches in such a slot
+  // (`fnTagSlotReaches`) is no id space for it, so it is held as closures.
+  for t, rm in fnTagSlotReaches() {
+    for m in rm {
+      if m >= 0 && !i32ListHas(fnTagMembers(t), m) && !(ext[t] ?? false) {
+        ext[t] = true
+        work.push(t)
+      }
+    }
+  }
   // The sets each container binding is stored with (`.set`, `.push`, `.unshift`, `b[k] = v`), and
   // each direct call's callee.
   const storedIn: {[i32]: i32[]} = Map()
   const callee: {[i32]: boolean} = Map()
-  let qx = 0
-  while qx < P.nodes.length {
+  const wk = ftWalksNew()
+  let qi = 0
+  let qx = ftWalkAt(wk, wk.wsQs, qi)
+  while qx >= 0 {
     const cn = nodeAt(qx)
     if cn is Call && cn.callFn >= 0 { callee[parenPeelIx(cn.callFn)] = true }
     const w = ftWritesOf(qx)
     const r = if w.length > 0 { parenPeelIx(w[w.length - 1]) } else { -1 }
     const rd = if r >= 0 && nodeAt(r) is Ident { identDeclOf(r) } else { -1 }
     for v in if rd >= 0 { w.slice(0, w.length - 1) } else { [] } {
-      const l: i32[] = (storedIn[rd] ?? []).slice(0)
-      ftHeldSets(nodeTyIxOf(parenPeelIx(v)), l, [])
-      storedIn[rd] = l
+      ftHeldSets(nodeTyIxOf(parenPeelIx(v)), ftPushTo(storedIn, rd), [])
     }
-    qx = qx + 1
+    qi = qi + 1
+    qx = ftWalkAt(wk, wk.wsQs, qi)
   }
   // So is a value bound under a written type, handed to a parameter whose written container type
   // holds a function at no set, or stored into a container whose slot does: it is held as that
@@ -563,8 +606,9 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   // at two signatures (a bundle) is asked only where a rule reads it (`ftTwoSig`).
   const twoSigFn: {[i32]: i32} = Map()
   const twoSigParam: {[i32]: boolean} = Map()
-  let lx = 0
-  while lx < P.nodes.length {
+  let li = 0
+  let lx = ftWalkAt(wk, wk.wsLx, li)
+  while lx >= 0 {
     const ln = nodeAt(lx)
     const vs: i32[] = []
     // Each value's written type, else -1.
@@ -779,11 +823,14 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
         }
       }
     }
-    lx = lx + 1
+    li = li + 1
+    lx = ftWalkAt(wk, wk.wsLx, li)
   }
   // Sets meeting at one closure parameter have no one id there: each is held as that closure.
   // A call through a hole parameter handed a function that cannot be an id runs that function's
-  // one closure body: what it hands meets at that function's parameters.
+  // one closure body: what it hands meets at that function's parameters, which no per-signature
+  // instance takes (`oneBody`).
+  const oneBody: {[i32]: i32[]} = Map()
   for pd, pcs in paramCalls {
     for e in meetAt[pd] ?? [] {
       const ms = fnTagMembers(e)
@@ -792,11 +839,9 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
         const cn = nodeAt(c)
         for a, ai in if cn is Call && ln1 is FuncDecl { cn.callArgs } else { [] } {
           if ln1 is FuncDecl && ai < ln1.fnParams.length {
-            ftHeldSets(
-              nodeTyIxOf(parenPeelIx(a)),
-              ftPushTo(meetAt, ln1.fnParams[ai]),
-              [],
-            )
+            const at = nodeTyIxOf(parenPeelIx(a))
+            ftHeldSets(at, ftPushTo(meetAt, ln1.fnParams[ai]), [])
+            ftHeldSets(at, ftPushTo(oneBody, ln1.fnParams[ai]), [])
             meetAlways[ln1.fnParams[ai]] = true
           }
         }
@@ -926,8 +971,9 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   }
   // A value stored into a container is held there as the container's slot stores it.
   const stored: {[i32]: boolean} = Map()
-  let sx = 0
-  while sx < P.nodes.length {
+  let si = 0
+  let sx = ftWalkAt(wk, wk.wsQs, si)
+  while sx >= 0 {
     const sn = nodeAt(sx)
     const sm = if sn is Call && sn.callFn >= 0 { nodeAt(parenPeelIx(sn.callFn)) } else { null }
     // An open slot (`ftSlotOpen`) has no signature a closure could take: what it holds stays an id.
@@ -965,7 +1011,8 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       ftHeldSets(nodeTyIxOf(parenPeelIx(v)), held, [])
       for e in held { stored[e] = true }
     }
-    sx = sx + 1
+    si = si + 1
+    sx = ftWalkAt(wk, wk.wsQs, si)
   }
   // A one-member set's value is its member, known where it is read; it is an id as a leaf of a
   // tagged join holding it, or where its member has no one signature a closure could take.
@@ -991,6 +1038,16 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       const em = fnTagMembers(e)
       const en = if em.length == 1 { nodeAt(em[0]) } else { null }
       if en is FuncDecl && en.fnTyParams.length > 0 { keyHeld[e] = true }
+    }
+  }
+  // So is one a closure body's parameter takes (`oneBody`) that its body calls at two signatures.
+  for pk, hs in oneBody {
+    for e in hs {
+      const em = fnTagMembers(e)
+      if em.length == 1 && ftMemberCalledApart(em[0], pk) {
+        keyHeld[e] = true
+        ftApartNote(cwEnclosingFnOf(pk))
+      }
     }
   }
   // A set a capture cell of an un-annotated parameter holds (`ftCopyHeldSets`) is a closure, as the
@@ -1027,8 +1084,9 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   const leavesOf: {[i32]: i32[]} = Map()
   const idsOf: {[i32]: i32[]} = Map()
   const unnoted: {[i32]: i32[]} = Map()
-  let x = 0
-  while x < P.nodes.length {
+  let xi = 0
+  let x = ftWalkAt(wk, wk.wsX, xi)
+  while x >= 0 {
     const n = nodeAt(x)
     const cf = if n is Call && n.callFn >= 0 { parenPeelIx(n.callFn) } else { -1 }
     const direct = cf >= 0 && nodeAt(cf) is Ident && identFnDeclOf(cf) >= 0
@@ -1057,7 +1115,8 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       di.push(d)
       idsOf[s] = di
     }
-    x = x + 1
+    xi = xi + 1
+    x = ftWalkAt(wk, wk.wsX, xi)
   }
   for s in tagged { fnTagMark(s, leavesOf[s] ?? [], idsOf[s] ?? []) }
   // A binding holding a tagged set's value is that set's id cell; every holder of one takes its
@@ -1065,8 +1124,9 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   // holding one is built at its rep. With no set held as an id no rep differs from its type.
   const litAt: {[i32]: i32} = Map()
   for pass in if fnTagTaggedSets().length > 0 { [0, 1] } else { [] } {
-    let h = 0
-    while h < P.nodes.length {
+    let hi = 0
+    let h = ftWalkAt(wk, wk.wsH, hi)
+    while h >= 0 {
       const hn = nodeAt(h)
       const ht = nodeTyIxOf(h)
       const bs = if hn is LetDecl && ht >= 0 { fnTagSetOfTy(ht) } else { -1 }
@@ -1086,7 +1146,8 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       const lt = litAt[h] ?? ht
       const orp = if pass == 1 && hn is ObjLit && lt >= 0 { fnTagLitHeldRep(lt) } else { -1 }
       if orp >= 0 { repStampHeldRead(h, orp) }
-      h = h + 1
+      hi = hi + 1
+      h = ftWalkAt(wk, wk.wsH, hi)
     }
   }
   for s in tagged {
@@ -1864,33 +1925,6 @@ function ftMemberRetAt(d: i32, pt: i32[]): i32 {
   const r = holeLamRetAt(d, mkFuncTy(pt, TY_I32), noN, noT)
   quietLeaveFlat(q)
   return if r >= 0 && !tyHasTyVar(r) { r } else { -1 }
-}
-
-// The argument types of each call through parameter `par` in `dn`'s body, a tuple per call with
-// every argument closed; [] where one is open.
-function ftCalledParamSigs(dn: FuncDecl, par: i32): i32[][] {
-  const out: i32[][] = []
-  const todo: i32[] = [dn.fnBody]
-  while todo.length > 0 {
-    const x = todo.pop() ?? -1
-    if x >= 0 && x < P.nodes.length {
-      const n = nodeAt(x)
-      if n is Call {
-        const cf = parenPeelIx(n.callFn)
-        if cf >= 0 && nodeAt(cf) is Ident && identDeclOf(cf) == par {
-          const tup: i32[] = []
-          for a in n.callArgs {
-            const t = holeArgOwnTy(n, a)
-            if t < 0 || tyHasTyVar(t) { return [] }
-            tup.push(t)
-          }
-          out.push(tup)
-        }
-      }
-      for k in nodeChildren(x) { todo.push(k) }
-    }
-  }
-  return out
 }
 
 // The sets each capture cell of an un-annotated parameter holds: an un-annotated `let` seeded by

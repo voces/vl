@@ -9,19 +9,32 @@ member at each call key ([`fnrep`](../fnrep/README.md)).
 A value call, at the root or inside an instance, keys a tagged set at the closed arrow its parameter
 types bind, carrying the set its argument hands on (`fn_param_key.vl:elabValCallSetSolvedIn`, read
 by `elabArgSetTy`).
+A set held in a list or record that a root call hands keys at its argument's held-set type
+(`elabCallArgSetTy` through `elabCkHeldSetTy`), one producer (`emit_elab.vl:elabHeldSetBind`) the
+demand and the hole-row drain both read; the other root keying paths (`elabHoleRowBindKey`, the
+drain's short-row fallback, the deferred nested-row path, the check's shadow key) do not yet, and
+the drain adds no name its hole row lacks where the demand does. Stating it inside
+`elabCallSetSolved` re-keys `elabSetArgBind`'s exit and the shadow key, which other readers still
+read at the row type; it moves there when those readers read this producer.
 An untagged set and a direct call inside an instance still key at the argument's own type. A call can
 also key at the closed signature: the hole row whose call is -1 (step 3). The set has two records
 today: the type's set (`elabFnSetTy`) and `ekBindSetTy`, which takes the type's set wherever no
 producer states one. A binding at a set's rep whose type names no set is still a gap where no
 encloser key states its argument's set. An argument read with no instance joins the encloser keys
 that exist when its row drains; a key minted later is not joined, which a dependent re-note (each
-new key of the encloser noting into the rows that read it, as `elabParentSetsCopy` does for a
-nested key) removes. A `.map`/`.filter` callback states its receiver's set only where the receiver
+new key of the encloser noting into the rows that read it, as `elabKidSetsNote` does for a nested
+key) removes. A `.map`/`.filter` callback states its receiver's set only where the receiver
 is a name (`elabArgSetSrc`) and the callback is noted with it (`elabCbNote`); a derived receiver
 (`xs.slice(1).map(f)`), a callback keyed at the element's build (`emit_elab.vl:elabCbAtBuild`) and
 the other list methods still key at the element's own type, removed when each callback enqueue
-reads `instCbSrc`. A hole row pinned at no call (its call -1) states the sets of the declaration's
-binding calls only, so one reached through an alias (`let k = lap; k(id)`) states none.
+reads `instCbSrc`. A nested key's inherited set is a copy of its parent's, joined again on each
+change (`elabKidSetsCopy`, `elabKidSetsNote`); removed when every reader of `elabBindSetOf` for an
+inherited binding reads the declaring ancestor's key, as `elabArgSetSrc` does. A per-encloser key
+of a nested lambda (`emit_elab.vl:elabNestedPerEncl`) still copies every set its encloser's key
+states (`elabKeySetsCopy`), removed by the same step. A binding annotated
+with a closed signature does not count its calls as its initialiser's (`elabBindingCalls`), so a set
+handed on through one (`const keep: Sig = f; keep(g)`) is a gap until the annotated delivery
+states its place's class (`setOf`); an annotated function-typed parameter's argument is the same gap.
 
 **Spec:** [T9](../../spec/functions.md#t9) (a generic body's node types are its template's under the
 instance's binding) and [T8](../../spec/functions.md#t8) (a function value's type is its signature);
@@ -29,7 +42,8 @@ no new rule.
 
 **Invariant.** Every instance key entry a function value binds (a hole parameter, or a type
 parameter that alone annotates one) is the type the call's bind row solves for it, never the
-argument's identity; the key carries no storage. Every instance of one declaration states, for each
+argument's identity; a binding whose argument holds a set in a list or record takes that argument's
+held-set type (`elabHeldSetBind`). The key carries no storage. Every instance of one declaration states, for each
 binding that holds a function, the same set or the same ambiguity (`elabBindSetOf`); an instance
 stating none where a sibling states one is a gap (`emit_elab.vl:elabKeyGap`).
 
@@ -70,8 +84,13 @@ argument or its parent held.
   `compiler/check_elab_cap.vl:elabCbR`), behind `inst_built_row_state.vl:cbOf` for the same
   reason. A hole row pinned at a call that does not call the
   declaration joins its binding calls by equality (`elabHoleRowSetSrc`), so nested sets go
-  ambiguous there until one join serves all three; a nested key states, for every binding it inherits, the set its parent states
-  (`emit_elab.vl:elabParentSetsCopy`).
+  ambiguous there until one join serves all three. A declaration's binding calls include those
+  through an un-annotated binding no write re-points that it initialises, an alias or the binding
+  a lambda initialises (`compiler/check_write_scan.vl:elabBindingCalls`). A nested key states, for
+  every binding it inherits (one its own declaration does not declare), the set its parent states:
+  joined in when it is minted (`emit_elab.vl:elabKidSetsCopy`) and again each time the parent's
+  set changes after it, a widening or an ambiguity included (`emit_elab.vl:elabKidSetsNote`), by
+  one test (`elabInheritsBind`).
 - **Readers:** the instance's substitution binds the parameter at
   `compiler/check_elab_cap.vl:elabFnSetTyMint` of the type and its set: closed, and carrying
   the set every legacy storage reader (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged` and its

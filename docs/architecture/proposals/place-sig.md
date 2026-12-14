@@ -85,7 +85,13 @@ producer, because a type-fitting set beside it for effects would be a second pro
   where its class has another member and today's answer is open, not at all; and a call the callee
   producer reads as a direct call is not audited. Each opaque call is counted by the reason its
   class is opaque, and a reason that is a spelling the walk reads no move for is counted apart.
-- **Readers:** the check's set-call rows (`placeSigSetCallRows`); the type of a call's callee and
+- **Decision build:** before the set decision a second `psBuild` (`placeSigDecisionReach`, under
+  `psOpenFlow`) routes every in-module caller into an open instance's parameters and result, and
+  moves every argument of a built-in on a receiver an open instance leaves a type variable into its
+  elements; only a module boundary or an escape leaves a place opaque there. The judge's build keeps
+  open instances opaque.
+- **Readers:** the tag decision, per container slot (`fnTagSlotReaches`); the
+  check's set-call rows (`placeSigSetCallRows`); the type of a call's callee and
   of each container whose slot reaches it, the elaboration's callee rungs where an aliased write
   reaches that container, the set-call argument judge and the cross-module write judge
   (`placeSigJudgeSets`, step 4); to come: the result of a lambda written after a call it may run
