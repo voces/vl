@@ -1252,6 +1252,15 @@ template's type is not every instance's (legacy below), beside its co-producer
 - Legacy: mono clones and re-checks each instance and re-runs collect passes over what it minted,
   and the IR builder builds from the clone (`compiler/emit_mono.vl:monomorphize`); removed by INST I2
   for declared generics and INST I3 for hole functions.
+- Legacy: two producers build a hole lambda's instances, split by how it is reached: the call walk
+  for a direct call, and a signature demand for a reference no unit serves
+  (`compiler/inst_sig_demand.vl:instSigDemands`), which mono instances; removed by INST's one
+  builder, where every instance of a declaration is built from its key by one producer.
+- Legacy: a key with no unit of its own is served by a sibling's unit at the same parameter types,
+  a twin-key fallback (`compiler/inst_sig_demand.vl:servedAtSameTys`, and
+  `compiler/ir_fnrep.vl:memberUnitAtTy`'s lookup by equal parameter types): two keys of one
+  declaration at one set of parameter types stand where one should; removed by the same one
+  builder, with one key per declaration and parameter types.
 - Legacy: mono binds a call's type parameters from its arguments and pins its parameters from
   them (`compiler/emit_mono.vl:monoInstantiateCallIn`); the elaboration's key overrides a binding of
   another representation and, at a value declaration's call, re-pins the parameters naming it
