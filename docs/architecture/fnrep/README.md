@@ -56,7 +56,9 @@ lowered:
    from mono's clone (`compiler/emit_sections.vl:prebuildAgain`). A class whose storage already
    agrees is decided on the same path; its tables are kept only where every node, container,
    parameter, result and leaf it writes is what its readers built before the decision read, so it
-   rebuilds nothing, and otherwise it keeps today's storage unwritten (`held-agrees-moved`).
+   rebuilds nothing, and otherwise it keeps today's storage unwritten (`held-agrees-moved`). A
+   node whose built set shares no member with its class's is rebuilt on the re-typed path: it
+   would dispatch over functions it never holds.
    Lowering then reads the rep: Direct is `call $m`, Tag an arm chain of direct calls
    keyed by member index (a member capturing through its frame is called through the closure the
    frame makes of it, `compiler/ir_build.vl:capturedCallRhs`), Closure a load of the table index and `call_indirect` at the call's
@@ -428,7 +430,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   tables (the id leaf, `fnrepStorageAt`, `fnrepCallStorage`) and fixes a set's storage at its mint;
   the tag halves read before the decision and `fnTagHeldRepOf` are removed by R4-6.
 - An agreeing class whose tables would change a reader's answer is held unwritten
-  (`held-agrees-moved`): the reader's legacy rung (`letBindTy`'s annotation and alias rungs, the
+  (`held-agrees-moved`), unless a node's built set shares no member with the class's, which is
+  rebuilt (a container slot's set is not yet compared): the reader's legacy rung (`letBindTy`'s annotation and alias rungs, the
   held rep stamp, `vtKindOfParam`, the check's leaf) answered for code built before the decision,
   which the class does not rebuild. Removed with those rungs (FNREP R4-6).
 - A class whose members' set a type outside it and its containers carries is held
