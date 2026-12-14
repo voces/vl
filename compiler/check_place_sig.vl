@@ -215,6 +215,8 @@ let psSlots: {[string]: i32} = Map()
 // Each slot place's container node and slot name, as `psSlot` mints it.
 let psSlotObj: {[i32]: i32} = Map()
 let psSlotKey: {[i32]: string} = Map()
+// Each slot place's container instance, as `psSlot` mints it.
+let psSlotInst: {[i32]: i32} = Map()
 let psObjSlots: {[i64]: i32[]} = Map()
 let psObjEscaped: {[i64]: boolean} = Map()
 // The closure, by place: members as (declaration, instance) keys, and the reasons an opaque
@@ -325,6 +327,7 @@ function psSlot(o: i32, oi: i32, k: string): i32 {
   psSlots[key] = q
   psSlotObj[q] = o
   psSlotKey[q] = k
+  psSlotInst[q] = oi
   const ok = psKeyOf(o, oi)
   const os = psObjSlots[ok] ?? []
   os.push(q)
@@ -1371,6 +1374,7 @@ function psBuild(openFlow: boolean = false) {
   psSlots = Map()
   psSlotObj = Map()
   psSlotKey = Map()
+  psSlotInst = Map()
   psObjSlots = Map()
   psDecisionJoins = Map()
   psObjEscaped = Map()
@@ -2620,8 +2624,10 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
   }
   // The set each slot is stored at, -1 where none or an access is typed at a set holding it all.
   const slotSet: {[i32]: i32} = Map()
-  // Each slot's own storage set, the set its container's type carries there, else -1.
+  // Each slot's own storage set, the set its container's type carries there, else -1; and the
+  // slots an access reads at a set holding all their members (a join the write minted).
   const ownSet: {[i32]: i32} = Map()
+  const covered: {[i32]: boolean} = Map()
   for _key, q in psSlots {
     const o = psSlotObj[q] ?? -1
     const ct = if o >= 0 && o < P.nodes.length { nonNullTy(nodeTyIxOf(o)) } else { -1 }
@@ -2637,6 +2643,7 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
       if all { joined = js }
     }
     slotSet[q] = if joined < 0 { t } else { -1 }
+    if joined >= 0 { covered[q] = true }
   }
   // A slot holds its own members: its writes are its accesses.
   let b = 0
@@ -2656,6 +2663,70 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
       if t >= 0 { out[t] = ms }
     }
     b = b + 1
+  }
+  // A set-less slot is read at each set a value flowing into it is typed at, and each one missing a
+  // member reaches them all, unless the slot's own type at its instance or an initializer's set (a
+  // written set where the container gives none) holds them all, or a member is generic (D19458;
+  // the fnrep page's slot-reach hold).
+  const pred: {[i32]: i32[]} = Map()
+  for src, ds in psSucc {
+    for d in ds {
+      const l = pred[d] ?? []
+      l.push(src)
+      pred[d] = l
+    }
+  }
+  const readsAt: {[i32]: i32[]} = Map()
+  let ri = 0
+  while ri < psReadIx.length {
+    const l = readsAt[psReadPlace[ri]] ?? []
+    l.push(psReadIx[ri])
+    readsAt[psReadPlace[ri]] = l
+    ri = ri + 1
+  }
+  for _sk, q in psSlots {
+    const sq = setOf(q)
+    if (ownSet[q] ?? -1) >= 0 || (covered[q] ?? false) || sq.length < 2 {
+      continue
+    }
+    let generic = false
+    for m in sq {
+      const mn = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
+      if mn is FuncDecl && mn.fnTyParams.length > 0 { generic = true }
+    }
+    if generic { continue }
+    const inSets = psFlowReadSets(q, pred, readsAt)
+    let joined = false
+    const flowSets = psSlotInitSets(q)
+    const o = psSlotObj[q] ?? -1
+    if o >= 0
+      && o < P.nodes.length
+      && psLitSlotValues(o, psSlotKey[q] ?? "").length == 0 {
+      for s1 in inSets { flowSets.push(s1) }
+    }
+    for s1 in accSets[q] ?? [] { flowSets.push(s1) }
+    const instSet = fnTagSetOfTy(
+      nonNullTy(psInstTy(psSlotTyOf(q), psSlotInst[q] ?? -1)),
+    )
+    if instSet >= 0 { flowSets.push(instSet) }
+    for s0 in flowSets {
+      let all = true
+      for m in sq {
+        if !psHasI(fnTagMembers(s0), m) { all = false }
+      }
+      if all { joined = true }
+    }
+    for st in if joined { [] } else { inSets } {
+      let misses = false
+      for m in sq {
+        if !psHasI(fnTagMembers(st), m) { misses = true }
+      }
+      const ms = if misses { out[st] ?? [] } else { [] }
+      for m in if misses { sq } else { [] } {
+        if !psHasI(ms, m) && !psIsAdapter(m) { ms.push(m) }
+      }
+      if misses { out[st] = ms }
+    }
   }
   // Slots read through one slot hold one storage: slots of one name join where their containers
   // are held by one slot class, to a fixpoint, so a nested slot joins as its holder does.
@@ -2832,6 +2903,29 @@ function psJoinSlots(qs: i32[], ownSet: {[i32]: i32}, out: {[i32]: i32[]}) {
   return 0
 }
 
+// The sets the value reads at places reached from slot `q` along `next` are typed at, without
+// repeats.
+function psFlowReadSets(
+  q: i32,
+  next: {[i32]: i32[]},
+  readsAt: {[i32]: i32[]},
+): i32[] {
+  const out: i32[] = []
+  const seen: {[i32]: boolean} = Map()
+  const todo: i32[] = [q]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x < 0 || seen.has(x) { continue }
+    seen[x] = true
+    for e in readsAt[x] ?? [] {
+      const s = if e >= 0 && e < P.nodes.length { fnTagSetOfTy(nonNullTy(nodeTyIxOf(e))) } else { -1 }
+      if s >= 0 && !psHasI(out, s) { out.push(s) }
+    }
+    for y in next[x] ?? [] { todo.push(y) }
+  }
+  return out
+}
+
 // Whether `m` is a function-value adapter the check minted (its parameters are named `$...`, which
 // no source binder can be): it carries one signature of its own and is no member of a set.
 function psIsAdapter(m: i32): boolean {
@@ -2842,6 +2936,29 @@ function psIsAdapter(m: i32): boolean {
     if nm.length > 0 && nm[0] == 36 { return true }
   }
   return false
+}
+
+// The sets slot `q`'s container literal's own initializers for it are typed at, each read at the
+// slot's instance.
+function psSlotInitSets(q: i32): i32[] {
+  const o = psSlotObj[q] ?? -1
+  const out: i32[] = []
+  for e in if o >= 0 && o < P.nodes.length { psLitSlotValues(o, psSlotKey[q] ?? "") } else { [] } {
+    const t = nodeTyIxOf(e)
+    const s = if t >= 0 { fnTagSetOfTy(nonNullTy(psInstTy(t, psSlotInst[q] ?? -1))) } else { -1 }
+    if s >= 0 && !psHasI(out, s) { out.push(s) }
+  }
+  return out
+}
+
+// Slot `q`'s own type, the element or field its container's type gives it there, else -1.
+function psSlotTyOf(q: i32): i32 {
+  const o = psSlotObj[q] ?? -1
+  const ct = if o >= 0 && o < P.nodes.length { nonNullTy(nodeTyIxOf(o)) } else { -1 }
+  const k = psSlotKey[q] ?? ""
+  if ct < 0 || ct >= T.tys.length || k == "" { return -1 }
+  const st = if k == "[]" { psElemTyOf(ct) } else if k.length > 2 && k.slice(0, 2) == "f:" { tyFieldTyOf(ct, k.slice(2, k.length)) } else { -1 }
+  return if st >= 0 { nonNullTy(st) } else { -1 }
 }
 
 // The set a container of type `ct` stores its slot `k` at: its elements' (`[]`) or field `k`'s; -1

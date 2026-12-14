@@ -205,7 +205,14 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     walk or held, or one read under a key other than the walk's).
   - Each set a container slot is stored at (its container's element or field type, or the set an
     access of the slot is typed at where that set holds every member) that misses a known member
-    place-sig's decision build reaches in the slot (`fnTagSlotReaches`) is held as closures.
+    place-sig's decision build reaches in the slot (`fnTagSlotReaches`) is held as closures; so is,
+    for a slot whose container's type names no set and that no access reads at a set holding all
+    its members, each set a value stored into the slot is typed at (a value read whose place flows
+    into the slot), unless a member is generic (it has no one closure) or the slot's own type at the
+    slot's instance, or the set one of its container literal's own initializers for it is typed at
+    (where the container gives the slot none, a set written into it), already holds them all (the
+    join the slot is read at; a write beside an initializer does not widen it, while a container
+    with no initializer types the slot at the join of its writes).
     Slots read through one slot hold one storage: slots of one name join where their containers
     are held by one slot class, to a fixpoint (a nested slot joins as its holder does). The sets
     stored at joined slots are one storage: one held as closures holds the others
@@ -504,7 +511,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   `ftParamOnlyCalled`, `ftCloCovers`, `ftSetOffRep`), `ftLamArgsAgree`, `ftCopyHeldSets`, the
   generic member's exception
   (`compiler/check_elab_cap.vl:fnKeyHeldNote`) and the slot-reach hold and its slot joins
-  (`fnTagSlotReaches`, `fnTagSlotJoins`); and
+  (`fnTagSlotReaches`, `fnTagSlotJoins`; place-sig's set-less slot rule included); and
   the pre-unit hold `compiler/ir_fnrep.vl:irFnrepParamHolds`. Each is a co-producer of the class's
   storage beside `irFnrepDecide`; removed by FNREP R4-6, when the IR decision decides every held
   class and the check writes no mark (with R4-6's storage half).
@@ -542,14 +549,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   the closure-body meet (`oneBody`); and the called-parameter rule's escape guard
   (`ftParamOnlyCalled`) follows hand-offs over `meetAt`, not `ftValueCalls`' reach. Removed when
   each reads `ftValueCalls`' per-parameter calls and reads.
-- Legacy: the literal-root hold in `ftDecideByRule` (`storedRoot`, with
-  `compiler/check_fn_tag_sig.vl:ftLitParamReads` and `ftPathRootDecl`) holds as closures a set
-  reaching a parameter a binding's literal holds, for the members written into that binding's slots;
-  a third producer of a slot's members beside the slot-reach hold and its joins, deleted when the
-  slot-reach hold keys a slot whose type names no set on the sets reaching the values stored in it.
-- Gap: a set reaching a hole parameter is held for the members written into a slot it seeds only
-  where a binding's own literal holds the parameter and the write's root is that binding; a call
-  result, an alias, a write in another function or a pushed parameter is not seen.
+- Gap: a slot whose type names no set and that holds a generic member keeps a narrower set reaching
+  it as an id; its members are read at their tag only where a join is minted.
 - Gap: a set a key holds and that any value call calls at two signatures stays an id (storage is
   per set, program-wide), and mono has no spelling for a type parameter bound at it; nor does the
   one producer see a parameter called at two signatures through a record field, or at an
