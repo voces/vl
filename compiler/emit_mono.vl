@@ -16021,6 +16021,51 @@ function monoRecordObjLitAt(lx: i32, t: i32, ctx: i32) {
   return 0
 }
 
+// Whether every write re-pointing the `let` at `at` stores a list pinned at elements `et`: a
+// binding whose slot fact holds `et`, or a literal each element of which names a map pinned at
+// `et`, as `monoPinListElems` pins one. Once all do, each value is typed at the list of `et` and a
+// literal's open elements at `et`.
+function monoLetWritesKeepElem(at: i32, et: i32, ctx: i32): boolean {
+  const ws = monoLetWholeWrites(at)
+  const lits: i32[] = []
+  for w in ws {
+    const wb = nodeAt(w)
+    const v = if wb is BinExpr { unwrapParen(wb.binRight) } else { -1 }
+    const lit = if v >= 0 { nodeAt(v) } else { null }
+    // Another list binding whose slot fact holds `et` holds the same slot.
+    const vd = if lit is Ident { monoReadLetFrame(v, ctx)[1] } else { -1 }
+    const vb = if vd >= 0 { nodeAt(vd) } else { null }
+    if vb is LetDecl {
+      if !tySameSealed(tyArrayElemIx(elabSlotTyAt(vd, [], ctx)), et) {
+        return false
+      }
+      lits.push(v)
+      continue
+    }
+    if !(lit is ArrayLit) || lit.arrElems.length == 0 { return false }
+    for e in lit.arrElems {
+      const bd = if nodeAt(e) is Ident { monoReadLetFrame(e, ctx)[1] } else { -1 }
+      const b = if bd >= 0 { nodeAt(bd) } else { null }
+      if !(b is LetDecl)
+        || b.letType < 0
+        || !tySameSealed(elabSlotTyAt(bd, [], ctx), et) {
+        return false
+      }
+    }
+    lits.push(v)
+  }
+  for v in lits {
+    if monoTyOpen(nodeTyIxOf(v)) { nodeTyRecord(v, mkArrayTy(et)) }
+    const lit = nodeAt(v)
+    if lit is ArrayLit {
+      for e in lit.arrElems {
+        if monoTyOpen(nodeTyIxOf(e)) { nodeTyRecord(e, et) }
+      }
+    }
+  }
+  return true
+}
+
 // The writes `d = v` of the binding declared at `at`, its capture cell's included.
 function monoLetWholeWrites(at: i32): i32[] {
   const out: i32[] = []
@@ -16718,8 +16763,8 @@ function monoRetypeMapReads(ctx: i32, at: i32, nt: i32, ft: i32, fld: string) {
   const loops: i32[] = []
   // The loops over the list binding itself when the slot is its element (`[]`).
   const elemLoops: i32[] = []
-  // The copies of the list binding never rewritten (`const`, or a `let` no write re-points), which
-  // hold the same slot.
+  // The copies of the list binding (`const`, or a `let` every re-point of which stores a list
+  // pinned at the element), which hold the same slot.
   const listAliases: i32[] = []
   // Every node reading the slot's value, whose calls take the value's result.
   const reads: i32[] = []
@@ -16742,7 +16787,7 @@ function monoRetypeMapReads(ctx: i32, at: i32, nt: i32, ft: i32, fld: string) {
     if (
       fld == "[]"
       && n is LetDecl
-      && (n.letKw == "const" || monoLetWholeWrites(ix).length == 0)
+      && (n.letKw == "const" || monoLetWritesKeepElem(ix, nt, ctx))
       && n.letType < 0
       && n.letInit >= 0
       && monoReadsBinding(unwrapParen(n.letInit), dn, ctx, at)
@@ -16854,7 +16899,7 @@ function monoRetypeMapReads(ctx: i32, at: i32, nt: i32, ft: i32, fld: string) {
       if isMap { monoRetypeMapReads(ctx, vd, nt, ft, "") }
     }
   }
-  // A copy of the list never rewritten is the list: its element reads are the slot's.
+  // Such a copy of the list is the list: its element reads are the slot's.
   for ax in listAliases {
     const a = nodeAt(ax)
     if a is LetDecl && monoTyOpen(nodeTyIxOf(a.letInit)) {
