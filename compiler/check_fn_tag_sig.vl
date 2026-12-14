@@ -1,18 +1,34 @@
 // Whether a function set's members have one signature a closure could take: the tag rule's reads
 // of a member's own type (`check_fn_tag`'s rep rule asks them).
 
-import { Call, FuncDecl, fnNameIsLambda, nodeAt } from "./ast"
+import { Call, FuncDecl, LetDecl, fnNameIsLambda, nodeAt } from "./ast"
 import { fnTagMembers } from "./check_elab_cap"
 import { nodeTyOf } from "./check_node_tys"
 import { parenPeelIx } from "./check_places"
 import { identFnDeclOf } from "./check_scopes"
 import { TyFunc, tyAt, tyHasHole } from "./check_types"
-import { cwIxCovers, cwIxUp, cwIxUpAux, cwParamInLit } from "./check_write_scan"
+import {
+  CW_OCC_USE,
+  CW_UP_ELEM,
+  CW_UP_FIELD,
+  cwIxBuild,
+  cwIxCovers,
+  cwIxKind,
+  cwIxNode,
+  cwIxUp,
+  cwIxUpAux,
+  cwIxUpKind,
+  cwOccNext,
+  cwOccWalk,
+  cwParamInLit,
+} from "./check_write_scan"
+import { identDeclOf } from "./symbols"
 import { nonNullTy, tyHasTyVar } from "./tyquery"
 
 // Whether function `d` has no one signature a closure could take: its own type is open, at a type
 // parameter, an un-annotated parameter or the result. A lambda is a bundle of its instances unless
-// the function it is handed to puts that parameter in a literal, where no bundle is read.
+// it is put in a literal, where no bundle is read: by the function it is handed to, or as the
+// binding an un-annotated `const` makes of it.
 export function ftNoOneSig(d: i32): boolean {
   const f = nodeAt(d)
   const named = f is FuncDecl && f.fnName != "" && !fnNameIsLambda(f.fnName)
@@ -20,8 +36,33 @@ export function ftNoOneSig(d: i32): boolean {
   const cn = if up >= 0 { nodeAt(up) } else { null }
   const cd = if cn is Call { identFnDeclOf(parenPeelIx(cn.callFn)) } else { -1 }
   const held = cd >= 0 && cwParamInLit(cd, cwIxUpAux[d])
+    || cn is LetDecl && ftConstInLit(up, d)
   const t = if named || held { nodeTyOf(d) } else { -1 }
   return t >= 0 && (tyHasHole(t) || tyHasTyVar(t))
+}
+
+// Whether un-annotated `const` `ld`, binding lambda `d` whole, is read as a record literal's field
+// or a list literal's element.
+function ftConstInLit(ld: i32, d: i32): boolean {
+  const n = nodeAt(ld)
+  if !(n is LetDecl)
+    || n.letKw != "const"
+    || n.letType >= 0
+    || parenPeelIx(n.letInit) != d {
+    return false
+  }
+  cwIxBuild()
+  const w = cwOccWalk(ld)
+  while cwOccNext(w) {
+    const u = cwIxNode[w.row]
+    if cwIxKind[w.row] == CW_OCC_USE
+      && cwIxCovers(u)
+      && (cwIxUpKind[u] == CW_UP_FIELD || cwIxUpKind[u] == CW_UP_ELEM)
+      && identDeclOf(u) == ld {
+      return true
+    }
+  }
+  return false
 }
 
 // Whether no one closure covers set `e`'s members where it is delivered at type `t`: a member has no
