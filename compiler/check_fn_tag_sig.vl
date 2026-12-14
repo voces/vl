@@ -12,6 +12,7 @@ import {
   Param,
   fnNameIsLambda,
   nodeAt,
+  nodeChildren,
 } from "./ast"
 import { fnTagCallSetOf, fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
 import { nodeTyIxOf, nodeTyOf } from "./check_node_tys"
@@ -20,6 +21,7 @@ import { widenLitTy } from "./check_relate_core"
 import { parenPeelIx } from "./check_places"
 import { identFnDeclOf } from "./check_scopes"
 import { i32ListHas } from "./listutil"
+import { memoKeyNew, memoMoved } from "./memo"
 import {
   T,
   TyArray,
@@ -45,6 +47,7 @@ import {
   CW_UP_ARG,
   CW_UP_ELEM,
   CW_UP_FIELD,
+  cwEnclosingFnOf,
   cwIxBuild,
   cwIxCovers,
   cwIxKind,
@@ -56,6 +59,7 @@ import {
   cwOccWalk,
   cwParamInLit,
 } from "./check_write_scan"
+import { holeArgOwnTy } from "./check_hole_pins"
 import { identDeclOf } from "./symbols"
 import { nonNullTy, tyHasTyVar } from "./tyquery"
 
@@ -331,4 +335,88 @@ export function ftUnionSiteTakes(s: i32, dt: i32): boolean {
     if fnMemberArmOf(d, dt) < 0 { return false }
   }
   return true
+}
+
+// Whether member `d`, with no one signature (`ftNoOneSig`), is handed to parameter `par` of a
+// lambda no call names, which its body calls at two signatures: one closure has one signature and
+// no call instances that lambda per signature, so its set is a bundle there, for the check's rule
+// and FNREP's class decision alike.
+export function ftMemberCalledApart(d: i32, par: i32): boolean {
+  const f = cwEnclosingFnOf(par)
+  const fn = if f >= 0 { nodeAt(f) } else { null }
+  return fn is FuncDecl
+    && fnNameIsLambda(fn.fnName)
+    && i32ListHas(fn.fnParams, par)
+    && ftNoOneSig(d)
+    && ftSigsDiffer(ftCalledParamSigs(fn, par))
+    && !ftCalledByName(f)
+}
+
+// The lambdas a call's callee names: a binding whose initializer is the lambda, or a name bound
+// to such a binding. Banked over the arena's first `ftNamedTo` nodes, forgotten per compile.
+const ftNamedKey = memoKeyNew(1)
+let ftNamed: {[i32]: boolean} = Map()
+let ftNamedTo = 0
+
+// Whether a call's callee names lambda `f` (`ftNamed`).
+function ftCalledByName(f: i32): boolean {
+  if memoMoved(ftNamedKey, 0, 0) {
+    ftNamed = Map()
+    ftNamedTo = 0
+  }
+  let x = ftNamedTo
+  while x < P.nodes.length {
+    const n = nodeAt(x)
+    const cf = if n is Call && n.callFn >= 0 { parenPeelIx(n.callFn) } else { -1 }
+    let d = if cf >= 0 && nodeAt(cf) is Ident { identDeclOf(cf) } else { -1 }
+    const seen: i32[] = []
+    while d >= 0 && !i32ListHas(seen, d) {
+      seen.push(d)
+      const dn = nodeAt(d)
+      const li = if dn is LetDecl && dn.letInit >= 0 { parenPeelIx(dn.letInit) } else { -1 }
+      if li >= 0 && nodeAt(li) is FuncDecl { ftNamed[li] = true }
+      d = if li >= 0 && nodeAt(li) is Ident { identDeclOf(li) } else { -1 }
+    }
+    x = x + 1
+  }
+  ftNamedTo = x
+  return ftNamed[f] ?? false
+}
+
+// Whether argument tuples `ts` hold two that differ.
+export function ftSigsDiffer(ts: i32[][]): boolean {
+  for t in ts {
+    if t.length != ts[0].length { return true }
+    for a, i in t {
+      if !tySame(a, ts[0][i]) { return true }
+    }
+  }
+  return false
+}
+
+// The argument types of each call through parameter `par` in `dn`'s body, a tuple per call with
+// every argument closed; [] where one is open.
+export function ftCalledParamSigs(dn: FuncDecl, par: i32): i32[][] {
+  const out: i32[][] = []
+  const todo: i32[] = [dn.fnBody]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    if x >= 0 && x < P.nodes.length {
+      const n = nodeAt(x)
+      if n is Call {
+        const cf = parenPeelIx(n.callFn)
+        if cf >= 0 && nodeAt(cf) is Ident && identDeclOf(cf) == par {
+          const tup: i32[] = []
+          for a in n.callArgs {
+            const t = holeArgOwnTy(n, a)
+            if t < 0 || tyHasTyVar(t) { return [] }
+            tup.push(t)
+          }
+          out.push(tup)
+        }
+      }
+      for k in nodeChildren(x) { todo.push(k) }
+    }
+  }
+  return out
 }
