@@ -278,9 +278,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     `compiler/check_elab_cap.vl:fnTagOwnTyParamJoins`, `fnTagSharedJoinSet` and
     `compiler/check_set_bind.vl:sbSharedTyParam` through `fnTagTyParamFeeds`: an instance binds a
     shared type parameter at the join of every argument whose value reaches one of its slots.
-  - `compiler/ir_build.vl:keepBuilt`, through `compiler/fnrep_state.vl:unitParamsSet`: a kept
-    unit's parameter types and reps by declared index, cleared by `compiler/ir_build.vl:irPrebuildFn`'s
-    decline and by `irPrebuildReset`.
+  - `compiler/ir_build.vl:keepBuilt`, through `compiler/fnrep_state.vl:unitParamsSet` and
+    `unitResultSet`: a kept unit's parameter types and reps by declared index, and its result's
+    type and rep, cleared by `compiler/ir_build.vl:irPrebuildFn`'s decline and by `irPrebuildReset`.
 - **Readers** (consume it):
   - `compiler/ir_lower.vl:unitParamDeclValtype`: a kept unit's function type declares each
     parameter at the valtype its IR built the parameter at, the one its body reads: its rep's
@@ -291,6 +291,13 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     it gives no bytes; where legacy names a valtype too, `compiler/ir_lower.vl:unitParamDecl` (the
     writer `emitOneFuncType` calls) refuses one that differs as an internal error.
     `compiler/fnrep_param_kind.vl:fnOwnParamKind` reads `unitParamTyOf`, then its own fallbacks.
+  - `compiler/ir_lower.vl:unitResultDecl`: the same rule for the result. A kept unit's function
+    type declares its result at its IR result rep's value valtype, the one its body returns at, so
+    each parameter and the result are declared from the IR unit. Legacy's kind and slot declare it
+    only where the unit kept no result rep. Where legacy's columns named the result (its annotation,
+    or a kind read off its built type, `compiler/emit_sections.vl:fnOwnResultNamed`), one that
+    differs is refused as an internal error; a kind left at its default where no column could be read
+    names nothing.
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain, and through
     `compiler/ir_build.vl:thunkConvertedMembers` the table's thunk collection.
   - `compiler/emit_capture_frames.vl:scopeTyAt` (and `nodeTyAt`): the one node-type reader the IR
