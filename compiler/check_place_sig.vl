@@ -1190,15 +1190,11 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
   )
   const recv = psVal(psRecv(cn.callFn), inst, cur)
   const el = psKidAt(recv, "[]", e)
-  // In the decision's build a built-in on a receiver an open instance leaves a type variable moves
-  // every argument into the receiver's elements and reads its result from them: an over-reading
-  // of every container's signature.
-  if psOpenFlow && psElemTyOf(rty) < 0 && rty >= 0 && tyAt(rty) is TyVar {
-    for v in vs { psMove(psKidWrite(recv, "[]", e), v) }
-    return el
-  }
   const elTy = psElemTyOf(rty)
-  if builtinMethodRunsArgs(prop) && vs.length == 1 && elTy >= 0 {
+  // In the decision's build a receiver an open instance leaves a type variable is read as a list
+  // of its type variable.
+  const open = psOpenFlow && elTy < 0 && rty >= 0 && tyAt(rty) is TyVar
+  if builtinMethodRunsArgs(prop) && vs.length == 1 && (elTy >= 0 || open) {
     const out = psPlace(PS_VAL, e, inst)
     psObj(out, e, inst)
     const cb = psValueCall(
@@ -1207,10 +1203,16 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
       psPlace(PS_CB, e, inst),
       inst,
       -1,
-      [elTy],
+      [if elTy >= 0 { elTy } else { rty }],
     )
     psMove(psSlot(e, inst, "[]"), if prop == "map" { cb } else { el })
     return out
+  }
+  // Any other built-in on it moves every argument into its elements and reads its result from
+  // them: an over-reading of every container's signature.
+  if open {
+    for v in vs { psMove(psKidWrite(recv, "[]", e), v) }
+    return el
   }
   const params: i32[] = []
   const res = if elTy >= 0 { builtinSigOf(rty, prop, vs.length, params) } else { -1 }
@@ -1323,8 +1325,10 @@ function psResInert(d: i32): boolean {
   return ft is TyFunc && ft.fnRet >= 0 && !psCarries(ft.fnRet)
 }
 
-// Builds the classes over every program root, then closes each class's member set.
-function psBuild() {
+// Builds the classes over every program root, then closes each class's member set; `openFlow` is
+// the decision's build (`psOpenFlow`).
+function psBuild(openFlow: boolean = false) {
+  psOpenFlow = openFlow
   PS = pcNew()
   psCarryMemo = []
   psOpaque = []
@@ -2562,10 +2566,8 @@ function psCallMembers(e: i32): i32[] {
 // instances it calls (`psOpenFlow`); -1 where an unknown supplier may add one.
 export function placeSigDecisionReach(): {[i32]: i32[]} {
   const out: {[i32]: i32[]} = Map()
-  psOpenFlow = true
   psTemplate = false
-  psBuild()
-  psOpenFlow = false
+  psBuild(true)
   // The sets each slot's reads and writes are typed at: a slot one of them covers is stored at it.
   const accSets: {[i32]: i32[]} = Map()
   let a = 0
@@ -2623,16 +2625,23 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
       const t = slotSet[sq] ?? -1
       const ms = if t >= 0 { out[t] ?? [] } else { [] }
       for m in if t >= 0 { u } else { [] } {
-        if !psHasI(ms, m) { ms.push(m) }
+        if !psHasI(ms, m) && !psIsAdapter(m) { ms.push(m) }
       }
       for m in if t >= 0 { setOf(sq) } else { [] } {
-        if !psHasI(ms, m) { ms.push(m) }
+        if !psHasI(ms, m) && !psIsAdapter(m) { ms.push(m) }
       }
       if t >= 0 { out[t] = ms }
     }
     b = b + 1
   }
   return out
+}
+
+// Whether member `m` is an adapter the check builds (`fvaLambda`, the one unnamed declaration): it
+// carries one signature of its own and is no member of a set.
+function psIsAdapter(m: i32): boolean {
+  const f = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
+  return f is FuncDecl && f.fnName == ""
 }
 
 // The set a container of type `ct` stores its slot `k` at: its elements' (`[]`) or field `k`'s; -1
