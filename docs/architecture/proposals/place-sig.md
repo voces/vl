@@ -90,7 +90,7 @@ producer, because a type-fitting set beside it for effects would be a second pro
   moves every argument of a built-in on a receiver an open instance leaves a type variable into its
   elements; only a module boundary or an escape leaves a place opaque there. The judge's build keeps
   open instances opaque.
-- **Readers:** the tag decision, per callee place of each value call (`fnTagCallReaches`); the
+- **Readers:** the tag decision, per container slot (`fnTagSlotReaches`); the
   check's set-call rows (`placeSigSetCallRows`); the type of a call's callee and
   of each container whose slot reaches it, the elaboration's callee rungs where an aliased write
   reaches that container, the set-call argument judge and the cross-module write judge

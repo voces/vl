@@ -203,10 +203,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     win: every reader below takes the decided entry at the reader's unit and source first and
     falls back to the check's mark only where the decision wrote none (a creation it did not
     walk or held, or one read under a key other than the walk's).
-  - A set holding some but not all of the known members place-sig's decision build reaches at one
-    callee place of a value call (`fnTagCallReaches`) is held as closures: a tag is an id space
-    only for a place whose every known member it holds. A place with an unknown supplier keeps the
-    rest of the rule's decision.
+  - Where no set holds every known member place-sig's decision build reaches in one container
+    slot (`fnTagSlotReaches`), each set holding some of them is held as closures: a tag is an id
+    space only for storage whose every known member it holds. A slot holding a generic member, or
+    reached only by an unknown supplier, keeps the rest of the rule's decision.
   - The check's rule (`ftDecideByRule`): it tags each set of two or more declared functions, none
     capturing, delivered at no closed function type and nested with no set that is, and each
     one-member set a tagged set holds. A member is an id only where it is called by its
@@ -483,10 +483,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/check_elab_cap.vl:fnTagMark`), and the guard sees only the rep layer's reads
   (`rtGo`, `repIdGo`), not the other storage readers (the field codes, the shape rows, the seal
   key, `compiler/fn_param_key.vl`); removed by FNREP R4-6 with `fnTagged`.
-- Gap: a callee place whose decision-build reach holds an unknown supplier (an import, an
-  unresolved method, a spread copy) keeps the rest of the rule's decision, and a call through such
-  a place builds its arms only at emit, not with the decision; both close when the decision builds
-  a value call's arms at the tagged set covering its place's reach.
+- Gap: a container slot whose decision-build reach holds an unknown supplier (an import, an
+  unresolved method, a spread copy) or a generic member keeps the rest of the rule's decision, and
+  a call through a value read out of a slot builds its arms only at emit, not with the decision;
+  they close when the decision joins a slot's members into one set and builds a value call's arms
+  at it.
 - Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value. The branch added more readers of the type fact, each read after the decision: `compiler/ir_build.vl:mfElemIdIntoClosure`, `compiler/ir_fnrep.vl:directCall` and `memberUnitAtTyIn`, `compiler/emit_union_tykey_text.vl:utkFieldStoredTy`, and `compiler/emit_mono.vl:monoElemTagged`, `monoCoerceListCbArg` and `monoPinLamAtTysKey`. Removed by FNREP R4-5a for the readers after the decision and R4-6 for those before it.
 - A list of a function set delivered at a readonly list of a closed function type (a view), or
   spread into a list of one, is a converting copy at the check
