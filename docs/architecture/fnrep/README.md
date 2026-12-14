@@ -138,8 +138,8 @@ A move between two places of one class is the identity by construction: no id-to
 conversion, no per-position delivery arm. The conversions that remain are at a class
 boundary: projecting a Closure class onto an extern's parameter, injecting into a union with
 several function arms, where the arm is picked per member, a result called through a closure, and
-a list `.map`/`.filter` callback, which the loop calls as a closure at the callback type
-`compiler/emit_elab.vl:elabListCbTy` gives (a member with no unit at that type is refused there).
+a list `.map`/`.filter` callback, which the loop calls as a closure
+(`compiler/ir_build.vl:mfCallbackCloTy`; a member with no unit at that type is refused there).
 A closure is called at its `$fnsig`, whose result its type fixes, so a unit whose result class is
 decided at other storage is held in the table by a thunk that converts its result to the
 signature's (`compiler/ir_build.vl:buildThunk`; a converting thunk the IR does not build is an
