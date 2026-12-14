@@ -24,49 +24,60 @@ These are what landing needs green. Producer: ¹ N1's first-parent bisect (merge
 merge's one producing commit); ² N4's bisect on 2026-12-14 (first parent, then the merge's
 second-parent chain, base checked good). The routing rule gives each to its producer's lane.
 
-| test | producer | rows |
-| --- | --- | --- |
-| `closures/annotated-local-binding-type-stays-with-its-binding` | `09b3dc08ab` (R4b) ² | D5972 |
-| `closures/generic-in-record-in-direct-only-map-called-at-two-types` | `226e9b5ef9` (R4b) ¹ | D15532 |
-| `closures/annotated-lambda-pushed-into-hole-fn-list-dispatched` | `8cd592e680` (R2; merge `ceeecd7e42`) ² | D16999 |
-| `closures/captured-cell-alias-called-then-delivered-at-other-type` | `8cd592e680` (R2; merge `ceeecd7e42`) ² | D3975 |
-| `closures/captured-cell-alias-two-parameter-swapped-delivery` | `8cd592e680` (R2; merge `ceeecd7e42`) ² | D3975 |
-| `closures/captured-cell-hole-seed-alias-called-then-delivered` | `8cd592e680` (R2; merge `ceeecd7e42`) ² | D3975 |
-| `closures/hole-fn-in-unannotated-map` | `8cd592e680` (R2; merge `ceeecd7e42`) ² | D15299 |
-| `closures/hole-fn-list-unbound-and-returned` | `8cd592e680` (R2; merge `ceeecd7e42`) ² | D9861 |
-| `closures/list-of-hole-lambda-passed-called-twice-through-one-element` | `8cd592e680` (R2; merge `ceeecd7e42`) ² | D6603 |
-| `functions/hole-fn-bound-choice-at-union-of-function-types-per-member-box` | `8cd592e680` (R2; merge `ceeecd7e42`) ² | D17864 |
-| probe `map-callback-no-instance-at-element` | `8cd592e680` (R2; merge `ceeecd7e42`) ² | D17794, D17801 |
-| `closures/hole-lambda-in-generic-returned-from-two-instances` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D15110, D15111 |
-| `closures/list-of-hole-lambda-through-hole-param-at-two-types` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D6603 |
-| `closures/written-binding-of-generics-param-copy-stored-in-closed-holder` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D15130 |
-| `closures/written-let-if-expression-of-generic-and-lambda` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D4307 |
-| `closures/written-let-seeded-from-parameter-written-with-generic` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D3957, D3958, D18094 |
-| distilled `d15110_returned_lam` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D15110, D15111 |
-| distilled `d15110_returned_lam_swap` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D15110, D15111 |
-| `functions/list-of-records-set-field-through-map` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D17586, D17774, D17775, D17776, D17791, D17794, D17801 |
-| `functions/list-of-records-set-field-two-call-sites-one-annotated` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D17750, D17776, D17801 |
-| `generics/call-through-generic-value-owns-only-its-constraints` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D15035 |
-| `generics/generic-value-return-written-to-void-generic-let-delivered` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D14785 |
-| `generics/generic-value-slot-written-in-generic-body-at-two-instances` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D12212 |
-| `closures/list-record-hole-fn-two-signatures-beside-lone-use-list` | `a5c58292c5` (R4b; the one commit merge `acfa8be87b` brings) ² | D15338, D15899 |
-| `closures/record-list-of-hole-fn-returned-controls` | `a5c58292c5` (R4b; the one commit merge `acfa8be87b` brings) ² | D17750 |
-| distilled `dord013` | `a5c58292c5` (R4b; the one commit merge `acfa8be87b` brings) ² | D15338, D15899 |
-| probe `fresh-record-set-two-field-signatures` | `a5c58292c5` (R4b; the one commit merge `acfa8be87b` brings) ² | D17786 |
-| `functions/record-set-fields-converted-at-two-signatures` | `a5c58292c5` (R4b; the one commit merge `acfa8be87b` brings) ² | D17786 |
-| `functions/returned-record-fn-value-converted-at-annotated-destination` | `a5c58292c5` (R4b; the one commit merge `acfa8be87b` brings) ² | D17764 |
-| `functions/returned-record-several-fields-fn-value-converted` | `a5c58292c5` (R4b; the one commit merge `acfa8be87b` brings) ² | D17777 |
-| `closures/generic-fn-value-alias-return-and-forward-through-holes` | `f6b9ad5254` (R4b) ² | D5400 |
-| `closures/lambda-through-hole-param-called-with-generic-at-two-types` | `f6b9ad5254` (R4b) ² | D6481 |
-| `closures/uncalled-hole-fn-param-written-in-closure` | `f6b9ad5254` (R4b) ² | D17999 |
-| `functions/hole-and-closed-function-handed-to-one-slot-through-a-list-runs` | `f6b9ad5254` (R4b) ² | D15484 |
-| `functions/hole-fn-params-swapped-nested-generic-check-restart` | `f6b9ad5254` (R4b) ² | D15407 |
-| `functions/hole-param-given-two-lambdas-calling-generic-at-two-types` | `f6b9ad5254` (R4b) ² | D6706 |
-| `functions/list-or-record-join-of-generic-and-annotated-member-in-generic-fn` | `f6b9ad5254` (R4b) ² | D15658 |
-| `functions/map-identity-consumed-by-hole-callback-param` | `f6b9ad5254` (R4b) ² | D17827 |
-| `generics/generic-maker-bound-list-of-generic-fn-records-walked` | `f6b9ad5254` (R4b) ² | D16236, D17906 |
-| probe `uncalled-hole-fn-param-written-in-closure` | `f6b9ad5254` (R4b) ² | D17999 |
-| `closures/two-generics-set-as-records-of-one-map-called-at-their-types` | merge `ce1b592192` (brings R4b `226e9b5ef9`, `02ac710799`, `6a4464fdec`, R2 `f6eeffbee5`, L2 `e7a32c9c27`; not descended) ² | D15339 |
+| test | producer | rows | owner |
+| --- | --- | --- | --- |
+| `closures/annotated-local-binding-type-stays-with-its-binding` | `09b3dc08ab` (R4b) ² | D5972 | N4 · **passes on `b48827336d`** |
+| `closures/generic-in-record-in-direct-only-map-called-at-two-types` | `226e9b5ef9` (R4b) ¹ | D15532 | N3 |
+| `closures/annotated-lambda-pushed-into-hole-fn-list-dispatched` | `8cd592e680` (R2; merge `ceeecd7e42`) ² | D16999 | R2 (R5/R6 per the coordinator's reassignment) |
+| `closures/captured-cell-alias-called-then-delivered-at-other-type` | `8cd592e680` (R2; merge `ceeecd7e42`) ² | D3975 | R2 (R5/R6 per the coordinator's reassignment) |
+| `closures/captured-cell-alias-two-parameter-swapped-delivery` | `8cd592e680` (R2; merge `ceeecd7e42`) ² | D3975 | R2 (R5/R6 per the coordinator's reassignment) |
+| `closures/captured-cell-hole-seed-alias-called-then-delivered` | `8cd592e680` (R2; merge `ceeecd7e42`) ² | D3975 | R2 (R5/R6 per the coordinator's reassignment) |
+| `closures/hole-fn-in-unannotated-map` | `8cd592e680` (R2; merge `ceeecd7e42`) ² | D15299 | R2 (R5/R6 per the coordinator's reassignment) |
+| `closures/hole-fn-list-unbound-and-returned` | `8cd592e680` (R2; merge `ceeecd7e42`) ² | D9861 | R2 (R5/R6 per the coordinator's reassignment) |
+| `closures/list-of-hole-lambda-passed-called-twice-through-one-element` | `8cd592e680` (R2; merge `ceeecd7e42`) ² | D6603 | R2 (R5/R6 per the coordinator's reassignment) |
+| `functions/hole-fn-bound-choice-at-union-of-function-types-per-member-box` | `8cd592e680` (R2; merge `ceeecd7e42`) ² | D17864 | R2 (R5/R6 per the coordinator's reassignment) |
+| probe `map-callback-no-instance-at-element` | `8cd592e680` (R2; merge `ceeecd7e42`) ² | D17794, D17801 | R2 (R5/R6 per the coordinator's reassignment) |
+| `closures/hole-lambda-in-generic-returned-from-two-instances` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D15110, D15111 | R2 (R5/R6 per the coordinator's reassignment) |
+| `closures/list-of-hole-lambda-through-hole-param-at-two-types` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D6603 | R2 (R5/R6 per the coordinator's reassignment) |
+| `closures/written-binding-of-generics-param-copy-stored-in-closed-holder` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D15130 | R2 (R5/R6 per the coordinator's reassignment) |
+| `closures/written-let-if-expression-of-generic-and-lambda` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D4307 | R2 (R5/R6 per the coordinator's reassignment) |
+| `closures/written-let-seeded-from-parameter-written-with-generic` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D3957, D3958, D18094 | R2 (R5/R6 per the coordinator's reassignment) |
+| distilled `d15110_returned_lam` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D15110, D15111 | R2 (R5/R6 per the coordinator's reassignment) |
+| distilled `d15110_returned_lam_swap` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D15110, D15111 | R2 (R5/R6 per the coordinator's reassignment) |
+| `functions/list-of-records-set-field-through-map` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D17586, D17774, D17775, D17776, D17791, D17794, D17801 | R2 (R5/R6 per the coordinator's reassignment) |
+| `functions/list-of-records-set-field-two-call-sites-one-annotated` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D17750, D17776, D17801 | R2 (R5/R6 per the coordinator's reassignment) |
+| `generics/call-through-generic-value-owns-only-its-constraints` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D15035 | R2 (R5/R6 per the coordinator's reassignment) |
+| `generics/generic-value-return-written-to-void-generic-let-delivered` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D14785 | R2 (R5/R6 per the coordinator's reassignment) |
+| `generics/generic-value-slot-written-in-generic-body-at-two-instances` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D12212 | R2 (R5/R6 per the coordinator's reassignment) |
+| `closures/list-record-hole-fn-two-signatures-beside-lone-use-list` | `a5c58292c5` (R4b; the one commit merge `acfa8be87b` brings) ² | D15338, D15899 | N4 |
+| `closures/record-list-of-hole-fn-returned-controls` | `a5c58292c5` (R4b; the one commit merge `acfa8be87b` brings) ² | D17750 | N4 |
+| distilled `dord013` | `a5c58292c5` (R4b; the one commit merge `acfa8be87b` brings) ² | D15338, D15899 | N4 |
+| probe `fresh-record-set-two-field-signatures` | `a5c58292c5` (R4b; the one commit merge `acfa8be87b` brings) ² | D17786 | N4 · **passes on `b48827336d`** |
+| `functions/record-set-fields-converted-at-two-signatures` | `a5c58292c5` (R4b; the one commit merge `acfa8be87b` brings) ² | D17786 | N4 · **passes on `b48827336d`** |
+| `functions/returned-record-fn-value-converted-at-annotated-destination` | `a5c58292c5` (R4b; the one commit merge `acfa8be87b` brings) ² | D17764 | N4 · **passes on `b48827336d`** |
+| `functions/returned-record-several-fields-fn-value-converted` | `a5c58292c5` (R4b; the one commit merge `acfa8be87b` brings) ² | D17777 | N4 · **passes on `b48827336d`** |
+| `closures/generic-fn-value-alias-return-and-forward-through-holes` | `f6b9ad5254` (R4b) ² | D5400 | R4b (R5/R6 per the coordinator's reassignment) |
+| `closures/lambda-through-hole-param-called-with-generic-at-two-types` | `f6b9ad5254` (R4b) ² | D6481 | R4b (R5/R6 per the coordinator's reassignment) |
+| `closures/uncalled-hole-fn-param-written-in-closure` | `f6b9ad5254` (R4b) ² | D17999 | R4b (R5/R6 per the coordinator's reassignment) |
+| `functions/hole-and-closed-function-handed-to-one-slot-through-a-list-runs` | `f6b9ad5254` (R4b) ² | D15484 | R4b (R5/R6 per the coordinator's reassignment) |
+| `functions/hole-fn-params-swapped-nested-generic-check-restart` | `f6b9ad5254` (R4b) ² | D15407 | R4b (R5/R6 per the coordinator's reassignment) |
+| `functions/hole-param-given-two-lambdas-calling-generic-at-two-types` | `f6b9ad5254` (R4b) ² | D6706 | R4b (R5/R6 per the coordinator's reassignment) |
+| `functions/list-or-record-join-of-generic-and-annotated-member-in-generic-fn` | `f6b9ad5254` (R4b) ² | D15658 | R4b (R5/R6 per the coordinator's reassignment) |
+| `functions/map-identity-consumed-by-hole-callback-param` | `f6b9ad5254` (R4b) ² | D17827 | R4b (R5/R6 per the coordinator's reassignment) |
+| `generics/generic-maker-bound-list-of-generic-fn-records-walked` | `f6b9ad5254` (R4b) ² | D16236, D17906 | R4b (R5/R6 per the coordinator's reassignment) |
+| probe `uncalled-hole-fn-param-written-in-closure` | `f6b9ad5254` (R4b) ² | D17999 | R4b (R5/R6 per the coordinator's reassignment) |
+| `closures/two-generics-set-as-records-of-one-map-called-at-their-types` | merge `ce1b592192` (brings R4b `226e9b5ef9`, `02ac710799`, `6a4464fdec`, R2 `f6eeffbee5`, L2 `e7a32c9c27`; not descended) ² | D15339 | N3 |
+
+Tests the branch's guards made loud, which ran on master only by coincidence (coordinator,
+2026-12-14), and one clause-1 row's test:
+
+| test | producer | rows | owner |
+| --- | --- | --- | --- |
+| `generics/unread-param-forwarded-beside-a-binding-of-its-type-param` | `76fa6869` guard (R4b) | D19410 | R4b |
+| `generics/copy-into-closed-annotation-beside-direct-call-of-generic` | `76fa6869` guard (R4b) | D19410 | R4b |
+| `generics/binding-of-own-typaram-seeded-from-a-top-level-generic-at-one-type` | `76fa6869` guard (R4b) | D19410 | R4b |
+| `generics/binding-of-own-typaram-seeded-from-a-top-level-generic-or-parameter` | `76fa6869` guard (R4b) | D19410 | R4b |
+| `generics/hole-fn-arg-through-hole-callee` (runs on master; clause-1 row) | `f6b9ad5254` (R4b) | D19407 | R4b |
 
 ## Suite reds (explicit tests outside the corpus)
 
