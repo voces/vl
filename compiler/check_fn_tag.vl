@@ -340,6 +340,13 @@ function ftSetlessIn(t: i32, depth: i32): boolean {
   return false
 }
 
+// The list `m[k]`, made empty where it is missing.
+function ftPushTo(m: {[i32]: i32[]}, k: i32): i32[] {
+  const l = m[k] ?? []
+  m[k] = l
+  return l
+}
+
 // Tags each set of two or more declared functions, none capturing, delivered at no closed function
 // type and nested with no set that is (FNREP's rep rule, such a delivery an extern), and each
 // one-member set a tagged set holds; its leaves are the member reads typed at it, and its calls'
@@ -357,7 +364,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   // A closed delivery is an extern (`ftExtOk`); a generic's parameter coerces per instance.
   const uses = ftValueCalls()
   const ext: {[i32]: boolean} = Map()
-  const work: i32[] = []
+  let work: i32[] = []
   // A closed delivery taking each member's differing result keeps the set tagged (D17104).
   const armed: {[i32]: boolean} = Map()
   for site, ai in ftEscapes {
@@ -403,6 +410,12 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   // So is a value bound under a written type, handed to a parameter whose written container type
   // holds a function at no set, or stored into a container whose slot does: it is held as that
   // slot stores it, and so is what a container binding it reads holds.
+  // The values callbacks take at their written function types, and those types.
+  const cbVals: i32[] = []
+  const cbTys: i32[] = []
+  // The sets reaching each parameter, by hand or write, and the parameters where they meet.
+  const meetAt: {[i32]: i32[]} = Map()
+  const meetAlways: {[i32]: boolean} = Map()
   let lx = 0
   while lx < P.nodes.length {
     const ln = nodeAt(lx)
@@ -476,6 +489,10 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
               if an is LetDecl && an.letInit >= 0 { an.letInit } else { a },
             )
             us.push(-1)
+            cbVals.push(
+              if an is LetDecl && an.letInit >= 0 { an.letInit } else { a },
+            )
+            cbTys.push(if qn is Param { nodeTyIxOf(qn.parType) } else { -1 })
             if an is Param && an.parType < 0 && !storedIn.has(ad) {
               storedIn[ad] = []
             }
@@ -505,6 +522,28 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
           us.push(-1)
         }
       }
+    }
+    // A call through one function that cannot be an id runs its one closure body, so the sets its
+    // calls hand one parameter meet there; so do those handed to a parameter and written into it.
+    const lone = if lcs >= 0 && fnTagMembers(lcs).length == 1 { fnTagMembers(lcs)[0] } else { -1 }
+    const lonen = if lone >= 0 && !ftIdOk(lone) { nodeAt(lone) } else { null }
+    const hf0 = if lonen is FuncDecl { lonen } else { lfn }
+    if ln is Call && hf0 is FuncDecl {
+      for a, ai in ln.callArgs {
+        if ai < hf0.fnParams.length {
+          ftHeldSets(
+            nodeTyIxOf(parenPeelIx(a)),
+            ftPushTo(meetAt, hf0.fnParams[ai]),
+            [],
+          )
+          if lonen is FuncDecl { meetAlways[hf0.fnParams[ai]] = true }
+        }
+      }
+    }
+    const wp = if sl >= 0 && nodeAt(sl) is Ident && sn is Param && sv >= 0 { sx } else { -1 }
+    if wp >= 0 {
+      ftHeldSets(nodeTyIxOf(parenPeelIx(sv)), ftPushTo(meetAt, wp), [])
+      meetAlways[wp] = true
     }
     if ln is Call && lm is Member && ftSetlessIn(nodeTyIxOf(lm.memObj), 0) {
       for a in ln.callArgs {
@@ -572,6 +611,44 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       }
     }
     lx = lx + 1
+  }
+  // Sets meeting at one closure parameter have no one id there: each is held as that closure.
+  const cloHanded: {[i32]: boolean} = Map()
+  for k, hs in meetAt {
+    const ds: i32[] = []
+    for e in hs {
+      if !i32ListHas(ds, e) { ds.push(e) }
+    }
+    for e in if ds.length >= 2 && (meetAlways[k] ?? false) { ds } else { [] } {
+      cloHanded[e] = true
+    }
+  }
+  // A set delivered at two closed function types has no one closure (one closure iff one
+  // signature): it is no extern, and each delivery converts its own instance.
+  const cbSigs: {[i32]: i32[]} = Map()
+  for v, ci in cbVals {
+    const hs: i32[] = []
+    ftHeldSets(nodeTyIxOf(parenPeelIx(v)), hs, [])
+    const t = cbTys[ci]
+    for e in if t >= 0 && !tyHoldsHole(t) && !tyHasTyVar(t) { hs } else { [] } {
+      const l = ftPushTo(cbSigs, e)
+      let have = false
+      for u in l {
+        if tySame(u, t) { have = true }
+      }
+      if !have { l.push(t) }
+    }
+  }
+  for e, ts in cbSigs {
+    if ts.length >= 2 && (ext[e] ?? false) {
+      ext[e] = false
+      armed[e] = true
+      const kept: i32[] = []
+      for w in work {
+        if w != e { kept.push(w) }
+      }
+      work = kept
+    }
   }
   // A set nested with an extern is one: a closure converts to no id.
   while work.length > 0 {
@@ -663,6 +740,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       && ftIdOk(ms[0])
       && ((best[ms[0]] ?? -1) >= 0
         || ftNoOneSig(ms[0])
+        && !(cloHanded[s] ?? false)
         && (!(stored[s] ?? false) || ftCalledAtTwoSigs(uses[s] ?? []))) {
       tagged.push(s)
       isTag[s] = true
