@@ -507,6 +507,14 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   the closure-body meet (`oneBody`); and the called-parameter rule's escape guard
   (`ftParamOnlyCalled`) follows hand-offs over `meetAt`, not `ftValueCalls`' reach. Removed when
   each reads `ftValueCalls`' per-parameter calls and reads.
+- Legacy: the literal-root hold in `ftDecideByRule` (`storedRoot`, with
+  `compiler/check_fn_tag_sig.vl:ftLitParamReads` and `ftPathRootDecl`) holds as closures a set
+  reaching a parameter a binding's literal holds, for the members written into that binding's slots;
+  a third producer of a slot's members beside the slot-reach hold and its joins, deleted when the
+  slot-reach hold keys a slot whose type names no set on the sets reaching the values stored in it.
+- Gap: a set reaching a hole parameter is held for the members written into a slot it seeds only
+  where a binding's own literal holds the parameter and the write's root is that binding; a call
+  result, an alias, a write in another function or a pushed parameter is not seen.
 - Gap: a set a key holds and that any value call calls at two signatures stays an id (storage is
   per set, program-wide), and mono has no spelling for a type parameter bound at it; nor does the
   one producer see a parameter called at two signatures through a record field, or at an
