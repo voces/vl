@@ -23,8 +23,9 @@ or a union arm chosen again at emit stands where the check decided a view or an 
 
 ## Interface
 
-- **Producer:** [`assign`](assign.md)'s `deliver` verdict `adopt`: a fresh binding is built at
-  the one destination type its uses name, written as the node's type, not a stamp beside it. A
+- **Producer:** [`assign`](assign.md)'s `deliver` verdict, every kind of it. For `adopt`, a fresh
+  binding is built at the one destination type its uses name, keeping its own fields as `adopt`
+  says, written as the node's type, not a stamp beside it. A
   `null` keeps type `null` as its built type and takes only its rep from the destination, because
   lowering needs the type to know the value is a null; a null's type and rep differ by design.
 - **Comparison operands:** `==` and `!=` are a symmetric delivery position; a fresh-literal operand

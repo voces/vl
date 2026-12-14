@@ -19,12 +19,12 @@ built and no probe was run: CPU is reserved for the landing lanes.
 
 | the review's proposal | already in the tree |
 |---|---|
-| directed value flow beside union-find | **Built, but only as a guard.** `compiler/ir_fnrep.vl:reachSets` propagates members along the walk's directed edges, and `reachSites` keys container slots by allocation site. Only `lostGuard` reads them. Demands and dispatch read class membership. |
+| directed value flow beside union-find | **Built, but only for refusals and the shadow.** `compiler/ir_fnrep.vl:reachSets` propagates members along the walk's directed edges, and `reachSites` keys container slots by allocation site. `lostGuard`, `convRefuse` and the shadow report (`fnrep_shadow.vl`) read them. Demands and dispatch read class membership. |
 | a semantic check of indirect calls that does not read the producer | **Planned and owed.** [`bundle-at-creation`](../architecture/proposals/bundle-at-creation.md) step 1 defers it to step 2, and [`member-at-signature`](../architecture/proposals/member-at-signature.md) step 1 defers it to `bundle-at-creation`. Neither is scheduled. |
 | fault injection for the dispatch verifier | **Built:** `tests/vl/fnrep_flip_verify.test.vl` and `$VL_TEST_FAULT=fnrep=<n>`, with faults 1–6. None of them swaps two entries that share a `$fnsig`. |
 | one committed solved call | **Planned:** [`call-bind`](../architecture/proposals/call-bind.md) and L2 S5's replacement of `callFtyPinCstrs` (#11060 finish lines). |
 | conversion as an operation chosen by legality | **Planned:** [`assign`](../architecture/proposals/assign.md)'s `deliver` verdict (`share`, `specialise`, `adopt`, `convert(kind)`, `refuse`). [`built-ty`](../architecture/proposals/built-ty.md) contradicted it: its conversion was a function of two reps. |
-| specialization termination (#12791 §9) | **Decided by the spec:** [T9.1](../spec/functions.md#t9-1) refuses growth at instantiation. A uniform representation is backlogged (ROADMAP, "Polymorphic recursion through a uniform representation"). |
+| specialization termination (#12791 §9) | **Decided by the spec:** [T9.8](../spec/functions.md#t9-8) refuses growth at instantiation. A uniform representation is backlogged (ROADMAP, "Polymorphic recursion through a uniform representation"). |
 | mutable state with an owner and a lifetime (#12791 §10) | **Planned:** [`phase-life`](../architecture/proposals/phase-life.md), and the per-compile reset registry. |
 | native: a direct path, with Wasm AOT as the baseline | **Decided by design:** [native-backend-design.md](native-backend-design.md) §2.6 and §4 recommend (b) first and the IR front end (N8) last. |
 
@@ -124,7 +124,7 @@ built and no probe was run: CPU is reserved for the landing lanes.
 
 ## #12791 sections 9–11
 
-- **§9 termination: no new step.** T9.1 decides it. The open part is T9.1's own Status (D18866,
+- **§9 termination: no new step.** T9.8 decides it. The open part is T9.8's own Status (D18866,
   D18867): a hole-spelled growing function taken as a value is refused at emit, not at check. Those
   rows own it.
 - **§10 typed ids: deferred, not scheduled.** VL has `type X = new i32`. A prototype on one

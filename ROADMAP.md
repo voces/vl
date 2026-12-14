@@ -49,7 +49,8 @@ that owns each one. The detail lives in that doc, and each fact has one home.
    [`call-plan`](docs/architecture/proposals/call-plan.md)). Each step lands only with its
    acceptance test passing:
    1. **Trace where two obligations become one key** (R4). Follow D19410 and D19407 from the
-      solved call to the dispatch. Re-key the first table that cannot tell the two obligations
+      solved call to the dispatch, through a value call and through a list method's callback.
+      Re-key the first table that cannot tell the two obligations
       apart, at the place that writes it. Acceptance: D19410 prints `3` then `6`, in its written,
       hole and three-call spellings and with its calls reversed. Its identity-masked variants
       print their `O` lines. D19407 prints `2`, `2`, `5`.
@@ -72,7 +73,9 @@ that owns each one. The detail lives in that doc, and each fact has one home.
       every remaining refusal is named in the PR.
    5. **Demands from reach** (R3, `call-plan` step 5), replacing the class-wide product.
       Acceptance: a parameter copied into a reassigned place, with each called at its own type,
-      runs. So does a variant through a shared cell. Demanded pairs, units, adapters, bundle
+      runs. So does a variant through a shared cell. A function at a siteless slot, or one passed
+      through an extern, keeps its instance at every signature its class is called at. Demanded
+      pairs, rounds, units, adapters, bundle
       fields and self-compile fuel are reported before and after.
    6. **The spelled entry key** (R2, `call-plan` step 6). `held-higher` reads 0 in
       `scripts/fnrep-holds-check.sh`. Acceptance: adding an unrelated function with the same

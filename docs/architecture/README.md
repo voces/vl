@@ -85,12 +85,13 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
   `RepNode` set, hash-consed. See [`rep`](rep/README.md).
 - **Instances.** A generic or un-annotated function compiles once per distinct instantiation;
   an instance is identified by its key. See [`inst`](inst/README.md).
-- **The target boundary.** WasmGC is a permanent target, and a second (native) target lowers
-  from the same IR ([native backend design](../internals/native-backend-design.md), stage N8).
+- **The target boundary.** WasmGC is a permanent target, and a second (native) target may lower
+  from the same IR ([native backend design](../internals/native-backend-design.md), stage N8,
+  optional).
   So the IR keeps, beside every rep, the facts a second target would choose its own layout
   from: each node's checked type at its instance, each value call's obligation
-  ([`call-plan`](proposals/call-plan.md)), and each delivery's verdict
-  ([`assign`](proposals/assign.md)). A rep, a heap type and a `$fnsig` index are the WasmGC
+  ([`call-plan`](proposals/call-plan.md), planned), and each delivery's verdict
+  ([`assign`](proposals/assign.md), planned). A rep, a heap type and a `$fnsig` index are the WasmGC
   target's answers to those facts. Lowering reads the plan and verdict a node carries. It does
   not go back to the AST to choose a callee, a layout or a conversion.
 
@@ -104,7 +105,7 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
 - **Shared code assumes only what holds for every use that shares it.** A unit (a declaration
   at an instance key) is shared by every call that solves to that key. Its body may build in only
   two kinds of fact: those the key determines, and those owned by a place class every caller
-  shares (its parameters' storage, a class with one member). A fact read from one caller (a
+  shares (its parameters' storage, a class that one creation in one enclosing instance reaches). A fact read from one caller (a
   callee spelled at the call that first demanded the key, an argument's syntax) either goes into
   the key or is passed at run time. Why: the key carries types only, so that instances do not
   multiply, and a fact taken from one caller is then wrong for the others, in code that still

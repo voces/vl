@@ -21,8 +21,9 @@ shared; a bound satisfied by a field rule the delivery seam does not hold.
   asked per slot as the walk descends. Its verdict is one of:
   - `share`: stored alike, including a width prefix and a same-storage reads-only delivery;
   - `specialise`: D is a row variable or a read-only field, read at the source's own row;
-  - `adopt`: a fresh value is built at D's storage. It keeps every field it has: freshness rules out
-    aliases, not observers, and `==` compares the record underneath
+  - `adopt`: a fresh value is built at a row of its own field set that D's storage holds (a prefix
+    subtype, a specialised reader, or a [view](views.md)). It keeps every field it has: freshness
+    rules out aliases, not observers, and `==` compares the record underneath
     ([`records`](../records/README.md));
   - `convert(kind)`: a stored value is converted, by the leaf owning the kind: a scalar by
     [`num-lits`](../num-lits.md), a function by [`fnrep`](../fnrep/README.md), a stored-apart

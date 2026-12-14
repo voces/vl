@@ -61,7 +61,7 @@ asks for a copy of a record another name can reach.
    where the destination stores a field differently (`fieldStorageEq`) is refused, with the
    copy-it-yourself fix named; a fresh literal is built at a row of its own field set that stands
    for the destination's (its destination's row where the field sets match), and a fresh call
-   result is copied field by field into such a row: at the same field set with
+   result is copied field by field: at the same field set with
    different storage by `compiler/check_fit_rules.vl:recSitesLandAt` (its storage test is
    `compiler/check_fit_rules.vl:recCopyNarrows`), and at another row, width included, by
    `compiler/ir_build.vl:recFreshConvert`, where `compiler/check_fn_tag.vl:ftValueConvertKind`
@@ -146,6 +146,10 @@ fresh copy can drop a field.
   literal's is built at the destination's own row, so a field the destination hides is gone before
   `==` reads the record. Removed when the delivery's `adopt` verdict
   ([`assign`](../proposals/assign.md)) builds a fresh value at a row that keeps its fields.
+- A fresh call result delivered at a record type with fewer fields and no prefix row is refused at
+  check ("not yet supported by codegen"): `compiler/ir_build.vl:recFreshConvert` builds only at the
+  destination's own row, with the same field count. Removed by `assign`'s `adopt` with
+  [`views`](../proposals/views.md).
 - Legacy: two producers decide a fresh copy, `recSitesLandAt` at check and `ftValueConvertKind`
   read by `recFreshConvert` at IR build; removed by the built-type step of TOTAL, where one
   check-time freshness fact feeds both.

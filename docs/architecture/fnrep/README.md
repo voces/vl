@@ -163,11 +163,16 @@ of every move, so a class can hold members that never reach a given call: after 
 `b = g`, `g` is in `a`'s class, but no move carries `g` back into `a`. Storage is a fact of the
 class, because every place in a class must hold one encoding. Which members a call must dispatch
 between is a fact of directed reach along the walk's edges (`compiler/ir_fnrep.vl:reachSets`,
-`reachSites`, with container slots keyed by allocation site), and a flow the walk did not record
-widens it to the whole class. Two instances of one generic are two members of that reach, not one
-declaration. Today the reach keys a member by its source declaration (`srcKey`), and a member's
-instances are demanded at every signature its class is called at. [`call-plan`](../proposals/call-plan.md)
-keys reach by creation, demands from it, and puts the resulting plan on the call.
+`reachSites`, with container slots keyed by allocation site). A class that an unrecorded call or
+place may reach (`unseenCallClasses`) widens that reach to the whole class. Two instances of one
+generic are two members of that reach, not one declaration. Today three things fall short of
+this. The reach keys a member by its source declaration (`srcKey`). Only the lost-call guard and
+`convRefuse` read reach, and neither widens it. And a member's instances are demanded at every
+signature its class is called at. [`call-plan`](../proposals/call-plan.md) keys reach by creation,
+widens it, demands from it, and puts the resulting plan on the call.
+Between two classes of containers there is no conversion edge, however much smaller it would make
+a class: a container conversion is a copy, and a copy of a shared container hides one name's
+writes from the others. The only conversions are the class-boundary ones above.
 
 ## Interface
 
