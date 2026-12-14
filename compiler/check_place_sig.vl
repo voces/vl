@@ -2648,63 +2648,91 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
     }
     b = b + 1
   }
-  // Containers stored in one container slot: a read of that slot sees their slots of each name
-  // (`psJoinSlots`). A parameter or binding handed each at a different time joins none.
+  // Slots read through one slot hold one storage: slots of one name join where their containers
+  // are held by one slot class, to a fixpoint, so a nested slot joins as its holder does.
   psDecisionJoins = Map()
-  for _sk, sq0 in psSlots {
-    const cks: i64[] = []
-    for k in psSet[sq0] ?? [] {
-      if k != PS_OPAQUE_KEY && !psKeyIsFn(k) && psObjSlots.has(k) {
-        cks.push(k)
+  const up: {[i32]: i32} = Map()
+  let grew = true
+  while grew {
+    grew = false
+    const held: {[i32]: i64[]} = Map()
+    const seen: {[i32]: {[i64]: boolean}} = Map()
+    for _sk, q in psSlots {
+      const r = psUfFind(up, q)
+      const hl = held[r] ?? []
+      const hs = seen[r] ?? Map()
+      for k in psSet[q] ?? [] {
+        if k != PS_OPAQUE_KEY
+          && !psKeyIsFn(k)
+          && psObjSlots.has(k)
+          && !hs.has(k) {
+          hs[k] = true
+          hl.push(k)
+        }
+      }
+      held[r] = hl
+      seen[r] = hs
+    }
+    for _r, ks in held {
+      if ks.length < 2 { continue }
+      const firstOf: {[string]: i32} = Map()
+      for k in ks {
+        for q in psObjSlots[k] ?? [] {
+          const n = psSlotKey[q] ?? ""
+          const f = firstOf[n] ?? -1
+          if f < 0 {
+            firstOf[n] = q
+          } else if psUfFind(up, f) != psUfFind(up, q) {
+            psUfJoin(up, f, q)
+            grew = true
+          }
+        }
       }
     }
-    if cks.length >= 2 { psJoinSlots(cks, ownSet, out) }
+  }
+  const classes: {[i32]: i32[]} = Map()
+  for _sk, q in psSlots {
+    const r = psUfFind(up, q)
+    const l = classes[r] ?? []
+    l.push(q)
+    classes[r] = l
+  }
+  for _r, qs in classes {
+    if qs.length >= 2 { psJoinSlots(qs, ownSet, out) }
   }
   return out
 }
 
-// Per storage set, the other storage sets of slots stored beside its own in one container slot.
+// Per storage set, the other storage sets of slots read through one slot with its own.
 let psDecisionJoins: {[i32]: i32[]} = Map()
 export function placeSigDecisionJoins(): {[i32]: i32[]} {
   return psDecisionJoins
 }
 
-// The slots of one name of containers `cks`, stored together in one container slot, hold one
-// storage: their storage sets join (`psDecisionJoins`), and a slot stored at no set holds its
-// members in each of those sets' slots (`out`).
-function psJoinSlots(cks: i64[], ownSet: {[i32]: i32}, out: {[i32]: i32[]}) {
-  const byName: {[string]: i32[]} = Map()
-  for k in cks {
-    for q in psObjSlots[k] ?? [] {
-      const n = psSlotKey[q] ?? ""
-      const l = byName[n] ?? []
-      if !psHasI(l, q) { l.push(q) }
-      byName[n] = l
-    }
+// The slots `qs`, read through one slot, hold one storage: their storage sets join
+// (`psDecisionJoins`), and a slot stored at no set holds its members in each of those sets' slots
+// (`out`).
+function psJoinSlots(qs: i32[], ownSet: {[i32]: i32}, out: {[i32]: i32[]}) {
+  const ts: i32[] = []
+  for q in qs {
+    const t = ownSet[q] ?? -1
+    if t >= 0 && !psHasI(ts, t) { ts.push(t) }
   }
-  for _n, qs in byName {
-    if qs.length < 2 { continue }
-    const ts: i32[] = []
-    for q in qs {
-      const t = ownSet[q] ?? -1
-      if t >= 0 && !psHasI(ts, t) { ts.push(t) }
+  for t in ts {
+    const jl = psDecisionJoins[t] ?? []
+    for u in ts {
+      if u != t && !psHasI(jl, u) { jl.push(u) }
     }
+    psDecisionJoins[t] = jl
+  }
+  for q in qs {
+    if (ownSet[q] ?? -1) >= 0 { continue }
     for t in ts {
-      const jl = psDecisionJoins[t] ?? []
-      for u in ts {
-        if u != t && !psHasI(jl, u) { jl.push(u) }
+      const ms = out[t] ?? []
+      for m in setOf(q) {
+        if !psHasI(ms, m) && !psIsAdapter(m) { ms.push(m) }
       }
-      psDecisionJoins[t] = jl
-    }
-    for q in qs {
-      if (ownSet[q] ?? -1) >= 0 { continue }
-      for t in ts {
-        const ms = out[t] ?? []
-        for m in setOf(q) {
-          if !psHasI(ms, m) && !psIsAdapter(m) { ms.push(m) }
-        }
-        out[t] = ms
-      }
+      out[t] = ms
     }
   }
   return 0
