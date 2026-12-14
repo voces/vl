@@ -146,6 +146,7 @@ import {
   strLitRecvTy,
   tyAt,
   tyElemOf,
+  tyFieldTyOf,
   tyKeyOf,
   tyValOf,
 } from "./check_types"
@@ -1922,7 +1923,7 @@ export function placeSigSetCallRows() {
   }
   // The tag decision's reach of each container slot, where some set could be decided.
   if fnTagSetIds().length > 0 {
-    for q, ms in placeSigDecisionReach() { fnTagSlotReachNote(q, ms) }
+    for t, ms in placeSigDecisionReach() { fnTagSlotReachNote(t, ms) }
   }
   // The sets are built only when some call reads them.
   if calls.length == 0 { return 0 }
@@ -2546,22 +2547,48 @@ function psCallMembers(e: i32): i32[] {
   return psSorted(out)
 }
 
-// For the tag decision: the members each container slot may hold, every in-module caller routed
-// into the open instances it calls (`psOpenFlow`), keyed by slot place; -1 where an unknown
-// supplier may add one. A container made in an open instance is split per instance later, so it is
-// left out.
+// For the tag decision: per set a container slot is stored at (the set its container's type
+// carries there), the members those slots may hold, every in-module caller routed into the open
+// instances it calls (`psOpenFlow`); -1 where an unknown supplier may add one.
 export function placeSigDecisionReach(): {[i32]: i32[]} {
   const out: {[i32]: i32[]} = Map()
   psOpenFlow = true
   psTemplate = false
   psBuild()
   psOpenFlow = false
-  for ok, os in psObjSlots {
-    if !psIsOpen(psKeyInst(ok)) {
-      for q in os { out[q] = setOf(q) }
+  for key, q in psSlots {
+    // The key is `o/oi/k` (`psSlot`): the container node, its instance and the slot.
+    let p1 = -1
+    let p2 = -1
+    let i = 0
+    while i < key.length {
+      if key[i] == 47 && p1 < 0 { p1 = i }
+      else if key[i] == 47 && p2 < 0 { p2 = i }
+      i = i + 1
     }
+    let o = 0
+    let j = 0
+    while j < p1 {
+      o = o * 10 + (key[j] - 48)
+      j = j + 1
+    }
+    const ct = if p2 > p1 && p1 > 0 && o < P.nodes.length { nonNullTy(nodeTyIxOf(o)) } else { -1 }
+    const t = if ct >= 0 { psSlotSetOf(ct, key.slice(p2 + 1, key.length)) } else { -1 }
+    const ms = if t >= 0 { out[t] ?? [] } else { [] }
+    for m in if t >= 0 { setOf(q) } else { [] } {
+      if !psHasI(ms, m) { ms.push(m) }
+    }
+    if t >= 0 { out[t] = ms }
   }
   return out
+}
+
+// The set a container of type `ct` stores its slot `k` at: its elements' (`[]`) or field `k`'s; -1
+// for none.
+function psSlotSetOf(ct: i32, k: string): i32 {
+  if ct < 0 || ct >= T.tys.length || k == "" { return -1 }
+  const st = if k == "[]" { psElemTyOf(ct) } else { tyFieldTyOf(ct, k) }
+  return if st >= 0 { fnTagSetOfTy(nonNullTy(st)) } else { -1 }
 }
 
 // The callee places of value call `e`, one per instance it is walked in.
