@@ -493,7 +493,9 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     if !ftGenFnParamHand(ftEscapes[ei]) {
       const es = ftEscSets(escTys[ei])
       es.push(
-        fnTagSetOfTy(nodeTyIxOf(fnTagEtaValue(parenPeelIx(ftEscapes[ei])))),
+        fnTagSetOfTy(
+          nonNullTy(nodeTyIxOf(fnTagEtaValue(parenPeelIx(ftEscapes[ei])))),
+        ),
       )
       const dt = if ei < escDsts.length { escDsts[ei] } else { -1 }
       for e in es {
@@ -536,6 +538,8 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   const paramCalls: {[i32]: i32[]} = Map()
   // The parameters a direct call hands to that their body calls at two signatures: a bundle.
   const twoSigParam: {[i32]: boolean} = Map()
+  // The sets handed to such a parameter: a one-member one is a bundle there, not its member's id.
+  const twoSigHeld: {[i32]: boolean} = Map()
   let lx = 0
   while lx < P.nodes.length {
     const ln = nodeAt(lx)
@@ -660,6 +664,11 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
           const pk = hf0.fnParams[ai]
           if !(lonen is FuncDecl) && !twoSigParam.has(pk) {
             twoSigParam[pk] = ftSigsDiffer(ftCalledParamSigs(hf0, pk))
+          }
+          if twoSigParam[pk] ?? false {
+            const hs: i32[] = []
+            ftHeldSets(nodeTyIxOf(parenPeelIx(a)), hs, [])
+            for h in hs { twoSigHeld[h] = true }
           }
         }
       }
@@ -818,13 +827,16 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       work.push(s)
     }
   }
-  // A set nested with an extern is one: a closure converts to no id.
+  // A set nested with an extern of several members is one: a closure converts to no id. A
+  // one-member extern's value is its member, whose id a tagged set holding it takes, unless it is
+  // handed where it is called at two signatures (a bundle).
   while work.length > 0 {
     const e = work.pop() ?? -1
     for m in fnTagMembers(e) {
       for t in setsOf[m] ?? [] {
         if !(ext[t] ?? false)
-          && (fnTagMembersWithin(t, e) || fnTagMembersWithin(e, t)) {
+          && (fnTagMembersWithin(t, e) || fnTagMembersWithin(e, t))
+          && (fnTagMembers(e).length >= 2 || (twoSigHeld[e] ?? false)) {
           ext[t] = true
           work.push(t)
         }
@@ -1497,9 +1509,10 @@ function ftGenFnParamHand(site: i32): boolean {
 // The sets an escape of type `t` delivers: its own, or those of its parameters and result.
 function ftEscSets(t: i32): i32[] {
   const out: i32[] = []
-  const own = fnTagSetOfTy(t)
+  const u = if t >= 0 { nonNullTy(t) } else { -1 }
+  const own = fnTagSetOfTy(u)
   if own >= 0 { return [own] }
-  const ft = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  const ft = if u >= 0 && u < T.tys.length { tyAt(u) } else { null }
   if !(ft is TyFunc) { return out }
   const slots = ft.fnParamTypes.slice(0, ft.fnParamTypes.length)
   slots.push(ft.fnRet)
