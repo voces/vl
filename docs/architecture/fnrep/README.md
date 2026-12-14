@@ -230,8 +230,16 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     parameter its body calls at two closed signatures and reads nowhere else
     (`compiler/check_fn_tag_sig.vl:ftParamOnlyCalled`, `ftCalledParamSigs`), neither stored nor met by
     a closure nor held by a capture cell: it is an id, each call dispatching to the member's instance
-    at its signature, a lambda member included. The leaves are the member
-    reads typed at the set; a read of a member whose type names no set (not a direct callee) is
+    at its signature, a lambda member included. A whole delivery (an escape at a closed function
+    type, a value bound under a written type, a record literal's field) makes a set an extern only
+    where one closure represents it (`compiler/check_fn_tag_sig.vl:ftCloCovers`): not where a member
+    has no one signature and the destination takes each member at its own (two or more members at a
+    closed function type, or a record literal's field); not where a join, or a lambda, one storage,
+    is delivered at two function types and a member's type, holding a hole or a type parameter,
+    takes its signature from there; and, at a function type, not where a set the extern worklist
+    reaches from it by nesting is such a set or holds members that return differing types at the
+    delivery's parameters (`ftRetsApart`). The deliveries are gathered before any is decided.
+    The leaves are the member reads typed at the set; a read of a member whose type names no set (not a direct callee) is
     a leaf of the smallest tagged set holding it, so a write into a holder of the set stores the
     id. A set a call hands a hole lambda that two members provably call at differing closed
     argument lists is an extern, no tagged dispatch: the lambda would have no one id
@@ -474,8 +482,9 @@ A tag dispatch over a set that misses a member written into the place it is call
 Partial: the decision runs over whole-program IR, but owns only the classes it covers.
 - Legacy: the check-time tag decision decides storage for every held class before the IR
   decision (`compiler/check_fn_tag.vl:fnTagDecide`), by its rule `ftDecideByRule` and the
-  clauses beside it: `compiler/check_fn_tag_sig.vl` (`ftNoOneSig`, `ftMemberCalledApart`,
-  `ftSetOffRep`), `ftLamArgsAgree`, `ftCopyHeldSets`, the generic member's exception
+  clauses beside it: `compiler/check_fn_tag_sig.vl` (`ftNoOneSig`, `ftCloCovers`,
+  `ftMemberCalledApart`, `ftSetOffRep`), `ftLamArgsAgree`, `ftCopyHeldSets`, the generic member's
+  exception
   (`compiler/check_elab_cap.vl:fnKeyHeldNote`) and the slot-reach hold and its slot joins
   (`fnTagSlotReaches`, `fnTagSlotJoins`); and
   the pre-unit hold `compiler/ir_fnrep.vl:irFnrepParamHolds`. Each is a co-producer of the class's
