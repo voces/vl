@@ -420,7 +420,9 @@ import {
   fbElse,
   fbEmitLocalsVec,
   fbEnd,
+  fbF32Const,
   fbF32ConstBits,
+  fbF64Const,
   fbF64ConstBits,
   fbGlobalGet,
   fbGlobalSet,
@@ -463,6 +465,7 @@ import {
   fbStructNew,
   fbStructSet,
   fbUnreachable,
+  fbV128ConstZero,
   vidHeapIs,
   vkIsNonNullRef,
   wBytes,
@@ -1288,7 +1291,7 @@ function coalNodeAt(ix: i32): boolean {
 // The valtype bytes a value of rep `r` (typed `ty` where given, whose row its rep may not name) is
 // declared at: a ref list's or closure's as `refRepValtype` keys it, a nullable reference's or
 // boxed nullable's nullable, an i32 niche's i32; none for one with no kind or no keyed shape.
-function repLocalValtype(r: i32, ty: i32): u8[] {
+export function repLocalValtype(r: i32, ty: i32): u8[] {
   const out: u8[] = []
   // An atom rep is the atom's `i32` id, whatever string type (a lone literal) it is typed at.
   if repNodeAt(r) is RAtom { return [127] }
@@ -1903,22 +1906,82 @@ function tempAsLocal(v: i32): boolean {
 // else -1.
 let lwTempGlobalNn: i32[] = []
 
-// Whether plain global `g`'s declared cell heap takes closure value `src` (`heapFits`): a closure
-// stored into a cell declared at another heap (a set's id box) is refused, never written past it.
+// The rep the build's storage decision gives non-constant module cell `st`, or -1 (installed by
+// `irRefInstall`).
+export let irCellDecidedHook: (st: i32) => i32 = cellUndecided
+function cellUndecided(_st: i32): i32 { return -1 }
+
+// The nullable valtype module cell `st`'s storage decision gives it; empty where it gives none.
+function cellDecidedValtype(st: i32): u8[] {
+  const r = irCellDecidedHook(st)
+  const vt = if r >= 0 { repLocalValtype(r, -1) } else { [] }
+  if vt.length > 1 && vt[0] == 100 { vt[0] = 99 }
+  if vt.length == 1 && vt[0] >= 123 || vt.length > 1 && vt[0] == 99 {
+    return vt
+  }
+  const none: u8[] = []
+  return none
+}
+
+// The nullable valtype module cell `st` is declared at: its storage decision's, else the cell
+// legacy's kind and slot name.
+export function cellDeclValtype(st: i32): u8[] {
+  const dv = cellDecidedValtype(st)
+  if dv.length > 0 { return dv }
+  const out: u8[] = []
+  const ck = globalCellKind(st)
+  const p = wTarget(out)
+  fbValtypeNullable(ck, letCellSlot(st, -1, ck))
+  wTarget(p)
+  return out
+}
+
+// Writes module cell `st`'s zero initializer at its declared valtype: `ref.null` at its heap, or a
+// scalar zero; false, writing nothing, for a valtype that names no heap index.
+export function cellZeroInit(st: i32): boolean {
+  const vt = cellDeclValtype(st)
+  if vt.length > 1 && vt[0] == 99 {
+    wU8(208) // 0xd0 ref.null
+    wBytes(vt.slice(1))
+  } else if vt.length == 1 && vt[0] == 127 {
+    fbI32Const(0)
+  } else if vt.length == 1 && vt[0] == 126 {
+    fbI64Const(0, 0)
+  } else if vt.length == 1 && vt[0] == 124 {
+    fbF64Const("0.0")
+  } else if vt.length == 1 && vt[0] == 125 {
+    fbF32Const("0.0")
+  } else if vt.length == 1 && vt[0] == 123 {
+    fbV128ConstZero()
+  } else {
+    return false
+  }
+  return true
+}
+
+// Whether plain global `g`'s declared cell takes value `src`: a decided cell its valtype's value,
+// any cell a closure only at a heap that fits (`heapFits`); a misfit is refused, never written.
 function cellTakesHeap(g: i32, src: Opnd): boolean {
   const r = opRepOf(src)
   const rn = if r >= 0 { repNodeAt(r) } else { null }
   const inner = if rn is RNullable { repNodeAt(rn.rnInner) } else { rn }
-  if g < 0 || g >= globalStmts.length || !(inner is RClosure) { return true }
+  if g < 0 || g >= globalStmts.length || repPrim(r) == "null" { return true }
+  // A cell declared at its storage decision takes a value of that valtype only.
+  const dv = cellDecidedValtype(globalStmts[g])
+  const vv = if dv.length > 0 { repLocalValtype(r, -1) } else { [] }
+  if dv.length > 0 && vv.length == 0 { return false }
+  if dv.length == 1 { return vv.length == 1 && vv[0] == dv[0] }
+  if dv.length > 1 && vv.length == 1 { return false }
+  if dv.length > 1 {
+    const vh = valtypeHeapIdx(vv)
+    const dh = valtypeHeapIdx(dv)
+    if vh < 0 || dh < 0 { return u8sSame(vv, dv) }
+    return heapFits(vh, dh)
+  }
+  if !(inner is RClosure) { return true }
   const sub = valtypeHeapIdx(refRepValtype(r))
   if sub < 0 { return true }
-  const st = globalStmts[g]
-  const ck = globalCellKind(st)
-  const vt: u8[] = []
-  const p = wTarget(vt)
-  fbValtypeNullable(ck, letCellSlot(st, -1, ck))
-  wTarget(p)
-  const heap = valtypeHeapIdx(vt)
+  const heap = valtypeHeapIdx(cellDeclValtype(globalStmts[g]))
   return heap < 0 || heapFits(sub, heap)
 }
 
@@ -1936,6 +1999,13 @@ function tempGlobalValtype(v: i32, r: Rhs): u8[] {
     return out
   }
   const st = globalStmts[g]
+  const dv = cellDecidedValtype(st)
+  if dv.length > 0 {
+    if dv.length < 2 || dv[0] != 99 { return out }
+    while lwTempGlobalNn.length <= v { lwTempGlobalNn.push(-1) }
+    lwTempGlobalNn[v] = if r.ggNonNull || r.ggNn > 0 { 1 } else { 0 }
+    return dv
+  }
   const ck = globalCellKind(st)
   // A nullable record cell holds its row, which the rep's layout twin need not name (D18077).
   const nulRow = ck == "nulstruct" || ck == "nulvariant"
@@ -7366,12 +7436,16 @@ function nodeNow(id: i32, pending: i32[], tail: boolean, armOut: i32) {
       fbLocalSet(s)
     }
     SGlobalSet => {
-      match userGlobalWriteClass(n.gsSym, lwGlobalCtx) {
+      const wc = userGlobalWriteClass(n.gsSym, lwGlobalCtx)
+      // A write into the cell itself takes its declaration's valtype; a misfit is a builder fault.
+      if (wc == "plain" || wc == "guard") && !cellTakesHeap(n.gsSym, n.gsSrc) {
+        return irLMiss(
+          "internal: a module cell stored at another valtype than it is declared at",
+        )
+      }
+      match wc {
         "plain" => {
           if !globalMinted(n.gsSym) { return irLMiss("global index") }
-          if !cellTakesHeap(n.gsSym, n.gsSrc) {
-            return irLMiss("global store at another rep")
-          }
           cond(n.gsSrc, pending)
           fbGlobalSet(userGlobalIdx(n.gsSym))
           const bit = initBitOf(n.gsSym)
