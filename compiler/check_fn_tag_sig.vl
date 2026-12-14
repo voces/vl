@@ -1,12 +1,14 @@
 // Whether a function set's members have one signature a closure could take: the tag rule's reads
 // of a member's own type (`check_fn_tag`'s rep rule asks them).
 
-import { Call, FuncDecl, fnNameIsLambda, nodeAt } from "./ast"
-import { fnTagMembers } from "./check_elab_cap"
-import { nodeTyOf } from "./check_node_tys"
+import { Call, FuncDecl, Ident, P, fnNameIsLambda, nodeAt } from "./ast"
+import { fnTagCallSetOf, fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
+import { nodeTyIxOf, nodeTyOf } from "./check_node_tys"
+import { fnMemberArmOf } from "./check_fit_rules"
+import { assignable } from "./check_relate_core"
 import { parenPeelIx } from "./check_places"
 import { identFnDeclOf } from "./check_scopes"
-import { TyFunc, tyAt, tyHasHole } from "./check_types"
+import { T, TyFunc, TyUnion, tyAt, tyHasHole } from "./check_types"
 import { cwIxCovers, cwIxUp, cwIxUpAux, cwParamInLit } from "./check_write_scan"
 import { nonNullTy, tyHasTyVar } from "./tyquery"
 
@@ -44,13 +46,80 @@ export function ftNoOneClo(e: i32, t: i32): boolean {
   return no && o is TyFunc && fnTagMembers(e).length >= 2
 }
 
-// Whether delivery at type `t` makes set `e` a new extern: not one already, not armed (D17104), and
-// covered by one closure there (`ftNoOneClo`).
+// Whether delivery at type `t` makes set `e` a new extern: not one already, not armed (D17104),
+// covered by one closure there (`ftNoOneClo`), called by value (`uses`) at that signature only, and
+// no union of function types taking each member at its own arm (`ftUnionSiteTakes`).
 export function ftExtOk(
   ext: {[i32]: boolean},
   armed: {[i32]: boolean},
+  uses: {[i32]: i32[]},
   e: i32,
   t: i32,
 ): boolean {
-  return !(ext[e] ?? false) && !(armed[e] ?? false) && !ftNoOneClo(e, t)
+  return !(ext[e] ?? false)
+    && !(armed[e] ?? false)
+    && !ftNoOneClo(e, t)
+    && !ftUsedOffSig(uses[e] ?? [], t)
+    && !ftUnionSiteTakes(e, ftFnUnion(t))
+}
+
+// Each set's value calls: the calls through a value typed at it, not a direct call of a declaration.
+export function ftValueCalls(): {[i32]: i32[]} {
+  const out: {[i32]: i32[]} = Map()
+  let x = 0
+  while x < P.nodes.length {
+    const n = nodeAt(x)
+    const cf = if n is Call && n.callFn >= 0 { parenPeelIx(n.callFn) } else { -1 }
+    const direct = cf >= 0 && nodeAt(cf) is Ident && identFnDeclOf(cf) >= 0
+    const noted = if cf >= 0 && !direct { fnTagCallSetOf(x) } else { -1 }
+    const s = if noted >= 0 || cf < 0 || direct { noted } else { fnTagSetOfTy(nonNullTy(nodeTyIxOf(cf))) }
+    if s >= 0 {
+      const l = out[s] ?? []
+      l.push(x)
+      out[s] = l
+    }
+    x = x + 1
+  }
+  return out
+}
+
+// Whether a call of `calls` passes an argument closed function type `t`'s parameters do not take:
+// one closure has one signature, so a set called there too is no extern at `t`.
+function ftUsedOffSig(calls: i32[], t: i32): boolean {
+  const o = if t >= 0 { tyAt(nonNullTy(t)) } else { null }
+  if !(o is TyFunc) { return false }
+  for c in calls {
+    const cn = nodeAt(c)
+    const args = if cn is Call { cn.callArgs } else { [] }
+    if args.length != o.fnParamTypes.length { return true }
+    for a, i in args {
+      const at = nodeTyIxOf(parenPeelIx(a))
+      const open = at < 0 || tyHasHole(at) || tyHasTyVar(at)
+      if !open && !assignable(at, o.fnParamTypes[i]) { return true }
+    }
+  }
+  return false
+}
+
+// `t` where it is a union every arm of which is a function type, else -1.
+export function ftFnUnion(t: i32): i32 {
+  const u = if t >= 0 { nonNullTy(t) } else { -1 }
+  const n = if u >= 0 && u < T.tys.length { tyAt(u) } else { null }
+  if !(n is TyUnion) { return -1 }
+  for m in n.uMembers {
+    if m < 0 || !(tyAt(m) is TyFunc) { return -1 }
+  }
+  return u
+}
+
+// Whether a value carrying set `s`, delivered into union `dt` of function types, is boxed per member:
+// each member fits one arm by the check's own fit (`fnMemberArmOf`), so the set is tagged and its
+// id switches to each arm's box (D17864).
+export function ftUnionSiteTakes(s: i32, dt: i32): boolean {
+  const ms = fnTagMembers(s)
+  if ms.length < 2 || dt < 0 { return false }
+  for d in ms {
+    if fnMemberArmOf(d, dt) < 0 { return false }
+  }
+  return true
 }
