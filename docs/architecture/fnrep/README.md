@@ -211,7 +211,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     into the slot), unless a member is generic (it has no one closure) or the slot's own type at the
     slot's instance, or the set one of its container literal's own initializers for it is typed at
     (where the container gives the slot none, a set written into it), already holds them all (the
-    join the slot is read at; a write beside an initializer does not widen it).
+    join the slot is read at; a write beside an initializer does not widen it, while a container
+    with no initializer types the slot at the join of its writes).
     Slots read through one slot hold one storage: slots of one name join where their containers
     are held by one slot class, to a fixpoint (a nested slot joins as its holder does). The sets
     stored at joined slots are one storage: one held as closures holds the others
