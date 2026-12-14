@@ -1176,7 +1176,13 @@ import {
   parseI32,
   parseI64Pair,
 } from "./emit_bignum"
-import { isVoidTy, nonNullTy, tyMapValOf, tyPeelNul } from "./tyquery"
+import {
+  isVoidTy,
+  nonNullTy,
+  tyMapValOf,
+  tyPeelNul,
+  tyStepElem,
+} from "./tyquery"
 import { mapShapeFoldSet } from "./map_shapes"
 import { assignable, subtractTy } from "./check_relate_core"
 import { forInBindTy } from "./check_leaf_steps"
@@ -1221,6 +1227,7 @@ import {
   TyNullable,
   TyObj,
   mkArrayTy,
+  mkFuncTy,
   mkNullableTy,
   mkNullableTyOf,
   mkObjTy,
@@ -11344,6 +11351,10 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   if !(nodeAt(cb) is FuncDecl || cbIdentNamesFn(c.callArgs[0], ibFnIx)) {
     f = irBExpr(b, cb)
     if ibMiss != "" { return missRhsKept() }
+    // A tagged set's id is delivered to the loop as its member's closure (`irConvert`).
+    const ct = mfCallbackCloTy(f, cb, m, ix)
+    if ct >= 0 { f = irConvert(b, f, repNodeOfTy(ct), ct, cb) }
+    if ibMiss != "" { return missRhsKept() }
     if !(repNodeAt(irBOpRep(f)) is RClosure) {
       return missRhs("map callback rep")
     }
@@ -11385,6 +11396,30 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
     hfIsMap: m.memProp == "map",
   }
   return r
+}
+
+// The closure type callback value `f`, a tagged set's id typed at node `cb`, crosses into at
+// `.map`/`.filter` call `ix`: the set's signature where it is closed, else the receiver's element
+// and the call's result element (`filter`'s boolean); -1 where `f` is no such id.
+function mfCallbackCloTy(f: Opnd, cb: i32, m: Member, ix: i32): i32 {
+  if repPrim(irBOpRep(f)) != "i32" || tagCloMembers(f, cb).length == 0 {
+    return -1
+  }
+  const t = nonNullTy(heldTy(nodeTyAt(cb, ibFnIx)))
+  const fn = if t >= 0 { tyAt(t) } else { null }
+  if !(fn is TyFunc) { return -1 }
+  const ps: i32[] = []
+  let ret = fn.fnRet
+  if irTyOpen(t) {
+    const el = tyStepElem(nonNullTy(heldTy(nodeTyAt(m.memObj, ibFnIx))))
+    ret = if m.memProp == "filter" { TY_BOOL } else { tyStepElem(nonNullTy(heldTy(nodeTyAt(ix, ibFnIx)))) }
+    if el < 0 || ret < 0 || irTyOpen(el) || irTyOpen(ret) { return -1 }
+    ps.push(el)
+    if fn.fnParamTypes.length > 1 { ps.push(TY_I32) }
+  } else {
+    for p in fn.fnParamTypes { ps.push(p) }
+  }
+  return mkFuncTy(ps, ret)
 }
 
 // Whether list value `v` holds its elements as ids (`i32`) while callback `cb`'s first parameter is
