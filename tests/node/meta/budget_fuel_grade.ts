@@ -296,7 +296,7 @@ async function gradeOnBase(
   const dir = await mkdtempSync(join(tmpdir(), "fuel_grade_"));
   await writeFileSync(
     `${dir}/stage4.time`,
-    `[fuel] guest: ${G}\n${gcLine(20, 1048576)}\nuser 40.0\nsys 1.0\n`,
+    `[fuel] guest: ${G}\n${gcLine(1048576)}\nuser 40.0\nsys 1.0\n`,
   );
   await writeFileSync(
     `${dir}/baseline.json`,
