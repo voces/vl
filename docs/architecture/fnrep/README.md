@@ -254,6 +254,12 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/ir_fnrep.vl:irFnrepRebuildUnits`: the units built again after the decision, read by
     `compiler/emit_sections.vl:buildCodePayload`: each unit holding a re-typed node, by the node's
     frame, and each holding a place of a re-typed class or calling its parameter or result.
+  - `compiler/check_types.vl:tvFlowNote` (from `compiler/check_relate_core.vl:assignableGo`):
+    each type parameter whose value the check accepts at a slot of another type parameter of the
+    same declaration, keyed by that declaration. `tvFlowsInto` reads it transitively for
+    `compiler/check_elab_cap.vl:fnTagOwnTyParamJoins`, `fnTagSharedJoinSet` and
+    `compiler/check_set_bind.vl:sbSharedTyParam` through `fnTagTyParamFeeds`: an instance binds a
+    shared type parameter at the join of every argument whose value reaches one of its slots.
 - **Readers** (consume it):
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain, and through
     `compiler/ir_build.vl:thunkConvertedMembers` the table's thunk collection.
@@ -298,8 +304,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     Read through `compiler/tag_set_at.vl:callStorageAt`, at the frame's unit position (a start
     body's, `compiler/emit_state.vl:emitCurStartPos`): by `tagSetAt` first, where a call decided a
     closure dispatches by no tag and one decided a tag at its callee's set, and by the own-signature
-    keys (`compiler/fnrep_call_key.vl:callKeyedOwn`, `compiler/wasmEmit.vl:callInstSplitUntagged`,
-    through `callDispatchesTag`). The IR builder reads the dispatch's arms and
+    key (`compiler/fnrep_call_key.vl:callKeyedOwn`, through `callDispatchesTag`): a closure call
+    whose callee's type names no one signature (a split the check notes or an instance's fact
+    finds, or an open callee type) is keyed at its own, at the members' join. The IR builder reads the dispatch's arms and
     member ids from the one set it answers at the unit's position.
   - `compiler/tag_set_at.vl:tagCallArms`: the one answer to which member calls a call dispatches
     between by tag, read by the IR builder (at its unit position), the emitter, the classifiers
@@ -390,11 +397,18 @@ a pair that does not fit is a trap stub, and joins nothing. A member instance de
 binding's set or a syntactic argument rather than the storage class it is called through. A closure whose env is built at one
 struct type and read at another: units with one env layout take one env type. A call at one sealed
 signature running a unit built at another its `$fnsig` also lowers, including a unit keyed under an
-enclosing instance: each key is its own entry, and each unit is found at its key.
+enclosing instance: each key is its own entry, and each unit is found at its key. An instance
+binding a shared type parameter at a set that misses a value the body writes to one of its slots.
 
 ## Status and gaps
 
 Partial: the decision runs over whole-program IR, but owns only the classes it covers.
+- Gap: the type-parameter flow fact (`tvFlowNote`) is a type-keyed co-producer beside place-sig's
+  per-place sets, folded in when the join reads place-sig's classes (R3-3). It does not yet cover a
+  type parameter that also annotates a non-bare parameter (`xs: F[]`, which
+  `compiler/emit_elab.vl:elabSetArgBind` and `elabCallArgSetTy` key at the holder's set), a flow
+  crossing declarations (a nested generic's own parameter written to the encloser's slot), or a
+  value join built without `assignable` (an `if` value).
 - Gap: a spread is a move into its literal (place-sig's Orientation), but the check holds no set
   under one, and mono's slot delivery (`compiler/emit_mono.vl:monoStoredSlotFnTy`) does not follow
   a value through a spread.
