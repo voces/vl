@@ -48,7 +48,8 @@ argument or its parent held.
   a binding (`ekBindSetTy`) is the set its argument hands: the argument's type where it names one,
   else the tagged set the decision made the read a leaf of (`elabArgSetSrc` through
   `elabArgSetTy`), else the binding's own type where it names a set and no producer states one
-  (`emit_elab.vl:elabSetSrcOwn`, applied once where a key's sources enter); a nested key states, for every binding it inherits, the set its parent states
+  (`inst_built_row.vl:instKeySrcOwn`, applied once where a key's bindings are completed); a
+  nested key states, for every binding it inherits, the set its parent states
   (`emit_elab.vl:elabParentSetsCopy`).
 - **Readers:** the instance's substitution binds the parameter at
   `compiler/check_elab_cap.vl:elabFnSetTyMint` of the type and its set: closed, and carrying
