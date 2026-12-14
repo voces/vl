@@ -1903,41 +1903,6 @@ function tempAsLocal(v: i32): boolean {
 // else -1.
 let lwTempGlobalNn: i32[] = []
 
-// Each module cell's rep, as a build first decided its storage.
-let cellRepNoted: {[i32]: i32} = Map()
-
-// Notes that a build decided module cell `d`'s storage at `rep`; the first decision stands.
-export function cellRepNote(d: i32, rep: i32) {
-  if !cellRepNoted.has(d) { cellRepNoted[d] = rep }
-  return 0
-}
-
-// The rep a build decided module cell `st`'s storage at, or -1.
-function cellDecidedRep(st: i32): i32 { return cellRepNoted.get(st) ?? -1 }
-
-// Forgets every module cell's noted rep, once per program.
-export function cellRepReset() {
-  cellRepNoted = Map()
-  return 0
-}
-
-// The nullable valtype module cell `st` is declared at: a non-constant cell's is the rep a build
-// decided its storage at (`cellRepNote`), else the cell legacy's kind and slot name.
-export function cellDeclValtype(st: i32): u8[] {
-  const r = if globalIsNonConst(st) { cellDecidedRep(st) } else { -1 }
-  const vt = if r >= 0 { repLocalValtype(r, -1) } else { [] }
-  if vt.length > 1 && vt[0] == 100 { vt[0] = 99 }
-  if vt.length == 1 && vt[0] >= 123 || vt.length > 1 && vt[0] == 99 {
-    return vt
-  }
-  const out: u8[] = []
-  const ck = globalCellKind(st)
-  const p = wTarget(out)
-  fbValtypeNullable(ck, letCellSlot(st, -1, ck))
-  wTarget(p)
-  return out
-}
-
 // Whether plain global `g`'s declared cell heap takes closure value `src` (`heapFits`): a closure
 // stored into a cell declared at another heap (a set's id box) is refused, never written past it.
 function cellTakesHeap(g: i32, src: Opnd): boolean {
@@ -1947,7 +1912,13 @@ function cellTakesHeap(g: i32, src: Opnd): boolean {
   if g < 0 || g >= globalStmts.length || !(inner is RClosure) { return true }
   const sub = valtypeHeapIdx(refRepValtype(r))
   if sub < 0 { return true }
-  const heap = valtypeHeapIdx(cellDeclValtype(globalStmts[g]))
+  const st = globalStmts[g]
+  const ck = globalCellKind(st)
+  const vt: u8[] = []
+  const p = wTarget(vt)
+  fbValtypeNullable(ck, letCellSlot(st, -1, ck))
+  wTarget(p)
+  const heap = valtypeHeapIdx(vt)
   return heap < 0 || heapFits(sub, heap)
 }
 
@@ -1965,13 +1936,6 @@ function tempGlobalValtype(v: i32, r: Rhs): u8[] {
     return out
   }
   const st = globalStmts[g]
-  if globalIsNonConst(st) && cellDecidedRep(st) >= 0 {
-    const dv = cellDeclValtype(st)
-    if dv.length < 2 || dv[0] != 99 { return out }
-    while lwTempGlobalNn.length <= v { lwTempGlobalNn.push(-1) }
-    lwTempGlobalNn[v] = if r.ggNonNull || r.ggNn > 0 { 1 } else { 0 }
-    return dv
-  }
   const ck = globalCellKind(st)
   // A nullable record cell holds its row, which the rep's layout twin need not name (D18077).
   const nulRow = ck == "nulstruct" || ck == "nulvariant"
