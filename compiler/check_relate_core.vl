@@ -352,6 +352,8 @@ import {
   hdInner,
   hdInnerIsTy,
   hdJoinArms,
+  hdJoinBindN,
+  hdJoinBindT,
   hdJoinRetBody,
   hdJoinRoots,
   hdJoinTys,
@@ -12781,7 +12783,9 @@ function joinTermAt(row: i32, bNames: string[], bTys: i32[]): i32 {
   // (`joinDeadLeavesAt`), whatever its read would give at the pin.
   const roots = hdJoinRoots[row] ?? []
   const rb = hdJoinRetBody[row] ?? -1
-  const dead = joinDeadLeavesAt(roots, rb, jArms, bNames, bTys)
+  const chN = hdJoinBindN[row] ?? []
+  const chT = hdJoinBindT[row] ?? []
+  const dead = joinDeadLeavesAt(roots, rb, jArms, chN, chT, bNames, bTys)
   let nLive = 0
   for d in dead {
     if !d { nLive = nLive + 1 }
@@ -12822,6 +12826,18 @@ function joinTermAt(row: i32, bNames: string[], bTys: i32[]): i32 {
         hdJoinRoots[rr] = hdJoinRoots[row] ?? []
       }
       if rr >= 0 && rb >= 0 { hdJoinRetBody[rr] = rb }
+      if rr >= 0 {
+        const nn: string[][] = []
+        const nt: i32[][] = []
+        for c, i in chN {
+          nn.push(c)
+          nt.push(if i < chT.length { chT[i] } else { [] })
+        }
+        nn.push(bNames)
+        nt.push(bTys)
+        hdJoinBindN[rr] = nn
+        hdJoinBindT[rr] = nt
+      }
       return re
     }
     // Leaves open only at holes no parameter or allocation roots (a function value's own)
@@ -12861,11 +12877,14 @@ function joinTermAt(row: i32, bNames: string[], bTys: i32[]): i32 {
 
 // Per leaf of `leaves`, whether it sits in a node of the value trees `roots`, or of the return
 // set's body `body` (-1 for none), that never runs at the pin: the instance liveness rule
-// (`liveDeadOf`) over each `is` test's verdict at the binding `bNames`/`bTys`.
+// (`liveDeadOf`) over each `is` test's verdict at the bindings `chainN`/`chainT` the term was
+// re-minted under, then `bNames`/`bTys`.
 function joinDeadLeavesAt(
   roots: i32[],
   body: i32,
   leaves: i32[],
+  chainN: string[][],
+  chainT: i32[][],
   bNames: string[],
   bTys: i32[],
 ): boolean[] {
@@ -12877,8 +12896,12 @@ function joinDeadLeavesAt(
   if trees.length == 0 { return dead }
   const wasN = joinPinNames
   const wasT = joinPinTys
+  const wasCN = joinPinChainN
+  const wasCT = joinPinChainT
   joinPinNames = bNames
   joinPinTys = bTys
+  joinPinChainN = chainN
+  joinPinChainT = chainT
   for r in trees {
     const dn = liveDeadOf(r, -1, joinPinVerdict)
     for lf, q in leaves {
@@ -12887,10 +12910,12 @@ function joinDeadLeavesAt(
   }
   joinPinNames = wasN
   joinPinTys = wasT
+  joinPinChainN = wasCN
+  joinPinChainT = wasCT
   return dead
 }
 
-// The `is` test rule (`isVerdictAt`), which `instIsInstall` sets.
+// The `is` test rule (`isVerdictAt`), which `checkProgramPass` sets.
 export let joinIsVerdictFn: ( ix: i32, obj: i32, objTy: i32, chkTy: i32, variant: string, ) => i32 = joinIsVerdictNone
 
 function joinIsVerdictNone(
@@ -12906,6 +12931,8 @@ function joinIsVerdictNone(
 // The binding `joinPinVerdict` reads, set around each `liveDeadOf` walk.
 let joinPinNames: string[] = []
 let joinPinTys: i32[] = []
+let joinPinChainN: string[][] = []
+let joinPinChainT: i32[][] = []
 
 // Test `ix`'s verdict at the binding `joinDeadLeavesAt` walks under: an `is` test's rule
 // (`isVerdictAt`) over its operand and pattern there; `TEST_MAYBE` where either stays open.
@@ -12913,7 +12940,13 @@ function joinPinVerdict(ix: i32, _k: i32): i32 {
   const n = nodeAt(ix)
   if !(n is IsExpr) || n.isFit >= 0 { return TEST_MAYBE }
   const ot = nodeTyIxOf(n.isObj)
-  const pin = if ot >= 0 { substTyDeep(ot, joinPinNames, joinPinTys) } else { -1 }
+  let pin = ot
+  for cn, i in joinPinChainN {
+    if pin >= 0 && i < joinPinChainT.length {
+      pin = substTyDeep(pin, cn, joinPinChainT[i])
+    }
+  }
+  if pin >= 0 { pin = substTyDeep(pin, joinPinNames, joinPinTys) }
   if pin < 0 || tyIsHole(pin) || tyHasTyVar(pin) || tyHasHole(pin) {
     return TEST_MAYBE
   }
