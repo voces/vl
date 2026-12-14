@@ -403,6 +403,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   // So is a value bound under a written type, handed to a parameter whose written container type
   // holds a function at no set, or stored into a container whose slot does: it is held as that
   // slot stores it, and so is what a container binding it reads holds.
+  const cloParamSets: {[string]: i32[]} = Map()
   let lx = 0
   while lx < P.nodes.length {
     const ln = nodeAt(lx)
@@ -490,6 +491,17 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
         us.push(-1)
       }
     }
+    // A call through one function that cannot be an id runs its one closure body: the sets its
+    // calls hand one parameter meet there.
+    const lone = if lcs >= 0 && fnTagMembers(lcs).length == 1 { fnTagMembers(lcs)[0] } else { -1 }
+    if ln is Call && lone >= 0 && !ftIdOk(lone) {
+      for a, ai in ln.callArgs {
+        const k = i32ToStr(lone) + "#" + i32ToStr(ai)
+        const hs: i32[] = (cloParamSets[k] ?? []).slice(0)
+        ftHeldSets(nodeTyIxOf(parenPeelIx(a)), hs, [])
+        cloParamSets[k] = hs
+      }
+    }
     if ln is Call && lm is Member && ftSetlessIn(nodeTyIxOf(lm.memObj), 0) {
       for a in ln.callArgs {
         // A spread hands its list's elements.
@@ -556,6 +568,11 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       }
     }
     lx = lx + 1
+  }
+  // Sets meeting at one closure parameter have no one id there: each is held as that closure.
+  const cloHanded: {[i32]: boolean} = Map()
+  for _k, hs in cloParamSets {
+    for e in if hs.length >= 2 { hs } else { [] } { cloHanded[e] = true }
   }
   // A set nested with an extern is one: a closure converts to no id.
   while work.length > 0 {
@@ -647,6 +664,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       && ftIdOk(ms[0])
       && ((best[ms[0]] ?? -1) >= 0
         || ftNoOneSig(ms[0])
+        && !(cloHanded[s] ?? false)
         && (!(stored[s] ?? false) || ftCalledAtTwoSigs(uses[s] ?? []))) {
       tagged.push(s)
       isTag[s] = true
