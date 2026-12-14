@@ -116,12 +116,19 @@ import {
   rowRep,
   thunkMembersTaken,
 } from "./ir_build"
-import { irAstKind, irInitProgressHook, irStartPrologueHook } from "./ir_lower"
+import {
+  cellDeclValtype,
+  cellZeroInit,
+  irAstKind,
+  irInitProgressHook,
+  irStartPrologueHook,
+} from "./ir_lower"
 import {
   declName,
   fnrepFlipOn,
   fnrepWalkOn,
   irFnrepCallers,
+  irFnrepParamHolds,
   irFnrepRebuildUnits,
   startPosOf,
 } from "./ir_fnrep"
@@ -817,8 +824,6 @@ import {
   fbEmitLocalsVec,
   fbEnd,
   fbEndFunc,
-  fbF32Const,
-  fbF64Const,
   fbFieldMutability,
   fbGlobalGet,
   fbGlobalSet,
@@ -846,9 +851,7 @@ import {
   fbUnionBoxPayloadType,
   fbUnionBoxRootType,
   fbUnreachable,
-  fbV128ConstZero,
   fbValtype,
-  fbValtypeNullable,
   fbVidFieldDecl,
   mapKeysBackTyOfKey,
   mapKeysWrapTyOfKey,
@@ -7616,22 +7619,12 @@ function renderGlobalEntries() {
           // A non-constexpr init (a `global.get`+`struct.get`, a reference to another global, a call,
           // etc.) cannot be a WasmGC constant expression. Declare the cell nullable and zero-init it;
           // the synthetic start function below runs the real init via `global.set` before any other code, so reads never see the zero. The cell stays mutable.
+          // The cell is declared at its storage decision (`cellDeclValtype`), zero-initialized.
           const ck = globalCellKind(globalStmts[gi])
-          const cs = letCellSlot(globalStmts[gi], -1, ck)
-          fbValtypeNullable(ck, cs) // nullable valtype
-          wU8(1)                    // 0x01 mutable
-          if ck == "i32" || ck == "nulbool" {
-            fbI32Const(0) // i32 scalar zero
-          } else if ck == "i64" {
-            fbI64Const(0, 0) // i64 scalar zero (Slice 1)
-          } else if ck == "f64" {
-            fbF64Const("0.0") // f64 scalar zero (Slice 3)
-          } else if ck == "f32" {
-            fbF32Const("0.0") // f32 scalar zero (Slice 5)
-          } else if ck == "v128" {
-            fbV128ConstZero() // v128 zero; the start function stores the real vector
-          } else {
-            fbRefNullForKind(ck, cs) // ref.null zero
+          wBytes(cellDeclValtype(globalStmts[gi]))
+          wU8(1) // 0x01 mutable
+          if !cellZeroInit(globalStmts[gi]) {
+            fbRefNullForKind(ck, letCellSlot(globalStmts[gi], -1, ck))
           }
           fbEnd() // 0x0b end of init expr
         } else {
@@ -8073,6 +8066,7 @@ function fnAddrTakenRuns(n: i32): i32 {
 // `emitFuncCode` lays out for it; its registry is kept for its emission (`preFrames`).
 function prebuildFns(n: i32) {
   irPrebuildReset()
+  irFnrepParamHolds()
   preFrames = Map()
   instHeaderReset()
   if gInstShadow != 0 { instShadowResetHook() }
@@ -8086,8 +8080,7 @@ function prebuildFns(n: i32) {
   instShadowTables(n)
   let ci = 0
   while ci < n {
-    refuseSlotBody(ci)
-    prebuildSlot(fnStmts[ci], ci)
+    if !refusedSlotBuild(ci) { prebuildSlot(fnStmts[ci], ci) }
     ci = ci + 1
   }
   // No body has been emitted yet, so the cursor goes back to the program reset's -1.
@@ -8096,15 +8089,23 @@ function prebuildFns(n: i32) {
   return 0
 }
 
-// A template slot standing for its one refused key (`elabSlotRefusedKey`) takes that key's trap
-// body, which mono gives a refused instance it clones (`refusedInstBody`).
-function refuseSlotBody(ci: i32) {
+// A template slot standing for its one refused key (`elabSlotRefusedKey`) is built from a header
+// whose body is that key's trap, as mono gives a refused instance it clones (`refusedInstBody`);
+// false for any other slot. The template's own body is left as the parser wrote it.
+function refusedSlotBuild(ci: i32): boolean {
   const k = elabSlotRefusedKey(ci)
   const fn = if k >= 0 { nodeAt(fnStmts[ci]) } else { null }
-  if fn is FuncDecl && fn.fnBody >= 0 {
-    fn.fnBody = refusedInstBody(fn.fnName, k, fn.pos)
+  if !(fn is FuncDecl) || fn.fnBody < 0 || fnIsDead(ci) { return false }
+  const body = refusedInstBody(fn.fnName, k, fn.pos)
+  const noTp: string[] = []
+  const hdr = mkFunc(fn.fnName, noTp, fn.fnParams, fn.fnRet, body, fn.pos)
+  if !instHeaderBuild(fnStmts[ci], ci, [hdr, k, body], "") {
+    emitSoftFail = false
+    emitFail(
+      "emitProgram: the refused instance `" + fn.fnName + "` builds no trap body",
+    )
   }
-  return 0
+  return true
 }
 
 // The prebuild of slot `ci`, function `fnIx`: an instance `instHeaderSwitch` admits from its header,

@@ -132,7 +132,10 @@ builds at the rep stamped before the decision.
 **Module cells.** A global's place is its declaration's, minted with the place. A constant module
 cell's initializer is built outside the walked units, so each of its nodes down its parens is the
 cell's node too (`compiler/ir_fnrep.vl:retypeNodes`); a cell whose initializer nests another
-container is held.
+container is held. A non-constant cell holding a function (or `| null` of one) is declared at its
+binding's decided storage, read after the decision (`compiler/ir_build.vl:cellDecided`): the
+global section and a read's temp take that one valtype (`compiler/ir_lower.vl:cellDeclValtype`),
+and every write into the cell is checked against it, a misfit an internal error at the unit.
 
 A move between two places of one class is the identity by construction: no id-to-closure
 conversion, no per-position delivery arm. The conversions that remain are at a class
@@ -166,6 +169,12 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/ir_fnrep.vl:irFnrepDecide`: the class decision, over the walk's union-find.
   - `compiler/fnrep_state.vl:fnrepResultSet`: the decided storage of a function's result.
   - `compiler/fnrep_state.vl:fnrepParamSet`: the decided storage of a function's parameter.
+  - Co-producer, run before any unit is built: `compiler/ir_fnrep.vl:irFnrepParamHolds`. A keyed
+    instance's parameter whose checked type carries no tagged set, whose every read is written into
+    one binding typed at tagged set S there (`compiler/check_write_scan.vl:cwParamCellOf`), and whose
+    function is read only as a positional call's callee with every hand a declared member of S
+    (`cwDirectCallArgs`), is held at S in `fnrepParamSet`: today's storage, so the unit builds and
+    the walk sees it. The decision overwrites it where it decides the class; an undo restores it.
   - `compiler/fnrep_state.vl:fnrepLocalSet`: the decided storage of each node the re-type writes,
     for every decided class (one that passed every hold of `compiler/ir_fnrep.vl:irFnrepRetype`,
     an agreeing class included), in every frame (the module and start bodies at slot -1), by the node's source
@@ -251,6 +260,12 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/ir_fnrep.vl:irFnrepRebuildUnits`: the units built again after the decision, read by
     `compiler/emit_sections.vl:buildCodePayload`: each unit holding a re-typed node, by the node's
     frame, and each holding a place of a re-typed class or calling its parameter or result.
+  - `compiler/check_types.vl:tvFlowNote` (from `compiler/check_relate_core.vl:assignableGo`):
+    each type parameter whose value the check accepts at a slot of another type parameter of the
+    same declaration, keyed by that declaration. `tvFlowsInto` reads it transitively for
+    `compiler/check_elab_cap.vl:fnTagOwnTyParamJoins`, `fnTagSharedJoinSet` and
+    `compiler/check_set_bind.vl:sbSharedTyParam` through `fnTagTyParamFeeds`: an instance binds a
+    shared type parameter at the join of every argument whose value reaches one of its slots.
 - **Readers** (consume it):
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain, and through
     `compiler/ir_build.vl:thunkConvertedMembers` the table's thunk collection.
@@ -295,8 +310,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     Read through `compiler/tag_set_at.vl:callStorageAt`, at the frame's unit position (a start
     body's, `compiler/emit_state.vl:emitCurStartPos`): by `tagSetAt` first, where a call decided a
     closure dispatches by no tag and one decided a tag at its callee's set, and by the own-signature
-    keys (`compiler/fnrep_call_key.vl:callKeyedOwn`, `compiler/wasmEmit.vl:callInstSplitUntagged`,
-    through `callDispatchesTag`). The IR builder reads the dispatch's arms and
+    key (`compiler/fnrep_call_key.vl:callKeyedOwn`, through `callDispatchesTag`): a closure call
+    whose callee's type names no one signature (a split the check notes or an instance's fact
+    finds, or an open callee type) is keyed at its own, at the members' join. The IR builder reads the dispatch's arms and
     member ids from the one set it answers at the unit's position.
   - `compiler/tag_set_at.vl:tagCallArms`: the one answer to which member calls a call dispatches
     between by tag, read by the IR builder (at its unit position), the emitter, the classifiers
@@ -387,7 +403,8 @@ a pair that does not fit is a trap stub, and joins nothing. A member instance de
 binding's set or a syntactic argument rather than the storage class it is called through. A closure whose env is built at one
 struct type and read at another: units with one env layout take one env type. A call at one sealed
 signature running a unit built at another its `$fnsig` also lowers, including a unit keyed under an
-enclosing instance: each key is its own entry, and each unit is found at its key.
+enclosing instance: each key is its own entry, and each unit is found at its key. An instance
+binding a shared type parameter at a set that misses a value the body writes to one of its slots.
 
 ## Status and gaps
 
@@ -396,6 +413,22 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   higher-order or function-returning slot) joins the parameter's class, so the decision can
   re-type the parameter after `collectCloSigs` keyed its `$fnsig`, and the table thunk refuses;
   removed when the boundary converts a function-holding slot through its conversion entry.
+- Gap: module cells other than function cells are still declared at the legacy kind
+  (`globalCellKind`), which their builders' store rules (`cellDeclStores`, `cellHeapHolds`,
+  `holderCellTakesNull`) and a global's narrowed read (`boxCore`'s `"union"` test) read too;
+  moving those readers onto `cellDeclValtype` lets every non-constant cell take its decided
+  storage. A read of a decided cell is not checked against the declaration: it trusts the rebuild
+  rule, which builds every unit holding a place of a re-typed class again.
+- Gap: the type-parameter flow fact (`tvFlowNote`) is a type-keyed co-producer beside place-sig's
+  per-place sets, folded in when the join reads place-sig's classes (R3-3). It does not yet cover a
+  type parameter that also annotates a non-bare parameter (`xs: F[]`): the holder readers
+  `compiler/emit_elab.vl:elabSetArgBind` and `elabCallArgSetTy` key it at the holder argument's set
+  only where every argument reaching it carries that set (`elabHolderSetCovers`), and otherwise
+  hold it as a closure, whose holder conversion is refused, until R3-3, where the join reads
+  place-sig's classes at every annotation position `bindGenWalk` reaches and `elabHolderSetCovers`
+  and the holder binding in `elabSetArgBind` are deleted. Nor does it cover a flow
+  crossing declarations (a nested generic's own parameter written to the encloser's slot), or a
+  value join built without `assignable` (an `if` value).
 - Gap: a spread is a move into its literal (place-sig's Orientation), but the check holds no set
   under one, and mono's slot delivery (`compiler/emit_mono.vl:monoStoredSlotFnTy`) does not follow
   a value through a spread.
@@ -420,7 +453,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   signatures at raw argument types rather than the call's bind row are a second statement of the
   elaboration's key: removed when the decision is made before mono on check-time classes
   (R4-6/R3-3).
-- Before the decision, a function value's storage at a keyed parameter is the check's:
+- Before the decision, a function value's storage at a keyed parameter is the check's, or the
+  hold `irFnrepParamHolds` writes where the check's type carries no tagged set:
   `compiler/check_fn_tag.vl:fnTagDecide` writes it on the set the parameter's pinned type carries,
   and mono types the instance's parameter at that type (`compiler/emit_mono.vl:monoMakeInstanceParams`,
   `monoSynthPinRef`, and `monoPinRepTyOf` for an open pin). The decision writes a parameter's storage
@@ -428,7 +462,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   keeps the check's storage and its callers deliver it. Removed by FNREP R4-6, which decides before
   mono on the check-time classes: it deletes whole mono's pin storage half (`monoPinRepTyOf` and
   `monoMakeInstanceParams`' tagged arms), the check's leaf as `fnrepLeafIdAt`'s fallback
-  (`fnTagLeafId`), and mono's `fnTagTyIsTagged` reads.
+  (`fnTagLeafId`), mono's `fnTagTyIsTagged` reads, and the hold, whose position test is a second
+  statement of the composition's move relation (`arrowComposedParamPlaces`).
 - The composition's per-instance join (`compiler/arrow_compose.vl:acHeldJoin`) is a co-producer of
   the member sets place-sig computes (`compiler/check_place_sig.vl:psBuild`): its instances are
   keyed by the elaboration's routine (`elabCanon`), place-sig's by INST's

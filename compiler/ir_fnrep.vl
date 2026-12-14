@@ -4,7 +4,11 @@ import {
   fvaListDecidedAt,
 } from "./check_fn_tag_facts"
 import { fnrepAssignTargetOf } from "./fnrep_decided"
-import { ikOwnBindings } from "./check_write_scan"
+import {
+  cwDirectCallArgs,
+  cwParamCellOf,
+  ikOwnBindings,
+} from "./check_write_scan"
 import { nodeRepTyIx } from "./check_core_state"
 // FNREP R1's shadow: over every kept unit's IR, the places that hold a function value, joined by
 // the moves between them into classes, each class's members and the signatures it is called at,
@@ -699,6 +703,7 @@ export function irFnrepReset() {
   dcCallee = []
   dcArity = []
   fnrepResultsClear()
+  parHolds = []
   fnrepParamsReset()
   fnrepLocalsReset()
   fnrepLeavesReset()
@@ -2831,6 +2836,90 @@ function stmt(fnPos: i32, f: IrFn, id: i32, n: IrNode) {
   return 0
 }
 
+// Before any unit is built: a parameter whose reads all write into one cell holding tagged set S,
+// and whose every hand is a member of S, is held at S's tag in each instance whose checked type
+// for it carries no tagged set, so each hand, a declared member, is delivered as its id. The holds
+// are found once a program; the re-type applies them again after it clears the table.
+let parHolds: i32[] = []
+
+export function irFnrepParamHolds(): i32 {
+  parHolds = []
+  let pos = 0
+  while pos < fnStmts.length {
+    const fx = fnStmts[pos]
+    const k = elabKeyAtPos(pos)
+    // A keyed unit's only: an unkeyed parameter's storage is its node's re-type.
+    const d = if k >= 0 && k < ekDecl.length { ekDecl[k] } else { -1 }
+    const fd = if d >= 0 { nodeAt(d) } else { null }
+    const fn = nodeAt(fx)
+    if fd is FuncDecl
+      && fn is FuncDecl
+      && fd.fnParams.length == fn.fnParams.length {
+      let i = 0
+      while i < fd.fnParams.length {
+        const st = paramCellTagTy(fd.fnParams[i], fx)
+        if st >= 0 && handsWithin(d, i, fnTagMembers(fnTagSetOfTy(st))) {
+          parHolds.push(pos)
+          parHolds.push(i)
+          parHolds.push(st)
+        }
+        i = i + 1
+      }
+    }
+    pos = pos + 1
+  }
+  return parHoldsApply()
+}
+
+function parHoldsApply(): i32 {
+  let j = 0
+  while j + 2 < parHolds.length {
+    fnrepParamSet(parHolds[j], parHolds[j + 1], parHolds[j + 2], 1)
+    j = j + 3
+  }
+  return 0
+}
+
+// The tagged type at frame `fnIx` of the cell every read of parameter `p` writes into, where `p`'s
+// own type there is a closed function type carrying no tagged set; else -1.
+function paramCellTagTy(p: i32, fnIx: i32): i32 {
+  const t = scopeTyAt(p, fnIx)
+  if t < 0 || irTyOpen(t) || !(tyAt(t) is TyFunc) || fnTagTyIsTagged(t) {
+    return -1
+  }
+  const cell = cwParamCellOf(p)
+  const c = if cell >= 0 { scopeTyAt(cell, fnIx) } else { -1 }
+  return if c >= 0 && fnTagTyIsTagged(c) { c } else { -1 }
+}
+
+// Whether `d` is called only by name and every argument those calls hand parameter `i` names a
+// declared function in `ms`.
+function handsWithin(d: i32, i: i32, ms: i32[]): boolean {
+  const args = cwDirectCallArgs(d, i)
+  if args == null || args.length == 0 { return false }
+  for a in args {
+    const x = unwrapParen(a)
+    const m = if x >= 0 && nodeAt(x) is Ident { identDeclOf(x) } else { -1 }
+    if m < 0 || !(nodeAt(m) is FuncDecl) || !i32ListHas(ms, m) { return false }
+  }
+  return true
+}
+
+// The hold of parameter `i` of unit `u` back in the table, or the entry cleared where it has none:
+// an undone class keeps the storage its prebuilt units read.
+function parHoldRestore(u: i32, i: i32) {
+  let j = 0
+  while j + 2 < parHolds.length {
+    if parHolds[j] == u && parHolds[j + 1] == i {
+      fnrepParamSet(u, i, parHolds[j + 2], 1)
+      return 0
+    }
+    j = j + 3
+  }
+  fnrepParamSet(u, i, -1, -1)
+  return 0
+}
+
 // Walks unit `f`, kept at `fnStmts` slot `fnPos`, before its compaction drops the tables the
 // walk reads.
 export function irFnrepUnit(fnPos: i32, f: IrFn, declVar: {[i32]: i32}) {
@@ -3915,6 +4004,8 @@ export function irFnrepRetype(): i32 {
   fnrepLocalsReset()
   fnrepLeavesReset()
   fnrepCallsReset()
+  // Today's storage, which the decision overwrites where it decides a class.
+  parHoldsApply()
   decRetypedResult = 0
   decHeldResultDeclinedCaller = 0
   decHeldResultHole = 0
@@ -6190,7 +6281,7 @@ function retypeNodeAt(n: i32, fx: i32, t: i32, s: i32) {
 function keyedTablesClear(qs: i32[]) {
   for q in qs {
     const u = placeUnit[q]
-    fnrepParamSet(u, (placeParSlot[q] ?? -1) - envSlotShift(fnStmts[u]), -1, -1)
+    parHoldRestore(u, (placeParSlot[q] ?? -1) - envSlotShift(fnStmts[u]))
   }
   return 0
 }

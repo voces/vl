@@ -188,6 +188,7 @@ import {
   Spread,
   TypeRef,
   WhileStmt,
+  annTsOf,
   callTyArgsOf,
   elseIfLink,
   fnNameIsLambda,
@@ -202,6 +203,7 @@ import {
   nodeSpineChildren,
   ovPickFns,
   shapeRowOf,
+  tsMentionsAnyName,
 } from "./ast"
 import {
   elabRelayWrittenSigOf,
@@ -379,6 +381,7 @@ import {
   fnTagSharedJoinSet,
   fnTagSlotMembers,
   fnTagTyIsTagged,
+  fnTagTyParamFeeds,
   paramCopySeedOf,
 } from "./check_elab_cap"
 import {
@@ -3655,18 +3658,14 @@ function elabCallArgSetTy(call: i32, decl: i32, p: i32, from: i32): i32 {
     !(q is Param)
     || q.parType >= 0
       && !fnTagOwnTyParamJoins(f, p, [])
-      && !elabTyHoldsOwnTyParam(nodeTyIxOf(f.fnParams[p]), f, [])
+      && (!elabTyHoldsOwnTyParam(nodeTyIxOf(f.fnParams[p]), f, [])
+      || !elabHolderSetCovers(f, p, elabCallArgTys(cn, from)))
   ) {
     return -1
   }
   // A parameter a list of the callee's body joins with others is bound at the joined set (D15577).
   if q.parType < 0 {
-    const ats: i32[] = []
-    for a in cn.callArgs {
-      const w = if from >= 0 { elabEmitNodeTy(parenPeelIx(a), from) } else { -1 }
-      ats.push(if w >= 0 { w } else { nodeTyIxOf(parenPeelIx(a)) })
-    }
-    const js = fnTagListJoinSet(decl, f, p, ats)
+    const js = fnTagListJoinSet(decl, f, p, elabCallArgTys(cn, from))
     if fnTagSetIsTagged(js) { return fnTagSetTy(js) }
   }
   const ax = parenPeelIx(cn.callArgs[p])
@@ -3675,6 +3674,62 @@ function elabCallArgSetTy(call: i32, decl: i32, p: i32, from: i32): i32 {
   // A parameter of the calling instance handed on holds the set that instance binds it to.
   const it = if ax >= 0 && from >= 0 { elabEmitNodeTy(ax, from) } else { -1 }
   return if fnTagSetIsTagged(fnTagSetOfTy(it)) || fnTagHoldsTy(it) { it } else { -1 }
+}
+
+// Each argument type of call `cn`, closed at instance `from` where the template leaves it open.
+function elabCallArgTys(cn: Call, from: i32): i32[] {
+  const ats: i32[] = []
+  for a in cn.callArgs {
+    const w = if from >= 0 { elabEmitNodeTy(parenPeelIx(a), from) } else { -1 }
+    ats.push(if w >= 0 { w } else { nodeTyIxOf(parenPeelIx(a)) })
+  }
+  return ats
+}
+
+// The set argument type `at` binds type parameter `nm` to where parameter `p`'s annotation holds
+// it (`bindGenWalk`), -1 where none.
+function elabArgTyParamSet(p: i32, at: i32, nm: string): i32 {
+  const an: string[] = []
+  const atys: i32[] = []
+  bindGenWalk(nodeTyIxOf(p), at, an, atys)
+  let j = 0
+  while j < an.length && j < atys.length {
+    if an[j] == nm { return fnTagSetOfTy(atys[j]) }
+    j = j + 1
+  }
+  return -1
+}
+
+// Whether, for each type parameter of `f` that holder parameter `i`'s annotation names, every other
+// argument of types `ats` reaching it, by its annotation or a flow (`fnTagTyParamFeeds`), carries
+// the set the holder's argument binds it to: only then is that set the type parameter's.
+function elabHolderSetCovers(f: FuncDecl, i: i32, ats: i32[]): boolean {
+  if i < 0 || i >= f.fnParams.length || i >= ats.length { return false }
+  const pn = nodeAt(f.fnParams[i])
+  if !(pn is Param) || pn.parType < 0 { return true }
+  for nm in f.fnTyParams {
+    const one: string[] = [nm]
+    if tsMentionsAnyName(annTsOf(pn.parType), one) {
+      const hs = elabArgTyParamSet(f.fnParams[i], ats[i], nm)
+      const reach: string[] = [nm]
+      for g in fnTagTyParamFeeds(f, nm) { reach.push(g) }
+      let k = 0
+      while k < f.fnParams.length {
+        const q = nodeAt(f.fnParams[k])
+        for g in if k != i && q is Param && q.parType >= 0 { reach } else { [] } {
+          const gs: string[] = [g]
+          if q is Param && tsMentionsAnyName(annTsOf(q.parType), gs) {
+            if k >= ats.length
+              || elabArgTyParamSet(f.fnParams[k], ats[k], g) != hs {
+              return false
+            }
+          }
+        }
+        k = k + 1
+      }
+    }
+  }
+  return true
 }
 
 // Whether declared type `t` holds one of `f`'s own type parameters as a list element, a map value or
@@ -14852,6 +14907,7 @@ function elabSetArgBind(ix: i32, names: string[], tys: i32[], k: i32): i32[] {
       && pn is Param
       && pn.parType >= 0
       && elabTyHoldsOwnTyParam(nodeTyIxOf(f.fnParams[i]), f, [])
+      && elabHolderSetCovers(f, i, ats)
       && fnTagHoldsTy(st)
     ) {
       // A holder of the callee's own type parameter, handed a holder of a tagged set, binds that
@@ -20268,6 +20324,8 @@ function elabOutTyVia(t: i32, k: i32, via: i32, dflt: boolean): i32 {
   elabFnIdsIn(t, ds, [])
   const names: string[] = []
   const tys: i32[] = []
+  const retNames: string[] = []
+  const retTys: i32[] = []
   for d in ds {
     const seen: i32[] = []
     let r = if via >= 0 { elabParamReachedOf(k, d, via, seen) } else { elabReachedOf(k, d) }
@@ -20300,9 +20358,17 @@ function elabOutTyVia(t: i32, k: i32, via: i32, dflt: boolean): i32 {
         if rv is TyVar {
           names.push(rv.tvName)
           tys.push(rt)
+          retNames.push(rv.tvName)
+          if !i32ListHas(retTys, rt) { retTys.push(rt) }
         }
       }
     }
+  }
+  // A set's type is spelled with one member's variables: where its members return different
+  // types, each member's result variable is their join, which a call through the set returns.
+  const retJoin = if retTys.length >= 2 { tyOfMembers(retTys) } else { -1 }
+  for n, ri in names {
+    if retJoin >= 0 && strListHas(retNames, n) { tys[ri] = retJoin }
   }
   const s = substTyDeep(t, names, tys)
   if s < 0 || s >= T.tys.length || tyHasTyVar(s) { return -1 }
