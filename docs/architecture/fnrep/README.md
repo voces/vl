@@ -219,6 +219,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     argument lists is an extern, no tagged dispatch: the lambda would have no one id
     (`ftLamArgsAgree`, each member's instance read from `holeBindInstance`). It then asks the next check for an adapter at each delivery of a tagged set, or one whose
     result widens, and refuses a call through an untagged set that owes one.
+  - The joins the rule decides are minted before it (`compiler/check_elab_cap.vl:fnTagWriteJoinsMint`):
+    a list an un-annotated parameter seeds, whose slots the body writes with another parameter or
+    a declared function, holds at each call the union of the set the call hands the parameter and
+    the sets written there (`fnTagListJoinSetOf`). The parameter is bound at that union, so the
+    list and the parameter are one set before any unit is built.
   - The written-destination rule, one predicate for both decisions: a parameter or binding
     written at a type holding a closed function type no set tags (or a union one of whose members
     is such a type) is a destination where a set handed to it is an extern, held as a closure

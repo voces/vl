@@ -6705,6 +6705,8 @@ function fnTagListJoinSetOf(
   const jp = elabListJoinSource(d, f)
   if jp < 0 { return -1 }
   const ps: i32[] = [i32ListIndexOf(f.fnParams, jp)]
+  // The declared functions the body writes into the list's slots, each a hand of its own set.
+  const fws: i32[] = []
   const todo: i32[] = [f.fnBody]
   while todo.length > 0 {
     const x = todo.pop() ?? -1
@@ -6712,11 +6714,13 @@ function fnTagListJoinSetOf(
       if elabSlotWriteList(x) == d {
         const w = i32ListIndexOf(f.fnParams, elabAssignedParamOf(x, f))
         if w >= 0 && !i32ListHas(ps, w) { ps.push(w) }
+        const fw = if w < 0 { elabAssignedDeclFnOf(x) } else { -1 }
+        if fw >= 0 { fws.push(fw) }
       }
       for c in nodeChildren(x) { todo.push(c) }
     }
   }
-  if ps.length < 2 || !i32ListHas(ps, i) { return -1 }
+  if ps.length + fws.length < 2 || !i32ListHas(ps, i) { return -1 }
   let jt = -1
   let diff = false
   for q in ps {
@@ -6725,6 +6729,13 @@ function fnTagListJoinSetOf(
     if fnTagSetOfTy(qt) < 0 { return fnTagListJoinOpenSet(fd, ps, args) }
     if jt >= 0 && fnTagSetOfTy(qt) != fnTagSetOfTy(jt) { diff = true }
     jt = if jt < 0 { qt } else { fnTagJoinedSetTy(jt, qt) }
+    if jt < 0 { return -1 }
+  }
+  for fw in fws {
+    const wt = nodeTyIxOf(fw)
+    if fnTagSetOfTy(wt) < 0 { return -1 }
+    if fnTagSetOfTy(wt) != fnTagSetOfTy(jt) { diff = true }
+    jt = fnTagJoinedSetTy(jt, wt)
     if jt < 0 { return -1 }
   }
   // Every call joins at the union of what all calls hand the joined parameters, so one instance
@@ -7308,7 +7319,8 @@ function elabListSourceOf(d: i32, fn: FuncDecl, join: boolean): i32 {
           || elabListHandedWhole(p, x)
           || elabSlotWriteList(g) == d
           && (elabAssignedParamOf(g, fn) == pd
-          || join && elabAssignedParamOf(g, fn) >= 0)
+          || join && elabAssignedParamOf(g, fn) >= 0
+          || join && elabAssignedDeclFnOf(g) >= 0)
         if !kept && (!(pn is Index) || pn.idxArr != x) { return -1 }
         if !kept && (!(gn is Call) || parenPeelIx(gn.callFn) != p) { return -1 }
       }
@@ -7346,6 +7358,18 @@ export function elabAssignedParamOf(g: i32, fn: FuncDecl): i32 {
   if v < 0 || v >= P.nodes.length || !(nodeAt(v) is Ident) { return -1 }
   const src = identDeclOf(v)
   return if i32ListHas(fn.fnParams, src) { src } else { elabParamCopyOf(src, fn) }
+}
+
+// The named declared function the value assigned at `g` reads, as a slot write holds it; -1 for
+// another node or value.
+function elabAssignedDeclFnOf(g: i32): i32 {
+  const n = if g >= 0 && g < P.nodes.length { nodeAt(g) } else { null }
+  if !(n is BinExpr) { return -1 }
+  const v = parenPeelIx(n.binRight)
+  if v < 0 || v >= P.nodes.length || !(nodeAt(v) is Ident) { return -1 }
+  const d = identFnDeclOf(v)
+  const dn = if d >= 0 { nodeAt(d) } else { null }
+  return if dn is FuncDecl && dn.fnName != "" && !fnNameIsLambda(dn.fnName) { v } else { -1 }
 }
 
 // Whether list read `x` is a positional argument of call `p` to a named function whose parameter
