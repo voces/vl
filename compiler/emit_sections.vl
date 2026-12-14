@@ -128,6 +128,7 @@ import {
   fnrepFlipOn,
   fnrepWalkOn,
   irFnrepCallers,
+  irFnrepParamHolds,
   irFnrepRebuildUnits,
   startPosOf,
 } from "./ir_fnrep"
@@ -8065,6 +8066,7 @@ function fnAddrTakenRuns(n: i32): i32 {
 // `emitFuncCode` lays out for it; its registry is kept for its emission (`preFrames`).
 function prebuildFns(n: i32) {
   irPrebuildReset()
+  irFnrepParamHolds()
   preFrames = Map()
   instHeaderReset()
   if gInstShadow != 0 { instShadowResetHook() }
@@ -8078,8 +8080,7 @@ function prebuildFns(n: i32) {
   instShadowTables(n)
   let ci = 0
   while ci < n {
-    refuseSlotBody(ci)
-    prebuildSlot(fnStmts[ci], ci)
+    if !refusedSlotBuild(ci) { prebuildSlot(fnStmts[ci], ci) }
     ci = ci + 1
   }
   // No body has been emitted yet, so the cursor goes back to the program reset's -1.
@@ -8088,15 +8089,23 @@ function prebuildFns(n: i32) {
   return 0
 }
 
-// A template slot standing for its one refused key (`elabSlotRefusedKey`) takes that key's trap
-// body, which mono gives a refused instance it clones (`refusedInstBody`).
-function refuseSlotBody(ci: i32) {
+// A template slot standing for its one refused key (`elabSlotRefusedKey`) is built from a header
+// whose body is that key's trap, as mono gives a refused instance it clones (`refusedInstBody`);
+// false for any other slot. The template's own body is left as the parser wrote it.
+function refusedSlotBuild(ci: i32): boolean {
   const k = elabSlotRefusedKey(ci)
   const fn = if k >= 0 { nodeAt(fnStmts[ci]) } else { null }
-  if fn is FuncDecl && fn.fnBody >= 0 {
-    fn.fnBody = refusedInstBody(fn.fnName, k, fn.pos)
+  if !(fn is FuncDecl) || fn.fnBody < 0 || fnIsDead(ci) { return false }
+  const body = refusedInstBody(fn.fnName, k, fn.pos)
+  const noTp: string[] = []
+  const hdr = mkFunc(fn.fnName, noTp, fn.fnParams, fn.fnRet, body, fn.pos)
+  if !instHeaderBuild(fnStmts[ci], ci, [hdr, k, body], "") {
+    emitSoftFail = false
+    emitFail(
+      "emitProgram: the refused instance `" + fn.fnName + "` builds no trap body",
+    )
   }
-  return 0
+  return true
 }
 
 // The prebuild of slot `ci`, function `fnIx`: an instance `instHeaderSwitch` admits from its header,
