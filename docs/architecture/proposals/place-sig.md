@@ -91,7 +91,10 @@ producer, because a type-fitting set beside it for effects would be a second pro
   moves every argument of a built-in on a receiver an open instance leaves a type variable into its
   elements; only a module boundary or an escape leaves a place opaque there. The judge's build keeps
   open instances opaque, so a binding's class the elaboration states is the decision build's, which
-  can hold a set where the judge's holds an unknown supplier.
+  can hold a set where the judge's holds an unknown supplier. A plain binding fed by an instance's
+  result holds the union over that instance's callers, so its class can be wider than the set the
+  elaboration's key for that call holds; the elaboration states such a class only where its set is
+  tagged.
 - **Readers:** the tag decision, per container slot (`fnTagSlotReaches`); the
   check's set-call rows (`placeSigSetCallRows`); the type of a call's callee and
   of each container whose slot reaches it, the elaboration's callee rungs where an aliased write
