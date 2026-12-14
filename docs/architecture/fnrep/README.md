@@ -241,7 +241,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     has no one signature and the destination takes each member at its own (two or more members at a
     closed function type, or a record literal's field); not where a join, or a lambda, one storage,
     is delivered at two function types and a member's type, holding a hole or a type parameter,
-    takes its signature from there; and, at a function type, not where a set the extern worklist
+    takes its signature from there, nor where a set is handed to callbacks at two closed function
+    types (`ftSigsAgree`); and, at a function type, not where a set the extern worklist
     reaches from it by nesting or a slot join is such a set or holds members that return differing
     types at the delivery's parameters (`ftRetsApart`). The deliveries are gathered before any is
     decided. The leaves are the member
@@ -504,10 +505,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   a map value is the id where its type is open, and `F | null` is `i32 | null` for every tagged
   set. Removed by FNREP R4-6, when rows are keyed by the decided storage.
 - Gap: the check's rule makes a set an extern where any one of its whole deliveries passes
-  `ftCloCovers`, not only where every delivery does; and the callback block's two-signature test
-  (`cbSigs` in `ftDecideByRule`) decides one closure per signature beside `ftSigsAgree`, apart from
-  the whole deliveries. Both fold into one per-set decision over the gathered deliveries, removed
-  with the check's rule by FNREP R4-6.
+  `ftCloCovers`, not only where every delivery does; it folds into one per-set decision over the
+  gathered deliveries, removed with the check's rule by FNREP R4-6.
 - Legacy: a list literal holding an alias of a captured, reassigned function binding takes one call
   signature in mono only where every read of the literal (itself or a `const` binding of it) is a
   one-variable for-in whose variable is only a callee dispatching by tag
