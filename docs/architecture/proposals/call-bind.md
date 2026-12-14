@@ -42,7 +42,11 @@ replaces: the arity and default handling of `compiler/check_calls.vl:callFtyNorm
 the UFCS copy of it in `compiler/check_member_call.vl`; `compiler/emit_rewrite.vl:drwFillDefaults`
 and its per-instance calls in `emit_mono.vl`; `compiler/wasmEmit.vl:orderedDirectArgs`;
 `compiler/emit_mono.vl:monoArgsInParamOrder`; and the named-argument reorder in
-`compiler/check_pins.vl`. `restCallPack`, which already rewrites the arena once, is the model.
+`compiler/check_pins.vl`; and the elaboration's reader `compiler/fn_param_key.vl:fpkArgOfParam`
+(a self-function call's receiver, then `orderArgsByParamNames`), with the positional readers of a
+hole row's call it does not yet serve (`emit_elab.vl:elabCallSetSrc`, `elabCallBindSets`,
+`elabPinsUnheld`, `elabStorageEntries`, `elabRetParamArg`, `elabArgRowTy`). `restCallPack`, which already rewrites the arena once, is
+the model.
 The arity readers in `emit_rewrite.vl`, `inst_ty.vl`, `check_overload.vl`, `check_demands.vl`,
 `check_member_call.vl`, `check_leaf_steps.vl` and `std_exports.vl` move onto the type's marks.
 A function that has an omittable parameter and is used as a value gets a value-call entry that
