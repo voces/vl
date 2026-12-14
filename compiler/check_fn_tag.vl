@@ -68,9 +68,13 @@ import {
 
 import {
   assignable,
+  bindGenWalk,
+  holeArgLamDecl,
+  holeBindInstance,
   holeLamRetAt,
   memberRetTermAt,
   tErr,
+  widenLitTy,
 } from "./check_relate_core"
 import {
   T,
@@ -380,6 +384,81 @@ function ftPushTo(m: {[i32]: i32[]}, k: i32): i32[] {
   const l = m[k] ?? []
   m[k] = l
   return l
+}
+
+// Whether no two members of set `s` provably call a hole lambda a call through it hands over
+// (`holeArgLamDecl`: a literal or a binding of one) at differing closed argument lists.
+function ftLamArgsAgree(s: i32, calls: i32[]): boolean {
+  for c in calls {
+    const cn = nodeAt(c)
+    const cs = if cn is Call { fnTagSetOfTy(nodeTyIxOf(parenPeelIx(cn.callFn))) } else { -1 }
+    if cn is Call && (fnTagCallSetOf(c) == s || cs == s) {
+      for a, i in cn.callArgs {
+        const at = nodeTyIxOf(parenPeelIx(a))
+        if holeArgLamDecl(a) >= 0
+          && at >= 0
+          && at < T.tys.length
+          && tyAt(at) is TyFunc {
+          let first: i32[] = []
+          for m in fnTagMembers(s) {
+            const ps = ftParamCallArgTys(m, i, cn, at)
+            if ps.length > 0 {
+              if first.length == 0 { first = ps }
+              else if !ftTysAgree(first, ps) { return false }
+            }
+          }
+        }
+      }
+    }
+  }
+  return true
+}
+
+// The closed argument list member `m` calls its hole parameter `i` at when call `c` hands it the
+// function value typed `at` (`holeBindInstance`, its own type parameters bound by `c`'s other
+// arguments); [] where its calls stay open, disagree or there are none.
+function ftParamCallArgTys(m: i32, i: i32, c: Call, at: i32): i32[] {
+  const none: i32[] = []
+  const sig = if m >= 0 && m < P.nodes.length { nodeTyIxOf(m) } else { -1 }
+  const st = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+  if !(st is TyFunc) || i >= st.fnParamTypes.length { return none }
+  const pv = tyAt(st.fnParamTypes[i])
+  const rf = tyAt(at)
+  if !(pv is TyVar) || !(rf is TyFunc) { return none }
+  const names: string[] = [pv.tvName]
+  const tys: i32[] = [at]
+  for a, j in c.callArgs {
+    if j != i && j < st.fnParamTypes.length {
+      bindGenWalk(
+        st.fnParamTypes[j],
+        widenLitTy(nodeTyIxOf(parenPeelIx(a))),
+        names,
+        tys,
+      )
+    }
+  }
+  const inst = holeBindInstance(
+    names,
+    tys,
+    0,
+    mkFuncTy(rf.fnParamTypes, TY_I32),
+    m,
+  )
+  const it = if inst >= 0 { tyAt(inst) } else { null }
+  if !(it is TyFunc) { return none }
+  for t in it.fnParamTypes {
+    if t < 0 || tyHasTyVar(t) || tyHoldsHole(t) { return none }
+  }
+  return it.fnParamTypes
+}
+
+// Whether type lists `a` and `b` are the same types, position by position.
+function ftTysAgree(a: i32[], b: i32[]): boolean {
+  if a.length != b.length { return false }
+  for t, k in a {
+    if !tySame(t, b[k]) { return false }
+  }
+  return true
 }
 
 // Tags each set of two or more declared functions, none capturing, delivered at no closed function
@@ -729,6 +808,14 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
         if w != e { kept.push(w) }
       }
       work = kept
+    }
+  }
+  // A set a call hands an un-annotated lambda its members call at differing arguments has no one
+  // id for the lambda: each member types it apart, so the set is no tagged dispatch.
+  for s in all {
+    if !(ext[s] ?? false) && !ftLamArgsAgree(s, calls) {
+      ext[s] = true
+      work.push(s)
     }
   }
   // A set nested with an extern is one: a closure converts to no id.
