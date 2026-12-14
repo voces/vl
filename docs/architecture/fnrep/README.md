@@ -222,8 +222,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (`compiler/check_fn_tag_facts.vl:fnTagWrittenHoldsFn`, `fnTagUnionHoldsFn`). The check reads
     it in `ftDecideByRule`; the IR decision reads it for a parameter's source declaration
     (`compiler/ir_fnrep.vl:paramWrittenClosedFn`), where an instance's annotation mono wrote is no
-    boundary. There a written closed parameter is a boundary for an argument the check tagged, or
-    one whose function type is the written type slot for slot with no slot holding a function
+    boundary. There a written closed parameter is a boundary for an argument the check tagged, or,
+    at a lambda's parameter (a lambda is held as a value), one whose function type is the written
+    type slot for slot with no slot holding a function, a union or a record
     (`compiler/ir_fnrep.vl:argAtWrittenFn`); any other argument joins the parameter's class, which
     a conversion entry serves.
   - The one crossing between the two storages is `compiler/ir_build.vl:irConvert`: a value held as
