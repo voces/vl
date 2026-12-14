@@ -322,10 +322,13 @@ function psSlot(o: i32, oi: i32, k: string): i32 {
 
 // A read of slot `k` of whatever container the value at `p` holds: a fresh place each such slot
 // moves into, once the closure knows the containers.
-function psKidOf(p: i32, k: string): i32 {
+function psKidOf(p: i32, k: string): i32 { return psKidAt(p, k, -1) }
+
+// `psKidOf`, the read made at node `at` (-1 none).
+function psKidAt(p: i32, k: string, at: i32): i32 {
   if p < 0 { return -1 }
   const q = pcNewPlace(PS)
-  psAccess(p, k, q, false, -1)
+  psAccess(p, k, q, false, at)
   return q
 }
 
@@ -1181,7 +1184,7 @@ function psBuiltinCall(e: i32, cn: Call, inst: i32, cur: i32): i32 {
     ),
   )
   const recv = psVal(psRecv(cn.callFn), inst, cur)
-  const el = psKidOf(recv, "[]")
+  const el = psKidAt(recv, "[]", e)
   // In the decision's build a built-in on a receiver an open instance leaves a type variable moves
   // every argument into the receiver's elements and reads its result from them: an over-reading
   // of every container's signature.
@@ -2556,6 +2559,23 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
   psTemplate = false
   psBuild()
   psOpenFlow = false
+  // The sets each slot's reads and writes are typed at: a slot one of them covers is stored at it.
+  const accSets: {[i32]: i32[]} = Map()
+  let a = 0
+  while a < psAccPlace.length {
+    const at = psAccNode[a]
+    const st = if at >= 0 && at < P.nodes.length { fnTagSetOfTy(nonNullTy(nodeTyIxOf(at))) } else { -1 }
+    for k in if st >= 0 { psSet[psAccPlace[a]] ?? [] } else { [] } {
+      const sq = if k != PS_OPAQUE_KEY && !psKeyIsFn(k) { psSlots[i32ToStr(psKeyDecl(k)) + "/" + i32ToStr(psKeyInst(k)) + "/" + psAccName[a]]
+        ?? -1 } else { -1 }
+      if sq >= 0 {
+        const l = accSets[sq] ?? []
+        l.push(st)
+        accSets[sq] = l
+      }
+    }
+    a = a + 1
+  }
   for key, q in psSlots {
     // The key is `o/oi/k` (`psSlot`): the container node, its instance and the slot.
     let p1 = -1
@@ -2574,11 +2594,20 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
     }
     const ct = if p2 > p1 && p1 > 0 && o < P.nodes.length { nonNullTy(nodeTyIxOf(o)) } else { -1 }
     const t = if ct >= 0 { psSlotSetOf(ct, key.slice(p2 + 1, key.length)) } else { -1 }
-    const ms = if t >= 0 { out[t] ?? [] } else { [] }
-    for m in if t >= 0 { setOf(q) } else { [] } {
+    const sq = setOf(q)
+    let joined = false
+    for js in accSets[q] ?? [] {
+      let all = true
+      for m in sq {
+        if m >= 0 && !psHasI(fnTagMembers(js), m) { all = false }
+      }
+      if all { joined = true }
+    }
+    const ms = if t >= 0 && !joined { out[t] ?? [] } else { [] }
+    for m in if t >= 0 && !joined { sq } else { [] } {
       if !psHasI(ms, m) { ms.push(m) }
     }
-    if t >= 0 { out[t] = ms }
+    if t >= 0 && !joined { out[t] = ms }
   }
   return out
 }
