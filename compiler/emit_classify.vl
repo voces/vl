@@ -3339,7 +3339,10 @@ export function letCellSlot(stmtIx: i32, fnIx: i32, k: VKind): i32 {
   // A map's shape is read off its type; a list's row is what its stores and initializer
   // deliver, which its type's rep cannot see.
   if k == "map" || k == "nulmap" { return letMapShapeOfTy(stmtIx, fnIx) }
-  if k == "reflist" { return letRefListSlot(stmtIx, fnIx) }
+  if k == "reflist" {
+    const ls = letRefListSlot(stmtIx, fnIx)
+    return if ls >= 0 { ls } else { letTagOpenRowMint(stmtIx, fnIx) }
+  }
   // A packed list's row is a function of its type alone.
   if k == "u8list" || k == "nulu8list" {
     return repSlotOfKind(k, letBindTy(stmtIx, fnIx))
@@ -3361,22 +3364,30 @@ export function letArmCellRow(stmtIx: i32, fnIx: i32): i32 {
   return letObjLitVariantIdx(stmtIx, fnIx)
 }
 
-// Mints the rows a binding's list-of-lists or tagged-open list cell names when nothing has yet: a global cell, or a
+// Mints the row a binding's list-of-lists cell names when nothing has yet: a global cell, or a
 // capture's environment field, is laid out before the initializer that would mint it is lowered
 // (D16895).
 function letListRowMint(letIx: i32, fnIx: i32) {
   const t = tyPeelNul(letBindTy(letIx, fnIx))
   if t < 0 || !unMemIsRefElemArray(t) { return 0 }
-  // Only a list of lists, or an element open only in tagged sets, whose rows its rep keys: any
-  // other record or union element's row is the one its initializer builds, which the binding's own
-  // spelling does not name. Such a record's struct row is interned by its rep first.
+  // Only a list of lists: a record or union element's row is the one its initializer builds,
+  // which the binding's own spelling does not name.
   const e = tyRefArrElemOf(t)
-  const tagOpen = e >= 0 && rlTagOpenKeyTy(e) != e
-  if tagOpen && tyAt(e) is TyObj { internShapeDeepTy(e) }
-  if e >= 0 && (tyAt(e) is TyArray || tagOpen) && rlSlotOfTy(e) < 0 {
-    unMemRefArrArmSlot(t)
-  }
+  if e >= 0 && tyAt(e) is TyArray && rlSlotOfTy(e) < 0 { unMemRefArrArmSlot(t) }
   return 0
+}
+
+// The row binding `letIx`'s list cell takes where `letRefListSlot` finds none and its element is
+// a record open only in tagged sets: the record's struct row and its list row, minted by their rep
+// (`rlTagOpenKeyTy`). -1 for any other binding.
+function letTagOpenRowMint(letIx: i32, fnIx: i32): i32 {
+  const t = tyPeelNul(letBindTy(letIx, fnIx))
+  if t < 0 || !unMemIsRefElemArray(t) { return -1 }
+  const e = tyRefArrElemOf(t)
+  if e < 0 || !(tyAt(e) is TyObj) || rlTagOpenKeyTy(e) == e { return -1 }
+  if structRowOfRecordTy(e) < 0 { internShapeDeepTy(e) }
+  unMemRefArrArmSlot(t)
+  return letRefListSlot(letIx, fnIx)
 }
 
 // Mints the rows binding `letIx`'s annotation names, on the read of its cell's slot.
