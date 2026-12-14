@@ -235,7 +235,16 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     elsewhere, where every parameter it reaches only calls it or passes it to a binding or parameter
     that does (`ftParamOnlyCalled`), and it is neither stored nor met by a closure nor held by a
     capture cell, it is an id, each call dispatching to the member's instance at its signature, a
-    lambda member included. The leaves are the member
+    lambda member included. A whole delivery (an escape at a closed function
+    type, a value bound under a written type, a record literal's field) makes a set an extern only
+    where one closure represents it (`compiler/check_fn_tag_sig.vl:ftCloCovers`): not where a member
+    has no one signature and the destination takes each member at its own (two or more members at a
+    closed function type, or a record literal's field); not where a join, or a lambda, one storage,
+    is delivered at two function types and a member's type, holding a hole or a type parameter,
+    takes its signature from there; and, at a function type, not where a set the extern worklist
+    reaches from it by nesting or a slot join is such a set or holds members that return differing
+    types at the delivery's parameters (`ftRetsApart`). The deliveries are gathered before any is
+    decided. The leaves are the member
     reads typed at the set; a read of a member whose type names no set (not a direct callee) is
     a leaf of the smallest tagged set holding it, so a write into a holder of the set stores the
     id. A set a call hands a hole lambda that two members provably call at differing closed
@@ -480,7 +489,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: the check-time tag decision decides storage for every held class before the IR
   decision (`compiler/check_fn_tag.vl:fnTagDecide`), by its rule `ftDecideByRule` and the
   clauses beside it: `compiler/check_fn_tag_sig.vl` (`ftNoOneSig`, `ftValueCalls`,
-  `ftParamOnlyCalled`, `ftSetOffRep`), `ftLamArgsAgree`, `ftCopyHeldSets`, the generic member's exception
+  `ftParamOnlyCalled`, `ftCloCovers`, `ftSetOffRep`), `ftLamArgsAgree`, `ftCopyHeldSets`, the
+  generic member's exception
   (`compiler/check_elab_cap.vl:fnKeyHeldNote`) and the slot-reach hold and its slot joins
   (`fnTagSlotReaches`, `fnTagSlotJoins`); and
   the pre-unit hold `compiler/ir_fnrep.vl:irFnrepParamHolds`. Each is a co-producer of the class's
@@ -490,6 +500,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/check_elab_cap.vl:fnTagRepTyOf`, `fnTagStoredTyOf`); a record field keeps the set's
   type only where the decision recorded one closure signature for the set (`fnTagNoOneSigNote`).
   Removed by FNREP R4-6, when rows are keyed by the decided storage.
+- Gap: the check's rule makes a set an extern where any one of its whole deliveries passes
+  `ftCloCovers`, not only where every delivery does; and the callback block's two-signature test
+  (`cbSigs` in `ftDecideByRule`) decides one closure per signature beside `ftSigsAgree`, apart from
+  the whole deliveries. Both fold into one per-set decision over the gathered deliveries, removed
+  with the check's rule by FNREP R4-6.
 - Legacy: a list literal holding an alias of a captured, reassigned function binding takes one call
   signature in mono only where every read of the literal (itself or a `const` binding of it) is a
   one-variable for-in whose variable is only a callee dispatching by tag

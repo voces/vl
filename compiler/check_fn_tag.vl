@@ -2,9 +2,12 @@ import { ftApartNote } from "./check_core_state"
 import {
   ftCalledAtTwoSigs,
   ftCalledParamSigs,
+  ftDeliveriesNew,
+  ftDelivery,
   ftExtOk,
   ftFnUnion,
   ftLitParamReads,
+  ftMemberRetAt,
   ftNoOneSig,
   ftParamOnlyCalled,
   ftPathRootDecl,
@@ -15,7 +18,6 @@ import {
 import { recAdProg } from "./check_rec_adopt_rows"
 import { memberArmRowNote } from "./check_member_binding"
 import { nodePos } from "./fmt_util"
-import { quietEnterFlat, quietLeaveFlat } from "./check_cursor"
 import { setBindTrySets } from "./check_set_bind"
 
 // Which sets of functions a value holds as the i32 id of its member rather than as a closure
@@ -79,7 +81,6 @@ import {
   bindGenWalk,
   holeArgLamDecl,
   holeBindInstance,
-  holeLamRetAt,
   memberRetTermAt,
   tErr,
   widenLitTy,
@@ -551,6 +552,8 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     const n = if e >= 0 { ftValueSiteRets(site, escDsts[ai], e).length } else { 0 }
     if n >= 2 { armed[e] = true }
   }
+  // Each set's whole deliveries, decided once all are known: one closure has one signature.
+  const dels = ftDeliveriesNew(all)
   let ei = 0
   while ei < escTys.length && ei < ftEscapes.length {
     if !ftGenFnParamHand(ftEscapes[ei]) {
@@ -560,10 +563,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       )
       const dt = if ei < escDsts.length { escDsts[ei] } else { -1 }
       for e in es {
-        if e >= 0 && ftExtOk(ext, armed, uses, e, dt, -1) {
-          ext[e] = true
-          work.push(e)
-        }
+        if e >= 0 { ftDelivery(dels, e, dt, -1) }
       }
     }
     ei = ei + 1
@@ -828,15 +828,19 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
         const rd = if nodeAt(parenPeelIx(r)) is Ident { identDeclOf(parenPeelIx(r)) } else { -1 }
         for e in storedIn[rd] ?? [] { held.push(e) }
       }
-      for e in held {
-        if ftExtOk(ext, armed, uses, e, us[vi], v) {
-          ext[e] = true
-          work.push(e)
-        }
-      }
+      for e in held { ftDelivery(dels, e, us[vi], v) }
     }
     lwi = lwi + 1
     lx = ftWalkAt(wk, wk.wsLx, lwi)
+  }
+  let dli = 0
+  while dli < dels.dlSet.length {
+    const e = dels.dlSet[dli]
+    if ftExtOk(ext, armed, uses, dels, dli) {
+      ext[e] = true
+      work.push(e)
+    }
+    dli = dli + 1
   }
   // Sets meeting at one closure parameter have no one id there: each is held as that closure.
   // A call through a hole parameter handed a function that cannot be an id runs that function's
@@ -1957,36 +1961,6 @@ export function fnTagMemberFillsRecord(
     k = k + 1
   }
   return true
-}
-
-// The result function `d` gives at parameter types `pt`: its declared type's where that takes
-// exactly `pt`, else, for a hole member, its body's there (`holeLamRetAt`); -1 where neither.
-function ftMemberRetAt(d: i32, pt: i32[]): i32 {
-  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  if !(dn is FuncDecl) || dn.fnParams.length != pt.length { return -1 }
-  let holes = false
-  for p in dn.fnParams {
-    const pn = nodeAt(p)
-    if !(pn is Param) || pn.parType < 0 { holes = true }
-  }
-  if !holes {
-    const t = nodeTyIxOf(d)
-    const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-    if !(f is TyFunc) || f.fnParamTypes.length != pt.length { return -1 }
-    let j = 0
-    while j < pt.length {
-      if !tySame(f.fnParamTypes[j], pt[j]) { return -1 }
-      j = j + 1
-    }
-    return f.fnRet
-  }
-  const noN: string[] = []
-  const noT: i32[] = []
-  // A read-only ask: a body that does not type at `pt` reports nothing here.
-  const q = quietEnterFlat()
-  const r = holeLamRetAt(d, mkFuncTy(pt, TY_I32), noN, noT)
-  quietLeaveFlat(q)
-  return if r >= 0 && !tyHasTyVar(r) { r } else { -1 }
 }
 
 // The sets each capture cell of an un-annotated parameter holds (`fnTagCopyCells`): what every call
