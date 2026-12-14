@@ -220,10 +220,12 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (`ftLamArgsAgree`, each member's instance read from `holeBindInstance`). It then asks the next check for an adapter at each delivery of a tagged set, or one whose
     result widens, and refuses a call through an untagged set that owes one.
   - The joins the rule decides are minted before it (`compiler/check_elab_cap.vl:fnTagWriteJoinsMint`):
-    a list an un-annotated parameter seeds, whose slots the body writes with another parameter or
-    a declared function, holds at each call the union of the set the call hands the parameter and
-    the sets written there (`fnTagListJoinSetOf`). The parameter is bound at that union, so the
-    list and the parameter are one set before any unit is built.
+    each holder an un-annotated parameter's value moves into in its own body (the parameter, a
+    record field it is handed, a list it seeds) holds the union of what every call hands it and
+    every function the body writes there (`compiler/check_write_scan.vl:cwFvAddValue`). A list's
+    union binds the parameter too, so the two are one set before any unit is built. Gap: the
+    parameter's own calls are then checked at every member written to the list, which a
+    function written there may not take; removed when a list's slot set is typed per instance.
   - The written-destination rule, one predicate for both decisions: a parameter or binding
     written at a type holding a closed function type no set tags (or a union one of whose members
     is such a type) is a destination where a set handed to it is an extern, held as a closure
