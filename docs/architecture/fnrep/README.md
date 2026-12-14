@@ -237,7 +237,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     closed function type, or a record literal's field); not where a join, or a lambda, one storage,
     is delivered at two function types and a member's type, holding a hole or a type parameter,
     takes its signature from there; and, at a function type, not where a set the extern worklist
-    reaches from it by nesting is such a set or holds members that return differing types at the
+    reaches from it by nesting or a slot join is such a set or holds members that return differing types at the
     delivery's parameters (`ftRetsApart`). The deliveries are gathered before any is decided.
     The leaves are the member reads typed at the set; a read of a member whose type names no set (not a direct callee) is
     a leaf of the smallest tagged set holding it, so a write into a holder of the set stores the
@@ -490,6 +490,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   the pre-unit hold `compiler/ir_fnrep.vl:irFnrepParamHolds`. Each is a co-producer of the class's
   storage beside `irFnrepDecide`; removed by FNREP R4-6, when the IR decision decides every held
   class and the check writes no mark (with R4-6's storage half).
+- Gap: the check's rule makes a set an extern where any one of its whole deliveries passes
+  `ftCloCovers`, not only where every delivery does; and the callback block's two-signature test
+  (`cbSigs` in `ftDecideByRule`) decides one closure per signature beside `ftSigsAgree`, apart from
+  the whole deliveries. Both fold into one per-set decision over the gathered deliveries, removed
+  with the check's rule by FNREP R4-6.
 - Legacy: a list literal holding an alias of a captured, reassigned function binding takes one call
   signature in mono only where every read of the literal (itself or a `const` binding of it) is a
   one-variable for-in whose variable is only a callee dispatching by tag
