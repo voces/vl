@@ -2137,11 +2137,13 @@ function directCall(fnPos: i32, f: IrFn, id: i32, dst: i32, r: RCall) {
   let i = 0
   while i < ops.length {
     const p = opPlace(fnPos, f, ops[i])
-    // A parameter written at a closed function type is a boundary for a set's id: it holds a
-    // closure at that type, and the id converts there instead of joining its class.
+    // A parameter written at a closed function type is a boundary: it holds a closure at that
+    // type, and a set's id, or a function value at exactly that type, converts there instead of
+    // joining its class; one a conversion entry widens joins it.
     const bound = i >= r.caCaps.length
       && (isTaggedId(ops[i])
-      || fnTagTyIsTagged(nonNullTy(opTy(f, ops[i]))))
+      || fnTagTyIsTagged(nonNullTy(opTy(f, ops[i])))
+      || argAtWrittenFn(opTy(f, ops[i]), r.caCallee, i - r.caCaps.length))
       && paramWrittenClosedFn(r.caCallee, i - r.caCaps.length)
     if bound {
       exPlace.push(placeOf(keyNN("p", r.caCallee, i)))
@@ -2200,12 +2202,35 @@ function directCall(fnPos: i32, f: IrFn, id: i32, dst: i32, r: RCall) {
 // type holding a closed function type (`fnTagWrittenHoldsFn`); an instance's annotation mono wrote
 // is no boundary.
 function paramWrittenClosedFn(pos: i32, i: i32): boolean {
+  return fnTagWrittenHoldsFn(paramWrittenTy(pos, i))
+}
+
+// Unit `pos`'s parameter `i`'s written type, or -1.
+function paramWrittenTy(pos: i32, i: i32): i32 {
   const fn = if pos >= 0 && pos < fnStmts.length { nodeAt(elabSrcDecl(fnStmts[pos])) } else { null }
   const pn = if fn is FuncDecl && i >= 0 && i < fn.fnParams.length { nodeAt(fn.fnParams[i]) } else { null }
-  return pn is Param
-    && pn.parType >= 0
-    && fnTagWrittenHoldsFn(nodeTyIxIn(pn.parType, -1))
+  return if pn is Param && pn.parType >= 0 { nodeTyIxIn(pn.parType, -1) } else { -1 }
 }
+
+// Whether function type `at` is unit `pos`'s parameter `i`'s written function type, slot for slot,
+// with no slot holding a function.
+function argAtWrittenFn(at: i32, pos: i32, i: i32): boolean {
+  const pw = paramWrittenTy(pos, i)
+  const wt = if pw >= 0 { nonNullTy(pw) } else { -1 }
+  const a = if at >= 0 { tyAt(nonNullTy(at)) } else { null }
+  const w = if wt >= 0 { tyAt(wt) } else { null }
+  if !(a is TyFunc) || !(w is TyFunc) || a.fnParamTypes.length != w.fnParamTypes.length {
+    return false
+  }
+  // A slot holding a function, or a set's id, converts through an entry of its own.
+  if !tySameSealed(a.fnRet, w.fnRet) || argSlotHoldsFn(a.fnRet) { return false }
+  for t, j in a.fnParamTypes {
+    if !tySameSealed(t, w.fnParamTypes[j]) || argSlotHoldsFn(t) { return false }
+  }
+  return true
+}
+
+function argSlotHoldsFn(t: i32): boolean { return t < 0 || holdsFn(t) }
 
 function noteCaller(callee: i32, caller: i32) {
   ccCallee.push(callee)
