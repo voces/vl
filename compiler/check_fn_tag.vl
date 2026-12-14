@@ -88,6 +88,7 @@ import {
   tyFieldTyOf,
   tyHasHole,
   tySame,
+  tyToStr,
   tyValOf,
 } from "./check_types"
 import { parenPeelIx } from "./check_places"
@@ -107,6 +108,7 @@ import { identFnDeclOf } from "./check_scopes"
 
 import {
   elabLiveTyOf,
+  fnChoiceMisfitNote,
   fnTagArmMemberNote,
   fnTagArmMemberOf,
   fnTagArmsAt,
@@ -255,6 +257,11 @@ export function fnTagDecide(rootIx: i32) {
     ) {
       fnTagEtaWant(ftEscapes[ei], fnTagSetOfTy(et))
     }
+    // A delivery whose closed function type does not take one member's result owes a refusal
+    // naming the two, which the choice raises in place of its own.
+    const ms = fnTagSetOfTy(et)
+    const mf = if ms >= 0 && wd >= 0 { ftValueSiteMisfit(ftEscapes[ei], wd, ms) } else { -2 }
+    if mf >= 0 { fnChoiceMisfitNote(ms, ftMisfitMsg(wd, mf)) }
     ei = ei + 1
   }
   ftEscapes = []
@@ -1037,6 +1044,38 @@ function ftValueSiteCarries(site: i32, dt: i32, s: i32): boolean {
   return fnTagSetOfTy(ct) < 0 && tyHasHole(ct)
 }
 
+// The member of set `s` whose result at closed function type `dt`'s parameters `dt`'s result does
+// not take, where site `site` carries `s` there; -1 where it takes each, -2 for no such delivery.
+function ftValueSiteMisfit(site: i32, dt: i32, s: i32): i32 {
+  if !ftValueSiteCarries(site, dt, s) { return -2 }
+  const dob = tyAt(nonNullTy(dt))
+  if !(dob is TyFunc) { return -2 }
+  for d in fnTagMembers(s) {
+    const r = ftMemberRetAt(d, dob.fnParamTypes)
+    if r < 0 { return -2 }
+    if !assignable(r, dob.fnRet) { return d }
+  }
+  return -1
+}
+
+// The refusal a choice delivered at closed function type `dt` owes where member `d`'s result there
+// does not fit `dt`'s.
+function ftMisfitMsg(dt: i32, d: i32): string {
+  const f = tyAt(nonNullTy(dt))
+  if !(f is TyFunc) { return "" }
+  const dn = nodeAt(d)
+  const nm = if dn is FuncDecl && dn.fnName != "" { "'" + dn.fnName + "'" } else { "a lambda" }
+  return "cannot deliver this choice as "
+    + tyToStr(nonNullTy(dt))
+    + ": "
+    + nm
+    + ", one of the functions it may hold, returns "
+    + tyToStr(ftMemberRetAt(d, f.fnParamTypes))
+    + " there, which "
+    + tyToStr(f.fnRet)
+    + " does not take"
+}
+
 // The distinct results of `s`'s members at closed function type `dt`'s parameters where site `site`
 // carries `s` there and `dt`'s result takes each, which a value arm per member builds; [] else.
 function ftValueSiteRets(site: i32, dt: i32, s: i32): i32[] {
@@ -1336,8 +1375,16 @@ function ftLambdaIdOk(x: i32): boolean {
     const yn = nodeAt(y)
     if yn is Ident {
       const d = identDeclOf(y)
+      // A binding a module-scope block declares is a local of the module's start body, which a
+      // function reading it captures.
+      const dn = if d >= 0 { nodeAt(d) } else { null }
+      const blockLocal = dn is LetDecl
+        && recEnclosingFn(d) < 0
+        && !(ftTopStmts[d] ?? false)
       const cap = d >= 0
-        && (cwUseCaptures(y) || nodeAt(d) is FuncDecl && !ftIdOk(d))
+        && (cwUseCaptures(y)
+        || blockLocal
+        || dn is FuncDecl && !ftIdOk(d))
       if cap && !(inside[d] ?? false) { return false }
     }
     if (
