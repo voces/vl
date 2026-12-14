@@ -195,7 +195,7 @@ import {
   tyFillMisuseReset,
   tyToStrUser,
 } from "./check_types"
-import { fnDeclIx } from "./check_write_scan"
+import { cwUfcsDeclOf, fnDeclIx } from "./check_write_scan"
 import { weMemoDrop } from "./check_write_effects"
 import { demangleName } from "./check_suggest"
 import {
@@ -517,10 +517,10 @@ function litDefaultOf(p: i32): i32 {
   return -1
 }
 
-// Rewrites each named call to a declared function into its positional form where its names bind
-// every parameter but trailing defaults and literal-defaulted gaps, so the passes after the check
-// read argument `i` as parameter `i` (D14970). A named
-// call's arguments run in parameter order, so the rewrite changes no behaviour.
+// Rewrites each named call to a declared function, or a method call to a `self`-function, into its
+// positional form where its names bind every parameter but trailing defaults and literal-defaulted
+// gaps, so the passes after the check read argument `i` as parameter `i` (D14970). A named call's
+// arguments run in parameter order, so the rewrite changes no behaviour.
 function namedCallsPositional(rootIx: i32) {
   const xs: i32[] = [rootIx]
   while xs.length > 0 {
@@ -538,16 +538,20 @@ function namedCallsPositional(rootIx: i32) {
 function namedCallPositional(x: i32) {
   const n = nodeAt(x)
   if !(n is Call) || !hasNamedArgs(n.callArgNames) || n.callFn < 0 { return 0 }
-  if !(nodeAt(n.callFn) is Ident) { return 0 }
-  const d = identDeclOf(n.callFn)
+  // A method call's receiver fills parameter 0, so its written arguments bind the rest.
+  const named = nodeAt(n.callFn) is Ident
+  const d = if named { identDeclOf(n.callFn) } else { cwUfcsDeclOf(n.callFn) }
+  const off = if named { 0 } else { 1 }
   if d < 0 || d >= P.nodes.length { return 0 }
   const f = nodeAt(d)
-  if !(f is FuncDecl) || f.fnParams.length < n.callArgs.length { return 0 }
+  if !(f is FuncDecl) || f.fnParams.length - off < n.callArgs.length { return 0 }
   const names: string[] = []
-  for q in f.fnParams {
-    const pn = nodeAt(q)
+  let q0 = off
+  while q0 < f.fnParams.length {
+    const pn = nodeAt(f.fnParams[q0])
     if !(pn is Param) { return 0 }
     names.push(pn.parName)
+    q0 = q0 + 1
   }
   for a in n.callArgs {
     if a < 0 || nodeAt(a) is Spread { return 0 }
@@ -562,7 +566,7 @@ function namedCallPositional(x: i32) {
   let k = 0
   while k <= last {
     let a = ordered[k]
-    if a < 0 { a = litDefaultOf(f.fnParams[k]) }
+    if a < 0 { a = litDefaultOf(f.fnParams[k + off]) }
     if a < 0 { return 0 }
     supplied.push(a)
     k = k + 1
