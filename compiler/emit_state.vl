@@ -7,7 +7,14 @@ import { memoGenAdvance, memoGenNew, memoKeyNew, memoMoved } from "./memo"
 import { declOrigOf, identDeclOf } from "./symbols"
 import { MAP_INT_KEY_KINDS } from "./map_shapes"
 import { fnTagHeldRepOf } from "./check_elab_cap"
-import { PrimName, TyPrim, tyAt, tySame } from "./check_types"
+import {
+  PrimName,
+  TyPrim,
+  mkArrayTy,
+  mkNullableTyOf,
+  tyAt,
+  tySame,
+} from "./check_types"
 
 // `emit_state.vl` — the emitter's shared mutable state: the output buffer (`W`),
 // WasmGC type-index globals, the collection tables, scratch-slot bases, and
@@ -359,6 +366,25 @@ export function cboxDeclKey(d: i32) {
   const o = declOrigOf(d)
   if o >= 0 { return o }
   return d
+}
+
+// A vector has no list backing, so its cell is a list of `v128 | null` boxes: every read
+// unboxes with `as!`, and a store boxes (D2826). Keeps such a cell in `cboxVecCells`.
+export let cboxVecCells: {[i32]: i32} = Map()
+// The shared `let`s with no init, by declaration: their cell is `T | null`.
+export let cboxUnsetCells: {[i32]: i32} = Map()
+// Of those, the ones whose type admits `null`: the cell holds `null` until the first write, then
+// a one-element list holding the value, so an unassigned binding is not its own `null`.
+export let cboxNestCells: {[i32]: i32} = Map()
+
+// The cell type the capture rewrite builds for the binding under `key` holding values of type `vt`:
+// a nested cell's slot is a list and a never-filled one's nullable; -1 for a vector cell or no `vt`.
+export function cboxCellTyOfKey(key: i32, vt: i32): i32 {
+  if vt < 0 || (cboxVecCells[key] ?? 0) == 1 { return -1 }
+  const slot = if (cboxNestCells[key] ?? 0) == 1 { mkArrayTy(vt) } else { vt }
+  return mkArrayTy(
+    if (cboxUnsetCells[key] ?? 0) == 1 { mkNullableTyOf(slot) } else { slot },
+  )
 }
 
 // Whether the `Ident` at `ix` reads a shared cell `captureBoxRewrite` made.
