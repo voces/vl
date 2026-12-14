@@ -223,7 +223,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - The check's rule (`ftDecideByRule`): it tags each set of two or more declared functions, none
     capturing, delivered at no closed function type and nested with no set that is, and each
     one-member set a tagged set holds. A member is an id only where it is called by its
-    declaration (`ftIdOk`: a module-level declaration, or a lambda capturing nothing); a set
+    declaration (`ftIdOk`: a module-level declaration, or a lambda capturing nothing, typed at
+    no type parameter of a function enclosing it); a set
     is one closure exactly where its members have one signature a closure can take
     (`ftNoOneSig`: a member whose own type is open, at a type parameter, an un-annotated
     parameter or its result, has none, a lambda's own type counting only where it is held: put in
@@ -538,10 +539,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   the closure-body meet (`oneBody`); and the called-parameter rule's escape guard
   (`ftParamOnlyCalled`) follows hand-offs over `meetAt`, not `ftValueCalls`' reach. Removed when
   each reads `ftValueCalls`' per-parameter calls and reads.
-- Gap: a join holding a lambda typed at an enclosing generic's declared type parameter is held as
-  closures (`ftLamAtOuterTyParam`), because the instance re-check retypes the lambda and the slot's
-  reads without the set the rule decided at the template; ids for it are owed to INST, when the
-  re-check carries decided sets.
+- Gap: a member typed at an enclosing generic's declared type parameter is no id (`ftIdOk`,
+  `ftAtOuterTyParam`), because the instance re-check retypes it and its holders' reads without the
+  set the rule decided at the template; ids for it are owed to INST, when the re-check carries
+  decided sets.
 - Gap: a slot whose type names no set and that holds a generic member keeps a narrower set reaching
   it as an id; its members are read at their tag only where a join is minted.
 - Gap: a set a key holds and that any value call calls at two signatures stays an id (storage is
