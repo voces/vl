@@ -13,7 +13,11 @@ A set held in a list or record that a root call hands keys at its argument's hel
 (`elabCallArgSetTy` through `elabCkHeldSetTy`), one producer (`fn_param_key.vl:elabHeldSetBind`) the
 demand and the hole-row drain both read; the other root keying paths (`elabHoleRowBindKey`, the
 drain's short-row fallback, the deferred nested-row path, the check's shadow key) do not yet, and
-the drain adds no name its hole row lacks where the demand does. Stating it inside
+the drain adds no name its hole row lacks where the demand does. The held-set read finds a
+parameter's argument through `fpkArgOfParam` (a self-function call's receiver, a named argument),
+and a method call notes its pins as that call's; the other readers of a row's call are still
+positional ([`call-bind`](call-bind.md)), and a method call has no bind row, so a bare-set receiver
+is keyed late. Stating it inside
 `elabCallSetSolved` re-keys `elabSetArgBind`'s exit and the shadow key, which other readers still
 read at the row type; it moves there when those readers read this producer.
 An untagged set and a direct call inside an instance still key at the argument's own type. A call can

@@ -5,14 +5,17 @@ import {
   Call,
   FuncDecl,
   Ident,
+  MC_RUNG_SELF_FN,
   Member,
   P,
   Param,
   TypeRef,
   binderNameAt,
   i32ToStr,
+  memberCallRungOf,
   nodeAt,
   nodeChildren,
+  orderArgsByParamNames,
 } from "./ast"
 import { identDeclOf } from "./symbols"
 import { parenPeelIx } from "./check_places"
@@ -343,9 +346,9 @@ export function elabHeldSetBindAll(
   return 0
 }
 
-// The argument call `call` hands parameter `p` of its callee `decl`: a method call's receiver for
-// the first parameter, a named argument by its parameter's name, else the next positional one;
-// -1 where none.
+// The argument call `call` hands parameter `p` of its callee `decl`, by the binder the checker and
+// the emitter share (`orderArgsByParamNames`): a self-function call's receiver for the first
+// parameter (`MC_RUNG_SELF_FN`), else its argument by name, then position; -1 where none.
 export function fpkArgOfParam(call: i32, decl: i32, p: i32): i32 {
   const cn = if call >= 0 && call < P.nodes.length { nodeAt(call) } else { null }
   const f = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
@@ -353,34 +356,14 @@ export function fpkArgOfParam(call: i32, decl: i32, p: i32): i32 {
     return -1
   }
   const m = nodeAt(parenPeelIx(cn.callFn))
-  const off = if m is Member && m.memProp == f.fnName && elabCallDeclOf(call) == decl { 1 } else { 0 }
-  if m is Member && off == 1 && p == 0 { return m.memObj }
-  if fpkNamedAt(cn, binderNameAt(f.fnParams[p])) >= 0 {
-    return fpkNamedAt(cn, binderNameAt(f.fnParams[p]))
-  }
-  // The parameters before `p` that no argument names take the positional arguments first.
-  let k = 0
+  const off = if memberCallRungOf(call) == MC_RUNG_SELF_FN && elabCallDeclOf(call) == decl { 1 } else { 0 }
+  if off == 1 && p == 0 { return if m is Member { m.memObj } else { -1 } }
+  const names: string[] = []
   let q = off
-  while q < p {
-    if fpkNamedAt(cn, binderNameAt(f.fnParams[q])) < 0 { k = k + 1 }
+  while q < f.fnParams.length {
+    names.push(binderNameAt(f.fnParams[q]))
     q = q + 1
   }
-  let i = 0
-  while i < cn.callArgs.length {
-    const unnamed = i >= cn.callArgNames.length || cn.callArgNames[i] == ""
-    if unnamed && k == 0 { return cn.callArgs[i] }
-    if unnamed { k = k - 1 }
-    i = i + 1
-  }
-  return -1
-}
-
-// The argument call `cn` names `nm`, or -1.
-function fpkNamedAt(cn: Call, nm: string): i32 {
-  let i = 0
-  while i < cn.callArgs.length && i < cn.callArgNames.length {
-    if nm != "" && cn.callArgNames[i] == nm { return cn.callArgs[i] }
-    i = i + 1
-  }
-  return -1
+  const slots = orderArgsByParamNames(names, cn.callArgs, cn.callArgNames)
+  return if p - off < names.length { slots[p - off] } else { -1 }
 }
