@@ -219,18 +219,23 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     declaration (`ftIdOk`: a module-level declaration, or a lambda capturing nothing); a set
     is one closure exactly where its members have one signature a closure can take
     (`ftNoOneSig`: a member whose own type is open, at a type parameter, an un-annotated
-    parameter or its result, has none, so its one-member set is an id, except a generic member's set
+    parameter or its result, has none, a lambda's own type counting only where it is held: put in
+    a literal a call receives, or bound whole by an un-annotated `const` that a call receives or
+    that is called at two signatures (`compiler/check_fn_tag_sig.vl:ftConstInLit`); so its
+    one-member set is an id, except a generic member's set
     the check bound inside a type parameter's list, function or record slot
     (`compiler/check_elab_cap.vl:fnKeyHeldNote`): the key binding that parameter holds it, so it is
-    a closure there unless its value calls pass two signatures), and except one
-    handed to a parameter of a function whose one closure body takes it, which that body calls at two
-    signatures (`compiler/check_fn_tag_sig.vl:ftMemberCalledApart`): no per-signature instance exists
-    there, so the set is a closure at several keys, and a call handing that function a closure does
-    not reach the instance at its rep (`ftSetOffRep`); and except a one-member set handed to a
-    parameter its body calls at two closed signatures and reads nowhere else
-    (`compiler/check_fn_tag_sig.vl:ftParamOnlyCalled`, `ftCalledParamSigs`), neither stored nor met by
-    a closure nor held by a capture cell: it is an id, each call dispatching to the member's instance
-    at its signature, a lambda member included. The leaves are the member
+    a closure there unless its value calls pass two signatures). A one-member set whose calls
+    pass two signatures (`ftCalledAtTwoSigs` over `compiler/check_fn_tag_sig.vl:ftValueCalls`, the
+    producer of a set's calls, which follows what a call hands a parameter through a `const`-bound
+    callee, a call through a hole parameter, a hand-off to another parameter and an alias of one) has
+    no one closure: where a function's one closure body takes it at a parameter and its member has no
+    one signature, it is a closure at several keys, no per-signature instance existing there, and a
+    call handing that function a closure does not reach the instance at its rep (`ftSetOffRep`);
+    elsewhere, where every parameter it reaches only calls it or passes it to a binding or parameter
+    that does (`ftParamOnlyCalled`), and it is neither stored nor met by a closure nor held by a
+    capture cell, it is an id, each call dispatching to the member's instance at its signature, a
+    lambda member included. The leaves are the member
     reads typed at the set; a read of a member whose type names no set (not a direct callee) is
     a leaf of the smallest tagged set holding it, so a write into a holder of the set stores the
     id. A set a call hands a hole lambda that two members provably call at differing closed
@@ -474,8 +479,8 @@ A tag dispatch over a set that misses a member written into the place it is call
 Partial: the decision runs over whole-program IR, but owns only the classes it covers.
 - Legacy: the check-time tag decision decides storage for every held class before the IR
   decision (`compiler/check_fn_tag.vl:fnTagDecide`), by its rule `ftDecideByRule` and the
-  clauses beside it: `compiler/check_fn_tag_sig.vl` (`ftNoOneSig`, `ftMemberCalledApart`,
-  `ftSetOffRep`), `ftLamArgsAgree`, `ftCopyHeldSets`, the generic member's exception
+  clauses beside it: `compiler/check_fn_tag_sig.vl` (`ftNoOneSig`, `ftValueCalls`,
+  `ftParamOnlyCalled`, `ftSetOffRep`), `ftLamArgsAgree`, `ftCopyHeldSets`, the generic member's exception
   (`compiler/check_elab_cap.vl:fnKeyHeldNote`) and the slot-reach hold and its slot joins
   (`fnTagSlotReaches`, `fnTagSlotJoins`); and
   the pre-unit hold `compiler/ir_fnrep.vl:irFnrepParamHolds`. Each is a co-producer of the class's
@@ -499,11 +504,24 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   pass two signatures. Not covered: a cell a call forwards a value of no set (a hole parameter's)
   or a write stores one, and a copy re-pointed in its own body. Removed when FNREP decides a seeded
   holder's class per instance.
+- Legacy: two co-producers of a hole parameter's calls stand beside `ftValueCalls` and see only a
+  direct call: `compiler/check_fn_tag_sig.vl:ftCalledParamSigs` (read by `ftTwoSig`,
+  `ftCopyHeldSets` and `handBackCalledWiderIx`) and `ftDecideByRule`'s `paramCalls`, which builds
+  the closure-body meet (`oneBody`); and the called-parameter rule's escape guard
+  (`ftParamOnlyCalled`) follows hand-offs over `meetAt`, not `ftValueCalls`' reach. Removed when
+  each reads `ftValueCalls`' per-parameter calls and reads.
+- Legacy: the literal-root hold in `ftDecideByRule` (`storedRoot`, with
+  `compiler/check_fn_tag_sig.vl:ftLitParamReads` and `ftPathRootDecl`) holds as closures a set
+  reaching a parameter a binding's literal holds, for the members written into that binding's slots;
+  a third producer of a slot's members beside the slot-reach hold and its joins, deleted when the
+  slot-reach hold keys a slot whose type names no set on the sets reaching the values stored in it.
+- Gap: a set reaching a hole parameter is held for the members written into a slot it seeds only
+  where a binding's own literal holds the parameter and the write's root is that binding; a call
+  result, an alias, a write in another function or a pushed parameter is not seen.
 - Gap: a set a key holds and that any value call calls at two signatures stays an id (storage is
   per set, program-wide), and mono has no spelling for a type parameter bound at it; nor does the
-  closure-body or the called-parameter exception see a parameter called at two signatures through
-  an alias, a helper, a sink beside the calls or a record field, or at an open argument, or
-  a set of two members; nor does the
+  one producer see a parameter called at two signatures through a record field, or at an
+  argument the template leaves open, or a set of two members; nor does the
   key-held note reach a call inside a body typed per copy (a hole function's, a generic's), a set
   entering through another call's result, or a UFCS receiver alone; removed when the decision is
   per class (FNREP R4-6).
@@ -511,6 +529,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   higher-order or function-returning slot) joins the parameter's class, so the decision can
   re-type the parameter after `collectCloSigs` keyed its `$fnsig`, and the table thunk refuses;
   removed when the boundary converts a function-holding slot through its conversion entry.
+- Gap: the check's rule does not see a hole parameter called at two signatures through an alias
+  (`const v = a; v(3); v("w")`): `ftValueCalls` reads no set for it, as the handed type names none.
+  `ftConstInLit` stands in for that alias only where an un-annotated `const` binds the lambda
+  itself, not for an inline lambda, an alias of the binding, a lambda a call returns or a UFCS
+  receiver; removed by FNREP R4-6, when mono reads the IR decision's class for the parameter.
 - Gap: the tag rule's other call-site readers (`ftValueCalls`' handed types, `ftNoOneSig`, the
   list-literal typed-parameter test, `ftGenFnParamHand`, `handBackCalledWiderIx`) resolve only a
   named callee and pair `callArgs` by position, so a method call is invisible to them; removed by
