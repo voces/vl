@@ -736,7 +736,7 @@ template's type is not every instance's (legacy below), beside its co-producer
   parameter, and the reads of a slot holding it, without the function set the tag decision gave
   the template (`compiler/emit_classify.vl:letLitHeldTy`); `elabLetSets` banks a literal over a
   parameter only, not one over a lambda or a nested function. FNREP holds such members as closures
-  (`compiler/check_fn_tag.vl:ftAtOuterTyParam`) until the re-check carries decided sets.
+  (`compiler/check_fn_tag.vl:ftIdOk`) until the re-check carries decided sets.
 - A join of same-shape record literals delivered at a hole is fitted at its own record type at
   the instance, not arm by arm, so where the closed record stores a field differently it is not
   built there and emit has no conversion. Removed when an instance fits a join's hole term arm by
