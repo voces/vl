@@ -538,6 +538,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   the closure-body meet (`oneBody`); and the called-parameter rule's escape guard
   (`ftParamOnlyCalled`) follows hand-offs over `meetAt`, not `ftValueCalls`' reach. Removed when
   each reads `ftValueCalls`' per-parameter calls and reads.
+- Gap: a join holding a lambda typed at an enclosing generic's declared type parameter is held as
+  closures (`ftLamAtOuterTyParam`), because the instance re-check retypes the lambda and the slot's
+  reads without the set the rule decided at the template; ids for it are owed to INST, when the
+  re-check carries decided sets.
 - Gap: a slot whose type names no set and that holds a generic member keeps a narrower set reaching
   it as an id; its members are read at their tag only where a join is minted.
 - Gap: a set a key holds and that any value call calls at two signatures stays an id (storage is
