@@ -29,6 +29,7 @@ import {
   elabHoleRootName,
   elabTyClosed,
   fnTagLeafSetOf,
+  fnTagSetOfTy,
   fnTagSetTy,
   fnTagTyIsTagged,
 } from "./check_elab_cap"
@@ -49,6 +50,7 @@ import {
   tyAt,
   tyElemOf,
 } from "./check_types"
+import { bindGenWalk } from "./check_relate_core"
 import { i32ListEq, i32ListHas, strListHas, strListIndexOf } from "./listutil"
 
 // The types call bind row `r` instances its call at: its rep row (`callBindRepTysAt`) where the
@@ -277,6 +279,64 @@ export function elabCallSetSolvedIn(
   while q < tys.length && q < sol.length {
     tys[q] = sol[q]
     q = q + 1
+  }
+  return 0
+}
+
+// The elaboration's held-set argument type (`emit_elab.vl:elabHeldArgTy`), installed per run; -1
+// before, so the check's keys never read it.
+export let fpkHeldArgTyHook: (call: i32, decl: i32, p: i32, from: i32) => i32 = fpkHeldArgTyNone
+
+function fpkHeldArgTyNone(_call: i32, _decl: i32, _p: i32, _from: i32): i32 {
+  return -1
+}
+
+// Binding `names`/`tys` of call `call` to `decl` under `from`, written in place for parameter `p`:
+// where its argument holds a set, the names its annotation walks take that set's type, one entry
+// a demand and a root key share. A name the binding lacks is added, and a bare set bound, only
+// when `grow` (a demand): at a root key a bare set is the bind row's (`elabCallSetSolved`).
+export function elabHeldSetBind(
+  call: i32,
+  from: i32,
+  decl: i32,
+  p: i32,
+  names: string[],
+  tys: i32[],
+  grow: boolean,
+): boolean {
+  const sig = if decl >= 0 && decl < P.nodes.length { nodeTyIxOf(decl) } else { -1 }
+  const f = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
+  const at = if f is TyFunc && p < f.fnParamTypes.length { fpkHeldArgTyHook(call, decl, p, from) } else { -1 }
+  if !(f is TyFunc) || at < 0 || !grow && fnTagSetOfTy(at) >= 0 { return false }
+  const an: string[] = []
+  const atys: i32[] = []
+  bindGenWalk(f.fnParamTypes[p], at, an, atys)
+  let j = 0
+  while j < an.length && j < atys.length {
+    const w = strListIndexOf(names, an[j])
+    if w >= 0 && w < tys.length {
+      tys[w] = atys[j]
+    } else if grow {
+      names.push(an[j])
+      tys.push(atys[j])
+    }
+    j = j + 1
+  }
+  return true
+}
+
+// `elabHeldSetBind` for each parameter of root call `call` to `decl`, adding no name.
+export function elabHeldSetBindAll(
+  call: i32,
+  decl: i32,
+  names: string[],
+  tys: i32[],
+): i32 {
+  const f = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
+  let p = 0
+  while f is FuncDecl && p < f.fnParams.length {
+    elabHeldSetBind(call, -1, decl, p, names, tys, false)
+    p = p + 1
   }
   return 0
 }

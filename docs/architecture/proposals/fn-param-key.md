@@ -10,7 +10,7 @@ A value call, at the root or inside an instance, keys a tagged set at the closed
 types bind, carrying the set its argument hands on (`fn_param_key.vl:elabValCallSetSolvedIn`, read
 by `elabArgSetTy`).
 A set held in a list or record that a root call hands keys at its argument's held-set type
-(`elabCallArgSetTy` through `elabCkHeldSetTy`), one producer (`emit_elab.vl:elabHeldSetBind`) the
+(`elabCallArgSetTy` through `elabCkHeldSetTy`), one producer (`fn_param_key.vl:elabHeldSetBind`) the
 demand and the hole-row drain both read; the other root keying paths (`elabHoleRowBindKey`, the
 drain's short-row fallback, the deferred nested-row path, the check's shadow key) do not yet, and
 the drain adds no name its hole row lacks where the demand does. Stating it inside
