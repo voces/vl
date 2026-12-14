@@ -78,6 +78,7 @@ import {
   fnTagSetIds,
   fnTagSetOfTy,
   fnTagSlotReachNote,
+  fnTagSlotShareNote,
   ikSlotArgs,
   setPinApply,
   setPinHolds,
@@ -2576,6 +2577,10 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
     }
     a = a + 1
   }
+  // The set each slot is stored at, -1 where none or an access is typed at a set holding it all.
+  const slotSet: {[i32]: i32} = Map()
+  // The set each slot's values are stored at, joined or not, for the reads it shares.
+  const slotStore: {[i32]: i32} = Map()
   for key, q in psSlots {
     // The key is `o/oi/k` (`psSlot`): the container node, its instance and the slot.
     let p1 = -1
@@ -2595,19 +2600,48 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
     const ct = if p2 > p1 && p1 > 0 && o < P.nodes.length { nonNullTy(nodeTyIxOf(o)) } else { -1 }
     const t = if ct >= 0 { psSlotSetOf(ct, key.slice(p2 + 1, key.length)) } else { -1 }
     const sq = setOf(q)
-    let joined = false
+    let joined = -1
     for js in accSets[q] ?? [] {
       let all = true
       for m in sq {
         if m >= 0 && !psHasI(fnTagMembers(js), m) { all = false }
       }
-      if all { joined = true }
+      if all { joined = js }
     }
-    const ms = if t >= 0 && !joined { out[t] ?? [] } else { [] }
-    for m in if t >= 0 && !joined { sq } else { [] } {
-      if !psHasI(ms, m) { ms.push(m) }
+    slotSet[q] = if joined < 0 { t } else { -1 }
+    slotStore[q] = if joined >= 0 { joined } else { t }
+  }
+  // A slot holds its own members, and a read reaching several slots mixes theirs: each slot's set
+  // must hold every member any one access of it reaches.
+  let b = 0
+  while b < psAccPlace.length {
+    const qs: i32[] = []
+    const u: i32[] = []
+    for k in psSet[psAccPlace[b]] ?? [] {
+      const sq = if k != PS_OPAQUE_KEY && !psKeyIsFn(k) { psSlots[i32ToStr(psKeyDecl(k)) + "/" + i32ToStr(psKeyInst(k)) + "/" + psAccName[b]]
+        ?? -1 } else { -1 }
+      if sq >= 0 && !psHasI(qs, sq) {
+        qs.push(sq)
+        for m in setOf(sq) {
+          if !psHasI(u, m) { u.push(m) }
+        }
+      }
     }
-    if t >= 0 && !joined { out[t] = ms }
+    const ts: i32[] = []
+    for sq in qs {
+      const t0 = slotStore[sq] ?? -1
+      if t0 >= 0 && !psHasI(ts, t0) { ts.push(t0) }
+    }
+    if ts.length > 1 { fnTagSlotShareNote(ts) }
+    for sq in qs {
+      const t = slotSet[sq] ?? -1
+      const ms = if t >= 0 { out[t] ?? [] } else { [] }
+      for m in if t >= 0 { u } else { [] } {
+        if !psHasI(ms, m) { ms.push(m) }
+      }
+      if t >= 0 { out[t] = ms }
+    }
+    b = b + 1
   }
   return out
 }
