@@ -295,6 +295,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     and a function's parameter and result kinds read the decided type
     (`compiler/fnrep_param_kind.vl:fnOwnLetKind`, `fnOwnParamKind`,
     `compiler/emit_sections.vl:fnOwnResultKind`, through `repSigKindOfTy`).
+  - `compiler/ir_lower.vl:unitParamDeclValtype`: a kept unit's function type declares each
+    parameter at the valtype its IR built the parameter at (`compiler/fnrep_state.vl:unitParamRepOf`,
+    recorded with its type by `ir_build.vl:keepBuilt`, cleared when a rebuild declines), the one its
+    body reads; the legacy kind and slot declare only a unit that kept no IR. Read by
+    `emit_sections.vl:emitOneFuncType` and, for the call-argument row check, `ir_lower.vl:lwCalleeParamHeap`.
   - `compiler/fnrep_decided.vl:fnrepLeafIdAt`: the member id a creation is built as, in its frame:
     the decided leaf at the frame's unit and the node's source, else the check's
     (`compiler/check_elab_cap.vl:fnTagLeafId`: at the node, else at the first source it copies,
@@ -590,6 +595,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A unit not built from its header that the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.
+- A function value's signature (`emit_fn_ret_kinds.vl:cloParamTok`) and a legacy caller's
+  arguments (`wasmEmit.vl`, through `paramStructIdxOf`) read a kept unit's parameters at legacy's
+  kind and slot, not at `unitParamDeclValtype`. Removed when both read the kept unit's parameters.
 - Two value calls of one unit copied from one source share a dispatch key; their classes are held
   (`held-shared-node`) unless one class calls at one signature. A call through an alias of a
   function in a generic instance (`const g = less; g(a, b)`) is such a class and makes an indirect
