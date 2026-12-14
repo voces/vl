@@ -118,6 +118,7 @@ import {
 } from "./ir_build"
 import {
   cellDeclValtype,
+  cellZeroInit,
   irAstKind,
   irInitProgressHook,
   irStartPrologueHook,
@@ -822,8 +823,6 @@ import {
   fbEmitLocalsVec,
   fbEnd,
   fbEndFunc,
-  fbF32Const,
-  fbF64Const,
   fbFieldMutability,
   fbGlobalGet,
   fbGlobalSet,
@@ -851,9 +850,7 @@ import {
   fbUnionBoxPayloadType,
   fbUnionBoxRootType,
   fbUnreachable,
-  fbV128ConstZero,
   fbValtype,
-  fbValtypeNullable,
   fbVidFieldDecl,
   mapKeysBackTyOfKey,
   mapKeysWrapTyOfKey,
@@ -7621,37 +7618,12 @@ function renderGlobalEntries() {
           // A non-constexpr init (a `global.get`+`struct.get`, a reference to another global, a call,
           // etc.) cannot be a WasmGC constant expression. Declare the cell nullable and zero-init it;
           // the synthetic start function below runs the real init via `global.set` before any other code, so reads never see the zero. The cell stays mutable.
-          // The cell is declared at its storage decision (`cellDeclValtype`).
-          const vt = cellDeclValtype(globalStmts[gi])
+          // The cell is declared at its storage decision (`cellDeclValtype`), zero-initialized.
           const ck = globalCellKind(globalStmts[gi])
-          const cs = letCellSlot(globalStmts[gi], -1, ck)
-          wBytes(vt)
+          wBytes(cellDeclValtype(globalStmts[gi]))
           wU8(1) // 0x01 mutable
-          if vt.length > 1 && vt[0] == 99 {
-            wU8(208) // 0xd0 ref.null, at the cell's heap
-            wBytes(vt.slice(1))
-          } else if vt.length == 1 && vt[0] == 127 {
-            fbI32Const(0)
-          } else if vt.length == 1 && vt[0] == 126 {
-            fbI64Const(0, 0)
-          } else if vt.length == 1 && vt[0] == 124 {
-            fbF64Const("0.0")
-          } else if vt.length == 1 && vt[0] == 125 {
-            fbF32Const("0.0")
-          } else if vt.length == 1 && vt[0] == 123 {
-            fbV128ConstZero()
-          } else if ck == "i32" || ck == "nulbool" {
-            fbI32Const(0) // i32 scalar zero
-          } else if ck == "i64" {
-            fbI64Const(0, 0) // i64 scalar zero (Slice 1)
-          } else if ck == "f64" {
-            fbF64Const("0.0") // f64 scalar zero (Slice 3)
-          } else if ck == "f32" {
-            fbF32Const("0.0") // f32 scalar zero (Slice 5)
-          } else if ck == "v128" {
-            fbV128ConstZero() // v128 zero; the start function stores the real vector
-          } else {
-            fbRefNullForKind(ck, cs) // ref.null zero
+          if !cellZeroInit(globalStmts[gi]) {
+            fbRefNullForKind(ck, letCellSlot(globalStmts[gi], -1, ck))
           }
           fbEnd() // 0x0b end of init expr
         } else {
