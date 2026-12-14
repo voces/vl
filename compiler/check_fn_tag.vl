@@ -532,6 +532,8 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   // The sets reaching each parameter, by hand or write, and the parameters where they meet.
   const meetAt: {[i32]: i32[]} = Map()
   const meetAlways: {[i32]: boolean} = Map()
+  // The calls through each hole parameter.
+  const paramCalls: {[i32]: i32[]} = Map()
   // The parameters a direct call hands to that their body calls at two signatures: a bundle.
   const twoSigParam: {[i32]: boolean} = Map()
   let lx = 0
@@ -662,6 +664,11 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
         }
       }
     }
+    // A call through a hole parameter, whose function its callers hand.
+    const pcf = if ln is Call && ln.callFn >= 0 { parenPeelIx(ln.callFn) } else { -1 }
+    const pcd = if pcf >= 0 && nodeAt(pcf) is Ident { identDeclOf(pcf) } else { -1 }
+    const pcn = if pcd >= 0 { nodeAt(pcd) } else { null }
+    if pcn is Param && pcn.parType < 0 { ftPushTo(paramCalls, pcd).push(lx) }
     const wp = if sl >= 0 && nodeAt(sl) is Ident && sn is Param && sv >= 0 { sx } else { -1 }
     if wp >= 0 {
       ftHeldSets(nodeTyIxOf(parenPeelIx(sv)), ftPushTo(meetAt, wp), [])
@@ -735,6 +742,27 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     lx = lx + 1
   }
   // Sets meeting at one closure parameter have no one id there: each is held as that closure.
+  // A call through a hole parameter handed a function that cannot be an id runs that function's
+  // one closure body: what it hands meets at that function's parameters.
+  for pd, pcs in paramCalls {
+    for e in meetAt[pd] ?? [] {
+      const ms = fnTagMembers(e)
+      const ln1 = if ms.length == 1 && !ftIdOk(ms[0]) { nodeAt(ms[0]) } else { null }
+      for c in if ln1 is FuncDecl { pcs } else { [] } {
+        const cn = nodeAt(c)
+        for a, ai in if cn is Call && ln1 is FuncDecl { cn.callArgs } else { [] } {
+          if ln1 is FuncDecl && ai < ln1.fnParams.length {
+            ftHeldSets(
+              nodeTyIxOf(parenPeelIx(a)),
+              ftPushTo(meetAt, ln1.fnParams[ai]),
+              [],
+            )
+            meetAlways[ln1.fnParams[ai]] = true
+          }
+        }
+      }
+    }
+  }
   const cloHanded: {[i32]: boolean} = Map()
   for k, hs in meetAt {
     const ds: i32[] = []
