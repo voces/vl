@@ -4495,3 +4495,47 @@ function cwIsMethodRecv(p: i32): boolean {
   const cn = nodeAt(c)
   return cn is Call && cn.callFn == q
 }
+
+// The calls through parameter or binding `d`, the rows of its name that resolve to another binding
+// left out; a -1 entry where `d` itself is read any other way. A binding no write re-points that
+// `d` initialises (an alias, or the binding a lambda initialises) has its calls counted as `d`'s.
+export function elabBindingCalls(d: i32): i32[] {
+  const out: i32[] = []
+  bindingCallsInto(d, out, [])
+  return out
+}
+
+function bindingCallsInto(d: i32, out: i32[], seen: i32[]) {
+  if d < 0 || d >= P.nodes.length || i32ListHas(seen, d) { return 0 }
+  seen.push(d)
+  const own = cwIxCovers(d) && cwIxUpKind[d] == CW_UP_LETINIT
+  if own && cwLetUnwritten(cwIxUp[d]) { bindingCallsInto(cwIxUp[d], out, seen) }
+  const hw = cwOccWalk(d)
+  while cwOccNext(hw) {
+    const k = cwIxKind[hw.row]
+    const u = cwIxNode[hw.row]
+    const un = if u >= 0 && u < P.nodes.length { nodeAt(u) } else { null }
+    if k == CW_OCC_CALL {
+      if (
+        un is Call
+        && identDeclOf(unwrapParen(un.callFn)) == d
+        && !i32ListHas(out, u)
+      ) {
+        out.push(u)
+      }
+    } else if k == CW_OCC_USE && u >= 0 && identDeclOf(u) == d {
+      const up = cwIxReadCovered(u)
+      const alias = up
+        && cwIxUpKind[u] == CW_UP_LETINIT
+        && cwLetUnwritten(cwIxUp[u])
+      if alias {
+        bindingCallsInto(cwIxUp[u], out, seen)
+      } else {
+        const callee = up && cwIxUpKind[u] == CW_UP_CALLEE
+        const t = if callee { cwIxUp[u] } else { -1 }
+        if t < 0 || !i32ListHas(out, t) { out.push(t) }
+      }
+    }
+  }
+  return 0
+}
