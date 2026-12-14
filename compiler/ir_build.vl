@@ -1230,6 +1230,7 @@ import {
   TyObj,
   TyUnion,
   mkArrayTy,
+  mkFuncTy,
   mkNullableTy,
   mkNullableTyOf,
   mkObjTy,
@@ -11353,6 +11354,10 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   if !(nodeAt(cb) is FuncDecl || cbIdentNamesFn(c.callArgs[0], ibFnIx)) {
     f = irBExpr(b, cb)
     if ibMiss != "" { return missRhsKept() }
+    // A tagged set's id is delivered to the loop as its member's closure (`irConvert`).
+    const ct = mfCallbackCloTy(f, cb, m, ix)
+    if ct >= 0 { f = irConvert(b, f, repNodeOfTy(ct), ct, cb) }
+    if ibMiss != "" { return missRhsKept() }
     if !(repNodeAt(irBOpRep(f)) is RClosure) {
       return missRhs("map callback rep")
     }
@@ -11394,6 +11399,46 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
     hfIsMap: m.memProp == "map",
   }
   return r
+}
+
+// The closure type tagged-set callback `f` (node `cb`) crosses into at `.map`/`.filter` call `ix`:
+// its own signature where closed here, else element to result element (a hole receiver: none)
+// (`filter`'s boolean). -1 where `f` is no such id or a member has no unit or conversion entry
+// at that type, which the caller refuses.
+function mfCallbackCloTy(f: Opnd, cb: i32, m: Member, ix: i32): i32 {
+  const ms = tagCloMembers(f, cb)
+  if repPrim(irBOpRep(f)) != "i32"
+    || ms.length == 0
+    || unannotatedParamRead(m.memObj) {
+    return -1
+  }
+  const own = nonNullTy(heldTy(nodeTyAt(cb, ibFnIx)))
+  const rn = tyAt(nonNullTy(heldTy(nodeTyAt(m.memObj, ibFnIx))))
+  const xn = tyAt(nonNullTy(heldTy(nodeTyAt(ix, ibFnIx))))
+  const el = if rn is TyArray { tyElemOf(rn) } else { -1 }
+  const ret = if m.memProp == "filter" { TY_BOOL } else if xn is TyArray { tyElemOf(xn) } else { -1 }
+  const t = if own >= 0 && !irTyOpen(own) { own } else if el >= 0
+    && ret >= 0
+    && !exprHoleTyped(m.memObj, ibFnIx)
+    && !irTyOpen(el)
+    && !irTyOpen(ret) { mkFuncTy([el], ret) } else { -1 }
+  if t < 0 { return -1 }
+  const cr = repNodeOfTy(t)
+  const key = cloNameSigKeyTy(t)
+  for d in ms {
+    const fe = tagCloMemberFe(d, cb, cr, t)
+    const fits = fe >= 0 && key != "" && cloSigKeyExt(fe) == key
+    if !fits && tagCloMemberConv(d, cr, t) < 0 { return -1 }
+  }
+  return t
+}
+
+// Whether `x` reads a parameter written with no type (a hole).
+function unannotatedParamRead(x: i32): boolean {
+  const u = unwrapParen(x)
+  const d = if u >= 0 && u < P.nodes.length && nodeAt(u) is Ident { identDeclOf(u) } else { -1 }
+  const pn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  return pn is Param && pn.parType < 0
 }
 
 // Whether list value `v` holds its elements as ids (`i32`) while callback `cb`'s first parameter is
@@ -13296,6 +13341,15 @@ function nicheBoolEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
     && (rn || repPrim(rr) == "bool")
   if !cell && !niche { return irBMiss(OPERAND_TYPE) }
   return irBLetTemp(b, { poOp: p, poArgs: [l, r] }, ix, rep)
+}
+
+// Whether operand `x` is a function value held as its tagged set's plain id.
+function fnIdOperand(x: i32): boolean {
+  const t = nonNullTy(heldTy(nodeTyAt(unwrapParen(x), ibFnIx)))
+  const f = if t >= 0 { tyAt(t) } else { null }
+  return f is TyFunc
+    && fnTagSetIsTagged(fnTagSetOfTy(t))
+    && repPrim(exprRepOf(x)) == "i32"
 }
 
 function binIsCompare(op: string): boolean {
@@ -19941,6 +19995,11 @@ function exprAtPre(b: i32[], ix: i32, cell: boolean, pre: string): Opnd {
       && eqRouteOf(n, ix, ibFnIx) == "nulNone"
     ) {
       return nulNonePairEq(b, n, ix, rep)
+    }
+    // `===`/`!==` over two function values held as ids compares the ids: an id is its member's
+    // declaration, so equal ids are one function.
+    if n.binIdent != 0 && fnIdOperand(n.binLeft) && fnIdOperand(n.binRight) {
+      return nicheBoolEq(b, n, ix, rep)
     }
     const p = binPrimOp(n.binOp, opUnsigned(n.binLeft))
     if p == null || n.binIdent != 0 { return irBMiss("operator " + n.binOp) }

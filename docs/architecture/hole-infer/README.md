@@ -74,13 +74,13 @@ of its holes.
    return set) a join of only a lambda's own holes is kept apart too (`tpOpenJoin`). In every join
    form a declared parameter or a parameter's hole under a constructor is apart from a concrete
    type and from a term derived beside it, through a null (`compiler/check_type_shape.vl:tyParamsPart`): `T[]`
-   beside `string[]` is `T[] | string[]`, which each pin's substitution re-joins. A join whose face holds a parameter of the body being
-   checked, and whose leaves hold a fresh record literal beside a held value (a record or a
-   parameter), is a join term (`HD_JOIN`), minted once at the value join's exit for an `if`, a
+   beside `string[]` is `T[] | string[]`, which each pin's substitution re-joins. A join of two or more values whose face holds a parameter of
+   the body being checked is a join term (`HD_JOIN`), minted once at the value join's exit for an `if`, a
    `match`, a list literal's elements, a return set, a loop's `break` values and a `??`
    (`compiler/check_value_join.vl:valueJoinEnd`, `compiler/check_coal.vl:mkJoinHole`). Each pin
    answers it as the concrete join of its leaves' types there, by its form's own rule: a `??`'s as
-   the concrete `??` joins its operands (`compiler/check_relate_core.vl:coalJoinAt`), every other
+   the concrete `??` joins its operands (`compiler/check_relate_core.vl:coalJoinAt`), a return set's
+   as its returns fold (`retFoldTys`), every other
    form's (`compiler/check_relate_core.vl:armJoinAt`) the held record where every held leaf is that
    record and every literal fits it (`heldJoinOf`, [records.md §T4.5](../../spec/records.md#t4-5)),
    else the leaves joined as an
@@ -118,7 +118,11 @@ of its holes.
    (`compiler/check_num_adopt.vl:numLitRecFitsAt`), as a fresh record adopts its destination
    ([records.md §T4.5](../../spec/records.md#t4-5)). A list
    whose numbers take two widths fits a pin only where every number does (see the gaps). A list
-   holding anything else fits a pin only as a whole, so it keeps its own type. In the body the
+   holding anything else fits a pin only as a whole, so it keeps its own type. A leaf in a node that never runs at the
+   pin joins nothing: liveness at a pin is the instance liveness rule
+   (`compiler/inst_live.vl:liveDeadOf`) over its `is` tests' verdicts there, through the bindings a
+   term re-minted at a caller's pin was minted under. In the body the term is the gradual union its
+   face is for every gradual-union rule (`compiler/check_tp_join.vl:tyIsGradualTerm`), and the
    join is gradual: a member whose only variables are width terms is closed at its own face
    (`tpGradualView`), and a read over a parameter's list beside such a list is typed per arm and
    lowered by each instance (`luReadsPerArm`). A width term parts from another and from a
