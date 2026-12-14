@@ -22,7 +22,9 @@ is a name (`elabArgSetSrc`) and the callback is noted with it (`elabCbNote`); a 
 the other list methods still key at the element's own type, removed when each callback enqueue
 reads `instCbSrc`. A nested key's inherited set is a copy of its parent's, joined again on each
 change (`elabKidSetsCopy`, `elabKidSetsNote`); removed when every reader of `elabBindSetOf` for an
-inherited binding reads the declaring ancestor's key, as `elabArgSetSrc` does. A binding annotated
+inherited binding reads the declaring ancestor's key, as `elabArgSetSrc` does. A per-encloser key
+of a nested lambda (`emit_elab.vl:elabNestedPerEncl`) still copies every set its encloser's key
+states (`elabKeySetsCopy`), removed by the same step. A binding annotated
 with a closed signature does not count its calls as its initialiser's (`elabBindingCalls`), so a set
 handed on through one (`const keep: Sig = f; keep(g)`) is a gap until the annotated delivery
 states its place's class (`setOf`); an annotated function-typed parameter's argument is the same gap.
