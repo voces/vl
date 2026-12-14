@@ -317,9 +317,9 @@ call's solved vector. The emitter enumerates instances as `(declaration, TyId[])
 builds each from the template under its substitution, and every typed read in emission goes
 through one reader that applies it.
 
-An arm of a call through a tagged set is keyed at the one instance its dispatching call reached for
-the arm's member from the same instance (`compiler/emit_elab.vl:elabArmKeyFrom`); with none or two,
-at the root, or for a member handed off the instance's chain, at its own arguments by a walk.
+An arm of a call through a tagged set is keyed as the direct call it spells: at its own row from
+the instance's re-check (`compiler/emit_elab.vl:elabOneAt`), so an arm and its spelled direct call
+reach one instance, and the walk keys no arm the re-check keyed.
 
 T10.2's brand rule holds of every union a template spells with a type parameter, at each instance
 key: a consequence of the invariant, since the instance's union is that template union under the
@@ -718,6 +718,10 @@ instance's (legacy below); its open work list is
   (`compiler/inst_ty.vl:instHeaderDeclineWhy`) and builds mono's clone: the pin is mono's per-call
   choice, which the key does not carry. Removed when the value carries its class's one
   representation (`proposals/bundle-at-creation.md`, FNREP R2).
+- An arm whose re-checked row leaves a type parameter open is keyed by the walk at its
+  dispatching call's argument types (`compiler/emit_elab.vl:elabWalkFacts`), where a direct call
+  with an open row takes the unbound-default bank (`compiler/check_calls.vl:elabUnboundCallNote`).
+  Removed when the re-check banks an open-row arm there.
 - A returned row slot's wide record beside a record literal, in a return set or a returned
   `if`, is delivered arm by arm at the inferred result, which names the declared record, so the
   slot's record converts by dropping a field and refuses at emit; through a binding it runs.
