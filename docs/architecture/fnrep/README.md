@@ -127,7 +127,11 @@ it and its containers carries is held (`held-shared-set`): that place keeps the 
 closure storage (a gap below). A place of a sibling class or of a container holding one is not
 outside; a class that took a decided set is undone where a class of the same members is held, so
 the two never carry one member list at two storages. A class with a container in a keyed unit keeps the hold: an instance's literal
-builds at the rep stamped before the decision.
+builds at the rep stamped before the decision. Substitution keeps the set a function type carries: an
+instance of a set-carrying function type is its signature substituted, carrying the same set
+(`compiler/check_relate_core.vl:substTyDeep`), except a tagged set whose signature names its
+members' own parameters, which is not substituted. So a call through a generic's returned value
+carries the set the decision builds its arms for.
 
 **Module cells.** A global's place is its declaration's, minted with the place. A constant module
 cell's initializer is built outside the walked units, so each of its nodes down its parens is the
@@ -456,7 +460,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/check_elab_cap.vl:fnTagMark`), and the guard sees only the rep layer's reads
   (`rtGo`, `repIdGo`), not the other storage readers (the field codes, the shape rows, the seal
   key, `compiler/fn_param_key.vl`); removed by FNREP R4-6 with `fnTagged`.
-- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value. The branch added more readers of the type fact, each read after the decision: `compiler/ir_build.vl:mfElemIdIntoClosure`, `compiler/ir_fnrep.vl:directCall` and `memberUnitAtTyIn`, `compiler/emit_union_tykey_text.vl:utkFieldStoredTy`, and `compiler/emit_mono.vl:monoElemTagged`, `monoCoerceListCbArg` and `monoPinLamAtTysKey`. Removed by FNREP R4-5a for the readers after the decision and R4-6 for those before it.
+- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value. The branch added more readers of the type fact, each read after the decision: `compiler/ir_build.vl:mfElemIdIntoClosure`, `compiler/ir_fnrep.vl:directCall` and `memberUnitAtTyIn`, `compiler/emit_union_tykey_text.vl:utkFieldStoredTy`, and `compiler/emit_mono.vl:monoElemTagged`, `monoCoerceListCbArg` and `monoPinLamAtTysKey`. Since substitution keeps a type's set, every instance of a set-carrying type is such a reader's input too. Removed by FNREP R4-5a for the readers after the decision and R4-6 for those before it.
 - A list of a function set delivered at a readonly list of a closed function type (a view), or
   spread into a list of one, is a converting copy at the check
   (`compiler/check_assignable.vl:fvaListSetCopy`, noted by
