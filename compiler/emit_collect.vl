@@ -1793,14 +1793,20 @@ function closureCallee(cf: i32): boolean {
   const x = unwrapParen(cf)
   if x < 0 || x >= P.nodes.length { return false }
   const n = nodeAt(x)
-  if n is Call || n is Index { return true }
-  if n is Ident {
-    const d = identDeclOf(x)
-    if d < 0 || d >= P.nodes.length { return false }
-    const dn = nodeAt(d)
-    return dn is LetDecl || dn is Param || dn is LoopVar
+  match n {
+    Call | Index => {
+      return true
+    }
+    Ident => {
+      const d = identDeclOf(x)
+      if d < 0 || d >= P.nodes.length { return false }
+      const dn = nodeAt(d)
+      return dn is LetDecl || dn is Param || dn is LoopVar
+    }
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {
+      return false
+    }
   }
-  return false
 }
 
 // Mints the value slot of each map parameter of function `sx` before its key reads them: a map
@@ -5269,16 +5275,25 @@ function nulFnBoxReach(stmts: i32[]): i32 {
 function nulFnIn(t: i32, depth: i32): boolean {
   if t < 0 || t >= T.tys.length || depth > 4 { return false }
   const o = tyAt(t)
-  if o is TyNullable {
-    return o.nInner >= 0 && o.nInner < T.tys.length && tyAt(o.nInner) is TyFunc
-  }
-  if o is TyArray { return nulFnIn(tyElemOf(o), depth + 1) }
-  if o is TyObj {
-    for ft in o.objFieldTypes {
-      if nulFnIn(ft, depth + 1) { return true }
+  match o {
+    TyNullable => {
+      return o.nInner >= 0
+        && o.nInner < T.tys.length
+        && tyAt(o.nInner) is TyFunc
+    }
+    TyArray => {
+      return nulFnIn(tyElemOf(o), depth + 1)
+    }
+    TyObj => {
+      for ft in o.objFieldTypes {
+        if nulFnIn(ft, depth + 1) { return true }
+      }
+      return false
+    }
+    TyPrim | TyErr | TyFunc | TyUnion | TyMap | TyVar | TyLit | TyNeg => {
+      return false
     }
   }
-  return false
 }
 
 // A union a re-typed record is held in keys its box at the record's twin (`utkFieldStoredTy`):
@@ -5429,22 +5444,27 @@ function twinMapValues(stmts: i32[]): i32 {
 function fnLeafTwin(t: i32, depth: i32): i32 {
   if t < 0 || t >= T.tys.length || depth > 4 { return t }
   const o = tyAt(t)
-  if o is TyFunc {
-    return if fnTagTyIsTagged(t) || tyHasTyVar(t) { t } else { TY_I32 }
+  match o {
+    TyFunc => {
+      return if fnTagTyIsTagged(t) || tyHasTyVar(t) { t } else { TY_I32 }
+    }
+    TyArray => {
+      const e = fnLeafTwin(tyElemOf(o), depth + 1)
+      return if e == tyElemOf(o) { t } else { mkArrayTy(e) }
+    }
+    TyNullable => {
+      if o.nJoin != 0 { return t }
+      const n = fnLeafTwin(o.nInner, depth + 1)
+      return if n == o.nInner { t } else { mkNullableTy(n) }
+    }
+    TyObj => {
+      const fs = untaggedFnFields(o)
+      return if fs.length == 0 || tyHasTyVar(t) { t } else { twinRow(o, fs) }
+    }
+    TyPrim | TyErr | TyUnion | TyMap | TyVar | TyLit | TyNeg => {
+      return t
+    }
   }
-  if o is TyArray {
-    const e = fnLeafTwin(tyElemOf(o), depth + 1)
-    return if e == tyElemOf(o) { t } else { mkArrayTy(e) }
-  }
-  if o is TyNullable && o.nJoin == 0 {
-    const n = fnLeafTwin(o.nInner, depth + 1)
-    return if n == o.nInner { t } else { mkNullableTy(n) }
-  }
-  if o is TyObj {
-    const fs = untaggedFnFields(o)
-    return if fs.length == 0 || tyHasTyVar(t) { t } else { twinRow(o, fs) }
-  }
-  return t
 }
 
 // The indices of record `tt`'s function fields no tagged set stores.
