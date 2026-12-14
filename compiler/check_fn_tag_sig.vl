@@ -16,7 +16,21 @@ import { fnMemberArmOf } from "./check_fit_rules"
 import { widenLitTy } from "./check_relate_core"
 import { parenPeelIx } from "./check_places"
 import { identFnDeclOf } from "./check_scopes"
-import { T, TyFunc, TyUnion, tyAt, tyHasHole, tySame } from "./check_types"
+import {
+  T,
+  TyArray,
+  TyFunc,
+  TyMap,
+  TyObj,
+  TyUnion,
+  tyAt,
+  tyElemOf,
+  tyHasHole,
+  tyPathCycles,
+  tyPathWith,
+  tySame,
+  tyValOf,
+} from "./check_types"
 import {
   CW_OCC_USE,
   CW_UP_ELEM,
@@ -135,7 +149,33 @@ export function ftValueCalls(): {[i32]: i32[]} {
 // Whether a call of `calls` passes an argument of another type than closed function type `t`'s:
 // one closure has one signature, so a set called there too is no extern at `t`.
 function ftUsedOffSig(calls: i32[], t: i32): boolean {
-  const o = if t >= 0 { tyAt(nonNullTy(t)) } else { null }
+  // A container destination holds the set at each of its function slots' signatures.
+  const sigs: i32[] = []
+  ftSlotSigs(t, [], sigs)
+  for f in sigs {
+    if ftUsedOffOne(calls, f) { return true }
+  }
+  return false
+}
+
+// Pushes onto `out` each function type `t` is, or holds through lists, maps and records.
+function ftSlotSigs(t: i32, path: i32[], out: i32[]) {
+  const u = if t >= 0 { nonNullTy(t) } else { -1 }
+  if u < 0 || u >= T.tys.length || tyPathCycles(u, path) { return 0 }
+  const at = tyPathWith(u, path)
+  const n = tyAt(u)
+  if n is TyFunc { out.push(u) }
+  if n is TyArray { ftSlotSigs(tyElemOf(n), at, out) }
+  if n is TyMap { ftSlotSigs(tyValOf(n), at, out) }
+  if n is TyObj {
+    for ft in n.objFieldTypes { ftSlotSigs(ft, at, out) }
+  }
+  return 0
+}
+
+// `ftUsedOffSig` at one function type `t`.
+function ftUsedOffOne(calls: i32[], t: i32): boolean {
+  const o = tyAt(t)
   if !(o is TyFunc) { return false }
   for c in calls {
     const cn = nodeAt(c)
@@ -162,7 +202,11 @@ export function ftCalledAtTwoSigs(calls: i32[]): boolean {
       if at < 0 || tyHasHole(at) || tyHasTyVar(at) { return false }
       ts.push(at)
     }
-    if first.length == 0 { first = ts } else if ts.length != first.length { return true } else {
+    if first.length == 0 {
+      first = ts
+    } else if ts.length != first.length {
+      return true
+    } else {
       for t, i in ts {
         if !tySame(t, first[i]) { return true }
       }
