@@ -98,6 +98,7 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  tvFlowsInto,
   mkArrayTy,
   mkMapTy,
   mkNullableTy,
@@ -5969,38 +5970,18 @@ export function elabCapReset() {
   return 0
 }
 
-// The type parameters, besides `nm`, of the parameters `f`'s body writes into a binding annotated
-// bare by `nm`: that binding's set covers what it is written, so an instance binds `nm` at their
+// The type parameters of `f` whose values its body delivers, by any chain, to a slot typed by its
+// `nm` (`tvFlowsInto`): that slot holds what is written to it, so an instance binds `nm` at their
 // join.
 export function fnTagTyParamFeeds(f: FuncDecl, nm: string): string[] {
-  const out: string[] = []
-  if f.fnTyParams.length < 2 { return out }
-  const todo: i32[] = [f.fnBody]
-  while todo.length > 0 {
-    const x = todo.pop() ?? -1
-    if x >= 0 && x < P.nodes.length {
-      const n = nodeAt(x)
-      const dst = if n is LetDecl { x } else if n is BinExpr && n.binOp == "=" && nodeAt(parenPeelIx(n.binLeft)) is Ident { identDeclOf(parenPeelIx(n.binLeft)) } else { -1 }
-      const src = if n is LetDecl { n.letInit } else if n is BinExpr && n.binOp == "=" { n.binRight } else { -1 }
-      const dn = if dst >= 0 && dst < P.nodes.length { nodeAt(dst) } else { null }
-      const dt = if dn is LetDecl && dn.letType >= 0 { nodeAt(dn.letType) } else { null }
-      const sx = if src >= 0 { parenPeelIx(src) } else { -1 }
-      const sd = if sx >= 0 && nodeAt(sx) is Ident { identDeclOf(sx) } else { -1 }
-      const pi = if sd >= 0 { i32ListIndexOf(f.fnParams, sd) } else { -1 }
-      const pn = if pi >= 0 { nodeAt(f.fnParams[pi]) } else { null }
-      const pt = if pn is Param && pn.parType >= 0 { nodeAt(pn.parType) } else { null }
-      if dt is TypeRef
-        && dt.tyName == nm
-        && pt is TypeRef
-        && pt.tyName != nm
-        && strListHas(f.fnTyParams, pt.tyName)
-        && !strListHas(out, pt.tyName) {
-        out.push(pt.tyName)
-      }
-      for k in nodeChildren(x) { todo.push(k) }
-    }
+  for p in f.fnParams {
+    const pn = nodeAt(p)
+    const t = if pn is Param && pn.parType >= 0 { nodeTyIxOf(pn.parType) } else { -1 }
+    const v = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+    if v is TyVar && v.tvBinder >= 0 { return tvFlowsInto(v.tvBinder, nm) }
   }
-  return out
+  const none: string[] = []
+  return none
 }
 
 // Whether parameter `i` of `f` is annotated by a bare own type parameter `T` that no return
