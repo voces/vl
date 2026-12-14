@@ -219,7 +219,11 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     handed to a parameter of a function whose one closure body takes it, which that body calls at two
     signatures (`compiler/check_fn_tag_sig.vl:ftMemberCalledApart`): no per-signature instance exists
     there, so the set is a closure at several keys, and a call handing that function a closure does
-    not reach the instance at its rep (`ftSetOffRep`). The leaves are the member
+    not reach the instance at its rep (`ftSetOffRep`); and except a one-member set handed to a
+    parameter its body calls at two closed signatures and reads nowhere else
+    (`compiler/check_fn_tag_sig.vl:ftParamOnlyCalled`, `ftCalledParamSigs`), neither stored nor met by
+    a closure nor held by a capture cell: it is an id, each call dispatching to the member's instance
+    at its signature, a lambda member included. The leaves are the member
     reads typed at the set; a read of a member whose type names no set (not a direct callee) is
     a leaf of the smallest tagged set holding it, so a write into a holder of the set stores the
     id. A set a call hands a hole lambda that two members provably call at differing closed
@@ -464,8 +468,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   holder's class per instance.
 - Gap: a set a key holds and that any value call calls at two signatures stays an id (storage is
   per set, program-wide), and mono has no spelling for a type parameter bound at it; nor does the
-  closure-body exception see a parameter called at two signatures through an alias, a helper or a
-  record field, or a set of two members; nor does the
+  closure-body or the called-parameter exception see a parameter called at two signatures through
+  an alias, a helper, a sink beside the calls or a record field, or at an open argument (D19447), or
+  a set of two members; nor does the
   key-held note reach a call inside a body typed per copy (a hole function's, a generic's), a set
   entering through another call's result, or a UFCS receiver alone; removed when the decision is
   per class (FNREP R4-6).
