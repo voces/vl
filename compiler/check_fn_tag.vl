@@ -1,4 +1,10 @@
-import { ftExtOk, ftNoOneSig } from "./check_fn_tag_sig"
+import {
+  ftExtOk,
+  ftFnUnion,
+  ftNoOneSig,
+  ftUnionSiteTakes,
+  ftValueCalls,
+} from "./check_fn_tag_sig"
 import { recAdProg } from "./check_rec_adopt_rows"
 import { holeArgOwnTy } from "./check_hole_pins"
 import { memberArmRowNote } from "./check_member_binding"
@@ -290,17 +296,6 @@ function ftHeldSets(t: i32, out: i32[], seen: i32[]) {
   return 0
 }
 
-// `t` where it is a union every arm of which is a function type, else -1.
-function ftFnUnion(t: i32): i32 {
-  const u = if t >= 0 { nonNullTy(t) } else { -1 }
-  const n = if u >= 0 && u < T.tys.length { tyAt(u) } else { null }
-  if !(n is TyUnion) { return -1 }
-  for m in n.uMembers {
-    if m < 0 || !(tyAt(m) is TyFunc) { return -1 }
-  }
-  return u
-}
-
 // The container write `ix` makes (`.set`, `.push`, `.unshift`, `b[k] = v`): its values, then its receiver.
 function ftWritesOf(ix: i32): i32[] {
   const sn = nodeAt(ix)
@@ -362,8 +357,8 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       setsOf[m] = l
     }
   }
-  // A delivery at a closed function type is an extern, but a hand to a generic's function-typed
-  // parameter is coerced at each instance (`fnTagEtaWant`); a set nested with an extern is one.
+  // A closed delivery is an extern (`ftExtOk`); a generic's parameter coerces per instance.
+  const uses = ftValueCalls()
   const ext: {[i32]: boolean} = Map()
   const work: i32[] = []
   // A closed delivery taking each member's differing result keeps the set tagged (D17104).
@@ -382,7 +377,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       )
       const dt = if ei < escDsts.length { escDsts[ei] } else { -1 }
       for e in es {
-        if e >= 0 && ftExtOk(ext, armed, e, dt) {
+        if e >= 0 && ftExtOk(ext, armed, uses, e, dt) {
           ext[e] = true
           work.push(e)
         }
@@ -471,6 +466,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
               if an is LetDecl && an.letInit >= 0 { an.letInit } else { a },
             )
             us.push(-1)
+            if an is Param && an.parType < 0 { storedIn[ad] = storedIn[ad] ?? [] }
           }
         }
       }
@@ -527,7 +523,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
         for e in storedIn[rd] ?? [] { held.push(e) }
       }
       for e in held {
-        if ftExtOk(ext, armed, e, us[vi]) {
+        if ftExtOk(ext, armed, uses, e, us[vi]) {
           ext[e] = true
           work.push(e)
         }
@@ -649,7 +645,9 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     const t = if n is FuncDecl { nodeTyOf(x) } else if n is Ident { nodeTyIxOf(x) } else { -1 }
     const d = if n is Ident { identFnDeclOf(x) } else if n is FuncDecl { x } else { -1 }
     const own = if t >= 0 { fnTagSetOfTy(t) } else { -1 }
-    const s = if own >= 0 { own } else if n is Ident && d >= 0 && !(callee[x] ?? false) { best[d] ?? -1 } else { -1 }
+    const s = if own >= 0 { own } else if (n is Ident || n is FuncDecl && fnNameIsLambda(n.fnName))
+      && d >= 0
+      && !(callee[x] ?? false) { best[d] ?? -1 } else { -1 }
     if s >= 0
       && d >= 0
       && (isTag[s] ?? false)
@@ -914,18 +912,6 @@ function ftBuildValueArms(c: i32, dt: i32, s: i32, ds: i32[], leafTy: i32[]) {
     i = i + 1
   }
   return 0
-}
-
-// Whether a value carrying set `s`, delivered into union `dt` of function types, is boxed per member:
-// each member fits one arm by the check's own fit (`fnMemberArmOf`), so the set is tagged and its
-// id switches to each arm's box (D17864).
-function ftUnionSiteTakes(s: i32, dt: i32): boolean {
-  const ms = fnTagMembers(s)
-  if ms.length < 2 || dt < 0 { return false }
-  for d in ms {
-    if fnMemberArmOf(d, dt) < 0 { return false }
-  }
-  return true
 }
 
 // Whether site `site` is a value carrying set `s` (or one its holes leave open, typed at the set in
