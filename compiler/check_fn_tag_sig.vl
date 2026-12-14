@@ -42,6 +42,7 @@ import {
 } from "./check_types"
 import {
   CW_OCC_USE,
+  CW_UP_ARG,
   CW_UP_ELEM,
   CW_UP_FIELD,
   cwIxBuild,
@@ -61,7 +62,8 @@ import { nonNullTy, tyHasTyVar } from "./tyquery"
 // Whether function `d` has no one signature a closure could take: its own type is open, at a type
 // parameter, an un-annotated parameter or the result. A lambda is a bundle of its instances unless
 // it is put in a literal, where no bundle is read: by the function it is handed to, or as the
-// binding an un-annotated `const` makes of it.
+// binding an un-annotated `const` makes of it, in a literal handed to a call or called at two
+// signatures.
 export function ftNoOneSig(d: i32): boolean {
   const f = nodeAt(d)
   const named = f is FuncDecl && f.fnName != "" && !fnNameIsLambda(f.fnName)
@@ -74,8 +76,20 @@ export function ftNoOneSig(d: i32): boolean {
   return t >= 0 && (tyHasHole(t) || tyHasTyVar(t))
 }
 
+// The value calls through every set holding member `d` (`ftValueCalls`).
+function ftMemberValueCalls(d: i32): i32[] {
+  const out: i32[] = []
+  for t, cs in ftValueCalls() {
+    if i32ListHas(fnTagMembers(t), d) {
+      for c in cs { out.push(c) }
+    }
+  }
+  return out
+}
+
 // Whether un-annotated `const` `ld`, binding lambda `d` whole, is read as a record literal's field
-// or a list literal's element.
+// or a list literal's element, where that literal is handed to a call or `d` is called at two
+// signatures.
 function ftConstInLit(ld: i32, d: i32): boolean {
   const n = nodeAt(ld)
   if !(n is LetDecl)
@@ -85,13 +99,18 @@ function ftConstInLit(ld: i32, d: i32): boolean {
     return false
   }
   cwIxBuild()
+  // The literal handed to a call, whose calls through it the check does not see, or calls that take
+  // two signatures.
+  const twoSigs = ftCalledAtTwoSigs(ftMemberValueCalls(d))
   const w = cwOccWalk(ld)
   while cwOccNext(w) {
     const u = cwIxNode[w.row]
+    const lit = if cwIxCovers(u) { cwIxUp[u] } else { -1 }
     if cwIxKind[w.row] == CW_OCC_USE
       && cwIxCovers(u)
       && (cwIxUpKind[u] == CW_UP_FIELD || cwIxUpKind[u] == CW_UP_ELEM)
-      && identDeclOf(u) == ld {
+      && identDeclOf(u) == ld
+      && (lit >= 0 && cwIxCovers(lit) && cwIxUpKind[lit] == CW_UP_ARG || twoSigs) {
       return true
     }
   }
