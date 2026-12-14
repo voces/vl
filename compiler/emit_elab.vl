@@ -10891,7 +10891,6 @@ export function elabRun() {
     }
     sg = sg + 1
   }
-  elabHeldSetsForesee()
   elabRunKeyEnd = ekDecl.length
   elabCallDemandOff()
   return elabRunDone = true
@@ -13671,87 +13670,6 @@ function elabOnlyDirectCallsOf(k: i32, d: i32): boolean {
   return true
 }
 
-// The one closed signature the instances of `ds` outside a guess agree on (only those at `own`'s
-// tuple where it is given), each member none answers pushed onto `bares`; -1 for none, -2 where
-// two disagree or a member is missing.
-function elabHeldInstSig(ds: i32[], own: i32[], bares: i32[]): i32 {
-  let sig = -1
-  for d in ds {
-    if d < 0 { return -2 }
-    let seen = false
-    let k = 0
-    while k < ekDecl.length {
-      if ekDecl[k] == d && !(elabGuessKeys.get(k) ?? false) {
-        const st0 = elabSubstClosed(nodeTyIxOf(d), k)
-        // An instance holding the identity of a generic the set's calls hand it is that generic's
-        // instance at the instance's own calls of the parameter.
-        const ng = if st0 >= 0 && !elabHeldShut(st0) { elabHeldNamedGen(d, ds, st0, [k]) } else { -1 }
-        const st = if ng >= 0 { ng } else { st0 }
-        const so = if st >= 0 && st < T.tys.length { tyAt(st) } else { null }
-        // With the slot's own calls, only an instance at their tuple answers for it.
-        const at = own.length == 0
-          || (so is TyFunc && elabTysSame(so.fnParamTypes, own))
-        if at {
-          if st < 0 || (sig >= 0 && !tySameSealed(sig, st)) { return -2 }
-          sig = st
-          seen = true
-        }
-      }
-      k = k + 1
-    }
-    if !seen { bares.push(d) }
-  }
-  return sig
-}
-
-// Demands each of `bares`, members of set `ds`, at function signature `sig`'s parameters; whether
-// every one answers `sig`.
-function elabHeldBareAgree(ds: i32[], bares: i32[], sig: i32): boolean {
-  const so = tyAt(sig)
-  if !(so is TyFunc) { return false }
-  for d in bares {
-    if !elabTopFn(d) {
-      // A lambda answers by its own signature, its open parameters closed as an instance's are.
-      const ks = elabEnclosingKeys(d)
-      const m = if ks.length > 0 { elabHeldNamedGen(d, ds, nodeTyIxOf(d), ks) } else { -1 }
-      if m < 0 || !tySameSealed(m, sig) { return false }
-    } else if !tySameSealed(elabResultAtParams(d, so.fnParamTypes), so.fnRet) {
-      return false
-    }
-  }
-  return true
-}
-
-// Each set of two or more functions a type carries: a member no instance answers yet is demanded
-// inside the run at the signature the others' instances agree on, as `elabHeldFnTy` would after it.
-function elabHeldSetsForesee() {
-  const seen: {[string]: boolean} = Map()
-  const none: i32[] = []
-  const n = T.tys.length
-  let t = 0
-  while t < n {
-    const ds = elabFnSetOf(t)
-    if ds.length >= 2 && tyAt(t) is TyFunc {
-      let key = ""
-      for d in ds { key = key + i32ToStr(d) + "," }
-      if !seen.has(key) {
-        seen[key] = true
-        const bares: i32[] = []
-        const sig = elabHeldInstSig(ds, none, bares)
-        // A generic member is instanced at its own calls' types, never at another member's.
-        const plain: i32[] = []
-        for d in bares {
-          const dn = nodeAt(d)
-          if !(dn is FuncDecl) || dn.fnTyParams.length == 0 { plain.push(d) }
-        }
-        if sig >= 0 && plain.length > 0 { elabHeldBareAgree(ds, plain, sig) }
-      }
-    }
-    t = t + 1
-  }
-  return 0
-}
-
 // The one closed signature every function `ds` names is instanced at outside a guess, or the
 // D9100 default where none is instanced and no call reaches one of them; -1 where two
 // instances disagree, only some are instanced, or a call no instance answers reaches them.
@@ -13769,13 +13687,54 @@ function elabHeldFnTy(t: i32, ds: i32[], holder: i32, path: string[]): i32 {
   // member's other instances serve its calls by name, never the one closure the value stores.
   const vs = elabHeldValCallSig(ds)
   if vs >= 0 { return vs }
+  let sig = -1
+  let bare = 0
   const bares: i32[] = []
-  const sig = elabHeldInstSig(ds, own, bares)
-  if sig == -2 { return -1 }
-  if sig >= 0 && bares.length == 0 { return sig }
+  for d in ds {
+    if d < 0 { return -1 }
+    let seen = false
+    let k = 0
+    while k < ekDecl.length {
+      if ekDecl[k] == d && !(elabGuessKeys.get(k) ?? false) {
+        const st0 = elabSubstClosed(nodeTyIxOf(d), k)
+        // An instance holding the identity of a generic the set's calls hand it is that generic's
+        // instance at the instance's own calls of the parameter.
+        const ng = if st0 >= 0 && !elabHeldShut(st0) { elabHeldNamedGen(d, ds, st0, [k]) } else { -1 }
+        const st = if ng >= 0 { ng } else { st0 }
+        const so = if st >= 0 && st < T.tys.length { tyAt(st) } else { null }
+        // With the slot's own calls, only an instance at their tuple answers for it.
+        const at = own.length == 0
+          || (so is TyFunc && elabTysSame(so.fnParamTypes, own))
+        if at {
+          if st < 0 || (sig >= 0 && !tySameSealed(sig, st)) { return -1 }
+          sig = st
+          seen = true
+        }
+      }
+      k = k + 1
+    }
+    if !seen {
+      bare = bare + 1
+      bares.push(d)
+    }
+  }
+  if sig >= 0 && bare == 0 { return sig }
   // A member no instance answers yet is demanded at the others' parameters, and must agree.
-  if sig >= 0 && tyAt(sig) is TyFunc {
-    return if elabHeldBareAgree(ds, bares, sig) { sig } else { -1 }
+  const so = if sig >= 0 { tyAt(sig) } else { null }
+  if so is TyFunc {
+    for d in bares {
+      if !elabTopFn(d) {
+        // A lambda answers by its own signature, its open parameters closed as an instance's are.
+        const ks = elabEnclosingKeys(d)
+        const m = if ks.length > 0 { elabHeldNamedGen(d, ds, nodeTyIxOf(d), ks) } else { -1 }
+        if m < 0 || !tySameSealed(m, sig) { return -1 }
+      } else if (
+        !tySameSealed(elabResultAtParams(d, so.fnParamTypes), so.fnRet)
+      ) {
+        return -1
+      }
+    }
+    return sig
   }
   if ds.length == 0 { return -1 }
   if !fnSetCalledWithAny(ds) { return elabHoleFnClosed(t) }
