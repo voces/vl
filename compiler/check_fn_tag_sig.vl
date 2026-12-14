@@ -6,8 +6,10 @@ import {
   FuncDecl,
   Ident,
   LetDecl,
+  Member,
   ObjLit,
   P,
+  Param,
   fnNameIsLambda,
   nodeAt,
 } from "./ast"
@@ -17,15 +19,23 @@ import { fnMemberArmOf } from "./check_fit_rules"
 import { widenLitTy } from "./check_relate_core"
 import { parenPeelIx } from "./check_places"
 import { identFnDeclOf } from "./check_scopes"
+import { i32ListHas } from "./listutil"
 import {
   T,
   TyArray,
+  TyErr,
   TyFunc,
+  TyLit,
   TyMap,
+  TyNeg,
+  TyNullable,
   TyObj,
+  TyPrim,
   TyUnion,
+  TyVar,
   tyAt,
   tyElemOf,
+  tyFieldTyOf,
   tyHasHole,
   tySame,
   tyValOf,
@@ -133,23 +143,30 @@ function ftRecFnFieldsDirect(o: TyObj): boolean {
   for f in o.objFieldTypes {
     const ft = if f >= 0 && f < T.tys.length { tyAt(nonNullTy(f)) } else { null }
     if ft is TyArray || ft is TyMap || ft is TyObj {
-      if ftHoldsFn(f, 0) { return false }
+      if ftHoldsFn(f, []) { return false }
     }
   }
   return true
 }
 
 // Whether type `t` holds a function type through lists, maps, records and nullables.
-function ftHoldsFn(t: i32, depth: i32): boolean {
-  if t < 0 || t >= T.tys.length || depth > 8 { return false }
+function ftHoldsFn(t: i32, seen: i32[]): boolean {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return false }
+  seen.push(t)
   const o = tyAt(nonNullTy(t))
-  if o is TyFunc { return true }
-  if o is TyArray { return ftHoldsFn(tyElemOf(o), depth + 1) }
-  if o is TyMap { return ftHoldsFn(tyValOf(o), depth + 1) }
-  if o is TyObj {
-    for f in o.objFieldTypes {
-      if ftHoldsFn(f, depth + 1) { return true }
-    }
+  return match o {
+    TyFunc => true
+    TyArray => ftHoldsFn(tyElemOf(o), seen)
+    TyMap => ftHoldsFn(tyValOf(o), seen)
+    TyObj => ftFieldsHoldFn(o.objFieldTypes, seen)
+    TyPrim | TyErr | TyUnion | TyVar | TyLit | TyNeg | TyNullable => false
+  }
+}
+
+// Whether any of field types `fs` holds a function type (`ftHoldsFn`).
+function ftFieldsHoldFn(fs: i32[], seen: i32[]): boolean {
+  for f in fs {
+    if ftHoldsFn(f, seen) { return true }
   }
   return false
 }
@@ -172,9 +189,14 @@ export function ftExtOk(
     && !ftUnionSiteTakes(e, ftFnUnion(t))
 }
 
-// Each set's value calls: the calls through a value typed at it, not a direct call of a declaration.
+// Each set's value calls: the calls through a value typed at it, not a direct call of a declaration,
+// and a call through a hole parameter's field, of the set each caller's argument holds there.
 export function ftValueCalls(): {[i32]: i32[]} {
   const out: {[i32]: i32[]} = Map()
+  // A hole parameter's field calls, as field name and call; the types each direct call hands it.
+  const fieldCalls: {[i32]: string[]} = Map()
+  const fieldCallAt: {[i32]: i32[]} = Map()
+  const handed: {[i32]: i32[]} = Map()
   let x = 0
   while x < P.nodes.length {
     const n = nodeAt(x)
@@ -182,14 +204,44 @@ export function ftValueCalls(): {[i32]: i32[]} {
     const direct = cf >= 0 && nodeAt(cf) is Ident && identFnDeclOf(cf) >= 0
     const noted = if cf >= 0 && !direct { fnTagCallSetOf(x) } else { -1 }
     const s = if noted >= 0 || cf < 0 || direct { noted } else { fnTagSetOfTy(nonNullTy(nodeTyIxOf(cf))) }
-    if s >= 0 {
-      const l = out[s] ?? []
-      l.push(x)
-      out[s] = l
+    if s >= 0 { ftPushAt(out, s, x) }
+    const m = if cf >= 0 { nodeAt(cf) } else { null }
+    const pd = if m is Member && nodeAt(parenPeelIx(m.memObj)) is Ident { identDeclOf(parenPeelIx(m.memObj)) } else { -1 }
+    const pn = if pd >= 0 { nodeAt(pd) } else { null }
+    if s < 0 && m is Member && pn is Param && pn.parType < 0 {
+      const fs = fieldCalls[pd] ?? []
+      fs.push(m.memProp)
+      fieldCalls[pd] = fs
+      ftPushAt(fieldCallAt, pd, x)
+    }
+    const fd = if direct { nodeAt(identFnDeclOf(cf)) } else { null }
+    if n is Call && fd is FuncDecl {
+      for a, i in n.callArgs {
+        if i < fd.fnParams.length {
+          ftPushAt(handed, fd.fnParams[i], nodeTyIxOf(parenPeelIx(a)))
+        }
+      }
     }
     x = x + 1
   }
+  for pd, fs in fieldCalls {
+    const at = fieldCallAt[pd] ?? []
+    for t in handed[pd] ?? [] {
+      for f, k in fs {
+        const e = if t >= 0 { fnTagSetOfTy(nonNullTy(tyFieldTyOf(nonNullTy(t), f))) } else { -1 }
+        if e >= 0 && k < at.length { ftPushAt(out, e, at[k]) }
+      }
+    }
+  }
   return out
+}
+
+// Appends `v` to `m[k]`.
+function ftPushAt(m: {[i32]: i32[]}, k: i32, v: i32) {
+  const l = m[k] ?? []
+  l.push(v)
+  m[k] = l
+  return 0
 }
 
 // Whether a call of `calls` passes an argument of another type than closed function type `t`'s:
