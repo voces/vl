@@ -14,14 +14,18 @@ import {
   nodeAt,
   nodeChildren,
 } from "./ast"
-import { fnTagCallSetOf, fnTagMembers, fnTagSetOfTy } from "./check_elab_cap"
+import {
+  fnSetHasCapturingLambda,
+  fnTagCallSetOf,
+  fnTagMembers,
+  fnTagSetOfTy,
+} from "./check_elab_cap"
 import { nodeTyIxOf, nodeTyOf } from "./check_node_tys"
 import { fnMemberArmOf } from "./check_fit_rules"
 import { widenLitTy } from "./check_relate_core"
 import { parenPeelIx } from "./check_places"
 import { identFnDeclOf } from "./check_scopes"
 import { i32ListHas } from "./listutil"
-import { memoKeyNew, memoMoved } from "./memo"
 import {
   T,
   TyArray,
@@ -338,49 +342,39 @@ export function ftUnionSiteTakes(s: i32, dt: i32): boolean {
 }
 
 // Whether member `d`, with no one signature (`ftNoOneSig`), is handed to parameter `par` of a
-// lambda no call names, which its body calls at two signatures: one closure has one signature and
-// no call instances that lambda per signature, so its set is a bundle there, for the check's rule
-// and FNREP's class decision alike.
+// function whose one body takes it, no per-signature instance (the caller's fact), and which that
+// body calls at two signatures: one closure has one signature, so its set is no one closure there.
 export function ftMemberCalledApart(d: i32, par: i32): boolean {
   const f = cwEnclosingFnOf(par)
   const fn = if f >= 0 { nodeAt(f) } else { null }
   return fn is FuncDecl
-    && fnNameIsLambda(fn.fnName)
     && i32ListHas(fn.fnParams, par)
     && ftNoOneSig(d)
     && ftSigsDiffer(ftCalledParamSigs(fn, par))
-    && !ftCalledByName(f)
 }
 
-// The lambdas a call's callee names: a binding whose initializer is the lambda, or a name bound
-// to such a binding. Banked over the arena's first `ftNamedTo` nodes, forgotten per compile.
-const ftNamedKey = memoKeyNew(1)
-let ftNamed: {[i32]: boolean} = Map()
-let ftNamedTo = 0
+// The functions whose parameter takes a set `ftMemberCalledApart` holds, noted by the check's rule
+// (`ftApartNote`) and read where a call reaches an instance at a closure's rep (`ftSetOffRep`).
+let ftApartFns: i32[] = []
 
-// Whether a call's callee names lambda `f` (`ftNamed`).
-function ftCalledByName(f: i32): boolean {
-  if memoMoved(ftNamedKey, 0, 0) {
-    ftNamed = Map()
-    ftNamedTo = 0
+export function ftApartReset() {
+  ftApartFns = []
+  return 0
+}
+
+export function ftApartNote(f: i32) {
+  if !i32ListHas(ftApartFns, f) { ftApartFns.push(f) }
+  return 0
+}
+
+// Whether untagged set `s`'s closure is no instance a call reaches at its rep: a lambda member
+// captures, or a member's parameter takes a set that is no one closure (`ftApartNote`).
+export function ftSetOffRep(s: i32): boolean {
+  if fnSetHasCapturingLambda(s) { return true }
+  for m in if s >= 0 { fnTagMembers(s) } else { [] } {
+    if i32ListHas(ftApartFns, m) { return true }
   }
-  let x = ftNamedTo
-  while x < P.nodes.length {
-    const n = nodeAt(x)
-    const cf = if n is Call && n.callFn >= 0 { parenPeelIx(n.callFn) } else { -1 }
-    let d = if cf >= 0 && nodeAt(cf) is Ident { identDeclOf(cf) } else { -1 }
-    const seen: i32[] = []
-    while d >= 0 && !i32ListHas(seen, d) {
-      seen.push(d)
-      const dn = nodeAt(d)
-      const li = if dn is LetDecl && dn.letInit >= 0 { parenPeelIx(dn.letInit) } else { -1 }
-      if li >= 0 && nodeAt(li) is FuncDecl { ftNamed[li] = true }
-      d = if li >= 0 && nodeAt(li) is Ident { identDeclOf(li) } else { -1 }
-    }
-    x = x + 1
-  }
-  ftNamedTo = x
-  return ftNamed[f] ?? false
+  return false
 }
 
 // Whether argument tuples `ts` hold two that differ.
