@@ -1,3 +1,4 @@
+import { monoListLitPinnedAt, monoSlotLoopsRetype } from "./mono_slot_loops"
 import { elabFactSoleSet } from "./elab_facts"
 import { elabBindingCalls } from "./check_write_scan"
 import { memCalleeMark } from "./check_cstr_rows"
@@ -14345,19 +14346,10 @@ function monoPinListElems(d: LetDecl, at: i32, ctx: i32): i32 {
     const lt = fnTagListMapCarry(elabSlotTyAt(at, [], ctx), lit.arrElems)
     const et = tyArrayElemIx(lt)
     let spread = false
-    let pinned = lit.arrElems.length > 0
     for e in lit.arrElems {
       if nodeAt(e) is Spread { spread = true }
-      const bd = if nodeAt(e) is Ident { monoReadLetFrame(e, ctx)[1] } else { -1 }
-      const b = if bd >= 0 { nodeAt(bd) } else { null }
-      if (
-        !(b is LetDecl)
-        || b.letType < 0
-        || !tySameSealed(elabSlotTyAt(bd, [], ctx), et)
-      ) {
-        pinned = false
-      }
     }
+    const pinned = monoListLitPinnedAt(d.letInit, et, ctx, monoReadLetFrame)
     if (
       (pinned || elabSlotUncalled(at, ["e", "v"]))
       && !spread
@@ -16021,51 +16013,6 @@ function monoRecordObjLitAt(lx: i32, t: i32, ctx: i32) {
   return 0
 }
 
-// Whether every write re-pointing the `let` at `at` stores a list pinned at elements `et`: a
-// binding whose slot fact holds `et`, or a literal each element of which names a map pinned at
-// `et`, as `monoPinListElems` pins one. Once all do, each value is typed at the list of `et` and a
-// literal's open elements at `et`.
-function monoLetWritesKeepElem(at: i32, et: i32, ctx: i32): boolean {
-  const ws = monoLetWholeWrites(at)
-  const lits: i32[] = []
-  for w in ws {
-    const wb = nodeAt(w)
-    const v = if wb is BinExpr { unwrapParen(wb.binRight) } else { -1 }
-    const lit = if v >= 0 { nodeAt(v) } else { null }
-    // Another list binding whose slot fact holds `et` holds the same slot.
-    const vd = if lit is Ident { monoReadLetFrame(v, ctx)[1] } else { -1 }
-    const vb = if vd >= 0 { nodeAt(vd) } else { null }
-    if vb is LetDecl {
-      if !tySameSealed(tyArrayElemIx(elabSlotTyAt(vd, [], ctx)), et) {
-        return false
-      }
-      lits.push(v)
-      continue
-    }
-    if !(lit is ArrayLit) || lit.arrElems.length == 0 { return false }
-    for e in lit.arrElems {
-      const bd = if nodeAt(e) is Ident { monoReadLetFrame(e, ctx)[1] } else { -1 }
-      const b = if bd >= 0 { nodeAt(bd) } else { null }
-      if !(b is LetDecl)
-        || b.letType < 0
-        || !tySameSealed(elabSlotTyAt(bd, [], ctx), et) {
-        return false
-      }
-    }
-    lits.push(v)
-  }
-  for v in lits {
-    if monoTyOpen(nodeTyIxOf(v)) { nodeTyRecord(v, mkArrayTy(et)) }
-    const lit = nodeAt(v)
-    if lit is ArrayLit {
-      for e in lit.arrElems {
-        if monoTyOpen(nodeTyIxOf(e)) { nodeTyRecord(e, et) }
-      }
-    }
-  }
-  return true
-}
-
 // The writes `d = v` of the binding declared at `at`, its capture cell's included.
 function monoLetWholeWrites(at: i32): i32[] {
   const out: i32[] = []
@@ -16763,8 +16710,7 @@ function monoRetypeMapReads(ctx: i32, at: i32, nt: i32, ft: i32, fld: string) {
   const loops: i32[] = []
   // The loops over the list binding itself when the slot is its element (`[]`).
   const elemLoops: i32[] = []
-  // The copies of the list binding (`const`, or a `let` every re-point of which stores a list
-  // pinned at the element), which hold the same slot.
+  // The unannotated copies of the list binding, which `monoSlotLoopsRetype` takes as the list.
   const listAliases: i32[] = []
   // Every node reading the slot's value, whose calls take the value's result.
   const reads: i32[] = []
@@ -16787,7 +16733,6 @@ function monoRetypeMapReads(ctx: i32, at: i32, nt: i32, ft: i32, fld: string) {
     if (
       fld == "[]"
       && n is LetDecl
-      && (n.letKw == "const" || monoLetWritesKeepElem(ix, nt, ctx))
       && n.letType < 0
       && n.letInit >= 0
       && monoReadsBinding(unwrapParen(n.letInit), dn, ctx, at)
@@ -16859,54 +16804,21 @@ function monoRetypeMapReads(ctx: i32, at: i32, nt: i32, ft: i32, fld: string) {
       }
     }
   }
-  // A loop's value is a map's second binding and a list's first.
-  for lx in loops {
-    const l = nodeAt(lx)
-    if l is ForIn {
-      let vd = l.fiDecl1
-      if isMap { vd = l.fiDecl2 }
-      if vd >= 0 {
-        for ix in nodes {
-          if nodeAt(ix) is Ident && identDeclOf(ix) == vd {
-            reads.push(ix)
-            if monoFnReadTyStale(nodeTyIxOf(ix), ft, ctx) {
-              nodeTyRecord(ix, ft)
-            }
-          }
-        }
-        // A map value's own values are read through the loop variable as through an alias.
-        if ft >= 0 && ft < T.tys.length && tyAt(ft) is TyMap {
-          monoRetypeMapReads(ctx, vd, ft, tyMapValOf(ft), "")
-        }
-      }
-    }
-  }
-  // A loop over the list binding reads each element, `nt`, as an alias reads it.
-  for lx in elemLoops {
-    const l = nodeAt(lx)
-    const vd = if l is ForIn { l.fiDecl1 } else { -1 }
-    const it = if l is ForIn { unwrapParen(l.fiIter) } else { -1 }
-    if it >= 0 && monoTyOpen(nodeTyIxOf(it)) { nodeTyRecord(it, mkArrayTy(nt)) }
-    if vd >= 0 {
-      if monoTyOpen(nodeTyIxOf(vd)) { nodeTyRecord(vd, nt) }
-      for ix in nodes {
-        if nodeAt(ix) is Ident
-          && identDeclOf(ix) == vd
-          && monoTyOpen(nodeTyIxOf(ix)) {
-          nodeTyRecord(ix, nt)
-        }
-      }
-      if isMap { monoRetypeMapReads(ctx, vd, nt, ft, "") }
-    }
-  }
-  // Such a copy of the list is the list: its element reads are the slot's.
-  for ax in listAliases {
-    const a = nodeAt(ax)
-    if a is LetDecl && monoTyOpen(nodeTyIxOf(a.letInit)) {
-      nodeTyRecord(a.letInit, mkArrayTy(nt))
-    }
-    monoRetypeMapReads(ctx, ax, nt, ft, "[]")
-  }
+  monoSlotLoopsRetype(
+    ctx,
+    nodes,
+    loops,
+    elemLoops,
+    listAliases,
+    nt,
+    ft,
+    reads,
+    monoFnReadTyStale,
+    monoTyOpen,
+    monoRetypeMapReads,
+    monoReadLetFrame,
+    monoLetWholeWrites,
+  )
   monoRetypeCallsAt(nodes, reads, ft)
   if isMap { monoCloseMapListLits(ctx, nodes) }
   return 0
