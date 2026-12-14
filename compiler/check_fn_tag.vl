@@ -2,11 +2,16 @@ import { ftApartNote } from "./check_core_state"
 import {
   ftCalledAtTwoSigs,
   ftCalledParamSigs,
+  ftDeliveriesNew,
+  ftDelivery,
+  ftDeliveryCbSig,
   ftExtOk,
   ftFnUnion,
-  ftMemberCalledApart,
+  ftLitParamReads,
+  ftMemberRetAt,
   ftNoOneSig,
   ftParamOnlyCalled,
+  ftPathRootDecl,
   ftSigsDiffer,
   ftUnionSiteTakes,
   ftValueCalls,
@@ -14,7 +19,6 @@ import {
 import { recAdProg } from "./check_rec_adopt_rows"
 import { memberArmRowNote } from "./check_member_binding"
 import { nodePos } from "./fmt_util"
-import { quietEnterFlat, quietLeaveFlat } from "./check_cursor"
 import { setBindTrySets } from "./check_set_bind"
 
 // Which sets of functions a value holds as the i32 id of its member rather than as a closure
@@ -78,7 +82,6 @@ import {
   bindGenWalk,
   holeArgLamDecl,
   holeBindInstance,
-  holeLamRetAt,
   memberRetTermAt,
   tErr,
   widenLitTy,
@@ -159,6 +162,7 @@ import {
   fnTagMark,
   fnTagMembers,
   fnTagMembersWithin,
+  fnTagNoOneSigNote,
   fnTagSetIds,
   fnTagSetIsTagged,
   fnTagSetOfTy,
@@ -542,7 +546,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   // A closed delivery is an extern (`ftExtOk`); a generic's parameter coerces per instance.
   const uses = ftValueCalls()
   const ext: {[i32]: boolean} = Map()
-  let work: i32[] = []
+  const work: i32[] = []
   // A closed delivery taking each member's differing result keeps the set tagged (D17104).
   const armed: {[i32]: boolean} = Map()
   for site, ai in ftEscapes {
@@ -550,6 +554,8 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     const n = if e >= 0 { ftValueSiteRets(site, escDsts[ai], e).length } else { 0 }
     if n >= 2 { armed[e] = true }
   }
+  // Each set's whole deliveries, decided once all are known: one closure has one signature.
+  const dels = ftDeliveriesNew(all)
   let ei = 0
   while ei < escTys.length && ei < ftEscapes.length {
     if !ftGenFnParamHand(ftEscapes[ei]) {
@@ -559,10 +565,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       )
       const dt = if ei < escDsts.length { escDsts[ei] } else { -1 }
       for e in es {
-        if e >= 0 && ftExtOk(ext, armed, uses, e, dt, -1) {
-          ext[e] = true
-          work.push(e)
-        }
+        if e >= 0 { ftDelivery(dels, e, dt, -1) }
       }
     }
     ei = ei + 1
@@ -580,6 +583,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   // The sets each container binding is stored with (`.set`, `.push`, `.unshift`, `b[k] = v`), and
   // each direct call's callee.
   const storedIn: {[i32]: i32[]} = Map()
+  const storedRoot: {[i32]: i32[]} = Map()
   const callee: {[i32]: boolean} = Map()
   const wk = ftWalksNew()
   let qi = 0
@@ -592,6 +596,11 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     const rd = if r >= 0 && nodeAt(r) is Ident { identDeclOf(r) } else { -1 }
     for v in if rd >= 0 { w.slice(0, w.length - 1) } else { [] } {
       ftHeldSets(nodeTyIxOf(parenPeelIx(v)), ftPushTo(storedIn, rd), [])
+    }
+    // A write through a slot path (`r.a.push(v)`) is stored with the binding at its root.
+    const rr = if rd < 0 && r >= 0 { ftPathRootDecl(r) } else { -1 }
+    for v in if rr >= 0 { w.slice(0, w.length - 1) } else { [] } {
+      ftHeldSets(nodeTyIxOf(parenPeelIx(v)), ftPushTo(storedRoot, rr), [])
     }
     qi = qi + 1
     qx = ftWalkAt(wk, wk.wsQs, qi)
@@ -821,15 +830,28 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
         const rd = if nodeAt(parenPeelIx(r)) is Ident { identDeclOf(parenPeelIx(r)) } else { -1 }
         for e in storedIn[rd] ?? [] { held.push(e) }
       }
-      for e in held {
-        if ftExtOk(ext, armed, uses, e, us[vi], v) {
-          ext[e] = true
-          work.push(e)
-        }
-      }
+      for e in held { ftDelivery(dels, e, us[vi], v) }
     }
     lwi = lwi + 1
     lx = ftWalkAt(wk, wk.wsLx, lwi)
+  }
+  // A callback's value is delivered at its parameter's closed function type.
+  for v, ci in cbVals {
+    const hs: i32[] = []
+    ftHeldSets(nodeTyIxOf(parenPeelIx(v)), hs, [])
+    const t = cbTys[ci]
+    for e in if t >= 0 && !tyHoldsHole(t) && !tyHasTyVar(t) { hs } else { [] } {
+      ftDeliveryCbSig(dels, e, t)
+    }
+  }
+  let dli = 0
+  while dli < dels.dlSet.length {
+    const e = dels.dlSet[dli]
+    if ftExtOk(ext, armed, uses, dels, dli) {
+      ext[e] = true
+      work.push(e)
+    }
+    dli = dli + 1
   }
   // Sets meeting at one closure parameter have no one id there: each is held as that closure.
   // A call through a hole parameter handed a function that cannot be an id runs that function's
@@ -875,39 +897,32 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       cloHanded[e] = true
     }
   }
-  // A set delivered at two closed function types has no one closure (one closure iff one
-  // signature): it is no extern, and each delivery converts its own instance.
-  const cbSigs: {[i32]: i32[]} = Map()
-  for v, ci in cbVals {
-    const hs: i32[] = []
-    ftHeldSets(nodeTyIxOf(parenPeelIx(v)), hs, [])
-    const t = cbTys[ci]
-    for e in if t >= 0 && !tyHoldsHole(t) && !tyHasTyVar(t) { hs } else { [] } {
-      const l = ftPushTo(cbSigs, e)
-      let have = false
-      for u in l {
-        if tySame(u, t) { have = true }
-      }
-      if !have { l.push(t) }
-    }
-  }
-  for e, ts in cbSigs {
-    if ts.length >= 2 && (ext[e] ?? false) {
-      ext[e] = false
-      armed[e] = true
-      const kept: i32[] = []
-      for w in work {
-        if w != e { kept.push(w) }
-      }
-      work = kept
-    }
-  }
   // A set a call hands an un-annotated lambda its members call at differing arguments has no one
   // id for the lambda: each member types it apart, so the set is no tagged dispatch.
   for s in all {
     if !(ext[s] ?? false) && !ftLamArgsAgree(s, calls) {
       ext[s] = true
       work.push(s)
+    }
+  }
+  // A set reaching a parameter a binding's literal holds is stored with whatever is written into
+  // a slot of that binding: one missing a written member is no id space for it, so it is held as closures.
+  for rd, ts0 in storedRoot {
+    const ts = ts0.slice(0, ts0.length)
+    for t0 in storedIn[rd] ?? [] { ts.push(t0) }
+    const bn = nodeAt(rd)
+    const init = if bn is LetDecl && bn.letInit >= 0 { parenPeelIx(bn.letInit) } else { -1 }
+    for pk in if init >= 0 { ftLitParamReads(init) } else { [] } {
+      for e in meetAt[pk] ?? [] {
+        for t in ts {
+          for m in fnTagMembers(t) {
+            if !i32ListHas(fnTagMembers(e), m) && !(ext[e] ?? false) {
+              ext[e] = true
+              work.push(e)
+            }
+          }
+        }
+      }
     }
   }
   // A set nested with an extern is one: a closure converts to no id. So is a set read through one
@@ -1052,29 +1067,28 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       if en is FuncDecl && en.fnTyParams.length > 0 { keyHeld[e] = true }
     }
   }
-  // So is one a closure body's parameter takes (`oneBody`) that its body calls at two signatures.
+  // A one-member set a closure body's parameter takes (`oneBody`), whose member has no one
+  // signature and whose calls pass two, is no one closure and no id: a closure at several keys.
+  const apart: {[i32]: boolean} = Map()
   for pk, hs in oneBody {
     for e in hs {
       const em = fnTagMembers(e)
-      if em.length == 1 && ftMemberCalledApart(em[0], pk) {
-        keyHeld[e] = true
+      if em.length == 1
+        && ftNoOneSig(em[0])
+        && ftCalledAtTwoSigs(uses[e] ?? []) {
+        apart[e] = true
         ftApartNote(cwEnclosingFnOf(pk))
       }
     }
   }
-  // Any other one-member set handed to a parameter its body calls at two signatures has no one
-  // closure either: it is an id, each call dispatching to the member's instance at its signature.
-  const twoTag: {[i32]: boolean} = Map()
+  // Any other one-member set whose calls pass two signatures, at parameters that only call it, is
+  // an id: each call dispatches to the member's instance at its signature.
+  const escapes: {[i32]: boolean} = Map()
   for pk, hs in meetAt {
     const pf = cwEnclosingFnOf(pk)
     const pn = if pf >= 0 { nodeAt(pf) } else { null }
-    const two = pn is FuncDecl
-      && ftSigsDiffer(ftCalledParamSigs(pn, pk))
-      && ftParamOnlyCalled(pn, pk)
-    for e in if two { hs } else { [] } {
-      if fnTagMembers(e).length == 1 && !(keyHeld[e] ?? false) {
-        twoTag[e] = true
-      }
+    if !(pn is FuncDecl) || !ftParamOnlyCalled(pn, pk) {
+      for e in hs { escapes[e] = true }
     }
   }
   // A set a capture cell of an un-annotated parameter holds (`ftCopyHeldSets`) is a closure, as the
@@ -1094,8 +1108,10 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       && !inClosure
       && ms.length == 1
       && ftIdOk(ms[0])
+      && !(apart[s] ?? false)
       && ((best[ms[0]] ?? -1) >= 0
-        || (twoTag[s] ?? false)
+        || ftCalledAtTwoSigs(uses[s] ?? [])
+        && !(escapes[s] ?? false)
         && !(cloHanded[s] ?? false)
         && !(stored[s] ?? false)
         && !(copyHeld[s] ?? false)
@@ -1156,7 +1172,10 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     xi = xi + 1
     x = ftWalkAt(wk, wk.wsX, xi)
   }
-  for s in tagged { fnTagMark(s, leavesOf[s] ?? [], idsOf[s] ?? []) }
+  for s in tagged {
+    fnTagMark(s, leavesOf[s] ?? [], idsOf[s] ?? [])
+    fnTagNoOneSigNote(s, ftCalledAtTwoSigs(uses[s] ?? []))
+  }
   // A binding holding a tagged set's value is that set's id cell; every holder of one takes its
   // rep, twice so a binding of a read of another holder sees that holder's stamp; a record literal
   // holding one is built at its rep. With no set held as an id no rep differs from its type.
@@ -1933,36 +1952,6 @@ export function fnTagMemberFillsRecord(
     k = k + 1
   }
   return true
-}
-
-// The result function `d` gives at parameter types `pt`: its declared type's where that takes
-// exactly `pt`, else, for a hole member, its body's there (`holeLamRetAt`); -1 where neither.
-function ftMemberRetAt(d: i32, pt: i32[]): i32 {
-  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-  if !(dn is FuncDecl) || dn.fnParams.length != pt.length { return -1 }
-  let holes = false
-  for p in dn.fnParams {
-    const pn = nodeAt(p)
-    if !(pn is Param) || pn.parType < 0 { holes = true }
-  }
-  if !holes {
-    const t = nodeTyIxOf(d)
-    const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-    if !(f is TyFunc) || f.fnParamTypes.length != pt.length { return -1 }
-    let j = 0
-    while j < pt.length {
-      if !tySame(f.fnParamTypes[j], pt[j]) { return -1 }
-      j = j + 1
-    }
-    return f.fnRet
-  }
-  const noN: string[] = []
-  const noT: i32[] = []
-  // A read-only ask: a body that does not type at `pt` reports nothing here.
-  const q = quietEnterFlat()
-  const r = holeLamRetAt(d, mkFuncTy(pt, TY_I32), noN, noT)
-  quietLeaveFlat(q)
-  return if r >= 0 && !tyHasTyVar(r) { r } else { -1 }
 }
 
 // The sets each capture cell of an un-annotated parameter holds (`fnTagCopyCells`): what every call
