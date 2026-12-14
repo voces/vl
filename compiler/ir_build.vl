@@ -1426,6 +1426,7 @@ export function irPrebuildReset() {
   ibRc = Map()
   ibRcN = 0
   preKept = Map()
+  fnrepDecidedOnce = false
   unitParamTysReset()
   startKept = Map()
   startPos = 0
@@ -1965,6 +1966,7 @@ export function irPrebuildStart(
 // A start body the re-type touched builds again at its claim.
 export function irFnrepDecideOnce() {
   if !fnrepWalkOn() { return 0 }
+  fnrepDecidedOnce = true
   fnrepDecideEarly()
   irFnrepDecide()
   listElemDecide()
@@ -26163,7 +26165,66 @@ function irConvertGo(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
   if fc != null { return fc }
   const rf = recFieldsConvert(b, v, dst, dstTy, at)
   if rf != null { return rf }
+  // Before FNREP's decision, two function-set storages of one shape are one class it decides: the
+  // conversion is pending, so the unit is walked, and a conversion the decision leaves is refused.
+  if pendConvTakes(irBOpRep(v), dst) {
+    return irBLetTempTy(
+      b,
+      { pvV: v },
+      at,
+      dst,
+      if dstTy >= 0 { dstTy } else { repTyOf(dst) },
+    )
+  }
   return irBMiss("convert " + repWhat(irBOpRep(v)) + " -> " + repWhat(dst))
+}
+
+// Whether FNREP's decision has run, after which no conversion is pending.
+let fnrepDecidedOnce = false
+
+// Whether a conversion from rep `a` to rep `b` is pending (`RPendConv`): before the decision, two
+// containers of one shape whose function leaves differ only as a closure against a set's id.
+function pendConvTakes(a: i32, b: i32): boolean {
+  if fnrepDecidedOnce || !fnrepWalkOn() || !fnrepFlipOn() { return false }
+  const diff: boolean[] = [false]
+  return fnLeafTwins(a, b, diff, 0) && diff[0]
+}
+
+// Whether reps `a` and `b` are one shape but at function leaves, where one holds a closure and the
+// other an `i32` id; `diff[0]` set where any such leaf pair differs.
+function fnLeafTwins(a: i32, b: i32, diff: boolean[], depth: i32): boolean {
+  if a == b { return true }
+  if depth > 8 || a < 0 || b < 0 { return false }
+  const na = repNodeAt(a)
+  const nb = repNodeAt(b)
+  if na is RClosure && repPrim(b) == "i32"
+    || nb is RClosure && repPrim(a) == "i32" {
+    diff[0] = true
+    return true
+  }
+  if na is RClosure && nb is RClosure { return true }
+  if na is RList && nb is RList {
+    return fnLeafTwins(na.rlsElem, nb.rlsElem, diff, depth + 1)
+  }
+  if na is RMap && nb is RMap {
+    return fnLeafTwins(na.rmVal, nb.rmVal, diff, depth + 1)
+  }
+  if na is RNullable && nb is RNullable {
+    return fnLeafTwins(na.rnInner, nb.rnInner, diff, depth + 1)
+  }
+  if na is RRecord
+    && nb is RRecord
+    && na.rrFields.length == nb.rrFields.length {
+    let i = 0
+    while i < na.rrFields.length {
+      if !fnLeafTwins(na.rrFields[i], nb.rrFields[i], diff, depth + 1) {
+        return false
+      }
+      i = i + 1
+    }
+    return true
+  }
+  return false
 }
 
 // Record `v` into record rep `dst` (or its nullable) field by field, each field converted as any
