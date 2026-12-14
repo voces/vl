@@ -385,6 +385,7 @@ import {
   registerInlineLitUnion,
 } from "./check_inline_lit_union"
 import {
+  isPatTyIxOf,
   lmMembersAt,
   luAnnTy,
   luMembersAt,
@@ -12111,11 +12112,16 @@ function gnotEmptyAtPin(row: i32, bNames: string[], bTys: i32[]): boolean {
   if nAlt < 0 { return false }
   const nPin = substHoleTy(hdBase[row], bNames, bTys)
   if nPin < 0 || tyIsHole(nPin) || tyHasTyVar(nPin) { return false }
+  return pinAllPass(nPin, nAlt)
+}
+
+// Whether every variant of closed pin `pin` is `alt`: an `is alt` test over it always passes.
+function pinAllPass(pin: i32, alt: i32): boolean {
   const vars: i32[] = []
-  flattenVariantsInto(nPin, vars)
+  flattenVariantsInto(pin, vars)
   if vars.length == 0 { return false }
   for v in vars {
-    if !assignable(v, nAlt) { return false }
+    if !assignable(v, alt) { return false }
   }
   return true
 }
@@ -12800,23 +12806,44 @@ function joinTermAt(row: i32, bNames: string[], bTys: i32[]): i32 {
       if substLeavesOpen(sub) { return -1 }
     }
   }
+  // A leaf in an arm the pin never runs joins nothing (`joinDeadLeavesAt`).
+  const roots = hdJoinRoots[row] ?? []
+  const dead = joinDeadLeavesAt(roots, jArms, bNames, bTys)
+  let nLive = 0
+  for d in dead {
+    if !d { nLive = nLive + 1 }
+  }
+  const cut = nLive > 0 && nLive < subs.length
+  const liveArms: i32[] = []
+  const liveSubs: i32[] = []
+  let q = 0
+  while q < subs.length {
+    if cut && q < dead.length && dead[q] {
+      subs[q] = -2
+    } else {
+      liveArms.push(if q < jArms.length { jArms[q] } else { -1 })
+      liveSubs.push(subs[q])
+    }
+    q = q + 1
+  }
+  const arms = if cut { liveArms } else { jArms }
+  const vals = if cut { liveSubs } else { subs }
   const jf = hdField[row]
   if jf.length >= 2 && jf[0] == '?' && jf[1] == '?' {
-    return coalJoinAt(jArms, subs, jf)
+    return coalJoinAt(arms, vals, jf)
   }
   // A return set's term re-joins its witnesses as the returns join, each literal a fresh one.
   if jf == "ret" {
     const lits: boolean[] = []
-    for t, q in subs { lits.push(q < jArms.length && armLit(t, jArms[q])) }
-    return retFoldTys(subs, lits)
+    for t, q in vals { lits.push(q < arms.length && armLit(t, arms[q])) }
+    return retFoldTys(vals, lits)
   }
   // Arms an `if` or `match` arm holds whole join nested, as their `if`s join; a join holding a
   // fresh record literal is the held-record rule's over its leaves (`armJoinAt`).
-  const roots = hdJoinRoots[row] ?? []
   const hs: i32[] = []
   const ls: i32[] = []
   const lts: i32[] = []
-  heldJoinParts(jArms, subs, hs, ls, lts)
+  heldJoinParts(arms, vals, hs, ls, lts)
   if roots.length > 0 && ls.length == 0 {
     const rsubs: i32[] = []
     for r in roots { rsubs.push(joinTreeAt(r, jArms, subs)) }
@@ -12827,7 +12854,72 @@ function joinTermAt(row: i32, bNames: string[], bTys: i32[]): i32 {
     if ok && roots.length == 1 { return rsubs[0] }
     if ok { return armJoinAt(roots, rsubs, bNames, bTys) }
   }
-  return armJoinAt(jArms, subs, bNames, bTys)
+  return armJoinAt(arms, vals, bNames, bTys)
+}
+
+// Per leaf of `leaves`, whether it sits in an arm of the value trees `roots` the pin never runs:
+// the arm an `is` condition rules out there (`isCondAtPin`). A leaf no tree reaches stays live.
+function joinDeadLeavesAt(
+  roots: i32[],
+  leaves: i32[],
+  bNames: string[],
+  bTys: i32[],
+): boolean[] {
+  const dead: boolean[] = []
+  for _ in leaves { dead.push(false) }
+  for r in roots { joinTreeDeadInto(r, false, leaves, dead, bNames, bTys) }
+  return dead
+}
+
+// Walks value tree `x` (in a dead arm when `off`), marking in `dead` the leaves under dead arms.
+function joinTreeDeadInto(
+  x: i32,
+  off: boolean,
+  leaves: i32[],
+  dead: boolean[],
+  bNames: string[],
+  bTys: i32[],
+) {
+  const at = parenPeelIx(x)
+  if at < 0 || at >= P.nodes.length { return 0 }
+  const n = nodeAt(at)
+  if n is IfStmt {
+    const d = if off { -1 } else { isCondAtPin(n.ifCond, bNames, bTys) }
+    joinTreeDeadInto(n.ifThen, off || d == 0, leaves, dead, bNames, bTys)
+    if n.ifElse >= 0 {
+      joinTreeDeadInto(n.ifElse, off || d == 1, leaves, dead, bNames, bTys)
+    }
+    return 0
+  }
+  if n is Block {
+    const k = n.blkStmts.length
+    if k > 0 {
+      joinTreeDeadInto(n.blkStmts[k - 1], off, leaves, dead, bNames, bTys)
+    }
+    return 0
+  }
+  if off {
+    for lf, q in leaves {
+      if parenPeelIx(lf) == at { dead[q] = true }
+    }
+  }
+  return 0
+}
+
+// The arm `is` condition `c` leaves at the pin: 1 the then-arm alone, 0 the else-arm alone, -1
+// both, or a condition that is no `is` test over an operand the pin closes.
+function isCondAtPin(c: i32, bNames: string[], bTys: i32[]): i32 {
+  const at = parenPeelIx(c)
+  if at < 0 || at >= P.nodes.length { return -1 }
+  const n = nodeAt(at)
+  if !(n is IsExpr) || n.isFit >= 0 { return -1 }
+  const ot = nodeTyIxOf(n.isObj)
+  const pin = if ot >= 0 { substTyDeep(ot, bNames, bTys) } else { -1 }
+  if pin < 0 || tyIsHole(pin) || tyHasTyVar(pin) || tyHasHole(pin) { return -1 }
+  const alt = hdTestAtPin(isPatTyIxOf(at), bNames, bTys)
+  if alt < 0 || tyHasTyVar(alt) || tyHasHole(alt) { return -1 }
+  const r = if !pinPassesTest(pin, alt) { 0 } else if pinAllPass(pin, alt) { 1 } else { -1 }
+  return if r >= 0 && n.isNeg != 0 { 1 - r } else { r }
 }
 
 // The value tree `x` yields at a pin, leaf `leaves[q]` typed `subs[q]`: an `if`'s arms joined as
