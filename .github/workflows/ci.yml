@@ -248,6 +248,7 @@ jobs:
       bin_key: ${{ steps.keys.outputs.bin }}
       rustc: ${{ steps.keys.outputs.rustc }}
       cost: ${{ steps.ir.outputs.cost }}
+      reused: ${{ steps.reuse.outputs.reused }}
       l2: ${{ steps.ir.outputs.l2 }}
       engine: ${{ steps.ir.outputs.engine }}
     steps:
@@ -281,12 +282,16 @@ jobs:
       # existing key and a stale sidecar would be re-JITed by every job. `vl-seed4` is ONE
       # namespace with publish-seed.yml and fuzz-nightly.yml (same paths, same `$VL_ISA`): an
       # entry carries the provenance file (`.src`) and sidecars compiled for the pinned ISA,
-      # which the `vl-seedpair` ones lack.
+      # which the `vl-seedpair` ones lack. The third part is the rest of what fixes the working
+      # seed's bytes: the std the compiler imports and the recipe that optimizes the fixpoint.
+      # With it, an exact hit is this job's own proof of these inputs, so it is not re-run
+      # ("Is the restored seed the proven one"). The plain-seed workflows compute two parts,
+      # so their entries never answer this key.
       - name: Cache keys
         id: keys
         run: |
           echo "bin=vl-bin-${{ runner.os }}-$(rustc -V | tr ' ' '_')-${{ hashFiles('scripts/vl-host/Cargo.lock', 'scripts/vl-host/Cargo.toml', 'scripts/vl-host/build.rs', 'scripts/vl-host/src/**', 'compiler/check_intrinsics.vl', 'runtime/loader.js') }}" >> "$GITHUB_OUTPUT"
-          echo "seed=vl-seed4-${{ runner.os }}-${{ hashFiles('compiler/*.vl') }}-${{ hashFiles('scripts/vl-host/Cargo.lock', 'scripts/vl-host/src/**', 'scripts/warm-seed.sh') }}" >> "$GITHUB_OUTPUT"
+          echo "seed=vl-seed4-${{ runner.os }}-${{ hashFiles('compiler/*.vl') }}-${{ hashFiles('scripts/vl-host/Cargo.lock', 'scripts/vl-host/src/**', 'scripts/warm-seed.sh') }}-${{ hashFiles('std/*.vl', 'scripts/refresh-compiler.sh', 'scripts/optimize-seed.sh', 'scripts/fetch-binaryen.sh', 'scripts/lib/fixpoint-seed.sh') }}" >> "$GITHUB_OUTPUT"
           echo "rustc=$(rustc -V | tr ' ' '_')" >> "$GITHUB_OUTPUT"
 
       # The tree this pull_request run tests (refs/pull/N/merge, the head merged onto the base
@@ -378,6 +383,23 @@ jobs:
             vl-seed4-${{ runner.os }}-${{ hashFiles('compiler/*.vl') }}
             vl-seed4-${{ runner.os }}-
 
+      # An exact hit was saved only by a seed job whose ladder passed on these same inputs (the
+      # key names them all), so a pull request or a master-fast run takes it as proven instead
+      # of repeating the ladder (about 130 s of the critical path when the seed IS the fixpoint).
+      # The entry must be whole: the working seed's marker names the fixpoint beside it by
+      # content. The hourly grade and the nightly run still climb the ladder.
+      - name: Is the restored seed the proven one
+        id: reuse
+        if: steps.verdict.outputs.heavy == 'true' && steps.seedcache.outputs.cache-hit == 'true' && (github.event_name == 'pull_request' || inputs.fast)
+        run: |
+          if [ -s build/vl-compiler.wasm ] && [ -s build/vl-compiler.wasm.src ] && [ -s build/vl-compiler.fixpoint.wasm ] \
+              && [ "$(cat build/vl-compiler.wasm.optimized 2>/dev/null)" = "vl-compiler.fixpoint.wasm $(sha256sum build/vl-compiler.fixpoint.wasm | cut -d' ' -f1)" ]; then
+            echo "reused=true" >> "$GITHUB_OUTPUT"
+            echo "exact hit ${{ steps.keys.outputs.seed }}: the ladder proved this seed on these inputs"
+          else
+            echo "exact hit, but the entry is not a whole working seed: the ladder runs"
+          fi
+
       # The seed key is content-keyed, but a pull request's cache is invisible to master, so
       # a push misses the entry its own pull request saved and climbs the ladder from an
       # older seed. A same-repository pull request run therefore also uploads its proven seed
@@ -423,7 +445,7 @@ jobs:
           key: binaryen-${{ runner.os }}-${{ hashFiles('scripts/fetch-binaryen.sh') }}
 
       - name: Refresh seed + native fixpoint (self-reproduction ladder)
-        if: steps.verdict.outputs.heavy == 'true'
+        if: steps.verdict.outputs.heavy == 'true' && steps.reuse.outputs.reused != 'true'
         run: |
           grep -m1 'model name' /proc/cpuinfo
           fuel=()
@@ -432,6 +454,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WANT_FUEL: ${{ steps.fuelcache.outcome == 'success' && steps.fuelcache.outputs.cache-hit != 'true' }}
+
+      # A reused seed whose fuel pair is not cached yet warms it here, as the ladder would have.
+      - name: Warm the reused seed's fuel sidecars
+        if: steps.reuse.outputs.reused == 'true' && steps.fuelcache.outcome == 'success' && steps.fuelcache.outputs.cache-hit != 'true'
+        run: bash scripts/warm-seed.sh --fuel-only --stash build/fuel-sidecars
 
       # Only the proven seed's compiled forms go into the seed cache entry, not every rung's.
       - name: Trim the seed cache to the proven seed
@@ -481,7 +508,8 @@ jobs:
   # the run. The seed job's ladder compiles each rung with the optimized form of its input, so
   # its last rung proves `compile(optimized, source) == fixpoint` (the back-compile); this job
   # proves the plain half, and the two together prove optimization preserves the compiler's
-  # output (proof-latency-2026-12.md §7 item 5). A red here reds the run.
+  # output (proof-latency-2026-12.md §7 item 5). A red here reds the run. On a reused seed both
+  # halves were proven when its entry was saved, so the steps skip and the job stays green.
   # ---------------------------------------------------------------------------
   seed-fixpoint:
     needs: seed
@@ -493,10 +521,12 @@ jobs:
         run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v5
+        if: needs.seed.outputs.reused != 'true'
         with:
           ref: ${{ inputs.sha }}
 
       - name: Restore vl-host binary
+        if: needs.seed.outputs.reused != 'true'
         uses: actions/cache/restore@v5
         with:
           path: scripts/vl-host/target/release/vl
@@ -504,6 +534,7 @@ jobs:
           fail-on-cache-miss: true
 
       - name: Restore the proven seed
+        if: needs.seed.outputs.reused != 'true'
         uses: actions/cache/restore@v5
         with:
           path: |
@@ -516,6 +547,7 @@ jobs:
           fail-on-cache-miss: true
 
       - name: The fixpoint compiles itself (plain)
+        if: needs.seed.outputs.reused != 'true'
         run: |
           fix="$(scripts/fixpoint-seed.sh build/vl-compiler.wasm)"
           scripts/vl-host/target/release/vl build compiler/entry.vl -o "$RUNNER_TEMP/self.wasm" --compiler "$fix"
