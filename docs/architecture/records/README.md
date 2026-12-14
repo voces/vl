@@ -10,8 +10,11 @@ prefix subtype of that row or through a reader specialised to its own row; a del
 an observable copy: a record with another alias is never copied, so every alias sees every write,
 and only a fresh value may be copied into the destination's row.
 
-> Why: a fresh value has no other name, so copying it to change its layout cannot be seen; a copy
-> of a shared record would hide one name's writes from the others.
+> Why: a copy of a shared record would hide one name's writes from the others. Freshness rules out
+> only that observer. A fresh value is still observed through its fields, and `==` compares the
+> record underneath, hidden fields included ([T4.3](../../spec/records.md#t4-3)). So a fresh
+> value's copy keeps every field it has, and only the row changes. A copy that drops a field the
+> destination type hides is observable, and this invariant forbids it.
 
 ## How it works
 
@@ -56,8 +59,9 @@ asks for a copy of a record another name can reach.
 6. **No copy on delivery.** The checker queues every delivery and join that could widen an
    existing record and judges them once per pass (`recRunPending`). An existing record delivered
    where the destination stores a field differently (`fieldStorageEq`) is refused, with the
-   copy-it-yourself fix named; a fresh literal is built at its destination's row, and a fresh call
-   result is copied field by field into the destination's row: at the same field set with
+   copy-it-yourself fix named; a fresh literal is built at a row of its own field set that stands
+   for the destination's (its destination's row where the field sets match), and a fresh call
+   result is copied field by field into such a row: at the same field set with
    different storage by `compiler/check_fit_rules.vl:recSitesLandAt` (its storage test is
    `compiler/check_fit_rules.vl:recCopyNarrows`), and at another row, width included, by
    `compiler/ir_build.vl:recFreshConvert`, where `compiler/check_fn_tag.vl:ftValueConvertKind`
@@ -135,9 +139,13 @@ tagged set's `i32` id or a closure), at any depth, sharing one struct row or ref
 ## Status and gaps
 
 Partial: every record has one row, width is a prefix subtype or a per-row specialisation, and no
-delivery copies a record another name can reach, but two producers decide a fresh copy. The known holes are refusals of programs the design permits, not breaks of the
-invariant.
+delivery copies a record another name can reach, but two producers decide a fresh copy, and a
+fresh copy can drop a field.
 
+- A fresh literal delivered at a narrower record type whose field storage differs from the
+  literal's is built at the destination's own row, so a field the destination hides is gone before
+  `==` reads the record. Removed when the delivery's `adopt` verdict
+  ([`assign`](../proposals/assign.md)) builds a fresh value at a row that keeps its fields.
 - Legacy: two producers decide a fresh copy, `recSitesLandAt` at check and `ftValueConvertKind`
   read by `recFreshConvert` at IR build; removed by the built-type step of TOTAL, where one
   check-time freshness fact feeds both.

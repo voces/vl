@@ -158,6 +158,17 @@ are not assigned when signatures are interned. Units with one env layout take on
 in one rec group are nominal, so a creation's env must be the type its unit's body casts to. A slot token's kind letter is a coercion contract
 read at the call, so two kinds that share a heap type still keep distinct tokens.
 
+**A class decides storage; reach decides what a call must cover.** The union-find joins both ends
+of every move, so a class can hold members that never reach a given call: after `let b = a` and
+`b = g`, `g` is in `a`'s class, but no move carries `g` back into `a`. Storage is a fact of the
+class, because every place in a class must hold one encoding. Which members a call must dispatch
+between is a fact of directed reach along the walk's edges (`compiler/ir_fnrep.vl:reachSets`,
+`reachSites`, with container slots keyed by allocation site), and a flow the walk did not record
+widens it to the whole class. Two instances of one generic are two members of that reach, not one
+declaration. Today the reach keys a member by its source declaration (`srcKey`), and a member's
+instances are demanded at every signature its class is called at. [`call-plan`](../proposals/call-plan.md)
+keys reach by creation, demands from it, and puts the resulting plan on the call.
+
 ## Interface
 
 - **Producers** (write the fact):

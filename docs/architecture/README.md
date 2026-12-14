@@ -85,6 +85,14 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
   `RepNode` set, hash-consed. See [`rep`](rep/README.md).
 - **Instances.** A generic or un-annotated function compiles once per distinct instantiation;
   an instance is identified by its key. See [`inst`](inst/README.md).
+- **The target boundary.** WasmGC is a permanent target, and a second (native) target lowers
+  from the same IR ([native backend design](../internals/native-backend-design.md), stage N8).
+  So the IR keeps, beside every rep, the facts a second target would choose its own layout
+  from: each node's checked type at its instance, each value call's obligation
+  ([`call-plan`](proposals/call-plan.md)), and each delivery's verdict
+  ([`assign`](proposals/assign.md)). A rep, a heap type and a `$fnsig` index are the WasmGC
+  target's answers to those facts. Lowering reads the plan and verdict a node carries. It does
+  not go back to the AST to choose a callee, a layout or a conversion.
 
 ## 4. Cross-cutting principles
 
@@ -93,6 +101,24 @@ source ─► lexer ─► parser ─► node arena ─► checker ────�
   correct only while it agrees, and nothing checks that it does. Rendering a type and parsing the
   string back is a second producer by construction. Most mechanisms below exist to make some fact
   single-producer.
+- **Shared code assumes only what holds for every use that shares it.** A unit (a declaration
+  at an instance key) is shared by every call that solves to that key. Its body may build in only
+  two kinds of fact: those the key determines, and those owned by a place class every caller
+  shares (its parameters' storage, a class with one member). A fact read from one caller (a
+  callee spelled at the call that first demanded the key, an argument's syntax) either goes into
+  the key or is passed at run time. Why: the key carries types only, so that instances do not
+  multiply, and a fact taken from one caller is then wrong for the others, in code that still
+  validates.
+- **A key is the equality its lookup needs, interned.** A table that shares an answer between two
+  uses keys them by the relation that makes the answer the same for both. That key is an interned
+  id: a canonical type ([`ty-canon`](ty-canon.md)), a sealed signature, a rep, a class or a
+  creation's instance, never a rendered spelling. Two binders that print alike are still two
+  binders. A target index (a WasmGC heap type, a `$fnsig` index) is computed from such an id when
+  the target is laid out, and never keys a fact about the program.
+- **Storage is symmetric; reach is directed.** Places that must share storage are joined in one
+  class, both ways ([`fnrep`](fnrep/README.md)). Which values can arrive at a place follows the
+  moves in their direction only, so a write into `b` after `let b = a` does not reach `a`. A demand
+  or a check that asks "which values arrive here" reads reach, never class membership.
 - **A refusal is decided once, by the phase that owns its rule.** See [`refusals`](refusals.md).
 - **State lives from the phase that produces it to the last phase that reads it.** The driver
   releases it through one registry, the per-compile reset, so no fact survives from one
@@ -131,7 +157,7 @@ line says how much.
 | [`oracle`](oracle.md) | generated well-typed programs that check must build and match the oracle | built |
 | [`gen-erase`](gen-erase.md) | the typed generator erases an annotation only where inference yields the type it intended | partial |
 | [`typeof`](typeof.md) | every `typeof x` in the standing check pass resolves to the binding type that pass gives `x`'s declaration | partial |
-| [`built-ty`](proposals/built-ty.md) | every delivery's conversion is a function of the built type and the place type | planned |
+| [`built-ty`](proposals/built-ty.md) | every delivery's conversion realizes its verdict, carried on the IR delivery, from the built type to the place type | planned |
 | [`stackify`](proposals/stackify.md) | evaluation order is the order of `let`s; lowering proves no order | planned |
 | [`strict-anf`](proposals/strict-anf.md) | every operand a reader reads is an immediate, a temp bound in operand order, or a variable no later operand writes | planned |
 | [`eq-plan`](proposals/eq-plan.md) | `==` is decided by one plan per type that checker and emitter both read | planned |
@@ -148,6 +174,7 @@ line says how much.
 | [`value-join`](proposals/value-join.md) | one join for every joining construct; one contextual rule for a literal against a union | planned |
 | [`scope`](proposals/scope.md) | every name use resolves to one binding from the scope chain, the ambient names outermost | planned |
 | [`fn-param-key`](proposals/fn-param-key.md) | a key entry a function value binds is its solved type; its member set is one separate entry | planned |
+| [`call-plan`](proposals/call-plan.md) | every value call lowers from one plan the storage decision finishes, held by the verifier to every creation its directed reach delivers | planned |
 | [`recv-lookup`](proposals/recv-lookup.md) | a method call and an operator use find their declaration by one lookup: the use's scope, then the receiver type's module's exports | planned |
 | [`call-bind`](proposals/call-bind.md) | a call's binding of arguments to parameters is decided once at check; an omitted parameter is filled by the function the call reaches | planned |
 | [`thin-host`](proposals/thin-host.md) | every decision of `vl` no seed-free path needs is made in the seed; the host answers each `CMD_*` and decides nothing | planned |

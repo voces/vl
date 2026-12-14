@@ -424,7 +424,21 @@ UNION, V1 and the generator. Open are R2, R3, R4, L2 S4, L2 S5, I2, I3 and B1.
 | UNION (done) | – | – | needed: a union's layout must be decided once |
 | BUILT B1 (+ V1, done) | – | – | **needed.** `repOf(builtTy)` must be the only rep producer, because the native object layout is derived from it |
 | TOTAL §4.5 (ratchets) | – | – | **needed at zero, or near it**: no legacy classifier imports in the builder, and a `_`-less lowering `match` over op × rep. Otherwise every refusal template has a twin |
-| *not in the review:* a target-independent layout (rep → field offsets, header, GC map) | – | – | **needed**, and unplanned |
+| *not in the review:* a target-independent layout (rep → field offsets, header, GC map) | – | – | **needed**, and unplanned. Shared between the targets is the layout *query*: a semantic field or slot id, and the constraints on it (aliasing, mutability, an external byte layout). Each target gives its own answer: a heap type and field index for WasmGC; size, alignment, byte offset, pointer map and barrier for native |
+
+**What #11060 must leave for (c).** (c) is not part of #11060, but #11060's end state decides
+what information is left for (c) to read. The architecture's target boundary
+([README §3](../architecture/README.md#3-core-data-structures)) keeps three facts in the IR beside
+every rep: each node's type at its instance, each value call's obligation and plan
+([`call-plan`](../architecture/proposals/call-plan.md)), and each delivery's verdict
+([`assign`](../architecture/proposals/assign.md)). A WasmGC heap index, `v128` and stack
+scheduling are not part of any key that identifies a fact about the program. Lowering does not
+read the AST to choose a callee, layout or conversion. A useful check of that boundary: if the AST
+were discarded once the IR, its plans and the diagnostic spans exist, would the encoder emit the
+same module? Every lookup that would then fail marks an unfinished boundary. That is enough for N8
+to start from the IR without rebuilding facts from emitted wasm. Splitting the IR into a logical
+form and a physical form verified separately is N8's own first step, not #11060's: no consumer
+needs that split before N8, so doing it earlier only adds work.
 
 **(b) needs none of them.** Its input is the wasm the compiler emits, and every step only changes
 which valid wasm that is. Two steps change what (b) sees and should be in its differential set
@@ -667,6 +681,22 @@ document does not decide it.
   layout or a proof fixed when wasm is emitted. A hint cannot turn an array of references into an
   array of structs. These are §2.6's layout items, and they are where (c)'s higher ceiling comes
   from.
+
+**What a wider or interior-pointer lowering must preserve.** These are the acceptance tests for
+rows 1–3 and 5, whichever of (b)+hint and (c) builds them, graded against the WasmGC build:
+- **Wide scans** (rows 1–3). The same lane semantics, masks, bounds and floating-point contract
+  as the scalar loop. A wider access never adds a trap and never reads past the extent the
+  program proved. An explicit `std:simd` shape keeps its lane count. Tested on tails, unaligned
+  starts, empty ranges and the position of the first match.
+- **Interior views** (row 5). A view is an owner, a checked offset and an extent, with stated
+  mutability and aliasing. A derived base address keeps its owner live and is recomputed after a
+  safepoint unless the collector tracks interior pointers. Growing a list's backing either moves
+  the view with it or leaves it on the old backing, and the view's contract says which. `slice`
+  keeps its copying semantics where a program can observe them. Tested on nested views, a
+  mutation of the owner, growth of the backing, and a forced collection between two accesses. A
+  copying slice is the negative control.
+
+A native build must meet each obligation on its own, even where the wasm it reads validates.
 
 ### 6.3 Why a wasmtime fork does not help
 

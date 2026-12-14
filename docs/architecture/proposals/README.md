@@ -12,7 +12,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 |---|---|
 | [`stackify`](stackify.md) | evaluation order is the order of `let`s; lowering reads a stack-carried mark |
 | [`strict-anf`](strict-anf.md) | every operand a reader reads is an immediate, a temp bound in operand order, or a variable no later operand writes |
-| [`built-ty`](built-ty.md) | a delivery converts between the built type's rep and the place type's rep |
+| [`built-ty`](built-ty.md) | a delivery's conversion realizes its verdict, carried on the IR delivery, from the built type to the place type |
 | [`eq-plan`](eq-plan.md) | `==` is decided by one memoized plan the checker and the emitter both read |
 | [`list-elem-fact`](list-elem-fact.md) | each list-allocation class is "none yet" or the join of its writes |
 | [`op-admission`](op-admission.md) | an operation is admitted by one structural relation over the type |
@@ -33,6 +33,7 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`fn-param-key`](fn-param-key.md) | a key entry a function value binds is its solved type; its member set is one separate entry |
 | [`member-at-signature`](member-at-signature.md) | every call through a decided class at signature `s` reaches each member at `s`, converted at the call, never at the delivery site |
 | [`bundle-at-creation`](bundle-at-creation.md) | no place stores a per-signature record of a function value; a call at `sᵢ` reaches `sᵢ`'s entry of its class's one representation |
+| [`call-plan`](call-plan.md) | every value call lowers from one plan the storage decision finishes, held by the verifier to every creation its directed reach delivers |
 | [`write-sites`](write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and of the expressions that carry a value to them |
 | [`shape-walk`](shape-walk.md) | a shape function compiles to ordinary `inst` instances: its type match is decided at the key, an untaken arm is dead there, and a field walk is one sub-key per field |
 

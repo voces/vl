@@ -30,6 +30,12 @@ define an instance.
   (`compiler/emit_elab.vl:elabCanon`): its base's binding decides it, so a binding that repeats
   such a hole keys the same instance. A derived hole's name determines its derivation from its
   base's name, so the hole the name minted last stands for it.
+  Since the key carries only types, every call with one key shares one unit, and that unit builds
+  in nothing that differs between those calls. A type parameter bound to a function type is bound
+  to the type, not to the function. Two calls that hand the unit two different functions of that
+  type share it, and the unit calls its parameter as a value call. That call's dispatch is the
+  parameter's class ([`call-plan`](../proposals/call-plan.md)), never the function the first
+  call handed in.
 - **Allocations.** An empty `[]`, `Map()` or `Set()` the frame allocates with its element still
   open is a new value per call, so each call solves it apart: the call's vector binds it as an
   entry `$al.<node>` to a copy only that call's deliveries pin

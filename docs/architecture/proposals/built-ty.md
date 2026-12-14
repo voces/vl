@@ -4,13 +4,22 @@
 
 **Status:** planned
 
-**Invariant.** Every delivery's conversion is `irConvert(repOf(builtTy(src)), repOf(placeTy(dst)))`,
-a function of two types, and between two union types, which share one box rep, it reads the type
-pair itself ([union-arms](../union-arms/README.md)).
+**Invariant.** Every delivery's conversion realizes the delivery's verdict
+([`assign`](assign.md)), carried on the IR delivery as a typed operation, from the built type of
+its source to the type of its place: `irConvert(verdict, builtTy(src), placeTy(dst))`. Between two
+union types, which share one box rep, it reads the type pair and the verdict's chosen arm
+([union-arms](../union-arms/README.md)).
+
+> Why the verdict and not only the rep pair: one pair of reps can come from a copy, a view, an
+> adopted construction or a checked injection, and only the check knows which the program asked
+> for. Converting from the reps alone would pick one of them by layout. A pair whose reps agree
+> lowers to nothing once the verdict is known.
 
 ## Prevents by construction
 
-Two writers disagreeing on the type a value was built at, so a delivery converts from the wrong rep.
+Two writers disagreeing on the type a value was built at, so a delivery converts from the wrong
+rep. A conversion whose kind is read back from its endpoints, so a construction that drops a field
+or a union arm chosen again at emit stands where the check decided a view or an injection.
 
 ## Interface
 
@@ -21,7 +30,8 @@ Two writers disagreeing on the type a value was built at, so a delivery converts
 - **Comparison operands:** `==` and `!=` are a symmetric delivery position; a fresh-literal operand
   adopts the other operand's type, so both reach the compare at one rep.
 - **Readers:** the rep producer (`compiler/emit_rep.vl:repOfTy`), every IR delivery through
-  `compiler/ir_build.vl:irConvert`, and the verifier's move rule. The rep half is
+  `compiler/ir_build.vl:irConvert`, which takes the verdict the delivery carries, and the
+  verifier's move rule, which holds the operation's kind to its operand and destination reps. The rep half is
   [`rep`](../rep/README.md). Every delivery site converts through the one structural converter,
   `irConvert`, because the argument, return and tail coercions are one conversion recursing through
   containers (closure openness, element widening, record row, nullable or box wrapping); built per

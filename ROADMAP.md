@@ -43,7 +43,51 @@ that owns each one. The detail lives in that doc, and each fact has one home.
 
 0. **Close [#11060](https://github.com/voces/vl/issues/11060)**, the soundness architecture review's steps
    (owner, 2026-12-06: the primary effort; compiler lanes work these first). Its body holds the
-   checklist and the critical path.
+   checklist and the critical path. Once #12789 lands, the open boxes take these steps in this
+   order. They come from the outside review's synthesis
+   ([disposition](docs/internals/codex-review-synthesis-2026-12-14.md); mechanism
+   [`call-plan`](docs/architecture/proposals/call-plan.md)). Each step lands only with its
+   acceptance test passing:
+   1. **Trace where two obligations become one key** (R4). Follow D19410 and D19407 from the
+      solved call to the dispatch. Re-key the first table that cannot tell the two obligations
+      apart, at the place that writes it. Acceptance: D19410 prints `3` then `6`, in its written,
+      hole and three-call spellings and with its calls reversed. Its identity-masked variants
+      print their `O` lines. D19407 prints `2`, `2`, `5`.
+   2. **The plan on the call** (R4, `call-plan` step 2). The decision finishes every value call's
+      plan. Lowering stops comparing a recorded `$fnsig` with the call's, and stops testing for
+      `$closure_k` except where the plan says so. Acceptance: no `@run` program changes output
+      except named improvements, and a dropped plan slot is refused by the verifier through
+      `tests/vl/fnrep_flip_verify.test.vl`'s fault channel.
+   3. **Verifier rule 11 over every value call** (`call-plan` step 3). One check covers what
+      `bundle-at-creation` and `member-at-signature` left owed. Acceptance: these faults are each
+      refused before emit:
+      - two entries with one `$fnsig` swapped;
+      - a missing Tag arm;
+      - a field of another `$closure_k` arity;
+      - two closures sharing a unit, one called with the other's environment;
+      - a nested generic's instances under two enclosing keys, swapped;
+      - an argument that writes the callee's variable.
+   4. **Reach keyed by creation** (R3, `call-plan` step 4). `lostGuard` judges the verifier's
+      obligation, and is deleted once every Tag call has a plan. Acceptance: no new refusal, and
+      every remaining refusal is named in the PR.
+   5. **Demands from reach** (R3, `call-plan` step 5), replacing the class-wide product.
+      Acceptance: a parameter copied into a reassigned place, with each called at its own type,
+      runs. So does a variant through a shared cell. Demanded pairs, units, adapters, bundle
+      fields and self-compile fuel are reported before and after.
+   6. **The spelled entry key** (R2, `call-plan` step 6). `held-higher` reads 0 in
+      `scripts/fnrep-holds-check.sh`. Acceptance: adding an unrelated function with the same
+      rendered open signature, or changing the type printer, moves no class.
+   7. **The delivery verdict as an IR operation** (B1, [`assign`](docs/architecture/proposals/assign.md)
+      and [`built-ty`](docs/architecture/proposals/built-ty.md)). Acceptance: D18738 prints
+      `false`, and its grading list prints as filed. D19354 prints `true`.
+   8. **One solved-call row** (L2 S5, replacing `callFtyPinCstrs`). Acceptance: shuffling
+      independent declarations and calls changes no solution except where the spec makes source
+      order win, and the destination-binding pin (a lambda's literal argument adapted at its
+      destination) keeps running.
+
+   Native-backend work is not part of #11060: N0 and N1 stay on Track H. What #11060 must leave
+   for the IR front end (N8) is the architecture's target boundary
+   ([README §3](docs/architecture/README.md#3-core-data-structures)).
 1. **The architecture migration**, in [target §3](docs/internals/architecture-target-2026-10.md)
    order. Per-step status is the target's status section; the dated measurements are in
    [`refactor-notes/`](docs/internals/refactor-notes/README.md), and the forward items after the first
@@ -95,12 +139,13 @@ Owners and parkings are a coordinator ruling (2026-12-04).
 
 | mechanism | owner | next step |
 |---|---|---|
-| `fnrep` | FNREP-9 | R1 shadow classes, then R2 (lowering reads one class rep), R3 (delete the late decision) |
+| `fnrep` | FNREP-9 | after #12789: R2's remaining holds, R3's viaMint deletion, R4-4 to R4-6 (#11060's finish lines), then item 0's steps 4–6 |
+| `call-plan` | R4b, after #12789 | item 0's steps 1–3: the trace, the plan on the call, rule 11 over every value call |
 | `inst` | INST-7 | I1 one reader `tyAt`, I2 declared generics by substitution, I3 hole functions |
 | `hole-infer` | CENSUS (L2) | S5 judge families; a hole carries a type index (TyHole) |
 | `union-arms` | UNION-1 | U5–U9 of the unboxing design |
 | `rep`, `ir-verify` | VERIFY-1 | B1b: one `repValtype` over an exhaustive `RepNode` match; the verifier checks every move |
-| `built-ty` | VERIFY-1 | B1a, parked behind INST (instances keyed by the adopted type); comparison operands join the delivery relation |
+| `built-ty` | VERIFY-1 | B1a, parked behind INST (instances keyed by the adopted type); the conversion realizes `assign`'s verdict, carried on the IR delivery (item 0, step 7); comparison operands join the delivery relation |
 | `ir-closed` | DENO-7 (the TOTAL lane) | the TOTAL ratchets: refusal templates, legacy names `ir_build.vl` imports |
 | `stackify` | STACK-1 | K1 strict ANF behind a flag, K2 the stackify pass |
 | `oracle` | ORACLE-1 | the function-value and instance generator in a gate |

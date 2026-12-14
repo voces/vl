@@ -21,7 +21,9 @@ shared; a bound satisfied by a field rule the delivery seam does not hold.
   asked per slot as the walk descends. Its verdict is one of:
   - `share`: stored alike, including a width prefix and a same-storage reads-only delivery;
   - `specialise`: D is a row variable or a read-only field, read at the source's own row;
-  - `adopt`: a fresh value is built at D;
+  - `adopt`: a fresh value is built at D's storage. It keeps every field it has: freshness rules out
+    aliases, not observers, and `==` compares the record underneath
+    ([`records`](../records/README.md));
   - `convert(kind)`: a stored value is converted, by the leaf owning the kind: a scalar by
     [`num-lits`](../num-lits.md), a function by [`fnrep`](../fnrep/README.md), a stored-apart
     list or record by [`views`](views.md);
@@ -29,6 +31,13 @@ shared; a bound satisfied by a field rule the delivery seam does not hold.
 
   `share` and `specialise` carry the widened slot paths as a write obligation: no write reaching
   the value writes them. A `readonly` field in D discharges its slot in the type.
+
+  The verdict is the operation, not a note beside it. Where S and D differ it is a typed
+  operation on the delivery edge in the IR, with its kind and the slot paths it acts on: an
+  adopted construction, a view, a union injection with its chosen arm, a numeric conversion with
+  its failure mode, a function adaptation with its signature. Lowering realizes that operation
+  ([`built-ty`](built-ty.md)). Two reps cannot say which of a copy, a view or a construction the
+  program asked for, so legality is never read back from a pair of reps.
 - **Freshness producer:** one fact per value node and slot path: `literal` (the object or list
   literal itself, whose written fields are known), `fresh` (a binding holding only fresh values,
   or a call whose every return is fresh), `existing`. Built from the origin walk

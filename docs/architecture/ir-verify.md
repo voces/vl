@@ -137,6 +137,15 @@ Partial: the rules above run on every unit, but which moves they check is a subs
   test's arm, and the recovered read's destination on the reference/scalar axis only (a
   heap-type mismatch between reference reps passes). `ir_lower.vl:recoverRead` itself still asks
   `identListOverrideOf` at `lw.irAt`. Removed by carrying each such decision on its node.
+- A value call (`RCallRef`, and a list method's callback call in `RMapFilter`) is checked for its
+  operands' use and a closure rep only. Its dispatch is chosen at lowering from the decision's
+  tables, keyed by unit position and source node (`compiler/ir_lower.vl:callRef`,
+  `compiler/ir_lower_ref.vl:lowerMapFilter`). A recorded key that names another `$fnsig` lowers
+  as the closure's own entry, and so does a value that is not `$closure_k` at run time, with no
+  rule broken. No rule holds the selected entry to the members that reach the call, so two
+  entries with one `$fnsig` swapped still validate. Removed by
+  [`call-plan`](proposals/call-plan.md), which carries the plan on the call and widens rule 11 to
+  every value call.
 
 ## Detail
 
