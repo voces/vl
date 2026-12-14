@@ -281,7 +281,19 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     `compiler/check_elab_cap.vl:fnTagOwnTyParamJoins`, `fnTagSharedJoinSet` and
     `compiler/check_set_bind.vl:sbSharedTyParam` through `fnTagTyParamFeeds`: an instance binds a
     shared type parameter at the join of every argument whose value reaches one of its slots.
+  - `compiler/ir_build.vl:keepBuilt`, through `compiler/fnrep_state.vl:unitParamsSet`: a kept
+    unit's parameter types and reps by declared index, cleared by `compiler/ir_build.vl:irPrebuildFn`'s
+    decline and by `irPrebuildReset`.
 - **Readers** (consume it):
+  - `compiler/ir_lower.vl:unitParamDeclValtype`: a kept unit's function type declares each
+    parameter at the valtype its IR built the parameter at, the one its body reads: its rep's
+    value valtype at the parameter's type (`compiler/ir_lower.vl:repValueValtype`, which a helper
+    local reads too), non-null unless its null is the bottom ref.
+    Read by `compiler/emit_sections.vl:emitOneFuncType` and, for the call-argument row check, by
+    `compiler/ir_lower.vl:lwCalleeParamHeap`. Legacy's kind and slot declare a parameter only where
+    it gives no bytes; where legacy names a valtype too, `compiler/ir_lower.vl:unitParamDecl` (the
+    writer `emitOneFuncType` calls) refuses one that differs as an internal error.
+    `compiler/fnrep_param_kind.vl:fnOwnParamKind` reads `unitParamTyOf`, then its own fallbacks.
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain, and through
     `compiler/ir_build.vl:thunkConvertedMembers` the table's thunk collection.
   - `compiler/emit_capture_frames.vl:scopeTyAt` (and `nodeTyAt`): the one node-type reader the IR
@@ -411,8 +423,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 
 Two places a function value moves between disagreeing on its storage. A rep, row, field code, seal
 or `$fnsig` key dealt from a set's storage before the decision that disagrees with that storage
-after it. A list cell, local or read declared at another row than the one the IR builds its value
-at. A dispatch arm, an
+after it. A list cell, local, parameter or read declared at another row than the one the IR builds its
+value at. A dispatch arm, an
 instance demand or a parameter join made for a (member, call) pair no value of the member reaches:
 a pair that does not fit is a trap stub, and joins nothing. A member instance demanded from a
 binding's set or a syntactic argument rather than the storage class it is called through. A closure whose env is built at one
@@ -623,6 +635,14 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A unit not built from its header that the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.
+- A kept unit's parameter is checked against legacy's kind and slot only where legacy names a
+  valtype. Where it names none (a table kind with no row), a function value's signature
+  (`compiler/emit_fn_ret_kinds.vl:cloParamTok`), legacy's argument fit
+  (`compiler/wasmEmit.vl:directCallInstanceArgMisfit`, through `vtKindOfParam`), a bundle pick
+  (`compiler/wasmEmit.vl:bundlePickOf`, through `paramStructIdxOf`) and the ABI and declaration
+  kinds (`compiler/emit_abi_kind.vl`, `compiler/emit_dts.vl`, through `fnOwnParamKind`) are unchecked
+  against `unitParamDeclValtype`. A kept parameter whose rep declares no valtype is declared at
+  legacy's kind and slot. Removed when each reads the kept unit's parameters.
 - Two value calls of one unit copied from one source share a dispatch key; their classes are held
   (`held-shared-node`) unless one class calls at one signature. A call through an alias of a
   function in a generic instance (`const g = less; g(a, b)`) is such a class and makes an indirect
