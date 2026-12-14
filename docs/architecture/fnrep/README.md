@@ -213,20 +213,46 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     declaration (`ftIdOk`: a module-level declaration, or a lambda capturing nothing); a set
     is one closure exactly where its members have one signature a closure can take
     (`ftNoOneSig`: a member whose own type is open, at a type parameter, an un-annotated
-    parameter or its result, has none, so its one-member set is an id). The leaves are the member
+    parameter or its result, has none, so its one-member set is an id, except a generic member's set
+    the check bound inside a type parameter's list, function or record slot
+    (`compiler/check_elab_cap.vl:fnKeyHeldNote`): the key binding that parameter holds it, so it is
+    a closure there unless its value calls pass two signatures; coordinator ruling). The leaves are the member
     reads typed at the set; a read of a member whose type names no set (not a direct callee) is
     a leaf of the smallest tagged set holding it, so a write into a holder of the set stores the
     id. A set a call hands a hole lambda that two members provably call at differing closed
     argument lists is an extern, no tagged dispatch: the lambda would have no one id
     (`ftLamArgsAgree`, each member's instance read from `holeBindInstance`). It then asks the next check for an adapter at each delivery of a tagged set, or one whose
     result widens, and refuses a call through an untagged set that owes one.
+  - The joins the rule decides are minted before it (`compiler/check_elab_cap.vl:fnTagWriteJoinsMint`):
+    each holder an un-annotated parameter's value moves into in its own body (the parameter, a
+    record field it is handed, a list it seeds) holds the union of what every call hands it and
+    every function the body writes there (`compiler/check_write_scan.vl:cwFvAddValue`). A list's
+    union binds the parameter too, so the two are one set before any unit is built. Gaps, removed
+    when FNREP decides a seeded holder's class per instance: the parameter's own calls are checked
+    at every member of the list's union, written or handed by another call, which one of them may
+    not take; and a list joins only where each of its reads is a call of a slot, a push of the
+    parameter, a whole hand-off or a slot write (`compiler/check_elab_cap.vl:elabListSourceOf`), so
+    another read, a push of a function or a write from a nested function leaves it at the
+    parameter's set.
   - The written-destination rule, one predicate for both decisions: a parameter or binding
     written at a type holding a closed function type no set tags (or a union one of whose members
     is such a type) is a destination where a set handed to it is an extern, held as a closure
     (`compiler/check_fn_tag_facts.vl:fnTagWrittenHoldsFn`, `fnTagUnionHoldsFn`). The check reads
     it in `ftDecideByRule`; the IR decision reads it for a parameter's source declaration
     (`compiler/ir_fnrep.vl:paramWrittenClosedFn`), where an instance's annotation mono wrote is no
-    boundary.
+    boundary. There a written closed parameter is a boundary for an argument the check tagged, or,
+    at a lambda's parameter (a lambda is held as a value), one whose function type is the written
+    type slot for slot with no slot holding a function, a union or a record
+    (`compiler/ir_fnrep.vl:argAtWrittenFn`); any other argument joins the parameter's class, which
+    a conversion entry serves.
+  - A second source of what a list slot holds, beside the rule: the write scan,
+    `compiler/check_write_scan.vl:cwSlotWrittenAfter`, read by `compiler/emit_mono.vl:monoFlowListWritten`
+    and `compiler/check_relate_core.vl`. Both read one fact for where a container goes when a call
+    takes it: the argument -> parameter edge, `cwArgParamKey` for a use and `cwCallArgsOf` for a
+    call (the rule's call-site readers), each giving a method call's receiver as argument 0
+    (`x.f(a)` is `f(x, a)`) and a named argument at the parameter it names. A
+    reader that pairs a call's arguments with its callee's parameters by itself lets the two
+    sources disagree.
   - The one crossing between the two storages is `compiler/ir_build.vl:irConvert`: a value held as
     an id (or a tag) and delivered at a closure, handed as a closure call's argument, or handed as a
     list method's callback (`compiler/ir_build.vl:mapFilterRhs`), is converted there (tag to closure, id to closure); no other site builds a closure from an id.
@@ -267,7 +293,19 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     `compiler/check_elab_cap.vl:fnTagOwnTyParamJoins`, `fnTagSharedJoinSet` and
     `compiler/check_set_bind.vl:sbSharedTyParam` through `fnTagTyParamFeeds`: an instance binds a
     shared type parameter at the join of every argument whose value reaches one of its slots.
+  - `compiler/ir_build.vl:keepBuilt`, through `compiler/fnrep_state.vl:unitParamsSet`: a kept
+    unit's parameter types and reps by declared index, cleared by `compiler/ir_build.vl:irPrebuildFn`'s
+    decline and by `irPrebuildReset`.
 - **Readers** (consume it):
+  - `compiler/ir_lower.vl:unitParamDeclValtype`: a kept unit's function type declares each
+    parameter at the valtype its IR built the parameter at, the one its body reads: its rep's
+    value valtype at the parameter's type (`compiler/ir_lower.vl:repValueValtype`, which a helper
+    local reads too), non-null unless its null is the bottom ref.
+    Read by `compiler/emit_sections.vl:emitOneFuncType` and, for the call-argument row check, by
+    `compiler/ir_lower.vl:lwCalleeParamHeap`. Legacy's kind and slot declare a parameter only where
+    it gives no bytes; where legacy names a valtype too, `compiler/ir_lower.vl:unitParamDecl` (the
+    writer `emitOneFuncType` calls) refuses one that differs as an internal error.
+    `compiler/fnrep_param_kind.vl:fnOwnParamKind` reads `unitParamTyOf`, then its own fallbacks.
   - `compiler/fnrep_state.vl:fnrepResultTyOf`: the IR builder's result chain, and through
     `compiler/ir_build.vl:thunkConvertedMembers` the table's thunk collection.
   - `compiler/emit_capture_frames.vl:scopeTyAt` (and `nodeTyAt`): the one node-type reader the IR
@@ -397,8 +435,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 
 Two places a function value moves between disagreeing on its storage. A rep, row, field code, seal
 or `$fnsig` key dealt from a set's storage before the decision that disagrees with that storage
-after it. A list cell, local or read declared at another row than the one the IR builds its value
-at. A dispatch arm, an
+after it. A list cell, local, parameter or read declared at another row than the one the IR builds its
+value at. A dispatch arm, an
 instance demand or a parameter join made for a (member, call) pair no value of the member reaches:
 a pair that does not fit is a trap stub, and joins nothing. A member instance demanded from a
 binding's set or a syntactic argument rather than the storage class it is called through. A closure whose env is built at one
@@ -411,6 +449,21 @@ A tag dispatch over a set that misses a member written into the place it is call
 ## Status and gaps
 
 Partial: the decision runs over whole-program IR, but owns only the classes it covers.
+- Gap: a set a key holds and that any value call calls at two signatures stays an id (storage is
+  per set, program-wide), and mono has no spelling for a type parameter bound at it; nor does the
+  key-held note reach a call inside a body typed per copy (a hole function's, a generic's), a set
+  entering through another call's result, or a UFCS receiver alone; removed when the decision is
+  per class (FNREP R4-6).
+- Gap: a function value handed at a written closed parameter whose signature holds a function (a
+  higher-order or function-returning slot) joins the parameter's class, so the decision can
+  re-type the parameter after `collectCloSigs` keyed its `$fnsig`, and the table thunk refuses;
+  removed when the boundary converts a function-holding slot through its conversion entry.
+- Gap: the tag rule's other call-site readers (`ftValueCalls`' handed types, `ftNoOneSig`, the
+  list-literal typed-parameter test, `ftGenFnParamHand`, `handBackCalledWiderIx`) resolve only a
+  named callee and pair `callArgs` by position, so a method call is invisible to them; removed by
+  reading `cwCallArgsOf` and `cwCalleeDeclOf`. A named call no positional rewrite
+  (`compiler/check_pins.vl:namedCallPositional`) could order is bound by name in `cwCallArgsOf`
+  and declined by `cwArgParamKey`, so the write scan does not follow it.
 - Gap: module cells other than function cells are still declared at the legacy kind
   (`globalCellKind`), which their builders' store rules (`cellDeclStores`, `cellHeapHolds`,
   `holderCellTakesNull`) and a global's narrowed read (`boxCore`'s `"union"` test) read too;
@@ -424,8 +477,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   only where every argument reaching it carries that set (`elabHolderSetCovers`), and otherwise
   hold it as a closure, whose holder conversion is refused, until R3-3, where the join reads
   place-sig's classes at every annotation position `bindGenWalk` reaches and `elabHolderSetCovers`
-  and the holder binding in `elabSetArgBind` are deleted. Nor does it cover a flow
-  crossing declarations (a nested generic's own parameter written to the encloser's slot), or a
+  and the holder binding in `elabSetArgBind` are deleted. A flow from another declaration's type
+  parameter (a nested generic's own parameter written to the encloser's slot) is recorded too
+  (`tvFlowFromAnother`): the encloser's parameter then binds no one call's set and is held as a
+  closure, and a holder of it (`F[]`) keys it at no holder's set, so such a holder is refused
+  until R3-3. It does not yet cover a declared function a nested non-generic writes (no type
+  parameter's value reaches the check), a local alias of the parameter read after the write, or a
   value join built without `assignable` (an `if` value).
 - Gap: a spread is a move into its literal (place-sig's Orientation), but the check holds no set
   under one, and mono's slot delivery (`compiler/emit_mono.vl:monoStoredSlotFnTy`) does not follow
@@ -542,7 +599,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   container slot like a record's field; one with no list node to re-type (a rep-keyed place) is
   held. A class with a record under a list element, or with a literal nested in a literal no
   binding of the class names, is held (`held-record-nested`): such a container builds at the type
-  recorded before the decision. The re-type moves a list's function leaves only, so a class whose
+  recorded before the decision. A fresh literal among them is built at its delivery's row
+  (`compiler/ir_build.vl:freshRouteOf`), at any depth; a bound container or a call's result is not,
+  and is refused, until the decision stores such a container at its join's row. The re-type moves a list's function leaves only, so a class whose
   lists' elements differ elsewhere (a `| null`, a record's shape, a leaf of another class's set) is
   held (`held-list-convert`); a nullable function slot is held (`held-shape`). Containers along a slot path are
   re-typed outward, each at the container type minted with the slot below it
@@ -600,6 +659,14 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A unit not built from its header that the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.
+- A kept unit's parameter is checked against legacy's kind and slot only where legacy names a
+  valtype. Where it names none (a table kind with no row), a function value's signature
+  (`compiler/emit_fn_ret_kinds.vl:cloParamTok`), legacy's argument fit
+  (`compiler/wasmEmit.vl:directCallInstanceArgMisfit`, through `vtKindOfParam`), a bundle pick
+  (`compiler/wasmEmit.vl:bundlePickOf`, through `paramStructIdxOf`) and the ABI and declaration
+  kinds (`compiler/emit_abi_kind.vl`, `compiler/emit_dts.vl`, through `fnOwnParamKind`) are unchecked
+  against `unitParamDeclValtype`. A kept parameter whose rep declares no valtype is declared at
+  legacy's kind and slot. Removed when each reads the kept unit's parameters.
 - Two value calls of one unit copied from one source share a dispatch key; their classes are held
   (`held-shared-node`) unless one class calls at one signature. A call through an alias of a
   function in a generic instance (`const g = less; g(a, b)`) is such a class and makes an indirect

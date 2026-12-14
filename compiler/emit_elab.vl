@@ -22,6 +22,8 @@ import {
 } from "./inst_credit_state"
 import { elabDeliveredHook, elabGenAtHook } from "./inst_delivered_state"
 import {
+  cbOf,
+  instEnclSetHook,
   instHoldsAllocHook,
   instHoleRowHook,
   instKeyAllocsHook,
@@ -381,6 +383,7 @@ import {
   fnTagSharedJoinSet,
   fnTagSlotMembers,
   fnTagTyIsTagged,
+  fnTagTyParamFedFromAnother,
   fnTagTyParamFeeds,
   paramCopySeedOf,
 } from "./check_elab_cap"
@@ -2774,7 +2777,7 @@ export function elabBindSetNote(k: i32, name: string, t: i32) {
 }
 
 // Whether every member of function set `a` is a member of set `b`.
-function elabSetWithin(a: i32, b: i32): boolean {
+export function elabSetWithin(a: i32, b: i32): boolean {
   const bm = fnTagMembers(b)
   for m in fnTagMembers(a) {
     if !i32ListHas(bm, m) { return false }
@@ -2933,16 +2936,13 @@ function elabHoleRowSetSrc(
     const one = elabCallSetSrc(c, decl, names, -1)
     let i = 0
     while i < out.length && i < one.length {
-      if one[i] >= 0 {
-        if out[i] == -1 {
-          out[i] = one[i]
-        } else if (
-          out[i] >= 0
-          && elabTySetIn(out[i], []) != elabTySetIn(one[i], [])
-        ) {
-          out[i] = -2
-        }
-      }
+      // A call stating two sets (-2) leaves the binding ambiguous, as two calls' sets do.
+      const o = one[i]
+      const two = out[i] >= 0
+        && o >= 0
+        && elabTySetIn(out[i], []) != elabTySetIn(o, [])
+      if o == -2 || two { out[i] = -2 }
+      else if out[i] == -1 && o >= 0 { out[i] = o }
       i = i + 1
     }
   }
@@ -2953,7 +2953,7 @@ function elabHoleRowSetSrc(
 // where `a` names a binding whose type is a type variable, the set stated for it by the instance of
 // the declaration that declares it (`from` or a parent); -2 where that is ambiguous, -1 for none.
 // Only a name reads it: a name's value is its binding's whole value, a derived expression's is not.
-function elabArgSetSrc(a: i32, from: i32): i32 {
+export function elabArgSetSrc(a: i32, from: i32): i32 {
   const at = elabCheckedTyOf(a)
   if elabTyNamesSet(at) { return at }
   // Else the tagged set its read is a leaf of, as `elabArgSetTy` reads it for a direct call.
@@ -2967,11 +2967,11 @@ function elabArgSetSrc(a: i32, from: i32): i32 {
     if elabDeclaresTyVar(ekDecl[k], nm) { return elabBindSetOf(k, nm) }
     k = if k < ekParent.length { ekParent[k] } else { -1 }
   }
-  return -1
+  return if nm != "" && from < 0 { instEnclSetHook(a, nm) } else { -1 }
 }
 
 // Whether declaration `d` declares type variable `nm`: a type parameter, or a parameter's own.
-function elabDeclaresTyVar(d: i32, nm: string): boolean {
+export function elabDeclaresTyVar(d: i32, nm: string): boolean {
   const fd = nodeAt(d)
   if !(fd is FuncDecl) { return false }
   let j = 0
@@ -3712,6 +3712,7 @@ function elabHolderSetCovers(f: FuncDecl, i: i32, ats: i32[]): boolean {
   for nm in f.fnTyParams {
     const one: string[] = [nm]
     if tsMentionsAnyName(annTsOf(pn.parType), one) {
+      if fnTagTyParamFedFromAnother(f, nm) { return false }
       const hs = elabArgTyParamSet(f.fnParams[i], ats[i], nm)
       const reach: string[] = [nm]
       for g in fnTagTyParamFeeds(f, nm) { reach.push(g) }
@@ -4993,7 +4994,7 @@ function elabOneAt(k: i32) {
   let b = 0
   while b < elabCbD.length {
     if tysClosed(elabCbT[b]) {
-      const cbk = elabEnqueue(elabCbD[b], elabCbN[b], elabCbT[b], k, elabCbT[b])
+      const cbk = elabEnqueue(elabCbD[b], elabCbN[b], elabCbT[b], k, cbOf(b, k))
       elabValueKeyNote(elabCbD[b], k, cbk)
       elabValueKeyNote(elabCbX[b], k, cbk)
       elabReachNote(k, cbk, -1)
@@ -10641,7 +10642,7 @@ export function elabRun() {
         elabCbRootN[cb],
         elabCbRootT[cb],
         -1,
-        elabCbRootT[cb],
+        cbOf(cb, -1),
       )
       elabValueKeyNote(elabCbRootX[cb], -1, cbk)
       elabReachNote(-1, cbk, -1)
@@ -10775,7 +10776,7 @@ export function elabRun() {
         rep.push(rt)
       }
       if moved && tysClosed(rep) {
-        const ck = elabEnqueue(d, elabCbRootN[cr], rep, -1, rep)
+        const ck = elabEnqueue(d, elabCbRootN[cr], rep, -1, cbOf(cr, -1))
         elabReachNote(-1, ck, -1)
       }
     }

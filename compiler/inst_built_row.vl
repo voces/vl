@@ -20,6 +20,14 @@ import {
   callBuiltRowUnknown,
   elabCallDeclOf,
   elabCapTy,
+  elabCbD,
+  elabCbN,
+  elabCbR,
+  elabCbRootD,
+  elabCbRootN,
+  elabCbRootR,
+  elabCbRootT,
+  elabCbT,
   elabHoleRowCall,
   elabHoleRowDecl,
   elabHoleRowFrom,
@@ -28,6 +36,7 @@ import {
   elabTyClosed,
 } from "./check_elab_cap"
 import {
+  bindGenWalk,
   instAllocFrame,
   instAllocIsCopy,
   instAllocName,
@@ -36,37 +45,50 @@ import {
 } from "./check_relate_core"
 import {
   T,
+  TyArray,
   TyFunc,
+  TyNullable,
   TyObj,
   TyVar,
   tyAt,
   tyChildrenOf,
+  tyElemOf,
   tyHasHole,
   tyHoldsObj,
 } from "./check_types"
 import { P } from "./ast"
+import { parenPeelIx } from "./check_places"
 import { recArgBuiltTyIn } from "./check_bind_adopt"
 import { nodeTyIxOf } from "./check_node_tys"
 import { recBuildTable } from "./check_rec_rows"
 import { cwEnclosingFnOf } from "./check_write_scan"
 import {
+  ekByDecl,
   ekDecl,
   ekIndex,
   ekNames,
   ekParent,
   ekTys,
+  elabArgSetSrc,
+  elabBindSetOf,
   elabCallKeys,
+  elabDeclaresTyVar,
+  elabEnclosingFn,
   elabKeyAt,
   elabKeyCalls,
   elabKeyStrUnder,
+  elabSetWithin,
   elabStampAt,
   elabSubstClosed,
   elabTySetIn,
 } from "./emit_elab"
 import { tySameSealed } from "./emit_ty_seal"
 import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
+import { elabTyHoldsFn } from "./fn_param_key"
 import {
   KeyBind,
+  cbOf,
+  instEnclSetHook,
   instHoldsAllocHook,
   instHoleRowHook,
   instKeyAllocsHook,
@@ -83,9 +105,49 @@ export function instBuiltRowInstall() {
   instHoldsAllocHook = instTyHoldsAlloc
   instHoleRowHook = instHoleRowComplete
   instKeyAllocsHook = instKeyAllocs
+  instEnclSetHook = instEnclSet
+  cbOf = instCbSrc
   instKeyDeclaresHook = instKeyDeclares
   instRunEntriesHook = instRunEntries
   return 0
+}
+
+// The set sources of `.map`/`.filter` callback `b` noted in instance `from` (at the root when -1):
+// each binding the callback's parameter binds to its receiver's stated element (`elabArgSetSrc`,
+// walked as the check walked the element, `bindGenWalk`) where that names a set, else its own type.
+function instCbSrc(b: i32, from: i32): i32[] {
+  const root = from < 0
+  const r = if root { elabCbRootR[b] } else { elabCbR[b] }
+  const d = if root { elabCbRootD[b] } else { elabCbD[b] }
+  const names = if root { elabCbRootN[b] } else { elabCbN[b] }
+  const tys = if root { elabCbRootT[b] } else { elabCbT[b] }
+  const rs = if r >= 0 { elabArgSetSrc(parenPeelIx(r), from) } else { -1 }
+  const wn: string[] = []
+  const wt: i32[] = []
+  const el = cbStatedElem(rs)
+  const ft = if el >= 0 && d >= 0 { tyAt(nodeTyIxOf(d)) } else { null }
+  if ft is TyFunc && ft.fnParamTypes.length == 1 {
+    bindGenWalk(ft.fnParamTypes[0], el, wn, wt)
+  }
+  const out: i32[] = []
+  for t, i in tys {
+    const j = if i < names.length { strListIndexOf(wn, names[i]) } else { -1 }
+    const w = if j >= 0 && j < wt.length { wt[j] } else { -1 }
+    const own = elabTySetIn(t, []) >= 0
+    const amb = rs == -2 && !own && elabTyHoldsFn(t, [])
+    out.push(
+      if amb { -2 } else if w >= 0 && elabTySetIn(w, []) >= 0 && !own { w } else { t },
+    )
+  }
+  return out
+}
+
+// The element of stated list type `t` (past a null), or -1.
+function cbStatedElem(t: i32): i32 {
+  if t < 0 || t >= T.tys.length { return -1 }
+  const n = tyAt(t)
+  const u = if n is TyNullable { tyAt(n.nInner) } else { n }
+  return if u is TyArray { tyElemOf(u) } else { -1 }
 }
 
 // Whether instance `k`'s chain instances declaration `d` or a member of its recursion group.
@@ -176,6 +238,33 @@ function instKeyAllocs(
   }
   out.src = instKeySrcOwn(names, src0, out.names, out.tys)
   return out
+}
+
+// The set argument `a`, typed at its encloser's type variable `nm`, holds with no instance to read
+// it: the declaring encloser's keys' sets for `nm` joined, the larger of two nested ones, -2 where
+// two sets neither holds; -1 where no key states one, or a key holding a function at `nm` states
+// none (its own fact is missing, which no sibling's fills), which outranks a -2.
+function instEnclSet(a: i32, nm: string): i32 {
+  let d = elabEnclosingFn(a)
+  while d >= 0 && !elabDeclaresTyVar(d, nm) { d = elabEnclosingFn(d) }
+  let out = -1
+  let amb = false
+  for k in if d >= 0 { ekByDecl[d] ?? [] } else { [] } {
+    const st = elabBindSetOf(k, nm)
+    const j = strListIndexOf(ekNames[k], nm)
+    const bt = if j >= 0 && j < ekTys[k].length { ekTys[k][j] } else { -1 }
+    const fnAt = bt >= 0 && elabTyClosed(bt) && elabTyHoldsFn(bt, [])
+    if st == -1 && fnAt { return -1 }
+    if st == -2 { amb = true }
+    const os = if out >= 0 { elabTySetIn(out, []) } else { -1 }
+    const ns = if st >= 0 { elabTySetIn(st, []) } else { -1 }
+    if ns >= 0 && os < 0 {
+      out = st
+    } else if ns >= 0 && os != ns && !elabSetWithin(ns, os) {
+      if elabSetWithin(os, ns) { out = st } else { amb = true }
+    }
+  }
+  return if amb { -2 } else { out }
 }
 
 // The set source of each binding `names`/`tys`, matched by name to the producer's `names0`/`src0`:

@@ -63,6 +63,7 @@ import {
   nodeChildren,
   nodeChildrenPush,
   nodeSpineChildrenPush,
+  orderArgsByParamNames,
   unwrapParen,
 } from "./ast"
 import {
@@ -1775,6 +1776,17 @@ export function cwDeclFieldFnWrites(d: i32, name: string): i32[] {
   return out
 }
 
+// The functions value `e` may be (`cwFvAddValue`), as a slot write stores them; [-1] where it is
+// no function form.
+export function cwValueFns(e: i32): i32[] {
+  const out: i32[] = []
+  if !cwFvAddValue(e, out) {
+    const bad: i32[] = [-1]
+    return bad
+  }
+  return out
+}
+
 // The value node of every `nm = v` writing the binding declared at `d`.
 export function cwDeclWriteValues(d: i32): i32[] {
   const out: i32[] = []
@@ -2442,7 +2454,6 @@ function cwSlotParamWrites(
       && cwIxFr[r] == fr
       && u >= 0
       && cwIxCovers(u)
-      && cwIxUpKind[u] == CW_UP_ARG
     ) {
       const pk = cwArgParamKey(u)
       if pk >= 0 && pk != k {
@@ -3227,6 +3238,45 @@ export function cwCalleeArgOff(callFnIx: i32): i32 {
   return 1
 }
 
+// The receiver a UFCS callee hands parameter 0 (`x` of `x.f(…)` or `x?.f(…)`), or -1 where
+// `cwCalleeArgOff` is 0.
+export function cwCalleeRecvOf(callFnIx: i32): i32 {
+  if cwCalleeArgOff(callFnIx) == 0 { return -1 }
+  const m = nodeAt(unwrapParen(callFnIx))
+  return match m {
+    Member => m.memObj
+    OptMember => m.omObj
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => -1
+  }
+}
+
+// The arguments call `callIx` hands its callee's parameters, by parameter: a method call's
+// receiver first (`x.f(a)` is `f(x, a)`), then the written ones, a named one at the parameter it
+// names and -1 at a parameter left to its default.
+export function cwCallArgsOf(callIx: i32): i32[] {
+  const c = if callIx >= 0 && callIx < P.nodes.length { nodeAt(callIx) } else { null }
+  if !(c is Call) { return [] }
+  const r = cwCalleeRecvOf(c.callFn)
+  const out: i32[] = if r >= 0 { [r] } else { [] }
+  const d = if hasNamedArgs(c.callArgNames) { cwCalleeDeclOf(c.callFn) } else { -1 }
+  const f = if d >= 0 { nodeAt(d) } else { null }
+  if f is FuncDecl {
+    const names: string[] = []
+    let k = out.length
+    while k < f.fnParams.length {
+      const pn = nodeAt(f.fnParams[k])
+      names.push(if pn is Param { pn.parName } else { "" })
+      k = k + 1
+    }
+    for a in orderArgsByParamNames(names, c.callArgs, c.callArgNames) {
+      out.push(a)
+    }
+    return out
+  }
+  for a in c.callArgs { out.push(a) }
+  return out
+}
+
 // The `Param` node at position `argIx` of the `FuncDecl` `dIx`, or -1 past its list or at a
 // parameter with no name.
 export function cwParamOfDecl(dIx: i32, argIx: i32): i32 {
@@ -3282,6 +3332,12 @@ export function cwParamAnnOfDecl(dIx: i32, argIx: i32): i32 {
 // list off. The closure's edge and the claim's own test read this one resolver. D1658.
 export function cwArgParamKey(x: i32): i32 {
   if x < 0 || !cwIxCovers(x) { return -1 }
+  // A method call's receiver is its argument 0 (`x.f(a)` is `f(x, a)`).
+  if cwIxUpKind[x] == CW_UP_OBJ {
+    const m = cwIxUp[x]
+    if m < 0 || !cwIxCovers(m) || cwIxUpKind[m] != CW_UP_CALLEE { return -1 }
+    return cwKeyOfDecl(cwParamOfDecl(cwRecvDeclOf(m), 0))
+  }
   if cwIxUpKind[x] != CW_UP_ARG { return -1 }
   const up = cwIxUp[x]
   if up < 0 || up >= P.nodes.length { return -1 }
@@ -3421,7 +3477,10 @@ function cwContainerAliases(k: i32, keys: i32[]): boolean {
 function cwAliasUse(u: i32, keys: i32[]): boolean {
   if u < 0 || !cwIxCovers(u) { return false }
   const k = cwIxUpKind[u]
-  if k == CW_UP_OBJ { return true }
+  if k == CW_UP_OBJ {
+    cwAdd(keys, cwArgParamKey(u))
+    return true
+  }
   if k == CW_UP_CMP { return true }
   const up = cwIxUp[u]
   if up < 0 || up >= P.nodes.length { return false }
@@ -3515,7 +3574,7 @@ function cwCallDestKey(c: i32, keys: i32[]): boolean {
     }
     return false
   }
-  if k == CW_UP_ARG {
+  if k == CW_UP_ARG || k == CW_UP_OBJ {
     const pk = cwArgParamKey(c)
     if pk == -1 { return false }
     cwAdd(keys, pk)

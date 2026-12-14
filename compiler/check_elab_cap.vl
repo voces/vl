@@ -1,4 +1,9 @@
-import { fnNameIsLambda, tailValueLeaves } from "./ast"
+import {
+  fnNameIsLambda,
+  hasNamedArgs,
+  orderArgsByParamNames,
+  tailValueLeaves,
+} from "./ast"
 import { fnrepWalked, fnrepWalkedReset } from "./fnrep_state"
 import { monoLamTplReset, monoLamTplStep } from "./emit_lam_tpl"
 import {
@@ -43,6 +48,7 @@ import {
   cwBindingOf,
   cwBindingOnlyRead,
   cwCalleeDeclOf,
+  cwCalleeRecvOf,
   cwDeclAssigned,
   cwDeclFieldFnWrites,
   cwDeclFnWrites,
@@ -81,6 +87,7 @@ import {
   cwSlotWrittenValues,
   cwUseCaptures,
   cwUseOnlyReads,
+  cwValueFns,
   fnDeclIx,
 } from "./check_write_scan"
 import {
@@ -104,6 +111,7 @@ import {
   mkObjTy,
   mkUnionRow,
   nhInnerOpen,
+  tvFlowFromAnother,
   tvFlowsInto,
   tyArrayElemIx,
   tyAt,
@@ -337,6 +345,7 @@ export function elabCapBegin(depth: i32) {
   elabCallD = []
   elabCbD = []
   elabCbX = []
+  elabCbR = []
   elabCbN = []
   elabCbT = []
   return 0
@@ -374,6 +383,7 @@ type ElabCapSaved = {
   callD: i32[],
   cbD: i32[],
   cbX: i32[],
+  cbR: i32[],
   cbN: string[][],
   cbT: i32[][],
   sizes: i32[],
@@ -395,6 +405,7 @@ function elabCapSave(): ElabCapSaved {
     callD: elabCallD,
     cbD: elabCbD,
     cbX: elabCbX,
+    cbR: elabCbR,
     cbN: elabCbN,
     cbT: elabCbT,
     sizes: elabCapSizes(),
@@ -412,6 +423,7 @@ function elabCapRestore(s: ElabCapSaved) {
   elabCallD = s.callD
   elabCbD = s.cbD
   elabCbX = s.cbX
+  elabCbR = s.cbR
   elabCbN = s.cbN
   elabCbT = s.cbT
   return 0
@@ -624,26 +636,36 @@ export function elabCallNote(ix: i32, names: string[], tys: i32[]) {
 }
 
 // A generic declaration handed by name to a list method as its callback argument `X`, bound by
-// the element: rows noted in an instance's re-check, and rows noted at the root.
+// the element of receiver `R`: rows noted in an instance's re-check, and rows noted at the root.
 export let elabCbD: i32[] = []
 export let elabCbX: i32[] = []
+export let elabCbR: i32[] = []
 export let elabCbN: string[][] = []
 export let elabCbT: i32[][] = []
 export let elabCbRootD: i32[] = []
 export let elabCbRootX: i32[] = []
+export let elabCbRootR: i32[] = []
 export let elabCbRootN: string[][] = []
 export let elabCbRootT: i32[][] = []
 
-export function elabCbNote(d: i32, x: i32, names: string[], tys: i32[]) {
+export function elabCbNote(
+  d: i32,
+  x: i32,
+  r: i32,
+  names: string[],
+  tys: i32[],
+) {
   if d < 0 || names.length == 0 { return 0 }
   if elabCapLive() {
     elabCbD.push(d)
     elabCbX.push(x)
+    elabCbR.push(r)
     elabCbN.push(names.slice(0, names.length))
     elabCbT.push(tys.slice(0, tys.length))
   } else if !inferQuiet {
     elabCbRootD.push(d)
     elabCbRootX.push(x)
+    elabCbRootR.push(r)
     elabCbRootN.push(names.slice(0, names.length))
     elabCbRootT.push(tys.slice(0, tys.length))
   }
@@ -4586,6 +4608,9 @@ let fnChoiceVeto: i32[] = []
 let fnChoiceMisfit: {[i32]: string} = Map()
 // The arguments this check handed to a parameter whose function type the callee leaves open.
 let fnOpenHandSites: i32[] = []
+// The types the check bound at a parameter whose written type holds a type parameter inside a
+// list, function or record: what an instance's key holds (`fnKeyHeldNote`).
+let fnKeyHeldTys: i32[] = []
 // The list literals whose open element signature the functions written into their binding closed.
 let fnListClosedLits: i32[] = []
 
@@ -4734,6 +4759,7 @@ export function fnTyFactsReset() {
   fnChoiceWide = []
   fnChoiceWideAt = []
   fnOpenHandSites = []
+  fnKeyHeldTys = []
   fnLetOpenHands = []
   fnParamHands = Map()
   fnParamHandFroms = Map()
@@ -4752,6 +4778,7 @@ export function fnTyFactsReset() {
   // A callback root's element types index the cleared arena; the next check notes it again.
   elabCbRootD = []
   elabCbRootX = []
+  elabCbRootR = []
   elabCbRootN = []
   elabCbRootT = []
   // So do the walk's other notes keyed or valued by a type: each walk notes them afresh.
@@ -4822,6 +4849,7 @@ export function fnTagEtaReset() {
   fnChoiceWide = []
   fnChoiceWideAt = []
   fnOpenHandSites = []
+  fnKeyHeldTys = []
   fnLetOpenHands = []
   fnParamHands = Map()
   fnParamHandFroms = Map()
@@ -4889,6 +4917,16 @@ export function fnTagEtaWant(site: i32, _s: i32): boolean {
   fnTagEtaSites.push(site)
   return true
 }
+
+// Notes `t`, an argument's type bound at a parameter whose written type holds a type parameter
+// inside a list, function or record: the instance's key holds the sets it carries.
+export function fnKeyHeldNote(t: i32) {
+  if t >= 0 && !i32ListHas(fnKeyHeldTys, t) { fnKeyHeldTys.push(t) }
+  return 0
+}
+
+// The argument types `fnKeyHeldNote` noted.
+export function fnKeyHeldTysOf(): i32[] { return fnKeyHeldTys }
 
 // Notes `site`, an argument handed to a function parameter whose type is still open at the call.
 export function fnOpenHandNote(site: i32) {
@@ -5903,10 +5941,12 @@ export function elabCapReset() {
   elabCapTy = Map()
   elabCbD = []
   elabCbX = []
+  elabCbR = []
   elabCbN = []
   elabCbT = []
   elabCbRootD = []
   elabCbRootX = []
+  elabCbRootR = []
   elabCbRootN = []
   elabCbRootT = []
   elabCallIx = []
@@ -6005,6 +6045,20 @@ export function elabCapReset() {
   return 0
 }
 
+// Whether a value of another declaration's type parameter reaches a slot typed by `f`'s `nm`
+// (`tvFlowFromAnother`): no one call of `f` binds that slot's whole set.
+export function fnTagTyParamFedFromAnother(f: FuncDecl, nm: string): boolean {
+  for p in f.fnParams {
+    const pn = nodeAt(p)
+    const t = if pn is Param && pn.parType >= 0 { nodeTyIxOf(pn.parType) } else { -1 }
+    const v = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+    if v is TyVar && v.tvBinder >= 0 {
+      return tvFlowFromAnother(v.tvBinder, nm)
+    }
+  }
+  return false
+}
+
 // The type parameters of `f` whose values its body delivers, by any chain, to a slot typed by its
 // `nm` (`tvFlowsInto`): that slot holds what is written to it, so an instance binds `nm` at their
 // join.
@@ -6035,6 +6089,7 @@ export function fnTagOwnTyParamJoins(
   if !(tn is TypeRef) || !strListHas(f.fnTyParams, tn.tyName) { return false }
   const nm: string[] = [tn.tyName]
   if f.fnRet >= 0 && tsMentionsAnyName(annTsOf(f.fnRet), nm) { return false }
+  if fnTagTyParamFedFromAnother(f, tn.tyName) { return false }
   const feeds = fnTagTyParamFeeds(f, tn.tyName)
   let d = -1
   let g = ""
@@ -6194,8 +6249,31 @@ export function fnTagWriteJoinsMint() {
   let x = 0
   while x < P.nodes.length {
     const c = nodeAt(x)
-    const cf = if c is Call && c.callFn >= 0 && nodeAt(parenPeelIx(c.callFn)) is Ident { identFnDeclOf(parenPeelIx(c.callFn)) } else { -1 }
+    // A method call `r.m(a)` hands `m`'s parameters what the free call `m(r, a)` does, and a
+    // named argument the parameter it names.
+    const cf = if c is Call && c.callFn >= 0 { cwCalleeDeclOf(c.callFn) } else { -1 }
     const f = if cf >= 0 { nodeAt(cf) } else { null }
+    const recv = if cf >= 0 && c is Call { cwCalleeRecvOf(c.callFn) } else { -1 }
+    const args: i32[] = if recv >= 0 { [recv] } else { [] }
+    if c is Call && f is FuncDecl {
+      if hasNamedArgs(c.callArgNames) {
+        const pns: string[] = []
+        let k = args.length
+        while k < f.fnParams.length {
+          const pn = nodeAt(f.fnParams[k])
+          pns.push(if pn is Param { pn.parName } else { "" })
+          k = k + 1
+        }
+        // An unfilled slot (-1) ends the list; the parameters after it take their defaults.
+        let gap = false
+        for a in orderArgsByParamNames(pns, c.callArgs, c.callArgNames) {
+          if a < 0 { gap = true }
+          if !gap { args.push(a) }
+        }
+      } else {
+        for a in c.callArgs { args.push(a) }
+      }
+    }
     if c is LetDecl && c.letInit >= 0 {
       fnTagValueJoinMint(parenPeelIx(c.letInit), jn, ju)
     }
@@ -6204,13 +6282,13 @@ export function fnTagWriteJoinsMint() {
     }
     if c is Call && f is FuncDecl {
       const ats: i32[] = []
-      for a in c.callArgs { ats.push(nodeTyIxOf(parenPeelIx(a))) }
+      for a in args { ats.push(nodeTyIxOf(parenPeelIx(a))) }
       let i = 0
       while i < ats.length && i < f.fnParams.length {
         if fnTagWritesDeclared(f.fnParams[i], cf) {
           fnTagListJoinSet(cf, f, i, ats)
         }
-        fnTagFieldHandNote(f.fnParams[i], parenPeelIx(c.callArgs[i]), ats[i])
+        fnTagFieldHandNote(f.fnParams[i], parenPeelIx(args[i]), ats[i])
         i = i + 1
       }
     }
@@ -6659,6 +6737,8 @@ function fnTagListJoinSetOf(
   const jp = elabListJoinSource(d, f)
   if jp < 0 { return -1 }
   const ps: i32[] = [i32ListIndexOf(f.fnParams, jp)]
+  // The functions the body writes into the list's slots that no parameter hands (`cwFvAddValue`).
+  const fws: i32[] = []
   const todo: i32[] = [f.fnBody]
   while todo.length > 0 {
     const x = todo.pop() ?? -1
@@ -6666,27 +6746,32 @@ function fnTagListJoinSetOf(
       if elabSlotWriteList(x) == d {
         const w = i32ListIndexOf(f.fnParams, elabAssignedParamOf(x, f))
         if w >= 0 && !i32ListHas(ps, w) { ps.push(w) }
+        for fw in if w < 0 { elabSlotWriteFns(x) } else { [] } {
+          if fw < 0 { return -1 }
+          if !i32ListHas(fws, fw) { fws.push(fw) }
+        }
       }
       for c in nodeChildren(x) { todo.push(c) }
     }
   }
-  if ps.length < 2 || !i32ListHas(ps, i) { return -1 }
+  if ps.length + fws.length < 2 || !i32ListHas(ps, i) { return -1 }
+  const wset = if fws.length > 0 { fnSetIntern(fnSetSorted(fws)) } else { -1 }
   let jt = -1
-  let diff = false
+  let diff = wset >= 0
   for q in ps {
     if q < 0 || q >= args.length { return -1 }
     const qt = args[q]
-    if fnTagSetOfTy(qt) < 0 { return fnTagListJoinOpenSet(fd, ps, args) }
+    if fnTagSetOfTy(qt) < 0 { return fnTagListJoinOpenSet(fd, ps, args, wset) }
     if jt >= 0 && fnTagSetOfTy(qt) != fnTagSetOfTy(jt) { diff = true }
     jt = if jt < 0 { qt } else { fnTagJoinedSetTy(jt, qt) }
     if jt < 0 { return -1 }
   }
-  // Every call joins at the union of what all calls hand the joined parameters, so one instance
-  // types the list for them all (D15574, D15577).
-  const js = fnTagSetOfTy(jt)
-  const hs = fnTagSetOfTy(fnTagHandsJoinTy(fd, ps, 0))
+  // Every call joins at the union of what all calls hand the joined parameters and what the body
+  // writes, so one instance types the list for them all (D15574, D15577).
+  const js = fnTagSetWith(fnTagSetOfTy(jt), wset, jt)
+  const hs = fnTagSetWith(fnTagSetOfTy(fnTagHandsJoinTy(fd, ps, 0)), wset, jt)
   if hs >= 0 && fnTagMembersWithin(js, hs) {
-    return if hs != js || diff { hs } else { -1 }
+    return if hs != fnTagSetOfTy(jt) || diff { hs } else { -1 }
   }
   // A call whose hands carry no set reads the list literal's element set instead.
   const ldn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
@@ -6698,11 +6783,34 @@ function fnTagListJoinSetOf(
   return js
 }
 
+// The functions slot write `g` stores (`cwValueFns`); [] for another node.
+function elabSlotWriteFns(g: i32): i32[] {
+  const n = if elabSlotWriteList(g) >= 0 { nodeAt(g) } else { null }
+  return if n is BinExpr { cwValueFns(n.binRight) } else { [] }
+}
+
+// Set `s` joined with written set `w` (-1 for none), its function type minted at the signature of
+// `like` where no type carries it yet; -1 where `s` is -1.
+function fnTagSetWith(s: i32, w: i32, like: i32): i32 {
+  if s < 0 || w < 0 { return s }
+  const u = fnSetIntern(fnSetUnion(s, w))
+  const af = if like >= 0 && like < T.tys.length { tyAt(like) } else { null }
+  if fnTagSetTy(u) < 0 && af is TyFunc {
+    const ps: i32[] = []
+    for q in af.fnParamTypes { ps.push(q) }
+    const g: Ty = { fnParamTypes: ps, fnRet: af.fnRet }
+    T.tys.push(g)
+    elabFnSetTy[T.tys.length - 1] = u
+  }
+  return u
+}
+
 // `fnTagListJoinSetOf` where some joined argument is open, as a forwarder's parameter is in its
-// template: the union every call of `fd` hands `ps`, when it has two members or more and holds
+// template: the union every call of `fd` hands `ps`, with written set `wset`, when it has two members or more and holds
 // each closed argument's set; else -1 (D15578).
-function fnTagListJoinOpenSet(fd: i32, ps: i32[], args: i32[]): i32 {
-  const hs = fnTagSetOfTy(fnTagHandsJoinTy(fd, ps, 0))
+function fnTagListJoinOpenSet(fd: i32, ps: i32[], args: i32[], wset: i32): i32 {
+  const ht = fnTagHandsJoinTy(fd, ps, 0)
+  const hs = fnTagSetWith(fnTagSetOfTy(ht), wset, ht)
   if hs < 0 || fnTagMembers(hs).length < 2 { return -1 }
   for q in ps {
     const qs = if q >= 0 && q < args.length { fnTagSetOfTy(args[q]) } else { -1 }
@@ -7262,7 +7370,8 @@ function elabListSourceOf(d: i32, fn: FuncDecl, join: boolean): i32 {
           || elabListHandedWhole(p, x)
           || elabSlotWriteList(g) == d
           && (elabAssignedParamOf(g, fn) == pd
-          || join && elabAssignedParamOf(g, fn) >= 0)
+          || join && elabAssignedParamOf(g, fn) >= 0
+          || join && (elabSlotWriteFns(g)[0] ?? -1) >= 0)
         if !kept && (!(pn is Index) || pn.idxArr != x) { return -1 }
         if !kept && (!(gn is Call) || parenPeelIx(gn.callFn) != p) { return -1 }
       }
@@ -7487,6 +7596,7 @@ export function checkElabCapStateReset() {
   fnListClosedLits = []
   fnListWidened = []
   fnOpenHandSites = []
+  fnKeyHeldTys = []
   fnParamHandArgs = Map()
   fnParamHandFroms = Map()
   fnParamHands = Map()

@@ -59,6 +59,8 @@ import {
 import { nodeTyIxOf, nodeTyOf, nodeTySetGrow } from "./check_node_tys"
 
 import {
+  cwCallArgsOf,
+  cwCalleeDeclOf,
   cwIxBuild,
   cwIxCovers,
   cwIxUp,
@@ -117,6 +119,7 @@ import { identFnDeclOf } from "./check_scopes"
 import {
   elabLiveTyOf,
   fnChoiceMisfitNote,
+  fnKeyHeldTysOf,
   fnTagArmMemberNote,
   fnTagArmMemberOf,
   fnTagArmsAt,
@@ -369,6 +372,17 @@ function ftSetlessIn(t: i32, depth: i32): boolean {
   }
 }
 
+// Whether handed parameter `pk`'s body calls it at two signatures, memoized in `memo`; false for a
+// parameter `fns` does not name.
+function ftTwoSig(pk: i32, fns: {[i32]: i32}, memo: {[i32]: boolean}): boolean {
+  if memo.has(pk) { return memo[pk] ?? false }
+  const d = fns[pk] ?? -1
+  const dn = if d >= 0 { nodeAt(d) } else { null }
+  const two = dn is FuncDecl && ftSigsDiffer(ftCalledParamSigs(dn, pk))
+  memo[pk] = two
+  return two
+}
+
 // Whether argument tuples `ts` hold two that differ.
 function ftSigsDiffer(ts: i32[][]): boolean {
   for t in ts {
@@ -545,7 +559,9 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   const meetAlways: {[i32]: boolean} = Map()
   // The calls through each hole parameter.
   const paramCalls: {[i32]: i32[]} = Map()
-  // The parameters a direct call hands to that their body calls at two signatures: a bundle.
+  // The parameters a direct call hands to, each with its declaration; whether its body calls it
+  // at two signatures (a bundle) is asked only where a rule reads it (`ftTwoSig`).
+  const twoSigFn: {[i32]: i32} = Map()
   const twoSigParam: {[i32]: boolean} = Map()
   let lx = 0
   while lx < P.nodes.length {
@@ -586,17 +602,19 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       us.push(nodeTyIxOf(rfn.fnRet))
     }
     const lm = if ln is Call && ln.callFn >= 0 { nodeAt(parenPeelIx(ln.callFn)) } else { null }
-    const lf = if ln is Call && lm is Ident { identFnDeclOf(parenPeelIx(ln.callFn)) } else { -1 }
+    const lf = if ln is Call && ln.callFn >= 0 { cwCalleeDeclOf(ln.callFn) } else { -1 }
     const lfn = if lf >= 0 { nodeAt(lf) } else { null }
+    const largs = cwCallArgsOf(lx)
     if ln is Call && lfn is FuncDecl {
       let i = 0
-      while i < ln.callArgs.length && i < lfn.fnParams.length {
+      while i < largs.length && i < lfn.fnParams.length {
         const pn = nodeAt(lfn.fnParams[i])
         const pt = nodeTyIxOf(lfn.fnParams[i])
         if pn is Param
+          && largs[i] >= 0
           && pn.parType >= 0
           && (ftSetlessIn(pt, 0) || ftFnUnion(pt) >= 0 || fnTagUnionHoldsFn(pt)) {
-          vs.push(ln.callArgs[i])
+          vs.push(largs[i])
           us.push(pt)
         }
         i = i + 1
@@ -639,7 +657,8 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       if !ftIdOk(m) { viaClo = true }
     }
     if ln is Call && viaClo {
-      for a in ln.callArgs {
+      for a in largs {
+        if a < 0 { continue }
         vs.push(a)
         us.push(-1)
       }
@@ -670,9 +689,10 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     const lone = if lcs >= 0 && fnTagMembers(lcs).length == 1 { fnTagMembers(lcs)[0] } else { -1 }
     const lonen = if lone >= 0 && !ftIdOk(lone) { nodeAt(lone) } else { null }
     const hf0 = if lonen is FuncDecl { lonen } else { lfn }
+    const hf0Ix = if lonen is FuncDecl { lone } else { lf }
     if ln is Call && hf0 is FuncDecl {
-      for a, ai in ln.callArgs {
-        if ai < hf0.fnParams.length {
+      for a, ai in largs {
+        if a >= 0 && ai < hf0.fnParams.length {
           ftHeldSets(
             nodeTyIxOf(parenPeelIx(a)),
             ftPushTo(meetAt, hf0.fnParams[ai]),
@@ -680,9 +700,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
           )
           if lonen is FuncDecl { meetAlways[hf0.fnParams[ai]] = true }
           const pk = hf0.fnParams[ai]
-          if !(lonen is FuncDecl) && !twoSigParam.has(pk) {
-            twoSigParam[pk] = ftSigsDiffer(ftCalledParamSigs(hf0, pk))
-          }
+          if !(lonen is FuncDecl) && !twoSigFn.has(pk) { twoSigFn[pk] = hf0Ix }
         }
       }
     }
@@ -800,7 +818,9 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       }
     }
     const meets = (meetAlways[k] ?? false)
-      || viaClosure && !(twoSigParam[k] ?? false)
+      || viaClosure
+      && !(meetAlways[k] ?? false)
+      && !ftTwoSig(k, twoSigFn, twoSigParam)
     for e in if ds.length >= 2 && meets { ds } else { [] } {
       cloHanded[e] = true
     }
@@ -856,9 +876,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   // Lambdas handed apart to a parameter its body calls at two signatures (`twoSigParam`) are each
   // a bundle of their instances there: a set of them no one handing holds whole is not tagged.
   const twoSets: i32[][] = []
-  for pk, two in twoSigParam {
-    if two { twoSets.push(meetAt[pk] ?? []) }
-  }
+  let twoSetsBuilt = false
   const tagged: i32[] = []
   const isTag: {[i32]: boolean} = Map()
   for s in all {
@@ -870,6 +888,14 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     for d in fnTagMembers(s) {
       const dn = nodeAt(d)
       if !(dn is FuncDecl) || !fnNameIsLambda(dn.fnName) { made = false }
+    }
+    if ok && made && !twoSetsBuilt {
+      twoSetsBuilt = true
+      for pk, _f in twoSigFn {
+        if ftTwoSig(pk, twoSigFn, twoSigParam) {
+          twoSets.push(meetAt[pk] ?? [])
+        }
+      }
     }
     for hs in if ok && made { twoSets } else { [] } {
       let hit = 0
@@ -909,15 +935,19 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     const open = w.length > 0
       && ftSlotOpen(nodeTyIxOf(parenPeelIx(w[w.length - 1])), sx)
     // So is a value handed to an un-annotated parameter its function stores into.
-    const hf = if sn is Call && sm is Ident { identFnDeclOf(parenPeelIx(sn.callFn)) } else { -1 }
+    const hf = if sn is Call && sn.callFn >= 0 { cwCalleeDeclOf(sn.callFn) } else { -1 }
     const hfn = if hf >= 0 { nodeAt(hf) } else { null }
+    const hargs = cwCallArgsOf(sx)
     const hv: i32[] = if open || w.length == 0 { [] } else { w.slice(0, w.length - 1) }
     if sn is Call && hfn is FuncDecl {
       let i = 0
-      while i < sn.callArgs.length && i < hfn.fnParams.length {
+      while i < hargs.length && i < hfn.fnParams.length {
         const pn = nodeAt(hfn.fnParams[i])
-        if pn is Param && pn.parType < 0 && storedIn.has(hfn.fnParams[i]) {
-          hv.push(sn.callArgs[i])
+        if pn is Param
+          && hargs[i] >= 0
+          && pn.parType < 0
+          && storedIn.has(hfn.fnParams[i]) {
+          hv.push(hargs[i])
         }
         i = i + 1
       }
@@ -948,6 +978,21 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       }
     }
   }
+  // A generic member's set the check bound inside a type parameter's list, function or record
+  // slot (`fnKeyHeldTysOf`) is held by the key that binds it: a closure there.
+  const keyHeld: {[i32]: boolean} = Map()
+  for at in fnKeyHeldTysOf() {
+    const hs: i32[] = []
+    ftHeldSets(at, hs, [])
+    // A function argument holds what it returns too (`() => same`).
+    const af = tyAt(nonNullTy(at))
+    if af is TyFunc { ftHeldSets(af.fnRet, hs, []) }
+    for e in hs {
+      const em = fnTagMembers(e)
+      const en = if em.length == 1 { nodeAt(em[0]) } else { null }
+      if en is FuncDecl && en.fnTyParams.length > 0 { keyHeld[e] = true }
+    }
+  }
   // A one-member set nested in a join left a closure is that closure's: one class, one storage.
   for s in all {
     const ms = fnTagMembers(s)
@@ -963,6 +1008,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       && ftIdOk(ms[0])
       && ((best[ms[0]] ?? -1) >= 0
         || ftNoOneSig(ms[0])
+        && (!(keyHeld[s] ?? false) || ftCalledAtTwoSigs(uses[s] ?? []))
         && !(cloHanded[s] ?? false)
         && (!(stored[s] ?? false) || ftCalledAtTwoSigs(uses[s] ?? []))) {
       tagged.push(s)
