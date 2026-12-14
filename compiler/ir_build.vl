@@ -11724,6 +11724,35 @@ function isPrintStmt(c: Call): boolean {
     && tplStrHoleOf(c, ibFnIx) < 0
 }
 
+// The string or wide-number arm a call prints at: a `const` lambda's call at its own closed type, a
+// tagged dispatch at its result where its type is open (`tagDispatchTy`); null for any other.
+function tagDispatchPrintArm(arg: i32): PrintArm | null {
+  const a = unwrapParen(arg)
+  if a < 0 || !(nodeAt(a) is Call) { return null }
+  const an = nodeAt(a)
+  const t0 = nodeTyAt(a, ibFnIx)
+  // A `const` lambda called at several signatures has no one slot result: its call's own closed
+  // type is the width.
+  const cd = if an is Call && an.callFn >= 0 && nodeAt(unwrapParen(an.callFn)) is Ident { identDeclOf(unwrapParen(an.callFn)) } else { -1 }
+  const cdn = if cd >= 0 { nodeAt(cd) } else { null }
+  const lifted = cdn is LetDecl
+    && cdn.letKw == "const"
+    && cdn.letInit >= 0
+    && nodeAt(unwrapParen(cdn.letInit)) is FuncDecl
+  const closed = lifted && t0 >= 0 && !tyHasTyVar(t0) && !tyHoldsHole(t0)
+  if !closed && t0 >= 0 && !tyHasTyVar(t0) && !tyHoldsHole(t0) { return null }
+  const arms = if closed { [] } else { dispatchArmsAt(a, dispatchSetHere(a)) }
+  if !closed && arms.length == 0 { return null }
+  const k = repSigKindOfTy(
+    if closed { t0 } else { tagDispatchTy(a, arms, ibFnIx) },
+  )
+  if k == "str" { return "str" }
+  if k == "f64" { return "f64" }
+  if k == "f32" { return "f32" }
+  if k == "i64" { return "i64" }
+  return null
+}
+
 // A `print` statement whose arm (`printArmOf`) is a string stream or a scalar import, its
 // argument at that arm's rep. Every other arm is a named miss.
 function printStmt(b: i32[], c: Call, ix: i32) {
@@ -11735,7 +11764,8 @@ function printStmt(b: i32[], c: Call, ix: i32) {
     irBNode(b, { dpV: dv }, -1, ibNoValue, ix)
     return 0
   }
-  const arm = printArmOf(c.callArgs[0], ibFnIx)
+  const ta = tagDispatchPrintArm(c.callArgs[0])
+  const arm: PrintArm = if ta != null { ta } else { printArmOf(c.callArgs[0], ibFnIx) }
   if arm == "mapScalar" { return printMapScalar(b, c.callArgs[0], ix) }
   // A `null`-typed argument runs for its effect, then the word `null` (`emitNulNoneForEffect`).
   if arm == "nulNone" {
