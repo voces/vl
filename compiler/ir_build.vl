@@ -1176,7 +1176,14 @@ import {
   parseI32,
   parseI64Pair,
 } from "./emit_bignum"
-import { isVoidTy, nonNullTy, tyMapValOf, tyPeelNul } from "./tyquery"
+import {
+  isVoidTy,
+  nonNullTy,
+  tyHasTyVar,
+  tyHoldsHole,
+  tyMapValOf,
+  tyPeelNul,
+} from "./tyquery"
 import { mapShapeFoldSet } from "./map_shapes"
 import { assignable, subtractTy } from "./check_relate_core"
 import { forInBindTy } from "./check_leaf_steps"
@@ -1209,6 +1216,7 @@ import {
   letBindingUnionTy,
 } from "./emit_start_block"
 import {
+  T,
   TY_BOOL,
   TY_I32,
   TY_I64,
@@ -1220,6 +1228,7 @@ import {
   TyFunc,
   TyNullable,
   TyObj,
+  TyUnion,
   mkArrayTy,
   mkNullableTy,
   mkNullableTyOf,
@@ -14445,18 +14454,38 @@ function boxTempRetag(
   return unionRetagged(b, o, uTy0, ix)
 }
 
+// The one closed function type union `u` holds among its members, else -1.
+function unionLoneFnMember(u: i32): i32 {
+  const un = if u >= 0 && u < T.tys.length { tyAt(nonNullTy(u)) } else { null }
+  if !(un is TyUnion) { return -1 }
+  let f = -1
+  for m in un.uMembers {
+    if m >= 0 && tyAt(m) is TyFunc {
+      if f >= 0 || tyHasTyVar(m) || tyHoldsHole(m) { return -1 }
+      f = m
+    }
+  }
+  return f
+}
+
 // `boxTempAt` into union `uTy`, before its retag.
 function boxTempIn(
   b: i32[],
-  v: Opnd,
+  v0: Opnd,
   ix: i32,
   dst: i32,
   at: i32,
   uTy0: i32,
 ): Opnd {
-  if ibMiss != "" { return v }
+  if ibMiss != "" { return v0 }
   // A value with no recorded box union is boxed into its destination rep's own union.
   let uTy = if uTy0 < 0 { repTyOf(dst) } else { uTy0 }
+  // A set's id boxed under a union's one function member crosses into that closure first (FNREP's
+  // boundary conversion), then boxes as the closure.
+  const fm = unionLoneFnMember(uTy)
+  const fr = if fm >= 0 { repNodeOfTy(fm) } else { -1 }
+  const v = if fr >= 0 && convertKindOf(v0, fr, fm, ix) == CONVERT_TAGCLO { irConvert(b, v0, fr, fm, ix) } else { v0 }
+  if ibMiss != "" { return v }
   // A `null`-typed call is the box ladder's first rung (`emitNulNoneBoxPayload`), the call its
   // payload; any other `null`-typed value stays legacy's.
   if exprIsNulNone(ix, ibFnIx) && heldAsBox(dst) {
