@@ -5848,6 +5848,7 @@ export function assignable(src: i32, dst: i32) {
   const seen = pairMemoGet(asgMemo, src, dst, tag)
   if seen >= 0 { return seen == 1 }
   const hits = asgGuardHits
+  const cuts = joinCutHits
   const epoch = tyMutEpoch
   asgSrcStackPush(src)
   asgDstStackPush(dst)
@@ -5857,6 +5858,7 @@ export function assignable(src: i32, dst: i32) {
   if (
     asgSrcStack.length > 0
     && asgGuardHits == hits
+    && joinCutHits == cuts
     && epoch == tyMutEpoch
     && tag >= 0
     && tyAt(src) is TyObj
@@ -5866,6 +5868,7 @@ export function assignable(src: i32, dst: i32) {
   if asgSrcStack.length == 0 { pairMemoClear(asgMemo) }
   if (
     top
+    && joinCutHits == cuts
     && epoch == tyMutEpoch
     && asgTopGen == tyOverwriteGen
     && asgTopVer == cUserTypesVer
@@ -6461,7 +6464,7 @@ export function joinLitsFitAt(ix: i32, dst: i32): boolean {
 
 // Do every deferred call-argument constraint THIS binding resolves hold (the pure-boolean
 // twin of `argRule`, for `genericFnAssignable`)? A side still carrying a hole defers, as in
-// `binCstrsHold`, so the relation never re-enters `genericFnAssignable`.
+// `binCstrsHold`; a join term met again under it is cut there (`joinTermAt`).
 function argCstrsHold(bNames: string[], bTys: i32[]) {
   let ci = 0
   while ci < bndCount(BND_ARG) {
@@ -12167,6 +12170,7 @@ function pinAllPass(pin: i32, alt: i32): boolean {
 export function substHoleTy(tyIx: i32, bNames: string[], bTys: i32[]) {
   const ver = shMemoSync(bNames, bTys)
   if ver >= 0 && shMemo.has(tyIx) { return shMemo.get(tyIx) ?? -1 }
+  const cuts = joinCutHits
   const r = substHoleTyReal(tyIx, bNames, bTys)
   if r >= 0 && hdRowOf(tyIx) >= 0 && !tyIsHole(r) {
     const t = tyAt(tyIx)
@@ -12175,7 +12179,9 @@ export function substHoleTy(tyIx: i32, bNames: string[], bTys: i32[]) {
       elabHoleDerivedPinNote(t.tvName, r)
     }
   }
-  if ver >= 0 && ver == shMemoVer && shMemoStampSame() { shMemoPut(tyIx, r) }
+  if ver >= 0 && ver == shMemoVer && shMemoStampSame() && joinCutHits == cuts {
+    shMemoPut(tyIx, r)
+  }
   return r
 }
 
@@ -12806,6 +12812,23 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
 // Join term `row` at the binding: its leaves substituted and joined by the term's rule; a term whose
 // leaves stay open at a caller's own parameter is re-minted over them. -1 where a leaf does not close.
 function joinTermAt(row: i32, bNames: string[], bTys: i32[]): i32 {
+  // A term met again while its own leaves are substituted does not close there; no memo keeps an
+  // answer computed under such a cut (`joinCutHits`).
+  if i32ListHas(joinTermsOpen, row) {
+    joinCutHits = joinCutHits + 1
+    return -1
+  }
+  joinTermsOpen.push(row)
+  const r = joinTermAtGo(row, bNames, bTys)
+  joinTermsOpen.pop()
+  return r
+}
+
+// The join terms `joinTermAt` is evaluating, innermost last, and how many re-entries it has cut.
+let joinTermsOpen: i32[] = []
+let joinCutHits = 0
+
+function joinTermAtGo(row: i32, bNames: string[], bTys: i32[]): i32 {
   if row < 0 || row >= hdInner.length || row >= hdField.length { return -1 }
   const jArms = hdJoinArms[row] ?? []
   const jTys = hdJoinTys[row] ?? []
@@ -16435,6 +16458,8 @@ export function checkRelateCoreStateReset() {
   njFixB = false
   njNoFieldwise = false
   svClosedMemo = Map()
+  joinTermsOpen = []
+  joinCutHits = 0
   armSetRowsMemo = Map()
   armSetRowsByField = Map()
   svMemoEpoch = -1
