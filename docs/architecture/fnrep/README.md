@@ -137,7 +137,9 @@ container is held.
 A move between two places of one class is the identity by construction: no id-to-closure
 conversion, no per-position delivery arm. The conversions that remain are at a class
 boundary: projecting a Closure class onto an extern's parameter, injecting into a union with
-several function arms, where the arm is picked per member, and a result called through a closure.
+several function arms, where the arm is picked per member, a result called through a closure, and
+a list `.map`/`.filter` callback, which the loop calls as a closure
+(`compiler/ir_build.vl:mfCallbackCloTy`; a member with no unit at that type is refused there).
 A closure is called at its `$fnsig`, whose result its type fixes, so a unit whose result class is
 decided at other storage is held in the table by a thunk that converts its result to the
 signature's (`compiler/ir_build.vl:buildThunk`; a converting thunk the IR does not build is an
@@ -211,8 +213,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (`compiler/ir_fnrep.vl:paramWrittenClosedFn`), where an instance's annotation mono wrote is no
     boundary.
   - The one crossing between the two storages is `compiler/ir_build.vl:irConvert`: a value held as
-    an id (or a tag) and delivered at a closure, or handed as a closure call's argument, is
-    converted there (tag to closure, id to closure); no other site builds a closure from an id.
+    an id (or a tag) and delivered at a closure, handed as a closure call's argument, or handed as a
+    list method's callback (`compiler/ir_build.vl:mapFilterRhs`), is converted there (tag to closure, id to closure); no other site builds a closure from an id.
   - `compiler/ir_fnrep.vl:containerWithSlot`: a slot class's containers (each record holding its
     field place, each list holding its element place) take a container type minted with that slot
     at the class's storage, as their node type and as the type each is built at (its rep stamp,
