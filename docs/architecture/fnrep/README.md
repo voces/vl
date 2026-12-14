@@ -166,6 +166,12 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/ir_fnrep.vl:irFnrepDecide`: the class decision, over the walk's union-find.
   - `compiler/fnrep_state.vl:fnrepResultSet`: the decided storage of a function's result.
   - `compiler/fnrep_state.vl:fnrepParamSet`: the decided storage of a function's parameter.
+  - Co-producer, run before any unit is built: `compiler/ir_fnrep.vl:irFnrepParamHolds`. A keyed
+    instance's parameter whose checked type carries no tagged set, whose every read is written into
+    one binding typed at tagged set S there (`compiler/check_write_scan.vl:cwParamCellOf`), and whose
+    function is read only as a positional call's callee with every hand a declared member of S
+    (`cwDirectCallArgs`), is held at S in `fnrepParamSet`: today's storage, so the unit builds and
+    the walk sees it. The decision overwrites it where it decides the class; an undo restores it.
   - `compiler/fnrep_state.vl:fnrepLocalSet`: the decided storage of each node the re-type writes,
     for every decided class (one that passed every hold of `compiler/ir_fnrep.vl:irFnrepRetype`,
     an agreeing class included), in every frame (the module and start bodies at slot -1), by the node's source
@@ -413,7 +419,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   signatures at raw argument types rather than the call's bind row are a second statement of the
   elaboration's key: removed when the decision is made before mono on check-time classes
   (R4-6/R3-3).
-- Before the decision, a function value's storage at a keyed parameter is the check's:
+- Before the decision, a function value's storage at a keyed parameter is the check's, or the
+  hold `irFnrepParamHolds` writes where the check's type carries no tagged set:
   `compiler/check_fn_tag.vl:fnTagDecide` writes it on the set the parameter's pinned type carries,
   and mono types the instance's parameter at that type (`compiler/emit_mono.vl:monoMakeInstanceParams`,
   `monoSynthPinRef`, and `monoPinRepTyOf` for an open pin). The decision writes a parameter's storage
@@ -421,7 +428,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   keeps the check's storage and its callers deliver it. Removed by FNREP R4-6, which decides before
   mono on the check-time classes: it deletes whole mono's pin storage half (`monoPinRepTyOf` and
   `monoMakeInstanceParams`' tagged arms), the check's leaf as `fnrepLeafIdAt`'s fallback
-  (`fnTagLeafId`), and mono's `fnTagTyIsTagged` reads.
+  (`fnTagLeafId`), mono's `fnTagTyIsTagged` reads, and the hold, whose position test is a second
+  statement of the composition's move relation (`arrowComposedParamPlaces`).
 - The composition's per-instance join (`compiler/arrow_compose.vl:acHeldJoin`) is a co-producer of
   the member sets place-sig computes (`compiler/check_place_sig.vl:psBuild`): its instances are
   keyed by the elaboration's routine (`elabCanon`), place-sig's by INST's
