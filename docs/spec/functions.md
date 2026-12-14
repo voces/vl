@@ -451,7 +451,8 @@ print(p.length + q.length) // prints 2
 > binding for an open parameter is `never`, which no value needs.
 
 <a id="t9-7"></a>**T9.7** A type parameter carries the requirements its body places on it: the operators,
-fields and joins the body uses, and the bound of any generic parameter the body hands it to. A
+fields and joins the body uses, the calls the body makes through it, and the bound of any generic
+parameter the body hands it to. A
 call is checked against them, and a call inside a generic body is typed by them. A shape
 function's matched, tested or walked type parameters are not, unless a union bound decides its
 match or test ([T9.11](#t9-11)).
@@ -473,8 +474,19 @@ const p: P = { n: 1 }
 print(twice(p)) // prints P
 ```
 
+```vl
+function apply<F>(f: F, x: i32) { return f(x) }
+function inc(x: i32): i32 { return x + 1 }
+function up(s: string): string { return s }
+print(apply(inc, 2)) // prints 3
+print(apply(up, 2)) // refused: `up` is passed as `F`, but `apply` calls `F` with `i32`
+```
+
 > Why: A parameter forced to one concrete type would refuse callers the body serves; its
-> requirements are exactly what a call must meet.
+> requirements are exactly what a call must meet. A call is a use like an operator, so `<F>` and an
+> un-annotated parameter ([T9.5](#t9-5)) accept the same calls. Permitting the call is one-way:
+> withdrawing it would refuse `apply` above, and would make `<F>` and an un-annotated parameter
+> disagree.
 > Unlike Rust and TypeScript, which check a body against its declared bounds, the requirements
 > are inferred from the body, as Zig's `anytype` is.
 
