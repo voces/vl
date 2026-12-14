@@ -72,6 +72,7 @@ import {
 } from "./check_bind_rows"
 import { arrowHandsSet } from "./check_arrow_facts"
 import {
+  fnTagCallOpaqueNote,
   fnTagCallSetOf,
   fnTagCalls,
   fnTagMembers,
@@ -1908,10 +1909,24 @@ export function placeSigSetCallRows() {
       calls.push(c)
     }
   }
-  // The sets are built only when some call reads them.
-  if calls.length == 0 { return 0 }
+  // The sets are built only when some call reads them: a set call, or a value call the tag
+  // decision asks about (`placeSigCallOpaque`).
+  if calls.length == 0 && !psAnyValueCall() { return 0 }
   psTemplate = false
   psBuild()
+  // Each value call whose callee place may hold a member no walk sees, for the tag decision.
+  let vx = 0
+  while vx < P.nodes.length {
+    const vn = nodeAt(vx)
+    const vf = if vn is Call && vn.callFn >= 0 { parenPeelIx(vn.callFn) } else { -1 }
+    const vd = if vf >= 0 && nodeAt(vf) is Ident { identDeclOf(vf) } else { -1 }
+    if vf >= 0
+      && !(vd >= 0 && nodeAt(vd) is FuncDecl)
+      && placeSigCallOpaque(vx) {
+      fnTagCallOpaqueNote(vx, psCallMembers(vx))
+    }
+    vx = vx + 1
+  }
   for c in calls {
     const cn = nodeAt(c)
     if cn is Call {
@@ -2528,6 +2543,30 @@ function psCallMembers(e: i32): i32[] {
     }
   }
   return psSorted(out)
+}
+
+// Whether value call `e`'s callee may hold a member no walk sees: its place is opaque in some
+// instance it is walked in (`setOf` holds -1), or no walk reaches the call.
+export function placeSigCallOpaque(e: i32): boolean {
+  const ps = psCallPlaces(e)
+  if ps.length == 0 { return true }
+  for p in ps {
+    if psHasI(setOf(p), -1) { return true }
+  }
+  return false
+}
+
+// Whether some call's callee is a value, not a declaration named directly.
+function psAnyValueCall(): boolean {
+  let x = 0
+  while x < P.nodes.length {
+    const n = nodeAt(x)
+    const cf = if n is Call && n.callFn >= 0 { parenPeelIx(n.callFn) } else { -1 }
+    const cd = if cf >= 0 && nodeAt(cf) is Ident { identDeclOf(cf) } else { -1 }
+    if cf >= 0 && !(cd >= 0 && nodeAt(cd) is FuncDecl) { return true }
+    x = x + 1
+  }
+  return false
 }
 
 // The callee places of value call `e`, one per instance it is walked in.
