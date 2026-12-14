@@ -668,6 +668,56 @@ export function elabKeyStrs(): string[] {
   return out
 }
 
+// The member binding `t` of `decl` holds, as a key prefix, where it is a closed value of one member
+// with no one signature and the body calls through a value: that call's dispatch is baked into the
+// instance, so two members key apart (#12791 §1). A body that only hands values on keys by
+// signature. Else "".
+function elabCalledMemberKey(decl: i32, t: i32): string {
+  const fs = elabFnSetOf(t)
+  if fs.length != 1 || tyHasTyVar(t) || !elabNoOneSig(fs[0]) { return "" }
+  const dn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
+  if !(dn is FuncDecl) { return "" }
+  const stack: i32[] = [dn.fnBody]
+  while stack.length > 0 {
+    const ix = stack.pop() ?? -1
+    if ix >= 0 && ix < P.nodes.length {
+      const n = nodeAt(ix)
+      const cf = if n is Call && n.callFn >= 0 { parenPeelIx(n.callFn) } else { -1 }
+      if (
+        cf >= 0
+        && nodeAt(cf) is Ident
+        && identFnDeclOf(cf) < 0
+        && !elabNamesFnDecl(cf)
+      ) {
+        return elabFnIdsStr(fs) + "@"
+      }
+      if !(n is FuncDecl) || ix == dn.fnBody {
+        for c in nodeChildren(ix) { stack.push(c) }
+      }
+    }
+  }
+  return ""
+}
+
+// Whether name `x` resolves to a function declaration, nested ones included.
+function elabNamesFnDecl(x: i32): boolean {
+  const d = identDeclOf(x)
+  return d >= 0 && d < P.nodes.length && nodeAt(d) is FuncDecl
+}
+
+// Whether function declaration `d` has no one signature: a type parameter, or a parameter
+// written with none.
+function elabNoOneSig(d: i32): boolean {
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(f is FuncDecl) { return false }
+  if f.fnTyParams.length > 0 { return true }
+  for p in f.fnParams {
+    const pn = nodeAt(p)
+    if pn is Param && pn.parType < 0 { return true }
+  }
+  return false
+}
+
 export function elabKeyOf(decl: i32, names: string[], tys: i32[]): string {
   // Sorted by name, so two calls binding the same names in another order share a key; a body
   // testing a type parameter spells each binding exactly, a set apart from its map (D2684).
@@ -676,7 +726,8 @@ export function elabKeyOf(decl: i32, names: string[], tys: i32[]): string {
   let k = ""
   for o in elabNameOrder(names) {
     if o < tys.length {
-      const v = if elabIsRowEntry(names[o]) { elabDeliveredRowClassFn(tys[o]) } else { elabBindStr(tys[o], exact) }
+      const v0 = if elabIsRowEntry(names[o]) { elabDeliveredRowClassFn(tys[o]) } else { elabBindStr(tys[o], exact) }
+      const v = elabCalledMemberKey(decl, tys[o]) + v0
       // A body holding a per-instance pick keeps two declared types of one shape apart, by the
       // checker's type (D18356).
       const declared = structNameOfTy(tys[o])
