@@ -430,6 +430,7 @@ import {
   fbGlobalSet,
   fbI32Bin,
   fbI32Const,
+  fbRefNullEncoded,
   fbI32Eqz,
   fbI32Load,
   fbI32WrapI64,
@@ -455,7 +456,6 @@ import {
   fbRefEq,
   fbRefIsNull,
   fbRefNull,
-  fbRefNullEncoded,
   fbRefNullNone,
   fbRefNullOfKind,
   fbRefNullStruct,
@@ -1291,11 +1291,31 @@ function coalNodeAt(ix: i32): boolean {
   return e is BinExpr && e.binOp == "??"
 }
 
-// The valtype slot `ti`'s kept IR function declares parameter `pi` at: the rep its build laid the
-// parameter out at, the one its body reads. [] where the slot kept no IR for it.
+// The valtype slot `ti`'s kept IR function declares parameter `pi` at: its rep's local valtype,
+// non-null unless its null is the bottom ref (discipline 1; a boxed null is a tag in its box). A
+// parameter is set on entry, so the set-before-get rule that holds a local nullable does not apply.
+// [] where the slot kept no IR for the parameter, or its rep declares no valtype.
 export function unitParamDeclValtype(ti: i32, pi: i32): u8[] {
   const r = unitParamRepOf(ti, pi)
-  return if r >= 0 { repLocalValtype(r, unitParamTyOf(ti, pi)) } else { [] }
+  if r < 0 { return [] }
+  const ty = unitParamTyOf(ti, pi)
+  const out = repLocalValtype(r, ty)
+  const d0 = repOfTy(if ty >= 0 { ty } else { repTyOf(r) })
+  const d = if ty >= 0 && recSlotMissing(d0) { repOfTy(repTyOf(r)) } else { d0 }
+  const rn = repNodeAt(r)
+  // A ref list's wrapper is keyed by the parameter's own element type, not one read back off a
+  // rep node several list types share; the rep's own where that type keys none.
+  const ls = if ty >= 0 && d.rdKind == "reflist" && d.rdNul == 0 { rlSlotOfTyOrTwin(tyRefArrElemOf(ty)) } else { -1 }
+  if ls >= 0 && ls < rlWrapIdx.length {
+    const lv: u8[] = []
+    const p = wTarget(lv)
+    fbValtype("reflist", ls)
+    wTarget(p)
+    return lv
+  }
+  const refNull = d.rdNul == 1 || rn is RNullable && rn.rnDisc == 1
+  if !refNull && out.length > 1 && out[0] == 99 { out[0] = 100 }
+  return out
 }
 
 // The valtype bytes a value of rep `r` (typed `ty` where given, whose row its rep may not name) is
@@ -1576,13 +1596,13 @@ function lwNoteBuilt(heap: i32) {
 }
 
 // The heap type function `ti` declares its parameter `i` at, as its function type reads it
-// (`unitParamDeclValtype`, else `fnOwnParamKind` and `paramStructIdxOf`), or -1.
+// (`unitParamDeclValtype`'s heap, else `fnOwnParamKind` and `paramStructIdxOf`), or -1.
 function lwCalleeParamHeap(ti: i32, i: i32): i32 {
   if ti < 0 || ti >= fnStmts.length { return -1 }
   const fn = nodeAt(fnStmts[ti])
   if !(fn is FuncDecl) || i < 0 || i >= fn.fnParams.length { return -1 }
-  const r = unitParamRepOf(ti, i)
-  if r >= 0 { return lwRepHeap(r, unitParamTyOf(ti, i)) }
+  const dv = unitParamDeclValtype(ti, i)
+  if dv.length > 0 { return valtypeHeapIdx(dv) }
   const p = fn.fnParams[i]
   return lwKindHeap(fnOwnParamKind(ti, i), paramStructIdxOf(p))
 }
@@ -1952,13 +1972,21 @@ export function cellDeclValtype(st: i32): u8[] {
 // scalar zero; false, writing nothing, for a valtype that names no heap index.
 export function cellZeroInit(st: i32): boolean {
   const vt = cellDeclValtype(st)
-  if vt.length > 1 && vt[0] == 99 { fbRefNullEncoded(vt.slice(1)) }
-  else if vt.length == 1 && vt[0] == 127 { fbI32Const(0) }
-  else if vt.length == 1 && vt[0] == 126 { fbI64Const(0, 0) }
-  else if vt.length == 1 && vt[0] == 124 { fbF64Const("0.0") }
-  else if vt.length == 1 && vt[0] == 125 { fbF32Const("0.0") }
-  else if vt.length == 1 && vt[0] == 123 { fbV128ConstZero() }
-  else { return false }
+  if vt.length > 1 && vt[0] == 99 {
+    fbRefNullEncoded(vt.slice(1))
+  } else if vt.length == 1 && vt[0] == 127 {
+    fbI32Const(0)
+  } else if vt.length == 1 && vt[0] == 126 {
+    fbI64Const(0, 0)
+  } else if vt.length == 1 && vt[0] == 124 {
+    fbF64Const("0.0")
+  } else if vt.length == 1 && vt[0] == 125 {
+    fbF32Const("0.0")
+  } else if vt.length == 1 && vt[0] == 123 {
+    fbV128ConstZero()
+  } else {
+    return false
+  }
   return true
 }
 
