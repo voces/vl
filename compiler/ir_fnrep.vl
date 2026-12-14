@@ -618,6 +618,7 @@ export function irFnrepReset() {
   noInstCall = []
   agreedRoots = Map()
   declinedUnit = Map()
+  pendPlaces = []
   decFrozen = false
   decRoot = Map()
   progFnVals = fnValUsed || fnTagTaggedSets().length > 0
@@ -1425,6 +1426,27 @@ function opPlace(fnPos: i32, f: IrFn, o: Opnd): i32 {
 }
 
 // Operand `o` moved into variable `dst`.
+// A pending conversion (`RPendConv`) moves as `flowVO` does, and marks both places: their class's
+// predicted storage is mixed, so it is decided, never held at today's storage.
+function pendFlow(fnPos: i32, f: IrFn, dst: i32, o: Opnd) {
+  const dP = varPlace(fnPos, f, dst)
+  const sP = opPlace(fnPos, f, o)
+  if dP >= 0 { pendPlaces.push(dP) }
+  if sP >= 0 { pendPlaces.push(sP) }
+  return flowVO(fnPos, f, dst, o)
+}
+
+// Whether class `r` holds a place a pending conversion joins.
+function pendClass(r: i32): boolean {
+  for p in pendPlaces {
+    if find(p) == r { return true }
+  }
+  return false
+}
+
+// The places a pending conversion joins (`pendFlow`).
+let pendPlaces: i32[] = []
+
 function flowVO(fnPos: i32, f: IrFn, dst: i32, o: Opnd) {
   const dP = varPlace(fnPos, f, dst)
   flow(varRep(f, dst), dP, irOpndRep(f, o), opPlace(fnPos, f, o))
@@ -2249,7 +2271,7 @@ function rhs(fnPos: i32, f: IrFn, id: i32, dst: i32, r: Rhs) {
     RRecDown => flowVO(fnPos, f, dst, r.rdV)
     RRecover => flowVO(fnPos, f, dst, r.rcV)
     RRetag => flowVO(fnPos, f, dst, r.rgV)
-    RPendConv => flowVO(fnPos, f, dst, r.pvV)
+    RPendConv => pendFlow(fnPos, f, dst, r.pvV)
     RStage => flowVO(fnPos, f, dst, r.sgV)
     RTagClo => flowVO(fnPos, f, dst, r.tcV)
     RToBox => flowVO(fnPos, f, dst, r.bxV)
@@ -4357,7 +4379,8 @@ export function irFnrepRetype(): i32 {
       s0 >= 0
       && !fnTagSetIsTagged(s0)
       && fnTagSetTy(s0) >= 0
-      && (keyedContainer(recN)
+      && (recN.length == 0 && !pendClass(r)
+        || keyedContainer(recN)
         || setHeldApart(s0, r, recN, setKeyOf[r] ?? "", boxKeys, setKeyOf, tyPlaces))
     ) {
       decHeldSharedSet = decHeldSharedSet + 1
