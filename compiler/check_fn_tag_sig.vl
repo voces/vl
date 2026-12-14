@@ -16,7 +16,19 @@ import { fnMemberArmOf } from "./check_fit_rules"
 import { widenLitTy } from "./check_relate_core"
 import { parenPeelIx } from "./check_places"
 import { identFnDeclOf } from "./check_scopes"
-import { T, TyFunc, TyUnion, tyAt, tyHasHole, tySame } from "./check_types"
+import {
+  T,
+  TyArray,
+  TyFunc,
+  TyMap,
+  TyObj,
+  TyUnion,
+  tyAt,
+  tyElemOf,
+  tyHasHole,
+  tySame,
+  tyValOf,
+} from "./check_types"
 import {
   CW_OCC_USE,
   CW_UP_ELEM,
@@ -135,19 +147,50 @@ export function ftValueCalls(): {[i32]: i32[]} {
 // Whether a call of `calls` passes an argument of another type than closed function type `t`'s:
 // one closure has one signature, so a set called there too is no extern at `t`.
 function ftUsedOffSig(calls: i32[], t: i32): boolean {
-  const o = if t >= 0 { tyAt(nonNullTy(t)) } else { null }
-  if !(o is TyFunc) { return false }
+  const leaves: i32[] = []
+  ftFnLeaves(t, leaves, 0)
+  if leaves.length == 0 { return false }
   for c in calls {
-    const cn = nodeAt(c)
-    const args = if cn is Call { cn.callArgs } else { [] }
-    if args.length != o.fnParamTypes.length { return true }
-    for a, i in args {
-      const at = nodeTyIxOf(parenPeelIx(a))
-      const open = at < 0 || tyHasHole(at) || tyHasTyVar(at)
-      if !open && !tySame(widenLitTy(at), o.fnParamTypes[i]) { return true }
+    let taken = false
+    for l in leaves {
+      if ftCallAtSig(c, l) { taken = true }
     }
+    if !taken { return true }
   }
   return false
+}
+
+// Whether call `c` passes arguments of exactly function type `f`'s parameter types: one signature.
+function ftCallAtSig(c: i32, f: i32): boolean {
+  const o = tyAt(f)
+  if !(o is TyFunc) { return false }
+  const cn = nodeAt(c)
+  const args = if cn is Call { cn.callArgs } else { [] }
+  if args.length != o.fnParamTypes.length { return false }
+  for a, i in args {
+    const at = nodeTyIxOf(parenPeelIx(a))
+    const open = at < 0 || tyHasHole(at) || tyHasTyVar(at)
+    if !open && !tySame(widenLitTy(at), o.fnParamTypes[i]) { return false }
+  }
+  return true
+}
+
+// The closed function types type `t` is or holds through lists, maps, records and nullables, into
+// `out`: the signatures a written destination's slots take.
+function ftFnLeaves(t: i32, out: i32[], depth: i32) {
+  if t < 0 || t >= T.tys.length || depth > 8 { return 0 }
+  const u = nonNullTy(t)
+  const o = if u >= 0 && u < T.tys.length { tyAt(u) } else { null }
+  if o is TyFunc {
+    if !tyHasTyVar(u) && !tyHasHole(u) { out.push(u) }
+  } else if o is TyArray {
+    ftFnLeaves(tyElemOf(o), out, depth + 1)
+  } else if o is TyMap {
+    ftFnLeaves(tyValOf(o), out, depth + 1)
+  } else if o is TyObj {
+    for f in o.objFieldTypes { ftFnLeaves(f, out, depth + 1) }
+  }
+  return 0
 }
 
 // `t` where it is a union every arm of which is a function type, else -1.
