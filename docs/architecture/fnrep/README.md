@@ -205,8 +205,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     walk or held, or one read under a key other than the walk's).
   - Each set a container slot is stored at (its container's element or field type, or the set an
     access of the slot is typed at where that set holds every member) that misses a known member
-    place-sig's decision build reaches in the slot (`fnTagSlotReaches`) is held as closures; a read
-    reaching a slot stored at no set beside one stored at a set mixes the former's members in.
+    place-sig's decision build reaches in the slot (`fnTagSlotReaches`) is held as closures.
   - The check's rule (`ftDecideByRule`): it tags each set of two or more declared functions, none
     capturing, delivered at no closed function type and nested with no set that is, and each
     one-member set a tagged set holds. A member is an id only where it is called by its
