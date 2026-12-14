@@ -452,6 +452,12 @@ A tag dispatch over a set that misses a member written into the place it is call
 ## Status and gaps
 
 Partial: the decision runs over whole-program IR, but owns only the classes it covers.
+- Legacy: the check's copy-held clause (`compiler/check_fn_tag.vl:ftCopyHeldSets`) keeps a closure
+  every set a capture cell of an un-annotated parameter holds (a `let` the parameter seeds, written
+  from another function), whole cells only, unless a set's value calls or a parameter it is handed
+  pass two signatures. Not covered: a cell a call forwards a value of no set (a hole parameter's)
+  or a write stores one, and a copy re-pointed in its own body. Removed when FNREP decides a seeded
+  holder's class per instance.
 - Gap: a set a key holds and that any value call calls at two signatures stays an id (storage is
   per set, program-wide), and mono has no spelling for a type parameter bound at it; nor does the
   closure-body exception see a parameter called at two signatures through an alias, a helper or a

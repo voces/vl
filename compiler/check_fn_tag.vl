@@ -63,10 +63,12 @@ import { nodeTyIxOf, nodeTyOf, nodeTySetGrow } from "./check_node_tys"
 import {
   cwCallArgsOf,
   cwCalleeDeclOf,
+  cwDeclWriteValues,
   cwEnclosingFnOf,
   cwIxBuild,
   cwIxCovers,
   cwIxUp,
+  cwLetWrittenInClosure,
   cwProjRootNode,
   cwUseCaptures,
 } from "./check_write_scan"
@@ -107,7 +109,13 @@ import {
 import { parenPeelIx } from "./check_places"
 import { nonNullTy, tyHasTyVar, tyHoldsHole } from "./tyquery"
 
-import { i32ListHas, i32ListPlus, strListHas, strListIndexOf } from "./listutil"
+import {
+  i32ListHas,
+  i32ListIndexOf,
+  i32ListPlus,
+  strListHas,
+  strListIndexOf,
+} from "./listutil"
 import { elabFactSoleSet } from "./elab_facts"
 
 import {
@@ -121,8 +129,10 @@ import { identFnDeclOf } from "./check_scopes"
 
 import {
   elabLiveTyOf,
+  elabParamCopyOf,
   fnChoiceMisfitNote,
   fnKeyHeldTysOf,
+  fnParamHandSets,
   fnTagArmMemberNote,
   fnTagArmMemberOf,
   fnTagArmsAt,
@@ -1040,6 +1050,10 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       }
     }
   }
+  // A set a capture cell of an un-annotated parameter holds (`ftCopyHeldSets`) is a closure, as the
+  // cell the instance types apart from the parameter stores it, unless its value calls pass two
+  // signatures (as `keyHeld`).
+  const copyHeld = ftCopyHeldSets()
   // A one-member set nested in a join left a closure is that closure's: one class, one storage.
   for s in all {
     const ms = fnTagMembers(s)
@@ -1056,6 +1070,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       && ((best[ms[0]] ?? -1) >= 0
         || ftNoOneSig(ms[0])
         && (!(keyHeld[s] ?? false) || ftCalledAtTwoSigs(uses[s] ?? []))
+        && (!(copyHeld[s] ?? false) || ftCalledAtTwoSigs(uses[s] ?? []))
         && !(cloHanded[s] ?? false)
         && (!(stored[s] ?? false) || ftCalledAtTwoSigs(uses[s] ?? []))) {
       tagged.push(s)
@@ -1910,4 +1925,57 @@ function ftMemberRetAt(d: i32, pt: i32[]): i32 {
   const r = holeLamRetAt(d, mkFuncTy(pt, TY_I32), noN, noT)
   quietLeaveFlat(q)
   return if r >= 0 && !tyHasTyVar(r) { r } else { -1 }
+}
+
+// The sets each capture cell of an un-annotated parameter holds: an un-annotated `let` seeded by
+// the parameter or a copy of it (`elabParamCopyOf`), written from another function than its own
+// (`cwLetWrittenInClosure`); what every call hands the parameter and what each write stores. A cell
+// is taken whole or not at all: not where a hand or a write has no set, nor where one of its sets is
+// handed to a parameter called at two signatures, which one closure cannot take.
+function ftCopyHeldSets(): {[i32]: boolean} {
+  const apart: {[i32]: boolean} = Map()
+  let fx = 0
+  while fx < P.nodes.length {
+    const fn = nodeAt(fx)
+    let pi = 0
+    while fn is FuncDecl && pi < fn.fnParams.length {
+      const hs = fnParamHandSets(fx, pi)
+      if hs.length > 0 && ftSigsDiffer(ftCalledParamSigs(fn, fn.fnParams[pi])) {
+        for e in hs { apart[e] = true }
+      }
+      pi = pi + 1
+    }
+    fx = fx + 1
+  }
+  const out: {[i32]: boolean} = Map()
+  let d = 0
+  while d < P.nodes.length {
+    const ln = nodeAt(d)
+    const v = if ln is LetDecl && ln.letType < 0 { parenPeelIx(ln.letInit) } else { -1 }
+    const src = if v >= 0 && nodeAt(v) is Ident { identDeclOf(v) } else { -1 }
+    const fd = if src >= 0 { cwEnclosingFnOf(d) } else { -1 }
+    const f = if fd >= 0 { nodeAt(fd) } else { null }
+    const pd = if f is FuncDecl && i32ListHas(f.fnParams, src) { src } else if f is FuncDecl { elabParamCopyOf(src, f) } else { -1 }
+    const pn = if pd >= 0 { nodeAt(pd) } else { null }
+    const i = if f is FuncDecl && pn is Param && pn.parType < 0 { i32ListIndexOf(f.fnParams, pd) } else { -1 }
+    const cell: i32[] = []
+    let whole = i >= 0 && cwLetWrittenInClosure(d)
+    const hands = if whole { fnParamHandSets(fd, i) } else { [] }
+    if hands.length == 0 { whole = false }
+    for e in hands {
+      if e < 0 { whole = false } else { cell.push(e) }
+    }
+    for w in if whole { cwDeclWriteValues(d) } else { [] } {
+      const hs: i32[] = []
+      ftHeldSets(nodeTyIxOf(parenPeelIx(w)), hs, [])
+      if hs.length == 0 { whole = false }
+      for e in hs { cell.push(e) }
+    }
+    for e in cell {
+      if apart[e] ?? false { whole = false }
+    }
+    for e in if whole { cell } else { [] } { out[e] = true }
+    d = d + 1
+  }
+  return out
 }
