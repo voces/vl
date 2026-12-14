@@ -163,7 +163,9 @@ of its holes.
 3. **Return inference.** An un-annotated return is inferred from the body's returns once the body is
    checked. A recursion group has no callee to check first, so its members settle by a fixpoint:
    each member settles, tentative answers a cycle break left are reset, and the group settles
-   again until no fewer remain.
+   again until no fewer remain. A join term's evaluation at a binding (`compiler/check_relate_core.vl:joinTermAt`)
+   is cut where it meets the same term again under its own leaves, keyed by the term's row: the
+   inner ask answers that the leaf does not close, and no memo keeps an answer the cut was under.
 4. **At each call.** The solver instantiates the scheme with fresh variables, unifies each
    parameter with its argument's type, and solves the bounds in body order (rows by width
    subtyping, arrows against the argument's function type or each member of its set at the call
@@ -327,6 +329,10 @@ pin.
 
 Partial: the scheme, the callee-first order and the one solver walk exist, but other deciders
 still answer part of a hole's type.
+- A join term met again while its own leaves are substituted (a join of a generic function and a
+  slot read of one, related by generic-function assignability inside a generic) is cut and stays
+  open, so a call through it is refused at emit where the run needs the tagged id's conversion to
+  the join's closure rep. Removed by FNREP's boundary conversions.
 - Narrowing demands agree within one call's solve only: across two calls, or a call and the
   caller's own test, the first pins the collection, so a later test of another type answers false
   and its arm's demands are never made, where the spec refuses the pair. Removed by solving
