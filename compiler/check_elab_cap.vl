@@ -4750,6 +4750,7 @@ export function fnTyFactsReset() {
   fnKeyHeldTys = []
   fnLetOpenHands = []
   fnParamHands = Map()
+  fnParamHandAt = []
   fnParamHandFroms = Map()
   fnParamHandArgs = Map()
   fnListWidened = []
@@ -4840,6 +4841,7 @@ export function fnTagEtaReset() {
   fnKeyHeldTys = []
   fnLetOpenHands = []
   fnParamHands = Map()
+  fnParamHandAt = []
   fnParamHandFroms = Map()
   fnParamHandArgs = Map()
   fnListWidened = []
@@ -4945,6 +4947,10 @@ export function fnParamHandNote(
   if decl < 0 || i < 0 { return 0 }
   const key = i32ToStr(decl) + "|" + i32ToStr(i)
   const have = fnParamHands[key] ?? []
+  if have.length == 0 {
+    fnParamHandAt.push(decl)
+    fnParamHandAt.push(i)
+  }
   const kept = fnHandedSets[decl] ?? []
   const seen: i32[] = []
   elabHeldSetsInto(argTy, kept, seen)
@@ -6233,7 +6239,10 @@ export function fnTagSharedJoinSet(f: FuncDecl, i: i32, args: i32[]): i32 {
 export function fnTagWriteJoinsMint() {
   const jn: {[i32]: i32} = Map()
   const ju: {[i32]: i32} = Map()
-  const copies = fnTagRepointedCopies()
+  // Each re-pointed `let` copy's written set by parameter, and each call's hand by parameter.
+  const copies: {[i32]: i32[]} = Map()
+  const handTys: {[i32]: i32[]} = Map()
+  fnCopyCells = []
   let x = 0
   while x < P.nodes.length {
     const c = nodeAt(x)
@@ -6264,6 +6273,10 @@ export function fnTagWriteJoinsMint() {
     }
     if c is LetDecl && c.letInit >= 0 {
       fnTagValueJoinMint(parenPeelIx(c.letInit), jn, ju)
+      fnTagRepointedCopyNote(x, copies)
+      if elabLetParamSeed(x) >= 0 && cwLetWrittenInClosure(x) {
+        fnCopyCells.push(x)
+      }
     }
     if c is BinExpr && c.binOp == "??" || c is IfStmt && c.ifElse >= 0 {
       fnTagValueJoinMint(x, jn, ju)
@@ -6277,13 +6290,18 @@ export function fnTagWriteJoinsMint() {
           fnTagListJoinSet(cf, f, i, ats)
         }
         fnTagFieldHandNote(f.fnParams[i], parenPeelIx(args[i]), ats[i])
-        for w in copies[f.fnParams[i]] ?? [] {
-          fnTagSetWith(fnTagSetOfTy(ats[i]), w, ats[i])
-        }
+        const hl = handTys[f.fnParams[i]] ?? []
+        hl.push(ats[i])
+        handTys[f.fnParams[i]] = hl
         i = i + 1
       }
     }
     x = x + 1
+  }
+  for pd, ws in copies {
+    for at in handTys[pd] ?? [] {
+      for w in ws { fnTagSetWith(fnTagSetOfTy(at), w, at) }
+    }
   }
   fnTagFieldHandsJoin()
   return 0
@@ -6774,37 +6792,50 @@ function fnTagListJoinSetOf(
   return js
 }
 
-// By un-annotated parameter: the set of the functions each un-annotated `let` copy of it (the
-// parameter or a copy, `elabParamCopyOf`) is re-pointed to in its own function's body. Each call
+// The `let` copies of un-annotated parameters written from another function than their own
+// (capture cells), noted by `fnTagWriteJoinsMint`'s walk for `check_fn_tag.vl:ftCopyHeldSets`.
+let fnCopyCells: i32[] = []
+export function fnTagCopyCells(): i32[] { return fnCopyCells }
+
+// Each un-annotated parameter some call hands an argument, as declaration and index pairs, flat.
+let fnParamHandAt: i32[] = []
+export function fnParamHandPlaces(): i32[] { return fnParamHandAt }
+
+// The un-annotated parameter `let` node `d` copies: the one its initialiser names, directly or
+// through unwritten copies (`elabParamCopyOf`); -1 for another node or initialiser.
+export function elabLetParamSeed(d: i32): i32 {
+  const ln = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  const v = if ln is LetDecl && ln.letType < 0 { parenPeelIx(ln.letInit) } else { -1 }
+  const src = if v >= 0 && nodeAt(v) is Ident { identDeclOf(v) } else { -1 }
+  const sn = if src >= 0 { nodeAt(src) } else { null }
+  if !(sn is Param || sn is LetDecl) { return -1 }
+  const fd = cwEnclosingFnOf(d)
+  const f = if fd >= 0 { nodeAt(fd) } else { null }
+  const pd = if f is FuncDecl && i32ListHas(f.fnParams, src) { src } else if f is FuncDecl { elabParamCopyOf(src, f) } else { -1 }
+  const pn = if pd >= 0 { nodeAt(pd) } else { null }
+  return if pn is Param && pn.parType < 0 { pd } else { -1 }
+}
+
+// Notes in `out`, by un-annotated parameter, the set `elabFnLetTy` widens `let` node `d` by
+// (`fnLetWriteSetOf`) where `d` copies that parameter and its own function re-points it. Each call
 // joins it with what it hands the parameter, the copy's set at that instance, so the decision sees
 // it. A copy written from another function is a capture cell (`check_fn_tag.vl:ftCopyHeldSets`).
-function fnTagRepointedCopies(): {[i32]: i32[]} {
-  const out: {[i32]: i32[]} = Map()
-  let d = 0
-  while d < P.nodes.length {
-    const ln = nodeAt(d)
-    const v = if ln is LetDecl && ln.letType < 0 { parenPeelIx(ln.letInit) } else { -1 }
-    const src = if v >= 0 && nodeAt(v) is Ident { identDeclOf(v) } else { -1 }
-    const fd = if src >= 0 { cwEnclosingFnOf(d) } else { -1 }
-    const f = if fd >= 0 { nodeAt(fd) } else { null }
-    const pd = if f is FuncDecl && i32ListHas(f.fnParams, src) { src } else if f is FuncDecl { elabParamCopyOf(src, f) } else { -1 }
-    const pn = if pd >= 0 { nodeAt(pd) } else { null }
-    const ws = if pn is Param && pn.parType < 0 && !cwLetWrittenInClosure(d) { cwDeclWriteValues(d) } else { [] }
-    const fns: i32[] = []
-    let ok = ws.length > 0
-    for w in ws {
-      for fw in cwValueFns(w) {
-        if fw < 0 { ok = false } else if !i32ListHas(fns, fw) { fns.push(fw) }
-      }
-    }
-    if ok && fns.length > 0 {
-      const l = out[pd] ?? []
-      l.push(fnSetIntern(fnSetSorted(fns)))
-      out[pd] = l
-    }
-    d = d + 1
+function fnTagRepointedCopyNote(d: i32, out: {[i32]: i32[]}) {
+  const ln = nodeAt(d)
+  if !(ln is LetDecl) || ln.letKw != "let" { return 0 }
+  const pd = elabLetParamSeed(d)
+  if pd < 0
+    || cwLetWrittenInClosure(d)
+    || pcLetHoldsInit(d)
+    || pcLetSourcesOneTyParam(d) {
+    return 0
   }
-  return out
+  const w = fnLetWriteSetOf(d)
+  if w < 0 { return 0 }
+  const l = out[pd] ?? []
+  l.push(w)
+  out[pd] = l
+  return 0
 }
 
 // The functions slot write `g` stores (`cwValueFns`); [] for another node.
@@ -7624,6 +7655,7 @@ export function checkElabCapStateReset() {
   fnParamHandArgs = Map()
   fnParamHandFroms = Map()
   fnParamHands = Map()
+  fnParamHandAt = []
   fnRetRecSrcFrom = []
   fnRetRecSrcTo = []
   fnSlotWidened = []

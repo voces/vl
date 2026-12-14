@@ -223,14 +223,18 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     each holder an un-annotated parameter's value moves into in its own body (the parameter, a
     record field it is handed, a list it seeds) holds the union of what every call hands it and
     every function the body writes there (`compiler/check_write_scan.vl:cwFvAddValue`); a `let`
-    copy the body re-points (`fnTagRepointedCopies`) is that union's own set, the copy's at the
-    instance, so the decision decides it. A list's union binds the parameter too, so the two are one set before any unit is built. Gaps, removed
+    copy the body re-points (`compiler/check_elab_cap.vl:fnTagRepointedCopyNote`, the set
+    `elabFnLetTy` widens it by) is that union's own set, the copy's at the instance, so the decision
+    decides it. A list's union binds the parameter too, so the two are one set before any unit is built. Gaps, removed
     when FNREP decides a seeded holder's class per instance: the parameter's own calls are checked
     at every member of the list's union, written or handed by another call, which one of them may
     not take; and a list joins only where each of its reads is a call of a slot, a push of the
     parameter, a whole hand-off or a slot write (`compiler/check_elab_cap.vl:elabListSourceOf`), so
     another read, a push of a function or a write from a nested function leaves it at the
-    parameter's set.
+    parameter's set; and a re-pointed copy joins only where its initialiser reads the parameter
+    through unwritten copies and each call hands its own set, so a forwarded or joined hand,
+    another initialiser, or a write whose value carries its own set leaves the copy's set
+    undecided (a loud refusal).
   - The written-destination rule, one predicate for both decisions: a parameter or binding
     written at a type holding a closed function type no set tags (or a union one of whose members
     is such a type) is a destination where a set handed to it is an extern, held as a closure
