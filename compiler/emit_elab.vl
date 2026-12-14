@@ -8836,6 +8836,23 @@ export function elabSetRepCanonOf(t: i32): i32 {
   return if carried >= 0 && !i32ListHas(elabSetRepNever, s) { carried } else { t }
 }
 
+// Whether each member of set `s` has a root instance that is no default guess.
+function elabSetMembersInstanced(s: i32): boolean {
+  for m in fnTagMembers(s) {
+    let any = false
+    for k in ekByDecl[m] ?? [] {
+      if k >= 0
+        && k < ekParent.length
+        && ekParent[k] < 0
+        && !(elabGuessKeys[k] ?? false) {
+        any = true
+      }
+    }
+    if !any { return false }
+  }
+  return true
+}
+
 // Whether every member of set `s` is a named function.
 function elabSetAllNamed(s: i32): boolean {
   for m in fnTagMembers(s) {
@@ -12436,10 +12453,12 @@ function elabSetRepRowFor(
     if rt != t {
       moved = true
       // A call reaches the instance at its rep only where each moved argument is a function
-      // value whose set is untagged and captures nothing: a closure at its rep, as FNREP delivers it.
+      // value whose set is untagged and captures nothing, each member with an instance a call
+      // made: a closure at its rep, as FNREP delivers it.
       if (
         held.length == 0
         || !(tyAt(t) is TyFunc)
+        || !elabSetMembersInstanced(fnTagSetOfTy(t))
         || fnTagSetIsTagged(fnTagSetOfTy(t))
         || fnSetHasCapturingLambda(fnTagSetOfTy(t))
       ) {
@@ -23956,11 +23975,19 @@ function elabArgConvReach(x: i32, c: Call, k: i32) {
     // A callee with no instance takes the argument at its declared parameter type.
     const cf = if c.callFn >= 0 { parenPeelIx(c.callFn) } else { -1 }
     const cd = if cf >= 0 && nodeAt(cf) is Ident { identDeclOf(cf) } else { -1 }
-    const pt = if kt >= 0 || s < 0 { kt } else { elabDeclParamTy(cd, i) }
+    // Only a parameter its declaration writes is a destination; a hole's instance type is none.
+    const pt = if !elabDeclParamWritten(cd, i) { -1 } else if kt >= 0 || s < 0 { kt } else { elabDeclParamTy(cd, i) }
     if pt >= 0 { elabConvReach(a, s, pt, k) }
     i = i + 1
   }
   return 0
+}
+
+// Whether declaration `d` writes a type on its parameter `i`.
+function elabDeclParamWritten(d: i32, i: i32): boolean {
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  const pn = if f is FuncDecl && i >= 0 && i < f.fnParams.length { nodeAt(f.fnParams[i]) } else { null }
+  return pn is Param && pn.parType >= 0
 }
 
 // The type parameter `i` of declaration `d` is written at, where it is closed; -1 otherwise.
