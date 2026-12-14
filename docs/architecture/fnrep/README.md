@@ -169,7 +169,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/ir_fnrep.vl:irFnrepDecide`: the class decision, over the walk's union-find.
   - `compiler/fnrep_state.vl:fnrepResultSet`: the decided storage of a function's result.
   - `compiler/fnrep_state.vl:fnrepParamSet`: the decided storage of a function's parameter.
-  - Co-producer, run before any unit is built: `compiler/ir_fnrep.vl:irFnrepParamHolds`. A keyed
+  - Legacy co-producer, run before any unit is built, removed by FNREP R4-6: `compiler/ir_fnrep.vl:irFnrepParamHolds`. A keyed
     instance's parameter whose checked type carries no tagged set, whose every read is written into
     one binding typed at tagged set S there (`compiler/check_write_scan.vl:cwParamCellOf`), and whose
     function is read only as a positional call's callee with every hand a declared member of S
@@ -195,7 +195,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/fnrep_state.vl:fnrepLeafSet`: the id leaf of each creation the walk saw that names
     its member, by (`fnStmts` slot, source): its member's id in a Tag class, none in a Closure
     class; an undo clears it. Two classes creating at one key are both held (`held-shared-node`).
-  - Co-producer, run first: `compiler/check_fn_tag.vl:fnTagDecide`, the check's tag decision (its
+  - Legacy co-producer, run first, removed by FNREP R4-6: `compiler/check_fn_tag.vl:fnTagDecide`, the check's tag decision (its
     rule is `ftDecideByRule`, below). It marks each set it tags and that set's leaves through
     `compiler/check_elab_cap.vl:fnTagMark` and `fnTagLeafJoin` (`fnTagLeafId`, `fnTagLeafSetOf`),
     so the storage the check writes is read as a fact of the set's type until the IR decision
@@ -215,7 +215,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     parameter or its result, has none, so its one-member set is an id, except a generic member's set
     the check bound inside a type parameter's list, function or record slot
     (`compiler/check_elab_cap.vl:fnKeyHeldNote`): the key binding that parameter holds it, so it is
-    a closure there unless its value calls pass two signatures; coordinator ruling), and except one
+    a closure there unless its value calls pass two signatures), and except one
     handed to a parameter of a function whose one closure body takes it, which that body calls at two
     signatures (`compiler/check_fn_tag_sig.vl:ftMemberCalledApart`): no per-signature instance exists
     there, so the set is a closure at several keys, and a call handing that function a closure does
@@ -382,7 +382,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     set, what each member returns at the call's argument types, the instance's call set, the
     parameter's bundle signature and a binding called at two signatures. Read after the walk, not
     inside it: instancing a member at a call's types settles new keys, and doing that in the middle
-    of a key's walk reorders the walk (the `d18081` cells then trap).
+    of a key's walk reorders the walk, and the reordered walk traps.
   - `compiler/check_member_binding.vl:memberArmRowNote`: every arm the check builds, composed or
     late, records its call row at the binding the composition keys the member at
     (`memberBindingAt`), so the elaboration keys the arm's instance at its own call.
@@ -461,6 +461,26 @@ A tag dispatch over a set that misses a member written into the place it is call
 ## Status and gaps
 
 Partial: the decision runs over whole-program IR, but owns only the classes it covers.
+- Legacy: the check-time tag decision decides storage for every held class before the IR
+  decision (`compiler/check_fn_tag.vl:fnTagDecide`), by its rule `ftDecideByRule` and the
+  clauses beside it: `compiler/check_fn_tag_sig.vl` (`ftNoOneSig`, `ftMemberCalledApart`,
+  `ftSetOffRep`), `ftLamArgsAgree`, `ftCopyHeldSets`, the generic member's exception
+  (`compiler/check_elab_cap.vl:fnKeyHeldNote`) and the slot-reach hold (`fnTagSlotReaches`); and
+  the pre-unit hold `compiler/ir_fnrep.vl:irFnrepParamHolds`. Each is a co-producer of the class's
+  storage beside `irFnrepDecide`; removed by FNREP R4-6, when the IR decision decides every held
+  class and the check writes no mark (with R4-6's storage half).
+- Legacy: a list literal holding an alias of a captured, reassigned function binding takes one call
+  signature in mono only where every read of the literal (itself or a `const` binding of it) is a
+  one-variable for-in whose variable is only a callee dispatching by tag
+  (`compiler/emit_mono.vl:monoListCallSig`, `monoLoopCallSig`, `monoListFnElemTy`): a reading of the
+  syntax, so any other read (a `let` binding, an indexed call, a helper the element is handed to)
+  is refused (`monoCellAliasListFail`). Removed when the signature is read from the instance's call
+  facts (`compiler/elab_facts.vl`).
+- The set interner has an asking mode (`compiler/check_elab_cap.vl:fnTagSetsAsking`, switched by
+  `compiler/arrow_compose.vl` around a composition): a set interned in it is left out of
+  `fnTagSetIds` and `fnTagSetHolding` until interned again, so their answer for one member list
+  depends on what interned after it (a tagged one excepted, from `fnTagSetIds`). Removed when the composition asks through a lookup that interns
+  nothing, or interns into a table of its own.
 - Legacy: the check's copy-held clause (`compiler/check_fn_tag.vl:ftCopyHeldSets`) keeps a closure
   every set a capture cell of an un-annotated parameter holds (a `let` the parameter seeds, written
   from another function), whole cells only, unless a set's value calls or a parameter it is handed
@@ -565,7 +585,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   slots stored at different sets is left to the check's joins; and a call through a value read out
   of a slot builds its arms only at emit, not with the decision. They close when the decision joins
   a read's slots into one set and builds a value call's arms at it.
-- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value. The branch added more readers of the type fact, each read after the decision: `compiler/ir_build.vl:mfElemIdIntoClosure`, `compiler/ir_fnrep.vl:directCall` and `memberUnitAtTyIn`, `compiler/emit_union_tykey_text.vl:utkFieldStoredTy`, and `compiler/emit_mono.vl:monoElemTagged`, `monoCoerceListCbArg` and `monoPinLamAtTysKey`. Removed by FNREP R4-5a for the readers after the decision and R4-6 for those before it.
+- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value. Further readers re-read off the type what the decided class states. After the decision: `compiler/ir_build.vl:mfElemIdIntoClosure`, `compiler/ir_fnrep.vl:directCall` and `memberUnitAtTyIn`, and `compiler/emit_union_tykey_text.vl:utkFieldStoredTy`; removed by FNREP R4-5a. Before it, in mono: `compiler/emit_mono.vl:monoElemTagged`, `monoCoerceListCbArg` and `monoPinLamAtTysKey`; removed by FNREP R4-6.
 - A list of a function set delivered at a readonly list of a closed function type (a view), or
   spread into a list of one, is a converting copy at the check
   (`compiler/check_assignable.vl:fvaListSetCopy`, noted by

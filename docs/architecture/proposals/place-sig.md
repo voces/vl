@@ -6,7 +6,13 @@
 set decision; the check's set-call rows, the type of a call's callee and of the containers that
 read reaches (the `judge` phase's pins), and the set-call argument and cross-module write judges
 read it, and the elaboration's set source for a plain binding's read reads the class the decision
-build gives it; the slot and `let` judges, effects and emit do not.
+build gives it; the slot and `let` judges, effects and emit do not. `psBuild` builds in two modes,
+two producers of a place's class: the judge's keeps open instances opaque, the
+decision build (`placeSigDecisionReach`, under `psOpenFlow`) routes every in-module caller into
+them, so one place can hold a set in one and an unknown supplier in the other; the slot hold
+(`fnTagSlotReaches`) and the plain binding's set (`psBindSetNote`) read the decision build, the
+judges the other. Removed when one build serves both: the judge's routes open instances too, or
+the judges read the decision build's classes.
 
 **Invariant.** Every function-holding place, a place being per instance (per call signature for a
 hole or generic parameter, never per template), has one member set, `setOf`, decided at check once
@@ -33,7 +39,9 @@ producer, because a type-fitting set beside it for effects would be a second pro
   `pcNewPlace` and `pcKeyed`/`pcKeySet`, with its own key tags. The union-find
   (`compiler/place_class.vl:pcJoin`, `pcFind`) is FNREP's and list-elem-fact's, which need
   classes, not sets.
-- **Producer:** the only one, `compiler/check_place_sig.vl:psBuild`, run before the set decision
+- **Producer:** today two, `compiler/check_place_sig.vl:psBuild()` (the judges' and the audit's
+  build) and `psBuild(true)` through `placeSigDecisionReach` (the decision build), one when the
+  Status gap closes; run before the set decision
   (`placeSigSetCallRows`), which readers see; the audit (`placeSigAfterCheck`) runs it again as the
   check's last step, on inputs the rest of the check has since added to. It reads no set-call
   row, its own output. A walker over the checked program adds bindings, parameters, results and holder paths as

@@ -709,9 +709,9 @@ frame's unwritten collection keyed as handed a written one at the default.
 
 ## Status and gaps
 
-Partial: one reader exists. On the integration branch `claude/integ-subst` (#12409) the emitter's
-read (`elabNodeTyAt`) answers from substitution, except where the template's type is not every
-instance's (legacy below); its open work list is
+Partial. The emitter's read (`elabNodeTyAt`) answers from substitution, except where the
+template's type is not every instance's (legacy below), beside its co-producer
+`compiler/emit_elab.vl:elabEmitNodeTy` (above); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
 - An instance a parameter of which mono pinned at a bundle's record
   (`compiler/emit_bundle.vl:bundleSigsOfParam`) declines its header
@@ -843,8 +843,7 @@ instance's (legacy below); its open work list is
   argument pins after a join adopts it takes the join's answer. Removed when the replay judges the
   destination as the template's line-up does and the solve walks every row in record order.
 - A copy that a value join (`if`/`match` arms) meets at another type after a line-up closed it
-  gives the call and the instance two readings of the join's union (an invalid module on master
-  too): the value join is a producer outside the line-up. Removed when the value join's adoption is
+  gives the call and the instance two readings of the join's union (an invalid module): the value join is a producer outside the line-up. Removed when the value join's adoption is
   a `BND_ADOPT` row as `??`'s is.
 - A copy the call marks (two answers, or an adoption a template frame handed on open) reads the template's type at
   the instance, while an instance value holding it (a list literal's element, a record the frame
@@ -1150,7 +1149,7 @@ instance's (legacy below); its open work list is
   own signature), where the template answers the literal's default rather than the width the
   call's dispatch delivers it at. The re-check's own join must equal the template's substituted;
   nothing checks it until I3.
-  On the branch the record still types a node whose template type is a hole derived from a
+  The record still types a node whose template type is a hole derived from a
   call's result that `compiler/inst_ret_credits.vl:elabReturnCredits` does not credit
   (`compiler/emit_elab.vl:elabRetHoleRecGate`, through `elabRecordDecides`): a hole function a
   set's call hands back, whose call through it reaches no one instance. Removed by a producer that
@@ -1176,8 +1175,8 @@ instance's (legacy below); its open work list is
 - A refusal the template derives from a per-instance narrowing still stands: a `match` over a
   field read narrowed by a layout `is`, in an un-annotated function called with an `A`
   (`{ n: i32 | string }`) whose closure loses the field. And a field read of a binding one
-  instance narrows by name to another layout is read at that layout (`narrowed read`), the
-  integration branch's union-of-slots read. Removed when the checker's narrowing is keyed per
+  instance narrows by name to another layout is read at that layout (`narrowed read`), a
+  union-of-slots read. Removed when the checker's narrowing is keyed per
   instance (INST I3).
 - A declaration holding a test decided per instance raises no dead-test warning, nor the
   impossible-test finding, for any test in it, a closed operand's included; a test checked before
@@ -1212,7 +1211,7 @@ instance's (legacy below); its open work list is
   no variable or hole is every instance's, outside a storage entry.
 - A `match` type arm's binding in a declaration holding a test decided per instance is read at the
   type as written, where an `is` keeps the binding: a `match u { B => ... }` on a hole `u` called
-  with an `A` traps on the branch and prints a wrong value on master.
+  with an `A` traps.
 - Legacy: a list `map` or `filter` loop over a callback value is keyed at the value's built type
   (`compiler/ir_build.vl:mfLoopSig`), but its plan still reads legacy's per-node key
   (`compiler/wasmEmit.vl:mapFilterPlanOf`): its refusal when that key is not interned, the null-unit
