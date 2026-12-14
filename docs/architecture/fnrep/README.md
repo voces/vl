@@ -212,10 +212,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     parameter or its result, has none, so its one-member set is an id, except a generic member's set
     the check bound inside a type parameter's list, function or record slot
     (`compiler/check_elab_cap.vl:fnKeyHeldNote`): the key binding that parameter holds it, so it is
-    a closure there unless its value calls pass two signatures; coordinator ruling; and a set a
-    capture cell holds, an un-annotated `let` copy of an un-annotated parameter that a nested
-    function re-points: the instance types the cell apart from the parameter, so it is a closure
-    there unless a parameter it is handed is called at two signatures). The leaves are the member
+    a closure there unless its value calls pass two signatures; coordinator ruling). The leaves are the member
     reads typed at the set; a read of a member whose type names no set (not a direct callee) is
     a leaf of the smallest tagged set holding it, so a write into a holder of the set stores the
     id. A set a call hands a hole lambda that two members provably call at differing closed
@@ -447,6 +444,11 @@ binding a shared type parameter at a set that misses a value the body writes to 
 ## Status and gaps
 
 Partial: the decision runs over whole-program IR, but owns only the classes it covers.
+- Legacy: the check's copy-held clause (`compiler/check_fn_tag.vl:ftCopyHeldSets`) keeps a closure
+  every set a capture cell of an un-annotated parameter holds (a `let` the parameter seeds, written
+  from another function), whole cells only, unless a set's value calls or a parameter it is handed
+  pass two signatures; a copy re-pointed in its own body is not covered. Removed when FNREP decides
+  a seeded holder's class per instance.
 - Gap: a set a key holds and that any value call calls at two signatures stays an id (storage is
   per set, program-wide), and mono has no spelling for a type parameter bound at it; nor does the
   key-held note reach a call inside a body typed per copy (a hole function's, a generic's), a set
