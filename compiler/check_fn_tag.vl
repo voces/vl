@@ -937,6 +937,29 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       }
     }
   }
+  // A set handed into a generic's type parameter, at a parameter whose written type names one, is
+  // held by the key that binds it: a closure there, whatever its member's own signature.
+  const keyHeld: {[i32]: boolean} = Map()
+  let kx = 0
+  while kx < P.nodes.length {
+    const kn = nodeAt(kx)
+    const kcf = if kn is Call && kn.callFn >= 0 { parenPeelIx(kn.callFn) } else { -1 }
+    const kc = if kcf >= 0 && nodeAt(kcf) is Ident { identFnDeclOf(kcf) } else { -1 }
+    const kf = if kc >= 0 { nodeAt(kc) } else { null }
+    for a, i in if kn is Call && kf is FuncDecl && kf.fnTyParams.length > 0 { kn.callArgs } else { [] } {
+      const q = if kf is FuncDecl && i < kf.fnParams.length { nodeAt(kf.fnParams[i]) } else { null }
+      if q is Param && q.parType >= 0 && tyHasTyVar(nodeTyIxOf(q.parType)) {
+        const at = nodeTyIxOf(parenPeelIx(a))
+        const hs: i32[] = []
+        ftHeldSets(at, hs, [])
+        // A function argument holds what it returns too (`() => same`).
+        const af = if at >= 0 { tyAt(nonNullTy(at)) } else { null }
+        if af is TyFunc { ftHeldSets(af.fnRet, hs, []) }
+        for e in hs { keyHeld[e] = true }
+      }
+    }
+    kx = kx + 1
+  }
   // A one-member set nested in a join left a closure is that closure's: one class, one storage.
   for s in all {
     const ms = fnTagMembers(s)
@@ -952,6 +975,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       && ftIdOk(ms[0])
       && ((best[ms[0]] ?? -1) >= 0
         || ftNoOneSig(ms[0])
+        && !(keyHeld[s] ?? false)
         && !(cloHanded[s] ?? false)
         && (!(stored[s] ?? false) || ftCalledAtTwoSigs(uses[s] ?? []))) {
       tagged.push(s)
