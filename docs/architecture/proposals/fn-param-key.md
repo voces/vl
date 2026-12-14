@@ -27,7 +27,12 @@ of a nested lambda (`emit_elab.vl:elabNestedPerEncl`) still copies every set its
 states (`elabKeySetsCopy`), removed by the same step. A binding annotated
 with a closed signature does not count its calls as its initialiser's (`elabBindingCalls`), so a set
 handed on through one (`const keep: Sig = f; keep(g)`) is a gap until the annotated delivery
-states its place's class (`setOf`), as an annotated parameter's read already does.
+states its place's class (`setOf`). A read of a binding walked at the plain instance states the
+existing set its place class holds exactly; a binding of an instanced function (one with a hole
+parameter, or nested in a generic), a class no interned set holds exactly, and a nullable binding
+(`h: Sig | null`, whose type is no arrow to state it at) do not, removed when the note is keyed by
+place instance, read at `from`'s key, and interns the class it reads. The plain key relies on a
+noted binding's declaration having one elaboration instance.
 
 **Spec:** [T9](../../spec/functions.md#t9) (a generic body's node types are its template's under the
 instance's binding) and [T8](../../spec/functions.md#t8) (a function value's type is its signature);
@@ -62,9 +67,10 @@ argument or its parent held.
   `elabDrainHoleRows`, `elabDemandFrom`), and so does the check's shadow key. A key's stated set for
   a binding (`ekBindSetTy`) is the set its argument hands: the argument's type where it names one,
   else the tagged set the decision made the read a leaf of (`elabArgSetSrc` through
-  `elabArgSetTy`), else, for a read of an annotated parameter, the set its place class holds exactly
-  (place-sig `setOf`, noted at the set-call rows: `compiler/check_place_sig.vl:psParamSetNote`, read
-  through `compiler/check_elab_cap.vl:fnTagParamSetOf` at the parameter's own type), else the binding's own type where it names a set and no producer states one
+  `elabArgSetTy`), else, for a read of a binding walked at the plain instance, the existing set its
+  place class holds exactly (place-sig `setOf`, noted at the set-call rows:
+  `compiler/check_place_sig.vl:psBindSetNote`, read through
+  `compiler/check_elab_cap.vl:fnTagBindSetOf` at the binding's own type), else the binding's own type where it names a set and no producer states one
   (`inst_built_row.vl:instKeySrcOwn`, applied once where a key's bindings are completed); an
   argument read where no instance holds the call (a hole row whose `from` is -1) states the join of
   the sets its declaring encloser's keys state (`inst_built_row.vl:instEnclSet`, through

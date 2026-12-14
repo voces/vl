@@ -5,7 +5,8 @@
 **Status:** partial: the producer runs at every check that has a call through a set, before the
 set decision; the check's set-call rows, the type of a call's callee and of the containers that
 read reaches (the `judge` phase's pins), and the set-call argument and cross-module write judges
-read it; the slot and `let` judges, effects and emit do not.
+read it, and the elaboration's set source for a plain binding's read reads the class the decision
+build gives it; the slot and `let` judges, effects and emit do not.
 
 **Invariant.** Every function-holding place, a place being per instance (per call signature for a
 hole or generic parameter, never per template), has one member set, `setOf`, decided at check once
@@ -89,12 +90,14 @@ producer, because a type-fitting set beside it for effects would be a second pro
   `psOpenFlow`) routes every in-module caller into an open instance's parameters and result, and
   moves every argument of a built-in on a receiver an open instance leaves a type variable into its
   elements; only a module boundary or an escape leaves a place opaque there. The judge's build keeps
-  open instances opaque.
+  open instances opaque, so a binding's class the elaboration states is the decision build's, which
+  can hold a set where the judge's holds an unknown supplier.
 - **Readers:** the tag decision, per container slot (`fnTagSlotReaches`); the
   check's set-call rows (`placeSigSetCallRows`); the type of a call's callee and
   of each container whose slot reaches it, the elaboration's callee rungs where an aliased write
   reaches that container, the set-call argument judge and the cross-module write judge
-  (`placeSigJudgeSets`, step 4); to come: the result of a lambda written after a call it may run
+  (`placeSigJudgeSets`, step 4); the elaboration's set source for a read of a binding walked at the
+  plain instance (`placeSigDecisionReach` → `psBindSetNote` → `fnTagBindSetOf`); to come: the result of a lambda written after a call it may run
   at, typed each pass,
   the slot, set, choice and `let` judges, write effects (`compiler/check_write_effects.vl:fnWriteEffects`),
   and the sharing check's freshness question, all through `setOf`.
