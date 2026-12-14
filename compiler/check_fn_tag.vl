@@ -4,7 +4,6 @@ import {
   ftCalledParamSigs,
   ftExtOk,
   ftFnUnion,
-  ftMemberCalledApart,
   ftNoOneSig,
   ftParamOnlyCalled,
   ftSigsDiffer,
@@ -1041,29 +1040,28 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       if en is FuncDecl && en.fnTyParams.length > 0 { keyHeld[e] = true }
     }
   }
-  // So is one a closure body's parameter takes (`oneBody`) that its body calls at two signatures.
+  // A one-member set a closure body's parameter takes (`oneBody`), whose member has no one
+  // signature and whose calls pass two, is no one closure and no id: a closure at several keys.
+  const apart: {[i32]: boolean} = Map()
   for pk, hs in oneBody {
     for e in hs {
       const em = fnTagMembers(e)
-      if em.length == 1 && ftMemberCalledApart(em[0], pk) {
-        keyHeld[e] = true
+      if em.length == 1
+        && ftNoOneSig(em[0])
+        && ftCalledAtTwoSigs(uses[e] ?? []) {
+        apart[e] = true
         ftApartNote(cwEnclosingFnOf(pk))
       }
     }
   }
-  // Any other one-member set handed to a parameter its body calls at two signatures has no one
-  // closure either: it is an id, each call dispatching to the member's instance at its signature.
-  const twoTag: {[i32]: boolean} = Map()
+  // Any other one-member set whose calls pass two signatures, at parameters that only call it, is
+  // an id: each call dispatches to the member's instance at its signature.
+  const escapes: {[i32]: boolean} = Map()
   for pk, hs in meetAt {
     const pf = cwEnclosingFnOf(pk)
     const pn = if pf >= 0 { nodeAt(pf) } else { null }
-    const two = pn is FuncDecl
-      && ftSigsDiffer(ftCalledParamSigs(pn, pk))
-      && ftParamOnlyCalled(pn, pk)
-    for e in if two { hs } else { [] } {
-      if fnTagMembers(e).length == 1 && !(keyHeld[e] ?? false) {
-        twoTag[e] = true
-      }
+    if !(pn is FuncDecl) || !ftParamOnlyCalled(pn, pk) {
+      for e in hs { escapes[e] = true }
     }
   }
   // A set a capture cell of an un-annotated parameter holds (`ftCopyHeldSets`) is a closure, as the
@@ -1083,8 +1081,10 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       && !inClosure
       && ms.length == 1
       && ftIdOk(ms[0])
+      && !(apart[s] ?? false)
       && ((best[ms[0]] ?? -1) >= 0
-        || (twoTag[s] ?? false)
+        || ftCalledAtTwoSigs(uses[s] ?? [])
+        && !(escapes[s] ?? false)
         && !(cloHanded[s] ?? false)
         && !(stored[s] ?? false)
         && !(copyHeld[s] ?? false)
