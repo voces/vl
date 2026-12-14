@@ -19,13 +19,17 @@ no new rule.
 
 **Invariant.** Every instance key entry a function value binds (a hole parameter, or a type
 parameter that alone annotates one) is the type the call's bind row solves for it, never the
-argument's identity; the key carries no storage.
+argument's identity; the key carries no storage. Every instance of one declaration states, for each
+binding that holds a function, the same set or the same ambiguity (`elabBindSetOf`); an instance
+stating none where a sibling states one is a gap (`emit_elab.vl:elabKeyGap`).
 
 ## Prevents by construction
 
 A substitution reader reading `_` at a call through a function-typed parameter, or at the nodes of
 the function handed to it, because the key spells the parameter by the argument's own open type
-where the call's type is closed.
+where the call's type is closed. A node of one instance read at a set's rep with no set while its
+sibling's is read at the set (a set gap), from a producer that minted the key without the fact its
+argument or its parent held.
 
 ## Interface
 
@@ -39,7 +43,11 @@ where the call's type is closed.
   (`emit_elab.vl:elabSetCallRows` → `elabValCallSetSolvedIn`), at the arrow its parameter types bind
   and the set its argument hands on: one reader, `elabArgSetTy`, for it and a direct call (a function
   the late decision made an id, else the argument's type at the instance, else its checked type). Every root keying path calls it (`elabSetArgBind`'s exit,
-  `elabDrainHoleRows`, `elabDemandFrom`), and so does the check's shadow key.
+  `elabDrainHoleRows`, `elabDemandFrom`), and so does the check's shadow key. A key's stated set for
+  a binding (`ekBindSetTy`) is the set its argument hands: the argument's type where it names one,
+  else the tagged set the decision made the read a leaf of (`elabArgSetSrc` through
+  `elabArgSetTy`); a nested key states, for every binding it inherits, the set its parent states
+  (`emit_elab.vl:elabParentSetsCopy`).
 - **Readers:** the instance's substitution binds the parameter at
   `compiler/check_elab_cap.vl:elabFnSetTyMint` of the type and its set: closed, and carrying
   the set every legacy storage reader (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged` and its
@@ -87,11 +95,6 @@ Acceptance: the I3 census's open-key pairs for this fact read the closed type at
 the handed function's nodes; no program's printed output moves.
 
 ## Open questions
-
-- `ekBindSetTy` records a set only on the instance whose declaration declares the variable, not on
-  the children that inherit it in their substitution, so `elabArgSetSrc` walks to the declarer
-  (`elabDeclaresTyVar`) and `elabSetTwin` reads -1 for an inherited name. Removed by carrying the
-  set with the inherited binding (`elabEnqueue`), or by FNREP R4.
 
 - A hole row whose call is -1 joins the set over every call that binds the declaration, and is
   ambiguous where two calls disagree: whether such a row keys at all (step 3 says it does not),
