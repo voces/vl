@@ -216,8 +216,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - A value call whose callee's type is closed and names no set (an instance's copy, read across
     a return or a binding) calls set `t` where every instance agrees its callee holds exactly
     `t`'s members, no unknown supplier among them (`setOf`), and the callee is a read of slots
-    whose containers' types each store them at `t`, none a type a declaration writes stores
-    (`compiler/check_place_sig.vl:
+    whose containers' types each store them at `t`, none a type a declaration writes stores (its
+    storage is the written type's, which the check delivers) (`compiler/check_place_sig.vl:
     placeSigDecisionCallSets`, noted as `fnTagSiteCalls`). A callee typed open at the call (a
     hole or a type parameter) is each instance's to bind, and a call whose callee's type is
     generic at the call is an instantiation the check binds (`IV_CALL`), no set call. Those calls
