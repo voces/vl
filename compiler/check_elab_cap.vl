@@ -6132,18 +6132,18 @@ export function fnTagSharedJoinSet(f: FuncDecl, i: i32, args: i32[]): i32 {
 // declared functions (`fnTagListJoinSet`), so the rule decides them with the rest. A parameter a
 // nested function or a lambda writes is a cell or a bundle the decision leaves.
 export function fnTagWriteJoinsMint() {
-  fnTagJoinU = Map()
-  fnTagJoinN = Map()
+  const jn: {[i32]: i32} = Map()
+  const ju: {[i32]: i32} = Map()
   let x = 0
   while x < P.nodes.length {
     const c = nodeAt(x)
     const cf = if c is Call && c.callFn >= 0 && nodeAt(parenPeelIx(c.callFn)) is Ident { identFnDeclOf(parenPeelIx(c.callFn)) } else { -1 }
     const f = if cf >= 0 { nodeAt(cf) } else { null }
     if c is LetDecl && c.letInit >= 0 {
-      fnTagValueJoinMint(parenPeelIx(c.letInit))
+      fnTagValueJoinMint(parenPeelIx(c.letInit), jn, ju)
     }
     if c is BinExpr && c.binOp == "??" || c is IfStmt && c.ifElse >= 0 {
-      fnTagValueJoinMint(x)
+      fnTagValueJoinMint(x, jn, ju)
     }
     if c is Call && f is FuncDecl {
       const ats: i32[] = []
@@ -6159,8 +6159,6 @@ export function fnTagWriteJoinsMint() {
     }
     x = x + 1
   }
-  fnTagJoinU = Map()
-  fnTagJoinN = Map()
   fnTagFieldHandsJoin()
   return 0
 }
@@ -6217,20 +6215,15 @@ function fnTagFieldHandsJoin() {
 
 // A value join (the arms `tailValueLeaves` lists) holds the union of the function sets its arms
 // hold, as list or map elements included: minted so the rule decides it once (D15659).
-function fnTagValueJoinMint(v: i32) {
+function fnTagValueJoinMint(v: i32, jn: {[i32]: i32}, ju: {[i32]: i32}) {
   const c = parenPeelIx(v)
   if c < 0 || c >= P.nodes.length { return -1 }
-  fnTagJoinCountNote(c)
-  const jt = if (fnTagJoinN.get(c) ?? 0) >= 2 { fnTagJoinUnionOf(c) } else { -1 }
+  fnTagJoinCountNote(c, jn)
+  const jt = if (jn.get(c) ?? 0) >= 2 { fnTagJoinUnionOf(c, ju) } else { -1 }
   // The join is a set of the program, not one a query asked for.
   if jt >= 0 { fnSetAsked.delete(fnTagSetOfTy(jt)) }
   return jt
 }
-
-// Per mint pass, each tail node's leaf count capped at 2, and the left fold of its leaves' sets
-// (`fnTagJoinUnionOf`), so a join nested in others (an `else if` link) is walked once.
-let fnTagJoinN: {[i32]: i32} = Map()
-let fnTagJoinU: {[i32]: i32} = Map()
 
 // The tail children of `t` in the order its leaves are listed: an arm or block tail by the
 // `tailValueLeaves` rule, or a `??`'s two operands; null when `t` is a leaf.
@@ -6262,13 +6255,13 @@ function fnTagJoinKidsIn(ks: i32[]): i32[] {
   return out
 }
 
-// Notes `fnTagJoinN` for `v` and every tail node under it, children first, by a worklist so a
-// long `else if` chain costs no stack.
-function fnTagJoinCountNote(v: i32) {
+// Notes in `jn` the leaf count, capped at 2, of `v` and every tail node under it, children first,
+// by a worklist so a long `else if` chain costs no stack; one mint pass shares `jn`.
+function fnTagJoinCountNote(v: i32, jn: {[i32]: i32}) {
   const todo: i32[] = [v]
   while todo.length > 0 {
     const t = todo[todo.length - 1]
-    if fnTagJoinN.get(t) != null {
+    if jn.get(t) != null {
       todo.pop()
       continue
     }
@@ -6276,15 +6269,15 @@ function fnTagJoinCountNote(v: i32) {
     const ks = if ks0 == null { [] } else { fnTagJoinKidsIn(ks0) }
     let ready = true
     for k in ks {
-      if fnTagJoinN.get(k) == null {
+      if jn.get(k) == null {
         todo.push(k)
         ready = false
       }
     }
     if ready {
       let m = if ks0 == null { 1 } else { 0 }
-      for k in ks { m = m + (fnTagJoinN.get(k) ?? 0) }
-      fnTagJoinN[t] = if m > 2 { 2 } else { m }
+      for k in ks { m = m + (jn.get(k) ?? 0) }
+      jn[t] = if m > 2 { 2 } else { m }
       todo.pop()
     }
   }
@@ -6293,28 +6286,28 @@ function fnTagJoinCountNote(v: i32) {
 
 // The left fold, by `fnTagJoinedSetTy`, of the sets `v`'s leaves hold (`fnTagJoinLeaves` order):
 // its first child's fold, then each later leaf's elements in turn; -1 for none. Its first
-// children are folded bottom up by a worklist.
-function fnTagJoinUnionOf(v: i32): i32 {
+// children are folded bottom up by a worklist; `ju` keeps each node's fold for the mint pass.
+function fnTagJoinUnionOf(v: i32, ju: {[i32]: i32}): i32 {
   const todo: i32[] = [v]
   while todo.length > 0 {
     const t = todo[todo.length - 1]
-    if fnTagJoinU.get(t) != null {
+    if ju.get(t) != null {
       todo.pop()
       continue
     }
     const ks0 = fnTagJoinKids(t)
     const ks = if ks0 == null { [] } else { fnTagJoinKidsIn(ks0) }
     if ks0 == null {
-      fnTagJoinU[t] = fnTagLeafFold(-1, t)
+      ju[t] = fnTagLeafFold(-1, t)
       todo.pop()
-    } else if ks.length > 0 && fnTagJoinU.get(ks[0]) == null {
+    } else if ks.length > 0 && ju.get(ks[0]) == null {
       todo.push(ks[0])
     } else {
-      let acc = if ks.length > 0 { fnTagJoinU.get(ks[0]) ?? -1 } else { -1 }
+      let acc = if ks.length > 0 { ju.get(ks[0]) ?? -1 } else { -1 }
       let i = 1
       while i < ks.length {
         if acc < 0 {
-          acc = fnTagJoinUnionOf(ks[i])
+          acc = fnTagJoinUnionOf(ks[i], ju)
         } else {
           const ls: i32[] = []
           fnTagJoinLeaves(ks[i], ls)
@@ -6322,11 +6315,11 @@ function fnTagJoinUnionOf(v: i32): i32 {
         }
         i = i + 1
       }
-      fnTagJoinU[t] = acc
+      ju[t] = acc
       todo.pop()
     }
   }
-  return fnTagJoinU.get(v) ?? -1
+  return ju.get(v) ?? -1
 }
 
 // `jt` folded with the set leaf `t` of a join holds: its own, or each list literal element's.
