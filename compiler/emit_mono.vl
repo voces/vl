@@ -1,3 +1,4 @@
+import { monoSlotLoopsRetype } from "./mono_slot_loops"
 import { elabFactSoleSet } from "./elab_facts"
 import { elabBindingCalls } from "./check_write_scan"
 import { memCalleeMark } from "./check_cstr_rows"
@@ -16716,6 +16717,8 @@ function monoRetypeMapReads(ctx: i32, at: i32, nt: i32, ft: i32, fld: string) {
   const nodes = monoFrameNodes(ctx)
   const aliases: i32[] = []
   const loops: i32[] = []
+  // The loops over the list binding itself when the slot is its element (`[]`).
+  const elemLoops: i32[] = []
   // Every node reading the slot's value, whose calls take the value's result.
   const reads: i32[] = []
   for ix in nodes {
@@ -16730,6 +16733,9 @@ function monoRetypeMapReads(ctx: i32, at: i32, nt: i32, ft: i32, fld: string) {
     }
     if n is ForIn && monoReadsSlotOf(n.fiIter, dn, fld, ctx, at) {
       loops.push(ix)
+    }
+    if n is ForIn && fld == "[]" && monoReadsBinding(n.fiIter, dn, ctx, at) {
+      elemLoops.push(ix)
     }
     const stale = monoFnReadTyStale(ty, ft, ctx)
     if stale && monoIsMapValueRead(ix, dn, fld, ctx, at) {
@@ -16796,28 +16802,18 @@ function monoRetypeMapReads(ctx: i32, at: i32, nt: i32, ft: i32, fld: string) {
       }
     }
   }
-  // A loop's value is a map's second binding and a list's first.
-  for lx in loops {
-    const l = nodeAt(lx)
-    if l is ForIn {
-      let vd = l.fiDecl1
-      if isMap { vd = l.fiDecl2 }
-      if vd >= 0 {
-        for ix in nodes {
-          if nodeAt(ix) is Ident && identDeclOf(ix) == vd {
-            reads.push(ix)
-            if monoFnReadTyStale(nodeTyIxOf(ix), ft, ctx) {
-              nodeTyRecord(ix, ft)
-            }
-          }
-        }
-        // A map value's own values are read through the loop variable as through an alias.
-        if ft >= 0 && ft < T.tys.length && tyAt(ft) is TyMap {
-          monoRetypeMapReads(ctx, vd, ft, tyMapValOf(ft), "")
-        }
-      }
-    }
-  }
+  monoSlotLoopsRetype(
+    ctx,
+    nodes,
+    loops,
+    elemLoops,
+    nt,
+    ft,
+    reads,
+    monoFnReadTyStale,
+    monoTyOpen,
+    monoRetypeMapReads,
+  )
   monoRetypeCallsAt(nodes, reads, ft)
   if isMap { monoCloseMapListLits(ctx, nodes) }
   return 0

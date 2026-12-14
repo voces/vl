@@ -1310,7 +1310,9 @@ template's type is not every instance's (legacy below), beside its co-producer
   a` with `a` holding a record of a set), has no variable at the set and takes no entry; a union is
   not walked. The slot facts (`compiler/emit_elab.vl:elabSlotTys`, read by `elabSlotTyAt`, an
   instance's fact else the program's) are a second producer of a `let`'s closed type at an instance
-  for the legacy emitters; they go with the holder storage tables in FNREP R4.
+  for the legacy emitters, and mono carries one to its reads by enumerating their spellings
+  (`compiler/emit_mono.vl:monoRetypeMapReads`, a list's element read and a `for` over it); they go
+  with the holder storage tables in FNREP R4.
 - A copy of a declaration that binds nothing has no key where no root walk keyed a call to it,
   and its slot builds mono's clone. Keying it waits on lifting mono's copy decision
   (`compiler/emit_mono.vl:monoMakeInstanceGo`, which reads pins under the instance being walked)
