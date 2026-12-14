@@ -486,6 +486,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   the pre-unit hold `compiler/ir_fnrep.vl:irFnrepParamHolds`. Each is a co-producer of the class's
   storage beside `irFnrepDecide`; removed by FNREP R4-6, when the IR decision decides every held
   class and the check writes no mark (with R4-6's storage half).
+- Legacy: the check spells a tagged set in a container slot at its `i32` id or at the set's type
+  (`compiler/check_elab_cap.vl:fnTagRepTyOf`, `fnTagStoredTyOf`); a record field keeps the set's
+  type only where the decision recorded one closure signature for the set (`fnTagNoOneSigNote`).
+  Removed by FNREP R4-6, when rows are keyed by the decided storage.
 - Legacy: a list literal holding an alias of a captured, reassigned function binding takes one call
   signature in mono only where every read of the literal (itself or a `const` binding of it) is a
   one-variable for-in whose variable is only a callee dispatching by tag
