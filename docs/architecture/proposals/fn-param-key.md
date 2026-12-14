@@ -9,6 +9,13 @@ member at each call key ([`fnrep`](../fnrep/README.md)).
 A value call, at the root or inside an instance, keys a tagged set at the closed arrow its parameter
 types bind, carrying the set its argument hands on (`fn_param_key.vl:elabValCallSetSolvedIn`, read
 by `elabArgSetTy`).
+A set held in a list or record that a root call hands keys at its argument's held-set type
+(`elabCallArgSetTy` through `elabCkHeldSetTy`), one producer (`emit_elab.vl:elabHeldSetBind`) the
+demand and the hole-row drain both read; the other root keying paths (`elabHoleRowBindKey`, the
+drain's short-row fallback, the deferred nested-row path, the check's shadow key) do not yet, and
+the drain adds no name its hole row lacks where the demand does. Stating it inside
+`elabCallSetSolved` re-keys `elabSetArgBind`'s exit and the shadow key, which other readers still
+read at the row type; it moves there when those readers read this producer.
 An untagged set and a direct call inside an instance still key at the argument's own type. A call can
 also key at the closed signature: the hole row whose call is -1 (step 3). The set has two records
 today: the type's set (`elabFnSetTy`) and `ekBindSetTy`, which takes the type's set wherever no
@@ -35,7 +42,8 @@ no new rule.
 
 **Invariant.** Every instance key entry a function value binds (a hole parameter, or a type
 parameter that alone annotates one) is the type the call's bind row solves for it, never the
-argument's identity; the key carries no storage. Every instance of one declaration states, for each
+argument's identity; a binding whose argument holds a set in a list or record takes that argument's
+held-set type (`elabHeldSetBind`). The key carries no storage. Every instance of one declaration states, for each
 binding that holds a function, the same set or the same ambiguity (`elabBindSetOf`); an instance
 stating none where a sibling states one is a gap (`emit_elab.vl:elabKeyGap`).
 
