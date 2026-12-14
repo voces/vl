@@ -422,7 +422,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   and the holder binding in `elabSetArgBind` are deleted. A flow from another declaration's type
   parameter (a nested generic's own parameter written to the encloser's slot) is recorded too
   (`tvFlowFromAnother`): the encloser's parameter then binds no one call's set and is held as a
-  closure. It does not yet cover a value join built without `assignable` (an `if` value).
+  closure, and a holder of it (`F[]`) keys it at no holder's set, so such a holder is refused
+  until R3-3. It does not yet cover a declared function a nested non-generic writes (no type
+  parameter's value reaches the check), a local alias of the parameter read after the write, or a
+  value join built without `assignable` (an `if` value).
 - Gap: a spread is a move into its literal (place-sig's Orientation), but the check holds no set
   under one, and mono's slot delivery (`compiler/emit_mono.vl:monoStoredSlotFnTy`) does not follow
   a value through a spread.
