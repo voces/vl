@@ -38,7 +38,14 @@ few minutes cancelled each CI run, so 107 test losses piled up unseen while the 
 ## Landing, once
 
 The branch lands when its PR meets master's bar: the full CI gate is green; no explicit test that
-passes on master fails on the branch (an inventory row no test pins may stay lost, re-graded);
-there are no clause-1 witnesses; rep-fuzz is exact; and the architecture-reviewer's verdict on the
-whole diff (and the spec-reviewer's, for spec changes) is quoted in the PR body. Master merges into
-the branch whenever GitHub reports a conflict, and once before landing.
+passes on master fails on the branch (an inventory row no test pins may stay lost, re-graded),
+except a loud refusal whose fix is a named later step of the same migration and costs more than
+about two hours, which is re-pinned to its refusal citing a row parked against that step, listed in
+the PR body, and the step follows at once; there are no clause-1 witnesses; rep-fuzz is exact; and
+the architecture-reviewer's verdict on the whole diff (and the spec-reviewer's, for spec changes) is
+quoted in the PR body. Master merges into the branch whenever GitHub reports a conflict, and once
+before landing.
+
+Why (coordinator ruling, 2026-12-14): a refusal is not a wrong value, and holding a migration for
+work its own next step closes by construction delays every gain it carries; the re-pin keeps the gap
+visible, and a wrong value or a hang still blocks.
