@@ -50,23 +50,30 @@ import { nodeTyIxOf } from "./check_node_tys"
 import { recBuildTable } from "./check_rec_rows"
 import { cwEnclosingFnOf } from "./check_write_scan"
 import {
+  ekByDecl,
   ekDecl,
   ekIndex,
   ekNames,
   ekParent,
   ekTys,
+  elabBindSetOf,
   elabCallKeys,
+  elabDeclaresTyVar,
+  elabEnclosingFn,
   elabKeyAt,
   elabKeyCalls,
   elabKeyStrUnder,
+  elabSetWithin,
   elabStampAt,
   elabSubstClosed,
   elabTySetIn,
 } from "./emit_elab"
 import { tySameSealed } from "./emit_ty_seal"
 import { i32ListHas, strListHas, strListIndexOf } from "./listutil"
+import { elabTyHoldsFn } from "./fn_param_key"
 import {
   KeyBind,
+  instEnclSetHook,
   instHoldsAllocHook,
   instHoleRowHook,
   instKeyAllocsHook,
@@ -83,6 +90,7 @@ export function instBuiltRowInstall() {
   instHoldsAllocHook = instTyHoldsAlloc
   instHoleRowHook = instHoleRowComplete
   instKeyAllocsHook = instKeyAllocs
+  instEnclSetHook = instEnclSet
   instKeyDeclaresHook = instKeyDeclares
   instRunEntriesHook = instRunEntries
   return 0
@@ -176,6 +184,33 @@ function instKeyAllocs(
   }
   out.src = instKeySrcOwn(names, src0, out.names, out.tys)
   return out
+}
+
+// The set argument `a`, typed at its encloser's type variable `nm`, holds with no instance to read
+// it: the declaring encloser's keys' sets for `nm` joined, the larger of two nested ones, -2 where
+// two sets neither holds; -1 where no key states one, or a key holding a function at `nm` states
+// none (its own fact is missing, which no sibling's fills), which outranks a -2.
+function instEnclSet(a: i32, nm: string): i32 {
+  let d = elabEnclosingFn(a)
+  while d >= 0 && !elabDeclaresTyVar(d, nm) { d = elabEnclosingFn(d) }
+  let out = -1
+  let amb = false
+  for k in if d >= 0 { ekByDecl[d] ?? [] } else { [] } {
+    const st = elabBindSetOf(k, nm)
+    const j = strListIndexOf(ekNames[k], nm)
+    const bt = if j >= 0 && j < ekTys[k].length { ekTys[k][j] } else { -1 }
+    const fnAt = bt >= 0 && elabTyClosed(bt) && elabTyHoldsFn(bt, [])
+    if st == -1 && fnAt { return -1 }
+    if st == -2 { amb = true }
+    const os = if out >= 0 { elabTySetIn(out, []) } else { -1 }
+    const ns = if st >= 0 { elabTySetIn(st, []) } else { -1 }
+    if ns >= 0 && os < 0 {
+      out = st
+    } else if ns >= 0 && os != ns && !elabSetWithin(ns, os) {
+      if elabSetWithin(os, ns) { out = st } else { amb = true }
+    }
+  }
+  return if amb { -2 } else { out }
 }
 
 // The set source of each binding `names`/`tys`, matched by name to the producer's `names0`/`src0`:
