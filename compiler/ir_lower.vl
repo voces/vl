@@ -14,6 +14,8 @@ import {
   fnrepCallField,
   fnrepCallK,
   fnrepCallSig,
+  unitParamRepOf,
+  unitParamTyOf,
 } from "./fnrep_state"
 import { SOFT_REFUSAL_MARK } from "./claim_text"
 import { irOnceRefSlotAt } from "./emit_union_casts"
@@ -428,7 +430,6 @@ import {
   fbGlobalSet,
   fbI32Bin,
   fbI32Const,
-  fbRefNullEncoded,
   fbI32Eqz,
   fbI32Load,
   fbI32WrapI64,
@@ -454,6 +455,7 @@ import {
   fbRefEq,
   fbRefIsNull,
   fbRefNull,
+  fbRefNullEncoded,
   fbRefNullNone,
   fbRefNullOfKind,
   fbRefNullStruct,
@@ -1289,6 +1291,13 @@ function coalNodeAt(ix: i32): boolean {
   return e is BinExpr && e.binOp == "??"
 }
 
+// The valtype slot `ti`'s kept IR function declares parameter `pi` at: the rep its build laid the
+// parameter out at, the one its body reads. [] where the slot kept no IR for it.
+export function unitParamDeclValtype(ti: i32, pi: i32): u8[] {
+  const r = unitParamRepOf(ti, pi)
+  return if r >= 0 { repLocalValtype(r, unitParamTyOf(ti, pi)) } else { [] }
+}
+
 // The valtype bytes a value of rep `r` (typed `ty` where given, whose row its rep may not name) is
 // declared at: a ref list's or closure's as `refRepValtype` keys it, a nullable reference's or
 // boxed nullable's nullable, an i32 niche's i32; none for one with no kind or no keyed shape.
@@ -1567,11 +1576,13 @@ function lwNoteBuilt(heap: i32) {
 }
 
 // The heap type function `ti` declares its parameter `i` at, as its function type reads it
-// (`emitOneFuncType`: `fnOwnParamKind`, `paramStructIdxOf`), or -1.
+// (`unitParamDeclValtype`, else `fnOwnParamKind` and `paramStructIdxOf`), or -1.
 function lwCalleeParamHeap(ti: i32, i: i32): i32 {
   if ti < 0 || ti >= fnStmts.length { return -1 }
   const fn = nodeAt(fnStmts[ti])
   if !(fn is FuncDecl) || i < 0 || i >= fn.fnParams.length { return -1 }
+  const r = unitParamRepOf(ti, i)
+  if r >= 0 { return lwRepHeap(r, unitParamTyOf(ti, i)) }
   const p = fn.fnParams[i]
   return lwKindHeap(fnOwnParamKind(ti, i), paramStructIdxOf(p))
 }
@@ -1941,21 +1952,13 @@ export function cellDeclValtype(st: i32): u8[] {
 // scalar zero; false, writing nothing, for a valtype that names no heap index.
 export function cellZeroInit(st: i32): boolean {
   const vt = cellDeclValtype(st)
-  if vt.length > 1 && vt[0] == 99 {
-    fbRefNullEncoded(vt.slice(1))
-  } else if vt.length == 1 && vt[0] == 127 {
-    fbI32Const(0)
-  } else if vt.length == 1 && vt[0] == 126 {
-    fbI64Const(0, 0)
-  } else if vt.length == 1 && vt[0] == 124 {
-    fbF64Const("0.0")
-  } else if vt.length == 1 && vt[0] == 125 {
-    fbF32Const("0.0")
-  } else if vt.length == 1 && vt[0] == 123 {
-    fbV128ConstZero()
-  } else {
-    return false
-  }
+  if vt.length > 1 && vt[0] == 99 { fbRefNullEncoded(vt.slice(1)) }
+  else if vt.length == 1 && vt[0] == 127 { fbI32Const(0) }
+  else if vt.length == 1 && vt[0] == 126 { fbI64Const(0, 0) }
+  else if vt.length == 1 && vt[0] == 124 { fbF64Const("0.0") }
+  else if vt.length == 1 && vt[0] == 125 { fbF32Const("0.0") }
+  else if vt.length == 1 && vt[0] == 123 { fbV128ConstZero() }
+  else { return false }
   return true
 }
 

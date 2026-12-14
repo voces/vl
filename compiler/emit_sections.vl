@@ -122,6 +122,7 @@ import {
   irAstKind,
   irInitProgressHook,
   irStartPrologueHook,
+  unitParamDeclValtype,
 } from "./ir_lower"
 import {
   declName,
@@ -807,7 +808,6 @@ import {
   wStray,
 } from "./emit_state"
 import {
-  LazyRows,
   emitFail,
   emitFailAt,
   fbArrayNewDefault,
@@ -848,11 +848,13 @@ import {
   fbStructTypeHead,
   fbSubFinalOf,
   fbSubOf,
+  fbTableKind,
   fbUnionBoxPayloadType,
   fbUnionBoxRootType,
   fbUnreachable,
   fbValtype,
   fbVidFieldDecl,
+  LazyRows,
   mapKeysBackTyOfKey,
   mapKeysWrapTyOfKey,
   mapTypeIdxOf,
@@ -868,8 +870,8 @@ import {
   vidHeapInherit,
   vidHeapIs,
   vidHeapSet,
-  vidHeapSubbed,
   vidHeapsReset,
+  vidHeapSubbed,
   vidResvCount,
   vidResvReset,
   vidResvRowOf,
@@ -881,10 +883,10 @@ import {
   wLen,
   wName,
   wRangeEq,
-  wSLEB,
   wSection,
   wSectionPartsAt,
   wSectionRope,
+  wSLEB,
   wTarget,
   wU8,
   wULEB,
@@ -1252,6 +1254,23 @@ function buildLocals(fnIx: i32) {
   const fn = nodeAt(fnIx)
   if fn is FuncDecl { return collectLocals(fn.fnBody, fnIx) }
   return emitFail("emitProgram: not a function declaration")
+}
+
+// Refuses, as an internal error, a kept unit's parameter declared at valtype `dv` that legacy's
+// kind `k` and slot `sl` declare at other bytes: its legacy callers build the argument at those.
+function paramDeclAgrees(dv: u8[], k: VKind, sl: i32) {
+  const lv: u8[] = []
+  const p = wTarget(lv)
+  fbValtype(k, sl)
+  wTarget(p)
+  let same = lv.length == dv.length
+  for b, i in lv {
+    if same && b != dv[i] { same = false }
+  }
+  if same { return 0 }
+  return emitFail(
+    "emitProgram: internal: a kept unit's parameter is declared at its IR rep's valtype, which its legacy callers' kind and slot do not build",
+  )
 }
 
 // Refuses, as an internal error, a parameter of the function at `fnIx` that has no valtype:
@@ -5937,7 +5956,15 @@ function emitOneFuncType(ti: i32) {
       wULEB(nParams) // param count
     }
     for p, pi in params {
-      fbValtype(fnOwnParamKind(ti, pi), fnOwnParamSlot(ti, pi, p))
+      const dv = unitParamDeclValtype(ti, pi)
+      const k = fnOwnParamKind(ti, pi)
+      const sl = fnOwnParamSlot(ti, pi, p)
+      if dv.length == 0 {
+        fbValtype(k, sl)
+      } else {
+        wBytes(dv)
+        if sl >= 0 || !fbTableKind(k) { paramDeclAgrees(dv, k, sl) }
+      }
     }
     const ownK = fnOwnResultKind(ti)
     if ownK == null {
