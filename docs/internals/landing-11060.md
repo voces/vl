@@ -40,14 +40,14 @@ second-parent chain, base checked good). The routing rule gives each to its prod
 | `closures/hole-lambda-in-generic-returned-from-two-instances` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D15110, D15111 | R5 · **done (passes on the tip)** |
 | `closures/list-of-hole-lambda-through-hole-param-at-two-types` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D6603 | R5 · **done (passes on the tip)** |
 | `closures/written-binding-of-generics-param-copy-stored-in-closed-holder` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D15130 | N3 · **done (passes on the tip)** |
-| `closures/written-let-if-expression-of-generic-and-lambda` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D4307 | R2 |
+| `closures/written-let-if-expression-of-generic-and-lambda` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D4307 | R3 |
 | `closures/written-let-seeded-from-parameter-written-with-generic` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D3957, D3958, D18094 | R2 |
 | distilled `d15110_returned_lam` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D15110, D15111 | R5 · **done (passes on the tip)** |
 | distilled `d15110_returned_lam_swap` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D15110, D15111 | R5 · **done (passes on the tip)** |
 | `functions/list-of-records-set-field-through-map` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D17586, D17774, D17775, D17776, D17791, D17794, D17801 | R3 |
 | `functions/list-of-records-set-field-two-call-sites-one-annotated` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D17750, D17776, D17801 | R3 |
 | `generics/call-through-generic-value-owns-only-its-constraints` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D15035 | R2 |
-| `generics/generic-value-return-written-to-void-generic-let-delivered` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D14785 | N2 |
+| `generics/generic-value-return-written-to-void-generic-let-delivered` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D14785 | R4b |
 | `generics/generic-value-slot-written-in-generic-body-at-two-instances` | `8cd592e680` (R2; merge `ceeecd7e42`) ¹ | D12212 | R3 |
 | `closures/list-record-hole-fn-two-signatures-beside-lone-use-list` | `a5c58292c5` (R4b; the one commit merge `acfa8be87b` brings) ² | D15338, D15899 | N4 |
 | `closures/record-list-of-hole-fn-returned-controls` | `a5c58292c5` (R4b; the one commit merge `acfa8be87b` brings) ² | D17750 | N4 |
@@ -57,14 +57,14 @@ second-parent chain, base checked good). The routing rule gives each to its prod
 | `functions/returned-record-fn-value-converted-at-annotated-destination` | `a5c58292c5` (R4b; the one commit merge `acfa8be87b` brings) ² | D17764 | N4 · **done (passes on the tip)** |
 | `functions/returned-record-several-fields-fn-value-converted` | `a5c58292c5` (R4b; the one commit merge `acfa8be87b` brings) ² | D17777 | N4 · **done (passes on the tip)** |
 | `closures/generic-fn-value-alias-return-and-forward-through-holes` | `f6b9ad5254` (R4b) ² | D5400 | R6 · **done (passes on the tip)** |
-| `closures/lambda-through-hole-param-called-with-generic-at-two-types` | `f6b9ad5254` (R4b) ² | D6481 | R6 |
+| `closures/lambda-through-hole-param-called-with-generic-at-two-types` | `f6b9ad5254` (R4b) ² | D6481 | R2 |
 | `closures/uncalled-hole-fn-param-written-in-closure` | `f6b9ad5254` (R4b) ² | D17999 | R5 |
 | `functions/hole-and-closed-function-handed-to-one-slot-through-a-list-runs` | `f6b9ad5254` (R4b) ² | D15484 | R5 |
 | `functions/hole-fn-params-swapped-nested-generic-check-restart` | `f6b9ad5254` (R4b) ² | D15407 | R5 |
-| `functions/hole-param-given-two-lambdas-calling-generic-at-two-types` | `f6b9ad5254` (R4b) ² | D6706 | R6 |
-| `functions/list-or-record-join-of-generic-and-annotated-member-in-generic-fn` | `f6b9ad5254` (R4b) ² | D15658 | R5 |
+| `functions/hole-param-given-two-lambdas-calling-generic-at-two-types` | `f6b9ad5254` (R4b) ² | D6706 | R2 |
+| `functions/list-or-record-join-of-generic-and-annotated-member-in-generic-fn` | `f6b9ad5254` (R4b) ² | D15658 | N3 |
 | `functions/map-identity-consumed-by-hole-callback-param` | `f6b9ad5254` (R4b) ² | D17827 | R6 |
-| `generics/generic-maker-bound-list-of-generic-fn-records-walked` | `f6b9ad5254` (R4b) ² | D16236, D17906 | R6 |
+| `generics/generic-maker-bound-list-of-generic-fn-records-walked` | `f6b9ad5254` (R4b) ² | D16236, D17906 | N3 |
 | probe `uncalled-hole-fn-param-written-in-closure` | `f6b9ad5254` (R4b) ² | D17999 | R5 |
 | `closures/two-generics-set-as-records-of-one-map-called-at-their-types` | merge `ce1b592192` (brings R4b `226e9b5ef9`, `02ac710799`, `6a4464fdec`, R2 `f6eeffbee5`, L2 `e7a32c9c27`; not descended) ² | D15339 | N3 · **done (passes on the tip)** |
 
@@ -90,7 +90,7 @@ From N1's run 6 of #12790 (482d4417, run 49183578477), re-measured on the tip; p
 | `tests/vl/place_sig.test.vl` "a row naming a hole lambda's own parameter and its encloser's closes" (check-only and elab-only keys for `outer`) | `7030f116eb` (R3; parent `7d75066128` passes); owner R3 | the check's key for `outer` names its argument's set (`Fn#8#17@…`) where the elaboration's names the closed function type: a key disagreement, a regression |
 | `tests/vl-opt/closure_lift_shape.test.vl` "an exported function reads its parameter's field, never renames it" (the un-exported control no longer renames its read) | `7673a8c13f` (L2; the one commit merge `855fa596b5` brings); owner L2 | the control's read keeps its `struct.get` once a callee dispatching by tag keeps its read: a lost optimisation in the control, owed a ruling or a fix |
 | `tests/vl-opt/union_inst.test.vl` named set, `closures/bundle-record-param-copied-into-a-const` (plain build: `monomorphize: unsupported argument type for \`a\` in a call to \`take\``) | `8cd592e680` (R2; merge `ceeecd7e42`); owner R2 | a cell that ran now refuses: a regression |
-| `tests/cases/functions/set-in-record-literal-called-at-two-types-and-delivered` (D15642's sibling; fails on the tip: `a binding of an \`if\` choosing generic functions is delivered at two function types`) | not bisected yet; owner N1 | an explicit red pinning no runs-lost row |
+| `tests/cases/functions/set-in-record-literal-called-at-two-types-and-delivered` (D15642's sibling; fails on the tip: `a binding of an \`if\` choosing generic functions is delivered at two function types`) | `8cd592e680` (R2); owner N1, done | fixed in `e8021392e3` (a call through a hole parameter's field is a use of the set its callers hand) |
 | `tests/vl-scripts/checker_state_ratchet.test.vl` (two baselines), owner N4, done | `4e13e28421` deleted check_set_bind's tables | fixed in `157fb81719` (baselines lowered) |
 
 ## PINNED rows (block landing)
@@ -165,3 +165,9 @@ unless it is `emit_reject` or `check_reject` (no clause-1 outcome is ever re-gra
 row's first status line to `**<loud emit reject|loud check reject> · lost on the #11060 integration
 branch, owed (landing rule, owner 2026-12-13) · was: <old status>`, then re-run the witnesses: those
 rows read "as filed". It is the last bookkeeping commit before the landing PR (N1's procedure).
+
+## Fixture re-grades (coordinator-confirmed)
+
+| fixture | commit | why it is not a loss |
+| --- | --- | --- |
+| `generics/hole-list-join-storage-apart` (`x0` @hint added) | `ea986418` (L2) | The hint is true: master's check refusal (D18554) suppressed every hint in the file, so this re-grade is honest and not a loss (coordinator, 2026-12-14). |
