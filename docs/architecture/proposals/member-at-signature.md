@@ -191,9 +191,9 @@ calls the walk all recorded; the gaps, each removed by the step named:
   only where that key is interned for another reason, and its class demands nothing (the guard
   below); an open callee an earlier arm keys at the template's signature inside an instance meets
   a member at another signature. Both join `callKeyedOwn` with FNREP R4.
-- `compiler/wasmEmit.vl:callRefPlainArgsTail` and `callRefSplitKind` still read the instance's
-  split facts (`closureCallSetSplits`, `callInstSplitUntagged`) and decline a call `callKeyedOwn`
-  already keys at its own signature; deferring to `callKeyedOwn` removes that refusal. Keying every call at its own signature would move calls
+- `compiler/wasmEmit.vl:callRefPlainArgsTail` and `callRefSplitKind` still read
+  `closureCallSetSplits` and decline a call it splits; an instance's split fact already keys the
+  call at its own signature (`callKeyedOwn`). Keying every call at its own signature would move calls
   whose callee's key reads storage a type does not name (a bundle parameter's record token) or a
   frame the builder leaves open; it closes with FNREP R4, when a callee's type is its instance's.
 - `compiler/fnrep_state.vl:fnrepConvSet` keeps one entry per slot, key and parameter and result
