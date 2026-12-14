@@ -38,10 +38,13 @@ import {
   elabArgSetTy,
   elabCallSetSolved,
   elabCallSetSolvedIn,
+  elabHeldSetBind,
+  elabHeldSetBindAll,
   elabParamTyVarName,
   elabRowTys,
   elabTyHoldsFn,
   elabValCallSetSolvedIn,
+  fpkHeldArgTyHook,
   fsKeyServes,
 } from "./fn_param_key"
 import { isBlockBody } from "./block_body"
@@ -1698,7 +1701,7 @@ function elabDrainHoleRows() {
         // A root call's parameter whose argument holds a set takes it, as the demand keys it.
         const heldT = joinT.slice(0, joinT.length)
         if from < 0 && elabCallDeclOf(pc) == d {
-          elabHeldSetBind(pc, from, d, elabHoleRowN[r], heldT)
+          elabHeldSetBindAll(pc, d, elabHoleRowN[r], heldT)
         }
         let k0 = elabEnqueueAt(
           d,
@@ -3016,63 +3019,13 @@ export function elabArgSetSrc(a: i32, from: i32): i32 {
   return if nm != "" && from < 0 { instEnclSetHook(a, nm) } else { -1 }
 }
 
-// Binding `names`/`tys` of call `call` to `decl` under `from`, written in place: each parameter
-// whose argument holds a set (`elabCallArgSetTy`, joined by `elabCkHeldSetTy`) binds the names its
-// annotation walks at that set's type. The one held-set entry a demand and a root key take.
-export function elabHeldSetBind(
-  call: i32,
-  from: i32,
-  decl: i32,
-  names: string[],
-  tys: i32[],
-): i32 {
+// The held-set type argument `p` of call `call` to `decl` binds under `from` (`elabCallArgSetTy`
+// joined by `elabCkHeldSetTy`), or -1 where the call keys no set (`fpkHeldArgTyHook`).
+function elabHeldArgTy(call: i32, decl: i32, p: i32, from: i32): i32 {
   if callInstKeyDelivered(call) || !elabCallTaggedArgs(call, decl, from) {
-    return 0
+    return -1
   }
-  const sig = if decl >= 0 && decl < P.nodes.length { nodeTyIxOf(decl) } else { -1 }
-  const f = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
-  let p = 0
-  while f is TyFunc && p < f.fnParamTypes.length {
-    elabHeldSetBindAt(call, from, decl, p, names, tys, false)
-    p = p + 1
-  }
-  return 0
-}
-
-// `elabHeldSetBind` for parameter `p`; a name the binding lacks is added only when `grow`. Whether
-// the argument holds a set.
-function elabHeldSetBindAt(
-  call: i32,
-  from: i32,
-  decl: i32,
-  p: i32,
-  names: string[],
-  tys: i32[],
-  grow: boolean,
-): boolean {
-  const sig = if decl >= 0 && decl < P.nodes.length { nodeTyIxOf(decl) } else { -1 }
-  const f = if sig >= 0 && sig < T.tys.length { tyAt(sig) } else { null }
-  if !(f is TyFunc) || p >= f.fnParamTypes.length { return false }
-  const at = elabCkHeldSetTy(decl, p, elabCallArgSetTy(call, decl, p, from))
-  if at < 0 { return false }
-  // At a root key a bare set is the bind row's to solve (`elabCallSetSolved`); only a held one is this.
-  if !grow && fnTagSetOfTy(at) >= 0 { return false }
-  // The set's own type replaces the rep a caller's pin binds the same variable to.
-  const an: string[] = []
-  const atys: i32[] = []
-  bindGenWalk(f.fnParamTypes[p], at, an, atys)
-  let j = 0
-  while j < an.length && j < atys.length {
-    const w = strListIndexOf(names, an[j])
-    if w >= 0 && w < tys.length {
-      tys[w] = atys[j]
-    } else if grow {
-      names.push(an[j])
-      tys.push(atys[j])
-    }
-    j = j + 1
-  }
-  return true
+  return elabCkHeldSetTy(decl, p, elabCallArgSetTy(call, decl, p, from))
 }
 
 // Whether declaration `d` declares type variable `nm`: a type parameter, or a parameter's own.
@@ -3626,7 +3579,7 @@ function elabDemandFrom(
       let p = 0
       while p < f.fnParamTypes.length && p < pTys.length {
         const held = tagged
-          && elabHeldSetBindAt(call, from, decl, p, names, tys, true)
+          && elabHeldSetBind(call, from, decl, p, names, tys, true)
         if !held && elabTyClosed(pTys[p]) && elabPinIsValueInstance(decl, p) {
           names.push(elabValueEntryName(p))
           tys.push(pTys[p])
@@ -10441,6 +10394,7 @@ export function elabRun() {
   elabDemandAtBound = 0
   elabRunDone = false
   elabRunKeyEnd = -1
+  fpkHeldArgTyHook = elabHeldArgTy
   elabHoleLamClosed = Map()
   elabHoleLamsAt = -1
   elabTpDefaultsPrime()
