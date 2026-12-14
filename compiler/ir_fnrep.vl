@@ -227,8 +227,10 @@ import {
   FieldInit,
   FuncDecl,
   Ident,
+  IfStmt,
   LetDecl,
   LoopVar,
+  MatchExpr,
   Member,
   ObjLit,
   OptMember,
@@ -452,6 +454,8 @@ let nameDecls: {[string]: i32} = Map()
 let namesBuilt = false
 // Each read of a declaration, by that declaration: node, unit pairs (`readsIndexAll`).
 let readsByDecl: {[i32]: i32[]} = Map()
+// Each value join's operand node (an `if` arm, a `match` body), to that join (`readsIndexAll`).
+let joinUp: {[i32]: i32} = Map()
 let readsBuilt = false
 // The classes of places (`place_class.vl`); a class root's container slots are `e` an element,
 // `m` a map value, `f:<name>` a field.
@@ -687,6 +691,7 @@ export function irFnrepReset() {
   nameDecls = Map()
   namesBuilt = false
   readsByDecl = Map()
+  joinUp = Map()
   readsBuilt = false
   instOrigBuilt = false
   cloneSlots = Map()
@@ -3086,7 +3091,9 @@ function armUnitAt(c: i32, v: i32, u: i32): i32 {
   }
   // A call with an argument that never returns is built dead (`deadCallAfter`): no member is reached.
   const sg = vcSig[v]
-  if sg >= 0 && sg < sigTys.length && i32ListHas(sigTys[sg].slice(0, sigTys[sg].length - 1), TY_NEVER) {
+  if sg >= 0
+    && sg < sigTys.length
+    && i32ListHas(sigTys[sg].slice(0, sigTys[sg].length - 1), TY_NEVER) {
     return IR_STUB_UNIT
   }
   if u < 0 || oneUnitOf(crDecl[c], crSlot[c]) != u { return u }
@@ -3848,6 +3855,7 @@ export function irFnrepRetype(): i32 {
   flipStarts = Map()
   flipStartsAll = false
   readsByDecl = Map()
+  joinUp = Map()
   readsBuilt = false
   decHeldShape = 0
   decHeldKeyed = 0
@@ -4851,6 +4859,7 @@ export function irFnrepRetype(): i32 {
     readRepMemoAdvance()
   }
   readsByDecl = Map()
+  joinUp = Map()
   readsBuilt = false
   lostGuard()
   // A set's storage is fixed before any rep reads it (`fnSetDecidedTag`): a later move is an ICE.
@@ -6191,6 +6200,13 @@ function retypeNodes(ps: i32[]): i32[] {
           if cu != mu { readsOf(cu, m, mine) }
         }
       }
+      // A value join's arm carries the join's value, so the join is re-typed with it.
+      if !readsBuilt { readsIndexAll() }
+      const jn = joinUp[m] ?? -1
+      if jn >= 0 {
+        mine.push(jn)
+        mine.push(mu)
+      }
       lvValueJoin(lvValueOf[m] ?? -1, mu, mine)
       const mk = lvExitLoops[m] ?? -1
       lvValueJoin(if mk <= -2 { -2 - mk } else { mk }, mu, mine)
@@ -6351,6 +6367,15 @@ function readsIndex(u: i32, root: i32) {
     if at >= 0 && !seen.has(x) {
       seen[x] = true
       readsNote(u, identDeclOf(at), x)
+    }
+    // A value join's arms carry its value: each one's node is a node of the join's place too.
+    const xn = nodeAt(x)
+    if xn is IfStmt && xn.ifElse >= 0 {
+      joinUp[xn.ifThen] = x
+      joinUp[xn.ifElse] = x
+    }
+    for mb in if xn is MatchExpr { xn.matchBodies } else { [] } {
+      joinUp[mb] = x
     }
     for k in nodeChildren(x) { stack.push(k) }
   }
