@@ -497,9 +497,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   storage beside `irFnrepDecide`; removed by FNREP R4-6, when the IR decision decides every held
   class and the check writes no mark (with R4-6's storage half).
 - Legacy: the check spells a tagged set in a container slot at its `i32` id or at the set's type
-  (`compiler/check_elab_cap.vl:fnTagRepTyOf`, `fnTagStoredTyOf`); a record field keeps the set's
-  type only where the decision recorded one closure signature for the set (`fnTagNoOneSigNote`).
-  Removed by FNREP R4-6, when rows are keyed by the decided storage.
+  (`compiler/check_elab_cap.vl:fnTagRepTyOf`, `fnTagStoredTyOf`): a record field is the id where
+  the tag decision recorded the set as having no one closure signature (`fnTagNoOneSigNote`: its
+  calls take two, or a type carrying it holds a declared type parameter), and keeps the set's type
+  otherwise, including every set FNREP's decision tags (`fnSetDecidedTag`, which records nothing);
+  a map value is the id where its type is open, and `F | null` is `i32 | null` for every tagged
+  set. Removed by FNREP R4-6, when rows are keyed by the decided storage.
 - Gap: the check's rule makes a set an extern where any one of its whole deliveries passes
   `ftCloCovers`, not only where every delivery does; and the callback block's two-signature test
   (`cbSigs` in `ftDecideByRule`) decides one closure per signature beside `ftSigsAgree`, apart from
