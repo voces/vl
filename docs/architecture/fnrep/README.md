@@ -167,7 +167,7 @@ between is a fact of directed reach along the walk's edges (`compiler/ir_fnrep.v
 place may reach (`unseenCallClasses`) widens that reach to the whole class. Two instances of one
 generic are two members of that reach, not one declaration. Today three things fall short of
 this. The reach keys a member by its source declaration (`srcKey`). Only the lost-call guard and
-`convRefuse` read reach, and neither widens it. And a member's instances are demanded at every
+`convRefuse` decide anything from reach, and neither widens it. And a member's instances are demanded at every
 signature its class is called at. [`call-plan`](../proposals/call-plan.md) keys reach by creation,
 widens it, demands from it, and puts the resulting plan on the call.
 Between two classes of containers there is no conversion edge, however much smaller it would make

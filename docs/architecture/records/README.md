@@ -63,7 +63,7 @@ asks for a copy of a record another name can reach.
    for the destination's (its destination's row where the field sets match), and a fresh call
    result is copied field by field: at the same field set with
    different storage by `compiler/check_fit_rules.vl:recSitesLandAt` (its storage test is
-   `compiler/check_fit_rules.vl:recCopyNarrows`), and at another row, width included, by
+   `compiler/check_fit_rules.vl:recCopyNarrows`), and at the same field set in another row by
    `compiler/ir_build.vl:recFreshConvert`, where `compiler/check_fn_tag.vl:ftValueConvertKind`
    decides freshness. So every delivery of a record another name can reach moves the same
    reference.
@@ -147,8 +147,9 @@ fresh copy can drop a field.
   `==` reads the record. Removed when the delivery's `adopt` verdict
   ([`assign`](../proposals/assign.md)) builds a fresh value at a row that keeps its fields.
 - A fresh call result delivered at a record type with fewer fields and no prefix row is refused at
-  check ("not yet supported by codegen"): `compiler/ir_build.vl:recFreshConvert` builds only at the
-  destination's own row, with the same field count. Removed by `assign`'s `adopt` with
+  check ("not yet supported by codegen"), and where the check admits a wider fresh source,
+  `compiler/ir_build.vl:recFreshConvert` copies it into the destination's own narrower row,
+  dropping its extra fields. Removed by `assign`'s `adopt` with
   [`views`](../proposals/views.md).
 - Legacy: two producers decide a fresh copy, `recSitesLandAt` at check and `ftValueConvertKind`
   read by `recFreshConvert` at IR build; removed by the built-type step of TOTAL, where one

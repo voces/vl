@@ -37,7 +37,9 @@ define an instance.
   parameter's class ([`call-plan`](../proposals/call-plan.md)), never the function the first
   call handed in. A clone specialised on one callback (`compiler/emit_mono.vl:monoSpecializeConcrete`,
   a `$cb` unit) is a separate unit with that callback in its own key. Only the calls that hand
-  that callback reach it, so building the callee into it is allowed.
+  that callback reach it, so building the callee into it is allowed. Its key is the callback's
+  name today, a rendered spelling (a gap); removed when it is keyed by the callback's declaration
+  id.
 - **Allocations.** An empty `[]`, `Map()` or `Set()` the frame allocates with its element still
   open is a new value per call, so each call solves it apart: the call's vector binds it as an
   entry `$al.<node>` to a copy only that call's deliveries pin
