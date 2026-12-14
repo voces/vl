@@ -122,6 +122,9 @@ and the change only re-routes through an existing reader; otherwise it re-runs t
 (coordinator ruling, 2026-12-07). Release tags (`runtime-v*`) are pushed by the owner: the session
 proxy refuses tag pushes and `git/refs` API writes.
 
+A migration that cannot be green at every step runs on one branch under
+[`migration-branch.md`](migration-branch.md).
+
 CI is the proof of a PR, an integration PR included. An integration owner takes CI's reading on
 the integration PR and re-measures only a reading it disputes, on the programs in question; it
 does not re-run the lanes' proofs or CI's (coordinator ruling, 2026-12-09, proof-latency §7 item
