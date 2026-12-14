@@ -1623,6 +1623,49 @@ export function cwLetFnWriteTargets(bd: i32): i32[] {
   return out
 }
 
+// The one binding every read of parameter `p` is written into, by a `let` initializer or as an
+// assignment's right side, or -1; a call writes `p` only through an assignment, whose row refuses.
+export function cwParamCellOf(p: i32): i32 {
+  let out = -1
+  const w = cwOccWalk(p)
+  while cwOccNext(w) {
+    const kd = cwIxKind[w.row]
+    if kd == CW_OCC_BIND || kd == CW_OCC_CALL { continue }
+    const u = if kd == CW_OCC_USE { cwIxNode[w.row] } else { -1 }
+    if u < 0 || !cwIxCovers(u) { return -1 }
+    const up = cwIxUp[u]
+    const un = if up >= 0 && up < P.nodes.length { nodeAt(up) } else { null }
+    const lh = if un is BinExpr { unwrapParen(un.binLeft) } else { -1 }
+    const cell = if cwIxUpKind[u] == CW_UP_LETINIT && un is LetDecl { up } else if cwIxUpKind[u] == CW_UP_ASG_RHS && lh >= 0 && nodeAt(lh) is Ident { identDeclOf(lh) } else { -1 }
+    if cell < 0 || out >= 0 && cell != out { return -1 }
+    out = cell
+  }
+  return out
+}
+
+// The argument each call of declaration `d` hands its parameter `i`, where every read of `d` is a
+// positional call's callee that passes it; null where some read is not (a value, a method call).
+export function cwDirectCallArgs(d: i32, i: i32): i32[] | null {
+  const out: i32[] = []
+  const w = cwOccWalk(d)
+  while cwOccNext(w) {
+    const kd = cwIxKind[w.row]
+    if kd == CW_OCC_MCALL { return null }
+    const u = if kd == CW_OCC_USE { cwIxNode[w.row] } else { -1 }
+    if u < 0 { continue }
+    if !cwIxCovers(u) || cwIxUpKind[u] != CW_UP_CALLEE { return null }
+    const c = nodeAt(cwIxUp[u])
+    if !(c is Call) || hasNamedArgs(c.callArgNames) || i >= c.callArgs.length {
+      return null
+    }
+    for x in c.callArgs {
+      if nodeAt(x) is Spread { return null }
+    }
+    out.push(c.callArgs[i])
+  }
+  return out
+}
+
 // Whether the name `a` reads is a binding some `nm = v` re-points: what a call through it runs is
 // chosen at run time, even where every value is one declared function.
 export function cwReadsWrittenLet(a: i32): boolean {
