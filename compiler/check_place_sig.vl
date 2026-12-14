@@ -70,6 +70,7 @@ import {
   instVecIxAt,
   instVecNote,
   instVecPathAt,
+  instVecRowsOf,
 } from "./check_bind_rows"
 import { arrowHandsSet } from "./check_arrow_facts"
 import {
@@ -81,6 +82,7 @@ import {
   fnTagSetHolding,
   fnTagSetIds,
   fnTagSetOfTy,
+  fnTagSiteCallsNote,
   fnTagSlotJoinNote,
   fnTagSlotReachNote,
   ikSlotArgs,
@@ -152,6 +154,7 @@ import {
   tyAt,
   tyElemOf,
   tyFieldTyOf,
+  tyHasHole,
   tyKeyOf,
   tyValOf,
 } from "./check_types"
@@ -1961,6 +1964,12 @@ export function placeSigSetCallRows() {
   if fnTagSetIds().length > 0 {
     for t, ms in placeSigDecisionReach() { fnTagSlotReachNote(t, ms) }
     for t, js in placeSigDecisionJoins() { fnTagSlotJoinNote(t, js) }
+    for t, cs in placeSigDecisionCallSets() {
+      fnTagSiteCallsNote(t, cs)
+      for c in cs {
+        if !psHasI(calls, c) { calls.push(c) }
+      }
+    }
   }
   // The sets are built only when some call reads them.
   if calls.length == 0 { return 0 }
@@ -2701,6 +2710,88 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
     if qs.length >= 2 { psJoinSlots(qs, ownSet, out) }
   }
   return out
+}
+
+// For the tag decision, after `placeSigDecisionReach`: per set, the value calls whose callee's
+// type names no set and whose places every instance agrees hold exactly that set's members, no
+// unknown supplier among them (`setOf`).
+export function placeSigDecisionCallSets(): {[i32]: i32[]} {
+  const out: {[i32]: i32[]} = Map()
+  psRevBuild()
+  const done: {[i32]: boolean} = Map()
+  for c in psCallIx {
+    if done[c] ?? false { continue }
+    done[c] = true
+    const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+    if !(cn is Call)
+      || cn.callFn < 0
+      || fnTagCallSetOf(c) >= 0
+      || psCalleeOpen(nonNullTy(nodeTyIxOf(parenPeelIx(cn.callFn)))) {
+      continue
+    }
+    const ps = psCallPlaces(c)
+    let opaque = false
+    for p in ps {
+      if psHasI(setOf(p), -1) { opaque = true }
+    }
+    const ms = if opaque { [] } else { psAgreed(ps) }
+    const t = if ms.length > 0 { fnTagSetHolding(ms) } else { -1 }
+    if t >= 0 && psReadsSlotsAt(ps, t) && !psCheckServes(c) {
+      const l = out[t] ?? []
+      l.push(c)
+      out[t] = l
+    }
+  }
+  return out
+}
+
+// Whether each place of `ps` is a slot read whose every container slot is stored at set `t` (the
+// set its container's type carries there), no unknown container among them and none a parameter's
+// value moves into.
+function psReadsSlotsAt(ps: i32[], t: i32): boolean {
+  let any = false
+  for p in ps {
+    const js = psReadsAt[p] ?? []
+    if js.length == 0 { return false }
+    for j in js {
+      for k in psSet[psAccPlace[j]] ?? [] {
+        if k == PS_OPAQUE_KEY { return false }
+        if psKeyIsFn(k) { continue }
+        const q = psSlots[i32ToStr(psKeyDecl(k))
+          + "/"
+          + i32ToStr(psKeyInst(k))
+          + "/"
+          + psAccName[j]]
+          ?? -1
+        const o = if q >= 0 { psSlotObj[q] ?? -1 } else { -1 }
+        const ct = if o >= 0 && o < P.nodes.length { nonNullTy(nodeTyIxOf(o)) } else { -1 }
+        if ct < 0 || psSlotSetOf(ct, psFieldName(psSlotKey[q] ?? "")) != t {
+          return false
+        }
+        any = true
+      }
+    }
+  }
+  return any
+}
+
+// Whether callee type `t` names a set (the call is that set's already) or is open (a hole or a
+// type parameter), which each instance binds for itself.
+function psCalleeOpen(t: i32): boolean {
+  return t < 0 || fnTagSetOfTy(t) >= 0 || tyHasHole(t) || tyHasTyVar(t)
+}
+
+// Whether the check already serves call `c` an instance of the member it pins there.
+function psCheckServes(c: i32): boolean {
+  for r in instVecRowsOf(c) {
+    if instVecPathAt(r) != IV_SET_CALL { return true }
+  }
+  return false
+}
+
+// Slot key `k` as a type names it: a field slot's key is `f:<name>`.
+function psFieldName(k: string): string {
+  return if k.length > 2 && k[0] == 102 && k[1] == 58 { k.slice(2, k.length) } else { k }
 }
 
 // Per storage set, the other storage sets of slots read through one slot with its own.
