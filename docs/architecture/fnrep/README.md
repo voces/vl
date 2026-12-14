@@ -413,9 +413,11 @@ binding a shared type parameter at a set that misses a value the body writes to 
 ## Status and gaps
 
 Partial: the decision runs over whole-program IR, but owns only the classes it covers.
-- Gap: the check's per-set storage cannot serve a set that a key holds and that is also called at
-  two signatures through one of the generic's results: such a set stays an id, and mono has no
-  spelling for a type parameter bound at it; removed when the decision is per class (FNREP R4-6).
+- Gap: a set a key holds and that any value call calls at two signatures stays an id (storage is
+  per set, program-wide), and mono has no spelling for a type parameter bound at it; nor does the
+  key-held note reach a call inside a body typed per copy (a hole function's, a generic's), a set
+  entering through another call's result, or a UFCS receiver alone; removed when the decision is
+  per class (FNREP R4-6).
 - Gap: a function value handed at a written closed parameter whose signature holds a function (a
   higher-order or function-returning slot) joins the parameter's class, so the decision can
   re-type the parameter after `collectCloSigs` keyed its `$fnsig`, and the table thunk refuses;
