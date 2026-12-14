@@ -11389,7 +11389,9 @@ function repStamp(ix: i32, t: i32): i32 {
 // its own type and is stamped, which storage over the IR settles; so is a `t` holding a type
 // parameter, no type a value is built at, which each instance reads at its own types. 1.
 function builtTyStamp(ix: i32, t: i32): i32 {
-  if tyHasTyVar(t) { return repStamp(ix, t) }
+  if tyHasTyVar(t) || (nodeAt(ix) is ObjLit || listOfRecords(t)) && !builtAtClosedFnSlots(ix, t) {
+    return repStamp(ix, t)
+  }
   if elabCapLive() {
     if adoptEvalOn { adoptEvalReps[ix] = t }
     elabCapTy[ix] = t
@@ -11399,6 +11401,33 @@ function builtTyStamp(ix: i32, t: i32): i32 {
   nodeBuiltAtDst[ix] = true
   nodeTySetGrow(ix, t)
   return 1
+}
+
+// Whether record or list-of-records literal `ix` built at `t` takes `t` as its type: `t`'s records
+// hold a function field, each closed, and `ix` is in no generic or hole function's body, whose
+// instances adopt apart.
+function builtAtClosedFnSlots(ix: i32, t: i32): boolean {
+  let d = tyAt(t)
+  while d is TyArray { d = tyAt(tyElemOf(d)) }
+  if !(d is TyObj) { return false }
+  let fns = 0
+  for ft in d.objFieldTypes {
+    if tyAt(nonNullTy(ft)) is TyFunc {
+      if tyHasHole(ft) || tyHasTyVar(ft) { return false }
+      fns = fns + 1
+    }
+  }
+  if fns == 0 { return false }
+  const fd = recEnclosingFn(ix)
+  const f = if fd >= 0 { nodeAt(fd) } else { null }
+  if f is FuncDecl {
+    if f.fnTyParams.length > 0 { return false }
+    for q in f.fnParams {
+      const pn = nodeAt(q)
+      if pn is Param && pn.parType < 0 { return false }
+    }
+  }
+  return true
 }
 
 // Whether `t` is a list, at any depth, whose innermost elements are records.
