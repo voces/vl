@@ -424,8 +424,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   only where every argument reaching it carries that set (`elabHolderSetCovers`), and otherwise
   hold it as a closure, whose holder conversion is refused, until R3-3, where the join reads
   place-sig's classes at every annotation position `bindGenWalk` reaches and `elabHolderSetCovers`
-  and the holder binding in `elabSetArgBind` are deleted. Nor does it cover a flow
-  crossing declarations (a nested generic's own parameter written to the encloser's slot), or a
+  and the holder binding in `elabSetArgBind` are deleted. A flow from another declaration's type
+  parameter (a nested generic's own parameter written to the encloser's slot) is recorded too
+  (`tvFlowFromAnother`): the encloser's parameter then binds no one call's set and is held as a
+  closure, and a holder of it (`F[]`) keys it at no holder's set, so such a holder is refused
+  until R3-3. It does not yet cover a declared function a nested non-generic writes (no type
+  parameter's value reaches the check), a local alias of the parameter read after the write, or a
   value join built without `assignable` (an `if` value).
 - Gap: a spread is a move into its literal (place-sig's Orientation), but the check holds no set
   under one, and mono's slot delivery (`compiler/emit_mono.vl:monoStoredSlotFnTy`) does not follow
@@ -537,7 +541,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   container slot like a record's field; one with no list node to re-type (a rep-keyed place) is
   held. A class with a record under a list element, or with a literal nested in a literal no
   binding of the class names, is held (`held-record-nested`): such a container builds at the type
-  recorded before the decision. The re-type moves a list's function leaves only, so a class whose
+  recorded before the decision. A fresh literal among them is built at its delivery's row
+  (`compiler/ir_build.vl:freshRouteOf`), at any depth; a bound container or a call's result is not,
+  and is refused, until the decision stores such a container at its join's row. The re-type moves a list's function leaves only, so a class whose
   lists' elements differ elsewhere (a `| null`, a record's shape, a leaf of another class's set) is
   held (`held-list-convert`); a nullable function slot is held (`held-shape`). Containers along a slot path are
   re-typed outward, each at the container type minted with the slot below it
