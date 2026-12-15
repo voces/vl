@@ -4237,6 +4237,17 @@ export function irFnrepRetype(): i32 {
   for r9, i9 in decRoot {
     setKeyOf[r9] = membersKey(decMembers[i9]) + "|" + (unitsOfRoot[r9] ?? "")
   }
+  // Each place type's places, so a set's carriers are found from its types.
+  const tyPlaces: {[i32]: i32[]} = Map()
+  let tq = 0
+  while tq < placeTy.length {
+    if placeTy[tq] >= 0 {
+      const l = tyPlaces[placeTy[tq]] ?? []
+      l.push(tq)
+      tyPlaces[placeTy[tq]] = l
+    }
+    tq = tq + 1
+  }
   boxesMemo = Map()
   const allOf: {[i32]: i32[]} = Map()
   let pa = 0
@@ -4589,12 +4600,15 @@ export function irFnrepRetype(): i32 {
     // takes the set its siblings share, tagged at its mint (`fnSetDecidedTag`).
     const s0 = if kind == "closure" { -1 } else { fnTagSetOfMembers(sorted) }
     // A class with no re-typed container, or one held in a keyed container, whose members' set has
-    // a type keeps today's storage: its instances are keyed by that type's storage (R4-4).
+    // a type keeps today's storage: its instances are keyed by that type's storage (R4-4). So does
+    // one whose set a place of no decided class carries: a flow the walk did not follow.
     if (
       s0 >= 0
       && !fnTagSetIsTagged(s0)
       && fnTagSetTy(s0) >= 0
-      && (recN.length == 0 || keyedContainer(recN))
+      && (recN.length == 0
+        || keyedContainer(recN)
+        || setCarriedUndecided(s0, r, recN, tyPlaces))
     ) {
       decHeldSharedSet = decHeldSharedSet + 1
       decWhy[r] = "held-shared-set"
@@ -6239,6 +6253,34 @@ function capturePar(u: i32, q: i32): boolean {
   const sl = placeParSlot[q] ?? -1
   const i = sl - envSlotShift(fx)
   return fd is FuncDecl && sl >= 0 && (i < 0 || i >= fd.fnParams.length)
+}
+
+// Whether a place outside class `r` and its re-typed containers `recN` (node, frame pairs), in no
+// class the decision decides, holds a type carrying set `s`: a flow into the class the walk did
+// not follow, which a set minted for the class would not reach.
+function setCarriedUndecided(
+  s: i32,
+  r: i32,
+  recN: i32[],
+  tyPlaces: {[i32]: i32[]},
+): boolean {
+  const boxes: {[i32]: boolean} = Map()
+  let i = 0
+  while i < recN.length {
+    boxes[recN[i]] = true
+    i = i + 2
+  }
+  for t in tysCarryingSet(s) {
+    for q in tyPlaces[t] ?? [] {
+      const rq = find(q)
+      if rq != r
+        && !(boxes[placeNodeOf(q)] ?? false)
+        && (decRoot[rq] ?? -1) < 0 {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 // The keyed unit whose frame is `fx`, or -1: a generic instance, built from a copy of its template.
