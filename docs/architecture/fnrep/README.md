@@ -288,7 +288,13 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     id. A set a call hands a hole lambda that two members provably call at differing closed
     argument lists is an extern, no tagged dispatch: the lambda would have no one id
     (`ftLamArgsAgree`, each member's instance read from `holeBindInstance`). It then asks the next check for an adapter at each delivery of a tagged set, or one whose
-    result widens, and refuses a call through an untagged set that owes one.
+    result widens, and refuses a call through an untagged set that owes one. A value stored into a
+    list element or a map value is held as that slot stores it; a slot whose function type,
+    directly or through nested lists, is open at a hole or a type variable has no signature a
+    closure could take, so what it holds stays ids (`compiler/check_fn_tag.vl:ftSlotOpen`). Map
+    values past the first slot are not walked: a map of maps is stored by its own value mint, not
+    by ids. A container type holds ids through its lists, records and map values alike
+    (`compiler/check_elab_cap.vl:fnTagHoldsTy`), so an instance handed one is set-bound.
   - The joins the rule decides are minted before it (`compiler/check_elab_cap.vl:fnTagWriteJoinsMint`):
     each holder an un-annotated parameter's value moves into in its own body (the parameter, a
     record field it is handed, a list it seeds) holds the union of what every call hands it and
@@ -543,6 +549,8 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   the pre-unit hold `compiler/ir_fnrep.vl:irFnrepParamHolds`. Each is a co-producer of the class's
   storage beside `irFnrepDecide`; removed by FNREP R4-6, when the IR decision decides every held
   class and the check writes no mark (with R4-6's storage half).
+- A map of a map of a list of a hole function is refused at emit (`map store value type`): the
+  open-slot rule walks no map past the first slot, and no value mint holds an open closure list.
 - Gap: place-sig's set-less slot rule reads a written parameter's write join from fn-tag's table
   (`compiler/check_place_sig.vl:psSlotInitSets`), for a slot initialised from the parameter's own
   read where only nested functions write it: a second producer of the set that read holds, keyed on
