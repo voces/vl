@@ -10,11 +10,14 @@ import {
   Ident,
   Index,
   LetDecl,
+  LoopVar,
   Member,
+  Node,
   NumLit,
   ObjLit,
   P,
   Param,
+  RetStmt,
   fnNameIsLambda,
   nodeAt,
   nodeChildren,
@@ -483,7 +486,8 @@ export function ftValueCalls(): {[i32]: i32[]} {
   ftUnfollowedArgs = []
   ftOddHanded = Map()
   ftLitLambdaCalls = []
-  ftMapWalks = []
+  ftParamPlaces = []
+  ftPassed = Map()
   // A hole parameter's calls, as field name ("" for the parameter itself) and call; the types each
   // direct call hands it.
   const fieldCalls: {[i32]: string[]} = Map()
@@ -530,11 +534,8 @@ export function ftValueCalls(): {[i32]: i32[]} {
     // un-annotated `const` (`calleeFnDeclOf`), else each member of the set its callee holds.
     const cd = if cf >= 0 { ftCalleeFnOf(cf, [], false, [false]) } else { -1 }
     const runs: i32[] = if cd >= 0 { [cd] } else if s >= 0 { fnTagMembers(s) } else { [] }
-    // A walk of a map: a `for` loop's iterable, or `.values()`, `.keys()` or `.entries()`.
-    const wm = if n is Member
-      && (n.memProp == "values" || n.memProp == "keys" || n.memProp == "entries") { parenPeelIx(n.memObj) } else { -1 }
-    if n is ForIn { ftMapWalks.push(parenPeelIx(n.fiIter)) }
-    if wm >= 0 { ftMapWalks.push(wm) }
+    if n is Ident && ftParamPlace(x, []) { ftParamPlaces.push(x) }
+    ftMarkPassed(n)
     // A call of a lambda written inside a literal, which the check types apart from the call.
     if n is Call && cd >= 0 && !ftCalleePlain(cf) { ftLitLambdaCalls.push(x) }
     // A call that runs no function the check names hands its function values nowhere it follows.
@@ -634,11 +635,67 @@ let ftHandedLast: {[i32]: i32[]} = Map()
 let ftHoleParamLast: {[i32]: i32} = Map()
 // The arguments of calls that run no function the check names (`ftValueCalls`).
 let ftUnfollowedArgs: i32[] = []
-// The expressions a `for` loop or a map's `.values()`, `.keys()` or `.entries()` walks.
-let ftMapWalks: i32[] = []
+// The reads of an un-annotated parameter itself, or of a loop variable over one (`ftParamPlace`).
+let ftParamPlaces: i32[] = []
+// The expressions read by a key (`.get`, `.has`, `.set`, `.delete`, an index), or bound, returned
+// or handed to a call, rather than read whole where they stand.
+let ftPassed: {[i32]: boolean} = Map()
 
-// The walked expressions `ftValueCalls` found (`ftMapWalks`).
-export function ftMapWalkNodes(): i32[] { return ftMapWalks }
+// The parameter reads `ftValueCalls` found read whole where they stand.
+export function ftParamPlaceNodes(): i32[] {
+  const out: i32[] = []
+  for x in ftParamPlaces {
+    if !(ftPassed[x] ?? false) { out.push(x) }
+  }
+  return out
+}
+
+// Notes the operands node `n` reads by a key, binds, returns or hands on (`ftPassed`).
+function ftMarkPassed(n: Node) {
+  const keyed = if n is Member
+    && (n.memProp == "get"
+    || n.memProp == "has"
+    || n.memProp == "set"
+    || n.memProp == "delete") { n.memObj } else { -1 }
+  const indexed = if n is Index { n.idxArr } else { -1 }
+  const bound = if n is LetDecl { n.letInit } else { -1 }
+  const returned = if n is RetStmt { n.retArg } else { -1 }
+  const args: i32[] = if n is Call { n.callArgs } else { [] }
+  for o in [keyed, indexed, bound, returned] {
+    if o >= 0 { ftPassed[parenPeelIx(o)] = true }
+  }
+  for o in args { ftPassed[parenPeelIx(o)] = true }
+}
+
+// Whether `x` reads an un-annotated parameter itself, or a loop variable over one; `seen` holds
+// the loops already crossed.
+function ftParamPlace(x: i32, seen: i32[]): boolean {
+  const d = if x >= 0 && x < P.nodes.length && nodeAt(x) is Ident { identDeclOf(x) } else { -1 }
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  const bare = if dn is Param { dn.parType < 0 } else { false }
+  const lp = if dn is LoopVar { dn.lvLoop } else { -1 }
+  if bare || lp < 0 || i32ListHas(seen, lp) { return bare }
+  seen.push(lp)
+  const l = nodeAt(lp)
+  return if l is ForIn { ftParamPlace(parenPeelIx(l.fiIter), seen) } else { false }
+}
+
+// The types hole type `t` takes under every chain of callers handing its parameter another
+// parameter's hole (`ftHoleRootTys`, repeated); `seen` holds the parameters already crossed.
+export function ftHoleRootTysDeep(t: i32, seen: i32[]): i32[] {
+  const out: i32[] = []
+  const pd = ftHoleParamOf(t)
+  if pd < 0 || i32ListHas(seen, pd) { return out }
+  seen.push(pd)
+  for h in ftHoleRootTys(t) {
+    const more = if h >= 0 && ftHoleParamOf(h) >= 0 { ftHoleRootTysDeep(h, seen) } else { [] }
+    if more.length == 0 && !i32ListHas(out, h) { out.push(h) }
+    for m in more {
+      if !i32ListHas(out, m) { out.push(m) }
+    }
+  }
+  return out
+}
 
 // The calls of a lambda a literal holds directly (`ftCalleePlain` false, `ftCalleeFnOf` found).
 let ftLitLambdaCalls: i32[] = []
@@ -709,16 +766,10 @@ export function ftHoleParamOf(t: i32): i32 {
   return if r >= 0 { ftHoleParamLast[r] ?? -1 } else { -1 }
 }
 
-// The types the callers hand the un-annotated parameter whose hole `t` roots at, as handed (not
-// derived down a place); none where it roots at no such hole.
-export function ftHoleHandedTys(t: i32): i32[] {
-  const pd = ftHoleParamOf(t)
-  return if pd >= 0 { ftHandedLast[pd] ?? [] } else { [] }
-}
-
 // Forgets the last program's hand-off tables, once per check.
 export function ftHandedReset() {
-  ftMapWalks = []
+  ftParamPlaces = []
+  ftPassed = Map()
   ftUnfollowedArgs = []
   ftOddHanded = Map()
   ftLitLambdaCalls = []
