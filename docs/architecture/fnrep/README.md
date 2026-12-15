@@ -170,11 +170,17 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 - **Producers** (write the fact):
   - `compiler/ir_fnrep.vl:irFnrepDecide`: the class decision, over the walk's union-find.
   - `compiler/fnrep_state.vl:fnrepResultSet`: the decided storage of a function's result.
-  - `compiler/fnrep_state.vl:fnrepParamSet`: the decided storage of a function's parameter, in
-    every unit, by slot and declared index. A parameter's kind is read there
-    (`compiler/fnrep_param_kind.vl:fnDecidedParamKind`) by the closure-signature token
+  - `compiler/fnrep_state.vl:fnrepParamSet`: the decided storage of a function's parameter, by
+    slot and declared index, in every unit for a parameter of one function type a decided class
+    writes; a container parameter only in a keyed, untyped or record place (`sigTabled`). The
+    signature readers read it ahead of the parameter's node: the `$fnsig` key
+    (`compiler/emit_classify.vl:fnSigKeyOf`, `fnSigParamOpen`, through
+    `compiler/fnrep_decided.vl:fnrepParamStoredTy`), the closure-signature token
     (`compiler/emit_fn_ret_kinds.vl:cloParamTok`) and the captured call's argument arm
-    (`compiler/wasmEmit.vl:capturedArgArmOf`), not off the parameter's node.
+    (`compiler/wasmEmit.vl:capturedArgArmOf`), both through
+    `compiler/fnrep_param_kind.vl:fnDecidedParamKind`. A held or undecided parameter and a bundle
+    parameter answer at the annotation's kind (`vtKindOfParam`), today's storage; a bundle
+    parameter's readers (`bundleHeldTy`, `bundlePickOf`) are the bundle record's gap below.
   - Legacy co-producer, run before any unit is built, removed by FNREP R4-6: `compiler/ir_fnrep.vl:irFnrepParamHolds`. A keyed
     instance's parameter whose checked type carries no tagged set, whose every read is written into
     one binding typed at tagged set S there (`compiler/check_write_scan.vl:cwParamCellOf`), and whose
