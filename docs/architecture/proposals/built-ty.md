@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `built-ty`
 
-**Status:** planned
+**Status:** partial
 
 **Invariant.** Every delivery's conversion is `irConvert(repOf(builtTy(src)), repOf(placeTy(dst)))`,
 a function of two types, and between two union types, which share one box rep, it reads the type
@@ -18,6 +18,8 @@ Two writers disagreeing on the type a value was built at, so a delivery converts
   the one destination type its uses name, written as the node's type, not a stamp beside it. A
   `null` keeps type `null` as its built type and takes only its rep from the destination, because
   lowering needs the type to know the value is a null; a null's type and rep differ by design.
+  A call whose callee hands back only list literals is built where it is delivered
+  (`compiler/check_fit_rules.vl:callBuildsRetLits`, from `ctxTyStamp`), and so are those literals.
 - **Comparison operands:** `==` and `!=` are a symmetric delivery position; a fresh-literal operand
   adopts the other operand's type, so both reach the compare at one rep.
 - **Readers:** the rep producer (`compiler/emit_rep.vl:repOfTy`), every IR delivery through
@@ -44,6 +46,18 @@ The built type is one fact once INST keys instances by the adopted type. It dele
 `compiler/check_fit_rules.vl:recordRepTyAdopt`'s side table. The verifier then checks every IR move
 against the destination row's layout (today `compiler/ir_verify.vl:varRowsWhy` checks one join and
 one copy); a disagreement is an internal error at the building function.
+
+## Gaps
+
+- The build is held twice until the round readers move: the producer writes it to
+  `compiler/check_core_state.vl:nodeBuiltTy` and to the node type, and a later round may re-derive
+  the node type, so readers during the check ask `adoptedTyAt` or `nodeBuiltTyOr`, which read the
+  table first; `nodeBuiltCommit` writes each build back to the node type at the end of the check.
+  A node built at two types is an internal error at the producer. The step that retires the table
+  is the node-type writer refusing to overwrite a built node with another type, which makes every
+  round agree and deletes the commit.
+- A record literal outside the function-slot gates keeps its rep stamp; it moves to the table
+  with the producer's literal rule.
 
 ## Open questions
 

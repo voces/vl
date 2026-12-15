@@ -207,6 +207,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     win: every reader below takes the decided entry at the reader's unit and source first and
     falls back to the check's mark only where the decision wrote none (a creation it did not
     walk or held, or one read under a key other than the walk's).
+    Its join clause holds a one-member set as a closure where a value join meets it beside an arm
+    holding a closure, read at the arm's template type. That syntactic reading of a join's arms is
+    a co-producer of storage, removed with the rest by R4-6. A re-point and a slot write that meet
+    a closure are not read; a closure there needs the slot's place storage too.
   - Each set a container slot is stored at (its container's element or field type, or the set an
     access of the slot is typed at where that set holds every member) that misses a known member
     place-sig's decision build reaches in the slot (`fnTagSlotReaches`) is held as closures; so is,
@@ -537,6 +541,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   the pre-unit hold `compiler/ir_fnrep.vl:irFnrepParamHolds`. Each is a co-producer of the class's
   storage beside `irFnrepDecide`; removed by FNREP R4-6, when the IR decision decides every held
   class and the check writes no mark (with R4-6's storage half).
+- Gap: place-sig's set-less slot rule reads a written parameter's write join from fn-tag's table
+  (`compiler/check_place_sig.vl:psSlotInitSets`), for a slot initialised from the parameter's own
+  read where only nested functions write it: a second producer of the set that read holds, keyed on
+  the read's spelling. A copy, a join arm, a lambda write and a write in the parameter's own body
+  are not counted. Removed by place-sig's place-version step (a write starts a new place version),
+  or by fn-tag exporting the set a read holds.
 - Legacy: the check spells a tagged set in a container slot at its `i32` id or at the set's type
   (`compiler/check_elab_cap.vl:fnTagRepTyOf`, `fnTagStoredTyOf`): a record field is the id where
   the tag decision recorded the set as having no one closure signature (`fnTagNoOneSigNote`: its
