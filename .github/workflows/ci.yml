@@ -747,17 +747,19 @@ jobs:
     needs: seed
     if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true'
     runs-on: ubuntu-latest
-    # Five parallel parts of one job, so the CI critical path is the longest part, not the sum
-    # (proof-latency-2026-12.md §7 item 4): `suites` the tests/vl root, `opt` tests/vl-opt and
-    # tests/vl-instruments, `scripts` tests/vl-scripts, `oracle` the independent oracle, the typed
-    # generator, rep-fuzz, the probes and the distilled corpus, `ratchets` the self-lint, the
-    # ratchets and the small rows. Every part pays the same setup. A `fast` run has no `oracle` row, so it starts no
-    # `oracle` part. One red part never cancels another.
+    # Seven parallel parts of one job, so the CI critical path is the longest part, not the sum
+    # (proof-latency-2026-12.md §7 item 4): `suites` the tests/vl root, `opt` tests/vl-opt,
+    # `instruments` tests/vl-instruments, `scripts` tests/vl-scripts, `oracle` the independent
+    # oracle, the typed generator, rep-fuzz and the probes, `distilled` the distilled corpus,
+    # `ratchets` the self-lint, the ratchets and the small rows. Every part pays the same setup
+    # (about 20 s), and each is kept near 100 s so no one of them is the run's last job. A `fast`
+    # run has none of `opt`, `instruments`, `oracle` and `distilled`. One red part never cancels
+    # another.
     name: checks (${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.fast && '["suites","scripts","ratchets"]' || '["suites","opt","scripts","oracle","ratchets"]') }}
+        part: ${{ fromJSON(inputs.fast && '["suites","scripts","ratchets"]' || '["suites","opt","instruments","scripts","oracle","distilled","ratchets"]') }}
     steps:
       - name: Seed cache location
         run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
@@ -897,7 +899,7 @@ jobs:
       # emitter-state audit), which re-run a script over the tree; a root of its own so tests/vl
       # and tests/vl-opt stay under their split lines (coordinator ruling, 2026-12-04).
       - name: vl test suite (tests/vl-instruments)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'opt' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'instruments' }}
         run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-instruments
 
       # Dogfood: `vl` lints + fmt-checks its own source (`compiler/*.vl` + driver + `std/`),
@@ -1010,13 +1012,13 @@ jobs:
       # `distilled corpus` row with the same command: red only when a cell that ran stops running
       # or a floor cell goes silent. Gate-only, it let #5429 merge 7 classes runs -> not-runs
       # (108 census cells) on 2026-11-01. Not `--verify-fresh` (the master-only baseline-freshness
-      # half stays in gate.sh): a branch is meant to disagree with the committed baseline. It rides
-      # the oracle part, whose other rows take about a minute, rather than a job of its own that
-      # spent about 20 s of setup on 53 s of work. The cell-module cache is keyed on the compiled
+      # half stays in gate.sh): a branch is meant to disagree with the committed baseline. It has
+      # the `distilled` part to itself: beside the oracle part's four small rows it made that part
+      # the run's last job. The cell-module cache is keyed on the compiled
       # modules' bytes, so it carries across seeds: a compiler change re-compiles only the cells
       # whose module bytes it moved.
       - name: Cache the distilled cell modules
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'oracle' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'distilled' }}
         uses: actions/cache@v5
         with:
           path: ~/.cache/vl-distilled
@@ -1025,7 +1027,7 @@ jobs:
             vl-distilled-${{ runner.os }}-
 
       - name: Distilled corpus (no working cell stops running)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'oracle' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'distilled' }}
         run: scripts/vl-host/target/release/vl run scripts/silent-sweep/distilled/regress.vl --compiler build/vl-compiler.wasm -- build/vl-compiler.wasm
         env:
           JOBS: "4"
@@ -1401,10 +1403,14 @@ jobs:
       matrix:
         part: ["1", "2"]
     # Each part runs its steps only when the seed job says a pull request reaches them: part 1
-    # (plumb-shape, the first scaling shard) by `cost`, part 2 (the L2 tripwire) by `l2`
-    # (scripts/ci-needs.sh). Skipped steps stay green.
+    # (plumb-shape, the first scaling shard) by `cost`, its second scaling shard and part 2 (the
+    # L2 tripwire) by `l2` (scripts/ci-needs.sh). Skipped steps stay green.
     env:
-      RUN: ${{ (matrix.part == '1' && needs.seed.outputs.cost == 'true' && needs.seed.outputs.tier == 'full') || (matrix.part == '2' && needs.seed.outputs.l2 == 'true') }}
+      # Part 1 also holds the scaling shape's second shard when the L2 tripwire is reached: on the
+      # fast tier part 1 had nothing else to do, while part 2 (the tripwire, 110 s) was the
+      # longest job of the run.
+      RUN: ${{ (matrix.part == '1' && ((needs.seed.outputs.cost == 'true' && needs.seed.outputs.tier == 'full') || needs.seed.outputs.l2 == 'true')) || (matrix.part == '2' && needs.seed.outputs.l2 == 'true') }}
+      COST: ${{ matrix.part == '1' && needs.seed.outputs.cost == 'true' && needs.seed.outputs.tier == 'full' }}
     steps:
       - name: Seed cache location
         run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
@@ -1481,18 +1487,25 @@ jobs:
       # binaryen here, so `-O`'s wasm-opt step is skipped; the tool reads each build's
       # rusage through GNU time, which it refuses to run without.
       - name: Plumb-shape cost (ratchet)
-        if: env.RUN == 'true' && (matrix.part == '1')
+        if: env.COST == 'true'
         run: |
           test -x /usr/bin/time || (sudo apt-get update -q && sudo apt-get install -y -q time)
           scripts/vl-host/target/release/vl run scripts/plumb-shape-cost.vl --compiler build/vl-compiler.wasm -- --check --require-fuel
 
       # Same-work-different-shape program pairs graded on the ratio of their guest fuel.
-      - name: Cost ratchets (scaling shape)
-        if: env.RUN == 'true'
+      - name: Cost ratchets (scaling shape, shard 1 of 2)
+        if: env.COST == 'true'
         run: deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_scaling_shape_test.ts
         env:
           SELFHOST_NATIVE_ALIGN: "1"
-          VL_SCALING_SHARD: ${{ matrix.part }}/2
+          VL_SCALING_SHARD: 1/2
+
+      - name: Cost ratchets (scaling shape, shard 2 of 2)
+        if: matrix.part == '1' && needs.seed.outputs.l2 == 'true'
+        run: deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_scaling_shape_test.ts
+        env:
+          SELFHOST_NATIVE_ALIGN: "1"
+          VL_SCALING_SHARD: 2/2
 
       # The base master the L2 tripwire grades against: the merge-base with origin/master, from the
       # one helper (scripts/ci-merge-base.sh deepens the shallow checkout narrowly first).
