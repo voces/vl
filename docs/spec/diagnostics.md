@@ -135,7 +135,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `map-has-guard-reread` | info | a `has` test guarding a read of the same key, `m[k]` or `m[k] as!` |
 | `union-let-no-melt` | info | a union-typed `let` written on more than one path inside a loop |
 | `contained-arm-is-test` | hint | `x is T` where `T` is contained in another of `x`'s arms, so the test tests the value |
-| `redundant-type` | hint | a binding's annotation equal to what the checker infers ([D3.3](#d3-3)) |
+| `redundant-type` | hint | a `let` or `const` annotation equal to what the checker infers ([D3.3](#d3-3)) |
 | `identity-null-test` | hint | `x === null` or `x !== null`, a null test that `==` spells |
 | `float-list-as-vector` | hint | a 2-to-4-element float list used only at fixed indexes |
 | `shift-mask-is-logical-shift` | hint | `(x >> k) & mask` that is exactly `x >>> k` |
@@ -184,19 +184,19 @@ print(f(1)) // prints 2
 or function so named gets no finding.
 
 ```vl
-function f(_x: i32) {
+function f(_x: i32, y: i32) { // warns: Unused parameter `y`
   let _a = 1
   return 0
 }
-print(f(1)) // prints 0
+print(f(1, 2)) // prints 0
 ```
 
 > Why: The leading `_` already says the binding is unused on purpose; a finding that repeats it
 > is noise.
 
-<a id="d3-3"></a>**D3.3** A redundant-type hint is reported only on a `let` or `const` binding's annotation,
-and not on an exported binding, whose annotations are its API. A function's return annotation is
-never reported: it documents the signature.
+<a id="d3-3"></a>**D3.3** A redundant-type hint is reported only on a `let` or `const` binding's annotation.
+An annotation that is part of a signature, an exported binding's or a function's or lambda's
+return, is never reported: it documents the API.
 
 ```vl
 export const k: i32 = 1
