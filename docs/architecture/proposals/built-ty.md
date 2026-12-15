@@ -18,6 +18,8 @@ Two writers disagreeing on the type a value was built at, so a delivery converts
   the one destination type its uses name, written as the node's type, not a stamp beside it. A
   `null` keeps type `null` as its built type and takes only its rep from the destination, because
   lowering needs the type to know the value is a null; a null's type and rep differ by design.
+  A call whose callee hands back only list literals is built where it is delivered
+  (`compiler/check_fit_rules.vl:callBuildsRetLits`, from `ctxTyStamp`), and so are those literals.
 - **Comparison operands:** `==` and `!=` are a symmetric delivery position; a fresh-literal operand
   adopts the other operand's type, so both reach the compare at one rep.
 - **Readers:** the rep producer (`compiler/emit_rep.vl:repOfTy`), every IR delivery through
