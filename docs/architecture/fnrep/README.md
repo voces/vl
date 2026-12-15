@@ -558,10 +558,20 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   derived-hole table's place reads and results (`HDW_PLACE_RESULT`), so a value join of a place and
   the parameter (`if c { xs[0] } else { h }`) is no call of the set; folds into FNREP R4-6, whose
   IR decision reads each instance's calls.
-- Gap: a bare hole delivered at a closed function type carries only what a direct call hands its
-  parameter (`ftHoleRootTys` over `ftValueCalls`' handed table): a hand-off through another hole
-  parameter (`apply(run, v)`) or a call through a record field's lambda records none, so that
-  delivery reads no set; folds into FNREP R4-6.
+- Gap: a bare hole delivered at a closed function type is adapted only where its parameter is
+  handed plainly (`ftValueCalls`: a lambda written at a call whose callee a `const` or a constant
+  literal's field names, `ftCalleeFnOf`). A hand-off a record field's lambda receives by a route the
+  adapter does not cover is refused at check (`ftOddHandedOf`, `ftUnfollowedArgNodes`,
+  `ftLitLambdaCallNodes`): a `const`-bound maker (its closure created through a function-value
+  cell), a hole parameter a by-name call handed the forwarder, a `let`-bound record, or a lambda a
+  nested literal holds; running them folds into FNREP R4-6.
+- Gap: a map whose values are a tagged set's ids, handed to an un-annotated parameter under a
+  non-string key, is read whole (walked, `.length`) at the string-keyed map's storage where the
+  read is the parameter itself, a loop variable over it, or a binding of that loop variable; the
+  check refuses those reads (`fnTagDecide`, `ftParamPlaceNodes`). A keyed read, a binding, a
+  return, a call argument, a join arm, a lambda's capture and a field or element read are lowered
+  at the handed map and run. Removed by FNREP R4-6, when the instance's parameter read is lowered
+  at its handed key.
 - Gap: the check's rule makes a set an extern where any one of its whole deliveries passes
   `ftCloCovers`, not only where every delivery does; it folds into one per-set decision over the
   gathered deliveries, removed with the check's rule by FNREP R4-6.

@@ -251,6 +251,7 @@ jobs:
       bin_key: ${{ steps.keys.outputs.bin }}
       rustc: ${{ steps.keys.outputs.rustc }}
       cost: ${{ steps.ir.outputs.cost }}
+      corpus: ${{ steps.ir.outputs.corpus }}
       reused: ${{ steps.reuse.outputs.reused }}
       l2: ${{ steps.ir.outputs.l2 }}
       engine: ${{ steps.ir.outputs.engine }}
@@ -308,7 +309,12 @@ jobs:
         id: keys
         run: |
           echo "bin=vl-bin-${{ runner.os }}-$(rustc -V | tr ' ' '_')-${{ hashFiles('scripts/vl-host/Cargo.lock', 'scripts/vl-host/Cargo.toml', 'scripts/vl-host/build.rs', 'scripts/vl-host/src/**', 'compiler/check_intrinsics.vl', 'runtime/loader.js') }}" >> "$GITHUB_OUTPUT"
-          echo "seed=vl-seed4-${{ runner.os }}-${{ hashFiles('compiler/*.vl') }}-${{ hashFiles('scripts/vl-host/Cargo.lock', 'scripts/vl-host/src/**', 'scripts/warm-seed.sh') }}-${{ hashFiles('std/*.vl', 'scripts/refresh-compiler.sh', 'scripts/optimize-seed.sh', 'scripts/fetch-binaryen.sh', 'scripts/lib/fixpoint-seed.sh') }}" >> "$GITHUB_OUTPUT"
+          seed="vl-seed4-${{ runner.os }}-${{ hashFiles('compiler/*.vl') }}-${{ hashFiles('scripts/vl-host/Cargo.lock', 'scripts/vl-host/src/**', 'scripts/warm-seed.sh') }}-${{ hashFiles('std/*.vl', 'scripts/refresh-compiler.sh', 'scripts/optimize-seed.sh', 'scripts/fetch-binaryen.sh', 'scripts/lib/fixpoint-seed.sh') }}"
+          # The fast tier ships compile 1's plain output unproven, so its entry lives under a
+          # namespace of its own (`vl-seed4f`): no run takes it for a proven seed, and the
+          # `restore-keys` below still offer the proven entries as a start.
+          if [ "${{ steps.tier.outputs.tier }}" = fast ]; then seed="vl-seed4f-${seed#vl-seed4-}"; fi
+          echo "seed=$seed" >> "$GITHUB_OUTPUT"
           echo "rustc=$(rustc -V | tr ' ' '_')" >> "$GITHUB_OUTPUT"
 
       # The tree this pull_request run tests (refs/pull/N/merge, the head merged onto the base
@@ -321,7 +327,7 @@ jobs:
       - name: Does this change reach ci-cost part 1
         id: ir
         run: |
-          if [ "${{ github.event_name }}" != pull_request ]; then printf 'cost=true\nl2=true\nengine=true\n' >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "${{ github.event_name }}" != pull_request ]; then printf 'cost=true\nl2=true\nengine=true\ncorpus=true\n' >> "$GITHUB_OUTPUT"; exit 0; fi
           # ci-cost part 2 and engine parity (ci-release-shape): each NEEDED list is
           # scripts/ci-needs.sh; a job it does not reach skips its steps and stays green.
           changed=$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" || true)
@@ -330,6 +336,8 @@ jobs:
           re='^(compiler/|std/|scripts/vl-host/|scripts/plumb-shape|tests/vl_scaling_shape_test\.ts$|\.github/workflows/ci\.yml$)'
           hit=$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" | grep -E -m1 "$re" || true)
           if [ -n "$hit" ]; then echo "cost=true" >> "$GITHUB_OUTPUT"; else echo "cost=false" >> "$GITHUB_OUTPUT"; fi
+          # The corpus oracle joins the fast tier for a change to the compiler or std (checks-suites).
+          if printf '%s\n' "$changed" | grep -Eq '^(compiler/|std/)'; then echo "corpus=true" >> "$GITHUB_OUTPUT"; else echo "corpus=false" >> "$GITHUB_OUTPUT"; fi
 
       - name: Record the tested tree
         if: github.event_name == 'pull_request'
@@ -409,7 +417,13 @@ jobs:
         id: reuse
         if: steps.verdict.outputs.heavy == 'true' && steps.seedcache.outputs.cache-hit == 'true' && (github.event_name == 'pull_request' || inputs.fast)
         run: |
-          if [ -s build/vl-compiler.wasm ] && [ -s build/vl-compiler.wasm.src ] && [ -s build/vl-compiler.fixpoint.wasm ] \
+          if [ "${{ steps.tier.outputs.tier }}" = fast ]; then
+            # A fast-tier entry is compile 1's plain output with its provenance, nothing more.
+            if [ -s build/vl-compiler.wasm ] && [ -s build/vl-compiler.wasm.src ]; then
+              echo "reused=true" >> "$GITHUB_OUTPUT"
+              echo "exact hit ${{ steps.keys.outputs.seed }}: the fast tier's compile 1 of these inputs"
+            fi
+          elif [ -s build/vl-compiler.wasm ] && [ -s build/vl-compiler.wasm.src ] && [ -s build/vl-compiler.fixpoint.wasm ] \
               && [ "$(cat build/vl-compiler.wasm.optimized 2>/dev/null)" = "vl-compiler.fixpoint.wasm $(sha256sum build/vl-compiler.fixpoint.wasm | cut -d' ' -f1)" ]; then
             echo "reused=true" >> "$GITHUB_OUTPUT"
             echo "exact hit ${{ steps.keys.outputs.seed }}: the ladder proved this seed on these inputs"
@@ -467,9 +481,17 @@ jobs:
           grep -m1 'model name' /proc/cpuinfo
           fuel=()
           if [ "$WANT_FUEL" = true ]; then fuel=(--fuel-stash=build/fuel-sidecars); fi
-          ./scripts/refresh-compiler.sh --allow-refetch --prove-fixpoint --no-fuel-sidecars --optimized "${fuel[@]}"
+          if [ "$TIER" = fast ]; then
+            # The FAST tier ships compile 1's output: the fixpoint ladder (rung 2: the optimized
+            # form compiles the compiler back, and `compile(next) == next`) is the full tier's, run
+            # by every `full` pull request before READY and by master, and takes about 115 s here.
+            ./scripts/refresh-compiler.sh --allow-refetch --no-fuel-sidecars "${fuel[@]}"
+          else
+            ./scripts/refresh-compiler.sh --allow-refetch --prove-fixpoint --no-fuel-sidecars --optimized "${fuel[@]}"
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
+          TIER: ${{ steps.tier.outputs.tier }}
           WANT_FUEL: ${{ steps.fuelcache.outcome == 'success' && steps.fuelcache.outputs.cache-hit != 'true' }}
 
       # A reused seed whose fuel pair is not cached yet warms it here, as the ladder would have.
@@ -486,7 +508,7 @@ jobs:
       # run uploads nothing; the reader refuses one anyway.
       - name: Checksum the proven seed for master
         id: pack
-        if: steps.verdict.outputs.heavy == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        if: steps.verdict.outputs.heavy == 'true' && steps.tier.outputs.tier == 'full' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         run: ./scripts/ci-proven-seed.sh pack
 
       - name: Upload the proven seed for master
@@ -726,10 +748,10 @@ jobs:
     if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true'
     runs-on: ubuntu-latest
     # Five parallel parts of one job, so the CI critical path is the longest part, not the sum
-    # (proof-latency-2026-12.md §7 item 4): `suites` the tests/vl root, `opt` tests/vl-opt, `scripts`
-    # tests/vl-scripts, `oracle` the independent oracle, the typed generator, rep-fuzz, the probes
-    # and the distilled corpus, `ratchets` the self-lint, the ratchets, tests/vl-instruments and the
-    # small rows. Every part pays the same setup. A `fast` run has no `oracle` row, so it starts no
+    # (proof-latency-2026-12.md §7 item 4): `suites` the tests/vl root, `opt` tests/vl-opt and
+    # tests/vl-instruments, `scripts` tests/vl-scripts, `oracle` the independent oracle, the typed
+    # generator, rep-fuzz, the probes and the distilled corpus, `ratchets` the self-lint, the
+    # ratchets and the small rows. Every part pays the same setup. A `fast` run has no `oracle` row, so it starts no
     # `oracle` part. One red part never cancels another.
     name: checks (${{ matrix.part }})
     strategy:
@@ -875,7 +897,7 @@ jobs:
       # emitter-state audit), which re-run a script over the tree; a root of its own so tests/vl
       # and tests/vl-opt stay under their split lines (coordinator ruling, 2026-12-04).
       - name: vl test suite (tests/vl-instruments)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'ratchets' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'opt' }}
         run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-instruments
 
       # Dogfood: `vl` lints + fmt-checks its own source (`compiler/*.vl` + driver + `std/`),
@@ -1107,12 +1129,19 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # checks-suites — the corpus oracle, the seed-backed Deno suite that is not native. A job of
-  # its own so it runs beside `checks`'s ratchets rather than after them.
+  # its own so it runs beside `checks`'s ratchets rather than after them. On the full tier, and on
+  # the fast tier for a change to compiler/ or std/ (`corpus`): it was the only catcher of 6 of the
+  # 47 graded kill-matrix mutants (testing-strategy.md §1; coordinator ruling, 2026-12-15). Two
+  # shards of two files each, so it ends inside the fast tier's path beside the seed ladder and L2.
   # ---------------------------------------------------------------------------
   checks-suites:
     needs: seed
-    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true && needs.seed.outputs.tier == 'full'
+    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true && (needs.seed.outputs.tier == 'full' || needs.seed.outputs.corpus == 'true')
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - name: Seed cache location
         run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
@@ -1164,14 +1193,20 @@ jobs:
 
       # The corpus oracle on the wasm compiler: the full directive corpus adjudicated by the
       # proven seed on the native host, Deno only orchestrating. It carries the corpus's content: the native shards assert only
-      # the host-face subset of it. Four files so `--parallel` spreads it over the cores; listed
-      # rather than globbed so the seed-coverage test can hold this step to naming every
-      # shard.
-      - name: Corpus oracle on the wasm compiler
+      # the host-face subset of it. Four files, two per shard, so `--parallel` spreads each shard's
+      # two over the cores; listed rather than globbed so the seed-coverage test can hold this job
+      # to naming every file.
+      - name: Corpus oracle on the wasm compiler (shard 1)
+        if: matrix.shard == 1
         run: >-
           deno test --preload tests/support/signal_guard.ts -A --parallel
           tests/cases_wasm_0_test.ts
           tests/cases_wasm_1_test.ts
+
+      - name: Corpus oracle on the wasm compiler (shard 2)
+        if: matrix.shard == 2
+        run: >-
+          deno test --preload tests/support/signal_guard.ts -A --parallel
           tests/cases_wasm_2_test.ts
           tests/cases_wasm_3_test.ts
 
@@ -1312,8 +1347,11 @@ jobs:
       # It rides this job, which already sets up Node, rather than a job of its own. Its steps run
       # only when the pull request reaches them (`engine`, scripts/ci-needs.sh). `--require`
       # makes a missing engine a failure here; locally it is a printed skip.
+      # `!cancelled()` like the steps that need it: with the default `success()` an earlier red
+      # step skipped the install and the engine steps then read "bun is not installed", hiding
+      # the step that failed.
       - uses: oven-sh/setup-bun@v2
-        if: needs.seed.outputs.engine == 'true'
+        if: ${{ !cancelled() && needs.seed.outputs.engine == 'true' }}
         with:
           bun-version: 1.4.4
 

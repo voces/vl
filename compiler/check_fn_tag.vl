@@ -1,5 +1,5 @@
 import { valueTailLeaves } from "./check_num_adopt"
-import { ftApartNote, nodeBuiltAtDst } from "./check_core_state"
+import { ftApartNote, nodeBuiltAtDst, nodeBuiltTyOr } from "./check_core_state"
 import {
   FT_HANDED_HOLES_MSG,
   ftCalledAtTwoSigs,
@@ -10,11 +10,17 @@ import {
   ftExtOk,
   ftFnUnion,
   ftHandedOnlyHoles,
+  ftHoleParamOf,
   ftHoleRootTys,
+  ftHoleRootTysDeep,
+  ftLitLambdaCallNodes,
   ftMemberRetAt,
   ftNoOneSig,
+  ftOddHandedOf,
   ftParamOnlyCalled,
+  ftParamPlaceNodes,
   ftSigsDiffer,
+  ftUnfollowedArgNodes,
   ftUnionSiteTakes,
   ftValueCalls,
 } from "./check_fn_tag_sig"
@@ -109,11 +115,14 @@ import {
   tyElemOf,
   tyFieldTyOf,
   tyHasHole,
+  tyKeyOf,
   tyMentionsTyVarNamed,
   tySame,
   tyToStr,
   tyValOf,
 } from "./check_types"
+import { MAP_KEY_STR, mapKeyKindOfTy } from "./check_ty_rep"
+import { fnTagTyIsTagged } from "./check_fn_tag_facts"
 import { parenPeelIx } from "./check_places"
 import { nonNullTy, tyHasTyVar, tyHoldsHole } from "./tyquery"
 
@@ -299,12 +308,60 @@ export function fnTagDecide(rootIx: i32) {
     for h in if fnTagSetOfTy(et) < 0 { ftHoleRootTys(et) } else { [] } {
       if ftSigTagged(h) { fnTagEtaWant(ftEscapes[ei], fnTagSetOfTy(h)) }
     }
+    // One its callers hand through a call the check names no function for is unseen here: where
+    // such a call hands a function returning a tagged set, the delivery cannot adapt it.
+    const hp = if fnTagSetOfTy(et) < 0 { ftHoleParamOf(et) } else { -1 }
+    if hp >= 0 {
+      let unseen = false
+      for a in if ftHoleRootTys(et).length == 0 { ftUnfollowedArgNodes() } else { [] } {
+        if ftSigTagged(nodeTyIxOf(a)) { unseen = true }
+      }
+      for t in ftOddHandedOf(hp) {
+        if ftSigTagged(t) { unseen = true }
+      }
+      if unseen {
+        tErr(
+          "a function value reaches this parameter through a call the checker cannot follow, and is delivered here at a closed function type — annotate the parameter's type",
+          ftEscapes[ei],
+        )
+      }
+    }
     // A delivery whose closed function type does not take one member's result owes a refusal
     // naming the two, which the choice raises in place of its own.
     const ms = fnTagSetOfTy(et)
     const mf = if ms >= 0 && wd >= 0 { ftValueSiteMisfit(ftEscapes[ei], wd, ms) } else { -2 }
     if mf >= 0 { fnChoiceMisfitNote(ms, ftMisfitMsg(wd, mf)) }
     ei = ei + 1
+  }
+  // A function returning a tagged set handed to a lambda a literal holds is converted nowhere the
+  // check sees: the call is refused.
+  for c in ftLitLambdaCallNodes() {
+    const cn = nodeAt(c)
+    let hit = false
+    for a in if cn is Call { cn.callArgs } else { [] } {
+      if ftSigTagged(nodeTyIxOf(parenPeelIx(a))) { hit = true }
+    }
+    if hit {
+      tErr(
+        "a function returning a generic function is handed to a lambda a record or list literal holds, which the checker cannot follow — bind the lambda to a `const` first",
+        c,
+      )
+    }
+  }
+  // A map of a tagged set's ids under a key other than a string, read through an un-annotated
+  // parameter, has no instance storage the read is lowered at: the read is refused.
+  for w in ftParamPlaceNodes() {
+    for h in ftHoleRootTysDeep(nodeTyIxOf(w), []) {
+      const hm = if h >= 0 && h < T.tys.length { tyAt(nonNullTy(h)) } else { null }
+      if hm is TyMap
+        && fnTagTyIsTagged(tyValOf(hm))
+        && mapKeyKindOfTy(tyKeyOf(hm)) != MAP_KEY_STR {
+        tErr(
+          "a map of functions keyed by a non-string type is read here through an un-annotated parameter — annotate the parameter's map type",
+          w,
+        )
+      }
+    }
   }
   ftEscapes = []
   for c in calls {
@@ -1189,7 +1246,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       ul.push(x)
       unnoted[us] = ul
     }
-    const t = if n is FuncDecl { nodeTyOf(x) } else if n is Ident { nodeTyIxOf(x) } else { -1 }
+    const t = if n is FuncDecl { nodeTyOf(x) } else if n is Ident { nodeBuiltTyOr(x) } else { -1 }
     // The read's resolved declaration: a nested one's scope is closed once the check has walked it.
     const rd = if n is Ident { identDeclOf(x) } else if n is FuncDecl { x } else { -1 }
     const d = if rd >= 0 && nodeAt(rd) is FuncDecl { rd } else { -1 }
