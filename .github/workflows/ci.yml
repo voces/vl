@@ -309,7 +309,12 @@ jobs:
         id: keys
         run: |
           echo "bin=vl-bin-${{ runner.os }}-$(rustc -V | tr ' ' '_')-${{ hashFiles('scripts/vl-host/Cargo.lock', 'scripts/vl-host/Cargo.toml', 'scripts/vl-host/build.rs', 'scripts/vl-host/src/**', 'compiler/check_intrinsics.vl', 'runtime/loader.js') }}" >> "$GITHUB_OUTPUT"
-          echo "seed=vl-seed4-${{ runner.os }}-${{ hashFiles('compiler/*.vl') }}-${{ hashFiles('scripts/vl-host/Cargo.lock', 'scripts/vl-host/src/**', 'scripts/warm-seed.sh') }}-${{ hashFiles('std/*.vl', 'scripts/refresh-compiler.sh', 'scripts/optimize-seed.sh', 'scripts/fetch-binaryen.sh', 'scripts/lib/fixpoint-seed.sh') }}" >> "$GITHUB_OUTPUT"
+          seed="vl-seed4-${{ runner.os }}-${{ hashFiles('compiler/*.vl') }}-${{ hashFiles('scripts/vl-host/Cargo.lock', 'scripts/vl-host/src/**', 'scripts/warm-seed.sh') }}-${{ hashFiles('std/*.vl', 'scripts/refresh-compiler.sh', 'scripts/optimize-seed.sh', 'scripts/fetch-binaryen.sh', 'scripts/lib/fixpoint-seed.sh') }}"
+          # The fast tier ships compile 1's plain output unproven, so its entry lives under a
+          # namespace of its own (`vl-seed4f`): no run takes it for a proven seed, and the
+          # `restore-keys` below still offer the proven entries as a start.
+          if [ "${{ steps.tier.outputs.tier }}" = fast ]; then seed="vl-seed4f-${seed#vl-seed4-}"; fi
+          echo "seed=$seed" >> "$GITHUB_OUTPUT"
           echo "rustc=$(rustc -V | tr ' ' '_')" >> "$GITHUB_OUTPUT"
 
       # The tree this pull_request run tests (refs/pull/N/merge, the head merged onto the base
@@ -412,7 +417,13 @@ jobs:
         id: reuse
         if: steps.verdict.outputs.heavy == 'true' && steps.seedcache.outputs.cache-hit == 'true' && (github.event_name == 'pull_request' || inputs.fast)
         run: |
-          if [ -s build/vl-compiler.wasm ] && [ -s build/vl-compiler.wasm.src ] && [ -s build/vl-compiler.fixpoint.wasm ] \
+          if [ "${{ steps.tier.outputs.tier }}" = fast ]; then
+            # A fast-tier entry is compile 1's plain output with its provenance, nothing more.
+            if [ -s build/vl-compiler.wasm ] && [ -s build/vl-compiler.wasm.src ]; then
+              echo "reused=true" >> "$GITHUB_OUTPUT"
+              echo "exact hit ${{ steps.keys.outputs.seed }}: the fast tier's compile 1 of these inputs"
+            fi
+          elif [ -s build/vl-compiler.wasm ] && [ -s build/vl-compiler.wasm.src ] && [ -s build/vl-compiler.fixpoint.wasm ] \
               && [ "$(cat build/vl-compiler.wasm.optimized 2>/dev/null)" = "vl-compiler.fixpoint.wasm $(sha256sum build/vl-compiler.fixpoint.wasm | cut -d' ' -f1)" ]; then
             echo "reused=true" >> "$GITHUB_OUTPUT"
             echo "exact hit ${{ steps.keys.outputs.seed }}: the ladder proved this seed on these inputs"
@@ -470,9 +481,17 @@ jobs:
           grep -m1 'model name' /proc/cpuinfo
           fuel=()
           if [ "$WANT_FUEL" = true ]; then fuel=(--fuel-stash=build/fuel-sidecars); fi
-          ./scripts/refresh-compiler.sh --allow-refetch --prove-fixpoint --no-fuel-sidecars --optimized "${fuel[@]}"
+          if [ "$TIER" = fast ]; then
+            # The FAST tier ships compile 1's output: the fixpoint ladder (rung 2: the optimized
+            # form compiles the compiler back, and `compile(next) == next`) is the full tier's, run
+            # by every `full` pull request before READY and by master, and takes about 115 s here.
+            ./scripts/refresh-compiler.sh --allow-refetch --no-fuel-sidecars "${fuel[@]}"
+          else
+            ./scripts/refresh-compiler.sh --allow-refetch --prove-fixpoint --no-fuel-sidecars --optimized "${fuel[@]}"
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
+          TIER: ${{ steps.tier.outputs.tier }}
           WANT_FUEL: ${{ steps.fuelcache.outcome == 'success' && steps.fuelcache.outputs.cache-hit != 'true' }}
 
       # A reused seed whose fuel pair is not cached yet warms it here, as the ladder would have.
@@ -489,7 +508,7 @@ jobs:
       # run uploads nothing; the reader refuses one anyway.
       - name: Checksum the proven seed for master
         id: pack
-        if: steps.verdict.outputs.heavy == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        if: steps.verdict.outputs.heavy == 'true' && steps.tier.outputs.tier == 'full' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
         run: ./scripts/ci-proven-seed.sh pack
 
       - name: Upload the proven seed for master
