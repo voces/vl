@@ -263,11 +263,12 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     takes its signature from there, nor where a set is handed to callbacks at two closed function
     types (`ftSigsAgree`); and, at a function type, not where a set the extern worklist
     reaches from it by nesting or a slot join is such a set or holds members that return differing
-    types at the delivery's parameters (`ftRetsApart`). A delivery whose every tail value is a call
-    the check recorded `ADOPT_CALL` (`compiler/check_fit_rules.vl:adoptCallAt`) is no whole
-    delivery of the set, since that call's instance builds its result at the destination; its type
-    still counts among the set's delivered signatures (`ftSigsAgree`). The deliveries are gathered
-    before any is decided. The leaves are the member
+    types at the delivery's parameters (`ftRetsApart`). A delivery of a set that a function read
+    as a value at a closed function type returns (`ftConvSets`: that read converts through the set,
+    which stays a set), whose every tail value is a call the check recorded `ADOPT_CALL`
+    (`compiler/check_fit_rules.vl:adoptCallAt`), is no whole delivery of the set: the call is
+    converted as that read is. Its type still counts among the set's delivered signatures
+    (`ftSigsAgree`). The deliveries are gathered before any is decided. The leaves are the member
     reads typed at the set; a read of a member whose type names no set (not a direct callee) is
     a leaf of the smallest tagged set holding it, so a write into a holder of the set stores the
     id. A set a call hands a hole lambda that two members provably call at differing closed
