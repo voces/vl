@@ -163,8 +163,6 @@ function runJobs(over: Record<string, string> = {}): string {
     "ci-native (1)",
     "ci-cost (1)",
     "ci-cost (2)",
-    "ci-engine (node)",
-    "ci-engine (bun)",
     "vl-seed",
   ];
   return JSON.stringify({
@@ -402,8 +400,6 @@ test("ci-verdict: inherit, tree and every refusal", { skip: !hasJq }, () => {
                 "checks-suites (oracle)": "skipped",
                 "ci-cost (1)": "skipped",
                 "ci-cost (2)": "skipped",
-                "ci-engine (node)": "skipped",
-                "ci-engine (bun)": "skipped",
               }),
             ),
         ],

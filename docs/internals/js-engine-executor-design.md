@@ -113,8 +113,16 @@ scratch directory, which it is granted by path.
 
 ## 3. Behaviour parity, as a gate
 
-**The gate** is `scripts/engine-parity.vl`, run by CI's `ci-engine` job for Node and Bun at once
-(`--engine=node,bun`). It takes every `@run` case under `tests/cases`. Each case compiles once
+**The gate** is `scripts/engine-parity.vl`, run in CI's `ci-release-shape` job for Node and Bun at
+once (`--engine=node,bun`). It takes the parity set of `@run` cases under `tests/cases`: each
+directory's first two, every case that pins a trap, and every case that imports a host-backed std
+module (129 of about 9,000); `--all` takes every case. Why the set and not the corpus (owner
+ruling, 2026-12-15): the compiler emits one module for every engine, so a miscompile prints the
+same wrong answer on wasmtime and on each JS engine, and the corpus oracle already catches it there.
+A second engine can disagree only on the JS host glue (print, the `u8[]` crossing, the shim's
+imports), a trap's mapping, and what a wasm feature or limit does on that engine, and the set
+reaches each of those. Over the whole corpus the gate never had a divergence (8,071 of 8,071 agreed
+at its start), at about 1,000 CPU-s a run. Each case compiles once
 (`vl check --codegen` keeping the module, the bytes `vl run` builds), and each directory's modules go
 through `vl run --batch --out-dir` on wasmtime and on each engine; a case with no kept module runs
 from source on every face. Every case's stdout
@@ -138,7 +146,7 @@ makes a missing engine a failure in CI; locally it is a printed skip.
 | Bun 1.4.4 | 8,071 | 8,071 | 120 s | 356 s |
 | Node 22.23.5 | 8,071 | 8,071 | 141 s | 422 s |
 
-Neither job enters `scripts/gate.sh`'s CPU budget. CI runs them, and a lane does not.
+Neither engine enters `scripts/gate.sh`'s CPU budget. CI runs them, and a lane does not.
 
 ## 4. Traps and error reporting
 
@@ -175,4 +183,4 @@ The parity gate compares stdout and the exit code, never the stderr text.
 ## Order of work
 
 1. `vl run --engine`, the shim on the JS loader, and the pinned refusals (host only). Built.
-2. The `ci-engine` jobs for Node and Bun over the corpus, with the divergence list. Built.
+2. Engine parity for Node and Bun over the parity set, with the divergence list. Built.

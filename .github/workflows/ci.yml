@@ -209,9 +209,8 @@ jobs:
   #   seed ──┬── ci-native (1)        the auto-discovered native suites, and the filed witnesses
   #          ├── seed-fixpoint        the plain fixpoint beside the optimized ladder
   #          ├── checks (3)           vl test suites; oracle and distilled corpus; ratchets and self-lint
-  #          ├── ci-release-shape (1) the binaryen-backed suites
+  #          ├── ci-release-shape (1) the binaryen-backed suites, and engine parity on Node and Bun
   #          ├── ci-cost (2)         fuel/RSS cost ratchets
-  #          └── ci-engine            every @run case on Node and on Bun against wasmtime
   #
   # `seed` is the only job that builds anything: the vl-host binary (on a binary-cache miss)
   # and the seed, which it refreshes AND proves a self-compilation fixed point before saving
@@ -303,7 +302,7 @@ jobs:
         id: ir
         run: |
           if [ "${{ github.event_name }}" != pull_request ]; then printf 'cost=true\nl2=true\nengine=true\n' >> "$GITHUB_OUTPUT"; exit 0; fi
-          # ci-cost part 2 and ci-engine: each job's NEEDED list is
+          # ci-cost part 2 and engine parity (ci-release-shape): each NEEDED list is
           # scripts/ci-needs.sh; a job it does not reach skips its steps and stays green.
           changed=$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" || true)
           for j in l2 engine; do echo "$j=$(printf '%s' "$changed" | bash scripts/ci-needs.sh "$j")" >> "$GITHUB_OUTPUT"; done
@@ -1283,6 +1282,37 @@ jobs:
         env:
           SELFHOST_NATIVE_ALIGN: "1"
 
+      # The JS-engine parity gate (scripts/engine-parity.vl, compiler review item 22): the parity
+      # set of `@run` cases built by the seed and run on wasmtime and on Node (V8) and Bun
+      # (JavaScriptCore) through `vl run --batch --engine`, stdout and failure compared exactly.
+      # The compiler emits one module for every engine, so the set is what a second engine can
+      # disagree on: each corpus directory's first cases, every pinned trap and every host-backed
+      # std import, 129 of about 9,000 (owner ruling, 2026-12-15; the whole corpus is `--all`).
+      # It rides this job, which already sets up Node, rather than a job of its own. Its steps run
+      # only when the pull request reaches them (`engine`, scripts/ci-needs.sh). `--require`
+      # makes a missing engine a failure here; locally it is a printed skip.
+      - uses: oven-sh/setup-bun@v2
+        if: needs.seed.outputs.engine == 'true'
+        with:
+          bun-version: 1.4.4
+
+      # tests/vl/engine.test.vl runs on every engine here; the checks job has no bun or deno, so
+      # there it skips them (a printed skip). VL_ENGINE_REQUIRE makes a missing engine a failure.
+      - name: The engine suite (tests/vl/engine.test.vl on node, bun and deno)
+        if: ${{ !cancelled() && needs.seed.outputs.engine == 'true' }}
+        run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl/engine.test.vl
+        env:
+          VL_ENGINE_REQUIRE: node,bun,deno
+          # The suite builds nothing with binaryen or wasm-tools; an empty value skips fetching them.
+          VL_BINARYEN: /unused
+          VL_WASM_TOOLS: ""
+
+      - name: Engine parity (the parity set, wasmtime against node and bun)
+        if: ${{ !cancelled() && needs.seed.outputs.engine == 'true' }}
+        run: scripts/vl-host/target/release/vl run scripts/engine-parity.vl --compiler build/vl-compiler.wasm -- --engine=node,bun --require
+        env:
+          VL_JOBS: "4"
+
   # ---------------------------------------------------------------------------
   # ci-cost — the generated-code and compile-shape COST ratchets. Both grade guest FUEL, a
   # count no runner can move, so they are not flaky. They run on every heavy pull request too:
@@ -1468,92 +1498,6 @@ jobs:
         with:
           path: ~/.cache/vl/base-fuel-seed
           key: vl-base-fuel-m-${{ github.sha }}-${{ needs.seed.outputs.bin_key }}
-
-  # ---------------------------------------------------------------------------
-  # ci-engine — the JS-engine parity gate (scripts/engine-parity.vl, compiler review item 22):
-  # every `@run` case built by the seed and run on wasmtime and on Node (V8) or Bun
-  # (JavaScriptCore) through `vl run --batch --engine`, its stdout and failure compared exactly.
-  # `--require` makes a missing engine a failure here; locally it is a printed skip.
-  # ---------------------------------------------------------------------------
-  ci-engine:
-    needs: seed
-    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    # Its steps run only when the pull request reaches them (`engine`, scripts/ci-needs.sh); the job
-    # stays green either way.
-    env:
-      RUN: ${{ needs.seed.outputs.engine }}
-    steps:
-      - name: Seed cache location
-        run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
-
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ inputs.sha }}
-
-      - uses: actions/setup-node@v5
-        if: env.RUN == 'true'
-        with:
-          node-version: 24
-
-      - uses: oven-sh/setup-bun@v2
-        if: env.RUN == 'true'
-        with:
-          bun-version: 1.4.4
-
-      - name: Restore vl-host binary
-        if: env.RUN == 'true'
-        uses: actions/cache/restore@v5
-        with:
-          path: scripts/vl-host/target/release/vl
-          key: ${{ needs.seed.outputs.bin_key }}
-          fail-on-cache-miss: true
-
-      - name: Restore the proven seed
-        if: env.RUN == 'true'
-        uses: actions/cache/restore@v5
-        with:
-          path: |
-            build/vl-compiler.wasm
-            build/vl-compiler.wasm.src
-            build/vl-compiler.wasm.optimized
-            build/vl-compiler.fixpoint.wasm
-            ${{ runner.temp }}/vl-seed-cache
-          key: ${{ needs.seed.outputs.seed_key }}
-          fail-on-cache-miss: true
-
-      - name: Warm the seed's sidecars
-        if: env.RUN == 'true'
-        run: bash scripts/warm-seed.sh
-
-      # tests/vl/engine.test.vl runs on every engine here; the checks job has no bun or deno, so
-      # there it skips them (a printed skip). VL_ENGINE_REQUIRE makes a missing engine a failure.
-      - id: setup-deno-engine
-        if: env.RUN == 'true'
-        continue-on-error: true
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version-file: .dvmrc
-      - if: env.RUN == 'true' && steps.setup-deno-engine.outcome == 'failure'
-        run: npm i -g deno@$(tr -d ' \r\nv' < .dvmrc) && deno --version
-
-      - name: The engine suite (tests/vl/engine.test.vl on node, bun and deno)
-        if: env.RUN == 'true'
-        run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl/engine.test.vl
-        env:
-          VL_ENGINE_REQUIRE: node,bun,deno
-          # The suite builds nothing with binaryen or wasm-tools; an empty value skips fetching them.
-          VL_BINARYEN: /unused
-          VL_WASM_TOOLS: ""
-
-      # One job for both engines: each case compiles once and wasmtime runs it once, where a job
-      # per engine compiled every case twice and ran wasmtime twice.
-      - name: Engine parity (every @run case, wasmtime against node and bun)
-        if: env.RUN == 'true'
-        run: scripts/vl-host/target/release/vl run scripts/engine-parity.vl --compiler build/vl-compiler.wasm -- --engine=node,bun --require
-        env:
-          VL_JOBS: "4"
 
   # ---------------------------------------------------------------------------
   # ci-embed-seed — the release DISTRIBUTION build (roadmap H-M2), gated on every

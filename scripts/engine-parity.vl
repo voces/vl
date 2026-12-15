@@ -1,11 +1,13 @@
 // The JS-engine parity gate (docs/internals/js-engine-executor-design.md §3, compiler review item
-// 22): every `@run` case under `tests/cases`, built by the seed and run on wasmtime and on one
-// JavaScript engine through `vl run --batch [--engine=<e>]`. A case's stdout must be identical,
-// and it must fail on both or on neither. A difference the design owns is listed, with its reason,
-// in `scripts/engine-parity-divergences.txt`; any other fails, and so does a listed one that agrees.
+// 22): the parity set of `@run` cases under `tests/cases`, built by the seed and run on wasmtime
+// and on one JavaScript engine through `vl run --batch [--engine=<e>]`. A case's stdout must be
+// identical, and it must fail on both or on neither. A difference the design owns is listed, with
+// its reason, in `scripts/engine-parity-divergences.txt`; any other fails, and so does a listed one
+// that agrees. The set is each directory's first two cases, every case that pins a trap, and every
+// case importing a host-backed std module (`paritySet`); `--all` takes every case.
 // Kind: harness
 //
-//     vl run scripts/engine-parity.vl -- --engine=<node|bun|deno>[,...] [--shard <i>/<n>] [--require]
+//     vl run scripts/engine-parity.vl -- --engine=<node|bun|deno>[,...] [--all] [--shard <i>/<n>] [--require]
 //
 // Each case compiles once and every face runs those bytes; `--engine=node,bun` grades both
 // engines against one wasmtime run.
@@ -18,7 +20,7 @@ import { exit, runProgram } from "std:process"
 import { programArgs } from "std:args"
 import { decodeUtf8Lossy } from "std:utf8"
 import { parseI64 } from "std:fmt"
-import { endsWith, join, split, startsWith, trim } from "std:str"
+import { endsWith, indexOfFrom, join, split, startsWith, trim } from "std:str"
 import { includes, sorted } from "std:array"
 import {
   envOr,
@@ -67,19 +69,43 @@ function hasRun(src: string): boolean {
   return false
 }
 
-// Every directory under `dir` holding a `@run` case, each with its cases in sorted order. A
-// `modules` directory holds the parts of multi-file cases, not cases.
-function collect(dir: string, dirs: string[], cases: string[][]) {
+// The std modules whose exports reach a host import, so the JS shim answers them on an engine.
+const HOST_STD = [
+  "fs", "process", "args", "env", "time", "random", "bytes", "utf8",
+]
+
+// True when `src` is in the parity set beyond its directory's first two: it pins a trap, whose
+// mapping is the shim's, or imports a host-backed std module.
+function parityExtra(src: string): boolean {
+  for line in split(src, "\n") {
+    if startsWith(line, "// @trap") { return true }
+  }
+  for m in HOST_STD {
+    if indexOfFrom(src, "\"std:\{m}\"", 0) >= 0 { return true }
+  }
+  return false
+}
+
+// Every directory under `dir` holding a `@run` case, each with its cases in sorted order: all of
+// them under `all`, else the parity set. The compiler emits the same bytes for every engine, so
+// what a second engine can disagree on is the host glue, a trap's mapping, and what each wasm
+// feature does there; a directory's first cases reach its features (owner ruling, 2026-12-15).
+// A `modules` directory holds the parts of multi-file cases, not cases.
+function collect(dir: string, all: boolean, dirs: string[], cases: string[][]) {
   const names = listDir(dir)
   if names is IoError { die("cannot list \{dir} (\{names.msg})") }
   const here: string[] = []
+  let seen = 0
   for n in sorted(names, less) {
     const p = "\{dir}/\{n}"
     if isDir(p) {
-      if n != "modules" { collect(p, dirs, cases) }
+      if n != "modules" { collect(p, all, dirs, cases) }
     } else if endsWith(n, ".vl") {
       const src = readTextFile(p)
-      if src is string && hasRun(src) { here.push(p) }
+      if src is string && hasRun(src) {
+        if all || seen < 2 || parityExtra(src) { here.push(p) }
+        seen = seen + 1
+      }
     }
   }
   if here.length > 0 {
@@ -184,7 +210,7 @@ function main() {
 
   const dirs: string[] = []
   const cases: string[][] = []
-  collect(CASES, dirs, cases)
+  collect(CASES, hasFlag(args, "--all"), dirs, cases)
   // Each directory's cases are one batch, so a file name is unique within its out dir.
   const lists: string[] = []
   let total = 0
