@@ -101,8 +101,8 @@ over a hole or type-parameter operand at its instance, and a disjoint target, ar
   - `match` coverage (`compiler/check_match.vl:matchPatCover`);
   - the contained-arm hint (`compiler/check_fit_rules.vl:recArmContains`);
   - a field's values meeting a record field (`compiler/check_relate_core.vl:tyFitKind`);
-  - a list whose elements are each covered and store the pattern's fields alike
-    (`compiler/check_relate_core.vl:listElemCovered`);
+  - a list of records whose elements are each covered and store the pattern's fields alike
+    (`compiler/check_relate_core.vl:listElemCovered`, `tyRecOrRecList`);
   - the emitter's rung and arm tests (`compiler/emit_plan_union.vl:isArmOf`,
     `compiler/emit_value_sites.vl:exactUnionLacksTwin`, `compiler/wasmEmit.vl:variantIsArmOf`,
     `compiler/emit_plan_union.vl:variantRowArmOf`, `compiler/emit_variant_sig.vl:crossTagFitRows`,
@@ -190,6 +190,11 @@ the same rows. A template and each instance over a box answer alike.
   field, has no per-element field test outside a box (`compiler/wasmEmit.vl:emitListRecArmFit`
   reads a box's record-list arm only), so a lone list is refused at emit, and `tyTestMemberFit`
   relates two such lists of different field-name sets as none;
+- a list whose element is a union or nullable of records (`({ a, b } | null)[] is ({ a } | null)[]`)
+  and a map of wider records (`{[string]: { a, b }} is {[string]: { a }}`) are not covered
+  (`listElemCovered` reads a record element, through nested lists, only), so the test answers
+  false; where the pattern names such a list in a union, the then arm reads the pattern and a
+  write the operand forbids is refused at emit, not at check;
 - a union holding the one arm a field test admits beside covered arms has no tested-members
   answer (`tyTestMeet` and `recPartFitArm` decline the mix), so `match A` over it is refused at
   check, `as A` is refused, and a hole instance reading one of `A`'s fields there is refused at
