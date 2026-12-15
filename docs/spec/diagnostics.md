@@ -100,10 +100,13 @@ line `<file>: error [1:16]` with that message, then `Found 1 error. (type error)
 > second format is a second contract to keep in step. A script matches the `--concise` form.
 
 <a id="d2-6"></a>**D2.6** An error about a `void` value that a call to an unannotated function produced,
-where that function's block body ends in a value it discards ([expressions.md §E13.1](expressions.md#e13-1)),
-names the function and says to write `return` before its last expression. Every such error
-names it, whatever reads the value: an initializer, an operand, a condition, an argument or a
-member read.
+where that function's block body ends in a value it discards, a call's included ([expressions.md
+§E13.1](expressions.md#e13-1)), names the function and says to write `return` before its last
+expression, wherever the value is read. A function whose body ends in a statement has no value to
+name, and its callers' errors carry no note.
+
+> Status: the note is missing today where the value is indexed, iterated by `for`, returned,
+> interpolated or matched on, and where the callee is generic or a lambda (D19618).
 
 ```vl
 function make(a: i32) {
@@ -112,6 +115,13 @@ function make(a: i32) {
 }
 const m = make(1) // refused: `make(…)` returns no value (`void`), so it cannot initialize `m` — `make` ends in a value with no `return`
 print(make(2).v) // refused: member access '.v' on non-object void — `make` ends in a value with no `return`
+```
+
+```vl
+function g(a: i32) {
+  print(a)
+}
+const x = g(1) // refused: `g(…)` returns no value (`void`), so it cannot initialize `x`
 ```
 
 > Why: The errors fall at the callers, often many of them and far from the function, while the
