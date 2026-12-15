@@ -41,8 +41,9 @@ let envHideDecl: i32[] = []
 let envHidePrev: i32[] = []
 // Each slot's innermost live entry (-1 none).
 let envDeclTop: i32[] = []
-// Each declaration's innermost bound declaration that hides it (`declShadowOf`), or -1.
-let envShadower: i32[] = []
+// Each declaration's innermost bound declaration that hides it (`declShadowOf`), absent for none:
+// a map, since only the hides in scope are held.
+let envShadower: {[i32]: i32} = Map()
 let envAmbTop: i32[] = []
 // Each ambient intrinsic's slot by name: what a builtin `Ident`, which names no declaration, reads.
 let envAmbOf: {[string]: i32} = Map()
@@ -77,7 +78,7 @@ export function scopesReset() {
   envHideDecl = []
   envHidePrev = []
   envDeclTop = []
-  envShadower = []
+  envShadower = Map()
   envAmbTop = []
   envAmbOf = Map()
   envAmbName = []
@@ -107,7 +108,12 @@ export function scopeFramePop() {
     if !envLogHid[e] { envUnlink(e) }
     const h = envHideEnt.length - 1
     if h >= 0 && envHideEnt[h] == e {
-      envShadower[envHideDecl[h]] = envHidePrev[h]
+      const od = envHideDecl[h]
+      if envHidePrev[h] < 0 {
+        envShadower.delete(od)
+      } else {
+        envShadower[od] = envHidePrev[h]
+      }
       envHideEnt.pop()
       envHideDecl.pop()
       envHidePrev.pop()
@@ -256,10 +262,9 @@ function envHidesNote(s: i32, e: i32) {
   if s < 0 || envSlotTop(s) >= 0 { return 0 }
   const o = declShadowOf(s)
   if o < 0 { return 0 }
-  if o >= envShadower.length { envShadower = envGrown(envShadower, o) }
   envHideEnt.push(e)
   envHideDecl.push(o)
-  envHidePrev.push(envShadower[o])
+  envHidePrev.push(envShadower[o] ?? -1)
   envShadower[o] = s
   return 0
 }
@@ -276,13 +281,10 @@ export function slotVisibleOf(s: i32) {
     hops = hops + 1
   }
   if v < 0 || envSlotTop(v) < 0 { return -1 }
-  while (
-    v < envShadower.length
-    && envShadower[v] >= 0
-    && envSlotTop(envShadower[v]) >= 0
-    && hops < 128
-  ) {
-    v = envShadower[v]
+  let w = envShadower[v] ?? -1
+  while w >= 0 && envSlotTop(w) >= 0 && hops < 128 {
+    v = w
+    w = envShadower[v] ?? -1
     hops = hops + 1
   }
   return v
@@ -309,8 +311,8 @@ export function slotNameSoleLayer(s: i32) {
     hops = hops + 1
   }
   let u = s
-  while u >= 0 && u < envShadower.length && envShadower[u] >= 0 && hops < 256 {
-    u = envShadower[u]
+  while u >= 0 && (envShadower[u] ?? -1) >= 0 && hops < 256 {
+    u = envShadower[u] ?? -1
     let e = envSlotTop(u)
     while e >= 0 {
       n = n + 1

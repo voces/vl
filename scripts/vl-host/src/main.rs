@@ -742,6 +742,10 @@ static GC_COLLECTIONS: AtomicU64 = AtomicU64::new(0);
 /// allocated bytes = 0x…"): the peak live set as seen at a collection.
 static GC_MAX_LIVE: AtomicU64 = AtomicU64::new(0);
 
+/// The collections `$VL_GC_PEAK_FUEL` forced, counted in `GC_COLLECTIONS` too and reported apart
+/// from it, so the collection count stays the heap's own.
+static GC_FORCED: AtomicU64 = AtomicU64::new(0);
+
 /// What this thread's collections last reported, for `SeedGcHeadroom`: how many there
 /// were, the live bytes the latest left, and the heap's size before and after its latest
 /// growth. Per thread because a store collects on the thread that runs it.
@@ -882,9 +886,15 @@ fn print_compile_gc_stats() {
     } else {
         format!(", live at compile end: {} KiB", end >> 10)
     };
+    let forced = GC_FORCED.load(Ordering::Relaxed);
+    let forced_tail = if forced == 0 {
+        String::new()
+    } else {
+        format!(", forced collections: {forced}")
+    };
     eprintln!(
-        "vl: compile gc collections: {}, peak live after a collection: {} KiB{tail}",
-        GC_COLLECTIONS.load(Ordering::Relaxed),
+        "vl: compile gc collections: {}, peak live after a collection: {} KiB{tail}{forced_tail}",
+        GC_COLLECTIONS.load(Ordering::Relaxed).saturating_sub(forced),
         GC_MAX_LIVE.load(Ordering::Relaxed) >> 10
     );
 }
@@ -3877,7 +3887,8 @@ fn arm_seed_store(store: &mut Store<()>) {
         .as_ref()
         .map(|g| g.profiler.clone());
     let policy = seed_gc_policy(store.engine());
-    if prof.is_none() && policy.is_none() {
+    let mut peak = gc_peak_quantum().map(GcPeakQuantum::new);
+    if prof.is_none() && policy.is_none() && peak.is_none() {
         return;
     }
     store.set_epoch_deadline(1);
@@ -3915,8 +3926,74 @@ fn arm_seed_store(store: &mut Store<()>) {
         if let Some(h) = headroom.as_mut() {
             h.check(&mut cx);
         }
+        if let Some(q) = peak.as_mut() {
+            q.check(&mut cx);
+        }
         Ok(UpdateDeadline::Continue(1))
     });
+}
+
+/// `$VL_GC_PEAK_FUEL=<n>` under `$VL_GC_STATS=1` and `$VL_FUEL=1`: force a collection each `n` units of
+/// guest fuel, so the peak live set is sampled at points fixed by the work done rather than by when
+/// the heap filled (`scripts/heap-headroom.vl`). Fuel stands in for allocation, which the host cannot
+/// count, and a collection burns none, so the fuel reading is unchanged.
+fn gc_peak_quantum() -> Option<u64> {
+    if std::env::var("VL_GC_STATS").ok().as_deref() != Some("1") || !guest_fuel_on() {
+        return None;
+    }
+    std::env::var("VL_GC_PEAK_FUEL").ok()?.parse().ok().filter(|&n| n > 0)
+}
+
+/// The burn at which `$VL_GC_PEAK_FUEL` next collects, counted from the `u64::MAX` fuel
+/// `arm_guest_fuel` starts a store with; checked on each epoch tick, so a collection lands within
+/// one tick of its quantum.
+struct GcPeakQuantum {
+    quantum: u64,
+    next: u64,
+}
+
+impl GcPeakQuantum {
+    fn new(quantum: u64) -> Self {
+        GcPeakQuantum { quantum, next: quantum }
+    }
+    fn check(&mut self, cx: &mut StoreContextMut<'_, ()>) {
+        let Ok(left) = cx.get_fuel() else { return };
+        let burned = u64::MAX - left;
+        if burned < self.next {
+            return;
+        }
+        while self.next <= burned {
+            self.next += self.quantum;
+        }
+        if cx.gc(None).is_ok() {
+            GC_FORCED.fetch_add(1, Ordering::Relaxed);
+            if gc_trace_on() {
+                gc_trace_line(cx, burned);
+            }
+        }
+    }
+}
+
+/// `$VL_GC_TRACE=1` with `$VL_GC_PEAK_FUEL`: after each forced collection, one stderr line with the
+/// fuel burned, the live set it left, and the guest's outermost frames (names under a `--names`
+/// seed), so the peak's phase reads off the trace.
+fn gc_trace_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VL_GC_TRACE").ok().as_deref() == Some("1"))
+}
+
+/// One `[gc-trace]` line: fuel, live KiB, and up to twelve frames from the outermost in.
+fn gc_trace_line(cx: &mut StoreContextMut<'_, ()>, burned: u64) {
+    let live = GC_SEEN.get().live / 1024;
+    let bt = WasmBacktrace::force_capture(&*cx);
+    let frames: Vec<String> = bt
+        .frames()
+        .iter()
+        .rev()
+        .take(12)
+        .map(|f| f.func_name().unwrap_or("?").to_string())
+        .collect();
+    eprintln!("[gc-trace] fuel={burned} live_kib={live} stack={}", frames.join(">"));
 }
 
 /// Set by SIGINT under `$VL_PROFILE_GUEST_SIGINT=1`; the next sample traps the guest.
@@ -4052,17 +4129,7 @@ fn compile_vl_instance(
             set.call(&mut store, k.parse().unwrap_or(0))?;
         }
     }
-    // `$VL_TEST_FAULT=<name>=<k>[,<name>=<k>…]`: the compiler's test-only faults (`fnrep`,
-    // `verify-move`, …), each read by name in the guest (`compiler/test_fault.vl`). The spec goes over
-    // a byte at a time, then 0. A seed without the export ignores it.
-    if let Ok(spec) = std::env::var("VL_TEST_FAULT") {
-        if let Ok(push) = inst.get_typed_func::<i32, i32>(&mut store, "testFaultByte") {
-            for b in spec.bytes().filter(|b| *b != 0) {
-                push.call(&mut store, i32::from(b))?;
-            }
-            push.call(&mut store, 0)?;
-        }
-    }
+    arm_test_fault(inst, &mut *store)?;
     // `$VL_IR_GRAPH=1`: each claimed function banks its IR def-use as shadow rows, which
     // `$VL_IR_SHADOW` prints (the analyses' test instrument). A seed without the export ignores it.
     if std::env::var("VL_IR_GRAPH").is_ok_and(|v| v == "1") {
@@ -4447,6 +4514,22 @@ fn place_sig_on() -> bool {
 
 /// Under `$VL_PLACE_SIG=1`, arm the guest's place-class audit, which the check builds at its last
 /// step while its callee facts stand. A seed without the export ignores it.
+/// `$VL_TEST_FAULT=<name>=<k>[,<name>=<k>…]`: the compiler's test-only faults (`fnrep`, `nofs`,
+/// `verify-move`, …), each read by name in the guest (`compiler/test_fault.vl`), armed on every
+/// compiler instance a command compiles through (a single compile and a batch session alike). The
+/// spec goes over a byte at a time, then 0. A seed without the export ignores it.
+fn arm_test_fault(inst: &Instance, store: &mut Store<()>) -> wasmtime::Result<()> {
+    if let Ok(spec) = std::env::var("VL_TEST_FAULT") {
+        if let Ok(push) = inst.get_typed_func::<i32, i32>(&mut *store, "testFaultByte") {
+            for b in spec.bytes().filter(|b| *b != 0) {
+                push.call(&mut *store, i32::from(b))?;
+            }
+            push.call(&mut *store, 0)?;
+        }
+    }
+    Ok(())
+}
+
 fn arm_place_sig(inst: &Instance, store: &mut Store<()>) -> wasmtime::Result<()> {
     if place_sig_on() {
         if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut *store, "setPlaceSig") {
@@ -9502,6 +9585,7 @@ fn pump_session(
     let keep_dir = keep_modules_dir(&mut store, &inst)?;
     arm_cls_census(&inst, &mut store);
     arm_place_sig(&inst, &mut store)?;
+    arm_test_fault(&inst, &mut store)?;
     // `$VL_IR_SHADOW`: as `compile_vl_instance` sets it, for the rows this pump reports.
     if ir_shadow_on() {
         if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIrShadow") {

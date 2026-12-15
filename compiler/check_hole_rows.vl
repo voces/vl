@@ -11,30 +11,18 @@ import {
   TY_BOOL,
   TY_OPEN,
   TyArray,
-  TyErr,
-  TyFunc,
-  TyLit,
-  TyMap,
-  TyNeg,
-  TyNullable,
   TyObj,
-  TyPrim,
-  TyUnion,
   TyVar,
   mkMapTy,
   mkObjTy,
-  numLitUnionBaseTy,
   objFieldType,
   tyArrHasEq,
   tyAt,
   tyElemOf,
   tyElemOpen,
   tyEq,
-  tyIsHole,
-  tyIsLitUnion,
   tyLinkElem,
   tyPinElem,
-  tyValOf,
 } from "./check_types"
 import { mkUnionTy } from "./check_union_mint"
 import {
@@ -47,8 +35,6 @@ import {
   bndPush,
 } from "./check_iface"
 import { tyVarOwnerOf } from "./check_types"
-import { tyIsDeferredJoin } from "./check_tp_join"
-import { isNeverTy, tyHoldsHole } from "./tyquery"
 import { bndOwnerNow, cstrOwnerTop } from "./check_cstr_rows"
 import { i32ListHas } from "./listutil"
 import { HD_ELEM, hdBase, hdKind, hdRowOf } from "./check_hole_pins"
@@ -98,26 +84,6 @@ export function coalHoleTruncate(n: i32) {
   while coalHoleTy.length > n {
     coalHoleTy.pop()
     coalHoleFn.pop()
-  }
-  return 0
-}
-
-// Hole → concrete destination, recorded only while `paramSolveProbe` is set. `assignableExpr`
-// is the one seam every binding / argument / return / field / element / store flows through, so
-// a single hook there sees every such usage.
-export let holeFlowSrc: i32[] = []
-export let holeFlowDst: i32[] = []
-
-// A direct call of a hole while `paramSolveProbe` is set: the hole's name and its arguments'
-// types, one row per call. The solve reads the rows it records and drops them (D15576).
-export let holeCallName: string[] = []
-export let holeCallArgs: i32[][] = []
-
-// Drops the hole-call rows past `n`.
-export function holeCallTruncate(n: i32) {
-  while holeCallName.length > n {
-    holeCallName.pop()
-    holeCallArgs.pop()
   }
   return 0
 }
@@ -561,91 +527,6 @@ function holeIsArrayDemanded(name: string) {
   return false
 }
 
-// The parallel src/dst walk `noteHoleFlow` records through: a bare hole meeting a concrete
-// destination is the answer, and a composite source (`{f: u}`, `[u]`, a map store) descends
-// into the matching destination position so the per-position hole is reached instead of
-// short-circuited by `assignable`. Only matching shapes descend — a mismatch stays a diagnostic.
-export function noteHoleFlowGo(src: i32, dst: i32, depth: i32) {
-  if depth <= 0 { return 0 }
-  if src < 0 || dst < 0 { return 0 }
-  if tyIsHole(src) {
-    if tyIsDeferredJoin(dst) { return 0 }
-    if isNeverTy(dst) { return 0 }
-    if tyHoldsHole(dst) { return 0 }
-    const dt = tyAt(dst)
-    if dt is TyErr { return 0 }
-    // A multi-arm union destination is a choice, not an answer (D1520) — adopting it whole
-    // makes the body reject its own operators. A literal union is one rep and stays solvable.
-    if dt is TyUnion {
-      if !tyIsLitUnion(dst) && numLitUnionBaseTy(dst) < 0 { return 0 }
-    }
-    holeFlowSrc.push(src)
-    holeFlowDst.push(dst)
-    return 0
-  }
-  const s = tyAt(src)
-  const d = tyAt(dst)
-  match s {
-    TyArray => {
-      match d {
-        TyArray => {
-          return noteHoleFlowGo(tyElemOf(s), tyElemOf(d), depth - 1)
-        }
-        // a mismatched shape stays a diagnostic
-        TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyNullable | TyMap | TyVar | TyLit | TyNeg => {}
-      }
-      return 0
-    }
-    TyMap => {
-      match d {
-        TyMap => {
-          return noteHoleFlowGo(tyValOf(s), tyValOf(d), depth - 1)
-        }
-        // a mismatched shape stays a diagnostic
-        TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyNullable | TyArray | TyVar | TyLit | TyNeg => {}
-      }
-      return 0
-    }
-    TyNullable => {
-      match d {
-        TyNullable => {
-          return noteHoleFlowGo(s.nInner, d.nInner, depth - 1)
-        }
-        // a mismatched shape stays a diagnostic
-        TyPrim | TyErr | TyObj | TyFunc | TyUnion | TyArray | TyMap | TyVar | TyLit | TyNeg => {}
-      }
-      return 0
-    }
-    TyObj => {
-      match d {
-        TyObj => {
-          let i = 0
-          while i < s.objFieldNames.length {
-            let j = 0
-            while j < d.objFieldNames.length {
-              if d.objFieldNames[j] == s.objFieldNames[i] {
-                noteHoleFlowGo(
-                  s.objFieldTypes[i],
-                  d.objFieldTypes[j],
-                  depth - 1,
-                )
-              }
-              j = j + 1
-            }
-            i = i + 1
-          }
-        }
-        // a mismatched shape stays a diagnostic
-        TyPrim | TyErr | TyFunc | TyUnion | TyNullable | TyArray | TyMap | TyVar | TyLit | TyNeg => {}
-      }
-      return 0
-    }
-    // no other source shape descends
-    TyPrim | TyErr | TyFunc | TyUnion | TyVar | TyLit | TyNeg => {}
-  }
-  return 0
-}
-
 // Records a `??` result hole so the pin can bank it. Stamped with the owning declaration for
 // the by-name `TyVar` reason `noteMemCstr` needs it; a row is kept once.
 export function noteCoalResultHole(ty: i32) {
@@ -687,15 +568,6 @@ export function holeRowsTruncate(
   return 0
 }
 
-// Drops every `holeFlow*` row from `n` on, both columns together.
-export function holeFlowTruncate(n: i32) {
-  while holeFlowSrc.length > n {
-    holeFlowSrc.pop()
-    holeFlowDst.pop()
-  }
-  return 0
-}
-
 // The lambdas a call through a set is typed without, because the call precedes their check: a
 // write of one to its binding is judged at a later call by its row (`letRule`).
 let holeSetEarlyLams: i32[] = []
@@ -722,10 +594,6 @@ export function holeRowsReset() {
   holeAltHoleIx = []
   coalHoleTy = []
   coalHoleFn = []
-  holeFlowSrc = []
-  holeFlowDst = []
-  holeCallName = []
-  holeCallArgs = []
   calleeWriteRow = []
   calleeWriteGot = []
   calleeWriteAt = []

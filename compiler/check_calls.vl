@@ -13,7 +13,6 @@ import {
   explainKind,
   posArg,
 } from "./check_mismatch"
-import { paramSolveProbe } from "./check_exp_obs"
 import { tpArmWriteClash, tpArmWriteTy } from "./check_tp_arm_writes"
 import { nodeLineOf } from "./check_capture_loss"
 import { unresolvedHole } from "./check_leaf_steps"
@@ -35,11 +34,7 @@ import {
   rtpHeldUfcsTake,
   rtpHoldOpen,
 } from "./check_rtp_hold"
-import {
-  optCallLandWrapNote,
-  optCallLandWraps,
-  optCallRetKeyNote,
-} from "./check_call_resolve"
+import { optCallLandWrapNote, optCallLandWraps } from "./check_call_resolve"
 import {
   ArrayLit,
   AsExpr,
@@ -128,7 +123,6 @@ import {
   SS_RET,
   SS_UFCS,
   SolveAt,
-  adoptHoleLitArgs,
   assignableExpr,
   callResultTyAt,
   ctnWrittenCstrsAtCall,
@@ -138,6 +132,7 @@ import {
   fsbNoteCall,
   fvaAdapt,
   fvaAdaptEnclosing,
+  genFnDeclDstSet,
   genFnValueCstrs,
   genSigBindsAt,
   holeChoiceArmCstrsAt,
@@ -155,7 +150,9 @@ import {
   lamRetFreshFn,
   litDeliverAtHole,
   moveElemArgCstrs,
+  solveHeadAt,
   solvePlain,
+  tplOwnBody,
 } from "./check_assignable"
 import {
   IV_CALL,
@@ -182,13 +179,13 @@ import {
   elabCallDemandFn,
   elabCallNote,
   elabCalleeFnId,
-  elabCapKey,
   elabCapLive,
   elabCapOn,
   elabCapTy,
   elabDefaultRowNote,
   elabFnFieldWidened,
   elabFnSetOf,
+  elabFnSetTyMintSet,
   elabFnSetWidenSource,
   elabHoleDeclOf,
   elabHoleRowCut,
@@ -200,6 +197,7 @@ import {
   elabTyClosed,
   elabUnboundCallKeyNote,
   elabValueRowNote,
+  fnKeyHeldNote,
   fnLetOpenHandNote,
   fnOpenHandNote,
   fnParamHandNote,
@@ -223,6 +221,7 @@ import {
   optHoleCalled,
 } from "./check_coal"
 import {
+  adoptedTyAt,
   ambientCtorCalls,
   arrDefCallIx,
   ceHeldCall,
@@ -238,7 +237,6 @@ import {
   inferObserved,
   memSharedCalls,
   nodeRepStamped,
-  nodeRepTyIxOf,
   optReadPartOf,
   optReadParts,
   pendRetCallNote,
@@ -258,6 +256,7 @@ import {
   noteArgCstrFrom,
   noteArrDefCstr,
   noteBinCstrAt,
+  noteHoleUseRow,
   noteMemCstr,
   notePrintCstr,
 } from "./check_cstr_rows"
@@ -278,6 +277,7 @@ import {
 import {
   bankCoalHoles,
   callElemPins,
+  callPinsNone,
   ctnRefusedOp,
   dstRetypeLitArgs,
   holeCastPinCheck,
@@ -344,7 +344,9 @@ import {
   HD_ELEM,
   HD_PARAM,
   HD_RET,
+  dstArgTyOf,
   hdLinkSet,
+  hdRootTy,
   holePinHeld,
   isLitArgJoin,
   tyArithMeetsParam,
@@ -353,12 +355,7 @@ import {
   writeLandAdmitsNull,
 } from "./check_hole_pins"
 import { writeLandNestedTy } from "./check_type_shape"
-import {
-  ctnParamOps,
-  holeCallArgs,
-  holeCallName,
-  holeIsArrayWriteDemanded,
-} from "./check_hole_rows"
+import { ctnParamOps, holeIsArrayWriteDemanded } from "./check_hole_rows"
 import { inferRetTyOf } from "./check_if_value"
 import { inferStack, onInferStack } from "./check_infer_rows"
 import {
@@ -369,6 +366,10 @@ import {
 } from "./check_intrinsics"
 import {
   ACF_COMP,
+  ACF_HANDON,
+  ACF_HANDON_LIT,
+  ACF_HOLE_CALL,
+  ACF_HOLE_READ,
   ACF_PLAIN,
   ACF_TPL,
   NO_DST_NAMES,
@@ -457,6 +458,7 @@ import {
   ceHeldReset,
   declOwnsCstrFrame,
   directHoleBodyRet,
+  dstPreBind,
   genericDeclRetMisfit,
   holeBindCalled,
   holeBindHeld,
@@ -545,6 +547,7 @@ import {
   tyIsHoleGenericSig,
 } from "./check_subst"
 import {
+  holeParamDecl,
   joinOverOwnParams,
   keptParamUnion,
   paramHoleName,
@@ -632,6 +635,7 @@ import {
   cwFnValueDeclOf,
   cwGetRecv,
   cwHeldFnOf,
+  cwIxReadCovered,
   cwKeyOfRoot,
   cwLambdaDeclOf,
   cwOccWalkUse,
@@ -2295,10 +2299,10 @@ function argParamsApart(at: i32, exp: i32, param: i32): boolean {
     && (tyParamsApart(at, exp) || tyArithMeetsParam(at, exp))
 }
 
-// Argument `i` of an ordinary call: seeded from its parameter under the bindings so far,
-// checked, and bound into `bNames`/`bTys` and `uNames`/`uTys`, its expected type kept in
-// `argExp[i]`. -1 to go on; otherwise the call's own answer (a handled template hole, or
-// `TY_ERR` for a void argument at a generic parameter).
+// Argument `i` of an ordinary call: seeded from its parameter under the bindings so far, a hole
+// one first bound at its destination (`dstPreBind`, T9.5), checked, and bound into `bNames`/`bTys`
+// and `uNames`/`uTys`, its expected type kept in `argExp[i]`. -1 to go on; otherwise the call's own
+// answer (a handled template hole, or `TY_ERR` for a void argument at a generic parameter).
 function callFtyCheckArg(
   n: Call,
   ix: i32,
@@ -2317,12 +2321,20 @@ function callFtyCheckArg(
   // param type into it so an un-annotated literal param infers from the signature
   // (matching `.map`/`.filter`), substituting type-param bindings from earlier arguments
   // first — `mapArr(xs: T[], f: (T) => R)` called with `[1,2,3]` binds `T = i32` before seeding `f`'s param as `i32`.
+  dstPreBind(params[i], args[i], bNames, bTys)
   const seedTy = callFtyArgSeedTy(cfn, n.callFn, params, args, i, bNames, bTys)
   const guess = i < params.length && tyHasTyVar(params[i])
   if guess { cbSeedGuessingAdd(1) }
   seedExpected(args[i], seedTy)
   if guess { cbSeedGuessingAdd(-1) }
   let at = checkNodeHook(args[i])
+  // A parameter holding a type parameter inside a list, function or record binds it at a key.
+  if !inferQuiet
+    && i < params.length
+    && tyHasTyVar(params[i])
+    && !(tyAt(nonNullTy(params[i])) is TyVar) {
+    fnKeyHeldNote(at)
+  }
   // A widened `let` handed to a parameter whose function type the callee leaves open is bound to
   // its whole set in each instance of the callee.
   if tyIsHole(params[i]) || tyHasTyVar(params[i]) && tyAt(params[i]) is TyFunc {
@@ -2503,7 +2515,7 @@ export function setArmClosuresDifferErr(a: i32, b: i32, at: i32) {
 export function setJudgedFieldTagged(): boolean {
   for g in setJudgedLitList {
     const n = nodeAt(g)
-    const rt = if n is ObjLit && nodeRepStamped(g) { nodeRepTyIxOf(g) } else { -1 }
+    const rt = if n is ObjLit && nodeRepStamped(g) { adoptedTyAt(g, -1) } else { -1 }
     const ro = if rt >= 0 && rt < T.tys.length { tyAt(rt) } else { null }
     if n is ObjLit && ro is TyObj {
       for fx in n.objFields {
@@ -3114,7 +3126,9 @@ function callFtyArgAssign(
   // A pin this delivery leaves for a hole source fills this parameter (D16219).
   const pinMark = rcwPinSrc.length
   const diagMark = T.diags.length
+  const declWas = genFnDeclDstSet(params[i])
   const argOk = assignableExpr(args[i], at, expected)
+  genFnDeclDstSet(declWas)
   rcwPinsFill(pinMark, wsCalleeDecl(n), i)
   // A refusal at an argument to a parameter the width rewrite declined may be a write's (D16707).
   if T.diags.length > diagMark && i < args.length {
@@ -3645,34 +3659,41 @@ function callFtyPinCstrs(
   const nestCtx = substCtxNest(ownersCtx, nestMode, nestDecl)
   const nestWas = substCtxEnter(nestCtx)
   const wsVd = T.diags.length
-  adoptHoleLitArgs(vNames, vTys, cstrCallee, dhNames, dhArgNode)
   let opFn = cstrCallee
   if opFn < 0 { opFn = namedFn }
   const holeArgs = dhNames.length > 0
   if opFn < 0 && holeArgs { opFn = constLambdaOf(cfn, n.callFn) }
   let fnValue = ""
   if opFn < 0 && holeArgs { fnValue = calleeReassignedFnValue(cfn, n.callFn) }
-  judgeFnArgHoleCalls(
-    vNames,
-    vTys,
-    cstrCallee,
-    opFn,
-    fnValue,
-    cstrWho,
-    dhNames,
-    dhArgNode,
-  )
-  if cstrCallee == CSTR_NODECL && setOwners.length > 0 {
-    judgeSetMemberFieldCalls(setOwners, params, args, vNames, vTys)
+  // The callee's binding speaks for its own type parameters only: an operator or a write on
+  // another generic's variable of the same name, read through a value of its type, stays open (D12212).
+  // A callee with no declaration (an element read) speaks for the generic its type's variables
+  // belong to.
+  let calleeOwner = topFnOwnerOf(cstrCallee)
+  if cstrCallee == CSTR_NODECL {
+    calleeOwner = tyFirstVarOwner(nodeTyOf(n.callFn), 64)
   }
-  instGenFnHolePins(vNames, vTys, cstrCallee)
-  // The instances just pinned are read at this call's own allocation copies from here on.
-  instAllocRebindCall(cstrCallee, ix, vNames, vTys)
-  pinUnreadGenFnArgs(vNames, vTys, cstrCallee, dhNames, dhArgNode)
-  pinHoleLambdaVals(vNames, vTys, ix, cstrCallee, opFn)
-  if fsbName.length > 0 {
-    fsbGenFnHolePins(fsbDeclAtNode(n.callFn), vNames, vTys, cstrCallee)
+  const rNames: string[] = []
+  const rTys: i32[] = []
+  const at: SolveAt = {
+    bNames: vNames,
+    bTys: vTys,
+    rNames: rNames,
+    rTys: rTys,
+    ix: ix,
+    callee: cstrCallee,
+    who: cstrWho,
+    hNames: dhNames,
+    hArgNo: dhArgNo,
+    hArgNode: dhArgNode,
+    kinds: SS_ALL,
+    toggles: true,
+    selfOwner: calleeOwner,
+    argOwner: topFnOwnerOf(cstrCallee),
+    pins: callPinsNone(),
   }
+  solveHeadAt(at)
+  holeCallSteps(at, opFn, fnValue, setOwners, params, args, n.callFn)
   let eDecl = if namedFn >= 0 { namedFn } else { opFn }
   if eDecl < 0 { eDecl = elabCalleeFnId(n.callFn) }
   elabCallDeclNote(ix, eDecl)
@@ -3706,33 +3727,9 @@ function callFtyPinCstrs(
   // the module's top-level code, which that code's own pins ask.
   const strictCtx = substCtxStrict(nestCtx, nestCtx.strict || elabCapLive())
   const strictWas = substCtxEnter(strictCtx)
-  // The callee's binding speaks for its own type parameters only: an operator or a write on
-  // another generic's variable of the same name, read through a value of its type, stays open (D12212).
-  // A callee with no declaration (an element read) speaks for the generic its type's variables
-  // belong to.
-  let calleeOwner = topFnOwnerOf(cstrCallee)
-  if cstrCallee == CSTR_NODECL {
-    calleeOwner = tyFirstVarOwner(nodeTyOf(n.callFn), 64)
-  }
-  const rNames: string[] = []
-  const rTys: i32[] = []
-  const at: SolveAt = {
-    bNames: cNames,
-    bTys: cTys,
-    rNames: rNames,
-    rTys: rTys,
-    ix: ix,
-    callee: cstrCallee,
-    who: cstrWho,
-    hNames: dhNames,
-    hArgNo: dhArgNo,
-    hArgNode: dhArgNode,
-    kinds: SS_ALL,
-    toggles: true,
-    selfOwner: calleeOwner,
-    argOwner: topFnOwnerOf(cstrCallee),
-    pins: pins,
-  }
+  at.bNames = cNames
+  at.bTys = cTys
+  at.pins = pins
   forElemArgCstrs(n.callFn, ft, vNames, vTys)
   // The declared return rides the same pin: the body's mismatch check is vacuous under
   // a hole, and this is the first position that knows the instance.
@@ -3771,7 +3768,7 @@ function callFtyPinCstrs(
   // there is nothing to record on the way in, only something to check on the way out.
   checkBoundsAtCall(cstrWho, cstrCallee, bNames, bTys, ix)
   const sigRet = retTy
-  retTy = callResultTyAt(retTy, vNames, vTys, alN, alT)
+  retTy = callResultTyAt(retTy, vNames, vTys, alN, alT, calleeOwner)
   // A parameter the call leaves open, its arguments fixed, is that value in the result (T9.6).
   if openN.length > 0 {
     retTy = nullForNeverArm(substTyDeep(retTy, openN, openT))
@@ -3905,6 +3902,45 @@ function callFtyPinCstrs(
   substCtxLeave(ownersWas, ownersCtx)
   holeBindHeldSet(heldWas)
   return retTy
+}
+
+// The head's group step of call `at`, after its literal rebinding: each function value a hole
+// parameter is bound to is judged and pinned at the instances its calls through the hole ask
+// (found from the callee's use rows), which the call's binding notes and solve then read.
+function holeCallSteps(
+  at: SolveAt,
+  opFn: i32,
+  fnValue: string,
+  setOwners: i32[],
+  params: i32[],
+  args: i32[],
+  callFn: i32,
+) {
+  const vNames = at.bNames
+  const vTys = at.bTys
+  const callee = at.callee
+  judgeFnArgHoleCalls(
+    vNames,
+    vTys,
+    callee,
+    opFn,
+    fnValue,
+    at.who,
+    at.hNames,
+    at.hArgNode,
+  )
+  if callee == CSTR_NODECL && setOwners.length > 0 {
+    judgeSetMemberFieldCalls(setOwners, params, args, vNames, vTys)
+  }
+  instGenFnHolePins(vNames, vTys, callee)
+  // The instances just pinned are read at this call's own allocation copies from here on.
+  instAllocRebindCall(callee, at.ix, vNames, vTys)
+  pinUnreadGenFnArgs(vNames, vTys, callee, at.hNames, at.hArgNode)
+  pinHoleLambdaVals(vNames, vTys, at.ix, callee, opFn)
+  if fsbName.length > 0 {
+    fsbGenFnHolePins(fsbDeclAtNode(callFn), vNames, vTys, callee)
+  }
+  return 0
 }
 
 // A lambda typed `lam` with hole parameters, delivered at a concrete function type with its
@@ -4448,7 +4484,8 @@ function holeFieldCallAdopt(recv: i32, field: string, inst: i32, at: i32) {
   if fi < 0 || !fnTyTakesHole(ro.objFieldTypes[fi]) { return 0 }
   const tys: i32[] = []
   for ft in ro.objFieldTypes { tys.push(ft) }
-  tys[fi] = inst
+  // The pin names the call's signature; a field holding a set keeps that set as its storage.
+  tys[fi] = elabFnSetTyMintSet(inst, fnTagSetOfTy(ro.objFieldTypes[fi]))
   const s: HoleRecSrcs = {
     decls: [],
     dPaths: [],
@@ -4457,8 +4494,12 @@ function holeFieldCallAdopt(recv: i32, field: string, inst: i32, at: i32) {
     recs: [],
   }
   if !holeRecSrcsOf(recv, [], false, s, []) { return 0 }
-  // Records whose functions there return different types at `inst` keep the field's set (D15801).
-  if holeRecsFieldRetsDiffer(s.recs, field, inst) { return 0 }
+  // Records whose functions there return different types at `inst` keep the field's set (D15801),
+  // and so do records holding two functions there: the call's pin names no set's storage.
+  if holeRecsFieldRetsDiffer(s.recs, field, inst)
+    || holeRecsFieldFns(s.recs, field) > 1 {
+    return 0
+  }
   const grp = recAdSetGroup()
   // A binding a call initialises whose field the elaboration widened holds the set there, so its
   // call dispatches and builds no record, nor lets another call build its literal (D15270).
@@ -4500,6 +4541,24 @@ function holeRecsFieldRetsDiffer(
     }
   }
   return false
+}
+
+// The number of distinct functions record literals `recs` hold at field `field`.
+function holeRecsFieldFns(recs: i32[], field: string): i32 {
+  const ds: i32[] = []
+  for rx in recs {
+    const rn = if rx >= 0 && rx < P.nodes.length { nodeAt(rx) } else { null }
+    if rn is ObjLit {
+      for fx in rn.objFields {
+        const f = nodeAt(fx)
+        if f is FieldInit && f.fiName == field {
+          const d = cwHeldFnOf(f.fiValue)
+          if d >= 0 && !i32ListHas(ds, d) { ds.push(d) }
+        }
+      }
+    }
+  }
+  return ds.length
 }
 
 // The field read `recv.field` the read `x` copies through un-annotated `const` bindings; -1 when
@@ -5579,13 +5638,16 @@ function listElemsWritten(ix: i32): boolean {
 export function checkCallNode(n: Call, ix: i32) {
   if n.callFn >= 0 && nodeAt(n.callFn) is Ident { memCalleeMark(n.callFn, ix) }
   const t = checkCallNodeAt(n, ix)
-  // A call through a function value notes the set its callee holds, for `fnSetCalledWithAny`.
+  if tplOwnBody() { noteCallHoleUses(n, ix) }
+  // A call through a function value notes the set its callee holds, for `fnSetCalledWithAny`,
+  // each argument at the type the call bound its parameter to ahead of it (`dstArgTyOf`).
   if n.callFn >= 0 {
     const cf = nodeAt(n.callFn)
     const argTys: i32[] = []
     const argGens: i32[] = []
     for a in n.callArgs {
-      argTys.push(nodeTyIxOf(a))
+      const da = dstArgTyOf(a)
+      argTys.push(if da >= 0 { da } else { nodeTyIxOf(a) })
       const pa = parenPeelIx(a)
       argGens.push(
         if pa >= 0 && nodeAt(pa) is Ident { identFnDeclOf(pa) } else { -1 },
@@ -5956,6 +6018,136 @@ function nameDeclaredAround(x: i32, nm: string): boolean {
   return false
 }
 
+// The use rows call `ix` records in its body's own check: a call through a type variable of a
+// declaration around it (a hole or a written parameter), and each such variable an argument hands
+// on by name or inside a literal.
+function noteCallHoleUses(n: Call, ix: i32) {
+  if n.callFn < 0 || n.callFn >= P.nodes.length || !cwIxReadCovered(ix) {
+    return 0
+  }
+  noteHoleUses(parenPeelIx(n.callFn), ACF_HOLE_CALL, -1, ix, true)
+  for a in n.callArgs {
+    if !noteHoleUses(parenPeelIx(a), ACF_HANDON, a, ix, false) {
+      const vals: i32[] = []
+      litHandOnVals(a, vals)
+      for v in vals { noteHoleUses(v, ACF_HANDON_LIT, a, ix, false) }
+    }
+  }
+  return 0
+}
+
+// Records name read `ix`, in its body's own check, as a use row of the un-annotated parameter's own
+// hole it reads.
+export function noteParamReadRow(ix: i32) {
+  if !tplOwnBody() || !cwIxReadCovered(ix) { return 0 }
+  const d = identDeclOf(ix)
+  const pn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { nodeAt(ix) }
+  if !(pn is Param) || pn.parType >= 0 || !cwIxReadCovered(d) { return 0 }
+  const f = recEnclosingFn(d)
+  const fn = if f >= 0 { nodeAt(f) } else { pn }
+  if !(fn is FuncDecl) { return 0 }
+  const pi = i32ListIndexOf(fn.fnParams, d)
+  if pi < 0 { return 0 }
+  return noteHoleUseRow(
+    paramHoleName(fn.fnName, f, pi),
+    nodeTyOf(d),
+    ACF_HOLE_READ,
+    ix,
+    ix,
+    f,
+  )
+}
+
+// Records use `form` at call `ix` of the type variable node `x` is typed as (any node when `any`,
+// else a name), and of the un-annotated parameter's own hole a name reads; true when it records.
+function noteHoleUses(
+  x: i32,
+  form: i32,
+  site: i32,
+  ix: i32,
+  any: boolean,
+): boolean {
+  if x < 0 || x >= P.nodes.length { return false }
+  const xn = nodeAt(x)
+  let did = false
+  const t = nodeTyOf(x)
+  if any || xn is Ident {
+    const o = tyVarOwnerAround(t, ix)
+    const tv = if o >= 0 && t >= 0 && t < T.tys.length { tyAt(t) } else { tyAt(TY_I32) }
+    if tv is TyVar {
+      noteHoleUseRow(tv.tvName, t, form, site, ix, o)
+      did = true
+    }
+  }
+  const d = if xn is Ident { identDeclOf(x) } else { -1 }
+  const pn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { xn }
+  const f = if pn is Param && pn.parType < 0 && cwIxReadCovered(d) { recEnclosingFn(d) } else { -1 }
+  const fn = if f >= 0 { nodeAt(f) } else { xn }
+  if fn is FuncDecl {
+    const pi = i32ListIndexOf(fn.fnParams, d)
+    if pi >= 0 {
+      noteHoleUseRow(paramHoleName(fn.fnName, f, pi), t, form, site, ix, f)
+      did = true
+    }
+  }
+  return did
+}
+
+// The declaration around node `ix` whose type variable `t` is: a hole's parameter's (a derived
+// hole's root's), else the innermost one declaring its name. A hole of a declaration not around
+// `ix` (a written `let`'s lambda typed by its initializer's) is the innermost one's.
+function tyVarOwnerAround(t: i32, ix: i32): i32 {
+  if t < 0 || t >= T.tys.length || !(tyAt(t) is TyVar) { return -1 }
+  const r = hdRootTy(t)
+  if r < 0 || r >= T.tys.length { return -1 }
+  const v = tyAt(r)
+  if !(v is TyVar) { return -1 }
+  const d = if tyIsParamHole(r) { holeParamDecl(v.tvName) } else { -1 }
+  const inner = recEnclosingFn(ix)
+  let f = inner
+  while f >= 0 {
+    const fn = nodeAt(f)
+    if d >= 0 && f == d { return f }
+    if d < 0 && fn is FuncDecl && strListHas(fn.fnTyParams, v.tvName) {
+      return f
+    }
+    f = recEnclosingFn(f)
+  }
+  return if d >= 0 { inner } else { -1 }
+}
+
+// The value nodes literal argument `a` holds as fields of a record literal or elements of a list
+// literal at any depth, the literal written there or a `const` it initialises.
+function litHandOnVals(a: i32, out: i32[]) {
+  let lx = parenPeelIx(a)
+  if lx < 0 || lx >= P.nodes.length { return 0 }
+  const an = nodeAt(lx)
+  if an is Ident {
+    const d = identDeclOf(lx)
+    const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { an }
+    if !(dn is LetDecl) || dn.letKw != "const" { return 0 }
+    lx = parenPeelIx(dn.letInit)
+    if lx < 0 || lx >= P.nodes.length { return 0 }
+  }
+  const ln = nodeAt(lx)
+  if ln is ObjLit {
+    for f in ln.objFields {
+      const fv = nodeAt(f)
+      if fv is FieldInit { out.push(parenPeelIx(fv.fiValue)) }
+    }
+  } else if ln is ArrayLit {
+    for e in ln.arrElems {
+      const ex = parenPeelIx(e)
+      if ex >= 0 && ex < P.nodes.length && nodeAt(ex) is ArrayLit {
+        litHandOnVals(ex, out)
+      } else {
+        out.push(ex)
+      }
+    }
+  }
+  return 0
+}
+
 // `checkCallNode`'s dispatch.
 function checkCallNodeGo(n: Call, ix: i32) {
   if n.callFn < 0 { return TY_ERR }
@@ -6012,10 +6204,12 @@ function checkCallNodeGo(n: Call, ix: i32) {
   ckCalleeIxSet(n.callFn)
   const fnTy0 = checkNodeHook(n.callFn)
   ckCalleeIxSet(savedCallee)
-  // A union of inference holes is called as the one hole each pin answers, as it is read.
-  const fnTy = if tyIsHoleUnion(fnTy0) { tyHoleUnionView(fnTy0) } else { fnTy0 }
-  // A call of a value off a guarded chain is skipped with it (types.md T5.2a).
-  if !(cfn is OptMember) && optStepOwes(n.callFn, fnTy) {
+  // A union of inference holes is called as the one hole each pin answers, as it is read; a `?.`
+  // callee off a hole is its hole beside `null`, called as the hole the guard leaves (`OP_CALL_OPT_PIN`).
+  const fnTy = if tyIsHoleUnion(fnTy0) { tyHoleUnionView(fnTy0) } else if cfn is OptMember { optHoleCallee(fnTy0) } else { fnTy0 }
+  // A call of a value off a guarded chain is skipped with it (types.md T5.2a); so is one whose
+  // `?.` callee its own check just lowered, as each instance reads it.
+  if !(nodeAt(n.callFn) is OptMember) && optStepOwes(n.callFn, fnTy) {
     return optStepLower(ix, n.callFn, fnTy)
   }
   if fnTy >= 0 && fnTy < T.tys.length {
@@ -6090,10 +6284,6 @@ function checkCallNodeGo(n: Call, ix: i32) {
         }
         hj = hj + 1
       }
-      if paramSolveProbe && ft.tvName != "" {
-        holeCallName.push(ft.tvName)
-        holeCallArgs.push(hown)
-      }
       // The parameter, or the slot read from it, runs each function a caller hands it, at
       // these argument types (D9007, D9280).
       if cfn is Ident || cfn is Index || cfn is Member || cfn is OptMember {
@@ -6157,6 +6347,18 @@ function checkCallNodeGo(n: Call, ix: i32) {
   }
   tErr("called value is not a function (" + tyToStr(fnTy) + ")", ix)
   return TY_ERR
+}
+
+// The hole `t`, a `?.` callee's type, holds beside `null` (`_ | null`), else `t`.
+function optHoleCallee(t: i32): i32 {
+  const u = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if u is TyNullable { return if tyIsHole(u.nInner) { u.nInner } else { t } }
+  if !(u is TyUnion) { return t }
+  let h = -1
+  for m in u.uMembers {
+    if tyIsHole(m) && h < 0 { h = m } else if !isNullTy(m) { return t }
+  }
+  return if h >= 0 { h } else { t }
 }
 
 // `len(x)` with no `len` in scope: refused at the callee with the VL spelling, `x.length`.
@@ -6345,10 +6547,7 @@ function settleReadNote(t: i32) {
   return 0
 }
 
-// Records optional call `ix`'s guarded return `rt`, and banks it at the instance whose re-check is
-// live, which the instance's frame reads (`tyAtIn`).
+// Records optional call `ix`'s guarded return `rt`.
 function noteOptCall(ix: i32, rt: i32, name: string) {
-  noteOptCallRet(ix, rt, name)
-  if elabCapLive() { optCallRetKeyNote(ix, elabCapKey, rt) }
-  return 0
+  return noteOptCallRet(ix, rt, name)
 }

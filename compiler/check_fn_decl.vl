@@ -30,13 +30,7 @@ import { parenPeelIx } from "./check_places"
 import { nodeStartTok } from "./fmt_util"
 import { declKeyOf, tyPathCycles, tyPathWith, tySame } from "./check_types"
 import { ivSeedMovedWidth } from "./check_intrinsic_values"
-import {
-  coerceRecordOpen,
-  elabCapLive,
-  elabCapParamTried,
-  elabCapParamTy,
-  elabNestNote,
-} from "./check_elab_cap"
+import { coerceRecordOpen } from "./check_elab_cap"
 import {
   ArrayLit,
   BinExpr,
@@ -123,7 +117,6 @@ import {
   inferSawErr,
   inferSawErrSet,
   inferVoidRetSites,
-  paramSolveTried,
   pendRetCalls,
   retNatural,
   retNaturalErr,
@@ -159,12 +152,7 @@ import {
   refuseVoidRetsFrom,
 } from "./check_demands"
 import { curFnBareRetVoid, curFnBareRetVoidSet } from "./check_diag_text"
-import {
-  expObsBegin,
-  expObsFnSet,
-  paramSolveProbe,
-  paramSolveProbeSet,
-} from "./check_exp_obs"
+import { expObsBegin, expObsFn, expObsFnSet } from "./check_exp_obs"
 import {
   cbExpectedFor,
   cbExpectedRetFor,
@@ -185,14 +173,7 @@ import {
   guardParamIdxsPush,
   guardThensPush,
 } from "./check_guard"
-import {
-  holeCallArgs,
-  holeCallName,
-  holeCallTruncate,
-  holeDemandTy,
-  holeFlowDst,
-  holeFlowSrc,
-} from "./check_hole_rows"
+import { holeDemandTy } from "./check_hole_rows"
 import {
   blockLastStmt,
   clearTailVerdict,
@@ -272,10 +253,13 @@ import {
   nodeTySetGrow,
 } from "./check_node_tys"
 import { lbiPinnedReads } from "./check_num_lit_state"
-import { inlayHole, joinTypedByWant } from "./check_redundant_annot"
+import {
+  inlayHole,
+  joinTermFace,
+  joinTypedByWant,
+} from "./check_redundant_annot"
 import { recordRedundantRet } from "./check_redundant_ret"
 import {
-  assignable,
   braceNameNote,
   nameToTyAt,
   tErr,
@@ -284,7 +268,6 @@ import {
 } from "./check_relate_core"
 import {
   RB_RETURNS,
-  RB_SOLVE,
   quietRunDrop,
   quietRunEnd,
   quietRunOpen,
@@ -313,11 +296,9 @@ import {
   curFnOwner,
   curFnOwnerSet,
   fnOwnerKey,
+  mkTyVarOwned,
   mkTyVarSlot,
-  solvedParamTys,
-  solvedParamTysSetAt,
   tyVarsOfEnclosingGeneric,
-  unannotParamTy,
 } from "./check_subst"
 import { demangleName } from "./check_suggest"
 import { symDecl, symDeclInOuter, symRetainType } from "./check_sym_occ"
@@ -327,7 +308,7 @@ import {
   tpBoundNamesPop,
   tpBoundNamesPush,
 } from "./check_tp_bound"
-import { holeNameIsParamOf, paramHoleName } from "./check_tp_join"
+import { paramHoleName } from "./check_tp_join"
 import {
   T,
   TY_ERR,
@@ -369,158 +350,6 @@ import {
   identSet,
 } from "./symbols"
 import { isNeverTy, isVoidTy, tyHasTyVar } from "./tyquery"
-
-// Solves every un-annotated parameter of top-level function `fnIx` from its body's usage:
-// probes the body once (diagnostics and symbols suppressed) and records the first concrete
-// destination per parameter. Top-level only, from pass 1.8 — a statement carries no
-// contextual callback type, so the probe's answer is independent of source order.
-export function solveUnannotParams(fnIx: i32) {
-  if paramSolveProbe { return 0 }
-  // An instance's re-check solves what the template left open again, at its own bindings.
-  const inst = elabCapLive()
-  if inst && (elabCapParamTried[fnIx] ?? false) { return 0 }
-  if !inst && (paramSolveTried[fnIx] ?? false) { return 0 }
-  const fd = nodeAt(fnIx)
-  if fd is FuncDecl {
-    const ps = fd.fnParams
-    let anyHole = false
-    let pi = 0
-    while pi < ps.length {
-      const pn = nodeAt(ps[pi])
-      if pn is Param {
-        if pn.parType < 0 {
-          if (solvedParamTys[paramHoleName(fd.fnName, fnIx, pi)] ?? -1) < 0 {
-            anyHole = true
-          }
-        }
-      }
-      pi = pi + 1
-    }
-    if !anyHole { return 0 }
-    if inst {
-      elabCapParamTried[fnIx] = true
-    } else {
-      paramSolveTried[fnIx] = true
-    }
-    // Rolls back every table the probe's body records except what it reads first (holeFlow);
-    // the real pass re-records the rest. A kept `dJoin` row, keyed by call node, would block
-    // the real pass from re-parking its reject.
-    const r = quietRunOpen()
-    const hc0 = holeCallName.length
-    paramSolveProbeSet(true)
-    expObsBegin(fd, fnIx)
-    checkFuncDeclNode(fd, fnIx)
-    expObsFnSet(-1)
-    paramSolveProbeSet(false)
-    quietRunEnd(r)
-    let fi = r.mark.holeFlow
-    while fi < holeFlowSrc.length {
-      const st = tyAt(holeFlowSrc[fi])
-      if st is TyVar {
-        if (solvedParamTys[st.tvName] ?? -1) < 0 {
-          if holeNameIsParamOf(st.tvName, fd.fnName, fnIx, ps.length) {
-            if (
-              !holeFlowsToTwoFns(r.mark.holeFlow, st.tvName, holeFlowDst[fi])
-              && !holeCalledOtherwise(hc0, st.tvName, holeFlowDst[fi])
-            ) {
-              if inst {
-                if (elabCapParamTy[st.tvName] ?? -1) < 0 {
-                  elabCapParamTy[st.tvName] = holeFlowDst[fi]
-                }
-              } else {
-                solvedParamTysSetAt(st.tvName, holeFlowDst[fi])
-              }
-            }
-          }
-        }
-      }
-      fi = fi + 1
-    }
-    holeCallTruncate(hc0)
-    quietRunDrop(r, RB_SOLVE, "solveUnannotParams")
-    // Patches the hoisted `TyFunc` in place, gated on this node being the registered
-    // top-level declaration — a nested namesake is not hoisted and would corrupt it.
-    if !inst && fd.fnName != "" && (fnDeclIx[fd.fnName] ?? -1) == fnIx {
-      const bound = declTyOf(fnIx)
-      if bound >= 0 {
-        const bt = tyAt(bound)
-        if bt is TyFunc {
-          const bpt = bt.fnParamTypes
-          let k = 0
-          while k < ps.length {
-            if k < bpt.length {
-              const sv = solvedParamTys[paramHoleName(fd.fnName, fnIx, k)] ?? -1
-              if sv >= 0 {
-                bpt[k] = sv
-                tyMutBump(-1, -1) // solved parameter patched in place
-              }
-            }
-            k = k + 1
-          }
-        }
-      }
-    }
-  }
-  return 0
-}
-
-// The type un-annotated parameter hole `name` takes: in an instance's re-check, what its body's
-// use gave it there when the template's solve left it open; else `unannotParamTy`'s answer.
-function paramTyAtInst(name: string): i32 {
-  if elabCapLive() {
-    const t = elabCapParamTy[name] ?? -1
-    if t >= 0 { return t }
-  }
-  return unannotParamTy(name)
-}
-
-// True when hole `name` flows from `from` on into a function type other than `dst`: the
-// parameter is then a generic used at two instances, bound per call rather than solved (D10382).
-function holeFlowsToTwoFns(from: i32, name: string, dst: i32): boolean {
-  if !(tyAt(dst) is TyFunc) { return false }
-  let i = from
-  while i < holeFlowSrc.length {
-    const s = tyAt(holeFlowSrc[i])
-    if s is TyVar {
-      if s.tvName == name {
-        const d = holeFlowDst[i]
-        if tyAt(d) is TyFunc && !tyEq(d, dst) { return true }
-      }
-    }
-    i = i + 1
-  }
-  return false
-}
-
-// True when hole `name` is called directly, in a row past `from`, with an argument the function
-// type `dst` it flows into does not take: the parameter is then a generic used at two instances,
-// as in `holeFlowsToTwoFns` (D15576).
-function holeCalledOtherwise(from: i32, name: string, dst: i32): boolean {
-  const ft = tyAt(dst)
-  if !(ft is TyFunc) { return false }
-  let i = from
-  while i < holeCallName.length {
-    const args = holeCallArgs[i]
-    if holeCallName[i] == name {
-      if args.length != ft.fnParamTypes.length { return true }
-      let k = 0
-      while k < args.length {
-        const at = args[k]
-        if (
-          at >= 0
-          && !tyHasHole(at)
-          && !tyHasTyVar(at)
-          && !assignable(at, ft.fnParamTypes[k])
-        ) {
-          return true
-        }
-        k = k + 1
-      }
-    }
-    i = i + 1
-  }
-  return false
-}
 
 // Declaration-side validation of parameter defaults (`paramTys` aligns 1:1 with `params`).
 // Defaults are direct-call-site sugar, substituted into an omitting call before emit, enforced
@@ -873,11 +702,6 @@ function checkFuncDeclNodeReal(n: FuncDecl, fnIx: i32) {
       return fnDeclSkippedTy(fnIx, inferKey)
     }
   }
-  // Solves this declaration's un-annotated parameters from its body usage. A no-op for a
-  // top-level function (already done in pass 1.6) and inside a probe; this reach is the
-  // nested `function` and the value-bound lambda, whose first observer is this call. A
-  // parameter the receiver already pinned contextually is not a hole here, so `cbExpect` below still wins — one answer, not two.
-  solveUnannotParams(fnIx)
   const params = n.fnParams
   const paramTys: i32[] = []
   // Parallel to `paramTys`: did THIS parameter's annotation collapse a subsumed literal
@@ -891,9 +715,6 @@ function checkFuncDeclNodeReal(n: FuncDecl, fnIx: i32) {
   fnDeclCheckSelfParam(n, fnIx, params, paramTys)
   // Resolve the return-type annotation (or the pending sentinel when inferring).
   let ret = fnDeclResolveRet(n, fnIx, inferring, paramTys)
-  if (fnDeclIx[n.fnName] ?? -1) != fnIx {
-    elabNestNote(fnIx, curFnDeclIx, n.fnTyParams.length, paramTys)
-  }
   fnDeclMarkNested(n, fnIx)
   // Save the inference accumulators (a demand-inference can nest inside another
   // function's body check) and the enclosing return type.
@@ -919,6 +740,9 @@ function checkFuncDeclNodeReal(n: FuncDecl, fnIx: i32) {
   const daSavedUnassigned = daEnterFrame()
   const savedFrame = fnDeclEnterBodyFrame(n, fnIx, ret, bareRetVoid)
   fnDeclDeclareParams(n, fnIx, params, paramTys, paramCollapsed, ret)
+  // An exported top-level function's parameter reads are observed on its first check.
+  const obsWas = expObsFn
+  expObsBegin(n, fnIx)
   const bodyTotalForRet = fnDeclCheckBody(
     n,
     fnIx,
@@ -928,7 +752,8 @@ function checkFuncDeclNodeReal(n: FuncDecl, fnIx: i32) {
     ret,
     ucVoided,
   )
-  fnDeclRetSetJoin(inferring, saved.retLogLen, saved.droppedLen)
+  expObsFnSet(obsWas)
+  fnDeclRetSetJoin(inferring, saved.retLogLen, saved.droppedLen, n.fnBody)
   fnDeclLeaveBody(
     n,
     fnIx,
@@ -1287,10 +1112,9 @@ function fnDeclAlreadyInferred(
     cycleBreakCountSet(cycleBreakCount + 1)
     return true
   }
-  if inferQuiet && !paramSolveProbe {
+  if inferQuiet {
     // Suppressed pre-pass: memoize a resolved return (a `-2` reset by the fixpoint
-    // forces a fresh re-inference). The PARAMETER-solve probe never takes the memo:
-    // it needs the body walked for the flow constraints, not the return.
+    // forces a fresh re-inference).
     const hoisted = declTyOf(fnIx)
     if hoisted >= 0 && settleCell.fnIx != fnIx {
       if (fnDeclIx[n.fnName] ?? -1) >= 0 {
@@ -1368,14 +1192,16 @@ function fnDeclResolveParams(
         // A named function's un-annotated parameter is a fresh inference hole — a synthetic
         // `TyVar` per param, named by declaration and position so the hoisted signature and
         // the body bind the same hole. Each call site pins it independently, and the emitter
-        // monomorphizes one instance per shape; the body sees it as opaque unless its own usage pinned it (`unannotParamTy`).
-        pt = paramTyAtInst(paramHoleName(n.fnName, fnIx, pi))
+        // monomorphizes one instance per shape; the body sees it as opaque.
+        const hn = paramHoleName(n.fnName, fnIx, pi)
+        pt = mkTyVarOwned(hn, hn)
       } else {
         // An anonymous literal's parameter is a hole keyed by the lambda's node, wherever it sits:
         // the emitter instances it per call shape its value reaches, as a named function's, and one
         // nothing calls takes the default (L2 S3.4e).
         if !isValBindLambda(fnIx) { noteValBindLambda(fnIx) }
-        pt = paramTyAtInst(paramHoleName("", fnIx, pi))
+        const ln = paramHoleName("", fnIx, pi)
+        pt = mkTyVarOwned(ln, ln)
       }
     }
     // A `void` result cannot be bound (spec T1.4), so no argument can reach a `void` parameter.
@@ -1498,11 +1324,10 @@ export function hoistParamTys(s: FuncDecl, six: i32): i32[] {
           if r >= 0 { t = r }
         }
       } else {
-        // An un-annotated param hoists as its inference hole (the same declaration+
-        // position name `checkFuncDeclNode` mints, so a forward call binds the identical
-        // hole by name) — or as the type pass 1.8's solve pinned it to, via
-        // `unannotParamTy`, which keeps this hoist and the body from disagreeing.
-        t = unannotParamTy(paramHoleName(s.fnName, six, k))
+        // An un-annotated param hoists as its inference hole: the same declaration and
+        // position name `checkFuncDeclNode` mints, so a forward call binds the identical hole.
+        const hn = paramHoleName(s.fnName, six, k)
+        t = mkTyVarOwned(hn, hn)
       }
     }
     hpt.push(t)
@@ -1927,7 +1752,12 @@ function fnDeclCheckBody(
 // The return witnesses logged since `logLen`, then those dropped since `droppedLen`, met as a
 // join's arms while the body's parameters are still open: where one moves, the observed return
 // is their fold (`valueJoinRetFold`) and the dropped log is truncated, its rows joined.
-function fnDeclRetSetJoin(inferring: boolean, logLen: i32, droppedLen: i32) {
+function fnDeclRetSetJoin(
+  inferring: boolean,
+  logLen: i32,
+  droppedLen: i32,
+  body: i32,
+) {
   if !inferring || inferObserved < 0 { return 0 }
   const vals: i32[] = []
   const tys: i32[] = []
@@ -1946,7 +1776,7 @@ function fnDeclRetSetJoin(inferring: boolean, logLen: i32, droppedLen: i32) {
     lits.push(inferDroppedLit[dk])
     dk = dk + 1
   }
-  const j = valueJoinRetFold(vals, tys, lits)
+  const j = valueJoinRetFold(vals, tys, lits, body)
   if j < 0 { return 0 }
   inferObservedSet(j)
   inferDroppedTruncate(droppedLen)
@@ -2152,7 +1982,9 @@ function lamRetQueue(n: FuncDecl, fnIx: i32, ret: i32) {
   }
   const er = cbExpectedRetFor(fnIx)
   if !lamCtxRetClosed(er) || !cbExpectedRetHeld(fnIx) { return 0 }
-  let differs = ret < 0 || !tySame(ret, er)
+  // A join term is read at its face, the type the template sees.
+  const retFace = joinTermFace(ret)
+  let differs = ret < 0 || !tySame(retFace, er)
   const vs: i32[] = []
   collectRetValues(n.fnBody, vs)
   for v in vs {
@@ -2162,7 +1994,8 @@ function lamRetQueue(n: FuncDecl, fnIx: i32, ret: i32) {
   // An open return is spelled here, only when it names the enclosing generic's parameters and the
   // lambda's own return is not already it.
   const open = tyHasTyVar(er)
-  if open && (!tyVarsOfEnclosingGeneric(er) || ret >= 0 && tySame(ret, er)) {
+  if open
+    && (!tyVarsOfEnclosingGeneric(er) || ret >= 0 && tySame(retFace, er)) {
     return 0
   }
   const ann = if open { fvaAnnot(er, -1, n.pos) } else { -1 }

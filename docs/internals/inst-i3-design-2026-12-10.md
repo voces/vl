@@ -12,7 +12,7 @@ The producer is `compiler/inst_frame_keys.vl:instFrameCheck`. At key `k`, inside
 read of a binding on `k`'s chain answered by the key-only reader (`elabTplTyAtIn`) through the
 checker's override (`frameArgOv`). A separate solve built from some of the call check's binding
 writers would be a second producer of a call's binding: about fifteen writers run inside the call
-check, the literal width's among them (`compiler/check_assignable.vl:adoptHoleLitArgs`).
+check, the literal width's among them (`compiler/check_assignable.vl:solveHeadAt`).
 
 ## The switch's acceptance set
 

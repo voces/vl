@@ -5,7 +5,14 @@
 **Status:** partial: the producer runs at every check that has a call through a set, before the
 set decision; the check's set-call rows, the type of a call's callee and of the containers that
 read reaches (the `judge` phase's pins), and the set-call argument and cross-module write judges
-read it; the slot and `let` judges, effects and emit do not.
+read it, and the elaboration's set source for a plain binding's read reads the class the decision
+build gives it; the slot and `let` judges, effects and emit do not. `psBuild` builds in two modes,
+two producers of a place's class: the judge's keeps open instances opaque, the
+decision build (`placeSigDecisionReach`, under `psOpenFlow`) routes every in-module caller into
+them, so one place can hold a set in one and an unknown supplier in the other; the slot hold
+(`fnTagSlotReaches`) and the plain binding's set (`psBindSetNote`) read the decision build, the
+judges the other. Removed when one build serves both: the judge's routes open instances too, or
+the judges read the decision build's classes.
 
 **Invariant.** Every function-holding place, a place being per instance (per call signature for a
 hole or generic parameter, never per template), has one member set, `setOf`, decided at check once
@@ -32,7 +39,9 @@ producer, because a type-fitting set beside it for effects would be a second pro
   `pcNewPlace` and `pcKeyed`/`pcKeySet`, with its own key tags. The union-find
   (`compiler/place_class.vl:pcJoin`, `pcFind`) is FNREP's and list-elem-fact's, which need
   classes, not sets.
-- **Producer:** the only one, `compiler/check_place_sig.vl:psBuild`, run before the set decision
+- **Producer:** today two, `compiler/check_place_sig.vl:psBuild()` (the judges' and the audit's
+  build) and `psBuild(true)` through `placeSigDecisionReach` (the decision build), one when the
+  Status gap closes; run before the set decision
   (`placeSigSetCallRows`), which readers see; the audit (`placeSigAfterCheck`) runs it again as the
   check's last step, on inputs the rest of the check has since added to. It reads no set-call
   row, its own output. A walker over the checked program adds bindings, parameters, results and holder paths as
@@ -85,10 +94,22 @@ producer, because a type-fitting set beside it for effects would be a second pro
   where its class has another member and today's answer is open, not at all; and a call the callee
   producer reads as a direct call is not audited. Each opaque call is counted by the reason its
   class is opaque, and a reason that is a spelling the walk reads no move for is counted apart.
-- **Readers:** the check's set-call rows (`placeSigSetCallRows`); the type of a call's callee and
+- **Decision build:** before the set decision a second `psBuild` (`placeSigDecisionReach`, under
+  `psOpenFlow`) routes every in-module caller into an open instance's parameters and result, and
+  moves every argument of a built-in on a receiver an open instance leaves a type variable into its
+  elements; only a module boundary or an escape leaves a place opaque there. The judge's build keeps
+  open instances opaque, so a binding's class the elaboration states is the decision build's, which
+  can hold a set where the judge's holds an unknown supplier. A plain binding fed by an instance's
+  result holds the union over that instance's callers, so its class can be wider than the set the
+  elaboration's key for that call holds; the elaboration states such a class only where its set is
+  tagged.
+- **Readers:** the tag decision, per container slot (`fnTagSlotReaches`) and its slot joins
+  (`placeSigDecisionReach` → `psDecisionJoins` → `fnTagSlotJoins`); the
+  check's set-call rows (`placeSigSetCallRows`); the type of a call's callee and
   of each container whose slot reaches it, the elaboration's callee rungs where an aliased write
   reaches that container, the set-call argument judge and the cross-module write judge
-  (`placeSigJudgeSets`, step 4); to come: the result of a lambda written after a call it may run
+  (`placeSigJudgeSets`, step 4); the elaboration's set source for a read of a binding walked at the
+  plain instance (`placeSigDecisionReach` → `psBindSetNote` → `fnTagBindSetOf`); to come: the result of a lambda written after a call it may run
   at, typed each pass,
   the slot, set, choice and `let` judges, write effects (`compiler/check_write_effects.vl:fnWriteEffects`),
   and the sharing check's freshness question, all through `setOf`.
@@ -183,7 +204,7 @@ producer, because a type-fitting set beside it for effects would be a second pro
    keeps that type ([narrowing.md §N4.1](../../spec/narrowing.md#n4-1)); either is pinned only as a
    callee, since T9.14 counts every write for the set a call runs. A read whose instances give
    different members takes no pin: it reads an instance's binding, which each instance types (the
-   key's `$fs` entry, the set of the argument's type, `compiler/fn_param_key.vl:elabFsEntries`), and
+   set of the argument's type the key's binding carries, `compiler/fn_param_key.vl:elabCallSetSolved`), and
    a field or element argument read at the caller is itself pinned; that entry stays a co-producer
    where the argument is a name, a call result or a literal, and goes when the binding reads the
    argument place's `setOf`. Each container

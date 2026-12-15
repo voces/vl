@@ -10,19 +10,34 @@ import {
 } from "./check_adopt_terms"
 import {
   ADOPT_RET,
+  adoptCallDstOf,
+  adoptCallPinned,
+  adoptCallTermOf,
   adoptOwnTyHookSet,
   adoptTermDst,
   adoptTermDstNode,
   adoptTermKind,
   adoptTermSrc,
   adoptTermsShutSet,
+  elabMakerOpen,
+  elabTyClosed,
 } from "./check_elab_cap"
 import { genAppRowOf, structNameOfTy, tyHasInferHole } from "./check_types"
-import { ekDecl, elabKidsAt, elabSubstClosed } from "./emit_elab"
+import {
+  ekDecl,
+  ekRetWide,
+  elabKidsAt,
+  elabReadRowAt,
+  elabRetOf,
+  elabSubstClosed,
+  elabWideTwinOf,
+  elabWidenedRet,
+} from "./emit_elab"
 import { tyEqSealed } from "./emit_ty_seal"
 import { instRunEntriesHook } from "./inst_built_row_state"
 import {
   instAdoptBankHook,
+  instAdoptCallHook,
   instAdoptRepHook,
   instHeldReps,
 } from "./inst_adopt_state"
@@ -31,6 +46,7 @@ import { cwIxParent, cwIxWant } from "./check_write_scan"
 import { tyHasTyVar, tyStepRet } from "./tyquery"
 import { nodeSrcOf } from "./symbols"
 import { instLitWidthInstall } from "./inst_lit_width"
+import { instValueKeysAt } from "./inst_value_keys"
 
 // Node → [key, type, ...]: each banked instance's adoption reps.
 let instAdoptReps: {[i32]: i32[]} = Map()
@@ -48,6 +64,7 @@ let instAdoptIxReady = false
 export function instAdoptInstall() {
   instAdoptRepHook = instAdoptRepAt
   instAdoptBankHook = instAdoptBank
+  instAdoptCallHook = instAdoptCallRet
   adoptOwnersHook = instAdoptOwners
   adoptDstHook = instAdoptDstOf
   adoptOwnTyHookSet(instAdoptOwnTy)
@@ -72,19 +89,24 @@ export function instAdoptStateReset() {
   return 0
 }
 
-// The type literal `ix` is built at in instance `k`: its adoption there, else the type the
-// elaboration's own passes hold it at (`instHeldReps`), else its copy source's; -1 for none.
+// The type literal `ix` is built at in instance `k`: its adoption there, else the record a read
+// of a delivered parameter builds it at (`elabReadRowAt`), else the type the elaboration's own
+// passes hold it at (`instHeldReps`), else its copy source's; -1 for none.
 function instAdoptRepAt(ix: i32, k: i32): i32 {
   if ix < 0 || k < 0 { return -1 }
-  const a = instPairAt(instAdoptReps, ix, k)
+  const a = instAdoptHeldAt(ix, k)
   if a >= 0 { return a }
-  const h = instPairAt(instHeldReps, ix, k)
-  if h >= 0 { return h }
   // A node a rewrite copied is built where its source is.
   const src = nodeSrcOf(ix)
-  if src < 0 || src == ix { return -1 }
-  const sa = instPairAt(instAdoptReps, src, k)
-  return if sa >= 0 { sa } else { instPairAt(instHeldReps, src, k) }
+  return if src < 0 || src == ix { -1 } else { instAdoptHeldAt(src, k) }
+}
+
+// `instAdoptRepAt` at node `ix` itself.
+function instAdoptHeldAt(ix: i32, k: i32): i32 {
+  const a = instPairAt(instAdoptReps, ix, k)
+  if a >= 0 { return a }
+  const r = elabReadRowAt(ix, k)
+  return if r >= 0 { r } else { instPairAt(instHeldReps, ix, k) }
 }
 
 // The type `pairs` (node → [key, type, ...]) holds for node `ix` at key `k`; -1 for none.
@@ -119,7 +141,7 @@ function instAdoptBank(k: i32): i32 {
   for i in adoptTermsOf(ekDecl[k], ekDecl.length) {
     if instAdoptWalkedAt(adoptTermSrc[i], k) { terms.push(i) }
   }
-  if terms.length == 0 { return 0 }
+  if terms.length == 0 { return instValueKeysAt(k, ekDecl[k]) }
   const savedKey = instAdoptKey
   const savedDeclared = instAdoptDeclared
   instAdoptKey = k
@@ -136,7 +158,7 @@ function instAdoptBank(k: i32): i32 {
   }
   instAdoptKey = savedKey
   instAdoptDeclared = savedDeclared
-  return 0
+  return instValueKeysAt(k, ekDecl[k])
 }
 
 // Whether rep `t` only repeats literal `ix`'s own anonymous type at instance `k`.
@@ -187,6 +209,10 @@ function instAdoptWalkedAt(x: i32, k: i32): boolean {
 function instAdoptDstOf(i: i32): i32 {
   const t = adoptTermDst[i]
   const k = instAdoptKey
+  // A wide twin's own result is the one it is built returning.
+  const self = adoptTermKind[i] == ADOPT_RET && adoptTermDstNode[i] == ekDecl[k]
+  const wide = if self { ekRetWide[k] ?? -1 } else { -1 }
+  if wide >= 0 { return wide }
   if !tyHasTyVar(t) && !tyHasInferHole(t) {
     return if instAdoptDeclared { t } else { -1 }
   }
@@ -198,6 +224,40 @@ function instAdoptDstOf(i: i32): i32 {
   const nt = if own { -1 } else { tyAt(dn, k) }
   const at = if ret { tyStepRet(nt) } else { nt }
   return if at >= 0 { at } else { elabSubstClosed(t, k) }
+}
+
+// The wider result instance `k0`, demanded by call `c` under `top`, is built returning: `slotRet`,
+// else the call's term destination where `k0`'s result is open, or where the term pins it
+// (`ADOPT_CALL_USE`) at a twin the elaboration built; -1 where none widens.
+function instAdoptCallRet(c: i32, top: i32, k0: i32, slotRet: i32): i32 {
+  if k0 < 0 { return -1 }
+  const own = elabRetOf(k0)
+  if slotRet >= 0 || c < 0 {
+    return if slotRet >= 0 { elabWidenedRet(own, slotRet) } else { -1 }
+  }
+  if !elabTyClosed(own) {
+    const at = instAdoptCallAt(c, top)
+    return if at >= 0 { elabWidenedRet(own, at) } else { -1 }
+  }
+  if !adoptCallPinned(c) || !elabMakerOpen(ekDecl[k0]) { return -1 }
+  const w = elabWidenedRet(own, instAdoptCallAt(c, top))
+  return if w >= 0 && elabWideTwinOf(k0, w) >= 0 { w } else { -1 }
+}
+
+// The closed destination call `c`'s open result is delivered at in instance `k`, its
+// `ADOPT_CALL` term evaluated there; at -1 (the program's own code) the term's own. -1: none.
+function instAdoptCallAt(c: i32, k: i32): i32 {
+  const i = adoptCallTermOf(c)
+  if i < 0 { return -1 }
+  if k < 0 { return adoptCallDstOf(c) }
+  const savedKey = instAdoptKey
+  const savedDeclared = instAdoptDeclared
+  instAdoptKey = k
+  instAdoptDeclared = tyAtDeclaredInst(k)
+  const at = instAdoptDstOf(i)
+  instAdoptKey = savedKey
+  instAdoptDeclared = savedDeclared
+  return if at < 0 || tyHasTyVar(at) || tyHasInferHole(at) { -1 } else { at }
 }
 
 // Node `ix`'s type at the instance being evaluated; -1 outside one.

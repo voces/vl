@@ -9,3 +9,7 @@
 # that is mostly live (docs/internals/profiling-the-compiler.md).
 export VL_COMPILE_GC=copying
 export VL_COMPILE_GC_HEAP=2G
+# The measuring self-compiles (VL_FUEL=1 VL_GC_STATS=1) pass it as $VL_GC_PEAK_FUEL: a collection
+# every that much guest fuel, the coarsest quantum at which halving it leaves the peak live set
+# unchanged (scripts/heap-headroom.vl). Not exported: a variable a build does not read keys no cache.
+SELF_COMPILE_PEAK_FUEL=430000000

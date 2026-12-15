@@ -156,6 +156,8 @@ first marker is a free header.
     @@OPEN_POSITIONS@@  positions, one per line, whose ANNOTATED face leaves the value open too
                   (`return_inferred` computes inside a function with no declared result), so
                   both of their faces read WANT_UNANNOTATED
+    @@TYPED_POSITIONS@@  positions, one per line, whose UN-ANNOTATED face still reads WANT (and
+                  WANT2): the template's answer there does not depend on the missing annotation
     @@OWED_ANNOTATED@@  a check refusal the design owes in the annotated face at every built-in
                   position, and in the un-annotated face of the positions that still deliver
                   into TYPE, one spelling per line, any of which grades the cell OWED (a cell's
@@ -175,6 +177,7 @@ first marker is a free header.
     @@FALLBACK@@  an expression of TYPE for the paths a GUARD leaves un-taken
     @@SKIP@@      `position: reason` lines
     @@VALUE2@@ @@TYPE2@@ @@PROOF2@@ @@WANT2@@   a second instance, for `two_instances`
+    @@WANT2_UNANNOTATED@@  WANT2's stand-in where WANT_UNANNOTATED stands in for WANT
     @@CELL_<name>@@   a position of the template's own, graded in both faces after the built-in
                   ones: a whole program (after PRELUDE) with `__V__` the value, `__TY__` its type,
                   and `__A__` / `__LA__` the annotation `: TYPE` / `: TYPE[]` in the annotated face

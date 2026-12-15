@@ -1,3 +1,5 @@
+import { elabSlotRefusedKey } from "./emit_elab"
+import { refusedInstBody } from "./trap_build"
 import { fnrepLeafIdAt } from "./fnrep_decided"
 import { fpkReset } from "./fn_param_key"
 import {
@@ -22,6 +24,7 @@ import {
   fnrepBundleKs,
   fnrepBundleTy,
   fnrepConvN,
+  fnrepParamTyOf,
   fnrepResultTyOf,
 } from "./fnrep_state"
 import { fnOwnParamKind } from "./fnrep_param_kind"
@@ -50,17 +53,19 @@ import { unionInstNote } from "./check_union_inst"
 import { instVecDeliveryClose } from "./check_bind_adopt"
 import { spellTyShadowSweep } from "./emit_union_atoms"
 import { monoPinSpellShaped } from "./pin_spell"
-import { tagRepNameFn } from "./emit_shape_intern"
+import { tyClosedGivenTags } from "./check_fn_tag_facts"
 import {
   rowFieldAsksCheck,
   rowFieldStorage,
   structRowOfRecordTy,
+  tagRepNameFn,
   tagRepTyFn,
   unionFieldNameFn,
 } from "./emit_shape_rows"
 import { valueUnionKeyTextOfTy } from "./emit_union_atoms"
 import { regUnionNameOfTy } from "./emit_anon_fields"
 import { monoTagMapRepTy } from "./emit_mono"
+import { monoRelease } from "./mono_cols"
 import { letBindingUnionTy, readAtomKindReset } from "./emit_start_block"
 import {
   arrLitMintTrees,
@@ -109,15 +114,25 @@ import {
   irShadowBegin,
   irStartKept,
   irStartKeptDrop,
+  letMapHeldTy,
   rowRep,
   thunkMembersTaken,
 } from "./ir_build"
-import { irAstKind, irInitProgressHook, irStartPrologueHook } from "./ir_lower"
+import {
+  cellDeclValtype,
+  cellZeroInit,
+  irAstKind,
+  irInitProgressHook,
+  irStartPrologueHook,
+  unitParamDecl,
+  unitResultDecl,
+} from "./ir_lower"
 import {
   declName,
   fnrepFlipOn,
   fnrepWalkOn,
   irFnrepCallers,
+  irFnrepParamHolds,
   irFnrepRebuildUnits,
   startPosOf,
 } from "./ir_fnrep"
@@ -179,6 +194,7 @@ import { identDeclOf, nodeSrcCopiesList, nodeSrcOf } from "./symbols"
 import {
   ekTys,
   elabBuiltFieldTagged,
+  elabCallFacts,
   elabCallOwnersBuild,
   elabCallOwnersReset,
   elabDeliveredRowClassFn,
@@ -190,7 +206,6 @@ import {
   elabJoinDemandsReset,
   elabKeyResultsSettle,
   elabLitSlotCallees,
-  elabMintFacts,
   elabReachRows,
   elabRoundFactsTake,
   elabRun,
@@ -198,21 +213,20 @@ import {
   elabSlotBundleFacts,
   eplFreeze,
 } from "./emit_elab"
-import { elabRedecide } from "./elab_arm_reach"
 import { instCallReachInstall } from "./inst_call_reach"
 import { instFrameKeysInstall } from "./inst_frame_keys"
 import { instCallReachReset } from "./inst_call_reach_state"
 import { instLiveReset } from "./inst_live"
+import { instIsInstall } from "./inst_is"
 import { instDeliveredInstall } from "./inst_delivered"
 import { instCreditsInstall } from "./inst_ret_credits"
 import { instBuiltRowInstall } from "./inst_built_row"
 import { instAdoptInstall, instAdoptStateReset } from "./inst_adopt"
-import { arrowComposeVerify } from "./arrow_compose"
-import { fnTagComposeSecondDecider } from "./check_fn_tag"
 import {
   elabHoleRowCut,
   elabHoleRowMark,
   fnTagParamWriteValsFill,
+  fnTagStoredTyOf,
 } from "./check_elab_cap"
 import { isPatTyIxOf, isVarTyIxOf } from "./check_list_union"
 import { a20MemoOff } from "./check_nj_gate"
@@ -228,6 +242,7 @@ import {
   tyLitMemberTexts,
   tyMayHoldFn,
 } from "./check_types"
+import { nonNullTy } from "./tyquery"
 import {
   ATOMIC_SIG_FENCE,
   SIMD_SIG_LOAD,
@@ -375,6 +390,7 @@ import {
   globalCellIsImmutable,
   globalIsNonConst,
   letInitFoldsExpr,
+  tyHasFnDeep,
   tyHasFnMemoReset,
 } from "./emit_query"
 import {
@@ -475,7 +491,6 @@ import {
   cloDeclAt,
   cloSigBase,
   cloSigKeys,
-  cloSigRepFn,
   cloSigTwin,
   cloStructIdx,
   ctrlDepth,
@@ -813,8 +828,6 @@ import {
   fbEmitLocalsVec,
   fbEnd,
   fbEndFunc,
-  fbF32Const,
-  fbF64Const,
   fbFieldMutability,
   fbGlobalGet,
   fbGlobalSet,
@@ -842,9 +855,7 @@ import {
   fbUnionBoxPayloadType,
   fbUnionBoxRootType,
   fbUnreachable,
-  fbV128ConstZero,
   fbValtype,
-  fbValtypeNullable,
   fbVidFieldDecl,
   mapKeysBackTyOfKey,
   mapKeysWrapTyOfKey,
@@ -916,6 +927,7 @@ import {
   fnReturnsClosure,
   globalCellKind,
   letCellSlot,
+  letMapHeldTyFn,
   rsResetUseIx,
 } from "./emit_classify"
 import { fnSigIdxOfFn, fnSigIsClosure } from "./emit_closure_sites"
@@ -5072,6 +5084,7 @@ function runEmitPass(name: EmitPass, stmts: i32[], rootIx: i32): i32 {
     "monomorphize" => {
       eplFreeze()
       const mr = monomorphize(stmts)
+      monoRelease()
       return mr
     }
     "collectGenAliasShapes" => {
@@ -5523,6 +5536,7 @@ function recordHeapAll(ty: i32): i32 {
 // build, so `vl check --codegen` reports what `vl build` and `vl run` do.
 export function emitProgram(rootIx: i32) {
   fnRecordedRetTyFn = fnRecordedRetTy
+  letMapHeldTyFn = letMapHeldTy
   tagRepNameFn = tagRepNameOfTy
   tagRepTyFn = tagRepTyOf
   unionFieldNameFn = unionFieldNameOfTy
@@ -5551,8 +5565,8 @@ let emitEpochAt = 0
 // -1 when emit has to run it itself.
 let elabPreparedFor = -1
 
-// The elaboration rounds a growing tag decision may take before it is an internal error.
-const ELAB_TAG_ROUNDS = 16
+// The elaboration rounds a growing round-end fact may take before it is an internal error.
+const ELAB_ROUNDS = 16
 
 // Resets the per-compile state and runs the elaboration over the checked program at `rootIx`,
 // as the last step of check; `emitProgram` on the same root then builds from it. A diagnostic an
@@ -5572,47 +5586,24 @@ export function elabPrepare(rootIx: i32) {
   const hm = elabHoleRowMark()
   elabJoinDemandsReset()
   elabPrepareRun(rootIx)
-  // A set the elaboration's calls let the tag decision tag, or an arm it builds, is elaborated from
-  // scratch until no decision adds one; each only adds sets and arms, so they bound the rounds.
+  // The per-call facts the elaboration's set readers take (`elabCallFacts`) follow each run; a
+  // round-end fact the next round mints from (a join's missing instances, a set's rep, a default a
+  // real demand reached) runs it again, whatever another take found, so no take's place decides.
+  elabCallFacts()
   let rounds = 0
-  let grew = if elabMintFacts() > 0 { elabRedecide(rootIx) } else { 0 }
-  // 20 marks an instance call through a tagged set left without its arms.
-  let armless = grew >= 20
-  if armless { grew = 0 }
-  // A round-end fact the next round mints from (a join's missing instances, a set's rep, a default
-  // a real demand reached) is taken whatever another take found, so no take's place decides.
-  if elabRoundFactsTake() && grew == 0 { grew = 1 }
-  while grew == 1 && rounds < ELAB_TAG_ROUNDS {
+  let grew = elabRoundFactsTake()
+  while grew && rounds < ELAB_ROUNDS {
     // The rows an earlier round's instances banked are its own, not the program's.
     elabHoleRowCut(hm)
     elabPrepareRun(rootIx)
     rounds = rounds + 1
-    grew = if elabMintFacts() > 0 { elabRedecide(rootIx) } else { 0 }
-    if grew >= 20 {
-      armless = true
-      grew = 0
-    }
-    if elabRoundFactsTake() && grew == 0 { grew = 1 }
+    elabCallFacts()
+    grew = elabRoundFactsTake()
   }
   elabSetRepKeysCheck()
-  if !arrowComposeVerify() {
+  if grew {
     emitFail(
-      "emitProgram: internal: an instance call through a function set the check decided from the composed facts meets an instance or result those facts lacked",
-    )
-  }
-  if fnTagComposeSecondDecider() >= 0 {
-    emitFail(
-      "emitProgram: internal: the tag decision after the elaboration tagged a function set the check refused on the composed facts",
-    )
-  }
-  if armless {
-    emitFail(
-      "emitProgram: internal: an instance call through a tagged function set has no arm for each member",
-    )
-  }
-  if grew != 0 {
-    emitFail(
-      "emitProgram: internal: the tag decision after the elaboration did not settle",
+      "emitProgram: internal: the elaboration's round-end facts did not settle",
     )
   }
   if elabBuiltFieldTagged() {
@@ -5663,6 +5654,7 @@ function elabPrepareRun(rootIx: i32) {
   elabDeliveredRowClassFn = recordRowClassOf
   instCreditsInstall()
   instDeliveredInstall()
+  instIsInstall()
   instBuiltRowInstall()
   instAdoptInstall()
   instCallReachInstall()
@@ -5818,51 +5810,15 @@ function synthSigIdxAt(key: string, i: i32, outNext: i32[]) {
   return idx
 }
 
-// Emit ONE `$fnsig` functype — pool position `sai`'s bytes, and nothing else. Split out
-// of `emitTypeSection`'s pool loop so that loop can render an entry, MEASURE it, and
-// compare it against the entries already written (D351's twin column) without a second
-// render or a scratch copy.
+// Emit ONE `$fnsig` functype, pool position `sai`'s bytes, rendered from its key alone: the key
+// is the class's identity, read once at collection, so every render (the twin column's, the type
+// section's) is the same bytes whatever a member's unit later decides.
 function emitCloSigFunctype(sai: i32) {
-  const repFe = cloSigRepFn[sai]
-  // A union-arm / annotation signature with NO concrete closure (`collectCloSigs`
-  // interned it from a bare `(…)=>…` type) carries the -1 rep sentinel: synthesize
-  // its functype from the KEY string (the same bytes the rep path emits for that key).
-  if repFe < 0 { return emitSynthCloSig(cloSigKeys[sai]) }
-  const rep = nodeAt(fnStmts[repFe])
-  if rep is FuncDecl {
-    const rparams = rep.fnParams
-    wU8(96)                   // 0x60 func
-    wULEB(rparams.length + 1) // env + declared params
-    wU8(107)                  // param 0 env: structref (0x6b)
-    let pj = 0
-    while pj < rparams.length {
-      fbValtype(vtKindOfParam(rparams[pj]), paramStructIdxOf(rparams[pj]))
-      pj = pj + 1
-    }
-    // The RESULT must byte-match the rep function's own functype result so
-    // the call site's `call_indirect $fnsig` signature check accepts the callee:
-    // a VOID field-closure sig (`>v`) has 0 results; a STRUCT-returning one
-    // (`>sN;`) yields the struct ref exactly as the function functype does.
-    if fRetVoid[repFe] == 1 {
-      wU8(0) // 0 results — the `>v` write-trap sig
-    } else {
-      wU8(1) // 1 result
-      // The result valtype the rep function's OWN functype emits — scalar (i32/f64/
-      // i64), string, an i32/string/f64 list, a union box, a nullable scalar/struct,
-      // or a struct ref (`cloRetValKind`/`cloRetValSlot`, the shared mapping).
-      const rrk = cloRetValKind(repFe)
-      let rrkCode: VKind = "i32"
-      if rrk != null { rrkCode = rrk }
-      fbValtype(rrkCode, cloRetValSlot(repFe))
-    }
-  }
-  return 0
+  return emitSynthCloSig(cloSigKeys[sai])
 }
 
-// Emits one `$fnsig` functype synthesized purely from its interned key string — the path for
-// a signature interned from a bare union-arm/annotation function type with no concrete closure
-// (`cloSigRepFn` sentinel -1). The bytes match exactly what the rep path emits for the same
-// key, since both stream valtypes through the same `fbValtype`, and a key token's trailing index is the `fbValtype` heap slot by construction.
+// Emits one `$fnsig` functype from its interned key string: each token streams its valtype
+// through `fbValtype`, and a token's trailing index is the `fbValtype` heap slot by construction.
 function emitSynthCloSig(key: string) {
   // Not a type-name grammar (D-CLASSGRAM). The `>` below is the `$fnsig` key's param/result
   // separator — a character in the ABI token alphabet on a string the compiler minted token by
@@ -5923,6 +5879,18 @@ function emitSynthCloSig(key: string) {
   return 0
 }
 
+// The table slot of user function `ti`'s parameter `pi` (node `p`): a record FNREP decided at its
+// decided type's row, else its annotation's (`paramStructIdxOf`).
+function fnOwnParamSlot(ti: i32, pi: i32, p: i32): i32 {
+  const dt = fnrepParamTyOf(ti, pi)
+  const k = fnOwnParamKind(ti, pi)
+  if dt >= 0 && (k == "struct" || k == "nulstruct") {
+    const dr = structRowOfRecordTy(nonNullTy(dt))
+    if dr >= 0 { return dr }
+  }
+  return paramStructIdxOf(p)
+}
+
 // The valtype kind of user function `ti`'s own result, or null for a void one: the choice
 // `emitOneFuncType` writes, read again by the declaration generator (`emit_dts.vl`).
 export function fnOwnResultKind(ti: i32): VKind | null {
@@ -5976,16 +5944,16 @@ function emitOneFuncType(ti: i32) {
       wULEB(nParams) // param count
     }
     for p, pi in params {
-      fbValtype(fnOwnParamKind(ti, pi), paramStructIdxOf(p))
+      unitParamDecl(ti, pi, fnOwnParamKind(ti, pi), fnOwnParamSlot(ti, pi, p))
     }
     const ownK = fnOwnResultKind(ti)
     if ownK == null {
       wU8(nRetCaps) // no result of its own — a VOID function (`()->()`)
     } else if fnValUsed && !cloLifted(ti) && fnSigIsClosure(ti) {
-      // A value-eligible function's result is its `$fnsig`'s, so its body, its direct callers
-      // and the table thunk around it all agree on one valtype.
+      // A value-eligible function's result is the unit's (`unitResultDecl`); its table thunk
+      // converts it to its `$fnsig`'s where the decision stores it elsewhere.
       wU8(1)
-      fbValtype(ownK, cloRetValSlot(ti))
+      unitResultDecl(ti, ownK, cloRetValSlot(ti))
     } else if fn.fnRet < 0 && fnReturnsClosure(ti) {
       // A function VALUE return (un-annotated; its tail is a function value) — kind 14.
       wU8(1 + nRetCaps)
@@ -6001,7 +5969,7 @@ function emitOneFuncType(ti: i32) {
           "emitProgram: the lists this function returns are built at different rows, so its inferred list result has none",
         )
       }
-      fbValtype(rk, rs)
+      unitResultDecl(ti, rk, rs)
     }
     let rci = 0
     while rci < nRetCaps {
@@ -7658,22 +7626,12 @@ function renderGlobalEntries() {
           // A non-constexpr init (a `global.get`+`struct.get`, a reference to another global, a call,
           // etc.) cannot be a WasmGC constant expression. Declare the cell nullable and zero-init it;
           // the synthetic start function below runs the real init via `global.set` before any other code, so reads never see the zero. The cell stays mutable.
+          // The cell is declared at its storage decision (`cellDeclValtype`), zero-initialized.
           const ck = globalCellKind(globalStmts[gi])
-          const cs = letCellSlot(globalStmts[gi], -1, ck)
-          fbValtypeNullable(ck, cs) // nullable valtype
-          wU8(1)                    // 0x01 mutable
-          if ck == "i32" || ck == "nulbool" {
-            fbI32Const(0) // i32 scalar zero
-          } else if ck == "i64" {
-            fbI64Const(0, 0) // i64 scalar zero (Slice 1)
-          } else if ck == "f64" {
-            fbF64Const("0.0") // f64 scalar zero (Slice 3)
-          } else if ck == "f32" {
-            fbF32Const("0.0") // f32 scalar zero (Slice 5)
-          } else if ck == "v128" {
-            fbV128ConstZero() // v128 zero; the start function stores the real vector
-          } else {
-            fbRefNullForKind(ck, cs) // ref.null zero
+          wBytes(cellDeclValtype(globalStmts[gi]))
+          wU8(1) // 0x01 mutable
+          if !cellZeroInit(globalStmts[gi]) {
+            fbRefNullForKind(ck, letCellSlot(globalStmts[gi], -1, ck))
           }
           fbEnd() // 0x0b end of init expr
         } else {
@@ -8115,6 +8073,7 @@ function fnAddrTakenRuns(n: i32): i32 {
 // `emitFuncCode` lays out for it; its registry is kept for its emission (`preFrames`).
 function prebuildFns(n: i32) {
   irPrebuildReset()
+  irFnrepParamHolds()
   preFrames = Map()
   instHeaderReset()
   if gInstShadow != 0 { instShadowResetHook() }
@@ -8128,13 +8087,32 @@ function prebuildFns(n: i32) {
   instShadowTables(n)
   let ci = 0
   while ci < n {
-    prebuildSlot(fnStmts[ci], ci)
+    if !refusedSlotBuild(ci) { prebuildSlot(fnStmts[ci], ci) }
     ci = ci + 1
   }
   // No body has been emitted yet, so the cursor goes back to the program reset's -1.
   emitCurFnIx = -1
   emitCurFnPos = -1
   return 0
+}
+
+// A template slot standing for its one refused key (`elabSlotRefusedKey`) is built from a header
+// whose body is that key's trap, as mono gives a refused instance it clones (`refusedInstBody`);
+// false for any other slot. The template's own body is left as the parser wrote it.
+function refusedSlotBuild(ci: i32): boolean {
+  const k = elabSlotRefusedKey(ci)
+  const fn = if k >= 0 { nodeAt(fnStmts[ci]) } else { null }
+  if !(fn is FuncDecl) || fn.fnBody < 0 || fnIsDead(ci) { return false }
+  const body = refusedInstBody(fn.fnName, k, fn.pos)
+  const noTp: string[] = []
+  const hdr = mkFunc(fn.fnName, noTp, fn.fnParams, fn.fnRet, body, fn.pos)
+  if !instHeaderBuild(fnStmts[ci], ci, [hdr, k, body], "") {
+    emitSoftFail = false
+    emitFail(
+      "emitProgram: the refused instance `" + fn.fnName + "` builds no trap body",
+    )
+  }
+  return true
 }
 
 // The prebuild of slot `ci`, function `fnIx`: an instance `instHeaderSwitch` admits from its header,
@@ -8274,13 +8252,13 @@ function instHeaderSwitch(fnIx: i32, ci: i32): boolean {
   const key = elabKeyAt(fnIx)
   const decl = t.fnTyParams.length > 0
   const pfx = if decl { "inst decl" } else { "inst hole" }
-  const declined = instHeaderDeclineWhy(t, tpl, key, instFnFree(t, key))
+  const declined = instHeaderDeclineWhy(t, inst, tpl, key, instFnFree(t, key))
   if declined != "" {
     irShadowNote(pfx + " " + declined)
     return false
   }
   // Mono's clone carries a rewrite the builder does not make yet: the clone builds.
-  const shape = if decl { instCloneShape(t.fnBody, inst.fnBody) } else { "" }
+  const shape = if decl { instCloneShape(t.fnBody, inst.fnBody, fnIx) } else { "" }
   if shape != "" {
     irShadowNote(pfx + " rewrite " + shape)
     return false
@@ -8347,7 +8325,7 @@ function instFrameRowless(n: i32): i32 {
 // child count), the first such node as "<template kind> -> <clone kind>"; "" where it is a copy. A
 // respelled or added annotation (a type node sits only in an annotation slot) and a re-dispatched
 // method call are copies: the header reads the one at the instance, dispatches the other there.
-function instCloneShape(t: i32, c: i32): string {
+function instCloneShape(t: i32, c: i32, fx: i32): string {
   const ts: i32[] = [t]
   const cs: i32[] = [c]
   while ts.length > 0 {
@@ -8355,11 +8333,13 @@ function instCloneShape(t: i32, c: i32): string {
     const b = cs.pop() ?? -1
     const na = if a >= 0 { nodeAt(a) } else { null }
     const nb = if b >= 0 { nodeAt(b) } else { null }
-    // A `??` mono folded at an instance whose left side holds no null: the header folds it the same.
+    // A `??` mono folded at an instance whose left side holds no null: the header folds it the same,
+    // unless it carries a function, whose decided storage FNREP writes on the clone it walks.
     if (
       na is BinExpr
       && na.binOp == "??"
       && !(nb is BinExpr && nb.binOp == "??")
+      && !tyHasFnDeep(nodeTyAt(a, fx), 0)
     ) {
       continue
     }
@@ -9154,11 +9134,17 @@ function unionFieldNameOfTy(ty: i32): string {
 }
 
 // `tagRepTyFn`'s installed body: the type a record of tagged-set ids is stored at.
-function tagRepTyOf(ty: i32): i32 { return monoTagMapRepTy(ty, [], []) }
+function tagRepTyOf(ty: i32): i32 {
+  const m = monoTagMapRepTy(ty, [], [])
+  if m >= 0 { return m }
+  const st = fnTagStoredTyOf(ty)
+  return if st != ty && tyClosedGivenTags(ty) { st } else { -1 }
+}
 
-// `tagRepNameFn`'s installed body: the spelling a record of tagged-set ids is stored as.
+// `tagRepNameFn`'s installed body: the spelling a type holding tagged-set ids is stored as.
 function tagRepNameOfTy(ty: i32): string {
-  return monoPinSpellShaped(monoTagMapRepTy(ty, [], []))
+  const st = tagRepTyOf(ty)
+  return if st >= 0 { monoPinSpellShaped(st) } else { "" }
 }
 
 // The node the top-level code's claim is keyed by: its first statement in merge order, or -1.

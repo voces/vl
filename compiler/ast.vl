@@ -617,12 +617,12 @@ export function declHasExportKw(ix: i32) {
   return false
 }
 
-// Two sidecars parallel to `P.nodes`, lazily grown, bounds-checked, reset per compile.
+// Two sidecars over `P.nodes`, reset per compile: a lazily grown column and a set of the few marked.
 // `callSiteLoc[callIx]` is the `__callsite__` `ObjLit` minted for that call in a pre-pass
 // (a node minted after `nodeTyIx` is sized reads its type back as -1 forever, D969), and
 // `defaultGlobalRef[identIx]` marks a default that resolved to a module-scope `const`.
 let callSiteLoc: i32[] = []
-let defaultGlobalRef: i32[] = []
+let defaultGlobalRef: {[i32]: boolean} = Map()
 
 // The spelling of the call-site intrinsic. Legal only as a parameter default
 // value; anywhere else it is an ordinary (undeclared) identifier, and the
@@ -631,7 +631,7 @@ export const CALLSITE_NAME = "__callsite__"
 
 export function paramDefaultTablesReset() {
   callSiteLoc = []
-  defaultGlobalRef = []
+  defaultGlobalRef = Map()
   retypedLet = []
   return 0
 }
@@ -665,16 +665,12 @@ export function callSiteLocOf(callIx: i32) {
 
 export function markDefaultGlobalRef(nodeIx: i32) {
   if nodeIx < 0 { return 0 }
-  while defaultGlobalRef.length <= nodeIx { defaultGlobalRef.push(0) }
-  defaultGlobalRef[nodeIx] = 1
+  defaultGlobalRef[nodeIx] = true
   return 0
 }
 
 export function isDefaultGlobalRef(nodeIx: i32) {
-  if nodeIx >= 0 && nodeIx < defaultGlobalRef.length {
-    return defaultGlobalRef[nodeIx] == 1
-  }
-  return false
+  return defaultGlobalRef[nodeIx] ?? false
 }
 
 // Is `dIx` the `__callsite__` intrinsic — the one default form whose value is per call
@@ -2621,7 +2617,7 @@ export function ufcsExportedScopeIn(m: i32, plain: string) {
 // Whether a merge ran, so a node belongs to one module's scope (`ufcsModOfNode`).
 export function ufcsModsMerged(): boolean { return ufcsModBound.length > 0 }
 // Record module `m`'s highest arena node (its `Program` root, minted last). Pushed
-// in merge-walk order, so the bounds ascend and `ufcsModOfNode` is one scan.
+// in merge-walk order, so the bounds ascend and `ufcsModOfNode` searches them.
 export function ufcsModBoundAdd(m: i32, rootIx: i32) {
   ufcsModIx.push(m)
   ufcsModBound.push(rootIx)
@@ -2631,12 +2627,13 @@ export function ufcsModBoundAdd(m: i32, rootIx: i32) {
 // is minted after parsing (a desugar's fresh node, past every root). -1 means "no scope to
 // check", which the readers below spell as the plain name.
 export function ufcsModOfNode(ix: i32) {
-  let i = 0
-  while i < ufcsModBound.length {
-    if ix <= ufcsModBound[i] { return ufcsModIx[i] }
-    i = i + 1
+  let lo = 0
+  let hi = ufcsModBound.length
+  while lo < hi {
+    const mid = (lo + hi) / 2
+    if ix <= ufcsModBound[mid] { hi = mid } else { lo = mid + 1 }
   }
-  return -1
+  return if lo < ufcsModBound.length { ufcsModIx[lo] } else { -1 }
 }
 // The merged `self`-function plain `name` resolves to in the scope of the module
 // owning node `nodeIx` — the reader for a question asked away from a call site
@@ -3841,6 +3838,13 @@ export function mkBlock(stmts: i32[], pos: i32) {
 // compiler's own adapters and forwarders are built this way, never as a block body.
 export function mkExprBody(e: i32) { return mkBlock([e], -1) }
 
+// The value function `fx`'s expression body (`mkExprBody`) yields, else -1.
+export function exprBodyOf(fx: i32): i32 {
+  const f = if fx >= 0 && fx < P.nodes.length { nodeAt(fx) } else { null }
+  const b = if f is FuncDecl && f.fnBody >= 0 { nodeAt(f.fnBody) } else { null }
+  return if b is Block && b.pos < 0 && b.blkStmts.length == 1 { b.blkStmts[0] } else { -1 }
+}
+
 export function mkProgram(stmts: i32[], pos: i32) {
   const n: Node = { progStmts: stmts, pos: pos }
   return addNode(n)
@@ -4364,6 +4368,18 @@ export function nodeSpineChildrenPush(ix: i32, out: i32[]): i32 {
 // the allocation-free form for a walker that pushes children onto its own stack.
 export function nodeChildrenPush(ix: i32, out: i32[]): i32 {
   return nodeKidsPush(ix, out, false)
+}
+
+// `nodeChildren(ix)` appended to `out` last first, returning how many: a walker popping its own
+// stack then visits them in source order.
+export function nodeChildrenPushRev(ix: i32, out: i32[]): i32 {
+  const kids = nodeChildren(ix)
+  let i = kids.length - 1
+  while i >= 0 {
+    out.push(kids[i])
+    i = i - 1
+  }
+  return kids.length
 }
 
 // The two push forms' one arm table; `spine` pushes `-1` for an `else if` link.

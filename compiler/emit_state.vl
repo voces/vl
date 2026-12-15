@@ -7,7 +7,14 @@ import { memoGenAdvance, memoGenNew, memoKeyNew, memoMoved } from "./memo"
 import { declOrigOf, identDeclOf } from "./symbols"
 import { MAP_INT_KEY_KINDS } from "./map_shapes"
 import { fnTagHeldRepOf } from "./check_elab_cap"
-import { PrimName, TyPrim, tyAt, tySame } from "./check_types"
+import {
+  PrimName,
+  TyPrim,
+  mkArrayTy,
+  mkNullableTyOf,
+  tyAt,
+  tySame,
+} from "./check_types"
 
 // `emit_state.vl` — the emitter's shared mutable state: the output buffer (`W`),
 // WasmGC type-index globals, the collection tables, scratch-slot bases, and
@@ -361,6 +368,19 @@ export function cboxDeclKey(d: i32) {
   return d
 }
 
+// By capture cell declaration (`cboxDeclKey`), the shape the rewrite built its cell at: 1 a
+// never-filled cell (`T | null`), 2 a nested one (`T[] | null`), 3 a vector's boxes; absent, a plain one.
+export let cboxCellShapes: {[i32]: i32} = Map()
+
+// The cell type the capture rewrite builds for the binding under `key` holding values of type `vt`,
+// by its recorded shape (`cboxCellShapes`); -1 for a vector cell or no `vt`.
+export function cboxCellTyOfKey(key: i32, vt: i32): i32 {
+  const sh = cboxCellShapes[key] ?? 0
+  if vt < 0 || sh == 3 { return -1 }
+  const slot = if sh == 2 { mkArrayTy(vt) } else { vt }
+  return mkArrayTy(if sh >= 1 { mkNullableTyOf(slot) } else { slot })
+}
+
 // Whether the `Ident` at `ix` reads a shared cell `captureBoxRewrite` made.
 export function cboxReadsCell(ix: i32): boolean {
   const d = identDeclOf(ix)
@@ -521,12 +541,10 @@ export function fnAddrTakenAt(fe: i32): boolean {
 }
 // The distinct value-call signatures any function value can be called with: one
 // `$fnsig` env-leading functype per distinct key (`fnSigKeyOf`), first-seen order.
-// `cloSigRepFn` holds a representative function per key, whose kinds drive the
-// functype bytes; `cloSigBase` is the first key's type index.
+// Each key alone renders its functype bytes; `cloSigBase` is the first key's type index.
 export let cloSigKeys: string[] = []
 // Each key's position in `cloSigKeys`, written beside every push and dropped with every reset.
 export let cloSigPosBy: {[string]: i32} = Map()
-export let cloSigRepFn: i32[] = []
 export let cloSigBase = 0
 // `cloSigTwin[i]` is the smallest pool position whose functype renders the same
 // bytes as `i`'s, or `i` itself when first of its shape (D351): two structurally
@@ -612,6 +630,9 @@ export let fRetLitAtom: i32[] = []
 export let fRetNulAtom: i32[] = []
 // Parallel to `fRetKind`: 1 when this function's result type admits `null`, whatever rep holds it.
 export let fRetBearsNull: i32[] = []
+// Parallel to `fRetKind`: 1 where `criColsFromRecorded` reads its row's columns off the function's
+// built result, 0 where they are the annotation row's or its defaults.
+export let fRetColsRead: i32[] = []
 // Parallel to `fRetKind`: the type the result is built at, minted once: the annotation's, else the
 // built type `fnRetColsFromRecorded` derives (`fnRetBuiltTy`). -1 until the row is complete.
 export let fRetTy: i32[] = []
@@ -3206,6 +3227,7 @@ export let retagMemo: {[i32]: {[i32]: i32[]}} = Map()
 export function emitStateReset() {
   retagMemo = Map()
   cboxCellDecls = Map()
+  cboxCellShapes = Map()
   lvExitLoops = Map()
   coalLinkChains = Map()
   coalNullTestIfs = Map()
@@ -3277,6 +3299,8 @@ export function emitStateReset() {
   vbF64Idx = 0
   fnrepTwinRows = 0
   fnrepTwinAt = Map()
+  fnrepOriginAt = Map()
+  fnrepTwinUnionOff = Map()
   fnrepMintedAt = Map()
   vbI32Idx = 0
   vbI64Idx = 0
@@ -3314,6 +3338,23 @@ export function fnrepTwinRowNote(si: i32) {
 }
 export function sIsTwinRow(si: i32): boolean { return fnrepTwinAt[si] ?? false }
 export function fnrepMintedNote(ty: i32) { fnrepMintedAt[ty] = true }
+// The type each union FNREP mints is minted from: the same members under the same box tags,
+// only a function leaf's storage moved.
+let fnrepOriginAt: {[i32]: i32} = Map()
+export function fnrepOriginNote(ty: i32, from: i32) {
+  fnrepMintedAt[ty] = true
+  fnrepOriginAt[ty] = from
+}
+// The twin union rows whose re-typed record cannot hold its origin's box tag.
+let fnrepTwinUnionOff: {[i32]: boolean} = Map()
+export function fnrepTwinUnionUnusable(u: i32) {
+  if u >= 0 { fnrepTwinUnionOff[u] = true }
+}
+export function fnrepTwinUnionUsable(u: i32): boolean {
+  return !(fnrepTwinUnionOff[u] ?? false)
+}
+// Type `ty`'s origin (`fnrepOriginNote`), or `ty` itself.
+export function fnrepOriginOf(ty: i32): i32 { return fnrepOriginAt[ty] ?? ty }
 export function fnrepIsMinted(ty: i32): boolean {
   return fnrepMintedAt[ty] ?? false
 }

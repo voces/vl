@@ -59,12 +59,15 @@ import {
 } from "./check_types"
 import { bodyLetOfRead, unwrapParen } from "./emit_base"
 import { nodeTyAt, readNarrowedTyAt } from "./emit_capture_frames"
+import { fnrepDecidedTyAt } from "./fnrep_decided"
 import { tplTyAnswers } from "./inst_tpl_answers"
 import { mvUnionIsScalarNull } from "./emit_map_value_slots"
 import { mvSlotOfValTyK } from "./emit_mv_slots"
 import { ifArmValueExpr, paramTypeNodeOfRead } from "./emit_query"
 import {
   nulScalarBoxAtomOf,
+  repRowOfTyStruct,
+  repScanLim,
   repSigKindOfTy,
   repVariantShapeRowOf,
   tyMapKeyKind,
@@ -74,6 +77,7 @@ import { tyCanonSet, tyCanonSpelled, tyEqSealed } from "./emit_ty_seal"
 import {
   MVK_UNION,
   VKind,
+  fnrepIsMinted,
   mTwinCodes,
   mTwinExtra,
   mTwinShapes,
@@ -82,6 +86,7 @@ import {
   mvClassIsScalar,
   mvValClassOf,
   uVarTyIx,
+  variantRowOf,
 } from "./emit_state"
 import { unMemIsMap, unMemPeelAliasWrapper } from "./emit_union_registry"
 import { assignable, tyProvesNonNull } from "./check_relate_core"
@@ -247,6 +252,15 @@ export function mapTwinOneStruct(a: i32, b: i32): boolean {
 // same once a Set is spelled as its boolean map, as the arm stores it; that is the arm a record
 // adopted or narrowed by shape names (D4668). -1 for none.
 export function variantRowOfShapeTy(ty: i32): i32 {
+  // A record FNREP re-typed is stored at its twin row by rep key: its variant is the one at that row.
+  if ty >= 0 && fnrepIsMinted(ty) {
+    const sr = repRowOfTyStruct(ty, repScanLim())
+    let wi = 0
+    while sr >= 0 && wi < uVarTyIx.length {
+      if variantRowOf(wi) == sr { return wi }
+      wi = wi + 1
+    }
+  }
   const vr = repVariantShapeRowOf(ty)
   if vr >= 0 || ty < 0 { return vr }
   let vi = 0
@@ -419,19 +433,19 @@ export function mapRecvTyIn(recvIx: i32, fnIx: i32): i32 {
   return -1
 }
 
-// The type of node `ix` inside function `fnIx`: its recorded type where that is closed, else the
-// type the elaboration records for it at `fnIx`'s instance, else the open recorded type. Every
-// instance shares the generic's body nodes, so `fnIx` is what tells them apart.
+// The type of node `ix` inside function `fnIx`: the storage FNREP decided for it, else its
+// recorded type where that is closed, else the type the elaboration records for it at `fnIx`'s
+// instance, else the open recorded type. Every instance shares the generic's body nodes, so `fnIx`
+// is what tells them apart.
 export function nodeTyInOf(ix: i32, fnIx: i32): i32 {
-  if luOvOn != 0 {
-    const ov = luOvTyOf(ix)
-    if ov >= 0 { return ov }
-  }
+  const dt = fnrepDecidedTyAt(ix, fnIx)
+  if dt >= 0 { return dt }
+  const ov = if luOvOn != 0 { luOvTyOf(ix) } else { -1 }
+  if ov >= 0 { return ov }
   const raw = nodeTyIxOf(ix)
   if raw < 0 || tplTyAnswers(raw, ix) { return raw }
   const t = elabNodeTyAt(ix, fnIx)
-  if t >= 0 { return t }
-  return raw
+  return if t >= 0 { t } else { raw }
 }
 
 // Whether arena type `ty` is a map.

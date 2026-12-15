@@ -74,13 +74,13 @@ of its holes.
    return set) a join of only a lambda's own holes is kept apart too (`tpOpenJoin`). In every join
    form a declared parameter or a parameter's hole under a constructor is apart from a concrete
    type and from a term derived beside it, through a null (`compiler/check_type_shape.vl:tyParamsPart`): `T[]`
-   beside `string[]` is `T[] | string[]`, which each pin's substitution re-joins. A join whose face holds a parameter of the body being
-   checked, and whose leaves hold a fresh record literal beside a held value (a record or a
-   parameter), is a join term (`HD_JOIN`), minted once at the value join's exit for an `if`, a
+   beside `string[]` is `T[] | string[]`, which each pin's substitution re-joins. A join of two or more values whose face holds a parameter of
+   the body being checked is a join term (`HD_JOIN`), minted once at the value join's exit for an `if`, a
    `match`, a list literal's elements, a return set, a loop's `break` values and a `??`
    (`compiler/check_value_join.vl:valueJoinEnd`, `compiler/check_coal.vl:mkJoinHole`). Each pin
    answers it as the concrete join of its leaves' types there, by its form's own rule: a `??`'s as
-   the concrete `??` joins its operands (`compiler/check_relate_core.vl:coalJoinAt`), every other
+   the concrete `??` joins its operands (`compiler/check_relate_core.vl:coalJoinAt`), a return set's
+   as its returns fold (`retFoldTys`), every other
    form's (`compiler/check_relate_core.vl:armJoinAt`) the held record where every held leaf is that
    record and every literal fits it (`heldJoinOf`, [records.md §T4.5](../../spec/records.md#t4-5)),
    else the leaves joined as an
@@ -118,7 +118,11 @@ of its holes.
    (`compiler/check_num_adopt.vl:numLitRecFitsAt`), as a fresh record adopts its destination
    ([records.md §T4.5](../../spec/records.md#t4-5)). A list
    whose numbers take two widths fits a pin only where every number does (see the gaps). A list
-   holding anything else fits a pin only as a whole, so it keeps its own type. In the body the
+   holding anything else fits a pin only as a whole, so it keeps its own type. A leaf in a node that never runs at the
+   pin joins nothing: liveness at a pin is the instance liveness rule
+   (`compiler/inst_live.vl:liveDeadOf`) over its `is` tests' verdicts there, through the bindings a
+   term re-minted at a caller's pin was minted under. In the body the term is the gradual union its
+   face is for every gradual-union rule (`compiler/check_tp_join.vl:tyIsGradualTerm`), and the
    join is gradual: a member whose only variables are width terms is closed at its own face
    (`tpGradualView`), and a read over a parameter's list beside such a list is typed per arm and
    lowered by each instance (`luReadsPerArm`). A width term parts from another and from a
@@ -159,7 +163,9 @@ of its holes.
 3. **Return inference.** An un-annotated return is inferred from the body's returns once the body is
    checked. A recursion group has no callee to check first, so its members settle by a fixpoint:
    each member settles, tentative answers a cycle break left are reset, and the group settles
-   again until no fewer remain.
+   again until no fewer remain. A join term's evaluation at a binding (`compiler/check_relate_core.vl:joinTermAt`)
+   is cut where it meets the same term again under its own leaves, keyed by the term's row: the
+   inner ask answers that the leaf does not close, and no memo keeps an answer the cut was under.
 4. **At each call.** The solver instantiates the scheme with fresh variables, unifies each
    parameter with its argument's type, and solves the bounds in body order (rows by width
    subtyping, arrows against the argument's function type or each member of its set at the call
@@ -172,7 +178,21 @@ of its holes.
    earlier in body order reads the element open and re-defers; no other pass over a callee's
    rows decides a type in body order. A pin, like every rule, runs under the call's strict
    context, so an owner-less row is not pinned in an instance re-check. The method spelling
-   (`ufcsRevalidatePins`) applies the element pins but not the lambda pins. The
+   (`ufcsRevalidatePins`) applies the element pins but not the lambda pins. The walk's head
+   (`compiler/check_assignable.vl:solveHeadAt`) runs before the notes and every rule step: it
+   rebinds the call's binding by each literal argument a hole call takes, from the callee's
+   hole-call `BND_ARG` rows grouped by hole. Its group step
+   (`compiler/check_calls.vl:holeCallSteps`) then judges and pins each function value a hole is
+   bound to at the instances the calls through that hole ask. It finds those calls from the
+   callee's use rows (`compiler/check_relate_core.vl:holeUseCalls`): a body's own check records,
+   on the declaration whose variable it is, a `BND_ARG` row for each call through a type
+   variable (`ACF_HOLE_CALL`) and for each hand-on of one, as another call's argument
+   (`ACF_HANDON`, followed into what that call runs) or inside a literal argument
+   (`ACF_HANDON_LIT`, open) (`compiler/check_calls.vl:noteCallHoleUses`), and each name read of
+   an un-annotated parameter (`ACF_HOLE_READ`), from which a literal hand-on's follow counts the
+   receiver's other reads (`holeBindLitForward`). The group runs ahead of the rows because its
+   pins feed the call's binding notes and `cstrPinBinding`, which builds the walk's own binding.
+   The
    instance-allocation, elaboration and binding notes, the declared bounds
    (`checkBoundsAtCall`), record-delivery validation (`validateRcwPins`), the coalesce bank
    (`bankCoalHoles`) and the return chain run around the walk by design: they record the call
@@ -211,7 +231,9 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
     and in a binding call's instance key, computed once per named call.
   - `compiler/check_inferred_return.vl:finishInferredReturn`: an un-annotated function's return.
   - `compiler/elab_stub.vl:elabStubArgsPrime`: the stub key of an argument of uncalled hole
-    functions.
+    functions. A written value the fnrep decision stores as a tagged id (its leaf,
+    `compiler/check_elab_cap.vl:fnTagLeafSetOf`) needs no instance and takes no stub key, so the
+    keys are read after `ftDecideByRule`.
   - `compiler/arrow_sites.vl:arrowSiteEntries`: an instance key's arrow-bound entries. For each
     hole of a parameter the binding answers a function type, the parameter itself or any
     derivation off it but a call's result (`compiler/check_arrow_shapes.vl:arrowHeldSites`;
@@ -224,8 +246,9 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
   - `compiler/check_value_join.vl:valueJoinEnd`: a join over a parameter, the join term
     (`HD_JOIN`) its forms' exit mints, answered at each pin by `armJoinAt`.
   - `compiler/check_cstr_rows.vl:noteDstRow`: a hole parameter delivered to a closed destination
-    in the body, a `BND_DST` row per owner and site, which `compiler/check_pins.vl:expInferParam`
-    reads by the parameter's hole for an exported function no call instances.
+    in its function's own body check, a fresh literal's parts included
+    (`compiler/check_leaf_steps.vl:noteDstParts`), a `BND_DST` row owned by that function, one per
+    site.
   - `compiler/check_poly_growth.vl:pgrRefusals`: the refusal of a reached recursion whose calls
     bind a hole or type parameter to a type built from itself ([functions.md
     §T9.8](../../spec/functions.md#t9-8)), decided once over the call edges of declarations and
@@ -233,6 +256,16 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
 - **Readers** (consume it):
   - `compiler/check_assignable.vl:ifaceSolveAt`: the call-site solver, which walks the callee's
     bounds in body order.
+  - `compiler/check_relate_core.vl:dstPreBind`: at each call, ahead of its argument, binds a hole
+    parameter at the first destination row that binds (`dstBindTy`; a union of several reps, a
+    function type met at two or called otherwise, and a write into a nullable place only check),
+    so the argument is delivered there as at an annotated parameter, a lambda's too; the call's
+    shape reads the argument at that type (`compiler/check_hole_pins.vl:holeArgOwnTy`), and so
+    does a function-holding place's call slot (`compiler/emit_elab.vl:eplArgTy`).
+  - `compiler/check_relate_core.vl:dstRowsHold`: a function value instanced at a closed function
+    type holds each destination row at its binding.
+  - `compiler/check_pins.vl:expInferParam`: an exported function no call instances, by the
+    parameter's hole.
   - `compiler/check_calls.vl:callFtyPinCstrs`: validates a call's pins against the callee's
     bounds and answers the substituted return.
   - `compiler/check_demands.vl:validateRcwPins`: asks each record delivery row at a call's
@@ -298,6 +331,10 @@ pin.
 
 Partial: the scheme, the callee-first order and the one solver walk exist, but other deciders
 still answer part of a hole's type.
+- A join term met again while its own leaves are substituted (a join of a generic function and a
+  slot read of one, related by generic-function assignability inside a generic) is cut and stays
+  open, so a call through it is refused at emit where the run needs the tagged id's conversion to
+  the join's closure rep. Removed by FNREP's boundary conversions.
 - Narrowing demands agree within one call's solve only: across two calls, or a call and the
   caller's own test, the first pins the collection, so a later test of another type answers false
   and its arm's demands are never made, where the spec refuses the pair. Removed by solving
@@ -331,18 +368,15 @@ still answer part of a hole's type.
   arrow, outside step 2's claim. The literal solve's annotation re-mints its pin hole by the
   recorded name (`compiler/check_statements.vl:lbiHolePinTy`, `compiler/check_coal.vl:hdMintAs`),
   which keeps a call's site but not its arrow; removed with the literal variable of L2 §3.3.
-- Legacy: a quiet body probe solves a top-level hole from its first concrete destination
-  (`compiler/check_fn_decl.vl:solveUnannotParams`), and the `BND_DST` rows it records outlive it
-  (`RB_SOLVE` leaves out `RB_DST`), and a hole on an operator's left, delivered to the operator's
-  `self` parameter, is a flow with no node and no row; removed when each call delivers its argument at the
-  destination rows (T9.5) and the probe is deleted.
 - A literal's width is a derived hole only where the shared adoption writer
   (`compiler/check_num_adopt.vl:numLitAdoptDst`, `numLitAdoptPeer`, and `litTreeHoleNote` beside
   an operand, which types every node of a literal tree as the tree's width at the pin, rule `tree`,
   decided by `litTreePeerWidth` as the concrete operator decides it) meets a hole that derives, through
   a member call's result minted with no argument arrow too
   (`compiler/check_member_call.vl:checkMemberCallNode`; the receiver's pin answers it), from
-  a parameter of the body being checked, or of the lambda whose body holds the literal
+  a parameter of the body being checked (a nested declaration's own included, though its encloser
+  owns its constraints, `compiler/check_tp_join.vl:gradualParamOfOpenBody`), or of the lambda whose
+  body holds the literal, that body known while it is checked
   (`compiler/check_program.vl:litHoleKeyed`): an operator
   operand, a match pattern and a delivery that reaches the writer, which a deferred delivery at a
   hole destination hands it too (a hole callee's argument, and a literal a forwarder hands on through
@@ -437,9 +471,9 @@ still answer part of a hole's type.
   apart, an emit refusal; removed when the return set's re-join builds a width-term list at its
   own type wherever a member's element does not hold every number.
 - A literal beside a written union of parameters (`[a, b, 2.5]`) keeps its own type, and the pin
-  folds it into the union's members, kept apart, through a table keyed by the join's type index
-  (`compiler/check_tp_join.vl:tpParamLitJoins`, read by `paramLitRejoin`); removed when a literal's
-  width is derived over two or more parameters.
+  folds it into the union's members, kept apart, by the written union its join row names
+  (`compiler/check_types.vl:TyUnion.uRejoin`, read by `substRejoinApart`); removed when a
+  literal's width is derived over two or more parameters.
 - A `??` whose default is itself a join of fresh record literals over a parameter (`r ?? (if b {
   { f: t } } else { { f: 3 } })`) is answered over the whole operand, and the instance builds the
   inner join's arms otherwise, an emit refusal at a widening pin; removed when an operand's own
@@ -504,11 +538,6 @@ still answer part of a hole's type.
   call edges do not record; removed when every call edge, through any function-holding place,
   is recorded.
 - The invariant is not checked mechanically.
-- The call keeps fixed pin steps ahead of the solver walk: the literal-argument rebinding
-  (`compiler/check_assignable.vl:adoptHoleLitArgs`) and the instance group step
-  (`instGenFnHolePins`, `pinHoleLambdaVals`, `pinUnreadGenFnArgs`, `judgeFnArgHoleCalls`), which
-  read the rebinding first. Removed when the group step runs at the walk's head over the hole
-  calls' `BND_ARG` rows and performs the rebinding first.
 - A lambda argument's type is also read from callee `BND_ARG` rows outside the walk, by folds
   that refuse when two rows disagree (`compiler/check_assignable.vl:holeLambdaSeedTy`,
   `holeLambdaDefers`, `holeFnArgRetTy`, `compiler/check_calls.vl:holeHandOnAdopt`); they filter

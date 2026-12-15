@@ -9,12 +9,8 @@
 // file, the keys minted late. `--check` exits 1 when any file's count is above the committed
 // `scripts/late-demands-baseline.txt` or a file the baseline does not list has one;
 // `--write-baseline` records the current counts. A count that FELL prints and passes.
-// The same run holds the function sets the tag decision after the elaboration changed, one
-// `tag|untag <class> {members} why=<gate>` row each, against `scripts/late-tags-baseline.txt`: a
-// row the baseline does not hold fails `--check`, so that residue only shrinks (`setBindTryClass`).
-// The gate is the check's first unmet fact-retry condition; rows compare without it, and the
-// count per gate is printed against the baseline's.
-// A `freeze` row, a late tag a later round kept over a set it found partial, is listed and counted.
+// The same run holds the function sets FNREP's re-type tagged, one `fnrep <class> {members}
+// why=<gate>` row each, against `scripts/late-tags-baseline.txt`: their count may only fall.
 // A `setgap` row, an instance whose record of the function set a value holds has a gap, is counted
 // per file against `scripts/set-gaps-baseline.txt`, which may only fall (`elabSetGapRows`).
 //
@@ -46,13 +42,12 @@ const TAG_BASELINE = "scripts/late-tags-baseline.txt"
 const GAP_BASELINE = "scripts/set-gaps-baseline.txt"
 const PREFIX = "[late] "
 
-// One file's late count, the declarations it minted late and its late tag rows.
+// One file's late count, the declarations it minted late and its fnrep re-type rows.
 type Row = {
   path: string,
   n: i32,
   names: string[],
   tags: string[],
-  freezes: string[],
   gaps: i32,
 }
 
@@ -130,15 +125,8 @@ function measure(paths: string[], seed: string): Row[] {
       for row in rows {
         if row.path != path { continue }
         // A declaration name has no space; a tag row does, and is not a demand.
-        if (
-          startsWith(name, "tag ")
-          || startsWith(name, "untag ")
-          || startsWith(name, "fnrep ")
-        ) {
+        if startsWith(name, "fnrep ") {
           row.tags.push(name)
-          row.n = row.n - 1
-        } else if startsWith(name, "freeze ") {
-          row.freezes.push(name)
           row.n = row.n - 1
         } else if startsWith(name, "setgap ") {
           row.gaps = row.gaps + 1
@@ -151,7 +139,7 @@ function measure(paths: string[], seed: string): Row[] {
     }
     const n = parseI32(trim(tail))
     if n == null { continue }
-    rows.push({ path: path, n: n, names: [], tags: [], freezes: [], gaps: 0 })
+    rows.push({ path: path, n: n, names: [], tags: [], gaps: 0 })
   }
   if rows.length == 0 {
     die(
@@ -184,7 +172,6 @@ function loadBaseline(): Row[] {
         n: n ?? 0,
         names: [],
         tags: [],
-        freezes: [],
         gaps: 0,
       },
     )
@@ -215,7 +202,6 @@ function loadGapBaseline(): Row[] {
         n: 0,
         names: [],
         tags: [],
-        freezes: [],
         gaps: n ?? 0,
       },
     )
@@ -279,46 +265,10 @@ function tagKey(l: string): string {
   return if i >= 0 { l.slice(0, i) } else { l }
 }
 
-// The gate a tag row names, or `none` for a row written before rows carried one.
-function tagWhy(l: string): string {
-  const i = l.indexOf(" why=")
-  return if i >= 0 { l.slice(i + 5, l.length) } else { "none" }
-}
-
 function keysOf(ls: string[]): string[] {
   const out: string[] = []
   for l in ls { out.push(tagKey(l)) }
   return out
-}
-
-// Whether tag line `l` (`<path>\t<row>`) is a set FNREP's re-type tagged.
-function isFnrepRow(l: string): boolean {
-  const t = l.indexOf("\t")
-  return startsWith(l.slice(t + 1, l.length), "fnrep ")
-}
-
-// One line per gate: its row count now and in the baseline.
-function printGates(tags: string[], base: string[]) {
-  const gates: string[] = []
-  for l in tags {
-    if !has(gates, tagWhy(l)) { gates.push(tagWhy(l)) }
-  }
-  for l in base {
-    if !has(gates, tagWhy(l)) { gates.push(tagWhy(l)) }
-  }
-  sort(gates, (a: string, b: string) => a < b)
-  for g in gates {
-    let n = 0
-    let b = 0
-    for l in tags {
-      if tagWhy(l) == g { n = n + 1 }
-    }
-    for l in base {
-      if tagWhy(l) == g { b = b + 1 }
-    }
-    print("  gate \{g}: \{n}; baseline \{b}")
-  }
-  return 0
 }
 
 // Each late tag row as `<path>\t<row>`, sorted.
@@ -362,13 +312,13 @@ function writeBaseline(rows: Row[]) {
   if w != null { die("late-demands: cannot write \{BASELINE} (\{w.msg})", 1) }
   print("wrote \{BASELINE}: \{summary(rows)}")
   const tags = tagLines(rows)
-  let tt = "# late tag rows per file: vl run scripts/late-demands.vl -- --write-baseline\n"
+  let tt = "# fnrep re-type rows per file: vl run scripts/late-demands.vl -- --write-baseline\n"
   for l in tags { tt = tt + l + "\n" }
   const wt = writeTextFile(TAG_BASELINE, tt)
   if wt != null {
     die("late-demands: cannot write \{TAG_BASELINE} (\{wt.msg})", 1)
   }
-  print("wrote \{TAG_BASELINE}: \{tags.length} late tag rows")
+  print("wrote \{TAG_BASELINE}: \{tags.length} fnrep re-type rows")
   const gs: Row[] = []
   for r in rows {
     if r.gaps > 0 { gs.push(r) }
@@ -405,32 +355,10 @@ function check(rows: Row[]) {
   print("\{summary(rows)}; baseline \{total(base)}")
   const allTags = tagLines(rows)
   const allBase = loadTagBaseline()
-  const tags = allTags.filter((l) => !isFnrepRow(l))
-  const tagBase = allBase.filter((l) => !isFnrepRow(l))
-  const tagKeys = keysOf(tags)
-  const baseKeys = keysOf(tagBase)
-  let tagNew = 0
-  for l in tags {
-    if !has(baseKeys, tagKey(l)) {
-      tagNew = tagNew + 1
-      print("  NEW late tag \{l}")
-    }
-  }
-  let tagGone = 0
-  for l in tagBase {
-    if !has(tagKeys, tagKey(l)) {
-      tagGone = tagGone + 1
-      print("  gone late tag \{l}")
-    }
-  }
-  print(
-    "late tag rows: \{tags.length}; baseline \{tagBase.length}; \{tagGone} gone",
-  )
-  printGates(tags, tagBase)
   // The sets FNREP's re-type tagged are its own decision; their count may only fall, except by
   // a hold lift's `fnTagMarkSwap` lambda-leaf rows (fnrep-design §2.7, coordinator ruling).
-  const fnrepRows = allTags.filter((l) => isFnrepRow(l))
-  const fnrepBase = allBase.filter((l) => isFnrepRow(l))
+  const fnrepRows = allTags
+  const fnrepBase = allBase
   const fnrepKeys = keysOf(fnrepRows)
   const fnrepBaseKeys = keysOf(fnrepBase)
   for l in fnrepRows {
@@ -441,28 +369,9 @@ function check(rows: Row[]) {
   }
   print("fnrep re-type rows: \{fnrepRows.length}; baseline \{fnrepBase.length}")
   const fnrepRose = fnrepRows.length > fnrepBase.length
-  // A late tag a later round kept over a set it found partial: reported, not ratcheted.
-  let frozen = 0
-  for r in rows {
-    for f in r.freezes {
-      frozen = frozen + 1
-      print("  \{f.slice(0, 6)} \{r.path}\t\{f.slice(7, f.length)}")
-    }
-  }
-  print("frozen late tags: \{frozen} (reported, not gated)")
   if fell > 0 {
     print(
       "\{fell} file(s) fell below the baseline; lower it in the PR that earned the fall:\n  vl run scripts/late-demands.vl -- --write-baseline",
-    )
-  }
-  if tagNew > 0 {
-    print(
-      "\{tagNew} late tag row(s) the baseline does not hold: the decision after the elaboration changed a\nset the check did not decide. Fix it so the check decides the set, or record the price with\n  vl run scripts/late-demands.vl -- --write-baseline\nand name each set and its mechanism in the PR body.",
-    )
-  }
-  if tagGone > 0 && tagNew == 0 {
-    print(
-      "lower \{TAG_BASELINE} in the PR that earned the fall: -- --write-baseline",
     )
   }
   const gapBase = loadGapBaseline()
@@ -486,13 +395,12 @@ function check(rows: Row[]) {
       "\{gapFell} file(s) fell below \{GAP_BASELINE}; lower it in the PR that earned the fall",
     )
   }
-  if gapRose > 0 && rose == 0 && tagNew == 0 {
+  if gapRose > 0 && rose == 0 {
     die(
       "set-identity gaps ROSE in \{gapRose} file(s): a producer mints an instance without stating its set;\npass the set at its `elabEnqueue` `setSrc`, or record the price with -- --write-baseline",
       1,
     )
   }
-  if tagNew > 0 && rose == 0 { die("late tag rows ROSE", 1) }
   if fnrepRose && rose == 0 {
     die(
       "fnrep re-type rows ROSE: a set FNREP's re-type tagged beyond the check's; name each set and its\nmechanism in the PR body and record it with -- --write-baseline",

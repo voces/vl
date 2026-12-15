@@ -63,6 +63,7 @@ import {
   nodeChildren,
   nodeChildrenPush,
   nodeSpineChildrenPush,
+  orderArgsByParamNames,
   unwrapParen,
 } from "./ast"
 import {
@@ -259,7 +260,7 @@ let cwIxHead: i32[] = []
 export let cwIxNext: i32[] = []
 export let cwIxNode: i32[] = []
 export let cwIxFr: i32[] = []
-export let cwIxKind: i32[] = []
+export let cwIxKind: u8[] = []
 // Per arena node: the container a place projects out of (`w` in `w.f`) and -1 elsewhere;
 // whether the node IS such an object; and whether a named destination consumes this call.
 let cwIxObj: i32[] = []
@@ -296,7 +297,7 @@ export let cwIxUp: i32[] = []
 // Per arena node, the node whose children include it (an `else if` link's is the `if` before
 // it), or -1. Read by the record rule to tell a discarded statement from a consumed value.
 export let cwIxParent: i32[] = []
-export let cwIxUpKind: i32[] = []
+export let cwIxUpKind: u8[] = []
 export let cwIxUpAux: i32[] = []
 // The note pass's own cursor: how many nodes it has read, so the walk is a grow loop over
 // columns phase one has already sized to the arena.
@@ -362,6 +363,10 @@ let cwFvLow = 1000000000
 // `cwBoundInitOf` memo: a binding's declaration to its answer, so a binding named at every call
 // of a long body is resolved once.
 let cwBiSlot: {[i32]: i32} = Map()
+// `cwEnclosingFnOf` memo by node, -2 where not yet asked.
+let cwEfSlot: i32[] = []
+// `cwLetUnwritten` memo, by the same rule: a binding's declaration to its answer.
+let cwLuSlot: {[i32]: boolean} = Map()
 
 function cwIxReset() {
   cwIxHead = []
@@ -395,6 +400,8 @@ function cwIxReset() {
   cwFvDepth = 0
   cwFvLow = 1000000000
   cwBiSlot = Map()
+  cwLuSlot = Map()
+  cwEfSlot = []
   return 0
 }
 
@@ -405,7 +412,7 @@ function cwIxOcc(sid: i32, node: i32, fr: i32, kind: i32) {
   cwIxNext.push(cwIxHead[sid])
   cwIxNode.push(node)
   cwIxFr.push(fr)
-  cwIxKind.push(kind)
+  cwIxKind.push(kind as% u8)
   cwIxHead[sid] = cwIxNext.length - 1
   return 0
 }
@@ -540,7 +547,7 @@ function cwIxUpSet(child: i32, at: i32, kind: i32, aux: i32) {
   const p = unwrapParen(child)
   if p < 0 || !cwIxCovers(p) { return 0 }
   cwIxUp[p] = at
-  cwIxUpKind[p] = kind
+  cwIxUpKind[p] = kind as% u8
   cwIxUpAux[p] = aux
   return 0
 }
@@ -823,7 +830,7 @@ export function cwIxBuild() {
   } else {
     cwIxParent = __array_new__(len, -1)
   }
-  cwIxUpKind = __array_new__(len, CW_UP_NONE)
+  cwIxUpKind = __array_new_default__(len)
   cwIxUpAux = __array_new__(len, 0)
   cwIxDHead = __array_new__(len, -1)
   while cwIxNotedN < P.nodes.length {
@@ -1603,6 +1610,63 @@ export function cwLetFnTargets(bd: i32): i32[] {
   return out
 }
 
+// The functions `let` node `bd`'s writes after its initialiser store, ascending by write; [-1] where
+// one is not followed. The initialiser's own are its type's set, which the reader joins.
+export function cwLetFnWriteTargets(bd: i32): i32[] {
+  const bad: i32[] = [-1]
+  const n = nodeAt(bd)
+  if !(n is LetDecl) || !cwLexScopeOk(bd) { return bad }
+  const out: i32[] = []
+  const none: i32[] = []
+  for v in cwLexStores[bd] ?? none {
+    if !cwFvAddValue(v, out) { return bad }
+  }
+  return out
+}
+
+// The one binding every read of parameter `p` is written into, by a `let` initializer or as an
+// assignment's right side, or -1; a call writes `p` only through an assignment, whose row refuses.
+export function cwParamCellOf(p: i32): i32 {
+  let out = -1
+  const w = cwOccWalk(p)
+  while cwOccNext(w) {
+    const kd = cwIxKind[w.row]
+    if kd == CW_OCC_BIND || kd == CW_OCC_CALL { continue }
+    const u = if kd == CW_OCC_USE { cwIxNode[w.row] } else { -1 }
+    if u < 0 || !cwIxCovers(u) { return -1 }
+    const up = cwIxUp[u]
+    const un = if up >= 0 && up < P.nodes.length { nodeAt(up) } else { null }
+    const lh = if un is BinExpr { unwrapParen(un.binLeft) } else { -1 }
+    const cell = if cwIxUpKind[u] == CW_UP_LETINIT && un is LetDecl { up } else if cwIxUpKind[u] == CW_UP_ASG_RHS && lh >= 0 && nodeAt(lh) is Ident { identDeclOf(lh) } else { -1 }
+    if cell < 0 || out >= 0 && cell != out { return -1 }
+    out = cell
+  }
+  return out
+}
+
+// The argument each call of declaration `d` hands its parameter `i`, where every read of `d` is a
+// positional call's callee that passes it; null where some read is not (a value, a method call).
+export function cwDirectCallArgs(d: i32, i: i32): i32[] | null {
+  const out: i32[] = []
+  const w = cwOccWalk(d)
+  while cwOccNext(w) {
+    const kd = cwIxKind[w.row]
+    if kd == CW_OCC_MCALL { return null }
+    const u = if kd == CW_OCC_USE { cwIxNode[w.row] } else { -1 }
+    if u < 0 { continue }
+    if !cwIxCovers(u) || cwIxUpKind[u] != CW_UP_CALLEE { return null }
+    const c = nodeAt(cwIxUp[u])
+    if !(c is Call) || hasNamedArgs(c.callArgNames) || i >= c.callArgs.length {
+      return null
+    }
+    for x in c.callArgs {
+      if nodeAt(x) is Spread { return null }
+    }
+    out.push(c.callArgs[i])
+  }
+  return out
+}
+
 // Whether the name `a` reads is a binding some `nm = v` re-points: what a call through it runs is
 // chosen at run time, even where every value is one declared function.
 export function cwReadsWrittenLet(a: i32): boolean {
@@ -1685,6 +1749,44 @@ export function cwDeclFnWrites(d: i32): i32[] {
   return out
 }
 
+// The functions every `nm.name = v` writing field `name` of the binding declared at `d` may write
+// (`cwFvAddValue`); [-1] where one is no function form.
+export function cwDeclFieldFnWrites(d: i32, name: string): i32[] {
+  const out: i32[] = []
+  if d < 0 || d >= P.nodes.length { return out }
+  cwIxWant()
+  const ow = cwOccWalk(d)
+  while cwOccNext(ow) {
+    const u = cwIxNode[ow.row]
+    const m = if u >= 0 && u < cwIxParent.length { cwIxParent[u] } else { -1 }
+    const mn = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
+    const a = if mn is Member
+      && mn.memProp == name
+      && unwrapParen(mn.memObj) == u
+      && m < cwIxParent.length { cwIxParent[m] } else { -1 }
+    const an = if a >= 0 && a < P.nodes.length { nodeAt(a) } else { null }
+    if an is BinExpr
+      && an.binOp == "="
+      && unwrapParen(an.binLeft) == m
+      && !cwFvAddValue(an.binRight, out) {
+      const bad: i32[] = [-1]
+      return bad
+    }
+  }
+  return out
+}
+
+// The functions value `e` may be (`cwFvAddValue`), as a slot write stores them; [-1] where it is
+// no function form.
+export function cwValueFns(e: i32): i32[] {
+  const out: i32[] = []
+  if !cwFvAddValue(e, out) {
+    const bad: i32[] = [-1]
+    return bad
+  }
+  return out
+}
+
 // The value node of every `nm = v` writing the binding declared at `d`.
 export function cwDeclWriteValues(d: i32): i32[] {
   const out: i32[] = []
@@ -1711,7 +1813,12 @@ export function cwDeclWriteValues(d: i32): i32[] {
 export function cwLetUnwritten(bd: i32): boolean {
   if bd < 0 || bd >= P.nodes.length || !(nodeAt(bd) is LetDecl) { return false }
   cwIxWant()
-  return cwBindingWrittenValues(bd).length == 1
+  cwIxBuild()
+  const m = cwLuSlot.get(bd)
+  if m != null { return m }
+  const r = cwBindingWrittenValues(bd).length == 1
+  if cwIxBuilt { cwLuSlot[bd] = r }
+  return r
 }
 
 // The peeled initialiser of the un-annotated binding the read `v` names, where `v` is that
@@ -1793,18 +1900,51 @@ export function ikResultAllocReset() {
   return 0
 }
 
+// Lets go of `cwEnclosingFnOf`'s per-node answers once the check's readers are done; a later
+// call keeps them again.
+export function cwEnclosingFnRelease() {
+  cwEfSlot = []
+  return 0
+}
+
 // The function declaration nearest above node `x`, -1 at module scope.
 export function cwEnclosingFnOf(x: i32): i32 {
   // The parent links are the occurrence index's, built here: no answer depends on another reader.
   cwIxBuild()
-  let cur = if x >= 0 && x < cwIxParent.length { cwIxParent[x] } else { -1 }
+  if x < 0 || x >= cwIxParent.length { return -1 }
+  // Once built the links never move, so each node's answer is kept (`cwEfSlot`), every node
+  // walked past taking it too: a walk per node of a deep body is its depth, not the product.
+  if cwIxBuilt && cwEfSlot.length != cwIxParent.length {
+    cwEfSlot = __array_new__(cwIxParent.length, -2)
+  }
+  const kept = cwIxBuilt && cwEfSlot.length == cwIxParent.length
+  const passed: i32[] = []
+  let at = x
+  let r = -1
   let guard = 0
-  while cur >= 0 && cur < P.nodes.length && guard < 4096 {
-    if nodeAt(cur) is FuncDecl { return cur }
-    cur = if cur < cwIxParent.length { cwIxParent[cur] } else { -1 }
+  while at >= 0 && guard < 4096 {
+    const known = if kept { cwEfSlot[at] } else { -2 }
+    const cur = if known == -2 { cwIxParent[at] } else { -1 }
+    if known != -2 {
+      r = known
+      at = -1
+    } else if cur < 0 || cur >= P.nodes.length {
+      passed.push(at)
+      at = -1
+    } else if nodeAt(cur) is FuncDecl {
+      passed.push(at)
+      r = cur
+      at = -1
+    } else {
+      passed.push(at)
+      at = if cur < cwIxParent.length { cur } else { -1 }
+    }
     guard = guard + 1
   }
-  return -1
+  if kept && guard < 4096 {
+    for n in passed { cwEfSlot[n] = r }
+  }
+  return r
 }
 
 // Whether the `let` node `bd` is written from another function than the one that declares it, a
@@ -2321,7 +2461,6 @@ function cwSlotParamWrites(
       && cwIxFr[r] == fr
       && u >= 0
       && cwIxCovers(u)
-      && cwIxUpKind[u] == CW_UP_ARG
     ) {
       const pk = cwArgParamKey(u)
       if pk >= 0 && pk != k {
@@ -3106,6 +3245,54 @@ export function cwCalleeArgOff(callFnIx: i32): i32 {
   return 1
 }
 
+// The receiver a UFCS callee hands parameter 0 (`x` of `x.f(…)` or `x?.f(…)`), or -1 where
+// `cwCalleeArgOff` is 0.
+export function cwCalleeRecvOf(callFnIx: i32): i32 {
+  if cwCalleeArgOff(callFnIx) == 0 { return -1 }
+  const m = nodeAt(unwrapParen(callFnIx))
+  return match m {
+    Member => m.memObj
+    OptMember => m.omObj
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => -1
+  }
+}
+
+// The arguments call `callIx` hands its callee's parameters, by parameter: a method call's
+// receiver first (`x.f(a)` is `f(x, a)`), then the written ones, a named one at the parameter it
+// names and -1 at a parameter left to its default.
+export function cwCallArgsOf(callIx: i32): i32[] {
+  const c = if callIx >= 0 && callIx < P.nodes.length { nodeAt(callIx) } else { null }
+  if !(c is Call) { return [] }
+  const r = cwCalleeRecvOf(c.callFn)
+  const out: i32[] = if r >= 0 { [r] } else { [] }
+  const d = if hasNamedArgs(c.callArgNames) { cwCalleeDeclOf(c.callFn) } else { -1 }
+  const f = if d >= 0 { nodeAt(d) } else { null }
+  if f is FuncDecl {
+    const names: string[] = []
+    let k = out.length
+    while k < f.fnParams.length {
+      const pn = nodeAt(f.fnParams[k])
+      names.push(if pn is Param { pn.parName } else { "" })
+      k = k + 1
+    }
+    for a in orderArgsByParamNames(names, c.callArgs, c.callArgNames) {
+      out.push(a)
+    }
+    return out
+  }
+  for a in c.callArgs { out.push(a) }
+  return out
+}
+
+// Whether the argument call `callIx` hands its callee's parameter `i` is a named one; a method
+// call's receiver, at parameter 0, is not (`cwCalleeArgOff`).
+export function cwArgNamedAt(callIx: i32, i: i32): boolean {
+  const c = if callIx >= 0 && callIx < P.nodes.length { nodeAt(callIx) } else { null }
+  if !(c is Call) { return false }
+  const j = i - cwCalleeArgOff(c.callFn)
+  return j >= 0 && j < c.callArgNames.length && c.callArgNames[j] != ""
+}
+
 // The `Param` node at position `argIx` of the `FuncDecl` `dIx`, or -1 past its list or at a
 // parameter with no name.
 export function cwParamOfDecl(dIx: i32, argIx: i32): i32 {
@@ -3121,6 +3308,25 @@ export function cwParamOfDecl(dIx: i32, argIx: i32): i32 {
     }
   }
   return -1
+}
+
+// Whether the body of `FuncDecl` `dIx` reads its parameter at position `argIx` as a record
+// literal's field or a list literal's element.
+export function cwParamInLit(dIx: i32, argIx: i32): boolean {
+  const p = cwParamOfDecl(dIx, argIx)
+  const d = if p >= 0 { nodeAt(dIx) } else { null }
+  const todo: i32[] = if d is FuncDecl { [d.fnBody] } else { [] }
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    const k = if x >= 0 && cwIxCovers(x) { cwIxUpKind[x] } else { -1 }
+    if (k == CW_UP_FIELD || k == CW_UP_ELEM)
+      && nodeAt(x) is Ident
+      && identDeclOf(x) == p {
+      return true
+    }
+    if x >= 0 && x < P.nodes.length { nodeChildrenPush(x, todo) }
+  }
+  return false
 }
 
 // The type-annotation node of the parameter at position `argIx` of `FuncDecl` `dIx`, or -1
@@ -3142,6 +3348,12 @@ export function cwParamAnnOfDecl(dIx: i32, argIx: i32): i32 {
 // list off. The closure's edge and the claim's own test read this one resolver. D1658.
 export function cwArgParamKey(x: i32): i32 {
   if x < 0 || !cwIxCovers(x) { return -1 }
+  // A method call's receiver is its argument 0 (`x.f(a)` is `f(x, a)`).
+  if cwIxUpKind[x] == CW_UP_OBJ {
+    const m = cwIxUp[x]
+    if m < 0 || !cwIxCovers(m) || cwIxUpKind[m] != CW_UP_CALLEE { return -1 }
+    return cwKeyOfDecl(cwParamOfDecl(cwRecvDeclOf(m), 0))
+  }
   if cwIxUpKind[x] != CW_UP_ARG { return -1 }
   const up = cwIxUp[x]
   if up < 0 || up >= P.nodes.length { return -1 }
@@ -3281,7 +3493,10 @@ function cwContainerAliases(k: i32, keys: i32[]): boolean {
 function cwAliasUse(u: i32, keys: i32[]): boolean {
   if u < 0 || !cwIxCovers(u) { return false }
   const k = cwIxUpKind[u]
-  if k == CW_UP_OBJ { return true }
+  if k == CW_UP_OBJ {
+    cwAdd(keys, cwArgParamKey(u))
+    return true
+  }
   if k == CW_UP_CMP { return true }
   const up = cwIxUp[u]
   if up < 0 || up >= P.nodes.length { return false }
@@ -3375,7 +3590,7 @@ function cwCallDestKey(c: i32, keys: i32[]): boolean {
     }
     return false
   }
-  if k == CW_UP_ARG {
+  if k == CW_UP_ARG || k == CW_UP_OBJ {
     const pk = cwArgParamKey(c)
     if pk == -1 { return false }
     cwAdd(keys, pk)
@@ -4342,4 +4557,56 @@ function cwIsMethodRecv(p: i32): boolean {
   if c < 0 || c >= P.nodes.length { return false }
   const cn = nodeAt(c)
   return cn is Call && cn.callFn == q
+}
+
+// The calls through parameter or binding `d`, the rows of its name that resolve to another binding
+// left out; a -1 entry where `d` itself is read any other way. An un-annotated binding no write
+// re-points that `d` initialises (an alias, or a lambda's binding) has its calls counted as `d`'s.
+export function elabBindingCalls(d: i32): i32[] {
+  const out: i32[] = []
+  bindingCallsInto(d, out, [])
+  return out
+}
+
+function bindingCallsInto(d: i32, out: i32[], seen: i32[]) {
+  if d < 0 || d >= P.nodes.length || i32ListHas(seen, d) { return 0 }
+  seen.push(d)
+  const hw = cwOccWalk(d)
+  const own = cwIxReadCovered(d) && cwIxUpKind[d] == CW_UP_LETINIT
+  if own && cwAliasLet(cwIxUp[d]) { bindingCallsInto(cwIxUp[d], out, seen) }
+  else if own && !i32ListHas(out, -1) { out.push(-1) }
+  while cwOccNext(hw) {
+    const k = cwIxKind[hw.row]
+    const u = cwIxNode[hw.row]
+    const un = if u >= 0 && u < P.nodes.length { nodeAt(u) } else { null }
+    if k == CW_OCC_CALL {
+      if (
+        un is Call
+        && identDeclOf(unwrapParen(un.callFn)) == d
+        && !i32ListHas(out, u)
+      ) {
+        out.push(u)
+      }
+    } else if k == CW_OCC_USE && u >= 0 && identDeclOf(u) == d {
+      const up = cwIxReadCovered(u)
+      const alias = up
+        && cwIxUpKind[u] == CW_UP_LETINIT
+        && cwAliasLet(cwIxUp[u])
+      if alias {
+        bindingCallsInto(cwIxUp[u], out, seen)
+      } else {
+        const callee = up && cwIxUpKind[u] == CW_UP_CALLEE
+        const t = if callee { cwIxUp[u] } else { -1 }
+        if t < 0 || !i32ListHas(out, t) { out.push(t) }
+      }
+    }
+  }
+  return 0
+}
+
+// Whether `let` node `b` holds only its initialiser's value at its type: un-annotated (an
+// annotation delivers it at a closed signature) and re-pointed by no write.
+function cwAliasLet(b: i32): boolean {
+  const bn = if b >= 0 && b < P.nodes.length { nodeAt(b) } else { null }
+  return bn is LetDecl && bn.letType < 0 && cwLetUnwritten(b)
 }

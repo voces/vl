@@ -23,7 +23,16 @@ import {
   numValConvHole,
 } from "./check_num_adopt"
 import { nodeTyIxOf, nodeTySet } from "./check_node_tys"
-import { hdPartRoot, tyConvListRoot, tyLitWidthRows } from "./check_hole_pins"
+import {
+  HD_JOIN,
+  hdJoinRetBody,
+  hdJoinRoots,
+  hdKind,
+  hdPartRoot,
+  hdRowOf,
+  tyConvListRoot,
+  tyLitWidthRows,
+} from "./check_hole_pins"
 import { parenPeelIx } from "./check_places"
 import { lamCheckDepth } from "./check_cursor"
 import { numLitOwnTy } from "./check_num_lits"
@@ -31,20 +40,17 @@ import { i32ListHas } from "./listutil"
 import { gradualParamOfOpenBody } from "./check_tp_join"
 import {
   T,
-  TY_NULL,
   TyArray,
   TyObj,
   TyVar,
   mkArrayTy,
-  mkJoinNullableTy,
   mkNullableTy,
   mkObjTy,
   objFieldType,
   tyAt,
   tyElemOf,
-  tyJoinMark,
 } from "./check_types"
-import { joinTys, retWitnessJoin, retWitnessLit } from "./check_relate_core"
+import { joinTys, retFoldTys } from "./check_relate_core"
 import { armLit } from "./check_nj_join"
 import { isNullTy, isNumericPrimTy, nonNullTy, tyHasTyVar } from "./tyquery"
 import { mkJoinHole } from "./check_coal"
@@ -85,18 +91,22 @@ export function valueJoinArmTys(arms: i32[], tys: i32[], dst: i32): i32[] {
 // The return witnesses `vals` (value nodes, -1 for none), typed `tys` and literals where `lits`,
 // met as a join's arms (`valueJoinArmTys`), a returned `if` or `match` by each value leaf, and
 // folded in order as the returns join; -1 where no arm moves, so the fold already made stands.
+// `body` is the function body the returns are in.
 export function valueJoinRetFold(
   vals: i32[],
   tys: i32[],
   lits: boolean[],
+  body: i32,
 ): i32 {
   const arms: i32[] = []
   const atys: i32[] = []
   const alits: boolean[] = []
   // A value node is one witness, however often the log holds it; its first entry is the current.
+  const trees: i32[] = []
   for v, k in vals {
     const leaves: i32[] = []
     if v >= 0 { tailValueLeaves(v, leaves) }
+    if leaves.length >= 2 && !i32ListHas(trees, v) { trees.push(v) }
     if leaves.length < 2 {
       const a = if leaves.length == 1 { leaves[0] } else { v }
       if a >= 0 && i32ListHas(arms, a) { continue }
@@ -127,31 +137,22 @@ export function valueJoinRetFold(
       moved = true
     }
   }
-  // A `null` return joins as a neutral witness: it adds the null once the others have joined.
-  let j = -1
-  let jLit = false
-  let hasNull = false
-  for t, k in vt {
-    if isNullTy(t) {
-      hasNull = true
-      continue
-    }
-    // A moved arm is its own member until the pin, whose re-join builds it as a fresh literal.
-    const lit = alits[k] && t == atys[k]
-    const nj = retWitnessJoin(j, jLit, t, lit)
-    jLit = retWitnessLit(j, jLit, t, lit)
-    j = nj
-  }
-  const face = if !hasNull { j } else if j < 0 { TY_NULL } else { mkJoinNullableTy(nonNullTy(j), tyJoinMark(nonNullTy(j))) }
-  const term = valueJoinEnd(face, arms, atys, "")
+  // A moved arm is its own member until the pin, whose re-join builds it as a fresh literal.
+  const flits: boolean[] = []
+  for t, k in vt { flits.push(alits[k] && t == atys[k]) }
+  const face = retFoldTys(vt, flits)
+  const term = valueJoinEnd(face, arms, atys, "ret")
+  if trees.length > 0 { joinTreeNote(term, trees) }
+  const tr = if term >= 0 { hdRowOf(term) } else { -1 }
+  if tr >= 0 && hdKind[tr] == HD_JOIN && body >= 0 { hdJoinRetBody[tr] = body }
   if term >= 0 { return term }
   return if moved { face } else { -1 }
 }
 
-// The join term (`HD_JOIN`, `form` as `mkJoinHole` takes it) of a join whose face `face` holds a
-// type parameter, of arms `arms` typed `tys`, whose leaves hold a fresh record literal and a held
-// value; each held leaf is a delivery into it the pin asks by the storage rule (`validateRcwPins`).
-// -1 where no term is minted. Every join form's exit.
+// The join term (`HD_JOIN`, `form` as `mkJoinHole` takes it) of a join of two or more values whose
+// face `face` holds a type parameter, of arms `arms` typed `tys`; each held leaf is a delivery into
+// it the pin asks by the storage rule (`validateRcwPins`). -1 where no term is minted. Every join
+// form's exit.
 export function valueJoinEnd(
   face: i32,
   arms: i32[],
@@ -166,9 +167,11 @@ export function valueJoinEnd(
   }
   const leaves: i32[] = []
   const lts: i32[] = []
+  let nested = false
   for a, k in arms {
     const ls: i32[] = []
     if a >= 0 { tailValueLeaves(a, ls) }
+    if ls.length >= 2 { nested = true }
     if ls.length < 2 {
       leaves.push(if ls.length == 1 { ls[0] } else { a })
       lts.push(tys[k])
@@ -179,21 +182,32 @@ export function valueJoinEnd(
       lts.push(nodeTyIxOf(lf))
     }
   }
-  let fresh = false
-  let held = false
-  for lf, k in leaves {
-    const n = if lf >= 0 { nodeAt(parenPeelIx(lf)) } else { null }
-    if n is ObjLit { fresh = true }
-    else if joinLeafHeld(lf, lts[k]) { held = true }
-  }
-  if !fresh || !held { return -1 }
+  // A join of one value is that value.
+  if leaves.length < 2 { return -1 }
   // A `??`'s rule joins its two operands, so its term keeps them whole.
-  const j = if form == "" { mkJoinHole(face, leaves, lts, form) } else { mkJoinHole(face, arms, tys, form) }
+  const coal = form.length >= 2 && form[0] == '?'
+  // A join of values of one type is that type at every pin.
+  let oneTy = !coal
+  for lt in lts {
+    if lt != lts[0] { oneTy = false }
+  }
+  if oneTy { return -1 }
+  const j = if !coal { mkJoinHole(face, leaves, lts, form) } else { mkJoinHole(face, arms, tys, form) }
   if j < 0 { return -1 }
+  const row = hdRowOf(j)
+  if nested && !coal && row >= 0 { hdJoinRoots[row] = arms }
   for lf, k in leaves {
     if joinLeafHeld(lf, lts[k]) { rcwPinNote(lf, lts[k], j) }
   }
   return j
+}
+
+// Roots join term `j` (when it is one) at the value trees `roots` (an `if` or `match` node, or a
+// return set's values) whose leaves it joins, so each pin drops a leaf an `is` test rules out.
+export function joinTreeNote(j: i32, roots: i32[]) {
+  const r = if j >= 0 { hdRowOf(j) } else { -1 }
+  if r >= 0 && hdKind[r] == HD_JOIN { hdJoinRoots[r] = roots }
+  return 0
 }
 
 // Whether join leaf `lf` typed `t` is a held value a fresh record literal may adapt to: a value

@@ -23,7 +23,8 @@ import {
   tyKeyOf,
   tyValOf,
 } from "./check_types"
-import { tyHasTyVar } from "./tyquery"
+import { nonNullTy, tyHasTyVar } from "./tyquery"
+import { testFault } from "./test_fault"
 
 // The set id a function type's values may be, by type index.
 export let elabFnSetTy: {[i32]: i32} = Map()
@@ -42,6 +43,8 @@ export function fnTagRepReadNote(t: i32) {
 
 // Records a write moving set `s`'s storage to `tagged`, noting it where the rep layer read it first.
 export function fnTagStorageWrite(s: i32, tagged: boolean) {
+  // `$VL_TEST_FAULT=notag=1`: the check tags no set, so every value is a closure before FNREP.
+  if tagged && testFault("notag") > 0 { return 0 }
   if s < 0 || (fnTagged[s] ?? false) == tagged { return 0 }
   if fnTagLateMove < 0 && (fnTagRepRead[s] ?? false) { fnTagLateMove = s }
   if tagged { fnTagged[s] = true } else { fnTagged.delete(s) }
@@ -61,12 +64,40 @@ export function fnTagTyIsTagged(t: i32): boolean {
   return fnSetRep(elabFnSetTy[t] ?? -1) == "id"
 }
 
-// Whether type `t` is closed given the tag decision: every part it leaves open is a tagged set's
-// value, which is its member's i32 id whatever closes it. A type nothing leaves open is closed.
+// Whether a parameter written at type `t` is a written destination for a function value, where a
+// set it is handed is an extern held as a closure: `t`'s non-null face is a closed function type
+// no set tags, or a union one of whose members is.
+export function fnTagWrittenHoldsFn(t: i32): boolean {
+  const u = if t >= 0 && t < T.tys.length { nonNullTy(t) } else { -1 }
+  const n = if u >= 0 { tyAt(u) } else { null }
+  if n is TyUnion {
+    for m in n.uMembers {
+      if fnTagWrittenHoldsFn(m) { return true }
+    }
+    return false
+  }
+  return n is TyFunc
+    && !tyHasTyVar(u)
+    && !tyHasInferHole(u)
+    && !fnTagTyIsTagged(u)
+}
+
+// `fnTagWrittenHoldsFn` of a union: a set its id would be told apart from by rep is held as a closure.
+export function fnTagUnionHoldsFn(t: i32): boolean {
+  return fnTagWrittenHoldsFn(t) && t >= 0 && tyAt(nonNullTy(t)) is TyUnion
+}
+
+// Whether type `t` is closed given the tag decision: every part it leaves open is a set's value,
+// a tagged set's its member's i32 id and an untagged one's a closure a call keys at its own
+// signature. A storage reader takes `fnTagStoredTyOf`, which leaves the untagged one open.
 export function tyClosedGivenTags(t: i32): boolean {
   if t < 0 || t >= T.tys.length { return false }
   if fnTagTyIsTagged(t) || !tyHasTyVar(t) && !tyHasInferHole(t) { return true }
   const o = tyAt(t)
+  // A set's function type is held as an id or as a closure, which a call keys at its own signature.
+  if o is TyFunc && (elabFnSetTy[t] ?? -1) >= 0 && !tyHasInferHole(t) {
+    return true
+  }
   match o {
     TyObj => {
       for ft in o.objFieldTypes {
