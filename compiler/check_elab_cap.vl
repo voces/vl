@@ -517,6 +517,49 @@ export const ADOPT_HOLE = 7
 // A call whose open result is delivered at a destination: the instance it builds returns the
 // destination there (`compiler/inst_adopt.vl:instAdoptCallAt`). Stamps nothing.
 export const ADOPT_CALL = 8
+// A call the maker table banks at a closed result from its uses (a binding called, a read handed
+// on, a written element): its instance is built returning that result whatever its own result is.
+export const ADOPT_CALL_USE = 9
+// Call → its last `ADOPT_CALL` term, grouped again when the term count moves.
+let adoptCallTerms: {[i32]: i32} = Map()
+let adoptCallTermsN = -1
+
+// The last `ADOPT_CALL` term of call `c` (a copy reads its source's), or -1: the one reader of
+// that term for the checker and the instance side alike.
+export function adoptCallTermOf(c: i32): i32 {
+  if adoptCallTermsN != adoptTermSrc.length {
+    adoptCallTermsN = adoptTermSrc.length
+    adoptCallTerms = Map()
+    let j = 0
+    while j < adoptTermSrc.length {
+      const kd = adoptTermKind[j]
+      if kd == ADOPT_CALL || kd == ADOPT_CALL_USE {
+        adoptCallTerms[adoptTermSrc[j]] = j
+      }
+      j = j + 1
+    }
+  }
+  const x = if c >= 0 { parenPeelIx(c) } else { -1 }
+  if x < 0 { return -1 }
+  const src = nodeSrcOf(x)
+  return adoptCallTerms[x]
+    ?? (if src >= 0 { adoptCallTerms[src] ?? -1 } else { -1 })
+}
+
+// Whether call `c`'s last call term is the maker table's (`ADOPT_CALL_USE`): its instance is pinned
+// at the term's destination.
+export function adoptCallPinned(c: i32): boolean {
+  const i = adoptCallTermOf(c)
+  return i >= 0 && adoptTermKind[i] == ADOPT_CALL_USE
+}
+
+// The closed destination call `c`'s open result is delivered at in the program's own check (a
+// copy's is its source's); -1 for none, or where it holds a type variable or a hole.
+export function adoptCallDstOf(c: i32): i32 {
+  const i = adoptCallTermOf(c)
+  const t = if i >= 0 { adoptTermDst[i] } else { -1 }
+  return if t < 0 || tyHasTyVar(t) || tyHasInferHole(t) { -1 } else { t }
+}
 let adoptDepth = 0
 // Set once the program's own check is done: an elaboration's re-check records no term.
 let adoptTermsShut = false
@@ -569,6 +612,31 @@ export function adoptEnterAt(ix: i32, dst: i32, dn: i32, kind: i32) {
     adoptTermDstNode.push(dn)
   }
   adoptDepth = adoptDepth + 1
+  return 0
+}
+
+// Records call `ix`'s `ADOPT_CALL` term at destination `dst` where the program's own check makes it,
+// at any depth: an enclosing literal's term is re-evaluated at its literals, never at a call in it.
+export function adoptCallNote(ix: i32, dst: i32) {
+  if adoptTermsShut
+    || ix < 0
+    || dst < 0
+    || templateMuted
+    || !ownTextChecked()
+    || stampsHeld {
+    return 0
+  }
+  if litPinN.length > 0 { return 0 }
+  return adoptCallPush(ix, dst, ADOPT_CALL)
+}
+
+// Appends call `ix`'s call term of `kind` at `dst`: the check's delivery (`ADOPT_CALL`), or a closed
+// result the maker table banks from the call's uses (`ADOPT_CALL_USE`, `elabMakerTermsPush`).
+function adoptCallPush(ix: i32, dst: i32, kind: i32) {
+  adoptTermSrc.push(ix)
+  adoptTermDst.push(dst)
+  adoptTermKind.push(kind)
+  adoptTermDstNode.push(-1)
   return 0
 }
 
@@ -1690,10 +1758,31 @@ export function elabMakerCoverBlock(m: i32, rs: i32[]) {
 export function elabMakerTwinNote(c: i32, w: i32): boolean {
   if elabMakerCallSigs.has(c) { return false }
   elabMakerCallNote(c, w)
+  adoptCallPush(c, w, ADOPT_CALL_USE)
   const cn = nodeAt(c)
   const f = if cn is Call { parenPeelIx(cn.callFn) } else { -1 }
   if f >= 0 && nodeAt(f) is Ident { elabMakerCoverLift(identDeclOf(f)) }
   return true
+}
+
+// Records an `ADOPT_CALL_USE` term for each call the maker table banked at a closed result whose
+// maker `m` (every maker at -1) is instanced at its uses' results; a cover block withdraws it.
+export function elabMakerTermsPush(m: i32) {
+  for c in elabMakerCallSigs.keys() {
+    const sig = elabMakerCallSigs.get(c) ?? -1
+    const mc = elabMakerOfCall(c)
+    if sig >= 0 && (m < 0 || mc == m) && elabMakerOpen(mc) {
+      adoptCallPush(c, sig, ADOPT_CALL_USE)
+    }
+  }
+  return 0
+}
+
+// The maker call `c` names, or -1.
+function elabMakerOfCall(c: i32): i32 {
+  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+  const f = if cn is Call { parenPeelIx(cn.callFn) } else { -1 }
+  return if f >= 0 && nodeAt(f) is Ident { identDeclOf(f) } else { -1 }
 }
 
 // Returns maker `m` to instancing where a cover block withdrew it and every read it named is now
@@ -1711,7 +1800,7 @@ function elabMakerCoverLift(m: i32) {
   }
   elabMakersBlocked[m] = false
   elabMakerUncovered[m] = []
-  return 0
+  return elabMakerTermsPush(m)
 }
 
 // Whether maker `m` is instanced at its uses' results: none of its reads reaches its root.
@@ -7699,6 +7788,8 @@ export function checkElabCapStateReset() {
   adoptTermDst = []
   adoptTermKind = []
   adoptTermDstNode = []
+  adoptCallTerms = Map()
+  adoptCallTermsN = -1
   adoptDepth = 0
   adoptTermsShut = false
   adoptOwnTyHook = adoptOwnTyNone
