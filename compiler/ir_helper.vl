@@ -1222,13 +1222,76 @@ function probeBackEdge(slot: OVar, mask: OVar, start: OVar, loopLabel: i32) {
   put({ tpWhy: 0 })
 }
 
-// The string-keyed probe over the index `ix`, stored hashes `hs`, live flags `lv` and keys `kb`
-// for `key` of hash `h`: leaves `slot` at the key's slot or the free one ending its chain, and
-// `ent` at its entry (0 free, else position + 1). A dead entry is a marker, never a hit.
+// The entries in `nodes`, spliced into the body being built.
+function putAll(nodes: i32[]) {
+  for n in nodes { hb[hb.length - 1].push(n) }
+}
+
+// The body `b` when entry `ev` is live: always in a module that never deletes.
+function whenLive(lv: Opnd, ev: OVar, b: i32[]) {
+  if gMapDeletes { when(truthy(aget(aTy(), lv, ev)), b) } else { putAll(b) }
+}
+
+// Branches to `label` when string entry `ev` holds `key` of hash `h`, first setting `ent` to
+// `ev + 1` under `setEnt`. The stored key's cached hash gates the compare; 0 there means not
+// cached, which compares. A dead entry's key is null, so liveness is tested first.
+function matchStr(
+  h: Opnd,
+  lv: Opnd,
+  kb: Opnd,
+  key: Opnd,
+  ev: OVar,
+  kv: OVar,
+  kh: OVar,
+  ent: OVar,
+  setEnt: boolean,
+  label: i32,
+) {
+  open()
+  const k = raw(arr(sTy(), true), "array.get", mkArrTy(), [kb, ev], 0)
+  set(kv, raw(str(), "ref.as_non_null", sTy(), [k], 0))
+  open()
+  open()
+  if setEnt { set(ent, add(ev, i32(1))) }
+  const hit = close()
+  hit.push(br(label))
+  when(truthy(raw(I32(), "call", -1, [kv, key], helpStrEqFn())), hit)
+  const same = close()
+  set(kh, field(kv, sTy(), 3, I32()))
+  when(test("or", test("eq", kh, h), eqz(kh)), same)
+  whenLive(lv, ev, close())
+}
+
+// Small mode (an empty `index`, at most `SMALL_MAP` entries) scans the `count` entries in order
+// for the key: `scanBegin` opens the step, the caller's match on entry `i` sets `ent` (position + 1)
+// and branches to `label`, and `scanEnd` closes it; a full scan leaves `ent` 0.
+function scanBegin(count: Opnd, ent: OVar, i: OVar, label: i32) {
+  set(ent, i32(0))
+  set(i, i32(0))
+  open()
+  exitIf(test("ge", i, count), label)
+}
+
+function scanEnd(i: OVar, label: i32) {
+  set(i, add(i, i32(1)))
+  loopIn(label, close())
+}
+
+// The most entries a map holds with no index; the append past it builds one.
+const SMALL_MAP = 8
+
+// A probe's slot in small mode: `-1 - ent`, so a negative slot carries the entry and names no
+// index position.
+function smallSlot(slot: OVar, ent: OVar) { set(slot, sub(i32(-1), ent)) }
+
+// The string-keyed probe for `key` of hash `h` over the index `ix`, live flags `lv`, keys `kb`
+// and entry count `count`: leaves `slot` at the key's slot or the free one ending its chain (or
+// `smallSlot` in small mode), and `ent` at its entry (0 free, else position + 1). A dead entry is
+// a marker, never a hit.
 function probeStr(
   h: Opnd,
   ix: Opnd,
-  hs: Opnd,
+  count: Opnd,
   lv: Opnd,
   kb: Opnd,
   key: Opnd,
@@ -1236,44 +1299,91 @@ function probeStr(
   slot: OVar,
   ent: OVar,
   start: OVar,
+  ev: OVar,
+  kv: OVar,
+  kh: OVar,
 ) {
+  open()
+  scanBegin(count, ent, ev, 2)
+  matchStr(h, lv, kb, key, ev, kv, kh, ent, true, 2)
+  scanEnd(ev, 2)
+  smallSlot(slot, ent)
+  const small = close()
+  open()
   set(mask, sub(alen(ix), i32(1)))
   set(start, tee(slot, op(I32(), "and", h, mask)))
   open()
   exitIf(eqz(tee(ent, aget(aTy(), ix, slot))), 0)
-  let c = test("eq", aget(aTy(), hs, sub(ent, i32(1))), h)
-  if gMapDeletes {
-    c = test("and", c, test("ne", aget(aTy(), lv, sub(ent, i32(1))), i32(0)))
-  }
-  const o = local(I32(), -1)
-  open()
-  const k = raw(
-    arr(sTy(), true),
-    "array.get",
-    mkArrTy(),
-    [kb, sub(ent, i32(1))],
-    0,
-  )
-  const kn = raw(str(), "ref.as_non_null", sTy(), [k], 0)
-  set(o, raw(I32(), "call", -1, [kn, key], helpStrEqFn()))
-  const a = close()
-  open()
-  set(o, i32(0))
-  exitIf(truthy(ifValue(c, o, a, close())), 0)
+  set(ev, sub(ent, i32(1)))
+  matchStr(h, lv, kb, key, ev, kv, kh, ent, false, 0)
   probeBackEdge(slot, mask, start, 1)
   blockLoop(0, close())
+  const big = close()
+  const isSmall = eqz(alen(ix))
+  put(sIf(isSmall, small, big, -1, true))
 }
 
-// The i32-keyed probe over the (tag, entry) pair index `ix`; leaves `slot` and `ent` as
-// `probeStr` does. A deleted pair (entry -1) is a marker, never a hit.
+// Branches to `label` when live integer entry `ev` holds `key` (for an f64 key, its bits),
+// setting `ent` to `ev + 1`. `keyKind` is 0 for i32, 1 for i64, 2 for f64 keys.
+function matchInt(
+  keyKind: i32,
+  lv: Opnd,
+  kb: Opnd,
+  key: Opnd,
+  ev: OVar,
+  ent: OVar,
+  label: i32,
+) {
+  open()
+  const stored = if keyKind == 0 { aget(aTy(), kb, ev) } else if keyKind == 1 { raw(I64(), "array.get", ia64TypeIdx, [kb, ev], 0) } else { raw(I64(), "bits64", -1, [raw(F64(), "array.get", fa64TypeIdx, [kb, ev], 0)], 0) }
+  const c = test("eq", stored, key)
+  open()
+  set(ent, add(ev, i32(1)))
+  const hit = close()
+  hit.push(br(label))
+  when(c, hit)
+  whenLive(lv, ev, close())
+}
+
+// The integer-keyed small-mode scan, then `slot` as `smallSlot`; the indexed probe is `big`.
+function probeIntOr(
+  keyKind: i32,
+  ix: Opnd,
+  key: Opnd,
+  kb: Opnd,
+  count: Opnd,
+  lv: Opnd,
+  slot: OVar,
+  ent: OVar,
+  ev: OVar,
+  big: i32[],
+) {
+  open()
+  scanBegin(count, ent, ev, 2)
+  matchInt(keyKind, lv, kb, key, ev, ent, 2)
+  scanEnd(ev, 2)
+  smallSlot(slot, ent)
+  const small = close()
+  const isSmall = eqz(alen(ix))
+  put(sIf(isSmall, small, big, -1, true))
+}
+
+// The i32-keyed probe over the (tag, entry) pair index `ix`, or the `count` entries of keys `kb`
+// in small mode; leaves `slot` and `ent` as `probeStr` does. A deleted pair (entry -1) is a
+// marker, never a hit.
 function probeI32(
   ix: Opnd,
   key: Opnd,
+  kb: Opnd,
+  count: Opnd,
+  lv: Opnd,
   mask: OVar,
   slot: OVar,
   ent: OVar,
   start: OVar,
+  ev: OVar,
 ) {
+  open()
   set(mask, sub(op(I32(), "shru", alen(ix), i32(1)), i32(1)))
   set(start, tee(slot, slotOf(key, mask)))
   open()
@@ -1283,52 +1393,85 @@ function probeI32(
   exitIf(c, 0)
   probeBackEdge(slot, mask, start, 1)
   blockLoop(0, close())
+  probeIntOr(0, ix, key, kb, count, lv, slot, ent, ev, close())
 }
 
-// `__map_probe__(hash, index, hashes, live, keys, key)`: the string-keyed probe, answering the
+// `__map_probe__(hash, index, count, live, keys, key)`: the string-keyed probe, answering the
 // slot, or with `entry` the slot's entry (`__map_entry__`).
 export function irMapProbeFnCode(out: u8[], entry: boolean): i32 {
   begin(I32())
   const h = param(I32())
   const ix = param(arr(aTy(), false))
-  const hs = param(arr(aTy(), false))
+  const count = param(I32())
   const lv = param(arr(aTy(), false))
   const kb = param(arr(mkArrTy(), false))
   const key = param(str())
   const mask = local(I32(), 6)
   const slot = local(I32(), 7)
   const ent = local(I32(), 8)
-  probeStr(h, ix, hs, lv, kb, key, mask, slot, ent, local(I32(), 9))
+  probeStr(
+    h,
+    ix,
+    count,
+    lv,
+    kb,
+    key,
+    mask,
+    slot,
+    ent,
+    local(I32(), 9),
+    local(I32(), 10),
+    local(str(), 11),
+    local(I32(), 12),
+  )
   ret(if entry { ent } else { slot })
   return finish("__map_probe__", out)
 }
 
-// `__map_probe_i32__(index, key)`: the i32-keyed probe, answering the slot, or with `entry` the
-// pair's entry (`__map_entry_i32__`).
+// `__map_probe_i32__(index, key, keys, count, live)`: the i32-keyed probe, answering the slot, or
+// with `entry` the pair's entry (`__map_entry_i32__`).
 export function irMapProbeI32FnCode(out: u8[], entry: boolean): i32 {
   begin(I32())
   const ix = param(arr(aTy(), false))
   const key = param(I32())
-  const mask = local(I32(), 2)
-  const slot = local(I32(), 3)
-  const ent = local(I32(), 4)
-  probeI32(ix, key, mask, slot, ent, local(I32(), 5))
+  const kb = param(arr(aTy(), false))
+  const count = param(I32())
+  const lv = param(arr(aTy(), false))
+  const mask = local(I32(), 5)
+  const slot = local(I32(), 6)
+  const ent = local(I32(), 7)
+  probeI32(
+    ix,
+    key,
+    kb,
+    count,
+    lv,
+    mask,
+    slot,
+    ent,
+    local(I32(), 8),
+    local(I32(), 9),
+  )
   ret(if entry { ent } else { slot })
   return finish("__map_probe_i32__", out)
 }
 
-// `__map_probe_i64__(index, key, keys)`: the i64-keyed probe over the pair layout. The pair's tag
-// is the top 32 bits of `key * 2^64/phi`, so a tag match is confirmed against the keys.
+// `__map_probe_i64__(index, key, keys, count, live)`: the i64-keyed probe over the pair layout.
+// The pair's tag is the top 32 bits of `key * 2^64/phi`, so a tag match is confirmed against the
+// keys.
 export function irMapProbeI64FnCode(out: u8[]): i32 {
   begin(I32())
   const ix = param(arr(aTy(), false))
   const key = param(I64())
   const kb = param(arr(ia64TypeIdx, false))
-  const mask = local(I32(), 3)
-  const slot = local(I32(), 4)
-  const ent = local(I32(), 5)
-  const start = local(I32(), 6)
-  const tag = local(I32(), 7)
+  const count = param(I32())
+  const lv = param(arr(aTy(), false))
+  const mask = local(I32(), 5)
+  const slot = local(I32(), 6)
+  const ent = local(I32(), 7)
+  const start = local(I32(), 8)
+  const tag = local(I32(), 9)
+  open()
   set(mask, sub(op(I32(), "shru", alen(ix), i32(1)), i32(1)))
   set(tag, tagOfI64(key))
   set(start, tee(slot, slotOf(tag, mask)))
@@ -1352,25 +1495,29 @@ export function irMapProbeI64FnCode(out: u8[]): i32 {
   exitIf(ifValue(c, o, a, close()), 0)
   probeBackEdge(slot, mask, start, 1)
   blockLoop(0, close())
+  probeIntOr(1, ix, key, kb, count, lv, slot, ent, local(I32(), 10), close())
   ret(slot)
   return finish("__map_probe_i64__", out)
 }
 
-// `__map_probe_f64__(index, key, keysBacking)`: `__map_probe_i64__` over the key's bits. The caller
-// hands a canonical key (`fbF64KeyCanon`), so equal bits are SameValueZero.
+// `__map_probe_f64__(index, key, keys, count, live)`: `__map_probe_i64__` over the key's bits.
+// The caller hands a canonical key (`fbF64KeyCanon`), so equal bits are SameValueZero.
 export function irMapProbeF64FnCode(out: u8[]): i32 {
   begin(I32())
   const ix = param(arr(aTy(), false))
   const key = param(F64())
   const kb = param(arr(fa64TypeIdx, false))
-  const mask = local(I32(), 3)
-  const slot = local(I32(), 4)
-  const ent = local(I32(), 5)
-  const start = local(I32(), 6)
-  const tag = local(I32(), 7)
-  const bits = local(I64(), 8)
-  set(mask, sub(op(I32(), "shru", alen(ix), i32(1)), i32(1)))
+  const count = param(I32())
+  const lv = param(arr(aTy(), false))
+  const mask = local(I32(), 5)
+  const slot = local(I32(), 6)
+  const ent = local(I32(), 7)
+  const start = local(I32(), 8)
+  const tag = local(I32(), 9)
+  const bits = local(I64(), 10)
   set(bits, raw(I64(), "bits64", -1, [key], 0))
+  open()
+  set(mask, sub(op(I32(), "shru", alen(ix), i32(1)), i32(1)))
   set(tag, tagOfI64(bits))
   set(start, tee(slot, slotOf(tag, mask)))
   open()
@@ -1387,6 +1534,7 @@ export function irMapProbeF64FnCode(out: u8[]): i32 {
   exitIf(ifValue(c, o, a, close()), 0)
   probeBackEdge(slot, mask, start, 1)
   blockLoop(0, close())
+  probeIntOr(2, ix, bits, kb, count, lv, slot, ent, local(I32(), 11), close())
   ret(slot)
   return finish("__map_probe_f64__", out)
 }
@@ -1405,7 +1553,7 @@ export function irMapGetFnCode(out: u8[], row: i32): i32 {
     const key = param(str())
     const h = local(I32(), 2)
     const ix = local(arr(aTy(), true), 3)
-    const hs = local(arr(aTy(), true), 4)
+    const count = local(I32(), 4)
     const lv = local(arr(aTy(), true), 5)
     const kb = local(arr(mkArrTy(), true), 6)
     const mask = local(I32(), 7)
@@ -1414,7 +1562,7 @@ export function irMapGetFnCode(out: u8[], row: i32): i32 {
     const start = local(I32(), 10)
     set(h, raw(I32(), "call", -1, [key], helpStrHashFn()))
     set(ix, field(m, mTy, 3, arr(aTy(), true)))
-    set(hs, field(m, mTy, 6, arr(aTy(), true)))
+    set(count, field(m, mTy, 4, I32()))
     set(lv, field(m, mTy, 2, arr(aTy(), true)))
     set(
       kb,
@@ -1425,7 +1573,21 @@ export function irMapGetFnCode(out: u8[], row: i32): i32 {
         arr(mkArrTy(), true),
       ),
     )
-    probeStr(h, ix, hs, lv, kb, key, mask, slot, ent, start)
+    probeStr(
+      h,
+      ix,
+      count,
+      lv,
+      kb,
+      key,
+      mask,
+      slot,
+      ent,
+      start,
+      local(I32(), 11),
+      local(str(), 12),
+      local(I32(), 13),
+    )
   } else {
     const key = param(I32())
     const ix = local(arr(aTy(), true), 2)
@@ -1433,8 +1595,17 @@ export function irMapGetFnCode(out: u8[], row: i32): i32 {
     const slot = local(I32(), 4)
     ent = local(I32(), 5)
     const start = local(I32(), 6)
+    const kb = local(arr(aTy(), true), 7)
+    const count = local(I32(), 8)
+    const lv = local(arr(aTy(), true), 9)
     set(ix, field(m, mTy, 3, arr(aTy(), true)))
-    probeI32(ix, key, mask, slot, ent, start)
+    set(
+      kb,
+      field(field(m, mTy, 0, arr(lTy(), true)), lTy(), 0, arr(aTy(), true)),
+    )
+    set(count, field(m, mTy, 4, I32()))
+    set(lv, field(m, mTy, 2, arr(aTy(), true)))
+    probeI32(ix, key, kb, count, lv, mask, slot, ent, start, local(I32(), 10))
   }
   const o = local(I32(), -1)
   const has = truthy(ent)
@@ -1478,13 +1649,45 @@ function placeEntry(
   )
 }
 
-// `__map_resize__(index, hashes, live, count, size)`: when a string-keyed map's occupancy reaches
-// half (`count * 2 >= len(index)`), a doubled index with every live entry placed again from its
-// stored hash; else `index` itself. The gate is `count`: a dead entry stays a probe marker.
+// Whether `ix` needs a new index after an append brought the entries to `count`, and its new
+// length: a small map past `SMALL_MAP` entries gets `small` slots, an indexed one doubles once
+// `count * occ` reaches its length (occ 2 for a string index, 4 for a pair index).
+function indexGrows(ix: Opnd, count: Opnd, occ: i32): Opnd {
+  const sz = alen(ix)
+  open()
+  const o = local(BOOL(), -1)
+  set(o, test("gt", count, i32(SMALL_MAP)))
+  const a = close()
+  open()
+  set(
+    o,
+    instr(BOOL(), 0x4f, [shl(count, if occ == 2 { 1 } else { 2 }), alen(ix)]),
+  )
+  const b = close()
+  return ifValue(eqz(sz), o, a, b)
+}
+
+// The grown index's length: 32 string slots or 32 pairs from small mode, else twice `ix`'s.
+function grownLen(ix: Opnd, pairs: boolean): Opnd {
+  const o = local(I32(), -1)
+  open()
+  set(o, i32(if pairs { 64 } else { 32 }))
+  const a = close()
+  open()
+  set(o, shl(alen(ix), 1))
+  const b = close()
+  const isSmall = eqz(alen(ix))
+  return ifValue(isSmall, o, a, b)
+}
+
+// `__map_resize__(index, keys, live, count, size)`: after an append, a string-keyed map's index
+// built (small mode past `SMALL_MAP` entries) or doubled (occupancy at half), with every live entry
+// placed again from its key's hash; else `index` itself. A dead entry stays a probe marker until
+// then.
 export function irMapResizeFnCode(out: u8[]): i32 {
   begin(arr(aTy(), false))
   const ix = param(arr(aTy(), false))
-  const hs = param(arr(aTy(), false))
+  const kb = param(arr(mkArrTy(), false))
   const lv = param(arr(aTy(), false))
   const count = param(I32())
   param(I32())
@@ -1493,21 +1696,25 @@ export function irMapResizeFnCode(out: u8[]): i32 {
   const rslot = local(I32(), 7)
   const entry = local(I32(), 8)
   const nx = local(arr(aTy(), false), 9)
-  const grow = instr(BOOL(), 0x4f, [shl(count, 1), alen(ix)])
+  const grow = indexGrows(ix, count, 2)
   open()
   set(
     nx,
-    raw(arr(aTy(), false), "array.new_default", aTy(), [shl(alen(ix), 1)], 0),
+    raw(arr(aTy(), false), "array.new_default", aTy(), [grownLen(ix, false)], 0),
   )
-  set(mask, sub(shl(alen(ix), 1), i32(1)))
+  set(mask, sub(alen(nx), i32(1)))
   open()
   exitIf(test("ge", i, count), 0)
   set(entry, add(i, i32(1)))
-  const live = truthy(if gMapDeletes { aget(aTy(), lv, i) } else { i32(1) })
   open()
-  set(rslot, op(I32(), "and", aget(aTy(), hs, i), mask))
+  const k = raw(arr(sTy(), true), "array.get", mkArrTy(), [kb, i], 0)
+  const kn = raw(str(), "ref.as_non_null", sTy(), [k], 0)
+  set(
+    rslot,
+    op(I32(), "and", raw(I32(), "call", -1, [kn], helpStrHashFn()), mask),
+  )
   placeEntry(nx, mask, null, entry, rslot)
-  when(live, close())
+  whenLive(lv, i, close())
   set(i, entry)
   loopIn(0, close())
   ret(nx)
@@ -1516,41 +1723,57 @@ export function irMapResizeFnCode(out: u8[]): i32 {
   return finish("__map_resize__", out)
 }
 
-// `__map_resize_i32__(index, count)`: the pair-index twin: when `count * 4 >= len(index)`, twice
-// the slots with every pair that is not a deleted marker placed again; else `index` itself.
-export function irMapResizeI32FnCode(out: u8[]): i32 {
+// `__map_resize_<kind>__(index, keys, live, count)`: the integer-keyed twin over the (tag, entry)
+// pair index, each live entry placed again from its key's tag. `keyKind` is 0 for i32, 1 for i64
+// and 2 for f64 keys.
+export function irMapResizeIntFnCode(out: u8[], keyKind: i32): i32 {
   begin(arr(aTy(), false))
+  const back = if keyKind == 0 { aTy() } else if keyKind == 1 { ia64TypeIdx } else { fa64TypeIdx }
   const ix = param(arr(aTy(), false))
+  const kb = param(arr(back, false))
+  const lv = param(arr(aTy(), false))
   const count = param(I32())
-  const old = local(I32(), 2)
-  const mask = local(I32(), 3)
-  const i = local(I32(), 4)
-  const tag = local(I32(), 5)
-  const entry = local(I32(), 6)
-  const rslot = local(I32(), 7)
-  const nx = local(arr(aTy(), false), 8)
-  const grow = instr(BOOL(), 0x4f, [shl(count, 2), tee(old, alen(ix))])
+  const mask = local(I32(), 4)
+  const i = local(I32(), 5)
+  const tag = local(I32(), 6)
+  const entry = local(I32(), 7)
+  const rslot = local(I32(), 8)
+  const nx = local(arr(aTy(), false), 9)
+  const k64 = local(I64(), 10)
+  const grow = indexGrows(ix, count, 4)
   open()
-  set(nx, raw(arr(aTy(), false), "array.new_default", aTy(), [shl(old, 1)], 0))
-  set(mask, sub(old, i32(1)))
-  open()
-  exitIf(instr(BOOL(), 0x4f, [i, old]), 0)
-  const used = test(
-    "gt",
-    tee(entry, aget(aTy(), ix, op(I32(), "or", i, i32(1)))),
-    i32(0),
+  set(
+    nx,
+    raw(arr(aTy(), false), "array.new_default", aTy(), [grownLen(ix, true)], 0),
   )
+  set(mask, sub(op(I32(), "shru", alen(nx), i32(1)), i32(1)))
   open()
-  set(tag, aget(aTy(), ix, i))
+  exitIf(test("ge", i, count), 0)
+  set(entry, add(i, i32(1)))
+  open()
+  if keyKind == 0 {
+    set(tag, aget(aTy(), kb, i))
+  } else {
+    if keyKind == 1 {
+      set(k64, raw(I64(), "array.get", ia64TypeIdx, [kb, i], 0))
+    } else {
+      const kf = raw(F64(), "array.get", fa64TypeIdx, [kb, i], 0)
+      set(k64, raw(I64(), "bits64", -1, [kf], 0))
+    }
+    set(tag, tagOfI64(k64))
+  }
   set(rslot, slotOf(tag, mask))
   placeEntry(nx, mask, tag, entry, rslot)
-  when(used, close())
-  set(i, add(i, i32(2)))
+  whenLive(lv, i, close())
+  set(i, entry)
   loopIn(0, close())
   ret(nx)
   when(grow, close())
   ret(ix)
-  return finish("__map_resize_i32__", out)
+  return finish(
+    if keyKind == 0 { "__map_resize_i32__" } else if keyKind == 1 { "__map_resize_i64__" } else { "__map_resize_f64__" },
+    out,
+  )
 }
 
 // `__map_resync__(seqs, count, seq)`: one before the first entry whose sequence is later than
@@ -1641,7 +1864,6 @@ export function irMapCompactFnCode(out: u8[], t: MapCompactTys): i32 {
   compactMove(m, mapTy, 0, t.keysWrap, t.keysBack, i, j)
   if !t.isSet { compactMove(m, mapTy, 1, t.valsWrap, t.valsBack, i, j) }
   compactMove(m, mapTy, 2, -1, aTy(), i, j)
-  if t.keyStr { compactMove(m, mapTy, 6, -1, aTy(), i, j) }
   compactMove(m, mapTy, 7, -1, ia64TypeIdx, i, j)
   set(j, add(j, i32(1)))
   when(live, close())
@@ -1711,9 +1933,12 @@ export function irMapCompactFnCode(out: u8[], t: MapCompactTys): i32 {
   exitIf(test("ge", i, j), 0)
   set(entry, add(i, i32(1)))
   if t.keyStr {
+    const kb = entryArr(m, mapTy, 0, t.keysWrap, t.keysBack)
+    const k = raw(arr(sTy(), true), "array.get", t.keysBack, [kb, i], 0)
+    const kn = raw(str(), "ref.as_non_null", sTy(), [k], 0)
     set(
       rslot,
-      op(I32(), "and", aget(aTy(), field(m, mapTy, 6, arr(aTy(), true)), i), mask),
+      op(I32(), "and", raw(I32(), "call", -1, [kn], helpStrHashFn()), mask),
     )
     placeEntry(idx, mask, null, entry, rslot)
   } else {

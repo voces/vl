@@ -578,8 +578,10 @@ import {
   helpMapProbeFn,
   helpMapProbeI32Fn,
   helpMapProbeI64Fn,
+  helpMapResizeF64Fn,
   helpMapResizeFn,
   helpMapResizeI32Fn,
+  helpMapResizeI64Fn,
   helpMapResyncFn,
   helpStrBytesFn,
   helpStrConcatFn,
@@ -11738,15 +11740,15 @@ function pushMapSlotPos(k: i32) {
   return 0
 }
 
-// Probe: with `mapRef` (slot 0) and `keyRef` (slot 1) set, linear-probe `M.index` to the slot of
-// the key's entry or the free one ending its chain. Leaves `entry` (5), 0 for a miss, and `slot`
-// (3) under `needSlotAsked` (always under `-O`), which only set and delete read. Occupancy, dead
-// markers included, stays under 1/2, so a free slot is reached.
+// Probe: with `mapRef` (slot 0) and `keyRef` (slot 1) set, find the key's entry: a small map
+// scans its entries, an indexed one linear-probes `M.index` to the key's slot or the free one
+// ending its chain. Leaves `entry` (5), 0 for a miss, and `slot` (3, negative for a small map)
+// under `needSlotAsked` (always under `-O`), which only set and delete read.
 
 // A dead entry stays a probe marker, never a hit, so delete does not break the chain (D2370).
 // The string key is hashed here, as `__map_probe__`'s first operand, on an empty operand stack so
-// no backing `struct.get` stays live across `__str_hash__`; `keepHash` parks it in scratch +9.
-function emitMapProbe(keepHash: boolean, needSlotAsked: boolean) {
+// no backing `struct.get` stays live across `__str_hash__`; hashing caches it in the key.
+function emitMapProbe(needSlotAsked: boolean) {
   // `-O` keeps the slot probe and the index read at the site, the shape its map rows pin.
   const needSlot = needSlotAsked || gOptimized != 0
   // Push the probe's shape-agnostic components (the map struct type differs per value shape,
@@ -11756,6 +11758,9 @@ function emitMapProbe(keepHash: boolean, needSlotAsked: boolean) {
   if pk == MAP_KEY_I32 {
     pushMapIndex()
     fbLocalGet(cmKeyLocal()) // the raw i32 key, its own tag
+    pushMapKeysBacking()
+    pushMapCount()
+    pushMapLive()
     if !needSlot {
       fbCall(helpMapEntryI32Fn())
       setMapScr(5) // entry
@@ -11766,6 +11771,8 @@ function emitMapProbe(keepHash: boolean, needSlotAsked: boolean) {
     pushMapIndex()
     fbLocalGet(cmKeyLocal()) // the i64 key; the helper hashes it to its tag
     pushMapKeysBacking()
+    pushMapCount()
+    pushMapLive()
     fbCall(helpMapProbeI64Fn())
   } else if pk == MAP_KEY_F64 {
     // The key is made canonical in place first, so the append that may follow stores it so.
@@ -11773,12 +11780,13 @@ function emitMapProbe(keepHash: boolean, needSlotAsked: boolean) {
     pushMapIndex()
     fbLocalGet(cmKeyLocal())
     pushMapKeysBacking()
+    pushMapCount()
+    pushMapLive()
     fbCall(helpMapProbeF64Fn())
   } else {
     emitMapHashOf()
-    if keepHash { fbLocalTee(mapScr() + 9) }
     pushMapIndex()
-    pushMapHashes()
+    pushMapCount()
     pushMapLive()
     pushMapKeysBacking()
     fbLocalGet(cmKeyLocal()) // the target string key
@@ -11790,11 +11798,30 @@ function emitMapProbe(keepHash: boolean, needSlotAsked: boolean) {
     fbCall(helpMapProbeFn())
   }
   setMapScr(3) // slot
-  // entry = the slot's entry  (0 = miss; else entry-position + 1)
+  // entry = the slot's entry  (0 = miss; else entry-position + 1); a small map's negative slot
+  // carries it as `-1 - entry`.
+  pushMapScr(3)
+  fbI32Const(0)
+  fbI32Bin(72) // 0x48 i32.lt_s
+  fbIf(127)
+  fbI32Const(0 - 1)
+  pushMapScr(3)
+  fbI32Bin(107) // i32.sub
+  fbElse()
   pushMapIndex()
   pushMapSlotPos(1)
   fbArrayGet(aTy()) // array.get
+  fbEnd()
   setMapScr(5) // entry
+  return 0
+}
+
+// `if slot >= 0`, around an index write a small map, whose probe slot is negative, skips.
+function emitIfIndexed() {
+  pushMapScr(3)
+  fbI32Const(0)
+  fbI32Bin(78) // 0x4e i32.ge_s
+  fbIf(64)
   return 0
 }
 
@@ -11873,17 +11900,14 @@ export function emitMapNew(exprIx: i32, fnIx: i32) {
   // live: empty i32 array (cap 0), parallel to the empty keys/vals entry lists. In a module
   // that deletes it grows in lockstep with the keys backing (a fresh entry is live = 1).
   fbBacking(aTy(), 0)
-  // index: `INITIAL_CAP * 2` (16) zero-filled slots, 0 meaning empty — an i32 array of 16, or of
-  // 32 for an i32 key's pairs. Occupancy, dead markers included, stays under 1/2 by resizing at
-  // `count*2 >= cap`, so every probe reaches a free slot under any mix of inserts and deletes (D2280).
-  if mapShapeKeyInt(slot) { fbI32Const(32) } else { fbI32Const(16) }
-  fbArrayNewDefault(aTy())
+  // index: empty, small mode. The append past `SMALL_MAP` entries builds it (`__map_resize__`);
+  // from then occupancy, dead markers included, stays under 1/2 by resizing at `count*2 >= cap`,
+  // so every probe reaches a free slot under any mix of inserts and deletes (D2280).
+  fbBacking(aTy(), 0)
   // count = 0, size = 0.
   fbI32Const(0)
   fbI32Const(0)
-  // hashes: empty i32 array (cap 0). A STRING-keyed map grows it in lockstep with the keys
-  // (each key's hash, which gates the probe and re-places the entry); an i32 key is its own tag
-  // in the pair index, so an i32-keyed map's stays empty.
+  // hashes: empty, never written; a string key's hash is cached in the key itself.
   fbBacking(aTy(), 0)
   // seqs (empty) and the next sequence (0), in a module that deletes (D2315).
   if gMapDeletes {
@@ -12171,7 +12195,7 @@ export function mapGetOrI32Tail() {
 export function mapPrepProbeTail() {
   fbLocalSet(cmKeyLocal())
   setMapRef()
-  return emitMapProbe(false, false)
+  return emitMapProbe(false)
 }
 
 // Lower `m[k] ?? d` over a boxed value-union map value that includes null: read the box
@@ -12605,7 +12629,7 @@ export function mapScalarJoinOpen(ak: i32): i32 {
 export function mapHasTail(): i32 {
   fbLocalSet(cmKeyLocal()) // the target key
   setMapRef()
-  if emitMapProbe(false, false) < 0 { return -1 }
+  if emitMapProbe(false) < 0 { return -1 }
   return pushMapHitFlag()
 }
 
@@ -12894,13 +12918,17 @@ export function mapValsFrameOf(recvIx: i32, fnIx: i32): MapListFrame {
 function emitMapResize() {
   pushMapRef() // the struct.set receiver
   pushMapIndex()
-  if cmKeyInt() {
-    pushMapCount()
+  pushMapKeysBacking()
+  pushMapLive()
+  pushMapCount()
+  const k = cmKeyKind()
+  if k == MAP_KEY_I32 {
     fbCall(helpMapResizeI32Fn())
+  } else if k == MAP_KEY_I64 {
+    fbCall(helpMapResizeI64Fn())
+  } else if k == MAP_KEY_F64 {
+    fbCall(helpMapResizeF64Fn())
   } else {
-    pushMapHashes()
-    pushMapLive()
-    pushMapCount()
     pushMapSize()
     fbCall(helpMapResizeFn())
   }
@@ -12954,7 +12982,7 @@ export function mapClearTail(shape: i32): i32 {
 export function mapDeleteTail(): i32 {
   fbLocalSet(cmKeyLocal()) // the target key
   setMapRef()
-  if emitMapProbe(false, true) < 0 { return -1 }
+  if emitMapProbe(true) < 0 { return -1 }
   const mslot = cmSlot
   // if entry == 0 { 0 } else { tombstone ; drop refs ; size-- ; 1 }
   pushMapScr(5) // entry
@@ -12962,10 +12990,12 @@ export function mapDeleteTail(): i32 {
   // an integer key's pair: entry = -1, a probe marker never hit again (a string key's slot keeps
   // its entry, whose `live` below is what the probe tests)
   if cmKeyInt() {
+    emitIfIndexed()
     pushMapIndex()
     pushMapSlotPos(1)
     fbI32Const(0 - 1)
     fbArraySet(aTy())
+    fbEnd()
   }
   // live[entry-1] = 0  (tombstone; keeps the entry's insertion-order position)
   pushMapLive()
@@ -13221,7 +13251,7 @@ export function mapSetFnBody(sh: i32): u8[] {
 // appends, compacting first when the dead entries call for it, and maybe resizes. A Set's
 // (`isSet`) leaves its `vals` alone: a hit does nothing and a miss pushes only the key.
 function emitMapSetStore(mslot: i32, isSet: boolean) {
-  emitMapProbe(true, true)
+  emitMapProbe(true)
   pushMapScr(5) // entry
   if isSet {
     // A Set's present key has nothing to overwrite: only a miss appends.
@@ -13253,11 +13283,12 @@ function emitMapSetStore(mslot: i32, isSet: boolean) {
     fbIf(64)      // if, void
     pushMapRef()
     fbCall(cmpFn)
-    emitMapProbe(true, true)
+    emitMapProbe(true)
     fbEnd()       // end (compact if)
   }
   // the slot's entry = count + 1 (the new entry's position + 1), beside an integer key's tag in
   // its pair: an i32 key is its own tag, an i64 key's is its hash.
+  emitIfIndexed()
   if cmKeyInt() {
     pushMapIndex()
     pushMapSlotPos(0)
@@ -13272,6 +13303,7 @@ function emitMapSetStore(mslot: i32, isSet: boolean) {
   fbI32Const(1)
   fbI32Bin(106)     // i32.add (count + 1)
   fbArraySet(aTy()) // array.set
+  fbEnd()
   // keys.push(keyRef) ; vals.push(stash)  (clobbers slots 3/4 — already linked above).
   if emitMapPushKey() < 0 { return -1 }
   if !isSet && emitMapPushVal() < 0 { return -1 }
@@ -13355,22 +13387,6 @@ function emitMapPushKey() {
     pushMapScrLB()
     fbStructSet(cmMapTy(), 2) // struct.set field 2: live
   }
-  // a string-keyed map's hashes grow in LOCKSTEP too: fresh `(ref $aTypeIdx)` of newCap
-  // (slot 13), copy `[0, keys.len)` over, store back into M.hashes (field 6).
-  if !cmKeyInt() {
-    pushMapScr(4)             // newCap
-    fbArrayNewDefault(aTy())
-    setMapScrHB()             // newHashBacking (slot 13)
-    pushMapScrHB()            // dest
-    fbI32Const(0)
-    pushMapHashes()           // src (old hashes)
-    fbI32Const(0)
-    pushMapKeysLen()          // count (entries copied)
-    fbArrayCopy(aTy(), aTy()) // array.copy (dest type, src type)
-    pushMapRef()              // mapRef
-    pushMapScrHB()
-    fbStructSet(cmMapTy(), 6) // struct.set field 6: hashes
-  }
   // seqs (an i64 array) grows in lockstep too, in a module that deletes (D2315).
   if gMapDeletes {
     const nsL = mapSeqsBackSlot()
@@ -13410,14 +13426,6 @@ function emitMapPushKey() {
     fbI64Const(0, 1)
     fbI32Bin(124) // 0x7c i64.add
     fbStructSet(cmMapTy(), 8)
-  }
-  // hashes[keys.len] = hash(keyRef) for a string key — cached parallel to the entry, it gates
-  // the probe's key compare and re-places the entry on resize; the probe's own, in slot +9.
-  if !cmKeyInt() {
-    pushMapHashes()
-    pushMapKeysLen() // entry index (== count, pre-append)
-    pushMapScr(9)
-    fbArraySet(aTy()) // array.set
   }
   // keys.backing[keys.len] = key
   pushMapKeysBacking()
@@ -13548,17 +13556,6 @@ function setMapScrLB() {
 }
 function pushMapScrLB() {
   fbLocalGet(mapScr() + 12)
-  return 0
-}
-// The grown `hashes` backing ref (slot 13, a non-null `(ref $aTypeIdx)` i32 array),
-// used by the keys grow to reallocate `hashes` in lockstep with the keys backing, and
-// by `compact` as the rebuilt hashes backing.
-function setMapScrHB() {
-  fbLocalSet(mapScr() + 13)
-  return 0
-}
-function pushMapScrHB() {
-  fbLocalGet(mapScr() + 13)
   return 0
 }
 
