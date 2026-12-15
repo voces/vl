@@ -9294,7 +9294,9 @@ fn cli_pump(args: &[String]) -> Result<()> {
     };
 
     let gc_stats = maybe_install_gc_stats();
-    let mut code = if args.first().map(String::as_str) == Some("check") {
+    // `vl type` is served like `vl check`: one invocation, keyed by its argv and replayed against
+    // every module it read, so a repeat query on an unchanged import closure skips the check.
+    let mut code = if matches!(args.first().map(String::as_str), Some("check" | "type")) {
         check_cached(args, &compiler, color_arg, fault.as_deref())?
     } else {
         pump_session(args, &compiler, color_arg, fault.as_deref(), &mut PumpOut::default())?
@@ -9362,8 +9364,8 @@ fn print_pump_lines(lines: &[(bool, String)]) {
     let _ = err.flush();
 }
 
-/// A whole `vl check` run as one compile-cache action (kind `check`): keyed on the seed, the
-/// argv the guest is given (with the synthetic `--color=`), the VL root and the cwd; its
+/// A whole `vl check` or `vl type` run as one compile-cache action (kind `check`): keyed on the
+/// seed, the argv the guest is given (with the synthetic `--color=`), the VL root and the cwd; its
 /// transcript is every module read, root query and directory listing of the run and of its
 /// pool workers. The result is the printed lines in order and the exit code. A run that wrote
 /// a file (`--fix`, `--write-baseline`) or read stdin is never stored, so a hit never stands in
