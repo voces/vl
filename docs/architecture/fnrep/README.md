@@ -268,7 +268,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     capture cell, it is an id, each call dispatching to the member's instance at its signature, a
     lambda member included. A whole delivery (an escape at a closed function
     type, a bare hole read off a parameter included, which carries the sets the callers hand that
-    parameter (`ftEscSets` over `ftHoleRootTys`); a value bound under a written type; a record
+    parameter (`ftEscSets` over `ftHoleRootTys`); a value bound under a written type, carrying too
+    what the callers hand a hole parameter its type is rooted at (`ftHoleRootTysDeep`); a record
     literal's field) makes a set an extern only
     where one closure represents it (`compiler/check_fn_tag_sig.vl:ftCloCovers`): not where a member
     has no one signature and the destination takes each member at its own (two or more members at a
@@ -277,7 +278,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     takes its signature from there, nor where a set is handed to callbacks at two closed function
     types (`ftSigsAgree`); and, at a function type, not where a set the extern worklist
     reaches from it by nesting or a slot join is such a set or holds members that return differing
-    types at the delivery's parameters (`ftRetsApart`). A delivery of the result set of a maker the
+    types at the delivery's parameters (`ftRetsApart`). A record bound, stored, returned or handed
+    under a written record type holds no direct function field's set, which the destination
+    converts at that field's written type, unless the written type holds a type parameter: it
+    converts at no one type, so its fields' sets are held as any whole delivery's. A delivery of the result set of a maker the
     check converts at two or more closed results (`compiler/check_elab_cap.vl:fnTagConvSetsApart`,
     each conversion entry reading its result through the set, which one closure cannot be), whose
     every tail value is a call the check recorded `ADOPT_CALL`
