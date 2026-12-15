@@ -4,7 +4,7 @@
 
 **Status:** building. Built: the producer, the checker's readers, and over a box the run-time tag
 test; for brands, the relation and the decided rungs' veto. Step 3, below, lists what stays
-bounded: a record read outside a box, `match` and `as` over a union mixing covered arms with the
+bounded: a list of records read outside a box, `match` and `as` over a union mixing covered arms with the
 one a field test admits, a brand at the run-time tag ladder and at a literal-typed operand, and
 the known-arm refusal of an `is` at an instance and of a disjoint target.
 
@@ -103,7 +103,8 @@ over a hole or type-parameter operand at its instance, and a disjoint target, ar
   - the emitter's rung and arm tests (`compiler/emit_plan_union.vl:isArmOf`,
     `compiler/emit_value_sites.vl:exactUnionLacksTwin`, `compiler/wasmEmit.vl:variantIsArmOf`,
     `compiler/emit_plan_union.vl:variantRowArmOf`, `compiler/emit_variant_sig.vl:crossTagFitRows`,
-    `compiler/emit_variant_sig.vl:recvCanHold`, `compiler/emit_plan_union.vl:recNeverFitsArm`).
+    `compiler/emit_variant_sig.vl:recvCanHold`, `compiler/emit_plan_union.vl:recNeverFitsArm`,
+    and the `pin` rung's `compiler/emit_plan_union.vl:isPinUnrelated`).
 
 ## How it would be built
 
@@ -182,11 +183,9 @@ the same rows. A template and each instance over a box answer alike.
 - `isTestMemberAnswer` answers "no" for a member of another field-name set that the pattern does
   not cover, as an unboxed record's row does: a downward test is not yet never, since a flow join
   may name a narrower arm than the box holds;
-- the field test on a lone record or a list of records (`recFitNarrowedFields`, `tysShareValue`)
-  is built over one field-name set, so a wider record in by a field test answers by its row, and
-  `as` refuses it there; and `isTestMemberAnswer` answers a list of records of another field-name
-  set "no", covered or not, because the list readers (`listIsFitsAcrossRecs`, `tysShareValue`, the
-  list lowering) test the element's field-name set; it moves to the set when they do;
+- `isTestMemberAnswer` answers a list of records of another field-name set "no", covered or not,
+  and `tyTestMemberFit` relates two lists by `assignable`, not by the element's set, so a list of
+  wider records is never `is` a list of the pattern (D18847); it moves to the set when they do;
 - a union holding the one arm a field test admits beside covered arms has no tested-members
   answer (`tyTestMeet` and `recPartFitArm` decline the mix), so `match A` over it is refused at
   check, `as A` is refused, and a hole instance reading one of `A`'s fields there is refused at

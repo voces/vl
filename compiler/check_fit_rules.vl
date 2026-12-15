@@ -1568,18 +1568,10 @@ export function recIsFitsAcrossTags(cur: i32, chk: i32): boolean {
       && !tySame(m, chk)
       && isArmSetFit(chk, m) != TT_NONE
     ) {
-      if recArmsTagApart(chk, m) || !recSameFieldNames(chk, m) { return true }
+      if recArmsTagApart(chk, m) { return true }
     }
   }
   return false
-}
-
-// Whether records `a` and `b` declare one set of field names: the reach of the field test the
-// emitter lowers over a lone record today (is-width step 3 widens it).
-function recSameFieldNames(a: i32, b: i32): boolean {
-  const at = tyAt(a)
-  const bt = tyAt(b)
-  return at is TyObj && bt is TyObj && objSigSame(at, bt)
 }
 
 // The arm of `ms` that is the tested record `chk`: `chk` itself or one `tySame` to it, else the one
@@ -12560,7 +12552,10 @@ export function tyTestMeet(obj: i32, chk: i32): i32 {
 export function recFitNarrowKeepsRep(cur: i32, chk: i32): boolean {
   const names: string[] = []
   const sets: i32[] = []
-  if recFitNarrowedFields(cur, chk, names, sets) != 1 { return true }
+  const shape = recFitNarrowedFields(cur, chk, names, sets)
+  // A `chk` naming fewer fields than `cur`, at any depth, holds none of the rest.
+  if shape >= 0 && !assignable(chk, recFitBaseOf(cur)) { return false }
+  if shape != 1 { return true }
   for st in sets {
     for lex in tyLitSetMemberLexes(st) {
       if nameIsQuotedLeaf(lex) { return false }
@@ -12569,8 +12564,14 @@ export function recFitNarrowKeepsRep(cur: i32, chk: i32): boolean {
   return true
 }
 
-// For `r is B` over a single record `r: A` (or `A | null`) where every `B` is an `A` but not
-// the reverse, the fields `B` narrows and the type each must hold (D4058). -1 when the test is
+// `cur`, a record or a nullable one, without its `null`.
+function recFitBaseOf(cur: i32): i32 {
+  const t = tyAt(cur)
+  return if t is TyNullable { t.nInner } else { cur }
+}
+
+// For `r is B` over a single record `r: A` (or `A | null`) in `B`'s arm set by a field test, at
+// any width, the fields `B` narrows and the type each must hold (D4058). -1 when the test is
 // not that shape, 0 when a narrowed field is not a literal set over `A`'s (every narrowed field
 // still listed), else 1.
 export function recFitNarrowedFields(
@@ -12587,11 +12588,8 @@ export function recFitNarrowedFields(
   if ot is TyNullable { base = ot.nInner }
   if base < 0 { return -1 }
   const bt = tyAt(base)
-  // The field test is lowered over one field-name set, for a `chk` contained in the record;
-  // a wider record is is-width step 3's.
-  if !(bt is TyObj) || !objSigSame(ct, bt) || !recArmContains(base, chk) {
-    return -1
-  }
+  // The field test reads the fields `chk` names, at any width: `base` is in `chk`'s set by them.
+  if !(bt is TyObj) || isArmSetFit(chk, base) != TT_PARTLY { return -1 }
   let shape = 1
   let i = 0
   while i < ct.objFieldNames.length {
