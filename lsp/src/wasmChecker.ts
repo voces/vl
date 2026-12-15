@@ -1425,21 +1425,14 @@ export const createWasmChecker = (
   ): Promise<string | undefined> => {
     const exp = instantiate();
     if (exp === undefined || !speaksAbi(exp) || !hasSymbols(exp) ||
-      typeof exp.typeStrAt !== "function") {
+      typeof exp.hoverTypeStrAt !== "function") {
       return undefined;
     }
     await ensurePrepared(exp, source, entryKey, read);
-    const col = seedCol(source, line, character);
-    // The seed's whole type ladder (binding, member, type name), the text `vl type` prints;
-    // a seed predating it answers the binding rung and hover's later rungs ask the rest.
-    if (typeof exp.hoverTypeStrAt === "function") {
-      const n = exp.hoverTypeStrAt(line + 1, col);
-      if (n <= 0) return undefined;
-      return readString(n, (j) => exp.hoverTypeStrCharAt(j));
-    }
-    const len = exp.typeStrAt(line + 1, col);
+    // The seed's whole type ladder (binding, member, type name), the text `vl type` prints.
+    const len = exp.hoverTypeStrAt(line + 1, seedCol(source, line, character));
     if (len <= 0) return undefined;
-    return readString(len, (j) => exp.typeStrCharAt(j));
+    return readString(len, (j) => exp.hoverTypeStrCharAt(j));
   };
 
   const constAt = async (

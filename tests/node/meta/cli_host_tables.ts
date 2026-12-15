@@ -97,7 +97,7 @@ function vlValueFlags(): Map<string, string[]> {
   const loop = parse.slice(parse.indexOf("let i = 1"));
   const arms = loop.split(/\n {4}} else if |\n {4}if /).slice(1);
   const out = new Map<string, string[]>();
-  for (const sub of ["check", "fmt", "test"]) out.set(sub, []);
+  for (const sub of ["check", "fmt", "test", "type"]) out.set(sub, []);
   for (const whole of arms) {
     const close = whole.indexOf("\n    }");
     const arm = close < 0 ? whole : whole.slice(0, close);

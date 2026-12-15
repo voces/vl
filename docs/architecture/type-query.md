@@ -2,12 +2,11 @@
 
 [Architecture](README.md) › `type-query`
 
-**Status:** built
+**Status:** partial
 
-**Invariant.** Every person-facing answer to "what type is the name here" (editor hover and
-`vl type`) is one function of one symbol check: the ladder `symHoverTypeAt` evaluated at the
-name's position. The two surfaces therefore print the same type text for the same name, by
-construction.
+**Invariant.** The type text hover prints for a binding, a member access or a `type` name, and
+the text `vl type` prints, are both `symHoverTypeAt` evaluated at the name's position over one
+symbol check. The two surfaces therefore print the same type for the same name, by construction.
 
 ## Prevents by construction
 
@@ -27,20 +26,35 @@ person could write: the binding under the cursor (`symTypeStrAt`, which prefers 
 in force there and shows a function with its parameter names), then the member access
 (`symMemTypeStrAt`), then the user `type` name (`symTypeAliasAt`). Every rung renders through the
 user pathway (`tyToStrUser`), never the canonical spelling. The seed exports it as
-`hoverTypeStrAt`; the language server's hover reads that export, and only the rungs that are not
-types (an exact constant's value, a builtin's signature) stay in the host.
+`hoverTypeStrAt`; the language server's hover prints that export's answer as given, with no rung
+or filter of its own. The rung that answered is left in `symHoverRung`, and `vl type` reads it
+for the record's kind, so the label and the type come from one decision.
 
 **Positions from names.** `vl type` (`compiler/cli_type.vl`) adds no type logic. It turns a query
 into positions and asks the ladder at each:
 
-- a name is matched against each entry-module declaration's dotted path, the declaration's name
+- a name is matched against each entry-module value binding's dotted path, the declaration's name
   behind the names of the declarations whose nodes enclose it (`fn.local`, `foos.v`); a query
   matches a path it is a dot-separated suffix of, so a bare name finds a local too;
 - `--at L:C` asks at that position directly, so a use answers as hover on it does;
-- no query lists every declaration in the entry module, each with the path that names it.
+- no query lists every value binding in the entry module, each with the path that names it.
+
+Positions are 1-based lines and byte columns, as `vl check` reports them.
 
 The record carries the name, path, kind (the binding kind the checker recorded), hover's type text
 and the name's span.
+
+## Gaps
+
+- An exact constant: hover leads with its value, and at a use with the type that read took
+  (`lbiConstUseTy`), which is not the ladder's answer.
+- A builtin: hover prints its signature from the host's builtin table; `vl type` answers nothing.
+- Inlay hints and completion detail render a binding's type through their own queries
+  (`symInlay*`, `symBindTypeStr`), not through the ladder.
+- The host keeps its own copy of the no-type sentinels (`ABSENT_TYPE_MARKERS`) for inlay hints
+  and completion detail; a seed export of the test removes it.
+- A `type` declaration, a record field, an imported name: not reachable by name, since the symbol
+  tables record value bindings only (`--at` answers a `type` name).
 
 ## Interface
 
