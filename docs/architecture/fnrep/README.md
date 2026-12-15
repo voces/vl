@@ -195,6 +195,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/fnrep_state.vl:fnrepLeafSet`: the id leaf of each creation the walk saw that names
     its member, by (`fnStmts` slot, source): its member's id in a Tag class, none in a Closure
     class; an undo clears it. Two classes creating at one key are both held (`held-shared-node`).
+  - `compiler/check_elab_cap.vl:fnTagConvNote` (fed by `compiler/check_assignable.vl:fvaMakerRowAt`):
+    the conversion rows, one per maker converted at a closed result, each with its result's set.
+    Read by the conversion entries (`fnTagConvRows`) and by the tag decision through
+    `fnTagConvSetsApart`.
   - Legacy co-producer, run first, removed by FNREP R4-6: `compiler/check_fn_tag.vl:fnTagDecide`, the check's tag decision (its
     rule is `ftDecideByRule`, below). It marks each set it tags and that set's leaves through
     `compiler/check_elab_cap.vl:fnTagMark` and `fnTagLeafJoin` (`fnTagLeafId`, `fnTagLeafSetOf`),
@@ -240,14 +244,18 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (`ftNoOneSig`: a member whose own type is open, at a type parameter, an un-annotated
     parameter or its result, has none, a lambda's own type counting only where it is held: put in
     a literal a call receives, or bound whole by an un-annotated `const` that a call receives or
-    that is called at two signatures (`compiler/check_fn_tag_sig.vl:ftConstInLit`); so its
+    that is called at two signatures (`compiler/check_fn_tag_sig.vl:ftConstInLit`), or handed as an
+    argument to a call of a declared function with every parameter of its own closed, since no
+    instance of the call re-types it (a lambda returned or handed on is a bundle); so its
     one-member set is an id, except a generic member's set
     the check bound inside a type parameter's list, function or record slot
     (`compiler/check_elab_cap.vl:fnKeyHeldNote`): the key binding that parameter holds it, so it is
     a closure there unless its value calls pass two signatures). A one-member set whose calls
     pass two signatures (`ftCalledAtTwoSigs` over `compiler/check_fn_tag_sig.vl:ftValueCalls`, the
     producer of a set's calls, which follows what a call hands a parameter through a `const`-bound
-    callee, a call through a hole parameter, a hand-off to another parameter and an alias of one) has
+    callee, a call through a hole parameter or through a place the derived-hole table records as
+    read off one (`hdRootThrough` over place reads and results, typed per caller by `substTyDeep`
+    of the root hole), a hand-off to another parameter and an alias of one) has
     no one closure: where a function's one closure body takes it at a parameter and its member has no
     one signature, it is a closure at several keys, no per-signature instance existing there, and a
     call handing that function a closure does not reach the instance at its rep (`ftSetOffRep`);
@@ -255,7 +263,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     that does (`ftParamOnlyCalled`), and it is neither stored nor met by a closure nor held by a
     capture cell, it is an id, each call dispatching to the member's instance at its signature, a
     lambda member included. A whole delivery (an escape at a closed function
-    type, a value bound under a written type, a record literal's field) makes a set an extern only
+    type, a bare hole read off a parameter included, which carries the sets the callers hand that
+    parameter (`ftEscSets` over `ftHoleRootTys`); a value bound under a written type; a record
+    literal's field) makes a set an extern only
     where one closure represents it (`compiler/check_fn_tag_sig.vl:ftCloCovers`): not where a member
     has no one signature and the destination takes each member at its own (two or more members at a
     closed function type, or a record literal's field); not where a join, or a lambda, one storage,
@@ -263,8 +273,12 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     takes its signature from there, nor where a set is handed to callbacks at two closed function
     types (`ftSigsAgree`); and, at a function type, not where a set the extern worklist
     reaches from it by nesting or a slot join is such a set or holds members that return differing
-    types at the delivery's parameters (`ftRetsApart`). The deliveries are gathered before any is
-    decided. The leaves are the member
+    types at the delivery's parameters (`ftRetsApart`). A delivery of the result set of a maker the
+    check converts at two or more closed results (`compiler/check_elab_cap.vl:fnTagConvSetsApart`,
+    each conversion entry reading its result through the set, which one closure cannot be), whose
+    every tail value is a call the check recorded `ADOPT_CALL`
+    (`compiler/check_fit_rules.vl:adoptCallAt`), is no whole delivery of the set: its type still
+    counts among the set's delivered signatures (`ftSigsAgree`). The deliveries are gathered before any is decided. The leaves are the member
     reads typed at the set; a read of a member whose type names no set (not a direct callee) is
     a leaf of the smallest tagged set holding it, so a write into a holder of the set stores the
     id. A set a call hands a hole lambda that two members provably call at differing closed
@@ -274,7 +288,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - The joins the rule decides are minted before it (`compiler/check_elab_cap.vl:fnTagWriteJoinsMint`):
     each holder an un-annotated parameter's value moves into in its own body (the parameter, a
     record field it is handed, a list it seeds) holds the union of what every call hands it and
-    every function the body writes there (`compiler/check_write_scan.vl:cwFvAddValue`); a `let`
+    every declared function the body, or a function nested in it, writes there
+    (`compiler/check_write_scan.vl:cwFvAddValue`; a parameter written with a lambda or a value that
+    is no declared function is not joined here); a `let`
     copy the body re-points (`compiler/check_elab_cap.vl:fnTagRepointedCopyNote`, the set
     `elabFnLetTy` widens it by) is that union's own set, the copy's at the instance, so the decision
     decides it. A list's union binds the parameter too, so the two are one set before any unit is built. Gaps, removed
@@ -528,6 +544,14 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   otherwise, including every set FNREP's decision tags (`fnSetDecidedTag`, which records nothing);
   a map value is the id where its type is open, and `F | null` is `i32 | null` for every tagged
   set. Removed by FNREP R4-6, when rows are keyed by the decided storage.
+- Gap: `ftValueCalls` follows a call through a place read off a hole parameter only along the
+  derived-hole table's place reads and results (`HDW_PLACE_RESULT`), so a value join of a place and
+  the parameter (`if c { xs[0] } else { h }`) is no call of the set; folds into FNREP R4-6, whose
+  IR decision reads each instance's calls.
+- Gap: a bare hole delivered at a closed function type carries only what a direct call hands its
+  parameter (`ftHoleRootTys` over `ftValueCalls`' handed table): a hand-off through another hole
+  parameter (`apply(run, v)`) or a call through a record field's lambda records none, so that
+  delivery reads no set; folds into FNREP R4-6.
 - Gap: the check's rule makes a set an extern where any one of its whole deliveries passes
   `ftCloCovers`, not only where every delivery does; it folds into one per-set decision over the
   gathered deliveries, removed with the check's rule by FNREP R4-6.
@@ -655,6 +679,14 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`held-shared-set`): the builder's closure-to-id cross (`compiler/ir_build.vl:tagCrossTakes`,
   through `tagCloTy`) finds the members on a tagged type, not the class the decision decided at the
   node. Removed by FNREP R4-5a when the cross reads the decided class at its node.
+- The tag decision's two-result rule re-derives each conversion row's instance result
+  (`compiler/check_fn_tag.vl:ftConvAsIs`, a member re-instanced at the row's parameters) beside the
+  conversion entry's own instancing in mono; the two must agree, and a row that cannot be judged
+  stops counting. Removed when both read one instance result per row.
+- The tag decision reads `ADOPT_CALL` through its own index (`compiler/check_fn_tag_sig.vl:ftDeliveriesNew`)
+  beside the instance side's (`compiler/inst_adopt.vl:instAdoptCallAt`), which also follows a
+  rewrite's copy to its source and drops a term whose destination is open; the two disagree there.
+  Removed when both read one lookup beside the producer.
 - The check's tag decision writes a set's storage after its mint
   (`compiler/check_elab_cap.vl:fnTagMark`), and the guard sees only the rep layer's reads
   (`rtGo`, `repIdGo`), not the other storage readers (the field codes, the shape rows, the seal
@@ -727,8 +759,16 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   held. A class with a record under a list element, or with a literal nested in a literal no
   binding of the class names, is held (`held-record-nested`): such a container builds at the type
   recorded before the decision. A fresh literal among them is built at its delivery's row
-  (`compiler/ir_build.vl:freshRouteOf`), at any depth; a bound container or a call's result is not,
-  and is refused, until the decision stores such a container at its join's row. The re-type moves a list's function leaves only, so a class whose
+  (`compiler/ir_build.vl:freshRouteOf`), at any depth; a value `if` whose leaves are function
+  values the builder instances at the destination's signature, or already holds there, is built at
+  a closure destination (`recIfJoinTy`), and a fused map read's default at another rep is delivered
+  at the read's (`inlineDefault` through `deliver`); a bound container or a call's result the
+  decision tables is not, and is refused, until the decision stores such a container at its join's
+  row. A class with a
+  slot in a container a declared function's call returns (not a builtin list or map method's, whose
+  result shares its source's class, nor a value call's, which `held-result` decides), where the
+  decision does not table that result, is held (`held-call-result`): the container is built at the type the call's instance recorded before the
+  decision. Removed when the decision stores such a container at its join's row. The re-type moves a list's function leaves only, so a class whose
   lists' elements differ elsewhere (a `| null`, a record's shape, a leaf of another class's set) is
   held (`held-list-convert`); a nullable function slot is held (`held-shape`). Containers along a slot path are
   re-typed outward, each at the container type minted with the slot below it

@@ -59,7 +59,7 @@ bookkeeping preflight's repo-meta row fails rc=127 (coordinator ruling, 2026-12-
 
 - Do not re-run proof that CI runs on your PR. `scripts/ci-proof.sh rows` lists the gate rows CI
   covers. In particular, no local byte A/B over the corpus: each program's pinned output, graded
-  by the corpus oracle, `ci-distilled`, `ci-witnesses` and the probes, is that proof. A local
+  by the corpus oracle, the distilled corpus, the filed witnesses and the probes, is that proof. A local
   A/B is for a reading you dispute, run on the programs in question only. A case you add that
   prints carries `@run` with its `@log` lines; `@log` alone is never read.
 
@@ -134,7 +134,10 @@ ready-check does not cover these:
 
 ## Landing
 
-- Open the PR ready for review and call `subscribe_pr_activity` on it.
+- Open the PR ready for review and call `subscribe_pr_activity` on it. Each push runs CI's fast
+  tier. When you are about to send READY, after your last planned push, add the `full` label (with
+  `sweep`): that run is the full tier, the one an integration branch grades its lanes by, and
+  land-check needs it green (coordinator ruling, 2026-12-15).
 - When CI is green and your proof is done, run `scripts/land-check.sh <pr>`. It checks that every CI
   run on the head is green, that GitHub reports the PR mergeable, and that master plus the PR
   typechecks. On `LAND-OK <sha>` its last line is `READY #<pr> <sha>`: send that line to the

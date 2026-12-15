@@ -103,6 +103,33 @@ verdict() {
   echo "$v"
 }
 
+# Revert-on-red, mechanically: the culprit's revert as branch `revert/<sha>` and a pull request
+# into master, with the full tier dispatched on it (a pull request this token opens starts no
+# `pull_request` run; a dispatch does), so the coordinator merges it on CI without waiting on a
+# turn. Once per culprit: an existing branch or pull request for it stops here. A revert that does
+# not apply to master's head is an annotation for the coordinator.
+open_revert() { # <sha> <subject> <message>
+  local c=$1 subj=$2 msg=$3 br="revert/${1:0:12}" owner=${REPO%%/*}
+  if [ -n "${DRY_RUN:-}" ]; then say "would open the revert of ${c:0:9} as $br"; return 0; fi
+  if git ls-remote --exit-code origin "refs/heads/$br" > /dev/null 2>&1 \
+    || [ "$(gh api "repos/$REPO/pulls?head=$owner:$br&state=all" --jq length 2>/dev/null || echo 1)" != 0 ]; then
+    say "revert of ${c:0:9} already opened ($br)"; return 0
+  fi
+  git fetch -q origin master || { echo "::warning title=CI bisect::fetching master failed; revert ${c:0:9} by hand"; return 0; }
+  git -c user.name="vl ci-bisect" -c user.email="ci-bisect@users.noreply.github.com" checkout -q -B "$br" FETCH_HEAD
+  if ! git -c user.name="vl ci-bisect" -c user.email="ci-bisect@users.noreply.github.com" revert --no-edit "$c" > /dev/null; then
+    git revert --abort 2> /dev/null || true
+    echo "::warning title=CI bisect::the revert of ${c:0:9} does not apply to master's head; revert it by hand"
+    return 0
+  fi
+  git push -q origin "HEAD:refs/heads/$br" || { echo "::warning title=CI bisect::pushing $br failed"; return 0; }
+  gh api "repos/$REPO/pulls" -f title="Revert \"$subj\"" -f head="$br" -f base=master \
+    -f body="Opened by ci-bisect: $msg. Run: https://github.com/$REPO/actions/runs/$run_id. The lane re-lands with the fix (coordinator.md, Master CI)." \
+    --jq '"opened revert pull request #\(.number)"' || echo "::warning title=CI bisect::opening the revert pull request for $br failed"
+  gh api -X POST "repos/$REPO/actions/workflows/ci.yml/dispatches" -f ref="$br" > /dev/null \
+    || echo "::warning title=CI bisect::dispatching CI on $br failed"
+}
+
 declare -a v
 v[n - 1]=red
 for ((i = 0; i < n - 1; i++)); do v[i]=$(verdict "${cands[i]}"); done
@@ -125,6 +152,7 @@ if [ "$hi" -eq $((lo + 1)) ]; then
   [ -n "${DRY_RUN:-}" ] || gh api -X POST "repos/$REPO/statuses/$c" -f state=failure -f "context=$context" \
     -f description="first red commit of the batch ending ${bad:0:9}" \
     -f target_url="https://github.com/$REPO/actions/runs/$run_id" > /dev/null
+  open_revert "$c" "$subj" "$msg"
   exit 0
 fi
 

@@ -1,5 +1,6 @@
 import { ftApartNote, nodeBuiltAtDst } from "./check_core_state"
 import {
+  FT_HANDED_HOLES_MSG,
   ftCalledAtTwoSigs,
   ftCalledParamSigs,
   ftDeliveriesNew,
@@ -7,6 +8,8 @@ import {
   ftDeliveryCbSig,
   ftExtOk,
   ftFnUnion,
+  ftHandedOnlyHoles,
+  ftHoleRootTys,
   ftMemberRetAt,
   ftNoOneSig,
   ftParamOnlyCalled,
@@ -82,6 +85,7 @@ import {
   holeArgLamDecl,
   holeBindInstance,
   memberRetTermAt,
+  substTyDeep,
   tErr,
   widenLitTy,
 } from "./check_relate_core"
@@ -151,6 +155,7 @@ import {
   fnTagCallRsOf,
   fnTagCallSetOf,
   fnTagCalls,
+  fnTagConvSetsApart,
   fnTagCopyCells,
   fnTagEscapeDstsTake,
   fnTagEscapeTysTake,
@@ -489,6 +494,26 @@ function ftParamCallArgTys(m: i32, i: i32, c: Call, at: i32): i32[] {
   return it.fnParamTypes
 }
 
+// Whether each generic function `ms` holds, instanced at function type `ret`'s parameters, returns
+// `ret`'s result as it stands: a conversion entry hands that instance's closure back unwidened.
+function ftConvAsIs(ms: i32[], ret: i32): boolean {
+  const rf = if ret >= 0 && ret < T.tys.length { tyAt(ret) } else { null }
+  if !(rf is TyFunc) { return false }
+  for m in ms {
+    const mt = nodeTyIxOf(m)
+    const mf = if mt >= 0 && mt < T.tys.length { tyAt(mt) } else { null }
+    if !(mf is TyFunc) || mf.fnParamTypes.length != rf.fnParamTypes.length {
+      return false
+    }
+    const ns: string[] = []
+    const ts: i32[] = []
+    for p, k in mf.fnParamTypes { bindGenWalk(p, rf.fnParamTypes[k], ns, ts) }
+    const r = substTyDeep(mf.fnRet, ns, ts)
+    if r < 0 || !tySame(r, rf.fnRet) { return false }
+  }
+  return true
+}
+
 // Whether type lists `a` and `b` are the same types, position by position.
 function ftTysAgree(a: i32[], b: i32[]): boolean {
   if a.length != b.length { return false }
@@ -566,7 +591,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     if n >= 2 { armed[e] = true }
   }
   // Each set's whole deliveries, decided once all are known: one closure has one signature.
-  const dels = ftDeliveriesNew(all)
+  const dels = ftDeliveriesNew(all, fnTagConvSetsApart(ftConvAsIs))
   let ei = 0
   while ei < escTys.length && ei < ftEscapes.length {
     if !ftGenFnParamHand(ftEscapes[ei]) {
@@ -576,7 +601,12 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       )
       const dt = if ei < escDsts.length { escDsts[ei] } else { -1 }
       for e in es {
-        if e >= 0 { ftDelivery(dels, e, dt, -1) }
+        if e >= 0 { ftDelivery(dels, e, dt, -1, ftEscapes[ei]) }
+      }
+      // A hole whose every caller hands it another hole names no set: no instance is known to
+      // deliver, so the check refuses it.
+      if ftHandedOnlyHoles(escTys[ei], es) {
+        tErr(FT_HANDED_HOLES_MSG, ftEscapes[ei])
       }
     }
     ei = ei + 1
@@ -835,7 +865,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
         const rd = if nodeAt(parenPeelIx(r)) is Ident { identDeclOf(parenPeelIx(r)) } else { -1 }
         for e in storedIn[rd] ?? [] { held.push(e) }
       }
-      for e in held { ftDelivery(dels, e, us[vi], v) }
+      for e in held { ftDelivery(dels, e, us[vi], v, v) }
     }
     lwi = lwi + 1
     lx = ftWalkAt(wk, wk.wsLx, lwi)
@@ -1716,15 +1746,21 @@ function ftGenFnParamHand(site: i32): boolean {
 // The sets an escape of type `t` delivers: its own, or those of its parameters and result.
 function ftEscSets(t: i32): i32[] {
   const out: i32[] = []
-  const own = fnTagSetOfTy(t)
-  if own >= 0 { return [own] }
-  const ft = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-  if !(ft is TyFunc) { return out }
-  const slots = ft.fnParamTypes.slice(0, ft.fnParamTypes.length)
-  slots.push(ft.fnRet)
-  for q in slots {
-    const s = fnTagSetOfTy(q)
-    if s >= 0 { out.push(s) }
+  // A value read off a hole parameter carries what each caller hands that parameter.
+  const tys = [t]
+  for h in if fnTagSetOfTy(t) < 0 { ftHoleRootTys(t) } else { [] } {
+    tys.push(h)
+  }
+  for u in tys {
+    const own = fnTagSetOfTy(u)
+    const ft = if own < 0 && u >= 0 && u < T.tys.length { tyAt(u) } else { null }
+    const slots = if ft is TyFunc { ft.fnParamTypes.slice(0, ft.fnParamTypes.length) } else { [] }
+    if ft is TyFunc { slots.push(ft.fnRet) }
+    if own >= 0 { slots.push(u) }
+    for q in slots {
+      const s = fnTagSetOfTy(q)
+      if s >= 0 && !i32ListHas(out, s) { out.push(s) }
+    }
   }
   return out
 }

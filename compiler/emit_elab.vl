@@ -2,6 +2,12 @@
 // declaration and its closed type arguments, checked once, with each body node's type at the
 // instance. Roots are the generic pass's closed calls; an instance's own closed calls enqueue.
 
+import {
+  elabCallKeys,
+  elabKeyCalls,
+  elabReachRecord,
+  elabReachStateReset,
+} from "./elab_reach_state"
 import { NO_STRS, i32ListOmitNamed, strListOmit } from "./listutil"
 import { inferCycleShared } from "./check_infer_groups"
 import { fnrepDecidedTyAt } from "./fnrep_decided"
@@ -67,6 +73,7 @@ import { arrowComposedClassDemands } from "./check_arrow_facts"
 import { emitFail, emitFailAt } from "./emit_bytes"
 import {
   instAdoptBankHook,
+  instAdoptCallHook,
   instAdoptRepHook,
   instHeldReps,
 } from "./inst_adopt_state"
@@ -206,6 +213,7 @@ import {
   loopVarLoop,
   nodeAt,
   nodeChildren,
+  nodeChildrenPushRev,
   nodeContains,
   nodeSpineChildren,
   ovPickFns,
@@ -607,7 +615,7 @@ export let ekTys: i32[][] = []
 export let ekByDecl: {[i32]: i32[]} = Map()
 export let ekIndex: {[string]: i32} = Map()
 // Instance → the wider result a delivery builds it returning, where it has one.
-let ekRetWide: {[i32]: i32} = Map()
+export let ekRetWide: {[i32]: i32} = Map()
 // "parent^decl" → the instances of `decl` under that parent.
 let ekKids: {[string]: i32[]} = Map()
 // Node → [key, type, key, type, ...] over every elaborated instance.
@@ -3297,11 +3305,15 @@ export function elabDemand(
 ): i32 {
   const top = if elabWalkKeys.length > 0 { elabWalkKeys[elabWalkKeys.length - 1] } else { -1 }
   if top < -1 { return -1 }
-  const k = elabDemandFrom(decl0, names0, tys0, pTys, top, call)
-  if k < 0 || slotRet < 0 { return k }
-  const w = elabWidenedRet(elabRetOf(k), slotRet)
-  if w < 0 { return k }
-  return elabWideTwin(k, w, top)
+  const k0 = elabDemandFrom(decl0, names0, tys0, pTys, top, call)
+  const w = instAdoptCallHook(call, top, k0, slotRet)
+  const k = if w >= 0 { elabWideTwin(k0, w, top) } else { k0 }
+  // The demanding call reaches the key where its walk recorded no reach from this instance; a
+  // call that reaches another key from it is left to the one-key check.
+  if call >= 0 && k >= 0 && elabCallInstFrom(call, top) < 0 {
+    elabReachRecord(top, k, call)
+  }
+  return k
 }
 
 // The result `slot` a delivery whose own result is `own` builds the instance returning: `slot`
@@ -10458,7 +10470,7 @@ export function elabRun() {
   elabHandedIx = []
   elabHandedK = []
   elabReadsMemo = Map()
-  elabCallKeys = Map()
+  elabReachStateReset()
   elabCallOwnersReset()
   elabUnboundRestart()
   erRowAt = Map()
@@ -10469,7 +10481,6 @@ export function elabRun() {
   elabValueInstKeys = Map()
   elabValueInstVia = Map()
   elabHoleContMemo = Map()
-  elabKeyCalls = Map()
   elabRepRowCalls = Map()
   instCallReachReset()
   elabLitArg = Map()
@@ -19186,10 +19197,6 @@ let elabValueKeys: {[i32]: i32[]} = Map()
 let elabValueInstKeys: {[i32]: i32[]} = Map()
 // The calls through a value that ran each member instance: key → [from, call, ...].
 let elabValueInstVia: {[i32]: i32[]} = Map()
-// Each call's instance by the instance its body sits in: call → [from, key, from, key, ...].
-export let elabCallKeys: {[i32]: i32[]} = Map()
-// The calls that reached each instance: key → call nodes.
-export let elabKeyCalls: {[i32]: i32[]} = Map()
 // Each instance at a set's rep (`elabSetRepRow`): key → the calls whose rows it reps.
 let elabRepRowCalls: {[i32]: i32[]} = Map()
 // Each list or record literal argument of a call an instance reaches: literal → [call, position].
@@ -19205,7 +19212,7 @@ let litKeptMemo: {[i32]: i32} = Map()
 
 // Notes that function value `x` (an argument, or a callback's declaration) in instance `from`'s
 // body is instanced at `k`.
-function elabValueKeyNote(x: i32, from: i32, k: i32) {
+export function elabValueKeyNote(x: i32, from: i32, k: i32) {
   if k < 0 || x < 0 { return 0 }
   const vs = elabValueKeys[x] ?? []
   vs.push(from)
@@ -19226,13 +19233,7 @@ export function elabWalkKeyOf(x: i32, isCall: boolean, decl: i32): i32 {
     if k >= 0 { return k }
     return elabValCallInst(top, x, d)
   }
-  const vs = elabValueKeys[x] ?? []
-  let j = 0
-  while j + 1 < vs.length {
-    if vs[j] == top && ekDecl[vs[j + 1]] == d { return vs[j + 1] }
-    j = j + 2
-  }
-  return -1
+  return elabValueKeyFrom(x, top, d)
 }
 
 // The closed signature of the instance the elaboration made for list callback argument `x`: the
@@ -19317,6 +19318,23 @@ function elabKeyParamsAgree(k: i32, d: i32, f: TyFunc, pTys: i32[]): i32 {
     }
   }
   return all
+}
+
+// The value key noted (`elabValueKeyNote`) for value `x` of `decl` under instance `from`; -1 for
+// none, or for two that disagree.
+export function elabValueKeyFrom(x: i32, from: i32, decl: i32): i32 {
+  const d = elabSrcDecl(decl)
+  const vs = elabValueKeys[x] ?? []
+  let r = -1
+  let j = 0
+  while j + 1 < vs.length {
+    if vs[j] == from && ekDecl[vs[j + 1]] == d {
+      if r >= 0 && r != vs[j + 1] { return -1 }
+      r = vs[j + 1]
+    }
+    j = j + 2
+  }
+  return r
 }
 
 // The key the elaboration noted for function value `x` of `decl` under the instance being walked;
@@ -19860,15 +19878,9 @@ export function elabReachNote(from: i32, k: i32, ix: i32) {
   if ix >= 0 { elabGuessKeys[k] = false }
   if from >= 0 && from < ekReach.length { ekReach[from].push(k) }
   if ix >= 0 {
-    const ks = elabCallKeys[ix] ?? []
-    elabOneKeyAt(ix, ks, from, k)
-    ks.push(from)
-    ks.push(k)
-    elabCallKeys[ix] = ks
-    const cs = elabKeyCalls[k] ?? []
+    elabOneKeyAt(ix, elabCallKeys[ix] ?? [], from, k)
     elabValueInstReach(from, ix, k)
-    if !i32ListHas(cs, ix) { cs.push(ix) }
-    elabKeyCalls[k] = cs
+    elabReachRecord(from, k, ix)
     for h in elabHandedCalls[k] ?? [] { elabHandedAt(h, from, ix) }
     const cn = nodeAt(ix)
     if cn is Call {
@@ -20972,29 +20984,13 @@ export function elabCallHoleParamTy(tpl: i32, i: i32, par: i32): i32 {
 // for none.
 export function elabLamKeyOf(decl: i32): i32 {
   const top = elabWalkTop()
-  const k = elabLamKeyUnder(decl, top)
+  const k = elabValueKeyFrom(elabSrcDecl(decl), top, decl)
   if k >= 0 || top < 0 { return k }
   const r = elabKeyRefines.get(top) ?? -1
-  const rk = if r >= 0 { elabLamKeyUnder(decl, r) } else { -1 }
+  const rk = if r >= 0 { elabValueKeyFrom(elabSrcDecl(decl), r, decl) } else { -1 }
   if rk >= 0 { return rk }
   // A lambda instanced once, at the root, is that instance inside every instance that reads it.
   return elabSoleHoleKeys.get(elabSrcDecl(decl)) ?? -1
-}
-
-// Lambda `decl`'s value key under instance `top`; -1 for none or two.
-function elabLamKeyUnder(decl: i32, top: i32): i32 {
-  const d = elabSrcDecl(decl)
-  const vs = elabValueKeys[d] ?? []
-  let r = -1
-  let j = 0
-  while j + 1 < vs.length {
-    if vs[j] == top && ekDecl[vs[j + 1]] == d {
-      if r >= 0 && r != vs[j + 1] { return -1 }
-      r = vs[j + 1]
-    }
-    j = j + 2
-  }
-  return r
 }
 
 // Parameter `p`, the `i`th, at instance `k`: its recorded type there, else the type `k` binds it
@@ -24195,7 +24191,8 @@ function elabWalkFacts(body: i32, k: i32, sc: i32): i32 {
         }
       }
     }
-    for c in nodeChildren(x) { todo.push(c) }
+    // Calls are visited in source order, so a bundle's `c<j>` is its `j`th call signature.
+    nodeChildrenPushRev(x, todo)
   }
   return n
 }

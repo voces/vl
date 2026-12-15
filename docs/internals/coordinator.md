@@ -122,6 +122,9 @@ and the change only re-routes through an existing reader; otherwise it re-runs t
 (coordinator ruling, 2026-12-07). Release tags (`runtime-v*`) are pushed by the owner: the session
 proxy refuses tag pushes and `git/refs` API writes.
 
+A migration that cannot be green at every step runs on one branch under
+[`migration-branch.md`](migration-branch.md).
+
 CI is the proof of a PR, an integration PR included. An integration owner takes CI's reading on
 the integration PR and re-measures only a reading it disputes, on the programs in question; it
 does not re-run the lanes' proofs or CI's (coordinator ruling, 2026-12-09, proof-latency §7 item
@@ -163,14 +166,18 @@ procedure edits them in place and deletes what it replaces (no tombstones); the 
   architecture ratchets, no-python, self-lint and fmt), posting a `master-fast` status on the commit,
   and records the commit's self-compile fuel and the L2 readings pull requests based on it reuse.
   Its concurrency group never cancels. To bisect, dispatch it with `sha` on each commit of the range.
-- **Revert, never fix forward.** On a red master grade the coordinator reverts the squash `ci-bisect`
-  names at once, as a revert PR merged on CI; the lane re-lands with the fix.
+- **Revert, never fix forward.** On a red master grade `ci-bisect` names the squash and opens its
+  revert as a pull request (`revert/<sha>`) with the full tier dispatched on it; the coordinator
+  merges it on CI at once, and the lane re-lands with the fix. A revert that does not apply leaves
+  an annotation, and the coordinator reverts by hand. A pull request into master runs the fast
+  tier, so the hourly grade is where a full-tier row first sees a merge (testing-strategy.md §1).
 - **The whole capability matrix and the registration census grade after merge.** A PR's sweep grades
   the rotating eighth, the templates the PR touches and those `matrix-areas.txt` maps its change to;
   `matrix-full` is applied only when a READY asks for it with a reason (`scripts/sweep.md`, "Matrix
   selection"). Master gates grades all eight shards and the census hourly.
-- **The `sweep` label** goes on the PR when the lane is about to send READY, after its last planned
-  push, never when the PR opens.
+- **The `sweep` and `full` labels** go on the PR when the lane is about to send READY, after its
+  last planned push, never when the PR opens. `full` runs CI's full tier; the coordinator adds it
+  itself to any PR it wants fully graded.
 
 ## Vetoes on an IR PR
 

@@ -231,7 +231,9 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
     and in a binding call's instance key, computed once per named call.
   - `compiler/check_inferred_return.vl:finishInferredReturn`: an un-annotated function's return.
   - `compiler/elab_stub.vl:elabStubArgsPrime`: the stub key of an argument of uncalled hole
-    functions.
+    functions. A written value the fnrep decision stores as a tagged id (its leaf,
+    `compiler/check_elab_cap.vl:fnTagLeafSetOf`) needs no instance and takes no stub key, so the
+    keys are read after `ftDecideByRule`.
   - `compiler/arrow_sites.vl:arrowSiteEntries`: an instance key's arrow-bound entries. For each
     hole of a parameter the binding answers a function type, the parameter itself or any
     derivation off it but a call's result (`compiler/check_arrow_shapes.vl:arrowHeldSites`;
