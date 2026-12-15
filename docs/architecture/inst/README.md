@@ -35,8 +35,10 @@ once per **instance**: one wasm function per distinct binding of its type parame
 define an instance.
 
 - **The key.** The binding the checker solved at the call: a vector of `TyId`s, one per type
-  parameter, in canonical order. Two calls with one solved vector share one instance; nothing but
-  the types enters the key. A template holding a per-instance pick keys instances by its pins'
+  parameter, in canonical order. Two calls with one solved vector share one instance. Besides the
+  types, a parameter the body calls by name enters the key as the functions its argument may be
+  (a called-member entry `~f.<i>`, `compiler/elab_fn_id.vl:idCalledEntries`; a forwarded parameter
+  reads the enclosing key's entry), so one key, and one slot, holds one called class. A template holding a per-instance pick keys instances by its pins'
   checker types, because two same-shape records from different modules can carry different
   type-bound members. A key binds no derived hole that the entries it keeps evaluate to the
   bound type, each decided in binding order against those kept so far
