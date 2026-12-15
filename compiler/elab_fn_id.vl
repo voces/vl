@@ -23,7 +23,7 @@ import {
   i32ToStr,
   nodeAt,
 } from "./ast"
-import { i32ListIndexOf } from "./listutil"
+import { i32ListIndexOf, strListIndexOf } from "./listutil"
 import {
   T,
   TyArray,
@@ -43,21 +43,41 @@ import {
   mkObjTy,
   tyAt,
   tyElemOf,
+  tyHasHole,
   tyKeyOf,
   tyValOf,
 } from "./check_types"
 import { nodeTyFrozenOf } from "./check_node_tys"
 import { cwIxBuild, cwSlotPath } from "./check_write_scan"
 import { tyHasTyVar } from "./tyquery"
-import { idCanon, identDeclOf } from "./symbols"
+import { idCanon, identDeclOf, nodeSrcOf } from "./symbols"
 import { wrDstDecl } from "./check_decl_scan"
 import { valueTailSplit } from "./check_num_adopt"
 import { elabFnSetTy, fnSetRep } from "./check_fn_tag_facts"
-import { elabFnSetOf, elabFnSetTyMint } from "./check_elab_cap"
+import {
+  elabFnSetOf,
+  elabFnSetTyMint,
+  fnTagMembers,
+  fnTagSetOfMembers,
+  fnTagSetOfTy,
+  fnTagSetTy,
+} from "./check_elab_cap"
+import { recFnValueLeaves } from "./check_type_shape"
+import { elabParamTyVarName } from "./fn_param_key"
 import { parenPeelIx } from "./check_places"
 import {
   elabIdentityTy,
+  ekDecl,
+  ekNames,
+  ekTys,
+  elabBindSetOf,
+  elabCallKeyAt,
+  elabGenTyOf,
+  elabKeyStorageAt,
+  elabMemberKeyAt,
+  elabNodeTy,
   elabSpecBaseOf,
+  elabTplTyAtIn,
   elabSpecDeclAt,
   elabSpecDeclsOf,
   elabSpecInst,
@@ -133,7 +153,7 @@ export function idSetOf(ix0: i32, depth: i32): i32[] {
     if dn is LetDecl { return idLetSet(d, depth + 1) }
     return none
   }
-  if n is IfStmt || n is MatchExpr { return idTailsSet(ix, depth) }
+  if n is IfStmt || n is MatchExpr { return idTailsSet(ix, -1, depth) }
   return idAnyFunction(ix)
 }
 
@@ -144,7 +164,7 @@ function idAnyFunction(_ix: i32): i32[] {
   return none
 }
 
-function idTailsSet(ix: i32, depth: i32): i32[] {
+function idTailsSet(ix: i32, k: i32, depth: i32): i32[] {
   const none: i32[] = []
   const spine: i32[] = []
   const leaves: i32[] = []
@@ -152,7 +172,7 @@ function idTailsSet(ix: i32, depth: i32): i32[] {
   if leaves.length == 0 { return none }
   let acc: i32[] = []
   for l in leaves {
-    const s = idSetOf(l, depth + 1)
+    const s = idSetAt(l, k, depth + 1)
     if s.length == 0 { return none }
     acc = idUnion(acc, s)
   }
@@ -182,12 +202,305 @@ export function idLetSet(bd: i32, depth: i32): i32[] {
   return acc
 }
 
+// `idSetOf` at instance key `k` (-1 the template): a parameter's read is the argument the call
+// reaching its declaration's instance hands it, read at the caller's key, and a call's value the
+// union of what each instance it reaches returns there; [] where some part may be any function.
+export function idSetAt(ix0: i32, k: i32, depth: i32): i32[] {
+  if k < 0 { return idSetOf(ix0, depth) }
+  const none: i32[] = []
+  if depth > 32 { return none }
+  const ix = parenPeelIx(ix0)
+  if ix < 0 || ix >= P.nodes.length { return none }
+  const n = nodeAt(ix)
+  if n is FuncDecl { return [idCanon(ix)] }
+  if n is Ident {
+    let d = identDeclOf(ix)
+    if d < 0 { d = identDeclOf(idCanon(ix)) }
+    if d < 0 || d >= P.nodes.length { return none }
+    const dn = nodeAt(d)
+    if dn is FuncDecl { return [idCanon(d)] }
+    if dn is LetDecl { return idLetSetAt(d, k, depth + 1) }
+    if dn is Param { return idParamSetAt(d, k, depth + 1) }
+    return none
+  }
+  if n is IfStmt || n is MatchExpr { return idTailsSet(ix, k, depth) }
+  if n is Call { return idCallSetAt(ix, n, k, depth + 1) }
+  if n is BinExpr && n.binOp == "??" {
+    const a = idSetAt(n.binLeft, k, depth + 1)
+    const b = idSetAt(n.binRight, k, depth + 1)
+    return if a.length == 0 || b.length == 0 { none } else { idUnion(a, b) }
+  }
+  if n is Member { return idStepSetAt(n.memObj, n.memProp, k, depth + 1) }
+  if n is Index { return idStepSetAt(n.idxArr, "[]", k, depth + 1) }
+  return none
+}
+
+// The set slot `st` (a field, or "[]" for an element or map value) of binding read `b` holds at
+// key `k`: a `let`'s slot the union of its writes there, a parameter's the type the key binds it at.
+function idStepSetAt(b0: i32, st: string, k: i32, depth: i32): i32[] {
+  const none: i32[] = []
+  const b = parenPeelIx(b0)
+  if b < 0 || !(nodeAt(b) is Ident) { return none }
+  const d = identDeclOf(b)
+  if d < 0 || d >= P.nodes.length { return none }
+  const dn = nodeAt(d)
+  if dn is LetDecl { return idSlotSetAt("B" + i32ToStr(idCanon(d)) + "/" + st, k, depth + 1) }
+  if dn is Param { return idTyMembers(idStepTy(idParamTyAt(d, k), st)) }
+  return none
+}
+
+// The members of the function set type `t` names, ascending; [] for none.
+function idTyMembers(t: i32): i32[] {
+  const s = if t >= 0 { fnTagSetOfTy(t) } else { -1 }
+  return if s >= 0 { sortedMembers(fnTagMembers(s)) } else { [] }
+}
+
+// Each slot key's writes (`idSlotKeyOfWrite`), built once per compile.
+let idSlotWByKey: {[string]: i32[]} = Map()
+let idSlotWByKeyBuilt = false
+
+// The set slot `key` holds at key `k`: the union of its writes' sets there.
+function idSlotSetAt(key: string, k: i32, depth: i32): i32[] {
+  const none: i32[] = []
+  idSlotsBuild()
+  if !idSlotWByKeyBuilt {
+    idSlotWByKeyBuilt = true
+    let i = 0
+    while i < idSlotW.length {
+      const sk = idSlotKeyOfWrite(i)
+      const ws = idSlotWByKey[sk] ?? []
+      ws.push(idSlotW[i])
+      idSlotWByKey[sk] = ws
+      i = i + 1
+    }
+  }
+  const ws = idSlotWByKey[key] ?? none
+  if ws.length == 0 { return none }
+  let acc: i32[] = []
+  for w in ws {
+    const s = idSetAt(w, k, depth + 1)
+    if s.length == 0 { return none }
+    acc = idUnion(acc, s)
+  }
+  return acc
+}
+
+// `idLetSet` at key `k`: the union of `let` `d`'s writes there.
+function idLetSetAt(d: i32, k: i32, depth: i32): i32[] {
+  const none: i32[] = []
+  const mk = i32ToStr(idCanon(d)) + "|" + i32ToStr(k)
+  const memo = idLetAtMemo[mk] ?? none
+  if memo.length > 0 { return memo }
+  if idLetAtBusy[mk] ?? false { return none }
+  idWritesBuild()
+  // Its initializer, then each write.
+  const ws: i32[] = []
+  const dn = nodeAt(d)
+  if dn is LetDecl && dn.letInit >= 0 { ws.push(dn.letInit) }
+  for w in idWrites[d] ?? idWrites[idCanon(d)] ?? none {
+    if i32ListIndexOf(ws, w) < 0 { ws.push(w) }
+  }
+  if ws.length == 0 { return none }
+  idLetAtBusy[mk] = true
+  let acc: i32[] = []
+  for w in ws {
+    const s = idSetAt(w, k, depth + 1)
+    if s.length == 0 {
+      idLetAtBusy[mk] = false
+      return none
+    }
+    acc = idUnion(acc, s)
+  }
+  idLetAtBusy[mk] = false
+  idLetAtMemo[mk] = acc
+  return acc
+}
+
+// Parameter `d`'s set at key `k`: the set its bound type names (`idParamTyAt`).
+function idParamSetAt(d: i32, k: i32, _depth: i32): i32[] {
+  return idTyMembers(idParamTyAt(d, k))
+}
+
+// The type key `k` binds parameter `d` at: its storage entry, else what the key binds its type's
+// variable at, else the set a producer stated for that variable; -1 for none.
+function idParamTyAt(d: i32, k: i32): i32 {
+  if k < 0 || k >= ekDecl.length { return -1 }
+  const dn = nodeAt(ekDecl[k])
+  if !(dn is FuncDecl) { return -1 }
+  let i = 0
+  while i < dn.fnParams.length {
+    const q = dn.fnParams[i]
+    if q == d || q == nodeSrcOf(d) || nodeSrcOf(q) == d {
+      const nm = elabParamTyVarName(dn, i)
+      const j = if nm != "" { strListIndexOf(ekNames[k], nm) } else { -1 }
+      for t in [elabKeyStorageAt(k, i), if j >= 0 { ekTys[k][j] } else { -1 }, elabBindSetOf(k, nm)] {
+        if t >= 0 && idTySetIn(t) { return t }
+      }
+      return -1
+    }
+    i = i + 1
+  }
+  return -1
+}
+
+// Whether type `t` names a function set, itself or one slot below it.
+function idTySetIn(t: i32): boolean {
+  if fnTagSetOfTy(t) >= 0 { return true }
+  for st in ["[]"] {
+    const u = idStepTy(t, st)
+    if u >= 0 && fnTagSetOfTy(u) >= 0 { return true }
+  }
+  const o = tyAt(t)
+  if o is TyObj {
+    for ft in o.objFieldTypes {
+      if fnTagSetOfTy(ft) >= 0 { return true }
+    }
+  }
+  return false
+}
+
+// Call `c`'s value at key `k`: the union, over each instance it reaches there (its own key, else
+// one per member of its callee's set at the arguments' types), of the values that instance's
+// declaration returns; a returned parameter is the call's argument, read at `k`.
+function idCallSetAt(c: i32, cn: Call, k: i32, depth: i32): i32[] {
+  const none: i32[] = []
+  const keys: i32[] = []
+  const ik = elabCallKeyAt(c, k)
+  if ik >= 0 {
+    keys.push(ik)
+  } else {
+    const tys: i32[] = []
+    for a in cn.callArgs { tys.push(elabNodeTy(parenPeelIx(a), k)) }
+    for m in idSetAt(cn.callFn, k, depth + 1) {
+      const mk = elabMemberKeyAt(m, tys)
+      if mk < 0 { return none }
+      keys.push(mk)
+    }
+  }
+  if keys.length == 0 { return none }
+  let acc: i32[] = []
+  for kk in keys {
+    const fd = nodeAt(ekDecl[kk])
+    if !(fd is FuncDecl) { return none }
+    const ls = recFnValueLeaves(ekDecl[kk])
+    if ls.length == 0 { return none }
+    for l in ls {
+      const pi = idParamIxOf(fd, l)
+      const s = if pi >= 0 && pi < cn.callArgs.length {
+        idSetAt(cn.callArgs[pi], k, depth + 1)
+      } else {
+        idSetAt(l, kk, depth + 1)
+      }
+      if s.length == 0 { return none }
+      acc = idUnion(acc, s)
+    }
+  }
+  return acc
+}
+
+// The index of the parameter of `fd` that value node `l` reads, or -1.
+function idParamIxOf(fd: FuncDecl, l: i32): i32 {
+  const x = parenPeelIx(l)
+  if x < 0 || !(nodeAt(x) is Ident) { return -1 }
+  const d = identDeclOf(x)
+  let i = 0
+  while i < fd.fnParams.length {
+    const q = fd.fnParams[i]
+    if q == d || q == nodeSrcOf(d) || nodeSrcOf(q) == d { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+function sortedMembers(ms: i32[]): i32[] {
+  let acc: i32[] = []
+  for m in ms { acc = idUnion(acc, [idCanon(m)]) }
+  return acc
+}
+
+// The function set type binding `d` holds at key `k` where its template type is a variable or a
+// call result's hole there, the one the template cannot name: its keyed set (`idSetAt`); else -1.
+export function idHeldSetTyAt(d: i32, k: i32): i32 {
+  if k < 0 || d < 0 || d >= P.nodes.length || !(nodeAt(d) is LetDecl) { return -1 }
+  const g = elabGenTyOf(d)
+  if g < 0 { return -1 }
+  const bk = i32ToStr(d) + "|" + i32ToStr(k)
+  if idHeldBusy[bk] ?? false { return -1 }
+  const go = tyAt(g)
+  if go is TyVar || tyHasHole(g) {
+    const ms = idLetSetAt(d, k, 0)
+    if ms.length == 0 { return -1 }
+    return idSetTyOf(ms, idHeldBase(d, k, bk))
+  }
+  // A record whose field's template is a variable holds that field's keyed set there.
+  if go is TyObj {
+    const ts: i32[] = []
+    let moved = false
+    let base = -2
+    let i = 0
+    while i < go.objFieldNames.length && i < go.objFieldTypes.length {
+      const ft = go.objFieldTypes[i]
+      let nt = ft
+      if ft >= 0 && (tyAt(ft) is TyVar || tyHasHole(ft)) {
+        const ms = idSlotSetAt("B" + i32ToStr(idCanon(d)) + "/" + go.objFieldNames[i], k, 0)
+        if ms.length > 0 {
+          if base == -2 { base = idHeldBase(d, k, bk) }
+          const bf = idStepTy(base, go.objFieldNames[i])
+          const st = idSetTyOf(ms, bf)
+          if st >= 0 {
+            nt = st
+            moved = true
+          }
+        }
+      }
+      ts.push(nt)
+      i = i + 1
+    }
+    if !moved { return -1 }
+    // Every other field takes the record's type at the key.
+    if base < 0 { return -1 }
+    const bo = tyAt(base)
+    if !(bo is TyObj) || bo.objFieldTypes.length != ts.length { return -1 }
+    let j = 0
+    while j < ts.length {
+      if ts[j] == go.objFieldTypes[j] { ts[j] = bo.objFieldTypes[j] }
+      j = j + 1
+    }
+    return mkObjTy(go.objFieldNames, ts)
+  }
+  return -1
+}
+
+// Binding `d`'s type at key `k` by substitution alone, this producer not consulted for it.
+function idHeldBase(d: i32, k: i32, bk: string): i32 {
+  idHeldBusy[bk] = true
+  const b = elabTplTyAtIn(d, k)
+  idHeldBusy[bk] = false
+  return b
+}
+const idHeldBusy: {[string]: boolean} = Map()
+
+// The set type of members `ms` at the signature `base` (a closed function type) names, minted
+// there; with no such base, the set's own type, -1 for none.
+function idSetTyOf(ms: i32[], base: i32): i32 {
+  if base >= 0 && tyAt(base) is TyFunc && !tyHasTyVar(base) { return elabFnSetTyMint(base, ms) }
+  const s = fnTagSetOfMembers(ms)
+  return if s >= 0 { fnTagSetTy(s) } else { -1 }
+}
+
+// Per `let` and key, its keyed set, and the reads in progress.
+let idLetAtMemo: {[string]: i32[]} = Map()
+const idLetAtBusy: {[string]: boolean} = Map()
+
 // Forgets the write index and every memo, at the start of a compile's elaboration.
 export function elabFnIdReset() {
   idWritesBuilt = false
   idWrites = Map()
   idLetMemo = Map()
+  idLetAtMemo = Map()
   idSlotsBuilt = false
+  idSlotWByKeyBuilt = false
+  idSlotWByKey = Map()
   idSlotW = []
   idSlotSets = Map()
   idSlotOpen = Map()
