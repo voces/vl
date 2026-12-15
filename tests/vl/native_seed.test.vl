@@ -1,6 +1,7 @@
 // A development tree's working seed compiles through its native form (`refresh-compiler.sh
-// --native`) only while the form's `.for` marker names the working seed's SHA-256, never in a
-// metered run, never for an explicit seed, and never for `vl seed`, whose bytes go to V8.
+// --native`) only while the form's name carries the working seed's SHA-256, on the large seed
+// stack, outside a metered run, never for an explicit seed, and never for `vl seed`, whose bytes
+// go to V8.
 //
 // The native form here is not wasm, so a build that reads it fails: a failing build is the
 // proof the host chose it, a passing one that it did not.
@@ -25,6 +26,7 @@ function vlAt(
     { name: "VL_NO_COMPILE_CACHE", value: "1" },
     { name: "VL_FUEL", value: null },
     { name: "VL_NATIVE_SEED", value: null },
+    { name: "VL_SEED_STACK", value: null },
   ]
   for e in extra { edits.push(e) }
   const r = runProgramWith(
@@ -58,10 +60,10 @@ function show(r: ProcessOutput): string {
   return "rc \{r.code}: " + decodeUtf8Lossy(r.stderr)
 }
 
-// A tree holding the suite's seed as its working seed, an unreadable native form, and its
-// marker; `marker` is the SHA-256 the marker names. Builds until the host has memoised the
-// working seed's identity, which it does only two seconds after the file last changed.
-function tree(name: string, marker: string): string {
+// A tree holding the suite's seed as its working seed and an unreadable native form named by
+// SHA-256 `named`. Builds until the host has memoised the working seed's identity, which it does
+// only two seconds after the file last changed.
+function tree(name: string, named: string): string {
   const dir = scratchDir(name)
   makeDir(dir + "/build")
   const seed = bytesOf(env("VL_COMPILER_WASM"))
@@ -77,8 +79,10 @@ function tree(name: string, marker: string): string {
       fail("the host never memoised the working seed")
     }
   }
-  writeOrFail(dir + "/build/vl-compiler.native.wasm", "not a module")
-  writeOrFail(dir + "/build/vl-compiler.native.wasm.for", marker + "\n")
+  writeOrFail(
+    dir + "/build/vl-compiler.native." + named + ".wasm",
+    "not a module",
+  )
   return dir
 }
 
@@ -89,37 +93,45 @@ function seedSha(): string {
 // A distribution build resolves no tree's seed at all, so it has nothing to choose.
 function devBuild(dir: string): boolean {
   const r = vlAt(dir, ["seed", "--path"], [])
-  return decodeUtf8Lossy(r.stdout).trim() == "build/vl-compiler.wasm"
+  return trim(decodeUtf8Lossy(r.stdout)) == "build/vl-compiler.wasm"
 }
 
-it("compiles through the native form its marker names", () => {
+const HELLO = ["build", "hello.vl", "-o", "hello.wasm"]
+
+it("compiles through the native form named by the working seed", () => {
   const dir = tree("native-seed-match", seedSha())
   if !devBuild(dir) { return }
-  const r = vlAt(dir, ["build", "hello.vl", "-o", "hello.wasm"], [])
-  if built(r) { fail("the native form was not chosen") }
+  if built(vlAt(dir, HELLO, [])) { fail("the native form was not chosen") }
 })
 
-it("keeps the working seed when the marker names another", () => {
+it("keeps the working seed when the native form names another", () => {
   const dir = tree(
     "native-seed-stale",
     hexOf(sha256(encodeUtf8("another seed"))),
   )
   if !devBuild(dir) { return }
-  const r = vlAt(dir, ["build", "hello.vl", "-o", "hello.wasm"], [])
-  if !built(r) { fail("a stale native form was chosen: " + show(r)) }
+  const r = vlAt(dir, HELLO, [])
+  if !built(r) { fail("another seed's native form was chosen: " + show(r)) }
 })
 
 it(
-  "keeps the working seed in a metered run, under the opt-out, and for an explicit seed",
+  "keeps the working seed on the small stack, in a metered run, under the opt-out, and for an explicit seed",
   () => {
     const dir = tree("native-seed-keep", seedSha())
     if !devBuild(dir) { return }
-    const args = ["build", "hello.vl", "-o", "hello.wasm"]
-    const fuel = vlAt(dir, args, [{ name: "VL_FUEL", value: "1" }])
+    const small = vlAt(
+      dir,
+      HELLO,
+      [{ name: "VL_SEED_STACK", value: "default" }],
+    )
+    if !built(small) {
+      fail("the small stack read the native form: " + show(small))
+    }
+    const fuel = vlAt(dir, HELLO, [{ name: "VL_FUEL", value: "1" }])
     if !built(fuel) {
       fail("a metered build read the native form: " + show(fuel))
     }
-    const off = vlAt(dir, args, [{ name: "VL_NATIVE_SEED", value: "0" }])
+    const off = vlAt(dir, HELLO, [{ name: "VL_NATIVE_SEED", value: "0" }])
     if !built(off) {
       fail("VL_NATIVE_SEED=0 read the native form: " + show(off))
     }

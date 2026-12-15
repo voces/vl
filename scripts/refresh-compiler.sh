@@ -61,13 +61,13 @@
 # (docs/internals/genesis-design.md). VL_SEED_PLAIN=1 refuses the flag's work
 # loudly on a machine without binaryen and keeps the plain seed, never silently.
 #
-# --native: also derive build/vl-compiler.native.wasm, the NATIVE form of the fixpoint
+# --native: also derive build/vl-compiler.native.<sha>.wasm, the NATIVE form of the working seed
 # (scripts/optimize-seed.sh --native: binaryen 130 `-O3` with inlining, refused unless it compiles
-# the compiler back to the fixpoint byte for byte), and `<native>.for`, the SHA-256 of the working
-# seed it stands for. The native host compiles with it while that SHA-256 is the working seed's;
-# `vl seed` and every V8 consumer keep the working seed, since an inlined seed needs about twice
-# V8's stack. It costs about 90 s of binaryen, so the local loop leaves it off; any refresh without
-# it removes an earlier native form.
+# the compiler back to the seed byte for byte, so the seed must be a fixpoint: `--prove-fixpoint`
+# after a codegen change), named by the SHA-256 of the bytes it was derived from. The native host
+# compiles with it while that is the working seed's SHA-256 (docs/architecture/README.md §6);
+# `vl seed` and every V8 consumer keep the working seed. It costs about 90 s of binaryen, so the
+# local loop leaves it off; every refresh removes the native forms of earlier seeds.
 #
 # --quick: warm only the copying engine tag (scripts/warm-seed.sh --copying), the one the edit loop
 # (`vl check`/`run`/`build`/`test`) uses; the null and fuel tags JIT on first use, which a gate or a cost
@@ -163,7 +163,8 @@ if [ "$NATIVE" = 1 ] && [ "${VL_SEED_PLAIN:-0}" = 1 ]; then
   echo "refresh-compiler: --native with VL_SEED_PLAIN=1: deriving no native form" >&2
   NATIVE=0
 fi
-NATIVE_OUT="$(dirname "$OUT")/$(basename "$OUT" .wasm).native.wasm"
+NATIVE_STEM="$(dirname "$OUT")/$(basename "$OUT" .wasm).native"
+NATIVE_OUT=""
 if [ "$OPTIMIZED" = 1 ] || [ "$NATIVE" = 1 ]; then
   scripts/fetch-binaryen.sh > /dev/null || {
     echo "ERROR: --optimized needs binaryen 130 (scripts/fetch-binaryen.sh failed)." >&2
@@ -424,20 +425,16 @@ if [ "$OPTIMIZED" = 1 ]; then
 else
   rm -f "$OUT.optimized" "$FIX" "$FIX.key"
 fi
-# The native form, from the plain fixpoint; its marker lands last, naming the working seed it
-# stands for, so the host never pairs a native form with another seed.
-rm -f "$NATIVE_OUT.for"
+# The native form is derived from a copy of the working seed and named by that copy's SHA-256,
+# so whatever replaces $OUT meanwhile, the name binds the form to the bytes it came from.
+rm -f "$NATIVE_STEM".*.wasm "$NATIVE_STEM".*.wasm.key
 if [ "$NATIVE" = 1 ]; then
   echo "== derive the native form: -O3, inlining on =="
-  PLAIN="$OUT"
-  if [ "$OPTIMIZED" = 1 ]; then PLAIN="$FIX"; fi
+  cp "$OUT" "$WORK/working.wasm"
+  NATIVE_OUT="$NATIVE_STEM.$(sha256sum "$WORK/working.wasm" | cut -d' ' -f1).wasm"
   VL_WASM_OPT="$(scripts/fetch-binaryen.sh)/wasm-opt" VL="$VL" \
-    scripts/optimize-seed.sh --native "$PLAIN" "$WORK/native.wasm"
+    scripts/optimize-seed.sh --native "$WORK/working.wasm" "$WORK/native.wasm"
   cp "$WORK/native.wasm" "$NATIVE_OUT.refresh-tmp" && mv "$NATIVE_OUT.refresh-tmp" "$NATIVE_OUT"
-  printf '%s\n' "$(sha256sum "$OUT" | cut -d' ' -f1)" > "$NATIVE_OUT.for.refresh-tmp"
-  mv "$NATIVE_OUT.for.refresh-tmp" "$NATIVE_OUT.for"
-else
-  rm -f "$NATIVE_OUT" "$NATIVE_OUT.key"
 fi
 
 # WARM EVERY ENGINE TAG, not just the one this script happened to make: each keeps its own
