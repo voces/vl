@@ -51,8 +51,10 @@ map-only rule beside a list rule would be two producers of one fact.
 1. The key type picks the struct (`mapKeyKindOfTy`): string, `i32`, `i64` or `f64` keys each have
    their own map struct (`mapTy`, `mapI32Ty`, `mapI64Ty`, `mapF64Ty`), with one value row per
    value storage. A set is the map layout with its values never written.
-2. A map holds its keys and values as parallel lists in insertion order, plus a hash index that is
-   either empty or placed. An empty index (small mode, the shared empty array) means every probe
+2. A map holds its keys' and values' backings directly, in insertion order: `count` is their entry
+   length and the keys backing's array length their capacity; a Set's values backing is the shared
+   empty one. One writer lays the struct out (`compiler/emit_sections.vl:tsMapStructBody`, its
+   fields named `MF_*`). Its hash index is either empty or placed. An empty index (small mode, the shared empty array) means every probe
    scans entries `[0, count)`; a placed one holds every live entry at under 1/2 occupancy. The one
    transition, empty to placed, is the append's resize once `count` passes `SMALL_MAP` (8):
    allocation dominates a small map's cost (on JSC it is priced per byte), and an 8-entry scan
@@ -72,8 +74,9 @@ map-only rule beside a list rule would be two producers of one fact.
    maps carry a `live` array, a per-entry sequence and a next-sequence counter, compact on insert
    (`irMapCompactFnCode`), and skip dead entries during a walk. A program with no `.delete` call
    gets maps with none of this.
-4. **Walk semantics.** A map walk keeps a cursor into the entry lists and re-reads the count each
-   step, so an entry inserted in the body is visited. With the delete family on, the walk skips a
+4. **Walk semantics.** A walk reads its holder's backing and length fields each step: a list is its
+   own wrapper, a map is its struct (its keys or values backing, and `count`). A map walk keeps a
+   cursor into the entries and re-reads the count each step, so an entry inserted in the body is visited. With the delete family on, the walk skips a
    dead entry and saves the current entry's sequence; after the body,
    if a compaction moved the entry, `__map_resync__` (`irMapResyncFnCode`) moves the cursor to just
    before the first entry with a later sequence, where JS `Map` iteration goes next.
@@ -106,6 +109,7 @@ map-only rule beside a list rule would be two producers of one fact.
 
 - `compiler/check_ty_rep.vl:mapKeyKindOfTy`: the key kind that picks a map's struct and probe.
 - `compiler/emit_state.vl:mapTy`: the string-keyed map struct, minted after the types it names.
+- `compiler/emit_sections.vl:tsMapStructBody`: the map struct's one layout.
 - `compiler/emit_shape_rows.vl:rlSlotOfTyOrTwin`: the ref-list slot of an element type.
 - `compiler/ir_helper.vl:irListGrowFnCode`: the grow helper a full `push` calls.
 - `compiler/ir_helper.vl:irListCopyFnCode`: the checked block copy a copy loop's prologue calls.
@@ -131,7 +135,8 @@ map-only rule beside a list rule would be two producers of one fact.
 
 Two names for one list or map seeing different contents, a map walk visiting entries in an order
 other than insertion order, and a map operation reading a struct other than the one its operand
-was built at because a reader with no rule for the operand fell through to a real shape.
+was built at because a reader with no rule for the operand fell through to a real shape. A map's
+entry count or capacity disagreeing between the map and a list it holds: it holds none.
 
 ## Status and gaps
 
