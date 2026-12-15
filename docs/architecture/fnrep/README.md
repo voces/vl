@@ -122,12 +122,14 @@ internal compiler error at the decision's end. A Tag class whose members' set is
 it; otherwise it takes the set its siblings (the same members, in the same units) share, minted
 tagged (`compiler/check_elab_cap.vl:fnSetDecidedTag`). The units are in the sibling key because a
 key of members alone would re-type together the classes of one member set in different generic
-instances, which are called at different signatures. A class whose members' set a place outside
-it and its containers carries is held (`held-shared-set`): that place keeps the members' set at
-closure storage (a gap below). A place of a sibling class or of a container holding one is not
-outside; a class that took a decided set is undone where a class of the same members is held, so
-the two never carry one member list at two storages. A class with a container in a keyed unit keeps the hold: an instance's literal
-builds at the rep stamped before the decision.
+instances, which are called at different signatures. A class with no re-typed container whose
+members' set has a type is held (`held-shared-set`, a gap below); a class that took a decided set
+is undone where a class of the same members is held, so the two never carry one member list at two
+storages. A class with a container in a keyed unit keeps the hold: an instance's literal builds at
+the rep stamped before the decision. A place of another decided class that carries the members'
+set needs no hold: the class takes a set minted for it, and the set that place carries keeps its
+storage. A place in no decided class that carries it is a flow the walk did not follow, and holds
+the class (`compiler/ir_fnrep.vl:setCarriedUndecided`).
 
 **Module cells.** A global's place is its declaration's, minted with the place. A constant module
 cell's initializer is built outside the walked units, so each of its nodes down its parens is the
@@ -416,17 +418,14 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     `compiler/fnrep_decided.vl:fnrepAssignTargetOf`.
   - `compiler/fnrep_state.vl:fnrepLocalTyOf`: the IR builder's type of a generic instance's node
     (`compiler/ir_build.vl:exprTyOf`, `irBDeclVar`, `decidedLetReadTy`).
-  - `compiler/fnrep_decided.vl:fnrepStorageAt`: whether a node of a frame is stored as a member id
-    (1), a closure (0), or undecided (-1), keyed as `fnrepDecidedTyAt` is, over the parameter and
-    decided-node tables' tag flags. It is -1 where the decision wrote no entry (a held or served
-    class, a node outside every class, a typed parameter of an unkeyed unit, a node with no type of
-    its own), and for a decided nullable place, whose readers read its decided type (a flag of 1
-    would read its `i32 | null` box as a bare id); there the reader takes the node's type's set (the check's storage, the legacy
-    co-producer). Read by `compiler/emit_classify.vl:exprTypedTagId`
-    (and through it `blockTailIsClosure` and `ifExprRefKind`), `identIsBoundClosureGo`'s
-    initializer rung and `fnHandsBackTaggedParam`, which reads the parameter table by position.
-  - `compiler/fnrep_state.vl:fnrepLocalTagged` and `fnrepParamTagged`: a decided node's and
-    parameter's tag flag, read by `fnrepStorageAt` and `fnrepParamIdAt` alone. The locals layout
+  - `compiler/fnrep_decided.vl:fnrepTyIsId`: whether a value of a type is stored as a member id,
+    its set's rep (`fnSetRep`). A set's storage is fixed at its mint, so the decided type states its
+    class's storage and no table holds a second tag flag. `fnrepIdAt` and `fnrepParamIdAt` read the
+    decided type (`fnrepDecidedTyAt`, `fnrepParamTyOf`) and, where the decision wrote none (a held or
+    served class, a node outside every class), the node's type or annotation: the check's storage,
+    the legacy co-producer. Read by `compiler/emit_classify.vl:exprTypedTagId` (and through it
+    `blockTailIsClosure` and `ifExprRefKind`), `identIsBoundClosureGo`'s initializer rung,
+    `fnHandsBackTaggedParam` and `compiler/wasmEmit.vl:tagValueIds`. The locals layout
     and a function's parameter and result kinds read the decided type
     (`compiler/fnrep_param_kind.vl:fnOwnLetKind`, `fnOwnParamKind`,
     `compiler/emit_sections.vl:fnOwnResultKind`, through `repSigKindOfTy`).
@@ -436,9 +435,15 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     stopping at a creation the decision walked, `compiler/fnrep_state.vl:fnrepWalked`). Before the
     decision (prebuild, mono's classifiers) every reader gets the check's leaf; after it, the
     decided leaf first.
-  - `compiler/fnrep_state.vl:fnrepCallStorage`: whether a value call of a class the decision kept
-    goes through a tag (1) or a closure (0), by (unit position, source), keyed as the dispatch arms
-    are (`compiler/ir_fnrep.vl:flipCallKey`); written for every call of a kept or served class.
+  - `compiler/ir_fnrep.vl:irFnrepCallPlans`: the one producer of call plans
+    (`compiler/fnrep_state.vl:fnrepCallPlan`), written once per value call after the decision and
+    its conversion note, by (unit position, source), keyed as the dispatch arms are
+    (`compiler/ir_fnrep.vl:flipCallKey`): through a tag, a plain closure, or a `$closure_k` bundle's
+    field at a `$fnsig` type. A call takes its plan's id when it is built (`RCallRef.crPlan`,
+    `RMapFilter.hfPlan`), before the decision for a prebuilt unit, and lowering reads the plan by
+    that id. A bundle plan read at a `$fnsig` type not its key's, a second plan for one call, and a
+    tag beside a bundle field are internal errors.
+    `fnrepCallStorage` reads a plan as a tag (1) or a closure (0).
     Read through `compiler/tag_set_at.vl:callStorageAt`, at the frame's unit position (a start
     body's, `compiler/emit_state.vl:emitCurStartPos`): by `tagSetAt` first, where a call decided a
     closure dispatches by no tag and one decided a tag at its callee's set, and by the own-signature
@@ -711,7 +716,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   not followed back. Removed by FNREP R3-3, when the composition reads place-sig's classes.
 - Legacy: the decision is switched by `compiler/emit_state.vl:fnrepSwitchOn`; removed by FNREP R4-5a.
   R4-5 is split by when a reader runs: R4-5a moves every reader after the decision onto the decided
-  tables (the id leaf, `fnrepStorageAt`, `fnrepCallStorage`) and fixes a set's storage at its mint;
+  tables (the id leaf, the decided type's set rep `fnrepTyIsId`, `fnrepCallStorage`) and fixes a set's storage at its mint;
   the tag halves read before the decision and `fnTagHeldRepOf` are removed by R4-6.
 - Designed: an agreeing class whose tables would change a reader's answer is held unwritten
   (`held-agrees-moved`). Its storage already agrees with the decision and it builds nothing, so
@@ -727,10 +732,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/emit_classify.vl:letBindTy`'s map rung, through `letMapHeldTyFn` and `letMapHeldTy`)
   to `scopeTyAt`, behind FNREP's decided type. Removed when legacy's cell layout reads the IR's
   local storage.
-- A class whose members' set a type outside it and its containers carries is held
-  (`held-shared-set`): the builder's closure-to-id cross (`compiler/ir_build.vl:tagCrossTakes`,
-  through `tagCloTy`) finds the members on a tagged type, not the class the decision decided at the
-  node. Removed by FNREP R4-5a when the cross reads the decided class at its node.
+- A class with no re-typed container, or one in a keyed unit, whose members' set has a type is held
+  (`held-shared-set`), as is one whose set a place in no decided class carries: instances of a unit handed two such classes are keyed by the storage of the
+  type (`if-join-hole-fns-concrete-arg` dispatches over the first class's members when decided),
+  and the builder's closure-to-id cross (`compiler/ir_build.vl:tagCrossTakes`, through `tagCloTy`)
+  finds the members on a tagged type, not the class the decision decided at the node. Removed by
+  FNREP R4-4 and R4-5a, when the key carries no storage and the cross reads the decided class.
 - The tag decision's two-result rule re-derives each conversion row's instance result
   (`compiler/check_fn_tag.vl:ftConvAsIs`, a member re-instanced at the row's parameters) beside the
   conversion entry's own instancing in mono; the two must agree, and a row that cannot be judged
@@ -753,7 +760,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   does the rule's per-set signature test (`ftCalledAtTwoSigs`, `ftUsedOffSig`, `ftNoOneClo`) see
   those calls. They close when the decision joins a read's slots into one set and builds a value
   call's arms at it.
-- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value. Further readers re-read off the type what the decided class states. After the decision: `compiler/ir_build.vl:mfElemIdIntoClosure`, `compiler/ir_fnrep.vl:directCall` and `memberUnitAtTyIn`, and `compiler/emit_union_tykey_text.vl:utkFieldStoredTy`; removed by FNREP R4-5a. Before it, in mono: `compiler/emit_mono.vl:monoElemTagged`, `monoCoerceListCbArg` and `monoPinLamAtTysKey`, and in elab the per-instance slot rebuild (`compiler/emit_elab.vl:eplRebuildGo`), which keeps a tagged set whose members write their parameters' types as it stands (`compiler/check_elab_cap.vl:fnTagTyIsDeclaredSigs`) and rebuilds a tagged set of hole functions per instance; removed by FNREP R4-6.
+- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value. Further readers re-read off the type what the decided class states. After the decision: `compiler/ir_build.vl:mfElemIdIntoClosure`, `compiler/ir_fnrep.vl:directCall` and `memberUnitAtTyIn`; removed by FNREP R4-5a. Before it, in mono: `compiler/emit_mono.vl:monoElemTagged`, `monoCoerceListCbArg` and `monoPinLamAtTysKey`, and in elab the per-instance slot rebuild (`compiler/emit_elab.vl:eplRebuildGo`), which keeps a tagged set whose members write their parameters' types as it stands (`compiler/check_elab_cap.vl:fnTagTyIsDeclaredSigs`) and rebuilds a tagged set of hole functions per instance; removed by FNREP R4-6.
 - A list of a function set delivered at a readonly list of a closed function type (a view), or
   spread into a list of one, is a converting copy at the check
   (`compiler/check_assignable.vl:fvaListSetCopy`, noted by

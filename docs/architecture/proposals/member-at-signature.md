@@ -72,10 +72,10 @@ signature to borrow: written at one member's, it reaches the others at their own
   subtype of `$closure` (declared open only then), one heap type per `k` minted by the decision.
   Every place keeps `(ref $closure)` storage, so a move is the identity and a union box, a cell, a
   container row and `==` (`env`, `decl`) are unchanged. A call through the class reads its key's
-  field (`fnrepCallField`, keyed by the call's unit and source node and read at lowering, since a
-  unit's IR is built before the decision, and only where the key it records has the `$fnsig` type
-  the call was built at, since the builder derives a call's key on more paths than the decision;
-  a list method's loop, `compiler/wasmEmit.vl:mfLoopTail`, reads it the same way):
+  field (its call plan, `fnrepCallPlan`, whose id the call takes when it is built and whose
+  contents the decision writes after, since a unit's IR is built before the decision; a plan whose
+  key is not at the `$fnsig` type the call was built at is an internal error; a list method's
+  loop, `compiler/wasmEmit.vl:mfLoopTail`, reads it the same way):
   `compiler/fnrep_conv.vl:callRefBundleTail` tests the
   closure for `$closure_k` and reads entry `i`, else its `id`. A value no recorded creation made
   (a cell's, legacy's `emitClosureValueCore`, a named function's id) is the plain `$closure`, so

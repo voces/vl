@@ -37,7 +37,7 @@ the module surface do not. Six of the top ten are that shape.
 | 1 | `gate.sh`'s per-gate TIME column is a running maximum, not a per-gate time — 19 of 21 rows read the same 80.2 s (§7.1) | the budget CLAUDE.md gates on is unreadable; a slow gate hides behind the slowest | ~6 lines | none | the rows stop being identical; compare against the replica in §9 — **landed #2564** |
 | 2 | the seed anchors on the **CWD**, std on the **EXE's tree** (§3.1) — measured: a worktree pairs its own seed with `/home/verit/vl/std` | the trap CLAUDE.md documents twice and the consumer filed three times (VL-006/007/022) | S–M | low | `vl --version` names one tree; `tests/vl_std_cmd_test.ts`, ci-native — **ruling pending (owner)** |
 | 3 | `moduleSurface` omits re-exports (§3.5) — `std:args` reports 1 export, `std:fmt` 5 | 86 of 86 glean files pay the second import the re-export exists to remove | S (driver.vl) | med — the unused-export hint reads the same table | `node/lsp_auto_import.ts`, `node/lsp_unused_export_wasm.ts`, `deno task test` — **landed #2579** |
-| 4 | `vl run`/`vl build` print a **0-based** diagnostic column; `vl check` and `--json` print 1-based (§4.2) | one diagnostic, two positions; a test pins the disagreement | 1 line + test | med — pinned today | `tests/vl_invalid_module_position_test.ts` (must be edited), `vl_check_json_test.ts` — **landed #2564** |
+| 4 | `vl run`/`vl build` print a **0-based** diagnostic column; `vl check` and `--json` print 1-based (§4.2) | one diagnostic, two positions; a test pins the disagreement | 1 line + test | med — pinned today | `tests/vl_invalid_module_position_test.ts` (must be edited), `tests/vl/check_json.test.vl` — **landed #2564** |
 | 5 | `lint()` walks the whole arena **seven times** and re-splits the source **four** ways (§5.1) | every keystroke in the editor pays it | M | med — merging walks reorders same-position ties | byte-identical `lint-self.sh` output, `vl_comment_budget_test.ts`, `deno task test` — **landed #2588, #2595, #2601** |
 | 6 | five ratchet scripts, one shape — **41 code lines verbatim in all four** lint ratchets, 134 shared by two (§7.3) | `--why` exists on 2 of 5 though CLAUDE.md asks for it on every one | M | low | every `--check` and `--write-baseline` unchanged; `vl_comment_budget_test.ts`, `vl_kind_ladder_test.ts`, `vl_sentinel_index_test.ts` — **landed #2582, #2587** |
 | 7 | the test harness re-declares its footing: `const ROOT` in **59** files, `exists` verbatim in **56**, and **35 of 54** binary-spawning files pin neither `VL_STD` nor the shared helper (§7.4) | a bare `deno test` from a worktree grades the main repo's std | M | low | `deno task test` + ci-native unchanged; `nativeRelease.vl()` gains one env entry — **landed #2582** |
@@ -321,7 +321,7 @@ fmt: unexpected extra argument `terr.vl` (one path per run)
 turns one target into it. The change is a root QUEUE: collect positionals into an array,
 classify each, ingest into `cliFiles`. Size M — it touches the state machine, and
 `cliCmdPath`/the "cannot read" arms (`:2121, 2174, 2222`) assume one root. Risk low; the
-per-file loop below `cliStartWork` is unchanged. Proof: `tests/vl/fmt_cli_*.test.vl`, `vl_check_dir_test.ts`,
+per-file loop below `cliStartWork` is unchanged. Proof: `tests/vl/fmt_cli_*.test.vl`, `tests/vl/check_dir.test.vl`,
 `lint-self.sh` (which runs `vl fmt --check` over the tree).
 
 ### 4.2 The diagnostic column has two bases
@@ -343,7 +343,7 @@ The divergence is **pinned**: `tests/vl_invalid_module_position_test.ts:135/146/
 `take.vl:1:10` for `check --codegen` and `take.vl:1:9:` for `run` and `build`, with no comment
 on why they differ. Fix is `col + 1` at both host sites plus the test's literals. Size S; risk
 medium precisely because the test encodes the current behaviour — anything scraping `vl run`
-stderr moves by one. Proof: `vl_invalid_module_position_test.ts`, `vl_check_json_test.ts`,
+stderr moves by one. Proof: `vl_invalid_module_position_test.ts`, `tests/vl/check_json.test.vl`,
 `vl_compiler_trap_banner_test.ts`, ci-native.
 
 ### 4.3 Rendered twice, in the same function
@@ -616,7 +616,7 @@ files import `nativeRelease.ts`.
 The consequence is not only duplication. **54 files spawn the native binary; 35 of them pin
 neither `VL_STD` nor import the shared helper.** `VL_STD` is exported by exactly two files in
 the tree — `scripts/gate.sh:28` and `scripts/native-corpus-sweep.sh:34` (removed in #11798; in git history) — so a bare
-`deno test -A tests/vl_check_dir_test.ts` from an agent worktree spawns a binary whose
+`deno test -A tests/vl_check_dir_test.ts` (since ported to `tests/vl/check_dir.test.vl`) from an agent worktree spawns a binary whose
 `std_source()` resolves `/home/verit/vl/std` (§3.1), and grades the wrong std silently. CI is
 unaffected only because there the EXE's dev tree *is* the checkout.
 
