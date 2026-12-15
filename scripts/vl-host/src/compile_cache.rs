@@ -17,9 +17,9 @@
 // under a bypass variable store nothing. Stage S2 adds one more action kind, `opt`: the host's `-O`
 // chain (its own steps and `wasm-opt`), keyed on the bytes it is given rather than on a
 // transcript, whose result is the final module and its source map. Kind `check` is one
-// whole `vl check` invocation: its transcript is every module read and directory listing of
-// the run and its pool workers, as a set, and its result is the printed text and the exit
-// code. A check that wrote a file or read stdin stores nothing. Kind `args` is the seed's parse
+// whole `vl check` or `vl type` invocation: its transcript is every module read and directory
+// listing of the run and its pool workers, as a set, and its result is the printed text and the
+// exit code. A check that wrote a file or read stdin stores nothing. Kind `args` is the seed's parse
 // of a `vl run`/`build`/`seed`/`std` command line, with the same result; one that asked the host
 // about a file stores nothing. Its entries live in `<cache>/args/`.
 

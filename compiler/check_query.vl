@@ -96,6 +96,7 @@ import {
   symMemGetterDecl,
   symMemLine,
   symMemNode,
+  symMemRowOfTok,
   symMemTy,
   symOccDecl,
   symOccIsDecl,
@@ -150,7 +151,12 @@ import {
 } from "./check_types"
 import { demangleName } from "./check_suggest"
 import { strContains } from "./strutil"
-import { SCOPE_EOF, symDeclTok } from "./check_sym_occ"
+import {
+  SCOPE_EOF,
+  jwTokIsGenerated,
+  symDeclTok,
+  symOccOfTok,
+} from "./check_sym_occ"
 
 // The kind (0=variable 1=parameter 2=function) of the binding `declNode`
 // resolves to, or -1 when it is not a recorded binding — semantic-token coloring.
@@ -244,25 +250,11 @@ export function symOccCovers(i: i32, line: i32, col: i32) {
   const ec = symOccEndCol(i)
   return col >= sc && col <= ec
 }
-// The entry module's occurrence index covering (line, col), tightest span winning (a
-// name nested in a larger construct beats an outer one); -1 if the cursor is off any
-// identifier occurrence. An imported module's occurrence at the same coordinates is
-// another file's, never the cursor's (D3476).
+// The entry module's occurrence recorded at the word token covering (line, col), or -1. Keyed by
+// the token, as hover's ladder is, so every position query picks the same occurrence; an
+// imported module's occurrence at the same coordinates is another file's (D3476).
 export function symOccAt(line: i32, col: i32) {
-  let best = -1
-  let bestWidth = 0
-  let i = 0
-  while i < symOccTok.length {
-    if symOccCovers(i, line, col) && srcmapModOfTok(symOccTokOf(i)) == 0 {
-      const w = symOccEndCol(i) - symOccStartCol(i)
-      if best < 0 || w < bestWidth {
-        best = i
-        bestWidth = w
-      }
-    }
-    i = i + 1
-  }
-  return best
+  return symOccOfTok(symWordTokAt(line, col))
 }
 // The declaration occurrence index for the binding under (line, col), or -1. Drives
 // go-to-definition: jump to this occurrence's span.
@@ -458,7 +450,10 @@ function declParamNames(declNode: i32, arity: i32): string[] {
 // renders as its named signature (`fnSigStr`); a use under a flow narrowing renders
 // the narrowed type bare, since `fnSigStr` would zip names against a type not in force.
 export function symTypeStrAt(line: i32, col: i32) {
-  const occ = symOccAt(line, col)
+  return symTypeStrOfOcc(symOccAt(line, col))
+}
+// Occurrence `occ`'s rendered type, as `symTypeStrAt` describes; "" for -1.
+function symTypeStrOfOcc(occ: i32) {
   if occ < 0 { return "" }
   const ty = symOccQueryTy(occ)
   if ty < 0 { return "" }
@@ -482,24 +477,55 @@ export function symTypeStrAt(line: i32, col: i32) {
   return tyToStrUser(ty)
 }
 
-// The type text hover shows at (line, col), rendered for a reader (`tyReaderBegin`), and the rung
-// that gave it: a binding's, else the member access's, else the user `type` name's; `HOVER_NONE`
-// and "" when no rung renders a writable type. Hover and `vl type` both answer with this, so the
-// two cannot print different text, and a caller labels the answer by the rung that decided it.
+// The type text hover shows for the name at (line, col), rendered for a reader
+// (`tyReaderBegin`), and the rung that gave it: `symHoverAnswerAtTok` of the entry word token
+// covering the position. Hover and `vl type` both answer with this, so they cannot disagree.
 export function symHoverAnswerAt(line: i32, col: i32): HoverAnswer {
+  return symHoverAnswerAtTok(symWordTokAt(line, col))
+}
+// The ladder for entry token `tk`: its occurrence's binding type, else the member access it names,
+// else the user `type` it spells; `HOVER_NONE` and "" when no rung renders a writable type. Every
+// rung keys on the token, so an answer cannot depend on the column inside it.
+export function symHoverAnswerAtTok(tk: i32): HoverAnswer {
+  if tk < 0 { return { rung: HOVER_NONE, text: "" } }
   tyReaderBegin()
-  const ans = symHoverRungAt(line, col)
+  const ans = symHoverRungOfTok(tk)
   tyReaderEnd()
   return { rung: ans.rung, text: cqBreakLong(ans.text) }
 }
-function symHoverRungAt(line: i32, col: i32): HoverAnswer {
-  const b = symTypeStrAt(line, col)
+function symHoverRungOfTok(tk: i32): HoverAnswer {
+  const b = symTypeStrOfOcc(symOccOfTok(tk))
   if cqDisplayable(b) { return { rung: HOVER_BINDING, text: b } }
-  const m = symMemTypeStrAt(line, col)
+  const m = symMemTypeStrOfRow(symMemOfTok(tk))
   if cqDisplayable(m) { return { rung: HOVER_MEMBER, text: m } }
-  const a = symTypeAliasAt(line, col)
+  const a = symTypeAliasOfTok(tk)
   if cqDisplayable(a) { return { rung: HOVER_TYPE_NAME, text: a } }
   return { rung: HOVER_NONE, text: "" }
+}
+// The entry module's word token (an identifier or a keyword's spelling) covering (line, col),
+// end-inclusive like every position query here, or -1. Two words never touch, so one at most
+// covers; an imported module's token, or one the compiler spliced in, is not the cursor's.
+export function symWordTokAt(line: i32, col: i32): i32 {
+  let i = 0
+  while i < P.toks.length {
+    const t = P.toks[i]
+    if (
+      t.line == line
+      && col >= t.col
+      && col <= t.col + t.text.length
+      && t.text.length > 0
+      && cqWordStart(t.text[0])
+      && srcmapModOfTok(i) == 0
+      && !jwTokIsGenerated(i)
+    ) {
+      return i
+    }
+    i = i + 1
+  }
+  return -1
+}
+function cqWordStart(c: i32) {
+  return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 // A rendering longer than 100 characters breaks before its outermost `=>`, so a long
 // signature's return type starts a line of its own.
@@ -957,63 +983,45 @@ function aliasHoverStr(key: string, ty: i32) {
 // type name is not a value-binding occurrence, so this scans the token stream and
 // resolves through `cUserTypes`. Builtins are the host's list; containment is end-inclusive.
 export function symTypeAliasAt(line: i32, col: i32) {
-  let i = 0
-  while i < P.toks.length {
-    const t = P.toks[i]
-    if (
-      t.kind == "IDENT"
-      && t.line == line
-      && col >= t.col
-      && col <= t.col + t.text.length
-    ) {
-      // A multi-module merge renames the entry's own type decls (`W` → `W$m0`), so the
-      // map's key is mangled while the token still reads `W`. -1 is a clean miss.
-      let ty = cUserTypes[t.text] ?? (-1)
-      let key = t.text
-      if ty < 0 {
-        key = t.text + modSuffixOf(0)
-        ty = cUserTypes[key] ?? (-1)
-      }
-      if ty >= 0 { return aliasHoverStr(key, ty) }
-    }
-    i = i + 1
+  return symTypeAliasOfTok(symWordTokAt(line, col))
+}
+// The rendered user `type` identifier token `tk` spells, or "".
+function symTypeAliasOfTok(tk: i32) {
+  if tk < 0 || tk >= P.toks.length || P.toks[tk].kind != "IDENT" { return "" }
+  const t = P.toks[tk]
+  // A multi-module merge renames the entry's own type decls (`W` → `W$m0`), so the
+  // map's key is mangled while the token still reads `W`. -1 is a clean miss.
+  let ty = cUserTypes[t.text] ?? (-1)
+  let key = t.text
+  if ty < 0 {
+    key = t.text + modSuffixOf(0)
+    ty = cUserTypes[key] ?? (-1)
   }
+  if ty >= 0 { return aliasHoverStr(key, ty) }
   return ""
 }
 // The rendered type string of the member access whose property name covers (line,
 // col) — member hover (`o.x` / `o?.y`). The narrowest covering span wins, and "" means
 // the cursor is off any recorded member. End-inclusive, like every position query here.
 export function symMemTypeStrAt(line: i32, col: i32) {
-  const best = symMemIxAt(line, col)
-  if best < 0 { return "" }
-  const ty = symMemTy[best]
+  return symMemTypeStrOfRow(symMemIxAt(line, col))
+}
+function symMemTypeStrOfRow(row: i32) {
+  if row < 0 { return "" }
+  const ty = symMemTy[row]
   if ty < 0 { return "" }
   return tyToStrUser(ty)
 }
-// The recorded member access whose property name covers (line, col), narrowest span
-// first, or -1. One home for the walk, because signature help asks the same question
-// of the same table, and two copies of a containment rule is how two surfaces come to
-// disagree about which member a cursor is on.
+// The member access whose property name is token `tk`, or -1.
+function symMemOfTok(tk: i32): i32 {
+  if tk < 0 { return -1 }
+  return symMemRowOfTok[tk] ?? -1
+}
+// The recorded member access whose property name is the word token covering (line, col), or -1.
+// Signature help and hover ask this one question by the token, so they cannot pick different
+// members for one cursor.
 function symMemIxAt(line: i32, col: i32) {
-  let best = -1
-  let bestW = 0
-  let i = 0
-  while i < symMemNode.length {
-    if (
-      symMemLine[i] == line
-      && col >= symMemCol[i]
-      && col <= symMemEndCol[i]
-      && symMemInEntry(i)
-    ) {
-      const w = symMemEndCol[i] - symMemCol[i]
-      if best < 0 || w < bestW {
-        best = i
-        bestW = w
-      }
-    }
-    i = i + 1
-  }
-  return best
+  return symMemOfTok(symWordTokAt(line, col))
 }
 // Whether member access `i` is in the entry document, whose coordinates a position query
 // names; an imported module's access at the same line and column is another file's (D3324).
