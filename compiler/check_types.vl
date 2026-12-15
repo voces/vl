@@ -3611,12 +3611,14 @@ export function tyIsFuncArena(tyIx: i32): boolean {
 
 // The operations `admits` answers so far; the rest join as their sites move onto it
 // (docs/architecture/proposals/op-admission.md).
-export type SOp = "index" | "iter"
+export type SOp = "index" | "iter" | "key"
 
 // Whether `ty` admits `op` by its shape: an array, a map or a string; a literal at its base's
 // operations (T3.7); a union where every member does; a hole and the error type always, the hole
 // asked again at its pin. A newtype over one of these is included: a brand renames a type.
 export function supports(ty: i32, op: SOp): boolean {
+  // An unresolved key is no key; any other unresolved type is asked again at its pin.
+  if op == "key" { return ty >= 0 && keySupports(ty) }
   if ty < 0 { return true }
   const lb = litUnionBaseTy(ty)
   if lb >= 0 { return supports(lb, op) }
@@ -3628,6 +3630,34 @@ export function supports(ty: i32, op: SOp): boolean {
     // A literal is answered at its base above.
     TyLit | TyFunc | TyObj | TyNullable | TyNeg => false
   }
+}
+
+// Whether `ty` is a `Map`/`Set` key (T7.3): a type the map rep hashes (`mapKeyRepTy`), or a type
+// variable or the error type, decided again at each instance (T9.1).
+function keySupports(ty: i32): boolean {
+  const t = tyAt(ty)
+  return t is TyVar || t is TyErr || mapKeyRepTy(ty) >= 0
+}
+
+// The one home of which hash a `Map`/`Set` key takes: `string`, `i32`, `i64`, or `f64` over its
+// canonical bits (SameValueZero). Answers the arena type the keys hash as, or -1 for a key the
+// rep cannot hold. The test is the LOWERING, so a newtype hashes as its base and a literal union
+// as the i32 it reps as (D1748).
+export function mapKeyRepTy(k: i32) {
+  if tyIsPrimNamed(k, "i32") { return TY_I32 }
+  if tyIsPrimNamed(k, "string") { return TY_STR }
+  if tyIsPrimNamed(k, "i64") { return TY_I64 }
+  if tyIsPrimNamed(k, "f64") { return TY_F64 }
+  if tyLitUnionHashesI32(k) { return TY_I32 }
+  // A lone string literal is stored as its one-member set, which hashes as that set does (D16367).
+  if k >= 0 && k < T.tys.length {
+    const kt = tyAt(k)
+    if kt is TyLit && kt.litKind == "str" { return TY_I32 }
+  }
+  // A numeric literal union over `i64` reps as that base, so it hashes as an i64 key.
+  if numLitUnionBaseTy(k) == TY_I64 { return TY_I64 }
+  if numLitUnionBaseTy(k) == TY_F64 { return TY_F64 }
+  return -1
 }
 
 // Whether every one of `ms`, at least one, supports `op`.
@@ -3642,7 +3672,8 @@ function supportsEvery(ms: i32[], op: SOp): boolean {
 // Whether `op` over `ty`, when supported, has a lowering. A union lowers where its members meet
 // at one base (a literal union); per-arm dispatch over any other union is not built yet.
 function lowered(ty: i32, op: SOp): boolean {
-  if ty < 0 || !(tyAt(ty) is TyUnion) { return true }
+  // A key `supports` admits is one the map rep hashes.
+  if op == "key" || ty < 0 || !(tyAt(ty) is TyUnion) { return true }
   const lb = litUnionBaseTy(ty)
   return lb >= 0 && supports(lb, op)
 }

@@ -62,7 +62,7 @@ member refuses the union.
 | `x!` | every operand but `null` alone | the type without `null`; an operand `tyProvesNonNull` holds of is `dead-non-null-assertion`, still lowered | partial: `checkNonNullAssert` decides it outside `admits` |
 | order | E3.3 | per member pair | left, with its consumer |
 | `==` | `isEquatable` | eq-plan | left, with [`eq-plan`](eq-plan.md) |
-| key | `mapKeyTySupported` | T7.3 | left, with the maps owner |
+| key | `admits(k, "key")` | T7.3; a type variable at each instance (T9.1) | built |
 | `print` argument | `tyPrintsAsRef`, `printUnionRefusal` | STD1.4: every member printable | left: decided in `check_calls` and `check_demands` outside `admits`; joins it with its next consumer |
 
 `x!` ([expressions.md §E8.8](../../spec/expressions.md#e8-8)) is decided and lowered in one place,
@@ -117,7 +117,7 @@ Partial. Co-producers the mechanism has not yet absorbed, each with the step tha
   member"): removed when member access joins `SOp`.
 - `exprStrOperand` and the other `exprIsLitAtom` callers outside `strPartAt` decide the atom's
   read from its rep: removed as each moves onto `readContainerTyAt`.
-- Render, order, equality and key admission have their own predicates: removed as each joins `SOp`.
+- Render, order and equality admission have their own predicates: removed as each joins `SOp`.
 - A guarded step has three stagings: the per-link `?.` read and emit plan of a struct-field `.`
   or method link (`checkOptMemberRead`, `checkOptCallNodeGo`), kept for N2.6's narrowing of
   `x?.y`; the `$oc` binding of a method's own receiver (`checkOptCallNode`), which decides the
