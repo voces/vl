@@ -219,6 +219,10 @@ fn version_report() -> String {
     out += &format!("host:    {} (features: {features})\n", env!("VL_HOST_BUILD_ID"));
 
     let (seed, seed_origin) = resolve_compiler_with_origin(None);
+    let native = match (&seed, seed_origin) {
+        (CompilerSource::Path(p), SeedOrigin::Cwd | SeedOrigin::DevTree) => native_seed_for(p),
+        _ => None,
+    };
     let (seed_where, seed_info) = match &seed {
         CompilerSource::Path(p) => (
             p.clone(),
@@ -242,6 +246,10 @@ fn version_report() -> String {
             seed_origin.label()
         ),
     };
+    // The seed's identity is the working seed's; a compile runs its native form.
+    if let Some(n) = native {
+        out += &format!("native:  {n} (compiles in place of the seed above)\n");
+    }
 
     let (std_src, std_origin) = std_source();
     let modules = resolved_std_modules();
@@ -834,11 +842,16 @@ fn install_gc_log() {
 /// the log that counts them. Undocumented on purpose: a measurement facility, like
 /// `$VL_COMPILE_GC_TRACE`, not a tuning knob.
 fn maybe_install_gc_stats() -> bool {
-    if std::env::var("VL_GC_STATS").ok().as_deref() != Some("1") {
+    if !gc_stats_on() {
         return false;
     }
     install_gc_log();
     true
+}
+
+/// Whether `$VL_GC_STATS=1` asked for the collector's readings.
+fn gc_stats_on() -> bool {
+    std::env::var("VL_GC_STATS").ok().as_deref() == Some("1")
 }
 
 /// The live bytes a collection forced once the compile returned left (`compile_end_live`), or
@@ -1559,7 +1572,16 @@ impl SeedOrigin {
 /// on where it was run). With nothing resolved at all, return the default path so
 /// the loader emits its build-the-seed hint.
 fn resolve_compiler(explicit: Option<String>) -> CompilerSource {
-    let (source, _) = resolve_compiler_with_origin(explicit);
+    let (mut source, origin) = resolve_compiler_with_origin(explicit);
+    // A development tree's working seed compiles through its native form when one stands for it
+    // (`refresh-compiler.sh --native`); an explicit seed is honoured as given.
+    if matches!(origin, SeedOrigin::Cwd | SeedOrigin::DevTree) {
+        if let CompilerSource::Path(p) = &source {
+            if let Some(n) = native_seed_for(p) {
+                source = CompilerSource::Path(n);
+            }
+        }
+    }
     if let Ok(mut g) = RESOLVED_SEED.lock() {
         *g = Some(source.clone());
     }
@@ -1570,6 +1592,28 @@ fn resolve_compiler(explicit: Option<String>) -> CompilerSource {
         CompilerSource::Embedded(b) => b.len(),
     });
     source
+}
+
+/// The native form of working seed `path` (`<stem>.native.<sha>.wasm`, binaryen `-O3` with
+/// inlining, named by the SHA-256 of the seed it was derived from), when the seed's stat memo
+/// records that SHA-256, so no call hashes the seed. It runs only on the large seed stack, whose
+/// depth its larger frames need, and never in a metered run, whose readings are graded against
+/// the plain seed's; `$VL_NATIVE_SEED=0` turns it off. `vl seed`, whose bytes go to V8, never
+/// takes it.
+fn native_seed_for(path: &str) -> Option<String> {
+    if std::env::var("VL_NATIVE_SEED").ok().as_deref() == Some("0")
+        || !ON_SEED_STACK_THREAD.load(Ordering::Relaxed)
+        || guest_fuel_on()
+        || guest_profile_path().is_some()
+        || gc_stats_on()
+    {
+        return None;
+    }
+    let sha = read_seed_memo(path)?.sha?;
+    let p = std::path::Path::new(path);
+    let stem = p.file_stem()?.to_str()?;
+    let native = p.with_file_name(format!("{stem}.native.{}.wasm", hex(&sha)));
+    native.is_file().then(|| native.to_string_lossy().into_owned())
 }
 
 /// The seed this command resolved last, so a report rendered after the compile (a trap, an
@@ -1637,7 +1681,9 @@ fn resolve_compiler_with_origin(explicit: Option<String>) -> (CompilerSource, Se
 /// answers the on-disk case for a caller that would rather mmap it than pipe it,
 /// and says `embedded` otherwise.
 fn seed_cmd(cl: &CommandLine) -> Result<()> {
-    let source = resolve_compiler(cl.owned("compiler"));
+    // Not `resolve_compiler`: the bytes go to the editor's V8, which the native form's inlining
+    // would overflow (`native_seed_for`).
+    let source = resolve_compiler_with_origin(cl.owned("compiler")).0;
     let mode = cl.get("mode").unwrap_or_default();
     if mode == "precompile" {
         let triple = cl.get("triple").unwrap_or_default();
