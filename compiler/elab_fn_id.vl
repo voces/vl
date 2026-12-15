@@ -48,8 +48,9 @@ import {
   tyKeyOf,
   tyValOf,
 } from "./check_types"
-import { nodeTyFrozenOf } from "./check_node_tys"
-import { cwIxBuild, cwSlotPath } from "./check_write_scan"
+import { nodeTyFrozenOf, nodeTyIxOf } from "./check_node_tys"
+import { substTyDeep } from "./check_relate_core"
+import { cwFnCalls, cwIxBuild, cwSlotPath } from "./check_write_scan"
 import { tyHasTyVar } from "./tyquery"
 import { idCanon, identDeclOf, nodeSrcOf } from "./symbols"
 import { wrDstDecl } from "./check_decl_scan"
@@ -190,7 +191,7 @@ export function idLetSet(bd: i32, depth: i32): i32[] {
 }
 
 // Appends a called-member entry `~f.<i>` per parameter `i` of `decl` its body calls: the functions
-// call `ix`'s argument there may be (`idCalledArgSet`), so a key separates the members called.
+// the call binds it to, where one has no one signature, so a key separates the members called.
 // None where the argument may be any function, where `ix` does not name `decl`, or where its key
 // is delivered (`callInstKeyDelivered`).
 export function idCalledEntries(
@@ -211,9 +212,16 @@ export function idCalledEntries(
   let i = 0
   while i < fd.fnParams.length && i < cn.callArgs.length {
     const nm = "~f." + i32ToStr(i)
-    if idParamCalledIn(decl, fd.fnParams[i]) && strListIndexOf(names, nm) < 0 {
-      const ms = idCalledArgSet(cn.callArgs[i], k)
-      if ms.length > 0 {
+    if (
+      idParamCalledIn(decl, fd.fnParams[i])
+      && strListIndexOf(names, nm) < 0
+      && idCalledApart(decl, i)
+    ) {
+      // The set the call binds the parameter to, where it binds one (a type parameter two
+      // arguments join), else the argument's own.
+      const bs = elabFnSetOf(substTyDeep(nodeTyIxOf(fd.fnParams[i]), names, tys))
+      const ms = if bs.length > 0 { bs } else { idCalledArgSet(cn.callArgs[i], k) }
+      if idAnyNoOneSig(ms) {
         let txt = "Fn"
         for m in ms { txt = txt + "#" + i32ToStr(m) }
         names.push(nm)
@@ -223,6 +231,41 @@ export function idCalledEntries(
     i = i + 1
   }
   return 0
+}
+
+// Whether `decl`'s calls may hand parameter `i` two called classes: two calls naming different
+// sets there, or one whose argument may be any function. A key with one class needs no entry.
+function idCalledApart(decl: i32, i: i32): boolean {
+  const calls: i32[] = []
+  cwFnCalls(idCanon(decl), calls)
+  let first = ""
+  for c in calls {
+    const cn = nodeAt(c)
+    if cn is Call && i < cn.callArgs.length {
+      const ms = idSetOf(cn.callArgs[i], 0)
+      if ms.length == 0 { return true }
+      let txt = ""
+      for m in ms { txt = txt + "#" + i32ToStr(m) }
+      if first == "" { first = txt } else if txt != first { return true }
+    }
+  }
+  return false
+}
+
+// Whether a member of `ms` has no one signature (a type parameter, or a parameter written with
+// none): the instance builds its call per member, where one with a signature is called as a value.
+function idAnyNoOneSig(ms: i32[]): boolean {
+  for d in ms {
+    const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+    if f is FuncDecl {
+      if f.fnTyParams.length > 0 { return true }
+      for p in f.fnParams {
+        const pn = nodeAt(p)
+        if pn is Param && pn.parType < 0 { return true }
+      }
+    }
+  }
+  return false
 }
 
 // The functions argument `a` may be at key `k`: its own set (`idSetOf`), else, for a parameter
