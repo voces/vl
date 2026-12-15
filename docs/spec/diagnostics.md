@@ -135,7 +135,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `map-has-guard-reread` | info | a `has` test guarding a read of the same key, `m[k]` or `m[k] as!` |
 | `union-let-no-melt` | info | a union-typed `let` written on more than one path inside a loop |
 | `contained-arm-is-test` | hint | `x is T` where `T` is contained in another of `x`'s arms, so the test tests the value |
-| `redundant-type` | hint | an annotation equal to what the checker infers |
+| `redundant-type` | hint | a binding's annotation equal to what the checker infers ([D3.3](#d3-3)) |
 | `identity-null-test` | hint | `x === null` or `x !== null`, a null test that `==` spells |
 | `float-list-as-vector` | hint | a 2-to-4-element float list used only at fixed indexes |
 | `shift-mask-is-logical-shift` | hint | `(x >> k) & mask` that is exactly `x >>> k` |
@@ -180,25 +180,29 @@ function f(a: i32) {
 print(f(1)) // prints 2
 ```
 
-<a id="d3-2"></a>**D3.2** A name that starts with `_` is intentionally unused. An unused variable or
-function so named gets a hint instead of a warning.
+<a id="d3-2"></a>**D3.2** A name that starts with `_` is intentionally unused. An unused variable, parameter
+or function so named gets no finding.
 
 ```vl
-function f() {
-  let _a = 1 // hint: Intentionally-unused variable `_a`
+function f(_x: i32) {
+  let _a = 1
   return 0
 }
-print(f()) // prints 0
+print(f(1)) // prints 0
 ```
 
-<a id="d3-3"></a>**D3.3** A redundant-type hint is not reported on an exported declaration. The
-annotations of an export are its API.
+> Why: The leading `_` already says the binding is unused on purpose; a finding that repeats it
+> is noise.
+
+<a id="d3-3"></a>**D3.3** A redundant-type hint is reported only on a `let` or `const` binding's annotation,
+and not on an exported binding, whose annotations are its API. A function's return annotation is
+never reported: it documents the signature.
 
 ```vl
-export function f(): i32 { return 1 }
-// hint (on the next line): redundant type annotation: `g` is inferred as `i32`
-function g(): i32 { return 2 }
-print(f() + g()) // prints 3
+export const k: i32 = 1
+const j: i32 = 2 // hint: redundant type annotation: `j` is inferred as `i32`
+function g(): i32 { return 3 }
+print(k + j + g()) // prints 6
 ```
 
 <a id="d3-4"></a>**D3.4** A range with `step 0` is a check error, not a finding ([statements.md §S5.3](statements.md#s5-3)), and it
