@@ -550,10 +550,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   IR decision reads each instance's calls.
 - Gap: a bare hole delivered at a closed function type is adapted only where its parameter is
   handed plainly (`ftValueCalls`: a lambda written at a call whose callee a `const` or a constant
-  literal's field names, `ftCalleeFnOf`). A hand-off through another hole parameter, a `const`-bound
-  maker handed through a record field's lambda, a `let`-bound record or a lambda a nested literal
-  holds is refused at check (`ftOddHandedOf`, `ftLitLambdaCallNodes`); running them folds into
-  FNREP R4-6, with a closure created through a function-value cell.
+  literal's field names, `ftCalleeFnOf`). A hand-off a record field's lambda receives by a route the
+  adapter does not cover is refused at check (`ftOddHandedOf`, `ftUnfollowedArgNodes`,
+  `ftLitLambdaCallNodes`): a `const`-bound maker (its closure created through a function-value
+  cell), a hole parameter a by-name call handed the forwarder, a `let`-bound record, or a lambda a
+  nested literal holds; running them folds into FNREP R4-6.
 - Gap: the check's rule makes a set an extern where any one of its whole deliveries passes
   `ftCloCovers`, not only where every delivery does; it folds into one per-set decision over the
   gathered deliveries, removed with the check's rule by FNREP R4-6.
