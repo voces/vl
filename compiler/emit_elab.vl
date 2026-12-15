@@ -16935,12 +16935,23 @@ export function elabEmitNodeTy(ix: i32, k: i32): i32 {
   if ct >= 0 { return ct }
   const t = elabTyIn(ix, k)
   if t >= 0 && t < T.tys.length {
-    if elabTyClosed(t) { return t }
-    const tm = elabTplTyAtIn(ix, k)
-    return if tm >= 0 && elabTyClosed(tm) && !tyHasTyVar(tm) { tm } else { -1 }
+    // The template's term at the key, except inside its own evaluation (a key its argument types
+    // decide), where the re-check's record answers.
+    const bk = (ix as i64) * 4294967296 + (k as i64)
+    let tm = -1
+    if !elabEmitBusy.has(bk) {
+      elabEmitBusy.set(bk, true)
+      tm = elabTplTyAtIn(ix, k)
+      elabEmitBusy.delete(bk)
+    }
+    if tm >= 0 && elabTyClosed(tm) && !tyHasTyVar(tm) { return tm }
+    return if elabTyClosed(t) { t } else { -1 }
   }
   return elabSubstClosed(elabCheckedTyOf(ix), k)
 }
+
+// The `elabEmitNodeTy` reads in progress, by node and key.
+const elabEmitBusy: {[i64]: boolean} = Map()
 
 // Type `t` under instance `k`'s binding, or -1 where that does not close.
 // `t` at the instance emitted function `fnIx` is, or is lifted inside: that instance's binding
@@ -17381,6 +17392,17 @@ export function elabFrameKeyOf(fnIx: i32): i32 {
 // Node `ix`'s type at instance `k` (-1 the root): the template's term evaluated at the key alone,
 // whatever frame reads it.
 export function elabTplTyAtIn(ix: i32, k: i32): i32 {
+  const t = elabTplTyAtInGo(ix, k)
+  // A read the check narrowed past `null` is non-null at every key.
+  const x = parenPeelIx(ix)
+  if t < 0 || x < 0 || x >= P.nodes.length || !(nodeAt(x) is Ident) || narrowedFromTyOf(x) < 0 {
+    return t
+  }
+  const ct = elabCheckedTyOf(x)
+  return if ct >= 0 && !isNullTy(ct) && nonNullTy(ct) == ct { nonNullTy(t) } else { t }
+}
+
+function elabTplTyAtInGo(ix: i32, k: i32): i32 {
   const ov = if luOvOn != 0 { luOvTyOf(ix) } else { -1 }
   const gen = if ov >= 0 || ix < 0 { -1 } else { elabTplTyOf(ix) }
   // A field read has a term at the key though its template has no type: the receiver's field.

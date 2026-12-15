@@ -15,6 +15,7 @@ import {
   LetDecl,
   MatchExpr,
   Member,
+  NullLit,
   ObjLit,
   P,
   Param,
@@ -43,13 +44,12 @@ import {
   mkObjTy,
   tyAt,
   tyElemOf,
-  tyHasHole,
   tyKeyOf,
   tyValOf,
 } from "./check_types"
 import { nodeTyFrozenOf } from "./check_node_tys"
 import { cwIxBuild, cwSlotPath } from "./check_write_scan"
-import { tyHasTyVar } from "./tyquery"
+import { nonNullTy, tyHasTyVar } from "./tyquery"
 import { idCanon, identDeclOf, nodeSrcOf } from "./symbols"
 import { wrDstDecl } from "./check_decl_scan"
 import { valueTailSplit } from "./check_num_adopt"
@@ -63,6 +63,7 @@ import {
   fnTagSetTy,
 } from "./check_elab_cap"
 import { recFnValueLeaves } from "./check_type_shape"
+import { HD_RET, hdBase, hdKind, hdRowOf } from "./check_hole_pins"
 import { elabParamTyVarName } from "./fn_param_key"
 import { parenPeelIx } from "./check_places"
 import {
@@ -227,6 +228,7 @@ export function idSetAt(ix0: i32, k: i32, depth: i32): i32[] {
   if n is Call { return idCallSetAt(ix, n, k, depth + 1) }
   if n is BinExpr && n.binOp == "??" {
     const a = idSetAt(n.binLeft, k, depth + 1)
+    if idIsNull(n.binRight) { return a }
     const b = idSetAt(n.binRight, k, depth + 1)
     return if a.length == 0 || b.length == 0 { none } else { idUnion(a, b) }
   }
@@ -278,11 +280,18 @@ function idSlotSetAt(key: string, k: i32, depth: i32): i32[] {
   if ws.length == 0 { return none }
   let acc: i32[] = []
   for w in ws {
+    if idIsNull(w) { continue }
     const s = idSetAt(w, k, depth + 1)
     if s.length == 0 { return none }
     acc = idUnion(acc, s)
   }
   return acc
+}
+
+// Whether value node `w` is a `null` literal, which adds no function to a set.
+function idIsNull(w: i32): boolean {
+  const x = parenPeelIx(w)
+  return x >= 0 && x < P.nodes.length && nodeAt(x) is NullLit
 }
 
 // `idLetSet` at key `k`: the union of `let` `d`'s writes there.
@@ -304,6 +313,7 @@ function idLetSetAt(d: i32, k: i32, depth: i32): i32[] {
   idLetAtBusy[mk] = true
   let acc: i32[] = []
   for w in ws {
+    if idIsNull(w) { continue }
     const s = idSetAt(w, k, depth + 1)
     if s.length == 0 {
       idLetAtBusy[mk] = false
@@ -427,10 +437,17 @@ export function idHeldSetTyAt(d: i32, k: i32): i32 {
   const bk = i32ToStr(d) + "|" + i32ToStr(k)
   if idHeldBusy[bk] ?? false { return -1 }
   const go = tyAt(g)
-  if go is TyVar || tyHasHole(g) {
+  if go is TyVar || idRetHole(g) {
     const ms = idLetSetAt(d, k, 0)
     if ms.length == 0 { return -1 }
     return idSetTyOf(ms, idHeldBase(d, k, bk))
+  }
+  // A nullable of one: the set at its inner type, `null` kept.
+  if go is TyNullable && go.nInner >= 0 && (tyAt(go.nInner) is TyVar || idRetHole(go.nInner)) {
+    const ms = idLetSetAt(d, k, 0)
+    if ms.length == 0 { return -1 }
+    const st = idSetTyOf(ms, nonNullTy(idHeldBase(d, k, bk)))
+    return if st >= 0 { mkNullableTy(st) } else { -1 }
   }
   // A record whose field's template is a variable holds that field's keyed set there.
   if go is TyObj {
@@ -441,7 +458,7 @@ export function idHeldSetTyAt(d: i32, k: i32): i32 {
     while i < go.objFieldNames.length && i < go.objFieldTypes.length {
       const ft = go.objFieldTypes[i]
       let nt = ft
-      if ft >= 0 && (tyAt(ft) is TyVar || tyHasHole(ft)) {
+      if ft >= 0 && (tyAt(ft) is TyVar || idRetHole(ft)) {
         const ms = idSlotSetAt("B" + i32ToStr(idCanon(d)) + "/" + go.objFieldNames[i], k, 0)
         if ms.length > 0 {
           if base == -2 { base = idHeldBase(d, k, bk) }
@@ -469,6 +486,19 @@ export function idHeldSetTyAt(d: i32, k: i32): i32 {
     return mkObjTy(go.objFieldNames, ts)
   }
   return -1
+}
+
+// Whether `t` is a hole derived from a call's result, which no substitution names. The bound
+// guards a malformed row.
+function idRetHole(t: i32): boolean {
+  let r = hdRowOf(t)
+  let n = 0
+  while r >= 0 && n < 16 {
+    if hdKind[r] == HD_RET { return true }
+    r = hdRowOf(hdBase[r])
+    n = n + 1
+  }
+  return false
 }
 
 // Binding `d`'s type at key `k` by substitution alone, this producer not consulted for it.
