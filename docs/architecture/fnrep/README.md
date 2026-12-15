@@ -703,6 +703,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`held-agrees-moved`): the reader's legacy rung (`letBindTy`'s annotation and alias rungs, the
   held rep stamp, `vtKindOfParam`, the check's leaf) answered for code built before the decision,
   which the class does not rebuild. Removed with those rungs (FNREP R4-6).
+- A map local's storage has one rule and two starting types: the IR's local
+  (`compiler/ir_build.vl:localStorage`) applies `localMapHeldTy` to its own `ty0`, and legacy's cell
+  (`compiler/emit_classify.vl:letBindTy`'s map rung, through `letMapHeldTyFn` and `letMapHeldTy`)
+  to `scopeTyAt`, behind FNREP's decided type. Removed when legacy's cell layout reads the IR's
+  local storage.
 - A class whose members' set a type outside it and its containers carries is held
   (`held-shared-set`): the builder's closure-to-id cross (`compiler/ir_build.vl:tagCrossTakes`,
   through `tagCloTy`) finds the members on a tagged type, not the class the decision decided at the
