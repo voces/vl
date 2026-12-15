@@ -50,7 +50,9 @@ control local-set local-set.vl "row invalid: local.set" ir_lower.vl \
 control receiver receiver.vl "row invalid: " ir_lower.vl \
   "  lwRowValid(opndBuilt(o), heap, who)" \
   "  lwRowValid(opndBuilt(o), heap + 1, who)"
+# The relation's own input, so the control holds whichever arm declares the parameter (a kept
+# unit's IR rep, or its legacy kind and row).
 control call-arg call-arg.vl "row invalid: call arg" ir_lower.vl \
-  "  return lwKindHeap(fnOwnParamKind(ti, i), paramStructIdxOf(p))" \
-  "  return lwKindHeap(fnOwnParamKind(ti, i), paramStructIdxOf(p)) + 1"
+  "      lwCalleeParamHeap(c.caCallee, i)," \
+  "      lwCalleeParamHeap(c.caCallee, i) + 1,"
 exit $fails
