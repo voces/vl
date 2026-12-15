@@ -2689,12 +2689,11 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
     ri = ri + 1
   }
   for _sk, q in psSlots {
-    const sq = setOf(q)
-    if (ownSet[q] ?? -1) >= 0 || (covered[q] ?? false) || sq.length < 2 {
+    if (ownSet[q] ?? -1) >= 0 || (covered[q] ?? false) || setOf(q).length < 2 {
       continue
     }
     let generic = false
-    for m in sq {
+    for m in setOf(q) {
       const mn = if m >= 0 && m < P.nodes.length { nodeAt(m) } else { null }
       if mn is FuncDecl && mn.fnTyParams.length > 0 { generic = true }
     }
@@ -2709,6 +2708,10 @@ export function placeSigDecisionReach(): {[i32]: i32[]} {
       for s1 in inSets { flowSets.push(s1) }
     }
     for s1 in accSets[q] ?? [] { flowSets.push(s1) }
+    // A member reaching the slot only through its literal's own value, whose type no longer holds
+    // it (a parameter's earlier hand, overwritten before the literal), is not stored there.
+    const sq = psLitStoredReach(q, setOf(q), pred[q] ?? [], readsAt, flowSets)
+    if sq.length < 2 { continue }
     const instSet = fnTagSetOfTy(
       nonNullTy(psInstTy(psSlotTyOf(q), psSlotInst[q] ?? -1)),
     )
@@ -2905,6 +2908,46 @@ function psJoinSlots(qs: i32[], ownSet: {[i32]: i32}, out: {[i32]: i32[]}) {
     }
   }
   return 0
+}
+
+// Reach `sq` of slot `q` less each member no set `stored` written there holds and every predecessor
+// place `ps` holding it reaches only as a read the literal stores at `q`, whose own set lacks it.
+function psLitStoredReach(
+  q: i32,
+  sq: i32[],
+  ps: i32[],
+  readsAt: {[i32]: i32[]},
+  stored: i32[],
+): i32[] {
+  const o = psSlotObj[q] ?? -1
+  const lits = if o >= 0 && o < P.nodes.length { psLitSlotValues(o, psSlotKey[q] ?? "") } else { [] }
+  if lits.length == 0 { return sq }
+  const out: i32[] = []
+  for m in sq {
+    let via = 0
+    let other = false
+    for s0 in stored {
+      if psHasI(fnTagMembers(s0), m) { other = true }
+    }
+    for p in ps {
+      if psHasI(setOf(p), m) {
+        via = via + 1
+        let lit = false
+        let typed = false
+        for e in readsAt[p] ?? [] {
+          if psHasI(lits, e) {
+            lit = true
+            const t = nodeTyIxOf(e)
+            const st = if t >= 0 { fnTagSetOfTy(nonNullTy(psInstTy(t, psSlotInst[q] ?? -1))) } else { -1 }
+            if st < 0 || psHasI(fnTagMembers(st), m) { typed = true }
+          }
+        }
+        if !lit || typed { other = true }
+      }
+    }
+    if via == 0 || other { out.push(m) }
+  }
+  return out
 }
 
 // The sets the value reads at places reached from slot `q` along `next` are typed at, without
