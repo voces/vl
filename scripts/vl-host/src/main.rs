@@ -3877,6 +3877,179 @@ fn finish_guest_profile() {
     }
 }
 
+/// What `vl run --profile[=<out>]` asked for: a Firefox-profiler JSON at a path, or a map
+/// Linux `perf` reads (`perf`, `jitdump`).
+enum ProgramProfile {
+    Json(String),
+    Perf(ProfilingStrategy),
+}
+
+impl ProgramProfile {
+    fn of(cl: &CommandLine) -> Option<ProgramProfile> {
+        Some(match cl.get("profile")? {
+            "perf" => ProgramProfile::Perf(ProfilingStrategy::PerfMap),
+            "jitdump" => ProgramProfile::Perf(ProfilingStrategy::JitDump),
+            path => ProgramProfile::Json(path.to_string()),
+        })
+    }
+}
+
+/// The profiled run in progress: where the JSON goes, when the run began, and the collection count
+/// and live set it started from, so the summary is the program's alone and not its compile's.
+struct ProgramRun {
+    out: Option<String>,
+    perf: Option<ProfilingStrategy>,
+    start: std::time::Instant,
+    compiled: Option<std::time::Instant>,
+    collections0: u64,
+}
+
+/// `Some` while `vl run --profile` runs; `run_compiled` starts the sampler and `finish_program_profile`
+/// reports. A static because `__proc_exit__` must report too, on its way out of the process.
+static PROGRAM_RUN: Mutex<Option<ProgramRun>> = Mutex::new(None);
+
+/// The user program's sampler, `GuestProfile`'s shape on the run engine; `instantiate_program`
+/// arms the store with it.
+static PROGRAM_PROFILE: Mutex<Option<GuestProfile>> = Mutex::new(None);
+
+/// Starts `vl run --profile`'s clock: before the compile, so the compile time is measured.
+fn begin_program_profile(profile: &ProgramProfile) {
+    install_gc_log();
+    *PROGRAM_RUN.lock().unwrap() = Some(ProgramRun {
+        out: match profile {
+            ProgramProfile::Json(p) => Some(p.clone()),
+            ProgramProfile::Perf(_) => None,
+        },
+        perf: match profile {
+            ProgramProfile::Json(_) => None,
+            ProgramProfile::Perf(s) => Some(*s),
+        },
+        start: std::time::Instant::now(),
+        compiled: None,
+        collections0: 0,
+    });
+}
+
+/// The compile is done and `module` is about to run: marks the time, zeroes the GC readings the
+/// compile left, and starts sampling `module` on `engine` when a JSON was asked for.
+fn start_program_profile(engine: &Engine, module: &Module) -> Result<()> {
+    let mut run = PROGRAM_RUN.lock().unwrap();
+    let Some(run) = run.as_mut() else {
+        return Ok(());
+    };
+    run.compiled = Some(std::time::Instant::now());
+    run.collections0 = GC_COLLECTIONS.load(Ordering::Relaxed);
+    GC_MAX_LIVE.store(0, Ordering::Relaxed);
+    let Some(out_path) = run.out.clone() else {
+        return Ok(());
+    };
+    let profiler = Arc::new(Mutex::new(Some(GuestProfiler::new(
+        engine,
+        "vl-program",
+        GUEST_SAMPLE_INTERVAL,
+        vec![("program".to_string(), module.clone())],
+    )?)));
+    let stop = Arc::new(AtomicBool::new(false));
+    let timer = {
+        let stop = stop.clone();
+        let weak = engine.weak();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(GUEST_SAMPLE_INTERVAL);
+                match weak.upgrade() {
+                    Some(engine) => engine.increment_epoch(),
+                    None => break,
+                }
+            }
+        })
+    };
+    *PROGRAM_PROFILE.lock().unwrap() = Some(GuestProfile {
+        profiler,
+        stop,
+        timer: Some(timer),
+        out_path,
+    });
+    Ok(())
+}
+
+/// Arms a program `store` to take one sample per epoch tick, when the run is profiled. Must run
+/// before the store runs anything, as `arm_seed_store` must.
+fn arm_program_profile(store: &mut Store<()>) {
+    let Some(prof) = PROGRAM_PROFILE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|g| g.profiler.clone())
+    else {
+        return;
+    };
+    store.set_epoch_deadline(1);
+    store.epoch_deadline_callback(move |cx| {
+        if let Some(p) = prof.lock().unwrap().as_mut() {
+            p.sample(&cx, GUEST_SAMPLE_INTERVAL);
+        }
+        Ok(UpdateDeadline::Continue(1))
+    });
+}
+
+/// Ends `vl run --profile`: one stderr line with the compile and run times and the program's
+/// collections and peak live set, then the profile written. Idempotent; a no-op on an unprofiled run.
+fn finish_program_profile() {
+    let Some(run) = PROGRAM_RUN.lock().unwrap().take() else {
+        return;
+    };
+    let end = std::time::Instant::now();
+    let compiled = run.compiled.unwrap_or(end);
+    let secs = |d: std::time::Duration| format!("{:.3} s", d.as_secs_f64());
+    let collections = GC_COLLECTIONS
+        .load(Ordering::Relaxed)
+        .saturating_sub(run.collections0);
+    let gc = match collections {
+        0 => "no GC collections".to_string(),
+        n => format!(
+            "{n} GC collection{}, peak live {} KiB",
+            if n == 1 { "" } else { "s" },
+            GC_MAX_LIVE.load(Ordering::Relaxed) >> 10
+        ),
+    };
+    eprintln!(
+        "vl: profile: compile {}, run {}; {gc}",
+        secs(compiled - run.start),
+        secs(end - compiled),
+    );
+    match run.perf {
+        Some(ProfilingStrategy::JitDump) => eprintln!(
+            "vl: profile: wrote jit-{}.dump; `perf inject --jit` reads it beside `perf record -k mono`",
+            std::process::id()
+        ),
+        Some(_) => eprintln!(
+            "vl: profile: wrote /tmp/perf-{}.map, which `perf report` reads",
+            std::process::id()
+        ),
+        None => {}
+    }
+    let Some(mut g) = PROGRAM_PROFILE.lock().unwrap().take() else {
+        return;
+    };
+    g.stop.store(true, Ordering::Relaxed);
+    if let Some(t) = g.timer.take() {
+        let _ = t.join();
+    }
+    let Some(p) = g.profiler.lock().unwrap().take() else {
+        return;
+    };
+    let out_path = &g.out_path;
+    let written = std::fs::File::create(out_path)
+        .map_err(|e| Error::from(e).context(format!("creating profile `{out_path}`")))
+        .and_then(|f| p.finish(std::io::BufWriter::new(f)));
+    match written {
+        Ok(()) => eprintln!(
+            "vl: profile: wrote {out_path} (open it at https://profiler.firefox.com)"
+        ),
+        Err(e) => eprintln!("vl: profile: not written: {e:?}"),
+    }
+}
+
 /// The per-invocation body of a compile, over an already-instantiated compiler:
 /// stage the source, call `entry`, read the emitted bytes back (or the compiler's
 /// diagnostics as the error). `vl run --batch` instantiates the compiler once per
@@ -4717,7 +4890,10 @@ fn run_compiled(
     // The instance is dropped: `vl run` runs the start function (the program's top
     // level) and exits. `vl test` needs the instance back to call exports on it, so
     // it goes through `instantiate_program` directly.
-    let (store, _) = instantiate_program(engine, &module, &extern_bool_names(bytes), sink, palette)?;
+    start_program_profile(engine, &module)?;
+    let ran = instantiate_program(engine, &module, &extern_bool_names(bytes), sink, palette);
+    finish_program_profile();
+    let (store, _) = ran?;
     report_program_fuel(&store);
     Ok(())
 }
@@ -5604,6 +5780,7 @@ fn floor_proc_exit(
     };
     use std::io::Write;
     std::io::stdout().flush().ok();
+    finish_program_profile();
     std::io::stderr().flush().ok();
     std::process::exit(code);
 }
@@ -6701,6 +6878,7 @@ fn instantiate_program(
     let chars: Arc<Mutex<Vec<u8>>> = Arc::default();
     let mut store = Store::new(engine, ());
     arm_case_deadline(&mut store);
+    arm_program_profile(&mut store);
     // All the fuel there is, so metering never traps; an engine without fuel refuses, harmlessly.
     if guest_fuel_on() {
         let _ = store.set_fuel(u64::MAX);
@@ -7711,7 +7889,21 @@ fn run_cmd(cl: &CommandLine) -> Result<()> {
         "vl run <file.vl> -- -v\n",
         "       `vl help run` shows the full flag list",
     );
-    let run_engine = gc_engine(run_collector()?, gc_heap_initial(RUN_GC_HEAP_INITIAL)?)?;
+    let profile = ProgramProfile::of(cl);
+    let mut run_cfg = gc_engine_config(run_collector()?, gc_heap_initial(RUN_GC_HEAP_INITIAL)?)?;
+    match &profile {
+        Some(ProgramProfile::Json(_)) => {
+            run_cfg.epoch_interruption(true);
+        }
+        Some(ProgramProfile::Perf(strategy)) => {
+            run_cfg.profiler(*strategy);
+        }
+        None => {}
+    }
+    let run_engine = Engine::new(&run_cfg)?;
+    if let Some(p) = &profile {
+        begin_program_profile(p);
+    }
     let gc_stats = maybe_install_gc_stats();
     // The program's print output goes to THIS process's stdout, so stdout is the
     // stream the auto rule asks about — a `vl run p.vl > log` is escape-free even

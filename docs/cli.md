@@ -131,6 +131,26 @@ can write it (it creates its own with mode 0700); anything else runs uncached, s
 planted there would be loaded as native code. On Windows the default `%LOCALAPPDATA%` is already
 per-user.
 
+## Profiling a program
+
+`vl run --profile` samples your program while it runs, once a millisecond, and writes
+`vl-profile.json` (`--profile=<path>` names another file). Open it at
+[profiler.firefox.com](https://profiler.firefox.com) for a call tree and a flame graph. Frames
+carry your function names and source lines. On stderr it prints the compile time and the run
+time separately, and the program's GC collections and peak live set:
+
+```
+$ vl run game.vl --profile
+vl: profile: compile 0.130 s, run 5.930 s; 27 GC collections, peak live 131072 KiB
+vl: profile: wrote vl-profile.json (open it at https://profiler.firefox.com)
+```
+
+The profile covers the program only, never the compiler. A prebuilt `.wasm` shows names when it
+was built with `vl build --names`. `--profile=perf` writes `/tmp/perf-<pid>.map` for Linux
+`perf record -g vl run ... --profile=perf` and `perf report`, and `--profile=jitdump` writes
+`jit-<pid>.dump` for `perf record -k mono` and `perf inject --jit`. `--profile` runs on wasmtime
+only, so `--engine=node` and the other JS engines refuse it: use that engine's own profiler.
+
 ## Environment variables
 
 | variable | effect |
