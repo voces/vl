@@ -77,7 +77,9 @@ import {
   ArrayLit,
   BinExpr,
   Block,
+  BoolLit,
   Call,
+  CharLit,
   FieldDef,
   FieldInit,
   ForIn,
@@ -90,6 +92,7 @@ import {
   MatchExpr,
   Member,
   Node,
+  NullLit,
   NumLit,
   OP_INDEX_GET,
   OP_INDEX_SET,
@@ -6135,6 +6138,42 @@ export function voidValueErr(msg: string, exprIx: i32, at: i32) {
   )
 }
 
+// Whether discarded tail `t` is pure: a name, a literal, an operator that stores nothing, a field
+// or element read, or a record or list literal.
+export function tailIsPure(t: i32): boolean {
+  if armsTailPure(t) { return true }
+  const n = nodeAt(parenPeelIx(t))
+  return n is Ident
+    || n is NumLit
+    || n is StrLit
+    || n is CharLit
+    || n is BoolLit
+    || n is NullLit
+    || n is Member
+    || n is Index
+    || n is ObjLit
+    || n is ArrayLit
+    || n is Unary
+    || n is BinExpr && n.binOp != "="
+}
+
+// Whether `t` is an `if` or `match` whose every arm that yields a value yields a pure one, so a
+// statement in its place discards each of them.
+function armsTailPure(t: i32): boolean {
+  const n = nodeAt(parenPeelIx(t))
+  if !(n is IfStmt || n is MatchExpr) { return false }
+  const leaves: i32[] = []
+  tailValueLeaves(t, leaves)
+  let pure = 0
+  for lf in leaves {
+    if !stmtAlwaysExits(lf) {
+      if parenPeelIx(lf) == parenPeelIx(t) || !tailIsPure(lf) { return false }
+      pure = pure + 1
+    }
+  }
+  return pure > 0
+}
+
 // The declaration of the un-annotated named function the call `exprIx` names, or -1.
 function voidCalleeDecl(exprIx: i32): i32 {
   const e = if exprIx >= 0 && exprIx < P.nodes.length { nodeAt(parenPeelIx(exprIx)) } else { null }
@@ -6150,8 +6189,8 @@ function voidCalleeDecl(exprIx: i32): i32 {
   return if (fd is FuncDecl && fd.fnName != "" && fd.fnRet < 0 && fd.fnTyParams.length == 0) { d } else { -1 }
 }
 
-// The last statement of the callee `voidCalleeDecl` names when it is a call, `if` or `match` whose
-// value its block body discards, or -1.
+// The last statement of the callee `voidCalleeDecl` names when it is a call, `if` or `match`, or a
+// pure tail (`tailIsPure`, the discarded-tail warning's), whose value its block body discards; or -1.
 function voidCalleeTail(exprIx: i32): i32 {
   const d = voidCalleeDecl(exprIx)
   if d < 0 { return -1 }
@@ -6164,7 +6203,9 @@ function voidCalleeTail(exprIx: i32): i32 {
   if !(b is Block) || b.blkStmts.length == 0 { return -1 }
   const tl = b.blkStmts[b.blkStmts.length - 1]
   const tn = nodeAt(parenPeelIx(tl))
-  if !(tn is Call || tn is IfStmt || tn is MatchExpr) { return -1 }
+  if !(tn is Call || tn is IfStmt || tn is MatchExpr || tailIsPure(tl)) {
+    return -1
+  }
   const t = nodeTyOf(tl)
   if t < 0 || t == TY_ERR || t == TY_NEVER || isVoidTy(t) { return -1 }
   return tl

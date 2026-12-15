@@ -99,6 +99,25 @@ line `<file>: error [1:16]` with that message, then `Found 1 error. (type error)
 > Why: A script or reader that matches one command's report must match every command's, and a
 > second format is a second contract to keep in step. A script matches the `--concise` form.
 
+<a id="d2-6"></a>**D2.6** An error about a `void` value that a call to an unannotated function produced,
+where that function's block body ends in a value it discards ([expressions.md §E13.1](expressions.md#e13-1)),
+names the function and says to write `return` before its last expression. Every such error
+names it, whatever reads the value: an initializer, an operand, a condition, an argument or a
+member read.
+
+```vl
+function make(a: i32) {
+  const r = { v: a }
+  r // warns: this value is discarded; did you mean `return …`?
+}
+const m = make(1) // refused: `make(…)` returns no value (`void`), so it cannot initialize `m` — `make` ends in a value with no `return`
+print(make(2).v) // refused: member access '.v' on non-object void — `make` ends in a value with no `return`
+```
+
+> Why: The errors fall at the callers, often many of them and far from the function, while the
+> one mistake is the missing `return`; a reader who sees only the first error must be told where
+> it is.
+
 ## <a id="d3"></a>D3. Findings
 
 <a id="d3-1"></a>**D3.1** A warning, info or hint is a finding. Every finding carries a `code`: a stable
