@@ -347,10 +347,11 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
   - The owner of a type-variable row: its binder (`compiler/check_types.vl:declKeyOf`,
     `tyParamOfDecl`), with the recorded owner (`compiler/check_types.vl:tyVarOwnerOf`) a legacy
-    co-producer for a row with no binder or a nested one. Readers:
-    `compiler/check_subst.vl:substSkipsForeignVar`, `tyFirstVarOwner` (a call's `calleeOwner`),
-    `tyMentionsOwnVarNamed`, `tyVarOwnedByOtherGeneric`, `tyVarsOwnedBy`, `tyVarSchemeDecl`, and
-    `compiler/check_types.vl:tyMentionsTyVarNamed` given a declaration.
+    co-producer for a row with no binder or a nested one, read through
+    `compiler/check_subst.vl:substVarOwner` by `substSkipsForeignVar` and `tyFirstVarOwner` (a
+    call's `calleeOwner`), and by `compiler/check_types.vl:tyMentionsTyVarNamed` given a
+    declaration. `tyMentionsOwnVarNamed`, `tyVarOwnedByOtherGeneric`, `tyVarsOwnedBy` and
+    `tyVarSchemeDecl` read the recorded owner alone (Status and gaps).
   - `compiler/check_elab_cap.vl:adoptTyNote`: the one writer of a numeric literal's adopted width,
     the column on the template's check and the instance's record on its re-check, which is the
     template's term at the key wherever the template holds that width (`HD_LITW`;
@@ -739,7 +740,9 @@ template's type is not every instance's (legacy below), beside its co-producer
   makers of one parameter name binds through a value at the outer call. About 35 callers of
   `tyMentionsTyVarNamed` still ask by name: an own-parameter question passes the declaration, and
   a scope question (the declaration and its enclosers, as `elabSigReads` asks) has no binder form
-  yet. Each is closed by keying bindings by binder.
+  yet. `tyMentionsOwnVarNamed`, `tyVarOwnedByOtherGeneric`, `tyVarsOwnedBy` and `tyVarSchemeDecl`
+  read the recorded owner even for a row with a binder; each moves to `substVarOwner`. Each is
+  closed by keying bindings by binder.
 - An instance a parameter of which mono pinned at a bundle's record
   (`compiler/emit_bundle.vl:bundleSigsOfParam`) declines its header
   (`compiler/inst_ty.vl:instHeaderDeclineWhy`) and builds mono's clone: the pin is mono's per-call
