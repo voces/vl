@@ -123,6 +123,7 @@ import {
   tyHasInferHole,
   tyIsPrimUnion,
   tyKeyOf,
+  tyMayHoldFn,
   tyMutEpoch,
   tyPathCycles,
   tyPathWith,
@@ -5372,8 +5373,11 @@ export function fnTagLitHeldRep(t: i32): i32 {
 export function fnTagHeldNote(x: i32) {
   if x < 0 || x >= P.nodes.length { return 0 }
   const n = nodeAt(x)
-  let t = nodeTyIxOf(x)
+  const own = nodeTyIxOf(x)
+  let t = own
   if n is LetDecl && n.letInit >= 0 { t = nodeTyIxOf(n.letInit) }
+  // A value whose type holds no function, open or not, holds no id: no rep of it differs.
+  if fnTagIdFree(own) && fnTagIdFree(t) { return 0 }
   // A binding of a read of a stamped place holds that place's rep (D15350), and so does a field
   // or element read or a call's result handed on.
   const pr = if n is LetDecl { fnTagPlaceRep(n.letInit) } else if n is Member || n is Index || n is Call { fnTagPlaceRep(x) } else { -1 }
@@ -5401,6 +5405,26 @@ export function fnTagHeldNote(x: i32) {
   }
   return 0
 }
+
+// Whether type `t` is known and can hold no function value, nor a type still open that may be one;
+// each type's answer is kept while no type is mutated in place (`tyMutEpoch`).
+function fnTagIdFree(t: i32): boolean {
+  if t < 0 { return false }
+  if ftIdFreeEpoch != tyMutEpoch {
+    ftIdFreeMemo = Map()
+    ftIdFreeEpoch = tyMutEpoch
+  }
+  const hit = ftIdFreeMemo.get(t)
+  if hit != null { return hit }
+  const r = !tyMayHoldFn(t)
+    && !tyHasTyVar(t)
+    && !tyHasHole(t)
+    && !tyHasInferHole(t)
+  ftIdFreeMemo[t] = r
+  return r
+}
+let ftIdFreeMemo: {[i32]: boolean} = Map()
+let ftIdFreeEpoch = -1
 
 // Queues record literal `v` to be built at record rep `r` where a field, or a nested record's,
 // holds a list-of-lists literal, which is stamped with its inner literals at `r`'s field.
@@ -6160,6 +6184,8 @@ export function elabCapReset() {
   etcMemo = Map()
   etcN = 0
   etcEpoch = -1
+  ftIdFreeMemo = Map()
+  ftIdFreeEpoch = -1
   elabCapQuiet = 0
   elabCapTy = Map()
   elabCbD = []
