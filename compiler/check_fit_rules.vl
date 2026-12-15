@@ -11530,6 +11530,29 @@ function builtIntoOpenParam(ix: i32): boolean {
   return builtIntoOpenParamAt(ix, Map())
 }
 
+// Whether `p` is a tail of an un-annotated binding's initialiser; each read of the binding is
+// pushed to `out`.
+function recInitReadsOf(p: i32, out: i32[]): boolean {
+  let x = p
+  let hops = 0
+  while x >= 0 && cwIxCovers(x) && cwIxUpKind[x] == CW_UP_ARM && hops < 16 {
+    x = cwIxUp[x]
+    hops = hops + 1
+  }
+  if x < 0 || !cwIxCovers(x) || cwIxUpKind[x] != CW_UP_LETINIT { return false }
+  const d = cwIxUp[x]
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(dn is LetDecl) || dn.letType >= 0 { return false }
+  const leaves: i32[] = []
+  tailValueLeaves(x, leaves)
+  if !i32ListHas(leaves, p) { return false }
+  const w = cwOccWalk(d)
+  while cwOccNext(w) {
+    if cwIxKind[w.row] == CW_OCC_USE { out.push(cwIxNode[w.row]) }
+  }
+  return true
+}
+
 function builtIntoOpenParamAt(ix: i32, seen: {[i32]: boolean}): boolean {
   let at = ix
   while at >= 0
@@ -11540,10 +11563,15 @@ function builtIntoOpenParamAt(ix: i32, seen: {[i32]: boolean}): boolean {
     const uk = cwIxUpKind[at]
     const up = cwIxUp[at]
     const un = if up >= 0 { nodeAt(up) } else { null }
-    const r = if nodeAt(at) is ArrayLit { recSoleReadOfInit(at, 0) } else { at }
-    if r != at {
-      at = r
-    } else if uk == CW_UP_FIELD
+    // A binding's value reaches each of its reads.
+    const reads: i32[] = []
+    if recInitReadsOf(at, reads) {
+      for u in reads {
+        if builtIntoOpenParamAt(u, seen) { return true }
+      }
+      return false
+    }
+    if uk == CW_UP_FIELD
       || uk == CW_UP_ELEM
       || un is Index && un.idxArr == at {
       at = up
