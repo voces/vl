@@ -1358,10 +1358,14 @@ template's type is not every instance's (legacy below), beside its co-producer
     that write sees no term. And the hook reads the maker's withdrawal live (`elabMakerOpen`,
     decided during the run by `elabMakerBlock`). Removed when the slot sigs and the cover are
     decided before the elaboration runs.
-  - Mono's `retWidenTy` still comes first where it is passed: the annotated boundary (a function
-    value, which is no call, and stays) and the maker slot. The relay's per-twin marker
-    (`ELAB_MAKER_PER_TWIN`) is no term; mono reads `elabMakerCallSig` for it, and for a maker read
-    as a value. Removed when those are `ADOPT_CALL_USE` terms.
+  - Mono's `retWidenTy` still comes first where it is passed: the annotated boundary, a function
+    value, which is no call and stays.
+  - Mono still builds a maker's twin itself where the elaboration holds one (`elabMakerTwinHeld`):
+    a maker read as a value builds it from `elabMakerCallSig` (`monoMakerTwin`, whose request
+    passes `retWidenTy`), and a relay twin copies each maker call noted per twin
+    (`ELAB_MAKER_PER_TWIN`, no term) so that every twin reaches its own. Removed when mono takes a
+    twin's key from the elaboration (`elabWideTwinOf`, the call's reach under the twin's key) in
+    place of `retWidenTy` and the per-twin copies.
   - FNREP's delivery count reads the same term (`adoptCallDstOf`): a call building its instance at
     its destination is no delivery of its set. The `.map` converting copy (`fvaRecFnCopy`) still
     converts a list a call not instanced by its call delivers.
