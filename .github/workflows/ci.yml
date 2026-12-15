@@ -1366,6 +1366,7 @@ jobs:
       # the commit and the host binary's key, so a pull request reads master's entry or none, and
       # a miss measures the base as before. The candidate's own L2 is always measured.
       - name: Restore the base master's L2 readings
+        id: l2cache
         if: env.RUN == 'true' && (matrix.part == '2') && steps.l2base.outputs.sha != ''
         uses: actions/cache/restore@v5
         with:
@@ -1378,6 +1379,32 @@ jobs:
       # heap's cap, and on memory against the same base: collections past +2, peak live past +3%. Its class is a pass that scales with the program, which shows only one
       # bootstrap step late (D1090); the seed job's fixpoint proves the bytes, not the cost.
       # On the shard that carries no plumb build.
+      # The cache evicts by age, so a base a few hours old usually misses it, and measuring the base
+      # again cost about 225 s of the critical path. master-fast also posts the same five readings
+      # on the commit as status `self-compile-base`, which is never evicted. They are taken only
+      # when this same host binary measured them (the cache key's own condition). Any other answer
+      # measures the base, as before.
+      - name: The base master's L2 readings from its commit status
+        if: env.RUN == 'true' && (matrix.part == '2') && steps.l2base.outputs.sha != '' && steps.l2cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE: ${{ steps.l2base.outputs.sha }}
+          BIN_KEY: ${{ needs.seed.outputs.bin_key }}
+        run: |
+          d=$(gh api "repos/$REPO/commits/$BASE/statuses?per_page=100" --jq '[.[] | select(.context == "self-compile-base")][0].description // empty') || exit 0
+          host=$(printf '%s' "$BIN_KEY" | sha256sum | cut -c1-16)
+          val() { printf '%s\n' "$d" | tr ' ' '\n' | sed -n "s/^$1=\([0-9a-f]*\)\$/\1/p"; }
+          [ "$(val host)" = "$host" ] || { echo "base $BASE: no readings from this host (status: '$d'); the base is measured"; exit 0; }
+          for k in fuel coll live allocs bytes; do
+            [ -n "$(val "$k")" ] || { echo "base $BASE: status lacks $k ('$d'); the base is measured"; exit 0; }
+          done
+          { echo "SELF_COMPILE_BASE_FUEL=$(val fuel)"; echo "SELF_COMPILE_BASE_COLLECTIONS=$(val coll)"
+            echo "SELF_COMPILE_BASE_LIVE_KIB=$(val live)"; echo "SELF_COMPILE_BASE_ALLOCS=$(val allocs)"
+            echo "SELF_COMPILE_BASE_ALLOC_BYTES=$(val bytes)"; } >> "$GITHUB_ENV"
+          echo "base $BASE: readings from its self-compile-base status: $d"
+
       - name: Self-compile fuel (L2 tripwire)
         if: env.RUN == 'true' && (matrix.part == '2')
         run: bash scripts/self-compile-time.sh
