@@ -1,3 +1,6 @@
+import { i32ListHas } from "./listutil"
+import { fnTagParamWriteJoinsOf } from "./check_elab_cap"
+
 // `check_place_sig.vl` — the check-time function place sets (`place-sig`): every move in the
 // program is an edge, closed before any read, and `setOf` is the functions that flow into a place,
 // which a held function value may run. A container is a member with a place per slot, so its
@@ -2951,8 +2954,33 @@ function psSlotInitSets(q: i32): i32[] {
     const t = nodeTyIxOf(e)
     const s = if t >= 0 { fnTagSetOfTy(nonNullTy(psInstTy(t, psSlotInst[q] ?? -1))) } else { -1 }
     if s >= 0 && !psHasI(out, s) { out.push(s) }
+    // A record field read from a parameter only nested functions write holds the join of its hands
+    // and those writes (`fnTagParamWritesJoin`): a write may or may not have run there. A write of
+    // its own function's body is read from where it stands; a list slot keeps its own hold.
+    const ed = if nodeAt(parenPeelIx(e)) is Ident { identDeclOf(parenPeelIx(e)) } else { -1 }
+    const k = psSlotKey[q] ?? ""
+    const field = k.length > 2 && k.slice(0, 2) == "f:"
+    const held = field
+      && ed >= 0
+      && nodeAt(ed) is Param
+      && psWritesNestedOnly(ed)
+    for j in if held { fnTagSetIds() } else { [] } {
+      if i32ListHas(fnTagParamWriteJoinsOf(j), ed) && !psHasI(out, j) {
+        out.push(j)
+      }
+    }
   }
   return out
+}
+
+// Whether every write of parameter `p` is in a function nested in `p`'s own.
+function psWritesNestedOnly(p: i32): boolean {
+  const own = cwEnclosingFnOf(p)
+  const ws = cwDeclWriteValues(p)
+  for v in ws {
+    if cwEnclosingFnOf(v) == own { return false }
+  }
+  return ws.length > 0
 }
 
 // Slot `q`'s own type, the element or field its container's type gives it there, else -1.
