@@ -13,7 +13,9 @@ instance it reaches, which substitution evaluates through the reach. A delivery'
 and box at an instance are terms (a declared type, a join node's type, a call parameter through
 the reach), and the box is the checker's keep rule over the template's ordered writes evaluated
 at the key. A literal's rep at an instance is a term, its adoption entry and destination, which
-substitution evaluates by the checker's own adoption rule.
+substitution evaluates by the checker's own adoption rule. A substitution binds a type variable
+by its binder: a binding of a declaration's parameters binds a variable carrying a binder only
+where that binder is the declaration, and a call's result is read under its callee's binding.
 
 A node's type at an instance has one producer for the checker's and the elaboration's readers,
 outside the instance check's own scratch: the template's term evaluated at the key
@@ -343,6 +345,12 @@ diagnostics, reported under the gate its re-check's are.
     (`compiler/check_assignable.vl:instFrameAllocsRebase`), for a named function read only as a
     callee (`compiler/check_write_scan.vl:ikCalledOnly`).
   - `compiler/check_node_tys.vl:nodeTyIxOf`: the template column.
+  - The owner of a type-variable row: its binder (`compiler/check_types.vl:declKeyOf`,
+    `tyParamOfDecl`), with the recorded owner (`compiler/check_types.vl:tyVarOwnerOf`) a legacy
+    co-producer for a row with no binder or a nested one. Readers:
+    `compiler/check_subst.vl:substSkipsForeignVar`, `tyFirstVarOwner` (a call's `calleeOwner`),
+    `tyMentionsOwnVarNamed`, `tyVarOwnedByOtherGeneric`, `tyVarsOwnedBy`, `tyVarSchemeDecl`, and
+    `compiler/check_types.vl:tyMentionsTyVarNamed` given a declaration.
   - `compiler/check_elab_cap.vl:adoptTyNote`: the one writer of a numeric literal's adopted width,
     the column on the template's check and the instance's record on its re-check, which is the
     template's term at the key wherever the template holds that width (`HD_LITW`;
@@ -714,10 +722,9 @@ declaring frame's key; a nested declaration's free name typed at the encloser's 
 declaration sits, or at whichever key was walked first; and an arm's
 liveness at a key taken from a side effect of checking its condition (a diagnostic raised in it, or
 a test anywhere in it) and not from the condition's value; and an instance's call handed its
-frame's unwritten collection keyed as handed a written one at the default; and a binding, a call's
-or an instance's, applied to another declaration's type variable of the same name, such as a
-generic member's own `T` in the signature a maker returns: a type variable carrying a binder names
-its binder's parameter only, and a call's result is read under the callee's binding.
+frame's unwritten collection keyed as handed a written one at the default; and a top-level
+generic member's own type variable, in a result a direct or method call returns, bound by the
+callee's same-named parameter.
 
 ## Status and gaps
 
@@ -725,6 +732,14 @@ Partial. The emitter's read (`elabNodeTyAt`) answers from substitution, except w
 template's type is not every instance's (legacy below), beside its co-producer
 `compiler/emit_elab.vl:elabEmitNodeTy` (above); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
+- A type variable is bound by its binder only where the reader asks for it. A row with no binder,
+  or a nested declaration's (`substVarOwner` falls back to the recorded owner), is matched by
+  name, so a nested generic sharing its encloser's parameter name is bound at the encloser's call.
+  A call's bindings are keyed by spelling (`vNames`), with the owner skip over them, so a chain of
+  makers of one parameter name binds through a value at the outer call. About 35 callers of
+  `tyMentionsTyVarNamed` still ask by name: an own-parameter question passes the declaration, and
+  a scope question (the declaration and its enclosers, as `elabSigReads` asks) has no binder form
+  yet. Each is closed by keying bindings by binder.
 - An instance a parameter of which mono pinned at a bundle's record
   (`compiler/emit_bundle.vl:bundleSigsOfParam`) declines its header
   (`compiler/inst_ty.vl:instHeaderDeclineWhy`) and builds mono's clone: the pin is mono's per-call
