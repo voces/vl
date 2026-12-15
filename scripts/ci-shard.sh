@@ -7,7 +7,7 @@
 #
 # <set> is `native`.
 #
-# NATIVE is the two auto-discovery globs (`selfhost_native_*`, `vl_*`) minus every file another
+# NATIVE is the auto-discovery glob (`vl_*`) minus every file another
 # ci.yml step names: the "Cost ratchets" step's fuel-ratio file. That list is read FROM ci.yml,
 # so a file leaves the native shards only by being named elsewhere. tests/node/meta/ci_shard.ts
 # runs `--check` on the set.
@@ -24,13 +24,12 @@
 # A SELF-SHARDED file is in EVERY shard and divides its own cases instead: the CI step sets
 # `$VL_CI_SHARD=<k>/<n>`, the file registers only its k-th share, and the n shares partition
 # its cases. It is for a file whose cost is many independent cases, too heavy for one shard.
-# Without the variable (a local run, gate.sh) it registers every case.
+# Without the variable (a local run, gate.sh) it registers every case. None is listed now: the
+# corpus alignment (tests/vl-align) divides itself the same way, run by the step before these.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-SELF_SHARDED='
-selfhost_native_align_test.ts
-'
+SELF_SHARDED=''
 
 # ci.yml's "Warm the seed's sidecars" step with `--fuel`: about 1 s when the `seed` job's fuel
 # sidecars restore (run 41267899399), 15-17 s of all four cores (64) on a miss. Charged near the
@@ -43,7 +42,6 @@ FUEL_WARM=8
 # max and not the mean. A self-sharded file's row is its whole cost, and each shard is charged
 # 1/n of it.
 WEIGHTS='
-selfhost_native_align_test.ts 29.6
 vl_ratchet_hold_test.ts 15.1
 vl_shared_memory_test.ts 3.1
 vl_module_gate_test.ts 1
@@ -62,7 +60,7 @@ population() {
   case "$1" in
     native)
       elsewhere=$(step_files "Cost ratchets")
-      ls tests/selfhost_native_*_test.ts tests/vl_*_test.ts | grep -vxF "$elsewhere" ;;
+      ls tests/vl_*_test.ts | grep -vxF "$elsewhere" ;;
     *) usage ;;
   esac
 }

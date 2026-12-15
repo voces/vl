@@ -50,6 +50,7 @@ const LOCAL: Record<string, string> = {
 // What ci.yml must run for each covered row: fragments of the same command, on the seed.
 const CI_RUNS: Record<string, string[]> = {
   "ci-native": [
+    "bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-align",
     "bash scripts/ci-shard.sh native ${{ matrix.shard }} 1",
   ],
   "filed witnesses": [
@@ -193,7 +194,7 @@ test("ci-proof: each covered row's command is one ci.yml runs on the restored se
   }
   const inCi = new Set(shards);
   const want = lines(
-    sh(ROOT, "ls tests/selfhost_native_*_test.ts tests/vl_*_test.ts"),
+    sh(ROOT, "ls tests/vl_*_test.ts"),
   )
     .filter((f) => f !== "tests/vl_scaling_shape_test.ts");
   for (const f of want) {

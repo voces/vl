@@ -1,0 +1,726 @@
+// The directive corpus (`tests/cases/**`, each file's `// @directive` lines) as runners grade it:
+// discovery, the directive scan, the batched native legs (`vl run --batch`, `vl check --batch
+// --json`, fanned out `jobs` at a time), CI sharding, and the native-align tier plan.
+// Kind: lib
+//
+//     import { alignPlan, checkLegs, runLeg } from "../../scripts/lib/directives"
+//
+// A directive is a line whose comment body starts with `@name`: `^\s*//\s*@name\b`.
+
+import { IoError, listDir, pathKind, readFile } from "std:fs"
+import { Json, parseJson } from "std:json"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  endsWith,
+  indexOfFrom,
+  join,
+  replaceAll,
+  split,
+  startsWith,
+  toLowerAscii,
+  trim,
+} from "std:str"
+import { parseI32, toString } from "std:fmt"
+import { runProgramWith } from "std:process"
+import { JsonMap, fanOutArgv, lstripWs } from "./common"
+import { sortStrings, writeText } from "./corpus"
+import { isWordByte } from "./inventory"
+
+// ── files ─────────────────────────────────────────────────────────────────────────────
+
+// The text of `path` as bytes decode, line endings kept; "" when it cannot be read.
+export function rawText(path: string): string {
+  const b = readFile(path)
+  if b is IoError { return "" }
+  return decodeUtf8Lossy(b)
+}
+
+// Every `.vl` under `root`/`dir`, as paths relative to `root`, in directory order.
+export function walkVl(root: string, dir: string): string[] {
+  const out: string[] = []
+  walkInto(root, dir, out)
+  return out
+}
+
+function walkInto(root: string, dir: string, out: string[]) {
+  const names = listDir(root + "/" + dir)
+  if names is IoError { return }
+  for n in names {
+    const rel = if dir == "" { n } else { dir + "/" + n }
+    const k = pathKind(root + "/" + rel)
+    if k == "dir" { walkInto(root, rel, out) }
+    else if endsWith(n, ".vl") { out.push(rel) }
+  }
+}
+
+// ── the directive scan ────────────────────────────────────────────────────────────────
+
+// The text after `@` of every directive-shaped line of `src`, a trailing `\r` dropped.
+export function directiveTails(src: string): string[] {
+  const out: string[] = []
+  for raw in split(src, "\n") {
+    let l = raw
+    if endsWith(l, "\r") { l = l.slice(0, l.length - 1) }
+    const t = lstripWs(l)
+    if !startsWith(t, "//") { continue }
+    const u = lstripWs(t.slice(2, t.length))
+    if startsWith(u, "@") { out.push(u.slice(1, u.length)) }
+  }
+  return out
+}
+
+// Whether `src` carries directive `name` followed by a word boundary (`@error` covers `@error-at`).
+export function hasDirective(src: string, name: string): boolean {
+  for t in directiveTails(src) {
+    if startsWith(t, name)
+      && (t.length == name.length || !isWordByte(t[name.length])) {
+      return true
+    }
+  }
+  return false
+}
+
+// The text after `@name ` (one space) on every such line, in file order.
+export function directiveArgs(src: string, name: string): string[] {
+  const out: string[] = []
+  const head = name + " "
+  for t in directiveTails(src) {
+    if startsWith(t, head) { out.push(t.slice(head.length, t.length)) }
+  }
+  return out
+}
+
+function isSpaceByte(b: i32): boolean { return b == 32 || (b >= 9 && b <= 13) }
+
+// The name of the first directive in `src`, whatever it is; "" when there is none.
+export function anyDirective(src: string): string {
+  for t in directiveTails(src) {
+    let i = 0
+    while i < t.length && !isSpaceByte(t[i]) { i = i + 1 }
+    if i > 0 { return t.slice(0, i) }
+  }
+  return ""
+}
+
+// `s` trimmed, its first `n` lines joined with ` / `: a failure message's excerpt.
+export function head(s: string, n: i32): string {
+  const lines = split(trim(s), "\n")
+  return join(
+    lines.slice(0, if n < lines.length { n } else { lines.length }),
+    " / ",
+  )
+}
+
+// A message folded for matching: the IR's `note: the IR declined` context lines dropped,
+// lower case, backticks as single quotes.
+export function foldMsg(s: string): string {
+  const kept: string[] = []
+  for l in split(s, "\n") {
+    if !startsWith(lstripWs(l), "note: the IR declined") { kept.push(l) }
+  }
+  const low = toLowerAscii(join(kept, "\n"))
+  return replaceAll(low, "`", "'")
+}
+
+// ── `vl check --batch --json` records ─────────────────────────────────────────────────
+
+// One diagnostic of a record: `stage` names the phase that produced it; `line`, `col` and
+// `endCol` are 1-based, -1 when the record carries none.
+export type Diag = {
+  file: string,
+  severity: string,
+  stage: string,
+  code: string,
+  line: i32,
+  col: i32,
+  endCol: i32,
+  message: string,
+}
+
+// One input's verdict: its path as given, the exit `vl check <file>` alone would give, and
+// its diagnostics.
+export type CheckRecord = { file: string, exit: i32, diagnostics: Diag[] }
+
+function strOf(m: JsonMap, k: string): string {
+  const v = m[k]
+  if v is string { return v }
+  return ""
+}
+
+function intOf(m: JsonMap, k: string): i32 {
+  const v = m[k]
+  if v is f64 { return v as! i32 }
+  return -1
+}
+
+// A record line, or why it is not one.
+export function parseRecord(line: string): CheckRecord | string {
+  const j = parseJson(line)
+  if j is { [string]: Json } { return recordOf(j) }
+  return "not a JSON object: " + line
+}
+
+function recordOf(j: JsonMap): CheckRecord {
+  const diags: Diag[] = []
+  const ds = j["diagnostics"]
+  if ds is Json[] {
+    for d in ds {
+      if d is { [string]: Json } {
+        diags.push(
+          {
+            file: strOf(d, "file"),
+            severity: strOf(d, "severity"),
+            stage: strOf(d, "stage"),
+            code: strOf(d, "code"),
+            line: intOf(d, "line"),
+            col: intOf(d, "col"),
+            endCol: intOf(d, "endCol"),
+            message: strOf(d, "message"),
+          },
+        )
+      }
+    }
+  }
+  return { file: strOf(j, "file"), exit: intOf(j, "exit"), diagnostics: diags }
+}
+
+// The stage a refusal is graded at: the earliest stage among the error diagnostics (`import`
+// and `parse` are "parse"), "other" when there is no error.
+export function stageOf(diags: Diag[]): string {
+  let parse = false
+  let typed = false
+  let emit = false
+  for d in diags {
+    if d.severity != "error" { continue }
+    if d.stage == "import" || d.stage == "parse" { parse = true }
+    if d.stage == "type" { typed = true }
+    if d.stage == "emit" { emit = true }
+  }
+  if parse { return "parse" }
+  if typed { return "type" }
+  if emit { return "emit" }
+  return "other"
+}
+
+// ── the batched native legs ───────────────────────────────────────────────────────────
+
+// The waves a leg runs, `jobs` at a time: each wave's argv (command first), and where its
+// stdout, stderr and exit land, `<prefix>.stdout`, `.stderr`, `.rc`.
+export type Wave = { prefix: string, argv: string[] }
+
+// How many spawns run at once: the core count clamped to [2, 8].
+export function spawnJobs(): i32 {
+  const r = runProgramWith(
+    "sh",
+    [
+      "-c",
+      "nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4",
+    ],
+    { cwd: null, stdin: null, env: null },
+  )
+  let n = 4
+  if !(r is IoError) {
+    const p = parseI32(trim(decodeUtf8Lossy(r.stdout)))
+    if p != null { n = p }
+  }
+  if n < 2 { return 2 }
+  if n > 8 { return 8 }
+  return n
+}
+
+// `rels` dealt round-robin into at most `n` non-empty groups, so long and short cases mix.
+export function roundRobin(rels: string[], n: i32): string[][] {
+  const k = if rels.length < n { rels.length } else { n }
+  const out: string[][] = []
+  while out.length < k { out.push([]) }
+  let i = 0
+  for r in rels {
+    out[i % k].push(r)
+    i = i + 1
+  }
+  return out
+}
+
+const RUNNER = "w=$1\nIFS='\n'\nset -f\nset -- $(cat \"$w.args\")\n\"$@\" > \"$w.stdout\" 2> \"$w.stderr\"\necho $? > \"$w.rc\"\n"
+
+// Run every wave, `jobs` at a time, with `RUST_BACKTRACE=0`; "" or why the fan-out failed.
+export function runWaves(dir: string, waves: Wave[], jobs: i32): string {
+  if waves.length == 0 { return "" }
+  writeText(dir + "/run1.sh", RUNNER)
+  const list: string[] = []
+  for w in waves {
+    writeText(w.prefix + ".args", join(w.argv, "\n") + "\n")
+    list.push(w.prefix)
+  }
+  writeText(dir + "/waves.list", join(list, "\n") + "\n")
+  const r = runProgramWith(
+    "sh",
+    fanOutArgv(
+      dir + "/waves.list",
+      toString(jobs),
+      ["sh", dir + "/run1.sh"],
+    ),
+    {
+      cwd: null,
+      stdin: null,
+      env: [{ name: "RUST_BACKTRACE", value: "0" }],
+    },
+  )
+  if r is IoError { return "could not start sh: " + r.msg }
+  if r.code != 0 {
+    return "the wave fan-out exited \{r.code}: " + decodeUtf8Lossy(r.stderr)
+  }
+  return ""
+}
+
+function waveRc(prefix: string): i32 {
+  return parseI32(trim(rawText(prefix + ".rc"))) ?? -1
+}
+
+// One `vl run` case's result: everything it printed, and its rendered failure (null when it
+// ran clean).
+export type RunResult = { out: string, err: string | null }
+
+// The results of one leg, or why the leg as a whole could not answer.
+export type RunLeg = { err: string, results: Map<string, RunResult> }
+
+// The waves of a `vl run --batch --key-by-path` leg over `paths` under `dir`: `jobs`
+// round-robin groups, each case's `.out`/`.err` keyed by its path as given.
+export function runLegWaves(
+  vl: string,
+  seed: string,
+  paths: string[],
+  jobs: i32,
+  dir: string,
+): Wave[] {
+  const waves: Wave[] = []
+  let i = 0
+  for group in roundRobin(paths, jobs) {
+    const prefix = dir + "/run" + toString(i)
+    const argv = [
+      vl,
+      "run",
+      "--batch",
+      "--key-by-path",
+      "--out-dir",
+      prefix + ".d",
+    ]
+    for p in group { argv.push(p) }
+    argv.push("--compiler")
+    argv.push(seed)
+    runProgramWith(
+      "mkdir",
+      ["-p", prefix + ".d"],
+      { cwd: null, stdin: null, env: null },
+    )
+    waves.push({ prefix: prefix, argv: argv })
+    i = i + 1
+  }
+  return waves
+}
+
+// The results `runLegWaves(…, paths, jobs, dir)` left on disk.
+export function readRunLeg(paths: string[], jobs: i32, dir: string): RunLeg {
+  const results: Map<string, RunResult> = Map()
+  let w = 0
+  for group in roundRobin(paths, jobs) {
+    const prefix = dir + "/run" + toString(w)
+    const rc = waveRc(prefix)
+    if rc != 0 {
+      return {
+        err: "vl run --batch exited \{rc}: " + trim(rawText(prefix + ".stderr")),
+        results: results,
+      }
+    }
+    for p in group {
+      const key = prefix + ".d/" + replaceAll(p, "/", "__")
+      const errPath = key + ".err"
+      let err: string | null = null
+      if pathKind(errPath) == "file" { err = rawText(errPath) }
+      results[p] = { out: rawText(key + ".out"), err: err }
+    }
+    w = w + 1
+  }
+  return { err: "", results: results }
+}
+
+// The records of one `vl check --batch --json` leg, or why it could not answer.
+export type CheckLeg = { err: string, records: Map<string, CheckRecord> }
+
+// The waves of a `vl check --batch --json [flags]` leg over `paths` under `dir`, named `tag`.
+export function checkLegWaves(
+  vl: string,
+  seed: string,
+  paths: string[],
+  flags: string[],
+  jobs: i32,
+  dir: string,
+  tag: string,
+): Wave[] {
+  const waves: Wave[] = []
+  let i = 0
+  for group in roundRobin(paths, jobs) {
+    const argv = [vl, "check", "--batch", "--json"]
+    for f in flags { argv.push(f) }
+    for p in group { argv.push(p) }
+    argv.push("--compiler")
+    argv.push(seed)
+    waves.push({ prefix: dir + "/" + tag + toString(i), argv: argv })
+    i = i + 1
+  }
+  return waves
+}
+
+// The records `checkLegWaves(…, paths, …, jobs, dir, tag)` left on disk, each held to its
+// argv position, so a verdict is never read against another file.
+export function readCheckLeg(
+  paths: string[],
+  jobs: i32,
+  dir: string,
+  tag: string,
+): CheckLeg {
+  const records: Map<string, CheckRecord> = Map()
+  let i = 0
+  for group in roundRobin(paths, jobs) {
+    const prefix = dir + "/" + tag + toString(i)
+    const lines: string[] = []
+    for l in split(rawText(prefix + ".stdout"), "\n") {
+      if trim(l) != "" { lines.push(l) }
+    }
+    if lines.length != group.length {
+      let e = trim(rawText(prefix + ".stderr"))
+      if e.length > 600 { e = e.slice(0, 600) }
+      return {
+        err: "vl check --batch wrote \{lines.length} records for \{group.length} files (exit \{waveRc(prefix)}): "
+          + e,
+        records: records,
+      }
+    }
+    let k = 0
+    for l in lines {
+      const rec = parseRecord(l)
+      if rec is string {
+        return { err: "vl check --batch record \{k}: " + rec, records: records }
+      }
+      if rec.file != group[k] {
+        return {
+          err: "vl check --batch record \{k} names "
+            + rec.file
+            + ", expected "
+            + group[k],
+          records: records,
+        }
+      }
+      records[group[k]] = rec
+      k = k + 1
+    }
+    i = i + 1
+  }
+  return { err: "", records: records }
+}
+
+// ── CI sharding ───────────────────────────────────────────────────────────────────────
+
+// `$VL_CI_SHARD`'s `<k>/<n>` as [k, n]; [1, 1] when `text` is empty; null when malformed.
+export function parseShard(text: string): i32[] | null {
+  if text == "" { return [1, 1] }
+  const p = split(text, "/")
+  if p.length != 2 { return null }
+  const k = parseI32(p[0])
+  const n = parseI32(p[1])
+  if k == null || n == null { return null }
+  if n < 1 || k < 1 || k > n { return null }
+  return [k, n]
+}
+
+// The k-th of n round-robin shares of `xs`.
+export function share(xs: string[], k: i32, n: i32): string[] {
+  const out: string[] = []
+  let i = 0
+  for x in xs {
+    if i % n == k - 1 { out.push(x) }
+    i = i + 1
+  }
+  return out
+}
+
+// ── the native-align tier plan ────────────────────────────────────────────────────────
+
+// The tiers in the order they register: RUN and TRAP run the case, the rest check it.
+export const TIERS = ["run", "trap", "reject", "accept", "emit-reject"]
+
+// Every tier `src`'s directives claim; a well-formed case claims exactly one. `@log` selects
+// RUN; `@no-instantiate` is ACCEPT and is pushed unguarded, so with `@run` it is ambiguous;
+// ACCEPT is otherwise the residue of the check-tier directives.
+export function tiersOf(src: string): string[] {
+  const t: string[] = []
+  if hasDirective(src, "emit-error") { t.push("emit-reject") }
+  if hasDirective(src, "error") { t.push("reject") }
+  if hasDirective(src, "trap") { t.push("trap") }
+  if hasDirective(src, "no-instantiate") { t.push("accept") }
+  if hasDirective(src, "run") || directiveArgs(src, "log").length > 0 {
+    t.push("run")
+  }
+  if t.length == 0 {
+    for d in ["check", "warning", "hint", "info"] {
+      if hasDirective(src, d) {
+        t.push("accept")
+        break
+      }
+    }
+  }
+  return t
+}
+
+// A host directory's tiers: every tier, or only the named ones.
+export type HostDir = { dir: string, tiers: string[] }
+
+function dirOf(rel: string): string { return split(rel, "/")[0] }
+
+function inHostDir(dirs: HostDir[], rel: string, tier: string): boolean {
+  const d = dirOf(rel)
+  for h in dirs {
+    if h.dir != d { continue }
+    if h.tiers.length == 0 { return true }
+    for t in h.tiers {
+      if t == tier { return true }
+    }
+  }
+  return false
+}
+
+function isLowerUnderscore(b: i32): boolean {
+  return (b >= 97 && b <= 122) || b == 95
+}
+
+// `__<area>_<name>__` for a host intrinsic area: `<area>_` then a run of `[a-z_]` holding
+// `__` after at least one byte.
+function hasHostIntrinsic(s: string): boolean {
+  for area in ["args", "env", "fs", "proc"] {
+    const needle = "__" + area + "_"
+    let from = 0
+    while true {
+      const k = indexOfFrom(s, needle, from)
+      if k < 0 { break }
+      let i = k + needle.length
+      const start = i
+      while i < s.length && isLowerUnderscore(s[i]) { i = i + 1 }
+      const run = s.slice(start, i)
+      if run.length >= 3 && indexOfFrom(run, "__", 1) >= 1 { return true }
+      from = k + 1
+    }
+  }
+  return false
+}
+
+// Whether a source imports a host-backed module or a host intrinsic, or is `@skip`.
+export function isHostSource(src: string): boolean {
+  if hasDirective(src, "skip") { return true }
+  for m in ["args", "env", "fs", "process", "test"] {
+    if src.includes("\"std:" + m + "\"") { return true }
+  }
+  return hasHostIntrinsic(src)
+}
+
+function isStdNameByte(b: i32): boolean {
+  return (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
+}
+
+// The `std:` modules `src` names in a `"std:<name>"` string, in order.
+export function stdNames(src: string): string[] {
+  const out: string[] = []
+  let from = 0
+  while true {
+    const k = indexOfFrom(src, "\"std:", from)
+    if k < 0 { return out }
+    let i = k + 5
+    while i < src.length && isStdNameByte(src[i]) { i = i + 1 }
+    if i > k + 5 && i < src.length && src[i] == 34 {
+      out.push(src.slice(k + 5, i))
+    }
+    from = k + 1
+  }
+}
+
+// What a runner says about one corpus: every case placed in exactly one bucket.
+export type AlignPlan = {
+  // The asserted cases of each tier, in `TIERS` order, after the subset and the shard.
+  tiers: string[][],
+  // The I8 holdouts, graded by their emit refusal alone.
+  held: string[],
+  // Excluded cases, each with the tier it would be asserted in (after the shard).
+  excluded: string[],
+  excludedTier: string[],
+  // Every case the subset kept, before the shard; and every excluded case, before it.
+  tiered: string[],
+  allExcluded: string[],
+  // Files claiming more than one tier (`rel → a + b`), and files claiming none.
+  ambiguous: string[],
+  unclassified: string[],
+}
+
+// The policy a plan is made under: the named exclusions and host cases (each with its
+// reason), the host directories, the holdout programs, the stratum, whether to assert the
+// whole corpus, and the shard.
+export type AlignPolicy = {
+  exclusions: Map<string, string>,
+  hostNamed: Map<string, string>,
+  hostDirs: HostDir[],
+  holdouts: Map<string, string>,
+  stratum: i32,
+  full: boolean,
+  shardK: i32,
+  shardN: i32,
+}
+
+// Every `.vl` a case's verdict reads under `cases`: the file, or a module case's directory.
+export function caseSources(cases: string, rel: string): string[] {
+  if !startsWith(rel, "modules/") { return [rel] }
+  const p = split(rel, "/")
+  return walkVl(cases, p[0] + "/" + p[1])
+}
+
+function stdImports(cases: string, rel: string): string[] {
+  const out: string[] = []
+  for f in caseSources(cases, rel) {
+    for m in stdNames(rawText(cases + "/" + f)) { out.push(m) }
+  }
+  return out
+}
+
+// Why the default run asserts `rel` in `tier` at `rank` within its directory; "" when only
+// the full run does.
+export function hostFaceReason(
+  cases: string,
+  pol: AlignPolicy,
+  rel: string,
+  tier: string,
+  rank: i32,
+): string {
+  const named = pol.hostNamed[rel]
+  if named != null { return named }
+  if inHostDir(pol.hostDirs, rel, tier) { return "host directory" }
+  for f in caseSources(cases, rel) {
+    if isHostSource(rawText(cases + "/" + f)) { return "host source" }
+  }
+  if tier == "emit-reject" { return "emit-reject tier" }
+  if rank < pol.stratum { return "tier stratum" }
+  return ""
+}
+
+function tierIndex(t: string): i32 {
+  let i = 0
+  for x in TIERS {
+    if x == t { return i }
+    i = i + 1
+  }
+  return -1
+}
+
+// The default subset of one tier's sorted cases: what `hostFaceReason` names, then one case
+// per `std:` module the tier imports that no kept case imports.
+function subset(
+  cases: string,
+  pol: AlignPolicy,
+  tier: string,
+  all: string[],
+): string[] {
+  const keep: Map<string, boolean> = Map()
+  const rank: Map<string, i32> = Map()
+  for rel in all {
+    const d = dirOf(rel)
+    const r = rank[d] ?? 0
+    rank[d] = r + 1
+    if hostFaceReason(cases, pol, rel, tier, r) != "" { keep[rel] = true }
+  }
+  const held: Map<string, boolean> = Map()
+  for rel in all {
+    if keep[rel] == null { continue }
+    for m in stdImports(cases, rel) { held[m] = true }
+  }
+  for rel in all {
+    const fresh: string[] = []
+    for m in stdImports(cases, rel) {
+      if held[m] == null { fresh.push(m) }
+    }
+    if fresh.length == 0 { continue }
+    keep[rel] = true
+    for m in fresh { held[m] = true }
+  }
+  const out: string[] = []
+  for rel in all {
+    if keep[rel] != null { out.push(rel) }
+  }
+  return out
+}
+
+// The plan for the corpus under `cases` (an absolute directory).
+export function alignPlan(cases: string, pol: AlignPolicy): AlignPlan {
+  const tiers: string[][] = [[], [], [], [], []]
+  const held: string[] = []
+  const excluded: string[] = []
+  const excludedTier: string[] = []
+  const ambiguous: string[] = []
+  const unclassified: string[] = []
+  for rel in sortStrings(walkVl(cases, "")) {
+    const ts = tiersOf(rawText(cases + "/" + rel))
+    if ts.length > 1 {
+      ambiguous.push(rel + " → " + join(ts, " + "))
+    } else if ts.length == 0 {
+      unclassified.push(rel)
+    } else if pol.exclusions[rel] != null {
+      excluded.push(rel)
+      excludedTier.push(ts[0])
+    } else if pol.holdouts["tests/cases/" + rel] != null {
+      held.push(rel)
+    } else {
+      tiers[tierIndex(ts[0])].push(rel)
+    }
+  }
+  if !pol.full {
+    let i = 0
+    for t in TIERS {
+      tiers[i] = subset(cases, pol, t, tiers[i])
+      i = i + 1
+    }
+  }
+  const tiered: string[] = []
+  for t in tiers {
+    for rel in t { tiered.push(rel) }
+  }
+  const allExcluded = excluded.slice(0, excluded.length)
+  let shardedEx = excluded
+  let shardedTier = excludedTier
+  if pol.shardN > 1 {
+    let i = 0
+    for t in TIERS {
+      tiers[i] = share(tiers[i], pol.shardK, pol.shardN)
+      i = i + 1
+    }
+    shardedEx = []
+    shardedTier = []
+    let j = 0
+    for rel in excluded {
+      if j % pol.shardN == pol.shardK - 1 {
+        shardedEx.push(rel)
+        shardedTier.push(excludedTier[j])
+      }
+      j = j + 1
+    }
+  }
+  return {
+    tiers: tiers,
+    held: held,
+    excluded: shardedEx,
+    excludedTier: shardedTier,
+    tiered: tiered,
+    allExcluded: allExcluded,
+    ambiguous: ambiguous,
+    unclassified: unclassified,
+  }
+}
+
+// The cases of `tier` in `plan`.
+export function tierCases(plan: AlignPlan, tier: string): string[] {
+  return plan.tiers[tierIndex(tier)]
+}

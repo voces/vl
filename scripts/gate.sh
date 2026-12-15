@@ -257,7 +257,7 @@ OWN_ROW='tests/vl_scaling_shape_test.ts'
 # Filtered in bash, not with `--ignore`: `--ignore` next to an explicit multi-glob file
 # LIST is order-sensitive (measured: the same flag, same files, excluded the file with one
 # argument order and not another).
-CI_NATIVE=$(ls tests/selfhost_native_*_test.ts tests/vl_*_test.ts | grep -vxF "$OWN_ROW")
+CI_NATIVE=$(ls tests/vl_*_test.ts | grep -vxF "$OWN_ROW")
 DEDUPE=$(printf '%s\n%s\n' "$CI_NATIVE" "$OWN_ROW" | sort -u | paste -sd, -)
 
 # ROW 1 TAKES THE COMPLEMENT. `deno task test` is the row that gives way, not ci-native:
@@ -271,15 +271,17 @@ DEDUPE=$(printf '%s\n%s\n' "$CI_NATIVE" "$OWN_ROW" | sort -u | paste -sd, -)
 # THE CORPUS ORACLE (tests/cases_wasm_{0..3}_test.ts) is the V8 face of the ~5,300-fixture
 # tests/cases corpus, and it carries the corpus's content here: @error message text and spans,
 # @warning/@hint/@info, and an error-tier lint on a case that declares none. Neither face covers
-# the other: ci-native's selfhost_native_align_test.ts alone grades the CLI's diagnostic STAGE
+# the other: ci-native's tests/vl-align/native_align.test.vl alone grades the CLI's diagnostic STAGE
 # and the whole-graph `vl check` of a multi-file case (a mutation of each reds one face only).
 # GATE_V8_CORPUS=0 drops the oracle from row 1 (checks-suites runs it in CI).
 ORACLE=$(ls tests/cases_wasm_*_test.ts | paste -sd, -)
 [ "${GATE_V8_CORPUS:-1}" = 1 ] && ROW1_IGNORE="$DEDUPE" || ROW1_IGNORE="$DEDUPE,$ORACLE"
 # shellcheck disable=SC2086
 run "deno task test"           deno test --preload tests/support/signal_guard.ts -A --no-check --parallel --ignore="$ROW1_IGNORE" tests/
+# The corpus alignment (`vl test` over tests/vl-align), then the row's Deno files.
+ci_native_align() { VL_WASM_TOOLS= bash scripts/vl-test.sh "" "" tests/vl-align && "$@"; }
 # shellcheck disable=SC2086
-run "ci-native"                env SELFHOST_NATIVE_ALIGN=1 deno test --preload tests/support/signal_guard.ts -A --no-check --parallel $CI_NATIVE
+run "ci-native"                ci_native_align env SELFHOST_NATIVE_ALIGN=1 deno test --preload tests/support/signal_guard.ts -A --no-check --parallel $CI_NATIVE
 # tsc --noEmit over the root tree and lsp/ (deno-deprecation.md, "Typecheck and lint"). The
 # suites run with types stripped and esbuild does not check, so a type error is caught only here.
 run "tsc"                      bash -c 'node_modules/.bin/tsc -p tsconfig.json && node_modules/.bin/tsc -p lsp/tsconfig.json'

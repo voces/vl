@@ -20,7 +20,7 @@ of each row, backticked, `*` = any run of characters).
 
 | Files | What it grades | `gate.sh` row | `ci.yml` job |
 | --- | --- | --- | --- |
-| `selfhost_native_*_test.ts` | The native `vl` binary on the seed, end to end: corpus alignment, diagnostics, GC, `build -O` | `ci-native` | `ci-native` shards |
+| `vl-align/*.test.vl` | The corpus alignment: every `tests/cases/` case graded end to end by the native `vl` on the seed, through `scripts/lib/directives.vl`. Run: `bash scripts/vl-test.sh "" "" tests/vl-align` | `ci-native` | `ci-native` shards |
 | `vl_*_test.ts` | The `vl` CLI, compiler, linter, formatter, std and the repo's own ratchets; most spawn the binary | `ci-native` | `ci-native` shards |
 | `cases_wasm_*_test.ts` | The corpus oracle: `tests/cases/` through the seed driven as a wasm module (shard files over `tests/support/casesWasmOracle.ts`) | `deno task test` | `checks`, "Corpus oracle on the wasm compiler" |
 | `node/oracle_*.ts` | The independent oracle (`scripts/oracle/`, which runs under Node): every `docs/spec/` example that says what it prints, run in the definitional interpreter and compared, plus its verdict table. Reads files only | `node tests` | `ci-release-shape`, and `ci`'s docs-only step (`oracle_smoke`) |
@@ -66,7 +66,7 @@ only off pull requests in `ci-cost`.
 | `// @skip` | Not graded |
 
 The authoritative list and rules are the headers of `tests/support/casesWasmOracle.ts` and
-`tests/selfhost_native_align_test.ts`.
+`tests/vl-align/native_align.test.vl`.
 
 ## Other instruments, not Deno suites
 
