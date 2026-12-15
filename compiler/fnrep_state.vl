@@ -240,26 +240,83 @@ export function fnrepLeavesReset() {
   return 0
 }
 
-// The storage the decision gave each value call of a class it kept, by (unit position, the call's
-// source node), keyed as the dispatch arms (`ir_fnrep.vl:flipCallKey`): 1 a tag, 0 a closure.
-let fnrepCallTab: {[i64]: i32} = Map()
+// Call plans: how each value call calls, one per (unit position, call source), its id taken when the
+// call is built and its plan written once after the decision (`ir_fnrep.vl:irFnrepCallPlans`):
+// through a tag, a plain closure, or field `field` of the `$closure_k` bundle of `k` keys, read at
+// `$fnsig` type `sig`; none (-1) where the decision kept no class.
+export const PLAN_CLOSURE = 0
+export const PLAN_TAG = 1
+export const PLAN_BUNDLE = 2
+let planOfCall: {[i64]: i32} = Map()
+let planKind: i32[] = []
+let planK: i32[] = []
+let planField: i32[] = []
+let planSig: i32[] = []
+
+// The plan id of call `call` of the unit at position `pos`, taken on first ask; -1 for no call.
+export function fnrepCallPlan(pos: i32, call: i32): i32 {
+  if call < 0 { return -1 }
+  const key = fnrepLocKey(pos, call)
+  const p = planOfCall[key] ?? -1
+  if p >= 0 { return p }
+  planOfCall[key] = planKind.length
+  planKind.push(-1)
+  planK.push(0)
+  planField.push(-1)
+  planSig.push(-1)
+  return planKind.length - 1
+}
+
+// Plan `p`'s kind (`PLAN_*`, -1 for none); a bundle plan's key count, field and `$fnsig` type.
+export function fnrepPlanKind(p: i32): i32 {
+  return if p >= 0 && p < planKind.length { planKind[p] } else { -1 }
+}
+export function fnrepPlanK(p: i32): i32 { return planK[p] }
+export function fnrepPlanField(p: i32): i32 { return planField[p] }
+export function fnrepPlanSig(p: i32): i32 { return planSig[p] }
 
 // Whether call `call` of the unit at position `pos` goes through a tag (1), a closure (0), or a
 // class the decision did not keep (-1).
 export function fnrepCallStorage(pos: i32, call: i32): i32 {
-  if call < 0 { return -1 }
-  return fnrepCallTab[fnrepLocKey(pos, call)] ?? -1
+  const k = if call >= 0 { fnrepPlanKind(planOfCall[fnrepLocKey(pos, call)] ?? -1) } else { -1 }
+  return if k < 0 { -1 } else if k == PLAN_TAG { 1 } else { 0 }
 }
 
-// Records that storage (1 or 0).
-export function fnrepCallStorageSet(pos: i32, call: i32, tagged: i32) {
-  if call >= 0 { fnrepCallTab[fnrepLocKey(pos, call)] = tagged }
+// Records call `call` of unit `pos`'s plan; `k`, `field` and `sig` are read for a bundle only.
+export function fnrepCallPlanSet(
+  pos: i32,
+  call: i32,
+  kind: i32,
+  k: i32,
+  field: i32,
+  sig: i32,
+) {
+  const p = fnrepCallPlan(pos, call)
+  if p < 0 { return 0 }
+  planKind[p] = kind
+  planK[p] = k
+  planField[p] = field
+  planSig[p] = sig
   return 0
 }
 
-// Forgets every decided call.
+// Forgets every plan's contents; the ids built calls hold stay.
+export function fnrepCallPlansClear() {
+  let p = 0
+  while p < planKind.length {
+    planKind[p] = -1
+    p = p + 1
+  }
+  return 0
+}
+
+// Forgets every plan and id, for a new compile.
 export function fnrepCallsReset() {
-  fnrepCallTab = Map()
+  planOfCall = Map()
+  planKind = []
+  planK = []
+  planField = []
+  planSig = []
   return 0
 }
 
@@ -272,12 +329,9 @@ let convPars: i32[][] = []
 let convRet: i32[] = []
 // A class's entries at its call keys: each creation (slot, node) it gave them stores one per key,
 // a conversion entry's index or -1 for its slot's own (`fnrepBundleAt`), in the struct `$closure_k`
-// for its class's `k` keys; each call through the class reads the field of its key
-// (`fnrepCallField`), keyed by its unit and source node.
+// for its class's `k` keys; each call through the class reads the field of its key (its plan,
+// `fnrepCallPlan`).
 let bunAt: {[i64]: i32[]} = Map()
-let callField: {[i64]: i32} = Map()
-let callK: {[i64]: i32} = Map()
-let callSig: {[i64]: i32} = Map()
 let bunTy: {[i32]: i32} = Map()
 
 function convAtKey(fe: i32, at: i32): i64 {
@@ -332,34 +386,6 @@ export function fnrepBundleSet(fe: i32, at: i32, js: i32[]) {
   return 0
 }
 
-// The field index among its class's keys that value call `call` of unit `pos` reads, or -1; and
-// its class's key count.
-export function fnrepCallField(pos: i32, call: i32): i32 {
-  return callField[convAtKey(pos + 1, call)] ?? -1
-}
-export function fnrepCallK(pos: i32, call: i32): i32 {
-  return callK[convAtKey(pos + 1, call)] ?? 0
-}
-
-// The `$fnsig` type the decision read that call's key at, which lowering checks its own against.
-export function fnrepCallSig(pos: i32, call: i32): i32 {
-  return callSig[convAtKey(pos + 1, call)] ?? -1
-}
-
-// Records that call `call` of unit `pos` reads field `i` of `k`, its key at `$fnsig` type `sig`.
-export function fnrepCallFieldSet(
-  pos: i32,
-  call: i32,
-  i: i32,
-  k: i32,
-  sig: i32,
-) {
-  callField[convAtKey(pos + 1, call)] = i
-  callK[convAtKey(pos + 1, call)] = k
-  callSig[convAtKey(pos + 1, call)] = sig
-  return 0
-}
-
 // The heap type of `$closure_k`, or -1 before it is minted; and each minted `k`.
 export function fnrepBundleTy(k: i32): i32 { return bunTy[k] ?? -1 }
 export function fnrepBundleTySet(k: i32, idx: i32) {
@@ -379,9 +405,6 @@ export function fnrepConvsReset() {
   convPars = []
   convRet = []
   bunAt = Map()
-  callField = Map()
-  callK = Map()
-  callSig = Map()
   bunTy = Map()
   return 0
 }
