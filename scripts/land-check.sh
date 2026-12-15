@@ -47,17 +47,26 @@ for try in 1 2 3 4 5 6; do
   [ "$state" != unknown ] || [ "$try" = 6 ] && break
   sleep 15
 done
+# A PR lands on CI's full tier: its last planned push carries the `full` label (lane-brief.md,
+# Landing), and the label stays on every later push, so the newest CI run below is a full one.
+labels=$(gh api "repos/voces/vl/pulls/$pr" -q '[.labels[].name] | join(" ")')
+[[ " $labels " == *" full "* ]] || { echo "LAND-NO: add the \`full\` label (CI's full tier) and land-check again once its run is green"; exit 1; }
 # Each check by its newest run alone (land-check-newest.jq): a Sweep re-run by a later label
 # cancels its first run, and that cancelled copy is superseded, not red.
 bad=$(gh api "repos/voces/vl/commits/$sha/check-runs" --paginate -q '.check_runs[]' \
   | jq -rs -f "$here/land-check-newest.jq")
 # CI has run to its end on this head: the jobs its paths trigger are the ones its workflow run
-# holds, so the run, not a fixed count, says whether CI is partial or not yet started.
+# holds, so the run, not a fixed count, says whether CI is partial or not yet started. The newest
+# run decides: a label re-runs CI on the same head, and the `full` label's run cancels the fast run
+# before it (ci.yml's tier), while any other label's run skips every job, so a `skipped` run is no
+# reading and a cancelled one is superseded.
 runs=$(gh api "repos/voces/vl/actions/runs?head_sha=$sha&event=pull_request" --paginate \
-  -q '.workflow_runs[] | select(.name == "CI") | .status + " " + (.conclusion // "none")')
+  -q '.workflow_runs[] | select(.name == "CI" and .conclusion != "skipped") | .created_at + " " + .status + " " + (.conclusion // "none")' \
+  | sort)
 [ -n "$runs" ] || { echo "LAND-NO: no CI workflow run on $sha (not started, or a merge conflict)"; exit 1; }
-! printf '%s\n' "$runs" | grep -vqx 'completed success' \
-  || { echo "LAND-NO: CI on $sha is not a completed success:"; printf '%s\n' "$runs"; exit 1; }
+newest=$(printf '%s\n' "$runs" | tail -n 1 | cut -d' ' -f2-)
+[ "$newest" = "completed success" ] \
+  || { echo "LAND-NO: CI on $sha is not a completed success (newest run last):"; printf '%s\n' "$runs"; exit 1; }
 [ -z "$bad" ] || { echo "LAND-NO: checks not green on $sha:"; echo "$bad"; exit 1; }
 [ "$state" = clean ] || [ "$state" = unstable ] || { echo "LAND-NO: mergeable_state=$state"; exit 1; }
 git fetch -q origin master "refs/pull/$pr/head"
