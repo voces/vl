@@ -566,10 +566,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   cell), a hole parameter a by-name call handed the forwarder, a `let`-bound record, or a lambda a
   nested literal holds; running them folds into FNREP R4-6.
 - Gap: a map whose values are a tagged set's ids, handed to an un-annotated parameter under a
-  non-string key, is read whole (walked, `.length`) off the parameter itself or a loop variable
-  over it at the string-keyed map's storage; the check refuses that read (`fnTagDecide`,
-  `ftParamPlaceNodes`), while a keyed read, a binding, a return or a field read runs. Removed by
-  FNREP R4-6, when the instance's parameter read is lowered at its handed key.
+  non-string key, is read whole (walked, `.length`) at the string-keyed map's storage where the
+  read is the parameter itself, a loop variable over it, or a binding of that loop variable; the
+  check refuses those reads (`fnTagDecide`, `ftParamPlaceNodes`). A keyed read, a binding, a
+  return, a call argument, a join arm, a lambda's capture and a field or element read are lowered
+  at the handed map and run. Removed by FNREP R4-6, when the instance's parameter read is lowered
+  at its handed key.
 - Gap: the check's rule makes a set an extern where any one of its whole deliveries passes
   `ftCloCovers`, not only where every delivery does; it folds into one per-set decision over the
   gathered deliveries, removed with the check's rule by FNREP R4-6.
