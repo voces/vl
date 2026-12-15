@@ -118,9 +118,7 @@ print(make(2).v) // refused: member access '.v' on non-object void — `make` en
 ```
 
 ```vl
-function g(a: i32) {
-  print(a)
-}
+function g(a: i32) { print(a) }
 const x = g(1) // refused: `g(…)` returns no value (`void`), so it cannot initialize `x`
 ```
 
