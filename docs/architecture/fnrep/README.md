@@ -195,6 +195,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/fnrep_state.vl:fnrepLeafSet`: the id leaf of each creation the walk saw that names
     its member, by (`fnStmts` slot, source): its member's id in a Tag class, none in a Closure
     class; an undo clears it. Two classes creating at one key are both held (`held-shared-node`).
+  - `compiler/check_elab_cap.vl:fnTagConvNote` (fed by `compiler/check_assignable.vl:fvaMakerRowAt`):
+    the conversion rows, one per maker converted at a closed result, each with its result's set.
+    Read by the conversion entries (`fnTagConvRows`) and by the tag decision through
+    `fnTagConvSetsApart`.
   - Legacy co-producer, run first, removed by FNREP R4-6: `compiler/check_fn_tag.vl:fnTagDecide`, the check's tag decision (its
     rule is `ftDecideByRule`, below). It marks each set it tags and that set's leaves through
     `compiler/check_elab_cap.vl:fnTagMark` and `fnTagLeafJoin` (`fnTagLeafId`, `fnTagLeafSetOf`),
@@ -269,8 +273,12 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     takes its signature from there, nor where a set is handed to callbacks at two closed function
     types (`ftSigsAgree`); and, at a function type, not where a set the extern worklist
     reaches from it by nesting or a slot join is such a set or holds members that return differing
-    types at the delivery's parameters (`ftRetsApart`). The deliveries are gathered before any is
-    decided. The leaves are the member
+    types at the delivery's parameters (`ftRetsApart`). A delivery of the result set of a maker the
+    check converts at two or more closed results (`compiler/check_elab_cap.vl:fnTagConvSetsApart`,
+    each conversion entry reading its result through the set, which one closure cannot be), whose
+    every tail value is a call the check recorded `ADOPT_CALL`
+    (`compiler/check_fit_rules.vl:adoptCallAt`), is no whole delivery of the set: its type still
+    counts among the set's delivered signatures (`ftSigsAgree`). The deliveries are gathered before any is decided. The leaves are the member
     reads typed at the set; a read of a member whose type names no set (not a direct callee) is
     a leaf of the smallest tagged set holding it, so a write into a holder of the set stores the
     id. A set a call hands a hole lambda that two members provably call at differing closed
@@ -666,6 +674,14 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`held-shared-set`): the builder's closure-to-id cross (`compiler/ir_build.vl:tagCrossTakes`,
   through `tagCloTy`) finds the members on a tagged type, not the class the decision decided at the
   node. Removed by FNREP R4-5a when the cross reads the decided class at its node.
+- The tag decision's two-result rule re-derives each conversion row's instance result
+  (`compiler/check_fn_tag.vl:ftConvAsIs`, a member re-instanced at the row's parameters) beside the
+  conversion entry's own instancing in mono; the two must agree, and a row that cannot be judged
+  stops counting. Removed when both read one instance result per row.
+- The tag decision reads `ADOPT_CALL` through its own index (`compiler/check_fn_tag_sig.vl:ftDeliveriesNew`)
+  beside the instance side's (`compiler/inst_adopt.vl:instAdoptCallAt`), which also follows a
+  rewrite's copy to its source and drops a term whose destination is open; the two disagree there.
+  Removed when both read one lookup beside the producer.
 - The check's tag decision writes a set's storage after its mint
   (`compiler/check_elab_cap.vl:fnTagMark`), and the guard sees only the rep layer's reads
   (`rtGo`, `repIdGo`), not the other storage readers (the field codes, the shape rows, the seal

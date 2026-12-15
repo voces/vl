@@ -12,8 +12,12 @@ import {
   fnNameIsLambda,
   nodeAt,
   nodeChildren,
+  tailValueLeaves,
 } from "./ast"
 import {
+  ADOPT_CALL,
+  adoptTermKind,
+  adoptTermSrc,
   elabPinMark,
   elabPinRollback,
   fnSetHasCapturingLambda,
@@ -182,7 +186,7 @@ function ftNoOneClo(e: i32, t: i32, v: i32): boolean {
 }
 
 // Every set, and each set's whole deliveries: the set, the destination's type, the value; and per
-// set the function types it is delivered at.
+// set the function types it is delivered at; and the calls recorded `ADOPT_CALL`, which deliver none.
 export type FtDels = {
   dlAll: i32[],
   dlSet: i32[],
@@ -190,10 +194,18 @@ export type FtDels = {
   dlVal: i32[],
   dlFnTys: {[i32]: i32[]},
   dlCbTys: {[i32]: i32[]},
+  dlAdopted: {[i32]: boolean},
+  dlConvSets: {[i32]: boolean},
 }
 
-// No deliveries yet, among sets `all`.
-export function ftDeliveriesNew(all: i32[]): FtDels {
+// No deliveries yet, among sets `all`; `conv` the sets a conversion keeps (`fnTagConvSetsApart`).
+export function ftDeliveriesNew(all: i32[], conv: {[i32]: boolean}): FtDels {
+  const adopted: {[i32]: boolean} = Map()
+  let j = 0
+  while j < adoptTermSrc.length {
+    if adoptTermKind[j] == ADOPT_CALL { adopted[adoptTermSrc[j]] = true }
+    j = j + 1
+  }
   return {
     dlAll: all,
     dlSet: [],
@@ -201,15 +213,34 @@ export function ftDeliveriesNew(all: i32[]): FtDels {
     dlVal: [],
     dlFnTys: Map(),
     dlCbTys: Map(),
+    dlAdopted: adopted,
+    dlConvSets: conv,
   }
 }
 
-// Notes set `e` delivered as value `v` (-1 for none) at type `t`.
-export function ftDelivery(d: FtDels, e: i32, t: i32, v: i32) {
+// Notes set `e` delivered as value `v` (-1 for none) at type `t`, at site `at`. A site whose every
+// tail value is a call recorded `ADOPT_CALL` delivers its instance's result built at `t`: only its
+// signature counts.
+export function ftDelivery(d: FtDels, e: i32, t: i32, v: i32, at: i32) {
+  if (d.dlConvSets[e] ?? false) && ftAdoptedCallsAt(d.dlAdopted, at) {
+    return ftDeliverySig(d, e, t)
+  }
   d.dlSet.push(e)
   d.dlTy.push(t)
   d.dlVal.push(v)
   ftDeliverySig(d, e, t)
+}
+
+// Whether every tail value of site `at` is a call in `adopted`: one whose open result the check
+// recorded delivered at a closed destination (`ADOPT_CALL`), each built there by its own instance.
+function ftAdoptedCallsAt(adopted: {[i32]: boolean}, at: i32): boolean {
+  if at < 0 { return false }
+  const ts: i32[] = []
+  tailValueLeaves(at, ts)
+  for x in ts {
+    if !(adopted[x] ?? false) { return false }
+  }
+  return ts.length > 0
 }
 
 // Notes that set `e` is delivered whole at type `t`, as `ftSigsAgree` reads it.
