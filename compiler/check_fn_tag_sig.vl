@@ -5,15 +5,19 @@ import {
   ArrayLit,
   Call,
   FieldInit,
+  ForIn,
   FuncDecl,
   Ident,
   Index,
   LetDecl,
+  LoopVar,
   Member,
+  Node,
   NumLit,
   ObjLit,
   P,
   Param,
+  RetStmt,
   fnNameIsLambda,
   nodeAt,
   nodeChildren,
@@ -482,6 +486,8 @@ export function ftValueCalls(): {[i32]: i32[]} {
   ftUnfollowedArgs = []
   ftOddHanded = Map()
   ftLitLambdaCalls = []
+  ftParamPlaces = []
+  ftPassed = Map()
   // A hole parameter's calls, as field name ("" for the parameter itself) and call; the types each
   // direct call hands it.
   const fieldCalls: {[i32]: string[]} = Map()
@@ -528,10 +534,15 @@ export function ftValueCalls(): {[i32]: i32[]} {
     // un-annotated `const` (`calleeFnDeclOf`), else each member of the set its callee holds.
     const cd = if cf >= 0 { ftCalleeFnOf(cf, [], false, [false]) } else { -1 }
     const runs: i32[] = if cd >= 0 { [cd] } else if s >= 0 { fnTagMembers(s) } else { [] }
+    if n is Ident && ftParamPlace(x, []) { ftParamPlaces.push(x) }
+    ftMarkPassed(n)
     // A call of a lambda written inside a literal, which the check types apart from the call.
     if n is Call && cd >= 0 && !ftCalleePlain(cf) { ftLitLambdaCalls.push(x) }
-    // A call that runs no function the check names hands its function values nowhere it follows.
-    const held = cf >= 0 && (nodeAt(cf) is Member || nodeAt(cf) is Index)
+    // A call that runs no function the check names hands its function values nowhere it follows;
+    // a list's or map's own method stores them in the container, which the check reads.
+    const held = cf >= 0
+      && (nodeAt(cf) is Index
+      || nodeAt(cf) is Member && !ftContainerMethod(cf))
     if n is Call && runs.length == 0 && pd < 0 && held {
       for a in n.callArgs { ftUnfollowedArgs.push(parenPeelIx(a)) }
     }
@@ -627,6 +638,105 @@ let ftHandedLast: {[i32]: i32[]} = Map()
 let ftHoleParamLast: {[i32]: i32} = Map()
 // The arguments of calls that run no function the check names (`ftValueCalls`).
 let ftUnfollowedArgs: i32[] = []
+// Whether member callee `cf` is read off a list or a map, past one `| null`: its own method.
+function ftContainerMethod(cf: i32): boolean {
+  const m = nodeAt(cf)
+  const t = if m is Member { nodeTyIxOf(parenPeelIx(m.memObj)) } else { -1 }
+  const o = if t >= 0 && t < T.tys.length { tyAt(nonNullTy(t)) } else { null }
+  return o is TyArray || o is TyMap
+}
+
+// The reads of an un-annotated parameter itself, or of a loop variable over one (`ftParamPlace`).
+let ftParamPlaces: i32[] = []
+// The expressions read by a key (`.get`, `.has`, `.set`, `.delete`, an index), or bound, returned
+// or handed to a call, rather than read whole where they stand.
+let ftPassed: {[i32]: boolean} = Map()
+
+// The parameter reads `ftValueCalls` found read whole where they stand.
+export function ftParamPlaceNodes(): i32[] {
+  const out: i32[] = []
+  for x in ftParamPlaces {
+    if !(ftPassed[x] ?? false) { out.push(x) }
+  }
+  return out
+}
+
+// Notes the operands node `n` reads by a key, binds, returns or hands on (`ftPassed`).
+function ftMarkPassed(n: Node) {
+  const keyed = if n is Member
+    && (n.memProp == "get"
+    || n.memProp == "has"
+    || n.memProp == "set"
+    || n.memProp == "delete") { n.memObj } else { -1 }
+  const indexed = if n is Index { n.idxArr } else { -1 }
+  const bound = if n is LetDecl { n.letInit } else { -1 }
+  const returned = if n is RetStmt { n.retArg } else { -1 }
+  const args: i32[] = if n is Call { n.callArgs } else { [] }
+  const ops: i32[] = [keyed, indexed, bound, returned]
+  for o in args { ops.push(o) }
+  for o in ops {
+    const leaves: i32[] = []
+    if o >= 0 { tailValueLeaves(parenPeelIx(o), leaves) }
+    for l in leaves { ftPassed[parenPeelIx(l)] = true }
+  }
+  if n is FuncDecl && fnNameIsLambda(n.fnName) {
+    ftMarkCaptured(n.fnBody, n.fnParams)
+  }
+}
+
+// Notes each read under `ix` of a parameter not in `own`, a lambda's capture, as passed; a nested
+// lambda is left to its own visit.
+function ftMarkCaptured(ix: i32, own: i32[]) {
+  if ix < 0 || ix >= P.nodes.length { return 0 }
+  const n = nodeAt(ix)
+  const d = if n is Ident { identDeclOf(ix) } else { -1 }
+  if d >= 0 && d < P.nodes.length && nodeAt(d) is Param && !i32ListHas(own, d) {
+    ftPassed[ix] = true
+  }
+  if n is FuncDecl { return 0 }
+  for k in nodeChildren(ix) { ftMarkCaptured(k, own) }
+  return 0
+}
+
+// Whether `x` reads an un-annotated parameter itself, a loop variable over one, or an
+// un-annotated binding of such a loop variable (a copy of the parameter itself runs); `seen`
+// holds the declarations already crossed.
+function ftParamPlace(x: i32, seen: i32[]): boolean {
+  const d = if x >= 0 && x < P.nodes.length && nodeAt(x) is Ident { identDeclOf(x) } else { -1 }
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  const bare = if dn is Param { dn.parType < 0 } else { false }
+  const lp = if dn is LoopVar { dn.lvLoop } else { -1 }
+  const li = if dn is LetDecl && dn.letType < 0 { parenPeelIx(dn.letInit) } else { -1 }
+  if bare || i32ListHas(seen, d) { return bare }
+  seen.push(d)
+  if li >= 0 { return ftLoopVarRead(li) && ftParamPlace(li, seen) }
+  const l = if lp >= 0 { nodeAt(lp) } else { null }
+  return if l is ForIn { ftParamPlace(parenPeelIx(l.fiIter), seen) } else { false }
+}
+
+// Whether `x` reads a `for` loop's variable.
+function ftLoopVarRead(x: i32): boolean {
+  const d = if x >= 0 && x < P.nodes.length && nodeAt(x) is Ident { identDeclOf(x) } else { -1 }
+  return d >= 0 && d < P.nodes.length && nodeAt(d) is LoopVar
+}
+
+// The types hole type `t` takes under every chain of callers handing its parameter another
+// parameter's hole (`ftHoleRootTys`, repeated); `seen` holds the parameters already crossed.
+export function ftHoleRootTysDeep(t: i32, seen: i32[]): i32[] {
+  const out: i32[] = []
+  const pd = ftHoleParamOf(t)
+  if pd < 0 || i32ListHas(seen, pd) { return out }
+  seen.push(pd)
+  for h in ftHoleRootTys(t) {
+    const more = if h >= 0 && ftHoleParamOf(h) >= 0 { ftHoleRootTysDeep(h, seen) } else { [] }
+    if more.length == 0 && !i32ListHas(out, h) { out.push(h) }
+    for m in more {
+      if !i32ListHas(out, m) { out.push(m) }
+    }
+  }
+  return out
+}
+
 // The calls of a lambda a literal holds directly (`ftCalleePlain` false, `ftCalleeFnOf` found).
 let ftLitLambdaCalls: i32[] = []
 
@@ -698,6 +808,8 @@ export function ftHoleParamOf(t: i32): i32 {
 
 // Forgets the last program's hand-off tables, once per check.
 export function ftHandedReset() {
+  ftParamPlaces = []
+  ftPassed = Map()
   ftUnfollowedArgs = []
   ftOddHanded = Map()
   ftLitLambdaCalls = []
