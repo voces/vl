@@ -429,6 +429,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     and a function's parameter and result kinds read the decided type
     (`compiler/fnrep_param_kind.vl:fnOwnLetKind`, `fnOwnParamKind`,
     `compiler/emit_sections.vl:fnOwnResultKind`, through `repSigKindOfTy`).
+  - `compiler/fnrep_decided.vl:fnrepStoredTyAt`: a node's decided type, else its column, for a
+    reader with no frame type: a nullable function's `i32 | null` box
+    (`compiler/emit_classify.vl:nulTagIdRepTy`, through `coalStashTy` and `unionNameOfCall`; a
+    result's, `recU`, reads `fnrepResultTyOf`).
   - `compiler/fnrep_decided.vl:fnrepLeafIdAt`: the member id a creation is built as, in its frame:
     the decided leaf at the frame's unit and the node's source, else the check's
     (`compiler/check_elab_cap.vl:fnTagLeafId`: at the node, else at the first source it copies,
@@ -851,11 +855,6 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A legacy-emitted caller of a generic instance delivers at the parameter's node, not the decided
   storage. The decision holds such a class only when the walk saw that caller, and a declined unit
   is never walked.
-- Legacy: `compiler/emit_classify.vl:nulTagIdRepTy` answers a nullable function's `i32 | null`
-  storage from the check's tag of its inner type, read by `coalStashTy`
-  (`compiler/emit_plan_null.vl`), `unionNameOfCall` and `wasmEmit.vl`'s `recU` through the node
-  column, which a keyed re-type leaves at today's storage; removed by FNREP R4-5 with the column
-  write.
 - Legacy: outside generic instances a parameter's storage is its node's re-type
   (`compiler/ir_fnrep.vl:irFnrepRetype`), and the closure-signature, captured-call and bundle
   argument readers read the node in every unit; consistent through `held-value-fn` and the
