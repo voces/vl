@@ -554,6 +554,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   otherwise, including every set FNREP's decision tags (`fnSetDecidedTag`, which records nothing);
   a map value is the id where its type is open, and `F | null` is `i32 | null` for every tagged
   set. Removed by FNREP R4-6, when rows are keyed by the decided storage.
+- Gap: a closure-held set's value read at its member's open type inside a generic body that hands
+  back an open result is closed over one function in every instance of the body, since the place
+  classes answer one signature per class, not per instance whose callers reach it. Two instances
+  closing it over one function are refused at the read (`compiler/ir_build.vl:cloOpenAtTwoFrames`),
+  where no call fixes its type. Removed when the IR decision closes the value per instance of its
+  frame (FNREP R4-6).
 - Gap: `ftValueCalls` follows a call through a place read off a hole parameter only along the
   derived-hole table's place reads and results (`HDW_PLACE_RESULT`), so a value join of a place and
   the parameter (`if c { xs[0] } else { h }`) is no call of the set; folds into FNREP R4-6, whose
