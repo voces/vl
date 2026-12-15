@@ -948,10 +948,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   collected after their bodies.
 - A set id's conversion to a closure serves only a member it takes at its own slot capturing
   nothing (`compiler/ir_fnrep.vl:tagCloCreations`): one taken through a conversion entry
-  (`tcConv`), or capturing through its frame, is a plain closure in a Bundle class, and so is one
-  at a site classes of two layouts reach. A crossing's row is not judged by `convRefuse`, so an
-  entry at a key its own slot does not fit is its own slot. Removed when the crossing is recorded
-  as a creation and `convRefuse` judges only keys a call of the class reaches.
+  (`tcConv`), or capturing through its frame (an env, `fnEnvIdxOf`), is a plain closure in a
+  Bundle class, and so is one at a site classes of two layouts reach: a call at another key then
+  traps (clause 1). Crossings are a creation list of their own, which `convRefuse`, the miss check
+  and a class's need of a Bundle do not see: a class reached only through crossings, or whose
+  literals fit every key, takes no Bundle. Removed when the crossing is recorded as a creation and
+  `convRefuse` judges only keys a call of the class reaches.
 - A key under an instance other than the lambda's direct encloser's is not demanded, nor a
   capturing lambda's key whose env layout has no key, nor a key no call made (a place's call outside
   a maker that wrote and called it inside), and a member with no unit at a call's signature
