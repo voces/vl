@@ -65,6 +65,10 @@
 # (`vl check`/`run`/`build`/`test`) uses; the null and fuel tags JIT on first use, which a gate or a cost
 # row pays once. For a refresh a gate does not follow; CI and `--prove-fixpoint` keep the full set.
 #
+# --no-warm: leave every engine tag cold except those the ladder's own compiles JIT, so the
+# refresh ends when the proof does; the jobs that follow JIT what they use, in parallel with each
+# other, which is cheaper in wall time than serially here (CI's seed job).
+#
 # --fuel-stash=<dir>: also warm the two `$VL_FUEL=1` sidecars of the seed that SHIPS, and leave
 # them in <dir> rather than in the seed cache, so a cache of the seed alone stays lean. Each rung's
 # candidate is warmed in the background while the next compile runs (single-threaded past its
@@ -92,6 +96,7 @@ WARM_FUEL=--fuel
 WARM_ONLY=""
 FUEL_STASH=""
 OPTIMIZED=0
+NO_WARM=0
 for arg in "$@"; do
   case "$arg" in
     --no-fallback) FALLBACK=0 ;;
@@ -101,7 +106,8 @@ for arg in "$@"; do
     --quick) WARM_FUEL=""; WARM_ONLY=--copying ;;
     --fuel-stash=*) FUEL_STASH="${arg#--fuel-stash=}" ;;
     --optimized) OPTIMIZED=1 ;;
-    *) echo "usage: refresh-compiler.sh [--no-fallback] [--allow-refetch] [--prove-fixpoint] [--no-fuel-sidecars] [--quick] [--fuel-stash=<dir>] [--optimized]" >&2; exit 2 ;;
+    --no-warm) NO_WARM=1 ;;
+    *) echo "usage: refresh-compiler.sh [--no-fallback] [--allow-refetch] [--prove-fixpoint] [--no-fuel-sidecars] [--quick] [--fuel-stash=<dir>] [--optimized] [--no-warm]" >&2; exit 2 ;;
   esac
 done
 # The fixpoint ladder observes each compile, so none is served from the compile cache.
@@ -285,7 +291,7 @@ if [ "$PROVE" = 1 ]; then
     # ladder climbs past `next`) costs CPU, never a wrong sidecar: each is keyed on its seed.
     # Under --optimized the rung compiles with a different wasm (the optimized form), whose own
     # JIT would queue behind this warm's on the seed-compile lock, so the warm starts after it.
-    if [ "$OPTIMIZED" = 0 ]; then
+    if [ "$OPTIMIZED" = 0 ] && [ "$NO_WARM" = 0 ]; then
       # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
       VL="$VL" nice -n 10 scripts/warm-seed.sh $WARM_FUEL "$WORK/next.wasm" &
       EARLY_WARM=$!
@@ -294,7 +300,7 @@ if [ "$PROVE" = 1 ]; then
     rs="$(rung_seed "$WORK/next.wasm")"
     fuel_warm "$rs" next
     "$VL" build compiler/entry.vl -o "$WORK/next2.wasm" --compiler "$rs"
-    if [ "$OPTIMIZED" = 1 ]; then
+    if [ "$OPTIMIZED" = 1 ] && [ "$NO_WARM" = 0 ]; then
       # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
       VL="$VL" nice -n 10 scripts/warm-seed.sh $WARM_FUEL "$WORK/next.wasm" &
       EARLY_WARM=$!
@@ -306,7 +312,7 @@ if [ "$PROVE" = 1 ]; then
       # The ship is now `next2` at best, so its tags are warmed beside the third compile.
       wait "$EARLY_WARM" || true
       EARLY_WARM=""
-      if [ "$OPTIMIZED" = 0 ]; then
+      if [ "$OPTIMIZED" = 0 ] && [ "$NO_WARM" = 0 ]; then
         # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
         VL="$VL" nice -n 10 scripts/warm-seed.sh $WARM_FUEL "$WORK/next2.wasm" &
         EARLY_WARM=$!
@@ -315,7 +321,7 @@ if [ "$PROVE" = 1 ]; then
       rs="$(rung_seed "$WORK/next2.wasm")"
       fuel_warm "$rs" next2
       "$VL" build compiler/entry.vl -o "$WORK/next3.wasm" --compiler "$rs"
-      if [ "$OPTIMIZED" = 1 ]; then
+      if [ "$OPTIMIZED" = 1 ] && [ "$NO_WARM" = 0 ]; then
         # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
         VL="$VL" nice -n 10 scripts/warm-seed.sh $WARM_FUEL "$WORK/next2.wasm" &
         EARLY_WARM=$!
@@ -409,9 +415,9 @@ fi
 # sidecar, and a cold one at the start of a parallel suite has every worker re-JIT the seed
 # (docs/internals/perf-opportunities-2026-09.md §A5, item 3). scripts/warm-seed.sh owns the list.
 # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
-VL="$VL" scripts/warm-seed.sh $WARM_ONLY $WARM_FUEL "$OUT"
+if [ "$NO_WARM" = 0 ]; then VL="$VL" scripts/warm-seed.sh $WARM_ONLY $WARM_FUEL "$OUT"; fi
 # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
-if [ "$OPTIMIZED" = 1 ]; then VL="$VL" scripts/warm-seed.sh $WARM_FUEL "$FIX"; fi
+if [ "$OPTIMIZED" = 1 ] && [ "$NO_WARM" = 0 ]; then VL="$VL" scripts/warm-seed.sh $WARM_FUEL "$FIX"; fi
 if [ -n "$FUEL_STASH" ]; then
   # shellcheck disable=SC2086  # one pid per word
   wait $FUEL_WARMS || true
