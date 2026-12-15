@@ -51,6 +51,6 @@ control receiver receiver.vl "row invalid: " ir_lower.vl \
   "  lwRowValid(opndBuilt(o), heap, who)" \
   "  lwRowValid(opndBuilt(o), heap + 1, who)"
 control call-arg call-arg.vl "row invalid: call arg" ir_lower.vl \
-  "  return lwKindHeap(vtKindOfParam(p), paramStructIdxOf(p))" \
-  "  return lwKindHeap(vtKindOfParam(p), paramStructIdxOf(p)) + 1"
+  "  return lwKindHeap(fnOwnParamKind(ti, i), paramStructIdxOf(p))" \
+  "  return lwKindHeap(fnOwnParamKind(ti, i), paramStructIdxOf(p)) + 1"
 exit $fails
