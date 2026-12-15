@@ -115,8 +115,8 @@ scratch directory, which it is granted by path.
 
 **The gate** is `scripts/engine-parity.vl`, run in CI's `ci-release-shape` job for Node and Bun at
 once (`--engine=node,bun`). It takes the parity set of `@run` cases under `tests/cases`: each
-directory's first two, every case that pins a trap, and every case that imports a host-backed std
-module (129 of about 9,000); `--all` takes every case. Why the set and not the corpus (owner
+directory's first two, every case that pins a trap, and every case that reaches a host import
+through a std module or a host intrinsic (136 of about 9,000); `--all` takes every case. Why the set and not the corpus (owner
 ruling, 2026-12-15): the compiler emits one module for every engine, so a miscompile prints the
 same wrong answer on wasmtime and on each JS engine, and the corpus oracle already catches it there.
 A second engine can disagree only on the JS host glue (print, the `u8[]` crossing, the shim's
