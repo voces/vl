@@ -1319,7 +1319,7 @@ export class Interp {
   }
 
 
-  tick() { if (++this.steps > this.fuel) throw new Unsupported("fuel exhausted (oracle step budget)"); }
+  tick(n = 1) { if ((this.steps += n) > this.fuel) throw new Unsupported("fuel exhausted (oracle step budget)"); }
 
   // ── types: resolution, conformance, delivery ──
   // S2.3: the fields of a record under construction's annotation, a `let` with no initialiser not
@@ -1457,6 +1457,9 @@ export class Interp {
         // A `readonly` view reads each scalar element at its own element type (D2411).
         const el = t.el;
         const read = (x: Val) => t.ro && (typeof x === "number" || typeof x === "bigint" || x instanceof Flt || x instanceof Lit) ? this.convert(x, el, env) : x;
+        // Each element walked costs fuel, scalars too, so a long buffer re-checked at every
+        // delivery ends in the step budget instead of a quadratic walk.
+        this.tick(v.length >> 3);
         return v.every((x) => this.fits(read(x), el, env, memo, exact));
       }
       case "map":

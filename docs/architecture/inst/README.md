@@ -1376,6 +1376,9 @@ template's type is not every instance's (legacy below), beside its co-producer
 - `elabValueKeys` has writers beside `inst_value_keys.vl`: the seven `elabValueKeyNote` sites in
   `compiler/emit_elab.vl`, and the producer's own fallback to the template type where a read has no
   adoption rep. Removed as each writer's reads become value reads the producer keys.
+- A declared binding's call with no value key at (read, from) falls back to the slot mono picked
+  when that slot's own signature is `sig` or unreadable (`compiler/inst_ty.vl:instSlotAtSig`); removed
+  when every reaching read is keyed by `instValueKeysAt`, after which a missing key is a closure call.
 - An `if` or `match` value under a declared union destination is typed at the fieldwise value join
   of its arms (`{f: i32 | T}` for `{f: i32} | {f: T}`), not at the destination: a join over runtime
   values that records the fold rule; removed by [value-join](../proposals/value-join.md), which
