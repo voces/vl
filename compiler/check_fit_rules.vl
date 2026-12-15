@@ -12,7 +12,12 @@ import { UM_ATOM_SRC_HELD, undoSetNodeBool } from "./check_map_undo"
 import { sparseGet, sparseSet } from "./sparse_table"
 import { noteNullHoleDelivery } from "./check_null_holes"
 import { wsSlotTestOf } from "./check_width"
-import { cwDeclAssigned, cwIxCoveredLen, cwIxCovers } from "./check_write_scan"
+import {
+  cwDeclAssigned,
+  cwIxCoveredLen,
+  cwIxCovers,
+  cwIxReadCovered,
+} from "./check_write_scan"
 import { recDropFits, recDropOnlyReads } from "./check_rec_drop"
 import { MemoGen, memoGenNew } from "./memo"
 import {
@@ -11426,8 +11431,9 @@ function adoptStamp(ix: i32, t: i32): i32 {
 // hold a function field, each closed, and `ix` is in no generic or hole function's body, whose
 // instances adopt apart.
 function builtAtClosedFnSlots(ix: i32, t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
   let d = tyAt(t)
-  while d is TyArray { d = tyAt(tyElemOf(d)) }
+  while d is TyArray && tyElemOf(d) >= 0 { d = tyAt(tyElemOf(d)) }
   if !(d is TyObj) { return false }
   let fns = 0
   for ft in d.objFieldTypes {
@@ -11451,7 +11457,7 @@ function builtIntoOpenParam(ix: i32): boolean {
 function builtIntoOpenParamAt(ix: i32, seen: {[i32]: boolean}): boolean {
   let at = ix
   while at >= 0
-    && cwIxCovers(at)
+    && cwIxReadCovered(at)
     && cwIxUpKind[at] != CW_UP_ARG
     && !(seen[at] ?? false) {
     seen[at] = true
@@ -11477,7 +11483,9 @@ function builtIntoOpenParamAt(ix: i32, seen: {[i32]: boolean}): boolean {
       return false
     }
   }
-  if at < 0 || !cwIxCovers(at) || cwIxUpKind[at] != CW_UP_ARG { return false }
+  if at < 0 || !cwIxReadCovered(at) || cwIxUpKind[at] != CW_UP_ARG {
+    return false
+  }
   const cn = nodeAt(cwIxUp[at])
   const fd = if cn is Call { cwCalleeDeclOf(cn.callFn) } else { -1 }
   return fd >= 0 && fd < P.nodes.length && fnOwnTyOpen(fd)
@@ -11497,15 +11505,19 @@ export function fnOwnTyOpen(fd: i32): boolean {
 
 // Whether `ix` is in no generic or hole function's body, whose instances adopt apart.
 function builtOutsideOpenBody(ix: i32): boolean {
+  // A node minted past the index is an instance's copy, adopted apart.
+  cwIxBuild()
+  if !cwIxReadCovered(ix) { return false }
   const fd = recEnclosingFn(ix)
   return fd < 0 || !fnOwnTyOpen(fd)
 }
 
 // Whether `t` is a list, at any depth, whose innermost elements are records.
 function listOfRecords(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
   let d = tyAt(t)
   if !(d is TyArray) { return false }
-  while d is TyArray { d = tyAt(tyElemOf(d)) }
+  while d is TyArray && tyElemOf(d) >= 0 { d = tyAt(tyElemOf(d)) }
   return d is TyObj
 }
 
