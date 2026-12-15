@@ -654,10 +654,10 @@ fn embedded_std_hash() -> String {
 
 /// The engine for a USER PROGRAM's store, its GC heap starting at `initial` bytes.
 ///
-/// wasmtime's copying collector grows its heap only once the live set nearly fills a
-/// semispace, so from 0 a program collects every few MiB of allocation (plumb's decoder:
-/// 1,248 collections). The price: committed memory tracks TOTAL allocation up to
-/// `initial`, per store. Sizes and measurements: docs/internals/perf-decoder-gap-2026-09.md.
+/// wasmtime's copying collector grows its heap once a collection leaves it half full, so
+/// `initial` only spares the small early heaps their collections. The price: committed
+/// memory tracks TOTAL allocation up to `initial`, per store.
+/// docs/internals/perf/gc-heap-policy-2026-09.md.
 fn gc_engine(collector: Collector, initial: u64) -> Result<Engine> {
     Engine::new(&gc_engine_config(collector, initial)?)
 }
@@ -681,12 +681,10 @@ fn gc_engine_config(collector: Collector, initial: u64) -> Result<Config> {
     Ok(cfg)
 }
 
-/// `vl run`: one store per process. wasmtime grows a copying heap only when the live set
-/// nearly fills a semispace, so every collection re-copies the whole live set; 256 MiB
-/// is where plumb's decoder (a 5.6 MB live set) stops getting faster. The price: a
-/// program that allocates 256 MiB in total commits about that much.
+/// `vl run`: one store per process. Past 16 MiB a larger first heap saves no CPU, since
+/// wasmtime grows the heap with the live set, and costs its size in committed memory.
 /// docs/internals/perf/gc-heap-policy-2026-09.md.
-const RUN_GC_HEAP_INITIAL: u64 = 256 << 20;
+const RUN_GC_HEAP_INITIAL: u64 = 16 << 20;
 
 /// `vl run --batch`: a fresh store per case, so every case that allocates past the heap
 /// faults in a heap of its own; at 256 MiB that cost a batch 45% of its wall time.
@@ -742,24 +740,17 @@ static GC_COLLECTIONS: AtomicU64 = AtomicU64::new(0);
 /// allocated bytes = 0x…"): the peak live set as seen at a collection.
 static GC_MAX_LIVE: AtomicU64 = AtomicU64::new(0);
 
-/// The collections `$VL_GC_PEAK_FUEL` forced, counted in `GC_COLLECTIONS` too and reported apart
-/// from it, so the collection count stays the heap's own.
-static GC_FORCED: AtomicU64 = AtomicU64::new(0);
-
-/// What this thread's collections last reported, for `SeedGcHeadroom`: how many there
-/// were, the live bytes the latest left, and the heap's size before and after its latest
-/// growth. Per thread because a store collects on the thread that runs it.
+/// What this thread's collections last reported: how many there were and the live bytes the
+/// latest left. Per thread because a store collects on the thread that runs it.
 #[derive(Clone, Copy, Default)]
 struct GcSeen {
     collections: u64,
     live: u64,
-    grown_from: u64,
-    grown_to: u64,
 }
 
 thread_local! {
     static GC_SEEN: std::cell::Cell<GcSeen> = const {
-        std::cell::Cell::new(GcSeen { collections: 0, live: 0, grown_from: 0, grown_to: 0 })
+        std::cell::Cell::new(GcSeen { collections: 0, live: 0 })
     };
 }
 
@@ -821,15 +812,6 @@ impl log::Log for GcStatsLog {
             GC_MAX_LIVE.fetch_max(n, Ordering::Relaxed);
             seen.collections += 1;
             seen.live = n;
-        } else if let Some(rest) = msg.strip_prefix("  -> grew GC heap by 0x") {
-            let delta = leading_hex(rest);
-            let size = rest
-                .split_once("new size is 0x")
-                .and_then(|(_, s)| leading_hex(s));
-            if let (Some(delta), Some(size)) = (delta, size) {
-                seen.grown_from = size.saturating_sub(delta);
-                seen.grown_to = size;
-            }
         }
         GC_SEEN.set(seen);
     }
@@ -886,15 +868,9 @@ fn print_compile_gc_stats() {
     } else {
         format!(", live at compile end: {} KiB", end >> 10)
     };
-    let forced = GC_FORCED.load(Ordering::Relaxed);
-    let forced_tail = if forced == 0 {
-        String::new()
-    } else {
-        format!(", forced collections: {forced}")
-    };
     eprintln!(
-        "vl: compile gc collections: {}, peak live after a collection: {} KiB{tail}{forced_tail}",
-        GC_COLLECTIONS.load(Ordering::Relaxed).saturating_sub(forced),
+        "vl: compile gc collections: {}, peak live after a collection: {} KiB{tail}",
+        GC_COLLECTIONS.load(Ordering::Relaxed),
         GC_MAX_LIVE.load(Ordering::Relaxed) >> 10
     );
 }
@@ -915,7 +891,7 @@ fn finish_gc_stats(gc_stats: bool, result: Result<()>) -> Result<()> {
 /// The engine for a store that drives the COMPILER SEED (`build`'s one-shot compile,
 /// the CLI pump's command loop, `run`'s and `--batch`'s compile phase). Identical to
 /// `gc_engine` except that a profiled run (`$VL_PROFILE_GUEST`) and the copying collector
-/// add EPOCH INTERRUPTION, the clock of the sampler and of `SeedGcHeadroom`.
+/// add EPOCH INTERRUPTION, the clock of the sampler and of `--case-timeout`.
 ///
 /// Split from `gc_engine` rather than folded into it because every store on such an
 /// engine MUST arm a deadline callback before it runs anything (`arm_seed_store`):
@@ -942,7 +918,7 @@ fn seed_engine_sized(collector: Collector, initial: Option<u64>) -> Result<Engin
     if let Some(bytes) = initial {
         cfg.gc_heap_initial_size(bytes);
     }
-    // The copying seed's heap-growth policy (`SeedGcHeadroom`) runs on the same clock.
+    // The copying seed ticks one clock (`register_seed_clock`), which `--case-timeout` reads.
     if guest_profile_path().is_some() || matches!(collector, Collector::Copying) {
         cfg.epoch_interruption(true);
     }
@@ -1025,52 +1001,31 @@ fn copying_seed_engine() -> Result<Engine> {
     }
     let initial = compile_heap_initial(COPYING_COMPILE_HEAP_INITIAL)?;
     let engine = seed_engine_sized(Collector::Copying, Some(initial))?;
-    register_seed_gc_engine(&engine, initial, seed_gc_grow_percent()?);
+    register_seed_clock(&engine);
     *slot = Some(engine.clone());
     Ok(engine)
 }
 
-/// wasmtime 49's copying collector grows only when one allocation cannot fit after a
-/// collection, so a live set just under a semispace collects every few KiB allocated. The
-/// seed grows the heap itself once a collection leaves more than this percentage of a
-/// semispace live. docs/internals/perf/gc-heap-policy-2026-09.md §"The seed's headroom".
-const SEED_GC_GROW_PERCENT: u64 = 75;
+/// The copying seed engines whose epoch `SEED_CLOCK_TICK` advances.
+static SEED_CLOCK_ENGINES: Mutex<Vec<EngineWeak>> = Mutex::new(Vec::new());
 
-/// `$VL_COMPILE_GC_GROW`: the percentage `SeedGcHeadroom` grows past, `off` to leave
-/// wasmtime's own policy alone. A measurement knob; a bad value is a hard error.
-fn seed_gc_grow_percent() -> Result<Option<u64>> {
-    match std::env::var("VL_COMPILE_GC_GROW").ok().as_deref() {
-        None | Some("") => Ok(Some(SEED_GC_GROW_PERCENT)),
-        Some("off") => Ok(None),
-        Some(v) => match v.parse::<u64>() {
-            Ok(p) if (1..=99).contains(&p) => Ok(Some(p)),
-            _ => bail!("unknown $VL_COMPILE_GC_GROW `{v}` (a percentage 1 to 99, or off)"),
-        },
-    }
-}
+/// How often a running seed store's epoch callback runs.
+const SEED_CLOCK_TICK: std::time::Duration = std::time::Duration::from_millis(10);
 
-/// The copying seed engines whose epoch `SEED_GC_TICK` advances, with each one's first GC
-/// heap size and grow percentage (`None`: the policy is off, the callback only returns).
-static SEED_GC_ENGINES: Mutex<Vec<(EngineWeak, u64, Option<u64>)>> = Mutex::new(Vec::new());
-
-/// How often a running seed store checks its last collection.
-const SEED_GC_TICK: std::time::Duration = std::time::Duration::from_millis(10);
-
-/// Registers `engine` with the headroom clock, starting the clock's thread the first time.
-/// A profiled run is clocked by the sampler's own thread instead.
-fn register_seed_gc_engine(engine: &Engine, initial: u64, grow: Option<u64>) {
+/// Ticks `engine`'s epoch every `SEED_CLOCK_TICK` from one clock thread, for as long as the
+/// engine lives. A profiled run is clocked by the sampler's own thread instead.
+fn register_seed_clock(engine: &Engine) {
     install_gc_log();
-    let mut list = SEED_GC_ENGINES.lock().unwrap();
-    list.push((engine.weak(), initial, grow));
+    SEED_CLOCK_ENGINES.lock().unwrap().push(engine.weak());
     static CLOCK: std::sync::Once = std::sync::Once::new();
     if guest_profile_path().is_none() {
         CLOCK.call_once(|| {
             std::thread::spawn(|| loop {
-                std::thread::sleep(SEED_GC_TICK);
-                SEED_GC_ENGINES
+                std::thread::sleep(SEED_CLOCK_TICK);
+                SEED_CLOCK_ENGINES
                     .lock()
                     .unwrap()
-                    .retain(|(weak, _, _)| match weak.upgrade() {
+                    .retain(|weak| match weak.upgrade() {
                         Some(engine) => {
                             engine.increment_epoch();
                             true
@@ -1082,72 +1037,13 @@ fn register_seed_gc_engine(engine: &Engine, initial: u64, grow: Option<u64>) {
     }
 }
 
-/// The headroom policy `arm_seed_store` gives a store on a registered engine: its first
-/// GC heap size and grow percentage, or `None` for any other engine.
-fn seed_gc_policy(engine: &Engine) -> Option<(u64, Option<u64>)> {
-    SEED_GC_ENGINES
+/// Whether `engine` is a copying seed engine `register_seed_clock` ticks.
+fn seed_clock_ticks(engine: &Engine) -> bool {
+    SEED_CLOCK_ENGINES
         .lock()
         .unwrap()
         .iter()
-        .find(|(weak, _, _)| weak.upgrade().is_some_and(|e| Engine::same(&e, engine)))
-        .map(|&(_, initial, grow)| (initial, grow))
-}
-
-/// One seed store's view of its GC heap: its size as the log last showed it, and how many
-/// collections this thread had seen when the store last looked.
-struct SeedGcHeadroom {
-    capacity: u64,
-    seen: u64,
-    grow_percent: u64,
-}
-
-impl SeedGcHeadroom {
-    fn new(initial: u64, grow_percent: u64) -> Self {
-        SeedGcHeadroom {
-            capacity: initial,
-            seen: GC_SEEN.get().collections,
-            grow_percent,
-        }
-    }
-
-    /// After a new collection whose live set fills more than `grow_percent` of a semispace,
-    /// doubles the heap. The heap has no public grow, so this allocates a garbage array too
-    /// big for the space left: wasmtime then grows before it collects, and the array dies.
-    fn check(&mut self, cx: &mut StoreContextMut<'_, ()>) {
-        let seen = GC_SEEN.get();
-        if seen.collections == self.seen {
-            return;
-        }
-        self.seen = seen.collections;
-        self.note_growth(seen);
-        let semi = self.capacity / 2;
-        if self.capacity >= 1 << 32
-            || seen.live > semi
-            || seen.live * 100 <= semi * self.grow_percent
-        {
-            return;
-        }
-        // At least the space left after the live set, so it cannot fit; and with the live
-        // set at least a semispace, so wasmtime's predicate picks growth over collection.
-        let bytes = (semi - seen.live + (1 << 20)) as usize;
-        let mut scope = RootScope::new(&mut *cx);
-        let ty = ArrayType::new(
-            scope.as_context().engine(),
-            FieldType::new(Mutability::Var, StorageType::I8),
-        );
-        let pre = ArrayRefPre::new(&mut scope, ty);
-        let _ = ArrayRef::new_from_i8_slice(&mut scope, &pre, &vec![0u8; bytes]);
-        drop(scope);
-        self.note_growth(GC_SEEN.get());
-    }
-
-    /// Adopts the log's latest growth when it started at or past this store's size; a
-    /// growth of some other store's heap can then only overstate this one's.
-    fn note_growth(&mut self, seen: GcSeen) {
-        if seen.grown_from >= self.capacity && seen.grown_to > self.capacity {
-            self.capacity = seen.grown_to;
-        }
-    }
+        .any(|weak| weak.upgrade().is_some_and(|e| Engine::same(&e, engine)))
 }
 
 /// The copying seed store's first GC heap, 128 MiB per semispace; the heap doubles from
@@ -3875,7 +3771,7 @@ fn arm_case_deadline(store: &mut Store<()>) {
 }
 
 /// Arm a seed `store` so each epoch bump takes a profile sample, on a profiled run, and
-/// checks the heap's headroom, on a copying engine. A NO-OP for a store needing neither.
+/// checks `--case-timeout`'s deadline, on a copying engine. A NO-OP for a store needing neither.
 ///
 /// Must run BEFORE the store executes anything: with epoch interruption enabled the
 /// default deadline is 0 and the default action is a trap, so an unarmed store dies
@@ -3886,14 +3782,11 @@ fn arm_seed_store(store: &mut Store<()>) {
         .unwrap()
         .as_ref()
         .map(|g| g.profiler.clone());
-    let policy = seed_gc_policy(store.engine());
-    let mut peak = gc_peak_quantum().map(GcPeakQuantum::new);
-    if prof.is_none() && policy.is_none() && peak.is_none() {
+    let clocked = seed_clock_ticks(store.engine());
+    if prof.is_none() && !clocked {
         return;
     }
     store.set_epoch_deadline(1);
-    let mut headroom = policy
-        .and_then(|(initial, grow)| Some(SeedGcHeadroom::new(initial, grow?)));
     let alloc = std::env::var("VL_PROFILE_GUEST_ALLOC").is_ok_and(|v| v == "1");
     let fuel = guest_profile_fuel_on();
     if fuel {
@@ -3901,7 +3794,7 @@ fn arm_seed_store(store: &mut Store<()>) {
     }
     let mut last = resident_bytes();
     let stop_on_sigint = prof.is_some() && guest_sigint_stop_arm();
-    store.epoch_deadline_callback(move |mut cx| {
+    store.epoch_deadline_callback(move |cx| {
         if let Some(e) = case_deadline_passed() {
             return Err(e);
         }
@@ -3911,7 +3804,7 @@ fn arm_seed_store(store: &mut Store<()>) {
         if let Some(p) = prof.as_ref() {
             if let Some(p) = p.lock().unwrap().as_mut() {
                 let delta = if fuel {
-                    fuel_weigh_since(cx.get_fuel().ok())
+                    fuel_weigh_since(cx.as_context().get_fuel().ok())
                 } else if alloc {
                     let now = resident_bytes();
                     let grew = now.saturating_sub(last);
@@ -3923,77 +3816,8 @@ fn arm_seed_store(store: &mut Store<()>) {
                 p.sample(&cx, delta);
             }
         }
-        if let Some(h) = headroom.as_mut() {
-            h.check(&mut cx);
-        }
-        if let Some(q) = peak.as_mut() {
-            q.check(&mut cx);
-        }
         Ok(UpdateDeadline::Continue(1))
     });
-}
-
-/// `$VL_GC_PEAK_FUEL=<n>` under `$VL_GC_STATS=1` and `$VL_FUEL=1`: force a collection each `n` units of
-/// guest fuel, so the peak live set is sampled at points fixed by the work done rather than by when
-/// the heap filled (`scripts/heap-headroom.vl`). Fuel stands in for allocation, which the host cannot
-/// count, and a collection burns none, so the fuel reading is unchanged.
-fn gc_peak_quantum() -> Option<u64> {
-    if std::env::var("VL_GC_STATS").ok().as_deref() != Some("1") || !guest_fuel_on() {
-        return None;
-    }
-    std::env::var("VL_GC_PEAK_FUEL").ok()?.parse().ok().filter(|&n| n > 0)
-}
-
-/// The burn at which `$VL_GC_PEAK_FUEL` next collects, counted from the `u64::MAX` fuel
-/// `arm_guest_fuel` starts a store with; checked on each epoch tick, so a collection lands within
-/// one tick of its quantum.
-struct GcPeakQuantum {
-    quantum: u64,
-    next: u64,
-}
-
-impl GcPeakQuantum {
-    fn new(quantum: u64) -> Self {
-        GcPeakQuantum { quantum, next: quantum }
-    }
-    fn check(&mut self, cx: &mut StoreContextMut<'_, ()>) {
-        let Ok(left) = cx.get_fuel() else { return };
-        let burned = u64::MAX - left;
-        if burned < self.next {
-            return;
-        }
-        while self.next <= burned {
-            self.next += self.quantum;
-        }
-        if cx.gc(None).is_ok() {
-            GC_FORCED.fetch_add(1, Ordering::Relaxed);
-            if gc_trace_on() {
-                gc_trace_line(cx, burned);
-            }
-        }
-    }
-}
-
-/// `$VL_GC_TRACE=1` with `$VL_GC_PEAK_FUEL`: after each forced collection, one stderr line with the
-/// fuel burned, the live set it left, and the guest's outermost frames (names under a `--names`
-/// seed), so the peak's phase reads off the trace.
-fn gc_trace_on() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("VL_GC_TRACE").ok().as_deref() == Some("1"))
-}
-
-/// One `[gc-trace]` line: fuel, live KiB, and up to twelve frames from the outermost in.
-fn gc_trace_line(cx: &mut StoreContextMut<'_, ()>, burned: u64) {
-    let live = GC_SEEN.get().live / 1024;
-    let bt = WasmBacktrace::force_capture(&*cx);
-    let frames: Vec<String> = bt
-        .frames()
-        .iter()
-        .rev()
-        .take(12)
-        .map(|f| f.func_name().unwrap_or("?").to_string())
-        .collect();
-    eprintln!("[gc-trace] fuel={burned} live_kib={live} stack={}", frames.join(">"));
 }
 
 /// Set by SIGINT under `$VL_PROFILE_GUEST_SIGINT=1`; the next sample traps the guest.
@@ -5135,12 +4959,12 @@ fn read_u8_list(caller: &mut Caller<'_, ()>, v: &Val) -> Result<Vec<u8>> {
     let Val::AnyRef(Some(r)) = v else {
         bail!("fs intrinsic: expected a non-null u8[] argument");
     };
-    let s = r.unwrap_struct(&caller)?;
+    let s = r.to_rooted(&mut *caller)?.unwrap_struct(&caller)?.to_rooted(&mut *caller)?;
     let backing = s.field(&mut *caller, 0)?;
     let Val::AnyRef(Some(b)) = backing else {
         bail!("fs intrinsic: u8[] wrapper has a null backing");
     };
-    let arr = b.unwrap_array(&caller)?;
+    let arr = b.to_rooted(&mut *caller)?.unwrap_array(&caller)?.to_rooted(&mut *caller)?;
     let cap = arr.len(&caller)? as usize;
     let mut buf = vec![0u8; cap];
     arr.copy_to_i8_slice(&mut *caller, &mut buf)?;
@@ -5186,11 +5010,14 @@ fn make_u8_list(
         let src_pre = ArrayRefPre::new(&mut *caller, at.clone());
         let src = ArrayRef::new_from_i8_slice(&mut *caller, &src_pre, bytes)?;
         let mut out = [Val::AnyRef(None)];
-        from.call(&mut *caller, &[Val::AnyRef(Some(src.to_anyref()))], &mut out)?;
+        from.call(&mut *caller, &[Val::AnyRef(Some(src.into()))], &mut out)?;
         if !matches!(&out[0], Val::AnyRef(Some(_))) {
             bail!("fs intrinsic: `__vl_u8_from__` answered a null u8[]");
         }
-        return Ok(out[0].clone());
+        // A call's results come back unrooted, and a host function must return rooted refs.
+        let [mut v] = out;
+        v.ensure_rooted(&mut *caller)?;
+        return Ok(v);
     }
     // A module built before `__vl_u8_from__`: its `__vl_u8_new__` allocates and each byte is set.
     // Its exported setter keeps the backing's contents unknown to that analysis, so writing them
@@ -5203,15 +5030,18 @@ fn make_u8_list(
         let Val::AnyRef(Some(list)) = &out[0] else {
             bail!("fs intrinsic: `__vl_u8_new__` answered a null u8[]");
         };
-        let wrapper = list.unwrap_struct(&*caller)?;
+        let wrapper = list.to_rooted(&mut *caller)?.unwrap_struct(&*caller)?.to_rooted(&mut *caller)?;
         let Val::AnyRef(Some(backing)) = wrapper.field(&mut *caller, 0)? else {
             bail!("fs intrinsic: `__vl_u8_new__` answered a u8[] with a null backing");
         };
-        let arr = backing.unwrap_array(&*caller)?;
+        let arr = backing.to_rooted(&mut *caller)?.unwrap_array(&*caller)?.to_rooted(&mut *caller)?;
         for (i, &b) in bytes.iter().enumerate() {
             arr.set(&mut *caller, i as u32, Val::I32(i32::from(b)))?;
         }
-        return Ok(out[0].clone());
+        // A call's results come back unrooted, and a host function must return rooted refs.
+        let [mut v] = out;
+        v.ensure_rooted(&mut *caller)?;
+        return Ok(v);
     }
     // A module built before the exported constructor existed: the list is built here.
     let arr_pre = ArrayRefPre::new(&mut *caller, at.clone());
@@ -5225,7 +5055,7 @@ fn make_u8_list(
             &mut scope,
             &st_pre,
             &[
-                Val::AnyRef(Some(backing.to_anyref())),
+                Val::AnyRef(Some(backing.into())),
                 Val::I32(n), // len
                 Val::I32(n), // cap — an exact-fit allocation, as `array.new_fixed` makes
             ],
@@ -5233,7 +5063,7 @@ fn make_u8_list(
         wrapper.to_owned_rooted(&mut scope)?
     };
     let rooted = owned.to_rooted(&mut *caller);
-    Ok(Val::AnyRef(Some(rooted.to_anyref())))
+    Ok(Val::AnyRef(Some(rooted.into())))
 }
 
 /// A path from guest bytes. UTF-8 on Unix is not required — `OsString` is built from
@@ -10507,7 +10337,7 @@ fn real_main() -> Result<()> {
             Ok(())
         }
         // The pump's own commands read their whole command line, `--help` included, in the seed.
-        Some("fmt" | "check" | "test" | "addr2line") => from_compiler(cli_pump(&args[1..])),
+        Some("fmt" | "check" | "test" | "type" | "addr2line") => from_compiler(cli_pump(&args[1..])),
         // Everything else is parsed by the seed too (`compiler/cli_args.vl`), which prints help
         // and every usage error itself.
         _ => {
