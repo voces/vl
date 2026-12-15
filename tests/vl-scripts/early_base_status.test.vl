@@ -1,0 +1,183 @@
+// The early base status (scripts/early-base-status.sh): a squashed pull request's own measured L2
+// readings are posted as `self-compile-base` when its run measured the very tree the squash made,
+// and nothing is posted in any other case. A scratch git repository holds a commit whose subject
+// names pull request #7; a fake `gh` answers from fixture files through the real `jq` and records
+// the status post in `posts`.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { startsWith, trim } from "std:str"
+import { env, readOr, runIn, scratchDir, writeIn } from "../vl/support/harness"
+
+const DESC = "fuel=1 coll=2 live=3 allocs=4 bytes=5 host=abcd"
+
+const FAKE_GH = "#!/usr/bin/env bash\n"
+  + "if [ \"$2\" = -X ]; then echo \"$*\" >> \"$FAKE/posts\"; exit 0; fi\n"
+  + "path=$2; filter=$4\n"
+  + "case \"$path\" in\n"
+  + "  */actions/runs\\?head_sha=*) k=runs;;\n"
+  + "  */pulls/*) k=pull;;\n"
+  + "  */actions/runs/*/jobs*) k=jobs;;\n"
+  + "  */check-runs/*/annotations) k=ann;;\n"
+  + "  *) exit 1;;\n"
+  + "esac\n"
+  + "[ -f \"$FAKE/$k.json\" ] || exit 1\n"
+  + "jq -r \"$filter\" < \"$FAKE/$k.json\"\n"
+
+type Res = { code: i32, out: string }
+
+function run(dir: string, argv: string[], vars: string[]): Res {
+  const a = [
+    "env", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t",
+    "GIT_COMMITTER_EMAIL=t@t",
+  ]
+  for v in vars { a.push(v) }
+  for x in argv { a.push(x) }
+  const r = runIn(dir, a)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function must(dir: string, argv: string[]): string {
+  const r = run(dir, argv, [])
+  if r.code != 0 { fail(argv[0] + " " + argv[1] + ": " + r.out) }
+  return trim(r.out)
+}
+
+function annotations(tree: string): string {
+  return "[{\"title\":\"other\",\"message\":\"x\"},{\"title\":\"l2-readings\",\"message\":\""
+    + tree
+    + " "
+    + DESC
+    + "\"}]"
+}
+
+function jobs(conclusion: string): string {
+  return "{\"jobs\":[{\"id\":77,\"name\":\"ci-cost (2)\",\"conclusion\":\""
+    + conclusion
+    + "\"}]}"
+}
+
+// A repository with a commit `<subject>`; the fake gh holds a green run of the pull request's head
+// whose `ci-cost (2)` job has the given conclusion and an annotation naming `annTree`
+// ("same" = the commit's own tree). Returns what `post` printed and the status it posted.
+function post(
+  tag: string,
+  subject: string,
+  conclusion: string,
+  annTree: string,
+): Res {
+  const dir = scratchDir("early-base-" + tag)
+  const s = env("VL_STD")
+  const root = s.slice(0, s.length - 4)
+  const fake = dir + "/fake"
+  must(dir, ["mkdir", "-p", "fake/bin", "repo"])
+  must(dir, ["cp", root + "/scripts/early-base-status.sh", "fake/"])
+  writeIn(dir, "fake/bin/gh", FAKE_GH)
+  must(dir, ["chmod", "755", "fake/bin/gh"])
+  const repo = dir + "/repo"
+  must(repo, ["git", "init", "-q", "-b", "master"])
+  writeIn(repo, "a", "a\n")
+  must(repo, ["git", "add", "a"])
+  must(repo, ["git", "commit", "-qm", subject])
+  const sha = must(repo, ["git", "rev-parse", "HEAD"])
+  const tree = must(repo, ["git", "rev-parse", "HEAD^{tree}"])
+  writeIn(fake, "pull.json", "{\"head\":{\"sha\":\"h1\"}}")
+  writeIn(
+    fake,
+    "runs.json",
+    "{\"workflow_runs\":[{\"id\":9,\"path\":\".github/workflows/ci.yml\",\"conclusion\":\"success\",\"created_at\":\"2026-01-01T00:00:00Z\"}]}",
+  )
+  writeIn(fake, "jobs.json", jobs(conclusion))
+  writeIn(
+    fake,
+    "ann.json",
+    annotations(if annTree == "same" { tree } else { annTree }),
+  )
+  const r = run(
+    repo,
+    ["bash", fake + "/early-base-status.sh", "post", sha],
+    [
+      "FAKE=" + fake,
+      "PATH=" + fake + "/bin:/usr/bin:/bin",
+      "REPO=o/r",
+      "GH_TOKEN=x",
+    ],
+  )
+  return { code: r.code, out: readOr(fake + "/posts", "") + "|" + r.out }
+}
+
+function expect(ok: boolean, what: string, out: string) {
+  if !ok { fail("want " + what + "\n  got:\n" + trim(out)) }
+}
+
+it(
+  "early base status: the same tree posts the pull request's readings as self-compile-base",
+  () => {
+    const r = post("same", "a change (#7)", "success", "same")
+    expect(
+      r.out.includes("context=self-compile-base")
+        && r.out.includes("description=" + DESC)
+        && r.out.includes("/statuses/"),
+      "a self-compile-base status carrying the readings",
+      r.out,
+    )
+  },
+)
+
+it("early base status: another tree posts nothing", () => {
+  const r = post(
+    "tree",
+    "a change (#7)",
+    "success",
+    "0000000000000000000000000000000000000000",
+  )
+  expect(r.out.startsWith("|"), "no status for another tree", r.out)
+})
+
+it("early base status: a red ci-cost (2) posts nothing", () => {
+  const r = post("red", "a change (#7)", "failure", "same")
+  expect(r.out.startsWith("|"), "no status for a red job", r.out)
+})
+
+it("early base status: a subject naming no pull request posts nothing", () => {
+  const r = post("nopr", "a direct commit", "success", "same")
+  expect(r.out.startsWith("|"), "no status without a pull request", r.out)
+})
+
+it(
+  "early base status: annotate names the tested tree, the readings and the host hash",
+  () => {
+    const dir = scratchDir("early-base-annotate")
+    const s = env("VL_STD")
+    const root = s.slice(0, s.length - 4)
+    must(dir, ["git", "init", "-q", "-b", "master"])
+    writeIn(dir, "a", "a\n")
+    must(dir, ["git", "add", "a"])
+    must(dir, ["git", "commit", "-qm", "x"])
+    const tree = must(dir, ["git", "rev-parse", "HEAD^{tree}"])
+    writeIn(dir, "readings", "fuel=1 coll=2 live=3 allocs=4 bytes=5\n")
+    const r = run(
+      dir,
+      [
+        "bash",
+        root + "/scripts/early-base-status.sh",
+        "annotate",
+        "readings",
+        "key",
+      ],
+      [],
+    )
+    expect(
+      r.out.startsWith(
+        "::notice title=l2-readings::"
+          + tree
+          + " fuel=1 coll=2 live=3 allocs=4 bytes=5 host=",
+      ),
+      "an l2-readings notice for the tree",
+      r.out,
+    )
+  },
+)

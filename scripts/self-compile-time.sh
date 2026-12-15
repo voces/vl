@@ -49,6 +49,7 @@
 #   SELF_COMPILE_BASE_ALLOC_BYTES=<bytes>          # that base's allocated field bytes (else the baseline's)
 #   SELF_COMPILE_BASE_SEED=<wasm>                  # that base's fixpoint seed, saving its two rebuilds
 #   SELF_COMPILE_BASE_TRUST_CACHE=1                # take the base's fixpoint and readings from a cached entry
+#   SELF_COMPILE_EMIT=<file>                       # on a pass, write the candidate's readings there (scripts/early-base-status.sh)
 #
 # THE PHASE SPLIT is printed, never graded: the run's fuel shared out by guest-profile sample
 # (scripts/perf/profile-phases.vl), so a rise can be read by phase. The pair's stage 4 is already
@@ -451,4 +452,6 @@ else
   alloc_row "allocated bytes" "$ALLOC_BYTES" "$PRALLOCB"
   [ "$ALLOCFAIL" = 0 ] || exit 1
 fi
+# The candidate's readings, for scripts/early-base-status.sh: a tree measured at its plain fixpoint.
+[ -z "${SELF_COMPILE_EMIT:-}" ] || printf 'fuel=%s coll=%s live=%s allocs=%s bytes=%s\n' "$FUEL" "$COLL" "$LIVE_KIB" "$ALLOCS" "$ALLOC_BYTES" > "$SELF_COMPILE_EMIT"
 echo "self-compile time ok"
