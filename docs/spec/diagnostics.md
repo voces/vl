@@ -125,6 +125,7 @@ const x = g(1) // refused: `g(…)` returns no value (`void`), so it cannot init
 > Why: The errors fall at the callers, often many of them and far from the function, while the
 > one mistake is the missing `return`; a reader who sees only the first error must be told where
 > it is.
+
 <a id="d2-7"></a>**D2.7** A name of a type read where a value is wanted is told that it names a type, not a
 value; the note never changes what is refused. A member read `T.m` on a type that is not `flat`
 says so, unless `m` is `size` or a field of the record `T`, where the note is that only a `flat`
