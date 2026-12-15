@@ -252,9 +252,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     argument to a call of a declared function with every parameter of its own closed, since no
     instance of the call re-types it (a lambda returned or handed on is a bundle); so its
     one-member set is an id, except a generic member's set
-    the check bound inside a type parameter's list, function or record slot, or that a list or
-    map slot of the result of a function with no one signature holds through lists and maps
-    (`compiler/check_elab_cap.vl:fnKeyHeldNote`, `ftDecideByRule`): the key binding that parameter, or building that result, holds it, so it is
+    the check bound inside a type parameter's list, function or record slot
+    (`compiler/check_elab_cap.vl:fnKeyHeldNote`): the key binding that parameter holds it, so it is
     a closure there unless its value calls pass two signatures). A one-member set whose calls
     pass two signatures (`ftCalledAtTwoSigs` over `compiler/check_fn_tag_sig.vl:ftValueCalls`, the
     producer of a set's calls, which follows what a call hands a parameter through a `const`-bound
