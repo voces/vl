@@ -169,6 +169,7 @@ fn deno_permissions(rows: &[String]) -> Vec<&'static str> {
         "__fs_list__",
         "__fs_stat__",
         "__fs_size__",
+        "__fs_meta__",
     ]) {
         out.push("--allow-read");
     }
