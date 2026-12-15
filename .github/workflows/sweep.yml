@@ -55,7 +55,9 @@ permissions:
   contents: read
   actions: read
 
-# A new push to a labelled PR cancels its older sweep, and so does removing the `sweep` label.
+# A new push to a labelled PR cancels its older sweep, and so does removing the `sweep` label (that
+# removal's `supersede` can start tens of seconds late, and then also cancels the runs of a label
+# added again meanwhile: re-add after the removal's run has finished).
 # Adding any label takes a group of its own, so it never cancels a live sweep: `plan` decides
 # whether a `labeled` run has work, and `supersede` cancels a labelled run an older head left.
 concurrency:
@@ -165,6 +167,9 @@ jobs:
       # A `labeled` run has no work when another run already sweeps this head: one whose `plan`
       # ran or is running. An `opened` run whose `plan` was skipped (no label then) does not count.
       # Adding `matrix-full` always sweeps: `supersede` cancels this head's partial runs for it.
+      # A run defers only to an OLDER run (a lower id): two label events started together (`full`
+      # and `sweep`, added back to back) each saw the other's plan in progress and both deferred,
+      # so the head was never swept while its label said it was.
       - name: One run per head
         id: dup
         run: |
@@ -173,7 +178,7 @@ jobs:
             for i in 1 2 3 4 5 6; do
               pending=0
               for id in $(gh api "repos/$REPO/actions/workflows/sweep.yml/runs?head_sha=$HEAD&event=pull_request&per_page=50" \
-                  --jq ".workflow_runs[] | select(.id != $RUN and .conclusion != \"cancelled\") | .id"); do
+                  --jq ".workflow_runs[] | select(.id < $RUN and .conclusion != \"cancelled\") | .id"); do
                 p=$(gh api "repos/$REPO/actions/runs/$id/jobs?per_page=100" --jq '[.jobs[] | select(.name == "plan")][0] | "\(.status):\(.conclusion)"')
                 case "$p" in
                   completed:success|in_progress:*) echo "run $id already sweeps $HEAD ($p)"; go=false ;;
