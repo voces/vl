@@ -5,11 +5,14 @@ import {
   Call,
   FuncDecl,
   Ident,
+  Index,
   LetDecl,
+  Member,
   ObjLit,
   P,
   Param,
   fnNameIsLambda,
+  i32ToStr,
   nodeAt,
   nodeChildren,
 } from "./ast"
@@ -56,8 +59,11 @@ import {
   tyElemOf,
   tyHasHole,
   tySame,
+  tyToStr,
   tyValOf,
 } from "./check_types"
+import { callBindRowOf, callBindTysAt } from "./check_bind_rows"
+import { cwCalleeDeclOf } from "./check_write_scan"
 import {
   CW_OCC_USE,
   CW_UP_ARG,
@@ -588,7 +594,9 @@ function ftUsedOffSig(calls: i32[], t: i32): boolean {
 // Whether calls `calls` pass two closed argument lists no one signature takes: one closure has one
 // signature, so a set called so is no closure (coordinator ruling: one closure iff one signature).
 export function ftCalledAtTwoSigs(calls: i32[]): boolean {
-  let first: i32[] = []
+  // Calls reading their callee out of different instances of one generic call's result are each
+  // that instance's: signatures are compared within one instance only.
+  const firsts: {[string]: i32[]} = Map()
   for c in calls {
     const cn = nodeAt(c)
     const ts: i32[] = []
@@ -604,8 +612,10 @@ export function ftCalledAtTwoSigs(calls: i32[]): boolean {
     }
     // A call an argument of type `never` reaches never runs, so it has no signature.
     if dead { continue }
-    if first.length == 0 {
-      first = ts
+    const hk = ftCalleeHolderKey(c)
+    const first = firsts[hk] ?? []
+    if !firsts.has(hk) {
+      firsts[hk] = ts
     } else if ts.length != first.length {
       return true
     } else {
@@ -615,6 +625,34 @@ export function ftCalledAtTwoSigs(calls: i32[]): boolean {
     }
   }
   return false
+}
+
+// The instance call `c`'s callee is read out of: the binding of the generic call whose result the
+// callee projects (an index or field read of it), spelled; "" for a callee read anywhere else.
+function ftCalleeHolderKey(c: i32): string {
+  const cn = nodeAt(c)
+  let x = if cn is Call { parenPeelIx(cn.callFn) } else { -1 }
+  let guard = 0
+  while x >= 0 && guard < 16 {
+    const n = nodeAt(x)
+    // A `const` holding the call's result is that call.
+    const d = if n is Ident { identDeclOf(x) } else { -1 }
+    const dn = if d >= 0 { nodeAt(d) } else { null }
+    const init = if dn is LetDecl && dn.letKw == "const" { dn.letInit } else { -1 }
+    if n is Index { x = parenPeelIx(n.idxArr) }
+    else if n is Member { x = parenPeelIx(n.memObj) }
+    else if init >= 0 { x = parenPeelIx(init) }
+    else { break }
+    guard = guard + 1
+  }
+  const xn = if x >= 0 && x != c { nodeAt(x) } else { null }
+  if !(xn is Call) { return "" }
+  const d = cwCalleeDeclOf(xn.callFn)
+  const r = if d >= 0 { callBindRowOf(x) } else { -1 }
+  if r < 0 { return "" }
+  let k = i32ToStr(d)
+  for t in callBindTysAt(r) { k = k + "|" + tyToStr(t) }
+  return k
 }
 
 // `t` where it is a union every arm of which is a function type, else -1.
