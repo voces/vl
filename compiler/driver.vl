@@ -46,6 +46,7 @@ import {
 import { recAdProg } from "./check_rec_adopt_rows"
 import { fnDeclIx } from "./check_write_scan"
 import { stdRecvRowOf } from "./std_exports"
+import { stdRecvLoad, stdRecvName, stdRecvSpec } from "./std_receivers"
 import { piBeginFn, piCloseFn, piOpenFn } from "./parse_image_hook"
 // The source-in / bytes-out driver — the interface `scripts/vl-host` embeds against.
 // A real `import`/`export` module that imports the pipeline (lexer → ast → parser →
@@ -330,6 +331,7 @@ import {
   ufcsImpAdd,
   ufcsImpReset,
   ufcsModBoundAdd,
+  ufcsHomeSet,
   ufcsPlainsOfInto,
   ufcsScopeAdd,
   ufcsSiteAdd,
@@ -4584,9 +4586,20 @@ function modScan(m: i32, src: string): i32 {
   }
   let depth = 0
   let sawTplHole = false
+  let wantArr = false
+  let wantStr = false
+  const homeScan = !modKeyIsStd(modKeys[m])
+  if homeScan { stdRecvLoad() }
   let i = 0
   while i < toks.length {
     const k = toks[i].kind
+    if homeScan && k == "DOT" && i + 2 < toks.length {
+      if toks[i + 1].kind == "IDENT" && toks[i + 2].kind == "LPAREN" {
+        const hm = modHomeMask(toks[i + 1].text)
+        if (hm & 1) != 0 { wantArr = true }
+        if (hm & 2) != 0 { wantStr = true }
+      }
+    }
     if k == "TEMPLATE_HEAD" {
       // A template with at least one HOLE. Its desugared render call names a
       // `std:fmt` export, so this module needs `std:fmt` in the merged program —
@@ -4652,6 +4665,55 @@ function modScan(m: i32, src: string): i32 {
     impSpecEnd.push(0)
     impSpecChar.push(0)
   }
+  // A list's or a string's std home module, when a `.f(` spelling names one of its `self`-exports:
+  // the same bare edge, so a method call can reach it with no name imported (E11.4 step 3).
+  if wantArr { modInjectEdge(m, HOME_ARR) }
+  if wantStr { modInjectEdge(m, HOME_STR) }
+  return 0
+}
+
+// The module table index of `key` when the merge holds it, else -1.
+function modHomeIx(key: string): i32 {
+  const m = modKeyIx[key] ?? -1
+  if m < 0 { return -1 }
+  for o in modOrder {
+    if o == m { return m }
+  }
+  return -1
+}
+
+const HOME_ARR = "std:array"
+const HOME_STR = "std:str"
+
+// Which home modules have a `self`-export `.name(` could reach: 1 for `std:array`, 2 for
+// `std:str`, both or neither.
+function modHomeMask(name: string): i32 {
+  let out = 0
+  let r = 0
+  while r < stdRecvName.length {
+    if stdRecvName[r] == name {
+      if stdRecvSpec[r] == HOME_ARR { out = out | 1 }
+      if stdRecvSpec[r] == HOME_STR { out = out | 2 }
+    }
+    r = r + 1
+  }
+  return out
+}
+
+// Module `m` depends on `key` with no name imported: an edge that merges the module in and
+// binds nothing in `m`'s scope.
+function modInjectEdge(m: i32, key: string) {
+  impMod.push(m)
+  impSpec.push(key)
+  impKey.push(key)
+  impName.push("")
+  impLocal.push("")
+  impNameLine.push(1)
+  impNameCol.push(0)
+  impSpecLine.push(1)
+  impSpecCol.push(0)
+  impSpecEnd.push(0)
+  impSpecChar.push(0)
   return 0
 }
 
@@ -5549,6 +5611,7 @@ function modRewriteAll(roots: i32[]) {
   modCanonTo = Map()
   modMintCollect(roots)
   modCollectSelfFns(roots)
+  ufcsHomeSet(modHomeIx(HOME_ARR), modHomeIx(HOME_STR))
   let o2 = 0
   while o2 < modOrder.length {
     modRenameReplay(o2)
