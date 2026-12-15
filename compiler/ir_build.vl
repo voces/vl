@@ -26752,6 +26752,9 @@ function recFreshConvert(
 // Whether the conversion being built is a record literal's field's, whose value node it is at.
 let recLitFieldConv = false
 
+// A set id variable and the set type its ids name, where its own type is its id's (`tagCloTy`).
+let idSetOf: i32[] = []
+
 // The value node of field `nm` where `at` is a record literal holding it, else `at`.
 function recLitFieldAt(at: i32, nm: string): i32 {
   const u = if at >= 0 { unwrapParen(at) } else { -1 }
@@ -26815,11 +26818,11 @@ function recFreshConvertAt(
     const sfi = if ri >= 0 && ri < sHeapIdx.length { sFieldIndex(ri, nm) } else { -1 }
     if sfi < 0 || sFieldIsUnionBox(ri, sfi) { return null }
     const g: Rhs = { rmbV: o, rmbHeap: sHeapIdx[ri], rmbField: sfi }
-    // The field is typed at the source's field type, which carries the set its ids name, where
-    // that type is stored at the field's rep: a tagged set's at its id.
+    // The field is typed at the source's field type where that type is stored at the field's rep;
+    // an id of a set whose type is held as a closure is typed at its id, its set handed on.
     const fs = recFieldTyOf(srcTy, nm)
-    const ft0 = if fs >= 0
-      && (repNodeOfTy(fs) == fr || tagSetTyPast(fs, false) >= 0 && repPrim(fr) == "i32") { fs } else { -1 }
+    const ft0 = if fs >= 0 && repNodeOfTy(fs) == fr { fs } else { -1 }
+    const idSet = if ft0 < 0 && fs >= 0 && repPrim(fr) == "i32" { tagSetTyPast(fs, false) } else { -1 }
     const fv = irBLetTempTy(
       b,
       g,
@@ -26836,8 +26839,11 @@ function recFreshConvertAt(
     const fat = recLitFieldAt(at, nm)
     const wasField = recLitFieldConv
     recLitFieldConv = fat != at
+    const wasSet = idSetOf
+    idSetOf = if idSet >= 0 && fv is OVar { [fv.ov, idSet] } else { [] }
     const cv = if fr == dfr { fv } else if nested { recFreshConvertAt(b, fv, dfr, fs, dft, fat) } else { irConvert(b, fv, dfr, if dft >= 0 { dft } else { repTyOf(dfr) }, fat) }
     recLitFieldConv = wasField
+    idSetOf = wasSet
     if cv == null { return null }
     if ibMiss != "" { return cv }
     fields[dk] = cv
@@ -27056,9 +27062,13 @@ function tagCloMembers(v: Opnd, at: i32): i32[] {
   return tagSetMembersOfTy(tagCloTy(v, at))
 }
 
-// Value `v`'s type past its null that carries a tagged set: its variable's, its node's, or for an
-// index read its container's element (a read's own type is a fresh one).
+// Value `v`'s type past its null that carries a tagged set: the one handed with it (`idSetOf`), its
+// variable's, its node's, or for an index read its container's element (a read's own type is a
+// fresh one).
 function tagCloTy(v: Opnd, at: i32): i32 {
+  if v is OVar && idSetOf.length == 2 && v.ov == idSetOf[0] {
+    return idSetOf[1]
+  }
   const vt = if v is OVar && v.ov >= 0 && v.ov < ib.irVars.length { tagSetTyPast(ib.irVars[v.ov].vTy, false) } else { -1 }
   if vt >= 0 { return vt }
   const u = if at >= 0 { unwrapParen(at) } else { -1 }
