@@ -360,7 +360,7 @@ print(tag(1)) // refused: operator '+' is not defined for i32 and string
 > Status: check leaves the uninstanced function's type open and the default is applied in
 > emit (D16898). A body that does not check at the default is built with no body (D16927).
 
-A hole parameter written into a place of type `T | null` stays open, and each instance writes
+A hole parameter assigned into a nullable place stays open, and each instance writes
 it at its own type; the place's type does not infer the parameter's.
 
 ```vl
@@ -380,11 +380,14 @@ if s != null {
 A hole parameter its body delivers to a closed destination of one representation is bound there
 at each call, ahead of its argument, and the argument is delivered at that type as at an
 annotated parameter: a literal argument is built at it ([records.md §T4.5](records.md#t4-5)).
-Such a destination is a call's parameter, an annotated binding or field, or a declared result. The first
-one in the body binds the parameter, and every other must admit that type. A union of several
-representations is a choice, not a destination, and so is a write into a `T | null` place
-(above): there each call instances the function at its argument's own type. A declared `<T>` is
-never bound this way.
+Such a destination is a call's parameter, an annotated binding or field, a declared result, or
+a slot of a fresh literal delivered to a closed type; one holding a hole, a type variable or an
+open `null` is not closed. The first destination that binds the parameter binds it, and every
+other must admit that type. A union of several representations other than a union of literals
+is a choice, not a destination that binds, and so is an assignment into a nullable place
+(above): there each call instances the function at its argument's own type. A function type
+does not bind a hole the body also meets at another function type, or calls at an arity or
+argument type it does not take. A declared `<T>` is never bound this way.
 
 ```vl
 type W = { x: f64 }
@@ -408,7 +411,7 @@ print(widenT({ x: 1 }))
 > statement of the type it needs, and binding there lets a literal argument be built at it. A
 > declared `<T>` promises a body that works at every type its callers pick, and that parametricity
 > is worth more than the two spellings agreeing. A union destination has no one type to bind, so
-> each call's argument decides it.
+> each call's argument decides it. The rule is one-way: reversing it would refuse `widen` above.
 
 <a id="t9-6"></a>**T9.6** A call binds its callee's type parameters from its arguments. Where the
 arguments' uses of one parameter differ only by a lossless numeric widening (`i32` to `i64` or
