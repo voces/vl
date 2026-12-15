@@ -1438,6 +1438,8 @@ type PreDecline = {
 }
 
 export function irPrebuildReset() {
+  cloOpenReadFrame = Map()
+  cloOpenReadFe = Map()
   ibRc = Map()
   ibRcN = 0
   preKept = Map()
@@ -8074,6 +8076,7 @@ function cloValue(b: i32[], ix: i32, rep: i32, ty: i32): Opnd {
     cloUnfixedRefuse(ix)
     return irBMiss(cloValueWhy(ix))
   }
+  if cloOpenAtTwoFrames(ix, ty, fe) { return irBMiss("open function value at two frames") }
   // A binding legacy stores as a generic function's core closure (`ibAliasRhs`) is written core.
   const core = cloValueIsCore(ix, fe) || ix == ibAliasRhs
   const why = if core { closureValueCoreWhy(fe) } else { closureValueWhy(fe) }
@@ -26315,6 +26318,33 @@ function taggedNameCloValue(ix: i32): boolean {
     return false
   }
   return cloValueFeOf(u) >= 0
+}
+
+// The frame and function each read of a function at an open type was first built in and at, by its
+// source read.
+let cloOpenReadFrame: {[i32]: i32} = Map()
+let cloOpenReadFe: {[i32]: i32} = Map()
+
+// Whether closure value `ix` is built at open type `ty` over function `fe` in a second frame its
+// source read is copied into, over the same function: each copy's consumers may call it at another
+// signature, so it is refused where no call fixes its type.
+function cloOpenAtTwoFrames(ix: i32, ty: i32, fe: i32): boolean {
+  if !tyHasTyVar(ty) || !(nodeAt(ix) is Ident) { return false }
+  const src = idCanon(ix)
+  const was = cloOpenReadFrame[src] ?? -1
+  if was < 0 || was == ibFnIx || (cloOpenReadFe[src] ?? -1) != fe {
+    cloOpenReadFrame[src] = ibFnIx
+    cloOpenReadFe[src] = fe
+    return false
+  }
+  if emitSoftFail {
+    emitFailAt(
+      "emitProgram: a generic function taken as a value reaches no call that fixes its type "
+        + "— annotate the destination's function type",
+      ix,
+    )
+  }
+  return true
 }
 
 // Why `cloValueFeOf` found no function for closure value `ix`.
