@@ -23,7 +23,9 @@ record first (a callee's slot type before it), then the template's term at the k
 checked type under the key's substitution. An instance's write over a column the template holds
 open lives in the instance's frame record alone (`compiler/check_node_tys.vl:nodeTyRecord` under
 a frame with an instance key); the template's column is the template's, so one instance never
-reads another's type off it. The instance check's node table (`compiler/check_elab_cap.vl:elabCapTy`) is its
+reads another's type off it. A delivery decided at an instance (a node's type, or the instance
+name a read is rewritten to) is written on the instance's copy alone; the template's node is
+never rewritten, so no instance reads another's delivery off it. The instance check's node table (`compiler/check_elab_cap.vl:elabCapTy`) is its
 scratch: the checker reads it only inside the check's bracket, and no checker reader takes its
 banked copy. An optional call's guarded return, a test's verdict, a delivered parameter's read
 row and a literal's rep at an instance are terms at the key like any other node's type.
