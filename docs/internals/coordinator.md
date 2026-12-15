@@ -175,8 +175,9 @@ procedure edits them in place and deletes what it replaces (no tombstones); the 
   the rotating eighth, the templates the PR touches and those `matrix-areas.txt` maps its change to;
   `matrix-full` is applied only when a READY asks for it with a reason (`scripts/sweep.md`, "Matrix
   selection"). Master gates grades all eight shards and the census hourly.
-- **The `sweep` label** goes on the PR when the lane is about to send READY, after its last planned
-  push, never when the PR opens.
+- **The `sweep` and `full` labels** go on the PR when the lane is about to send READY, after its
+  last planned push, never when the PR opens. `full` runs CI's full tier; the coordinator adds it
+  itself to any PR it wants fully graded.
 
 ## Vetoes on an IR PR
 
