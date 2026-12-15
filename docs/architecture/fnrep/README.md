@@ -713,10 +713,15 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   R4-5 is split by when a reader runs: R4-5a moves every reader after the decision onto the decided
   tables (the id leaf, `fnrepStorageAt`, `fnrepCallStorage`) and fixes a set's storage at its mint;
   the tag halves read before the decision and `fnTagHeldRepOf` are removed by R4-6.
-- An agreeing class whose tables would change a reader's answer is held unwritten
-  (`held-agrees-moved`): the reader's legacy rung (`letBindTy`'s annotation and alias rungs, the
-  held rep stamp, `vtKindOfParam`, the check's leaf) answered for code built before the decision,
-  which the class does not rebuild. Removed with those rungs (FNREP R4-6).
+- Designed: an agreeing class whose tables would change a reader's answer is held unwritten
+  (`held-agrees-moved`). Its storage already agrees with the decision and it builds nothing, so
+  the hold moves no storage; the reader's legacy rung (`letBindTy`'s annotation and alias rungs,
+  the held rep stamp, `vtKindOfParam`, the check's leaf) answered for code built before the
+  decision, which the class does not rebuild.
+- A class with a container a parameter or result carries, whose signature places are not each a
+  result or a tabled parameter, is held (`held-record-sig`, `compiler/ir_fnrep.vl:irFnrepRetype`):
+  the container is typed by its signature, which the record re-type does not move. Removed by
+  FNREP R4-6, when such a container takes the decided storage at its slot.
 - A map local's storage has one rule and two starting types: the IR's local
   (`compiler/ir_build.vl:localStorage`) applies `localMapHeldTy` to its own `ty0`, and legacy's cell
   (`compiler/emit_classify.vl:letBindTy`'s map rung, through `letMapHeldTyFn` and `letMapHeldTy`)
@@ -868,8 +873,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   run out, a union with a non-null arm), or a container slot of a nullable function, is held
   (`held-shape`): `elabFnSetTyMint` re-types a function type, `slotLeafMint` keeps a nullable's
   `| null`, and a container's rows are minted before the decision, none holding the nullable's
-  box. Removed when the re-type maps through a union's function arm and container rows are
-  minted at the decided type.
+  box; a union admitting `null` has no twin row holding its moved record. Removed when
+  the re-type maps through a union's function arm and container rows are minted at the decided
+  type. A twin union is one per origin union (`compiler/emit_collect.vl:twinUnionAt`, keyed apart
+  by `compiler/emit_union_tykey_text.vl:utkOriginSuffix`), so a twin variant carries exactly its
+  origin's tag; a twin record heap two origins share is a split heap, boxed per value
+  (`compiler/wasmEmit.vl:armSelfBoxed`), never self-boxed.
 - A unit not built from its header that the rebuild declines after the decision is emitted by legacy at its nodes' storage, while
   its locals layout and its function type read the decided tables (`fnOwnLetKind`,
   `fnOwnParamKind`); nothing refuses that pairing yet.
