@@ -311,8 +311,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     list method's callback (`compiler/ir_build.vl:mapFilterRhs`), is converted there (tag to closure, id to closure); no other site builds a closure from an id.
   - `compiler/ir_fnrep.vl:containerWithSlot`: a slot class's containers (each record holding its
     field place, each list holding its element place) take a container type minted with that slot
-    at the class's storage, moved from the type each is built at (its rep stamp where a delivery
-    built it at another type than its own, `compiler/ir_fnrep.vl:builtTyIn`) and written once, to
+    at the class's storage, moved from the type each is built at (its own type, or its rep stamp
+    where its own type is open, which no value is built at: `compiler/ir_fnrep.vl:builtTyIn`) and written once, to
     the decided-node table (`retypeNodeAt`); the decision writes no stamp. The literal builder
     (`compiler/emit_elab.vl:litRepTyAt`) reads that entry ahead of any stamp in every frame;
     `compiler/emit_capture_frames.vl:nodeRepTyAt` does not, since it also answers a narrowed read,
