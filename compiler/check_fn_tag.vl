@@ -100,14 +100,10 @@ import {
   T,
   TY_I32,
   TyArray,
-  TyErr,
   TyFunc,
-  TyLit,
   TyMap,
-  TyNeg,
   TyNullable,
   TyObj,
-  TyPrim,
   TyUnion,
   TyVar,
   mkFuncTy,
@@ -446,30 +442,22 @@ function ftSlotOpen(t: i32, at: i32): boolean {
 
 // Whether container type `t` holds, through lists, maps and records, a function type at no set.
 function ftSetlessIn(t: i32, depth: i32): boolean {
+  return ftSetlessWalk(t, depth > 0, [])
+}
+
+// `ftSetlessIn` below a slot when `inner`; a type met again on `path` is a cycle and holds none.
+function ftSetlessWalk(t: i32, inner: boolean, path: i32[]): boolean {
   const u = nonNullTy(t)
-  if u < 0 || depth >= 4 { return false }
+  if u < 0 || i32ListHas(path, u) { return false }
   const n = tyAt(u)
-  match n {
-    TyFunc => {
-      return depth > 0 && fnTagSetOfTy(u) < 0
-    }
-    TyArray => {
-      return ftSetlessIn(tyElemOf(n), depth + 1)
-    }
-    TyMap => {
-      return ftSetlessIn(tyValOf(n), depth + 1)
-    }
-    TyObj => {
-      for ft in n.objFieldTypes {
-        if ftSetlessIn(ft, depth + 1) { return true }
-      }
-      return false
-    }
-    // No other kind holds a function as a container's slot.
-    TyPrim | TyErr | TyUnion | TyNullable | TyVar | TyLit | TyNeg => {
-      return false
-    }
+  path.push(u)
+  const kids = if n is TyArray { [tyElemOf(n)] } else if n is TyMap { [tyValOf(n)] } else if n is TyObj { n.objFieldTypes } else { [] }
+  let found = n is TyFunc && inner && fnTagSetOfTy(u) < 0
+  for k in kids {
+    if !found && ftSetlessWalk(k, true, path) { found = true }
   }
+  path.pop()
+  return found
 }
 
 // Whether handed parameter `pk`'s body calls it at two signatures, memoized in `memo`; false for a
@@ -896,8 +884,12 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       ftHeldSets(nodeTyIxOf(parenPeelIx(sv)), ftPushTo(meetAt, wp), [])
       meetAlways[wp] = true
     }
-    if ln is Call && lm is Member && ftSetlessIn(nodeTyIxOf(lm.memObj), 0) {
-      for a in ln.callArgs {
+    // A write into a container whose slot is a setless function type, by a method or an index store.
+    const iw = if ln is BinExpr { ftWritesOf(lx) } else { [] }
+    const ws = if ln is Call && lm is Member { ln.callArgs } else if iw.length == 2 { [iw[0]] } else { [] }
+    const wr = if ln is Call && lm is Member { lm.memObj } else if iw.length == 2 { iw[1] } else { -1 }
+    if wr >= 0 && ftSetlessIn(nodeTyIxOf(wr), 0) {
+      for a in ws {
         // A spread hands its list's elements.
         const sa = nodeAt(parenPeelIx(a))
         vs.push(if sa is Spread { sa.spdArg } else { a })
