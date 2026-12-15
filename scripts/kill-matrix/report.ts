@@ -18,11 +18,15 @@ const jsonOut = jsonAt >= 0 ? args.splice(jsonAt, 2)[1] : "";
 const dir = args[0] ??
   `${process.env.TMPDIR ?? "/tmp"}/vl-kill-matrix`;
 
+// A missing file reads as empty. Any other failure stops the report: a junit too large for one
+// string (2.16 GB from a mutant failing 2,730 corpus cases) once read as empty, and its mutant
+// graded SURVIVED though its row failed.
 function read(p: string): string {
   try {
     return readFileSync(p, "utf8");
-  } catch {
-    return "";
+  } catch (e) {
+    if ((e as { code?: string }).code === "ENOENT") return "";
+    throw new Error(`kill-matrix report: cannot read ${p} (${(e as Error).message}); grade this mutant from its gate.log by hand`);
   }
 }
 

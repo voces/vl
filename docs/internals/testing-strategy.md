@@ -408,6 +408,36 @@ the fact, and no mutant yet separates the two. No row is deleted on this reading
   by the shards' own assertions (49 cases), as before. Not held any more: a function-type row the
   oracle asks for and `fntys.txt` lacks; the interpreter reads it as unknown.
 
+### Fourth reading, 2026-12-15: the rows the CI tiers rest on
+
+Master `25ebaa8d20`, five shards of the hand mutants and reverts, plus one mutant aimed at each
+expensive candidate's own intent. 47 mutants graded, every one caught; 13 more did not grade (a
+patch no longer applies, or the mutant seed cannot run a VL script). `bench fuel` was red on the
+pristine run (a stale `value-call` baseline) and is left out of every catcher list.
+
+| check | sole catches |
+| --- | --- |
+| corpus oracle (`tests/cases_wasm_*`) | 6: `adopt-report-flip`, `f64nearest`, `inlaynullerr`, `shleq`, `rep-key-void`, revert `212b3359a1` |
+| `vl opt tests` | 4: `escinline`, `escrecord`, `opt-compwrite`, `opt-ident` |
+| `vl tests` | 2: `emitanchor-cursor`, `whilecond` |
+| `arch ratchets`, `kind-ladder sets` | 1 each: `arch-holefn`, `ladder-newset` |
+| `late demands`, `distilled corpus` | each the sole catcher of its aimed mutant (a late key with no behaviour change; D18688's `typeof` sole-read class) |
+| L2 tripwire (`self-compile pair` in the gate) | its aimed mutant (+1.40% fuel, constant factor) was caught elsewhere only by `plumb-shape cost`'s stale baseline |
+
+Never a sole catcher, with an aimed mutant caught by a survivor: rep-fuzz (corpus oracle, filed
+witnesses), the typed generator (corpus oracle; partial run), `plumb-shape cost` (scaling shape,
+arch ratchets), the probes' live-sites half (`vl scripts tests`), engine parity (`node tests`,
+`vl tests`). None is deleted (coordinator ruling, 2026-12-15): together they are about 2 to 3% of
+a run, none is on the fast tier's path, and each holds an intent a rule names (CLAUDE.md's rep-fuzz
+row, the fast tier's behavioural sample, plumb's D2335/D2336 rung facts, the probes as the
+instrument, the owner's engine-parity set).
+
+Because the corpus oracle was the strongest catcher and ran only on the full tier, it joins the
+fast tier for a change to `compiler/` or `std/`, as two shards (ci.yml `checks-suites`).
+
+`report.ts` read a junit it could not hold as one string (2.16 GB, from a mutant failing 2,730
+corpus cases) as empty and graded the mutant SURVIVED; it now stops and names the file.
+
 ### Per-compile state on a shared instance
 
 The LSP, the playground and the case suite compile many programs on one instance, so compiler
