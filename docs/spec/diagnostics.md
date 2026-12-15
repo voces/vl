@@ -266,6 +266,25 @@ modules export the name, it adds the one whose export accepts the receiver's typ
 `xs.lastIndexOf(1)` on a list gets `std:array`'s and on a string `std:str`'s. It compiles the file before keeping each edit, and declines an
 edit that would stop the file building.
 
+<a id="d4-6"></a>**D4.6** A text report, plain or `--concise`, lists the findings first and the errors last,
+each group in module, line and column order, so the errors stand just above the `Found …`
+summary however many files the run checked. A finding that explains an error (the discarded
+value of [D2.6](#d2-6)) prints immediately before the first error it explains. `--json` keeps
+module, line and column order.
+
+```vl
+const unused = 1
+const a: i32 = "x" // refused: `a`: expected i32, got "x"
+print(a)
+```
+
+`vl check --concise` on this program prints the warning for `unused`, then the error, then
+`Found 1 error, 1 warning. (type error)`.
+
+> Why: A reader often sees only the end of a report (a terminal's last screen, a tool that keeps
+> the last lines), and the errors are what it must act on; a warning that explains an error is
+> read with it.
+
 ## <a id="d5"></a>D5. Exit codes
 
 <a id="d5-1"></a>**D5.1** Each command's exit code means:

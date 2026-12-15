@@ -630,6 +630,9 @@ let dgCode: string[] = []
 // It is what classifies a refusal, since the summary's `(type error)` note is per FILE.
 // The set and each value's meaning: `docs/internals/cli-design.md`.
 let dgStage: string[] = []
+// The place of the finding that explains each error (parallel), as `<mod>:<line>:<col>`, or "": a
+// `void` value's callee tail (diagnostics.md D2.6), whose warning prints just before the error.
+let dgCause: string[] = []
 // The committed modules' keys and sources, in commit order, so the index matches the
 // driver's module-table index (what `diagModule` / `modOfTok` return) — the per-module
 // file label and caret-context source for a graph-compile diagnostic. Reset and filled
@@ -1014,6 +1017,7 @@ function cliAddDiagSpan(
   dgMod.push(mod)
   dgCode.push(code)
   dgStage.push(stage)
+  dgCause.push("")
   return 0
 }
 // The redundant-annotation hint's exclusive end column, on `redunELineAt(ri)`: `redunS`..
@@ -1038,6 +1042,7 @@ function cliClearDiags() {
   dgMod = []
   dgCode = []
   dgStage = []
+  dgCause = []
   return 0
 }
 // Concise one-liner: `<file>: <severity> [<line>:<col>] <message>` (1-based L:C).
@@ -1258,10 +1263,34 @@ function cliFmtPretty(d: i32) {
 // cannot bury one, then by module, line and col. Ties keep insertion order.
 function cliDiagLess(a: i32, b: i32) {
   const ea = dgSev[a] == "error"
-  if ea != (dgSev[b] == "error") { return ea }
+  if ea != (dgSev[b] == "error") { return !ea }
   if dgMod[a] != dgMod[b] { return dgMod[a] < dgMod[b] }
   if dgLine[a] != dgLine[b] { return dgLine[a] < dgLine[b] }
   return dgCol[a] < dgCol[b]
+}
+// Diagnostic `d` in the text report's style (`--concise` or pretty).
+function cliFmtLine(d: i32): string {
+  return if cliConcise != 0 { cliFmtConcise(d) } else { cliFmtPretty(d) }
+}
+// By error, the shown finding at the place its `dgCause` names, for the first error that names
+// it; a finding explains one error.
+function cliExplainers(order: i32[]): {[i32]: i32} {
+  const at: {[string]: i32} = Map()
+  for d in order {
+    if dgSev[d] != "error" {
+      at[i32ToStr(dgMod[d]) + ":" + i32ToStr(dgLine[d]) + ":" + i32ToStr(dgCol[d])] = d
+    }
+  }
+  const out: {[i32]: i32} = Map()
+  const used: {[i32]: boolean} = Map()
+  for d in order {
+    const f = if dgSev[d] == "error" && dgCause[d] != "" { at[dgCause[d]] ?? -1 } else { -1 }
+    if f >= 0 && !used.has(f) {
+      out[d] = f
+      used[f] = true
+    }
+  }
+  return out
 }
 function cliStableSort(order: i32[]) {
   let i = 1
@@ -1845,15 +1874,24 @@ function cliCheckCurFileRest() {
     oj = oj + 1
   }
   cliStableSort(order)
+  // Findings come first and errors last; a finding that explains an error prints just before the
+  // first error it explains, in that error's entry.
+  const lead: {[i32]: i32} = if cliJson != 0 { Map() } else { cliExplainers(order) }
+  const inLead: {[i32]: boolean} = Map()
+  for e in lead.keys() { inLead[lead[e] ?? -1] = true }
   let os = 0
   while os < order.length {
-    const ri = repOf[order[os]]
-    if ri >= 0 {
-      cliRepIx[ri] = if cliJson != 0 { cliJsonItems.length } else { cliOut.length }
+    const d = order[os]
+    const ex = lead[d] ?? -1
+    if !inLead.has(d) {
+      const ri = repOf[d]
+      if ri >= 0 {
+        cliRepIx[ri] = if cliJson != 0 { cliJsonItems.length } else { cliOut.length }
+      }
+      if cliJson != 0 { cliJsonItems.push(cliFmtJson(d)) }
+      else if ex >= 0 { cliOut.push(cliFmtLine(ex) + "\n" + cliFmtLine(d)) }
+      else { cliOut.push(cliFmtLine(d)) }
     }
-    if cliJson != 0 { cliJsonItems.push(cliFmtJson(order[os])) }
-    else if cliConcise != 0 { cliOut.push(cliFmtConcise(order[os])) }
-    else { cliOut.push(cliFmtPretty(order[os])) }
     os = os + 1
   }
   // `--batch --json`: this file's own verdict, sliced out of what it just appended.
@@ -1871,6 +1909,18 @@ function cliCheckCurFileRest() {
 // Driver diagnostic `i` as an `error`. Read before `lintSrc` resets `P.toks` / `nodeToks`,
 // which `diagModule` and `diagStage` resolve through; single-file mode is module 0.
 function cliAddDriverDiag(i: i32) {
+  cliAddDriverDiagAt(i)
+  if vcDiagCode(i) == "void-callee-missing-return" {
+    const mv = cliDataVals(vcDiagData(i), "mod")
+    const lv = cliDataVals(vcDiagData(i), "line")
+    const cv = cliDataVals(vcDiagData(i), "col")
+    if mv.length == 1 && lv.length == 1 && cv.length == 1 {
+      dgCause[dgCause.length - 1] = mv[0] + ":" + lv[0] + ":" + cv[0]
+    }
+  }
+  return 0
+}
+function cliAddDriverDiagAt(i: i32) {
   return cliAddDiagSpan(
     "error",
     diagStage(i),
@@ -2393,10 +2443,48 @@ function cliFinishSummary() {
     }
     summary = cliFoundLine(cliErrors, cliWarnings, note, stage, cliGating > 0)
   }
+  cliErrorsLast()
   cliOut.push(summary)
   cliHiddenNotes()
   cliExit = cliCheckExit()
   return 0
+}
+
+// Moves every report entry that holds an error below the rest, keeping each group's order, so the
+// errors stand just above the summary however many files the run reported (diagnostics.md D4.6).
+function cliErrorsLast() {
+  const rest: string[] = []
+  const errs: string[] = []
+  for e in cliOut {
+    if cliEntryHasError(e) { errs.push(e) } else { rest.push(e) }
+  }
+  for e in errs { rest.push(e) }
+  cliOut = rest
+  return 0
+}
+// Whether report entry `e` holds an error's head line, in either style, colour stripped.
+function cliEntryHasError(e: string): boolean {
+  for l in cliSplitLines(cliStripAnsi(e)) {
+    if l.length >= 7 && l.slice(0, 7) == "[ERROR]" { return true }
+    if cliConcise != 0 && strContains(l, ": error [") { return true }
+  }
+  return false
+}
+// `s` without its ANSI colour sequences (`ESC [ … m`).
+function cliStripAnsi(s: string): string {
+  let out = ""
+  let i = 0
+  let from = 0
+  while i < s.length {
+    if s[i] == 27 {
+      out = out + s.slice(from, i)
+      while i < s.length && s[i] != 'm' { i = i + 1 }
+      from = i + 1
+    }
+    i = i + 1
+  }
+  if from < s.length { out = out + s.slice(from, s.length) }
+  return out
 }
 
 // `vl check`'s exit code: a gating diagnostic fails the run, an unreadable `--batch` input
