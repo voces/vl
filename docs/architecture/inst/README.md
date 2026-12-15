@@ -472,6 +472,18 @@ diagnostics, reported under the gate its re-check's are.
     `compiler/check_inferred_return.vl:adoptRetLitsAt`; `compiler/check_adopt_terms.vl` evaluates
     them by their entries, and `compiler/inst_adopt.vl:instAdoptBank` per instance: the producer
     of a literal's rep there (the gaps name its co-producers).
+  - `compiler/check_elab_cap.vl:adoptCallNote`, from the delivered-type writer
+    `compiler/check_fit_rules.vl:ctxTyStamp` at any adoption depth: a call whose result is open (a
+    hole or a type variable) delivered at a destination is a term (`ADOPT_CALL`) that stamps
+    nothing. The maker table records `ADOPT_CALL_USE` for a call it banks at a closed result from
+    its uses (`elabMakerTermsPush`, `elabMakerTwinNote`): its instance is pinned there.
+    `adoptCallTermOf` / `adoptCallDstOf` are the one lookup (a copy reads its source's), which the
+    maker table's delivered branch, `compiler/inst_adopt.vl:instAdoptCallAt` and FNREP's delivery
+    count read. The elaboration builds the call's instance returning that destination (`elabDemand`
+    through `instAdoptCallHook`, a wide twin), its own `ADOPT_RET` term evaluated at the twin's
+    result.
+  - `compiler/inst_value_keys.vl:instValueKeysAt`: after a key's adoption bank, each read of an open
+    declaration in its body that is not a callee is keyed at the closed function type it takes there.
   - `compiler/check_assignable.vl:genFnValueCstrsAt`: the type a declared generic read as a value
     is delivered at in the template (`genValueDstTy`; over a union, the one function arm it fits),
     which `tyAt` substitutes at the instance before any other arm; written only by the template's
@@ -499,7 +511,9 @@ diagnostics, reported under the gate its re-check's are.
     `compiler/emit_elab.vl:elabKeyStrUnder`, so a lookup reads the key a demand minted.
   - `compiler/inst_call_reach.vl:instCallReachAt`: the instances a call reaches from a frame's key, one
     per declaration where they bind alike, read from four recorded sources: a call by name's keyed
-    callee (`elabCallInstFrom`, from `elabCallKeys`); a tagged set's arms' recorded instances; the
+    callee (`elabCallInstFrom`, from `elabCallKeys`, which also holds each instance a call demanded,
+    `compiler/elab_reach_state.vl:elabReachRecord`, so a value call that builds an instance reads its own
+    reach); a tagged set's arms' recorded instances; the
     value calls the frame ran (`elabValCalls`) and the call's own keys there; at the root, the
     instances its row's rep keyed (`instRepRowReach`). Per declaration the first source that gives
     one wins, in the order arms, the call's own latest key, value calls, rep rows. Agreed reads take
@@ -709,9 +723,9 @@ frame's unwritten collection keyed as handed a written one at the default.
 
 ## Status and gaps
 
-Partial: one reader exists. On the integration branch `claude/integ-subst` (#12409) the emitter's
-read (`elabNodeTyAt`) answers from substitution, except where the template's type is not every
-instance's (legacy below); its open work list is
+Partial. The emitter's read (`elabNodeTyAt`) answers from substitution, except where the
+template's type is not every instance's (legacy below), beside its co-producer
+`compiler/emit_elab.vl:elabEmitNodeTy` (above); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
 - An instance a parameter of which mono pinned at a bundle's record
   (`compiler/emit_bundle.vl:bundleSigsOfParam`) declines its header
@@ -732,6 +746,11 @@ instance's (legacy below); its open work list is
   the template (`compiler/check_assignable.vl:assignableExpr`), and writes made where stamps do
   not stand at the template (`stampsStand`). Removed by recording each such destination as a term
   unconditionally where stamps stand, as the store sites do.
+- The re-check of a generic's body at an instance retypes a member typed at the generic's type
+  parameter, and the reads of a slot holding it, without the function set the tag decision gave
+  the template (`compiler/emit_classify.vl:letLitHeldTy`); `elabLetSets` banks a literal over a
+  parameter only, not one over a lambda or a nested function. FNREP holds such members as closures
+  (`compiler/check_fn_tag.vl:ftIdOk`) until the re-check carries decided sets.
 - A join of same-shape record literals delivered at a hole is fitted at its own record type at
   the instance, not arm by arm, so where the closed record stores a field differently it is not
   built there and emit has no conversion. Removed when an instance fits a join's hole term arm by
@@ -843,8 +862,7 @@ instance's (legacy below); its open work list is
   argument pins after a join adopts it takes the join's answer. Removed when the replay judges the
   destination as the template's line-up does and the solve walks every row in record order.
 - A copy that a value join (`if`/`match` arms) meets at another type after a line-up closed it
-  gives the call and the instance two readings of the join's union (an invalid module on master
-  too): the value join is a producer outside the line-up. Removed when the value join's adoption is
+  gives the call and the instance two readings of the join's union (an invalid module): the value join is a producer outside the line-up. Removed when the value join's adoption is
   a `BND_ADOPT` row as `??`'s is.
 - A copy the call marks (two answers, or an adoption a template frame handed on open) reads the template's type at
   the instance, while an instance value holding it (a list literal's element, a record the frame
@@ -1150,7 +1168,7 @@ instance's (legacy below); its open work list is
   own signature), where the template answers the literal's default rather than the width the
   call's dispatch delivers it at. The re-check's own join must equal the template's substituted;
   nothing checks it until I3.
-  On the branch the record still types a node whose template type is a hole derived from a
+  The record still types a node whose template type is a hole derived from a
   call's result that `compiler/inst_ret_credits.vl:elabReturnCredits` does not credit
   (`compiler/emit_elab.vl:elabRetHoleRecGate`, through `elabRecordDecides`): a hole function a
   set's call hands back, whose call through it reaches no one instance. Removed by a producer that
@@ -1176,8 +1194,8 @@ instance's (legacy below); its open work list is
 - A refusal the template derives from a per-instance narrowing still stands: a `match` over a
   field read narrowed by a layout `is`, in an un-annotated function called with an `A`
   (`{ n: i32 | string }`) whose closure loses the field. And a field read of a binding one
-  instance narrows by name to another layout is read at that layout (`narrowed read`), the
-  integration branch's union-of-slots read. Removed when the checker's narrowing is keyed per
+  instance narrows by name to another layout is read at that layout (`narrowed read`), a
+  union-of-slots read. Removed when the checker's narrowing is keyed per
   instance (INST I3).
 - A declaration holding a test decided per instance raises no dead-test warning, nor the
   impossible-test finding, for any test in it, a closed operand's included; a test checked before
@@ -1212,7 +1230,7 @@ instance's (legacy below); its open work list is
   no variable or hole is every instance's, outside a storage entry.
 - A `match` type arm's binding in a declaration holding a test decided per instance is read at the
   type as written, where an `is` keeps the binding: a `match u { B => ... }` on a hole `u` called
-  with an `A` traps on the branch and prints a wrong value on master.
+  with an `A` traps.
 - Legacy: a list `map` or `filter` loop over a callback value is keyed at the value's built type
   (`compiler/ir_build.vl:mfLoopSig`), but its plan still reads legacy's per-node key
   (`compiler/wasmEmit.vl:mapFilterPlanOf`): its refusal when that key is not interned, the null-unit
@@ -1253,6 +1271,15 @@ instance's (legacy below); its open work list is
 - Legacy: mono clones and re-checks each instance and re-runs collect passes over what it minted,
   and the IR builder builds from the clone (`compiler/emit_mono.vl:monomorphize`); removed by INST I2
   for declared generics and INST I3 for hole functions.
+- Legacy: two producers build a hole lambda's instances, split by how it is reached: the call walk
+  for a direct call, and a signature demand for a reference no unit serves
+  (`compiler/inst_sig_demand.vl:instSigDemands`), which mono instances; removed by INST's one
+  builder, where every instance of a declaration is built from its key by one producer.
+- Legacy: a key with no unit of its own is served by a sibling's unit at the same parameter types,
+  a twin-key fallback (`compiler/inst_sig_demand.vl:servedAtSameTys`, and
+  `compiler/ir_fnrep.vl:memberUnitAtTy`'s lookup by equal parameter types): two keys of one
+  declaration at one set of parameter types stand where one should; removed by the same one
+  builder, with one key per declaration and parameter types.
 - Legacy: mono binds a call's type parameters from its arguments and pins its parameters from
   them (`compiler/emit_mono.vl:monoInstantiateCallIn`); the elaboration's key overrides a binding of
   another representation and, at a value declaration's call, re-pins the parameters naming it
@@ -1302,7 +1329,9 @@ instance's (legacy below); its open work list is
   a` with `a` holding a record of a set), has no variable at the set and takes no entry; a union is
   not walked. The slot facts (`compiler/emit_elab.vl:elabSlotTys`, read by `elabSlotTyAt`, an
   instance's fact else the program's) are a second producer of a `let`'s closed type at an instance
-  for the legacy emitters; they go with the holder storage tables in FNREP R4.
+  for the legacy emitters, and mono carries one to its reads by enumerating their spellings
+  (`compiler/emit_mono.vl:monoRetypeMapReads`, a list's element read and a `for` over it); they go
+  with the holder storage tables in FNREP R4.
 - A copy of a declaration that binds nothing has no key where no root walk keyed a call to it,
   and its slot builds mono's clone. Keying it waits on lifting mono's copy decision
   (`compiler/emit_mono.vl:monoMakeInstanceGo`, which reads pins under the instance being walked)
@@ -1323,6 +1352,29 @@ instance's (legacy below); its open work list is
   `const`s and calls; elsewhere one instance delivered at two results shares one closure. The
   delivered result belongs in the key, I3's substitution, which deletes the fallback, the twins,
   `fvaHoleInstTy` and the slot walk's read of `fvaAdaptedFrom`.
+- The result a call's instance is built returning has deviations from the one term:
+  - The maker table writes `ADOPT_CALL_USE` during the elaboration as well (`elabMakerTwinNote` from
+    `elabSlotMakerTwins`, and `elabMakerCoverLift`), after the terms are shut, so a demand before
+    that write sees no term. And the hook reads the maker's withdrawal live (`elabMakerOpen`,
+    decided during the run by `elabMakerBlock`). Removed when the slot sigs and the cover are
+    decided before the elaboration runs.
+  - Mono's `retWidenTy` still comes first where it is passed: the annotated boundary, a function
+    value, which is no call and stays.
+  - Mono still builds a maker's twin itself where the elaboration holds one (`elabMakerTwinHeld`):
+    a maker read as a value builds it from `elabMakerCallSig` (`monoMakerTwin`, whose request
+    passes `retWidenTy`), and a relay twin copies each maker call noted per twin
+    (`ELAB_MAKER_PER_TWIN`, no term) so that every twin reaches its own. Removed when mono takes a
+    twin's key from the elaboration (`elabWideTwinOf`, the call's reach under the twin's key) in
+    place of `retWidenTy` and the per-twin copies.
+  - FNREP's delivery count reads the same term (`adoptCallDstOf`): a call building its instance at
+    its destination is no delivery of its set. The `.map` converting copy (`fvaRecFnCopy`) still
+    converts a list a call not instanced by its call delivers.
+- `elabValueKeys` has writers beside `inst_value_keys.vl`: the seven `elabValueKeyNote` sites in
+  `compiler/emit_elab.vl`, and the producer's own fallback to the template type where a read has no
+  adoption rep. Removed as each writer's reads become value reads the producer keys.
+- A declared binding's call with no value key at (read, from) falls back to the slot mono picked
+  when that slot's own signature is `sig` or unreadable (`compiler/inst_ty.vl:instSlotAtSig`); removed
+  when every reaching read is keyed by `instValueKeysAt`, after which a missing key is a closure call.
 - An `if` or `match` value under a declared union destination is typed at the fieldwise value join
   of its arms (`{f: i32 | T}` for `{f: i32} | {f: T}`), not at the destination: a join over runtime
   values that records the fold rule; removed by [value-join](../proposals/value-join.md), which

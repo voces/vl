@@ -74,6 +74,7 @@ import {
   cwLetRepointFnTargets,
   cwLetSlotFnTargets,
   cwLetUnwritten,
+  cwLetWrittenInClosure,
   cwListElemFnTargets,
   cwListElemWriteFnTargets,
   cwOccNext,
@@ -494,9 +495,8 @@ export function adoptTyNote(ix: i32, ty: i32): i32 {
 // The literals the program's check adopted at their destination's shape.
 let litAdoptedAt: {[i32]: boolean} = Map()
 
-// The template's adoption terms, one per literal handed to an adoption entry outside every other
-// adoption: the value, the destination handed to it and the entry (`ADOPT_REP`, `ADOPT_LIT`,
-// `ADOPT_NULL_LEAVES`, `ADOPT_NULL_RET`, `ADOPT_FIT`, `ADOPT_ARM`, `ADOPT_RET`, `ADOPT_HOLE`).
+// The template's adoption terms, one per value handed to an adoption entry outside every other
+// adoption: the value, the destination handed to it and the entry (an `ADOPT_*` kind below).
 // Each instance evaluates them at its own destination (`compiler/inst_adopt.vl`).
 export let adoptTermSrc: i32[] = []
 export let adoptTermDst: i32[] = []
@@ -514,6 +514,52 @@ export const ADOPT_RET = 6
 // from the delivery's own `ADOPT_FIT`, which may be at one pin's destination; recorded after it,
 // this term is the hole's and its stamps win.
 export const ADOPT_HOLE = 7
+// A call whose open result is delivered at a destination: the instance it builds returns the
+// destination there (`compiler/inst_adopt.vl:instAdoptCallAt`). Stamps nothing.
+export const ADOPT_CALL = 8
+// A call the maker table banks at a closed result from its uses (a binding called, a read handed
+// on, a written element): its instance is built returning that result whatever its own result is.
+export const ADOPT_CALL_USE = 9
+// Call → its last `ADOPT_CALL` term, grouped again when the term count moves.
+let adoptCallTerms: {[i32]: i32} = Map()
+let adoptCallTermsN = -1
+
+// The last `ADOPT_CALL` term of call `c` (a copy reads its source's), or -1: the one reader of
+// that term for the checker and the instance side alike.
+export function adoptCallTermOf(c: i32): i32 {
+  if adoptCallTermsN != adoptTermSrc.length {
+    adoptCallTermsN = adoptTermSrc.length
+    adoptCallTerms = Map()
+    let j = 0
+    while j < adoptTermSrc.length {
+      const kd = adoptTermKind[j]
+      if kd == ADOPT_CALL || kd == ADOPT_CALL_USE {
+        adoptCallTerms[adoptTermSrc[j]] = j
+      }
+      j = j + 1
+    }
+  }
+  const x = if c >= 0 { parenPeelIx(c) } else { -1 }
+  if x < 0 { return -1 }
+  const src = nodeSrcOf(x)
+  return adoptCallTerms[x]
+    ?? (if src >= 0 { adoptCallTerms[src] ?? -1 } else { -1 })
+}
+
+// Whether call `c`'s last call term is the maker table's (`ADOPT_CALL_USE`): its instance is pinned
+// at the term's destination.
+export function adoptCallPinned(c: i32): boolean {
+  const i = adoptCallTermOf(c)
+  return i >= 0 && adoptTermKind[i] == ADOPT_CALL_USE
+}
+
+// The closed destination call `c`'s open result is delivered at in the program's own check (a
+// copy's is its source's); -1 for none, or where it holds a type variable or a hole.
+export function adoptCallDstOf(c: i32): i32 {
+  const i = adoptCallTermOf(c)
+  const t = if i >= 0 { adoptTermDst[i] } else { -1 }
+  return if t < 0 || tyHasTyVar(t) || tyHasInferHole(t) { -1 } else { t }
+}
 let adoptDepth = 0
 // Set once the program's own check is done: an elaboration's re-check records no term.
 let adoptTermsShut = false
@@ -566,6 +612,31 @@ export function adoptEnterAt(ix: i32, dst: i32, dn: i32, kind: i32) {
     adoptTermDstNode.push(dn)
   }
   adoptDepth = adoptDepth + 1
+  return 0
+}
+
+// Records call `ix`'s `ADOPT_CALL` term at destination `dst` where the program's own check makes it,
+// at any depth: an enclosing literal's term is re-evaluated at its literals, never at a call in it.
+export function adoptCallNote(ix: i32, dst: i32) {
+  if adoptTermsShut
+    || ix < 0
+    || dst < 0
+    || templateMuted
+    || !ownTextChecked()
+    || stampsHeld {
+    return 0
+  }
+  if litPinN.length > 0 { return 0 }
+  return adoptCallPush(ix, dst, ADOPT_CALL)
+}
+
+// Appends call `ix`'s call term of `kind` at `dst`: the check's delivery (`ADOPT_CALL`), or a closed
+// result the maker table banks from the call's uses (`ADOPT_CALL_USE`, `elabMakerTermsPush`).
+function adoptCallPush(ix: i32, dst: i32, kind: i32) {
+  adoptTermSrc.push(ix)
+  adoptTermDst.push(dst)
+  adoptTermKind.push(kind)
+  adoptTermDstNode.push(-1)
   return 0
 }
 
@@ -1687,10 +1758,31 @@ export function elabMakerCoverBlock(m: i32, rs: i32[]) {
 export function elabMakerTwinNote(c: i32, w: i32): boolean {
   if elabMakerCallSigs.has(c) { return false }
   elabMakerCallNote(c, w)
+  adoptCallPush(c, w, ADOPT_CALL_USE)
   const cn = nodeAt(c)
   const f = if cn is Call { parenPeelIx(cn.callFn) } else { -1 }
   if f >= 0 && nodeAt(f) is Ident { elabMakerCoverLift(identDeclOf(f)) }
   return true
+}
+
+// Records an `ADOPT_CALL_USE` term for each call the maker table banked at a closed result whose
+// maker `m` (every maker at -1) is instanced at its uses' results; a cover block withdraws it.
+export function elabMakerTermsPush(m: i32) {
+  for c in elabMakerCallSigs.keys() {
+    const sig = elabMakerCallSigs.get(c) ?? -1
+    const mc = elabMakerOfCall(c)
+    if sig >= 0 && (m < 0 || mc == m) && elabMakerOpen(mc) {
+      adoptCallPush(c, sig, ADOPT_CALL_USE)
+    }
+  }
+  return 0
+}
+
+// The maker call `c` names, or -1.
+function elabMakerOfCall(c: i32): i32 {
+  const cn = if c >= 0 && c < P.nodes.length { nodeAt(c) } else { null }
+  const f = if cn is Call { parenPeelIx(cn.callFn) } else { -1 }
+  return if f >= 0 && nodeAt(f) is Ident { identDeclOf(f) } else { -1 }
 }
 
 // Returns maker `m` to instancing where a cover block withdrew it and every read it named is now
@@ -1708,7 +1800,7 @@ function elabMakerCoverLift(m: i32) {
   }
   elabMakersBlocked[m] = false
   elabMakerUncovered[m] = []
-  return 0
+  return elabMakerTermsPush(m)
 }
 
 // Whether maker `m` is instanced at its uses' results: none of its reads reaches its root.
@@ -4009,6 +4101,14 @@ let fnTagCallSplit: {[i32]: boolean} = Map()
 // Per set a container slot is stored at, the members those slots may hold, as place-sig's decision
 // build reaches them (-1 an unknown supplier).
 let fnTagSlotReach: {[i32]: i32[]} = Map()
+// Per set, the value calls whose callee's places hold exactly its members (`placeSigDecisionCallSets`).
+let fnTagSiteCall: {[i32]: i32[]} = Map()
+// Per set a container slot is stored at, the storage sets of slots stored beside those in one
+// container slot: one slot reads one storage.
+let fnTagSlotJoin: {[i32]: i32[]} = Map()
+// The tagged sets with no one closure signature, as the tag decision records them before any
+// holder takes a rep (`fnTagNoOneSigNote`): a record field of one is its id.
+let fnTagNoOneSig: {[i32]: boolean} = Map()
 // Each maker whose value is converted at a closed result (`fnTagConvNote`): the maker, that
 // result, the declared functions it returns and the set its result carries, once per maker and
 // result. The conversion entry calls the maker and reads its result through the set, as a call does.
@@ -4094,6 +4194,38 @@ export function fnTagSlotReachNote(t: i32, ms: i32[]) {
 
 // Every storage set's recorded slot members.
 export function fnTagSlotReaches(): {[i32]: i32[]} { return fnTagSlotReach }
+
+// Records the value calls whose callee is read out of a slot stored at set `t`
+// (`placeSigDecisionCallSets`).
+export function fnTagSiteCallsNote(t: i32, cs: i32[]) {
+  fnTagSiteCall[t] = cs
+  return 0
+}
+
+// Every storage set's recorded value calls through its slots.
+export function fnTagSiteCalls(): {[i32]: i32[]} { return fnTagSiteCall }
+
+// Records that tagged set `s` has no one closure signature: `twoSigs` (its calls take two), or a
+// declared type parameter leaves a type carrying it open, which each instance closes apart.
+export function fnTagNoOneSigNote(s: i32, twoSigs: boolean) {
+  let open = twoSigs
+  for t in if open { [] } else { elabFnSetTy.keys() } {
+    if !open && (elabFnSetTy[t] ?? -1) == s && fnTagTyHasTyParam(t, 8) {
+      open = true
+    }
+  }
+  if open { fnTagNoOneSig[s] = true }
+  return 0
+}
+
+// Records the storage sets joined with set `t` in one container slot (`placeSigDecisionJoins`).
+export function fnTagSlotJoinNote(t: i32, js: i32[]) {
+  fnTagSlotJoin[t] = js
+  return 0
+}
+
+// Every storage set's recorded joined sets.
+export function fnTagSlotJoins(): {[i32]: i32[]} { return fnTagSlotJoin }
 
 // Records the refusal `msg` at `at` that call `ix` owes unless its set is tagged.
 export function fnTagCallRefusal(ix: i32, msg: string, at: i32) {
@@ -4760,6 +4892,9 @@ export function fnTyFactsReset() {
   fnTagCallKey = Map()
   fnTagCallSplit = Map()
   fnTagSlotReach = Map()
+  fnTagSiteCall = Map()
+  fnTagSlotJoin = Map()
+  fnTagNoOneSig = Map()
   fnTagCallRs = Map()
   fnTagCallMsg = Map()
   fnTagCallMsgAt = Map()
@@ -4774,6 +4909,7 @@ export function fnTyFactsReset() {
   fnKeyHeldTys = []
   fnLetOpenHands = []
   fnParamHands = Map()
+  fnParamHandAt = []
   fnParamHandFroms = Map()
   fnParamHandArgs = Map()
   fnListWidened = []
@@ -4864,6 +5000,7 @@ export function fnTagEtaReset() {
   fnKeyHeldTys = []
   fnLetOpenHands = []
   fnParamHands = Map()
+  fnParamHandAt = []
   fnParamHandFroms = Map()
   fnParamHandArgs = Map()
   fnListWidened = []
@@ -4969,6 +5106,10 @@ export function fnParamHandNote(
   if decl < 0 || i < 0 { return 0 }
   const key = i32ToStr(decl) + "|" + i32ToStr(i)
   const have = fnParamHands[key] ?? []
+  if have.length == 0 {
+    fnParamHandAt.push(decl)
+    fnParamHandAt.push(i)
+  }
   const kept = fnHandedSets[decl] ?? []
   const seen: i32[] = []
   elabHeldSetsInto(argTy, kept, seen)
@@ -5529,8 +5670,8 @@ function fnTagRepTyOfIn(t: i32, deep: boolean): i32 {
 }
 
 // `fnTagRepTyOfIn` under `path`; a recursive type met again is left as it is (counted in `cut[0]`).
-// A tagged record field keeps its set's type; its `i32` id where `ids` spells the storage or a
-// type parameter leaves the set open. `memo` holds each walk's record reps with no cut beneath
+// A tagged record field keeps its set's type; its `i32` id where `ids` spells the storage or the
+// tag decision recorded the set as having no one closure signature (`fnTagNoOneSigNote`). `memo` holds each walk's record reps with no cut beneath
 // them, so a record held by several paths (a diamond) is walked once per walk.
 function fnTagRepTyIn(
   t: i32,
@@ -5595,7 +5736,7 @@ function fnTagRepTyStep(
       const tys: i32[] = []
       let changed = false
       for f in o.objFieldTypes {
-        const r = if fnTagTyIsTagged(f) { if ids || fnTagTyHasTyParam(f, 8) { TY_I32 } else { f } } else { fnTagRepTyIn(f, deep, path, ids, memo, cut) }
+        const r = if fnTagTyIsTagged(f) { if ids || (fnTagNoOneSig[fnTagSetOfTy(f)] ?? false) { TY_I32 } else { f } } else { fnTagRepTyIn(f, deep, path, ids, memo, cut) }
         if r != f { changed = true }
         tys.push(r)
       }
@@ -6054,6 +6195,9 @@ export function elabCapReset() {
   fnTagCallKey = Map()
   fnTagCallSplit = Map()
   fnTagSlotReach = Map()
+  fnTagSiteCall = Map()
+  fnTagSlotJoin = Map()
+  fnTagNoOneSig = Map()
   fnTagCallRs = Map()
   fnTagCallMsg = Map()
   fnTagCallMsgAt = Map()
@@ -6273,11 +6417,15 @@ export function fnTagSharedJoinSet(f: FuncDecl, i: i32, args: i32[]): i32 {
 
 // Mints, before the decision, the join each written slot holds at each call of a declared
 // function: a list its un-annotated parameters fill, and a parameter its own body writes with
-// declared functions (`fnTagListJoinSet`), so the rule decides them with the rest. A parameter a
-// nested function or a lambda writes is a cell or a bundle the decision leaves.
+// declared functions, its nested functions' writes included (`fnTagListJoinSet`), so the rule
+// decides them with the rest. A parameter written with a lambda is a bundle the decision leaves.
 export function fnTagWriteJoinsMint() {
   const jn: {[i32]: i32} = Map()
   const ju: {[i32]: i32} = Map()
+  // Each re-pointed `let` copy's written set by parameter, and each call's hand by parameter.
+  const copies: {[i32]: i32[]} = Map()
+  const handTys: {[i32]: i32[]} = Map()
+  fnCopyCells = []
   let x = 0
   while x < P.nodes.length {
     const c = nodeAt(x)
@@ -6308,6 +6456,10 @@ export function fnTagWriteJoinsMint() {
     }
     if c is LetDecl && c.letInit >= 0 {
       fnTagValueJoinMint(parenPeelIx(c.letInit), jn, ju)
+      fnTagRepointedCopyNote(x, copies)
+      if elabLetParamSeed(x) >= 0 && cwLetWrittenInClosure(x) {
+        fnCopyCells.push(x)
+      }
     }
     if c is BinExpr && c.binOp == "??" || c is IfStmt && c.ifElse >= 0 {
       fnTagValueJoinMint(x, jn, ju)
@@ -6321,10 +6473,18 @@ export function fnTagWriteJoinsMint() {
           fnTagListJoinSet(cf, f, i, ats)
         }
         fnTagFieldHandNote(f.fnParams[i], parenPeelIx(args[i]), ats[i])
+        const hl = handTys[f.fnParams[i]] ?? []
+        hl.push(ats[i])
+        handTys[f.fnParams[i]] = hl
         i = i + 1
       }
     }
     x = x + 1
+  }
+  for pd, ws in copies {
+    for at in handTys[pd] ?? [] {
+      for w in ws { fnTagSetWith(fnTagSetOfTy(at), w, at) }
+    }
   }
   fnTagFieldHandsJoin()
   return 0
@@ -6530,8 +6690,8 @@ function fnTagHeldFnTyOf(t: i32): i32 {
   return if n is TyFunc && fnTagSetOfTy(u) >= 0 { u } else { -1 }
 }
 
-// Whether un-annotated parameter `p` of `fd` is written only by `fd`'s own body, with declared
-// functions.
+// Whether un-annotated parameter `p` of `fd` is written only by `fd`'s body or functions nested in
+// it, with declared functions: a nested write lands in the parameter's cell, which holds the join.
 function fnTagWritesDeclared(p: i32, fd: i32): boolean {
   const pn = nodeAt(p)
   if !(pn is Param) || pn.parType >= 0 { return false }
@@ -6542,7 +6702,9 @@ function fnTagWritesDeclared(p: i32, fd: i32): boolean {
     }
   }
   for v in cwDeclWriteValues(p) {
-    if cwEnclosingFnOf(v) != fd { return false }
+    let g = cwEnclosingFnOf(v)
+    while g >= 0 && g != fd { g = cwEnclosingFnOf(g) }
+    if g != fd { return false }
   }
   return true
 }
@@ -6813,6 +6975,52 @@ function fnTagListJoinSetOf(
   if ws >= 0 && ws != js && fnTagMembersWithin(js, ws) { return ws }
   if !diff { return -1 }
   return js
+}
+
+// The `let` copies of un-annotated parameters written from another function than their own
+// (capture cells), noted by `fnTagWriteJoinsMint`'s walk for `check_fn_tag.vl:ftCopyHeldSets`.
+let fnCopyCells: i32[] = []
+export function fnTagCopyCells(): i32[] { return fnCopyCells }
+
+// Each un-annotated parameter some call hands an argument, as declaration and index pairs, flat.
+let fnParamHandAt: i32[] = []
+export function fnParamHandPlaces(): i32[] { return fnParamHandAt }
+
+// The un-annotated parameter `let` node `d` copies: the one its initialiser names, directly or
+// through unwritten copies (`elabParamCopyOf`); -1 for another node or initialiser.
+export function elabLetParamSeed(d: i32): i32 {
+  const ln = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  const v = if ln is LetDecl && ln.letType < 0 { parenPeelIx(ln.letInit) } else { -1 }
+  const src = if v >= 0 && nodeAt(v) is Ident { identDeclOf(v) } else { -1 }
+  const sn = if src >= 0 { nodeAt(src) } else { null }
+  if !(sn is Param || sn is LetDecl) { return -1 }
+  const fd = cwEnclosingFnOf(d)
+  const f = if fd >= 0 { nodeAt(fd) } else { null }
+  const pd = if f is FuncDecl && i32ListHas(f.fnParams, src) { src } else if f is FuncDecl { elabParamCopyOf(src, f) } else { -1 }
+  const pn = if pd >= 0 { nodeAt(pd) } else { null }
+  return if pn is Param && pn.parType < 0 { pd } else { -1 }
+}
+
+// Notes in `out`, by un-annotated parameter, the set `elabFnLetTy` widens `let` node `d` by
+// (`fnLetWriteSetOf`) where `d` copies that parameter and its own function re-points it. Each call
+// joins it with what it hands the parameter, the copy's set at that instance, so the decision sees
+// it. A copy written from another function is a capture cell (`check_fn_tag.vl:ftCopyHeldSets`).
+function fnTagRepointedCopyNote(d: i32, out: {[i32]: i32[]}) {
+  const ln = nodeAt(d)
+  if !(ln is LetDecl) || ln.letKw != "let" { return 0 }
+  const pd = elabLetParamSeed(d)
+  if pd < 0
+    || cwLetWrittenInClosure(d)
+    || pcLetHoldsInit(d)
+    || pcLetSourcesOneTyParam(d) {
+    return 0
+  }
+  const w = fnLetWriteSetOf(d)
+  if w < 0 { return 0 }
+  const l = out[pd] ?? []
+  l.push(w)
+  out[pd] = l
+  return 0
 }
 
 // The functions slot write `g` stores (`cwValueFns`); [] for another node.
@@ -7582,6 +7790,8 @@ export function checkElabCapStateReset() {
   adoptTermDst = []
   adoptTermKind = []
   adoptTermDstNode = []
+  adoptCallTerms = Map()
+  adoptCallTermsN = -1
   adoptDepth = 0
   adoptTermsShut = false
   adoptOwnTyHook = adoptOwnTyNone
@@ -7632,6 +7842,8 @@ export function checkElabCapStateReset() {
   fnParamHandArgs = Map()
   fnParamHandFroms = Map()
   fnParamHands = Map()
+  fnParamHandAt = []
+  fnCopyCells = []
   fnRetRecSrcFrom = []
   fnRetRecSrcTo = []
   fnSlotWidened = []

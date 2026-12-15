@@ -1,3 +1,4 @@
+import { monoListLitPinnedAt, monoSlotLoopsRetype } from "./mono_slot_loops"
 import { elabFactSoleSet } from "./elab_facts"
 import { elabBindingCalls } from "./check_write_scan"
 import { memCalleeMark } from "./check_cstr_rows"
@@ -698,7 +699,6 @@ import {
 import {
   instKeyCallTime,
   instKeyCanon,
-  instKeyDstSet,
   instKeyNote,
   instKeyReset,
   instKeyValueTime,
@@ -855,6 +855,7 @@ import {
 import { strContains } from "./strutil"
 import {
   flattenVariantsInto,
+  fnTyTakesLit,
   isNullTy,
   nhOpen,
   nonNullTy,
@@ -10747,7 +10748,6 @@ function monoInstanceForReq(
     }
     monoPinRespell(pinned, pinTys, params, pinOwn)
     if req.delivery < 0 { req.delivery = letInitIx }
-    instKeyDstSet(expTy, deliveryTys)
     const made = monoMakeInstance(
       req,
       origFe,
@@ -10762,7 +10762,6 @@ function monoInstanceForReq(
       true,
       noCb,
     )
-    instKeyDstSet(-1, [])
     return made
   }
   return 0
@@ -14344,19 +14343,10 @@ function monoPinListElems(d: LetDecl, at: i32, ctx: i32): i32 {
     const lt = fnTagListMapCarry(elabSlotTyAt(at, [], ctx), lit.arrElems)
     const et = tyArrayElemIx(lt)
     let spread = false
-    let pinned = lit.arrElems.length > 0
     for e in lit.arrElems {
       if nodeAt(e) is Spread { spread = true }
-      const bd = if nodeAt(e) is Ident { monoReadLetFrame(e, ctx)[1] } else { -1 }
-      const b = if bd >= 0 { nodeAt(bd) } else { null }
-      if (
-        !(b is LetDecl)
-        || b.letType < 0
-        || !tySameSealed(elabSlotTyAt(bd, [], ctx), et)
-      ) {
-        pinned = false
-      }
     }
+    const pinned = monoListLitPinnedAt(d.letInit, et, ctx, monoReadLetFrame)
     if (
       (pinned || elabSlotUncalled(at, ["e", "v"]))
       && !spread
@@ -16715,6 +16705,10 @@ function monoRetypeMapReads(ctx: i32, at: i32, nt: i32, ft: i32, fld: string) {
   const nodes = monoFrameNodes(ctx)
   const aliases: i32[] = []
   const loops: i32[] = []
+  // The loops over the list binding itself when the slot is its element (`[]`).
+  const elemLoops: i32[] = []
+  // The unannotated copies of the list binding, which `monoSlotLoopsRetype` takes as the list.
+  const listAliases: i32[] = []
   // Every node reading the slot's value, whose calls take the value's result.
   const reads: i32[] = []
   for ix in nodes {
@@ -16729,6 +16723,13 @@ function monoRetypeMapReads(ctx: i32, at: i32, nt: i32, ft: i32, fld: string) {
     }
     if n is ForIn && monoReadsSlotOf(n.fiIter, dn, fld, ctx, at) {
       loops.push(ix)
+    }
+    // A `for` over the list binding, or an unannotated copy of it, when the slot is its element.
+    const lr = if n is ForIn { n.fiIter } else if n is LetDecl && n.letType < 0 { n.letInit } else { -1 }
+    if fld == "[]"
+      && lr >= 0
+      && monoReadsBinding(unwrapParen(lr), dn, ctx, at) {
+      if n is ForIn { elemLoops.push(ix) } else { listAliases.push(ix) }
     }
     const stale = monoFnReadTyStale(ty, ft, ctx)
     if stale && monoIsMapValueRead(ix, dn, fld, ctx, at) {
@@ -16795,28 +16796,21 @@ function monoRetypeMapReads(ctx: i32, at: i32, nt: i32, ft: i32, fld: string) {
       }
     }
   }
-  // A loop's value is a map's second binding and a list's first.
-  for lx in loops {
-    const l = nodeAt(lx)
-    if l is ForIn {
-      let vd = l.fiDecl1
-      if isMap { vd = l.fiDecl2 }
-      if vd >= 0 {
-        for ix in nodes {
-          if nodeAt(ix) is Ident && identDeclOf(ix) == vd {
-            reads.push(ix)
-            if monoFnReadTyStale(nodeTyIxOf(ix), ft, ctx) {
-              nodeTyRecord(ix, ft)
-            }
-          }
-        }
-        // A map value's own values are read through the loop variable as through an alias.
-        if ft >= 0 && ft < T.tys.length && tyAt(ft) is TyMap {
-          monoRetypeMapReads(ctx, vd, ft, tyMapValOf(ft), "")
-        }
-      }
-    }
-  }
+  monoSlotLoopsRetype(
+    ctx,
+    nodes,
+    loops,
+    elemLoops,
+    listAliases,
+    nt,
+    ft,
+    reads,
+    monoFnReadTyStale,
+    monoTyOpen,
+    monoRetypeMapReads,
+    monoReadLetFrame,
+    monoLetWholeWrites,
+  )
   monoRetypeCallsAt(nodes, reads, ft)
   if isMap { monoCloseMapListLits(ctx, nodes) }
   return 0
@@ -20993,13 +20987,6 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
       monoBakeSpecK = elabSpecKeyOf(specAt)
       const req = instReqAt(frame)
       req.call = callIx
-      // A maker with an un-annotated parameter whose call is delivered at another result is its
-      // elaboration's wide twin there (D16778).
-      const mkd = monoOrigNode[origFe]
-      const mks = if elabDeclPinnedByCall(mkd) { elabMakerCallSig(callIx) } else { -1 }
-      if mks >= 0 && elabMakerTwinHeld(mkd, mks) && elabMakerOpen(mkd) {
-        req.retWidenTy = mks
-      }
       req.specK = monoBakeSpecK
       req.argLit = argLit
       const made = monoMakeInstance(
@@ -25178,9 +25165,10 @@ function monoDeliverLamLit(at: i32, ctx: i32, callIx: i32, annTy: i32): i32 {
     }
     if spelt { tnameTy = lt }
   }
+  // A destination whose signature cannot take the literal pins nothing; the calls through it do.
+  if !fnTyTakesLit(tnameTy, lx) { return 0 }
   const none: i32[] = []
   if monoLamLitTakeTys(at, ctx, none, tnameTy) == 1 {
-    const x = unwrapParen(at)
     // The pins are the signature's parameters, spelled by the naming rule.
     const pnames: string[] = []
     const tt = if tyNulFuncInner(tnameTy) >= 0 { tyNulFuncInner(tnameTy) } else { tnameTy }
@@ -25193,11 +25181,11 @@ function monoDeliverLamLit(at: i32, ctx: i32, callIx: i32, annTy: i32): i32 {
         pnames.push(ps)
       }
     }
-    const lfe = monoLamValueFe(x, ctx)
+    const lfe = monoLamValueFe(lx, ctx)
     if (
       callIx >= 0
       && pinsOk
-      && monoHoleLamArgAgain(callIx, lfe, x, pnames, monoFnTyParamTys(tnameTy))
+      && monoHoleLamArgAgain(callIx, lfe, lx, pnames, monoFnTyParamTys(tnameTy))
         >= 0
     ) {
       return 0

@@ -418,7 +418,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   } else if (cmd === "distilled") process.exit(distilled(rest));
   else if (cmd === "diff") process.exit(diff(rest));
   else if (cmd === "recording") process.exit(await recording(rest));
-  else if (cmd === "cases") process.exit(cases(rest));
+  else if (cmd === "cases") process.exit(await cases(rest));
   else {
     console.error("usage: oracle.ts run <file.vl> | instances <file.vl> | distilled [--grades F] [--json OUT] [--budget-ms N] | diff <cases> <outdir> | cases [--write-baseline]");
     process.exit(2);

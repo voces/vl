@@ -6,7 +6,6 @@ import {
   FuncDecl,
   Ident,
   LetDecl,
-  Member,
   ObjLit,
   P,
   Param,
@@ -15,20 +14,32 @@ import {
   nodeChildren,
 } from "./ast"
 import {
+  elabPinMark,
+  elabPinRollback,
   fnSetHasCapturingLambda,
   fnTagCallSetOf,
   fnTagMembers,
+  fnTagMembersWithin,
   fnTagSetOfTy,
+  fnTagSlotJoins,
 } from "./check_elab_cap"
 import { nodeTyIxOf, nodeTyOf } from "./check_node_tys"
 import { fnMemberArmOf } from "./check_fit_rules"
-import { widenLitTy } from "./check_relate_core"
+import {
+  holeLamRetAt,
+  substTyDeepUnbanked,
+  widenLitTy,
+} from "./check_relate_core"
+import { shMemoForget } from "./check_subst"
+import { quietEnterFlat, quietLeaveFlat } from "./check_cursor"
 import { parenPeelIx } from "./check_places"
-import { identFnDeclOf } from "./check_scopes"
+import { calleeFnDeclOf, identFnDeclOf } from "./check_scopes"
 import { i32ListHas } from "./listutil"
 import { ftApartHas } from "./check_core_state"
 import {
   T,
+  TY_I32,
+  TY_NEVER,
   TyArray,
   TyErr,
   TyFunc,
@@ -40,9 +51,9 @@ import {
   TyPrim,
   TyUnion,
   TyVar,
+  mkFuncTy,
   tyAt,
   tyElemOf,
-  tyFieldTyOf,
   tyHasHole,
   tySame,
   tyValOf,
@@ -52,7 +63,6 @@ import {
   CW_UP_ARG,
   CW_UP_ELEM,
   CW_UP_FIELD,
-  cwEnclosingFnOf,
   cwIxBuild,
   cwIxCovers,
   cwIxKind,
@@ -64,14 +74,18 @@ import {
   cwOccWalk,
   cwParamInLit,
 } from "./check_write_scan"
-import { holeArgOwnTy } from "./check_hole_pins"
+import {
+  HDW_PLACE_RESULT,
+  hdRootThrough,
+  holeArgOwnTy,
+} from "./check_hole_pins"
 import { identDeclOf } from "./symbols"
 import { nonNullTy, tyHasTyVar } from "./tyquery"
 
 // Whether function `d` has no one signature a closure could take: its type is open at a type
-// parameter, an un-annotated parameter or the result. A lambda is a bundle of its instances unless
-// put in a literal: one handed to a function, or one an un-annotated `const` binds that is handed
-// to a call or called at two signatures.
+// parameter, an un-annotated parameter or the result. A lambda's own type counts only where it is
+// held (in a literal a call receives, or a `const` per `ftConstInLit`) or handed as an argument to a
+// call of a declared function with its parameters closed, where no instance of the call re-types it.
 export function ftNoOneSig(d: i32): boolean {
   const f = nodeAt(d)
   const named = f is FuncDecl && f.fnName != "" && !fnNameIsLambda(f.fnName)
@@ -80,8 +94,21 @@ export function ftNoOneSig(d: i32): boolean {
   const cd = if cn is Call { identFnDeclOf(parenPeelIx(cn.callFn)) } else { -1 }
   const held = cd >= 0 && cwParamInLit(cd, cwIxUpAux[d])
     || cn is LetDecl && ftConstInLit(up, d)
+    || cd >= 0 && ftParamsClosed(d)
   const t = if named || held { nodeTyOf(d) } else { -1 }
   return t >= 0 && (tyHasHole(t) || tyHasTyVar(t))
+}
+
+// Whether every parameter of lambda `d` is closed: no instance of a call it is handed to closes its
+// type, which is its own.
+function ftParamsClosed(d: i32): boolean {
+  const f = nodeAt(d)
+  if !(f is FuncDecl) { return false }
+  for p in f.fnParams {
+    const pt = nodeTyOf(p)
+    if pt < 0 || tyHasHole(pt) || tyHasTyVar(pt) { return false }
+  }
+  return true
 }
 
 // The value calls through every set holding member `d` (`ftValueCalls`).
@@ -95,9 +122,9 @@ function ftMemberValueCalls(d: i32): i32[] {
   return out
 }
 
-// Whether un-annotated `const` `ld`, binding lambda `d` whole, is read as a record literal's field
-// or a list literal's element, where that literal is handed to a call or `d` is called at two
-// signatures.
+// Whether un-annotated `const` `ld`, binding lambda `d` whole, is handed to a call, or read as a
+// record literal's field or a list literal's element, where that literal is handed to a call or `d`
+// is called at two signatures.
 function ftConstInLit(ld: i32, d: i32): boolean {
   const n = nodeAt(ld)
   if !(n is LetDecl)
@@ -121,6 +148,13 @@ function ftConstInLit(ld: i32, d: i32): boolean {
       && (lit >= 0 && cwIxCovers(lit) && cwIxUpKind[lit] == CW_UP_ARG || twoSigs) {
       return true
     }
+    // The binding handed whole to a call, whose calls through it the check does not see either.
+    if cwIxKind[w.row] == CW_OCC_USE
+      && cwIxCovers(u)
+      && cwIxUpKind[u] == CW_UP_ARG
+      && identDeclOf(u) == ld {
+      return true
+    }
   }
   return false
 }
@@ -129,7 +163,7 @@ function ftConstInLit(ld: i32, d: i32): boolean {
 // one signature and the delivery is a function or a record, which converts field by field, so the
 // set stays tagged and the destination takes each member at its own signature (D15642, D17786);
 // not a join holding a declared generic, which no arm instances (D4892).
-export function ftNoOneClo(e: i32, t: i32, v: i32): boolean {
+function ftNoOneClo(e: i32, t: i32, v: i32): boolean {
   let no = false
   for m in fnTagMembers(e) {
     const mn = nodeAt(m)
@@ -145,6 +179,143 @@ export function ftNoOneClo(e: i32, t: i32, v: i32): boolean {
   return no
     && (o is TyFunc && fnTagMembers(e).length >= 2
     || o is TyObj && ftRecLitAt(e, o, v))
+}
+
+// Every set, and each set's whole deliveries: the set, the destination's type, the value; and per
+// set the function types it is delivered at.
+export type FtDels = {
+  dlAll: i32[],
+  dlSet: i32[],
+  dlTy: i32[],
+  dlVal: i32[],
+  dlFnTys: {[i32]: i32[]},
+  dlCbTys: {[i32]: i32[]},
+}
+
+// No deliveries yet, among sets `all`.
+export function ftDeliveriesNew(all: i32[]): FtDels {
+  return {
+    dlAll: all,
+    dlSet: [],
+    dlTy: [],
+    dlVal: [],
+    dlFnTys: Map(),
+    dlCbTys: Map(),
+  }
+}
+
+// Notes set `e` delivered as value `v` (-1 for none) at type `t`.
+export function ftDelivery(d: FtDels, e: i32, t: i32, v: i32) {
+  d.dlSet.push(e)
+  d.dlTy.push(t)
+  d.dlVal.push(v)
+  ftDeliverySig(d, e, t)
+}
+
+// Notes that set `e` is delivered whole at type `t`, as `ftSigsAgree` reads it.
+export function ftDeliverySig(d: FtDels, e: i32, t: i32) {
+  ftSigNote(d.dlFnTys, e, t)
+}
+
+// Notes that set `e` is handed to a callback at closed function type `t`.
+export function ftDeliveryCbSig(d: FtDels, e: i32, t: i32) {
+  ftSigNote(d.dlCbTys, e, t)
+}
+
+// Adds function type `t` to `sigs[e]` unless one the same is there.
+function ftSigNote(sigs: {[i32]: i32[]}, e: i32, t: i32) {
+  const o = if t >= 0 { tyAt(nonNullTy(t)) } else { null }
+  if o is TyFunc {
+    const fs = sigs[e] ?? []
+    let seen = false
+    for f in fs {
+      if tySame(f, nonNullTy(t)) { seen = true }
+    }
+    if !seen {
+      fs.push(nonNullTy(t))
+      sigs[e] = fs
+    }
+  }
+}
+
+// Whether one closure represents set `e` delivered at `t`: no member without one signature where
+// the destination takes each at its own (`ftNoOneClo`) while it, or a reached set holding it, is
+// called by value; its delivered signatures agree (`ftSigsAgree`); and, at a function type, every
+// set the worklist reaches from it (`ftExternReach`) agrees too and returns one type there.
+export function ftCloCovers(
+  e: i32,
+  t: i32,
+  v: i32,
+  d: FtDels,
+  uses: {[i32]: i32[]},
+): boolean {
+  if !ftSigsAgree(e, d) { return false }
+  const reach = ftExternReach(e, d)
+  if ftNoOneClo(e, t, v) {
+    for s in reach {
+      if fnTagMembersWithin(e, s) && (uses[s] ?? []).length > 0 { return false }
+    }
+  }
+  const o = if t >= 0 { tyAt(nonNullTy(t)) } else { null }
+  if !(o is TyFunc) { return true }
+  for s in reach {
+    if s != e && (ftRetsApart(s, o.fnParamTypes) || !ftSigsAgree(s, d)) {
+      return false
+    }
+  }
+  return true
+}
+
+// Set `e` and every set the extern worklist reaches from it: by nesting, either way, and by a
+// slot join (`fnTagSlotJoins`).
+function ftExternReach(e: i32, d: FtDels): i32[] {
+  const joins = fnTagSlotJoins()
+  const seen: i32[] = [e]
+  let i = 0
+  while i < seen.length {
+    const x = seen[i]
+    for j in joins[x] ?? [] {
+      if !i32ListHas(seen, j) { seen.push(j) }
+    }
+    for s in d.dlAll {
+      if fnTagMembers(s).length > 0
+        && !i32ListHas(seen, s)
+        && (fnTagMembersWithin(x, s) || fnTagMembersWithin(s, x)) {
+        seen.push(s)
+      }
+    }
+    i = i + 1
+  }
+  return seen
+}
+
+// Whether set `e` has one closure's signature: handed to callbacks at no two closed function types,
+// and, a join or a lambda being one storage, delivered whole at one function type wherever a
+// member's type, holding a hole or a type parameter, takes its signature from there.
+function ftSigsAgree(e: i32, d: FtDels): boolean {
+  const ms = fnTagMembers(e)
+  if (d.dlCbTys[e] ?? []).length >= 2 { return false }
+  if (d.dlFnTys[e] ?? []).length < 2 { return true }
+  for m in ms {
+    const mn = nodeAt(m)
+    const one = ms.length >= 2
+      || mn is FuncDecl && (mn.fnName == "" || fnNameIsLambda(mn.fnName))
+    const mt = nodeTyOf(m)
+    if one && mt >= 0 && (tyHasHole(mt) || tyHasTyVar(mt)) { return false }
+  }
+  return true
+}
+
+// Whether two of set `e`'s members give known results that differ at parameter types `pt`: no
+// one closure at those parameters returns both.
+function ftRetsApart(e: i32, pt: i32[]): boolean {
+  let r0 = -1
+  for m in fnTagMembers(e) {
+    const r = ftMemberRetAt(m, pt)
+    if r >= 0 && r0 >= 0 && !tySame(r, r0) { return true }
+    if r0 < 0 { r0 = r }
+  }
+  return false
 }
 
 // Whether value `v` is a record literal built at record `o`, which converts its function fields one
@@ -198,21 +369,21 @@ function ftFieldsHoldFn(fs: i32[], seen: i32[]): boolean {
   return false
 }
 
-// Whether delivery at type `t` makes set `e` a new extern: not one already, not armed (D17104),
-// covered by one closure there (`ftNoOneClo`, which blocks only a set called by value), called by
-// value (`uses`) at that signature only, and no union of function types taking each member at its
-// own arm (`ftUnionSiteTakes`).
+// Whether delivery `di` makes its set a new extern at its type: not one already, not armed
+// (D17104), one closure represents it there (`ftCloCovers`), called by value (`uses`) at that
+// signature only, and no union of function types taking each member at its own arm.
 export function ftExtOk(
   ext: {[i32]: boolean},
   armed: {[i32]: boolean},
   uses: {[i32]: i32[]},
-  e: i32,
-  t: i32,
-  v: i32,
+  d: FtDels,
+  di: i32,
 ): boolean {
+  const e = d.dlSet[di]
+  const t = d.dlTy[di]
   return !(ext[e] ?? false)
     && !(armed[e] ?? false)
-    && !(ftNoOneClo(e, t, v) && (uses[e] ?? []).length > 0)
+    && ftCloCovers(e, t, d.dlVal[di], d, uses)
     && !ftUsedOffSig(uses[e] ?? [], t)
     && !ftUnionSiteTakes(e, ftFnUnion(t))
 }
@@ -226,46 +397,166 @@ export function ftValueCalls(): {[i32]: i32[]} {
   const fieldCalls: {[i32]: string[]} = Map()
   const fieldCallAt: {[i32]: i32[]} = Map()
   const handed: {[i32]: i32[]} = Map()
+  // The parameters each hole parameter is handed on to.
+  const passOn: {[i32]: i32[]} = Map()
+  // The callee's type at each such call.
+  const fieldCallTy: {[i32]: i32[]} = Map()
+  // Each un-annotated parameter by its hole.
+  const holeParam: {[i32]: i32} = Map()
+  let hx = 0
+  while hx < P.nodes.length {
+    const hn = nodeAt(hx)
+    const ht = if hn is Param && hn.parType < 0 { nodeTyIxOf(hx) } else { -1 }
+    if ht >= 0 { holeParam[ht] = hx }
+    hx = hx + 1
+  }
   let x = 0
   while x < P.nodes.length {
     const n = nodeAt(x)
     const cf = if n is Call && n.callFn >= 0 { parenPeelIx(n.callFn) } else { -1 }
     const direct = cf >= 0 && nodeAt(cf) is Ident && identFnDeclOf(cf) >= 0
     const noted = if cf >= 0 && !direct { fnTagCallSetOf(x) } else { -1 }
-    const s = if noted >= 0 || cf < 0 || direct { noted } else { fnTagSetOfTy(nonNullTy(nodeTyIxOf(cf))) }
+    const cft = if cf >= 0 { nodeTyIxOf(cf) } else { -1 }
+    const s = if noted >= 0 || cf < 0 || direct { noted } else { fnTagSetOfTy(nonNullTy(cft)) }
     if s >= 0 { ftPushAt(out, s, x) }
-    const m = if cf >= 0 { nodeAt(cf) } else { null }
-    // The hole parameter called, directly (`g(x)`, field "") or through a field (`r.f(x)`).
-    const mo = if m is Member { parenPeelIx(m.memObj) } else if direct { -1 } else { cf }
-    const pd = if mo >= 0 && nodeAt(mo) is Ident { identDeclOf(mo) } else { -1 }
-    const pn = if pd >= 0 { nodeAt(pd) } else { null }
-    if s < 0 && pn is Param && pn.parType < 0 {
+    // The hole parameter called, directly (`g(x)`, path "") or through a place read off it: the
+    // hole its callee's type derives from by place reads (`hdRootThrough`), a parameter's own.
+    const ct = if s < 0 && cf >= 0 && !direct { cft } else { -1 }
+    const rt = if ct >= 0 { hdRootThrough(ct, HDW_PLACE_RESULT) } else { -1 }
+    const pd = if rt >= 0 { holeParam[rt] ?? -1 } else { -1 }
+    if pd >= 0 {
       const fs = fieldCalls[pd] ?? []
-      fs.push(if m is Member { m.memProp } else { "" })
+      fs.push(if rt == ct { "" } else { "p" })
       fieldCalls[pd] = fs
       ftPushAt(fieldCallAt, pd, x)
+      ftPushAt(fieldCallTy, pd, ct)
     }
-    const fd = if direct { nodeAt(identFnDeclOf(cf)) } else { null }
-    if n is Call && fd is FuncDecl {
-      for a, i in n.callArgs {
-        if i < fd.fnParams.length {
+    // What a call hands each parameter of the function it runs: its declaration by name or by an
+    // un-annotated `const` (`calleeFnDeclOf`), else each member of the set its callee holds.
+    const cd = if cf >= 0 && nodeAt(cf) is Ident { calleeFnDeclOf(cf) } else { -1 }
+    const runs: i32[] = if cd >= 0 { [cd] } else if s >= 0 { fnTagMembers(s) } else { [] }
+    for r in if n is Call { runs } else { [] } {
+      const fd = nodeAt(r)
+      for a, i in if n is Call && fd is FuncDecl { n.callArgs } else { [] } {
+        if fd is FuncDecl && i < fd.fnParams.length {
           ftPushAt(handed, fd.fnParams[i], nodeTyIxOf(parenPeelIx(a)))
+          // A hole parameter handed on hands on what it is handed.
+          const ax = parenPeelIx(a)
+          const ap = if ftIsIdentAt(ax) { ftAliasParam(identDeclOf(ax)) } else { -1 }
+          if ap >= 0 { ftPushAt(passOn, ap, fd.fnParams[i]) }
         }
       }
     }
     x = x + 1
   }
+  // A call through a hole parameter runs each member of the sets its callers hand it, so it hands
+  // those members' parameters its arguments, to a fixpoint.
+  let grew = true
+  while grew {
+    grew = false
+    for ap, fps in passOn {
+      for fp in fps {
+        for t in handed[ap] ?? [] {
+          if !i32ListHas(handed[fp] ?? [], t) {
+            ftPushAt(handed, fp, t)
+            grew = true
+          }
+        }
+      }
+    }
+    for pd, fs in fieldCalls {
+      const at = fieldCallAt[pd] ?? []
+      for t in handed[pd] ?? [] {
+        const e = if t >= 0 { fnTagSetOfTy(nonNullTy(t)) } else { -1 }
+        for f, k in if e >= 0 { fs } else { [] } {
+          const cn = if f == "" && k < at.length { nodeAt(at[k]) } else { null }
+          for r in if cn is Call { fnTagMembers(e) } else { [] } {
+            const fd = nodeAt(r)
+            for a, i in if cn is Call && fd is FuncDecl { cn.callArgs } else { [] } {
+              const pi = if fd is FuncDecl && i < fd.fnParams.length { fd.fnParams[i] } else { -1 }
+              const at2 = nodeTyIxOf(parenPeelIx(a))
+              if pi >= 0 && !i32ListHas(handed[pi] ?? [], at2) {
+                ftPushAt(handed, pi, at2)
+                grew = true
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  ftHandedLast = handed
+  ftHoleParamLast = holeParam
   for pd, fs in fieldCalls {
     const at = fieldCallAt[pd] ?? []
     for t in handed[pd] ?? [] {
       for f, k in fs {
-        const ft = if t < 0 { -1 } else if f == "" { t } else { tyFieldTyOf(nonNullTy(t), f) }
+        const kt = fieldCallTy[pd] ?? []
+        const ft = if t < 0 { -1 } else if f == "" { t } else if k < kt.length { ftDerivedAt(kt[k], t) } else { -1 }
         const e = if ft >= 0 { fnTagSetOfTy(nonNullTy(ft)) } else { -1 }
         if e >= 0 && k < at.length { ftPushAt(out, e, at[k]) }
       }
     }
   }
   return out
+}
+
+// The types the callers hand each hole parameter, and each un-annotated parameter by its hole, as
+// the last `ftValueCalls` found them.
+let ftHandedLast: {[i32]: i32[]} = Map()
+let ftHoleParamLast: {[i32]: i32} = Map()
+
+// The types hole type `t` takes where the parameter whose hole it roots at (`hdRootThrough`) is
+// bound to each type its callers hand it (`ftValueCalls`); none where it roots at no such hole.
+export function ftHoleRootTys(t: i32): i32[] {
+  const out: i32[] = []
+  const r = if t >= 0 { hdRootThrough(t, HDW_PLACE_RESULT) } else { -1 }
+  const pd = if r >= 0 { ftHoleParamLast[r] ?? -1 } else { -1 }
+  for h in if pd >= 0 { ftHandedLast[pd] ?? [] } else { [] } {
+    const d = if h < 0 { -1 } else if r == t { h } else { ftDerivedAt(t, h) }
+    if d >= 0 && !i32ListHas(out, d) { out.push(d) }
+  }
+  return out
+}
+
+// Forgets the last program's hand-off tables, once per check.
+export function ftHandedReset() {
+  ftHandedLast = Map()
+  ftHoleParamLast = Map()
+  return 0
+}
+
+// Derived hole type `ct` where its root hole (`hdRootThrough`) is bound to `t`, asked as a question:
+// the pins it banks are rolled back.
+function ftDerivedAt(ct: i32, t: i32): i32 {
+  const r = if ct >= 0 { hdRootThrough(ct, HDW_PLACE_RESULT) } else { -1 }
+  const rv = if r >= 0 && r < T.tys.length { tyAt(r) } else { null }
+  if !(rv is TyVar) { return -1 }
+  const m = elabPinMark()
+  const out = substTyDeepUnbanked(ct, [rv.tvName], [t])
+  elabPinRollback(m)
+  shMemoForget()
+  return if out == ct { -1 } else { out }
+}
+
+// The un-annotated parameter declaration `d` names, through a chain of un-annotated bindings each
+// initialized by the name before it; -1 where it names none.
+function ftAliasParam(d: i32): i32 {
+  let x = d
+  const seen: i32[] = []
+  while x >= 0 && !i32ListHas(seen, x) {
+    seen.push(x)
+    const n = nodeAt(x)
+    if n is Param { return if n.parType < 0 { x } else { -1 } }
+    const li = if n is LetDecl && n.letType < 0 && n.letInit >= 0 { parenPeelIx(n.letInit) } else { -1 }
+    x = if li >= 0 && nodeAt(li) is Ident { identDeclOf(li) } else { -1 }
+  }
+  return -1
+}
+
+// Whether `x` is a node of the arena and an `Ident`.
+function ftIsIdentAt(x: i32): boolean {
+  return x >= 0 && x < P.nodes.length && nodeAt(x) is Ident
 }
 
 // Appends `v` to `m[k]`.
@@ -301,11 +592,18 @@ export function ftCalledAtTwoSigs(calls: i32[]): boolean {
   for c in calls {
     const cn = nodeAt(c)
     const ts: i32[] = []
+    let dead = false
     for a in if cn is Call { cn.callArgs } else { [] } {
-      const at = nodeTyIxOf(parenPeelIx(a))
+      // An argument the template leaves open is read at its own type, as a hole call binds it.
+      const at0 = nodeTyIxOf(parenPeelIx(a))
+      const open0 = at0 < 0 || tyHasHole(at0) || tyHasTyVar(at0)
+      const at = if open0 && cn is Call { holeArgOwnTy(cn, a) } else { at0 }
       if at < 0 || tyHasHole(at) || tyHasTyVar(at) { return false }
       ts.push(at)
+      if at == TY_NEVER { dead = true }
     }
+    // A call an argument of type `never` reaches never runs, so it has no signature.
+    if dead { continue }
     if first.length == 0 {
       first = ts
     } else if ts.length != first.length {
@@ -342,18 +640,6 @@ export function ftUnionSiteTakes(s: i32, dt: i32): boolean {
   return true
 }
 
-// Whether member `d`, with no one signature (`ftNoOneSig`), is handed to parameter `par` of a
-// function whose one body takes it, no per-signature instance (the caller's fact), and which that
-// body calls at two signatures: one closure has one signature, so its set is no one closure there.
-export function ftMemberCalledApart(d: i32, par: i32): boolean {
-  const f = cwEnclosingFnOf(par)
-  const fn = if f >= 0 { nodeAt(f) } else { null }
-  return fn is FuncDecl
-    && i32ListHas(fn.fnParams, par)
-    && ftNoOneSig(d)
-    && ftSigsDiffer(ftCalledParamSigs(fn, par))
-}
-
 // Whether untagged set `s`'s closure is no instance a call reaches at its rep: a lambda member
 // captures, or a member's parameter takes a set that is no one closure (`ftApartNote`).
 export function ftSetOffRep(s: i32): boolean {
@@ -373,6 +659,65 @@ export function ftSigsDiffer(ts: i32[][]): boolean {
     }
   }
   return false
+}
+
+// Whether parameter `par`'s value goes nowhere in `dn`'s body but calls: every read of it is a
+// callee, the initializer of a binding whose value goes nowhere but calls, or an argument to a
+// function by name at a parameter whose value goes nowhere but calls (`ftOnlyCalledIn`).
+export function ftParamOnlyCalled(dn: FuncDecl, par: i32): boolean {
+  return ftOnlyCalledIn(dn.fnBody, par, [])
+}
+
+// `ftParamOnlyCalled` for declaration `d` read in the tree at `root`; `seen` holds the
+// declarations already asked, each answering true, so a cycle of hand-offs closes.
+function ftOnlyCalledIn(root: i32, d: i32, seen: i32[]): boolean {
+  if i32ListHas(seen, d) { return true }
+  seen.push(d)
+  const todo: i32[] = [root]
+  while todo.length > 0 {
+    const x = todo.pop() ?? -1
+    const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
+    if n is Call && n.callFn >= 0 {
+      const cf = parenPeelIx(n.callFn)
+      const fd0 = if ftIsIdentAt(cf) { calleeFnDeclOf(cf) } else { -1 }
+      const fd = if fd0 >= 0 { nodeAt(fd0) } else { null }
+      for a, ai in n.callArgs {
+        const ax = parenPeelIx(a)
+        if ftIsIdentAt(ax) && identDeclOf(ax) == d {
+          const fp = if fd is FuncDecl && ai < fd.fnParams.length { fd.fnParams[ai] } else { -1 }
+          if !(fd is FuncDecl)
+            || fp < 0
+            || !ftOnlyCalledIn(fd.fnBody, fp, seen) {
+            return false
+          }
+        }
+      }
+    }
+    if n is LetDecl && n.letType < 0 && n.letInit >= 0 {
+      const li = parenPeelIx(n.letInit)
+      if ftIsIdentAt(li)
+        && identDeclOf(li) == d
+        && !ftOnlyCalledIn(root, x, seen) {
+        return false
+      }
+    }
+    if n is Ident && identDeclOf(x) == d && !ftReadIsPassed(x) { return false }
+    for k in if n != null { nodeChildren(x) } else { [] } { todo.push(k) }
+  }
+  return true
+}
+
+// Whether read `r` is a call's callee, a call's argument or a binding's initializer: the places
+// `ftOnlyCalledIn` follows.
+function ftReadIsPassed(r: i32): boolean {
+  if !cwIxCovers(r) { return false }
+  const up = cwIxUp[r]
+  const un = if up >= 0 { nodeAt(up) } else { null }
+  if un is Call {
+    if un.callFn >= 0 && parenPeelIx(un.callFn) == r { return true }
+    return cwIxUpKind[r] == CW_UP_ARG
+  }
+  return un is LetDecl
 }
 
 // The argument types of each call through parameter `par` in `dn`'s body, a tuple per call with
@@ -400,4 +745,34 @@ export function ftCalledParamSigs(dn: FuncDecl, par: i32): i32[][] {
     }
   }
   return out
+}
+
+// The result function `d` gives at parameter types `pt`: its declared type's where that takes
+// exactly `pt`, else, for a hole member, its body's there (`holeLamRetAt`); -1 where neither.
+export function ftMemberRetAt(d: i32, pt: i32[]): i32 {
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(dn is FuncDecl) || dn.fnParams.length != pt.length { return -1 }
+  let holes = false
+  for p in dn.fnParams {
+    const pn = nodeAt(p)
+    if !(pn is Param) || pn.parType < 0 { holes = true }
+  }
+  if !holes {
+    const t = nodeTyIxOf(d)
+    const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+    if !(f is TyFunc) || f.fnParamTypes.length != pt.length { return -1 }
+    let j = 0
+    while j < pt.length {
+      if !tySame(f.fnParamTypes[j], pt[j]) { return -1 }
+      j = j + 1
+    }
+    return f.fnRet
+  }
+  const noN: string[] = []
+  const noT: i32[] = []
+  // A read-only ask: a body that does not type at `pt` reports nothing here.
+  const q = quietEnterFlat()
+  const r = holeLamRetAt(d, mkFuncTy(pt, TY_I32), noN, noT)
+  quietLeaveFlat(q)
+  return if r >= 0 && !tyHasTyVar(r) { r } else { -1 }
 }

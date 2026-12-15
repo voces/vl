@@ -111,6 +111,8 @@ import {
 import { coerceTakesAtomAsStr } from "./emit_plan_union"
 import { testsNonNull } from "./nul_fn_test"
 import { msSetOfRow } from "./emit_union_registry"
+import { cloParamTok } from "./emit_fn_ret_kinds"
+import { repSigTokOfTy } from "./emit_rep_slot"
 import { unRowOfTyKey } from "./emit_union_tykey_text"
 import {
   boxAtomKindOfMemberTy,
@@ -9194,7 +9196,12 @@ function callRhs(b: i32[], c: Call, ix: i32): Rhs {
   // convert to the declared parameters, and do not pick among the value's instances (D18116).
   const dt = declaredCalleeTy(c.callFn, ix)
   if dt >= 0 {
-    const at = instSlotAtSig(pos, dt)
+    const at = instSlotAtSig(
+      pos,
+      dt,
+      declaredCalleeInit(c.callFn, ix),
+      if ibHeaderKey >= 0 { ibHeaderKey } else { elabKeyOfFn(ibFnIx) },
+    )
     if at < 0 { return closureCallRhs(b, c, ix) }
     if at != pos {
       return viaBinding(directCallAt(b, c, ix, at, -1), c.callFn, d)
@@ -9254,6 +9261,22 @@ function tplPickChain(c: Call): i32 {
 // The type the binding callee `cf` of call `call` reads is declared at, in this instance; -1 for an
 // un-annotated binding or a read of a function. `instSlotAtSig` keeps the slot for an open or non-function type.
 function declaredCalleeTy(cf: i32, call: i32): i32 {
+  const li = declaredCalleeLet(cf, call)
+  const l = if li >= 0 && li < P.nodes.length { nodeAt(li) } else { null }
+  if !(l is LetDecl) || l.letType < 0 { return -1 }
+  return nodeTyAt(li, ibFnIx)
+}
+
+// The value read binding the declared callee `cf` of call `call` holds (its initializer); -1 for
+// none.
+function declaredCalleeInit(cf: i32, call: i32): i32 {
+  const li = declaredCalleeLet(cf, call)
+  const l = if li >= 0 && li < P.nodes.length { nodeAt(li) } else { null }
+  return if l is LetDecl && l.letInit >= 0 { unwrapParen(l.letInit) } else { -1 }
+}
+
+// The binding callee read `cf` of call `call` reads; -1 for none.
+function declaredCalleeLet(cf: i32, call: i32): i32 {
   let li = identLetOfRead(cf, ibFnIx)
   // Mono re-points a clone's call through an alias at the instance it picked; the template call
   // still reads the binding.
@@ -9263,9 +9286,7 @@ function declaredCalleeTy(cf: i32, call: i32): i32 {
     const sf = if sc is Call && sc.callFn >= 0 { unwrapParen(sc.callFn) } else { -1 }
     li = if sf >= 0 && nodeAt(sf) is Ident { identDeclOf(sf) } else { -1 }
   }
-  const l = if li >= 0 && li < P.nodes.length { nodeAt(li) } else { null }
-  if !(l is LetDecl) || l.letType < 0 { return -1 }
-  return nodeTyAt(li, ibFnIx)
+  return li
 }
 
 // The lambda `constLambdaPos` names for callee read `cf` of call `call`, declared at `d`: the
@@ -10026,6 +10047,12 @@ function capturedCallRhs(b: i32[], c: Call, ix: i32, pos: i32): Rhs {
     const a = if delivers { deliver(b, c.callArgs[i], dst, pty) } else { irBExpr(b, c.callArgs[i]) }
     if ibMiss != "" { return missRhsKept() }
     if irBOpRep(a) != dst { return missRhs("captured call argument rep") }
+    // The instance's own parameter is the storage the argument must arrive at.
+    const ptok = cloParamTok(callee.fnParams[i])
+    const atok = repSigTokOfTy(repTyOf(dst))
+    if ptok != "" && atok != "" && ptok != atok {
+      return missRhs("captured call argument rep")
+    }
     ops.push(a)
     i = i + 1
   }
@@ -12608,9 +12635,6 @@ function pushRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
   const x = if irBOpRep(x0) != er { irConvertStored(b, x0, er, repTyOf(er), c.callArgs[0]) } else { x0 }
   if ibMiss != "" { return missRhs(ibMiss) }
   if irBOpRep(x) != er { return missRhs("push operand coercion") }
-  if nest && x == x0 && !pushNullableElemPlain(c.callArgs[0], er) {
-    return missRhs("push nullable element coercion")
-  }
   // A receiver held in its own local is read by index after the value, as legacy reads it. A value
   // holding a statement `irBStageLeads` stages below (`stageLeadBelow`'s rule) stages the receiver
   // below it; one with no valued `if` is staged as below a boxed `??`.
@@ -12749,18 +12773,6 @@ function pushLateRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
     lpRecvHeld: true,
   }
   return r
-}
-
-// Whether value `argIx` pushed onto a nullable element slot `er` is legacy's plain build of it: at
-// its own rep, that ref widened to its nullable (no bytes), or a bare `null` as the slot's null ref.
-function pushNullableElemPlain(argIx: i32, er: i32): boolean {
-  const a = exprRepOf(argIx)
-  if a == er { return true }
-  // A list the delivery converts (`listCopyAtNode`) arrives at the element's rep (D18140).
-  if listCopyArmAt(argIx, ibFnIx) >= 0 { return true }
-  const n = repNodeAt(er)
-  if !(n is RNullable) || !refNullable(er) { return false }
-  return n.rnInner == a || nodeAt(unwrapParen(argIx)) is NullLit
 }
 
 // A variadic push `ix` (`emitPushMany`): the receiver, then the run legacy builds of the
@@ -16415,7 +16427,8 @@ function ifArmLeaves(n: IfStmt, out: i32[]): boolean {
 }
 
 // Value `if` `ix` of `null`, object literals already built at record `R` and other reads, delivered
-// at `R | null` rep `dst`: the `if` built there, each arm going in as a value into its join does.
+// at `R | null` rep `dst`, or of function values at closure rep `dst`: the `if` built there, each
+// arm going in as a value into its join does.
 function recIfAtDst(b: i32[], ix: i32, dst: i32, dstTy: i32): Opnd | null {
   const u = unwrapParen(ix)
   const n = if u >= 0 && u < P.nodes.length { nodeAt(u) } else { null }
@@ -16431,9 +16444,23 @@ function recIfJoinTy(ix: i32, dst: i32, dstTy: i32): i32 {
     return -1
   }
   const dn = repNodeAt(dst)
+  const leaves: i32[] = []
+  if dn is RClosure {
+    if !ifArmLeaves(n, leaves) { return -1 }
+    // Each leaf is instanced at the destination's signature (its own is open) or already held
+    // there; a closed member of another signature needs an adapter this build does not make.
+    for l in leaves {
+      const lt = heldTy(nodeTyAt(l, ibFnIx))
+      if !fnValueSpelled(l)
+        || lt >= 0 && !irTyOpen(lt) && repNodeOfTy(lt) != dst {
+        return -1
+      }
+    }
+    const ct = if dstTy >= 0 { dstTy } else { repTyOf(dst) }
+    return if repNodeOfTy(ct) == dst && !irTyOpen(ct) { ct } else { -1 }
+  }
   if !(dn is RNullable) || !(repNodeAt(dn.rnInner) is RRecord) { return -1 }
   const rec = dn.rnInner
-  const leaves: i32[] = []
   if !ifArmLeaves(n, leaves) { return -1 }
   let any = false
   let nul = false
@@ -16601,10 +16628,15 @@ function arrayLit(
   lb: ListBuild,
   bt: i32,
 ): Opnd {
-  // A list of functions whose rep holds i32 elements holds a set's ids, and builds as the i32 list,
-  // whatever a keyed frame's checker type says its elements are.
+  // Typed at the type legacy's build decision takes (`arrLitBuiltTyOf`): an instance's `[1.5]` at
+  // `T[]` is an f32 list where its stamp says f64. Its own-shape route keeps the stamp. `bt` is the
+  // type behind `lb`, the build the literal's delivery threaded.
+  const atBt = bt >= 0 && repNodeAt(repNodeOfTy(bt)) is RList
+  const lrep = if atBt { repNodeOfTy(bt) } else { rep }
+  // A list of functions whose built rep holds i32 elements holds a set's ids, and builds as the i32
+  // list, whatever a keyed frame's checker type says its elements are.
   const arm0 = arrLitArmOf(ix, ibFnIx, lb)
-  const rn = repNodeAt(rep)
+  const rn = repNodeAt(lrep)
   const lt = if arm0 == "ref" && rn is RList && valtypeOf(rn.rlsElem) == 127 { nodeTyAt(ix, ibFnIx) } else { -1 }
   const la = if lt >= 0 && lt < T.tys.length { tyAt(lt) } else { null }
   const le = if la is TyArray { tyElemOf(la) } else { -1 }
@@ -16662,11 +16694,6 @@ function arrayLit(
   // A `null[]` element seeding an i32 list is the sentinel 2 (`emitArrI32`).
   const nulSent = sw == "null sentinel"
   if sw != "" && sw != "long" && !nulSent { return irBMiss("array " + sw) }
-  // Typed at the type legacy's build decision takes (`arrLitBuiltTyOf`): an instance's `[1.5]` at
-  // `T[]` is an f32 list where its stamp says f64. Its own-shape route keeps the stamp. `bt` is the
-  // type behind `lb`, the build the literal's delivery threaded.
-  const atBt = bt >= 0 && repNodeAt(repNodeOfTy(bt)) is RList
-  const lrep = if atBt { repNodeOfTy(bt) } else { rep }
   const ln = repNodeAt(lrep)
   if !(ln is RList) { return irBMiss("array rep") }
   const se = elemPlaceRepAt(lrep, ibFnIx)
@@ -17372,8 +17399,8 @@ function coalesce(
   return mapGetOr(b, n, ix, rep)
 }
 
-// A fused map read's inline default: built as itself, or, where that is a record at a row other
-// than the read's, delivered at the read's rep as the hit's record is held.
+// A fused map read's inline default: built as itself, or, where that is held at another rep (a
+// record at another row, a function held as its id), delivered at the read's rep as a hit is held.
 function inlineDefault(b: i32[], ix: i32, rep: i32): Opnd {
   // A function named as the default is built at the read's closure rep: mono instances it at the
   // join's function type, as an `if` arm's (D15463).
@@ -17383,7 +17410,7 @@ function inlineDefault(b: i32[], ix: i32, rep: i32): Opnd {
   }
   const own: i32[] = []
   const v = irBExpr(own, ix)
-  if ibMiss != "" || irBOpRep(v) == rep || !(repNodeAt(rep) is RRecord) {
+  if ibMiss != "" || irBOpRep(v) == rep {
     for id in own { b.push(id) }
     return v
   }
@@ -26198,11 +26225,21 @@ function cloValueUnitAt(ix: i32, fe: i32): i32 {
   return if u >= 0 { u } else { fe }
 }
 
+// Whether `ix` is spelled as a function value `cloValueFeOf` builds: a function literal, or a bare
+// name the read ladder sends to its non-local arm. The spelling only: its instance checks can
+// still decline the build.
+function fnValueSpelled(ix: i32): boolean {
+  const n = nodeAt(ix)
+  return n is FuncDecl
+    || n is Ident && identReadArmOf(n, ix, ibFnIx, false) == "nonlocal"
+}
+
 // The function closure value `ix` names: a lifted function literal, or a bare name the read
 // ladder sends to `emitIdentNonLocalRead`'s checked arm; -1 for any other spelling. A global's
 // initializer is never the stubbed write's right side, so no `stubRhs` exempts it.
 function cloValueFeOf(ix: i32): i32 {
   const n = nodeAt(ix)
+  if !fnValueSpelled(ix) { return -1 }
   if n is FuncDecl {
     // A lambda instanced at several keys names its instance only by mono's copy of the literal.
     if ibHeaderKey >= 0 && instDeclSlotsMany(ix) {
@@ -26211,9 +26248,7 @@ function cloValueFeOf(ix: i32): i32 {
     }
     return if headerValueOpen(ix) { -1 } else { fnStmtsPosOf(ix) }
   }
-  if !(n is Ident) || identReadArmOf(n, ix, ibFnIx, false) != "nonlocal" {
-    return -1
-  }
+  if !(n is Ident) { return -1 }
   const fe0 = fnValueFeOf(n, sidOfNode(ix), ix, ibFnIx)
   const fe = instHeaderValueSlot(fe0, ix)
   // A header's read that names no instance keeps the clone mono instanced by delivery.

@@ -29,6 +29,8 @@ const NOT_READERS: Record<string, string> = {
   "tests/vl-scripts/survey_regrade_port.test.vl": "fixture",
   "tests/node/meta/ci_docs_only.ts":
     "this guard: reads only the list and ci.yml",
+  "tests/node/meta/ci_proof.ts":
+    "names the witness row's inventory paths as ci.yml text; reads no doc",
   "tests/vl-instruments/check_filed_witnesses.test.vl": "fixture",
   "tests/vl-opt/view_descriptor_melt.test.vl": "message",
   "tests/vl-scripts/arch_ratchets.test.vl": "fixture",
