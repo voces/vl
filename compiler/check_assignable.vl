@@ -6588,13 +6588,16 @@ function fvaMakerRowAt(decl: i32, st: i32, d: TyFunc) {
   // the closed result, where the conversion entry reads the result's set.
   const ms = fvaMakerDeclMembers(decl)
   if ms.length > 0 {
-    if d.fnRet < 0 || d.fnRet >= T.tys.length || !(tyAt(d.fnRet) is TyFunc) {
+    if d.fnRet < 0
+      || d.fnRet >= T.tys.length
+      || !(tyAt(d.fnRet) is TyFunc)
+      || tyHasHole(d.fnRet)
+      || tyHasTyVar(d.fnRet) {
       return 0
     }
     const gs: i32[] = []
     for m in ms {
-      const mn = nodeAt(m)
-      if mn is FuncDecl && mn.fnTyParams.length > 0 { gs.push(m) }
+      if fvaOwnOpen(m) { gs.push(m) }
       fvaValueRowAt(m, d.fnRet)
     }
     return fnTagConvNote(decl, d.fnRet, gs, fnTagSetOfTy(sr))
@@ -6608,13 +6611,13 @@ function fvaMakerRowAt(decl: i32, st: i32, d: TyFunc) {
   return elabMakerRowNote(decl, d.fnRet)
 }
 
-// The declared functions named maker `decl` returns, at least one generic, where every returned
-// leaf reads one that is no maker itself; [] for any other maker (a lambda, or one returning a
-// lambda it makes, an alias or a call).
+// The declared functions named maker `decl` (a lambda included) returns, at least one with an open
+// own type (`fvaOwnOpen`), where every returned leaf reads one that is no maker itself; [] for any
+// other maker (one returning a lambda it makes, an alias or a call).
 export function fvaMakerDeclMembers(decl: i32): i32[] {
   const none: i32[] = []
   const fn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
-  if !(fn is FuncDecl) || fn.fnBody < 0 || fn.fnName == "" { return none }
+  if !(fn is FuncDecl) || fn.fnBody < 0 { return none }
   const rv: i32[] = []
   collectRetValues(fn.fnBody, rv)
   const leaves: i32[] = []
@@ -6628,10 +6631,22 @@ export function fvaMakerDeclMembers(decl: i32): i32[] {
     if !(mn is FuncDecl) || mn.fnName == "" || m == decl || fvaIsMaker(m) {
       return none
     }
-    if mn.fnTyParams.length > 0 { generic = true }
+    if fvaOwnOpen(m) { generic = true }
     if !i32ListHas(out, m) { out.push(m) }
   }
   return if generic { out } else { none }
+}
+
+// Whether declared function `d`'s own type is open: a type parameter, or an un-annotated parameter.
+function fvaOwnOpen(d: i32): boolean {
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(f is FuncDecl) { return false }
+  if f.fnTyParams.length > 0 { return true }
+  for q in f.fnParams {
+    const pn = nodeAt(q)
+    if pn is Param && pn.parType < 0 { return true }
+  }
+  return false
 }
 
 // Whether `decl` is a maker: a non-generic function whose result is an open function value, every
