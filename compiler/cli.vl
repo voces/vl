@@ -554,6 +554,9 @@ let cliRepKey: string[] = []
 let cliRepSev: string[] = []
 let cliRepGate: i32[] = []
 let cliRepIx: i32[] = []
+// By rep, the key of the error the diagnostic explains (`dgCause`), or "": the report prints it just
+// before the first kept entry of that error (diagnostics.md D4.6).
+let cliRepLeads: string[] = []
 // When this instance checks every root itself, the walk index of each root in the queue
 // order it checks them in, and per checked root the report lengths it started at.
 let cliSelfPerm: i32[] = []
@@ -715,6 +718,7 @@ export function cliArgReset() {
   cliRepSev = []
   cliRepGate = []
   cliRepIx = []
+  cliRepLeads = []
   cliJsonOut = ""
   cliStdExports = ""
   cliStdExportsText = ""
@@ -1259,25 +1263,22 @@ function cliFmtPretty(d: i32) {
   return out
 }
 
-// Stable insertion sort of a diagnostic-index array: errors first, so a lint tier
-// cannot bury one, then by module, line and col. Ties keep insertion order.
+// Stable insertion sort of a diagnostic-index array: in a text report findings before errors
+// (D4.6), then by module, line and col. Ties keep insertion order.
 function cliDiagLess(a: i32, b: i32) {
+  // A text report lists findings before errors (D4.6); `--json` keeps position order.
   const ea = dgSev[a] == "error"
-  if ea != (dgSev[b] == "error") { return !ea }
+  if cliJson == 0 && ea != (dgSev[b] == "error") { return !ea }
   if dgMod[a] != dgMod[b] { return dgMod[a] < dgMod[b] }
   if dgLine[a] != dgLine[b] { return dgLine[a] < dgLine[b] }
   return dgCol[a] < dgCol[b]
-}
-// Diagnostic `d` in the text report's style (`--concise` or pretty).
-function cliFmtLine(d: i32): string {
-  return if cliConcise != 0 { cliFmtConcise(d) } else { cliFmtPretty(d) }
 }
 // By error, the shown finding at the place its `dgCause` names, for the first error that names
 // it; a finding explains one error.
 function cliExplainers(order: i32[]): {[i32]: i32} {
   const at: {[string]: i32} = Map()
   for d in order {
-    if dgSev[d] != "error" {
+    if dgCode[d] == "discarded-tail-value" {
       at[i32ToStr(dgMod[d]) + ":" + i32ToStr(dgLine[d]) + ":" + i32ToStr(dgCol[d])] = d
     }
   }
@@ -1874,25 +1875,25 @@ function cliCheckCurFileRest() {
     oj = oj + 1
   }
   cliStableSort(order)
-  // Findings come first and errors last; a finding that explains an error prints just before the
-  // first error it explains, in that error's entry.
-  const lead: {[i32]: i32} = if cliJson != 0 { Map() } else { cliExplainers(order) }
-  const inLead: {[i32]: boolean} = Map()
-  for e in lead.keys() { inLead[lead[e] ?? -1] = true }
   let os = 0
   while os < order.length {
     const d = order[os]
-    const ex = lead[d] ?? -1
-    if !inLead.has(d) {
-      const ri = repOf[d]
-      if ri >= 0 {
-        cliRepIx[ri] = if cliJson != 0 { cliJsonItems.length } else { cliOut.length }
-      }
-      if cliJson != 0 { cliJsonItems.push(cliFmtJson(d)) }
-      else if ex >= 0 { cliOut.push(cliFmtLine(ex) + "\n" + cliFmtLine(d)) }
-      else { cliOut.push(cliFmtLine(d)) }
+    const ri = repOf[d]
+    if ri >= 0 {
+      cliRepIx[ri] = if cliJson != 0 { cliJsonItems.length } else { cliOut.length }
     }
+    if cliJson != 0 { cliJsonItems.push(cliFmtJson(d)) }
+    else if cliConcise != 0 { cliOut.push(cliFmtConcise(d)) }
+    else { cliOut.push(cliFmtPretty(d)) }
     os = os + 1
+  }
+  // Each finding that explains an error keys the error's rep, which the report places it before.
+  const lead = cliExplainers(order)
+  for e in lead.keys() {
+    const f = lead[e] ?? -1
+    if f >= 0 && repOf[f] >= 0 && repOf[e] >= 0 {
+      cliRepLeads[repOf[f]] = cliRepKey[repOf[e]]
+    }
   }
   // `--batch --json`: this file's own verdict, sliced out of what it just appended.
   if cliBatch != 0 && cliJson != 0 {
@@ -2323,6 +2324,7 @@ function cliRepNote(d: i32, gates: boolean): i32 {
   cliRepSev.push(dgSev[d])
   cliRepGate.push(if gates { 1 } else { 0 })
   cliRepIx.push(-1)
+  cliRepLeads.push("")
   return cliRepKey.length - 1
 }
 
@@ -2344,16 +2346,69 @@ function cliRepDedupe() {
     }
     i = i + 1
   }
-  if drop.length == 0 { return 0 }
-  const xs = if cliJson != 0 { cliJsonItems } else { cliOut }
+  if cliJson != 0 {
+    cliJsonItems = cliKeptRows(cliJsonItems, drop)
+    return 0
+  }
+  cliOut = cliErrorsLast(drop)
+  return 0
+}
+
+// `xs` without the rows `drop` names.
+function cliKeptRows(xs: string[], drop: {[i32]: boolean}): string[] {
   const kept: string[] = []
   let j = 0
   while j < xs.length {
     if !drop.has(j) { kept.push(xs[j]) }
     j = j + 1
   }
-  if cliJson != 0 { cliJsonItems = kept } else { cliOut = kept }
-  return 0
+  return kept
+}
+
+// The text report's kept rows, findings and other lines first and errors last, each in order;
+// a finding that explains an error goes just before the first kept row of that error
+// (diagnostics.md D4.6). Severity and pairing are read from the rep table, never the text.
+function cliErrorsLast(drop: {[i32]: boolean}): string[] {
+  const errRow: {[i32]: string} = Map()
+  const leadRow: {[i32]: string} = Map()
+  let i = 0
+  while i < cliRepKey.length {
+    const r = cliRepIx[i]
+    if r >= 0 && !drop.has(r) {
+      if cliRepSev[i] == "error" { errRow[r] = cliRepKey[i] }
+      if cliRepLeads[i] != "" { leadRow[r] = cliRepLeads[i] }
+    }
+    i = i + 1
+  }
+  const errKeys: {[string]: boolean} = Map()
+  for r in errRow.keys() { errKeys[errRow[r] ?? ""] = true }
+  const before: {[string]: string[]} = Map()
+  const out: string[] = []
+  let j = 0
+  while j < cliOut.length {
+    const k = leadRow[j] ?? ""
+    if !drop.has(j) && !errRow.has(j) {
+      if k != "" && errKeys.has(k) {
+        const xs = before[k] ?? []
+        xs.push(cliOut[j])
+        before[k] = xs
+      } else {
+        out.push(cliOut[j])
+      }
+    }
+    j = j + 1
+  }
+  j = 0
+  while j < cliOut.length {
+    const k = errRow[j] ?? ""
+    if k != "" {
+      for x in before[k] ?? [] { out.push(x) }
+      before[k] = []
+      out.push(cliOut[j])
+    }
+    j = j + 1
+  }
+  return out
 }
 
 // The aggregate summary line, once every file is checked. A single-file target keeps
@@ -2443,48 +2498,10 @@ function cliFinishSummary() {
     }
     summary = cliFoundLine(cliErrors, cliWarnings, note, stage, cliGating > 0)
   }
-  cliErrorsLast()
   cliOut.push(summary)
   cliHiddenNotes()
   cliExit = cliCheckExit()
   return 0
-}
-
-// Moves every report entry that holds an error below the rest, keeping each group's order, so the
-// errors stand just above the summary however many files the run reported (diagnostics.md D4.6).
-function cliErrorsLast() {
-  const rest: string[] = []
-  const errs: string[] = []
-  for e in cliOut {
-    if cliEntryHasError(e) { errs.push(e) } else { rest.push(e) }
-  }
-  for e in errs { rest.push(e) }
-  cliOut = rest
-  return 0
-}
-// Whether report entry `e` holds an error's head line, in either style, colour stripped.
-function cliEntryHasError(e: string): boolean {
-  for l in cliSplitLines(cliStripAnsi(e)) {
-    if l.length >= 7 && l.slice(0, 7) == "[ERROR]" { return true }
-    if cliConcise != 0 && strContains(l, ": error [") { return true }
-  }
-  return false
-}
-// `s` without its ANSI colour sequences (`ESC [ … m`).
-function cliStripAnsi(s: string): string {
-  let out = ""
-  let i = 0
-  let from = 0
-  while i < s.length {
-    if s[i] == 27 {
-      out = out + s.slice(from, i)
-      while i < s.length && s[i] != 'm' { i = i + 1 }
-      from = i + 1
-    }
-    i = i + 1
-  }
-  if from < s.length { out = out + s.slice(from, s.length) }
-  return out
 }
 
 // `vl check`'s exit code: a gating diagnostic fails the run, an unreadable `--batch` input
@@ -2884,6 +2901,7 @@ function cliPwPayload() {
     cliPwStr(buf, cliRepKey[ri])
     cliPwStr(buf, cliRepSev[ri])
     cliPwInt(buf, cliRepGate[ri])
+    cliPwStr(buf, cliRepLeads[ri])
     // Relative to the root's first line, which the parent re-bases on its own report.
     const lb = if cliJson != 0 { cliPwBase[1] } else { cliPwBase[0] }
     cliPwInt(buf, if cliRepIx[ri] < 0 { -1 } else { cliRepIx[ri] - lb })
@@ -2984,6 +3002,7 @@ function cliPoolApply(f: i32) {
     cliRepKey.push(cliPpStr())
     cliRepSev.push(cliPpStr())
     cliRepGate.push(cliPpInt())
+    cliRepLeads.push(cliPpStr())
     const at = cliPpInt()
     cliRepIx.push(if at < 0 { -1 } else { lineBase + at })
     n = n - 1
@@ -3482,11 +3501,13 @@ function cliSelfOrderEnd() {
   const key: string[] = []
   const sev: string[] = []
   const gate: i32[] = []
+  const leads: string[] = []
   const ix: i32[] = []
   for r in reps {
     key.push(cliRepKey[r])
     sev.push(cliRepSev[r])
     gate.push(cliRepGate[r])
+    leads.push(cliRepLeads[r])
     ix.push(
       if cliRepIx[r] >= 0 && cliRepIx[r] < rowTo.length { rowTo[cliRepIx[r]] } else { -1 },
     )
@@ -3494,6 +3515,7 @@ function cliSelfOrderEnd() {
   cliRepKey = key
   cliRepSev = sev
   cliRepGate = gate
+  cliRepLeads = leads
   cliRepIx = ix
   cliOut = cliSelfRestore(cliOut, at, 0)
   cliJsonItems = cliSelfRestore(cliJsonItems, at, 1)
