@@ -76,7 +76,7 @@ sed and awk, and `seed-sections.sh` calls `scripts/perf/seed-sections.vl`.
 | `scripts/emitter-state-audit.py` | 238 | T | tests/vl_emitter_state_audit_test.ts | done: `scripts/emitter-state-audit.vl`, output byte-identical to the Python's (default and `--names`) and now the L7 `emitter state budget` ratchet; the `.py` is deleted |
 | `scripts/goal-scoreboard.py` | 273 | T | tests/vl_invalid_module_position_test.ts tests/vl_live_sites_test.ts | done: `scripts/goal-scoreboard.vl`, pinned by `tests/vl_goal_scoreboard_test.ts`; the `.py` is deleted |
 | `scripts/inventory/ls.py` | 200 | T | tests/vl-scripts/inventory_rows.test.vl | deleted: `scripts/inventory/ls.vl`, graded beside it flag by flag |
-| `scripts/ladder-census.py` | 884 | T | tests/node/lsp_ratchet_hold.ts tests/vl_kind_ladder_test.ts | done: `scripts/ladder-census.vl` over `scripts/lib/ladder-walk.vl`, the `.py` deleted; `tests/vl-scripts/census_tools.test.vl` pins the Python's output on a fixture tree |
+| `scripts/ladder-census.py` | 884 | T | tests/node/lsp_ratchet_hold.ts tests/vl/kind_ladder.test.vl | done: `scripts/ladder-census.vl` over `scripts/lib/ladder-walk.vl`, the `.py` deleted; `tests/vl-scripts/census_tools.test.vl` pins the Python's output on a fixture tree |
 | `scripts/memo-generation-probe.py` | 403 | T | tests/vl-scripts/memo_generation.test.vl | done: `scripts/memo-generation-probe.vl`, rows in `scripts/memo-generation-rows.json`; the `.py` is deleted |
 | `scripts/plumb-shape-cost.py` | 397 | T | tests/vl-scripts/plumb_shape_port.test.vl | done: deleted; `scripts/plumb-shape-cost.vl` runs the gate row and the port test pins its outcomes |
 | `scripts/sentinel-census.py` | 481 | T | tests/vl-scripts/budget_mode.test.vl tests/vl_sentinel_index_test.ts | done: `scripts/sentinel-census.vl`, the `.py` deleted; `tests/vl_sentinel_index_test.ts` runs the port |
@@ -164,10 +164,10 @@ sed and awk, and `seed-sections.sh` calls `scripts/perf/seed-sections.vl`.
 | `scripts/gen-simd-int-cases.py` | 450 | D | doc tool (+4) | done: `scripts/gen-simd-int-cases.vl`, the `.py` deleted; `tests/vl-scripts/gen_cases.test.vl` |
 | `scripts/p7-patch.py` | 156 | D | doc tool (+4) | port to VL or retire (decide at its turn) |
 | `scripts/perf/parent-let-cache-probe.py` | 245 | D | doc tool (+4) | done: deleted; a one-shot probe whose patch anchors were stale (emitter survey row 10 is closed) |
-| `scripts/perf/per-test-rank.py` | 56 | D | doc tool (+4) | done: deleted; `scripts/perf/per-test-rank.vl` matched it on real inputs, pinned by `tests/vl_perf_tools_test.ts` |
-| `scripts/perf/profile-parents.py` | 59 | D | doc tool (+4) | done: deleted; `scripts/perf/profile-parents.vl` matched it on real inputs, pinned by `tests/vl_perf_tools_test.ts` |
-| `scripts/perf/profile-phases.py` | 104 | D | doc tool (+4) | done: deleted; `scripts/perf/profile-phases.vl` matched it on real inputs, pinned by `tests/vl_perf_tools_test.ts` |
-| `scripts/perf/string-concat-sites.py` | 94 | D | doc tool (+4) | done: deleted; `scripts/perf/string-concat-sites.vl` matched it on real inputs, pinned by `tests/vl_perf_tools_test.ts` |
+| `scripts/perf/per-test-rank.py` | 56 | D | doc tool (+4) | done: deleted; `scripts/perf/per-test-rank.vl` matched it on real inputs, pinned by `tests/vl-scripts/perf_tools.test.vl` |
+| `scripts/perf/profile-parents.py` | 59 | D | doc tool (+4) | done: deleted; `scripts/perf/profile-parents.vl` matched it on real inputs, pinned by `tests/vl-scripts/perf_tools.test.vl` |
+| `scripts/perf/profile-phases.py` | 104 | D | doc tool (+4) | done: deleted; `scripts/perf/profile-phases.vl` matched it on real inputs, pinned by `tests/vl-scripts/perf_tools.test.vl` |
+| `scripts/perf/string-concat-sites.py` | 94 | D | doc tool (+4) | done: deleted; `scripts/perf/string-concat-sites.vl` matched it on real inputs, pinned by `tests/vl-scripts/perf_tools.test.vl` |
 | `scripts/rep-classifier-census.py` | 650 | D | doc tool (+4) | done: `scripts/rep-classifier-census.vl`, the `.py` deleted; `tests/vl-scripts/census_tools.test.vl` pins the Python's output on a fixture tree |
 | `scripts/silent-sweep/census/coverage.py` | 77 | D | scripts/silent-sweep/census/README.md | done: deleted; `census/coverage.vl` (removed in #11801; in git history), pinned by `tests/vl-scripts/census_tools.test.vl` |
 | `scripts/silent-sweep/census/delta.py` | 117 | D | scripts/silent-sweep/census/README.md scripts/silent-sweep/d243/README.md | done: deleted; `census/delta.vl`, pinned by `tests/vl-scripts/census_tools.test.vl` |
