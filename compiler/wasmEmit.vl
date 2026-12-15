@@ -578,10 +578,8 @@ import {
   helpMapProbeFn,
   helpMapProbeI32Fn,
   helpMapProbeI64Fn,
-  helpMapResizeF64Fn,
   helpMapResizeFn,
-  helpMapResizeI32Fn,
-  helpMapResizeI64Fn,
+  helpMapResizeIntFn,
   helpMapResyncFn,
   helpStrBytesFn,
   helpStrConcatFn,
@@ -11755,34 +11753,22 @@ function emitMapProbe(needSlotAsked: boolean) {
   // but `index`/`hashes`/`live`/`keys` are identically typed across shapes — only these
   // `struct.get`s stay at the call site) and call the shared helper, which returns the SLOT.
   const pk = cmKeyKind()
-  if pk == MAP_KEY_I32 {
+  if pk != MAP_KEY_STR {
+    // An f64 key is made canonical in place first, so the append that may follow stores it so.
+    if pk == MAP_KEY_F64 { fbF64KeyCanon(cmKeyLocal()) }
     pushMapIndex()
-    fbLocalGet(cmKeyLocal()) // the raw i32 key, its own tag
+    fbLocalGet(cmKeyLocal()) // an i32 key is its own tag; the helper hashes a wider one to its tag
     pushMapKeysBacking()
     pushMapCount()
     pushMapLive()
-    if !needSlot {
+    if pk == MAP_KEY_I32 && !needSlot {
       fbCall(helpMapEntryI32Fn())
       setMapScr(5) // entry
       return 0
     }
-    fbCall(helpMapProbeI32Fn())
-  } else if pk == MAP_KEY_I64 {
-    pushMapIndex()
-    fbLocalGet(cmKeyLocal()) // the i64 key; the helper hashes it to its tag
-    pushMapKeysBacking()
-    pushMapCount()
-    pushMapLive()
-    fbCall(helpMapProbeI64Fn())
-  } else if pk == MAP_KEY_F64 {
-    // The key is made canonical in place first, so the append that may follow stores it so.
-    fbF64KeyCanon(cmKeyLocal())
-    pushMapIndex()
-    fbLocalGet(cmKeyLocal())
-    pushMapKeysBacking()
-    pushMapCount()
-    pushMapLive()
-    fbCall(helpMapProbeF64Fn())
+    if pk == MAP_KEY_I32 { fbCall(helpMapProbeI32Fn()) }
+    else if pk == MAP_KEY_I64 { fbCall(helpMapProbeI64Fn()) }
+    else { fbCall(helpMapProbeF64Fn()) }
   } else {
     emitMapHashOf()
     pushMapIndex()
@@ -12921,13 +12907,8 @@ function emitMapResize() {
   pushMapKeysBacking()
   pushMapLive()
   pushMapCount()
-  const k = cmKeyKind()
-  if k == MAP_KEY_I32 {
-    fbCall(helpMapResizeI32Fn())
-  } else if k == MAP_KEY_I64 {
-    fbCall(helpMapResizeI64Fn())
-  } else if k == MAP_KEY_F64 {
-    fbCall(helpMapResizeF64Fn())
+  if cmKeyInt() {
+    fbCall(helpMapResizeIntFn(cmKeyKind() - MAP_KEY_I32))
   } else {
     pushMapSize()
     fbCall(helpMapResizeFn())
