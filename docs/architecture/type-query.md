@@ -27,8 +27,8 @@ in force there and shows a function with its parameter names), then the member a
 (`symMemTypeStrAt`), then the user `type` name (`symTypeAliasAt`). Every rung renders through the
 user pathway (`tyToStrUser`), never the canonical spelling. The seed exports it as
 `hoverTypeStrAt`; the language server's hover prints that export's answer as given, with no rung
-or filter of its own. The rung that answered is left in `symHoverRung`, and `vl type` reads it
-for the record's kind, so the label and the type come from one decision.
+or filter of its own. `symHoverAnswerAt` returns the rung that answered with the text, and
+`vl type` reads it for the record's kind, so the label and the type come from one decision.
 
 **Positions from names.** `vl type` (`compiler/cli_type.vl`) adds no type logic. It turns a query
 into positions and asks the ladder at each:
