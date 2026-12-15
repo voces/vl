@@ -1,3 +1,4 @@
+import { strContains } from "./strutil"
 import { LIVE_AT_PIN, liveDeadOf, livePinVerdictFn } from "./inst_live"
 import { TEST_MAYBE } from "./check_elab_cap"
 import {
@@ -123,6 +124,7 @@ import {
   TypeRef,
   Unary,
   UnionDecl,
+  WhileStmt,
   annTsOf,
   arenaEditCount,
   arenaEditSlotAt,
@@ -219,6 +221,8 @@ import {
   collapsedAliasesSetAt,
   collapsedTy,
   collapsedTySet,
+  isStmtNode,
+  loopCarriesValue,
   numLitFnNoteQueue,
 } from "./check_bind_rows"
 import { crMisuseNote } from "./check_call_retire"
@@ -378,6 +382,7 @@ import {
   f32JoinAdoptCount,
   f32JoinAdoptCountSet,
   f32JoinAdoptedSetAt,
+  ifYieldsNoValue,
 } from "./check_if_value"
 import { onInferStack } from "./check_infer_rows"
 import {
@@ -585,6 +590,7 @@ import {
   numWidens,
   numWidensName,
   objNumWidens,
+  recStorageFieldOf,
   xrepListPair,
 } from "./check_ty_relate"
 import {
@@ -4940,6 +4946,8 @@ function tyTestMemberFitGo(m: i32, chk: i32): i32 {
     return f
   }
   if tyAt(m) is TyVar { return TT_PARTLY }
+  // A list each of whose elements is covered by the pattern's element is covered (T3.4).
+  if listElemCovered(m, chk) { return TT_COVERED }
   if (
     assignable(chk, m)
     && !isWidenNotVariant(chk, m)
@@ -5057,6 +5065,26 @@ const armSetRowsGen = memoKeyNew(3)
 export function isArmSetKind(chk: i32, m: i32): i32 {
   const f = isArmSetFit(chk, m)
   return if f == TT_NONE { 0 } else if f == TT_COVERED { 1 } else { 2 }
+}
+
+// Whether `m` and `chk` are lists of records (`tyRecOrRecList`), each element of `m` covered by
+// `chk`'s element and storing its fields alike (`recStorageFieldOf`).
+function listElemCovered(m: i32, chk: i32): boolean {
+  const a = tyAt(m)
+  const c = tyAt(chk)
+  return a is TyArray
+    && c is TyArray
+    && tyRecOrRecList(m)
+    && recStorageFieldOf(tyElemOf(a), tyElemOf(c)) == ""
+    && tyTestMemberFit(tyElemOf(a), tyElemOf(c)) == TT_COVERED
+}
+
+// Whether `t` is a record, or a list whose element, through any nesting of lists, is one.
+export function tyRecOrRecList(t: i32): boolean {
+  if t < 0 { return false }
+  const a = tyAt(t)
+  if a is TyObj { return true }
+  return a is TyArray && tyRecOrRecList(tyElemOf(a))
 }
 
 // Whether lists `m` and `chk` store elements no value of which fits the other's: a list's
@@ -6129,22 +6157,52 @@ export function voidValueErr(msg: string, exprIx: i32, at: i32) {
   const tl = voidCalleeTail(exprIx)
   const tok = if tl >= 0 { stmtStartTok(nodeStartTok(tl)) } else { -1 }
   if tok < 0 || tok >= P.toks.length { return tErr(msg, at) }
-  const fd = nodeAt(voidCalleeDecl(exprIx))
-  const name = if fd is FuncDecl { fd.fnName } else { "" }
-  const what = if nodeAt(parenPeelIx(tl)) is Call { "a call" } else { "a value" }
+  // A sentence the mismatch builders made carries the note already.
+  const note = voidCalleeNote(exprIx)
+  const full = if strContains(msg, note) { msg } else { msg + " — " + note }
   return tErrCodedData(
-    msg
-      + " — `"
-      + name
-      + "` ends in "
-      + what
-      + " with no `return`: write `return` before its last expression",
+    full,
     at,
     CODE_VOID_CALLEE_RETURN,
     diagDataField("mod", i32ToStr(srcmapModOfTok(tok)))
       + diagDataField("line", i32ToStr(P.toks[tok].line))
       + diagDataField("col", i32ToStr(P.toks[tok].col)),
   )
+}
+
+// The note for the `void` value `exprIx`: the un-annotated callee whose block body discards its last
+// value, and the `return` to write (diagnostics.md D2.6); "" for any other `void` value.
+export function voidCalleeNote(exprIx: i32): string {
+  const tl = voidCalleeTail(exprIx)
+  if tl < 0 { return "" }
+  const fd = nodeAt(voidCalleeDecl(exprIx))
+  const name = if fd is FuncDecl { fd.fnName } else { "" }
+  const what = if nodeAt(parenPeelIx(tl)) is Call { "a call" } else { "a value" }
+  return "`"
+    + name
+    + "` ends in "
+    + what
+    + " with no `return`: write `return` before its last expression"
+}
+
+// Whether some arm of `if` `tl` ends in a value it yields, rather than every arm exiting.
+function blockTailLeafYields(tl: i32): boolean {
+  const leaves: i32[] = []
+  tailValueLeaves(tl, leaves)
+  for lf in leaves {
+    if !isStmtNode(lf) && !stmtAlwaysExits(lf) { return true }
+  }
+  return false
+}
+
+// Whether statement `tl`, ending a block body, is that body's value under today's rule; the
+// statement kinds `isStmtNode` names are values only as a value `if`, `match` or loop.
+export function blockTailIsValue(tl: i32): boolean {
+  const t = nodeAt(tl)
+  if t is IfStmt { return !ifYieldsNoValue(tl) && blockTailLeafYields(tl) }
+  if t is WhileStmt { return t.whileBlk == 1 || loopCarriesValue(tl) }
+  if t is MatchExpr { return !stmtAlwaysExits(tl) }
+  return !isStmtNode(tl)
 }
 
 // The declaration of the un-annotated named function the call `exprIx` names, or -1.
@@ -6162,8 +6220,8 @@ function voidCalleeDecl(exprIx: i32): i32 {
   return if (fd is FuncDecl && fd.fnName != "" && fd.fnRet < 0 && fd.fnTyParams.length == 0) { d } else { -1 }
 }
 
-// The last statement of the callee `voidCalleeDecl` names when it is a call, `if` or `match` whose
-// value its block body discards, or -1.
+// The last statement of the callee `voidCalleeDecl` names when it is a value its block body discards
+// (`blockTailIsValue`, the missing-return refusal's own test), or -1.
 function voidCalleeTail(exprIx: i32): i32 {
   const d = voidCalleeDecl(exprIx)
   if d < 0 { return -1 }
@@ -6175,8 +6233,7 @@ function voidCalleeTail(exprIx: i32): i32 {
   const b = nodeAt(fd.fnBody)
   if !(b is Block) || b.blkStmts.length == 0 { return -1 }
   const tl = b.blkStmts[b.blkStmts.length - 1]
-  const tn = nodeAt(parenPeelIx(tl))
-  if !(tn is Call || tn is IfStmt || tn is MatchExpr) { return -1 }
+  if !blockTailIsValue(tl) || stmtAlwaysExits(tl) { return -1 }
   const t = nodeTyOf(tl)
   if t < 0 || t == TY_ERR || t == TY_NEVER || isVoidTy(t) { return -1 }
   return tl

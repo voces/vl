@@ -179,6 +179,19 @@ program compiled by the previous seed.
   (`scripts/optimize-seed.sh`), and it ships only when it compiles the compiler back to the
   fixpoint. Inlining stays off because an inlined seed needs about twice the V8 stack. Every
   ratchet reads the plain fixpoint (`scripts/fixpoint-seed.sh`), so no baseline moves with the optimizer.
+- **Native form.** Where a plain working seed exists, the host compiles with a native form only
+  when its name carries the SHA-256 of the working seed it replaces, on the large seed stack, in
+  an unmetered run; this prevents a native form derived from one seed running in place of
+  another, and an inlined seed reaching a small stack or a graded cost reading. A release binary
+  has only the native form (`vl-compiler.native.wasm`, published beside the plain seed and
+  fingerprinted with it): it runs it on any stack and in any run, a chosen deviation, so a compile
+  that overflows the small stack names that cause, and a release's cost readings are not the
+  graded ones. `refresh-compiler.sh --native` and the publish derive the form from the fixpoint
+  through `wasm-opt -O3`, inlining on, refused unless it compiles the compiler back to that
+  fixpoint (`--prove-fixpoint` after a codegen change). `vl seed` writes no embedded seed, so V8
+  consumers take the published `vl-compiler.wasm`. No release target (x86_64 and aarch64 Linux
+  and macOS, x86_64 Windows) is known to refuse the large stack's reservation; a host with a hard
+  stack limit or a 32-bit address space would.
 
 ## 7. How this directory works
 
