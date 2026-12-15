@@ -1,3 +1,5 @@
+import { emitCurSrcIx } from "./src_cursor"
+import { oiOf, ovOf } from "./ir"
 import { cloDeclOf } from "./wasmEmit"
 import {
   strViewCacheSlot,
@@ -9,11 +11,13 @@ import {
 } from "./ir_str_view_bytes"
 import { callRefBundleTail, convTableSlot } from "./fnrep_conv"
 import {
+  PLAN_BUNDLE,
   fnrepBundleAt,
   fnrepBundleTy,
-  fnrepCallField,
-  fnrepCallK,
-  fnrepCallSig,
+  fnrepPlanField,
+  fnrepPlanK,
+  fnrepPlanKind,
+  fnrepPlanSig,
   unitParamRepOf,
   unitParamTyOf,
   unitResultRepOf,
@@ -1175,6 +1179,18 @@ export function irLMiss(why: string) {
 }
 
 // A map node or route the lowering reads disagrees with the one its build chose, which checked the
+// A bundle call plan read at a `$fnsig` type other than its key's: the compiler's fault, never a
+// plain closure call.
+export function callPlanFault() {
+  if lwMiss != "" { return 0 }
+  lwMiss = "call plan signature"
+  emitSoftFail = false
+  emitFail(
+    "internal compiler error: a call plan's bundle key is not the call's signature",
+  )
+  return 0
+}
+
 // same shape and predicates: the compiler's fault, never a refusal. `what` names the check.
 function mapBuildFault(what: string) {
   if lwMiss != "" { return 0 }
@@ -1471,7 +1487,7 @@ function lwRowRecvVariant(vi: i32, o: Opnd, who: string): i32 {
 // An operand for a read whose receiver is no operand (one written again from its node), which no
 // row is compared against.
 function lwNoOpnd(): Opnd {
-  const o: OImm = { oiRep: -1, oiBits: 0 }
+  const o: OImm = oiOf(-1, 0)
   return o
 }
 
@@ -2214,13 +2230,28 @@ function isTemp(v: i32): boolean {
   return v >= 0 && v < lw.irVars.length && lw.irVars[v].vKind == "temp"
 }
 
+// Whether operand `o` is a value already written and waiting on the stack, which no reader skips.
+export function irLStaged(o: Opnd): boolean {
+  return o is OVar && o.ov >= 0 && o.ov < lwStackVal.length && lwStackVal[o.ov]
+}
+
+// Live hoist row `row` of a reader's receiver `o`, or -1 where `o` is staged: a staged receiver is
+// read from the stack, so the hoist yields to the stackify mark. Every hoist that skips asks this.
+export function irLHeldRow(o: Opnd, row: i32): i32 {
+  return if irLStaged(o) { -1 } else { row }
+}
+
+// `irLHeldRow` for a hoisted string header (its three locals), none where `o` is staged.
+export function irLHeldHdr(o: Opnd, hdr: i32[]): i32[] {
+  const none: i32[] = []
+  return if irLStaged(o) { none } else { hdr }
+}
+
 // Consumes operand `o` without writing it, as legacy skips a receiver a live hoist already holds:
 // a temp's one use is taken in its order and its right-hand side never written; a variable
 // reads nothing.
 export function irLSkip(o: Opnd) {
-  if o is OVar && o.ov >= 0 && o.ov < lwStackVal.length && lwStackVal[o.ov] {
-    return irLRetry("staged operand skipped")
-  }
+  if irLStaged(o) { return irLRetry("staged operand skipped") }
   if o is OVar && isTemp(o.ov) {
     if !tempDefined(o.ov) { return irLMiss("temp used before its definition") }
     if !takeUse(o.ov) { return irLMiss("non-stack temp: used twice") }
@@ -2235,7 +2266,7 @@ export function irLSkip(o: Opnd) {
     const r = tempRhs(o.ov)
     if r is RGetField { irLSkip(r.gfV) }
     const base = lw.irSkipBase.get(o.ov) ?? -1
-    if base >= 0 { irLSkip({ ov: base }) }
+    if base >= 0 { irLSkip(ovOf(base)) }
     lwSeq.push(o.ov)
   }
   return 0
@@ -2420,7 +2451,7 @@ function primOp(r: RPrimOp) {
     if x is OImm {
       const one: i64 = 1
       const sign = if ps == "f64" { one << 63 } else { one << 31 }
-      const flipped: Opnd = { oiRep: x.oiRep, oiBits: x.oiBits ^ sign }
+      const flipped: Opnd = oiOf(x.oiRep, x.oiBits ^ sign)
       return irLOpnd(flipped)
     }
   }
@@ -2428,7 +2459,7 @@ function primOp(r: RPrimOp) {
   if r.poOp == "neg" && (ps == "i32" || ps == "i64") {
     const x = a[0]
     if x is OImm {
-      const neg: Opnd = { oiRep: x.oiRep, oiBits: 0 - x.oiBits }
+      const neg: Opnd = oiOf(x.oiRep, 0 - x.oiBits)
       return irLOpnd(neg)
     }
     // Legacy's `0 - x`.
@@ -2568,10 +2599,11 @@ function callRef(r: RCallRef, tail: boolean) {
   if !r.crHead { callRefEnvOpen(s, d) }
   for a in r.crArgs { irLOpnd(a) }
   callRefDepth = d
-  // The decision's field is read only where its key's `$fnsig` type is this call's `crSig`.
-  const at = r.crSrc >= 0 && fnrepCallSig(r.crPos, r.crSrc) == r.crSig
-  const bf = if at { fnrepCallField(r.crPos, r.crSrc) } else { -1 }
-  const bun = if bf >= 0 { fnrepBundleTy(fnrepCallK(r.crPos, r.crSrc)) } else { -1 }
+  // A bundle plan's key is this call's `$fnsig` type; another is a broken plan, not a plain closure.
+  const bundle = fnrepPlanKind(r.crPlan) == PLAN_BUNDLE
+  if bundle && fnrepPlanSig(r.crPlan) != r.crSig { return callPlanFault() }
+  const bf = if bundle { fnrepPlanField(r.crPlan) } else { -1 }
+  const bun = if bundle { fnrepBundleTy(fnrepPlanK(r.crPlan)) } else { -1 }
   callRefBundleTail(s, bun, bf, r.crSig, tail && !r.crNever)
   if r.crNever { fbUnreachable() }
   return 0
@@ -7152,7 +7184,7 @@ function passBoxOf(t: i32): i32 {
 function passBoxOperand(t: i32): Opnd {
   const r = tempRhs(t)
   if r is RToBox { return r.bxV }
-  const none: Opnd = { ov: -1 }
+  const none: Opnd = ovOf(-1)
   return none
 }
 
@@ -7161,7 +7193,7 @@ function retagOperand(t: i32): Opnd {
   const r = tempRhs(t)
   if r is RRetag { return r.rgV }
   if passBoxOf(t) >= 0 { return passBoxOperand(t) }
-  const none: Opnd = { ov: -1 }
+  const none: Opnd = ovOf(-1)
   return none
 }
 
@@ -7229,6 +7261,7 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
       if !(i > 0 && callReturns(b, i - 1)) {
         const tl = ft[top] && i == b.length - 1 || callReturns(b, i)
         lwCurNode = id
+        srcAtNode(id)
         const wasAt = inlStmtEnter(id)
         const k = ifOpen(id, pending, tl)
         if k == IF_NOT {
@@ -7269,6 +7302,7 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
     if ifId >= 0 {
       // A valued `if` closes on the stack, or into its out's local where its mark says.
       lwCurNode = ifId
+      srcAtNode(ifId)
       const wasAt = inlStmtEnter(ifId)
       ifClose(ifId, k, fp[top - 1])
       lw.irAt = wasAt
@@ -9235,9 +9269,24 @@ function runAgrees(rep: i32, li: i32): boolean {
   return b.length == 2 && b[1] == t
 }
 
+// Names IR node `id`'s source node as the one being emitted (`emitCurSrcIx`); -1 for a node with
+// none, so a failure there falls back to the statement and function cursors.
+function srcAtNode(id: i32) {
+  const at = if id >= 0 && id < lw.irNodeAt.length { lw.irNodeAt[id] } else { -1 }
+  emitCurSrcIx = at
+  return 0
+}
+
 // Lowers `f`'s body, with its globals accessed in `ctx`, into `lwBuf` up to its `end`, or a
 // mismatch class in `lwMiss`.
 function lowerBody(f: IrFn, ctx: GlobalCtx) {
+  const src0 = emitCurSrcIx
+  lowerBodyAt(f, ctx)
+  emitCurSrcIx = src0
+  return 0
+}
+
+function lowerBodyAt(f: IrFn, ctx: GlobalCtx) {
   lwReset(f, ctx, [])
   uBoxNewEnd = -1
   // The builders keep the emitter's control depth; it goes back as found.
@@ -9556,6 +9605,7 @@ export function irLowerFragment(
   probe: boolean,
 ): string {
   const sv = lwSave()
+  const src0 = emitCurSrcIx
   const callees0 = dfeCallee.length
   const box0 = uBoxNewEnd
   const depth0 = ctrlDepth
@@ -9596,6 +9646,7 @@ export function irLowerFragment(
     ctrlDepth = depth0
   }
   lwRestore(sv)
+  emitCurSrcIx = src0
   return why
 }
 

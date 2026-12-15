@@ -875,14 +875,14 @@ test("wasm-symbols: an un-annotated param hovers as everything its body demands"
   const checker = loadWasmChecker(SEED, log)!;
   // An `is` guard over an un-annotated param contributes an ALTERNATIVE, not extra
   // fields (see `tests/cases/inference/hole-is-guard-alternative.vl`). Hover reports
-  // the SAME disjunction the call-arg diagnostic names — the hole itself renders as
-  // an uninformative `_`.
+  // the SAME disjunction the call-arg diagnostic names; the hole itself renders as a
+  // letter, as every hole in a hover does.
   const guarded = "function foobar(v) {\n" +
     "  if v is { foo: string } { return v.foo }\n" +
     "  return v.bar\n" +
     "}\n" +
     'print(foobar({ foo: "foo" }))\n';
-  const want = "{foo: string} | {bar: _}";
+  const want = "{foo: string} | {bar: A}";
   // The param's declaration (line 0, col 16) and its use in `v.bar` (line 2, col 9).
   const declTy = await checker.hoverTypeAt(
     guarded,
@@ -908,7 +908,7 @@ test("wasm-symbols: an un-annotated param hovers as everything its body demands"
       `expected ${want} at the param use, got ${JSON.stringify(useTy)}`,
     );
   }
-  // A hole the body never constrains stays the blank `_` — there is nothing to report.
+  // A hole the body never constrains is a bare letter: there is nothing more to report.
   const free = "function twice(n) { return n + n }\nprint(twice(3))\n";
   const freeTy = await checker.hoverTypeAt(
     free,
@@ -917,9 +917,9 @@ test("wasm-symbols: an un-annotated param hovers as everything its body demands"
     0,
     15,
   );
-  if (freeTy !== "_") {
+  if (freeTy !== "A") {
     throw new Error(
-      `expected _ for an unconstrained hole, got ${JSON.stringify(freeTy)}`,
+      `expected A for an unconstrained hole, got ${JSON.stringify(freeTy)}`,
     );
   }
 });
@@ -1206,17 +1206,17 @@ test("wasm-symbols: an unannotated function's inferred return is retained (hover
   }
 });
 
-test("wasm-symbols: an un-annotated polymorphic param hovers as the blank, not an inference hole", { skip: ignore }, async () => {
+test("wasm-symbols: an un-annotated polymorphic param hovers as a letter, not an inference hole's name", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
   // `x` is never annotated and only probed via `is i32`, so it stays a fresh
-  // inference hole (`?describe.0`). The hover must render that as the blank `_`,
-  // not leak the internal hole name — inside the named signature.
+  // inference hole (`?describe.0`). The hover must render that as a letter, not leak
+  // the internal hole name — inside the named signature.
   const fixture =
     'function describe(x): string {\n  if x is i32 { return "num" }\n  return "str"\n}\n';
   const ty = await checker.hoverTypeAt(fixture, "/tmp/x.vl", noSiblings, 0, 9);
-  if (ty !== "(x: _) => string") {
+  if (ty !== "(x: A) => string") {
     throw new Error(
-      `expected (x: _) => string for a polymorphic param, got ${
+      `expected (x: A) => string for a polymorphic param, got ${
         JSON.stringify(ty)
       }`,
     );
@@ -2071,7 +2071,7 @@ test("wasm-symbols: an imported std function hovers with parameter names (it fro
     2,
     3,
   );
-  if (!expectTy || !expectTy.startsWith("(value:") || expectTy.includes("$")) {
+  if (!expectTy || !expectTy.startsWith("<T>(value:") || expectTy.includes("$")) {
     throw new Error(
       `expected expect's named $-free signature, got ${
         JSON.stringify(expectTy)
@@ -2080,14 +2080,15 @@ test("wasm-symbols: an imported std function hovers with parameter names (it fro
   }
 });
 
-test("wasm-symbols: a lambda-bound value and a function-typed parameter keep the bare type", { skip: ignore }, async () => {
+test("wasm-symbols: a lambda-bound value reads with its lambda's names; a function-typed parameter keeps the bare type", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, log)!;
-  // A lambda binding's decl node is the LetStmt — no FuncDecl, no names to zip.
+  // A lambda binding's decl node is the LetStmt; its un-annotated initialiser's lambda names
+  // the parameters (docs/internals/type-rendering.md).
   const lam = "const dbl = (x: i32) => x * 2\nprint(dbl(2))\n";
   const lamTy = await checker.hoverTypeAt(lam, "/tmp/x.vl", noSiblings, 0, 6);
-  if (lamTy !== "(i32) => i32") {
+  if (lamTy !== "(x: i32) => i32") {
     throw new Error(
-      `expected the bare type for a lambda binding, got ${
+      `expected the lambda's names for a lambda binding, got ${
         JSON.stringify(lamTy)
       }`,
     );

@@ -87,6 +87,7 @@ import {
   sigRet,
   symBindKind,
   symBindNode,
+  symBindRow,
   symBindType,
   symEnabled,
   symMemCol,
@@ -134,6 +135,7 @@ import { inlayHole } from "./check_redundant_annot"
 import { lbiConstUseTy, lbiExactConstLit } from "./check_num_lit_state"
 import {
   TyFunc,
+  TyLit,
   TyNullable,
   TyObj,
   TyPrim,
@@ -141,21 +143,20 @@ import {
   cUserTypes,
   strLitRecvTy,
   tyAt,
+  tyReaderBegin,
+  tyReaderEnd,
   tyToStrUser,
   tyToStructStrUser,
 } from "./check_types"
 import { demangleName } from "./check_suggest"
+import { strContains } from "./strutil"
 import { SCOPE_EOF, symDeclTok } from "./check_sym_occ"
 
 // The kind (0=variable 1=parameter 2=function) of the binding `declNode`
 // resolves to, or -1 when it is not a recorded binding — semantic-token coloring.
 export function symBindKindOf(declNode: i32) {
-  let i = 0
-  while i < symBindNode.length {
-    if symBindNode[i] == declNode { return symBindKind[i] }
-    i = i + 1
-  }
-  return -1
+  const row = symBindRow[declNode] ?? -1
+  return if row >= 0 { symBindKind[row] } else { -1 }
 }
 // ── symbol-table query API (consumed by the driver's exports) ────────────────
 // Turn the LSP symbol machinery on or off. The driver flips it on before a
@@ -327,7 +328,7 @@ function symRefFillAt(line: i32, col: i32) {
 }
 // Whether occurrence `i` is in the entry document: a position query's line and column are the
 // entry's, and another module's occurrence at the same coordinates is a different name (D3324).
-function symOccInEntry(i: i32) {
+export function symOccInEntry(i: i32) {
   const tk = symOccTokOf(i)
   return tk >= 0 && srcmapModOfTok(tk) == 0
 }
@@ -345,12 +346,8 @@ export function symRefAt(line: i32, col: i32, k: i32) {
 }
 // The retained type-arena index of binding `binding`, or -1 when it kept none.
 function bindTypeOf(binding: i32) {
-  let i = 0
-  while i < symBindNode.length {
-    if symBindNode[i] == binding { return symBindType[i] }
-    i = i + 1
-  }
-  return -1
+  const row = symBindRow[binding] ?? -1
+  return if row >= 0 { symBindType[row] } else { -1 }
 }
 // ── named function signature (hover) ─────────────────────────────────────────
 
@@ -362,9 +359,59 @@ function fnSigStr(declNode: i32, ty: i32) {
   if ty < 0 { return "" }
   const t = tyAt(ty)
   if !(t is TyFunc) { return "" }
-  const names = declParamNames(declNode, t.fnParamTypes.length)
-  if names.length == 0 && !declIsFunc(declNode) { return "" }
-  return namedFnStr(names, ty)
+  // A lambda-bound value reads with its lambda's parameter names.
+  const fn = declFuncOf(declNode)
+  const names = declParamNames(
+    if fn >= 0 { fn } else { declNode },
+    t.fnParamTypes.length,
+  )
+  if names.length == 0 && fn < 0 { return "" }
+  if fn < 0 { return namedFnStr(names, ty) }
+  // A declared function also names its generics (the ones a person wrote) and its callback
+  // parameters' parameters.
+  const nd = nodeAt(fn)
+  const written: string[] = []
+  if nd is FuncDecl {
+    for tp in nd.fnTyParams {
+      if !(tp.length > 1 && tp[0] == '_' && tp[1] == '_') {
+        written.push(demangleName(tp))
+      }
+    }
+  }
+  const tps = if written.length > 0 { "<" + strJoinComma(written) + ">" } else { "" }
+  let s = tps + "("
+  let i = 0
+  while i < names.length {
+    if i > 0 { s = s + ", " }
+    if names[i] != "" { s = s + names[i] + ": " }
+    const pt = t.fnParamTypes[i]
+    let ps = ""
+    if nd is FuncDecl && i < nd.fnParams.length {
+      ps = fnSigStr(nd.fnParams[i], pt)
+    }
+    s = s + (if ps != "" { ps } else { tyToStrUser(pt) })
+    i = i + 1
+  }
+  return s + ") => " + tyToStrUser(t.fnRet)
+}
+// The function `declNode` declares: itself when a `FuncDecl`, the lambda an un-annotated
+// binding is initialised with, else -1.
+function declFuncOf(declNode: i32): i32 {
+  if declNode < 0 || declNode >= P.nodes.length { return -1 }
+  const nd = nodeAt(declNode)
+  if nd is FuncDecl { return declNode }
+  if nd is LetDecl
+    && nd.letType < 0
+    && nd.letInit >= 0
+    && nodeAt(nd.letInit) is FuncDecl {
+    return nd.letInit
+  }
+  return -1
+}
+function strJoinComma(xs: string[]): string {
+  let s = ""
+  for x in xs { s = if s == "" { x } else { s + ", " + x } }
+  return s
 }
 // Function type `ty` rendered with `names` beside its parameters, or "" when `ty` is not a
 // function or the two disagree on arity.
@@ -382,10 +429,6 @@ function namedFnStr(names: string[], ty: i32) {
     i = i + 1
   }
   return s + ") => " + tyToStrUser(t.fnRet)
-}
-function declIsFunc(declNode: i32) {
-  if declNode < 0 || declNode >= P.nodes.length { return false }
-  return nodeAt(declNode) is FuncDecl
 }
 // The parameter names of the callable `declNode` declares, when it takes exactly `arity`:
 // a `FuncDecl`'s own, or those a binding's function-type annotation wrote (`const g: (fn:
@@ -425,8 +468,74 @@ export function symTypeStrAt(line: i32, col: i32) {
     // A binding annotated with `typeof` shows that spelling and what it resolves to (spec T11).
     const tt = tsTypeofText(annTsWrittenOf(bindAnnAt(symOccDecl[occ])))
     if tt != "" { return tt + " = " + tyToStrUser(ty) }
+    // An un-annotated string `const` reads as `string`; its value is the exact-constant line's.
+    const d = nodeAt(symOccDecl[occ])
+    const lt = tyAt(ty)
+    if d is LetDecl
+      && d.letKw == "const"
+      && d.letType < 0
+      && lt is TyLit
+      && lt.litKind == "str" {
+      return "string"
+    }
   }
   return tyToStrUser(ty)
+}
+
+// The type text hover shows at (line, col), rendered for a reader (`tyReaderBegin`), and the rung
+// that gave it: a binding's, else the member access's, else the user `type` name's; `HOVER_NONE`
+// and "" when no rung renders a writable type. Hover and `vl type` both answer with this, so the
+// two cannot print different text, and a caller labels the answer by the rung that decided it.
+export function symHoverAnswerAt(line: i32, col: i32): HoverAnswer {
+  tyReaderBegin()
+  const ans = symHoverRungAt(line, col)
+  tyReaderEnd()
+  return { rung: ans.rung, text: cqBreakLong(ans.text) }
+}
+function symHoverRungAt(line: i32, col: i32): HoverAnswer {
+  const b = symTypeStrAt(line, col)
+  if cqDisplayable(b) { return { rung: HOVER_BINDING, text: b } }
+  const m = symMemTypeStrAt(line, col)
+  if cqDisplayable(m) { return { rung: HOVER_MEMBER, text: m } }
+  const a = symTypeAliasAt(line, col)
+  if cqDisplayable(a) { return { rung: HOVER_TYPE_NAME, text: a } }
+  return { rung: HOVER_NONE, text: "" }
+}
+// A rendering longer than 100 characters breaks before its outermost `=>`, so a long
+// signature's return type starts a line of its own.
+function cqBreakLong(s: string): string {
+  if s.length <= 100 { return s }
+  let depth = 0
+  let i = 0
+  while i + 3 < s.length {
+    const c = s[i]
+    if c == '(' || c == '{' || c == '[' || c == '<' { depth = depth + 1 }
+    if c == ')' || c == '}' || c == ']' || c == '>' && s[i - 1] != '=' {
+      depth = depth - 1
+    }
+    if depth == 0
+      && c == ' '
+      && s[i + 1] == '='
+      && s[i + 2] == '>'
+      && s[i + 3] == ' ' {
+      return s.slice(0, i) + "\n  " + s.slice(i + 1, s.length)
+    }
+    i = i + 1
+  }
+  return s
+}
+export type HoverAnswer = { rung: i32, text: string }
+export const HOVER_NONE = 0
+export const HOVER_BINDING = 1
+export const HOVER_MEMBER = 2
+export const HOVER_TYPE_NAME = 3
+// The text of `symHoverAnswerAt`.
+export function symHoverTypeAt(line: i32, col: i32) {
+  return symHoverAnswerAt(line, col).text
+}
+// Whether `s` is a rendering free of `tyToStr`'s no-type sentinels (`<error>`, `<?>`).
+function cqDisplayable(s: string) {
+  return s.length > 0 && !strContains(s, "<error>") && !strContains(s, "<?>")
 }
 
 // Exact-constant hover: "" off an un-annotated literal `const`; else `decl` or `use`, the type
@@ -951,16 +1060,9 @@ export function symMemberIsGetter(i: i32) {
 // user-facing render — its one consumer is the completion detail `symScopeAt` fills —
 // so it goes through the user pathway.
 export function symBindTypeStr(declNode: i32) {
-  let i = 0
-  while i < symBindNode.length {
-    if symBindNode[i] == declNode {
-      const ty = symBindType[i]
-      if ty < 0 { return "" }
-      return tyToStrUser(ty)
-    }
-    i = i + 1
-  }
-  return ""
+  const ty = bindTypeOf(declNode)
+  if ty < 0 { return "" }
+  return tyToStrUser(ty)
 }
 // Whether visibility entry `i`'s scope span contains (line, col) — `start`
 // inclusive, `stop` inclusive (a cursor at a scope's last column still counts).

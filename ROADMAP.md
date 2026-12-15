@@ -247,7 +247,7 @@ Each consumer keeps its own list. Re-run an ask before scheduling it.
 - Completion and hover for the members a bound grants on `x: T` (`<T: Showable>`).
 - UFCS completion offers a workspace `f(self: T, ...)` only from a module already in the graph.
 - **Lossless recovery, stage 2.** Convert the remaining lossy skip sites one at a time. Each one makes
-  the recovery faithful and deletes its pin from `tests/vl_lossless_recovery_test.ts` (`docs/spec/diagnostics.md#d2-2`).
+  the recovery faithful and deletes its pin from `tests/vl/lossless_recovery.test.vl` (`docs/spec/diagnostics.md#d2-2`).
 - Hover for `Map`/`Set` members is unverified.
 - **Formatter.** `type` alias bodies are printed verbatim from the source span. Method-shorthand and
   the index and operator call desugars are not probed.

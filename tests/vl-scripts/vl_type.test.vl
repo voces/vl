@@ -1,0 +1,169 @@
+// `vl type`: the type hover shows for a value binding (by name or dotted path), for the name at a
+// position, or for every binding in a file, with `--json` one record per line. The record's
+// fields and the lookup are the contract; the rendered type text is not. It is informational, as
+// hover is, so the type strings below are snapshots of today's renderer, to be updated when it
+// changes (docs/internals/type-rendering.md; `foos` renders `(values: A) => B[]` today).
+
+import { fail, it } from "std:test"
+
+import { decodeUtf8Lossy } from "std:utf8"
+
+import { env, scratchDir, vlIn, writeOrFail } from "../vl/support/harness"
+
+const SRC = "type Point = { x: i32, y: i32 }
+
+const foos = (values) => values.map((v) => v.foo)
+
+function first<T>(xs: T[]): T { return xs[0] }
+
+const inc = (n) => n + 1
+
+function total(ps: Point[]) {
+  let sum = 0
+  for p in ps { sum = sum + p.x }
+  return sum
+}
+
+const n = first([1, 2, 3])
+print(inc(n) + total([{ x: 1, y: 2 }]))
+"
+
+type Ran = { code: i32, out: string, err: string }
+
+// `vl type a.vl <args>` over `SRC`, in a directory of the test's own.
+function vlType(tag: string, args: string[]): Ran {
+  const dir = scratchDir(tag)
+  writeOrFail(dir + "/a.vl", SRC)
+  const argv = ["type", "a.vl"]
+  for a in args { argv.push(a) }
+  argv.push("--compiler")
+  argv.push(env("VL_COMPILER_WASM"))
+  const r = vlIn(dir, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function expect(r: Ran, code: i32, out: string, err: string) {
+  if r.code != code || r.out != out || r.err != err {
+    fail(
+      "want exit "
+        + "\{code}\nstdout:\n"
+        + out
+        + "stderr:\n"
+        + err
+        + "\ngot exit \{r.code}\nstdout:\n"
+        + r.out
+        + "stderr:\n"
+        + r.err,
+    )
+  }
+}
+
+it("lists every declaration with its path, in source order", () => {
+  expect(
+    vlType("vt-all", []),
+    0,
+    "3:7 binding foos: (values: A) => B[]
+3:15 parameter foos.values: A
+3:38 parameter foos.v: {foo: A}
+5:10 function first: <T>(xs: T[]) => T
+5:19 parameter first.xs: T[]
+7:7 binding inc: (n: A) => B
+7:14 parameter inc.n: A
+9:10 function total: (ps: Point[]) => i32
+9:16 parameter total.ps: Point[]
+10:7 local total.sum: i32
+11:7 local total.p: Point
+15:7 binding n: i32
+",
+    "",
+  )
+})
+
+it(
+  "answers names and dotted paths; a bare name reaches every local of that name",
+  () => {
+    expect(
+      vlType("vt-names", ["first", "sum", "total.p", "n"]),
+      0,
+      "5:10 function first: <T>(xs: T[]) => T
+7:14 parameter inc.n: A
+10:7 local total.sum: i32
+11:7 local total.p: Point
+15:7 binding n: i32
+",
+      "",
+    )
+  },
+)
+
+it("writes one JSON record per line", () => {
+  expect(
+    vlType("vt-json", ["foos", "inc.n", "--json"]),
+    0,
+    "{\"name\":\"foos\",\"path\":\"foos\",\"kind\":\"binding\",\"type\":\"(values: A) => B[]\",\"line\":3,\"col\":7,\"endLine\":3,\"endCol\":11}
+{\"name\":\"n\",\"path\":\"inc.n\",\"kind\":\"parameter\",\"type\":\"A\",\"line\":7,\"col\":14,\"endLine\":7,\"endCol\":15}
+",
+    "",
+  )
+})
+
+it("answers at a position: a use, a member read and a type name", () => {
+  expect(
+    vlType("vt-at", ["--at", "16:7", "--at=11:31", "--at", "1:6"]),
+    0,
+    "16:7 binding inc: (n: A) => B
+11:31 member x: i32
+1:6 type Point: {x: i32, y: i32}
+",
+    "",
+  )
+})
+
+it("names a query nothing answers and exits 1", () => {
+  expect(
+    vlType("vt-miss", ["nope", "--at", "11:9"]),
+    1,
+    "",
+    "type: no declaration named `nope` in a.vl\ntype: no name at a.vl:11:9\n",
+  )
+})
+
+it("refuses a malformed position with a usage error", () => {
+  expect(
+    vlType("vt-usage", ["--at", "3"]),
+    2,
+    "",
+    "type: --at 3 is not a position, LINE:COL (1-based)\n",
+  )
+})
+
+// Two bindings that share one declaring node (`for k, v in m`) enclose neither each other, so
+// a path walk over them ends rather than growing without bound.
+it("names both bindings of a two-name loop by their function's path", () => {
+  const dir = scratchDir("vt-loop2")
+  writeOrFail(
+    dir + "/a.vl",
+    "function sum(m: {[string]: i32}) {\n  let t = 0\n  for k, v in m { t = t + v + k.length }\n  return t\n}\nprint(sum(Map()))\n",
+  )
+  const r = vlIn(dir, ["type", "a.vl", "--compiler", env("VL_COMPILER_WASM")])
+  const got: Ran = {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+  expect(
+    got,
+    0,
+    "1:10 function sum: (m: {[string]: i32}) => i32
+1:14 parameter sum.m: {[string]: i32}
+2:7 local sum.t: i32
+3:7 local sum.k: string
+3:10 local sum.v: i32
+",
+    "",
+  )
+})
