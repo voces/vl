@@ -180,8 +180,11 @@ if [ -f "$SEED.optimized" ]; then
   SEEDFIX="$(fixpoint_seed "$SEED")" || SEEDFIX="$SEED"
 fi
 
-# With --prove-fixpoint the seed itself is the one-compile rung's ship.
-if [ "$PROVE" = 1 ] && [ -s "$SEEDFIX" ]; then fuel_warm "$SEEDFIX" seed; fi
+# With --prove-fixpoint the seed itself is the one-compile rung's ship; with --optimized that
+# rung ships the derived seed, which is $SEED.
+if [ "$PROVE" = 1 ] && [ -s "$SEEDFIX" ]; then
+  if [ "$OPTIMIZED" = 1 ]; then fuel_warm "$SEED" seed; else fuel_warm "$SEEDFIX" seed; fi
+fi
 ok=0
 if selfcompile; then ok=1; fi
 # STALE CACHED SEED: a WARM seed (a pre-existing build/vl-compiler.wasm, e.g. a CI
@@ -283,9 +286,9 @@ if [ "$PROVE" = 1 ]; then
     # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
     VL="$VL" nice -n 10 scripts/warm-seed.sh $WARM_FUEL "$WORK/next.wasm" &
     EARLY_WARM=$!
-    fuel_warm "$WORK/next.wasm" next
     echo "== next compiles the compiler =="
     rs="$(rung_seed "$WORK/next.wasm")"
+    fuel_warm "$rs" next
     "$VL" build compiler/entry.vl -o "$WORK/next2.wasm" --compiler "$rs"
     if cmp -s "$WORK/next2.wasm" "$WORK/next.wasm"; then
       echo "compile(next) == next — next is the fixpoint (2 compiles)"
@@ -296,9 +299,9 @@ if [ "$PROVE" = 1 ]; then
       # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
       VL="$VL" nice -n 10 scripts/warm-seed.sh $WARM_FUEL "$WORK/next2.wasm" &
       EARLY_WARM=$!
-      fuel_warm "$WORK/next2.wasm" next2
       echo "== next2 compiles the compiler =="
       rs="$(rung_seed "$WORK/next2.wasm")"
+      fuel_warm "$rs" next2
       "$VL" build compiler/entry.vl -o "$WORK/next3.wasm" --compiler "$rs"
       if ! cmp "$WORK/next3.wasm" "$WORK/next2.wasm"; then
         echo "ERROR: NO FIXPOINT — compile(next2) != next2 even though next2 was" >&2
@@ -396,13 +399,14 @@ if [ -n "$FUEL_STASH" ]; then
   # shellcheck disable=SC2086  # one pid per word
   wait $FUEL_WARMS || true
   FUEL_WARMS=""
-  mkdir -p "$FUEL_STASH"
-  for side in "$WORK/fuel-$FUEL_RUNG"/*.cwasm; do
-    if [ -f "$side" ]; then
-      mv "$side" "$FUEL_STASH/"
-      echo "stashed $(basename "$side") in $FUEL_STASH"
-    fi
-  done
+  mkdir -p "$FUEL_STASH" "$WORK/fuel-$FUEL_RUNG"
+  # Only $OUT's own pair is stashed: the rung's warm found it when that rung warmed the bytes
+  # that ship, and this warm JITs it when the guess missed (a derivation the ladder did not prove).
+  VL_SEED_CACHE_DIR="$WORK/fuel-$FUEL_RUNG" VL="$VL" scripts/warm-seed.sh --fuel-only "$OUT"
+  while IFS= read -r side; do
+    mv "$side" "$FUEL_STASH/"
+    echo "stashed $(basename "$side") in $FUEL_STASH"
+  done < <(VL_SEED_CACHE_DIR="$WORK/fuel-$FUEL_RUNG" "$VL" seed --cache-files --compiler "$OUT")
 fi
 # Compiled forms live in the seed cache, keyed by content, never beside the seed
 # (docs/internals/cli-design.md); one left there by an older `vl`
