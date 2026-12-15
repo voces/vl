@@ -206,14 +206,12 @@ jobs:
   # The NATIVE self-hosting path (scripts/vl-host + the self-host compiler wasm), end to
   # end with zero TS/deno in the compile+run loop past the seed, as a job GRAPH:
   #
-  #   seed ──┬── ci-native (2)        the auto-discovered native suites, split by weight
+  #   seed ──┬── ci-native (1)        the auto-discovered native suites, and the filed witnesses
   #          ├── seed-fixpoint        the plain fixpoint beside the optimized ladder
-  #          ├── checks (3)           vl test suites, oracle, ratchets and self-lint
+  #          ├── checks (3)           vl test suites; oracle and distilled corpus; ratchets and self-lint
   #          ├── ci-release-shape (1) the binaryen-backed suites
   #          ├── ci-cost (2)         fuel/RSS cost ratchets
-  #          ├── ci-distilled         the distilled census corpus (no working cell stops running)
-  #          ├── ci-engine (2)        every @run case on Node and on Bun against wasmtime
-  #          └── ci-witnesses (2)     every filed inventory row's witness, graded as filed
+  #          └── ci-engine            every @run case on Node and on Bun against wasmtime
   #
   # `seed` is the only job that builds anything: the vl-host binary (on a binary-cache miss)
   # and the seed, which it refreshes AND proves a self-compilation fixed point before saving
@@ -565,10 +563,15 @@ jobs:
     needs: seed
     if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # One shard: each of two shards spent about 15 s of setup on 9-12 s of tests (run
+    # 49430352907), and runner time is the fleet's binding cost (a run queues behind the
+    # ~20-job cap). The matrix stays, at one, so a suite that grows can be split again by raising
+    # the count here and in the two steps below. The filed witnesses ride here too, for the same reason.
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1]
     steps:
       - name: Seed cache location
         run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
@@ -632,7 +635,7 @@ jobs:
       - name: Does this shard meter fuel
         id: fuel
         run: |
-          files=$(bash scripts/ci-shard.sh native ${{ matrix.shard }} 2)
+          files=$(bash scripts/ci-shard.sh native ${{ matrix.shard }} 1)
           # shellcheck disable=SC2086  # one argument per file
           if grep -q VL_FUEL $files; then echo "need=true" >> "$GITHUB_OUTPUT"; fi
 
@@ -662,14 +665,38 @@ jobs:
       # case spawns its own `vl` subprocess, so cases are isolated regardless of schedule.
       - name: Native binary suites (corpus alignment, build -O, vl CLI)
         run: |
-          files=$(bash scripts/ci-shard.sh native ${{ matrix.shard }} 2)
-          [ -n "$files" ] || { echo "native shard ${{ matrix.shard }} of 2 is empty" >&2; exit 1; }
+          files=$(bash scripts/ci-shard.sh native ${{ matrix.shard }} 1)
+          [ -n "$files" ] || { echo "native shard ${{ matrix.shard }} of 1 is empty" >&2; exit 1; }
           # shellcheck disable=SC2086  # one argument per file
           deno test --preload tests/support/signal_guard.ts -A --no-check --parallel $files
         env:
           SELFHOST_NATIVE_ALIGN: "1"
           # A SELF_SHARDED file (ci-shard.sh) runs in every shard and asserts only this share.
-          VL_CI_SHARD: ${{ matrix.shard }}/2
+          VL_CI_SHARD: ${{ matrix.shard }}/1
+
+      # The gate's `filed witnesses` row: every filed inventory row's own witness, graded against
+      # its status line (scripts/check-filed-witnesses.vl --strict --gate). Under `--gate` a row
+      # that now prints its `Want:` passes, with a warning annotation naming it for closure; any
+      # other movement fails. Gate-only, it let #5431 move D4266 from a loud emit reject to
+      # check-clean invalid wasm on 2026-11-01. The outcome cache is keyed by seed; its `hints.rec`
+      # (which rows to grade alone) is not, so restoring any older entry helps.
+      - name: Cache the witness outcomes and hints
+        if: ${{ !cancelled() }}
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/vl/filed-witnesses
+          key: vl-witnesses-${{ runner.os }}-${{ needs.seed.outputs.seed_key }}
+          restore-keys: |
+            vl-witnesses-${{ runner.os }}-
+
+      - name: Filed witnesses (every row behaves as filed)
+        if: ${{ !cancelled() }}
+        run: |
+          vl=scripts/vl-host/target/release/vl
+          "$vl" run scripts/check-filed-witnesses.vl --compiler build/vl-compiler.wasm -- --self-test > /dev/null
+          "$vl" run scripts/check-filed-witnesses.vl --compiler build/vl-compiler.wasm -- --strict --gate docs/internals/inventory docs/internals/inventory-2
+        env:
+          JOBS: "4"
 
   # ---------------------------------------------------------------------------
   # checks — the ratchets, the capability probes and the self-lint on the proven seed. The
@@ -936,6 +963,30 @@ jobs:
       - name: Typed generator (no new failure)
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'oracle' }}
         run: bash scripts/oracle/typed-check.sh --gate
+
+      # The distilled census corpus (scripts/silent-sweep/distilled/regress.vl), the gate's
+      # `distilled corpus` row with the same command: red only when a cell that ran stops running
+      # or a floor cell goes silent. Gate-only, it let #5429 merge 7 classes runs -> not-runs
+      # (108 census cells) on 2026-11-01. Not `--verify-fresh` (the master-only baseline-freshness
+      # half stays in gate.sh): a branch is meant to disagree with the committed baseline. It rides
+      # the oracle part, whose other rows take about a minute, rather than a job of its own that
+      # spent about 20 s of setup on 53 s of work. The cell-module cache is keyed on the compiled
+      # modules' bytes, so it carries across seeds: a compiler change re-compiles only the cells
+      # whose module bytes it moved.
+      - name: Cache the distilled cell modules
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'oracle' }}
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/vl-distilled
+          key: vl-distilled-${{ runner.os }}-${{ needs.seed.outputs.seed_key }}
+          restore-keys: |
+            vl-distilled-${{ runner.os }}-
+
+      - name: Distilled corpus (no working cell stops running)
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'oracle' }}
+        run: scripts/vl-host/target/release/vl run scripts/silent-sweep/distilled/regress.vl --compiler build/vl-compiler.wasm -- build/vl-compiler.wasm
+        env:
+          JOBS: "4"
 
       # The gate's `splice scan` row: inventory rows a conflict resolution spliced together.
       - name: Splice scan
@@ -1419,65 +1470,6 @@ jobs:
           key: vl-base-fuel-m-${{ github.sha }}-${{ needs.seed.outputs.bin_key }}
 
   # ---------------------------------------------------------------------------
-  # ci-distilled — the distilled census corpus (scripts/silent-sweep/distilled/regress.vl), the
-  # gate's `distilled corpus` row with the same command: red only when a cell that ran stops
-  # running or a floor cell goes silent. Gate-only, it let #5429 merge 7 classes runs -> not-runs
-  # (108 census cells) on 2026-11-01. The cell-module cache is keyed on the compiled modules'
-  # bytes, so it carries across seeds: cold 36.6 s / 137 CPU-s, warm 15.4 s / 54 CPU-s on
-  # 4 cores. Not `--verify-fresh` (the master-only baseline-freshness half stays in gate.sh):
-  # a branch is meant to disagree with the committed baseline.
-  # ---------------------------------------------------------------------------
-  ci-distilled:
-    needs: seed
-    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Seed cache location
-        run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
-
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ inputs.sha }}
-
-      - name: Restore vl-host binary
-        uses: actions/cache/restore@v5
-        with:
-          path: scripts/vl-host/target/release/vl
-          key: ${{ needs.seed.outputs.bin_key }}
-          fail-on-cache-miss: true
-
-      - name: Restore the proven seed
-        uses: actions/cache/restore@v5
-        with:
-          path: |
-            build/vl-compiler.wasm
-            build/vl-compiler.wasm.src
-            build/vl-compiler.wasm.optimized
-            build/vl-compiler.fixpoint.wasm
-            ${{ runner.temp }}/vl-seed-cache
-          key: ${{ needs.seed.outputs.seed_key }}
-          fail-on-cache-miss: true
-
-      # Saved once per seed, restored from the newest of any seed: a compiler change re-compiles
-      # only the cells whose module bytes it moved.
-      - name: Cache the distilled cell modules
-        uses: actions/cache@v5
-        with:
-          path: ~/.cache/vl-distilled
-          key: vl-distilled-${{ runner.os }}-${{ needs.seed.outputs.seed_key }}
-          restore-keys: |
-            vl-distilled-${{ runner.os }}-
-
-      - name: Warm the seed's sidecars
-        run: bash scripts/warm-seed.sh
-
-      - name: Distilled corpus (no working cell stops running)
-        run: scripts/vl-host/target/release/vl run scripts/silent-sweep/distilled/regress.vl --compiler build/vl-compiler.wasm -- build/vl-compiler.wasm
-        env:
-          JOBS: "4"
-
-  # ---------------------------------------------------------------------------
   # ci-engine — the JS-engine parity gate (scripts/engine-parity.vl, compiler review item 22):
   # every `@run` case built by the seed and run on wasmtime and on Node (V8) or Bun
   # (JavaScriptCore) through `vl run --batch --engine`, its stdout and failure compared exactly.
@@ -1562,75 +1554,6 @@ jobs:
         run: scripts/vl-host/target/release/vl run scripts/engine-parity.vl --compiler build/vl-compiler.wasm -- --engine=node,bun --require
         env:
           VL_JOBS: "4"
-
-  # ---------------------------------------------------------------------------
-  # ci-witnesses — every filed inventory row's own witness, graded against its status line
-  # (scripts/check-filed-witnesses.vl --strict --gate): the gate's `filed witnesses` row in two
-  # shards. Under `--gate` a row that now prints its `Want:` passes, with a warning annotation
-  # naming it for closure; any other movement fails. `--shard K/N` deals the `@@repeat` rows
-  # first and the rest after, round-robin, by a rule that reads only the documents, so the
-  # shards partition the rows. Gate-only, it let #5431 move D4266 from a loud emit reject to
-  # check-clean invalid wasm on 2026-11-01. Measured on 4 cores: 51.9 s unsharded, 40.7 s / 29.0 s
-  # sharded. The outcome cache is keyed by seed; its `hints.rec` (which rows to grade alone) is
-  # not, so restoring any older entry helps.
-  # ---------------------------------------------------------------------------
-  ci-witnesses:
-    needs: seed
-    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
-    steps:
-      - name: Seed cache location
-        run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
-
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ inputs.sha }}
-
-      - name: Restore vl-host binary
-        uses: actions/cache/restore@v5
-        with:
-          path: scripts/vl-host/target/release/vl
-          key: ${{ needs.seed.outputs.bin_key }}
-          fail-on-cache-miss: true
-
-      - name: Restore the proven seed
-        uses: actions/cache/restore@v5
-        with:
-          path: |
-            build/vl-compiler.wasm
-            build/vl-compiler.wasm.src
-            build/vl-compiler.wasm.optimized
-            build/vl-compiler.fixpoint.wasm
-            ${{ runner.temp }}/vl-seed-cache
-          key: ${{ needs.seed.outputs.seed_key }}
-          fail-on-cache-miss: true
-
-      - name: Cache the witness outcomes and hints
-        uses: actions/cache@v5
-        with:
-          path: ~/.cache/vl/filed-witnesses
-          key: vl-witnesses-${{ runner.os }}-${{ needs.seed.outputs.seed_key }}-${{ matrix.shard }}
-          restore-keys: |
-            vl-witnesses-${{ runner.os }}-${{ needs.seed.outputs.seed_key }}-
-            vl-witnesses-${{ runner.os }}-
-
-      - name: Warm the seed's sidecars
-        run: bash scripts/warm-seed.sh
-
-      - name: Filed witnesses (every row behaves as filed)
-        run: |
-          vl=scripts/vl-host/target/release/vl
-          if [ "${{ matrix.shard }}" = 1 ]; then
-            "$vl" run scripts/check-filed-witnesses.vl --compiler build/vl-compiler.wasm -- --self-test > /dev/null
-          fi
-          "$vl" run scripts/check-filed-witnesses.vl --compiler build/vl-compiler.wasm -- --strict --gate --shard ${{ matrix.shard }}/2 docs/internals/inventory docs/internals/inventory-2
-        env:
-          JOBS: "4"
 
   # ---------------------------------------------------------------------------
   # ci-embed-seed — the release DISTRIBUTION build (roadmap H-M2), gated on every
