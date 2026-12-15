@@ -2,6 +2,7 @@
 // of a member's own type (`check_fn_tag`'s rep rule asks them).
 
 import {
+  ArrayLit,
   Call,
   FuncDecl,
   Ident,
@@ -58,10 +59,13 @@ import {
   CW_UP_ARG,
   CW_UP_ELEM,
   CW_UP_FIELD,
+  CW_UP_RET,
+  CW_UP_TAIL,
   cwIxBuild,
   cwIxCovers,
   cwIxKind,
   cwIxNode,
+  cwIxReadCovered,
   cwIxUp,
   cwIxUpAux,
   cwIxUpKind,
@@ -359,26 +363,29 @@ export function ftExtOk(
 ): boolean {
   const e = d.dlSet[di]
   const t = d.dlTy[di]
+  // A literal is built at the slot it is delivered to; any other value, or a literal a function
+  // returns, is converted there whole.
+  cwIxBuild()
+  const v = parenPeelIx(d.dlVal[di])
+  let o = v
+  while cwIxReadCovered(o)
+    && (cwIxUpKind[o] == CW_UP_ELEM || cwIxUpKind[o] == CW_UP_FIELD) {
+    o = cwIxUp[o]
+  }
+  const ret = cwIxReadCovered(o)
+    && (cwIxUpKind[o] == CW_UP_RET || cwIxUpKind[o] == CW_UP_TAIL)
+  const lit = v >= 0 && !ret && (nodeAt(v) is ArrayLit || nodeAt(v) is ObjLit)
+  const st = if lit { ftSetSlotTy(nodeTyIxOf(v), t, e, true, false, Map()) } else { t }
   return !(ext[e] ?? false)
     && !(armed[e] ?? false)
     && ftCloCovers(e, t, d.dlVal[di], d, uses)
-    && !ftUsedOffSig(
-    uses[e] ?? [],
-    ftSetSlotTy(
-      nodeTyIxOf(parenPeelIx(d.dlVal[di])),
-      t,
-      e,
-      true,
-      false,
-      Map(),
-    ),
-  )
+    && !ftUsedOffSig(uses[e] ?? [], st)
     && !ftUnionSiteTakes(e, ftFnUnion(t))
 }
 
 // The function type delivery type `dt` holds at the slot in a record field where value type `vt`
-// holds set `e`, the two walked together through list elements, map values and record fields by
-// name; `dt` itself where it is a function type; -1 where no field of `vt` holds `e`.
+// holds set `e`, the two walked together through list elements, map values and one record's fields
+// by name; `dt` itself where it is a function type; -1 where no field of `vt` holds `e`.
 function ftSetSlotTy(
   vt: i32,
   dt: i32,
@@ -403,7 +410,7 @@ function ftSetSlotTy(
   if dn is TyMap && vn is TyMap {
     return ftSetSlotTy(tyValOf(vn), tyValOf(dn), e, false, field, seen)
   }
-  for f, i in if dn is TyObj && vn is TyObj { vn.objFieldNames } else { [] } {
+  for f, i in if !field && dn is TyObj && vn is TyObj { vn.objFieldNames } else { [] } {
     const j = if dn is TyObj { strListIndexOf(dn.objFieldNames, f) } else { -1 }
     const r = if j >= 0 && vn is TyObj && dn is TyObj { ftSetSlotTy(vn.objFieldTypes[i], dn.objFieldTypes[j], e, false, true, seen) } else { -1 }
     if r >= 0 { return r }
