@@ -872,7 +872,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   run out, a union with a non-null arm), or a container slot of a nullable function, is held
   (`held-shape`): `elabFnSetTyMint` re-types a function type, `slotLeafMint` keeps a nullable's
   `| null`, and a container's rows are minted before the decision, none holding the nullable's
-  box; a union admitting `null` has no twin row holding its moved record (D19601). Removed when
+  box; a union admitting `null` has no twin row holding its moved record. Removed when
   the re-type maps through a union's function arm and container rows are minted at the decided
   type. A twin union is one per origin union (`compiler/emit_collect.vl:twinUnionAt`, keyed apart
   by `compiler/emit_union_tykey_text.vl:utkOriginSuffix`), so a twin variant carries exactly its
