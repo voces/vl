@@ -49,14 +49,10 @@ vl_render_parse_budget_test.ts 3.4
 vl_capability_matrix_port_test.ts 3.2
 vl_shared_memory_test.ts 3.1
 vl_perf_tools_test.ts 3
-vl_check_dir_test.ts 2
 vl_widen_hint_test.ts 2
-vl_lossless_recovery_test.ts 1.9
 vl_kind_ladder_test.ts 1.6
-vl_check_json_test.ts 1.1
 vl_module_gate_test.ts 1
 vl_compiler_trap_banner_test.ts 0.9
-vl_paren_newline_test.ts 0.9
 '
 
 usage() { echo "usage: ci-shard.sh <native> <k> <n> | --check <native> <n>" >&2; exit 2; }

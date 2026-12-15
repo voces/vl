@@ -114,7 +114,7 @@ The two outcomes of the scan are not the same kind of event:
   • it consumed tokens on the way — those tokens are GONE from the tree, and a
     count or a type read off what is left is fiction. Not marked; the file
     keeps the parse bail, which is what the phantom pins in
-    `tests/vl_lossless_recovery_test.ts` exist to hold.
+    `tests/vl/lossless_recovery.test.vl` exist to hold.
 
 The marker's contract is "the program the checker sees is the program the user
 wrote, up to the inserted token" — an inserted CLOSER satisfies it exactly as
