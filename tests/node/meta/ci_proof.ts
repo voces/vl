@@ -41,8 +41,6 @@ const LOCAL: Record<string, string> = {
     "ci.yml does not run it: the merge queue's gate.sh does, on the host that prints `[fuel] program`",
   "row fit":
     "ci.yml does not run it yet: the merge queue's gate.sh does, and the sweep runs it over the census population (--all)",
-  "fnrep shadow":
-    "ci.yml does not run it: the Sweep workflow's fnrep-shadow job runs the full --check (closures corpus and self-compile); gate.sh runs its --fast subset",
   "parse-image":
     "ci.yml does not run it: it needs the tooling compiler, which the Sweep workflow's tooling-suites job builds; gate.sh runs it on a parse-surface diff",
   "inst-census":
