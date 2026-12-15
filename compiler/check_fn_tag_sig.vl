@@ -488,8 +488,11 @@ export function ftValueCalls(): {[i32]: i32[]} {
   const fieldCalls: {[i32]: string[]} = Map()
   const fieldCallAt: {[i32]: i32[]} = Map()
   const handed: {[i32]: i32[]} = Map()
-  // The parameters each hole parameter is handed on to.
+  // The parameters each hole parameter is handed on to; those handed on through a field's lambda.
   const passOn: {[i32]: i32[]} = Map()
+  const oddOn: {[i32]: i32[]} = Map()
+  // The types each parameter is handed through a field's lambda's call.
+  const fieldHanded: {[i32]: i32[]} = Map()
   // The callee's type at each such call.
   const fieldCallTy: {[i32]: i32[]} = Map()
   // Each un-annotated parameter by its hole.
@@ -524,12 +527,13 @@ export function ftValueCalls(): {[i32]: i32[]} {
     }
     // What a call hands each parameter of the function it runs: its declaration by name or by an
     // un-annotated `const` (`calleeFnDeclOf`), else each member of the set its callee holds.
-    const cd = if cf >= 0 { ftCalleeFnOf(cf, []) } else { -1 }
+    const cd = if cf >= 0 { ftCalleeFnOf(cf, [], false, [false]) } else { -1 }
     const runs: i32[] = if cd >= 0 { [cd] } else if s >= 0 { fnTagMembers(s) } else { [] }
     // A call of a lambda written inside a literal, which the check types apart from the call.
     if n is Call && cd >= 0 && !ftCalleePlain(cf) { ftLitLambdaCalls.push(x) }
     // A call that runs no function the check names hands its function values nowhere it follows.
-    if n is Call && runs.length == 0 && pd < 0 && !direct {
+    const held = cf >= 0 && (nodeAt(cf) is Member || nodeAt(cf) is Index)
+    if n is Call && runs.length == 0 && pd < 0 && held {
       for a in n.callArgs { ftUnfollowedArgs.push(parenPeelIx(a)) }
     }
     for r in if n is Call { runs } else { [] } {
@@ -537,17 +541,21 @@ export function ftValueCalls(): {[i32]: i32[]} {
       for a, i in if n is Call && fd is FuncDecl { n.callArgs } else { [] } {
         if fd is FuncDecl && i < fd.fnParams.length {
           ftPushAt(handed, fd.fnParams[i], nodeTyIxOf(parenPeelIx(a)))
-          // A lambda written at the call, or a binding of one handed to a declaration by name, is
-          // plain where the callee is named directly.
-          const an = nodeAt(parenPeelIx(a))
-          const named = cf >= 0 && nodeAt(cf) is Ident
-          if !(an is FuncDecl || an is Ident && named) || !ftCalleePlain(cf) {
-            ftPushAt(ftOddHanded, fd.fnParams[i], nodeTyIxOf(parenPeelIx(a)))
+          if held {
+            ftPushAt(fieldHanded, fd.fnParams[i], nodeTyIxOf(parenPeelIx(a)))
           }
-          // A hole parameter handed on hands on what it is handed.
+          // Handed by a route the adapter does not cover: to a lambda a literal holds, or through
+          // a field's lambda as a `const`-bound lambda, whose closure is created through its cell.
           const ax = parenPeelIx(a)
+          const lit = cd >= 0 && !ftCalleePlain(cf)
+          if lit || held && cd >= 0 && ftConstLambdaRead(ax) {
+            ftPushAt(ftOddHanded, fd.fnParams[i], nodeTyIxOf(ax))
+          }
+          // A hole parameter handed on hands on what it is handed; through a field's lambda, by
+          // a route the adapter does not cover.
           const ap = if ftIsIdentAt(ax) { ftAliasParam(identDeclOf(ax)) } else { -1 }
           if ap >= 0 { ftPushAt(passOn, ap, fd.fnParams[i]) }
+          if ap >= 0 && (held || lit) { ftPushAt(oddOn, ap, fd.fnParams[i]) }
         }
       }
     }
@@ -563,6 +571,14 @@ export function ftValueCalls(): {[i32]: i32[]} {
         for t in handed[ap] ?? [] {
           if !i32ListHas(handed[fp] ?? [], t) {
             ftPushAt(handed, fp, t)
+            grew = true
+          }
+          // A hand-on keeps the route its value came by; one into a field's lambda is odd where the
+          // value did not itself reach the forwarder through a field's lambda.
+          const odd = i32ListHas(ftOddHanded[ap] ?? [], t)
+            || i32ListHas(oddOn[ap] ?? [], fp)
+            && !i32ListHas(fieldHanded[ap] ?? [], t)
+          if odd && !i32ListHas(ftOddHanded[fp] ?? [], t) {
             ftPushAt(ftOddHanded, fp, t)
             grew = true
           }
@@ -625,23 +641,22 @@ let ftOddHanded: {[i32]: i32[]} = Map()
 // The types `ftValueCalls` handed parameter `p` by a route other than a plain one (`ftOddHanded`).
 export function ftOddHandedOf(p: i32): i32[] { return ftOddHanded[p] ?? [] }
 
+// Whether `x` reads an un-annotated `const` binding a lambda.
+function ftConstLambdaRead(x: i32): boolean {
+  const d = if x >= 0 && x < P.nodes.length && nodeAt(x) is Ident { identDeclOf(x) } else { -1 }
+  const dn = if d >= 0 { nodeAt(d) } else { null }
+  return dn is LetDecl
+    && dn.letKw == "const"
+    && dn.letType < 0
+    && dn.letInit >= 0
+    && nodeAt(parenPeelIx(dn.letInit)) is FuncDecl
+}
+
 // Whether callee `cf` resolves (`ftCalleeFnOf`) to a declaration by name or to a lambda a `const`
 // binds directly, not to a lambda written inside a literal, which the check types apart.
-function ftCalleePlain(cf: i32): boolean { return ftPlainFnOf(cf, []) >= 0 }
-
-// `ftCalleeFnOf`, answering -1 where the walk ends at a lambda no `const` binds directly.
-function ftPlainFnOf(x: i32, seen: i32[]): i32 {
-  const v = if x >= 0 && x < P.nodes.length { parenPeelIx(x) } else { -1 }
-  if v < 0 || i32ListHas(seen, v) { return -1 }
-  seen.push(v)
-  const d = if nodeAt(v) is Ident { identDeclOf(v) } else { -1 }
-  const dn = if d >= 0 { nodeAt(d) } else { null }
-  if dn is FuncDecl { return d }
-  const li = if dn is LetDecl && dn.letKw == "const" && dn.letType < 0 && dn.letInit >= 0 { parenPeelIx(dn.letInit) } else { -1 }
-  if li >= 0 && nodeAt(li) is FuncDecl { return li }
-  if li >= 0 { return ftPlainFnOf(li, seen) }
-  const part = if dn == null { ftLitPart(v, seen) } else { -1 }
-  return if part >= 0 { ftPlainFnOf(part, seen) } else { -1 }
+function ftCalleePlain(cf: i32): boolean {
+  const lit = [false]
+  return ftCalleeFnOf(cf, [], false, lit) >= 0 && !lit[0]
 }
 
 // The argument nodes `ftValueCalls` handed through a call whose callee it names no function for.
@@ -707,23 +722,32 @@ function ftDerivedAt(ct: i32, t: i32): i32 {
 
 // The function callee expression `x` names where no write can re-point it: a declaration, a
 // lambda, an un-annotated `const` binding's initialiser (as `calleeFnOfDecl`), or a field or
-// literal index of a constant record or list literal (`ftLitPart`); -1 otherwise.
-function ftCalleeFnOf(x: i32, seen: i32[]): i32 {
+// literal index of a constant record or list literal (`ftLitPart`); -1 otherwise. `lit[0]` is set
+// where the walk ends at a lambda written as such a part (`viaPart`). `seen` holds the nodes walked.
+function ftCalleeFnOf(
+  x: i32,
+  seen: i32[],
+  viaPart: boolean,
+  lit: boolean[],
+): i32 {
   const v = if x >= 0 && x < P.nodes.length { parenPeelIx(x) } else { -1 }
   if v < 0 || i32ListHas(seen, v) { return -1 }
   seen.push(v)
   const n = nodeAt(v)
-  if n is FuncDecl { return v }
+  if n is FuncDecl {
+    if viaPart { lit[0] = true }
+    return v
+  }
   const d = if n is Ident { identDeclOf(v) } else { -1 }
   const dn = if d >= 0 { nodeAt(d) } else { null }
   if dn is FuncDecl { return d }
   if dn is LetDecl && dn.letKw == "const" && dn.letType < 0 && dn.letInit >= 0 {
-    return ftCalleeFnOf(dn.letInit, seen)
+    return ftCalleeFnOf(dn.letInit, seen, false, lit)
   }
   // Any other read is a constant literal's part, or names no declaration here: a call, a join, a
   // `let` or parameter read may name a function a write re-points, or one only an instance knows.
   const part = if dn == null { ftLitPart(v, seen) } else { -1 }
-  return if part >= 0 { ftCalleeFnOf(part, seen) } else { -1 }
+  return if part >= 0 { ftCalleeFnOf(part, seen, true, lit) } else { -1 }
 }
 
 // The value of decimal literal `t`, or -1 where it is no plain decimal.
