@@ -396,16 +396,6 @@ run "oracle cases"             node scripts/oracle/oracle.ts cases
 # reach every holder by recursion (~18 CPU-s). rep-fuzz's contract by cell: only an emit refusal is
 # baselined (scripts/oracle/typed-baseline.txt); a wrong value is filed and listed in known/.
 run "typed generator"          bash scripts/oracle/typed-check.sh --gate
-# FNREP R1's shadow gate, fast subset (fnrep-r1-plan §7): the three controls, then `lost` = 0 at
-# calls over a fixed 40-program sample covering every place kind. It builds the shadow compiler
-# (compiler/entry_tooling.vl, D18226), so it runs only when the diff from origin/master touches the
-# FNREP surface (scripts/tooling-surface.sh fnrep) and says so when it does not. The full corpus and
-# the self-compile run in the Sweep workflow's `fnrep-shadow` job, and nightly.
-if tooling_touched fnrep; then
-  run "fnrep shadow"           env VL_BIN="$VL" FNREP_SHADOW_SEED="$SEED" FNREP_SHADOW_COMPILER="$TOOLING" "$VL" run scripts/fnrep-shadow.vl --compiler "$SEED" -- --fast
-else
-  echo "gate.sh: fnrep shadow skipped (no fnrep surface change)"; SKIPPED+=("fnrep shadow (no fnrep surface change)")
-fi
 # Each tooling family's suite (`scripts/tooling-surface.sh --suite`) on the tooling compiler, which
 # alone carries the tool: the parse image (S5) and INST's substitution census. A row runs when the
 # diff touches its family's surface; one literal row each, so tests/node/meta/ci_proof.ts sees them.
