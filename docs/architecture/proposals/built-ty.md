@@ -33,6 +33,9 @@ A value's built type (the type a value-producing node is built at, which the del
 Until then, a container FNREP's decision moves has its built type written once, to the
 decided-node table, as `containerWithSlot` of the type it was built at, and the frame-aware readers
 (`litRepTyAt`, `nodeRepTyAt`) read that entry ahead of any stamp.
+Every other reader of a built type asks one reader, `compiler/check_core_state.vl:adoptedTyAt(ix, k)`:
+the type node `ix` is built at in the instance at key `k` (-1 the template), with every answer
+already read under `k`, so no caller applies the instance substitution again.
 It is built once INST keys instances by the adopted type. It deletes
 `compiler/check_core_state.vl:nodeRepTyIxOf` and the rep-stamp family,
 `compiler/ir_build.vl:rowlessRecordRep` with the noted-row and storage-row pair, and
