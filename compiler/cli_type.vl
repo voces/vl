@@ -1,24 +1,22 @@
-// `cli_type.vl` — the answers `vl type` prints, read off one finished symbol check
-// (`checkSrcSym`) with no emit. Every type is hover's ladder at the name's token
-// (`symHoverAnswerAtTok`), so the CLI and the editor print the same type by construction; this
-// file only finds the token and formats the record.
+// `cli_type.vl` — the answers `vl type` prints: a file's listing, written after one symbol check
+// (`checkSrcSym`) with no emit, and the filters that answer a query from it. Every type is hover's
+// ladder at the name's token (`symHoverAnswerAtTok`), so the CLI and the editor print the same
+// type by construction; this file only writes, reads and filters the rows.
 
-import { P, i32ToStr } from "./ast"
+import { P, TypeDecl, UnionDecl, declNameTokOf, i32ToStr, nodeAt } from "./ast"
 import {
   HOVER_BINDING,
+  HOVER_BUILTIN,
   HOVER_MEMBER,
   HOVER_NONE,
   symBindKindOf,
   symHoverAnswerAtTok,
+  symIsWordTok,
   symOccBinding,
   symOccCount,
-  symOccEndCol,
   symOccInEntry,
   symOccIsDeclAt,
-  symOccStartCol,
-  symOccStartLine,
   symOccTokAt,
-  symWordTokAt,
 } from "./check_query"
 import { symOccOfTok } from "./check_sym_occ"
 import { nodeLastTok, nodeStartTok } from "./fmt_util"
@@ -136,20 +134,6 @@ function tyKindOf(i: i32, path: string): string {
   return if nested { "local" } else { "binding" }
 }
 
-function tyRecOf(i: i32, path: string): TypeRec {
-  const line = symOccStartLine(i)
-  const col = symOccStartCol(i)
-  return {
-    name: tyOccName(i),
-    path: path,
-    kind: tyKindOf(i, path),
-    type: symHoverAnswerAtTok(symOccTokAt(i)).text,
-    line: line,
-    col: col + 1,
-    endCol: symOccEndCol(i) + 1,
-  }
-}
-
 // Whether `path`'s dot-separated segments end with `query`'s: `local` names every `*.local`,
 // `fn.local` only those inside `fn`.
 function tyPathMatches(path: string, query: string): boolean {
@@ -159,19 +143,212 @@ function tyPathMatches(path: string, query: string): boolean {
   return path[cut - 1] == '.' && path.slice(cut, path.length) == query
 }
 
-// Every declaration a query names, in source order; with no query, every declaration.
-export function typeByNames(queries: string[]): TypeRec[] {
+// ── the listing ─────────────────────────────────────────────────────────────────
+// A file's listing is every answer `vl type` can give for it: one row per word token of the entry
+// module that the ladder answers for or that declares a name, holding the ladder's answer at that
+// token. Every query is a filter over it, so a cached listing and a fresh one answer alike.
+
+// One row: whether its token declares the name, whether the ladder answered (a declaration may
+// render no type), and the record it prints.
+export type TypeRow = { decl: boolean, answered: boolean, rec: TypeRec }
+export type TypeListing = { rc: i32, rows: TypeRow[] }
+const LISTING_HEAD = "vl-type-listing 1"
+
+// The listing of the entry module after `checkSrcSym` returned `rc`, serialised one row a line.
+export function typeListing(rc: i32): string {
   const decls = tySortByPos(tyDecls())
   const paths = tyPaths(decls)
-  const out: TypeRec[] = []
+  // Each binding's declaration, by declaring node: a use answers with its path and kind.
+  const declOf: {[i32]: i32} = Map()
   let k = 0
   while k < decls.length {
-    let hit = queries.length == 0
-    for q in queries {
-      if tyPathMatches(paths[k], q) { hit = true }
-    }
-    if hit { out.push(tyRecOf(decls[k], paths[k])) }
+    declOf[symOccBinding(decls[k])] = k
     k = k + 1
+  }
+  const typeNames: {[i32]: boolean} = Map()
+  for tk in tyTypeDeclToks() { typeNames[tk] = true }
+  let out = LISTING_HEAD + "\nrc\t" + i32ToStr(rc) + "\n"
+  let t = 0
+  while t < P.toks.length {
+    if symIsWordTok(t) {
+      const ans = symHoverAnswerAtTok(t)
+      const occ = symOccOfTok(t)
+      const isDecl = occ >= 0 && symOccIsDeclAt(occ) == 1 || typeNames.has(t)
+      if ans.rung != HOVER_NONE || isDecl {
+        let kind = tyRungKind(ans.rung)
+        let path = P.toks[t].text
+        if occ >= 0 && (ans.rung == HOVER_BINDING || isDecl) {
+          const d = declOf[symOccBinding(occ)] ?? -1
+          kind = "binding"
+          if d >= 0 {
+            path = paths[d]
+            kind = tyKindOf(decls[d], paths[d])
+          }
+        }
+        out = out
+          + tyRowLine(
+          isDecl,
+          ans.rung != HOVER_NONE,
+          {
+            name: P.toks[t].text,
+            path: path,
+            kind: kind,
+            type: ans.text,
+            line: P.toks[t].line,
+            col: P.toks[t].col + 1,
+            endCol: P.toks[t].col + P.toks[t].text.length + 1,
+          },
+        )
+      }
+    }
+    t = t + 1
+  }
+  return out
+}
+
+// The kind word for an answer no declaration labels: the rung that gave it.
+function tyRungKind(rung: i32): string {
+  if rung == HOVER_MEMBER { return "member" }
+  if rung == HOVER_BUILTIN { return "builtin" }
+  return "type"
+}
+
+// The name tokens of the entry module's `type` declarations.
+function tyTypeDeclToks(): i32[] {
+  const out: i32[] = []
+  let n = 0
+  while n < P.nodes.length {
+    const nd = nodeAt(n)
+    if nd is TypeDecl || nd is UnionDecl {
+      const tk = declNameTokOf(n)
+      if tk >= 0 && symIsWordTok(tk) { out.push(tk) }
+    }
+    n = n + 1
+  }
+  return out
+}
+
+function tyRowLine(decl: boolean, answered: boolean, r: TypeRec): string {
+  return (if decl { "1" } else { "0" })
+    + "\t"
+    + (if answered { "1" } else { "0" })
+    + "\t"
+    + i32ToStr(r.line)
+    + "\t"
+    + i32ToStr(r.col)
+    + "\t"
+    + i32ToStr(r.endCol)
+    + "\t"
+    + tyEsc(r.kind)
+    + "\t"
+    + tyEsc(r.path)
+    + "\t"
+    + tyEsc(r.name)
+    + "\t"
+    + tyEsc(r.type)
+    + "\n"
+}
+
+// `s` with `\`, tab and newline escaped, so a field is one cell of one line.
+function tyEsc(s: string): string {
+  const out: i32[] = []
+  for c in s {
+    if c == '\\' {
+      out.push('\\')
+      out.push('\\')
+    } else if c == '\t' {
+      out.push('\\')
+      out.push('t')
+    } else if c == '\n' {
+      out.push('\\')
+      out.push('n')
+    } else {
+      out.push(c)
+    }
+  }
+  return fromCodePoints(out)
+}
+
+function tyUnesc(s: string): string {
+  const out: i32[] = []
+  let esc = false
+  for c in s {
+    if esc {
+      out.push(if c == 't' { '\t' } else if c == 'n' { '\n' } else { c })
+      esc = false
+    } else if c == '\\' {
+      esc = true
+    } else {
+      out.push(c)
+    }
+  }
+  return fromCodePoints(out)
+}
+
+// The listing `text` serialises, or null when it is not one this build wrote.
+export function typeListingOf(text: string): TypeListing | null {
+  const lines = tySplit(text, '\n')
+  if lines.length < 2 || lines[0] != LISTING_HEAD { return null }
+  const head = tySplit(lines[1], '\t')
+  if head.length != 2 || head[0] != "rc" { return null }
+  const rows: TypeRow[] = []
+  let i = 2
+  while i < lines.length {
+    if lines[i] != "" {
+      const f = tySplit(lines[i], '\t')
+      if f.length != 9 { return null }
+      rows.push(
+        {
+          decl: f[0] == "1",
+          answered: f[1] == "1",
+          rec: {
+            name: tyUnesc(f[7]),
+            path: tyUnesc(f[6]),
+            kind: tyUnesc(f[5]),
+            type: tyUnesc(f[8]),
+            line: tyNum(f[2]),
+            col: tyNum(f[3]),
+            endCol: tyNum(f[4]),
+          },
+        },
+      )
+    }
+    i = i + 1
+  }
+  return { rc: tyNum(head[1]), rows: rows }
+}
+
+function tySplit(s: string, sep: i32): string[] {
+  const out: string[] = []
+  let start = 0
+  let i = 0
+  while i <= s.length {
+    if i == s.length || s[i] == sep {
+      out.push(s.slice(start, i))
+      start = i + 1
+    }
+    i = i + 1
+  }
+  return out
+}
+
+function tyNum(s: string): i32 {
+  let v = 0
+  for c in s { v = v * 10 + (c - '0') }
+  return v
+}
+
+// Every declaration a query names, in source order; with no query, every declaration.
+export function typeByNames(l: TypeListing, queries: string[]): TypeRec[] {
+  const out: TypeRec[] = []
+  for r in l.rows {
+    if r.decl {
+      let hit = queries.length == 0
+      for q in queries {
+        if tyPathMatches(r.rec.path, q) { hit = true }
+      }
+      if hit { out.push(r.rec) }
+    }
   }
   return out
 }
@@ -189,44 +366,16 @@ export function typeUnmatched(queries: string[], recs: TypeRec[]): string[] {
   return out
 }
 
-// The answer at 1-based `line`:`col`: the identifier there and hover's type for it, or null
-// when the position is on no name of the entry module that hover answers for.
-export function typeAt(line: i32, col: i32): TypeRec | null {
-  // The token hover's ladder answers for at this position, end-inclusive as hover's is.
-  const tk = symWordTokAt(line, col - 1)
-  if tk < 0 { return null }
-  const tok = P.toks[tk]
-  // The rung that answered names the kind, so the label and the type come from one decision.
-  const ans = symHoverAnswerAtTok(tk)
-  const ty = ans.text
-  const rung = ans.rung
-  if rung == HOVER_NONE { return null }
-  let kind = if rung == HOVER_MEMBER { "member" } else { "type" }
-  let path = tok.text
-  if rung == HOVER_BINDING {
-    // A use's path and kind are those of the declaration it resolves to.
-    const occ = symOccOfTok(tk)
-    kind = "binding"
-    const decls = tyDecls()
-    const paths = tyPaths(decls)
-    let k = 0
-    while k < decls.length {
-      if symOccBinding(decls[k]) == symOccBinding(occ) {
-        path = paths[k]
-        kind = tyKindOf(decls[k], paths[k])
-      }
-      k = k + 1
+// The answer at 1-based `line`:`col`: the row whose token covers it, end-inclusive as hover's
+// position is, or null when that token has no answer (a row is one word token, and two words
+// never touch, so at most one covers).
+export function typeAt(l: TypeListing, line: i32, col: i32): TypeRec | null {
+  for r in l.rows {
+    if r.rec.line == line && col >= r.rec.col && col <= r.rec.endCol {
+      return if r.answered { r.rec } else { null }
     }
   }
-  return {
-    name: tok.text,
-    path: path,
-    kind: kind,
-    type: ty,
-    line: line,
-    col: tok.col + 1,
-    endCol: tok.col + tok.text.length + 1,
-  }
+  return null
 }
 
 // One record as a text line, `L:C kind path: type`, the type part hover's own `name: type`.
