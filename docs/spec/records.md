@@ -888,8 +888,8 @@ print(v is readonly i64[]) // prints true
 > fresh record is. A list landing in another member than its elements would let a list and its
 > elements disagree about which member they are.
 
-<a id="t6-3"></a>**T6.3** There are no tuples and no destructuring. `(1, 2)` is a parse error. A function
-returns several values as a record.
+<a id="t6-3"></a>**T6.3** There are no tuples. `(1, 2)` is a parse error. A function returns several values
+as a record, which a record pattern may unpack ([statements.md §S2.6](statements.md#s2-6)).
 
 > Why: A small record returned from a call and not kept by the caller is the compiler's to lower
 > without an allocation, so returning a record costs what a tuple would, and a second spelling for
