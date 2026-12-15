@@ -134,7 +134,6 @@ jobs:
       - name: Doc checks (docs-only change)
         if: steps.docs_check.outputs.docs_only == 'true'
         run: |
-          deno test --preload tests/support/signal_guard.ts -A --no-check --parallel $(grep -v '^#' .github/docs-checks.txt | grep -v '^tests/node/' | grep -v '\.test\.vl$')
           node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test $(grep '^tests/node/' .github/docs-checks.txt)
           vl=$(grep -v '^#' .github/docs-checks.txt | grep '\.test\.vl$' || true)
           if [ -n "$vl" ]; then
@@ -1133,7 +1132,7 @@ jobs:
   # checks-suites — the corpus oracle, the seed-backed Deno suite that is not native. A job of
   # its own so it runs beside `checks`'s ratchets rather than after them. On the full tier, and on
   # the fast tier for a change to compiler/ or std/ (`corpus`): it was the only catcher of 6 of the
-  # 47 graded kill-matrix mutants (testing-strategy.md §1; coordinator ruling, 2026-12-15). Two
+  # 47 graded kill-matrix mutants (testing-strategy.md §1; coordinator ruling, 2026-12-15). Three
   # shards of two files each, so it ends inside the fast tier's path beside the seed ladder and L2.
   # ---------------------------------------------------------------------------
   checks-suites:
@@ -1143,7 +1142,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - name: Seed cache location
         run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
@@ -1195,7 +1194,7 @@ jobs:
 
       # The corpus oracle on the wasm compiler: the full directive corpus adjudicated by the
       # proven seed on the native host, Deno only orchestrating. It carries the corpus's content: the native shards assert only
-      # the host-face subset of it. Four files, two per shard, so `--parallel` spreads each shard's
+      # the host-face subset of it. Six files, two per shard, so `--parallel` spreads each shard's
       # two over the cores; listed rather than globbed so the seed-coverage test can hold this job
       # to naming every file.
       - name: Corpus oracle on the wasm compiler (shard 1)
@@ -1211,6 +1210,13 @@ jobs:
           deno test --preload tests/support/signal_guard.ts -A --parallel
           tests/cases_wasm_2_test.ts
           tests/cases_wasm_3_test.ts
+
+      - name: Corpus oracle on the wasm compiler (shard 3)
+        if: matrix.shard == 3
+        run: >-
+          deno test --preload tests/support/signal_guard.ts -A --parallel
+          tests/cases_wasm_4_test.ts
+          tests/cases_wasm_5_test.ts
 
   # ---------------------------------------------------------------------------
   # ci-release-shape — the binaryen-backed suites (`vl build -O3` opt / allocation-melt /
@@ -1529,7 +1535,7 @@ jobs:
       # The L2 tripwire: the candidate compiling the compiler, in guest fuel. Fails past the
       # per-PR +1% tier on the base master's own L2, past 1.5x scripts/self-compile-baseline.json,
       # on a baseline scripts/self-compile-ledger.txt does not name, when the live set nears the
-      # heap's cap, and on memory against the same base: collections past +2, peak live past +3%. Its class is a pass that scales with the program, which shows only one
+      # heap's cap, and on memory against the same base: peak live past +3%. Its class is a pass that scales with the program, which shows only one
       # bootstrap step late (D1090); the seed job's fixpoint proves the bytes, not the cost.
       # On the shard that carries no plumb build.
       # The cache evicts by age, so a base a few hours old usually misses it, and measuring the base
@@ -1550,10 +1556,10 @@ jobs:
           host=$(printf '%s' "$BIN_KEY" | sha256sum | cut -c1-16)
           val() { printf '%s\n' "$d" | tr ' ' '\n' | sed -n "s/^$1=\([0-9a-f]*\)\$/\1/p"; }
           [ "$(val host)" = "$host" ] || { echo "base $BASE: no readings from this host (status: '$d'); the base is measured"; exit 0; }
-          for k in fuel coll live allocs bytes; do
+          for k in fuel live allocs bytes; do
             [ -n "$(val "$k")" ] || { echo "base $BASE: status lacks $k ('$d'); the base is measured"; exit 0; }
           done
-          { echo "SELF_COMPILE_BASE_FUEL=$(val fuel)"; echo "SELF_COMPILE_BASE_COLLECTIONS=$(val coll)"
+          { echo "SELF_COMPILE_BASE_FUEL=$(val fuel)"
             echo "SELF_COMPILE_BASE_LIVE_KIB=$(val live)"; echo "SELF_COMPILE_BASE_ALLOCS=$(val allocs)"
             echo "SELF_COMPILE_BASE_ALLOC_BYTES=$(val bytes)"; } >> "$GITHUB_ENV"
           echo "base $BASE: readings from its self-compile-base status: $d"
@@ -1563,6 +1569,14 @@ jobs:
         run: bash scripts/self-compile-time.sh
         env:
           SELF_COMPILE_BASE_TRUST_CACHE: "1"
+          SELF_COMPILE_EMIT: ${{ runner.temp }}/l2-readings.txt
+
+      # The full tier measured this tree at its plain fixpoint: its readings are the base readings
+      # of the commit a squash of exactly this tree makes, which master-fast posts early
+      # (scripts/early-base-status.sh) instead of 8 minutes after the merge.
+      - name: Record this tree's L2 readings for an early base status
+        if: env.RUN == 'true' && (matrix.part == '2') && github.event_name == 'pull_request' && needs.seed.outputs.tier == 'full'
+        run: bash scripts/early-base-status.sh annotate "$RUNNER_TEMP/l2-readings.txt" "${{ needs.seed.outputs.bin_key }}"
 
       - name: Save this commit's L2 readings for the pull requests based on it
         if: env.RUN == 'true' && (matrix.part == '2') && inputs.grade

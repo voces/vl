@@ -654,10 +654,10 @@ fn embedded_std_hash() -> String {
 
 /// The engine for a USER PROGRAM's store, its GC heap starting at `initial` bytes.
 ///
-/// wasmtime's copying collector grows its heap only once the live set nearly fills a
-/// semispace, so from 0 a program collects every few MiB of allocation (plumb's decoder:
-/// 1,248 collections). The price: committed memory tracks TOTAL allocation up to
-/// `initial`, per store. Sizes and measurements: docs/internals/perf-decoder-gap-2026-09.md.
+/// wasmtime's copying collector grows its heap once a collection leaves it half full, so
+/// `initial` only spares the small early heaps their collections. The price: committed
+/// memory tracks TOTAL allocation up to `initial`, per store.
+/// docs/internals/perf/gc-heap-policy-2026-09.md.
 fn gc_engine(collector: Collector, initial: u64) -> Result<Engine> {
     Engine::new(&gc_engine_config(collector, initial)?)
 }
@@ -681,12 +681,10 @@ fn gc_engine_config(collector: Collector, initial: u64) -> Result<Config> {
     Ok(cfg)
 }
 
-/// `vl run`: one store per process. wasmtime grows a copying heap only when the live set
-/// nearly fills a semispace, so every collection re-copies the whole live set; 256 MiB
-/// is where plumb's decoder (a 5.6 MB live set) stops getting faster. The price: a
-/// program that allocates 256 MiB in total commits about that much.
+/// `vl run`: one store per process. Past 16 MiB a larger first heap saves no CPU, since
+/// wasmtime grows the heap with the live set, and costs its size in committed memory.
 /// docs/internals/perf/gc-heap-policy-2026-09.md.
-const RUN_GC_HEAP_INITIAL: u64 = 256 << 20;
+const RUN_GC_HEAP_INITIAL: u64 = 16 << 20;
 
 /// `vl run --batch`: a fresh store per case, so every case that allocates past the heap
 /// faults in a heap of its own; at 256 MiB that cost a batch 45% of its wall time.
@@ -742,20 +740,17 @@ static GC_COLLECTIONS: AtomicU64 = AtomicU64::new(0);
 /// allocated bytes = 0x…"): the peak live set as seen at a collection.
 static GC_MAX_LIVE: AtomicU64 = AtomicU64::new(0);
 
-/// What this thread's collections last reported, for `SeedGcHeadroom`: how many there
-/// were, the live bytes the latest left, and the heap's size before and after its latest
-/// growth. Per thread because a store collects on the thread that runs it.
+/// What this thread's collections last reported: how many there were and the live bytes the
+/// latest left. Per thread because a store collects on the thread that runs it.
 #[derive(Clone, Copy, Default)]
 struct GcSeen {
     collections: u64,
     live: u64,
-    grown_from: u64,
-    grown_to: u64,
 }
 
 thread_local! {
     static GC_SEEN: std::cell::Cell<GcSeen> = const {
-        std::cell::Cell::new(GcSeen { collections: 0, live: 0, grown_from: 0, grown_to: 0 })
+        std::cell::Cell::new(GcSeen { collections: 0, live: 0 })
     };
 }
 
@@ -817,15 +812,6 @@ impl log::Log for GcStatsLog {
             GC_MAX_LIVE.fetch_max(n, Ordering::Relaxed);
             seen.collections += 1;
             seen.live = n;
-        } else if let Some(rest) = msg.strip_prefix("  -> grew GC heap by 0x") {
-            let delta = leading_hex(rest);
-            let size = rest
-                .split_once("new size is 0x")
-                .and_then(|(_, s)| leading_hex(s));
-            if let (Some(delta), Some(size)) = (delta, size) {
-                seen.grown_from = size.saturating_sub(delta);
-                seen.grown_to = size;
-            }
         }
         GC_SEEN.set(seen);
     }
@@ -905,13 +891,13 @@ fn finish_gc_stats(gc_stats: bool, result: Result<()>) -> Result<()> {
 /// The engine for a store that drives the COMPILER SEED (`build`'s one-shot compile,
 /// the CLI pump's command loop, `run`'s and `--batch`'s compile phase). Identical to
 /// `gc_engine` except that a profiled run (`$VL_PROFILE_GUEST`) and the copying collector
-/// add EPOCH INTERRUPTION, the clock of the sampler and of `SeedGcHeadroom`.
+/// add EPOCH INTERRUPTION, the clock of the sampler and of `--case-timeout`.
 ///
 /// Split from `gc_engine` rather than folded into it because every store on such an
 /// engine MUST arm a deadline callback before it runs anything (`arm_seed_store`):
 /// the default deadline is 0 and the default action is a TRAP, so an unarmed store
-/// dies in the module's start function. The user-program engine therefore stays
-/// plain, and the profile covers the compiler rather than the program it emitted.
+/// dies in the module's start function. The user-program engine stays plain unless
+/// `vl run --profile` asks for one (`arm_program_store`).
 fn seed_engine(collector: Collector) -> Result<Engine> {
     seed_engine_sized(collector, None)
 }
@@ -932,7 +918,7 @@ fn seed_engine_sized(collector: Collector, initial: Option<u64>) -> Result<Engin
     if let Some(bytes) = initial {
         cfg.gc_heap_initial_size(bytes);
     }
-    // The copying seed's heap-growth policy (`SeedGcHeadroom`) runs on the same clock.
+    // The copying seed ticks one clock (`register_seed_clock`), which `--case-timeout` reads.
     if guest_profile_path().is_some() || matches!(collector, Collector::Copying) {
         cfg.epoch_interruption(true);
     }
@@ -1015,52 +1001,31 @@ fn copying_seed_engine() -> Result<Engine> {
     }
     let initial = compile_heap_initial(COPYING_COMPILE_HEAP_INITIAL)?;
     let engine = seed_engine_sized(Collector::Copying, Some(initial))?;
-    register_seed_gc_engine(&engine, initial, seed_gc_grow_percent()?);
+    register_seed_clock(&engine);
     *slot = Some(engine.clone());
     Ok(engine)
 }
 
-/// wasmtime 49's copying collector grows only when one allocation cannot fit after a
-/// collection, so a live set just under a semispace collects every few KiB allocated. The
-/// seed grows the heap itself once a collection leaves more than this percentage of a
-/// semispace live. docs/internals/perf/gc-heap-policy-2026-09.md §"The seed's headroom".
-const SEED_GC_GROW_PERCENT: u64 = 75;
+/// The copying seed engines whose epoch `SEED_CLOCK_TICK` advances.
+static SEED_CLOCK_ENGINES: Mutex<Vec<EngineWeak>> = Mutex::new(Vec::new());
 
-/// `$VL_COMPILE_GC_GROW`: the percentage `SeedGcHeadroom` grows past, `off` to leave
-/// wasmtime's own policy alone. A measurement knob; a bad value is a hard error.
-fn seed_gc_grow_percent() -> Result<Option<u64>> {
-    match std::env::var("VL_COMPILE_GC_GROW").ok().as_deref() {
-        None | Some("") => Ok(Some(SEED_GC_GROW_PERCENT)),
-        Some("off") => Ok(None),
-        Some(v) => match v.parse::<u64>() {
-            Ok(p) if (1..=99).contains(&p) => Ok(Some(p)),
-            _ => bail!("unknown $VL_COMPILE_GC_GROW `{v}` (a percentage 1 to 99, or off)"),
-        },
-    }
-}
+/// How often a running seed store's epoch callback runs.
+const SEED_CLOCK_TICK: std::time::Duration = std::time::Duration::from_millis(10);
 
-/// The copying seed engines whose epoch `SEED_GC_TICK` advances, with each one's first GC
-/// heap size and grow percentage (`None`: the policy is off, the callback only returns).
-static SEED_GC_ENGINES: Mutex<Vec<(EngineWeak, u64, Option<u64>)>> = Mutex::new(Vec::new());
-
-/// How often a running seed store checks its last collection.
-const SEED_GC_TICK: std::time::Duration = std::time::Duration::from_millis(10);
-
-/// Registers `engine` with the headroom clock, starting the clock's thread the first time.
-/// A profiled run is clocked by the sampler's own thread instead.
-fn register_seed_gc_engine(engine: &Engine, initial: u64, grow: Option<u64>) {
+/// Ticks `engine`'s epoch every `SEED_CLOCK_TICK` from one clock thread, for as long as the
+/// engine lives. A profiled run is clocked by the sampler's own thread instead.
+fn register_seed_clock(engine: &Engine) {
     install_gc_log();
-    let mut list = SEED_GC_ENGINES.lock().unwrap();
-    list.push((engine.weak(), initial, grow));
+    SEED_CLOCK_ENGINES.lock().unwrap().push(engine.weak());
     static CLOCK: std::sync::Once = std::sync::Once::new();
     if guest_profile_path().is_none() {
         CLOCK.call_once(|| {
             std::thread::spawn(|| loop {
-                std::thread::sleep(SEED_GC_TICK);
-                SEED_GC_ENGINES
+                std::thread::sleep(SEED_CLOCK_TICK);
+                SEED_CLOCK_ENGINES
                     .lock()
                     .unwrap()
-                    .retain(|(weak, _, _)| match weak.upgrade() {
+                    .retain(|weak| match weak.upgrade() {
                         Some(engine) => {
                             engine.increment_epoch();
                             true
@@ -1072,72 +1037,13 @@ fn register_seed_gc_engine(engine: &Engine, initial: u64, grow: Option<u64>) {
     }
 }
 
-/// The headroom policy `arm_seed_store` gives a store on a registered engine: its first
-/// GC heap size and grow percentage, or `None` for any other engine.
-fn seed_gc_policy(engine: &Engine) -> Option<(u64, Option<u64>)> {
-    SEED_GC_ENGINES
+/// Whether `engine` is a copying seed engine `register_seed_clock` ticks.
+fn seed_clock_ticks(engine: &Engine) -> bool {
+    SEED_CLOCK_ENGINES
         .lock()
         .unwrap()
         .iter()
-        .find(|(weak, _, _)| weak.upgrade().is_some_and(|e| Engine::same(&e, engine)))
-        .map(|&(_, initial, grow)| (initial, grow))
-}
-
-/// One seed store's view of its GC heap: its size as the log last showed it, and how many
-/// collections this thread had seen when the store last looked.
-struct SeedGcHeadroom {
-    capacity: u64,
-    seen: u64,
-    grow_percent: u64,
-}
-
-impl SeedGcHeadroom {
-    fn new(initial: u64, grow_percent: u64) -> Self {
-        SeedGcHeadroom {
-            capacity: initial,
-            seen: GC_SEEN.get().collections,
-            grow_percent,
-        }
-    }
-
-    /// After a new collection whose live set fills more than `grow_percent` of a semispace,
-    /// doubles the heap. The heap has no public grow, so this allocates a garbage array too
-    /// big for the space left: wasmtime then grows before it collects, and the array dies.
-    fn check(&mut self, cx: &mut StoreContextMut<'_, ()>) {
-        let seen = GC_SEEN.get();
-        if seen.collections == self.seen {
-            return;
-        }
-        self.seen = seen.collections;
-        self.note_growth(seen);
-        let semi = self.capacity / 2;
-        if self.capacity >= 1 << 32
-            || seen.live > semi
-            || seen.live * 100 <= semi * self.grow_percent
-        {
-            return;
-        }
-        // At least the space left after the live set, so it cannot fit; and with the live
-        // set at least a semispace, so wasmtime's predicate picks growth over collection.
-        let bytes = (semi - seen.live + (1 << 20)) as usize;
-        let mut scope = RootScope::new(&mut *cx);
-        let ty = ArrayType::new(
-            scope.as_context().engine(),
-            FieldType::new(Mutability::Var, StorageType::I8),
-        );
-        let pre = ArrayRefPre::new(&mut scope, ty);
-        let _ = ArrayRef::new_from_i8_slice(&mut scope, &pre, &vec![0u8; bytes]);
-        drop(scope);
-        self.note_growth(GC_SEEN.get());
-    }
-
-    /// Adopts the log's latest growth when it started at or past this store's size; a
-    /// growth of some other store's heap can then only overstate this one's.
-    fn note_growth(&mut self, seen: GcSeen) {
-        if seen.grown_from >= self.capacity && seen.grown_to > self.capacity {
-            self.capacity = seen.grown_to;
-        }
-    }
+        .any(|weak| weak.upgrade().is_some_and(|e| Engine::same(&e, engine)))
 }
 
 /// The copying seed store's first GC heap, 128 MiB per semispace; the heap doubles from
@@ -3617,9 +3523,9 @@ fn invalid_claims(store: &mut Store<()>, inst: &Instance, mode: i32) -> Option<S
 // however many times the host crossed into it. Tying this to the one-shot compile
 // entry was a duplicated engine + module + store, not a property of the sampler.
 //
-// The USER PROGRAM's engine stays plain, so `vl run` profiles its compile phase and
-// not the module it emitted — that runs on a second engine, and a `GuestProfiler`
-// may only carry modules from one.
+// `$VL_PROFILE_GUEST` profiles the compiler, not the module it emitted: that runs on a
+// second engine, and a `GuestProfiler` may only carry modules from one. `vl run --profile`
+// samples the program on that engine with the same sampler (`start_sampler`).
 
 /// One stack sample per millisecond of guest execution, and the `delta` each sample
 /// is credited with. The two must agree or the profile's times are a scaled lie.
@@ -3654,11 +3560,23 @@ fn start_guest_profile(engine: &Engine, module: &Module) -> Result<()> {
     let Some(out_path) = guest_profile_path() else {
         return Ok(());
     };
+    *GUEST_PROFILE.lock().unwrap() = Some(start_sampler(engine, "vl-compiler", module, out_path)?);
+    Ok(())
+}
+
+/// A sampler over `module` on `engine`, whose epoch a timer thread bumps every
+/// `GUEST_SAMPLE_INTERVAL`; stores on it sample from their deadline callbacks.
+fn start_sampler(
+    engine: &Engine,
+    label: &str,
+    module: &Module,
+    out_path: String,
+) -> Result<GuestProfile> {
     let profiler = Arc::new(Mutex::new(Some(GuestProfiler::new(
         engine,
-        "vl-compiler",
+        label,
         GUEST_SAMPLE_INTERVAL,
-        vec![("vl-compiler".to_string(), module.clone())],
+        vec![(label.to_string(), module.clone())],
     )?)));
     let stop = Arc::new(AtomicBool::new(false));
     let timer = {
@@ -3674,13 +3592,33 @@ fn start_guest_profile(engine: &Engine, module: &Module) -> Result<()> {
             }
         })
     };
-    *GUEST_PROFILE.lock().unwrap() = Some(GuestProfile {
+    Ok(GuestProfile {
         profiler,
         stop,
         timer: Some(timer),
         out_path,
-    });
-    Ok(())
+    })
+}
+
+/// Stops `g`'s timer and writes its profile, saying where on stderr.
+fn write_sampler(mut g: GuestProfile) {
+    g.stop.store(true, Ordering::Relaxed);
+    if let Some(t) = g.timer.take() {
+        let _ = t.join();
+    }
+    let Some(p) = g.profiler.lock().unwrap().take() else {
+        return;
+    };
+    let out_path = &g.out_path;
+    let written = std::fs::File::create(out_path)
+        .map_err(|e| Error::from(e).context(format!("creating profile `{out_path}`")))
+        .and_then(|f| p.finish(std::io::BufWriter::new(f)));
+    match written {
+        Ok(()) => eprintln!(
+            "vl: profile: wrote {out_path} (open it at https://profiler.firefox.com)"
+        ),
+        Err(e) => eprintln!("vl: profile: not written: {e:?}"),
+    }
 }
 
 /// Whether `$VL_FUEL=1` asks for the compiler's work as a COUNT: wasmtime fuel, about one
@@ -3851,21 +3789,8 @@ fn case_deadline_passed() -> Option<Error> {
     (std::time::Instant::now() >= d).then(|| Error::msg("the case ran past --case-timeout"))
 }
 
-/// Arms a program `store` to stop at `CASE_DEADLINE`, on an engine with epoch interruption.
-/// A no-op outside a timed case, so `vl run` and `vl test` stores are untouched.
-fn arm_case_deadline(store: &mut Store<()>) {
-    if CASE_DEADLINE.with(|c| c.get()).is_none() {
-        return;
-    }
-    store.set_epoch_deadline(1);
-    store.epoch_deadline_callback(|_| match case_deadline_passed() {
-        Some(e) => Err(e),
-        None => Ok(UpdateDeadline::Continue(1)),
-    });
-}
-
 /// Arm a seed `store` so each epoch bump takes a profile sample, on a profiled run, and
-/// checks the heap's headroom, on a copying engine. A NO-OP for a store needing neither.
+/// checks `--case-timeout`'s deadline, on a copying engine. A NO-OP for a store needing neither.
 ///
 /// Must run BEFORE the store executes anything: with epoch interruption enabled the
 /// default deadline is 0 and the default action is a trap, so an unarmed store dies
@@ -3876,13 +3801,11 @@ fn arm_seed_store(store: &mut Store<()>) {
         .unwrap()
         .as_ref()
         .map(|g| g.profiler.clone());
-    let policy = seed_gc_policy(store.engine());
-    if prof.is_none() && policy.is_none() {
+    let clocked = seed_clock_ticks(store.engine());
+    if prof.is_none() && !clocked {
         return;
     }
     store.set_epoch_deadline(1);
-    let mut headroom = policy
-        .and_then(|(initial, grow)| Some(SeedGcHeadroom::new(initial, grow?)));
     let alloc = std::env::var("VL_PROFILE_GUEST_ALLOC").is_ok_and(|v| v == "1");
     let fuel = guest_profile_fuel_on();
     if fuel {
@@ -3890,7 +3813,7 @@ fn arm_seed_store(store: &mut Store<()>) {
     }
     let mut last = resident_bytes();
     let stop_on_sigint = prof.is_some() && guest_sigint_stop_arm();
-    store.epoch_deadline_callback(move |mut cx| {
+    store.epoch_deadline_callback(move |cx| {
         if let Some(e) = case_deadline_passed() {
             return Err(e);
         }
@@ -3900,7 +3823,7 @@ fn arm_seed_store(store: &mut Store<()>) {
         if let Some(p) = prof.as_ref() {
             if let Some(p) = p.lock().unwrap().as_mut() {
                 let delta = if fuel {
-                    fuel_weigh_since(cx.get_fuel().ok())
+                    fuel_weigh_since(cx.as_context().get_fuel().ok())
                 } else if alloc {
                     let now = resident_bytes();
                     let grew = now.saturating_sub(last);
@@ -3911,9 +3834,6 @@ fn arm_seed_store(store: &mut Store<()>) {
                 };
                 p.sample(&cx, delta);
             }
-        }
-        if let Some(h) = headroom.as_mut() {
-            h.check(&mut cx);
         }
         Ok(UpdateDeadline::Continue(1))
     });
@@ -3954,25 +3874,157 @@ fn guest_sigint_stop_arm() -> bool {
 /// slow ones that end in a diagnostic. A write error is reported and swallowed
 /// rather than replacing the command's own exit status.
 fn finish_guest_profile() {
-    let Some(mut g) = GUEST_PROFILE.lock().unwrap().take() else {
-        return;
-    };
-    g.stop.store(true, Ordering::Relaxed);
-    if let Some(t) = g.timer.take() {
-        let _ = t.join();
+    if let Some(g) = GUEST_PROFILE.lock().unwrap().take() {
+        write_sampler(g);
     }
-    let Some(p) = g.profiler.lock().unwrap().take() else {
+}
+
+/// What `vl run --profile` asked for, as the seed decided it (`profile-kind`): a
+/// Firefox-profiler JSON at `profile`, or a map Linux `perf` reads.
+enum ProgramProfile {
+    Json(String),
+    Perf(ProfilingStrategy),
+}
+
+impl ProgramProfile {
+    fn of(cl: &CommandLine) -> Option<ProgramProfile> {
+        Some(match cl.get("profile-kind")? {
+            "perfmap" => ProgramProfile::Perf(ProfilingStrategy::PerfMap),
+            "jitdump" => ProgramProfile::Perf(ProfilingStrategy::JitDump),
+            _ => ProgramProfile::Json(cl.owned("profile").unwrap_or_default()),
+        })
+    }
+}
+
+/// The profiled run in progress: what it writes, the engine it profiles, when it began and the
+/// GC readings it started from, so the summary is the program's alone and not its compile's.
+struct ProgramRun {
+    profile: ProgramProfile,
+    engine: EngineWeak,
+    copying: bool,
+    start: std::time::Instant,
+    compiled: Option<std::time::Instant>,
+    collections0: u64,
+    live0: u64,
+}
+
+/// `Some` while `vl run --profile` runs: `run_cmd` begins it, `run_compiled` marks the compile
+/// done, and `finish_program_profile` reports, from `__proc_exit__` too on its way out.
+static PROGRAM_RUN: Mutex<Option<ProgramRun>> = Mutex::new(None);
+
+/// The user program's sampler (`start_sampler`) on the profiled engine.
+static PROGRAM_PROFILE: Mutex<Option<GuestProfile>> = Mutex::new(None);
+
+/// Starts `vl run --profile`'s clock on `engine`, before the compile, so the compile is timed.
+fn begin_program_profile(profile: ProgramProfile, engine: &Engine, copying: bool) {
+    install_gc_log();
+    *PROGRAM_RUN.lock().unwrap() = Some(ProgramRun {
+        profile,
+        engine: engine.weak(),
+        copying,
+        start: std::time::Instant::now(),
+        compiled: None,
+        collections0: 0,
+        live0: 0,
+    });
+}
+
+/// The compile is done and `module` is about to run on `engine`: marks the time, sets the GC
+/// readings aside, and starts the sampler when a JSON was asked for.
+fn start_program_profile(engine: &Engine, module: &Module) -> Result<()> {
+    let mut run = PROGRAM_RUN.lock().unwrap();
+    let Some(run) = run.as_mut() else {
+        return Ok(());
+    };
+    run.compiled = Some(std::time::Instant::now());
+    run.collections0 = GC_COLLECTIONS.load(Ordering::Relaxed);
+    run.live0 = GC_MAX_LIVE.swap(0, Ordering::Relaxed);
+    if let ProgramProfile::Json(out_path) = &run.profile {
+        *PROGRAM_PROFILE.lock().unwrap() =
+            Some(start_sampler(engine, "program", module, out_path.clone())?);
+    }
+    Ok(())
+}
+
+/// Arms a program `store` before it runs anything: on the profiled engine, one sample per epoch
+/// tick; in a timed `--batch` case, the deadline. Keyed on the engine, as `arm_seed_store` is,
+/// because an unarmed store on an epoch engine traps at deadline 0. One callback per store.
+fn arm_program_store(store: &mut Store<()>) {
+    let profiled = PROGRAM_RUN
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|r| r.engine.upgrade())
+        .is_some_and(|e| Engine::same(&e, store.engine()));
+    let timed = CASE_DEADLINE.with(|c| c.get()).is_some();
+    if !profiled && !timed {
+        return;
+    }
+    let prof = if profiled {
+        PROGRAM_PROFILE
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|g| g.profiler.clone())
+    } else {
+        None
+    };
+    store.set_epoch_deadline(1);
+    store.epoch_deadline_callback(move |cx| {
+        if let Some(e) = case_deadline_passed() {
+            return Err(e);
+        }
+        if let Some(p) = prof.as_ref() {
+            if let Some(p) = p.lock().unwrap().as_mut() {
+                p.sample(&cx, GUEST_SAMPLE_INTERVAL);
+            }
+        }
+        Ok(UpdateDeadline::Continue(1))
+    });
+}
+
+/// Ends `vl run --profile`: one stderr line with the compile and run times and, under the
+/// copying collector, the program's collections and peak live set; then the profile written.
+/// Idempotent; a no-op on an unprofiled run.
+fn finish_program_profile() {
+    let Some(run) = PROGRAM_RUN.lock().unwrap().take() else {
         return;
     };
-    let out_path = &g.out_path;
-    let written = std::fs::File::create(out_path)
-        .map_err(|e| Error::from(e).context(format!("creating guest profile `{out_path}`")))
-        .and_then(|f| p.finish(std::io::BufWriter::new(f)));
-    match written {
-        Ok(()) => eprintln!(
-            "[profile] guest profile written to {out_path} (load in https://profiler.firefox.com)"
+    let end = std::time::Instant::now();
+    let compiled = run.compiled.unwrap_or(end);
+    let live = GC_MAX_LIVE.fetch_max(run.live0, Ordering::Relaxed);
+    let secs = |d: std::time::Duration| format!("{:.3} s", d.as_secs_f64());
+    let collections = GC_COLLECTIONS
+        .load(Ordering::Relaxed)
+        .saturating_sub(run.collections0);
+    let gc = match (run.copying, collections) {
+        (false, _) => "GC collections are counted under the copying collector only".to_string(),
+        (true, 0) => "no GC collections".to_string(),
+        (true, n) => format!(
+            "{n} GC collection{}, peak live {} KiB",
+            if n == 1 { "" } else { "s" },
+            live >> 10
         ),
-        Err(e) => eprintln!("[profile] guest profile not written: {e:?}"),
+    };
+    eprintln!(
+        "vl: profile: compile {}, run {}; {gc}",
+        secs(compiled - run.start),
+        secs(end - compiled),
+    );
+    match run.profile {
+        ProgramProfile::Perf(ProfilingStrategy::JitDump) => eprintln!(
+            "vl: profile: wrote jit-{}.dump; `perf inject --jit` reads it beside `perf record -k mono`",
+            std::process::id()
+        ),
+        ProgramProfile::Perf(_) => eprintln!(
+            "vl: profile: wrote /tmp/perf-{}.map, which `perf report` reads",
+            std::process::id()
+        ),
+        ProgramProfile::Json(_) => {
+            if let Some(g) = PROGRAM_PROFILE.lock().unwrap().take() {
+                write_sampler(g);
+            }
+        }
     }
 }
 
@@ -4052,17 +4104,7 @@ fn compile_vl_instance(
             set.call(&mut store, k.parse().unwrap_or(0))?;
         }
     }
-    // `$VL_TEST_FAULT=<name>=<k>[,<name>=<k>…]`: the compiler's test-only faults (`fnrep`,
-    // `verify-move`, …), each read by name in the guest (`compiler/test_fault.vl`). The spec goes over
-    // a byte at a time, then 0. A seed without the export ignores it.
-    if let Ok(spec) = std::env::var("VL_TEST_FAULT") {
-        if let Ok(push) = inst.get_typed_func::<i32, i32>(&mut store, "testFaultByte") {
-            for b in spec.bytes().filter(|b| *b != 0) {
-                push.call(&mut store, i32::from(b))?;
-            }
-            push.call(&mut store, 0)?;
-        }
-    }
+    arm_test_fault(inst, &mut *store)?;
     // `$VL_IR_GRAPH=1`: each claimed function banks its IR def-use as shadow rows, which
     // `$VL_IR_SHADOW` prints (the analyses' test instrument). A seed without the export ignores it.
     if std::env::var("VL_IR_GRAPH").is_ok_and(|v| v == "1") {
@@ -4447,6 +4489,22 @@ fn place_sig_on() -> bool {
 
 /// Under `$VL_PLACE_SIG=1`, arm the guest's place-class audit, which the check builds at its last
 /// step while its callee facts stand. A seed without the export ignores it.
+/// `$VL_TEST_FAULT=<name>=<k>[,<name>=<k>…]`: the compiler's test-only faults (`fnrep`, `nofs`,
+/// `verify-move`, …), each read by name in the guest (`compiler/test_fault.vl`), armed on every
+/// compiler instance a command compiles through (a single compile and a batch session alike). The
+/// spec goes over a byte at a time, then 0. A seed without the export ignores it.
+fn arm_test_fault(inst: &Instance, store: &mut Store<()>) -> wasmtime::Result<()> {
+    if let Ok(spec) = std::env::var("VL_TEST_FAULT") {
+        if let Ok(push) = inst.get_typed_func::<i32, i32>(&mut *store, "testFaultByte") {
+            for b in spec.bytes().filter(|b| *b != 0) {
+                push.call(&mut *store, i32::from(b))?;
+            }
+            push.call(&mut *store, 0)?;
+        }
+    }
+    Ok(())
+}
+
 fn arm_place_sig(inst: &Instance, store: &mut Store<()>) -> wasmtime::Result<()> {
     if place_sig_on() {
         if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut *store, "setPlaceSig") {
@@ -4810,7 +4868,10 @@ fn run_compiled(
     // The instance is dropped: `vl run` runs the start function (the program's top
     // level) and exits. `vl test` needs the instance back to call exports on it, so
     // it goes through `instantiate_program` directly.
-    let (store, _) = instantiate_program(engine, &module, &extern_bool_names(bytes), sink, palette)?;
+    start_program_profile(engine, &module)?;
+    let ran = instantiate_program(engine, &module, &extern_bool_names(bytes), sink, palette);
+    finish_program_profile();
+    let (store, _) = ran?;
     report_program_fuel(&store);
     Ok(())
 }
@@ -5052,12 +5113,12 @@ fn read_u8_list(caller: &mut Caller<'_, ()>, v: &Val) -> Result<Vec<u8>> {
     let Val::AnyRef(Some(r)) = v else {
         bail!("fs intrinsic: expected a non-null u8[] argument");
     };
-    let s = r.unwrap_struct(&caller)?;
+    let s = r.to_rooted(&mut *caller)?.unwrap_struct(&caller)?.to_rooted(&mut *caller)?;
     let backing = s.field(&mut *caller, 0)?;
     let Val::AnyRef(Some(b)) = backing else {
         bail!("fs intrinsic: u8[] wrapper has a null backing");
     };
-    let arr = b.unwrap_array(&caller)?;
+    let arr = b.to_rooted(&mut *caller)?.unwrap_array(&caller)?.to_rooted(&mut *caller)?;
     let cap = arr.len(&caller)? as usize;
     let mut buf = vec![0u8; cap];
     arr.copy_to_i8_slice(&mut *caller, &mut buf)?;
@@ -5103,11 +5164,14 @@ fn make_u8_list(
         let src_pre = ArrayRefPre::new(&mut *caller, at.clone());
         let src = ArrayRef::new_from_i8_slice(&mut *caller, &src_pre, bytes)?;
         let mut out = [Val::AnyRef(None)];
-        from.call(&mut *caller, &[Val::AnyRef(Some(src.to_anyref()))], &mut out)?;
+        from.call(&mut *caller, &[Val::AnyRef(Some(src.into()))], &mut out)?;
         if !matches!(&out[0], Val::AnyRef(Some(_))) {
             bail!("fs intrinsic: `__vl_u8_from__` answered a null u8[]");
         }
-        return Ok(out[0].clone());
+        // A call's results come back unrooted, and a host function must return rooted refs.
+        let [mut v] = out;
+        v.ensure_rooted(&mut *caller)?;
+        return Ok(v);
     }
     // A module built before `__vl_u8_from__`: its `__vl_u8_new__` allocates and each byte is set.
     // Its exported setter keeps the backing's contents unknown to that analysis, so writing them
@@ -5120,15 +5184,18 @@ fn make_u8_list(
         let Val::AnyRef(Some(list)) = &out[0] else {
             bail!("fs intrinsic: `__vl_u8_new__` answered a null u8[]");
         };
-        let wrapper = list.unwrap_struct(&*caller)?;
+        let wrapper = list.to_rooted(&mut *caller)?.unwrap_struct(&*caller)?.to_rooted(&mut *caller)?;
         let Val::AnyRef(Some(backing)) = wrapper.field(&mut *caller, 0)? else {
             bail!("fs intrinsic: `__vl_u8_new__` answered a u8[] with a null backing");
         };
-        let arr = backing.unwrap_array(&*caller)?;
+        let arr = backing.to_rooted(&mut *caller)?.unwrap_array(&*caller)?.to_rooted(&mut *caller)?;
         for (i, &b) in bytes.iter().enumerate() {
             arr.set(&mut *caller, i as u32, Val::I32(i32::from(b)))?;
         }
-        return Ok(out[0].clone());
+        // A call's results come back unrooted, and a host function must return rooted refs.
+        let [mut v] = out;
+        v.ensure_rooted(&mut *caller)?;
+        return Ok(v);
     }
     // A module built before the exported constructor existed: the list is built here.
     let arr_pre = ArrayRefPre::new(&mut *caller, at.clone());
@@ -5142,7 +5209,7 @@ fn make_u8_list(
             &mut scope,
             &st_pre,
             &[
-                Val::AnyRef(Some(backing.to_anyref())),
+                Val::AnyRef(Some(backing.into())),
                 Val::I32(n), // len
                 Val::I32(n), // cap — an exact-fit allocation, as `array.new_fixed` makes
             ],
@@ -5150,7 +5217,7 @@ fn make_u8_list(
         wrapper.to_owned_rooted(&mut scope)?
     };
     let rooted = owned.to_rooted(&mut *caller);
-    Ok(Val::AnyRef(Some(rooted.to_anyref())))
+    Ok(Val::AnyRef(Some(rooted.into())))
 }
 
 /// A path from guest bytes. UTF-8 on Unix is not required — `OsString` is built from
@@ -5691,6 +5758,7 @@ fn floor_proc_exit(
     };
     use std::io::Write;
     std::io::stdout().flush().ok();
+    finish_program_profile();
     std::io::stderr().flush().ok();
     std::process::exit(code);
 }
@@ -6787,7 +6855,7 @@ fn instantiate_program(
 ) -> Result<(Store<()>, Instance)> {
     let chars: Arc<Mutex<Vec<u8>>> = Arc::default();
     let mut store = Store::new(engine, ());
-    arm_case_deadline(&mut store);
+    arm_program_store(&mut store);
     // All the fuel there is, so metering never traps; an engine without fuel refuses, harmlessly.
     if guest_fuel_on() {
         let _ = store.set_fuel(u64::MAX);
@@ -7798,7 +7866,23 @@ fn run_cmd(cl: &CommandLine) -> Result<()> {
         "vl run <file.vl> -- -v\n",
         "       `vl help run` shows the full flag list",
     );
-    let run_engine = gc_engine(run_collector()?, gc_heap_initial(RUN_GC_HEAP_INITIAL)?)?;
+    let profile = ProgramProfile::of(cl);
+    let collector = run_collector()?;
+    let mut run_cfg = gc_engine_config(collector, gc_heap_initial(RUN_GC_HEAP_INITIAL)?)?;
+    match &profile {
+        Some(ProgramProfile::Json(_)) => {
+            run_cfg.epoch_interruption(true);
+        }
+        Some(ProgramProfile::Perf(strategy)) => {
+            run_cfg.profiler(*strategy);
+        }
+        None => {}
+    }
+    let run_engine = Engine::new(&run_cfg)?;
+    if let Some(p) = profile {
+        let copying = matches!(collector, Collector::Auto | Collector::Copying);
+        begin_program_profile(p, &run_engine, copying);
+    }
     let gc_stats = maybe_install_gc_stats();
     // The program's print output goes to THIS process's stdout, so stdout is the
     // stream the auto rule asks about — a `vl run p.vl > log` is escape-free even
@@ -9504,6 +9588,7 @@ fn pump_session(
     let keep_dir = keep_modules_dir(&mut store, &inst)?;
     arm_cls_census(&inst, &mut store);
     arm_place_sig(&inst, &mut store)?;
+    arm_test_fault(&inst, &mut store)?;
     // `$VL_IR_SHADOW`: as `compile_vl_instance` sets it, for the rows this pump reports.
     if ir_shadow_on() {
         if let Ok(set) = inst.get_typed_func::<i32, i32>(&mut store, "setIrShadow") {

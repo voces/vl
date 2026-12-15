@@ -210,8 +210,17 @@ many times and do not notice. If yours does not, V8's `--no-liftoff` flag (in De
 
 ## Profiling and peak memory
 
-Build with `--names` so that a profiler shows function names instead of `wasm-function[N]`.
-The names are kept through `-O` and `-O3`.
+To find where a program spends its time:
+
+1. Run it with `vl run main.vl --profile`.
+2. Read the stderr line: the compile time, the run time, and the GC collections and peak live set.
+3. Open the `vl-profile.json` it wrote at [profiler.firefox.com](https://profiler.firefox.com).
+4. In the Call Tree tab, invert the call stack to see the functions that take the most samples.
+5. Change the hot function and run step 1 again to compare.
+
+`--profile=perf` serves Linux `perf` instead; [`docs/cli.md`](../cli.md) has the details. For a
+module you ship, build with `--names` so that any profiler shows function names instead of
+`wasm-function[N]`. The names are kept through `-O` and `-O3`.
 
 A program that allocates many large number lists on every pass of a loop can reach a much
 higher peak memory than one that allocates them once. Reuse scratch lists across passes.

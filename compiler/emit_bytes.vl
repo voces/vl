@@ -7,6 +7,7 @@
 import { f32Bytes, f64Bytes, gIeeeOverflow } from "./emit_bignum"
 import { i32ListHas } from "./listutil"
 import { i32ToStr } from "./ast"
+import { emitCurSrcIx } from "./src_cursor"
 import {
   MAP_KEY_F64,
   MAP_KEY_I32,
@@ -1270,7 +1271,15 @@ export function vidHeapsReset() {
 export function vidHeapSet(heapIdx: i32, id: i32) {
   const was = vidHeaps[heapIdx] ?? -2
   if was == -2 || (was == -1 && id >= 0) { vidHeaps[heapIdx] = id }
-  if was >= 0 && id >= 0 && id != was { vidSplit[heapIdx] = true }
+  if was >= 0 && id >= 0 && id != was {
+    // A heap read statically holds one tag: a second must arrive before any read froze it.
+    if vidFrozen[heapIdx] ?? false {
+      return emitFail(
+        "emitProgram: internal: a second tag joins a union arm whose reads were made static",
+      )
+    }
+    vidSplit[heapIdx] = true
+  }
   return 0
 }
 // Gives heap `sub`, which carries the id for no union member of its own (-1), the tag of its
@@ -1805,6 +1814,13 @@ export function fbRefNullNone() {
   wU8(HT_NONE) // none abstract heaptype (0x71)
   return 0
 }
+// `ref.null` (0xd0) and the heap type `ht` a reference valtype already encodes after its prefix.
+export function fbRefNullEncoded(ht: u8[]) {
+  wU8(OP_REF_NULL) // 0xd0 ref.null
+  wBytes(ht)
+  return 0
+}
+
 // `ref.null <heaptype>` (0xd0 <s33>) — a typed null (a missing map value, etc.).
 export function fbRefNull(heapIdx: i32) {
   wU8(OP_REF_NULL) // 0xd0 ref.null
@@ -1854,12 +1870,10 @@ export function pkBackAt(row: i32): i32 {
 const PK_ROW_MSG = "emitProgram: a packed list's storage width did not resolve from its checked type"
 
 export function emitFail(msg: string) {
-  // Anchor the diagnostic at the function currently being lowered (if any), so
-  // the emit failure carries a source span instead of rendering positionless. Inside the
-  // SYNTHETIC start function there is no such function — the cursor still names the last
-  // user body — so the top-level statement cursor wins whenever it is armed.
-  if emitCurStmtIx >= 0 { return emitFailAt(msg, emitCurStmtIx) }
-  return emitFailAt(msg, emitCurFnIx)
+  // The IR statement's source node, else the start function's top-level statement (the function
+  // cursor still names the last user body there), else the function being lowered.
+  const at = if emitCurSrcIx >= 0 { emitCurSrcIx } else if emitCurStmtIx >= 0 { emitCurStmtIx } else { emitCurFnIx }
+  return emitFailAt(msg, at)
 }
 // The node-anchored form. `emitCurFnIx` names a whole function, wrong for a top-level
 // statement since the start function lowers after every user body — the cursor would
@@ -3655,7 +3669,7 @@ export function fbRefNullOfKind(kind: VKind, structIdx: i32) {
   return 0
 }
 // Whether `kind` reads its heap from a table by slot: a struct, variant or ref-list kind.
-function fbTableKind(kind: VKind): boolean {
+export function fbTableKind(kind: VKind): boolean {
   return kind == "struct"
     || kind == "nulstruct"
     || kind == "variant"
@@ -3666,7 +3680,7 @@ function fbTableKind(kind: VKind): boolean {
 
 // The slot `kind`'s heap is read at (`armStructSlot`), or -1 for a table kind whose slot never
 // resolved or is past its table, which names no interned heap.
-function fbShapedSlot(kind: VKind, structIdx: i32): i32 {
+export function fbShapedSlot(kind: VKind, structIdx: i32): i32 {
   const si = armStructSlot(kind, structIdx)
   if !fbTableKind(kind) { return si }
   const n = if kind == "reflist" || kind == "nulreflist" { rlWrapIdx.length } else { sHeapIdx.length }

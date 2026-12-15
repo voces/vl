@@ -3,6 +3,7 @@
 // operands, each operation appends its node to the body being built, and a reference the helper
 // holds is a raw rep at its wasm heap type. Each body lowers to the bytes its hand-written
 // writer wrote; a loop exit is `if c { br }`, the `br_if` form, never `if !c {} else { br }`.
+import { oiOf, ovOf } from "./ir"
 import {
   IrFn,
   IrNode,
@@ -167,19 +168,19 @@ function put(n: IrNode) { hb[hb.length - 1].push(node(n, I32())) }
 function param(rep: i32): OVar {
   const v = irVarNew(hf, rep, tyOf(rep), "param", hf.irParams.length)
   hf.irParams.push(v)
-  return { ov: v }
+  return ovOf(v)
 }
 
 // A local at wasm slot `slot`; -1 for a valued block's out, which stays on the stack.
 function local(rep: i32, slot: i32): OVar {
-  return { ov: irVarNew(hf, rep, tyOf(rep), "local", slot) }
+  return ovOf(irVarNew(hf, rep, tyOf(rep), "local", slot))
 }
 
 // A temp of rep `rep` defined by `r`, for one later use.
 function def(rep: i32, r: Rhs): Opnd {
   const t = irVarNew(hf, rep, tyOf(rep), "temp", -1)
   hb[hb.length - 1].push(node({ lDst: t, lRhs: r }, rep))
-  return { ov: t }
+  return ovOf(t)
 }
 
 function op(rep: i32, o: PrimOp, a: Opnd, b: Opnd): Opnd {
@@ -219,9 +220,9 @@ function tee(d: OVar, v: Opnd): Opnd {
   return raw(r, "tee", -1, [v], d.ov)
 }
 
-function i32(x: i32): Opnd { return { oiRep: I32(), oiBits: x } }
+function i32(x: i32): Opnd { return oiOf(I32(), x) }
 
-function f64(x: f64): Opnd { return { oiRep: F64(), oiBits: f64bits(x) } }
+function f64(x: f64): Opnd { return oiOf(F64(), f64bits(x)) }
 
 function set(d: OVar, s: Opnd) { put({ asDst: d.ov, asSrc: s }) }
 
@@ -544,10 +545,7 @@ export function irStrIndexOfFnCode(out: u8[]): i32 {
   set(pe, add(ps, sub(m, i32(1))))
   set(lastc, byteAt(pb, pe))
   set(skip, sub(m, i32(1)))
-  set(
-    mask,
-    op(I64(), "shl", { oiRep: I64(), oiBits: 1 }, instr(I64(), 0xad, [lastc])),
-  )
+  set(mask, op(I64(), "shl", oiOf(I64(), 1), instr(I64(), 0xad, [lastc])))
   // The filter and the shift, over every byte of `sub` but its last.
   set(j, ps)
   open()
@@ -559,7 +557,7 @@ export function irStrIndexOfFnCode(out: u8[]): i32 {
       I64(),
       "or",
       mask,
-      op(I64(), "shl", { oiRep: I64(), oiBits: 1 }, instr(I64(), 0xad, [c])),
+      op(I64(), "shl", oiOf(I64(), 1), instr(I64(), 0xad, [c])),
     ),
   )
   const again = test("eq", c, lastc)
@@ -599,14 +597,10 @@ export function irStrIndexOfFnCode(out: u8[]): i32 {
   const bit = op(
     I64(),
     "shl",
-    { oiRep: I64(), oiBits: 1 },
+    oiOf(I64(), 1),
     instr(I64(), 0xad, [byteAt(sb, add(k, i32(1)))]),
   )
-  const absent = test(
-    "eq",
-    op(I64(), "and", mask, bit),
-    { oiRep: I64(), oiBits: 0 },
-  )
+  const absent = test("eq", op(I64(), "and", mask, bit), oiOf(I64(), 0))
   open()
   set(k, add(k, m))
   when(absent, close())
@@ -1348,7 +1342,7 @@ export function irMapProbeI64FnCode(out: u8[]): i32 {
   )
   const a = close()
   open()
-  set(o, { oiRep: BOOL(), oiBits: 0 })
+  set(o, oiOf(BOOL(), 0))
   exitIf(ifValue(c, o, a, close()), 0)
   probeBackEdge(slot, mask, start, 1)
   blockLoop(0, close())
@@ -1383,7 +1377,7 @@ export function irMapProbeF64FnCode(out: u8[]): i32 {
   set(o, test("eq", raw(I64(), "bits64", -1, [stored], 0), bits))
   const a = close()
   open()
-  set(o, { oiRep: BOOL(), oiBits: 0 })
+  set(o, oiOf(BOOL(), 0))
   exitIf(ifValue(c, o, a, close()), 0)
   probeBackEdge(slot, mask, start, 1)
   blockLoop(0, close())
@@ -1400,7 +1394,7 @@ export function irMapGetFnCode(out: u8[], row: i32): i32 {
   const mTy = mapTypeIdxOf(gMapGetShape[row])
   begin(I32())
   const m = param(arr(mTy, true))
-  let ent: OVar = { ov: -1 }
+  let ent: OVar = ovOf(-1)
   if gMapGetStrKey[row] {
     const key = param(str())
     const h = local(I32(), 2)
@@ -1652,7 +1646,7 @@ export function irMapCompactFnCode(out: u8[], t: MapCompactTys): i32 {
   exitIf(test("ge", i, count), 0)
   eff("array.set", aTy(), [field(m, mapTy, 2, arr(aTy(), true)), i, i32(0)], 0)
   const seqs = field(m, mapTy, 7, arr(ia64TypeIdx, true))
-  eff("array.set", ia64TypeIdx, [seqs, i, { oiRep: I64(), oiBits: -1 }], 0)
+  eff("array.set", ia64TypeIdx, [seqs, i, oiOf(I64(), -1)], 0)
   if t.keyStr {
     const kb = entryArr(m, mapTy, 0, t.keysWrap, t.keysBack)
     eff(
@@ -2366,7 +2360,7 @@ function eqUnionFnCode(out: u8[], l: i32, r: i32): i32 {
   const b = param(eqParamRep(r))
   const sa = eqUnionSide(l)
   const sb = eqUnionSide(r)
-  const none: OVar = { ov: -1 }
+  const none: OVar = ovOf(-1)
   const ta = if sa == 1 { local(I32(), 2) } else { none }
   const tb = if sb == 1 { local(I32(), if sa == 1 { 3 } else { 2 }) } else { none }
   const o = local(I32(), -1)

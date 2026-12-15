@@ -4,15 +4,15 @@
 
 **Status:** building. Built: the producer, the checker's readers, and over a box the run-time tag
 test; for brands, the relation and the decided rungs' veto. Step 3, below, lists what stays
-bounded: a record read outside a box, `match` and `as` over a union mixing covered arms with the
+bounded: a list of records read outside a box, `match` and `as` over a union mixing covered arms with the
 one a field test admits, a brand at the run-time tag ladder and at a literal-typed operand, and
 the known-arm refusal of an `is` at an instance and of a disjoint target.
 
 **Invariant.** `x is A` over records answers from one set per pattern `A`, keyed by runtime tag:
 every module variant assignable to `A` (width included), plus each whose fields only meet `A`'s
-literal sets, in by a field test. The static answer is that set read at a statically known tag,
-and the test, narrowing, `as`, `match` coverage, the arm hint and [`arm-lead`](arm-lead.md)'s
-own-tag boxes all read it. For a pattern of any kind, a member of the same structure that the
+(a literal set, or a nested record in its set), in by a field test. The static answer is that set
+read at a statically known tag, and the test, narrowing, `as`, `match` coverage, the arm hint
+and [`arm-lead`](arm-lead.md)'s own-tag boxes all read it. For a pattern of any kind, a member of the same structure that the
 pattern delivers to but that does not deliver to the pattern (a read-only view of it, T6.2)
 narrows to itself, never to the pattern.
 
@@ -103,7 +103,8 @@ over a hole or type-parameter operand at its instance, and a disjoint target, ar
   - the emitter's rung and arm tests (`compiler/emit_plan_union.vl:isArmOf`,
     `compiler/emit_value_sites.vl:exactUnionLacksTwin`, `compiler/wasmEmit.vl:variantIsArmOf`,
     `compiler/emit_plan_union.vl:variantRowArmOf`, `compiler/emit_variant_sig.vl:crossTagFitRows`,
-    `compiler/emit_variant_sig.vl:recvCanHold`, `compiler/emit_plan_union.vl:recNeverFitsArm`).
+    `compiler/emit_variant_sig.vl:recvCanHold`, `compiler/emit_plan_union.vl:recNeverFitsArm`,
+    and the `pin` rung's `compiler/emit_plan_union.vl:isPinUnrelated`).
 
 ## How it would be built
 
@@ -179,14 +180,12 @@ the same rows. A template and each instance over a box answer alike.
   coverage and `as`, but the else arm's residual (`compiler/check_relate_core.vl:subtractTy`,
   matching by `sameVariantTy`) keeps it, so the else side, and a later `match` arm, still hold the
   view;
-- `isTestMemberAnswer` answers "no" for a member of another field-name set that the pattern does
-  not cover, as an unboxed record's row does: a downward test is not yet never, since a flow join
-  may name a narrower arm than the box holds;
-- the field test on a lone record or a list of records (`recFitNarrowedFields`, `tysShareValue`)
-  is built over one field-name set, so a wider record in by a field test answers by its row, and
-  `as` refuses it there; and `isTestMemberAnswer` answers a list of records of another field-name
-  set "no", covered or not, because the list readers (`listIsFitsAcrossRecs`, `tysShareValue`, the
-  list lowering) test the element's field-name set; it moves to the set when they do;
+- `isTestMemberAnswer` answers "no" for a member the pattern widens (a downward test), as an
+  unboxed record's row does: a downward test is not yet never, since a flow join may name a
+  narrower arm than the box holds;
+- `isTestMemberAnswer` answers a list of records of another field-name set "no", covered or not,
+  and `tyTestMemberFit` relates two lists by `assignable`, not by the element's set, so a list of
+  wider records is never `is` a list of the pattern; it moves to the set when they do;
 - a union holding the one arm a field test admits beside covered arms has no tested-members
   answer (`tyTestMeet` and `recPartFitArm` decline the mix), so `match A` over it is refused at
   check, `as A` is refused, and a hole instance reading one of `A`'s fields there is refused at

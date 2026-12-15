@@ -3,9 +3,11 @@
 // typed lookup there can ask it.
 
 import { i32ToStr } from "./ast"
+import { fnrepTyIsId } from "./fnrep_decided"
 import { canonUnionMemberTysOf } from "./check_program"
 import {
   T,
+  TY_I32,
   TyArray,
   TyFunc,
   TyLit,
@@ -22,7 +24,13 @@ import {
 } from "./check_types"
 import { numLexFitsI32 } from "./emit_bignum"
 import { strLess } from "./emit_base"
-import { unTyKeyFirstRow } from "./emit_state"
+import {
+  fnrepIsTwinUnion,
+  fnrepOriginOf,
+  fnrepTwinSfxHas,
+  fnrepTwinSfxNote,
+  unTyKeyFirstRow,
+} from "./emit_state"
 import { strListHas } from "./listutil"
 import { flattenVariantsInto, unMemPeelAliasWrapper } from "./tyquery"
 
@@ -79,7 +87,7 @@ function utkTyText(ty: i32, path: i32[], cyc: i32[]): string {
     const texts: string[] = []
     for x in xs { texts.push(utkTyText(x, path, cyc)) }
     path.pop()
-    return "(" + utkTextOf(texts) + ")"
+    return "(" + utkTextOf(texts) + ")" + utkOriginSuffix(p)
   }
   const t = tyAt(ty)
   if t is TyArray {
@@ -149,7 +157,9 @@ function utkShapeText(ty: i32): string {
       out = out
         + t.objFieldNames[i]
         + ": #"
-        + i32ToStr(utkIdOf(utkMemberText(t.objFieldTypes[i])))
+        + i32ToStr(
+        utkIdOf(utkMemberText(utkFieldStoredTy(t.objFieldTypes[i]))),
+      )
       i = i + 1
     }
     out = out + "}"
@@ -168,6 +178,13 @@ function utkShapeText(ty: i32): string {
   utkShapeVer[ty] = cUserTypesVer
   utkShapeId[ty] = utkIdOf(out)
   return out
+}
+
+// The type a record field of type `ft` is keyed at: a function its set's rep stores as an id
+// keys as that `i32`, the storage its row lays it out at; any other field as itself.
+function utkFieldStoredTy(ft: i32): i32 {
+  if ft < 0 || ft >= T.tys.length || !(tyAt(ft) is TyFunc) { return ft }
+  return if fnrepTyIsId(ft) { TY_I32 } else { ft }
 }
 
 // `utkShapeText`'s memo, as `utkTyKeyText`'s, and the records and functions it is inside.
@@ -405,7 +422,24 @@ function utkTyKeyTextGo(ty: i32): string {
       wide.push(mt)
     }
   }
-  return utkTextOf(if widened { wide } else { texts })
+  return utkTextOf(if widened { wide } else { texts }) + utkOriginSuffix(ty)
+}
+
+// A twin union keys apart from its structural twins by its origin (`fnrepOriginOf`): `@` and the
+// id of the origin's members' text. A union minted later takes the suffix only where a twin of
+// that same origin took it.
+function utkOriginSuffix(ty: i32): string {
+  if ty < 0 || ty >= T.tys.length { return "" }
+  const u = ty
+  const from = fnrepOriginOf(u)
+  if from == u || from < 0 { return "" }
+  const mems: i32[] = []
+  if !canonUnionMemberTysOf(from, mems) { return "" }
+  const texts: string[] = []
+  for m in mems { texts.push(utkMemberText(m)) }
+  const sfx = "@" + i32ToStr(utkIdOf(utkTextOf(texts)))
+  if fnrepIsTwinUnion(u) { fnrepTwinSfxNote(sfx) }
+  return if fnrepTwinSfxHas(sfx) { sfx } else { "" }
 }
 
 // Appends the bases of literal set `m` to `out`, each once, and says whether `m` is one with an

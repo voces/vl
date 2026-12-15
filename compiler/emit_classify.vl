@@ -1,4 +1,7 @@
+import { adoptedTyAt } from "./check_core_state"
 import { luOvElemRow } from "./lu_arm_row"
+import { fnrepParamTyOf } from "./fnrep_state"
+import { idCanon } from "./symbols"
 import { tagCallArms } from "./tag_set_at"
 import { decidedListSlot } from "./fnrep_list_slot"
 import {
@@ -6,10 +9,12 @@ import {
   fnrepIdAt,
   fnrepLeafIdAt,
   fnrepParamIdAt,
+  fnrepStoredTyAt,
+  fnrepTyIsId,
 } from "./fnrep_decided"
 import { reachFirstDeadAt } from "./emit_reach_first"
 import { memberCallTakesBuiltin } from "./ir_member_rung"
-import { mapShapeAt, mapShapeOfMapAt } from "./emit_plan_map"
+import { mapShapeAt, mapShapeOfElemTy, mapShapeOfMapAt } from "./emit_plan_map"
 import { fnrepDecidedSome, fnrepResultTyOf } from "./fnrep_state"
 import { fnOwnLetKind } from "./fnrep_param_kind"
 import { callKeyedOwn, callOwnSigKey } from "./fnrep_call_key"
@@ -23,7 +28,7 @@ import { instHeaderCalleeSlot } from "./inst_ty"
 import { instLitRepUnionAt } from "./inst_delivery"
 import { SparseTable, sparseGet, sparseNew, sparseSet } from "./sparse_table"
 import { cloLiftCapN, cloLiftWrName, cloLiftWriteSlot } from "./ir_lift"
-import { tyClosedOr, tyHasNullMember } from "./tyquery"
+import { tyClosedOr, tyHasNullMember, tyHoldsHole } from "./tyquery"
 import { tyEqSealed, tySameSealed } from "./emit_ty_seal"
 import { sharedFieldArmNulSet } from "./emit_obj_lit_fits"
 import { unRowOfNullableKey } from "./emit_union_tykey_text"
@@ -142,7 +147,6 @@ import {
   litRetUnionIx,
   mapUnboxTyOf,
   nodeRepStamped,
-  nodeRepTyIxOf,
   recCopyTyOf,
 } from "./check_core_state"
 import { letDeclFn, nodeTyIsUnionAlias } from "./check_decl_scan"
@@ -174,6 +178,7 @@ import {
   nodeLitUnionMemberTexts,
   nodeNulLitUnionMemberTexts,
   nodeNulStructInnerName,
+  nodeTyInstEnter,
   nodeTyIsArrayish,
   nodeTyIsFunc,
   nodeTyIsLitUnionAlias,
@@ -189,7 +194,9 @@ import {
 } from "./check_node_tys"
 import {
   callBuiltRowOf,
+  elabTyClosed,
   fnTagBindHolds,
+  fnTagCallSplits,
   fnTagHoldsTy,
   fnTagListTy,
   fnTagSiteKeyed,
@@ -394,6 +401,8 @@ import {
   elabCallResultTy,
   elabDeclFnOf,
   elabDeliveredSlotTy,
+  elabEmitNodeTy,
+  elabEnclosingFn,
   elabFnReturnsRecordAt,
   elabFrameKeyOf,
   elabHasHolderMemberTy,
@@ -692,7 +701,7 @@ import {
   repSigTokOfTy,
   repSlotOfKind,
 } from "./emit_rep_slot"
-import { nameFieldCodeTy } from "./emit_shape_intern"
+import { internShapeDeepTy, nameFieldCodeTy } from "./emit_shape_intern"
 import {
   ALK_F64,
   ALK_I64,
@@ -913,6 +922,7 @@ import {
   declaredSlotOf,
   rlElemTyIxAt,
   rlSlotOfTy,
+  rlTagOpenKeyTy,
   sFieldIndex,
 } from "./emit_struct_order"
 import {
@@ -1217,7 +1227,7 @@ export function fnRetIsRecordRow(fe: i32): boolean {
 function cloRetResultTy(fe: i32): i32 {
   if fe >= 0 && fe < fRetTy.length && fRetTy[fe] >= 0 { return fRetTy[fe] }
   const fd = nodeAt(fnStmts[fe])
-  const at = if fd is FuncDecl && fd.fnRet >= 0 { nodeRepTyIxOf(fd.fnRet) } else { -1 }
+  const at = if fd is FuncDecl && fd.fnRet >= 0 { adoptedTyAt(fd.fnRet, -1) } else { -1 }
   return if at >= 0 { at } else { fnRetBuiltTy(fe) }
 }
 
@@ -1331,6 +1341,12 @@ function fnRetStampedRowTy(fe: i32): i32 {
 export function cloRetValSlot(fe: i32): i32 {
   if fe < 0 || fe >= fnStmts.length { return -1 }
   const k = cloRetValKind(fe)
+  // A record result FNREP decided is stored at its decided type's row.
+  const dt = fnrepResultTyOf(fe)
+  if dt >= 0 && (k == "struct" || k == "nulstruct") {
+    const dr = structRowOfRecordTy(nonNullTy(dt))
+    if dr >= 0 { return dr }
+  }
   const t = cloRetResultTy(fe)
   if t < 0 { return -1 }
   // A map result is keyed by its map shape, -1 where its type names none. An un-annotated result
@@ -2502,6 +2518,27 @@ export function letRecBuiltTy(d: i32, frame: i32): i32 {
   return if letBindTy(d, frame) == rb { rb } else { -1 }
 }
 
+// Annotated binding `letIx`'s type in function `fnIx`. A spelled type is the binding's type at the
+// instance's key: an instance's clone of the annotation copies the type column the template held,
+// which is one instance's adoption (D19269). A bare type parameter is the frame's binding of it,
+// which follows the storage its value is built at (D14426). -1 for an unannotated binding.
+export function letAnnTyAt(letIx: i32, fnIx: i32): i32 {
+  const d = nodeAt(letIx)
+  if !(d is LetDecl) || d.letType < 0 { return -1 }
+  const own = nodeTyAt(d.letType, fnIx)
+  const src = nodeSrcOr(letIx)
+  const sd = if src >= 0 && src < P.nodes.length { nodeAt(src) } else { null }
+  const st = if sd is LetDecl && sd.letType >= 0 { nodeAt(sd.letType) } else { null }
+  const sfx = elabEnclosingFn(src)
+  const sf = if sfx >= 0 && sfx < P.nodes.length { nodeAt(sfx) } else { null }
+  if st is TypeRef && sf is FuncDecl && strListHas(sf.fnTyParams, st.tyName) {
+    return own
+  }
+  const k = elabKeyOfFn(fnIx)
+  const kt = if k >= 0 { elabEmitNodeTy(src, k) } else { -1 }
+  return if kt >= 0 && elabTyClosed(kt) { kt } else { own }
+}
+
 // The type binding `letIx` holds inside `fnIx`: a storage alias's storage, its annotation's, else
 // its own.
 export function letBindTy(letIx: i32, fnIx: i32): i32 {
@@ -2509,10 +2546,13 @@ export function letBindTy(letIx: i32, fnIx: i32): i32 {
   if d is LetDecl {
     // A binding FNREP decided holds that storage; else a storage alias holds its storage (D17816).
     if fnrepDecidedTyAt(letIx, fnIx) >= 0 { return scopeTyAt(letIx, fnIx) }
+    // A local map is held at the mv slot its initializer stores, the IR's one answer.
+    const mh = letMapHeldTyFn(letIx, fnIx)
+    if mh >= 0 { return mh }
     const ast = elabAliasStorageTy(letIx)
     if ast >= 0 { return ast }
     // An annotation the instance leaves open holds the value written, as the check binds it (D17870).
-    const at = if d.letType >= 0 { nodeTyAt(d.letType, fnIx) } else { 0 - 1 }
+    const at = letAnnTyAt(letIx, fnIx)
     if at >= 0 && !tyHasTyVar(at) { return at }
     if d.letType < 0 || at >= 0 {
       const held = letHeldTyOf(letIx, d.letInit, fnIx)
@@ -2522,6 +2562,11 @@ export function letBindTy(letIx: i32, fnIx: i32): i32 {
   }
   return scopeTyAt(letIx, fnIx)
 }
+
+// The IR's `letMapHeldTy`, installed by `emitProgram` before any pass, since its module sits
+// above this one in the import graph; a read before that traps.
+function letMapHeldTyUnset(_d: i32, _fnIx: i32): i32 { return __trap__() }
+export let letMapHeldTyFn: (d: i32, fnIx: i32) => i32 = letMapHeldTyUnset
 
 // The record, union arm or list the un-annotated binding `letIx` of `init` is stored as where that
 // is another type than its own, else -1. A scalar binding holds its own type, so the rungs, which
@@ -2537,7 +2582,7 @@ function letHeldTyOf(letIx: i32, init: i32, fnIx: i32): i32 {
     return -1
   }
   // A function value whose own type's set is tagged is held as that set's id (D15039).
-  if fnTagTyIsTagged(own) { return own }
+  if fnrepTyIsId(own) { return own }
   // An un-annotated holder of open functions delivered whole at a closed type holds its slot
   // fact there, as an annotation of that type would (D17729, D17756).
   const sf = letDeliveredSlotTy(letIx, own, fnIx)
@@ -2612,7 +2657,7 @@ function letElemReadHeldTy(init: i32): i32 {
   // stamps on the read.
   const rl = if recv >= 0 { unwrapParen(recv) } else { -1 }
   let et = if rl >= 0 && nodeAt(rl) is ArrayLit { arrLitElemStamp(rl) } else { -1 }
-  const rs = if et < 0 && n is Index && nodeRepStamped(u) { nodeRepTyIxOf(u) } else { -1 }
+  const rs = if et < 0 && n is Index && nodeRepStamped(u) { adoptedTyAt(u, -1) } else { -1 }
   if (
     rs >= 0
     && rs < T.tys.length
@@ -2645,7 +2690,7 @@ function arrLitElemStamp(a: i32): i32 {
   for el in l.arrElems {
     const u = unwrapParen(el)
     if u < 0 || !nodeRepStamped(u) { return -1 }
-    const s = nodeRepTyIxOf(u)
+    const s = adoptedTyAt(u, -1)
     if (
       s < 0
       || s >= T.tys.length
@@ -2794,7 +2839,7 @@ function letJoinHeldTy(init: i32): i32 {
   if u < 0 || !nodeRepStamped(u) { return -1 }
   const o = nodeAt(u)
   if !(o is IfStmt) && !(o is MatchExpr) { return -1 }
-  const r = nodeRepTyIxOf(u)
+  const r = adoptedTyAt(u, -1)
   const own = nodeTyIxOf(u)
   if r < 0 || r >= T.tys.length || tySameSealed(r, own) { return -1 }
   if (
@@ -3297,6 +3342,7 @@ export function holderCallMember(callIx: i32, fnIx: i32): i32 {
 // The table slot beside binding `stmtIx`'s cell kind `k`: its rep's slot where the rep claims
 // the cell, the map shape its type names (nullable or not), else the list row, struct row or
 // variant row its initializer delivers; any other kind reads its slot off the type it holds.
+// The caller holds `fnIx`'s node-type frame (`nodeTyInstEnter`).
 export function letCellSlot(stmtIx: i32, fnIx: i32, k: VKind): i32 {
   letAnnMint(stmtIx)
   if k == "reflist" || k == "nulreflist" { letListRowMint(stmtIx, fnIx) }
@@ -3305,7 +3351,7 @@ export function letCellSlot(stmtIx: i32, fnIx: i32, k: VKind): i32 {
   // A map's shape is read off its type; a list's row is what its stores and initializer
   // deliver, which its type's rep cannot see.
   if k == "map" || k == "nulmap" { return letMapShapeOfTy(stmtIx, fnIx) }
-  if k == "reflist" { return letRefListSlot(stmtIx, fnIx) }
+  if k == "reflist" { return letRefListSlotOrMint(stmtIx, fnIx) }
   // A packed list's row is a function of its type alone.
   if k == "u8list" || k == "nulu8list" {
     return repSlotOfKind(k, letBindTy(stmtIx, fnIx))
@@ -3340,6 +3386,18 @@ function letListRowMint(letIx: i32, fnIx: i32) {
   return 0
 }
 
+// The row binding `letIx`'s list cell takes (`letRefListSlot`), else, where its element is a record
+// open only in tagged sets, the record's struct row and its list row minted by their rep.
+function letRefListSlotOrMint(letIx: i32, fnIx: i32): i32 {
+  const ls = letRefListSlot(letIx, fnIx)
+  const t = tyPeelNul(letBindTy(letIx, fnIx))
+  const e = if ls < 0 && t >= 0 && unMemIsRefElemArray(t) { tyRefArrElemOf(t) } else { -1 }
+  if e < 0 || !(tyAt(e) is TyObj) || rlTagOpenKeyTy(e) == e { return ls }
+  if structRowOfRecordTy(e) < 0 { internShapeDeepTy(e) }
+  unMemRefArrArmSlot(t)
+  return letRefListSlot(letIx, fnIx)
+}
+
 // Mints the rows binding `letIx`'s annotation names, on the read of its cell's slot.
 function letAnnMint(letIx: i32) {
   const ln = nodeAt(letIx)
@@ -3355,19 +3413,14 @@ export function letValuesBuiltApart(letIx: i32): boolean {
 // The map shape of binding `letIx`'s type in `fnIx`: the row of the record its values are
 // built at, else the shape its type names (`mapFindShapeOfTy`, Set codes included).
 export function letMapShapeOfTy(letIx: i32, fnIx: i32): i32 {
-  if letIx < 0 || letIx >= P.nodes.length { return -3 }
-  const bt = letBindTy(letIx, fnIx)
-  const mt = mapTyPeel(bt)
+  const mt = if letIx < 0 || letIx >= P.nodes.length { -1 } else { mapTyPeel(letBindTy(letIx, fnIx)) }
   if mt < 0 { return -3 }
   const ki = tyMapKeyKind(mt)
   const d = nodeAt(letIx)
-  if setShapeOfTy(mt) == 0 && d is LetDecl && d.letType < 0 {
-    const bv = recBuildElemTyOf(letIx)
-    if bv >= 0 {
-      const bs = mvSlotOfValTyK(bv, ki)
-      if bs >= 0 { return bs }
-    }
-  }
+  const un = d is LetDecl && d.letType < 0
+  const bv = if setShapeOfTy(mt) == 0 && un { recBuildElemTyOf(letIx) } else { -1 }
+  const bs = if bv >= 0 { mvSlotOfValTyK(bv, ki) } else { -1 }
+  if bs >= 0 { return bs }
   return mapFindShapeOfTy(mt, ki)
 }
 
@@ -3425,14 +3478,14 @@ function lckReset() {
   return 0
 }
 
-// `letCellKind`'s answer: a returned bundle's holder is that record (D15144), nullable where its
-// type holds null (a map read), then the rep the binding's type claims, a hole pin's type in this
-// instance, the annotation's kind, else the rep kind of the type it holds.
+// `letCellKind`'s answer: a returned bundle's holder is that record where the build minted it
+// (D15144), nullable where its type holds null (a map read), then the rep the binding's type
+// claims, a hole pin's type in this instance, the annotation's kind, else the rep kind of its type.
 function letCellKindGo(letIx: i32, fnIx: i32): VKind {
   // A keyed instance's `let` whose storage FNREP decided is held at that storage.
   const dk = fnOwnLetKind(fnStmtsPosOf(fnIx), letIx)
   if dk != null { return dk }
-  if holderRecordSigs(letIx, fnIx).length > 0 {
+  if holderRecordTy(letIx, fnIx) >= 0 {
     return if holderHoldsNull(letIx, fnIx) { "nulstruct" } else { "struct" }
   }
   // An un-annotated binding of a list read narrowed by `is K[]`, a name's or a field chain's, holds
@@ -4403,6 +4456,22 @@ let capInitAsk = false
 // The `fbValtype` kind for a captured variable `name` of lifted function `fe`, resolved
 // against the parent frame's binding — a param's annotation, or a local `let`'s cell in the
 // frame declaring it. Defaults to i32.
+// The kind FNREP decided for parameter `b` of frame `fx`, or null where it decided none.
+function capParamDecidedKind(b: i32, fx: i32): VKind | null {
+  const pos = if fx >= 0 { fnStmtsPosOf(fx) } else { -1 }
+  const fn = if pos >= 0 { nodeAt(fnStmts[pos]) } else { null }
+  if !(fn is FuncDecl) { return null }
+  let i = 0
+  while i < fn.fnParams.length {
+    if idCanon(fn.fnParams[i]) == idCanon(b) {
+      const t = fnrepParamTyOf(pos, i)
+      return if t >= 0 { repSigKindOfTy(t) } else { null }
+    }
+    i = i + 1
+  }
+  return null
+}
+
 export function captureValKind(fe: i32, name: string): VKind {
   const cps = captureLoopCopySrc(fe, name)
   if cps != "" { return captureValKind(fe, cps) }
@@ -4427,7 +4496,10 @@ export function captureValKind(fe: i32, name: string): VKind {
   const bn = nodeAt(b)
   match bn {
     Param => {
-      return vtKindOfType(parTyNode(b))
+      // The env field is the parameter as its declaring unit holds it: FNREP's decided storage,
+      // else its annotation's kind.
+      const pd = capParamDecidedKind(b, parentBindingFrameArenaOf(fe, name))
+      return pd ?? vtKindOfType(parTyNode(b))
     }
     LetDecl => {
       // The env field is the local's own cell, read in the frame declaring it. An un-annotated
@@ -4472,13 +4544,14 @@ export function captureValStructIdx(fe: i32, name: string) {
       return annValtypeSlotOf(parTyNode(b))
     }
     LetDecl => {
-      // The env field takes the local's own slot, read in the frame declaring it, beside the
-      // kind `captureValKind` gives it. A map's shape can be negative and is a real answer.
-      return letCellSlot(
-        b,
-        parentBindingFrameArenaOf(fe, name),
-        captureValKind(fe, name),
-      )
+      // The env field takes the local's own slot, read in the frame declaring it, its node types
+      // that frame's, beside the kind `captureValKind` gives it. A map's shape can be negative and
+      // is a real answer.
+      const pf = parentBindingFrameArenaOf(fe, name)
+      const was = nodeTyInstEnter(pf)
+      const sl = letCellSlot(b, pf, captureValKind(fe, name))
+      nodeTyInstEnter(was)
+      return sl
     }
     // No other binding has a captured slot.
     NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
@@ -4827,7 +4900,7 @@ function pinKindFitsTy(
   fnIx: i32,
 ): boolean {
   if fnIx < 0 || rowTy < 0 || rowTy >= T.tys.length { return true }
-  const lt = tyFieldTyOf(nodeRepTyIxOf(objIx), name)
+  const lt = tyFieldTyOf(adoptedTyAt(objIx, -1), name)
   if lt < 0 || !tyHasTyVar(lt) { return true }
   const valIx = objFieldVal(objIx, name)
   if valIx < 0 { return true }
@@ -4922,7 +4995,7 @@ function structIndexOfObjCtxGo(objIx: i32, fnIx: i32) {
     // Else the checker's own type for the literal names the row; a stamp still holding a
     // hole is no answer, so an instance reads its elaborated type instead.
     if nf > 0 {
-      const nt = nodeRepTyIxOf(objIx)
+      const nt = adoptedTyAt(objIx, elabKeyAt(fnIx))
       if nt >= 0 && !tyHasTyVar(nt) && !tyHasInferHole(nt) {
         const nr = repRowOfTyStruct(nt, sScanLim())
         if nr >= 0 { return nr }
@@ -4952,7 +5025,7 @@ function objLitTaggedFieldRow(objIx: i32, fnIx: i32): i32 {
     const ft = ot.objFieldTypes[i]
     const fv = objFieldVal(objIx, ot.objFieldNames[i])
     const vt = if fv >= 0 { nodeTyAt(fv, fnIx) } else { -1 }
-    const tagged = vt >= 0 && (fnTagTyIsTagged(vt) || fnTagHoldsTy(vt))
+    const tagged = vt >= 0 && (fnrepTyIsId(vt) || fnTagHoldsTy(vt))
     if tagged && vt != ft {
       tys.push(vt)
       moved = true
@@ -5955,6 +6028,16 @@ export function topLambdaRecordFe(cfx: i32): i32 {
   return fe
 }
 
+// Whether a call `ix` through a callee typed `t`, a function type holding a hole, is keyed at its
+// own signature: not where its set's results split there.
+function calleeHoleKeyed(t: i32, ix: i32): boolean {
+  return t >= 0
+    && t < T.tys.length
+    && tyAt(t) is TyFunc
+    && tyHoldsHole(t)
+    && !fnTagCallSplits(ix)
+}
+
 export function cloCallSigKey(callIx: i32, fnIx: i32) {
   const c = nodeAt(callIx)
   if c is Call {
@@ -6100,8 +6183,10 @@ export function cloCallSigKey(callIx: i32, fnIx: i32) {
     }
     // A callee typed an open function (a set of generic members, a field read at an open type)
     // is at the call's own argument and result types, where each member is instanced (D16830);
-    // not a set whose members' results split there, which has no one signature.
-    if fnTagSiteKeyed(open, callIx, nodeTyAt(callIx, fnIx)) {
+    // not a set whose members' results split there, which has no one signature. So is a callee
+    // holding a hole (a hole lambda's value), whose each call's result is that call's own (D19323).
+    if fnTagSiteKeyed(open, callIx, nodeTyAt(callIx, fnIx))
+      || calleeHoleKeyed(open, callIx) {
       const sk = callOwnSigKey(callIx, fnIx)
       if sk != "" && cloSigPosOfKey(sk) >= 0 { return sk }
     }
@@ -6380,8 +6465,9 @@ export function forInWalkKind(iterIx: i32, fnIx: i32): VKind | null {
   return listRepOrNull(k)
 }
 
-// The type the iterable `iterIx` holds in `fnIx`: the type its instance re-checked it at where
-// that instance reads it unnarrowed, else the storage `readContainerTyAt` reads.
+// The type the iterable `iterIx` holds in `fnIx`: a keyed instance's decided storage, else the type
+// its instance re-checked it at where that instance reads it unnarrowed, else the storage
+// `readContainerTyAt` reads.
 function forInIterTyAt(iterIx: i32, fnIx: i32): i32 {
   const r = unwrapParen(iterIx)
   // A union walk's arm reads the iterable at that arm.
@@ -6389,6 +6475,9 @@ function forInIterTyAt(iterIx: i32, fnIx: i32): i32 {
     const ov = luOvTyOf(r)
     if ov >= 0 { return ov }
   }
+  // A keyed instance's iterable FNREP re-typed is walked at its decided storage.
+  const dt = if elabKeyAt(fnIx) >= 0 { fnrepDecidedTyAt(r, fnIx) } else { -1 }
+  if dt >= 0 { return dt }
   const el = elabClosedTyAt(r, fnIx)
   if el >= 0
     && elabFrameKeyOf(fnIx) >= 0
@@ -6495,7 +6584,9 @@ export function forInVarStructIdx(iterIx: i32, fnIx: i32): i32 {
       if mvs >= 0 { return mvInnerMapShape(mvs) }
       const rs = listRowOfExpr(iterIx, fnIx)
       if rs >= 0 && rs < rlElemTyIx.length { return rlElemMapShape(rs) }
-      return -1
+      // A list with no row (its template type a hole the instance closes): the shape the
+      // instance's element type names.
+      return mapShapeOfElemTy(e, iterIx)
     }
     // A packed list element: the loop var is typed at its row.
     "u8list" | "nulu8list" => {
@@ -7299,6 +7390,9 @@ export function arrLitUnionElemName(arrIx: i32, fnIx: i32): string {
 // its first element is a struct or variant object literal, or its type there is a ref list.
 // An empty literal is not detectable here; its kind comes from the destination.
 export function arrLitIsRef(arrIx: i32, fnIx: i32) {
+  // A keyed instance's literal FNREP re-typed is a ref list where its decided storage is.
+  const dt = if elabKeyAt(fnIx) >= 0 { fnrepDecidedTyAt(arrIx, fnIx) } else { -1 }
+  if dt >= 0 { return repOfTy(dt).rdKind == "reflist" }
   return arrLitIsRefTpl(arrIx, fnIx) || arrLitFrameRefTy(arrIx, fnIx) >= 0
 }
 
@@ -7555,7 +7649,7 @@ export function arrLitRowTyIn(arrIx: i32, fnIx: i32): i32 {
   if et < 0 && arrLitLeadIsList(arrIx) {
     et = tyRefArrElemOf(nodeTyInOf(arrIx, fnIx))
   }
-  if et < 0 { et = tyRefArrElemOf(nodeRepTyIxOf(arrIx)) }
+  if et < 0 { et = tyRefArrElemOf(adoptedTyAt(arrIx, elabKeyAt(fnIx))) }
   return rlRowTyOfElem(et)
 }
 
@@ -7795,7 +7889,7 @@ function arrLitInstElemRow(arrIx: i32, fnIx: i32): i32 {
   }
   const si = structRowOfRecordTy(litRepTyAt(e0, fnIx))
   if si < 0 || si >= sNames.length { return -1 }
-  if si == structRowOfRecordTy(nodeRepTyIxOf(e0)) { return -1 }
+  if si == structRowOfRecordTy(adoptedTyAt(e0, elabKeyAt(fnIx))) { return -1 }
   return if si < sTyIx.length && rlSlotOfTyOrTwin(sTyIx[si]) >= 0 { si } else { -1 }
 }
 
@@ -8038,12 +8132,12 @@ export function anonFieldCode(valIx: i32) {
   // DECLARED twin (D1008). Asked here ahead of all three guessing rungs because they read the
   // literal's own type and a bare `[7]` never infers `u8[]`; `nodeRepTyIxOf` carries the
   // destination it adopts, which is the one thing that can see the difference (D1854).
-  if tyPackedElem(nodeRepTyIxOf(valIx)) != null { return FC_U8_LIST }
+  if tyPackedElem(adoptedTyAt(valIx, -1)) != null { return FC_U8_LIST }
   const syn = anonFieldCodeSyn(valIx)
   if syn >= 0 { return syn }
   // A field whose value is the `null` unit type stores its `nullref` slot, the code the
   // declared twin gets (D4671).
-  if tyIsNullUnit(nodeRepTyIxOf(valIx)) { return FC_NUL_NONE }
+  if tyIsNullUnit(adoptedTyAt(valIx, -1)) { return FC_NUL_NONE }
   // A literal-union field value is the interned i32 atom, code 0 — the rule
   // `nameFieldCodeTy` states for the DECLARED twin, which this ladder lacked. Ahead of the
   // box rung below, since a literal union also registers as a union NAME and would otherwise
@@ -10106,7 +10200,7 @@ function structIndexOfRep(exprIx: i32, fnIx: i32): i32 {
     ty = readRepOf(rx, fnIx).rrStoreTy
   }
   if ty < 0 {
-    ty = if nodeRepStamped(rx) { nodeRepTyIxOf(rx) } else { nodeTyAt(rx, fnIx) }
+    ty = if nodeRepStamped(rx) { adoptedTyAt(rx, elabKeyAt(fnIx)) } else { nodeTyAt(rx, fnIx) }
   }
   if ty < 0 { return -1 }
   const k = repOfNodeAt(rx, ty).rdKind
@@ -10340,7 +10434,7 @@ function fnDeclRetRecNodeAt(sid: i32, name: string, fnIx: i32, at: i32): i32 {
 // The row of return annotation `drn`'s own record type, its rep's row; -1 when it has none.
 function fnDeclRetOwnRow(drn: i32): i32 {
   if drn < 0 { return -1 }
-  return repRowOfTyStruct(nodeRepTyIxOf(drn), sScanLim())
+  return repRowOfTyStruct(adoptedTyAt(drn, -1), sScanLim())
 }
 
 // The row a call's result is stored at: a named callee's return descriptor or declared
@@ -10425,12 +10519,13 @@ export function structIndexOfLet(letIx: i32, fnIx: i32) {
     if d.letType >= 0 {
       const lt = nodeAt(d.letType)
       if lt is TypeRef {
-        // The arena rung: this is the emitter's hottest name query and it holds a node, so it
-        // can ask by type. `structIndexByName` finds the row interned under this spelling,
-        // while `structIndexOfTy` finds the first row denoting this type, possibly a
-        // structurally identical twin. Revert this rung if a pair ever surfaces with `repStructSlotsTwin == 0`.
-        let si = structIndexOfTy(nodeTyIxOf(d.letType))
-        if si < 0 { si = structRowOfRecordTy(nodeTyIxOf(d.letType)) }
+        // A literal initializer's row is the binding's: one row per instance type, the one the
+        // literal is built at (D19269: two instances' records are structural twins).
+        const ini = if d.letInit >= 0 { nodeAt(unwrapParen(d.letInit)) } else { null }
+        if ini is ObjLit || ini is ArrayLit {
+          return structIndexOfExpr(d.letInit, fnIx)
+        }
+        const si = structRowOfRecordTy(nodeTyAt(d.letType, fnIx))
         if si >= 0 { return si }
         // A nullable annotation resolves its non-null part, as `collectAnnShapes` interned it:
         // needed when the initializer is a bare `null`, with no struct literal to infer from.
@@ -11815,7 +11910,7 @@ function unionNameOfExprGo(exprIx: i32, fnIx: i32) {
 // A tagged set's `F | null` is stored as its nullable id, `i32 | null`; any other type is itself.
 export function nulTagIdRepTy(t: i32): i32 {
   const n = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
-  return if n is TyNullable && !nhInnerOpen(n.nInner) && fnTagTyIsTagged(n.nInner) { mkNullableTy(TY_I32) } else { t }
+  return if n is TyNullable && !nhInnerOpen(n.nInner) && fnrepTyIsId(n.nInner) { mkNullableTy(TY_I32) } else { t }
 }
 
 // The union name a call `e` returns: a declared callee's annotated or inferred return, then the
@@ -11843,7 +11938,7 @@ function unionNameOfCall(e: Call, exprIx: i32, fnIx: i32): string {
         if arw >= 0 {
           // The call's own type, or its literal leaves widened, stands for the annotation's row
           // where the two fold to one row; a literal-union annotation folds to its base's.
-          const cty = nulTagIdRepTy(nodeTyIxOf(unwrapParen(exprIx)))
+          const cty = nulTagIdRepTy(fnrepStoredTyAt(unwrapParen(exprIx), fnIx))
           if unRowOfTyKey(cty) == arw || unRowOfTyKey(widenLitTy(cty)) == arw {
             unNameRowLast = arw
             return tyNameOf(fn.fnRet)
@@ -12014,7 +12109,7 @@ export function nicheReadRefOf(ix: i32, fnIx: i32): string {
   if inner < 0 || inner >= T.tys.length { return "" }
   return match tyAt(inner) {
     TyArray => "list"
-    TyFunc => if fnTagTyIsTagged(inner) { "" } else { "closure" }
+    TyFunc => if fnrepTyIsId(inner) { "" } else { "closure" }
     TyMap => "map"
     TyPrim | TyErr | TyObj | TyUnion | TyNullable | TyVar | TyLit | TyNeg => ""
   }
@@ -12141,7 +12236,7 @@ export function litRetArmRow(ix: i32): i32 {
   const src = nodeSrcOf(ix)
   if u < 0 && src >= 0 { u = litRetUnionIx[src] ?? -1 }
   if u < 0 { return -1 }
-  return variantRowInRowOfTy(unRowOfTyKey(u), nodeRepTyIxOf(ix))
+  return variantRowInRowOfTy(unRowOfTyKey(u), adoptedTyAt(ix, -1))
 }
 
 // The variant row `objVariantNameCtx` names, or -1. Twin arms can share one spelling, so a
@@ -14418,8 +14513,12 @@ export function exprString(exprIx: i32, fnIx: i32) {
         }
         // A string-returning function value's resolved `>S` sig, except an aliased litunion
         // call whose checker type softens to `string` while `call_ref` reps the i32 atom.
-        if calleeReturnsStringOfRead(e.callFn, fnIx) {
-          if !nodeTyIsLitUnionAlias(exprIx) { return true }
+        if calleeReturnsStringOfRead(e.callFn, fnIx)
+          && !nodeTyIsLitUnionAlias(exprIx) {
+          // A call the checker typed closed is that type (D15114), not the alias's first instance.
+          if !callTyClosedIn(exprIx, fnIx) { return true }
+          const rt = nodeTyInOf(exprIx, fnIx)
+          if tyKindOf(rt) == TK_STR || tyIsBareStrLit(rt) { return true }
         }
       }
       // A value call the generic body shares, typed at a hole this instance pins (D3117), through
@@ -14696,10 +14795,10 @@ function identIsBoundClosureGo(readIx: i32, fnIx: i32): boolean {
   return false
 }
 
-// Whether expression `exprIx` of frame `fnIx` is a member id: the storage FNREP decided there,
-// else its type's set is tagged.
+// Whether expression `exprIx` of frame `fnIx` is a member id, at its type there (FNREP's decided
+// type first).
 export function exprTypedTagId(exprIx: i32, fnIx: i32): boolean {
-  return exprIx >= 0 && fnrepIdAt(exprIx, fnIx, nodeTyAt(exprIx, fnIx))
+  return exprIx >= 0 && fnrepTyIsId(nodeTyAt(exprIx, fnIx))
 }
 
 // True if the expression at `exprIx` evaluates to a function value (a closure

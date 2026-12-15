@@ -111,6 +111,10 @@ function-storage class below, a box rep does not, and several paths turn a value
   move (`compiler/ir_verify_facts.vl:irNoteVerifyFacts`); removed by B1b.
 - Legacy: a built-at type stamped beside a node's checked type is a second producer of the type a
   rep is taken from; removed by B1b.
+- Legacy: a value `if`'s blocktype is taken from the checker node's join plan
+  (`compiler/emit_plan_if_join.vl:ifRefJoinOf`, `ifJoinPlanOf`) before the out's rep, which decides
+  it (`compiler/ir_lower.vl:repLocalValtype`) only where the plan names none, and nothing checks
+  that the two agree off the plan path; removed when `valuedIfOpen` opens every join at its out's rep.
 - Legacy: rep classifiers in `emit_*.vl` and `wasmEmit.vl` (`VKind` ladders, name- and frame-keyed
   predicates) answer for many sites and the IR builder asks them, measured by
   `scripts/rep-classifier-census.vl`; removed by the TOTAL ratchets.
@@ -119,6 +123,13 @@ function-storage class below, a box rep does not, and several paths turn a value
   its signature) share a node and can sit on two heaps; the row beside the value names the heap
   (`irVarRow`, `irVarHeapOf`), and a hole record is filled per unit
   (`compiler/ir.vl:irRecHeapNote`). Removed with R4's tag decision.
+- List types whose ref-list wrappers differ (a map element's key type, for one) share a list node;
+  the type beside the value names the wrapper (`compiler/ir_verify_facts.vl:rlSlotKeyed`, read by
+  `refRepValtypeAt`, `compiler/ir_lower.vl:repLocalValtype` and `lwRepHeap`), the node's own type
+  only where none is given: the verifier's noted valtype and `repStoresAs`
+  (`compiler/ir_verify_facts.vl:refRepValtype`), a module cell's decided valtype
+  (`compiler/ir_lower.vl:cellDecidedValtype`) and a helper local (`helperValtype`). Removed when
+  the list node names its wrapper.
 - A record with no row of its own that is stored at a declared record's struct row keeps a node of
   its own; its storage row is read beside it (`compiler/emit_rep.vl:askRecordRowTy`, and a map
   value's through `rtMapValTy`), because that row is not final when the node is minted and nothing

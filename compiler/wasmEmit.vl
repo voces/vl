@@ -1,8 +1,12 @@
 import { recArmTagIn } from "./ir_union"
-import { fnrepLeafIdAt, fnrepSetIdAt } from "./fnrep_decided"
+import {
+  fnrepLeafIdAt,
+  fnrepResultStoredTy,
+  fnrepTyIsId,
+} from "./fnrep_decided"
 import { strEqCoreIsStr, strScrField } from "./ir_str_view_bytes"
 import { callRefBundleTail } from "./fnrep_conv"
-import { callDispatchesTag, tagCallArms } from "./tag_set_at"
+import { tagCallArms } from "./tag_set_at"
 import {
   mapShapeFoldSet,
   mapShapeIsMono,
@@ -25,7 +29,6 @@ import { cloLiftCalleeOf, rootStmtSet } from "./ir_lift_scan"
 import { cloLiftWriteCount, cloLifted, cloLiftedFes } from "./ir_lift"
 import {
   asgNameWiderRow,
-  cloRetValSlot,
   identLetOfRead,
   letOpenCallWidth,
   memObjVariantIndex,
@@ -60,7 +63,6 @@ import {
   bundleRetParamOf,
   bundleSigsOfParam,
 } from "./emit_bundle"
-import { mintCallSplitSet } from "./check_mint"
 import {
   nodeArrayElemIsNulLitUnion,
   nodeEqCmpKind,
@@ -215,7 +217,6 @@ import {
   tyIsStructBearingUnion,
   tyIxIsFunc,
   tyLitMemberTexts,
-  tyMayHoldFn,
   tyNulLitUnionInner,
   tyPrimNameOf,
   tySame,
@@ -1365,7 +1366,6 @@ import {
   narrowedNulLitPinBoxKey,
   nulNicheRecoverOwed,
   refIfArmNeedsRecordCopy,
-  refListSlotOfExprStrict,
   scalarListElemKind,
   scalarListElemOfListKind,
   unionArmVariantForStructExpr,
@@ -1614,6 +1614,7 @@ import {
   isBoxGuardPlain,
   isRecvStageRep,
   isTestValuePrimName,
+  isTestedTyAt,
   isTestsStorage,
   isWholeOfOneListUnion,
   listArmHeapOf,
@@ -6359,10 +6360,11 @@ function emitListIsAcrossRepsAt(
 
 const LIST_ARM_STRS = 2
 
-// The literals the box arms of `is` test `isIx` compare, in order: `boxLits`' quoted members, or
-// `numBox`' number members; none at any other arm.
-export function litIsBoxLexes(isIx: i32, arm: LitIsArm): string[] {
-  const t = isVarTyIxOf(isIx)
+// The literals the box arms of `is` test `isIx` compare in `fnIx`, of the type it tests there
+// (`isTestedTyAt`), in order: `boxLits`' quoted members, or `numBox`' number members; none at any
+// other arm.
+export function litIsBoxLexes(isIx: i32, arm: LitIsArm, fnIx: i32): string[] {
+  const t = isTestedTyAt(isIx, fnIx)
   if arm == "numBox" { return tyNumLitMemberTexts(t) }
   const out: string[] = []
   if arm != "boxLits" { return out }
@@ -6379,10 +6381,10 @@ export function litArmsReadsOf(
   fnIx: i32,
 ): i32 {
   if arm == "nicheRaw" || arm == "atomNotNul" { return 1 }
-  if arm == "atomEq" { return litIsMemberTexts(isIx).length }
-  const lexes: string[] = if arm == "memberEq" { [] } else { litIsBoxLexes(isIx, arm) }
+  if arm == "atomEq" { return litIsMemberTexts(isIx, fnIx).length }
+  const lexes: string[] = if arm == "memberEq" { [] } else { litIsBoxLexes(isIx, arm, fnIx) }
   if arm == "memberEq" {
-    for m in litIsMemberTexts(isIx) { lexes.push(quoteLex(m)) }
+    for m in litIsMemberTexts(isIx, fnIx) { lexes.push(quoteLex(m)) }
   }
   let n = 0
   for lex in lexes {
@@ -6554,13 +6556,14 @@ export function variantIsArmOf(
     && boxNm != ""
     && (isValueUnionOfSet(msSetOfRow(boxr[0]), boxr[1])
     || unionCarriesLitUnionArmOfSet(msSetOfRow(boxr[0]), boxr[1]))
-  // Only a join the checker kept apart over declared parameters reaches here by design.
+  // The operand is read at the instance's key: one closed there is the instance's own value; one
+  // open there may be a value typed elsewhere, whose join the instance did not build (D3358).
   if (
     (nlNo || boxNo)
     && fnInPinnedInstance(fnIx)
-    && holeOperandTyOf(nd.isObj, fnIx) < 0
     && !criFnIsAnonLambda(fnStmtsPosOf(fnIx))
-    && !readIsCallResult(nd.isObj, fnIx)
+    && (!tyHasTyVar(nodeTyInOf(unwrapParen(nd.isObj), fnIx))
+      || !readIsCallResult(nd.isObj, fnIx))
   ) {
     return "pinFalse"
   }
@@ -7740,13 +7743,13 @@ export function emitUnionUnboxTail(ak: i32) {
 // live container narrowing and the caller leaves the box alone, -1 = a recorded failure.
 
 // The heap type comes from the classifier the consumer already asked, not from a second
-// derivation off the narrow stack: `refListSlotOfExprStrict` and `mapShapeOfExpr` are the
+// derivation off the narrow stack: `refListSlotOfExpr` and `mapShapeOfExpr` are the
 // functions `forInElemKind`, `emitIndex` and `emitMapPrep` type themselves against, so a
 // delivery casting to a different row than the consumer expects is not expressible here.
 function emitPlaceNarrowContainerUnbox(exprIx: i32, fnIx: i32): i32 {
   const con = placeReadContainerAt(exprIx, fnIx)
   if con == RC_REF_LIST {
-    const slot = refListSlotOfExprStrict(exprIx, fnIx)
+    const slot = refListSlotOfExpr(exprIx, fnIx)
     if slot < 0 || slot >= rlWrapIdx.length {
       return emitFail(
         "emitProgram: narrowed union place ref-array arm has no reflist slot",
@@ -7770,7 +7773,7 @@ function emitPlaceNarrowContainerUnbox(exprIx: i32, fnIx: i32): i32 {
 // `emitRefArrayUnionUnboxRead` past the box: its payload cast to the read's ref-list wrapper.
 export function refArrayUnionUnboxTail(exprIx: i32, fnIx: i32) {
   boxPayload(BOX_ARM_ANY) // 0xfb 0x02 <box ht> field 1: value (anyref)
-  const slot = refListSlotOfExprStrict(exprIx, fnIx)
+  const slot = refListSlotOfExpr(exprIx, fnIx)
   if slot < 0 || slot >= rlWrapIdx.length {
     return emitFail("emitProgram: narrowed ref-array arm has no reflist slot")
   }
@@ -23338,7 +23341,15 @@ export function tagDispatchIfOf(ty: i32): i32 {
   const kind = repSigKindOfTy(ty)
   if kind == null { return -1 }
   let rslot = -1
-  if kind == "struct" || kind == "nulstruct" { rslot = repSlotOfKind(kind, ty) }
+  // A record result is laid out at its row, or at its union variant's where it is one.
+  if (
+    kind == "struct"
+    || kind == "nulstruct"
+    || kind == "variant"
+    || kind == "nulvariant"
+  ) {
+    rslot = repSlotOfKind(kind, ty)
+  }
   if kind == "reflist" || kind == "nulreflist" {
     rslot = rlSlotOfTy(tyRefArrElemOf(ty))
   }
@@ -23360,8 +23371,8 @@ export function tagDispatchTy(callIx: i32, arms: i32[], fnIx: i32): i32 {
 // The member ids of the tagged set value `ix` holds in `fnIx`, in id order; none when it holds no
 // tagged set.
 export function tagValueIds(ix: i32, fnIx: i32): i32[] {
-  const s = fnTagSetOfTy(nodeTyAt(ix, fnIx))
-  return if s >= 0 && fnrepSetIdAt(ix, fnIx, s) { fnTagMembers(s) } else { [] }
+  const t = nodeTyAt(ix, fnIx)
+  return if fnrepTyIsId(t) { fnTagMembers(fnTagSetOfTy(t)) } else { [] }
 }
 
 // The lambda callee of dispatch arm `a`, the arms legacy stages at their instance
@@ -24457,10 +24468,7 @@ function callRefPlainArgsTail(
   if cloSigTypeIdxAt(cloSigPosOfKey(ckey)) < 0 { return "" }
   const n = c.callArgs.length
   if n > 0 && sigParamKindAt(ckey, n - 1) == null { return "" }
-  if (
-    closureCallSetSplits(nodeTyAt(c.callFn, fnIx), elabSrcDecl(fnIx))
-    || callInstSplitUntagged(callIx, fnIx)
-  ) {
+  if (closureCallSetSplits(nodeTyAt(c.callFn, fnIx), elabSrcDecl(fnIx))) {
     return ""
   }
   let i = 0
@@ -24587,7 +24595,9 @@ export function bundleHandMemberAt(
 ): i32 {
   const m = bundleHandMemberOf(arg)
   if m != -2 { return m }
-  const ehm = elabCallHandMemberAt(nodeSrcOr(callIx), i, elabKeyOfFn(fnIx))
+  // A tagged set's arm is noted at itself, a source call at its source.
+  const own = elabCallHandMemberAt(callIx, i, elabKeyOfFn(fnIx))
+  const ehm = if own >= -1 { own } else { elabCallHandMemberAt(nodeSrcOr(callIx), i, elabKeyOfFn(fnIx)) }
   return if ehm >= -1 { ehm } else { -2 }
 }
 
@@ -26117,8 +26127,8 @@ function mfNulUnitToRef(
 // The refusal of a callback no instance closes at the list's element type.
 const MF_CB_OPEN = "emitProgram: a .map/.filter callback needs an instance at the list's element type, and none was built for this call"
 
-// The plan of `.map`/`.filter` call `callIx`, asked where legacy's arm asks it.
-export function mapFilterPlanOf(callIx: i32, fnIx: i32): MfPlan {
+// The plan of `.map`/`.filter` call `callIx` at the builder's callback key `sig0` (-1 for none).
+export function mapFilterPlanOf(callIx: i32, fnIx: i32, sig0: i32): MfPlan {
   const c = nodeAt(callIx)
   if !(c is Call) || c.callFn < 0 {
     return mfRefused("emitProgram: expected a .map/.filter call")
@@ -26149,7 +26159,7 @@ export function mapFilterPlanOf(callIx: i32, fnIx: i32): MfPlan {
   // A callback whose parameter no instance closes would be called through a defaulted signature;
   // the refusal is recorded and the plan still built, so the lowering stays whole.
   if cbFe >= 0 && fnSigParamOpen(cbFe) { emitFail(MF_CB_OPEN) }
-  const sig = mfCallbackSigOf(c.callArgs[0], cbFe, fnIx)
+  const sig = if sig0 >= 0 { sig0 } else { mfCallbackSigOf(c.callArgs[0], cbFe, fnIx) }
   if sig < 0 {
     return mfRefused(
       "emitProgram: .map/.filter callback signature is not interned",
@@ -28121,7 +28131,8 @@ type RetFlags = {
 
 // Seed `rf`'s variant index, numeric widens and union-box name from `fn`'s result, annotated
 // or inferred. Returns -1 after refusing an inferred `f32[]` return, else 0.
-// The recorded value-union result of un-annotated function `fn` at position `fnPos`, else -1.
+// The value-union result of un-annotated function `fn` at position `fnPos` (its decided storage
+// first), else -1.
 function fnRecordedUnionRet(fn: FuncDecl, fnPos: i32): i32 {
   if (
     fn.fnRet >= 0
@@ -28132,7 +28143,7 @@ function fnRecordedUnionRet(fn: FuncDecl, fnPos: i32): i32 {
     return -1
   }
   if fRetKind[fnPos] != "union" { return -1 }
-  return fRecRetTy[fnPos]
+  return fnrepResultStoredTy(fnPos, fRecRetTy[fnPos])
 }
 
 // Seed `rf`'s union-box result (`retUNm`, `retUTy`) and literal-union flags from `fn`'s result,
@@ -28223,37 +28234,7 @@ export function retRefusedWhy(retArg: i32, fnIx: i32): string {
   if retResultIsRefList(fnIx, fnPos) && retMapBuildsOtherList(retArg, fnIx) {
     return "emitProgram: a returned `.map` builds a list the function's result does not name at this instantiation"
   }
-  if retStorageMismatch(retArg, fnIx) {
-    return "emitProgram: a returned container of functions is built at another storage than this function's result"
-  }
   return ""
-}
-
-// Whether `retArg`, returned by function `fnIx` whose result is inferred, is a map or ref list
-// that holds a function and is built at another slot than the function's result.
-function retStorageMismatch(retArg: i32, fnIx: i32): boolean {
-  // A written result type converts what is returned into it.
-  const fd = nodeAt(fnIx)
-  if !(fd is FuncDecl) || fd.fnRet >= 0 { return false }
-  const fe = fnStmtsPosOf(fnIx)
-  if fe < 0 { return false }
-  const rt = nodeTyIxOf(unwrapParen(retArg))
-  // Only a value whose type still holds a hole, built at its bindings' own storage, can miss the
-  // result's; a closed one is built at the result's type.
-  if rt < 0 || rt >= T.tys.length || !tyMayHoldFn(rt) || !tyHasTyVar(rt) {
-    return false
-  }
-  const rd = repOfFnSlot(fe)
-  if tyAt(rt) is TyMap {
-    return mapShapeOfExpr(retArg, fnIx) != cloRetValSlot(fe)
-  }
-  // A list is built at its own kind; a ref list at another kind than the result's misses it, and
-  // one at the result's kind misses it where its row differs.
-  const lk = exprListRep(retArg, fnIx)
-  if lk == null || !vkIsNonNullRef(lk) { return false }
-  if lk != rd.rdKind { return true }
-  const s = refListSlotOfExpr(retArg, fnIx)
-  return s >= 0 && rd.rdSlot >= 0 && s != rd.rdSlot
 }
 
 // The exact bytes `boxNew(false)` writes, produced BY that encoder into a scratch
@@ -29866,6 +29847,7 @@ export function luForBoxPlanOf(arms: i32[]): LuForBoxPlan {
   const eTags: i32[] = []
   const eBoxes: i32[] = []
   const eNul: boolean[] = []
+  const eTexts: string[][] = []
   const none: LuForPlan = {
     tags: [],
     heaps: [],
@@ -29897,6 +29879,7 @@ export function luForBoxPlanOf(arms: i32[]): LuForBoxPlan {
     eTags.push(row.et)
     eBoxes.push(row.ebox)
     eNul.push(row.nul)
+    eTexts.push(luArmAtomTexts(tyArrayElemIx(m)))
   }
   if luElemTy(arms) < 0 {
     return {
@@ -29910,11 +29893,19 @@ export function luForBoxPlanOf(arms: i32[]): LuForBoxPlan {
     eTags: eTags,
     eBoxes: eBoxes,
     eNul: eNul,
-    eTexts: [],
+    eTexts: eTexts,
     eFrom: [],
     destKind: "union",
   }
   return { lbWhy: "", lbPlan: plan }
+}
+
+// The member texts of a list arm's element stored as an atom's index, which enters the element
+// union as its string; empty for any other element.
+function luArmAtomTexts(e: i32): string[] {
+  const none: string[] = []
+  if e < 0 || !tyIsLitUnionOrLit(e) || numLitUnionBaseTy(e) >= 0 { return none }
+  return tyLitMemberTexts(e)
 }
 
 // How an arm's element (or map value) `e` enters the element union: its box tag (`et`, -2 for an
@@ -30161,6 +30152,11 @@ export function emitListUnionForElem(
     const row: ArmElemRow = { et: et, ebox: plan.eBoxes[i], nul: false }
     armRowBoxOpen(row)
     emitListUnionForRead(box, cur, heap)
+    const texts = if i < plan.eTexts.length { plan.eTexts[i] } else { [] }
+    if texts.length > 0 {
+      setStrScrI(0)
+      if emitAtomToStrChain(texts, 0, strScr() + 3) < 0 { return -1 }
+    }
     armRowBoxClose(row)
   }
   if plan.eNul[i] { fbEnd() }
@@ -31469,13 +31465,16 @@ export function emitNullOwn(own: i32) {
   return fbRefNullNone()
 }
 
-// How object literal `exprIx` is built: its variant row's bare struct, a standalone struct its
-// field set matches (even beside a union), else in a union program a box `{tag, value}`.
+// How object literal `exprIx` is built: its variant row's bare struct, a struct its field set
+// matches, else the struct of its own record type; a box `{tag, value}` only where that is none.
 export type ObjLitArm = "variant" | "struct" | "unionBox"
 export function objLitArmOf(exprIx: i32, fnIx: i32): ObjLitArm {
   if objLitBuildVariantRow(exprIx, fnIx) >= 0 { return "variant" }
-  if structIndexOfObjCtx(exprIx, fnIx) >= 0 || !uDeclared { return "struct" }
-  return "unionBox"
+  if structIndexOfObjCtx(exprIx, fnIx) >= 0 { return "struct" }
+  // A literal at a nullable destination is built as the record inside it.
+  const t = nodeTyAt(exprIx, fnIx)
+  const n = nullableInnerOrNone(t)
+  return if tyIsRecord(if n >= 0 { n } else { t }) { "struct" } else { "unionBox" }
 }
 
 // The struct row object literal `objIx` is built at by `emitObj`'s layout loop alone: every
@@ -32555,25 +32554,14 @@ export function asgWiderRowTail(asgIx: i32, fnIx: i32): i32 {
 // Which refusal closure call `callIx` (callee `calleeIx`) meets because its function set returns
 // different types and has no one signature: 0 none, 2 the set kept at one signature in the
 // instance. A split the set decision left untagged is keyed at the call's own signature instead.
-export function callRefSplitKind(callIx: i32, calleeIx: i32, fnIx: i32): i32 {
+export function callRefSplitKind(_callIx: i32, calleeIx: i32, fnIx: i32): i32 {
   // A set of functions with different results, handed to an un-annotated parameter and left
   // closures, is typed in the instance at one member's signature: the call would run the others
   // at it (D16747).
   if closureCallSetSplits(nodeTyAt(calleeIx, fnIx), elabSrcDecl(fnIx)) {
     return 2
   }
-  // So is one an instance's call fact found splitting where the set stayed closures (D18063).
-  if callInstSplitUntagged(callIx, fnIx) { return 2 }
   return 0
-}
-
-// Whether an instance's fact for call `callIx` (or the template call an instance's copy of it
-// came from) found its set's members returning different types there and the set stayed
-// closures in frame `fnIx`: no one closure signature serves the call (D18063).
-function callInstSplitUntagged(callIx: i32, fnIx: i32): boolean {
-  const own = mintCallSplitSet(callIx)
-  const s = if own >= 0 { own } else { mintCallSplitSet(nodeSrcOf(callIx)) }
-  return s >= 0 && !callDispatchesTag(callIx, fnIx, s)
 }
 
 // Whether identity compare `e` lowers to `ref.eq`: not when an operand is `null` or holds a
@@ -32991,7 +32979,7 @@ export function arrNewWhyOf(callIx: i32, fill: i32, fnIx: i32): string {
         return "emitProgram: __array_new__ struct fill but ref list types not collected"
       }
       // The STRICT slot: an unresolved element refuses, not clamps (D1605).
-      const anSlot = refListSlotOfExprStrict(callIx, fnIx)
+      const anSlot = refListSlotOfExpr(callIx, fnIx)
       if (
         anSlot < 0
         || anSlot >= rlWrapIdx.length
@@ -33051,7 +33039,7 @@ export function arrNewPlanOf(callIx: i32, fill: i32, fnIx: i32): ArrNewPlan {
     "reflist" => {
       // STRUCT fill → the ref list of the element struct (its interned slot, which
       // `arrNewWhyOf` bound-tested).
-      const anSlot = refListSlotOfExprStrict(callIx, fnIx)
+      const anSlot = refListSlotOfExpr(callIx, fnIx)
       if (
         anSlot < 0
         || anSlot >= rlWrapIdx.length
@@ -33880,7 +33868,7 @@ function coalBoxAtomKind(
   return match arm {
     "elem" => boxTagOfTy(nonNullTy(nodeTyIxOf(e.binLeft)))
     "valScalar" => coalValUnionResidualKind(lhsIx, fnIx)
-    "callScalar" => coalStashResidualKind(lhsIx)
+    "callScalar" => coalStashResidualKind(lhsIx, fnIx)
     "valBox" | "callBox" | "boolPop" | "valNoKind" | "callNoKind" | "next" => -1
   }
 }

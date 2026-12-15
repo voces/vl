@@ -71,7 +71,6 @@ import {
 import { daResetForCheck, daWriteTarget } from "./check_definite"
 import { discardedReset } from "./check_discarded"
 import { esReset } from "./check_effect_rows"
-import { expObsProbeReset } from "./check_exp_obs"
 import { expectedReset } from "./check_expected"
 import { flatLayoutReset } from "./check_flat_layout"
 import { genAliasAnnsReset } from "./check_gen_alias_anns"
@@ -116,6 +115,7 @@ import {
   nodeTyIx,
   nodeTyIxOf,
   nodeTyOf,
+  nodeTySetGrow,
   nodeTyUnfreeze,
   nodeTyWrites,
   tyCarrySrcReset,
@@ -183,12 +183,7 @@ import {
 import { substReset } from "./check_subst"
 import { jwGenTokStart, jwSetGenTokStart, symOccReset } from "./check_sym_occ"
 import { tpBoundReset } from "./check_tp_bound"
-import {
-  holeTpJoinLog,
-  holeTpJoinNames,
-  joinRowsReset,
-  tpParamLitJoins,
-} from "./check_tp_join"
+import { holeTpJoinLog, holeTpJoinNames, joinRowsReset } from "./check_tp_join"
 import { isStringTy, isVoidTy } from "./tyquery"
 import {
   T,
@@ -386,10 +381,6 @@ export function heldTruncate(held: i32, rtpOpen: i32, ufcs: i32, heldRet: i32) {
 export let efLeaf: {[i32]: i32} = Map()
 
 export let efSteps: {[i32]: i32} = Map()
-
-// Declarations whose solve has been attempted, keyed by decl node index — a body is probed at
-// most once, whether or not the probe found anything to solve.
-export let paramSolveTried: {[i32]: boolean} = Map()
 
 // The container null holes (D2506): an un-annotated list element or map value pinned by a bare
 // `null` write holds an open `_ | null` a later write or a destination fills. One row
@@ -599,6 +590,10 @@ export let nodeRepTyIx: i32[] = []
 // The nodes a delivery built at their destination's type with no stamp beside it: that type is their
 // type (BUILT). `nodeRepStamped` answers for them as for a stamped node.
 export let nodeBuiltAtDst: {[i32]: boolean} = Map()
+// The type each node `nodeBuiltAtDst` marks is built at: a later check round may re-derive the
+// node's own type, so the build is read here, and written back to the node type once after the
+// last round (`nodeBuiltCommit`).
+export let nodeBuiltTy: {[i32]: i32} = Map()
 
 // The destination type each node is delivered at, where the checker proved a delivery: a let or
 // const initializer, an assignment, an argument, a return, a field, element or map value. Unlike
@@ -896,8 +891,6 @@ function checkerResetInferState() {
   callResolveReset()
   efLeaf = Map()
   efSteps = Map()
-  paramSolveTried = Map()
-  expObsProbeReset()
   cstrProbeReset()
   fnDeclIx = Map()
   memSharedCalls = []
@@ -939,6 +932,7 @@ function checkerResetInferState() {
   fvaDone = Map()
   nodeRepTyIx = []
   nodeBuiltAtDst = Map()
+  nodeBuiltTy = Map()
   nodeCtxTyIx = []
   nodeCtxFrom = Map()
   nodeBoxTyIx = []
@@ -1053,7 +1047,6 @@ function checkerResetPassTables() {
   litTyIntern = Map()
   tyInternReset()
   wideLitMinted = false
-  tpParamLitJoins = Map()
   listUnionReset()
   paramNullJoins = Map()
   holeTpJoinNames = Map()
@@ -1138,6 +1131,17 @@ function checkerResetCollectTables() {
   checkerArmed = true
 }
 
+// The functions whose parameter takes a set that is no one closure (a closure at several keys), noted by
+// the check's rule and read where a call reaches an instance at a closure's rep (`ftSetOffRep`).
+let ftApartFns: i32[] = []
+
+export function ftApartNote(f: i32) {
+  if !i32ListHas(ftApartFns, f) { ftApartFns.push(f) }
+  return 0
+}
+
+export function ftApartHas(f: i32): boolean { return i32ListHas(ftApartFns, f) }
+
 // Reset all checker module state, then intern the well-known primitives and the global
 // scope. Call once before checking: `checkProgram` assumes it, and this is the only reset
 // surface, so a new checker module table belongs here and nowhere else.
@@ -1178,6 +1182,7 @@ export function initChecker() {
   narStoreReset()
   narWrittenReset()
   crReset()
+  ftApartFns = []
   // LSP symbol-table data, cleared every check; the `symEnabled` mode flag is the driver's to
   // set, so it is not reset here. The global scope's decl frame is seeded to parallel the global
   // type scope `T.frames` already pushed below.
@@ -1569,7 +1574,35 @@ export function nodeRepStamped(ix: i32): boolean {
 export function nodeStampTy(ix: i32): i32 {
   if ix < 0 { return -1 }
   if ix < nodeRepTyIx.length && nodeRepTyIx[ix] >= 0 { return nodeRepTyIx[ix] }
-  return if nodeBuiltAtDst[ix] ?? false { nodeTyOf(ix) } else { -1 }
+  return if nodeBuiltAtDst[ix] ?? false { nodeBuiltTy[ix] ?? nodeTyOf(ix) } else { -1 }
+}
+
+// The type node `ix` holds: where a delivery built it at its destination, the type it is stamped
+// built at (`nodeStampTy`, a stamp ahead of the build), else its own.
+export function nodeBuiltTyOr(ix: i32): i32 {
+  if ix >= 0 && (nodeBuiltAtDst[ix] ?? false) { return nodeStampTy(ix) }
+  return nodeTyIxOf(ix)
+}
+
+// Whether node `ix` is built apart from its own type: built at its destination, or stamped at
+// another type.
+export function nodeBuiltApart(ix: i32): boolean {
+  return ix >= 0 && (nodeBuiltAtDst[ix] ?? false)
+    || adoptedTyAt(ix, -1) != nodeTyIxOf(ix)
+}
+
+// Writes each built node's type to its node type, once, after the check's last round.
+export function nodeBuiltCommit() {
+  for ix, t in nodeBuiltTy { nodeTySetGrow(ix, t) }
+  return 0
+}
+
+// The type node `ix` is built at in instance `_k` (-1 outside one): its stamp, else its build where
+// a delivery wrote one (`nodeStampTy`, the one order), else its own type.
+export function adoptedTyAt(ix: i32, _k: i32): i32 {
+  if ix < 0 { return -1 }
+  if nodeBuiltAtDst[ix] ?? false { return nodeStampTy(ix) }
+  return nodeRepTyIxOf(ix)
 }
 
 // The map type a union of maps at `ix` is delivered as, or -1 (`recordMapUnbox`).

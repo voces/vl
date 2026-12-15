@@ -109,6 +109,7 @@ import {
   solvePlain,
   storageHolderSlot,
   storePinTy,
+  tplOwnBody,
 } from "./check_assignable"
 import { IV_UFCS, callBindNote, instVecNoteNever } from "./check_bind_rows"
 import {
@@ -118,6 +119,7 @@ import {
   elabCapLive,
   elabCbNote,
   elabFnRecJoin,
+  elabPinCallSet,
   elabSlotLitsRegrow,
   elabSlotRecLitGrow,
   elabTyClosed,
@@ -282,6 +284,7 @@ import {
   assignable,
   bindGenWalk,
   cnhFill,
+  dstPreBind,
   holeCbRetAtElem,
   holeFnArgDecls,
   holeFnArgRetAtParams,
@@ -295,9 +298,9 @@ import {
   widenLitTy,
 } from "./check_relate_core"
 import { identFnDeclOf, moduleNameTyOf } from "./check_scopes"
-import { noteArrayWriteDemand } from "./check_subst"
+import { noteArrayWriteDemand, topFnOwnerOf } from "./check_subst"
 import { symMemMethod, symMethodCallNote } from "./check_sym_occ"
-import { tpGradualView } from "./check_tp_join"
+import { tpGradualView, tyIsGradualTerm, tyJoinTermFace } from "./check_tp_join"
 import {
   RET_PENDING,
   T,
@@ -312,6 +315,9 @@ import {
   TyFunc,
   TyLit,
   TyMap,
+  TyNeg,
+  TyNullable,
+  TyObj,
   TyPrim,
   TyUnion,
   TyVar,
@@ -531,8 +537,9 @@ function ufcsCheckRecvSeam(
 ) {
   const recvX = ufcsRecvExpr(n)
   const selfTy = substSelfTy(params[0], bNames, bTys)
-  // A receiver that is a hole parameter is delivered to `self` here, not at the seam.
-  noteDstRow(recvTy, selfTy, recvX)
+  // A receiver that is a hole parameter is delivered to `self` here, not at the seam; the pin
+  // selects the `self`-function again, so the row binds and checks no call.
+  if tplOwnBody() { noteDstRow(recvTy, selfTy, recvX, 2) }
   if params.length > 0 && ufcsRecvDemandErr(name, recvTy, params[0], recvX) {
     return 0
   }
@@ -595,6 +602,7 @@ function ufcsCheckArgs(
   let oi = 0
   while oi < uOrder.length {
     const i = uOrder[oi]
+    dstPreBind(params[i + 1], args[i], bNames, bTys)
     const guess = tyHasTyVar(params[i + 1])
     if guess { cbSeedGuessingAdd(1) }
     seedExpected(args[i], substTyDeep(params[i + 1], bNames, bTys))
@@ -633,7 +641,15 @@ function ufcsCheckArgs(
   }
 }
 
+// `ufcsCallTyGo` with call `ix`'s pins noted as that call's (`elabPinCallSet`), as a direct call's are.
 function ufcsCallTy(plainName: string, recvTy: i32, n: Call, ix: i32) {
+  const was = elabPinCallSet(ix)
+  const r = ufcsCallTyGo(plainName, recvTy, n, ix)
+  elabPinCallSet(was)
+  return r
+}
+
+function ufcsCallTyGo(plainName: string, recvTy: i32, n: Call, ix: i32) {
   // Receiver overloading: a member call the merge left to the receiver's head class picks its
   // candidate here, banking it on the site for every later reader (`ufcsAliasAtSite`).
   const ovRow = ovSiteSetOf(ix)
@@ -717,6 +733,8 @@ function ufcsCallTy(plainName: string, recvTy: i32, n: Call, ix: i32) {
         declOwnTyParams(callee.top),
       )
     }
+    // A `self` hole its body delivers to a closed destination is bound there first (T9.5).
+    dstPreBind(params[0], ufcsRecvExpr(n), bNames, bTys)
     bindGenWalk(params[0], recvTy, bNames, bTys)
     if ufcsU8RecvRefuses(recvTy, params[0], bNames, bTys, ix) { return TY_ERR }
     // The receiver is the first argument: an empty list it is takes `self`'s element, or holds a
@@ -779,7 +797,14 @@ function ufcsCallTy(plainName: string, recvTy: i32, n: Call, ix: i32) {
       }
     }
     if bNames.length > 0 {
-      retTy = callResultTyAt(retTy, bNames, bTys, alN, alT)
+      retTy = callResultTyAt(
+        retTy,
+        bNames,
+        bTys,
+        alN,
+        alT,
+        topFnOwnerOf(callee.top),
+      )
     }
     return heldListRetTy(ix, retTy)
   }
@@ -1106,9 +1131,11 @@ export function checkMemberCallNode(
   if recvPre < 0 { recvTy = checkNodeHook(recvIx) }
   if recvTy >= 0 { recvTy = strLitMethodRecvAt(recvIx, recvTy, prop) }
   // A gradual union's built-in method is its concrete member's; the pin re-asks the whole union.
-  if recvTy >= 0 && recvTy < T.tys.length && tyAt(recvTy) is TyUnion {
-    const gv = tpGradualView(recvTy)
-    if gv != recvTy && gv >= 0 && builtinMethodClaims(gv, prop) {
+  // A join term asks it of the union its face is.
+  const gu = tyJoinTermFace(recvTy)
+  if tyIsGradualTerm(recvTy) {
+    const gv = tpGradualView(gu)
+    if gv != gu && gv >= 0 && builtinMethodClaims(gv, prop) {
       noteMemCstr(recvTy, MC_METHOD_MARK + prop, ix, false)
       recvTy = gv
     }
@@ -1626,7 +1653,7 @@ function memberCallMapFilterTy(
             const eNames: string[] = []
             const eTys: i32[] = []
             bindGenWalk(cbf.fnParamTypes[0], el, eNames, eTys)
-            elabCbNote(cbd, cargs[0], eNames, eTys)
+            elabCbNote(cbd, cargs[0], recvIx, eNames, eTys)
           }
         }
       }
@@ -1661,8 +1688,9 @@ function memberCallMapFilterTy(
         const bNames: string[] = []
         const bTys: i32[] = []
         bindGenWalk(cbParams[0], el, bNames, bTys)
-        // A result that is a set's value stays that set's, whatever binding closes its holes.
-        if bNames.length > 0 && fnTagSetOfTy(cbRet) < 0 {
+        // A result that is or holds a set's value stays that set's, whatever binding closes its
+        // holes.
+        if bNames.length > 0 && !mapRetHoldsSet(cbRet, []) {
           cbRet = substTyDeep(cbRet, bNames, bTys)
         }
         // A value of a set of functions escapes here at the element's closed signature.
@@ -2222,4 +2250,34 @@ function emptyArrayLitAt(ix: i32): boolean {
 // Banks the UFCS pick at call `ix`, logged for the re-check rollback (`ufcsSiteUndo`).
 function ufcsSiteNote(ix: i32, name: string) {
   return undoSetStrCol(UM_UFCS_SITE_TO, ufcsSiteTo, ix, name)
+}
+
+// Whether type `t` is, or holds through lists, maps, nullables and records, a function set's type;
+// false at a type in `seen`, walked already or on a cycle.
+function mapRetHoldsSet(t: i32, seen: i32[]): boolean {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return false }
+  seen.push(t)
+  if fnTagSetOfTy(t) >= 0 { return true }
+  const o = tyAt(t)
+  match o {
+    TyArray => {
+      return mapRetHoldsSet(tyElemOf(o), seen)
+    }
+    TyNullable => {
+      return mapRetHoldsSet(o.nInner, seen)
+    }
+    TyMap => {
+      return mapRetHoldsSet(tyValOf(o), seen)
+    }
+    TyObj => {
+      for f in o.objFieldTypes {
+        if mapRetHoldsSet(f, seen) { return true }
+      }
+      return false
+    }
+    // A function type holds a set only as its own (above); the rest hold none.
+    TyPrim | TyErr | TyFunc | TyUnion | TyVar | TyLit | TyNeg => {
+      return false
+    }
+  }
 }

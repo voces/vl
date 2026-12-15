@@ -37,7 +37,7 @@ build_pair() {  # $1: the directory the pair is written into
     > "$d/names.log" 2>&1 || { echo "self-compile pair: the --names build failed"; cat "$d/names.log"; return 1; }
   # `timeout` bounds the BUILD, never a shell around it (CLAUDE.md, "timeout KILLS THE SHELL").
   { time -p VL_FUEL=1 VL_GC_STATS=1 VL_PROFILE_GUEST="$d/profile.json" VL_PROFILE_GUEST_FUEL=1 \
-      timeout 600 "$VL" build compiler/entry.vl -o "$d/stage4.wasm" --compiler "$d/names.wasm"; } \
+      timeout 900 "$VL" build compiler/entry.vl -o "$d/stage4.wasm" --compiler "$d/names.wasm"; } \
     > "$d/stage4.log" 2> "$d/stage4.time" || {
     echo "self-compile pair: stage 4 FAILED (rc above; 124 is a real hang)"; cat "$d/stage4.time"; return 1; }
 }

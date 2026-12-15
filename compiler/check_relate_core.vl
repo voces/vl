@@ -1,3 +1,5 @@
+import { LIVE_AT_PIN, liveDeadOf, livePinVerdictFn } from "./inst_live"
+import { TEST_MAYBE } from "./check_elab_cap"
 import {
   RB_ALL,
   quietRunDrop,
@@ -20,14 +22,17 @@ import { udMemberTyAt, udMemberTySet } from "./check_canon_raw"
 import {
   BND_ARG,
   BND_BIN,
+  BND_DST,
   BND_LET,
   BND_PRINT,
+  Bound,
   bndAt,
   bndCount,
+  bndOwnRows,
 } from "./check_iface"
 import {
   allocEntryName,
-  elabEncl,
+  elabEnclOf,
   elabFnArmJoinNote,
   elabFnFieldWidened,
   elabFnJoinDeepTy,
@@ -154,12 +159,15 @@ import {
   ACF_COMP,
   ACF_EXACT,
   ACF_EXACT_RET,
+  ACF_HOLE_CALL,
+  ACF_HOLE_READ,
   ACF_PLAIN,
   ACF_TPL,
   OP_AS,
   OP_BNOT,
   OP_LITFIT,
   OP_NEG,
+  acfIsHoleUse,
   annotDiagAt,
   annotDiagAtSet,
   bindOf,
@@ -334,6 +342,7 @@ import {
   HD_TVW,
   HOLE_REBASE_MAX,
   coalDeadAtPin,
+  dstArgNote,
   forInPinTy,
   hdAlt,
   hdAltIsTy,
@@ -343,6 +352,10 @@ import {
   hdInner,
   hdInnerIsTy,
   hdJoinArms,
+  hdJoinBindN,
+  hdJoinBindT,
+  hdJoinRetBody,
+  hdJoinRoots,
   hdJoinTys,
   hdKind,
   hdKindIs,
@@ -377,6 +390,7 @@ import {
   registerInlineLitUnion,
 } from "./check_inline_lit_union"
 import {
+  isPatTyIxOf,
   lmMembersAt,
   luAnnTy,
   luMembersAt,
@@ -410,6 +424,7 @@ import {
   collectRetValues,
   isTopLevelStmt,
   joinArmIsLit,
+  njMayPart,
 } from "./check_nj_join"
 import { nodeTyIx, nodeTyIxOf, nodeTyOf, nodeTySet } from "./check_node_tys"
 import {
@@ -525,8 +540,10 @@ import {
   substCtxSelf,
   substNestMode,
   substSelfOwner,
+  substSigIsSelfs,
   substSkipsForeignSig,
   substSkipsForeignVar,
+  topFnOwnerOf,
   tyIsForeignGenericSig,
   tyIsHoleGenericSig,
 } from "./check_subst"
@@ -534,6 +551,7 @@ import { nullableFlatInner, substUnionNullFolded } from "./check_subst_fold"
 import { demangleName } from "./check_suggest"
 import {
   holeNameIsParamOf,
+  holeParamDecl,
   joinTyParamNull,
   markTpJoinApart,
   noteHoleTpJoin,
@@ -545,7 +563,6 @@ import {
   tpArmJoinDepth,
   tpGradualView,
   tpOpenJoin,
-  tpParamLitJoins,
   tyHoleUnionView,
   tyIsDeferredJoin,
   tyIsGradualParam,
@@ -642,6 +659,7 @@ import {
   nestParentOf,
   nhInnerOpen,
   nomNameOfTy,
+  numLitUnionBaseTy,
   nwTyIxs,
   objFieldType,
   objLacksField,
@@ -651,6 +669,7 @@ import {
   softenLitTy,
   strLitAsSet,
   structNameOfTy,
+  tvFlowNote,
   tvStorageBoundOf,
   tyAppScopeBegin,
   tyAppScopeEnd,
@@ -699,6 +718,8 @@ import {
   tyPrintsAsRef,
   tyReachesEmptyHole,
   tyReachesSelf,
+  tyRejoinOf,
+  tyRejoinSet,
   tySame,
   tyToStr,
   tyToStrUser,
@@ -747,6 +768,8 @@ import {
   cwHeldFnOf,
   cwIxCovers,
   cwIxNode,
+  cwIxParent,
+  cwIxReadCovered,
   cwIxUp,
   cwIxUpKind,
   cwIxWant,
@@ -2610,10 +2633,10 @@ function gradualUnionJoin(a: i32, b: i32, apart: boolean): i32 {
     joinRuleMark(apart),
   )
   // A join of runtime arms beside a concrete type keeps its members apart at the pin, the other
-  // folding into them (`paramLitRejoin`, D3534).
+  // folding into them (`TyUnion.uRejoin`, D3534).
   if concreteBeside {
     const rt = if ta { a } else { b }
-    if tyJoinMark(rt) == 2 && tyAt(rt) is TyUnion { tpParamLitJoins[tc] = rt }
+    if tyJoinMark(rt) == 2 && tyAt(rt) is TyUnion { tyRejoinSet(tc, rt) }
   }
   return tc
 }
@@ -2940,7 +2963,7 @@ function paramUnionBesideConcrete(a: i32, b: i32, apart: boolean): i32 {
     joinVariantGo(jaNone, u, c, apart),
     joinRuleMark(apart),
   )
-  tpParamLitJoins[tc] = u
+  tyRejoinSet(tc, u)
   noteHoleTpJoin(tc)
   return tc
 }
@@ -3635,6 +3658,25 @@ export function retWitnessJoin(
   return j
 }
 
+// Return witnesses typed `tys` (each a literal where `lits`) folded in order as a function's
+// returns join (`retWitnessJoin`), a `null` neutral and added once the others have joined.
+export function retFoldTys(tys: i32[], lits: boolean[]): i32 {
+  let j = -1
+  let jLit = false
+  let hasNull = false
+  for t, k in tys {
+    if isNullTy(t) {
+      hasNull = true
+      continue
+    }
+    const nj = retWitnessJoin(j, jLit, t, lits[k])
+    jLit = retWitnessLit(j, jLit, t, lits[k])
+    j = nj
+  }
+  if !hasNull { return j }
+  return if j < 0 { TY_NULL } else { mkJoinNullableTy(nonNullTy(j), tyJoinMark(nonNullTy(j))) }
+}
+
 // Whether every witness `retWitnessJoin` joined is a literal, given `accLit` for `acc` (-1 for
 // none) and `lit` for `g`; a neutral witness (`retWitnessNeutral`) leaves the flag unchanged.
 export function retWitnessLit(
@@ -3871,7 +3913,9 @@ function genericFnAssignable(srcTy: i32, dstTy: i32) {
       for gm in gms {
         if !binCstrsHold(bNames, bTys, gm) { return false }
       }
-      if !argCstrsHold(bNames, bTys) { return false }
+      if !argCstrsHold(bNames, bTys) || !dstRowsHold(bNames, bTys) {
+        return false
+      }
       // No `retCstrsHold` rung: a function value names no declaration, so `cstrOwnedBy` would put
       // every generic's return constraint in scope and refuse unrelated instantiations by name.
       // The result compared is the one the body gives (D8160), under a function slot's result
@@ -5594,13 +5638,6 @@ function nameObjTy(name: string): i32 {
   return mkObjTy(fnames, ftys)
 }
 
-// Whether `a` and `b` are records declaring one set of field names.
-function recSameNames(a: i32, b: i32): boolean {
-  const at = tyAt(a)
-  const bt = tyAt(b)
-  return at is TyObj && bt is TyObj && objSigSame(at, bt)
-}
-
 // How a value of type `src` fits `dst`: 1 always (assignable), 0 never (no shared value), 2
 // only for some values, so a test has to read the value.
 export function tyFitKind(src: i32, dst: i32): i32 {
@@ -5610,9 +5647,28 @@ export function tyFitKind(src: i32, dst: i32): i32 {
 }
 
 // Can one value inhabit both `a` and `b`? Member-wise: a pair where either side is assignable to
-// the other, or two records of one field-name set, one in the other's arm set (`isArmSetFit`).
+// the other, or two records one of which is in the other's arm set (`isArmSetFit`), at any width.
+// A pair met again inside its own comparison (a recursive record) may share one.
 function tysShareValue(a: i32, b: i32): boolean {
   if a < 0 || b < 0 { return false }
+  let k = 0
+  while k < tsvA.length {
+    if tsvA[k] == a && tsvB[k] == b { return true }
+    k = k + 1
+  }
+  tsvA.push(a)
+  tsvB.push(b)
+  const r = tysShareValueGo(a, b)
+  tsvA.pop()
+  tsvB.pop()
+  return r
+}
+
+// The pairs `tysShareValue` is comparing, outermost first.
+let tsvA: i32[] = []
+let tsvB: i32[] = []
+
+function tysShareValueGo(a: i32, b: i32): boolean {
   const ams: i32[] = []
   const bms: i32[] = []
   flattenVariantsInto(a, ams)
@@ -5621,7 +5677,7 @@ function tysShareValue(a: i32, b: i32): boolean {
     for mb in bms {
       if ma >= 0 && mb >= 0 && !numericRepsApart(ma, mb) {
         if assignable(ma, mb) || assignable(mb, ma) { return true }
-        if recSameNames(ma, mb) && isArmSetFit(ma, mb) != TT_NONE {
+        if isArmSetFit(ma, mb) != TT_NONE || isArmSetFit(mb, ma) != TT_NONE {
           return true
         }
       }
@@ -5805,6 +5861,7 @@ export function assignable(src: i32, dst: i32) {
   const seen = pairMemoGet(asgMemo, src, dst, tag)
   if seen >= 0 { return seen == 1 }
   const hits = asgGuardHits
+  const cuts = joinCutHits
   const epoch = tyMutEpoch
   asgSrcStackPush(src)
   asgDstStackPush(dst)
@@ -5814,6 +5871,7 @@ export function assignable(src: i32, dst: i32) {
   if (
     asgSrcStack.length > 0
     && asgGuardHits == hits
+    && joinCutHits == cuts
     && epoch == tyMutEpoch
     && tag >= 0
     && tyAt(src) is TyObj
@@ -5823,6 +5881,7 @@ export function assignable(src: i32, dst: i32) {
   if asgSrcStack.length == 0 { pairMemoClear(asgMemo) }
   if (
     top
+    && joinCutHits == cuts
     && epoch == tyMutEpoch
     && asgTopGen == tyOverwriteGen
     && asgTopVer == cUserTypesVer
@@ -5903,7 +5962,10 @@ function assignableGo(src: i32, dst: i32) {
   const sTail = s
   if s is TyErr { return true }
   if d is TyErr { return true }
-  if s is TyVar { return true }
+  if s is TyVar {
+    tvFlowNote(src, dst)
+    return true
+  }
   if d is TyVar { return true }
   // `never` (the empty type) is the bottom type: assignable anywhere. As a target it
   // accepts nothing — no concrete source reaches `s.primName == d.primName` with "never" on only one side.
@@ -6415,10 +6477,14 @@ export function joinLitsFitAt(ix: i32, dst: i32): boolean {
 
 // Do every deferred call-argument constraint THIS binding resolves hold (the pure-boolean
 // twin of `argRule`, for `genericFnAssignable`)? A side still carrying a hole defers, as in
-// `binCstrsHold`, so the relation never re-enters `genericFnAssignable`.
+// `binCstrsHold`; a join term met again under it is cut there (`joinTermAt`).
 function argCstrsHold(bNames: string[], bTys: i32[]) {
   let ci = 0
   while ci < bndCount(BND_ARG) {
+    if acfIsHoleUse(bndAt(BND_ARG, ci).c) {
+      ci = ci + 1
+      continue
+    }
     const rat = substTyDeep(bndAt(BND_ARG, ci).on, bNames, bTys)
     const rexp = substTyDeep(bndAt(BND_ARG, ci).a, bNames, bTys)
     if !tyHasHole(rat) && !tyIsDeferredJoin(rat) {
@@ -6433,6 +6499,122 @@ function argCstrsHold(bNames: string[], bTys: i32[]) {
     ci = ci + 1
   }
   return true
+}
+
+// The type a call binds parameter hole `p` of a declared function or lambda to before its
+// argument: the first destination row of that function, in body order, that binds; -1 when none
+// does, and the argument then binds it. Every other row only checks that binding.
+export function dstBindTy(p: i32): i32 {
+  const v = if p >= 0 && p < T.tys.length { tyAt(p) } else { null }
+  if !(v is TyVar) || !tyIsParamHole(p) { return -1 }
+  const d = holeParamDecl(v.tvName)
+  const fd = if d >= 0 { nodeAt(d) } else { null }
+  if !(fd is FuncDecl) { return -1 }
+  const rows = bndOwnRows(BND_DST, d)
+  for k in rows {
+    const b = bndAt(BND_DST, k)
+    if b.c == 0 && dstRowOf(b, v.tvName) && dstRowBinds(rows, v.tvName, b.a) {
+      return b.a
+    }
+  }
+  return -1
+}
+
+// Binds parameter `p` into `bNames`/`bTys`, ahead of its argument node `a`, at the type its
+// destination rows answer (`dstBindTy`), unless it is no such hole or is bound already; the call's
+// shape then reads `a` at that type (`dstArgNote`). True when bound.
+export function dstPreBind(
+  p: i32,
+  a: i32,
+  bNames: string[],
+  bTys: i32[],
+): boolean {
+  const v = if p >= 0 && p < T.tys.length { tyAt(p) } else { null }
+  if !(v is TyVar) || strListHas(bNames, v.tvName) { return false }
+  const d = dstBindTy(p)
+  if d < 0 { return false }
+  bNames.push(v.tvName)
+  bTys.push(d)
+  if a >= 0 {
+    dstArgNote(a, d)
+    dstArgNote(parenPeelIx(a), d)
+  }
+  return true
+}
+
+// Whether each parameter hole `bNames` binds to a closed type of `bTys` fits every destination
+// row of it: a function value instanced at a closed function type delivers its parameters there.
+export function dstRowsHold(bNames: string[], bTys: i32[]): boolean {
+  let i = 0
+  while i < bNames.length && i < bTys.length {
+    const t = bTys[i]
+    if t >= 0 && !tyHasHole(t) && !tyHasTyVar(t) {
+      for k in bndOwnRows(BND_DST, holeParamDecl(bNames[i])) {
+        const b = bndAt(BND_DST, k)
+        if b.c < 2 && dstRowOf(b, bNames[i]) && !assignable(t, b.a) {
+          return false
+        }
+      }
+    }
+    i = i + 1
+  }
+  return true
+}
+
+// Whether destination row `b` delivers the hole named `name` itself.
+function dstRowOf(b: Bound, name: string): boolean {
+  const o = if b.on >= 0 && b.on < T.tys.length { tyAt(b.on) } else { null }
+  return o is TyVar && o.tvName == name
+}
+
+// Whether destination `d` of hole `name`, among its function's rows `rows`, may answer the hole:
+// not a union of several reps, which is a choice (D1520), and not a function type the hole also
+// meets at another function type or is called at other arguments, which makes it generic.
+function dstRowBinds(rows: i32[], name: string, d: i32): boolean {
+  const dt = tyAt(d)
+  const u = if dt is TyNullable { dt.nInner } else { d }
+  if tyAt(u) is TyUnion && !tyIsLitUnion(u) && numLitUnionBaseTy(u) < 0 {
+    return false
+  }
+  if !(dt is TyFunc) { return true }
+  for k in rows {
+    const b = bndAt(BND_DST, k)
+    const bt = if b.a >= 0 && b.a < T.tys.length { tyAt(b.a) } else { null }
+    if dstRowOf(b, name) && bt is TyFunc && !tyEq(b.a, d) { return false }
+  }
+  return !holeCalledOtherwise(name, dt)
+}
+
+// Whether the hole named `name` is called, through an argument row (`BND_ARG`, form N >= 1), at
+// an arity function type `ft` does not have or with a closed argument it does not take (D15576).
+function holeCalledOtherwise(name: string, ft: TyFunc): boolean {
+  let i = 0
+  while i < bndCount(BND_ARG) {
+    const b = bndAt(BND_ARG, i)
+    const c = if b.c >= 1 && b.b >= 0 && b.b < P.nodes.length { nodeAt(b.b) } else { null }
+    if c is Call && holeCallOf(c, name) {
+      if c.callArgs.length != ft.fnParamTypes.length { return true }
+      if (
+        b.c <= ft.fnParamTypes.length
+        && b.on >= 0
+        && !tyHasHole(b.on)
+        && !tyHasTyVar(b.on)
+        && !assignable(b.on, ft.fnParamTypes[b.c - 1])
+      ) {
+        return true
+      }
+    }
+    i = i + 1
+  }
+  return false
+}
+
+// Whether call `c` calls the hole named `name` directly.
+function holeCallOf(c: Call, name: string): boolean {
+  const f = unwrapParen(c.callFn)
+  const t = if f >= 0 && f < P.nodes.length && nodeAt(f) is Ident { nodeTyIxOf(f) } else { -1 }
+  const v = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  return v is TyVar && v.tvName == name
 }
 
 // `holeBindInstance`'s answer for a hole whose callee's body never calls it.
@@ -6513,21 +6695,24 @@ function holeBindDelivery(
   return holeBindPush(ex, out)
 }
 
-// The calls in declared function `calleeFn`'s body, nested lambdas included, that call its hole
-// parameter `vNames[k]` by name.
-function holeBindCalls(vNames: string[], k: i32, calleeFn: i32): i32[] {
+// The calls whose use rows on `owner` name hole `names[k]`, in body order: a call through it as
+// itself, a call handing it on as `-2 - call`.
+function holeUseCalls(names: string[], k: i32, owner: i32): i32[] {
   const out: i32[] = []
-  const f = holeBindOwnerNode(vNames, k, calleeFn)
-  if !(f is FuncDecl) { return out }
-  const own = holeBindOwner(vNames, k, calleeFn)
-  const todo: i32[] = [f.fnBody]
-  while todo.length > 0 {
-    const ix = todo.pop() ?? -1
-    if ix >= 0 && ix < P.nodes.length {
-      const n = nodeAt(ix)
-      if n is Call && holeBindCallsHole(n, vNames, k, own) { out.push(ix) }
-      for ch in nodeChildren(ix) { todo.push(ch) }
+  if k < 0 || k >= names.length { return out }
+  const fwd: i32[] = []
+  for ci in bndOwnRows(BND_ARG, owner) {
+    const r = bndAt(BND_ARG, ci)
+    if acfIsHoleUse(r.c) && r.s == names[k] {
+      if r.c == ACF_HOLE_CALL {
+        if !i32ListHas(out, r.b) { out.push(r.b) }
+      } else if r.c != ACF_HOLE_READ && !i32ListHas(fwd, r.b) {
+        fwd.push(r.b)
+      }
     }
+  }
+  for c in fwd {
+    if !i32ListHas(out, c) { out.push(-2 - c) }
   }
   return out
 }
@@ -6538,12 +6723,6 @@ function holeBindOwner(vNames: string[], k: i32, calleeFn: i32): i32 {
   const d = holeParamDecl(vNames[k])
   if d >= 0 { return d }
   return calleeFn
-}
-
-function holeBindOwnerNode(vNames: string[], k: i32, calleeFn: i32): Node {
-  const d = holeBindOwner(vNames, k, calleeFn)
-  if d < 0 || d >= P.nodes.length { return { nullKw: "null", pos: 0 } }
-  return nodeAt(d)
 }
 
 // Hole `vNames[k]` of `calleeFn` bound at this call to the function value typed `vt`: the
@@ -6676,9 +6855,10 @@ export function holeBindOpenInsts(
   if k < 0 || k >= vNames.length || vt < 0 || vt >= T.tys.length { return 0 }
   const vf = tyAt(vt)
   if !(vf is TyFunc) { return 0 }
-  for c in holeBindCalls(vNames, k, calleeFn) {
-    const n = nodeAt(c)
+  for c in holeUseCalls(vNames, k, holeBindOwner(vNames, k, calleeFn)) {
+    const n = if c >= 0 { nodeAt(c) } else { nodeAt(0) }
     if n is Call
+      && c >= 0
       && n.callArgs.length == vf.fnParamTypes.length
       && !hasNamedArgs(n.callArgNames) {
       const rats: i32[] = []
@@ -6729,6 +6909,8 @@ function holeBindInstanceIn(
   return out[0]
 }
 
+// Each call `owner`'s use rows name for hole `names[k]`: a call through it is noted, a hand-on
+// followed into what the call runs.
 function holeBindAt(
   w: HoleBindWalk,
   names: string[],
@@ -6741,20 +6923,15 @@ function holeBindAt(
   if owner < 0 || owner >= P.nodes.length || depth > HOLE_CALL_NODE_MAX {
     return 0
   }
-  const f = nodeAt(owner)
-  if !(f is FuncDecl) { return 0 }
+  if !(nodeAt(owner) is FuncDecl) { return 0 }
   const vt = tys[k]
-  const todo: i32[] = [f.fnBody]
-  while todo.length > 0 {
-    const ix = todo.pop() ?? -1
-    if ix >= 0 && ix < P.nodes.length {
-      const n = nodeAt(ix)
-      if n is Call && holeBindCallsHole(n, names, k, owner) {
-        holeBindNoteCall(w, ix, n, k, names, tys, owner, vt, out)
-      } else if n is Call {
-        holeBindForward(w, n, names, tys, k, owner, depth, out)
-      }
-      for ch in nodeChildren(ix) { todo.push(ch) }
+  for c in holeUseCalls(names, k, owner) {
+    const ix = if c >= 0 { c } else { -2 - c }
+    const n = nodeAt(ix)
+    if n is Call && c >= 0 {
+      holeBindNoteCall(w, ix, n, k, names, tys, owner, vt, out)
+    } else if n is Call {
+      holeBindForward(w, n, names, tys, k, owner, depth, out)
     }
   }
   return 0
@@ -6954,23 +7131,33 @@ function holeBindLitForward(
   const gk = gNames.length
   gNames.push("?#litfwd")
   gTys.push(tys[k])
+  // Each read of the parameter, from its use rows: a field the literal does not hold (a list's
+  // length) is quiet, an element or held field called is a call, and any other read refuses.
   const calls: i32[] = []
   let refs = 0
   let quiet = 0
-  const todo: i32[] = [gf.fnBody]
-  while todo.length > 0 {
-    const ix = todo.pop() ?? -1
-    if ix >= 0 && ix < P.nodes.length {
-      const m = nodeAt(ix)
-      if m is Ident && identDeclOf(ix) == pd { refs = refs + 1 }
+  const pname = paramHoleName(gf.fnName, g, j)
+  const seen: i32[] = []
+  for ci in bndOwnRows(BND_ARG, g) {
+    const r = bndAt(BND_ARG, ci)
+    if r.c == ACF_HOLE_READ && r.s == pname && !i32ListHas(seen, r.site) {
+      seen.push(r.site)
+      refs = refs + 1
+      const p = holeBindUpPeel(r.site)
+      const m = if p >= 0 { nodeAt(p) } else { nodeAt(r.site) }
       if m is Member && holeBindNamesParam(m.memObj, pd) {
         if ln is ObjLit && !strListHas(flds, m.memProp) { quiet = quiet + 1 }
         if ln is ArrayLit && m.memProp == "length" { quiet = quiet + 1 }
       }
-      if m is Call && holeBindLitCallee(m.callFn, pd, flds, ln is ArrayLit) {
-        calls.push(ix)
+      const c = if p >= 0 { holeBindUpPeel(p) } else { -1 }
+      const cn = if c >= 0 { nodeAt(c) } else { nodeAt(r.site) }
+      if (
+        cn is Call
+        && parenPeelIx(cn.callFn) == p
+        && holeBindLitCallee(cn.callFn, pd, flds, ln is ArrayLit)
+      ) {
+        calls.push(c)
       }
-      for ch in nodeChildren(ix) { todo.push(ch) }
     }
   }
   if refs != calls.length + quiet { return false }
@@ -6982,6 +7169,15 @@ function holeBindLitForward(
     }
   }
   return true
+}
+
+// The node holding `x`, past any parentheses; -1 for a node the scan's index does not hold.
+function holeBindUpPeel(x: i32): i32 {
+  let p = if cwIxReadCovered(x) { cwIxParent[x] } else { -1 }
+  while p >= 0 && p < P.nodes.length && nodeAt(p) is Paren {
+    p = if cwIxReadCovered(p) { cwIxParent[p] } else { -1 }
+  }
+  return p
 }
 
 // Whether `x` is a read of parameter declaration `pd` by name.
@@ -7113,22 +7309,6 @@ function holeBindValueDecl(fx: i32): i32 {
     }
   }
   return -1
-}
-
-// Whether call `n` in `owner`'s body calls a value typed `names[k]`, or its hole parameter by name.
-function holeBindCallsHole(
-  n: Call,
-  names: string[],
-  k: i32,
-  owner: i32,
-): boolean {
-  if holeParamIndexOfCall(n, names, owner) == k { return true }
-  const fx = n.callFn
-  if fx < 0 || fx >= P.nodes.length { return false }
-  const t = nodeTyOf(fx)
-  if t < 0 || t >= T.tys.length { return false }
-  const tv = tyAt(t)
-  return tv is TyVar && tv.tvName == names[k]
 }
 
 // The instance of `names[k]`'s value that call `c` through it takes at its own arguments.
@@ -7604,6 +7784,25 @@ export function holeLetHoldsGenerics(a: i32): boolean {
 // first, since a call through the binding runs either (D9003). False when it refuses nothing.
 export function holeLetWritesDisagree(a: i32, pts: i32[]): boolean {
   return holeLetWritesDisagreeAt(a, pts, pts)
+}
+
+// Set while a read is delivered at a closed function type: one closure, so one signature, whose
+// joined `let` set every member must give one result at (D9003); no tag decision dispatches it.
+// The result type of the closed function type a binding is judged delivered at, or -1.
+let holeLetClosedRet = -1
+
+// `holeLetWritesDisagree` for `a` delivered at a closed function type of parameters `pts` and
+// result `ret`: one closure, whose writes disagree only where one's result does not fit `ret`.
+export function holeLetWritesDisagreeAtClosed(
+  a: i32,
+  pts: i32[],
+  ret: i32,
+): boolean {
+  const was = holeLetClosedRet
+  holeLetClosedRet = ret
+  const r = holeLetWritesDisagreeAt(a, pts, pts)
+  holeLetClosedRet = was
+  return r
 }
 
 // Whether the name `a` reads is a parameter, whose every caller's argument is judged at that
@@ -8227,7 +8426,7 @@ export function closureCallSetSplits(ft: i32, d: i32): boolean {
         return true
       }
     }
-    todo.push(elabEncl.get(at) ?? -1)
+    todo.push(elabEnclOf(at))
     const an = nodeAt(at)
     if an is FuncDecl {
       let i = 0
@@ -8236,45 +8435,6 @@ export function closureCallSetSplits(ft: i32, d: i32): boolean {
         i = i + 1
       }
     }
-  }
-  return false
-}
-
-// Whether every member of set `s`, called at the closed parameter types `pts`, gives a result
-// assignable to `ret`; false where one stays open or cannot be read.
-export function holeSetFitsRetAt(s: i32, pts: i32[], ret: i32): boolean {
-  const ds = fnTagMembers(s)
-  if ds.length == 0 || ret < 0 || tyHasTyVar(ret) { return false }
-  const wp: i32[] = []
-  for pt in pts {
-    if pt < 0 || tyHasTyVar(pt) { return false }
-    wp.push(widenLitTy(pt))
-  }
-  const ft = mkFuncTy(wp, TY_I32)
-  for d in ds {
-    const rd = setMemberRetAt(d, ft)
-    if rd < 0 || tyHasTyVar(rd) || !assignable(widenLitTy(rd), ret) {
-      return false
-    }
-  }
-  return true
-}
-
-// Whether a member of set `s`, called at the closed parameter types `pts`, gives a closed result
-// other than `ret`: its own closure is not of that type, so its delivery there needs an adapter.
-// False where a member's result stays open.
-export function holeSetRetDiffersAt(s: i32, pts: i32[], ret: i32): boolean {
-  if ret < 0 || tyHasTyVar(ret) { return false }
-  const wp: i32[] = []
-  for pt in pts {
-    if pt < 0 || tyHasTyVar(pt) { return false }
-    wp.push(widenLitTy(pt))
-  }
-  const ft = mkFuncTy(wp, TY_I32)
-  for d in fnTagMembers(s) {
-    const rd = setMemberRetAt(d, ft)
-    if rd < 0 || tyHasTyVar(rd) { return false }
-    if !tySame(widenLitTy(rd), ret) { return true }
   }
   return false
 }
@@ -8789,9 +8949,14 @@ function holeLetJudge(ix: i32, wp: i32[]): boolean {
   if voidSeedTakesValues { return false }
   k = 0
   while k < ds.length {
+    const fitsClosed = holeLetClosedRet >= 0
+      && rs[k] >= 0
+      && rs[b] >= 0
+      && assignable(rs[k], holeLetClosedRet)
+      && assignable(rs[b], holeLetClosedRet)
     if (
       rs[k] == HOLE_RET_VOID
-      || rs[k] >= 0 && rs[b] >= 0 && !tySame(rs[k], rs[b])
+      || rs[k] >= 0 && rs[b] >= 0 && !tySame(rs[k], rs[b]) && !fitsClosed
     ) {
       const msg = holeLetDisagreeMsg(
         "'" + bn.letName + "'",
@@ -8811,13 +8976,14 @@ function holeLetJudge(ix: i32, wp: i32[]): boolean {
         if !holePinHeld { fnTagCallRefusal(holeSetCallAt, msg, ws[k]) }
         return false
       }
-      // A read of a widened binding handed on is the tag decision's: a set it tags dispatches on
-      // the member it holds, and one it leaves a closure is re-checked at the initialiser's type,
-      // where this refuses (D16009). A call through it judged at its pin is refused here.
+      // A read of a widened binding handed on at a generic's parameter is the tag decision's: a
+      // set it tags dispatches on the member it holds. One delivered at a closed function type is
+      // one closure and is judged here (`holeLetClosedRet`), as is a call judged at its pin.
       if (
         (fnLetIsWide(nodeTyIxOf(ix)) || fnLetKeptWide(bd))
         && rs[k] != HOLE_RET_VOID
         && !holeJudgingCall
+        && holeLetClosedRet < 0
       ) {
         return false
       }
@@ -11128,7 +11294,11 @@ export function holeRetTyOf(calleeFn: i32, vNames: string[], vTys: i32[]): i32 {
   if calleeFn < 0 || calleeFn >= P.nodes.length { return -1 }
   const f = nodeAt(calleeFn)
   if !(f is FuncDecl) || f.fnRet >= 0 { return -1 }
-  return bodyRetTyAt(calleeFn, vNames, vTys)
+  const ctx = substCtxSelf(substCtxNow(), topFnOwnerOf(calleeFn))
+  const was = substCtxEnter(ctx)
+  const r = bodyRetTyAt(calleeFn, vNames, vTys)
+  substCtxLeave(was, ctx)
+  return r
 }
 
 // The numeric result declared generic `decl`'s body gives at a call's bindings when its
@@ -11266,8 +11436,8 @@ function holeRetLeaves(
 
 // The join of result values `ts` at a pin, where `lits[i]` says value `i` is a literal, as the
 // direct spelling's inferred result joins its returns (`retWitnessJoin`); -1 when there is none,
-// the join is open or an error, or two values that differ are not all scalars: the template's hole
-// join keeps a record's or list's parts apart, which a join at the pin would fold.
+// the join is open or an error, or two values that differ (nominally, `tyEq`) are not all scalars:
+// the template's hole join keeps a record's or list's parts apart, which a join at the pin would fold.
 function holeRetJoin(ts: i32[], lits: boolean[]): i32 {
   let got = -1
   let gotLit = false
@@ -11275,13 +11445,13 @@ function holeRetJoin(ts: i32[], lits: boolean[]): i32 {
   while i < ts.length {
     if (
       got >= 0
-      && !tySame(got, ts[i])
+      && !tyEq(got, ts[i])
       && (!tyVariantsScalar(got) || !tyVariantsScalar(ts[i]))
     ) {
       return -1
     }
     // The first value, and one the same as those before it, joins nothing.
-    if got < 0 || tySame(got, ts[i]) {
+    if got < 0 || tyEq(got, ts[i]) {
       gotLit = retWitnessLit(got, gotLit, ts[i], lits[i])
       if got < 0 { got = ts[i] }
     } else {
@@ -11482,18 +11652,6 @@ function holeDeclCallInst(
   return mkFuncTy(ats, r)
 }
 
-// Whether parameter `q` is read under `body`, and only as the callee of positional calls of `n`
-// arguments whose types are closed and match `at`'s, which the first such call fills.
-export function ftParamOnlyCalledAt(
-  body: i32,
-  q: i32,
-  n: i32,
-  at: i32[],
-): boolean {
-  const calls = ftParamCallsAt(body, q, n, at)
-  return calls > 0 && ftParamReads(body, q) == calls
-}
-
 // How many calls under `body`, nested functions included, have parameter `q` as their callee,
 // each positional with `n` closed arguments whose types match `at`'s (the first fills it); -1
 // when one does not.
@@ -11583,20 +11741,6 @@ function holeLetStored(body: i32, d: i32): boolean {
     }
   }
   return false
-}
-
-// How many reads of parameter `q` lie under `body`.
-function ftParamReads(body: i32, q: i32): i32 {
-  let reads = 0
-  const todo: i32[] = [body]
-  while todo.length > 0 {
-    const y = todo.pop() ?? -1
-    if y >= 0 && y < P.nodes.length {
-      if nodeAt(y) is Ident && identDeclOf(y) == q { reads = reads + 1 }
-      nodeChildrenPush(y, todo)
-    }
-  }
-  return reads
 }
 
 // Whether argument `i` of call `c` is parameter `i`: positional, unnamed, with no spread at or
@@ -11864,7 +12008,7 @@ export function holeCallResultAt(c: i32, name: string, at: i32): i32 {
 }
 
 // The open lambda argument `a` is, written in place or named by a `const`, or -1.
-function holeArgLamDecl(a: i32): i32 {
+export function holeArgLamDecl(a: i32): i32 {
   const ax = parenPeelIx(a)
   if ax < 0 || ax >= P.nodes.length { return -1 }
   let lx = -1
@@ -11876,48 +12020,6 @@ function holeArgLamDecl(a: i32): i32 {
     return -1
   }
   return lx
-}
-
-// The function, declared or a lambda, one of whose parameters is the hole `name`, or -1.
-function holeParamDecl(name: string): i32 {
-  if name.length < 4 || name.charCodeAt(0) != 63 { return -1 }
-  let i = name.length - 1
-  while i > 1 && name.charCodeAt(i) != 46 { i = i - 1 }
-  if i <= 1 { return -1 }
-  let d = -1
-  const lam = name.charCodeAt(1) == 35 && name.charCodeAt(2) == 76
-  if lam {
-    d = holeDigitsOf(name.slice(3, i))
-  } else {
-    d = fnDeclIx[name.slice(1, i)] ?? -1
-    // A nested function's hole names its declaration after `@`.
-    let at = i - 1
-    while at > 1 && name.charCodeAt(at) != 64 { at = at - 1 }
-    if d < 0 && at > 1 { d = holeDigitsOf(name.slice(at + 1, i)) }
-  }
-  if d < 0 || d >= P.nodes.length { return -1 }
-  const f = nodeAt(d)
-  if !(f is FuncDecl) { return -1 }
-  let pi = 0
-  while pi < f.fnParams.length {
-    if paramHoleName(f.fnName, d, pi) == name { return d }
-    pi = pi + 1
-  }
-  return -1
-}
-
-// The non-negative decimal `s` spells, or -1.
-function holeDigitsOf(s: string): i32 {
-  if s.length == 0 || s.length > 9 { return -1 }
-  let v = 0
-  let i = 0
-  while i < s.length {
-    const c = s.charCodeAt(i)
-    if c < 48 || c > 57 { return -1 }
-    v = v * 10 + (c - 48)
-    i = i + 1
-  }
-  return v
 }
 
 // The pin `ty` that a hole named `name` took, for the elaboration's capture to record; not from a
@@ -12051,18 +12153,29 @@ export let isThenFaceFn: (cur: i32, t: i32) => i32 = isThenFaceNone
 
 function isThenFaceNone(_cur: i32, t: i32): i32 { return t }
 
+// A narrowing's tested type at the pin: a test written at a type variable (`u is T[]`) tests the
+// variable's binding there.
+function hdTestAtPin(alt: i32, bNames: string[], bTys: i32[]): i32 {
+  return if alt >= 0 && tyHasTyVar(alt) { substTyDeep(alt, bNames, bTys) } else { alt }
+}
+
 // Whether the `HD_GNOT` remainder at derivation row `row` is empty at the pin: every variant its
 // base pins to is the alternative the test took away.
 function gnotEmptyAtPin(row: i32, bNames: string[], bTys: i32[]): boolean {
-  const nAlt = hdAlt[row]
+  const nAlt = hdTestAtPin(hdAlt[row], bNames, bTys)
   if nAlt < 0 { return false }
   const nPin = substHoleTy(hdBase[row], bNames, bTys)
   if nPin < 0 || tyIsHole(nPin) || tyHasTyVar(nPin) { return false }
+  return pinAllPass(nPin, nAlt)
+}
+
+// Whether every variant of closed pin `pin` is `alt`: an `is alt` test over it always passes.
+function pinAllPass(pin: i32, alt: i32): boolean {
   const vars: i32[] = []
-  flattenVariantsInto(nPin, vars)
+  flattenVariantsInto(pin, vars)
   if vars.length == 0 { return false }
   for v in vars {
-    if !assignable(v, nAlt) { return false }
+    if !assignable(v, alt) { return false }
   }
   return true
 }
@@ -12074,6 +12187,7 @@ function gnotEmptyAtPin(row: i32, bNames: string[], bTys: i32[]): boolean {
 export function substHoleTy(tyIx: i32, bNames: string[], bTys: i32[]) {
   const ver = shMemoSync(bNames, bTys)
   if ver >= 0 && shMemo.has(tyIx) { return shMemo.get(tyIx) ?? -1 }
+  const cuts = joinCutHits
   const r = substHoleTyReal(tyIx, bNames, bTys)
   if r >= 0 && hdRowOf(tyIx) >= 0 && !tyIsHole(r) {
     const t = tyAt(tyIx)
@@ -12082,7 +12196,9 @@ export function substHoleTy(tyIx: i32, bNames: string[], bTys: i32[]) {
       elabHoleDerivedPinNote(t.tvName, r)
     }
   }
-  if ver >= 0 && ver == shMemoVer && shMemoStampSame() { shMemoPut(tyIx, r) }
+  if ver >= 0 && ver == shMemoVer && shMemoStampSame() && joinCutHits == cuts {
+    shMemoPut(tyIx, r)
+  }
   return r
 }
 
@@ -12375,13 +12491,13 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
   const row = hdRowOf(tyIx)
   if row < 0 { return linkedHoleTyAt(t.tvName, bNames, bTys) }
   const kind = hdKind[row]
-  const moved = hdSideReMint(row, bNames, bTys)
+  const moved = if kind == HD_JOIN { -1 } else { hdSideReMint(row, bNames, bTys) }
   if moved >= 0 { return moved }
   // A guarded return member (`mkGuardedRetTy`): the pin decides reachability — satisfying the
   // guard's tested type makes the branch live, otherwise it stays unresolved and drops out.
   if kind == HD_GALT {
     const gInner = hdInner[row]
-    const gAlt = hdAlt[row]
+    const gAlt = hdTestAtPin(hdAlt[row], bNames, bTys)
     if gInner < 0 || gAlt < 0 { return -1 }
     const gPin = substHoleTy(hdBase[row], bNames, bTys)
     if gPin < 0 { return -1 }
@@ -12396,12 +12512,12 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     const sPin = substHoleTy(hdBase[row], bNames, bTys)
     if sPin < 0 { return -1 }
     if tyIsHole(sPin) { return rebaseHoleUnder(row, sPin, bNames, bTys) }
-    return isThenFaceFn(sPin, hdAlt[row])
+    return isThenFaceFn(sPin, hdTestAtPin(hdAlt[row], bNames, bTys))
   }
   // The guard's complement (`else` on a hole): the pin is the first place a remainder exists
   // (`subtractTy` needs a member list); a pin it cannot reduce keeps itself, as the un-narrowed `else` already meant.
   if kind == HD_GNOT {
-    const nAlt = hdAlt[row]
+    const nAlt = hdTestAtPin(hdAlt[row], bNames, bTys)
     if nAlt < 0 { return -1 }
     const nPin = substHoleTy(hdBase[row], bNames, bTys)
     if nPin < 0 { return -1 }
@@ -12411,7 +12527,10 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
       return nPin
     }
     if elseFaceEmpty(nPin, nAlt) { return TY_NEVER }
-    const nRest = subtractTy(nPin, nAlt)
+    // A record test passes the members its concrete test does (`isThenFaceFn`): the rest remain.
+    const nThen = if tyAt(nAlt) is TyObj { isThenFaceFn(nPin, nAlt) } else { -1 }
+    const nOut = if nThen >= 0 && nThen != TY_NEVER { nThen } else { nAlt }
+    const nRest = subtractTy(nPin, nOut)
     if nRest >= 0 { return nRest }
     return nPin
   }
@@ -12542,34 +12661,13 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     return optFieldAtPin(oPin, hdField[row])
   }
   if kind == HD_SETR { return setCallPinRet(row, bNames, bTys) }
+  // A join term whose leaves close is their join, whether or not its root resolves (a root in an
+  // arm the pin kills); one they leave open moves with its face first.
   if kind == HD_JOIN {
-    const subs: i32[] = []
-    const jArms = hdJoinArms[row] ?? []
-    let open = false
-    for jt, q in hdJoinTys[row] ?? [] {
-      const sub = substTyDeep(jt, bNames, bTys)
-      if sub < 0 { return -1 }
-      const lf = if q < jArms.length { parenPeelIx(jArms[q]) } else { -1 }
-      const fresh = lf >= 0 && nodeAt(lf) is ObjLit
-      if !fresh && tyHasHole(sub) { open = true }
-      subs.push(sub)
-    }
-    // A binding that leaves a held leaf open (a caller's own parameter) re-mints the term over
-    // the substituted leaves, rooted at that parameter, so the caller's pin answers it; a fresh
-    // literal's own holes are adapted by the fit.
-    if open {
-      return mkJoinHole(
-        substTyDeep(hdInner[row], bNames, bTys),
-        hdJoinArms[row] ?? [],
-        subs,
-        hdField[row],
-      )
-    }
-    const jf = hdField[row]
-    if jf.length >= 2 && jf[0] == '?' && jf[1] == '?' {
-      return coalJoinAt(jArms, subs, jf)
-    }
-    return armJoinAt(jArms, subs, bNames, bTys)
+    const jv = joinTermAt(row, bNames, bTys)
+    if jv >= 0 && !tyIsHole(jv) { return jv }
+    const jm = hdSideReMint(row, bNames, bTys)
+    return if jm >= 0 { jm } else { jv }
   }
   if kind == HD_RET {
     // The call at the argument shape the binding gives it is its own variable, which the binding
@@ -12724,6 +12822,233 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
       if f >= 0 { return f }
     }
     return rebaseHoleUnder(row, inner2, bNames, bTys)
+  }
+  return -1
+}
+
+// Join term `row` at the binding: its leaves substituted and joined by the term's rule; a term whose
+// leaves stay open at a caller's own parameter is re-minted over them. -1 where a leaf does not close.
+function joinTermAt(row: i32, bNames: string[], bTys: i32[]): i32 {
+  // A term met again while its own leaves are substituted does not close there; no memo keeps an
+  // answer computed under such a cut (`joinCutHits`).
+  if i32ListHas(joinTermsOpen, row) {
+    joinCutHits = joinCutHits + 1
+    return -1
+  }
+  joinTermsOpen.push(row)
+  const r = joinTermAtGo(row, bNames, bTys)
+  joinTermsOpen.pop()
+  return r
+}
+
+// The join terms `joinTermAt` is evaluating, innermost last, and how many re-entries it has cut.
+let joinTermsOpen: i32[] = []
+let joinCutHits = 0
+
+function joinTermAtGo(row: i32, bNames: string[], bTys: i32[]): i32 {
+  if row < 0 || row >= hdInner.length || row >= hdField.length { return -1 }
+  const jArms = hdJoinArms[row] ?? []
+  const jTys = hdJoinTys[row] ?? []
+  // A leaf in an arm the pin never runs joins nothing and leaves nothing open
+  // (`joinDeadLeavesAt`), whatever its read would give at the pin.
+  const roots = hdJoinRoots[row] ?? []
+  const rb = hdJoinRetBody[row] ?? -1
+  const chN = hdJoinBindN[row] ?? []
+  const chT = hdJoinBindT[row] ?? []
+  const dead = joinDeadLeavesAt(roots, rb, jArms, chN, chT, bNames, bTys)
+  let nLive = 0
+  for d in dead {
+    if !d { nLive = nLive + 1 }
+  }
+  const cut = nLive > 0 && nLive < jTys.length
+  const arms: i32[] = []
+  const vals: i32[] = []
+  // Per leaf, its type at the pin; -2 for a dead one.
+  const subs: i32[] = []
+  let open = false
+  for jt, q in jTys {
+    if cut && q < dead.length && dead[q] {
+      subs.push(-2)
+    } else {
+      const sub = substTyDeep(jt, bNames, bTys)
+      if sub < 0 { return -1 }
+      const lf = if q < jArms.length { parenPeelIx(jArms[q]) } else { -1 }
+      const fresh = lf >= 0 && nodeAt(lf) is ObjLit
+      if !fresh && tyHasHole(sub) { open = true }
+      arms.push(if q < jArms.length { jArms[q] } else { -1 })
+      vals.push(sub)
+      subs.push(sub)
+    }
+  }
+  // A binding that leaves a held leaf open (a caller's own parameter) re-mints the term over
+  // the substituted leaves, rooted at that parameter, so the caller's pin answers it; a fresh
+  // literal's own holes are adapted by the fit.
+  if open {
+    const re = mkJoinHole(
+      substTyDeep(hdInner[row], bNames, bTys),
+      arms,
+      vals,
+      hdField[row],
+    )
+    if re >= 0 {
+      const rr = hdRowOf(re)
+      if rr >= 0 && hdJoinRoots.has(row) {
+        hdJoinRoots[rr] = hdJoinRoots[row] ?? []
+      }
+      if rr >= 0 && rb >= 0 { hdJoinRetBody[rr] = rb }
+      if rr >= 0 {
+        const nn: string[][] = []
+        const nt: i32[][] = []
+        for c, i in chN {
+          nn.push(c)
+          nt.push(if i < chT.length { chT[i] } else { [] })
+        }
+        nn.push(bNames)
+        nt.push(bTys)
+        hdJoinBindN[rr] = nn
+        hdJoinBindT[rr] = nt
+      }
+      return re
+    }
+    // Leaves open only at holes no parameter or allocation roots (a function value's own)
+    // join below, as closed leaves do.
+    for sub in vals {
+      if substLeavesOpen(sub) { return -1 }
+    }
+  }
+  const jf = hdField[row]
+  if jf.length >= 2 && jf[0] == '?' && jf[1] == '?' {
+    return coalJoinAt(arms, vals, jf)
+  }
+  // A return set's term re-joins its witnesses as the returns join, each literal a fresh one.
+  if jf == "ret" {
+    const lits: boolean[] = []
+    for t, q in vals { lits.push(q < arms.length && armLit(t, arms[q])) }
+    return retFoldTys(vals, lits)
+  }
+  // Arms an `if` or `match` arm holds whole join nested, as their `if`s join; a join holding a
+  // fresh record literal is the held-record rule's over its leaves (`armJoinAt`).
+  const hs: i32[] = []
+  const ls: i32[] = []
+  const lts: i32[] = []
+  heldJoinParts(arms, vals, hs, ls, lts)
+  if roots.length > 0 && ls.length == 0 {
+    const rsubs: i32[] = []
+    for r in roots { rsubs.push(joinTreeAt(r, jArms, subs)) }
+    let ok = true
+    for t in rsubs {
+      if t < 0 { ok = false }
+    }
+    if ok && roots.length == 1 { return rsubs[0] }
+    if ok { return armJoinAt(roots, rsubs, bNames, bTys) }
+  }
+  return armJoinAt(arms, vals, bNames, bTys)
+}
+
+// Per leaf of `leaves`, whether it sits in a node of the value trees `roots`, or of the return
+// set's body `body` (-1 for none), that never runs at the pin: the instance liveness rule
+// (`liveDeadOf`) over each `is` test's verdict at the term's re-mint bindings `chainN`/`chainT`,
+// then `bNames`/`bTys`.
+function joinDeadLeavesAt(
+  roots: i32[],
+  body: i32,
+  leaves: i32[],
+  chainN: string[][],
+  chainT: i32[][],
+  bNames: string[],
+  bTys: i32[],
+): boolean[] {
+  const dead: boolean[] = []
+  for _ in leaves { dead.push(false) }
+  const trees: i32[] = []
+  for r in roots { trees.push(r) }
+  if body >= 0 { trees.push(body) }
+  if trees.length == 0 { return dead }
+  const wasN = joinPinNames
+  const wasT = joinPinTys
+  const wasCN = joinPinChainN
+  const wasCT = joinPinChainT
+  joinPinNames = bNames
+  joinPinTys = bTys
+  joinPinChainN = chainN
+  joinPinChainT = chainT
+  livePinVerdictFn = joinPinVerdict
+  for r in trees {
+    const dn = liveDeadOf(r, -1, LIVE_AT_PIN)
+    for lf, q in leaves {
+      if lf >= 0 && (dn[parenPeelIx(lf)] ?? false) { dead[q] = true }
+    }
+  }
+  joinPinNames = wasN
+  joinPinTys = wasT
+  joinPinChainN = wasCN
+  joinPinChainT = wasCT
+  return dead
+}
+
+// The `is` test rule (`isVerdictAt`), which `checkProgramPass` sets.
+export let joinIsVerdictFn: ( ix: i32, obj: i32, objTy: i32, chkTy: i32, variant: string, ) => i32 = joinIsVerdictNone
+
+function joinIsVerdictNone(
+  _ix: i32,
+  _obj: i32,
+  _objTy: i32,
+  _chkTy: i32,
+  _variant: string,
+): i32 {
+  return TEST_MAYBE
+}
+
+// The binding `joinPinVerdict` reads, set around each `liveDeadOf` walk.
+let joinPinNames: string[] = []
+let joinPinTys: i32[] = []
+let joinPinChainN: string[][] = []
+let joinPinChainT: i32[][] = []
+
+// Test `ix`'s verdict at the binding `joinDeadLeavesAt` walks under: an `is` test's rule
+// (`isVerdictAt`) over its operand and pattern there; `TEST_MAYBE` where either stays open.
+function joinPinVerdict(ix: i32, _k: i32): i32 {
+  const n = nodeAt(ix)
+  if !(n is IsExpr) || n.isFit >= 0 { return TEST_MAYBE }
+  const ot = nodeTyIxOf(n.isObj)
+  let pin = ot
+  for cn, i in joinPinChainN {
+    if pin >= 0 && i < joinPinChainT.length {
+      pin = substTyDeep(pin, cn, joinPinChainT[i])
+    }
+  }
+  if pin >= 0 { pin = substTyDeep(pin, joinPinNames, joinPinTys) }
+  if pin < 0 || tyIsHole(pin) || tyHasTyVar(pin) || tyHasHole(pin) {
+    return TEST_MAYBE
+  }
+  const alt = hdTestAtPin(isPatTyIxOf(ix), joinPinNames, joinPinTys)
+  if alt < 0 || tyHasTyVar(alt) || tyHasHole(alt) { return TEST_MAYBE }
+  return joinIsVerdictFn(ix, n.isObj, pin, alt, n.isVariant)
+}
+
+// The value tree `x` yields at a pin, leaf `leaves[q]` typed `subs[q]`: an `if`'s arms joined as
+// the check joins them (`joinArmLit`), a block by its tail. -2 where it yields none, -1 where a
+// leaf has no type or a `match` is not yet lowered.
+function joinTreeAt(x: i32, leaves: i32[], subs: i32[]): i32 {
+  const at = parenPeelIx(x)
+  if at < 0 || at >= P.nodes.length { return -1 }
+  const n = nodeAt(at)
+  if n is IfStmt {
+    if n.ifElse < 0 { return -1 }
+    const a = joinTreeAt(n.ifThen, leaves, subs)
+    const b = joinTreeAt(n.ifElse, leaves, subs)
+    if a == -1 || b == -1 { return -1 }
+    if a == -2 || b == -2 { return if a == -2 { b } else { a } }
+    return joinArmLit(a, armLit(a, n.ifThen), b, armLit(b, n.ifElse))
+  }
+  if n is Block {
+    const k = n.blkStmts.length
+    if k == 0 || k > 1 && stmtAlwaysExits(n.blkStmts[k - 2]) { return -2 }
+    return joinTreeAt(n.blkStmts[k - 1], leaves, subs)
+  }
+  if n is MatchExpr { return -1 }
+  for lf, q in leaves {
+    if parenPeelIx(lf) == at && q < subs.length { return subs[q] }
   }
   return -1
 }
@@ -14477,8 +14802,13 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
   const cyc = substCyclicApp(tyIx, bNames, bTys)
   if cyc >= 0 { return cyc }
   if substOnSeenStack(tyIx) || substSkipsForeignSig(tyIx) { return tyIx }
-  // A tagged set is an id: its signature names its members' own parameters, never the instance's.
-  if t is TyFunc && fnTagTyIsTagged(tyIx) { return tyIx }
+  // A tagged set is an id: its signature names its members' own parameters, never the instance's,
+  // unless it names the instance's own parameters alone.
+  if t is TyFunc
+    && fnTagTyIsTagged(tyIx)
+    && !substSigIsSelfs(tyIx, fnTagMembers(fnTagSetOfTy(tyIx))) {
+    return tyIx
+  }
   stSeenStackPush(tyIx)
   let res = tyIx
   if t is TyArray {
@@ -14590,44 +14920,38 @@ function substRejoinApart(tyIx: i32, tms: i32[], ms: i32[]): i32 {
       if tyJoinMark(tyIx) > 0 { tyJoinMark(tyIx) } else { 1 },
     )
   }
-  const pl = tpParamLitJoins.get(tyIx)
-  if pl != null && tyJoinMark(tyIx) == 1 {
-    const pj = paramLitRejoin(tyIx, pl, ms)
-    if pj >= 0 { return pj }
+  // A join beside a concrete type re-joins its written union's members apart, the rest folding in.
+  const wu = tyRejoinOf(tyIx)
+  const tu = if tyIx >= 0 && tyIx < T.tys.length { tyAt(tyIx) } else { null }
+  const wun = if wu >= 0 { tyAt(wu) } else { tu }
+  if (
+    tyJoinMark(tyIx) == 1
+    && tu is TyUnion
+    && wun is TyUnion
+    && tu.uMembers.length == ms.length
+  ) {
+    const grp: i32[] = []
+    const rest: i32[] = []
+    for m, k in ms {
+      if i32ListHas(wun.uMembers, tu.uMembers[k]) {
+        grp.push(m)
+      } else {
+        rest.push(m)
+      }
+    }
+    if grp.length > 0 {
+      njRejoinApartSet(true)
+      const gFixed: boolean[] = []
+      for _ in grp { gFixed.push(true) }
+      let r = rejoinMembers(grp, gFixed)
+      for m in rest { r = joinTys(r, m) }
+      return rejoinDropSubsumed(r)
+    }
   }
   njRejoinApartSet(tyJoinMark(tyIx) == 2)
   const fixed: boolean[] = []
   for m, k in ms { fixed.push(tyLitWidthRows(tms[k]).length == 0) }
   return rejoinMembers(ms, fixed)
-}
-
-// The pin of join `tyIx` of written union `wu` and a concrete type, members `out` substituted:
-// `wu`'s members re-join apart, as runtime values, and the rest join into them; -1 when the
-// members do not line up with `tyIx`'s.
-function paramLitRejoin(tyIx: i32, wu: i32, out: i32[]): i32 {
-  const t = tyAt(tyIx)
-  const w = tyAt(wu)
-  if !(t is TyUnion) || !(w is TyUnion) || t.uMembers.length != out.length {
-    return -1
-  }
-  const grp: i32[] = []
-  const rest: i32[] = []
-  let i = 0
-  while i < out.length {
-    if i32ListHas(w.uMembers, t.uMembers[i]) {
-      grp.push(out[i])
-    } else {
-      rest.push(out[i])
-    }
-    i = i + 1
-  }
-  if grp.length == 0 { return -1 }
-  njRejoinApartSet(true)
-  const gFixed: boolean[] = []
-  for _ in grp { gFixed.push(true) }
-  let r = rejoinMembers(grp, gFixed)
-  for m in rest { r = joinTys(r, m) }
-  return rejoinDropSubsumed(r)
 }
 
 // `substTyDeep` over nullable `t` at `tyIx`: the inner type substituted, rebuilt only when it changed.
@@ -15152,11 +15476,13 @@ export function coalTailJoin(
 }
 
 // The `??` join term's answer over operands `arms` typed `tys` (the left past its null) at a pin;
-// `form` carries the operands' fixed flags, which read the nodes alone (`coalFixOf`).
+// `form` carries the operands' fixed flags (`coalFixOf`) and, `p`, that its body joins apart.
 function coalJoinAt(arms: i32[], tys: i32[], form: string): i32 {
   if arms.length != 2 || tys.length != 2 { return -1 }
   const l = nonNullTy(tys[0])
   const r = tys[1]
+  const ap = if form.includes("p") { coalPartJoin(l, r, arms[1]) } else { -1 }
+  if ap >= 0 { return ap }
   return coalTailJoin(
     l,
     form.includes("l"),
@@ -15165,6 +15491,19 @@ function coalJoinAt(arms: i32[], tys: i32[], form: string): i32 {
     form.includes("r"),
     !armLit(r, arms[1]),
   )
+}
+
+// `coalJoinApart` where the `??`'s function joins apart (a recheck of a body that declares type
+// parameters): the operands joined apart when they could part, else -1.
+export function coalPartJoin(l: i32, dt: i32, d: i32): i32 {
+  if l < 0
+    || l >= T.tys.length
+    || !njMayPart(l, dt)
+    || tyIsHole(dt)
+    || armLit(dt, d) {
+    return -1
+  }
+  return joinArmLit(l, false, dt, false)
 }
 
 // The concrete join of arms `arms` typed `tys`: the held record where every held arm is it and
@@ -16077,6 +16416,13 @@ export function shiftFitWidth(lt: i32, rt: i32): i32 {
 // has them (`checkStateReset`).
 export function checkRelateCoreStateReset() {
   lookInOperand = []
+  tsvA = []
+  tsvB = []
+  holeLetClosedRet = -1
+  joinPinNames = []
+  joinPinTys = []
+  joinPinChainN = []
+  joinPinChainT = []
   lookInFrom = 0
   ceCopyWatch = Map()
   ceCopyClash = []
@@ -16132,6 +16478,8 @@ export function checkRelateCoreStateReset() {
   njFixB = false
   njNoFieldwise = false
   svClosedMemo = Map()
+  joinTermsOpen = []
+  joinCutHits = 0
   armSetRowsMemo = Map()
   armSetRowsByField = Map()
   svMemoEpoch = -1

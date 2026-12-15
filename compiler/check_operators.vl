@@ -1,6 +1,7 @@
 // The type of an operator expression: binary and assignment operators (with a declared
 // operator function), `in`, unary operators, `as` casts and `is` tests.
 
+import { tyIsGradualTerm } from "./check_tp_join"
 import { checkShapeTest } from "./check_shape_tpl"
 import { shapePatNote, shapePatWord } from "./check_shape_record"
 import { emptyPinListRefuse, emptyPinMapRefuse } from "./check_empty_pin_raise"
@@ -16,7 +17,7 @@ import {
   posPlace,
 } from "./check_mismatch"
 import { sparseGet } from "./sparse_table"
-import { OP_SHIFTFIT } from "./check_leaf_steps"
+import { OP_SHIFTFIT, njFnTyParams } from "./check_leaf_steps"
 import { intLitIsNegated } from "./check_num_lits"
 import { cexDecText } from "./const_exact"
 import { mkLitTy, nhInnerOpen, strLitRecvTy } from "./check_types"
@@ -136,7 +137,6 @@ import {
   elabLiveTyOf,
   elabSlotLitsRegrow,
   elabSlotRecLitGrow,
-  elabTestVerdictNote,
   elabTyClosed,
   fnLetReadTyOf,
   fnTagSetOfTy,
@@ -168,6 +168,7 @@ import {
   fitsExpr,
   storageHolderSlot,
   storePinTy,
+  tplOwnBody,
 } from "./check_assignable"
 import { recOriginExpr } from "./check_rec_fresh"
 import { recPend, storageVarsDeclaredIn } from "./check_rec_rows"
@@ -402,7 +403,7 @@ import {
   narGuardSlot,
   writeBarredByLoop,
 } from "./check_narrow_paths"
-import { armLit } from "./check_nj_join"
+import { armLit, njFnIx } from "./check_nj_join"
 import { valueJoinArmTys, valueJoinEnd } from "./check_value_join"
 import { tyParamsPart } from "./check_type_shape"
 import {
@@ -472,6 +473,7 @@ import {
   cnhFill,
   coalTailJoin,
   constrainEmpty,
+  dstBindTy,
   eqKeepsWideLit,
   eqNonNullMutual,
   fnJoinSetsOnlySet,
@@ -506,6 +508,8 @@ import {
   voidValueErr,
   widenLitTy,
 } from "./check_relate_core"
+import { rcwCallSites } from "./check_record_writes"
+import { holeParamDecl } from "./check_tp_join"
 import {
   deadArmNote,
   neverIsArm,
@@ -1572,7 +1576,7 @@ function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     }
     // A runtime default of another number type joins apart, as the `if` it spells does.
     const apart = coalJoinApart(innerFull, rt, n.binRight)
-    if apart >= 0 { return apart }
+    if apart >= 0 { return coalJoinTerm(n, innerFull, rt, apart) }
     // A declared parameter takes any default inside its body and its pin need not, so the
     // operator joins as the `if` it spells and the default keeps its own type (D3580, D3619);
     // so does a default the join keeps apart from a parameter under a constructor (`T[]` beside
@@ -1602,11 +1606,11 @@ function checkCoalesceBinNode(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
       fnJoinSetsOnlySet(false)
       return sj
     }
+    // A hole default fits the face only vacuously, so it is no delivery there: the `??` is its
+    // derivation (`HD_COALD`), which each pin answers as the concrete `??` types it.
+    const cdh = if !dMisfit && tyIsHole(rt) && !tyIsHole(innerFull) { coalDefHole(innerFull, rt, coalFixOf(n)) } else { -1 }
+    if cdh >= 0 { return cdh }
     if !dMisfit && assignableExpr(n.binRight, rt, innerFull) {
-      // A hole default fits the face only vacuously: the `??` is its derivation (`HD_COALD`),
-      // which each pin answers as the concrete `??` types it.
-      const cdh = if tyIsHole(rt) && !tyIsHole(innerFull) { coalDefHole(innerFull, rt, coalFixOf(n)) } else { -1 }
-      if cdh >= 0 { return cdh }
       // So does a default that fits only a type-variable member of the face: each such member is
       // decided at its pin (`HD_COAL`), and the rest join the default.
       if !coalFitsClosedMembers(lt, rt) {
@@ -1648,7 +1652,9 @@ function coalJoinTerm(n: BinExpr, lt: i32, rt: i32, jt: i32): i32 {
     jt,
     [n.binLeft, n.binRight],
     [lt, rt],
-    "??" + coalFixOf(n),
+    "??"
+      + coalFixOf(n)
+      + (if njFnTyParams(njFnIx) { "p" } else { "" }),
   )
   return if term >= 0 { term } else { jt }
 }
@@ -2219,9 +2225,11 @@ function checkBinArithTail(n: BinExpr, ix: i32, lt0: i32, rt0: i32): i32 {
     } else {
       // A hole on the LEFT never reached the operator table at all: the lookup above is gated
       // on the left operand ALREADY being an object, and it is `opSelfFnTy`'s own trailing
-      // `assignableExpr` that seeds a hole on the RIGHT. Record the mirror flow so the
-      // parameter solve binds it too; it has no node, so it writes no `BND_DST` row (D1891).
-      if tyIsHole(lt) { noteHoleFlow(lt, opSelfParamTy(op, ix), -1) }
+      // `assignableExpr` that seeds a hole on the RIGHT. The left operand is delivered to the
+      // operator's `self` parameter, a destination row as the right one's is (D1891).
+      if tyIsHole(lt) && tplOwnBody() {
+        noteHoleFlow(lt, opSelfParamTy(op, ix), n.binLeft)
+      }
       opPickFnNote(lt, op)
       // The site's own decision, recorded (D491): a non-object left operand takes the
       // language's own lowering with no declaration consulted — recorded for the declaration side.
@@ -2246,6 +2254,9 @@ function checkBinCmpTail(n: BinExpr, ix: i32, lt: i32, rt: i32): i32 {
     // records the constraint and `binRule` adjudicates it at the call, mirroring `+`'s deferral.
     if isStringTy(olt) && tyIsHole(ort) { return TY_BOOL }
     if tyIsHole(olt) && isStringTy(ort) { return TY_BOOL }
+    // So does a hole on the left of an operand whose type declares the operator: the pin
+    // resolves its overload from the row noted above (`binNoteHoleCstr`).
+    if tyIsHole(olt) && opDeclFor(op, ort, ix) != "" { return TY_BOOL }
     // A hole operand reaching a numeric comparison is used numerically — record the demand.
     if !isNumeric(olt) || !isNumeric(ort) {
       // The void operand, when one is, is the side named, so its note describes that side.
@@ -2365,6 +2376,9 @@ function checkBinNumTail(n: BinExpr, ix: i32, lt0: i32, rt0: i32): i32 {
   const rtWrote = rt
   lt = softenLitOpTy(lt)
   rt = softenLitOpTy(rt)
+  // A hole on the left of an operand whose type declares the operator is the pin's to resolve,
+  // from the row noted for it (`binNoteHoleCstr`); its result is the hole's (`mkBinOpRetTy`).
+  if tyIsHole(lt) && opDeclFor(op, rt, ix) != "" { return lt }
   // A hole operand reaching arithmetic is used numerically — record the demand so the call-arg
   // check enforces a numeric (or operator-overloaded) argument (`isNumeric(TyVar)` passes below).
   if !isNumeric(lt) || !isNumeric(rt) {
@@ -3065,6 +3079,11 @@ export function checkCastNode(n: AsExpr, ix: i32) {
   // admits it on purpose — park both on the hole, re-asked at the call site that pins it (D1342).
   if arg >= 0 {
     const argH = tyAt(arg)
+    // A join term stands for the union its arms make at the pin, so the cast over it is re-asked
+    // there as over a gradual union (D2906).
+    if argH is TyVar && tyIsGradualTerm(arg) && n.asMode != "wrap" {
+      noteBinCstrAt(arg, OP_AS, target, ix, -1)
+    }
     if argH is TyVar {
       noteCastDemand(argH.tvName, n, ix, target)
       noteHoleCallCastDemand(arg, n, ix, target)
@@ -3842,10 +3861,10 @@ function unTyOfArg(n: Unary, ix: i32, arg: i32) {
   return arg2
 }
 
-// Whether an instance's re-check tests a pinned parameter against a type its one concrete pin
-// always holds, so the test cannot fail there.
-function isAlwaysAtPin(obj: i32, cur: i32, chk: i32): boolean {
-  if !elabCapLive() || cur < 0 || chk < 0 { return false }
+// Whether a test of `obj`, a read of a pinned parameter, typed `cur` at an instance, against `chk`
+// holds for every value there.
+function isAlwaysAt(obj: i32, cur: i32, chk: i32): boolean {
+  if cur < 0 || chk < 0 { return false }
   if !tyHasHole(nodeTyIxOf(obj)) && !isObjReadsTyVar(obj) { return false }
   if tyHasHole(cur) || tyHasTyVar(cur) || tyAdmitsNull(cur) { return false }
   return !(tyAt(cur) is TyUnion) && assignable(cur, chk)
@@ -4632,6 +4651,47 @@ export function isTestWideOperand(objTy: i32, chkTy: i32): i32 {
   return if assignable(chkTy, objTy) { objTy } else { widenLitTy(objTy) }
 }
 
+// Test `ix` of `variant` over `obj`, typed `objTy0`, against `chkTy` at instance key `k` of `decl`:
+// `TEST_NEVER` where no value passes there (a dead arm), `TEST_ALWAYS` where every value does,
+// else `TEST_MAYBE`; the liveness rule an instance's arms take (`inst_live.vl`).
+export function isVerdictAt(
+  ix: i32,
+  obj: i32,
+  objTy0: i32,
+  chkTy: i32,
+  variant: string,
+  decl: i32,
+  k: i32,
+): i32 {
+  if chkTy < 0 || objTy0 < 0 { return TEST_MAYBE }
+  const objTy = isTestWideOperand(objTy0, chkTy)
+  if objTy < 0 { return TEST_NEVER }
+  if variant == "null" { return TEST_MAYBE }
+  const meet = isTestMeetOf(objTy0, chkTy, variant)
+  if meet == LIT_MEET_NONE { return TEST_NEVER }
+  if meet >= 0 { return TEST_MAYBE }
+  const ot = tyAt(objTy)
+  const base = if ot is TyNullable { ot.nInner } else { objTy }
+  if base < 0 { return TEST_MAYBE }
+  if tyTestApart(objTy, chkTy) {
+    // An empty list fits every list type, so a pinned read's list arm stays live (D4981).
+    const pinned = isObjReadsTyVar(obj) || fnDeclTyParamNamed(decl, variant)
+    if pinned
+      && !isFixedListApartAt(obj, objTy, chkTy, ix, decl, k)
+      && isListFitsWhenEmpty(chkTy, base) {
+      return TEST_MAYBE
+    }
+    return TEST_NEVER
+  }
+  return if isAlwaysAt(obj, objTy, chkTy) { TEST_ALWAYS } else { TEST_MAYBE }
+}
+
+// Whether declaration `d` declares a type parameter named `name`.
+function fnDeclTyParamNamed(d: i32, name: string): boolean {
+  const n = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  return n is FuncDecl && strListIndexOf(n.fnTyParams, name) >= 0
+}
+
 // The type `is` test `ix` over `obj`, typed `objTy`, tests against `chkTy` (meet `meet`) at
 // instance key `k` of `decl`, -1 the template's own check: the test's one rule, which an
 // instance's evaluation asks at its key (`compiler/inst_is.vl:instIsTestAt`).
@@ -4688,6 +4748,38 @@ export function isTestedAt(
   return if isFloatIntLitTest(objTy, chkTy) { chkTy } else { isRecvMemberOf(objTy, tested) }
 }
 
+// Whether some call of the function declaring parameter hole `h` hands it an empty list literal:
+// the one value whose list test reads no element.
+function emptyListHandedTo(h: i32): boolean {
+  const v = if h >= 0 && h < T.tys.length { tyAt(h) } else { null }
+  if !(v is TyVar) { return false }
+  const d = holeParamDecl(v.tvName)
+  const fd = if d >= 0 { nodeAt(d) } else { null }
+  if !(fd is FuncDecl) { return false }
+  // A parameter's hole is named after its position: `?<fn>.<index>`.
+  let dot = v.tvName.length - 1
+  while dot > 0 && v.tvName.charCodeAt(dot) != 46 { dot = dot - 1 }
+  let pi = if dot > 0 && dot + 1 < v.tvName.length { 0 } else { -1 }
+  let k = dot + 1
+  while pi >= 0 && k < v.tvName.length {
+    const ch = v.tvName.charCodeAt(k)
+    pi = if ch >= 48 && ch <= 57 { pi * 10 + ch - 48 } else { -1 }
+    k = k + 1
+  }
+  if pi >= fd.fnParams.length { pi = -1 }
+  const sites: i32[] = []
+  if pi < 0 || rcwCallSites(d, sites) >= 0 { return false }
+  for e in sites {
+    const c = nodeAt(e / 2)
+    const ai = pi - e % 2
+    if c is Call && ai >= 0 && ai < c.callArgs.length {
+      const a = nodeAt(parenPeelIx(c.callArgs[ai]))
+      if a is ArrayLit && a.arrElems.length == 0 { return true }
+    }
+  }
+  return false
+}
+
 function checkIsExprAt(n: IsExpr, ix: i32) {
   // The tested place is a test, not a use: its lowering reads the field's own rep.
   const savedIsObj = crIsObj
@@ -4696,13 +4788,11 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
   let objTy = if n.isFit >= 0 { isFitObjTy(n) } else { checkNodeHook(n.isObj) }
   crIsObjSet(savedIsObj)
   wsSlotTestNote(ix, objTy, n.isVariant)
-  elabTestVerdictNote(ix, TEST_MAYBE)
   const chkTy = isTypeTy(n.isVariant, ix)
   // A test of a list type reads the list element fact, so its program is walked for it.
   if chkTy >= 0 && tySoleListMember(chkTy) >= 0 { listIsTestNote() }
   const chkClash = if chkTy < 0 { unkTyClash } else { "" }
   if armlessTargetRefused("is", n.isVariant, n.isObj, objTy, chkTy, ix) {
-    elabTestVerdictNote(ix, TEST_NEVER)
     return TY_BOOL
   }
   // The operand's type at the test, as the narrowing reads it, which an instance keyed by storage
@@ -4714,7 +4804,6 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
   const meet = isTestMeetOf(objTy, chkTy, n.isVariant)
   const wideTy = isTestWideOperand(objTy, chkTy)
   if wideTy < 0 && objTy >= 0 {
-    elabTestVerdictNote(ix, TEST_NEVER)
     // At an instance a test that never holds is its arm's liveness, not a refusal.
     if !elabCapLive() {
       tErr(constLitNeverMsg(n.isObj, objTy, chkTy, "test is always false"), ix)
@@ -4773,6 +4862,24 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
     // A record test over a hole is re-asked at each pin (D3109).
     if tyIsParamHole(objTy) {
       noteIsCstr(objTy, chkTy, n.isVariant, ix)
+      // A list's element type is no runtime fact of an empty list, so a list test of a hole its
+      // calls bind at a closed destination, but whose body leaves it open, cannot be decided.
+      const bt = if tySoleListMember(chkTy) >= 0 { dstBindTy(objTy) } else { -1 }
+      if bt >= 0
+        && !elabCapLive()
+        && !assignable(bt, chkTy)
+        && emptyListHandedTo(objTy) {
+        const on = nodeAt(n.isObj)
+        const nm = if on is Ident { "`" + on.identName + "`" } else { "the operand" }
+        tErr(
+          "cannot test "
+            + nm
+            + " against a list type: its parameter is un-annotated, so an empty list it holds carries no element type; annotate it as `"
+            + tyToStr(bt)
+            + "`, the type its body delivers it at",
+          ix,
+        )
+      }
     }
     // A list test over a type parameter, or a list of one, is settled from its pins too (D16342).
     else if (
@@ -4809,7 +4916,6 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
       && (isObjReadsTyVar(n.isObj)
       || strListIndexOf(tpEnvNames, n.isVariant) >= 0)
     if meet == LIT_MEET_NONE {
-      elabTestVerdictNote(ix, TEST_NEVER)
       if !elabCapLive() { tErr(litSetNeverMsg(n.isObj, objTy, chkTy), ix) }
     } else if meet >= 0 {
     } else if tyTestApart(objTy, chkTy) {
@@ -4829,7 +4935,7 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
         // An empty list fits every list type, so the instance's arm is live and is checked: what
         // it delivers the list to is answered there (ruling (c), D4981).
       } else if deadArm {
-        elabTestVerdictNote(ix, TEST_NEVER)
+        // An instance's dead arm is its liveness (`isVerdictAt`), not an error.
       } else if jwBadMsg != "" {
         tErr(
           "`is` check type '"
@@ -4840,13 +4946,9 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
         )
       } else {
         // A test that can never match is a warning, and its arm reads the operand as `never`.
-        elabTestVerdictNote(ix, TEST_NEVER)
         if !elabCapLive() { isNeverWarn(n, ix, objTy, chkTy, inUnion) }
       }
     } else {
-      if isAlwaysAtPin(n.isObj, objTy, chkTy) {
-        elabTestVerdictNote(ix, TEST_ALWAYS)
-      }
       const twin = mapTwinTestMsg([objTy], chkTy, "`is`")
       if twin != "" { tErr(twin, ix) }
       recordCollapsedIsAt(n, ix, objTy, chkTy)

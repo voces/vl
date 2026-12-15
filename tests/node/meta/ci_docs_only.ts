@@ -23,7 +23,6 @@ const NOT_READERS: Record<string, string> = {
   "tests/vl-scripts/memo_generation.test.vl": "message",
   "tests/vl-opt/opt_after_link.test.vl": "message",
   "tests/vl_scaling_shape_test.ts": "message",
-  "tests/vl-opt/seed_gc_headroom.test.vl": "message",
   "tests/vl-scripts/inventory_ls.test.vl": "fixture",
   "tests/vl-scripts/seed_provenance.test.vl": "fixture",
   "tests/vl-scripts/survey_regrade_port.test.vl": "fixture",
@@ -149,7 +148,7 @@ test("every docs-only check exists, needs no seed, and is not also a NOT_READERS
 test("the ci job runs the list when the change is docs-only", () => {
   const ci = read(".github/workflows/ci.yml");
   const step =
-    /if: steps\.docs_check\.outputs\.docs_only == 'true'\n\s+run: \|\n\s+deno test [^\n]*\.github\/docs-checks\.txt[^\n]*\n\s+node [^\n]*--test [^\n]*\.github\/docs-checks\.txt/;
+    /if: steps\.docs_check\.outputs\.docs_only == 'true'\n\s+run: \|\n\s+node [^\n]*--test [^\n]*\.github\/docs-checks\.txt/;
   if (!step.test(ci)) {
     throw new Error(
       `want a ci.yml step gated on docs_only == 'true' that runs ${LIST}, got none`,

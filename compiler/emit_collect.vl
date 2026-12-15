@@ -1,4 +1,4 @@
-import { nulFnIdBoxNote } from "./fnrep_state"
+import { nulFnIdBoxNote, nulFnIdBoxRegistered } from "./fnrep_state"
 import { nulFnIdTyNoted } from "./nul_fn_test"
 import { envTypeFor } from "./env_share"
 import { rowFieldOrder } from "./emit_plan_arm_lead"
@@ -18,6 +18,7 @@ import {
 } from "./check_types"
 import { tySameSealed } from "./emit_ty_seal"
 import {
+  cloCallSigKey,
   exprPackedRow,
   fnRetBuiltTy,
   fnRetOpenListBuiltTy,
@@ -47,6 +48,7 @@ import { chainHasPrelude } from "./emit_if_arm_values"
 import { arrNewAtTop, arrNewInFn } from "./check_decl_scan"
 import { frameOwnSlot, frameParents, rootStmtSet } from "./ir_lift_scan"
 import {
+  elabEnclosingFn,
   elabInstSigTys,
   elabLetHoleAnnTyAt,
   elabListFnElemTy,
@@ -54,6 +56,7 @@ import {
   elabLitInstTys,
   elabNodeInstTys,
   elabNodeTyAt,
+  elabSrcDecl,
   elabTyVarAtI32,
   litRepTyAt,
   litRepTyOneClosed,
@@ -78,13 +81,12 @@ import {
   fnTagArmCalls,
   fnTagHeldRepOf,
   fnTagHoldsTy,
-  fnTagSetIsTagged,
   fnTagSetOfTy,
 } from "./check_elab_cap"
 import {
+  adoptedTyAt,
   ambientCtorCalls,
   gaParamNames,
-  nodeRepTyIxOf,
   recCopyFromOf,
   recCopyTyOf,
   recordJoinSeen,
@@ -162,6 +164,8 @@ import {
   litUnionAliasOfLitTexts,
   litUnionInlineNameOfTy,
   mkArrayTy,
+  mkNullableTy,
+  mkUnionRow,
   nullableInnerOrNone,
   numLitUnionBaseTy,
   objFieldType,
@@ -274,6 +278,7 @@ import {
   unwrapParen,
 } from "./emit_base"
 import {
+  identDeclOf,
   nodeSrcCopiesList,
   nodeSrcOf,
   sidArrGet,
@@ -351,7 +356,6 @@ import {
   cloSigBase,
   cloSigKeys,
   cloSigPosBy,
-  cloSigRepFn,
   cloSigTagIds,
   cloSigTagNames,
   cloSigTwin,
@@ -366,6 +370,7 @@ import {
   fRecRetTy,
   fRetBearsNull,
   fRetBool,
+  fRetColsRead,
   fRetKind,
   fRetLitAtom,
   fRetNulAtom,
@@ -398,8 +403,11 @@ import {
   fnPosNoteSlotWrite,
   fnStmts,
   fnValUsed,
+  fnrepOriginOf,
   fnrepSwitchOn,
+  fnrepTwinOriginNote,
   fnrepTwinRowNote,
+  fnrepTwinUnionUnusable,
   gCellIdx,
   gFoldAt,
   gFoldLen,
@@ -459,6 +467,7 @@ import {
   mvLateSlotsOn,
   mvMapTypeIdx,
   mvTwin,
+  mvTyMint,
   mvTyMintOn,
   mvValArmSig,
   mvValClassOf,
@@ -489,6 +498,7 @@ import {
   rlLateRowsOn,
   rlListOfRowMintOn,
   rlOpenRowMintOn,
+  rlRowMint,
   rlRowMintOff,
   rlRowMintOn,
   rlTwin,
@@ -586,7 +596,7 @@ import {
   packedFieldsReset,
   pkWrapAt,
 } from "./emit_bytes"
-import { fnTagTyIsTagged } from "./check_fn_tag_facts"
+import { fnrepTyIsId } from "./fnrep_decided"
 import {
   anonRowOwnTyIx,
   anonRowStoreTyIx,
@@ -806,6 +816,7 @@ import {
   rlDeclTwinTy,
   rlElemTyIxAt,
   rlSlotOfTy,
+  rlTagOpenKeyTy,
   setSFieldElemRowTy,
   setUFieldElemRowTy,
   structEmitOrder,
@@ -1098,7 +1109,7 @@ function fieldElemHintOfRow(fdRow: i32, fty: i32, code: i32): i32 {
 // ref-list interners' `(name, ty)` pair. Offered only beside the checker's own recorded
 // element name.
 function rlHintElemTy(ix: i32) {
-  const rt = nodeRepTyIxOf(ix)
+  const rt = adoptedTyAt(ix, -1)
   if rt < 0 { return -1 }
   const t = tyAt(rt)
   if t is TyArray { return tyElemOf(t) }
@@ -1481,7 +1492,6 @@ export function collectFns(stmts: i32[]) {
   // return kind is known only once inference ran.
   cloSigKeys = []
   cloSigPosBy = Map()
-  cloSigRepFn = []
   // The pool's twin column is rebuilt at the pool's own emit; clear it with the two columns it
   // parallels so a long-lived process cannot read the previous module's folds through a
   // same-length coincidence.
@@ -1489,35 +1499,12 @@ export function collectFns(stmts: i32[]) {
   return fnStmts.length
 }
 
-// The one home of the `$fnsig` intern. Append `key` to the signature table under representative
-// lifted-function `rep` (a real `fnStmts` index, or -1 for a key synthesized from an
-// annotation). A "" key interns nothing; a present key keeps its original slot, so every pass
-// below is idempotent. The paired push is what keeps the two columns the same length.
-function internCloSigKey(key: string, rep: i32) {
-  if key == "" { return 0 }
-  const at = cloSigPosOfKey(key)
-  // A concrete lambda's rep supersedes the synth sentinel, whichever loop interned the key first.
-  if at >= 0 {
-    if rep >= 0 && at < cloSigRepFn.length && cloSigRepFn[at] < 0 {
-      return cloSigRepRefine(at, rep, key)
-    }
-    return 0
-  }
+// The one home of the `$fnsig` intern: append `key` to the signature table. A "" key interns
+// nothing and a present key keeps its original slot, so every pass below is idempotent.
+function internCloSigKey(key: string) {
+  if key == "" || cloSigPosOfKey(key) >= 0 { return 0 }
   cloSigPosBy[key] = cloSigKeys.length
   cloSigKeys.push(key)
-  cloSigRepFn.push(rep)
-  return 0
-}
-
-// The one write of a key's rep after its push: the synth sentinel refined to a concrete lambda.
-// Monotone by contract: a concrete rep is never replaced, and a second write is an internal fault.
-function cloSigRepRefine(at: i32, rep: i32, key: string) {
-  if at < 0 || at >= cloSigRepFn.length || cloSigRepFn[at] >= 0 {
-    return emitFail(
-      "internal: the $fnsig rep of key " + key + " is written twice",
-    )
-  }
-  cloSigRepFn[at] = rep
   return 0
 }
 
@@ -1529,12 +1516,12 @@ function internCloSigOfArmTy(kIn: string, ty: i32) {
   if k == "" { k = unionArmSigKeyTy(ty) }
   if k == "" { return 0 }
   if nulCloMixedUnionUnregisteredTy(ty) { return 0 }
-  return internCloSigKey(k, -1)
+  return internCloSigKey(k)
 }
 
 // Intern the `$fnsig` of function type `ty` at rep -1, keyed by `sigKeyOfTy`. A type the key
 // declines (-1, a type parameter, a part outside the value-call ABI) interns nothing.
-function internCloSigOfTy(ty: i32) { internCloSigKey(sigKeyOfTy(ty), -1) }
+function internCloSigOfTy(ty: i32) { internCloSigKey(sigKeyOfTy(ty)) }
 
 // `internCloSigOfTy` for a nullable closure's inner function type `ty`, skipping the mixed
 // scalar-plus-composite union result `nulCloMixedUnionUnregisteredTy` names.
@@ -1542,7 +1529,7 @@ function internNulCloSigOfTy(ty: i32) {
   const k = sigKeyOfTy(ty)
   if k == "" { return 0 }
   if nulCloMixedUnionUnregisteredTy(ty) { return 0 }
-  return internCloSigKey(k, -1)
+  return internCloSigKey(k)
 }
 
 // Intern every closure `$fnsig` reachable through the result chain of a function type — a
@@ -1584,7 +1571,7 @@ function internCloResultSpineTy(ty: i32, wideShape: boolean) {
     if !takes && wideShape && rt is TyObj {
       takes = structNameOfTy(retTy) == ""
     }
-    if takes { internCloSigKey(sigKeyOfTy(curTy), -1) }
+    if takes { internCloSigKey(sigKeyOfTy(curTy)) }
     if !retIsClosure { return 0 }
     curTy = retTy
   }
@@ -1598,7 +1585,6 @@ function internCloResultSpineTy(ty: i32, wideShape: boolean) {
 export function collectCloSigs() {
   cloSigKeys = []
   cloSigPosBy = Map()
-  cloSigRepFn = []
   // The pool's twin column is rebuilt at the pool's own emit; clear it with the two columns it
   // parallels so a long-lived process cannot read the previous module's folds through a
   // same-length coincidence.
@@ -1756,8 +1742,7 @@ export function collectCloSigs() {
         if f is FieldInit {
           const ffe = fieldValueFeOf(f.fiValue)
           if ffe >= 0 {
-            // The field closure is concrete, so its rep is the lifted function `ffe`.
-            if fnSigKeyOf(ffe) == "" { internCloSigKey(cloSigKeyExt(ffe), ffe) }
+            if fnSigKeyOf(ffe) == "" { internCloSigKey(cloSigKeyExt(ffe)) }
           }
         }
         fi = fi + 1
@@ -1766,8 +1751,65 @@ export function collectCloSigs() {
     ai = ai + 1
   }
   // Each own signature a call is keyed at (FNREP), last, so every key above keeps its slot.
-  for k in callOwnSigKeys() { internCloSigKey(k, -1) }
+  for k in callOwnSigKeys() { internCloSigKey(k) }
+  // Each call through a function value is at a closure signature in every frame its body is built
+  // in, whether or not a closure of it is created where the collector looks: a set's member
+  // converted to a closure at a call's signature is one (FNREP's rule decision).
+  for k in closureCallSigKeys() { internCloSigKey(k) }
   return 0
+}
+
+// The closure-call signature (`cloCallSigKey`) of each live call whose callee is no declared
+// function, in each frame of the declaration that holds it.
+function closureCallSigKeys(): string[] {
+  const out: string[] = []
+  const framesOf: {[i32]: i32[]} = Map()
+  for sx in fnStmts {
+    const d = elabSrcDecl(sx)
+    const fs = framesOf[d] ?? []
+    fs.push(sx)
+    framesOf[d] = fs
+  }
+  let ci = 0
+  while ci < P.nodes.length {
+    const c = nodeAt(ci)
+    if c is Call
+      && c.callFn >= 0
+      && !reachFirstDeadAt(ci)
+      && closureCallee(c.callFn) {
+      const up = elabEnclosingFn(ci)
+      const d = if up >= 0 { elabSrcDecl(up) } else { -1 }
+      const fs: i32[] = if d >= 0 { framesOf[d] ?? [] } else { [-1] }
+      for fx in fs {
+        const k = cloCallSigKey(ci, fx)
+        if k != "" { out.push(k) }
+      }
+    }
+    ci = ci + 1
+  }
+  return out
+}
+
+// Whether callee `cf` is a function value: a call result, an element or field read, or a name
+// bound by a `let`, parameter or loop variable, not a declared function or builtin.
+function closureCallee(cf: i32): boolean {
+  const x = unwrapParen(cf)
+  if x < 0 || x >= P.nodes.length { return false }
+  const n = nodeAt(x)
+  match n {
+    Call | Index => {
+      return true
+    }
+    Ident => {
+      const d = identDeclOf(x)
+      if d < 0 || d >= P.nodes.length { return false }
+      const dn = nodeAt(d)
+      return dn is LetDecl || dn is Param || dn is LoopVar
+    }
+    NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {
+      return false
+    }
+  }
 }
 
 // Mints the value slot of each map parameter of function `sx` before its key reads them: a map
@@ -1788,9 +1830,7 @@ function collectLiftedCloSig(fe: i32, sx: i32) {
   // sig interned too — the value-eligible key above excludes both. `cloSigKeyExt` yields ""
   // for the kinds still outside the value ABI, so those stay unminted.
   if key == "" { key = cloSigKeyExt(fe) }
-  // The concrete-lambda rep: this key's representative is the lifted function itself, not the
-  // -1 synth sentinel.
-  internCloSigKey(key, fe)
+  internCloSigKey(key)
   // A nullable-closure result (key `…>C`): intern the inner closure's `$fnsig` too, since the
   // inner closure is never constructed and a narrowed value call would find no interned sig.
   // The inner type rides the lambda's pinned `fnRet` nullable part, and `unionArmSigKeyTy`
@@ -2123,6 +2163,7 @@ function buildFnMapPutRow(
     fRetLitAtom[li] = 0
     fRetNulAtom[li] = rna
     fRetBearsNull[li] = rbn
+    fRetColsRead[li] = 0
     fRetTy[li] = rty
     return 0
   }
@@ -2135,6 +2176,7 @@ function buildFnMapPutRow(
   fRetLitAtom.push(0)
   fRetNulAtom.push(rna)
   fRetBearsNull.push(rbn)
+  fRetColsRead.push(0)
   fRetTy.push(rty)
   return 0
 }
@@ -2155,7 +2197,7 @@ function buildFnMapRowOfRetAnn(li: i32, ann: i32, generic: boolean) {
   // binds it, and the instance's row replaces this one, so it banks the scalar default unasked.
   const own = if generic && ann >= 0 { nodeTyIxOf(ann) } else { -1 }
   const rsk: VKind = if own >= 0 && tyHasTyVar(own) { "i32" } else { vtKindOfType(ann) }
-  const t0 = if ann >= 0 { nodeRepTyIxOf(ann) } else { -1 }
+  const t0 = if ann >= 0 { adoptedTyAt(ann, -1) } else { -1 }
   const ty = if t0 >= 0 || ann < 0 { t0 } else { nodeTyIxOf(ann) }
   // A bare annotation is its rows' first reader, so they are minted here, ahead of the read; a
   // `| null` one's mint at the signature pass, and moving either moves the type indices.
@@ -2223,6 +2265,7 @@ export function buildFnMap(_stmts: i32[]) {
     fRetLitAtom = []
     fRetNulAtom = []
     fRetBearsNull = []
+    fRetColsRead = []
     fRetTy = []
   }
   fmDirtySlots = []
@@ -2496,7 +2539,7 @@ function retListValueSig(v: i32): string {
   const an = nodeAt(av)
   // A literal the check built at the function's result holds the result's sets (D15209), and one
   // built at a tagged rep holds that rep's ids (D15226).
-  const rep = nodeRepTyIxOf(av)
+  const rep = adoptedTyAt(av, -1)
   if an is ArrayLit && (rep != nodeTyIxOf(av) || fnTagHoldsTy(rep)) {
     return tyFnSetSig(tyArrayElemIx(rep), 6)
   }
@@ -2511,7 +2554,7 @@ function retListValueSig(v: i32): string {
     }
     return sig
   }
-  return tyFnSetSig(tyArrayElemIx(nodeRepTyIxOf(av)), 6)
+  return tyFnSetSig(tyArrayElemIx(adoptedTyAt(av, -1)), 6)
 }
 
 // The function sets value `v` holds, read from its type: a record literal's by each field's value,
@@ -2538,7 +2581,7 @@ function valueFnSig(v: i32, depth: i32): string {
     }
     // Any other value holds the sets its type does.
     Ident | NumLit | StrLit | CharLit | BoolLit | NullLit | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {
-      return tyFnSetSig(nodeRepTyIxOf(x), 6)
+      return tyFnSetSig(adoptedTyAt(x, -1), 6)
     }
   }
 }
@@ -2583,10 +2626,7 @@ function criRecordedRefListDemand(i: i32) {
   if r0 < 0 || r0 >= T.tys.length || repSigRetTokOfTy(r0) != "" { return 0 }
   if tyHasInferHole(r0) { criRetBindAnnMint(i) }
   const r = nonNullTy(r0)
-  if r < 0 || r >= T.tys.length { return 0 }
-  const t = tyAt(r)
-  if !(t is TyArray) { return 0 }
-  const et = tyElemOf(t)
+  const et = tyArrayElemIx(r)
   if (
     et < 0
     || tyHasTyVar(et)
@@ -2648,6 +2688,7 @@ function criColsFromRecorded(i: i32): boolean {
   // A record result its returned values are stamped at another row of is written at that row.
   if fnRetColsAt(i, fnRetBuiltTy(i)) != "" { return false }
   fRetKind[i] = frcKind
+  fRetColsRead[i] = 1
   // A nullable ref list's slot rides the struct column, as an annotated one's does.
   fRetStructIdx[i] = if frcKind == "nulreflist" { frcRow } else { frcSlot }
   fRetRArrElem[i] = frcElem
@@ -2660,13 +2701,16 @@ function criColsFromRecorded(i: i32): boolean {
 }
 
 // The un-annotated return columns, after monomorphize (in `recordedVoidFns#2`): read off the
-// recorded result's rep, its list row minted first; then the record-row check.
+// recorded result's rep, its list row minted first; then the record-row check. Each function's
+// nodes are read in its own frame, where an instance's types live.
 export function fnRetColsFromRecorded() {
   let i = 0
   while i < fnStmts.length {
     criRecordedRefListDemand(i)
     criBuiltRefListDemand(i)
+    const was = nodeTyInstEnter(fnStmts[i])
     criColsFromRecorded(i)
+    nodeTyInstEnter(was)
     const fn = nodeAt(fnStmts[i])
     if fn is FuncDecl && fn.fnRet < 0 && fRetVoid[i] == 0 {
       if criRecordRowCheck(i) < 0 { return -1 }
@@ -5176,7 +5220,12 @@ export function registerReachRows(stmts: i32[]): i32 {
     }
     vi = vi + 1
   }
-  if fnrepSwitchOn() { twinRows() }
+  if nulFnBoxReach(stmts) < 0 { return -1 }
+  if fnrepSwitchOn() {
+    twinRows()
+    if twinUnions(stmts) < 0 { return -1 }
+    if twinMapValues(stmts) < 0 { return -1 }
+  }
   if uVariants.length != before { return assignTags() }
   return 0
 }
@@ -5201,7 +5250,7 @@ function twinRows() {
         ft >= 0
         && ft < T.tys.length
         && tyAt(ft) is TyFunc
-        && !fnTagTyIsTagged(ft)
+        && !fnrepTyIsId(ft)
       ) {
         fs.push(k)
       }
@@ -5213,8 +5262,200 @@ function twinRows() {
   return 0
 }
 
-// Record `tt` with fields `fs` held as i32, given a row where no row stores that rep.
-function twinRow(tt: TyObj, fs: i32[]) {
+// A nullable function, open or closed, may be decided at a tag and stored in its id's box
+// (`i32 | null`), which whatever type holds it registers once (D17875).
+function nulFnBoxReach(stmts: i32[]): i32 {
+  if nulFnIdBoxRegistered() { return 0 }
+  let n = 0
+  while n < P.nodes.length {
+    if nulFnIn(nodeTyIxOf(n), 0) {
+      nulFnIdBoxNote(true)
+      return collectTyReachRegister(stmts, mkNullableTy(TY_I32), false)
+    }
+    n = n + 1
+  }
+  return 0
+}
+
+// Whether type `t` is, or holds in a list or record, a nullable function.
+function nulFnIn(t: i32, depth: i32): boolean {
+  if t < 0 || t >= T.tys.length || depth > 4 { return false }
+  const o = tyAt(t)
+  match o {
+    TyNullable => {
+      return o.nInner >= 0
+        && o.nInner < T.tys.length
+        && tyAt(o.nInner) is TyFunc
+    }
+    TyArray => {
+      return nulFnIn(tyElemOf(o), depth + 1)
+    }
+    TyObj => {
+      for ft in o.objFieldTypes {
+        if nulFnIn(ft, depth + 1) { return true }
+      }
+      return false
+    }
+    TyPrim | TyErr | TyFunc | TyUnion | TyMap | TyVar | TyLit | TyNeg => {
+      return false
+    }
+  }
+}
+
+// A union a re-typed record is held in keys its box at the record's twin (`utkFieldStoredTy`):
+// each registered union with a record member holding untagged function fields takes a twin union,
+// that member at its twin with every such field an i32, registered with its rows.
+function twinUnions(stmts: i32[]): i32 {
+  const n = unTyIx.length
+  let u = 0
+  while u < n {
+    const t = unTyIx[u]
+    u = u + 1
+    const tu = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+    if !(tu is TyUnion) || tyHasTyVar(t) { continue }
+    let i = 0
+    while i < tu.uMembers.length {
+      const mo = if tu.uMembers[i] >= 0 && tu.uMembers[i] < T.tys.length { tyAt(tu.uMembers[i]) } else { null }
+      const fs: i32[] = if mo is TyObj { untaggedFnFields(mo) } else { [] }
+      // As `twinRows`: each such field alone, and all of them at once.
+      const subsets: i32[][] = []
+      for f in fs { subsets.push([f]) }
+      if fs.length > 1 { subsets.push(fs) }
+      for sub in subsets {
+        if mo is TyObj && twinUnionAt(stmts, t, tu, i, twinRow(mo, sub)) < 0 {
+          return -1
+        }
+      }
+      i = i + 1
+    }
+  }
+  return 0
+}
+
+// Registers union `tu` (type `t`) with member `i` at type `m`; the variant `m` takes there is
+// paired with the one member `i` takes in `t`, whose box tag it shares (`twinTagsShare`).
+function twinUnionAt(stmts: i32[], t: i32, tu: TyUnion, i: i32, m: i32): i32 {
+  const ms: i32[] = []
+  let j = 0
+  while j < tu.uMembers.length {
+    ms.push(if j == i { m } else { tu.uMembers[j] })
+    j = j + 1
+  }
+  // A fresh entry per origin: two origins with one twin member list are two rows, each under its
+  // origin's tags (`utkOriginSuffix`).
+  T.tys.push(tyAt(mkUnionRow(ms, tu.uJoin, tu.uHole)))
+  const tw = T.tys.length - 1
+  fnrepTwinOriginNote(tw, fnrepOriginOf(t))
+  if collectTyReachRegister(stmts, tw, false) < 0 { return -1 }
+  const tr = unRowOfTyKey(tw)
+  const tv = rowVariantOf(tr, m)
+  const ov = rowVariantOf(unRowOfTyKey(t), tu.uMembers[i])
+  if tv >= 0 && ov >= 0 && tv != ov {
+    twinTagPairs.push(tv)
+    twinTagPairs.push(ov)
+    twinTagPairs.push(tr)
+  } else {
+    fnrepTwinUnionUnusable(tr)
+  }
+  return 0
+}
+
+// The variant of union row `u` whose type is `m`, or -1.
+function rowVariantOf(u: i32, m: i32): i32 {
+  if u < 0 || u >= unVarStart.length { return -1 }
+  let k = 0
+  while k < unVarCount[u] {
+    const vi = unVarStart[u] + k
+    if vi < uVarTyIx.length
+      && uVarTyIx[vi] >= 0
+      && tySameSealed(uVarTyIx[vi], m) {
+      return vi
+    }
+    k = k + 1
+  }
+  return -1
+}
+
+// Twin variant, origin variant and twin union row triples (`twinUnionAt`), flat.
+let twinTagPairs: i32[] = []
+
+// Gives each twin variant its origin's box tag: a re-typed union holds its origin's members under
+// its origin's tags, only a function field's storage moved, so every tag read off the checker's
+// types (a box, a test, a retag) is the twin's too. Each twin union is its origin's alone, so its
+// variant carries exactly one tag; a record heap two origins share is split, boxed per value.
+function twinTagsShare() {
+  let i = 0
+  while i + 2 < twinTagPairs.length {
+    const tv = twinTagPairs[i]
+    const ov = twinTagPairs[i + 1]
+    if tv < uTags.length && ov < uTags.length { uTags[tv] = uTags[ov] }
+    i = i + 3
+  }
+  return 0
+}
+
+// A map a re-typed value is stored in keys its value slot at the twin its ids lay out: each
+// registered map value slot holding untagged function leaves takes its twin's slot (`fnLeafTwin`).
+function twinMapValues(stmts: i32[]): i32 {
+  const n = mvValTyIx.length
+  let i = 0
+  while i < n {
+    const v = mvValTyIx[i]
+    const tw = fnLeafTwin(v, 0)
+    if tw != v {
+      mvTyMint(tw, mvSlotKeyKind(i))
+      if collectTyReachRegister(stmts, tw, false) < 0 { return -1 }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// Type `t` with each function leaf no tagged set stores at its `i32`, through lists, nullables and
+// record fields (a record at its twin); `t` itself where it holds none.
+function fnLeafTwin(t: i32, depth: i32): i32 {
+  if t < 0 || t >= T.tys.length || depth > 4 { return t }
+  const o = tyAt(t)
+  match o {
+    TyFunc => {
+      return if fnrepTyIsId(t) || tyHasTyVar(t) { t } else { TY_I32 }
+    }
+    TyArray => {
+      const e = fnLeafTwin(tyElemOf(o), depth + 1)
+      return if e == tyElemOf(o) { t } else { mkArrayTy(e) }
+    }
+    TyNullable => {
+      if o.nJoin != 0 { return t }
+      const n = fnLeafTwin(o.nInner, depth + 1)
+      return if n == o.nInner { t } else { mkNullableTy(n) }
+    }
+    TyObj => {
+      const fs = untaggedFnFields(o)
+      return if fs.length == 0 || tyHasTyVar(t) { t } else { twinRow(o, fs) }
+    }
+    TyPrim | TyErr | TyUnion | TyMap | TyVar | TyLit | TyNeg => {
+      return t
+    }
+  }
+}
+
+// The indices of record `tt`'s function fields no tagged set stores.
+function untaggedFnFields(tt: TyObj): i32[] {
+  const fs: i32[] = []
+  let k = 0
+  while k < tt.objFieldTypes.length {
+    const ft = tt.objFieldTypes[k]
+    if ft >= 0 && ft < T.tys.length && tyAt(ft) is TyFunc && !fnrepTyIsId(ft) {
+      fs.push(k)
+    }
+    k = k + 1
+  }
+  return fs
+}
+
+// Record `tt` with fields `fs` held as i32, given a row where no row stores that rep; the twin's
+// type.
+function twinRow(tt: TyObj, fs: i32[]): i32 {
   const ts: i32[] = []
   let k = 0
   while k < tt.objFieldTypes.length {
@@ -5231,12 +5472,12 @@ function twinRow(tt: TyObj, fs: i32[]) {
   }
   T.tys.push(g)
   const twin = T.tys.length - 1
-  if repRowOfTyStruct(twin, sScanLim()) >= 0 { return 0 }
+  if repRowOfTyStruct(twin, sScanLim()) >= 0 { return twin }
   const before = sNames.length
   internOwnShapeOfTy(twin)
   const si = repRowOfTyStruct(twin, sScanLim())
   if si >= before { fnrepTwinRowNote(si) }
-  return 0
+  return twin
 }
 
 // Gives closed record `t` and each record field it nests, innermost first, a row of its own where
@@ -5285,15 +5526,16 @@ function rlListOfRowMinted(r: i32): i32 {
   return if s >= 0 && s < rlElemName.length { s } else { -1 }
 }
 
-// The ref-list row of closed element type `et`, minted on a miss; a record spelled by shape
-// mints its declared twin's row, which it shares. -1 for -1, an open type, or a type that may
-// hold a function inside a record or list, whose row its function-value sets decide.
+// The ref-list row of element type `et`, keyed as `rlTagOpenKeyTy` keys it, minted on a miss; a
+// record spelled by shape mints its declared twin's row, which it shares. -1 for -1, an open key,
+// or a type that may hold a function inside a record or list, whose row its function-value sets decide.
 function rlRowOfTyMinted(et: i32): i32 {
   const s = rlSlotOfTy(et)
-  if s >= 0 || et < 0 || et >= T.tys.length || tyHasTyVar(et) { return s }
-  if tyMayHoldFn(et) && !tyIsFuncOrNulFunc(et) { return -1 }
-  const tw = rlDeclTwinTy(et)
-  rlInternOfTy(if tw >= 0 { tw } else { et })
+  const k = rlTagOpenKeyTy(et)
+  if s >= 0 || k < 0 || k >= T.tys.length || tyHasTyVar(k) { return s }
+  if tyMayHoldFn(k) && !tyIsFuncOrNulFunc(k) { return -1 }
+  const tw = rlDeclTwinTy(k)
+  rlInternOfTy(if tw >= 0 { tw } else { k })
   return rlSlotOfTy(et)
 }
 
@@ -5301,8 +5543,9 @@ function rlRowOfTyMinted(et: i32): i32 {
 // the arm's declared type, not a function-value set, decides that row.
 function rlRowOfArmTyMinted(et: i32): i32 {
   const s = rlRowOfTyMinted(et)
-  if s >= 0 || et < 0 || et >= T.tys.length || tyHasTyVar(et) { return s }
-  rlInternOfTy(et)
+  const k = rlTagOpenKeyTy(et)
+  if s >= 0 || k < 0 || k >= T.tys.length || tyHasTyVar(k) { return s }
+  rlInternOfTy(k)
   return rlSlotOfTy(et)
 }
 
@@ -5525,7 +5768,7 @@ function objMintedAtOtherRep(ox: i32): boolean {
   return elabRestampedAt(ox)
     && r >= 0
     && r < sTyIx.length
-    && sTyIx[r] != nodeRepTyIxOf(ox)
+    && sTyIx[r] != adoptedTyAt(ox, -1)
 }
 
 // Every generic instance's record literals with a field at a type parameter get their row at
@@ -5572,6 +5815,9 @@ let pinCtorBody = -1
 export function collectRegistersReset() {
   pinCtorRet = -1
   pinCtorBody = -1
+  // The twin tags `twinTagsShare` applies are this program's: a compile that mints no twin union
+  // must not retag its variants with an earlier one's.
+  twinTagPairs = []
   return 0
 }
 
@@ -6029,7 +6275,7 @@ function anonMintLiteral(ai: i32) {
   // so the literal's open type finds it rather than minting one of its own (D16201).
   const fact = elabLitBindingFact(ai)
   if fact >= 0 { internShapeDeepTy(fact) }
-  const adopted = nodeRepTyIxOf(ai)
+  const adopted = adoptedTyAt(ai, -1)
   if (
     adopted >= 0
     && adopted != nodeTyIxOf(ai)
@@ -6277,7 +6523,7 @@ function anonMintRowFor(objIx: i32, fnIx: i32) {
         if (
           code < 0
           && fnIx >= 0
-          && fnTagTyIsTagged(elabNodeTyAt(f.fiValue, fnIx))
+          && fnrepTyIsId(elabNodeTyAt(f.fiValue, fnIx))
         ) {
           code = FC_I32
         }
@@ -7402,6 +7648,7 @@ export function assignTags() {
     }
     p = q
   }
+  twinTagsShare()
   return 0
 }
 
@@ -8053,6 +8300,9 @@ function collectTyReachRegisterGo(stmts: i32[], tyIx: i32, underFunc: boolean) {
       return collectTyReachRegister(stmts, t.nInner, underFunc)
     }
     TyArray => {
+      // A list of nullable functions may be laid out at its ids' box (`emit_rep_slot.vl:nulFnIdElem`).
+      const ie = nulFnIdTyNoted(tyElemOf(t))
+      if ie >= 0 { rlRowMint(ie) }
       return collectTyReachRegister(stmts, tyElemOf(t), underFunc)
     }
     TyMap => {
@@ -8348,7 +8598,7 @@ function collectTyReachCloSigsArm(tyIx: i32): i32 {
       if !funcRetUnrepresentable(t.fnRet) || cloResultMaybeMixed(tyIx) {
         // `sigKeyOfTy(tyIx)` gets the key directly off the type.
         const kAr = sigKeyOfTy(tyIx)
-        if kAr != "" && !cloResultMaybeMixed(tyIx) { internCloSigKey(kAr, -1) }
+        if kAr != "" && !cloResultMaybeMixed(tyIx) { internCloSigKey(kAr) }
         else if !tyHoldsHole(tyIx) { internCloSigOfArmTy(kAr, tyIx) }
       }
       // Descend params + result to reach closures nested inside them (a result struct's
@@ -9680,7 +9930,7 @@ function exprIsFnTagMap(ix: i32): boolean {
   const t = nodeTyIxOf(r)
   if t < 0 || t >= T.tys.length { return false }
   const m = tyAt(t)
-  return m is TyMap && fnTagSetIsTagged(fnTagSetOfTy(tyValOf(m)))
+  return m is TyMap && fnrepTyIsId(tyValOf(m))
 }
 
 // Whether annotation `nodeIx`'s declared or recorded type mentions a generic alias's type

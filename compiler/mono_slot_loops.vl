@@ -1,0 +1,137 @@
+// `mono_slot_loops.vl` — the `for` loops over a slot mono closes: a loop whose iterable reads the
+// slot itself, and a loop over a list binding whose element is the slot (`[]`). Each loop's
+// variable takes the slot's closed type and its own values are re-typed through it, as an alias's
+// are. The re-typing it recurses into, and the open and stale tests, are mono's, passed in.
+
+import {
+  ArrayLit,
+  BinExpr,
+  ForIn,
+  Ident,
+  LetDecl,
+  nodeAt,
+  unwrapParen,
+} from "./ast"
+import { nodeTyIxOf, nodeTyRecord } from "./check_node_tys"
+import { T, TyMap, mkArrayTy, tyArrayElemIx, tyAt } from "./check_types"
+import { elabSlotTyAt } from "./emit_elab"
+import { tySameSealed } from "./emit_ty_seal"
+import { identDeclOf } from "./symbols"
+import { tyMapValOf } from "./tyquery"
+
+// Types the variable of each loop in `loops` (value `ft`: a map's second binding, a list's first)
+// at `ft` where `stale` says so, pushing its reads onto `reads`; each loop in `elemLoops` (over the
+// list of `nt`) types its iterable and variable at the list of `nt` and `nt` where `open` says so.
+// A map value's values are then re-typed through the variable by `retype`.
+export function monoSlotLoopsRetype(
+  ctx: i32,
+  nodes: i32[],
+  loops: i32[],
+  elemLoops: i32[],
+  copies: i32[],
+  nt: i32,
+  ft: i32,
+  reads: i32[],
+  stale: (ty: i32, ft: i32, ctx: i32) => boolean,
+  open: (t: i32) => boolean,
+  retype: (ctx: i32, at: i32, nt: i32, ft: i32, fld: string) => i32,
+  frame: (at: i32, ctx: i32) => i32[],
+  writes: (at: i32) => i32[],
+) {
+  const isMap = nt >= 0 && nt < T.tys.length && tyAt(nt) is TyMap
+  for lx in loops {
+    const l = nodeAt(lx)
+    const vd = if l is ForIn { if isMap { l.fiDecl2 } else { l.fiDecl1 } } else { -1 }
+    if vd >= 0 {
+      for ix in nodes {
+        if nodeAt(ix) is Ident && identDeclOf(ix) == vd {
+          reads.push(ix)
+          if stale(nodeTyIxOf(ix), ft, ctx) { nodeTyRecord(ix, ft) }
+        }
+      }
+      if ft >= 0 && ft < T.tys.length && tyAt(ft) is TyMap {
+        retype(ctx, vd, ft, tyMapValOf(ft), "")
+      }
+    }
+  }
+  for lx in elemLoops {
+    const l = nodeAt(lx)
+    const vd = if l is ForIn { l.fiDecl1 } else { -1 }
+    const it = if l is ForIn { unwrapParen(l.fiIter) } else { -1 }
+    if it >= 0 && open(nodeTyIxOf(it)) { nodeTyRecord(it, mkArrayTy(nt)) }
+    if vd >= 0 {
+      if open(nodeTyIxOf(vd)) { nodeTyRecord(vd, nt) }
+      for ix in nodes {
+        if nodeAt(ix) is Ident
+          && identDeclOf(ix) == vd
+          && open(nodeTyIxOf(ix)) {
+          nodeTyRecord(ix, nt)
+        }
+      }
+      if isMap { retype(ctx, vd, nt, ft, "") }
+    }
+  }
+  // A copy of the list is the list, its element reads the slot's: a `const`, or a `let` whose every
+  // write stores a list pinned at `nt` (each typed at the list of `nt`, a literal's elements at `nt`).
+  for ax in copies {
+    const a = nodeAt(ax)
+    const vs = if a is LetDecl && a.letKw != "const" { monoLetCopyWrites(ax, nt, ctx, frame, writes) } else { [] }
+    if vs.length == 1 && vs[0] < 0 { continue }
+    if a is LetDecl { vs.push(unwrapParen(a.letInit)) }
+    for v in vs {
+      if open(nodeTyIxOf(v)) { nodeTyRecord(v, mkArrayTy(nt)) }
+      const lit = nodeAt(v)
+      for e in if lit is ArrayLit { lit.arrElems } else { [] } {
+        if open(nodeTyIxOf(e)) { nodeTyRecord(e, nt) }
+      }
+    }
+    retype(ctx, ax, nt, ft, "[]")
+  }
+  return 0
+}
+
+// The values the writes re-pointing the `let` at `at` store, when each is a list pinned at elements
+// `et` (a binding whose slot fact holds `et`, or a literal `monoListLitPinnedAt` admits); [-1] else.
+function monoLetCopyWrites(
+  at: i32,
+  et: i32,
+  ctx: i32,
+  frame: (at: i32, ctx: i32) => i32[],
+  writes: (at: i32) => i32[],
+): i32[] {
+  const out: i32[] = []
+  for w in writes(at) {
+    const wb = nodeAt(w)
+    const v = if wb is BinExpr { unwrapParen(wb.binRight) } else { -1 }
+    const vd = if v >= 0 && nodeAt(v) is Ident { frame(v, ctx)[1] } else { -1 }
+    const held = vd >= 0
+      && nodeAt(vd) is LetDecl
+      && tySameSealed(tyArrayElemIx(elabSlotTyAt(vd, [], ctx)), et)
+    if !held && !monoListLitPinnedAt(v, et, ctx, frame) { return [0 - 1] }
+    out.push(v)
+  }
+  return out
+}
+
+// Whether node `v` is a non-empty list literal each element of which names a map binding pinned
+// (annotated) at slot fact `et`. Its result is unannotated: mono specializes an annotated callee
+// per named callback, and that pass costs a whole-program walk.
+export function monoListLitPinnedAt(
+  v: i32,
+  et: i32,
+  ctx: i32,
+  frame: (at: i32, ctx: i32) => i32[],
+) {
+  const lit = if v >= 0 { nodeAt(v) } else { null }
+  if !(lit is ArrayLit) || lit.arrElems.length == 0 { return false }
+  for e in lit.arrElems {
+    const bd = if nodeAt(e) is Ident { frame(e, ctx)[1] } else { -1 }
+    const b = if bd >= 0 { nodeAt(bd) } else { null }
+    if !(b is LetDecl)
+      || b.letType < 0
+      || !tySameSealed(elabSlotTyAt(bd, [], ctx), et) {
+      return false
+    }
+  }
+  return true
+}

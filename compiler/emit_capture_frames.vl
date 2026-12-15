@@ -7,7 +7,7 @@ import { tplTyAnswers } from "./inst_tpl_answers"
 
 import { unionPinReadTy } from "./check_union_inst"
 import { tySameSealed } from "./emit_ty_seal"
-import { fnTagCallThroughSet } from "./check_elab_cap"
+import { elabTyClosed, fnTagCallThroughSet } from "./check_elab_cap"
 import {
   Block,
   Call,
@@ -28,12 +28,12 @@ import {
   nodeSpineChildren,
 } from "./ast"
 import {
+  adoptedTyAt,
   nodeAtomSrcTyIxOf,
   nodeBoxTyIxOf,
   nodeCtxTyIxOf,
   nodeNumPairOf,
   nodeRepStamped,
-  nodeRepTyIxOf,
 } from "./check_core_state"
 import { numLitDstTy } from "./check_num_lits"
 import { parenPeelIx } from "./check_places"
@@ -42,8 +42,10 @@ import { nodeTyIxAtFrame, nodeTyIxOf, tyCarrySrcOf } from "./check_node_tys"
 import {
   T,
   TY_NEVER,
+  TyFunc,
   TyNullable,
   tyAt,
+  tyIsHole,
   tyIsNulValueUnionBox,
   tyScalarBasePrim,
 } from "./check_types"
@@ -89,7 +91,7 @@ import { memoKeyNew } from "./memo"
 import { builtAtKeyOf } from "./check_bind_rows"
 import { instTyOpenAt } from "./inst_alloc_open"
 import { instBoxAt, instCtxAt } from "./inst_delivery"
-import { isNullTy, nhOpen, primNameOf, tyHasTyVar } from "./tyquery"
+import { isNullTy, nhOpen, nonNullTy, primNameOf, tyHasTyVar } from "./tyquery"
 import { identDeclOf, sidArrGet, sidOf, sidOfNode } from "./symbols"
 
 // The `fnStmts` position of a lifted function named `name` whose parent frame is the `fnStmts`
@@ -646,16 +648,28 @@ export function readNarrowedBoxToNull(ix: i32, fnIx: i32): boolean {
 export function scopeTyAt(ix: i32, fnIx: i32): i32 {
   const dt = if fnrepParSome || fnrepLocSome { fnrepDecidedTyAt(ix, fnIx) } else { -1 }
   if dt >= 0 { return dt }
+  // A read of a function-typed binding that has no function type of its own (a callee its call
+  // typed by its own hole) holds the binding's type there.
+  const raw = nodeTyIxAtFrame(ix, fnIx)
+  const bt = scopeHoleReadTy(ix, fnIx, raw)
+  if bt >= 0 { return bt }
   if luOvOn != 0 {
     const ov = luOvTyOf(ix)
     if ov >= 0 { return ov }
   }
-  const raw = nodeTyIxAtFrame(ix, fnIx)
   const gen = if raw >= 0 { raw } else { elabCheckedTyOf(ix) }
   // A keyed frame's re-check types a read the pin calls `never` (D17931).
   const up0 = unionPinReadTy(ix, gen, fnIx)
   const up = if up0 == TY_NEVER && elabKeyAt(fnIx) >= 0 { -1 } else { up0 }
   if up >= 0 { return up }
+  // A keyed frame's re-check that left a read at a hole reads the template at the key.
+  if !emitPhaseReached("monomorphized")
+    && raw >= 0
+    && tyIsHole(raw)
+    && elabKeyAt(fnIx) >= 0 {
+    const kt = elabNodeTyAt(ix, fnIx)
+    if kt >= 0 && elabTyClosed(kt) { return kt }
+  }
   if (
     !emitPhaseReached("monomorphized") && raw >= 0
     || gen < 0
@@ -765,19 +779,37 @@ function numIdentityOf(t: i32): i32 {
 }
 // The rep type of node `ix` inside function `fnIx`: the checker's stamp (else its type) where
 // that is every instance's (`tplTyAnswers`), else the type the instance `fnIx` builds it at. A
-// stamp is recorded once, at the template, so a raw read reads every instance as the template.
+// narrowed read answers at its narrowing, never at its binding's decided storage.
 export function nodeRepTyAt(ix: i32, fnIx: i32): i32 {
-  const raw = nodeRepTyIxOf(ix)
-  if (
-    fnIx < 0
+  const raw = adoptedTyAt(ix, elabKeyAt(fnIx))
+  if fnIx < 0
     || !emitPhaseReached("arenaFinal")
     || raw < 0
-    || tplTyAnswers(raw, ix)
-  ) {
+    || tplTyAnswers(raw, ix) {
     return raw
   }
   // A closed type in a declaration holding a per-instance test is the instance's (inst).
   const st = tyHasTyVar(raw) || nodeRepStamped(ix)
   const t = if st { litRepTyAt(ix, fnIx) } else { nodeTyAt(ix, fnIx) }
   return if t >= 0 && t < T.tys.length && !tyHasTyVar(t) { t } else { raw }
+}
+
+// The function type of the binding read `ix` reads where the read has none in frame `fnIx` (a
+// callee its call typed by its own hole), else -1; `raw0` is the read's type in the frame.
+function scopeHoleReadTy(ix: i32, fnIx: i32, raw0: i32): i32 {
+  if ix < 0 || ix >= P.nodes.length || !(nodeAt(ix) is Ident) { return -1 }
+  const raw = if raw0 >= 0 { raw0 } else { elabCheckedTyOf(ix) }
+  // A read whose own type is a function, or closed (no hole a call could have typed), is no such
+  // read: the binding's type is asked only where the read's is open.
+  if raw >= 0
+    && raw < T.tys.length
+    && (!tyHasTyVar(raw) || tyAt(nonNullTy(raw)) is TyFunc) {
+    return -1
+  }
+  const d = identDeclOf(ix)
+  if d < 0 || d == ix || !(nodeAt(d) is LetDecl || nodeAt(d) is Param) {
+    return -1
+  }
+  const dt = scopeTyAt(d, fnIx)
+  return if dt >= 0 && dt < T.tys.length && tyAt(dt) is TyFunc { dt } else { -1 }
 }

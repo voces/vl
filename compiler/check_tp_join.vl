@@ -5,8 +5,7 @@
 // site parks or lets escape. The predicates over declared and gradual parameters
 // (`tyIsNamedParamHole`, `tyIsGradualParam`, `tyParamOfInnermostBody`) are what those
 // decisions read. `joinRowsReset` clears the join rows per program. A join's mark is its row's
-// (`TyUnion.uJoin`); `tpParamLitJoins` stays a table because its value is another row, and it is
-// keyed only on rows minted with mark 1, never on a written union.
+// (`TyUnion.uJoin`), and so is the written union it re-joins apart (`TyUnion.uRejoin`).
 
 import { FuncDecl, P, i32ToStr, nodeAt } from "./ast"
 import {
@@ -23,9 +22,11 @@ import {
   HD_GALT,
   HD_GIS,
   HD_GNOT,
+  HD_JOIN,
   hdAlt,
   hdBase,
   hdDeliveryOf,
+  hdInner,
   hdKind,
   hdMintFn,
   hdRootThrough,
@@ -82,10 +83,6 @@ import { mkHoleJoinUnionTy, mkJoinUnionTy, mkUnionTy } from "./check_union_mint"
 import { i32ListHas } from "./listutil"
 import { fnDeclIx } from "./check_write_scan"
 import { declOrigOf } from "./symbols"
-
-// The joins `joinTys` kept apart of a written union of type parameters and a concrete type,
-// to that written union: at a pin the union's members re-join apart and the other folds in.
-export let tpParamLitJoins: {[i32]: i32} = Map()
 
 // The else remainder of an `is` test over a type parameter's list in union `cur`
 // (`mkElseRemUnionRow`): `substTyDeep` reads it as `cur`, and each instance's emitter reads the
@@ -325,19 +322,42 @@ export function tyHoleUnionView(u: i32): i32 {
   return h
 }
 
-// The hole a delivery at destination `dst` is made at, past its `null`: the hole itself, or the
-// hole a deferred join stands for, its join at each pin (`HD_ARMJ` of one fact based on its first
-// hole), read at its non-null face where the join bears `null`; -1 where `dst` is neither. A
-// literal's parts delivered there are minted off it.
+// Whether `t` is a join term (`HD_JOIN`): a hole that stands for a join, as a deferred join does.
+export function tyIsJoinTerm(t: i32): boolean {
+  const r = if t >= 0 && t < T.tys.length && tyAt(t) is TyVar { hdRowOf(t) } else { -1 }
+  return r >= 0 && hdKind[r] == HD_JOIN
+}
+
+// The template face of join term `t` (the join its arms make before any pin), else `t`.
+export function tyJoinTermFace(t: i32): i32 {
+  return if tyIsJoinTerm(t) { hdInner[hdRowOf(t)] } else { t }
+}
+
+// Whether `t` is a gradual union, or a join term whose face is one: the shape every
+// gradual-union rule reads.
+export function tyIsGradualTerm(t: i32): boolean {
+  const f = tyJoinTermFace(t)
+  if f < 0 || f >= T.tys.length { return false }
+  const u = tyAt(f)
+  return u is TyUnion && unionHasDeclaredParam(u.uMembers)
+}
+
+// The hole a delivery at destination `dst` is made at, past its `null`: the hole, a join term, or
+// the hole a deferred join stands for (`HD_ARMJ` of one fact based on its first hole); a join read
+// at its non-null face where it bears `null`. -1 where `dst` is none of these. A literal's parts
+// delivered there are minted off it.
 export function tyDeliveryHole(dst: i32): i32 {
   const d = nonNullTy(dst)
   if d < 0 || d >= T.tys.length { return -1 }
-  if tyAt(d) is TyVar { return d }
-  if !tyIsDeferredJoin(d) { return -1 }
+  const term = tyIsJoinTerm(d)
+  if tyAt(d) is TyVar && !(term && tyBearsNull(hdInner[hdRowOf(d)])) {
+    return d
+  }
+  if !term && !tyIsDeferredJoin(d) { return -1 }
   const seen = hdDeliveryOf[d] ?? -2
   if seen >= -1 { return seen }
   const t = tyAt(d)
-  let h = -1
+  let h = if term { d } else { -1 }
   if t is TyUnion {
     for m in t.uMembers {
       if h < 0 && tyIsHole(m) && !tyIsDeclaredParam(m) {
@@ -345,7 +365,9 @@ export function tyDeliveryHole(dst: i32): i32 {
       }
     }
   }
-  if h >= 0 && tyBearsNull(d) { h = hdMintFn(HD_GNOT, -1, TY_NULL, h) }
+  if h >= 0 && (term || tyBearsNull(d)) {
+    h = hdMintFn(HD_GNOT, -1, TY_NULL, h)
+  }
   hdDeliveryOf[d] = h
   return h
 }
@@ -672,6 +694,10 @@ export function gradualParamOfOpenBody(p: i32): boolean {
     for owner in cstrOwnerStack {
       if holeNameOfDecl(tp.tvName, owner) { return true }
     }
+    // A nested declaration's body is checked under its encloser's owner, as `tyParamOfOpenBody`.
+    if curFnDeclIx >= 0 && holeNameOfDecl(tp.tvName, curFnDeclIx) {
+      return true
+    }
   }
   return false
 }
@@ -817,10 +843,11 @@ export function tyIsDeferredJoin(tyIx: i32) {
   return false
 }
 
-// A deferred join with a concrete, non-null arm beside its holes (`string | _`): every pin
-// re-folds it to a union wider than the hole alone. False for `_ | null` and for a join of
-// holes only, which a pin may fold to one of its holes (D3125, D3616).
+// A deferred join with a concrete, non-null arm beside its holes (`string | _`), or a join term
+// whose face is one: every pin re-folds it to a union wider than the hole alone. False for
+// `_ | null` and for a join of holes only, which a pin may fold to one of its holes (D3125, D3616).
 export function tyIsArmedDeferredJoin(tyIx: i32): boolean {
+  if tyIsJoinTerm(tyIx) { return tyIsArmedDeferredJoin(hdInner[hdRowOf(tyIx)]) }
   if !tyIsDeferredJoin(tyIx) || tyBearsNull(tyIx) { return false }
   const t = tyAt(tyIx)
   if !(t is TyUnion) { return false }
@@ -848,9 +875,8 @@ export function paramHoleName(fnName: string, fnIx: i32, pi: i32) {
   return "?" + fnName + "@" + i32ToStr(o) + "." + i32ToStr(pi)
 }
 
-// Is `name` the hole name of one of `fnIx`'s own parameters? A probe's body reaches
-// other functions' holes too (a callee's un-annotated parameter, a nested function's),
-// and those are not this declaration's to solve.
+// Is `name` the hole name of one of `fnIx`'s own parameters? A body reaches other functions'
+// holes too (a callee's un-annotated parameter, a nested function's).
 export function holeNameIsParamOf(
   name: string,
   fnName: string,
@@ -863,6 +889,48 @@ export function holeNameIsParamOf(
     k = k + 1
   }
   return false
+}
+
+// The function, declared or a lambda, one of whose parameters is the hole `name`, or -1.
+export function holeParamDecl(name: string): i32 {
+  if name.length < 4 || name.charCodeAt(0) != 63 { return -1 }
+  let i = name.length - 1
+  while i > 1 && name.charCodeAt(i) != 46 { i = i - 1 }
+  if i <= 1 { return -1 }
+  let d = -1
+  const lam = name.charCodeAt(1) == 35 && name.charCodeAt(2) == 76
+  if lam {
+    d = holeDigitsOf(name.slice(3, i))
+  } else {
+    d = fnDeclIx[name.slice(1, i)] ?? -1
+    // A nested function's hole names its declaration after `@`.
+    let at = i - 1
+    while at > 1 && name.charCodeAt(at) != 64 { at = at - 1 }
+    if d < 0 && at > 1 { d = holeDigitsOf(name.slice(at + 1, i)) }
+  }
+  if d < 0 || d >= P.nodes.length { return -1 }
+  const f = nodeAt(d)
+  if !(f is FuncDecl) { return -1 }
+  let pi = 0
+  while pi < f.fnParams.length {
+    if paramHoleName(f.fnName, d, pi) == name { return d }
+    pi = pi + 1
+  }
+  return -1
+}
+
+// The non-negative decimal `s` spells, or -1.
+function holeDigitsOf(s: string): i32 {
+  if s.length == 0 || s.length > 9 { return -1 }
+  let v = 0
+  let i = 0
+  while i < s.length {
+    const c = s.charCodeAt(i)
+    if c < 48 || c > 57 { return -1 }
+    v = v * 10 + (c - 48)
+    i = i + 1
+  }
+  return v
 }
 
 // The uncollapsed deferred join a call site could not decide, parked under that call's node

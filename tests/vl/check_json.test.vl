@@ -1,0 +1,557 @@
+// `vl check --json`: machine-readable diagnostics as one JSON array on stdout
+// (docs/internals/cli-design.md), rendered by VL policy (compiler/cli.vl). Exit codes and
+// `--severity` gating match the pretty renderer; stdout is pure JSON (no ANSI, no summary line).
+// `--batch` prints one `{file, exit, diagnostics}` record per named file instead.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { Json, JsonError, parseJson, toJson } from "std:json"
+import { split, trim } from "std:str"
+import { env, scratchDir, vlEnv, writeIn } from "./support/harness"
+
+type Run = { code: i32, out: string, err: string }
+
+type Obj = { [string]: Json }
+
+// `vl <args> --compiler <seed>` with the compile cache off and no color, plus `edits`.
+function runWith(
+  args: string[],
+  edits: { name: string, value: string }[],
+): Run {
+  const all: string[] = []
+  for a in args { all.push(a) }
+  all.push("--compiler")
+  all.push(env("VL_COMPILER_WASM"))
+  const e = [
+    { name: "VL_NO_COMPILE_CACHE", value: "1" },
+    { name: "NO_COLOR", value: "1" },
+  ]
+  for x in edits { e.push({ name: x.name, value: x.value }) }
+  const r = vlEnv(all, e)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function run(args: string[]): Run { return runWith(args, []) }
+
+function asObj(j: Json, what: string): Obj {
+  if j is Obj { return j }
+  fail(what + " is not a JSON object")
+}
+
+// A string field, or "" when it is absent or not a string.
+function str(d: Obj, key: string): string {
+  const v = d.get(key)
+  if v is string { return v }
+  return ""
+}
+
+// A number field, or -1 when it is absent or not a number.
+function num(d: Obj, key: string): f64 {
+  const v = d.get(key)
+  if v is f64 { return v }
+  return -1.0
+}
+
+// stdout must be exactly one JSON array line: parse or fail.
+function parseDiags(out: string): Obj[] {
+  const trimmed = trim(out)
+  if trimmed.includes("\x1b") {
+    fail("--json stdout contains ANSI escapes: " + trimmed)
+  }
+  const parsed = parseJson(trimmed)
+  if parsed is JsonError {
+    fail("--json stdout is not JSON (" + parsed.msg + "): " + trimmed)
+  }
+  if !(parsed is Json[]) {
+    fail("--json stdout is not a JSON array: " + trimmed)
+  }
+  const diags: Obj[] = []
+  for d in parsed { diags.push(asObj(d, "a diagnostic")) }
+  return diags
+}
+
+type Batch = { file: string, exit: f64, diagnostics: Json[] }
+
+// stdout in `--batch` mode is one record per line: parse or fail.
+function parseBatch(out: string): Batch[] {
+  const recs: Batch[] = []
+  for l in split(out, "\n") {
+    if trim(l) != "" {
+      const rec = parseJson(l)
+      if rec is JsonError { fail("--batch record is not JSON: " + l) }
+      const o = asObj(rec, "a --batch record")
+      const f = o.get("file")
+      const e = o.get("exit")
+      const ds = o.get("diagnostics")
+      if f is string && e is f64 && ds is Json[] {
+        recs.push({ file: f, exit: e, diagnostics: ds })
+      } else {
+        fail("--batch record is not {file, exit, diagnostics}: " + l)
+      }
+    }
+  }
+  return recs
+}
+
+// The first diagnostic whose `key` is `value`, or null.
+function findBy(diags: Obj[], key: string, value: string): Obj | null {
+  for d in diags {
+    if str(d, key) == value { return d }
+  }
+  return null
+}
+
+// The first diagnostic whose message holds `frag`, or null.
+function findMsg(diags: Obj[], frag: string): Obj | null {
+  for d in diags {
+    if str(d, "message").includes(frag) { return d }
+  }
+  return null
+}
+
+function render(j: Json): string {
+  const t = toJson(j)
+  if t is string { return t }
+  return "<unrenderable>"
+}
+
+function n(x: f64): string { return "\{x as! i32}" }
+
+it(
+  "check --json: a clean file emits [] on stdout, exit 0, empty stderr",
+  () => {
+    const dir = scratchDir("check-json-clean")
+    const file = writeIn(dir, "clean.vl", "print(1)\n")
+    const r = run(["check", file, "--json"])
+    if r.code != 0 { fail("expected exit 0, got \{r.code}: " + r.err) }
+    const diags = parseDiags(r.out)
+    if diags.length != 0 { fail("expected no diagnostics, got: " + r.out) }
+    if trim(r.err) != "" {
+      fail("expected empty stderr in --json mode, got: " + r.err)
+    }
+  },
+)
+
+it("check --json: a type error is a positioned error object, exit 1", () => {
+  const dir = scratchDir("check-json-err")
+  const file = writeIn(dir, "err.vl", "const x: i32 = \"s\"\nprint(x)\n")
+  const r = run(["check", file, "--json"])
+  if r.code != 1 { fail("expected exit 1, got \{r.code}: " + r.err) }
+  const d = findBy(parseDiags(r.out), "severity", "error")
+  if d is null { fail("expected an error diagnostic, got: " + r.out) }
+  if str(d, "file") != file {
+    fail("expected file " + file + ", got " + str(d, "file"))
+  }
+  const col = num(d, "col")
+  if num(d, "line") != 1.0 || col < 1.0 {
+    fail("expected 1-based position on line 1, got: " + r.out)
+  }
+  if num(d, "endCol") <= col {
+    fail("expected exclusive endCol > col, got: " + r.out)
+  }
+  if d.has("code") {
+    fail("a compile error must carry no code field: " + r.out)
+  }
+  if !str(d, "message").includes("i32") {
+    fail("unexpected message: " + str(d, "message"))
+  }
+  if trim(r.err) != "" {
+    fail("expected empty stderr (no summary), got: " + r.err)
+  }
+})
+
+it(
+  "check --json: lint carries its stable code; --severity is both floor and gate",
+  () => {
+    const dir = scratchDir("check-json-lint")
+    const file = writeIn(dir, "lint.vl", "let x = 1\nprint(x)\n")
+    // Default severity (error): the info-tier lint displays, does not gate.
+    const dflt = run(["check", file, "--json"])
+    if dflt.code != 0 { fail("expected exit 0, got \{dflt.code}: " + dflt.err) }
+    const d = findBy(parseDiags(dflt.out), "code", "prefer-const")
+    if d is null { fail("expected a prefer-const finding, got: " + dflt.out) }
+    if str(d, "severity") != "info" {
+      fail("expected info severity, got: " + str(d, "severity"))
+    }
+    // Floor above the finding's tier: filtered from the output, exit stays 0.
+    const warn = run(["check", file, "--json", "--severity", "warning"])
+    if warn.code != 0 || parseDiags(warn.out).length != 0 {
+      fail(
+        "expected [] and exit 0 at --severity warning, got \{warn.code}: "
+          + warn.out,
+      )
+    }
+    // Floor at the finding's tier: displayed and gating (exit 1).
+    const info = run(["check", file, "--json", "--severity", "info"])
+    if info.code != 1 || parseDiags(info.out).length != 1 {
+      fail(
+        "expected 1 diagnostic and exit 1 at --severity info, got \{info.code}: "
+          + info.out,
+      )
+    }
+  },
+)
+
+function basename(p: string): string {
+  const parts = split(p, "/")
+  return parts[parts.length - 1]
+}
+
+it("check --json: a directory run aggregates per-file diagnostics", () => {
+  const dir = scratchDir("check-json-dir")
+  writeIn(dir, "a.vl", "const x: i32 = \"s\"\nprint(x)\n")
+  writeIn(dir, "b.vl", "let y = 2\nprint(y)\n")
+  const r = run(["check", dir, "--json", "--severity", "hint"])
+  if r.code != 1 { fail("expected exit 1, got \{r.code}: " + r.out) }
+  let a = false
+  let b = false
+  for d in parseDiags(r.out) {
+    const name = basename(str(d, "file"))
+    if name == "a.vl" { a = true }
+    if name == "b.vl" { b = true }
+  }
+  if !a || !b { fail("expected findings in both files, got: " + r.out) }
+})
+
+it("check --json: message escaping survives JSON.parse round-trip", () => {
+  const dir = scratchDir("check-json-escape")
+  // The resolution error quotes the specifier with double quotes.
+  const file = writeIn(
+    dir,
+    "imp.vl",
+    "import { a } from \"./nope\"\nprint(1)\n",
+  )
+  const r = run(["check", file, "--json"])
+  if r.code != 1 { fail("expected exit 1, got \{r.code}: " + r.out) }
+  if findMsg(parseDiags(r.out), "\"./nope\"") is null {
+    fail("expected the quoted specifier in a message: " + r.out)
+  }
+})
+
+// The span half of the schema: `endCol` is exclusive, so `endCol - col` is the caret width. A
+// tokenless diagnostic (a lex error, a module-resolution error) carries its own end.
+type Span = { src: string, frag: string, col: f64, endCol: f64 }
+
+it("check --json: a char-literal length error spans the whole literal", () => {
+  const dir = scratchDir("check-json-char")
+  const cases: Span[] = [
+    {
+      src: "let c = 'xy'\n",
+      frag: "exactly one character",
+      col: 9.0,
+      endCol: 13.0,
+    },
+    { src: "let c = ''\n", frag: "Empty char literal", col: 9.0, endCol: 11.0 },
+    // Unterminated: the opening quote through the end of the line.
+    {
+      src: "let c = 'ab\n",
+      frag: "Unterminated char literal",
+      col: 9.0,
+      endCol: 12.0,
+    },
+  ]
+  for c in cases {
+    const file = writeIn(dir, "lex.vl", c.src)
+    const r = run(["check", file, "--json"])
+    const d = findMsg(parseDiags(r.out), c.frag)
+    if d is null { fail("no diagnostic matching \"" + c.frag + "\": " + r.out) }
+    if num(d, "line") != 1.0
+      || num(d, "col") != c.col
+      || num(d, "endCol") != c.endCol {
+      fail(
+        "expected [1:"
+          + n(c.col)
+          + ", "
+          + n(c.endCol)
+          + ") for \""
+          + c.frag
+          + "\", got ["
+          + n(num(d, "line"))
+          + ":"
+          + n(num(d, "col"))
+          + ", "
+          + n(num(d, "endCol"))
+          + "): "
+          + r.out,
+      )
+    }
+  }
+})
+
+it(
+  "check --json: a char-quoted import specifier spans it and steals nothing",
+  () => {
+    const dir = scratchDir("check-json-charimp")
+    // The bait on line 2 is what the unbounded specifier walk used to adopt as this import's
+    // specifier; it must appear in no message.
+    const file = writeIn(
+      dir,
+      "imp.vl",
+      "import { readTextFile } from 'std:fs'\nprint(\"the story\")\n",
+    )
+    const r = run(["check", file, "--json"])
+    if r.code != 1 { fail("expected exit 1, got \{r.code}: " + r.out) }
+    const errs: Obj[] = []
+    for d in parseDiags(r.out) {
+      if str(d, "severity") == "error" { errs.push(d) }
+    }
+    if errs.length != 1 { fail("expected exactly one error, got: " + r.out) }
+    const d = errs[0]
+    if !str(d, "message").includes("write \"std:fs\"") {
+      fail("expected the re-quote suggestion, got: " + r.out)
+    }
+    if str(d, "message").includes("the story") {
+      fail("the import stole a later string literal: " + r.out)
+    }
+    // `'std:fs'` sits at 1-based col 30 and is 8 characters wide.
+    if num(d, "line") != 1.0
+      || num(d, "col") != 30.0
+      || num(d, "endCol") != 38.0 {
+      fail(
+        "expected [1:30, 38), got ["
+          + n(num(d, "line"))
+          + ":"
+          + n(num(d, "col"))
+          + ", "
+          + n(num(d, "endCol"))
+          + "): "
+          + r.out,
+      )
+    }
+  },
+)
+
+// `stage` names the pipeline phase that produced a diagnostic: `import`, `parse`, `type`, `emit`
+// from the driver, and `lint`, `validate`, `fix` and `read` from the CLI's own report.
+type StageCase = { src: string, frag: string, stage: string }
+
+it("check --json: every diagnostic carries the stage that produced it", () => {
+  const dir = scratchDir("check-json-stage")
+  const cases: StageCase[] = [
+    {
+      src: "let x = (\n",
+      frag: "expected an expression",
+      stage: "parse",
+    },
+    {
+      src: "const x: i32 = \"s\"\nprint(x)\n",
+      frag: "`x`: expected i32, got \"s\"",
+      stage: "type",
+    },
+    {
+      src: "import { a } from \"./nope\"\nprint(1)\n",
+      frag: "Cannot resolve import",
+      stage: "import",
+    },
+    {
+      src: "let y = 1\nprint(y)\n",
+      frag: "never reassigned",
+      stage: "lint",
+    },
+    {
+      src: "const z: i32 = 1\nprint(z)\n",
+      frag: "redundant type annotation",
+      stage: "type",
+    },
+  ]
+  for c in cases {
+    const file = writeIn(dir, "stage.vl", c.src)
+    const r = run(["check", file, "--json"])
+    const diags = parseDiags(r.out)
+    const d = findMsg(diags, c.frag)
+    if d is null { fail("no diagnostic matching \"" + c.frag + "\": " + r.out) }
+    if str(d, "stage") != c.stage {
+      fail(
+        "want stage \""
+          + c.stage
+          + "\" for \""
+          + c.frag
+          + "\", got \""
+          + str(d, "stage")
+          + "\": "
+          + r.out,
+      )
+    }
+    for other in diags {
+      if str(other, "stage") == "" {
+        fail("a diagnostic carries no stage: " + r.out)
+      }
+    }
+  }
+})
+
+it("check --json --codegen: an emitter refusal is stage `emit`", () => {
+  const dir = scratchDir("check-json-emit")
+  // The harness's emit-side refusal (`--test-emit-refusal`): `vl check` accepts the program and
+  // the builder refuses the hook's call, so no capability fix turns it into a program that runs.
+  const file = writeIn(
+    dir,
+    "emit.vl",
+    "function __vl_test_emit_refusal__() {}\n"
+      + "function take(a) {\n"
+      + "  __vl_test_emit_refusal__()\n"
+      + "  print(a)\n"
+      + "}\n"
+      + "take(1)\n",
+  )
+  const r = run(["check", "--codegen", file, "--json", "--test-emit-refusal"])
+  if r.code == 0 { fail("expected a refusal, got exit 0: " + r.out) }
+  const d = findBy(parseDiags(r.out), "severity", "error")
+  if d is null { fail("expected an error diagnostic: " + r.out) }
+  if str(d, "stage") != "emit" {
+    fail("want stage \"emit\", got \"" + str(d, "stage") + "\": " + r.out)
+  }
+})
+
+// A clean file is a record of its own in `--batch`, where in a flat array it is
+// indistinguishable from one never checked.
+it(
+  "check --batch --json: one record per file, in argv order, exit per file",
+  () => {
+    const dir = scratchDir("check-json-batch")
+    const bad = writeIn(dir, "bad.vl", "const x: i32 = \"s\"\nprint(x)\n")
+    const ok = writeIn(dir, "ok.vl", "print(1)\n")
+    const r = run(["check", "--batch", "--json", bad, ok])
+    if r.code != 1 { fail("expected exit 1, got \{r.code}: " + r.err) }
+    const recs = parseBatch(r.out)
+    if recs.length != 2 {
+      fail("expected 2 records, got \{recs.length}: " + r.out)
+    }
+    if recs[0].file != bad || recs[1].file != ok {
+      fail("records are not in argv order: " + r.out)
+    }
+    if recs[0].exit != 1.0 || recs[1].exit != 0.0 {
+      fail(
+        "want per-file exits 1 then 0, got "
+          + n(recs[0].exit)
+          + " and "
+          + n(recs[1].exit),
+      )
+    }
+    if recs[1].diagnostics.length != 0 {
+      fail("the clean file must carry no diagnostics: " + r.out)
+    }
+    let typed = false
+    for d in recs[0].diagnostics {
+      if str(asObj(d, "a diagnostic"), "stage") == "type" { typed = true }
+    }
+    if !typed { fail("the bad file must carry its type error: " + r.out) }
+  },
+)
+
+// D15934: a program whose check stops before the record solve's pass end left that pass's queues
+// keyed by its node indices, and the next program on the same instance skipped a refusal at a
+// node one of them named. One worker keeps both on one instance.
+it(
+  "check --batch --json: a program after one whose check stopped early keeps its refusal",
+  () => {
+    const dir = scratchDir("check-json-stopped")
+    const a = writeIn(
+      dir,
+      "a.vl",
+      "function id(a) { return a }\nconst lap = (g) => {\n  const x = g(1); return x.toString()\n}\n"
+        + "function use(k) { return k(id) }\nprint(use(lap))\n",
+    )
+    const b = writeIn(
+      dir,
+      "b.vl",
+      "type J = { f: i32 | null }\nconst o = { f: 4 }\nconst wideJ: J[] = [o]\n"
+        + "const m = Map()\nm.set(\"b\", { f: 5 })\nm.set(\"a\", o)\n",
+    )
+    const alone = parseBatch(run(["check", "--batch", "--json", b]).out)
+    const both = runWith(
+      ["check", "--batch", "--json", a, b],
+      [{ name: "VL_JOBS", value: "1" }],
+    )
+    const recs = parseBatch(both.out)
+    if alone.length != 1 || alone[0].exit != 1.0 {
+      fail("want b.vl refused alone, got \{alone.length} record(s)")
+    }
+    if recs.length != 2 || recs[1].exit != alone[0].exit {
+      fail(
+        "want b.vl's exit " + n(alone[0].exit) + " after a.vl, got: " + both.out,
+      )
+    }
+  },
+)
+
+it(
+  "check --batch --json: an unreadable entry is a record, not a silent skip",
+  () => {
+    const dir = scratchDir("check-json-gone")
+    const ok = writeIn(dir, "ok.vl", "print(1)\n")
+    const r = run(["check", "--batch", "--json", ok, dir + "/gone.vl"])
+    // Exit 2: the code a single `vl check <missing>` carries.
+    if r.code != 2 { fail("expected exit 2, got \{r.code}: " + r.out) }
+    const recs = parseBatch(r.out)
+    if recs.length != 2 {
+      fail("expected a record for BOTH paths, got \{recs.length}: " + r.out)
+    }
+    const gone = recs[1]
+    let stage = ""
+    if gone.diagnostics.length > 0 {
+      stage = str(asObj(gone.diagnostics[0], "a diagnostic"), "stage")
+    }
+    if gone.exit != 2.0 || stage != "read" {
+      fail("want exit 2 at stage \"read\" for the missing path: " + r.out)
+    }
+  },
+)
+
+// A batch grades each named file exactly as a lone `vl check <file>` does: the same
+// diagnostics and the same exit, compared whole.
+type Src = { name: string, src: string }
+
+it(
+  "check --batch --json: a record equals that file's own `vl check` run",
+  () => {
+    const dir = scratchDir("check-json-equal")
+    const srcs: Src[] = [
+      { name: "a.vl", src: "const x: i32 = \"s\"\nprint(x)\n" },
+      { name: "b.vl", src: "let y = 2\nprint(y)\n" },
+      // A file that fails at parse, right after one carrying lint findings: a lossy parse leaves
+      // the lint sink alone, and its findings are the previous file's.
+      {
+        name: "c.vl",
+        src: "// a header line\n// a second header line\nlet z = (\n",
+      },
+      { name: "d.vl", src: "print(1)\n" },
+    ]
+    const alone: string[] = []
+    const args = ["check", "--batch", "--json"]
+    for s in srcs {
+      const path = writeIn(dir, s.name, s.src)
+      const r = run(["check", path, "--json"])
+      const ds: Json[] = []
+      for d in parseDiags(r.out) { ds.push(d) }
+      alone.push("{\"exit\":\{r.code},\"diagnostics\":" + render(ds) + "}")
+      args.push(path)
+    }
+    const recs = parseBatch(run(args).out)
+    if recs.length != srcs.length {
+      fail("expected \{srcs.length} records, got \{recs.length}")
+    }
+    let i = 0
+    while i < srcs.length {
+      const got = "{\"exit\":"
+        + n(recs[i].exit)
+        + ",\"diagnostics\":"
+        + render(recs[i].diagnostics)
+        + "}"
+      if alone[i] != got {
+        fail(
+          srcs[i].name
+            + " differs batched vs alone\n  alone: "
+            + alone[i]
+            + "\n  batch: "
+            + got,
+        )
+      }
+      i = i + 1
+    }
+  },
+)

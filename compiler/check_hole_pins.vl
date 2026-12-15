@@ -5,7 +5,7 @@
 // `mapPinReadTy` mints the value type a read off a map yields, and the `nodeTyMapVal*` queries
 // read a node's recorded map type. `hdReset` clears every table per program.
 
-import { Call } from "./ast"
+import { Call, i32ToStr } from "./ast"
 import { nodeTyIxOf } from "./check_node_tys"
 import { i32ListHas } from "./listutil"
 import {
@@ -49,6 +49,7 @@ import {
   tySame,
   tyValOf,
   tyValOpen,
+  tyVarOwnerOf,
   tyVarOwnerReset,
 } from "./check_types"
 
@@ -257,6 +258,30 @@ export let hdDeliveryOf: {[i32]: i32} = Map()
 // An `HD_JOIN` row's arm nodes and their types at the mint, read at each pin.
 export let hdJoinArms: {[i32]: i32[]} = Map()
 export let hdJoinTys: {[i32]: i32[]} = Map()
+// Its arms as the join met them, an `if` arm whole or a `match` as its lowered chain: set where
+// an arm has more leaves than one, so the pin joins the leaves nested as the check joins them.
+export let hdJoinRoots: {[i32]: i32[]} = Map()
+// A return set's term: the body whose returns its leaves are, so a pin drops a return an `is` test
+// rules out.
+export let hdJoinRetBody: {[i32]: i32} = Map()
+// A term re-minted at a caller's pin: the bindings of each re-mint, innermost first, which a
+// later pin reads its leaves' tests through.
+export let hdJoinBindN: {[i32]: string[][]} = Map()
+export let hdJoinBindT: {[i32]: i32[][]} = Map()
+// By first arm node and root (`hdJoinKey`): the `HD_JOIN` term this pass minted first there.
+export let hdJoinAt: Map<string, i32> = Map()
+
+// The key a join term of first arm `arm` rooted at hole `base` is found by in a later pass.
+export function hdJoinKey(arm: i32, base: i32): string {
+  const bt = if base >= 0 && base < T.tys.length { tyAt(base) } else { null }
+  const nm = if bt is TyVar { bt.tvName } else { "" }
+  return i32ToStr(arm) + ":" + nm + "@" + tyVarOwnerOf(base)
+}
+// An argument node → the type its call binds the parameter it meets to ahead of it, from the
+// callee's destination rows (`dstPreBind`): the call's shape reads the argument there.
+let dstArgTy: {[i32]: i32} = Map()
+export function dstArgNote(a: i32, t: i32) { return dstArgTy[a] = t }
+export function dstArgTyOf(a: i32): i32 { return dstArgTy[a] ?? -1 }
 
 // The union of holes `t` is the view of (an `HD_ARMJ` of one fact), or -1.
 export function hdViewUnionOf(t: i32): i32 {
@@ -473,9 +498,12 @@ export function hdRowOf(tyIx: i32) {
   return hdRowOfTy[tyIx]
 }
 
-// Argument node `a`'s type at call `c` as the call's shape reads it: the literal's own type where
-// its width is decided at `c`'s own parameter for it (`HD_LITW` over `HD_PARAM`), else its node's.
+// Argument node `a`'s type at call `c` as the call's shape reads it: the type the call binds its
+// parameter to ahead of it (`dstArgNote`); the literal's own type where its width is decided at
+// `c`'s own parameter for it (`HD_LITW` over `HD_PARAM`); else its node's.
 export function holeArgOwnTy(c: Call, a: i32): i32 {
+  const d = dstArgTy[a] ?? -1
+  if d >= 0 { return d }
   const t = nodeTyIxOf(a)
   const r = hdRowOf(t)
   if r < 0 || hdKind[r] != HD_LITW || hdAlt[r] != a { return t }
@@ -768,6 +796,7 @@ export function nodeTyMapValName(ix: i32) {
 // checker calls this exactly where the arena resets: a row surviving the re-mint would
 // describe a type index the re-mint discarded.
 export function hdReset() {
+  dstArgTy = Map()
   hdKind = []
   hdField = []
   hdInner = []
@@ -784,6 +813,11 @@ export function hdReset() {
   hdUnionView = Map()
   hdJoinArms = Map()
   hdJoinTys = Map()
+  hdJoinRoots = Map()
+  hdJoinRetBody = Map()
+  hdJoinBindN = Map()
+  hdJoinBindT = Map()
+  hdJoinAt = Map()
   hdDeliveryOf = Map()
   hdPartRows = Map()
   holePinHeld = false

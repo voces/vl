@@ -182,6 +182,7 @@ import {
   nolNoteDelivery,
 } from "./check_bind_rows"
 import {
+  adoptedTyAt,
   ambientCtorCalls,
   bareBraceSpec,
   bareBraceSpecSet,
@@ -198,7 +199,6 @@ import {
   genFnCstrBusySet,
   nodeCtxTyIxOf,
   nodeRepStamped,
-  nodeRepTyIxOf,
 } from "./check_core_state"
 import { covarWriteThrough } from "./check_covar_write"
 import { cstrCandAny } from "./check_cstr_probe"
@@ -206,6 +206,7 @@ import {
   ADOPT_FIT,
   ADOPT_REP,
   ELAB_MAKER_PER_TWIN,
+  adoptCallDstOf,
   adoptEnter,
   adoptLeave,
   allocEntryName,
@@ -213,7 +214,7 @@ import {
   elabCapKey,
   elabCapLive,
   elabCapOn,
-  elabEncl,
+  elabEnclOf,
   elabFnLetMembers,
   elabFnSetOf,
   elabFnSetsNone,
@@ -228,6 +229,7 @@ import {
   elabMakerOpen,
   elabMakerReadCalled,
   elabMakerRowNote,
+  elabMakerTermsPush,
   elabPinBindingIs,
   elabRelayPerResult,
   elabRelayPerResultNote,
@@ -324,6 +326,7 @@ import {
   setCallDstTy,
 } from "./check_expected"
 import {
+  adoptCallOpen,
   adoptFnNameAt,
   cexDeliver,
   covarTwoUnionsErr,
@@ -392,6 +395,7 @@ import {
   ACF_PLAIN,
   ACF_TPL,
   SUBST_DECLARED,
+  acfIsHoleUse,
   arrLitJoinUnionElem,
   arrLitSoftenedUnionElem,
   bindOf,
@@ -513,6 +517,7 @@ import {
   holeLamRetAt,
   holeLetWritesDisagree,
   holeLetWritesDisagreeAtCall,
+  holeLetWritesDisagreeAtClosed,
   holeSlotDeliveryJudge,
   instAllocCopies,
   instAllocCopyNote,
@@ -940,11 +945,11 @@ function fsbRecheckOne(c: i32, o: i32, rt: i32, rhs: i32[]) {
   const mode = if o >= 0 { SUBST_DECLARED } else { SUBST_ALL }
   const ctx = substCtxStrict(substCtxNest(ctx0, mode, ctx0.nestDecl), o >= 0)
   const was = substCtxEnter(ctx)
-  adoptHoleLitArgs(nm, ty, callee, fsbCallHNames[c], fsbCallHNode[c])
   const at = solvePlain(nm, ty, ix, callee, who)
   at.hNames = fsbCallHNames[c]
   at.hArgNo = fsbCallHNo[c]
   at.hArgNode = fsbCallHNode[c]
+  solveHeadAt(at)
   at.kinds = SS_ALL - (1 << SS_NEST) - (1 << SS_UFCS)
   ifaceSolveAt(at, SS_BIN, SS_UFCS)
   substCtxLeave(was, ctx)
@@ -998,24 +1003,45 @@ export function genFnValueCstrs(srcExpr: i32, srcTy: i32, dstTy: i32) {
   const anyCand = cstrCandAny || valBindLambda.length > 0
   if genFnCstrBusy || !anyCand || !tyMayHoldFn(dstTy) { return 0 }
   genFnCstrBusySet(true)
-  genFnValueCstrsAt(srcExpr, srcTy, dstTy)
+  genFnValueCstrsAt(
+    srcExpr,
+    srcTy,
+    dstTy,
+    if genFnDeclDst >= 0 { genFnDeclDst } else { dstTy },
+  )
   genFnCstrBusySet(false)
   return 0
 }
 
+// The declared type of the argument `genFnValueCstrs` is judging (a callee's parameter as written,
+// before its type parameters are bound); -1 outside an argument.
+let genFnDeclDst = -1
+
+// Sets `decl` as the declared destination `genFnValueCstrs` walks beside the bound one; the last.
+export function genFnDeclDstSet(decl: i32): i32 {
+  const was = genFnDeclDst
+  genFnDeclDst = decl
+  return was
+}
+
 // `genFnValueCstrs` at `srcExpr`, reaching through the fields of an object literal and the
-// elements of a list literal delivered to a record or list type, at any depth.
-function genFnValueCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32) {
+// elements of a list literal delivered to a record or list type, at any depth; `declTy` is the
+// destination as declared at the same position.
+function genFnValueCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32, declTy: i32) {
   if srcExpr < 0 || dstTy < 0 { return 0 }
   const lit = nodeAt(parenPeelIx(srcExpr))
   if lit is ObjLit {
     const dobj = tyAt(dstTy)
+    const dd = if declTy >= 0 && declTy < T.tys.length { tyAt(declTy) } else { null }
     if dobj is TyObj {
       for fi in lit.objFields {
         const f = nodeAt(fi)
         if f is FieldInit {
           const ft = objFieldType(dobj, f.fiName)
-          if ft >= 0 { genFnValueCstrsAt(f.fiValue, nodeTyOf(f.fiValue), ft) }
+          const fd = if dd is TyObj { objFieldType(dd, f.fiName) } else { ft }
+          if ft >= 0 {
+            genFnValueCstrsAt(f.fiValue, nodeTyOf(f.fiValue), ft, fd)
+          }
         }
       }
     }
@@ -1023,9 +1049,11 @@ function genFnValueCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32) {
   }
   if lit is ArrayLit {
     const darr = tyAt(dstTy)
+    const da = if declTy >= 0 && declTy < T.tys.length { tyAt(declTy) } else { null }
     if darr is TyArray {
+      const ed = if da is TyArray { tyElemOf(da) } else { tyElemOf(darr) }
       for el in lit.arrElems {
-        genFnValueCstrsAt(el, nodeTyOf(el), tyElemOf(darr))
+        genFnValueCstrsAt(el, nodeTyOf(el), tyElemOf(darr), ed)
       }
     }
     return 0
@@ -1059,7 +1087,17 @@ function genFnValueCstrsAt(srcExpr: i32, srcTy: i32, dstTy: i32) {
     if fdn is TyNullable { fdt = fdn.nInner }
     const fdf = tyAt(fdt)
     if T.diags.length == d0 && vd < 0 && fdf is TyFunc {
-      holeLetWritesDisagree(srcExpr, fdf.fnParamTypes)
+      // A position its declaration types open (a generic's function-typed parameter) is coerced
+      // per instance, so its set dispatches there; a closed one is one closure (D9003).
+      const dt = if declTy >= 0 { declTy } else { fdt }
+      if tyHasTyVar(dt)
+        || tyHoldsHole(dt)
+        || tyHasTyVar(fdt)
+        || tyHoldsHole(fdt) {
+        holeLetWritesDisagree(srcExpr, fdf.fnParamTypes)
+      } else {
+        holeLetWritesDisagreeAtClosed(srcExpr, fdf.fnParamTypes, fdf.fnRet)
+      }
     }
     return 0
   }
@@ -1423,6 +1461,15 @@ function tplOwnDelivery(): boolean {
     && ifaceSolveDepth == 0
 }
 
+// Whether the check running is a body's own, quiet or not: no call's re-check or replay of a
+// generic body's bounds and no instance's re-check, each of which reads the body at one binding.
+export function tplOwnBody(): boolean {
+  return !stampsHeld
+    && monoRecheckDepth == 0
+    && ifaceSolveDepth == 0
+    && !elabCapLive()
+}
+
 // By call, and by the instance whose re-check makes it: the binding entries its callee's
 // allocations are solved under (`instAllocBound`). An instance's call composes its own copies.
 type InstFresh = { names: string[], tys: i32[] }
@@ -1449,6 +1496,7 @@ let instArenaLen = 0
 // type index, which mean another program's nodes on a shared instance (D18242).
 export function checkAssignableStateReset() {
   instAllocs = Map()
+  genFnDeclDst = -1
   instFreshByCall = Map()
   instRunCopyN = Map()
   instRunCopyT = Map()
@@ -1828,15 +1876,16 @@ function tyHoldsIx(t: i32, c: i32): boolean {
 }
 
 // A call's result: its declared return `retTy` under the call's bindings `names`/`tys` and the
-// allocation entries its row bound (`instAllocSolvedNote`), as its instance builds the value.
+// allocation entries its row bound (`instAllocSolvedNote`), as its instance builds the value. The
+// bindings are callee `owner`'s, so another generic's same-named variable in the result stays its own.
 export function callResultTyAt(
   retTy: i32,
   names: string[],
   tys: i32[],
   alN: string[],
   alT: i32[],
+  owner: string,
 ): i32 {
-  if alN.length == 0 { return substTyDeep(retTy, names, tys) }
   const n = names.slice(0)
   const t = tys.slice(0)
   let i = 0
@@ -1845,7 +1894,11 @@ export function callResultTyAt(
     t.push(alT[i])
     i = i + 1
   }
-  return substTyDeep(retTy, n, t)
+  const ctx = substCtxSelf(substCtxNow(), owner)
+  const was = substCtxEnter(ctx)
+  const r = substTyDeep(retTy, n, t)
+  substCtxLeave(was, ctx)
+  return r
 }
 
 // `names`/`tys` without their allocation entries, onto `outN`/`outT`: a row binds one only once
@@ -3239,10 +3292,10 @@ function assignableExprIn(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   adoptFnNameAt(srcExpr, dstTy)
   fvaValueRowNote(srcTy, dstTy)
   fvaBindingRowsNote(srcExpr, dstTy)
-  // A hole parameter's closed destination: a `BND_DST` row on every check, the parameter solve's
-  // flow only under its probe. It sits above the `assignable` short-circuit, which a hole source
-  // always takes, so every binding, argument, return, field, element and store reaches it.
-  noteHoleFlow(srcTy, dstTy, srcExpr)
+  // A hole parameter's closed destination, a `BND_DST` row of the template's own body check. It
+  // sits above the `assignable` short-circuit, which a hole source always takes, so every binding,
+  // argument, return, field, element and store reaches it.
+  if tplOwnBody() { noteHoleFlow(srcTy, dstTy, srcExpr) }
   if !inferQuiet || elabCapLive() {
     if narListDeliveryErr(srcExpr, srcTy, dstTy) { return true }
     // A list that fits two list arms the program has not chosen between, here or at a literal's
@@ -4107,6 +4160,7 @@ function instGroupListFix(fn: i32, lists: InstFresh[], lifted: boolean[]) {
 // the hole to the call's argument type. A hole that substitutes to another hole is re-recorded under
 // it for the outer call that pins it, and only where the callee is named, as `binRule` does.
 function argRule(at: SolveAt, ci: i32): i32 {
+  if acfIsHoleUse(bndAt(BND_ARG, ci).c) { return 0 }
   const c = atSelfCtx(at, at.argOwner)
   const w = substCtxEnter(c)
   const cvWas = cvNow
@@ -4318,80 +4372,82 @@ export function moveElemArgCstrs(bNames: string[], bTys: i32[], calleeFn: i32) {
   return 0
 }
 
-// A literal argument handed to a hole parameter that the body delivers to a function value's
-// concrete parameter takes that parameter's type, as it does at the direct call, so the instance
-// passes `call_ref` the callee's own rep (D5840). Rebinds `bTys` in place, once per hole.
-export function adoptHoleLitArgs(
-  bNames: string[],
-  bTys: i32[],
-  calleeFn: i32,
-  hNames: string[],
-  hArgNode: i32[],
-) {
-  if calleeFn < 0 && calleeFn != CSTR_NODECL { return 0 }
-  const done: string[] = []
+// The head of call `at`'s solve, ahead of every rule step: the callee's hole-call rows (`BND_ARG`,
+// c ≥ 1) grouped by the hole each argument is. A literal handed to a hole parameter the body
+// delivers to a function value's concrete parameter takes that parameter's type, as at the direct
+// call (D5840): `at.bTys` is rebound in place, each hole at its first such row.
+export function solveHeadAt(at: SolveAt) {
+  if at.callee < 0 && at.callee != CSTR_NODECL { return 0 }
+  const keys: string[] = []
+  const rows: i32[][] = []
   let ci = 0
   while ci < bndCount(BND_ARG) {
-    if (
-      bndAt(BND_ARG, ci).c > 0
-      && cstrOwnedBy(bndAt(BND_ARG, ci).fn, calleeFn)
-    ) {
-      adoptHoleLitArg(ci, bNames, bTys, calleeFn, hNames, hArgNode, done)
+    const row = bndAt(BND_ARG, ci)
+    if row.c > 0 && cstrOwnedBy(row.fn, at.callee) {
+      const hv = if row.on >= 0 && row.on < T.tys.length { tyAt(row.on) } else { null }
+      const key = if hv is TyVar { hv.tvName } else { "" }
+      const g = if key == "" { -1 } else { strListIndexOf(keys, key) }
+      if g >= 0 {
+        rows[g].push(ci)
+      } else {
+        keys.push(key)
+        rows.push([ci])
+      }
     }
     ci = ci + 1
+  }
+  let g = 0
+  while g < keys.length {
+    let r = 0
+    while r < rows[g].length && !adoptHoleLitArg(rows[g][r], at) { r = r + 1 }
+    g = g + 1
   }
   return 0
 }
 
-// `adoptHoleLitArgs` for demand `ci`; `done` holds the holes already rebound. A demand moved out
-// of a forwarder carries its literal and that literal's own type in place of the hole. A call
-// with no declaration (a hole lambda) adopts only for the holes it binds itself.
-function adoptHoleLitArg(
-  ci: i32,
-  bNames: string[],
-  bTys: i32[],
-  calleeFn: i32,
-  hNames: string[],
-  hArgNode: i32[],
-  done: string[],
-) {
-  const at = bndAt(BND_ARG, ci).on
-  if at < 0 || at >= T.tys.length { return 0 }
-  const hv = tyAt(at)
+// `solveHeadAt` for demand `ci` at call `at`: true when it rebinds the hole its argument is.
+// A demand moved out of a forwarder carries its literal and that literal's own type in place of
+// the hole. A call with no declaration (a hole lambda) adopts only for the holes it binds itself.
+function adoptHoleLitArg(ci: i32, at: SolveAt): boolean {
+  const bNames = at.bNames
+  const bTys = at.bTys
+  const on = bndAt(BND_ARG, ci).on
+  if on < 0 || on >= T.tys.length { return false }
+  const hv = tyAt(on)
   const rexp = substTyDeep(bndAt(BND_ARG, ci).a, bNames, bTys)
   // A list or record literal a demand moved out of a forwarder is delivered at the caller's hole
   // (`argJudgeRow`); an instance's re-check builds it at the type its pin closes that hole at. A
   // bare number literal takes its width from the delivery's `HD_LITW`.
   if !(hv is TyVar) {
     const mv = bndAt(BND_ARG, ci).site
-    if calleeFn < 0 || mv < 0 || !holeLitMovedHas(parenPeelIx(mv)) { return 0 }
+    if at.callee < 0 || mv < 0 || !holeLitMovedHas(parenPeelIx(mv)) {
+      return false
+    }
     const mvLit = nodeAt(parenPeelIx(mv))
     if elabCapLive()
       && !tyHasHole(rexp)
       && (mvLit is ArrayLit || mvLit is ObjLit) {
       numLitAdoptDeep(mv, rexp)
     }
-    return 0
+    return false
   }
-  if strListHas(done, hv.tvName) { return 0 }
-  if calleeFn < 0 && !strListHas(hNames, hv.tvName) { return 0 }
+  if at.callee < 0 && !strListHas(at.hNames, hv.tvName) { return false }
   let k = 0
   while k < bNames.length && bNames[k] != hv.tvName { k = k + 1 }
-  if k >= bNames.length || k >= bTys.length { return 0 }
-  const org = holeArgOriginNode(ci, hNames, hArgNode)
-  if org < 0 { return 0 }
+  if k >= bNames.length || k >= bTys.length { return false }
+  const org = holeArgOriginNode(ci, at.hNames, at.hArgNode)
+  if org < 0 { return false }
   const lit = nodeAt(parenPeelIx(org))
   if lit is NumLit || holeNegNumLit(lit) {
     // A number literal is built at the width the hole's use demands, as the direct call builds it.
-    if !holeNumLitAdopts(org, bTys[k], rexp) { return 0 }
+    if !holeNumLitAdopts(org, bTys[k], rexp) { return false }
   } else {
-    if !(lit is ArrayLit || lit is ObjLit || lit is StrLit) { return 0 }
-    if !holeLitAdopts(org, bTys[k], rexp) { return 0 }
+    if !(lit is ArrayLit || lit is ObjLit || lit is StrLit) { return false }
+    if !holeLitAdopts(org, bTys[k], rexp) { return false }
   }
   holeLitAdopt(org, bTys[k], rexp)
   bTys[k] = rexp
-  done.push(hv.tvName)
-  return 0
+  return true
 }
 
 // Whether literal `org` of type `rat` is rebuilt at `rexp`: the direct call would retype it, and
@@ -6088,7 +6144,7 @@ function fvaListBuiltAt(site: i32, de: i32): boolean {
   const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
   const v = if dn is LetDecl && dn.letType < 0 && dn.letInit >= 0 { cwPeelValue(dn.letInit) } else { x }
   if v < 0 || v >= P.nodes.length || !nodeRepStamped(v) { return false }
-  const r = nodeRepTyIxOf(v)
+  const r = adoptedTyAt(v, -1)
   const ra = if r >= 0 && r < T.tys.length { tyAt(r) } else { null }
   return ra is TyArray && tySame(tyElemOf(ra), de)
 }
@@ -6117,6 +6173,10 @@ export function fvaRecFnCopy(site: i32, srcTy: i32, dstTy: i32): boolean {
   const fd = identFnDeclOf(sn.callFn)
   const fn = if fd >= 0 { nodeAt(fd) } else { null }
   if !(fn is FuncDecl) || fn.fnRet >= 0 { return false }
+  // A call that builds its own instance, its result open, is built at a list destination
+  // (`ADOPT_CALL`) rather than copied.
+  const built = (fn.fnTyParams.length > 0 || fvaHasHoleParam(fd))
+    && adoptCallOpen(srcTy)
   const leaves = recFnValueLeaves(fd)
   if leaves.length == 0 { return false }
   for lf in leaves {
@@ -6138,7 +6198,7 @@ export function fvaRecFnCopy(site: i32, srcTy: i32, dstTy: i32): boolean {
   const dro = tyAt(dr)
   // A list is copied through `.map`, each element rebuilt at the destination's record, whose
   // result converts each field: `site.map(($r): R => ({ f: $r.f, … }))`.
-  if list && dro is TyObj { return fvaRecListMapCopy(site, dr, dro) }
+  if list && dro is TyObj && !built { return fvaRecListMapCopy(site, dr, dro) }
   // A record is converted where it is delivered, each member pinned there.
   if !list && dro is TyObj { fnTagValueDstNote(sx, dr) }
   return false
@@ -6533,13 +6593,16 @@ function fvaMakerRowAt(decl: i32, st: i32, d: TyFunc) {
   // the closed result, where the conversion entry reads the result's set.
   const ms = fvaMakerDeclMembers(decl)
   if ms.length > 0 {
-    if d.fnRet < 0 || d.fnRet >= T.tys.length || !(tyAt(d.fnRet) is TyFunc) {
+    if d.fnRet < 0
+      || d.fnRet >= T.tys.length
+      || !(tyAt(d.fnRet) is TyFunc)
+      || tyHasHole(d.fnRet)
+      || tyHasTyVar(d.fnRet) {
       return 0
     }
     const gs: i32[] = []
     for m in ms {
-      const mn = nodeAt(m)
-      if mn is FuncDecl && mn.fnTyParams.length > 0 { gs.push(m) }
+      if fvaOwnOpen(m) { gs.push(m) }
       fvaValueRowAt(m, d.fnRet)
     }
     return fnTagConvNote(decl, d.fnRet, gs, fnTagSetOfTy(sr))
@@ -6553,13 +6616,13 @@ function fvaMakerRowAt(decl: i32, st: i32, d: TyFunc) {
   return elabMakerRowNote(decl, d.fnRet)
 }
 
-// The declared functions named maker `decl` returns, at least one generic, where every returned
-// leaf reads one that is no maker itself; [] for any other maker (a lambda, or one returning a
-// lambda it makes, an alias or a call).
+// The declared functions named maker `decl` (a lambda included) returns, at least one with an open
+// own type (`fvaOwnOpen`), where every returned leaf reads one that is no maker itself; [] for any
+// other maker (one returning a lambda it makes, an alias or a call).
 export function fvaMakerDeclMembers(decl: i32): i32[] {
   const none: i32[] = []
   const fn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
-  if !(fn is FuncDecl) || fn.fnBody < 0 || fn.fnName == "" { return none }
+  if !(fn is FuncDecl) || fn.fnBody < 0 { return none }
   const rv: i32[] = []
   collectRetValues(fn.fnBody, rv)
   const leaves: i32[] = []
@@ -6573,10 +6636,22 @@ export function fvaMakerDeclMembers(decl: i32): i32[] {
     if !(mn is FuncDecl) || mn.fnName == "" || m == decl || fvaIsMaker(m) {
       return none
     }
-    if mn.fnTyParams.length > 0 { generic = true }
+    if fvaOwnOpen(m) { generic = true }
     if !i32ListHas(out, m) { out.push(m) }
   }
   return if generic { out } else { none }
+}
+
+// Whether declared function `d`'s own type is open: a type parameter, or an un-annotated parameter.
+function fvaOwnOpen(d: i32): boolean {
+  const f = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(f is FuncDecl) { return false }
+  if f.fnTyParams.length > 0 { return true }
+  for q in f.fnParams {
+    const pn = nodeAt(q)
+    if pn is Param && pn.parType < 0 { return true }
+  }
+  return false
 }
 
 // Whether `decl` is a maker: a non-generic function whose result is an open function value, every
@@ -6609,7 +6684,7 @@ function fvaOpenFnResult(decl: i32): boolean {
   if !open || !(tyAt(f.fnRet) is TyFunc) { return false }
   // A nested maker reading its encloser's bindings is built with that frame, which a twin
   // checked at the root does not have.
-  const e = elabEncl.get(decl) ?? -1
+  const e = elabEnclOf(decl)
   return !(e >= 0 && fvaReadsWithin(decl, fn.fnBody, e))
 }
 
@@ -6747,7 +6822,8 @@ export function fvaMakerCallRows() {
           if rs < 0 && cs >= 0 && fvaHoleCallFits(mc, cs) { cs } else { rs },
         )
       }
-      const dt = nodeCtxTyIxOf(ix)
+      // The closed type a maker call is delivered at is its `ADOPT_CALL` term's.
+      const dt = adoptCallDstOf(ix)
       if (
         fvaOpenMakerCall(ix) >= 0
         && dt >= 0
@@ -6813,6 +6889,7 @@ export function fvaMakerCallRows() {
     }
   }
   const cover = fvaMakerCoverCheck()
+  elabMakerTermsPush(-1)
   for m in makerCalls.keys() {
     fvaSharedLambdaRefuse(m, makerCalls.get(m) ?? [])
   }
@@ -7675,6 +7752,17 @@ export function fvaValueRowAt(decl: i32, dt: i32) {
   return elabWideRowNote(decl, names, tys, d.fnRet)
 }
 
+// Whether every parameter of function declaration `fd` is un-annotated.
+function fvaAllParamsHoles(fd: i32): boolean {
+  const fn = if fd >= 0 && fd < P.nodes.length { nodeAt(fd) } else { null }
+  if !(fn is FuncDecl) { return false }
+  for p in fn.fnParams {
+    const pn = nodeAt(p)
+    if !(pn is Param) || pn.parType >= 0 { return false }
+  }
+  return true
+}
+
 // Notes `site`, a value its holes leave open, delivered at closed function type `dt`, which no
 // adapter is built at: the decision pins each member there by a value arm when the value turns
 // out to carry a set, which the destination converts to a closure.
@@ -7703,6 +7791,19 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
   if !tplOwnDelivery() { return false }
   if srcExpr < 0 || srcTy < 0 || dstTy < 0 { return false }
   if srcTy >= T.tys.length || dstTy >= T.tys.length { return false }
+  // A bare hole delivered at a closed function type is noted for the decision, which reads the
+  // sets each caller hands the parameter it is read off (`ftEscSets`); `tplOwnDelivery` above
+  // keeps quiet inference and instance re-checks out.
+  const dfn = nonNullTy(dstTy)
+  if tyAt(srcTy) is TyVar
+    && tyHasHole(srcTy)
+    && dfn >= 0
+    && dfn < T.tys.length
+    && tyAt(dfn) is TyFunc
+    && !tyHasHole(dfn)
+    && !tyHasTyVar(dfn) {
+    fnTagEscapeNote(srcExpr, srcTy, dfn)
+  }
   // A join typed at the destination still carries each tail's own function value.
   if fvaAdaptJoin(srcExpr, dstTy) { return srcTy != dstTy }
   if fvaAdaptCoalesce(srcExpr, dstTy) { return true }
@@ -7892,7 +7993,15 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
       && (fnTyHasHole(srcTy) || tyHasTyVar(srcTy) || tyHoldsHole(srcTy))
     ) {
       holeInst = fvaHoleInstTy(site, dt)
-      if holeInst < 0 && !setSrc { return false }
+      // A named function of un-annotated parameters may be a set's member once its holes close;
+      // the decision checks the site (`fvaValueSiteNote`). A written parameter converts through
+      // its wrapper (D19148), and a held value through its own bundle or adapter.
+      if holeInst < 0 && !setSrc {
+        if namedFn && fvaAllParamsHoles(identFnDeclOf(parenPeelIx(site))) {
+          fvaValueSiteNote(srcExpr, srcTy, dt)
+        }
+        return false
+      }
       // A choice is noted for the decision at the site, and built here only once the decision
       // has tagged its set.
       if holeInst < 0 { fnTagEscapeNote(site, srcTy, dt) }

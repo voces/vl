@@ -1,3 +1,4 @@
+import { adoptedTyAt } from "./check_core_state"
 import { numNearestOf } from "./check_ty_relate"
 
 // `emit_rep.vl` — `repOf`: the unified wasm-rep descriptor, derived structurally from
@@ -154,17 +155,12 @@ import {
   vbV128Idx,
   vbV128Used,
 } from "./emit_state"
-import { nodeRepTyIxOf } from "./check_core_state"
 import { resolveAnnot } from "./check_annot_resolve"
 import { nodeTyIsUnionAlias, primTyOfName } from "./check_decl_scan"
 import { nodeHoleElemOf } from "./check_side_rows"
 import { boxRowMembersInto } from "./check_program"
-import {
-  fnSetGroupRep,
-  fnTagHoldsTy,
-  fnTagSetOfTy,
-  fnTagTyIsTagged,
-} from "./check_elab_cap"
+import { fnSetGroupRep, fnTagHoldsTy, fnTagSetOfTy } from "./check_elab_cap"
+import { fnrepTyIsId } from "./fnrep_decided"
 import { recNarrowArmOf } from "./check_bind_adopt"
 import { fnTagRepReadNote, tyClosedGivenTags } from "./check_fn_tag_facts"
 import {
@@ -1168,7 +1164,7 @@ export function tyIsI32LeafElem(e: i32): boolean {
       tyIsLitUnion(t.nInner)
     }
     // A tagged set's value is its member's id.
-    TyFunc => fnTagTyIsTagged(e)
+    TyFunc => fnrepTyIsId(e)
     // No other element shape rides the i32 backing as a leaf.
     TyObj | TyArray | TyMap | TyNeg | TyVar | TyLit | TyErr => false
   }
@@ -1834,9 +1830,7 @@ function repIdGo(ty: i32, mode: RepKeyMode): i32 {
       // and so a row keys it at every depth.
       const stored = repKeyStoresTaggedFn(mode)
       if stored { fnTagRepReadNote(ty) }
-      if stored && fnTagTyIsTagged(ty) && fnTagSetOfTy(ty) >= 0 {
-        return hcPrimId("i32")
-      }
+      if stored && fnrepTyIsId(ty) { return hcPrimId("i32") }
       if mode == "row" { return internId(HC_FUNC, hcNoArgs, 2) }
       // `"(" + join(",", params) + ")=>" + ret` — ONE for the open paren; the closer is
       // inside the `")=>"` added below, so starting at 2 double-counts it.
@@ -1964,7 +1958,7 @@ function repTySetGroups(t: i32, path: i32[]): string {
   const a = tyAt(t)
   path.push(t)
   const o = match a {
-    TyFunc => if fnTagTyIsTagged(t) && fnTagSetOfTy(t) >= 0 { i32ToStr(fnSetGroupRep(fnTagSetOfTy(t))) + "," } else { "" }
+    TyFunc => if fnrepTyIsId(t) { i32ToStr(fnSetGroupRep(fnTagSetOfTy(t))) + "," } else { "" }
     TyArray => "[" + repTySetGroups(tyElemOf(a), path) + "]"
     TyNullable => repTySetGroups(a.nInner, path)
     TyMap => "<" + repTySetGroups(tyValOf(a), path) + ">"
@@ -2902,11 +2896,11 @@ export function slotHeapId(si: i32): i32 {
 }
 
 // The arena type index to record for an anonymous object-literal shape row (phase
-// D0): the literal node's context-resolved rep type (`nodeRepTyIxOf`), or -1 when
+// D0): the literal node's context-resolved rep type (`adoptedTyAt`), or -1 when
 // the node is uncovered / not a `TyObj`. Exported so the `emit_collect` intern site
 // records it without pulling the arena vocabulary across the module boundary.
 export function anonRowTyIx(objIx: i32): i32 {
-  const rix = nodeRepTyIxOf(objIx)
+  const rix = adoptedTyAt(objIx, -1)
   if rix < 0 { return -1 }
   const t = tyAt(rix)
   if !(t is TyObj) { return -1 }
@@ -2917,7 +2911,7 @@ export function anonRowTyIx(objIx: i32): i32 {
 // (a literal handed to an un-annotated parameter), or -1. Read only to tell the code-0 kinds of
 // the row's fields apart, never as the row's identity (D2762).
 export function anonRowOwnTyIx(objIx: i32): i32 {
-  const rix = nodeRepTyIxOf(objIx)
+  const rix = adoptedTyAt(objIx, -1)
   if rix >= 0 && !tyHasTyVar(rix) { return -1 }
   const own = nodeTyIxOf(objIx)
   if own < 0 || tyHasTyVar(own) { return -1 }
@@ -4102,7 +4096,7 @@ function btGo(ty: i32): i32 {
     }
     TyFunc => {
       // A function value boxes at its rep: a tagged set's i32 member id, else the closure ref.
-      if fnTagTyIsTagged(ty) { return 0 }
+      if fnrepTyIsId(ty) { return 0 }
       return 11
     }
     TyLit => {
@@ -5502,7 +5496,7 @@ function rtGo(ty0: i32): i32 {
     }
     TyFunc => {
       fnTagRepReadNote(ty)
-      if fnTagTyIsTagged(ty) { return rtOfPrim("i32", ty) }
+      if fnrepTyIsId(ty) { return rtOfPrim("i32", ty) }
       return rtOfFunc(ty, t.fnParamTypes, t.fnRet)
     }
     TyObj => {

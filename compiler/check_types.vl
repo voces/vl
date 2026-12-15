@@ -107,8 +107,15 @@ export type TyFunc = { fnParamTypes: i32[], fnRet: i32 }
 
 // A union `A | B | …`: member type-arena indices, and how a join formed it, which equality ignores
 // and identity does not: `uJoin` a join of type parameters (`tyJoinMark`), `uHole` a join with a
-// hole member (`tyHoleJoin`), `uElse` the base an `is` else's remainder re-reads (`tyElseBase`).
-export type TyUnion = { uMembers: i32[], uJoin: i32, uHole: i32, uElse: i32 }
+// hole member (`tyHoleJoin`), `uElse` the base an `is` else's remainder re-reads (`tyElseBase`),
+// `uRejoin` the written union of parameters a join beside a concrete type re-joins apart at a pin.
+export type TyUnion = {
+  uMembers: i32[],
+  uJoin: i32,
+  uHole: i32,
+  uElse: i32,
+  uRejoin: i32,
+}
 
 // A nullable `T?` / `T | null`: the inner type-arena index, and `nJoin`, the join mark of a join
 // whose null is kept as this wrapper (as `TyUnion.uJoin`). The mark is the nullable's own, never its
@@ -3640,39 +3647,54 @@ export function tyDenotesObj(ty: i32) {
   }
 }
 
-// Does arena type `ty` name the type variable `name` anywhere in its tree? The arena twin of
-// `tsMentionsAnyName`, for a return type inference settled rather than one an author wrote.
-// An inference hole (`?fn.N`) never matches: its name is the checker's, not a declaration's.
-// Each type is walked once, so a recursive type ends.
-export function tyMentionsTyVarNamed(ty: i32, name: string): boolean {
+// Does arena type `ty` name the type variable `name`, a parameter of declaration `decl` when given?
+// A variable carrying a binder names its binder's parameter only, so another generic's `T` is not
+// `decl`'s. An inference hole (`?fn.N`) never matches. Each type is walked once, so a recursive
+// type ends.
+export function tyMentionsTyVarNamed(
+  ty: i32,
+  name: string,
+  decl: i32 = -1,
+): boolean {
   const seen: i32[] = []
-  return tyMentionsTyVarNamedIn(ty, name, seen)
+  return tyMentionsTyVarNamedIn(ty, name, decl, seen)
 }
 
-function tyMentionsTyVarNamedIn(ty: i32, name: string, seen: i32[]): boolean {
+function tyMentionsTyVarNamedIn(
+  ty: i32,
+  name: string,
+  decl: i32,
+  seen: i32[],
+): boolean {
   if ty < 0 || !tyWalkEnter(ty, seen) { return false }
   const t = tyAt(ty)
   match t {
     TyVar => {
+      if decl >= 0
+        && t.tvKind == "param"
+        && t.tvBinder >= 0
+        && t.tvBinder != declKeyOf(decl) {
+        return false
+      }
       return t.tvName == name
     }
     TyArray => {
-      return tyMentionsTyVarNamedIn(tyElemOf(t), name, seen)
+      return tyMentionsTyVarNamedIn(tyElemOf(t), name, decl, seen)
     }
     TyNullable => {
-      return tyMentionsTyVarNamedIn(t.nInner, name, seen)
+      return tyMentionsTyVarNamedIn(t.nInner, name, decl, seen)
     }
     TyNeg => {
-      return tyMentionsTyVarNamedIn(t.negTy, name, seen)
+      return tyMentionsTyVarNamedIn(t.negTy, name, decl, seen)
     }
     TyMap => {
-      if tyMentionsTyVarNamedIn(tyKeyOf(t), name, seen) { return true }
-      return tyMentionsTyVarNamedIn(tyValOf(t), name, seen)
+      if tyMentionsTyVarNamedIn(tyKeyOf(t), name, decl, seen) { return true }
+      return tyMentionsTyVarNamedIn(tyValOf(t), name, decl, seen)
     }
     TyObj => {
       let oi = 0
       while oi < t.objFieldTypes.length {
-        if tyMentionsTyVarNamedIn(t.objFieldTypes[oi], name, seen) {
+        if tyMentionsTyVarNamedIn(t.objFieldTypes[oi], name, decl, seen) {
           return true
         }
         oi = oi + 1
@@ -3681,19 +3703,21 @@ function tyMentionsTyVarNamedIn(ty: i32, name: string, seen: i32[]): boolean {
     TyUnion => {
       let um = 0
       while um < t.uMembers.length {
-        if tyMentionsTyVarNamedIn(t.uMembers[um], name, seen) { return true }
+        if tyMentionsTyVarNamedIn(t.uMembers[um], name, decl, seen) {
+          return true
+        }
         um = um + 1
       }
     }
     TyFunc => {
       let fp = 0
       while fp < t.fnParamTypes.length {
-        if tyMentionsTyVarNamedIn(t.fnParamTypes[fp], name, seen) {
+        if tyMentionsTyVarNamedIn(t.fnParamTypes[fp], name, decl, seen) {
           return true
         }
         fp = fp + 1
       }
-      return tyMentionsTyVarNamedIn(t.fnRet, name, seen)
+      return tyMentionsTyVarNamedIn(t.fnRet, name, decl, seen)
     }
     TyPrim => {}
     TyErr => {}
@@ -4340,8 +4364,73 @@ let asgNegHits = 0
 export function asgNegHit() { return asgNegHits = asgNegHits + 1 }
 export function asgNegCount(): i32 { return asgNegHits }
 
+// By `binder:dst`, the type parameters of declaration `binder` whose values its body delivers to a
+// slot typed by its parameter `dst` (`tvFlowNote`): that slot holds what is written to it.
+let tvFlows: {[string]: string[]} = Map()
+// By `binder:dst`, whether a value of another declaration's type parameter reaches a slot typed by
+// parameter `dst` of declaration `binder` (`tvFlowNote`).
+let tvFlowForeign: {[string]: boolean} = Map()
+
+// Whether a value of another declaration's type parameter reaches a slot typed by `dst` of
+// declaration `binder`.
+export function tvFlowFromAnother(binder: i32, dst: string): boolean {
+  return tvFlowForeign[i32ToStr(binder) + ":" + dst] ?? false
+}
+
+// Notes a delivery of a value of type parameter `src` to a slot of type parameter `dst` of one
+// declaration, as the check accepts it.
+export function tvFlowNote(src: i32, dst: i32) {
+  const s = tyAt(src)
+  const d = tyAt(dst)
+  if !(s is TyVar)
+    || !(d is TyVar)
+    || s.tvKind != "param"
+    || d.tvKind != "param" {
+    return 0
+  }
+  if s.tvBinder < 0 || d.tvBinder < 0 { return 0 }
+  // A value of another declaration's type parameter reaches the slot: no one call's arguments
+  // bind its set, so the slot's parameter holds more than any join of them.
+  if s.tvBinder != d.tvBinder {
+    tvFlowForeign[i32ToStr(d.tvBinder) + ":" + d.tvName] = true
+    return 0
+  }
+  if s.tvName == d.tvName { return 0 }
+  const k = i32ToStr(s.tvBinder) + ":" + d.tvName
+  const l = tvFlows[k] ?? []
+  for n in l {
+    if n == s.tvName { return 0 }
+  }
+  l.push(s.tvName)
+  tvFlows[k] = l
+  return 0
+}
+
+// The type parameters of declaration `binder` whose values reach a slot typed by its `dst`, through
+// any chain of such deliveries.
+export function tvFlowsInto(binder: i32, dst: string): string[] {
+  const out: string[] = []
+  const todo: string[] = [dst]
+  while todo.length > 0 {
+    const t = todo.pop() ?? ""
+    for n in tvFlows[i32ToStr(binder) + ":" + t] ?? [] {
+      let have = n == dst
+      for o in out {
+        if o == n { have = true }
+      }
+      if !have {
+        out.push(n)
+        todo.push(n)
+      }
+    }
+  }
+  return out
+}
+
 export function tyVarOwnerReset() {
   asgNegHits = 0
+  tvFlows = Map()
+  tvFlowForeign = Map()
   tyVarOwner = Map()
   tvSlotBounds = Map()
   tvStorageBounds = Map()
@@ -5141,7 +5230,13 @@ export function strLitAsSet(elem: i32): i32 {
 // `mkUnionRow`'s row, interned by its members and its join and hole marks unless a writer can
 // change it in place.
 function unionRowInterned(members: i32[], join: i32, hole: i32): i32 {
-  const t: Ty = { uMembers: members, uJoin: join, uHole: hole, uElse: -1 }
+  const t: Ty = {
+    uMembers: members,
+    uJoin: join,
+    uHole: hole,
+    uElse: -1,
+    uRejoin: -1,
+  }
   // A declared union's placeholder is minted empty and filled in place (D17835).
   if members.length == 0 { return addTy(t) }
   for m in members {
@@ -5150,6 +5245,21 @@ function unionRowInterned(members: i32[], join: i32, hole: i32): i32 {
   // A null-fold wrapper is rewritten by the tie (D17836).
   if members.length == 1 && tyAt(members[0]) is TyNullable { return addTy(t) }
   return tyInternRow(unionKeyOf(join, hole, -1, members), t)
+}
+
+// The written union join row `t` re-joins apart at a pin (`TyUnion.uRejoin`), else -1.
+export function tyRejoinOf(t: i32): i32 {
+  if t < 0 || t >= T.tys.length { return -1 }
+  const u = tyAt(t)
+  return if u is TyUnion { u.uRejoin } else { -1 }
+}
+
+// Marks join row `t` to re-join written union `wu`'s members apart at a pin.
+export function tyRejoinSet(t: i32, wu: i32) {
+  if t < 0 || t >= T.tys.length { return 0 }
+  const u = tyAt(t)
+  if u is TyUnion { u.uRejoin = wu }
+  return 0
 }
 
 // A union row's intern key: `U<join>/<hole>:`, or `U<join>/0/<else>:` for an else remainder,
@@ -5322,7 +5432,13 @@ export function mkElseRemUnionRow(base: TyUnion, baseIx: i32): i32 {
   tyElseMinted = true
   const ms: i32[] = []
   for m in base.uMembers { ms.push(m) }
-  const t: Ty = { uMembers: ms, uJoin: base.uJoin, uHole: 0, uElse: baseIx }
+  const t: Ty = {
+    uMembers: ms,
+    uJoin: base.uJoin,
+    uHole: 0,
+    uElse: baseIx,
+    uRejoin: -1,
+  }
   return tyInternRow(unionKeyOf(base.uJoin, 0, baseIx, ms), t)
 }
 
@@ -5377,6 +5493,7 @@ export function tyJoinMarked(t: i32, join: i32): i32 {
         uJoin: join,
         uHole: a.uHole,
         uElse: a.uElse,
+        uRejoin: -1,
       }
       return addTy(u)
     }
