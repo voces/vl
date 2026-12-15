@@ -12,7 +12,12 @@ import { UM_ATOM_SRC_HELD, undoSetNodeBool } from "./check_map_undo"
 import { sparseGet, sparseSet } from "./sparse_table"
 import { noteNullHoleDelivery } from "./check_null_holes"
 import { wsSlotTestOf } from "./check_width"
-import { cwDeclAssigned, cwIxCoveredLen, cwIxCovers } from "./check_write_scan"
+import {
+  cwDeclAssigned,
+  cwIxCoveredLen,
+  cwIxCovers,
+  cwIxReadCovered,
+} from "./check_write_scan"
 import { recDropFits, recDropOnlyReads } from "./check_rec_drop"
 import { MemoGen, memoGenNew } from "./memo"
 import {
@@ -11411,10 +11416,14 @@ function adoptStamp(ix: i32, t: i32): i32 {
     && ix < P.nodes.length
     && (nodeAt(ix) is ObjLit || listOfRecords(t))
   // A function value delivered at a closed function type is a closure of that type.
+  // A value already of a closed type keeps it: a mismatch there is the check's to refuse.
+  const own = if ix >= 0 && ix < P.nodes.length { nodeTyIxOf(ix) } else { -1 }
   const fn = t >= 0
     && tyAt(nonNullTy(t)) is TyFunc
     && !tyHasHole(t)
+    && (own < 0 || tyHasHole(own) || tyHasTyVar(own))
     && builtOutsideOpenBody(ix)
+    && !builtIntoOpenParam(ix)
   return if !tyHasTyVar(t) && (fn || rec && builtAtClosedFnSlots(ix, t)) { builtTyStamp(ix, t) } else { repStamp(ix, t) }
 }
 
@@ -11422,8 +11431,9 @@ function adoptStamp(ix: i32, t: i32): i32 {
 // hold a function field, each closed, and `ix` is in no generic or hole function's body, whose
 // instances adopt apart.
 function builtAtClosedFnSlots(ix: i32, t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
   let d = tyAt(t)
-  while d is TyArray { d = tyAt(tyElemOf(d)) }
+  while d is TyArray && tyElemOf(d) >= 0 { d = tyAt(tyElemOf(d)) }
   if !(d is TyObj) { return false }
   let fns = 0
   for ft in d.objFieldTypes {
@@ -11433,28 +11443,81 @@ function builtAtClosedFnSlots(ix: i32, t: i32): boolean {
     }
   }
   if fns == 0 { return false }
-  return builtOutsideOpenBody(ix)
+  return builtOutsideOpenBody(ix) && !builtIntoOpenParam(ix)
+}
+
+// Whether value `ix`, through the literals holding it, the index reads of a binding whose one read
+// hands it on and the calls of a function returning it, is an argument of a generic or hole
+// function, whose instances adopt it apart.
+function builtIntoOpenParam(ix: i32): boolean {
+  cwIxBuild()
+  return builtIntoOpenParamAt(ix, Map())
+}
+
+function builtIntoOpenParamAt(ix: i32, seen: {[i32]: boolean}): boolean {
+  let at = ix
+  while at >= 0
+    && cwIxReadCovered(at)
+    && cwIxUpKind[at] != CW_UP_ARG
+    && !(seen[at] ?? false) {
+    seen[at] = true
+    const uk = cwIxUpKind[at]
+    const up = cwIxUp[at]
+    const un = if up >= 0 { nodeAt(up) } else { null }
+    const r = if nodeAt(at) is ArrayLit { recSoleReadOfInit(at, 0) } else { at }
+    if r != at {
+      at = r
+    } else if uk == CW_UP_FIELD
+      || uk == CW_UP_ELEM
+      || un is Index && un.idxArr == at {
+      at = up
+    } else if uk == CW_UP_RET || uk == CW_UP_TAIL {
+      const sites: i32[] = []
+      const fd = recEnclosingFn(at)
+      if fd < 0 || rcwCallSites(fd, sites) >= 0 { return false }
+      for c in sites {
+        if c % 2 == 0 && builtIntoOpenParamAt(c / 2, seen) { return true }
+      }
+      return false
+    } else {
+      return false
+    }
+  }
+  if at < 0 || !cwIxReadCovered(at) || cwIxUpKind[at] != CW_UP_ARG {
+    return false
+  }
+  const cn = nodeAt(cwIxUp[at])
+  const fd = if cn is Call { cwCalleeDeclOf(cn.callFn) } else { -1 }
+  return fd >= 0 && fd < P.nodes.length && fnOwnTyOpen(fd)
+}
+
+// Whether function `fd` has a type parameter or an un-annotated parameter.
+export function fnOwnTyOpen(fd: i32): boolean {
+  const f = nodeAt(fd)
+  if !(f is FuncDecl) { return false }
+  if f.fnTyParams.length > 0 { return true }
+  for q in f.fnParams {
+    const pn = nodeAt(q)
+    if pn is Param && pn.parType < 0 { return true }
+  }
+  return false
 }
 
 // Whether `ix` is in no generic or hole function's body, whose instances adopt apart.
 function builtOutsideOpenBody(ix: i32): boolean {
+  // A node minted past the index is an instance's copy, adopted apart.
+  cwIxBuild()
+  if !cwIxReadCovered(ix) { return false }
   const fd = recEnclosingFn(ix)
-  const f = if fd >= 0 { nodeAt(fd) } else { null }
-  if f is FuncDecl {
-    if f.fnTyParams.length > 0 { return false }
-    for q in f.fnParams {
-      const pn = nodeAt(q)
-      if pn is Param && pn.parType < 0 { return false }
-    }
-  }
-  return true
+  return fd < 0 || !fnOwnTyOpen(fd)
 }
 
 // Whether `t` is a list, at any depth, whose innermost elements are records.
 function listOfRecords(t: i32): boolean {
+  if t < 0 || t >= T.tys.length { return false }
   let d = tyAt(t)
   if !(d is TyArray) { return false }
-  while d is TyArray { d = tyAt(tyElemOf(d)) }
+  while d is TyArray && tyElemOf(d) >= 0 { d = tyAt(tyElemOf(d)) }
   return d is TyObj
 }
 
