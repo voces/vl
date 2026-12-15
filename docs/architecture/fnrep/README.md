@@ -311,8 +311,12 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     list method's callback (`compiler/ir_build.vl:mapFilterRhs`), is converted there (tag to closure, id to closure); no other site builds a closure from an id.
   - `compiler/ir_fnrep.vl:containerWithSlot`: a slot class's containers (each record holding its
     field place, each list holding its element place) take a container type minted with that slot
-    at the class's storage, as their node type and as the type each is built at (its rep stamp,
-    `stampMove`). An undo restores both, the container's first type last.
+    at the class's storage, moved from the type each is built at (its rep stamp where a delivery
+    built it at another type than its own, `compiler/ir_fnrep.vl:builtTyIn`) and written once, to
+    the decided-node table (`retypeNodeAt`); the decision writes no stamp. The frame-aware readers
+    (`compiler/emit_elab.vl:litRepTyAt`, `compiler/emit_capture_frames.vl:nodeRepTyAt`) read that
+    entry ahead of any stamp in every frame. An undo restores the type, the container's first type
+    last.
   - `compiler/ir_fnrep.vl:irFnrepConvNote` (`compiler/fnrep_state.vl:fnrepConvSet`): the
     conversion entry a Closure creation stores when its class calls it at another signature.
   - `compiler/arrow_compose.vl:arrowComposeBuild`: the composed facts, at the check: each instance
@@ -708,8 +712,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: a held list literal's build reads `compiler/check_elab_cap.vl:fnTagHeldRepOf` ahead of
   its rep stamp, which the container re-type does not move: the `i32` id list a Tag re-type keeps;
   removed by FNREP R4-5 with `fnTagged`. Record builders also read
-  `compiler/ir_fnrep.vl:irFnrepRetypedRecord`, a second statement of the moved stamp; removed once
-  they read the stamp.
+  `compiler/ir_fnrep.vl:irFnrepRetypedRecord`, a second statement of the decided storage; removed
+  once they read the decided entry.
+- Legacy: frameless readers of the rep stamp (`compiler/check_core_state.vl:nodeRepTyIxOf`,
+  `nodeStampTy`) read the type a re-typed container was built at before the decision, since the
+  decision writes only the decided-node table; removed by built-ty, which deletes the stamp family.
 - A class held before its rep is chosen (`held-inst`, `held-declined`) has no decided rep: it
   keeps today's conversion entries only where it has a list element place, and it marks no
   container held, so a sibling slot class may still re-type the container. Owed: such a class is

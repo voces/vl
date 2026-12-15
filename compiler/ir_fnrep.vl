@@ -3,13 +3,13 @@ import {
   fnTagWrittenHoldsFn,
   fvaListDecidedAt,
 } from "./check_fn_tag_facts"
+import { nodeStampTy } from "./check_core_state"
 import { fnrepAssignTargetOf } from "./fnrep_decided"
 import {
   cwDirectCallArgs,
   cwParamCellOf,
   ikOwnBindings,
 } from "./check_write_scan"
-import { nodeRepTyIx } from "./check_core_state"
 // FNREP R1's shadow: over every kept unit's IR, the places that hold a function value, joined by
 // the moves between them into classes, each class's members and the signatures it is called at,
 // and the rep a whole-program decision would give it, beside today's (fnrep-r1-plan). Report-only:
@@ -4697,23 +4697,21 @@ export function irFnrepRetype(): i32 {
       if nt != t0 || nt != rd { moved = true }
       retypeNodeAt(n, fx, nt, s)
     }
-    // A slot class's containers take a container type whose slot carries the class's storage, at
-    // their type and at the type each is built at (`stampMove`); (type, stamp) pairs undo it.
+    // A slot class's containers take a container type whose slot carries the class's storage, in
+    // the decided-node table, which every build reads ahead of a stamp; their types undo it.
     const recOlds: i32[] = []
     let r2 = 0
     while r2 < recN.length {
       const n = recN[r2]
       const fx = recN[r2 + 1]
-      const t0 = nodeTyIn(n, fx)
-      recOlds.push(t0)
-      const t1 = containerWithSlot(t0, recNm[r2 / 2], s)
-      if t1 != t0 {
+      recOlds.push(nodeTyIn(n, fx))
+      const b0 = builtTyIn(n, fx)
+      const t1 = containerWithSlot(b0, recNm[r2 / 2], s)
+      if t1 != b0 {
         moved = true
         retypeNodeAt(n, fx, t1, s)
         retypedRecs[n] = true
       }
-      recOlds.push(stampMove(n, fx, recNm[r2 / 2], s))
-      if recOlds[recOlds.length - 1] >= 0 { moved = true }
       r2 = r2 + 2
     }
     // A keyed unit's parameter is typed by its key's signature, which no node re-type reaches: the
@@ -4748,17 +4746,16 @@ export function irFnrepRetype(): i32 {
         const lits: i32[] = []
         returnsMovable(u, lits)
         for lit in lits {
-          const lt0 = nodeTyIn(lit, fnStmts[u])
+          const lt0 = builtTyIn(lit, fnStmts[u])
           const lt1 = containerWithSlot(lt0, sigNm[sq - 1], s)
           recN.push(lit)
           recN.push(fnStmts[u])
           recNm.push(sigNm[sq - 1])
-          recOlds.push(lt0)
+          recOlds.push(nodeTyIn(lit, fnStmts[u]))
           if lt1 != lt0 {
             retypeNodeAt(lit, fnStmts[u], lt1, s)
             retypedRecs[lit] = true
           }
-          recOlds.push(stampMove(lit, fnStmts[u], sigNm[sq - 1], s))
         }
         if !i32ListHas(resU, u) {
           resU.push(u)
@@ -5246,7 +5243,7 @@ function setHeldApart(
 }
 
 // Restores the types a class's re-type gave its nodes `nodes` and containers `recN` (node, frame
-// pairs) from `olds`/`recOlds` (type, stamp pairs), and clears the decided leaves `leaves` (unit,
+// pairs) from `olds`/`recOlds` (their types), and clears the decided leaves `leaves` (unit,
 // source pairs). A set's storage is fixed when it is minted, so no undo touches it.
 function undoRetype(
   nodes: i32[],
@@ -5270,9 +5267,8 @@ function undoRetype(
   // backwards and restores that one last.
   let r3 = recN.length - 2
   while r3 >= 0 {
-    const t0 = recOlds[r3]
+    const t0 = recOlds[r3 / 2]
     if t0 >= 0 { retypeNodeAt(recN[r3], recN[r3 + 1], t0, -2) }
-    if recOlds[r3 + 1] >= 0 { nodeRepTyIx[recN[r3]] = recOlds[r3 + 1] }
     retypedRecs.delete(recN[r3])
     r3 = r3 - 2
   }
@@ -5970,19 +5966,6 @@ function slotReplaced(t: i32, name: string, v1: i32): i32 {
 
 let recordMintMemo: {[i64]: i32} = Map()
 
-// Moves slot `nm` of the type container node `n` is built at (its rep stamp, which a literal's
-// build reads ahead of its node type) as the re-type moved its node type; the stamp it replaced,
-// or -1 when it has none or keeps it. A keyed frame's node is typed past the column, as there.
-function stampMove(n: i32, fx: i32, nm: string, s: i32): i32 {
-  if keyedPos(fx) >= 0 || n < 0 || n >= nodeRepTyIx.length { return -1 }
-  const st = nodeRepTyIx[n]
-  if st < 0 { return -1 }
-  const s1 = containerWithSlot(st, nm, s)
-  if s1 == st { return -1 }
-  nodeRepTyIx[n] = s1
-  return st
-}
-
 // Whether container type `t` is open past its slot path `nm` when the slot holds set `s`: a list,
 // or a list of lists, open only at its element holds a tagged set's ids whatever closes it
 // (`tyClosedGivenTags`); a record stays open, since its readers take an open record past to the
@@ -6267,6 +6250,13 @@ function keyedPos(fx: i32): i32 {
 // frame's type, the one an undo restores.
 function nodeTyIn(n: i32, fx: i32): i32 {
   return if keyedPos(fx) < 0 { frameTy(n, fx) } else { scopeTyAt(n, fx) }
+}
+
+// The type container node `n` of frame `fx` is built at, the one its re-type moves: outside a keyed
+// unit its stamp where a delivery built it at another type than its own, else `nodeTyIn`.
+function builtTyIn(n: i32, fx: i32): i32 {
+  const st = if keyedPos(fx) < 0 { nodeStampTy(n) } else { -1 }
+  return if st >= 0 { st } else { nodeTyIn(n, fx) }
 }
 
 // Re-types node `n` of frame `fx` to `t` for set `s` (-1 a closure); `s` -2 restores `t`, the type
