@@ -1,0 +1,122 @@
+// `std:options` — long command-line options read out of a list of arguments.
+//
+//     import { parseOptions, OptionError } from "std:options"
+//
+// Pure list work on any host: pass it `std:args`'s `programArgs()`, or any `string[]`. Only
+// `--name` options: no `-x` short forms (a `-x` stays positional), no clustering, no typed
+// values (parse a value with `std:fmt`), no defaults (`options["n"] ?? "v"`) and no help text.
+
+import { includes } from "std:array"
+
+// The options a program takes, by name without the leading `--`: `flags` take no value,
+// `options` take exactly one. A name in both lists, an empty name or one with `=` traps.
+export type OptionSpec = { flags: string[], options: string[] }
+
+// What `parseOptions` read: each flag given, each option's value, and the other arguments in
+// order.
+export type ParsedOptions = {
+  flags: Set<string>,
+  options: {[string]: string},
+  positional: string[],
+}
+
+// Why `parseOptions` refused: `at` is the index of the argument in the list, `name` the option
+// without `--`; branch on `kind`, since `msg` is prose. `repeated` covers a flag given twice.
+export type OptionError = {
+  at: i32,
+  kind: "unknown" | "missing" | "unexpected" | "repeated",
+  name: string,
+  msg: string,
+}
+
+// Reads `--flag`, `--option value` (the next argument, whatever it is) and `--option=value` out
+// of `self`, keeping every other argument positional, in order; after `--` all are positional.
+// An unknown name, an option with no value, a flag given one, or a name given twice is an
+// `OptionError`; a list-valued option is one value the caller splits.
+export function parseOptions(
+  self: string[],
+  spec: OptionSpec,
+): ParsedOptions | OptionError {
+  checkSpec(spec)
+  const flags: Set<string> = Set()
+  const options: {[string]: string} = Map()
+  const positional: string[] = []
+  let i = 0
+  let rest = false
+  while i < self.length {
+    const at = i
+    const a = self[i]
+    i = i + 1
+    if rest || a.length < 3 || a.slice(0, 2) != "--" {
+      if !rest && a == "--" { rest = true } else { positional.push(a) }
+      continue
+    }
+    let name = a.slice(2, a.length)
+    let value: string | null = null
+    const eq = name.indexOf("=")
+    if eq >= 0 {
+      value = name.slice(eq + 1, name.length)
+      name = name.slice(0, eq)
+    }
+    if flags.has(name) || options.has(name) {
+      return {
+        at: at,
+        kind: "repeated",
+        name: name,
+        msg: "options.parseOptions: --" + name + " is given twice",
+      }
+    }
+    if spec.flags.includes(name) {
+      if value != null {
+        return {
+          at: at,
+          kind: "unexpected",
+          name: name,
+          msg: "options.parseOptions: --" + name + " takes no value",
+        }
+      }
+      flags.add(name)
+    } else if spec.options.includes(name) {
+      if value == null {
+        if i >= self.length {
+          return {
+            at: at,
+            kind: "missing",
+            name: name,
+            msg: "options.parseOptions: --" + name + " needs a value",
+          }
+        }
+        value = self[i]
+        i = i + 1
+      }
+      options[name] = value
+    } else {
+      return {
+        at: at,
+        kind: "unknown",
+        name: name,
+        msg: "options.parseOptions: unknown option --" + name,
+      }
+    }
+  }
+  return { flags: flags, options: options, positional: positional }
+}
+
+// Traps on a spec no argument list could use as written: a name in both lists, or a name that
+// is empty or holds `=`, which no `--name` can match.
+function checkSpec(spec: OptionSpec) {
+  for n in spec.flags {
+    checkName(n)
+    if spec.options.includes(n) {
+      __trap__("options.parseOptions: --" + n + " is both a flag and an option")
+    }
+  }
+  for n in spec.options { checkName(n) }
+}
+
+// Traps on a spec name no `--name` can match.
+function checkName(n: string) {
+  if n.length == 0 || n.indexOf("=") >= 0 {
+    __trap__("options.parseOptions: \"" + n + "\" cannot be an option name")
+  }
+}
