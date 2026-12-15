@@ -874,6 +874,8 @@ let btTyParams: string[] = []
 // renames each module's top-level declarations — these included — apart.
 let btSeq = 0
 let btHoisted: i32[] = []
+// The first scope row of the innermost block: rows from it on are that block's own `type`s.
+let btBlockFloor = 0
 // The declaration currently being parsed, when it is body-scoped: its mangled
 // base, or "" at module scope. Read by the five `mkTypeDecl`/`mkUnionDecl` exits.
 let btPendingBase = ""
@@ -3025,6 +3027,25 @@ function parseTypeDecl(flatAt: i32) {
   // name, and popped by the enclosing block's `btTrimTo`, not here.
   btPendingBase = ""
   if btDepth > 0 {
+    // A second `type` of one name in one block binds it twice in one scope (statements.md S3.3).
+    const srcName = if gpBase != "" { gpBase } else { name }
+    let r = btBlockFloor
+    while r < btNames.length {
+      if btNames[r] == srcName && nameTok >= 0 {
+        P.diags.push(
+          {
+            msg: "redeclared "
+              + srcName
+              + ": two types named `"
+              + srcName
+              + "` are declared in one block",
+            at: nameTok,
+          },
+        )
+        r = btNames.length
+      }
+      r = r + 1
+    }
     const scoped = parseTypeDeclScopeRow(name, gpBase, gpNames)
     name = scoped.name
     gpBase = scoped.gpBase
@@ -4311,6 +4332,8 @@ function oneStmtBlock(): i32 {
   // The recovered one-statement arm is a block, so it opens a `type` scope like
   // any other (`parseBlock`) — a `type` declared in it is scoped to it.
   const btSaved = btNames.length
+  const floorSaved = btBlockFloor
+  btBlockFloor = btSaved
   btDepth = btDepth + 1
   const one: i32[] = []
   const oneSink = brkValSink
@@ -4320,6 +4343,7 @@ function oneStmtBlock(): i32 {
   one.push(ps)
   btDepth = btDepth - 1
   btTrimTo(btSaved)
+  btBlockFloor = floorSaved
   return mkBlock(one, -1)
 }
 
@@ -5275,6 +5299,8 @@ function parseBlock() {
   // D1045: a block opens a `type` scope. The mark is taken here and trimmed at
   // the close, which is the whole of "lexically scoped to the block".
   const btSaved = btNames.length
+  const floorSaved = btBlockFloor
+  btBlockFloor = btSaved
   const kwSaved = kwBoundNames.length
   btDepth = btDepth + 1
   // D1581 — a block holds statements, so its newlines are terminators again even
@@ -5307,6 +5333,7 @@ function parseBlock() {
   expectClose("RBRACE")
   btDepth = btDepth - 1
   btTrimTo(btSaved)
+  btBlockFloor = floorSaved
   kwTrimTo(kwSaved)
   return mkBlock(stmts, p0)
 }
@@ -6005,6 +6032,7 @@ export function parseProgram() {
   btSeq = 0
   btPendingBase = ""
   btNames = []
+  btBlockFloor = 0
   btBases = []
   btArgs = []
   btIsNew = []
