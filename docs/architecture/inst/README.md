@@ -269,7 +269,7 @@ define an instance.
   value is its member's id where the set is tagged, and a closure called at the call's own signature where
   it is not, whatever closes its signature; a storage reader takes `fnTagStoredTyOf`, which leaves a
   closure-held set open, and the per-instance slot rebuild (`eplRebuildGo`) still closes such a leaf,
-  keeping only a tagged set of declared generics as it stands (`fnTagTyIsDeclaredGenerics`). A function-typed value no call holds as
+  keeping only a tagged set whose members write their parameters' types as it stands (`fnTagTyIsDeclaredSigs`). A function-typed value no call holds as
   an argument (a `const`, an `if` or `match` arm, a call's result) is read at the one signature its
   place class is called at in the instance (`eplValueTy`), unless it is a function read by name or
   holds a tagged set's id; a generic function value the frame binds nothing of is read there when
