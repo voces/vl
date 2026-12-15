@@ -1,0 +1,321 @@
+// The position matrix's exit contract, and where the VL port differs from the Python it
+// replaced. `scripts/capability-matrix.vl` runs here against a stub `vl`, because no healthy seed
+// can be made to lose a cell or go SILENT on demand, and those are the only movements it exits
+// non-zero on. Pinned differences: an argument error exits 2 with the usage on stdout under the
+// name `capability-matrix.vl`; every other refusal is one stdout line prefixed
+// `capability-matrix.vl:`, exit 1; a generated cell's first line names `capability-matrix.vl`.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, listDir } from "std:fs"
+import { EnvOverride, runProgram, runProgramWith } from "std:process"
+import { endsWith, split } from "std:str"
+import {
+  env,
+  readOrFail,
+  scratchDir,
+  vlIn,
+  writeIn,
+} from "../vl/support/harness"
+
+const TEMPLATE = "scripts/capability-probes/matrix/orerr-generic-pin.matrix.vl"
+
+// The stub `vl`: `<cmd> <program> --compiler <seed>`. A seed named `old*` runs every cell and
+// prints what its header asks for. Any other seed: `binding` and annotated `array_push` are
+// check-clean invalid wasm, `argument` is a check refusal, the un-annotated `global_init` prints
+// the wrong value, `local_assign` passes check and its program traps, `global_assign` passes
+// check and the compiler traps building it, `closure_capture` traps the compiler inside
+// `vl check`, and the rest run. The two trap texts are the host's `report`
+// (scripts/vl-host/src/main.rs): a program trap exits 1 with source frames and no banner; a
+// compiler trap exits 70 under the banner.
+const PROGRAM_TRAP = "Error: error while executing at wasm backtrace:\n    0:    0x138 - vl!float\n    1:    0x1fc - vl!__start__@1\n\nCaused by:\n    wasm trap: null reference\n\n\nvl source frames (innermost first):\n    at cell.vl:1:32  in `f`\n\nnote: a null value was used where a non-null one was required.\n"
+
+const COMPILER_TRAP = "vl: the compiler itself trapped while compiling cell.vl. This is a bug in vl, not in your program.\n    please report it with this file and the output below (vl 0.1.0, seed 6345507 bytes)\n\nError: error while executing at wasm backtrace:\n    0: 0x1a2b3c - vl!internInlineShapeTy\n\nCaused by:\n    wasm trap: out of bounds array access\n\nvl source frames (innermost first):\n    at compiler/intern.vl:10:3  in `internInlineShapeTy`\n"
+
+const STUB = "#!/usr/bin/env bash\ncmd=$1; f=$2; c=$4\nwant=$(head -1 \"$f\" | sed -n 's/.*Should print \\(.*\\)\\.$/\\1/p')\ncase \"$c\" in\n  *old*) [ \"$cmd\" = run ] && echo \"$want\"; exit 0 ;;\nesac\ncase \"$f\" in\n  *_binding_*|*_array_push_ann*)\n    if [ \"$cmd\" = run ]; then echo \"[wasm] Invalid input WebAssembly code at offset 12: x\" >&2; exit 1; fi\n    echo \"Checked 1 file, no errors.\"; exit 0 ;;\n  *_argument_*)\n    if [ \"$cmd\" = run ]; then echo \"$f:3:1: [ERROR]: cannot pass\" >&2; exit 1; fi\n    echo \"$f:3:1: [ERROR]: cannot pass x\"; echo \"Found 1 error.\"; exit 1 ;;\n  *_global_init_un*)\n    [ \"$cmd\" = run ] && echo \"wrong answer\"; exit 0 ;;\n  *_local_assign_*)\n    if [ \"$cmd\" = run ]; then printf '%s' \"$PROGRAM_TRAP\" >&2; exit 1; fi\n    echo \"Checked 1 file, no errors.\"; exit 0 ;;\n  *_global_assign_*)\n    if [ \"$cmd\" = run ]; then printf '%s' \"$COMPILER_TRAP\" >&2; exit 70; fi\n    echo \"Checked 1 file, no errors.\"; exit 0 ;;\n  *_closure_capture_*)\n    printf '%s' \"$COMPILER_TRAP\" >&2; exit 70 ;;\nesac\n[ \"$cmd\" = run ] && echo \"$want\"\nexit 0\n"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+let built = ""
+
+// The script's module, built once per file from the root.
+function script(): string {
+  if built != "" { return built }
+  const out = scratchDir("capability-matrix-exit-built")
+    + "/capability-matrix.wasm"
+  const b = vlIn(
+    root(),
+    [
+      "build",
+      "scripts/capability-matrix.vl",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+      "-o",
+      out,
+    ],
+  )
+  if b.code != 0 {
+    fail(
+      "vl build scripts/capability-matrix.vl: exit \{b.code}\n"
+        + decodeUtf8Lossy(b.stderr),
+    )
+  }
+  built = out
+  return out
+}
+
+type Out = { code: i32, out: string, err: string }
+
+// `scripts/capability-matrix.vl <argv>` from the root, with the trap texts in its environment
+// for the stub it spawns.
+function port(argv: string[]): Out {
+  const args = ["run", script(), "--"]
+  for a in argv { args.push(a) }
+  const edits: EnvOverride[] = [
+    { name: "VL_NO_COMPILE_CACHE", value: "1" },
+    { name: "NO_COLOR", value: "1" },
+    { name: "PROGRAM_TRAP", value: PROGRAM_TRAP },
+    { name: "COMPILER_TRAP", value: COMPILER_TRAP },
+  ]
+  const r = runProgramWith(
+    env("VL_BIN"),
+    args,
+    { cwd: root(), stdin: null, env: edits },
+  )
+  if r is IoError { fail("could not start " + env("VL_BIN") + ": " + r.msg) }
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function want(label: string, got: Out, code: i32, says: string[]) {
+  if got.code != code {
+    fail(label + ": want exit \{code}, got \{got.code}:\n" + got.out + got.err)
+  }
+  for s in says {
+    if !got.out.includes(s) {
+      fail(label + ": want stdout to contain \"" + s + "\", got:\n" + got.out)
+    }
+  }
+}
+
+let stubPath = ""
+
+function withBase(extra: string[]): string[] {
+  const out = [TEMPLATE, "--vl", stubPath]
+  for e in extra { out.push(e) }
+  return out
+}
+
+it(
+  "capability matrix: exits 1 on runs -> not-runs and on SILENT, 0 otherwise",
+  () => {
+    const dir = scratchDir("capability-matrix-exit")
+    stubPath = writeIn(dir, "vl", STUB)
+    // std:fs sets no file mode, so the stub is made executable through chmod.
+    const m = runProgram("chmod", ["755", stubPath])
+    if m is IoError { fail("could not start chmod: " + m.msg) }
+    if m.code != 0 { fail("chmod 755 " + stubPath + " exited \{m.code}") }
+
+    want(
+      "lost",
+      port(
+        withBase(
+          [
+            "--before", "old.wasm", "--after", "new.wasm", "--only",
+            "argument,global_init",
+          ],
+        ),
+      ),
+      1,
+      [
+        "before `old.wasm`",
+        "| `argument` | annotated | RUNS | check refuses: [ERROR]: cannot pass x |",
+        "| `global_init` | un-annotated | RUNS | WRONG wrong answer |",
+        "runs 1 of 4 graded · 0 skipped · 0 silent · 3 other\n",
+        "runs -> not-runs  3   argument/ann, argument/unann, global_init/unann\n",
+        "-> silent         0\n",
+        "A cell that ran and no longer runs is the one movement the gate refuses on.",
+      ],
+    )
+
+    want(
+      "silent",
+      port(withBase(["--compiler", "new.wasm", "--only", "binding,array_push"])),
+      1,
+      [
+        "| `binding` | annotated | SILENT: Invalid input WebAssembly code at offset 12: x",
+        "| `array_push` | un-annotated | RUNS |", "runs -> not-runs  0\n",
+        "-> silent         3   array_push/ann, binding/ann, binding/unann\n",
+        "A SILENT cell is check-clean invalid wasm",
+      ],
+    )
+
+    // A loud refusal is no movement: the exit stays 0.
+    want(
+      "loud",
+      port(withBase(["--compiler", "new.wasm", "--only", "argument"])),
+      0,
+      [
+        "runs -> not-runs  0\n-> silent         0\n-> program trap   0\n-> wrong value    0\n",
+      ],
+    )
+
+    // A wrong value passed check and printed another answer: clause 1, so the exit is 1.
+    want(
+      "wrong",
+      port(withBase(["--compiler", "new.wasm", "--only", "argument,global_init"])),
+      1,
+      [
+        "-> wrong value    1   global_init/unann\n",
+        "A WRONG cell passed check and printed another value than its WANT: clause 1.",
+      ],
+    )
+
+    // A trap is the compiler's only when the host says so. The program's own trap past a clean
+    // check is clause 1 and exits 1; the compiler's trap, in build or in check, is COMPILER TRAP.
+    want(
+      "traps",
+      port(
+        withBase(
+          [
+            "--compiler", "new.wasm", "--only",
+            "local_assign,global_assign,closure_capture",
+          ],
+        ),
+      ),
+      1,
+      [
+        "| `local_assign` | annotated | TRAP (program): wasm trap: null reference |",
+        "| `global_assign` | annotated | COMPILER TRAP: wasm trap: out of bounds array access |",
+        "| `closure_capture` | annotated | COMPILER TRAP (check rc 70): wasm trap: out of bounds array access |",
+        "runs -> not-runs  0\n-> silent         0\n",
+        "-> program trap   2   local_assign/ann, local_assign/unann\n",
+        "A TRAP (program) cell passed check and its built program trapped: clause 1.",
+      ],
+    )
+    // The compiler traps alone are not a movement: exit 0, as before.
+    want(
+      "compiler traps",
+      port(
+        withBase(
+          ["--compiler", "new.wasm", "--only", "global_assign,closure_capture"],
+        ),
+      ),
+      0,
+      ["-> program trap   0\n"],
+    )
+
+    // A cell that never ran is not lost: `new` before `old` gains, it does not regress.
+    want(
+      "gained",
+      port(
+        withBase(
+          ["--before", "new.wasm", "--compiler", "old.wasm", "--only", "binding"],
+        ),
+      ),
+      0,
+      [
+        "| `binding` | annotated | SILENT: Invalid input WebAssembly code at offset 12: x | RUNS |",
+        "runs -> not-runs  0\n",
+      ],
+    )
+
+    // The kept programs name the script that generated them.
+    const kept = dir + "/kept"
+    want(
+      "kept",
+      port(
+        withBase(["--compiler", "old.wasm", "--only", "binding", "--out-dir", kept]),
+      ),
+      0,
+      ["generated programs kept in " + kept],
+    )
+    const head = split(
+      readOrFail(kept + "/orerr-generic-pin_binding_ann.vl"),
+      "\n",
+    )[0]
+    if !head.includes(
+        "generated by capability-matrix.vl from orerr-generic-pin.matrix.vl",
+      ) {
+      fail("want the cell header to name capability-matrix.vl, got " + head)
+    }
+  },
+)
+
+it(
+  "capability matrix: --generate writes every cell's program and grades none",
+  () => {
+    const dir = scratchDir("capability-matrix-exit-generate")
+    const got = port([TEMPLATE, "--generate", "--out-dir", dir])
+    const names = listDir(dir)
+    if names is IoError { fail("could not list " + dir + ": " + names.msg) }
+    let n = 0
+    for name in names {
+      if endsWith(name, ".vl") { n = n + 1 }
+    }
+    want("generate", got, 0, ["generated \{n} programs in " + dir])
+    if n == 0 { fail("generate: want programs, got none") }
+    if got.out.includes("RUNS") || got.out.includes("position x face") {
+      fail("generate: want no grading, got:\n" + got.out)
+    }
+  },
+)
+
+it(
+  "capability matrix: argument errors and refusals go to stdout under the port's name",
+  () => {
+    // An argument error.
+    want(
+      "bogus",
+      port([TEMPLATE, "--bogus"]),
+      2,
+      [
+        "usage: capability-matrix.vl [-h] [--compiler COMPILER]",
+        "capability-matrix.vl: error: unrecognized arguments: --bogus",
+      ],
+    )
+    want(
+      "missing value",
+      port([TEMPLATE, "--only"]),
+      2,
+      ["capability-matrix.vl: error: argument --only: expected one argument"],
+    )
+    want(
+      "help",
+      port(["-h"]),
+      0,
+      ["--only ONLY          comma-separated positions"],
+    )
+    // Every other refusal.
+    want(
+      "no template",
+      port([]),
+      1,
+      ["capability-matrix.vl: a template path is required (try --list-positions)"],
+    )
+    want(
+      "unreadable",
+      port(["/nonexistent/x.matrix.vl"]),
+      1,
+      ["capability-matrix.vl: cannot read /nonexistent/x.matrix.vl"],
+    )
+    want(
+      "unknown position",
+      port([TEMPLATE, "--only", "nope"]),
+      1,
+      ["unknown position 'nope' (try --list-positions)"],
+    )
+    want(
+      "positions",
+      port(["--list-positions"]),
+      0,
+      ["binding", "global_assign"],
+    )
+  },
+)

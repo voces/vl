@@ -174,7 +174,7 @@ Read from each test's code. Causes as briefed: (a) spawns the native binary per 
 | `selfhost_native_diag_code_test.ts` | 8.0 s | **(b)** | fixed here; §5b |
 | `vl_std_json_test.ts` | 8.0 s | (a)+(c) | generates a VL program, `vl run`s it |
 | `vl_comment_budget_test.ts` | 7.2 s | (g) | re-runs a ratchet CI runs as its own step |
-| `vl_kind_ladder_test.ts` | 5.0 s | (g) | same |
+| `tests/vl/kind_ladder.test.vl` | 5.0 s | (g) | same |
 | `vl_sentinel_index_test.ts` | 5.0 s | (g) | same |
 | `tests/vl/fmt_cli_*.test.vl` | 3.2 s | (a) | 21 tests, one `vl fmt` spawn each |
 | `vl_print_color_test.ts` | 1.5 s | (a) | each tty row spawns `script -qec` + `vl` |
