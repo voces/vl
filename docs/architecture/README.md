@@ -174,6 +174,11 @@ program compiled by the previous seed.
   (`scripts/optimize-seed.sh`), and it ships only when it compiles the compiler back to the
   fixpoint. Inlining stays off because an inlined seed needs about twice the V8 stack. Every
   ratchet reads the plain fixpoint (`scripts/fixpoint-seed.sh`), so no baseline moves with the optimizer.
+- **Native form.** `refresh-compiler.sh --native` also derives the fixpoint through
+  `wasm-opt -O3`, inlining on, refused unless it compiles the compiler back to the fixpoint, with a
+  `.for` marker naming the working seed's SHA-256. The native host compiles with it only while the
+  marker names the working seed it resolved from a development tree, and never in a metered run
+  (`$VL_FUEL`, a guest profile, `$VL_GC_STATS`) or for `vl seed`, whose bytes go to V8.
 
 ## 7. How this directory works
 

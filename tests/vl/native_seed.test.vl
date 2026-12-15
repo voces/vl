@@ -1,0 +1,147 @@
+// A development tree's working seed compiles through its native form (`refresh-compiler.sh
+// --native`) only while the form's `.for` marker names the working seed's SHA-256, never in a
+// metered run, never for an explicit seed, and never for `vl seed`, whose bytes go to V8.
+//
+// The native form here is not wasm, so a build that reads it fails: a failing build is the
+// proof the host chose it, a passing one that it did not.
+
+import { fail, it } from "std:test"
+import { IoError, readFile, writeFile } from "std:fs"
+import { EnvOverride, ProcessOutput, runProgramWith } from "std:process"
+import { sha256 } from "std:hash"
+import { monotonicNanos } from "std:time"
+import { trim } from "std:str"
+import { decodeUtf8Lossy, encodeUtf8 } from "std:utf8"
+import { env, makeDir, scratchDir, writeOrFail } from "./support/harness"
+
+// `vl <args>` from `dir` with no seed named, so the host resolves the tree's, and `extra` set.
+function vlAt(
+  dir: string,
+  args: string[],
+  extra: EnvOverride[],
+): ProcessOutput {
+  const edits: EnvOverride[] = [
+    { name: "VL_COMPILER_WASM", value: null },
+    { name: "VL_NO_COMPILE_CACHE", value: "1" },
+    { name: "VL_FUEL", value: null },
+    { name: "VL_NATIVE_SEED", value: null },
+  ]
+  for e in extra { edits.push(e) }
+  const r = runProgramWith(
+    env("VL_BIN"),
+    args,
+    { cwd: dir, stdin: null, env: edits },
+  )
+  if r is ProcessOutput { return r }
+  fail("could not start vl: " + r.msg)
+}
+
+function bytesOf(path: string): u8[] {
+  const b = readFile(path)
+  if b is IoError { fail("could not read " + path + ": " + b.msg) }
+  return b
+}
+
+function hexOf(bytes: u8[]): string {
+  const digits = "0123456789abcdef"
+  let out = ""
+  for b in bytes {
+    out = out + digits.slice((b as i32) / 16, (b as i32) / 16 + 1)
+    out = out + digits.slice((b as i32) % 16, (b as i32) % 16 + 1)
+  }
+  return out
+}
+
+function built(r: ProcessOutput): boolean { return r.code == 0 }
+
+function show(r: ProcessOutput): string {
+  return "rc \{r.code}: " + decodeUtf8Lossy(r.stderr)
+}
+
+// A tree holding the suite's seed as its working seed, an unreadable native form, and its
+// marker; `marker` is the SHA-256 the marker names. Builds until the host has memoised the
+// working seed's identity, which it does only two seconds after the file last changed.
+function tree(name: string, marker: string): string {
+  const dir = scratchDir(name)
+  makeDir(dir + "/build")
+  const seed = bytesOf(env("VL_COMPILER_WASM"))
+  if writeFile(dir + "/build/vl-compiler.wasm", seed) is IoError {
+    fail("could not write the seed")
+  }
+  writeOrFail(dir + "/hello.vl", "print(7)\n")
+  const start = monotonicNanos()
+  while readFile(dir + "/build/vl-compiler.wasm.key") is IoError {
+    const r = vlAt(dir, ["build", "hello.vl", "-o", "hello.wasm"], [])
+    if !built(r) { fail("the plain seed did not build: " + show(r)) }
+    if monotonicNanos() - start > 30000000000 {
+      fail("the host never memoised the working seed")
+    }
+  }
+  writeOrFail(dir + "/build/vl-compiler.native.wasm", "not a module")
+  writeOrFail(dir + "/build/vl-compiler.native.wasm.for", marker + "\n")
+  return dir
+}
+
+function seedSha(): string {
+  return hexOf(sha256(bytesOf(env("VL_COMPILER_WASM"))))
+}
+
+// A distribution build resolves no tree's seed at all, so it has nothing to choose.
+function devBuild(dir: string): boolean {
+  const r = vlAt(dir, ["seed", "--path"], [])
+  return decodeUtf8Lossy(r.stdout).trim() == "build/vl-compiler.wasm"
+}
+
+it("compiles through the native form its marker names", () => {
+  const dir = tree("native-seed-match", seedSha())
+  if !devBuild(dir) { return }
+  const r = vlAt(dir, ["build", "hello.vl", "-o", "hello.wasm"], [])
+  if built(r) { fail("the native form was not chosen") }
+})
+
+it("keeps the working seed when the marker names another", () => {
+  const dir = tree(
+    "native-seed-stale",
+    hexOf(sha256(encodeUtf8("another seed"))),
+  )
+  if !devBuild(dir) { return }
+  const r = vlAt(dir, ["build", "hello.vl", "-o", "hello.wasm"], [])
+  if !built(r) { fail("a stale native form was chosen: " + show(r)) }
+})
+
+it(
+  "keeps the working seed in a metered run, under the opt-out, and for an explicit seed",
+  () => {
+    const dir = tree("native-seed-keep", seedSha())
+    if !devBuild(dir) { return }
+    const args = ["build", "hello.vl", "-o", "hello.wasm"]
+    const fuel = vlAt(dir, args, [{ name: "VL_FUEL", value: "1" }])
+    if !built(fuel) {
+      fail("a metered build read the native form: " + show(fuel))
+    }
+    const off = vlAt(dir, args, [{ name: "VL_NATIVE_SEED", value: "0" }])
+    if !built(off) {
+      fail("VL_NATIVE_SEED=0 read the native form: " + show(off))
+    }
+    const named = vlAt(
+      dir,
+      [
+        "build", "hello.vl", "-o", "hello.wasm", "--compiler",
+        "build/vl-compiler.wasm",
+      ],
+      [],
+    )
+    if !built(named) {
+      fail("an explicit seed read the native form: " + show(named))
+    }
+  },
+)
+
+it("hands `vl seed` the working seed, never the native form", () => {
+  const dir = tree("native-seed-v8", seedSha())
+  if !devBuild(dir) { return }
+  const r = vlAt(dir, ["seed"], [])
+  if r.stdout.length != bytesOf(dir + "/build/vl-compiler.wasm").length {
+    fail("vl seed did not answer the working seed: \{r.stdout.length} bytes")
+  }
+})

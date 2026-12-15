@@ -1687,10 +1687,17 @@ fn resolve_compiler(explicit: Option<String>) -> CompilerSource {
 
 /// The native form beside working seed `path` (`<stem>.native.wasm`, binaryen `-O3` with
 /// inlining), when its `.for` marker names `path`'s SHA-256 as the seed's stat memo records it,
-/// so no call hashes the seed; `None` otherwise, or under `$VL_NATIVE_SEED=0`. Only a native
-/// engine runs it: `vl seed`, which hands the editor a seed for V8, answers `path` itself.
+/// so no call hashes the seed; `None` otherwise, under `$VL_NATIVE_SEED=0`, and in a metered
+/// run (`$VL_FUEL`, a guest profile, `$VL_GC_STATS`), whose readings are graded against the
+/// plain seed's. Only a native engine runs it: `vl seed`, which hands the editor a seed for V8,
+/// answers `path` itself.
 fn native_seed_for(path: &str) -> Option<String> {
-    if std::env::var("VL_NATIVE_SEED").ok().as_deref() == Some("0") {
+    let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty() && v != "0");
+    if std::env::var("VL_NATIVE_SEED").ok().as_deref() == Some("0")
+        || set("VL_FUEL")
+        || set("VL_PROFILE_GUEST")
+        || set("VL_GC_STATS")
+    {
         return None;
     }
     let p = std::path::Path::new(path);

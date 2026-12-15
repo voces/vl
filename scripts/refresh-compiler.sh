@@ -123,10 +123,15 @@ WORK="$(mktemp -d)"
 EARLY_WARM=""
 FUEL_WARMS=""
 # A candidate that does not ship leaves its compiled forms in the seed cache, keyed by content;
-# they are dropped on exit, except any it shares with $OUT (a fixpoint's rungs are identical).
+# they are dropped on exit, except any it shares with $OUT (a fixpoint's rungs are identical) or
+# with the native form that ships beside it.
 drop_candidates() {
   local keep c f
   keep="$("$VL" seed --cache-files --compiler "$OUT" 2>/dev/null || true)"
+  if [ -f "${NATIVE_OUT:-}" ]; then
+    keep="$keep
+$("$VL" seed --cache-files --compiler "$NATIVE_OUT" 2>/dev/null || true)"
+  fi
   for c in "$WORK"/*.wasm; do
     [ -f "$c" ] || continue
     for f in $("$VL" seed --cache-files --compiler "$c" 2>/dev/null || true); do
