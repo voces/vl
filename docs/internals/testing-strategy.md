@@ -10,13 +10,39 @@ Where the two disagree about what to keep, this one is the rule.
 
 **A check earns its place by catching a breakage nothing else catches.** A check is
 *redundant* when every breakage it catches also breaks at least one other surviving check.
-A redundant check is deleted, not parked in a periodic tier. If it states an intent no
+A redundant check is deleted. If it states an intent no
 survivor states (a language rule, a regression's named case, a defect id), that intent is
 folded into the survivor that catches the same breakages: a case, an assertion, or a
 one-line comment naming the rule or row. The whole test is not kept for it.
 
 The margin is one: a deletion needs every breakage to stay caught by at least one surviving
 check (owner's definition, 2026-10-31). No second catcher is required.
+
+**Two tiers: a check that is not redundant still need not run on every pull request.** The
+owner's direction (2026-12-15): "I don't have a super strong opinion on what the sum of checks
+should be, just that we spend too much time waiting on CI. I'm fine with whatever you decide so
+long as we can maintain velocity. Presumably, there is a trade-off in undetected breakages making
+it into master vs extensive testing. You can even change the process if you want a dev branch or
+merge queue. I just want velocity". So:
+
+* **Fast tier**: a pull request into master runs the rows that catch what breaks on pull requests,
+  chosen from CI history, which is the record of real breakages. A row is fast-tier when its
+  failures are often the only red on a run, or when it is cheap. ci.yml's seed job decides the
+  tier.
+* **Full tier**: everything, on master's hourly grade and master-fast, the nightly run, a pull
+  request into any other branch (an integration branch grades its lanes by the full suite's
+  failure set), and a pull request labelled `full`. A red master is bisected (`ci-bisect`) and the
+  culprit reverted; the cost of a full-tier-only row is that its breakage lands and is reverted
+  within the hour.
+* A row moves between tiers on its CI-history numbers. A full-tier-only row stays graded on every
+  master grade, and one that is red on master without a revert is fixed at once: an ungraded row
+  rots (`bench fuel` was red on master for days, 2026-12-14).
+
+Measured over 553 failed pull-request runs (2026-12-08 to 12-14), by whether a tier held at least
+one of a run's red rows: lint and ratchets alone caught 73%; with the `vl test` suites, the typed
+generator, oracle cases, rep-fuzz and the probes, 87%; with the corpus-level rows, 95%. The L2
+fuel, allocation and heap tripwire was the only red row on 22 runs, each a real rise, so it stays
+in the fast tier for any change that reaches it.
 
 **Records are not just tests.** Inventory witnesses (`docs/internals/inventory*/D*.md`,
 graded by `check-filed-witnesses.vl`) and corpus cells (`scripts/silent-sweep/`) are the
