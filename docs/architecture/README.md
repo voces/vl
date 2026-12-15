@@ -185,7 +185,12 @@ program compiled by the previous seed.
   small stack or a cost reading. `refresh-compiler.sh --native` derives it from the fixpoint
   the working seed stands for, through `wasm-opt -O3`, inlining on, refused unless it compiles the
   compiler back to that fixpoint (`--prove-fixpoint` after a codegen change). `vl seed`, whose bytes
-  go to V8, answers the working seed.
+  go to V8, answers the working seed. A release binary embeds the published native form
+  (`vl-compiler.native.wasm`) and has no other, so its `vl seed` refuses; V8 consumers take the
+  published `vl-compiler.wasm`. Where the platform refuses the large seed stack, the embedded form
+  runs on the small one, and a compile that overflows it says so. No release target (x86_64 and
+  aarch64 Linux and macOS, x86_64 Windows) is known to refuse the reservation; a host with a hard
+  stack limit or a 32-bit address space would.
 
 ## 7. How this directory works
 

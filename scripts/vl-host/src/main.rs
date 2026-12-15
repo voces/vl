@@ -1732,6 +1732,16 @@ fn seed_cmd(cl: &CommandLine) -> Result<()> {
         }
         return Ok(());
     }
+    // A release binary embeds the native form (binaryen `-O3`, inlining on), which overflows
+    // V8's stack on deep nesting, and `vl seed`'s bytes go to V8: the editor and the playground
+    // take the published plain seed instead (docs/architecture/README.md §6).
+    if let CompilerSource::Embedded(_) = &source {
+        bail!(
+            "this vl embeds the native compiler form, which a JavaScript engine cannot run: \
+             download the published seed `vl-compiler.wasm` from \
+             https://github.com/voces/vl/releases/tag/seed-latest instead"
+        );
+    }
     let bytes: Vec<u8> = match &source {
         CompilerSource::Path(p) => {
             std::fs::read(p).map_err(|e| Error::from(e).context(format!("reading seed `{p}`")))?
@@ -10546,6 +10556,17 @@ fn report(err: Error) -> ! {
                  object at 64 MiB; `VL_COMPILE_GC=copying` compiles under a collecting one"
             );
         }
+    }
+    // The large seed stack is what lets the compiler, the native form's larger frames above all,
+    // take deep nesting; without it the overflow is the platform's, so the report names that.
+    if compiler_bug
+        && matches!(trap, Some(Trap::StackOverflow))
+        && !ON_SEED_STACK_THREAD.load(Ordering::Relaxed)
+    {
+        eprintln!(
+            "note: this compile ran on the small compiler stack (the platform refused the large \
+             one, or $VL_SEED_STACK=default), so the nesting it can take is lower"
+        );
     }
     std::process::exit(if compiler_bug || invalid_module {
         EXIT_COMPILER_BUG
