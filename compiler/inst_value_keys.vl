@@ -1,0 +1,62 @@
+// `inst_value_keys.vl` — the instance each function value a key's body creates is adopted at (inst
+// page, How it works): a read of an open declaration not called by name there is keyed at the closed
+// function type the read takes at the key, and the value noted at that key (`elabValueKeys`), so a
+// reader keys the value by the instance it sits in, not by the template.
+import { Call, FuncDecl, Ident, P, fnDeclIsOpen, nodeAt, nodeChildren } from "./ast"
+import { elabTyClosed } from "./check_elab_cap"
+import { nodeTyIxOf } from "./check_node_tys"
+import { parenPeelIx } from "./check_places"
+import { bindGenWalk } from "./check_relate_core"
+import { identFnDeclOf } from "./check_scopes"
+import { TyFunc, tyAt, T } from "./check_types"
+import { elabEnqueue, elabReachNote, elabTplTyAtIn, elabValueKeyNote } from "./emit_elab"
+
+// Keys each function value declaration `decl`'s own body creates at key `k` (nested declarations are
+// their own frames).
+export function instValueKeysAt(k: i32, decl: i32): i32 {
+  const dn = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
+  if !(dn is FuncDecl) || dn.fnBody < 0 { return 0 }
+  instValueKeysUnder(k, dn.fnBody, -1)
+  return 0
+}
+
+// `instValueKeysAt` over the subtree at `x`, whose parent is `up`.
+function instValueKeysUnder(k: i32, x: i32, up: i32) {
+  if x < 0 || x >= P.nodes.length { return 0 }
+  const n = nodeAt(x)
+  if n is FuncDecl { return 0 }
+  const pn = if up >= 0 { nodeAt(up) } else { null }
+  const called = pn is Call && parenPeelIx(pn.callFn) == x
+  if n is Ident && !called { instValueKeyOf(k, x) }
+  for ch in nodeChildren(x) { instValueKeysUnder(k, ch, x) }
+  return 0
+}
+
+// Keys read `x` of an open declaration at the closed function type it takes at key `k`.
+function instValueKeyOf(k: i32, x: i32) {
+  const d = identFnDeclOf(x)
+  const dn = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+  if !(dn is FuncDecl) || !fnDeclIsOpen(dn) { return 0 }
+  const at = elabTplTyAtIn(x, k)
+  const sig = nodeTyIxOf(d)
+  if at < 0 || sig < 0 || at >= T.tys.length || sig >= T.tys.length || !elabTyClosed(at) {
+    return 0
+  }
+  const af = tyAt(at)
+  const sf = tyAt(sig)
+  if !(af is TyFunc) || !(sf is TyFunc) || af.fnParamTypes.length != sf.fnParamTypes.length {
+    return 0
+  }
+  const mn: string[] = []
+  const mt: i32[] = []
+  let i = 0
+  while i < sf.fnParamTypes.length {
+    bindGenWalk(sf.fnParamTypes[i], af.fnParamTypes[i], mn, mt)
+    i = i + 1
+  }
+  if mn.length == 0 { return 0 }
+  const vk = elabEnqueue(d, mn, mt, k, mt)
+  elabValueKeyNote(x, k, vk)
+  elabReachNote(k, vk, -1)
+  return 0
+}
