@@ -177,12 +177,12 @@ import {
 import { nodePos } from "./fmt_util"
 import { arrElemSuffixed } from "./tyname"
 import {
+  adoptedTyAt,
   fnCloCoerceSetAt,
   fnCloCoerceSetNote,
   fnCloCoerceTyIx,
   fnCloCoerceTyOf,
   njSetPinFn,
-  nodeRepTyIxOf,
   recCopyTyOf,
 } from "./check_core_state"
 import {
@@ -1202,21 +1202,21 @@ export function monoArgPinTyAt(ix: i32, fnIx: i32): i32 {
   if monoReadsUnfilledNull(ax) || monoParamPinnedNull(ax, fnIx) {
     return TY_NULL
   }
-  const rr = monoArgRowArmTy(ax)
+  const rr = monoArgRowArmTy(ax, fnIx)
   if rr >= 0 { return rr }
   const t = elabNodeTyOrChecked(ax, fnIx)
   return if t >= 0 { t } else { nodeTyIxOf(ax) }
 }
 
-// The row a literal or copy argument `ax` is built at where that is not its type: the variant pinned
-// for an unadopted literal, the record the record solve built a list or record literal at
-// (D15181), or a record copy's; -1.
-function monoArgRowArmTy(ax: i32): i32 {
+// The row a literal or copy argument `ax` of frame `fnIx` is built at where that is not its type:
+// the variant pinned for an unadopted literal, the record the record solve built a list or record
+// literal at (D15181), or a record copy's; -1.
+function monoArgRowArmTy(ax: i32, fnIx: i32): i32 {
   if ax < 0 || ax >= P.nodes.length { return -1 }
   const ov = litRetArmRow(ax)
   if ov >= 0 && ov < uVarTyIx.length { return uVarTyIx[ov] }
   const n = nodeAt(ax)
-  const brt = if n is ArrayLit || n is ObjLit { nodeRepTyIxOf(ax) } else { 0 - 1 }
+  const brt = if n is ArrayLit || n is ObjLit { adoptedTyAt(ax, elabKeyAt(fnIx)) } else { 0 - 1 }
   if (
     brt >= 0
     && brt < T.tys.length
@@ -1910,7 +1910,7 @@ function monoArgTyNameRep(ix: i32, fnIx: i32, cax: i32, tyOut: i32[]): string {
   if wrp != "" { return wrp }
   // An object literal the checker built as a union member pins that member's row (D8021).
   if nodeAt(cax) is ObjLit {
-    const ovr = litArmRowOf(cax, fnIx, nodeRepTyIxOf(cax))
+    const ovr = litArmRowOf(cax, fnIx, adoptedTyAt(cax, elabKeyAt(fnIx)))
     if ovr >= 0 && ovr < uVariants.length {
       const ovn = monoAnnPinName(
         uVariants[ovr],
@@ -18359,7 +18359,7 @@ function monoCoerceListCbArg(n: Call, ix: i32, ctx: i32): i32 {
   // A literal receiver no binding holds reads as the type it is stamped at, else the value its
   // holder class closes, as a bound one's binding does (D17771).
   if (rt < 0 || monoTyOpen(rt)) && nodeAt(unwrapParen(m.memObj)) is ArrayLit {
-    const st = nodeRepTyIxOf(unwrapParen(m.memObj))
+    const st = adoptedTyAt(unwrapParen(m.memObj), elabKeyAt(ctx))
     const vt = if st >= 0 && !monoTyOpen(st) { st } else { eplValueTy(unwrapParen(m.memObj), elabWalkTop()) }
     if vt >= 0 { rt = vt }
   }
@@ -18391,7 +18391,7 @@ function monoCoerceListCbArg(n: Call, ix: i32, ctx: i32): i32 {
     const rw0 = elabCbParamRowTy(ax, ax)
     const stamped = nodeAt(unwrapParen(m.memObj)) is ArrayLit
       && monoTyOpen(nodeTyIxOf(unwrapParen(m.memObj)))
-      && nodeRepTyIxOf(unwrapParen(m.memObj)) == rt
+      && adoptedTyAt(unwrapParen(m.memObj), elabKeyAt(ctx)) == rt
     const rw = if rw0 < 0 && (lamMap || stamped) { tyElemOf(lt) } else { rw0 }
     const lf = nodeAt(ax)
     const lsf = if nodeTyIxOf(ax) >= 0 { tyAt(nodeTyIxOf(ax)) } else { null }
@@ -20776,7 +20776,7 @@ function monoInstantiateCallIn(origFe: i32, callIx: i32, ctx: i32) {
       while ai < args.length && ai < params.length {
         const pp = nodeAt(params[ai])
         const sa = monoArgSrcOf(args[ai])
-        const br0 = if sa >= 0 { nodeRepTyIxOf(sa) } else { -1 }
+        const br0 = if sa >= 0 { adoptedTyAt(sa, elabKeyAt(ctx)) } else { -1 }
         // Only a storage row counts: a record, or a list of records, built at another record's row.
         const bel = if br0 >= 0 && br0 < T.tys.length && tyAt(br0) is TyArray { tyArrayElemIx(br0) } else { br0 }
         const br = if bel >= 0 && bel < T.tys.length && tyAt(bel) is TyObj { br0 } else { -1 }
@@ -24140,7 +24140,7 @@ function monoWalk(ix: i32, ctx: i32) {
         const efe = if evn is Ident && identFnDeclOf(ev) >= 0 { monoFnFeOfIdent(ev, evn.identName, ctx) } else { -1 }
         if efe >= 0 && efe < monoGen.length && monoGen[efe] == 1 {
           const vs = eplValueSig(ev, if ctx >= 0 { elabKeyAt(ctx) } else { -1 })
-          const sl = nodeRepTyIxOf(ix)
+          const sl = adoptedTyAt(ix, elabKeyAt(ctx))
           const ss = if sl >= 0 && tyAt(sl) is TyArray { tyArrayElemIx(sl) } else { -1 }
           // An open place takes the stamp, except one whose calls conflict: the stamp cannot
           // settle two signatures (D14437).
@@ -24151,10 +24151,8 @@ function monoWalk(ix: i32, ctx: i32) {
             monoStampElemLit.push(ix)
           }
           const none: i32[] = []
-          if (
-            monoTyClosedFn(vs)
-            && monoCoerceFnValueTys(ev, ctx, vs, none, vs) < 0
-          ) {
+          if monoTyClosedFn(vs)
+            && monoCoerceFnValueTys(ev, ctx, vs, none, vs) < 0 {
             return -1
           }
         }
@@ -25314,7 +25312,7 @@ function monoDeliverLitAtPlace(
   const path: string[] = []
   const d = monoPlaceRoot(e, path, 0)
   if kid != "" { path.push(kid) }
-  const own = nodeRepTyIxOf(x)
+  const own = adoptedTyAt(x, elabKeyAt(ctx))
   const at = if tyHasTyVar(ty) && own >= 0 && !tyHasTyVar(own) { own } else { ty }
   return monoDeliverLitAt(x, d, path, at, ctx, 0)
 }
@@ -25917,7 +25915,7 @@ function monoCoerceRetAtPin(v: i32, ctx: i32): i32 {
     if ft >= 0 { return 0 }
     const noPath: string[] = []
     // A literal still open is delivered at its own closed stamp, its declaration's layout (D17744).
-    const own = nodeRepTyIxOf(x)
+    const own = adoptedTyAt(x, elabKeyAt(ctx))
     const lt = if tyHasTyVar(nodeTyIxOf(x)) && own >= 0 && !tyHasTyVar(own) { own } else { nodeTyIxOf(x) }
     return monoDeliverLitAt(x, x, noPath, lt, ctx, 0)
   }
@@ -25998,7 +25996,7 @@ function monoRetFnListTy(x: i32, ctx: i32): i32 {
   // (D15900); with several, the joined result (D15226).
   const away = l is ArrayLit
     && recRetSoleCall(x) != x
-    && nodeRepTyIxOf(x) != nodeTyIxOf(x)
+    && adoptedTyAt(x, -1) != nodeTyIxOf(x)
   const jt = if l is ArrayLit && !away { elabRetTaggedJoinTy(x, ctx, tmpl) } else { -1 }
   if jt >= 0 {
     monoRecordJoinedLit(x, jt, ctx, 0)
