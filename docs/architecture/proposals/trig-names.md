@@ -61,5 +61,4 @@ A suggestion that names a different function than the one meant (the edit-distan
 
 ## Open questions
 
-1. Confirm declining ambient trig (option 1).
-2. Confirm step 2 as the end state, replacing the suffixed names when it lands.
+None for step 1. Step 2 waits on T9.11 at instances and T9.13.

@@ -156,7 +156,7 @@ line says how much.
 | [`write-sites`](proposals/write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and carriers | planned |
 | [`shape-walk`](proposals/shape-walk.md) | a shape function compiles to ordinary `inst` instances: its type match is decided at the key, an untaken arm is dead there, and a field walk is one sub-key per field | planned |
 | [`home-methods`](proposals/home-methods.md) | a built-in head's home module is its STD1 module, so a list's or a string's method call nothing in scope takes finds its std export with no import | planned |
-| [`field-defaults`](proposals/field-defaults.md) | a field's default is part of the record type's structure, read only by an object literal | planned |
+| [`field-defaults`](proposals/field-defaults.md) | a field's default is part of the record type's structure, read only by an object literal | deferred |
 | [`trig-names`](proposals/trig-names.md) | an undeclared stem of width-suffixed std exports is answered with those exports and the import | planned |
 | [`for-patterns`](proposals/for-patterns.md) | a pattern is a spelling of field reads of one value: each name bound as its plain spelling would be | planned |
 

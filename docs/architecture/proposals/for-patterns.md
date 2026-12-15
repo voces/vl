@@ -77,7 +77,8 @@ narrows a destructured discriminant's siblings; VL does not.
 Parser and binder only. One-way once built (removing it refuses `const { dx } = DIRS[0]`); list
 patterns, nesting and parameter patterns stay openable.
 
+Tuples: backlogged (owner, 2026-12-15); record patterns cover the reported use.
+
 ## Open questions
 
-1. Rule record patterns in `const`, `let` and `for`; parameter patterns stay out of this step.
-2. Tuple types (Q16) stay with the owner, on demand.
+1. Parameter patterns stay out of this step.

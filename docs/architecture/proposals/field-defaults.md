@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `field-defaults`
 
-**Status:** planned
+**Status:** deferred: awaiting demand (owner, 2026-12-15).
 
 **Spec it would change:** [records.md T4.1](../../spec/records.md#t4-1) (structural identity),
 [T4.4](../../spec/records.md#t4-4) (literal omission), read with

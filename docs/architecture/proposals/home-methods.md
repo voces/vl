@@ -67,6 +67,5 @@ change and goes to the std-api-reviewer.
 
 ## Open questions
 
-1. Confirm that no free-name prelude is wanted beyond the method spelling (M5.3 stands).
-2. Confirm the `join` re-export from `std:array`.
-3. Confirm that a non-`self` function of the name in scope keeps the refusal.
+None: M5.3 stands (no free-name prelude), `std:array` re-exports `join`, and a non-`self` function
+of the name in scope keeps the refusal.
