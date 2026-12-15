@@ -746,6 +746,11 @@ template's type is not every instance's (legacy below), beside its co-producer
   (`compiler/inst_ty.vl:instHeaderDeclineWhy`) and builds mono's clone: the pin is mono's per-call
   choice, which the key does not carry. Removed when the value carries its class's one
   representation (`proposals/bundle-at-creation.md`, FNREP R2).
+- An argument's pin type (`compiler/emit_mono.vl:monoArgPinTyAt`, through `elabNodeTyOrChecked`)
+  can key a map of a tagged set's ids by another call's key, so two calls of a declared generic
+  name one instance; the pin is refused where its map keys disagree with the argument's checked
+  type (`compiler/emit_plan_map.vl:mapPinRekeysAt`). Removed when the pin is the instance term
+  evaluated at the argument's own key.
 - An arm whose re-checked row leaves a type parameter open is keyed by the walk at its
   dispatching call's argument types (`compiler/emit_elab.vl:elabWalkFacts`), where a direct call
   with an open row takes the unbound-default bank (`compiler/check_calls.vl:elabUnboundCallNote`).

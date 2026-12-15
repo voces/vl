@@ -268,7 +268,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     capture cell, it is an id, each call dispatching to the member's instance at its signature, a
     lambda member included. A whole delivery (an escape at a closed function
     type, a bare hole read off a parameter included, which carries the sets the callers hand that
-    parameter (`ftEscSets` over `ftHoleRootTys`); a value bound under a written type; a record
+    parameter (`ftEscSets` over `ftHoleRootTys`); a value bound under a written type, carrying too
+    what the callers hand a hole parameter its type is rooted at (`ftHoleRootTysDeep`); a record
     literal's field) makes a set an extern only
     where one closure represents it (`compiler/check_fn_tag_sig.vl:ftCloCovers`): not where a member
     has no one signature and the destination takes each member at its own (two or more members at a
@@ -577,8 +578,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   read is the parameter itself, a loop variable over it, or a binding of that loop variable; the
   check refuses those reads (`fnTagDecide`, `ftParamPlaceNodes`). A keyed read, a binding, a
   return, a call argument, a join arm, a lambda's capture and a field or element read are lowered
-  at the handed map and run. Removed by FNREP R4-6, when the instance's parameter read is lowered
-  at its handed key.
+  at the handed map and run. A list of such maps walked through the parameter types its loop
+  variable at the shape its instance's element type names, where the list has no row
+  (`compiler/emit_classify.vl:forInVarStructIdx`). Removed by FNREP R4-6, when the instance's
+  parameter read is lowered at its handed key.
 - Gap: the check's rule makes a set an extern where any one of its whole deliveries passes
   `ftCloCovers`, not only where every delivery does; it folds into one per-set decision over the
   gathered deliveries, removed with the check's rule by FNREP R4-6.
@@ -828,7 +831,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/ir_fnrep.vl:irFnrepRetype`), and the closure-signature, captured-call and bundle
   argument readers read the node in every unit; consistent through `held-value-fn` and the
   declined holds; removed by FNREP R4-5.
-- Legacy: a reader that types a keyed node through `nodeTyIxOf`, `nodeTyInOf` or
+- Legacy: a reader that types a keyed node through `nodeTyIxOf` or
   `nodeTyIxAtFrame` instead of `scopeTyAt` reads the walked copy's column, which a keyed re-type
   leaves at today's storage; the assignment re-read (`compiler/emit_classify.vl:asgReReadTy`) is
   one. `compiler/ir_fnrep.vl:containersAgree` requires each keyed record container's field at the
