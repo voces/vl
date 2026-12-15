@@ -220,7 +220,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     its members, each set a value stored into the slot is typed at (a value read whose place flows
     into the slot), unless a member is generic (it has no one closure) or the slot's own type at the
     slot's instance, or the set one of its container literal's own initializers for it is typed at
-    (where the container gives the slot none, a set written into it), already holds them all (the
+    (where the container gives the slot none, a set written into it), or a set fn-tag says that
+    initializer's read holds (`compiler/check_elab_cap.vl:fnTagReadSetsOf`), already holds them all (the
     join the slot is read at; a write beside an initializer does not widen it, while a container
     with no initializer types the slot at the join of its writes).
     Slots read through one slot hold one storage: slots of one name join where their containers
@@ -557,12 +558,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   class and the check writes no mark (with R4-6's storage half).
 - A map of a map of a list of a hole function is refused at emit (`map store value type`): the
   open-slot rule walks no map past the first slot, and no value mint holds an open closure list.
-- Gap: place-sig's set-less slot rule reads a written parameter's write join from fn-tag's table
-  (`compiler/check_place_sig.vl:psSlotInitSets`), for a slot initialised from the parameter's own
-  read where only nested functions write it: a second producer of the set that read holds, keyed on
-  the read's spelling. A copy, a join arm, a lambda write and a write in the parameter's own body
-  are not counted. Removed by place-sig's place-version step (a write starts a new place version),
-  or by fn-tag exporting the set a read holds.
+- Gap: fn-tag's read rule (`compiler/check_elab_cap.vl:fnTagReadSetsOf`) gives a written
+  parameter's join only to a direct read of the parameter, and place-sig counts it only for a
+  record field: a copy, a join arm, `??` or a block result the read flows through is not counted,
+  and a list slot keeps its own hold (an alias of the capture cell stored in a list is refused at
+  emit). Removed by place-sig's place-version step, where the join is the place's set and flows
+  through moves.
 - Legacy: the check spells a tagged set in a container slot at its `i32` id or at the set's type
   (`compiler/check_elab_cap.vl:fnTagRepTyOf`, `fnTagStoredTyOf`): a record field is the id where
   the tag decision recorded the set as having no one closure signature (`fnTagNoOneSigNote`: its

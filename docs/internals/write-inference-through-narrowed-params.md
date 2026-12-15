@@ -17,7 +17,7 @@ collection as a direct write does (`noteNarPin`, check_narrow_flow.vl). The prop
 same pin from a hole parameter in one instance back to the argument that instance was made for.
 
 1. **The writes.** A write through a narrowed name is read from the checker's check-time record
-   of parameter writes (`fnParamWriteJoins`), or the cross-call pins run at check time. The live
+   of parameter writes (`fnParamJoinSets`), or the cross-call pins run at check time. The live
    write scan (`cwDeclWriteValues`, `cwDeclFnWrites`) is not the population: read during the
    elaboration, it sees the arena after capture boxing has rewritten closure writes (found by
    COV-CLOS-3; the coordinator's amendment).
