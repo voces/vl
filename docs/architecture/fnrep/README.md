@@ -432,7 +432,7 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/fnrep_decided.vl:fnrepStoredTyAt`: a node's decided type, else its column, for a
     reader with no frame type: a nullable function's `i32 | null` box
     (`compiler/emit_classify.vl:nulTagIdRepTy`, through `coalStashTy` and `unionNameOfCall`; a
-    result's, `recU`, reads `fnrepResultTyOf`).
+    result's, `wasmEmit.vl:fnRecordedUnionRet`, reads `fnrepResultStoredTy`).
   - `compiler/fnrep_decided.vl:fnrepLeafIdAt`: the member id a creation is built as, in its frame:
     the decided leaf at the frame's unit and the node's source, else the check's
     (`compiler/check_elab_cap.vl:fnTagLeafId`: at the node, else at the first source it copies,
