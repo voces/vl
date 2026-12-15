@@ -42,30 +42,38 @@ export function elabDeadAt(ix: i32, k: i32): boolean {
 
 // Banks key `k`'s liveness over declaration `decl` from each test's verdict at the key.
 export function instLiveBank(k: i32, decl: i32) {
-  const dead = liveDeadOf(decl, k, instLiveVerdictFn)
+  const dead = liveDeadOf(decl, k, LIVE_AT_KEY)
   if dead.keys().length > 0 { liveDeadNodes[k] = dead }
   return 0
 }
 
-// The nodes under `root` that never run when each test's verdict is `verdict(test, k)`: the one
-// liveness rule, which a key banks and a join term's pin reads.
-export function liveDeadOf(
-  root: i32,
-  k: i32,
-  verdict: (ix: i32, k: i32) => i32,
-): {[i32]: boolean} {
+// The nodes under `root` that never run when each test's verdict is the one rule `rule` names at
+// `k`: the one liveness rule, which a key banks and a join term's pin reads.
+export function liveDeadOf(root: i32, k: i32, rule: i32): {[i32]: boolean} {
+  const was = liveRuleNow
+  liveRuleNow = rule
   const dead: {[i32]: boolean} = Map()
   const work = [root]
   while work.length > 0 {
     const ix = work.pop()
     if ix < 0 || ix >= P.nodes.length { continue }
     const n = nodeAt(ix)
-    if n is Block { liveBlock(n.blkStmts, k, verdict, dead, work) }
-    else if n is IfStmt { liveChain(ix, k, verdict, dead, work) }
+    if n is Block { liveBlock(n.blkStmts, k, dead, work) }
+    else if n is IfStmt { liveChain(ix, k, dead, work) }
     else { nodeChildrenPush(ix, work) }
   }
+  liveRuleNow = was
   return dead
 }
+
+// The verdict rules a walk reads: each test's at the key (`instLiveVerdictFn`), or at a join
+// term's pin (`livePinVerdictFn`). A rule is named, not passed, so the walk takes no function value.
+export const LIVE_AT_KEY = 0
+export const LIVE_AT_PIN = 1
+let liveRuleNow = LIVE_AT_KEY
+
+// Test `ix`'s verdict at a join term's pin, which the pin sets around its walk.
+export let livePinVerdictFn: (ix: i32, k: i32) => i32 = liveVerdictNone
 
 // The index of the first diagnostic since `from` that is the instance's own at `k`, anchored
 // at no dead node; -1 when there is none.
@@ -79,17 +87,11 @@ export function instFirstLiveDiag(from: i32, k: i32): i32 {
 }
 
 // A block's statements: a chain whose every live path exits leaves the rest dead.
-function liveBlock(
-  stmts: i32[],
-  k: i32,
-  verdict: (ix: i32, k: i32) => i32,
-  dead: {[i32]: boolean},
-  work: i32[],
-) {
+function liveBlock(stmts: i32[], k: i32, dead: {[i32]: boolean}, work: i32[]) {
   let j = 0
   while j < stmts.length {
     const s = stmts[j]
-    if nodeAt(s) is IfStmt && liveChain(s, k, verdict, dead, work) {
+    if nodeAt(s) is IfStmt && liveChain(s, k, dead, work) {
       let r = j + 1
       while r < stmts.length {
         armDead(dead, stmts[r])
@@ -108,7 +110,6 @@ function liveBlock(
 function liveChain(
   ix: i32,
   k: i32,
-  verdict: (ix: i32, k: i32) => i32,
   dead: {[i32]: boolean},
   work: i32[],
 ): boolean {
@@ -117,7 +118,7 @@ function liveChain(
   while cur >= 0 {
     const c = nodeAt(cur)
     if !(c is IfStmt) { return false }
-    const v = liveVerdict(c.ifCond, k, verdict)
+    const v = liveVerdict(c.ifCond, k)
     work.push(c.ifCond)
     if v == TEST_NEVER {
       armDead(dead, c.ifThen)
@@ -141,31 +142,27 @@ function liveChain(
 
 // Condition `c`'s verdict at the key: its own test's, else folded over `!`, `&&`, `||` and
 // parentheses; `TEST_MAYBE` where nothing decides it.
-function liveVerdict(c: i32, k: i32, verdict: (ix: i32, k: i32) => i32): i32 {
-  const own = verdict(c, k)
+function liveVerdict(c: i32, k: i32): i32 {
+  const own = if liveRuleNow == LIVE_AT_PIN { livePinVerdictFn(c, k) } else { instLiveVerdictFn(c, k) }
   if own != TEST_MAYBE { return own }
   const n = nodeAt(c)
-  if n is Paren { return liveVerdict(n.parInner, k, verdict) }
+  if n is Paren { return liveVerdict(n.parInner, k) }
   if n is Unary {
     if n.unOp != "!" { return TEST_MAYBE }
-    const v = liveVerdict(n.unArg, k, verdict)
+    const v = liveVerdict(n.unArg, k)
     if v == TEST_NEVER { return TEST_ALWAYS }
     if v == TEST_ALWAYS { return TEST_NEVER }
     return TEST_MAYBE
   }
-  return liveJoinVerdict(c, k, verdict)
+  return liveJoinVerdict(c, k)
 }
 
 // A `&&` or `||` condition's verdict from its operands'; `TEST_MAYBE` for every other kind.
-function liveJoinVerdict(
-  c: i32,
-  k: i32,
-  verdict: (ix: i32, k: i32) => i32,
-): i32 {
+function liveJoinVerdict(c: i32, k: i32): i32 {
   const n = nodeAt(c)
   if !(n is BinExpr) || n.binOp != "&&" && n.binOp != "||" { return TEST_MAYBE }
-  const l = liveVerdict(n.binLeft, k, verdict)
-  const r = liveVerdict(n.binRight, k, verdict)
+  const l = liveVerdict(n.binLeft, k)
+  const r = liveVerdict(n.binRight, k)
   const absorb = if n.binOp == "&&" { TEST_NEVER } else { TEST_ALWAYS }
   if l == absorb || r == absorb { return absorb }
   return if l == r { l } else { TEST_MAYBE }
