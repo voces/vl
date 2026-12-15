@@ -112,7 +112,7 @@ const k: FileKind = FileKind.Dir // refused: `FileKind` names a type, not a valu
 
 ```vl
 flat type P = { x: i32 }
-print(P.size) // prints 4
+print(P.size)
 ```
 
 > Why: A reader arriving from another language writes its spelling of an enum member first, and
