@@ -281,13 +281,15 @@ function ftSigNote(sigs: {[i32]: i32[]}, e: i32, t: i32) {
   }
 }
 
-// Whether one closure represents set `e` delivered at `t`: no member without one signature where
-// the destination takes each at its own (`ftNoOneClo`) while it, or a reached set holding it, is
-// called by value; its delivered signatures agree (`ftSigsAgree`); and, at a function type, every
-// set the worklist reaches from it (`ftExternReach`) agrees too and returns one type there.
+// Whether one closure represents set `e` delivered at `t`, held at function type `slot`: no member
+// without one signature where the destination takes each at its own (`ftNoOneClo`) while it, or a
+// reached set holding it, is called by value; its delivered signatures agree (`ftSigsAgree`); and
+// every set the worklist reaches from it (`ftExternReach`) agrees, returns one type and is called
+// by value at `slot`'s signature only.
 export function ftCloCovers(
   e: i32,
   t: i32,
+  slot: i32,
   v: i32,
   d: FtDels,
   uses: {[i32]: i32[]},
@@ -299,10 +301,14 @@ export function ftCloCovers(
       if fnTagMembersWithin(e, s) && (uses[s] ?? []).length > 0 { return false }
     }
   }
-  const o = if t >= 0 { tyAt(nonNullTy(t)) } else { null }
+  const o = if slot >= 0 { tyAt(nonNullTy(slot)) } else { null }
   if !(o is TyFunc) { return true }
   for s in reach {
-    if s != e && (ftRetsApart(s, o.fnParamTypes) || !ftSigsAgree(s, d)) {
+    if s != e
+      && (ftRetsApart(s, o.fnParamTypes)
+        || !ftSigsAgree(s, d)
+        || ftUsedOffSig(uses[s] ?? [], slot)
+        || ftCalledOpen(uses[s] ?? [])) {
       return false
     }
   }
@@ -347,6 +353,17 @@ function ftSigsAgree(e: i32, d: FtDels): boolean {
     if one && mt >= 0 && (tyHasHole(mt) || tyHasTyVar(mt)) { return false }
   }
   return true
+}
+
+// Whether a call of `calls` goes through a callee typed open, at a hole or a type parameter: the
+// call takes its signature there, which no closure at one closed signature does.
+function ftCalledOpen(calls: i32[]): boolean {
+  for c in calls {
+    const cn = nodeAt(c)
+    const ft = if cn is Call && cn.callFn >= 0 { nodeTyIxOf(parenPeelIx(cn.callFn)) } else { -1 }
+    if ft >= 0 && (tyHasHole(ft) || tyHasTyVar(ft)) { return true }
+  }
+  return false
 }
 
 // Whether two of set `e`'s members give known results that differ at parameter types `pt`: no
@@ -439,9 +456,16 @@ export function ftExtOk(
   const st = if lit { ftSetSlotTy(nodeTyIxOf(v), t, e, true, false, Map()) } else { t }
   return !(ext[e] ?? false)
     && !(armed[e] ?? false)
-    && ftCloCovers(e, t, d.dlVal[di], d, uses)
+    && ftCloCovers(e, t, ftHeldSlotTy(v, lit, st, t, e), d.dlVal[di], d, uses)
     && !ftUsedOffSig(uses[e] ?? [], st)
     && !ftUnionSiteTakes(e, ftFnUnion(t))
+}
+
+// The function type a literal `v` delivered at `t` holds set `e` at: `st`, its record field's, or
+// the list element or map value its walk with `t` reaches holding `e`.
+function ftHeldSlotTy(v: i32, lit: boolean, st: i32, t: i32, e: i32): i32 {
+  if st >= 0 || !lit { return st }
+  return ftSetSlotTy(nodeTyIxOf(v), t, e, false, true, Map())
 }
 
 // The function type delivery type `dt` holds at the slot in a record field where value type `vt`
