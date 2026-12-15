@@ -172,7 +172,8 @@ calls the walk all recorded; the gaps, each removed by the step named:
   element place is judged at its element's storage signature where that type is closed: today's
   list storage stores a declared member at its place's element type, not at its recorded creation's,
   so a call at any other signature is refused there. At an open element type the storage is not
-  known and the member is not judged; storage at the creation's own closes with FNREP R2c. A
+  known, and the member is judged only where no unit of it is built at the call's own closed
+  signature; storage at the creation's own closes with FNREP R2c. A
   class left out of the producer (unseen, met after the walk, a creation with no closure node) and
   a member with no closure signature are not refused either; they close when those calls are
   walked. The refusal goes with [`bundle-at-creation`](bundle-at-creation.md) step 2, which
