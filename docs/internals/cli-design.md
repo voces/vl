@@ -590,8 +590,8 @@ across every suite.
 
 ### `vl std` — the sibling of `vl seed`
 
-`vl seed` exists so an editor can ask an installed `vl` for the compiler that
-matches it; `vl std` is the same rung for the sources. `--list` and `--hash` say
+`vl seed` writes a development tree's seed for a tool to bundle (a released `vl` refuses: it
+embeds the native form, which V8 cannot run); `vl std` answers the same for the sources. `--list` and `--hash` say
 what is in the binary, `--dump <dir>` writes it out, and a bare `vl std` answers the
 other question — which std THIS run will use, and whether the two differ.
 

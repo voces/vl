@@ -222,7 +222,7 @@ enter the CLI pump:
 | the module gate | `cliHasTplHole`/`cliNeedsModules`, `cli_util.vl:207,243` | `has_template_hole`, `main.rs:2054` |
 
 **Only the last one is guarded.** `tests/module_gate_agreement_test.ts` reads all four
-implementations, pins them to a shared case table (`tests/support/moduleGateCases.ts`), and
+implementations, pins them to a shared case table (`tests/fixtures/module-gate-cases.tsv`), and
 fails if any grows a private twin. Nothing does the equivalent for the other three:
 `engineFailOffset` appears in `compiler/*.vl` and in `main.rs` and in **no test file**.
 

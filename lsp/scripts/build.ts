@@ -3,11 +3,11 @@
 // compiler seed beside them. Run as `npm run lsp:build`; `npm run lsp:dev` rebuilds the server
 // on change and skips the seed.
 //
-// The seed is rung 5 of the LSP's seed ladder (`wasmCheckerNode.ts`): it makes the extension work
+// The seed is rung 4 of the LSP's seed ladder (`wasmCheckerNode.ts`): it makes the extension work
 // in a workspace that is not this repo. First hit wins: this checkout's `build/vl-compiler.wasm`
-// (the bundle is built from this tree, so it carries this tree's compiler), then an installed
-// CLI's `vl seed --out`. A missing seed is not an error: CI builds the bundle on a box with no
-// seed to prove it compiles, and the extension degrades to the remaining rungs at runtime.
+// (the bundle is built from this tree, so it carries this tree's compiler), then a development
+// CLI's `vl seed --out` (a released `vl` refuses: its seed is the native form). A missing seed is
+// not an error: CI builds the bundle on a box with no seed to prove it compiles.
 import * as esbuild from "esbuild";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync } from "node:fs";
@@ -57,7 +57,7 @@ const fromCheckout = (): boolean => {
   }
 };
 
-// A missing `vl` and a build too old to know `seed` both leave a non-zero status.
+// A missing `vl`, a build too old to know `seed` and a released `vl` all leave a non-zero status.
 const fromCli = (): boolean => spawnSync("vl", ["seed", "--out", SEED]).status === 0;
 
 const bundleSeed = (): void => {
@@ -68,9 +68,9 @@ const bundleSeed = (): void => {
     console.log("bundled seed: dist/vl-compiler.wasm (from `vl seed`)");
   } else {
     console.log(
-      "no seed to bundle — rung 5 will be absent. " +
+      "no seed to bundle — rung 4 will be absent. " +
         "The extension still resolves a seed from vl.compilerWasm, " +
-        "$VL_COMPILER_WASM, the workspace build/ dir, or `vl seed`.",
+        "$VL_COMPILER_WASM or the workspace build/ dir.",
     );
   }
 };

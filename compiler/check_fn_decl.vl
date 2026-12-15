@@ -54,7 +54,6 @@ import {
   StrLit,
   TypeRef,
   Unary,
-  WhileStmt,
   annTsOf,
   arenaSetNode,
   blockTailIsDead,
@@ -90,7 +89,6 @@ import {
   collapsedTy,
   fsbCallIx,
   isStmtNode,
-  loopCarriesValue,
   markCollapsedBinding,
   markCollapsedRet,
 } from "./check_bind_rows"
@@ -237,7 +235,6 @@ import { armLit, njFnIx, njFnIxSet } from "./check_nj_join"
 import {
   checkNotEmitterIntrinsic,
   checkNotNestedBinOpDecl,
-  checkParamNestedFnClash,
   checkSelfFnReachable,
   checkTrailingChainTotal,
   noteInferredRet,
@@ -260,6 +257,7 @@ import {
 } from "./check_redundant_annot"
 import { recordRedundantRet } from "./check_redundant_ret"
 import {
+  blockTailIsValue,
   braceNameNote,
   nameToTyAt,
   tErr,
@@ -274,6 +272,7 @@ import {
 } from "./check_rollback"
 import {
   declDepthOf,
+  declLayerSharedBy,
   declareDecl,
   scopeHideAbove,
   scopeHideEnter,
@@ -1295,9 +1294,34 @@ export function nestedFnHoist(stmts: i32[]) {
       let ret = hoistRetTy(s, six)
       if ret == -2 && settledMemoOf(six) >= 0 { ret = settledMemoOf(six) }
       declareDecl(six, s.fnName, mkFuncTy(hoistParamTys(s, six), ret))
+      // A second binding of the name in this frame is a redeclaration (statements.md S3.3).
+      const prev = if inferQuiet || monoRecheckDepth > 0 { -1 } else { declLayerSharedBy(six, T.frames.length - 1) }
+      if prev >= 0 { tErr(nestedFnRedeclMsg(s.fnName, prev), six) }
     }
   }
   return 0
+}
+
+// The refusal of function `name` declared where `prev`, a parameter or another function of its
+// block, already binds the name in the same scope.
+function nestedFnRedeclMsg(name: string, prev: i32): string {
+  const fix = "; rename one, or declare the function in an inner block"
+  if nodeAt(prev) is Param {
+    return "redeclared "
+      + name
+      + ": the parameter `"
+      + name
+      + "` and the function `"
+      + name
+      + "` declared in the same body are one scope"
+      + fix
+  }
+  return "redeclared "
+    + name
+    + ": two bindings named `"
+    + name
+    + "` are declared in one block"
+    + fix
 }
 
 // The hoisted parameter types of named function `s` at `six`, top-level or a block's, one per
@@ -1467,7 +1491,6 @@ function fnDeclDeclareParams(
     const pn1 = nodeAt(params[0])
     if pn1 is Param { narrowFreshBinding(params[0], pn1.parName, fnIx) }
   }
-  checkParamNestedFnClash(n, params)
 }
 
 // The type the body reads parameter `i` of `fnIx` at: a storage-parametric declaration's readonly
@@ -2182,26 +2205,6 @@ function armsTailPure(t: i32): boolean {
     }
   }
   return pure > 0
-}
-
-// Whether some arm of `if` `tl` ends in a value it yields, rather than every arm exiting.
-function blockTailLeafYields(tl: i32): boolean {
-  const leaves: i32[] = []
-  tailValueLeaves(tl, leaves)
-  for lf in leaves {
-    if !isStmtNode(lf) && !stmtAlwaysExits(lf) { return true }
-  }
-  return false
-}
-
-// Whether statement `tl`, ending a block body, is that body's value under today's rule; the
-// statement kinds `isStmtNode` names are values only as a value `if`, `match` or loop.
-function blockTailIsValue(tl: i32): boolean {
-  const t = nodeAt(tl)
-  if t is IfStmt { return !ifYieldsNoValue(tl) && blockTailLeafYields(tl) }
-  if t is WhileStmt { return t.whileBlk == 1 || loopCarriesValue(tl) }
-  if t is MatchExpr { return !stmtAlwaysExits(tl) }
-  return !isStmtNode(tl)
 }
 
 // The signature of a binding whose initializer is a lambda with its result written, or -1: a body

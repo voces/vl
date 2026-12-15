@@ -3,13 +3,13 @@
 // Kind: report
 // Run by hand: on a perf PR, to state its effect with an interval (docs/internals/perf-fuel-blind-2026-12.md).
 // Siblings: scripts/perf/profile-phases.vl splits one profile by phase; this compares two whole runs.
-//
 //     vl run scripts/perf/wall-ab.vl -- [--runs 9] [--warm 1] <command A...> --vs <command B...>
 //
 // Each round runs both arms, alternating which goes first. Per arm: the median, min and max of wall
 // and of CPU (the child's user plus system time). The effect is B against A: the Hodges-Lehmann
 // shift (the median of every pairwise B - A difference) with its exact 95% interval, and the exact
-// two-sided Mann-Whitney p. Both commands must exit 0 on every run; one that does not stops it.
+// two-sided Mann-Whitney p. Each run must exit 0. An arm with no `--compiler` runs a tree's native
+// seed form when one exists, so name the seed on both arms or set `VL_NATIVE_SEED=0`.
 
 import { exit, runProgram } from "std:process"
 import { IoError } from "std:fs"
@@ -17,6 +17,7 @@ import { programArgs } from "std:args"
 import { Utf8Error } from "std:utf8"
 import { padLeft, parseI32, toFixed } from "std:fmt"
 import { monotonicNanos } from "std:time"
+import { median } from "std:stats"
 import { die } from "../lib/common"
 
 const USAGE = "usage: vl run scripts/perf/wall-ab.vl -- [--runs N] [--warm K] <command A...> --vs <command B...>"
@@ -49,13 +50,6 @@ function sorted(xs: f64[]): f64[] {
     out[i] = x
   }
   return out
-}
-
-function median(xs: f64[]): f64 {
-  const s = sorted(xs)
-  const n = s.length
-  if n == 0 { return 0.0 }
-  return if n % 2 == 1 { s[n / 2] } else { (s[n / 2 - 1] + s[n / 2]) / 2.0 }
 }
 
 // The exact null distribution of the Mann-Whitney U for samples of `m` and `n`: entry `u` counts
@@ -129,7 +123,7 @@ function effect(a: f64[], b: f64[]): Effect {
   }
   const lo = if c >= 1 { d[c - 1] } else { d[0] }
   const hi = if c >= 1 { d[d.length - c] } else { d[d.length - 1] }
-  return { shift: median(d), lo, hi, p: p / total }
+  return { shift: (median(d) ?? 0.0), lo, hi, p: p / total }
 }
 
 function f1(x: f64): string { return padLeft(toFixed(x, 1), 9, " ") }
@@ -146,10 +140,12 @@ function report(what: string, a: f64[], b: f64[]) {
   }
   const sa = sorted(a)
   const sb = sorted(b)
-  const ma = median(a)
+  const ma = (median(a) ?? 0.0)
   print("\{what} ms   median      min      max")
   print("  A    \{f1(ma)} \{f1(sa[0])} \{f1(sa[sa.length - 1])}")
-  print("  B    \{f1(median(b))} \{f1(sb[0])} \{f1(sb[sb.length - 1])}")
+  print(
+    "  B    \{f1((median(b) ?? 0.0))} \{f1(sb[0])} \{f1(sb[sb.length - 1])}",
+  )
   const e = effect(a, b)
   const apart = sa[sa.length - 1] < sb[0] || sb[sb.length - 1] < sa[0]
   print(

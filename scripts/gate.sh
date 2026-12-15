@@ -243,31 +243,11 @@ cpusec() { local tot=0 p m x
            for p in "$@"; do m=${p%%m*}; x=${p#*m}; x=${x%s}; tot=$(awk -v t="$tot" -v m="$m" -v x="$x" 'BEGIN { print t + m * 60 + x }'); done
            printf '%s' "$tot"; }
 
-# THE SUITE ROWS' FILE SETS, derived here so each file runs in exactly ONE row: 46 ran
-# twice and 2 ran three times, which is that much extra contention on the two rows whose
-# verdict IS a measurement (`scaling shape`, `self-compile time`). gate.sh only — deno.json
-# and ci.yml keep the full set, CI running them as separate jobs (pass-2 survey §7).
-#
-# A file the three single-file rows below own leaves both lists, so the dedicated row is
-# the only place it runs. vl_scaling_shape_test.ts is the one that must: its runtime pairs
-# grade a CPU RATIO, and measured concurrently with itself that grades the box (its compile
-# pairs grade guest fuel, which load cannot move). The other two are pure
-# file scans — no seed, no SELFHOST_NATIVE_ALIGN — so they run identically wherever they land.
+# THE SCALING-SHAPE FILE runs only in its own row: its runtime pairs grade a CPU RATIO, and
+# measured concurrently with itself that grades the box (its compile pairs grade guest fuel,
+# which load cannot move). Row 1 ignores it.
 OWN_ROW='tests/vl_scaling_shape_test.ts'
-# Filtered in bash, not with `--ignore`: `--ignore` next to an explicit multi-glob file
-# LIST is order-sensitive (measured: the same flag, same files, excluded the file with one
-# argument order and not another).
-CI_NATIVE=$(ls tests/vl_*_test.ts | grep -vxF "$OWN_ROW")
-DEDUPE=$(printf '%s\n%s\n' "$CI_NATIVE" "$OWN_ROW" | sort -u | paste -sd, -)
 
-# ROW 1 TAKES THE COMPLEMENT. `deno task test` is the row that gives way, not ci-native:
-# every `ignore:` in the 57 files reading SELFHOST_NATIVE_ALIGN is a NEGATIVE gate, so
-# ci-native's face is a strict SUPERSET, and the other 46 run identically either way.
-#
-# $CI_NATIVE is deliberately UNQUOTED — the word split on its newlines is what
-# turns the list into argv, and they hold `tests/<name>.ts` and nothing else. Through a
-# `bash -c` instead, every newline would be a COMMAND separator (measured: 78 of
-# ci-native's 79 files ran as commands, rc=126).
 # THE CORPUS ORACLE (tests/cases_wasm_{0..3}_test.ts) is the V8 face of the ~5,300-fixture
 # tests/cases corpus, and it carries the corpus's content here: @error message text and spans,
 # @warning/@hint/@info, and an error-tier lint on a case that declares none. Neither face covers
@@ -275,13 +255,11 @@ DEDUPE=$(printf '%s\n%s\n' "$CI_NATIVE" "$OWN_ROW" | sort -u | paste -sd, -)
 # and the whole-graph `vl check` of a multi-file case (a mutation of each reds one face only).
 # GATE_V8_CORPUS=0 drops the oracle from row 1 (checks-suites runs it in CI).
 ORACLE=$(ls tests/cases_wasm_*_test.ts | paste -sd, -)
-[ "${GATE_V8_CORPUS:-1}" = 1 ] && ROW1_IGNORE="$DEDUPE" || ROW1_IGNORE="$DEDUPE,$ORACLE"
+[ "${GATE_V8_CORPUS:-1}" = 1 ] && ROW1_IGNORE="$OWN_ROW" || ROW1_IGNORE="$OWN_ROW,$ORACLE"
 # shellcheck disable=SC2086
 run "deno task test"           deno test --preload tests/support/signal_guard.ts -A --no-check --parallel --ignore="$ROW1_IGNORE" tests/
-# The corpus alignment (`vl test` over tests/vl-align), then the row's Deno files.
-ci_native_align() { VL_WASM_TOOLS= bash scripts/vl-test.sh "" "" tests/vl-align && "$@"; }
-# shellcheck disable=SC2086
-run "ci-native"                ci_native_align env SELFHOST_NATIVE_ALIGN=1 deno test --preload tests/support/signal_guard.ts -A --no-check --parallel $CI_NATIVE
+# The corpus alignment: `vl test` over tests/vl-align (scripts/lib/directives.vl).
+run "ci-native"                env VL_WASM_TOOLS= bash scripts/vl-test.sh "" "" tests/vl-align
 # tsc --noEmit over the root tree and lsp/ (deno-deprecation.md, "Typecheck and lint"). The
 # suites run with types stripped and esbuild does not check, so a type error is caught only here.
 run "tsc"                      bash -c 'node_modules/.bin/tsc -p tsconfig.json && node_modules/.bin/tsc -p lsp/tsconfig.json'

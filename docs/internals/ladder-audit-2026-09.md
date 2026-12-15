@@ -577,8 +577,8 @@ arm. REACHED, and user-visible in the editor. — CLOSED (#2219).**
 > comment/quote/`\{` anchors — in BOTH quoted forms since plain strings began to
 > interpolate, which is what the `holes` flag and the STRING-arm anchor pin — and refuses
 > the stale sentence tree-wide. The behavioural table
-> is shared (`tests/support/moduleGateCases.ts`, 21 rows) and re-run by three executors:
-> the pure TS gate, the native `vl check` (`tests/vl_module_gate_test.ts`, which exercises
+> is shared (`tests/fixtures/module-gate-cases.tsv`, 21 rows) and re-run by three executors:
+> the pure TS gate, the native `vl check` (`tests/vl/module_gate.test.vl`, which exercises
 > the Rust host's gate and `cliNeedsModules` in series), and the seed-backed LSP checker.
 > After: `export { helper } from "./nope"` reports the diagnostic in the LSP, at every
 > spelling probed (indented, no space before the brace, on a later line). Sabotage-tested
