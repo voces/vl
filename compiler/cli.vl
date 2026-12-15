@@ -20,6 +20,8 @@ import { helpCommand, helpIsCommand, helpStyled, helpSuggest } from "./cli_help"
 import {
   typeAt,
   typeByNames,
+  typeListing,
+  typeListingOf,
   typeRecJson,
   typeRecText,
   typeUnmatched,
@@ -135,6 +137,7 @@ import {
   srcReset,
   srcSetStr,
   stdExportsText,
+  symCheckedRoot,
   vcDiagCode,
   vcDiagData,
   vcDiagMsg,
@@ -254,6 +257,8 @@ const CMD_READ_FILE_BYTES = 16  // read file `cliCmdPath` into `cliBytesIn`; com
 const CMD_REALPATH = 17         // resolve `cliCmdPath` to its real path; commit it as a file read
 const CMD_READ_STDIN_BYTES = 18 // read stdin into `cliBytesIn`; commit found
 const CMD_DEFINE = 19           // `vl test`: `cliCmdData` is one `--extern NAME=VALUE` spec
+const CMD_CACHE_GET = 20        // look up the cache entry `cliCmdPath` (kind) + `cliCmdData` (key)
+const CMD_CACHE_PUT = 21        // store `cliCmdData` under the lookup a miss left open
 
 // The process exit codes (`docs/internals/cli-design.md` §Exit codes). The host reports
 // the same table, and `tests/node/meta/cli_host_tables.ts` holds the two equal.
@@ -298,6 +303,8 @@ const ST_WI_READ = 29         // got a root's source, read for its imports befor
 const ST_A2L = 30             // got the answer to a `vl addr2line` request (`addr2line.vl`)
 const ST_ARGS = 31            // got the answer to a command-line request (`cli_args.vl`)
 const ST_DEFINE = 32          // the host took one `--extern`; hand it the next
+const ST_TYPE_CACHED = 33     // got `vl type`'s cache lookup for its file's listing
+const ST_TYPE_STORED = 34     // the host took the listing a cold `vl type` computed
 
 // ── protocol state ────────────────────────────────────────────────────────────
 let cliArgs: string[] = []      // committed argv (cliArgs[0] = the subcommand)
@@ -329,8 +336,9 @@ let cliNoValidate = 0      // --no-validate: emit under --codegen, skip the engi
 let cliTestEmitRefusal = 0 // --test-emit-refusal: the harness's emit-refusal hook (tests only)
 let cliValidateMsg = ""    // the engine's rejection for the current file ("" = valid)
 let cliJson = 0
-// `vl type`: the `--at` positions as written (`L:C`), in order.
+// `vl type`: the `--at` positions as written (`L:C`), in order, and the file's listing.
 let cliTypeAts: string[] = []
+let cliTypeListingText = ""
 let cliColor = 0
 let cliSeverity = "error"
 let cliSeverityGiven = 0
@@ -693,6 +701,7 @@ export function cliArgReset() {
   cliValidateMsg = ""
   cliJson = 0
   cliTypeAts = []
+  cliTypeListingText = ""
   cliColor = 0
   cliDefines = []
   cliDefineIdx = 0
@@ -5194,8 +5203,9 @@ function cliStepStart() {
 }
 
 // ── vl type ──────────────────────────────────────────────────────────────────
-// `vl type <file> [name]... [--at L:C]... [--json]`: the file is checked as `vl check` checks
-// a named file, with the symbol tables on and no emit, then each query is answered from them.
+// `vl type <file> [name]... [--at L:C]... [--json]`: every query filters the file's listing
+// (`cli_type.vl`), asked of the host's cache first; a miss checks the file as `vl check` checks a
+// named one, symbol tables on and no emit, and hands the listing back.
 function cliTypeBegin() {
   if cliTargets.length == 0 {
     return cliUsageStop(
@@ -5212,6 +5222,19 @@ function cliTypeBegin() {
   cliFiles = [cliTargets[0]]
   cliFileFromDir = [0]
   cliFileIdx = 0
+  cliCurFile = cliTargets[0]
+  cliCmdPath = "type"
+  cliCmdData = "listing\n" + cliTargets[0]
+  cliState = ST_TYPE_CACHED
+  return CMD_CACHE_GET
+}
+
+// ST_TYPE_CACHED: serve a cached listing, or check the file for a fresh one.
+function cliStepTypeCached() {
+  if cliFileFound != 0 && typeListingOf(cliFileSrc) != null {
+    cliTypeListingText = cliFileSrc
+    return cliTypeServe()
+  }
   return cliStartFile()
 }
 
@@ -5241,22 +5264,33 @@ function cliTypeNat(s: string): i32 {
   return v
 }
 
-// Run the symbol check over the staged file and print each query's records: the names'
-// first, then each `--at`'s; with neither, every declaration. A query nothing answers is
-// named on stderr and makes the exit 1.
+// Run the symbol check over the staged file, write its listing and hand it to the host to keep.
 function cliTypeAnswer() {
   const rc = checkSrcSym()
-  const names = cliTargets.slice(1, cliTargets.length)
-  const lines: string[] = []
+  cliTypeListingText = typeListing(rc, symCheckedRoot())
+  cliCmdData = cliTypeListingText
+  cliState = ST_TYPE_STORED
+  return CMD_CACHE_PUT
+}
+
+// Print each query's records from the listing: the names' first, then each `--at`'s; with
+// neither, every declaration. A query nothing answers is named on stderr and makes the exit 1.
+function cliTypeServe() {
+  const l = typeListingOf(cliTypeListingText)
   cliOut = []
   cliExit = EXIT_OK
-  if rc == 1 {
+  if l == null {
+    return cliUsageStop("type: the listing of " + cliCurFile + " is malformed")
+  }
+  const names = cliTargets.slice(1, cliTargets.length)
+  const lines: string[] = []
+  if l.rc == 1 {
     cliOut.push(
       "type: " + cliCurFile + " has a parse error; the answers cover what parsed",
     )
   }
   if names.length > 0 || cliTypeAts.length == 0 {
-    const recs = typeByNames(names)
+    const recs = typeByNames(l, names)
     for r in recs {
       lines.push(if cliJson != 0 { typeRecJson(r) } else { typeRecText(r) })
     }
@@ -5267,7 +5301,7 @@ function cliTypeAnswer() {
   }
   for at in cliTypeAts {
     const pos = cliTypePos(at)
-    const r = typeAt(pos[0], pos[1])
+    const r = typeAt(l, pos[0], pos[1])
     if r == null {
       cliOut.push("type: no name at " + cliCurFile + ":" + at)
       cliExit = EXIT_FAILED
@@ -5276,7 +5310,7 @@ function cliTypeAnswer() {
     }
   }
   let text = ""
-  for l in lines { text = text + l + "\n" }
+  for line in lines { text = text + line + "\n" }
   cliJsonOut = text
   return cliBeginPrint()
 }
@@ -5672,5 +5706,7 @@ export function cliNext() {
   }
   if st == ST_ARGS { return cliArgsServe(argsResume(cliFileFound, cliBytesIn)) }
   if st == ST_DEFINE { return cliStepDefine() }
+  if st == ST_TYPE_CACHED { return cliStepTypeCached() }
+  if st == ST_TYPE_STORED { return cliTypeServe() }
   return CMD_DONE
 }
