@@ -195,6 +195,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/fnrep_state.vl:fnrepLeafSet`: the id leaf of each creation the walk saw that names
     its member, by (`fnStmts` slot, source): its member's id in a Tag class, none in a Closure
     class; an undo clears it. Two classes creating at one key are both held (`held-shared-node`).
+  - `compiler/check_elab_cap.vl:fnTagConvNote` (fed by `compiler/check_assignable.vl:fvaMakerRowAt`):
+    the conversion rows, one per maker converted at a closed result, each with its result's set.
+    Read by the conversion entries (`fnTagConvRows`) and by the tag decision through
+    `fnTagConvSetsApart`.
   - Legacy co-producer, run first, removed by FNREP R4-6: `compiler/check_fn_tag.vl:fnTagDecide`, the check's tag decision (its
     rule is `ftDecideByRule`, below). It marks each set it tags and that set's leaves through
     `compiler/check_elab_cap.vl:fnTagMark` and `fnTagLeafJoin` (`fnTagLeafId`, `fnTagLeafSetOf`),
