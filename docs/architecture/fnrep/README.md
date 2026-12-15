@@ -259,7 +259,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     that does (`ftParamOnlyCalled`), and it is neither stored nor met by a closure nor held by a
     capture cell, it is an id, each call dispatching to the member's instance at its signature, a
     lambda member included. A whole delivery (an escape at a closed function
-    type, a value bound under a written type, a record literal's field) makes a set an extern only
+    type, a bare hole read off a parameter included, which carries the sets the callers hand that
+    parameter (`ftEscSets` over `ftHoleRootTys`); a value bound under a written type; a record
+    literal's field) makes a set an extern only
     where one closure represents it (`compiler/check_fn_tag_sig.vl:ftCloCovers`): not where a member
     has no one signature and the destination takes each member at its own (two or more members at a
     closed function type, or a record literal's field); not where a join, or a lambda, one storage,
