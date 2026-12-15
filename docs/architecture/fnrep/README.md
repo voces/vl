@@ -565,6 +565,9 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   `ftLitLambdaCallNodes`): a `const`-bound maker (its closure created through a function-value
   cell), a hole parameter a by-name call handed the forwarder, a `let`-bound record, or a lambda a
   nested literal holds; running them folds into FNREP R4-6.
+- Gap: a map whose values are a tagged set's ids, handed to an un-annotated parameter under a
+  non-string key, is walked at the string-keyed map's storage; the check refuses the walk
+  (`fnTagDecide`), and running it needs the walk lowered at the instance's key type.
 - Gap: the check's rule makes a set an extern where any one of its whole deliveries passes
   `ftCloCovers`, not only where every delivery does; it folds into one per-set decision over the
   gathered deliveries, removed with the check's rule by FNREP R4-6.
