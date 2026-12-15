@@ -99,6 +99,26 @@ line `<file>: error [1:16]` with that message, then `Found 1 error. (type error)
 > Why: A script or reader that matches one command's report must match every command's, and a
 > second format is a second contract to keep in step. A script matches the `--concise` form.
 
+<a id="d2-7"></a>**D2.7** An error about a name that resolves to nothing says what the author likely meant,
+after the error; the note never changes what is refused. An undeclared name is told that it names
+a type, else the nearest name in scope, else an export, of the program or of `std`, spelled as the
+name and a capitalised suffix (`cos` for `cosF64`), else the nearest export, each export with the
+import to write. A member read on a type that is not a `flat` record (`T.m`) is told that `T` is a
+type; over a union of string literals, the note names the literal `m` spells, whatever its case.
+
+```vl
+print(cos(1.0)) // refused: undeclared identifier 'cos'; did you mean 'cosF64' or 'cosF32'?
+```
+
+```vl
+type FileKind = "file" | "dir"
+const k: FileKind = FileKind.Dir // refused: `FileKind` is a type, not a value, so `FileKind.Dir` reads nothing
+```
+
+> Why: A reader arriving from another language writes its spelling first (`Math.cos`, an
+> enum's member), and the error is where it learns VL's; a note that names the spelling to write
+> saves a search of the documentation.
+
 ## <a id="d3"></a>D3. Findings
 
 <a id="d3-1"></a>**D3.1** A warning, info or hint is a finding. Every finding carries a `code`: a stable
