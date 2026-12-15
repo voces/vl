@@ -876,6 +876,8 @@ let btSeq = 0
 let btHoisted: i32[] = []
 // The first scope row of the innermost block: rows from it on are that block's own `type`s.
 let btBlockFloor = 0
+// The module scope's `type` names, which take no scope row: they are not renamed.
+let btTopNames: string[] = []
 // The declaration currently being parsed, when it is body-scoped: its mangled
 // base, or "" at module scope. Read by the five `mkTypeDecl`/`mkUnionDecl` exits.
 let btPendingBase = ""
@@ -884,6 +886,18 @@ let btPendingBase = ""
 // match, which IS the shadowing rule: an inner `type P` hides an outer one, and
 // an outer one hides the module-scope declaration (which is not in this table at
 // all, so an unmatched name falls through to module resolution unchanged).
+// Whether the innermost scope already declares a `type` named `name`: the innermost block's own
+// rows (from `btBlockFloor`), or at module scope the module's `type`s.
+function btDeclaredInScope(name: string): boolean {
+  if btDepth == 0 { return strListHas(btTopNames, name) }
+  let r = btBlockFloor
+  while r < btNames.length {
+    if btNames[r] == name { return true }
+    r = r + 1
+  }
+  return false
+}
+
 function btLookup(name: string): i32 {
   let i = btNames.length - 1
   while i >= 0 {
@@ -3026,26 +3040,24 @@ function parseTypeDecl(flatAt: i32) {
   // list of positions. The row is pushed here so a recursive local type resolves its own
   // name, and popped by the enclosing block's `btTrimTo`, not here.
   btPendingBase = ""
+  // A second `type` of one name in one scope binds it twice (statements.md S3.3), at any depth.
+  const srcName = if gpBase != "" { gpBase } else { name }
+  if nameTok >= 0 && btDeclaredInScope(srcName) {
+    // It consumes nothing, so the rest of the program is still checked.
+    dgMarkLossless(P.diags.length)
+    P.diags.push(
+      {
+        msg: "redeclared "
+          + srcName
+          + ": two types named `"
+          + srcName
+          + "` are declared in one scope",
+        at: nameTok,
+      },
+    )
+  }
+  if btDepth == 0 { btTopNames.push(srcName) }
   if btDepth > 0 {
-    // A second `type` of one name in one block binds it twice in one scope (statements.md S3.3).
-    const srcName = if gpBase != "" { gpBase } else { name }
-    let r = btBlockFloor
-    while r < btNames.length {
-      if btNames[r] == srcName && nameTok >= 0 {
-        P.diags.push(
-          {
-            msg: "redeclared "
-              + srcName
-              + ": two types named `"
-              + srcName
-              + "` are declared in one block",
-            at: nameTok,
-          },
-        )
-        r = btNames.length
-      }
-      r = r + 1
-    }
     const scoped = parseTypeDeclScopeRow(name, gpBase, gpNames)
     name = scoped.name
     gpBase = scoped.gpBase
@@ -6033,6 +6045,7 @@ export function parseProgram() {
   btPendingBase = ""
   btNames = []
   btBlockFloor = 0
+  btTopNames = []
   btBases = []
   btArgs = []
   btIsNew = []
