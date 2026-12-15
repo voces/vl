@@ -1,67 +1,83 @@
-# Destructuring in `for` and `const` (`for-patterns`)
+# Record patterns in `const`, `let` and `for` (`for-patterns`)
 
 [Architecture](../README.md) › [Proposals](README.md) › `for-patterns`
 
-**Status:** planned. Raised by #13025 ("destructuring in `for` (`for [dx, dy] in …`), with tuple
-types").
+**Status:** planned
 
-**Spec it would change:** [records.md T6.3](../../spec/records.md#t6-3) ("no tuples and no
-destructuring", owner 2026-09-29 (B)), [statements.md S5](../../spec/statements.md) (`for`),
-[OPEN-QUESTIONS Q16](../../spec/OPEN-QUESTIONS.md#q16) (tuple types, owner note 2026-12-05, "we
-don't need to build it now"), `docs/internals/open-rulings.md` A-destructure (open).
+**Spec it would change:** [records.md T6.3](../../spec/records.md#t6-3) (no tuples; no
+destructuring), [statements.md](../../spec/statements.md) S2 (declarations), S3.3 (one binding per
+name in a scope) and S5.4/S5.5 (`for`), [OPEN-QUESTIONS Q16](../../spec/OPEN-QUESTIONS.md#q16)
+(tuple types). T6.3's "no tuple syntax" is owner-set and stays; its "no destructuring" half is
+not owner-set, so it is this proposal's to change.
 
-**Invariant.** A pattern binds names to fields read from one value, and is checked against that
-value's type: it never constructs a type, never tests, and never fails at run time.
+**Invariant.** A pattern is a spelling of field reads of one value, evaluated once: each name is
+bound exactly as the plain spelling `const n = v.f` (or `let`, or a `for` element) would bind it,
+to what `v.f` reads. It never constructs a type, never tests, and never fails at run time.
 
-## What is ruled and who ruled it
+## Proposed rule
 
-- No tuple types and no tuple syntax: the **owner**, 2026-09-29 (B) (T6.3), restated as an owner
-  note on 2026-12-05 (Q16). A lane or the coordinator cannot reopen it; `for [dx, dy] in …` with a
-  tuple element type needs the owner.
-- Object, array and parameter destructuring: **open** (A-destructure), with list destructuring
-  bounded by the no-tuples ruling. This part the coordinator can rule.
-
-## Proposal
-
-A **record pattern** `{ a, b: name }` where a `const`, a `let` or a `for` binds a name:
+A **record pattern** `{ a, b: n }` may stand where `const`, `let` or `for` binds a name.
 
 ```vl
 const DIRS = [{ dx: 0, dy: 1 }, { dx: 1, dy: 0 }]
 for { dx, dy } in DIRS { print(dx + dy) } // prints 1, 1
-const { dx: ex, dy: ey } = DIRS[0]
+const { dx: ex } = DIRS[0]
 print(ex) // prints 0
 ```
 
-- `{ a }` binds `a` to the value's field `a`; `{ a: n }` binds `n`. The value's static type must
-  have each named field: a record, a named record, or a union whose every arm has it, read as
-  `.a` reads it (so the binding's type is the field read's type, narrowing included). A pattern
-  naming a field the type lacks is refused at the pattern, naming the field.
-- No nesting, no defaults, no rest, no list patterns in this step (each is a later, separate
-  door). `let { a } = v` makes `a` a mutable local; it does not write back to `v`.
-- The value is evaluated once, then fields are read left to right (`stackify`'s order).
-- It is sugar: `for { dx, dy } in xs { B }` is `for e in xs { const dx = e.dx; const dy = e.dy; B }`
-  with `e` unnameable, so inference, narrowing and codegen see only field reads.
+```vl
+const p = { x: 1 }
+const { z } = p // refused: no field 'z' on {x: i32}
+```
 
-List patterns `[a, b]` stay out: on a `T[]` the length is not static, so a pattern would either
-trap on a short list (a run-time failure from a binding form) or need a fixed-length type, which
-T6.4 holds (D3804) and Q16 leaves to the owner.
+```vl
+const [a, b] = [1, 2] // refused: there are no list patterns; a list's length is not part of its type
+```
+
+- `{ a }` binds `a` to `v.a`; `{ a: n }` binds `n`. In a pattern `:` renames; it never annotates.
+  A type goes after the whole pattern: `const { a }: P = v`.
+- A name reads exactly what `.a` reads: a field, a getter (E11.5), a list's `length`. A union
+  reads as `.a` does: "field 'n' is not on every member of A | B — narrow with `is` first".
+- Binding kind is the plain spelling's: `const` and `let` as written; in `for`, each name is the
+  element variable's kind (assignable, S5.5). Assigning one never writes back to the value.
+- The value is evaluated once, before any binding; names are bound left to right. Two equal names
+  in one pattern, or a name already bound in the scope, are refused as S3.3 refuses them.
+- A name bound from a discriminant does not narrow the value it came from, as `const k = s.kind`
+  does not today.
+- No nesting, no defaults, no rest, no list or tuple patterns in this step; `{ a, b } = p` as an
+  assignment stays refused with its existing message.
+
+Why a second spelling of `const a = v.a`: a loop over a list of small records reads the same two
+or three fields on every line, and the pattern names them once at the loop head; it adds no
+meaning, so it costs nothing to read.
+
+## Prevents by construction
+
+A pattern name whose type or narrowing differs from the field read it stands for; a binding that
+can fail; a hidden temporary that captures or is captured by a user name.
+
+## Interface
+
+- **Producer:** the parser keeps a pattern node (`compiler/parser.vl:parseFor` and the declaration
+  parser), so `vl fmt`, hover and rename see what was written.
+- **Readers:** the binder (`compiler/bind.vl:bindProgram`) desugars it to one binding of an
+  unnameable temporary plus one field read per name, the temporary declared in the scope so no
+  user name resolves to it; the checker, narrowing and codegen see only the field reads.
 
 ## Prior art
 
-TypeScript object destructuring (`const { a, b: n } = v`) is the surface. Rust and Swift patterns
-are irrefutable in `let`/`for` exactly when no test is needed, which the record-only rule keeps;
-Rust and Swift tuple patterns are what the owner's no-tuples ruling declines. OCaml record patterns
-(`let { a; b = n } = v`) and Kotlin's `componentN` destructuring of data classes are the record
-form.
+TypeScript object destructuring is the surface (by name; `:` renames). Rust struct patterns and
+OCaml record patterns bind by name and are irrefutable in `let` and `for`, as here. Kotlin
+destructures positionally (`componentN`), Swift's `let` takes tuple patterns only, and Zig
+destructures tuples, arrays and vectors: the tuple camp, which T6.3 declines. TypeScript 4.6
+narrows a destructured discriminant's siblings; VL does not.
 
 ## Cost and reversibility
 
-Parser: a pattern where `const`, `let` and `for` take a name. Binder: one binding per field.
-Checker and everything after: nothing new (it desugars to field reads). A one-way door once
-built; list patterns and nesting stay openable.
+Parser and binder only. One-way once built (removing it refuses `const { dx } = DIRS[0]`); list
+patterns, nesting and parameter patterns stay openable.
 
 ## Open questions
 
-1. Rule A-destructure: record patterns in `const`, `let`, `for` (this proposal); parameter
-   patterns out of this step.
-2. Put tuple types (Q16) to the owner, or leave Q16 on demand.
+1. Rule record patterns in `const`, `let` and `for`; parameter patterns stay out of this step.
+2. Tuple types (Q16) stay with the owner, on demand.

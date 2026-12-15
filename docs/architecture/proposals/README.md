@@ -35,10 +35,10 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`bundle-at-creation`](bundle-at-creation.md) | no place stores a per-signature record of a function value; a call at `sᵢ` reaches `sᵢ`'s entry of its class's one representation |
 | [`write-sites`](write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and of the expressions that carry a value to them |
 | [`shape-walk`](shape-walk.md) | a shape function compiles to ordinary `inst` instances: its type match is decided at the key, an untaken arm is dead there, and a field walk is one sub-key per field |
-| [`home-methods`](home-methods.md) | a list's or a string's method call that nothing in scope takes finds its std home module's export, with no import; a free name never does |
-| [`field-defaults`](field-defaults.md) | a record field's omission is decided only at an object literal, against the type it is delivered to |
-| [`trig-names`](trig-names.md) | a float function has one home, `std:math`, and one spelling once a width-generic body is expressible |
-| [`for-patterns`](for-patterns.md) | a pattern binds names to fields of one value, checked against its type; it never tests and never fails |
+| [`home-methods`](home-methods.md) | a built-in head's home module is its STD1 module, so a list's or a string's method call nothing in scope takes finds its std export with no import |
+| [`field-defaults`](field-defaults.md) | a field's default is part of the record type's structure, read only by an object literal |
+| [`trig-names`](trig-names.md) | an undeclared stem of width-suffixed std exports is answered with those exports and the import |
+| [`for-patterns`](for-patterns.md) | a pattern is a spelling of field reads of one value: each name bound as its plain spelling would be |
 
 ## Lifecycle
 

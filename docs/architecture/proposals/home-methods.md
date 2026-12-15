@@ -2,62 +2,71 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `home-methods`
 
-**Status:** planned. Raised by #13025 ("a prelude for the common collection and string methods").
+**Status:** planned
 
 **Spec:** [M5.3](../../spec/modules.md#m5-3) (no prelude), [M5.4](../../spec/modules.md#m5-4),
 [E11.4](../../spec/expressions.md#e11-4) step 3 and [E11.6](../../spec/expressions.md#e11-6) (the
-home rung), [STD1.1](../../spec/std.md#std1-1) to [STD1.3](../../spec/std.md#std1-3). Row: D18522.
+home rung, already ruled and marked planned), [STD1.1](../../spec/std.md#std1-1) to
+[STD1.3](../../spec/std.md#std1-3). It adds no language rule.
 
-**Invariant.** A method call `x.f(…)` on a list or a string that no field, name in scope or
-built-in storage operation takes is looked up in the receiver's std home module, `std:array` or
-`std:str`, by the same lookup a named type's declaring module gets ([`recv-lookup`](recv-lookup.md)).
-A free name is never found that way.
+**Invariant.** A built-in head's home module is its STD1 module (`std:array` for a list, `std:str`
+for a string), and every reader of "the receiver type's module" gets that answer from one
+producer, so a method call `x.f(…)` that no field, name in scope or built-in method takes is
+looked up there by the same lookup a named type's declaring module gets. A free name is never
+found that way.
 
-## What the request asks, and what is already ruled
+## Prevents by construction
 
-The request is a prelude: `sorted`, `concat`, `join`, `filled`, `includes`, `startsWith`, `split`
-callable with no import. The owner's rulings of 2026-12-05 already answer it, and this proposal
-adds no language rule:
+A list's or a string's method reachable through one reader of the home module and not another
+(method call, operator, getter placement); a home-module function changing what a built-in method
+or a name in scope means; a module set that differs between the checker's lookup and the merged
+program it checks.
 
-- **No prelude for free names** (M5.3, its `Why:` line): `std:str` and `std:array` both export
-  `lastIndexOf`, and `indexOf` and `includes` collide too once the string built-ins move to
-  `std:str` (STD1.3), so a free-name prelude needs type-directed dispatch of a free call, which
-  M5.1 refuses. `filled(3, 0)` keeps its import; the existing refusal names it.
-- **The method spelling finds the home module** (E11.4 step 3, `[planned]`): `xs.sorted()`,
-  `xs.concat(ys)`, `s.startsWith("a")`, `s.split(",")` run with no import. This is the part of the
-  request that is owed, and it is D18522's capability.
+## Interface
 
-So the work is to build E11.4 step 3, plus one std change below.
+- **Producer.** `compiler/check_getter_effects.vl:homeModuleOf`, today keyed on the declared name
+  a receiver type was written through, gains one arm keyed on the type head: a list or a string
+  answers its STD1 module.
+- **Membership.** The module set is fixed before merge (`compiler/driver.vl:modRewriteAll` banks
+  scopes and overload sets over a fixed module order), and a miss is known only at check. So the
+  driver adds `std:array` or `std:str` before merge when the program spells a `.f(` whose `f` is a
+  list or string `self`-export in the generated receiver table (`compiler/std_receivers.vl`,
+  `stdRecvName`, which already serves the missing-import hint). The scan over-approximates: an
+  added module that no call reaches costs parse and check time, nothing in the output.
+- **Readers.** `compiler/check_member_call.vl:ufcsCalleeOf` through `typeBoundNameIn` (the method
+  rung), `compiler/check_relate_core.vl:opDeclFor` (operators), `typeBoundSelfFnOf` and the rung
+  tests in `compiler/check_demands.vl`, and getter placement in `compiler/check_program.vl`. All
+  of them take the new answer; an operator on a list then searches `std:array`'s exports, which
+  declare none.
 
-## What changes
+## What changes for a program
 
-- **Shadowing.** None new. The home rung is the last rung (E11.6 order: field, names in scope or
-  a named type's module, built-in storage operation, home module). A home-module function never
-  shadows a built-in storage operation, so no program's `push` or `length` changes meaning.
-- **A user function of the same name.** A `self`-function in scope keeps the call whenever its
-  declared `self` class overlaps the receiver's (E11.4 step 3); one of a disjoint class steps aside
-  and the search continues. A function whose first parameter is not named `self` is not a method
-  and never blocks or takes a method call. A free call `sorted(xs)` resolves to the name in scope
-  or is refused, as today.
-- **`join` on a `string[]`.** Its receiver is a list, so its home module is `std:array`, but `join`
-  lives in `std:str`. `std:array` re-exports it (E11.4 counts re-exports), which needs the
-  std-api-reviewer; no other `std:str` export takes a list `self`.
-- **Seed size.** None measured to change: the compiler's own sources do not depend on the rung,
-  and the new code is one more candidate source in `ufcsCalleeOf`'s home rung (`homeModuleOf`
-  answers `std:array` / `std:str` for a list / string head). Generated code: none; DCE keeps only
-  what is called, as with an import.
-- **Compile time.** A program with a miss loads `std:array` or `std:str` (embedded, already
-  parsed when any std module imports it). It is loaded only on a miss, never eagerly.
-- **Diagnostics.** A method miss with no home-module candidate keeps its refusal; the
-  `'f' is not imported` refusal for a list or a string receiver disappears with the rung.
+- **Shadowing.** The home rung is the last (E11.6: field, names in scope or a named type's module,
+  built-in method, home module). A home-module function never shadows a built-in method.
+- **A user function of the same name.** A `self`-function in scope keeps the call when its declared
+  `self` class overlaps the receiver's; one of a disjoint class steps aside (E11.4 step 3). A
+  function in scope whose first parameter is not `self` keeps today's refusal ("'sorted' is not a
+  method — its first parameter is named `xs`"), rather than letting the call reach std past the
+  user's own function: the refusal names the fix, and keeping it leaves the door open.
+- **`join` on a `string[]`.** Its home module is `std:array`, but `join` lives in `std:str`;
+  `std:array` re-exports it (E11.4 counts re-exports; one declaration, so not an M5.1 clash). It is
+  the only `std:str` export with a list `self`.
+- **A free call.** `filled(3, 0)` keeps its import and its refusal naming it (M5.3).
+- **Seed size.** The new arm and the pre-merge scan are new compiler code, so the seed grows by
+  them; to be measured on the PR. Generated code does not change: DCE keeps only what is called.
+- **Compile time.** Only a program the scan matches loads the module (measured: `vl check` of a
+  small program 0.02 s without the two imports, 0.04 s with both).
 
 ## How it would be built
 
-`homeModuleOf` (`compiler/check_getter_effects.vl`) gains a list and a string head, resolved to
-the embedded `std:array` and `std:str` modules, loaded on demand by the driver; `ufcsCalleeOf`
-reads it unchanged through `typeBoundNameIn`. The grading list is D18522's.
+The `homeModuleOf` arm and the driver's pre-merge scan above, in one PR, graded on the open row
+for this rung (its grading list: a name in scope still wins, a free call stays refused, a
+re-export is found, numbers, booleans, maps and sets find nothing new, an un-annotated `self` in
+scope keeps the call, a disjoint `self` in scope steps aside). The `join` re-export is a `std:array`
+change and goes to the std-api-reviewer.
 
 ## Open questions
 
 1. Confirm that no free-name prelude is wanted beyond the method spelling (M5.3 stands).
 2. Confirm the `join` re-export from `std:array`.
+3. Confirm that a non-`self` function of the name in scope keeps the refusal.
