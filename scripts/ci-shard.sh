@@ -45,12 +45,8 @@ FUEL_WARM=8
 WEIGHTS='
 selfhost_native_align_test.ts 29.6
 vl_ratchet_hold_test.ts 15.1
-vl_render_parse_budget_test.ts 3.4
-vl_capability_matrix_port_test.ts 3.2
 vl_shared_memory_test.ts 3.1
-vl_perf_tools_test.ts 3
 vl_widen_hint_test.ts 2
-vl_kind_ladder_test.ts 1.6
 vl_module_gate_test.ts 1
 vl_compiler_trap_banner_test.ts 0.9
 '

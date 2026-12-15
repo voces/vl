@@ -1,0 +1,371 @@
+// The kind-ladder lint, graded to the line. `compiler/lint.vl` grades one module at a time, and
+// `vl check --budget scripts/ladder-budget-baseline.json` counts the same findings per file, so
+// the lint is the only implementation. This runs it over the fixtures and compares the hit lines
+// with each fixture's pinned ones, not totals. The fixtures also pin the false positives the rule
+// designs out: a delegating default, a one-expression membership test, a refusal default, a
+// single-arm guard, and two walkers that partition a set and hand back both ways. A `match` is in
+// scope only through its `_` arm.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, listDir, readFile, writeFile } from "std:fs"
+import { Json, parseJson } from "std:json"
+import { endsWith, join } from "std:str"
+import { env, makeDir, scratchDir, writeIn } from "./support/harness"
+import { EnvOverride, ProcessOutput, runProgramWith } from "std:process"
+
+const INCOMPLETE = "kind-ladder-incomplete"
+const SPLIT = "kind-ladder-split"
+
+type Dep = { name: string, src: string }
+
+// `incomplete` and `split` are the 1-based lines of each expected hit's first arm; `saysCode`
+// names the code whose one message must contain `saysText` ("" for none); `deps` are sibling
+// modules written beside the fixture first.
+type Fixture = {
+  name: string,
+  src: string,
+  incomplete: i32[],
+  split: i32[],
+  saysCode: string,
+  saysText: string,
+  deps: Dep[],
+}
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+const NATIVE: EnvOverride[] = [
+  { name: "VL_NO_COMPILE_CACHE", value: "1" },
+  { name: "NO_COLOR", value: "1" },
+]
+
+// The binary under test, run from `dir` with the native suites' environment.
+function vlFrom(dir: string, args: string[]): ProcessOutput {
+  const r = runProgramWith(
+    env("VL_BIN"),
+    args,
+    { cwd: dir, stdin: null, env: NATIVE },
+  )
+  if r is ProcessOutput { return r }
+  fail("could not start " + env("VL_BIN") + ": " + r.msg)
+}
+
+// Every fixture dispatches on a `string` against `VKind` members, so it needs no type
+// declarations to compile while still naming a set the lint knows.
+const FIXTURES: Fixture[] = [
+  {
+    name: "clean.vl",
+    src: "function other(k: string): i32 { return k.length }\n\nfunction delegating(k: string): i32 {\n  if k == \"nulbool\" { return 1 }\n  if k == \"f64list\" { return 2 }\n  if k == \"u8list\" { return 3 }\n  return other(k)\n}\n\nfunction member(k: string) {\n  return k == \"nulmap\" || k == \"nulvariant\" || k == \"strlist\" || k == \"reflist\"\n}\n\nfunction emitFail(m: string): i32 { return m.length }\n\nfunction refusing(k: string): i32 {\n  if k == \"nulstrlist\" { return 1 }\n  if k == \"nulf64list\" { return 2 }\n  emitFail(\"no lowering for \" + k)\n  return -1\n}\n\nfunction guard(k: string): boolean {\n  if k == \"nuli64list\" { return true }\n  return false\n}\n",
+    incomplete: [],
+    split: [],
+    saysCode: "",
+    saysText: "",
+    deps: [],
+  },
+  {
+    name: "holed.vl",
+    src: "function holed(k: string): i32 {\n  if k == \"nulbool\" { return 1 }\n  if k == \"f64list\" { return 2 }\n  if k == \"u8list\" { return 3 }\n  return -1\n}\n",
+    incomplete: [2],
+    split: [],
+    saysCode: "kind-ladder-incomplete",
+    saysText: "tests 3 of 34 VKind kinds and ends without naming the rest",
+    deps: [],
+  },
+  {
+    name: "constants.vl",
+    src: "const HD_FLD = 0\nconst HD_RET = 1\nconst HD_ELEM = 2\nconst HD_GALT = 3\nconst HD_BINOP = 4\nconst HD_GNOT = 5\nconst HD_COAL = 6\nconst HD_ELEMV = 7\nconst HD_PARAM = 8\nconst HD_COALD = 9\nconst HD_TVW = 10\nconst HD_HWR = 11\nconst HD_OFLD = 12\nconst HD_ITER1 = 13\nconst HD_ITER2 = 14\nconst HD_DISC = 15\nconst HD_ARMJ = 16\nconst HD_LITW = 17\nconst HD_LITJ = 18\nconst HD_GIS = 19\nconst HD_SETR = 20\nconst HD_JOIN = 21\nfunction holed(k: i32): i32 {\n  if k == HD_FLD { return 1 }\n  if k == HD_RET { return 2 }\n  if k != HD_GNOT { return 3 }\n  return -1\n}\n\nfunction whole(k: i32): i32 {\n  if k == HD_FLD { return 0 }\n  if k == HD_RET { return 1 }\n  if k == HD_ELEM { return 2 }\n  if k == HD_GALT { return 3 }\n  if k == HD_BINOP { return 4 }\n  if k == HD_GNOT { return 5 }\n  if k == HD_COAL { return 6 }\n  if k == HD_ELEMV { return 7 }\n  if k == HD_PARAM { return 8 }\n  if k == HD_COALD { return 9 }\n  if k == HD_TVW { return 10 }\n  if k == HD_HWR { return 11 }\n  if k == HD_OFLD { return 12 }\n  if k == HD_ITER1 { return 13 }\n  if k == HD_ITER2 { return 14 }\n  if k == HD_DISC { return 15 }\n  if k == HD_ARMJ { return 16 }\n  if k == HD_LITW { return 17 }\n  if k == HD_LITJ { return 18 }\n  if k == HD_GIS { return 19 }\n  if k == HD_SETR { return 20 }\n  if k == HD_JOIN { return 21 }\n  return -1\n}\n",
+    incomplete: [24],
+    split: [],
+    saysCode: "kind-ladder-incomplete",
+    saysText: "tests 3 of 22 HdKind kinds and ends without naming the rest",
+    deps: [],
+  },
+  {
+    name: "split.vl",
+    src: "function walkExpr(k: string): i32 {\n  if k == \"nulbool\" { return 1 }\n  if k == \"f64list\" { return 2 }\n  if k == \"u8list\" { return walkStmt(\"nulmap\") }\n  return 0\n}\n\nfunction walkStmt(k: string): i32 {\n  if k == \"nulmap\" { return 4 }\n  if k == \"nulvariant\" { return 5 }\n  if k == \"strlist\" { return 6 }\n  return walkExpr(k)\n}\n",
+    incomplete: [2],
+    split: [9],
+    saysCode: "kind-ladder-split",
+    saysText: "3 kinds only `walkStmt` tests fall through it — nulmap nulvariant strlist",
+    deps: [],
+  },
+  {
+    name: "partition.vl",
+    src: "function ctrlA(k: string): i32 {\n  if k == \"i64list\" { return 1 }\n  if k == \"f32list\" { return 2 }\n  return ctrlB(k)\n}\n\nfunction ctrlB(k: string): i32 {\n  if k == \"nulstrlist\" { return 3 }\n  if k == \"nulf64list\" { return 4 }\n  return ctrlA(k)\n}\n",
+    incomplete: [],
+    split: [],
+    saysCode: "",
+    saysText: "",
+    deps: [],
+  },
+  {
+    name: "tail-control.vl",
+    src: "function holed(k: string): i32 {\n  if k == \"nulbool\" { return 1 }\n  if k == \"f64list\" { return 2 }\n  if k == \"u8list\" { return 3 }\n  -1\n}\n",
+    incomplete: [2],
+    split: [],
+    saysCode: "",
+    saysText: "",
+    deps: [],
+  },
+  {
+    name: "tail-toplevel.vl",
+    src: "function holed(k: string): i32 {\n  if k == \"nulbool\" { return 1 }\n  if k == \"f64list\" { return 2 }\n  if k == \"u8list\" { return 3 }\n  -1\n}\nprint(holed(\"u8list\"))\n",
+    incomplete: [2],
+    split: [],
+    saysCode: "",
+    saysText: "",
+    deps: [],
+  },
+  {
+    name: "tail-between.vl",
+    src: "function before(k: string): i32 {\n  if k == \"nulbool\" { return 1 }\n  if k == \"f64list\" { return 2 }\n  if k == \"u8list\" { return 3 }\n  -1\n}\nprint(before(\"u8list\"))\n\nfunction after(k: string): i32 {\n  k.length\n}\nprint(after(\"x\"))\n",
+    incomplete: [2],
+    split: [],
+    saysCode: "",
+    saysText: "",
+    deps: [],
+  },
+  {
+    name: "match-wild.vl",
+    src: "type K = \"nulbool\" | \"f64list\" | \"u8list\" | \"nulmap\"\n\nfunction emitFail(m: string): i32 { m.length }\n\nfunction bare(k: K): i32 {\n  match k {\n    \"nulbool\" => 1\n    \"f64list\" => 2\n    _ => 0\n  }\n}\n\nfunction refusing(k: K): i32 {\n  match k {\n    \"nulbool\" => 1\n    \"f64list\" => 2\n    _ => emitFail(\"no lowering for \" + k)\n  }\n}\n\nfunction exhaustive(k: K): i32 {\n  match k {\n    \"nulbool\" => 1\n    \"f64list\" => 2\n    \"u8list\" => 3\n    \"nulmap\" => 4\n  }\n}\n",
+    incomplete: [6],
+    split: [],
+    saysCode: "kind-ladder-incomplete",
+    saysText: "matches 2 of 34 VKind kinds and its `_` arm names none of the rest",
+    deps: [],
+  },
+  {
+    name: "match-type.vl",
+    src: "type TyPrim = { primName: string }\ntype TyErr = { errAt: i32 }\ntype TyObj = { objN: i32 }\ntype Ty = TyPrim | TyErr | TyObj\n\nfunction emitFail(m: string): i32 { m.length }\n\nfunction braced(t: Ty): i32 {\n  match t {\n    TyPrim => {\n      return t.primName.length\n    }\n    TyErr => {\n      return t.errAt\n    }\n    _ => {\n\n    }\n  }\n  0 - 1\n}\n\nfunction orpat(t: Ty): i32 {\n  match t {\n    TyPrim | TyErr => 1\n    _ => 0\n  }\n}\n\nfunction namedBraced(t: Ty): i32 {\n  match t {\n    TyPrim => {\n      return 1\n    }\n    TyErr => {\n      return 2\n    }\n    _ => {\n      return emitFail(\"no rep for this arena variant\")\n    }\n  }\n  0 - 1\n}\n",
+    incomplete: [9, 24],
+    split: [],
+    saysCode: "",
+    saysText: "",
+    deps: [],
+  },
+  {
+    name: "tail-oneliner.vl",
+    src: "function oneLiner(k: string): i32 { return k.length }\n\nfunction holed(k: string): i32 {\n  if k == \"nulbool\" { return 1 }\n  if k == \"f64list\" { return 2 }\n  if k == \"u8list\" { return 3 }\n  -1\n}\nprint(oneLiner(\"x\") + holed(\"u8list\"))\n",
+    incomplete: [4],
+    split: [],
+    saysCode: "",
+    saysText: "",
+    deps: [],
+  },
+  {
+    name: "field-prim-ladder.vl",
+    src: "type Cell = { primName: string }\n\nfunction fieldPrimLadder(c: Cell): i32 {\n  if c.primName == \"i64\" { return 1 }\n  if c.primName == \"f64\" { return 2 }\n  if c.primName == \"f32\" { return 3 }\n  0\n}\n\nconst c: Cell = { primName: \"i64\" }\nprint(fieldPrimLadder(c))\n",
+    incomplete: [4],
+    split: [],
+    saysCode: "kind-ladder-incomplete",
+    saysText: "PrimName",
+    deps: [],
+  },
+  {
+    name: "imported.vl",
+    src: "import { owner, owner as handOff, table } from \"./imported_owner\"\n\nfunction viaImport(k: string): i32 {\n  if k == \"nulbool\" { return 1 }\n  if k == \"f64list\" { return 2 }\n  if k == \"u8list\" { return 3 }\n  owner(k)\n}\n\nfunction viaAlias(k: string): i32 {\n  if k == \"nulmap\" { return 1 }\n  if k == \"nulvariant\" { return 2 }\n  handOff(k)\n}\n\nfunction stillHoled(k: string): i32 {\n  if k == \"strlist\" { return 1 }\n  if k == \"reflist\" { return 2 }\n  table[0]\n}\n\nprint(viaImport(\"x\") + viaAlias(\"x\") + stillHoled(\"x\"))\n",
+    incomplete: [17],
+    split: [],
+    saysCode: "",
+    saysText: "",
+    deps: [
+      {
+        name: "imported_owner.vl",
+        src: "export function owner(k: string): i32 { return k.length }\nexport const table: i32[] = [1]\n",
+      },
+    ],
+  },
+  {
+    name: "reexported.vl",
+    src: "import { handOff, midTable } from \"./reexported_top\"\n\nfunction viaReExport(k: string): i32 {\n  if k == \"nulbool\" { return 1 }\n  if k == \"f64list\" { return 2 }\n  handOff(k)\n}\n\nfunction stillHoled(k: string): i32 {\n  if k == \"strlist\" { return 1 }\n  if k == \"reflist\" { return 2 }\n  midTable[0]\n}\n\nprint(viaReExport(\"x\") + stillHoled(\"x\"))\n",
+    incomplete: [10],
+    split: [],
+    saysCode: "",
+    saysText: "",
+    deps: [
+      {
+        name: "reexported_owner.vl",
+        src: "export function owner(k: string): i32 { return k.length }\nexport const table: i32[] = [1]\n",
+      },
+      {
+        name: "reexported_mid.vl",
+        src: "export { owner as midOwner, table as midTable } from \"./reexported_owner\"\n",
+      },
+      {
+        name: "reexported_top.vl",
+        src: "export { midOwner as handOff, midTable } from \"./reexported_mid\"\n",
+      },
+    ],
+  },
+]
+
+type Hits = { incomplete: i32[], split: i32[], msgs: string[] }
+
+function sorted(xs: i32[]): i32[] {
+  const out: i32[] = []
+  for x in xs {
+    let i = out.length
+    out.push(x)
+    while i > 0 && out[i - 1] > x {
+      out[i] = out[i - 1]
+      i = i - 1
+    }
+    out[i] = x
+  }
+  return out
+}
+
+function str(j: Json, key: string): string {
+  if j is { [string]: Json } {
+    const v = j[key]
+    if v is string { return v }
+  }
+  return ""
+}
+
+// The rule grades `compiler/` alone (docs/internals/lint-rule-scope.md), so the fixture is
+// checked as `compiler/<file>` relative to its temp root. `msgCode` picks whose messages return.
+function lint(dir: string, file: string, msgCode: string): Hits {
+  const path = "compiler/" + file
+  const r = vlFrom(
+    dir,
+    [
+      "check",
+      path,
+      "--severity",
+      "info",
+      "--json",
+      "--compiler",
+      env("VL_COMPILER_WASM"),
+    ],
+  )
+  if r.code > 1 {
+    fail("vl check " + path + " exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
+  }
+  const all = parseJson(decodeUtf8Lossy(r.stdout))
+  if !(all is Json[]) {
+    fail("vl check --json printed no array: " + decodeUtf8Lossy(r.stdout))
+  }
+  const inc: i32[] = []
+  const spl: i32[] = []
+  const msgs: string[] = []
+  for d in all {
+    const f = str(d, "file")
+    if !(endsWith(f, "/" + path) || f == path) { continue }
+    const code = str(d, "code")
+    let line = 0
+    if d is { [string]: Json } {
+      const l = d["line"]
+      if l is f64 { line = l as! i32 }
+    }
+    if code == INCOMPLETE { inc.push(line) }
+    if code == SPLIT { spl.push(line) }
+    if code == msgCode && code != "" { msgs.push(str(d, "message")) }
+  }
+  return { incomplete: sorted(inc), split: sorted(spl), msgs: msgs }
+}
+
+function show(xs: i32[]): string {
+  const parts: string[] = []
+  for x in xs { parts.push("\{x}") }
+  return "[" + join(parts, ",") + "]"
+}
+
+function eq(a: i32[], b: i32[]): boolean { return show(a) == show(b) }
+
+it(
+  "kind-ladder: the lint fires on each fixture's pinned lines, both codes",
+  () => {
+    const dir = scratchDir("kind-ladder")
+    makeDir(dir + "/compiler")
+    for f in FIXTURES {
+      for d in f.deps { writeIn(dir + "/compiler", d.name, d.src) }
+      writeIn(dir + "/compiler", f.name, f.src)
+      const l = lint(dir, f.name, f.saysCode)
+      if !eq(l.incomplete, f.incomplete) {
+        fail(
+          f.name
+            + ": want "
+            + INCOMPLETE
+            + " at lines "
+            + show(f.incomplete)
+            + ", compiler/lint.vl got "
+            + show(l.incomplete),
+        )
+      }
+      if !eq(l.split, f.split) {
+        fail(
+          f.name
+            + ": want "
+            + SPLIT
+            + " at lines "
+            + show(f.split)
+            + ", compiler/lint.vl got "
+            + show(l.split),
+        )
+      }
+      if f.saysCode != "" {
+        if l.msgs.length != 1 || !l.msgs[0].includes(f.saysText) {
+          fail(
+            f.name
+              + ": the "
+              + f.saysCode
+              + " message must say what the ladder lacks — want one message containing \""
+              + f.saysText
+              + "\", got ["
+              + join(l.msgs, " | ")
+              + "]",
+          )
+        }
+      }
+    }
+  },
+)
+
+// The sets are read from the tree, not copied into it: `scripts/ladder-sets.vl` re-derives every
+// closed set from the `export type` that declares it and compares against `compiler/lint.vl`'s
+// `const kl<Name>` arrays, exiting non-zero on drift. The committed tree is gate.sh's
+// `kind-ladder sets` row; this holds the check to a copy of compiler/ with one new closed set.
+it(
+  "kind-ladder: ladder-sets.vl names a closed set the lint's copy lacks",
+  () => {
+    const dir = scratchDir("kind-sets")
+    makeDir(dir + "/compiler")
+    const names = listDir(root() + "/compiler")
+    if names is IoError { fail("could not list compiler/: " + names.msg) }
+    for n in names {
+      if !endsWith(n, ".vl") { continue }
+      const b = readFile(root() + "/compiler/" + n)
+      if b is IoError { continue }
+      const w = writeFile(dir + "/compiler/" + n, b)
+      if w is IoError { fail("could not copy " + n + ": " + w.msg) }
+    }
+    writeIn(
+      dir + "/compiler",
+      "zz_drift.vl",
+      "export type ZzDrift = \"a\" | \"b\" | \"c\"\n",
+    )
+    const r = vlFrom(
+      root(),
+      [
+        "run",
+        root() + "/scripts/ladder-sets.vl",
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+        "--",
+        "--root",
+        dir,
+      ],
+    )
+    const out = decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr)
+    const want = "`ZzDrift` (compiler/zz_drift.vl:1) is declared in the tree and missing"
+    if r.code != 1 || !out.includes(want) {
+      fail(
+        "the drifted control must exit 1 naming ZzDrift; got \{r.code}:\n" + out,
+      )
+    }
+  },
+)

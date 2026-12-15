@@ -39,7 +39,7 @@ the module surface do not. Six of the top ten are that shape.
 | 3 | `moduleSurface` omits re-exports (§3.5) — `std:args` reports 1 export, `std:fmt` 5 | 86 of 86 glean files pay the second import the re-export exists to remove | S (driver.vl) | med — the unused-export hint reads the same table | `node/lsp_auto_import.ts`, `node/lsp_unused_export_wasm.ts`, `deno task test` — **landed #2579** |
 | 4 | `vl run`/`vl build` print a **0-based** diagnostic column; `vl check` and `--json` print 1-based (§4.2) | one diagnostic, two positions; a test pins the disagreement | 1 line + test | med — pinned today | `tests/vl_invalid_module_position_test.ts` (must be edited), `tests/vl/check_json.test.vl` — **landed #2564** |
 | 5 | `lint()` walks the whole arena **seven times** and re-splits the source **four** ways (§5.1) | every keystroke in the editor pays it | M | med — merging walks reorders same-position ties | byte-identical `lint-self.sh` output, `vl_comment_budget_test.ts`, `deno task test` — **landed #2588, #2595, #2601** |
-| 6 | five ratchet scripts, one shape — **41 code lines verbatim in all four** lint ratchets, 134 shared by two (§7.3) | `--why` exists on 2 of 5 though CLAUDE.md asks for it on every one | M | low | every `--check` and `--write-baseline` unchanged; `vl_comment_budget_test.ts`, `vl_kind_ladder_test.ts`, `vl_sentinel_index_test.ts` — **landed #2582, #2587** |
+| 6 | five ratchet scripts, one shape — **41 code lines verbatim in all four** lint ratchets, 134 shared by two (§7.3) | `--why` exists on 2 of 5 though CLAUDE.md asks for it on every one | M | low | every `--check` and `--write-baseline` unchanged; `vl_comment_budget_test.ts`, `tests/vl/kind_ladder.test.vl`, `vl_sentinel_index_test.ts` — **landed #2582, #2587** |
 | 7 | the test harness re-declares its footing: `const ROOT` in **59** files, `exists` verbatim in **56**, and **35 of 54** binary-spawning files pin neither `VL_STD` nor the shared helper (§7.4) | a bare `deno test` from a worktree grades the main repo's std | M | low | `deno task test` + ci-native unchanged; `nativeRelease.vl()` gains one env entry — **landed #2582** |
 | 8 | `vl_scaling_shape_test.ts` runs **three times per `gate.sh`**, concurrently with itself, and it is the ratio test (§7.2) | it failed at 2.73/2.50 inside the fan-out and passed alone | S | low | the gate table; the suite's own 9 cases — **landed #2592** |
 | 9 | `lsp/src/*.ts` (9,958 lines) is linted by **nothing** (§8.3) | one standing hit today | S | none | a gate row beside the existing `lsp typecheck` — **landed #2592** |
@@ -413,7 +413,7 @@ four text rules take.
 Size M for each half; risk medium for (a), low for (b). Proof: byte-identical `lint-self.sh`
 output over `compiler/`, `python3 scripts/comment-budget.py --check`, `ladder-budget.py
 --check`, `sentinel-budget.py --check`, `scan-budget.py --check`,
-`tests/vl_comment_budget_test.ts`, `vl_kind_ladder_test.ts`, `vl_sentinel_index_test.ts`,
+`tests/vl_comment_budget_test.ts`, `tests/vl/kind_ladder.test.vl`, `vl_sentinel_index_test.ts`,
 `deno task test`.
 
 **Both halves landed 2026-09-05, and (a)'s named risk was real.** A `let` that is both the
@@ -594,7 +594,7 @@ tree_at_fn)` with `--check/--list/--write-baseline/--exempt-codes/--why/--short`
 keeps its census and becomes a ten-line front end. Removes ~400 lines and gives `--why` to
 all five. Size M, risk low — every baseline file and every exit code stays byte-identical.
 Proof: each `--check` still passes on an unchanged tree and still fails on a seeded regression;
-`tests/vl_comment_budget_test.ts`, `vl_kind_ladder_test.ts`, `vl_sentinel_index_test.ts` pin
+`tests/vl_comment_budget_test.ts`, `tests/vl/kind_ladder.test.vl`, `vl_sentinel_index_test.ts` pin
 the lint and the script to agree hit by hit and are the real gate here.
 
 ### 7.4 The test harness re-derives its own footing in every file
