@@ -533,6 +533,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   derived-hole table's place reads and results (`HDW_PLACE_RESULT`), so a value join of a place and
   the parameter (`if c { xs[0] } else { h }`) is no call of the set; folds into FNREP R4-6, whose
   IR decision reads each instance's calls.
+- Gap: a bare hole delivered at a closed function type carries only what a direct call hands its
+  parameter (`ftHoleRootTys` over `ftValueCalls`' handed table): a hand-off through another hole
+  parameter (`apply(run, v)`) or a call through a record field's lambda records none, so that
+  delivery reads no set; folds into FNREP R4-6.
 - Gap: the check's rule makes a set an extern where any one of its whole deliveries passes
   `ftCloCovers`, not only where every delivery does; it folds into one per-set decision over the
   gathered deliveries, removed with the check's rule by FNREP R4-6.
