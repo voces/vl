@@ -149,7 +149,7 @@ test("every docs-only check exists, needs no seed, and is not also a NOT_READERS
 test("the ci job runs the list when the change is docs-only", () => {
   const ci = read(".github/workflows/ci.yml");
   const step =
-    /if: steps\.docs_check\.outputs\.docs_only == 'true'\n\s+run: \|\n\s+deno test [^\n]*\.github\/docs-checks\.txt[^\n]*\n\s+node [^\n]*--test [^\n]*\.github\/docs-checks\.txt/;
+    /if: steps\.docs_check\.outputs\.docs_only == 'true'\n\s+run: \|\n\s+node [^\n]*--test [^\n]*\.github\/docs-checks\.txt/;
   if (!step.test(ci)) {
     throw new Error(
       `want a ci.yml step gated on docs_only == 'true' that runs ${LIST}, got none`,

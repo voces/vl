@@ -3,7 +3,7 @@
 // A suite that grades one program per case pays a `vl` start-up and a fresh compiler
 // instance per spawn, and the std modules every case imports are checked again each time.
 // `vl check --batch --json <file>...` grades each named file exactly as a lone
-// `vl check <file> --json` grades it (tests/vl_check_json_test.ts holds that equality), and
+// `vl check <file> --json` grades it (tests/vl/check_json.test.vl holds that equality), and
 // prints one `{file, exit, diagnostics}` record per line, in argv order. A suite that folds
 // its cases through here keeps every per-case assertion: each case reads its own record.
 
