@@ -2,9 +2,9 @@
 
 [Architecture](README.md) › `for-patterns`
 
-**Status:** built
+**Status:** partial
 
-**Spec it would change:** [records.md T6.3](../spec/records.md#t6-3) (no tuples; no
+**Spec:** [records.md T6.3](../spec/records.md#t6-3) (no tuples; no
 destructuring), [statements.md](../spec/statements.md) S2 (declarations), S3.3 (one binding per
 name in a scope) and S5.4/S5.5 (`for`), [OPEN-QUESTIONS Q16](../spec/OPEN-QUESTIONS.md#q16)
 (tuple types). T6.3's "no tuple syntax" is owner-set and stays; its "no destructuring" half is
@@ -14,7 +14,7 @@ not owner-set, so it is this proposal's to change.
 bound exactly as the plain spelling `const n = v.f` (or `let`, or a `for` element) would bind it,
 to what `v.f` reads. It never constructs a type, never tests, and never fails at run time.
 
-## Proposed rule
+## The rule
 
 A **record pattern** `{ a, b: n }` may stand where `const`, `let` or `for` binds a name.
 
@@ -71,6 +71,14 @@ can fail; a hidden temporary that captures or is captured by a user name.
   `fmtVisible`), through side tables in `compiler/ast.vl` (`patKw`, `patFields`, `patNames`,
   `patGenerated`), reset with the declaration-token table.
 
+## Status and gaps
+
+- LSP rename of a shorthand `{ a }` renames the field with the name: `a` → `b` reads field `b`.
+  The fix rewrites the shorthand to `{ a: b }` when only the name is renamed.
+- The temporary's serial (`patSerial`) is not reset between parses, so the `#N` a message shows
+  for a second pattern drifts across re-parses in one LSP session.
+- Lints that reason about one binding skip the generated ones (`prefer-const`, `compiler/lint.vl`).
+
 ## Why the parser, not the binder
 
 A desugar in the binder would keep one pattern node, but every pass after it would then need a
@@ -89,8 +97,8 @@ narrows a destructured discriminant's siblings; VL does not.
 
 ## Cost and reversibility
 
-Parser and binder only. One-way once built (removing it refuses `const { dx } = DIRS[0]`); list
-patterns, nesting and parameter patterns stay openable.
+Parser and the driver's pre-parse export scan only. One-way once built (removing it refuses
+`const { dx } = DIRS[0]`); list patterns, nesting and parameter patterns stay openable.
 
 Tuples: backlogged (owner, 2026-12-15); record patterns cover the reported use.
 
