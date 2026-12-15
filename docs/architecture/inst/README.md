@@ -732,6 +732,10 @@ template's type is not every instance's (legacy below), beside its co-producer
   (`compiler/inst_ty.vl:instHeaderDeclineWhy`) and builds mono's clone: the pin is mono's per-call
   choice, which the key does not carry. Removed when the value carries its class's one
   representation (`proposals/bundle-at-creation.md`, FNREP R2).
+- A returned literal's destination is also derived by enumerating its function's call sites
+  (`compiler/emit_elab.vl:elabRetLitDstTy`, and a second copy inside `elabHeldValTy`), beside
+  `ADOPT_CALL`'s term; the literal stamp pass (`elabHeldFnLitStamps`) reads it for list and record
+  literals alike. Removed when the stamp pass reads the call's `ADOPT_RET` term.
 - An argument's pin type (`compiler/emit_mono.vl:monoArgPinTyAt`, through `elabNodeTyOrChecked`)
   can key a map of a tagged set's ids by another call's key, so two calls of a declared generic
   name one instance; the pin is refused where its map keys disagree with the argument's checked
