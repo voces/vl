@@ -508,6 +508,8 @@ import {
   voidValueErr,
   widenLitTy,
 } from "./check_relate_core"
+import { calleeNamesDecl } from "./check_hand_back"
+import { holeParamDecl } from "./check_tp_join"
 import {
   deadArmNote,
   neverIsArm,
@@ -4746,6 +4748,35 @@ export function isTestedAt(
   return if isFloatIntLitTest(objTy, chkTy) { chkTy } else { isRecvMemberOf(objTy, tested) }
 }
 
+// Whether some call of the function declaring parameter hole `h` hands it an empty list literal:
+// the one value whose list test reads no element.
+function holeGetsEmptyList(h: i32): boolean {
+  const v = if h >= 0 && h < T.tys.length { tyAt(h) } else { null }
+  if !(v is TyVar) { return false }
+  const d = holeParamDecl(v.tvName)
+  const fd = if d >= 0 { nodeAt(d) } else { null }
+  if !(fd is FuncDecl) { return false }
+  let pi = -1
+  for q, i in fd.fnParams {
+    const pn = nodeAt(q)
+    if pn is Param && nodeTyIxOf(q) == h { pi = i }
+  }
+  if pi < 0 { return false }
+  let x = 0
+  while x < P.nodes.length {
+    const c = nodeAt(x)
+    if c is Call
+      && pi < c.callArgs.length
+      && c.callFn >= 0
+      && calleeNamesDecl(c.callFn) == d {
+      const a = nodeAt(parenPeelIx(c.callArgs[pi]))
+      if a is ArrayLit && a.arrElems.length == 0 { return true }
+    }
+    x = x + 1
+  }
+  return false
+}
+
 function checkIsExprAt(n: IsExpr, ix: i32) {
   // The tested place is a test, not a use: its lowering reads the field's own rep.
   const savedIsObj = crIsObj
@@ -4831,7 +4862,10 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
       // A list's element type is no runtime fact of an empty list, so a list test of a hole its
       // calls bind at a closed destination, but whose body leaves it open, cannot be decided.
       const bt = if tySoleListMember(chkTy) >= 0 { dstBindTy(objTy) } else { -1 }
-      if bt >= 0 && !elabCapLive() {
+      if bt >= 0
+        && !elabCapLive()
+        && !assignable(bt, chkTy)
+        && holeGetsEmptyList(objTy) {
         const on = nodeAt(n.isObj)
         const nm = if on is Ident { "`" + on.identName + "`" } else { "the operand" }
         tErr(
