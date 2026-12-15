@@ -24,7 +24,7 @@ set -uo pipefail
 
 MODES=${MODES:-inherit tree}
 # The jobs no pull_request run starts, so an inherited run needs none of them.
-INHERIT_EXEMPT=""
+INHERIT_EXEMPT="publish-seed"
 CI_YML=${CI_YML:-.github/workflows/ci.yml}
 # The jobs a `tree` verdict skips on master; each must have passed on the PR's run.
 TREE_SKIPS="ci-native ci-release-shape checks checks-suites seed-fixpoint ci-embed-seed vl-seed"

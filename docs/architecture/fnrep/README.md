@@ -170,7 +170,17 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
 - **Producers** (write the fact):
   - `compiler/ir_fnrep.vl:irFnrepDecide`: the class decision, over the walk's union-find.
   - `compiler/fnrep_state.vl:fnrepResultSet`: the decided storage of a function's result.
-  - `compiler/fnrep_state.vl:fnrepParamSet`: the decided storage of a function's parameter.
+  - `compiler/fnrep_state.vl:fnrepParamSet`: the decided storage of a function's parameter, by
+    slot and declared index, in every unit for a parameter of one function type a decided class
+    writes; a container parameter only in a keyed, untyped or record place (`sigTabled`). The
+    signature readers read it ahead of the parameter's node: the `$fnsig` key
+    (`compiler/emit_classify.vl:fnSigKeyOf`, `fnSigParamOpen`, through
+    `compiler/fnrep_decided.vl:fnrepParamStoredTy`), the closure-signature token
+    (`compiler/emit_fn_ret_kinds.vl:cloParamTok`) and the captured call's argument arm
+    (`compiler/wasmEmit.vl:capturedArgArmOf`), both through
+    `compiler/fnrep_param_kind.vl:fnDecidedParamKind`. A held or undecided parameter and a bundle
+    parameter answer at the annotation's kind (`vtKindOfParam`), today's storage; a bundle
+    parameter's readers (`bundleHeldTy`, `bundlePickOf`) are the bundle record's gap below.
   - Legacy co-producer, run before any unit is built, removed by FNREP R4-6: `compiler/ir_fnrep.vl:irFnrepParamHolds`. A keyed
     instance's parameter whose checked type carries no tagged set, whose every read is written into
     one binding typed at tagged set S there (`compiler/check_write_scan.vl:cwParamCellOf`), and whose
@@ -418,20 +428,21 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     `compiler/fnrep_decided.vl:fnrepAssignTargetOf`.
   - `compiler/fnrep_state.vl:fnrepLocalTyOf`: the IR builder's type of a generic instance's node
     (`compiler/ir_build.vl:exprTyOf`, `irBDeclVar`, `decidedLetReadTy`).
-  - `compiler/fnrep_decided.vl:fnrepStorageAt`: whether a node of a frame is stored as a member id
-    (1), a closure (0), or undecided (-1), keyed as `fnrepDecidedTyAt` is, over the parameter and
-    decided-node tables' tag flags. It is -1 where the decision wrote no entry (a held or served
-    class, a node outside every class, a typed parameter of an unkeyed unit, a node with no type of
-    its own), and for a decided nullable place, whose readers read its decided type (a flag of 1
-    would read its `i32 | null` box as a bare id); there the reader takes the node's type's set (the check's storage, the legacy
-    co-producer). Read by `compiler/emit_classify.vl:exprTypedTagId`
-    (and through it `blockTailIsClosure` and `ifExprRefKind`), `identIsBoundClosureGo`'s
-    initializer rung and `fnHandsBackTaggedParam`, which reads the parameter table by position.
-  - `compiler/fnrep_state.vl:fnrepLocalTagged` and `fnrepParamTagged`: a decided node's and
-    parameter's tag flag, read by `fnrepStorageAt` and `fnrepParamIdAt` alone. The locals layout
+  - `compiler/fnrep_decided.vl:fnrepTyIsId`: whether a value of a type is stored as a member id,
+    its set's rep (`fnSetRep`). A set's storage is fixed at its mint, so the decided type states its
+    class's storage and no table holds a second tag flag. `fnrepIdAt` and `fnrepParamIdAt` read the
+    decided type (`fnrepDecidedTyAt`, `fnrepParamTyOf`) and, where the decision wrote none (a held or
+    served class, a node outside every class), the node's type or annotation: the check's storage,
+    the legacy co-producer. Read by `compiler/emit_classify.vl:exprTypedTagId` (and through it
+    `blockTailIsClosure` and `ifExprRefKind`), `identIsBoundClosureGo`'s initializer rung,
+    `fnHandsBackTaggedParam` and `compiler/wasmEmit.vl:tagValueIds`. The locals layout
     and a function's parameter and result kinds read the decided type
     (`compiler/fnrep_param_kind.vl:fnOwnLetKind`, `fnOwnParamKind`,
     `compiler/emit_sections.vl:fnOwnResultKind`, through `repSigKindOfTy`).
+  - `compiler/fnrep_decided.vl:fnrepStoredTyAt`: a node's decided type, else its column, for a
+    reader with no frame type: a nullable function's `i32 | null` box
+    (`compiler/emit_classify.vl:nulTagIdRepTy`, through `coalStashTy` and `unionNameOfCall`; a
+    result's, `wasmEmit.vl:fnRecordedUnionRet`, reads `fnrepResultStoredTy`).
   - `compiler/fnrep_decided.vl:fnrepLeafIdAt`: the member id a creation is built as, in its frame:
     the decided leaf at the frame's unit and the node's source, else the check's
     (`compiler/check_elab_cap.vl:fnTagLeafId`: at the node, else at the first source it copies,
@@ -719,7 +730,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   not followed back. Removed by FNREP R3-3, when the composition reads place-sig's classes.
 - Legacy: the decision is switched by `compiler/emit_state.vl:fnrepSwitchOn`; removed by FNREP R4-5a.
   R4-5 is split by when a reader runs: R4-5a moves every reader after the decision onto the decided
-  tables (the id leaf, `fnrepStorageAt`, `fnrepCallStorage`) and fixes a set's storage at its mint;
+  tables (the id leaf, the decided type's set rep `fnrepTyIsId`, `fnrepCallStorage`) and fixes a set's storage at its mint;
   the tag halves read before the decision and `fnTagHeldRepOf` are removed by R4-6.
 - Designed: an agreeing class whose tables would change a reader's answer is held unwritten
   (`held-agrees-moved`). Its storage already agrees with the decision and it builds nothing, so
@@ -763,7 +774,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   does the rule's per-set signature test (`ftCalledAtTwoSigs`, `ftUsedOffSig`, `ftNoOneClo`) see
   those calls. They close when the decision joins a read's slots into one set and builds a value
   call's arms at it.
-- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value. Further readers re-read off the type what the decided class states. After the decision: `compiler/ir_build.vl:mfElemIdIntoClosure`, `compiler/ir_fnrep.vl:directCall` and `memberUnitAtTyIn`, and `compiler/emit_union_tykey_text.vl:utkFieldStoredTy`; removed by FNREP R4-5a. Before it, in mono: `compiler/emit_mono.vl:monoElemTagged`, `monoCoerceListCbArg` and `monoPinLamAtTysKey`, and in elab the per-instance slot rebuild (`compiler/emit_elab.vl:eplRebuildGo`), which keeps a tagged set whose members write their parameters' types as it stands (`compiler/check_elab_cap.vl:fnTagTyIsDeclaredSigs`) and rebuilds a tagged set of hole functions per instance; removed by FNREP R4-6.
+- Legacy: storage is a fact of the type (`compiler/check_fn_tag_facts.vl:fnTagTyIsTagged`), read also by the substitution reader's delivery fact (`compiler/inst_delivered.vl:instDeliveredAt`, through `tyClosedGivenTags`) and by its template answer (`compiler/emit_elab.vl:elabTplTyAtIn`), which answers a type its holes leave open only where every open part is a tagged set's value. Further readers re-read off the type what the decided class states. After the decision: `compiler/ir_build.vl:mfElemIdIntoClosure`, `compiler/ir_fnrep.vl:directCall` and `memberUnitAtTyIn`; removed by FNREP R4-5a. Before it, in mono: `compiler/emit_mono.vl:monoElemTagged`, `monoCoerceListCbArg` and `monoPinLamAtTysKey`, and in elab the per-instance slot rebuild (`compiler/emit_elab.vl:eplRebuildGo`), which keeps a tagged set whose members write their parameters' types as it stands (`compiler/check_elab_cap.vl:fnTagTyIsDeclaredSigs`) and rebuilds a tagged set of hole functions per instance; removed by FNREP R4-6.
 - A list of a function set delivered at a readonly list of a closed function type (a view), or
   spread into a list of one, is a converting copy at the check
   (`compiler/check_assignable.vl:fvaListSetCopy`, noted by
@@ -854,15 +865,6 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - A legacy-emitted caller of a generic instance delivers at the parameter's node, not the decided
   storage. The decision holds such a class only when the walk saw that caller, and a declined unit
   is never walked.
-- Legacy: `compiler/emit_classify.vl:nulTagIdRepTy` answers a nullable function's `i32 | null`
-  storage from the check's tag of its inner type, read by `coalStashTy`
-  (`compiler/emit_plan_null.vl`), `unionNameOfCall` and `wasmEmit.vl`'s `recU` through the node
-  column, which a keyed re-type leaves at today's storage; removed by FNREP R4-5 with the column
-  write.
-- Legacy: outside generic instances a parameter's storage is its node's re-type
-  (`compiler/ir_fnrep.vl:irFnrepRetype`), and the closure-signature, captured-call and bundle
-  argument readers read the node in every unit; consistent through `held-value-fn` and the
-  declined holds; removed by FNREP R4-5.
 - Legacy: a reader that types a keyed node through `nodeTyIxOf` or
   `nodeTyIxAtFrame` instead of `scopeTyAt` reads the walked copy's column, which a keyed re-type
   leaves at today's storage; the assignment re-read (`compiler/emit_classify.vl:asgReReadTy`) is

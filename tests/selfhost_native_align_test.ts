@@ -535,7 +535,7 @@ const runOne = async (rel: string): Promise<BatchResult> => {
 //
 // WHAT KEEPS THE VERDICT THE SAME. `--batch` grades each NAMED file exactly as
 // `vl check <file>` alone grades it — same whole-graph lint scope, same report, same
-// exit — and `tests/vl_check_json_test.ts` pins that by comparing a record against that
+// exit — and `tests/vl/check_json.test.vl` pins that by comparing a record against that
 // file's own lone run rather than spot-checking a field. On top of that, both inputs
 // the tier assertions read come from the record rather than from stderr: the exit code
 // is the record's own `exit` (never the batch process's), and the stage is `stageOf`

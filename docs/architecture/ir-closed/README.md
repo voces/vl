@@ -120,7 +120,7 @@ over the rep kind in the same form, so a new rep breaks the self-compile the sam
 ## How it is checked
 
 - The form: `kind-ladder-incomplete` and `kind-ladder-split` in `compiler/lint.vl`, ratcheted by
-  `scripts/ladder-budget-baseline.json` and pinned by `tests/vl_kind_ladder_test.ts`.
+  `scripts/ladder-budget-baseline.json` and pinned by `tests/vl/kind_ladder.test.vl`.
 - The closure, as ratchets that may only fall (`scripts/arch-ratchets.vl`, gate row "arch
   ratchets"): the names `ir_build.vl` imports from the legacy emitter, the distinct IR decline
   templates, and the operand-staging helper references.

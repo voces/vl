@@ -20,16 +20,24 @@
 
 name: publish-seed
 
-# After CI, not beside it: a master push's CI run already ran the corpus oracle and the native
-# suites on this commit's seed (or the squashed PR's run did, on this exact tree), so this
-# workflow publishes only a commit CI passed and does not repeat them. Of the green runs waiting,
-# the newest wins (the concurrency group below), so `seed-latest` is the newest green master.
+# After CI, not beside it: a green `CI master grade` run already ran the corpus oracle and the
+# native suites on this commit's seed, so this workflow publishes only a commit CI passed and does
+# not repeat them. That run's last job (ci.yml `publish-seed`) dispatches this workflow with `sha`
+# and `ci_run`. Not a `workflow_run` trigger: master-grade.yml dispatches the grade with
+# GITHUB_TOKEN, and GitHub starts no `workflow_run` for a run that token triggered, so that trigger
+# never fired for a grade. Of the dispatches waiting, the newest wins (the concurrency group below),
+# so `seed-latest` is the newest green master. A dispatch without `ci_run` is a manual publish.
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [master]
   workflow_dispatch:
+    inputs:
+      sha:
+        description: the commit to publish (default the dispatched ref's head)
+        required: false
+        default: ""
+      ci_run:
+        description: the green CI master grade run that proved `sha` (set by ci.yml)
+        required: false
+        default: ""
 
 # `actions: read` downloads the triggering CI run's proven seed (the reuse step).
 permissions:
@@ -45,15 +53,13 @@ env:
   VL_ISA: x86-64-v3
   # Every compile in CI is cold (incremental-compilation-design.md §4.2, gate 4).
   VL_NO_COMPILE_CACHE: "1"
-  # The commit CI passed (a dispatch publishes the branch it runs on).
-  PUBLISH_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+  # The commit CI passed (a manual dispatch publishes the branch it runs on).
+  PUBLISH_SHA: ${{ inputs.sha || github.sha }}
 
 jobs:
-  # A green hourly master grade (`CI master grade`) only: a nightly or bisect dispatch run on master
-  # proves nothing new. A grade that found its sha already green (nothing to grade) published that
-  # sha before, which seed-latest's fingerprint names.
+  # A grade's dispatch skips a sha seed-latest's fingerprint already names (a grade that found its
+  # sha already green published it before); a manual dispatch always publishes.
   fresh:
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.display_title == 'CI master grade' && github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 3
     outputs:
@@ -62,7 +68,7 @@ jobs:
       - id: fp
         run: |
           have=$(gh release download seed-latest -R "$REPO" -p seed-fingerprint.txt -O - 2>/dev/null | sed -n 's/^commit: *//p')
-          if [ "$EVENT" != workflow_dispatch ] && [ "$have" = "$PUBLISH_SHA" ]; then
+          if [ -n "$CI_RUN" ] && [ "$have" = "$PUBLISH_SHA" ]; then
             echo "seed-latest already publishes $PUBLISH_SHA"; echo "go=false" >> "$GITHUB_OUTPUT"
           else
             echo "seed-latest publishes ${have:-nothing}; publishing $PUBLISH_SHA"; echo "go=true" >> "$GITHUB_OUTPUT"
@@ -70,15 +76,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
+          CI_RUN: ${{ inputs.ci_run }}
 
   publish-seed:
     needs: fresh
     if: needs.fresh.outputs.go == 'true'
     # One publish at a time, and of the ones waiting only the newest: GitHub cancels a pending job
-    # when a newer one joins the group. On the job, not the workflow: every CI completion (a
-    # superseded, red or bisect run too) starts this workflow, and at workflow level such a run,
-    # whose job is skipped, would displace a waiting green publish. NOT cancel-in-progress:
+    # when a newer one joins the group. On the job, not the workflow: a run whose `fresh` finds its
+    # sha already published skips this job, and at workflow level it would displace a waiting green
+    # publish. NOT cancel-in-progress:
     # cancelling a run inside its publish step can leave the release with the new seed and the old
     # `.sha256`, which fetch-seed.sh refuses, so every fetch fails until a later run publishes.
     concurrency:
@@ -129,23 +135,29 @@ jobs:
         run: cargo build --release
         working-directory: scripts/vl-host
 
-      # The bytes the triggering CI run proved: its ladder's fixpoint and the published form its
+      # The bytes the dispatching CI run proved: its ladder's fixpoint and the published form its
       # suites graded (ci.yml `seed`, scripts/ci-published-seed.sh). The fixpoint is unique and
       # optimize-seed.sh is deterministic, so the full path below would rebuild these same bytes;
       # when the artifact is missing, is not that run's, or fails its manifest, it runs instead.
       # The lineage link still rebuilds compiler/ from the outgoing seed and compares the fixpoint.
-      # A workflow_run job runs master's newest copy of this file against the commit CI passed, so
-      # a commit older than the script publishes through the full path rather than failing.
+      # A manual dispatch names no run and takes the full path. A commit older than the script
+      # publishes through the full path rather than failing.
       - name: Reuse the seed CI proved on this commit
         id: reuse
         run: |
+          if [ -z "$CI_RUN" ]; then
+            echo "ci-published-seed: not reused: a manual dispatch names no CI run"
+            echo "reused=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ ! -x scripts/ci-published-seed.sh ]; then
             echo "ci-published-seed: not reused: $PUBLISH_SHA predates scripts/ci-published-seed.sh"
             echo "reused=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          ./scripts/ci-published-seed.sh fetch "${{ github.event.workflow_run.id }}" "published-seed-$PUBLISH_SHA"
+          ./scripts/ci-published-seed.sh fetch "$CI_RUN" "published-seed-$PUBLISH_SHA"
         env:
+          CI_RUN: ${{ inputs.ci_run }}
           GH_TOKEN: ${{ github.token }}
           PUBLISH_DIR: ${{ runner.temp }}/publish
 

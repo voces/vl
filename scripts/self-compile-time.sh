@@ -11,14 +11,14 @@
 # Kind: ratchet
 #
 # MEMORY, beside fuel, on the same base: the PEAK LIVE SET after a collection fails past +3% of the
-# base's. A collection forced every $SELF_COMPILE_PEAK_FUEL fuel fixes where it is sampled, so it
+# base's. The heap's own collections sample it, at points fixed by the tree and the host, so it
 # reads the same on every run; it is in the baseline, accepted like fuel.
 #
 # ALLOCATION, beside them: the count and the field bytes of every guest allocation the candidate
 # makes compiling the compiler (`scripts/alloc-census.ts --self`, counters the census rewrites into
 # the seed, so no engine, heap or load moves them). Each fails past the per-PR tier (+1%) on the
 # base's own reading; accepted like fuel. They also catch a compiler that allocates more per byte
-# it keeps, which the heap's collection count read before the forced quantum. Whether an allocation cut is KEPT is decided by paired
+# it keeps, which the heap's collection count reads only coarsely. Whether an allocation cut is KEPT is decided by paired
 # wall runs, never here (profiling-the-compiler.md, Guards).
 #
 # It is a tripwire, not a measurement. A cost regression does not slow the SOURCE, it
@@ -125,7 +125,7 @@ CAND_ALLOC_PID=$!
 # A base entry's key: the base's compiler/ tree, its fixpoint seed, this host and the build env.
 BF_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/vl/base-fuel-seed"
 bf_key() { # <tree> <seed>
-  { echo "$1"; sha256sum < "$2"; sha256sum < "$VL"; echo "$SRC $VL_COMPILE_GC $VL_COMPILE_GC_HEAP $SELF_COMPILE_PEAK_FUEL"; } \
+  { echo "$1"; sha256sum < "$2"; sha256sum < "$VL"; echo "$SRC $VL_COMPILE_GC $VL_COMPILE_GC_HEAP"; } \
     | sha256sum | cut -c1-24
 }
 # A cached fixpoint of <tree>: an entry whose key recomputes from its own seed, so the tree, the
@@ -182,7 +182,7 @@ base_fuel() {
   # Rung 3, fueled: the fixpoint builds the base compiler again, which is the base's L2.
   ( cd "$dir" || exit 1
     VL_FUEL=1 timeout 600 "$vl" build "$WORK/warm.vl" -o "$WORK/base-warm.wasm" --compiler "$fix" > /dev/null 2>&1
-    VL_FUEL=1 VL_GC_STATS=1 VL_GC_PEAK_FUEL="$SELF_COMPILE_PEAK_FUEL" \
+    VL_FUEL=1 VL_GC_STATS=1 \
       timeout 900 "$vl" build "$SRC" -o "$WORK/b3.wasm" --compiler "$fix" \
       > /dev/null 2> "$WORK/bt" ) \
     || { echo "base $ref: rung 3 (the fueled rebuild) failed, rc $?:" >&2; tail -n 20 "$WORK/bt" >&2; return 1; }
@@ -245,7 +245,7 @@ if [ "$PHASES" = 1 ]; then
   VL_FUEL=1 timeout 600 "$VL" build "$WORK/warm.vl" -o "$WORK/warm.wasm" --compiler "$WORK/names.wasm" > /dev/null 2>&1
   L2SEED="$WORK/names.wasm"; PROFENV="VL_PROFILE_GUEST=$WORK/profile.json VL_PROFILE_GUEST_FUEL=1"
 fi
-{ time -p env VL_FUEL=1 VL_GC_STATS=1 VL_GC_PEAK_FUEL="$SELF_COMPILE_PEAK_FUEL" $PROFENV \
+{ time -p env VL_FUEL=1 VL_GC_STATS=1 $PROFENV \
     timeout 900 "$VL" build "$SRC" -o "$WORK/l2.wasm" --compiler "$L2SEED"; } \
   2> "$WORK/t" || { echo "L2 self-compile FAILED (rc above; 124 is a real hang)"; cat "$WORK/t"; exit 1; }
 fi
@@ -253,8 +253,7 @@ CPU=$(awk '/^user/{u=$2} /^sys/{s=$2} END{printf "%.1f", u + s}' "$WORK/t")
 FUEL=$(awk '/^\[fuel\] guest: [0-9]+$/{print $3}' "$WORK/t")
 [ -n "$FUEL" ] || { echo "this host prints no \`[fuel]\` line (it predates \$VL_FUEL); rebuild scripts/vl-host"; exit 1; }
 
-# HEAP HEADROOM: this run's peak live set, sampled by a collection every $SELF_COMPILE_PEAK_FUEL
-# fuel, against what a copying heap can hold (scripts/heap-headroom.vl). Not a ratchet: the live
+# HEAP HEADROOM: this run's peak live set, sampled by its own collections, against what a copying heap can hold (scripts/heap-headroom.vl). Not a ratchet: the live
 # set may grow, it may not approach the cap unnoticed.
 LIVE_KIB=$(sed -n 's/.*peak live after a collection: \([0-9][0-9]*\) KiB.*/\1/p' "$WORK/t")
 [ -n "$LIVE_KIB" ] || { echo "this host prints no peak live set under \$VL_GC_STATS=1; rebuild scripts/vl-host"; exit 1; }
@@ -265,7 +264,7 @@ read -r ALLOCS ALLOC_BYTES < "$WORK/ac.cand"
 
 if [ "$WRITE" = 1 ]; then
   COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
-  printf '{\n"fuel": %s,\n"peak_live_kib": %s,\n"alloc_count": %s,\n"alloc_bytes": %s,\n"factor": %s,\n"tier": %s,\n"commit": "%s",\n"note": "candidate compiles the compiler, VL_FUEL=1 guest fuel: a count, so load cannot move it; the peak live set beside it, sampled by a collection every SELF_COMPILE_PEAK_FUEL fuel; the count and field bytes of its allocations (scripts/alloc-census.ts). A rise past the tier is accepted with scripts/self-compile-time.sh --write-baseline and a line in scripts/self-compile-ledger.txt; write it from a fixpoint seed"\n}\n' \
+  printf '{\n"fuel": %s,\n"peak_live_kib": %s,\n"alloc_count": %s,\n"alloc_bytes": %s,\n"factor": %s,\n"tier": %s,\n"commit": "%s",\n"note": "candidate compiles the compiler, VL_FUEL=1 guest fuel: a count, so load cannot move it; the peak live set beside it, sampled by its own collections; the count and field bytes of its allocations (scripts/alloc-census.ts). A rise past the tier is accepted with scripts/self-compile-time.sh --write-baseline and a line in scripts/self-compile-ledger.txt; write it from a fixpoint seed"\n}\n' \
     "$FUEL" "$LIVE_KIB" "$ALLOCS" "$ALLOC_BYTES" "$FACTOR" "$TIER" "$COMMIT" > "$BASELINE"
   echo "wrote $BASELINE: fuel $FUEL, peak live $LIVE_KIB KiB, allocations $ALLOCS ($ALLOC_BYTES bytes) (${CPU}s CPU, not recorded)"
   echo "now add its line to $LEDGER: $FUEL<TAB>$COMMIT<TAB><PR><TAB><delta and mechanism><TAB>$ALLOCS<TAB>$ALLOC_BYTES"

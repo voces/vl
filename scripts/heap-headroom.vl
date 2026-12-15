@@ -1,13 +1,12 @@
 // The self-compile's heap headroom: its peak live set against the 2 GiB live set a 4 GiB copying
-// heap can hold. A copying collection leaves exactly the reachable set, and the L2 self-compile
-// forces one every `$VL_GC_PEAK_FUEL` units of guest fuel (scripts/self-compile-gc.sh), so the sample
-// points are fixed by the work done rather than by when the heap filled, and the reading repeats.
+// heap can hold. A copying collection leaves exactly the reachable set; the reading is the largest
+// any of the L2 self-compile's own collections left, which repeats for a given tree and host.
 // Kind: ratchet
 // Siblings: scripts/plumb-shape-cost.vl (prices a generated unit against a baseline; this grades the self-compile's live set against a fixed cap, for scripts/self-compile-time.sh)
 //
 //     vl run scripts/heap-headroom.vl -- grade <the L2 self-compile's stderr>
 //
-// Exits 1 past the cap, 2 when the stderr holds no reading or no forced collection.
+// Exits 1 past the cap, 2 when the stderr holds no reading.
 
 import { IoError, exit } from "std:process"
 import { programArgs } from "std:args"
@@ -18,10 +17,10 @@ import { split, startsWith } from "std:str"
 
 // The live set a copying heap can hold: half of its 4 GiB.
 const HOLD_KIB: i64 = 2 * 1024 * 1024
-// Master's reading plus the 12,148 KiB the line before it kept over its own base (coordinator
-// ruling). Why: readings taken wherever the heap happened to fill swung 35 to 70 MiB on inert
-// changes, against a margin of about 1%; a forced quantum removes the swing, not the margin.
-const CAP_KIB: i64 = 1604988
+// The reading on wasmtime 52 plus the 12,148 KiB the cap before it kept over its own base
+// (coordinator ruling). Why: under 52's growth policy the heap's own collections read within
+// 170 KiB across inert changes, so the margin is the cap's and not the sampling's.
+const CAP_KIB: i64 = 1568073
 const STATS = "vl: compile gc collections: "
 
 // The number after `mid` on `line` up to the next `end`, or null.
@@ -50,8 +49,7 @@ function fail(msg: string): never {
   exit(2)
 }
 
-// The stats line's peak live set against the cap; a run that forced no collection is refused,
-// since its reading falls wherever the heap happened to fill.
+// The stats line's peak live set against the cap.
 function grade(path: string) {
   const bytes = readFile(path)
   if bytes is IoError { fail("no stderr at \{path}: " + bytes.msg) }
@@ -61,13 +59,7 @@ function grade(path: string) {
   }
   if line == "" { fail("\{path} holds no `\{STATS}` line") }
   const live = numberAfter(line, ", peak live after a collection: ", " KiB")
-  const forced = numberAfter(line, ", forced collections: ", ",")
   if live == null { fail("no peak live set on: " + line) }
-  if forced == null || forced == 0 {
-    fail(
-      "no forced collection on: \{line}; set $VL_GC_PEAK_FUEL, or rebuild scripts/vl-host",
-    )
-  }
   print("  " + line)
   print(
     "L2 self-compile peak live set \{live} KiB, \{pctOf(live)}% of the 2 GiB a copying heap can hold"

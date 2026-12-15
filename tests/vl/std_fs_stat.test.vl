@@ -1,0 +1,73 @@
+// `std:fs`'s `stat` through the native host: a file's kind, size, mode and inode agree with what
+// the OS reports, a directory is `dir`, the times are in the past and `changed` moves when the
+// mode does, and a missing or empty path is an `IoError` with its errno.
+
+import { fail, it } from "std:test"
+import { ProcessOutput, runProgram } from "std:process"
+import { trim } from "std:str"
+import { parseI64 } from "std:fmt"
+import { decodeUtf8Lossy } from "std:utf8"
+import { now } from "std:time"
+import { EINVAL, ENOENT, FileStat, IoError, stat, writeTextFile } from "std:fs"
+import { scratchDir } from "./support/harness"
+
+function sh(cmd: string, args: string[]): string {
+  const r = runProgram(cmd, args)
+  if r is ProcessOutput {
+    if r.code != 0 { fail("`\{cmd}` exited \{r.code}") }
+    return trim(decodeUtf8Lossy(r.stdout))
+  }
+  fail("could not start \{cmd}: " + r.msg)
+}
+
+function num(s: string): i64 {
+  const n = parseI64(s)
+  if n is i64 { return n }
+  fail("not a number: " + s)
+}
+
+function statOk(path: string): FileStat {
+  const s = stat(path)
+  if s is IoError { fail(s.msg) }
+  return s
+}
+
+it("a file's kind, size, mode and inode are the OS's", () => {
+  if sh("uname", ["-s"]) != "Linux" { return }
+  const d = scratchDir("fsstat")
+  const p = d + "/f.txt"
+  if writeTextFile(p, "hello") != null { fail("write") }
+  sh("chmod", ["640", p])
+  const s = statOk(p)
+  if s.kind != "file" { fail("kind") }
+  if s.size != 5 { fail("size \{s.size}") }
+  if s.mode != 0o640 { fail("mode \{s.mode}") }
+  if s.inode != num(sh("stat", ["-c", "%i", p])) { fail("inode") }
+  if (s.modified as i64) > (now() as i64) + 1000000000 {
+    fail("modified in the future")
+  }
+  if (s.modified as i64) <= 0 { fail("modified at the epoch") }
+  const before = s.changed as i64
+  sh("sleep", ["0.02"])
+  sh("chmod", ["600", p])
+  const t = statOk(p)
+  if t.mode != 0o600 || (t.changed as i64) <= before {
+    fail("changed did not move")
+  }
+  if statOk(d).kind != "dir" { fail("dir kind") }
+})
+
+it("a missing path is ENOENT and an empty one EINVAL", () => {
+  const m = stat(scratchDir("fsstat") + "/missing")
+  if m is IoError {
+    if m.code != ENOENT { fail("missing: " + m.msg) }
+  } else {
+    fail("missing: want ENOENT")
+  }
+  const e = stat("")
+  if e is IoError {
+    if e.code != EINVAL { fail("empty: " + e.msg) }
+  } else {
+    fail("empty: want EINVAL")
+  }
+})

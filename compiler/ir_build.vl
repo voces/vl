@@ -10,7 +10,7 @@ import {
   fnTagSetIsTagged,
   fnTagSetOfTy,
 } from "./check_elab_cap"
-import { fnTagTyIsTagged, fvaListDecidedAt } from "./check_fn_tag_facts"
+import { fvaListDecidedAt } from "./check_fn_tag_facts"
 import { shapeArmAt, shapeElabKeyFn } from "./check_shape_record"
 import {
   VariantRowArm,
@@ -55,6 +55,7 @@ import {
   fnrepDecidedTyAt,
   fnrepLeafIdAtPos,
   fnrepParamDeclTy,
+  fnrepTyIsId,
 } from "./fnrep_decided"
 import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
 import {
@@ -10055,7 +10056,7 @@ function capturedCallRhs(b: i32[], c: Call, ix: i32, pos: i32): Rhs {
     if ibMiss != "" { return missRhsKept() }
     if irBOpRep(a) != dst { return missRhs("captured call argument rep") }
     // The instance's own parameter is the storage the argument must arrive at.
-    const ptok = cloParamTok(callee.fnParams[i])
+    const ptok = cloParamTok(pos, i, callee.fnParams[i])
     const atok = repSigTokOfTy(repTyOf(dst))
     if ptok != "" && atok != "" && ptok != atok {
       return missRhs("captured call argument rep")
@@ -13441,9 +13442,7 @@ function nicheBoolEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
 function fnIdOperand(x: i32): boolean {
   const t = nonNullTy(heldTy(nodeTyAt(unwrapParen(x), ibFnIx)))
   const f = if t >= 0 { tyAt(t) } else { null }
-  return f is TyFunc
-    && fnTagSetIsTagged(fnTagSetOfTy(t))
-    && repPrim(exprRepOf(x)) == "i32"
+  return f is TyFunc && fnrepTyIsId(t) && repPrim(exprRepOf(x)) == "i32"
 }
 
 function binIsCompare(op: string): boolean {
@@ -21370,7 +21369,7 @@ function assignValueGo(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   // A function value's assignment is the stored right operand, as the walk must see it: a re-read
   // of the target would carry every function the target ever holds.
   if repNodeAt(rep) is RClosure
-    || fnTagTyIsTagged(nonNullTy(nodeTyAt(ix, ibFnIx))) {
+    || fnrepTyIsId(nonNullTy(nodeTyAt(ix, ibFnIx))) {
     return assignValueHeld(b, n, ix, rep)
   }
   const arm = asgValueArmOf(ix, ibFnIx)
@@ -21927,7 +21926,7 @@ function elemStore(b: i32[], n: BinExpr, t: Index, ix: i32) {
     return skip("store operand coercion")
   }
   // A valued `if` is written in place after the receiver and index, which are staged below it;
-  // the store's tail is their one consumer (a hoisted receiver's skip misses at the lowering).
+  // the store's tail is their one consumer, and reads a staged receiver even where it is hoisted.
   const lead = [rv[0], i]
   if !irBStageLeads(b, xat + sh, [vat, at + sh], lead, [t.idxArr, t.idxIndex]) {
     return 0
@@ -26368,7 +26367,7 @@ function untypedCloValue(ix: i32): boolean {
   return cloValueFeOf(u) >= 0
 }
 
-// Whether `ix` is a function name whose type is a tagged set's id (`fnTagTyIsTagged`) at a read the
+// Whether `ix` is a function name whose type is a tagged set's id (`fnrepTyIsId`) at a read the
 // set does not write as a member's id (`fnTagLeafId`), and no coercion converts.
 function taggedNameCloValue(ix: i32): boolean {
   const u = unwrapParen(ix)
@@ -26742,11 +26741,11 @@ function recFreshConvert(
   return recFreshConvertAt(b, v, dst, srcTy, dt, at)
 }
 
-// `recFreshConvert`'s field-by-field copy of record `v`, whose fields are typed at record `srcTy`'s
-// (the type carrying the sets its ids name) and delivered at record `dstTy`'s, or the rep's where
-// that is -1: a field record of another rep is copied in its turn.
 // Whether the conversion being built is a record literal's field's, whose value node it is at.
 let recLitFieldConv = false
+
+// A set id variable and the set type its ids name, where its own type is its id's (`tagCloTy`).
+let idSetOf: i32[] = []
 
 // The value node of field `nm` where `at` is a record literal holding it, else `at`.
 function recLitFieldAt(at: i32, nm: string): i32 {
@@ -26760,6 +26759,9 @@ function recLitFieldAt(at: i32, nm: string): i32 {
   return at
 }
 
+// `recFreshConvert`'s field-by-field copy of record `v`, whose fields are typed at record `srcTy`'s
+// (the type carrying the sets its ids name) and delivered at record `dstTy`'s, or the rep's where
+// that is -1: a field record of another rep is copied in its turn.
 function recFreshConvertAt(
   b: i32[],
   v: Opnd,
@@ -26811,11 +26813,11 @@ function recFreshConvertAt(
     const sfi = if ri >= 0 && ri < sHeapIdx.length { sFieldIndex(ri, nm) } else { -1 }
     if sfi < 0 || sFieldIsUnionBox(ri, sfi) { return null }
     const g: Rhs = { rmbV: o, rmbHeap: sHeapIdx[ri], rmbField: sfi }
-    // The field is typed at the source's field type, which carries the set its ids name, where
-    // that type is stored at the field's rep: a tagged set's at its id.
+    // The field is typed at the source's field type where that type is stored at the field's rep;
+    // an id of a set whose type is held as a closure is typed at its id, its set handed on.
     const fs = recFieldTyOf(srcTy, nm)
-    const ft0 = if fs >= 0
-      && (repNodeOfTy(fs) == fr || tagSetTyPast(fs, false) >= 0 && repPrim(fr) == "i32") { fs } else { -1 }
+    const ft0 = if fs >= 0 && repNodeOfTy(fs) == fr { fs } else { -1 }
+    const idSet = if ft0 < 0 && fs >= 0 && repPrim(fr) == "i32" { tagSetTyPast(fs, false) } else { -1 }
     const fv = irBLetTempTy(
       b,
       g,
@@ -26832,8 +26834,11 @@ function recFreshConvertAt(
     const fat = recLitFieldAt(at, nm)
     const wasField = recLitFieldConv
     recLitFieldConv = fat != at
+    const wasSet = idSetOf
+    idSetOf = if idSet >= 0 && fv is OVar { [fv.ov, idSet] } else { [] }
     const cv = if fr == dfr { fv } else if nested { recFreshConvertAt(b, fv, dfr, fs, dft, fat) } else { irConvert(b, fv, dfr, if dft >= 0 { dft } else { repTyOf(dfr) }, fat) }
     recLitFieldConv = wasField
+    idSetOf = wasSet
     if cv == null { return null }
     if ibMiss != "" { return cv }
     fields[dk] = cv
@@ -27052,9 +27057,13 @@ function tagCloMembers(v: Opnd, at: i32): i32[] {
   return tagSetMembersOfTy(tagCloTy(v, at))
 }
 
-// Value `v`'s type past its null that carries a tagged set: its variable's, its node's, or for an
-// index read its container's element (a read's own type is a fresh one).
+// Value `v`'s type past its null that carries a tagged set: the one handed with it (`idSetOf`), its
+// variable's, its node's, or for an index read its container's element (a read's own type is a
+// fresh one).
 function tagCloTy(v: Opnd, at: i32): i32 {
+  if v is OVar && idSetOf.length == 2 && v.ov == idSetOf[0] {
+    return idSetOf[1]
+  }
   const vt = if v is OVar && v.ov >= 0 && v.ov < ib.irVars.length { tagSetTyPast(ib.irVars[v.ov].vTy, false) } else { -1 }
   if vt >= 0 { return vt }
   const u = if at >= 0 { unwrapParen(at) } else { -1 }

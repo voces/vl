@@ -52,7 +52,6 @@ export function fnrepWalked(x: i32): boolean {
 // The decided storage of each keyed `fnStmts` slot's declared parameters, by (slot, declared index):
 // written by the decision, read by the IR builder's parameter type and the function's wasm type.
 let fnrepParTy: {[i64]: i32} = Map()
-let fnrepParTag: {[i64]: i32} = Map()
 // The slots holding any decided parameter, so a frame with none skips the declaration walk.
 let fnrepParPos: {[i32]: boolean} = Map()
 export let fnrepParSome = false
@@ -132,21 +131,13 @@ export function fnrepDecidedSome(): boolean {
   return fnrepParSome || fnrepLocSome
 }
 
-// Whether that decided parameter is a tag (1), a closure (0), or undecided (-1).
-export function fnrepParamTagged(pos: i32, i: i32): i32 {
-  if pos < 0 || i < 0 { return -1 }
-  return fnrepParTag[fnrepParKey(pos, i)] ?? -1
-}
-
-// Records parameter `i` of slot `pos` at decided storage `t` and its tag flag; -1 clears it.
-export function fnrepParamSet(pos: i32, i: i32, t: i32, tagged: i32) {
+// Records parameter `i` of slot `pos` at decided storage `t`; -1 clears it.
+export function fnrepParamSet(pos: i32, i: i32, t: i32) {
   const k = fnrepParKey(pos, i)
   if t < 0 {
     fnrepParTy.delete(k)
-    fnrepParTag.delete(k)
   } else {
     fnrepParTy[k] = t
-    fnrepParTag[k] = tagged
     fnrepParPos[pos] = true
     fnrepParSome = true
   }
@@ -156,7 +147,6 @@ export function fnrepParamSet(pos: i32, i: i32, t: i32, tagged: i32) {
 // Forgets every decided parameter.
 export function fnrepParamsReset() {
   fnrepParTy = Map()
-  fnrepParTag = Map()
   fnrepParPos = Map()
   fnrepParSome = false
   return 0
@@ -166,7 +156,6 @@ export function fnrepParamsReset() {
 // start bodies; source node): written by the decision, read by the frame's type reader and the IR
 // builder's bindings and reads, so every copy of a template reads one entry.
 let fnrepLocTy: {[i64]: i32} = Map()
-let fnrepLocTag: {[i64]: i32} = Map()
 // The slots holding any entry, so a slot with none skips the source walk.
 let fnrepLocPos: {[i32]: boolean} = Map()
 export let fnrepLocSome = false
@@ -184,21 +173,13 @@ export function fnrepLocalTyOf(pos: i32, d: i32): i32 {
 // Whether slot `pos` may have a decided entry.
 export function fnrepLocalAny(pos: i32): boolean { return fnrepLocPos.has(pos) }
 
-// Whether that decided storage is a tag (1), a closure (0), or undecided (-1).
-export function fnrepLocalTagged(pos: i32, d: i32): i32 {
-  if pos < -1 || d < 0 { return -1 }
-  return fnrepLocTag[fnrepLocKey(pos, d)] ?? -1
-}
-
-// Records that `let`'s decided storage `t` and its tag flag; -1 clears it.
-export function fnrepLocalSet(pos: i32, d: i32, t: i32, tagged: i32) {
+// Records that `let`'s decided storage `t`; -1 clears it.
+export function fnrepLocalSet(pos: i32, d: i32, t: i32) {
   const k = fnrepLocKey(pos, d)
   if t < 0 {
     fnrepLocTy.delete(k)
-    fnrepLocTag.delete(k)
   } else {
     fnrepLocTy[k] = t
-    fnrepLocTag[k] = tagged
     fnrepLocPos[pos] = true
     fnrepLocSome = true
   }
@@ -208,7 +189,6 @@ export function fnrepLocalSet(pos: i32, d: i32, t: i32, tagged: i32) {
 // Forgets every decided `let`.
 export function fnrepLocalsReset() {
   fnrepLocTy = Map()
-  fnrepLocTag = Map()
   fnrepLocPos = Map()
   fnrepLocSome = false
   return 0
@@ -252,6 +232,7 @@ let planKind: i32[] = []
 let planK: i32[] = []
 let planField: i32[] = []
 let planSig: i32[] = []
+let planSet: i32[] = []
 
 // The plan id of call `call` of the unit at position `pos`, taken on first ask; -1 for no call.
 export function fnrepCallPlan(pos: i32, call: i32): i32 {
@@ -264,6 +245,7 @@ export function fnrepCallPlan(pos: i32, call: i32): i32 {
   planK.push(0)
   planField.push(-1)
   planSig.push(-1)
+  planSet.push(-1)
   return planKind.length - 1
 }
 
@@ -275,6 +257,12 @@ export function fnrepPlanK(p: i32): i32 { return planK[p] }
 export function fnrepPlanField(p: i32): i32 { return planField[p] }
 export function fnrepPlanSig(p: i32): i32 { return planSig[p] }
 
+// The set a tag plan of call `call` of unit `pos` dispatches over, or -1 for any other plan.
+export function fnrepCallTagSet(pos: i32, call: i32): i32 {
+  const p = if call >= 0 { planOfCall[fnrepLocKey(pos, call)] ?? -1 } else { -1 }
+  return if fnrepPlanKind(p) == PLAN_TAG { planSet[p] } else { -1 }
+}
+
 // Whether call `call` of the unit at position `pos` goes through a tag (1), a closure (0), or a
 // class the decision did not keep (-1).
 export function fnrepCallStorage(pos: i32, call: i32): i32 {
@@ -282,7 +270,8 @@ export function fnrepCallStorage(pos: i32, call: i32): i32 {
   return if k < 0 { -1 } else if k == PLAN_TAG { 1 } else { 0 }
 }
 
-// Records call `call` of unit `pos`'s plan; `k`, `field` and `sig` are read for a bundle only.
+// Records call `call` of unit `pos`'s plan; `k`, `field` and `sig` are read for a bundle only, `set`
+// for a tag only.
 // False, writing nothing, where the call already has a different plan.
 export function fnrepCallPlanSet(
   pos: i32,
@@ -291,6 +280,7 @@ export function fnrepCallPlanSet(
   k: i32,
   field: i32,
   sig: i32,
+  set: i32,
 ): boolean {
   const p = fnrepCallPlan(pos, call)
   if p < 0 { return true }
@@ -305,6 +295,7 @@ export function fnrepCallPlanSet(
   planK[p] = k
   planField[p] = field
   planSig[p] = sig
+  planSet[p] = set
   return true
 }
 
@@ -325,6 +316,7 @@ export function fnrepCallsReset() {
   planK = []
   planField = []
   planSig = []
+  planSet = []
   return 0
 }
 
