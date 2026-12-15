@@ -473,6 +473,7 @@ import {
   cnhFill,
   coalTailJoin,
   constrainEmpty,
+  dstBindTy,
   eqKeepsWideLit,
   eqNonNullMutual,
   fnJoinSetsOnlySet,
@@ -507,6 +508,8 @@ import {
   voidValueErr,
   widenLitTy,
 } from "./check_relate_core"
+import { rcwCallSites } from "./check_record_writes"
+import { holeParamDecl } from "./check_tp_join"
 import {
   deadArmNote,
   neverIsArm,
@@ -4745,6 +4748,38 @@ export function isTestedAt(
   return if isFloatIntLitTest(objTy, chkTy) { chkTy } else { isRecvMemberOf(objTy, tested) }
 }
 
+// Whether some call of the function declaring parameter hole `h` hands it an empty list literal:
+// the one value whose list test reads no element.
+function emptyListHandedTo(h: i32): boolean {
+  const v = if h >= 0 && h < T.tys.length { tyAt(h) } else { null }
+  if !(v is TyVar) { return false }
+  const d = holeParamDecl(v.tvName)
+  const fd = if d >= 0 { nodeAt(d) } else { null }
+  if !(fd is FuncDecl) { return false }
+  // A parameter's hole is named after its position: `?<fn>.<index>`.
+  let dot = v.tvName.length - 1
+  while dot > 0 && v.tvName.charCodeAt(dot) != 46 { dot = dot - 1 }
+  let pi = if dot > 0 && dot + 1 < v.tvName.length { 0 } else { -1 }
+  let k = dot + 1
+  while pi >= 0 && k < v.tvName.length {
+    const ch = v.tvName.charCodeAt(k)
+    pi = if ch >= 48 && ch <= 57 { pi * 10 + ch - 48 } else { -1 }
+    k = k + 1
+  }
+  if pi >= fd.fnParams.length { pi = -1 }
+  const sites: i32[] = []
+  if pi < 0 || rcwCallSites(d, sites) >= 0 { return false }
+  for e in sites {
+    const c = nodeAt(e / 2)
+    const ai = pi - e % 2
+    if c is Call && ai >= 0 && ai < c.callArgs.length {
+      const a = nodeAt(parenPeelIx(c.callArgs[ai]))
+      if a is ArrayLit && a.arrElems.length == 0 { return true }
+    }
+  }
+  return false
+}
+
 function checkIsExprAt(n: IsExpr, ix: i32) {
   // The tested place is a test, not a use: its lowering reads the field's own rep.
   const savedIsObj = crIsObj
@@ -4827,6 +4862,24 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
     // A record test over a hole is re-asked at each pin (D3109).
     if tyIsParamHole(objTy) {
       noteIsCstr(objTy, chkTy, n.isVariant, ix)
+      // A list's element type is no runtime fact of an empty list, so a list test of a hole its
+      // calls bind at a closed destination, but whose body leaves it open, cannot be decided.
+      const bt = if tySoleListMember(chkTy) >= 0 { dstBindTy(objTy) } else { -1 }
+      if bt >= 0
+        && !elabCapLive()
+        && !assignable(bt, chkTy)
+        && emptyListHandedTo(objTy) {
+        const on = nodeAt(n.isObj)
+        const nm = if on is Ident { "`" + on.identName + "`" } else { "the operand" }
+        tErr(
+          "cannot test "
+            + nm
+            + " against a list type: its parameter is un-annotated, so an empty list it holds carries no element type; annotate it as `"
+            + tyToStr(bt)
+            + "`, the type its body delivers it at",
+          ix,
+        )
+      }
     }
     // A list test over a type parameter, or a list of one, is settled from its pins too (D16342).
     else if (
