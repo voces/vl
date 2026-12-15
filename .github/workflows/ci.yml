@@ -1,7 +1,10 @@
 name: CI
 
 on:
+  # `labeled` so that adding the `full` label re-runs a pull request at the full tier; any other
+  # label starts no work (the `ci`, `seed` and `ci-embed-seed` guards).
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   # Master is graded about hourly, not per push: master-grade.yml dispatches this workflow with
   # `grade` (titled `CI master grade`) on master's then-current sha, never cancelled, skipped when
   # that sha already has a green run; ci-bisect.yml names the culprit of a red grade. master-fast.yml
@@ -68,11 +71,12 @@ env:
 # displaced. A cancelled previous head reads `cancelled` to scripts/ci-verdict.sh, so the new run
 # takes `full`, never `inherit`.
 concurrency:
-  group: ci-${{ inputs.fast && format('fast-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || inputs.grade && 'master' || format('run-{0}', github.run_id) }}
+  group: ci-${{ inputs.fast && format('fast-{0}', github.run_id) || github.event.action == 'labeled' && github.event.label.name != 'full' && format('label-{0}', github.run_id) || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || inputs.grade && 'master' || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   ci:
+    if: github.event.action != 'labeled' || github.event.label.name == 'full'
     runs-on: ubuntu-latest
     # `actions: read` reads the previous head's CI verdict (scripts/ci-verdict.sh).
     permissions:
@@ -226,6 +230,7 @@ jobs:
   # the list.
   # ---------------------------------------------------------------------------
   seed:
+    if: github.event.action != 'labeled' || github.event.label.name == 'full'
     runs-on: ubuntu-latest
     # A compiler that does not terminate compiling itself (CLAUDE.md, "A cost regression shows
     # up one bootstrap step late") would otherwise hold this runner for six hours. The ladder
@@ -241,6 +246,7 @@ jobs:
     outputs:
       heavy: ${{ steps.verdict.outputs.heavy }}
       tree: ${{ steps.verdict.outputs.tree }}
+      tier: ${{ steps.tier.outputs.tier }}
       seed_key: ${{ steps.keys.outputs.seed }}
       bin_key: ${{ steps.keys.outputs.bin }}
       rustc: ${{ steps.keys.outputs.rustc }}
@@ -271,6 +277,21 @@ jobs:
         uses: ./.github/actions/ci-verdict
         with:
           docs_only: ${{ steps.docs_check.outputs.docs_only }}
+
+      # THE TIER (owner direction, 2026-12-15: velocity; docs/internals/testing-strategy.md §1). A
+      # pull request into master runs the FAST tier: the rows that catch what breaks on pull
+      # requests, chosen from CI history. Every other run is FULL: master's hourly grade and
+      # master-fast, which bisect and revert a red merge; the nightly; a pull request into another
+      # branch (an integration branch grades its lanes by the full suite's failure set); and a pull
+      # request labelled `full`.
+      - name: Decide the tier
+        id: tier
+        run: |
+          if ${{ github.event_name == 'pull_request' && github.base_ref == 'master' && !contains(github.event.pull_request.labels.*.name, 'full') }}; then
+            echo "tier=fast" >> "$GITHUB_OUTPUT"; echo "tier: fast (a pull request into master; label it \`full\` for the full tier)"
+          else
+            echo "tier=full" >> "$GITHUB_OUTPUT"; echo "tier: full"
+          fi
 
       # The two exact keys every downstream job restores. The binary is keyed on everything
       # that determines it (rustc, Cargo.lock, the crate source); the seed on the compiler
@@ -510,7 +531,7 @@ jobs:
   # ---------------------------------------------------------------------------
   seed-fixpoint:
     needs: seed
-    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true'
+    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && needs.seed.outputs.tier == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -680,7 +701,7 @@ jobs:
       # check-clean invalid wasm on 2026-11-01. The outcome cache is keyed by seed; its `hints.rec`
       # (which rows to grade alone) is not, so restoring any older entry helps.
       - name: Cache the witness outcomes and hints
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.seed.outputs.tier == 'full' }}
         uses: actions/cache@v5
         with:
           path: ~/.cache/vl/filed-witnesses
@@ -689,7 +710,7 @@ jobs:
             vl-witnesses-${{ runner.os }}-
 
       - name: Filed witnesses (every row behaves as filed)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && needs.seed.outputs.tier == 'full' }}
         run: |
           vl=scripts/vl-host/target/release/vl
           "$vl" run scripts/check-filed-witnesses.vl --compiler build/vl-compiler.wasm -- --self-test > /dev/null
@@ -705,16 +726,17 @@ jobs:
     needs: seed
     if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true'
     runs-on: ubuntu-latest
-    # Three parallel parts of one job, so the CI critical path is the longest part, not the sum
-    # (proof-latency-2026-12.md §7 item 4): `suites` three `vl test` roots, `oracle` the
-    # independent oracle, the typed generator, rep-fuzz and the probes, `ratchets` the self-lint,
-    # the ratchets, tests/vl-instruments and the small rows. Every part pays the same setup. A `fast` run has no
-    # `oracle` row, so it starts no `oracle` part. One red part never cancels another.
+    # Four parallel parts of one job, so the CI critical path is the longest part, not the sum
+    # (proof-latency-2026-12.md §7 item 4): `suites` the tests/vl and tests/vl-opt roots, `scripts`
+    # tests/vl-scripts, `oracle` the independent oracle, the typed generator, rep-fuzz, the probes
+    # and the distilled corpus, `ratchets` the self-lint, the ratchets, tests/vl-instruments and the
+    # small rows. Every part pays the same setup. A `fast` run has no `oracle` row, so it starts no
+    # `oracle` part. One red part never cancels another.
     name: checks (${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.fast && '["suites","ratchets"]' || '["suites","oracle","ratchets"]') }}
+        part: ${{ fromJSON(inputs.fast && '["suites","scripts","ratchets"]' || '["suites","scripts","oracle","ratchets"]') }}
     steps:
       - name: Seed cache location
         run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
@@ -835,13 +857,13 @@ jobs:
       # tests/vl-scripts/tool_index.test.vl asks which tools this pull request adds; the shallow
       # checkout holds no history, so the base commit is fetched and named for it.
       - name: The pull request's base, for the tool index
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && github.event_name == 'pull_request' && matrix.part == 'suites' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && github.event_name == 'pull_request' && matrix.part == 'scripts' }}
         run: |
           git fetch -q --depth=1 origin "${{ github.event.pull_request.base.sha }}"
           echo "TOOL_INDEX_BASE=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_ENV"
 
       - name: vl test suite (tests/vl-scripts)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part == 'suites' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part == 'scripts' }}
         run: bash scripts/vl-test.sh scripts/vl-host/target/release/vl build/vl-compiler.wasm tests/vl-scripts
 
       # tests/vl-opt: the `vl test` files that build at `-O`/`-O3`, and the costly per-PR ones
@@ -883,7 +905,7 @@ jobs:
       # The late-demand RATCHET: elaboration keys a compile mints after `elabRun` returned,
       # per file, against scripts/late-demands-baseline.txt. A file whose count rises fails.
       - name: Late demands (ratchet)
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && matrix.part == 'ratchets' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && inputs.fast != true && needs.seed.outputs.tier == 'full' && matrix.part == 'ratchets' }}
         run: scripts/vl-host/target/release/vl run scripts/late-demands.vl --compiler build/vl-compiler.wasm -- --check --seed "$(scripts/fixpoint-seed.sh)"
 
       # The architecture RATCHETS (review P2) and the phase-state census (L5): counts of code the
@@ -1024,7 +1046,7 @@ jobs:
   # ---------------------------------------------------------------------------
   vl-seed:
     needs: seed
-    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true
+    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true && needs.seed.outputs.tier == 'full'
     runs-on: ubuntu-latest
     steps:
       - name: Seed cache location
@@ -1090,7 +1112,7 @@ jobs:
   # ---------------------------------------------------------------------------
   checks-suites:
     needs: seed
-    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true
+    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true && needs.seed.outputs.tier == 'full'
     runs-on: ubuntu-latest
     steps:
       - name: Seed cache location
@@ -1167,7 +1189,7 @@ jobs:
   # ---------------------------------------------------------------------------
   ci-release-shape:
     needs: seed
-    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true
+    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true && needs.seed.outputs.tier == 'full'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -1345,7 +1367,7 @@ jobs:
     # (plumb-shape, the first scaling shard) by `cost`, part 2 (the L2 tripwire) by `l2`
     # (scripts/ci-needs.sh). Skipped steps stay green.
     env:
-      RUN: ${{ (matrix.part == '1' && needs.seed.outputs.cost == 'true') || (matrix.part == '2' && needs.seed.outputs.l2 == 'true') }}
+      RUN: ${{ (matrix.part == '1' && needs.seed.outputs.cost == 'true' && needs.seed.outputs.tier == 'full') || (matrix.part == '2' && needs.seed.outputs.l2 == 'true') }}
     steps:
       - name: Seed cache location
         run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
@@ -1523,7 +1545,8 @@ jobs:
   # the `seed` job by the fixpoint ladder, which is where that gate belongs.
   # ---------------------------------------------------------------------------
   ci-embed-seed:
-    if: inputs.fast != true
+    # The full tier only (the seed job's `tier`, spelled here because this job does not wait for it).
+    if: inputs.fast != true && (github.event_name != 'pull_request' || github.base_ref != 'master' || contains(github.event.pull_request.labels.*.name, 'full'))
     runs-on: ubuntu-latest
     permissions:
       contents: read

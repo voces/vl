@@ -123,7 +123,7 @@ Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
   `gate.sh --fast`, native-align or fuel. After a fix commit, or a master merge with a mechanical
   resolution (lists, imports), it runs only `scripts/bookkeeping-preflight.vl` and says the
   resolution was mechanical. A reviewer or integration owner takes CI's reading and re-measures
-  only a reading it disputes. CI proves the merged tree with the full gate. A non-mechanical
+  only a reading it disputes. CI proves the merged tree with the full tier on master's grade. A non-mechanical
   change after a review OK needs a re-OK.
 * **No catch-up re-merge.** A READY PR re-merges master only when GitHub reports a conflict;
   master moving is no reason to re-merge or re-push. Master's hourly CI grade, `master-fast` on
@@ -152,7 +152,9 @@ Why: [evidence](docs/internals/working-rules-evidence.md#disk).
 * **Byte identity is not a gate** (coordinator ruling); behaviour is, through each
   program's pinned output (the corpus oracle, the distilled corpus, the filed witnesses, the
   probes) and ready-check's sweep. A case that prints carries `@run`: `@log` alone is unread.
-* **`scripts/gate.sh` runs the whole ladder**; CI runs it on every PR, and a lane runs it only to
+* **`scripts/gate.sh` runs the whole ladder**; CI runs it as the full tier (master's grade, a PR
+  into any other branch, a PR labelled `full`) and a pull request into master gets the fast tier
+  (owner direction, 2026-12-15: velocity; `testing-strategy.md` §1). A lane runs the ladder only to
   re-measure a reading it disputes. The full gate refuses inside
   `.claude/worktrees/` (override `GATE_IN_WORKTREE=1`) because CI gates every PR;
   `--fast` runs anywhere. Fan-out caps: `GATE_MAX_PAR`, `GATE_MEM_BUDGET_MB`; WALL >> CPU in its
