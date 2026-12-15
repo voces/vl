@@ -36,11 +36,14 @@ import {
   pcPteeSet,
 } from "./place_class"
 import {
+  PLAN_BUNDLE,
+  PLAN_CLOSURE,
+  PLAN_TAG,
   fnrepBundleSet,
   fnrepBundleTy,
   fnrepBundleTySet,
-  fnrepCallFieldSet,
-  fnrepCallStorageSet,
+  fnrepCallPlanSet,
+  fnrepCallPlansClear,
   fnrepCallsReset,
   fnrepConvSet,
   fnrepConvsReset,
@@ -708,6 +711,10 @@ export function irFnrepReset() {
   fnrepLocalsReset()
   fnrepLeavesReset()
   fnrepCallsReset()
+  vcStorage = Map()
+  vcField = Map()
+  vcFieldK = Map()
+  vcFieldSig = Map()
   unitArity = Map()
   unitParTys = Map()
   dvPlace = []
@@ -4079,7 +4086,7 @@ export function irFnrepRetype(): i32 {
   fnrepParamsReset()
   fnrepLocalsReset()
   fnrepLeavesReset()
-  fnrepCallsReset()
+  vcStorage = Map()
   // Today's storage, which the decision overwrites where it decides a class.
   parHoldsApply()
   decRetypedResult = 0
@@ -5392,10 +5399,46 @@ function flipArmsOf(v: i32, crs: i32[]): i32[] {
   return arms
 }
 
-// Records value call `v`'s decided storage at its unit and source, the key `flipCallKey` takes.
+// By value call: the storage the decision gave it (1 a tag, 0 a closure), and the bundle field its
+// class's conversion note gave it, with that bundle's key count and `$fnsig` type.
+let vcStorage: {[i32]: i32} = Map()
+let vcField: {[i32]: i32} = Map()
+let vcFieldK: {[i32]: i32} = Map()
+let vcFieldSig: {[i32]: i32} = Map()
+
+// Notes value call `v`'s decided storage, for its plan (`irFnrepCallPlans`).
 function callStorageNote(v: i32, tagged: i32) {
-  const u = vcUnit[v]
-  return if u == -2 { 0 } else { fnrepCallStorageSet(u, idCanon(vcAt[v]), tagged) }
+  vcStorage[v] = tagged
+  return 0
+}
+
+// The one producer of call plans: each value call the decision kept, written once at its unit and
+// source, the key `flipCallKey` takes. A call its class's conversion note gave a field reads it.
+export function irFnrepCallPlans() {
+  fnrepCallPlansClear()
+  let v = 0
+  while v < vcUnit.length {
+    const u = vcUnit[v]
+    const tagged = vcStorage[v] ?? -1
+    const f = vcField[v] ?? -1
+    const kind = if tagged == 1 { PLAN_TAG } else if f >= 0 { PLAN_BUNDLE } else { PLAN_CLOSURE }
+    if u != -2 && (tagged >= 0 || f >= 0) {
+      // One plan per call: a tag beside a bundle field, or a second plan, is the decision's fault.
+      if tagged == 1 && f >= 0
+        || !fnrepCallPlanSet(
+          u,
+          idCanon(vcAt[v]),
+          kind,
+          vcFieldK[v] ?? 0,
+          f,
+          vcFieldSig[v] ?? -1,
+        ) {
+        emitFail("internal compiler error: a value call takes two call plans")
+      }
+    }
+    v = v + 1
+  }
+  return 0
 }
 
 function flipCallKey(v: i32): i64 {
@@ -7567,6 +7610,9 @@ function keyIndexOf(ks: string[], ts: i32[], key: string, t: i32): i32 {
 // entry of the member's unit at the key (`keyUnitOf`), else its own.
 export function irFnrepConvNote() {
   fnrepConvsReset()
+  vcField = Map()
+  vcFieldK = Map()
+  vcFieldSig = Map()
   const unseen = unseenCallClasses()
   // The decision ran before the walk's last joins: its outcomes by today's root, none where two
   // outcomes have since met.
@@ -7751,13 +7797,9 @@ export function irFnrepConvNote() {
           keyAt[vcFnsig[w]] ?? "",
           sealedCallTy(w),
         )
-        fnrepCallFieldSet(
-          placeUnit[q],
-          idCanon(vcAt[w]),
-          i2,
-          ks.length,
-          vcFnsig[w],
-        )
+        vcField[w] = i2
+        vcFieldK[w] = ks.length
+        vcFieldSig[w] = vcFnsig[w]
       }
       w = w + 1
     }

@@ -438,9 +438,15 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     stopping at a creation the decision walked, `compiler/fnrep_state.vl:fnrepWalked`). Before the
     decision (prebuild, mono's classifiers) every reader gets the check's leaf; after it, the
     decided leaf first.
-  - `compiler/fnrep_state.vl:fnrepCallStorage`: whether a value call of a class the decision kept
-    goes through a tag (1) or a closure (0), by (unit position, source), keyed as the dispatch arms
-    are (`compiler/ir_fnrep.vl:flipCallKey`); written for every call of a kept or served class.
+  - `compiler/ir_fnrep.vl:irFnrepCallPlans`: the one producer of call plans
+    (`compiler/fnrep_state.vl:fnrepCallPlan`), written once per value call after the decision and
+    its conversion note, by (unit position, source), keyed as the dispatch arms are
+    (`compiler/ir_fnrep.vl:flipCallKey`): through a tag, a plain closure, or a `$closure_k` bundle's
+    field at a `$fnsig` type. A call takes its plan's id when it is built (`RCallRef.crPlan`,
+    `RMapFilter.hfPlan`), before the decision for a prebuilt unit, and lowering reads the plan by
+    that id. A bundle plan read at a `$fnsig` type not its key's, a second plan for one call, and a
+    tag beside a bundle field are internal errors.
+    `fnrepCallStorage` reads a plan as a tag (1) or a closure (0).
     Read through `compiler/tag_set_at.vl:callStorageAt`, at the frame's unit position (a start
     body's, `compiler/emit_state.vl:emitCurStartPos`): by `tagSetAt` first, where a call decided a
     closure dispatches by no tag and one decided a tag at its callee's set, and by the own-signature
