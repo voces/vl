@@ -17,14 +17,16 @@ import {
   adoptTermKind,
   adoptTermSrc,
   adoptTermsShutSet,
+  elabTyClosed,
 } from "./check_elab_cap"
 import { genAppRowOf, structNameOfTy, tyHasInferHole } from "./check_types"
 import {
   ekDecl,
-  ekRetWide,
   elabKidsAt,
   elabReadRowAt,
+  elabRetOf,
   elabSubstClosed,
+  elabWidenedRet,
 } from "./emit_elab"
 import { tyEqSealed } from "./emit_ty_seal"
 import { instRunEntriesHook } from "./inst_built_row_state"
@@ -60,7 +62,7 @@ let instAdoptCallsN = -1
 export function instAdoptInstall() {
   instAdoptRepHook = instAdoptRepAt
   instAdoptBankHook = instAdoptBank
-  instAdoptCallHook = instAdoptCallAt
+  instAdoptCallHook = instAdoptCallRet
   adoptOwnersHook = instAdoptOwners
   adoptDstHook = instAdoptDstOf
   adoptOwnTyHookSet(instAdoptOwnTy)
@@ -207,9 +209,9 @@ function instAdoptWalkedAt(x: i32, k: i32): boolean {
 function instAdoptDstOf(i: i32): i32 {
   const t = adoptTermDst[i]
   const k = instAdoptKey
-  // A wide twin's own result is the one it is built returning.
-  const wide = if adoptTermKind[i] == ADOPT_RET && adoptTermDstNode[i] == ekDecl[k] { ekRetWide[k] ?? -1 } else { -1 }
-  if wide >= 0 { return wide }
+  // An instance's own result is the one it is built returning, a wide twin's included.
+  const r = if adoptTermKind[i] == ADOPT_RET && adoptTermDstNode[i] == ekDecl[k] { elabRetOf(k) } else { -1 }
+  if r >= 0 && !tyHasTyVar(r) && !tyHasInferHole(r) { return r }
   if !tyHasTyVar(t) && !tyHasInferHole(t) {
     return if instAdoptDeclared { t } else { -1 }
   }
@@ -221,6 +223,16 @@ function instAdoptDstOf(i: i32): i32 {
   const nt = if own { -1 } else { tyAt(dn, k) }
   const at = if ret { tyStepRet(nt) } else { nt }
   return if at >= 0 { at } else { elabSubstClosed(t, k) }
+}
+
+// The wider result instance `k0`, demanded by call `c` under `top`, is built returning: `slotRet`,
+// else where `k0`'s own result is open the call's `ADOPT_CALL` destination; -1 where none widens.
+function instAdoptCallRet(c: i32, top: i32, k0: i32, slotRet: i32): i32 {
+  if k0 < 0 { return -1 }
+  const own = elabRetOf(k0)
+  const open = c >= 0 && slotRet < 0 && !elabTyClosed(own)
+  const slot = if open { instAdoptCallAt(c, top) } else { slotRet }
+  return if slot >= 0 { elabWidenedRet(own, slot) } else { -1 }
 }
 
 // The closed destination call `c`'s open result is delivered at in instance `k`, its
