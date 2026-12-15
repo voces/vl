@@ -240,8 +240,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (`ftNoOneSig`: a member whose own type is open, at a type parameter, an un-annotated
     parameter or its result, has none, a lambda's own type counting only where it is held: put in
     a literal a call receives, or bound whole by an un-annotated `const` that a call receives or
-    that is called at two signatures (`compiler/check_fn_tag_sig.vl:ftConstInLit`), or, wherever it
-    is, with every parameter of its own closed, since no instance of a call re-types it; so its
+    that is called at two signatures (`compiler/check_fn_tag_sig.vl:ftConstInLit`), or handed as an
+    argument to a call of a declared function with every parameter of its own closed, since no
+    instance of the call re-types it (a lambda returned or handed on is a bundle); so its
     one-member set is an id, except a generic member's set
     the check bound inside a type parameter's list, function or record slot
     (`compiler/check_elab_cap.vl:fnKeyHeldNote`): the key binding that parameter holds it, so it is
