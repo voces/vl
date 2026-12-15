@@ -14986,7 +14986,7 @@ function elabSetArgBind(ix: i32, names: string[], tys: i32[], k: i32): i32[] {
       q = q + 1
     }
   }
-  const bound = elabHoleIdentityBind(ix, d, f, names, out)
+  const bound = elabHoleIdentityBind(ix, d, f, names, out, k)
   return elabCallSetSolved(ix, k, d, names, bound)
 }
 
@@ -15064,22 +15064,23 @@ function elabNamesDecl(x: i32, decls: i32[]): boolean {
   return i32ListHas(decls, identDeclOf(o))
 }
 
-// A hole identity's literal argument the checker adopted at another record binds the parameter's
-// hole at that record, as the monomorphizer pins it, so the instance's types agree with its
-// storage (D17426).
+// A hole identity's literal argument the checker adopted at another record, in call `ix`'s frame
+// at key `k`, binds the parameter's hole at that record, as the monomorphizer pins it, so the
+// instance's types agree with its storage (D17426).
 function elabHoleIdentityBind(
   ix: i32,
   d: i32,
   f: FuncDecl,
   names: string[],
   tys: i32[],
+  k: i32,
 ): i32[] {
   const cn = nodeAt(ix)
   if !(cn is Call) { return tys }
   const ha = recHoleIdentityArg(ix, d)
   const hp = if ha >= 0 { parenPeelIx(ha) } else { -1 }
   if hp < 0 || hp >= P.nodes.length || !(nodeAt(hp) is ObjLit) { return tys }
-  const rt = adoptedTyAt(hp, -1)
+  const rt = adoptedTyAt(hp, k)
   if rt < 0 || rt >= T.tys.length || tySameSealed(rt, nodeTyIxOf(hp)) {
     return tys
   }
@@ -15347,7 +15348,7 @@ function elabCbAtBuild(c: i32, from: i32) {
   ) {
     return 0
   }
-  const bt = elabListElemBuild(m.memObj, 0)
+  const bt = elabListElemBuild(m.memObj, 0, from)
   if (
     bt < 0
     || !(tyAt(bt) is TyObj)
@@ -15393,10 +15394,10 @@ export function elabCbAnnKeyedAny(): boolean { return elabCbAnnKeyed }
 // enclosing declaration: declaration → calls.
 let elabCbOpenCalls: {[i32]: i32[]} = Map()
 
-// The record the elements of list `x` are stored at, by the builds after the check: a binding's,
-// a list built at a wider record, or the receiver of a method handing back its own elements; -1
-// for none.
-function elabListElemBuild(x0: i32, depth: i32): i32 {
+// The record the elements of list `x`, built in the frame at key `k` (-1 the template), are stored
+// at, by the builds after the check: a binding's, a list built at a wider record, or the receiver
+// of a method handing back its own elements; -1 for none.
+function elabListElemBuild(x0: i32, depth: i32, k: i32): i32 {
   const x = parenPeelIx(x0)
   if x < 0 || x >= P.nodes.length || depth > 8 { return -1 }
   const n = nodeAt(x)
@@ -15408,12 +15409,12 @@ function elabListElemBuild(x0: i32, depth: i32): i32 {
     // A binding holding an element of a list of lists holds what that element does (D16784).
     const dn = nodeAt(d)
     const init = if dn is LetDecl { parenPeelIx(dn.letInit) } else { -1 }
-    return if init >= 0 && nodeAt(init) is Index { elabListElemBuild(init, depth + 1) } else { -1 }
+    return if init >= 0 && nodeAt(init) is Index { elabListElemBuild(init, depth + 1, k) } else { -1 }
   }
   // A field of a record literal no write reaches holds what its initializer holds (D16210).
   if n is Member {
     const fv = elabHeldFieldInit(n.memObj, n.memProp)
-    return if fv >= 0 { elabListElemBuild(fv, depth + 1) } else { -1 }
+    return if fv >= 0 { elabListElemBuild(fv, depth + 1, k) } else { -1 }
   }
   // An element of a list literal binding of lists holds what its parts hold (D16784).
   if n is Index {
@@ -15424,13 +15425,13 @@ function elabListElemBuild(x0: i32, depth: i32): i32 {
     if !(l is ArrayLit) || l.arrElems.length == 0 { return -1 }
     let r = -1
     for el in l.arrElems {
-      const e = elabListElemBuild(el, depth + 1)
+      const e = elabListElemBuild(el, depth + 1, k)
       if e < 0 || (r >= 0 && !tySameSealed(r, e)) { return -1 }
       r = e
     }
     return r
   }
-  const lb = if n is Call && nodeStampTy(x) >= 0 { adoptedTyAt(x, -1) } else { recArgBuiltTyIn(x, nodeTyIxOf(x), recBuildTable()) }
+  const lb = if n is Call && nodeStampTy(x) >= 0 { adoptedTyAt(x, k) } else { recArgBuiltTyIn(x, nodeTyIxOf(x), recBuildTable()) }
   const lbt = if lb >= 0 && lb < T.tys.length { tyAt(lb) } else { null }
   return if lbt is TyArray { tyElemOf(lbt) } else { -1 }
 }
@@ -15486,7 +15487,7 @@ function elabSameSlotsAtBuild(c: i32) {
   if (!(la is TyArray) || tyElemOpen(la) || !elabTyClosed(tyElemOf(la))) {
     return 0
   }
-  const bt = elabListElemBuild(m.memObj, 0)
+  const bt = elabListElemBuild(m.memObj, 0, -1)
   if (bt < 0 || !(tyAt(bt) is TyObj) || fieldStorageEq(tyElemOf(la), bt)) {
     return 0
   }
