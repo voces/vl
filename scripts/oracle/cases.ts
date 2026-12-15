@@ -9,9 +9,9 @@
 // divergence not on file fails, so does a line whose case no longer diverges that way (the list
 // only shrinks), and so does a line whose family is UNFILED.
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { interpret } from "./oracle.ts";
@@ -43,12 +43,16 @@ function* walk(dir: string): Generator<{ path: string; multi: boolean }> {
 // The function-type keys each case's run looks up, by case (`fnTysAsked`).
 const askedFnTys = new Map<string, Set<string>>();
 
-export function caseVerdicts(): CaseRow[] {
+// Shard `k` of `n` (case index mod n) when given; every case otherwise.
+export function caseVerdicts(shard?: { k: number; n: number }): CaseRow[] {
   const rows: CaseRow[] = [];
   askedFnTys.clear();
   const adoptions = loadAdoptions();
   const tys = loadFnTys();
+  let at = -1;
   for (const { path, multi } of walk(ROOT)) {
+    at++;
+    if (shard && at % shard.n !== shard.k) continue;
     const name = path.slice(ROOT.length + 1);
     const src = readFileSync(path, "utf8");
     const d = parseDirectives(src);
@@ -221,7 +225,33 @@ export function checkCases(rows: CaseRow[], known: Known[]): string[] {
   return bad;
 }
 
-export function cases(args: string[]): number {
+// Every case's verdict, the cases dealt over `n` child processes: each case's run clears the
+// interpreter's per-case state, so a verdict does not depend on which cases share a process.
+// The rows come back in walk order, as one process gives them.
+async function shardedVerdicts(n: number): Promise<CaseRow[]> {
+  const dir = mkdtempSync(join(tmpdir(), "oracle-cases-"));
+  try {
+    const codes = await Promise.all(Array.from({ length: n }, (_, k) => new Promise<number>((res, rej) => {
+      const c = spawn(process.execPath, [process.argv[1], "cases", "--shard", `${k}/${n}`, "--rows", join(dir, `rows${k}`)], { stdio: "inherit" });
+      c.on("error", rej);
+      c.on("exit", (code, sig) => res(code ?? (sig ? 128 : 1)));
+    })));
+    const bad = codes.findIndex((c) => c !== 0);
+    if (bad >= 0) throw new Error(`oracle cases: shard ${bad}/${n} exited ${codes[bad]}`);
+    const byName = new Map<string, CaseRow>();
+    for (let k = 0; k < n; k++) {
+      for (const l of readFileSync(join(dir, `rows${k}`), "utf8").split("\n")) if (l) { const r = JSON.parse(l) as CaseRow; byName.set(r.name, r); }
+    }
+    const rows: CaseRow[] = [];
+    for (const { path } of walk(ROOT)) { const r = byName.get(path.slice(ROOT.length + 1)); if (r) rows.push(r); }
+    if (rows.length !== byName.size) throw new Error(`oracle cases: ${byName.size} shard row(s), ${rows.length} in walk order`);
+    return rows;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export async function cases(args: string[]): Promise<number> {
   if (args.includes("--write-adoptions")) {
     const facts = compilerFacts();
     writeFileSync(ADOPTIONS, ADOPT_HEADER + facts.adoptions.join("\n") + "\n");
@@ -229,8 +259,18 @@ export function cases(args: string[]): number {
     console.log(`oracle cases: wrote ${facts.adoptions.length} adoption line(s), ${facts.fnTys.length} function type line(s)`);
     return 0;
   }
+  // A shard writes its rows and stops; the parent checks the whole set.
+  const sh = args.indexOf("--shard");
+  if (sh >= 0) {
+    const [k, n] = args[sh + 1].split("/").map(Number);
+    const rows = caseVerdicts({ k, n });
+    writeFileSync(args[args.indexOf("--rows") + 1], rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+    return 0;
+  }
   const t0 = Date.now();
-  const rows = caseVerdicts();
+  // `$VL_JOBS` processes (default: the cores) share the cases; 1 runs them in this process.
+  const jobs = Math.max(1, Number(process.env.VL_JOBS) || availableParallelism());
+  const rows = jobs > 1 && !args.includes("--t25-stats") ? await shardedVerdicts(jobs) : caseVerdicts();
   const json = args.indexOf("--json");
   if (json >= 0) writeFileSync(args[json + 1], rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
   const known = loadKnown();
