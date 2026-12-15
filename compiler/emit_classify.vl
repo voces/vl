@@ -2544,6 +2544,9 @@ export function letBindTy(letIx: i32, fnIx: i32): i32 {
   if d is LetDecl {
     // A binding FNREP decided holds that storage; else a storage alias holds its storage (D17816).
     if fnrepDecidedTyAt(letIx, fnIx) >= 0 { return scopeTyAt(letIx, fnIx) }
+    // A local map is held at the mv slot its initializer stores, the IR's one answer.
+    const mh = letMapHeldTyFn(letIx, fnIx)
+    if mh >= 0 { return mh }
     const ast = elabAliasStorageTy(letIx)
     if ast >= 0 { return ast }
     // An annotation the instance leaves open holds the value written, as the check binds it (D17870).
@@ -2557,6 +2560,11 @@ export function letBindTy(letIx: i32, fnIx: i32): i32 {
   }
   return scopeTyAt(letIx, fnIx)
 }
+
+// The IR's `letMapHeldTy`, installed by `emitProgram` before any pass, since its module sits
+// above this one in the import graph; a read before that traps.
+function letMapHeldTyUnset(_d: i32, _fnIx: i32): i32 { return __trap__() }
+export let letMapHeldTyFn: (d: i32, fnIx: i32) => i32 = letMapHeldTyUnset
 
 // The record, union arm or list the un-annotated binding `letIx` of `init` is stored as where that
 // is another type than its own, else -1. A scalar binding holds its own type, so the rungs, which
@@ -3402,8 +3410,7 @@ export function letValuesBuiltApart(letIx: i32): boolean {
 // The map shape of binding `letIx`'s type in `fnIx`: the row of the record its values are
 // built at, else the shape its type names (`mapFindShapeOfTy`, Set codes included).
 export function letMapShapeOfTy(letIx: i32, fnIx: i32): i32 {
-  if letIx < 0 || letIx >= P.nodes.length { return -3 }
-  const mt = mapTyPeel(letBindTy(letIx, fnIx))
+  const mt = if letIx < 0 || letIx >= P.nodes.length { -1 } else { mapTyPeel(letBindTy(letIx, fnIx)) }
   if mt < 0 { return -3 }
   const ki = tyMapKeyKind(mt)
   const d = nodeAt(letIx)
@@ -3411,12 +3418,7 @@ export function letMapShapeOfTy(letIx: i32, fnIx: i32): i32 {
   const bv = if setShapeOfTy(mt) == 0 && un { recBuildElemTyOf(letIx) } else { -1 }
   const bs = if bv >= 0 { mvSlotOfValTyK(bv, ki) } else { -1 }
   if bs >= 0 { return bs }
-  // A type naming no shape (an instance's open map, spelled or pinned) is held at its
-  // initializer's, as the IR holds the local (`mapSlotHeldTy`).
-  const own = mapFindShapeOfTy(mt, ki)
-  const init = if d is LetDecl { d.letInit } else { -1 }
-  const rs = if own == -3 && init >= 0 { mapShapeOfExpr(init, fnIx) } else { -1 }
-  return if rs >= 0 { rs } else { own }
+  return mapFindShapeOfTy(mt, ki)
 }
 
 // `letCellKindGo` remembered per binding and instance on the `gckGen` generation, which only a
