@@ -11442,13 +11442,18 @@ function objLitBuiltAtDst(ix: i32, t: i32): boolean {
   if t < 0 || t >= T.tys.length || !(tyAt(nonNullTy(t)) is TyObj) {
     return false
   }
-  return builtOutsideOpenBody(ix)
+  // A record of closed function fields is built there by its own rule (`builtAtClosedFnSlots`).
+  return builtAtClosedFnSlots(ix, t)
+    || !tyHasHole(t)
+    && builtOutsideOpenBody(ix)
+    && builtAtOneCall(ix)
     && !builtIntoOpenParam(ix)
     && objLitPartsAt(ix, nonNullTy(t))
 }
 
-// Whether each record, list or map part of literal `ix` is of its field's type in `t`, or is built
-// there: a part of another type converts as a whole value, which only its own type names.
+// Whether each part of literal `ix` is of its field's type in `t`, or is built there: a part of
+// another type converts as a whole value, which only its own type names. A scalar converts
+// where it is read.
 function objLitPartsAt(ix: i32, t: i32): boolean {
   const e = nodeAt(ix)
   const d = tyAt(t)
@@ -11460,7 +11465,11 @@ function objLitPartsAt(ix: i32, t: i32): boolean {
     const fd = if v >= 0 { nonNullTy(d.objFieldTypes[j]) } else { -1 }
     const own = if v >= 0 { nodeTyIxOf(v) } else { -1 }
     const fn = if fd >= 0 { tyAt(fd) } else { null }
-    if (fn is TyObj || fn is TyArray || fn is TyMap)
+    const on = if own >= 0 { tyAt(nonNullTy(own)) } else { null }
+    const scalar = (fn is TyPrim || fn is TyLit)
+      && (on is TyPrim || on is TyLit)
+    if fd >= 0
+      && !scalar
       && own >= 0
       && !tySame(nonNullTy(own), fd)
       && !(nodeBuiltAtDst[v] ?? false) {
@@ -11544,6 +11553,16 @@ export function fnOwnTyOpen(fd: i32): boolean {
     if pn is Param && pn.parType < 0 { return true }
   }
   return false
+}
+
+// Whether value `ix`, where it is what an un-annotated function returns, is the value of that
+// function's one call: each call is a destination of its own, and a value built once has one type.
+function builtAtOneCall(ix: i32): boolean {
+  cwIxBuild()
+  if !cwIxReadCovered(ix) { return false }
+  const uk = cwIxUpKind[ix]
+  if uk != CW_UP_RET && uk != CW_UP_TAIL { return true }
+  return recRetSoleCall(ix) != ix
 }
 
 // Whether `ix` is in no generic or hole function's body, whose instances adopt apart.
