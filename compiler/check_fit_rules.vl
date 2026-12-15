@@ -10775,6 +10775,11 @@ function ctxTyStamp(ix: i32, t: i32): i32 {
   const r = ctxTyStampOne(ix, t)
   if !elabCapLive() {
     adoptCallAt(ix, adoptOwnTy(parenPeelIx(ix)), t)
+    // A call whose callee hands back only literals is built where it is delivered (built-ty).
+    const cx = parenPeelIx(ix)
+    if cx >= 0 && cx < P.nodes.length && nodeAt(cx) is Call {
+      callBuildsRetLits(cx, t)
+    }
     // At a deferred join or a join term a literal's parts are delivered at the hole the join
     // stands for, except one whose own sibling join already typed a nested list or record part.
     const h = tyDeliveryHole(t)
@@ -12121,6 +12126,37 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
     StrLit | CharLit | BoolLit | Member | OptMember | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Program | FieldDef | TypeDecl | FieldInit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | ImportDecl | Spread | LoopVar | ShapeForm => {}
   }
   return 0
+}
+
+// Whether call `c`, delivered at `dst`, is built there: its callee is an un-annotated, non-generic
+// function called only here whose every returned value is a literal, each adopted at `dst` and
+// built there. The call's own delivery is the one producer, in any position it is delivered at.
+function callBuildsRetLits(c: i32, dst: i32): boolean {
+  const n = nodeAt(c)
+  const fd = if n is Call { cwCalleeDeclOf(n.callFn) } else { -1 }
+  const f = if fd >= 0 && fd < P.nodes.length { nodeAt(fd) } else { null }
+  if !(f is FuncDecl)
+    || f.fnRet >= 0
+    || f.fnTyParams.length > 0
+    || !listOfRecords(dst) {
+    return false
+  }
+  const sites: i32[] = []
+  if rcwCallSites(fd, sites) >= 0 || sites.length != 1 || sites[0] != c * 2 {
+    return false
+  }
+  const lits = recFnValueLeaves(fd)
+  if lits.length == 0 { return false }
+  for v in lits {
+    const l = cwPeelValue(v)
+    if l < 0 || l >= P.nodes.length || !(nodeAt(l) is ArrayLit) { return false }
+  }
+  for v in lits { recordRepTyAdopt(cwPeelValue(v), dst) }
+  for v in lits {
+    if !tySame(nodeBuiltTy[cwPeelValue(v)] ?? -1, dst) { return false }
+  }
+  builtTyStamp(c, dst)
+  return true
 }
 
 // Whether `x` is an element read of a list literal in place (`[{ r: 7 }][0]`).
