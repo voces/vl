@@ -695,7 +695,7 @@ both.
 **The witness is the third divergence in the first port.** The deleted `scripts/seed-size.py` raised
 `SystemExit`, which reaches STDERR; `scripts/seed-size.vl` prints the same sentence — a
 baseline that is not JSON, one with no `bytes` member, one that is absent — to STDOUT and exits
-1. `tests/vl_seed_size_test.ts` asserts that, so the difference is recorded rather than
+1. `tests/vl-scripts/seed_size.test.vl` asserts that, so the difference is recorded rather than
 tolerated, and the private helper the port routes it through is called `die`. The verdict is
 unaffected because a runner reads the exit code, but the shape is wrong in the general case: a
 script whose stdout is consumed (`$(...)`, a pipe, a `--json` mode) cannot report a failure

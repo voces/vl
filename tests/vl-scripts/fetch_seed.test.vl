@@ -1,0 +1,288 @@
+// scripts/fetch-seed.sh installs a seed only when its SHA-256 equals the release's `.sha256`
+// sidecar, and for `seed-v0` also the hash committed in scripts/seed-v0.sha256. A missing, empty
+// or mismatched checksum exits non-zero and leaves no seed behind. The release is a `file://`
+// directory through `$VL_SEED_BASE`, so this needs no network and no seed.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy, encodeUtf8 } from "std:utf8"
+import { IoError, readFile, writeFile } from "std:fs"
+import { EnvOverride, runProgramWith } from "std:process"
+import { encodeHex } from "std:bytes"
+import { sha256 } from "std:hash"
+import { split, trim } from "std:str"
+import {
+  env,
+  makeDir,
+  readOrFail,
+  scratchDir,
+  writeIn,
+} from "../vl/support/harness"
+
+const ASSET = "vl-compiler.wasm"
+
+type Res = { code: i32, out: string, err: string, installed: u8[] | null }
+type File = { name: string, body: u8[] }
+type Present = { bytes: u8[], src: boolean, env: EnvOverride[] }
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// `\0asm <tail>`: a module-looking byte string that is not a module.
+function fake(tail: string): u8[] {
+  const out: u8[] = [0]
+  for b in encodeUtf8("asm " + tail) { out.push(b) }
+  return out
+}
+
+function hexSum(bytes: u8[]): string { return encodeHex(sha256(bytes)) }
+
+function sumFile(sum: string): File {
+  return { name: ASSET + ".sha256", body: encodeUtf8(sum) }
+}
+
+function writeBytes(path: string, bytes: u8[]) {
+  const w = writeFile(path, bytes)
+  if w is IoError { fail("could not write " + path + ": " + w.msg) }
+}
+
+// Run fetch-seed.sh against a release dir `tag`-named under the scratch dir holding `files`,
+// with the seed `present` (or none) already installed; exit, both streams and what landed.
+function fetchFrom(
+  name: string,
+  files: File[],
+  tag: string,
+  present: Present | null,
+): Res {
+  const rel = scratchDir("fetch-seed-" + name)
+  for f in files { writeBytes(rel + "/" + f.name, f.body) }
+  const out = rel + "/out/" + ASSET
+  const edits: EnvOverride[] = [
+    { name: "VL_SEED_BASE", value: "file://" + rel },
+    { name: "VL_SEED_TAG", value: tag },
+    { name: "SEED", value: out },
+  ]
+  if present is Present {
+    makeDir(rel + "/out")
+    writeBytes(out, present.bytes)
+    if present.src { writeIn(rel + "/out", ASSET + ".src", "fold 1\n") }
+    for e in present.env { edits.push(e) }
+  }
+  const r = runProgramWith(
+    "bash",
+    [root() + "/scripts/fetch-seed.sh"],
+    { cwd: null, stdin: null, env: edits },
+  )
+  if r is IoError { fail("could not start bash: " + r.msg) }
+  const got = readFile(out)
+  let installed: u8[] | null = null
+  if got is u8[] { installed = got }
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+    installed: installed,
+  }
+}
+
+function expect(ok: boolean, what: string, err: string) {
+  if !ok { fail(what + "\n  stderr: " + trim(err)) }
+}
+
+function same(a: u8[] | null, b: u8[]): boolean {
+  if a is null { return false }
+  if a.length != b.length { return false }
+  let i = 0
+  while i < a.length {
+    if a[i] != b[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+function noSeed(r: Res): boolean { return r.installed is null }
+
+const seed = fake("not really a seed")
+
+it("fetch-seed installs a seed whose published checksum matches", () => {
+  const r = fetchFrom(
+    "match",
+    [
+      { name: ASSET, body: seed },
+      sumFile(hexSum(seed) + "  " + ASSET + "\n"),
+    ],
+    "seed-latest",
+    null,
+  )
+  expect(
+    r.code == 0 && same(r.installed, seed),
+    "want exit 0 and the seed installed",
+    r.err,
+  )
+})
+
+it("fetch-seed refuses a release with no checksum", () => {
+  const r = fetchFrom(
+    "no-sum",
+    [{ name: ASSET, body: seed }],
+    "seed-latest",
+    null,
+  )
+  expect(r.code != 0 && noSeed(r), "want non-zero and no seed", r.err)
+})
+
+it("fetch-seed refuses an empty or malformed checksum", () => {
+  const sums = ["", "deadbeef  " + ASSET + "\n"]
+  let i = 0
+  for sum in sums {
+    const r = fetchFrom(
+      "bad-sum-\{i}",
+      [{ name: ASSET, body: seed }, sumFile(sum)],
+      "seed-latest",
+      null,
+    )
+    expect(
+      r.code != 0 && noSeed(r),
+      "want non-zero and no seed for \"" + sum + "\"",
+      r.err,
+    )
+    i = i + 1
+  }
+})
+
+it("fetch-seed refuses a checksum mismatch", () => {
+  const zeros = "0000000000000000000000000000000000000000000000000000000000000000"
+  const r = fetchFrom(
+    "mismatch",
+    [{ name: ASSET, body: seed }, sumFile(zeros + "  " + ASSET + "\n")],
+    "seed-latest",
+    null,
+  )
+  expect(r.code != 0 && noSeed(r), "want non-zero and no seed", r.err)
+})
+
+function isHex64(s: string): boolean {
+  if s.length != 64 { return false }
+  let i = 0
+  while i < s.length {
+    const c = s[i]
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false }
+    i = i + 1
+  }
+  return true
+}
+
+it(
+  "fetch-seed holds seed-v0 to the committed hash, not the published one",
+  () => {
+    const r = fetchFrom(
+      "v0",
+      [
+        { name: ASSET, body: seed },
+        sumFile(hexSum(seed) + "  " + ASSET + "\n"),
+      ],
+      "seed-v0",
+      null,
+    )
+    expect(
+      r.code != 0 && noSeed(r),
+      "want non-zero: the bytes are not the pinned seed-v0",
+      r.err,
+    )
+    const text = trim(readOrFail(root() + "/scripts/seed-v0.sha256"))
+    const pinned = split(split(text, " ")[0], "\t")[0]
+    expect(isHex64(pinned), "scripts/seed-v0.sha256 pins one SHA-256", pinned)
+  },
+)
+
+// A seed already present is checked against the release, not trusted for being there.
+const fresh = fake("the current seed")
+const stale = fake("an old seed")
+
+it("fetch-seed keeps a present seed whose hash is the release's", () => {
+  const r = fetchFrom(
+    "keep",
+    [sumFile(hexSum(fresh) + "  " + ASSET + "\n")],
+    "seed-latest",
+    { bytes: fresh, src: false, env: [] },
+  )
+  expect(
+    r.code == 0 && same(r.installed, fresh) && r.out.includes("seed up to date"),
+    "want exit 0, the seed kept and \"seed up to date\"; got \{r.code}: " + r.out,
+    r.err,
+  )
+})
+
+it(
+  "fetch-seed refetches a present seed whose hash is not the release's",
+  () => {
+    const r = fetchFrom(
+      "refetch",
+      [
+        { name: ASSET, body: fresh },
+        sumFile(hexSum(fresh) + "  " + ASSET + "\n"),
+      ],
+      "seed-latest",
+      { bytes: stale, src: false, env: [] },
+    )
+    expect(
+      r.code == 0
+        && same(r.installed, fresh)
+        && r.out.includes("refetching: ")
+        && r.out.includes(hexSum(stale)),
+      "want exit 0, the release's seed installed and \"refetching\" naming the old hash; got \{r.code}: "
+        + r.out,
+      r.err,
+    )
+  },
+)
+
+it(
+  "fetch-seed fails on a present seed it cannot check, unless told it is offline",
+  () => {
+    // A release with no checksum stands for one that cannot be reached.
+    const r = fetchFrom(
+      "unreachable",
+      [],
+      "seed-latest",
+      { bytes: stale, src: false, env: [] },
+    )
+    expect(
+      r.code != 0 && same(r.installed, stale) && r.err.includes("may be stale"),
+      "want non-zero, the seed untouched and \"may be stale\"; got \{r.code}",
+      r.err,
+    )
+    const off = fetchFrom(
+      "offline",
+      [],
+      "seed-latest",
+      {
+        bytes: stale,
+        src: false,
+        env: [{ name: "VL_SEED_OFFLINE", value: "1" }],
+      },
+    )
+    expect(
+      off.code == 0
+        && same(off.installed, stale)
+        && off.err.includes("VL_SEED_OFFLINE=1"),
+      "want exit 0 and the seed kept under VL_SEED_OFFLINE=1; got \{off.code}",
+      off.err,
+    )
+  },
+)
+
+it("fetch-seed leaves a seed refresh-compiler.sh built alone", () => {
+  const r = fetchFrom(
+    "local-build",
+    [],
+    "seed-latest",
+    { bytes: stale, src: true, env: [] },
+  )
+  expect(
+    r.code == 0 && same(r.installed, stale) && r.out.includes("local build"),
+    "want exit 0, the seed kept and \"local build\"; got \{r.code}: " + r.out,
+    r.err,
+  )
+})

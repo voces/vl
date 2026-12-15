@@ -1,0 +1,164 @@
+// The seed's stat memo: `<seed>.key` lets a `vl` process name the seed's `.cwasm` sidecar
+// without reading or hashing the seed (docs/internals/cli-design.md). A seed changed less than two
+// seconds ago gets no memo; an older one gets its content key and SHA-256 against its stat. A
+// matching memo is believed, so a forged key is refused loudly and deleted; a stale one is
+// rewritten. The seed is copied (a hard link moves the real seed's ctime); the copy shares the
+// real seed's cache entries, so no case compiles the seed. Unix only.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, readFile, writeFile } from "std:fs"
+import { ProcessOutput, runProgram } from "std:process"
+import { encodeHex } from "std:bytes"
+import { sha256 } from "std:hash"
+import { join, split, trim, trimEnd } from "std:str"
+import { parseI64 } from "std:fmt"
+import { env, scratchDir, vlEnv, writeIn, writeOrFail } from "./support/harness"
+
+type Run = { code: i32, out: string }
+
+// `vl` with the compile cache off, so every check loads the seed and reads its memo.
+function vlCold(args: string[]): ProcessOutput {
+  return vlEnv(args, [{ name: "VL_NO_COMPILE_CACHE", value: "1" }])
+}
+
+function check(dir: string): Run {
+  const r = vlCold(
+    ["check", "--compiler", dir + "/seed.wasm", dir + "/main.vl"],
+  )
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout) + decodeUtf8Lossy(r.stderr),
+  }
+}
+
+// The memo's fields, or null when there is none.
+function memo(dir: string): string[] | null {
+  const t = readFile(dir + "/seed.wasm.key")
+  if t is IoError { return null }
+  return split(trimEnd(decodeUtf8Lossy(t)), " ")
+}
+
+function field(m: string[] | null, i: i32): string {
+  if m is null { return "<no memo>" }
+  if i >= m.length { return "<short memo>" }
+  return m[i]
+}
+
+function sh(cmd: string, args: string[]): string {
+  const r = runProgram(cmd, args)
+  if r is IoError { fail("could not start " + cmd + ": " + r.msg) }
+  if r.code != 0 {
+    fail(cmd + " exited \{r.code}: " + decodeUtf8Lossy(r.stderr))
+  }
+  return decodeUtf8Lossy(r.stdout)
+}
+
+// The inode number of `path`, from `ls -i` (std has no stat).
+function inode(path: string): string {
+  return split(trim(sh("ls", ["-i", path])), " ")[0]
+}
+
+function expect(ok: boolean, what: string, got: string) {
+  if !ok { fail(what + "\n  got: " + got) }
+}
+
+function setField(m: string[], i: i32, v: string): string {
+  const out: string[] = []
+  for f in m { out.push(f) }
+  out[i] = v
+  return join(out, " ") + "\n"
+}
+
+it(
+  "native seed memo: written once the seed is settled, believed by stat, rejected when stale",
+  () => {
+    const seed = env("VL_COMPILER_WASM")
+    const bytes = readFile(seed)
+    if bytes is IoError { fail("could not read " + seed + ": " + bytes.msg) }
+    const dir = scratchDir("seed-memo")
+    const w = writeFile(dir + "/seed.wasm", bytes)
+    if w is IoError { fail("could not copy the seed: " + w.msg) }
+    writeIn(dir, "main.vl", "print(1 + 2)\n")
+
+    const fresh = check(dir)
+    expect(
+      fresh.code == 0 && memo(dir) is null,
+      "1: a seed changed just now gets no memo",
+      "rc \{fresh.code}, memo " + field(memo(dir), 0) + "\n" + fresh.out,
+    )
+
+    sh("sleep", ["2.1"])
+    const settled = check(dir)
+    const m = memo(dir)
+    if m is null {
+      fail("2: a settled seed gets a memo; none written\n" + settled.out)
+    }
+    const ino = inode(dir + "/seed.wasm")
+    const sha = encodeHex(sha256(bytes))
+    const got = "rc \{settled.code} fields \{m.length}: " + join(m, " ")
+    expect(
+      settled.code == 0
+        && m.length == 10
+        && m[0] == "vlseedkey1"
+        && m[2] == ino
+        && m[3] == "\{bytes.length}"
+        && m[9] == sha,
+      "2: a settled seed gets a memo of its stat (ino "
+        + ino
+        + ", size \{bytes.length}) and SHA-256 "
+        + sha,
+      got,
+    )
+    const key = m[8]
+    const listed = vlCold(
+      ["seed", "--cache-files", "--compiler", dir + "/seed.wasm"],
+    )
+    const paths = decodeUtf8Lossy(listed.stdout)
+    expect(
+      paths.includes("/seed-" + key + "-"),
+      "2: the memo's key " + key + " names the seed's entries in the seed cache",
+      paths,
+    )
+
+    writeOrFail(dir + "/seed.wasm.key", setField(m, 8, "00000000deadbeef"))
+    const caught = check(dir)
+    expect(
+      caught.code == 1
+        && caught.out.includes("changed while this run was loading it")
+        && memo(dir) is null,
+      "3: a believed memo with a forged key is refused loudly and deleted",
+      "rc \{caught.code}, memo " + field(memo(dir), 0) + "\n" + caught.out,
+    )
+    const recovered = check(dir)
+    expect(
+      recovered.code == 0 && field(memo(dir), 8) == key,
+      "3: the next run recovers",
+      "rc \{recovered.code}, key " + field(memo(dir), 8) + "\n" + recovered.out,
+    )
+
+    const now = memo(dir)
+    if now is null { fail("3: the recovered run wrote no memo") }
+    const n = parseI64(now[2])
+    if n is i64 {
+      const stale = setField(now, 2, "\{n + 1}")
+      writeOrFail(
+        dir + "/seed.wasm.key",
+        setField(split(trimEnd(stale), " "), 8, "00000000deadbeef"),
+      )
+    } else {
+      fail("the memo's inode field is not a number: " + now[2])
+    }
+    const ignored = check(dir)
+    expect(
+      ignored.code == 0
+        && field(memo(dir), 2) == ino
+        && field(memo(dir), 8) == key,
+      "4: a memo whose stat does not match is ignored and rewritten",
+      "rc \{ignored.code}, memo "
+        + join(memo(dir) ?? [], " ")
+        + "\n"
+        + ignored.out,
+    )
+  },
+)
