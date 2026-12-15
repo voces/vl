@@ -442,7 +442,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     (`compiler/ir_fnrep.vl:flipCallKey`): through a tag, a plain closure, or a `$closure_k` bundle's
     field at a `$fnsig` type. A call takes its plan's id when it is built (`RCallRef.crPlan`,
     `RMapFilter.hfPlan`), before the decision for a prebuilt unit, and lowering reads the plan by
-    that id; a bundle plan whose `$fnsig` type is not the call's is an internal error.
+    that id. A bundle plan read at a `$fnsig` type not its key's, a second plan for one call, and a
+    tag beside a bundle field are internal errors.
     `fnrepCallStorage` reads a plan as a tag (1) or a closure (0).
     Read through `compiler/tag_set_at.vl:callStorageAt`, at the frame's unit position (a start
     body's, `compiler/emit_state.vl:emitCurStartPos`): by `tagSetAt` first, where a call decided a
