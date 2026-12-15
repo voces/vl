@@ -18,13 +18,6 @@ Two writers disagreeing on the type a value was built at, so a delivery converts
   the one destination type its uses name, written as the node's type, not a stamp beside it. A
   `null` keeps type `null` as its built type and takes only its rep from the destination, because
   lowering needs the type to know the value is a null; a null's type and rep differ by design.
-- **Where the build is held:** a node built at its destination is marked `nodeBuiltAtDst`, and its
-  type is kept in `compiler/check_core_state.vl:nodeBuiltTy`, which only the producer writes; a
-  later check round may re-derive the node's own type, so readers ask
-  `compiler/check_core_state.vl:adoptedTyAt` (or `nodeStampTy`), which read the table first.
-  `compiler/check_core_state.vl:nodeBuiltCommit` writes each build to its node type once, after
-  the last round, so a reader of the node type after the check reads the build. A node built at
-  one type and then at another is an internal error at the producer.
 - **Comparison operands:** `==` and `!=` are a symmetric delivery position; a fresh-literal operand
   adopts the other operand's type, so both reach the compare at one rep.
 - **Readers:** the rep producer (`compiler/emit_rep.vl:repOfTy`), every IR delivery through
@@ -54,13 +47,13 @@ one copy); a disagreement is an internal error at the building function.
 
 ## Gaps
 
-- During the check, a reader of a built node's own type (`nodeTyOf`, `nodeTyIxOf`) reads it only
-  where no later round re-derived it; such readers move to `adoptedTyAt` as each is found
-  (`compiler/check_fn_tag.vl:ftDecideByRule`'s closed read and `compiler/emit_mono.vl:monoRetFnListTy`
-  read the build).
-- The producer also writes the node type during the rounds, because readers within a round take a
-  built node's type from it; deferring that write to the commit alone waits on those readers
-  moving to the table.
+- The build is held twice until the round readers move: the producer writes it to
+  `compiler/check_core_state.vl:nodeBuiltTy` and to the node type, and a later round may re-derive
+  the node type, so readers during the check ask `adoptedTyAt` or `nodeBuiltTyOr`, which read the
+  table first; `nodeBuiltCommit` writes each build back to the node type at the end of the check.
+  A node built at two types is an internal error at the producer. The step that retires the table
+  is the node-type writer refusing to overwrite a built node with another type, which makes every
+  round agree and deletes the commit.
 - A record literal outside the function-slot gates keeps its rep stamp; it moves to the table
   with the producer's literal rule.
 
