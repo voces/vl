@@ -28,7 +28,7 @@ import { holeLamRetAt, widenLitTy } from "./check_relate_core"
 import { quietEnterFlat, quietLeaveFlat } from "./check_cursor"
 import { parenPeelIx } from "./check_places"
 import { calleeFnDeclOf, identFnDeclOf } from "./check_scopes"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, strListIndexOf } from "./listutil"
 import { ftApartHas } from "./check_core_state"
 import {
   T,
@@ -362,8 +362,45 @@ export function ftExtOk(
   return !(ext[e] ?? false)
     && !(armed[e] ?? false)
     && ftCloCovers(e, t, d.dlVal[di], d, uses)
-    && !ftUsedOffSig(uses[e] ?? [], t)
+    && !ftUsedOffSig(
+    uses[e] ?? [],
+    ftSetSlotTy(nodeTyIxOf(parenPeelIx(d.dlVal[di])), t, e, true, Map()),
+  )
     && !ftUnionSiteTakes(e, ftFnUnion(t))
+}
+
+// The function type delivery type `dt` holds at the slot where value type `vt` holds set `e`, the two
+// walked together through list elements, map values and record fields by name; `dt` itself where
+// it is a function type; -1 where no slot of `vt` holds `e`.
+function ftSetSlotTy(
+  vt: i32,
+  dt: i32,
+  e: i32,
+  top: boolean,
+  seen: {[i32]: boolean},
+): i32 {
+  const d = if dt >= 0 { nonNullTy(dt) } else { -1 }
+  const dn = if d >= 0 { tyAt(d) } else { null }
+  const v = if vt >= 0 { nonNullTy(vt) } else { -1 }
+  if dn is TyFunc {
+    return if top || v >= 0 && fnTagSetOfTy(v) == e { d } else { -1 }
+  }
+  // A type met again on the walk is a cycle: it holds no slot the first visit did not.
+  if d < 0 || seen.has(d) { return -1 }
+  seen[d] = true
+  const vn = if v >= 0 { tyAt(v) } else { null }
+  if dn is TyArray && vn is TyArray {
+    return ftSetSlotTy(tyElemOf(vn), tyElemOf(dn), e, false, seen)
+  }
+  if dn is TyMap && vn is TyMap {
+    return ftSetSlotTy(tyValOf(vn), tyValOf(dn), e, false, seen)
+  }
+  for f, i in if dn is TyObj && vn is TyObj { vn.objFieldNames } else { [] } {
+    const j = if dn is TyObj { strListIndexOf(dn.objFieldNames, f) } else { -1 }
+    const r = if j >= 0 && vn is TyObj && dn is TyObj { ftSetSlotTy(vn.objFieldTypes[i], dn.objFieldTypes[j], e, false, seen) } else { -1 }
+    if r >= 0 { return r }
+  }
+  return -1
 }
 
 // Each set's value calls: the calls through a value typed at it, not a direct call of a declaration,
@@ -699,4 +736,17 @@ export function ftMemberRetAt(d: i32, pt: i32[]): i32 {
   const r = holeLamRetAt(d, mkFuncTy(pt, TY_I32), noN, noT)
   quietLeaveFlat(q)
   return if r >= 0 && !tyHasTyVar(r) { r } else { -1 }
+}
+
+// Whether declared function `d`'s own type is open (a type parameter or an un-annotated
+// parameter), so a read of it typed at a closed function type is its instance delivered there.
+export function ftOwnTyOpen(d: i32): boolean {
+  const f = nodeAt(d)
+  if !(f is FuncDecl) { return false }
+  if f.fnTyParams.length > 0 { return true }
+  for q in f.fnParams {
+    const pn = nodeAt(q)
+    if pn is Param && pn.parType < 0 { return true }
+  }
+  return false
 }

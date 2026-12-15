@@ -11389,7 +11389,8 @@ function repStamp(ix: i32, t: i32): i32 {
 // its own type and is stamped, which storage over the IR settles; so is a `t` holding a type
 // parameter, no type a value is built at, which each instance reads at its own types. 1.
 function builtTyStamp(ix: i32, t: i32): i32 {
-  if nodeAt(ix) is ObjLit || listOfRecords(t) || tyHasTyVar(t) {
+  if tyHasTyVar(t)
+    || (nodeAt(ix) is ObjLit || listOfRecords(t)) && !builtAtClosedFnSlots(ix, t) {
     return repStamp(ix, t)
   }
   if elabCapLive() {
@@ -11401,6 +11402,52 @@ function builtTyStamp(ix: i32, t: i32): i32 {
   nodeBuiltAtDst[ix] = true
   nodeTySetGrow(ix, t)
   return 1
+}
+
+// An adoption's write: a record or list of records `builtAtClosedFnSlots` takes as its type is
+// built there (`builtTyStamp`); any other keeps its stamp beside its type.
+function adoptStamp(ix: i32, t: i32): i32 {
+  const rec = ix >= 0
+    && ix < P.nodes.length
+    && (nodeAt(ix) is ObjLit || listOfRecords(t))
+  // A function value delivered at a closed function type is a closure of that type.
+  const fn = t >= 0
+    && tyAt(nonNullTy(t)) is TyFunc
+    && !tyHasHole(t)
+    && builtOutsideOpenBody(ix)
+  return if !tyHasTyVar(t) && (fn || rec && builtAtClosedFnSlots(ix, t)) { builtTyStamp(ix, t) } else { repStamp(ix, t) }
+}
+
+// Whether record or list-of-records literal `ix` built at `t` takes `t` as its type: `t`'s records
+// hold a function field, each closed, and `ix` is in no generic or hole function's body, whose
+// instances adopt apart.
+function builtAtClosedFnSlots(ix: i32, t: i32): boolean {
+  let d = tyAt(t)
+  while d is TyArray { d = tyAt(tyElemOf(d)) }
+  if !(d is TyObj) { return false }
+  let fns = 0
+  for ft in d.objFieldTypes {
+    if tyAt(nonNullTy(ft)) is TyFunc {
+      if tyHasHole(ft) || tyHasTyVar(ft) { return false }
+      fns = fns + 1
+    }
+  }
+  if fns == 0 { return false }
+  return builtOutsideOpenBody(ix)
+}
+
+// Whether `ix` is in no generic or hole function's body, whose instances adopt apart.
+function builtOutsideOpenBody(ix: i32): boolean {
+  const fd = recEnclosingFn(ix)
+  const f = if fd >= 0 { nodeAt(fd) } else { null }
+  if f is FuncDecl {
+    if f.fnTyParams.length > 0 { return false }
+    for q in f.fnParams {
+      const pn = nodeAt(q)
+      if pn is Param && pn.parType < 0 { return false }
+    }
+  }
+  return true
 }
 
 // Whether `t` is a list, at any depth, whose innermost elements are records.
@@ -11741,12 +11788,12 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
   if stampNullUnitCell(srcExpr, dstTy) { return 1 }
   // A value of the `null` unit type is its destination's null, whatever node computes it.
   if !(e is NullLit) && isNullValue(srcExpr) && nullNamesOwnNull(dstTy) {
-    repStamp(srcExpr, dstTy)
+    adoptStamp(srcExpr, dstTy)
   }
   match e {
     Paren => {
       recordRepTyAdopt(e.parInner, dtix)
-      return repStamp(srcExpr, dtix)
+      return adoptStamp(srcExpr, dtix)
     }
     ObjLit => {
       match d {
@@ -11760,7 +11807,7 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
             }
             k = k + 1
           }
-          return repStamp(srcExpr, dtix)
+          return adoptStamp(srcExpr, dtix)
         }
         // An `ObjLit` whose destination is a union: recurse against the first member whose
         // field-name set corresponds and that the literal's own type fits, else the first whose
@@ -11794,7 +11841,7 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
             }
             i = i + 1
           }
-          return repStamp(srcExpr, dtix)
+          return adoptStamp(srcExpr, dtix)
         }
         // An array literal boxed into a union arm: recurse against the list member it is built at.
         TyUnion => {
@@ -11810,7 +11857,7 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
     // A `null` at a nullable record is that record's null, stamped with the record, or with the
     // type parameter an instance binds.
     NullLit => {
-      if d is TyObj || d is TyVar { return repStamp(srcExpr, dtix) }
+      if d is TyObj || d is TyVar { return adoptStamp(srcExpr, dtix) }
       if nullNamesOwnNull(dstTy) { return repStamp(srcExpr, dstTy) }
       return 0
     }
@@ -11831,14 +11878,14 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
         if l != srcExpr { any = any | recordRepTyAdopt(l, at) }
       }
       // A list join is stamped at the destination as delivered, whose `null` an arm may yield.
-      if any != 0 && d is TyObj { repStamp(srcExpr, dtix) }
+      if any != 0 && d is TyObj { adoptStamp(srcExpr, dtix) }
       if any != 0 && d is TyArray {
         // Each join on the spine yields the same value, so each is built there too.
         const spine: i32[] = []
         const leaves: i32[] = []
         valueTailSplit(srcExpr, spine, leaves)
-        for j in spine { repStamp(j, dstTy) }
-        repStamp(srcExpr, dstTy)
+        for j in spine { adoptStamp(j, dstTy) }
+        adoptStamp(srcExpr, dstTy)
       }
       return any
     }
@@ -11848,7 +11895,7 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
       if d is TyUnion { return retLitAdoptUnion(srcExpr, dtix, d.uMembers) }
       if !(d is TyMap) || !freshLitValue(srcExpr) { return 0 }
       if freshSetCall(srcExpr) { return setCtorKeyNote(srcExpr, tyKeyOf(d)) }
-      return builtTyStamp(srcExpr, dtix)
+      return adoptStamp(srcExpr, dtix)
     }
     // A generic or un-annotated function named at a closed function type, or at a union whose
     // one function member is closed, is built at that type.
@@ -11857,7 +11904,7 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
       const ft = fnArmFitOf(dtix, own)
       if ft < 0 || !elabTyClosed(ft) { return 0 }
       if elabFnIdOf(own) < 0 { return 0 }
-      return repStamp(srcExpr, ft)
+      return adoptStamp(srcExpr, ft)
     }
     // A number literal takes the numeric width it is built at there.
     NumLit | Unary => {
@@ -11877,7 +11924,7 @@ function adoptWalk(srcExpr: i32, dstTy: i32) {
       const l = recordRepTyAdopt(e.binLeft, dtix)
       // A join on the left is built at the destination too, as its arms are.
       const lj = parenPeelIx(e.binLeft)
-      if l != 0 && lj >= 0 && valueJoinAt(lj) >= 0 { repStamp(lj, dtix) }
+      if l != 0 && lj >= 0 && valueJoinAt(lj) >= 0 { adoptStamp(lj, dtix) }
       return l | recordRepTyAdopt(e.binRight, dtix)
     }
     // no other source is a literal shape to stamp
