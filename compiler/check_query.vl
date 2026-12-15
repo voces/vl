@@ -87,6 +87,7 @@ import {
   sigRet,
   symBindKind,
   symBindNode,
+  symBindRow,
   symBindType,
   symEnabled,
   symMemCol,
@@ -145,17 +146,14 @@ import {
   tyToStructStrUser,
 } from "./check_types"
 import { demangleName } from "./check_suggest"
+import { strContains } from "./strutil"
 import { SCOPE_EOF, symDeclTok } from "./check_sym_occ"
 
 // The kind (0=variable 1=parameter 2=function) of the binding `declNode`
 // resolves to, or -1 when it is not a recorded binding — semantic-token coloring.
 export function symBindKindOf(declNode: i32) {
-  let i = 0
-  while i < symBindNode.length {
-    if symBindNode[i] == declNode { return symBindKind[i] }
-    i = i + 1
-  }
-  return -1
+  const row = symBindRow[declNode] ?? -1
+  return if row >= 0 { symBindKind[row] } else { -1 }
 }
 // ── symbol-table query API (consumed by the driver's exports) ────────────────
 // Turn the LSP symbol machinery on or off. The driver flips it on before a
@@ -327,7 +325,7 @@ function symRefFillAt(line: i32, col: i32) {
 }
 // Whether occurrence `i` is in the entry document: a position query's line and column are the
 // entry's, and another module's occurrence at the same coordinates is a different name (D3324).
-function symOccInEntry(i: i32) {
+export function symOccInEntry(i: i32) {
   const tk = symOccTokOf(i)
   return tk >= 0 && srcmapModOfTok(tk) == 0
 }
@@ -345,12 +343,8 @@ export function symRefAt(line: i32, col: i32, k: i32) {
 }
 // The retained type-arena index of binding `binding`, or -1 when it kept none.
 function bindTypeOf(binding: i32) {
-  let i = 0
-  while i < symBindNode.length {
-    if symBindNode[i] == binding { return symBindType[i] }
-    i = i + 1
-  }
-  return -1
+  const row = symBindRow[binding] ?? -1
+  return if row >= 0 { symBindType[row] } else { -1 }
 }
 // ── named function signature (hover) ─────────────────────────────────────────
 
@@ -427,6 +421,33 @@ export function symTypeStrAt(line: i32, col: i32) {
     if tt != "" { return tt + " = " + tyToStrUser(ty) }
   }
   return tyToStrUser(ty)
+}
+
+// The type text hover shows for the name at (line, col) and the rung that gave it: a binding's,
+// else the member access's, else the user `type` name's; `HOVER_NONE` and "" when no rung renders
+// a type a person could write. Hover and `vl type` both answer with this, so the two cannot
+// print different text, and a caller labels the answer by the rung that decided it.
+export function symHoverAnswerAt(line: i32, col: i32): HoverAnswer {
+  const b = symTypeStrAt(line, col)
+  if cqDisplayable(b) { return { rung: HOVER_BINDING, text: b } }
+  const m = symMemTypeStrAt(line, col)
+  if cqDisplayable(m) { return { rung: HOVER_MEMBER, text: m } }
+  const a = symTypeAliasAt(line, col)
+  if cqDisplayable(a) { return { rung: HOVER_TYPE_NAME, text: a } }
+  return { rung: HOVER_NONE, text: "" }
+}
+export type HoverAnswer = { rung: i32, text: string }
+export const HOVER_NONE = 0
+export const HOVER_BINDING = 1
+export const HOVER_MEMBER = 2
+export const HOVER_TYPE_NAME = 3
+// The text of `symHoverAnswerAt`.
+export function symHoverTypeAt(line: i32, col: i32) {
+  return symHoverAnswerAt(line, col).text
+}
+// Whether `s` is a rendering free of `tyToStr`'s no-type sentinels (`<error>`, `<?>`).
+function cqDisplayable(s: string) {
+  return s.length > 0 && !strContains(s, "<error>") && !strContains(s, "<?>")
 }
 
 // Exact-constant hover: "" off an un-annotated literal `const`; else `decl` or `use`, the type
@@ -951,16 +972,9 @@ export function symMemberIsGetter(i: i32) {
 // user-facing render — its one consumer is the completion detail `symScopeAt` fills —
 // so it goes through the user pathway.
 export function symBindTypeStr(declNode: i32) {
-  let i = 0
-  while i < symBindNode.length {
-    if symBindNode[i] == declNode {
-      const ty = symBindType[i]
-      if ty < 0 { return "" }
-      return tyToStrUser(ty)
-    }
-    i = i + 1
-  }
-  return ""
+  const ty = bindTypeOf(declNode)
+  if ty < 0 { return "" }
+  return tyToStrUser(ty)
 }
 // Whether visibility entry `i`'s scope span contains (line, col) — `start`
 // inclusive, `stop` inclusive (a cursor at a scope's last column still counts).

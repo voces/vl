@@ -10,7 +10,7 @@ import {
   fnTagSetIsTagged,
   fnTagSetOfTy,
 } from "./check_elab_cap"
-import { fnTagTyIsTagged, fvaListDecidedAt } from "./check_fn_tag_facts"
+import { fvaListDecidedAt } from "./check_fn_tag_facts"
 import { shapeArmAt, shapeElabKeyFn } from "./check_shape_record"
 import {
   VariantRowArm,
@@ -37,6 +37,7 @@ import {
   unionBankRetagOf,
 } from "./ir_union"
 import {
+  fnrepCallPlan,
   fnrepConvFe,
   fnrepConvN,
   fnrepConvParamTys,
@@ -54,6 +55,7 @@ import {
   fnrepDecidedTyAt,
   fnrepLeafIdAtPos,
   fnrepParamDeclTy,
+  fnrepTyIsId,
 } from "./fnrep_decided"
 import { fnPosHeader, fnPosHeaderOn, gInstShadow } from "./inst_src"
 import {
@@ -78,6 +80,7 @@ import {
   fnrepFlipOn,
   fnrepWalkOn,
   gFnrepShadow,
+  irFnrepCallPlans,
   irFnrepConvNote,
   irFnrepDecide,
   irFnrepDeclined,
@@ -2006,6 +2009,7 @@ export function irFnrepDecideOnce() {
     for k in touched { startKept.delete(k) }
   }
   irFnrepConvNote()
+  irFnrepCallPlans()
   for r in fnrepEarlyCensus() { count(r) }
   return 0
 }
@@ -10074,8 +10078,7 @@ function capturedCallRhs(b: i32[], c: Call, ix: i32, pos: i32): Rhs {
     crDrop: !isVoid,
     crNever: callEndsNeverHere(ix),
     crHead: false,
-    crPos: 0,
-    crSrc: -1,
+    crPlan: -1,
   }
   return r
 }
@@ -10419,8 +10422,10 @@ function closureCallAt(b: i32[], c: Call, ix: i32, key: string, f: Opnd): Rhs {
     crDrop: closureCallDrops(c, ix),
     crNever: callEndsNeverHere(ix),
     crHead: staged,
-    crPos: if ibFnIx >= 0 { ibFnPos } else { startPos },
-    crSrc: idCanon(unwrapParen(ix)),
+    crPlan: fnrepCallPlan(
+      if ibFnIx >= 0 { ibFnPos } else { startPos },
+      idCanon(unwrapParen(ix)),
+    ),
   }
   return r
 }
@@ -11447,8 +11452,10 @@ function mapFilterRhs(b: i32[], c: Call, m: Member, ix: i32): Rhs {
     hfEnv: env,
     hfAt: ix,
     hfSig: mfLoopSig(f, c.callArgs[0], cbFe),
-    hfPos: if ibFnIx >= 0 { ibFnPos } else { startPos },
-    hfSrc: idCanon(unwrapParen(ix)),
+    hfPlan: fnrepCallPlan(
+      if ibFnIx >= 0 { ibFnPos } else { startPos },
+      idCanon(unwrapParen(ix)),
+    ),
     hfFe: cbFe,
     hfIsMap: m.memProp == "map",
   }
@@ -13435,9 +13442,7 @@ function nicheBoolEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
 function fnIdOperand(x: i32): boolean {
   const t = nonNullTy(heldTy(nodeTyAt(unwrapParen(x), ibFnIx)))
   const f = if t >= 0 { tyAt(t) } else { null }
-  return f is TyFunc
-    && fnTagSetIsTagged(fnTagSetOfTy(t))
-    && repPrim(exprRepOf(x)) == "i32"
+  return f is TyFunc && fnrepTyIsId(t) && repPrim(exprRepOf(x)) == "i32"
 }
 
 function binIsCompare(op: string): boolean {
@@ -21364,7 +21369,7 @@ function assignValueGo(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   // A function value's assignment is the stored right operand, as the walk must see it: a re-read
   // of the target would carry every function the target ever holds.
   if repNodeAt(rep) is RClosure
-    || fnTagTyIsTagged(nonNullTy(nodeTyAt(ix, ibFnIx))) {
+    || fnrepTyIsId(nonNullTy(nodeTyAt(ix, ibFnIx))) {
     return assignValueHeld(b, n, ix, rep)
   }
   const arm = asgValueArmOf(ix, ibFnIx)
@@ -26362,7 +26367,7 @@ function untypedCloValue(ix: i32): boolean {
   return cloValueFeOf(u) >= 0
 }
 
-// Whether `ix` is a function name whose type is a tagged set's id (`fnTagTyIsTagged`) at a read the
+// Whether `ix` is a function name whose type is a tagged set's id (`fnrepTyIsId`) at a read the
 // set does not write as a member's id (`fnTagLeafId`), and no coercion converts.
 function taggedNameCloValue(ix: i32): boolean {
   const u = unwrapParen(ix)

@@ -2,7 +2,7 @@
 
 Rule in `compiler/lint.vl`, tree-wide census in `scripts/ladder-census.vl`, ratchet in
 `vl check --budget scripts/ladder-budget-baseline.json`, set drift in `scripts/ladder-sets.vl`,
-fixtures pinned by `tests/vl_kind_ladder_test.ts`. The survey that
+fixtures pinned by `tests/vl/kind_ladder.test.vl`. The survey that
 sized the population is `ladder-audit-2026-09.md`; the arena half's prior sweep is
 `per-rep-ladder-audit.md`.
 
@@ -21,7 +21,7 @@ callee to another module turned every ladder handing it the rest into a hit: the
 the baseline on pure moves (#3798, #3802), and the fix took 30 such entries out of it.
 `scripts/ladder-census.vl` resolves `import { … } from "./x"` against its sibling sources the
 same way, and the two agree on the count. An imported table read is not a call and still fires
-(`tests/vl_kind_ladder_test.ts`'s `imported.vl`).
+(`tests/vl/kind_ladder.test.vl`'s `imported.vl`).
 
 Four defects in one week are the population it was built from: no `nulvariant` rung (#2400), no
 `IfStmt` arm ([D981](inventory/D981.md)), no unbounded-`TyVar` arm
@@ -337,7 +337,7 @@ now records rather than hides: its three are independent `mask |= …` `if`s, no
 chain, so no `match` reproduces its bytes — it stays an `if` chain, a narrow resolver. Every
 other `PrimName`-field read the sweep converted; the one the table does not shrink is
 `emitImports` over `TokKind`'s 74 — already counted before the table, a noise-arm case that
-stays deferred, not a new hit. `field-prim-ladder.vl` in `tests/vl_kind_ladder_test.ts` pins the
+stays deferred, not a new hit. `field-prim-ladder.vl` in `tests/vl/kind_ladder.test.vl` pins the
 field path: without the table its three would read as an exhaustive three-member set and nothing
 would fire.
 
@@ -412,7 +412,7 @@ is what it grades against.
 
 `compiler/lint.vl` grades one module from the source the driver hands it, and `vl check --budget`
 counts those same findings per file for the ratchet, so the lint is the only walk the gate runs.
-`tests/vl_kind_ladder_test.ts` grades it over the fixtures against pinned LINES, and
+`tests/vl/kind_ladder.test.vl` grades it over the fixtures against pinned LINES, and
 `scripts/ladder-sets.vl` re-derives every closed set from the `export type` that declares it
 and fails when the lint's copy has drifted. `ladder-census.vl` is a second walk kept for
 discovery only; nothing gates on it agreeing.

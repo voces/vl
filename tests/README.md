@@ -23,7 +23,6 @@ of each row, backticked, `*` = any run of characters).
 | `selfhost_native_*_test.ts` | The native `vl` binary on the seed, end to end: corpus alignment, diagnostics, GC, `build -O` | `ci-native` | `ci-native` shards |
 | `vl_*_test.ts` | The `vl` CLI, compiler, linter, formatter, std and the repo's own ratchets; most spawn the binary | `ci-native` | `ci-native` shards |
 | `cases_wasm_*_test.ts` | The corpus oracle: `tests/cases/` through the seed driven as a wasm module (shard files over `tests/support/casesWasmOracle.ts`) | `deno task test` | `checks`, "Corpus oracle on the wasm compiler" |
-| `fetch_seed_test.ts` | `scripts/fetch-seed.sh` installs a seed only when its checksum (and `seed-v0`'s committed hash) matches; offline, against a `file://` release | `deno task test` | `ci` |
 | `node/oracle_*.ts` | The independent oracle (`scripts/oracle/`, which runs under Node): every `docs/spec/` example that says what it prints, run in the definitional interpreter and compared, plus its verdict table. Reads files only | `node tests` | `ci-release-shape`, and `ci`'s docs-only step (`oracle_smoke`) |
 | `node/meta/*.ts` | The repo's own wiring and indexes, seedless, under `node --test` (`npm run test:meta`): CI wiring (`ci_*`: shard partition, seed-backed coverage of ci.yml's lists, the docs-only doc-reader list, which jobs a queue-gated push may skip, which matrix templates a PR's sweep grades), `ROADMAP.md` and `docs/roadmap/` stay an index of open work (`roadmap_honest`), budget targets and the fuel grade (`budget_*`), the IR kind lists and the I8 holdouts (`ir_*`), the keyword vocabulary, the CLI's exit-code and value-flag tables against the host's (`cli_host_tables`), the module-arming gate's four implementations (`module_gate_agreement`), and this index (`tests_readme`) | `node meta tests` | `ci`, and its docs-only step (`cli_host_tables`, `roadmap_honest`, `tests_readme`) |
 | `vl/*.test.vl` | Behaviour graded in VL under `vl test` (`std:test`), on the seed; a file that spawns the binary reads `$VL_BIN`, `$VL_COMPILER_WASM` and `$VL_TEST_TMP`. Run: `bash scripts/vl-test.sh` (it also fails an empty walk, D18367) | `vl tests` | `checks`, "vl test suite (tests/vl)" |
@@ -43,7 +42,7 @@ only off pull requests in `ci-cost`.
 | `vl_lint_*`, `vl_fmt_*` | Linter rules and the formatter |
 | `vl_inventory_*`, `vl_survey_*` | Filed-witness rows and survey measurements (see below) |
 | `vl_capability_*` | Capability probes and the matrix generator (see below) |
-| `vl_seed_*`, `vl_compile*_*` | Seed size, compile cost and compile output |
+| `vl_compile*_*` | Compile cost and compile output |
 | `vl_scaling_shape_test.ts` | A measurement with its own `gate.sh` row |
 
 ## Fixtures and support
