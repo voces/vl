@@ -896,8 +896,8 @@ fn finish_gc_stats(gc_stats: bool, result: Result<()>) -> Result<()> {
 /// Split from `gc_engine` rather than folded into it because every store on such an
 /// engine MUST arm a deadline callback before it runs anything (`arm_seed_store`):
 /// the default deadline is 0 and the default action is a TRAP, so an unarmed store
-/// dies in the module's start function. The user-program engine therefore stays
-/// plain, and the profile covers the compiler rather than the program it emitted.
+/// dies in the module's start function. The user-program engine stays plain unless
+/// `vl run --profile` asks for one (`arm_program_store`).
 fn seed_engine(collector: Collector) -> Result<Engine> {
     seed_engine_sized(collector, None)
 }
@@ -3523,9 +3523,9 @@ fn invalid_claims(store: &mut Store<()>, inst: &Instance, mode: i32) -> Option<S
 // however many times the host crossed into it. Tying this to the one-shot compile
 // entry was a duplicated engine + module + store, not a property of the sampler.
 //
-// The USER PROGRAM's engine stays plain, so `vl run` profiles its compile phase and
-// not the module it emitted — that runs on a second engine, and a `GuestProfiler`
-// may only carry modules from one.
+// `$VL_PROFILE_GUEST` profiles the compiler, not the module it emitted: that runs on a
+// second engine, and a `GuestProfiler` may only carry modules from one. `vl run --profile`
+// samples the program on that engine with the same sampler (`start_sampler`).
 
 /// One stack sample per millisecond of guest execution, and the `delta` each sample
 /// is credited with. The two must agree or the profile's times are a scaled lie.
@@ -3560,11 +3560,23 @@ fn start_guest_profile(engine: &Engine, module: &Module) -> Result<()> {
     let Some(out_path) = guest_profile_path() else {
         return Ok(());
     };
+    *GUEST_PROFILE.lock().unwrap() = Some(start_sampler(engine, "vl-compiler", module, out_path)?);
+    Ok(())
+}
+
+/// A sampler over `module` on `engine`, whose epoch a timer thread bumps every
+/// `GUEST_SAMPLE_INTERVAL`; stores on it sample from their deadline callbacks.
+fn start_sampler(
+    engine: &Engine,
+    label: &str,
+    module: &Module,
+    out_path: String,
+) -> Result<GuestProfile> {
     let profiler = Arc::new(Mutex::new(Some(GuestProfiler::new(
         engine,
-        "vl-compiler",
+        label,
         GUEST_SAMPLE_INTERVAL,
-        vec![("vl-compiler".to_string(), module.clone())],
+        vec![(label.to_string(), module.clone())],
     )?)));
     let stop = Arc::new(AtomicBool::new(false));
     let timer = {
@@ -3580,13 +3592,33 @@ fn start_guest_profile(engine: &Engine, module: &Module) -> Result<()> {
             }
         })
     };
-    *GUEST_PROFILE.lock().unwrap() = Some(GuestProfile {
+    Ok(GuestProfile {
         profiler,
         stop,
         timer: Some(timer),
         out_path,
-    });
-    Ok(())
+    })
+}
+
+/// Stops `g`'s timer and writes its profile, saying where on stderr.
+fn write_sampler(mut g: GuestProfile) {
+    g.stop.store(true, Ordering::Relaxed);
+    if let Some(t) = g.timer.take() {
+        let _ = t.join();
+    }
+    let Some(p) = g.profiler.lock().unwrap().take() else {
+        return;
+    };
+    let out_path = &g.out_path;
+    let written = std::fs::File::create(out_path)
+        .map_err(|e| Error::from(e).context(format!("creating profile `{out_path}`")))
+        .and_then(|f| p.finish(std::io::BufWriter::new(f)));
+    match written {
+        Ok(()) => eprintln!(
+            "vl: profile: wrote {out_path} (open it at https://profiler.firefox.com)"
+        ),
+        Err(e) => eprintln!("vl: profile: not written: {e:?}"),
+    }
 }
 
 /// Whether `$VL_FUEL=1` asks for the compiler's work as a COUNT: wasmtime fuel, about one
@@ -3757,19 +3789,6 @@ fn case_deadline_passed() -> Option<Error> {
     (std::time::Instant::now() >= d).then(|| Error::msg("the case ran past --case-timeout"))
 }
 
-/// Arms a program `store` to stop at `CASE_DEADLINE`, on an engine with epoch interruption.
-/// A no-op outside a timed case, so `vl run` and `vl test` stores are untouched.
-fn arm_case_deadline(store: &mut Store<()>) {
-    if CASE_DEADLINE.with(|c| c.get()).is_none() {
-        return;
-    }
-    store.set_epoch_deadline(1);
-    store.epoch_deadline_callback(|_| match case_deadline_passed() {
-        Some(e) => Err(e),
-        None => Ok(UpdateDeadline::Continue(1)),
-    });
-}
-
 /// Arm a seed `store` so each epoch bump takes a profile sample, on a profiled run, and
 /// checks `--case-timeout`'s deadline, on a copying engine. A NO-OP for a store needing neither.
 ///
@@ -3855,30 +3874,13 @@ fn guest_sigint_stop_arm() -> bool {
 /// slow ones that end in a diagnostic. A write error is reported and swallowed
 /// rather than replacing the command's own exit status.
 fn finish_guest_profile() {
-    let Some(mut g) = GUEST_PROFILE.lock().unwrap().take() else {
-        return;
-    };
-    g.stop.store(true, Ordering::Relaxed);
-    if let Some(t) = g.timer.take() {
-        let _ = t.join();
-    }
-    let Some(p) = g.profiler.lock().unwrap().take() else {
-        return;
-    };
-    let out_path = &g.out_path;
-    let written = std::fs::File::create(out_path)
-        .map_err(|e| Error::from(e).context(format!("creating guest profile `{out_path}`")))
-        .and_then(|f| p.finish(std::io::BufWriter::new(f)));
-    match written {
-        Ok(()) => eprintln!(
-            "[profile] guest profile written to {out_path} (load in https://profiler.firefox.com)"
-        ),
-        Err(e) => eprintln!("[profile] guest profile not written: {e:?}"),
+    if let Some(g) = GUEST_PROFILE.lock().unwrap().take() {
+        write_sampler(g);
     }
 }
 
-/// What `vl run --profile[=<out>]` asked for: a Firefox-profiler JSON at a path, or a map
-/// Linux `perf` reads (`perf`, `jitdump`).
+/// What `vl run --profile` asked for, as the seed decided it (`profile-kind`): a
+/// Firefox-profiler JSON at `profile`, or a map Linux `perf` reads.
 enum ProgramProfile {
     Json(String),
     Perf(ProfilingStrategy),
@@ -3886,52 +3888,49 @@ enum ProgramProfile {
 
 impl ProgramProfile {
     fn of(cl: &CommandLine) -> Option<ProgramProfile> {
-        Some(match cl.get("profile")? {
-            "perf" => ProgramProfile::Perf(ProfilingStrategy::PerfMap),
+        Some(match cl.get("profile-kind")? {
+            "perfmap" => ProgramProfile::Perf(ProfilingStrategy::PerfMap),
             "jitdump" => ProgramProfile::Perf(ProfilingStrategy::JitDump),
-            path => ProgramProfile::Json(path.to_string()),
+            _ => ProgramProfile::Json(cl.owned("profile").unwrap_or_default()),
         })
     }
 }
 
-/// The profiled run in progress: where the JSON goes, when the run began, and the collection count
-/// and live set it started from, so the summary is the program's alone and not its compile's.
+/// The profiled run in progress: what it writes, the engine it profiles, when it began and the
+/// GC readings it started from, so the summary is the program's alone and not its compile's.
 struct ProgramRun {
-    out: Option<String>,
-    perf: Option<ProfilingStrategy>,
+    profile: ProgramProfile,
+    engine: EngineWeak,
+    copying: bool,
     start: std::time::Instant,
     compiled: Option<std::time::Instant>,
     collections0: u64,
+    live0: u64,
 }
 
-/// `Some` while `vl run --profile` runs; `run_compiled` starts the sampler and `finish_program_profile`
-/// reports. A static because `__proc_exit__` must report too, on its way out of the process.
+/// `Some` while `vl run --profile` runs: `run_cmd` begins it, `run_compiled` marks the compile
+/// done, and `finish_program_profile` reports, from `__proc_exit__` too on its way out.
 static PROGRAM_RUN: Mutex<Option<ProgramRun>> = Mutex::new(None);
 
-/// The user program's sampler, `GuestProfile`'s shape on the run engine; `instantiate_program`
-/// arms the store with it.
+/// The user program's sampler (`start_sampler`) on the profiled engine.
 static PROGRAM_PROFILE: Mutex<Option<GuestProfile>> = Mutex::new(None);
 
-/// Starts `vl run --profile`'s clock: before the compile, so the compile time is measured.
-fn begin_program_profile(profile: &ProgramProfile) {
+/// Starts `vl run --profile`'s clock on `engine`, before the compile, so the compile is timed.
+fn begin_program_profile(profile: ProgramProfile, engine: &Engine, copying: bool) {
     install_gc_log();
     *PROGRAM_RUN.lock().unwrap() = Some(ProgramRun {
-        out: match profile {
-            ProgramProfile::Json(p) => Some(p.clone()),
-            ProgramProfile::Perf(_) => None,
-        },
-        perf: match profile {
-            ProgramProfile::Json(_) => None,
-            ProgramProfile::Perf(s) => Some(*s),
-        },
+        profile,
+        engine: engine.weak(),
+        copying,
         start: std::time::Instant::now(),
         compiled: None,
         collections0: 0,
+        live0: 0,
     });
 }
 
-/// The compile is done and `module` is about to run: marks the time, zeroes the GC readings the
-/// compile left, and starts sampling `module` on `engine` when a JSON was asked for.
+/// The compile is done and `module` is about to run on `engine`: marks the time, sets the GC
+/// readings aside, and starts the sampler when a JSON was asked for.
 fn start_program_profile(engine: &Engine, module: &Module) -> Result<()> {
     let mut run = PROGRAM_RUN.lock().unwrap();
     let Some(run) = run.as_mut() else {
@@ -3939,77 +3938,72 @@ fn start_program_profile(engine: &Engine, module: &Module) -> Result<()> {
     };
     run.compiled = Some(std::time::Instant::now());
     run.collections0 = GC_COLLECTIONS.load(Ordering::Relaxed);
-    GC_MAX_LIVE.store(0, Ordering::Relaxed);
-    let Some(out_path) = run.out.clone() else {
-        return Ok(());
-    };
-    let profiler = Arc::new(Mutex::new(Some(GuestProfiler::new(
-        engine,
-        "vl-program",
-        GUEST_SAMPLE_INTERVAL,
-        vec![("program".to_string(), module.clone())],
-    )?)));
-    let stop = Arc::new(AtomicBool::new(false));
-    let timer = {
-        let stop = stop.clone();
-        let weak = engine.weak();
-        std::thread::spawn(move || {
-            while !stop.load(Ordering::Relaxed) {
-                std::thread::sleep(GUEST_SAMPLE_INTERVAL);
-                match weak.upgrade() {
-                    Some(engine) => engine.increment_epoch(),
-                    None => break,
-                }
-            }
-        })
-    };
-    *PROGRAM_PROFILE.lock().unwrap() = Some(GuestProfile {
-        profiler,
-        stop,
-        timer: Some(timer),
-        out_path,
-    });
+    run.live0 = GC_MAX_LIVE.swap(0, Ordering::Relaxed);
+    if let ProgramProfile::Json(out_path) = &run.profile {
+        *PROGRAM_PROFILE.lock().unwrap() =
+            Some(start_sampler(engine, "program", module, out_path.clone())?);
+    }
     Ok(())
 }
 
-/// Arms a program `store` to take one sample per epoch tick, when the run is profiled. Must run
-/// before the store runs anything, as `arm_seed_store` must.
-fn arm_program_profile(store: &mut Store<()>) {
-    let Some(prof) = PROGRAM_PROFILE
+/// Arms a program `store` before it runs anything: on the profiled engine, one sample per epoch
+/// tick; in a timed `--batch` case, the deadline. Keyed on the engine, as `arm_seed_store` is,
+/// because an unarmed store on an epoch engine traps at deadline 0. One callback per store.
+fn arm_program_store(store: &mut Store<()>) {
+    let profiled = PROGRAM_RUN
         .lock()
         .unwrap()
         .as_ref()
-        .map(|g| g.profiler.clone())
-    else {
+        .and_then(|r| r.engine.upgrade())
+        .is_some_and(|e| Engine::same(&e, store.engine()));
+    let timed = CASE_DEADLINE.with(|c| c.get()).is_some();
+    if !profiled && !timed {
         return;
+    }
+    let prof = if profiled {
+        PROGRAM_PROFILE
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|g| g.profiler.clone())
+    } else {
+        None
     };
     store.set_epoch_deadline(1);
     store.epoch_deadline_callback(move |cx| {
-        if let Some(p) = prof.lock().unwrap().as_mut() {
-            p.sample(&cx, GUEST_SAMPLE_INTERVAL);
+        if let Some(e) = case_deadline_passed() {
+            return Err(e);
+        }
+        if let Some(p) = prof.as_ref() {
+            if let Some(p) = p.lock().unwrap().as_mut() {
+                p.sample(&cx, GUEST_SAMPLE_INTERVAL);
+            }
         }
         Ok(UpdateDeadline::Continue(1))
     });
 }
 
-/// Ends `vl run --profile`: one stderr line with the compile and run times and the program's
-/// collections and peak live set, then the profile written. Idempotent; a no-op on an unprofiled run.
+/// Ends `vl run --profile`: one stderr line with the compile and run times and, under the
+/// copying collector, the program's collections and peak live set; then the profile written.
+/// Idempotent; a no-op on an unprofiled run.
 fn finish_program_profile() {
     let Some(run) = PROGRAM_RUN.lock().unwrap().take() else {
         return;
     };
     let end = std::time::Instant::now();
     let compiled = run.compiled.unwrap_or(end);
+    let live = GC_MAX_LIVE.fetch_max(run.live0, Ordering::Relaxed);
     let secs = |d: std::time::Duration| format!("{:.3} s", d.as_secs_f64());
     let collections = GC_COLLECTIONS
         .load(Ordering::Relaxed)
         .saturating_sub(run.collections0);
-    let gc = match collections {
-        0 => "no GC collections".to_string(),
-        n => format!(
+    let gc = match (run.copying, collections) {
+        (false, _) => "GC collections are counted under the copying collector only".to_string(),
+        (true, 0) => "no GC collections".to_string(),
+        (true, n) => format!(
             "{n} GC collection{}, peak live {} KiB",
             if n == 1 { "" } else { "s" },
-            GC_MAX_LIVE.load(Ordering::Relaxed) >> 10
+            live >> 10
         ),
     };
     eprintln!(
@@ -4017,36 +4011,20 @@ fn finish_program_profile() {
         secs(compiled - run.start),
         secs(end - compiled),
     );
-    match run.perf {
-        Some(ProfilingStrategy::JitDump) => eprintln!(
+    match run.profile {
+        ProgramProfile::Perf(ProfilingStrategy::JitDump) => eprintln!(
             "vl: profile: wrote jit-{}.dump; `perf inject --jit` reads it beside `perf record -k mono`",
             std::process::id()
         ),
-        Some(_) => eprintln!(
+        ProgramProfile::Perf(_) => eprintln!(
             "vl: profile: wrote /tmp/perf-{}.map, which `perf report` reads",
             std::process::id()
         ),
-        None => {}
-    }
-    let Some(mut g) = PROGRAM_PROFILE.lock().unwrap().take() else {
-        return;
-    };
-    g.stop.store(true, Ordering::Relaxed);
-    if let Some(t) = g.timer.take() {
-        let _ = t.join();
-    }
-    let Some(p) = g.profiler.lock().unwrap().take() else {
-        return;
-    };
-    let out_path = &g.out_path;
-    let written = std::fs::File::create(out_path)
-        .map_err(|e| Error::from(e).context(format!("creating profile `{out_path}`")))
-        .and_then(|f| p.finish(std::io::BufWriter::new(f)));
-    match written {
-        Ok(()) => eprintln!(
-            "vl: profile: wrote {out_path} (open it at https://profiler.firefox.com)"
-        ),
-        Err(e) => eprintln!("vl: profile: not written: {e:?}"),
+        ProgramProfile::Json(_) => {
+            if let Some(g) = PROGRAM_PROFILE.lock().unwrap().take() {
+                write_sampler(g);
+            }
+        }
     }
 }
 
@@ -6877,8 +6855,7 @@ fn instantiate_program(
 ) -> Result<(Store<()>, Instance)> {
     let chars: Arc<Mutex<Vec<u8>>> = Arc::default();
     let mut store = Store::new(engine, ());
-    arm_case_deadline(&mut store);
-    arm_program_profile(&mut store);
+    arm_program_store(&mut store);
     // All the fuel there is, so metering never traps; an engine without fuel refuses, harmlessly.
     if guest_fuel_on() {
         let _ = store.set_fuel(u64::MAX);
@@ -7890,7 +7867,8 @@ fn run_cmd(cl: &CommandLine) -> Result<()> {
         "       `vl help run` shows the full flag list",
     );
     let profile = ProgramProfile::of(cl);
-    let mut run_cfg = gc_engine_config(run_collector()?, gc_heap_initial(RUN_GC_HEAP_INITIAL)?)?;
+    let collector = run_collector()?;
+    let mut run_cfg = gc_engine_config(collector, gc_heap_initial(RUN_GC_HEAP_INITIAL)?)?;
     match &profile {
         Some(ProgramProfile::Json(_)) => {
             run_cfg.epoch_interruption(true);
@@ -7901,8 +7879,9 @@ fn run_cmd(cl: &CommandLine) -> Result<()> {
         None => {}
     }
     let run_engine = Engine::new(&run_cfg)?;
-    if let Some(p) = &profile {
-        begin_program_profile(p);
+    if let Some(p) = profile {
+        let copying = matches!(collector, Collector::Auto | Collector::Copying);
+        begin_program_profile(p, &run_engine, copying);
     }
     let gc_stats = maybe_install_gc_stats();
     // The program's print output goes to THIS process's stdout, so stdout is the
