@@ -103,7 +103,7 @@ line `<file>: error [1:16]` with that message, then `Found 1 error. (type error)
 value; the note never changes what is refused. A member read `T.m` on a type that is not `flat`
 says so, unless `m` is `size` or a field of the record `T`, where the note is that only a `flat`
 type has a layout; over a union of string literals, it names the literal `m` spells, ignoring ASCII
-case, or else lists the literals.
+case, or else lists its first four literals.
 
 ```vl
 type FileKind = "file" | "dir"
