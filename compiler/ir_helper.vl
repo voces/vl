@@ -1233,8 +1233,8 @@ function whenLive(lv: Opnd, ev: OVar, b: i32[]) {
 }
 
 // Branches to `label` when string entry `ev` holds `key` of hash `h`, first setting `ent` to
-// `ev + 1` under `setEnt`. The stored key's cached hash gates the compare; 0 there means not
-// cached, which compares. A dead entry's key is null, so liveness is tested first.
+// `ev + 1` under `setEnt`. The stored key's memo gates the compare: every key was hashed on its
+// way in. A dead entry's key is null, so liveness is tested first.
 function matchStr(
   h: Opnd,
   lv: Opnd,
@@ -1242,7 +1242,6 @@ function matchStr(
   key: Opnd,
   ev: OVar,
   kv: OVar,
-  kh: OVar,
   ent: OVar,
   setEnt: boolean,
   label: i32,
@@ -1257,8 +1256,7 @@ function matchStr(
   hit.push(br(label))
   when(truthy(raw(I32(), "call", -1, [kv, key], helpStrEqFn())), hit)
   const same = close()
-  set(kh, field(kv, sTy(), 3, I32()))
-  when(test("or", test("eq", kh, h), eqz(kh)), same)
+  when(test("eq", field(kv, sTy(), 3, I32()), h), same)
   whenLive(lv, ev, close())
 }
 
@@ -1301,11 +1299,10 @@ function probeStr(
   start: OVar,
   ev: OVar,
   kv: OVar,
-  kh: OVar,
 ) {
   open()
   scanBegin(count, ent, ev, 2)
-  matchStr(h, lv, kb, key, ev, kv, kh, ent, true, 2)
+  matchStr(h, lv, kb, key, ev, kv, ent, true, 2)
   scanEnd(ev, 2)
   smallSlot(slot, ent)
   const small = close()
@@ -1315,7 +1312,7 @@ function probeStr(
   open()
   exitIf(eqz(tee(ent, aget(aTy(), ix, slot))), 0)
   set(ev, sub(ent, i32(1)))
-  matchStr(h, lv, kb, key, ev, kv, kh, ent, false, 0)
+  matchStr(h, lv, kb, key, ev, kv, ent, false, 0)
   probeBackEdge(slot, mask, start, 1)
   blockLoop(0, close())
   const big = close()
@@ -1422,7 +1419,6 @@ export function irMapProbeFnCode(out: u8[], entry: boolean): i32 {
     local(I32(), 9),
     local(I32(), 10),
     local(str(), 11),
-    local(I32(), 12),
   )
   ret(if entry { ent } else { slot })
   return finish("__map_probe__", out)
@@ -1586,7 +1582,6 @@ export function irMapGetFnCode(out: u8[], row: i32): i32 {
       start,
       local(I32(), 11),
       local(str(), 12),
-      local(I32(), 13),
     )
   } else {
     const key = param(I32())
