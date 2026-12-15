@@ -570,8 +570,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   read is the parameter itself, a loop variable over it, or a binding of that loop variable; the
   check refuses those reads (`fnTagDecide`, `ftParamPlaceNodes`). A keyed read, a binding, a
   return, a call argument, a join arm, a lambda's capture and a field or element read are lowered
-  at the handed map and run. Removed by FNREP R4-6, when the instance's parameter read is lowered
-  at its handed key.
+  at the handed map and run. A list of such maps walked through the parameter types its loop
+  variable at the shape its instance's element type names, where the list has no row
+  (`compiler/emit_classify.vl:forInVarStructIdx`). Removed by FNREP R4-6, when the instance's
+  parameter read is lowered at its handed key.
 - Gap: the check's rule makes a set an extern where any one of its whole deliveries passes
   `ftCloCovers`, not only where every delivery does; it folds into one per-set decision over the
   gathered deliveries, removed with the check's rule by FNREP R4-6.
