@@ -108,7 +108,6 @@ import { nodeLineOf } from "./check_capture_loss"
 import {
   adoptedTyAt,
   ambientCtorCalls,
-  builtApartAt,
   checkerForceFn,
   cohKeys,
   cohSiteCol,
@@ -6172,9 +6171,7 @@ function recLitArgBuiltTy(x: i32): i32 {
   if x < 0 || x >= P.nodes.length || !(nodeAt(x) is ObjLit) { return -1 }
   const rt = adoptedTyAt(x, -1)
   const own = nodeTyIxOf(x)
-  if rt < 0 || rt >= T.tys.length || own < 0 || !builtApartAt(x, rt, own) {
-    return -1
-  }
+  if rt < 0 || rt >= T.tys.length || own < 0 || tySame(rt, own) { return -1 }
   return if tyAt(rt) is TyObj { rt } else { -1 }
 }
 
@@ -11397,10 +11394,8 @@ function repStamp(ix: i32, t: i32): i32 {
 // its own type and is stamped, which storage over the IR settles; so is a `t` holding a type
 // parameter, no type a value is built at, which each instance reads at its own types. 1.
 function builtTyStamp(ix: i32, t: i32): i32 {
-  const lit = nodeAt(ix) is ObjLit
   if tyHasTyVar(t)
-    || lit && !objLitBuiltAtDst(ix, t)
-    || !lit && listOfRecords(t) && !builtAtClosedFnSlots(ix, t) {
+    || (nodeAt(ix) is ObjLit || listOfRecords(t)) && !builtAtClosedFnSlots(ix, t) {
     return repStamp(ix, t)
   }
   if elabCapLive() {
@@ -11410,8 +11405,6 @@ function builtTyStamp(ix: i32, t: i32): i32 {
   }
   if templateMuted { return 1 }
   nodeBuiltAtDst[ix] = true
-  // The node's type is now the one it is built at; a stamp beside it would answer apart.
-  if ix < nodeRepTyIx.length { nodeRepTyIx[ix] = -1 }
   nodeTySetGrow(ix, t)
   return 1
 }
@@ -11422,61 +11415,28 @@ function adoptStamp(ix: i32, t: i32): i32 {
   const rec = ix >= 0
     && ix < P.nodes.length
     && (nodeAt(ix) is ObjLit || listOfRecords(t))
-  // A function value delivered at a closed function type is a closure of that type.
+  // A function value delivered at a closed function type over scalars is a closure of that type.
   // A value already of a closed type keeps it: a mismatch there is the check's to refuse.
   const own = if ix >= 0 && ix < P.nodes.length { nodeTyIxOf(ix) } else { -1 }
   const fn = t >= 0
-    && tyAt(nonNullTy(t)) is TyFunc
+    && fnTyOverScalars(nonNullTy(t))
     && !tyHasHole(t)
-    && (own < 0 || tyHasHole(own) || tyHasTyVar(own))
+    && fnValueHoleOpen(ix, own)
+    && builtInRecordField(ix)
     && builtOutsideOpenBody(ix)
     && !builtIntoOpenParam(ix)
-  const lit = rec && nodeAt(ix) is ObjLit && objLitBuiltAtDst(ix, t)
-  return if !tyHasTyVar(t) && (fn || lit || rec && builtAtClosedFnSlots(ix, t)) { builtTyStamp(ix, t) } else { repStamp(ix, t) }
+  return if !tyHasTyVar(t) && (fn || rec && builtAtClosedFnSlots(ix, t)) { builtTyStamp(ix, t) } else { repStamp(ix, t) }
 }
 
-// Whether record literal `ix` takes the record `t` it is built at as its type: `ix` is in no
-// generic or hole function's body and reaches no such function's argument, whose instances adopt
-// it apart.
-function objLitBuiltAtDst(ix: i32, t: i32): boolean {
-  if t < 0 || t >= T.tys.length || !(tyAt(nonNullTy(t)) is TyObj) {
-    return false
+// Whether `t` is a function type whose parameters and result are scalars: a record or list there
+// keeps the row its holder stores it at, which a node type does not carry.
+function fnTyOverScalars(t: i32): boolean {
+  const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(f is TyFunc) { return false }
+  for p in f.fnParamTypes {
+    if !(p >= 0 && tyAt(nonNullTy(p)) is TyPrim) { return false }
   }
-  // A record of closed function fields is built there by its own rule (`builtAtClosedFnSlots`).
-  return builtAtClosedFnSlots(ix, t)
-    || !tyHasHole(t)
-    && builtOutsideOpenBody(ix)
-    && builtAtOneCall(ix)
-    && !builtIntoOpenParam(ix)
-    && objLitPartsAt(ix, nonNullTy(t))
-}
-
-// Whether each part of literal `ix` is of its field's type in `t`, or is built there: a part of
-// another type converts as a whole value, which only its own type names. A scalar converts
-// where it is read.
-function objLitPartsAt(ix: i32, t: i32): boolean {
-  const e = nodeAt(ix)
-  const d = tyAt(t)
-  if !(e is ObjLit) || !(d is TyObj) { return false }
-  for fx in e.objFields {
-    const f = nodeAt(fx)
-    const j = if f is FieldInit { objFieldIndexOf(d, f.fiName) } else { -1 }
-    const v = if f is FieldInit && j >= 0 { parenPeelIx(f.fiValue) } else { -1 }
-    const fd = if v >= 0 { nonNullTy(d.objFieldTypes[j]) } else { -1 }
-    const own = if v >= 0 { nodeTyIxOf(v) } else { -1 }
-    const fn = if fd >= 0 { tyAt(fd) } else { null }
-    const on = if own >= 0 { tyAt(nonNullTy(own)) } else { null }
-    const scalar = (fn is TyPrim || fn is TyLit)
-      && (on is TyPrim || on is TyLit)
-    if fd >= 0
-      && !scalar
-      && own >= 0
-      && !tySame(nonNullTy(own), fd)
-      && !(nodeBuiltAtDst[v] ?? false) {
-      return false
-    }
-  }
-  return true
+  return f.fnRet >= 0 && tyAt(nonNullTy(f.fnRet)) is TyPrim
 }
 
 // Whether record or list-of-records literal `ix` built at `t` takes `t` as its type: `t`'s records
@@ -11490,17 +11450,49 @@ function builtAtClosedFnSlots(ix: i32, t: i32): boolean {
   let fns = 0
   for ft in d.objFieldTypes {
     if tyAt(nonNullTy(ft)) is TyFunc {
-      if tyHasHole(ft) || tyHasTyVar(ft) { return false }
+      if tyHasHole(ft) || !fnTyOverScalars(nonNullTy(ft)) { return false }
       fns = fns + 1
     }
   }
   if fns == 0 { return false }
-  return builtOutsideOpenBody(ix) && !builtIntoOpenParam(ix)
+  return litFnSlotsOpen(ix, d, true)
+    && !builtReadIntoLiteral(ix)
+    && builtOutsideOpenBody(ix)
+    && !builtIntoOpenParam(ix)
+}
+
+// Whether literal `ix`, built at a list of record `rec` or at `rec`, holds every function field of
+// `rec` as a value written in it of an open type: a closed or bound value keeps the type it has.
+// A value other than a literal at the `top` is built as a whole.
+function litFnSlotsOpen(ix: i32, rec: TyObj, top: boolean): boolean {
+  const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  if n is ArrayLit {
+    for e in n.arrElems {
+      if !litFnSlotsOpen(parenPeelIx(e), rec, false) { return false }
+    }
+    return n.arrElems.length > 0
+  }
+  // A call's value is its callee's: built here only where no annotation fixes its result.
+  if n is Call {
+    const fd = cwCalleeDeclOf(n.callFn)
+    const f = if fd >= 0 && fd < P.nodes.length { nodeAt(fd) } else { null }
+    return top && f is FuncDecl && f.fnRet < 0
+  }
+  if !(n is ObjLit) { return top }
+  for fi in n.objFields {
+    const f = nodeAt(fi)
+    const j = if f is FieldInit { strListIndexOf(rec.objFieldNames, f.fiName) } else { -1 }
+    const ft = if j >= 0 { rec.objFieldTypes[j] } else { -1 }
+    if f is FieldInit && ft >= 0 && tyAt(nonNullTy(ft)) is TyFunc {
+      if !fnValueOpen(parenPeelIx(f.fiValue)) { return false }
+    }
+  }
+  return true
 }
 
 // Whether value `ix`, through the literals holding it, the index reads of a binding whose one read
 // hands it on and the calls of a function returning it, is an argument of a generic or hole
-// function, whose instances adopt it apart.
+// function, or of a call through a function value, whose instances adopt it apart.
 function builtIntoOpenParam(ix: i32): boolean {
   cwIxBuild()
   return builtIntoOpenParamAt(ix, Map())
@@ -11540,7 +11532,62 @@ function builtIntoOpenParamAt(ix: i32, seen: {[i32]: boolean}): boolean {
   }
   const cn = nodeAt(cwIxUp[at])
   const fd = if cn is Call { cwCalleeDeclOf(cn.callFn) } else { -1 }
-  return fd >= 0 && fd < P.nodes.length && fnOwnTyOpen(fd)
+  // A call through a function value reaches callees the index does not name.
+  if fd < 0 {
+    return cn is Call && cn.callFn >= 0 && !(nodeAt(cn.callFn) is Member)
+  }
+  return fd < P.nodes.length && fnOwnTyOpen(fd)
+}
+
+// Whether function value `v` is of an open type: a generic or hole function, a read of one, or a
+// value typed with a hole or type parameter.
+function fnValueOpen(v: i32): boolean {
+  if v < 0 || v >= P.nodes.length { return false }
+  const n = nodeAt(v)
+  const d = if n is FuncDecl { v } else if n is Ident { identFnDeclOf(v) } else { -1 }
+  if d >= 0 && fnOwnTyOpen(d) { return true }
+  const vt = nodeTyIxOf(v)
+  return vt >= 0 && (tyHasHole(vt) || tyHasTyVar(vt))
+}
+
+// Whether value `v` of type `own` is open with no type parameter: a hole function or a read of
+// one, or another value typed with a hole; a generic one is INST's, keyed per instance.
+function fnValueHoleOpen(v: i32, own: i32): boolean {
+  if v < 0 || v >= P.nodes.length { return false }
+  const n = nodeAt(v)
+  const d = if n is FuncDecl { v } else if n is Ident { identFnDeclOf(v) } else { -1 }
+  const f = if d >= 0 { nodeAt(d) } else { null }
+  if f is FuncDecl { return f.fnTyParams.length == 0 && fnOwnTyOpen(d) }
+  return own >= 0 && tyHasHole(own) && !tyHasTyVar(own)
+}
+
+// Whether literal `ix`, or the outermost literal holding it, is bound where a read of its binding
+// is an element or field of another literal, which builds it apart from that read.
+function builtReadIntoLiteral(ix: i32): boolean {
+  cwIxBuild()
+  let o = ix
+  while cwIxReadCovered(o)
+    && (cwIxUpKind[o] == CW_UP_ELEM || cwIxUpKind[o] == CW_UP_FIELD) {
+    o = cwIxUp[o]
+  }
+  if !cwIxReadCovered(o) || !(nodeAt(o) is ArrayLit || nodeAt(o) is ObjLit) {
+    return false
+  }
+  if cwIxUpKind[o] != CW_UP_LETINIT { return false }
+  const w = cwOccWalk(cwIxUp[o])
+  let into = false
+  while cwOccNext(w) {
+    const u = if cwIxKind[w.row] == CW_OCC_USE { cwIxNode[w.row] } else { -1 }
+    const uk = if u >= 0 && cwIxReadCovered(u) { cwIxUpKind[u] } else { CW_UP_NONE }
+    if uk == CW_UP_ELEM || uk == CW_UP_FIELD { into = true }
+  }
+  return into
+}
+
+// Whether value `ix` is other than a bare list element, whose list is built apart from it.
+function builtInRecordField(ix: i32): boolean {
+  cwIxBuild()
+  return !cwIxReadCovered(ix) || cwIxUpKind[ix] != CW_UP_ELEM
 }
 
 // Whether function `fd` has a type parameter or an un-annotated parameter.
@@ -11553,16 +11600,6 @@ export function fnOwnTyOpen(fd: i32): boolean {
     if pn is Param && pn.parType < 0 { return true }
   }
   return false
-}
-
-// Whether value `ix`, where it is what an un-annotated function returns, is the value of that
-// function's one call: each call is a destination of its own, and a value built once has one type.
-function builtAtOneCall(ix: i32): boolean {
-  cwIxBuild()
-  if !cwIxReadCovered(ix) { return false }
-  const uk = cwIxUpKind[ix]
-  if uk != CW_UP_RET && uk != CW_UP_TAIL { return true }
-  return recRetSoleCall(ix) != ix
 }
 
 // Whether `ix` is in no generic or hole function's body, whose instances adopt apart.

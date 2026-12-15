@@ -47,7 +47,6 @@ import {
 } from "./check_bind_rows"
 import {
   adoptedTyAt,
-  builtApartAt,
   fnCloCoerceTyOf,
   nodeCtxTyIxOf,
   nodeRepStamped,
@@ -99,7 +98,6 @@ import {
   recHeldReadsOwnRefuse,
   recLitPlaceBuiltTy,
   recReachTvAt,
-  recRetSoleCall,
   recSpreadCallCopy,
   recordRepTyAdopt,
   repStampBuilt,
@@ -603,8 +601,7 @@ export function recArgBuiltTyIn(a: i32, own: i32, tbl: Map<i32, i32>): i32 {
       if ib >= 0 { rt = nonNullTy(ib) }
     }
   }
-  const apart = builtApartAt(parenPeelIx(a), rt, own)
-  return if rt >= 0 && apart && rt < T.tys.length && tyAt(rt) is TyObj { rt } else { -1 }
+  return if rt >= 0 && rt != own && rt < T.tys.length && tyAt(rt) is TyObj { rt } else { -1 }
 }
 
 // The argument call `p` hands back: a hole function's identity, or a generic's sole-pin one; else -1.
@@ -716,9 +713,7 @@ function ralListAdopt(l: i32) {
     const pe = parenPeelIx(e)
     if pe < 0 || !(nodeAt(pe) is ObjLit) { return 0 }
     const b = adoptedTyAt(pe, -1)
-    if b < 0
-      || !builtApartAt(pe, b, nodeTyIxOf(pe))
-      || !(ralIsArm[b] ?? false) {
+    if b < 0 || tySame(b, nodeTyIxOf(pe)) || !(ralIsArm[b] ?? false) {
       return 0
     }
     if arm >= 0 && !tySame(arm, b) { return 0 }
@@ -897,10 +892,6 @@ function recListLitBuild(l: i32, late: boolean): boolean {
   const ar = recLitPlaceBuiltTy(l)
   if ar >= 0 && !tySame(ar, nodeTyIxOf(l)) {
     adoptLitAt(l, ar)
-    // A function's one returned literal built at its one call's destination: that call is built
-    // there too, its value the literal's.
-    const sc = recRetSoleCall(l)
-    if sc != l && sc >= 0 { repStampBuilt(sc, ar) }
     if tySame(adoptedTyAt(l, -1), ar) { recLitStamped[l] = true }
     return false
   }
@@ -1201,11 +1192,8 @@ function recLitPartBuiltTy(e: i32, late: boolean): i32 {
   if pe < 0 || own < 0 { return -1 }
   const pn = nodeAt(pe)
   if pn is ArrayLit || pn is ObjLit {
-    // A literal built at its destination has that type as its own.
     const rt = adoptedTyAt(pe, -1)
-    if (recLitStamped[pe] ?? false) && rt >= 0 && builtApartAt(pe, rt, own) {
-      return rt
-    }
+    if (recLitStamped[pe] ?? false) && rt >= 0 && !tySame(rt, own) { return rt }
     return -1
   }
   // A call the solve stamped at its own record is that record here (D15266).
@@ -1425,11 +1413,10 @@ export function recRebuiltLeafRow(lf: i32, depth: i32): i32 {
   const lp = parenPeelIx(lf)
   if lp < 0 || lp >= P.nodes.length || depth <= 0 { return -1 }
   const n = nodeAt(lp)
-  // A literal is rebuilt at the record it is built at apart from its own type.
   if n is ObjLit {
     const rt = adoptedTyAt(lp, -1)
-    const apart = rt >= 0 && builtApartAt(lp, rt, nodeTyIxOf(lp))
-    return if apart && tyAt(rt) is TyObj { rt } else { -1 }
+    if rt < 0 || rt == nodeTyIxOf(lp) || !(tyAt(rt) is TyObj) { return -1 }
+    return rt
   }
   const sp = recSolePinArg(lp)
   if sp >= 0 { return recRebuiltLeafRow(sp, depth - 1) }
