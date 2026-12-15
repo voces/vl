@@ -1095,7 +1095,7 @@ Where each side is marked:
 A non-zero `rc` back from `compileSrc` is the compiler REPORTING on the program and
 is deliberately not a fault: it reaches `report` through the same function as a trap
 would, which is what makes it the control worth keeping in the suite
-(`tests/vl_compiler_trap_banner_test.ts` pins both directions — a host that
+(`tests/vl/compiler_trap_banner.test.vl` pins both directions — a host that
 bannered every trap is the same defect with the blame reversed).
 
 ## Migration sequence

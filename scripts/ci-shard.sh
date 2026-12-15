@@ -44,9 +44,7 @@ FUEL_WARM=8
 # 1/n of it.
 WEIGHTS='
 selfhost_native_align_test.ts 29.6
-vl_widen_hint_test.ts 2
 vl_module_gate_test.ts 1
-vl_compiler_trap_banner_test.ts 0.9
 '
 
 usage() { echo "usage: ci-shard.sh <native> <k> <n> | --check <native> <n>" >&2; exit 2; }
