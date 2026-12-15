@@ -1,0 +1,141 @@
+// `vl type`: the type hover shows for a declaration (by name or dotted path), for the name at a
+// position, or for every declaration in a file, with `--json` one stable record per line. The
+// cases pin inferred types: an un-annotated lambda, a generic function, a local reached by its
+// path, a member read and a use. `foos` pins hover's `(_) => _[]`, which `vl type` prints as is.
+
+import { fail, it } from "std:test"
+
+import { decodeUtf8Lossy } from "std:utf8"
+
+import { env, scratchDir, vlIn, writeOrFail } from "../vl/support/harness"
+
+const SRC = "type Point = { x: i32, y: i32 }
+
+const foos = (values) => values.map((v) => v.foo)
+
+function first<T>(xs: T[]): T { return xs[0] }
+
+const inc = (n) => n + 1
+
+function total(ps: Point[]) {
+  let sum = 0
+  for p in ps { sum = sum + p.x }
+  return sum
+}
+
+const n = first([1, 2, 3])
+print(inc(n) + total([{ x: 1, y: 2 }]))
+"
+
+type Ran = { code: i32, out: string, err: string }
+
+// `vl type a.vl <args>` over `SRC`, in a directory of the test's own.
+function vlType(tag: string, args: string[]): Ran {
+  const dir = scratchDir(tag)
+  writeOrFail(dir + "/a.vl", SRC)
+  const argv = ["type", "a.vl"]
+  for a in args { argv.push(a) }
+  argv.push("--compiler")
+  argv.push(env("VL_COMPILER_WASM"))
+  const r = vlIn(dir, argv)
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function expect(r: Ran, code: i32, out: string, err: string) {
+  if r.code != code || r.out != out || r.err != err {
+    fail(
+      "want exit "
+        + "\{code}\nstdout:\n"
+        + out
+        + "stderr:\n"
+        + err
+        + "\ngot exit \{r.code}\nstdout:\n"
+        + r.out
+        + "stderr:\n"
+        + r.err,
+    )
+  }
+}
+
+it("lists every declaration with its path, in source order", () => {
+  expect(
+    vlType("vt-all", []),
+    0,
+    "3:7 binding foos: (_) => _[]
+3:15 parameter foos.values: _
+3:38 parameter foos.v: {foo: _}
+5:10 function first: (xs: T[]) => T
+5:19 parameter first.xs: T[]
+7:7 binding inc: (_) => _
+7:14 parameter inc.n: _
+9:10 function total: (ps: Point[]) => i32
+9:16 parameter total.ps: Point[]
+10:7 local total.sum: i32
+11:7 local total.p: Point
+15:7 binding n: i32
+",
+    "",
+  )
+})
+
+it(
+  "answers names and dotted paths; a bare name reaches every local of that name",
+  () => {
+    expect(
+      vlType("vt-names", ["first", "sum", "total.p", "n"]),
+      0,
+      "5:10 function first: (xs: T[]) => T
+7:14 parameter inc.n: _
+10:7 local total.sum: i32
+11:7 local total.p: Point
+15:7 binding n: i32
+",
+      "",
+    )
+  },
+)
+
+it("writes one JSON record per line", () => {
+  expect(
+    vlType("vt-json", ["foos", "inc.n", "--json"]),
+    0,
+    "{\"name\":\"foos\",\"path\":\"foos\",\"kind\":\"binding\",\"type\":\"(_) => _[]\",\"line\":3,\"col\":7,\"endLine\":3,\"endCol\":11}
+{\"name\":\"n\",\"path\":\"inc.n\",\"kind\":\"parameter\",\"type\":\"_\",\"line\":7,\"col\":14,\"endLine\":7,\"endCol\":15}
+",
+    "",
+  )
+})
+
+it("answers at a position: a use, a member read and a type name", () => {
+  expect(
+    vlType("vt-at", ["--at", "16:7", "--at=11:31", "--at", "1:6"]),
+    0,
+    "16:7 binding inc: (_) => _
+11:31 member x: i32
+1:6 type Point: {x: i32, y: i32}
+",
+    "",
+  )
+})
+
+it("names a query nothing answers and exits 1", () => {
+  expect(
+    vlType("vt-miss", ["nope", "--at", "11:9"]),
+    1,
+    "",
+    "type: no declaration named `nope` in a.vl\ntype: no name at a.vl:11:9\n",
+  )
+})
+
+it("refuses a malformed position with a usage error", () => {
+  expect(
+    vlType("vt-usage", ["--at", "3"]),
+    2,
+    "",
+    "type: --at 3 is not a position, LINE:COL (1-based)\n",
+  )
+})
