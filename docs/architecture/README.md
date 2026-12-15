@@ -177,9 +177,9 @@ program compiled by the previous seed.
 - **Native form.** The host compiles with a native form only when its name carries the SHA-256
   of the working seed it replaces, on the large seed stack, in an unmetered run; this prevents a
   native form derived from one seed running in place of another, and an inlined seed reaching a
-  small stack or a cost reading. `refresh-compiler.sh --native` derives it from a copy of a
-  fixpoint working seed through `wasm-opt -O3`, inlining on, refused unless it compiles the
-  compiler back to that seed (`--prove-fixpoint` after a codegen change). `vl seed`, whose bytes
+  small stack or a cost reading. `refresh-compiler.sh --native` derives it from the fixpoint
+  the working seed stands for, through `wasm-opt -O3`, inlining on, refused unless it compiles the
+  compiler back to that fixpoint (`--prove-fixpoint` after a codegen change). `vl seed`, whose bytes
   go to V8, answers the working seed.
 
 ## 7. How this directory works

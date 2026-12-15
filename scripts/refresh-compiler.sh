@@ -61,10 +61,10 @@
 # (docs/internals/genesis-design.md). VL_SEED_PLAIN=1 refuses the flag's work
 # loudly on a machine without binaryen and keeps the plain seed, never silently.
 #
-# --native: also derive build/vl-compiler.native.<sha>.wasm, the NATIVE form of the working seed
-# (scripts/optimize-seed.sh --native: binaryen 130 `-O3` with inlining, refused unless it compiles
-# the compiler back to the seed byte for byte, so the seed must be a fixpoint: `--prove-fixpoint`
-# after a codegen change), named by the SHA-256 of the bytes it was derived from. The native host
+# --native: also derive build/vl-compiler.native.<sha>.wasm, the NATIVE form of the fixpoint the
+# working seed stands for (scripts/optimize-seed.sh --native: binaryen 130 `-O3` with inlining,
+# refused unless it compiles the compiler back to that fixpoint byte for byte: `--prove-fixpoint`
+# after a codegen change), named by the SHA-256 of the working seed it replaces. The native host
 # compiles with it while that is the working seed's SHA-256 (docs/architecture/README.md §6);
 # `vl seed` and every V8 consumer keep the working seed. It costs about 90 s of binaryen, so the
 # local loop leaves it off; every refresh removes the native forms of earlier seeds.
@@ -430,10 +430,13 @@ fi
 rm -f "$NATIVE_STEM".*.wasm "$NATIVE_STEM".*.wasm.key
 if [ "$NATIVE" = 1 ]; then
   echo "== derive the native form: -O3, inlining on =="
+  # Named by the working seed it replaces; derived from, and proven against, the fixpoint that
+  # seed stands for (the seed itself unless --optimized derived it).
   cp "$OUT" "$WORK/working.wasm"
+  if [ "$OPTIMIZED" = 1 ]; then cp "$FIX" "$WORK/plain.wasm"; else cp "$OUT" "$WORK/plain.wasm"; fi
   NATIVE_OUT="$NATIVE_STEM.$(sha256sum "$WORK/working.wasm" | cut -d' ' -f1).wasm"
   VL_WASM_OPT="$(scripts/fetch-binaryen.sh)/wasm-opt" VL="$VL" \
-    scripts/optimize-seed.sh --native "$WORK/working.wasm" "$WORK/native.wasm"
+    scripts/optimize-seed.sh --native "$WORK/plain.wasm" "$WORK/native.wasm"
   cp "$WORK/native.wasm" "$NATIVE_OUT.refresh-tmp" && mv "$NATIVE_OUT.refresh-tmp" "$NATIVE_OUT"
 fi
 
