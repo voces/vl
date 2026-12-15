@@ -726,7 +726,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   held. A class with a record under a list element, or with a literal nested in a literal no
   binding of the class names, is held (`held-record-nested`): such a container builds at the type
   recorded before the decision. A fresh literal among them is built at its delivery's row
-  (`compiler/ir_build.vl:freshRouteOf`), at any depth; a bound container or a call's result the
+  (`compiler/ir_build.vl:freshRouteOf`), at any depth; a value `if` whose leaves are function
+  values the builder instances at the destination's signature, or already holds there, is built at
+  a closure destination (`recIfJoinTy`), and a fused map read's default at another rep is delivered
+  at the read's (`inlineDefault` through `deliver`); a bound container or a call's result the
   decision tables is not, and is refused, until the decision stores such a container at its join's
   row. A class with a
   slot in a container a declared function's call returns (not a builtin list or map method's, whose
