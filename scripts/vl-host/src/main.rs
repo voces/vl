@@ -1663,7 +1663,16 @@ impl SeedOrigin {
 /// on where it was run). With nothing resolved at all, return the default path so
 /// the loader emits its build-the-seed hint.
 fn resolve_compiler(explicit: Option<String>) -> CompilerSource {
-    let (source, _) = resolve_compiler_with_origin(explicit);
+    let (mut source, origin) = resolve_compiler_with_origin(explicit);
+    // A development tree's working seed compiles through its native form when one stands for it
+    // (`refresh-compiler.sh --native`); an explicit seed is honoured as given.
+    if matches!(origin, SeedOrigin::Cwd | SeedOrigin::DevTree) {
+        if let CompilerSource::Path(p) = &source {
+            if let Some(n) = native_seed_for(p) {
+                source = CompilerSource::Path(n);
+            }
+        }
+    }
     if let Ok(mut g) = RESOLVED_SEED.lock() {
         *g = Some(source.clone());
     }
@@ -1674,6 +1683,24 @@ fn resolve_compiler(explicit: Option<String>) -> CompilerSource {
         CompilerSource::Embedded(b) => b.len(),
     });
     source
+}
+
+/// The native form beside working seed `path` (`<stem>.native.wasm`, binaryen `-O3` with
+/// inlining), when its `.for` marker names `path`'s SHA-256 as the seed's stat memo records it,
+/// so no call hashes the seed; `None` otherwise, or under `$VL_NATIVE_SEED=0`. Only a native
+/// engine runs it: `vl seed`, which hands the editor a seed for V8, answers `path` itself.
+fn native_seed_for(path: &str) -> Option<String> {
+    if std::env::var("VL_NATIVE_SEED").ok().as_deref() == Some("0") {
+        return None;
+    }
+    let p = std::path::Path::new(path);
+    let native = p.with_file_name(format!("{}.native.wasm", p.file_stem()?.to_str()?));
+    let want = std::fs::read_to_string(format!("{}.for", native.display())).ok()?;
+    let sha = read_seed_memo(path)?.sha?;
+    if want.trim() != hex(&sha) || !native.is_file() {
+        return None;
+    }
+    Some(native.to_string_lossy().into_owned())
 }
 
 /// The seed this command resolved last, so a report rendered after the compile (a trap, an
@@ -1741,7 +1768,9 @@ fn resolve_compiler_with_origin(explicit: Option<String>) -> (CompilerSource, Se
 /// answers the on-disk case for a caller that would rather mmap it than pipe it,
 /// and says `embedded` otherwise.
 fn seed_cmd(cl: &CommandLine) -> Result<()> {
-    let source = resolve_compiler(cl.owned("compiler"));
+    // Not `resolve_compiler`: the bytes go to the editor's V8, which the native form's inlining
+    // would overflow (`native_seed_for`).
+    let source = resolve_compiler_with_origin(cl.owned("compiler")).0;
     let mode = cl.get("mode").unwrap_or_default();
     if mode == "precompile" {
         let triple = cl.get("triple").unwrap_or_default();
