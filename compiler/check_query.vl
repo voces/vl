@@ -135,6 +135,7 @@ import { inlayHole } from "./check_redundant_annot"
 import { lbiConstUseTy, lbiExactConstLit } from "./check_num_lit_state"
 import {
   TyFunc,
+  TyLit,
   TyNullable,
   TyObj,
   TyPrim,
@@ -142,6 +143,8 @@ import {
   cUserTypes,
   strLitRecvTy,
   tyAt,
+  tyReaderBegin,
+  tyReaderEnd,
   tyToStrUser,
   tyToStructStrUser,
 } from "./check_types"
@@ -356,9 +359,59 @@ function fnSigStr(declNode: i32, ty: i32) {
   if ty < 0 { return "" }
   const t = tyAt(ty)
   if !(t is TyFunc) { return "" }
-  const names = declParamNames(declNode, t.fnParamTypes.length)
-  if names.length == 0 && !declIsFunc(declNode) { return "" }
-  return namedFnStr(names, ty)
+  // A lambda-bound value reads with its lambda's parameter names.
+  const fn = declFuncOf(declNode)
+  const names = declParamNames(
+    if fn >= 0 { fn } else { declNode },
+    t.fnParamTypes.length,
+  )
+  if names.length == 0 && fn < 0 { return "" }
+  if fn < 0 { return namedFnStr(names, ty) }
+  // A declared function also names its generics (the ones a person wrote) and its callback
+  // parameters' parameters.
+  const nd = nodeAt(fn)
+  const written: string[] = []
+  if nd is FuncDecl {
+    for tp in nd.fnTyParams {
+      if !(tp.length > 1 && tp[0] == '_' && tp[1] == '_') {
+        written.push(demangleName(tp))
+      }
+    }
+  }
+  const tps = if written.length > 0 { "<" + strJoinComma(written) + ">" } else { "" }
+  let s = tps + "("
+  let i = 0
+  while i < names.length {
+    if i > 0 { s = s + ", " }
+    if names[i] != "" { s = s + names[i] + ": " }
+    const pt = t.fnParamTypes[i]
+    let ps = ""
+    if nd is FuncDecl && i < nd.fnParams.length {
+      ps = fnSigStr(nd.fnParams[i], pt)
+    }
+    s = s + (if ps != "" { ps } else { tyToStrUser(pt) })
+    i = i + 1
+  }
+  return s + ") => " + tyToStrUser(t.fnRet)
+}
+// The function `declNode` declares: itself when a `FuncDecl`, the lambda an un-annotated
+// binding is initialised with, else -1.
+function declFuncOf(declNode: i32): i32 {
+  if declNode < 0 || declNode >= P.nodes.length { return -1 }
+  const nd = nodeAt(declNode)
+  if nd is FuncDecl { return declNode }
+  if nd is LetDecl
+    && nd.letType < 0
+    && nd.letInit >= 0
+    && nodeAt(nd.letInit) is FuncDecl {
+    return nd.letInit
+  }
+  return -1
+}
+function strJoinComma(xs: string[]): string {
+  let s = ""
+  for x in xs { s = if s == "" { x } else { s + ", " + x } }
+  return s
 }
 // Function type `ty` rendered with `names` beside its parameters, or "" when `ty` is not a
 // function or the two disagree on arity.
@@ -376,10 +429,6 @@ function namedFnStr(names: string[], ty: i32) {
     i = i + 1
   }
   return s + ") => " + tyToStrUser(t.fnRet)
-}
-function declIsFunc(declNode: i32) {
-  if declNode < 0 || declNode >= P.nodes.length { return false }
-  return nodeAt(declNode) is FuncDecl
 }
 // The parameter names of the callable `declNode` declares, when it takes exactly `arity`:
 // a `FuncDecl`'s own, or those a binding's function-type annotation wrote (`const g: (fn:
@@ -419,15 +468,31 @@ export function symTypeStrAt(line: i32, col: i32) {
     // A binding annotated with `typeof` shows that spelling and what it resolves to (spec T11).
     const tt = tsTypeofText(annTsWrittenOf(bindAnnAt(symOccDecl[occ])))
     if tt != "" { return tt + " = " + tyToStrUser(ty) }
+    // An un-annotated string `const` reads as `string`; its value is the exact-constant line's.
+    const d = nodeAt(symOccDecl[occ])
+    const lt = tyAt(ty)
+    if d is LetDecl
+      && d.letKw == "const"
+      && d.letType < 0
+      && lt is TyLit
+      && lt.litKind == "str" {
+      return "string"
+    }
   }
   return tyToStrUser(ty)
 }
 
-// The type text hover shows for the name at (line, col) and the rung that gave it: a binding's,
-// else the member access's, else the user `type` name's; `HOVER_NONE` and "" when no rung renders
-// a type a person could write. Hover and `vl type` both answer with this, so the two cannot
-// print different text, and a caller labels the answer by the rung that decided it.
+// The type text hover shows at (line, col), rendered for a reader (`tyReaderBegin`), and the rung
+// that gave it: a binding's, else the member access's, else the user `type` name's; `HOVER_NONE`
+// and "" when no rung renders a writable type. Hover and `vl type` both answer with this, so the
+// two cannot print different text, and a caller labels the answer by the rung that decided it.
 export function symHoverAnswerAt(line: i32, col: i32): HoverAnswer {
+  tyReaderBegin()
+  const ans = symHoverRungAt(line, col)
+  tyReaderEnd()
+  return { rung: ans.rung, text: cqBreakLong(ans.text) }
+}
+function symHoverRungAt(line: i32, col: i32): HoverAnswer {
   const b = symTypeStrAt(line, col)
   if cqDisplayable(b) { return { rung: HOVER_BINDING, text: b } }
   const m = symMemTypeStrAt(line, col)
@@ -435,6 +500,29 @@ export function symHoverAnswerAt(line: i32, col: i32): HoverAnswer {
   const a = symTypeAliasAt(line, col)
   if cqDisplayable(a) { return { rung: HOVER_TYPE_NAME, text: a } }
   return { rung: HOVER_NONE, text: "" }
+}
+// A rendering longer than 100 characters breaks before its outermost `=>`, so a long
+// signature's return type starts a line of its own.
+function cqBreakLong(s: string): string {
+  if s.length <= 100 { return s }
+  let depth = 0
+  let i = 0
+  while i + 3 < s.length {
+    const c = s[i]
+    if c == '(' || c == '{' || c == '[' || c == '<' { depth = depth + 1 }
+    if c == ')' || c == '}' || c == ']' || c == '>' && s[i - 1] != '=' {
+      depth = depth - 1
+    }
+    if depth == 0
+      && c == ' '
+      && s[i + 1] == '='
+      && s[i + 2] == '>'
+      && s[i + 3] == ' ' {
+      return s.slice(0, i) + "\n  " + s.slice(i + 1, s.length)
+    }
+    i = i + 1
+  }
+  return s
 }
 export type HoverAnswer = { rung: i32, text: string }
 export const HOVER_NONE = 0
