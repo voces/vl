@@ -18,6 +18,17 @@ Two writers disagreeing on the type a value was built at, so a delivery converts
   the one destination type its uses name, written as the node's type, not a stamp beside it. A
   `null` keeps type `null` as its built type and takes only its rep from the destination, because
   lowering needs the type to know the value is a null; a null's type and rep differ by design.
+  A literal is built at its destination iff each of its parts is: a part already of its field's
+  type, or itself built there (a literal, or a call whose result is) (coordinator ruling,
+  2026-12-15).
+- **When it is written:** an adoption is held in a pending table while the check's rounds run,
+  and `compiler/check_core_state.vl:adoptedTyAt` reads that table during them; it is committed to
+  the node's type once, after the last round, and every later reader reads the node type. Why: each
+  round re-derives types from its literals' node types, so a node type written mid-check feeds
+  back into inference. In `type V = {kind: "g", k: i32} | {kind: "h"}; const vs: V[] =
+  [{kind: "h"}, {kind: "g", k: 1}]`, one round's write of `{kind: "h"}` on the first element
+  makes the next round join the elements to `{kind: string}` and adopt the second there, dropping
+  `k` (coordinator ruling, 2026-12-15).
 - **Comparison operands:** `==` and `!=` are a symmetric delivery position; a fresh-literal operand
   adopts the other operand's type, so both reach the compare at one rep.
 - **Readers:** the rep producer (`compiler/emit_rep.vl:repOfTy`), every IR delivery through
