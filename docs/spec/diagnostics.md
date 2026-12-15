@@ -99,6 +99,32 @@ line `<file>: error [1:16]` with that message, then `Found 1 error. (type error)
 > Why: A script or reader that matches one command's report must match every command's, and a
 > second format is a second contract to keep in step. A script matches the `--concise` form.
 
+<a id="d2-6"></a>**D2.6** An error about a `void` value that a call to an unannotated function produced,
+where that function's block body ends in a value it discards, a call's included ([expressions.md
+§E13.1](expressions.md#e13-1)), names the function and says to write `return` before its last
+expression, wherever the value is read. A function whose body ends in a statement has no value to
+name, and its callers' errors carry no note.
+
+> Status: the note is missing today where the value is indexed or interpolated, and where the
+> callee is generic, a lambda or a method (D19618).
+
+```vl
+function make(a: i32) {
+  const r = { v: a }
+  r // warns: this value is discarded; did you mean `return …`?
+}
+const m = make(1) // refused: `make(…)` returns no value (`void`), so it cannot initialize `m` — `make` ends in a value with no `return`
+print(make(2).v) // refused: member access '.v' on non-object void — `make` ends in a value with no `return`
+```
+
+```vl
+function g(a: i32) { print(a) }
+const x = g(1) // refused: `g(…)` returns no value (`void`), so it cannot initialize `x`
+```
+
+> Why: The errors fall at the callers, often many of them and far from the function, while the
+> one mistake is the missing `return`; a reader who sees only the first error must be told where
+> it is.
 <a id="d2-7"></a>**D2.7** A name of a type read where a value is wanted is told that it names a type, not a
 value; the note never changes what is refused. A member read `T.m` on a type that is not `flat`
 says so, unless `m` is `size` or a field of the record `T`, where the note is that only a `flat`

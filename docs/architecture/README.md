@@ -156,6 +156,10 @@ line says how much.
 | [`phase-life`](proposals/phase-life.md) | every compiler table is released at the entry of the phase after its last reading phase, through the per-compile reset's registry; a read after release traps | planned |
 | [`write-sites`](proposals/write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and carriers | planned |
 | [`shape-walk`](proposals/shape-walk.md) | a shape function compiles to ordinary `inst` instances: its type match is decided at the key, an untaken arm is dead there, and a field walk is one sub-key per field | planned |
+| [`home-methods`](proposals/home-methods.md) | a built-in head's home module is its STD1 module, so a list's or a string's method call nothing in scope takes finds its std export with no import | planned |
+| [`field-defaults`](proposals/field-defaults.md) | a field's default is part of the record type's structure, read only by an object literal | deferred |
+| [`trig-names`](proposals/trig-names.md) | an undeclared stem of width-suffixed std exports is answered with those exports and the import | planned |
+| [`for-patterns`](proposals/for-patterns.md) | a pattern is a spelling of field reads of one value: each name bound as its plain spelling would be | planned |
 
 ## 6. Bootstrap and the seed
 
@@ -175,6 +179,13 @@ program compiled by the previous seed.
   (`scripts/optimize-seed.sh`), and it ships only when it compiles the compiler back to the
   fixpoint. Inlining stays off because an inlined seed needs about twice the V8 stack. Every
   ratchet reads the plain fixpoint (`scripts/fixpoint-seed.sh`), so no baseline moves with the optimizer.
+- **Native form.** The host compiles with a native form only when its name carries the SHA-256
+  of the working seed it replaces, on the large seed stack, in an unmetered run; this prevents a
+  native form derived from one seed running in place of another, and an inlined seed reaching a
+  small stack or a cost reading. `refresh-compiler.sh --native` derives it from the fixpoint
+  the working seed stands for, through `wasm-opt -O3`, inlining on, refused unless it compiles the
+  compiler back to that fixpoint (`--prove-fixpoint` after a codegen change). `vl seed`, whose bytes
+  go to V8, answers the working seed.
 
 ## 7. How this directory works
 
