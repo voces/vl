@@ -5,7 +5,7 @@
 // must equal a serial JS model bit for bit, for 0, 1, 2 and 3 helpers alike.
 //
 // The Workers are `node:worker_threads` behind a web-Worker shim (`support/workers.ts`);
-// `tests/vl_shared_memory_test.ts` pins the memory shape and `tests/node/shared_memory.ts` the
+// `tests/vl-opt/shared_memory.test.vl` pins the memory shape and `tests/node/shared_memory.ts` the
 // shared allocator.
 //
 // Run: node --test tests/node/
