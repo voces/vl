@@ -714,7 +714,10 @@ declaring frame's key; a nested declaration's free name typed at the encloser's 
 declaration sits, or at whichever key was walked first; and an arm's
 liveness at a key taken from a side effect of checking its condition (a diagnostic raised in it, or
 a test anywhere in it) and not from the condition's value; and an instance's call handed its
-frame's unwritten collection keyed as handed a written one at the default.
+frame's unwritten collection keyed as handed a written one at the default; and a binding, a call's
+or an instance's, applied to another declaration's type variable of the same name, such as a
+generic member's own `T` in the signature a maker returns: a type variable carrying a binder names
+its binder's parameter only, and a call's result is read under the callee's binding.
 
 ## Status and gaps
 
