@@ -50,7 +50,6 @@ import {
   UnionDecl,
   WhileStmt,
   declNameTokOf,
-  i32ToStr,
   memberCallRungOf,
   nodeAt,
   nodeToks,
@@ -61,12 +60,15 @@ import {
   SYM_MEM_METHOD,
   symBindKind,
   symBindNode,
+  symBindRow,
   symBindType,
   symEnabled,
   symMemCol,
   symMemEndCol,
   symMemLine,
   symMemNode,
+  symMemRow,
+  symMemRowOfTok,
   symMemTy,
   symOccDecl,
   symOccIsDecl,
@@ -79,6 +81,7 @@ import {
   symVisNode,
   symVisSC,
   symVisSL,
+  symVisSeen,
 } from "./check_state"
 
 export let symDeclScope: {[string]: i32}[] = []
@@ -112,15 +115,13 @@ export function jwTokIsGenerated(tok: i32): boolean {
 // it after the scope closed. The last write for a node wins — a re-check during demand-inference
 // overwrites with the resolved type.
 export function symRetainType(declNode: i32, ty: i32, kind: i32) {
-  let i = 0
-  while i < symBindNode.length {
-    if symBindNode[i] == declNode {
-      symBindType[i] = ty
-      symBindKind[i] = kind
-      return 0
-    }
-    i = i + 1
+  const row = symBindRow[declNode] ?? -1
+  if row >= 0 {
+    symBindType[row] = ty
+    symBindKind[row] = kind
+    return 0
   }
+  symBindRow[declNode] = symBindNode.length
   symBindNode.push(declNode)
   symBindType.push(ty)
   symBindKind.push(kind)
@@ -149,11 +150,8 @@ export function symStampVis(
 ) {
   if spanIx < 0 || spanIx >= scopeSL.length { return 0 }
   if jwTokIsGenerated(symDeclTok(declNode)) { return 0 }
-  let k = 0
-  while k < symVisNode.length {
-    if symVisNode[k] == declNode { return 0 }
-    k = k + 1
-  }
+  if symVisSeen.has(declNode) { return 0 }
+  symVisSeen[declNode] = true
   symVisName.push(name)
   symVisNode.push(declNode)
   symVisKind.push(kind)
@@ -197,18 +195,23 @@ function symOccPushDecl(declNode: i32) {
   return 0
 }
 
-// Token-keyed membership set mirroring `symOccTok`, so the dedup guard is O(1)
-// instead of a linear scan over every prior occurrence (which made recording the
-// occurrence list O(n²)). Reset in lockstep with `symOccTok` (see the check
-// preamble) and inserted into at every occurrence append (`symOccRecordTok`).
-export let symOccTokSet: {[string]: boolean} = Map()
+// Each recorded token's occurrence row, mirroring `symOccTok`: the dedup guard and a token's
+// occurrence are one probe, not a scan of every prior occurrence. Reset with `symOccTok` (the
+// check preamble) and written at every occurrence append (`symOccRecordTok`).
+let symOccRowOfTok: {[i32]: i32} = Map()
 
-// Record token `tok` into the membership set (mirrors a `symOccTok.push(tok)`).
+// Record token `tok` as the newest occurrence row (follows a `symOccTok.push(tok)`).
 // Negative tokens are never deduped, matching `symOccHasTok`, so they are skipped.
 function symOccRecordTok(tok: i32) {
   if tok < 0 { return 0 }
-  symOccTokSet[i32ToStr(tok)] = true
+  symOccRowOfTok[tok] = symOccTok.length - 1
   return 0
+}
+
+// The occurrence row recorded at token `tok`, or -1: at most one, since recording dedups by token.
+export function symOccOfTok(tok: i32): i32 {
+  if tok < 0 { return -1 }
+  return symOccRowOfTok[tok] ?? -1
 }
 
 // Whether an occurrence at token `tok` must NOT be recorded: it is already recorded (the dedup),
@@ -221,12 +224,12 @@ function symOccSkipTok(tok: i32) {
 }
 
 // Whether an occurrence at token `tok` is already recorded (the dedup guard).
-// O(1) via `symOccTokSet`, kept in sync with `symOccTok` at every append/reset.
+// O(1) via `symOccRowOfTok`, kept in sync with `symOccTok` at every append/reset.
 function symOccHasTok(tok: i32) {
   if tok < 0 { return false }
   // A member-call cannot be a bare tail expression (the emitter rejects it as a
   // statement) — bind the `.has` result first (see `sliceNode` in format.vl).
-  const present = symOccTokSet.has(i32ToStr(tok))
+  const present = symOccRowOfTok.has(tok)
   return present
 }
 
@@ -388,14 +391,13 @@ export function symMem(ix: i32, ty: i32) {
     // any other node has no property name to span
     NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
   }
-  let i = 0
-  while i < symMemNode.length {
-    if symMemNode[i] == ix {
-      symMemTy[i] = ty
-      return ty
-    }
-    i = i + 1
+  const row = symMemRow[ix] ?? -1
+  if row >= 0 {
+    symMemTy[row] = ty
+    return ty
   }
+  symMemRow[ix] = symMemNode.length
+  symMemRowOfTok[tk] = symMemNode.length
   symMemNode.push(ix)
   symMemTy.push(ty)
   symMemLine.push(t.line)
@@ -428,11 +430,9 @@ export function symMemMethod(ix: i32) {
     // any other node has no property name to span
     NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
   }
-  let i = 0
-  while i < symMemNode.length {
-    if symMemNode[i] == ix { return ix }
-    i = i + 1
-  }
+  if symMemRow.has(ix) { return ix }
+  symMemRow[ix] = symMemNode.length
+  symMemRowOfTok[tk] = symMemNode.length
   symMemNode.push(ix)
   symMemTy.push(SYM_MEM_METHOD)
   symMemLine.push(t.line)
@@ -446,7 +446,7 @@ export function symMemMethod(ix: i32) {
 export function symOccReset() {
   symMethodCall = []
   symMethodCallSeen = Map()
-  symOccTokSet = Map()
+  symOccRowOfTok = Map()
   symPendNode = []
   symPendName = []
   symDeclScope = []

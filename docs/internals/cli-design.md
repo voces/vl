@@ -420,7 +420,7 @@ directory walk's silent skip.
 
 **Each NAMED path is graded exactly as `vl check <path>` grades it** — same module-graph
 lint scope, same report, same exit — which is what makes a batch a schedule change and
-not a semantic one. `tests/vl_check_json_test.ts` asserts that equality directly rather
+not a semantic one. `tests/vl/check_json.test.vl` asserts that equality directly rather
 than spot-checking a field, and `tests/selfhost_native_align_test.ts` is the consumer:
 its ~2,989 per-case `vl check` spawns are 77% process floor
 (`docs/internals/test-timing-2026-09.md` §5a).
@@ -1095,7 +1095,7 @@ Where each side is marked:
 A non-zero `rc` back from `compileSrc` is the compiler REPORTING on the program and
 is deliberately not a fault: it reaches `report` through the same function as a trap
 would, which is what makes it the control worth keeping in the suite
-(`tests/vl_compiler_trap_banner_test.ts` pins both directions — a host that
+(`tests/vl/compiler_trap_banner.test.vl` pins both directions — a host that
 bannered every trap is the same defect with the blame reversed).
 
 ## Migration sequence

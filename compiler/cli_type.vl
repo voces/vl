@@ -1,0 +1,265 @@
+// `cli_type.vl` — the answers `vl type` prints, read off one finished symbol check
+// (`checkSrcSym`) with no emit. Every type is hover's ladder at the name's token
+// (`symHoverAnswerAtTok`), so the CLI and the editor print the same type by construction; this
+// file only finds the token and formats the record.
+
+import { P, i32ToStr } from "./ast"
+import {
+  HOVER_BINDING,
+  HOVER_MEMBER,
+  HOVER_NONE,
+  symBindKindOf,
+  symHoverAnswerAtTok,
+  symOccBinding,
+  symOccCount,
+  symOccEndCol,
+  symOccInEntry,
+  symOccIsDeclAt,
+  symOccStartCol,
+  symOccStartLine,
+  symOccTokAt,
+  symWordTokAt,
+} from "./check_query"
+import { symOccOfTok } from "./check_sym_occ"
+import { nodeLastTok, nodeStartTok } from "./fmt_util"
+import { cliJsonEsc } from "./cli_util"
+
+// One answer: the name as written, its dotted path through the declarations enclosing it,
+// its kind, hover's type text ("" when hover shows none) and its 1-based span.
+type TypeRec = {
+  name: string,
+  path: string,
+  kind: string,
+  type: string,
+  line: i32,
+  col: i32,
+  endCol: i32,
+}
+
+// The entry module's declaration occurrences, in source order, and each one's dotted path.
+function tyDecls(): i32[] {
+  const out: i32[] = []
+  let i = 0
+  while i < symOccCount() {
+    if symOccIsDeclAt(i) == 1 && symOccInEntry(i) { out.push(i) }
+    i = i + 1
+  }
+  return out
+}
+
+// `occs` ordered by their anchor token, which is source order: the checker records a
+// lambda's parameters before the binding that holds it.
+function tySortByPos(occs: i32[]): i32[] {
+  const out: i32[] = []
+  for o in occs {
+    let k = out.length
+    out.push(o)
+    while k > 0 && symOccTokAt(out[k - 1]) > symOccTokAt(o) {
+      out[k] = out[k - 1]
+      k = k - 1
+    }
+    out[k] = o
+  }
+  return out
+}
+
+// Whether declaration occurrence `outer`'s declaring node encloses occurrence `inner`'s token.
+// Strictly: the outer node spans more tokens than the inner's, so two declarations sharing one
+// node (`for k, v in m`) enclose neither each other nor themselves, and every path is acyclic.
+function tyEncloses(outer: i32, inner: i32): boolean {
+  if outer == inner { return false }
+  const node = symOccBinding(outer)
+  const lo = nodeStartTok(node)
+  const hi = nodeLastTok(node)
+  const tk = symOccTokAt(inner)
+  if lo < 0 || hi <= lo || tk <= lo || tk > hi || tk == symOccTokAt(outer) {
+    return false
+  }
+  const own = symOccBinding(inner)
+  const ilo = nodeStartTok(own)
+  const ihi = nodeLastTok(own)
+  return ilo < 0 || ihi < ilo || hi - lo > ihi - ilo
+}
+
+// The dotted path of every declaration in `decls`: each name behind the names of the
+// declarations whose nodes enclose it, outermost first (`fn.local`, `foos.v`).
+function tyPaths(decls: i32[]): string[] {
+  // Each declaration's tightest enclosing declaration, as an index into `decls`, or -1.
+  const parent: i32[] = []
+  for d in decls {
+    let best = -1
+    let bestW = 0
+    let k = 0
+    while k < decls.length {
+      if tyEncloses(decls[k], d) {
+        const node = symOccBinding(decls[k])
+        const w = nodeLastTok(node) - nodeStartTok(node)
+        if best < 0 || w < bestW {
+          best = k
+          bestW = w
+        }
+      }
+      k = k + 1
+    }
+    parent.push(best)
+  }
+  const paths: string[] = []
+  let i = 0
+  while i < decls.length {
+    let p = tyOccName(decls[i])
+    let a = parent[i]
+    while a >= 0 {
+      p = tyOccName(decls[a]) + "." + p
+      a = parent[a]
+    }
+    paths.push(p)
+    i = i + 1
+  }
+  return paths
+}
+
+function tyOccName(i: i32): string {
+  const tk = symOccTokAt(i)
+  if tk < 0 || tk >= P.toks.length { return "" }
+  return P.toks[tk].text
+}
+
+// The kind word for occurrence `i`: `function`, `parameter`, `binding` (module level) or `local`.
+function tyKindOf(i: i32, path: string): string {
+  const k = symBindKindOf(symOccBinding(i))
+  if k == 2 { return "function" }
+  if k == 1 { return "parameter" }
+  let nested = false
+  for c in path {
+    if c == '.' { nested = true }
+  }
+  return if nested { "local" } else { "binding" }
+}
+
+function tyRecOf(i: i32, path: string): TypeRec {
+  const line = symOccStartLine(i)
+  const col = symOccStartCol(i)
+  return {
+    name: tyOccName(i),
+    path: path,
+    kind: tyKindOf(i, path),
+    type: symHoverAnswerAtTok(symOccTokAt(i)).text,
+    line: line,
+    col: col + 1,
+    endCol: symOccEndCol(i) + 1,
+  }
+}
+
+// Whether `path`'s dot-separated segments end with `query`'s: `local` names every `*.local`,
+// `fn.local` only those inside `fn`.
+function tyPathMatches(path: string, query: string): boolean {
+  if path == query { return true }
+  if path.length <= query.length { return false }
+  const cut = path.length - query.length
+  return path[cut - 1] == '.' && path.slice(cut, path.length) == query
+}
+
+// Every declaration a query names, in source order; with no query, every declaration.
+export function typeByNames(queries: string[]): TypeRec[] {
+  const decls = tySortByPos(tyDecls())
+  const paths = tyPaths(decls)
+  const out: TypeRec[] = []
+  let k = 0
+  while k < decls.length {
+    let hit = queries.length == 0
+    for q in queries {
+      if tyPathMatches(paths[k], q) { hit = true }
+    }
+    if hit { out.push(tyRecOf(decls[k], paths[k])) }
+    k = k + 1
+  }
+  return out
+}
+
+// The queries in `queries` that `recs` answered none of, in order.
+export function typeUnmatched(queries: string[], recs: TypeRec[]): string[] {
+  const out: string[] = []
+  for q in queries {
+    let hit = false
+    for r in recs {
+      if tyPathMatches(r.path, q) { hit = true }
+    }
+    if !hit { out.push(q) }
+  }
+  return out
+}
+
+// The answer at 1-based `line`:`col`: the identifier there and hover's type for it, or null
+// when the position is on no name of the entry module that hover answers for.
+export function typeAt(line: i32, col: i32): TypeRec | null {
+  // The token hover's ladder answers for at this position, end-inclusive as hover's is.
+  const tk = symWordTokAt(line, col - 1)
+  if tk < 0 { return null }
+  const tok = P.toks[tk]
+  // The rung that answered names the kind, so the label and the type come from one decision.
+  const ans = symHoverAnswerAtTok(tk)
+  const ty = ans.text
+  const rung = ans.rung
+  if rung == HOVER_NONE { return null }
+  let kind = if rung == HOVER_MEMBER { "member" } else { "type" }
+  let path = tok.text
+  if rung == HOVER_BINDING {
+    // A use's path and kind are those of the declaration it resolves to.
+    const occ = symOccOfTok(tk)
+    kind = "binding"
+    const decls = tyDecls()
+    const paths = tyPaths(decls)
+    let k = 0
+    while k < decls.length {
+      if symOccBinding(decls[k]) == symOccBinding(occ) {
+        path = paths[k]
+        kind = tyKindOf(decls[k], paths[k])
+      }
+      k = k + 1
+    }
+  }
+  return {
+    name: tok.text,
+    path: path,
+    kind: kind,
+    type: ty,
+    line: line,
+    col: tok.col + 1,
+    endCol: tok.col + tok.text.length + 1,
+  }
+}
+
+// One record as a text line, `L:C kind path: type`, the type part hover's own `name: type`.
+export function typeRecText(r: TypeRec): string {
+  const ty = if r.type == "" { "(no type)" } else { r.type }
+  return i32ToStr(r.line)
+    + ":"
+    + i32ToStr(r.col)
+    + " "
+    + r.kind
+    + " "
+    + r.path
+    + ": "
+    + ty
+}
+
+// One record as a JSON object on one line; the field set and order are stable.
+export function typeRecJson(r: TypeRec): string {
+  return "{\"name\":\""
+    + cliJsonEsc(r.name)
+    + "\",\"path\":\""
+    + cliJsonEsc(r.path)
+    + "\",\"kind\":\""
+    + r.kind
+    + "\",\"type\":\""
+    + cliJsonEsc(r.type)
+    + "\",\"line\":"
+    + i32ToStr(r.line)
+    + ",\"col\":"
+    + i32ToStr(r.col)
+    + ",\"endLine\":"
+    + i32ToStr(r.line)
+    + ",\"endCol\":"
+    + i32ToStr(r.endCol)
+    + "}"
+}

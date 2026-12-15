@@ -1,3 +1,4 @@
+import { strContains } from "./strutil"
 import { LIVE_AT_PIN, liveDeadOf, livePinVerdictFn } from "./inst_live"
 import { TEST_MAYBE } from "./check_elab_cap"
 import {
@@ -123,6 +124,7 @@ import {
   TypeRef,
   Unary,
   UnionDecl,
+  WhileStmt,
   annTsOf,
   arenaEditCount,
   arenaEditSlotAt,
@@ -219,6 +221,8 @@ import {
   collapsedAliasesSetAt,
   collapsedTy,
   collapsedTySet,
+  isStmtNode,
+  loopCarriesValue,
   numLitFnNoteQueue,
 } from "./check_bind_rows"
 import { crMisuseNote } from "./check_call_retire"
@@ -378,6 +382,7 @@ import {
   f32JoinAdoptCount,
   f32JoinAdoptCountSet,
   f32JoinAdoptedSetAt,
+  ifYieldsNoValue,
 } from "./check_if_value"
 import { onInferStack } from "./check_infer_rows"
 import {
@@ -5638,13 +5643,6 @@ function nameObjTy(name: string): i32 {
   return mkObjTy(fnames, ftys)
 }
 
-// Whether `a` and `b` are records declaring one set of field names.
-function recSameNames(a: i32, b: i32): boolean {
-  const at = tyAt(a)
-  const bt = tyAt(b)
-  return at is TyObj && bt is TyObj && objSigSame(at, bt)
-}
-
 // How a value of type `src` fits `dst`: 1 always (assignable), 0 never (no shared value), 2
 // only for some values, so a test has to read the value.
 export function tyFitKind(src: i32, dst: i32): i32 {
@@ -5654,9 +5652,28 @@ export function tyFitKind(src: i32, dst: i32): i32 {
 }
 
 // Can one value inhabit both `a` and `b`? Member-wise: a pair where either side is assignable to
-// the other, or two records of one field-name set, one in the other's arm set (`isArmSetFit`).
+// the other, or two records one of which is in the other's arm set (`isArmSetFit`), at any width.
+// A pair met again inside its own comparison (a recursive record) may share one.
 function tysShareValue(a: i32, b: i32): boolean {
   if a < 0 || b < 0 { return false }
+  let k = 0
+  while k < tsvA.length {
+    if tsvA[k] == a && tsvB[k] == b { return true }
+    k = k + 1
+  }
+  tsvA.push(a)
+  tsvB.push(b)
+  const r = tysShareValueGo(a, b)
+  tsvA.pop()
+  tsvB.pop()
+  return r
+}
+
+// The pairs `tysShareValue` is comparing, outermost first.
+let tsvA: i32[] = []
+let tsvB: i32[] = []
+
+function tysShareValueGo(a: i32, b: i32): boolean {
   const ams: i32[] = []
   const bms: i32[] = []
   flattenVariantsInto(a, ams)
@@ -5665,7 +5682,7 @@ function tysShareValue(a: i32, b: i32): boolean {
     for mb in bms {
       if ma >= 0 && mb >= 0 && !numericRepsApart(ma, mb) {
         if assignable(ma, mb) || assignable(mb, ma) { return true }
-        if recSameNames(ma, mb) && isArmSetFit(ma, mb) != TT_NONE {
+        if isArmSetFit(ma, mb) != TT_NONE || isArmSetFit(mb, ma) != TT_NONE {
           return true
         }
       }
@@ -6117,22 +6134,52 @@ export function voidValueErr(msg: string, exprIx: i32, at: i32) {
   const tl = voidCalleeTail(exprIx)
   const tok = if tl >= 0 { stmtStartTok(nodeStartTok(tl)) } else { -1 }
   if tok < 0 || tok >= P.toks.length { return tErr(msg, at) }
-  const fd = nodeAt(voidCalleeDecl(exprIx))
-  const name = if fd is FuncDecl { fd.fnName } else { "" }
-  const what = if nodeAt(parenPeelIx(tl)) is Call { "a call" } else { "a value" }
+  // A sentence the mismatch builders made carries the note already.
+  const note = voidCalleeNote(exprIx)
+  const full = if strContains(msg, note) { msg } else { msg + " — " + note }
   return tErrCodedData(
-    msg
-      + " — `"
-      + name
-      + "` ends in "
-      + what
-      + " with no `return`: write `return` before its last expression",
+    full,
     at,
     CODE_VOID_CALLEE_RETURN,
     diagDataField("mod", i32ToStr(srcmapModOfTok(tok)))
       + diagDataField("line", i32ToStr(P.toks[tok].line))
       + diagDataField("col", i32ToStr(P.toks[tok].col)),
   )
+}
+
+// The note for the `void` value `exprIx`: the un-annotated callee whose block body discards its last
+// value, and the `return` to write (diagnostics.md D2.6); "" for any other `void` value.
+export function voidCalleeNote(exprIx: i32): string {
+  const tl = voidCalleeTail(exprIx)
+  if tl < 0 { return "" }
+  const fd = nodeAt(voidCalleeDecl(exprIx))
+  const name = if fd is FuncDecl { fd.fnName } else { "" }
+  const what = if nodeAt(parenPeelIx(tl)) is Call { "a call" } else { "a value" }
+  return "`"
+    + name
+    + "` ends in "
+    + what
+    + " with no `return`: write `return` before its last expression"
+}
+
+// Whether some arm of `if` `tl` ends in a value it yields, rather than every arm exiting.
+function blockTailLeafYields(tl: i32): boolean {
+  const leaves: i32[] = []
+  tailValueLeaves(tl, leaves)
+  for lf in leaves {
+    if !isStmtNode(lf) && !stmtAlwaysExits(lf) { return true }
+  }
+  return false
+}
+
+// Whether statement `tl`, ending a block body, is that body's value under today's rule; the
+// statement kinds `isStmtNode` names are values only as a value `if`, `match` or loop.
+export function blockTailIsValue(tl: i32): boolean {
+  const t = nodeAt(tl)
+  if t is IfStmt { return !ifYieldsNoValue(tl) && blockTailLeafYields(tl) }
+  if t is WhileStmt { return t.whileBlk == 1 || loopCarriesValue(tl) }
+  if t is MatchExpr { return !stmtAlwaysExits(tl) }
+  return !isStmtNode(tl)
 }
 
 // The declaration of the un-annotated named function the call `exprIx` names, or -1.
@@ -6150,8 +6197,8 @@ function voidCalleeDecl(exprIx: i32): i32 {
   return if (fd is FuncDecl && fd.fnName != "" && fd.fnRet < 0 && fd.fnTyParams.length == 0) { d } else { -1 }
 }
 
-// The last statement of the callee `voidCalleeDecl` names when it is a call, `if` or `match` whose
-// value its block body discards, or -1.
+// The last statement of the callee `voidCalleeDecl` names when it is a value its block body discards
+// (`blockTailIsValue`, the missing-return refusal's own test), or -1.
 function voidCalleeTail(exprIx: i32): i32 {
   const d = voidCalleeDecl(exprIx)
   if d < 0 { return -1 }
@@ -6163,8 +6210,7 @@ function voidCalleeTail(exprIx: i32): i32 {
   const b = nodeAt(fd.fnBody)
   if !(b is Block) || b.blkStmts.length == 0 { return -1 }
   const tl = b.blkStmts[b.blkStmts.length - 1]
-  const tn = nodeAt(parenPeelIx(tl))
-  if !(tn is Call || tn is IfStmt || tn is MatchExpr) { return -1 }
+  if !blockTailIsValue(tl) || stmtAlwaysExits(tl) { return -1 }
   const t = nodeTyOf(tl)
   if t < 0 || t == TY_ERR || t == TY_NEVER || isVoidTy(t) { return -1 }
   return tl
@@ -16404,6 +16450,8 @@ export function shiftFitWidth(lt: i32, rt: i32): i32 {
 // has them (`checkStateReset`).
 export function checkRelateCoreStateReset() {
   lookInOperand = []
+  tsvA = []
+  tsvB = []
   holeLetClosedRet = -1
   joinPinNames = []
   joinPinTys = []

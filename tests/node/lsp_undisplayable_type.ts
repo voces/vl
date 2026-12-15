@@ -384,8 +384,9 @@ test("undisplayable: completion detail drops an unresolved type", { skip: ignore
 });
 
 // An empty `[]` nothing pins closes to the `i32` element for its rep only: hover still shows the
-// blank, since the node's recorded type keeps the hole (rep-descriptor-campaign §13.27).
-test("undisplayable: a closed empty-list hole still shows `_[]`", { skip: ignore }, async () => {
+// hole, since the node's recorded type keeps it (rep-descriptor-campaign §13.27): `_` where the
+// list has no element type at all, a letter where its element is an inference hole.
+test("undisplayable: a closed empty-list hole still shows its hole", { skip: ignore }, async () => {
   const checker = loadWasmChecker(SEED, () => {})!;
   const src = `function t() { return 1 == 1 }
 function mk() { return [] }
@@ -401,7 +402,7 @@ print(mk().length)
       await checker.hoverTypeAt(src, "/tmp/x.vl", noSiblings, line, col),
     );
   assertEquals(await hover(3, 8), "_[] | null", "binding hover");
-  assertEquals(await hover(1, 10), "() => _[]", "function hover");
+  assertEquals(await hover(1, 10), "() => A[]", "function hover");
   const diags = await checker.check(src, "/tmp/x.vl", noSiblings);
   assertEquals(diags.map((d) => d.message), [], "no diagnostic");
 });
