@@ -14,7 +14,8 @@ every module variant assignable to `A` (width included), plus each whose fields 
 read at a statically known tag, and the test, narrowing, `as`, `match` coverage, the arm hint
 and [`arm-lead`](arm-lead.md)'s own-tag boxes all read it. For a pattern of any kind, a member of the same structure that the
 pattern delivers to but that does not deliver to the pattern (a read-only view of it, T6.2)
-narrows to itself, never to the pattern.
+narrows to itself, never to the pattern. A list pattern `A[]` covers a list member whose element
+`A` covers and that stores `A`'s fields alike, and the then arm keeps that member's own type.
 
 **Invariant (literal sets).** Whether `x is L`, for an integer literal set `L`, holds for a member
 is `numLitByValueMembers` over `x`'s type at the test, at an instance as at the template, whatever
@@ -84,8 +85,8 @@ over a hole or type-parameter operand at its instance, and a disjoint target, ar
   - the tested members, banked on the `is` node and read by both arms' narrowing
     (`compiler/check_fit_rules.vl:tyTestMeet`, `compiler/check_narrow_flow.vl:collectElseNarrows`,
     `compiler/check_fit_rules.vl:recIsFitsAcrossTags`); for a pattern of any kind `tyTestMeet` keeps
-    a read-only view as itself (`compiler/check_relate_core.vl:tyReadViewOf`, `tyReadViewMeet`),
-    which `tyTestMemberFit` grades covered;
+    each covered member the pattern does not deliver to as itself: a wider record, a list of
+    them, a read-only view (`compiler/check_relate_core.vl:tyReadViewOf`);
   - the known-arm refusal (`compiler/check_operators.vl:armlessTargetRefused`), read by `is` and
     `as`; a `match` pattern reads the arms through `compiler/check_match.vl:matchPatCover`, with its
     own message;
@@ -100,8 +101,8 @@ over a hole or type-parameter operand at its instance, and a disjoint target, ar
   - `match` coverage (`compiler/check_match.vl:matchPatCover`);
   - the contained-arm hint (`compiler/check_fit_rules.vl:recArmContains`);
   - a field's values meeting a record field (`compiler/check_relate_core.vl:tyFitKind`);
-  - a list whose elements are each covered (`compiler/check_relate_core.vl:listElemCovered`), and
-    the then arm keeping such a list's own type (`tyTestMeet`);
+  - a list whose elements are each covered and store the pattern's fields alike
+    (`compiler/check_relate_core.vl:listElemCovered`);
   - the emitter's rung and arm tests (`compiler/emit_plan_union.vl:isArmOf`,
     `compiler/emit_value_sites.vl:exactUnionLacksTwin`, `compiler/wasmEmit.vl:variantIsArmOf`,
     `compiler/emit_plan_union.vl:variantRowArmOf`, `compiler/emit_variant_sig.vl:crossTagFitRows`,
