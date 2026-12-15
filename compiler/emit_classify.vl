@@ -1,3 +1,4 @@
+import { adoptedTyAt } from "./check_core_state"
 import { luOvElemRow } from "./lu_arm_row"
 import { fnrepParamTyOf } from "./fnrep_state"
 import { idCanon } from "./symbols"
@@ -144,7 +145,6 @@ import {
   litRetUnionIx,
   mapUnboxTyOf,
   nodeRepStamped,
-  nodeRepTyIxOf,
   recCopyTyOf,
 } from "./check_core_state"
 import { letDeclFn, nodeTyIsUnionAlias } from "./check_decl_scan"
@@ -1224,7 +1224,7 @@ export function fnRetIsRecordRow(fe: i32): boolean {
 function cloRetResultTy(fe: i32): i32 {
   if fe >= 0 && fe < fRetTy.length && fRetTy[fe] >= 0 { return fRetTy[fe] }
   const fd = nodeAt(fnStmts[fe])
-  const at = if fd is FuncDecl && fd.fnRet >= 0 { nodeRepTyIxOf(fd.fnRet) } else { -1 }
+  const at = if fd is FuncDecl && fd.fnRet >= 0 { adoptedTyAt(fd.fnRet, -1) } else { -1 }
   return if at >= 0 { at } else { fnRetBuiltTy(fe) }
 }
 
@@ -2646,7 +2646,7 @@ function letElemReadHeldTy(init: i32): i32 {
   // stamps on the read.
   const rl = if recv >= 0 { unwrapParen(recv) } else { -1 }
   let et = if rl >= 0 && nodeAt(rl) is ArrayLit { arrLitElemStamp(rl) } else { -1 }
-  const rs = if et < 0 && n is Index && nodeRepStamped(u) { nodeRepTyIxOf(u) } else { -1 }
+  const rs = if et < 0 && n is Index && nodeRepStamped(u) { adoptedTyAt(u, -1) } else { -1 }
   if (
     rs >= 0
     && rs < T.tys.length
@@ -2679,7 +2679,7 @@ function arrLitElemStamp(a: i32): i32 {
   for el in l.arrElems {
     const u = unwrapParen(el)
     if u < 0 || !nodeRepStamped(u) { return -1 }
-    const s = nodeRepTyIxOf(u)
+    const s = adoptedTyAt(u, -1)
     if (
       s < 0
       || s >= T.tys.length
@@ -2828,7 +2828,7 @@ function letJoinHeldTy(init: i32): i32 {
   if u < 0 || !nodeRepStamped(u) { return -1 }
   const o = nodeAt(u)
   if !(o is IfStmt) && !(o is MatchExpr) { return -1 }
-  const r = nodeRepTyIxOf(u)
+  const r = adoptedTyAt(u, -1)
   const own = nodeTyIxOf(u)
   if r < 0 || r >= T.tys.length || tySameSealed(r, own) { return -1 }
   if (
@@ -4892,7 +4892,7 @@ function pinKindFitsTy(
   fnIx: i32,
 ): boolean {
   if fnIx < 0 || rowTy < 0 || rowTy >= T.tys.length { return true }
-  const lt = tyFieldTyOf(nodeRepTyIxOf(objIx), name)
+  const lt = tyFieldTyOf(adoptedTyAt(objIx, -1), name)
   if lt < 0 || !tyHasTyVar(lt) { return true }
   const valIx = objFieldVal(objIx, name)
   if valIx < 0 { return true }
@@ -4987,7 +4987,7 @@ function structIndexOfObjCtxGo(objIx: i32, fnIx: i32) {
     // Else the checker's own type for the literal names the row; a stamp still holding a
     // hole is no answer, so an instance reads its elaborated type instead.
     if nf > 0 {
-      const nt = nodeRepTyIxOf(objIx)
+      const nt = adoptedTyAt(objIx, elabKeyAt(fnIx))
       if nt >= 0 && !tyHasTyVar(nt) && !tyHasInferHole(nt) {
         const nr = repRowOfTyStruct(nt, sScanLim())
         if nr >= 0 { return nr }
@@ -7639,7 +7639,7 @@ export function arrLitRowTyIn(arrIx: i32, fnIx: i32): i32 {
   if et < 0 && arrLitLeadIsList(arrIx) {
     et = tyRefArrElemOf(nodeTyInOf(arrIx, fnIx))
   }
-  if et < 0 { et = tyRefArrElemOf(nodeRepTyIxOf(arrIx)) }
+  if et < 0 { et = tyRefArrElemOf(adoptedTyAt(arrIx, elabKeyAt(fnIx))) }
   return rlRowTyOfElem(et)
 }
 
@@ -7879,7 +7879,7 @@ function arrLitInstElemRow(arrIx: i32, fnIx: i32): i32 {
   }
   const si = structRowOfRecordTy(litRepTyAt(e0, fnIx))
   if si < 0 || si >= sNames.length { return -1 }
-  if si == structRowOfRecordTy(nodeRepTyIxOf(e0)) { return -1 }
+  if si == structRowOfRecordTy(adoptedTyAt(e0, elabKeyAt(fnIx))) { return -1 }
   return if si < sTyIx.length && rlSlotOfTyOrTwin(sTyIx[si]) >= 0 { si } else { -1 }
 }
 
@@ -8122,12 +8122,12 @@ export function anonFieldCode(valIx: i32) {
   // DECLARED twin (D1008). Asked here ahead of all three guessing rungs because they read the
   // literal's own type and a bare `[7]` never infers `u8[]`; `nodeRepTyIxOf` carries the
   // destination it adopts, which is the one thing that can see the difference (D1854).
-  if tyPackedElem(nodeRepTyIxOf(valIx)) != null { return FC_U8_LIST }
+  if tyPackedElem(adoptedTyAt(valIx, -1)) != null { return FC_U8_LIST }
   const syn = anonFieldCodeSyn(valIx)
   if syn >= 0 { return syn }
   // A field whose value is the `null` unit type stores its `nullref` slot, the code the
   // declared twin gets (D4671).
-  if tyIsNullUnit(nodeRepTyIxOf(valIx)) { return FC_NUL_NONE }
+  if tyIsNullUnit(adoptedTyAt(valIx, -1)) { return FC_NUL_NONE }
   // A literal-union field value is the interned i32 atom, code 0 — the rule
   // `nameFieldCodeTy` states for the DECLARED twin, which this ladder lacked. Ahead of the
   // box rung below, since a literal union also registers as a union NAME and would otherwise
@@ -10190,7 +10190,7 @@ function structIndexOfRep(exprIx: i32, fnIx: i32): i32 {
     ty = readRepOf(rx, fnIx).rrStoreTy
   }
   if ty < 0 {
-    ty = if nodeRepStamped(rx) { nodeRepTyIxOf(rx) } else { nodeTyAt(rx, fnIx) }
+    ty = if nodeRepStamped(rx) { adoptedTyAt(rx, elabKeyAt(fnIx)) } else { nodeTyAt(rx, fnIx) }
   }
   if ty < 0 { return -1 }
   const k = repOfNodeAt(rx, ty).rdKind
@@ -10424,7 +10424,7 @@ function fnDeclRetRecNodeAt(sid: i32, name: string, fnIx: i32, at: i32): i32 {
 // The row of return annotation `drn`'s own record type, its rep's row; -1 when it has none.
 function fnDeclRetOwnRow(drn: i32): i32 {
   if drn < 0 { return -1 }
-  return repRowOfTyStruct(nodeRepTyIxOf(drn), sScanLim())
+  return repRowOfTyStruct(adoptedTyAt(drn, -1), sScanLim())
 }
 
 // The row a call's result is stored at: a named callee's return descriptor or declared
@@ -12226,7 +12226,7 @@ export function litRetArmRow(ix: i32): i32 {
   const src = nodeSrcOf(ix)
   if u < 0 && src >= 0 { u = litRetUnionIx[src] ?? -1 }
   if u < 0 { return -1 }
-  return variantRowInRowOfTy(unRowOfTyKey(u), nodeRepTyIxOf(ix))
+  return variantRowInRowOfTy(unRowOfTyKey(u), adoptedTyAt(ix, -1))
 }
 
 // The variant row `objVariantNameCtx` names, or -1. Twin arms can share one spelling, so a

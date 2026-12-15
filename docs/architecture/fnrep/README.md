@@ -195,6 +195,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   - `compiler/fnrep_state.vl:fnrepLeafSet`: the id leaf of each creation the walk saw that names
     its member, by (`fnStmts` slot, source): its member's id in a Tag class, none in a Closure
     class; an undo clears it. Two classes creating at one key are both held (`held-shared-node`).
+  - `compiler/check_elab_cap.vl:fnTagConvNote` (fed by `compiler/check_assignable.vl:fvaMakerRowAt`):
+    the conversion rows, one per maker converted at a closed result, each with its result's set.
+    Read by the conversion entries (`fnTagConvRows`) and by the tag decision through
+    `fnTagConvSetsApart`.
   - Legacy co-producer, run first, removed by FNREP R4-6: `compiler/check_fn_tag.vl:fnTagDecide`, the check's tag decision (its
     rule is `ftDecideByRule`, below). It marks each set it tags and that set's leaves through
     `compiler/check_elab_cap.vl:fnTagMark` and `fnTagLeafJoin` (`fnTagLeafId`, `fnTagLeafSetOf`),
@@ -269,8 +273,12 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     takes its signature from there, nor where a set is handed to callbacks at two closed function
     types (`ftSigsAgree`); and, at a function type, not where a set the extern worklist
     reaches from it by nesting or a slot join is such a set or holds members that return differing
-    types at the delivery's parameters (`ftRetsApart`). The deliveries are gathered before any is
-    decided. The leaves are the member
+    types at the delivery's parameters (`ftRetsApart`). A delivery of the result set of a maker the
+    check converts at two or more closed results (`compiler/check_elab_cap.vl:fnTagConvSetsApart`,
+    each conversion entry reading its result through the set, which one closure cannot be), whose
+    every tail value is a call the check recorded `ADOPT_CALL`
+    (`compiler/check_fit_rules.vl:adoptCallAt`), is no whole delivery of the set: its type still
+    counts among the set's delivered signatures (`ftSigsAgree`). The deliveries are gathered before any is decided. The leaves are the member
     reads typed at the set; a read of a member whose type names no set (not a direct callee) is
     a leaf of the smallest tagged set holding it, so a write into a holder of the set stores the
     id. A set a call hands a hole lambda that two members provably call at differing closed
@@ -319,8 +327,13 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     list method's callback (`compiler/ir_build.vl:mapFilterRhs`), is converted there (tag to closure, id to closure); no other site builds a closure from an id.
   - `compiler/ir_fnrep.vl:containerWithSlot`: a slot class's containers (each record holding its
     field place, each list holding its element place) take a container type minted with that slot
-    at the class's storage, as their node type and as the type each is built at (its rep stamp,
-    `stampMove`). An undo restores both, the container's first type last.
+    at the class's storage, moved from the type each is built at (its own type, or its rep stamp
+    where its own type is open, which no value is built at: `compiler/ir_fnrep.vl:builtTyIn`) and written once, to
+    the decided-node table (`retypeNodeAt`); the decision writes no stamp. The literal builder
+    (`compiler/emit_elab.vl:litRepTyAt`) reads that entry ahead of any stamp in every frame;
+    `compiler/emit_capture_frames.vl:nodeRepTyAt` does not, since it also answers a narrowed read,
+    whose decided entry is its binding's storage, not the narrowing. An undo restores the type, the container's first type
+    last.
   - `compiler/ir_fnrep.vl:irFnrepConvNote` (`compiler/fnrep_state.vl:fnrepConvSet`): the
     conversion entry a Closure creation stores when its class calls it at another signature.
   - `compiler/arrow_compose.vl:arrowComposeBuild`: the composed facts, at the check: each instance
@@ -666,6 +679,14 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`held-shared-set`): the builder's closure-to-id cross (`compiler/ir_build.vl:tagCrossTakes`,
   through `tagCloTy`) finds the members on a tagged type, not the class the decision decided at the
   node. Removed by FNREP R4-5a when the cross reads the decided class at its node.
+- The tag decision's two-result rule re-derives each conversion row's instance result
+  (`compiler/check_fn_tag.vl:ftConvAsIs`, a member re-instanced at the row's parameters) beside the
+  conversion entry's own instancing in mono; the two must agree, and a row that cannot be judged
+  stops counting. Removed when both read one instance result per row.
+- The tag decision reads `ADOPT_CALL` through its own index (`compiler/check_fn_tag_sig.vl:ftDeliveriesNew`)
+  beside the instance side's (`compiler/inst_adopt.vl:instAdoptCallAt`), which also follows a
+  rewrite's copy to its source and drops a term whose destination is open; the two disagree there.
+  Removed when both read one lookup beside the producer.
 - The check's tag decision writes a set's storage after its mint
   (`compiler/check_elab_cap.vl:fnTagMark`), and the guard sees only the rep layer's reads
   (`rtGo`, `repIdGo`), not the other storage readers (the field codes, the shape rows, the seal
@@ -724,8 +745,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
 - Legacy: a held list literal's build reads `compiler/check_elab_cap.vl:fnTagHeldRepOf` ahead of
   its rep stamp, which the container re-type does not move: the `i32` id list a Tag re-type keeps;
   removed by FNREP R4-5 with `fnTagged`. Record builders also read
-  `compiler/ir_fnrep.vl:irFnrepRetypedRecord`, a second statement of the moved stamp; removed once
-  they read the stamp.
+  `compiler/ir_fnrep.vl:irFnrepRetypedRecord`, a second statement of the decided storage; removed
+  once they read the decided entry.
+- Legacy: frameless readers of the rep stamp (`compiler/check_core_state.vl:nodeRepTyIxOf`,
+  `nodeStampTy`) read the type a re-typed container was built at before the decision, since the
+  decision writes only the decided-node table; removed by built-ty, which deletes the stamp family.
 - A class held before its rep is chosen (`held-inst`, `held-declined`) has no decided rep: it
   keeps today's conversion entries only where it has a list element place, and it marks no
   container held, so a sibling slot class may still re-type the container. Owed: such a class is
