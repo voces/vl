@@ -47,7 +47,11 @@ member refuses the union.
   literal union's atom. The IR builds such a receiver at its string through
   `compiler/ir_build.vl:strPartAt`.
 - **Readers so far:** the index arm and its pin floor (`indexFloorMsg`), the index operators'
-  dispatch (`opIdxDeadRecv` and the three operator sites), and the `for` arm, both bindings.
+  dispatch (`opIdxDeadRecv` and the three operator sites), the `for` arm, both bindings, and the
+  `Map`/`Set` key gates (`builtinCollAppTy`, the two `{[K]: V}` arms, `collCtorTyArgsTy`,
+  `annUnresolvedErr`, `checkInferredMapKey`). `compiler/check_access.vl:checkIndexHole` reads the
+  concrete key table (`mapKeyTySupported`) on purpose: it classifies a hole receiver by its index,
+  and a type-variable index may be an `i32` at an instance, so it is no admission site.
 
 ## How it is built, and what is left
 
@@ -62,7 +66,7 @@ member refuses the union.
 | `x!` | every operand but `null` alone | the type without `null`; an operand `tyProvesNonNull` holds of is `dead-non-null-assertion`, still lowered | partial: `checkNonNullAssert` decides it outside `admits` |
 | order | E3.3 | per member pair | left, with its consumer |
 | `==` | `isEquatable` | eq-plan | left, with [`eq-plan`](eq-plan.md) |
-| key | `admits(k, "key")` | T7.3; a type variable at each instance (T9.1) | built |
+| key | `admits(k, "key")` | T7.3; a type variable at each instance (T9.1) | partial |
 | `print` argument | `tyPrintsAsRef`, `printUnionRefusal` | STD1.4: every member printable | left: decided in `check_calls` and `check_demands` outside `admits`; joins it with its next consumer |
 
 `x!` ([expressions.md §E8.8](../../spec/expressions.md#e8-8)) is decided and lowered in one place,
@@ -118,6 +122,10 @@ Partial. Co-producers the mechanism has not yet absorbed, each with the step tha
 - `exprStrOperand` and the other `exprIsLitAtom` callers outside `strPartAt` decide the atom's
   read from its rep: removed as each moves onto `readContainerTyAt`.
 - Render, order and equality admission have their own predicates: removed as each joins `SOp`.
+- Key admission re-decides a type-variable key per instance at the constructor and inferred readers
+  only: an annotation's map type is admitted once at the template, and a `{[K]: V}` parameter is
+  lowered by its template spelling; removed when instance re-validation asks `admits` over every
+  map type. Structural keys (a record, a list) are not built: `mapKeyRepTy` is the scalar table.
 - A guarded step has three stagings: the per-link `?.` read and emit plan of a struct-field `.`
   or method link (`checkOptMemberRead`, `checkOptCallNodeGo`), kept for N2.6's narrowing of
   `x?.y`; the `$oc` binding of a method's own receiver (`checkOptCallNode`), which decides the
