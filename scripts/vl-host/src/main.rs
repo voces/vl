@@ -1663,23 +1663,11 @@ fn resolve_compiler_with_origin(explicit: Option<String>) -> (CompilerSource, Se
     )
 }
 
-/// `vl seed` — write the resolved compiler seed to stdout, or print where it came
-/// from with `--path`.
-///
-/// EXISTS FOR THE EDITOR, and the reason is portability rather than convenience.
-/// `resolve_compiler` above already makes the CLI work anywhere: a release build
-/// carries the seed inside it (`--features embed-seed`), so a user needs no
-/// out-of-band asset. The LSP had no equivalent — it resolved only
-/// `<workspace>/build/vl-compiler.wasm`, which is a gitignored artifact of THIS
-/// repo, so the extension silently did nothing in every project that is not the
-/// compiler itself. This is the rung that lets the editor ask an installed `vl`
-/// for the seed it would use, which also keeps the two version-locked: the seed
-/// and the language are one artifact, and a mismatched pair is worse than none
-/// (the checker's `speaksAbi` refuses it, correctly, but only after the fact).
-///
-/// Bytes go to stdout because the embedded copy has no path to print. `--path`
-/// answers the on-disk case for a caller that would rather mmap it than pipe it,
-/// and says `embedded` otherwise.
+/// `vl seed` — write a development tree's resolved seed to stdout (or `--out`), for a tool that
+/// bundles it for V8, or print where it came from with `--path`. An embedded seed is not
+/// written: a release binary embeds the native form, which V8 cannot run, so V8 consumers take
+/// the published plain seed (docs/architecture/README.md §6). `--precompile`, `--cache-dir` and
+/// `--cache-files` serve the native host and answer for any source.
 fn seed_cmd(cl: &CommandLine) -> Result<()> {
     // Not `resolve_compiler`: the bytes go to the editor's V8, which the native form's inlining
     // would overflow (`native_seed_for`).
@@ -1732,11 +1720,17 @@ fn seed_cmd(cl: &CommandLine) -> Result<()> {
         }
         return Ok(());
     }
+    // A release binary embeds the native form, which overflows V8's stack on deep nesting, and
+    // these bytes go to V8 (docs/architecture/README.md §6).
     let bytes: Vec<u8> = match &source {
         CompilerSource::Path(p) => {
             std::fs::read(p).map_err(|e| Error::from(e).context(format!("reading seed `{p}`")))?
         }
-        CompilerSource::Embedded(b) => b.to_vec(),
+        CompilerSource::Embedded(_) => bail!(
+            "this vl writes no seed: the one it embeds is for its own native engine, and a \
+             JavaScript engine takes the published seed `vl-compiler.wasm` from \
+             https://github.com/voces/vl/releases/tag/seed-latest"
+        ),
     };
     // `--out` exists so a build step needs no shell redirect: `deno task` refuses
     // `> file 2>/dev/null`, and a task that silently half-works is worse than a flag.
@@ -10546,6 +10540,17 @@ fn report(err: Error) -> ! {
                  object at 64 MiB; `VL_COMPILE_GC=copying` compiles under a collecting one"
             );
         }
+    }
+    // The large seed stack is what lets the compiler, the native form's larger frames above all,
+    // take deep nesting; without it the overflow is the platform's, so the report names that.
+    if compiler_bug
+        && matches!(trap, Some(Trap::StackOverflow))
+        && !ON_SEED_STACK_THREAD.load(Ordering::Relaxed)
+    {
+        eprintln!(
+            "note: this compile ran on the small compiler stack (the platform refused the large \
+             one, or $VL_SEED_STACK=default), so the nesting it can take is lower"
+        );
     }
     std::process::exit(if compiler_bug || invalid_module {
         EXIT_COMPILER_BUG
