@@ -180,6 +180,9 @@ the same rows. A template and each instance over a box answer alike.
   coverage and `as`, but the else arm's residual (`compiler/check_relate_core.vl:subtractTy`,
   matching by `sameVariantTy`) keeps it, so the else side, and a later `match` arm, still hold the
   view;
+- `isTestMemberAnswer` answers "no" for a member the pattern widens (a downward test), as an
+  unboxed record's row does: a downward test is not yet never, since a flow join may name a
+  narrower arm than the box holds;
 - `isTestMemberAnswer` answers a list of records of another field-name set "no", covered or not,
   and `tyTestMemberFit` relates two lists by `assignable`, not by the element's set, so a list of
   wider records is never `is` a list of the pattern; it moves to the set when they do;
