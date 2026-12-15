@@ -25,9 +25,10 @@ the tables to decide code generation, so filling them cannot change a build.
 person could write: the binding under the cursor (`symTypeStrAt`, which prefers a flow narrowing
 in force there and shows a function with its parameter names), then the member access
 (`symMemTypeStrAt`), then the user `type` name (`symTypeAliasAt`). Every rung renders through the
-user pathway (`tyToStrUser`), never the canonical spelling. The seed exports it as
-`hoverTypeStrAt`; the language server's hover prints that export's answer as given, with no rung
-or filter of its own. `symHoverAnswerAt` returns the rung that answered with the text, and
+user pathway (`tyToStrUser`), never the canonical spelling, and under the reader's rendering
+(`tyReaderBegin`), whose rule is [type-rendering](../internals/type-rendering.md). The seed
+exports it as `hoverTypeStrAt`; the language server's hover prints that export's answer as given,
+with no rung or filter of its own. `symHoverAnswerAt` returns the rung that answered with the text, and
 `vl type` reads it for the record's kind, so the label and the type come from one decision.
 
 **Positions from names.** `vl type` (`compiler/cli_type.vl`) adds no type logic. It turns a query
