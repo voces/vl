@@ -434,5 +434,5 @@ else
   [ "$ALLOCFAIL" = 0 ] || exit 1
 fi
 # The candidate's readings, for scripts/early-base-status.sh: a tree measured at its plain fixpoint.
-[ -z "${SELF_COMPILE_EMIT:-}" ] || printf 'fuel=%s coll=%s live=%s allocs=%s bytes=%s\n' "$FUEL" "$COLL" "$LIVE_KIB" "$ALLOCS" "$ALLOC_BYTES" > "$SELF_COMPILE_EMIT"
+[ -z "${SELF_COMPILE_EMIT:-}" ] || printf 'fuel=%s live=%s allocs=%s bytes=%s\n' "$FUEL" "$LIVE_KIB" "$ALLOCS" "$ALLOC_BYTES" > "$SELF_COMPILE_EMIT"
 echo "self-compile time ok"
