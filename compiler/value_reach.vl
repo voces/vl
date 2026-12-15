@@ -81,15 +81,18 @@ import {
 } from "./emit_state"
 import { i32ListHas } from "./listutil"
 
-import { identDeclOf, sidArrGet } from "./symbols"
+import { identDeclOf } from "./symbols"
 import { tyHasTyVar, tyIsArray } from "./tyquery"
 
-let vrParent: i32[] = []
+let vrParent: {[i32]: i32} = Map()
 let vrUses: {[i32]: i32[]} = Map()
 let vrUnres: {[string]: boolean} = Map()
 let vrMemoState: {[string]: i32} = Map()
 let vrMemoVal: {[string]: i32[]} = Map()
-let vrSeen: u8[] = []
+let vrSeen: {[i32]: boolean} = Map()
+// The arena length the index covers; a node past it is outside the index.
+let vrLen = 0
+let vrStashLen = 0
 let vrStmts: i32[] = []
 // Each binding the index holds: 1 when it carried an annotation as indexed, else 0.
 let vrLetAnnAt: {[i32]: i32} = Map()
@@ -149,12 +152,12 @@ export function vrReset(stmts: i32[], inst: boolean, exact: boolean) {
 let vrOwner = ""
 
 // One saved index (`vrStash`), so a pass can ask its own question inside another's.
-let vrStashParent: i32[] = []
+let vrStashParent: {[i32]: i32} = Map()
 let vrStashUses: {[i32]: i32[]} = Map()
 let vrStashUnres: {[string]: boolean} = Map()
 let vrStashMemoState: {[string]: i32} = Map()
 let vrStashMemoVal: {[string]: i32[]} = Map()
-let vrStashSeen: u8[] = []
+let vrStashSeen: {[i32]: boolean} = Map()
 let vrStashStmts: i32[] = []
 let vrStashLetAnnAt: {[i32]: i32} = Map()
 let vrStashFlags: boolean[] = []
@@ -163,6 +166,7 @@ let vrStashOwner = ""
 // Saves the current index for `vrUnstash`; a second stash before the unstash replaces the first.
 export function vrStash() {
   vrStashParent = vrParent
+  vrStashLen = vrLen
   vrStashUses = vrUses
   vrStashUnres = vrUnres
   vrStashMemoState = vrMemoState
@@ -175,9 +179,21 @@ export function vrStash() {
   return 0
 }
 
+// Forgets the index and its stash, for a new program: both are maps keyed by node.
+export function vrIndexReset() {
+  vrParent = Map()
+  vrSeen = Map()
+  vrStashParent = Map()
+  vrStashSeen = Map()
+  vrLen = 0
+  vrStashLen = 0
+  return 0
+}
+
 // Restores the index `vrStash` saved.
 export function vrUnstash() {
   vrParent = vrStashParent
+  vrLen = vrStashLen
   vrUses = vrStashUses
   vrUnres = vrStashUnres
   vrMemoState = vrStashMemoState
@@ -202,10 +218,11 @@ export function vrResetFor(
   exact: boolean,
 ) {
   vrOwner = owner
-  vrParent = __array_new__(P.nodes.length, -1)
+  vrParent = Map()
+  vrLen = P.nodes.length
   vrUses = Map()
   vrUnres = Map()
-  vrSeen = __array_new_default__(P.nodes.length)
+  vrSeen = Map()
   vrMemoState = Map()
   vrMemoVal = Map()
   vrStmts = stmts
@@ -221,16 +238,15 @@ export function vrResetFor(
 export function vrIndex(roots: i32[], cands: i32[]) {
   vrMemoState = Map()
   vrMemoVal = Map()
-  // Both tables cover the whole arena up front, so the walk indexes them directly.
+  // The index covers the arena as it stands now (`vrLen`).
   const len = P.nodes.length
-  while vrSeen.length < len { vrSeen.push(0) }
-  while vrParent.length < len { vrParent.push(-1) }
+  if vrLen < len { vrLen = len }
   for root in roots {
     const stack: i32[] = [root]
     while stack.length > 0 {
       const ix = stack.pop()
-      if ix >= 0 && ix < len && vrSeen[ix] == 0 {
-        vrSeen[ix] = 1
+      if ix >= 0 && ix < len && !(vrSeen[ix] ?? false) {
+        vrSeen[ix] = true
         const n = nodeAt(ix)
         if n is Ident { vrNoteRead(ix, cands) }
         if n is LetDecl {
@@ -241,7 +257,7 @@ export function vrIndex(roots: i32[], cands: i32[]) {
         let k = k0
         while k < stack.length {
           const ch = stack[k]
-          if ch >= 0 && ch < len && vrParent[ch] < 0 { vrParent[ch] = ix }
+          if ch >= 0 && ch < len && !vrParent.has(ch) { vrParent[ch] = ix }
           k = k + 1
         }
       }
@@ -250,10 +266,12 @@ export function vrIndex(roots: i32[], cands: i32[]) {
   return 0
 }
 
+// The parent the index recorded for node `x`, or -1. Both columns are maps, since an index
+// reaches a small share of the arena.
+function vrParentOf(x: i32): i32 { return vrParent[x] ?? -1 }
+
 // Whether node `ix` is in the index.
-export function vrIndexed(ix: i32): boolean {
-  return ix >= 0 && ix < vrSeen.length && vrSeen[ix] == 1
-}
+export function vrIndexed(ix: i32): boolean { return vrSeen[ix] ?? false }
 
 // Whether binding `d` carries an annotation: as the index saw it, so an annotation a later
 // rewrite adds does not change an answer.
@@ -295,7 +313,7 @@ export function vrInert(x: i32, path: string): boolean {
 // `vrInert` for pass `owner`, which refuses loudly unless the index answering is the one
 // `owner` built (`vrResetFor`) and holds `x`: a stale index answers about another tree.
 export function vrInertFor(owner: string, x: i32, path: string): boolean {
-  if vrOwner != owner || x < 0 || x >= vrParent.length || x >= vrSeen.length {
+  if vrOwner != owner || x < 0 || x >= vrLen {
     emitFail(
       "emitProgram: value reach was asked about a node the index built for "
         + owner
@@ -341,7 +359,7 @@ function vrJoin(acc: i32[], add: i32[]): boolean {
 // The step of `vrCalls` the node holding `x` decides.
 function vrStep(x: i32, path: string): i32[] {
   const none: i32[] = []
-  const p = sidArrGet(vrParent, x)
+  const p = vrParentOf(x)
   // A module statement's value is dropped.
   if p < 0 {
     if i32ListHas(vrStmts, x) { return none }
@@ -501,8 +519,8 @@ function vrForVar(n: ForIn, path: string): i32[] {
 
 // The function declaration holding node `ix`, or -1 at module scope.
 export function vrFrameOf(ix: i32): i32 {
-  let o = sidArrGet(vrParent, ix)
-  while o >= 0 && !(nodeAt(o) is FuncDecl) { o = sidArrGet(vrParent, o) }
+  let o = vrParentOf(ix)
+  while o >= 0 && !(nodeAt(o) is FuncDecl) { o = vrParentOf(o) }
   return o
 }
 
@@ -556,10 +574,10 @@ function vrCalleeUsesCalls(d: i32, path: string): i32[] {
   const out: i32[] = []
   for u in vrUses[d] ?? [] {
     let callee = u
-    let c = sidArrGet(vrParent, u)
+    let c = vrParentOf(u)
     while c >= 0 && nodeAt(c) is Paren {
       callee = c
-      c = sidArrGet(vrParent, c)
+      c = vrParentOf(c)
     }
     if c < 0 { return vrLost() }
     const cn = nodeAt(c)
@@ -571,7 +589,7 @@ function vrCalleeUsesCalls(d: i32, path: string): i32[] {
 
 // The un-annotated `const` binding whose initialiser is lambda `f`, no export, else -1.
 function vrConstLamBinding(f: i32): i32 {
-  const b = sidArrGet(vrParent, f)
+  const b = vrParentOf(f)
   const bn = if b >= 0 && b < P.nodes.length { nodeAt(b) } else { null }
   if !(bn is LetDecl) || bn.letKw != "const" || bn.letType >= 0 { return -1 }
   if unwrapParen(bn.letInit) != f || declExported(b) || !vrIndexed(b) {
@@ -594,7 +612,7 @@ function vrDecl(d: i32, path: string): i32[] {
   if (nm == "" || declExported(d) || (vrUnres[nm] ?? false) || !vrIndexed(d)) {
     return vrLost()
   }
-  if sidArrGet(vrParent, d) < 0 && monoNameIsExported(nm) { return vrLost() }
+  if vrParentOf(d) < 0 && monoNameIsExported(nm) { return vrLost() }
   for u in vrUses[d] ?? [] {
     if !vrJoin(out, vrCalls(u, path)) { return vrLost() }
   }
@@ -605,10 +623,10 @@ function vrDecl(d: i32, path: string): i32[] {
 function vrWritten(d: i32): boolean {
   for u in vrUses[d] ?? [] {
     let t = u
-    let p = sidArrGet(vrParent, u)
+    let p = vrParentOf(u)
     while p >= 0 && nodeAt(p) is Paren {
       t = p
-      p = sidArrGet(vrParent, p)
+      p = vrParentOf(p)
     }
     if p >= 0 {
       const pn = nodeAt(p)
@@ -746,10 +764,10 @@ function vrRootSeen(roots: i32[], paths: string[], d: i32, p: string): boolean {
 function vrRebinds(d: i32, vals: i32[]) {
   for u in vrUses[d] ?? [] {
     let t = u
-    let p = sidArrGet(vrParent, u)
+    let p = vrParentOf(u)
     while p >= 0 && nodeAt(p) is Paren {
       t = p
-      p = sidArrGet(vrParent, p)
+      p = vrParentOf(p)
     }
     if p >= 0 {
       const pn = nodeAt(p)
@@ -875,7 +893,7 @@ function vrRepointable(d: i32, n: i32): boolean {
   for u in vrUses[d] ?? [] {
     let cur = u
     let m = 0
-    let p = sidArrGet(vrParent, cur)
+    let p = vrParentOf(cur)
     let more = true
     while more && p >= 0 {
       const pn = nodeAt(p)
@@ -890,7 +908,7 @@ function vrRepointable(d: i32, n: i32): boolean {
       } else {
         more = false
       }
-      if more { p = sidArrGet(vrParent, cur) }
+      if more { p = vrParentOf(cur) }
     }
     if p < 0 {
       if vrHandsOnAbove(m, n) { return true }
@@ -978,7 +996,7 @@ function vrProp(prop: string, p: i32, path: string): i32[] {
   const none: i32[] = []
   if vrElemOf(path) != -2 {
     if prop == "length" { return none }
-    const c = sidArrGet(vrParent, p)
+    const c = vrParentOf(p)
     if c >= 0 {
       const cn = nodeAt(c)
       if cn is Call && cn.callFn == p && vrPushRecv(cn) >= 0 { return none }
@@ -1032,8 +1050,8 @@ export function vrReadsInert(fd: i32): boolean {
 export function vrOuterReadsInert(fd: i32): boolean {
   if !vrIndexed(fd) { return false }
   for u in vrUses[fd] ?? [] {
-    let o = sidArrGet(vrParent, u)
-    while o >= 0 && o != fd { o = sidArrGet(vrParent, o) }
+    let o = vrParentOf(u)
+    while o >= 0 && o != fd { o = vrParentOf(o) }
     if o < 0 && !vrInert(u, "") { return false }
   }
   return true
