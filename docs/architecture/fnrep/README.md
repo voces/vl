@@ -313,9 +313,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     field place, each list holding its element place) take a container type minted with that slot
     at the class's storage, moved from the type each is built at (its rep stamp where a delivery
     built it at another type than its own, `compiler/ir_fnrep.vl:builtTyIn`) and written once, to
-    the decided-node table (`retypeNodeAt`); the decision writes no stamp. The frame-aware readers
-    (`compiler/emit_elab.vl:litRepTyAt`, `compiler/emit_capture_frames.vl:nodeRepTyAt`) read that
-    entry ahead of any stamp in every frame. An undo restores the type, the container's first type
+    the decided-node table (`retypeNodeAt`); the decision writes no stamp. The literal builder
+    (`compiler/emit_elab.vl:litRepTyAt`) reads that entry ahead of any stamp in every frame;
+    `compiler/emit_capture_frames.vl:nodeRepTyAt` does not, since it also answers a narrowed read,
+    whose decided entry is its binding's storage, not the narrowing. An undo restores the type, the container's first type
     last.
   - `compiler/ir_fnrep.vl:irFnrepConvNote` (`compiler/fnrep_state.vl:fnrepConvSet`): the
     conversion entry a Closure creation stores when its class calls it at another signature.
