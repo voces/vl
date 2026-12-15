@@ -75,6 +75,7 @@ const NEEDS = {
   __fs_list__: "--allow-read",
   __fs_stat__: "--allow-read",
   __fs_size__: "--allow-read",
+  __fs_meta__: "--allow-read",
   __fs_write__: "--allow-write",
   __fs_write_at__: "--allow-write",
   __fs_write_from__: "--allow-write",
@@ -373,6 +374,24 @@ const floor = {
     } catch (e) {
       errno = errnoOf("__fs_size__", e);
       return -BigInt(errno);
+    }
+  },
+  __fs_meta__: (p) => {
+    try {
+      const st = fs.statSync(bytesOf(p), { bigint: true });
+      const b = new Uint8Array(40);
+      const v = new DataView(b.buffer);
+      v.setInt32(0, st.isDirectory() ? 1 : 0, true);
+      v.setInt32(4, Number(st.mode & 0o7777n), true);
+      v.setBigInt64(8, st.size, true);
+      v.setBigInt64(16, st.mtimeNs, true);
+      v.setBigInt64(24, st.ctimeNs, true);
+      v.setBigInt64(32, BigInt.asIntN(64, st.ino), true);
+      errno = 0;
+      return listOf(b);
+    } catch (e) {
+      errno = errnoOf("__fs_meta__", e);
+      return listOf(EMPTY);
     }
   },
   __fs_write__: (p, d) => {

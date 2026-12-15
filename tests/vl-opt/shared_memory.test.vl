@@ -1,0 +1,541 @@
+// `vl build --shared-memory=<pages>`: a linear memory several instances can share. The flag
+// declares the one memory shared (limits flag 0x03) with a max of <pages>, imported
+// (`--import-memory`) or defined alike, so one module can run in several Web Workers over one
+// `WebAssembly.Memory({ shared: true })`; each instance keeps its own GC heap and globals.
+// docs/internals/cli-design.md has the rationale and the allocator every instance shares. The
+// `-O` rows use binaryen's `wasm-opt` (`$VL_BINARYEN`).
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, readFile, writeFile } from "std:fs"
+import { EnvOverride, runProgramWith } from "std:process"
+import { join, split, startsWith, trim } from "std:str"
+import { includes } from "std:array"
+import {
+  binaryen,
+  env,
+  makeDir,
+  mustRun,
+  scratchDir,
+  writeIn,
+} from "../vl/support/harness"
+import { MemoryLimits, memoryLimits } from "../vl/support/wasm"
+
+type Res = { code: i32, out: string, err: string }
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function compiler(): string { return env("VL_COMPILER_WASM") }
+
+// `vl <args>` from `cwd` (null: this process's), with the compile cache off and `wasm-opt` named.
+function vlAt(args: string[], cwd: string | null): Res {
+  const edits: EnvOverride[] = [
+    { name: "VL_NO_COMPILE_CACHE", value: "1" },
+    { name: "RUST_BACKTRACE", value: "0" },
+    {
+      name: "VL_WASM_OPT",
+      value: binaryen("wasm-opt"),
+    },
+  ]
+  const r = runProgramWith(
+    env("VL_BIN"),
+    args,
+    { cwd: cwd, stdin: null, env: edits },
+  )
+  if r is IoError { fail("could not start " + env("VL_BIN") + ": " + r.msg) }
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function vl(args: string[]): Res { return vlAt(args, null) }
+
+let builds = 0
+
+// Build `src` with `flags`; the module's bytes.
+function build(src: string, flags: string[]): u8[] {
+  builds = builds + 1
+  const dir = scratchDir("shared-memory-build-\{builds}")
+  const input = writeIn(dir, "t.vl", src)
+  const args = ["build", input, "-o", dir + "/t.wasm", "--compiler", compiler()]
+  for f in flags { args.push(f) }
+  const r = vl(args)
+  if r.code != 0 {
+    fail("vl build " + join(flags, " ") + " failed: " + trim(r.err))
+  }
+  const b = readFile(dir + "/t.wasm")
+  if b is IoError { fail("could not read the built module: " + b.msg) }
+  return b
+}
+
+function eq(got: string, want: string, what: string) {
+  if got != want { fail(what + "\n  want " + want + "\n  got  " + got) }
+}
+
+function lim(m: MemoryLimits | null): string {
+  if m is null { return "null" }
+  let max = "null"
+  if m.max >= 0 { max = "\{m.max}" }
+  return "{where:" + m.where + ",flag:\{m.flag},min:\{m.min},max:" + max + "}"
+}
+
+// The flag and max of `m` alone, as `lim` spells them.
+function flagMax(m: MemoryLimits | null): string {
+  if m is null { return "null" }
+  let max = "null"
+  if m.max >= 0 { max = "\{m.max}" }
+  return "{flag:\{m.flag},max:" + max + "}"
+}
+
+function lines(s: string): string { return trim(s) }
+
+// A unit that writes and reads raw guest addresses: the shape a transliterated guest thread is.
+const POKE = "export function put(addr: i32, v: i32) { __store_i32__(addr, v) }\nexport function peek(addr: i32): i32 { return __load_i32__(addr) }\nexport function pages(): i32 { return __memory_size__() }\nexport function grow(n: i32): i32 { return __memory_grow__(n) }\n"
+
+it(
+  "shared-memory: --import-memory imports env.memory SHARED with min 1 and the given max",
+  () => {
+    const bytes = build(POKE, ["--import-memory", "--shared-memory=16"])
+    eq(
+      lim(memoryLimits(bytes)),
+      "{where:imported,flag:3,min:1,max:16}",
+      "limits",
+    )
+    const plain = build(POKE, ["--import-memory"])
+    eq(
+      lim(memoryLimits(plain)),
+      "{where:imported,flag:0,min:1,max:null}",
+      "unshared limits",
+    )
+  },
+)
+
+it(
+  "shared-memory: without --import-memory the module DEFINES a shared memory and exports it",
+  () => {
+    const bytes = build(POKE, ["--shared-memory=4"])
+    eq(lim(memoryLimits(bytes)), "{where:defined,flag:3,min:1,max:4}", "limits")
+  },
+)
+
+function sameBytes(a: u8[], b: u8[]): boolean {
+  if a.length != b.length { return false }
+  let i = 0
+  while i < a.length {
+    if a[i] != b[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+it(
+  "shared-memory: a module that touches no linear memory is byte-identical with the flag",
+  () => {
+    const src = "export function add(a: i32, b: i32): i32 { return a + b }\n"
+    if !sameBytes(build(src, ["--shared-memory=8"]), build(src, [])) {
+      fail("no memory, nothing to share: the builds differ")
+    }
+  },
+)
+
+it(
+  "shared-memory: -O and -O3 keep the memory shared (binaryen gets --enable-threads)",
+  () => {
+    for rung in ["-O", "-O3"] {
+      for link in [[], ["--import-memory"]] {
+        const flags = [rung, "--shared-memory=16"]
+        for l in link { flags.push(l) }
+        const bytes = build(POKE, flags)
+        eq(
+          flagMax(memoryLimits(bytes)),
+          "{flag:3,max:16}",
+          rung + " " + join(link, " "),
+        )
+      }
+    }
+  },
+)
+
+// Every byte outside the memory's limits is the default build's, for a unit that does not
+// import `std:buffer`. A unit that does gets the shared allocator instead (pinned below).
+const RAW = "__store_i32__(4096, 7)\n__memory_fill__(4100, 1, 4)\nprint(__load_i32__(4096) + __load_i32__(4100))\n"
+
+type Section = { id: i32, start: i32, end: i32 }
+
+// The module's sections: each id with its payload's [start, end).
+function sections(bytes: u8[]): Section[] {
+  const out: Section[] = []
+  let at = 8
+  while at < bytes.length {
+    const id = bytes[at] as i32
+    at = at + 1
+    let len = 0
+    let shift = 0
+    while true {
+      const b = bytes[at] as i32
+      at = at + 1
+      len = len | ((b & 127) << shift)
+      shift = shift + 7
+      if (b & 128) == 0 { break }
+    }
+    out.push({ id: id, start: at, end: at + len })
+    at = at + len
+  }
+  return out
+}
+
+function section5(bytes: u8[], what: string): Section {
+  for s in sections(bytes) {
+    if s.id == 5 { return s }
+  }
+  fail(what + ": no memory section")
+}
+
+function slice(bytes: u8[], from: i32, to: i32, into: u8[]) {
+  let i = from
+  while i < to {
+    into.push(bytes[i])
+    i = i + 1
+  }
+}
+
+it(
+  "shared-memory: for a unit without std:buffer the flag moves only the memory's limits",
+  () => {
+    const units = [["POKE", POKE], ["RAW", RAW]]
+    for u in units {
+      const what = u[0]
+      const plain = build(u[1], [])
+      const shared = build(u[1], ["--shared-memory=256"])
+      eq(
+        flagMax(memoryLimits(plain)),
+        "{flag:0,max:null}",
+        what + " default limits",
+      )
+      eq(
+        flagMax(memoryLimits(shared)),
+        "{flag:3,max:256}",
+        what + " shared limits",
+      )
+      // Swap the shared build's limits (03 01 80 02) for the default's (00 01): the same bytes.
+      const s5 = section5(shared, what + " shared")
+      const p5 = section5(plain, what + " default")
+      const back: u8[] = []
+      slice(shared, 0, s5.start - 1, back)
+      slice(plain, p5.start - 1, p5.end, back)
+      slice(shared, s5.end, shared.length, back)
+      eq(
+        "\{back.length}",
+        "\{plain.length}",
+        what + " length once the limits are swapped back",
+      )
+      if !sameBytes(back, plain) {
+        fail(what + ": the shared build differs outside the memory section")
+      }
+    }
+  },
+)
+
+function isWordByte(c: i32): boolean {
+  return (c >= 48 && c <= 57)
+    || (c >= 65 && c <= 90)
+    || (c >= 97 && c <= 122)
+    || c == 95
+}
+
+// Every `i64.atomic.<op>` the text names at a word boundary (`/\bi64\.atomic\.[a-z.0-9_]+/g`).
+function atomicOps(text: string): string[] {
+  const out: string[] = []
+  const head = "i64.atomic."
+  let i = 0
+  while i + head.length <= text.length {
+    const atHead = startsWith(text.slice(i, i + head.length), head)
+    if atHead && (i == 0 || !isWordByte(text[i - 1])) {
+      let j = i + head.length
+      while j < text.length {
+        const c = text[j]
+        if !((c >= 97 && c <= 122) || c == 46 || (c >= 48 && c <= 57) || c == 95) {
+          break
+        }
+        j = j + 1
+      }
+      if j > i + head.length { out.push(text.slice(i, j)) }
+      i = j
+    } else {
+      i = i + 1
+    }
+  }
+  return out
+}
+
+// The shared allocator is decided by the build: a default build of a unit that allocates
+// carries no atomic at all, a shared build allocates through them.
+it("shared-memory: only a shared build allocates with atomics", () => {
+  const src = "import { Buffer } from \"std:buffer\"\nprint(Buffer(16).base)\n"
+  let n = 0
+  function atomics(bytes: u8[]): string[] {
+    n = n + 1
+    const dir = scratchDir("shared-memory-atomics-\{n}")
+    const path = dir + "/m.wasm"
+    const w = writeFile(path, bytes)
+    if w is IoError { fail("could not write " + path + ": " + w.msg) }
+    return atomicOps(
+      mustRun(
+        binaryen("wasm-dis"),
+        [path, "--enable-threads", "--enable-gc", "--enable-reference-types"],
+      ),
+    )
+  }
+  eq(join(atomics(build(src, [])), " "), "", "default build")
+  const shared = atomics(build(src, ["--shared-memory=16"]))
+  if !shared.includes("i64.atomic.load")
+    || !shared.includes("i64.atomic.rmw.cmpxchg") {
+    fail("the shared build does not allocate atomically: " + join(shared, " "))
+  }
+})
+
+// A positive control for the origin refusal below: `std:buffer` builds and works correctly
+// in both faces `__memory_shared__()` decides between, not just the default one.
+it(
+  "shared-memory: std:buffer builds and works in both shared and unshared builds",
+  () => {
+    const dir = scratchDir("shared-memory-buffer")
+    const src = "import { Buffer, loadI32, storeI32 } from \"std:buffer\"\nconst a = Buffer(16)\nstoreI32(a, 0, 111)\nconst b = Buffer(16)\nstoreI32(b, 0, 222)\nprint(loadI32(a, 0))\nprint(loadI32(b, 0))\nprint(b.base > a.base)\n"
+    const w = writeIn(dir, "w.vl", src)
+    const plain = vl(["run", "--compiler", compiler(), w])
+    eq("\{plain.code}", "0", "default build: " + plain.err)
+    eq(lines(plain.out), "111\n222\ntrue", "default build output")
+    const shared = vl(["run", "--compiler", compiler(), "--shared-memory=4", w])
+    eq("\{shared.code}", "0", "shared build: " + shared.err)
+    eq(lines(shared.out), "111\n222\ntrue", "shared build output")
+  },
+)
+
+// The allocator's exports, as `tests/node/shared_memory.ts` drives them from several Workers.
+const TWO = "import { Buffer, Buf, bufferMark, bufferPeak, bufferRelease, storeI32 } from \"std:buffer\"\nlet bumps = 0\nexport function put(addr: i32, v: i32) { __store_i32__(addr, v) }\nexport function peek(addr: i32): i32 { return __load_i32__(addr) }\nfunction fill(n: i32, stamp: i32): Buf {\n  const b = Buffer(n)\n  let off = 0\n  while off + 4 <= n {\n    b.storeI32(off, stamp)\n    off = off + 4\n  }\n  return b\n}\nexport function alloc(n: i32, stamp: i32): i32 { return fill(n, stamp).base }\nexport function mark(): i32 { return bufferMark() }\nexport function peak(): i32 { return bufferPeak() }\nexport function release(m: i32) { bufferRelease(m) }\nexport function stress(count: i32, stamp: i32): i32 {\n  const rec = Buffer(count * 8)\n  let i = 0\n  while i < count {\n    const n = 4 + ((i * 7 + stamp) & 31) * 4\n    const b = fill(n, stamp + i)\n    rec.storeI32(i * 4, b.base)\n    rec.storeI32(count * 4 + i * 4, n)\n    i = i + 1\n  }\n  return rec.base\n}\nexport function bump(): i32 {\n  bumps = bumps + 1\n  return bumps\n}\n"
+
+it(
+  "shared-memory: --import-memory --shared-memory does not warn — instances share one allocator",
+  () => {
+    const dir = scratchDir("shared-memory-warn")
+    const two = writeIn(dir, "two.vl", TWO)
+    function warn(flags: string[]): string {
+      const args = [
+        "build",
+        two,
+        "--compiler",
+        compiler(),
+        "-o",
+        dir + "/o.wasm",
+      ]
+      for f in flags { args.push(f) }
+      const r = vl(args)
+      eq("\{r.code}", "0", "build " + join(flags, " ") + ": " + r.err)
+      const hits: string[] = []
+      for l in split(r.err, "\n") {
+        if l.includes("warning") { hits.push(l) }
+      }
+      return join(hits, "\n")
+    }
+    eq(warn(["--import-memory", "--shared-memory=16"]), "", "shared, no window")
+    eq(warn(["--shared-memory=16"]), "", "a defined memory")
+    // The unshared hazard between separately built units is unchanged.
+    if !warn(["--import-memory"]).includes("no --heap-base") {
+      fail("an unshared --import-memory unit that allocates should still warn")
+    }
+  },
+)
+
+const INTERNAL = "'__memory_shared__' is internal to std"
+
+// `__memory_shared__()` is std-internal (D2355): a call from outside std is refused by the
+// checker at every position the corpus fixture pins, before `--shared-memory` could matter.
+it(
+  "shared-memory: __memory_shared__() outside std is refused, in every build",
+  () => {
+    const fixture = root()
+      + "/tests/cases/memory/memory-shared-default-build.vl"
+    for flags in [[], ["--shared-memory=2"]] {
+      const args = ["run", "--compiler", compiler()]
+      for f in flags { args.push(f) }
+      args.push(fixture)
+      const r = vl(args)
+      let label = join(flags, " ")
+      if label == "" { label = "default" }
+      eq("\{r.code}", "1", label + " build: " + r.err)
+      if !r.err.includes(INTERNAL) {
+        fail(label + " build: wrong refusal: " + r.err)
+      }
+    }
+  },
+)
+
+// A relative path is judged by where the cwd puts it, not its spelling: a folder named `std/`
+// in an unrelated project must not pass because the argument reads `std/…` (D2355).
+it(
+  "shared-memory: a relative std/ path in an unrelated project is still refused",
+  () => {
+    const dir = scratchDir("shared-memory-evil")
+    makeDir(dir + "/std")
+    writeIn(dir + "/std", "evil.vl", "print(__memory_shared__())\n")
+    for target in ["std/evil.vl", "std/", "std"] {
+      const r = vlAt(["check", target, "--compiler", compiler()], dir)
+      if r.code == 0 || !r.err.includes(INTERNAL) {
+        fail(
+          "check " + target + " from an unrelated project: \{r.code} " + r.err,
+        )
+      }
+    }
+    // The same refusal on `run`: no import means the directory walk never runs, so this pins the
+    // bare-entry (build/run) path.
+    const runR = vlAt(["run", "std/evil.vl", "--compiler", compiler()], dir)
+    if runR.code == 0 || !runR.err.includes(INTERNAL) {
+      fail(
+        "run std/evil.vl from an unrelated project: \{runR.code} " + runR.err,
+      )
+    }
+  },
+)
+
+// The three commands agree: `std/buffer.vl`'s own calls are std whether it is checked, built
+// or run.
+it(
+  "shared-memory: check, build and run agree that std/buffer.vl is std",
+  () => {
+    const dir = scratchDir("shared-memory-std")
+    const checkR = vlAt(
+      ["check", "std/buffer.vl", "--compiler", compiler()],
+      root(),
+    )
+    if checkR.code != 0 {
+      fail("check std/buffer.vl: \{checkR.code} " + checkR.err)
+    }
+    const buildR = vlAt(
+      [
+        "build",
+        "std/buffer.vl",
+        "--compiler",
+        compiler(),
+        "-o",
+        dir + "/buffer.wasm",
+      ],
+      root(),
+    )
+    if buildR.code != 0 {
+      fail("build std/buffer.vl: \{buildR.code} " + buildR.err)
+    }
+    const runR = vlAt(
+      ["run", "std/buffer.vl", "--compiler", compiler()],
+      root(),
+    )
+    if runR.code != 0 { fail("run std/buffer.vl: \{runR.code} " + runR.err) }
+  },
+)
+
+// std:buffer's allocator grows the memory on demand; past the max it traps rather than handing
+// out a `Buf` with no memory behind it.
+const ALLOC = "import { Buffer, loadI32, storeI32 } from \"std:buffer\"\nconst a = Buffer(100000)\na.storeI32(99996, 7)\nprint(a.loadI32(99996))\nprint(__memory_size__())\nconst b = Buffer(200000)\nprint(b.length)\n"
+
+it(
+  "shared-memory: `vl run --shared-memory` runs over a shared memory and traps past its max",
+  () => {
+    const dir = scratchDir("shared-memory-run")
+    const a = writeIn(dir, "a.vl", ALLOC)
+    const small = vl(["run", "--compiler", compiler(), "--shared-memory=3", a])
+    eq("\{small.code}", "1", "a Buffer past the max traps: " + small.err)
+    // The output before the trap, then the reason `Buffer` prints (std.md STD3.3, diagnostics.md D6.1).
+    eq(
+      lines(small.out),
+      "7\n2\nstd:buffer.Buffer: cannot allocate 200000 bytes (100000 in use): the memory (131072 bytes) cannot grow to hold them; release scratch with bufferMark/bufferRelease, or raise --shared-memory=<pages>",
+      "output before the trap",
+    )
+    if !small.err.includes("unreachable") {
+      fail("not a clean trap: " + small.err)
+    }
+    const big = vl(["run", "--compiler", compiler(), "--shared-memory=8", a])
+    eq("\{big.code}", "0", "under a larger max it runs: " + big.err)
+    eq(lines(big.out), "7\n2\n200000", "output")
+    // A prebuilt module that defines a shared memory runs directly.
+    const built = vl(
+      [
+        "build",
+        a,
+        "--compiler",
+        compiler(),
+        "--shared-memory=8",
+        "-o",
+        dir + "/a.wasm",
+      ],
+    )
+    eq("\{built.code}", "0", "build: " + built.err)
+    const pre = vl(["run", dir + "/a.wasm"])
+    eq("\{pre.code}", "0", "prebuilt run: " + pre.err)
+    eq(lines(pre.out), "7\n2\n200000", "prebuilt output")
+  },
+)
+
+type Malformed = { flags: string[], want: string }
+
+it(
+  "shared-memory: a malformed --shared-memory is a usage error (exit 2) on build and run",
+  () => {
+    const dir = scratchDir("shared-memory-usage")
+    const p = writeIn(dir, "p.vl", POKE)
+    const range = "from 1 to 65536"
+    const cases: Malformed[] = [
+      {
+        flags: ["--shared-memory"],
+        want: "takes the memory's maximum after `=`",
+      },
+      { flags: ["--shared-memory=0"], want: range },
+      { flags: ["--shared-memory=65537"], want: range },
+      { flags: ["--shared-memory=x"], want: range },
+      { flags: ["--shared-memory=+16"], want: range },
+      { flags: ["--shared-memory=1_6"], want: range },
+      { flags: ["--shared-memory="], want: range },
+      {
+        flags: ["--shared-memory=4", "--shared-memory=4"],
+        want: "given twice",
+      },
+    ]
+    for c in cases {
+      const args = ["build", p, "--compiler", compiler(), "-o", dir + "/p.wasm"]
+      for f in c.flags { args.push(f) }
+      const r = vl(args)
+      eq("\{r.code}", "2", "build " + join(c.flags, " ") + ": " + r.err)
+      if !r.err.includes(c.want) || !startsWith(r.err, "vl build:") {
+        fail("build " + join(c.flags, " ") + ": " + r.err)
+      }
+    }
+    // `vl run` speaks as itself, and a bare flag is named rather than "unknown".
+    for c in cases {
+      const args = ["run", "--compiler", compiler()]
+      for f in c.flags { args.push(f) }
+      args.push(p)
+      const r = vl(args)
+      eq("\{r.code}", "2", "run " + join(c.flags, " ") + ": " + r.err)
+      if !r.err.includes(c.want) || !startsWith(r.err, "vl run:") {
+        fail("run " + join(c.flags, " ") + ": " + r.err)
+      }
+    }
+    // A prebuilt module's memory is already declared: the flag is refused, not ignored.
+    const plain = vl(
+      ["build", p, "--compiler", compiler(), "-o", dir + "/p.wasm"],
+    )
+    eq("\{plain.code}", "0", "plain build: " + plain.err)
+    const pre = vl(["run", "--shared-memory=4", dir + "/p.wasm"])
+    eq(
+      "\{pre.code}",
+      "2",
+      "run --shared-memory on a prebuilt module: " + pre.err,
+    )
+    if !pre.err.includes("already built") {
+      fail("prebuilt refusal: " + pre.err)
+    }
+  },
+)
