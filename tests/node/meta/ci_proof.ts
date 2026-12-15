@@ -35,10 +35,8 @@ const LOCAL: Record<string, string> = {
     "CI proves the fixpoint (seed) and the L2 fuel and heap tripwire (ci-cost 2), not the survey rows; gate.sh builds its seed from the pair",
   "plumb-shape cost":
     "ci-cost runs it with --require-fuel and no native binaryen",
-  "filed witnesses":
-    "ci-witnesses grades it in two --shard runs, not the one command the row runs",
   "distilled corpus":
-    "ci-distilled runs its runs-lost check; on master gate.sh adds --verify-fresh",
+    "checks (oracle) runs its runs-lost check; on master gate.sh adds --verify-fresh",
   "bench fuel":
     "ci.yml does not run it: the merge queue's gate.sh does, on the host that prints `[fuel] program`",
   "row fit":
@@ -54,7 +52,11 @@ const LOCAL: Record<string, string> = {
 // What ci.yml must run for each covered row: fragments of the same command, on the seed.
 const CI_RUNS: Record<string, string[]> = {
   "ci-native": [
-    "bash scripts/ci-shard.sh native ${{ matrix.shard }} 2",
+    "bash scripts/ci-shard.sh native ${{ matrix.shard }} 1",
+  ],
+  "filed witnesses": [
+    "check-filed-witnesses.vl --compiler build/vl-compiler.wasm -- --self-test",
+    "check-filed-witnesses.vl --compiler build/vl-compiler.wasm -- --strict --gate docs/internals/inventory docs/internals/inventory-2",
   ],
   "tsc": [
     "run: node_modules/.bin/tsc -p tsconfig.json && node_modules/.bin/tsc -p lsp/tsconfig.json",
