@@ -6,7 +6,7 @@
 //     vl run scripts/bookkeeping-preflight.vl [-- --compiler <seed>]
 //
 // Rows: lint-self and fmt, the arch ratchets against the base (a rise prints its ledger line),
-// the dead-export budget, the repo-meta tests, the inventory-rows test and the emitter-state
+// the dead-export budget, the repo-meta tests, new cases' lints, the inventory-rows test and the emitter-state
 // audit. Each runs as CI runs it, and a red one prints its output. Exits 1 when any is red. Run
 // from the checkout root after `scripts/refresh-compiler.sh`; the seed defaults to its output.
 
@@ -20,6 +20,17 @@ import { makeTempDir, spawn } from "./lib/corpus"
 const VL = "scripts/vl-host/target/release/vl"
 
 type Row = { name: string, cmd: string, args: string[] }
+
+// A case this checkout adds or changes (unpushed commits, the work tree) with no lint directive must
+// lint clean at every severity: the corpus oracle refuses an undeclared warning, info or hint.
+const CASE_LINT = "bad=0; for f in $( { git log --not --remotes --name-only --format= HEAD -- tests/cases;"
+  + " git diff --name-only HEAD -- tests/cases; git ls-files --others --exclude-standard tests/cases; }"
+  + " | grep '[.]vl$' | sort -u ); do [ -f \"$f\" ] || continue;"
+  + " grep -qE '^[[:space:]]*//[[:space:]]*@(warning|info|hint)' \"$f\" && continue;"
+  + " out=$(\"$1\" check --severity hint --skip-imports --compiler \"$2\" \"$f\" 2>&1);"
+  + " if printf '%s\\n' \"$out\" | grep -qE '^\\[(WARNING|INFO|HINT)\\]'; then"
+  + " echo \"$f: undeclared lint (fix it, or declare it with @warning/@info/@hint)\"; echo \"$out\"; bad=1; fi;"
+  + " done; exit $bad"
 
 function rows(seed: string, tmp: string): Row[] {
   const findings = tmp + "/dead-exports.json"
@@ -49,6 +60,11 @@ function rows(seed: string, tmp: string): Row[] {
       ],
     },
     { name: "repo-meta tests", cmd: "npm", args: ["run", "test:meta"] },
+    {
+      name: "new cases lint-clean",
+      cmd: "sh",
+      args: ["-c", CASE_LINT, "sh", VL, seed],
+    },
     {
       name: "inventory rows",
       cmd: VL,
