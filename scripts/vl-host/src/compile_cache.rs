@@ -632,8 +632,14 @@ impl GuestPending {
         }
     }
 
-    /// Stop recording and store nothing: the guest stopped before it had a result.
-    pub fn abandon(self) {
+    /// Stop recording and store nothing: the guest stopped before it had a result, or did
+    /// something since the lookup that a replay cannot re-ask.
+    pub fn abandon(self) {}
+}
+
+/// Recording ends with the pending entry however it ends: put, abandoned, or dropped on an error.
+impl Drop for GuestPending {
+    fn drop(&mut self) {
         RECORDING.with(|r| r.borrow_mut().take());
     }
 }

@@ -69,8 +69,12 @@ host serves the effect and decides nothing ([`thin-host`](proposals/thin-host.md
   (`symInlay*`, `symBindTypeStr`), not through the ladder.
 - The host keeps its own copy of the no-type sentinels (`ABSENT_TYPE_MARKERS`) for inlay hints
   and completion detail; a seed export of the test removes it.
-- A record field, an imported name: not reachable by name, since neither is a declaration row (no
-  rung answers at a field's declaration; an import's name is its module's).
+- A record field, an imported name, a `type` declared inside a function: not reachable by name,
+  since none is a declaration row (no rung answers at a field's declaration or a local type's name;
+  an import's name is its module's).
+- The builtin rung answers a word spelled like a builtin whatever it is (an object key `print`),
+  as hover's host-side rung did before it moved into the ladder; a builtin the checker resolved
+  would answer only where the name means the builtin.
 
 ## Interface
 

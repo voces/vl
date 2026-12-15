@@ -9765,7 +9765,9 @@ fn pump_session(
     let mut test_regs: Vec<TestRegistry> = Vec::new();
     let mut test_engine_slot: Option<Engine> = None;
     let mut check_queue: Vec<(String, i32)> = Vec::new();
-    let mut guest_pending: Option<compile_cache::GuestPending> = None;
+    // The open guest lookup, and whether the session had already done something a replay
+    // cannot re-ask when it was opened: one done since then means its result is not stored.
+    let mut guest_pending: Option<(compile_cache::GuestPending, bool)> = None;
 
     loop {
         let step = next.call(&mut store, ());
@@ -9864,7 +9866,7 @@ fn pump_session(
                 // and the cwd, and serves the cache (thin-host: it decides nothing).
                 let kind = cmd_path.read(&mut store)?;
                 let key = cmd_data.read(&mut store)?;
-                if let Some(p) = guest_pending.take() {
+                if let Some((p, _)) = guest_pending.take() {
                     p.abandon();
                 }
                 let action = compile_cache::Action::new(&kind, || {
@@ -9882,7 +9884,7 @@ fn pump_session(
                         file_commit.call(&mut store, 1)?;
                     }
                     Some(compile_cache::GuestGet::Miss(p)) => {
-                        guest_pending = Some(p);
+                        guest_pending = Some((p, sink.side_effect));
                         file_commit.call(&mut store, 0)?;
                     }
                     None => {
@@ -9892,8 +9894,12 @@ fn pump_session(
             }
             CMD_CACHE_PUT => {
                 let data = cmd_data.read(&mut store)?;
-                if let Some(p) = guest_pending.take() {
-                    p.put(data.as_bytes());
+                if let Some((p, side_before)) = guest_pending.take() {
+                    if sink.side_effect && !side_before {
+                        p.abandon();
+                    } else {
+                        p.put(data.as_bytes());
+                    }
                 }
             }
             CMD_DEFINE => {
@@ -10269,7 +10275,7 @@ fn pump_session(
         }
     }
     // A guest that stopped between its lookup and its result (an unreadable file) stores nothing.
-    if let Some(p) = guest_pending.take() {
+    if let Some((p, _)) = guest_pending.take() {
         p.abandon();
     }
     std::io::stdout().flush().ok();
