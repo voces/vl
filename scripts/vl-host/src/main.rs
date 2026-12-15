@@ -3967,8 +3967,33 @@ impl GcPeakQuantum {
         }
         if cx.gc(None).is_ok() {
             GC_FORCED.fetch_add(1, Ordering::Relaxed);
+            if gc_trace_on() {
+                gc_trace_line(cx, burned);
+            }
         }
     }
+}
+
+/// `$VL_GC_TRACE=1` with `$VL_GC_PEAK_FUEL`: after each forced collection, one stderr line with the
+/// fuel burned, the live set it left, and the guest's outermost frames (names under a `--names`
+/// seed), so the peak's phase reads off the trace.
+fn gc_trace_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VL_GC_TRACE").ok().as_deref() == Some("1"))
+}
+
+/// One `[gc-trace]` line: fuel, live KiB, and up to twelve frames from the outermost in.
+fn gc_trace_line(cx: &mut StoreContextMut<'_, ()>, burned: u64) {
+    let live = GC_SEEN.get().live / 1024;
+    let bt = WasmBacktrace::force_capture(&*cx);
+    let frames: Vec<String> = bt
+        .frames()
+        .iter()
+        .rev()
+        .take(12)
+        .map(|f| f.func_name().unwrap_or("?").to_string())
+        .collect();
+    eprintln!("[gc-trace] fuel={burned} live_kib={live} stack={}", frames.join(">"));
 }
 
 /// Set by SIGINT under `$VL_PROFILE_GUEST_SIGINT=1`; the next sample traps the guest.

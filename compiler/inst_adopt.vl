@@ -9,14 +9,17 @@ import {
   adoptTermsOf,
 } from "./check_adopt_terms"
 import {
-  ADOPT_CALL,
   ADOPT_RET,
+  adoptCallDstOf,
+  adoptCallPinned,
+  adoptCallTermOf,
   adoptOwnTyHookSet,
   adoptTermDst,
   adoptTermDstNode,
   adoptTermKind,
   adoptTermSrc,
   adoptTermsShutSet,
+  elabMakerOpen,
   elabTyClosed,
 } from "./check_elab_cap"
 import { genAppRowOf, structNameOfTy, tyHasInferHole } from "./check_types"
@@ -27,6 +30,7 @@ import {
   elabReadRowAt,
   elabRetOf,
   elabSubstClosed,
+  elabWideTwinOf,
   elabWidenedRet,
 } from "./emit_elab"
 import { tyEqSealed } from "./emit_ty_seal"
@@ -54,9 +58,6 @@ let instAdoptDecls: {[i32]: boolean} = Map()
 let instAdoptDeclsN = -1
 // The write index is asked for once: asked again mid-run it re-covers the nodes the run minted.
 let instAdoptIxReady = false
-// Call → its last `ADOPT_CALL` term, grouped again when the term count moves.
-let instAdoptCalls: {[i32]: i32} = Map()
-let instAdoptCallsN = -1
 
 // Installs the adoption reader into the elaboration and closes the template's terms; the driver
 // calls it before each run.
@@ -84,8 +85,6 @@ export function instAdoptStateReset() {
   instAdoptBanked = Map()
   instAdoptDecls = Map()
   instAdoptDeclsN = -1
-  instAdoptCalls = Map()
-  instAdoptCallsN = -1
   instHeldReps = Map()
   return 0
 }
@@ -228,34 +227,29 @@ function instAdoptDstOf(i: i32): i32 {
 }
 
 // The wider result instance `k0`, demanded by call `c` under `top`, is built returning: `slotRet`,
-// else where `k0`'s own result is open the call's `ADOPT_CALL` destination; -1 where none widens.
+// else the call's term destination where `k0`'s result is open, or where the term pins it
+// (`ADOPT_CALL_USE`) at a twin the elaboration built; -1 where none widens.
 function instAdoptCallRet(c: i32, top: i32, k0: i32, slotRet: i32): i32 {
   if k0 < 0 { return -1 }
   const own = elabRetOf(k0)
-  const open = c >= 0 && slotRet < 0 && !elabTyClosed(own)
-  const slot = if open { instAdoptCallAt(c, top) } else { slotRet }
-  return if slot >= 0 { elabWidenedRet(own, slot) } else { -1 }
+  if slotRet >= 0 || c < 0 {
+    return if slotRet >= 0 { elabWidenedRet(own, slotRet) } else { -1 }
+  }
+  if !elabTyClosed(own) {
+    const at = instAdoptCallAt(c, top)
+    return if at >= 0 { elabWidenedRet(own, at) } else { -1 }
+  }
+  if !adoptCallPinned(c) || !elabMakerOpen(ekDecl[k0]) { return -1 }
+  const w = elabWidenedRet(own, instAdoptCallAt(c, top))
+  return if w >= 0 && elabWideTwinOf(k0, w) >= 0 { w } else { -1 }
 }
 
 // The closed destination call `c`'s open result is delivered at in instance `k`, its
 // `ADOPT_CALL` term evaluated there; at -1 (the program's own code) the term's own. -1: none.
 function instAdoptCallAt(c: i32, k: i32): i32 {
-  if instAdoptCallsN != adoptTermSrc.length {
-    instAdoptCallsN = adoptTermSrc.length
-    instAdoptCalls = Map()
-    let j = 0
-    while j < adoptTermSrc.length {
-      if adoptTermKind[j] == ADOPT_CALL { instAdoptCalls[adoptTermSrc[j]] = j }
-      j = j + 1
-    }
-  }
-  // A call a rewrite copied is delivered where its source is.
-  const src = nodeSrcOf(c)
-  const i = instAdoptCalls[c]
-    ?? (if src >= 0 { instAdoptCalls[src] ?? -1 } else { -1 })
+  const i = adoptCallTermOf(c)
   if i < 0 { return -1 }
-  const t = adoptTermDst[i]
-  if k < 0 { return if tyHasTyVar(t) || tyHasInferHole(t) { -1 } else { t } }
+  if k < 0 { return adoptCallDstOf(c) }
   const savedKey = instAdoptKey
   const savedDeclared = instAdoptDeclared
   instAdoptKey = k

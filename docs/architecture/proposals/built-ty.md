@@ -30,7 +30,15 @@ Two writers disagreeing on the type a value was built at, so a delivery converts
 ## How it would be built
 
 A value's built type (the type a value-producing node is built at, which the delivery relation adopts) is a fact distinct from the node's checked type until instances are keyed by the adopted type.
-It is built once INST keys instances by the adopted type. It deletes
+Until then, a container FNREP's decision moves has its built type written once, to the
+decided-node table, as `containerWithSlot` of the type it was built at, and the literal builder
+(`litRepTyAt`) reads that entry ahead of any stamp; a read's rep (`nodeRepTyAt`) does not, since a
+narrowed read's decided entry is its binding's storage.
+Every other reader of a built type asks one reader, `compiler/check_core_state.vl:adoptedTyAt(ix, k)`:
+the type node `ix` is built at in the instance at key `k` (-1 the template), with every answer
+already read under `k`, so no caller applies the instance substitution again; the readers still on
+`nodeRepTyIxOf` move to it before the stamp is deleted.
+The built type is one fact once INST keys instances by the adopted type. It deletes
 `compiler/check_core_state.vl:nodeRepTyIxOf` and the rep-stamp family,
 `compiler/ir_build.vl:rowlessRecordRep` with the noted-row and storage-row pair, and
 `compiler/check_fit_rules.vl:recordRepTyAdopt`'s side table. The verifier then checks every IR move

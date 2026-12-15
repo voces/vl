@@ -134,7 +134,10 @@ ready-check does not cover these:
 
 ## Landing
 
-- Open the PR ready for review and call `subscribe_pr_activity` on it.
+- Open the PR ready for review and call `subscribe_pr_activity` on it. Each push runs CI's fast
+  tier. When you are about to send READY, after your last planned push, add the `full` label (with
+  `sweep`): that run is the full tier, the one an integration branch grades its lanes by, and
+  land-check needs it green (coordinator ruling, 2026-12-15).
 - When CI is green and your proof is done, run `scripts/land-check.sh <pr>`. It checks that every CI
   run on the head is green, that GitHub reports the PR mergeable, and that master plus the PR
   typechecks. On `LAND-OK <sha>` its last line is `READY #<pr> <sha>`: send that line to the

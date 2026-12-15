@@ -1,5 +1,7 @@
-import { ftApartNote } from "./check_core_state"
+import { valueTailLeaves } from "./check_num_adopt"
+import { ftApartNote, nodeBuiltAtDst } from "./check_core_state"
 import {
+  FT_HANDED_HOLES_MSG,
   ftCalledAtTwoSigs,
   ftCalledParamSigs,
   ftDeliveriesNew,
@@ -7,6 +9,7 @@ import {
   ftDeliveryCbSig,
   ftExtOk,
   ftFnUnion,
+  ftHandedOnlyHoles,
   ftHoleRootTys,
   ftMemberRetAt,
   ftNoOneSig,
@@ -27,6 +30,7 @@ import { setBindTrySets } from "./check_set_bind"
 // dispatches on the id to a direct call of each member, which this pass builds.
 import {
   fnMemberArmOf,
+  fnOwnTyOpen,
   numDeliverStamp,
   recEnclosingFn,
   recordBoxTyOf,
@@ -82,6 +86,7 @@ import {
   holeArgLamDecl,
   holeBindInstance,
   memberRetTermAt,
+  substTyDeep,
   tErr,
   widenLitTy,
 } from "./check_relate_core"
@@ -151,6 +156,7 @@ import {
   fnTagCallRsOf,
   fnTagCallSetOf,
   fnTagCalls,
+  fnTagConvSetsApart,
   fnTagCopyCells,
   fnTagEscapeDstsTake,
   fnTagEscapeTysTake,
@@ -489,6 +495,26 @@ function ftParamCallArgTys(m: i32, i: i32, c: Call, at: i32): i32[] {
   return it.fnParamTypes
 }
 
+// Whether each generic function `ms` holds, instanced at function type `ret`'s parameters, returns
+// `ret`'s result as it stands: a conversion entry hands that instance's closure back unwidened.
+function ftConvAsIs(ms: i32[], ret: i32): boolean {
+  const rf = if ret >= 0 && ret < T.tys.length { tyAt(ret) } else { null }
+  if !(rf is TyFunc) { return false }
+  for m in ms {
+    const mt = nodeTyIxOf(m)
+    const mf = if mt >= 0 && mt < T.tys.length { tyAt(mt) } else { null }
+    if !(mf is TyFunc) || mf.fnParamTypes.length != rf.fnParamTypes.length {
+      return false
+    }
+    const ns: string[] = []
+    const ts: i32[] = []
+    for p, k in mf.fnParamTypes { bindGenWalk(p, rf.fnParamTypes[k], ns, ts) }
+    const r = substTyDeep(mf.fnRet, ns, ts)
+    if r < 0 || !tySame(r, rf.fnRet) { return false }
+  }
+  return true
+}
+
 // Whether type lists `a` and `b` are the same types, position by position.
 function ftTysAgree(a: i32[], b: i32[]): boolean {
   if a.length != b.length { return false }
@@ -566,7 +592,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     if n >= 2 { armed[e] = true }
   }
   // Each set's whole deliveries, decided once all are known: one closure has one signature.
-  const dels = ftDeliveriesNew(all)
+  const dels = ftDeliveriesNew(all, fnTagConvSetsApart(ftConvAsIs))
   let ei = 0
   while ei < escTys.length && ei < ftEscapes.length {
     if !ftGenFnParamHand(ftEscapes[ei]) {
@@ -576,7 +602,12 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
       )
       const dt = if ei < escDsts.length { escDsts[ei] } else { -1 }
       for e in es {
-        if e >= 0 { ftDelivery(dels, e, dt, -1) }
+        if e >= 0 { ftDelivery(dels, e, dt, -1, ftEscapes[ei]) }
+      }
+      // A hole whose every caller hands it another hole names no set: no instance is known to
+      // deliver, so the check refuses it.
+      if ftHandedOnlyHoles(escTys[ei], es) {
+        tErr(FT_HANDED_HOLES_MSG, ftEscapes[ei])
       }
     }
     ei = ei + 1
@@ -625,6 +656,8 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   // at two signatures (a bundle) is asked only where a rule reads it (`ftTwoSig`).
   const twoSigFn: {[i32]: i32} = Map()
   const twoSigParam: {[i32]: boolean} = Map()
+  // The sets a value join holds beside an arm holding a function at no set (a closure).
+  const joinClo: i32[] = []
   let lwi = 0
   let lx = ftWalkAt(wk, wk.wsLx, lwi)
   while lx >= 0 {
@@ -655,6 +688,23 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     if jt >= 0 && !tyHoldsHole(jt) && !tyHasTyVar(jt) && ftSetlessIn(jt, 0) {
       vs.push(lx)
       us.push(jt)
+    } else if jt >= 0 {
+      // An arm holding a function at no set, or a hole no set holds (a closure parameter's read),
+      // in a container slot leaves the join a closure: the sets its arms hold join it.
+      const armSets: i32[] = []
+      let cloArm = false
+      for l in valueTailLeaves(lx) {
+        const lt = nodeTyIxOf(parenPeelIx(l))
+        const hs: i32[] = []
+        ftHeldSets(lt, hs, [])
+        const box = tyAt(nonNullTy(lt))
+        const slot = box is TyArray || box is TyObj || box is TyMap
+        if ftSetlessIn(lt, 0) || slot && hs.length == 0 && tyHoldsHole(lt) {
+          cloArm = true
+        }
+        for e in hs { armSets.push(e) }
+      }
+      for e in if cloArm { armSets } else { [] } { joinClo.push(e) }
     }
     // A value returned at a written result type, or an arrow's body value, is held as it stores it.
     const rv = if ln is RetStmt { ln.retArg } else { exprBodyOf(lx) }
@@ -835,7 +885,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
         const rd = if nodeAt(parenPeelIx(r)) is Ident { identDeclOf(parenPeelIx(r)) } else { -1 }
         for e in storedIn[rd] ?? [] { held.push(e) }
       }
-      for e in held { ftDelivery(dels, e, us[vi], v) }
+      for e in held { ftDelivery(dels, e, us[vi], v, v) }
     }
     lwi = lwi + 1
     lx = ftWalkAt(wk, wk.wsLx, lwi)
@@ -1080,10 +1130,11 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   // cell the instance types apart from the parameter stores it, unless its value calls pass two
   // signatures (as `keyHeld`).
   const copyHeld = ftCopyHeldSets()
-  // A one-member set nested in a join left a closure is that closure's: one class, one storage.
+  // A one-member set nested in a join left a closure (a set of two members no tag holds, or an arm
+  // holding a function at no set) is that closure's: one class, one storage.
   for s in all {
     const ms = fnTagMembers(s)
-    let inClosure = false
+    let inClosure = i32ListHas(joinClo, s)
     for t in if ms.length == 1 { setsOf[ms[0]] ?? [] } else { [] } {
       if fnTagMembers(t).length >= 2 && !(isTag[t] ?? false) {
         inClosure = true
@@ -1140,8 +1191,18 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     const rd = if n is Ident { identDeclOf(x) } else if n is FuncDecl { x } else { -1 }
     const d = if rd >= 0 && nodeAt(rd) is FuncDecl { rd } else { -1 }
     const own = if t >= 0 { fnTagSetOfTy(t) } else { -1 }
+    // A read an adoption built at a closed function type naming no set is a closure of it.
+    const closedAt = own < 0
+      && t >= 0
+      && tyAt(nonNullTy(t)) is TyFunc
+      && !tyHasHole(t)
+      && !tyHasTyVar(t)
+      && d >= 0
+      && fnOwnTyOpen(d)
+      && (nodeBuiltAtDst[x] ?? false)
     const s = if own >= 0 { own } else if (n is Ident || n is FuncDecl && fnNameIsLambda(n.fnName))
       && d >= 0
+      && !closedAt
       && !(callee[x] ?? false) { best[d] ?? -1 } else { -1 }
     if s >= 0
       && d >= 0
