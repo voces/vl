@@ -2,6 +2,7 @@
 # The L2 readings of a squashed pull request's tree, posted as commit status `self-compile-base` the
 # moment the squash lands, when its own run already measured that very tree.
 # Kind: ci
+# Siblings: scripts/fuel-record.sh (posts a master commit's self-compile-fuel after the merge, from its own measurement; this posts the L2 readings at once, from a pull request's), scripts/ci-verdict.sh (decides what a run repeats from the same tested tree; this reads it only to post a status)
 #
 #   scripts/early-base-status.sh annotate <readings-file> <bin-key>   (ci-cost part 2, full tier, a pull request)
 #   scripts/early-base-status.sh post <sha>                           (master-fast, a push)
