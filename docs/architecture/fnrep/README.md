@@ -278,7 +278,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     takes its signature from there, nor where a set is handed to callbacks at two closed function
     types (`ftSigsAgree`); and, at a function type, not where a set the extern worklist
     reaches from it by nesting or a slot join is such a set or holds members that return differing
-    types at the delivery's parameters (`ftRetsApart`). A delivery of the result set of a maker the
+    types at the delivery's parameters (`ftRetsApart`). A record bound, stored, returned or handed
+    under a written record type holds no direct function field's set, which the destination
+    converts at that field's written type, unless the written type holds a type parameter: it
+    converts at no one type, so its fields' sets are held as any whole delivery's. A delivery of the result set of a maker the
     check converts at two or more closed results (`compiler/check_elab_cap.vl:fnTagConvSetsApart`,
     each conversion entry reading its result through the set, which one closure cannot be), whose
     every tail value is a call the check recorded `ADOPT_CALL`
