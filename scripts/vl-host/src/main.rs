@@ -5418,6 +5418,7 @@ const HOST_FLOOR: &[(&str, FloorFn)] = &[
     ("__proc_out__", floor_proc_out),
     ("__proc_err__", floor_proc_err),
     ("__env_get__", floor_env_get),
+    ("__fs_meta__", floor_fs_meta),
 ];
 
 include!(concat!(env!("OUT_DIR"), "/floor_sigs.rs"));
@@ -5604,6 +5605,68 @@ fn floor_fs_stat(
         }
     }
     Ok(())
+}
+
+/// `__fs_meta__(path)` — the path's metadata, following links as `__fs_stat__` does: 40 bytes,
+/// little-endian: kind (i32, 0 file, 1 dir), permission bits (i32, `mode & 0o7777`), size,
+/// modified and changed times in nanoseconds since the Unix epoch, and the inode (each i64).
+/// EMPTY with `errno` set on failure. One `metadata` call, so the fields describe one moment.
+/// Where the OS has no inode, mode or change time (not unix), those read 0, 0 and `modified`.
+fn floor_fs_meta(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let path = read_u8_list(c, &args[0])?;
+    let out = match os_path(&path)
+        .and_then(|p| std::fs::metadata(&p).map_err(|err| wasi_errno_at(&err, &p)))
+    {
+        Ok(m) => {
+            f.set_errno(0);
+            meta_bytes(&m)
+        }
+        Err(code) => {
+            f.set_errno(code);
+            Vec::new()
+        }
+    };
+    results[0] = f.u8_list(c, &out)?;
+    Ok(())
+}
+
+/// Nanoseconds since the Unix epoch, saturating at the ends of i64.
+fn epoch_nanos(t: std::io::Result<std::time::SystemTime>) -> i64 {
+    match t {
+        Ok(t) => match t.duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => i64::try_from(d.as_nanos()).unwrap_or(i64::MAX),
+            Err(e) => i64::try_from(e.duration().as_nanos()).map_or(i64::MIN, |n| -n),
+        },
+        Err(_) => 0,
+    }
+}
+
+/// The 40-byte record `__fs_meta__` answers.
+fn meta_bytes(m: &std::fs::Metadata) -> Vec<u8> {
+    let kind: i32 = if m.is_dir() { 1 } else { 0 };
+    let size = i64::try_from(m.len()).unwrap_or(i64::MAX);
+    let modified = epoch_nanos(m.modified());
+    #[cfg(unix)]
+    let (mode, changed, ino) = {
+        use std::os::unix::fs::MetadataExt;
+        let ch = m.ctime().saturating_mul(1_000_000_000).saturating_add(m.ctime_nsec());
+        ((m.mode() & 0o7777) as i32, ch, m.ino() as i64)
+    };
+    #[cfg(not(unix))]
+    let (mode, changed, ino) = (0i32, modified, 0i64);
+    let mut out = Vec::with_capacity(40);
+    out.extend_from_slice(&kind.to_le_bytes());
+    out.extend_from_slice(&mode.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&modified.to_le_bytes());
+    out.extend_from_slice(&changed.to_le_bytes());
+    out.extend_from_slice(&ino.to_le_bytes());
+    out
 }
 
 /// `__fs_size__(path)` — the file's size in bytes, negative = -errno. A size is never

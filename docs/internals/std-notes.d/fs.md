@@ -187,3 +187,19 @@
     `home_dir()` on the host and `os.homedir()` on JS engines, both falling back to the passwd
     entry when `$HOME` is unset. The message is the generic `failed()` one: the floor answers one
     errno, and a second channel for the cause would cost more than it tells.
+
+### `stat` and the `__fs_meta__` floor row
+
+- **Why.** A program could read a path's kind and size but not its times, inode or mode, so
+  `tests/vl/seed_memo.test.vl` spawned `ls -i` and a user project (#13025) shelled out for a
+  modification time. One export answers all of them.
+- **One floor call, one moment.** `__fs_meta__` returns the fields as one 40-byte little-endian
+  record from one `metadata` call (kind i32, mode i32, size, modified ns, changed ns, inode i64),
+  EMPTY with the errno cell set on failure, so a caller never mixes two moments' fields and the
+  floor adds no new result type to the emitter. It follows links, as `__fs_stat__` does.
+- **Times are `Instant`s** (`std:date`'s i64 nanoseconds), re-exported, so a caller compares and
+  subtracts them with `std:date` and no unit is guessed. Access time is left out: `noatime` mounts
+  make it unreliable.
+- **Off unix** the host has no inode, mode or change time: they read 0, 0 and `modified`,
+  documented on `FileStat`, rather than a second error channel.
+- **The kind stays two-valued** (`FileKind`), as `pathKind`'s: a fifo or a device reads `file`.
