@@ -61,7 +61,7 @@ signature to borrow: written at one member's, it reaches the others at their own
   key, else a conversion entry (`fnrepConvSet`) where its own type is assignable to `sᵢ`'s (T8.3),
   else, for a member whose declaration has no environment, a conversion entry to its unit at `sᵢ`,
   or, for a capturing member, to its lambda's unit at `sᵢ` that shares the creation's environment
-  (`compiler/ir_fnrep.vl:keyUnitOf`, `memberUnitAtTy`, `sharesEnv`), else its own. A conversion entry whose unit returns a tagged set's id converts it to the
+  (`compiler/ir_fnrep.vl:keyUnitIn`, `memberUnitAtTy`, `sharesEnv`), else its own. A conversion entry whose unit returns a tagged set's id converts it to the
   closure of the member's unit at the entry's result: a generic member's is the unit keyed at
   that result's parameters (`compiler/ir_fnrep.vl:memberUnitAtTy`, through `instOf`'s key lookup),
   which mono builds for each maker the check notes converted there (`fnTagConvNote`). The decision reads a class's outcome through its live root, since the walk joins
