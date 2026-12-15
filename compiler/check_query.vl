@@ -151,7 +151,12 @@ import {
 } from "./check_types"
 import { demangleName } from "./check_suggest"
 import { strContains } from "./strutil"
-import { SCOPE_EOF, symDeclTok, symOccOfTok } from "./check_sym_occ"
+import {
+  SCOPE_EOF,
+  jwTokIsGenerated,
+  symDeclTok,
+  symOccOfTok,
+} from "./check_sym_occ"
 
 // The kind (0=variable 1=parameter 2=function) of the binding `declNode`
 // resolves to, or -1 when it is not a recorded binding — semantic-token coloring.
@@ -245,25 +250,11 @@ export function symOccCovers(i: i32, line: i32, col: i32) {
   const ec = symOccEndCol(i)
   return col >= sc && col <= ec
 }
-// The entry module's occurrence index covering (line, col), tightest span winning (a
-// name nested in a larger construct beats an outer one); -1 if the cursor is off any
-// identifier occurrence. An imported module's occurrence at the same coordinates is
-// another file's, never the cursor's (D3476).
+// The entry module's occurrence recorded at the word token covering (line, col), or -1. Keyed by
+// the token, as hover's ladder is, so every position query picks the same occurrence; an
+// imported module's occurrence at the same coordinates is another file's (D3476).
 export function symOccAt(line: i32, col: i32) {
-  let best = -1
-  let bestWidth = 0
-  let i = 0
-  while i < symOccTok.length {
-    if symOccCovers(i, line, col) && srcmapModOfTok(symOccTokOf(i)) == 0 {
-      const w = symOccEndCol(i) - symOccStartCol(i)
-      if best < 0 || w < bestWidth {
-        best = i
-        bestWidth = w
-      }
-    }
-    i = i + 1
-  }
-  return best
+  return symOccOfTok(symWordTokAt(line, col))
 }
 // The declaration occurrence index for the binding under (line, col), or -1. Drives
 // go-to-definition: jump to this occurrence's span.
@@ -513,7 +504,7 @@ function symHoverRungOfTok(tk: i32): HoverAnswer {
 }
 // The entry module's word token (an identifier or a keyword's spelling) covering (line, col),
 // end-inclusive like every position query here, or -1. Two words never touch, so one at most
-// covers; an imported module's token at the same coordinates is another file's.
+// covers; an imported module's token, or one the compiler spliced in, is not the cursor's.
 export function symWordTokAt(line: i32, col: i32): i32 {
   let i = 0
   while i < P.toks.length {
@@ -525,6 +516,7 @@ export function symWordTokAt(line: i32, col: i32): i32 {
       && t.text.length > 0
       && cqWordStart(t.text[0])
       && srcmapModOfTok(i) == 0
+      && !jwTokIsGenerated(i)
     ) {
       return i
     }
@@ -1025,30 +1017,11 @@ function symMemOfTok(tk: i32): i32 {
   if tk < 0 { return -1 }
   return symMemRowOfTok[tk] ?? -1
 }
-// The recorded member access whose property name covers (line, col), narrowest span
-// first, or -1. One home for the walk, because signature help asks the same question
-// of the same table, and two copies of a containment rule is how two surfaces come to
-// disagree about which member a cursor is on.
+// The recorded member access whose property name is the word token covering (line, col), or -1.
+// Signature help and hover ask this one question by the token, so they cannot pick different
+// members for one cursor.
 function symMemIxAt(line: i32, col: i32) {
-  let best = -1
-  let bestW = 0
-  let i = 0
-  while i < symMemNode.length {
-    if (
-      symMemLine[i] == line
-      && col >= symMemCol[i]
-      && col <= symMemEndCol[i]
-      && symMemInEntry(i)
-    ) {
-      const w = symMemEndCol[i] - symMemCol[i]
-      if best < 0 || w < bestW {
-        best = i
-        bestW = w
-      }
-    }
-    i = i + 1
-  }
-  return best
+  return symMemOfTok(symWordTokAt(line, col))
 }
 // Whether member access `i` is in the entry document, whose coordinates a position query
 // names; an imported module's access at the same line and column is another file's (D3324).
