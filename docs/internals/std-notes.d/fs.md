@@ -200,6 +200,7 @@
 - **Times are `Instant`s** (`std:date`'s i64 nanoseconds), re-exported, so a caller compares and
   subtracts them with `std:date` and no unit is guessed. Access time is left out: `noatime` mounts
   make it unreliable.
-- **Off unix** the host has no inode, mode or change time: they read 0, 0 and `modified`,
+- **Off unix** the host has no inode or change time: they read 0 and `modified`, and the mode is
+  synthesized from the read-only bit (0o444 or 0o666, plus 0o111 for a directory) as Go and Node do;
   documented on `FileStat`, rather than a second error channel.
 - **The kind stays two-valued** (`FileKind`), as `pathKind`'s: a fifo or a device reads `file`.

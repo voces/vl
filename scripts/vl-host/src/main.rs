@@ -5611,7 +5611,8 @@ fn floor_fs_stat(
 /// little-endian: kind (i32, 0 file, 1 dir), permission bits (i32, `mode & 0o7777`), size,
 /// modified and changed times in nanoseconds since the Unix epoch, and the inode (each i64).
 /// EMPTY with `errno` set on failure. One `metadata` call, so the fields describe one moment.
-/// Where the OS has no inode, mode or change time (not unix), those read 0, 0 and `modified`.
+/// Off unix: the inode reads 0, the change time `modified`, and the mode is synthesized from the
+/// read-only bit.
 fn floor_fs_meta(
     f: &Floor,
     c: &mut Caller<'_, ()>,
@@ -5657,8 +5658,12 @@ fn meta_bytes(m: &std::fs::Metadata) -> Vec<u8> {
         let ch = m.ctime().saturating_mul(1_000_000_000).saturating_add(m.ctime_nsec());
         ((m.mode() & 0o7777) as i32, ch, m.ino() as i64)
     };
+    // Off unix the mode is synthesized from the read-only bit, as Go and Node do.
     #[cfg(not(unix))]
-    let (mode, changed, ino) = (0i32, modified, 0i64);
+    let (mode, changed, ino) = {
+        let rw: i32 = if m.permissions().readonly() { 0o444 } else { 0o666 };
+        (if m.is_dir() { rw | 0o111 } else { rw }, modified, 0i64)
+    };
     let mut out = Vec::with_capacity(40);
     out.extend_from_slice(&kind.to_le_bytes());
     out.extend_from_slice(&mode.to_le_bytes());
