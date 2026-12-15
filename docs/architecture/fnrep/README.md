@@ -672,6 +672,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`held-shared-set`): the builder's closure-to-id cross (`compiler/ir_build.vl:tagCrossTakes`,
   through `tagCloTy`) finds the members on a tagged type, not the class the decision decided at the
   node. Removed by FNREP R4-5a when the cross reads the decided class at its node.
+- The tag decision's two-result rule re-derives each conversion row's instance result
+  (`compiler/check_fn_tag.vl:ftConvAsIs`, a member re-instanced at the row's parameters) beside the
+  conversion entry's own instancing in mono; the two must agree, and a row that cannot be judged
+  stops counting. Removed when both read one instance result per row.
 - The tag decision reads `ADOPT_CALL` through its own index (`compiler/check_fn_tag_sig.vl:ftDeliveriesNew`)
   beside the instance side's (`compiler/inst_adopt.vl:instAdoptCallAt`), which also follows a
   rewrite's copy to its source and drops a term whose destination is open; the two disagree there.
