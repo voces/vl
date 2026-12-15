@@ -31,19 +31,29 @@ exports it as `hoverTypeStrAt`; the language server's hover prints that export's
 with no rung or filter of its own. `symHoverAnswerAt` returns the rung that answered with the text, and
 `vl type` reads it for the record's kind, so the label and the type come from one decision.
 
-**Positions from names.** `vl type` (`compiler/cli_type.vl`) adds no type logic. It turns a query
-into positions and asks the ladder at each:
+**One listing per file.** `vl type` (`compiler/cli_type.vl`) adds no type logic. After the check
+it writes the file's listing: one row per identifier token of the entry module that the ladder
+answers for, holding that answer (rung and text, asked at the token's start), the token's span,
+and, for a declaration, its dotted path (the declaration's name behind the names of the
+declarations whose nodes enclose it: `fn.local`, `foos.v`) and kind. The ladder's answer is a
+function of the token, not of the column inside it, since every rung finds its occurrence,
+member or type name by the token that covers the position. Every query is a filter over the
+listing:
 
-- a name is matched against each entry-module value binding's dotted path, the declaration's name
-  behind the names of the declarations whose nodes enclose it (`fn.local`, `foos.v`); a query
-  matches a path it is a dot-separated suffix of, so a bare name finds a local too;
-- `--at L:C` asks at that position directly, so a use answers as hover on it does;
-- no query lists every value binding in the entry module, each with the path that names it.
+- a name selects the declaration rows whose path it is a dot-separated suffix of, so a bare name
+  finds a local too;
+- `--at L:C` selects the row whose token covers the position, so a use answers as hover on it;
+- no query selects every declaration row.
 
 Positions are 1-based lines and byte columns, as `vl check` reports them.
 
-The record carries the name, path, kind (the binding kind the checker recorded), hover's type text
-and the name's span.
+**The listing is cached per file.** The listing depends on the file and its import closure only,
+never on the query, so the host keeps one per file in its compile cache (kind `type`): keyed on the
+seed, the entry path, the root and the cwd, and replayed against every module the listing's check
+read. A query is three seed passes: the entry path (`--entry`), the listing (`--listing`, the
+cached action), and the filter (`--listing-in`, the listing on stdin). With the cache off, one
+pass builds the listing in-process and filters it, through the same writer and filter, so a cached
+answer and an uncached one are the same rows.
 
 ## Gaps
 
