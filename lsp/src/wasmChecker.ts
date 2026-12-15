@@ -474,9 +474,9 @@ export type WasmChecker = {
     includeDeclaration: boolean,
   ) => Promise<WasmRange[]>;
   /**
-   * Hover-types (Stage 2): the rendered type string of the binding under the
-   * cursor, or undefined when the cursor is off any tracked binding / no type was
-   * retained / the seed predates the exports.
+   * Hover-types: the seed's hover type text under the cursor (`hoverTypeStrAt`: a
+   * binding's, else a member access's, else a `type` name's), the same text `vl type`
+   * prints. Undefined when no rung answers or the seed predates the exports.
    */
   hoverTypeAt: (
     source: string,
@@ -1425,13 +1425,14 @@ export const createWasmChecker = (
   ): Promise<string | undefined> => {
     const exp = instantiate();
     if (exp === undefined || !speaksAbi(exp) || !hasSymbols(exp) ||
-      typeof exp.typeStrAt !== "function") {
+      typeof exp.hoverTypeStrAt !== "function") {
       return undefined;
     }
     await ensurePrepared(exp, source, entryKey, read);
-    const len = exp.typeStrAt(line + 1, seedCol(source, line, character));
+    // The seed's whole type ladder (binding, member, type name), the text `vl type` prints.
+    const len = exp.hoverTypeStrAt(line + 1, seedCol(source, line, character));
     if (len <= 0) return undefined;
-    return readString(len, (j) => exp.typeStrCharAt(j));
+    return readString(len, (j) => exp.hoverTypeStrCharAt(j));
   };
 
   const constAt = async (

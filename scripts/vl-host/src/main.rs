@@ -10337,7 +10337,7 @@ fn real_main() -> Result<()> {
             Ok(())
         }
         // The pump's own commands read their whole command line, `--help` included, in the seed.
-        Some("fmt" | "check" | "test" | "addr2line") => from_compiler(cli_pump(&args[1..])),
+        Some("fmt" | "check" | "test" | "type" | "addr2line") => from_compiler(cli_pump(&args[1..])),
         // Everything else is parsed by the seed too (`compiler/cli_args.vl`), which prints help
         // and every usage error itself.
         _ => {
