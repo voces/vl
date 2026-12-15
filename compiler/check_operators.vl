@@ -508,7 +508,7 @@ import {
   voidValueErr,
   widenLitTy,
 } from "./check_relate_core"
-import { calleeNamesDecl } from "./check_hand_back"
+import { rcwCallSites } from "./check_record_writes"
 import { holeParamDecl } from "./check_tp_join"
 import {
   deadArmNote,
@@ -4750,29 +4750,32 @@ export function isTestedAt(
 
 // Whether some call of the function declaring parameter hole `h` hands it an empty list literal:
 // the one value whose list test reads no element.
-function holeGetsEmptyList(h: i32): boolean {
+function emptyListHandedTo(h: i32): boolean {
   const v = if h >= 0 && h < T.tys.length { tyAt(h) } else { null }
   if !(v is TyVar) { return false }
   const d = holeParamDecl(v.tvName)
   const fd = if d >= 0 { nodeAt(d) } else { null }
   if !(fd is FuncDecl) { return false }
-  let pi = -1
-  for q, i in fd.fnParams {
-    const pn = nodeAt(q)
-    if pn is Param && nodeTyIxOf(q) == h { pi = i }
+  // A parameter's hole is named after its position: `?<fn>.<index>`.
+  let dot = v.tvName.length - 1
+  while dot > 0 && v.tvName.charCodeAt(dot) != 46 { dot = dot - 1 }
+  let pi = if dot > 0 && dot + 1 < v.tvName.length { 0 } else { -1 }
+  let k = dot + 1
+  while pi >= 0 && k < v.tvName.length {
+    const ch = v.tvName.charCodeAt(k)
+    pi = if ch >= 48 && ch <= 57 { pi * 10 + ch - 48 } else { -1 }
+    k = k + 1
   }
-  if pi < 0 { return false }
-  let x = 0
-  while x < P.nodes.length {
-    const c = nodeAt(x)
-    if c is Call
-      && pi < c.callArgs.length
-      && c.callFn >= 0
-      && calleeNamesDecl(c.callFn) == d {
-      const a = nodeAt(parenPeelIx(c.callArgs[pi]))
+  if pi >= fd.fnParams.length { pi = -1 }
+  const sites: i32[] = []
+  if pi < 0 || rcwCallSites(d, sites) >= 0 { return false }
+  for e in sites {
+    const c = nodeAt(e / 2)
+    const ai = pi - e % 2
+    if c is Call && ai >= 0 && ai < c.callArgs.length {
+      const a = nodeAt(parenPeelIx(c.callArgs[ai]))
       if a is ArrayLit && a.arrElems.length == 0 { return true }
     }
-    x = x + 1
   }
   return false
 }
@@ -4865,7 +4868,7 @@ function checkIsExprAt(n: IsExpr, ix: i32) {
       if bt >= 0
         && !elabCapLive()
         && !assignable(bt, chkTy)
-        && holeGetsEmptyList(objTy) {
+        && emptyListHandedTo(objTy) {
         const on = nodeAt(n.isObj)
         const nm = if on is Ident { "`" + on.identName + "`" } else { "the operand" }
         tErr(
