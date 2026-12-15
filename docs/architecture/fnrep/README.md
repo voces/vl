@@ -259,7 +259,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     that does (`ftParamOnlyCalled`), and it is neither stored nor met by a closure nor held by a
     capture cell, it is an id, each call dispatching to the member's instance at its signature, a
     lambda member included. A whole delivery (an escape at a closed function
-    type, a value bound under a written type, a record literal's field) makes a set an extern only
+    type, a bare hole read off a parameter included, which carries the sets the callers hand that
+    parameter (`ftEscSets` over `ftHoleRootTys`); a value bound under a written type; a record
+    literal's field) makes a set an extern only
     where one closure represents it (`compiler/check_fn_tag_sig.vl:ftCloCovers`): not where a member
     has no one signature and the destination takes each member at its own (two or more members at a
     closed function type, or a record literal's field); not where a join, or a lambda, one storage,
@@ -531,6 +533,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   derived-hole table's place reads and results (`HDW_PLACE_RESULT`), so a value join of a place and
   the parameter (`if c { xs[0] } else { h }`) is no call of the set; folds into FNREP R4-6, whose
   IR decision reads each instance's calls.
+- Gap: a bare hole delivered at a closed function type carries only what a direct call hands its
+  parameter (`ftHoleRootTys` over `ftValueCalls`' handed table): a hand-off through another hole
+  parameter (`apply(run, v)`) or a call through a record field's lambda records none, so that
+  delivery reads no set; folds into FNREP R4-6.
 - Gap: the check's rule makes a set an extern where any one of its whole deliveries passes
   `ftCloCovers`, not only where every delivery does; it folds into one per-set decision over the
   gathered deliveries, removed with the check's rule by FNREP R4-6.
