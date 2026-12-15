@@ -275,9 +275,13 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     closed function type, or a record literal's field); not where a join, or a lambda, one storage,
     is delivered at two function types and a member's type, holding a hole or a type parameter,
     takes its signature from there, nor where a set is handed to callbacks at two closed function
-    types (`ftSigsAgree`); and, at a function type, not where a set the extern worklist
-    reaches from it by nesting or a slot join is such a set or holds members that return differing
-    types at the delivery's parameters (`ftRetsApart`). A delivery of the result set of a maker the
+    types (`ftSigsAgree`); and, at the function type the delivery holds the set at (the
+    delivery's own, or the list element or map value slot a literal holds it in), not where a set
+    the extern worklist reaches from it by nesting or a slot join is such a set, holds members
+    that return differing types at the slot's parameters (`ftRetsApart`), or is called by value at
+    another signature or through a callee typed at an inference hole. A value written into a
+    container (`.set`, `.push`, `.unshift`, `b[k] = v`) is delivered at the receiver's closed slot
+    type. A delivery of the result set of a maker the
     check converts at two or more closed results (`compiler/check_elab_cap.vl:fnTagConvSetsApart`,
     each conversion entry reading its result through the set, which one closure cannot be), whose
     every tail value is a call the check recorded `ADOPT_CALL`
