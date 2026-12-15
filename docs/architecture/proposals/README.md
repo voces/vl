@@ -38,7 +38,6 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`home-methods`](home-methods.md) | a built-in head's home module is its STD1 module, so a list's or a string's method call nothing in scope takes finds its std export with no import |
 | [`field-defaults`](field-defaults.md) | a field's default is part of the record type's structure, read only by an object literal |
 | [`trig-names`](trig-names.md) | an undeclared stem of width-suffixed std exports is answered with those exports and the import |
-| [`for-patterns`](for-patterns.md) | a pattern is a spelling of field reads of one value: each name bound as its plain spelling would be |
 
 ## Lifecycle
 

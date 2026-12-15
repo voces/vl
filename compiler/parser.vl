@@ -2884,11 +2884,21 @@ function parsePatternFields(): PatParse {
   return out
 }
 
-// The unnameable temporary a pattern binds: `%` is no identifier character, so no source name
-// resolves to it.
-function patTempName(): string {
+// The unnameable temporary a pattern binds, spelled as the pattern so a message about it reads as
+// written: braces and blanks are no identifier characters, so no source name resolves to it. A
+// serial keeps two equal patterns in one scope apart.
+function patTempName(pp: PatParse): string {
   patSerial = patSerial + 1
-  return "pat%" + i32ToStr(patSerial)
+  let t = "{"
+  let i = 0
+  while i < pp.fields.length {
+    if i > 0 { t = t + "," }
+    t = t + " " + pp.fields[i]
+    if pp.names[i] != pp.fields[i] { t = t + ": " + pp.names[i] }
+    i = i + 1
+  }
+  if patSerial > 1 { return t + " }#" + i32ToStr(patSerial) }
+  return t + " }"
 }
 
 // One binding per pattern name, `kw name = temp.field`, anchored at the name's token.
@@ -2920,7 +2930,7 @@ function parseLetPattern(kw: string, p0: i32): i32 {
       { msg: "a record pattern needs a value: `" + kw + " { … } = v`", at: P.pos },
     )
   }
-  const temp = patTempName()
+  const temp = patTempName(pp)
   const ix = mkLet("const", temp, ty, init, p0)
   patKw[ix] = kw
   patFields[ix] = pp.fields
@@ -4433,9 +4443,11 @@ function oneStmtBlock(): i32 {
   const one: i32[] = []
   const oneSink = brkValSink
   brkValSink = one
+  for b in patBodyHead { one.push(b) }
+  patBodyHead = []
   const ps = parseStmt()
   brkValSink = oneSink
-  one.push(ps)
+  pushStmt(one, ps)
   btDepth = btDepth - 1
   btTrimTo(btSaved)
   return mkBlock(one, -1)
@@ -5066,7 +5078,7 @@ function parseFor(label: string) {
   if peekKind() == "LBRACE" || peekKind() == "LBRACK" {
     pat = parsePatternFields()
     patted = true
-    v = patTempName()
+    v = patTempName(pat)
   } else {
     vTok = bindNameTok("a loop variable")
     if vTok >= 0 { v = textAt(vTok) }
@@ -5779,7 +5791,11 @@ export function parseStmt() {
     if getterFollowsAt(P.pos) { return parseGetter(true) }
     if peekKind() == "FUNCTION" { return exportDeclAdd(parseFunc()) }
     if peekKind() == "LET" || peekKind() == "CONST" {
-      return exportDeclAdd(parseLet())
+      const lx = parseLet()
+      // A pattern exports the names it binds, never its temporary.
+      if (patKw[lx] ?? "") == "" { return exportDeclAdd(lx) }
+      for b in patPending { exportDeclAdd(b) }
+      return lx
     }
   }
   const k = peekKind()

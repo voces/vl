@@ -1,12 +1,12 @@
 # Record patterns in `const`, `let` and `for` (`for-patterns`)
 
-[Architecture](../README.md) › [Proposals](README.md) › `for-patterns`
+[Architecture](README.md) › `for-patterns`
 
-**Status:** planned
+**Status:** built
 
-**Spec it would change:** [records.md T6.3](../../spec/records.md#t6-3) (no tuples; no
-destructuring), [statements.md](../../spec/statements.md) S2 (declarations), S3.3 (one binding per
-name in a scope) and S5.4/S5.5 (`for`), [OPEN-QUESTIONS Q16](../../spec/OPEN-QUESTIONS.md#q16)
+**Spec it would change:** [records.md T6.3](../spec/records.md#t6-3) (no tuples; no
+destructuring), [statements.md](../spec/statements.md) S2 (declarations), S3.3 (one binding per
+name in a scope) and S5.4/S5.5 (`for`), [OPEN-QUESTIONS Q16](../spec/OPEN-QUESTIONS.md#q16)
 (tuple types). T6.3's "no tuple syntax" is owner-set and stays; its "no destructuring" half is
 not owner-set, so it is this proposal's to change.
 
@@ -58,11 +58,26 @@ can fail; a hidden temporary that captures or is captured by a user name.
 
 ## Interface
 
-- **Producer:** the parser keeps a pattern node (`compiler/parser.vl:parseFor` and the declaration
-  parser), so `vl fmt`, hover and rename see what was written.
-- **Readers:** the binder (`compiler/bind.vl:bindProgram`) desugars it to one binding of an
-  unnameable temporary plus one field read per name, the temporary declared in the scope so no
-  user name resolves to it; the checker, narrowing and codegen see only the field reads.
+- **Producer:** the parser (`compiler/parser.vl:parseLetPattern`, `parsePatternFields`,
+  `patBindings`; the `for` arm of `parseFor`). A pattern binds one temporary, spelled as the
+  pattern (braces and blanks make it unnameable), and one ordinary `kw name = temp.field`
+  `LetDecl` per name, anchored at the name's token (`mkDeclNameTok`). A `const`/`let` pattern's
+  bindings follow its statement (`pushStmt`, every statement list including a recovered one-statement
+  body); a `for` pattern's bindings open the loop body. Under `export`, the bindings are exported,
+  never the temporary, and the driver's token scan records the bound names
+  (`compiler/driver.vl:modExportPattern`).
+- **Readers:** every pass after the parser sees only the desugared bindings and field reads. The
+  one reader of the written form is `vl fmt` (`compiler/format.vl:letHeadName`, `patText`,
+  `fmtVisible`), through side tables in `compiler/ast.vl` (`patKw`, `patFields`, `patNames`,
+  `patGenerated`), reset with the declaration-token table.
+
+## Why the parser, not the binder
+
+A desugar in the binder would keep one pattern node, but every pass after it would then need a
+pattern arm or a rewritten tree; desugaring where statements are built leaves the checker,
+narrowing, the emitter and the LSP's binding queries unchanged, at the cost of the side tables
+the formatter reads. The cost to watch: a formatter path that reads a block's statements without
+`fmtVisible` would print the generated bindings.
 
 ## Prior art
 
