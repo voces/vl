@@ -352,9 +352,10 @@ function tag(a) { return a + "!" }
 print(tag(1)) // refused: operator '+' is not defined for i32 and string
 ```
 
-> Why: An unannotated parameter and an unbounded `<T>` are one hole, so deleting `<T>` never
-> changes what a program means. A function no call instances still builds because an unconstrained
-> hole has one default, and it applies here as it does everywhere else.
+> Why: An unannotated parameter and an unbounded `<T>` are one hole, so deleting `<T>` changes what
+> a program means only where the body hands the parameter to a closed destination, below. A
+> function no call instances still builds because an unconstrained hole has one default, and it
+> applies here as it does everywhere else.
 
 > Status: check leaves the uninstanced function's type open and the default is applied in
 > emit (D16898). A body that does not check at the default is built with no body (D16927).
@@ -374,8 +375,40 @@ if s != null {
 }
 ```
 
-> Why: Inference runs from a value to the places it reaches, not back from a place to the
-> parameter written into it.
+> Why: A nullable place admits every instance's own type, so it holds no one type to bind.
+
+A hole parameter its body delivers to a closed destination of one representation is bound there
+at each call, ahead of its argument, and the argument is delivered at that type as at an
+annotated parameter: a literal argument is built at it ([records.md §T4.5](records.md#t4-5)).
+Such a destination is a call's parameter, an annotated binding or field, or a declared result. The first
+one in the body binds the parameter, and every other must admit that type. A union of several
+representations is a choice, not a destination, and so is a write into a `T | null` place
+(above): there each call instances the function at its argument's own type. A declared `<T>` is
+never bound this way.
+
+```vl
+type W = { x: f64 }
+function widen(p) {
+  const w: W = p
+  return w.x
+}
+print(widen({ x: 1 })) // prints 1
+```
+
+```vl
+type W = { x: f64 }
+function widenT<T>(p: T): f64 {
+  const w: W = p // refused: {x: i32} is not W: they store field `x` differently (`i32` into `f64`), and a record is shared, not copied, so only a fresh record widens
+  return w.x
+}
+print(widenT({ x: 1 }))
+```
+
+> Why: A hole has no declared type, so the first closed place its body hands it to is the only
+> statement of the type it needs, and binding there lets a literal argument be built at it. A
+> declared `<T>` promises a body that works at every type its callers pick, and that parametricity
+> is worth more than the two spellings agreeing. A union destination has no one type to bind, so
+> each call's argument decides it.
 
 <a id="t9-6"></a>**T9.6** A call binds its callee's type parameters from its arguments. Where the
 arguments' uses of one parameter differ only by a lossless numeric widening (`i32` to `i64` or
