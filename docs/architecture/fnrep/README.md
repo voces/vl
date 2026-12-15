@@ -248,7 +248,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     a closure there unless its value calls pass two signatures). A one-member set whose calls
     pass two signatures (`ftCalledAtTwoSigs` over `compiler/check_fn_tag_sig.vl:ftValueCalls`, the
     producer of a set's calls, which follows what a call hands a parameter through a `const`-bound
-    callee, a call through a hole parameter, a hand-off to another parameter and an alias of one) has
+    callee, a call through a hole parameter or a place read off one (a field, an element or map
+    value, a map's `.values()`, a `for` variable: `ftPlaceTyAt` walks what the caller hands down the
+    place), a hand-off to another parameter and an alias of one) has
     no one closure: where a function's one closure body takes it at a parameter and its member has no
     one signature, it is a closure at several keys, no per-signature instance existing there, and a
     call handing that function a closure does not reach the instance at its rep (`ftSetOffRep`);
