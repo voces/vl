@@ -1,0 +1,1 @@
+- `vl run --profile[=<out>]` samples the user program with wasmtime's guest profiler and writes a Firefox-profiler JSON (default `vl-profile.json`); it prints the compile and run times and the program's GC collections and peak live set. `--profile=perf` and `--profile=jitdump` write maps for Linux `perf`. Documented in `docs/cli.md` and `docs/guide/costs.md`.

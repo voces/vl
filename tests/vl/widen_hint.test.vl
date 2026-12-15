@@ -1,0 +1,644 @@
+// Every fix the container rule prints must build, and build the right value (D2161, D2196). A
+// refused list widening names up to three fixes: "Declare the destination `X` for a read-only
+// view", "copy it with `.map(F)`" and "Build the source as `X`". This refuses each case at a
+// binding and at an argument, reads every fix out of the message, applies it mechanically, and
+// requires the result to print the expected element of the delivered value. A printed fix this
+// suite cannot apply is itself a failure. `@X@` in a value marks the inner list a `.map` copy
+// applies to; without one, the copy applies to the whole value.
+
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import { IoError, readTextFile } from "std:fs"
+import { Json, parseJson } from "std:json"
+import { EnvOverride, ProcessOutput, runProgramWith } from "std:process"
+import { indexOfFrom, join, split, startsWith, trim } from "std:str"
+import { env, makeDir, scratchDir, writeIn } from "./support/harness"
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+// One declaration per line, so a "Build the source" fix can re-declare exactly one of them.
+const PRELUDE = [
+  "type C = { n: i32 }",
+  "type Circle = { r: i32 }",
+  "type Sq = { s: i32 }",
+  "type Shape = Circle | Sq",
+  "type K = \"a\" | \"b\"",
+  "type H = { xs: (C | null)[] }",
+  "const cs: C[] = [{ n: 1 }]",
+  "const ns: i32[] = [1, 2]",
+  "const fs: f32[] = [1.5]",
+  "const rs: Circle[] = [{ r: 2 }]",
+  "const ss: string[] = [\"a\"]",
+  "const ks: K[] = [\"a\"]",
+  "const bs: boolean[] = [true]",
+  "const nss: i32[][] = [[1]]",
+  "const css: C[][] = [[{ n: 1 }]]",
+  "const wr: Circle[] = [{ r: 3 }]",
+  "wr.push({ r: 4 })",
+  "function mkc(): Circle[] { return [{ r: 5 }] }",
+]
+
+// `want` names the fixes the message must offer ("readonly", "map", "build"); every fix it
+// offers must run either way. `pin` also refuses through a generic `T[]` the call pins, which
+// must print the same fixes (D3402).
+type Case = {
+  dst: string,
+  val: string,
+  want: string[],
+  show: string,
+  out: string,
+  pin: boolean,
+}
+
+const nnC = "const e = w[0]\nif e != null { print(e.n) }"
+const circ = "const e = w[0]\nif e is Circle { print(e.r) }"
+const nnV = "const e = w[0]\nif e != null { print(e) }"
+
+function cs(): Case[] {
+  return [
+    {
+      dst: "(C | null)[]",
+      val: "cs",
+      want: ["readonly", "map"],
+      show: nnC,
+      out: "1",
+      pin: false,
+    },
+    {
+      dst: "f64[]",
+      val: "ns",
+      want: ["readonly", "map"],
+      show: "print(w[1] / 4.0)",
+      out: "0.5",
+      pin: true,
+    },
+    {
+      dst: "i64[]",
+      val: "ns",
+      want: ["readonly", "map"],
+      show: "print(w[1])",
+      out: "2",
+      pin: false,
+    },
+    {
+      dst: "f64[]",
+      val: "fs",
+      want: ["readonly", "map"],
+      show: "print(w[0])",
+      out: "1.5",
+      pin: false,
+    },
+    {
+      dst: "Shape[]",
+      val: "rs",
+      want: ["readonly", "map"],
+      show: circ,
+      out: "2",
+      pin: false,
+    },
+    {
+      dst: "(Shape | null)[]",
+      val: "rs",
+      want: ["readonly", "map"],
+      show: "const e = w[0]\nif e != null {\n  if e is Circle { print(e.r) }\n}",
+      out: "2",
+      pin: false,
+    },
+    {
+      dst: "(string | null)[]",
+      val: "ss",
+      want: ["readonly", "map"],
+      show: nnV,
+      out: "a",
+      pin: false,
+    },
+    {
+      dst: "(K | null)[]",
+      val: "ks",
+      want: ["readonly", "map"],
+      show: nnV,
+      out: "a",
+      pin: false,
+    },
+    {
+      dst: "(boolean | null)[]",
+      val: "bs",
+      want: ["readonly", "map"],
+      show: nnV,
+      out: "true",
+      pin: false,
+    },
+    // `.map` into a nullable union arm builds (D2193), and into a nullable list (D12901).
+    {
+      dst: "(Circle | null)[]",
+      val: "rs",
+      want: ["readonly", "map"],
+      show: "const e = w[0]\nif e != null { print(e.r) }",
+      out: "2",
+      pin: false,
+    },
+    {
+      dst: "(i32[] | null)[]",
+      val: "nss",
+      want: ["readonly", "map"],
+      show: "const e = w[0]\nif e != null { print(e[0]) }",
+      out: "1",
+      pin: false,
+    },
+    // nested: the readonly fix names the outer list too
+    {
+      dst: "(C | null)[][]",
+      val: "css",
+      want: ["readonly"],
+      show: "const e = w[0][0]\nif e != null { print(e.n) }",
+      out: "1",
+      pin: false,
+    },
+    {
+      dst: "(C | null)[][]",
+      val: "[@cs@]",
+      want: ["readonly", "map"],
+      show: "const e = w[0][0]\nif e != null { print(e.n) }",
+      out: "1",
+      pin: false,
+    },
+    {
+      dst: "f64[][]",
+      val: "nss",
+      want: ["readonly"],
+      show: "print(w[0][0] / 4.0)",
+      out: "0.25",
+      pin: false,
+    },
+    // nullable destinations: a shared list and a converting copy may each be a nullable view
+    // (D2196)
+    {
+      dst: "(C | null)[] | null",
+      val: "cs",
+      want: ["readonly", "map"],
+      show: "if w != null {\n  const e = w[0]\n  if e != null { print(e.n) }\n}",
+      out: "1",
+      pin: false,
+    },
+    {
+      dst: "Shape[] | null",
+      val: "rs",
+      want: ["readonly", "map"],
+      show: "if w != null {\n  const e = w[0]\n  if e is Circle { print(e.r) }\n}",
+      out: "2",
+      pin: false,
+    },
+    {
+      dst: "f64[] | null",
+      val: "ns",
+      want: ["readonly", "map"],
+      show: "if w != null { print(w[1] / 4.0) }",
+      out: "0.5",
+      pin: false,
+    },
+    // a record field reached through a literal: the copy applies to the field's value
+    {
+      dst: "H",
+      val: "{ xs: @cs@ }",
+      want: ["map"],
+      show: "const e = w.xs[0]\nif e != null { print(e.n) }",
+      out: "1",
+      pin: false,
+    },
+    // a written source, or a call result, cannot take the readonly copy: `.map` or a rebuild
+    {
+      dst: "Shape[]",
+      val: "wr",
+      want: ["map"],
+      show: "const e = w[1]\nif e is Circle { print(e.r) }",
+      out: "4",
+      pin: false,
+    },
+    {
+      dst: "Shape[]",
+      val: "mkc()",
+      want: ["map"],
+      show: circ,
+      out: "5",
+      pin: false,
+    },
+  ]
+}
+
+// The program at position `pi`: 0 a binding, 1 an argument, 2 an argument reached through a
+// generic list parameter (a `pin` case only).
+function pos(pi: i32, dst: string, val: string, show: string): string {
+  if pi == 0 { return "const w: " + dst + " = " + val + "\n" + show + "\n" }
+  if pi == 1 {
+    return "function take(w: "
+      + dst
+      + ") {\n"
+      + show
+      + "\n}\ntake("
+      + val
+      + ")\n"
+  }
+  return "function take(w: "
+    + dst
+    + ") {\n"
+    + show
+    + "\n}\nfunction via<T>(v: T[]) { take(v) }\nvia("
+    + val
+    + ")\n"
+}
+
+function plain(val: string): string { return join(split(val, "@"), "") }
+
+// `val` with its first `@X@` replaced by `X<f>`, or `(val)<f>` when it marks none.
+function mapped(val: string, f: string): string {
+  const a = indexOfFrom(val, "@", 0)
+  if a >= 0 {
+    const b = indexOfFrom(val, "@", a + 1)
+    if b >= 0 {
+      return val.slice(0, a)
+        + val.slice(a + 1, b)
+        + f
+        + val.slice(b + 1, val.length)
+    }
+  }
+  return "(" + val + ")" + f
+}
+
+// The text between `head` and the next backtick, at the first `head` that has one after it,
+// or null (the regex `head([^`]*)``).
+function quoted(msg: string, head: string): string | null {
+  let from = 0
+  while true {
+    const k = indexOfFrom(msg, head, from)
+    if k < 0 { return null }
+    const s = k + head.length
+    const e = indexOfFrom(msg, "`", s)
+    if e >= 0 { return msg.slice(s, e) }
+    from = k + 1
+  }
+}
+
+// The `.map(...)` a message's "opy it with `.map(F)`" offers (the regex
+// "opy it with `(\.map\([^`]*\))`"), or null.
+function mapFix(msg: string): string | null {
+  let from = 0
+  const head = "opy it with `"
+  while true {
+    const k = indexOfFrom(msg, head, from)
+    if k < 0 { return null }
+    const s = k + head.length
+    const e = indexOfFrom(msg, "`", s)
+    if e >= 0 {
+      const body = msg.slice(s, e)
+      if startsWith(body, ".map(")
+        && body.length >= 6
+        && body[body.length - 1] == 41 {
+        return body
+      }
+    }
+    from = k + 1
+  }
+}
+
+function isWordChar(c: i32): boolean {
+  return (c >= 48 && c <= 57)
+    || (c >= 65 && c <= 90)
+    || (c >= 97 && c <= 122)
+    || c == 95
+}
+
+function isWord(s: string): boolean {
+  if s.length == 0 { return false }
+  let i = 0
+  while i < s.length {
+    if !isWordChar(s[i]) { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// The prelude with the declaration `val` names re-typed to `ty`, or null when `val` names none.
+function rebuilt(val: string, ty: string): string[] | null {
+  let name = ""
+  let call = false
+  if val.length > 2
+    && val.slice(val.length - 2, val.length) == "()"
+    && isWord(val.slice(0, val.length - 2)) {
+    name = val.slice(0, val.length - 2)
+    call = true
+  } else if isWord(val) {
+    name = val
+  } else {
+    return null
+  }
+  let head = "const " + name + ": "
+  let stop = "="
+  if call {
+    head = "function " + name + "(): "
+    stop = "{"
+  }
+  const out: string[] = []
+  let found = false
+  for l in PRELUDE {
+    let line = l
+    if !found && startsWith(l, head) {
+      const e = indexOfFrom(l, stop, head.length)
+      if e >= 0 {
+        found = true
+        line = head + ty + " " + stop + l.slice(e + 1, l.length)
+      }
+    }
+    out.push(line)
+  }
+  if !found { return null }
+  return out
+}
+
+function write(
+  dir: string,
+  tag: string,
+  prelude: string[],
+  src: string,
+): string {
+  return writeIn(dir, tag + ".vl", join(prelude, "\n") + "\n" + src)
+}
+
+function cold(): EnvOverride[] {
+  return [
+    { name: "VL_NO_COMPILE_CACHE", value: "1" },
+    { name: "RUST_BACKTRACE", value: "0" },
+  ]
+}
+
+function spawn(args: string[], edits: EnvOverride[]): ProcessOutput {
+  const r = runProgramWith(
+    env("VL_BIN"),
+    args,
+    { cwd: root(), stdin: null, env: edits },
+  )
+  if r is IoError { fail("could not start vl: " + r.msg) }
+  return r
+}
+
+type Rec = { exit: i32, errors: string[] }
+
+// `vl check --batch --json` over `files`, from the checkout root, one record per file in order
+// (tests/support/checkBatch.ts's contract): each file's exit and error-severity messages.
+function checkBatch(files: string[]): Rec[] {
+  const args = ["check", "--batch", "--json"]
+  for f in files { args.push(f) }
+  args.push("--compiler")
+  args.push(env("VL_COMPILER_WASM"))
+  const edits = cold()
+  edits.push({ name: "NO_COLOR", value: "1" })
+  const r = spawn(args, edits)
+  const recs: Rec[] = []
+  for l in split(decodeUtf8Lossy(r.stdout), "\n") {
+    if trim(l) == "" { continue }
+    const j = parseJson(l)
+    if !(j is { [string]: Json }) {
+      fail(
+        "check --batch: a line is not JSON (exit \{r.code}): "
+          + l
+          + "\nstderr:\n"
+          + decodeUtf8Lossy(r.stderr),
+      )
+    }
+    const file = j["file"]
+    const exit = j["exit"]
+    const diags = j["diagnostics"]
+    if !(file is string) || !(exit is f64) || !(diags is Json[]) {
+      fail("check --batch: not a {file, exit, diagnostics} record: " + l)
+    }
+    const errors: string[] = []
+    for d in diags {
+      if d is { [string]: Json } {
+        const sev = d["severity"]
+        const m = d["message"]
+        if sev is string && sev == "error" && m is string { errors.push(m) }
+      }
+    }
+    recs.push({ exit: exit as! i32, errors: errors })
+    if file != files[recs.length - 1] {
+      fail(
+        "check --batch: record \{recs.length} is "
+          + file
+          + ", want "
+          + files[recs.length - 1],
+      )
+    }
+  }
+  if recs.length != files.length {
+    fail(
+      "check --batch: want \{files.length} records, got \{recs.length} (exit \{r.code})\nstderr:\n"
+        + decodeUtf8Lossy(r.stderr),
+    )
+  }
+  return recs
+}
+
+type RunJob = {
+  where: string,
+  label: string,
+  out: string,
+  file: string,
+  tag: string,
+}
+
+// Every job in one `vl run --batch`; a job that wrote an `.err`, or printed other than its
+// `out`, is a failure.
+function runAll(dir: string, jobs: RunJob[], fails: string[]) {
+  if jobs.length == 0 { return }
+  const outDir = dir + "/out"
+  makeDir(outDir)
+  const args = ["run", "--batch", "--out-dir", outDir]
+  for j in jobs { args.push(j.file) }
+  args.push("--compiler")
+  args.push(env("VL_COMPILER_WASM"))
+  const r = spawn(args, cold())
+  if r.code != 0 {
+    fail("vl run --batch failed (exit \{r.code}): " + decodeUtf8Lossy(r.stderr))
+  }
+  for j in jobs {
+    const out = readTextFile(outDir + "/" + j.tag + ".vl.out")
+    if out is IoError {
+      fail(
+        j.where + ": vl run --batch wrote no output for the " + j.label + " fix",
+      )
+    }
+    const err = readTextFile(outDir + "/" + j.tag + ".vl.err")
+    if !(err is IoError) || trim(out) != j.out {
+      let text = out
+      if err is string { text = out + err }
+      if text.length > 300 { text = text.slice(0, 300) }
+      fails.push(
+        j.where
+          + ": the "
+          + j.label
+          + " fix does not print "
+          + j.out
+          + ": "
+          + text,
+      )
+    }
+  }
+}
+
+function has(xs: string[], x: string): boolean {
+  for y in xs {
+    if y == x { return true }
+  }
+  return false
+}
+
+// A fix set in one order, for comparing.
+function canon(xs: string[]): string {
+  const out: string[] = []
+  for f in ["build", "map", "readonly"] {
+    if has(xs, f) { out.push(f) }
+  }
+  return join(out, ",")
+}
+
+type At = { c: Case, ci: i32, pi: i32 }
+
+it(
+  "every fix a container refusal prints compiles, runs and delivers the right value",
+  () => {
+    const fails: string[] = []
+    const dir = scratchDir("widen-hint")
+    const at: At[] = []
+    let ci = 0
+    for c in cs() {
+      let n = 2
+      if c.pin { n = 3 }
+      let pi = 0
+      while pi < n {
+        at.push({ c: c, ci: ci, pi: pi })
+        pi = pi + 1
+      }
+      ci = ci + 1
+    }
+    const files: string[] = []
+    for a in at {
+      files.push(
+        write(
+          dir,
+          "c\{a.ci}p\{a.pi}",
+          PRELUDE,
+          pos(a.pi, a.c.dst, plain(a.c.val), a.c.show),
+        ),
+      )
+    }
+    const recs = checkBatch(files)
+    const jobs: RunJob[] = []
+    let k = 0
+    while k < at.length {
+      const a = at[k]
+      const c = a.c
+      const tag = "c\{a.ci}p\{a.pi}"
+      const where = c.val + " -> " + c.dst + " (position \{a.pi})"
+      const refused = recs[k]
+      k = k + 1
+      if refused.exit == 0 {
+        fails.push(where + ": want a container refusal, got a clean check")
+        continue
+      }
+      let msg = ""
+      let found = false
+      for e in refused.errors {
+        if !found
+          && (e.includes("never widens")
+            || e.includes("D2196")
+            || e.includes("WRITTEN THROUGH")) {
+          msg = e
+          found = true
+        }
+      }
+      if !found {
+        fails.push(
+          where
+            + ": want the container refusal, got ["
+            + join(refused.errors, " | ")
+            + "]",
+        )
+        continue
+      }
+      const ro = quoted(msg, "Declare the destination `")
+      const mp = mapFix(msg)
+      const bd = quoted(msg, "Build the source as `")
+      const got: string[] = []
+      if ro is string { got.push("readonly") }
+      if bd is string { got.push("build") }
+      if mp is string { got.push("map") }
+      if canon(got) != canon(c.want) {
+        fails.push(
+          where
+            + ": want fixes ["
+            + join(c.want, ",")
+            + "], got ["
+            + join(got, ",")
+            + "] in "
+            + msg,
+        )
+      }
+      if ro is string {
+        const file = write(
+          dir,
+          tag + "readonly",
+          PRELUDE,
+          pos(a.pi, ro, plain(c.val), c.show),
+        )
+        jobs.push(
+          {
+            where: where,
+            label: "readonly",
+            out: c.out,
+            file: file,
+            tag: tag + "readonly",
+          },
+        )
+      }
+      if mp is string {
+        const file = write(
+          dir,
+          tag + "map",
+          PRELUDE,
+          pos(a.pi, c.dst, mapped(c.val, mp), c.show),
+        )
+        jobs.push(
+          { where: where, label: "map", out: c.out, file: file, tag: tag + "map" },
+        )
+      }
+      if bd is string {
+        const pre = rebuilt(plain(c.val), bd)
+        if pre is null {
+          fails.push(where + ": a build fix names no declaration: " + msg)
+        } else {
+          const file = write(
+            dir,
+            tag + "build",
+            pre,
+            pos(a.pi, c.dst, plain(c.val), c.show),
+          )
+          jobs.push(
+            {
+              where: where,
+              label: "build",
+              out: c.out,
+              file: file,
+              tag: tag + "build",
+            },
+          )
+        }
+      }
+    }
+    runAll(dir, jobs, fails)
+    if fails.length > 0 {
+      fail("\{fails.length} hint failure(s):\n" + join(fails, "\n"))
+    }
+  },
+)

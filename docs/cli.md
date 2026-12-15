@@ -12,6 +12,7 @@ flags for one command. How the CLI is built is in
 | `vl run <file.vl>` | Compile and run; program output goes to stdout. Also `vl run -e "<src>"`, `… \| vl run` (stdin), or `vl run <prebuilt.wasm>`. Arguments after `--` go to the program. `--extern NAME=VALUE` gives an `extern let`/`extern const` global its value. |
 | `vl build <file.vl>` | Compile to WebAssembly (`-o <out.wasm>`; `-O` optimize, `-O3` the release profile, `--wat` also dump text, `--no-validate` skip the instantiability check; `--import-memory` / `--heap-base=` / `--heap-limit=` lay a unit out to share a host-owned memory; `--shared-memory=<pages>` makes that memory shared across Web Workers; `--initial-memory=<size>` / `--max-memory=<size>` size it). |
 | `vl check <path>` | Type-check and lint a file, or every `*.vl` under a directory (recursive; `vl check` is `vl check .`; `--exclude <glob>` prunes paths). Pretty output (carets, TTY color) or `--concise`. `--severity <hint\|info\|warning\|error>` sets the exit-code and display floor; `--codegen` also runs the emitter; `--fix` writes the safe lint fixes in place: `prefer-const` (`let` to `const`) and `redundant-type` (removes an annotation the initializer already infers, so `let x: i32 = 5` becomes `let x = 5`). |
+| `vl type <file> [name]...` | Print the type the editor's hover shows for each named value binding (`fn.local` reaches a nested one), for the name at `--at LINE:COL` (1-based, byte column as `vl check` reports), or, with neither, for every value binding in the file. Check only, no emit. The type text is informational, like hover's, and its rendering may change. `--json` writes one record per line: `name`, `path`, `kind`, `type`, `line`, `col`, `endLine`, `endCol`. |
 | `vl fmt <path>` | Format (AST-driven, via `format.vl`): stdout, `-w` write in place, `--check` as a CI gate; directories recurse. |
 | `vl test [path]` | Discover `*.test.vl` files and run them in parallel; `-t <filter>` picks tests by name. |
 | `vl addr2line <app.wasm> <offset>` | Map a trap's wasm byte offset back to the source line; `-` reads offsets from stdin. |
@@ -130,6 +131,26 @@ on stderr. On Unix, `vl` uses a cache directory only if you own it and neither g
 can write it (it creates its own with mode 0700); anything else runs uncached, since a file
 planted there would be loaded as native code. On Windows the default `%LOCALAPPDATA%` is already
 per-user.
+
+## Profiling a program
+
+`vl run --profile` samples your program while it runs, once a millisecond, and writes
+`vl-profile.json` (`--profile=<path>` names another file). Open it at
+[profiler.firefox.com](https://profiler.firefox.com) for a call tree and a flame graph. Frames
+carry your function names and source lines. On stderr it prints the compile time and the run
+time separately, and the program's GC collections and peak live set:
+
+```
+$ vl run game.vl --profile
+vl: profile: compile 0.130 s, run 5.930 s; 27 GC collections, peak live 131072 KiB
+vl: profile: wrote vl-profile.json (open it at https://profiler.firefox.com)
+```
+
+The profile covers the program only, never the compiler. A prebuilt `.wasm` shows names when it
+was built with `vl build --names`. `--profile=perf` writes `/tmp/perf-<pid>.map` for Linux
+`perf record -g vl run ... --profile=perf` and `perf report`, and `--profile=jitdump` writes
+`jit-<pid>.dump` for `perf record -k mono` and `perf inject --jit`. `--profile` runs on wasmtime
+only, so `--engine=node` and the other JS engines refuse it: use that engine's own profiler.
 
 ## Environment variables
 

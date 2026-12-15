@@ -18,6 +18,13 @@ import {
 } from "./listutil"
 import { helpCommand, helpIsCommand, helpStyled, helpSuggest } from "./cli_help"
 import {
+  typeAt,
+  typeByNames,
+  typeRecJson,
+  typeRecText,
+  typeUnmatched,
+} from "./cli_type"
+import {
   A2L_READ_BYTES,
   A2L_READ_STDIN,
   A2L_READ_TEXT,
@@ -85,6 +92,7 @@ import {
   checkEntryPathSet,
   checkGen,
   checkSrc,
+  checkSrcSym,
   compileSrc,
   diagCol,
   diagCount,
@@ -317,10 +325,12 @@ let cliFileInvalid = 0
 let cliFile = ""
 let cliConcise = 0
 let cliCodegen = 0
-let cliNoValidate = 0          // --no-validate: emit under --codegen, skip the engine check
-let cliTestEmitRefusal = 0     // --test-emit-refusal: the harness's emit-refusal hook (tests only)
-let cliValidateMsg = ""        // the engine's rejection for the current file ("" = valid)
+let cliNoValidate = 0      // --no-validate: emit under --codegen, skip the engine check
+let cliTestEmitRefusal = 0 // --test-emit-refusal: the harness's emit-refusal hook (tests only)
+let cliValidateMsg = ""    // the engine's rejection for the current file ("" = valid)
 let cliJson = 0
+// `vl type`: the `--at` positions as written (`L:C`), in order.
+let cliTypeAts: string[] = []
 let cliColor = 0
 let cliSeverity = "error"
 let cliSeverityGiven = 0
@@ -682,6 +692,7 @@ export function cliArgReset() {
   cliTestEmitRefusal = 0
   cliValidateMsg = ""
   cliJson = 0
+  cliTypeAts = []
   cliColor = 0
   cliDefines = []
   cliDefineIdx = 0
@@ -1344,6 +1355,7 @@ function cliParseArgs() {
   let sub = "check"
   if cliArgs.length > 0 && cliArgs[0] == "fmt" { sub = "fmt" }
   if cliArgs.length > 0 && cliArgs[0] == "test" { sub = "test" }
+  if cliArgs.length > 0 && cliArgs[0] == "type" { sub = "type" }
   // `--batch` decides how the POSITIONALS parse, so it is read before the loop rather
   // than in it: a flag has to mean the same thing wherever on the line it is written,
   // and `vl check a.vl b.vl --batch` would otherwise fail on `b.vl` first.
@@ -1372,8 +1384,15 @@ function cliParseArgs() {
     } else if sub == "check" && a == "--test-emit-refusal" {
       // Harness-only: a call to `__vl_test_emit_refusal__` is refused at emit (emit_state).
       cliTestEmitRefusal = 1
-    } else if sub == "check" && a == "--json" {
+    } else if (sub == "check" || sub == "type") && a == "--json" {
       cliJson = 1
+    } else if sub == "type" && a == "--at" {
+      if cliTakeValue(i, "type: --at requires a position, LINE:COL") {
+        i = i + 1
+        cliTypeAts.push(cliArgs[i])
+      }
+    } else if sub == "type" && cliHasPrefixValue(a, "--at=") {
+      cliTypeAts.push(cliPrefixValue(a, "--at="))
     } else if sub == "check" && a == "--batch" {
       cliBatch = 1
     } else if sub == "check" && a == "--include-std" {
@@ -1615,6 +1634,7 @@ function cliIngestEntries(base: string, relBase: string) {
 // built once at the end (`cliFinishSummary`).
 function cliCheckCurFile() {
   if cliModMode == 0 { cliStageEntry() }
+  if cliCmd == 3 { return cliTypeAnswer() }
   cliFileInvalid = 0
   let rc = 0
   // A `--fix` verify pass compiles rather than checks: an annotation the hint calls
@@ -5129,9 +5149,11 @@ function cliStepStart() {
     cliCmd = 0
   } else if sub == "test" {
     cliCmd = 2
+  } else if sub == "type" {
+    cliCmd = 3
   } else {
     return cliUsageStop(
-      "vl: this build's pump implements `check`, `fmt` and `test`",
+      "vl: this build's pump implements `check`, `fmt`, `test` and `type`",
     )
   }
   cliOut = []
@@ -5167,7 +5189,96 @@ function cliStepStart() {
     cliState = ST_BUDGET_READ
     return CMD_READ_FILE
   }
+  if cliCmd == 3 { return cliTypeBegin() }
   return cliBeginTargets()
+}
+
+// ── vl type ──────────────────────────────────────────────────────────────────
+// `vl type <file> [name]... [--at L:C]... [--json]`: the file is checked as `vl check` checks
+// a named file, with the symbol tables on and no emit, then each query is answered from them.
+function cliTypeBegin() {
+  if cliTargets.length == 0 {
+    return cliUsageStop(
+      "type: name the file to read, `vl type <file> [name]...`",
+    )
+  }
+  for at in cliTypeAts {
+    if cliTypePos(at).length != 2 {
+      return cliUsageStop(
+        "type: --at " + at + " is not a position, LINE:COL (1-based)",
+      )
+    }
+  }
+  cliFiles = [cliTargets[0]]
+  cliFileFromDir = [0]
+  cliFileIdx = 0
+  return cliStartFile()
+}
+
+// `L:C` as its two positive numbers, or empty when it is not that shape.
+function cliTypePos(at: string): i32[] {
+  let colon = -1
+  let i = 0
+  while i < at.length {
+    if at[i] == ':' { colon = i }
+    i = i + 1
+  }
+  if colon <= 0 || colon == at.length - 1 { return [] }
+  const line = cliTypeNat(at.slice(0, colon))
+  const col = cliTypeNat(at.slice(colon + 1, at.length))
+  if line <= 0 || col <= 0 { return [] }
+  return [line, col]
+}
+
+// The decimal `s` as a number, or -1 when it is not all digits.
+function cliTypeNat(s: string): i32 {
+  if s.length == 0 || s.length > 9 { return -1 }
+  let v = 0
+  for c in s {
+    if c < '0' || c > '9' { return -1 }
+    v = v * 10 + (c - '0')
+  }
+  return v
+}
+
+// Run the symbol check over the staged file and print each query's records: the names'
+// first, then each `--at`'s; with neither, every declaration. A query nothing answers is
+// named on stderr and makes the exit 1.
+function cliTypeAnswer() {
+  const rc = checkSrcSym()
+  const names = cliTargets.slice(1, cliTargets.length)
+  const lines: string[] = []
+  cliOut = []
+  cliExit = EXIT_OK
+  if rc == 1 {
+    cliOut.push(
+      "type: " + cliCurFile + " has a parse error; the answers cover what parsed",
+    )
+  }
+  if names.length > 0 || cliTypeAts.length == 0 {
+    const recs = typeByNames(names)
+    for r in recs {
+      lines.push(if cliJson != 0 { typeRecJson(r) } else { typeRecText(r) })
+    }
+    for q in typeUnmatched(names, recs) {
+      cliOut.push("type: no declaration named `" + q + "` in " + cliCurFile)
+      cliExit = EXIT_FAILED
+    }
+  }
+  for at in cliTypeAts {
+    const pos = cliTypePos(at)
+    const r = typeAt(pos[0], pos[1])
+    if r == null {
+      cliOut.push("type: no name at " + cliCurFile + ":" + at)
+      cliExit = EXIT_FAILED
+    } else {
+      lines.push(if cliJson != 0 { typeRecJson(r) } else { typeRecText(r) })
+    }
+  }
+  let text = ""
+  for l in lines { text = text + l + "\n" }
+  cliJsonOut = text
+  return cliBeginPrint()
 }
 
 // ST_BUDGET_READ: load the budget baseline, then start the targets.
@@ -5469,7 +5580,8 @@ export function cliNext() {
       // record of its own, so the caller's file list and the records line up.
       if cliBatch != 0 { return cliBatchUnreadable() }
       if cliDirMode == 0 {
-        return cliUsageStop("check: cannot read " + cliCurFile)
+        const verb = if cliCmd == 3 { "type" } else { "check" }
+        return cliUsageStop(verb + ": cannot read " + cliCurFile)
       }
       cliFileIdx = cliFileIdx + 1
       return cliStartFile()
