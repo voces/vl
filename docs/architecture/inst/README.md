@@ -265,8 +265,11 @@ define an instance.
   item fixes nested in a literal argument, is read at the parameter it is delivered to, at its place in that type:
   under the instances its call reaches, where they agree, else, for such a literal in a call that reaches none (through
   a value of a declared signature), the callee's own type in the frame (`compiler/inst_delivered.vl:instDeliveredAt`),
-  when that type is closed given the tag decision (`compiler/check_fn_tag_facts.vl:tyClosedGivenTags`): a tagged
-  set's value is its member's id whatever closes its signature. A function-typed value no call holds as
+  when that type is closed given the tag decision (`compiler/check_fn_tag_facts.vl:tyClosedGivenTags`): a set's
+  value is its member's id where the set is tagged, and a closure called at the call's own signature where
+  it is not, whatever closes its signature; a storage reader takes `fnTagStoredTyOf`, which leaves a
+  closure-held set open, and the per-instance slot rebuild (`eplRebuildGo`) still closes such a leaf,
+  keeping only a tagged set whose members write their parameters' types as it stands (`fnTagTyIsDeclaredSigs`). A function-typed value no call holds as
   an argument (a `const`, an `if` or `match` arm, a call's result) is read at the one signature its
   place class is called at in the instance (`eplValueTy`), unless it is a function read by name or
   holds a tagged set's id; a generic function value the frame binds nothing of is read there when
@@ -618,9 +621,11 @@ diagnostics, reported under the gate its re-check's are.
     frame's key (`compiler/check_relate_core.vl:tyOpenUnderKey`) is read through `elabNodeTyAt`,
     never as closed.
   - `compiler/check_assignable.vl:callResultTyAt`: a call's result, direct or UFCS, under exactly
-    the allocation entries its row bound (`instAllocSolvedNote`, their one producer).
+    the allocation entries its row bound (`instAllocSolvedNote`, their one producer), and under the
+    callee's ownership, so a variable another generic declares under the same name is that
+    generic's, not the call's binding.
   - `compiler/check_relate_core.vl:holeCallNodeTy`: a call's result read off its callee's body
-    (a hole lambda's parameter), under the same entries.
+    (a hole lambda's parameter), under the same entries and the same ownership (`holeRetTyOf`).
   - `compiler/check_assignable.vl:instReadAllocTy`: a function read by name as a value, typed at
     its own copy of each allocation, which every holder inherits.
   - `compiler/emit_elab.vl:elabNodeTyAt`: the emitter's per-frame read, by substitution except
@@ -718,8 +723,9 @@ walk's flow supplied, or at a binding declared outside the frame's units answere
 declaring frame's key; a nested declaration's free name typed at the encloser's view where the
 declaration sits, or at whichever key was walked first; and an arm's
 liveness at a key taken from a side effect of checking its condition (a diagnostic raised in it, or
-a test anywhere in it) and not from the condition's value; and an instance's call handed its
-frame's unwritten collection keyed as handed a written one at the default.
+a test anywhere in it) and not from the condition's value; an instance's call handed its
+frame's unwritten collection keyed as handed a written one at the default; and a generic function
+value a call hands back typed at the call's binding of its maker's same-named parameter.
 
 ## Status and gaps
 
@@ -727,6 +733,14 @@ Partial. The emitter's read (`elabNodeTyAt`) answers from substitution, except w
 template's type is not every instance's (legacy below), beside its co-producer
 `compiler/emit_elab.vl:elabEmitNodeTy` (above); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
+- Gap: ownership of a call's bindings covers the call's result (`callResultTyAt`, `holeRetTyOf`) and
+  the own-parameter questions that pass their declaration to `tyMentionsTyVarNamed`
+  (`elabParamsClosed`, `check_node_rules.vl`'s and `check_rtp_hold.vl`'s result gates). The result
+  steps after it (the open-parameter substitution, `holeLitFwdRet`, `holeFnArgRetAt` in
+  `compiler/check_calls.vl:callFtyPinCstrs`) and the other callers of `tyMentionsTyVarNamed` still
+  match by name, and ownership is defined for top-level generics only (`substSkipsForeignVar`); a
+  generic member declared inside another generic is matched by name. Removed by substitution
+  keyed on the variable's binder, which every reader then asks.
 - An instance a parameter of which mono pinned at a bundle's record
   (`compiler/emit_bundle.vl:bundleSigsOfParam`) declines its header
   (`compiler/inst_ty.vl:instHeaderDeclineWhy`) and builds mono's clone: the pin is mono's per-call
