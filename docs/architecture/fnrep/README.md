@@ -207,6 +207,10 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     win: every reader below takes the decided entry at the reader's unit and source first and
     falls back to the check's mark only where the decision wrote none (a creation it did not
     walk or held, or one read under a key other than the walk's).
+    Its join clause holds a one-member set as a closure where a value join meets it beside an arm
+    holding a closure, read at the arm's template type. That syntactic reading of a join's arms is
+    a co-producer of storage, removed with the rest by R4-6. A re-point and a slot write that meet
+    a closure are not read; a closure there needs the slot's place storage too.
   - Each set a container slot is stored at (its container's element or field type, or the set an
     access of the slot is typed at where that set holds every member) that misses a known member
     place-sig's decision build reaches in the slot (`fnTagSlotReaches`) is held as closures; so is,
