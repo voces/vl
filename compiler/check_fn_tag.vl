@@ -1,3 +1,4 @@
+import { valueTailLeaves } from "./check_num_adopt"
 import { ftApartNote } from "./check_core_state"
 import {
   ftCalledAtTwoSigs,
@@ -377,6 +378,22 @@ function ftSlotOpen(t: i32, at: i32): boolean {
 }
 
 // Whether container type `t` holds, through lists, maps and records, a function type at no set.
+// Whether an arm of value join `j` holds, in a container slot, a function at no set or a hole no
+// set holds (a closure parameter's read).
+function ftArmSetless(j: i32): boolean {
+  for l in valueTailLeaves(j) {
+    const t = nodeTyIxOf(parenPeelIx(l))
+    const hs: i32[] = []
+    ftHeldSets(t, hs, [])
+    const box = tyAt(nonNullTy(t))
+    const slot = box is TyArray || box is TyObj || box is TyMap
+    if ftSetlessIn(t, 0) || slot && hs.length == 0 && tyHoldsHole(t) {
+      return true
+    }
+  }
+  return false
+}
+
 function ftSetlessIn(t: i32, depth: i32): boolean {
   const u = nonNullTy(t)
   if u < 0 || depth >= 4 { return false }
@@ -625,6 +642,8 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   // at two signatures (a bundle) is asked only where a rule reads it (`ftTwoSig`).
   const twoSigFn: {[i32]: i32} = Map()
   const twoSigParam: {[i32]: boolean} = Map()
+  // The sets a value join holds beside an arm holding a function at no set (a closure).
+  const joinClo: i32[] = []
   let lwi = 0
   let lx = ftWalkAt(wk, wk.wsLx, lwi)
   while lx >= 0 {
@@ -655,6 +674,11 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     if jt >= 0 && !tyHoldsHole(jt) && !tyHasTyVar(jt) && ftSetlessIn(jt, 0) {
       vs.push(lx)
       us.push(jt)
+    } else if jt >= 0 && ftArmSetless(lx) {
+      // An arm holding a closure leaves the join a closure: the sets its other arms hold join it.
+      for l in valueTailLeaves(lx) {
+        ftHeldSets(nodeTyIxOf(parenPeelIx(l)), joinClo, [])
+      }
     }
     // A value returned at a written result type, or an arrow's body value, is held as it stores it.
     const rv = if ln is RetStmt { ln.retArg } else { exprBodyOf(lx) }
@@ -1080,10 +1104,11 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
   // cell the instance types apart from the parameter stores it, unless its value calls pass two
   // signatures (as `keyHeld`).
   const copyHeld = ftCopyHeldSets()
-  // A one-member set nested in a join left a closure is that closure's: one class, one storage.
+  // A one-member set nested in a join left a closure (a set of two members no tag holds, or an arm
+  // holding a function at no set) is that closure's: one class, one storage.
   for s in all {
     const ms = fnTagMembers(s)
-    let inClosure = false
+    let inClosure = i32ListHas(joinClo, s)
     for t in if ms.length == 1 { setsOf[ms[0]] ?? [] } else { [] } {
       if fnTagMembers(t).length >= 2 && !(isTag[t] ?? false) {
         inClosure = true
