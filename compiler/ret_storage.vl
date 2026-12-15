@@ -1,0 +1,44 @@
+// `ret_storage.vl` — whether a function whose result is inferred returns a container of functions
+// built at another storage than its result: the IR build refuses such a return at emit rather than
+// build a module whose result and returned value disagree (D19599).
+
+import { FuncDecl, nodeAt, unwrapParen } from "./ast"
+import { nodeTyIxOf } from "./check_node_tys"
+import { T, TyMap, tyAt, tyMayHoldFn } from "./check_types"
+import { tyHasTyVar } from "./tyquery"
+import {
+  cloRetValSlot,
+  exprListRep,
+  mapShapeOfExpr,
+  refListSlotOfExpr,
+} from "./emit_classify"
+import { repOfFnSlot } from "./emit_local_scope"
+import { vkIsNonNullRef } from "./emit_bytes"
+import { fnStmtsPosOf } from "./emit_state"
+
+// Whether `retArg`, returned by function `fnIx` whose result is inferred, is a map or ref list
+// that holds a function and is built at another slot than the function's result.
+export function retStorageMismatch(retArg: i32, fnIx: i32): boolean {
+  // A written result type converts what is returned into it.
+  const fd = nodeAt(fnIx)
+  if !(fd is FuncDecl) || fd.fnRet >= 0 { return false }
+  const fe = fnStmtsPosOf(fnIx)
+  if fe < 0 { return false }
+  const rt = nodeTyIxOf(unwrapParen(retArg))
+  // Only a value whose type still holds a hole, built at its bindings' own storage, can miss the
+  // result's; a closed one is built at the result's type.
+  if rt < 0 || rt >= T.tys.length || !tyMayHoldFn(rt) || !tyHasTyVar(rt) {
+    return false
+  }
+  const rd = repOfFnSlot(fe)
+  if tyAt(rt) is TyMap {
+    return mapShapeOfExpr(retArg, fnIx) != cloRetValSlot(fe)
+  }
+  // A list is built at its own kind; a ref list at another kind than the result's misses it, and
+  // one at the result's kind misses it where its row differs.
+  const lk = exprListRep(retArg, fnIx)
+  if lk == null || !vkIsNonNullRef(lk) { return false }
+  if lk != rd.rdKind { return true }
+  const s = refListSlotOfExpr(retArg, fnIx)
+  return s >= 0 && rd.rdSlot >= 0 && s != rd.rdSlot
+}
