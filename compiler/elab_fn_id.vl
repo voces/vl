@@ -22,6 +22,7 @@ import {
   fnDeclNameIs,
   i32ToStr,
   nodeAt,
+  nodeChildren,
 } from "./ast"
 import { i32ListIndexOf, strListIndexOf } from "./listutil"
 import {
@@ -57,10 +58,8 @@ import { elabFnSetTy, fnSetRep } from "./check_fn_tag_facts"
 import { elabFnSetOf, elabFnSetTyMint } from "./check_elab_cap"
 import { parenPeelIx } from "./check_places"
 import {
-  instCalledBuilt,
-  instCalledMarkBuilt,
-  instCalledNote,
   instCalledParams,
+  instCalledRead,
 } from "./inst_credit_state"
 import {
   callInstKeyDelivered,
@@ -193,11 +192,10 @@ export function idLetSet(bd: i32, depth: i32): i32[] {
   return acc
 }
 
-// Appends to `names`/`tys` a called-member entry `~f.<i>` per parameter `i` of `decl` its body
-// calls, holding the functions call `ix`'s argument there may be (`idCalledArgSet`), so a key
-// separates the members its body calls; none where the argument may be any function, or where
-// `ix` does not name `decl` (a call through a value, or one delivering `decl` as a value) or its
-// key is delivered (`callInstKeyDelivered`).
+// Appends a called-member entry `~f.<i>` per parameter `i` of `decl` its body calls: the functions
+// call `ix`'s argument there may be (`idCalledArgSet`), so a key separates the members called.
+// None where the argument may be any function, where `ix` does not name `decl`, or where its key
+// is delivered (`callInstKeyDelivered`).
 export function idCalledEntries(
   k: i32,
   ix: i32,
@@ -208,7 +206,7 @@ export function idCalledEntries(
   const fd = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
   const cn = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
   if !(fd is FuncDecl) || !(cn is Call) { return 0 }
-  // A call through a value reaches the instance the value was built at, which its key fixes.
+  // A call through a value reaches the instance its value is built at, which its key fixes.
   const cd = identDeclOf(parenPeelIx(cn.callFn))
   if cd < 0 || idCanon(cd) != idCanon(decl) || callInstKeyDelivered(ix) {
     return 0
@@ -216,7 +214,7 @@ export function idCalledEntries(
   let i = 0
   while i < fd.fnParams.length && i < cn.callArgs.length {
     const nm = "~f." + i32ToStr(i)
-    if idParamCalled(fd.fnParams[i]) && strListIndexOf(names, nm) < 0 {
+    if idParamCalledIn(decl, fd.fnParams[i]) && strListIndexOf(names, nm) < 0 {
       const ms = idCalledArgSet(cn.callArgs[i], k)
       if ms.length > 0 {
         let txt = "Fn"
@@ -270,20 +268,25 @@ function idMembersOfText(s: string): i32[] {
   return out
 }
 
-// Whether parameter `p` is called by name somewhere: built once per compile.
-function idParamCalled(p: i32): boolean {
-  if !instCalledBuilt {
-    instCalledMarkBuilt()
-    let x = 0
-    while x < P.nodes.length {
-      const n = nodeAt(x)
-      if n is Call && n.callFn >= 0 {
-        const d = identDeclOf(parenPeelIx(n.callFn))
+// Whether parameter `p` of declaration `decl` is called by name in its body, nested functions
+// included; each body is read once per elaboration.
+export function idParamCalledIn(decl: i32, p: i32): boolean {
+  const cd = idCanon(decl)
+  const dn = if cd >= 0 && cd < P.nodes.length { nodeAt(cd) } else { null }
+  if !(dn is FuncDecl) { return false }
+  if !(instCalledRead[cd] ?? false) {
+    instCalledRead[cd] = true
+    const stack: i32[] = [dn.fnBody]
+    while stack.length > 0 {
+      const x = stack.pop() ?? -1
+      if x >= 0 && x < P.nodes.length {
+        const n = nodeAt(x)
+        const d = if n is Call && n.callFn >= 0 { identDeclOf(parenPeelIx(n.callFn)) } else { -1 }
         if d >= 0 && d < P.nodes.length && nodeAt(d) is Param {
-          instCalledNote(idCanon(d))
+          instCalledParams[idCanon(d)] = true
         }
+        for c in nodeChildren(x) { stack.push(c) }
       }
-      x = x + 1
     }
   }
   return instCalledParams[idCanon(p)] ?? false
