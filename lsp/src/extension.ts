@@ -136,10 +136,6 @@ const createClient = (
     outputChannel: outputChannel,
     initializationOptions: {
       compilerWasm: config.get<string>("compilerWasm", ""),
-      // The server's seed ladder execs `vl seed` through this (its rung 5);
-      // without it the ladder always ran `vl` from PATH and the setting only
-      // steered the Run command — found by the editor-surface survey.
-      compilerPath: config.get<string>("compilerPath", ""),
       // `vl.lint.showHeld` — show the lint findings a committed per-file ratchet
       // already holds, as greyed hints. Off by default: a file at its baseline reads
       // as clean, which is how the gate reads it.

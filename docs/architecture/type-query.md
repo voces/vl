@@ -21,17 +21,22 @@ no emit. It fills the occurrence table (`symOcc*`: each identifier's token, the 
 to, whether it is the declaration), the binding types and the member-access table. Nothing reads
 the tables to decide code generation, so filling them cannot change a build.
 
-**One ladder.** `symHoverTypeAt(line, col)` answers with the first rung that renders a type a
-person could write: the binding under the cursor (`symTypeStrAt`, which prefers a flow narrowing
-in force there and shows a function with its parameter names), then the member access
-(`symMemTypeStrAt`), then the user `type` name (`symTypeAliasAt`). Every rung renders through the
-user pathway (`tyToStrUser`), never the canonical spelling. The seed exports it as
-`hoverTypeStrAt`; the language server's hover prints that export's answer as given, with no rung
-or filter of its own. `symHoverAnswerAt` returns the rung that answered with the text, and
-`vl type` reads it for the record's kind, so the label and the type come from one decision.
+**One ladder, keyed by the token.** `symHoverAnswerAt(line, col)` finds the entry module's word
+token covering the position (`symWordTokAt`, end-inclusive) and asks `symHoverAnswerAtTok` of it.
+Every rung looks its answer up by that token: the occurrence recorded at it, the member access
+whose property name it is, the user `type` it spells. An answer is therefore a function of the
+token, never of the column inside it, and an imported module's token at the same coordinates is
+never consulted. The ladder answers with the first rung that renders a type a person could write:
+the binding (which prefers a flow narrowing in force there and shows a function with its parameter
+names), then the member access, then the user `type` name. Every rung renders through the
+user pathway (`tyToStrUser`), never the canonical spelling, and under the reader's rendering
+(`tyReaderBegin`), whose rule is [type-rendering](../internals/type-rendering.md). The seed
+exports it as `hoverTypeStrAt`; the language server's hover prints that export's answer as given,
+with no rung or filter of its own. The answer carries the rung that gave it, and `vl type` reads
+that for the record's kind, so the label and the type come from one decision.
 
-**Positions from names.** `vl type` (`compiler/cli_type.vl`) adds no type logic. It turns a query
-into positions and asks the ladder at each:
+**Tokens from names.** `vl type` (`compiler/cli_type.vl`) adds no type logic. It turns a query
+into tokens and asks the ladder at each:
 
 - a name is matched against each entry-module value binding's dotted path, the declaration's name
   behind the names of the declarations whose nodes enclose it (`fn.local`, `foos.v`); a query
@@ -59,7 +64,8 @@ and the name's span.
 ## Interface
 
 - Producer: the checker's symbol tables, under `checkSrcSym`.
-- Owner of the answer: `compiler/check_query.vl:symHoverTypeAt`.
+- Owner of the answer: `compiler/check_query.vl:symHoverAnswerAtTok`, reached from a position
+  through `compiler/check_query.vl:symWordTokAt`.
 - Readers: `compiler/driver.vl:hoverTypeStrAt` (the seed export hover reads,
   `lsp/src/wasmChecker.ts`) and `compiler/cli_type.vl:typeByNames` / `compiler/cli_type.vl:typeAt`
   (`vl type`, driven by `compiler/cli.vl:cliTypeAnswer`).

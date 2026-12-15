@@ -27,8 +27,10 @@ The server uses the first seed it finds:
 1. the `vl.compilerWasm` setting;
 2. `$VL_COMPILER_WASM`;
 3. `<workspace>/build/vl-compiler.wasm`;
-4. the copy bundled with the extension (`dist/vl-compiler.wasm`);
-5. `vl seed` from an installed `vl` CLI.
+4. the copy bundled with the extension (`dist/vl-compiler.wasm`).
+
+An installed `vl` CLI is no source: a released `vl` embeds the native compiler form, which V8
+cannot run.
 
 The order and its reasons are in [`src/wasmCheckerNode.ts`](./src/wasmCheckerNode.ts).
 With no seed, the seed-backed features return empty results and folding falls
@@ -40,8 +42,8 @@ did.
 - `main` in [`package.json`](./package.json) is `dist/extension.js`, the client.
 - The client starts the server bundle, `dist/server.mjs`, over IPC.
 - [`lsp/scripts/build.ts`](./scripts/build.ts) builds both bundles with esbuild and
-  copies a seed beside them: the checkout's `build/vl-compiler.wasm`, else the
-  output of `vl seed`. A missing seed does not fail the build.
+  copies a seed beside them: the checkout's `build/vl-compiler.wasm`, else a development
+  `vl`'s `vl seed` (a released `vl` refuses). A missing seed does not fail the build.
 - `dist/` is git-ignored, so build before the extension can load.
 - The npm packages the bundles need (`vscode-languageclient`,
   `vscode-languageserver`, `vscode-languageserver-textdocument`, `esbuild`) are
@@ -193,5 +195,5 @@ node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test tests/node/lsp_foldin
 | Setting | Default | Description |
 | --- | --- | --- |
 | `vl.compilerWasm` | `""` | Path to a `vl-compiler.wasm` seed. Overrides every other source. Empty: resolved as in [Finding the compiler seed](#finding-the-compiler-seed). |
-| `vl.compilerPath` | `""` | The `vl` binary for **Run Current File**, tests and `vl seed`. Empty: `vl` on `PATH`. |
+| `vl.compilerPath` | `""` | The `vl` binary for **Run Current File** and tests. Empty: `vl` on `PATH`. |
 | `vl.lint.showHeld` | `false` | Also show, as greyed hints, the lint findings a committed per-file ratchet baseline already holds. |
