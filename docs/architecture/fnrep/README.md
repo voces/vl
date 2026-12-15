@@ -823,7 +823,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/ir_fnrep.vl:irFnrepRetype`), and the closure-signature, captured-call and bundle
   argument readers read the node in every unit; consistent through `held-value-fn` and the
   declined holds; removed by FNREP R4-5.
-- Legacy: a reader that types a keyed node through `nodeTyIxOf`, `nodeTyInOf` or
+- Legacy: a reader that types a keyed node through `nodeTyIxOf` or
   `nodeTyIxAtFrame` instead of `scopeTyAt` reads the walked copy's column, which a keyed re-type
   leaves at today's storage; the assignment re-read (`compiler/emit_classify.vl:asgReReadTy`) is
   one. `compiler/ir_fnrep.vl:containersAgree` requires each keyed record container's field at the
