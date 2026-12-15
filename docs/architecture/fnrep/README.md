@@ -248,9 +248,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     a closure there unless its value calls pass two signatures). A one-member set whose calls
     pass two signatures (`ftCalledAtTwoSigs` over `compiler/check_fn_tag_sig.vl:ftValueCalls`, the
     producer of a set's calls, which follows what a call hands a parameter through a `const`-bound
-    callee, a call through a hole parameter or a place read off one (a field, an element or map
-    value, a map's `.values()`, a `for` variable: `ftPlaceTyAt` walks what the caller hands down the
-    place), a hand-off to another parameter and an alias of one) has
+    callee, a call through a hole parameter or through a place the derived-hole table records as
+    read off one (`hdRootThrough` over place reads and results, typed per caller by `substTyDeep`
+    of the root hole), a hand-off to another parameter and an alias of one) has
     no one closure: where a function's one closure body takes it at a parameter and its member has no
     one signature, it is a closure at several keys, no per-signature instance existing there, and a
     call handing that function a closure does not reach the instance at its rep (`ftSetOffRep`);
@@ -526,6 +526,10 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   otherwise, including every set FNREP's decision tags (`fnSetDecidedTag`, which records nothing);
   a map value is the id where its type is open, and `F | null` is `i32 | null` for every tagged
   set. Removed by FNREP R4-6, when rows are keyed by the decided storage.
+- Gap: `ftValueCalls` follows a call through a place read off a hole parameter only along the
+  derived-hole table's place reads and results (`HDW_PLACE_RESULT`), so a value join of a place and
+  the parameter (`if c { xs[0] } else { h }`) is no call of the set; folds into FNREP R4-6, whose
+  IR decision reads each instance's calls.
 - Gap: the check's rule makes a set an extern where any one of its whole deliveries passes
   `ftCloCovers`, not only where every delivery does; it folds into one per-set decision over the
   gathered deliveries, removed with the check's rule by FNREP R4-6.
