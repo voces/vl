@@ -82,6 +82,7 @@ import {
   holeArgLamDecl,
   holeBindInstance,
   memberRetTermAt,
+  substTyDeep,
   tErr,
   widenLitTy,
 } from "./check_relate_core"
@@ -490,6 +491,26 @@ function ftParamCallArgTys(m: i32, i: i32, c: Call, at: i32): i32[] {
   return it.fnParamTypes
 }
 
+// Whether each generic function `ms` holds, instanced at function type `ret`'s parameters, returns
+// `ret`'s result as it stands: a conversion entry hands that instance's closure back unwidened.
+function ftConvAsIs(ms: i32[], ret: i32): boolean {
+  const rf = if ret >= 0 && ret < T.tys.length { tyAt(ret) } else { null }
+  if !(rf is TyFunc) { return false }
+  for m in ms {
+    const mt = nodeTyIxOf(m)
+    const mf = if mt >= 0 && mt < T.tys.length { tyAt(mt) } else { null }
+    if !(mf is TyFunc) || mf.fnParamTypes.length != rf.fnParamTypes.length {
+      return false
+    }
+    const ns: string[] = []
+    const ts: i32[] = []
+    for p, k in mf.fnParamTypes { bindGenWalk(p, rf.fnParamTypes[k], ns, ts) }
+    const r = substTyDeep(mf.fnRet, ns, ts)
+    if r < 0 || !tySame(r, rf.fnRet) { return false }
+  }
+  return true
+}
+
 // Whether type lists `a` and `b` are the same types, position by position.
 function ftTysAgree(a: i32[], b: i32[]): boolean {
   if a.length != b.length { return false }
@@ -567,7 +588,7 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     if n >= 2 { armed[e] = true }
   }
   // Each set's whole deliveries, decided once all are known: one closure has one signature.
-  const dels = ftDeliveriesNew(all, fnTagConvSetsApart())
+  const dels = ftDeliveriesNew(all, fnTagConvSetsApart(ftConvAsIs))
   let ei = 0
   while ei < escTys.length && ei < ftEscapes.length {
     if !ftGenFnParamHand(ftEscapes[ei]) {
