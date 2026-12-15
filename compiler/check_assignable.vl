@@ -7776,6 +7776,46 @@ function fvaMoveSite(site: i32): i32 {
   return moved
 }
 
+// Notes each function slot of container type `st` that a set and a closed function type meet at,
+// `dt` walked beside it through list elements, map values and record fields by name.
+function fvaSlotEscapes(site: i32, st: i32, dt: i32, path: i32[]) {
+  if st < 0 || dt < 0 || st >= T.tys.length || dt >= T.tys.length { return 0 }
+  const s = nonNullTy(st)
+  const d = nonNullTy(dt)
+  if s < 0 || d < 0 || s >= T.tys.length || d >= T.tys.length { return 0 }
+  // A type met again on its own path is a recursive container: the revisit is a cycle.
+  if i32ListIndexOf(path, s) >= 0 { return 0 }
+  const sn = tyAt(s)
+  const dn = tyAt(d)
+  if path.length > 0 && dn is TyFunc {
+    if fnTagSetOfTy(s) >= 0 && !tyHasHole(d) && !tyHasTyVar(d) {
+      fnTagEscapeNote(site, s, d)
+    }
+    // A set's slot handed a closed function holds that closure: the set is an extern too.
+    const closedSrc = sn is TyFunc
+      && fnTagSetOfTy(s) < 0
+      && !tyHasHole(s)
+      && !tyHasTyVar(s)
+    if closedSrc && fnTagSetOfTy(d) >= 0 { fnTagEscapeNote(site, d, s) }
+    return 0
+  }
+  path.push(s)
+  if sn is TyArray && dn is TyArray {
+    fvaSlotEscapes(site, tyElemOf(sn), tyElemOf(dn), path)
+  } else if sn is TyMap && dn is TyMap {
+    fvaSlotEscapes(site, tyValOf(sn), tyValOf(dn), path)
+  } else if sn is TyObj && dn is TyObj {
+    for f, i in sn.objFieldNames {
+      const j = strListIndexOf(dn.objFieldNames, f)
+      if j >= 0 && j < dn.objFieldTypes.length && i < sn.objFieldTypes.length {
+        fvaSlotEscapes(site, sn.objFieldTypes[i], dn.objFieldTypes[j], path)
+      }
+    }
+  }
+  path.pop()
+  return 0
+}
+
 // Rewrites the function value at `srcExpr`, of type `srcTy`, into an adapter at `dstTy`'s
 // function type, when the two may differ in rep. True when the delivery is settled here,
 // rewritten or refused; false leaves it to the caller unchanged.
@@ -7799,6 +7839,8 @@ export function fvaAdapt(srcExpr: i32, srcTy: i32, dstTy: i32): boolean {
     && !tyHasTyVar(dfn) {
     fnTagEscapeNote(srcExpr, srcTy, dfn)
   }
+  // A container holding a set at a slot the destination closes delivers the set there: an extern.
+  fvaSlotEscapes(srcExpr, srcTy, dstTy, [])
   // A join typed at the destination still carries each tail's own function value.
   if fvaAdaptJoin(srcExpr, dstTy) { return srcTy != dstTy }
   if fvaAdaptCoalesce(srcExpr, dstTy) { return true }
