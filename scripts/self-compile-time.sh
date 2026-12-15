@@ -84,7 +84,8 @@ TIER="${TIER:-$(awk -F'[:,]' '/"tier"/{gsub(/[^0-9.]/, "", $2); print $2}' "$BAS
 [ -f "$SEED" ] || { echo "missing seed: $SEED (scripts/refresh-compiler.sh)"; exit 1; }
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+BASE_BG=""
+trap '[ -z "$BASE_BG" ] || wait "$BASE_BG" 2>/dev/null; rm -rf "$WORK"' EXIT
 
 # The candidate's allocation census is a second self-compile of the same seed and source, with
 # no input from the fuel run below, so it runs beside it: the readings are counts, which load
@@ -111,6 +112,115 @@ CAND_ALLOC_PID=$!
 # first heap (scripts/heap-headroom.vl), also runs beside it.
 "$VL" run scripts/heap-headroom.vl -- measure "$VL" "$SEED" "$SRC" > "$WORK/hh" 2>&1 &
 HEADROOM_PID=$!
+
+# THE BASE'S MEASUREMENT RUNS BESIDE THE CANDIDATE'S (coordinator ruling, 2026-12-15): when no
+# reading of the base is to be had from its commit status, the base's three rebuilds are the last
+# job of the run, and they need nothing from the candidate. They are single-threaded after their
+# JIT, so they start here and are collected where the grade needs them; every reading is a count,
+# which load does not move.
+# PER-PR: against the base master this tree was built on (coordinator ruling, 2026-11-21), so a
+# batch reds on its own rise and never on master's drift. The base is $SELF_COMPILE_BASE_FUEL, or
+# the L2 fuel of $SELF_COMPILE_BASE (a commit; default: the merge-base of HEAD and origin/master)
+# compiling its own compiler/ from its fixpoint seed. With no base to be had, the per-PR tier is
+# graded on the ledgered baseline, as before, and says so.
+# THE CACHE is keyed by that fixpoint seed's hash with the base's tree, $SRC and this host, and an
+# entry is read only while its stored seed is that seed byte for byte: a seed from another lineage
+# fixes the same tree at other bytes and other fuel. $SELF_COMPILE_BASE_SEED (the base's fixpoint)
+# skips rebuilding it; otherwise rungs 1 and 2 build it every run and only the fueled rung caches.
+# A base entry's key: the base's compiler/ tree, its fixpoint seed, this host and the build env.
+BF_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/vl/base-fuel-seed"
+bf_key() { # <tree> <seed>
+  { echo "$1"; sha256sum < "$2"; sha256sum < "$VL"; echo "$SRC $VL_COMPILE_GC $VL_COMPILE_GC_HEAP"; } \
+    | sha256sum | cut -c1-24
+}
+# A cached fixpoint of <tree>: an entry whose key recomputes from its own seed, so the tree, the
+# host and the env match. Read only under $SELF_COMPILE_BASE_TRUST_CACHE=1, which ci.yml sets
+# where the cache holds only the entry the base commit's own master push wrote; elsewhere another
+# lineage's fixpoint of the tree could be read in place of the one this seed builds.
+bf_lookup() { # <tree>
+  local d
+  for d in "$BF_ROOT"/*/; do
+    [ -s "$d/seed.wasm" ] && [ "$(bf_key "$1" "$d/seed.wasm")" = "$(basename "$d")" ] \
+      && { echo "${d%/}/seed.wasm"; return 0; }
+  done
+  return 1
+}
+base_fuel() {
+  local ref="$1" tree key cache dir fix
+  tree=$(git rev-parse --verify --quiet "$ref:compiler") || { echo "base $ref: no compiler/ tree" >&2; return 1; }
+  dir="$WORK/base"; mkdir -p "$dir"
+  # std/ too, which the census reads an import from; a base without one archives none.
+  git archive "$ref" compiler deno.json $(git ls-tree --name-only "$ref" std) | tar -x -C "$dir" \
+    || { echo "base $ref: exporting its tree failed" >&2; return 1; }
+  # Built from inside the exported tree by the same relative path as the candidate's $SRC: the
+  # path is compiled in, so another spelling of it costs other fuel.
+  local vl seed; vl=$(realpath "$VL"); seed=$(realpath "$SEED")
+  if [ -n "${SELF_COMPILE_BASE_SEED:-}" ]; then
+    fix=$(realpath "$SELF_COMPILE_BASE_SEED") || return 1
+  elif [ "${SELF_COMPILE_BASE_TRUST_CACHE:-0}" = 1 ] && fix=$(bf_lookup "$tree"); then
+    echo "base $ref: its fixpoint and readings from cache entry $(basename "$(dirname "$fix")")" >&2
+  else
+    # Rung 1: this seed builds the base compiler; rung 2: that builds itself, the base's own codegen.
+    # A rung that fails names itself and the tail of what it printed, so the fallback below
+    # is never silent about why there was no base to grade against.
+    ( cd "$dir" || exit 1
+      timeout 600 "$vl" build "$SRC" -o "$WORK/b1.wasm" --compiler "$seed" > /dev/null 2> "$WORK/rung.err" \
+        || { echo "base $ref: rung 1 (this seed builds the base compiler) failed, rc $?:" >&2; head -n 20 "$WORK/rung.err" >&2; exit 1; }
+      timeout 600 "$vl" build "$SRC" -o "$WORK/b2.wasm" --compiler "$WORK/b1.wasm" > /dev/null 2> "$WORK/rung.err" \
+        || { echo "base $ref: rung 2 (the base compiler builds itself) failed, rc $?:" >&2; head -n 20 "$WORK/rung.err" >&2; exit 1; } ) || return 1
+    fix="$WORK/b2.wasm"
+  fi
+  key=$(bf_key "$tree" "$fix") || return 1
+  cache="$BF_ROOT/$key"
+  # An entry from before the memory readings has no collections or live set: measured again. One
+  # from before the allocation readings takes its census alone.
+  if [ -s "$cache/fuel" ] && [ -s "$cache/collections" ] && [ -s "$cache/live" ]; then
+    if cmp -s "$cache/seed.wasm" "$fix"; then
+      if [ ! -s "$cache/allocs" ]; then
+        local am; am=$(alloc_of "$fix" "$dir") || return 1
+        read -r am1 am2 <<< "$am"; echo "$am1" > "$cache/allocs"; echo "$am2" > "$cache/alloc_bytes"
+      fi
+      echo "$(cat "$cache/fuel") $(cat "$cache/collections") $(cat "$cache/live") $(cat "$cache/allocs") $(cat "$cache/alloc_bytes")"; return 0
+    fi
+    echo "base $ref: cache entry $key holds another seed; measured again" >&2
+  fi
+  # Rung 3, fueled: the fixpoint builds the base compiler again, which is the base's L2.
+  ( cd "$dir" || exit 1
+    VL_FUEL=1 timeout 600 "$vl" build "$WORK/warm.vl" -o "$WORK/base-warm.wasm" --compiler "$fix" > /dev/null 2>&1
+    VL_FUEL=1 VL_GC_STATS=1 timeout 600 "$vl" build "$SRC" -o "$WORK/b3.wasm" --compiler "$fix" \
+      > /dev/null 2> "$WORK/bt" ) \
+    || { echo "base $ref: rung 3 (the fueled rebuild) failed, rc $?:" >&2; tail -n 20 "$WORK/bt" >&2; return 1; }
+  cmp -s "$fix" "$WORK/b3.wasm" || { echo "base $ref: its seed does not rebuild itself, not a fixpoint" >&2; return 1; }
+  local f c l; f=$(awk '/^\[fuel\] guest: [0-9]+$/{print $3}' "$WORK/bt")
+  c=$(sed -n 's/.*compile gc collections: \([0-9][0-9]*\),.*/\1/p' "$WORK/bt")
+  l=$(sed -n 's/.*peak live after a collection: \([0-9][0-9]*\) KiB.*/\1/p' "$WORK/bt")
+  [ -n "$f" ] && [ -n "$c" ] && [ -n "$l" ] \
+    || { echo "base $ref: rung 3 printed no fuel, collections or live set:" >&2; tail -n 20 "$WORK/bt" >&2; return 1; }
+  local am a1 a2; am=$(alloc_of "$fix" "$dir") \
+    || { echo "base $ref: its allocation census failed:" >&2; tail -n 20 "$WORK/ac.err" >&2; return 1; }
+  read -r a1 a2 <<< "$am"
+  mkdir -p "$cache" && cp "$fix" "$cache/seed.wasm" && echo "$f" > "$cache/fuel" \
+    && echo "$c" > "$cache/collections" && echo "$l" > "$cache/live" \
+    && echo "$a1" > "$cache/allocs" && echo "$a2" > "$cache/alloc_bytes"
+  echo "$f $c $l $a1 $a2"
+}
+BASEREF="${SELF_COMPILE_BASE:-$("$ROOT/scripts/ci-merge-base.sh")}"
+BASE_BG=""
+BASE_NEEDED=0
+if [ -z "${SELF_COMPILE_BASE_FUEL:-}" ] && [ -n "$BASEREF" ] && [ "$BASEREF" != none ] && [ "$WRITE" = 0 ]; then
+  BASE_NEEDED=1
+  # The grade's own exemptions (below) that need no base reading: a tree that is its own base, and
+  # a tree whose baseline the base's differs from.
+  if [ "$(git rev-parse "$BASEREF" 2>/dev/null)" = "$(git rev-parse HEAD 2>/dev/null)" ] \
+    && git diff --quiet HEAD -- compiler deno.json 2>/dev/null; then BASE_NEEDED=0; fi
+  EARLYBL=$(git show "$BASEREF:$BASELINE" 2>/dev/null | awk -F'[:,]' '/"fuel"/{gsub(/[^0-9]/, "", $2); print $2}' || true)
+  if [ -n "$EARLYBL" ] && [ "$EARLYBL" != "$(awk -F'[:,]' '/"fuel"/{gsub(/[^0-9]/, "", $2); print $2}' "$BASELINE")" ]; then BASE_NEEDED=0; fi
+fi
+if [ "$BASE_NEEDED" = 1 ]; then
+  printf 'print(1)\n' > "$WORK/warm.vl"
+  ( rc=0; base_fuel "$BASEREF" > "$WORK/base.m" 2> "$WORK/base.err" || rc=$?; echo "$rc" > "$WORK/base.rc" ) &
+  BASE_BG=$!
+fi
 
 if [ -n "$PAIR" ]; then
   # The pair's stage 4 is this row's L2 build: the candidate compiling the compiler under
@@ -203,93 +313,6 @@ awk -v c="$FUEL" -v b="$BASE" -v d="$DRIFT" 'BEGIN{exit !(c > b * (1 + d))}' && 
   echo "  drift refresh attributes the rise by measurement first (rules-ratchets.md, Fuel drift)."
 }
 
-# PER-PR: against the base master this tree was built on (coordinator ruling, 2026-11-21), so a
-# batch reds on its own rise and never on master's drift. The base is $SELF_COMPILE_BASE_FUEL, or
-# the L2 fuel of $SELF_COMPILE_BASE (a commit; default: the merge-base of HEAD and origin/master)
-# compiling its own compiler/ from its fixpoint seed. With no base to be had, the per-PR tier is
-# graded on the ledgered baseline, as before, and says so.
-# THE CACHE is keyed by that fixpoint seed's hash with the base's tree, $SRC and this host, and an
-# entry is read only while its stored seed is that seed byte for byte: a seed from another lineage
-# fixes the same tree at other bytes and other fuel. $SELF_COMPILE_BASE_SEED (the base's fixpoint)
-# skips rebuilding it; otherwise rungs 1 and 2 build it every run and only the fueled rung caches.
-# A base entry's key: the base's compiler/ tree, its fixpoint seed, this host and the build env.
-BF_ROOT="${XDG_CACHE_HOME:-$HOME/.cache}/vl/base-fuel-seed"
-bf_key() { # <tree> <seed>
-  { echo "$1"; sha256sum < "$2"; sha256sum < "$VL"; echo "$SRC $VL_COMPILE_GC $VL_COMPILE_GC_HEAP"; } \
-    | sha256sum | cut -c1-24
-}
-# A cached fixpoint of <tree>: an entry whose key recomputes from its own seed, so the tree, the
-# host and the env match. Read only under $SELF_COMPILE_BASE_TRUST_CACHE=1, which ci.yml sets
-# where the cache holds only the entry the base commit's own master push wrote; elsewhere another
-# lineage's fixpoint of the tree could be read in place of the one this seed builds.
-bf_lookup() { # <tree>
-  local d
-  for d in "$BF_ROOT"/*/; do
-    [ -s "$d/seed.wasm" ] && [ "$(bf_key "$1" "$d/seed.wasm")" = "$(basename "$d")" ] \
-      && { echo "${d%/}/seed.wasm"; return 0; }
-  done
-  return 1
-}
-base_fuel() {
-  local ref="$1" tree key cache dir fix
-  tree=$(git rev-parse --verify --quiet "$ref:compiler") || { echo "base $ref: no compiler/ tree" >&2; return 1; }
-  dir="$WORK/base"; mkdir -p "$dir"
-  # std/ too, which the census reads an import from; a base without one archives none.
-  git archive "$ref" compiler deno.json $(git ls-tree --name-only "$ref" std) | tar -x -C "$dir" \
-    || { echo "base $ref: exporting its tree failed" >&2; return 1; }
-  # Built from inside the exported tree by the same relative path as the candidate's $SRC: the
-  # path is compiled in, so another spelling of it costs other fuel.
-  local vl seed; vl=$(realpath "$VL"); seed=$(realpath "$SEED")
-  if [ -n "${SELF_COMPILE_BASE_SEED:-}" ]; then
-    fix=$(realpath "$SELF_COMPILE_BASE_SEED") || return 1
-  elif [ "${SELF_COMPILE_BASE_TRUST_CACHE:-0}" = 1 ] && fix=$(bf_lookup "$tree"); then
-    echo "base $ref: its fixpoint and readings from cache entry $(basename "$(dirname "$fix")")" >&2
-  else
-    # Rung 1: this seed builds the base compiler; rung 2: that builds itself, the base's own codegen.
-    # A rung that fails names itself and the tail of what it printed, so the fallback below
-    # is never silent about why there was no base to grade against.
-    ( cd "$dir" || exit 1
-      timeout 600 "$vl" build "$SRC" -o "$WORK/b1.wasm" --compiler "$seed" > /dev/null 2> "$WORK/rung.err" \
-        || { echo "base $ref: rung 1 (this seed builds the base compiler) failed, rc $?:" >&2; head -n 20 "$WORK/rung.err" >&2; exit 1; }
-      timeout 600 "$vl" build "$SRC" -o "$WORK/b2.wasm" --compiler "$WORK/b1.wasm" > /dev/null 2> "$WORK/rung.err" \
-        || { echo "base $ref: rung 2 (the base compiler builds itself) failed, rc $?:" >&2; head -n 20 "$WORK/rung.err" >&2; exit 1; } ) || return 1
-    fix="$WORK/b2.wasm"
-  fi
-  key=$(bf_key "$tree" "$fix") || return 1
-  cache="$BF_ROOT/$key"
-  # An entry from before the memory readings has no collections or live set: measured again. One
-  # from before the allocation readings takes its census alone.
-  if [ -s "$cache/fuel" ] && [ -s "$cache/collections" ] && [ -s "$cache/live" ]; then
-    if cmp -s "$cache/seed.wasm" "$fix"; then
-      if [ ! -s "$cache/allocs" ]; then
-        local am; am=$(alloc_of "$fix" "$dir") || return 1
-        read -r am1 am2 <<< "$am"; echo "$am1" > "$cache/allocs"; echo "$am2" > "$cache/alloc_bytes"
-      fi
-      echo "$(cat "$cache/fuel") $(cat "$cache/collections") $(cat "$cache/live") $(cat "$cache/allocs") $(cat "$cache/alloc_bytes")"; return 0
-    fi
-    echo "base $ref: cache entry $key holds another seed; measured again" >&2
-  fi
-  # Rung 3, fueled: the fixpoint builds the base compiler again, which is the base's L2.
-  ( cd "$dir" || exit 1
-    VL_FUEL=1 timeout 600 "$vl" build "$WORK/warm.vl" -o "$WORK/warm.wasm" --compiler "$fix" > /dev/null 2>&1
-    VL_FUEL=1 VL_GC_STATS=1 timeout 600 "$vl" build "$SRC" -o "$WORK/b3.wasm" --compiler "$fix" \
-      > /dev/null 2> "$WORK/bt" ) \
-    || { echo "base $ref: rung 3 (the fueled rebuild) failed, rc $?:" >&2; tail -n 20 "$WORK/bt" >&2; return 1; }
-  cmp -s "$fix" "$WORK/b3.wasm" || { echo "base $ref: its seed does not rebuild itself, not a fixpoint" >&2; return 1; }
-  local f c l; f=$(awk '/^\[fuel\] guest: [0-9]+$/{print $3}' "$WORK/bt")
-  c=$(sed -n 's/.*compile gc collections: \([0-9][0-9]*\),.*/\1/p' "$WORK/bt")
-  l=$(sed -n 's/.*peak live after a collection: \([0-9][0-9]*\) KiB.*/\1/p' "$WORK/bt")
-  [ -n "$f" ] && [ -n "$c" ] && [ -n "$l" ] \
-    || { echo "base $ref: rung 3 printed no fuel, collections or live set:" >&2; tail -n 20 "$WORK/bt" >&2; return 1; }
-  local am a1 a2; am=$(alloc_of "$fix" "$dir") \
-    || { echo "base $ref: its allocation census failed:" >&2; tail -n 20 "$WORK/ac.err" >&2; return 1; }
-  read -r a1 a2 <<< "$am"
-  mkdir -p "$cache" && cp "$fix" "$cache/seed.wasm" && echo "$f" > "$cache/fuel" \
-    && echo "$c" > "$cache/collections" && echo "$l" > "$cache/live" \
-    && echo "$a1" > "$cache/allocs" && echo "$a2" > "$cache/alloc_bytes"
-  echo "$f $c $l $a1 $a2"
-}
-BASEREF="${SELF_COMPILE_BASE:-$("$ROOT/scripts/ci-merge-base.sh")}"
 # A default base behind origin/master's tip grades this tree against the merges since too: warned,
 # not red, since a branch may truly sit on an older master. A stale local origin/master hides it.
 TIP=$(git rev-parse --verify --quiet origin/master 2>/dev/null || true)
@@ -345,7 +368,15 @@ if [ -z "$PRBASE" ] && [ -n "$BASEREF" ] && [ "$BASEREF" != none ] \
 fi
 if [ -z "$PRBASE" ] && [ -n "$BASEREF" ] && [ "$BASEREF" != none ]; then
   [ -f "$WORK/warm.vl" ] || printf 'print(1)\n' > "$WORK/warm.vl"
-  if BASEM=$(base_fuel "$BASEREF"); then
+  if [ -n "$BASE_BG" ]; then
+    wait "$BASE_BG" || true
+    BASE_BG=""
+    cat "$WORK/base.err" >&2
+    if [ "$(cat "$WORK/base.rc" 2>/dev/null || echo 1)" = 0 ]; then BASEM=$(cat "$WORK/base.m"); else BASEM=""; fi
+  else
+    BASEM=$(base_fuel "$BASEREF") || BASEM=""
+  fi
+  if [ -n "$BASEM" ]; then
     read -r PRBASE PRCOLL PRLIVE PRALLOCS PRALLOCB <<< "$BASEM"
     PRFROM="base $(git rev-parse --short "$BASEREF")"
   else
