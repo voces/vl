@@ -1353,7 +1353,9 @@ template's type is not every instance's (legacy below), beside its co-producer
   records the same delivery), the annotated boundary and the maker slot. Removed when the maker
   table's binding-use, handed-on, written-element and relay sigs are `ADOPT_CALL` destinations and
   the gate admits a closed function result delivered wider; `slotRet` then serves only the
-  function-value boundary, which is no call. The `.map` converting copy (`fvaRecFnCopy`) still converts a
+  function-value boundary, which is no call. FNREP's delivery count reads the same term
+  (`adoptCallDstOf`): a call building its instance at its destination is no delivery of its set.
+  The `.map` converting copy (`fvaRecFnCopy`) still converts a
   list a call not instanced by its call delivers.
 - `elabValueKeys` has writers beside `inst_value_keys.vl`: the seven `elabValueKeyNote` sites in
   `compiler/emit_elab.vl`, and the producer's own fallback to the template type where a read has no
