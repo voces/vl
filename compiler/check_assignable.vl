@@ -556,6 +556,7 @@ import {
   SUBST_NESTED,
   SubstCtx,
   cstrOwnedBy,
+  mkTyVar,
   nestCstrOutside,
   substCtxEnter,
   substCtxLeave,
@@ -1645,7 +1646,14 @@ export function instAllocSolvedNote(
     if (closed || !lifts) && adoptForwarded.has(c) {
       adoptDisagree.set(c, true)
     }
-    if adoptDisagree.has(c) {
+    if instIsHoleEntry(fr.names[i]) {
+      // A built value's own hole stays open: the call's result names its copy, never the template's.
+      outN.push(fr.names[i])
+      outT.push(c)
+      if !elabCapLive() && !inferQuiet && callBindTyOf(ix, fr.names[i]) < 0 {
+        callBindAdd(ix, fr.names[i], c)
+      }
+    } else if adoptDisagree.has(c) {
       // Neither answered nor bound: every reader takes the template's type.
     } else if lifts || closed {
       outN.push(fr.names[i])
@@ -2073,7 +2081,10 @@ function instFreshOf(fn: i32, ix: i32): InstFresh {
       const j = strListIndexOf(had.names, a.names[i])
       if j >= 0 { c = had.tys[j] }
     }
-    if c < 0 {
+    if c < 0 && instIsHoleEntry(a.names[i]) {
+      c = instHoleCopyOf(a.names[i], ix)
+      instCopySiteNote(c, ix, a.names[i])
+    } else if c < 0 {
       c = instFreshCopyIn(a.tys[i], mT, mC)
       instFreshCopies.set(c, true)
       if !elabCapLive() { instCopySiteNote(c, ix, a.names[i]) }
@@ -2340,12 +2351,49 @@ function instAllocsOf(fn: i32, out: InstFresh): boolean {
       }
     }
   }
+  // A function value the frame builds with its own parameter holes open is one of its allocations:
+  // each call's value is instanced at its own copy of those holes (spec T9.3).
+  for ix in own {
+    const n = nodeAt(ix)
+    if ix != fn && n is FuncDecl {
+      let pi = 0
+      while pi < n.fnParams.length {
+        const pt = nodeTyIxOf(n.fnParams[pi])
+        const pv = if pt >= 0 && pt < T.tys.length { tyAt(pt) } else { null }
+        const hn = paramHoleName(n.fnName, ix, pi)
+        // A parameter not typed yet is asked again: the list is not final.
+        if pt < 0 { instAllocsProvisional = true }
+        if pv is TyVar && pv.tvName == hn {
+          out.names.push(hn)
+          out.tys.push(pt)
+        }
+        pi = pi + 1
+      }
+    }
+  }
   let k = 0
   while k < out.names.length {
-    instAllocNameNote(out.tys[k], out.names[k], fn)
+    if !instIsHoleEntry(out.names[k]) {
+      instAllocNameNote(out.tys[k], out.names[k], fn)
+    }
     k = k + 1
   }
   return true
+}
+
+// Whether allocation entry `nm` is a built function value's own parameter hole, bound by name.
+function instIsHoleEntry(nm: string): boolean {
+  return nm.length > 0 && nm[0] == '?'
+}
+
+// Call `ix`'s own copy of hole `nm`, spelled `?<head>@<call>.<i>` from `?<head>.<i>`.
+function instHoleCopyOf(nm: string, ix: i32): i32 {
+  let dot = nm.length - 1
+  while dot > 0 && nm[dot] != '.' { dot = dot - 1 }
+  if dot <= 0 { return mkTyVar(nm + "@" + i32ToStr(ix)) }
+  return mkTyVar(
+    nm.slice(0, dot) + "@" + i32ToStr(ix) + nm.slice(dot, nm.length),
+  )
 }
 
 // The nodes of `f`'s allocation frame in arena order: its parameters and body, and those of each
