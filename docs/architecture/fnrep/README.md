@@ -122,12 +122,13 @@ internal compiler error at the decision's end. A Tag class whose members' set is
 it; otherwise it takes the set its siblings (the same members, in the same units) share, minted
 tagged (`compiler/check_elab_cap.vl:fnSetDecidedTag`). The units are in the sibling key because a
 key of members alone would re-type together the classes of one member set in different generic
-instances, which are called at different signatures. A class whose members' set a place outside
-it and its containers carries is held (`held-shared-set`): that place keeps the members' set at
-closure storage (a gap below). A place of a sibling class or of a container holding one is not
-outside; a class that took a decided set is undone where a class of the same members is held, so
-the two never carry one member list at two storages. A class with a container in a keyed unit keeps the hold: an instance's literal
-builds at the rep stamped before the decision.
+instances, which are called at different signatures. A class with no re-typed container whose
+members' set has a type is held (`held-shared-set`, a gap below); a class that took a decided set
+is undone where a class of the same members is held, so the two never carry one member list at two
+storages. A class with a container in a keyed unit keeps the hold: an instance's literal builds at
+the rep stamped before the decision. A place outside a class that carries its members' set is not
+re-typed and needs no hold: the class takes a set minted for it, and the set the place carries keeps
+its storage.
 
 **Module cells.** A global's place is its declaration's, minted with the place. A constant module
 cell's initializer is built outside the walked units, so each of its nodes down its parens is the
@@ -721,10 +722,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`compiler/emit_classify.vl:letBindTy`'s map rung, through `letMapHeldTyFn` and `letMapHeldTy`)
   to `scopeTyAt`, behind FNREP's decided type. Removed when legacy's cell layout reads the IR's
   local storage.
-- A class whose members' set a type outside it and its containers carries is held
-  (`held-shared-set`): the builder's closure-to-id cross (`compiler/ir_build.vl:tagCrossTakes`,
-  through `tagCloTy`) finds the members on a tagged type, not the class the decision decided at the
-  node. Removed by FNREP R4-5a when the cross reads the decided class at its node.
+- A class with no re-typed container, or one in a keyed unit, whose members' set has a type is held
+  (`held-shared-set`): instances of a unit handed two such classes are keyed by the storage of the
+  type (`if-join-hole-fns-concrete-arg` dispatches over the first class's members when decided),
+  and the builder's closure-to-id cross (`compiler/ir_build.vl:tagCrossTakes`, through `tagCloTy`)
+  finds the members on a tagged type, not the class the decision decided at the node. Removed by
+  FNREP R4-4 and R4-5a, when the key carries no storage and the cross reads the decided class.
 - The tag decision's two-result rule re-derives each conversion row's instance result
   (`compiler/check_fn_tag.vl:ftConvAsIs`, a member re-instanced at the row's parameters) beside the
   conversion entry's own instancing in mono; the two must agree, and a row that cannot be judged
