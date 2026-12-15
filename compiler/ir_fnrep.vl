@@ -3972,6 +3972,7 @@ export let decHeldForeignCall = 0
 export let decHeldForeignRoots: i32[] = []
 export let decHeldNeverCall = 0
 export let decHeldGenericAlias = 0
+export let decHeldCallResult = 0
 export let decHeldMapResult = 0
 export let decHeldIdentity = 0
 export let decHeldHigher = 0
@@ -4012,6 +4013,48 @@ export function irFnrepCallers(): {[i32]: i32[]} { return callersByCallee() }
 // The agreeing classes kept at their tables with nothing rebuilt (`irFnrepRetype`).
 let agreedRoots: {[i32]: boolean} = Map()
 
+// Whether a slot place of `ps` sits, at any depth, in a container class holding a declared
+// unit's call result (not a builtin's, not a value call's) whose result places the decision does
+// not table (`sigTabled`).
+function inCallResult(
+  ps: i32[],
+  home: {[i32]: i32},
+  allOf: {[i32]: i32[]},
+): boolean {
+  const valueCallAt: {[i32]: boolean} = Map()
+  for at in vcAt { valueCallAt[at] = true }
+  const seen: {[i32]: boolean} = Map()
+  const work: i32[] = []
+  for q in ps { work.push(q) }
+  let k = 0
+  while k < work.length {
+    const q = work[k]
+    k = k + 1
+    if placeKind[q] != "f" && placeKind[q] != "e" && placeKind[q] != "m" {
+      continue
+    }
+    const cr = home[q] ?? -1
+    if cr < 0 || (seen[cr] ?? false) { continue }
+    seen[cr] = true
+    const cs = allOf[cr] ?? []
+    let called = false
+    const rs: i32[] = []
+    for c in cs {
+      const n = placeNodeOf(c)
+      if n >= 0
+        && nodeAt(n) is Call
+        && !builtinCallOf(n)
+        && !(valueCallAt[n] ?? false) {
+        called = true
+      }
+      if placeKind[c] == "r" { rs.push(c) }
+      work.push(c)
+    }
+    if called && (rs.length == 0 || !sigTabled(rs)) { return true }
+  }
+  return false
+}
+
 export function irFnrepRetype(): i32 {
   flipUnits = []
   fnrepResultsClear()
@@ -4042,6 +4085,7 @@ export function irFnrepRetype(): i32 {
   decHeldForeignRoots = []
   decHeldNeverCall = 0
   decHeldGenericAlias = 0
+  decHeldCallResult = 0
   decHeldMapResult = 0
   decHeldIdentity = 0
   decHeldHigher = 0
@@ -4371,6 +4415,14 @@ export function irFnrepRetype(): i32 {
     if neverCall {
       decHeldNeverCall = decHeldNeverCall + 1
       decWhy[r] = "held-never-call"
+      continue
+    }
+    // A container a call returns is built at the type the call's instance recorded, which no
+    // re-type of this class moves unless the decision tables that result; such a class keeps
+    // today's storage.
+    if inCallResult(ps, kidHome, allOf) {
+      decHeldCallResult = decHeldCallResult + 1
+      decWhy[r] = "held-call-result"
       continue
     }
     // A global holding a generic's alias is written as that generic's closure core, which the
