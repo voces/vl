@@ -251,6 +251,7 @@ jobs:
       bin_key: ${{ steps.keys.outputs.bin }}
       rustc: ${{ steps.keys.outputs.rustc }}
       cost: ${{ steps.ir.outputs.cost }}
+      corpus: ${{ steps.ir.outputs.corpus }}
       reused: ${{ steps.reuse.outputs.reused }}
       l2: ${{ steps.ir.outputs.l2 }}
       engine: ${{ steps.ir.outputs.engine }}
@@ -321,7 +322,7 @@ jobs:
       - name: Does this change reach ci-cost part 1
         id: ir
         run: |
-          if [ "${{ github.event_name }}" != pull_request ]; then printf 'cost=true\nl2=true\nengine=true\n' >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "${{ github.event_name }}" != pull_request ]; then printf 'cost=true\nl2=true\nengine=true\ncorpus=true\n' >> "$GITHUB_OUTPUT"; exit 0; fi
           # ci-cost part 2 and engine parity (ci-release-shape): each NEEDED list is
           # scripts/ci-needs.sh; a job it does not reach skips its steps and stays green.
           changed=$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" || true)
@@ -330,6 +331,8 @@ jobs:
           re='^(compiler/|std/|scripts/vl-host/|scripts/plumb-shape|tests/vl_scaling_shape_test\.ts$|\.github/workflows/ci\.yml$)'
           hit=$(git diff --no-renames --name-only "${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}" | grep -E -m1 "$re" || true)
           if [ -n "$hit" ]; then echo "cost=true" >> "$GITHUB_OUTPUT"; else echo "cost=false" >> "$GITHUB_OUTPUT"; fi
+          # The corpus oracle joins the fast tier for a change to the compiler or std (checks-suites).
+          if printf '%s\n' "$changed" | grep -Eq '^(compiler/|std/)'; then echo "corpus=true" >> "$GITHUB_OUTPUT"; else echo "corpus=false" >> "$GITHUB_OUTPUT"; fi
 
       - name: Record the tested tree
         if: github.event_name == 'pull_request'
@@ -1107,12 +1110,19 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # checks-suites — the corpus oracle, the seed-backed Deno suite that is not native. A job of
-  # its own so it runs beside `checks`'s ratchets rather than after them.
+  # its own so it runs beside `checks`'s ratchets rather than after them. On the full tier, and on
+  # the fast tier for a change to compiler/ or std/ (`corpus`): it was the only catcher of 6 of the
+  # 47 graded kill-matrix mutants (testing-strategy.md §1; coordinator ruling, 2026-12-15). Two
+  # shards of two files each, so it ends inside the fast tier's path beside the seed ladder and L2.
   # ---------------------------------------------------------------------------
   checks-suites:
     needs: seed
-    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true && needs.seed.outputs.tier == 'full'
+    if: needs.seed.outputs.heavy == 'true' && needs.seed.outputs.tree != 'true' && inputs.fast != true && (needs.seed.outputs.tier == 'full' || needs.seed.outputs.corpus == 'true')
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     steps:
       - name: Seed cache location
         run: echo "VL_SEED_CACHE_DIR=$RUNNER_TEMP/vl-seed-cache" >> "$GITHUB_ENV"
@@ -1164,14 +1174,20 @@ jobs:
 
       # The corpus oracle on the wasm compiler: the full directive corpus adjudicated by the
       # proven seed on the native host, Deno only orchestrating. It carries the corpus's content: the native shards assert only
-      # the host-face subset of it. Four files so `--parallel` spreads it over the cores; listed
-      # rather than globbed so the seed-coverage test can hold this step to naming every
-      # shard.
-      - name: Corpus oracle on the wasm compiler
+      # the host-face subset of it. Four files, two per shard, so `--parallel` spreads each shard's
+      # two over the cores; listed rather than globbed so the seed-coverage test can hold this job
+      # to naming every file.
+      - name: Corpus oracle on the wasm compiler (shard 1)
+        if: matrix.shard == 1
         run: >-
           deno test --preload tests/support/signal_guard.ts -A --parallel
           tests/cases_wasm_0_test.ts
           tests/cases_wasm_1_test.ts
+
+      - name: Corpus oracle on the wasm compiler (shard 2)
+        if: matrix.shard == 2
+        run: >-
+          deno test --preload tests/support/signal_guard.ts -A --parallel
           tests/cases_wasm_2_test.ts
           tests/cases_wasm_3_test.ts
 
