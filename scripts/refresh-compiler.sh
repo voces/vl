@@ -61,6 +61,14 @@
 # (docs/internals/genesis-design.md). VL_SEED_PLAIN=1 refuses the flag's work
 # loudly on a machine without binaryen and keeps the plain seed, never silently.
 #
+# --native: also derive build/vl-compiler.native.<sha>.wasm, the NATIVE form of the fixpoint the
+# working seed stands for (scripts/optimize-seed.sh --native: binaryen 130 `-O3` with inlining,
+# refused unless it compiles the compiler back to that fixpoint byte for byte: `--prove-fixpoint`
+# after a codegen change), named by the SHA-256 of the working seed it replaces. The native host
+# compiles with it while that is the working seed's SHA-256 (docs/architecture/README.md §6);
+# `vl seed` and every V8 consumer keep the working seed. It costs about 90 s of binaryen, so the
+# local loop leaves it off; every refresh removes the native forms of earlier seeds.
+#
 # --quick: warm only the copying engine tag (scripts/warm-seed.sh --copying), the one the edit loop
 # (`vl check`/`run`/`build`/`test`) uses; the null and fuel tags JIT on first use, which a gate or a cost
 # row pays once. For a refresh a gate does not follow; CI and `--prove-fixpoint` keep the full set.
@@ -92,6 +100,7 @@ WARM_FUEL=--fuel
 WARM_ONLY=""
 FUEL_STASH=""
 OPTIMIZED=0
+NATIVE=0
 for arg in "$@"; do
   case "$arg" in
     --no-fallback) FALLBACK=0 ;;
@@ -101,7 +110,8 @@ for arg in "$@"; do
     --quick) WARM_FUEL=""; WARM_ONLY=--copying ;;
     --fuel-stash=*) FUEL_STASH="${arg#--fuel-stash=}" ;;
     --optimized) OPTIMIZED=1 ;;
-    *) echo "usage: refresh-compiler.sh [--no-fallback] [--allow-refetch] [--prove-fixpoint] [--no-fuel-sidecars] [--quick] [--fuel-stash=<dir>] [--optimized]" >&2; exit 2 ;;
+    --native) NATIVE=1 ;;
+    *) echo "usage: refresh-compiler.sh [--no-fallback] [--allow-refetch] [--prove-fixpoint] [--no-fuel-sidecars] [--quick] [--fuel-stash=<dir>] [--optimized] [--native]" >&2; exit 2 ;;
   esac
 done
 # The fixpoint ladder observes each compile, so none is served from the compile cache.
@@ -113,10 +123,15 @@ WORK="$(mktemp -d)"
 EARLY_WARM=""
 FUEL_WARMS=""
 # A candidate that does not ship leaves its compiled forms in the seed cache, keyed by content;
-# they are dropped on exit, except any it shares with $OUT (a fixpoint's rungs are identical).
+# they are dropped on exit, except any it shares with $OUT (a fixpoint's rungs are identical) or
+# with the native form that ships beside it.
 drop_candidates() {
   local keep c f
   keep="$("$VL" seed --cache-files --compiler "$OUT" 2>/dev/null || true)"
+  if [ -f "${NATIVE_OUT:-}" ]; then
+    keep="$keep
+$("$VL" seed --cache-files --compiler "$NATIVE_OUT" 2>/dev/null || true)"
+  fi
   for c in "$WORK"/*.wasm; do
     [ -f "$c" ] || continue
     for f in $("$VL" seed --cache-files --compiler "$c" 2>/dev/null || true); do
@@ -144,7 +159,13 @@ if [ "$OPTIMIZED" = 1 ] && [ "${VL_SEED_PLAIN:-0}" = 1 ]; then
   echo "refresh-compiler: --optimized with VL_SEED_PLAIN=1: keeping the PLAIN working seed" >&2
   OPTIMIZED=0
 fi
-if [ "$OPTIMIZED" = 1 ]; then
+if [ "$NATIVE" = 1 ] && [ "${VL_SEED_PLAIN:-0}" = 1 ]; then
+  echo "refresh-compiler: --native with VL_SEED_PLAIN=1: deriving no native form" >&2
+  NATIVE=0
+fi
+NATIVE_STEM="$(dirname "$OUT")/$(basename "$OUT" .wasm).native"
+NATIVE_OUT=""
+if [ "$OPTIMIZED" = 1 ] || [ "$NATIVE" = 1 ]; then
   scripts/fetch-binaryen.sh > /dev/null || {
     echo "ERROR: --optimized needs binaryen 130 (scripts/fetch-binaryen.sh failed)." >&2
     echo "  Set VL_SEED_PLAIN=1 to refresh the plain seed instead; nothing falls back silently." >&2
@@ -404,6 +425,20 @@ if [ "$OPTIMIZED" = 1 ]; then
 else
   rm -f "$OUT.optimized" "$FIX" "$FIX.key"
 fi
+# The native form is derived from a copy of the working seed and named by that copy's SHA-256,
+# so whatever replaces $OUT meanwhile, the name binds the form to the bytes it came from.
+rm -f "$NATIVE_STEM".*.wasm "$NATIVE_STEM".*.wasm.key
+if [ "$NATIVE" = 1 ]; then
+  echo "== derive the native form: -O3, inlining on =="
+  # Named by the working seed it replaces; derived from, and proven against, the fixpoint that
+  # seed stands for (the seed itself unless --optimized derived it).
+  cp "$OUT" "$WORK/working.wasm"
+  if [ "$OPTIMIZED" = 1 ]; then cp "$FIX" "$WORK/plain.wasm"; else cp "$OUT" "$WORK/plain.wasm"; fi
+  NATIVE_OUT="$NATIVE_STEM.$(sha256sum "$WORK/working.wasm" | cut -d' ' -f1).wasm"
+  VL_WASM_OPT="$(scripts/fetch-binaryen.sh)/wasm-opt" VL="$VL" \
+    scripts/optimize-seed.sh --native "$WORK/plain.wasm" "$WORK/native.wasm"
+  cp "$WORK/native.wasm" "$NATIVE_OUT.refresh-tmp" && mv "$NATIVE_OUT.refresh-tmp" "$NATIVE_OUT"
+fi
 
 # WARM EVERY ENGINE TAG, not just the one this script happened to make: each keeps its own
 # sidecar, and a cold one at the start of a parallel suite has every worker re-JIT the seed
@@ -412,6 +447,8 @@ fi
 VL="$VL" scripts/warm-seed.sh $WARM_ONLY $WARM_FUEL "$OUT"
 # shellcheck disable=SC2086  # an empty $WARM_FUEL is no argument
 if [ "$OPTIMIZED" = 1 ]; then VL="$VL" scripts/warm-seed.sh $WARM_FUEL "$FIX"; fi
+# shellcheck disable=SC2086  # an empty $WARM_ONLY is no argument
+if [ "$NATIVE" = 1 ]; then VL="$VL" scripts/warm-seed.sh $WARM_ONLY "$NATIVE_OUT"; fi
 if [ -n "$FUEL_STASH" ]; then
   # shellcheck disable=SC2086  # one pid per word
   wait $FUEL_WARMS || true

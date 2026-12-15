@@ -89,6 +89,10 @@ the contract (annotate the binding).
 - **The mismatch sentence**: `compiler/check_mismatch.vl:explainMismatch` and
   `compiler/check_mismatch.vl:explainKind` with their position forms, the only builders of a
   type-mismatch sentence at a value position; its payload is `mismatchData`.
+  A `void` value an un-annotated callee's discarded tail made carries that callee's note
+  (diagnostics.md D2.6, `compiler/check_relate_core.vl:voidCalleeNote`) in both builders;
+  `compiler/check_relate_core.vl:voidValueErr` attaches the note's fix position, and adds the note
+  only to a sentence the builders did not make.
 - **Readers** (render or count it): the driver's diagnostic accessors
   (`compiler/driver.vl:diagAt` and siblings) for the CLI and the LSP. `vl build`, `vl run` and
   `vl test` print a refusal through `compiler/cli.vl:cliCompileReport`; it and `vl check`'s
@@ -133,6 +137,10 @@ carried as data.
   same line number withholds it; the program is refused by that error all the same.
 - Shared mismatch helpers render a sentence without the call node or the contract, so a refusal
   names the types, not the rule.
+- The void-callee note (D2.6) reaches a refusal with a sentence of its own only where its raise
+  goes through `voidValueErr` (the initializer, the member read); an index of a `void` value and an
+  interpolation hole keep their sentences without it, and `voidCalleeDecl` answers only a named,
+  non-generic function. Removed when those positions move onto `explainKind`.
 - Each site chooses its raise: a site that calls `tErr` with a rendered sentence drops
   `mismatchData`, so the payload is per site, not by construction. The member-argument
   (`memberArgErr`) and argument (`argMismatchErr`) raises attach it.

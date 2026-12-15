@@ -1,5 +1,5 @@
 // `vl build --shared-memory=<pages>` in a JS embedder: one module in several Workers over one
-// `WebAssembly.Memory({ shared: true })` — the half of `tests/vl_shared_memory_test.ts` only a JS
+// `WebAssembly.Memory({ shared: true })` — the half of `tests/vl-opt/shared_memory.test.vl` only a JS
 // host can state. Only the memory is shared; each instance keeps its own GC heap and globals, and
 // `std:buffer`'s allocator lives in the shared memory, so every instance allocates from one
 // pointer. docs/internals/cli-design.md has the rationale. The Workers are `node:worker_threads` behind a web-Worker

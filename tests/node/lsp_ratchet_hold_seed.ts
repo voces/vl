@@ -6,17 +6,17 @@
 // drives the REAL lint over the REAL file against the REAL baselines, so the number
 // cannot be asserted from a recording.
 //
-// Seed-backed, and named `vl_*` so ci-native's glob runs it (see
-// tests/node/meta/ci_seed_coverage.ts).
+// Loads the real seed (`build/vl-compiler.wasm`); absent, it self-ignores, the wasm-suite
+// convention. It drives the LSP's own TS, so it runs under `node --test`.
 
-import { loadWasmChecker } from "../lsp/src/wasmCheckerNode.ts";
-import { applyRatchetHold, invalidateRatchetBaselines } from "../lsp/src/ratchetHold.ts";
-import { COMPILER, ROOT, exists } from "./support/tree.ts";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { loadWasmChecker } from "../../lsp/src/wasmCheckerNode.ts";
+import { applyRatchetHold, invalidateRatchetBaselines } from "../../lsp/src/ratchetHold.ts";
+import { COMPILER, ROOT } from "./support/tree.ts";
+import { SEED_SKIP } from "./support/vl.ts";
 
-const ENABLED = exists(COMPILER);
-if (!ENABLED) {
-  console.warn("[vl-ratchet-hold] skipped — no build/vl-compiler.wasm.");
-}
+const ENABLED = !SEED_SKIP;
 
 const logs: string[] = [];
 const TARGET = `${ROOT}/compiler/emit_mono.vl`;
@@ -32,7 +32,7 @@ const HELD_CODES = [
 /** Sibling modules off disk, the role the editor's workspace reader plays. */
 const diskReader = (key: string): string | undefined => {
   try {
-    return Deno.readTextFileSync(key);
+    return readFileSync(key, "utf8");
   } catch {
     return undefined;
   }
@@ -48,14 +48,14 @@ const lintFindings = async (src: string) => {
   return await checker.lintInGraph(src, REL, TARGET, diskReader);
 };
 const rawFindings = async () => {
-  const src = Deno.readTextFileSync(TARGET);
+  const src = readFileSync(TARGET, "utf8");
   return { src, diags: await lintFindings(src) };
 };
 
-Deno.test({
-  name: "ratchet-hold: emit_mono.vl's ratcheted findings all sit at or under baseline",
-  ignore: !ENABLED,
-  fn: async () => {
+test(
+  "ratchet-hold: emit_mono.vl's ratcheted findings all sit at or under baseline",
+  { skip: !ENABLED },
+  async () => {
     invalidateRatchetBaselines();
     const { diags } = await rawFindings();
     const held = diags.filter((d) => HELD_CODES.includes(String(d.code)));
@@ -75,7 +75,7 @@ Deno.test({
       );
     }
   },
-});
+);
 
 // The control for the graph staging above: check_relate_core.vl (carved out of typecheck.vl)
 // reads map globals it imports (`fnDeclIx` from check_write_scan.vl), which one file's text
@@ -84,11 +84,11 @@ Deno.test({
 // graph lint, and so the baseline, never counts.
 const CONTROL_REL = "compiler/check_relate_core.vl";
 const CONTROL = `${ROOT}/${CONTROL_REL}`;
-Deno.test({
-  name: "ratchet-hold: the editor reads an imported map global and function the way the CLI does",
-  ignore: !ENABLED,
-  fn: async () => {
-    const src = Deno.readTextFileSync(CONTROL);
+test(
+  "ratchet-hold: the editor reads an imported map global and function the way the CLI does",
+  { skip: !ENABLED },
+  async () => {
+    const src = readFileSync(CONTROL, "utf8");
     const checker = loadWasmChecker(COMPILER, (m) => logs.push(m))!;
     const aloneDs = checker.lint(src, CONTROL_REL);
     const graphDs = await checker.lintInGraph(src, CONTROL_REL, CONTROL, diskReader);
@@ -104,12 +104,12 @@ Deno.test({
       }
     }
   },
-});
+);
 
-Deno.test({
-  name: "ratchet-hold: showHeld brings the same backlog back as greyed hints",
-  ignore: !ENABLED,
-  fn: async () => {
+test(
+  "ratchet-hold: showHeld brings the same backlog back as greyed hints",
+  { skip: !ENABLED },
+  async () => {
     invalidateRatchetBaselines();
     const { diags } = await rawFindings();
     const held = diags.filter((d) => HELD_CODES.includes(String(d.code)));
@@ -125,12 +125,12 @@ Deno.test({
       throw new Error(`showHeld: ${loud.length} came back louder than a hint`);
     }
   },
-});
+);
 
-Deno.test({
-  name: "ratchet-hold: ONE added ladder makes every kind-ladder finding loud",
-  ignore: !ENABLED,
-  fn: async () => {
+test(
+  "ratchet-hold: ONE added ladder makes every kind-ladder finding loud",
+  { skip: !ENABLED },
+  async () => {
     invalidateRatchetBaselines();
     const { src, diags } = await rawFindings();
     const before = diags.filter((d) => d.code === "kind-ladder-incomplete").length;
@@ -182,7 +182,7 @@ Deno.test({
     }
     await Promise.resolve();
   },
-});
+);
 
 // ── prefer-interpolation / compiler-no-interpolation: the path threaded THROUGH ──
 //
@@ -203,13 +203,13 @@ Deno.test({
 const INTERP_REL = "compiler/check_calls.vl";
 const INTERP = `${ROOT}/${INTERP_REL}`;
 
-Deno.test({
-  name: "ratchet-hold: prefer-interpolation is EXCLUDED (not merely held) for a compiler/ file once its path is staged",
-  ignore: !ENABLED,
-  fn: async () => {
+test(
+  "ratchet-hold: prefer-interpolation is EXCLUDED (not merely held) for a compiler/ file once its path is staged",
+  { skip: !ENABLED },
+  async () => {
     invalidateRatchetBaselines();
     const checker = loadWasmChecker(COMPILER, (m) => logs.push(m))!;
-    const src = Deno.readTextFileSync(INTERP);
+    const src = readFileSync(INTERP, "utf8");
     const diags = await checker.lintInGraph(src, INTERP_REL, INTERP, diskReader); // staged, like the editor
     const found = diags.filter((d) => d.code === "prefer-interpolation");
     if (found.length !== 0) {
@@ -226,15 +226,15 @@ Deno.test({
       throw new Error(`want 0 published, got ${published.length}`);
     }
   },
-});
+);
 
-Deno.test({
-  name: "ratchet-hold: WITHOUT a staged path the exclusion does not apply — the control the regression hid behind",
-  ignore: !ENABLED,
-  fn: () => {
+test(
+  "ratchet-hold: WITHOUT a staged path the exclusion does not apply — the control the regression hid behind",
+  { skip: !ENABLED },
+  () => {
     invalidateRatchetBaselines();
     const checker = loadWasmChecker(COMPILER, (m) => logs.push(m))!;
-    const src = Deno.readTextFileSync(INTERP);
+    const src = readFileSync(INTERP, "utf8");
     const diags = checker.lint(src); // no second argument — the pre-fix call shape
     const found = diags.filter((d) => d.code === "prefer-interpolation").length;
     // Non-vacuity only: carves move findings between files, so no size floor.
@@ -245,12 +245,12 @@ Deno.test({
       );
     }
   },
-});
+);
 
-Deno.test({
-  name: "ratchet-hold: compiler-no-interpolation fires in the editor for a planted interpolation under compiler/, and nowhere else",
-  ignore: !ENABLED,
-  fn: () => {
+test(
+  "ratchet-hold: compiler-no-interpolation fires in the editor for a planted interpolation under compiler/, and nowhere else",
+  { skip: !ENABLED },
+  () => {
     invalidateRatchetBaselines();
     const checker = loadWasmChecker(COMPILER, (m) => logs.push(m))!;
     // Real interpolation (`\{x}`), not a `+` chain — this is the OTHER rule, the
@@ -274,4 +274,4 @@ Deno.test({
       );
     }
   },
-});
+);

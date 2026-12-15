@@ -1,5 +1,5 @@
-// `std:fs` — reading, writing and appending files, whole or by byte range; listing, making and
-// removing directories.
+// `std:fs` — reading, writing and appending files, whole or by byte range; a path's metadata;
+// listing, making and removing directories.
 //
 //     import { readTextFile, writeTextFile, listDir, IoError } from "std:fs"
 //
@@ -7,15 +7,21 @@
 // and `std:env` answer in the same `IoError`, errno constants and `errnoName`. FREE functions,
 // not methods — the thing operated on is the FILE, so `path` leads. Contents are bytes, a `u8[]`
 // or a `Buf` (re-exported from `std:buffer`); text is UTF-8 and never a byte range.
-// No path manipulation, handles, truncation, gap-leaving writes, exclusive create or file removal.
+// No path manipulation, handles, truncation, gap-leaving writes, exclusive create, unlink, lstat.
 
 import { Utf8Error, decodeUtf8, decodeUtf8At, encodeUtf8 } from "std:utf8"
 import { toString } from "std:fmt"
+import { i32le, i64le } from "std:bytes"
+import { Instant } from "std:date"
 
 // Re-exported so a caller can spell a `Buf` destination or source without a second
 // import. It is the same type `std:buffer` exports, not a copy — but only that
 // module's `Buffer(n)` makes one with memory actually behind it.
 export { Buf } from "std:buffer"
+
+// Re-exported so a caller can name `FileStat`'s times without a second import; the same type
+// `std:date` exports.
+export { Instant } from "std:date"
 
 // A failed operation. `code` is the WASI errno as a POSITIVE number — the
 // constants below name the ones worth branching on — and `msg` is a sentence
@@ -401,6 +407,40 @@ export function pathKind(path: string): FileKind | IoError {
   let code = EIO
   if k < 0 { code = 0 - k }
   return { code: code, msg: failed("pathKind", path, code) }
+}
+
+// What `stat` reads about a path, all at one moment: its kind (anything not a directory, a fifo
+// or device included, is `file`), size in bytes, last content and metadata changes, inode, and
+// permission bits (`0o644`). Where the host has no inode (not unix) it reads 0, and `changed`
+// reads `modified`.
+export type FileStat = {
+  kind: FileKind,
+  size: i64,
+  modified: Instant,
+  changed: Instant,
+  inode: i64,
+  mode: i32,
+}
+
+// The metadata of what `path` names, following links as `pathKind` does, or why not. A missing
+// path or a dangling link is `ENOENT`. A directory's `size` is the host's figure, not a total.
+export function stat(path: string): FileStat | IoError {
+  if path.length == 0 { return { code: EINVAL, msg: emptyPathMsg("stat") } }
+  const b = __fs_meta__(encodeUtf8(path))
+  if b.length != 40 {
+    let code = emptyErrno()
+    if code == 0 { code = EIO }
+    return { code: code, msg: failed("stat", path, code) }
+  }
+  const kind: FileKind = if b.i32le(0) == 1 { "dir" } else { "file" }
+  return {
+    kind: kind,
+    size: b.i64le(8),
+    modified: b.i64le(16) as Instant,
+    changed: b.i64le(24) as Instant,
+    inode: b.i64le(32),
+    mode: b.i32le(4),
+  }
 }
 
 // Whether `path` names anything, or why that is unanswerable. Only `ENOENT`
