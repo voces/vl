@@ -472,6 +472,13 @@ diagnostics, reported under the gate its re-check's are.
     `compiler/check_inferred_return.vl:adoptRetLitsAt`; `compiler/check_adopt_terms.vl` evaluates
     them by their entries, and `compiler/inst_adopt.vl:instAdoptBank` per instance: the producer
     of a literal's rep there (the gaps name its co-producers).
+  - `compiler/check_fit_rules.vl:adoptCallAt`: a call whose result is open (a hole or a type
+    variable) delivered at a destination is an adoption term (`ADOPT_CALL`) that stamps nothing;
+    `compiler/inst_adopt.vl:instAdoptCallAt` evaluates it at an instance, and the elaboration builds
+    the call's instance returning that destination (`elabDemand` through `instAdoptCallHook`, a
+    wide twin), its own `ADOPT_RET` term evaluated at the twin's result.
+  - `compiler/inst_value_keys.vl:instValueKeysAt`: after a key's adoption bank, each read of an open
+    declaration in its body that is not a callee is keyed at the closed function type it takes there.
   - `compiler/check_assignable.vl:genFnValueCstrsAt`: the type a declared generic read as a value
     is delivered at in the template (`genValueDstTy`; over a union, the one function arm it fits),
     which `tyAt` substitutes at the instance before any other arm; written only by the template's
@@ -1340,6 +1347,17 @@ template's type is not every instance's (legacy below), beside its co-producer
   `const`s and calls; elsewhere one instance delivered at two results shares one closure. The
   delivered result belongs in the key, I3's substitution, which deletes the fallback, the twins,
   `fvaHoleInstTy` and the slot walk's read of `fvaAdaptedFrom`.
+- The result a call's instance is built returning has two producers. `ADOPT_CALL` serves only where
+  mono passes no `slotRet`; mono's `retWidenTy` comes first from the maker table
+  (`compiler/check_elab_cap.vl:elabMakerCallSigs`, whose `fvaMakerCallRows` delivered-at branch
+  records the same delivery), the annotated boundary and the maker slot. Removed when the maker
+  table's binding-use, handed-on, written-element and relay sigs are `ADOPT_CALL` destinations and
+  the gate admits a closed function result delivered wider; `slotRet` then serves only the
+  function-value boundary, which is no call. The `.map` converting copy (`fvaRecFnCopy`) still converts a
+  list a call not instanced by its call delivers.
+- `elabValueKeys` has writers beside `inst_value_keys.vl`: the seven `elabValueKeyNote` sites in
+  `compiler/emit_elab.vl`, and the producer's own fallback to the template type where a read has no
+  adoption rep. Removed as each writer's reads become value reads the producer keys.
 - An `if` or `match` value under a declared union destination is typed at the fieldwise value join
   of its arms (`{f: i32 | T}` for `{f: i32} | {f: T}`), not at the destination: a join over runtime
   values that records the fold rule; removed by [value-join](../proposals/value-join.md), which
