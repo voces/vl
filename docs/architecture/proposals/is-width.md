@@ -4,9 +4,9 @@
 
 **Status:** building. Built: the producer, the checker's readers, and over a box the run-time tag
 test; for brands, the relation and the decided rungs' veto. Step 3, below, lists what stays
-bounded: a list of records read outside a box, `match` and `as` over a union mixing covered arms with the
-one a field test admits, a brand at the run-time tag ladder and at a literal-typed operand, and
-the known-arm refusal of an `is` at an instance and of a disjoint target.
+bounded: a list of records only partly in the set read outside a box, `match` and `as` over a
+union mixing covered arms with the one a field test admits, a brand at the run-time tag ladder
+and at a literal-typed operand, and the known-arm refusal of an `is` at an instance and of a disjoint target.
 
 **Invariant.** `x is A` over records answers from one set per pattern `A`, keyed by runtime tag:
 every module variant assignable to `A` (width included), plus each whose fields only meet `A`'s
@@ -100,6 +100,8 @@ over a hole or type-parameter operand at its instance, and a disjoint target, ar
   - `match` coverage (`compiler/check_match.vl:matchPatCover`);
   - the contained-arm hint (`compiler/check_fit_rules.vl:recArmContains`);
   - a field's values meeting a record field (`compiler/check_relate_core.vl:tyFitKind`);
+  - a list whose elements are each covered (`compiler/check_relate_core.vl:listElemCovered`), and
+    the then arm keeping such a list's own type (`tyTestMeet`);
   - the emitter's rung and arm tests (`compiler/emit_plan_union.vl:isArmOf`,
     `compiler/emit_value_sites.vl:exactUnionLacksTwin`, `compiler/wasmEmit.vl:variantIsArmOf`,
     `compiler/emit_plan_union.vl:variantRowArmOf`, `compiler/emit_variant_sig.vl:crossTagFitRows`,
@@ -183,9 +185,10 @@ the same rows. A template and each instance over a box answer alike.
 - `isTestMemberAnswer` answers "no" for a member the pattern widens (a downward test), as an
   unboxed record's row does: a downward test is not yet never, since a flow join may name a
   narrower arm than the box holds;
-- `isTestMemberAnswer` answers a list of records of another field-name set "no", covered or not,
-  and `tyTestMemberFit` relates two lists by `assignable`, not by the element's set, so a list of
-  wider records is never `is` a list of the pattern; it moves to the set when they do;
+- a list of records whose elements are only partly in the pattern element's set, by a literal
+  field, has no per-element field test outside a box (`compiler/wasmEmit.vl:emitListRecArmFit`
+  reads a box's record-list arm only), so a lone list is refused at emit, and `tyTestMemberFit`
+  relates two such lists of different field-name sets as none;
 - a union holding the one arm a field test admits beside covered arms has no tested-members
   answer (`tyTestMeet` and `recPartFitArm` decline the mix), so `match A` over it is refused at
   check, `as A` is refused, and a hole instance reading one of `A`'s fields there is refused at
