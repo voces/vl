@@ -378,22 +378,6 @@ function ftSlotOpen(t: i32, at: i32): boolean {
 }
 
 // Whether container type `t` holds, through lists, maps and records, a function type at no set.
-// Whether an arm of value join `j` holds, in a container slot, a function at no set or a hole no
-// set holds (a closure parameter's read).
-function ftArmSetless(j: i32): boolean {
-  for l in valueTailLeaves(j) {
-    const t = nodeTyIxOf(parenPeelIx(l))
-    const hs: i32[] = []
-    ftHeldSets(t, hs, [])
-    const box = tyAt(nonNullTy(t))
-    const slot = box is TyArray || box is TyObj || box is TyMap
-    if ftSetlessIn(t, 0) || slot && hs.length == 0 && tyHoldsHole(t) {
-      return true
-    }
-  }
-  return false
-}
-
 function ftSetlessIn(t: i32, depth: i32): boolean {
   const u = nonNullTy(t)
   if u < 0 || depth >= 4 { return false }
@@ -674,11 +658,23 @@ function ftDecideByRule(calls: i32[], escTys: i32[], escDsts: i32[]) {
     if jt >= 0 && !tyHoldsHole(jt) && !tyHasTyVar(jt) && ftSetlessIn(jt, 0) {
       vs.push(lx)
       us.push(jt)
-    } else if jt >= 0 && ftArmSetless(lx) {
-      // An arm holding a closure leaves the join a closure: the sets its other arms hold join it.
+    } else if jt >= 0 {
+      // An arm holding a function at no set, or a hole no set holds (a closure parameter's read),
+      // in a container slot leaves the join a closure: the sets its arms hold join it.
+      const armSets: i32[] = []
+      let cloArm = false
       for l in valueTailLeaves(lx) {
-        ftHeldSets(nodeTyIxOf(parenPeelIx(l)), joinClo, [])
+        const lt = nodeTyIxOf(parenPeelIx(l))
+        const hs: i32[] = []
+        ftHeldSets(lt, hs, [])
+        const box = tyAt(nonNullTy(lt))
+        const slot = box is TyArray || box is TyObj || box is TyMap
+        if ftSetlessIn(lt, 0) || slot && hs.length == 0 && tyHoldsHole(lt) {
+          cloArm = true
+        }
+        for e in hs { armSets.push(e) }
       }
+      for e in if cloArm { armSets } else { [] } { joinClo.push(e) }
     }
     // A value returned at a written result type, or an arrow's body value, is held as it stores it.
     const rv = if ln is RetStmt { ln.retArg } else { exprBodyOf(lx) }
