@@ -556,6 +556,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   class and the check writes no mark (with R4-6's storage half).
 - A map of a map of a list of a hole function is refused at emit (`map store value type`): the
   open-slot rule walks no map past the first slot, and no value mint holds an open closure list.
+- Gap: fn-tag's read rule (`compiler/check_elab_cap.vl:fnTagReadSetsOf`) gives a written
+  parameter's join only to a direct read of the parameter, and place-sig counts it only for a
+  record field: a copy, a join arm, `??` or a block result the read flows through is not counted,
+  and a list slot keeps its own hold (an alias of the capture cell stored in a list is refused at
+  emit). Removed by place-sig's place-version step, where the join is the place's set and flows
+  through moves.
 - Legacy: the check spells a tagged set in a container slot at its `i32` id or at the set's type
   (`compiler/check_elab_cap.vl:fnTagRepTyOf`, `fnTagStoredTyOf`): a record field is the id where
   the tag decision recorded the set as having no one closure signature (`fnTagNoOneSigNote`: its
