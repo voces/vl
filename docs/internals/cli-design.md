@@ -146,7 +146,14 @@ CMD_CHECK_*  13-15  // see `vl check`'s root pool
 CMD_READ_FILE_BYTES 16 // read cliCmdPath()'s bytes into cliBytesIn*; commit via cliFileCommit(found)
 CMD_REALPATH 17     // resolve cliCmdPath() to its real path; commit it via cliFileCommit(found)
 CMD_READ_STDIN_BYTES 18 // read stdin's bytes into cliBytesIn*; commit via cliFileCommit(found)
+CMD_DEFINE    19   // `vl test`: one `--extern NAME=VALUE` from cliCmdData(); no commit
+CMD_CACHE_GET 20   // look up cache entry kind cliCmdPath(), key cliCmdData(); commit via
+                   // cliFileCommit(found, data); a miss records reads until CMD_CACHE_PUT
+CMD_CACHE_PUT 21   // store cliCmdData() under the open lookup's reads; no commit
 ```
+
+20 and 21 are `vl type`'s and need no generation bump, on the same argument as 16 to 18: only a
+`type` session issues them, and a host routes `type` to the pump only once it serves them.
 
 16 to 18 are `vl addr2line`'s and need no generation bump: only an `addr2line` session
 issues them, a host routes `addr2line` to the pump only once it serves them, and a seed
