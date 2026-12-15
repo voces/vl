@@ -232,7 +232,10 @@ async function shardedVerdicts(n: number): Promise<CaseRow[]> {
   const dir = mkdtempSync(join(tmpdir(), "oracle-cases-"));
   try {
     const codes = await Promise.all(Array.from({ length: n }, (_, k) => new Promise<number>((res, rej) => {
-      const c = spawn(process.execPath, [process.argv[1], "cases", "--shard", `${k}/${n}`, "--rows", join(dir, `rows${k}`)], { stdio: "inherit" });
+      // A larger JS stack (inside the 8 MB thread stack) so the interpreter's own depth limit, not
+      // the host stack, stops a deep case in a fresh process, as it does in one warmed process.
+      const argv = [...process.execArgv, "--stack-size=3900", process.argv[1], "cases", "--shard", `${k}/${n}`, "--rows", join(dir, `rows${k}`)];
+      const c = spawn(process.execPath, argv, { stdio: "inherit" });
       c.on("error", rej);
       c.on("exit", (code, sig) => res(code ?? (sig ? 128 : 1)));
     })));
