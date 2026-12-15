@@ -12275,7 +12275,13 @@ function mapSetValue(
       if qr < 0 || ir < 0 || qr == ir { return q0 }
       return irConvertStored(b, q0, mr.rmVal, mvValTyIxAt(sh), val)
     }
-    return irBExpr(b, val)
+    // Any other value is delivered at the map's value rep; one still at another rep goes into the
+    // value cell through the one converter, which crosses it or misses.
+    const pv = if mr is RMap { deliver(b, val, mr.rmVal, mvValTyIxAt(sh)) } else { irBExpr(b, val) }
+    if mr is RMap && ibMiss == "" && irBOpRep(pv) != mr.rmVal {
+      return irConvertStored(b, pv, mr.rmVal, mvValTyIxAt(sh), val)
+    }
+    return pv
   }
   if !(mr is RMap) { return irBMiss("map store receiver rep") }
   // A `null` into an atom- or `boolean | null`-valued map is that value's sentinel, as legacy
@@ -12945,6 +12951,7 @@ function closureEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   const at = b.length
   const r0c = irBExpr(b, n.binRight)
   if ibMiss != "" { return r0c }
+  const rEnd = b.length
   // A right operand holding a statement has the left staged below it, by the one lead rule.
   const lead: Opnd[] = [l0]
   if (
@@ -12955,10 +12962,18 @@ function closureEq(b: i32[], n: BinExpr, ix: i32, rep: i32): Opnd {
   }
   const l0c = lead[0]
   // An operand held at another rep than the other's closure (a set's id) is delivered there by
-  // the one crossing (`irConvert`), as a value of its function type (T8.3).
+  // the one crossing (`irConvert`), as a value of its function type (T8.3); the left's crossing
+  // is written below the right operand's nodes, in operand order.
   const lc = repNodeAt(irBOpRep(l0c)) is RClosure
   const rc = repNodeAt(irBOpRep(r0c)) is RClosure
-  const l = if !lc && rc { irConvert(b, l0c, irBOpRep(r0c), -1, n.binLeft) } else { l0c }
+  const lcv: i32[] = []
+  const l = if !lc && rc { irConvert(lcv, l0c, irBOpRep(r0c), -1, n.binLeft) } else { l0c }
+  const rAt = at + b.length - rEnd
+  let k = 0
+  while k < lcv.length {
+    insertAt(b, rAt + k, lcv[k])
+    k = k + 1
+  }
   const r = if lc && !rc { irConvert(b, r0c, irBOpRep(l0c), -1, n.binRight) } else { r0c }
   if ibMiss != "" { return if lc { r } else { l } }
   if (
@@ -26812,7 +26827,9 @@ function convertKindOf(v: Opnd, dst: i32, dstTy: i32, at: i32): i32 {
   const src = irBOpRep(v)
   if tagCrossTakes(v, dst, at) {
     const tk = tagCrossOf(src, dst)
-    return if tk == TAG_CROSS_TO_CLO || tk == TAG_CROSS_BOX_TO_CLO { CONVERT_TAGCLO } else { CONVERT_CLOTAG }
+    return if tk == TAG_CROSS_TO_CLO
+      || tk == TAG_CROSS_BOX_TO_CLO
+      || tk == TAG_CROSS_BOX_NN_TO_CLO { CONVERT_TAGCLO } else { CONVERT_CLOTAG }
   }
   if cloNicheTakes(v, dst, at) { return CONVERT_NICHE }
   if src == dst || convertAsIs(src, dst, dstTy) { return CONVERT_AS_IS }
@@ -26841,11 +26858,14 @@ const TAG_CROSS_BOX_TO_CLO = 2
 const TAG_CROSS_TO_ID = 3
 const TAG_CROSS_TO_BOX = 4
 const TAG_CROSS_NUL_TO_BOX = 5
+// A box whose value is typed non-null where it is read: the id it holds, crossed.
+const TAG_CROSS_BOX_NN_TO_CLO = 6
 function tagCrossOf(src: i32, dst: i32): i32 {
   const sClo = repNodeAt(src) is RClosure
   const dClo = repNodeAt(dst) is RClosure
   if repPrim(src) == "i32" && dClo { return TAG_CROSS_TO_CLO }
   if tagIdBoxRep(src) && cloNicheRep(dst) { return TAG_CROSS_BOX_TO_CLO }
+  if tagIdBoxRep(src) && dClo { return TAG_CROSS_BOX_NN_TO_CLO }
   if sClo && repPrim(dst) == "i32" { return TAG_CROSS_TO_ID }
   if sClo && tagIdBoxRep(dst) { return TAG_CROSS_TO_BOX }
   if cloNicheRep(src) && tagIdBoxRep(dst) { return TAG_CROSS_NUL_TO_BOX }
@@ -26889,10 +26909,15 @@ function tagCrossTakes(v: Opnd, dst: i32, at: i32): boolean {
   const ms = tagCloMembers(v, at)
   if ms.length == 0 { return false }
   // A plain id or closure has no null: a value typed nullable at it crosses only from its box.
-  if (k == TAG_CROSS_TO_CLO || k == TAG_CROSS_TO_ID) && tagCrossTyNullable(at) {
+  if (k == TAG_CROSS_TO_CLO
+      || k == TAG_CROSS_TO_ID
+      || k == TAG_CROSS_BOX_NN_TO_CLO)
+    && tagCrossTyNullable(at) {
     return false
   }
-  if k == TAG_CROSS_TO_CLO || k == TAG_CROSS_BOX_TO_CLO {
+  if k == TAG_CROSS_TO_CLO
+    || k == TAG_CROSS_BOX_TO_CLO
+    || k == TAG_CROSS_BOX_NN_TO_CLO {
     for d in ms {
       const fe = tagCloMemberFe(d, at, dst, -1)
       if fe >= 0 && closureValueCoreWhy(fe) != "" { return false }
@@ -26981,8 +27006,11 @@ function tagCloTy(v: Opnd, at: i32): i32 {
 
 // Value `v` crossed into rep `dst` (`tagCrossOf`), held first in a local, which the lowering
 // reads once per member; the node names the type its members are the set of.
-function tagCrossInto(b: i32[], v: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
-  const k = tagCrossOf(irBOpRep(v), dst)
+function tagCrossInto(b: i32[], v0: Opnd, dst: i32, dstTy: i32, at: i32): Opnd {
+  const k0 = tagCrossOf(irBOpRep(v0), dst)
+  const v = if k0 == TAG_CROSS_BOX_NN_TO_CLO { readNonNull(b, v0, at) } else { v0 }
+  if ibMiss != "" { return v }
+  const k = if k0 == TAG_CROSS_BOX_NN_TO_CLO { TAG_CROSS_TO_CLO } else { k0 }
   const st = tagCloTy(v, at)
   const ms = tagSetMembersOfTy(st)
   const nul = k == TAG_CROSS_BOX_TO_CLO || k == TAG_CROSS_NUL_TO_BOX
