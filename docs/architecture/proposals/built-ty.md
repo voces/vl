@@ -35,8 +35,9 @@ decided-node table, as `containerWithSlot` of the type it was built at, and the 
 (`litRepTyAt`, `nodeRepTyAt`) read that entry ahead of any stamp.
 Every other reader of a built type asks one reader, `compiler/check_core_state.vl:adoptedTyAt(ix, k)`:
 the type node `ix` is built at in the instance at key `k` (-1 the template), with every answer
-already read under `k`, so no caller applies the instance substitution again.
-It is built once INST keys instances by the adopted type. It deletes
+already read under `k`, so no caller applies the instance substitution again; the readers still on
+`nodeRepTyIxOf` move to it before the stamp is deleted.
+The built type is one fact once INST keys instances by the adopted type. It deletes
 `compiler/check_core_state.vl:nodeRepTyIxOf` and the rep-stamp family,
 `compiler/ir_build.vl:rowlessRecordRep` with the noted-row and storage-row pair, and
 `compiler/check_fit_rules.vl:recordRepTyAdopt`'s side table. The verifier then checks every IR move
