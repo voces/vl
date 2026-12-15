@@ -1355,6 +1355,15 @@ template's type is not every instance's (legacy below), beside its co-producer
   for the legacy emitters, and mono carries one to its reads by enumerating their spellings
   (`compiler/emit_mono.vl:monoRetypeMapReads`, a list's element read and a `for` over it); they go
   with the holder storage tables in FNREP R4.
+- Gap: the record reads `elabRetHoleRecGate` and `elabLetSets` (above) have no keyed producer
+  yet. A keyed `compiler/elab_fn_id.vl:idSetOf` (a parameter at what the key binds it, a call at
+  what its reached instances return, a `let` the join of its writes there) serves a set at a
+  binding's own variable, and the emitter's read (`elabEmitNodeTy`) can then take the template
+  first behind a (node, key) re-entry guard, since a key's argument types re-enter it through
+  `elabCallKeyAt`. Two halves are owed first: a set at a nullable, element, map-value or field
+  slot, whose type must be the storage the decision built there (FNREP R4-6, storage by slot);
+  and a hole function handed back through a call on a set, keyed at the call through it
+  (`compiler/fnrep_state.vl:fnrepCallStorage`). The gates and `elabLetSets` are deleted with both.
 - A copy of a declaration that binds nothing has no key where no root walk keyed a call to it,
   and its slot builds mono's clone. Keying it waits on lifting mono's copy decision
   (`compiler/emit_mono.vl:monoMakeInstanceGo`, which reads pins under the instance being walked)

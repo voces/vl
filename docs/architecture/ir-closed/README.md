@@ -16,6 +16,9 @@ every operand is a variable, evaluated once. It is not SSA; a mutable local stay
 assigned. Coercions, casts, box and unbox, closure construction, bounds checks and temporaries are
 nodes of their own. Every variable and every node carries a rep id from the closed `RepNode` set
 ([`rep`](../rep/README.md)); a change of rep is an explicit coercion into a new variable.
+An operand (`OVar`, `OImm`) is an immutable value: no pass writes its fields, and
+`compiler/ir.vl:ovOf`/`oiOf` hand out one shared object per variable index and per small
+immediate, so a pass that rewrites an operand builds a new one.
 
 **Inputs.** The builder runs after the arena is final (every instance decided, every registry row
 reserved). Per unit (a function, an instance, the start body, a thunk, an equality helper, a
