@@ -176,6 +176,7 @@ import {
   nodeLitUnionMemberTexts,
   nodeNulLitUnionMemberTexts,
   nodeNulStructInnerName,
+  nodeTyInstEnter,
   nodeTyIsArrayish,
   nodeTyIsFunc,
   nodeTyIsLitUnionAlias,
@@ -2543,6 +2544,9 @@ export function letBindTy(letIx: i32, fnIx: i32): i32 {
   if d is LetDecl {
     // A binding FNREP decided holds that storage; else a storage alias holds its storage (D17816).
     if fnrepDecidedTyAt(letIx, fnIx) >= 0 { return scopeTyAt(letIx, fnIx) }
+    // A local map is held at the mv slot its initializer stores, the IR's one answer.
+    const mh = letMapHeldTyFn(letIx, fnIx)
+    if mh >= 0 { return mh }
     const ast = elabAliasStorageTy(letIx)
     if ast >= 0 { return ast }
     // An annotation the instance leaves open holds the value written, as the check binds it (D17870).
@@ -2556,6 +2560,11 @@ export function letBindTy(letIx: i32, fnIx: i32): i32 {
   }
   return scopeTyAt(letIx, fnIx)
 }
+
+// The IR's `letMapHeldTy`, installed by `emitProgram` before any pass, since its module sits
+// above this one in the import graph; a read before that traps.
+function letMapHeldTyUnset(_d: i32, _fnIx: i32): i32 { return __trap__() }
+export let letMapHeldTyFn: (d: i32, fnIx: i32) => i32 = letMapHeldTyUnset
 
 // The record, union arm or list the un-annotated binding `letIx` of `init` is stored as where that
 // is another type than its own, else -1. A scalar binding holds its own type, so the rungs, which
@@ -3401,19 +3410,14 @@ export function letValuesBuiltApart(letIx: i32): boolean {
 // The map shape of binding `letIx`'s type in `fnIx`: the row of the record its values are
 // built at, else the shape its type names (`mapFindShapeOfTy`, Set codes included).
 export function letMapShapeOfTy(letIx: i32, fnIx: i32): i32 {
-  if letIx < 0 || letIx >= P.nodes.length { return -3 }
-  const bt = letBindTy(letIx, fnIx)
-  const mt = mapTyPeel(bt)
+  const mt = if letIx < 0 || letIx >= P.nodes.length { -1 } else { mapTyPeel(letBindTy(letIx, fnIx)) }
   if mt < 0 { return -3 }
   const ki = tyMapKeyKind(mt)
   const d = nodeAt(letIx)
-  if setShapeOfTy(mt) == 0 && d is LetDecl && d.letType < 0 {
-    const bv = recBuildElemTyOf(letIx)
-    if bv >= 0 {
-      const bs = mvSlotOfValTyK(bv, ki)
-      if bs >= 0 { return bs }
-    }
-  }
+  const un = d is LetDecl && d.letType < 0
+  const bv = if setShapeOfTy(mt) == 0 && un { recBuildElemTyOf(letIx) } else { -1 }
+  const bs = if bv >= 0 { mvSlotOfValTyK(bv, ki) } else { -1 }
+  if bs >= 0 { return bs }
   return mapFindShapeOfTy(mt, ki)
 }
 
@@ -4537,13 +4541,14 @@ export function captureValStructIdx(fe: i32, name: string) {
       return annValtypeSlotOf(parTyNode(b))
     }
     LetDecl => {
-      // The env field takes the local's own slot, read in the frame declaring it, beside the
-      // kind `captureValKind` gives it. A map's shape can be negative and is a real answer.
-      return letCellSlot(
-        b,
-        parentBindingFrameArenaOf(fe, name),
-        captureValKind(fe, name),
-      )
+      // The env field takes the local's own slot, read in the frame declaring it, its node types
+      // that frame's, beside the kind `captureValKind` gives it. A map's shape can be negative and
+      // is a real answer.
+      const pf = parentBindingFrameArenaOf(fe, name)
+      const was = nodeTyInstEnter(pf)
+      const sl = letCellSlot(b, pf, captureValKind(fe, name))
+      nodeTyInstEnter(was)
+      return sl
     }
     // No other binding has a captured slot.
     NumLit | StrLit | CharLit | BoolLit | NullLit | Ident | Unary | BinExpr | Call | Member | OptMember | Paren | ErrExpr | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {}
