@@ -99,34 +99,24 @@ line `<file>: error [1:16]` with that message, then `Found 1 error. (type error)
 > Why: A script or reader that matches one command's report must match every command's, and a
 > second format is a second contract to keep in step. A script matches the `--concise` form.
 
-<a id="d2-7"></a>**D2.7** An error about a name that resolves to nothing says what the author likely meant,
-after the error; the note never changes what is refused. An undeclared name is told, first that
-applies: that it names a type; that a module of the program or `std` exports it
-([modules.md M5.3](modules.md#m5-3)); a name in scope near it that begins with it; the exports spelled as
-the name and a capitalised suffix (`cosF64` for `cos`); the nearest name in scope; the nearest
-export. Each export comes with the import to write. A member read `T.m` on a type that is not
-`flat` is told that `T` names a type, unless `m` is `size` or a field of the record `T`, where the
-note is that only a `flat` type has a layout; over a union of string literals, it names the literal
-`m` spells, ignoring ASCII case.
-
-```vl
-print(cos(1.0)) // refused: undeclared identifier 'cos'; did you mean 'cosF64' or 'cosF32'?
-```
-
-```vl
-const value = 3
-print(valu) // refused: undeclared identifier 'valu'; did you mean 'value'?
-```
+<a id="d2-7"></a>**D2.7** A name of a type read where a value is wanted is told that it names a type, not a
+value; the note never changes what is refused. A member read `T.m` on a type that is not `flat`
+says so, unless `m` is `size` or a field of the record `T`, where the note is that only a `flat`
+type has a layout; over a union of string literals, it names the literal `m` spells, ignoring ASCII
+case, or else lists the literals.
 
 ```vl
 type FileKind = "file" | "dir"
 const k: FileKind = FileKind.Dir // refused: `FileKind` names a type, not a value, so `FileKind.Dir` reads nothing
 ```
 
-> Why: A reader arriving from another language writes its spelling first (`Math.cos`, an
-> enum's member), and the error is where it learns VL's. A name that is a whole-word prefix of an
-> export is that language's spelling of it (`cos`, `cosF64`), likelier than a typo of a nearby
-> name in scope unless one begins with it; Rust's resolver ranks substrings the same way.
+```vl
+flat type P = { x: i32 }
+print(P.size) // prints 4
+```
+
+> Why: A reader arriving from another language writes its spelling of an enum member first, and
+> the error is where it learns VL's: the member of a union of literals is the literal itself.
 
 ## <a id="d3"></a>D3. Findings
 
