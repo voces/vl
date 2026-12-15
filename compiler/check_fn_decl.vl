@@ -260,12 +260,12 @@ import {
 } from "./check_redundant_annot"
 import { recordRedundantRet } from "./check_redundant_ret"
 import {
+  blockTailIsValue,
   braceNameNote,
   nameToTyAt,
   tErr,
   tErrPushTok,
   tErrWant,
-  tailIsPure,
 } from "./check_relate_core"
 import {
   RB_RETURNS,
@@ -2149,24 +2149,40 @@ function fnTailRefused(n: FuncDecl): boolean {
   return false
 }
 
-// Whether some arm of `if` `tl` ends in a value it yields, rather than every arm exiting.
-function blockTailLeafYields(tl: i32): boolean {
-  const leaves: i32[] = []
-  tailValueLeaves(tl, leaves)
-  for lf in leaves {
-    if !isStmtNode(lf) && !stmtAlwaysExits(lf) { return true }
-  }
-  return false
+// Whether discarded tail `t` is pure: a name, a literal, an operator that stores nothing, a field
+// or element read, or a record or list literal.
+function tailIsPure(t: i32): boolean {
+  if armsTailPure(t) { return true }
+  const n = nodeAt(parenPeelIx(t))
+  return n is Ident
+    || n is NumLit
+    || n is StrLit
+    || n is CharLit
+    || n is BoolLit
+    || n is NullLit
+    || n is Member
+    || n is Index
+    || n is ObjLit
+    || n is ArrayLit
+    || n is Unary
+    || n is BinExpr && n.binOp != "="
 }
 
-// Whether statement `tl`, ending a block body, is that body's value under today's rule; the
-// statement kinds `isStmtNode` names are values only as a value `if`, `match` or loop.
-function blockTailIsValue(tl: i32): boolean {
-  const t = nodeAt(tl)
-  if t is IfStmt { return !ifYieldsNoValue(tl) && blockTailLeafYields(tl) }
-  if t is WhileStmt { return t.whileBlk == 1 || loopCarriesValue(tl) }
-  if t is MatchExpr { return !stmtAlwaysExits(tl) }
-  return !isStmtNode(tl)
+// Whether `t` is an `if` or `match` whose every arm that yields a value yields a pure one, so a
+// statement in its place discards each of them.
+function armsTailPure(t: i32): boolean {
+  const n = nodeAt(parenPeelIx(t))
+  if !(n is IfStmt || n is MatchExpr) { return false }
+  const leaves: i32[] = []
+  tailValueLeaves(t, leaves)
+  let pure = 0
+  for lf in leaves {
+    if !stmtAlwaysExits(lf) {
+      if parenPeelIx(lf) == parenPeelIx(t) || !tailIsPure(lf) { return false }
+      pure = pure + 1
+    }
+  }
+  return pure > 0
 }
 
 // The signature of a binding whose initializer is a lambda with its result written, or -1: a body

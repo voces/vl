@@ -105,8 +105,8 @@ where that function's block body ends in a value it discards, a call's included 
 expression, wherever the value is read. A function whose body ends in a statement has no value to
 name, and its callers' errors carry no note.
 
-> Status: the note is missing today where the value is indexed, iterated by `for`, returned,
-> interpolated or matched on, and where the callee is generic or a lambda (D19618).
+> Status: the note is missing today where the value is indexed or interpolated, and where the
+> callee is generic, a lambda or a method (D19618).
 
 ```vl
 function make(a: i32) {
