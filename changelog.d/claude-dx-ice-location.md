@@ -1,0 +1,1 @@
+- An element store in a loop whose value holds `&&`, `||` or `??` (`m[g] = a[g] && b[g]`) no longer stops at an internal compiler error (D19617), and an internal compiler error raised while a body is lowered now names the source line being lowered instead of the function's header (#13025 V-009).
