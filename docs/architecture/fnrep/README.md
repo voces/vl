@@ -418,17 +418,14 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     `compiler/fnrep_decided.vl:fnrepAssignTargetOf`.
   - `compiler/fnrep_state.vl:fnrepLocalTyOf`: the IR builder's type of a generic instance's node
     (`compiler/ir_build.vl:exprTyOf`, `irBDeclVar`, `decidedLetReadTy`).
-  - `compiler/fnrep_decided.vl:fnrepStorageAt`: whether a node of a frame is stored as a member id
-    (1), a closure (0), or undecided (-1), keyed as `fnrepDecidedTyAt` is, over the parameter and
-    decided-node tables' tag flags. It is -1 where the decision wrote no entry (a held or served
-    class, a node outside every class, a typed parameter of an unkeyed unit, a node with no type of
-    its own), and for a decided nullable place, whose readers read its decided type (a flag of 1
-    would read its `i32 | null` box as a bare id); there the reader takes the node's type's set (the check's storage, the legacy
-    co-producer). Read by `compiler/emit_classify.vl:exprTypedTagId`
-    (and through it `blockTailIsClosure` and `ifExprRefKind`), `identIsBoundClosureGo`'s
-    initializer rung and `fnHandsBackTaggedParam`, which reads the parameter table by position.
-  - `compiler/fnrep_state.vl:fnrepLocalTagged` and `fnrepParamTagged`: a decided node's and
-    parameter's tag flag, read by `fnrepStorageAt` and `fnrepParamIdAt` alone. The locals layout
+  - `compiler/fnrep_decided.vl:fnrepTyIsId`: whether a value of a type is stored as a member id,
+    its set's rep (`fnSetRep`). A set's storage is fixed at its mint, so the decided type states its
+    class's storage and no table holds a second tag flag. `fnrepIdAt` and `fnrepParamIdAt` read the
+    decided type (`fnrepDecidedTyAt`, `fnrepParamTyOf`) and, where the decision wrote none (a held or
+    served class, a node outside every class), the node's type or annotation: the check's storage,
+    the legacy co-producer. Read by `compiler/emit_classify.vl:exprTypedTagId` (and through it
+    `blockTailIsClosure` and `ifExprRefKind`), `identIsBoundClosureGo`'s initializer rung,
+    `fnHandsBackTaggedParam` and `compiler/wasmEmit.vl:tagValueIds`. The locals layout
     and a function's parameter and result kinds read the decided type
     (`compiler/fnrep_param_kind.vl:fnOwnLetKind`, `fnOwnParamKind`,
     `compiler/emit_sections.vl:fnOwnResultKind`, through `repSigKindOfTy`).
@@ -719,7 +716,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   not followed back. Removed by FNREP R3-3, when the composition reads place-sig's classes.
 - Legacy: the decision is switched by `compiler/emit_state.vl:fnrepSwitchOn`; removed by FNREP R4-5a.
   R4-5 is split by when a reader runs: R4-5a moves every reader after the decision onto the decided
-  tables (the id leaf, `fnrepStorageAt`, `fnrepCallStorage`) and fixes a set's storage at its mint;
+  tables (the id leaf, the decided type's set rep `fnrepTyIsId`, `fnrepCallStorage`) and fixes a set's storage at its mint;
   the tag halves read before the decision and `fnTagHeldRepOf` are removed by R4-6.
 - Designed: an agreeing class whose tables would change a reader's answer is held unwritten
   (`held-agrees-moved`). Its storage already agrees with the decision and it builds nothing, so
