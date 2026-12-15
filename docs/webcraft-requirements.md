@@ -1269,7 +1269,7 @@ and needs nothing from vl beyond scalar exports.
   >
   > **BUILT 2026-09-24: `vl build --shared-memory=<pages>`** (flag 0x03, the declared max,
   > imported or defined), and the host now instantiates it; the detach claim below is measured
-  > (`tests/vl_shared_memory_test.ts`). [`cli-design.md`](internals/cli-design.md#build-flags-todays-host-surface).
+  > (`tests/vl-opt/shared_memory.test.vl`). [`cli-design.md`](internals/cli-design.md#build-flags-todays-host-surface).
   >
   > **4. The `vl` host refuses a shared memory today**, and it is worth knowing it is not free:
   > `shared memory support is disabled for this engine -- see Config::shared_memory`. One
