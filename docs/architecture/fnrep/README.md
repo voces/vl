@@ -126,9 +126,10 @@ instances, which are called at different signatures. A class with no re-typed co
 members' set has a type is held (`held-shared-set`, a gap below); a class that took a decided set
 is undone where a class of the same members is held, so the two never carry one member list at two
 storages. A class with a container in a keyed unit keeps the hold: an instance's literal builds at
-the rep stamped before the decision. A place outside a class that carries its members' set is not
-re-typed and needs no hold: the class takes a set minted for it, and the set the place carries keeps
-its storage.
+the rep stamped before the decision. A place of another decided class that carries the members'
+set needs no hold: the class takes a set minted for it, and the set that place carries keeps its
+storage. A place in no decided class that carries it is a flow the walk did not follow, and holds
+the class (`compiler/ir_fnrep.vl:setCarriedUndecided`).
 
 **Module cells.** A global's place is its declaration's, minted with the place. A constant module
 cell's initializer is built outside the walked units, so each of its nodes down its parens is the
@@ -723,7 +724,7 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   to `scopeTyAt`, behind FNREP's decided type. Removed when legacy's cell layout reads the IR's
   local storage.
 - A class with no re-typed container, or one in a keyed unit, whose members' set has a type is held
-  (`held-shared-set`): instances of a unit handed two such classes are keyed by the storage of the
+  (`held-shared-set`), as is one whose set a place in no decided class carries: instances of a unit handed two such classes are keyed by the storage of the
   type (`if-join-hole-fns-concrete-arg` dispatches over the first class's members when decided),
   and the builder's closure-to-id cross (`compiler/ir_build.vl:tagCrossTakes`, through `tagCloTy`)
   finds the members on a tagged type, not the class the decision decided at the node. Removed by
