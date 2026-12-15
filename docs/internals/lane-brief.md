@@ -59,7 +59,7 @@ bookkeeping preflight's repo-meta row fails rc=127 (coordinator ruling, 2026-12-
 
 - Do not re-run proof that CI runs on your PR. `scripts/ci-proof.sh rows` lists the gate rows CI
   covers. In particular, no local byte A/B over the corpus: each program's pinned output, graded
-  by the corpus oracle, `ci-distilled`, `ci-witnesses` and the probes, is that proof. A local
+  by the corpus oracle, the distilled corpus, the filed witnesses and the probes, is that proof. A local
   A/B is for a reading you dispute, run on the programs in question only. A case you add that
   prints carries `@run` with its `@log` lines; `@log` alone is never read.
 

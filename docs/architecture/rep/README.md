@@ -111,6 +111,10 @@ function-storage class below, a box rep does not, and several paths turn a value
   move (`compiler/ir_verify_facts.vl:irNoteVerifyFacts`); removed by B1b.
 - Legacy: a built-at type stamped beside a node's checked type is a second producer of the type a
   rep is taken from; removed by B1b.
+- Legacy: a value `if`'s blocktype is taken from the checker node's join plan
+  (`compiler/emit_plan_if_join.vl:ifRefJoinOf`, `ifJoinPlanOf`) before the out's rep, which decides
+  it (`compiler/ir_lower.vl:repLocalValtype`) only where the plan names none, and nothing checks
+  that the two agree off the plan path; removed when `valuedIfOpen` opens every join at its out's rep.
 - Legacy: rep classifiers in `emit_*.vl` and `wasmEmit.vl` (`VKind` ladders, name- and frame-keyed
   predicates) answer for many sites and the IR builder asks them, measured by
   `scripts/rep-classifier-census.vl`; removed by the TOTAL ratchets.

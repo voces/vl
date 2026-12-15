@@ -6,7 +6,6 @@ import {
   FuncDecl,
   Ident,
   LetDecl,
-  Member,
   ObjLit,
   P,
   Param,
@@ -19,6 +18,8 @@ import {
   ADOPT_CALL,
   adoptTermKind,
   adoptTermSrc,
+  elabPinMark,
+  elabPinRollback,
   fnSetHasCapturingLambda,
   fnTagCallSetOf,
   fnTagMembers,
@@ -28,7 +29,12 @@ import {
 } from "./check_elab_cap"
 import { nodeTyIxOf, nodeTyOf } from "./check_node_tys"
 import { fnMemberArmOf } from "./check_fit_rules"
-import { holeLamRetAt, widenLitTy } from "./check_relate_core"
+import {
+  holeLamRetAt,
+  substTyDeepUnbanked,
+  widenLitTy,
+} from "./check_relate_core"
+import { shMemoForget } from "./check_subst"
 import { quietEnterFlat, quietLeaveFlat } from "./check_cursor"
 import { parenPeelIx } from "./check_places"
 import { calleeFnDeclOf, identFnDeclOf } from "./check_scopes"
@@ -52,7 +58,6 @@ import {
   mkFuncTy,
   tyAt,
   tyElemOf,
-  tyFieldTyOf,
   tyHasHole,
   tySame,
   tyValOf,
@@ -73,14 +78,18 @@ import {
   cwOccWalk,
   cwParamInLit,
 } from "./check_write_scan"
-import { holeArgOwnTy } from "./check_hole_pins"
+import {
+  HDW_PLACE_RESULT,
+  hdRootThrough,
+  holeArgOwnTy,
+} from "./check_hole_pins"
 import { identDeclOf } from "./symbols"
 import { nonNullTy, tyHasTyVar } from "./tyquery"
 
 // Whether function `d` has no one signature a closure could take: its type is open at a type
 // parameter, an un-annotated parameter or the result. A lambda's own type counts only where it is
-// held: put in a literal a call receives, or bound whole by an un-annotated `const` that a call
-// receives or that is called at two signatures (`ftConstInLit`).
+// held (in a literal a call receives, or a `const` per `ftConstInLit`) or handed as an argument to a
+// call of a declared function with its parameters closed, where no instance of the call re-types it.
 export function ftNoOneSig(d: i32): boolean {
   const f = nodeAt(d)
   const named = f is FuncDecl && f.fnName != "" && !fnNameIsLambda(f.fnName)
@@ -89,8 +98,21 @@ export function ftNoOneSig(d: i32): boolean {
   const cd = if cn is Call { identFnDeclOf(parenPeelIx(cn.callFn)) } else { -1 }
   const held = cd >= 0 && cwParamInLit(cd, cwIxUpAux[d])
     || cn is LetDecl && ftConstInLit(up, d)
+    || cd >= 0 && ftParamsClosed(d)
   const t = if named || held { nodeTyOf(d) } else { -1 }
   return t >= 0 && (tyHasHole(t) || tyHasTyVar(t))
+}
+
+// Whether every parameter of lambda `d` is closed: no instance of a call it is handed to closes its
+// type, which is its own.
+function ftParamsClosed(d: i32): boolean {
+  const f = nodeAt(d)
+  if !(f is FuncDecl) { return false }
+  for p in f.fnParams {
+    const pt = nodeTyOf(p)
+    if pt < 0 || tyHasHole(pt) || tyHasTyVar(pt) { return false }
+  }
+  return true
 }
 
 // The value calls through every set holding member `d` (`ftValueCalls`).
@@ -408,24 +430,37 @@ export function ftValueCalls(): {[i32]: i32[]} {
   const handed: {[i32]: i32[]} = Map()
   // The parameters each hole parameter is handed on to.
   const passOn: {[i32]: i32[]} = Map()
+  // The callee's type at each such call.
+  const fieldCallTy: {[i32]: i32[]} = Map()
+  // Each un-annotated parameter by its hole.
+  const holeParam: {[i32]: i32} = Map()
+  let hx = 0
+  while hx < P.nodes.length {
+    const hn = nodeAt(hx)
+    const ht = if hn is Param && hn.parType < 0 { nodeTyIxOf(hx) } else { -1 }
+    if ht >= 0 { holeParam[ht] = hx }
+    hx = hx + 1
+  }
   let x = 0
   while x < P.nodes.length {
     const n = nodeAt(x)
     const cf = if n is Call && n.callFn >= 0 { parenPeelIx(n.callFn) } else { -1 }
     const direct = cf >= 0 && nodeAt(cf) is Ident && identFnDeclOf(cf) >= 0
     const noted = if cf >= 0 && !direct { fnTagCallSetOf(x) } else { -1 }
-    const s = if noted >= 0 || cf < 0 || direct { noted } else { fnTagSetOfTy(nonNullTy(nodeTyIxOf(cf))) }
+    const cft = if cf >= 0 { nodeTyIxOf(cf) } else { -1 }
+    const s = if noted >= 0 || cf < 0 || direct { noted } else { fnTagSetOfTy(nonNullTy(cft)) }
     if s >= 0 { ftPushAt(out, s, x) }
-    const m = if cf >= 0 { nodeAt(cf) } else { null }
-    // The hole parameter called, directly (`g(x)`, field "") or through a field (`r.f(x)`).
-    const mo = if m is Member { parenPeelIx(m.memObj) } else if direct { -1 } else { cf }
-    const pd = if mo >= 0 && nodeAt(mo) is Ident { ftAliasParam(identDeclOf(mo)) } else { -1 }
-    const pn = if pd >= 0 { nodeAt(pd) } else { null }
-    if s < 0 && pn is Param && pn.parType < 0 {
+    // The hole parameter called, directly (`g(x)`, path "") or through a place read off it: the
+    // hole its callee's type derives from by place reads (`hdRootThrough`), a parameter's own.
+    const ct = if s < 0 && cf >= 0 && !direct { cft } else { -1 }
+    const rt = if ct >= 0 { hdRootThrough(ct, HDW_PLACE_RESULT) } else { -1 }
+    const pd = if rt >= 0 { holeParam[rt] ?? -1 } else { -1 }
+    if pd >= 0 {
       const fs = fieldCalls[pd] ?? []
-      fs.push(if m is Member { m.memProp } else { "" })
+      fs.push(if rt == ct { "" } else { "p" })
       fieldCalls[pd] = fs
       ftPushAt(fieldCallAt, pd, x)
+      ftPushAt(fieldCallTy, pd, ct)
     }
     // What a call hands each parameter of the function it runs: its declaration by name or by an
     // un-annotated `const` (`calleeFnDeclOf`), else each member of the set its callee holds.
@@ -481,17 +516,58 @@ export function ftValueCalls(): {[i32]: i32[]} {
       }
     }
   }
+  ftHandedLast = handed
+  ftHoleParamLast = holeParam
   for pd, fs in fieldCalls {
     const at = fieldCallAt[pd] ?? []
     for t in handed[pd] ?? [] {
       for f, k in fs {
-        const ft = if t < 0 { -1 } else if f == "" { t } else { tyFieldTyOf(nonNullTy(t), f) }
+        const kt = fieldCallTy[pd] ?? []
+        const ft = if t < 0 { -1 } else if f == "" { t } else if k < kt.length { ftDerivedAt(kt[k], t) } else { -1 }
         const e = if ft >= 0 { fnTagSetOfTy(nonNullTy(ft)) } else { -1 }
         if e >= 0 && k < at.length { ftPushAt(out, e, at[k]) }
       }
     }
   }
   return out
+}
+
+// The types the callers hand each hole parameter, and each un-annotated parameter by its hole, as
+// the last `ftValueCalls` found them.
+let ftHandedLast: {[i32]: i32[]} = Map()
+let ftHoleParamLast: {[i32]: i32} = Map()
+
+// The types hole type `t` takes where the parameter whose hole it roots at (`hdRootThrough`) is
+// bound to each type its callers hand it (`ftValueCalls`); none where it roots at no such hole.
+export function ftHoleRootTys(t: i32): i32[] {
+  const out: i32[] = []
+  const r = if t >= 0 { hdRootThrough(t, HDW_PLACE_RESULT) } else { -1 }
+  const pd = if r >= 0 { ftHoleParamLast[r] ?? -1 } else { -1 }
+  for h in if pd >= 0 { ftHandedLast[pd] ?? [] } else { [] } {
+    const d = if h < 0 { -1 } else if r == t { h } else { ftDerivedAt(t, h) }
+    if d >= 0 && !i32ListHas(out, d) { out.push(d) }
+  }
+  return out
+}
+
+// Forgets the last program's hand-off tables, once per check.
+export function ftHandedReset() {
+  ftHandedLast = Map()
+  ftHoleParamLast = Map()
+  return 0
+}
+
+// Derived hole type `ct` where its root hole (`hdRootThrough`) is bound to `t`, asked as a question:
+// the pins it banks are rolled back.
+function ftDerivedAt(ct: i32, t: i32): i32 {
+  const r = if ct >= 0 { hdRootThrough(ct, HDW_PLACE_RESULT) } else { -1 }
+  const rv = if r >= 0 && r < T.tys.length { tyAt(r) } else { null }
+  if !(rv is TyVar) { return -1 }
+  const m = elabPinMark()
+  const out = substTyDeepUnbanked(ct, [rv.tvName], [t])
+  elabPinRollback(m)
+  shMemoForget()
+  return if out == ct { -1 } else { out }
 }
 
 // The un-annotated parameter declaration `d` names, through a chain of un-annotated bindings each
