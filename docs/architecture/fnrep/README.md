@@ -541,6 +541,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   the pre-unit hold `compiler/ir_fnrep.vl:irFnrepParamHolds`. Each is a co-producer of the class's
   storage beside `irFnrepDecide`; removed by FNREP R4-6, when the IR decision decides every held
   class and the check writes no mark (with R4-6's storage half).
+- Gap: place-sig's set-less slot rule reads a written parameter's write join from fn-tag's table
+  (`compiler/check_place_sig.vl:psSlotInitSets`), for a slot initialised from the parameter's own
+  read where only nested functions write it: a second producer of the set that read holds, keyed on
+  the read's spelling. A copy, a join arm, a lambda write and a write in the parameter's own body
+  are not counted. Removed by place-sig's place-version step (a write starts a new place version),
+  or by fn-tag exporting the set a read holds.
 - Legacy: the check spells a tagged set in a container slot at its `i32` id or at the set's type
   (`compiler/check_elab_cap.vl:fnTagRepTyOf`, `fnTagStoredTyOf`): a record field is the id where
   the tag decision recorded the set as having no one closure signature (`fnTagNoOneSigNote`: its
