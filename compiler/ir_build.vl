@@ -8238,6 +8238,12 @@ function narrowedLocalRead(
   // A set's id read where its narrowing types it a closure crosses into one first, through
   // `irConvert`, which takes a crossing before any other case (`convertKindOf`).
   if tagCrossTakes(o, rep, ix) { return irConvert(b, o, rep, -1, ix) }
+  // A tagged id's `i32 | null` box narrowed past its null to a closure is the id it holds, crossed.
+  if tagIdBoxRep(ib.irVars[v].vRep)
+    && repNodeAt(rep) is RClosure
+    && tagCloMembers(o, ix).length > 0 {
+    return irConvert(b, readNonNull(b, o, ix), rep, -1, ix)
+  }
   // A list nothing ever writes is empty forever: read at another list rep, it is a fresh empty
   // list of that rep (D17972).
   if repNodeAt(ib.irVars[v].vRep) is RList && rep != ib.irVars[v].vRep {
@@ -12275,7 +12281,16 @@ function mapSetValue(
       if qr < 0 || ir < 0 || qr == ir { return q0 }
       return irConvertStored(b, q0, mr.rmVal, mvValTyIxAt(sh), val)
     }
-    return irBExpr(b, val)
+    // A list literal is built at the map's value rep; any other value at another rep goes into
+    // the value cell through the one converter, which crosses it or misses.
+    if mr is RMap && nodeAt(unwrapParen(val)) is ArrayLit {
+      return deliver(b, val, mr.rmVal, -1)
+    }
+    const pv = irBExpr(b, val)
+    if mr is RMap && ibMiss == "" && irBOpRep(pv) != mr.rmVal {
+      return irConvertStored(b, pv, mr.rmVal, mvValTyIxAt(sh), val)
+    }
+    return pv
   }
   if !(mr is RMap) { return irBMiss("map store receiver rep") }
   // A `null` into an atom- or `boolean | null`-valued map is that value's sentinel, as legacy
