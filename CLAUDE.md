@@ -153,7 +153,7 @@ Why: [evidence](docs/internals/working-rules-evidence.md#disk).
   program's pinned output (the corpus oracle, the distilled corpus, the filed witnesses, the
   probes) and ready-check's sweep. A case that prints carries `@run`: `@log` alone is unread.
 * **`scripts/gate.sh` runs the whole ladder**; CI runs it as the full tier (master's grade, a PR
-  into any other branch, a PR labelled `full`) and a pull request into master gets the fast tier
+  labelled `full`, which a lane adds before READY) and a pull request's push gets the fast tier
   (owner direction, 2026-12-15: velocity; `testing-strategy.md` §1). A lane runs the ladder only to
   re-measure a reading it disputes. The full gate refuses inside
   `.claude/worktrees/` (override `GATE_IN_WORKTREE=1`) because CI gates every PR;

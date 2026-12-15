@@ -25,13 +25,16 @@ long as we can maintain velocity. Presumably, there is a trade-off in undetected
 it into master vs extensive testing. You can even change the process if you want a dev branch or
 merge queue. I just want velocity". So:
 
-* **Fast tier**: a pull request into master runs the rows that catch what breaks on pull requests,
+* **Fast tier**: a pull request's push runs the rows that catch what breaks on pull requests,
   chosen from CI history, which is the record of real breakages. A row is fast-tier when its
   failures are often the only red on a run, or when it is cheap. ci.yml's seed job decides the
   tier.
-* **Full tier**: everything, on master's hourly grade and master-fast, the nightly run, a pull
-  request into any other branch (an integration branch grades its lanes by the full suite's
-  failure set), and a pull request labelled `full`. A red master is bisected (`ci-bisect`) and the
+* **Full tier**: everything, on master's hourly grade and master-fast, the nightly run, and a pull
+  request labelled `full`: a lane adds the label when it is about to send READY, beside `sweep`, and
+  the coordinator may add it any time. An integration branch grades its lanes by the full suite's
+  failure set, which the labelled run gives once per PR rather than on every push (coordinator
+  ruling, 2026-12-15: integration-branch PRs ran the full tier on every push and took about 78% of
+  CI's runner time, so every pull request queued behind them). A red master is bisected (`ci-bisect`) and the
   culprit reverted; the cost of a full-tier-only row is that its breakage lands and is reverted
   within the hour.
 * A row moves between tiers on its CI-history numbers. A full-tier-only row stays graded on every
