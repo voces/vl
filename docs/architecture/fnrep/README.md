@@ -85,7 +85,7 @@ lowered:
    encloser with keyed instances or a unit lifted into the same instance's frame (`sharesEnv`,
    `compiler/env_share.vl:envShareable`). "Capturing nothing" is read from the creation record, not the
    declaration's environment, so a Closure entry also gates on the target unit's environment
-   (`keyUnitOf`).
+   (`keyUnitIn`).
    A Tag arm passes its dispatching call's arguments: a copy of the call that takes arguments of
    its own re-makes its arms at them (`compiler/check_elab_cap.vl:fnTagCallCopy`).
    Whether a member fits a call is one predicate (`compiler/ir_fnrep.vl:memberFitsAt`): the
@@ -97,7 +97,7 @@ lowered:
    fit is a trap stub, an `unreachable` arm, not an instance (`armUnitAt`). A Closure class's entry
    at a call's key is the member's unit at that key: its own unit, a conversion of it where it
    fits, else the declaration's unit keyed there for a member with no environment, or, for a
-   capturing member, its lambda's unit there sharing its environment (`keyUnitOf`,
+   capturing member, its lambda's unit there sharing its environment (`keyUnitIn`,
    `memberUnitAtTy`); a call whose callee type is open, or whose own arguments do not fit its
    callee's type, is keyed at its own sealed signature (`sealedCallTy`): a place's type can be
    pinned by its first call, while the signature, whose literals are widened, is the call's own. A key is a sealed signature, not its `$fnsig`: two signatures one `$fnsig`
