@@ -11,9 +11,16 @@
   It is not `self`-first because argv has no receiver. It answers a LIST rather than
   `argCount()` + `argAt(i)` so that `string[]` reaches the generic surface, where an index
   protocol composes with nothing.
-- **Not here, each for a reason.** No flag parsing: clustering, `--name=value`, `--`,
-  repeated flags and typed defaults are each a policy a half-parser would settle silently,
-  and none needs a new floor intrinsic. No bytes accessor and no lossy variant: every
+- **`parseOptions` settles each option policy in the open.** Asked for by #13025 (a user
+  project's tooling hand-parsed `--name value`). Each policy a half-parser would settle
+  silently is a stated rule: `--name value` and `--name=value` both; the value is the next
+  argument even when dash-led (GNU `getopt_long`'s rule); `--` ends options; a name given twice,
+  an unknown name, a flag given a value and an option without one are each an `OptionError`,
+  never a drop or an overwrite. Not here: short `-x` forms and clustering (a `-x` stays
+  positional), typed values (`std:fmt`'s parsers are the next step), defaults (`?? "v"` on the
+  map read), and generated help. The spec is a record, not two `string[]` parameters a caller
+  could swap. `OptionError` is a new type, not `IoError`: no errno applies.
+- **Not here, each for a reason.** No bytes accessor and no lossy variant: every
   `std:fs` entry takes `path: string`, so non-text argument bytes could not open the file
   they name. No environment, exit code, program name or stdin.
 - **The failure arm is currently unreachable.** The floor hands over `u8[]` and a POSIX

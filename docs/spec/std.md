@@ -243,7 +243,7 @@ marked *(type)* is a type; *(re)* means the module re-exports it from the module
 
 | module | for | exports |
 | --- | --- | --- |
-| `std:args` | the program's command-line arguments | `programArgs`; `Utf8Error` *(re, std:utf8)* |
+| `std:args` | the program's command-line arguments, and long options read out of them | `OptionSpec`, `ParsedOptions`, `OptionError` *(types)*; `programArgs`, `parseOptions`; `Utf8Error` *(re, std:utf8)* |
 | `std:array` | list helpers, generic in the element type | `filled`, `indexOf`, `lastIndexOf`, `includes`, `count`, `reduce`, `reverse`, `mapIndexed`, `extend`, `concat`, `sort`, `sorted` |
 | `std:atomic` | indivisible i32 reads, writes and waits on a `Buf`, for instances sharing one memory | `atomicLoadI32`, `atomicStoreI32`, `atomicAddI32`, `atomicSubI32`, `atomicAndI32`, `atomicOrI32`, `atomicExchangeI32`, `atomicCompareExchangeI32`, `atomicWaitI32`, `atomicNotify` |
 | `std:base64` | RFC 4648 base64, standard alphabet, padded | `Base64Error` *(type)*, `encodeBase64`, `decodeBase64` |
