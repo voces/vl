@@ -50,7 +50,6 @@ import {
   UnionDecl,
   WhileStmt,
   declNameTokOf,
-  i32ToStr,
   memberCallRungOf,
   nodeAt,
   nodeToks,
@@ -69,6 +68,7 @@ import {
   symMemLine,
   symMemNode,
   symMemRow,
+  symMemRowOfTok,
   symMemTy,
   symOccDecl,
   symOccIsDecl,
@@ -195,18 +195,23 @@ function symOccPushDecl(declNode: i32) {
   return 0
 }
 
-// Token-keyed membership set mirroring `symOccTok`, so the dedup guard is O(1)
-// instead of a linear scan over every prior occurrence (which made recording the
-// occurrence list O(n²)). Reset in lockstep with `symOccTok` (see the check
-// preamble) and inserted into at every occurrence append (`symOccRecordTok`).
-export let symOccTokSet: {[string]: boolean} = Map()
+// Each recorded token's occurrence row, mirroring `symOccTok`: the dedup guard and a token's
+// occurrence are one probe, not a scan of every prior occurrence. Reset with `symOccTok` (the
+// check preamble) and written at every occurrence append (`symOccRecordTok`).
+let symOccRowOfTok: {[i32]: i32} = Map()
 
-// Record token `tok` into the membership set (mirrors a `symOccTok.push(tok)`).
+// Record token `tok` as the newest occurrence row (follows a `symOccTok.push(tok)`).
 // Negative tokens are never deduped, matching `symOccHasTok`, so they are skipped.
 function symOccRecordTok(tok: i32) {
   if tok < 0 { return 0 }
-  symOccTokSet[i32ToStr(tok)] = true
+  symOccRowOfTok[tok] = symOccTok.length - 1
   return 0
+}
+
+// The occurrence row recorded at token `tok`, or -1: at most one, since recording dedups by token.
+export function symOccOfTok(tok: i32): i32 {
+  if tok < 0 { return -1 }
+  return symOccRowOfTok[tok] ?? -1
 }
 
 // Whether an occurrence at token `tok` must NOT be recorded: it is already recorded (the dedup),
@@ -219,12 +224,12 @@ function symOccSkipTok(tok: i32) {
 }
 
 // Whether an occurrence at token `tok` is already recorded (the dedup guard).
-// O(1) via `symOccTokSet`, kept in sync with `symOccTok` at every append/reset.
+// O(1) via `symOccRowOfTok`, kept in sync with `symOccTok` at every append/reset.
 function symOccHasTok(tok: i32) {
   if tok < 0 { return false }
   // A member-call cannot be a bare tail expression (the emitter rejects it as a
   // statement) — bind the `.has` result first (see `sliceNode` in format.vl).
-  const present = symOccTokSet.has(i32ToStr(tok))
+  const present = symOccRowOfTok.has(tok)
   return present
 }
 
@@ -392,6 +397,7 @@ export function symMem(ix: i32, ty: i32) {
     return ty
   }
   symMemRow[ix] = symMemNode.length
+  symMemRowOfTok[tk] = symMemNode.length
   symMemNode.push(ix)
   symMemTy.push(ty)
   symMemLine.push(t.line)
@@ -426,6 +432,7 @@ export function symMemMethod(ix: i32) {
   }
   if symMemRow.has(ix) { return ix }
   symMemRow[ix] = symMemNode.length
+  symMemRowOfTok[tk] = symMemNode.length
   symMemNode.push(ix)
   symMemTy.push(SYM_MEM_METHOD)
   symMemLine.push(t.line)
@@ -439,7 +446,7 @@ export function symMemMethod(ix: i32) {
 export function symOccReset() {
   symMethodCall = []
   symMethodCallSeen = Map()
-  symOccTokSet = Map()
+  symOccRowOfTok = Map()
   symPendNode = []
   symPendName = []
   symDeclScope = []
