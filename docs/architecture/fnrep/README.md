@@ -452,7 +452,9 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
     chooses a Bundle component at a call. `compiler/wasmEmit.vl:tagValueIds` and
     `callRefArgPlain` read a value's id storage from the node (`fnrepSetIdAt`).
   - `compiler/ir_lower.vl:closureIdsAt` and `compiler/fnrep_conv.vl`: the creation's stored id
-    and the conversion entries' table slots and thunks (member-at-signature).
+    and the conversion entries' table slots and thunks (member-at-signature). A set id's
+    conversion to a closure (`RTagClo`) takes each member's closure at its node, and `tagClo`
+    builds it with the class's entries (`closureIdsOf`) as a creation's is.
   - `compiler/ir_fnrep.vl:irFnrepPlaceStorage`: a place's storage answer, read by
     `compiler/ir_rep.vl:placeRepAt`: -1 where no function can be held there, -2 where the place
     holds a function and the decision does not serve it yet. A record field's, a list element's
@@ -929,6 +931,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   when it carries the env. A member with no instance at the closure's signature
   (`tagCloMemberFe` -1) fails the compile loudly at the conversion. Removed when thunks are
   collected after their bodies.
+- A set id's conversion to a closure serves only a member it takes at its own slot capturing
+  nothing (`compiler/ir_fnrep.vl:tagCloCreations`): one taken through a conversion entry
+  (`tcConv`), or capturing through its frame, is a plain closure in a Bundle class, and a site two
+  classes reach keeps the first's entries. Removed when the conversion records every member it
+  builds as a creation the decision and `convRefuse` judge.
 - A key under an instance other than the lambda's direct encloser's is not demanded, nor a
   capturing lambda's key whose env layout has no key, nor a key no call made (a place's call outside
   a maker that wrote and called it inside), and a member with no unit at a call's signature

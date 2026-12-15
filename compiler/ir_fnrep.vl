@@ -283,7 +283,12 @@ import { fnTagLateMove } from "./check_fn_tag_facts"
 import { gckDrop } from "./emit_nullable_rets"
 import { rlSlotOfTyOrTwin, structRowOfRecordTy } from "./emit_shape_rows"
 import { irTyOpen } from "./ir_verify"
-import { cloSigKeyExt, envSlotShift, readRepMemoAdvance } from "./emit_classify"
+import {
+  captureNamesOf,
+  cloSigKeyExt,
+  envSlotShift,
+  readRepMemoAdvance,
+} from "./emit_classify"
 import { cloSigPosOfKey, cloSigTypeIdxAt } from "./emit_fn_ret_kinds"
 import { sigKeyOfTy } from "./emit_sig_tokens"
 import { bundleSigsOfParam } from "./emit_bundle"
@@ -531,6 +536,10 @@ export let crDecl: i32[] = []
 export let crSlot: i32[] = []
 // The source node of each closure creation (`RMakeClo`'s `mcAt`), -1 for any other creation.
 let crMcAt: i32[] = []
+// The capture-free member closures a set id's conversion takes (`tagCloCreations`): place, slot, node.
+let tcCrPlace: i32[] = []
+let tcCrFe: i32[] = []
+let tcCrAt: i32[] = []
 // The first creation at each creation site (`convKey` of its slot and source node).
 let crSiteFirst: {[i64]: i32} = Map()
 // Container slots at a rep that is not a closure (a tagged id's bare `i32`): every list, map or
@@ -662,6 +671,9 @@ export function irFnrepReset() {
   crDecl = []
   crSlot = []
   crMcAt = []
+  tcCrPlace = []
+  tcCrFe = []
+  tcCrAt = []
   crSiteFirst = Map()
   sharedSlot = Map()
   instOrigOf = Map()
@@ -1979,16 +1991,24 @@ function mapFilterMoves(
   return 0
 }
 
-// A set id converted to a closure moves within one class, and each member's closure the conversion
-// takes at its own slot is a creation at the conversion's node, served as a literal's is.
+// A set id converted to a closure moves within one class; each member closure the conversion takes
+// at its own slot capturing nothing is a closure made at the conversion's node (`tcCrFe`), which
+// the class's Bundle serves as it serves its creations (`irFnrepConvNote`).
 function tagCloCreations(fnPos: i32, f: IrFn, dst: i32, r: RTagClo) {
   flowVO(fnPos, f, dst, r.tcV)
   const dP = varPlace(fnPos, f, dst)
   let i = 0
   while i < r.tcFes.length {
+    const fe = r.tcFes[i]
     const j = if i < r.tcConv.length { r.tcConv[i] } else { -1 }
-    if r.tcFes[i] >= 0 && j < 0 {
-      cloCreation(fnPos, f, dP, r.tcFes[i], [], r.tcAt)
+    if dP >= 0
+      && r.tcAt >= 0
+      && fe >= 0
+      && j < 0
+      && captureNamesOf(fe).length == 0 {
+      tcCrPlace.push(dP)
+      tcCrFe.push(fe)
+      tcCrAt.push(r.tcAt)
     }
     i = i + 1
   }
@@ -3277,14 +3297,29 @@ function memberFitsAt(c: i32, fe: i32, v: i32): i32 {
 // member with no environment, its declaration's unit keyed at `t` (`memberUnitAtTy`); -1 for its
 // own entry, or none.
 function keyUnitOf(c: i32, fe: i32, own: i32, t: i32, ownKey: boolean): i32 {
+  if c < 0 || c >= crDecl.length {
+    return keyUnitIn(-1, false, fe, own, t, ownKey)
+  }
+  return keyUnitIn(crDecl[c], crCapturing[c], fe, own, t, ownKey)
+}
+
+// `keyUnitOf` for a creation of member declaration `d` (-1 none), capturing or not.
+function keyUnitIn(
+  d: i32,
+  capturing: boolean,
+  fe: i32,
+  own: i32,
+  t: i32,
+  ownKey: boolean,
+): i32 {
   if ownFits(own, t) == 1 { return if ownKey { -1 } else { fe } }
-  if c < 0 || c >= crDecl.length { return -1 }
-  const u = memberUnitAtTyIn(crDecl[c], t, frameOf(fe))
+  if d < 0 { return -1 }
+  const u = memberUnitAtTyIn(d, t, frameOf(fe))
   if u < 0 || u == fe { return -1 }
-  if plainMember(c) {
+  if !capturing && nodeAt(d) is FuncDecl {
     return if envSlotShift(fnStmts[u]) == 0 { u } else { -1 }
   }
-  return if crCapturing[c] && sharesEnv(u, fe) { u } else { -1 }
+  return if capturing && sharesEnv(u, fe) { u } else { -1 }
 }
 
 // Whether a value of function type `own` fits a call at closed type `t`: 1 assignable, 0 not, -1
@@ -3308,13 +3343,15 @@ function closedFn(t: i32): boolean {
 // The type creation `c` has as a value of slot `fe`: that instance's own signature where its key
 // names it (`slotOwnTy`), else its declaration's type in the frame of the unit it is created in.
 function memberOwnTy(c: i32, fe: i32): i32 {
-  const inst = slotOwnTy(fe, crDecl[c])
+  return memberOwnTyIn(crDecl[c], crPlace[c], fe)
+}
+
+// `memberOwnTy` for a creation of member declaration `d` into place `p`.
+function memberOwnTyIn(d: i32, p: i32, fe: i32): i32 {
+  const inst = slotOwnTy(fe, d)
   if inst >= 0 { return inst }
-  const u = if crPlace[c] >= 0 && crPlace[c] < placeUnit.length { placeUnit[crPlace[c]] } else { -2 }
-  return nodeTyAt(
-    crDecl[c],
-    if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 },
-  )
+  const u = if p >= 0 && p < placeUnit.length { placeUnit[p] } else { -2 }
+  return nodeTyAt(d, if u >= 0 && u < fnStmts.length { fnStmts[u] } else { -1 })
 }
 
 // The function type value call `v` is made at: its own signature where the builder keyed it there,
@@ -7584,6 +7621,32 @@ function keyIndexOf(ks: string[], ts: i32[], key: string, t: i32): i32 {
   return -1
 }
 
+// A creation's entries at keys `ks` of sealed types `ts`: at each, its member's unit there as a
+// conversion entry (`fnrepConvSet`), else -1 for its own slot.
+function bundleRow(
+  d: i32,
+  capturing: boolean,
+  fe: i32,
+  own: i32,
+  ks: string[],
+  ts: i32[],
+): i32[] {
+  const sigOk = cloSigKeyExt(fe) != "" && !cloLifted(fe)
+  const js: i32[] = []
+  let i = 0
+  while i < ks.length {
+    const ft = tyAt(ts[i])
+    const at = cloSigTypeIdxAt(cloSigPosOfKey(ks[i]))
+    const ownKey = at == cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(fe)))
+    const u = if !sigOk || !(ft is TyFunc) { -1 } else { keyUnitIn(d, capturing, fe, own, ts[i], ownKey) }
+    js.push(
+      if u >= 0 && ft is TyFunc { fnrepConvSet(u, ks[i], ft.fnParamTypes, ft.fnRet) } else { -1 },
+    )
+    i = i + 1
+  }
+  return js
+}
+
 // member-at-signature: a class stored as closures whose calls the walk all recorded, one type per
 // `$fnsig` key, none at another class's call node, gives each recorded
 // creation one entry per key (`fnrepBundleSet`): its slot's own at its own key, else a conversion
@@ -7707,21 +7770,19 @@ export function irFnrepConvNote() {
     let any = false
     for c2 in byClass[r] ?? [] {
       const fe = crSlot[c2]
-      const own = memberOwnTy(c2, fe)
-      const sigOk = cloSigKeyExt(fe) != "" && !cloLifted(fe)
-      const js: i32[] = []
+      const js = bundleRow(
+        crDecl[c2],
+        crCapturing[c2],
+        fe,
+        memberOwnTy(c2, fe),
+        ks,
+        ts,
+      )
       let i = 0
-      while i < ks.length {
-        const ft = tyAt(ts[i])
-        const at = cloSigTypeIdxAt(cloSigPosOfKey(ks[i]))
-        const ownKey = at == cloSigTypeIdxAt(cloSigPosOfKey(cloSigKeyExt(fe)))
-        const u = if !sigOk || !(ft is TyFunc) { -1 } else { keyUnitOf(c2, fe, own, ts[i], ownKey) }
-        if u >= 0 && ft is TyFunc {
-          js.push(fnrepConvSet(u, ks[i], ft.fnParamTypes, ft.fnRet))
-          conv[convKey(c2, at)] = true
+      while i < js.length {
+        if js[i] >= 0 {
+          conv[convKey(c2, cloSigTypeIdxAt(cloSigPosOfKey(ks[i])))] = true
           any = true
-        } else {
-          js.push(-1)
         }
         i = i + 1
       }
@@ -7763,6 +7824,20 @@ export function irFnrepConvNote() {
     for c3 in byClass[r] ?? [] {
       fnrepBundleSet(crSlot[c3], crMcAt[c3], rows[ci])
       ci = ci + 1
+    }
+    // A member closure a set id's conversion takes into the class is built with the class's
+    // fields, as its creations are; a conversion site another class already serves is left as is.
+    let tc = 0
+    while tc < tcCrPlace.length {
+      const fe = tcCrFe[tc]
+      const site = convKey(fe, tcCrAt[tc])
+      if find(tcCrPlace[tc]) == r && !siteOf.has(site) {
+        const d = memberOfSlot(fe)
+        const own = memberOwnTyIn(d, tcCrPlace[tc], fe)
+        fnrepBundleSet(fe, tcCrAt[tc], bundleRow(d, false, fe, own, ks, ts))
+        siteOf[site] = r
+      }
+      tc = tc + 1
     }
     let w = 0
     while w < vcPlace.length {
