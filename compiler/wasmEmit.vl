@@ -46,7 +46,19 @@ import {
   sharedFieldArmSetTexts,
   sharedFieldArmTag,
 } from "./emit_obj_lit_fits"
-import { armFieldElemTyIx, armFieldStoreTy, sFieldStoreTy } from "./emit_state"
+import {
+  MF_COUNT,
+  MF_INDEX,
+  MF_KEYS,
+  MF_LIVE,
+  MF_NEXT,
+  MF_SEQS,
+  MF_SIZE,
+  MF_VALS,
+  armFieldElemTyIx,
+  armFieldStoreTy,
+  sFieldStoreTy,
+} from "./emit_state"
 import { exprPackedRow, exprStrOperand } from "./emit_classify"
 import { unRowOfTyKey } from "./emit_union_tykey"
 import { unionArmRowOfTy } from "./emit_local_slots"
@@ -11509,9 +11521,8 @@ export function arrLitIsForIter(arrIx: i32): boolean {
 // use (`mapI32KeyLocal`): the i32 key, the keys backing, the key-list builder's two backings and
 // the map struct. The i64-keyed rep has the same five (`mapI64KeyLocal`). `cmKeyKind` picks.
 
-// The current op's map struct heap type / vals wrapper / vals backing.
+// The current op's map struct heap type / vals backing.
 export function cmMapTy() { return mapTypeIdxOf(cmSlot) }
-function cmValsWrap() { return mvValsWrapOf(cmSlot) }
 function cmValsBack() { return mvValsBackOf(cmSlot) }
 
 // True when the current op runs on the i32-keyed rep. Two sources, because a map shape carries
@@ -11531,9 +11542,8 @@ function cmIntKeyLocal(k: i32) {
   if cmKeyKind() == MAP_KEY_F64 { return mapF64KeyLocal(k) }
   return mapI32KeyLocal(k)
 }
-// The current op's keys-list wrapper and backing heap types: the string-ref pair for the
-// string-keyed rep, the i32 or i64 list pair for an integer-keyed one.
-function cmKeysWrap() { return mapKeysWrapTyOfKey(cmKeyKind()) }
+// The current op's keys backing heap type: the string-ref array for the string-keyed rep, the
+// i32, i64 or f64 array for an integer-keyed one.
 function cmKeysBack() { return mapKeysBackTyOfKey(cmKeyKind()) }
 // The current op's target-key scratch local: the string frame's slot 1, a `(ref $sTypeIdx)`
 // string, or an integer frame's slot 0, the raw key.
@@ -11581,36 +11591,28 @@ export function mapRecvRefTail(recvIx: i32, fnIx: i32): i32 {
 }
 
 // A fresh map struct of the current op's type over copies of the mapRef's keys, vals and live
-// arrays, left on the stack. Index, hashes and seqs stay shared with the map, sound only while
-// nothing reads them through the clone: the walk reads keys, vals and live, and never probes or
-// resyncs (`emitForInTombstoneSkip`). Only a for-in walk may hold a clone.
+// arrays, `count` entries each, left on the stack. Index and seqs stay shared with the map, sound
+// only while nothing reads them through the clone: the walk reads keys, vals and live, and never
+// probes or resyncs (`emitForInTombstoneSkip`). Only a for-in walk may hold a clone.
 function emitMapWalkClone() {
-  pushMapKeysLen()
+  pushMapCount()
   fbArrayNewDefault(cmKeysBack())
   setMapScrKB()
   pushMapScrKB()
   fbI32Const(0)
   pushMapKeysBacking()
   fbI32Const(0)
-  pushMapKeysLen()
+  pushMapCount()
   fbArrayCopy(cmKeysBack(), cmKeysBack())
-  pushMapScrKB()
-  pushMapKeysLen()
-  pushMapKeysLen()
-  fbStructNew(cmKeysWrap()) // field 0: keys {backing, len, cap = len}
-  pushMapValsLen()
+  pushMapCount()
   fbArrayNewDefault(cmValsBack())
   setMapScrVB()
   pushMapScrVB()
   fbI32Const(0)
   pushMapValsBacking()
   fbI32Const(0)
-  pushMapValsLen()
+  pushMapCount()
   fbArrayCopy(cmValsBack(), cmValsBack())
-  pushMapScrVB()
-  pushMapValsLen()
-  pushMapValsLen()
-  fbStructNew(cmValsWrap()) // field 1: vals
   pushMapLive()
   fbArrayLen()
   fbArrayNewDefault(aTy())
@@ -11622,15 +11624,16 @@ function emitMapWalkClone() {
   pushMapLive()
   fbArrayLen()
   fbArrayCopy(aTy(), aTy())
-  pushMapScrLB() // field 2: live
+  pushMapScrKB()
+  pushMapScrVB()
+  pushMapScrLB()
   pushMapIndex()
   pushMapCount()
   pushMapSize()
-  pushMapHashes()
   if gMapDeletes {
     pushMapSeqs()
     pushMapRef()
-    fbStructGet(cmMapTy(), 8) // field 8: next
+    fbStructGet(cmMapTy(), MF_NEXT)
   }
   fbStructNew(cmMapTy())
   return 0
@@ -11659,64 +11662,27 @@ function setMapScr(n: i32) {
   return 0
 }
 
-// `M.keys` (the keys list wrapper ref): `local.get mapRef ; struct.get <mapTy> 0`.
-function pushMapKeys() {
+// Map field `f` (an `MF_*`) of the current op's mapRef.
+function pushMapField(f: i32) {
   pushMapRef()
-  fbStructGet(cmMapTy(), 0) // field 0: keys
+  fbStructGet(cmMapTy(), f)
   return 0
 }
 
-// `M.vals` (the vals list wrapper ref): `local.get mapRef ; struct.get <mapTy> 1`.
-function pushMapVals() {
-  pushMapRef()
-  fbStructGet(cmMapTy(), 1) // field 1: vals
-  return 0
-}
+// `M.live` (the i32 tombstone array, parallel to the entries; empty in a module that never deletes).
+function pushMapLive() { return pushMapField(MF_LIVE) }
 
-// `M.live` (the i32 tombstone array, parallel to entries; all 1s in this slice):
-// `local.get mapRef ; struct.get <mapTy> 2`.
-function pushMapLive() {
-  pushMapRef()
-  fbStructGet(cmMapTy(), 2) // field 2: live
-  return 0
-}
+// `M.index` (the i32 hash-slot array, empty in small mode).
+function pushMapIndex() { return pushMapField(MF_INDEX) }
 
-// `M.index` (the i32 hash-slot array): `local.get mapRef ; struct.get <mapTy> 3`.
-function pushMapIndex() {
-  pushMapRef()
-  fbStructGet(cmMapTy(), 3) // field 3: index
-  return 0
-}
+// `M.count` (entries appended, dead ones included): the keys' and values' entry length.
+function pushMapCount() { return pushMapField(MF_COUNT) }
 
-// `M.count` (entries appended): `local.get mapRef ; struct.get <mapTy> 4`.
-function pushMapCount() {
-  pushMapRef()
-  fbStructGet(cmMapTy(), 4) // field 4: count
-  return 0
-}
+// `M.length` (live entry count).
+function pushMapSize() { return pushMapField(MF_SIZE) }
 
-// `M.length` (live entry count): `local.get mapRef ; struct.get <mapTy> 5`.
-function pushMapSize() {
-  pushMapRef()
-  fbStructGet(cmMapTy(), 5) // field 5: size
-  return 0
-}
-
-// `M.hashes` (the i32 per-entry FNV cache, parallel to the entries):
-// `local.get mapRef ; struct.get <mapTy> 6`.
-function pushMapHashes() {
-  pushMapRef()
-  fbStructGet(cmMapTy(), 6) // field 6: hashes
-  return 0
-}
-
-// `M.seqs` (the i64 per-entry insertion sequences, parallel to the entries), present only in a
-// module that deletes (D2315): `local.get mapRef ; struct.get <mapTy> 7`.
-function pushMapSeqs() {
-  pushMapRef()
-  fbStructGet(cmMapTy(), 7) // field 7: seqs
-  return 0
-}
+// `M.seqs` (the i64 per-entry insertion sequences), present only in a module that deletes (D2315).
+function pushMapSeqs() { return pushMapField(MF_SEQS) }
 
 // The hash of the current op's string key, leaving a non-negative i32 on the stack: the FNV-1a
 // of the string in the key slot, a call into the shared `__str_hash__` helper. An i32 key is
@@ -11866,29 +11832,18 @@ export function mapNewCall(e: Call): boolean {
   return fnIndexOfNode(e.callFn) < 0
 }
 
-// Construct an EMPTY map `Map()` onto `body`: two empty lists (each `array.new_fixed`
-// count 0, wrapped `{ backing, len=0, cap=0 }`), boxed into the map struct.
+// Construct an EMPTY map `Map()` onto `body`: every array the shared empty backing of its type.
 export function emitMapNew(exprIx: i32, fnIx: i32) {
   const slot = mapNewShapeOf(exprIx, fnIx)
   if slot == -3 { return failMapValueType() }
-  // The keys/vals accessors below read the op context, so pin it to the shape being
-  // constructed (a `Map()` is not reached through `emitMapRecvKey`).
+  // The keys backing's type reads the op context, so pin it to the shape being constructed
+  // (a `Map()` is not reached through `emitMapRecvKey`).
   const savedCm = cmSlot
   cmSlot = slot
-  // keys list: an empty backing → wrapper, in the KEY's own list rep (string-ref for
-  // `{[string]: V}`, the i32 list for `{[i32]: V}`).
-  fbBacking(cmKeysBack(), 0) // 0 elements
-  fbI32Const(0)              // len = 0
-  fbI32Const(0)              // cap = 0
-  fbStructNew(cmKeysWrap())
+  fbBacking(cmKeysBack(), 0) // MF_KEYS, in the key's own rep
   cmSlot = savedCm
-  // vals list: empty backing → wrapper (the i32 list, or the slot's ref list).
-  fbBacking(mvValsBackOf(slot), 0)
-  fbI32Const(0)
-  fbI32Const(0)
-  fbStructNew(mvValsWrapOf(slot))
-  // live: empty i32 array (cap 0), parallel to the empty keys/vals entry lists. In a module
-  // that deletes it grows in lockstep with the keys backing (a fresh entry is live = 1).
+  fbBacking(mvValsBackOf(slot), 0) // MF_VALS
+  // live: in a module that deletes it grows in lockstep with the keys backing.
   fbBacking(aTy(), 0)
   // index: empty, small mode. The append past `SMALL_MAP` entries builds it (`__map_resize__`);
   // from then occupancy, dead markers included, stays under 1/2 by resizing at `count*2 >= cap`,
@@ -11897,8 +11852,6 @@ export function emitMapNew(exprIx: i32, fnIx: i32) {
   // count = 0, size = 0.
   fbI32Const(0)
   fbI32Const(0)
-  // hashes: empty, never written; a string key's hash is cached in the key itself.
-  fbBacking(aTy(), 0)
   // seqs (empty) and the next sequence (0), in a module that deletes (D2315).
   if gMapDeletes {
     fbBacking(ia64Ty(), 0)
@@ -11990,8 +11943,7 @@ function defExprNullable(ix: i32) {
 export function mapGetOrSentinelHead(sent: i32) {
   pushMapScr(5)    // entry
   fbIf(127)        // if (entry != 0 → found), i32 blocktype
-  pushMapVals()
-  fbStructGet(lTy(), 0)
+  pushMapValsBacking()
   pushMapScr(5)
   fbI32Const(1)
   fbI32Bin(107)
@@ -12082,16 +12034,15 @@ export function mapGetOrNicheStash(
 // `if stash is null`, a void `if` whose body is the default, then `mapGetOrNicheTail`.
 export function mapGetOrNicheHead(mslot: i32) {
   const stashL = fnMvValStashLocal(mslot)
-  pushMapScr(5)                // entry
-  fbIf(64)                     // if (entry != 0 → found), void
-  pushMapVals()
-  fbStructGet(cmValsWrap(), 0) // vals backing
-  pushMapScr(5)                // entry
+  pushMapScr(5)            // entry
+  fbIf(64)                 // if (entry != 0 → found), void
+  pushMapValsBacking()
+  pushMapScr(5)            // entry
   fbI32Const(1)
-  fbI32Bin(107)                // i32.sub (entry - 1)
-  fbArrayGet(cmValsBack())     // (ref null <elem>) slot read
+  fbI32Bin(107)            // i32.sub (entry - 1)
+  fbArrayGet(cmValsBack()) // (ref null <elem>) slot read
   fbLocalSet(stashL)
-  fbElse()                     // a miss is the read's null
+  fbElse()                 // a miss is the read's null
   fbRefNull(mvValElemHeapOf(mslot))
   fbLocalSet(stashL)
   fbEnd()
@@ -12116,16 +12067,15 @@ export function mapGetOrNicheTail(mslot: i32) {
 // The mv plain arm's head after the probe: `if entry != 0 { stash = vals.backing[entry-1] } else`,
 // a void `if`; the default follows, then `mapGetOrMvTail`.
 export function mapGetOrMvHead(mslot: i32) {
-  pushMapScr(5)                // entry
-  fbIf(64)                     // if (entry != 0 → found), void
-  pushMapVals()
-  fbStructGet(cmValsWrap(), 0) // vals backing
-  pushMapScr(5)                // entry
+  pushMapScr(5)            // entry
+  fbIf(64)                 // if (entry != 0 → found), void
+  pushMapValsBacking()
+  pushMapScr(5)            // entry
   fbI32Const(1)
-  fbI32Bin(107)                // i32.sub (entry - 1)
-  fbArrayGet(cmValsBack())     // scalar (f64/i64) / (ref null <elem>) slot read
+  fbI32Bin(107)            // i32.sub (entry - 1)
+  fbArrayGet(cmValsBack()) // scalar (f64/i64) / (ref null <elem>) slot read
   fbLocalSet(fnMvValStashLocal(mslot))
-  fbElse()                     // else — a MISS
+  fbElse()                 // else — a MISS
   return 0
 }
 
@@ -12152,15 +12102,14 @@ export function mapGetOrSentinel(mt: i32): i32 {
 // The plain `i32` read's head after the probe: `if entry != 0 { vals.backing[entry-1] } else`, a
 // value-typed `if`; the default follows, then `mapGetOrI32Tail`.
 export function mapGetOrI32Head() {
-  pushMapScr(5)         // entry
-  fbIf(127)             // if (entry != 0 → found; a nonzero condition is true), 0x7f i32 blocktype
-  pushMapVals()
-  fbStructGet(lTy(), 0) // struct.get (vals backing), field 0: backing
-  pushMapScr(5)         // entry
+  pushMapScr(5)     // entry
+  fbIf(127)         // if (entry != 0 → found; a nonzero condition is true), 0x7f i32 blocktype
+  pushMapValsBacking()
+  pushMapScr(5)     // entry
   fbI32Const(1)
-  fbI32Bin(107)         // 0x6b i32.sub  (entry - 1)
-  fbArrayGet(aTy())     // array.get
-  fbElse()              // else
+  fbI32Bin(107)     // 0x6b i32.sub  (entry - 1)
+  fbArrayGet(aTy()) // array.get
+  fbElse()          // else
   return 0
 }
 
@@ -12231,16 +12180,15 @@ export function mapGetOrUnionScalarPlanOf(
 // miss, into the slot's stash.
 export function mapGetOrUnionHead(mslot: i32) {
   const stashL = fnMvValStashLocal(mslot)
-  pushMapScr(5)                // entry
-  fbIf(64)                     // if (entry != 0 → found), void
-  pushMapVals()
-  fbStructGet(cmValsWrap(), 0) // vals backing
+  pushMapScr(5)            // entry
+  fbIf(64)                 // if (entry != 0 → found), void
+  pushMapValsBacking()
   pushMapScr(5)
   fbI32Const(1)
-  fbI32Bin(107)                // i32.sub (entry - 1)
-  fbArrayGet(cmValsBack())     // the stored (ref null $uBox) slot read
+  fbI32Bin(107)            // i32.sub (entry - 1)
+  fbArrayGet(cmValsBack()) // the stored (ref null $uBox) slot read
   fbLocalSet(stashL)
-  fbElse()                     // miss = the read's null (a null-tagged box)
+  fbElse()                 // miss = the read's null (a null-tagged box)
   boxNullNew()
   fbLocalSet(stashL)
   fbEnd()
@@ -12460,8 +12408,7 @@ export function emitMapGetTail(recvIx: i32, fnIx: i32) {
     const mslot = cmSlot
     pushMapScr(5) // entry
     fbIf(64)      // if (entry != 0), void
-    pushMapVals()
-    fbStructGet(cmValsWrap(), 0)
+    pushMapValsBacking()
     pushMapScr(5) // entry
     fbI32Const(1)
     fbI32Bin(107) // i32.sub (entry - 1)
@@ -12482,8 +12429,7 @@ export function emitMapGetTail(recvIx: i32, fnIx: i32) {
   }
   pushMapScr(5) // entry
   fbIf(127)     // if (entry != 0), i32 blocktype
-  pushMapVals()
-  fbStructGet(lTy(), 0)
+  pushMapValsBacking()
   pushMapScr(5) // entry
   fbI32Const(1)
   fbI32Bin(107) // i32.sub (entry - 1)
@@ -12524,19 +12470,18 @@ export function mapGetUnionBoxTail() {
     )
   }
   const mslot = cmSlot
-  pushMapScr(5)                // entry
-  fbIf(64)                     // if (entry != 0 → found), void
-  pushMapVals()
-  fbStructGet(cmValsWrap(), 0) // vals backing
-  pushMapScr(5)                // entry
+  pushMapScr(5)            // entry
+  fbIf(64)                 // if (entry != 0 → found), void
+  pushMapValsBacking()
+  pushMapScr(5)            // entry
   fbI32Const(1)
-  fbI32Bin(107)                // i32.sub (entry - 1)
-  fbArrayGet(cmValsBack())     // the stored (ref null $uBoxIdx) slot read
+  fbI32Bin(107)            // i32.sub (entry - 1)
+  fbArrayGet(cmValsBack()) // the stored (ref null $uBoxIdx) slot read
   fbLocalSet(fnMvValStashLocal(mslot))
-  fbElse()                     // else — a miss IS the read's `null`: the null-tagged box
+  fbElse()                 // else — a miss IS the read's `null`: the null-tagged box
   boxNullNew()
   fbLocalSet(fnMvValStashLocal(mslot))
-  fbEnd()                      // end (if)
+  fbEnd()                  // end (if)
   fbLocalGet(fnMvValStashLocal(mslot))
   fbRefAsNonNull()
   return 0
@@ -12571,16 +12516,14 @@ export function emitMapGetScalarBoxTail(atomKind: i32) {
 // every scalar read. Valid only under an `entry != 0` test, after `emitMapPrep`.
 function pushMapScalarHit() {
   if cmSlot >= 0 {
-    pushMapVals()
-    fbStructGet(cmValsWrap(), 0)
+    pushMapValsBacking()
     pushMapScr(5)
     fbI32Const(1)
     fbI32Bin(107) // i32.sub (entry - 1)
     fbArrayGet(cmValsBack())
   } else {
     // The mono i32 map: the vals array is the shared `aTypeIdx` backing.
-    pushMapVals()
-    fbStructGet(lTy(), 0)
+    pushMapValsBacking()
     pushMapScr(5)
     fbI32Const(1)
     fbI32Bin(107)
@@ -12790,7 +12733,7 @@ export function mapKeysFrameOf(recvIx: i32, fnIx: i32): MapListFrame {
   }
   const q: MapListFrame = {
     mqMapTy: mapTy,
-    mqField: 0,
+    mqField: MF_KEYS,
     mqWrap: keysWrap,
     mqBack: keysBack,
     mqOut: outBackL,
@@ -12807,20 +12750,18 @@ export function mapKeysFrameOf(recvIx: i32, fnIx: i32): MapListFrame {
 // backing, 1 the live flags, 2 the entry count, then the copy of the live entries into the out list.
 export function mapListStep(q: MapListFrame, step: i32) {
   if step == 0 {
-    // src = recv.<keys|vals>.backing  (the source wrapper field, its field 0 = backing)
+    // src = recv.<keys|vals>, the source backing
     fbStructGet(q.mqMapTy, q.mqField)
-    fbStructGet(q.mqWrap, 0)
     fbLocalSet(q.mqSrc)
     return 0
   }
   if step == 1 {
-    // live = recv.live  (field 2)
-    fbStructGet(q.mqMapTy, 2)
+    fbStructGet(q.mqMapTy, MF_LIVE)
     fbLocalSet(q.mqLive)
     return 0
   }
-  // count = recv.count  (field 4 — entries INCLUDING tombstones)
-  fbStructGet(q.mqMapTy, 4)
+  // count = recv.count  (entries INCLUDING tombstones)
+  fbStructGet(q.mqMapTy, MF_COUNT)
   fbLocalSet(q.mqCount)
   // out = array.new_default <backing> count (sized at count; `len` set to live j)
   fbLocalGet(q.mqCount)
@@ -12888,7 +12829,7 @@ export function mapValsFrameOf(recvIx: i32, fnIx: i32): MapListFrame {
   const base = if mono { mapValsScr() } else { mapKeysScr() }
   const q: MapListFrame = {
     mqMapTy: mapTy,
-    mqField: 1,
+    mqField: MF_VALS,
     mqWrap: valsWrap,
     mqBack: valsBack,
     mqOut: if mono { mapValsScr() + 0 } else { fnMvValsOutLocal(shape) },
@@ -12917,7 +12858,7 @@ function emitMapResize() {
     pushMapSize()
     fbCall(helpMapResizeFn())
   }
-  fbStructSet(cmMapTy(), 3) // struct.set field 3: index
+  fbStructSet(cmMapTy(), MF_INDEX)
   return 0
 }
 
@@ -12933,32 +12874,29 @@ export function mapClearTail(shape: i32): i32 {
   pushMapIndex()
   fbArrayLen()
   fbArrayFill(aTy()) // index[0 .. len) = 0, every slot free
+  // A ref backing is cleared over its whole length, so no dropped key or value stays reachable.
   if !cmKeyInt() {
     pushMapKeysBacking()
     fbI32Const(0)
     fbRefNull(sTy())
-    pushMapKeysLen()
+    pushMapKeysBacking()
+    fbArrayLen()
     fbArrayFill(cmKeysBack())
   }
   if mslot >= 0 && mvScalarValKind(mslot) == null {
     pushMapValsBacking()
     fbI32Const(0)
     fbRefNull(mvValElemHeapOf(mslot))
-    pushMapValsLen()
+    pushMapValsBacking()
+    fbArrayLen()
     fbArrayFill(cmValsBack())
   }
-  pushMapKeys()
-  fbI32Const(0)
-  fbStructSet(cmKeysWrap(), 1) // keys.len = 0
-  pushMapVals()
-  fbI32Const(0)
-  fbStructSet(cmValsWrap(), 1) // vals.len = 0
   pushMapRef()
   fbI32Const(0)
-  fbStructSet(cmMapTy(), 4) // count = 0
+  fbStructSet(cmMapTy(), MF_COUNT)
   pushMapRef()
   fbI32Const(0)
-  fbStructSet(cmMapTy(), 5) // size = 0
+  fbStructSet(cmMapTy(), MF_SIZE)
   return 0
 }
 
@@ -13008,11 +12946,11 @@ export function mapDeleteTail(): i32 {
     fbArraySet(cmValsBack())
   }
   // size = size - 1
-  pushMapRef()              // mapRef
+  pushMapRef()  // mapRef
   pushMapSize()
   fbI32Const(1)
-  fbI32Bin(107)             // i32.sub
-  fbStructSet(cmMapTy(), 5) // struct.set field 5: size
+  fbI32Bin(107) // i32.sub
+  fbStructSet(cmMapTy(), MF_SIZE)
   // result = 1: a key is removed.
   fbI32Const(1)
   fbElse() // else
@@ -13245,14 +13183,13 @@ function emitMapSetStore(mslot: i32, isSet: boolean) {
   } else {
     fbIf(64) // if (entry != 0 → overwrite), void
     // OVERWRITE: vals.backing[entry-1] = stash
-    pushMapVals()
-    fbStructGet(cmValsWrap(), 0) // struct.get (vals backing), field 0: backing
-    pushMapScr(5)                // entry
+    pushMapValsBacking()
+    pushMapScr(5)            // entry
     fbI32Const(1)
-    fbI32Bin(107)                // i32.sub (entry - 1)
+    fbI32Bin(107)            // i32.sub (entry - 1)
     pushMapSetValStash(mslot)
-    fbArraySet(cmValsBack())     // array.set
-    fbElse()                     // else
+    fbArraySet(cmValsBack()) // array.set
+    fbElse()                 // else
   }
   // APPEND. Reclaim the dead entries first once they outnumber the live ones by
   // `INITIAL_CAP`: compaction rebuilds the index, so the free slot is probed again (D2315).
@@ -13293,227 +13230,154 @@ function emitMapSetStore(mslot: i32, isSet: boolean) {
   if emitMapPushKey() < 0 { return -1 }
   if !isSet && emitMapPushVal() < 0 { return -1 }
   // count = count + 1
-  pushMapRef()              // mapRef (struct.set receiver)
+  pushMapRef()  // mapRef (struct.set receiver)
   pushMapCount()
   fbI32Const(1)
-  fbI32Bin(106)             // i32.add
-  fbStructSet(cmMapTy(), 4) // struct.set field 4: count
+  fbI32Bin(106) // i32.add
+  fbStructSet(cmMapTy(), MF_COUNT)
   // size = size + 1
-  pushMapRef()              // mapRef
+  pushMapRef()  // mapRef
   pushMapSize()
   fbI32Const(1)
-  fbI32Bin(106)             // i32.add
-  fbStructSet(cmMapTy(), 5) // struct.set field 5: size
+  fbI32Bin(106) // i32.add
+  fbStructSet(cmMapTy(), MF_SIZE)
   if emitMapResize() < 0 { return -1 }
-  fbEnd()                   // end (if)
+  fbEnd()       // end (if)
   return 0
 }
 
-// Inline list-grow append of the scratch `keyRef` (slot 1) onto `M.keys`. The keys
-// backing is `(array (mut (ref null $sTypeIdx)))`, so grow uses `array.new_default` /
-// `array.copy` over `$mkArrIdx`, reusing the map scratch frame's spare i32 slots (4
-// newCap, 3 free here) rather than a dedicated frame — the grow path mirrors `emitPush`.
-function emitMapPushKey() {
-  // if keys.len == keys.cap { grow }
-  pushMapKeysLen()
-  pushMapKeysCap()
-  fbI32Bin(70) // i32.eq
-  fbIf(64)     // if, void
-  // newCap = cap == 0 ? 8 : cap*2   (slot 4)
-  pushMapKeysCap()
-  fbI32Eqz()    // i32.eqz
-  fbIf(127)     // if, i32 blocktype
+// The new capacity of a full backing whose length is on the stack, into scratch slot 4:
+// 8 for an empty one, else twice its length.
+function emitMapNewCap() {
+  fbLocalTee(mapScr() + 4)
+  fbI32Eqz()
+  fbIf(127)
   fbI32Const(8)
-  fbElse()      // else
-  pushMapKeysCap()
+  fbElse()
+  pushMapScr(4)
   fbI32Const(2)
   fbI32Bin(108) // i32.mul
-  fbEnd()       // end
-  setMapScr(4)  // newCap
-  // keys.backing = copy of old into a fresh array.new_default(newCap), keys.cap=newCap
-  // newBacking on stack: array.new_default <keysBacking> newCap
-  pushMapScr(4) // newCap
-  fbArrayNewDefault(cmKeysBack())
-  // newBacking needs a TYPED ref local (slot 6, `newKeysBacking`): the copy must run
-  // BEFORE the swap (swapping first loses the old elements), and `array.copy` CONSUMES
-  // its dest operand, so the stack alone cannot supply it twice. `curRef` cannot hold it
-  // either — that slot is a `(ref $sTypeIdx)` string ref, the wrong type.
-  setMapScrKB() // newKeysBacking (slot 6)
-  // array.copy newBacking 0 oldBacking 0 len
-  pushMapScrKB()                          // dest
-  fbI32Const(0)
-  pushMapKeysBacking()                    // src (old)
-  fbI32Const(0)
-  pushMapKeysLen()                        // count
-  fbArrayCopy(cmKeysBack(), cmKeysBack()) // array.copy (dest type, src type)
-  // keys.backing = newBacking
-  pushMapKeys()
-  pushMapScrKB()
-  fbStructSet(cmKeysWrap(), 0) // struct.set field 0: backing
-  // keys.cap = newCap
-  pushMapKeys()
+  fbEnd()
+  setMapScr(4)
+  return 0
+}
+
+// Append the scratch `keyRef` (slot 1) as entry `count` of the keys backing, which grows by
+// doubling when `count` reaches its length, and in a module that deletes the live flags and the
+// sequences in lockstep with it (D2315). `count` itself moves after the value's append.
+function emitMapPushKey() {
+  pushMapCount()
+  pushMapKeysBacking()
+  fbArrayLen()
+  fbI32Bin(70) // i32.eq: full
+  fbIf(64)
+  pushMapKeysBacking()
+  fbArrayLen()
+  emitMapNewCap()
+  // The new backing is copied into before it replaces the old, so it needs a typed local
+  // (slot 6): `array.copy` consumes its destination.
   pushMapScr(4)
-  fbStructSet(cmKeysWrap(), 2) // struct.set field 2: cap
-  // In a module that deletes, live grows in LOCKSTEP with the keys backing (entry-parallel):
-  // allocate a fresh `(ref $aTypeIdx)` of newCap (slot 12), copy the live region
-  // `[0, keys.len)` over, and store it back into M.live (field 2). `keys.len` is still the
-  // pre-append count here. A module that never deletes has no dead entry to mark.
+  fbArrayNewDefault(cmKeysBack())
+  setMapScrKB()
+  pushMapScrKB()
+  fbI32Const(0)
+  pushMapKeysBacking()
+  fbI32Const(0)
+  pushMapCount()
+  fbArrayCopy(cmKeysBack(), cmKeysBack())
+  pushMapRef()
+  pushMapScrKB()
+  fbStructSet(cmMapTy(), MF_KEYS)
   if gMapDeletes {
-    pushMapScr(4)             // newCap
+    pushMapScr(4)
     fbArrayNewDefault(aTy())
-    setMapScrLB()             // newLiveBacking (slot 12)
-    pushMapScrLB()            // dest
-    fbI32Const(0)
-    pushMapLive()             // src (old live)
-    fbI32Const(0)
-    pushMapKeysLen()          // count (entries copied)
-    fbArrayCopy(aTy(), aTy()) // array.copy (dest type, src type)
-    pushMapRef()              // mapRef
+    setMapScrLB()
     pushMapScrLB()
-    fbStructSet(cmMapTy(), 2) // struct.set field 2: live
-  }
-  // seqs (an i64 array) grows in lockstep too, in a module that deletes (D2315).
-  if gMapDeletes {
+    fbI32Const(0)
+    pushMapLive()
+    fbI32Const(0)
+    pushMapCount()
+    fbArrayCopy(aTy(), aTy())
+    pushMapRef()
+    pushMapScrLB()
+    fbStructSet(cmMapTy(), MF_LIVE)
     const nsL = mapSeqsBackSlot()
-    pushMapScr(4)             // newCap
+    pushMapScr(4)
     fbArrayNewDefault(ia64Ty())
     fbLocalSet(nsL)
-    fbLocalGet(nsL)           // dest
+    fbLocalGet(nsL)
     fbI32Const(0)
-    pushMapSeqs()             // src (old seqs)
+    pushMapSeqs()
     fbI32Const(0)
-    pushMapKeysLen()          // count (entries copied)
+    pushMapCount()
     fbArrayCopy(ia64Ty(), ia64Ty())
     pushMapRef()
     fbLocalGet(nsL)
     fbRefAsNonNull()
-    fbStructSet(cmMapTy(), 7) // struct.set field 7: seqs
+    fbStructSet(cmMapTy(), MF_SEQS)
   }
   fbEnd() // end (grow if)
-  // live[keys.len] = 1  (the new entry is live), in a module that can kill one.
+  // live[count] = 1 and seqs[count] = next, next + 1: the entry's insertion sequence, which a
+  // walk resyncs by after a compaction.
   if gMapDeletes {
     pushMapLive()
-    pushMapKeysLen() // entry index (== count, pre-append)
+    pushMapCount()
     fbI32Const(1)
-    fbArraySet(aTy()) // array.set
-  }
-  // seqs[keys.len] = next ; next = next + 1 — the entry's insertion sequence, an i64 that no
-  // program lives long enough to wrap, which a walk resyncs by after a compaction (D2315).
-  if gMapDeletes {
+    fbArraySet(aTy())
     pushMapSeqs()
-    pushMapKeysLen()
-    pushMapRef()
-    fbStructGet(cmMapTy(), 8)
+    pushMapCount()
+    pushMapField(MF_NEXT)
     fbArraySet(ia64Ty())
     pushMapRef()
-    pushMapRef()
-    fbStructGet(cmMapTy(), 8)
+    pushMapField(MF_NEXT)
     fbI64Const(0, 1)
     fbI32Bin(124) // 0x7c i64.add
-    fbStructSet(cmMapTy(), 8)
+    fbStructSet(cmMapTy(), MF_NEXT)
   }
-  // keys.backing[keys.len] = key
   pushMapKeysBacking()
-  pushMapKeysLen()
+  pushMapCount()
   fbLocalGet(cmKeyLocal())
-  fbArraySet(cmKeysBack()) // array.set
-  // keys.len = keys.len + 1
-  pushMapKeys()
-  pushMapKeysLen()
-  fbI32Const(1)
-  fbI32Bin(106)                // i32.add
-  fbStructSet(cmKeysWrap(), 1) // struct.set field 1: len
+  fbArraySet(cmKeysBack())
   return 0
 }
 
-// Append the stashed set value onto `M.vals` (inline list-grow push). `emitMapSetV`
-// evaluates and stashes the value before the probe, so this only grows the vals list
-// and stores the stash — no user code runs inside the append.
+// Store the stashed set value as entry `count` of the values backing, which grows by doubling
+// when `count` reaches its own length. `emitMapSetV` evaluated the value before the probe, so no
+// user code runs inside the append. A Set has no values and never comes here.
 function emitMapPushVal() {
   const mslot = cmSlot
-  // if vals.len == vals.cap { grow }
-  pushMapValsLen()
-  pushMapValsCap()
-  fbI32Bin(70) // i32.eq
-  fbIf(64)     // if, void
-  // newCap (slot 4)
-  pushMapValsCap()
-  fbI32Eqz()    // i32.eqz
-  fbIf(127)     // if, i32 blocktype
-  fbI32Const(8)
-  fbElse()      // else
-  pushMapValsCap()
-  fbI32Const(2)
-  fbI32Bin(108) // i32.mul
-  fbEnd()       // end
-  setMapScr(4)
-  // newBacking = array.new_default <valsBack> newCap → the valsBk scratch
+  pushMapCount()
+  pushMapValsBacking()
+  fbArrayLen()
+  fbI32Bin(70) // i32.eq: full
+  fbIf(64)
+  pushMapValsBacking()
+  fbArrayLen()
+  emitMapNewCap()
   pushMapScr(4)
   fbArrayNewDefault(cmValsBack())
-  setMapScrVB() // newValsBacking
-  // array.copy newBacking 0 oldBacking 0 len
+  setMapScrVB()
   pushMapScrVB()
   fbI32Const(0)
   pushMapValsBacking()
   fbI32Const(0)
-  pushMapValsLen()
-  fbArrayCopy(cmValsBack(), cmValsBack()) // array.copy (dest type, src type)
-  // vals.backing = newBacking
-  pushMapVals()
+  pushMapCount()
+  fbArrayCopy(cmValsBack(), cmValsBack())
+  pushMapRef()
   pushMapScrVB()
-  fbStructSet(cmValsWrap(), 0) // struct.set field 0: backing
-  // vals.cap = newCap
-  pushMapVals()
-  pushMapScr(4)
-  fbStructSet(cmValsWrap(), 2) // struct.set field 2: cap
-  fbEnd()                      // end (grow if)
-  // vals.backing[vals.len] = the stashed value
+  fbStructSet(cmMapTy(), MF_VALS)
+  fbEnd() // end (grow if)
   pushMapValsBacking()
-  pushMapValsLen()
+  pushMapCount()
   pushMapSetValStash(mslot)
-  fbArraySet(cmValsBack()) // array.set
-  // vals.len = vals.len + 1
-  pushMapVals()
-  pushMapValsLen()
-  fbI32Const(1)
-  fbI32Bin(106)                // i32.add
-  fbStructSet(cmValsWrap(), 1) // struct.set field 1: len
+  fbArraySet(cmValsBack())
   return 0
 }
 
-// `M.keys.len` / `.cap` / `.backing` field reads (struct.get $mkListIdx 1/2/0).
-function pushMapKeysLen() {
-  pushMapKeys()
-  fbStructGet(cmKeysWrap(), 1)
-  return 0
-}
-function pushMapKeysCap() {
-  pushMapKeys()
-  fbStructGet(cmKeysWrap(), 2)
-  return 0
-}
-function pushMapKeysBacking() {
-  pushMapKeys()
-  fbStructGet(cmKeysWrap(), 0)
-  return 0
-}
-// `M.vals.len` / `.cap` / `.backing` field reads (struct.get <valsWrap> 1/2/0 —
-// the i32 list wrapper for the mono map, this mv slot's ref-list wrapper else).
-function pushMapValsLen() {
-  pushMapVals()
-  fbStructGet(cmValsWrap(), 1)
-  return 0
-}
-function pushMapValsCap() {
-  pushMapVals()
-  fbStructGet(cmValsWrap(), 2)
-  return 0
-}
-function pushMapValsBacking() {
-  pushMapVals()
-  fbStructGet(cmValsWrap(), 0)
-  return 0
-}
+// The keys' and values' backings: `M.keys` and `M.vals` hold them directly, their entry length
+// `count`. A Set's values backing is the shared empty one, which nothing reads.
+function pushMapKeysBacking() { return pushMapField(MF_KEYS) }
+function pushMapValsBacking() { return pushMapField(MF_VALS) }
 
 // The two ref scratch locals beyond the 6-slot core frame: a non-null keys backing
 // ref (slot 6) and a non-null vals backing ref (slot 7), used by the two grows.
@@ -21028,15 +20892,13 @@ export function asMapProbeTrapTail() {
   fbUnreachable()
   fbEnd()
   if cmSlot >= 0 {
-    pushMapVals()
-    fbStructGet(cmValsWrap(), 0)
+    pushMapValsBacking()
     pushMapScr(5)
     fbI32Const(1)
     fbI32Bin(107) // i32.sub
     fbArrayGet(cmValsBack())
   } else {
-    pushMapVals()
-    fbStructGet(lTy(), 0)
+    pushMapValsBacking()
     pushMapScr(5)
     fbI32Const(1)
     fbI32Bin(107)
@@ -28033,14 +27895,6 @@ function pushListBacking(lIdx: i32, lTy: i32) {
   return 0
 }
 
-// A map walk's list off the stashed map `mapRef` of shape `mwShape`: its values list for a
-// `.values()` walk, else its keys list.
-export function forInMapList(iterIx: i32, fnIx: i32, mwShape: i32) {
-  cmSlot = mwShape
-  if forInWalksMapValues(iterIx, fnIx) { return pushMapVals() }
-  return pushMapKeys()
-}
-
 // Whether function `fnIx` (at `fnStmts` position `fnPos` when inferred) declares a ref-list result.
 function retResultIsRefList(fnIx: i32, fnPos: i32): boolean {
   const fn = nodeAt(fnIx)
@@ -29358,20 +29212,20 @@ function emitForInMapResync(mapL: i32, curL: i32, seqL: i32, shape: i32) {
   cmSlot = shape
   // if M.seqs[cursor] != seq { cursor = __map_resync__(M.seqs, M.count, seq) }
   fbLocalGet(mapL)
-  fbStructGet(cmMapTy(), 7)
+  fbStructGet(cmMapTy(), MF_SEQS)
   fbLocalGet(curL)
   fbArrayGet(ia64Ty())
   fbLocalGet(seqL)
-  fbI32Bin(82)              // 0x52 i64.ne
-  fbIf(64)                  // if, void
+  fbI32Bin(82) // 0x52 i64.ne
+  fbIf(64)     // if, void
   fbLocalGet(mapL)
-  fbStructGet(cmMapTy(), 7)
+  fbStructGet(cmMapTy(), MF_SEQS)
   fbLocalGet(mapL)
-  fbStructGet(cmMapTy(), 4) // M.count
+  fbStructGet(cmMapTy(), MF_COUNT)
   fbLocalGet(seqL)
   fbCall(helpMapResyncFn())
   fbLocalSet(curL)
-  fbEnd()                   // end (if)
+  fbEnd()      // end (if)
   return 0
 }
 
@@ -29457,8 +29311,9 @@ export function forInPairInit(s: ForIn, lp: ForInLoop): i32 {
   return 0
 }
 
-// After a map walk's receiver `(ref $map)`: the walk's stash, through the op's mapRef.
-export function forInMapStash(fnIx: i32, lp: ForInLoop): i32 {
+// After a map walk `iterIx`'s receiver `(ref $map)`: the walk's stash, through the op's mapRef,
+// and the walk's holder, its keys or values backing and `count` off that stash.
+export function forInMapStash(iterIx: i32, fnIx: i32, lp: ForInLoop): i32 {
   lp.mwShape = mapShapeFoldSet(mapShapeOfExpr(lp.mapRecv, fnIx))
   cmSlot = lp.mwShape
   setMapRef() // mapRef — read by `emitForInList`, before any body op rewrites it
@@ -29469,6 +29324,10 @@ export function forInMapStash(fnIx: i32, lp: ForInLoop): i32 {
   lp.fiMap = forInMapStashSlot(cmMapTy())
   pushMapRef()
   fbLocalSet(lp.fiMap)
+  lp.hdrL = lp.fiMap
+  lp.hdrTy = cmMapTy()
+  lp.backFld = if forInWalksMapValues(iterIx, fnIx) { MF_VALS } else { MF_KEYS }
+  lp.lenFld = MF_COUNT
   return 0
 }
 
@@ -29486,10 +29345,15 @@ export function forInHeaderHoist(s: ForIn, fnIx: i32, lp: ForInLoop) {
   ) {
     emitForInHoistHeader(lp)
   }
-  if lp.fiHLen < 0 && (lp.ek == "f64" || lp.ek == "i64") {
+  // Only a list holder can be a view, a subtype of a list wrapper; a map holder has none.
+  const listHdr = lp.hdrL == lp.lIdx
+  if listHdr && lp.fiHLen < 0 && (lp.ek == "f64" || lp.ek == "i64") {
     lp.fiSv = svDstOfKind(lp.ek)
   }
-  lp.fiRv = lp.fiHLen < 0 && lp.hKind == "reflist" && refViewMay(lp.hSlot)
+  lp.fiRv = listHdr
+    && lp.fiHLen < 0
+    && lp.hKind == "reflist"
+    && refViewMay(lp.hSlot)
   return 0
 }
 
@@ -29498,11 +29362,11 @@ export function forInHeaderHoist(s: ForIn, fnIx: i32, lp: ForInLoop) {
 function emitForInHoistHeader(lp: ForInLoop) {
   lp.fiHBack = listBackStashSlot(lp.hKind, lp.hSlot)
   lp.fiHLen = strI32Slot()
-  fbLocalGet(lp.lIdx)
-  fbStructGet(lp.wrapTy, 0)
+  fbLocalGet(lp.hdrL)
+  fbStructGet(lp.hdrTy, lp.backFld)
   fbLocalSet(lp.fiHBack)
-  fbLocalGet(lp.lIdx)
-  fbStructGet(lp.wrapTy, 1)
+  fbLocalGet(lp.hdrL)
+  fbStructGet(lp.hdrTy, lp.lenFld)
   fbLocalSet(lp.fiHLen)
 }
 
@@ -29550,8 +29414,8 @@ function emitForInExitTest(lp: ForInLoop) {
     fbLocalGet(lp.lIdx)
     fbCall(refViewLenFn(lp.hSlot))
   } else {
-    fbLocalGet(lp.lIdx)
-    fbStructGet(lp.wrapTy, 1)
+    fbLocalGet(lp.hdrL)
+    fbStructGet(lp.hdrTy, lp.lenFld)
   }
   fbI32Bin(78) // 0x4e i32.ge_s
   fbBrIf(1)    // 0x0d br_if -> break out of block
@@ -29568,7 +29432,7 @@ function emitForInTombstoneSkip(lp: ForInLoop): i32 {
     cmSlot = lp.mwShape
     // M.live, off the walk's own stash
     fbLocalGet(lp.fiMap)
-    fbStructGet(cmMapTy(), 2)
+    fbStructGet(cmMapTy(), MF_LIVE)
     fbLocalGet(lp.iIdx)
     fbArrayGet(aTy()) // M.live[cursor]
     fbI32Eqz()        // live[cursor] == 0 ?
@@ -29582,7 +29446,7 @@ function emitForInTombstoneSkip(lp: ForInLoop): i32 {
     if !lp.fiSnap {
       fiSeq = mapSeqSaveSlot()
       fbLocalGet(lp.fiMap)
-      fbStructGet(cmMapTy(), 7)
+      fbStructGet(cmMapTy(), MF_SEQS)
       fbLocalGet(lp.iIdx)
       fbArrayGet(ia64Ty())
       fbLocalSet(fiSeq)
@@ -29623,8 +29487,8 @@ function emitForInBind(s: ForIn, lp: ForInLoop, elemRecover: boolean): i32 {
     fbLocalGet(iIdx)
     fbCall(refViewGetFn(lp.hSlot))
   } else {
-    fbLocalGet(lp.lIdx)
-    fbStructGet(lp.wrapTy, 0)
+    fbLocalGet(lp.hdrL)
+    fbStructGet(lp.hdrTy, lp.backFld)
     fbLocalGet(iIdx)
     fbArrayGet(lp.backTy)
   }
@@ -29647,8 +29511,7 @@ function emitForInBind(s: ForIn, lp: ForInLoop, elemRecover: boolean): i32 {
     if pb != null { armRowBoxOpen(pb) }
     cmSlot = lp.mwShape
     fbLocalGet(lp.fiMap)
-    fbStructGet(cmMapTy(), 1) // M.vals
-    fbStructGet(lp.pairWrapTy, 0)
+    fbStructGet(cmMapTy(), MF_VALS)
     fbLocalGet(iIdx)
     fbArrayGet(lp.pairBackTy)
     if lp.pairRecover {
@@ -34423,15 +34286,14 @@ export function optMapFieldHit(p: OptMapFieldPlan) {
   if k == null {
     return emitFail("emitProgram: `?.` over a map read has no plan")
   }
-  pushMapScr(5)                // entry
-  fbIfForOptLeaf(k)            // if (entry != 0 → hit), at the field's blocktype
-  pushMapVals()
-  fbStructGet(cmValsWrap(), 0) // vals backing
-  pushMapScr(5)                // entry
+  pushMapScr(5)            // entry
+  fbIfForOptLeaf(k)        // if (entry != 0 → hit), at the field's blocktype
+  pushMapValsBacking()
+  pushMapScr(5)            // entry
   fbI32Const(1)
-  fbI32Bin(107)                // i32.sub (entry - 1)
-  fbArrayGet(cmValsBack())     // (ref null <value struct>)
-  fbRefAsNonNull()             // a live entry's value is non-null
+  fbI32Bin(107)            // i32.sub (entry - 1)
+  fbArrayGet(cmValsBack()) // (ref null <value struct>)
+  fbRefAsNonNull()         // a live entry's value is non-null
   fbStructGet(p.ofHeap, p.ofFi)
   fbElse()
   return 0
