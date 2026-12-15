@@ -344,7 +344,7 @@ The divergence is **pinned**: `tests/vl_invalid_module_position_test.ts:135/146/
 on why they differ. Fix is `col + 1` at both host sites plus the test's literals. Size S; risk
 medium precisely because the test encodes the current behaviour — anything scraping `vl run`
 stderr moves by one. Proof: `vl_invalid_module_position_test.ts`, `tests/vl/check_json.test.vl`,
-`vl_compiler_trap_banner_test.ts`, ci-native.
+`tests/vl/compiler_trap_banner.test.vl`, ci-native.
 
 ### 4.3 Rendered twice, in the same function
 

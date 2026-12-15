@@ -1,0 +1,79 @@
+// `vl run --profile`: samples the user program, not the compiler. A JSON run writes a Firefox
+// profiler file whose frames name the program's own functions and prints the compile and run
+// times; a program that leaves by `exit` still writes it; a bare `--profile=` and `--profile`
+// under another engine are usage errors (exit 2).
+
+import { fail, it } from "std:test"
+import { ProcessOutput } from "std:process"
+import { decodeUtf8Lossy } from "std:utf8"
+import { env, readOrFail, scratchDir, vl, writeIn } from "./support/harness"
+
+// A hot named function, so the sampler has a frame to find.
+const HOT = "function spin(n: i32): i32 {\n"
+  + "  let s = 0\n"
+  + "  for i in 0 until n { s = (s + i * 7) % 1000003 }\n"
+  + "  return s\n"
+  + "}\n"
+  + "let t = 0\n"
+  + "for k in 0 until 400 { t = (t + spin(200_000)) % 1000003 }\n"
+  + "print(t)\n"
+
+type Ran = { code: i32, out: string, err: string }
+
+function ran(r: ProcessOutput): Ran {
+  return {
+    code: r.code,
+    out: decodeUtf8Lossy(r.stdout),
+    err: decodeUtf8Lossy(r.stderr),
+  }
+}
+
+function runVl(args: string[]): Ran {
+  const all = args.slice(0, args.length)
+  all.push("--compiler")
+  all.push(env("VL_COMPILER_WASM"))
+  return ran(vl(all))
+}
+
+it("run --profile: writes a profile naming the program's functions", () => {
+  const dir = scratchDir("run-profile-json")
+  const src = writeIn(dir, "hot.vl", HOT)
+  const out = dir + "/p.json"
+  const r = runVl(["run", src, "--profile=" + out])
+  if r.code != 0 { fail("exit \{r.code}\nstderr: " + r.err) }
+  if !r.err.includes("vl: profile: compile ") || !r.err.includes(", run ") {
+    fail("no compile and run times on stderr:\n" + r.err)
+  }
+  if !r.err.includes("wrote " + out) { fail("no `wrote` line:\n" + r.err) }
+  const json = readOrFail(out)
+  if !json.includes("\"threads\"") {
+    fail("not a Firefox profile:\n" + json.slice(0, 200))
+  }
+  if !json.includes("spin") { fail("the profile names no `spin` frame") }
+})
+
+it("run --profile: a program that exits still writes its profile", () => {
+  const dir = scratchDir("run-profile-exit")
+  const src = writeIn(
+    dir,
+    "ex.vl",
+    "import { exit } from \"std:process\"\nprint(1)\nexit(3)\n",
+  )
+  const out = dir + "/p.json"
+  const r = runVl(["run", src, "--profile=" + out])
+  if r.code != 3 { fail("exit \{r.code}, want 3\nstderr: " + r.err) }
+  readOrFail(out)
+})
+
+it("run --profile: an empty value and a JS engine are usage errors", () => {
+  const dir = scratchDir("run-profile-refuse")
+  const src = writeIn(dir, "p.vl", "print(1)\n")
+  const empty = runVl(["run", src, "--profile="])
+  if empty.code != 2 || !empty.err.includes("`--profile=` takes") {
+    fail("--profile=: exit \{empty.code}\nstderr: " + empty.err)
+  }
+  const node = runVl(["run", src, "--profile", "--engine=node"])
+  if node.code != 2 || !node.err.includes("drop `--engine`") {
+    fail("--engine=node: exit \{node.code}\nstderr: " + node.err)
+  }
+})

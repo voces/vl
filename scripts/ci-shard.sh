@@ -46,9 +46,7 @@ WEIGHTS='
 selfhost_native_align_test.ts 29.6
 vl_ratchet_hold_test.ts 15.1
 vl_shared_memory_test.ts 3.1
-vl_widen_hint_test.ts 2
 vl_module_gate_test.ts 1
-vl_compiler_trap_banner_test.ts 0.9
 '
 
 usage() { echo "usage: ci-shard.sh <native> <k> <n> | --check <native> <n>" >&2; exit 2; }

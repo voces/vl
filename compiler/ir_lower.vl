@@ -1,3 +1,4 @@
+import { emitCurSrcIx } from "./src_cursor"
 import { oiOf, ovOf } from "./ir"
 import { cloDeclOf } from "./wasmEmit"
 import {
@@ -2229,13 +2230,28 @@ function isTemp(v: i32): boolean {
   return v >= 0 && v < lw.irVars.length && lw.irVars[v].vKind == "temp"
 }
 
+// Whether operand `o` is a value already written and waiting on the stack, which no reader skips.
+export function irLStaged(o: Opnd): boolean {
+  return o is OVar && o.ov >= 0 && o.ov < lwStackVal.length && lwStackVal[o.ov]
+}
+
+// Live hoist row `row` of a reader's receiver `o`, or -1 where `o` is staged: a staged receiver is
+// read from the stack, so the hoist yields to the stackify mark. Every hoist that skips asks this.
+export function irLHeldRow(o: Opnd, row: i32): i32 {
+  return if irLStaged(o) { -1 } else { row }
+}
+
+// `irLHeldRow` for a hoisted string header (its three locals), none where `o` is staged.
+export function irLHeldHdr(o: Opnd, hdr: i32[]): i32[] {
+  const none: i32[] = []
+  return if irLStaged(o) { none } else { hdr }
+}
+
 // Consumes operand `o` without writing it, as legacy skips a receiver a live hoist already holds:
 // a temp's one use is taken in its order and its right-hand side never written; a variable
 // reads nothing.
 export function irLSkip(o: Opnd) {
-  if o is OVar && o.ov >= 0 && o.ov < lwStackVal.length && lwStackVal[o.ov] {
-    return irLRetry("staged operand skipped")
-  }
+  if irLStaged(o) { return irLRetry("staged operand skipped") }
   if o is OVar && isTemp(o.ov) {
     if !tempDefined(o.ov) { return irLMiss("temp used before its definition") }
     if !takeUse(o.ov) { return irLMiss("non-stack temp: used twice") }
@@ -7245,6 +7261,7 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
       if !(i > 0 && callReturns(b, i - 1)) {
         const tl = ft[top] && i == b.length - 1 || callReturns(b, i)
         lwCurNode = id
+        srcAtNode(id)
         const wasAt = inlStmtEnter(id)
         const k = ifOpen(id, pending, tl)
         if k == IF_NOT {
@@ -7285,6 +7302,7 @@ function body(b0: i32[], tail0: boolean, out0: i32, keepTop: boolean): i32[] {
     if ifId >= 0 {
       // A valued `if` closes on the stack, or into its out's local where its mark says.
       lwCurNode = ifId
+      srcAtNode(ifId)
       const wasAt = inlStmtEnter(ifId)
       ifClose(ifId, k, fp[top - 1])
       lw.irAt = wasAt
@@ -9251,9 +9269,24 @@ function runAgrees(rep: i32, li: i32): boolean {
   return b.length == 2 && b[1] == t
 }
 
+// Names IR node `id`'s source node as the one being emitted (`emitCurSrcIx`); -1 for a node with
+// none, so a failure there falls back to the statement and function cursors.
+function srcAtNode(id: i32) {
+  const at = if id >= 0 && id < lw.irNodeAt.length { lw.irNodeAt[id] } else { -1 }
+  emitCurSrcIx = at
+  return 0
+}
+
 // Lowers `f`'s body, with its globals accessed in `ctx`, into `lwBuf` up to its `end`, or a
 // mismatch class in `lwMiss`.
 function lowerBody(f: IrFn, ctx: GlobalCtx) {
+  const src0 = emitCurSrcIx
+  lowerBodyAt(f, ctx)
+  emitCurSrcIx = src0
+  return 0
+}
+
+function lowerBodyAt(f: IrFn, ctx: GlobalCtx) {
   lwReset(f, ctx, [])
   uBoxNewEnd = -1
   // The builders keep the emitter's control depth; it goes back as found.
@@ -9572,6 +9605,7 @@ export function irLowerFragment(
   probe: boolean,
 ): string {
   const sv = lwSave()
+  const src0 = emitCurSrcIx
   const callees0 = dfeCallee.length
   const box0 = uBoxNewEnd
   const depth0 = ctrlDepth
@@ -9612,6 +9646,7 @@ export function irLowerFragment(
     ctrlDepth = depth0
   }
   lwRestore(sv)
+  emitCurSrcIx = src0
   return why
 }
 
