@@ -1,24 +1,18 @@
-// FNREP R1's shadow reader (fnrep-r1-plan §7): builds programs with `$VL_FNREP_SHADOW=1`, reads
-// their `fnrep` rows, totals them, and gates `lost` at calls.
+// FNREP's shadow reader: builds programs with `$VL_FNREP_SHADOW=1`, reads their `fnrep` rows,
+// totals them, and counts holds for scripts/fnrep-holds-check.sh.
 // Kind: harness
 //
 //     vl run scripts/fnrep-shadow.vl -- <programs…>        each program's rows
 //     vl run scripts/fnrep-shadow.vl -- --corpus [paths…]   totals over the `@run` files under `paths`
 //     vl run scripts/fnrep-shadow.vl -- --self              the self-compile's summary rows
-//     vl run scripts/fnrep-shadow.vl -- --fast              `--check` over `sample.txt` (gate.sh's row)
 //     vl run scripts/fnrep-shadow.vl -- --late [--write]    R3a: each late-tags cell's set, its class's
 //                                                           outcome with the override on, per step
-//     vl run scripts/fnrep-shadow.vl -- --check [paths…]    the controls, then `lost`, `lost-slot` and
-//                                                           `lost-slot-call` = 0 outside `lost-allow.txt`
-//                                                           (default: tests/cases/closures)
+//     vl run scripts/fnrep-shadow.vl -- --controls          the hold and walk controls; exits 1 on a miss
 //     vl run scripts/fnrep-shadow.vl -- --holds [--tsv | --full] [paths…]
 //                                                           each `held-*` reason's class count
 //     The shadow is built from the working tree's compiler/ ($FNREP_SHADOW_SEED only builds it), so an A/B needs a git-archive tree per side.
 //
-// `lost` is judged at a call (a tag dispatch's set, a devirtualized call's callee) over moves that
-// pass no container slot; a slot-carried one is `lost-slot-call`, and a slot read whose stored set
-// misses a member is `lost-slot`, both over slots keyed by allocation site (design §4). Run from
-// the checkout root; `$JOBS` builds at once (default 3).
+// Run from the checkout root; `$JOBS` builds at once (default 3).
 
 import { IoError, writeTextFile } from "std:fs"
 import { programArgs } from "std:args"
@@ -86,39 +80,7 @@ const CONTROL_HOLD: string[][] = [
   ["held-none.vl", "", "0"],
 ]
 
-// The gate's fast subset: a fixed sample of the closures corpus covering every place kind, tag
-// and devirtualized calls, both slot counts and each verdict (`--fast`).
-const SAMPLE = "scripts/fnrep-shadow/sample.txt"
-const ALLOW = "scripts/fnrep-shadow/lost-allow.txt"
 const CONTROLS = "scripts/fnrep-shadow/controls"
-// Each control and the `lost`, `lost-slot`, `lost-slot-call` and `singleton-calls` counts its
-// verdicts row must show ("" where unchecked).
-const CONTROL_LOST: string[][] = [
-  ["lost-two-callers.vl", "1", "", "", ""],
-  ["d18092-not-lost.vl", "0", "", "", ""],
-  ["no-function-value.vl", "0", "0", "0", ""],
-  ["sites-split-literals.vl", "0", "0", "0", ""],
-  [
-    "site-one-literal-two-results.vl", "0", "0", "0", "",
-  ],
-  [
-    "site-written-through-callee-reaches-call.vl", "0", "0", "0", "",
-  ],
-  [
-    "slot-carried-reach-to-call.vl", "0", "0", "1", "",
-  ],
-  ["singleton-param-call.vl", "0", "0", "0", "2"],
-  [
-    "singleton-two-members-none.vl", "0", "0", "0", "0",
-  ],
-  [
-    "singleton-capturing-none.vl", "0", "0", "0", "0",
-  ],
-  [
-    "singleton-exported-param.vl", "0", "0", "0", "2",
-  ],
-]
-const CONTROL_KEYS = ["lost", "lost-slot", "lost-slot-call", "singleton-calls"]
 // Whether the walk runs on each control: it is skipped only where the whole program, its imports and
 // std included, makes no function value (`fnrepWalkOn`).
 const CONTROL_WALK: string[][] = [
@@ -241,21 +203,9 @@ function summarize(rows: string[]) {
   }
 }
 
-// The allowed `lost` programs of `lost-allow.txt`.
-function allowed(): string[] {
-  const out: string[] = []
-  for l in split(readText(ALLOW), "\n") {
-    if l == "" || startsWith(l, "#") { continue }
-    const sp = l.indexOf(" ")
-    if sp > 0 { out.push(trim(l.slice(sp + 1, l.length))) }
-  }
-  return out
-}
-
-// The controls' failures: each count of a control's verdicts row that is not its expected one.
+// The controls' failures: each control whose walk or hold count is not its expected one.
 function controlFailures(): string[] {
   const files: string[] = []
-  for c in CONTROL_LOST { files.push(CONTROLS + "/" + c[0]) }
   for c in CONTROL_HOLD { files.push(CONTROLS + "/" + c[0]) }
   for c in CONTROL_WALK {
     const f = CONTROLS + "/" + c[0]
@@ -263,22 +213,6 @@ function controlFailures(): string[] {
   }
   const rows = rowsOf(files)
   const bad: string[] = []
-  for c in CONTROL_LOST {
-    const f = CONTROLS + "/" + c[0]
-    let at = ""
-    for row in rows {
-      if startsWith(row, f + " fnrep verdicts ") { at = row }
-    }
-    let i = 0
-    while i < CONTROL_KEYS.length {
-      const want = c[i + 1]
-      const got = if at == "" { "no verdicts row" } else { field(at, CONTROL_KEYS[i]) }
-      if want != "" && got != want {
-        bad.push("control \{f}: want \{CONTROL_KEYS[i]}=\{want}, got \{got}")
-      }
-      i = i + 1
-    }
-  }
   for c in CONTROL_WALK {
     const f = CONTROLS + "/" + c[0]
     let got = "no summary row"
@@ -358,7 +292,7 @@ function main() {
   const args: string[] = if got is Utf8Error { [] } else { got }
   if args.length == 0 {
     die(
-      "usage: fnrep-shadow.vl -- <programs…> | --corpus | --self | --check",
+      "usage: fnrep-shadow.vl -- <programs…> | --corpus | --self | --controls | --holds | --late",
       2,
     )
   }
@@ -380,18 +314,11 @@ function main() {
   if mode == "--late" {
     return lateCensus(rest.length > 0 && rest[0] == "--write")
   }
-  if mode == "--fast" {
-    const sample: string[] = []
-    for l in split(readText(SAMPLE), "\n") {
-      if l != "" && !startsWith(l, "#") { sample.push(l) }
-    }
-    return checkOver(sample)
-  }
-  const paths = if rest.length > 0 { rest } else if mode == "--check" { ["tests/cases/closures"] } else { ["tests/cases"] }
-  if mode == "--corpus" || mode == "--check" {
+  if mode == "--controls" { return controlsMode() }
+  const paths = if rest.length > 0 { rest } else { ["tests/cases"] }
+  if mode == "--corpus" {
     let files: string[] = []
     for p in paths { files = files.concat(programsUnder(p)) }
-    if mode == "--check" { return checkOver(files) }
     summarize(rowsOf(files))
     return 0
   }
@@ -465,33 +392,16 @@ function lateCensus(write: boolean): i32 {
   return 0
 }
 
-// The controls, then `lost`, `lost-slot` and `lost-slot-call` = 0 outside `lost-allow.txt` over
-// `files`; exits 1 on a failure.
-function checkOver(files: string[]): i32 {
-  const rows = rowsOf(files)
-  summarize(rows)
+// The hold and walk controls; exits 1 on a failure.
+function controlsMode(): i32 {
   const bad = controlFailures()
-  const allow = allowed()
-  for row in rows {
-    const sc = row.indexOf(" fnrep lost call=")
-    const sp = if sc >= 0 { sc } else { row.indexOf(" fnrep lost-slot ") }
-    if sp < 0 { continue }
-    const prog = row.slice(0, sp)
-    let ok = false
-    for a in allow {
-      if a == prog { ok = true }
-    }
-    if !ok { bad.push("lost: \{row}") }
-  }
   for b in bad { print(b) }
   if bad.length > 0 {
-    print("fnrep-shadow: FAILED (\{toString(bad.length)})")
+    print("fnrep-shadow: controls FAILED (\{toString(bad.length)})")
     if shadowDir != "" { sh(["rm", "-r", shadowDir]) }
     exit(1)
   }
-  print(
-    "fnrep-shadow: lost, lost-slot and lost-slot-call 0 outside lost-allow over \{toString(files.length)} programs; controls ok",
-  )
+  print("fnrep-shadow: controls ok")
   return 0
 }
 

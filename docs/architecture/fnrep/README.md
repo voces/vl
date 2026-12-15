@@ -501,6 +501,8 @@ read at the call, so two kinds that share a heap type still keep distinct tokens
   entry there, fails the build at the call.
 - `scripts/fnrep-flip-check.sh` runs every `@run` case with the decision on and off and fails on
   any difference outside `scripts/fnrep-shadow/flip-allow.txt`.
+- A call whose function set misses a member it receives prints a wrong value or traps, so each
+  `@run` case's pinned output gates it (the corpus oracle, `regress.vl`); no shadow count does.
 - `compiler/emit_sections.vl:prebuildAgain`: a generic instance its prebuild built from its header
   is built from that header again, or the build fails as an internal compiler error where its frame
   or its build declines after the decision; its clone is never the copy the walk saw.
