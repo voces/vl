@@ -499,7 +499,9 @@ diagnostics, reported under the gate its re-check's are.
     `compiler/emit_elab.vl:elabKeyStrUnder`, so a lookup reads the key a demand minted.
   - `compiler/inst_call_reach.vl:instCallReachAt`: the instances a call reaches from a frame's key, one
     per declaration where they bind alike, read from four recorded sources: a call by name's keyed
-    callee (`elabCallInstFrom`, from `elabCallKeys`); a tagged set's arms' recorded instances; the
+    callee (`elabCallInstFrom`, from `elabCallKeys`, which also holds each instance a call demanded,
+    `compiler/elab_reach_state.vl:elabReachRecord`, so a value call that builds an instance reads its own
+    reach); a tagged set's arms' recorded instances; the
     value calls the frame ran (`elabValCalls`) and the call's own keys there; at the root, the
     instances its row's rep keyed (`instRepRowReach`). Per declaration the first source that gives
     one wins, in the order arms, the call's own latest key, value calls, rep rows. Agreed reads take
