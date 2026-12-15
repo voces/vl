@@ -189,8 +189,8 @@ is too noisy to grade every PR.
 plumb-shape drift refresh, coordinator ruled 2026-12-10, +4.88% main / +4.84% tail cumulative
 since 9f4fe0bfc, attribution in PR #12589.
 
-plumb-shape drift refresh, coordinator ruled 2026-12-15, +2.84% main / +2.79% tail since #12589's
-baseline, attribution in PR #12952 (#12637 and #12657 explained and filed D19488; #12655 accepted).
+plumb-shape drift refresh, coordinator ruled 2026-12-15, +0.85% main / +0.82% tail since #12589's
+baseline, attribution in PR #12952 (#12637's and #12657's gates cut there; #12655 accepted).
 
 The coordinator rules on a refresh of `scripts/self-compile-baseline.json` that names no single
 mechanism. Its `scripts/self-compile-ledger.txt` line gives the PR range and the cumulative rise
