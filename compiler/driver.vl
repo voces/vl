@@ -1984,8 +1984,8 @@ export function cwdCommit(): i32 {
 let vlCwd = ""
 
 // Each module's project root, as the host found it from the module's own path (the nearest
-// ancestor holding `deno.json`, `package.json` or `.git`), keyed by the module key the host
-// read. "" when no ancestor holds one. `modIdKeyOf` hashes the path relative to it (D5760).
+// ancestor holding `deno.json`, `package.json` or `.git`), keyed by `modAbsKey` of the path the
+// host read. "" when no ancestor holds one. `modIdKeyOf` hashes the path relative to it (D5760).
 // Kept across `modReset`: a file's root does not depend on the graph it is read into.
 const mrKeyAcc = cpAccNew()
 const mrDirAcc = cpAccNew()
@@ -2007,7 +2007,7 @@ export function modRootDirLoad(count: i32): i32 {
   return 0
 }
 export function modRootCommit(): i32 {
-  const key = cpAccTake(mrKeyAcc)
+  const key = modAbsKey(cpAccTake(mrKeyAcc))
   modRootOfKey[key] = cpAccTake(mrDirAcc)
   return 0
 }
@@ -3819,6 +3819,7 @@ export function diagDataByte(i: i32, j: i32): i32 { return vcDiagData(i)[j] }
 // needed, and repeats until the graph closes. An empty table behaves exactly as before.
 export function modReset(): i32 {
   modIdReset()
+  modKeysAbsolute = false
   modKeys = []
   modKeyIx = Map()
   modSrcs = []
@@ -3899,7 +3900,9 @@ export function modCommit(found: i32): i32 {
 // `cliModCommitOne`, VL calling VL with no host boundary. Stages the string
 // directly rather than pushing it element by element into the accumulators, which
 // would double-encode non-ASCII text; those remain only for the genuine host channel.
-export function modCommitStr(key: string, src: string, found: i32): i32 {
+export function modCommitStr(rawKey: string, src: string, found: i32): i32 {
+  if modKeys.length == 0 { modKeysAbsolute = modSpecAbsolute(rawKey) }
+  const key = modPathKey(rawKey)
   if modKeyIx[key] == null { modKeyIx[key] = modKeys.length }
   modKeys.push(key)
   modSrcs.push(src)
@@ -3914,7 +3917,7 @@ export function modCommitStr(key: string, src: string, found: i32): i32 {
 // staged, so a miss is finished by `modSrcPush` + `modCommit`.
 export function modCommitCached(srcBytes: i32): i32 {
   const key = cpAccString(modKeyAcc)
-  const ci = modCacheSlotOfKey(key)
+  const ci = modCacheSlotOfKey(modPathKey(key))
   if ci < 0 { return 0 }
   if modCacheSrcs[ci].length != srcBytes { return 0 }
   cpAccReset(modKeyAcc)
@@ -4336,6 +4339,69 @@ function modNormalize(path: string): string {
   if absolute { return "/" + out }
   return out
 }
+// The normalised absolute path of the file at `path`, joined to the staged working directory: the
+// file's identity, the same whatever this graph's key form. A `std:` or `vl:` key is verbatim, and a
+// host that stages no working directory gets the normalised spelling.
+function modAbsKey(path: string): string {
+  if path.length == 0 || modKeyIsStd(path) || path == INTR_KEY { return path }
+  const n = modNormalize(path)
+  if vlCwd.length == 0 || modSpecAbsolute(n) { return n }
+  return modNormalize(modNormalize(vlCwd) + "/" + n)
+}
+// The one key of the file at `path` in this graph, so every spelling of a file is one module:
+// `modAbsKey` when the entry is absolute (`modKeysAbsolute`), else relative to the staged working
+// directory, with `..` to leave it. Diagnostic labels keep the form the entry is named in.
+function modPathKey(path: string): string {
+  const abs = modAbsKey(path)
+  if abs.length == 0
+    || modKeyIsStd(abs)
+    || abs == INTR_KEY
+    || vlCwd.length == 0 {
+    return abs
+  }
+  if modKeysAbsolute { return abs }
+  return modRelFrom(modNormalize(vlCwd), abs)
+}
+// The `/`-separated segments of `path`, a leading `/` giving an empty first segment.
+function modSegs(path: string): string[] {
+  const out: string[] = []
+  let start = 0
+  let i = 0
+  while i <= path.length {
+    if i == path.length || path[i] == '/' {
+      out.push(path.slice(start, i))
+      start = i + 1
+    }
+    i = i + 1
+  }
+  return out
+}
+// Whether this graph's keys are absolute: its entry is committed under an absolute path.
+let modKeysAbsolute = false
+// `abs` relative to directory `dir`, both normalised and absolute: the segments past their common
+// prefix, each of `dir`'s left climbed with `..`; `abs` itself when they share no first segment.
+function modRelFrom(dir: string, abs: string): string {
+  const d = modSegs(dir)
+  const a = modSegs(abs)
+  if d.length == 0 || a.length == 0 || d[0] != a[0] { return abs }
+  let k = 0
+  while k < d.length && k < a.length && d[k] == a[k] { k = k + 1 }
+  let out = ""
+  let i = k
+  while i < d.length {
+    if d[i] != "" { out = out + "../" }
+    i = i + 1
+  }
+  let t = k
+  while t < a.length {
+    if a[t] != "" {
+      out = out + a[t]
+      if t + 1 < a.length { out = out + "/" }
+    }
+    t = t + 1
+  }
+  return out
+}
 // The reserved module of the numeric intrinsics: it has no source, the compiler commits it, and
 // it exports each intrinsic as `__name__`, which binds an importer to the ambient intrinsic itself.
 const INTR_KEY = "vl:intrinsics"
@@ -4367,10 +4433,8 @@ function intrOfExport(name: string): string {
 // stages no root gets the path relative to the staged working directory.
 function modIdKeyOf(key: string): string {
   if modKeyIsStd(key) || key == INTR_KEY { return key }
-  let abs = key
-  if !modSpecAbsolute(key) && vlCwd.length > 0 { abs = vlCwd + "/" + key }
-  abs = modNormalize(abs)
-  const root = modRootOfKey[key]
+  const abs = modAbsKey(key)
+  const root = modRootOfKey[abs]
   let p = vlCwd
   if root != null { p = root }
   if p.length == 0 { return abs }
@@ -4442,7 +4506,7 @@ function modResolveSpecifier(spec: string, fromKey: string): string {
   const base = modDirOf(fromKey)
   let joined = spec
   if base != "" { joined = base + "/" + spec }
-  return modNormalize(joined) + ".vl"
+  return modPathKey(joined) + ".vl"
 }
 
 // ── token-level import/export scan (per committed module) ─────────────────────
@@ -5378,8 +5442,8 @@ function modVisit(m: i32, depth: i32): i32 {
               + "\" — std modules import only via `std:` specifiers (relative imports inside std are not allowed)",
           )
         } else if modSpecAbsolute(spec) {
-          // An absolute path would key the same file apart from its relative spelling, so it
-          // could load as two modules; refused until keys are canonical paths.
+          // An absolute path is refused by modules.md M3.3, not by keying: `modPathKey` gives it
+          // the key its relative spelling has.
           modDiagSpan(
             m,
             impSpecLine[i],

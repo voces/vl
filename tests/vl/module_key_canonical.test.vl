@@ -1,0 +1,141 @@
+// One file is one module however an import spells it (modules.md M6.1). A relative path that
+// climbs past the working directory and back in keys the file `modPathKey` gives its plain
+// spelling, so it runs once and its exports are declared once (the `climb` cases, D19724). The
+// `entry` cases guard the entry argument's own key, spelled through `..` or absolutely, which
+// now goes through the same function. Each case runs from inside a directory named `p`.
+
+import { IoError, readFile } from "std:fs"
+import { fail, it } from "std:test"
+import { decodeUtf8Lossy } from "std:utf8"
+import {
+  env,
+  makeDir,
+  readOrFail,
+  scratchDir,
+  vlIn,
+  writeIn,
+} from "./support/harness"
+
+type Case = { name: string, m2: string, main: string, entry: string }
+
+const CASES: Case[] = [
+  {
+    name: "climb-no-export",
+    m2: "import {} from \"../y\"\nimport { Y } from \"../../p/y\"\nprint(Y)\n",
+    main: "",
+    entry: "other/m2.vl",
+  },
+  {
+    name: "climb-two-named",
+    m2: "import { Y } from \"../y\"\nimport { Y as Z } from \"../../p/y\"\nprint(Y + Z - 1)\n",
+    main: "",
+    entry: "other/m2.vl",
+  },
+  {
+    name: "entry-through-dotdot",
+    m2: "",
+    main: "import { Y } from \"./y\"\nimport {} from \"../p/y\"\nprint(Y)\n",
+    entry: "../p/main.vl",
+  },
+  {
+    name: "entry-absolute",
+    m2: "",
+    main: "import { Y } from \"./y\"\nimport {} from \"../p/y\"\nprint(Y)\n",
+    entry: "<abs>/main.vl",
+  },
+]
+
+for c in CASES {
+  it("one file is one module: \{c.name}", () => {
+    const p = scratchDir("module-key-" + c.name) + "/p"
+    makeDir(p)
+    makeDir(p + "/other")
+    writeIn(p, "y.vl", "print(\"y loaded\")\nexport const Y = 1\n")
+    if c.m2 != "" { writeIn(p + "/other", "m2.vl", c.m2) }
+    if c.main != "" { writeIn(p, "main.vl", c.main) }
+    const entry = if c.entry == "<abs>/main.vl" { p + "/main.vl" } else { c.entry }
+    const r = vlIn(p, ["run", entry, "--compiler", env("VL_COMPILER_WASM")])
+    const out = decodeUtf8Lossy(r.stdout)
+    const err = decodeUtf8Lossy(r.stderr)
+    if r.code != 0 {
+      fail("exit \{r.code}\n  stdout: \{out}\n  stderr: \{err}")
+    }
+    if out != "y loaded\n1\n" {
+      fail("want `y loaded` once, then 1\n  got: \{out}")
+    }
+  })
+}
+
+// The bytes of the module at `path`, read as text so a name in its name section can be found.
+function wasmText(path: string): string {
+  const b = readFile(path)
+  if b is IoError { fail("could not read " + path + ": " + b.msg) }
+  return decodeUtf8Lossy(b)
+}
+
+// The merge suffix of `entryFn` in a `--names` build: the digits after `entryFn$m`, or "".
+function suffixOf(wasmText: string): string {
+  const at = wasmText.indexOf("entryFn$m")
+  if at < 0 { return "" }
+  let end = at + 9
+  while end < wasmText.length && wasmText[end] >= '0' && wasmText[end] <= '9' {
+    end = end + 1
+  }
+  return wasmText.slice(at + 9, end)
+}
+
+it(
+  "an absolute entry built from outside its project keeps its stable id",
+  () => {
+    const top = scratchDir("module-key-stable-id")
+    const proj = top + "/proj"
+    makeDir(proj)
+    makeDir(proj + "/.git")
+    makeDir(proj + "/sub")
+    writeIn(
+      proj + "/sub",
+      "lib.vl",
+      "export function libFn(): i32 { return 2 }\n",
+    )
+    writeIn(
+      proj + "/sub",
+      "main.vl",
+      "import { libFn } from \"./lib\"\nexport function entryFn(): i32 { return libFn() }\nprint(entryFn())\n",
+    )
+    const c = env("VL_COMPILER_WASM")
+    const a = vlIn(
+      proj,
+      [
+        "build",
+        "sub/main.vl",
+        "--names",
+        "-o",
+        top + "/a.wasm",
+        "--compiler",
+        c,
+      ],
+    )
+    const b = vlIn(
+      top,
+      [
+        "build",
+        proj + "/sub/main.vl",
+        "--names",
+        "-o",
+        top + "/b.wasm",
+        "--compiler",
+        c,
+      ],
+    )
+    if a.code != 0 || b.code != 0 {
+      fail("a build failed: \{a.code} \{b.code}")
+    }
+    const sa = suffixOf(wasmText(top + "/a.wasm"))
+    const sb = suffixOf(wasmText(top + "/b.wasm"))
+    if sa == "" || sa != sb {
+      fail(
+        "entryFn's suffix moved: `\{sa}` from the project, `\{sb}` from outside it",
+      )
+    }
+  },
+)
