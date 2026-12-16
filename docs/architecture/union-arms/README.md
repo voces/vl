@@ -104,7 +104,8 @@ member, and the union then never holds a value.
 
 - **Producers** (write the fact): `compiler/emit_rep.vl:unionRepClassOfTy` (the layout class),
   `compiler/emit_bytes.vl:vidHeapSet` (a heap that carries its tag) and
-  `compiler/emit_bytes.vl:fbStructNewHead` (the one writer of that id),
+  `compiler/emit_bytes.vl:fbStructNewHead` (the writer of a record heap's id; a value box's id is
+  the kind tag its boxing site pushes, `scalarTagOfKind`),
   `compiler/emit_rep.vl:rtOfUnion` (the rep node), `compiler/check_ty_rep.vl:nulDisciplineOfTy`
   (niches), `compiler/emit_lit_atoms.vl:internAtom` (atom ids),
   `compiler/emit_collect.vl:assignTags` (variant tags), `compiler/emit_rep.vl:scalarTagOfKind`
@@ -155,14 +156,16 @@ member, and the union then never holds a value.
 - `compiler/emit_collect.vl:assignTags`: the module-wide tag of every record variant.
 - `compiler/emit_rep.vl:scalarTagOfKind`: the one home of the atom-kind to tag table.
 - `compiler/emit_bytes.vl:vidHeapSet`: an arm heap that carries its tag, a record's or a value
-  box's, and so is its own box; `fbStructNewHead` writes the id.
+  box's, and so is its own box; `fbStructNewHead` writes a record heap's id, and a value box's is
+  the kind tag its boxing site pushes.
 - `compiler/ir.vl:RTest`: the IR node that compares a box's tag.
 - `compiler/ir_union.vl:unionRetagOf`: the retag between two union types, from the type pair.
 
 ## How it is checked
 
 - `scripts/box-direct-check.vl` (an instrument): run over a built module, it traps where a direct
-  `$uBoxP` wrap holds a payload that is its own box, a value box included.
+  `$uBoxP` wrap holds a payload that is its own box, a value box included. A boxing site whose tag
+  and value-box kind differ is not checked; it fails as a cast trap at the first narrowed read.
 - `compiler/ir_verify.vl:irVerify`: closed reps and rep agreement on every definition, so a boxed
   value and its narrowed read must agree on the union's rep; a break is an internal error at the
   unit.
@@ -176,7 +179,7 @@ member, and the union then never holds a value.
 ## Prevents by construction
 
 Two sites disagreeing on how a value of one union type is laid out, or on which tag one arm carries,
-or a value box whose id disagrees with the tag of the arm it is delivered under; and a delivery
+or a value box whose id disagrees with the tag it is read under; and a delivery
 between two union types that one owner of the retag covers and another misses, so the box keeps a
 tag the destination reads as a different member; and a union whose members share one representation
 held by a binding or a tag read the checker admits; and a box of numbers delivered at a number that
@@ -194,6 +197,9 @@ the rep, and several conversions between disciplines are missing.
   arm's payload itself, the value box cast from the union value, past `uaRead`. Removed by one
   `armPayloadRead(h)` that `boxPayloadAs`, `unionArmOf` and `eqArmPayload` all read, for every
   arm heap.
+- A list-union walk's element box (`compiler/wasmEmit.vl:armRowBoxClose`) builds its value box
+  itself, its tag and box read by two classifiers that agree; removed by its row carrying the
+  element's kind to `atomArmBoxTail`.
 - A `v128` arm stays in `$uBoxP` around its value box; removed by giving its value box its tag
   as the other scalar kinds have.
 - A module-scope union constant a const expression wraps sets `vidConstBoxed`, which turns static
