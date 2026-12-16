@@ -53,7 +53,7 @@ never has slack.
    lowering and flattens a maximal `+` chain, so the walk and the dispatch cannot disagree about
    where a chain ends. A chain of three or more parts evaluates each part left to right exactly
    once, sums the lengths, allocates one exact-fit backing and copies each part in
-   (`emitStrCatN`). A parenthesised sub-chain is its own chain.
+   (`compiler/emit_str_parts.vl:strCatN`). A parenthesised sub-chain is its own chain.
 2. *In-place accumulator.* `strAccScan` proves, per function, that a local `let s = "..."` is only
    ever reassigned `s = s + parts` or a literal, that no part mentions `s`, and that no nested
    function captures it. Then the append grows the binding's own backing by doubling and writes
@@ -64,6 +64,18 @@ never has slack.
    allocated and its frontier. `strSiteCatTail` extends in place only when the value's backing
    is that buffer (`ref.eq`) and its edge is the frontier; any other value copies into a fresh
    exact-fit buffer that becomes the site's. A stale answer costs a copy, never a wrong value.
+
+All three take their parts through one pop prologue and read each part's backing, start and
+length through one accessor (`compiler/emit_str_parts.vl:strPartsPop`, `strPartField`), so a part
+held as a view in locals, or an integer part rendered in place, is one rule for all three. A part
+that calls `std:fmt`'s `toString` on an `i32` or `i64`, a template hole (`"\{i}"`) or the call
+written out, is built as its `i64`, not as `toString`'s string: once every part has been evaluated,
+each such part is rendered left to right by `std:fmt`'s `toStringI64Into` into one module scratch
+byte list, and the chain copies its digits from there. The scratch's only writer is `strPartsPop`,
+and between it and its tail's last copy the lowering emits no call but `toStringI64Into`, so the
+scratch never holds two chains' digits. The text is `toString`'s by `std:fmt`'s contract, so there
+is no second formatter. The renderer is the integer entry rather than `toStringInto`, whose union
+parameter boxes and dispatches per call and pulls the float formatters into every module.
 
 All three keep the copying lowering's evaluation order, so printed output does not depend on
 which one fired. Only the allocation differs.
@@ -78,12 +90,16 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
 ## Interface
 
 - **Producers** (write the fact): `compiler/emit_state.vl:sTy` and `compiler/emit_state.vl:sBackTy`
-  mint the representation; `compiler/emit_sections.vl:collectStrPool` builds literals;
+  mint the representation; `compiler/ir_build.vl:strChainPartAt` decides which chain parts are
+  rendered in place (`RStrOp.soHoles`, by `compiler/tpl_hole.vl:tplIntHoleArg`); `compiler/emit_sections.vl:collectStrPool` builds literals;
   `compiler/wasmEmit.vl:strAccScan` and `compiler/wasmEmit.vl:strAccScanStart` decide which
   bindings accumulate in place; `compiler/ir_str_view.vl:irStrViewSplit` decides which views are
   held in locals, admitting a view any of whose reads `strViewReads` names.
-- **Readers** (consume it): `compiler/wasmEmit.vl:emitStrCatN`,
-  `compiler/wasmEmit.vl:strSiteCatTail` and the shared helpers in `compiler/ir_helper.vl`
+- **Readers** (consume it): `compiler/emit_str_parts.vl:strCatTail`,
+  `compiler/emit_str_parts.vl:strSiteCatTail`, `compiler/ir_lower_ref.vl:accAppendTail` (each
+  through `strPartsPop`), the reach passes that keep the renderer
+  (`compiler/emit_reach_first.vl:reachFirstCompute`, `compiler/emit_sections.vl:dfeScan`) and the
+  shared helpers in `compiler/ir_helper.vl`
   (`irStrHashFnCode`, `irStrEqFnCode`, `irStrEqViewFnCode`, `irStrConcatFnCode`,
   `irStrIndexOfFnCode`, `irStrBytesFnCode`), which every map key, `==`, `is` and `print` on a
   string goes through. `compiler/ir_lower.vl:irLViewOf` is the one reader of a header in locals;
@@ -99,10 +115,12 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
 - `compiler/ir_helper.vl:irStrConcatFnCode`: the two-part concat the fused and cached forms replace.
 - `compiler/ir_helper.vl:irStrIndexOfFnCode`: the substring search behind `indexOf`, `includes` and `std:str`'s.
 - `compiler/emit_classify.vl:exprIsStrConcat`: the one predicate for "this `+` is a string concat".
-- `compiler/wasmEmit.vl:emitStrCatN`: one allocation for an n-part chain.
+- `compiler/emit_str_parts.vl:strCatTail`: one allocation for an n-part chain.
+- `compiler/emit_str_parts.vl:strPartsPop`: a chain's parts popped, its integer parts rendered.
+- `compiler/tpl_hole.vl:tplIntHoleArg`: whether a part is an integer `toString` rendered in place.
 - `compiler/wasmEmit.vl:strAccScan`: the per-function accumulator proof.
 - `compiler/wasmEmit.vl:strAccScanStart`: the same proof for a module-level accumulator.
-- `compiler/wasmEmit.vl:strSiteCatTail`: the run-time-checked append for every other place.
+- `compiler/emit_str_parts.vl:strSiteCatTail`: the run-time-checked append for every other place.
 - `compiler/ir_str_view.vl:irStrViewSplit`: which string locals are held as a header in locals.
 - `compiler/ir_lower.vl:irLViewOf`: the one reader of a split or fused view.
 - `compiler/ir_str_view_bytes.vl:strViewLazy`: a split view's header, built once a definition.
@@ -122,12 +140,19 @@ miss allocates exact-fit because slack on a miss is retained memory, not garbage
 ## Prevents by construction
 
 A program whose output depends on whether a string was built by `+`, a builder, or an append
-that aliases a view someone else still holds. A split view that allocates more than its slice did: every
+that aliases a view someone else still holds, or on which building shape rendered an integer part,
+or on another chain's rendering. A split view that allocates more than its slice did: every
 value read takes the one header its definition's first such read builds.
 
 ## Status and gaps
 
 Built: the representation, all three lowerings and split views hold today.
+
+- A boolean or float part, a method-spelled `i.toString()`, and an integer part in a generic
+  body still build `toString`'s string: a cost gap, not a wrong value. A generic body's part is
+  left out because `tplIntHoleArg` reads the template's type, not the type at the instance.
+- The renderer is kept by the reach recognising an integer part (`tplIntHoleArg`), not by a
+  demand the check records.
 
 - A read `strViewReads` does not name takes a split view's header, built once a definition; a
   view no read takes as fields keeps its header. A cost gap, not a wrong value.

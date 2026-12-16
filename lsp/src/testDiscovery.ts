@@ -1,6 +1,6 @@
 // D9 slot 8 — the pure half of the VS Code Testing API integration (per-test
 // click-to-run for `*.test.vl`). Three parts, none of which imports `vscode`,
-// so all three are Deno-testable (tests/node/lsp_test_discovery.ts) the same way
+// so all three are unit-testable (tests/node/lsp_test_discovery.ts) the same way
 // `rename.ts` / `typeFeatures.ts` split planning from wiring:
 //
 //   1. DISCOVERY — `discoverTests(source)` scans a test file into the
@@ -445,8 +445,7 @@ export interface FailureAnchor {
  *
  * `resolve` is INJECTED — `path.resolve` from the caller — because joining and
  * absoluteness are platform questions (a Windows drive letter, a backslash) and
- * this module imports no platform module: it is loaded by Deno tests under the
- * root config, where a `node:` builtin does not type-check.
+ * this module imports no platform module, so the browser bundle can load it too.
  *
  * `std:test` reports its column in UTF-8 BYTES (D4525), so `read` supplies the
  * resolved file's text to convert it to UTF-16. A file that cannot be read keeps

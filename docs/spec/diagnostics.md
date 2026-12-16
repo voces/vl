@@ -105,8 +105,8 @@ where that function's block body ends in a value it discards, a call's included 
 expression, wherever the value is read. A function whose body ends in a statement has no value to
 name, and its callers' errors carry no note.
 
-> Status: the note is missing today where the value is indexed or interpolated, and where the
-> callee is generic, a lambda or a method (D19618).
+> Status: the note is missing today at a `?.` read, an `as` cast, a value-`if` arm, and a call
+> through a `const` alias of the function (D19618).
 
 ```vl
 function make(a: i32) {
@@ -132,7 +132,10 @@ says so, unless `m` is `size` or a field of the record `T`, where the note is th
 type has a layout; over a union of string literals, it names the literal `m` spells, ignoring ASCII
 case, or else lists its first four literals. An undeclared name the compiler knows as another language's
 spelling of something VL spells otherwise (among them `Math`, `round`, `String`, `fromCharCode`) is
-told VL's spelling.
+told VL's spelling, and so is a string method another language has on a one-character string
+(`toString`, `charCodeAt`) read on a char literal, or on an un-annotated `const` initialised by
+one, whose value is its code point ([lexical.md §L6.1](lexical.md#l6-1)), when no function of
+that name is in scope.
 
 ```vl
 type FileKind = "file" | "dir"
@@ -144,12 +147,16 @@ print(fromCharCode(72)) // refused: undeclared identifier 'fromCharCode' — VL 
 ```
 
 ```vl
+print('a'.toString()) // refused: `.toString` is read on a char literal — a char literal is its code point
+```
+
+```vl
 flat type P = { x: i32 }
 print(P.size)
 ```
 
 > Why: A reader arriving from another language writes its spelling first (an enum's member,
-> `Math.round`, `String.fromCharCode`), and the error is where it learns VL's: the member of a
+> `Math.round`, `String.fromCharCode`, `'a'.toString()`), and the error is where it learns VL's: the member of a
 > union of literals is the literal itself, and a foreign name's note names the VL spelling.
 
 ## <a id="d3"></a>D3. Findings
@@ -171,6 +178,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `dead-test` | warning | an `is` test, `==` or `match` arm that flow alone makes impossible: an earlier test's or a write's narrowing, or an arm already covered |
 | `constant-condition` | warning | an `if` or `while` whose condition is a literal boolean that makes a branch dead |
 | `divide-by-zero` | warning | an integer `/` or `%` by a literal `0` (today, D18501; also beside the error when the dividend is constant, [D2.3](#d2-3)); a float `/` or `%` by a zero literal ([D6.3](#d6-3)) |
+| `fraction-exact-cast` | warning | `q as! T`, `T` an integer type and `q` a float that is not a constant expression, whose arithmetic (through parentheses, negation, `+`, `-`, `*` and a `const`) holds a `/` or `%`; the note names the rounding functions of [E8.2](expressions.md#e8-2) |
 | `range-inclusive-length` | warning | `0 to xs.length`, one step past the last index |
 | `unconditional-recursion` | warning | a function every path of which calls itself again |
 | `unused-pure-expression` | warning | a value computed and dropped: a statement that is not the last of its block, or the last statement of a block whose value is discarded (an `if` statement's arm, a loop body), recursively (today an `if` or loop that is itself the last statement of its block or program is not walked, D18608) |
@@ -189,6 +197,8 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `union-let-no-melt` | info | a union-typed `let` written on more than one path inside a loop |
 | `contained-arm-is-test` | hint | `x is T` where `T` is contained in another of `x`'s arms, so the test tests the value |
 | `redundant-type` | hint | a `let` or `const` annotation equal to what the checker infers ([D3.3](#d3-3)) |
+| `prefer-match` | hint | an `if`/`else if` chain of three or more arms, each comparing one name with an integer or string literal by `==`; `match` names the subject once and checks that no constant repeats ([statements.md §S7.7](statements.md#s7-7)) |
+| `prefer-filled` | hint | an unannotated binding to `[]` filled by `for _ in 0 until k`, `k` an integer literal, whose body only pushes one literal value other than `null`: `filled(k, v)` from `std:array` builds the same list in one call |
 | `identity-null-test` | hint | `x === null` or `x !== null`, a null test that `==` spells |
 | `float-list-as-vector` | hint | a 2-to-4-element float list used only at fixed indexes |
 | `shift-mask-is-logical-shift` | hint | `(x >> k) & mask` that is exactly `x >>> k` |
@@ -214,6 +224,24 @@ print(f(3) + y) // prints 5
 
 > Why: each is dead code, like `dead-test` and `constant-condition`: the operator does nothing
 > at that read, and a reader would assume it does.
+
+`fraction-exact-cast` reads the operand as written; a constant quotient is decided exactly instead
+([E8.2](expressions.md#e8-2)), and like the null-handling findings it is not reported at an
+instance of a generic or un-annotated body.
+
+```vl
+function cells(x: f64): i32 {
+  return (x / 32.0) as! i32 // warns: a float quotient is whole only by chance
+}
+function rounded(x: f64): i32 { return floor(x / 32.0) as! i32 }
+function maybe(x: f64): i32 | null { return (x / 32.0) as? i32 }
+print(cells(64.0) + rounded(40.0)) // prints 3
+print(maybe(40.0)) // prints null
+```
+
+> Why: VL's integer cast is exact ([E8.1](expressions.md#e8-1)), so a quotient that other languages
+> would truncate traps here; `/` and `%` are the operators that make a fraction from whole operands,
+> and the warning names the rounding the author meant.
 
 > Status: a failed `x != null` test and a write of `null` do not yet narrow `x` to `null`, so
 > `dead-coalesce-left` and `dead-optional-chain` are silent there (D18722).
@@ -387,12 +415,17 @@ print(2)
 caught. Output printed before the trap is kept, `vl run` exits 1, and it writes to stderr
 the engine's reason, the VL source frames from innermost out, and a note in words. A trap a
 check raises on purpose (`as!`, `__trap__(msg)`, or a std function's checked precondition) first
-prints its reason, as `print` does: `vl run` shows it on stdout, and a host sees it only through
-the print imports it provides.
+hands its reason to the host through an import of its own, apart from `print`'s: `vl run` writes
+it to stderr, before the engine's reason, and `vl test` puts it in the failing test's report. Only a
+module whose program holds such a trap, called or not, declares that import: a host that provides
+a module's imports itself provides it for such a module, and a module without one links as before.
 
-> Why: A module's print imports are its only channel to its host, so a reason goes out the way
-> `print` does; a host that wants it apart from the program's output tells the two apart in its
-> print imports.
+> Why: A reason is about the failure, not the program's output; on stdout it would mix into what a
+> pipe or a test runner captures, and the runner could report only the engine's `unreachable`. An
+> import of its own is how a module tells its host anything, so every host, an embedder included,
+> receives it apart. The stream is a one-way door: moving the reason back to stdout would
+> change what a pipe or a pinned output of a failing program sees. The import is not: a host may
+> supply an import a module does not declare.
 
 > Status: most of `std:buffer`'s range checks (the views, `bufferRelease`) and two in `std:test`
 > still trap with no reason (D18727).
@@ -401,6 +434,12 @@ the print imports it provides.
 function f(a: i32, b: i32): i32 { return a / b }
 print(1) // prints 1
 print(f(4, 0)) // traps: integer divide by zero
+```
+
+```vl
+const x: i64 = 5000000000
+print(1) // prints 1
+print(x as! i32) // traps: as! i32 at 3:13: not exact
 ```
 
 Expected absence is a value, not a trap: a lookup that can miss returns `T | null`, and a

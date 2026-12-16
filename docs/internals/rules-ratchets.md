@@ -69,7 +69,7 @@ Why: [evidence](working-rules-evidence.md#gates).
   for survivors before relaunching: `ps -eo pid,etimes,args | grep "vl build" | grep -v grep`.
 * A hanging self-build is the FINDING (unbounded recursion or non-converging fixpoint).
 * Guards: `arena-scan-outside-pass` + `vl check --budget scripts/scan-budget-baseline.json` (count
-  may only fall); `tests/vl_scaling_shape_test.ts` (fuel ratios, `$VL_FUEL=1`);
+  may only fall); `tests/vl-scaling/scaling_shape.test.vl` (fuel ratios, `$VL_FUEL=1`);
   `scripts/self-compile-time.sh` (1.5× guest-FUEL baseline). Grade cost by fuel, not time.
 
 Why: [evidence](working-rules-evidence.md#cost-regression).
@@ -192,6 +192,10 @@ baseline, which was already about 3% under master; attribution in PR #12795.
 
 plumb-shape drift refresh, coordinator ruled 2026-12-15, +0.85% main / +0.82% tail since #12589's
 baseline, attribution in PR #12952 (#12637's and #12657's gates cut there; #12655 accepted).
+
+plumb-shape RSS refresh, coordinator ruled 2026-12-16: wasmtime 52 (#13032) grows the seed's heap
+at each collection, so peak RSS reads 718 MB main / 587 MB tail (+22% / +29% on the 587.5 / 455.4
+MB baseline) and repeats to 0.1 MB; fuel -1.0% main / -1.0% tail, not a drift.
 
 The coordinator rules on a refresh of `scripts/self-compile-baseline.json` that names no single
 mechanism. Its `scripts/self-compile-ledger.txt` line gives the PR range and the cumulative rise

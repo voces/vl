@@ -2,10 +2,12 @@
 
 [Architecture](README.md) › `std-resolve`
 
-**Status:** built
+**Status:** partial
 
-**Invariant.** `std:` resolves from exactly one root per compilation, pinned by the host
-(`$VL_STD`, a development tree's `std/`, or the copy embedded in the binary).
+**Invariant.** A reserved module key resolves to exactly one source per compilation: `std:` from
+one host-pinned root (`$VL_STD`, a development tree's `std/`, or the copy embedded in the binary),
+`vl:intrinsics` from the compiler, whose exports bind the named intrinsic and no program binding
+captures.
 
 ## How it works
 
@@ -14,6 +16,17 @@ well-formed `std:` specifier (`std:` then `/`-separated `[a-z0-9_]` segments) is
 key, returned verbatim by `modResolveSpecifier`. A std module may import another std module but
 never a relative path, since it has no directory. Every module key the compiler needs goes to
 the host as one read request, so the host is the only party that maps a key to bytes.
+
+**`vl:intrinsics` is the compiler's own.** The one other scheme a specifier may name is the
+reserved module of the numeric intrinsics. `modResolveSpecifier` returns it verbatim, and the
+loader commits it itself, with no source, so no host reads it. Its exports are each numeric
+intrinsic spelled `__name__` (`compiler/driver.vl:intrOfExport`). An import's merge target is the
+intrinsic's plain name (`modIntrTarget`), so the checker and the emitter see the call they see with
+no import, and an alias renames it: the emitter's intrinsic route (`numIntrCallReached`) resolves by
+that name, and the binder writes no node. `modIntrPlains` is complete before any rewrite, since
+every module's rename map is built (`modCollectSelfFns`) before the first statement is rewritten. The merge's rewrite renames a program binding of that plain
+name apart (`modShadowBind`), the rule an ambient function has, so no binding captures the import.
+`std:math` re-exports them under their plain names.
 
 **The native host picks the root once per process.** `std_source` decides on first use and
 caches the answer:
@@ -48,7 +61,9 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
 - **Readers** (consume it): `scripts/vl-host/src/main.rs:read_module_key` and
   `scripts/vl-host/src/main.rs:read_std_module` on the native host; the compiler's module loader
   through `compiler/driver.vl:modResolveSpecifier`; `vl std` and `vl --version` through
-  `scripts/vl-host/src/main.rs:resolved_std_modules`.
+  `scripts/vl-host/src/main.rs:resolved_std_modules`; the missing-import hint's receiver fit,
+  `compiler/check_demands.vl:stdRecvFits`, over the generated table's spelling (builtin leaves,
+  type parameters, `[]`, `{[K]:V}`, a leading `readonly`, `|`).
 
 ## Entry points
 
@@ -56,7 +71,12 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
 - `scripts/vl-host/src/main.rs:dev_tree`: the development checkout the executable sits in, if any.
 - `scripts/vl-host/src/main.rs:read_module_key`: the single host reply to every module read.
 - `scripts/vl-host/src/main.rs:read_std_module`: a `std:` key to source, with the miss explanation.
-- `compiler/driver.vl:modResolveSpecifier`: a specifier to a module key; `std:` keys pass verbatim.
+- `compiler/driver.vl:modResolveSpecifier`: a specifier to a module key; `std:` keys and
+  `vl:intrinsics` pass verbatim.
+- `compiler/driver.vl:intrOfExport`: the intrinsic a `vl:intrinsics` export binds (producer);
+  `compiler/driver.vl:modIntrTarget` is its merge target and notes the plain name, which
+  `modShadowBind` and `modRenamed` read to rename a same-named binding apart, and
+  `compiler/driver.vl:modImportIsIntrinsic` reads the origin for the reserved-name check.
 - `compiler/driver.vl:stdExportsText`: the std export table the generator reads back.
 - `scripts/gen-std.vl:collectStdSources`: the walk every embedded copy is written from.
 
@@ -72,17 +92,27 @@ check of each std module (`stdExportsText`), so its types are resolved, not spel
 ## Prevents by construction
 
 A compilation that reads two different std trees, or a released binary that compiles against
-std sources its seed never saw.
+std sources its seed never saw. An imported intrinsic that computes otherwise than the ambient
+one: the import binds that intrinsic, not a wrapper of it.
 
 ## Status and gaps
 
-Built: every host serves one std root per compilation, chosen by a fixed ladder.
+Partial: every host serves one std root per compilation, chosen by a fixed ladder; the
+`vl:intrinsics` gaps below keep it partial.
 
 - On a development build the seed resolves from the working directory first while std resolves
   from the executable's tree, so a probe run from a worktree can pair one tree's seed with
   another tree's std unless `$VL_STD` pins it.
 - The Deno runners resolve std from the checkout independently of the native host, so the two
   host families agree only while both run from one tree.
+- The skeleton check and check-within's `wiPrep` compose a target as `name + modSuffixOf`, which
+  for `vl:intrinsics` names nothing declared; both fall back to a whole check.
+- Go-to-definition, hover and references through an intrinsic's import find nothing, as for the
+  ambient intrinsic; the re-export line in `std:math` is not reached.
+- An import from `std:math` builds its lookup tables at start, whatever it reaches.
+- The hint's receiver fit re-derives admission from the table's spelling instead of `assignable`;
+  the two agree only while the spelling's grammar mirrors assignability (exact list elements and
+  map keys and values, as both are invariant).
 
 ## Detail
 

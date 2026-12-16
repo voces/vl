@@ -428,7 +428,7 @@ directory walk's silent skip.
 **Each NAMED path is graded exactly as `vl check <path>` grades it** — same module-graph
 lint scope, same report, same exit — which is what makes a batch a schedule change and
 not a semantic one. `tests/vl/check_json.test.vl` asserts that equality directly rather
-than spot-checking a field, and `tests/selfhost_native_align_test.ts` is the consumer:
+than spot-checking a field, and `tests/vl-align/native_align.test.vl` is the consumer:
 its ~2,989 per-case `vl check` spawns are 77% process floor
 (`docs/internals/test-timing-2026-09.md` §5a).
 
@@ -467,7 +467,7 @@ holds the three verbs to one answer.
 `--budget`, `--budget-why` and `--findings` take the next token as their value whatever it
 is, like `--severity` (owner ruling, 2026-10-14): `vl check --budget --help` is a usage
 error, exit 2, not help. The host's `value_flags` lists every flag `cliParseArgs` takes a
-value for, so its help scan skips the same token; `tests/node/meta/cli_host_tables.ts` holds the
+value for, so its help scan skips the same token; `tests/vl-scripts/cli_host_tables.test.vl` holds the
 two tables equal.
 
 ## A prefixed import is not linted (`--include-std`)
@@ -1059,7 +1059,7 @@ is a measured wall in V8, not an omission, so a `tests/cases/` fixture touching 
 ## Exit codes, and which module trapped
 
 The whole table. The VL side names the codes it picks as `CliExit` in `compiler/cli.vl`, and
-`tests/node/meta/cli_host_tables.ts` holds that union, this table and the host's
+`tests/vl-scripts/cli_host_tables.test.vl` holds that union, this table and the host's
 `EXIT_COMPILER_BUG` to one list:
 
 | code | meaning | decided by |

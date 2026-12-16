@@ -158,7 +158,7 @@
   seeking (`readFileRange` and `writeFileRange` are positional, so a stream needs none,
   and a handle waits on scope-exit cleanup, Q1); no truncating to a length (Q5); no ranged
   TEXT read, since a byte range can split a UTF-8 sequence; no metadata beyond
-  file-or-directory and size; no rename, single-file remove or symlink inspection — each is
+  file-or-directory and size; no rename or symlink inspection — each is
   a floor intrinsic that does not exist, and a std wrapper for a syscall VL cannot make is
   a name that fails at emit.
 - **`ensureDir` and `removeTree` (2026-12-04, IC-9 P5).** Two floor rows, `__fs_mkdirs__` and
@@ -169,7 +169,7 @@
     silently. `createDir` stays free for an exclusive create. No boolean `parents` flag: it
     always creates them. `EEXIST` is exported so its error arm can be spelled.
   - `removeTree` refuses a root that is not a real directory (`ENOTDIR`, read with `lstat`):
-    std has no single-file remove, the most destructive call in std should fail loudly on the
+    a file is `removeFile`'s, the most destructive call in std should fail loudly on the
     wrong path, and one rule ("the root is a directory") replaces three. Links inside are
     removed as links and never followed (Rust's `remove_dir_all`, node's `rmSync`). A last
     part of `.` or `..` is `EINVAL` in std itself, so no engine empties `.` before failing to
@@ -204,3 +204,45 @@
   synthesized from the read-only bit (0o444 or 0o666, plus 0o111 for a directory) as Go and Node do;
   documented on `FileStat`, rather than a second error channel.
 - **The kind stays two-valued** (`FileKind`), as `pathKind`'s: a fifo or a device reads `file`.
+
+### `removeFile` and the `__fs_unlink__` floor row (D19613)
+
+- **Why.** No export removed one file, so `tests/vl-scripts/ci_verdict.test.vl` spawned `rm -f`
+  where the node test it replaced called `rmSync`. The rationale below is written for the
+  `std-api-reviewer`.
+- **The name.** `removeFile` pairs with `removeTree` (the verb shared, the noun saying what goes)
+  and with `readFile`/`writeFile` (the noun `File`). Not `unlink`: the syscall's name says nothing
+  to a caller who has not met POSIX, and it would be the module's only syscall-named export. Not
+  `remove`: VL has no namespace import, so a bare `remove` collides in the importer's flat scope
+  and does not say whether a directory goes. "File" over-promises nothing a caller can trip on: a
+  link is removed as a link (the target stays), which is what removing "the file at this path"
+  means for every other call here that names the path rather than what it resolves to.
+- **The signature.** `(path: string): IoResult`, the shape of `ensureDir`, `removeTree` and every
+  write: success reports nothing, and the reason travels in the one `IoError` channel through
+  `writeResult`, so the message reads `fs.removeFile <path>: <errno>` as every other failure does.
+- **The errnos.** Empty path → `EINVAL`, decided in std as every export does, so no host sees an
+  empty path. Missing → `ENOENT`, the host's. A directory → `EISDIR` on every host and engine: the
+  native host reads the kind only AFTER `unlink` fails (so a success costs one syscall), because
+  macOS answers `EPERM` and Windows "access denied" for a directory; the JS shim reads it with
+  `lstat` BEFORE, because Deno's node-compat `unlinkSync` removes an empty directory (measured:
+  `deno run` removed one; node and bun answered an error). A file in a path's directory part
+  (`f.txt/`) is the host's `ENOTDIR`/`ENOENT`, not normalised. `tests/fixtures/engine/dirs.vl`
+  holds all four engines to the same codes.
+- **Why a directory is refused, not removed when empty.** `rmdir` is a different operation with a
+  different failure (`ENOTEMPTY`, which std does not export), and a call that removes a file or an
+  empty directory depending on what is there is the "succeeds on the wrong path" shape
+  `removeTree`'s `ENOTDIR` was chosen against. A directory is `removeTree`'s, and the comment says
+  so, so the two calls partition what a path can name with no overlap and no silent widening.
+- **Why no `force` flag** (`rm -f`'s "a missing file is success"). A boolean parameter is a second
+  behaviour behind one name (§2 of the rubric), and the missing case is already a value the caller
+  branches on: `if r is IoError && r.code != ENOENT { … }` is the idiom, one line, and
+  `ci_verdict.test.vl` spells exactly that. A `force` that also swallowed `EISDIR` or `EACCES`
+  would be silent loss. `removeTree` has no such flag either.
+- **How it differs from `removeTree`.** `removeTree` walks, so it carries the floor's refusals of
+  a root, the home directory and a cwd ancestor (the cost of a recursive delete on the wrong
+  path is a lost tree). `removeFile` removes one directory entry that is not a directory, so the
+  worst wrong path loses one file, which is what `rm` and `unlink` do; it carries none of those
+  checks and adds no `realpath`. It strips no trailing `/` (a link spelled `link/` resolves to its
+  directory and answers `EISDIR`, leaving both).
+- **Deno permissions.** The row needs `--allow-write` and, for the shim's `lstat`, `--allow-read`;
+  `js_engine.rs` grants both to a module that imports it.

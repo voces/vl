@@ -323,7 +323,9 @@ number at one type parameter bound by which argument came last, rather than by T
 free call's structured parameter at a body hole bound by a later argument rather than at the
 hole's parts. An operator's or `??`'s
 result over a number literal operand computed at a pin at another width than the literal takes
-beside the pinned operand, as the direct spelling computes it. A join of arms over a parameter,
+beside the pinned operand, as the direct spelling computes it. A float intrinsic's result over a
+hole operand, beside a hole, a literal or a concrete operand, computed at a pin at another width
+than the direct spelling computes it at those operands. A join of arms over a parameter,
 in any join form, typed at an instance otherwise than the concrete join of its arms' types at that
 pin.
 
@@ -352,6 +354,9 @@ still answer part of a hole's type.
   `fnInferKey`; a UFCS call to a nested `self` function shadowing a top-level name is refused at
   emit meanwhile.
 - `HD_BINOP`'s arm re-mints its own operand in place, beside the shared rule (L2 S5).
+- `min`/`max`/`abs` over a hole are judged at the pin by `compiler/check_leaf_steps.vl:minMaxPinOk`,
+  a rule of their own beside the direct spelling's assignability; removed when they share the
+  float-only intrinsics' judge (`floatIntrPinOk` over `floatIntrWidth`/`intIntrWidth`).
 - The arrow solve (`compiler/check_arrow_shapes.vl:arrowSiteOf`) reads a call's argument arrow at
   the template's shape, so a closure returned two calls deep has its parameter demands read at one
   shape for every binding; removed when the arrow solve reads the row moved under the binding

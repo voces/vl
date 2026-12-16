@@ -1,4 +1,11 @@
 import { mfCallbackLocal, strScr } from "./emit_union_casts"
+import {
+  strCatTail,
+  strPartCopy,
+  strPartField,
+  strPartsPop,
+  strSiteCatTail,
+} from "./emit_str_parts"
 
 // `ir_lower_ref.vl` — the IR lowering of reference values and list reads (ir-design-2026-11.md
 // §5.3, I2's list half). A list read writes its operands, then legacy's own guard and
@@ -178,8 +185,6 @@ import {
   strAccGlobalOf,
   strAccSlotOf,
   strBytesTail,
-  strCatSlot,
-  strCatTail,
   strCpAtTail,
   strCpLenTail,
   strEqFirstOf,
@@ -196,7 +201,6 @@ import {
   strListHoistOf,
   strListReadsNonNull,
   strOrderTail,
-  strSiteCatTail,
   strSliceTail,
 } from "./wasmEmit"
 import { eqOperandRecovers } from "./emit_plan_union"
@@ -714,7 +718,7 @@ function lowerListCat(r: RListCat): i32 {
 function siteTail(r: RStrOp, fnIx: i32): i32 {
   const mode = strInPlaceMode(r.soAt, fnIx)
   if mode <= 0 { return irLMiss("string append site") }
-  return strSiteCatTail(r.soArgs.length, mode, r.soAt)
+  return strSiteCatTail(r.soArgs.length, mode, r.soAt, r.soHoles)
 }
 
 // The live loop hoist's locals holding the header of method call `c`'s string receiver, or [].
@@ -737,18 +741,6 @@ function sliceInto(into: i32[], hv: i32[]): i32 {
   return 0
 }
 
-// Header field `f` (0 backing, 1 start, 2 len) of accumulator part `i`: its split locals, or its
-// header ref's field.
-function accPartField(parts: i32[][], i: i32, f: i32) {
-  if parts[i].length == 3 {
-    fbLocalGet(parts[i][f])
-    return 0
-  }
-  fbLocalGet(strCatSlot(i))
-  if f == 0 { fbStrBack() } else if f == 1 { fbStrStart() } else { fbStrLen() }
-  return 0
-}
-
 // `RStrOp` "acc", after its operands, the parts the accumulator is appended (`r.soArgs`): grows the
 // accumulator's backing when they do not fit, doubling it so a loop of appends is linear, copies
 // them in after its text and stores the new header back where the accumulator lives.
@@ -758,15 +750,11 @@ function accAppendTail(r: RStrOp, fnIx: i32, parts: i32[][]): i32 {
   if slot < 0 && gIx < 0 { return irLMiss("string accumulator") }
   // The parts counted with the accumulator, as the chain's `n`.
   const n = r.soArgs.length + 1
-  let j = n - 1
-  while j >= 1 {
-    if parts[j - 1].length != 3 { fbLocalSet(strCatSlot(j - 1)) }
-    j = j - 1
-  }
-  accPartField(parts, 0, 2)
+  const views = strPartsPop(n - 1, parts, r.soHoles)
+  strPartField(views, 0, 2)
   let k = 2
   while k < n {
-    accPartField(parts, k - 1, 2)
+    strPartField(views, k - 1, 2)
     fbI32Bin(106) // i32.add
     k = k + 1
   }
@@ -817,15 +805,10 @@ function accAppendTail(r: RStrOp, fnIx: i32, parts: i32[][]): i32 {
   fbLocalSet(s + 5) // the running destination offset
   let m = 1
   while m < n {
-    fbLocalGet(s + 2)
-    fbLocalGet(s + 5)
-    accPartField(parts, m - 1, 0)
-    accPartField(parts, m - 1, 1)
-    accPartField(parts, m - 1, 2)
-    fbArrayCopy(sBackTy(), sBackTy())
+    strPartCopy(views, m - 1, s + 2, s + 5)
     if m + 1 < n {
       fbLocalGet(s + 5)
-      accPartField(parts, m - 1, 2)
+      strPartField(views, m - 1, 2)
       fbI32Bin(106)
       fbLocalSet(s + 5)
     }
@@ -860,7 +843,7 @@ function lowerStr(r: RStrOp): i32 {
     for a in r.soArgs { irLOpnd(a) }
   }
   return match r.soOp {
-    "concat" => strCatTail(r.soArgs.length)
+    "concat" => strCatTail(r.soArgs.length, r.soHoles)
     "site" => siteTail(r, fnIx)
     "acc" => if strInPlaceMode(r.soAt, fnIx) < 0 { accAppendTail(r, fnIx, parts) } else { irLMiss("string accumulator") }
     "slice" => sliceInto(into, parts[0])

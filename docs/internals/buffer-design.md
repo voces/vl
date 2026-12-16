@@ -1245,7 +1245,7 @@ expectation is the python `struct` encoding of the value, never hand-derived (§
 - **The `std:buffer` fixtures reach the corpus oracle but not the NATIVE alignment suite.**
   The `tests/cases_wasm_*_test.ts` shards (`tests/cases_wasm_test.ts` at the time this was
   written) walk `tests/cases/**` and picked all 11 up automatically;
-  `tests/selfhost_native_align_test.ts` carries EXPLICIT whitelists (deliberately, so it does not
+  `tests/vl-align/native_align.test.vl` carries EXPLICIT whitelists (deliberately, so it does not
   regress when a parallel PR grows another list), so new cases are invisible to it until someone adds
   them. All 11 were adjudicated natively by hand for this change — `vl run` stdout equal to the
   `@log` lines and `vl check` clean for the 6 run cases, nonzero exit for the 5 traps — but promoting
@@ -1491,7 +1491,7 @@ Said out loud here so the next reader does not mistake unreddened for asleep.
 7. **New, and small:** `driver.vl`'s `builtinScan` LSP completion list (§B7) still has none of the
    memory dunders — now 20 of them. Out of this change's file partition; unchanged in kind, four
    names larger in degree.
-8. **New:** `tests/selfhost_native_align_test.ts`'s explicit whitelists still do not carry the
+8. **New:** `tests/vl-align/native_align.test.vl`'s explicit whitelists still do not carry the
    `std:buffer` fixtures (§J7) or this slice's seven. All were adjudicated natively by hand here —
    `vl run` stdout equal to the `@log` lines, `vl check` clean, nonzero exit for the traps — but
    promoting them belongs to that file's owner.
@@ -1949,7 +1949,7 @@ and it is the one route that looks free and is not.
    workaround that a zero-cost newtype would delete.
 6. **`driver.vl`'s `builtinScan` LSP completion list** (§B7) still carries none of the 20 memory
    dunders. Unchanged, still out of partition.
-7. **`tests/selfhost_native_align_test.ts`'s whitelists** still do not carry the `std:buffer`
+7. **`tests/vl-align/native_align.test.vl`'s whitelists** still do not carry the `std:buffer`
    fixtures (§J7, §K7) or this slice's ten. All ten were adjudicated natively by hand here — `vl run`
    stdout equal to the `@log` lines, `vl check` clean, nonzero exit for the four traps — but
    promoting them belongs to that file's owner.
@@ -2047,20 +2047,23 @@ Counted over the whole population (`unreachable` inside a loop, per rung):
 
 | spelling | none | `-O` | `-O3` | traps at `-O3` vs accesses |
 |---|---|---|---|---|
-| `scale-view` / `scale-accessor` | 0 | 2 | **4** | 2 accesses x 2 |
-| `reduce-view` | 0 | 2 | **2** | 1 access x 2 |
-| `axpy-view` | 0 | 2 | **6** | 3 accesses x 2 |
-| `rows-view` | 0 | 2 | **4** | 2 accesses x 2 |
+| `scale-view` / `scale-accessor` | 4 | 2 | **4** | 2 accesses x 2 |
+| `reduce-view` | 2 | 2 | **2** | 1 access x 2 |
+| `axpy-view` | 4 | 2 | **6** | 3 accesses x 2 |
+| `rows-view` | 2 | 2 | **4** | 2 accesses x 2 |
 | every `buf` and `hoist` row | 0 | 0 | **0** | — |
 
-**Exactly two traps per access at the release rung, on every shape.** The zeros in the `none` column
-are not an absence of checking — they are the checks being one frame down, inside `getF32`/`setF32`,
-which the same table's `call` column shows being called once per access. There is no rung, and no
+**Exactly two traps per access at the release rung, on every shape.** In the `none` column the
+check is copied into the loop wherever the accessor is: `getF32`/`setF32` unfold across the module
+boundary (the inliner's unfoldings, `docs/architecture/ir-closed/README.md`), so a setter's check and
+the getter's check inside the `"[]"` forwarder sit in the loop, two traps each. A `"[]"` read at a
+mid-expression site stays a call (the inliner's stack-order rule), and its check is one frame
+down: one access each of `axpy-view` and `rows-view` is such a call. The `buf` rows show the same
+move as one fewer call and the descriptor's `struct.get` in the loop. There is no rung, and no
 shape, at which the count falls.
 
 The counts are module-wide within loops, and since a plain build writes an `unreachable` stub for
-every function no root reaches,
-the `none` column counts only what the kernel reaches, as the optimized columns always did. Before
+every function no root reaches, the `none` column counts only what the kernel reaches, as the optimized columns always did. Before
 that, every `none` cell also carried the loops of `std:buffer` functions the kernel never calls —
 `storeBytes` and `loadBytes` (+1 trap, +1 call each), `window`'s trap message and the
 `__utf8_cplen__` helper (+1 call each): +2 trap and +4 call on every row, nothing to `sget`. That

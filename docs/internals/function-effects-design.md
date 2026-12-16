@@ -497,7 +497,7 @@ error, and hover shows it (§D).
   computed once from finished callees.
 - **The cost trap.** CLAUDE.md's D1090 section shows a per-binding whole-arena scan making the
   L2 self-compile non-terminating. The summary must be **one pass that is memoised per key**,
-  never a query that re-walks callees on demand. It needs a `tests/vl_scaling_shape_test.ts`
+  never a query that re-walks callees on demand. It needs a `tests/vl-scaling/scaling_shape.test.vl`
   pair ("deep call chain" vs "wide call fan") in the PR that lands it.
 - **Unknown is pessimistic.** An unresolved `call_indirect` sets `X`, and an extern sets `H`
   and `X` (§E5).

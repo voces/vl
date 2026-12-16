@@ -8,11 +8,9 @@
 // the ~13 MB toolchain off the initial load (and off the Run path entirely).
 
 /** binaryen.js, loaded on first use (the WAT pane and an `-O` Run share the chunk). */
-// deno-lint-ignore no-explicit-any
 export const loadBinaryen = async (): Promise<any> => {
   const Binaryen = (await import("binaryen")).default;
   // Tolerate both binaryen forms (sync object / async init), mirroring toWasm.
-  // deno-lint-ignore no-explicit-any
   const _Binaryen = Binaryen as any;
   return typeof _Binaryen === "function" ? await _Binaryen() : _Binaryen;
 };

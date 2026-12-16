@@ -2,7 +2,7 @@
 // `textDocument/prepareRename` and `textDocument/rename`.
 //
 // Like `typeFeatures.ts`/`moduleGraph.ts`, this module is runtime-agnostic (no
-// `vscode-languageserver`, no `node:fs`) so Deno unit tests can drive it; the
+// `vscode-languageserver`, no `node:fs`) so unit tests can drive it; the
 // Node server (`server.ts`) wraps the results in the LSP wire shapes.
 //
 // The reference machinery this rides, and the two measured facts that shape it:

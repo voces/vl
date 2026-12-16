@@ -62,7 +62,7 @@ LOGS="${TMPDIR:-/tmp}/vl-gate.$$"; mkdir -p "$LOGS"
 # passing exits below; GATE_KEEP_LOGS=1 keeps them regardless.
 GATE_PASSED=0
 trap '[ "$GATE_PASSED" = 1 ] && [ "${GATE_KEEP_LOGS:-0}" != 1 ] && rm -rf "$LOGS"' EXIT
-: "${JOBS:=4}"; : "${DENO_JOBS:=4}"; export JOBS DENO_JOBS
+: "${JOBS:=4}"; export JOBS
 # The native binary and the seed, for the rows written in VL. One row is today
 # (`seed size`, ported from Python); the paths are the ones every suite derives.
 VL="${VL:-$PWD/scripts/vl-host/target/release/vl}"
@@ -184,7 +184,7 @@ row_mem() {
     "rep-fuzz") echo 1600 ;;
     "oracle cases") echo 1200 ;;
     "typed generator") echo 1200 ;;
-    "deno task test") echo 4300 ;;
+    "corpus oracle") echo 4300 ;;
     "plumb-shape cost") echo 1400 ;;
     "scaling shape") echo 1000 ;;
     "capability probes"|"kind-ladder sets") echo 800 ;;
@@ -212,7 +212,7 @@ else now() { perl -MTime::HiRes=time -e 'printf "%.6f\n", time'; }; fi
 # (`--cold` or ROW_CACHE=0 turns it off; the full gate and CI never use it). Not cached: a row that times, or
 # whose command is a function (its body is not in the command line), or that writes a tracked file (`vl scripts tests`
 # rewrites CHANGELOG.md; row-cache.sh refuses such a row).
-CACHED_ROWS="|deno task test|oracle cases|late demands|node tests|node meta tests|vl tests|vl opt tests|row fit|lint-self + fmt|typed generator|tsc|deno lint|"
+CACHED_ROWS="|corpus oracle|oracle cases|late demands|node tests|node meta tests|vl tests|vl opt tests|row fit|lint-self + fmt|typed generator|tsc|"
 run() { if [ "$FAST" = 1 ] && [[ "$SLOW_ROWS" == *"|$1|"* ]]; then SKIPPED+=("$1"); return 0; fi
         local n="$1"; NAMES+=("$n"); MEMS+=("$(row_mem "$n")"); shift
         if [ "$FAST" = 1 ] && [ "${ROW_CACHE:-1}" != 0 ] && [[ "$CACHED_ROWS" == *"|$n|"* ]]; then
@@ -243,45 +243,19 @@ cpusec() { local tot=0 p m x
            for p in "$@"; do m=${p%%m*}; x=${p#*m}; x=${x%s}; tot=$(awk -v t="$tot" -v m="$m" -v x="$x" 'BEGIN { print t + m * 60 + x }'); done
            printf '%s' "$tot"; }
 
-# THE SUITE ROWS' FILE SETS, derived here so each file runs in exactly ONE row: 46 ran
-# twice and 2 ran three times, which is that much extra contention on the two rows whose
-# verdict IS a measurement (`scaling shape`, `self-compile time`). gate.sh only — deno.json
-# and ci.yml keep the full set, CI running them as separate jobs (pass-2 survey §7).
-#
-# A file the three single-file rows below own leaves both lists, so the dedicated row is
-# the only place it runs. vl_scaling_shape_test.ts is the one that must: its runtime pairs
-# grade a CPU RATIO, and measured concurrently with itself that grades the box (its compile
-# pairs grade guest fuel, which load cannot move). The other two are pure
-# file scans — no seed, no SELFHOST_NATIVE_ALIGN — so they run identically wherever they land.
-OWN_ROW='tests/vl_scaling_shape_test.ts'
-# Filtered in bash, not with `--ignore`: `--ignore` next to an explicit multi-glob file
-# LIST is order-sensitive (measured: the same flag, same files, excluded the file with one
-# argument order and not another).
-CI_NATIVE=$(ls tests/selfhost_native_*_test.ts tests/vl_*_test.ts | grep -vxF "$OWN_ROW")
-DEDUPE=$(printf '%s\n%s\n' "$CI_NATIVE" "$OWN_ROW" | sort -u | paste -sd, -)
-
-# ROW 1 TAKES THE COMPLEMENT. `deno task test` is the row that gives way, not ci-native:
-# every `ignore:` in the 57 files reading SELFHOST_NATIVE_ALIGN is a NEGATIVE gate, so
-# ci-native's face is a strict SUPERSET, and the other 46 run identically either way.
-#
-# $CI_NATIVE is deliberately UNQUOTED — the word split on its newlines is what
-# turns the list into argv, and they hold `tests/<name>.ts` and nothing else. Through a
-# `bash -c` instead, every newline would be a COMMAND separator (measured: 78 of
-# ci-native's 79 files ran as commands, rc=126).
-# THE CORPUS ORACLE (tests/cases_wasm_{0..3}_test.ts) is the V8 face of the ~5,300-fixture
-# tests/cases corpus, and it carries the corpus's content here: @error message text and spans,
-# @warning/@hint/@info, and an error-tier lint on a case that declares none. Neither face covers
-# the other: ci-native's selfhost_native_align_test.ts alone grades the CLI's diagnostic STAGE
-# and the whole-graph `vl check` of a multi-file case (a mutation of each reds one face only).
-# GATE_V8_CORPUS=0 drops the oracle from row 1 (checks-suites runs it in CI).
-ORACLE=$(ls tests/cases_wasm_*_test.ts | paste -sd, -)
-[ "${GATE_V8_CORPUS:-1}" = 1 ] && ROW1_IGNORE="$DEDUPE" || ROW1_IGNORE="$DEDUPE,$ORACLE"
-# shellcheck disable=SC2086
-run "deno task test"           deno test --preload tests/support/signal_guard.ts -A --no-check --parallel --ignore="$ROW1_IGNORE" tests/
-# shellcheck disable=SC2086
-run "ci-native"                env SELFHOST_NATIVE_ALIGN=1 deno test --preload tests/support/signal_guard.ts -A --no-check --parallel $CI_NATIVE
-# tsc --noEmit over the root tree and lsp/ (deno-deprecation.md, "Typecheck and lint"). The
-# suites run with types stripped and esbuild does not check, so a type error is caught only here.
+# THE CORPUS ORACLE (`vl test` over tests/vl-oracle, scripts/lib/corpus-oracle.vl) grades the
+# ~11,000-case tests/cases corpus in full and carries its content: @error message text and spans,
+# @warning/@hint/@info, and an error-tier lint on a case that declares none. Neither it nor
+# ci-native covers the other: tests/vl-align/native_align.test.vl alone grades the CLI's diagnostic
+# STAGE and the whole-graph `vl check` of a multi-file case (a mutation of each reds one face only).
+# GATE_V8_CORPUS=0 skips it (checks-suites runs it in CI).
+if [ "${GATE_V8_CORPUS:-1}" = 1 ]; then
+  run "corpus oracle"           env VL_WASM_TOOLS= bash scripts/vl-test.sh "" "" tests/vl-oracle
+fi
+# The corpus alignment: `vl test` over tests/vl-align (scripts/lib/directives.vl).
+run "ci-native"                env VL_WASM_TOOLS= bash scripts/vl-test.sh "" "" tests/vl-align
+# tsc --noEmit over the root tree and lsp/. The suites run with types stripped and esbuild does
+# not check, so a type error is caught only here (testing-strategy.md, "deno lint removed").
 run "tsc"                      bash -c 'node_modules/.bin/tsc -p tsconfig.json && node_modules/.bin/tsc -p lsp/tsconfig.json'
 # THE SELF-COMPILE PAIR: the native fixpoint, the L2 fuel and heap tripwire, and the survey's
 # share rows, read off ONE pair of self-compiles — the seed's `--names` build, then that build
@@ -369,8 +343,8 @@ run "render-parse budget"      render_parse_budget
 # THE SHAPE FAMILY: pairs of the same work, one axis reshaped, graded on the ratio of
 # the compiler's guest FUEL (a count, so load cannot move it; the runtime pairs on CPU).
 # ~40 s, and it reds on the pre-#2419 compiler.
-run "scaling shape"            deno test --preload tests/support/signal_guard.ts -A --no-check tests/vl_scaling_shape_test.ts
-run "deno lint"                deno lint
+# Its own row: the runtime pairs grade a CPU ratio, which measured beside itself grades the box.
+run "scaling shape"            env VL_WASM_TOOLS= VL_BINARYEN=unused bash scripts/vl-test.sh "" "" tests/vl-scaling
 # The `node --test` files under tests/node/ (ci.yml's "JS-side tests" step).
 run "node tests"               env SELFHOST_NATIVE_ALIGN=1 npm run test:node
 # The seedless repo-meta checks under tests/node/meta/ (ci.yml's "Repo-meta tests" step).
@@ -398,7 +372,7 @@ run "oracle cases"             node scripts/oracle/oracle.ts cases
 run "typed generator"          bash scripts/oracle/typed-check.sh --gate
 # Each tooling family's suite (`scripts/tooling-surface.sh --suite`) on the tooling compiler, which
 # alone carries the tool: the parse image (S5) and INST's substitution census. A row runs when the
-# diff touches its family's surface; one literal row each, so tests/node/meta/ci_proof.ts sees them.
+# diff touches its family's surface; one literal row each, so tests/vl-scripts/ci_proof.test.vl sees them.
 tooling_skip() { echo "gate.sh: $1 skipped (no $1 surface change)"; SKIPPED+=("$1 (no $1 surface change)"); }
 tooling_suite() { env VL_TOOLING_COMPILER="$TOOLING" bash scripts/tooling-surface.sh --run "$1"; }
 if tooling_touched parse-image; then

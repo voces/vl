@@ -141,3 +141,11 @@
   or a union, and VL has no overloading to express that), no `binarySearch`/`lowerBound`
   (excluded by name in `perf-workstream.md` §6.2), and no adaptivity. No `filledWith(n, f)`
   taking a producer per index: `mapIndexed` over a `filled` list already composes into it.
+
+### `join`, re-exported from `std:str`
+
+- **Why.** A list's method call with no import searches `std:array` only (expressions.md E11.4
+  step 3), and `join`'s receiver is a `string[]`, a list; without the re-export
+  `["a", "b"].join(",")` would need an import while every other list method does not. One
+  declaration stays in `std:str` (`std:fmt` re-exports it too), so two imports of it are one
+  name, not a collision (modules.md M5.1). Coordinator ruling, 2026-12-15 (#13025).

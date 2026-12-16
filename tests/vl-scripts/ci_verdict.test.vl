@@ -1,0 +1,624 @@
+// CI repeats only what nothing else proved (scripts/ci-verdict.sh, .github/actions/ci-verdict).
+// Two halves. The structural half holds ci.yml's `tree` skip to ci-verdict.sh's TREE_SKIPS and the
+// verdict's wiring into the jobs that start a run. The behavioural half runs ci-verdict.sh in a
+// scratch repository against a fake `gh` that answers from fixtures through the real `jq`, and
+// checks every refusal answers `full`.
+
+import { fail, it, itSkip } from "std:test"
+import { sorted } from "std:array"
+import { decodeUtf8Lossy } from "std:utf8"
+import { ENOENT, IoError, removeFile } from "std:fs"
+import { EnvOverride, runProgram, runProgramWith } from "std:process"
+import { getEnv } from "std:env"
+import { indexOfFrom, join, replaceAll, split, startsWith, trim } from "std:str"
+import {
+  env,
+  makeDir,
+  readOrFail,
+  runIn,
+  scratchDir,
+  writeIn,
+} from "../vl/support/harness"
+
+type Job = { name: string, body: string }
+type Over = { name: string, conclusion: string }
+type Case = { what: string, env: EnvOverride[], want: string, prep: () => void }
+
+function root(): string {
+  const s = env("VL_STD")
+  return s.slice(0, s.length - 4)
+}
+
+function less(a: string, b: string): boolean { return a < b }
+
+function isJobHead(l: string): boolean {
+  if !startsWith(l, "  ") || l.length < 4 || l[l.length - 1] != 58 {
+    return false
+  }
+  const c = l[2]
+  if c < 97 || c > 122 { return false }
+  let i = 3
+  while i < l.length - 1 {
+    const d = l[i]
+    if !((d >= 97 && d <= 122) || (d >= 48 && d <= 57) || d == 45) {
+      return false
+    }
+    i = i + 1
+  }
+  return true
+}
+
+// Top-level jobs of ci.yml, name and body.
+function jobs(ci: string): Job[] {
+  const at = indexOfFrom(ci, "\njobs:\n", 0)
+  const out: Job[] = []
+  let name = ""
+  let body: string[] = []
+  for l in split(ci.slice(at, ci.length), "\n") {
+    if isJobHead(l) {
+      if name != "" { out.push({ name: name, body: join(body, "\n") }) }
+      name = l.slice(2, l.length - 1)
+      body = [l]
+    } else if name != "" {
+      body.push(l)
+    }
+  }
+  if name != "" { out.push({ name: name, body: join(body, "\n") }) }
+  return out
+}
+
+function jobBody(all: Job[], name: string): string {
+  for j in all {
+    if j.name == name { return j.body }
+  }
+  return ""
+}
+
+// `^ {4}if: (.*)$`, the first.
+function jobIf(b: string): string {
+  for l in split(b, "\n") {
+    if startsWith(l, "    if: ") { return l.slice(8, l.length) }
+  }
+  return ""
+}
+
+function has(xs: string[], x: string): boolean {
+  for y in xs {
+    if y == x { return true }
+  }
+  return false
+}
+
+function ciYml(): string {
+  return readOrFail(root() + "/.github/workflows/ci.yml")
+}
+
+// The jobs a `tree` verdict skips: ci-verdict.sh's TREE_SKIPS, each of which the PR's run must
+// have passed. seed (the proven seed master's consumers restore), ci and ci-cost (a master reading
+// caught #5373's hang) are never among them.
+it(
+  "ci-verdict: `tree` skips exactly ci-verdict.sh's TREE_SKIPS, never seed, ci or ci-cost",
+  () => {
+    let raw = ""
+    for l in split(readOrFail(root() + "/scripts/ci-verdict.sh"), "\n") {
+      if raw == "" && startsWith(l, "TREE_SKIPS=\"") && l[l.length - 1] == 34 {
+        const inner = l.slice(12, l.length - 1)
+        if !inner.includes("\"") { raw = inner }
+      }
+    }
+    const items: string[] = []
+    for w in split(raw, " ") {
+      if w != "" { items.push(w) }
+    }
+    const listed = sorted(items, less)
+    if listed.length == 0 { fail("want TREE_SKIPS in ci-verdict.sh, got none") }
+    const found: string[] = []
+    for j in jobs(ciYml()) {
+      if jobIf(j.body).includes("needs.seed.outputs.tree != 'true'")
+        || j.body.includes("steps.verdict.outputs.tree != 'true'") {
+        found.push(j.name)
+      }
+    }
+    const skipped = sorted(found, less)
+    if join(skipped, ",") != join(listed, ",") {
+      fail(
+        "want tree-skippable jobs "
+          + join(listed, ", ")
+          + ", got "
+          + join(skipped, ", "),
+      )
+    }
+    for j in ["seed", "ci", "ci-cost"] {
+      if has(listed, j) {
+        fail(
+          "want " + j + " never skipped on a tree verdict, got it in TREE_SKIPS",
+        )
+      }
+    }
+  },
+)
+
+it(
+  "ci-verdict: the jobs that start a run decide, and the seed hands the verdict on",
+  () => {
+    const ci = ciYml()
+    const all = jobs(ci)
+    const modes = [
+      ["ci", "inherit"],
+      ["seed", ""],
+      ["ci-embed-seed", "inherit tree"],
+    ]
+    for m in modes {
+      const job = m[0]
+      const mode = m[1]
+      const b = jobBody(all, job)
+      if !b.includes("uses: ./.github/actions/ci-verdict") {
+        fail(
+          "want job " + job + " to run ./.github/actions/ci-verdict, got none",
+        )
+      }
+      if mode != "" && !b.includes("modes: " + mode) {
+        fail(
+          "want job "
+            + job
+            + " to ask only for \""
+            + mode
+            + "\", got another mode set",
+        )
+      }
+      let perm = false
+      for l in split(b, "\n") {
+        if l == "      actions: read" { perm = true }
+      }
+      if !perm {
+        fail(
+          "want job "
+            + job
+            + " to hold actions: read for the verdict lookup, got none",
+        )
+      }
+    }
+    const seed = jobBody(all, "seed")
+    for o in [
+      "heavy: ${{ steps.verdict.outputs.heavy }}",
+      "tree: ${{ steps.verdict.outputs.tree }}",
+    ] {
+      if !seed.includes(o) { fail("want seed output \"" + o + "\", got none") }
+    }
+    if ci.includes("needs.seed.outputs.docs_only") {
+      fail(
+        "want downstream jobs to read needs.seed.outputs.heavy, got a docs_only read",
+      )
+    }
+  },
+)
+
+// --- behavioural half ------------------------------------------------------------------
+
+function hasJq(): boolean {
+  const r = runProgram("bash", ["-c", "command -v jq"])
+  if r is IoError { return false }
+  return r.code == 0
+}
+
+function sh(cwd: string, cmd: string): string {
+  const r = runIn(cwd, ["bash", "-c", cmd])
+  if r.code != 0 {
+    fail("setup command failed: " + cmd + "\n" + decodeUtf8Lossy(r.stderr))
+  }
+  return trim(decodeUtf8Lossy(r.stdout))
+}
+
+// `gh api <path> --jq <filter>` over $FAKE/<key>.json, where the key names the endpoint.
+const FAKE_GH = "#!/usr/bin/env bash\npath=$2; filter=$4\ncase \"$path\" in\n  */actions/runs\\?head_sha=*) k=runs-$(sed -E 's/.*head_sha=([0-9a-f]+).*/\\1/' <<< \"$path\");;\n  */pulls/*) k=pull-${path##*/};;\n  */actions/runs/*/jobs*) k=jobs-$(sed -E 's#.*/actions/runs/([0-9]+)/jobs.*#\\1#' <<< \"$path\");;\n  */check-runs/*/annotations) k=ann-$(sed -E 's#.*/check-runs/([0-9]+)/annotations#\\1#' <<< \"$path\");;\n  *) exit 1;;\nesac\n[ -f \"$FAKE/$k.json\" ] || exit 1\njq -r \"$filter\" < \"$FAKE/$k.json\"\n"
+
+function runs(conclusion: string, repo: string): string {
+  return "{\"workflow_runs\":[{\"id\":99,\"path\":\".github/workflows/ci.yml\",\"created_at\":\"2026-10-17T00:00:00Z\",\"status\":\"completed\",\"conclusion\":\""
+    + conclusion
+    + "\",\"head_repository\":{\"full_name\":\""
+    + repo
+    + "\"}}]}"
+}
+
+const JOB_NAMES = [
+  "ci",
+  "seed",
+  "ci-embed-seed",
+  "seed-fixpoint",
+  "checks (suites)",
+  "checks (opt)",
+  "checks (scripts)",
+  "checks (oracle)",
+  "checks (ratchets)",
+  "checks-suites (editor)",
+  "checks-suites (oracle)",
+  "ci-release-shape (1)",
+  "ci-native (1)",
+  "ci-cost (1)",
+  "ci-cost (2)",
+  "vl-seed",
+]
+
+// A pull_request run's jobs: every job a tree verdict needs, all green unless overridden, less
+// any name starting with `drop` (when it is not "").
+function runJobsOf(over: Over[], drop: string): string {
+  const parts: string[] = []
+  let i = 0
+  for name in JOB_NAMES {
+    let id = 501 + i
+    if name == "seed" { id = 500 }
+    let c = "success"
+    for o in over {
+      if o.name == name { c = o.conclusion }
+    }
+    if drop == "" || !startsWith(name, drop) {
+      parts.push(
+        "{\"id\":\{id},\"name\":\"" + name + "\",\"conclusion\":\"" + c + "\"}",
+      )
+    }
+    i = i + 1
+  }
+  return "{\"jobs\":[" + join(parts, ",") + "]}"
+}
+
+function runJobs(over: Over[]): string { return runJobsOf(over, "") }
+
+const RUSTC = "rustc 1.99.1 (58cf8f9c3 2026-10-13)"
+
+function annotation(tree: string, rustc: string): string {
+  return "[{\"title\":\"something else\",\"message\":\"x\"},{\"title\":\"tested-tree\",\"message\":\""
+    + tree
+    + " rustc="
+    + rustc
+    + "\"}]"
+}
+
+function verdict(cwd: string, fake: string, edits: EnvOverride[]): string {
+  let path = ""
+  const p = getEnv("PATH")
+  if p is string { path = p }
+  const all: EnvOverride[] = []
+  for e in edits { all.push(e) }
+  all.push({ name: "FAKE", value: fake })
+  all.push({ name: "PATH", value: fake + "/bin:" + path })
+  all.push({ name: "VERDICT_WAIT", value: "0" })
+  all.push({ name: "VERDICT_POLL", value: "0" })
+  all.push({ name: "GITHUB_OUTPUT", value: "" })
+  all.push({ name: "REPO", value: "o/r" })
+  const r = runProgramWith(
+    "bash",
+    [root() + "/scripts/ci-verdict.sh"],
+    { cwd: cwd, stdin: null, env: all },
+  )
+  if r is IoError { fail("could not start bash: " + r.msg) }
+  const text = decodeUtf8Lossy(r.stdout)
+  let at = indexOfFrom(text, "mode=", 0)
+  while at >= 0 {
+    let e = at + 5
+    while e < text.length && isWord(text[e]) { e = e + 1 }
+    if e > at + 5 { return text.slice(at + 5, e) }
+    at = indexOfFrom(text, "mode=", at + 1)
+  }
+  return "no verdict (rc \{r.code}): " + text
+}
+
+function isWord(c: i32): boolean {
+  return (c >= 48 && c <= 57)
+    || (c >= 65 && c <= 90)
+    || (c >= 97 && c <= 122)
+    || c == 95
+}
+
+function chmodX(path: string) {
+  const r = runProgram("chmod", ["755", path])
+  if r is IoError { fail("could not start chmod: " + r.msg) }
+  if r.code != 0 { fail("chmod " + path + ": " + decodeUtf8Lossy(r.stderr)) }
+}
+
+// A missing file is already removed, as `rm -f` has it.
+function rmFile(path: string) {
+  const r = removeFile(path)
+  if r is IoError && r.code != ENOENT { fail(r.msg) }
+}
+
+function with(base: EnvOverride[], name: string, value: string): EnvOverride[] {
+  const out: EnvOverride[] = []
+  for e in base { out.push(e) }
+  out.push({ name: name, value: value })
+  return out
+}
+
+function behavioural() {
+  const dir = scratchDir("ci-verdict")
+  const repo = dir + "/repo"
+  const fake = dir + "/fake"
+  makeDir(fake + "/bin")
+  writeIn(fake + "/bin", "gh", FAKE_GH)
+  chmodX(fake + "/bin/gh")
+  writeIn(
+    fake + "/bin",
+    "rustc",
+    "#!/usr/bin/env bash\necho \"" + RUSTC + "\"\n",
+  )
+  chmodX(fake + "/bin/rustc")
+  makeDir(repo)
+  sh(
+    repo,
+    "git init -q -b master && git config user.email t@t && git config user.name t",
+  )
+  sh(repo, "echo a > a && git add a && git commit -qm base")
+  sh(
+    repo,
+    "git checkout -qb pr && echo b > b && git add b && git commit -qm change",
+  )
+  const before = sh(repo, "git rev-parse HEAD")
+  sh(
+    repo,
+    "git checkout -q master && echo m > m && git add m && git commit -qm master",
+  )
+  const base = sh(repo, "git rev-parse HEAD")
+  sh(repo, "git checkout -q pr && git merge -q --no-edit master")
+  const clean = sh(repo, "git rev-parse HEAD")
+  sh(
+    repo,
+    "git checkout -qb hand "
+      + before
+      + " && git merge -q --no-commit master && echo x >> b && git add b && git commit -qm hand",
+  )
+  const hand = sh(repo, "git rev-parse HEAD")
+  // A catch-up whose master side changed the compiler since the branch's merge base.
+  sh(
+    repo,
+    "git checkout -q master && mkdir -p compiler && echo c > compiler/c.vl && git add compiler && git commit -qm compiler",
+  )
+  const codeBase = sh(repo, "git rev-parse HEAD")
+  sh(
+    repo,
+    "git checkout -qb code " + before + " && git merge -q --no-edit master",
+  )
+  const code = sh(repo, "git rev-parse HEAD")
+  sh(repo, "git checkout -q master && git reset -q --hard " + base)
+  sh(
+    repo,
+    "git checkout -q master && git merge -q --squash pr && git commit -qm 'change (#7)'",
+  )
+  const squash = sh(repo, "git rev-parse HEAD")
+  const tree = sh(repo, "git rev-parse HEAD^{tree}")
+
+  // The jobs an inherited run must have passed: every top-level job.
+  writeIn(
+    dir,
+    "ci.yml",
+    "on: push\njobs:\n  ci:\n    runs-on: x\n  seed:\n    runs-on: x\n  vl-seed:\n    runs-on: x\n",
+  )
+  const pr = (head: string): EnvOverride[] => [
+    { name: "EVENT", value: "pull_request" },
+    { name: "ACTION", value: "synchronize" },
+    { name: "HEAD_REPO", value: "o/r" },
+    { name: "PR_HEAD", value: head },
+    { name: "PR_BEFORE", value: before },
+    { name: "PR_BASE", value: base },
+    { name: "CI_YML", value: dir + "/ci.yml" },
+  ]
+  const push: EnvOverride[] = [
+    { name: "EVENT", value: "push" },
+    { name: "REF", value: "refs/heads/master" },
+    { name: "SHA", value: squash },
+  ]
+  const write = (k: string, v: string) => { writeIn(fake, k + ".json", v) }
+  const merged = (sha: string) => {
+    write(
+      "pull-7",
+      "{\"merged\":true,\"merge_commit_sha\":\""
+        + sha
+        + "\",\"head\":{\"sha\":\""
+        + clean
+        + "\"}}",
+    )
+  }
+  const noop = () => {}
+  const cases: Case[] = [
+    {
+      what: "clean catch-up, previous head green",
+      env: pr(clean),
+      want: "inherit",
+      prep: () => {
+        write("runs-" + before, runs("success", "o/r"))
+        write("jobs-99", runJobs([]))
+      },
+    },
+    {
+      what: "clean catch-up that brings a master compiler/ change, previous head green",
+      env: with(pr(code), "PR_BASE", codeBase),
+      want: "full",
+      prep: noop,
+    },
+    {
+      what: "clean catch-up, previous head green but it ran no job ci.yml added since",
+      env: pr(clean),
+      want: "full",
+      prep: () => { write("jobs-99", runJobsOf([], "vl-seed")) },
+    },
+    {
+      what: "clean catch-up, previous head green but it skipped a job",
+      env: pr(clean),
+      want: "full",
+      prep: () => {
+        write("jobs-99", runJobs([{ name: "vl-seed", conclusion: "skipped" }]))
+      },
+    },
+    {
+      what: "clean catch-up, previous head green, its jobs unreadable",
+      env: pr(clean),
+      want: "full",
+      prep: () => { rmFile(fake + "/jobs-99.json") },
+    },
+    {
+      what: "clean catch-up, previous head red",
+      env: pr(clean),
+      want: "full",
+      prep: () => {
+        write("runs-" + before, runs("failure", "o/r"))
+      },
+    },
+    {
+      what: "clean catch-up, previous head never ran",
+      env: pr(clean),
+      want: "full",
+      prep: () => { rmFile(fake + "/runs-" + before + ".json") },
+    },
+    {
+      what: "hand-edited merge",
+      env: pr(hand),
+      want: "full",
+      prep: () => {
+        write("runs-" + before, runs("success", "o/r"))
+      },
+    },
+    {
+      what: "not a merge",
+      env: pr(before),
+      want: "full",
+      prep: noop,
+    },
+    {
+      what: "opened, not synchronize",
+      env: with(pr(clean), "ACTION", "opened"),
+      want: "full",
+      prep: noop,
+    },
+    {
+      what: "fork head",
+      env: with(pr(clean), "HEAD_REPO", "x/r"),
+      want: "full",
+      prep: noop,
+    },
+    {
+      what: "the job asked only for inherit",
+      env: with(push, "MODES", "inherit"),
+      want: "full",
+      prep: noop,
+    },
+    {
+      what: "head CI red",
+      env: push,
+      want: "full",
+      prep: () => {
+        merged(squash)
+        write("runs-" + clean, runs("failure", "o/r"))
+      },
+    },
+    {
+      what: "PR merged as another commit",
+      env: push,
+      want: "full",
+      prep: () => { merged(before) },
+    },
+    {
+      what: "tree: the PR's own green run tested this tree",
+      env: push,
+      want: "tree",
+      prep: () => {
+        merged(squash)
+        write("runs-" + clean, runs("success", "o/r"))
+        write("jobs-99", runJobs([]))
+        write("ann-500", annotation(tree, replaceAll(RUSTC, " ", "_")))
+      },
+    },
+    {
+      what: "tree refused: the PR ran from a fork",
+      env: push,
+      want: "full",
+      prep: () => { write("runs-" + clean, runs("success", "x/r")) },
+    },
+    {
+      what: "tree refused: a job did not succeed",
+      env: push,
+      want: "full",
+      prep: () => {
+        write("runs-" + clean, runs("success", "o/r"))
+        write(
+          "jobs-99",
+          runJobs([{ name: "checks (oracle)", conclusion: "failure" }]),
+        )
+      },
+    },
+    {
+      what: "tree refused: the run inherited (its native shards skipped)",
+      env: push,
+      want: "full",
+      prep: () => {
+        const skipped: Over[] = []
+        for n in [
+          "ci-native (1)", "ci-release-shape (1)", "seed-fixpoint", "checks (suites)",
+          "checks (opt)", "checks (scripts)", "checks (oracle)", "checks (ratchets)",
+          "checks-suites (editor)", "checks-suites (oracle)", "ci-cost (1)", "ci-cost (2)",
+        ] {
+          skipped.push({ name: n, conclusion: "skipped" })
+        }
+        write("jobs-99", runJobs(skipped))
+      },
+    },
+    {
+      what: "tree refused: the run tested another tree",
+      env: push,
+      want: "full",
+      prep: () => {
+        write("jobs-99", runJobs([]))
+        write(
+          "ann-500",
+          annotation(
+            "0123456789abcdef0123456789abcdef01234567",
+            replaceAll(RUSTC, " ", "_"),
+          ),
+        )
+      },
+    },
+    {
+      what: "tree refused: the run built with another rustc (another binary key)",
+      env: push,
+      want: "full",
+      prep: () => {
+        write(
+          "ann-500",
+          annotation(tree, "rustc_1.98.0_(aaaaaaaaa_2026-09-01)"),
+        )
+      },
+    },
+    {
+      what: "tree refused: the run recorded no tested tree",
+      env: push,
+      want: "full",
+      prep: () => { write("ann-500", "[]") },
+    },
+    {
+      what: "push to another branch",
+      env: with(push, "REF", "refs/heads/pr"),
+      want: "full",
+      prep: noop,
+    },
+    {
+      what: "nightly",
+      env: [
+        { name: "EVENT", value: "schedule" },
+        { name: "REF", value: "refs/heads/master" },
+        { name: "SHA", value: squash },
+      ],
+      want: "full",
+      prep: noop,
+    },
+  ]
+  const bad: string[] = []
+  for c in cases {
+    c.prep()
+    const got = verdict(repo, fake, c.env)
+    if got != c.want { bad.push(c.what + ": want " + c.want + ", got " + got) }
+  }
+  if bad.length > 0 { fail(join(bad, "\n")) }
+}
+
+if hasJq() {
+  it("ci-verdict: inherit, tree and every refusal", behavioural)
+} else {
+  itSkip("ci-verdict: inherit, tree and every refusal", behavioural)
+}

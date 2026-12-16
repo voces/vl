@@ -93,7 +93,7 @@ deno task install               # = npm ci
 
 | Task | What it does |
 |---|---|
-| `deno task test` | Run the suite (`tests/`: the `.vl` corpus and unit tests). |
+| `bash scripts/vl-test.sh "" "" tests/vl-oracle` | Run the corpus oracle over `tests/cases/` (each root under `tests/vl*` runs the same way). |
 | `npm run playground` | Build the in-browser playground (Monaco and a client-side LSP) and serve it. |
 | `npm run playground:build` / `playground:verify` | Build or verify just the playground bundle. |
 

@@ -13,7 +13,6 @@
 //
 // Run with:
 //   node --test tests/node/playground_completion.ts
-// (also included in `deno task test`).
 
 import { readFileSync } from "node:fs";
 import { test } from "node:test";

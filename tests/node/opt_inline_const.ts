@@ -22,7 +22,6 @@ import { assertEq, COMPILER, exec, SKIP as NO_VL, VL } from "./support/vl.ts";
 const loadBinaryen = async (): Promise<Binaryen | undefined> => {
   try {
     const m = (await import("binaryen")).default;
-    // deno-lint-ignore no-explicit-any
     const b = m as any;
     return typeof b === "function" ? await b() : b;
   } catch {

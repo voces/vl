@@ -752,8 +752,14 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   (`held-shared-set`), as is one whose set a place in no decided class carries: instances of a unit handed two such classes are keyed by the storage of the
   type (`if-join-hole-fns-concrete-arg` dispatches over the first class's members when decided),
   and the builder's closure-to-id cross (`compiler/ir_build.vl:tagCrossTakes`, through `tagCloTy`)
-  finds the members on a tagged type, not the class the decision decided at the node. Removed by
-  FNREP R4-4 and R4-5a, when the key carries no storage and the cross reads the decided class.
+  finds the members on a tagged type, not the class the decision decided at the node. A call through
+  an alias of a declared function (`const g = less; g(a, b)`) is such a class and makes an indirect
+  call. Removed by FNREP R4-4 and R4-5a, when the key carries no storage and the cross reads the
+  decided class. Over `tests/cases` (`scripts/fnrep-shadow.vl --holds`, 2026-12-16) the hold keeps
+  2640 classes: 2484 with no re-typed container and 123 in a keyed container, both held because an
+  instance is keyed by its set's storage, and 33 whose set a place of no decided class carries,
+  in 11 of 12 programs a class no creation reaches (generic and hole-function values, a flow
+  across an instance the walk does not follow).
 - The tag decision's two-result rule re-derives each conversion row's instance result
   (`compiler/check_fn_tag.vl:ftConvAsIs`, a member re-instanced at the row's parameters) beside the
   conversion entry's own instancing in mono; the two must agree, and a row that cannot be judged
@@ -912,21 +918,20 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   kinds (`compiler/emit_abi_kind.vl`, `compiler/emit_dts.vl`, through `fnOwnParamKind`) are unchecked
   against `unitParamDeclValtype`. A kept parameter whose rep declares no valtype is declared at
   legacy's kind and slot. Removed when each reads the kept unit's parameters.
-- Two value calls of one unit copied from one source share a dispatch key; their classes are held
-  (`held-shared-node`) unless one class calls at one signature. A call through an alias of a
-  function in a generic instance (`const g = less; g(a, b)`) is such a class and makes an indirect
-  call. Removed by FNREP R4-2c.
 - A class holding a unit's result is held (`held-result`) where a value of that unit is called
   through a class that does not dispatch by tag and neither conversion of a closure-called result
   is built (`compiler/ir_fnrep.vl:valueResultsAgree`, `entryConverts`): the unit carries the env,
   so its body is its table entry and no thunk converts; a member of the class captures, so only
-  its frame can make its closure from its id; the unit's result is nullable, which `buildThunk`
-  does not convert from `i32 | null` to a nullable closure; or the call's value is not let by the builder (a
+  its frame can make its closure from its id; or the call's value is not let by the builder (a
   `.map` or `.filter` loop stores its callback's result as it stands, and a call or move the walk
   did not record may reach the class, `unseenCallClasses`). A class is judged first against the
   classes decided before it, so one whose calls go through a Tag class decided later is held.
-  Removed by FNREP R4-1b (rest): an entry that carries the frame its members capture in, and the
-  loop's conversion.
+  Removed by FNREP R4-1b (rest): an entry that carries the frame its members capture in
+  ([`entry-env`](../proposals/entry-env.md)), and the loop's conversion. Entry-env's step 1 is
+  parked on branch `claude/r4b-entry-env` until R4-6: alone it fails three corpus cases (a unit
+  with an env returning a member that carries an env, whose closure only that frame makes), and
+  holding those classes leaves it no run gained. Next: re-take it once R4-6 makes FNREP the
+  storage's producer, holding only a member whose env provenance is not the entry's.
 - A class holding a maker instance's result and a lambda the maker makes is held
   (`held-result-maker`): no leaf is read per instance for a member made in an instance body.
   Removed by FNREP R3-3b.
@@ -952,6 +957,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   when it carries the env. A member with no instance at the closure's signature
   (`tagCloMemberFe` -1) fails the compile loudly at the conversion. Removed when thunks are
   collected after their bodies.
+- A converting closure thunk's lowering is built once before the tail rows are written
+  (`compiler/ir_build.vl:irThunkDemands`), so a tail helper it demands is declared and written
+  with them. Conversion thunks, and closure thunks the second collect adds, are not pre-built; a
+  tail helper either demands is declared with no body. Removed when tail helpers are written last
+  in index space, until no demand is left.
 - A set id's conversion to a closure serves only a member it takes at its own slot capturing
   nothing (`compiler/ir_fnrep.vl:tagCloCreations`): one taken through a conversion entry
   (`tcConv`), or capturing through its frame (an env, `fnEnvIdxOf`), is a plain closure in a

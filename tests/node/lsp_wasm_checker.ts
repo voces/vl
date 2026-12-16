@@ -245,7 +245,7 @@ test("wasm-checker: a defaulted numeric literal names its declaration", { skip: 
     ],
     // A literal `const` is its literal at the read, so the mismatch is the literal's own.
     ["function h(a: i32): i32 { return a }\nconst F = 2.5\nprint(h(F))\n", [
-      "constant 2.5 is a float, so i32 cannot hold it — round it first: `floor(…) as! i32`, `round(…) as! i32` or `trunc(…) as! i32`",
+      "constant 2.5 is a float, so i32 cannot hold it — round it first: `floor(…) as! i32`, `ceil(…) as! i32`, `nearest(…) as! i32` or `trunc(…) as! i32`",
     ]],
   ];
   for (const [src, want] of scalars) {
@@ -401,7 +401,7 @@ test("wasm-checker: a defaulted literal read inside a value names its declaratio
     g + "const b = 1.5\nlet w = 0\nw = b\nprint(gi(w))\n",
   );
   const wantStore = [
-    "constant 1.5 is a float, so i32 cannot hold it — round it first: `floor(…) as! i32`, `round(…) as! i32` or `trunc(…) as! i32`",
+    "constant 1.5 is a float, so i32 cannot hold it — round it first: `floor(…) as! i32`, `ceil(…) as! i32`, `nearest(…) as! i32` or `trunc(…) as! i32`",
   ];
   if (JSON.stringify(store) !== JSON.stringify(wantStore)) {
     throw new Error(
@@ -2455,5 +2455,17 @@ test("wasm-checker: a repeated object key is an error at the repeat", { skip: ig
     throw new Error(
       `want ${JSON.stringify(want)}, got: ${JSON.stringify(got)}`,
     );
+  }
+});
+
+test("wasm-symbols: a record field declaration hovers as its declared type", { skip: ignore }, async () => {
+  const checker = loadWasmChecker(SEED, log)!;
+  // The ladder's field rung answers at the field's name inside its `type` (the same rung
+  // `vl type f.vl P.x` reads), where hover used to answer nothing.
+  const src = "type P = { x: i32, s: string }\nconst p: P = { x: 1, s: \"a\" }\nprint(p.x)\n";
+  const x = await checker.hoverTypeAt(src, "/tmp/x.vl", noSiblings, 0, 11);
+  const s = await checker.hoverTypeAt(src, "/tmp/x.vl", noSiblings, 0, 19);
+  if (x !== "i32" || s !== "string") {
+    throw new Error(`want i32 and string at the field declarations, got ${x} and ${s}`);
   }
 });

@@ -8,7 +8,7 @@ every program of a fixed population, then compares two recordings program by pro
 About 23,600 programs, all read from the working tree:
 
 * **`cases`**: every `tests/cases/**/*.vl` that claims a tier. The tiers are the ones
-  `tests/selfhost_native_align_test.ts` reads from a file's directives. `@run`, `@log` or `@trap`
+  `tests/vl-align/native_align.test.vl` reads from a file's directives. `@run`, `@log` or `@trap`
   means the program is checked and then run. `@error`, `@emit-error`, `@no-instantiate`, `@check`,
   `@warning`, `@hint` or `@info` means it is only checked, with `--codegen`. A file with no
   directive is a module part and is skipped.
@@ -194,7 +194,7 @@ A pull request's sweep also grades capability-matrix templates (`matrix` jobs,
   a changed-path regex, a regex over the added and removed lines of its `compiler/*.vl` changes, and
   a template stem glob; either trigger adds the templates. The first rule maps the function-storage
   modules, and any compiler change naming `fnrep`, `FNREP` or `fnTag`, to `fn-value-*`.
-  `tests/node/meta/ci_sweep_matrix_select.ts` holds that rule: a diff flipping `FNREP_FLIP` must
+  `tests/vl-scripts/ci_sweep_matrix_select.test.vl` holds that rule: a diff flipping `FNREP_FLIP` must
   select the two templates #11583 broke.
 
 Why (coordinator ruling, 2026-12-03): #11583 flipped `FNREP_FLIP` and edited no template, so its

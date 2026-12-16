@@ -34,8 +34,9 @@ host.
   `optHost.ts`, `trapHost.ts`). `runtime/loader.js` is the one JS loader of a built module.
 - `scripts/vl-host/` — the native Rust host that embeds the wasm seed and exposes the `vl` CLI.
 - `lsp/` — VS Code extension + LSP server over the seed (`lsp/src/server.ts`).
-- `tests/` — the `.vl` corpus (`tests/cases/**`) and its harnesses (Deno `tests/*_test.ts`, and
-  `node --test` files under `tests/node/`; the corpus oracle is `tests/cases_wasm_*_test.ts` over `tests/support/casesWasmOracle.ts`).
+- `tests/` — the `.vl` corpus (`tests/cases/**`) and its harnesses: `vl test` roots (`tests/vl*/`,
+  index in `tests/README.md`; the corpus oracle is `tests/vl-oracle` on `scripts/lib/corpus-oracle.vl`)
+  and `node --test` files under `tests/node/` for the JS-hosted surface.
 - `docs/`.
 
 The parser is **hand-written** (`compiler/lexer.vl` + `compiler/parser.vl`) — no antlr, no grammar
@@ -66,8 +67,8 @@ file; the lexer/parser are the grammar.
 - **The TS compiler is gone — the compiler is `compiler/*.vl` (the wasm seed).** The TS front end was
   deleted; only dependency-free `.ts` leaves remain (the diagnostic/position vocabulary, the host
   import table and the JS `-O` adapter that the Node LSP, the browser playground and the JS hosts
-  import — all drive the seed for checking). Keep those leaves **side-effect-free** with **no `Deno`/`process`
-  globals**. The shipping CLI is the native Rust host (`scripts/vl-host`); language/semantics changes
+  import — all drive the seed for checking). Keep those leaves **side-effect-free** with **no `process`
+  global or `node:` import**. The shipping CLI is the native Rust host (`scripts/vl-host`); language/semantics changes
   land once, in the `.vl` source.
 - **WasmGC** is the allocation model.
 

@@ -1018,7 +1018,7 @@ graph: `play/game.vl` alone is 2.3 G, `rules/state.vl` 0.26 G, a trivial print 1
   The self-compile does not move: L2 is 92,156,524,372 before and 92,156,524,374 after. The
   compiler declares no generic, so `monomorphize` returns before its walk.
 - Guard: the `generic instances beside inferred returns` pair in
-  `tests/vl_scaling_shape_test.ts` reads 1.23, against 3.59 on master.
+  `tests/vl-scaling/scaling_shape.test.vl` reads 1.23, against 3.59 on master.
 - What is left is flatter. `sigKeyOfTy` mostly hits its memo: 12,265 calls and 1,977 misses on
   `journey`, so a perfect memo saves about 4.5%. `dupScanRun` and the checker are the next
   frames to profile.

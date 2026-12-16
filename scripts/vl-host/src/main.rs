@@ -2752,6 +2752,42 @@ impl StrOut {
 /// the module fetch loop when it has imports, then `srcReset` + `srcPush`. Leaves
 /// the instance ready for a `checkSrc` / `compileSrc` / `lintSrc` call. Used by
 /// `compile_vl_located` (build/run); `check` drives its own module fetch from VL via the
+/// True when `source` spells `.name(` (blanks allowed around the name) for a `name` in
+/// [`std_embedded::HOME_METHODS`]: the call may reach `std:array` or `std:str` with no import
+/// (E11.4 step 3), so the module fetch loop is armed. A superset of the driver's token scan;
+/// the twin of `cliHasHomeMethod` (`compiler/cli_util.vl`) and `hasHomeMethod`
+/// (`compiler/moduleGate.ts`).
+fn has_home_method(source: &str) -> bool {
+    let b = source.as_bytes();
+    let n = b.len();
+    let blank = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\r');
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut i = 0;
+    while i < n {
+        if b[i] == b'.' {
+            let mut j = i + 1;
+            while j < n && blank(b[j]) {
+                j += 1;
+            }
+            let st = j;
+            while j < n && ident(b[j]) {
+                j += 1;
+            }
+            if j > st {
+                let name = &source[st..j];
+                while j < n && blank(b[j]) {
+                    j += 1;
+                }
+                if j < n && b[j] == b'(' && std_embedded::HOME_METHODS.contains(&name) {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// True when `source` holds a backtick template literal that has a `${…}` hole.
 ///
 /// Skips `//` comments and `"…"` / `'…'` literals so a backtick written in prose
@@ -3127,7 +3163,8 @@ fn stage_program(
             .map(|rest| rest.trim_start().starts_with('{'))
             .unwrap_or(false);
         imp || reexp
-    }) || has_template_hole(source);
+    }) || has_template_hole(source)
+        || has_home_method(source);
     // Set when the module fetch loop stages the program: `compileSrc`/`checkSrc`
     // then run the module pipeline off the module table and never read the
     // single-source buffer, so pushing the entry source AGAIN through the
@@ -5439,6 +5476,7 @@ const HOST_FLOOR: &[(&str, FloorFn)] = &[
     ("__proc_cpu__", floor_proc_cpu),
     ("__fs_mkdirs__", floor_fs_mkdirs),
     ("__fs_rmtree__", floor_fs_rmtree),
+    ("__fs_unlink__", floor_fs_unlink),
     ("__proc_out__", floor_proc_out),
     ("__proc_err__", floor_proc_err),
     ("__env_get__", floor_env_get),
@@ -6345,6 +6383,31 @@ fn floor_fs_rmtree(
     Ok(())
 }
 
+/// `__fs_unlink__(path)` — remove the file or link `path`, never following a link: 0, or -errno.
+/// A directory is left in place and answers `-EISDIR` on every platform; the kind is read only
+/// after the unlink fails, where macOS answers `EPERM` and Windows "access denied".
+fn floor_fs_unlink(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let path = read_u8_list(c, &args[0])?;
+    let code = match os_path(&path) {
+        Err(code) => code,
+        Ok(p) => match std::fs::remove_file(&p) {
+            Ok(()) => 0,
+            Err(err) => match std::fs::symlink_metadata(&p) {
+                Ok(m) if m.file_type().is_dir() => wasi::EISDIR,
+                _ => wasi_errno(&err),
+            },
+        },
+    };
+    f.set_errno(code);
+    results[0] = Val::I32(-code);
+    Ok(())
+}
+
 /// The directory `__fs_rmtree__` may remove for `path`, or the errno it answers instead:
 /// `ENOTDIR` for a file or link; `EINVAL` for a filesystem root, `home`, or a strict ancestor of
 /// `cwd`, each compared once `.`, `..` and links are resolved. Removes nothing.
@@ -7018,6 +7081,21 @@ fn instantiate_program(
         let line = String::from_utf8_lossy(&buf).into_owned();
         buf.clear();
         s(&line);
+    })?;
+    // A trap's reason (diagnostics.md D6.1): the same streamed bytes, written to stderr before the
+    // trap the guest raises next, after any stdout the program printed.
+    // Under `vl test` the reason is kept for the failing test's report instead.
+    let c = chars.clone();
+    linker.func_wrap("imports", "__trap_flush__", move || {
+        let mut buf = c.lock().unwrap();
+        let line = String::from_utf8_lossy(&buf).into_owned();
+        buf.clear();
+        if TRAP_KEEP.with(std::cell::Cell::get) {
+            TRAP_REASON.with(|r| *r.borrow_mut() = line);
+        } else {
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            eprintln!("{line}");
+        }
     })?;
 
     // The FILESYSTEM floor, registered only for the imports this module declares — so a
@@ -8220,6 +8298,38 @@ fn parallel_map_stack<T: Send>(
         .collect()
 }
 
+thread_local! {
+    /// Set while the test runner runs a file's top level or tests on this thread: `__trap_flush__` keeps the reason in
+    /// `TRAP_REASON` for the failing test's message rather than writing it to stderr.
+    static TRAP_KEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TRAP_REASON: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Keeps trap reasons on this thread until dropped, however the test runner returns.
+struct TrapKeepGuard;
+impl TrapKeepGuard {
+    fn keep() -> Self {
+        TRAP_KEEP.with(|k| k.set(true));
+        TRAP_REASON.with(|r| r.borrow_mut().clear());
+        TrapKeepGuard
+    }
+}
+impl Drop for TrapKeepGuard {
+    fn drop(&mut self) {
+        TRAP_KEEP.with(|k| k.set(false));
+    }
+}
+
+/// `trap_text`, after the reason the guest handed `__trap_flush__` (diagnostics.md D6.1), taken.
+fn trap_text_with_reason(e: &Error) -> String {
+    let reason = TRAP_REASON.with(|r| std::mem::take(&mut *r.borrow_mut()));
+    if reason.is_empty() {
+        trap_text(e)
+    } else {
+        format!("{reason}\n{}", trap_text(e))
+    }
+}
+
 /// The one-line cause of an execution failure, for a test report, rendered by the seed
 /// (`trapCauseBuild`) from the error's facts: its text, its root cause's and a trap's kind.
 fn trap_text(e: &Error) -> String {
@@ -8258,6 +8368,7 @@ fn test_keep_instance() -> bool {
 /// What the top level prints belongs to no test: it is kept as `top_output`, the file's own
 /// block in the report, including what printed before a top-level trap.
 fn collect_test_file(engine: &Engine, file: &TestFile, stream: bool) -> TestRegistry {
+    let _keep = TrapKeepGuard::keep();
     let sink = TestSink::streaming(stream);
     let failed = |error: String| TestRegistry {
         path: file.path.clone(),
@@ -8289,7 +8400,7 @@ fn collect_test_file(engine: &Engine, file: &TestFile, stream: bool) -> TestRegi
     let (mut store, inst) =
         match instantiate_program(engine, &module, &ext_bools, sink.writer(), Palette::OFF) {
             Ok(pair) => pair,
-            Err(e) => return failed(trap_text(&e)),
+            Err(e) => return failed(trap_text_with_reason(&e)),
         };
     // A module without the protocol exports registered nothing runnable. That is
     // not an error (an empty `*.test.vl` is legal) — it reports as "no tests".
@@ -8357,6 +8468,7 @@ fn run_test_file(
     reg: &TestRegistry,
     selected: &[(usize, i32)],
 ) -> Vec<(usize, TestOutcome)> {
+    let _keep = TrapKeepGuard::keep();
     let bail_all = |msg: &str| -> Vec<(usize, TestOutcome)> {
         selected
             .iter()
@@ -8398,7 +8510,7 @@ fn run_test_file(
                 .announce(&format!("{} (top level, again)", reg.path));
             match instantiate_program(engine, module, &reg.ext_bools, sink.clone(), Palette::OFF) {
                 Ok(pair) => pair,
-                Err(e) => return bail_all(&trap_text(&e)),
+                Err(e) => return bail_all(&trap_text_with_reason(&e)),
             }
         }
     };
@@ -8465,8 +8577,9 @@ fn run_test_file(
                     }
                 }
                 if message.is_empty() {
-                    message = trap_text(&e);
+                    message = trap_text_with_reason(&e);
                 }
+                TRAP_REASON.with(|r| r.borrow_mut().clear());
                 out.push((
                     plan_idx,
                     TestOutcome {
@@ -8491,7 +8604,7 @@ fn run_test_file(
                 ) {
                     Ok(pair) => live = pair,
                     Err(e) => {
-                        let msg = format!("re-instantiating after a trap: {}", trap_text(&e));
+                        let msg = format!("re-instantiating after a trap: {}", trap_text_with_reason(&e));
                         let done: Vec<usize> = out.iter().map(|(k, _)| *k).collect();
                         for &(k, _) in selected {
                             if !done.contains(&k) {

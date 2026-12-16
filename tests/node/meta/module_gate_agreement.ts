@@ -40,6 +40,7 @@ import { ROOT } from "../support/tree.ts";
 
 import {
   hasImports,
+  hasHomeMethod,
   hasTemplateHole,
   MODULE_LINE_KEYWORDS,
   needsModules,
@@ -67,7 +68,7 @@ const CLI_UTIL = "compiler/cli_util.vl";
 const MAIN_RS = "scripts/vl-host/src/main.rs";
 const GATE_TS = "compiler/moduleGate.ts";
 const LSP_CHECKER = "lsp/src/wasmChecker.ts";
-const CORPUS_ORACLE = "tests/support/casesWasmOracle.ts";
+const CORPUS_ORACLE = "scripts/lib/corpus-oracle.vl";
 
 const sorted = (xs: Iterable<string>): string[] => [...new Set(xs)].sort();
 
@@ -191,7 +192,7 @@ test("module-gate: scripts/vl-host/src/main.rs arms exactly the shared keyword s
   const src = read(MAIN_RS);
   const at = src.indexOf("let has_imports = source.lines().any(");
   assert(at >= 0, `${MAIN_RS}: could not find the \`has_imports\` gate — extraction is stale`);
-  const expr = src.slice(at, src.indexOf("has_template_hole(source);", at));
+  const expr = src.slice(at, src.indexOf("has_template_hole(source)", at));
   const arms = sorted([...expr.matchAll(/strip_prefix\("([^"]+)"\)/g)].map((m) => m[1]));
   assert(
     arms.length > 0,
@@ -265,5 +266,24 @@ test("module-gate: no source claims the gate is `import {` only", () => {
         `\`export {\` too (#2182), and that sentence is what made the drift ` +
         `invisible for two releases.`,
     );
+  }
+});
+
+// ── the home-method arm (E11.4 step 3): every copy arms on a `.name(` a home module exports ──
+test("module-gate: all three copies arm on a home-module method spelling", () => {
+  const rs = readFileSync(`${ROOT}/scripts/vl-host/src/main.rs`, "utf8");
+  const vl = readFileSync(`${ROOT}/compiler/cli_util.vl`, "utf8");
+  const ts = readFileSync(`${ROOT}/compiler/moduleGate.ts`, "utf8");
+  if (!/\|\|\s*has_home_method\(source\)/.test(rs)) throw new Error("main.rs: the gate lacks has_home_method");
+  if (!/return cliHasHomeMethod\(s\)/.test(vl)) throw new Error("cli_util.vl: cliNeedsModules lacks cliHasHomeMethod");
+  if (!/\|\|\s*hasHomeMethod\(source\)/.test(ts)) throw new Error("moduleGate.ts: needsModules lacks hasHomeMethod");
+  const cases: [string, boolean][] = [
+    ["xs.includes(2)\n", true],
+    ['"a"\n  .split(",")\n', true],
+    ["p.area()\n", false],
+    ["xs.includes\n", false],
+  ];
+  for (const [src, want] of cases) {
+    if (hasHomeMethod(src) !== want) throw new Error(`hasHomeMethod(${JSON.stringify(src)}): want ${want}`);
   }
 });

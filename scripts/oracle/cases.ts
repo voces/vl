@@ -1,6 +1,6 @@
 // The oracle over `tests/cases`: each `@run` case (a multi-file one from its `entry.vl`) is run and compared with its
 // own `@log` lines, or with its `@trap`. CI proves the compiled program prints those pins
-// (`tests/cases_wasm_*_test.ts`), so a difference here is a pin, the oracle or the spec at fault.
+// (`tests/vl-oracle`), so a difference here is a pin, the oracle or the spec at fault.
 // Kind: oracle
 //
 //   node scripts/oracle/oracle.ts cases [--write-baseline] [--json OUT]
@@ -110,7 +110,7 @@ export function caseVerdicts(shard?: { k: number; n: number }): CaseRow[] {
 // The checker's adoption verdicts (`adoptions.txt`, one `<case>\t<line>\t<name>\tkept|undone`
 // line per literal binding an adoption reached): the one checker-sourced fact (interp.ts
 // `undoneAdoptions`). `--write-adoptions` regenerates it from the compiler (the host binary and the
-// seed); the corpus oracle's shards (tests/support/casesWasmOracle.ts) red when it is stale.
+// seed); the corpus oracle (scripts/lib/corpus-oracle.vl) red when it is stale.
 export const ADOPTIONS = new URL("./adoptions.txt", import.meta.url);
 type Adoption = { line: number; name: string; kept: boolean; ty: string };
 export function loadAdoptions(): Map<string, Adoption[]> {
