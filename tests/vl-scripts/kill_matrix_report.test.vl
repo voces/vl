@@ -1,6 +1,6 @@
-// scripts/kill-matrix/report.vl over hand-made runs: a failure registered through a tests/support/
-// helper is credited to the test file its stack names, a directory that is not a mutant (a claim,
-// the tool dir) is not listed as one, and a `vl test` row is split into the files its report names.
+// scripts/kill-matrix/report.vl over hand-made runs: a directory that is not a mutant (a claim, the
+// tool dir) is not graded, a sole catch and the greedy drop list follow each row's cost, and a
+// `vl test` row is split into the files its report names.
 
 import { fail, it } from "std:test"
 import { decodeUtf8Lossy } from "std:utf8"
@@ -23,24 +23,6 @@ function write(dir: string, path: string, text: string) {
   const at = path.lastIndexOf("/")
   makeDir(dir + "/" + path.slice(0, at))
   writeIn(dir, path, text)
-}
-
-function junit(cases: string): string {
-  return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites>\n"
-    + cases
-    + "\n</testsuites>\n"
-}
-
-function tc(name: string, cls: string, failure: string): string {
-  let body = ""
-  if failure != "" { body = "<failure message=\"x\">" + failure + "</failure>" }
-  return "<testcase name=\""
-    + name
-    + "\" classname=\"./"
-    + cls
-    + "\" time=\"0.5\">"
-    + body
-    + "</testcase>"
 }
 
 type Res = { code: i32, out: string, json: string }
@@ -88,63 +70,18 @@ function want(what: string, w: string, got: string) {
   if got != w { fail(what + "\n  want: " + w + "\n  got:  " + got) }
 }
 
-it(
-  "kill-matrix report: a helper-registered failure belongs to its test file",
-  () => {
-    const dir = scratchDir("kill-matrix-report")
-    const passing = [
-      tc("helped", "tests/support/concurrentTests.ts", ""),
-      tc("oracle case", "tests/support/casesWasmOracle.ts", ""),
-      tc("plain", "tests/plain_test.ts", ""),
-    ].join(
-      "\n",
-    )
-    write(dir, "pristine/logs/j1.xml", junit(passing))
-    write(dir, "pristine/status", "gate-rc=0\n")
-    write(dir, "m1/status", "gate-rc=1\n")
-    write(
-      dir,
-      "m1/logs/j1.xml",
-      junit(
-        [
-          tc(
-            "helped",
-            "tests/support/concurrentTests.ts",
-            "at Array.fn (file:///w/tests/owner_escape_test.ts:130:19)",
-          ),
-          tc(
-            "oracle case",
-            "tests/support/casesWasmOracle.ts",
-            "at assertCase (file:///w/tests/support/casesWasmOracle.ts:527:15)",
-          ),
-          tc("plain", "tests/plain_test.ts", ""),
-        ].join(
-          "\n",
-        ),
-      ),
-    )
-    write(dir, ".claim-m1/owner", "1\n")
-    write(dir, "bin/wasm-tools", "")
-    const r = report(dir)
-    want(
-      "caught by",
-      "file:tests/owner_escape_test.ts file:tests/support/casesWasmOracle.ts",
-      caughtM1(r.json),
-    )
-    const head = split(r.out, "\n")[0]
-    if !head.endsWith(": 1 graded, 0 not graded") {
-      fail("summary\n  want: ...: 1 graded, 0 not graded\n  got:  " + head)
-    }
-  },
-)
-
 // gate.log's table line for a row, its name in 22 columns.
 function row(name: string, ok: boolean): string {
+  return rowAt(name, ok, "4.00")
+}
+
+// The same, its CPU seconds `cpu`.
+function rowAt(name: string, ok: boolean, cpu: string): string {
   let n = name
   while n.length < 22 { n = n + " " }
   let result = "FAILED"
   if ok { result = "ok" }
-  return n + "     2.0s    4.00s  " + result + "\n"
+  return n + "     2.0s    " + cpu + "s  " + result + "\n"
 }
 
 function vlReport(failing: boolean): string {
@@ -189,6 +126,48 @@ it(
     // The row's 4.00 CPU-s is shared by test count: a.test.vl has 3 of the 5 tests.
     if !r.json.includes("\"file:tests/vl/a.test.vl\": 2.4") {
       fail("want a.test.vl's cost to be 3/5 of its row's, got:\n" + r.json)
+    }
+  },
+)
+
+it(
+  "kill-matrix report: only mutant dirs are graded, and a sole catch keeps its row from the drop list",
+  () => {
+    const dir = scratchDir("kill-matrix-report-rows")
+    write(
+      dir,
+      "pristine/gate.log",
+      rowAt("tsc", true, "8.00") + rowAt("lint", true, "1.00"),
+    )
+    write(dir, "pristine/status", "gate-rc=0\n")
+    // m1 is caught by both rows; m2 by `lint` alone.
+    write(
+      dir,
+      "m1/gate.log",
+      rowAt("tsc", false, "8.00") + rowAt("lint", false, "1.00"),
+    )
+    write(dir, "m1/status", "gate-rc=1\n")
+    write(
+      dir,
+      "m2/gate.log",
+      rowAt("tsc", true, "8.00") + rowAt("lint", false, "1.00"),
+    )
+    write(dir, "m2/status", "gate-rc=1\n")
+    write(dir, ".claim-m1/owner", "1\n")
+    write(dir, "bin/wasm-tools", "")
+    const r = report(dir)
+    want("caught by", "row:lint row:tsc", caughtM1(r.json))
+    const head = split(r.out, "\n")[0]
+    if !head.endsWith(": 2 graded, 0 not graded") {
+      fail("summary\n  want: ...: 2 graded, 0 not graded\n  got:  " + head)
+    }
+    if !r.out.includes("sole 1 (m2)") {
+      fail("want `lint` credited with m2 as its sole catch, got:\n" + r.out)
+    }
+    // tsc is the costlier and every catch of it has another catcher; lint is m2's only one.
+    const drop = r.json.slice(r.json.indexOf("\"dropped\""), r.json.length)
+    if !drop.includes("\"row:tsc\"") || drop.includes("\"row:lint\"") {
+      fail("want row:tsc dropped and row:lint kept, got:\n" + r.json)
     }
   },
 )

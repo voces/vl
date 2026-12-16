@@ -7,10 +7,9 @@
 //
 //   vl run scripts/kill-matrix/report.vl -- [DIR] [--json OUT]
 //
-// A CHECK is a gate.sh row, except that a row running `deno test` (its junit) or `vl test` (the
-// report its log holds) is split into its test files. A row's cost is its CPU seconds in the
-// pristine run; a junit file's is its summed test seconds there, and a `vl test` file's is its
-// row's CPU shared by test count, since `vl test` reports no per-file time.
+// A CHECK is a gate.sh row, except that a row running `vl test` (the report its log holds) is
+// split into its test files. A row's cost is its CPU seconds in the pristine run; a `vl test`
+// file's is its row's CPU shared by test count, since `vl test` reports no per-file time.
 
 import { ENOENT, IoError, listDir, readTextFile, writeTextFile } from "std:fs"
 import { programArgs } from "std:args"
@@ -32,20 +31,15 @@ import {
 import { die, isDir, jsonStr } from "../lib/common"
 
 type Row = { name: string, ok: boolean, cpu: f64 }
-type File = { name: string, ok: boolean, secs: f64 }
 // One `vl test` file in a row's report: its tests, and whether any failed.
 type VlFile = { name: string, tests: i32, failed: boolean }
 type VlRow = { row: string, files: VlFile[] }
-type Run = { rows: Row[], files: File[], vl: VlRow[] }
+type Run = { rows: Row[], vl: VlRow[] }
 type Cost = { key: string, v: f64 }
 type Caught = { mutant: string, checks: string[] }
 
-const DENO_ROWS = [
-  "deno task test", "ci-native", "scaling shape", "inventory refs",
-]
-
-// A missing file reads as empty. Any other failure stops the report: a junit too large for one
-// string once read as empty, and its mutant graded SURVIVED though its row failed.
+// A missing file reads as empty. Any other failure stops the report: a log too large for one
+// string read as empty would grade its mutant SURVIVED though its row failed.
 function read(p: string): string {
   const t = readTextFile(p)
   if t is IoError {
@@ -114,131 +108,6 @@ function tableRow(l: string): Row | null {
   return null
 }
 
-function isWord(c: i32): boolean {
-  return (c >= 48 && c <= 57)
-    || (c >= 65 && c <= 90)
-    || (c >= 97 && c <= 122)
-    || c == 95
-}
-
-// Whether `s` holds `<tag` followed by a word boundary.
-function hasTag(s: string, tag: string): boolean {
-  const pat = "<" + tag
-  let from = 0
-  while true {
-    const k = indexOfFrom(s, pat, from)
-    if k < 0 { return false }
-    const e = k + pat.length
-    if e >= s.length || !isWord(s[e]) { return true }
-    from = k + 1
-  }
-}
-
-// The value of the first `<key>="…"` in `attrs`, or null.
-function attr(attrs: string, key: string): string | null {
-  const k = indexOfFrom(attrs, key + "=\"", 0)
-  if k < 0 { return null }
-  const s = k + key.length + 2
-  const e = indexOfFrom(attrs, "\"", s)
-  if e < 0 { return null }
-  return attrs.slice(s, e)
-}
-
-function isJunit(n: string): boolean {
-  if !startsWith(n, "j") || !endsWith(n, ".xml") || n.length < 6 {
-    return false
-  }
-  let i = 1
-  while i < n.length - 4 {
-    if n[i] < 48 || n[i] > 57 { return false }
-    i = i + 1
-  }
-  return true
-}
-
-// A test registered by a helper under tests/support/ carries the helper's classname; its catch
-// belongs to the test file in its failure's stack (`/tests/<x>_test.ts:<n>`). A helper whose
-// stack names no test file (the corpus oracle's shards) keeps the helper's name.
-function owner(cls: string, body: string): string {
-  if !startsWith(cls, "tests/support/") { return cls }
-  let from = 0
-  while true {
-    const k = indexOfFrom(body, "/tests/", from)
-    if k < 0 { return cls }
-    let i = k + 7
-    while i < body.length {
-      const c = body[i]
-      if c == 47 || c == 58 || c == 32 || c == 9 || c == 10 || c == 13 { break }
-      i = i + 1
-    }
-    const seg = body.slice(k + 1, i)
-    if endsWith(seg, "_test.ts")
-      && seg.length > 14
-      && i < body.length
-      && body[i] == 58
-      && i + 1 < body.length
-      && body[i + 1] >= 48
-      && body[i + 1] <= 57 {
-      return seg
-    }
-    from = k + 1
-  }
-}
-
-function fileAt(files: File[], name: string): i32 {
-  let i = 0
-  while i < files.length {
-    if files[i].name == name { return i }
-    i = i + 1
-  }
-  return -1
-}
-
-function addJunit(files: File[], x: string) {
-  let from = 0
-  while true {
-    const k = indexOfFrom(x, "<testcase", from)
-    if k < 0 { return }
-    const a = k + 9
-    if a < x.length && isWord(x[a]) {
-      from = a
-      continue
-    }
-    const gt = indexOfFrom(x, ">", a)
-    if gt < 0 { return }
-    let attrs = x.slice(a, gt)
-    let body = ""
-    from = gt + 1
-    if gt > a && x[gt - 1] == 47 {
-      attrs = x.slice(a, gt - 1)
-    } else {
-      const end = indexOfFrom(x, "</testcase>", gt + 1)
-      if end < 0 { return }
-      body = x.slice(gt + 1, end)
-      from = end + 11
-    }
-    let cls = attr(attrs, "classname") ?? ""
-    if startsWith(cls, "./") { cls = cls.slice(2, cls.length) }
-    const secs = num(attr(attrs, "time") ?? "")
-    const failed = hasTag(body, "failure") || hasTag(body, "error")
-    let at = fileAt(files, cls)
-    if at < 0 {
-      files.push({ name: cls, ok: true, secs: 0.0 })
-      at = files.length - 1
-    }
-    files[at].secs = files[at].secs + secs
-    if failed {
-      const o = owner(cls, body)
-      const oi = fileAt(files, o)
-      if oi < 0 {
-        files.push({ name: o, ok: false, secs: 0.0 })
-      } else {
-        files[oi].ok = false
-      }
-    }
-  }
-}
-
 // The `vl test` report in a row's log: each `<path>.test.vl` line and its `  ok ` and
 // `  FAIL ` lines. Empty when the log holds no `N file(s) · N passed · N failed` summary.
 function vlReport(log: string): VlFile[] {
@@ -278,10 +147,8 @@ function parse(d: string): Run {
       }
     }
   }
-  const files: File[] = []
   const vl: VlRow[] = []
   for n in names(d + "/logs") {
-    if isJunit(n) { addJunit(files, read("\{d}/logs/\{n}")) }
     if endsWith(n, ".name") {
       const base = n.slice(0, n.length - 5)
       const fs = vlReport(read("\{d}/logs/\{base}.log"))
@@ -290,7 +157,7 @@ function parse(d: string): Run {
       }
     }
   }
-  return { rows: rows, files: files, vl: vl }
+  return { rows: rows, vl: vl }
 }
 
 function has(xs: string[], x: string): boolean {
@@ -379,11 +246,8 @@ function main(argv: string[]) {
   for v in pristine.vl { vlRows.push(key22(v.row)) }
   const costs: Cost[] = []
   for r in pristine.rows {
-    if !has(DENO_ROWS, r.name) && !has(vlRows, r.name) {
-      setCost(costs, "row:" + r.name, r.cpu)
-    }
+    if !has(vlRows, r.name) { setCost(costs, "row:" + r.name, r.cpu) }
   }
-  for f in pristine.files { setCost(costs, "file:" + f.name, f.secs) }
   for v in pristine.vl {
     const row = rowOf(pristine, v.row)
     let total = 0
@@ -425,14 +289,7 @@ function main(argv: string[]) {
     const s: string[] = []
     for row in r.rows {
       if row.ok || has(pristineRed, row.name) { continue }
-      if !has(DENO_ROWS, row.name) && !has(vlRows, row.name) {
-        addOnce(s, "row:" + row.name)
-      }
-    }
-    for f in r.files {
-      if f.ok { continue }
-      const p = fileAt(pristine.files, f.name)
-      if p < 0 || pristine.files[p].ok { addOnce(s, "file:" + f.name) }
+      if !has(vlRows, row.name) { addOnce(s, "row:" + row.name) }
     }
     // A `vl test` row that failed with no file failing (the runner itself broke) is the row's catch.
     for vr in vlRows {
@@ -451,9 +308,7 @@ function main(argv: string[]) {
           }
         }
       }
-      if red && !named && !has(DENO_ROWS, vr) && !has(pristineRed, vr) {
-        addOnce(s, "row:" + vr)
-      }
+      if red && !named && !has(pristineRed, vr) { addOnce(s, "row:" + vr) }
     }
     caught.push({ mutant: n, checks: s })
   }
