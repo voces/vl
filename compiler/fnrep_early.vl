@@ -28,7 +28,12 @@ import { instCallReachFull } from "./inst_call_reach"
 import { nodeIsValueJoin, valueJoinArmValues } from "./emit_ty_canon"
 import { parenPeelIx } from "./check_places"
 import { builtinMethodRunsArgs, callArgPlaces } from "./check_callee"
-import { elabFnSetOf, elabFnSetTyMintSet, fnSetTwinAt } from "./check_elab_cap"
+import {
+  elabFnSetOf,
+  elabFnSetTyMintSet,
+  fnSetTwinAt,
+  fnTagLeafJoin,
+} from "./check_elab_cap"
 import { substTyDeep } from "./check_relate_core"
 import { arrowHolePrefix } from "./check_arrow_facts"
 import { tyToStr } from "./check_types"
@@ -87,6 +92,11 @@ let feFrameParams: i32[] = []
 let feSlotTy: {[i32]: i32} = Map()
 // Each parameter place that holds functions only at its slots.
 let feContPk: {[string]: boolean} = Map()
+// Each member value moved into a place, and each promoted class's twin type by its root.
+let feMemberMoves: {node: i32, decl: i32, place: i32}[] = []
+let feTwinTyAt: {[i32]: i32} = Map()
+// The first signature each place is called at, per frame-independent place name.
+let feCallSig: {[string]: string} = Map()
 // Each place a slot producer wrote as a call's argument would (`fnrepEarlyMoveSlot`).
 let feWrittenP: {[i32]: boolean} = Map()
 let feSlotWritten: {[i32]: boolean} = Map()
@@ -111,6 +121,9 @@ export function fnrepEarlyReset() {
   feExt = Map()
   feSlotTy = Map()
   feContPk = Map()
+  feMemberMoves = []
+  feTwinTyAt = Map()
+  feCallSig = Map()
   feWrittenP = Map()
   feSlotWritten = Map()
   feSlotRep = Map()
@@ -198,6 +211,27 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
       feResultTy[k] = rt
     }
     k = k + 1
+  }
+  // A call through an id reaches a member's instance at the call's signature, so every instance of
+  // one declaration at one signature holds each parameter as one class.
+  const bySig: {[string]: string} = Map()
+  for pk, pt in pty {
+    const kk = pkK[pk] ?? -1
+    const dn = if kk >= 0 { nodeAt(ekDecl[kk]) } else { null }
+    let sig = i32ToStr(ekDecl[kk]) + "|" + i32ToStr(pkI[pk] ?? -1) + "("
+    let a = 0
+    while dn is FuncDecl && a < dn.fnParams.length {
+      sig = sig
+        + tyToStr(
+        nonNullTy(
+          substTyDeep(nodeTyIxOf(dn.fnParams[a]), ekNames[kk], ekTys[kk]),
+        ),
+      )
+        + ","
+      a = a + 1
+    }
+    const had = bySig[sig] ?? ""
+    if had == "" { bySig[sig] = pk } else { earlyJoin(earlyP(had), earlyP(pk)) }
   }
   // The module scope is the frame with no key; each instance's body is its own frame.
   const rn = if rootIx >= 0 && rootIx < P.nodes.length { nodeAt(rootIx) } else { null }
@@ -310,7 +344,12 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   // in its instance's binding, to its members' set at the class's storage.
   for pk, pt in pty {
     earlyRetypeParam(pkK[pk] ?? -1, pkI[pk] ?? -1, pt, feRep[pk] ?? "")
+  }  // Each declared function moved into a promoted class is read as its member's id there.
+  for mv in feMemberMoves {
+    const tt = feTwinTyAt[pcFind(fePc, mv.place)] ?? -1
+    if tt >= 0 { fnTagLeafJoin(mv.node, mv.decl, tt) }
   }
+
   return 0
 }
 
@@ -334,10 +373,18 @@ function earlyRetypeParam(k: i32, i: i32, pt: i32, rep: string) {
     feWhy.push("fnrep early retype unbound")
     return 0
   }
-  ekTys[k][j] = elabFnSetTyMintSet(t, fnSetTwinAt(elabFnSetOf(t), want))
+  const tt = elabFnSetTyMintSet(t, fnSetTwinAt(elabFnSetOf(t), want))
+  ekTys[k][j] = tt
+  feTwinTyAt[pcFind(fePc, earlyP(i32ToStr(k) + "|" + i32ToStr(i)))] = tt
   feWhy.push(
     "fnrep early retype " + (if want { "to-id" } else { "to-closure" }),
   )
+  return 0
+}
+
+// Notes value node `v`, a read or creation of member declaration `d`, moved into place `pk`.
+function earlyMemberMove(v: i32, d: i32, pk: i32) {
+  feMemberMoves.push({ node: v, decl: d, place: pk })
   return 0
 }
 
@@ -537,6 +584,25 @@ function earlyFrame(
         }
       }
       feMoved[parenPeelIx(xn.callFn)] = true
+      // A place called at two signatures holds a bundle, not one id: its class is external.
+      const cp = earlyPlaceOf(parenPeelIx(xn.callFn), params, k)
+      if cp != "" {
+        let sig = ""
+        for a in xn.callArgs {
+          const at = nodeTyIxOf(a)
+          sig = sig
+            + tyToStr(
+            if k >= 0 && at >= 0 { substTyDeep(at, ekNames[k], ekTys[k]) } else { at },
+          )
+            + ","
+        }
+        const had = feCallSig[cp] ?? sig
+        feCallSig[cp] = had
+        if had != sig {
+          feWhy.push("fnrep early external two-signatures")
+          feExt[earlyP(cp)] = true
+        }
+      }
       // The arguments a reached instance's parameters take, a method call's receiver first; a
       // call no instance reaches in full hands its arguments where no decision follows them.
       for k2 in instCallReachFull(x, k) {
@@ -605,7 +671,10 @@ function earlyResultsEscape(x: i32, k: i32) {
 function earlyMove(pk: i32, v0: i32, params: i32[], k: i32) {
   const v = parenPeelIx(v0)
   const vn = if v >= 0 && v < P.nodes.length { nodeAt(v) } else { null }
-  if vn is FuncDecl { return 0 }
+  if vn is FuncDecl {
+    earlyMemberMove(v, v, pk)
+    return 0
+  }
   if nodeIsValueJoin(v) {
     for arm in valueJoinArmValues(v) { earlyMove(pk, arm, params, k) }
     return 0
@@ -627,7 +696,10 @@ function earlyMove(pk: i32, v0: i32, params: i32[], k: i32) {
     feMoved[v] = true
     const d = identDeclOf(v)
     const dd = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
-    if dd is FuncDecl { return 0 }
+    if dd is FuncDecl {
+      earlyMemberMove(v, d, pk)
+      return 0
+    }
     const pj = i32ListIndexOf(params, d)
     const own = if pj >= 0 { i32ToStr(k) + "|" + i32ToStr(pj) } else if dd is LetDecl { earlyLocal(k, d) } else { "" }
     if own != "" {
