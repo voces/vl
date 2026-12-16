@@ -1,0 +1,257 @@
+// Joining a string chain's parts (docs/architecture/strings.md, "Building is chosen at emit, per
+// site"): the n-ary concat, the site-cached append and the in-place accumulator all take their
+// parts through one pop prologue (`strPartsPop`) and read each part's backing, start and length
+// through one accessor (`strPartField`), so a part held as a view in locals is one rule for all.
+import {
+  fbArrayCopy,
+  fbArrayLen,
+  fbArrayNewDefault,
+  fbCall,
+  fbEnd,
+  fbGlobalGet,
+  fbGlobalSet,
+  fbI32Bin,
+  fbI32Const,
+  fbI32Eqz,
+  fbIf,
+  fbLocalGet,
+  fbLocalSet,
+  fbLocalTee,
+  fbRefEq,
+  fbSelect,
+  fbStrBack,
+  fbStrLen,
+  fbStrNew,
+  fbStrStart,
+} from "./emit_bytes"
+import { helpStrConcatFn, sBackTy, synthSitePairIdx } from "./emit_state"
+import { strScr } from "./emit_union_casts"
+import { strCatSlot, strSiteIsGlobal, strSiteSlot } from "./wasmEmit"
+
+// Pops the `n` parts on the stack into their slots, last first; part `i` held in view locals
+// (`views[i]` three locals: backing, start, length) pushed nothing and is skipped.
+export function strPartsPop(n: i32, views: i32[][]) {
+  let j = n - 1
+  while j >= 0 {
+    if !partIsView(views, j) { fbLocalSet(strCatSlot(j)) }
+    j = j - 1
+  }
+  return 0
+}
+
+// Whether part `i` is held in three view locals rather than a slot.
+function partIsView(views: i32[][], i: i32): boolean {
+  return i < views.length && views[i].length == 3
+}
+
+// Header field `f` (0 backing, 1 start, 2 length) of part `i`: its view local, or its slot's.
+export function strPartField(views: i32[][], i: i32, f: i32) {
+  if partIsView(views, i) {
+    fbLocalGet(views[i][f])
+    return 0
+  }
+  fbLocalGet(strCatSlot(i))
+  if f == 0 { fbStrBack() } else if f == 1 { fbStrStart() } else { fbStrLen() }
+  return 0
+}
+
+// Copies part `i` into the backing in `dst` at the offset in `at`.
+function partCopy(views: i32[][], i: i32, dst: i32, at: i32) {
+  fbLocalGet(dst)
+  fbLocalGet(at)
+  strPartField(views, i, 0)
+  strPartField(views, i, 1)
+  strPartField(views, i, 2)
+  fbArrayCopy(sBackTy(), sBackTy())
+  return 0
+}
+
+// Joins the `n` string parts on the stack: one is the value, two go through the shared
+// `__str_concat__` helper, more through one sized copy (`strCatN`).
+export function strCatTail(n: i32) {
+  const none: i32[][] = []
+  if n > 2 { return strCatN(n, none) }
+  if n == 2 { fbCall(helpStrConcatFn()) }
+  return 0
+}
+
+// An n-part (n >= 3) string chain, its parts evaluated left to right (each exactly once, in source
+// order): sum their lengths, allocate one exact-fit backing, copy each part in at a running offset,
+// and wrap one header. Every part reaches the stack before any slot is written (§G6).
+function strCatN(n: i32, views: i32[][]) {
+  strPartsPop(n, views)
+  strPartField(views, 0, 2)
+  let k = 1
+  while k < n {
+    strPartField(views, k, 2)
+    fbI32Bin(106) // i32.add
+    k = k + 1
+  }
+  fbLocalTee(strScr() + 3) // strScrI0 = the total length
+  fbArrayNewDefault(sBackTy())
+  fbLocalSet(strScr() + 2) // strScrOut = the one exact-fit backing
+  fbI32Const(0)
+  fbLocalSet(strScr() + 4) // strScrI1 = the running destination offset
+  let m = 0
+  while m < n {
+    partCopy(views, m, strScr() + 2, strScr() + 4)
+    if m + 1 < n {
+      fbLocalGet(strScr() + 4)
+      strPartField(views, m, 2)
+      fbI32Bin(106) // i32.add
+      fbLocalSet(strScr() + 4)
+    }
+    m = m + 1
+  }
+  fbLocalGet(strScr() + 2)
+  fbI32Const(0)
+  fbLocalGet(strScr() + 3)
+  fbStrNew()
+  return 0
+}
+
+// A site's buffer or frontier read and write: a local, or the module global of a site outside a loop.
+function siteGet(i: i32, glob: boolean) {
+  if glob { fbGlobalGet(i) } else { fbLocalGet(i) }
+  return 0
+}
+function siteSet(i: i32, glob: boolean) {
+  if glob { fbGlobalSet(i) } else { fbLocalSet(i) }
+  return 0
+}
+
+// Joins the `n` string parts on the stack into site `binIx`'s buffer under `mode`.
+export function strSiteCatTail(n: i32, mode: i32, binIx: i32) {
+  const views: i32[][] = []
+  strPartsPop(n, views)
+  const glob = strSiteIsGlobal(binIx)
+  const sb = if glob { synthSitePairIdx(binIx) } else { strSiteSlot(binIx) }
+  const se = sb + 1
+  let acc = 0
+  if mode == 2 { acc = n - 1 }
+  // I0 = the added length: every part but the accumulator.
+  fbI32Const(0)
+  let k = 0
+  while k < n {
+    if k != acc {
+      strPartField(views, k, 2)
+      fbI32Bin(106) // i32.add
+    }
+    k = k + 1
+  }
+  fbLocalSet(strScr() + 3)
+  strPartField(views, acc, 2)
+  fbLocalSet(strScr() + 4) // I1 = the accumulator's length
+  strPartField(views, acc, 1)
+  fbLocalSet(strScr() + 6) // I3 = its start
+  strPartField(views, acc, 0)
+  fbLocalSet(strScr() + 2) // OUT = its backing
+  // I2 = ours: this site's buffer, and a view whose edge is the frontier.
+  fbLocalGet(strScr() + 2)
+  siteGet(sb, glob)
+  fbRefEq()
+  fbLocalGet(strScr() + 6)
+  if mode == 1 {
+    fbLocalGet(strScr() + 4)
+    fbI32Bin(106)
+  }
+  siteGet(se, glob)
+  fbI32Bin(70)  // i32.eq
+  fbI32Bin(113) // i32.and
+  fbLocalSet(strScr() + 5)
+  // Grow unless ours and the slack on the growing side holds the parts.
+  fbLocalGet(strScr() + 5)
+  if mode == 1 {
+    fbLocalGet(strScr() + 6)
+    fbLocalGet(strScr() + 4)
+    fbI32Bin(106)
+    fbLocalGet(strScr() + 3)
+    fbI32Bin(106)
+    fbLocalGet(strScr() + 2)
+    fbArrayLen()
+    fbI32Bin(76) // i32.le_s
+  } else {
+    fbLocalGet(strScr() + 6)
+    fbLocalGet(strScr() + 3)
+    fbI32Bin(78) // i32.ge_s
+  }
+  fbI32Bin(113)
+  fbI32Eqz()
+  fbIf(64) // void
+  fbLocalGet(strScr() + 2)
+  fbLocalSet(strScr() + 7) // ABK = the old backing
+  fbLocalGet(strScr() + 4)
+  fbLocalGet(strScr() + 3)
+  fbI32Bin(106)
+  fbI32Const(1)
+  fbI32Bin(116)
+  fbI32Const(16)
+  fbI32Bin(106) // 2 * (len + added) + 16: a full hit doubles
+  fbLocalGet(strScr() + 4)
+  fbLocalGet(strScr() + 3)
+  fbI32Bin(106) // len + added: a miss is exact-fit
+  fbLocalGet(strScr() + 5)
+  fbSelect()
+  fbArrayNewDefault(sBackTy())
+  fbLocalTee(strScr() + 2)
+  siteSet(sb, glob)
+  if mode == 2 {
+    // A prepend buffer keeps its value at the END, its slack in front.
+    fbLocalGet(strScr() + 2)
+    fbArrayLen()
+    fbLocalGet(strScr() + 4)
+    fbI32Bin(107) // i32.sub
+    fbLocalSet(strScr() + 5)
+  } else {
+    fbI32Const(0)
+    fbLocalSet(strScr() + 5)
+  }
+  fbLocalGet(strScr() + 2)
+  fbLocalGet(strScr() + 5)
+  fbLocalGet(strScr() + 7)
+  fbLocalGet(strScr() + 6)
+  fbLocalGet(strScr() + 4)
+  fbArrayCopy(sBackTy(), sBackTy())
+  fbLocalGet(strScr() + 5)
+  fbLocalSet(strScr() + 6)
+  fbEnd()
+  // I3 becomes the result's start and I2 the first write offset; SE the new frontier.
+  if mode == 1 {
+    fbLocalGet(strScr() + 6)
+    fbLocalGet(strScr() + 4)
+    fbI32Bin(106)
+    fbLocalTee(strScr() + 5)
+    fbLocalGet(strScr() + 3)
+    fbI32Bin(106)
+    siteSet(se, glob)
+  } else {
+    fbLocalGet(strScr() + 6)
+    fbLocalGet(strScr() + 3)
+    fbI32Bin(107)
+    fbLocalTee(strScr() + 6)
+    fbLocalTee(strScr() + 5)
+    siteSet(se, glob)
+  }
+  let m = 0
+  let left = n - 1
+  while m < n {
+    if m != acc {
+      partCopy(views, m, strScr() + 2, strScr() + 5)
+      left = left - 1
+      if left > 0 {
+        fbLocalGet(strScr() + 5)
+        strPartField(views, m, 2)
+        fbI32Bin(106)
+        fbLocalSet(strScr() + 5)
+      }
+    }
+    m = m + 1
+  }
+  fbLocalGet(strScr() + 2)
+  fbLocalGet(strScr() + 6)
+  fbLocalGet(strScr() + 4)
+  fbLocalGet(strScr() + 3)
+  fbI32Bin(106)
+  fbStrNew()
+  return 0
+}
