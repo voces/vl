@@ -2,6 +2,7 @@ import { gTrapFlushIdx } from "./trap_flush"
 import { genericAliasFeOf, genericAliasReset } from "./generic_alias"
 import { tplIntHoleArg, tplIntoSlot } from "./tpl_hole"
 import { oiOf, ovOf } from "./ir"
+import { nodeTyInstRederive } from "./check_node_tys"
 import { retStorageMismatch } from "./ret_storage"
 import { fnrepEarlyCensus } from "./fnrep_early"
 import { tagSetAtPos } from "./tag_set_at"
@@ -267,6 +268,8 @@ import {
   IsExpr,
   LetDecl,
   LoopVar,
+  blockWalkOf,
+  walkLoopVars,
   Member,
   NullLit,
   NumLit,
@@ -958,6 +961,10 @@ import {
   readNarrowedStoreAt,
   storageReadEnter,
   storageReadLeave,
+  elabKeyAtPos,
+  elabWalkCopiesAt,
+  elabWalkCopyOvSet,
+  elabWalkVarAt,
 } from "./emit_elab"
 import {
   ifJoinAdaptsScalar,
@@ -7097,6 +7104,16 @@ function identRead(b: i32[], n: Ident, ix: i32, rep: i32, cell: boolean): Opnd {
   const d = identDeclOf(ix)
   if d < 0 { return irBMiss("unresolved read") }
   const dn = nodeAt(d)
+  // A field walk's `f.name` and `f.index` are its copy's constants (T9.12).
+  if dn is LoopVar && walkLoopVars.has(dn.lvLoop) {
+    const wv = elabWalkVarAt(d, elabKeyAtPos(fnStmtsPosOf(ibFnIx)))
+    if wv < 0 { return irBMiss("walk variable outside its copy") }
+    if dn.lvSlot == 1 {
+      const io: Opnd = oiOf(rep, wv as i64)
+      return io
+    }
+    return strLit(wv, rep)
+  }
   // A header's read of an outer binding stored at an open function type holds one instance's
   // closure, not this instance's: the slot keeps the clone, whose read mono pointed at its own.
   if ibHeaderKey >= 0 && dn is LetDecl && !ownBinding(d) {
@@ -24179,9 +24196,25 @@ function stmtNode(b: i32[], ix: i32, sibs: i32[], pos: i32) {
   return r
 }
 
+// A field walk's block (functions.md T9.12) is built once per copy, each read at the copy's key.
+function walkBlock(b: i32[], n: Block): i32 {
+  const pos = fnStmtsPosOf(ibFnIx)
+  const k = elabKeyAtPos(pos)
+  for c in elabWalkCopiesAt(blockWalkOf(n), k) {
+    elabWalkCopyOvSet(pos, c)
+    nodeTyInstRederive()
+    stmtRun(b, n.blkStmts.slice(2))
+    elabWalkCopyOvSet(pos, -1)
+    nodeTyInstRederive()
+    if ibMiss != "" { return 0 }
+  }
+  return 0
+}
+
 function stmtNodeIn(b: i32[], ix: i32, sibs: i32[], pos: i32) {
   if ibMiss != "" { return 0 }
   const n = nodeAt(ix)
+  if n is Block && blockWalkOf(n) >= 0 { return walkBlock(b, n) }
   if n is Block {
     stmtRun(b, n.blkStmts)
     return 0
