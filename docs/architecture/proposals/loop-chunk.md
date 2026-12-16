@@ -40,12 +40,14 @@ baseline tier for its whole life.
 - **Driver:** in the loop's place, a loop that calls the chunk with the carried locals, stores its
   results, and on status 0 calls again; on any other status it leaves and repeats the exit that
   status names.
-- **Chunk parameters and results:** the results are the status, the loop's own results, the
-  values of every branch that leaves the loop, and every local the loop writes that the loop or
-  the rest of the function reads. The parameters are every local the loop reads and every result
-  local, so a local the loop writes on some statuses only comes back unchanged on the others. A
-  loop with block-type parameters takes them as locals. Liveness is read from `local.get`,
-  `local.set` and `local.tee`, the only accesses wasm has to a local.
+- **Chunk parameters and results:** from one backward liveness walk over the function's
+  structured body (loop heads to a fixpoint). The results are the status, the loop's own results,
+  the values of every exit, and every local the loop writes that is live at its head, after it,
+  or at an exit's target. The parameters are the locals the loop reads that are live at its head,
+  every result local (so a local written on some paths only comes back unchanged on the others),
+  each non-null local the loop reads before a set the validator counts inside it, then the copy
+  choice. A dead temporary is never carried, so the optimiser keeps removing its stores and
+  melting the records it holds. A loop with block-type parameters takes them as locals.
 - **Exits:** every instruction whose target label lies outside the loop (`br`, `br_if`, each
   `br_table` target, `br_on_*`, a `try_table` catch clause), every `return`, and every
   `return_call*`, which becomes a `call` and then a status return. Each distinct exit is a status;
@@ -101,10 +103,12 @@ baseline tier for its whole life.
 
 ## How it is checked
 
-On emitted bytes: over the corpus built with `vl build -O`, every loop of a function in
-`runOnceSet` is a driver, and every chunk has the counter test at its loop head and a
-`--no-inline` mark. The chunked and unchunked builds of each corpus program print the same
-output.
+`tests/vl-opt/release_chunk.test.vl`: fixtures for each exit kind, nesting, carried references
+and floats, built at both rungs with the step and with `$VL_OPT_NO_CHUNK`; both print the
+fixture's log, the chunked module holds a named chunk and its counter, and the control holds
+none. The shape suites (`release_shape`, `release_loops`, `release_melt`, `release_inline`,
+`view_bounds_shape`) build with `$VL_OPT_NO_CHUNK`: they pin the optimiser's own choices, and a
+chunk adds a function and carried values by design.
 
 ## Status and gaps
 
