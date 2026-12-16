@@ -2141,6 +2141,8 @@ let ibRangeImmVal: i32[] = []
 // The variable a partial unroll's copy reads its loop variable off, as `base + val`; -1 where
 // `val` is a full unroll's constant.
 let ibRangeImmBase: i32[] = []
+// The loop depth (an index of `ibLoopBrk`) of each copy's loop.
+let ibRangeImmLoop: i32[] = []
 let ibBool = -1
 let ibNoValue = -1
 
@@ -23333,6 +23335,7 @@ function unrolledMain(
     ibRangeImmAt.push(decl)
     ibRangeImmVal.push(k)
     ibRangeImmBase.push(v)
+    ibRangeImmLoop.push(ibLoopBrk.length - 1)
     const fb: i32[] = []
     const bn = nodeAt(body)
     if bn is Block {
@@ -23347,6 +23350,7 @@ function unrolledMain(
     ibRangeImmAt.pop()
     ibRangeImmVal.pop()
     ibRangeImmBase.pop()
+    ibRangeImmLoop.pop()
     ibLoopCont.pop()
     if hasCont {
       irBNode(mb, { bkLabel: cont, bkBody: fb, bkOut: -1 }, -1, ibNoValue, body)
@@ -23597,6 +23601,7 @@ function forRangeUnrolled(b: i32[], n: ForRange, ix: i32, v: i32): i32 {
     ibRangeImmAt.push(ix)
     ibRangeImmVal.push(val)
     ibRangeImmBase.push(-1)
+    ibRangeImmLoop.push(ibLoopBrk.length - 1)
     const fb: i32[] = []
     const body = nodeAt(n.frBody)
     if body is Block {
@@ -23607,6 +23612,7 @@ function forRangeUnrolled(b: i32[], n: ForRange, ix: i32, v: i32): i32 {
     ibRangeImmAt.pop()
     ibRangeImmVal.pop()
     ibRangeImmBase.pop()
+    ibRangeImmLoop.pop()
     ibLoopCont.pop()
     if hasCont {
       irBNode(
@@ -23627,6 +23633,29 @@ function forRangeUnrolled(b: i32[], n: ForRange, ix: i32, v: i32): i32 {
   if ibMiss != "" { return 0 }
   irBNode(b, { bkLabel: brk, bkBody: blockBody, bkOut: -1 }, -1, ibNoValue, ix)
   return 0
+}
+
+// Before a branch that leaves every loop from depth `l` inward: each partial-unroll copy it leaves
+// stores `base + k` into its variable, which reads `base` outside the copy.
+function unrollExitSync(b: i32[], l: i32, ix: i32) {
+  const ri = repNodeOfTy(TY_I32)
+  let k = ibRangeImmAt.length - 1
+  while k >= 0 {
+    const base = ibRangeImmBase[k]
+    if base >= 0 && ibRangeImmVal[k] != 0 && ibRangeImmLoop[k] >= l {
+      const bo: Opnd = ovOf(base)
+      const ko: Opnd = oiOf(ri, ibRangeImmVal[k] as i64)
+      const t = irBLetTempTy(
+        b,
+        { poOp: "add", poArgs: [bo, ko] },
+        ix,
+        ri,
+        TY_I32,
+      )
+      irBNode(b, { asDst: base, asSrc: t }, -1, ibNoValue, ix)
+    }
+    k = k - 1
+  }
 }
 
 // The innermost unrolled copy of range loop `d`, or of an instance's clone of it, or -1.
@@ -24350,6 +24379,7 @@ function stmtNodeIn(b: i32[], ix: i32, sibs: i32[], pos: i32) {
     // frame's result binding; out of a `for`, whose frame is void, it is a plain `br`.
     const lv = ibLvOf[ibLoopBrk[l]] ?? -1
     if n.brkHasVal == 0 && lv >= 0 { return skip("break") }
+    unrollExitSync(b, l, ix)
     const z: Opnd = ovOf(lv)
     irBNode(
       b,
@@ -24363,6 +24393,7 @@ function stmtNodeIn(b: i32[], ix: i32, sibs: i32[], pos: i32) {
   if n is ContinueStmt {
     const l = contIx(n.contLabel)
     if l < 0 { return skip("continue") }
+    unrollExitSync(b, l + 1, ix)
     const z: Opnd = ovOf(-1)
     irBNode(
       b,
@@ -24936,6 +24967,7 @@ function ibReset(fnIx: i32, name: string, fnPos: i32) {
   ibRangeImmAt = []
   ibRangeImmVal = []
   ibRangeImmBase = []
+  ibRangeImmLoop = []
   ibLinkIfTy = Map()
   ibDeclVar = Map()
   ibRc = Map()
