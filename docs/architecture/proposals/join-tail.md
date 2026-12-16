@@ -7,10 +7,7 @@
 **Spec:** none new. The delivered value is unchanged; this is the checker's cost and the shape of
 the facts it records about a join's leaves.
 
-**Invariant.** No join's check re-walks an inner join's tail. A join's direct tail (`joinTail`) is
-computed once, structurally. Every fact about a join's leaves is recorded once per join, at that
-join's own type, and is read through the chain of joins that deliver the leaf. No leaf keeps its own
-copy of a fact a join recorded.
+**Invariant.** No join's check re-walks an inner join's tail.
 
 **Class.** No check-time fact about a join's leaves costs more than one visit per leaf per join
 nesting level that changes the fact.
@@ -34,6 +31,10 @@ below).
 
 ## Interface
 
+A join's direct tail (`joinTail`) is computed once, structurally. Every fact about a join's leaves
+is recorded once per join, at that join's own type, and is read through the chain of joins that
+deliver the leaf. No leaf keeps its own copy of a fact a join recorded.
+
 - **`joinTail(j)`**: `j`'s direct tail, computed when `j` is first walked and ungated: its leaves,
   its inner joins (`if`, `match`), and the other links a value passes through: an `else if` link,
   a loop's `break` values (`lpExitsOf`), a `??` left operand that folds to the left
@@ -51,20 +52,21 @@ The per-leaf facts, each one producer:
 
 | fact | today's merge rule across levels | read through the chain |
 | --- | --- | --- |
-| `nodeCtxTyIx` (destination) | last write wins | the outermost join with a term |
-| `nodeCtxFrom` (box write source) | last write wins; deleted by a non-box write | the outermost join with a box term |
+| `nodeCtxTyIx` (destination) | last write wins | the outermost recorded write in the chain: a join's term, or the outermost join's own delivery |
+| `nodeCtxFrom` (box write source) | last write wins; deleted by a non-box write | the outermost recorded write in the chain: a join's term, or the outermost join's own delivery, among box writes |
 | `nodeBoxTyIx`, `nodeBoxJoin` | kept when `boxTyKeeps(old, t)` | the fold below, at the template |
 | `nodeBoxWrites` (box write log) | appended, pass-major, innermost first | the fold below, per instance |
-| `nodeNumPair` (`numPairStamp`) | first wide destination wins; reads the previous destination | the innermost wide join's term, unless a union join is outer |
-| atom source (`atomSrcStamp`) | independent of the destination | unchanged, per leaf |
-| `ADOPT_CALL`, `ADOPT_HOLE` terms | the last per (leaf, kind) stands | the outermost join with a term, expanded in tail order |
-| built-literal adoption (`callBuildsRetLits`) | last write wins | the outermost join with a term |
+| `nodeNumPair` (`numPairStamp`) | the last wide or union-arm write wins; a later plain write keeps it, or derives it from the previous destination when none stands | the outermost wide or union-arm join's term; else the kind of the nearest destination in the chain |
+| atom source (`atomSrcStamp`) | independent of the destination | written once, at the leaf's innermost join |
+| `ADOPT_CALL`, `ADOPT_HOLE` terms | the last per (leaf, kind) stands | the outermost recorded write in the chain: a join's term, or the outermost join's own delivery, expanded in tail order |
+| built-literal adoption (`callBuildsRetLits`) | last write wins | the outermost recorded write in the chain: a join's term, or the outermost join's own delivery |
 
 **Box write order.** Today a leaf's `nodeBoxWrites` holds, per check pass, its own writes, then each
 enclosing join's write innermost first, then the outermost delivery's (`recordCtxTy`). Passes
 append in order, because the table is reset only per compile. Under this proposal, each join's term
 is tagged by its pass, and an instance folds pass-major, innermost first within a pass, which
-reproduces today's sequence term for term.
+reproduces today's sequence term for term. Terms are appended per pass, not replaced: replacing
+drops a pass whose outermost write names nothing, which `boxTyKeeps` keeps today.
 
 ## How it would be built
 
@@ -86,7 +88,5 @@ reproduces today's sequence term for term.
 
 ## Open questions
 
-- **Re-checks.** A join's term is replaced or appended when the join is re-checked in the same
-  compile. Appending keeps today's pass-major log; replacing drops a pass whose outermost write
-  names nothing, which `boxTyKeeps` keeps today.
-- **Where it lives.** This could be a page of its own or a step of `inst`'s template delivery.
+- **Summary contents.** Whether one summary record (non-literal leaf types, last adopted width)
+  serves every literal walker, or `valueLitState` needs its own.
