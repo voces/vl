@@ -288,17 +288,17 @@ import { area } from "./a" // warns: Duplicate import `area` from "./a" (remove 
 print(area()) // prints 6
 ```
 
-<a id="m3-7"></a>**M3.7** A module's root is the nearest directory, starting at the module file's own
-directory and going up, that holds a `vl.json` file or a `.git` entry. A `vl.json` that marks a
-root is empty; one with any other content is refused until its fields are ruled. A `.git` may be
-a file or a directory, as a worktree's is. A module read from `-e` or standard input has no root
-of its own. Every command that compiles a program takes `--root=<dir>` (a relative `<dir>` is
-taken from the working directory), which is the root of every module that has none of its own; a
-module that has one keeps it. A `root:` specifier is one or more names separated by `/`, resolved
-against the importing module's root. An empty, `.` or `..` segment is refused, so a `root:` path
-names a file inside the root. A `root:` import from a module with no root is refused, as is one
-written in a `std:` module. A file reached by a relative specifier and by a `root:` specifier is
-one module, run once ([M6.1](#m6-1)).
+<a id="m3-7"></a>**M3.7** A module's root is the nearest directory, starting at the module file's
+own directory and going up, that holds a `vl.json` file or a `.git` entry. A `vl.json` that marks a
+root is empty or holds only whitespace; one with any other content is refused until its fields are
+ruled. A `.git` may be a file or a directory, as a worktree's is. A module read from `-e` or
+standard input has no root of its own. Every command that compiles a program takes `--root=<dir>` (a
+relative `<dir>` is taken from the working directory), which is the root of every module that has
+none of its own; a module that has one keeps it. A `root:` specifier is one or more names separated
+by `/`, resolved against the importing module's root. An empty, `.` or `..` segment is refused, so a
+`root:` path names a file inside the root. A `root:` import from a module with no root is refused,
+as is one written in a `std:` module. A file reached by a relative specifier and by a `root:`
+specifier is one module, run once ([M6.1](#m6-1)).
 
 ```vl
 // file: vl.json
