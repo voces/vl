@@ -19,6 +19,7 @@ import {
   P,
   Param,
   Spread,
+  TypeRef,
   fnDeclNameIs,
   i32ToStr,
   nodeAt,
@@ -48,8 +49,7 @@ import {
   tyKeyOf,
   tyValOf,
 } from "./check_types"
-import { nodeTyFrozenOf, nodeTyIxOf } from "./check_node_tys"
-import { substTyDeep } from "./check_relate_core"
+import { nodeTyFrozenOf } from "./check_node_tys"
 import { cwFnCalls, cwIxBuild, cwSlotPath } from "./check_write_scan"
 import { tyHasTyVar } from "./tyquery"
 import { idCanon, identDeclOf, nodeSrcOf } from "./symbols"
@@ -215,12 +215,10 @@ export function idCalledEntries(
     if (
       idParamCalledIn(decl, fd.fnParams[i])
       && strListIndexOf(names, nm) < 0
+      && !idParamWritten(fd.fnParams[i])
       && idCalledApart(decl, i)
     ) {
-      // The set the call binds the parameter to, where it binds one (a type parameter two
-      // arguments join), else the argument's own.
-      const bs = elabFnSetOf(substTyDeep(nodeTyIxOf(fd.fnParams[i]), names, tys))
-      const ms = if bs.length > 0 { bs } else { idCalledArgSet(cn.callArgs[i], k) }
+      const ms = idCalledParamSet(fd, cn, i, k)
       if idAnyNoOneSig(ms) {
         let txt = "Fn"
         for m in ms { txt = txt + "#" + i32ToStr(m) }
@@ -233,16 +231,66 @@ export function idCalledEntries(
   return 0
 }
 
+// The functions call `cn` binds parameter `i` of `fd` to at key `k`: its argument's set joined
+// with those of every parameter written at the same type parameter, which one binding holds; [] for
+// any function.
+function idCalledParamSet(fd: FuncDecl, cn: Call, i: i32, k: i32): i32[] {
+  const tp = idParamTyParam(fd, i)
+  const out: i32[] = []
+  let j = 0
+  while j < fd.fnParams.length && j < cn.callArgs.length {
+    if j == i || (tp != "" && idParamTyParam(fd, j) == tp) {
+      const ms = idCalledArgSet(cn.callArgs[j], k)
+      if ms.length == 0 { return [] }
+      for m in ms {
+        // Ascending, so the join's spelling is the same whichever argument names a member first.
+        if i32ListIndexOf(out, m) < 0 {
+          out.push(m)
+          let at = out.length - 1
+          while at > 0 && out[at - 1] > m {
+            out[at] = out[at - 1]
+            at = at - 1
+          }
+          out[at] = m
+        }
+      }
+    }
+    j = j + 1
+  }
+  return out
+}
+
+// The type parameter of `fd` parameter `i` is written as, bare; "" for any other annotation.
+function idParamTyParam(fd: FuncDecl, i: i32): string {
+  const p = nodeAt(fd.fnParams[i])
+  if !(p is Param) || p.parType < 0 { return "" }
+  const t = nodeAt(p.parType)
+  if !(t is TypeRef) { return "" }
+  for tp in fd.fnTyParams {
+    if tp == t.tyName { return tp }
+  }
+  return ""
+}
+
+// Whether parameter `p` is written in its body: it holds the set the writes join, not its argument's.
+function idParamWritten(p: i32): boolean {
+  idWritesBuild()
+  return (idWrites[p] ?? []).length > 0 || (idWrites[idCanon(p)] ?? []).length > 0
+}
+
 // Whether `decl`'s calls may hand parameter `i` two called classes: two calls naming different
 // sets there, or one whose argument may be any function. A key with one class needs no entry.
 function idCalledApart(decl: i32, i: i32): boolean {
   const calls: i32[] = []
+  cwIxBuild()
   cwFnCalls(idCanon(decl), calls)
+  const fd = nodeAt(idCanon(decl))
+  if !(fd is FuncDecl) { return false }
   let first = ""
   for c in calls {
     const cn = nodeAt(c)
     if cn is Call && i < cn.callArgs.length {
-      const ms = idSetOf(cn.callArgs[i], 0)
+      const ms = idCalledParamSet(fd, cn, i, -1)
       if ms.length == 0 { return true }
       let txt = ""
       for m in ms { txt = txt + "#" + i32ToStr(m) }
