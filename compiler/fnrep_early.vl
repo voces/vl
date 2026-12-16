@@ -42,6 +42,7 @@ import { fnrepTyIsId } from "./fnrep_decided"
 import { instSlotOfKey } from "./inst_src"
 import { gFnrepShadow } from "./ir_fnrep"
 import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
+import { PlaceClasses, pcFind, pcJoin, pcNew, pcNewPlace } from "./place_class"
 import { idParamCalledIn } from "./elab_fn_id"
 
 // Per elaboration instance and parameter index (`k|i`), the rep its class is decided at.
@@ -67,15 +68,18 @@ let feResultTy: {[i32]: i32} = Map()
 let feResultRoot: {[i32]: string} = Map()
 let feResultRep: {[i32]: string} = Map()
 // The decision's union over places and the places made external.
-let feUp: {[string]: string} = Map()
-let feExt: {[string]: boolean} = Map()
+// The decision's places, one union with the IR walk's and the composition's kind
+// (`place_class.vl`); each named place interned once by its name; the places made external.
+let fePc: PlaceClasses = pcNew()
+let feNameP: {[string]: i32} = Map()
+let feExt: {[i32]: boolean} = Map()
 // Whether the decision is running, the frame being walked, each typed slot place, every place's rep.
 let feInDecision = false
 let feFrameK = -1
 let feFrameParams: i32[] = []
-let feSlotTy: {[string]: i32} = Map()
-let feSlotWritten: {[string]: boolean} = Map()
-let feRepAt: {[string]: string} = Map()
+let feSlotTy: {[i32]: i32} = Map()
+let feSlotWritten: {[i32]: boolean} = Map()
+let feSlotRep: {[i32]: string} = Map()
 
 // Clears the early decision, once per program.
 export function fnrepEarlyReset() {
@@ -91,11 +95,12 @@ export function fnrepEarlyReset() {
   feResultTy = Map()
   feResultRoot = Map()
   feResultRep = Map()
-  feUp = Map()
+  fePc = pcNew()
+  feNameP = Map()
   feExt = Map()
   feSlotTy = Map()
   feSlotWritten = Map()
-  feRepAt = Map()
+  feSlotRep = Map()
   return 0
 }
 
@@ -114,11 +119,23 @@ function declCaptures(d: i32): boolean {
   return false
 }
 
-// The root `r` names in the union `up`.
-function rootFind(up: {[string]: string}, r0: string): string {
-  let r = r0
-  while up.has(r) { r = up[r] ?? r }
-  return r
+// The place named `name`, made on first use.
+function earlyP(name: string): i32 {
+  const got = feNameP[name] ?? -1
+  if got >= 0 { return got }
+  const p = pcNewPlace(fePc)
+  feNameP[name] = p
+  return p
+}
+
+// The class root of place `p`, as a class key.
+function earlyRootOf(p: i32): string { return i32ToStr(pcFind(fePc, p)) }
+
+// Makes places `a` and `b` one class.
+function earlyJoin(a: i32, b: i32) {
+  const merged: i32[] = []
+  pcJoin(fePc, a, b, merged)
+  return 0
 }
 
 // Decides every elaboration instance's function-typed parameters' classes over the elaboration's
@@ -128,8 +145,6 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   if gFnrepShadow != 1 { return 0 }
   fnrepEarlyReset()
   feInDecision = true
-  const up = feUp
-  const ext = feExt
   const written: {[string]: boolean} = Map()
   // Each instance's function-typed parameter places, `k|i`, at its solved type.
   const pty: {[string]: i32} = Map()
@@ -164,13 +179,13 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   const rn = if rootIx >= 0 && rootIx < P.nodes.length { nodeAt(rootIx) } else { null }
   const noParams: i32[] = []
   for st in if rn is Program { rn.progStmts } else { [] } {
-    earlyFrame(up, ext, written, pty, st, -1, noParams)
+    earlyFrame(written, pty, st, -1, noParams)
   }
   k = 0
   while k < ekDecl.length {
     const dn = if ekDecl[k] >= 0 && ekDecl[k] < P.nodes.length { nodeAt(ekDecl[k]) } else { null }
     if dn is FuncDecl && dn.fnBody >= 0 {
-      earlyFrame(up, ext, written, pty, dn.fnBody, k, dn.fnParams)
+      earlyFrame(written, pty, dn.fnBody, k, dn.fnParams)
     }
     k = k + 1
   }
@@ -180,16 +195,16 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   const rootOf: {[string]: string} = Map()
   // A place made external makes its whole class external, locals included.
   const extRoot: {[string]: boolean} = Map()
-  for e, _on in ext { extRoot[rootFind(up, e)] = true }
+  for e, _on in feExt { extRoot[earlyRootOf(e)] = true }
   for pk, pt in pty {
     // A class holds one signature: places meeting at two keep two classes.
-    const r = rootFind(up, pk) + "@" + tyToStr(nonNullTy(pt))
+    const r = earlyRootOf(earlyP(pk)) + "@" + tyToStr(nonNullTy(pt))
     rootOf[pk] = r
     if !(written[pk] ?? false) {
       feUnreached.push(pkK[pk] ?? -1)
       extR[r] = true
     }
-    if extRoot[rootFind(up, pk)] ?? false { extR[r] = true }
+    if extRoot[earlyRootOf(earlyP(pk))] ?? false { extR[r] = true }
     const cur = members[r] ?? []
     for m in elabFnSetOf(nonNullTy(pt)) {
       if !i32ListHas(cur, m) {
@@ -201,9 +216,9 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   }
   // Each result place's class: its own members and whatever it is united with.
   for rk, rt in feResultTy {
-    const rp = fnrepEarlyResultPlace(rk)
-    const r = rootFind(up, rp) + "@" + tyToStr(nonNullTy(rt))
-    if extRoot[rootFind(up, rp)] ?? false { extR[r] = true }
+    const rp = earlyP("R" + i32ToStr(rk))
+    const r = earlyRootOf(rp) + "@" + tyToStr(nonNullTy(rt))
+    if extRoot[earlyRootOf(rp)] ?? false { extR[r] = true }
     const cur = members[r] ?? []
     for m in elabFnSetOf(nonNullTy(rt)) {
       if !i32ListHas(cur, m) {
@@ -220,13 +235,12 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
       caps[r] ?? false,
       extR[r] ?? false,
     )
-    feRepAt[fnrepEarlyResultPlace(rk)] = feResultRep[rk] ?? ""
   }
   // Each typed slot place's class, by the parameter rule.
-  const slotRoot: {[string]: string} = Map()
+  const slotRoot: {[i32]: string} = Map()
   for sp, st in feSlotTy {
-    const r = rootFind(up, sp) + "@" + tyToStr(nonNullTy(st))
-    if extRoot[rootFind(up, sp)] ?? false { extR[r] = true }
+    const r = earlyRootOf(sp) + "@" + tyToStr(nonNullTy(st))
+    if extRoot[earlyRootOf(sp)] ?? false { extR[r] = true }
     // A slot no move writes may be written where the decision cannot see (a host, a copy).
     if !(feSlotWritten[sp] ?? false) {
       feWhy.push("fnrep early external slot-unwritten")
@@ -243,7 +257,7 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
     slotRoot[sp] = r
   }
   for sp, r in slotRoot {
-    feRepAt[sp] = fnrepRepOf(
+    feSlotRep[sp] = fnrepRepOf(
       (members[r] ?? []).length,
       caps[r] ?? false,
       extR[r] ?? false,
@@ -251,11 +265,6 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
   }
   for pk, r in rootOf {
     feComposed = feComposed + 1
-    feRepAt[pk] = fnrepRepOf(
-      (members[r] ?? []).length,
-      caps[r] ?? false,
-      extR[r] ?? false,
-    )
     feRep[pk] = fnrepRepOf(
       (members[r] ?? []).length,
       caps[r] ?? false,
@@ -277,22 +286,21 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
 }
 
 // The early decision's interface (FNREP R4-6, `docs/architecture/fnrep/r4-6.md`): places are
-// strings; a container-slot producer acts only from the walk's two hooks, inside the decision; a
-// reader asks a decided rep after `fnrepDecideEarly`: "direct", "tag", "closure" or "".
+// `place_class.vl` places in the decision's one `PlaceClasses`; the container-slot producer acts
+// only from the walk's two hooks, inside the decision; a reader asks a decided rep after
+// `fnrepDecideEarly`: "direct", "tag", "closure" or "".
+
+// The decision's places, for the slot producer's `pcKid`/`pcKidSet` slots; read inside the hooks.
+export function fnrepEarlyPc(): PlaceClasses { return fePc }
 
 // The place of parameter `i` of elaboration instance `k`.
-export function fnrepEarlyParamPlace(k: i32, i: i32): string {
-  return i32ToStr(k) + "|" + i32ToStr(i)
+export function fnrepEarlyParamPlace(k: i32, i: i32): i32 {
+  return earlyP(i32ToStr(k) + "|" + i32ToStr(i))
 }
 
 // The place of elaboration instance `k`'s result.
-export function fnrepEarlyResultPlace(k: i32): string {
-  return "R" + i32ToStr(k)
-}
-
-// The place of slot `path` of the container allocated at node `site`, the same in every frame.
-export function fnrepEarlySlotPlace(site: i32, path: string): string {
-  return "S" + i32ToStr(site) + "|" + path
+export function fnrepEarlyResultPlace(k: i32): i32 {
+  return earlyP("R" + i32ToStr(k))
 }
 
 // Whether the interface may act: only inside `fnrepDecideEarly`; a call outside it is counted.
@@ -304,7 +312,7 @@ function earlyInPhase(): boolean {
 }
 
 // Gives slot place `p` the type `ty` of the function values it holds, so its class is decided.
-export function fnrepEarlySlotType(p: string, ty: i32) {
+export function fnrepEarlySlotType(p: i32, ty: i32) {
   if earlyInPhase() && ty >= 0 && elabFnSetOf(nonNullTy(ty)).length > 0 {
     feSlotTy[p] = ty
   }
@@ -313,25 +321,22 @@ export function fnrepEarlySlotType(p: string, ty: i32) {
 
 // Moves value node `v`, in the frame being walked, into place `p`, as a listed move does: the
 // value's place joins `p`, and its read is consumed.
-export function fnrepEarlyMoveInto(p: string, v: i32) {
+export function fnrepEarlyMoveInto(p: i32, v: i32) {
   if earlyInPhase() {
     feSlotWritten[p] = true
-    earlyMove(feUp, feExt, p, v, feFrameParams, feFrameK)
+    earlyMove(p, v, feFrameParams, feFrameK)
   }
   return 0
 }
 
-// Makes places `a` and `b` one class: one storage.
-export function fnrepEarlyUnite(a: string, b: string) {
-  if !earlyInPhase() { return 0 }
-  const ra = rootFind(feUp, a)
-  const rb = rootFind(feUp, b)
-  if ra != rb { feUp[ra] = rb }
+// Makes places `a` and `b` one class, their slots of one name merged (`pcJoin`).
+export function fnrepEarlyUnite(a: i32, b: i32) {
+  if earlyInPhase() { earlyJoin(a, b) }
   return 0
 }
 
 // Makes place `p`'s class external (closure), counted under `why` in the census.
-export function fnrepEarlyExternal(p: string, why: string) {
+export function fnrepEarlyExternal(p: i32, why: string) {
   if !earlyInPhase() { return 0 }
   feWhy.push("fnrep early external " + why)
   feExt[p] = true
@@ -340,7 +345,7 @@ export function fnrepEarlyExternal(p: string, why: string) {
 
 // The rep decided for parameter `i` of instance `k`; "" where the decision holds none.
 export function fnrepEarlyParamRep(k: i32, i: i32): string {
-  return feRep[fnrepEarlyParamPlace(k, i)] ?? ""
+  return feRep[i32ToStr(k) + "|" + i32ToStr(i)] ?? ""
 }
 
 // The rep decided for instance `k`'s result; "" where it holds no set of functions.
@@ -348,19 +353,19 @@ export function fnrepEarlyResultRep(k: i32): string {
   return feResultRep[k] ?? ""
 }
 
-// The rep decided for any place: a parameter's, a result's or a typed slot's; "" for none.
-export function fnrepEarlyRepAt(p: string): string { return feRepAt[p] ?? "" }
+// The rep decided for a typed slot place `p`; "" for none.
+export function fnrepEarlySlotRep(p: i32): string { return feSlotRep[p] ?? "" }
 
 function earlyNoWrite(_x: i32, _k: i32): i32 { return 0 }
 
-function earlyNoRead(_v: i32, _k: i32): string { return "" }
+function earlyNoRead(_v: i32, _k: i32): i32 { return -1 }
 
 // The one container-slot producer, called at each node the walk visits in frame `k`: it moves
 // each value the node writes into a slot with `fnrepEarlyMoveInto`.
 export let fnrepEarlySlotWriteHook: (x: i32, k: i32) => i32 = earlyNoWrite
 
-// The slot place a moved value node reads, in frame `k`; "" where it reads none.
-export let fnrepEarlySlotReadHook: (v: i32, k: i32) => string = earlyNoRead
+// The slot place a moved value node reads, in frame `k`; -1 where it reads none.
+export let fnrepEarlySlotReadHook: (v: i32, k: i32) => i32 = earlyNoRead
 
 // Whether node `x`'s type in frame `k` is a set of functions.
 function earlyHoldsFn(x: i32, k: i32): boolean {
@@ -396,8 +401,6 @@ function earlyKindOf(n: Node | null): string {
 // Walks frame `k`'s code from `body` (a nested function's body is its own frame): each call there
 // moves its arguments into the parameters of each instance it reaches.
 function earlyFrame(
-  up: {[string]: string},
-  ext: {[string]: boolean},
   written: {[string]: boolean},
   pty: {[string]: i32},
   body: i32,
@@ -411,7 +414,7 @@ function earlyFrame(
   // An expression body is the frame's returned value.
   const bn = if body >= 0 && body < P.nodes.length { nodeAt(body) } else { null }
   if k >= 0 && !(bn is Block) && (feResult[k] ?? false) {
-    earlyMove(up, ext, "R" + i32ToStr(k), body, params, k)
+    earlyMove(earlyP("R" + i32ToStr(k)), body, params, k)
   }
   const xs: i32[] = [body]
   while xs.length > 0 {
@@ -422,11 +425,11 @@ function earlyFrame(
     fnrepEarlySlotWriteHook(x, k)
     // A returned value moves into the frame's result place.
     if xn is RetStmt && xn.retArg >= 0 && (feResult[k] ?? false) {
-      earlyMove(up, ext, "R" + i32ToStr(k), xn.retArg, params, k)
+      earlyMove(earlyP("R" + i32ToStr(k)), xn.retArg, params, k)
     }
     // A local holding a function is a place of its own: each write moves into it.
     if xn is LetDecl && xn.letInit >= 0 && earlyHoldsFn(x, k) {
-      earlyMove(up, ext, earlyLocal(k, x), xn.letInit, params, k)
+      earlyMove(earlyP(earlyLocal(k, x)), xn.letInit, params, k)
     }
     // An identity or null test reads a value where it is: two places compared hold one storage.
     if xn is BinExpr
@@ -440,11 +443,7 @@ function earlyFrame(
       const rp = earlyPlaceOf(r, params, k)
       if lp != "" && (rp != "" || nodeAt(r) is NullLit) { feMoved[l] = true }
       if rp != "" && (lp != "" || nodeAt(l) is NullLit) { feMoved[r] = true }
-      if lp != "" && rp != "" {
-        const a = rootFind(up, lp)
-        const b = rootFind(up, rp)
-        if a != b { up[a] = b }
-      }
+      if lp != "" && rp != "" { earlyJoin(earlyP(lp), earlyP(rp)) }
     }
     // A write to a parameter or local holding a function moves the value into its place.
     if xn is BinExpr && xn.binOp == "=" {
@@ -455,7 +454,7 @@ function earlyFrame(
       }
       const lp = earlyPlaceOf(l, params, k)
       if lp != "" {
-        earlyMove(up, ext, lp, xn.binRight, params, k)
+        earlyMove(earlyP(lp), xn.binRight, params, k)
         feMoved[l] = true
       }
     }
@@ -487,9 +486,9 @@ function earlyFrame(
             written[pk2] = true
             if spread {
               feWhy.push("fnrep early external spread")
-              ext[pk2] = true
+              feExt[earlyP(pk2)] = true
             } else {
-              earlyMove(up, ext, pk2, args[a], params, k)
+              earlyMove(earlyP(pk2), args[a], params, k)
             }
           }
           a = a + 1
@@ -507,26 +506,26 @@ function earlyFrame(
       if all.length > 0 {
         feWhy.push("fnrep early external escape")
         if strListHas(all, own) {
-          ext[own] = true
+          feExt[earlyP(own)] = true
         } else {
-          for e in all { ext[e] = true }
+          for e in all { feExt[earlyP(e)] = true }
         }
       }
     }
     // A call's function value that no listed move consumes, a join's arm included, leaves for a
     // place this decision does not choose.
-    if xn is Call && !(feMoved[x] ?? false) { earlyResultsEscape(ext, x, k) }
+    if xn is Call && !(feMoved[x] ?? false) { earlyResultsEscape(x, k) }
     for c in nodeChildren(x) { xs.push(c) }
   }
   return 0
 }
 
 // Marks the result place of each instance call `x` reaches from frame `k` external.
-function earlyResultsEscape(ext: {[string]: boolean}, x: i32, k: i32) {
+function earlyResultsEscape(x: i32, k: i32) {
   for k2 in instCallReachFull(x, k) {
     if feResult[k2] ?? false {
       feWhy.push("fnrep early external result-escape")
-      ext["R" + i32ToStr(k2)] = true
+      feExt[earlyP("R" + i32ToStr(k2))] = true
     }
   }
   return 0
@@ -535,19 +534,12 @@ function earlyResultsEscape(ext: {[string]: boolean}, x: i32, k: i32) {
 // Moves argument `v`, in frame `k` with parameters `params`, into parameter place `pk`: a declared
 // function or a lambda is a member the place's type names; a parameter of `k` handed on whole
 // unites the two places; a join's arms each move; any other value makes `pk` external.
-function earlyMove(
-  up: {[string]: string},
-  ext: {[string]: boolean},
-  pk: string,
-  v0: i32,
-  params: i32[],
-  k: i32,
-) {
+function earlyMove(pk: i32, v0: i32, params: i32[], k: i32) {
   const v = parenPeelIx(v0)
   const vn = if v >= 0 && v < P.nodes.length { nodeAt(v) } else { null }
   if vn is FuncDecl { return 0 }
   if nodeIsValueJoin(v) {
-    for arm in valueJoinArmValues(v) { earlyMove(up, ext, pk, arm, params, k) }
+    for arm in valueJoinArmValues(v) { earlyMove(pk, arm, params, k) }
     return 0
   }
   // A call's value is each reached instance's result: one storage with the place it moves into.
@@ -559,11 +551,7 @@ function earlyMove(
     }
     if all {
       feMoved[v] = true
-      for k2 in rs {
-        const a = rootFind(up, "R" + i32ToStr(k2))
-        const b = rootFind(up, pk)
-        if a != b { up[a] = b }
-      }
+      for k2 in rs { earlyJoin(earlyP("R" + i32ToStr(k2)), pk) }
       return 0
     }
   }
@@ -575,25 +563,23 @@ function earlyMove(
     const pj = i32ListIndexOf(params, d)
     const own = if pj >= 0 { i32ToStr(k) + "|" + i32ToStr(pj) } else if dd is LetDecl { earlyLocal(k, d) } else { "" }
     if own != "" {
-      const a = rootFind(up, own)
-      const b = rootFind(up, pk)
-      if a != b { up[a] = b }
+      earlyJoin(earlyP(own), pk)
       return 0
     }
   }
   // A slot read: one storage with the slot the producer names.
   const sp = fnrepEarlySlotReadHook(v, k)
-  if sp != "" {
+  if sp >= 0 {
     feMoved[v] = true
-    fnrepEarlyUnite(sp, pk)
+    earlyJoin(sp, pk)
     return 0
   }
   feWhy.push("fnrep early external other-move " + earlyKindOf(vn))
-  ext[pk] = true
+  feExt[pk] = true
   // A call's value moved where no decision follows it takes its results there too.
   if vn is Call {
     feMoved[v] = true
-    earlyResultsEscape(ext, v, k)
+    earlyResultsEscape(v, k)
   }
   return 0
 }
