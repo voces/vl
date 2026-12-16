@@ -4,7 +4,7 @@
 
 VL is self-hosting: `scripts/refresh-compiler.sh` rebuilds the seed
 `build/vl-compiler.wasm` by self-compiling `compiler/*.vl` with an *existing*
-seed via the Rust host (`scripts/vl-host`), and `scripts/native-fixpoint.sh`
+seed via the Rust host (`scripts/vl-host`), and `scripts/native-fixpoint.vl`
 proves the result is a byte-for-byte fixpoint. None of that touches TypeScript.
 
 The one remaining TS dependence WAS **genesis**: minting the *first* seed when
@@ -34,7 +34,7 @@ single invariant we must maintain is therefore:
 
 We satisfy it by **republishing the seed on every master push** — each push's
 seed is compiled by the *previous* published seed, gated through
-`native-fixpoint.sh`, then re-published. Consumers never need a per-commit seed:
+`native-fixpoint.vl`, then re-published. Consumers never need a per-commit seed:
 `fetch-seed.sh` always pulls `seed-latest`, and `refresh-compiler.sh` then
 self-compiles current source with it. Compatibility is proven *at use time* by
 the existing fixpoint gate — no version-matching logic.
@@ -45,9 +45,9 @@ Rolling pre-release, tag **`seed-latest`** (continuously re-pointed):
 
 | asset | meaning |
 | --- | --- |
-| `vl-compiler.wasm` | the seed; overwritten each master push (the "latest" pointer). It is the proven fixpoint through binaryen `-O` without inlining (`scripts/optimize-seed.sh`), and compiles the compiler back to that fixpoint byte for byte |
+| `vl-compiler.wasm` | the seed; overwritten each master push (the "latest" pointer). It is the proven fixpoint through binaryen `-O` without inlining (`scripts/optimize-seed.vl`), and compiles the compiler back to that fixpoint byte for byte |
 | `vl-compiler.wasm.sha256` | checksum sidecar; `fetch-seed.sh` fails closed on mismatch |
-| `vl-compiler.native.wasm` (+ `.sha256`) | the same fixpoint through binaryen `-O3` with inlining (`optimize-seed.sh --native`), proven the same way; the release binary embeds it, and no V8 consumer reads it |
+| `vl-compiler.native.wasm` (+ `.sha256`) | the same fixpoint through binaryen `-O3` with inlining (`optimize-seed.vl --native`), proven the same way; the release binary embeds it, and no V8 consumer reads it |
 | `seed-fingerprint.txt` | `sha256` over `compiler/*.vl` + `compiler/driver.vl`, the `sha256` of the unoptimized fixpoint, and the producing commit SHA (provenance) |
 
 A second immutable tagged release **`seed-v0`** preserves the auditable genesis
@@ -58,7 +58,7 @@ artifact (the one seed ever minted by TS).
 ```
 scripts/fetch-seed.sh        # download seed-latest into build/ (idempotent)
 scripts/refresh-compiler.sh  # self-compile current source with it
-scripts/native-fixpoint.sh   # re-prove stage3 == stage4 byte-for-byte
+vl run scripts/native-fixpoint.vl   # re-prove stage3 == stage4 byte-for-byte
 ```
 
 `fetch-seed.sh` verifies the checksum sidecar, is a no-op when a seed is already
@@ -80,7 +80,7 @@ them.
 
 The first `seed-latest` had no prior seed to be compiled by, so it was minted
 once via the (now-deleted) TS stage-0 emitter — **the last TS-genesis use ever**
-— gated through `native-fixpoint.sh`, and published as both `seed-v0` and
+— gated through `native-fixpoint.vl`, and published as both `seed-v0` and
 `seed-latest`. Thereafter every master push compiles new source with the
 previously published seed and republishes; nothing TS is on any path.
 
@@ -168,7 +168,7 @@ not linked.
   wait for connectivity — the seed is republished on every master push, and (if
   it ever came to it) the immutable `seed-v0` release is the lineage floor.
 - **Corrupt download**: the `.sha256` check fails closed; CI re-runs
-  `native-fixpoint.sh` every time, so a bad seed cannot silently pass.
+  `native-fixpoint.vl` every time, so a bad seed cannot silently pass.
 - **Republish loop breaks** (a master push whose source the prior seed cannot
   compile): `publish-seed.yml` runs with the fixpoint as a gate, so it fails
   loudly and `seed-latest` stays pinned to the last-good seed. The fix is to land

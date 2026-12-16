@@ -15,7 +15,7 @@
 
 > **The hard gate that used to open this file is LIFTED.** Every prior revision began
 > "this does NOT change before bootstrap." Bootstrap is done: `compiler/*.vl` compiles
-> itself to a byte-exact fixpoint (`scripts/native-fixpoint.sh`), the TS host is
+> itself to a byte-exact fixpoint (`scripts/native-fixpoint.vl`), the TS host is
 > deleted, and `u8`/packed `(array mut i8)` storage shipped with `std:fs`. The
 > prerequisite that blocked this work is now the substrate it builds on.
 
@@ -1019,7 +1019,7 @@ the struct — it is Step 3's, because it must move atomically with byte-level e
 > had to stop sharing are enumerated and closed in §2.2 of that file.
 
 Gates for step 2 are the full ladder, non-negotiable: `deno task test`, the native
-align suites, `scripts/native-fixpoint.sh` (byte-exact), `scripts/lint-self.sh`, and
+align suites, `scripts/native-fixpoint.vl` (byte-exact), `scripts/lint-self.sh`, and
 **`scripts/rep-fuzz-check.vl`** — mandatory, since this is a representation change and
 the corpus, the suites, and the fixpoint are all blind to REJECT→MISMATCH.
 

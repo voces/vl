@@ -494,7 +494,7 @@ is excluded from the `vl fmt --check` gate and the case runner has no `@fmt` dir
 | gate | result |
 | --- | --- |
 | fixpoint (from a freshly fetched seed) | holds at 2 compiles |
-| `native-fixpoint.sh` | stage3 == stage4 byte-for-byte |
+| `native-fixpoint.vl` | stage3 == stage4 byte-for-byte |
 | `SELFHOST_NATIVE_ALIGN=1 deno task test` | **3436 / 0 / 8** (master 3411 / 0 / 8), ignored SET unchanged |
 | `lint-self.sh` | clean |
 | `rep-fuzz-check.vl` | exact, 1 baselined reject, 0 new / 0 stale |
@@ -503,7 +503,7 @@ is excluded from the `vl fmt --check` gate and the case runner has no `@fmt` dir
 
 Two harness notes worth keeping. The corpus A/B's **field 4 (BUILDMSG) is what catches the
 four reject fixtures** — their check/build rc is 1 on both sides, because master rejects them
-too, as `undeclared identifier 'flat'`; only the message moved. And `fuzz-vl.sh --count`
+too, as `undeclared identifier 'flat'`; only the message moved. And `fuzz-vl.vl --count`
 has a node budget: `--count 26000 --depth 5` silently generates **0 cases** and then reports
 every expectation as a MISMATCH, which reads exactly like 52,000 findings. Volume comes from
 many seeds, not a big count.

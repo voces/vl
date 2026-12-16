@@ -7,7 +7,7 @@
 # fully runnable locally for triage.
 # Kind: fuzzer
 #
-# Same baseline contract as scripts/fuzz-vl.sh / rep-fuzz-check.vl: a `CLASS<TAB>SHAPE` line
+# Same baseline contract as scripts/fuzz-vl.vl / rep-fuzz-check.vl: a `CLASS<TAB>SHAPE` line
 # present in the baseline is a committed known issue, suppressed. What's DIFFERENT from
 # rep-fuzz-check.vl's exact bidirectional check: this script never asks for the baseline to be
 # reconciled (STALE lines are not this script's concern — that's the pinned-seed job's invariant).
@@ -18,20 +18,20 @@
 # USAGE: scripts/fuzz-nightly.sh [--seeds N] [--count M] [--depths "D1 D2 ..."] [--baseline FILE]
 #                                 [--out-dir DIR] [--jobs J]
 #   --jobs J        run up to J seeds CONCURRENTLY (default nproc-2; 1 = serial streaming). Safe:
-#                   each seed's fuzz-vl.sh has its own work dir + per-seed output paths.
+#                   each seed's fuzz-vl.vl has its own work dir + per-seed output paths.
 #   --seeds N       number of fresh random seeds to sample this run (default 10)
 #   --count M       programs generated per seed (default 200)
 #   --depths LIST   space-separated depths, cycled across seeds round-robin (default "4 5 6")
 #   --baseline FILE known-issue baseline (default scripts/rep-fuzz-baseline.txt)
 #   --out-dir DIR   where per-seed shapes/keep artifacts land (default a fresh mktemp dir, printed)
-#   --branching     generate BRANCHING-tree shapes (fuzz-vl.sh --branching): multi-element
+#   --branching     generate BRANCHING-tree shapes (fuzz-vl.vl --branching): multi-element
 #                   arrays/maps, structs with two recursive fields, arity-3 unions, multi-param
 #                   closures. A frontier the pinned net never samples — pair with --experimental.
-#   --multiobs      widen the ORACLE (fuzz-vl.sh --multiobs): also read + assert decoy siblings, the
+#   --multiobs      widen the ORACLE (fuzz-vl.vl --multiobs): also read + assert decoy siblings, the
 #                   union decoy arm, and (with --branching) the map's second entry. Surfaces
 #                   miscompiles the single-carrier oracle masks — pair with --experimental. Composes
 #                   with --branching.
-#   --declared      DECLARED-TYPES dimension (fuzz-vl.sh --declared): hoist struct-flavored shapes to
+#   --declared      DECLARED-TYPES dimension (fuzz-vl.vl --declared): hoist struct-flavored shapes to
 #                   `type Tn = {...}` declarations — declared spelling, structural twins, and the
 #                   mixed declared/inline seam (PR #911's dup-heap shapes). A frontier the inline-only
 #                   pinned net never samples — pair with --experimental. Composes with --branching/
@@ -45,6 +45,7 @@
 # Requires a fresh seed: bash scripts/refresh-compiler.sh
 set -uo pipefail
 cd "$(dirname "$0")/.."
+VL="${VL:-scripts/vl-host/target/release/vl}"
 
 SEEDS_N=10
 COUNT=200
@@ -56,7 +57,7 @@ BRANCHING=""
 MULTIOBS=""
 DECLARED=""
 EXPERIMENTAL=0
-# Per-seed PARALLELISM: each seed's fuzz-vl.sh invocation is independent (its own mktemp work
+# Per-seed PARALLELISM: each seed's fuzz-vl.vl invocation is independent (its own mktemp work
 # dir, per-seed --shapes-out/--keep paths, the seed compiler read-only), so seeds fan out across
 # cores. Default = nproc-2 (leave headroom for the shell + the OS); --jobs 1 restores the exact
 # serial streaming behavior.
@@ -78,9 +79,9 @@ while [ $# -gt 0 ]; do
     *) echo "unknown arg: $1"; exit 2 ;;
   esac
 done
-# EXTRA = the generalization flags passed through to fuzz-vl.sh (branching shapes, the widened
+# EXTRA = the generalization flags passed through to fuzz-vl.vl (branching shapes, the widened
 # oracle, and/or the declared-types dimension); all compose. Word-split intentionally at the
-# fuzz-vl.sh call (each is a bare flag token).
+# fuzz-vl.vl call (each is a bare flag token).
 EXTRA="$BRANCHING $MULTIOBS $DECLARED"
 MODE="pinned-grammar"
 [ -z "$BRANCHING" ] || MODE="branching-tree (experimental)"
@@ -110,7 +111,7 @@ echo "fuzz-nightly: mode=$MODE"
 echo "fuzz-nightly: seeds = ${seeds[*]}"
 echo "fuzz-nightly: count=$COUNT depths=$DEPTHS baseline=$BASELINE"
 for s in "${seeds[@]}"; do
-  echo "  seed $s -> depth ${seed_depth[$s]} (repro: scripts/fuzz-vl.sh --seed $s --count $COUNT --depth ${seed_depth[$s]})"
+  echo "  seed $s -> depth ${seed_depth[$s]} (repro: vl run scripts/fuzz-vl.vl -- --seed $s --count $COUNT --depth ${seed_depth[$s]})"
 done
 
 if [ "$JOBS" -le 1 ]; then
@@ -118,7 +119,7 @@ if [ "$JOBS" -le 1 ]; then
     d="${seed_depth[$s]}"
     echo; echo "-- running seed $s (depth $d) --"
     # shellcheck disable=SC2086  # $EXTRA is bare flag tokens (--branching/--multiobs) or empty
-    ./scripts/fuzz-vl.sh --seed "$s" --count "$COUNT" --depth "$d" $EXTRA \
+    "$VL" run scripts/fuzz-vl.vl -- --seed "$s" --count "$COUNT" --depth "$d" $EXTRA \
       --baseline "$BASELINE" --shapes-out "$OUT_DIR/seed_$s.tsv" --keep "$OUT_DIR/keep_$s" --quiet
   done
 else
@@ -129,7 +130,7 @@ else
     # Each parallel seed streams into its own log (interleaved stdout would be unreadable);
     # the per-seed findings are replayed serially below, so nothing is lost vs the serial path.
     # shellcheck disable=SC2086
-    ./scripts/fuzz-vl.sh --seed "$s" --count "$COUNT" --depth "$d" $EXTRA \
+    "$VL" run scripts/fuzz-vl.vl -- --seed "$s" --count "$COUNT" --depth "$d" $EXTRA \
       --baseline "$BASELINE" --shapes-out "$OUT_DIR/seed_$s.tsv" --keep "$OUT_DIR/keep_$s" --quiet \
       > "$OUT_DIR/seed_$s.log" 2>&1 &
   done
@@ -154,7 +155,6 @@ unsound_new="$(grep -vP '^REJECT\t' "$OUT_DIR/new.txt" || true)"
 # whose row has closed stays in unsound_new: the closed row's defect is back.
 unsound_filed=""
 if [ -n "$FILED" ] && [ -n "$unsound_new" ]; then
-  VL="${VL:-scripts/vl-host/target/release/vl}"
   "$VL" run scripts/inventory/ls.vl -- --status open | awk '{print $1}' | sort -u > "$OUT_DIR/open_ids.txt" \
     || { echo "fuzz-nightly: cannot list open inventory rows for --filed"; exit 2; }
   grep -P '^D[0-9]+\t' "$FILED" | sort -u > "$OUT_DIR/filed.txt" || : > "$OUT_DIR/filed.txt"
@@ -230,7 +230,7 @@ while IFS=$'\t' read -r class shape; do
     [ -f "$f" ] || continue
     if grep -qxF "$(printf '%s\t%s' "$class" "$shape")" "$f"; then
       d="${seed_depth[$s]}"
-      echo "    repro: scripts/fuzz-vl.sh --seed $s --count $COUNT --depth $d $EXTRA"
+      echo "    repro: vl run scripts/fuzz-vl.vl -- --seed $s --count $COUNT --depth $d $EXTRA"
       echo "    failing case + error kept at: $OUT_DIR/keep_$s/"
     fi
   done

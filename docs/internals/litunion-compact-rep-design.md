@@ -237,7 +237,7 @@ The 23 are concentrated in `tests/cases/closures/` (11) and `tests/cases/maps/` 
 ### 2.4 Fuzz reach — present, and VACUOUS on exactly the broken half
 
 Measured, not banked. Two batches of 800 cases, produced by running `scripts/fuzzgen.vl`
-with a `sed`-injected seed/count/depth exactly as `scripts/fuzz-vl.sh` does (seeds
+with an injected seed/count/depth exactly as `scripts/fuzz-vl.vl` does (seeds
 12345/777, depth 3/4, the second with `DECLTYPES`/`BRANCHING` on):
 
 | | seed 12345 | seed 777 |
@@ -828,7 +828,7 @@ resolution*, which is past `Module::new`, i.e. wasmtime validated it. And
 `grep -h -c i31 compiler/*.vl` sums to **0**.
 
 **Fuzz reach, and its vacuity.** Run `scripts/fuzzgen.vl` with a `sed`-injected seed/count
-(the recipe is in `scripts/fuzz-vl.sh`), then count non-declaration lines naming `K<n>`
+(the recipe is in `scripts/fuzz-vl.vl`), then count non-declaration lines naming `K<n>`
 beside a non-`null` `|`. Read three such cases: every one stores a member LITERAL.
 
 **A reject would move cells down.** Build the `K | string` and `K | K2` rows of the grid
@@ -846,7 +846,7 @@ the same 1,108,097 bytes, which the fixpoint ladder proves (`compile(seed) == se
 | gate | result |
 |---|---|
 | `scripts/fetch-seed.sh` + `refresh-compiler.sh --prove-fixpoint` | *"the seed IS the fixpoint"*, 1,108,097 bytes |
-| `scripts/native-fixpoint.sh` | stage3 == stage4 byte-for-byte |
+| `scripts/native-fixpoint.vl` | stage3 == stage4 byte-for-byte |
 | `SELFHOST_NATIVE_ALIGN=1 deno task test` | **3,578 passed / 0 failed / 7 ignored** (master: 3,576/0/7 — the +2 is this filing's floor fixture in the run and native-align tiers; the ignored SET is identical) |
 | `scripts/lint-self.sh` | clean |
 | `scripts/rep-fuzz-check.vl` | exact — 1 baselined (0 unsound, 1 reject), 0 new, 0 stale |

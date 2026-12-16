@@ -519,14 +519,14 @@ as coverage it does not have.
 
 **Gate** (all rc read bare): fresh published seed → `refresh-compiler.sh
 --prove-fixpoint` 0 (fixpoint at 2 compiles, as expected for a compiler that
-changed) · `native-fixpoint.sh` 0 · `lint-self.sh` 0 (includes `vl fmt --check`
+changed) · `native-fixpoint.vl` 0 · `lint-self.sh` 0 (includes `vl fmt --check`
 over `compiler/`, `std/`, `scripts/`) · `rep-fuzz-check.vl` 0 · full suite
 **3411 passed / 0 failed / 8 ignored** (master `d0a13651`: 3399 / 0 / 8) with the
 ignored NAME SET diffed against master's and identical, both sides non-empty.
 
 Compiler size: 1,054,554 → 1,058,013 bytes (**+3,459**).
 
-One method note worth keeping, because it cost a run: `scripts/fuzz-vl.sh` reads
+One method note worth keeping, because it cost a run: `scripts/fuzz-vl.vl` reads
 `build/vl-compiler.wasm`, so a fuzz A/B **swaps that file while it runs**. A
 `refresh-compiler.sh` issued concurrently silently contaminates the side that is
 mid-flight — half the batch is measured against the other compiler, and the
