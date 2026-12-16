@@ -77,8 +77,11 @@ moves to or from, decided by the early decision like any other place.
 
 ## Acceptance
 
-- The early census's slot-external rows fall to zero once the reader lands. Its `differs` rows do
-  not rise.
+- The early census's loss row (`mono differs early=closure mono=tag`, a parameter the early
+  decision stores as a closure where mono pins an id) falls, and its slot-external rows fall to
+  zero once the reader lands. A rise in `early=direct` or `early=tag` against `mono=closure` is
+  id storage gained, which step 2 takes when mono reads the early decision (r4-6.md); it is safe
+  only while each row's members are exact, which keying rows by set gives.
 - r4-6.md's disjoint-set cells written to a list element, held in indexed list literals and held
   in a record field are composed, and no slot place is external for want of a slot.
 - Once the reader lands, these run: two record types sharing one row with a function field, one
