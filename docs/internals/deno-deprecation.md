@@ -46,9 +46,9 @@ Every `tests/*_test.ts` is `Deno.test`. A file goes where its subject is:
 - **Where a Deno file goes: VL first** (coordinator, 2026-12-04, on the owner's direction off Deno
   and off JS where possible). A port is a `.vl` test, including a source-only check that reads
   files through `std:fs`. `tests/node` takes a file only when it tests the JS-hosted surface, or
-  hits a NAMED VL gap, recorded in the PR body and under ROADMAP J2. Gaps named so far:
-  - the docs-only CI path builds no `vl` binary or seed, so a doc reader stays on
-    `.github/docs-checks.txt` as `tests/node/meta/doc_script_paths.ts`;
+  hits a NAMED VL gap, recorded in the PR body and under ROADMAP J2. A doc reader on
+  `.github/docs-checks.txt` is a `.test.vl` too: the docs-only step runs it on the published host
+  and seed. Gaps named so far:
   - std has no wasm embedding and the host-only `args` entry is unreachable from VL, so the parsed
     record and `--extern` defines stay in `tests/node/cli_args_entry.ts` (its refusals and help are
     `tests/vl/cli_args_entry.test.vl`). No host flag is added to expose them.
