@@ -1,9 +1,9 @@
 import { mfCallbackLocal, strScr } from "./emit_union_casts"
 import {
   strCatTail,
+  strPartCopy,
   strPartField,
-  strPartSrcTy,
-  strPartsPopHoles,
+  strPartsPop,
   strSiteCatTail,
 } from "./emit_str_parts"
 
@@ -117,8 +117,6 @@ import {
   lwRowBuilt,
   lwRowRecvHeap,
   opRepOf,
-  opRepOf,
-  repLocalValtype,
   stagedLive,
   structHeapOf,
   takeThenSpill,
@@ -720,7 +718,7 @@ function lowerListCat(r: RListCat): i32 {
 function siteTail(r: RStrOp, fnIx: i32): i32 {
   const mode = strInPlaceMode(r.soAt, fnIx)
   if mode <= 0 { return irLMiss("string append site") }
-  return strSiteCatTail(r.soArgs.length, mode, r.soAt, r.soHoles, holeVts(r))
+  return strSiteCatTail(r.soArgs.length, mode, r.soAt, r.soHoles)
 }
 
 // The live loop hoist's locals holding the header of method call `c`'s string receiver, or [].
@@ -743,28 +741,6 @@ function sliceInto(into: i32[], hv: i32[]): i32 {
   return 0
 }
 
-// The valtype of each template hole argument of `r` (`RStrOp.soHoles`), the box it is passed to
-// `i64Into` as; [] for any other argument.
-function holeVts(r: RStrOp): u8[][] {
-  const out: u8[][] = []
-  let i = 0
-  while i < r.soArgs.length {
-    const a = r.soArgs[i]
-    const hole = i < r.soHoles.length && r.soHoles[i]
-    if hole && a is OVar && a.ov >= 0 {
-      const v = irLFn().irVars[a.ov]
-      out.push(repLocalValtype(v.vRep, v.vTy))
-    } else if hole {
-      // An immediate hole, folded at build, is held at its own rep.
-      out.push(repLocalValtype(opRepOf(a), -1))
-    } else {
-      out.push([])
-    }
-    i = i + 1
-  }
-  return out
-}
-
 // `RStrOp` "acc", after its operands, the parts the accumulator is appended (`r.soArgs`): grows the
 // accumulator's backing when they do not fit, doubling it so a loop of appends is linear, copies
 // them in after its text and stores the new header back where the accumulator lives.
@@ -774,7 +750,7 @@ function accAppendTail(r: RStrOp, fnIx: i32, parts: i32[][]): i32 {
   if slot < 0 && gIx < 0 { return irLMiss("string accumulator") }
   // The parts counted with the accumulator, as the chain's `n`.
   const n = r.soArgs.length + 1
-  const views = strPartsPopHoles(n - 1, parts, r.soHoles, holeVts(r))
+  const views = strPartsPop(n - 1, parts, r.soHoles)
   strPartField(views, 0, 2)
   let k = 2
   while k < n {
@@ -829,12 +805,7 @@ function accAppendTail(r: RStrOp, fnIx: i32, parts: i32[][]): i32 {
   fbLocalSet(s + 5) // the running destination offset
   let m = 1
   while m < n {
-    fbLocalGet(s + 2)
-    fbLocalGet(s + 5)
-    strPartField(views, m - 1, 0)
-    strPartField(views, m - 1, 1)
-    strPartField(views, m - 1, 2)
-    fbArrayCopy(sBackTy(), strPartSrcTy(views, m - 1))
+    strPartCopy(views, m - 1, s + 2, s + 5)
     if m + 1 < n {
       fbLocalGet(s + 5)
       strPartField(views, m - 1, 2)
@@ -872,7 +843,7 @@ function lowerStr(r: RStrOp): i32 {
     for a in r.soArgs { irLOpnd(a) }
   }
   return match r.soOp {
-    "concat" => strCatTail(r.soArgs.length, r.soHoles, holeVts(r))
+    "concat" => strCatTail(r.soArgs.length, r.soHoles)
     "site" => siteTail(r, fnIx)
     "acc" => if strInPlaceMode(r.soAt, fnIx) < 0 { accAppendTail(r, fnIx, parts) } else { irLMiss("string accumulator") }
     "slice" => sliceInto(into, parts[0])

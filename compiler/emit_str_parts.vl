@@ -35,38 +35,20 @@ import {
   synthFmtScratchIdx,
   synthSitePairIdx,
 } from "./emit_state"
-import { irOnceSlotAt, strScr } from "./emit_union_casts"
+import { SCRATCH_BY_KEY, scratchSlot, strScr } from "./emit_union_casts"
 import { tplIntoSlot } from "./tpl_hole"
 import { strCatSlot, strSiteIsGlobal, strSiteSlot } from "./wasmEmit"
 
 // Pops the `n` parts on the stack into their slots, last first; part `i` held in view locals
-// (`views[i]` three locals: backing, start, length) pushed nothing and is skipped.
-export function strPartsPop(n: i32, views: i32[][]) {
+// (`views[i]`: backing, start, length) pushed nothing. An integer part (`holes[i]`, an `i64`) is
+// held, and once every part is popped each is rendered by `toStringI64Into` into the format
+// scratch at a running offset, left to right. Answers each part's view: an integer part's is the
+// bytes it was rendered to, its backing read off the scratch (`HOLE_BACK`).
+export function strPartsPop(n: i32, views: i32[][], holes: boolean[]): i32[][] {
   let j = n - 1
   while j >= 0 {
-    if !partIsView(views, j) { fbLocalSet(strCatSlot(j)) }
-    j = j - 1
-  }
-  return 0
-}
-
-// `strPartsPop` where part `i` may be a template hole's integer (`holes[i]`, its valtype
-// `boxVts[i]`): it is held, and once every part is popped each hole is rendered by
-// `i64Into` into the format scratch at a running offset, left to right. Answers each part's
-// view: a hole's is the bytes it was rendered to, the backing read off the scratch (`HOLE_BACK`).
-export function strPartsPopHoles(
-  n: i32,
-  views: i32[][],
-  holes: boolean[],
-  boxVts: u8[][],
-): i32[][] {
-  let j = n - 1
-  while j >= 0 {
-    if isHole(holes, j) {
-      fbLocalSet(irOnceSlotAt(boxVts[j], HOLE_TAG + 3 * j))
-    } else if !partIsView(views, j) {
-      fbLocalSet(strCatSlot(j))
-    }
+    if isHole(holes, j) { fbLocalSet(holeValSlot(j)) }
+    else if !partIsView(views, j) { fbLocalSet(strCatSlot(j)) }
     j = j - 1
   }
   let k = 0
@@ -77,18 +59,18 @@ export function strPartsPopHoles(
   }
   if count == 0 { return views }
   const g = synthFmtScratchIdx(HOLE_BYTES * count)
-  const off = irOnceSlotAt([VT_I32], HOLE_TAG - 1)
+  const off = holeI32Slot(HOLE_OFF)
   fbI32Const(0)
   fbLocalSet(off)
   const out: i32[][] = []
   let i = 0
   while i < n {
     if isHole(holes, i) {
-      const start = irOnceSlotAt([VT_I32], HOLE_TAG + 3 * i + 1)
-      const len = irOnceSlotAt([VT_I32], HOLE_TAG + 3 * i + 2)
+      const start = holeI32Slot(2 * i)
+      const len = holeI32Slot(2 * i + 1)
       fbLocalGet(off)
       fbLocalSet(start)
-      fbLocalGet(irOnceSlotAt(boxVts[i], HOLE_TAG + 3 * i))
+      fbLocalGet(holeValSlot(i))
       fbGlobalGet(g)
       fbLocalGet(off)
       fbCall(fnIdx(tplIntoSlot()))
@@ -105,15 +87,22 @@ export function strPartsPopHoles(
   return out
 }
 
-// The `i32` valtype byte.
-const VT_I32 = 127
-
 // A view's backing that is the format scratch's bytes, not a local.
 const HOLE_BACK = -1
-// The once-slot tags of the hole locals: the running offset below it, then per part a box, a start
-// and a length.
-const HOLE_TAG = 9000
-// The bytes one hole renders to at most: `i64Into`'s text is at most 20.
+// The running offset's key among the integer parts' `i32` locals.
+const HOLE_OFF = -1
+
+// Integer part `key`'s `i32` local (code 59): `2 * i` its start, `2 * i + 1` its length.
+function holeI32Slot(key: i32): i32 {
+  return scratchSlot(59, "list", key, SCRATCH_BY_KEY)
+}
+
+// Integer part `i`'s `i64` local, held until it is rendered (code 60).
+function holeValSlot(i: i32): i32 {
+  return scratchSlot(60, "list", i, SCRATCH_BY_KEY)
+}
+
+// The bytes one integer part renders to at most: `toStringI64Into`'s text is at most 20.
 const HOLE_BYTES = 32
 
 function isHole(holes: boolean[], i: i32): boolean {
@@ -148,7 +137,7 @@ export function strPartField(views: i32[][], i: i32, f: i32) {
 }
 
 // Copies part `i` into the backing in `dst` at the offset in `at`.
-function partCopy(views: i32[][], i: i32, dst: i32, at: i32) {
+export function strPartCopy(views: i32[][], i: i32, dst: i32, at: i32) {
   fbLocalGet(dst)
   fbLocalGet(at)
   strPartField(views, i, 0)
@@ -160,14 +149,10 @@ function partCopy(views: i32[][], i: i32, dst: i32, at: i32) {
 
 // Joins the `n` string parts on the stack: one is the value, two go through the shared
 // `__str_concat__` helper, more through one sized copy (`strCatN`).
-export function strCatTail(n: i32, holes: boolean[], boxVts: u8[][]) {
+export function strCatTail(n: i32, holes: boolean[]) {
   const none: i32[][] = []
-  if holes.length > 0 {
-    return strCatN(n, strPartsPopHoles(n, none, holes, boxVts))
-  }
-  if n > 2 {
-    strPartsPop(n, none)
-    return strCatN(n, none)
+  if holes.length > 0 || n > 2 {
+    return strCatN(n, strPartsPop(n, none, holes))
   }
   if n == 2 { fbCall(helpStrConcatFn()) }
   return 0
@@ -191,7 +176,7 @@ function strCatN(n: i32, views: i32[][]) {
   fbLocalSet(strScr() + 4) // strScrI1 = the running destination offset
   let m = 0
   while m < n {
-    partCopy(views, m, strScr() + 2, strScr() + 4)
+    strPartCopy(views, m, strScr() + 2, strScr() + 4)
     if m + 1 < n {
       fbLocalGet(strScr() + 4)
       strPartField(views, m, 2)
@@ -223,10 +208,9 @@ export function strSiteCatTail(
   mode: i32,
   binIx: i32,
   holes: boolean[],
-  boxVts: u8[][],
 ) {
   const none: i32[][] = []
-  const views = strPartsPopHoles(n, none, holes, boxVts)
+  const views = strPartsPop(n, none, holes)
   const glob = strSiteIsGlobal(binIx)
   const sb = if glob { synthSitePairIdx(binIx) } else { strSiteSlot(binIx) }
   const se = sb + 1
@@ -339,7 +323,7 @@ export function strSiteCatTail(
   let left = n - 1
   while m < n {
     if m != acc {
-      partCopy(views, m, strScr() + 2, strScr() + 5)
+      strPartCopy(views, m, strScr() + 2, strScr() + 5)
       left = left - 1
       if left > 0 {
         fbLocalGet(strScr() + 5)
