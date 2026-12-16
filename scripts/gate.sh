@@ -263,7 +263,7 @@ run "tsc"                      bash -c 'node_modules/.bin/tsc -p tsconfig.json &
 #
 # THE SURVEY'S NUMBERS, re-read. `code-quality-survey-2026-09/` schedules work by share and
 # by count, and nothing re-ran one of them: row 8 said "campaign" for work #2607
-# had shipped, and row 7 named two functions #2567 merged away. survey-profile.sh runs each
+# had shipped, and row 7 named two functions #2567 merged away. survey-profile.vl runs each
 # row's own `Measure:` block, and REDS only on a number that cannot be re-read at all — a row
 # that moved is printed, since movement is the finding. `--require-profile` makes a missing
 # profile a failure: without one the share rows report `skipped`, which exits 0.
