@@ -194,15 +194,61 @@ function between(text: string, from: string, until: string): string {
   return rest.slice(0, stop)
 }
 
+// The names a `[...]` block of the shim lists, one `  "__name__",` per line.
+function listedRows(block: string): string[] {
+  const out: string[] = []
+  for l in split(block, "\n") {
+    const t = trim(l)
+    if startsWith(t, "\"__") && endsWith(t, "__\",") {
+      out.push(t.slice(1, t.length - 2))
+    }
+  }
+  return out
+}
+
 it(
-  "vl run --engine: the shim implements exactly the floor rows FS_FLOOR lists",
+  "vl run --engine: the shim serves or withholds exactly the floor rows FS_FLOOR lists",
   () => {
     const table = readOrFail(root() + "/compiler/check_intrinsics.vl")
     const shim = readOrFail(root() + "/scripts/vl-host/src/engine_shim.mjs")
     const want = floorRows(between(table, "const FS_FLOOR", "\n]"))
-    const got = shimRows(between(shim, "const floor = {", "\n};"))
+    const served = shimRows(between(shim, "const floor = {", "\n};"))
+    const withheld = listedRows(between(shim, "const withheld = [", "\n];"))
     if want.length < 10 { fail("parsed too few FS_FLOOR rows: \{want.length}") }
-    expectEq("the shim's floor rows", join(got, " "), join(want, " "))
+    if withheld.length == 0 { fail("parsed no withheld rows") }
+    for w in withheld {
+      for n in served {
+        if n == w { fail("the shim both serves and withholds `\{w}`") }
+      }
+    }
+    const all: string[] = []
+    for n in served { all.push(n) }
+    for n in withheld { all.push(n) }
+    expectEq(
+      "the shim's served and withheld rows",
+      join(sorted(all, (a: string, b: string) => a < b), " "),
+      join(want, " "),
+    )
+  },
+)
+
+// The loader names a refused row's module from its prefix (STD2.7): every prefix FS_FLOOR uses
+// has an entry in `FLOOR_MODULE`.
+it(
+  "runtime/loader.js: FLOOR_MODULE names a module for every FS_FLOOR prefix",
+  () => {
+    const table = readOrFail(root() + "/compiler/check_intrinsics.vl")
+    const loader = readOrFail(root() + "/runtime/loader.js")
+    const map = between(loader, "const FLOOR_MODULE = {", "};")
+    for n in floorRows(between(table, "const FS_FLOOR", "\n]")) {
+      const body = n.slice(2, n.length)
+      const prefix = body.slice(0, body.indexOf("_"))
+      if map.indexOf(" " + prefix + ": \"std:") < 0 {
+        fail(
+          "FLOOR_MODULE in runtime/loader.js has no entry for `__\{prefix}_` (\{n})",
+        )
+      }
+    }
   },
 )
 

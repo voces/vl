@@ -20,6 +20,8 @@ import {
 import { decodeUtf8Unchecked } from "std:bytes"
 import { decodeUtf8Lossy } from "std:utf8"
 import { join } from "std:str"
+import { IoError, readFile } from "std:fs"
+import { runProgramWith } from "std:process"
 import { env, scratchDir, vlEnv, writeIn } from "./support/harness"
 
 // Module A, assembled by binaryen's `wasm-as` from:
@@ -359,3 +361,79 @@ it("std:wasm: a forged or wrong-kind handle traps, naming it", () => {
     "handle 2 is an instance, not a module",
   )
 })
+
+// Two programs in one `vl test` run: each program's guests run on a thread of their own, so a guest
+// that never returns in one test file does not hold up another file's `std:wasm` call. The run is
+// bounded by `timeout`, since the looping file never ends; the other file's marker proves it ran.
+it(
+  "std:wasm: a looping guest in one test file does not block another file's guest",
+  () => {
+    const dir = scratchDir("wasm-embed-two-programs")
+    const marker = dir + "/ok.txt"
+    const head = "import { it } from \"std:test\"\n"
+      + "import { WasmError, callWasm, callWasmVoid, compileWasm, instantiateWasm } from \"std:wasm\"\n"
+      + "import { writeTextFile } from \"std:fs\"\nimport { toString } from \"std:fmt\"\n"
+    // (module (func (export "spin") (loop $l (br $l))))
+    const _s = writeIn(
+      dir,
+      "a_spin.test.vl",
+      head
+        + "it(\"spin\", () => {\n"
+        + "  const m = compileWasm([0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 7, 8, 1, 4, "
+        + "115, 112, 105, 110, 0, 0, 10, 10, 1, 8, 0, 3, 64, 12, 0, 11, 0, 11])\n"
+        + "  if m is WasmError { return }\n"
+        + "  const i = m.instantiateWasm(\"none\")\n"
+        + "  if i is WasmError { return }\n"
+        + "  const _ = i.callWasmVoid(\"spin\", [])\n"
+        + "})\n",
+    )
+    const bs: string[] = []
+    for b in A { bs.push(text(b)) }
+    const _o = writeIn(
+      dir,
+      "b_ok.test.vl",
+      head
+        + "it(\"ok\", () => {\n"
+        + "  const m = compileWasm(["
+        + join(bs, ", ")
+        + "])\n"
+        + "  if m is WasmError { return }\n"
+        + "  const i = m.instantiateWasm(\"none\")\n"
+        + "  if i is WasmError { return }\n"
+        + "  const r = i.callWasm(\"answer\", [])\n"
+        + "  if r is i32 { const _ = writeTextFile(\""
+        + marker
+        + "\", toString(r)) }\n"
+        + "})\n",
+    )
+    const r = runProgramWith(
+      "timeout",
+      [
+        "8",
+        env("VL_BIN"),
+        "test",
+        dir,
+        "--compiler",
+        env("VL_COMPILER_WASM"),
+      ],
+      {
+        cwd: null,
+        stdin: null,
+        env: [
+          { name: "VL_JOBS", value: "2" },
+          { name: "NO_COLOR", value: "1" },
+        ],
+      },
+    )
+    if r is IoError { fail("could not start timeout: " + r.msg) }
+    expectEq("exit code (the looping file never ends)", r.code, 124)
+    const got = readFile(marker)
+    if got is IoError {
+      fail(
+        "the other file's guest never answered while one looped: "
+          + decodeUtf8Lossy(r.stdout),
+      )
+    }
+    expectEq("the other file's answer", decodeUtf8Lossy(got), "42")
+  },
+)

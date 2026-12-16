@@ -1,9 +1,9 @@
-//! `std:wasm`'s guest engine (docs/architecture/proposals/wasm-embed.md). One engine per process
-//! runs on its own thread, which alone owns every program's module and instance tables; a floor
-//! row is one request to it and one reply, carrying the row's value and its error cell.
+//! `std:wasm`'s guest engine (docs/architecture/proposals/wasm-embed.md). One engine and one
+//! compiled-module cache per process; each program's guests run on an embed thread of its own,
+//! which alone owns that program's module and instance tables. A floor row is one request to it
+//! and one reply, carrying the row's value and its error cell.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use wasmtime::*;
@@ -61,47 +61,50 @@ struct Reply {
     cell: Vec<u8>,
 }
 
-enum Msg {
-    Row {
-        prog: u64,
-        req: Req,
-        reply: mpsc::SyncSender<Reply>,
-    },
-    Forget(u64),
-}
+/// One row's request and where its reply goes.
+type Msg = (Req, mpsc::SyncSender<Reply>);
 
-/// One program's side of the embedding: its id on the embed thread and the cell `__wasm_error__`
-/// reads. Dropped with the program's store, which frees its guests.
+/// One program's side of the embedding: its embed thread's queue, started on the program's first
+/// row, and the cell `__wasm_error__` reads. Dropped with the program's store, which ends the
+/// thread and frees its guests.
 pub(crate) struct Program {
-    id: u64,
-    used: AtomicBool,
+    tx: Mutex<Option<mpsc::Sender<Msg>>>,
     cell: Mutex<Vec<u8>>,
 }
 
 impl Program {
     pub(crate) fn new() -> Arc<Program> {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
         Arc::new(Program {
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
-            used: AtomicBool::new(false),
+            tx: Mutex::new(None),
             cell: Mutex::new(Vec::new()),
         })
     }
 
-    /// Runs `req` on the embed thread, waiting for it, and keeps the cell it left.
+    /// The program's embed thread's queue, started on the first call.
+    fn sender(&self) -> Result<mpsc::Sender<Msg>> {
+        let mut slot = self.tx.lock().unwrap();
+        if let Some(tx) = slot.as_ref() {
+            return Ok(tx.clone());
+        }
+        let (tx, rx) = mpsc::channel::<Msg>();
+        std::thread::Builder::new()
+            .name("vl-wasm".to_string())
+            .stack_size(EMBED_STACK)
+            .spawn(move || serve(rx))
+            .map_err(|e| Error::msg(format!("std:wasm: cannot start the guest thread: {e}")))?;
+        *slot = Some(tx.clone());
+        Ok(tx)
+    }
+
+    /// Runs `req` on the program's embed thread, waiting for it, and keeps the cell it left.
     pub(crate) fn row(&self, req: Req) -> Result<Out> {
-        self.used.store(true, Ordering::Relaxed);
         let (tx, rx) = mpsc::sync_channel(1);
-        sender()?
-            .send(Msg::Row {
-                prog: self.id,
-                req,
-                reply: tx,
-            })
-            .map_err(|_| Error::msg("std:wasm: the guest engine's thread has stopped"))?;
+        self.sender()?
+            .send((req, tx))
+            .map_err(|_| Error::msg("std:wasm: the guest thread has stopped"))?;
         let r = rx
             .recv()
-            .map_err(|_| Error::msg("std:wasm: the guest engine's thread has stopped"))?;
+            .map_err(|_| Error::msg("std:wasm: the guest thread has stopped"))?;
         *self.cell.lock().unwrap() = r.cell;
         Ok(r.out)
     }
@@ -112,33 +115,23 @@ impl Program {
     }
 }
 
-impl Drop for Program {
-    fn drop(&mut self) {
-        if self.used.load(Ordering::Relaxed) {
-            if let Ok(tx) = sender() {
-                let _ = tx.send(Msg::Forget(self.id));
-            }
-        }
-    }
+/// The process's guest engine, built on the first row any program sends.
+fn engine() -> std::result::Result<Engine, String> {
+    static ENGINE: OnceLock<std::result::Result<Engine, String>> = OnceLock::new();
+    ENGINE
+        .get_or_init(|| {
+            guest_engine().map_err(|e| format!("std:wasm: cannot build the guest engine: {e:#}"))
+        })
+        .clone()
 }
 
-/// The embed thread's queue, started on the first row any program sends.
-fn sender() -> Result<mpsc::Sender<Msg>> {
-    static TX: OnceLock<std::result::Result<Mutex<mpsc::Sender<Msg>>, String>> = OnceLock::new();
-    let tx = TX.get_or_init(|| {
-        let (tx, rx) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("vl-wasm".to_string())
-            .stack_size(EMBED_STACK)
-            .spawn(move || serve(rx))
-            .map(|_| Mutex::new(tx))
-            .map_err(|e| format!("std:wasm: cannot start the guest engine's thread: {e}"))
-    });
-    match tx {
-        Ok(m) => Ok(m.lock().unwrap().clone()),
-        Err(e) => bail!("{e}"),
-    }
-}
+/// Compiled modules by the SHA-256 of their bytes, for the process: a module outlives the program
+/// that compiled it, so a later compile of the same bytes is a lookup.
+static CACHE: Mutex<Option<HashMap<[u8; 32], Module>>> = Mutex::new(None);
+
+/// Each seed this process resolved, whose compile also uses the disk cache: its length, and its
+/// SHA-256 once a module of that length asks.
+static SEEDS: Mutex<Option<Vec<SeedRef>>> = Mutex::new(None);
 
 /// The guest engine: wasm GC and the features `vl build` writes, the seed's wasm stack cap with an
 /// async stack at least that large, and no epoch or fuel, so no store needs a deadline.
@@ -175,34 +168,21 @@ struct SeedRef {
     sha: Option<[u8; 32]>,
 }
 
+/// One program's embed thread's state.
 struct Embed {
-    engine: std::result::Result<Engine, String>,
-    /// Compiled modules by the SHA-256 of their bytes, for the process.
-    cache: HashMap<[u8; 32], Module>,
-    /// Each seed this process resolved, whose compile also uses the disk cache: its length, and
-    /// its SHA-256 once a module of that length asks.
-    seeds: Option<Vec<SeedRef>>,
-    progs: HashMap<u64, Tables>,
+    tables: Tables,
 }
 
 fn serve(rx: mpsc::Receiver<Msg>) {
     let mut e = Embed {
-        engine: guest_engine()
-            .map_err(|e| format!("std:wasm: cannot build the guest engine: {e:#}")),
-        cache: HashMap::new(),
-        seeds: None,
-        progs: HashMap::new(),
+        tables: Tables {
+            next: 1,
+            ..Tables::default()
+        },
     };
-    for msg in rx {
-        match msg {
-            Msg::Row { prog, req, reply } => {
-                let r = e.row(prog, req);
-                let _ = reply.send(r);
-            }
-            Msg::Forget(prog) => {
-                e.progs.remove(&prog);
-            }
-        }
+    for (req, reply) in rx {
+        let r = e.row(req);
+        let _ = reply.send(r);
     }
 }
 
@@ -272,25 +252,25 @@ fn render(ty: &FuncType) -> String {
 }
 
 impl Embed {
-    fn row(&mut self, prog: u64, req: Req) -> Reply {
+    fn row(&mut self, req: Req) -> Reply {
         let none = none_of(&req);
-        let engine = match &self.engine {
-            Ok(e) => e.clone(),
-            Err(m) => return fail(MISUSE, m, none),
+        let engine = match engine() {
+            Ok(e) => e,
+            Err(m) => return fail(MISUSE, &m, none),
         };
         match req {
-            Req::Compile(bytes) => self.compile(&engine, prog, &bytes),
-            Req::Instantiate { module, kind } => self.instantiate(&engine, prog, module, kind),
+            Req::Compile(bytes) => self.compile(&engine, &bytes),
+            Req::Instantiate { module, kind } => self.instantiate(&engine, module, kind),
             Req::Call {
                 inst,
                 name,
                 args,
                 want,
-            } => match self.guest(prog, inst) {
+            } => match self.guest(inst) {
                 Ok(g) => call(g, &name, &i32s(&args), want),
                 Err(r) => r.with(none),
             },
-            Req::Push { inst, name, text } => match self.guest(prog, inst) {
+            Req::Push { inst, name, text } => match self.guest(inst) {
                 Ok(g) => push(g, &name, &text),
                 Err(r) => r.with(none),
             },
@@ -299,15 +279,15 @@ impl Embed {
                 len,
                 at,
                 args,
-            } => match self.guest(prog, inst) {
+            } => match self.guest(inst) {
                 Ok(g) => read(g, &len, &at, &i32s(&args)),
                 Err(r) => r.with(none),
             },
             Req::Drop(h) => {
-                if let Err(r) = self.guest(prog, h) {
+                if let Err(r) = self.guest(h) {
                     return r.with(none);
                 }
-                let t = self.progs.get_mut(&prog).unwrap();
+                let t = &mut self.tables;
                 t.insts.remove(&h);
                 t.dropped.insert(h);
                 ok(Out::I32(0))
@@ -315,16 +295,9 @@ impl Embed {
         }
     }
 
-    fn tables(&mut self, prog: u64) -> &mut Tables {
-        self.progs.entry(prog).or_insert_with(|| Tables {
-            next: 1,
-            ..Tables::default()
-        })
-    }
-
     /// A fresh handle, or the misuse past `2^31 - 1`.
-    fn issue(&mut self, prog: u64) -> std::result::Result<i32, Misuse> {
-        let t = self.tables(prog);
+    fn issue(&mut self) -> std::result::Result<i32, Misuse> {
+        let t = &mut self.tables;
         let Ok(h) = i32::try_from(t.next) else {
             return Err(Misuse(
                 "std:wasm: this program has made 2^31 - 1 handles, the most it can".to_string(),
@@ -335,8 +308,8 @@ impl Embed {
     }
 
     /// The live instance `h` names, or the misuse naming the handle.
-    fn guest(&mut self, prog: u64, h: i32) -> std::result::Result<&mut Guest, Misuse> {
-        let t = self.tables(prog);
+    fn guest(&mut self, h: i32) -> std::result::Result<&mut Guest, Misuse> {
+        let t = &mut self.tables;
         if t.dropped.contains(&h) {
             return Err(Misuse(format!("std:wasm: instance {h} was dropped")));
         }
@@ -352,78 +325,45 @@ impl Embed {
         })
     }
 
-    fn compile(&mut self, engine: &Engine, prog: u64, bytes: &[u8]) -> Reply {
+    fn compile(&mut self, engine: &Engine, bytes: &[u8]) -> Reply {
         let sha = crate::sha256(bytes);
-        let module = match self.cache.get(&sha) {
-            Some(m) => m.clone(),
+        let cached = CACHE
+            .lock()
+            .unwrap()
+            .get_or_insert_with(HashMap::new)
+            .get(&sha)
+            .cloned();
+        let module = match cached {
+            Some(m) => m,
             None => {
-                let made = if self.is_seed(bytes, &sha) {
+                // Compiled outside the lock, so one program's compile never waits on another's.
+                let made = if is_seed(bytes, &sha) {
                     seed_cached(engine, bytes)
                 } else {
                     Module::from_binary(engine, bytes)
                 };
                 match made {
-                    Ok(m) => {
-                        self.cache.insert(sha, m.clone());
-                        m
-                    }
+                    Ok(m) => CACHE
+                        .lock()
+                        .unwrap()
+                        .get_or_insert_with(HashMap::new)
+                        .entry(sha)
+                        .or_insert(m)
+                        .clone(),
                     Err(e) => return fail(COMPILE, &first_line(&e), Out::I32(-1)),
                 }
             }
         };
-        match self.issue(prog) {
+        match self.issue() {
             Ok(h) => {
-                self.tables(prog).modules.insert(h, module);
+                self.tables.modules.insert(h, module);
                 ok(Out::I32(h))
             }
             Err(m) => m.with(Out::I32(-1)),
         }
     }
 
-    /// Whether `bytes` (hashing to `sha`) are a seed this process resolved: the one it compiles
-    /// with, or the development tree's plain seed its native form stands for.
-    fn is_seed(&mut self, bytes: &[u8], sha: &[u8; 32]) -> bool {
-        let seeds = self.seeds.get_or_insert_with(|| {
-            let mut sources = Vec::new();
-            if let Ok(g) = crate::RESOLVED_SEED.lock() {
-                sources.extend(g.clone());
-            }
-            sources.push(crate::resolve_compiler_with_origin(None).0);
-            sources
-                .into_iter()
-                .filter_map(|source| {
-                    let len = match &source {
-                        crate::CompilerSource::Path(p) => std::fs::metadata(p).ok()?.len() as usize,
-                        crate::CompilerSource::Embedded(b) => b.len(),
-                    };
-                    Some(SeedRef {
-                        len,
-                        source,
-                        sha: None,
-                    })
-                })
-                .collect()
-        });
-        for s in seeds.iter_mut() {
-            if s.len != bytes.len() {
-                continue;
-            }
-            if s.sha.is_none() {
-                s.sha = match &s.source {
-                    crate::CompilerSource::Path(p) => {
-                        std::fs::read(p).ok().map(|b| crate::sha256(&b))
-                    }
-                    crate::CompilerSource::Embedded(b) => Some(crate::sha256(b)),
-                };
-            }
-            if s.sha.as_ref() == Some(sha) {
-                return true;
-            }
-        }
-        false
-    }
-
-    fn instantiate(&mut self, engine: &Engine, prog: u64, module: i32, kind: i32) -> Reply {
+    fn instantiate(&mut self, engine: &Engine, module: i32, kind: i32) -> Reply {
         if kind != 0 {
             return fail(
                 MISUSE,
@@ -431,7 +371,7 @@ impl Embed {
                 Out::I32(-1),
             );
         }
-        let t = self.tables(prog);
+        let t = &self.tables;
         let m = match t.modules.get(&module) {
             Some(m) => m.clone(),
             None if t.insts.contains_key(&module) || t.dropped.contains(&module) => {
@@ -472,14 +412,56 @@ impl Embed {
                 return fail(kind, &first_line(&e), Out::I32(-1));
             }
         };
-        match self.issue(prog) {
+        match self.issue() {
             Ok(h) => {
-                self.tables(prog).insts.insert(h, Guest { store, inst });
+                self.tables.insts.insert(h, Guest { store, inst });
                 ok(Out::I32(h))
             }
             Err(m) => m.with(Out::I32(-1)),
         }
     }
+}
+
+/// Whether `bytes` (hashing to `sha`) are a seed this process resolved: the one it compiles
+/// with, or the development tree's plain seed its native form stands for.
+fn is_seed(bytes: &[u8], sha: &[u8; 32]) -> bool {
+    let mut guard = SEEDS.lock().unwrap();
+    let seeds = guard.get_or_insert_with(|| {
+        let mut sources = Vec::new();
+        if let Ok(g) = crate::RESOLVED_SEED.lock() {
+            sources.extend(g.clone());
+        }
+        sources.push(crate::resolve_compiler_with_origin(None).0);
+        sources
+            .into_iter()
+            .filter_map(|source| {
+                let len = match &source {
+                    crate::CompilerSource::Path(p) => std::fs::metadata(p).ok()?.len() as usize,
+                    crate::CompilerSource::Embedded(b) => b.len(),
+                };
+                Some(SeedRef {
+                    len,
+                    source,
+                    sha: None,
+                })
+            })
+            .collect()
+    });
+    for s in seeds.iter_mut() {
+        if s.len != bytes.len() {
+            continue;
+        }
+        if s.sha.is_none() {
+            s.sha = match &s.source {
+                crate::CompilerSource::Path(p) => std::fs::read(p).ok().map(|b| crate::sha256(&b)),
+                crate::CompilerSource::Embedded(b) => Some(crate::sha256(b)),
+            };
+        }
+        if s.sha.as_ref() == Some(sha) {
+            return true;
+        }
+    }
+    false
 }
 
 /// A misuse's message: std traps with it.

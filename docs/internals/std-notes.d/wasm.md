@@ -9,7 +9,8 @@
 - **Step 1's surface.** `compileWasm`, `instantiateWasm` with the "none" kind, `callWasm`,
   `callWasmVoid`, `pushWasmCodePoints`, `readWasmBytes` and `dropWasm`. `WasmImportKind` is
   `"none"` alone, not the three-member union of the design, so a program cannot name a kind the
-  host does not bind; steps 3 and 4 widen it, which no caller of step 1 can observe.
+  host does not bind. Steps 3 and 4 widen it: only a caller that matches exhaustively over
+  `WasmImportKind`, or narrows it to `"none"`, observes that, and it observes it as a check error.
   `wasmGlobal`, `wasmRecorded` and `wasmStdout` land with the rows that serve them.
 - **Seven floor rows.** `__wasm_compile__`, `__wasm_instantiate__`, `__wasm_call__`,
   `__wasm_push__`, `__wasm_read__`, `__wasm_drop__` and `__wasm_error__`. A row answers one value,
@@ -20,7 +21,11 @@
 - **Handles.** One counter per program run, from 1, never reused; past `2^31 - 1` the host
   answers a misuse. A forged handle is admitted (D19671): it can only name a guest the same
   program made.
-- **The host.** `scripts/vl-host/src/wasm_embed.rs`: one guest engine per process on its own
-  thread, sized for the seed's stack, so a guest's deep recursion traps as `trap` under `vl test`
-  workers as under `vl run`. The engine shim defines the rows and withholds them, so the loader
+- **The host.** `scripts/vl-host/src/wasm_embed.rs`: one guest engine and module cache per
+  process, and one embed thread per program, sized for the seed's stack, so a guest's deep
+  recursion traps as `trap` under `vl test` workers as under `vl run`, and a guest that loops
+  holds up only its own program. The engine shim defines the rows and withholds them, so the loader
   refuses a `std:wasm` program, naming the module (STD2.7, which also closed D19719).
+- **Lifetime.** A module lives until the program ends and its compiled code until the process
+  ends (the host's cache is process-wide); only instances are freed. A later export that frees a
+  module would be named `dropWasmModule`.
