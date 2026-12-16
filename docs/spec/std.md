@@ -460,7 +460,7 @@ at the end; a last line with no `\n` is still a line, so `null` and an empty lin
 different answers. Both keep the input's bytes as given, those that are not UTF-8 included, so an
 answer's `length` counts the bytes read ([types.md §T1.7](types.md#t1-7)); both read from one
 position, so a `readLine` then a `readAll` answer the input in order. A read never traps or
-answers an error: a read that fails ends the program with the reason on standard error and
+answers an error ([STD2.4](#std2-4)): a read that fails ends the program with the reason on standard error and
 exit 1, as a failed `stdout` write does ([STD3.6](#std3-6),
 [diagnostics.md §D5.1](diagnostics.md#d5-1)). `stdout`, `stderr` and a forged `Stream` read as
 already at their end, and a write to `stdin` is dropped. Under `vl test` and `vl run --batch`,
@@ -504,6 +504,6 @@ const t: string = stdin.readLine() // refused: `t`: expected string, got string 
 > `readlnOrNull` do, so an empty line is a line and a file written on Windows reads the same. Bytes
 > are kept rather than checked, as Go's `Scanner` and OCaml's `input_line` keep them, so a filter
 > passes through text it does not decode, unlike `std:fs`'s `readTextFile`, which answers
-> `EILSEQ`. A failed read is reported, as Rust, Go and Python report it, but by stopping, as a
+> `EILSEQ`. A failed read is reported, as Rust, Go, OCaml and Zig report it, but by stopping, as a
 > failed `stdout` write is: folded into the end of input it would be lost, and an error arm on
 > every read would be handled alike by every caller.

@@ -164,9 +164,10 @@ refused. `s.length` is its length in bytes, `s[i]` is the byte at index `i` as a
 range, it traps),
 `s.slice(a, b)` is the substring of bytes `a` up to `b`, and `s.bytes()` is a fresh `u8[]` of its
 bytes. `s.cpLen()` is its length in code points; `std:str`'s `codePoints` lists them. Its bytes
-are UTF-8 when it comes from a literal, a hole or `std:utf8`'s `decodeUtf8`; a `slice` that
-splits a code point, `std:bytes`'s `decodeUtf8Unchecked` and a `std:io` read can hold bytes that
-are not, which `decodeUtf8(s.bytes())` checks.
+are UTF-8 when it comes from a literal or `std:utf8`'s `decodeUtf8`, and stay UTF-8 through `+`
+and a hole whose parts are; a `slice` that splits a code point, `std:bytes`'s
+`decodeUtf8Unchecked` and a `std:io` read can hold bytes that are not, which
+`decodeUtf8(s.bytes())` checks.
 
 ```vl
 const s = "héllo"
