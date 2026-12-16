@@ -243,9 +243,10 @@ only cross-host variance is IEEE-754 itself.
 
 ### One generic name per op (coordinator ruling 2026-12-16, the owner's `sin<T>`)
 
-- Each export is `op<T>` whose body returns `match T { f64 => opF64(…), f32 => opF32(…), _ =>
-  refuse … }`; the width kernels are private. An instance is one direct call into its kernel:
-  `tests/node/effects_summary.ts` counts one more step through `hypot` than through `hypotF64`.
+- Each export is `op<T>` whose body returns `match T { f64 => f64Op(…), f32 => f32Op(…), _ =>
+  refuse … }`; the width kernels are private, spelled off the retired public names (D19646). An
+  instance is one direct call into its kernel: `tests/node/effects_summary.ts` counts one more
+  step through `hypot` than through the retired `hypotF64`.
 - A literal argument now infers `f64`; an f32 call over literals writes `op<f32>(…)`
   (`tests/cases/math/*-f32.vl`). An integer argument is refused (`T = i32`), where `opF64(2)`
   adapted the literal.

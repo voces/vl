@@ -184,25 +184,17 @@ export function mimpSpecsFor(name: string, from: i32, skip: i32): string[] {
 // The width suffixes std spells a per-width family with (`storeF64`, `loadI32`), widest float first.
 const WIDTH_SUFFIXES = ["F64", "F32", "I64", "I32", "U16", "I16", "U8", "I8"]
 
-// The tail an undeclared `name` with no export of its own appends when it and a std export differ
-// by a width suffix (`store` → `storeF64`, `storeF32`; `sinF64` → `sin`): those exports and the
-// import of the first, ahead of an edit-distance guess. "" when std exports no such name.
+// The tail an undeclared `name` with no export of its own appends when std exports its width
+// partners (`mimpWidthPartners`: `store` → `storeF64`, `storeF32`; `sinF64` → `sin`): those of the
+// first exporting module and its import, ahead of an edit-distance guess. "" when there are none.
 export function mimpStemNote(name: string, from: i32): string {
   mimpStdBuild()
   const names: string[] = []
   let spec = ""
-  for suffix in WIDTH_SUFFIXES {
-    const s = mimpStdHead[name + suffix] ?? -1
-    if s >= 0 {
-      names.push(name + suffix)
-      if spec == "" { spec = stdExpSpec[s] }
-    }
-  }
-  const base = widthStem(name)
-  if names.length == 0 && base != "" {
-    const s = mimpStdHead[base] ?? -1
-    if s >= 0 {
-      names.push(base)
+  for c in mimpWidthPartners(name) {
+    const s = mimpStdHead[c] ?? -1
+    if s >= 0 && (spec == "" || stdExpSpec[s] == spec) {
+      names.push(c)
       spec = stdExpSpec[s]
     }
   }
@@ -227,8 +219,18 @@ export function mimpStemNote(name: string, from: i32): string {
   return out + "; add `import { " + names[0] + " } from \"" + spec + "\"`"
 }
 
+// The names that differ from `name` by one width suffix, either way: `name` with each suffix
+// (`store` → `storeF64`, …), widest float first, then `name` without its own (`sinF64` → `sin`).
+export function mimpWidthPartners(name: string): string[] {
+  const out: string[] = []
+  for suffix in WIDTH_SUFFIXES { out.push(name + suffix) }
+  const base = mimpWidthStem(name)
+  if base != "" { out.push(base) }
+  return out
+}
+
 // `name` without its width suffix (`sinF64` → `sin`), or "" when it ends in none.
-function widthStem(name: string): string {
+export function mimpWidthStem(name: string): string {
   for suffix in WIDTH_SUFFIXES {
     const n = name.length - suffix.length
     if n > 0 && name.slice(n, name.length) == suffix { return name.slice(0, n) }
@@ -277,20 +279,25 @@ export function mimpImportsSpec(from: i32, spec: string): boolean {
   return false
 }
 
-// The names module `d` exports that `name` is a near miss of: `name` without its width suffix
-// (`sin` for `sinF64`), else names it begins (`load` for `loadI8`) when `name` has three or more
+// The names module `d` exports that `name` is a near miss of: its width partners
+// (`mimpWidthPartners`), else names it begins (`load` for `loadI8`) when `name` has three or more
 // characters, else equal but for case, else at the smallest edit distance up to 2 and short of
 // `name`'s own length. At most three.
 export function mimpNearMisses(name: string, d: i32): string[] {
   let out: string[] = []
-  const base = widthStem(name)
-  if base != "" {
+  for c in mimpWidthPartners(name) {
     let j = 0
     while j < mimpRowName.length {
-      if mimpRowMod[j] == d && mimpRowName[j] == base { return [base] }
+      if mimpRowMod[j] == d
+        && mimpRowName[j] == c
+        && out.length < 3
+        && !strListHas(out, c) {
+        out.push(c)
+      }
       j = j + 1
     }
   }
+  if out.length > 0 { return out }
   if name.length >= 3 {
     let k = 0
     while k < mimpRowName.length {
