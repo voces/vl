@@ -395,7 +395,9 @@ itself provides it for such a module, and a module without one links as before.
 > Why: A reason is about the failure, not the program's output; on stdout it would mix into what a
 > pipe or a test runner captures, and the runner could report only the engine's `unreachable`. An
 > import of its own is how a module tells its host anything, so every host, an embedder included,
-> receives it apart.
+> receives it apart. The stream is a one-way door: moving the reason back to stdout would
+> change what a pipe or a pinned output of a failing program sees. The import is not: a host may
+> supply an import a module does not declare.
 
 > Status: most of `std:buffer`'s range checks (the views, `bufferRelease`) and two in `std:test`
 > still trap with no reason (D18727).

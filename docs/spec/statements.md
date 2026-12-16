@@ -1081,11 +1081,12 @@ function fail(): never { print("x") } // refused: `fail` is declared `never` but
 > than the `__trap__` intrinsic so a program needs no compiler-internal import to fail loudly; Zig
 > layers `std.debug.panic` over its `@panic` builtin the same way. The message names its call site
 > as `x!`'s does ([expressions.md §E8.8](expressions.md#e8-8)), because a bug report without a
-> place sends the reader to the frames, which a host may not print. Its message is a trap's reason,
-> not output, because `panic` is a reasoned trap and a trap's reason takes the one trap-reason
-> channel, stderr through the host import, as every trap's does: two channels for one event would
-> be a second error channel, and Rust's and Go's panics print to stderr (coordinator ruling,
-> 2026-12-16).
+> place sends the reader to the frames, which a host may not print.
+
+> Why: Its message is a trap's reason, not output: `panic` is a reasoned trap, and every reasoned
+> trap's reason takes the host's trap-reason import ([diagnostics.md §D6.1](diagnostics.md#d6-1)),
+> since two channels for one event would be a second error channel. Rust's and Go's panics write
+> to stderr.
 
 ## <a id="s9"></a>S9. Declarations in a body
 
