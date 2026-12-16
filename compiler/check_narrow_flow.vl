@@ -3167,16 +3167,6 @@ function listLitWrittenTy(tgtIx: i32, rt: i32, atIx: i32): i32 {
   return if arm >= 0 { arm } else { rt }
 }
 
-// The type the write target `tgtIx` stores: a name's declaration, as its write narrowing reads
-// it, else the place's storage.
-// The type a write at `atIx` (an assignment or a declaration) of a value typed `rt` re-narrows
-// `dcl` by (`writtenValueNarrowTy` over the value written).
-export function litMemberWriteTy(atIx: i32, dcl: i32, rt: i32): i32 {
-  const an = if atIx >= 0 { nodeAt(atIx) } else { null }
-  const v = if an is BinExpr && an.binOp == "=" { an.binRight } else if an is LetDecl { an.letInit } else { -1 }
-  return writtenValueNarrowTy(v, dcl, rt)
-}
-
 // The type value `v`, typed `rt`, written into union `dcl` re-narrows it by: `dcl` past its null
 // where `v` is an integer literal member beside a number member, which it is stored at and not the
 // wider one (spec T3.1); `dcl` where `v` is a join whose arms land on different members; else `rt`.
@@ -3185,34 +3175,44 @@ function writtenValueNarrowTy(v: i32, dcl: i32, rt: i32): i32 {
   if v < 0 || !(d is TyUnion) { return rt }
   const lt = litTyOfExpr(v)
   if lt >= 0 {
-    if !(nodeAt(unwrapParen(v)) is NumLit) || !numMemberBeside(d.uMembers) {
+    if !(nodeAt(unwrapParen(v)) is NumLit) || !numMemberBeside(dcl) {
       return rt
     }
-    for m in d.uMembers {
-      if tySame(m, lt) { return nonNullTy(dcl) }
-    }
-    return rt
+    const m = writeMemberTy(dcl, lt)
+    return if m != dcl && !isNumericPrimTy(m) { nonNullTy(dcl) } else { rt }
   }
   const u = unwrapParen(v)
   if u < 0 || !(nodeAt(u) is IfStmt || nodeAt(u) is MatchExpr) { return rt }
   let one = -1
   for lf in valueTailLeaves(u) {
-    const m = writeMemberTy(dcl, writtenValueNarrowTy(lf, dcl, nodeTyIxOf(lf)))
+    const m = writeMemberTy(dcl, writtenValueNarrowTy(lf, dcl, nodeTyOf(lf)))
     if m == dcl || one >= 0 && !tySame(m, one) { return dcl }
     one = m
   }
   return rt
 }
 
-// Whether members `ms` hold a number member that is not a literal, which an integer literal
-// member's value would otherwise widen to.
-function numMemberBeside(ms: i32[]): boolean {
+// Whether `dcl`, nested layers flattened, holds a number member that is not a literal, which an
+// integer literal member's value would otherwise widen to.
+function numMemberBeside(dcl: i32): boolean {
+  const ms: i32[] = []
+  flattenVariantsInto(nonNullTy(dcl), ms)
   for m in ms {
     if isNumericPrimTy(m) { return true }
   }
   return false
 }
 
+// The type a write at `atIx` (an assignment or a declaration) of a value typed `rt` re-narrows
+// `dcl` by (`writtenValueNarrowTy` over the value written).
+export function litMemberWriteTy(atIx: i32, dcl: i32, rt: i32): i32 {
+  const an = if atIx >= 0 { nodeAt(atIx) } else { null }
+  const v = if an is BinExpr && an.binOp == "=" { an.binRight } else if an is LetDecl { an.letInit } else { -1 }
+  return writtenValueNarrowTy(v, dcl, rt)
+}
+
+// The type the write target `tgtIx` stores: a name's declaration, as its write narrowing reads
+// it, else the place's storage.
 function writeTargetStoreTy(tgtIx: i32): i32 {
   const tn = nodeAt(tgtIx)
   if !(tn is Ident) { return placeStoreTy(tgtIx) }

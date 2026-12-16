@@ -442,8 +442,8 @@ print(y is i32) // prints true
 
 A value that fits more than one member of a union lands in the member its own type selects:
 its own type, else its nearest lossless widening ([T2.6](#t2-6)), `i64` before `f64`. An integer
-literal (a negated one included) whose literal type is a member of the union lands in that member,
-before any widening. A list
+literal (a negated one included) whose literal type is a member of the union, its value read at
+that member's integer type ([T2.3](#t2-3)), lands in that member, before any widening. A list
 lands where its element would, and a function that fits several function members only through
 its `?` tail lands in the member of its full arity ([T8.3](functions.md#t8-3)). A value whose type selects
 none is refused: an empty list literal
@@ -490,7 +490,8 @@ const v: i32[] | string[] = [] // refused: an empty list delivered to `i32[] | s
 > it reduces `1 | 2 | number` to `number`, as VL absorbs `1 | 2 | i32` into `i32`.
 
 > Status: an integer literal arm of a value `if` or `match`, an element of a list literal, and a
-> radix literal land at the wider number member, not their literal member (D19695).
+> radix literal whose value depends on its width land at the wider number member, not their
+> literal member (D19695).
 
 <a id="t3-2"></a>**T3.2** A string literal, an integer literal (a negated one included), `true` and `false`
 are also types, each with the one value it spells. A union of literal types is VL's enumeration. There is no separate `enum`.
