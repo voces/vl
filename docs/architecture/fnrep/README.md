@@ -755,7 +755,11 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   finds the members on a tagged type, not the class the decision decided at the node. A call through
   an alias of a declared function (`const g = less; g(a, b)`) is such a class and makes an indirect
   call. Removed by FNREP R4-4 and R4-5a, when the key carries no storage and the cross reads the
-  decided class.
+  decided class. Over `tests/cases` (`scripts/fnrep-shadow.vl --holds`, 2026-12-16) the hold keeps
+  2640 classes: 2484 with no re-typed container and 123 in a keyed container, both held because an
+  instance is keyed by its set's storage, and 33 whose set a place of no decided class carries,
+  in 11 of 12 programs a class no creation reaches (generic and hole-function values, a flow
+  across an instance the walk does not follow).
 - The tag decision's two-result rule re-derives each conversion row's instance result
   (`compiler/check_fn_tag.vl:ftConvAsIs`, a member re-instanced at the row's parameters) beside the
   conversion entry's own instancing in mono; the two must agree, and a row that cannot be judged
