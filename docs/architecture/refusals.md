@@ -44,7 +44,12 @@ related location exists.
 **What a note suggests.** A note naming what the author likely meant never changes what is
 refused (diagnostics.md D2.7). The head for a type read as a value is one sentence,
 `compiler/check_diag_text.vl:typeNotValueText`, which the undeclared-name note, `typeof` and a
-member read on a type all read.
+member read on a type all read. Another language's spelling is one table,
+`compiler/check_diag_text.vl:FOREIGN_NAMES`, keyed on the spelling and the receiver class (an
+undeclared name, or a member read on a char literal through un-annotated `const`s); the
+undeclared-name read and the member floor (`compiler/check_demands.vl:memberFloorErr`) read it.
+A string, list or map method misspelt is `compiler/check_suggest.vl`'s method tables: a type kind
+gets a rename, a literal's provenance gets a note.
 
 **The emitter does not halt.** `compiler/emit_bytes.vl:emitFail` records the first failure,
 resets the current output buffer and returns `-1`; emission continues. So every reader of a table
@@ -117,6 +122,7 @@ the contract (annotate the binding).
 - `compiler/check_mismatch.vl:explainMismatch`: the one type-mismatch sentence, at every position a value meets a typed slot.
 - `compiler/check_mismatch.vl:explainKind`: the same sentence where the position takes a category of type.
 - `compiler/check_diag_text.vl:typeNotValueText`: the head of every refusal of a type read as a value.
+- `compiler/check_diag_text.vl:foreignMemberNote`: the sentence for another language's string method on a char literal.
 - `compiler/emit_bytes.vl:emitFail`: the emitter's non-halting floor.
 - `compiler/ir_build.vl:irBMiss`: the IR builder's decline.
 - `compiler/emit_sections.vl:emitProgram`: fails the compile if any refusal was recorded.
@@ -142,6 +148,8 @@ twice, by the parser and by a later pass, with the two disagreeing.
 
 Partial: checker and emitter refusals are separated, but the wording, origin and reason are not
 carried as data.
+- A code point that is not a char literal (`s[i]`, `for ch in s`, a list element) carries no
+  provenance, so another language's string method on it gets the `std:fmt` import note.
 - The statement-separator refusal is withheld where another error lies on its line, and compares
   that error's line without its module, so in a module graph an error in another module on the
   same line number withholds it; the program is refused by that error all the same.

@@ -132,7 +132,10 @@ says so, unless `m` is `size` or a field of the record `T`, where the note is th
 type has a layout; over a union of string literals, it names the literal `m` spells, ignoring ASCII
 case, or else lists its first four literals. An undeclared name the compiler knows as another language's
 spelling of something VL spells otherwise (among them `Math`, `round`, `String`, `fromCharCode`) is
-told VL's spelling.
+told VL's spelling, and so is a string method another language has on a one-character string
+(`toString`, `charCodeAt`) read on a char literal, or on an un-annotated `const` initialised by
+one, whose value is its code point ([lexical.md §L6.1](lexical.md#l6-1)), when no function of
+that name is in scope.
 
 ```vl
 type FileKind = "file" | "dir"
@@ -144,12 +147,16 @@ print(fromCharCode(72)) // refused: undeclared identifier 'fromCharCode' — VL 
 ```
 
 ```vl
+print('a'.toString()) // refused: `.toString` is read on a char literal — a char literal is its code point
+```
+
+```vl
 flat type P = { x: i32 }
 print(P.size)
 ```
 
 > Why: A reader arriving from another language writes its spelling first (an enum's member,
-> `Math.round`, `String.fromCharCode`), and the error is where it learns VL's: the member of a
+> `Math.round`, `String.fromCharCode`, `'a'.toString()`), and the error is where it learns VL's: the member of a
 > union of literals is the literal itself, and a foreign name's note names the VL spelling.
 
 ## <a id="d3"></a>D3. Findings
@@ -387,12 +394,17 @@ print(2)
 caught. Output printed before the trap is kept, `vl run` exits 1, and it writes to stderr
 the engine's reason, the VL source frames from innermost out, and a note in words. A trap a
 check raises on purpose (`as!`, `__trap__(msg)`, or a std function's checked precondition) first
-prints its reason, as `print` does: `vl run` shows it on stdout, and a host sees it only through
-the print imports it provides.
+hands its reason to the host through an import of its own, apart from `print`'s: `vl run` writes
+it to stderr, before the engine's reason, and `vl test` puts it in the failing test's report. Only a
+module whose program holds such a trap, called or not, declares that import: a host that provides
+a module's imports itself provides it for such a module, and a module without one links as before.
 
-> Why: A module's print imports are its only channel to its host, so a reason goes out the way
-> `print` does; a host that wants it apart from the program's output tells the two apart in its
-> print imports.
+> Why: A reason is about the failure, not the program's output; on stdout it would mix into what a
+> pipe or a test runner captures, and the runner could report only the engine's `unreachable`. An
+> import of its own is how a module tells its host anything, so every host, an embedder included,
+> receives it apart. The stream is a one-way door: moving the reason back to stdout would
+> change what a pipe or a pinned output of a failing program sees. The import is not: a host may
+> supply an import a module does not declare.
 
 > Status: most of `std:buffer`'s range checks (the views, `bufferRelease`) and two in `std:test`
 > still trap with no reason (D18727).
@@ -401,6 +413,12 @@ the print imports it provides.
 function f(a: i32, b: i32): i32 { return a / b }
 print(1) // prints 1
 print(f(4, 0)) // traps: integer divide by zero
+```
+
+```vl
+const x: i64 = 5000000000
+print(1) // prints 1
+print(x as! i32) // traps: as! i32 at 3:13: not exact
 ```
 
 Expected absence is a value, not a trap: a lookup that can miss returns `T | null`, and a

@@ -180,6 +180,7 @@ memory comes later, if a program measures a need.
 import { load } from "<package>";
 const vl = await load(bytes, {
   print: (line) => {},     // default: console.log
+  trap: (reason) => {},    // default: console.error
   externs: { drawRect },   // merged over the default externs
 });
 vl.exports.shout("hi");    // "hi!" for shout(s: string): string
@@ -194,8 +195,9 @@ vl.instance;               // the raw instance
   module's helpers.
 - **Default externs.** The clock and entropy externs are the native host's `EXTERN_FNS`
   registry. A test asserts that the loader's default names equal that list.
-- **Print.** Print reaches the sink, so a trap's reason is printed before `load` or the call
-  rejects.
+- **Print and trap.** Print reaches the `print` sink. A trap's reason ends at its own import,
+  `__trap_flush__`, and reaches the `trap` sink (by default `console.error`) before `load` or the
+  call rejects ([diagnostics.md D6.1](../spec/diagnostics.md#d6-1)).
 
 ## Interface
 

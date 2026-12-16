@@ -29,6 +29,7 @@ const hostImports = (memory: WebAssembly.Memory) => ({
     __print_bool__: noop,
     __print_char__: noop,
     __print_str_flush__: noop,
+    __trap_flush__: noop,
     __print_i64__: noop,
     __print_f64__: noop,
     __print_f32__: noop,

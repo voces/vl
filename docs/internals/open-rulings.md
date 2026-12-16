@@ -686,11 +686,12 @@ temporary.
 
 Parked by the coordinator (a std feature); the recommendation below stands.
 
-**It cannot.** `print` is the whole output surface and it goes to stdout: the seven
-`__print_*__` imports are the only sinks the emitter declares, and all three hosts route them
-to one stream. There is no `eprint`, no `std:io`, and nothing in `std:fs` that names a standard
-stream. A program whose diagnostics have to be separable from its data has one channel for
-both.
+**Only by stopping.** `print` is the whole output surface and it goes to stdout: the seven
+`__print_*__` imports are the only value sinks the emitter declares, and all three hosts route
+them to one stream. The one other channel is a deliberate trap's reason, which ends at its own
+import, `__trap_flush__`, and reaches stderr (diagnostics.md D6.1); it ends the program. There
+is no `eprint`, no `std:io`, and nothing in `std:fs` that names a standard stream. A program that
+must keep running after a diagnostic has one channel for it and its data.
 
 **The witness is the third divergence in the first port.** The deleted `scripts/seed-size.py` raised
 `SystemExit`, which reaches STDERR; `scripts/seed-size.vl` prints the same sentence — a

@@ -525,6 +525,11 @@ for (const g of cfg.externs) {
 try {
   await load(fs.readFileSync(path.join(dir, "program.wasm")), {
     print: line,
+    // A trap's reason goes to stderr after the stdout printed before it, as the native host's does.
+    trap: (reason) => {
+      flushOut();
+      process.stderr.write(reason + "\n");
+    },
     externs: ext,
     imports: (h) => {
       vlh = h;

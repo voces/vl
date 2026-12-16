@@ -36,7 +36,6 @@ with status `planned`, saying what it would replace in "How it would be built", 
 | [`entry-env`](entry-env.md) | every address-taken unit is reached from the table only through its entry, which forwards the closure's environment and converts the result |
 | [`write-sites`](write-sites.md) | every write to a place reaches every analysis that reads writes, through one enumeration of write sites and of the expressions that carry a value to them |
 | [`shape-walk`](shape-walk.md) | a shape function compiles to ordinary `inst` instances: its type match is decided at the key, an untaken arm is dead there, and a field walk is one sub-key per field |
-| [`home-methods`](home-methods.md) | a built-in head's home module is its STD1 module, so a list's or a string's method call nothing in scope takes finds its std export with no import |
 | [`field-defaults`](field-defaults.md) | a field's default is part of the record type's structure, read only by an object literal |
 | [`trig-names`](trig-names.md) | an undeclared stem of width-suffixed std exports is answered with those exports and the import |
 
