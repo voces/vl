@@ -4,8 +4,8 @@
 
 **Status:** partial
 
-**Invariant.** Every host-floor import (the `__fs_*`, `__args_*`, `__env_*`, `__proc_*` and `__io_*`
-rows beneath `std:fs`, `std:args`, `std:env`, `std:process` and `std:io`) is one row of `FS_FLOOR` in
+**Invariant.** Every host-floor import (the `__fs_*`, `__args_*`, `__env_*`, `__proc_*`, `__io_*` and
+`__wasm_*` rows beneath `std:fs`, `std:args`, `std:env`, `std:process`, `std:io` and `std:wasm`) is one row of `FS_FLOOR` in
 `compiler/check_intrinsics.vl`: a name and a signature. Each host provides exactly those names
 with those signatures, and nothing else.
 
@@ -37,3 +37,5 @@ value the block cannot carry before the host sees it, so every host reads the sa
   hand-listed, so a new row can miss one. A host test that runs every row's std export on each
   engine would close it.
 - Child CPU time is unmeasured on the JS engines (`__proc_cpu__` answers -1, std's `null`).
+- The `__wasm_*` rows and `std:wasm` are planned ([`wasm-embed`](proposals/wasm-embed.md)): no
+  host serves them yet. The engine shim's rows will answer `link` and need no permission entry.
