@@ -1,7 +1,7 @@
 import { fnTagTyIsTagged } from "./check_fn_tag_facts"
 // `fnrep_early.vl` — FNREP R4-6's early decision, in shadow: the storage class of every elaboration
 // instance's function-typed parameter, decided before mono over the elaboration's own instances
-// and the calls between them (`inst_call_reach.vl:instCallReachAt`), and its census against the IR's
+// and the calls between them (`inst_call_reach.vl:instCallReachFull`), and its census against the IR's
 // decision. Nothing reads its tables yet; it runs only under `gFnrepShadow` and its counts print
 // as IR shadow rows. The rep rule is the IR decision's own (`fnrep_state.vl:fnrepRepOf`).
 import {
@@ -13,13 +13,16 @@ import {
   LetDecl,
   Member,
   Node,
+  NullLit,
   P,
   Program,
+  Spread,
   i32ToStr,
+  memberCallRecvOf,
   nodeAt,
   nodeChildren,
 } from "./ast"
-import { instCallReachAt } from "./inst_call_reach"
+import { instCallReachFull } from "./inst_call_reach"
 import { nodeIsValueJoin, valueJoinArmValues } from "./emit_ty_canon"
 import { parenPeelIx } from "./check_places"
 import { builtinMethodRunsArgs } from "./check_callee"
@@ -37,7 +40,7 @@ import { fnrepParamTyOf, fnrepRepOf } from "./fnrep_state"
 import { fnrepTyIsId } from "./fnrep_decided"
 import { instSlotOfKey } from "./inst_src"
 import { gFnrepShadow } from "./ir_fnrep"
-import { i32ListHas, i32ListIndexOf } from "./listutil"
+import { i32ListHas, i32ListIndexOf, strListHas } from "./listutil"
 import { idParamCalledIn } from "./elab_fn_id"
 
 // Per elaboration instance and parameter index (`k|i`), the rep its class is decided at.
@@ -52,6 +55,10 @@ let feWhy: string[] = []
 let feUnreached: i32[] = []
 // The callbacks a built-in callback method hands its receiver's element slot.
 let feSlotDecl: {[i32]: boolean} = Map()
+// Each parameter or local declaration holding a function: its places, one per frame.
+let feDeclPk: {[i32]: string[]} = Map()
+// The identifier reads a listed move or a call's callee consumes; any other read of a place escapes.
+let feMoved: {[i32]: boolean} = Map()
 
 // Clears the early decision, once per program.
 export function fnrepEarlyReset() {
@@ -61,6 +68,8 @@ export function fnrepEarlyReset() {
   feWhy = []
   feUnreached = []
   feSlotDecl = Map()
+  feDeclPk = Map()
+  feMoved = Map()
   return 0
 }
 
@@ -88,7 +97,7 @@ function rootFind(up: {[string]: string}, r0: string): string {
 
 // Decides every elaboration instance's function-typed parameters' classes over the elaboration's
 // own instances, in shadow: each call in an instance's body unites the places of the arguments it
-// hands on whole with the parameters of each instance it reaches (`instCallReachAt`).
+// hands on whole with the parameters of each instance it reaches (`instCallReachFull`).
 export function fnrepDecideEarly(rootIx: i32): i32 {
   if gFnrepShadow != 1 { return 0 }
   fnrepEarlyReset()
@@ -110,6 +119,9 @@ export function fnrepDecideEarly(rootIx: i32): i32 {
         pty[pk] = pt
         pkK[pk] = k
         pkI[pk] = i
+        const ps = feDeclPk[dn.fnParams[i]] ?? []
+        ps.push(pk)
+        feDeclPk[dn.fnParams[i]] = ps
       }
       i = i + 1
     }
@@ -182,9 +194,23 @@ function earlyHoldsFn(x: i32, k: i32): boolean {
   return tk >= 0 && elabFnSetOf(nonNullTy(tk)).length > 0
 }
 
-// The place of local `d` in frame `k`.
+// The place of local `d` in frame `k`, noted as one of `d`'s places.
 function earlyLocal(k: i32, d: i32): string {
-  return "L" + i32ToStr(k) + "|" + i32ToStr(d)
+  const pk = "L" + i32ToStr(k) + "|" + i32ToStr(d)
+  const ps = feDeclPk[d] ?? []
+  if !strListHas(ps, pk) { ps.push(pk) }
+  feDeclPk[d] = ps
+  return pk
+}
+
+// The place identifier `x` reads in frame `k` with parameters `params`: a function-holding
+// parameter or local's; "" for any other node.
+function earlyPlaceOf(x: i32, params: i32[], k: i32): string {
+  if !(x >= 0 && x < P.nodes.length && nodeAt(x) is Ident) { return "" }
+  const d = identDeclOf(x)
+  const pj = i32ListIndexOf(params, d)
+  const own = if pj >= 0 { i32ToStr(k) + "|" + i32ToStr(pj) } else { "L" + i32ToStr(k) + "|" + i32ToStr(d) }
+  return if strListHas(feDeclPk[d] ?? [], own) { own } else { "" }
 }
 
 // The syntax kind of moved value `n`, for the census's reason rows.
@@ -203,6 +229,8 @@ function earlyFrame(
   k: i32,
   params: i32[],
 ) {
+  // Instances of one declaration share its body's nodes: each frame reads its own moves.
+  feMoved = Map()
   const xs: i32[] = [body]
   while xs.length > 0 {
     const x = xs.pop() ?? -1
@@ -212,8 +240,27 @@ function earlyFrame(
     if xn is LetDecl && xn.letInit >= 0 && earlyHoldsFn(x, k) {
       earlyMove(up, ext, earlyLocal(k, x), xn.letInit, params, k)
     }
+    // An identity or null test reads a value where it is: two places compared hold one storage.
+    if xn is BinExpr
+      && (xn.binOp == "=="
+        || xn.binOp == "!="
+        || xn.binOp == "==="
+        || xn.binOp == "!==") {
+      const l = parenPeelIx(xn.binLeft)
+      const r = parenPeelIx(xn.binRight)
+      const lp = earlyPlaceOf(l, params, k)
+      const rp = earlyPlaceOf(r, params, k)
+      if lp != "" && (rp != "" || nodeAt(r) is NullLit) { feMoved[l] = true }
+      if rp != "" && (lp != "" || nodeAt(l) is NullLit) { feMoved[r] = true }
+      if lp != "" && rp != "" {
+        const a = rootFind(up, lp)
+        const b = rootFind(up, rp)
+        if a != b { up[a] = b }
+      }
+    }
     if xn is BinExpr && xn.binOp == "=" {
       const l = parenPeelIx(xn.binLeft)
+      feMoved[l] = true
       const ld = if l >= 0 && nodeAt(l) is Ident { identDeclOf(l) } else { -1 }
       if ld >= 0 && nodeAt(ld) is LetDecl && earlyHoldsFn(ld, k) {
         earlyMove(up, ext, earlyLocal(k, ld), xn.binRight, params, k)
@@ -229,15 +276,55 @@ function earlyFrame(
           if ad >= 0 { feSlotDecl[ad] = true }
         }
       }
-      for k2 in instCallReachAt(x, k) {
+      feMoved[parenPeelIx(xn.callFn)] = true
+      // The arguments a reached instance's parameters take, a method call's receiver first; a
+      // call no instance reaches in full hands its arguments where no decision follows them.
+      for k2 in instCallReachFull(x, k) {
+        const kd = nodeAt(ekDecl[k2])
+        const recv = memberCallRecvOf(x)
+        const args: i32[] = []
+        if kd is FuncDecl
+          && recv >= 0
+          && kd.fnParams.length > xn.callArgs.length
+          && !(cm is Member && builtinMethodRunsArgs(cm.memProp)) {
+          args.push(recv)
+        }
+        for a1 in xn.callArgs { args.push(a1) }
+        let spread = false
+        for a0 in args {
+          if nodeAt(parenPeelIx(a0)) is Spread { spread = true }
+        }
         let a = 0
-        while a < xn.callArgs.length {
+        while a < args.length
+          || spread && kd is FuncDecl && a < kd.fnParams.length {
           const pk2 = i32ToStr(k2) + "|" + i32ToStr(a)
           if pty.has(pk2) {
             written[pk2] = true
-            earlyMove(up, ext, pk2, xn.callArgs[a], params, k)
+            if spread {
+              feWhy.push("fnrep early external spread")
+              ext[pk2] = true
+            } else {
+              earlyMove(up, ext, pk2, args[a], params, k)
+            }
           }
           a = a + 1
+        }
+      }
+    }
+    // A read of a function-holding parameter or local no listed move consumed escapes: a value
+    // stored, returned, captured or handed to a host leaves for a place this decision does not
+    // choose.
+    if xn is Ident && !(feMoved[x] ?? false) {
+      const d = identDeclOf(x)
+      const pj = i32ListIndexOf(params, d)
+      const own = if pj >= 0 { i32ToStr(k) + "|" + i32ToStr(pj) } else { "L" + i32ToStr(k) + "|" + i32ToStr(d) }
+      const all = feDeclPk[d] ?? []
+      if all.length > 0 {
+        feWhy.push("fnrep early external escape")
+        if strListHas(all, own) {
+          ext[own] = true
+        } else {
+          for e in all { ext[e] = true }
         }
       }
     }
@@ -265,6 +352,7 @@ function earlyMove(
     return 0
   }
   if vn is Ident {
+    feMoved[v] = true
     const d = identDeclOf(v)
     const dd = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
     if dd is FuncDecl { return 0 }
