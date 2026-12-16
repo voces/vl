@@ -986,6 +986,9 @@ for what it rules (its `Why:` lines); this record keeps the alternatives.
     - Options: hide the outer name, as S3.3 does for ordinary bindings; refuse it.
     - Decision: hidden until the arm ends, as S3.3 says; a name bound twice in one pattern is
       refused, S3.3's own one-binding-per-scope rule. Owner's ruling.
+    - Decision: a name written again anywhere in its pattern, before or after its `infer`, names
+      that binding, and the binder checks both places agree (`inferShapeBind`). Coordinator's
+      ruling.
     - Reason: the `infer` keyword marks a new binding, so a pattern never reads the name as the
       outer type. The binding is named by identity (`compiler/check_shape_record.vl:shapeInferName`),
       the row's spelling made unique, in its type variable, the discharge's key and each
