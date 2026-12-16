@@ -56,11 +56,8 @@ monomorphization. No reader re-derives it from a spelling.
    (`compiler/wasmEmit.vl:atomArmBoxTail`), so a number or `boolean` in a mixed union is one
    allocation. Every other arm (a string, a list, a map, a closure, a `v128`) sits in `$uBoxP`,
    `(sub $uBox (struct i32 anyref))`.
-   A box is immutable and a union value has no identity (spec E3.4), so a box of constants is
-   built once: where `struct.new` of a value box or `$uBoxP` follows exactly its two operands,
-   each one constant instruction (a number, or a pooled string's `global.get`), the byte writer
-   unwrites them and reads a module constant of those bytes instead
-   (`compiler/emit_bytes.vl:fbConstBoxHoist`), shared by every box of the same bytes.
+   Every box heap is immutable, so a box of constants is one module constant
+   ([`ir-closed`](../ir-closed/README.md)).
 6. **`is` reads the tag.** A box test reads field 0 and compares it to the arm's tag (the IR's
    `RTest`); a niche test is a null or sentinel compare; an atom test is an i32 compare. Arms whose
    value sets overlap (a literal set beside `string`) cannot be told apart by one tag, so that
@@ -111,8 +108,6 @@ member, and the union then never holds a value.
   `compiler/emit_bytes.vl:vidHeapSet` (a heap that carries its tag) and
   `compiler/emit_bytes.vl:fbStructNewHead` (the writer of a record heap's id; a value box's id is
   the kind tag its boxing site pushes, `scalarTagOfKind`),
-  `compiler/emit_bytes.vl:fbConstBoxHoist` (a box of constants as a module constant, over the
-  value-box heaps `constBoxHeapSet` registers),
   `compiler/emit_rep.vl:rtOfUnion` (the rep node), `compiler/check_ty_rep.vl:nulDisciplineOfTy`
   (niches), `compiler/emit_lit_atoms.vl:internAtom` (atom ids),
   `compiler/emit_collect.vl:assignTags` (variant tags), `compiler/emit_rep.vl:scalarTagOfKind`
@@ -134,6 +129,8 @@ member, and the union then never holds a value.
   `compiler/emit_bytes.vl:vidHeapStatic` (whether an arm's payload is read statically) and
   `compiler/wasmEmit.vl:boxPayloadAs` (the payload read at an arm heap),
   `compiler/wasmEmit.vl:armSelfBoxed` (the record-variant view of an id-carrying heap),
+  `compiler/emit_bytes.vl:constBoxInitHeap` (whether a box's bytes are a box of constants, over
+  the value-box heaps `compiler/emit_rep.vl:valueBoxVidsSet` registers),
   `compiler/wasmEmit.vl:armElemRowOf` (the arm a per-arm read's element enters, through
   `compiler/ir_union.vl:injectRecArm` for a record),
   `compiler/ir.vl:RTest` (the IR's tag compare).
@@ -209,10 +206,6 @@ the rep, and several conversions between disciplines are missing.
   element's kind to `atomArmBoxTail`.
 - A `v128` arm stays in `$uBoxP` around its value box; removed by giving its value box its tag
   as the other scalar kinds have.
-- A box of constants is shared only where its operands are written by the byte writer's constant
-  writers (`fbI32Const`, `fbF64ConstBits`, `fbGlobalGet` and their kin), straight before its
-  `struct.new`; a constant written as raw bytes, or a record or list of constants, still
-  allocates per evaluation. Removed by an IR constant operand the box lowering reads.
 - A module-scope union constant a const expression wraps sets `vidConstBoxed`, which turns static
   arm reads off module-wide; removed by a const-expression site building an id-carrying heap
   directly.

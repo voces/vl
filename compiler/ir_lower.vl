@@ -476,6 +476,7 @@ import {
   fbStructSet,
   fbUnreachable,
   fbV128ConstZero,
+  constBoxInitHeap,
   vidHeapIs,
   vkIsNonNullRef,
   wBytes,
@@ -917,7 +918,6 @@ import {
   fbTableKind,
   fbValtype,
   fbValtypeNullable,
-  wTruncateTo,
 } from "./emit_bytes"
 import {
   EmptyFitArmsPlan,
@@ -1086,7 +1086,9 @@ import {
   uVarRow,
   uVarTyIx,
   unionSinkBase,
+  synthConstRefIdx,
   variantHeap,
+  vidBoxNewEnd,
 } from "./emit_state"
 import { listRepHeaps } from "./ir_eq"
 import { ListBuild } from "./emit_ref_list_kinds"
@@ -6811,6 +6813,7 @@ function payloadBuiltHeap(o: Opnd): i32 {
 function boxOpIn(r: RToBox, p: HoleBox) {
   const fnIx = lw.irAt
   if p.hbArm == "ladder" { return irLMiss("box plan") }
+  if boxOfConsts(r, p) { return constBoxOp(r, p) }
   const reads = p.hbArm != "null" && p.hbArm != "lit"
   // A payload already on the stack (a join's or a dispatch's out) is held while the head is written;
   // any other is written after the head, as a constant initializer's must be.
@@ -6861,6 +6864,43 @@ function boxOpIn(r: RToBox, p: HoleBox) {
     return recBoxNew(p.hbKind, self)
   }
   return boxNew(self)
+}
+
+// Whether box `r` under plan `p` may be built of constants: its tag and a literal, an immediate or
+// a string literal. Outside a constant initializer, which builds its own box once.
+function boxOfConsts(r: RToBox, p: HoleBox): boolean {
+  if gConstExprEmit { return false }
+  if p.hbArm == "lit" { return true }
+  return p.hbArm == "atom" && (r.bxV is OImm || r.bxV is OStr)
+}
+
+// A box of constants (`boxOfConsts`) is one module constant read from its global: a union value
+// has no identity (spec E3.4) and a box is immutable, so every evaluation may share it. Its bytes
+// are written aside first and kept as they are where they are not a box of constants after all.
+function constBoxOp(r: RToBox, p: HoleBox): i32 {
+  const fnIx = lw.irAt
+  leaf()
+  const init: u8[] = []
+  const prev = wTarget(init)
+  let rc = holeBoxHead(p, r.bxAt, fnIx)
+  if p.hbArm == "lit" { irLSkip(r.bxV) } else if rc >= 0 { irLOpnd(r.bxV) }
+  if p.hbArm == "atom" && p.hbSrc >= 0 && rc >= 0 && lwMiss == "" {
+    numWidenTail(p.hbSrc, p.hbKind, r.bxAt, fnIx)
+  }
+  if rc >= 0 && lwMiss == "" { rc = holeBoxTail(p, r.bxAt, fnIx) }
+  wTarget(prev)
+  if rc < 0 || lwMiss != "" { return -1 }
+  const h = constBoxInitHeap(init)
+  const g = if h >= 0 { synthConstRefIdx(h, init) } else { -1 }
+  if g < 0 {
+    wBytes(init)
+    if uBoxNewEnd == init.length { uBoxNewEnd = wPos() }
+    if vidBoxNewEnd == init.length { vidBoxNewEnd = wPos() }
+    return 0
+  }
+  fbGlobalGet(g)
+  if vidHeapIs(h) { vidBoxNewEnd = wPos() }
+  return 0
 }
 
 // Whether payload `v` may be written after a head pushed ahead of it: an immediate, a variable read
@@ -9640,7 +9680,7 @@ export function irLowerFragment(
   lwReset(f, ctx, cur)
   fragmentBody(f.irBody, out)
   while tempsRetry() {
-    wTruncateTo(cur, at)
+    while cur.length > at { cur.pop() }
     while dfeCallee.length > callees0 { dfeCallee.pop() }
     ctrlDepth = depth0
     lwReset(f, ctx, cur)
@@ -9658,7 +9698,7 @@ export function irLowerFragment(
   } else if why == "" {
     fragmentRows(fnPos)
   } else {
-    wTruncateTo(cur, at)
+    while cur.length > at { cur.pop() }
     while dfeCallee.length > callees0 { dfeCallee.pop() }
     ctrlDepth = depth0
   }

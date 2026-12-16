@@ -203,7 +203,6 @@ import {
   variantHeap,
   variantRowOf,
   vidBoxNewEnd,
-  synthConstRefIdx,
 } from "./emit_state"
 import { putSleb, putUleb, ulebWidth } from "./wasm_names"
 
@@ -418,83 +417,62 @@ export function wDropBack(n: i32) {
     k = k - 1
   }
   if curBuf.length < fbLastEnd { fbLastEnd = -1 }
-  if curBuf.length <= fbConstLast { fbConstLast = -1 }
-  if curBuf.length <= fbConstPrev { fbConstPrev = -1 }
-  return 0
-}
-// Drop buffer `buf`'s bytes past `at`, for a caller that rewrites them; the constant notes go.
-export function wTruncateTo(buf: u8[], at: i32) {
-  while buf.length > at { buf.pop() }
-  fbConstPrev = -1
-  fbConstLast = -1
-  return 0
-}
-// Where the last two constant instructions written into the current buffer start, for
-// `fbConstBoxHoist`; -1 where there is none.
-let fbConstPrev = -1
-let fbConstLast = -1
-let fbConstGen = -1
-function fbConstNote() {
-  const at = curBuf.length
-  if fbConstGen != curBufGen {
-    fbConstGen = curBufGen
-    fbConstLast = -1
-  }
-  fbConstPrev = fbConstLast
-  fbConstLast = at
   return 0
 }
 // Whether `ins` is exactly one instruction valid in a constant initializer that trails every
 // other global: a numeric constant, or a read of a pooled string literal.
 export function isOneConstIns(ins: u8[]): boolean {
-  if ins.length < 2 { return false }
-  const op = ins[0] as i32
-  if op == 0x44 {
-    return ins.length == 9 // f64.const
-  }
-  if op == 0x43 {
-    return ins.length == 5 // f32.const
-  }
-  // i32.const, i64.const, global.get: one LEB immediate
-  if op != 0x41 && op != 0x42 && op != 0x23 { return false }
+  if wIsOneScalarConst(ins) { return true }
+  if ins.length < 2 || ins[0] != OP_GLOBAL_GET { return false }
   let v = 0
   let sh = 0
   let k = 1
   while k < ins.length - 1 {
-    if ((ins[k] as i32) & 0x80) == 0 { return false }
+    if (ins[k] & 0x80) == 0 { return false }
     v = v | (((ins[k] as i32) & 0x7f) << sh)
     sh = sh + 7
     k = k + 1
   }
-  if ((ins[k] as i32) & 0x80) != 0 { return false }
-  if op != 0x23 { return true }
+  if (ins[k] & 0x80) != 0 { return false }
   v = v | (((ins[k] as i32) & 0x7f) << sh)
   return v >= externGlobalCount()
     && v < externGlobalCount() + gStrPoolTexts.length
 }
-// A union box of two constants, its tag and a scalar or a pooled string, is one module constant:
-// its operands are unwritten and the box is read from that constant's global. Boxes are
-// immutable and a union value has no identity (spec E3.4), so the sharing is unobservable.
-function fbConstBoxHoist(heapIdx: i32): boolean {
-  if !((uDeclared && heapIdx == uBoxPIdx) || (constBoxHeaps[heapIdx] ?? false)) { return false }
-  const a = fbConstPrev
-  const b = fbConstLast
-  const end = curBuf.length
-  if fbConstGen != curBufGen || a < 0 || b <= a || b >= end { return false }
-  if !isOneConstIns(curBuf.slice(a, b)) || !isOneConstIns(curBuf.slice(b, end)) {
-    return false
+// The heap of box initializer `init` when it is a box of constants: exactly two instructions
+// `isOneConstIns` accepts, then `struct.new` of `$uBoxP` or a registered value box; else -1.
+export function constBoxInitHeap(init: u8[]): i32 {
+  let a = 2
+  while a < init.length {
+    if isOneConstIns(init.slice(0, a)) {
+      let b = a + 2
+      while b < init.length {
+        if isOneConstIns(init.slice(a, b)) { return constBoxNewHeap(init, b) }
+        b = b + 1
+      }
+      return -1
+    }
+    a = a + 1
   }
-  const init = curBuf.slice(a, end)
-  init.push(GC_PREFIX)
-  init.push(GC_STRUCT_NEW)
-  putUleb(init, heapIdx)
-  const g = synthConstRefIdx(heapIdx, init)
-  if g < 0 { return false }
-  wDropBack(end - a)
-  fbGlobalGet(g)
-  return true
+  return -1
 }
-// The value-box heaps `fbConstBoxHoist` may share: immutable, each a tag and one scalar.
+// The heap of the `struct.new` that is exactly `init`'s bytes from `at`, when it is a box heap.
+function constBoxNewHeap(init: u8[], at: i32): i32 {
+  if init.length < at + 3 || init[at] != GC_PREFIX || init[at + 1] != GC_STRUCT_NEW { return -1 }
+  let h = 0
+  let sh = 0
+  let k = at + 2
+  while k < init.length - 1 {
+    if (init[k] & 0x80) == 0 { return -1 }
+    h = h | (((init[k] as i32) & 0x7f) << sh)
+    sh = sh + 7
+    k = k + 1
+  }
+  if (init[k] & 0x80) != 0 { return -1 }
+  h = h | (((init[k] as i32) & 0x7f) << sh)
+  const box = (uDeclared && h == uBoxPIdx) || (constBoxHeaps[h] ?? false)
+  return if box { h } else { -1 }
+}
+// The value-box heaps a box of constants may be: immutable, each a tag and one scalar.
 let constBoxHeaps: {[i32]: boolean} = Map()
 export function constBoxHeapSet(heapIdx: i32) {
   constBoxHeaps[heapIdx] = true
@@ -763,7 +741,6 @@ export function vkIsNonNullRef(k: VKind): boolean {
 }
 // global.get / global.set: 0x23/0x24 <globalidx-uleb>.
 export function fbGlobalGet(i: i32) {
-  fbConstNote()
   wU8(OP_GLOBAL_GET) // 0x23 global.get
   wULEB(i)
   return 0
@@ -775,7 +752,6 @@ export function fbGlobalSet(i: i32) {
 }
 // i32.const: 0x41 <value-sleb>.
 export function fbI32Const(v: i32) {
-  fbConstNote()
   wU8(OP_I32_CONST) // 0x41 i32.const
   wSLEB(v)
   return 0
@@ -825,7 +801,6 @@ function wSLEB64(hi: i32, lo: i32) {
 // i64.const: 0x42 <value-sleb64>. The 64-bit literal value is carried as a (hi,
 // lo) i32 pair (`parseI64Pair`) and signed-LEB-encoded over 64 bits (`wSLEB64`).
 export function fbI64Const(hi: i32, lo: i32) {
-  fbConstNote()
   wU8(OP_I64_CONST) // 0x42 i64.const
   wSLEB64(hi, lo)
   return 0
@@ -843,7 +818,6 @@ export function fbI64ExtendI32S() {
 // first (`f64LitOverflows`); this `gIeeeOverflow` read is the emitter's defensive
 // backstop on any unchecked path, using the same flag and encoder so the two agree.
 export function fbF64Const(text: string) {
-  fbConstNote()
   wU8(OP_F64_CONST) // 0x44 f64.const
   wI32Bytes(f64Bytes(text))
   if gIeeeOverflow {
@@ -860,12 +834,10 @@ export function fbF64ConvertI32S() {
 // f64.const / f32.const of an IEEE image already computed, least significant byte first: the
 // IR's immediates hold bits, not lexemes.
 export function fbF64ConstBits(bits: i64) {
-  fbConstNote()
   wU8(OP_F64_CONST) // 0x44 f64.const
   wBitsLE(bits, 8)
 }
 export function fbF32ConstBits(bits: i64) {
-  fbConstNote()
   wU8(OP_F32_CONST) // 0x43 f32.const
   wBitsLE(bits, 4)
 }
@@ -882,7 +854,6 @@ function wBitsLE(v0: i64, n: i32) {
 // f32.const: 0x43 followed by the raw little-endian IEEE-754 float (`f32Bytes`).
 // Same overflow backstop as `fbF64Const`, at the f32 range.
 export function fbF32Const(text: string) {
-  fbConstNote()
   wU8(OP_F32_CONST) // 0x43 f32.const
   wI32Bytes(f32Bytes(text))
   if gIeeeOverflow {
@@ -1693,10 +1664,6 @@ export function fbStructNewHead(heapIdx: i32) {
   return 0
 }
 export function fbStructNew(heapIdx: i32) {
-  if fbConstBoxHoist(heapIdx) {
-    if vidHeapIs(heapIdx) { vidBoxNewEnd = wPos() }
-    return 0
-  }
   wU8(GC_PREFIX) // 0xfb GC prefix
   wU8(GC_STRUCT_NEW) // struct.new
   wULEB(heapIdx)
