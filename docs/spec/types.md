@@ -704,7 +704,9 @@ each arm is delivered to it ([expressions.md §E13.2](expressions.md#e13-2)), so
 apply where there is none. The door is one-way: a member join would change what `k` below prints.
 At a destination an integer literal arm is delivered alone only onto a member that is its literal
 type (a literal member, [T3.1](#t3-1)); beside a typed arm it otherwise takes the join's number,
-as the same join bound to a `const` first does. A typed arm, and an arm of a join whose arms are
+as the same join bound to a `const` first does. A float literal arm, which is no literal member,
+takes the join's number beside a typed arm too: `if c { 0.1 } else { x32() }` and `[0.1, x32()]`
+into `1 | f64 | f32` land `0.1` at `f32`, as both bound to a `const` first do. A typed arm, and an arm of a join whose arms are
 all literals, is delivered at the member its own type selects ([T3.1](#t3-1)): `if c { 3 } else
 { 2.5 }` into `i32 | f64` lands `3` at `i32`, and landing it at the join's `f64` would change what
 `w is i32` prints below. A numeric `else if` link, and a numeric value `if` or `match` that is an arm's
