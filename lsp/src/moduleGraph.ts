@@ -13,7 +13,7 @@
 //     checker's `moduleSurface` / `referencesInEntry` / `importedNameSources`.
 //
 // Runtime: the bundled server is node/esbuild, so disk reads use `node:fs`,
-// loaded lazily so the Deno tests can inject their own reader.
+// loaded lazily so the tests can inject their own reader.
 
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import { STD_SOURCES } from "../../std/embedded.ts";
@@ -168,27 +168,24 @@ export const makeWorkspaceReader = (
   }, getStdDir);
 
 // `node:fs` is loaded via `createRequire` rather than a static `import … from
-// "node:fs"`: a static node-module import makes `deno check` demand `@types/node`
-// (not a dependency here), whereas `createRequire` keeps the type surface to our
-// own minimal `FsModule` shape. esbuild (`--platform=node`) bundles this fine —
-// `node:fs` is a runtime built-in. The result is cached after first load.
+// "node:fs"`: this module is also bundled for the browser (the playground), where no
+// `node:fs` exists, and `createRequire` keeps the type surface to our own minimal
+// `FsModule` shape. esbuild (`--platform=node`) bundles this fine — `node:fs` is a
+// runtime built-in. The result is cached after first load.
 type FsModule = { readFileSync(path: string, encoding: string): string };
-// The server bundle's banner (`lsp/deno.json` build task) defines a `require`
-// from `createRequire(import.meta.url)`, available at runtime in the bundled
-// Node server. Declaring it (rather than `import … from "node:fs"`) keeps
-// `deno check` from demanding `@types/node` — which isn't a dependency here. In
-// the bundled server `require("node:fs")` resolves the built-in; under Deno (the
-// tests) the default reader is replaced by an injected one, so this path is only
-// exercised in Node where `require` exists.
+// The server bundle's banner (`lsp/scripts/build.ts`) defines a `require` from
+// `createRequire(import.meta.url)`, available at runtime in the bundled Node server,
+// where `require("node:fs")` resolves the built-in. Elsewhere (the browser bundle,
+// tests that inject a reader) `require` is absent and the injected reader is used.
 declare const require: ((id: string) => unknown) | undefined;
 let fsModule: FsModule | undefined;
 const loadFs = (): FsModule | undefined => {
   if (fsModule) return fsModule;
   if (typeof require !== "function") return undefined;
   try {
-    // The specifier is assembled at runtime so static analysis can't treat it as
-    // a module reference (which would make `deno check` resolve `@types/node`).
-    // esbuild still bundles `node:fs` as the runtime built-in it is.
+    // The specifier is assembled at runtime so a bundler can't treat it as a static
+    // module reference for the browser build. esbuild still bundles `node:fs` as the
+    // runtime built-in it is for the server.
     const spec = "node:" + "fs";
     fsModule = require(spec) as FsModule;
     return fsModule;

@@ -9,11 +9,10 @@
 # compiler/), or `revert:<sha>`, the compiler/*.vl half of a commit applied in reverse. With
 # none, every patch there and every sha in mutants/reverts.txt. For each one, in turn: apply
 # it, build the seed with scripts/refresh-compiler.sh off the pristine seed, run every
-# gate.sh row with each deno suite writing junit (a `vl test` row's log keeps its own per-file
-# report), then restore compiler/ and the pristine seed. `<out>/<mutant>/status` is
+# gate.sh row (a `vl test` row's log keeps its own per-file report), then restore compiler/ and the pristine seed. `<out>/<mutant>/status` is
 # `seed-build-failed`, `apply-failed` or `gate-rc=N secs=S`;
 # `<out>/pristine/` is the same run on the unmutated tree. `<out>/<mutant>/logs/` holds
-# the rows' logs, `<i>.name` and `j*.xml`. A mutant already holding a status is skipped, so an
+# the rows' logs and `<i>.name`. A mutant already holding a status is skipped, so an
 # interrupted run resumes. Read it with report.vl.
 #
 # `--rows 'late demands|oracle cases'` runs only the named gate.sh rows (`pristine` too), the
@@ -59,18 +58,12 @@ cp build/vl-compiler.wasm "$PRISTINE"
 # grader refuse the pristine tree (rc 2), which reads as a catch on every row that checks it.
 for x in src key; do [ -f "build/vl-compiler.wasm.$x" ] && cp "build/vl-compiler.wasm.$x" "$PRISTINE.$x"; done
 
-# gate.sh, with each `deno test` row writing junit next to its log and the logs kept.
+# gate.sh, with the logs kept.
 GATE="$OUT/.gate-$ME.sh"
-awk '{ if ($0 ~ /^run "/ && $0 ~ /deno test .*-A --no-check/) { n++
-         sub(/-A --no-check/, "-A --no-check --junit-path=$LOGS/j" n ".xml") }
-       print }' scripts/gate.sh |
-  sed "s|^cd \"\$(dirname \"\$0\")/..\"|cd \"$ROOT\"|; s|^LOGS=.*|LOGS=\"\${KM_LOGS:?}\"; mkdir -p \"\$LOGS\"|" |
+sed "s|^cd \"\$(dirname \"\$0\")/..\"|cd \"$ROOT\"|; s|^LOGS=.*|LOGS=\"\${KM_LOGS:?}\"; mkdir -p \"\$LOGS\"|" scripts/gate.sh |
   sed 's|^run() { |run() { if [ -n "${KM_ROWS:-}" ] \&\& [[ "\|$KM_ROWS\|" != *"\|$1\|"* ]]; then return 0; fi; |' |
   sed 's|STARTS\[\$i\]=\$(now)|STARTS[$i]=$(now); printf "%s\\n" "${NAMES[$i]}" > "$LOGS/$i.name"|' > "$GATE"
 grep -q '\.name"' "$GATE" || { echo "kill-matrix: gate.sh's launch() was not found" >&2; exit 2; }
-if grep -q '^run ".*deno test .*-A --no-check' scripts/gate.sh; then
-  grep -q 'junit-path' "$GATE" || { echo "kill-matrix: gate.sh's deno rows were not rewritten" >&2; exit 2; }
-fi
 
 # A claim is a directory holding its owner's pid; a dead owner's claim is taken over.
 claim() {

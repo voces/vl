@@ -255,7 +255,7 @@ async function checkout(): Promise<string> {
   ) {
     await copyFileSync(`${ROOT}scripts/${f}`, `${dir}/scripts/${f}`);
   }
-  await writeFileSync(`${dir}/deno.json`, "{}\n");
+  await writeFileSync(`${dir}/package.json`, "{}\n");
   await writeFileSync(`${dir}/compiler/entry.vl`, "print(1)\n");
   await git(dir, "init", "-q");
   await git(dir, "add", "-A");

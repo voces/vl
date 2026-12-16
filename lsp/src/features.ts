@@ -5,7 +5,7 @@
 // adapter can then call the same function.
 //
 // Imports no `vscode-languageserver` runtime values, so the module loads in the
-// playground bundle and under plain Deno.
+// playground bundle and under Node.
 
 import type { ModuleReader } from "../../compiler/coreTypes.ts";
 import {

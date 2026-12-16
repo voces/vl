@@ -62,7 +62,7 @@ LOGS="${TMPDIR:-/tmp}/vl-gate.$$"; mkdir -p "$LOGS"
 # passing exits below; GATE_KEEP_LOGS=1 keeps them regardless.
 GATE_PASSED=0
 trap '[ "$GATE_PASSED" = 1 ] && [ "${GATE_KEEP_LOGS:-0}" != 1 ] && rm -rf "$LOGS"' EXIT
-: "${JOBS:=4}"; : "${DENO_JOBS:=4}"; export JOBS DENO_JOBS
+: "${JOBS:=4}"; export JOBS
 # The native binary and the seed, for the rows written in VL. One row is today
 # (`seed size`, ported from Python); the paths are the ones every suite derives.
 VL="${VL:-$PWD/scripts/vl-host/target/release/vl}"
@@ -212,7 +212,7 @@ else now() { perl -MTime::HiRes=time -e 'printf "%.6f\n", time'; }; fi
 # (`--cold` or ROW_CACHE=0 turns it off; the full gate and CI never use it). Not cached: a row that times, or
 # whose command is a function (its body is not in the command line), or that writes a tracked file (`vl scripts tests`
 # rewrites CHANGELOG.md; row-cache.sh refuses such a row).
-CACHED_ROWS="|corpus oracle|oracle cases|late demands|node tests|node meta tests|vl tests|vl opt tests|row fit|lint-self + fmt|typed generator|tsc|deno lint|"
+CACHED_ROWS="|corpus oracle|oracle cases|late demands|node tests|node meta tests|vl tests|vl opt tests|row fit|lint-self + fmt|typed generator|tsc|"
 run() { if [ "$FAST" = 1 ] && [[ "$SLOW_ROWS" == *"|$1|"* ]]; then SKIPPED+=("$1"); return 0; fi
         local n="$1"; NAMES+=("$n"); MEMS+=("$(row_mem "$n")"); shift
         if [ "$FAST" = 1 ] && [ "${ROW_CACHE:-1}" != 0 ] && [[ "$CACHED_ROWS" == *"|$n|"* ]]; then
@@ -254,8 +254,8 @@ if [ "${GATE_V8_CORPUS:-1}" = 1 ]; then
 fi
 # The corpus alignment: `vl test` over tests/vl-align (scripts/lib/directives.vl).
 run "ci-native"                env VL_WASM_TOOLS= bash scripts/vl-test.sh "" "" tests/vl-align
-# tsc --noEmit over the root tree and lsp/ (deno-deprecation.md, "Typecheck and lint"). The
-# suites run with types stripped and esbuild does not check, so a type error is caught only here.
+# tsc --noEmit over the root tree and lsp/. The suites run with types stripped and esbuild does
+# not check, so a type error is caught only here (testing-strategy.md, "deno lint removed").
 run "tsc"                      bash -c 'node_modules/.bin/tsc -p tsconfig.json && node_modules/.bin/tsc -p lsp/tsconfig.json'
 # THE SELF-COMPILE PAIR: the native fixpoint, the L2 fuel and heap tripwire, and the survey's
 # share rows, read off ONE pair of self-compiles — the seed's `--names` build, then that build
@@ -345,7 +345,6 @@ run "render-parse budget"      render_parse_budget
 # ~40 s, and it reds on the pre-#2419 compiler.
 # Its own row: the runtime pairs grade a CPU ratio, which measured beside itself grades the box.
 run "scaling shape"            env VL_WASM_TOOLS= VL_BINARYEN=unused bash scripts/vl-test.sh "" "" tests/vl-scaling
-run "deno lint"                deno lint
 # The `node --test` files under tests/node/ (ci.yml's "JS-side tests" step).
 run "node tests"               env SELFHOST_NATIVE_ALIGN=1 npm run test:node
 # The seedless repo-meta checks under tests/node/meta/ (ci.yml's "Repo-meta tests" step).

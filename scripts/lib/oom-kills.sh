@@ -1,7 +1,7 @@
 # The number of processes the kernel's OOM killer has killed so far: /proc/vmstat's system-wide
 # `oom_kill` plus this cgroup's `memory.events` `oom_kill`, whichever are readable; empty when
 # neither is. Sourced by scripts/gate.sh, which compares a reading at the start of a run with
-# one at its end. $OOM_VMSTAT and $OOM_CGROUP_EVENTS name the files (tests/node/meta/ci_signal_guard.ts).
+# one at its end. $OOM_VMSTAT and $OOM_CGROUP_EVENTS name the files (tests/node/meta/oom_kills.ts).
 # Kind: lib
 oom_kills() {
   local n="" v

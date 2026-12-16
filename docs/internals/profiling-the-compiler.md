@@ -133,9 +133,7 @@ source of truth, this is a copy of it.
 | `oracle-abi-probe.ts` | Where the corpus oracle's seconds go, split by cost centre (intake, `checkSrc`, `lintSrc`, `compileSrc`, read-back, V8 run). | |
 | `oracle-shard-spike.sh` | Spikes sharding the corpus oracle's one test file across concurrent processes, to size what splitting it would buy. | |
 | `parallel-jit-storm.sh` | Whether the ci-native step pays N concurrent seed JITs at its start. | |
-| `per-file-time.sh` | Per-FILE cost of the ci-native suites, one `deno test` process at a time (serial, so contention doesn't inflate it). | |
 | `per-program-cost.sh` | Per-PROGRAM cost of the compiler in lines and host phases, across three sizes and three std footprints. | |
-| `per-test-rank.vl` | Ranks a `deno test` log by per-test and per-file duration. | |
 | `profile-parents.vl` | Ranks the immediate PARENT frame of every sample whose leaf is a given function, to find whose loop it is. | |
 | `profile-callers.vl` | Charges every sample whose leaf is a `__` runtime helper to its first non-helper ancestor, with a column per helper, to find who pays for `__str_eq__` and the map probes. | |
 | `profile-phases.vl` | Attributes a `VL_PROFILE_GUEST` profile to the module pipeline's PHASES rather than its functions. | |

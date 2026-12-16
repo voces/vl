@@ -12,7 +12,7 @@
 //
 // These live in their own module — rather than in `server.ts` — because
 // `server.ts` imports the Node-only `vscode-languageserver` package and calls
-// `createConnection().listen()` at module load, so it can't be imported by a Deno
+// `createConnection().listen()` at module load, so it can't be imported by a plain
 // unit test or the browser bundle; this module can.
 //
 // Position convention: the wasm checker reports 1-based line / 0-based column; the
