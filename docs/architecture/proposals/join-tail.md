@@ -141,7 +141,9 @@ earlier stamp, as a later delivery today would.
    tail with `tailPushIfArms`, `tailPushMatchArms` and `tailPushBlockTail`; each composes
    `joinTail` or reads a summary. `adoptWalk`'s join arm walks the flat tail at each join it adopts.
    Emit's `compiler/emit_join_records.vl:initJoinsWiderRecord` walks each inner join again at a
-   record destination, which dominates a nest of records at build.
+   record destination, which dominates a nest of records at build, and
+   `compiler/emit_fn_scans.vl:ifTailIsValue` and `compiler/emit_if_arm_values.vl:ifChainAllBareNull`
+   scan each inner join's arm values again per enclosing one.
 7. **Every link in `joinTail`.** `joinTail` takes in a loop's `break` values, a `??` left
    operand that folds to the left and an optional read's parts, which `jtLink` and
    `joinBankTail` add by hand today.
@@ -150,5 +152,6 @@ earlier stamp, as a later delivery today would.
 
 Each literal walker keeps its own summary, because each answers a different question of the same
 tail: `numAdoptSum` holds the type the tail was adopted at, `vloJoin` whether every value adapts,
-and the candidates which leaves a delivery treats as more than a scalar. One record would hold
+the candidates which leaves a delivery treats as more than a scalar, and `slJoinTexts` the distinct
+string-literal texts a join with no destination yields. One record would hold
 fields each reader ignores and invalidate on the union of their causes.

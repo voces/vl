@@ -108,7 +108,9 @@ lands the value on another.
   dead region (`compiler/check_side_rows.vl:deadRestNote`, in the dead-arm store); the `never`
   refusals skip it through `compiler/check_side_rows.vl:inDeadArm`.
 - **Path ends:** `compiler/ast.vl:stmtAlwaysExits`, reading `compiler/ast.vl:callIsNever` and the
-  chain-exhaustion mark. `compiler/ast.vl:markNeverCallsByDecl` fills a subset of `callIsNever` for
+  chain-exhaustion mark. It keeps each `if` and `match` answer keyed by the arena epoch, the node
+  count and the `callNever` writes, so an in-place field write that appends no node and changes an
+  exit answer must stamp `arenaNoteEdit`. `compiler/ast.vl:markNeverCallsByDecl` fills a subset of `callIsNever` for
   lint, which therefore reads a subset of the checker's answer. `compiler/ast.vl:exprExits` is
   that answer for an operand, read by the short circuit's checker and its lowering
   (`compiler/ir_build.vl:shortCircuit`, which closes an operand's arm with a trap where the
