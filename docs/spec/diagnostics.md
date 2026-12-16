@@ -387,12 +387,14 @@ print(2)
 caught. Output printed before the trap is kept, `vl run` exits 1, and it writes to stderr
 the engine's reason, the VL source frames from innermost out, and a note in words. A trap a
 check raises on purpose (`as!`, `__trap__(msg)`, or a std function's checked precondition) first
-hands its reason to the host through an import of its own, never the program's output: `vl run`
-and `vl test` write it to stderr, before the engine's reason.
+hands its reason to the host through an import of its own, apart from `print`'s: `vl run` writes
+it to stderr, before the engine's reason, and `vl test` puts it in the failing test's report. A
+host that provides a module's imports itself provides that one too.
 
-> Why: A reason is about the failure, not the program's output. Written to stdout it mixed into
-> what a pipe or a test captured, so `vl test` reported only `unreachable`; an import of its own
-> is how a module tells its host anything, so every host, an embedder included, receives it apart.
+> Why: A reason is about the failure, not the program's output; on stdout it would mix into what a
+> pipe or a test runner captures, and the runner could report only the engine's `unreachable`. An
+> import of its own is how a module tells its host anything, so every host, an embedder included,
+> receives it apart.
 
 > Status: most of `std:buffer`'s range checks (the views, `bufferRelease`) and two in `std:test`
 > still trap with no reason (D18727).
@@ -401,6 +403,12 @@ and `vl test` write it to stderr, before the engine's reason.
 function f(a: i32, b: i32): i32 { return a / b }
 print(1) // prints 1
 print(f(4, 0)) // traps: integer divide by zero
+```
+
+```vl
+const x: i64 = 5000000000
+print(1) // prints 1
+print(x as! i32) // traps: as! i32 at 3:13: not exact
 ```
 
 Expected absence is a value, not a trap: a lookup that can miss returns `T | null`, and a

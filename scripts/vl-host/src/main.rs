@@ -8236,14 +8236,21 @@ fn parallel_map_stack<T: Send>(
 }
 
 thread_local! {
-    /// Set while `run_test_file` runs tests on this thread: `__trap_flush__` keeps the reason in
+    /// Set while the test runner runs a file's top level or tests on this thread: `__trap_flush__` keeps the reason in
     /// `TRAP_REASON` for the failing test's message rather than writing it to stderr.
     static TRAP_KEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TRAP_REASON: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
-/// Clears `TRAP_KEEP` when `run_test_file` returns, however it returns.
+/// Keeps trap reasons on this thread until dropped, however the test runner returns.
 struct TrapKeepGuard;
+impl TrapKeepGuard {
+    fn keep() -> Self {
+        TRAP_KEEP.with(|k| k.set(true));
+        TRAP_REASON.with(|r| r.borrow_mut().clear());
+        TrapKeepGuard
+    }
+}
 impl Drop for TrapKeepGuard {
     fn drop(&mut self) {
         TRAP_KEEP.with(|k| k.set(false));
@@ -8298,6 +8305,7 @@ fn test_keep_instance() -> bool {
 /// What the top level prints belongs to no test: it is kept as `top_output`, the file's own
 /// block in the report, including what printed before a top-level trap.
 fn collect_test_file(engine: &Engine, file: &TestFile, stream: bool) -> TestRegistry {
+    let _keep = TrapKeepGuard::keep();
     let sink = TestSink::streaming(stream);
     let failed = |error: String| TestRegistry {
         path: file.path.clone(),
@@ -8329,7 +8337,7 @@ fn collect_test_file(engine: &Engine, file: &TestFile, stream: bool) -> TestRegi
     let (mut store, inst) =
         match instantiate_program(engine, &module, &ext_bools, sink.writer(), Palette::OFF) {
             Ok(pair) => pair,
-            Err(e) => return failed(trap_text(&e)),
+            Err(e) => return failed(trap_text_with_reason(&e)),
         };
     // A module without the protocol exports registered nothing runnable. That is
     // not an error (an empty `*.test.vl` is legal) — it reports as "no tests".
@@ -8397,9 +8405,7 @@ fn run_test_file(
     reg: &TestRegistry,
     selected: &[(usize, i32)],
 ) -> Vec<(usize, TestOutcome)> {
-    TRAP_KEEP.with(|k| k.set(true));
-    TRAP_REASON.with(|r| r.borrow_mut().clear());
-    let _keep = TrapKeepGuard;
+    let _keep = TrapKeepGuard::keep();
     let bail_all = |msg: &str| -> Vec<(usize, TestOutcome)> {
         selected
             .iter()
@@ -8535,7 +8541,7 @@ fn run_test_file(
                 ) {
                     Ok(pair) => live = pair,
                     Err(e) => {
-                        let msg = format!("re-instantiating after a trap: {}", trap_text(&e));
+                        let msg = format!("re-instantiating after a trap: {}", trap_text_with_reason(&e));
                         let done: Vec<usize> = out.iter().map(|(k, _)| *k).collect();
                         for &(k, _) in selected {
                             if !done.contains(&k) {
