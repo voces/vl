@@ -4,7 +4,7 @@
 //
 //   node scripts/oracle/typed_report.ts <out> <verdicts.jsonl> [--classes FILE]
 // `--classes` writes `CLASS<TAB>cell` per failing cell `known/` does not list, sorted, in
-// rep-fuzz-check.sh's classes: REJECT (an emit refusal, or the IR verifier's), INVALID-WASM, TRAP,
+// rep-fuzz-check.vl's classes: REJECT (an emit refusal, or the IR verifier's), INVALID-WASM, TRAP,
 // MISMATCH (a wrong value), CHECK (a check refusal of a program the oracle runs), PARSE (a cell
 // that does not parse) and GENERATOR (a cell both sides refuse): the last two are generator faults.
 

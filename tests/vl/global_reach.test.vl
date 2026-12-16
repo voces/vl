@@ -1,0 +1,64 @@
+// A global with a pure initialiser is built only where reached code reads it (the `global-reach`
+// architecture page): an unread table costs no bytes, and importing an intrinsic from `std:math`
+// costs none of that module's tables (D19655).
+
+import { fail, it } from "std:test"
+import { fileSize } from "std:fs"
+import { toString } from "std:fmt"
+import { env, scratchDir, vl, writeIn } from "./support/harness"
+
+// The size of the module `vl build` writes for `src`, staged as `name` in a fresh scratch dir.
+function builtBytes(name: string, src: string): i64 {
+  const dir = scratchDir("global-reach-" + name)
+  const path = writeIn(dir, name + ".vl", src)
+  const out = dir + "/" + name + ".wasm"
+  const r = vl(
+    ["build", path, "-o", out, "--compiler", env("VL_COMPILER_WASM")],
+  )
+  if r.code != 0 { fail("vl build " + name + ": exit " + toString(r.code)) }
+  const n = fileSize(out)
+  if n is i64 { return n }
+  fail("no module written for " + name)
+  return 0
+}
+
+it("global-reach: an unread list global adds no bytes", () => {
+  const body = "const x: f64 = 2.0\nprint(x * 3.0)\n"
+  const bare = builtBytes("bare", body)
+  const table = builtBytes(
+    "table",
+    "const _t = [1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 10.5, 11.5, 12.5]\n"
+      + body,
+  )
+  if table != bare {
+    fail(
+      "want "
+        + toString(bare)
+        + " bytes with the unread table, got "
+        + toString(table),
+    )
+  }
+})
+
+it(
+  "global-reach: importing sqrt from std:math builds none of its tables",
+  () => {
+    const ambient = builtBytes(
+      "intrinsic",
+      "import { __sqrt__ as sqrt } from \"vl:intrinsics\"\nconst x: f64 = 2.0\nprint(sqrt(x))\n",
+    )
+    const imported = builtBytes(
+      "imported",
+      "import { sqrt } from \"std:math\"\nconst x: f64 = 2.0\nprint(sqrt(x))\n",
+    )
+    // The module's scalar cells may remain; its list tables (over 1.5 KB) must not.
+    if imported - ambient > 256 {
+      fail(
+        "want at most 256 bytes over "
+          + toString(ambient)
+          + ", got "
+          + toString(imported),
+      )
+    }
+  },
+)

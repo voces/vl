@@ -798,7 +798,7 @@ real programs, a compile the module cache already removes on a re-run.
 | `VL_NO_COMPILE_CACHE=1` | no lookup and no store, even when enabled |
 | `VL_COMPILE_CACHE_MAX_MB=<n>` | prune target, default 4096 |
 | `VL_COMPILE_CACHE_TRACE=1` | one stderr line per lookup: `hit`, `miss`, `stored`, `verified`, `off (<why>)`, `rejected (corrupt result)` before the miss a damaged entry becomes |
-| `VL_COMPILE_CACHE_TRACE=log` | the same lines, each after its Unix second, appended to `<cache dir>/compile/trace.log` (stops at 16 MiB) instead of stderr, plus `MISMATCH result <key>` before a verify mismatch exits 71; `scripts/compile-cache-stats.sh` counts them per kind |
+| `VL_COMPILE_CACHE_TRACE=log` | the same lines, each after its Unix second, appended to `<cache dir>/compile/trace.log` (stops at 16 MiB) instead of stderr, plus `MISMATCH result <key>` before a verify mismatch exits 71; `scripts/compile-cache-stats.vl` counts them per kind |
 | `VL_COMPILE_CACHE_VERIFY=1` | every hit also compiles cold; a difference exits **71** |
 | `VL_COMPILE_CACHE_VERIFY=sample:N` | 1 hit in N, chosen by the result key and the UTC day (`sample:N@<day>` fixes the day) |
 
@@ -1069,6 +1069,7 @@ The whole table. The VL side names the codes it picks as `CliExit` in `compiler/
 | 2 | usage — unparseable command line, unreadable input | `arg_error`, `cliUsageErr` |
 | 3 | `vl fmt` only: the formatted output failed to re-parse | `cli.vl` |
 | 70 | **the COMPILER itself crashed**, or `vl check --codegen` emitted a module the engine refused | `report` / `EXIT_COMPILER_BUG`; `cliCheckExit` |
+| 141 | `vl run` only: the program's standard output reader went away (STD3.6) | the host's `stdout_or_stop` / `EXIT_STDOUT_CLOSED` |
 
 **70 exists because a trap does not say which module raised it.** Two wasm modules
 are live in a `vl run`: the seed the host loaded as the compiler, and the module it

@@ -163,7 +163,11 @@ print(b + 1) // refused: operator '+' is not defined for boolean and i32
 refused. `s.length` is its length in bytes, `s[i]` is the byte at index `i` as an `i32` (out of
 range, it traps),
 `s.slice(a, b)` is the substring of bytes `a` up to `b`, and `s.bytes()` is a fresh `u8[]` of its
-bytes. `s.cpLen()` is its length in code points; `std:str`'s `codePoints` lists them.
+bytes. `s.cpLen()` is its length in code points; `std:str`'s `codePoints` lists them. Its bytes
+are UTF-8 when it comes from a literal or `std:utf8`'s `decodeUtf8`, and stay UTF-8 through `+`
+and a hole whose parts are; a `slice` that splits a code point, `std:bytes`'s
+`decodeUtf8Unchecked` and a `std:io` read can hold bytes that are not, which
+`decodeUtf8(s.bytes())` checks.
 
 ```vl
 const s = "héllo"
@@ -441,7 +445,9 @@ print(y is i32) // prints true
 > at `T = string` that the author never wrote.
 
 A value that fits more than one member of a union lands in the member its own type selects:
-its own type, else its nearest lossless widening ([T2.6](#t2-6)), `i64` before `f64`. A list
+its own type, else its nearest lossless widening ([T2.6](#t2-6)), `i64` before `f64`. An integer
+literal (a negated one included) whose literal type is a member of the union, its value read at
+that member's integer type ([T2.3](#t2-3)), lands in that member, before any widening. A list
 lands where its element would, and a function that fits several function members only through
 its `?` tail lands in the member of its full arity ([T8.3](functions.md#t8-3)). A value whose type selects
 none is refused: an empty list literal
@@ -449,7 +455,7 @@ delivered to a union with more than one list member, at any delivery (a binding,
 argument, a store, a field, an element), and a function with an un-annotated parameter that fits
 more than one function member ([T8.3](functions.md#t8-3)). A union with one list member takes an empty list,
 and so does a join whose other arm fixes the element. The door is one-way: another choice would
-change what `v is i64` prints below.
+change what `v is i64` and `x is 1` print below.
 
 ```vl
 const x: i32 = 3
@@ -463,12 +469,33 @@ print(v is i32[]) // prints true
 ```
 
 ```vl
+let x: 1 | 2 | f64 = 2.5
+x = 1
+print(x is 1) // prints true
+x = 3
+print(x is f64) // prints true
+const k: i32 = 1
+x = k
+print(x is f64) // prints true
+```
+
+```vl
 const v: i32[] | string[] = [] // refused: an empty list delivered to `i32[] | string[]` has no type, since the union has more than one list member
 ```
 
 > Why: A union is a set, so its declaration order may not pick a member; the value's own type
 > does, by the widening it would take anyway, and a value whose type names no member is refused.
 > A list and its elements always agree on the member.
+> An integer literal states a value, so where its own literal type is a member it is that member's
+> value, as it is at a destination that names only the literal ([expressions.md §E13.2](expressions.md#e13-2));
+> landing it at a wider member would make `x = 1; x is 1` false in `1 | 2 | f64` though it is true
+> in `1 | 2`. A typed `i32` holding 1 still widens to the `f64` member, because its type, not its
+> value, chose it ([T3.6](#t3-6)). TypeScript narrows an assigned `1` to `1` in `1 | 2 | bigint`;
+> it reduces `1 | 2 | number` to `number`, as VL absorbs `1 | 2 | i32` into `i32`.
+
+> Status: an integer literal arm of a value `if` or `match`, an element of a list literal, and a
+> radix literal whose value depends on its width land at the wider number member, not their
+> literal member (D19695).
 
 <a id="t3-2"></a>**T3.2** A string literal, an integer literal (a negated one included), `true` and `false`
 are also types, each with the one value it spells. A union of literal types is VL's enumeration. There is no separate `enum`.

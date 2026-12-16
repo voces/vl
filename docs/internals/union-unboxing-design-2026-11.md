@@ -139,7 +139,7 @@ the number to gate on.
 
 Per CLAUDE.md's gates, each step:
 
-- **rep-fuzz** (`scripts/rep-fuzz-check.sh`): mandatory; the new `RRecUnion`
+- **rep-fuzz** (`scripts/rep-fuzz-check.vl`): mandatory; the new `RRecUnion`
   kind joins the generator.
 - **The union matrices** (`scripts/capability-probes/matrix/*union*`,
   `tagged-variants` harness): every cell in both faces, `--before`/`--after`

@@ -55,7 +55,7 @@ only cross-host variance is IEEE-754 itself.
   double-double product silently loses its low half (it cost 0.7 ulp in the Payne–Hanek
   range before it was caught). The split halves of π/2 are therefore literals. Any rounding
   trick on constants in this module must be precomputed the same way.
-- **Measured** (`scripts/std-math/trig-check.sh`, 2.88M points: 1M uniform in `[-1e6, 1e6]`
+- **Measured** (`scripts/std-math/trig-check.vl`, 2.88M points: 1M uniform in `[-1e6, 1e6]`
   at each width, 200k random bit patterns, near-multiples of π/2 for `k ≤ 20000` and random
   `k < 2^50` with their ±1-ulp neighbours, and specials; graded by mpmath, since ported to
   `trig-grade.vl`, which reproduces that grading byte for byte). Max error:
@@ -65,7 +65,7 @@ only cross-host variance is IEEE-754 itself.
   and 396,590 (`sin` at f32) / 408,475 (`cos` at f32) results, ~0.02%, are not the correctly rounded
   f32, so the f32 bound is exhaustive rather than sampled.
 - **Determinism.** The grid's transcript is byte-identical between wasmtime (`vl run`) and
-  V8 (Deno), at `-O0` and at `-O3`, on every result bit; `trig-check.sh` fails otherwise.
+  V8 (Deno), at `-O0` and at `-O3`, on every result bit; `trig-check.vl` fails otherwise.
   The fixtures pin exact values, so the corpus oracle (V8) and the native suites (wasmtime)
   each re-check them.
 - **Cost.** One call, measured inside wasm at load ~20: 2.8 ns for `|x| ≤ 0.3`, 5.5–6 ns for
@@ -124,7 +124,7 @@ only cross-host variance is IEEE-754 itself.
 - **Constants and coefficients** came from `scripts/std-math/explog-tables.py` (mpmath, deleted
   once the tables were frozen in std:math; the Remez exchange was the trig script's). Every literal is the script's `repr`, so no constant
   is built from another (the exact-constant trap in the trig notes above does not arise).
-- **Measured** (`scripts/std-math/math-check.sh`, 12,535,598 points over every function in
+- **Measured** (`scripts/std-math/math-check.vl`, 12,535,598 points over every function in
   this landing, graded at 256 bits by mpmath, since ported to `math-grade.vl`; for these three: uniform sweeps over each function's whole finite range, the unit interval, tiny
   arguments, subnormal results, random bit patterns, `log` within 1e-6 of 1, `pow` with `x`
   within 1e-9 of 1 and `|y|` up to 1e12, every small integer power, and every pair of 39
@@ -134,7 +134,7 @@ only cross-host variance is IEEE-754 itself.
   `log` at f32 compute (~4.3e9; ~12 min with the arc functions, at `-O3`): worst 0.5000024 ulp for `exp` at f32, 0.5 for
   `log` at f32; 218 and 2 results differ from the f64 function rounded to f32.
 - **Determinism.** The grid's transcript is byte-identical between wasmtime and V8 at `-O0`
-  and `-O3` on every result; `math-check.sh` fails otherwise. The three fixtures
+  and `-O3` on every result; `math-check.vl` fails otherwise. The three fixtures
   (`tests/cases/math/exp-log-pow*.vl`) pin values the grader confirmed correctly rounded.
 - **Cost** (wasmtime fuel per call, ~1 unit per instruction, load-independent; argument
   ranges `exp` [-10, 10], `log` [0.01, 100], `pow` x ∈ [0.1, 10], y ∈ [-5, 5]):
@@ -198,7 +198,7 @@ only cross-host variance is IEEE-754 itself.
   same reason), on a degree-6 kernel (`atanKernelF32`, 2^-38 relative) without
   double-doubles; `asin`/`acos` at f32 form `1 - x·x` in f64, exact enough at f32;
   `hypot` at f32 is `sqrt(x·x + y·y)` in f64, where neither square can overflow.
-- **Measured** (`scripts/std-math/math-check.sh`, 256 bits; the same run as
+- **Measured** (`scripts/std-math/math-check.vl`, 256 bits; the same run as
   exp/log/pow above): `atan` 0.6149 ulp, `asin` 0.6477, `acos` 0.6531,
   `atan2` 0.6468, `hypot` 0.5000 (0.7496 for subnormal results); every f32 one 0.5000. The
   exhaustive f32 run (`math-f32-exhaustive.vl`) covers every `atan` at f32, `asin` at f32,
@@ -259,4 +259,20 @@ only cross-host variance is IEEE-754 itself.
 - `std:math` re-exports the 24 numeric intrinsics from `vl:intrinsics` (`__sqrt__ as sqrt`), a
   compiler-committed module with no source (`compiler/driver.vl:intrOfExport`). An import binds
   the ambient intrinsic itself, so there is no wrapper and no change in width rules or literal
-  adoption. The names stay ambient until M5.3's move takes them out.
+  adoption.
+
+### Width-polymorphic constants (D19657)
+
+- `PI`, `INFINITY` and `NAN` are unannotated constants (E9.1), each computed at its use's width,
+  so the `_F32` twins were deleted. `INFINITY` and `NAN` divide by a private `const ZERO = 0.0`:
+  a literal zero divisor draws `divide-by-zero` (D6.3), and an overflowing spelling such as
+  `1.0e308 * 10.0` cannot be read at f32 because its literal overflows f32.
+- A NaN they fold to is the canonical quiet NaN at each width (`compiler/ir_inline.vl:immFold`).
+- An `if` joining `NAN` with an f32 value types as `f64 | f32`, as the hand-written `0.0 / 0.0` does.
+
+### The cost of importing std:math (M5.3)
+
+- `import { sqrt } from "std:math"` builds to 375 B against 244 B for `__sqrt__` from
+  `vl:intrinsics` (+131; +92 beside interpolation). Much of it is the `__trap_flush__` host import
+  std:math's trap paths keep live although no reached function traps. `std:fmt` and `std:stats`
+  import from `vl:intrinsics` for this reason (std-api-review.md §1).

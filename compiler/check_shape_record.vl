@@ -3,8 +3,11 @@
 // as the template resolved it. Written by the
 // template check and `check_shape_discharge.vl`; read by the per-instance re-check and the IR
 // builder. Depends only on `ast` and the type ids of `emit_ty_seal`.
-import { i32ToStr } from "./ast"
+import { FuncDecl, P, i32ToStr, nodeAt } from "./ast"
 import { tyCanonBranded } from "./emit_ty_seal"
+import { T, TyFunc, tyAt, tyChildrenOf } from "./check_types"
+import { holeNameIsParamOf } from "./check_tp_join"
+import { i32ListHas } from "./listutil"
 
 // The keys: per key, its declaration and its bindings sorted by name, closed.
 let skIndex: {[string]: i32} = Map()
@@ -20,6 +23,13 @@ let sdPatTy: {[i32]: i32} = Map()
 // Per link of a type match lowered to a chain, the match and the arm whose test it is.
 let sdLinkMatch: {[i32]: i32} = Map()
 let sdLinkArm: {[i32]: i32} = Map()
+// The pattern each link's arm is written with, read off the link: lowering rewrites the match.
+let sdLinkPat: {[i32]: i32} = Map()
+// Per pattern node that binds `infer` names, per key, the type each name binds there, in the
+// order of the pattern's rows.
+let sdInfer: {[i32]: {[i32]: i32[]}} = Map()
+// Per `infer` row, the type variable it binds at the template.
+let sdInferVar: {[i32]: i32} = Map()
 
 // The key, at elaboration instance `k`, of the shape function that declares the subject of type
 // match or test `test`; installed by the emitter for its run (`emit_elab.vl:elabRun`), so a
@@ -43,6 +53,12 @@ export function shapeRecordReset() {
   sdPatTy = Map()
   sdLinkMatch = Map()
   sdLinkArm = Map()
+  sdLinkPat = Map()
+  sdInfer = Map()
+  sdInferVar = Map()
+  armTpMark = []
+  nullArmSubj = []
+  nullArmU = []
   sdRefused = Map()
   return 0
 }
@@ -136,29 +152,63 @@ export function shapeArmSet(test: i32, k: i32, arm: i32) {
   return 0
 }
 
-// Marks type test `link` as the test for arm `arm` of type match `mt`, which it replaces.
-export function shapeLinkSet(link: i32, mt: i32, arm: i32) {
+// Marks type test `link` as the test for arm `arm` of type match `mt`, written as pattern `pat`,
+// which it replaces.
+export function shapeLinkSet(link: i32, mt: i32, arm: i32, pat: i32) {
   sdLinkMatch[link] = mt
   sdLinkArm[link] = arm
+  sdLinkPat[link] = pat
   return 0
 }
 
 // The key of shape function `decl` at bindings `names`/`tys`, the one key either side computes:
-// its type and hole parameters only (no `inst` entry such as `$rep.<i>`), by name, each type
-// keyed by `tyCanonBranded` (aliases and function storage erased, a `new` type kept apart).
+// its own type and hole parameters only (`nameIsOwn`), a hole holding a function left out, by
+// name, each type keyed by `tyCanonBranded` (aliases and function storage erased, a `new` type
+// kept apart).
 export function shapeKeyOf(decl: i32, names: string[], tys: i32[]): i32 {
   const ns: string[] = []
   const ts: i32[] = []
   const ids: i32[] = []
   for o in nameOrder(names) {
     const nm = names[o]
-    if o < tys.length && nm.length > 0 && nm[0] != '$' && nm[0] != '#' {
+    if o < tys.length && nameIsOwn(decl, nm) && !holeHoldsFn(nm, tys[o]) {
       ns.push(nm)
       ts.push(tys[o])
       ids.push(tyCanonBranded(tys[o]))
     }
   }
   return shapeKeyIntern(decl, ns, ts, ids)
+}
+
+// Whether binding name `nm` is one of declaration `decl`'s own: a type parameter or a hole
+// parameter's (`holeNameIsParamOf`). Any other binding, a copy or another function's hole, is
+// no input to an arm.
+function nameIsOwn(decl: i32, nm: string): boolean {
+  const f = if decl >= 0 && decl < P.nodes.length { nodeAt(decl) } else { null }
+  if !(f is FuncDecl) { return false }
+  for tp in f.fnTyParams {
+    if tp == nm { return true }
+  }
+  return holeNameIsParamOf(nm, f.fnName, decl, f.fnParams.length)
+}
+
+// Whether hole `nm` is bound at a type `t` that holds a function anywhere: each side spells such
+// a value its own way (a signature, or a set over an open one), no arm reads it, and the
+// discharge walks a call through it at the caller's binding.
+function holeHoldsFn(nm: string, t: i32): boolean {
+  return nm.length > 0 && nm[0] == '?' && tyHoldsFn(t, [])
+}
+
+function tyHoldsFn(t: i32, seen: i32[]): boolean {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return false }
+  seen.push(t)
+  if tyAt(t) is TyFunc { return true }
+  const cs: i32[] = []
+  tyChildrenOf(t, cs)
+  for c in cs {
+    if tyHoldsFn(c, seen) { return true }
+  }
+  return false
 }
 
 // Indices of `names` in name order.
@@ -176,4 +226,72 @@ function nameOrder(names: string[]): i32[] {
     i = i + 1
   }
   return out
+}
+
+// The type match a link of a lowered match replaces, or -1 for any other node.
+export function shapeLinkMatchOf(link: i32): i32 {
+  return sdLinkMatch[link] ?? -1
+}
+
+// The pattern of the arm a link tests, or -1 for any other node.
+export function shapeLinkPatOf(link: i32): i32 { return sdLinkPat[link] ?? -1 }
+
+// Records the types pattern `pat`'s `infer` names bind at key `k`, in the order of its rows.
+export function shapeInferSet(pat: i32, k: i32, tys: i32[]) {
+  const m = sdInfer.get(pat) ?? Map()
+  m[k] = tys
+  sdInfer[pat] = m
+  return 0
+}
+
+// The types pattern `pat`'s `infer` names bind at key `k`, or [] where the key records none.
+export function shapeInferAt(pat: i32, k: i32): i32[] {
+  const m = sdInfer.get(pat)
+  if m == null { return [] }
+  return m.get(k) ?? []
+}
+
+// The type variable `infer` row `r` binds at the template, or -1 before one is made.
+export function shapeInferVarAt(r: i32): i32 { return sdInferVar[r] ?? -1 }
+
+// Records `v` as the type variable `infer` row `r` binds; returns `v`.
+export function shapeInferVarSet(r: i32, v: i32): i32 {
+  sdInferVar[r] = v
+  return v
+}
+
+// The type arms being checked, innermost last: each arm's type-name scope mark, and for an
+// `(infer U) | null` arm its subject's type and the `U` it binds (-1 for another arm), which a
+// test against `null` narrows a value of the subject to.
+let armTpMark: i32[] = []
+let nullArmSubj: i32[] = []
+let nullArmU: i32[] = []
+
+// The arm's obligation owner is `check_iface.vl`'s own stack (`bndArmPush`), which imports no
+// shape module; both are reset from `initChecker`.
+export function shapeArmFramePush(tpMark: i32, subj: i32, u: i32) {
+  armTpMark.push(tpMark)
+  nullArmSubj.push(subj)
+  nullArmU.push(u)
+  return 0
+}
+
+// Pops the innermost arm, answering its type-name scope mark (`dflt` where none is open).
+export function shapeArmFramePop(dflt: i32): i32 {
+  nullArmSubj.pop()
+  nullArmU.pop()
+  return armTpMark.pop() ?? dflt
+}
+
+// The `U` the innermost `(infer U) | null` arm over subject `t` binds, or -1 outside every one.
+export function shapeNullArmOf(t: i32): i32 {
+  let i = nullArmSubj.length - 1
+  while i >= 0 {
+    const sj = nullArmSubj[i]
+    if sj == t || sj >= 0 && t >= 0 && tyCanonBranded(sj) == tyCanonBranded(t) {
+      return nullArmU[i]
+    }
+    i = i - 1
+  }
+  return -1
 }

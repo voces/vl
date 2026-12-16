@@ -92,7 +92,7 @@ build_from_pair() {
   local pair="$LOGS/pair" s4
   [ -s "$SEED" ] || return 1
   mkdir -p "$pair"
-  SEED="$SEED" bash scripts/self-compile-pair.sh --build "$pair" || return 1
+  SEED="$SEED" "$VL" run scripts/self-compile-pair.vl --compiler "$SEED" -- --build "$pair" || return 1
   s4=$(wc -c < "$pair/stage4.wasm")
   cmp -s -n "$s4" "$pair/names.wasm" "$pair/stage4.wasm" || { echo "not a first-level fixpoint"; return 1; }
   printf 'print(6 * 7)\n' > "$pair/hello.vl"
@@ -190,7 +190,6 @@ row_mem() {
     "capability probes"|"kind-ladder sets") echo 800 ;;
     "dead-export budget"|"render-parse budget") echo 600 ;;
     "late demands"|"arch ratchets") echo 500 ;;
-    "row fit") echo 1500 ;;
     "tsc"|"inventory refs") echo 400 ;;
     *) echo 200 ;;
   esac
@@ -212,7 +211,7 @@ else now() { perl -MTime::HiRes=time -e 'printf "%.6f\n", time'; }; fi
 # (`--cold` or ROW_CACHE=0 turns it off; the full gate and CI never use it). Not cached: a row that times, or
 # whose command is a function (its body is not in the command line), or that writes a tracked file (`vl scripts tests`
 # rewrites CHANGELOG.md; row-cache.sh refuses such a row).
-CACHED_ROWS="|corpus oracle|oracle cases|late demands|node tests|node meta tests|vl tests|vl opt tests|row fit|lint-self + fmt|typed generator|tsc|"
+CACHED_ROWS="|corpus oracle|oracle cases|late demands|node tests|node meta tests|vl tests|vl opt tests|lint-self + fmt|typed generator|tsc|"
 run() { if [ "$FAST" = 1 ] && [[ "$SLOW_ROWS" == *"|$1|"* ]]; then SKIPPED+=("$1"); return 0; fi
         local n="$1"; NAMES+=("$n"); MEMS+=("$(row_mem "$n")"); shift
         if [ "$FAST" = 1 ] && [ "${ROW_CACHE:-1}" != 0 ] && [[ "$CACHED_ROWS" == *"|$n|"* ]]; then
@@ -264,7 +263,7 @@ run "tsc"                      bash -c 'node_modules/.bin/tsc -p tsconfig.json &
 #
 # THE SURVEY'S NUMBERS, re-read. `code-quality-survey-2026-09/` schedules work by share and
 # by count, and nothing re-ran one of them: row 8 said "campaign" for work #2607
-# had shipped, and row 7 named two functions #2567 merged away. survey-profile.sh runs each
+# had shipped, and row 7 named two functions #2567 merged away. survey-profile.vl runs each
 # row's own `Measure:` block, and REDS only on a number that cannot be re-read at all — a row
 # that moved is printed, since movement is the finding. `--require-profile` makes a missing
 # profile a failure: without one the share rows report `skipped`, which exits 0.
@@ -273,7 +272,7 @@ run "tsc"                      bash -c 'node_modules/.bin/tsc -p tsconfig.json &
 # anyway, and the fixpoint is a `cmp` of two files they leave, so re-proving it costs nothing.
 # A caller that built the pair as its own fixpoint rungs passes `SELF_COMPILE_PAIR=<dir>`, and
 # the row grades that pair instead of compiling it again, when its stage 4 is this seed.
-run "self-compile pair"        bash scripts/self-compile-pair.sh
+run "self-compile pair"        "$VL" run scripts/self-compile-pair.vl --compiler "$SEED"
 run "lint-self + fmt"          bash scripts/lint-self.sh
 # The comment-budget, kind-ladder, sentinel-index, arena-scan and prefer-interpolation
 # RATCHETS are held inside "lint-self + fmt": each counts the findings that row's
@@ -287,14 +286,10 @@ run "seed size"                "$VL" run scripts/seed-size.vl --compiler "$SEED"
 # The late-demand RATCHET: elaboration keys minted after `elabRun` returned, per file,
 # against scripts/late-demands-baseline.txt. `$VL_BIN` makes the sweep use this host.
 run "late demands"             env VL_BIN="$VL" "$VL" run scripts/late-demands.vl --compiler "$SEED" -- --check --seed "$(scripts/fixpoint-seed.sh "$SEED")"
-# The IR lowering's row checks (V1): a `row invalid` row, a value built at a row its consumer
-# or its local does not hold, fails; `row fit` rows (D18077) may only fall against
-# scripts/row-fit-baseline.txt. The sweep runs it over the census population (`--all`).
-run "row fit"                  env VL="$VL" scripts/row-fit-check.sh --compiler "$SEED"
 # The architecture RATCHETS (review P2) and the phase-state census (L5): counts of code the lanes
 # retire, against the same counts at the merge-base; a rise fails unless this change's
 # scripts/ratchet-ledger.d/ entry names it.
-run "arch ratchets"            env VL_BIN="$VL" scripts/arch-ratchets-check.sh --compiler "$SEED"
+run "arch ratchets"            env VL_BIN="$VL" "$VL" run scripts/arch-ratchets-check.vl --compiler "$SEED" -- --compiler "$SEED"
 # No Python anywhere in the tree: a tracked .py file or a python invocation in a script fails.
 run "no-python"                "$VL" run scripts/no-python.vl
 # No `emitter state` row: lane L7's invariant (`emitter-state-audit.vl --check`, 0 never-cleared)
@@ -360,7 +355,7 @@ run "vl instruments tests"     bash scripts/vl-test.sh "$VL" "$SEED" tests/vl-in
 # tests/vl-seed/*.test.vl: the seed cache and seed recovery, only when the change touches the seed
 # surface (scripts/seed-surface.sh), as ci.yml's `vl-seed` job runs them.
 run "vl seed tests"            bash -c 'bash scripts/seed-surface.sh || { echo "no seed surface change"; exit 0; }; bash scripts/vl-test.sh "$0" "$1" tests/vl-seed' "$VL" "$SEED"
-run "rep-fuzz"                 bash scripts/rep-fuzz-check.sh
+run "rep-fuzz"                 "$VL" run scripts/rep-fuzz-check.vl --compiler "$SEED"
 # The oracle's two checker-sourced facts, whether a literal binding's adoption stood (D2996) and
 # the type a function with an unwritten parameter or result checked at: scripts/oracle/adoptions.txt
 # and fntys.txt against the compiler, over the @run cases that read them.

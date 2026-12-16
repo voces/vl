@@ -165,6 +165,8 @@ operand makes the result a float. `abs` of the minimum integer wraps to itself, 
 does.
 
 ```vl
+import { abs, max } from "std:math"
+
 const n: i32 = -5
 print(abs(n) / 2) // prints 2
 const a: i64 = 5
@@ -519,6 +521,8 @@ exception is a literal tree's `>>>` under `as%`, which acts at the target's widt
 ([E8.4](#e8-4)). The door is one-way: rounding once would change `f32bits(a)` below.
 
 ```vl
+import { f32bits } from "std:math"
+
 const a = 1.00000017881393432617187 as f32
 const b: f32 = 1.00000017881393432617187
 print(f32bits(a)) // prints 1065353218
@@ -569,6 +573,8 @@ A cast of a constant that can never succeed is refused, for example `3.9 as? i32
 a fraction, round first: `trunc(x)`, `floor(x)`, `ceil(x)` or `nearest(x)`, then cast.
 
 ```vl
+import { floor, trunc } from "std:math"
+
 print(trunc(2.7) as! i32) // prints 2
 print(floor(-2.5) as! i32) // prints -3
 ```
@@ -723,13 +729,47 @@ function g(a: A | null): C | null {
 }
 ```
 
-<a id="e8-7"></a>**E8.7** `as` takes a number, a `boolean` ([E8.5](#e8-5)), a union ([E8.6](#e8-6)) or a type parameter
-([E8.2](#e8-2)); any other operand is refused.
+<a id="e8-7"></a>**E8.7** `as` takes a number, a `boolean` ([E8.5](#e8-5)), a union or a record ([E8.6](#e8-6)) or a type
+parameter ([E8.2](#e8-2)); any other operand is refused.
 
 ```vl
 const s = "3"
 print(s as i32) // refused: `as` supports numeric conversions only
 ```
+
+A cast does nothing, and is refused, where its operand is neither a number nor a union and already
+has the target's type, or is a record contained in a record target (it holds every field of the target,
+and delivers to it as written): every form but `as%`, which [E8.4](#e8-4) refuses for a record.
+An upcast is written by delivery, to an annotated binding, a parameter or a return
+([records.md §T4.6](records.md#t4-6)). A number or a union cast to a type that already holds it stays legal:
+a same-type numeric cast is harmless where an alias or a platform width is in play, and a covered
+union's cast is wrong only in its result type, not in being written. An operand typed by a type parameter is not refused this way at
+an instance, where a cast is checked against the function as below; a postfix `!` with nothing to
+assert warns instead ([E8.8](#e8-8)).
+
+```vl
+type P = { x: i32, y: i32 }
+const r = { x: 1, y: 2, z: 3 }
+const p = r as! P // refused: `r` already fits `P` here, so the `as!` cast does nothing — deliver it where `P` is wanted and drop the cast
+```
+
+```vl
+type P = { x: i32, y: i32 }
+const r = { x: 1, y: 2, z: 3 }
+const p: P = r
+print(p.x) // prints 1
+```
+
+> Status: a union operand whose every member fits the target is accepted and typed as the operand
+> (D19663), and an `as!` of a union to a target that covers it is refused at emit (D19664). A
+> contained record that does not deliver as written is accepted and typed as the operand (D19666),
+> and at a generic instance it is refused at emit (D19665).
+
+> Why: A cast is for a conversion or a test that can miss. An upcast is spelled by delivery, which
+> checks a shared record whose field storage differs ([records.md §T4.5](records.md#t4-5)); a cast
+> typed as its wider target would skip that check. TypeScript's, Swift's and Flow's `as` upcast is
+> written here as an annotated binding. A cast that does nothing is refused rather than warned,
+> unlike a dead `!`, because its target names a type the reader would assume the value now has.
 
 A cast whose operand is a type parameter is checked once, against the function, except for the
 known-arm rule of [narrowing.md §N2.2](narrowing.md#n2-2), which applies at each instance. At an instance

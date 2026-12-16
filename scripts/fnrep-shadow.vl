@@ -1,8 +1,9 @@
 // FNREP's shadow reader: builds programs with `$VL_FNREP_SHADOW=1`, reads their `fnrep` rows,
-// totals them, and counts holds for scripts/fnrep-holds-check.sh.
+// totals them, and counts holds for scripts/fnrep-holds-check.vl.
 // Kind: harness
 //
-//     vl run scripts/fnrep-shadow.vl -- <programs…>        each program's rows
+//     vl run scripts/fnrep-shadow.vl -- <programs…>        each program's rows (<file>\t<count>\t<row>),
+//                                                           then each row's total (total\t<sum>\t<row>)
 //     vl run scripts/fnrep-shadow.vl -- --corpus [paths…]   totals over the `@run` files under `paths`
 //     vl run scripts/fnrep-shadow.vl -- --self              the self-compile's summary rows
 //     vl run scripts/fnrep-shadow.vl -- --late [--write]    R3a: each late-tags cell's set, its class's
@@ -23,6 +24,7 @@ import { parseI32, toString } from "std:fmt"
 import { join, lastIndexOf, split, startsWith, trim } from "std:str"
 import { concat, indexOf, sorted } from "std:array"
 import { die, fanOutArgv, mktempDirArgs } from "./lib/common"
+import { countedRow, sumRows } from "./lib/shadow-rows"
 import { readText } from "./lib/corpus"
 
 // The host that builds: `$VL_BIN` when set (the gate's own), else the checkout's.
@@ -69,7 +71,7 @@ function shadowCompiler(): string {
   return shadowWasm
 }
 // The hold ratchet's population (FNREP batch 1): `--holds` sums the classes the decision keeps at
-// today's storage per `held-*` reason over it; scripts/fnrep-holds-check.sh grades a rise against
+// today's storage per `held-*` reason over it; scripts/fnrep-holds-check.vl grades a rise against
 // the change's base.
 const HOLDS_POP = ["tests/cases/closures", "compiler/entry.vl"]
 // Each hold control and the `held-*` total its `decide` row must show.
@@ -121,6 +123,18 @@ function rowsOf(files: string[]): string[] { return rowsOfEnv(files, "") }
 
 // `rowsOf` with `extra` (`NAME=value …`) in each build's environment.
 function rowsOfEnv(files: string[], extra: string): string[] {
+  const out: string[] = []
+  for l in countedLinesOf(files, extra) {
+    const t = l.indexOf("\t")
+    const c = countedRow(l.slice(t + 1, l.length))
+    if t > 0 && c.row != "" { out.push(l.slice(0, t) + " " + c.row) }
+  }
+  return out
+}
+
+// Each `fnrep` row of `files`' builds as `<file>\t<count>\t<row>`: a row a build notes n times
+// carries n.
+function countedLinesOf(files: string[], extra: string): string[] {
   const tmp = trim(sh(["mktemp"].concat(mktempDirArgs("fnrep-shadow."))))
   const list = tmp + "/list"
   const w = writeTextFile(list, join(files, "\n") + "\n")
@@ -131,7 +145,7 @@ function rowsOfEnv(files: string[], extra: string): string[] {
   // Each build's rows go to a file of their own: workers sharing one pipe interleave a row longer
   // than the pipe's atomic write with another's.
   const worker = "\{env} \{VL} build \"$f\" --compiler \{sc} -o /dev/null 2>&1"
-    + " | grep '\tfnrep ' | sed \"s|^.*\tfnrep |$f fnrep |\" > \"$(mktemp \{tmp}/rows.XXXXXXXX)\""
+    + " | grep '\tfnrep ' | sed \"s|^\\[ir\\] .*: \\([0-9]*\\)\\t|$f\\t\\1\\t|\" > \"$(mktemp \{tmp}/rows.XXXXXXXX)\""
   const r = runProgram(
     "sh",
     fanOutArgv(list, jobs(), ["sh", "-c", worker, "worker"]),
@@ -322,7 +336,14 @@ function main() {
     summarize(rowsOf(files))
     return 0
   }
-  for r in rowsOf(args) { print(r) }
+  // Each program's rows with their counts, then each row's total over the programs.
+  const counted: {n: i32, row: string}[] = []
+  for l in countedLinesOf(args, "") {
+    print(l)
+    const t = l.indexOf("\t")
+    if t > 0 { counted.push(countedRow(l.slice(t + 1, l.length))) }
+  }
+  for r in sumRows(counted) { print("total\t" + r) }
   return 0
 }
 

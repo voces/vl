@@ -1,0 +1,300 @@
+// The one command a lane runs on the head it will send READY for (docs/internals/lane-brief.md).
+// Kind: ci
+// Siblings: scripts/bookkeeping-preflight.vl is its last step, run alone after a fix commit.
+//
+//     vl run scripts/ready-check.vl [-- --sweep <path>...]
+//
+// It refuses a dirty tree and runs the preflight, about 9 min on 4 cores: refresh-compiler, the
+// corpus oracle, regress.vl, the filed witnesses `--strict` over both inventories and the
+// bookkeeping preflight. `--sweep` checks the armed position sweep (Q58). It ends with a block to
+// paste into the READY message and exits non-zero when any step failed. Run it from the checkout
+// root with a host that runs (scripts/fetch-host.sh): the host compiles it before the first step
+// rebuilds the seed, and a stale host reds the refresh-compiler step.
+
+import { Utf8Error, programArgs } from "std:args"
+import { stderr, stdout, write, writeLine } from "std:io"
+import {
+  EnvOverride,
+  IoError,
+  ProcessOutput,
+  exit,
+  runProgramWith,
+} from "std:process"
+import { removeTree } from "std:fs"
+import { getEnv } from "std:env"
+import { decodeUtf8Unchecked } from "std:bytes"
+import {
+  endsWith,
+  indexOfFrom,
+  join,
+  replaceAll,
+  split,
+  startsWith,
+} from "std:str"
+import { concat, some } from "std:array"
+import { toString } from "std:fmt"
+import { monotonicNanos } from "std:time"
+
+const SEED = "build/vl-compiler.wasm"
+// A case the corpus oracle builds and runs, as grep -E reads it.
+const RUN_MODE = "^\\s*// @(run|trap|no-instantiate)\\b"
+
+// The exported variables every child sees: `VL_STD`, `VL_IR_STRICT` and `JOBS`.
+let childEnv: EnvOverride[] = []
+
+// `$NAME` when it is set and non-empty, else `dflt`: the shell's `${NAME:-dflt}`.
+function envOrEmpty(name: string, dflt: string): string {
+  const v = getEnv(name)
+  if v is string && v != "" { return v }
+  return dflt
+}
+
+function text(b: u8[]): string { return decodeUtf8Unchecked(b, 0, b.length) }
+
+// A shell `$(...)`: the text with every trailing newline removed.
+function subst(s: string): string {
+  let n = s.length
+  while n > 0 && s[n - 1] == 10 { n = n - 1 }
+  return s.slice(0, n)
+}
+
+// The lines of `s` as a shell here-string feeds them to grep: none for "".
+function lines(s: string): string[] {
+  if s == "" { return [] }
+  return split(s, "\n")
+}
+
+// `cmd args` with the child environment. One that cannot start answers 127, as the shell's does.
+function spawn(cmd: string, args: string[]): ProcessOutput {
+  const r = runProgramWith(cmd, args, { cwd: null, stdin: null, env: childEnv })
+  if r is IoError {
+    return { code: 127, stdout: [], stderr: [], cpuMicros: null }
+  }
+  return r
+}
+
+function elapsed(t0: i64): string {
+  return toString((monotonicNanos() - t0) / 1000000000)
+}
+
+// One preflight step, read by its exit code: its merged output goes to `log`, whose last 40
+// lines are shown when it fails. Its summary line goes to `out`; answers the exit code.
+function step(out: string[], log: string, name: string, cmd: string[]): i32 {
+  print("== \{name} ==")
+  const t0 = monotonicNanos()
+  const argv = ["-c", "f=$1; shift; \"$@\" > \"$f\" 2>&1", "sh", log]
+  for a in cmd { argv.push(a) }
+  const rc = spawn("sh", argv).code
+  if rc != 0 { stdout.write(text(spawn("tail", ["-40", log]).stdout)) }
+  const line = "\{name}: exit \{toString(rc)} (\{elapsed(t0)} s)"
+  print(line)
+  out.push(line)
+  return rc
+}
+
+// `vl run` with the space-separated words of `s`.
+function vlRun(vl: string, s: string): string[] {
+  return [vl, "run"].concat(split(s, " "))
+}
+
+// `git args`'s stdout as a shell `$(git args)` reads it.
+function git(args: string[]): string {
+  return subst(text(spawn("git", args).stdout))
+}
+
+// Whether a `git diff` line adds or removes an export: grep -E '^[-+]\s*export '.
+function exportLine(l: string): boolean {
+  if l.length == 0 || (l[0] != 45 && l[0] != 43) { return false }
+  let i = 1
+  while i < l.length && (l[i] == 32 || (l[i] >= 9 && l[i] <= 13)) { i = i + 1 }
+  return l.slice(i, l.length).startsWith("export ")
+}
+
+function main(args: string[]): i32 {
+  const sweep: string[] = []
+  let i = 0
+  while i < args.length {
+    if args[i] != "--sweep" {
+      stderr.writeLine(
+        "usage: vl run scripts/ready-check.vl [-- --sweep <path>...]",
+      )
+      return 2
+    }
+    i = i + 1
+    while i < args.length && !args[i].startsWith("--") {
+      sweep.push(args[i])
+      i = i + 1
+    }
+  }
+  const pwd = envOrEmpty("PWD", ".")
+  const vl = envOrEmpty("VL", pwd + "/scripts/vl-host/target/release/vl")
+  childEnv = [
+    { name: "VL_STD", value: envOrEmpty("VL_STD", pwd + "/std") },
+    { name: "VL_IR_STRICT", value: "1" },
+    { name: "JOBS", value: envOrEmpty("JOBS", "6") },
+  ]
+
+  const status = lines(git(["status", "--porcelain", "--untracked-files=no"]))
+  if status.length > 0 {
+    let shown = ""
+    let k = 0
+    while k < status.length && k < 3 {
+      shown = shown + status[k] + " "
+      k = k + 1
+    }
+    stderr.writeLine(
+      "ready-check: commit first; the tree differs from HEAD: " + shown,
+    )
+    return 2
+  }
+  const sha = git(["rev-parse", "HEAD"])
+  const branch = git(["rev-parse", "--abbrev-ref", "HEAD"])
+  const mb = spawn("git", ["merge-base", "HEAD", "origin/master"])
+  if mb.code != 0 {
+    stderr.writeLine(
+      "ready-check: no merge-base with origin/master; git fetch origin master",
+    )
+    return 2
+  }
+  const base = subst(text(mb.stdout))
+  const changed = lines(git(["diff", "--name-only", base, "HEAD"]))
+  const log = subst(text(spawn("mktemp", ["-d"]).stdout))
+  let fail = 0
+  const out: string[] = []
+
+  // 1. The preflight. The seed is rebuilt first, so no step grades a stale compiler.
+  const stepLog = log + "/step"
+  const codes = [
+    step(
+      out,
+      stepLog,
+      "refresh-compiler",
+      ["scripts/refresh-compiler.sh"],
+    ),
+    step(
+      out,
+      stepLog,
+      "corpus oracle",
+      [
+        "env",
+        "VL_WASM_TOOLS=",
+        "bash",
+        "scripts/vl-test.sh",
+        vl,
+        SEED,
+        "tests/vl-oracle",
+      ],
+    ),
+    step(
+      out,
+      stepLog,
+      "regress.vl",
+      vlRun(
+        vl,
+        "scripts/silent-sweep/distilled/regress.vl --compiler \{SEED} -- \{SEED}",
+      ),
+    ),
+    step(
+      out,
+      stepLog,
+      "witnesses --strict",
+      vlRun(
+        vl,
+        "scripts/check-filed-witnesses.vl --compiler \{SEED} -- --strict --gate docs/internals/inventory docs/internals/inventory-2",
+      ),
+    ),
+    step(
+      out,
+      stepLog,
+      "bookkeeping preflight",
+      vlRun(
+        vl,
+        "scripts/bookkeeping-preflight.vl --compiler \{SEED} -- --compiler \{SEED}",
+      ),
+    ),
+  ]
+  for c in codes {
+    if c != 0 { fail = 1 }
+  }
+
+  // 2. The armed position sweep (Q58), when a claim was added or widened.
+  if sweep.length > 0 {
+    print("== Q58 armed position sweep (\{toString(sweep.length)} programs) ==")
+    const bad: string[] = []
+    const other: string[] = []
+    for p in sweep {
+      if spawn("git", ["ls-files", "--error-unmatch", p]).code != 0 {
+        bad.push(p + " (not committed, Q66)")
+      } else if !p.startsWith("tests/cases/") {
+        other.push(p)
+      } else if spawn("grep", ["-qE", RUN_MODE, p]).code != 0 {
+        bad.push(
+          p
+            + " is a check-mode case, which the corpus oracle never builds: add @run and its @log lines",
+        )
+      }
+    }
+    for p in other {
+      const r = spawn(vl, ["run", p, "--compiler", SEED])
+      if r.code != 0 {
+        const e = text(r.stderr)
+        let nl = e.indexOfFrom("\n", 0)
+        if nl < 0 { nl = e.length }
+        bad.push(p + " does not run: " + e.slice(0, nl))
+      }
+    }
+    for b in bad { print("  SWEEP RED: \{b}") }
+    if bad.length == 0 {
+      const n = toString(sweep.length)
+      const graded = toString(sweep.length - other.length)
+      const built = toString(other.length)
+      out.push(
+        "Q58 sweep: \{n} programs clean (\{graded} under tests/cases graded by CI, \{built} built and run): \{join(sweep, " ")}",
+      )
+    } else {
+      fail = 1
+      out.push(
+        "Q58 sweep: RED, \{toString(bad.length)} of \{toString(sweep.length)}",
+      )
+    }
+  } else if changed.some((f) => f.startsWith("compiler/ir_")) {
+    out.push(
+      "Q58 sweep: none given (compiler/ir_* changed; a PR that adds or widens a claim passes --sweep)",
+    )
+  }
+
+  // 3. What a lane must still attach by hand.
+  if changed.some((f) => f.startsWith("std/") && f.endsWith(".vl")) {
+    const d = text(
+      spawn("git", ["diff", base, "HEAD", "--", "std/*.vl"]).stdout,
+    )
+    if lines(d).some(exportLine) {
+      out.push(
+        "std exports changed: attach the std-api-reviewer agent's verdict",
+      )
+    }
+  }
+  // A changelog entry is optional (CLAUDE.md); its name is the branch's with each `/` as `-`,
+  // since changelog-fold reads only the folder's top level.
+  const entry = "changelog.d/" + replaceAll(branch, "/", "-") + ".md"
+  if changed.some((f) => f == entry) {
+    out.push(entry + ": present")
+  } else {
+    out.push(entry + ": none (optional)")
+  }
+
+  removeTree(log)
+  print("")
+  print("== paste into the READY message ==")
+  print("READY #<pr> \{sha}")
+  for l in out { print(l) }
+  if fail == 0 {
+    print("ready-check: passed")
+  } else {
+    print("ready-check: FAILED")
+  }
+  return fail
+}
+
+const argv = programArgs()
+if argv is Utf8Error { exit(2) } else { exit(main(argv)) }

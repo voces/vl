@@ -849,5 +849,5 @@ the same 1,108,097 bytes, which the fixpoint ladder proves (`compile(seed) == se
 | `scripts/native-fixpoint.sh` | stage3 == stage4 byte-for-byte |
 | `SELFHOST_NATIVE_ALIGN=1 deno task test` | **3,578 passed / 0 failed / 7 ignored** (master: 3,576/0/7 — the +2 is this filing's floor fixture in the run and native-align tiers; the ignored SET is identical) |
 | `scripts/lint-self.sh` | clean |
-| `scripts/rep-fuzz-check.sh` | exact — 1 baselined (0 unsound, 1 reject), 0 new, 0 stale |
+| `scripts/rep-fuzz-check.vl` | exact — 1 baselined (0 unsound, 1 reject), 0 new, 0 stale |
 | fuzz reach probe (2 seeds × 400 cases × 2 legs) | 0 findings, and §2.4 explains why that is true and uninformative |

@@ -182,11 +182,7 @@ impl Palette {
     /// so a bare string prints raw on a terminal exactly as it does in a pipe.
     fn emit(self, sink: &impl Fn(&str), rendered: &str) {
         let (open, close) = self.value;
-        if open.is_empty() {
-            sink(rendered);
-        } else {
-            sink(&format!("{open}{rendered}{close}"));
-        }
+        sink(&format!("{open}{rendered}{close}\n"));
     }
 }
 
@@ -4904,12 +4900,40 @@ fn trap_report(
 /// stdout as it arrives, coloured per `palette` — which `run_cmd` resolves from
 /// `--color` and stdout's own `isatty`, so a redirected `vl run` is escape-free.
 fn run_program(engine: &Engine, bytes: &[u8], palette: Palette) -> Result<()> {
-    run_program_with(engine, bytes, |line| println!("{line}"), palette)
+    run_program_with(
+        engine,
+        bytes,
+        |text| {
+            use std::io::Write;
+            stdout_or_stop(std::io::stdout().write_all(text.as_bytes()));
+        },
+        palette,
+    )
+}
+
+/// A program's stdout write or flush that failed ends the program (STD3.6, D5.1): quietly with
+/// `EXIT_STDOUT_CLOSED` when its reader has gone, else with the reason and `EXIT_FAILED`.
+fn stdout_or_stop(r: std::io::Result<()>) {
+    let Err(e) = r else { return };
+    if e.kind() == std::io::ErrorKind::BrokenPipe {
+        std::process::exit(EXIT_STDOUT_CLOSED);
+    }
+    eprintln!("vl: cannot write the program's standard output: {e}");
+    std::process::exit(EXIT_FAILED);
+}
+
+/// A program's stdin read that failed ends the program (STD3.7, D5.1) with the reason and
+/// `EXIT_FAILED`, after the output written so far, as a failed stdout write does.
+fn stdin_or_stop(r: std::io::Result<()>) {
+    let Err(e) = r else { return };
+    stdout_or_stop(std::io::Write::flush(&mut std::io::stdout()));
+    eprintln!("vl: cannot read the program's standard input: {e}");
+    std::process::exit(EXIT_FAILED);
 }
 
 /// `run_program` with the print destination injected: every print import emits one
-/// LINE through `sink`. The default (`run_program`) streams lines to stdout as they
-/// arrive, byte-identical to before; `vl run --batch` captures them into a per-case
+/// line, newline included, and a `std:io` stdout write its exact text, through `sink`.
+/// The default (`run_program`) streams it to stdout as it arrives; `vl run --batch` captures them into a per-case
 /// buffer instead (many programs, one process, separated outputs).
 fn run_program_with(
     engine: &Engine,
@@ -5123,6 +5147,11 @@ mod errno_tests {
 /// 0 under `vl test` and under `--batch` — where "the program's arguments" has no
 /// meaning, several programs sharing one process.
 static PROGRAM_ARGS: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+
+/// Whether `__io_read__` reads this process's stdin: set by `vl run` alone, so under `vl test` and
+/// `--batch`, several programs sharing one process, every read is the end of input. Under
+/// `vl run` with no file the source has already been read to the end, so the program sees EOF.
+static PROGRAM_STDIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn set_program_args(args: &[String]) {
     let mut slot = PROGRAM_ARGS.lock().unwrap();
@@ -5426,6 +5455,8 @@ struct Floor {
     /// The last spawn's child CPU time in microseconds, or -1 when it was not measured.
     proc_cpu: Arc<Mutex<i64>>,
     list: Option<(StructType, ArrayType)>,
+    /// The program's output sink, the one `print` writes through: `std:io`'s stdout.
+    out: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
 impl Floor {
@@ -5474,7 +5505,8 @@ const HOST_FLOOR: &[(&str, FloorFn)] = &[
     ("__proc_err__", floor_proc_err),
     ("__env_get__", floor_env_get),
     ("__fs_meta__", floor_fs_meta),
-    ("__proc_eprint__", floor_proc_eprint),
+    ("__io_write__", floor_io_write),
+    ("__io_read__", floor_io_read),
 ];
 
 include!(concat!(env!("OUT_DIR"), "/floor_sigs.rs"));
@@ -5562,6 +5594,7 @@ fn register_fs_imports(
     linker: &mut Linker<()>,
     module: &Module,
     errno: &Arc<Mutex<i32>>,
+    out: Arc<dyn Fn(&str) + Send + Sync>,
 ) -> Result<()> {
     let declared: Vec<(String, FuncType)> = module
         .imports()
@@ -5576,6 +5609,7 @@ fn register_fs_imports(
         proc_io: Arc::new(Mutex::new((Vec::new(), Vec::new()))),
         proc_cpu: Arc::new(Mutex::new(-1)),
         list: u8_list_types(module),
+        out,
     };
     for &(name, handler) in HOST_FLOOR {
         let sig = floor_sig(name);
@@ -5897,30 +5931,86 @@ fn floor_proc_exit(
         bail!("__proc_exit__: expected an i32 code");
     };
     use std::io::Write;
-    std::io::stdout().flush().ok();
+    stdout_or_stop(std::io::stdout().flush());
     finish_program_profile();
     std::io::stderr().flush().ok();
     std::process::exit(code);
 }
 
-/// `__proc_eprint__(bytes)` — `bytes` and a newline on stderr, after stdout is flushed so the
-/// two streams keep call order on a terminal; 0, or -errno when stderr cannot be written.
-fn floor_proc_eprint(
+/// `__io_write__(fd, bytes, newline)` — `bytes`, then a newline when `newline` is 1, on fd 1
+/// through the sink `print` writes (stdout, or a capture under `vl test` and `--batch`), or on
+/// fd 2 after stdout is flushed so the two streams keep call order; 0, or -errno. Any other fd
+/// writes nothing: -EBADF, never a trap.
+fn floor_io_write(
     f: &Floor,
     c: &mut Caller<'_, ()>,
     args: &[Val],
     results: &mut [Val],
 ) -> Result<()> {
     use std::io::Write;
-    let mut line = read_u8_list(c, &args[0])?;
-    line.push(b'\n');
-    std::io::stdout().flush().ok();
-    let code = match std::io::stderr().write_all(&line) {
-        Ok(()) => 0,
-        Err(e) => wasi_errno(&e),
+    let (Val::I32(fd), Val::I32(nl)) = (&args[0], &args[2]) else {
+        bail!("__io_write__: expected (i32, u8[], i32)");
+    };
+    let mut bytes = read_u8_list(c, &args[1])?;
+    if *nl == 1 {
+        bytes.push(b'\n');
+    }
+    let wrote = match *fd {
+        1 => {
+            (f.out)(&String::from_utf8_lossy(&bytes));
+            // A partial line is out now, not at the next newline: STD3.6's "at once".
+            if *nl == 0 {
+                stdout_or_stop(std::io::stdout().flush());
+            }
+            Some(Ok(()))
+        }
+        2 => {
+            stdout_or_stop(std::io::stdout().flush());
+            Some(std::io::stderr().write_all(&bytes))
+        }
+        _ => None,
+    };
+    let code = match wrote {
+        None => wasi::EBADF,
+        Some(Ok(())) => 0,
+        Some(Err(e)) => wasi_errno(&e),
     };
     f.set_errno(code);
     results[0] = Val::I32(-code);
+    Ok(())
+}
+
+/// `__io_read__(fd, line)` — from stdin through the next `\n` (kept) when `line` is 1, else all
+/// that is left; EMPTY at the end of input. Reads share the process's one buffered stdin, so a
+/// line read then a read to the end keep the input's order. A read error ends the program
+/// (STD3.7, D5.1) as `stdin_or_stop` does; any fd but 0 (`EBADF`), or stdin outside `vl run`, is EMPTY.
+fn floor_io_read(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    use std::io::{BufRead, Read};
+    let (Val::I32(fd), Val::I32(line)) = (&args[0], &args[1]) else {
+        bail!("__io_read__: expected (i32, i32)");
+    };
+    let mut bytes = Vec::new();
+    let code = if *fd != 0 {
+        wasi::EBADF
+    } else if !PROGRAM_STDIN.load(std::sync::atomic::Ordering::Relaxed) {
+        0
+    } else {
+        let mut input = std::io::stdin().lock();
+        let r = if *line == 1 {
+            input.read_until(b'\n', &mut bytes)
+        } else {
+            input.read_to_end(&mut bytes)
+        };
+        stdin_or_stop(r.map(|_| ()));
+        0
+    };
+    f.set_errno(code);
+    results[0] = f.u8_list(c, &bytes)?;
     Ok(())
 }
 
@@ -7021,7 +7111,8 @@ fn parse_global_value(name: &str, ty: &ValType, is_bool: bool, raw: &str) -> Res
 /// returning the live store + instance. Instantiation RUNS the start function (the
 /// VL program's top level), which for a `*.test.vl` module is the registration pass.
 ///
-/// Every print import emits one LINE through `sink`; the sink is `Send + Sync +
+/// Every print import emits one line, newline included, through `sink`, and a `std:io`
+/// stdout write emits its exact text there too; the sink is `Send + Sync +
 /// Clone + 'static` so a test worker can point it at that worker's own capture
 /// buffer, which is what makes per-test output attribution structural rather than
 /// console-patching (each instance runs one test at a time).
@@ -7093,8 +7184,9 @@ fn instantiate_program(
         let mut buf = c.lock().unwrap();
         // Lossy, per §Validity: a string sliced off a character boundary is a legal VL
         // value and must print as U+FFFD rather than killing the program.
-        let line = String::from_utf8_lossy(&buf).into_owned();
+        let mut line = String::from_utf8_lossy(&buf).into_owned();
         buf.clear();
+        line.push('\n');
         s(&line);
     })?;
     // A trap's reason (diagnostics.md D6.1): the same streamed bytes, written to stderr before the
@@ -7116,7 +7208,7 @@ fn instantiate_program(
     // The FILESYSTEM floor, registered only for the imports this module declares — so a
     // program that touches no file pays nothing and instantiates exactly as before.
     let fs_errno: Arc<Mutex<i32>> = Arc::new(Mutex::new(0));
-    register_fs_imports(&mut linker, module, &fs_errno)?;
+    register_fs_imports(&mut linker, module, &fs_errno, Arc::new(sink.clone()))?;
 
     // The USER externs, from the module's own import section. An unprovided one fails HERE,
     // before instantiation, so the message names the function instead of arriving as
@@ -7254,11 +7346,7 @@ fn run_batch(cl: &CommandLine) -> Result<()> {
         let captured: Arc<Mutex<String>> = Arc::default();
         let sink = {
             let buf = captured.clone();
-            move |line: &str| {
-                let mut b = buf.lock().unwrap();
-                b.push_str(line);
-                b.push('\n');
-            }
+            move |text: &str| buf.lock().unwrap().push_str(text)
         };
         // Same pipeline as a single `vl run <file>`: prebuilt wasm runs directly,
         // source compiles through the seed (names on, like `compile_and_run`).
@@ -7949,7 +8037,11 @@ fn compile_and_run(
         return js_engine::run(js, &bytes);
     }
     let module = compiled.into_inner();
-    match run_compiled(run_engine, &bytes, module, |line| println!("{line}"), palette) {
+    let sink = |text: &str| {
+        use std::io::Write;
+        stdout_or_stop(std::io::stdout().write_all(text.as_bytes()));
+    };
+    match run_compiled(run_engine, &bytes, module, sink, palette) {
         Err(e) => Err(locate_invalid_module(e, session, source_path, Some(&bytes), true)),
         ok => ok,
     }
@@ -8050,6 +8142,7 @@ fn run_cmd(cl: &CommandLine) -> Result<()> {
     if cl.has("batch") {
         return run_batch(cl);
     }
+    PROGRAM_STDIN.store(true, std::sync::atomic::Ordering::Relaxed);
     let engine = js_engine::engine_named(cl.get("engine").unwrap_or_default());
     let link = LinkOpts::of(cl);
     let inline = cl.owned("inline");
@@ -8224,16 +8317,14 @@ impl TestSink {
 
     fn writer(&self) -> impl Fn(&str) + Send + Sync + Clone + 'static {
         let sink = self.clone();
-        move |line: &str| {
+        move |text: &str| {
             if sink.stream {
                 use std::io::Write as _;
                 let mut out = std::io::stdout().lock();
-                let _ = writeln!(out, "{line}");
+                let _ = write!(out, "{text}");
                 let _ = out.flush();
             } else if sink.on.load(std::sync::atomic::Ordering::Relaxed) {
-                let mut b = sink.buf.lock().unwrap();
-                b.push_str(line);
-                b.push('\n');
+                sink.buf.lock().unwrap().push_str(text);
             }
         }
     }
@@ -10621,6 +10712,9 @@ static SEED_SIZE: AtomicUsize = AtomicUsize::new(0);
 const EXIT_COMPILER_BUG: i32 = 70;
 /// The program, its check or a gate failed (`cli.vl`'s `EXIT_FAILED`).
 const EXIT_FAILED: i32 = 1;
+/// `vl run` when the program's stdout was closed by its reader: 128 + SIGPIPE, what a shell
+/// reports for a process that signal ends (STD3.6).
+const EXIT_STDOUT_CLOSED: i32 = 141;
 /// An unusable command line or an unreadable input (`cli.vl`'s `EXIT_USAGE`).
 const EXIT_USAGE: i32 = 2;
 
@@ -10666,6 +10760,9 @@ fn attribute<T>(r: Result<T>, compiler: bool) -> Result<T> {
 /// last wasm call — so requiring both leaves a stale `true` unable to blame vl for
 /// a failure that never entered the compiler at all.
 fn report(err: Error) -> ! {
+    // The program's own stdout first, a `std:io` write short of a newline included, so it
+    // precedes the failure on a terminal as it does for `__trap_flush__`.
+    std::io::Write::flush(&mut std::io::stdout()).ok();
     let trap = err.chain().find_map(|c| c.downcast_ref::<Trap>()).copied();
     let compiler_bug = trap.is_some() && FAULT_IN_COMPILER.load(Ordering::Relaxed);
     // An INVALID MODULE is the other compiler bug that exits 70, and it carries its own

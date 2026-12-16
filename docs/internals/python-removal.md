@@ -42,7 +42,7 @@ the oracle of its `tests/vl_*_port_test.ts` and goes with that test's oracle hal
 | - | `plumb-shape cost`, `filed witnesses`, `capability probes`, `distilled corpus`, `baseline freshness`, `survey measurements`, `interp budget`, `sentinel-index budget` | ported on master; `plumb-shape-cost.py`, `survey-regrade.py`, `check-filed-witnesses.py` and `distilled/{regress,index,redistil}.py` (+ `gradecensus.py`) deleted | done: `distilled/cellmap.py` is deleted (`loadCells`/`dumpCells`), and `corpuscmp.py`, `grade.py` and `profile-rank.py` are deleted for their VL ports (rows below) |
 
 Rows 1-5 are done and `ratchet.py` is deleted. The four inline python heredocs in shell are
-done (T3): `mono-tyaram-grid.sh` generates its cells with `scripts/mono-tyaram-cells.vl` (the 261
+done (T3): `mono-tyaram-grid.vl` generates its cells with `scripts/mono-tyaram-cells.vl` (the 261
 cells are byte-identical to the Python's), `scripts/perf/seed-sections.sh` (removed in #11801; in git history) calls
 `scripts/perf/seed-sections.vl` (removed in #11801; in git history), `scripts/run-lint-diff.sh` (removed in #11798; in git history) splices the source with `sed -z`, and
 `bench/run.sh` reads each `meta.json` with `bench/meta.vl` and writes its report with
@@ -50,7 +50,7 @@ cells are byte-identical to the Python's), `scripts/perf/seed-sections.sh` (remo
 now unreferenced by it), so `results.json` and `summary.md` have no `python` members from the next
 sweep on.
 Rows 1-5 are done and `ratchet.py` is deleted. The inline python heredocs are gone too: the
-`mono-tyaram-grid.sh` generator is `scripts/mono-tyaram-cells.vl`, the `bench/run.sh` report is
+`mono-tyaram-grid.vl` generator is `scripts/mono-tyaram-cells.vl`, the `bench/run.sh` report is
 `bench/report.vl` (meta reading and string escaping are `jq`), `run-lint-diff.sh` splices with
 sed and awk, and `seed-sections.sh` calls `scripts/perf/seed-sections.vl`.
 
@@ -97,7 +97,7 @@ sed and awk, and `seed-sections.sh` calls `scripts/perf/seed-sections.vl`.
 | `scripts/inventory/rows.py` | 120 | I | scripts/inventory/ls.py (+2) | deleted: `scripts/lib/inventory.vl` |
 | `scripts/inventory/selftest.py` | 127 | I | scripts/inventory/split.py | retired with `split.py` |
 | `scripts/inventory/split.py` | 388 | I | scripts/check-filed-witnesses.py | retired: both inventories are split, and the generated `INDEX.md` it wrote (stale at 608 rows) went with it |
-| `scripts/profile-rank.py` | 98 | I | scripts/perf/profile-parents.py scripts/perf/profile-phases.py (+1; `survey-regrade.py` is deleted) | done: deleted; `scripts/profile-rank.vl` (`perf/guest-profile.sh` calls it) matched it on real profiles, and `tests/vl_profile_rank_test.ts` pins the rounding tie and the error lines it could not match |
+| `scripts/profile-rank.py` | 98 | I | scripts/perf/profile-parents.py scripts/perf/profile-phases.py (+1; `survey-regrade.py` is deleted) | done: deleted; `scripts/profile-rank.vl` (`perf/guest-profile.vl` calls it) matched it on real profiles, and `tests/vl_profile_rank_test.ts` pins the rounding tie and the error lines it could not match |
 | `scripts/silent-sweep/corpuscmp.py` | 91 | D | dated reports and READMEs | done: deleted; `scripts/silent-sweep/corpuscmp.vl` matched it over the whole corpus and three candidate seeds, and `tests/vl_corpuscmp_test.ts` pins its verdicts |
 | `scripts/silent-sweep/d451/mkcells.py` | 246 | X | nothing since `gradecensus.py` (a comment) was deleted | done: deleted; closed grid, README kept and dated, cells in `distilled/named/` |
 | `scripts/silent-sweep/distilled/redistil.py` | 153 | I | scripts/silent-sweep/distilled/index.py | deleted: `distilled/redistil.vl` |

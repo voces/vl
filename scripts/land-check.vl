@@ -1,0 +1,823 @@
+// Landing gate: prints LAND-OK <sha> only when the PR head is green, mergeable, and the tree
+// master+PR would produce typechecks and, where master's compiler/ moved since the PR's merge base,
+// builds and keeps every distilled cell running (that build is also the merged tree's typecheck, so
+// `vl check` runs only where compiler/ did not move). Its last line is then the `READY #<pr> <sha>` a
+// lane sends the coordinator, who merges.
+// Kind: ci
+// Siblings: scripts/queue-candidate.vl builds a merge-queue candidate from several branches; this
+// grades one PR for landing.
+//
+//     vl run scripts/land-check.vl -- <pr-number>
+//
+// Self-contained (std imports only), so master's copy runs from a temporary file on any branch.
+
+import { Utf8Error, programArgs } from "std:args"
+import { stderr, writeLine } from "std:io"
+import { IoError, pathExists, readFile, removeTree, stat } from "std:fs"
+import { EnvOverride, ProcessOutput, exit, runProgramWith } from "std:process"
+import { decodeUtf8Unchecked } from "std:bytes"
+import { Json, parseJson } from "std:json"
+import {
+  endsWith,
+  indexOfFrom,
+  join,
+  lastIndexOf,
+  split,
+  startsWith,
+} from "std:str"
+import { sort } from "std:array"
+
+type JsonMap = { [string]: Json }
+
+// One check run: the fields the newest-run rule reads, a missing or non-string one null.
+type CheckRun = {
+  name: string,
+  status: string | null,
+  conclusion: string | null,
+  started: string | null,
+  completed: string | null,
+}
+
+// What this run made, removed on every way out: VL has no exit trap (D19614).
+let scratch = ""
+let worktree = ""
+// The checkout's root, every command's working directory.
+let root = ""
+// `VL_COMPILER_WASM` once the host is copied, passed to every program started after.
+let childEnv: EnvOverride[] = []
+
+function quit(code: i32): never {
+  if worktree != "" {
+    runProgramWith(
+      "git",
+      ["worktree", "remove", "--force", worktree],
+      { cwd: root, stdin: null, env: null },
+    )
+  }
+  if scratch != "" { removeTree(scratch) }
+  exit(code)
+}
+
+// A shell `$(...)`: the text with every trailing newline removed.
+function subst(s: string): string {
+  let n = s.length
+  while n > 0 && s[n - 1] == 10 { n = n - 1 }
+  return s.slice(0, n)
+}
+
+function text(b: u8[]): string { return decodeUtf8Unchecked(b, 0, b.length) }
+
+// `cmd args` in `cwd` with `extra` set over the child environment, feeding it `input`. A program
+// that cannot start answers 127, as the shell's does, after saying why.
+function spawnFull(
+  cmd: string,
+  args: string[],
+  cwd: string,
+  extra: EnvOverride[],
+  input: u8[] | null,
+): ProcessOutput {
+  const env: EnvOverride[] = []
+  for e in childEnv { env.push(e) }
+  for e in extra { env.push(e) }
+  const r = runProgramWith(cmd, args, { cwd: cwd, stdin: input, env: env })
+  if r is IoError {
+    stderr.writeLine("land-check: could not start " + cmd + ": " + r.msg)
+    return { code: 127, stdout: [], stderr: [], cpuMicros: null }
+  }
+  return r
+}
+
+function spawn(cmd: string, args: string[]): ProcessOutput {
+  return spawnFull(cmd, args, root, [], null)
+}
+
+function passErr(r: ProcessOutput) {
+  if r.stderr.length > 0 { stderr.write(text(r.stderr)) }
+}
+
+// `cmd args`, stopping this run with its exit code when it fails; its stderr passed on.
+function must(cmd: string, args: string[]): ProcessOutput {
+  const r = spawn(cmd, args)
+  passErr(r)
+  if r.code != 0 { quit(r.code) }
+  return r
+}
+
+// `argv` in `cwd` with its two streams merged in order, as `2>&1` writes them; `env` set over this
+// environment. With `log` not empty, the merged text goes to that file instead of `stdout`.
+function merged(
+  argv: string[],
+  cwd: string,
+  env: EnvOverride[],
+  log: string,
+): ProcessOutput {
+  const a = [
+    "-c",
+    "l=$1; shift; if [ -n \"$l\" ]; then \"$@\" > \"$l\" 2>&1; else \"$@\" 2>&1; fi",
+    "sh",
+    log,
+  ]
+  for x in argv { a.push(x) }
+  return spawnFull("sh", a, cwd, env, null)
+}
+
+// `git archive args | tar -x -C dir`, stopping as the pipeline under `pipefail` does.
+function extract(args: string[], dir: string) {
+  const a = spawn("git", args)
+  passErr(a)
+  const t = spawnFull("tar", ["-x", "-C", dir], root, [], a.stdout)
+  passErr(t)
+  if t.code != 0 { quit(t.code) }
+  if a.code != 0 { quit(a.code) }
+}
+
+function linesOf(t: string): string[] {
+  const ls = split(t, "\n")
+  if ls.length > 0 && ls[ls.length - 1] == "" { ls.pop() }
+  return ls
+}
+
+function readText(path: string): string {
+  const b = readFile(path)
+  if b is IoError { return "" }
+  return text(b)
+}
+
+function exists(path: string): boolean {
+  const e = pathExists(path)
+  if e is IoError { return false }
+  return e
+}
+
+function isExec(path: string): boolean {
+  const st = stat(path)
+  if st is IoError { return false }
+  return st.kind == "file" && (st.mode & 73) != 0
+}
+
+function sameBytes(a: string, b: string): boolean {
+  const x = readFile(a)
+  const y = readFile(b)
+  if x is IoError || y is IoError { return false }
+  if x.length != y.length { return false }
+  let i = 0
+  while i < x.length {
+    if x[i] != y[i] { return false }
+    i = i + 1
+  }
+  return true
+}
+
+function isBlank(c: i32): boolean { return c == 32 || c == 9 || c == 10 }
+
+// The whitespace-separated words of `s`, as an unquoted shell expansion splits them.
+function words(s: string): string[] {
+  const out: string[] = []
+  let i = 0
+  while i < s.length {
+    while i < s.length && isBlank(s[i]) { i = i + 1 }
+    const st = i
+    while i < s.length && !isBlank(s[i]) { i = i + 1 }
+    if i > st { out.push(s.slice(st, i)) }
+  }
+  return out
+}
+
+// `s` without its leading and trailing blanks, as `read` splits a line.
+function trimBlanks(s: string): string {
+  let a = 0
+  let b = s.length
+  while a < b && isBlank(s[a]) { a = a + 1 }
+  while b > a && isBlank(s[b - 1]) { b = b - 1 }
+  return s.slice(a, b)
+}
+
+function noSpace(s: string): string {
+  let out = ""
+  let i = 0
+  while i < s.length {
+    const c = s[i]
+    if !(c == 32 || (c >= 9 && c <= 13)) { out = out + s.slice(i, i + 1) }
+    i = i + 1
+  }
+  return out
+}
+
+function short(s: string, n: i32): string {
+  if s.length <= n { return s }
+  return s.slice(0, n)
+}
+
+// The host's stamp and the first tree's host-source hash, `<stamp12> <tree12>`, when the stamp
+// beside `host` names the host sources of none of `trees` (each holding scripts/fetch-host.sh): a
+// stale host. "" when one matches, or when there is no stamp or no tree to judge by.
+function stampMismatch(host: string, trees: string[]): string {
+  if !exists(host + ".src-sha256") { return "" }
+  const have = noSpace(readText(host + ".src-sha256"))
+  let first = ""
+  for tree in trees {
+    if !isExec(tree + "/scripts/fetch-host.sh") { continue }
+    const w = spawnFull(
+      "bash",
+      ["scripts/fetch-host.sh", "--hash"],
+      tree,
+      [],
+      null,
+    )
+    const want = subst(text(w.stdout))
+    if want == "" { continue }
+    if have == want { return "" }
+    if first == "" { first = want }
+  }
+  if first == "" { return "" }
+  return short(have, 12) + " " + short(first, 12)
+}
+
+// The first line of log `path` saying the host itself could not load or run a module, or "".
+function hostLoadError(path: string): string {
+  for l in linesOf(readText(path)) {
+    if (
+      startsWith(l, "Error: ")
+      || l.indexOf("unknown import") >= 0
+      || l.indexOf("unsupported import") >= 0
+      || l.indexOf("undefined import") >= 0
+    ) {
+      return l
+    }
+  }
+  return ""
+}
+
+function anyOf(l: string, pats: string[]): boolean {
+  for p in pats {
+    if l.indexOf(p) >= 0 { return true }
+  }
+  return false
+}
+
+// The lines of log `path` holding any of `pats`, or its last ten when none does (a step that died
+// before its rows), at most ten, indented.
+function excerpt(pats: string[], path: string) {
+  const ls = linesOf(readText(path))
+  let pick: string[] = []
+  for l in ls {
+    if anyOf(l, pats) { pick.push(l) }
+  }
+  if pick.length == 0 {
+    let from = ls.length - 10
+    if from < 0 { from = 0 }
+    pick = ls.slice(from, ls.length)
+  }
+  let k = 0
+  while k < pick.length && k < 10 {
+    print("  " + pick[k])
+    k = k + 1
+  }
+}
+
+function strField(m: JsonMap, k: string): string | null {
+  if !m.has(k) { return null }
+  const v = m[k]
+  if v is string { return v }
+  return null
+}
+
+// jq's order on null and strings: null first.
+function after(a: string | null, b: string | null): boolean {
+  if a is null { return false }
+  if b is null { return true }
+  return a > b
+}
+
+function orEmpty(s: string | null): string {
+  if s is string { return s }
+  return ""
+}
+
+// `r`'s name without a trailing ` (${{ ... }})` name template.
+function stem(name: string): string {
+  if !endsWith(name, "}})") { return name }
+  let at = name.indexOf(" (${{")
+  while at >= 0 && at + 5 <= name.length - 3 {
+    if name.slice(at + 5, name.length - 3).indexOf("}") < 0 {
+      return name.slice(0, at)
+    }
+    at = name.indexOfFrom(" (${{", at + 1)
+  }
+  return name
+}
+
+// Whether run `x` is a newer matrix leg of the job run `r` names.
+function legAfter(x: CheckRun, r: CheckRun): boolean {
+  return startsWith(x.name, stem(r.name) + " (")
+    && x.name != r.name
+    && after(x.started, r.started)
+}
+
+// The checks the PR is held on: each check's NEWEST run on the head, across every check suite,
+// judged alone. A newer run supersedes an older one in either direction, so a cancelled duplicate
+// cannot block and an older success cannot hide a newer red. A matrix job cancelled before it
+// expanded keeps its bare name (`record`), or its name template when the job names itself
+// (`checks (${{ matrix.part }})`); a newer leg of it supersedes it. The name of each check whose
+// newest run is not a completed success or skip, an unfinished newest run included, by name.
+function notGreen(all: CheckRun[]): string[] {
+  const names: string[] = []
+  for r in all {
+    let seen = false
+    for n in names {
+      if n == r.name { seen = true }
+    }
+    if !seen { names.push(r.name) }
+  }
+  sort(names, (a: string, b: string) => a < b)
+  const out: string[] = []
+  for n in names {
+    let newest: CheckRun | null = null
+    for r in all {
+      if r.name != n { continue }
+      if newest is null {
+        newest = r
+      } else {
+        const ka = orEmpty(newest.started)
+        const kb = orEmpty(r.started)
+        if kb > ka
+          || (kb == ka && orEmpty(r.completed) >= orEmpty(newest.completed)) {
+          newest = r
+        }
+      }
+    }
+    if newest is null { continue }
+    const r = newest
+    if r.conclusion == "cancelled" {
+      let superseded = false
+      for x in all {
+        if legAfter(x, r) { superseded = true }
+      }
+      if superseded { continue }
+    }
+    if (
+      r.status != "completed"
+      || (r.conclusion != "success" && r.conclusion != "skipped")
+    ) {
+      out.push(r.name)
+    }
+  }
+  return out
+}
+
+// The check runs `gh` printed, one JSON object a line.
+function checkRuns(t: string): CheckRun[] {
+  const out: CheckRun[] = []
+  for l in split(t, "\n") {
+    if words(l).length == 0 { continue }
+    const j = parseJson(l)
+    if !(j is JsonMap) {
+      stderr.writeLine("land-check: a check run is not a JSON object: " + l)
+      quit(5)
+    }
+    const name = strField(j, "name")
+    out.push(
+      {
+        name: orEmpty(name),
+        status: strField(j, "status"),
+        conclusion: strField(j, "conclusion"),
+        started: strField(j, "started_at"),
+        completed: strField(j, "completed_at"),
+      },
+    )
+  }
+  return out
+}
+
+// The LAND-NO block for a merged tree that does not typecheck, from `vl check`'s output `out`.
+function typecheckNo(d: string, out: string): never {
+  // A seed that cannot check master either is stale, not evidence against the PR.
+  const m = d + "/master-src"
+  must("mkdir", ["-p", m])
+  extract(["archive", "origin/master", "compiler", "std"], m)
+  const mc = merged(
+    [
+      d + "/host/vl",
+      "check",
+      m + "/compiler/entry.vl",
+      "--compiler",
+      d + "/host/seed.wasm",
+    ],
+    root,
+    [{ name: "VL_STD", value: m + "/std" }],
+    "",
+  )
+  if mc.code != 0 || text(mc.stdout).indexOf("Found 0 errors") < 0 {
+    print(
+      "LAND-NO: the seed checks neither master nor the merged tree (stale seed: run refresh-compiler.sh)",
+    )
+    quit(1)
+  }
+  print("LAND-NO: master+PR does not typecheck:")
+  // Each error block (its message and source lines, not the warnings), then the summary line.
+  const ls = split(out, "\n")
+  let e = false
+  let shown = 0
+  for l in ls {
+    if startsWith(l, "[ERROR]") { e = true }
+    if startsWith(l, "[WARNING]") { e = false }
+    if e && shown < 20 {
+      print("  " + l)
+      shown = shown + 1
+    }
+  }
+  const sums: string[] = []
+  for l in ls {
+    if startsWith(l, "Error: ") || isFoundErrors(l) { sums.push(l) }
+  }
+  let from = sums.length - 2
+  if from < 0 { from = 0 }
+  for l in sums.slice(from, sums.length) { print("  " + l) }
+  quit(1)
+}
+
+// `^Found [0-9]+ error`.
+function isFoundErrors(l: string): boolean {
+  if !startsWith(l, "Found ") { return false }
+  let i = 6
+  const st = i
+  while i < l.length && l[i] >= 48 && l[i] <= 57 { i = i + 1 }
+  return i > st && startsWith(l.slice(i, l.length), " error")
+}
+
+function typecheck(d: string): string {
+  const r = merged(
+    [
+      d + "/host/vl",
+      "check",
+      d + "/compiler/entry.vl",
+      "--compiler",
+      d + "/host/seed.wasm",
+    ],
+    root,
+    [{ name: "VL_STD", value: d + "/std" }],
+    "",
+  )
+  return subst(text(r.stdout))
+}
+
+// The merged tree's compiler, built with the copied seed in a worktree of the merged commit and
+// graded on the distilled corpus.
+function buildAndGrade(d: string, tree: string, main: string, pr: string) {
+  const t = d + "/tree"
+  const c = must(
+    "git",
+    ["commit-tree", tree, "-p", "origin/master", "-m", "land-check"],
+  )
+  must("git", ["worktree", "add", "-q", "--detach", t, subst(text(c.stdout))])
+  worktree = t
+  must("mkdir", ["-p", t + "/build", t + "/scripts/vl-host/target/release"])
+  must("cp", [d + "/host/vl", t + "/scripts/vl-host/target/release/vl"])
+  if exists(main + "/node_modules") {
+    must("ln", ["-s", main + "/node_modules", t + "/node_modules"])
+  }
+  const b = merged(
+    [
+      "timeout",
+      "600",
+      d + "/host/vl",
+      "build",
+      "compiler/entry.vl",
+      "-o",
+      "build/vl-compiler.wasm",
+      "--compiler",
+      d + "/host/seed.wasm",
+    ],
+    t,
+    [{ name: "VL_STD", value: t + "/std" }],
+    d + "/build.log",
+  )
+  if b.code != 0 {
+    // A seed that cannot build master either is stale, not evidence against the PR.
+    const m = d + "/master"
+    must("mkdir", ["-p", m])
+    extract(["archive", "origin/master", "compiler", "std"], m)
+    const mb = merged(
+      [
+        "timeout",
+        "600",
+        d + "/host/vl",
+        "build",
+        "compiler/entry.vl",
+        "-o",
+        d + "/master.wasm",
+        "--compiler",
+        d + "/host/seed.wasm",
+      ],
+      m,
+      [{ name: "VL_STD", value: m + "/std" }],
+      "/dev/null",
+    )
+    if mb.code != 0 {
+      print(
+        "LAND-NO: the seed builds neither master nor the merged tree (stale seed: run refresh-compiler.sh)",
+      )
+      quit(1)
+    }
+    const he = hostLoadError(d + "/build.log")
+    if he != "" {
+      print(
+        "LAND-NO: the host could not build the merged tree's compiler (a host older than this tree's? run scripts/fetch-host.sh): "
+          + he,
+      )
+      quit(1)
+    }
+    const out = typecheck(d)
+    if out.indexOf("Found 0 errors") < 0 { typecheckNo(d, out) }
+    print("LAND-NO: the merged tree's compiler does not build:")
+    const ls = linesOf(readText(d + "/build.log"))
+    let from = ls.length - 5
+    if from < 0 { from = 0 }
+    for l in ls.slice(from, ls.length) { print("  " + l) }
+    quit(1)
+  }
+  const g = merged(
+    [
+      "timeout",
+      "900",
+      "scripts/vl-host/target/release/vl",
+      "run",
+      "scripts/silent-sweep/distilled/regress.vl",
+      "--compiler",
+      "build/vl-compiler.wasm",
+      "--",
+      "build/vl-compiler.wasm",
+    ],
+    t,
+    [{ name: "VL_STD", value: t + "/std" }],
+    d + "/distilled.log",
+  )
+  const rc = g.code
+  if rc != 0 {
+    const he = hostLoadError(d + "/distilled.log")
+    if he != "" {
+      print(
+        "LAND-NO: the host could not run the merged tree's compiler (a host older than this tree's? run scripts/fetch-host.sh): "
+          + he,
+      )
+      quit(1)
+    }
+    // A run that printed no summary table (a timeout, a crash) graded nothing: the instrument
+    // failed, which says nothing of the PR.
+    if readText(d + "/distilled.log").indexOf("runs -> NOT-RUNS") < 0 {
+      let why = ""
+      if rc == 124 { why = ", timed out after 900 s" }
+      print(
+        "LAND-NO: INSTRUMENT failure, not a verdict on #\{pr}: the distilled run printed no verdict (rc \{rc}\{why})",
+      )
+      excerpt(["Error", "panicked", "error"], d + "/distilled.log")
+      quit(1)
+    }
+    print("LAND-NO: the merged tree's compiler loses a distilled run:")
+    excerpt(["REGRESSION", "HOLDOUT", "->"], d + "/distilled.log")
+    quit(1)
+  }
+}
+
+function main() {
+  const argv = programArgs()
+  if argv is Utf8Error {
+    stderr.writeLine("land-check: the arguments are not UTF-8")
+    exit(2)
+  }
+  if argv.length == 0 {
+    stderr.writeLine("usage: vl run scripts/land-check.vl -- <pr-number>")
+    exit(1)
+  }
+  const pr = argv[0]
+  const top = runProgramWith(
+    "git",
+    ["rev-parse", "--show-toplevel"],
+    { cwd: null, stdin: null, env: null },
+  )
+  if top is IoError {
+    stderr.writeLine("land-check: could not start git: " + top.msg)
+    exit(127)
+  }
+  if top.code != 0 {
+    passErr(top)
+    exit(top.code)
+  }
+  root = subst(text(top.stdout))
+  // The host from this checkout or, in a worktree that has none, the main checkout. The seed only
+  // from this checkout: another checkout's may predate this tree's compiler/, and a seed that
+  // cannot build master would read as the PR's build failure.
+  let common = subst(
+    text(must("git", ["rev-parse", "--git-common-dir"]).stdout),
+  )
+  if !startsWith(common, "/") { common = root + "/" + common }
+  while endsWith(common, "/") && common.length > 1 {
+    common = common.slice(0, common.length - 1)
+  }
+  let main = common.slice(0, lastIndexOf(common, "/"))
+  if main == "" { main = "/" }
+  const hostRel = "scripts/vl-host/target/release/vl"
+  let vl = ""
+  for r in [root, main] {
+    if vl == "" && exists(r + "/" + hostRel) { vl = r + "/" + hostRel }
+  }
+  if vl == "" {
+    print("LAND-NO: missing \{hostRel} (in \{root} or \{main})")
+    exit(1)
+  }
+  const seed = root + "/build/vl-compiler.wasm"
+  if !exists(seed) {
+    print("LAND-NO: no seed for this tree (run refresh-compiler.sh)")
+    exit(1)
+  }
+  // A host built from other host sources than this tree's reads as a compiler regression further
+  // down (a bare backtrace on a distilled run), so name it first. The host is fresh when built
+  // from this checkout's host sources or from origin/master's.
+  const hm = subst(text(must("mktemp", ["-d"]).stdout))
+  const ls = spawn(
+    "git",
+    [
+      "ls-tree",
+      "-r",
+      "--name-only",
+      "origin/master",
+      "--",
+      "scripts/vl-host",
+      "scripts/fetch-host.sh",
+      "compiler/check_intrinsics.vl",
+    ],
+  )
+  const hostFiles = words(text(ls.stdout))
+  if hostFiles.length > 0 {
+    const a = ["archive", "origin/master", "--"]
+    for f in hostFiles { a.push(f) }
+    const ar = spawn("git", a)
+    spawnFull("tar", ["-x", "-C", hm], root, [], ar.stdout)
+  }
+  const stamps = stampMismatch(vl, [root, hm])
+  removeTree(hm)
+  if stamps != "" {
+    const stampOf = stamps.slice(0, lastIndexOf(stamps, " "))
+    const treeOf = stamps.slice(stamps.indexOf(" ") + 1, stamps.length)
+    print(
+      "LAND-NO: the host \{vl} was built from other host sources than this tree's or master's (stamp \{stampOf}, tree \{treeOf}); run scripts/fetch-host.sh, then land-check again",
+    )
+    exit(1)
+  }
+  // Run from copies taken now: a ready-check rebuilding the seed mid-run would otherwise be read
+  // half-written. The verdict waits on the originals still matching them.
+  const d = subst(text(must("mktemp", ["-d"]).stdout))
+  scratch = d
+  must("mkdir", ["-p", d + "/host"])
+  must("cp", [vl, d + "/host/vl"])
+  must("cp", [seed, d + "/host/seed.wasm"])
+  // A copied host has no checkout to find its command-line seed in; `--compiler` does not reach
+  // it (D18409), so name it here.
+  childEnv = [{ name: "VL_COMPILER_WASM", value: d + "/host/seed.wasm" }]
+  // GitHub answers `unknown` for a minute or two after master moves: ask again, 15 s apart.
+  let sha = ""
+  let state = ""
+  let tries = 1
+  while tries <= 6 {
+    const r = spawn(
+      "gh",
+      [
+        "api",
+        "repos/voces/vl/pulls/" + pr,
+        "-q",
+        ".head.sha + \" \" + .mergeable_state",
+      ],
+    )
+    passErr(r)
+    const t = text(r.stdout)
+    const nl = t.indexOf("\n")
+    // `read` at an end of file with no newline fails, and `set -e` stopped the shell script.
+    if nl < 0 { quit(1) }
+    const line = trimBlanks(t.slice(0, nl))
+    let cut = 0
+    while cut < line.length && line[cut] != 32 && line[cut] != 9 {
+      cut = cut + 1
+    }
+    sha = line.slice(0, cut)
+    state = trimBlanks(line.slice(cut, line.length))
+    if state != "unknown" || tries == 6 { break }
+    spawn("sleep", ["15"])
+    tries = tries + 1
+  }
+  // A PR lands on CI's full tier: its last planned push carries the `full` label (lane-brief.md,
+  // Landing), and the label stays on every later push, so the newest CI run below is a full one.
+  const labels = subst(
+    text(
+      must(
+        "gh",
+        [
+          "api",
+          "repos/voces/vl/pulls/" + pr,
+          "-q",
+          "[.labels[].name] | join(\" \")",
+        ],
+      ).stdout,
+    ),
+  )
+  if (" " + labels + " ").indexOf(" full ") < 0 {
+    print(
+      "LAND-NO: add the `full` label (CI's full tier) and land-check again once its run is green",
+    )
+    quit(1)
+  }
+  // Each check by its newest run alone: a Sweep re-run by a later label cancels its first run,
+  // and that cancelled copy is superseded, not red.
+  const cr = must(
+    "gh",
+    [
+      "api",
+      "repos/voces/vl/commits/" + sha + "/check-runs",
+      "--paginate",
+      "-q",
+      ".check_runs[]",
+    ],
+  )
+  const bad = notGreen(checkRuns(text(cr.stdout)))
+  // CI has run to its end on this head: the jobs its paths trigger are the ones its workflow run
+  // holds, so the run, not a fixed count, says whether CI is partial or not yet started. The
+  // newest run decides: a label re-runs CI on the same head, and the `full` label's run cancels
+  // the fast run before it (ci.yml's tier), while any other label's run skips every job, so a
+  // `skipped` run is no reading and a cancelled one is superseded.
+  const rr = must(
+    "gh",
+    [
+      "api",
+      "repos/voces/vl/actions/runs?head_sha="
+        + sha
+        + "&event=pull_request",
+      "--paginate",
+      "-q",
+      ".workflow_runs[] | select(.name == \"CI\" and .conclusion != \"skipped\") | .created_at + \" \" + .status + \" \" + (.conclusion // \"none\")",
+    ],
+  )
+  const runLines = linesOf(text(rr.stdout))
+  sort(runLines, (a: string, b: string) => a < b)
+  const runs = subst(join(runLines, "\n"))
+  if runs == "" {
+    print(
+      "LAND-NO: no CI workflow run on "
+        + sha
+        + " (not started, or a merge conflict)",
+    )
+    quit(1)
+  }
+  const all = split(runs, "\n")
+  let newest = all[all.length - 1]
+  const sp = newest.indexOf(" ")
+  if sp >= 0 { newest = newest.slice(sp + 1, newest.length) }
+  if newest != "completed success" {
+    print(
+      "LAND-NO: CI on " + sha + " is not a completed success (newest run last):",
+    )
+    print(runs)
+    quit(1)
+  }
+  if bad.length > 0 {
+    print("LAND-NO: checks not green on " + sha + ":")
+    print(join(bad, "\n"))
+    quit(1)
+  }
+  if state != "clean" && state != "unstable" {
+    print("LAND-NO: mergeable_state=" + state)
+    quit(1)
+  }
+  must("git", ["fetch", "-q", "origin", "master", "refs/pull/" + pr + "/head"])
+  const mt = spawn("git", ["merge-tree", "--write-tree", "origin/master", sha])
+  passErr(mt)
+  if mt.code != 0 {
+    print("LAND-NO: conflicts with master")
+    quit(1)
+  }
+  const tree = subst(text(mt.stdout))
+  extract(["archive", tree, "compiler", "std"], d)
+  const base = subst(
+    text(must("git", ["merge-base", "origin/master", sha]).stdout),
+  )
+  const df = spawn(
+    "git",
+    ["diff", "--quiet", base, "origin/master", "--", "compiler/"],
+  )
+  passErr(df)
+  const moved = df.code != 0
+  let out = ""
+  if !moved { out = typecheck(d) }
+  if !sameBytes(vl, d + "/host/vl") || !sameBytes(seed, d + "/host/seed.wasm") {
+    print("LAND-RETRY: \{seed} or \{vl} changed during the check; re-run")
+    quit(2)
+  }
+  if !moved && out.indexOf("Found 0 errors") < 0 { typecheckNo(d, out) }
+  // Two PRs green against an older master can still meet in the merged compiler. Where master's
+  // compiler/ moved after the PR's merge base, the merged tree's compiler is built with this seed
+  // and graded on the distilled corpus, which reds on a lost run or a holdout no longer refused.
+  if moved { buildAndGrade(d, tree, main, pr) }
+  print("LAND-OK " + sha)
+  print("READY #" + pr + " " + sha)
+  quit(0)
+}
+
+main()

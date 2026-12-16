@@ -300,7 +300,7 @@ mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
 ## How it is checked
 
 `scripts/arch-ratchets.vl` counts the `hole*` judge functions and the reads of the quiet-mode flag;
-each may only fall against the change's measured base (`scripts/arch-ratchets-check.sh`).
+each may only fall against the change's measured base (`scripts/arch-ratchets-check.vl`).
 
 ## Prevents by construction
 

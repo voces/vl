@@ -17,16 +17,28 @@ const dec = new TextDecoder();
 const enc = new TextEncoder();
 
 // Output is buffered and written synchronously, so `__proc_exit__` and a trap lose no line.
+// A chunk is a printed line or a `std:io` write's bytes, which need not end a line.
 let outBuf = [];
 let outLen = 0;
 function flushOut() {
   if (outLen === 0) return;
-  const all = Buffer.concat(outBuf.map((s) => Buffer.from(s, "utf8")));
+  const all = Buffer.concat(outBuf.map((s) => (typeof s === "string" ? Buffer.from(s, "utf8") : s)));
   outBuf = [];
   outLen = 0;
   let off = 0;
-  while (off < all.length) off += fs.writeSync(1, all, off);
+  try {
+    while (off < all.length) off += fs.writeSync(1, all, off);
+  } catch (e) {
+    // STD3.6: a stdout whose reader has gone ends the program quietly with 141 (128 + SIGPIPE);
+    // any other stdout failure ends it with the reason and 1, as the native host does.
+    if (e && (e.code === "EPIPE" || e.name === "BrokenPipe")) process.exit(141);
+    process.stderr.write("vl: cannot write the program's standard output: " + (e && e.message) + "\n");
+    process.exit(1);
+  }
 }
+// Stdin read so far and not yet handed out, and whether its end was reached.
+let stdinBuf = Buffer.alloc(0);
+let stdinEnd = false;
 function line(s) {
   outBuf.push(s + "\n");
   outLen += s.length + 1;
@@ -490,18 +502,68 @@ const floor = {
     flushOut();
     process.exit(code);
   },
-  // A line on stderr after the stdout printed before it, as the native host writes it.
-  __proc_eprint__: (b) => {
+  // `std:io`'s write, as the native host makes it: fd 1 joins print's buffer, fd 2 is written
+  // after that buffer is flushed, and any other fd writes nothing and answers -EBADF.
+  __io_write__: (fd, b, nl) => {
+    if (fd !== 1 && fd !== 2) {
+      errno = WASI.EBADF;
+      return -errno;
+    }
+    const all = Buffer.concat([Buffer.from(bytesOf(b)), Buffer.from(nl === 1 ? "\n" : "")]);
+    if (fd === 1) {
+      outBuf.push(all);
+      outLen += all.length;
+      if (outLen > 1 << 16) flushOut();
+      errno = 0;
+      return 0;
+    }
     flushOut();
-    const all = Buffer.concat([Buffer.from(bytesOf(b)), Buffer.from("\n")]);
     try {
       let off = 0;
       while (off < all.length) off += fs.writeSync(2, all, off);
       errno = 0;
     } catch (e) {
-      errno = errnoOf("__proc_eprint__", e);
+      errno = errnoOf("__io_write__", e);
     }
     return -errno;
+  },
+  // `std:io`'s read, as the native host makes it: fd 0 through one buffer shared by both modes,
+  // so a line read then a read to the end keep the input's order; any other fd is empty (EBADF).
+  __io_read__: (fd, lineMode) => {
+    if (fd !== 0) {
+      errno = WASI.EBADF;
+      return listOf(EMPTY);
+    }
+    errno = 0;
+    for (;;) {
+      const nl = lineMode === 1 ? stdinBuf.indexOf(10) : -1;
+      if (nl >= 0 || stdinEnd) {
+        const n = nl >= 0 ? nl + 1 : stdinBuf.length;
+        const out = stdinBuf.subarray(0, n);
+        stdinBuf = stdinBuf.subarray(n);
+        return listOf(out);
+      }
+      const chunk = Buffer.alloc(1 << 16);
+      let k = 0;
+      try {
+        k = fs.readSync(0, chunk, 0, chunk.length, null);
+      } catch (e) {
+        // A non-blocking stdin answers EAGAIN until input arrives; end of input answers EOF.
+        if (e && e.code === "EAGAIN") {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+          continue;
+        }
+        // STD3.7: any other failure ends the program with the reason and 1, after the output
+        // written so far, as a failed stdout write does.
+        if (!e || e.code !== "EOF") {
+          flushOut();
+          process.stderr.write("vl: cannot read the program's standard input: " + (e && e.message) + "\n");
+          process.exit(1);
+        }
+      }
+      if (k === 0) stdinEnd = true;
+      else stdinBuf = Buffer.concat([stdinBuf, chunk.subarray(0, k)]);
+    }
   },
 };
 

@@ -201,6 +201,7 @@ import {
   unionSinkBase,
   variantHeap,
   variantRowOf,
+  vidBoxNewEnd,
 } from "./emit_state"
 import { putSleb, putUleb, ulebWidth } from "./wasm_names"
 
@@ -1260,6 +1261,7 @@ export function fbI32Load() {
 let vidHeaps: {[i32]: i32} = Map()
 export function vidHeapsReset() {
   vidHeaps = Map()
+  vidAtBox = []
   vidSplit = Map()
   vidSubbed = Map()
   vidFrozen = Map()
@@ -1267,6 +1269,24 @@ export function vidHeapsReset() {
   vidAnyFrozen = false
   return 0
 }
+// Value-box heaps, built with the tag their boxing site pushes (`vidHeapSetAtBox`).
+let vidAtBox: i32[] = []
+// Whether heap `heapIdx` is a value box; every other id-carrying heap takes its id from its head.
+export function vidBuiltAtBox(h: i32): boolean {
+  return i32ListHas(vidAtBox, h)
+}
+// `vidHeapSet` for a value box, whose id its boxing site pushes rather than a head.
+export function vidHeapSetAtBox(heapIdx: i32, id: i32) {
+  vidAtBox.push(heapIdx)
+  return vidHeapSet(heapIdx, id)
+}
+// Heads written and not yet closed by their `struct.new`; balanced per function body.
+let vidHeadsOpen = 0
+// The open heads, and their reset to `n` when a lowering try is abandoned.
+export function vidHeadsMark(): i32 { return vidHeadsOpen }
+export function vidHeadsReset(n: i32) { vidHeadsOpen = n }
+// Marks heap `heapIdx` as one whose union reads stay dynamic (`vidHeapStatic` answers false).
+export function vidHeapUnstatic(heapIdx: i32) { vidSplit[heapIdx] = true }
 // Marks heap `heapIdx` as carrying the id; `id` is its union member's tag, or -1 for a heap that
 // carries it only to keep a supertype edge (no union holds it). The first tag set stays.
 export function vidHeapSet(heapIdx: i32, id: i32) {
@@ -1597,17 +1617,29 @@ export function fbBoxNewCode(out: u8[], root: i32, pbox: i32) {
 // Before a `struct.new` of `heapIdx`'s fields: its id, when the heap carries one.
 export function fbStructNewHead(heapIdx: i32) {
   const id = vidHeaps[heapIdx] ?? -2
-  if id != -2 { fbI32Const(if id < 0 { 0 } else { id }) }
+  if vidBuiltAtBox(heapIdx) {
+    emitFail("emitProgram: internal: value-box head")
+  }
+  if id != -2 {
+    fbI32Const(if id < 0 { 0 } else { id })
+    vidHeadsOpen = vidHeadsOpen + 1
+  }
   wBytes(vidResvCode[heapIdx] ?? [])
   return 0
 }
 export function fbStructNew(heapIdx: i32) {
+  // An id-carrying heap's id is its head's, written ahead of its fields.
+  if (vidHeaps[heapIdx] ?? -2) != -2 && !vidBuiltAtBox(heapIdx) {
+    vidHeadsOpen = vidHeadsOpen - 1
+    if vidHeadsOpen < 0 { emitFail("emitProgram: internal: headless build") }
+  }
   wU8(GC_PREFIX) // 0xfb GC prefix
   wU8(GC_STRUCT_NEW) // struct.new
   wULEB(heapIdx)
   // Leave the return sink's cursor on a UNION-box construction (see `uBoxNewEnd`): the
   // rewrite is legal only while this instruction is still the last one written.
   if uDeclared && heapIdx == uBoxPIdx { uBoxNewEnd = wPos() }
+  if vidHeapIs(heapIdx) { vidBoxNewEnd = wPos() }
   if uDeclared && heapIdx == uBoxIdx {
     emitFail("emitProgram: internal: the union box root was built")
   }
@@ -1629,6 +1661,8 @@ export function fbStrLen() {
   fbStructGet(sTy(), 2)
   return 0
 }
+// The head of a string build, ahead of its backing: the string tag where the heap carries it.
+export function fbStrHead() { return fbStructNewHead(sTy()) }
 // `[backing, start, len] -> [string]`. The hash sentinel is pushed here, not at the
 // call sites: every string in the program is born through this one function, so a `0`
 // written here is a `0` written by all of them — a fresh backing has no hash yet, and
@@ -2073,6 +2107,7 @@ export function fbBeginFunc(nParams: i32, nLocals: i32) {
   fbScratchCur = nParams + nLocals
   fbFrameParams = nParams
   fbFrameLocals = nLocals
+  vidHeadsOpen = 0
   fbReserveCollectionFrames()
   fbReserveStashSlots()
   fbResetLazyFrame()
@@ -2083,6 +2118,7 @@ export function fbBeginFunc(nParams: i32, nLocals: i32) {
 // none, reads no declared local of it (`fbLocalIsUnsetRef`).
 export function fbEndFunc() {
   fbFrameLocals = 0
+  if vidHeadsOpen != 0 { emitFail("emitProgram: internal: an unclosed head") }
   return 0
 }
 // `fbBeginFunc`'s string-op, map, closure-call and `.map`/`.filter` frames, then the

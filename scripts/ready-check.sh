@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The one command a lane runs on the head it will send READY for (docs/internals/lane-brief.md).
 # Kind: ci
+# Use scripts/ready-check.vl instead; this copy remains until the switch is proven.
 #
 #     scripts/ready-check.sh [--sweep <path>...]
 #
@@ -85,9 +86,11 @@ fi
 if grep -q '^std/.*\.vl$' <<< "$CHANGED" && git diff "$BASE" HEAD -- 'std/*.vl' | grep -qE '^[-+]\s*export '; then
   LINES+=("std exports changed: attach the std-api-reviewer agent's verdict")
 fi
-# A changelog entry is optional (CLAUDE.md).
-if grep -qx "changelog.d/$BRANCH.md" <<< "$CHANGED"; then LINES+=("changelog.d/$BRANCH.md: present")
-else LINES+=("changelog.d/$BRANCH.md: none (optional)"); fi
+# A changelog entry is optional (CLAUDE.md); its name is the branch's with each `/` as `-`, since
+# changelog-fold reads only the folder's top level.
+ENTRY="changelog.d/${BRANCH//\//-}.md"
+if grep -qx "$ENTRY" <<< "$CHANGED"; then LINES+=("$ENTRY: present")
+else LINES+=("$ENTRY: none (optional)"); fi
 
 echo
 echo "== paste into the READY message =="

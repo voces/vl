@@ -3,6 +3,7 @@
 // operands, each operation appends its node to the body being built, and a reference the helper
 // holds is a raw rep at its wasm heap type. Each body lowers to the bytes its hand-written
 // writer wrote; a loop exit is `if c { br }`, the `br_if` form, never `if !c {} else { br }`.
+import { __f64bits__ as f64bits } from "vl:intrinsics"
 import { gTrapFlushIdx } from "./trap_flush"
 import { oiOf, ovOf } from "./ir"
 import {
@@ -60,6 +61,7 @@ import {
   eqCandsCompare,
   eqNamesSame,
   eqPairPlan,
+  eqParamHeap,
   eqRecCands,
   eqRecField,
   eqRecRow,
@@ -2486,9 +2488,9 @@ function wParamValtype(r: i32) {
 // i32, else its scalar.
 function eqParamRep(r: i32): i32 {
   if eqRepList(r) >= 0 { return arr(eqRepWrapIdx(eqRepList(r)), true) }
-  if eqRepRec(r) >= 0 { return arr(recHeapOf(eqRepRec(r)), true) }
+  const h = eqParamHeap(r)
+  if h >= 0 { return arr(h, true) }
   const s = eqUnionSide(r)
-  if s == 1 { return arr(uBoxIdx, true) }
   if s == 2 || s == 0 && eqRepIsStr(r) { return arr(sTy(), true) }
   if s == 3 || eqSideIsAtom(s) || s == 0 && eqArmKind(r) == 1 { return I32() }
   return r
@@ -2627,24 +2629,19 @@ function eqArmBoth(a: Opnd | null, b: Opnd | null): Opnd {
 // `unionArmOf`, says), a niche's non-null reference, else the value.
 function eqArmPayload(s: i32, v: Opnd, r: i32, x: i32, w: i32): Opnd {
   const k = eqArmKind(x)
-  if s == 1 && k == 8 {
+  if s == 1 {
+    // The payload as the arm reads it: its own box, or `$uBoxP`'s field.
     const arm = unionArmOf(r, x)
-    const h = recHeapOf(eqRepRec(x))
     const p = if arm != null && arm.uaRead == UA_READ_EITHER { raw(arr(-18, true), "call", -1, [v], helpBoxPayloadFn()) } else { field(
       raw(arr(uBoxPIdx, false), "ref.cast", uBoxPIdx, [v], 0),
       uBoxPIdx,
       1,
       arr(-18, true),
     ) }
-    return raw(arr(h, false), "ref.cast", h, [p], 0)
-  }
-  if s == 1 {
-    const p = field(
-      raw(arr(uBoxPIdx, false), "ref.cast", uBoxPIdx, [v], 0),
-      uBoxPIdx,
-      1,
-      arr(-18, true),
-    )
+    if k == 8 {
+      const h = recHeapOf(eqRepRec(x))
+      return raw(arr(h, false), "ref.cast", h, [p], 0)
+    }
     if k == 2 { return raw(str(), "ref.cast", sTy(), [p], 0) }
     if k == 7 {
       const lw = eqRepWrapIdx(x)

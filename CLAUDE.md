@@ -119,7 +119,8 @@ Why: [evidence](docs/internals/working-rules-evidence.md#std-review).
   full identity diff, the three-run L2 fuel comparison, the whole `vl_*` shard.
 * **Each proof runs once, and CI is the proof** (coordinator ruling, 2026-12-09, proof-latency §7
   items 1 to 3: about 75 of a change's 106 min were the same proof run again). Before its first
-  READY a lane runs only `scripts/ready-check.sh`, the 9-minute preflight; no base arms, no local
+  READY a lane runs only `vl run scripts/ready-check.vl`, the 9-minute preflight
+  (`scripts/ready-check.sh` remains until the switch is proven); no base arms, no local
   `gate.sh --fast`, native-align or fuel. After a fix commit, or a master merge with a mechanical
   resolution (lists, imports), it runs only `scripts/bookkeeping-preflight.vl` and says the
   resolution was mechanical. A reviewer or integration owner takes CI's reading and re-measures
@@ -169,23 +170,23 @@ The parts:
 2. The corpus alignment: `vl test tests/vl-align` (gate.sh's `ci-native` row; CI: the `ci-native`
    shards plus `ci-release-shape`). The seed-backed LSP and playground
    suites are `node --test` files under `tests/node/` (gate.sh's `node tests` row).
-3. `scripts/self-compile-pair.sh` (the fixpoint) and `scripts/lint-self.sh`, plus gate.sh's `tsc`
+3. `scripts/self-compile-pair.vl` (the fixpoint) and `scripts/lint-self.sh`, plus gate.sh's `tsc`
    row (`tsc --noEmit` over `tsconfig.json` and `lsp/tsconfig.json`) when a `.ts` file changes. **No test under `tests/` imports an assertion library**; failures
    `throw new Error` with want/got.
-4. `scripts/rep-fuzz-check.sh` — **mandatory** for anything touching the rep layer or the interner.
+4. `scripts/rep-fuzz-check.vl` — **mandatory** for anything touching the rep layer or the interner.
 5. **`scripts/silent-sweep/distilled/regress.vl`**: `cells/` (derived, one per behavioural class)
    plus `named/` (curated cells a regression named). It exits non-zero when a `runs` cell stops
    running, when a floor-set cell goes silent, when the baseline records a clause-1 outcome, and
    under `--verify-fresh` (gate.sh passes it on master) when any cell moves; other movements are
    printed and read.
-6. `scripts/mono-tyaram-grid.sh` for monomorphizer changes. Not a gate row: its cells are
+6. `scripts/mono-tyaram-grid.vl` for monomorphizer changes. Not a gate row: its cells are
    `regress.vl`'s `mono-tyaram` floor set, and the script is the on-demand and sabotage
    instrument for the class (its header).
 
 * The census, the corpus files and named sets: [`rules-census.md`](docs/internals/rules-census.md).
   The generated-code, self-compile fuel, architecture and late-demand ratchets, and the seed-size report:
   [`rules-ratchets.md`](docs/internals/rules-ratchets.md).
-* **The architecture and phase-state ratchets measure the change's base** (`scripts/arch-ratchets-check.sh`, base
+* **The architecture and phase-state ratchets measure the change's base** (`scripts/arch-ratchets-check.vl`, base
   `git merge-base HEAD origin/master`; `git fetch origin master` first locally). There is no committed
   baseline to write: a rise is named, with its exact delta, in an entry the PR adds under
   `scripts/ratchet-ledger.d/`. The conflict source was a shared committed line, and measuring the base

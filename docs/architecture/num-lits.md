@@ -31,9 +31,16 @@ folded constants, is evaluated in exact arithmetic (`const_exact.vl`): integers 
 precision limbs, floats as the exact fraction each double is, each float operation rounded as
 IEEE-754 rounds it. `cexTryFold` rewrites a foldable tree in place into the literal of its value,
 or reports the check error the value carries (overflow, division by zero, a non-whole value at
-an integer). A tree the fold cannot decide without a width (radix bit patterns, `~`, a
+an integer). An integer `/` or `%` whose divisor alone is a constant tree is judged once the
+operator is typed (`cexZeroDivisorCheck`), with the same `cexDiv`/`cexRem` zero test, so the fold
+and the operator refuse one zero set between them: a constant dividend is the fold's, any other the
+operator's. A divisor written as a zero literal is the `divide-by-zero` warning instead where the
+division is a float one: by its spelling (`0.0`), or by the operator's type for an integer `0`. A tree the fold cannot decide without a width (radix bit patterns, `~`, a
 width-dependent shift, a float past the double range) is kept whole (`cexKeepWhole`) and computed
-at the width it is read at.
+at the width it is read at. A read of an un-annotated `const` holding a kept tree is a copy of that
+tree (`lbiInlineTree`), so it computes at the read's width as the tree written there does. The IR
+builder computes an operation over two float immediates at their width (`immFold`), its NaN the
+canonical quiet one, so a kept tree's bits never take the engine's NaN sign.
 
 **3. Admission at the destination.** A folded tree keeps the farthest constant shift count it held
 (`cexFoldedShift`), and `cexDeliver` refuses it at an `i32` or `i64` destination whose width the
@@ -62,6 +69,8 @@ from the folded literal's text, so no second rounding happens in codegen.
   `compiler/check_num_adopt.vl:numLitWidthAtPin` (a literal's width at a pin, the rule the
   concrete adoption applies),
   `compiler/check_fit_rules.vl:cexTryFold` (a tree's folded value),
+  `compiler/check_fit_rules.vl:cexZeroDivisorCheck` (a `/` or `%` by a constant zero divisor),
+  `compiler/ir_inline.vl:immFold` (a kept tree's value at its width, over immediates),
   `compiler/check_fit_rules.vl:cexDeliver` (admission at a width).
 - **Readers** (consume it): the assignability and call checks through
   `compiler/check_ty_relate.vl:numWidens`; the store hook
@@ -76,6 +85,8 @@ from the folded literal's text, so no second rounding happens in codegen.
 - `compiler/const_exact.vl:cexOfLexeme`: the exact value of one literal lexeme.
 - `compiler/check_num_lit_state.vl:cexEvalAt`: the exact value of a constant tree.
 - `compiler/check_fit_rules.vl:cexTryFold`: fold a tree in place, or report its error.
+- `compiler/check_fit_rules.vl:cexZeroDivisorCheck`: refuse an integer `/` or `%` by a constant
+  zero, or warn a float one by a zero literal.
 - `compiler/check_fit_rules.vl:cexDeliver`: refuse a constant its destination type does not hold.
 - `compiler/check_num_lits.vl:lbiChoose`: the lattice rule that types a literal binding from its rows.
 - `compiler/check_num_lits.vl:isF32AdoptingLitExpr`: the one predicate every `f32` literal grant asks.
@@ -99,14 +110,18 @@ from the folded literal's text, so no second rounding happens in codegen.
 
 A constant whose printed value depends on the order the compiler folded, rounded and widened it.
 A binding whose numeric kind depends on which stores or instance pins reach it.
+A zero divisor refused in one spelling of a constant and accepted in another: the refusal reads the
+same evaluator as the fold.
 
 ## Status and gaps
 
 Partial: literals and literal-spelled trees meet the invariant; two paths still round a tree at
 the wrong width, and one store does not join the width solve.
 
-- A named constant's tree is folded as a double and rounded again at `f32`: the `f32`
+- A named constant's finite tree is folded as a double and rounded again at `f32`: the `f32`
   re-evaluation covers literal-spelled trees only, not a tree reached through a `const` name.
+  A kept tree's read is a copy, but the fold sees the name, not the copy, so a sibling beside it
+  (`(1.0e30 * 1.0e30) / INF`) is still folded as a double.
 - A whole store of a hole into an integer-literal `let` (`s = x`) takes no part in the width
   solve, so the binding keeps its literal's default where `s = s + x` widens it.
 - A radix tree's width is fixed when a generic template is checked rather than per instance, so
@@ -114,6 +129,8 @@ the wrong width, and one store does not join the width solve.
   [`inst`](inst/README.md)).
 - The record- and list-copy fit rule (`compiler/check_fit_rules.vl:recNumWidens`) keeps its own
   widening edge list instead of reading `numWidensName`, so the lattice has two producers.
+- A float division whose divisor is written `0` under a type parameter or a hole is not warned:
+  its kind is known only at the instance, and a finding raised there does not reach the report.
 
 ## Detail
 

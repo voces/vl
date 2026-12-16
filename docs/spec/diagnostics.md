@@ -132,7 +132,13 @@ spelling of something VL spells otherwise (among them `Math`, `round`, `String`,
 told VL's spelling, and so is a string method another language has on a one-character string
 (`toString`, `charCodeAt`) read on a char literal, or on an un-annotated `const` initialised by
 one, whose value is its code point ([lexical.md §L6.1](lexical.md#l6-1)), when no function of
-that name is in scope.
+that name is in scope. A cast (`as`, `as?`, `as!` or `as%`) of a fresh literal (a record, list or `null`
+literal, or a value `if`, `match` or block that yields only such literals), whose target would take
+it delivered as written, is told that the literal takes its type from where it is delivered, since
+a cast gives its operand no context ([expressions.md §E8.1](expressions.md#e8-1)).
+
+> Status: a record literal that omits a nullable field its target declares (`{ x: 1 } as R`, `R`
+> with `y: i32 | null`) gets no note today (D19626).
 
 ```vl
 type FileKind = "file" | "dir"
@@ -148,13 +154,25 @@ print('a'.toString()) // refused: `.toString` is read on a char literal — a ch
 ```
 
 ```vl
+type F = { x: f64 }
+const a = { x: 1 } as F // refused: `as` supports numeric conversions only; a literal takes its type from where it is delivered
+```
+
+```vl
+type F = { x: f64 }
+const a: F = { x: 1 }
+print(a.x) // prints 1
+```
+
+```vl
 flat type P = { x: i32 }
 print(P.size)
 ```
 
 > Why: A reader arriving from another language writes its spelling first (an enum's member,
-> `Math.round`, `String.fromCharCode`, `'a'.toString()`), and the error is where it learns VL's: the member of a
-> union of literals is the literal itself, and a foreign name's note names the VL spelling.
+> `Math.round`, `String.fromCharCode`, `'a'.toString()`, `{ … } as T`), and the error is where it
+> learns VL's: the member of a union of literals is the literal itself, a foreign name's note names
+> the VL spelling, and a literal's type is the type of where it is delivered.
 
 ## <a id="d3"></a>D3. Findings
 
@@ -174,7 +192,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `unreachable-code` | warning | a statement after `return`, `break` or a diverging branch |
 | `dead-test` | warning | an `is` test, `==` or `match` arm that flow alone makes impossible: an earlier test's or a write's narrowing, or an arm already covered |
 | `constant-condition` | warning | an `if` or `while` whose condition is a literal boolean that makes a branch dead |
-| `divide-by-zero` | warning | an integer `/` or `%` by a literal `0` (today, D18501; also beside the error when the dividend is constant, [D2.3](#d2-3)); a float `/` or `%` by a zero literal ([D6.3](#d6-3)) |
+| `divide-by-zero` | warning | a float `/` or `%` by a zero literal ([D6.3](#d6-3)) |
 | `fraction-exact-cast` | warning | `q as! T`, `T` an integer type and `q` a float that is not a constant expression, whose arithmetic (through parentheses, negation, `+`, `-`, `*` and a `const`) holds a `/` or `%`; the note names the rounding functions of [E8.2](expressions.md#e8-2) |
 | `range-inclusive-length` | warning | `0 to xs.length`, one step past the last index |
 | `unconditional-recursion` | warning | a function every path of which calls itself again |
@@ -188,21 +206,52 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `dead-optional-chain` | warning | `x?.f` or `x?.f(…)` where `x` is only `null`; the expression is always `null` |
 | `dead-non-null-assertion` | warning | `x!` where `x` cannot hold `null` ([expressions.md §E8.8](expressions.md#e8-8)) |
 | `dead-null-test` | warning | `x == null` or `x != null` where `x` cannot hold `null`; the compare answers its constant |
+| `same-type-members` | warning | a union naming two record types of one shape ([records.md §T4.1](records.md#t4-1)), so it holds them as one member |
+| `test-cannot-tell` | warning | `x is T` or a `match` arm `T`, where `T` is one type with another member of `x`'s union ([records.md §T4.1](records.md#t4-1)), so the test cannot tell them apart |
+| `deep-record-compare` | warning | `==` or `!=` between records holding a list, which compares every element |
+| `non-home-to-string` | warning | a `toString(self: T)` outside `T`'s home module in a file that interpolates a `T`, whose holes call the home module's `toString` |
 | `prefer-const` | info | a `let` never reassigned |
 | `prefer-interpolation` | info | a string built with `+` from three or more pieces that are string literals |
 | `map-has-guard-reread` | info | a `has` test guarding a read of the same key, `m[k]` or `m[k] as!` |
 | `union-let-no-melt` | info | a union-typed `let` written on more than one path inside a loop |
+| `collapsed-arm-value-test` | hint | `x is L`, `L` a literal, where `x`'s union holds `L` inside a wider member, so the test is a value test (`==`) |
 | `contained-arm-is-test` | hint | `x is T` where `T` is contained in another of `x`'s arms, so the test tests the value |
 | `redundant-type` | hint | a `let` or `const` annotation equal to what the checker infers ([D3.3](#d3-3)) |
-| `prefer-match` | hint | an `if`/`else if` chain of three or more arms, each comparing one name with an integer or string literal by `==`; `match` names the subject once and checks that no constant repeats ([statements.md §S7.7](statements.md#s7-7)) |
+| `prefer-match` | hint | an `if`/`else if` chain of three or more arms, each comparing one name by `==` with a literal, or an integer `const` naming one ([statements.md §S7.6](statements.md#s7-6)), that a `match` over the name's checked type takes as a pattern: an integer literal that fits an integer type, a string literal over a string, or a member of a union of integer (or of string) literals, `null` included ([statements.md §S7.3](statements.md#s7-3)). A union mixing integer and string literals and a `const` naming a string literal are not judged. `match` names the subject once and checks that no constant repeats ([statements.md §S7.7](statements.md#s7-7)) |
 | `prefer-filled` | hint | an unannotated binding to `[]` filled by `for _ in 0 until k`, `k` an integer literal, whose body only pushes one literal value other than `null`: `filled(k, v)` from `std:array` builds the same list in one call |
 | `identity-null-test` | hint | `x === null` or `x !== null`, a null test that `==` spells |
 | `float-list-as-vector` | hint | a 2-to-4-element float list used only at fixed indexes |
 | `shift-mask-is-logical-shift` | hint | `(x >> k) & mask` that is exactly `x >>> k` |
 | `inferred-export-param` | hint | an uncalled export's parameter type inferred from its body |
 
+```vl layout
+function f(n: i32): i32 {
+  if n == 1 { return 10 } // hint: these 3 `if` arms each compare `n` with a constant
+  else if n == 2 { return 20 }
+  else if n == 3 { return 30 }
+  return 0
+}
+function g(x: f64): i32 {
+  if x == 1 { return 10 }
+  else if x == 2 { return 20 }
+  else if x == 3 { return 30 }
+  return 0
+}
+print(f(2) + g(2.0)) // prints 40
+```
+
+```vl
+type R = { xs: i32[] }
+const a: R = { xs: [1, 2] }
+const b: R = { xs: [1, 2] }
+const same = a == b // warns: `==` on `R` compares every element of its list field `xs`
+print(same) // prints true
+```
+
 > Why: An `is` test that can never match is a warning, not an error, because element types are
 > inferred from writes anywhere, so an error at the test would surface far from its cause.
+> `deep-record-compare` names a compare that is structural ([expressions.md §E3.1](expressions.md#e3-1))
+> where a reader from TypeScript expects identity, and a list field makes it cost every element.
 
 The null-handling findings (`dead-coalesce-default`, `dead-coalesce-left`, `dead-optional-chain`,
 `dead-non-null-assertion`, `dead-null-test`) read the operand's type where it is read, narrowing
@@ -227,6 +276,8 @@ print(f(3) + y) // prints 5
 instance of a generic or un-annotated body.
 
 ```vl
+import { floor } from "std:math"
+
 function cells(x: f64): i32 {
   return (x / 32.0) as! i32 // warns: a float quotient is whole only by chance
 }
@@ -376,7 +427,7 @@ print(a)
 | command | 0 | 1 | 2 | other |
 | --- | --- | --- | --- | --- |
 | `vl check` | no diagnostic at or above the gate | some diagnostic at or above the gate | usage error, or a file it cannot read | |
-| `vl run` | the program ran to its end | a compile error, a trap, or a file it cannot read | usage error | the code the program passed to `exit` |
+| `vl run` | the program ran to its end | a compile error, a trap, a file it cannot read, or a standard output it cannot write for a reason other than its reader having gone ([std.md §STD3.6](std.md#std3-6)), or a standard input it cannot read ([std.md §STD3.7](std.md#std3-7)) | usage error | the code the program passed to `exit`; 141 when its standard output's reader has gone ([std.md §STD3.6](std.md#std3-6)), a code a program can also pass to `exit` |
 | `vl build` | wrote a valid module | a compile or optimise failure, or a file it cannot read | usage error | |
 | `vl test` | every selected test passed | some test failed | usage error | |
 | `vl fmt` | already formatted, or formatted | `--check` found a file to format | input with a parse error other than a missing statement separator ([lexical.md §L4.1](lexical.md#l4-1)), input that cannot be read, or a usage error | 3: the formatter's own output failed to parse |
@@ -473,11 +524,7 @@ print(1.0 / 0.0) // prints Infinity
 <a id="d6-4"></a>**D6.4** An integer `/` or `%` whose divisor is a constant equal to 0 ([types.md §T2.4](types.md#t2-4),
 [expressions.md §E9](expressions.md#e9)) is an error, whatever the dividend, as `step 0` is. A float divisor of `0.0` is not.
 
-> Status: with a non-constant dividend it is a warning (`divide-by-zero`), and the program traps
-> when the division runs ([D6.1](#d6-1)); only a constant dividend is an error ([D2.3](#d2-3)) (D18501).
-
 ```vl
-// diverges: D18501
 function f(a: i32): i32 { return a / 0 } // refused: division by zero
 ```
 

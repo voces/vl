@@ -2,10 +2,21 @@
 // scope close, linked null holes, deferred `if` joins, return joins
 // and void-coerced values. Emptied by `sideRowsReset` and `jwReset`.
 // Does not import the checker.
+import { findingSeverity } from "./finding_sev"
 import { declTyOf } from "./check_nar_store"
 import { inferRetRowOf } from "./check_infer_ret"
 import { fnDeclIx } from "./check_write_scan"
-import { Block, FuncDecl, IfStmt, OptMember, P, i32ToStr, nodeAt } from "./ast"
+import {
+  Block,
+  FuncDecl,
+  IfStmt,
+  NullLit,
+  OptMember,
+  P,
+  i32ToStr,
+  nodeAt,
+  unwrapParen,
+} from "./ast"
 import { rcoal } from "./check_state"
 import { i32ListHas } from "./listutil"
 import { optPendingAt } from "./check_coal"
@@ -401,12 +412,14 @@ export function recordDeadNonNull(
 }
 
 // Record `x == null` / `x != null` over a value the checker proved non-null: the test is dead,
-// always false or always true, and the emitter folds it.
+// always false or always true, and the emitter folds it. `nulIx` is the `null` side, named when it
+// is an operand typed `null` rather than the literal.
 export function recordDeadNullTest(
   ix: i32,
   subjIx: i32,
   subjTy: i32,
   op: string,
+  nulIx: i32,
 ) {
   const tk = findingStartTok(ix)
   if tk < 0 { return 0 }
@@ -427,6 +440,23 @@ export function recordDeadNullTest(
   rcoal.tok.push(tk)
   rcoal.ty.push(tyToStrUser(subjTy))
   rcoal.code.push("dead-null-test")
+  const nu = unwrapParen(nulIx)
+  const nulLit = nu < 0 || nu >= P.nodes.length || nodeAt(nu) is NullLit
+  const nulKey = demangleMsg(placeKeyOf(nulIx))
+  const nul = if nulKey != "" { "`" + nulKey + "`" } else { "one side" }
+  if !nulLit {
+    rcoal.msg.push(
+      nul
+        + " is `null` here and the other side is "
+        + tyToStrUser(subjTy)
+        + ", so this `"
+        + op
+        + "` is always "
+        + always,
+    )
+    rcoal.why.push("")
+    return 0
+  }
   rcoal.msg.push(
     "`"
       + subj
@@ -638,6 +668,8 @@ export function recordTestWarningAt(
   code: string,
   msg: string,
 ) {
+  // A code with no severity would be dropped by every reader: the table lists it first.
+  if findingSeverity(code) == "" { return __trap__() }
   if tk < 0 { return 0 }
   if jwTokIsGenerated(tk) || findingAt(tk, code) { return 0 }
   const t = P.toks[tk]

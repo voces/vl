@@ -1,6 +1,14 @@
 import { strContains } from "./strutil"
 import { LIVE_AT_PIN, liveDeadOf, livePinVerdictFn } from "./inst_live"
-import { TEST_MAYBE } from "./check_elab_cap"
+import { TEST_MAYBE, elabPinsClosed, elabPinsClosedSet } from "./check_elab_cap"
+import { elabFnSetTy } from "./check_fn_tag_facts"
+import {
+  copyTableEntry,
+  copyTableIsHole,
+  copyTableNote,
+  copyTableReset,
+  copyTableSite,
+} from "./inst_copy_table"
 import {
   RB_ALL,
   quietRunDrop,
@@ -229,6 +237,9 @@ import {
 } from "./check_asg_rows"
 import {
   callBindAllocsInto,
+  callBindNamesAt,
+  callBindRowOf,
+  callBindTysAt,
   collapsedAliases,
   collapsedAliasesSetAt,
   collapsedTy,
@@ -1709,10 +1720,19 @@ function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
     if one >= 0 { return one }
     return dcl
   }
-  const w = widenLitTy(rt)
+  // An integer literal lands on the member holding it, before any widening (spec T3.1); else its
+  // own type is its base (T2.1).
+  let own = rt
+  if rT is TyLit && rT.litKind != "str" {
+    for m in ms {
+      if !isNullTy(m) && memberHoldsTy(m, rt, true) { return m }
+    }
+    own = litPeekBaseTy(rt)
+  }
+  const w = widenLitTy(own)
   let i = 0
   while i < ms.length {
-    if !isNullTy(ms[i]) && tySame(w, ms[i]) { return ms[i] }
+    if !isNullTy(ms[i]) && memberHoldsTy(ms[i], w, false) { return ms[i] }
     i = i + 1
   }
   const nb = litPeekBaseTy(w)
@@ -1749,6 +1769,20 @@ function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
   // A value typed at a type parameter no member names lands on itself; its instance decides.
   if tyIsDeclaredParam(rt) || tyIsParamHole(rt) { return rt }
   return dcl
+}
+
+// Whether member `m` is `t` or, as a nested union, holds it as one of its members; an integer
+// literal `t` (`lit`) is held by a literal union it is a value of.
+function memberHoldsTy(m: i32, t: i32, lit: boolean): boolean {
+  if tySame(m, t) { return true }
+  const mt = tyAt(m)
+  if !(mt is TyUnion) { return false }
+  const vs: i32[] = []
+  flattenVariantsInto(m, vs)
+  for v in vs {
+    if tySame(v, t) { return true }
+  }
+  return lit && tyIsLitUnion(m) && assignable(t, m)
 }
 
 // Two arena types denoting the same variant (mutually assignable). A generic
@@ -1858,7 +1892,9 @@ function sameVariantGo(a: i32, b: i32): boolean {
 
 // Whether `x == lit` narrows a value of type `base`: `base` is made only of literals, or `lit` is a
 // member no other member admits (`"a"` in `"a" | i32`, not in `"a" | string`), and is no wide join.
+// An infer-null hole's absent inner (-1) has no member to narrow to.
 export function litEqNarrows(base: i32, lit: i32): boolean {
+  if base < 0 || base >= T.tys.length || lit < 0 { return false }
   return (allLitMembers(base) || litSoleHolderIn(base, lit))
     && !isWideLitJoin(base)
 }
@@ -5310,8 +5346,8 @@ function tsToTyReal(ix: i32) {
   if ix < 0 { return -1 }
   const k = tsKind[ix]
   if k == TS_TYPEOF { return nameToTyReal(tsText[ix]) }
-  // An `infer` name is bound only by an expansion's type scope (types.md T9.11).
-  if k == TS_INFER { return -1 }
+  // An `infer` name is bound only by its arm's type scope (functions.md T9.11).
+  if k == TS_INFER { return tpEnvTyOfName(tsText[ix]) }
   const start = tsKidStart[ix]
   const cnt = tsKidCount[ix]
   // An inline union `A | B | null`: a `null` member makes the result nullable, duplicate
@@ -7910,7 +7946,7 @@ export function declOwnsCstrFrame(d: i32): boolean {
 }
 
 // The un-annotated declarations whose value reads type `t` holds, found by the read each
-// allocation copy in `t` is minted at (`instCopySite`).
+// allocation copy in `t` is minted at (`instCopySiteOf`).
 function fnReadDeclsOfTy(t: i32): i32[] {
   const out: i32[] = []
   const seen: {[i32]: boolean} = Map()
@@ -7919,7 +7955,7 @@ function fnReadDeclsOfTy(t: i32): i32[] {
     const x = todo.pop() ?? -1
     if x >= 0 && x < T.tys.length && !(seen[x] ?? false) {
       seen[x] = true
-      const site = instCopySite.get(x) ?? -1
+      const site = copyTableSite(x)
       if site >= 0 && site < P.nodes.length && nodeAt(site) is Ident {
         const d = cwFnValueDeclOf(site)
         const f = if d >= 0 { nodeAt(d) } else { null }
@@ -8331,8 +8367,10 @@ export function holeSetCallRetOf(
   let split = false
   const rs: i32[] = []
   const early: i32[] = []
+  // A value a call handed back is its member under that call's binding: its minting site.
+  const site = holeValueSiteRow(ix)
   for d in ds {
-    let rd = setMemberRetAt(d, ft)
+    let rd = if site >= 0 && setMemberDecl(d, false) { memberRetQuiet(d, ft, callBindNamesAt(site), callBindTysAt(site), true) } else { setMemberRetAt(d, ft) }
     if rd < 0 && setMemberInfer(d) { rd = setMemberRetAt(d, ft) }
     if rd < 0 { rd = setMemberOpenFnRet(d, wp.length) }
     // A lambda written after this call is not checked yet: the call is typed by the members that
@@ -8371,6 +8409,16 @@ export function holeSetCallRetOf(
     if early.length > 0 { holeSetEarlyCallNote(ix, s, ft, r, early) }
   }
   return r
+}
+
+// The bind row of the call that minted the value call `ix` calls through, read off a hole copy its
+// signature names (`instCopySiteOf`); -1 for a value no call handed back.
+function holeValueSiteRow(ix: i32): i32 {
+  const c = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
+  if !(c is Call) { return -1 }
+  const q = instValueHoleCopy(nodeTyIxOf(parenPeelIx(c.callFn)))
+  const m = if q >= 0 { instCopySiteOf(q) } else { -1 }
+  return if m >= 0 { callBindRowOf(m) } else { -1 }
 }
 
 // The result of set call `ix` of `n` members at open arguments `wp`: a hole off the first hole an
@@ -14651,8 +14699,6 @@ export function instAllocSlotFrameOf(v: i32): i32 {
 }
 
 // By copy a template check minted: the call or read it is the copy at, and the entry it copies.
-let instCopySite: Map<i32, i32> = Map()
-let instCopyEntry: Map<i32, string> = Map()
 
 // By allocation type: the empty container node whose own type it is (`instAllocTyAt` reversed).
 let instAllocNodeOfTy: Map<i32, i32> = Map()
@@ -14663,14 +14709,48 @@ export function instAllocNodeOf(t: i32): i32 {
 }
 
 // Whether allocation type `t` is a copy a call or read minted, not a frame's own container.
-export function instAllocIsCopy(t: i32): boolean { return instCopySite.has(t) }
+export function instAllocIsCopy(t: i32): boolean {
+  return copyTableSite(t) >= 0
+}
 
 // The call or read that minted copy `c`, or -1 for none.
-export function instCopySiteOf(c: i32): i32 { return instCopySite.get(c) ?? -1 }
+export function instCopySiteOf(c: i32): i32 { return copyTableSite(c) }
+
+// Whether `ts` holds a call's copy of a built value's hole (`instFreshOf`): a binding that hands a
+// value back at its copies, or the parameters of a value already handed back.
+function tysNameHoleCopy(ts: i32[]): boolean {
+  for t in ts {
+    if copyTableIsHole(t) { return true }
+  }
+  return false
+}
+
+// The parameters a value of type `t` binds member `m` through: its own, which name the copies of
+// `m`'s holes the call that handed it back minted (`instValueHoleCopy`), else `m`'s `own`.
+export function instValueBindParams(t: i32, m: i32, own: i32[]): i32[] {
+  const q = instValueHoleCopy(t)
+  const f = if q >= 0 { tyAt(t) } else { null }
+  const mine = f is TyFunc && elabHoleDeclOf(instCopyEntryOf(q)) == m
+  return if f is TyFunc && mine { f.fnParamTypes } else { own }
+}
+
+// The hole copy the first parameter of function type `t` names (`instFreshOf`): the one that
+// speaks for a value a call handed back, which every reader instancing its member reads; -1 for none.
+export function instValueHoleCopy(t: i32): i32 {
+  const f = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if !(f is TyFunc) { return -1 }
+  for p in f.fnParamTypes {
+    if copyTableIsHole(p) { return p }
+  }
+  return -1
+}
+
+// The entry copy `c` copies (`instCopySiteNote`), "" for none.
+export function instCopyEntryOf(c: i32): string { return copyTableEntry(c) }
 
 export function instCopySiteNote(c: i32, ix: i32, nm: string) {
-  instCopySite.set(c, ix)
-  instCopyEntry.set(c, nm)
+  const t = if c >= 0 && c < T.tys.length { tyAt(c) } else { null }
+  copyTableNote(c, ix, nm, if t is TyVar { t.tvName } else { "" })
   return 0
 }
 
@@ -14711,10 +14791,10 @@ function instAllocSiteOf(t: i32, fr: i32[]): string {
     fr[0] = cwEnclosingFnOf(n)
     return "$al." + i32ToStr(n)
   }
-  const ix = instCopySite.get(t) ?? -1
+  const ix = copyTableSite(t)
   if ix < 0 { return "" }
   fr[0] = cwEnclosingFnOf(ix)
-  return instCopyName(ix, instCopyEntry.get(t) ?? "")
+  return instCopyName(ix, copyTableEntry(t))
 }
 
 // Whether `t` reaches an allocation sited in declaration `fn`'s own frame (`instAllocSiteOf`) with
@@ -14943,8 +15023,7 @@ export function instAllocTablesReset() {
   traNamed = -1
   instAllocTyAt = Map()
   instAllocNodeOfTy = Map()
-  instCopySite = Map()
-  instCopyEntry = Map()
+  copyTableReset()
   instAllocFrame = Map()
   instAllocCopies = Map()
   return 0
@@ -14955,6 +15034,16 @@ export function instAllocCopyNote(t: i32, c: i32) {
   cs.push(c)
   instAllocCopies.set(t, cs)
   return 0
+}
+
+// `substTyDeep` of `tyIx` read back from a key's binding, which already holds it: it pins nothing
+// (`elabPinsClosed`).
+export function substTyRead(tyIx: i32, bNames: string[], bTys: i32[]): i32 {
+  const was = elabPinsClosed
+  elabPinsClosedSet(true)
+  const r = substTyDeep(tyIx, bNames, bTys)
+  elabPinsClosedSet(was)
+  return r
 }
 
 // Deep substitution of a call's bindings into a type: a bound `TyVar` becomes its binding; a
@@ -15000,6 +15089,7 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
     return tyIx
   }
   stSeenStackPush(tyIx)
+  const stLen0 = T.tys.length
   let res = tyIx
   if t is TyArray {
     const e2 = substTyDeep(tyElemOf(t), bNames, bTys)
@@ -15024,6 +15114,20 @@ export function substTyDeep(tyIx: i32, bNames: string[], bTys: i32[]) {
     if g2 != t.negTy { res = mkNegTy(g2) }
   }
   stSeenStackPop()
+  // A value a call hands back at its own hole copies changes signature, never which function it
+  // is, under that call's binding or any later one: the type minted here carries the source's set.
+  if res != tyIx && res >= stLen0 && t is TyFunc {
+    const resF = if res >= 0 && res < T.tys.length { tyAt(res) } else { null }
+    const fs = elabFnSetTy[tyIx] ?? -1
+    if (
+      fs >= 0
+      && (elabFnSetTy[res] ?? -1) < 0
+      && resF is TyFunc
+      && tysNameHoleCopy(resF.fnParamTypes)
+    ) {
+      elabFnSetTy[res] = fs
+    }
+  }
   // Carries the application provenance across substitution (D949): the rebuilt type is a
   // fresh arena index the provenance bank does not know about unless re-banked here, or the same type renders under two different names depending which door it came through.
   genAppCarry(tyIx, res, bNames, bTys)

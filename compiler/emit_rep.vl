@@ -37,7 +37,16 @@ import { readNarrowedStoreAt } from "./emit_elab"
 import { isArmSetKind } from "./check_relate_core"
 import { i32ToStr } from "./ast"
 import { unRowOfTyKey } from "./emit_union_tykey_text"
-import { emitFail, emitFailAt } from "./emit_bytes"
+import {
+  emitFail,
+  emitFailAt,
+  fbRefAsNonNull,
+  vidBuiltAtBox,
+  vidHeapIs,
+  vidHeapSet,
+  vidHeapSetAtBox,
+  vidHeapUnstatic,
+} from "./emit_bytes"
 import {
   FC_CLOSURE,
   FC_F32,
@@ -93,6 +102,7 @@ import {
   emitPhase,
   emitPhaseReached,
   emitSoftFail,
+  gConstExprEmit,
   msFreeByTy,
   msFreeChain,
   msFreeCount,
@@ -132,6 +142,7 @@ import {
   sNames,
   sRowDecl,
   sTwin,
+  sTy,
   sTyIx,
   uVarTyIx,
   uVarTyIxResets,
@@ -144,6 +155,8 @@ import {
   unNames,
   unTyIx,
   v128ListCode,
+  vbBoolIdx,
+  vbBoolUsed,
   vbF32Idx,
   vbF32Used,
   vbF64Idx,
@@ -152,6 +165,7 @@ import {
   vbI32Used,
   vbI64Idx,
   vbI64Used,
+  vbStrArmUsed,
   vbV128Idx,
   vbV128Used,
 } from "./emit_state"
@@ -2639,9 +2653,13 @@ export function tyDenotesFunc(m: i32): boolean {
 // Unminted is -1, not 0: `vb*Idx` initialises to 0, so a module that never uses a rep
 // answered heap type 0 for it — a real type in every module, and the wrong one, indistinguishable from "no box" until this.
 export function vbHeapIdxOfKind(k: i32): i32 {
-  if k == 0 || k == 1 {
+  if k == 0 {
     if !vbI32Used { return -1 }
     return vbI32Idx
+  }
+  if k == 1 {
+    if !vbBoolUsed { return -1 }
+    return vbBoolIdx
   }
   if k == 3 {
     if !vbI64Used { return -1 }
@@ -2660,6 +2678,49 @@ export function vbHeapIdxOfKind(k: i32): i32 {
     return vbV128Idx
   }
   return -1
+}
+
+// Marks each scalar kind's value box as carrying that kind's tag (`vidHeapSet`), so a number or
+// `boolean` in a mixed union is its own box. A vector's value box stays inside `$uBoxP`.
+export function valueBoxVidsSet() {
+  for k in [0, 1, 3, 4, 5] {
+    const vb = vbHeapIdxOfKind(k)
+    if vb >= 0 { vidHeapSetAtBox(vb, scalarTagOfKind(k)) }
+  }
+  // A string under its tag is the string itself: every string then carries the tag, written by
+  // the head of each build (`fbStructNewHead`). Its reads stay dynamic while some boxing sites
+  // still wrap one (union-arms gaps).
+  if vbStrArmUsed {
+    vidHeapSet(sTy(), scalarTagOfKind(2))
+    vidHeapUnstatic(sTy())
+  }
+  return 0
+}
+
+// Whether a scalar arm of kind `k` is its own box: its value box carries the tag.
+// The heap a value atom of kind `k` is boxed at: its value box, or the string heap; -1 for none.
+export function atomArmHeap(k: i32): i32 {
+  if k == 2 { return sTy() }
+  return vbHeapIdxOfKind(k)
+}
+
+// Whether a value atom of kind `k` is its own box, built before any boxing site: no tag is pushed
+// for it and no box built around it (union-arms §5).
+export function atomArmBuilt(k: i32): boolean {
+  const h = atomArmHeap(k)
+  return h >= 0 && vidHeapIs(h) && !vidBuiltAtBox(h)
+}
+
+// A value that is its own box, as the union holds it: non-null, outside a constant initializer,
+// where it is already a non-null global.
+export function selfArmNonNull(): i32 {
+  if gConstExprEmit { return 0 }
+  return fbRefAsNonNull()
+}
+
+export function scalarSelfBoxed(k: i32): boolean {
+  const vb = vbHeapIdxOfKind(k)
+  return vb >= 0 && vidHeapIs(vb)
 }
 
 // The wasm value blocktype byte a value atom of kind `k` carries — the result type a

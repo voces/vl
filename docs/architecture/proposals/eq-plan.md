@@ -26,6 +26,11 @@ element, another at a record field and a third at a union member: one relation,
   (`compiler/check_ty_relate.vl:eqRefusals`). Operand types come from [`built-ty`](built-ty.md).
 - **IR and lowering:** one equality op per `==`/`!=` that is not a `null` test; lowering mints one
   helper per interned (left, right) rep pair, reserved before its body so recursion self-calls.
+- **Null test:** whether a `==`/`!=` is a null test, and which side is its `null` side, is decided
+  from the operand types, never a side's spelling: the checker at the checked types (`isNullTy` in
+  `compiler/check_operators.vl:checkEqualityBinNode`), the emitter at the instance's
+  (`compiler/emit_plan_null.vl:nulNameSide`, read by `deadNullTestOperand`). A dead one runs both
+  sides in written order and answers its constant (`compiler/ir_build.vl:deadNulTest`).
 
 ## Built (the pair relation)
 
@@ -52,7 +57,8 @@ element, another at a record field and a third at a union member: one relation,
 
 - **Producer:** `compiler/ir_eq.vl:eqPairPlan` (`eqRepClaimed`), a pure recursion on the two operands' `RepNode`s
   (two lists whose element pair is numbers at one kind or a lossless widening, strings, or lists
-  whose own pair is claimed; a packed width (`u8` to `i16`) is a number read as its `i32`,
+  whose own pair is claimed, or records or union boxes held at a ref slot whose backing holds the
+  reference their pair's `$eq` takes; a packed width (`u8` to `i16`) is a number read as its `i32`,
   [types.md §T1.3](../../spec/types.md#t1-3)), and `compiler/ir_eq.vl:helpEqRepFn`, one `$eq` per interned rep pair,
   reserved before its body.
 - **Readers:** `compiler/ir_lower_ref.vl:lowerValEqWrite` lowers `RValEq`;
@@ -160,15 +166,19 @@ case is one `$eq` per interned rep pair over the two held operands.
 - The compare's operand boxes are interned for every `==`/`!=` operand of a value union or
   numeric nullable type (`compiler/emit_collect.vl:collectU`), not only for two map reads.
 - Not yet claimed, so still on the legacy routes below: map and closure members; `v128`
-  lists; lists of records, of unions, or of boxed nullable numbers (`(i32 | null)[]`); a box whose
-  list members share a tag but read their elements differently; a box whose union holds a record
-  arm no member names (a shape keeping its own tag, arm-lead step 4).
+  lists; a box whose list members share a tag but read their elements differently; a box whose
+  union holds a record arm no member names (a shape keeping its own tag, arm-lead step 4).
 
 ## Gaps
 
+- The checker's and the emitter's null-side tests are two producers of one rule (the emitter's
+  also takes a `null`-unit place and an assignment into a never-filled `let x = null`); they become
+  one when the null test is part of `eqPlan`. Two more read a spelling,
+  `compiler/emit_plan_null.vl:binNulTestOf` (a `null` literal, not through parentheses) and
+  `compiler/emit_mono.vl:monoDeadNullTest` (a `null` literal); each folds into `nulNameSide`.
 - `compiler/wasmEmit.vl:emitListEqGCore`, `compiler/wasmEmit.vl:listEqTail` and
-  `compiler/wasmEmit.vl:listEqXTail` still compare the pairs `$eq` does not claim (lists of records
-  or union boxes): steps 2 and 3 delete them.
+  `compiler/wasmEmit.vl:listEqXTail` still compare the pairs `$eq` does not claim: steps 2 and 3
+  delete them.
 - `compiler/ir_eq.vl:eqRepOfStorage` re-derives a rep from legacy storage `(kind, slot)`, reading
   an atom list as the `i32[]` it is stored as. It goes when legacy's compare callers do (steps 2
   and 3).

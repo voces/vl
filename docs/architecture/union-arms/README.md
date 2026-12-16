@@ -4,12 +4,14 @@
 
 **Status:** partial
 
-**Invariant.** A union value's layout is a pure function of its type (a tag and payload box, a
-niche discipline for a nullable, an interned atom for a string-literal union, a record arm that is
-its own box by heap prefix), `is` reads the tag, or the niche or atom that stands in its place, and
-a union value delivered at another union type is retagged by a function of the two types alone,
-since one box rep serves every union; a box of numbers delivered at a number is converted at the
-member it holds, by a function of its type past its null test and the destination's.
+**Invariant.** A union value's layout is a pure function of its type (a tag and payload box, a niche
+discipline for a nullable, an interned atom for a string-literal union, an arm whose heap carries
+its tag being its own box), `is` reads the tag, or the niche or atom that stands in its place, and a
+union value delivered at another union type is retagged by a function of the two types alone, since
+one box rep serves every union; a box of numbers delivered at a number is converted at the member it
+holds, by a function of its type past its null test and the destination's. A written value is
+stored at the member `writeMemberTy` names for it, and a read after the write is narrowed to that
+member or wider.
 
 ## How it works
 
@@ -43,13 +45,27 @@ monomorphization. No reader re-derives it from a spelling.
    `null`, scalar lists, closures) take fixed codes above the variant ranks (`scalarTagOfKind`);
    ref-element lists, maps and closure signatures take interned slot bands above those. A
    registered row's member columns stay in member order and are never deduplicated or reordered.
-5. **The box, and record arms by heap prefix.** Every union's valtype is `(ref null $uBox)`, where
-   `$uBox` is the tag-only root `(sub (struct i32))`. A record arm whose heap carries its tag at
-   field 0 subtypes the root and is its own box (`armSelfBoxed`): nothing wraps it, and a narrowed
-   read is one `ref.cast` of the value itself. Every other arm sits in `$uBoxP`,
-   `(sub $uBox (struct i32 anyref))`. A record arm's fields are its record's struct row
-   ([records](../records/README.md)); a wider record delivered into the union is the same
-   reference, as the arm's prefix subtype.
+5. **The box, and arms that are their own box.** Every union's valtype is `(ref null $uBox)`,
+   where `$uBox` is the tag-only root `(sub (struct i32))`. An arm whose heap carries its tag at
+   field 0 (`compiler/emit_bytes.vl:vidHeapSet`) subtypes the root and is its own box: nothing
+   wraps it, and a narrowed read is one `ref.cast` of the value itself where `vidHeapStatic`
+   holds, else through `__box_payload__`. Two kinds of heap carry it. A union record's heap
+   (`armSelfBoxed`), whose id `fbStructNewHead` writes; its fields are its record's struct row
+   ([records](../records/README.md)), and a wider record delivered into the union is the same
+   reference, as the arm's prefix subtype. And a value box, the one heap per scalar kind that
+   holds a scalar wherever a reference must (`compiler/emit_rep.vl:vbHeapIdxOfKind`), `boolean`
+   on its own: its id is its kind's fixed tag, the tag every boxing site pushes ahead of the value
+   (`compiler/wasmEmit.vl:atomArmBoxTail`), so a number or `boolean` in a mixed union is one
+   allocation. And, where a box of the module holds a value under the string kind's tag, the
+   string heap: its id is that tag, written by `fbStructNewHead` ahead of every string build
+   (`rawOp`'s `struct.new` included), so every string of such a program carries it, a field
+   write per string bought back at each boxing. A boxing site asks one question of an arm,
+   whether its value is a reference already built at a heap that carries the arm's tag
+   (`boxPlanSelf`): a record arm or a string arm, which then takes no tag and no box; a value box
+   is built at the site with its tag. Every other arm (a list, a map, a closure, a `v128`) sits
+   in `$uBoxP`, `(sub $uBox (struct i32 anyref))`.
+   Every box heap is immutable, so a box of constants is one module constant
+   ([`ir-closed`](../ir-closed/README.md)).
 6. **`is` reads the tag.** A box test reads field 0 and compares it to the arm's tag (the IR's
    `RTest`); a niche test is a null or sentinel compare; an atom test is an i32 compare. Arms whose
    value sets overlap (a literal set beside `string`) cannot be told apart by one tag, so that
@@ -97,6 +113,9 @@ member, and the union then never holds a value.
 ## Interface
 
 - **Producers** (write the fact): `compiler/emit_rep.vl:unionRepClassOfTy` (the layout class),
+  `compiler/emit_bytes.vl:vidHeapSet` (a heap that carries its tag) and
+  `compiler/emit_bytes.vl:fbStructNewHead` (the writer of a record heap's and the string heap's
+  id; a value box's id is the kind tag its boxing site pushes, `scalarTagOfKind`),
   `compiler/emit_rep.vl:rtOfUnion` (the rep node), `compiler/check_ty_rep.vl:nulDisciplineOfTy`
   (niches), `compiler/emit_lit_atoms.vl:internAtom` (atom ids),
   `compiler/emit_collect.vl:assignTags` (variant tags), `compiler/emit_rep.vl:scalarTagOfKind`
@@ -115,7 +134,11 @@ member, and the union then never holds a value.
   `compiler/ir_union.vl:unionArmOf` (one member's tag, payload rep and payload read, a record
   member's through `injectRecArm`, for a compare's `$eq`) and `unionRecArmsNamed` (whether a
   member names every record arm),
-  `compiler/wasmEmit.vl:armSelfBoxed` (whether an arm is its own box),
+  `compiler/emit_bytes.vl:vidHeapStatic` (whether an arm's payload is read statically) and
+  `compiler/wasmEmit.vl:boxPayloadAs` (the payload read at an arm heap),
+  `compiler/wasmEmit.vl:armSelfBoxed` (the record-variant view of an id-carrying heap),
+  `compiler/const_init.vl:constBoxInitHeap` (whether a box's bytes are a box of constants: an
+  `$uBoxP`, or a value box that carries its tag),
   `compiler/wasmEmit.vl:armElemRowOf` (the arm a per-arm read's element enters, through
   `compiler/ir_union.vl:injectRecArm` for a record),
   `compiler/ir.vl:RTest` (the IR's tag compare).
@@ -126,9 +149,10 @@ member, and the union then never holds a value.
   before a further one and an integer before a float. `listLitUnionArm` and
   `compiler/check_assignable.vl`'s `assignableArrLitUnion` and `listArmOfUnionFit` all read it.
   For any other written value it is `compiler/check_relate_core.vl:writeMemberTy`, which the
-  [narrow](../proposals/narrow.md) write producer reads. The scalar store does not yet read a
-  recorded member: `compiler/emit_rep.vl:boxWidenAtomFor` and
-  `compiler/ir_build.vl:boxWidenPlanOfRep` re-derive it by the same order (`numNearestOf`).
+  [narrow](../proposals/narrow.md) write producer reads. An integer literal lands on the member
+  holding it before any widening, a nested or literal union included (`memberHoldsTy`). The
+  scalar store reads it (`compiler/emit_plan_union.vl:writtenNumMemberKind`), and so does the
+  narrowing after a write (`compiler/check_narrow_flow.vl:writtenValueNarrowTy`).
 - **Retag producer**: `compiler/ir_union.vl:unionRetagOf`, the retag a box owes between two union
   types. Reader: `compiler/ir_build.vl:unionRetagged`, which builds `compiler/ir.vl:RBoxRetag`;
   writer: `compiler/wasmEmit.vl:boxRetagPairs`, shared with a `readonly` list's element retag.
@@ -144,16 +168,25 @@ member, and the union then never holds a value.
 - `compiler/check_ty_rep.vl:nulDisciplineOfTy`: the niche discipline of a nullable, exhaustive over types.
 - `compiler/emit_collect.vl:assignTags`: the module-wide tag of every record variant.
 - `compiler/emit_rep.vl:scalarTagOfKind`: the one home of the atom-kind to tag table.
-- `compiler/wasmEmit.vl:armSelfBoxed`: the layout test for a record arm that is its own box.
+- `compiler/emit_bytes.vl:vidHeapSet`: an arm heap that carries its tag, a record's, a value
+  box's or the string heap's, and so is its own box; `fbStructNewHead` writes a record heap's and
+  the string heap's id, and a value box's is the kind tag its boxing site pushes. A `struct.new`
+  of an id-carrying heap with no head before it is an internal error, not a module.
 - `compiler/ir.vl:RTest`: the IR node that compares a box's tag.
 - `compiler/ir_union.vl:unionRetagOf`: the retag between two union types, from the type pair.
 
 ## How it is checked
 
+- `scripts/box-direct-check.vl` (an instrument): run over a built module, it traps where a direct
+  `$uBoxP` wrap holds a payload that is its own box, a value box or a string included. A boxing site whose tag
+  and value-box kind differ is not checked; it fails as a cast trap at the first narrowed read.
+- `compiler/emit_bytes.vl:fbStructNew`: a `struct.new` of an id-carrying heap with no open head
+  is an internal error, the heads balanced per function body; a value box is exempt, its id being
+  its boxing site's tag (`vidBuiltAtBox`).
 - `compiler/ir_verify.vl:irVerify`: closed reps and rep agreement on every definition, so a boxed
   value and its narrowed read must agree on the union's rep; a break is an internal error at the
   unit.
-- `scripts/rep-fuzz-check.sh` (a gate row): rep-composition fuzz over union shapes, with only loud
+- `scripts/rep-fuzz-check.vl` (a gate row): rep-composition fuzz over union shapes, with only loud
   refusals baselineable.
 - The union capability matrices under `scripts/capability-probes/matrix/`, and the pinned programs
   in `tests/cases/unions/` and `tests/cases/literal-unions/`.
@@ -162,21 +195,56 @@ member, and the union then never holds a value.
 
 ## Prevents by construction
 
-Two sites disagreeing on how a value of one union type is laid out, or on which tag one arm
-carries; and a delivery between two union types that one owner of the retag covers and another
-misses, so the box keeps a tag the destination reads as a different member; and a union whose
-members share one representation held by a binding or a tag read the checker admits; and a box
-of numbers delivered at a number that one delivery site converts and another refuses.
+Two sites disagreeing on how a value of one union type is laid out, or on which tag one arm carries,
+or an arm heap whose id disagrees with the tag it is read under; and a delivery
+between two union types that one owner of the retag covers and another misses, so the box keeps a
+tag the destination reads as a different member; and a union whose members share one representation
+held by a binding or a tag read the checker admits; and a box of numbers delivered at a number that
+one delivery site converts and another refuses. And a store and the narrowed read after it disagreeing on which
+member a written value landed in.
 
 ## Status and gaps
 
 Partial: the layout is a function of the type, but how a site reads it is not yet a function of
 the rep, and several conversions between disciplines are missing.
 
+- The scalar store reads `writeMemberTy` only where it names a number member; a retag between
+  union types and a hole's box re-derive the member (`compiler/emit_rep.vl:boxWidenAtomFor`,
+  `compiler/ir_build.vl:boxWidenPlanOfRep`, `numNearestOf`), and an integer literal widened to its
+  member is built at that kind by its spelling (`holeBox("lit", …)`), a constant for a global.
+  Removed when the legacy plan ladder (U5–U9) goes and every store reads the member.
+- A write of an integer literal member beside a number member narrows the place to its declared
+  type past its null, not the literal member, since a narrowing to one literal refuses a
+  later `match` arm for another: `let x: 1 | 2 | f64 = 2.5; x = 2; match x { 1 => … }` is refused
+  with "match pattern `1` is not a member of 2" (spec N4.1's Status). Removed when a `match` arm is judged against the
+  declared type.
+- A join's literal arm, a list literal's element and a width-dependent radix literal land at the
+  wider number member: the join and the list literal are boxed at their adapted number, not per
+  value. Removed when each is delivered per value through `writeMemberTy`.
 - A record arm's payload read is decided twice: `compiler/wasmEmit.vl:boxPayloadAs` (with the
   `vidHeapStatic` fast path) and `compiler/ir_union.vl:unionArmOf`'s `uaRead`, both from
   `vidHeapIs`; they agree because the run-time payload test answers wherever a static read would.
-  Removed by one `recArmPayloadRead(h)` both read.
+  A scalar arm's read is the same pair, and `compiler/ir_helper.vl:eqArmPayload` reads a scalar
+  arm's payload itself, the value box cast from the union value, past `uaRead`. Removed by one
+  `armPayloadRead(h)` that `boxPayloadAs`, `unionArmOf` and `eqArmPayload` all read, for every
+  arm heap.
+- A list-union walk's element box (`compiler/wasmEmit.vl:armRowBoxClose`) builds its value box
+  itself, its tag and box read by two classifiers that agree; removed by its row carrying the
+  element's kind to `atomArmBoxTail`.
+- A list or map arm stays in `$uBoxP`: one list or map heap can hold several arms' values (a ref
+  list per element row is shared across element types), so its id is not one tag. Removed by
+  keying a list or map heap by the arm's tag where a union holds it, a value of it delivered at
+  another arm's tag wrapped as a wider record keeps its own id.
+- A string boxing site `boxPlanSelf` does not reach still wraps the string in `$uBoxP`
+  (`boxNewDirect`) or hands it to `__box_new__`, so the string heap is marked split
+  (`compiler/emit_bytes.vl:vidHeapUnstatic`) and every string-arm read goes through
+  `__box_payload__`; removed when every string boxing site asks `boxPlanSelf`, and then
+  `vidHeapUnstatic(sTy())` is deleted.
+- A `v128` arm stays in `$uBoxP` around its value box; removed by giving its value box its tag
+  as the other scalar kinds have.
+- A module-scope union constant a const expression wraps sets `vidConstBoxed`, which turns static
+  arm reads off module-wide; removed by a const-expression site building an id-carrying heap
+  directly.
 - A union an instance mints where no key judgement closes its parameters reaches the emitter (the
   [`inst`](../inst/README.md) gaps); removed with them. A union one instance's key binds and another
   instance's template spells is reported at both calls; removed when the call-time and key-time

@@ -43,6 +43,8 @@ Records are structural: any value with the right fields fits. A function whose f
 `self` can be called as a method. `new` makes a distinct type with no run-time cost.
 
 ```vl
+import { sqrt } from "std:math"
+
 type Point = { x: f64, y: f64 }
 
 function len(self: { x: f64, y: f64 }): f64 {

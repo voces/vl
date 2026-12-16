@@ -60,7 +60,7 @@ bookkeeping preflight's repo-meta row fails rc=127 (coordinator ruling, 2026-12-
 
 ## What not to spend on
 
-- Do not re-run proof that CI runs on your PR. `scripts/ci-proof.sh rows` lists the gate rows CI
+- Do not re-run proof that CI runs on your PR. `scripts/ci-proof.vl rows` lists the gate rows CI
   covers. In particular, no local byte A/B over the corpus: each program's pinned output, graded
   by the corpus oracle, the distilled corpus, the filed witnesses and the probes, is that proof. A local
   A/B is for a reading you dispute, run on the programs in question only. A case you add that
@@ -104,8 +104,10 @@ CI is the single proof (coordinator ruling, 2026-12-09, proof-latency §7 items 
 head you will send, run once:
 
 ```
-scripts/ready-check.sh [--sweep <program>...]
+vl run scripts/ready-check.vl [-- --sweep <program>...]
 ```
+
+`scripts/ready-check.sh` remains until the switch is proven; it runs the same steps.
 
 It refuses a dirty tree and runs the preflight, about 9 min on 4 cores, each step read by its exit
 code: `refresh-compiler.sh`, the corpus oracle, `regress.vl` against the committed baseline, the
@@ -141,9 +143,9 @@ ready-check does not cover these:
   tier. When you are about to send READY, after your last planned push, add the `full` label (with
   `sweep`): that run is the full tier, the one an integration branch grades its lanes by, and
   land-check needs it green (coordinator ruling, 2026-12-15).
-- When CI is green and your proof is done, run `scripts/land-check.sh <pr>`. It checks that every CI
-  run on the head is green, that GitHub reports the PR mergeable, and that master plus the PR
-  typechecks. On `LAND-OK <sha>` its last line is `READY #<pr> <sha>`: send that line to the
+- When CI is green and your proof is done, run `vl run scripts/land-check.vl -- <pr>`. It checks
+  that every CI run on the head is green, that GitHub reports the PR mergeable, and that master
+  plus the PR typechecks. On `LAND-OK <sha>` its last line is `READY #<pr> <sha>`: send that line to the
   coordinator with one proof line (and your class delta). Lanes do not merge.
 - The coordinator merges after checking that the head is still that sha, `mergeable_state` is
   clean and no check run is failing or pending, with
@@ -154,9 +156,9 @@ ready-check does not cover these:
   after its base squash-merges (coordinator ruling, 2026-12-07).
 - Say in the READY when the PR changes a shared plan's output across many programs, a gate
   baseline, a ratchet, or what a workflow gates.
-- A branch cut before land-check existed runs master's copy:
-  `git show origin/master:scripts/land-check.sh | bash -s <pr>`. In a worktree with no host binary
-  or seed, it takes the main checkout's.
+- A branch cut before land-check existed runs master's copy, `f` a scratch `.vl` path:
+  `git show origin/master:scripts/land-check.vl > "$f" && vl run "$f" -- <pr>`. In a worktree
+  with no host binary or seed, it takes the main checkout's.
 - On `LAND-RETRY`, run it again: the host or seed it copied was rebuilt while it checked.
 - On `LAND-NO: conflicts with master`, merge `origin/master` in (merge, not rebase), run the
   bookkeeping preflight, push, and run land-check again.

@@ -181,6 +181,8 @@ import { load } from "<package>";
 const vl = await load(bytes, {
   print: (line) => {},     // default: console.log
   trap: (reason) => {},    // default: console.error
+  stderr: (line) => {},    // std:io's stderr; default: console.error
+  stdin: "a\nb\n",         // std:io's stdin, a string or a Uint8Array; default: empty
   externs: { drawRect },   // merged over the default externs
 });
 vl.exports.shout("hi");    // "hi!" for shout(s: string): string
@@ -198,6 +200,12 @@ vl.instance;               // the raw instance
 - **Print and trap.** Print reaches the `print` sink. A trap's reason ends at its own import,
   `__trap_flush__`, and reaches the `trap` sink (by default `console.error`) before `load` or the
   call rejects ([diagnostics.md D6.1](../spec/diagnostics.md#d6-1)).
+- **`std:io`.** The loader serves `__io_write__` itself: fd 1 to the `print` sink, fd 2 to the
+  `stderr` sink. The sinks take lines, so text short of a newline waits per stream and goes out
+  when the program body returns or throws, before a trap's reason, and (stdout's) before a print
+  or a stderr line, which keeps call order. Any other fd writes nothing. It serves `__io_read__`
+  from the `stdin` option's bytes, empty unless given (a browser has no standard input); any fd
+  but 0 reads empty.
 
 ## Interface
 

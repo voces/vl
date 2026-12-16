@@ -911,6 +911,62 @@ function f(x: i32 | null): i32 {
 print(f(4)) // prints 5
 ```
 
+A scrutinee a narrowing left one member of its declared union takes that member's patterns
+([S7.2](#s7-2), [S7.5](#s7-5)); where an arm is a type pattern, the patterns are its declared union's
+member types. Over any narrowed scrutinee, in every vocabulary, a pattern that only a member the
+narrowing excluded could match (a type, a literal, a `const` or `null`) is accepted and never
+matches: the `dead-test` warning ([narrowing.md §N2.3](narrowing.md#n2-3),
+[diagnostics.md §D3.1](diagnostics.md#d3-1)). A pattern no member of the declared union could
+match is refused as it is without the narrowing. Accepting such a pattern is one-way: refusing it
+later would break the third example below.
+
+```vl
+function f(x: i32 | null): i32 {
+  if x == null { return 0 }
+  return match x { 1 => 10, 2 => 20, _ => 30 }
+}
+print(f(2)) // prints 20
+```
+
+```vl
+function g(n: i32): string {
+  let x: i32 | string = n
+  return match x {
+    i32 => "int"
+    string => "str" // warns: match pattern `string` can never match a value of type i32 here
+  }
+}
+print(g(1)) // prints int
+```
+
+```vl
+function h(x: "a" | "b" | null): i32 {
+  if x == null { return 0 }
+  return match x {
+    "a" => 1
+    null => 5 // warns: match pattern `null` can never match a value of type "a" | "b" here
+    _ => 2
+  }
+}
+print(h("b")) // prints 2
+```
+
+```vl
+function k(x: "a" | "b" | null): i32 {
+  if x == null { return 0 }
+  return match x {
+    "a" => 1
+    "z" => 5 // refused: match pattern "z" is not a member of "a" | "b"
+    _ => 2
+  }
+}
+```
+
+> Why: an impossibility only a narrowing proves is dead code, not a program the design forbids, so
+> a refusal reads the declared type alone and a guard added above a `match` never breaks its arms.
+> TypeScript refuses such a case at the narrowed type; VL warns, as Rust and OCaml do for an
+> unreachable pattern.
+
 <a id="s7-5"></a>**S7.5** Over an `i32` or `i64` scrutinee the patterns are integer literals of its type,
 negative ones included, and the `_` arm is required. `0x10` and `16` are the same pattern.
 

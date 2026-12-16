@@ -27,7 +27,8 @@ export class VlLoadError extends Error {
  * @typedef {{
  *   print?: (line: string) => void,
  *   trap?: (reason: string) => void,
- *   eprint?: (line: string) => void,
+ *   stderr?: (line: string) => void,
+ *   stdin?: string | Uint8Array,
  *   externs?: Externs | ((vl: Handle) => Externs),
  *   imports?: Record<string, Function> | ((vl: Handle) => Record<string, Function>),
  *   memory?: WebAssembly.Memory,
@@ -411,7 +412,7 @@ function outbound(k, v, where, cx, key = 0) {
 
 // ── load ─────────────────────────────────────────────────────────────────────
 
-const FLOOR = /^__(fs|args|env|proc)_/;
+const FLOOR = /^__(fs|args|env|proc|io)_/;
 
 /**
  * Loads a module `vl build` wrote and runs its program body.
@@ -431,7 +432,57 @@ export async function load(source, options = {}) {
     : deferStart(original);
   const module = await WebAssembly.compile(/** @type {BufferSource} */ (bytes));
   const sink = options.print ?? ((/** @type {string} */ line) => console.log(line));
-  const prints = printImports(sink, options.trap);
+  const errSink = options.stderr ?? ((/** @type {string} */ line) => console.error(line));
+  const trapTo = options.trap ?? ((/** @type {string} */ reason) => console.error(reason));
+  // `std:io`'s writes on these line sinks: text short of a newline waits per stream (stdout,
+  // stderr) and is emitted as a line when the start function returns or throws, before a trap's
+  // reason, and, for stdout, before a print or any stderr line, so call order is kept.
+  const pend = ["", ""];
+  /** @param {number} i */
+  const flushPend = (i) => {
+    if (pend[i] === "") return;
+    const p = pend[i];
+    pend[i] = "";
+    (i === 0 ? sink : errSink)(p);
+  };
+  const prints = printImports(
+    (line) => {
+      const p = pend[0];
+      pend[0] = "";
+      sink(p + line);
+    },
+    (reason) => {
+      flushPend(0);
+      flushPend(1);
+      trapTo(reason);
+    },
+  );
+  /** @param {number} fd @param {unknown} b @param {number} nl */
+  const ioWrite = (fd, b, nl) => {
+    if (fd !== 1 && fd !== 2) return -8; // EBADF: nothing written
+    const lines = (pend[fd - 1] + new TextDecoder().decode(live().fromU8(b)) + (nl === 1 ? "\n" : "")).split("\n");
+    pend[fd - 1] = /** @type {string} */ (lines.pop());
+    for (const l of lines) {
+      if (fd === 2) flushPend(0);
+      (fd === 1 ? sink : errSink)(l);
+    }
+    return 0;
+  };
+  // `std:io`'s read: the `stdin` option's bytes (none unless given), handed out in order by both
+  // modes, a line through its newline or all that is left; empty is the end. Any other fd is empty.
+  const input = typeof options.stdin === "string" ? enc.encode(options.stdin) : options.stdin ?? new Uint8Array(0);
+  let inputAt = 0;
+  /** @param {number} fd @param {number} lineMode */
+  const ioRead = (fd, lineMode) => {
+    let end = inputAt;
+    if (fd === 0) {
+      const nl = lineMode === 1 ? input.indexOf(10, inputAt) : -1;
+      end = nl >= 0 ? nl + 1 : input.length;
+    }
+    const out = input.subarray(inputAt, end);
+    inputAt = end;
+    return live().toU8(out);
+  };
   /** @type {MemoryView | null} */
   let memory = null;
   /** @type {Record<string, any>} */
@@ -464,15 +515,10 @@ export async function load(source, options = {}) {
     if (imp.module === "imports") {
       if (imp.name in prints) imports.imports[imp.name] = prints[/** @type {keyof typeof prints} */ (imp.name)];
       else if (imp.name in hostImports) imports.imports[imp.name] = hostImports[imp.name];
-      // `std:io`'s `eprint`, the one floor row with no host resource behind it: a line
-      // on the error stream, `console.error` unless `eprint` is given.
-      else if (imp.name === "__proc_eprint__") {
-        const esink = options.eprint ?? ((/** @type {string} */ line) => console.error(line));
-        imports.imports[imp.name] = (/** @type {unknown} */ b) => {
-          esink(new TextDecoder().decode(live().fromU8(b)));
-          return 0;
-        };
-      }
+      // `std:io`'s rows, the floor rows with no host resource behind them: fd 1 to `print`'s
+      // sink, fd 2 to `stderr` (`console.error` unless given), fd 0 from the `stdin` option.
+      else if (imp.name === "__io_write__") imports.imports[imp.name] = ioWrite;
+      else if (imp.name === "__io_read__") imports.imports[imp.name] = ioRead;
       else if (FLOOR.test(imp.name)) {
         throw new VlLoadError(
           `the module imports \`${imp.name}\` (the std host floor), which this host does not provide; run it with \`vl run\``,
@@ -569,6 +615,9 @@ export async function load(source, options = {}) {
       // A trap's stack offsets are into the rewritten bytes; `codeOffsetDelta` maps them back.
       if (e && typeof e === "object") Object.assign(e, { codeOffsetDelta: delta });
       throw e;
+    } finally {
+      flushPend(0);
+      flushPend(1);
     }
   }
   return { exports, instance, memory, abi, codeOffsetDelta: delta };

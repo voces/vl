@@ -235,7 +235,6 @@ export function lint(progRoot: i32) {
     // the rule-major emit sequence a same-position tie reads.
     const walkMark = lintCodes.length
     piSeen = []
-    pmSeen = []
     lintKids = []
     lintWalk(progRoot)
     lintRegroupWalkPhase(walkMark)
@@ -1081,16 +1080,14 @@ const lintRankUncondRecursion = 2
 const lintRankHasGuardReread = 3
 const lintRankUnionLetNoMelt = 4
 const lintRankUnusedPureExpr = 5
-const lintRankDivZero = 6
 const lintRankRangeLen = 7
 const lintRankPreferInterp = 8
 const lintRankCompilerNoInterp = 9
 const lintRankByteAsCp = 10
 const lintRankArenaSlotWrite = 11
 const lintRankStdIntrinsic = 12
-const lintRankPreferMatch = 13
-const lintRankPreferFilled = 14
-const lintRankCount = 15
+const lintRankPreferFilled = 13
+const lintRankCount = 14
 
 // Offer `ix` to the structural rules that can fire on its kind. Each visitor still opens
 // with its own `is` test; this only skips the ones whose test would fail. A new rule is
@@ -1098,7 +1095,6 @@ const lintRankCount = 15
 function lintVisitAll(ix: i32) {
   const n = nodeAt(ix)
   if n is BinExpr {
-    divideByZeroVisit(ix)
     preferInterpVisit(ix)
     compilerNoInterpVisit(ix)
     byteAsCpVisit(ix)
@@ -1113,7 +1109,6 @@ function lintVisitAll(ix: i32) {
   } else if n is IfStmt {
     constantBranchVisit(ix)
     hasGuardRereadVisit(ix)
-    preferMatchVisit(ix)
   } else if n is WhileStmt {
     constantBranchVisit(ix)
     unionLetNoMeltVisit(ix)
@@ -1190,14 +1185,12 @@ function lintRankOfCode(code: string) {
   if code == "map-has-guard-reread" { return lintRankHasGuardReread }
   if code == "union-let-no-melt" { return lintRankUnionLetNoMelt }
   if code == "unused-pure-expression" { return lintRankUnusedPureExpr }
-  if code == "divide-by-zero" { return lintRankDivZero }
   if code == "range-inclusive-length" { return lintRankRangeLen }
   if code == "prefer-interpolation" { return lintRankPreferInterp }
   if code == "compiler-no-interpolation" { return lintRankCompilerNoInterp }
   if code == "byte-as-code-point" { return lintRankByteAsCp }
   if code == "arena-slot-write" { return lintRankArenaSlotWrite }
   if code == "std-intrinsic-wrapper" { return lintRankStdIntrinsic }
-  if code == "prefer-match" { return lintRankPreferMatch }
   if code == "prefer-filled" { return lintRankPreferFilled }
   return lintRankCount
 }
@@ -1316,118 +1309,6 @@ function reportConstantWhile(node: WhileStmt) {
   return 0
 }
 
-// ── 4b. division or remainder by a literal zero ─────────────────────────────
-
-// `x / 0` and `x % 0` are `vl check`-clean and TRAP at run time. The program is legal and
-// the trap is the language's own defined behaviour, so this is a `warning`; a degenerate
-// `step 0` loop, by contrast, is the checker's error (`checkRangeNeverRuns`).
-function divideByZeroVisit(ix: i32) {
-  const e = nodeAt(ix)
-  if e is BinExpr {
-    if e.binOp == "/" || e.binOp == "%" { reportDivideByZero(e) }
-  }
-  return 0
-}
-
-// The divisor's LEXEME is the whole test, so `1 - 1` and a `const z = 0` are not reached:
-// this pass reads no expression it did not lex. A float zero
-// does not trap: it gives Infinity or NaN, and `std:math`'s `INFINITY` and `NAN` spell that
-// on purpose, so the float finding names the value instead.
-function reportDivideByZero(node: BinExpr) {
-  const rhs = node.binRight
-  if rhs < 0 || rhs >= P.nodes.length { return 0 }
-  const rn = nodeAt(rhs)
-  if rn is NumLit {
-    if lintNumLexIsIntZero(rn.numText) {
-      lintEmit(
-        "divide-by-zero",
-        "`"
-          + node.binOp
-          + " 0` traps at run time — integer division by zero is a trap, not a value",
-        "warning",
-        rhs,
-      )
-      return 0
-    }
-  }
-  if lintIsFloatZeroDivisor(rhs) {
-    lintEmit(
-      "divide-by-zero",
-      "dividing by `0.0` gives Infinity or NaN",
-      "warning",
-      rhs,
-    )
-  }
-  return 0
-}
-
-// A float zero literal under any parentheses and unary minus: `0.0`, `-0.0`, `(0.0)`.
-function lintIsFloatZeroDivisor(ix: i32): boolean {
-  const p = lintPeelNegation(ix)
-  if p < 0 || p >= P.nodes.length { return false }
-  const n = nodeAt(p)
-  if n is NumLit { return lintNumLexIsFloatZero(n.numText) }
-  return false
-}
-
-// The expression under any parentheses and unary minus signs around `ix`.
-function lintPeelNegation(ix: i32): i32 {
-  const p = unwrapParen(ix)
-  if p < 0 || p >= P.nodes.length { return p }
-  const n = nodeAt(p)
-  if n is Unary {
-    if n.unOp == "-" { return lintPeelNegation(n.unArg) }
-  }
-  return p
-}
-
-// Whether the lexeme `t` is a FLOAT zero: zero digits with a `.`, an exponent or an `f`/`d`
-// suffix (`0.0`, `0.`, `0e5`, `0_0.0`). A radix literal is an integer.
-function lintNumLexIsFloatZero(t: string): boolean {
-  if lintNumLexIsIntZero(t) { return false }
-  let isFloat = false
-  let sawZero = false
-  let i = 0
-  while i < t.length {
-    const ch = t[i]
-    if ch == 'e' || ch == 'E' { return sawZero }
-    if ch == '0' {
-      sawZero = true
-    } else if ch == '.' || ch == 'f' || ch == 'F' || ch == 'd' || ch == 'D' {
-      isFloat = true
-    } else if ch != '_' {
-      return false
-    }
-    i = i + 1
-  }
-  return isFloat && sawZero
-}
-
-// Whether the numeric lexeme `t` is an INTEGER zero, at every spelling the lexer accepts:
-// `0`, `00`, `0x0`, `0b0`, `0o0` and any `_` separators. A `.`, an exponent or an `f`/`d`
-// suffix makes it a float, which does not trap and is not this rule's business.
-function lintNumLexIsIntZero(t: string) {
-  if t.length == 0 { return false }
-  let i = 0
-  // A radix prefix (`0x` / `0b` / `0o`, either case) is skipped whole; the digits decide.
-  if t.length > 2 {
-    if t[0] == '0' {
-      const c = t[1]
-      if c == 'x' || c == 'X' || c == 'b' || c == 'B' || c == 'o' || c == 'O' {
-        i = 2
-      }
-    }
-  }
-  let sawDigit = false
-  while i < t.length {
-    const ch = t[i]
-    if ch == '0' { sawDigit = true }
-    else if ch != '_' { return false }
-    i = i + 1
-  }
-  return sawDigit
-}
-
 // ── 4c. inclusive `to` range up to a `.length` / `.count` (likely off-by-one) ──
 
 // `for i in lo to xs.length { … }` reaches its bound, so `i` reaches `xs.length` — one past
@@ -1530,74 +1411,6 @@ function pfNode(ix: i32): Node | null {
   return if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
 }
 
-// ── 4c'. an `if` chain testing one name against constants (prefer-match) ──────────
-
-// `if k == 1 {…} else if k == 2 {…} else if k == 3 {…}` says the subject once per arm; a
-// `match k` says it once and checks that no constant repeats (diagnostics.md D3.1). A hint, since a
-// deliberate chain must cost its author nothing (a coordinator ruling).
-const pmMinArms = 3
-
-// 1 at every `if` link after a chain's head, once the chain is judged, so a suffix is not judged
-// again. Grown on demand, reset per run.
-let pmSeen: i32[] = []
-
-function pmMark(ix: i32) {
-  if ix < 0 { return 0 }
-  while pmSeen.length <= ix { pmSeen.push(0) }
-  pmSeen[ix] = 1
-  return 0
-}
-
-function pmIsSeen(ix: i32) {
-  return ix >= 0 && ix < pmSeen.length && pmSeen[ix] == 1
-}
-
-// The name `cond` compares to a constant with `==`, or "": `x == c` or `c == x`, `c` an integer or
-// string literal or a negated integer, the literals a `match` pattern spells.
-function pmSubject(cond: i32): string {
-  if cond < 0 || cond >= P.nodes.length { return "" }
-  const c = nodeAt(unwrapParen(cond))
-  if !(c is BinExpr) || c.binOp != "==" { return "" }
-  const l = unwrapParen(c.binLeft)
-  const r = unwrapParen(c.binRight)
-  if pmIsConst(r) && pmName(l) != "" { return pmName(l) }
-  if pmIsConst(l) && pmName(r) != "" { return pmName(r) }
-  return ""
-}
-
-// The condition of `if` node `ix`, or -1.
-function pmCondOf(ix: i32): i32 {
-  const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
-  return if n is IfStmt { n.ifCond } else { -1 }
-}
-
-// The name `ix` reads when it is a bare name, or "".
-function pmName(ix: i32): string {
-  const n = if ix >= 0 && ix < P.nodes.length { nodeAt(ix) } else { null }
-  return if n is Ident { n.identName } else { "" }
-}
-
-// Whether `ix` is a literal a `match` arm can spell as its pattern.
-function pmIsConst(ix: i32): boolean {
-  if ix < 0 || ix >= P.nodes.length { return false }
-  const n = nodeAt(ix)
-  match n {
-    StrLit => {
-      return true
-    }
-    NumLit => {
-      return pmIntText(n.numText)
-    }
-    Unary => {
-      return n.unOp == "-" && pmIsConst(unwrapParen(n.unArg))
-    }
-    // A char literal, a name or any other expression is no `match` pattern.
-    CharLit | BoolLit | NullLit | Ident | BinExpr | Call | Member | OptMember | Paren | ErrExpr | LetDecl | Param | TypeRef | FuncDecl | IfStmt | WhileStmt | BreakStmt | ContinueStmt | RetStmt | Block | Program | FieldDef | TypeDecl | FieldInit | ObjLit | ArrayLit | Index | UnionDecl | IsExpr | AsExpr | ForRange | ForIn | MatchExpr | ImportDecl | Spread | LoopVar | ShapeForm => {
-      return false
-    }
-  }
-}
-
 // Whether number lexeme `t` is an integer: a hex, octal or binary radix, or no `.` or exponent.
 function pmIntText(t: string): boolean {
   if t.length > 1
@@ -1609,37 +1422,6 @@ function pmIntText(t: string): boolean {
     if c == '.' || c == 'e' || c == 'E' { return false }
   }
   return true
-}
-
-function preferMatchVisit(ix: i32) {
-  if pmIsSeen(ix) { return 0 }
-  const subject = pmSubject(pmCondOf(ix))
-  if subject == "" { return 0 }
-  let arms = 0
-  let cur = ix
-  while cur >= 0 && pmSubject(pmCondOf(cur)) == subject {
-    if cur != ix { pmMark(cur) }
-    arms = arms + 1
-    cur = elseIfLink(cur)
-  }
-  if arms < pmMinArms { return 0 }
-  const first = nodeStartTok(ix)
-  if first < 0 { return 0 }
-  lintEmitAtSpan(
-    "prefer-match",
-    "these "
-      + txNumStr(arms)
-      + " `if` arms each compare `"
-      + subject
-      + "` with a constant; `match "
-      + subject
-      + " { … }` names it once and checks that no constant repeats",
-    "hint",
-    P.toks[first].line,
-    P.toks[first].col,
-    tokFirstLineEndCol(first),
-  )
-  return 0
 }
 
 // ── 4d. a string built by a `+` chain (prefer-interpolation) ──────────────────
@@ -2783,11 +2565,13 @@ const stdFloor = [
   "buffer",
   "bytes",
   "env",
+  "fmt",
   "fs",
   "io",
   "process",
   "random",
   "simd",
+  "stats",
   "time",
   "utf8",
 ]
@@ -5638,12 +5422,12 @@ const asAllow = [
   "redunEmptyFinish", "nameUserGlobals", "elabUnkeyedLitDefaults",
   "readsIndexAll", "ftDecideByRule", "ftValueCalls", "fnTagWriteJoinsMint",
   "elabNestedDecls", "closureCallSigKeys", "nulFnBoxReach", "elabRootConvReach",
-  "irFnrepParamHolds",
+  "irFnrepParamHolds", "fnrepEarlyCensus",
 ]
 // Each entry above runs once per module from its caller(s): arena renames, shape and type
 // tables (interning, order, indices, twins, supers, tags), section and global builders, start
 // and link proofs, the elaboration and its defaults, FNREP's tag decision and its conversion and
-// signature reach, and the checker's, lint's and driver's setup.
+// signature reach, its early census, and the checker's, lint's and driver's setup.
 
 // The whole-program table whose `.length` is read at `i`, or "" when none is.
 function asTableAt(s: string, i: i32, b: i32) {

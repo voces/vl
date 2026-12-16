@@ -1,18 +1,61 @@
-// `std:io` — this program's standard streams, beyond the output `print` writes.
+// `std:io` — this program's standard input, output and error as values you read and write.
 //
-//     import { eprint } from "std:io"
+//     import { readAll, readLine, stderr, stdin, stdout, write, writeLine } from "std:io"
 //
-// `eprint` writes to standard error. It is a module of its own, not part of `std:process`,
-// so a program that only reports to stderr declares one host import and runs on a host that
-// serves nothing else, such as the plain JS loader. Reading stdin and writing raw bytes are
-// not here.
+// `stdout.writeLine(x)` overlaps `print(x)` on purpose: a `Stream` is a value a function takes as
+// its destination. A `Stream`'s type does not say its direction: reading `stdout` finds it empty,
+// and a write to `stdin` is dropped. A read keeps the input's bytes as given. Its own module, so a
+// program using it declares two host imports, the read and the write, and no others. Raw bytes,
+// when they come, are `readAllBytes`; a read with a limit and file handles are not here.
 
 import { encodeUtf8 } from "std:utf8"
 
-// Write `msg` and a newline to this program's standard error, the stream for what is not
-// its output: a diagnostic, a refusal or progress. Lines printed before it are flushed
-// first, so the two streams interleave in call order on a terminal. If standard error
-// cannot be written, the line is lost: `eprint` never traps and returns nothing.
-export function eprint(msg: string) {
-  const _ = __proc_eprint__(encodeUtf8(msg))
+// One of this program's standard streams. Only `stdin`, `stdout` and `stderr` name one; a
+// stream forged with `as` names none: a write to it is dropped and a read finds it empty.
+export type Stream = new i32
+
+// The stream the program reads: its standard input, a pipe, a redirect or a terminal.
+export const stdin: Stream = 0
+
+// The stream `print` writes to: the program's output.
+export const stdout: Stream = 1
+
+// The stream for what is not the program's output: a diagnostic, a refusal or progress.
+// Text written to `stdout` before a write here comes out first.
+export const stderr: Stream = 2
+
+// Write `v`'s text to `self`, exactly as a string hole `"\{v}"` renders it, with no newline.
+// A value of a `new` type or a record needs the `toString(self: T)` of the module declaring it.
+// A failed write to `stderr`, or one to `stdin` or a forged stream, is dropped; a failed write
+// to `stdout` fails as `print` does. It answers nothing.
+export function write<T>(self: Stream, v: T) {
+  const _ = __io_write__(self as i32, encodeUtf8("\{v}"), 0)
+}
+
+// `write`, then a newline in the same host call. For a string, a number or a `boolean`,
+// `stdout.writeLine(v)` prints what `print(v)` prints. A failed write is handled as `write`'s.
+export function writeLine<T>(self: Stream, v: T) {
+  const _ = __io_write__(self as i32, encodeUtf8("\{v}"), 1)
+}
+
+// Everything left on `self` until the end of input, its bytes kept as given, which
+// `decodeUtf8(s.bytes())` checks. "" at the end of input and for any stream but `stdin`; a
+// failed read ends the program with exit 1.
+export function readAll(self: Stream): string {
+  const b = __io_read__(self as i32, 0)
+  return __str_from_bytes__(b, 0, b.length)
+}
+
+// The next line of `self` without its ending, `\n` or `\r\n`; a last line with no `\n` is still
+// a line. `null` at the end of input and for any stream but `stdin`; a failed read ends the
+// program with exit 1. It continues where the previous `readLine` or `readAll` stopped.
+export function readLine(self: Stream): string | null {
+  const b = __io_read__(self as i32, 1)
+  let n = b.length
+  if n == 0 { return null }
+  if b[n - 1] == 10 {
+    n = n - 1
+    if n > 0 && b[n - 1] == 13 { n = n - 1 }
+  }
+  return __str_from_bytes__(b, 0, n)
 }
