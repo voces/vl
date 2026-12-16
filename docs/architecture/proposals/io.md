@@ -2,7 +2,7 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `io`
 
-**Status:** partial; step 1 (the window, its rows and the hosts' drain) is built; steps 2 to 4 are planned. Children: [spec text](io-spec.md),
+**Status:** partial; steps 1 (the window, its rows and the hosts' drain) and 3 (byte sinks) are built; steps 2 and 4 are planned. Children: [spec text](io-spec.md),
 [prior art](io-prior-art.md). Measurements: [io-baseline-2026-12](../../internals/io-baseline-2026-12.md).
 
 **Invariant.** Every byte a program writes to or reads from a host stream passes through its one
@@ -21,6 +21,9 @@ in call order and none is left behind by a return or a trap.
   So a `std:fs` write to `/dev/stdout`, an extern that logs, a spawn, a test's export returning to
   `vl test`, or an engine trap each see every earlier write already sent. This is one rule at the
   boundary, not a list of the operations that cross it.
+- **A host rewriting a program's bytes.** Every program sink takes bytes; only a sink that asks
+  for text decodes, per stream, so ill-formed UTF-8 reaches the OS as written and no stream ends
+  another's partial line.
 - **Text that differs by host.** Every write renders by the string hole's rule
   ([lexical.md §L7.3a](../../spec/lexical.md#l7-3a)), in VL; no host renders a value
   ([L7.3b](../../spec/lexical.md#l7-3b) makes the text one-way, so it has one producer).
@@ -110,18 +113,20 @@ standard output is a terminal, and a read of `stdin`.
 `floor_io_read` does with `read_until` moves into VL ([`thin-host`](thin-host.md): the host decides
 nothing).
 
-**Bytes, not text.** The transport is bytes. A sink that wants text decodes across drains, so a
-character split across two drains arrives whole: the native host holds back an unfinished last
-character until the next drain (`io_send`), and the JS loader keeps one streaming `TextDecoder`
-per stream. Two sinks still take text rather than bytes, and are the next step's: the native
-host's stdout sink, which sends ill-formed UTF-8 as U+FFFD, and the JS loader's line sinks, which
-end a partial line themselves.
+**Bytes, not text.** The transport is bytes, to the OS: every host's program sink takes bytes
+(the native host's `vl run`, `vl test` and `--batch` sinks, the engine shim's, and the JS loader's
+`write` option), and `print`'s string sends the string's own bytes. Only a sink that wants text
+decodes: `vl test`'s capture when it reports, and the JS loader's `print` and `stderr` line options,
+which decode each stream on its own and hold its partial line until that stream's newline or the
+end, so a character split across two drains arrives whole and no stream ends another's line.
 
 **A trap's reason** keeps its own import until step 2: the host's handler drains the window first,
 so the program's output precedes the reason. An engine trap (out of bounds, null, stack overflow)
 leaves the program's output in the window, which the host's drain after the trap sends before its
 report. When step 2 deletes the print rows, the reason moves into the window under a reserved
-stream number, and `__trap_flush__` goes.
+stream number, and `__trap_flush__` goes. The native host writes the reason's bytes as
+written; the JS loader hands its `trap` option a decoded string, so a reason holding ill-formed
+UTF-8 reaches that option with U+FFFD.
 
 In step 2, `__print_i32__`, `__print_i64__`, `__print_f32__`, `__print_f64__`, `__print_bool__`,
 `__print_char__`, `__print_str_flush__` and `__trap_flush__` are deleted, with the emitter's print
@@ -246,7 +251,7 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
 
 1. **The window and the rows** (built). The emitter's reserved window, its global and two
    intrinsics; `std:io`'s held `write`, `writeLine`, `readAll`, `readLine` and `s.flush()`; the
-   hosts' rows and their drain on every entry, return and trap, with decoding across drains.
+   hosts' rows and their drain on every entry, return and trap.
    `print` keeps its rows until step 2. Measured: two million lines in 196 ms on wasmtime and 195
    ms on node, against the prototype's 239 and 161, byte-identical to `print`'s output, with a
    32 KiB output half so that a one-page memory holds the window.
@@ -264,8 +269,8 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
    one `vl check` of each rewritten file, about 6 ms of CPU a file measured over 400 corpus files,
    so a few CPU-minutes for the tree. `std/io.vl`'s comments that name `print` are rewritten in the
    same PR. Spec: [io-spec](io-spec.md).
-3. **Byte sinks.** The native host's stdout sink and the JS loader's sinks take bytes, so
-   ill-formed UTF-8 reaches the OS as written and the loader no longer ends a partial line.
+3. **Byte sinks** (built). The native host's sinks and the JS loader's take bytes, so ill-formed
+   UTF-8 reaches the OS as written and the loader no longer ends a partial line.
 4. **With a consumer each:** `writeBytes(self, data: u8[] | Buf)`, `readAllBytes(self): u8[]`
    (`readAll`'s bytes) and `readInto(self, dst: Buf, dstOff: i32): i32 | IoError`, shaped as
    `std:fs`'s `readFileInto` from the start, so the file step changes no signature; `openFile`/`closeFile`; the interpolation lowering.
@@ -282,6 +287,10 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
   hold 48 KiB past the heap base, no window is reserved and the `Buffer` fallback traps at start,
   naming `Buffer`, for any program that imports `std:io`. The fallback serves `--shared-memory`;
   `vl build` could refuse the layout instead, naming `std:io`'s need.
+- **A partial line from an export, under the loader's line options.** The `print` and `stderr`
+  options hold a stream's partial line until its newline or the start function's end, so a
+  library-mode module whose exports write partial lines after start never flushes them there; an
+  embedder that calls exports takes the `write` option.
 - **A terminal drains at every write.** On a terminal each `write` is a host call, so many small
   writes cost one `write(2)` each; a drain at a newline only would match STD3.6 more closely.
 
@@ -298,8 +307,9 @@ Each step is one PR with `Spec:` and `Architecture:` lines.
 
 ## How it is checked
 
-- The corpus oracle and the distilled corpus: pinned outputs unchanged, but for the mis-sliced
-  string bytes (step 3) and after the migration (step 2).
+- The corpus oracle and the distilled corpus: pinned outputs unchanged by steps 1 and 3, and by
+  step 2 after the migration. Their capture decodes when it reports, so the bytes step 3 sends are
+  checked by byte-level witnesses through `runProgram`.
 - A `tests/vl` file with one case per boundary: stdout then stderr, partial lines included; a
   write then a `std:fs` append to `/dev/stdout`; a write then an extern; a passing test that
   prints and returns; `__trap__` and an engine trap after a partial line; `exit` after a write; a

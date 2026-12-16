@@ -59,12 +59,10 @@
   No caller observes this today, because `std:fs`, `std:env` and `std:process` read the cell
   immediately after their own host call. A module that reads it later would see a write between
   them.
-- **The JS loader's sinks take lines.** It decodes each stream with a streaming decoder and
-  holds text short of a newline per stream, emitting it when the start function returns or
-  throws, before a trap's reason, and (stdout's) before a print or a stderr line (D19676).
+- **The JS loader's sinks.** Its `write` option takes each stream's bytes in call order. Without
+  it, the `print` and `stderr` line options decode each stream on its own and hold its partial line
+  until that stream's newline, or the start function's return or throw, or a trap's reason.
 - **fd 1 is `print`'s sink in the native host.** A drain to fd 1 goes where `print`'s lines go:
   the process's stdout under `vl run`, the test's capture under `vl test`, the case's `.out`
-  under `--batch`, and stdout is flushed after it so a host action that follows sees it out. fd
-  2 is always the process's stderr. The sink takes text, so the host holds back an unfinished
-  last character until the next drain and converts the rest lossily: ill-formed bytes come out as
-  U+FFFD, where stderr writes them intact (D19692).
+  under `--batch`, as bytes, and stdout is flushed after it so a host action that follows sees it
+  out. fd 2 is always the process's stderr. Only `vl test`'s capture decodes, when it reports.

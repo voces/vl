@@ -473,10 +473,7 @@ while i < 1000000 {
 `/dev/full` it writes `vl: cannot write the program's standard output: …` to standard error and
 exits 1.
 
-> Status: a forged `Stream` is admitted today, and a write to it is dropped (D19671). The plain JS
-> loader's sinks take lines, so it ends a partial line when `stderr` is written or the program ends
-> (D19676). The native host's stdout sink takes text, so it sends ill-formed UTF-8 as U+FFFD
-> (D19692).
+> Status: a forged `Stream` is admitted today, and a write to it is dropped (D19671).
 
 > Why: A script whose output is consumed (a pipe, `$(...)`, a `--json` mode) needs a second
 > stream, and a stream as a value lets a function take its destination, as Rust's `Write` and Go's

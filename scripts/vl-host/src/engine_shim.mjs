@@ -42,11 +42,6 @@ function flushOut(quiet = false) {
 // Stdin read so far and not yet handed out, and whether its end was reached.
 let stdinBuf = Buffer.alloc(0);
 let stdinEnd = false;
-function line(s) {
-  outBuf.push(s + "\n");
-  outLen += s.length + 1;
-  if (outLen > 1 << 16) flushOut();
-}
 
 // WASI preview1 errnos, the host's numbering (`mod wasi`, scripts/vl-host/src/main.rs).
 const WASI = {
@@ -633,7 +628,13 @@ for (const g of cfg.externs) {
 }
 try {
   await load(fs.readFileSync(path.join(dir, "program.wasm")), {
-    print: line,
+    // `print`'s lines as bytes, as written, into the buffer `flushOut` sends. `std:io`'s writes
+    // come through this shim's own `__io_write__`, so nothing else reaches here.
+    write: (_fd, b) => {
+      outBuf.push(Buffer.from(b));
+      outLen += b.length;
+      if (outLen > 1 << 16) flushOut(vlh.quiet);
+    },
     // A trap's reason goes to stderr after the stdout printed before it, as the native host's does.
     trap: (reason) => {
       flushOut(true);

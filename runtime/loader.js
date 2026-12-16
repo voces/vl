@@ -28,6 +28,7 @@ export class VlLoadError extends Error {
  *   print?: (line: string) => void,
  *   trap?: (reason: string) => void,
  *   stderr?: (line: string) => void,
+ *   write?: (stream: number, bytes: Uint8Array) => void,
  *   stdin?: string | Uint8Array,
  *   externs?: Externs | ((vl: Handle) => Externs),
  *   imports?: Record<string, Function> | ((vl: Handle) => Record<string, Function>),
@@ -295,25 +296,31 @@ export function renderF32(v) {
 /**
  * The `print` imports a module declares under `imports`, each line sent to `sink`. A string
  * arrives as its UTF-8 bytes, one per `__print_char__`, and `__print_str_flush__` ends the line;
- * `__trap_flush__` ends a trap's reason instead, which goes to `trap` just before the trap.
+ * `__trap_flush__` ends a trap's reason instead, which goes to `trap` just before the trap. With
+ * `write`, each line goes to it instead as its bytes and a newline, on stream 1, as written.
  * @param {(line: string) => void} sink
  * @param {(reason: string) => void} [trap]
+ * @param {(stream: number, bytes: Uint8Array) => void} [write]
  * @returns {Record<string, Function>}
  */
-export function printImports(sink, trap = (reason) => console.error(reason)) {
+export function printImports(sink, trap = (reason) => console.error(reason), write) {
   /** @type {number[]} */
   const chars = [];
+  const enc = new TextEncoder();
+  /** @param {string} text */
+  const line = (text) => (write ? write(1, enc.encode(text + "\n")) : sink(text));
   return {
-    __print_i32__: (/** @type {number} */ v) => sink(String(v)),
-    __print_i64__: (/** @type {bigint} */ v) => sink(v.toString()),
-    __print_f32__: (/** @type {number} */ v) => sink(renderF32(v)),
-    __print_f64__: (/** @type {number} */ v) => sink(String(v)),
-    __print_bool__: (/** @type {number} */ v) => sink(v ? "true" : "false"),
+    __print_i32__: (/** @type {number} */ v) => line(String(v)),
+    __print_i64__: (/** @type {bigint} */ v) => line(v.toString()),
+    __print_f32__: (/** @type {number} */ v) => line(renderF32(v)),
+    __print_f64__: (/** @type {number} */ v) => line(String(v)),
+    __print_bool__: (/** @type {number} */ v) => line(v ? "true" : "false"),
     __print_char__: (/** @type {number} */ c) => {
       chars.push(c);
     },
     __print_str_flush__: () => {
-      sink(new TextDecoder().decode(new Uint8Array(chars)));
+      if (write) write(1, Uint8Array.from([...chars, 10]));
+      else sink(new TextDecoder().decode(new Uint8Array(chars)));
       chars.length = 0;
     },
     __trap_flush__: () => {
@@ -439,41 +446,40 @@ export async function load(source, options = {}) {
   const sink = options.print ?? ((/** @type {string} */ line) => console.log(line));
   const errSink = options.stderr ?? ((/** @type {string} */ line) => console.error(line));
   const trapTo = options.trap ?? ((/** @type {string} */ reason) => console.error(reason));
-  // `std:io`'s writes on these line sinks: text short of a newline waits per stream (stdout,
-  // stderr) and is emitted as a line when the start function returns or throws, before a trap's
-  // reason, and, for stdout, before a print or any stderr line, so call order is kept.
+  // The program's output as bytes per stream (1 stdout, 2 stderr): the `write` option, else whole
+  // lines to the `print` and `stderr` options, each stream decoded on its own and a partial line
+  // held until its stream's next newline or the end of the program.
+  const lineSinks = [sink, errSink];
+  const decoders = [new TextDecoder(), new TextDecoder()];
   const pend = ["", ""];
+  /** @param {number} fd @param {Uint8Array} b */
+  const toLines = (fd, b) => {
+    const i = fd - 1;
+    const lines = (pend[i] + decoders[i].decode(b, { stream: true })).split("\n");
+    pend[i] = /** @type {string} */ (lines.pop());
+    for (const l of lines) lineSinks[i](l);
+  };
+  const write = options.write ?? toLines;
   /** @param {number} i */
   const flushPend = (i) => {
-    if (pend[i] === "") return;
-    const p = pend[i];
+    if (options.write) return;
+    const p = pend[i] + decoders[i].decode();
     pend[i] = "";
-    (i === 0 ? sink : errSink)(p);
+    if (p !== "") lineSinks[i](p);
   };
   const prints = printImports(
-    (line) => {
-      const p = pend[0];
-      pend[0] = "";
-      sink(p + line);
-    },
+    sink,
     (reason) => {
       flushPend(0);
       flushPend(1);
       trapTo(reason);
     },
+    write,
   );
-  // One streaming decoder per stream, so a character split across two drains arrives whole.
-  const decoders = [new TextDecoder(), new TextDecoder()];
   /** @param {number} fd @param {number} addr @param {number} len */
   const ioWrite = (fd, addr, len) => {
     if (fd !== 1 && fd !== 2) return -8; // EBADF: nothing written
-    const bytes = new Uint8Array(ioMem().buffer, addr, len);
-    const lines = (pend[fd - 1] + decoders[fd - 1].decode(bytes, { stream: true })).split("\n");
-    pend[fd - 1] = /** @type {string} */ (lines.pop());
-    for (const l of lines) {
-      if (fd === 2) flushPend(0);
-      (fd === 1 ? sink : errSink)(l);
-    }
+    write(fd, new Uint8Array(ioMem().buffer, addr, len).slice());
     return 0;
   };
   // `std:io`'s read: the `stdin` option's bytes (none unless given), handed out in order by both

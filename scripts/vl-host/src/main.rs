@@ -182,9 +182,9 @@ impl Palette {
     /// Hand one RENDERED VALUE to `sink`, wrapped when colour is on. Only the
     /// numeric and boolean print imports call this; the string family does not,
     /// so a bare string prints raw on a terminal exactly as it does in a pipe.
-    fn emit(self, sink: &impl Fn(&str), rendered: &str) {
+    fn emit(self, sink: &impl Fn(&[u8]), rendered: &str) {
         let (open, close) = self.value;
-        sink(&format!("{open}{rendered}{close}\n"));
+        sink(format!("{open}{rendered}{close}\n").as_bytes());
     }
 }
 
@@ -5029,9 +5029,9 @@ fn run_program(engine: &Engine, bytes: &[u8], palette: Palette) -> Result<()> {
     run_program_with(
         engine,
         bytes,
-        |text| {
+        |bytes: &[u8]| {
             use std::io::Write;
-            stdout_or_stop(std::io::stdout().write_all(text.as_bytes()));
+            stdout_or_stop(std::io::stdout().write_all(bytes));
         },
         palette,
     )
@@ -5068,7 +5068,7 @@ fn stdin_or_stop(r: std::io::Result<()>) {
 fn run_program_with(
     engine: &Engine,
     bytes: &[u8],
-    sink: impl Fn(&str) + Send + Sync + Clone + 'static,
+    sink: impl Fn(&[u8]) + Send + Sync + Clone + 'static,
     palette: Palette,
 ) -> Result<()> {
     run_compiled(engine, bytes, None, sink, palette)
@@ -5080,7 +5080,7 @@ fn run_compiled(
     engine: &Engine,
     bytes: &[u8],
     module: Option<Module>,
-    sink: impl Fn(&str) + Send + Sync + Clone + 'static,
+    sink: impl Fn(&[u8]) + Send + Sync + Clone + 'static,
     palette: Palette,
 ) -> Result<()> {
     // The `vl-src` rows for THIS module, so a trap frame's offset resolves to a line.
@@ -5586,7 +5586,7 @@ struct Floor {
     proc_cpu: Arc<Mutex<i64>>,
     list: Option<(StructType, ArrayType)>,
     /// The program's output sink, the one `print` writes through: `std:io`'s stdout.
-    out: Arc<dyn Fn(&str) + Send + Sync>,
+    out: Arc<dyn Fn(&[u8]) + Send + Sync>,
     /// The program's guests on the embed thread, and the cell `__wasm_error__` reads.
     wasm: Arc<wasm_embed::Program>,
 }
@@ -5734,7 +5734,7 @@ fn register_fs_imports(
     linker: &mut Linker<()>,
     module: &Module,
     errno: &Arc<Mutex<i32>>,
-    out: Arc<dyn Fn(&str) + Send + Sync>,
+    out: Arc<dyn Fn(&[u8]) + Send + Sync>,
 ) -> Result<()> {
     let declared: Vec<(String, FuncType)> = module
         .imports()
@@ -5778,9 +5778,6 @@ fn register_fs_imports(
             // The window is empty whenever the host has control (`io`): what it holds goes first.
             if drains {
                 io_drain_caller(&mut c, &*f.out);
-            }
-            if name == "__proc_exit__" {
-                io_out_finish(&*f.out);
             }
             handler(&f, &mut c, args, results)
         })?;
@@ -6150,7 +6147,6 @@ impl GuestMem {
 
 /// A new start function on this thread: nothing taken yet, and no carried stdout bytes.
 fn io_start_reset() {
-    OUT_CARRY.with(|c| c.borrow_mut().clear());
     START_WIN.with(|w| *w.borrow_mut() = None);
 }
 
@@ -6175,7 +6171,7 @@ fn io_win_of_instance(store: &mut Store<()>, inst: &Instance) -> Option<IoWin> {
 }
 
 /// What the window of the calling instance holds, sent to `out`.
-fn io_drain_caller(c: &mut Caller<'_, ()>, out: &dyn Fn(&str)) {
+fn io_drain_caller(c: &mut Caller<'_, ()>, out: &dyn Fn(&[u8])) {
     if let Some(w) = io_win_of_caller(c) {
         io_drain(c, &w, out);
     }
@@ -6183,7 +6179,7 @@ fn io_drain_caller(c: &mut Caller<'_, ()>, out: &dyn Fn(&str)) {
 
 /// Sends what window `w` holds (header: fill, then stream; bytes from offset 8) and clears its
 /// fill. A global still 0 holds nothing.
-fn io_drain(mut cx: impl AsContextMut, w: &IoWin, out: &dyn Fn(&str)) {
+fn io_drain(mut cx: impl AsContextMut, w: &IoWin, out: &dyn Fn(&[u8])) {
     let (m, g) = w;
     let Val::I32(base) = g.get(&mut cx) else { return };
     if base <= 0 {
@@ -6204,23 +6200,11 @@ fn io_drain(mut cx: impl AsContextMut, w: &IoWin, out: &dyn Fn(&str)) {
 /// `bytes` on standard stream `stream`: stdout through the program's sink, stderr after stdout
 /// is flushed so the two keep call order; `None` for any other stream. A failure on stdout ends
 /// the program (STD3.6) inside the sink.
-fn io_send(stream: i32, bytes: &[u8], out: &dyn Fn(&str)) -> Option<std::io::Result<()>> {
+fn io_send(stream: i32, bytes: &[u8], out: &dyn Fn(&[u8])) -> Option<std::io::Result<()>> {
     use std::io::Write;
     match stream {
         1 => {
-            // The sink takes text, so it decodes across drains: an incomplete last character
-            // waits for the next drain rather than arriving as U+FFFD.
-            let text = OUT_CARRY.with(|c| {
-                let mut c = c.borrow_mut();
-                c.extend_from_slice(bytes);
-                let keep = utf8_incomplete_tail(&c);
-                let at = c.len() - keep;
-                let rest = c.split_off(at);
-                let t = String::from_utf8_lossy(&c).into_owned();
-                *c = rest;
-                t
-            });
-            out(&text);
+            out(bytes);
             // Out now, partial line included: the host is about to act, and its own buffer must
             // not hold what the program wrote before.
             stdout_or_stop(std::io::stdout().flush());
@@ -6236,28 +6220,6 @@ fn io_send(stream: i32, bytes: &[u8], out: &dyn Fn(&str)) -> Option<std::io::Res
 
 thread_local! {
     static QUIET_OUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static OUT_CARRY: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// How many bytes at the end of `b` begin a UTF-8 character they do not finish (0 to 3).
-fn utf8_incomplete_tail(b: &[u8]) -> usize {
-    let n = b.len();
-    let mut i = n;
-    while i > 0 && n - i < 3 && b[i - 1] & 0xC0 == 0x80 {
-        i -= 1;
-    }
-    if i == 0 {
-        return 0;
-    }
-    let lead = b[i - 1];
-    let want = match lead {
-        0xC0..=0xDF => 2,
-        0xE0..=0xEF => 3,
-        0xF0..=0xF7 => 4,
-        _ => return 0,
-    };
-    let have = n - (i - 1);
-    if have < want { have } else { 0 }
 }
 
 /// `f` with a failed stdout send dropped: the send before a trap's report (STD3.6).
@@ -6269,13 +6231,6 @@ fn io_quiet<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
-/// What the program's stdout carried short of a whole character, sent lossily at its end.
-fn io_out_finish(out: &dyn Fn(&str)) {
-    let rest = OUT_CARRY.with(|c| std::mem::take(&mut *c.borrow_mut()));
-    if !rest.is_empty() {
-        out(&String::from_utf8_lossy(&rest));
-    }
-}
 
 /// The linear-memory range `[addr, addr + len)` as bytes; an empty slice when it is out of range.
 fn io_range(c: &mut Caller<'_, ()>, addr: i32, len: i32) -> Vec<u8> {
@@ -7565,7 +7520,7 @@ fn instantiate_program(
     engine: &Engine,
     module: &Module,
     ext_bools: &[String],
-    sink: impl Fn(&str) + Send + Sync + Clone + 'static,
+    sink: impl Fn(&[u8]) + Send + Sync + Clone + 'static,
     palette: Palette,
 ) -> Result<(Store<()>, Instance)> {
     let chars: Arc<Mutex<Vec<u8>>> = Arc::default();
@@ -7626,12 +7581,10 @@ fn instantiate_program(
     linker.func_wrap("imports", "__print_str_flush__", move |mut cx: Caller<'_, ()>| {
         io_drain_caller(&mut cx, &s);
         let mut buf = c.lock().unwrap();
-        // Lossy, per §Validity: a string sliced off a character boundary is a legal VL
-        // value and must print as U+FFFD rather than killing the program.
-        let mut line = String::from_utf8_lossy(&buf).into_owned();
+        // The string's own bytes, a character boundary or not (STD3.6: sent as written).
+        buf.push(b'\n');
+        s(&buf);
         buf.clear();
-        line.push('\n');
-        s(&line);
     })?;
     // A trap's reason (diagnostics.md D6.1): the same streamed bytes, written to stderr before the
     // trap the guest raises next, after any stdout the program printed.
@@ -7641,14 +7594,18 @@ fn instantiate_program(
     linker.func_wrap("imports", "__trap_flush__", move |mut cx: Caller<'_, ()>| {
         io_quiet(|| io_drain_caller(&mut cx, &s));
         let mut buf = c.lock().unwrap();
-        let line = String::from_utf8_lossy(&buf).into_owned();
-        buf.clear();
         if TRAP_KEEP.with(std::cell::Cell::get) {
+            // `vl test`'s report is text.
+            let line = String::from_utf8_lossy(&buf).into_owned();
             TRAP_REASON.with(|r| *r.borrow_mut() = line);
         } else {
-            let _ = std::io::Write::flush(&mut std::io::stdout());
-            eprintln!("{line}");
+            // The reason's own bytes, as written (STD3.6), after the program's stdout.
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
+            buf.push(b'\n');
+            let _ = std::io::stderr().write_all(&buf);
         }
+        buf.clear();
     })?;
 
     // The FILESYSTEM floor, registered only for the imports this module declares — so a
@@ -7678,13 +7635,11 @@ fn instantiate_program(
             if let Some(w) = io_win_of_instance(&mut store, inst) {
                 io_drain(&mut store, &w, &sink);
             }
-            io_out_finish(&sink);
         }
         Err(_) => io_quiet(|| {
             if let Some(w) = START_WIN.with(|w| w.borrow_mut().take()) {
                 io_drain(&mut store, &w, &sink);
             }
-            io_out_finish(&sink);
         }),
     }
     let instance = from_user(ran)?;
@@ -7807,10 +7762,10 @@ fn run_batch(cl: &CommandLine) -> Result<()> {
         let deadline = case_timeout
             .map(|t| std::time::Instant::now() + std::time::Duration::from_secs(t));
         CASE_DEADLINE.with(|c| c.set(deadline));
-        let captured: Arc<Mutex<String>> = Arc::default();
+        let captured: Arc<Mutex<Vec<u8>>> = Arc::default();
         let sink = {
             let buf = captured.clone();
-            move |text: &str| buf.lock().unwrap().push_str(text)
+            move |bytes: &[u8]| buf.lock().unwrap().extend_from_slice(bytes)
         };
         // Same pipeline as a single `vl run <file>`: prebuilt wasm runs directly,
         // source compiles through the seed (names on, like `compile_and_run`).
@@ -7844,10 +7799,7 @@ fn run_batch(cl: &CommandLine) -> Result<()> {
             // escape-free even under `--color=always`.
             if let Some(js) = &js {
                 let l = js_engine::launch(js, &bytes, true)?;
-                captured
-                    .lock()
-                    .unwrap()
-                    .push_str(&String::from_utf8_lossy(&l.stdout));
+                captured.lock().unwrap().extend_from_slice(&l.stdout);
                 if let Some(t) = l.trap {
                     bail!("{t}");
                 }
@@ -7865,7 +7817,7 @@ fn run_batch(cl: &CommandLine) -> Result<()> {
         CASE_DEADLINE.with(|c| c.set(None));
         std::fs::write(
             format!("{out_dir}/{name}.out"),
-            captured.lock().unwrap().as_bytes(),
+            &*captured.lock().unwrap(),
         )?;
         let err_path = format!("{out_dir}/{name}.err");
         match result {
@@ -8508,9 +8460,9 @@ fn compile_and_run(
         return js_engine::run(js, &bytes);
     }
     let module = compiled.into_inner();
-    let sink = |text: &str| {
+    let sink = |bytes: &[u8]| {
         use std::io::Write;
-        stdout_or_stop(std::io::stdout().write_all(text.as_bytes()));
+        stdout_or_stop(std::io::stdout().write_all(bytes));
     };
     match run_compiled(run_engine, &bytes, module, sink, palette) {
         Err(e) => Err(locate_invalid_module(e, session, source_path, Some(&bytes), true)),
@@ -8755,7 +8707,7 @@ struct TestRegistry {
 /// A `stream` sink (`--no-capture`) writes each line to stdout as it is printed instead.
 #[derive(Clone, Default)]
 struct TestSink {
-    buf: Arc<Mutex<String>>,
+    buf: Arc<Mutex<Vec<u8>>>,
     on: Arc<std::sync::atomic::AtomicBool>,
     stream: bool,
 }
@@ -8774,7 +8726,7 @@ impl TestSink {
 
     /// Take what the sink holds, leaving it empty.
     fn take(&self) -> String {
-        std::mem::take(&mut *self.buf.lock().unwrap())
+        String::from_utf8_lossy(&std::mem::take(&mut *self.buf.lock().unwrap())).into_owned()
     }
 
     /// Under `--no-capture`, a `=== RUN` line on stdout before the output it heads, so a
@@ -8788,16 +8740,16 @@ impl TestSink {
         }
     }
 
-    fn writer(&self) -> impl Fn(&str) + Send + Sync + Clone + 'static {
+    fn writer(&self) -> impl Fn(&[u8]) + Send + Sync + Clone + 'static {
         let sink = self.clone();
-        move |text: &str| {
+        move |bytes: &[u8]| {
             if sink.stream {
                 use std::io::Write as _;
                 let mut out = std::io::stdout().lock();
-                let _ = write!(out, "{text}");
+                let _ = out.write_all(bytes);
                 let _ = out.flush();
             } else if sink.on.load(std::sync::atomic::Ordering::Relaxed) {
-                sink.buf.lock().unwrap().push_str(text);
+                sink.buf.lock().unwrap().extend_from_slice(bytes);
             }
         }
     }
@@ -9118,8 +9070,7 @@ fn run_test_file(
         if let Some(w) = io_win_of_instance(&mut *store, inst) {
             io_drain(&mut *store, &w, &sink);
         }
-        io_out_finish(&sink);
-        let text = captured.lock().unwrap().clone();
+        let text = String::from_utf8_lossy(&captured.lock().unwrap()).into_owned();
         match result {
             Ok(1) => out.push((
                 plan_idx,
