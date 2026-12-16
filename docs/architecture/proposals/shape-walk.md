@@ -191,7 +191,7 @@ Complete programs, their output, the refusals and what each call compiles to:
   `elabShapeKey`: `shapeKeyOf` of the key, the instance's own or its nearest enclosing one, whose
   declaration is the one the test's subject resolves to (`shapeSubjDeclOf`). Each reads
   `shapeArmAt(test, key)` and decides none of it; a miss is a compiler fault, never a fallback.
-  So a shape function has no default instance (D4551's): it is built only at the vectors the
+  So a shape function has no default instance: it is built only at the vectors the
   discharge reached.
   - After the discharge, a type match is lowered in place to the if/else chain a value match
     lowers to (`compiler/check_shape_discharge.vl:shapeMatchesLower`), so the readers below meet
@@ -283,7 +283,7 @@ construct it cannot build, and each goes with the slice named:
   shape function or passer that holds a lambda or nested function
   (`compiler/check_shape_decl.vl:shapeBuilt`); a shape function named as a value whose delivery
   binds no closed vector, as a list-method callback in a generic's body typed by its own type
-  parameter (D19659) or an annotated `let` at the encloser's type parameter (D19661); and a call the discharge reaches whose vector `inst`'s closure leaves open,
+  parameter or an annotated `let` at the encloser's type parameter; and a call the discharge reaches whose vector `inst`'s closure leaves open,
   as a hole parameter's passed on (`function log(v) { print(show(v)) }`) or a hole-typed lambda's
   (`(v) => kind(v)`), whose instance has no key to read. A nested function is instanced by its own
   signature and captures, so one whose body names the enclosing type parameter only through a
@@ -296,7 +296,7 @@ construct it cannot build, and each goes with the slice named:
   list-method callback row (`elabCbNote`) binds, at the encloser's key. Removed by writing the
   value's `instVec` row in the check where the delivery and the callback note close it, so the
   discharge seeds from rows alone. A hole parameter called at two signatures with a shape value is
-  keyed twice by the elaboration and once by either seed (D19660).
+  keyed twice by the elaboration and once by either seed.
 - **An untaken arm's contents are still met by whole-body emit passes.** The IR builder builds
   only the recorded arm, but the record-shape interning reads every arm, so a record literal of
   the subject in an arm no instance takes (`string => …, _ => { b: x.a }` at `string`) is a loud
