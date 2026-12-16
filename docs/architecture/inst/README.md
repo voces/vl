@@ -146,8 +146,9 @@ define an instance.
   in the copy table (`compiler/inst_copy_table.vl`) with the call that minted it and the entry it
   copies. A reader that instances such a value's member reads the minting call's instance off that
   table, never off the copy's spelling (`compiler/inst_copy_reads.vl:instCopyBindAt`,
-  `instValueSiteKey`); a substitution of the value keeps the
-  set it is a member of (`compiler/check_relate_core.vl:substTyDeep`).
+  `instValueSiteKey`). `compiler/check_relate_core.vl:substTyDeep` carries a function type's set
+  to a newly minted result whose parameters still name a call's hole copy; a result that binds the
+  copy away, or one already in the arena, carries none.
 - **An unwritten collection argument keys its call's instance.** A call handing an un-annotated
   parameter a collection nothing writes, still open or closed only by the default, keys the
   callee's instance with an open-argument entry `~o.<i>` (`compiler/check_elab_cap.vl:openArgEntries`),
@@ -355,8 +356,7 @@ diagnostics, reported under the gate its re-check's are.
   - `compiler/inst_copy_table.vl:copyTableNote`, through `check_relate_core.vl:instCopySiteNote`:
     the one record of each copy a call mints (`instFreshOf`), its minting call, the entry it copies
     and, for a built value's hole, its name (`copyTableIsHole`). Read by `elabHoleDeclOf` and by
-    `compiler/inst_copy_reads.vl` (`instCopyBindAt`, `instValueSiteKey`, `instDeliverCopied`,
-    `instCopiesBindIn`), which the elaboration reaches through the table's hooks; a value's copies
+    `compiler/inst_copy_reads.vl` (`instCopyBindAt`, `instValueSiteKey`, `instCopiesBindIn`), which the elaboration reaches through the table's hooks; a value's copies
     are read through one reader, `compiler/check_relate_core.vl:instValueHoleCopy`
     (`holeValueSiteRow`, `instValueBindParams`).
   - `compiler/check_inferred_return.vl:finishInferredReturn`: `ikResultAllocNote`, whether a
@@ -758,7 +758,8 @@ Partial.
   under the instance its row names (`instCopyBindAt` answers -1). One lambda slot called at two signatures takes the
   default (`fn_ret_shadow.vl:frsHoleLambdaRet`), each call reaching its own keyed instance. A
   maker's per-call copy types share one set, whose rep FNREP decides as a closure where the template
-  type's was an id. The emitter's read (`elabNodeTyAt`) answers from substitution, except where the
+  type's was an id. The set carry is narrowed to results that still name a copy: an unconditional
+  carry lays record fields holding such values out as set reps. The emitter's read (`elabNodeTyAt`) answers from substitution, except where the
 template's type is not every instance's (legacy below), beside its co-producer
 `compiler/emit_elab.vl:elabEmitNodeTy` (above); its open work list is
 [`integ-subst-worklist-2026-12-08.md`](../../internals/integ-subst-worklist-2026-12-08.md).
