@@ -53,7 +53,7 @@ field, a flat-row column); anything else is a method.** Owner ruling, 2026-09-22
 **std code calls an intrinsic only inside the export that formalizes it.** Owner direction,
 2026-12-06: std calls intrinsics only in thin wrappers, and a copy loop is the compiler's job.
 Floor and library lists ruled by the coordinator. A floor module (`args`, `atomic`, `buffer`,
-`bytes`, `env`, `fmt`, `fs`, `io`, `process`, `random`, `simd`, `stats`, `time`, `utf8`), or a single floor function in
+`bytes`, `env`, `fmt`, `fs`, `io`, `process`, `random`, `simd`, `stats`, `time`, `utf8`, `wasm`), or a single floor function in
 a library module (`array:filled`), wraps an intrinsic in an export that adds a contract; every
 other std module is library code, written in plain VL, reaching an intrinsic only through those
 exports (`filled`, `zeroBytes`, `decodeUtf8Unchecked`); a block copy is a plain loop the compiler

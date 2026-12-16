@@ -412,7 +412,10 @@ function outbound(k, v, where, cx, key = 0) {
 
 // ── load ─────────────────────────────────────────────────────────────────────
 
-const FLOOR = /^__(fs|args|env|proc|io)_/;
+// A host-floor row's prefix and the std module it belongs to (host-floor's prefix convention), so a
+// refusal names the module the program imported, not a row it never wrote (STD2.7).
+const FLOOR = /^__(fs|args|env|proc|io|wasm)_/;
+const FLOOR_MODULE = { fs: "std:fs", args: "std:args", env: "std:env", proc: "std:process", io: "std:io", wasm: "std:wasm" };
 
 /**
  * Loads a module `vl build` wrote and runs its program body.
@@ -520,8 +523,9 @@ export async function load(source, options = {}) {
       else if (imp.name === "__io_write__") imports.imports[imp.name] = ioWrite;
       else if (imp.name === "__io_read__") imports.imports[imp.name] = ioRead;
       else if (FLOOR.test(imp.name)) {
+        const mod = FLOOR_MODULE[/** @type {keyof typeof FLOOR_MODULE} */ (FLOOR.exec(imp.name)?.[1])];
         throw new VlLoadError(
-          `the module imports \`${imp.name}\` (the std host floor), which this host does not provide; run it with \`vl run\``,
+          `the module imports \`${mod}\`, which this host does not provide; run it with \`vl run\``,
         );
       } else throw new VlLoadError(`the module imports \`${imp.name}\`, which this loader does not know`);
     } else if (imp.module === "extern") {

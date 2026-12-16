@@ -145,6 +145,11 @@ function rmtreeRoot(p) {
   return root;
 }
 
+// A `std:wasm` row, which no module this shim loads can import.
+function wasmRefused() {
+  throw new Error("std:wasm is not provided on a JavaScript engine; run it with `vl run`");
+}
+
 // The loader's handle, live from instantiation: the floor reads and builds `u8[]`s and reads
 // `memory` through it.
 let vlh = null;
@@ -565,7 +570,17 @@ const floor = {
       else stdinBuf = Buffer.concat([stdinBuf, chunk.subarray(0, k)]);
     }
   },
+  // `std:wasm`'s rows: defined so the floor is whole, never served. `served` withholds them, so
+  // the loader refuses a module that imports one before it runs, naming `std:wasm` (STD2.7).
+  __wasm_compile__: wasmRefused,
+  __wasm_instantiate__: wasmRefused,
+  __wasm_call__: wasmRefused,
+  __wasm_push__: wasmRefused,
+  __wasm_read__: wasmRefused,
+  __wasm_drop__: wasmRefused,
+  __wasm_error__: wasmRefused,
 };
+const served = Object.fromEntries(Object.entries(floor).filter(([n]) => !n.startsWith("__wasm_")));
 
 function engineVersion() {
   if (globalThis.Deno?.version?.deno) {
@@ -624,7 +639,7 @@ try {
     externs: ext,
     imports: (h) => {
       vlh = h;
-      return floor;
+      return served;
     },
   });
 } catch (e) {

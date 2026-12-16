@@ -22,7 +22,8 @@ position in the table is not part of any emitted module. `build.rs` reads the sa
 `floor` object and `NEEDS` in `scripts/vl-host/src/engine_shim.mjs`, and `deno_permissions` in
 `js_engine.rs`. `floor_drift` and the engine test refuse a name only one side holds. The plain JS
 loader (`runtime/loader.js`) serves the two `std:io` rows: `__io_write__` on its line sinks and
-`__io_read__` from its `stdin` option.
+`__io_read__` from its `stdin` option. It refuses a module that imports any other row before it
+runs, naming the module the row's prefix names ([STD2.7](../spec/std.md#std2-7)).
 
 **One errno, one capture.** `__fs_errno__` reads the last failure. A wasm import answers one
 value, so a call with several results answers one and leaves the rest in a per-instance cell read
@@ -39,7 +40,7 @@ value the block cannot carry before the host sees it, so every host reads the sa
   hand-listed, so a new row can miss one. A host test that runs every row's std export on each
   engine would close it.
 - Child CPU time is unmeasured on the JS engines (`__proc_cpu__` answers -1, std's `null`).
-- The `__wasm_*` rows and `std:wasm` are planned ([`wasm-embed`](proposals/wasm-embed.md)): no
-  host serves them yet. The engine shim will define them but refuse, at load, a module that
-  imports one, naming `std:wasm`; they need no permission entry.
-- The plain JS loader's refusal names the row, not the module its prefix names.
+- Three `__wasm_*` rows are planned with `std:wasm`'s later steps
+  ([`wasm-embed`](proposals/wasm-embed.md)). The native host serves the rest; the engine shim
+  defines them and withholds them, so the loader refuses the module at load, naming `std:wasm`,
+  and they need no permission entry.

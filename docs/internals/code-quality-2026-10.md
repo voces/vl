@@ -260,7 +260,7 @@ mem, ufcs and is; `monoRecheckBegin` stores its marks positionally as `sv[0]`..`
 D1520, D1566, D2241, D2294, D2802, D3062, D3078, D3402, D3746.
 
 **Measured (A1, 2026-10-12).** The first PR's assertion (`probeRollbackArm`, off by default;
-`scripts/probe-rollback-census.ts`) marks 137 tables at each probe's entry and counts every
+`scripts/probe-rollback-census.vl`) marks 137 tables at each probe's entry and counts every
 table whose length moved by its exit. Over 15,287 programs (5,162 `tests/cases`, 1,477
 distilled cells, 8,647 named cells, `compiler/entry.vl`), on c722ff637. A family's count is its
 busiest column; no table ever shrank. "rolls back" is what the site truncates today.
