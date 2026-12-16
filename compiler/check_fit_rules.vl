@@ -466,6 +466,7 @@ import {
   tyTestMemberFit,
   tyTestMembers,
   widenLitTy,
+  writeLandsOnLitMember,
   writeMemberTy,
 } from "./check_relate_core"
 import {
@@ -1553,7 +1554,9 @@ export function matchFloatJoin(ix: i32, matchTy: i32): i32 {
   if ix < 0 || matchTy < 0 { return -1 }
   let j = -1
   if primNameOf(matchTy) == "f64" || tyAt(matchTy) is TyUnion {
-    if !valDiscarded(ix) { j = joinFloatLitTails(ix) }
+    if !valDiscarded(ix) && !joinArmsDeliveredAlone(ix) {
+      j = joinFloatLitTails(ix)
+    }
   }
   if j < 0 { f32JoinRevert(ix) }
   return j
@@ -9864,7 +9867,7 @@ export function listElemsTakeWant(
   const wa = tyAt(nonNullTy(want))
   if !(wa is TyArray) { return -1 }
   const we = tyElemOf(wa)
-  if we < 0 || !joinWidensAMember(nonNullTy(we), elemTy, elems, ets, true) {
+  if we < 0 || !joinWidensAMember(nonNullTy(we), nonNullTy(elemTy), elems, ets, true) {
     return -1
   }
   let i = 0
@@ -9907,6 +9910,35 @@ function joinWidensAMember(
       if am != jw && !tySame(am, jm) { return true }
     }
     i = i + 1
+  }
+  return false
+}
+
+// Whether integer literal arm `arm` of join `j`, typed the number `join`, is delivered alone to
+// the union `j` was handed directly (`litJoinOf`): it lands on a literal member of it apart from the
+// join's, so it keeps its own type rather than adopting the join's (spec T3.1, T3.6).
+function litArmDeliveredAlone(arm: i32, join: i32, j: i32): boolean {
+  if j < 0 || !(joinWantRoot.get(j) ?? false) || !isNumericPrimTy(join) {
+    return false
+  }
+  const bw = joinWantAt.get(j) ?? -1
+  const lt = litTyOfExpr(joinArmTail(arm))
+  if bw < 0 || lt < 0 { return false }
+  const jw = nonNullTy(bw)
+  if !writeLandsOnLitMember(jw, lt) { return false }
+  return !tySame(writeMemberTy(jw, lt), writeMemberTy(jw, join))
+}
+
+// Whether the value `if` or `match` at `j` was handed a union destination directly that holds an
+// integer literal arm's own literal member: its arms are then delivered there one by one, so no
+// float join adopts that literal first (spec T3.6, "these join types apply where there is none").
+export function joinArmsDeliveredAlone(j: i32): boolean {
+  if j < 0 || !(joinWantRoot.get(j) ?? false) { return false }
+  const bw = joinWantAt.get(j) ?? -1
+  if bw < 0 { return false }
+  const jw = nonNullTy(bw)
+  for lf in valueTailLeaves(j) {
+    if writeLandsOnLitMember(jw, litTyOfExpr(lf)) { return true }
   }
   return false
 }
@@ -10581,6 +10613,7 @@ function recCallBuildsFreshRecord(p: i32): boolean {
 // `adoptArmAt` for an arm of `if` or `match` `j` of type `dstTy`, where a call stored as the join is
 // queued as an own-storage delivery too (D15653).
 export function adoptJoinArmAt(x: i32, dstTy: i32, j: i32) {
+  if litArmDeliveredAlone(x, dstTy, j) { return 0 }
   adoptEnterAt(x, dstTy, j, ADOPT_ARM)
   adoptJoinArmIn(x, dstTy)
   adoptLeave()
