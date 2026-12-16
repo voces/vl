@@ -1,0 +1,293 @@
+// `fnrep_early_slots.vl` — FNREP R4-6 step 2b's container-slot producer
+// (`docs/architecture/fnrep/r4-6-slots.md`), acting only through the early decision's two walk
+// hooks. A slot is the row slot its container is stored in, keyed by a storage-free shape: a list
+// element or map value by the container's sealed shape (null stripped, function leaves reduced to
+// their signatures), a record field by its record row (`record_rows.vl`) and name. So the early
+// decision never splits what the IR stores in one row.
+import {
+  ArrayLit,
+  BinExpr,
+  Call,
+  FieldInit,
+  ForIn,
+  FuncDecl,
+  Ident,
+  Index,
+  LoopVar,
+  Member,
+  ObjLit,
+  OptMember,
+  P,
+  Spread,
+  i32ToStr,
+  nodeAt,
+} from "./ast"
+import { TyArray, TyFunc, TyMap, TyNullable, TyObj, TyUnion, T, tyAt } from "./check_types"
+import { nodeTyIxOf } from "./check_node_tys"
+import { parenPeelIx } from "./check_places"
+import { elabFnSetOf } from "./check_elab_cap"
+import { substTyDeep } from "./check_relate_core"
+import { tyCanonSet } from "./emit_ty_seal"
+import { nonNullTy } from "./tyquery"
+import { ekDecl, ekNames, ekTys } from "./emit_elab"
+import { identDeclOf } from "./symbols"
+import { instCallReachFull } from "./inst_call_reach"
+import { recordRowClassOf } from "./record_rows"
+import { methodCallbackElemArg, methodReturnsCell, methodStores } from "./write_sites"
+import { pcFind, pcKid, pcKidSet, pcNewPlace } from "./place_class"
+import {
+  fnrepEarlyExternal,
+  fnrepEarlyMoveInto,
+  fnrepEarlyParamPlace,
+  fnrepEarlyPc,
+  fnrepEarlyResultPlace,
+  fnrepEarlySlotReadHook,
+  fnrepEarlySlotType,
+  fnrepEarlySlotWriteHook,
+  fnrepEarlyUnite,
+} from "./fnrep_early"
+
+// Each row's place, by its storage-free shape key; rebuilt by `fnrepEarlySlotsInstall`.
+let esRow: {[string]: i32} = Map()
+
+// Installs the producer into the early decision's walk, with no rows yet; the driver calls it
+// before each `fnrepDecideEarly`.
+export function fnrepEarlySlotsInstall() {
+  esRow = Map()
+  fnrepEarlySlotWriteHook = esWrite
+  fnrepEarlySlotReadHook = esRead
+  return 0
+}
+
+// Node `x`'s type in frame `k`, substituted at the instance's bindings.
+function esTyAt(x: i32, k: i32): i32 {
+  const t = nodeTyIxOf(x)
+  return if k >= 0 && t >= 0 { substTyDeep(t, ekNames[k], ekTys[k]) } else { t }
+}
+
+// Whether type `t` is a set of functions.
+function esIsFn(t: i32): boolean {
+  return t >= 0 && elabFnSetOf(nonNullTy(t)).length > 0
+}
+
+// The storage-free shape key of container type `t`: null stripped, a record by its row, a
+// function by its signature's shapes alone; `seen` guards a recursive type.
+function esShape(t0: i32, seen: i32[]): string {
+  const t = nonNullTy(t0)
+  if t < 0 || t >= T.tys.length { return "?" }
+  for s in seen {
+    if s == t { return "^" }
+  }
+  seen.push(t)
+  const out = esShapeOf(t, seen)
+  seen.pop()
+  return out
+}
+
+// `esShape`'s key of type `t` itself, its parts keyed under `seen`.
+function esShapeOf(t: i32, seen: i32[]): string {
+  const a = tyAt(t)
+  if a is TyArray { return "[" + esShape(a.aElem, seen) + "]" }
+  if a is TyMap { return "{" + esShape(a.mKey, seen) + ":" + esShape(a.mVal, seen) + "}" }
+  if a is TyObj { return "R" + recordRowClassOf(t) }
+  if a is TyFunc {
+    let s = "F("
+    for p in a.fnParamTypes { s = s + esShape(p, seen) + "," }
+    return s + ")" + esShape(a.fnRet, seen)
+  }
+  if a is TyUnion {
+    let s = "U("
+    for m in a.uMembers { s = s + esShape(m, seen) + "|" }
+    return s + ")"
+  }
+  if a is TyNullable { return esShape(a.nInner, seen) }
+  return "#" + i32ToStr(tyCanonSet(t))
+}
+
+// The row slot `step` of container type `t` (`e`, `m` or `f:<name>`), minted once per row.
+function esSlot(t: i32, step: string): i32 {
+  const pc = fnrepEarlyPc()
+  const key = esShape(t, [])
+  let r = esRow[key] ?? -1
+  if r < 0 {
+    r = pcNewPlace(pc)
+    esRow[key] = r
+  }
+  const root = pcFind(pc, r)
+  let s = pcKid(pc, root, step)
+  if s < 0 {
+    s = pcNewPlace(pc)
+    pcKidSet(pc, root, step, s)
+  }
+  return s
+}
+
+// The type a container of type `t` holds at `step`, or -1.
+function esSlotTy(t0: i32, step: string): i32 {
+  const t = nonNullTy(t0)
+  const a = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  if step == "e" && a is TyArray { return a.aElem }
+  if step == "m" && a is TyMap { return a.mVal }
+  if a is TyObj && step.length > 2 && step.slice(0, 2) == "f:" {
+    const i = a.objFieldIx[step.slice(2, step.length)] ?? -1
+    return if i >= 0 { a.objFieldTypes[i] } else { -1 }
+  }
+  return -1
+}
+
+// The step a container of type `t` stores a cell at: `e` for a list, `m` for a map's value.
+function esCellStep(t0: i32): string {
+  const t = nonNullTy(t0)
+  const a = if t >= 0 && t < T.tys.length { tyAt(t) } else { null }
+  return if a is TyArray { "e" } else if a is TyMap { "m" } else { "" }
+}
+
+// The slot of container type `t` at `step` where it holds functions there, typed; else -1.
+function esFnSlot(t: i32, step: string): i32 {
+  const st = esSlotTy(t, step)
+  if !esIsFn(st) { return -1 }
+  const p = esSlot(t, step)
+  fnrepEarlySlotType(p, st)
+  return p
+}
+
+// The slot place moved value `v` reads in frame `k`, or -1: an element or field read, a method
+// returning one of its receiver's cells, or a list loop's variable.
+function esRead(v0: i32, k: i32): i32 {
+  const v = parenPeelIx(v0)
+  const n = if v >= 0 && v < P.nodes.length { nodeAt(v) } else { null }
+  if n is Index { return esFnSlot(esTyAt(n.idxArr, k), esCellStep(esTyAt(n.idxArr, k))) }
+  if n is Member { return esFnSlot(esTyAt(n.memObj, k), "f:" + n.memProp) }
+  if n is OptMember { return esFnSlot(esTyAt(n.omObj, k), "f:" + n.omProp) }
+  if n is Call {
+    const cf = parenPeelIx(n.callFn)
+    const cm = if cf >= 0 && cf < P.nodes.length { nodeAt(cf) } else { null }
+    if cm is Member && methodReturnsCell(cm.memProp) {
+      const rt = esTyAt(cm.memObj, k)
+      return esFnSlot(rt, esCellStep(rt))
+    }
+  }
+  if n is Ident {
+    const d = identDeclOf(v)
+    const lv = if d >= 0 && d < P.nodes.length { nodeAt(d) } else { null }
+    const lo = if lv is LoopVar && lv.lvSlot == 0 { lv.lvLoop } else { -1 }
+    const lp = if lo >= 0 && lo < P.nodes.length { nodeAt(lo) } else { null }
+    if lp is ForIn {
+      const it = esTyAt(lp.fiIter, k)
+      if esCellStep(it) == "e" { return esFnSlot(it, "e") }
+    }
+  }
+  return -1
+}
+
+// At node `x` of frame `k`, moves each value `x` writes into a container slot into that slot: a
+// literal's elements and fields, an element or field assignment, a storing method's argument, and
+// a callback method's receiver elements into its callback's parameter.
+function esWrite(x: i32, k: i32): i32 {
+  const n = if x >= 0 && x < P.nodes.length { nodeAt(x) } else { null }
+  if n is ArrayLit {
+    const p = esFnSlot(esTyAt(x, k), "e")
+    if p < 0 { return 0 }
+    for e in n.arrElems {
+      const en = if e >= 0 && e < P.nodes.length { nodeAt(e) } else { null }
+      if en is Spread {
+        const q = esFnSlot(esTyAt(en.spdArg, k), "e")
+        if q >= 0 { fnrepEarlyUnite(p, q) } else { fnrepEarlyExternal(p, "slot-spread") }
+      } else {
+        fnrepEarlyMoveInto(p, e)
+      }
+    }
+  }
+  if n is ObjLit {
+    const rt = esTyAt(x, k)
+    for f in n.objFields {
+      const fi = if f >= 0 && f < P.nodes.length { nodeAt(f) } else { null }
+      if fi is FieldInit {
+        const p = esFnSlot(rt, "f:" + fi.fiName)
+        if p >= 0 { fnrepEarlyMoveInto(p, fi.fiValue) }
+      }
+    }
+  }
+  if n is BinExpr && n.binOp == "=" {
+    const l = parenPeelIx(n.binLeft)
+    const ln = if l >= 0 && l < P.nodes.length { nodeAt(l) } else { null }
+    if ln is Index || ln is Member || ln is OptMember {
+      const p = esRead(l, k)
+      if p >= 0 { fnrepEarlyMoveInto(p, n.binRight) }
+    }
+  }
+  if n is Call { esCallWrites(x, n, k) }
+  return 0
+}
+
+// A call's container moves at node `x` (call `n`) of frame `k`: a storing method's value into its
+// receiver's cell, a callback method's receiver elements into its callback's element parameter and
+// the callback's result into the call's result elements, and a container leaving for a call that
+// reaches no instance escapes whole.
+function esCallWrites(x: i32, n: Call, k: i32) {
+  const cf = parenPeelIx(n.callFn)
+  const cm = if cf >= 0 && cf < P.nodes.length { nodeAt(cf) } else { null }
+  if cm is Member {
+    const rt = esTyAt(cm.memObj, k)
+    const step = esCellStep(rt)
+    if step != "" && methodStores(cm.memProp) && n.callArgs.length > 0 {
+      const p = esFnSlot(rt, step)
+      // A map's `set` stores its last argument; a list's append stores each.
+      if p >= 0 && step == "m" {
+        fnrepEarlyMoveInto(p, n.callArgs[n.callArgs.length - 1])
+      } else if p >= 0 {
+        for a in n.callArgs { fnrepEarlyMoveInto(p, a) }
+      }
+      return 0
+    }
+    const ei = methodCallbackElemArg(cm.memProp)
+    if ei >= 0 && step == "e" {
+      const p = esFnSlot(rt, "e")
+      const out = esFnSlot(esTyAt(x, k), "e")
+      for a in n.callArgs {
+        const av = parenPeelIx(a)
+        const an = if av >= 0 && av < P.nodes.length { nodeAt(av) } else { null }
+        const ad = if an is FuncDecl { av } else if an is Ident { identDeclOf(av) } else { -1 }
+        let kk = 0
+        while ad >= 0 && kk < ekDecl.length {
+          if ekDecl[kk] == ad {
+            if p >= 0 { fnrepEarlyUnite(p, fnrepEarlyParamPlace(kk, ei)) }
+            if out >= 0 { fnrepEarlyUnite(out, fnrepEarlyResultPlace(kk)) }
+          }
+          kk = kk + 1
+        }
+      }
+      return 0
+    }
+  }
+  if instCallReachFull(x, k).length > 0 { return 0 }
+  for a in n.callArgs { esEscape(esTyAt(a, k), []) }
+  return 0
+}
+
+// Makes every function-holding row slot of container type `t` external: its value leaves for a
+// place the decision does not choose.
+function esEscape(t0: i32, seen: i32[]) {
+  const t = nonNullTy(t0)
+  if t < 0 || t >= T.tys.length { return 0 }
+  for s in seen {
+    if s == t { return 0 }
+  }
+  seen.push(t)
+  const a = tyAt(t)
+  const steps: string[] = []
+  if a is TyArray { steps.push("e") }
+  if a is TyMap { steps.push("m") }
+  if a is TyObj {
+    for f in a.objFieldNames { steps.push("f:" + f) }
+  }
+  for s in steps {
+    const st = esSlotTy(t, s)
+    if esIsFn(st) {
+      fnrepEarlyExternal(esFnSlot(t, s), "slot-escape")
+    } else {
+      esEscape(st, seen)
+    }
+  }
+  return 0
+}
