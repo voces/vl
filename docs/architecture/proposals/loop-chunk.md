@@ -48,7 +48,13 @@ baseline tier for its whole life (`arith/convert` runs about 3.7 times its optim
 - **Kept out of line:** the step stages the chunk set with the module, and the rung's argument
   list (`optRungArgv`) writes `--no-inline` for every chunk. Binaryen inlines a single-caller
   function whatever loops it holds, which would put the loop back.
-- **Target:** the step runs only for a module built for a JavaScript engine (open question 1).
+- **Target:** the step runs for every module except one compiled in memory for the host's own
+  wasmtime run (`vl run` with its default engine), which the host reports as an option bit of
+  `optPipeStart` (`O_*`); the host reports the run, the seed decides. `vl build`, `vl run` on a
+  JavaScript engine and the playground chunk. Coordinator's ruling: a built module's consumers
+  are mostly JavaScript hosts, and wasmtime pays the counter's cost without the class, so the
+  in-memory wasmtime run, the one build whose engine is known to be wasmtime, does not chunk. No
+  opt-out flag until a consumer of a built module on wasmtime asks for one.
 
 ## Entry points
 
@@ -87,6 +93,4 @@ output.
 
 ## Open questions
 
-1. **Target.** `vl run` knows its engine and the playground builds for a browser; `vl build`
-   writes one module for every host. Whether `vl build` chunks by default, and whether a flag
-   opts out, is the coordinator's ruling.
+None.
