@@ -341,7 +341,6 @@ import {
   IsExpr,
   LetDecl,
   LoopVar,
-  walkLoopVars,
   MC_RUNG_BUILTIN,
   MatchExpr,
   Member,
@@ -390,6 +389,7 @@ import {
   markArithRegion,
   mkArrayLit,
   mkAsExpr,
+  mkBareBlockIf,
   mkBinary,
   mkBlock,
   mkBool,
@@ -400,17 +400,14 @@ import {
   mkForInCopy,
   mkForRange,
   mkFunc,
-  mkBareBlockIf,
   mkIdent,
-  mkNum,
-  mkStr,
-  walkFieldRowOf,
   mkIf,
   mkIndex,
   mkIsExpr,
   mkIsExprNeg,
   mkLet,
   mkMember,
+  mkNum,
   mkObjLit,
   mkOptMember,
   mkParam,
@@ -418,6 +415,7 @@ import {
   mkPreIncr,
   mkReturn,
   mkSpread,
+  mkStr,
   mkTplHole,
   mkUnary,
   mkWhileAs,
@@ -438,11 +436,12 @@ import {
   tsMentionsAnyName,
   ufcsAliasAtSite,
   ufcsSiteCarry,
+  walkFieldRowOf,
+  walkLoopVars,
 } from "./ast"
 // Monomorphization rewrites a call's callee name on a node the arena already holds;
 // `compiler/symbols.vl` is the discipline that in-place write follows.
 import {
-  identSet,
   IDENT_DROP_MONO_CALLEE,
   declOrigOf,
   fnOnlyReturnsParam,
@@ -450,6 +449,7 @@ import {
   identDeclOf,
   identFrom,
   identFromDecl,
+  identSet,
   instTemplateNote,
   memberIsTypeBound,
   memberMethodOf,
@@ -774,13 +774,8 @@ import {
   elabInstSpelling,
   elabInstTyAt,
   elabIsBundleTy,
-  elabNodeCopyKeyOf,
-  elabNodeCopyNote,
-  elabWalkFieldAt,
-  elabWalkVarText,
   elabKeyAt,
   elabKeyAtPos,
-  elabWalkCopiesAt,
   elabKeyBodyRefused,
   elabLamInheritedOwn,
   elabLamKeyOf,
@@ -791,6 +786,8 @@ import {
   elabMakerTwinHeld,
   elabMemberKeyAt,
   elabMemberKeyAtTys,
+  elabNodeCopyKeyOf,
+  elabNodeCopyNote,
   elabNodeRepAt,
   elabNodeTyAgreed,
   elabNodeTyAt,
@@ -826,11 +823,14 @@ import {
   elabTyParamReachesSpelling,
   elabTyParamSeedParam,
   elabUnboundTpTy,
+  elabWalkCopiesAt,
+  elabWalkFieldAt,
   elabWalkKidRet,
   elabWalkNarrowedTy,
   elabWalkPop,
   elabWalkPush,
   elabWalkTy,
+  elabWalkVarText,
   elabWidenedRet,
   elabWrittenSlotTy,
   litRepTyAt,
@@ -3385,11 +3385,10 @@ function monoTyAllStringy(u: i32): boolean {
   return true
 }
 
-// The copies of field walk `walk`'s statements `stmts` (functions.md T9.12) in the instance being
-// cloned: one `true` branch per field, each a deep copy cloned at the copy's key, whose `x.[f]` reads the
-// field by name and whose `f.name` and `f.index` are literals; `outer` maps the bindings an
-// enclosing copy declared to its copies. Each copied node records its copy's
-// key (`elabNodeCopyNote`), so no node stands for two copies.
+// Field walk `walk`'s statements `stmts` (functions.md T9.12) unrolled in the instance being cloned:
+// one `true` branch per field, a deep copy at the copy's key reading `x.[f]` by name, with literal
+// `f.name` and `f.index`. Each copied node records its copy (`elabNodeCopyNote`), so no node stands
+// for two copies; `outer` maps the bindings an enclosing copy declared to their copies.
 function monoWalkUnroll(
   walk: i32,
   stmts: i32[],
@@ -3402,7 +3401,9 @@ function monoWalkUnroll(
   const blocks: i32[] = []
   const cs = elabWalkCopiesAt(walk, elabWalkTop())
   if cs == null {
-    emitFail("emitProgram: internal: a field walk with no field list at this instance")
+    emitFail(
+      "emitProgram: internal: a field walk with no field list at this instance",
+    )
     return blocks
   }
   for c in cs {
@@ -3480,7 +3481,15 @@ function monoWalkCopyGo(
       // A walk inside the copy unrolls at the copy's key.
       const lv = nodeAt(n.blkStmts[i])
       if lv is LoopVar && lv.lvSlot == 0 && walkLoopVars.has(lv.lvLoop) {
-        for u in monoWalkUnroll(lv.lvLoop, n.blkStmts.slice(i + 2), typarams, bN, bT, n.pos, decls) {
+        for u in monoWalkUnroll(
+          lv.lvLoop,
+          n.blkStmts.slice(i + 2),
+          typarams,
+          bN,
+          bT,
+          n.pos,
+          decls,
+        ) {
           out.push(u)
         }
         return mkBlock(out, n.pos)
@@ -3507,17 +3516,25 @@ function monoWalkCopyGo(
   }
   if n is WhileStmt {
     const cond = monoWalkCopy(n.whileCond, c, typarams, bN, bT, decls)
-    return mkWhileAs(n, cond, monoWalkCopy(n.whileBody, c, typarams, bN, bT, decls))
+    return mkWhileAs(
+      n,
+      cond,
+      monoWalkCopy(n.whileBody, c, typarams, bN, bT, decls),
+    )
   }
   if n is RetStmt {
     return mkReturn(monoWalkCopy(n.retArg, c, typarams, bN, bT, decls), n.pos)
   }
   if n is ForIn || n is ForRange || n is MatchExpr || n is FuncDecl {
-    emitFail("emitProgram: a field walk's body holding a loop over a collection, a value match or a function is not unrolled yet")
+    emitFail(
+      "emitProgram: a field walk's body holding a loop over a collection, a value match or a function is not unrolled yet",
+    )
     return ix
   }
   const kids: i32[] = []
-  for k in monoExprKids(ix) { kids.push(monoWalkCopy(k, c, typarams, bN, bT, decls)) }
+  for k in monoExprKids(ix) {
+    kids.push(monoWalkCopy(k, c, typarams, bN, bT, decls))
+  }
   return if kids.length > 0 { monoExprRemake(ix, kids) } else { ix }
 }
 
@@ -3540,7 +3557,15 @@ function monoCloneBodyRaw(
         // A field walk's statements, from its leading loop variables on, unroll into its copies.
         const lv = nodeAt(n.blkStmts[i])
         if lv is LoopVar && lv.lvSlot == 0 && walkLoopVars.has(lv.lvLoop) {
-          for u in monoWalkUnroll(lv.lvLoop, n.blkStmts.slice(i + 2), typarams, bN, bT, n.pos, Map()) {
+          for u in monoWalkUnroll(
+            lv.lvLoop,
+            n.blkStmts.slice(i + 2),
+            typarams,
+            bN,
+            bT,
+            n.pos,
+            Map(),
+          ) {
             ns.push(u)
           }
           return mkBlock(ns, n.pos)
