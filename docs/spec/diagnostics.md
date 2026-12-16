@@ -189,6 +189,7 @@ sources (`compiler/`, `std/`) are not listed: they report nothing on other progr
 | `dead-coalesce-left` | warning | `x ?? d` where `x` is only `null`; the result is always `d` |
 | `dead-optional-chain` | warning | `x?.f` or `x?.f(…)` where `x` is only `null`; the expression is always `null` |
 | `dead-non-null-assertion` | warning | `x!` where `x` cannot hold `null` ([expressions.md §E8.8](expressions.md#e8-8)) |
+| `fraction-exact-cast` | warning | `q as! T` where `q` is a float `/` and `T` an integer type: a quotient is whole only by chance, so the cast traps on most values; the note names `floor`, `nearest` and `trunc` |
 | `dead-null-test` | warning | `x == null` or `x != null` where `x` cannot hold `null`; the compare answers its constant |
 | `prefer-const` | info | a `let` never reassigned |
 | `prefer-interpolation` | info | a string built with `+` from three or more pieces that are string literals |
