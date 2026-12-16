@@ -5,8 +5,8 @@
 **Status:** partial
 
 **Invariant.** A union value's layout is a pure function of its type (a tag and payload box, a
-niche discipline for a nullable, an interned atom for a string-literal union, a record arm that is
-its own box by heap prefix), `is` reads the tag, or the niche or atom that stands in its place, and
+niche discipline for a nullable, an interned atom for a string-literal union, an arm whose heap
+carries its tag being its own box), `is` reads the tag, or the niche or atom that stands in its place, and
 a union value delivered at another union type is retagged by a function of the two types alone,
 since one box rep serves every union; a box of numbers delivered at a number is converted at the
 member it holds, by a function of its type past its null test and the destination's.
@@ -46,11 +46,13 @@ monomorphization. No reader re-derives it from a spelling.
 5. **The box, and record arms by heap prefix.** Every union's valtype is `(ref null $uBox)`, where
    `$uBox` is the tag-only root `(sub (struct i32))`. A record arm whose heap carries its tag at
    field 0 subtypes the root and is its own box (`armSelfBoxed`): nothing wraps it, and a narrowed
-   read is one `ref.cast` of the value itself. A scalar arm is its own box the same way: a value
-   box, the one heap per scalar kind that holds an `i32`, `i64`, `f32` or `f64` wherever a
-   reference must (`compiler/emit_rep.vl:vbHeapIdxOfKind`), carries its kind's fixed tag at field
-   0 and subtypes the root, `(sub $uBox (struct i32 <scalar>))`, so a number or `boolean` in a
-   mixed union is one allocation. Every other arm (a string, a list, a map, a closure) sits in
+   read is one `ref.cast` of the value itself. An arm whose heap carries its tag at field 0
+   (`compiler/emit_bytes.vl:vidHeapSet`: a union record's heap, or a value box) subtypes the root
+   and is its own box; the id is written only by `fbStructNewHead`, and a read is static where
+   `vidHeapStatic` holds, else through `__box_payload__`. A value box is the one heap per scalar
+   kind that holds a scalar wherever a reference must (`compiler/emit_rep.vl:vbHeapIdxOfKind`),
+   `boolean` on its own, so its id is its kind's fixed tag and a number or `boolean` in a mixed
+   union is one allocation. Every other arm (a string, a list, a map, a closure, a `v128`) sits in
    `$uBoxP`, `(sub $uBox (struct i32 anyref))`. A record arm's fields are its record's struct row
    ([records](../records/README.md)); a wider record delivered into the union is the same
    reference, as the arm's prefix subtype.
@@ -101,6 +103,8 @@ member, and the union then never holds a value.
 ## Interface
 
 - **Producers** (write the fact): `compiler/emit_rep.vl:unionRepClassOfTy` (the layout class),
+  `compiler/emit_bytes.vl:vidHeapSet` (a heap that carries its tag) and
+  `compiler/emit_bytes.vl:fbStructNewHead` (the one writer of that id),
   `compiler/emit_rep.vl:rtOfUnion` (the rep node), `compiler/check_ty_rep.vl:nulDisciplineOfTy`
   (niches), `compiler/emit_lit_atoms.vl:internAtom` (atom ids),
   `compiler/emit_collect.vl:assignTags` (variant tags), `compiler/emit_rep.vl:scalarTagOfKind`
@@ -119,8 +123,9 @@ member, and the union then never holds a value.
   `compiler/ir_union.vl:unionArmOf` (one member's tag, payload rep and payload read, a record
   member's through `injectRecArm`, for a compare's `$eq`) and `unionRecArmsNamed` (whether a
   member names every record arm),
-  `compiler/wasmEmit.vl:armSelfBoxed` (whether an arm is its own box, a record arm by its heap's
-  prefix and a scalar arm always),
+  `compiler/emit_bytes.vl:vidHeapStatic` (whether an arm's payload is read statically) and
+  `compiler/wasmEmit.vl:boxPayloadAs` (the payload read at an arm heap),
+  `compiler/wasmEmit.vl:armSelfBoxed` (the record-variant view of an id-carrying heap),
   `compiler/wasmEmit.vl:armElemRowOf` (the arm a per-arm read's element enters, through
   `compiler/ir_union.vl:injectRecArm` for a record),
   `compiler/ir.vl:RTest` (the IR's tag compare).
@@ -149,8 +154,8 @@ member, and the union then never holds a value.
 - `compiler/check_ty_rep.vl:nulDisciplineOfTy`: the niche discipline of a nullable, exhaustive over types.
 - `compiler/emit_collect.vl:assignTags`: the module-wide tag of every record variant.
 - `compiler/emit_rep.vl:scalarTagOfKind`: the one home of the atom-kind to tag table.
-- `compiler/wasmEmit.vl:armSelfBoxed`: the layout test for an arm that is its own box, a record
-  or a scalar.
+- `compiler/emit_bytes.vl:vidHeapSet`: an arm heap that carries its tag, a record's or a value
+  box's, and so is its own box; `fbStructNewHead` writes the id.
 - `compiler/ir.vl:RTest`: the IR node that compares a box's tag.
 - `compiler/ir_union.vl:unionRetagOf`: the retag between two union types, from the type pair.
 
@@ -169,7 +174,7 @@ member, and the union then never holds a value.
 ## Prevents by construction
 
 Two sites disagreeing on how a value of one union type is laid out, or on which tag one arm
-carries; and a delivery between two union types that one owner of the retag covers and another
+carries, or a value box whose id disagrees with the tag of the arm it is delivered under; and a delivery between two union types that one owner of the retag covers and another
 misses, so the box keeps a tag the destination reads as a different member; and a union whose
 members share one representation held by a binding or a tag read the checker admits; and a box
 of numbers delivered at a number that one delivery site converts and another refuses.
@@ -182,7 +187,13 @@ the rep, and several conversions between disciplines are missing.
 - A record arm's payload read is decided twice: `compiler/wasmEmit.vl:boxPayloadAs` (with the
   `vidHeapStatic` fast path) and `compiler/ir_union.vl:unionArmOf`'s `uaRead`, both from
   `vidHeapIs`; they agree because the run-time payload test answers wherever a static read would.
-  Removed by one `recArmPayloadRead(h)` both read.
+  A scalar arm's read is the same pair, and `compiler/ir_helper.vl:eqArmPayload` reads it through
+  `uaRead`. Removed by one `armPayloadRead(h)` both read, for every arm heap.
+- A `v128` arm stays in `$uBoxP` around its value box; removed by giving its value box its tag
+  as the other scalar kinds have.
+- A module-scope union constant a const expression wraps sets `vidConstBoxed`, which turns static
+  arm reads off module-wide; removed by a const-expression site building an id-carrying heap
+  directly.
 - A union an instance mints where no key judgement closes its parameters reaches the emitter (the
   [`inst`](../inst/README.md) gaps); removed with them. A union one instance's key binds and another
   instance's template spells is reported at both calls; removed when the call-time and key-time
