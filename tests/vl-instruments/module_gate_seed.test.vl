@@ -1,0 +1,124 @@
+// The module-arming gate as the JS hosts read it: the seed's `srcNeedsModules` export over the
+// staged entry (compiler/cli_util.vl's `cliNeedsModules`). The LSP, the playground and the
+// censuses call it instead of a copy of their own, so it answers every row of the shared table
+// `tests/fixtures/module-gate-cases.tsv` here, against its `arms` column. The table's `native`
+// column, and the Rust host's mirror, are graded by tests/vl/module_gate.test.vl.
+
+import { fail, it } from "std:test"
+import { WasmInstance } from "std:wasm"
+import { IoError, readTextFile } from "std:fs"
+import { join, split, startsWith } from "std:str"
+import { env } from "../vl/support/harness"
+import { call, freshSeed, push } from "../vl/support/seed"
+
+type Row = { name: string, arms: boolean, source: string }
+
+// A `source` cell with its `\n`, `\t` and `\\` escapes undone (the table's header).
+function unescape(s: string): string {
+  let out = ""
+  let i = 0
+  while i < s.length {
+    if s[i] == 92 && i + 1 < s.length {
+      const n = s[i + 1]
+      if n == 110 || n == 116 || n == 92 {
+        if n == 110 { out = out + "\n" }
+        else if n == 116 { out = out + "\t" }
+        else { out = out + "\\" }
+        i = i + 2
+        continue
+      }
+    }
+    out = out + s.slice(i, i + 1)
+    i = i + 1
+  }
+  return out
+}
+
+function rows(): Row[] {
+  const s = env("VL_STD")
+  const path = s.slice(0, s.length - 4)
+    + "/tests/fixtures/module-gate-cases.tsv"
+  const t = readTextFile(path)
+  if t is IoError { fail("could not read " + path + ": " + t.msg) }
+  const out: Row[] = []
+  for l in split(t, "\n") {
+    if l == "" || startsWith(l, "#") { continue }
+    const f = split(l, "\t")
+    out.push({ name: f[0], arms: f[1] == "true", source: unescape(f[3]) })
+  }
+  return out
+}
+
+let shared: WasmInstance | null = null
+
+// The gate's answer for `source` on one instance for the file, staged as every JS host stages
+// it: `srcReset`, then `srcPush`.
+function gate(source: string): boolean {
+  let i = shared
+  if i == null {
+    i = freshSeed()
+    shared = i
+  }
+  const _s = call(i, "srcReset", [])
+  push(i, "srcPush", source)
+  return call(i, "srcNeedsModules", []) != 0
+}
+
+it(
+  "module-gate-seed: srcNeedsModules answers every row of the shared table",
+  () => {
+    const bad: string[] = []
+    for r in rows() {
+      const got = gate(r.source)
+      if got != r.arms {
+        bad.push("\"" + r.name + "\": want \{r.arms}, got \{got}")
+      }
+    }
+    if bad.length > 0 {
+      fail("srcNeedsModules disagrees:\n  " + join(bad, "\n  "))
+    }
+  },
+)
+
+// Each arming reason on its own, and the spellings that must never arm: a hole arms in a plain
+// string as in a template; a bare `{` or a `${` in a string is data (home-method rows are in the
+// shared table).
+it(
+  "module-gate-seed: each arming reason arms alone, and data never arms",
+  () => {
+    const srcs = [
+      "export { a } from \"./x\"\n",
+      "print(\"v=\\{x}\")\n",
+      "print(\"{plain}\")\n",
+      "print(\"${x}\")\n",
+    ]
+    const wants = [true, true, false, false]
+    let k = 0
+    while k < srcs.length {
+      const got = gate(srcs[k])
+      if got != wants[k] {
+        fail("srcNeedsModules(" + srcs[k] + "): want \{wants[k]}, got \{got}")
+      }
+      k = k + 1
+    }
+  },
+)
+
+// The staged source is the one the gate reads: a check of an importing entry then a plain one
+// (and the reverse) on one instance answers each for its own text.
+it(
+  "module-gate-seed: the gate reads the entry staged now, not the previous one",
+  () => {
+    const imp = "import { a } from \"./x\"\nprint(a)\n"
+    const plain = "print(1)\n"
+    const seq = [imp, plain, plain, imp]
+    const wants = [true, false, false, true]
+    let k = 0
+    while k < seq.length {
+      if gate(seq[k]) != wants[k] {
+        fail("stale gate: " + seq[k] + " answered \{!wants[k]}")
+      }
+      k = k + 1
+    }
+  },
+)

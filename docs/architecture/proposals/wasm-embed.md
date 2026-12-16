@@ -249,7 +249,7 @@ Each step lands its exports together with the consumer that needs them.
 1. `compileWasm`, `instantiateWasm` ("none"), `callWasm`, `callWasmVoid`, `pushWasmCodePoints`,
    `readWasmBytes` and `dropWasm`, with STD2.7 and STD3.8. This step ports `pin-guard-census`,
    `probe-rollback-census`, `pin_guard`, `probe_rollback`, then `cli_args_entry` and the
-   import-free seed suites.
+   import-free seed suites ([consumers](wasm-embed-consumers.md) names those still to port).
 2. `shared-instance-diff` and `shared_instance_diff`. Their `--jobs` mode starts its shards at
    once, which `std:process` cannot do yet; until it can, the workflow starts the shards.
 3. `wasmGlobal` and "program" with `wasmStdout`: `alloc-census` in both modes, after which its
