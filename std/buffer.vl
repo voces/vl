@@ -79,6 +79,25 @@ function refuse(byteLength: i32): never {
   )
 }
 
+// Traps naming accessor `fn` and the index `i` outside `[0, length)`; one cold call per accessor.
+function indexRefuse(fn: string, i: i32, length: i32): never {
+  __trap__("std:buffer.\{fn}: index \{i} is outside [0, \{length})")
+}
+
+// Traps naming view `fn` and the `count` elements at byte `off` not inside a `Buf` of `length`.
+function rangeRefuse(fn: string, off: i32, count: i32, length: i32): never {
+  __trap__(
+    "std:buffer.\{fn}: \{count} elements at byte \{off} are not inside a buffer of \{length} bytes",
+  )
+}
+
+// Traps naming the `mark` `bufferRelease` refuses: not one `bufferMark` returned.
+function markRefuse(mark: i32): never {
+  __trap__(
+    "std:buffer.bufferRelease: \{mark} is not a mark `bufferMark` returned",
+  )
+}
+
 // Reserve `n` zero-filled bytes and describe them; a byte reclaimed by `bufferRelease` holds what
 // was written there. Traps naming the length, and the limit that refused it, on a negative length
 // or past the heap limit or the memory's max. Growing the memory detaches (unshared) or outgrows
@@ -160,8 +179,8 @@ export function bufferRelease(mark: i32) {
   const heap = __heap_base__()
   if __memory_shared__() {
     const first = heap + 8
-    if mark < first { __trap__() }
-    if (mark & 7) != 0 { __trap__() }
+    if mark < first { markRefuse(mark) }
+    if (mark & 7) != 0 { markRefuse(mark) }
     const page = heap >> PAGE_SHIFT
     if page >= __memory_size__() && page >= __memory_grow__(0) { return }
     while true {
@@ -180,9 +199,9 @@ export function bufferRelease(mark: i32) {
       }
     }
   }
-  if mark < heap { __trap__() }
-  if mark > heap + bumpOff { __trap__() }
-  if (mark & 7) != 0 { __trap__() }
+  if mark < heap { markRefuse(mark) }
+  if mark > heap + bumpOff { markRefuse(mark) }
+  if (mark & 7) != 0 { markRefuse(mark) }
   // Unshared, the pointer falls only here, so its peak is taken here and not in `Buffer`.
   if heap + bumpOff > bumpPeak { bumpPeak = heap + bumpOff }
   bumpOff = mark - heap
@@ -395,113 +414,111 @@ export type U16Base = new i32
 // Check that `count` 4-byte elements starting at BYTE offset `off` lie inside
 // `self`, and answer their address. Taken once per view, which is what lets
 // each access check only `0 <= i < length`. An empty view is in range.
-function view4Base(self: Buf, off: i32, count: i32): i32 {
-  if off < 0 { __trap__() }
-  if count < 0 { __trap__() }
-  if count > MAX_COUNT_4 { __trap__() }
+function view4Base(self: Buf, off: i32, count: i32, fn: string): i32 {
+  if off < 0 { rangeRefuse(fn, off, count, self.length) }
+  if count < 0 { rangeRefuse(fn, off, count, self.length) }
+  if count > MAX_COUNT_4 { rangeRefuse(fn, off, count, self.length) }
   const bytes = count << 2
   const end = off + bytes
-  if end < off { __trap__() }
-  if end > self.length { __trap__() }
+  if end < off { rangeRefuse(fn, off, count, self.length) }
+  if end > self.length { rangeRefuse(fn, off, count, self.length) }
   return self.base + off
 }
 
 // `view4Base` for an element of `1 << shift` bytes, `shift` being 0 or 1.
-function viewNarrowBase(self: Buf, off: i32, count: i32, shift: i32): i32 {
-  if off < 0 { __trap__() }
-  if count < 0 { __trap__() }
-  if count > (2147483647 >> shift) { __trap__() }
+function viewNarrowBase(
+  self: Buf,
+  off: i32,
+  count: i32,
+  shift: i32,
+  fn: string,
+): i32 {
+  if off < 0 { rangeRefuse(fn, off, count, self.length) }
+  if count < 0 { rangeRefuse(fn, off, count, self.length) }
+  if count > (2147483647 >> shift) { rangeRefuse(fn, off, count, self.length) }
   const end = off + (count << shift)
-  if end < off { __trap__() }
-  if end > self.length { __trap__() }
+  if end < off { rangeRefuse(fn, off, count, self.length) }
+  if end > self.length { rangeRefuse(fn, off, count, self.length) }
   return self.base + off
 }
 
 // `count` f32 elements starting at byte `off`. Traps unless the whole range
 // lies inside `self`. A `count` of 0 is in range and satisfies no index.
 export function f32view(self: Buf, off: i32, count: i32): F32View {
-  const b = view4Base(self, off, count)
+  const b = view4Base(self, off, count, "f32view")
   return { base: b, length: count }
 }
 
 // `count` i32 elements starting at byte `off`. Traps unless the whole range
 // lies inside `self`. A `count` of 0 is in range and satisfies no index.
 export function i32view(self: Buf, off: i32, count: i32): I32View {
-  const b = view4Base(self, off, count)
+  const b = view4Base(self, off, count, "i32view")
   return { base: b, length: count }
 }
 
 // `count` bytes starting at byte `off`. Traps unless the whole range lies
 // inside `self`. A `count` of 0 is in range and satisfies no index.
 export function u8view(self: Buf, off: i32, count: i32): U8View {
-  const b = viewNarrowBase(self, off, count, 0)
+  const b = viewNarrowBase(self, off, count, 0, "u8view")
   return { base: b, length: count }
 }
 
 // `count` halfwords starting at byte `off`. Traps unless all `2*count` bytes
 // lie inside `self`; an odd `off` works here but cannot back a host `Uint16Array`.
 export function u16view(self: Buf, off: i32, count: i32): U16View {
-  const b = viewNarrowBase(self, off, count, 1)
+  const b = viewNarrowBase(self, off, count, 1, "u16view")
   return { base: b, length: count }
 }
 
 // Element `i` of an f32 view. Traps on an index outside `[0, length)`.
 export function getF32(self: F32View, i: i32): f32 {
-  if i < 0 { __trap__() }
-  if i >= self.length { __trap__() }
+  if i < 0 || i >= self.length { indexRefuse("getF32", i, self.length) }
   return __load_f32__(self.base + (i << 2))
 }
 
 // Write element `i` of an f32 view. Traps on an index outside `[0, length)`.
 export function setF32(self: F32View, i: i32, v: f32) {
-  if i < 0 { __trap__() }
-  if i >= self.length { __trap__() }
+  if i < 0 || i >= self.length { indexRefuse("setF32", i, self.length) }
   __store_f32__(self.base + (i << 2), v)
 }
 
 // Element `i` of an i32 view. Traps on an index outside `[0, length)`.
 export function getI32(self: I32View, i: i32): i32 {
-  if i < 0 { __trap__() }
-  if i >= self.length { __trap__() }
+  if i < 0 || i >= self.length { indexRefuse("getI32", i, self.length) }
   return __load_i32__(self.base + (i << 2))
 }
 
 // Write element `i` of an i32 view. Traps on an index outside `[0, length)`.
 export function setI32(self: I32View, i: i32, v: i32) {
-  if i < 0 { __trap__() }
-  if i >= self.length { __trap__() }
+  if i < 0 || i >= self.length { indexRefuse("setI32", i, self.length) }
   __store_i32__(self.base + (i << 2), v)
 }
 
 // Element `i` of a u8 view, zero-extended: 0 to 255. Traps on an index outside
 // `[0, length)`.
 export function getU8(self: U8View, i: i32): i32 {
-  if i < 0 { __trap__() }
-  if i >= self.length { __trap__() }
+  if i < 0 || i >= self.length { indexRefuse("getU8", i, self.length) }
   return __load_u8__(self.base + i)
 }
 
 // Write the low 8 bits of `v` to element `i` of a u8 view; higher bits are
 // discarded, not checked. Traps on an index outside `[0, length)`.
 export function setU8(self: U8View, i: i32, v: i32) {
-  if i < 0 { __trap__() }
-  if i >= self.length { __trap__() }
+  if i < 0 || i >= self.length { indexRefuse("setU8", i, self.length) }
   __store_i8__(self.base + i, v)
 }
 
 // Element `i` of a u16 view, zero-extended: 0 to 65535. Traps on an index
 // outside `[0, length)`.
 export function getU16(self: U16View, i: i32): i32 {
-  if i < 0 { __trap__() }
-  if i >= self.length { __trap__() }
+  if i < 0 || i >= self.length { indexRefuse("getU16", i, self.length) }
   return __load_u16__(self.base + (i << 1))
 }
 
 // Write the low 16 bits of `v` to element `i` of a u16 view; higher bits are
 // discarded, not checked. Traps on an index outside `[0, length)`.
 export function setU16(self: U16View, i: i32, v: i32) {
-  if i < 0 { __trap__() }
-  if i >= self.length { __trap__() }
+  if i < 0 || i >= self.length { indexRefuse("setU16", i, self.length) }
   __store_i16__(self.base + (i << 1), v)
 }
 
@@ -573,63 +590,55 @@ export function u16base(self: U16View): U16Base { return self.base as U16Base }
 // Element `i` of the f32 extent `[base, base + length*4)`. Traps on an index
 // outside `[0, length)`. `base` comes from `f32base(v)`.
 export function getF32At(base: F32Base, length: i32, i: i32): f32 {
-  if i < 0 { __trap__() }
-  if i >= length { __trap__() }
+  if i < 0 || i >= length { indexRefuse("getF32At", i, length) }
   return __load_f32__((base as! i32) + (i << 2))
 }
 
 // Write element `i` of the f32 extent `[base, base + length*4)`. Traps on an
 // index outside `[0, length)`.
 export function setF32At(base: F32Base, length: i32, i: i32, v: f32) {
-  if i < 0 { __trap__() }
-  if i >= length { __trap__() }
+  if i < 0 || i >= length { indexRefuse("setF32At", i, length) }
   __store_f32__((base as! i32) + (i << 2), v)
 }
 
 // Element `i` of the i32 extent `[base, base + length*4)`. Traps on an index
 // outside `[0, length)`. `base` comes from `i32base(v)`.
 export function getI32At(base: I32Base, length: i32, i: i32): i32 {
-  if i < 0 { __trap__() }
-  if i >= length { __trap__() }
+  if i < 0 || i >= length { indexRefuse("getI32At", i, length) }
   return __load_i32__((base as! i32) + (i << 2))
 }
 
 // Write element `i` of the i32 extent `[base, base + length*4)`. Traps on an
 // index outside `[0, length)`.
 export function setI32At(base: I32Base, length: i32, i: i32, v: i32) {
-  if i < 0 { __trap__() }
-  if i >= length { __trap__() }
+  if i < 0 || i >= length { indexRefuse("setI32At", i, length) }
   __store_i32__((base as! i32) + (i << 2), v)
 }
 
 // Element `i` of the byte extent `[base, base + length)`, zero-extended. Traps
 // on an index outside `[0, length)`. `base` comes from `u8base(v)`.
 export function getU8At(base: U8Base, length: i32, i: i32): i32 {
-  if i < 0 { __trap__() }
-  if i >= length { __trap__() }
+  if i < 0 || i >= length { indexRefuse("getU8At", i, length) }
   return __load_u8__((base as! i32) + i)
 }
 
 // Write the low 8 bits of `v` to element `i` of the byte extent. Traps on an
 // index outside `[0, length)`.
 export function setU8At(base: U8Base, length: i32, i: i32, v: i32) {
-  if i < 0 { __trap__() }
-  if i >= length { __trap__() }
+  if i < 0 || i >= length { indexRefuse("setU8At", i, length) }
   __store_i8__((base as! i32) + i, v)
 }
 
 // Element `i` of the halfword extent `[base, base + length*2)`, zero-extended.
 // Traps on an index outside `[0, length)`. `base` comes from `u16base(v)`.
 export function getU16At(base: U16Base, length: i32, i: i32): i32 {
-  if i < 0 { __trap__() }
-  if i >= length { __trap__() }
+  if i < 0 || i >= length { indexRefuse("getU16At", i, length) }
   return __load_u16__((base as! i32) + (i << 1))
 }
 
 // Write the low 16 bits of `v` to element `i` of the halfword extent. Traps on
 // an index outside `[0, length)`.
 export function setU16At(base: U16Base, length: i32, i: i32, v: i32) {
-  if i < 0 { __trap__() }
-  if i >= length { __trap__() }
+  if i < 0 || i >= length { indexRefuse("setU16At", i, length) }
   __store_i16__((base as! i32) + (i << 1), v)
 }

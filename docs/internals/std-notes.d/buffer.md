@@ -133,3 +133,19 @@
 - Running out of memory traps rather than returning `Buf | E`: an allocator whose every call the
   caller must narrow is a tax on every use, and a program that has exhausted its memory has no
   useful recovery at the call site.
+
+## Every precondition trap names itself (D18727, 2026-12-16)
+
+- A view's index check, a view's extent check and `bufferRelease`'s mark check trap through one
+  of three cold helpers, `indexRefuse(fn, i, length)`, `rangeRefuse(fn, off, count, length)` and
+  `markRefuse(mark)`, so the message is `std:buffer.<fn>: <value> …` like `Buffer`'s. The function
+  name rides as an argument rather than in a helper per function, so the message text is linked
+  once per module.
+- Cost, measured on `bench/buffer-view-bounds`: the loop shapes the `tests/vl-opt` view-bounds
+  suite pins are unchanged at every rung, because each check's failing arm is a call to a cold
+  `never` function the optimizer keeps out of line. A program that uses views grows by about
+  1 KB at `-O` (3182 to 4223 bytes for `axpy-at`, which already links `Buffer`'s refusal): the
+  three helpers' text and integer holes. The value is kept because an index alone does not say
+  which view it missed, and the length does.
+- `std:test`'s `vltAbort` keeps a bare `__trap__()`: the runner reads the recorded message back
+  after the trap and reports it, so a reason on the print sinks would print it twice.
