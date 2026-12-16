@@ -45,7 +45,7 @@ One module, `std:wasm`, as `std/wasm.vl` would read:
 //
 //     import { WasmError, callWasm, compileWasm, dropWasm, instantiateWasm } from "std:wasm"
 //
-// Runs under `vl run`. A call takes and answers `i32`s; text goes in one code point per call,
+// Runs only under `vl run` on its own engine. A call takes and answers `i32`s; text goes in one code point per call,
 // bytes come out one per call. Handles are plain numbers, so a forged one can reach another live
 // instance of this program; a dropped or unknown one traps. A recorder keeps which values
 // arrived, not how often or in what order. Not here: other value types, a guest's memory or
@@ -91,6 +91,7 @@ export function callWasmVoid(self: WasmInstance, name: string, args: readonly i3
 
 // Export `name`, which takes one `i32` and answers nothing or one `i32` (ignored), called once
 // per code point of `text`, in order. On a trap, the code points before it were delivered.
+// A `text` that is not UTF-8 answers `value` before any call.
 export function pushWasmCodePoints(self: WasmInstance, name: string, text: string): WasmError | null
 
 // `len(...args)` called once, then `at(...args, j)` for each `j` below it, as bytes. A length
@@ -165,38 +166,36 @@ that `__wasm_error__` reads: the floor's one errno, one capture. std reads
 the cell after each row and builds the `WasmError`, or calls `__trap__` with a misuse's message.
 The cell never appears in the surface.
 
-**Guest engine.** The guest engine is its own, and it is not the seed's. Its configuration is wasm
-GC and the features of the module kind `vl build` writes. It has no epoch interruption and does
-not consume fuel, so no store needs a deadline or fuel before it runs. Its wasm stack cap is set
-when the program first uses `std:wasm`, from the native stack left on the calling thread minus a
-margin. A guest that recurses past the cap then traps as `trap` and never aborts the process. A
-seed guest therefore compiles as deep a program as the calling thread allows: under `vl run`
-that is the main thread's stack, and on a `vl test` worker thread it is less. A guest is not
-interruptible. A guest that loops does not return, and `--case-timeout` does not reach it.
+**Guest engine.** One guest engine per process, separate from the seed's, run on a dedicated
+embed thread whose native stack is the seed's (`SEED_WASM_STACK` plus headroom). Its configuration
+is wasm GC and the features of the module kind `vl build` writes, the seed's wasm stack cap with
+`async_stack_size` at least that cap, and no epoch interruption or fuel, so no store needs a
+deadline or fuel before it runs. A guest therefore recurses as deep under `vl test` as under
+`vl run`, and past the cap it traps as `trap`, never aborting the process. A guest is not
+interruptible: one that loops does not return, and `--case-timeout` does not reach it.
 
-**Native host** (`scripts/vl-host/src/main.rs`). The rows join `HOST_FLOOR` beside `floor_io_write`
-and share `Floor`, which gains an `Arc<Mutex<Embed>>` holding the guest engine, the module table,
-the instance table, the next handle and the cell. Each instance owns a `Store`, and that store's
-data holds its recorder set and its output buffer, so a drop frees all three. **The table lock is
-never held across a guest call.** A row takes the instance's store out of the table, releases
-the lock, calls the guest and puts the store back. The recorder and print imports write only to
-their own store's data, so a guest import never takes the lock, and a panic cannot poison it
-during a guest run. Compiled code is cached by the bytes' hash, as `seed_module` caches the seed;
-the program cannot observe the cache. A call is `Func::call`, checked against the export's own
-`FuncType`. `pushWasmCodePoints` and `readWasmBytes` loop inside the host with one typed guest
-call per element, as `StrIn` and `BytesOut` do without their bulk window. A trap returns as
-`Err`. The host renders its first line into the cell, and the host function returns `Ok`, so the
-program never unwinds. "recorder" links every import to one `Func::wrap` closure over the store's
-set. "program" links the guest through `instantiate_program`'s print and `std:io` handlers, with
-the store's buffer as the output sink.
+**Native host** (`scripts/vl-host/src/main.rs`). The rows join `HOST_FLOOR` beside `floor_io_write`.
+Each row is one request to the embed thread and one reply, with the program's thread waiting:
+one thread hop per floor call, and the per-element loops of `pushWasmCodePoints` and
+`readWasmBytes` run on the embed thread with one typed guest call per element, as `StrIn` and
+`BytesOut` do without their bulk window. The embed thread alone owns the engine, the module
+table, the instance table, the next handle and the cell, so no lock is shared with guest code.
+Each instance owns a `Store` whose data holds its recorder set and output buffer, so a drop frees
+all three. **Compiled code** is cached in memory per process, keyed by the bytes' hash; only the
+resolved seed's bytes also use the disk `.cwasm` cache (`seed_module`), so a census that
+compiles one instrumented module per program never grows the disk cache. A call is `Func::call`,
+checked against the export's own `FuncType`. A trap returns as `Err`; the embed thread renders its
+first line into the cell and the row returns `Ok`, so the program never unwinds. "recorder" links
+every import to one `Func::wrap` closure over the store's set; "program" links the guest through
+`instantiate_program`'s print and `std:io` handlers with the store's buffer as the output sink.
 
 **JavaScript hosts.** The plain loader (`runtime/loader.js:load`), and with it the playground and
-the LSP, refuses before running any module that imports a floor row. The loader's `FLOOR` pattern
-gains `wasm`, and its refusal names the module (`__wasm_` maps to `std:wasm`, `__fs_` to `std:fs`,
-and so on), as STD2.7 requires. The engine shim (`scripts/vl-host/src/engine_shim.mjs`) implements
-every `FS_FLOOR` row, as host-floor requires. Its `__wasm_*__` rows each set the cell to `link`,
-"this host embeds no guest". So the shim has no reader of export shapes and needs no permission
-entry in `NEEDS` or `deno_permissions`.
+the LSP, refuses a module that imports a floor row before it runs. Its `FLOOR` pattern gains
+`wasm`, and its refusal names the module by host-floor's prefix convention (`__wasm_` is
+`std:wasm`), as STD2.7 asks. The engine shim (`scripts/vl-host/src/engine_shim.mjs`) defines
+every `FS_FLOOR` row, as host-floor requires, but refuses at load, naming `std:wasm`, any module
+that imports a `__wasm_*__` row, so its rows are never called, it has no reader of export shapes,
+and `link` keeps its one meaning.
 
 ## Entry points
 
@@ -271,13 +270,9 @@ gate's own sample for a gated script and a corpus shard for a census.
 
 ## Open questions
 
-- **Guest engine.** Is a stack cap derived from the calling thread right, or should the guest
-  run on a thread of its own with the seed's cap (one thread hop per call)?
-- **A trap in the start function.** The loss is stated above: no consumer reads a trapped
-  program's counters. The alternative defers the start, as `runtime/loader.js` `deferStart` does,
-  which needs a host copy of that rewrite.
-- **The host-floor edit.** The `__wasm_*__` rows widen host-floor's invariant; its page names
-  them as planned.
+- **A trap in the start function (accepted deviation).** The instance is lost, as under `vl run`.
+  Deferring the start, as `runtime/loader.js` `deferStart` does, would add a host copy of that
+  rewrite; if it is ever deferred, the emitter writes the body as an export.
 - **Raw rows.** User code can call a floor row directly, as it can call `__env_get__`. Should a
   check refuse floor intrinsics outside floor modules, as its own family, or does the error-cell
   contract stay the rows' whole promise?

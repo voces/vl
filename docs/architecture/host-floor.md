@@ -7,7 +7,9 @@
 **Invariant.** Every host-floor import (the `__fs_*`, `__args_*`, `__env_*`, `__proc_*`, `__io_*` and
 `__wasm_*` rows beneath `std:fs`, `std:args`, `std:env`, `std:process`, `std:io` and `std:wasm`) is one row of `FS_FLOOR` in
 `compiler/check_intrinsics.vl`: a name and a signature. Each host provides exactly those names
-with those signatures, and nothing else.
+with those signatures, and nothing else. A row's prefix names its module (`__fs_` is `std:fs`,
+`__args_` `std:args`, `__env_` `std:env`, `__proc_` `std:process`, `__io_` `std:io`, `__wasm_`
+`std:wasm`), so a host that refuses a row names the module from the row alone.
 
 ## How it works
 
@@ -38,4 +40,6 @@ value the block cannot carry before the host sees it, so every host reads the sa
   engine would close it.
 - Child CPU time is unmeasured on the JS engines (`__proc_cpu__` answers -1, std's `null`).
 - The `__wasm_*` rows and `std:wasm` are planned ([`wasm-embed`](proposals/wasm-embed.md)): no
-  host serves them yet. The engine shim's rows will answer `link` and need no permission entry.
+  host serves them yet. The engine shim will define them but refuse, at load, a module that
+  imports one, naming `std:wasm`; they need no permission entry.
+- The plain JS loader's refusal names the row, not the module its prefix names.
