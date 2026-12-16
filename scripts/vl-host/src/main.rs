@@ -5476,6 +5476,7 @@ const HOST_FLOOR: &[(&str, FloorFn)] = &[
     ("__proc_cpu__", floor_proc_cpu),
     ("__fs_mkdirs__", floor_fs_mkdirs),
     ("__fs_rmtree__", floor_fs_rmtree),
+    ("__fs_unlink__", floor_fs_unlink),
     ("__proc_out__", floor_proc_out),
     ("__proc_err__", floor_proc_err),
     ("__env_get__", floor_env_get),
@@ -6375,6 +6376,31 @@ fn floor_fs_rmtree(
         Ok(p) => match std::fs::remove_dir_all(&p) {
             Ok(()) => 0,
             Err(err) => wasi_errno(&err),
+        },
+    };
+    f.set_errno(code);
+    results[0] = Val::I32(-code);
+    Ok(())
+}
+
+/// `__fs_unlink__(path)` — remove the file or link `path`, never following a link: 0, or -errno.
+/// A directory is left in place and answers `-EISDIR` on every platform; the kind is read only
+/// after the unlink fails, where macOS answers `EPERM` and Windows "access denied".
+fn floor_fs_unlink(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let path = read_u8_list(c, &args[0])?;
+    let code = match os_path(&path) {
+        Err(code) => code,
+        Ok(p) => match std::fs::remove_file(&p) {
+            Ok(()) => 0,
+            Err(err) => match std::fs::symlink_metadata(&p) {
+                Ok(m) if m.file_type().is_dir() => wasi::EISDIR,
+                _ => wasi_errno(&err),
+            },
         },
     };
     f.set_errno(code);
