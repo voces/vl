@@ -204,7 +204,9 @@ define an instance.
   from those verdicts, never holds (the then arm) or always holds (the else arm and every later
   link), and a block's rest is dead after a chain every live path of which exits
   (`compiler/inst_live.vl:instLiveBank`). A diagnostic at `k` anchored at a dead node is not the
-  program's.
+  program's. A second dead set takes only a type test or type match as deciding, and cuts a
+  block's rest only after a chain a type test heads: exactly what the IR builds no code for
+  (`ir_build.vl:shapeChainExits`, `shapeTestConst`).
 - **A union under substitution.** A union's join mark is written only by the join that formed
   it and records that join's rule (1 re-folds its members at each instance, 2 keeps them apart);
   a union no join formed, a declared type or its substitution, carries none. Substitution re-joins
@@ -401,7 +403,11 @@ diagnostics, reported under the gate its re-check's are.
     (`compiler/check_operators.vl:isVerdictAt`) or the type test's discharged arm; folded into the key's dead
     nodes by `compiler/inst_live.vl:instLiveBank`, which `compiler/inst_live.vl:elabDeadAt` (the
     elaboration's result and narrowing readers, the census) and `instFirstLiveDiag` (the key's
-    error) read.
+    error) read. Beside it, the arms a type test alone decides (`LIVE_SHAPE`), the arms the IR
+    builds no code for: `compiler/inst_live.vl:elabShapeDeadAt`, read by the re-check through
+    `compiler/check_core_state.vl:elabDeadNowFn` (`elabShapeDeadNow`, installed by
+    `compiler/inst_is.vl:instIsInstall`), by mono's walk (`elabShapeDeadInFn`), by the value keys
+    and by the per-call facts.
   - `compiler/emit_elab.vl:eplValueTy`: the type a call argument is built at where the instance
     the call reaches leaves the parameter open only by unreached function values
     (`elabCallParamTyFrom`, the one reader). The plan it builds draws its classes from template
@@ -729,7 +735,8 @@ at an instance typed at the narrowing of the template's open storage where the i
 storage narrows otherwise; a node derived
 from a storage-keyed parameter typed at its declared type while its operand is built at the
 storage; a node's type at an instance whose evaluation re-enters itself through the delivery
-plan; and, at an
+plan; a call or function value in an arm a type test never takes at a key, checked or instanced at
+that key; and, at an
 instance key, an instance holding a union two of whose members share a run-time representation; and a
 decision about which arms run that the template derived from a binding narrowing an instance
 keeps only as a path fact; a declared union, or a join of runtime values, read at an
@@ -1180,7 +1187,7 @@ template's type is not every instance's (legacy below), beside its co-producer
     other readers (a nested frame, the emitter) beside the units' own `let` check: a written
     `let`'s set at a key is the join of its writes' there, which no term evaluates yet.
 - Liveness at a key (`instLiveBank`) has these gaps:
-  - A `match` arm's pattern and a `while` condition bank no liveness, so their arms are never dead
+  - A value `match` arm's pattern and a `while` condition bank no liveness, so their arms are never dead
     at a key. Removed when the IR builder reads the arm choice per test and key (shape-walk).
   - A verdict written by a check that a rollback undoes at the bracket's own quiet depth, or by an
     adoption term evaluated under `elabCapPush`, stays written. Removed when the verdicts roll back
