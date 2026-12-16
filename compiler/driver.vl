@@ -113,6 +113,8 @@ import {
   nodeAt,
   nodeChildren,
   ovSelfFnPlain,
+  shapeInferRows,
+  shapeRowTy,
 } from "./ast"
 import {
   elabPrepare,
@@ -9761,6 +9763,11 @@ function modRwFunc(ix: i32): i32 {
   }
   return 0
 }
+// Adds the `infer` names pattern `pat` binds to the type names this rewrite leaves alone.
+function modTyShadowInfer(pat: i32): i32 {
+  for r in shapeInferRows(pat) { modTyShadow.push(shapeRowTy[r]) }
+  return 0
+}
 // Push arm `k`'s payload-binding names onto the merge's shadow set (the caller trims). Reads them
 // off the `LetDecl`s the parser banked in `matchBinds[armStart[k] + j]` — the SAME nodes the
 // desugar prepends to the arm body, so the shadow set and the eventual declarations cannot drift.
@@ -10138,11 +10145,22 @@ function modRwExpr(ix: i32): i32 {
       modRwExpr(n.matchScrut)
       let p = 0
       while p < n.matchPats.length {
+        // A pattern's `infer` names are bound across the whole pattern (functions.md T9.11).
+        const pSaved = modTyShadow.length
+        modTyShadowInfer(n.matchPats[p])
         modRwMatchPat(n.matchPats[p])
+        modTyShadow = modTrimTo(modTyShadow, pSaved)
         p = p + 1
       }
       let i = 0
       while i < n.matchBodies.length {
+        // An arm's `infer` names hide a declared type of the same name until the arm ends.
+        const tySaved = modTyShadow.length
+        let q = 0
+        while q < n.matchArmCount[i] {
+          modTyShadowInfer(n.matchPats[n.matchArmStart[i] + q])
+          q = q + 1
+        }
         // Payload bindings hold nothing this pass renames — the initializer is a
         // `Member` over the shared scrutinee (renamed once, above) and `letName` is
         // arm-local. But they must shadow: the desugar later prepends them to this
@@ -10151,6 +10169,7 @@ function modRwExpr(ix: i32): i32 {
         modShadowMatchBinds(n, i)
         modRwStmt(n.matchBodies[i])
         modShadowTrim(saved)
+        modTyShadow = modTrimTo(modTyShadow, tySaved)
         i = i + 1
       }
       return 0

@@ -441,9 +441,9 @@ construct it cannot build, and each goes with the slice named:
     reads an `i32`, so the discharge refuses a call that binds an `infer` name to a sub-word
     integer, by that contract (`compiler/check_shape_discharge.vl:subWordRefuse`).
   - *Instances.* The re-check at each key substitutes `T`, and each `infer` binding under its
-    identity name and its spelling (`shapeInferPush`). An annotation in the arm body resolves a
-    declared type of the `infer` name's spelling before the arm's binding (gap; the step resolves
-    the arm body's annotations in the arm's scope).
+    identity name and its spelling (`shapeInferPush`). The module merge's rename leaves an `infer`
+    name alone across its pattern and its arm (`compiler/driver.vl:modTyShadowInfer`), so a written
+    name there is the arm's binding, never a declared type the rename would have suffixed.
   - *Patterns.* The discharge's fit and its bindings are one function over the pattern's banked
     type (`compiler/check_shape_discharge.vl:inferPatBind`), read by `fits`, `armStep` and
     `untakenInferSet`. A pattern holding an `infer` name that is not one of T9.11's four (a
