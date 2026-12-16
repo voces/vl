@@ -76,25 +76,25 @@ Every `tests/*_test.ts` is `Deno.test`. A file goes where its subject is:
   ported (`testing-strategy.md` §5).
 
 ### J3 — build/dev scripts
-`gen-std` and `scripts/oracle/` are done (`scripts/gen-std.vl`; the oracle runs under Node 22's type
-stripping). What still runs on Deno, and where each goes (the DENO-RUNTIME lane's plan,
-2026-12-05, on the coordinator's brief: VL where VL can run it, else Node, else delete). A script is VL when it only reads files and spawns processes; it is Node
-when it must embed a wasm module and read its exports or globals, which std cannot (J2's named gap);
-it is deleted when nothing runs it and `vl` already does its job. Node means Node 24, the one
-version CI pins: on Node 22 (V8 12.4) the seed's output varied between identical runs under load,
-and both of V8's single tiers and Node 24 did not (#12050).
+`gen-std` and `scripts/oracle/` are done (`scripts/gen-std.vl`; the oracle runs under Node's type
+stripping). A script is VL when it only reads files and spawns processes; it stays on Node when it
+must load a wasm module in-process and call its exports or read its globals, which std cannot
+([D19612](inventory/D19612.md)); it is deleted when nothing runs it and no doc names it as a current
+tool. Node means Node 24, the one version CI pins (#12050).
 
-| Script | Runs it | Destination |
+The five that remain all load the seed in-process, all are live, and each ports to VL when D19612
+closes (survey of 2026-12-16):
+
+| Script | Runs it | Needs from the module |
 |---|---|---|
-| `bench/v8-run.ts` | `bench/run.sh` (V8←VL columns), `bench/frame-probe/run.sh` | delete: `vl run --engine=node`; `--no-liftoff` through a `$VL_NODE` wrapper |
-| `scripts/alloc-census.ts` | `self-compile-time.sh` (CI L2 tripwire), `bench-fuel.vl` (the `bench fuel` row) | Node, whole (coordinator ruling, 2026-12-06): `alloc-census.vl`'s rewrite adds no function, so its counters keep the input's function indices, and a print import to report them from `_start` would break that by construction; `gate.sh` needs Node already |
-| `scripts/shared-instance-diff.ts` | `sweep.yml` | Node (one shared seed instance) |
-| `scripts/fn-coverage.ts` | by hand | Node (embeds a `--log-execution` seed) |
-| `scripts/pin-guard-census.ts`, `probe-rollback-census.ts` | by hand | Node (call the seed's `*Arm` exports) |
-| `bench/run.sh`'s JS column, `bench/vs-rust/bench.ts` | by hand | Node |
+| `scripts/alloc-census.ts` | `self-compile-time.sh` (CI L2 tripwire), `bench-fuel.vl` (the `bench fuel` row) | the `__ac_*` counter globals after a run (coordinator ruling, 2026-12-06: a print import would move the counted function indices) |
+| `scripts/fn-coverage.ts` | by hand; `profiling-the-compiler.md` | the `--log-execution` import, supplied by the host |
+| `scripts/pin-guard-census.ts` | by hand; the L2 S3.2 corpus run (`refactor-notes/2026-11-16-l2-s3-plan.md`) | the `pinGuardArm` export and its row reads |
+| `scripts/probe-rollback-census.ts` | by hand; D18231's instrument | the `probeRollbackArm` export and its row reads |
+| `scripts/shared-instance-diff.ts` | `sweep.yml` | one JS instance reused across compiles, the LSP's and playground's contract |
 
-`scripts/kill-matrix/report.vl` splits a row into files from `deno test` junit and from the
-`vl test` report a row's log keeps, so it needs no change when the gate's Deno rows go.
+`bench/v8-run.ts`, `bench/run.sh`'s JS column and `bench/vs-rust/bench.ts` measure V8 itself, so
+they stay on Node by subject.
 
 ### Typecheck and lint
 `deno check` moves to `tsc --noEmit` (the pinned devDependency, J1's ruling) over two
