@@ -139,6 +139,15 @@ define an instance.
   kinds, no frameless row is built, and each instance's row is minted and read by its own type
   (`compiler/inst_lit_rows.vl:arrLitInstRowsSplit`). A template type holding an allocation is no
   instance's answer, as one holding a type variable is not (`tplTyAnswers`): it is read at the key.
+  A function value the frame builds with a parameter hole its signature leaves open is an
+  allocation too (spec T9.3): each call outside the frame's chain binds the hole, by its own name,
+  to a copy that call alone mints (`instFreshOf`), so the value the call hands back names the call's
+  copies, and no key binds them (`elabCanon`). Every copy, a container's or a hole's, is noted once
+  in the copy table (`compiler/inst_copy_table.vl`) with the call that minted it and the entry it
+  copies. A reader that instances such a value's member reads the minting call's instance off that
+  table, never off the copy's spelling (`compiler/emit_elab.vl:elabHoleCopyBind`,
+  `elabValueSiteKey`), and waits until that call is keyed; a substitution of the value keeps the
+  set it is a member of (`compiler/check_relate_core.vl:substTyDeep`).
 - **An unwritten collection argument keys its call's instance.** A call handing an un-annotated
   parameter a collection nothing writes, still open or closed only by the default, keys the
   callee's instance with an open-argument entry `~o.<i>` (`compiler/check_elab_cap.vl:openArgEntries`),
