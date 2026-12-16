@@ -15,6 +15,8 @@ import {
   Call,
   Ident,
   Index,
+  JT_LEAF,
+  JT_LINK,
   LetDecl,
   Member,
   NullLit,
@@ -22,11 +24,9 @@ import {
   TypeDecl,
   UnionDecl,
   arenaEpochNow,
+  joinTail,
   nodeAt,
   nodeChildren,
-  tailPushBlockTail,
-  tailPushIfArms,
-  tailPushMatchArms,
   tailValueLeaves,
 } from "./ast"
 import { memoKeyNew, memoMoved } from "./memo"
@@ -205,35 +205,55 @@ export function vloMemoOnSet(v: boolean) { return vloMemoOn = v }
 export let vloMemo: {[i32]: i32} = Map()
 export function vloMemoSet(v: {[i32]: i32}) { return vloMemo = v }
 
+// Each inner join's `valueLitState` plus one, beside four times the arena epoch it holds at, for the
+// round (`njJoinReset`): an enclosing join reads it in place of the join's tail (join-tail).
+let vloJoin: {[i32]: i32} = Map()
+
 // -1 when a value the `if`, `match` or block at `ix` yields does not adapt, 1 when every one
-// adapts and one is not `null`, 0 when every one is `null` or there is none.
+// adapts and one is not `null`, 0 when every one is `null` or there is none. Composed from
+// `joinTail`; the first value that does not adapt settles it.
 function valueLitState(ix: i32): i32 {
   if ix < 0 { return -1 }
   const root = cwPeel(ix)
   if vloMemoOn && vloMemo.has(root) { return vloMemo.get(root) ?? -1 }
   let st = 0
-  const todo: i32[] = [ix]
-  while todo.length > 0 && st >= 0 {
-    const at = cwPeel(todo.pop() ?? -1)
-    if at >= 0 && at < P.nodes.length {
-      if at != root && vloMemoOn && vloMemo.has(at) {
-        const m = vloMemo.get(at) ?? -1
-        if m != 0 { st = m }
-      } else if !tailPushIfArms(at, todo) && !tailPushMatchArms(at, todo) {
-        if !tailPushBlockTail(at, todo) {
-          // The first value that does not adapt settles it, so a chain costs one leaf.
-          if !leafIsLit(at) {
-            st = -1
-          } else if !(nodeAt(parenPeelIx(at)) is NullLit) {
-            // A `null` leaf adapts to nothing: an arm of only `null` leaves a sibling apart.
-            st = 1
-          }
-        }
-      }
+  const ents: i32[] = []
+  const kinds: i32[] = []
+  const ends: i32[] = []
+  joinTail(ix, false, ents, kinds, ends)
+  let i = 0
+  while i < ents.length && st >= 0 {
+    const at = ents[i]
+    const m = if kinds[i] == JT_LEAF { valueLeafLitState(at) } else { vloStateAt(at, kinds[i]) }
+    if m == 2 {
+      i = i + 1
+    } else {
+      if m != 0 { st = m }
+      i = if kinds[i] == JT_LINK { ends[i] } else { i + 1 }
     }
   }
   if vloMemoOn { vloMemo.set(root, st) }
   return st
+}
+
+// A leaf's `valueLitState`: -1 where it does not adapt; a `null` leaf adapts to nothing, so an
+// arm of only `null` leaves a sibling apart.
+function valueLeafLitState(at: i32): i32 {
+  if !leafIsLit(at) { return -1 }
+  return if nodeAt(parenPeelIx(at)) is NullLit { 0 } else { 1 }
+}
+
+// The state an inner join or `else if` link `at` holds where it is known, an inner join's computed
+// and kept; 2 for a link with none, whose arms follow it.
+function vloStateAt(at: i32, kind: i32): i32 {
+  if vloMemoOn && vloMemo.has(at) { return vloMemo.get(at) ?? -1 }
+  if kind == JT_LINK { return 2 }
+  const ep = arenaEpochNow()
+  const kept = vloJoin.get(at) ?? -1
+  if kept >= 0 && kept / 4 == ep { return kept % 4 - 1 }
+  const s = valueLitState(at)
+  vloJoin[at] = ep * 4 + s + 1
+  return s
 }
 
 // Whether every value `ix` yields is a list literal or `null`, and one is a list literal.
@@ -437,6 +457,7 @@ export function collectRetValues(blockIx: i32, out: i32[]) {
 }
 
 export function njJoinReset() {
+  vloJoin = Map()
   a20MemoReset()
   njFnIx = -1
   return gRootStmtsSet([])
@@ -445,6 +466,7 @@ export function njJoinReset() {
 // Restores this module's per-compile globals to their initial values, as a fresh instance
 // has them (`checkStateReset`).
 export function checkNjJoinStateReset() {
+  vloJoin = Map()
   vloMemo = Map()
   vloMemoOn = false
   return 0

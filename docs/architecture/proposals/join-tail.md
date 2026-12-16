@@ -2,7 +2,9 @@
 
 [Architecture](../README.md) › [Proposals](README.md) › `join-tail`
 
-**Status:** planned.
+**Status:** built for a delivery at a closed type that is no union
+(`compiler/check_join_tail.vl`); a delivery at a box, an open type or a hole still stamps each node of
+the flat tail, and a call under an inner join is delivered again at each enclosing join.
 
 **Spec:** none new. The delivered value is unchanged; this is the checker's cost and the shape of
 the facts it records about a join's leaves.
@@ -56,7 +58,7 @@ The per-leaf facts, each one producer:
 | `nodeCtxFrom` (box write source) | last write wins; deleted by a non-box write | the outermost recorded write in the chain: a join's term, or the outermost join's own delivery, among box writes |
 | `nodeBoxTyIx`, `nodeBoxJoin` | kept when `boxTyKeeps(old, t)` | the fold below, at the template |
 | `nodeBoxWrites` (box write log) | appended, pass-major, innermost first | the fold below, per instance |
-| `nodeNumPair` (`numPairStamp`) | the last wide or union-arm write wins; a later plain write keeps it, or derives it from the previous destination when none stands | the outermost wide or union-arm join's term; else the kind of the nearest destination in the chain |
+| `nodeNumPair` (`numPairStamp`) | the last wide or union-arm write wins; a later plain write keeps it, or derives it from the previous destination when none stands | the outermost wide or union-arm join's term, at the node's type when the term was recorded, so a column write that changes the type folds the node first; else the kind of the nearest destination in the chain |
 | atom source (`atomSrcStamp`) | independent of the destination | written once, at the leaf's innermost join |
 | `ADOPT_CALL`, `ADOPT_HOLE` terms | the last per (leaf, kind) stands | the outermost recorded write in the chain: a join's term, or the outermost join's own delivery, expanded in tail order |
 | built-literal adoption (`callBuildsRetLits`) | last write wins | the outermost recorded write in the chain: a join's term, or the outermost join's own delivery |

@@ -1,0 +1,329 @@
+// Join terms (join-tail): each `if` and `match` links its direct tail (`joinTail`) to itself, a
+// delivery of it at a closed type that is no union is one term on it, and a node in the tail
+// folds the terms of the joins it is delivered through into its own facts (`jtFold`), as each
+// join's stamp of the node wrote them. Does not import the checker.
+import {
+  BinExpr,
+  BoolLit,
+  CharLit,
+  JT_JOIN,
+  JT_LEAF,
+  NumLit,
+  P,
+  StrLit,
+  Unary,
+  joinTail,
+  nodeAt,
+} from "./ast"
+import {
+  jtCands,
+  jtFoldInstall,
+  jtJoinSeq,
+  jtOwnSeq,
+  jtParent,
+  jtParentGrow,
+  jtReset,
+  jtSeq,
+  jtSeqNext,
+  jtSettle,
+  jtTermHead,
+  jtTermPrev,
+  jtTermTy,
+  nodeCtxFrom,
+  nodeCtxTyIx,
+  nodeNumPair,
+  optReadParts,
+} from "./check_core_state"
+import { nodeTyOf, nodeTyWriteHookInstall } from "./check_node_tys"
+import { numAdoptSumDrop } from "./check_num_adopt"
+import { tyIsNumUnion } from "./check_union_mint"
+import { T } from "./check_types"
+import { primNameOf } from "./tyquery"
+
+// Installs the fold, before every compile (`checkStateReset`).
+export function checkJoinTailStateReset() {
+  jtFoldInstall(jtFold)
+  nodeTyWriteHookInstall(jtTyChange)
+  return 0
+}
+
+// Folds each linked node's terms into its own facts and forgets the links, once the check is done:
+// what is left is read as it stands.
+export function jtSettleAll() {
+  jtUpOn = true
+  let ix = 0
+  while ix < jtParent.length {
+    jtSettle(ix)
+    ix = ix + 1
+  }
+  jtUpOn = false
+  jtUpMemo = Map()
+  jtUpVals = []
+  return jtReset()
+}
+
+// While `jtSettleAll` runs, no term is added: `jtUp`'s answer for each inner join, at its index
+// into `jtUpVals`, and the last answer.
+let jtUpOn = false
+let jtUpMemo: {[i32]: i32} = Map()
+let jtUpVals: i32[] = []
+let jtUpLast = -1
+let jtUpOne = -1
+
+// The numeric kind of type `t`: 1 `i32`, 2 `u8`, 3 `i64`, 4 `f64`, 5 `f32`, 6 a union of numbers,
+// 0 anything else.
+export function numKindOfTy(t: i32): i32 {
+  if t < 0 || t >= T.tys.length { return 0 }
+  const p = primNameOf(t)
+  if p == "i32" { return 1 }
+  if p == "u8" { return 2 }
+  if p == "i64" { return 3 }
+  if p == "f64" { return 4 }
+  if p == "f32" { return 5 }
+  if tyIsNumUnion(t) { return 6 }
+  return 0
+}
+
+// Links the direct tail `ents` (kinds `kinds`) of join `j` to it, each inner join's own first
+// where it has none, and an optional read's parts where the read is.
+export function jtLink(j: i32, ents: i32[], kinds: i32[]) {
+  const cands: i32[] = []
+  let i = 0
+  while i < ents.length {
+    const e = ents[i]
+    jtLinkTo(e, j, kinds[i] != JT_LEAF)
+    if kinds[i] == JT_LEAF {
+      for op in optReadParts[e] ?? JT_NONE { jtLinkTo(op, j, false) }
+      if jtCand(e) { cands.push(e) }
+    } else if kinds[i] == JT_JOIN {
+      if !jtCands.has(e) {
+        const es: i32[] = []
+        const ks: i32[] = []
+        joinTail(e, false, es, ks, null)
+        jtLink(e, es, ks)
+      }
+      for c in jtCands[e] ?? JT_NONE { cands.push(c) }
+    }
+    i = i + 1
+  }
+  jtCands[j] = if cands.length > 0 { cands } else { JT_NONE }
+  return 0
+}
+
+// Whether leaf `x` may be more than a scalar to a delivery that walks the tail: anything but a
+// scalar literal or an operator that is no assignment and no `??`. A walk that acts only on a
+// record, list or `null` literal, a name or a call reads these alone (`jtTailCands`).
+export function jtCand(x: i32): boolean {
+  const n = nodeAt(x)
+  if n is NumLit || n is StrLit || n is CharLit || n is BoolLit || n is Unary {
+    return false
+  }
+  return !(n is BinExpr) || n.binOp == "=" || n.binOp == "??"
+}
+
+// The candidate leaves of the value at `x` in tail order, the flat tail's leaves that `jtCand`
+// keeps: each inner join's from its link, or from its own flat tail where it has none.
+export function jtTailCands(x: i32, out: i32[]) {
+  const ents: i32[] = []
+  const kinds: i32[] = []
+  joinTail(x, false, ents, kinds, null)
+  let i = 0
+  while i < ents.length {
+    const e = ents[i]
+    if kinds[i] == JT_LEAF {
+      if jtCand(e) { out.push(e) }
+    } else if kinds[i] == JT_JOIN {
+      const ce = jtCands.get(e) ?? null
+      if ce != null {
+        for c in ce { out.push(c) }
+      } else {
+        jtTailCands(e, out)
+      }
+    }
+    i = i + 1
+  }
+  return 0
+}
+
+// The candidate leaves under join `j`, or null where `j` is unlinked.
+export function jtCandsOf(j: i32): i32[] | null {
+  return jtCands.get(j) ?? null
+}
+
+// Before node `ix`'s type changes: its pending terms fold at the old type, and no join it is
+// delivered through keeps an adoption summary.
+function jtTyChange(ix: i32): i32 {
+  if ix >= jtParent.length || jtParent[ix] < 0 { return 0 }
+  jtSettle(ix)
+  let x = ix
+  let steps = 0
+  while x >= 0
+    && x < jtParent.length
+    && jtParent[x] >= 0
+    && steps < P.nodes.length {
+    x = jtParent[x]
+    numAdoptSumDrop(x)
+    steps = steps + 1
+  }
+  return 0
+}
+
+// Links node `e` to join `j` from now: a node another join held folds that join's terms first, and
+// an inner join or link (`hasTail`) keeps the seq its tail reads `j`'s terms from.
+function jtLinkTo(e: i32, j: i32, hasTail: boolean) {
+  if e < 0 { return 0 }
+  jtParentGrow(e)
+  const p = jtParent[e]
+  if p == j { return 0 }
+  if p >= 0 { jtSettle(e) }
+  jtParent[e] = j
+  jtOwnSeq[e] = jtSeq
+  if hasTail { jtJoinSeq[e] = jtSeq }
+  return 0
+}
+
+// Records a delivery of join `j` at `t` as a term every node linked under it folds.
+export function jtTermAdd(j: i32, t: i32) {
+  jtTermTy.push(t)
+  jtTermPrev.push(jtTermHead.get(j) ?? -1)
+  jtTermHead[j] = jtSeqNext() - 1
+  return 0
+}
+
+// Folds into node `ix`'s own facts the terms recorded after its own last write on each join it
+// is linked under, oldest first: the destination is the term's type, a non-box write drops the
+// box source, and the numeric pair is `numPairStamp`'s at the node's type, which a column write
+// settles before it changes.
+function jtFold(ix: i32): i32 {
+  const floor0 = jtOwnSeq[ix] ?? -1
+  jtOwnSeq[ix] = jtSeq
+  if jtUpOn {
+    jtUp(jtParentOf(ix))
+    if jtUpLast <= floor0 { return 0 }
+    // Terms all of one type fold as that type once: a term again at its own type writes nothing.
+    if jtUpOne >= 0 {
+      jtOne[0] = jtUpOne
+      return jtFoldTys(ix, jtOne)
+    }
+  }
+  if jtTermsAbove(ix, floor0, null, null) == 0 { return 0 }
+  const seqs: i32[] = []
+  const tys: i32[] = []
+  jtTermsAbove(ix, floor0, seqs, tys)
+  return jtFoldTys(ix, tys)
+}
+
+const jtOne: i32[] = [0]
+
+// Sets `jtUpLast` to the latest seq join `j`'s tail reads from it and the joins above it past each
+// link's seq, and `jtUpOne` to those terms' one type (-1 none, -2 several).
+function jtUp(j: i32): i32 {
+  const m = jtUpMemo.get(j) ?? -1
+  if m >= 0 {
+    jtUpLast = jtUpVals[m]
+    jtUpOne = jtUpVals[m + 1]
+    return 0
+  }
+  let k = jtTermHead.get(j) ?? -1
+  let last = k + 1
+  let one = -1
+  while k >= 0 {
+    one = if one == -1 || one == jtTermTy[k] { jtTermTy[k] } else { -2 }
+    k = jtTermPrev[k]
+  }
+  const p = jtParentOf(j)
+  if p >= 0 {
+    jtUp(p)
+    if jtUpLast > (jtJoinSeq[j] ?? -1) {
+      if jtUpLast > last { last = jtUpLast }
+      one = if jtUpOne == -1 || one == jtUpOne { one } else if one == -1 { jtUpOne } else { -2 }
+    }
+    jtUpMemo[j] = jtUpVals.length
+    jtUpVals.push(if last > 0 { last } else { -1 })
+    jtUpVals.push(one)
+  }
+  jtUpLast = if last > 0 { last } else { -1 }
+  jtUpOne = one
+  return 0
+}
+
+// Folds the terms of types `tys`, oldest first, into node `ix`'s own facts.
+function jtFoldTys(ix: i32, tys: i32[]): i32 {
+  let ctx = if ix < nodeCtxTyIx.length { nodeCtxTyIx[ix] } else { -1 }
+  let has = nodeNumPair.has(ix)
+  let pair = nodeNumPair[ix] ?? -1
+  const sk = numKindOfTy(nodeTyOf(ix))
+  for t in tys {
+    const dk = numKindOfTy(t)
+    if dk >= 3 && dk <= 5 {
+      if !(sk == dk && !has) {
+        pair = sk * 8 + dk
+        has = true
+      }
+    } else if !has {
+      const pk = numKindOfTy(ctx)
+      if pk >= 3 && pk <= 5 {
+        pair = pk * 9
+        has = true
+      }
+    }
+    ctx = t
+  }
+  while nodeCtxTyIx.length <= ix { nodeCtxTyIx.push(-1) }
+  nodeCtxTyIx[ix] = ctx
+  if has { nodeNumPair[ix] = pair }
+  if nodeCtxFrom.length > 0 && nodeCtxFrom.has(ix) { nodeCtxFrom.delete(ix) }
+  return 1
+}
+
+// How many terms node `ix` reads from the joins it is linked under, past seq `floor` and each
+// link's own; each inserted in seq order into `seqs`/`tys` where they are given.
+function jtTermsAbove(
+  ix: i32,
+  floor0: i32,
+  seqs: i32[] | null,
+  tys: i32[] | null,
+): i32 {
+  let n = 0
+  let floor = floor0
+  let x = ix
+  let steps = 0
+  let a = jtParentOf(x)
+  while a >= 0 && steps < P.nodes.length {
+    if x != ix && (jtJoinSeq[x] ?? -1) > floor { floor = jtJoinSeq[x] ?? -1 }
+    let k = jtTermHead.get(a) ?? -1
+    while k >= 0 && k + 1 > floor {
+      n = n + 1
+      if seqs != null && tys != null {
+        jtSeqInsert(seqs, tys, k + 1, jtTermTy[k])
+      }
+      k = jtTermPrev[k]
+    }
+    x = a
+    a = jtParentOf(x)
+    steps = steps + 1
+  }
+  return n
+}
+
+function jtParentOf(x: i32): i32 {
+  return if x >= 0 && x < jtParent.length { jtParent[x] } else { -1 }
+}
+
+// No terms, never written.
+const JT_NONE: i32[] = []
+
+// Inserts term `t` of seq `s` into the seq-ordered pair `seqs`/`tys`.
+function jtSeqInsert(seqs: i32[], tys: i32[], s: i32, t: i32) {
+  seqs.push(s)
+  tys.push(t)
+  let i = seqs.length - 1
+  while i > 0 && seqs[i - 1] > s {
+    seqs[i] = seqs[i - 1]
+    tys[i] = tys[i - 1]
+    i = i - 1
+  }
+  seqs[i] = s
+  tys[i] = t
+  return 0
+}
