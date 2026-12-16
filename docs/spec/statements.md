@@ -362,7 +362,17 @@ function f(x: i32): i32 {
 ```
 
 A function declared directly in the body counts the same way. A function declared in an
-inner block may reuse the parameter's name.
+inner block may reuse the parameter's name. Two `type`s of one name declared in one scope, a block
+or the module, are refused the same way, in the type namespace. A `for` loop's variable lives in a scope that
+encloses its body, so a declaration of the same name inside the body hides it, as one in an inner
+block would, and is not a redeclaration.
+
+```vl
+for i in 0 until 1 {
+  const i = 10
+  print(i) // prints 10
+}
+```
 
 ```vl
 function outer(f: i32): i32 {
