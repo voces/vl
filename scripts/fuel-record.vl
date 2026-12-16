@@ -1,0 +1,485 @@
+// The self-compile fuel of each master commit, recorded after merge and never graded: HEAD's fuel
+// against the nearest first-parent ancestor that has a reading, as commit status
+// `self-compile-fuel` on HEAD and a line in the run summary. A coalesced range that rose more than
+// 0.3% is split by bisection, each measured commit getting its own status, so neither a merge race
+// nor a pull request measured without a base master can hide a share (rules-ratchets.md, Fuel drift).
+// Kind: ci
+// Siblings: scripts/ci-bisect.sh (bisects a red master push by dispatching CI per commit; this bisects a fuel rise by measuring, and never reds)
+//
+//     vl run scripts/fuel-record.vl                         # CI (master-fast): HEAD with its plain fixpoint
+//     vl run scripts/fuel-record.vl -- --parse "<desc>"     # the fuel a status description carries
+//     vl run scripts/fuel-record.vl -- --base <sha> [depth] # "<ancestor> <fuel> <commits>" or nothing
+//     vl run scripts/fuel-record.vl -- --guard-ok <dir>     # exit 0 when the cleanup may remove <dir>
+//
+// `$REPO` is owner/name; `$VL_BIN` the host. It needs `gh` and the first-parent history.
+
+import { Utf8Error, programArgs } from "std:args"
+import { stderr, writeLine } from "std:io"
+import { IoError, appendTextFile, removeTree, writeTextFile } from "std:fs"
+import { EnvOverride, ProcessOutput, exit, runProgramWith } from "std:process"
+import { getEnv } from "std:env"
+import { decodeUtf8Unchecked } from "std:bytes"
+import { endsWith, join, split, startsWith } from "std:str"
+import { envOr, isDir, pyFixed } from "./lib/common"
+
+const CTX = "self-compile-fuel"
+const SPLIT_PCT = 0.3
+const MAX_POINTS = 6
+
+// The scratch directory this run made, removed on every way out: VL has no exit trap (D19614).
+let work = ""
+let vl = ""
+let seed = ""
+let repo = ""
+let headSha = ""
+let range: string[] = []
+let points = 0
+
+function quit(code: i32): never {
+  if work != "" && guardOk(work) { removeTree(work) }
+  exit(code)
+}
+
+// A shell `$(...)`: the text with every trailing newline removed.
+function subst(s: string): string {
+  let n = s.length
+  while n > 0 && s[n - 1] == 10 { n = n - 1 }
+  return s.slice(0, n)
+}
+
+function text(b: u8[]): string { return decodeUtf8Unchecked(b, 0, b.length) }
+
+// `cmd args` in `cwd` (null: this one) with `env` set over this environment. A program that cannot
+// start answers 127, as the shell's does, after saying why.
+function spawnIn(
+  cmd: string,
+  args: string[],
+  cwd: string | null,
+  env: EnvOverride[],
+): ProcessOutput {
+  const r = runProgramWith(cmd, args, { cwd: cwd, stdin: null, env: env })
+  if r is IoError {
+    stderr.writeLine("fuel-record: could not start " + cmd + ": " + r.msg)
+    return { code: 127, stdout: [], stderr: [], cpuMicros: null }
+  }
+  return r
+}
+
+function spawn(cmd: string, args: string[]): ProcessOutput {
+  return spawnIn(cmd, args, null, [])
+}
+
+function passErr(r: ProcessOutput) {
+  if r.stderr.length > 0 { stderr.write(text(r.stderr)) }
+}
+
+// The cleanup removes only a directory this script made with mktemp (SAFETY RULE, 2026-12-04).
+function guardOk(d: string): boolean {
+  let t = envOr("TMPDIR", "")
+  if t == "" { t = "/tmp" }
+  if endsWith(t, "/") { t = t.slice(0, t.length - 1) }
+  const pre = t + "/vl-fuelrec."
+  if !startsWith(d, pre) { return false }
+  const rest = d.slice(pre.length, d.length)
+  if rest == "" || rest.indexOf("/") >= 0 || rest.indexOf("..") >= 0 {
+    return false
+  }
+  return isDir(d)
+}
+
+function isDigits(s: string): boolean {
+  if s == "" { return false }
+  let i = 0
+  while i < s.length {
+    if s[i] < 48 || s[i] > 57 { return false }
+    i = i + 1
+  }
+  return true
+}
+
+// The fuel each line of a status description starts with, one per line, or nothing.
+function parse(desc: string): string[] {
+  const out: string[] = []
+  for line in split(desc, "\n") {
+    const sp = line.indexOf(" ")
+    let head = line
+    if sp >= 0 { head = line.slice(0, sp) }
+    if isDigits(head) { out.push(head) }
+  }
+  return out
+}
+
+// The fuel recorded on commit `c`, or nothing.
+function recorded(c: string): string {
+  if getEnv("REPO") == null {
+    stderr.writeLine("fuel-record.vl: REPO: unbound variable")
+    return ""
+  }
+  const r = spawn(
+    "gh",
+    [
+      "api",
+      "repos/\{repo}/commits/\{c}/statuses?per_page=100",
+      "--jq",
+      "[.[] | select(.context == \""
+        + CTX
+        + "\")][0].description // empty",
+    ],
+  )
+  if r.code != 0 { return "" }
+  return join(parse(subst(text(r.stdout))), "\n")
+}
+
+// The nearest first-parent ancestor of `head` (itself excluded) with a reading, within `depth`
+// commits: "<sha> <fuel> <commits from it to head>", or "".
+function baseOf(head: string, depth: string): string {
+  const r = spawn(
+    "git",
+    ["rev-list", "--first-parent", "-n", depth, head + "^"],
+  )
+  let k = 0
+  for c in split(text(r.stdout), "\n") {
+    if c == "" { continue }
+    k = k + 1
+    const f = recorded(c)
+    if f != "" { return c + " " + f + " \{k}" }
+  }
+  return ""
+}
+
+// The number an awk string conversion reads from `s`: its leading decimal, `inf` and `nan` too.
+function num(s: string): f64 {
+  let i = 0
+  let neg = false
+  if i < s.length && (s[i] == 43 || s[i] == 45) {
+    neg = s[i] == 45
+    i = i + 1
+  }
+  if s.slice(i, s.length) == "inf" {
+    const z = 0.0
+    if neg { return -1.0 / z }
+    return 1.0 / z
+  }
+  let v = 0.0
+  while i < s.length && s[i] >= 48 && s[i] <= 57 {
+    v = v * 10.0 + (s[i] - 48) as f64
+    i = i + 1
+  }
+  if i < s.length && s[i] == 46 {
+    i = i + 1
+    let scale = 0.1
+    while i < s.length && s[i] >= 48 && s[i] <= 57 {
+      v = v + (s[i] - 48) as f64 * scale
+      scale = scale / 10.0
+      i = i + 1
+    }
+  }
+  if neg { return 0.0 - v }
+  return v
+}
+
+function rise(a: string, b: string): f64 {
+  return 100.0 * (num(a) - num(b)) / num(b)
+}
+
+// awk's `printf "%+.2f"` of `rise(a, b)`.
+function pct(a: string, b: string): string {
+  const x = rise(a, b)
+  if x != x { return "-nan" }
+  if x > 1.0e308 { return "+inf" }
+  if x < -1.0e308 { return "-inf" }
+  const s = pyFixed(x, 2)
+  if startsWith(s, "-") { return s }
+  return "+" + s
+}
+
+function post(sha: string, fuel: string, tail: string) {
+  const r = runProgramWith(
+    "gh",
+    [
+      "api",
+      "-X",
+      "POST",
+      "repos/" + repo + "/statuses/" + sha,
+      "-f",
+      "state=success",
+      "-f",
+      "context=" + CTX,
+      "-f",
+      "description=" + fuel + " " + tail,
+    ],
+    { cwd: null, stdin: null, env: null },
+  )
+  if r is IoError || r.code != 0 {
+    print("fuel-record: could not post on " + sha)
+  }
+}
+
+function say(msg: string) {
+  print(msg)
+  const s = envOr("GITHUB_STEP_SUMMARY", "")
+  if s != "" {
+    const w = appendTextFile(s, msg + "\n")
+    if w is IoError { stderr.writeLine("fuel-record: " + s + ": " + w.msg) }
+  }
+}
+
+function short(s: string, n: i32): string {
+  if s.length <= n { return s }
+  return s.slice(0, n)
+}
+
+// Guest fuel of compiler `comp` compiling the tree at `dir`, caches off: the first
+// `[fuel] guest:` line of the build's merged output, or "".
+function fuelOf(dir: string, comp: string): string {
+  const r = spawnIn(
+    "sh",
+    [
+      "-c",
+      "\"$0\" \"$@\" 2>&1",
+      "timeout",
+      "1200",
+      vl,
+      "build",
+      "compiler/entry.vl",
+      "-o",
+      work + "/o.wasm",
+      "--compiler",
+      comp,
+    ],
+    dir,
+    [
+      { name: "VL_STD", value: dir + "/std" },
+      { name: "VL_FUEL", value: "1" },
+      { name: "VL_COMPILE_CACHE", value: "0" },
+      { name: "VL_NO_CACHE", value: "1" },
+    ],
+  )
+  const pre = "[fuel] guest: "
+  for line in split(text(r.stdout), "\n") {
+    if startsWith(line, pre) { return line.slice(pre.length, line.length) }
+  }
+  return ""
+}
+
+// `git archive rev | tar -x -C dir` through a file, failing as the pipeline does: tar reads an
+// empty archive when git fails. Its exit code.
+function extract(rev: string, dir: string): i32 {
+  const tar = work + "/archive.tar"
+  const a = spawn("git", ["archive", "-o", tar, rev])
+  passErr(a)
+  let t = spawn("tar", ["-x", "-f", tar, "-C", dir])
+  if a.code != 0 { t = spawn("tar", ["-x", "-f", "/dev/null", "-C", dir]) }
+  passErr(t)
+  spawn("rm", ["-f", tar])
+  if t.code != 0 { return t.code }
+  return a.code
+}
+
+// The fuel of commit `sha`'s tree at its own fixpoint, reached from HEAD's seed in two compiles.
+function fuelAt(sha: string): string {
+  const t = work + "/t-" + sha
+  const m = spawn("mkdir", ["-p", t])
+  passErr(m)
+  if m.code != 0 || extract(sha, t) != 0 { return "" }
+  const env: EnvOverride[] = [{ name: "VL_STD", value: t + "/std" }]
+  const l1 = spawnIn(
+    "timeout",
+    [
+      "1200",
+      vl,
+      "build",
+      "compiler/entry.vl",
+      "-o",
+      t + "/l1.wasm",
+      "--compiler",
+      seed,
+    ],
+    t,
+    env,
+  )
+  if l1.code != 0 { return "" }
+  const l2 = spawnIn(
+    "timeout",
+    [
+      "1200",
+      vl,
+      "build",
+      "compiler/entry.vl",
+      "-o",
+      t + "/l2.wasm",
+      "--compiler",
+      t + "/l1.wasm",
+    ],
+    t,
+    env,
+  )
+  if l2.code != 0 { return "" }
+  return fuelOf(t, t + "/l2.wasm")
+}
+
+// Bisects RANGE between `lo` (fuel `lf`) and `hi` (fuel `hf`), indices into it with -1 the base
+// and `range.length` HEAD: each midpoint measured, recorded and recursed into while its half still
+// rose past the threshold, at most MAX_POINTS readings.
+function bisect(lo: i32, lf: string, hi: i32, hf: string) {
+  if hi - lo <= 1 { return }
+  if !(rise(hf, lf) > SPLIT_PCT) { return }
+  if points >= MAX_POINTS {
+    say("fuel-record: stopped at \{MAX_POINTS} readings")
+    return
+  }
+  const mid = (lo + hi) / 2
+  const mf = fuelAt(range[mid])
+  points = points + 1
+  if mf == "" {
+    say("fuel-record: no reading for " + short(range[mid], 9))
+    return
+  }
+  post(range[mid], mf, "(bisected for " + short(headSha, 9) + ")")
+  say(
+    "  bisect: \{mf} at \{short(range[mid], 9)} (\{pct(mf, lf)}% on its lower end)",
+  )
+  bisect(lo, lf, mid, mf)
+  bisect(mid, mf, hi, hf)
+}
+
+// The words of the first line of `s`, the last holding the rest, as `read -r a b c` splits them.
+function readFields(s: string, n: i32): string[] {
+  let line = s
+  const nl = s.indexOf("\n")
+  if nl >= 0 { line = s.slice(0, nl) }
+  const out: string[] = []
+  let i = 0
+  while out.length < n {
+    while i < line.length && (line[i] == 32 || line[i] == 9) { i = i + 1 }
+    const st = i
+    if out.length == n - 1 {
+      let e = line.length
+      while e > st && (line[e - 1] == 32 || line[e - 1] == 9) { e = e - 1 }
+      out.push(line.slice(st, e))
+    } else {
+      while i < line.length && line[i] != 32 && line[i] != 9 { i = i + 1 }
+      out.push(line.slice(st, i))
+    }
+  }
+  return out
+}
+
+function record() {
+  const root = subst(text(spawn("sh", ["-c", "pwd"]).stdout))
+  vl = envOr("VL_BIN", "")
+  if vl == "" { vl = root + "/scripts/vl-host/target/release/vl" }
+  // The plain fixpoint, the seed the ledger's readings are taken with (scripts/self-compile-time.sh).
+  const fs = spawn("scripts/fixpoint-seed.sh", ["build/vl-compiler.wasm"])
+  passErr(fs)
+  seed = root + "/" + subst(text(fs.stdout))
+  repo = envOr("REPO", "")
+  if repo == "" {
+    stderr.writeLine("fuel-record.vl: REPO: REPO is owner/name")
+    exit(1)
+  }
+  let tmp = envOr("TMPDIR", "")
+  if tmp == "" { tmp = "/tmp" }
+  const mk = spawn("mktemp", ["-d", tmp + "/vl-fuelrec.XXXXXX"])
+  passErr(mk)
+  work = subst(text(mk.stdout))
+  const h = spawn("git", ["rev-parse", "HEAD"])
+  passErr(h)
+  headSha = subst(text(h.stdout))
+  // The fuel engine's sidecar warmed first: Cranelift costs time, never fuel.
+  writeTextFile(work + "/warm.vl", "print(1)\n")
+  spawnIn(
+    "timeout",
+    [
+      "600",
+      vl,
+      "build",
+      work + "/warm.vl",
+      "-o",
+      work + "/warm.wasm",
+      "--compiler",
+      seed,
+    ],
+    null,
+    [{ name: "VL_FUEL", value: "1" }],
+  )
+  const f = fuelOf(root, seed)
+  if f == "" {
+    say("fuel-record: no reading for " + headSha + " (the self-compile failed)")
+    quit(0)
+  }
+  const bk = readFields(baseOf(headSha, "40"), 3)
+  const b = bk[0]
+  const bf = bk[1]
+  const k = bk[2]
+  if b == "" {
+    post(headSha, f, "(no recorded ancestor)")
+    say(
+      "self-compile fuel \{f} at \{short(headSha, 9)}: no recorded ancestor within 40 commits",
+    )
+    quit(0)
+  }
+  const p = pct(f, bf)
+  post(headSha, f, "(\{p}% on \{short(b, 9)} over \{k} commit(s))")
+  say(
+    "self-compile fuel \{f} at \{short(headSha, 9)}: \{p}% on \{bf} at \{short(b, 9)}, over \{k} commit(s)",
+  )
+  // A range past the split threshold is bisected.
+  if !isDigits(k) || num(k) <= 1.0 { quit(0) }
+  if !(num(p) > SPLIT_PCT) { quit(0) }
+  const rl = spawn(
+    "git",
+    [
+      "rev-list",
+      "--first-parent",
+      "--reverse",
+      b + ".." + headSha + "^",
+    ],
+  )
+  passErr(rl)
+  range = []
+  for c in split(text(rl.stdout), "\n") {
+    if c != "" { range.push(c) }
+  }
+  bisect(-1, bf, range.length, f)
+  quit(0)
+}
+
+function main() {
+  const argv = programArgs()
+  if argv is Utf8Error {
+    stderr.writeLine("fuel-record: the arguments are not UTF-8")
+    exit(2)
+  }
+  let first = ""
+  if argv.length > 0 { first = argv[0] }
+  if first == "--parse" {
+    let d = ""
+    if argv.length > 1 { d = argv[1] }
+    for f in parse(d) { print(f) }
+    exit(0)
+  }
+  if first == "--base" {
+    if argv.length < 2 || argv[1] == "" {
+      stderr.writeLine("fuel-record.vl: --base takes a commit")
+      exit(1)
+    }
+    let depth = "40"
+    if argv.length > 2 && argv[2] != "" { depth = argv[2] }
+    repo = envOr("REPO", "")
+    const line = baseOf(argv[1], depth)
+    if line != "" { print(line) }
+    exit(0)
+  }
+  if first == "--guard-ok" {
+    if argv.length < 2 || argv[1] == "" {
+      stderr.writeLine("fuel-record.vl: --guard-ok takes a directory")
+      exit(1)
+    }
+    if guardOk(argv[1]) { exit(0) }
+    exit(1)
+  }
+  record()
+}
+
+main()
