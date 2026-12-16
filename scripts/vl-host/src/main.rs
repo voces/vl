@@ -2755,8 +2755,8 @@ impl StrOut {
 /// True when `source` spells `.name(` (blanks allowed around the name) for a `name` in
 /// [`std_embedded::HOME_METHODS`]: the call may reach `std:array` or `std:str` with no import
 /// (E11.4 step 3), so the module fetch loop is armed. A superset of the driver's token scan;
-/// the twin of `cliHasHomeMethod` (`compiler/cli_util.vl`) and `hasHomeMethod`
-/// (`compiler/moduleGate.ts`).
+/// mirror of `cliHasHomeMethod` (`compiler/cli_util.vl`); graded by
+/// `tests/vl/module_gate.test.vl`.
 fn has_home_method(source: &str) -> bool {
     let b = source.as_bytes();
     let n = b.len();
@@ -3141,17 +3141,10 @@ fn stage_program(
     // is ordinary (2,409 corpus files carry one) and must not move a program off
     // the single-source path.
     //
-    // FOUR IMPLEMENTATIONS, THREE LANGUAGES, and they must agree — a host that
-    // does not arm the loop leaves the guest asking for a module nobody fetches,
-    // and the symptom is SILENCE rather than an error:
-    //   1. `compiler/cli_util.vl`        `cliLineIsImport` / `cliHasTplHole` / `cliNeedsModules`
-    //   2. HERE (`stage_program`)        this gate + `has_template_hole`
-    //   3. `compiler/moduleGate.ts`      the shared TS copy, imported by …
-    //   4. … `lsp/src/wasmChecker.ts` (VS Code LSP + browser playground)
-    // 3 and 4 were two hand-maintained copies until they lost the `export {` arm
-    // #2182 added here; they are one module now. 1 and 2 cannot import it, so
-    // they stay MIRRORED — `tests/node/meta/module_gate_agreement.ts` is the guard:
-    // it extracts this gate's arm set from THIS SOURCE and fails when it drifts.
+    // This gate, `has_template_hole` and `has_home_method` are a mirror of
+    // `cliNeedsModules` (compiler/cli_util.vl); graded by tests/vl/module_gate.test.vl.
+    // A host that does not arm the loop leaves the guest asking for a module nobody
+    // fetches, and the symptom is silence rather than an error.
     let has_imports = source.lines().any(|l| {
         let t = l.trim_start();
         let imp = t
@@ -5476,6 +5469,7 @@ const HOST_FLOOR: &[(&str, FloorFn)] = &[
     ("__proc_cpu__", floor_proc_cpu),
     ("__fs_mkdirs__", floor_fs_mkdirs),
     ("__fs_rmtree__", floor_fs_rmtree),
+    ("__fs_unlink__", floor_fs_unlink),
     ("__proc_out__", floor_proc_out),
     ("__proc_err__", floor_proc_err),
     ("__env_get__", floor_env_get),
@@ -6397,6 +6391,31 @@ fn floor_fs_rmtree(
         Ok(p) => match std::fs::remove_dir_all(&p) {
             Ok(()) => 0,
             Err(err) => wasi_errno(&err),
+        },
+    };
+    f.set_errno(code);
+    results[0] = Val::I32(-code);
+    Ok(())
+}
+
+/// `__fs_unlink__(path)` — remove the file or link `path`, never following a link: 0, or -errno.
+/// A directory is left in place and answers `-EISDIR` on every platform; the kind is read only
+/// after the unlink fails, where macOS answers `EPERM` and Windows "access denied".
+fn floor_fs_unlink(
+    f: &Floor,
+    c: &mut Caller<'_, ()>,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<()> {
+    let path = read_u8_list(c, &args[0])?;
+    let code = match os_path(&path) {
+        Err(code) => code,
+        Ok(p) => match std::fs::remove_file(&p) {
+            Ok(()) => 0,
+            Err(err) => match std::fs::symlink_metadata(&p) {
+                Ok(m) if m.file_type().is_dir() => wasi::EISDIR,
+                _ => wasi_errno(&err),
+            },
         },
     };
     f.set_errno(code);
