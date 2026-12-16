@@ -2,7 +2,8 @@
 // JavaScript engine (`vl run --engine=node`), from source and from a built module; the JS loader's
 // `stdin` option is `tests/node/loader.ts`. Invariants: `readLine` answers each line without its
 // `\n` or `\r\n` and `null` at the end, a line read then `readAll` keep the input's order, bytes
-// pass through unchanged, and a stream other than `stdin` or a program with no input reads empty.
+// pass through unchanged, a stream other than `stdin` or a program with no input reads empty, and
+// a read that fails ends the program with exit 1 and the reason on stderr.
 
 import { fail, it } from "std:test"
 import { IoError, ProcessOutput, runProgramWith } from "std:process"
@@ -50,6 +51,13 @@ print(stderr.readLine() == null)
 print((7 as Stream).readAll() == \"\")
 const l = stdin.readLine()
 print(l ?? \"null\")
+"
+
+// A read, then a line that must not print when the read fails.
+const FAILS = "import { readAll, stdin } from \"std:io\"
+print(\"before\")
+const all = stdin.readAll()
+print(\"after\")
 "
 
 // The program `vl run` runs: the source, or a module built from it.
@@ -145,6 +153,31 @@ for built in [false, true] {
         for f in flags { args.push(f) }
         args.push(prog)
         prints(what + " with no input", vl(args), "true\ntrue\ntrue\nnull\n")
+      },
+    )
+    it(
+      "std:io: a read of a stdin that fails ends the program with exit 1 and the reason, under "
+        + what,
+      () => {
+        // A directory as stdin makes every read fail with EISDIR.
+        const args = ["-c", "exec \"$0\" run \"$@\" < /", env("VL_BIN")]
+        for f in flags { args.push(f) }
+        args.push(target(name + "-fails", FAILS, built))
+        const r = runProgramWith(
+          "sh",
+          args,
+          { cwd: null, stdin: null, env: null },
+        )
+        if r is IoError { fail("could not start sh: " + r.msg) }
+        const o = decodeUtf8Lossy(r.stdout)
+        const e = decodeUtf8Lossy(r.stderr)
+        if r.code != 1
+          || o != "before\n"
+          || !e.includes("cannot read the program's standard input") {
+          fail(
+            "\{what} < /: want rc 1, stdout before, stderr naming standard input; got rc \{r.code}, stdout \{o}, stderr \{e}",
+          )
+        }
       },
     )
   }

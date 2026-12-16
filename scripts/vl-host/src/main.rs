@@ -4922,6 +4922,15 @@ fn stdout_or_stop(r: std::io::Result<()>) {
     std::process::exit(EXIT_FAILED);
 }
 
+/// A program's stdin read that failed ends the program (STD3.7, D5.1) with the reason and
+/// `EXIT_FAILED`, after the output written so far, as a failed stdout write does.
+fn stdin_or_stop(r: std::io::Result<()>) {
+    let Err(e) = r else { return };
+    stdout_or_stop(std::io::Write::flush(&mut std::io::stdout()));
+    eprintln!("vl: cannot read the program's standard input: {e}");
+    std::process::exit(EXIT_FAILED);
+}
+
 /// `run_program` with the print destination injected: every print import emits one
 /// line, newline included, and a `std:io` stdout write its exact text, through `sink`.
 /// The default (`run_program`) streams it to stdout as it arrives; `vl run --batch` captures them into a per-case
@@ -5973,8 +5982,8 @@ fn floor_io_write(
 
 /// `__io_read__(fd, line)` — from stdin through the next `\n` (kept) when `line` is 1, else all
 /// that is left; EMPTY at the end of input. Reads share the process's one buffered stdin, so a
-/// line read then a read to the end keep the input's order. A read error answers what was read
-/// before it, or EMPTY, with `errno` set; any fd but 0, or stdin outside `vl run`, is EMPTY.
+/// line read then a read to the end keep the input's order. A read error ends the program
+/// (STD3.7, D5.1) as `stdin_or_stop` does; any fd but 0 (`EBADF`), or stdin outside `vl run`, is EMPTY.
 fn floor_io_read(
     f: &Floor,
     c: &mut Caller<'_, ()>,
@@ -5997,7 +6006,8 @@ fn floor_io_read(
         } else {
             input.read_to_end(&mut bytes)
         };
-        r.map_or_else(|e| wasi_errno(&e), |_| 0)
+        stdin_or_stop(r.map(|_| ()));
+        0
     };
     f.set_errno(code);
     results[0] = f.u8_list(c, &bytes)?;

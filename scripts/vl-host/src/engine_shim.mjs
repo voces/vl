@@ -528,7 +528,7 @@ const floor = {
     return -errno;
   },
   // `std:io`'s read, as the native host makes it: fd 0 through one buffer shared by both modes,
-  // so a line read then a read to the end keep the input's order; any other fd is empty.
+  // so a line read then a read to the end keep the input's order; any other fd is empty (EBADF).
   __io_read__: (fd, lineMode) => {
     if (fd !== 0) {
       errno = WASI.EBADF;
@@ -553,7 +553,13 @@ const floor = {
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
           continue;
         }
-        if (e && e.code !== "EOF") errno = errnoOf("__io_read__", e);
+        // STD3.7: any other failure ends the program with the reason and 1, after the output
+        // written so far, as a failed stdout write does.
+        if (!e || e.code !== "EOF") {
+          flushOut();
+          process.stderr.write("vl: cannot read the program's standard input: " + (e && e.message) + "\n");
+          process.exit(1);
+        }
       }
       if (k === 0) stdinEnd = true;
       else stdinBuf = Buffer.concat([stdinBuf, chunk.subarray(0, k)]);

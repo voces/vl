@@ -381,7 +381,7 @@ if bad is IoError { print(errnoName(bad.code)) } // prints EINVAL (invalid argum
 > and a map would be a second type for one use), bytes rather than a string so input need not be
 > UTF-8, and `null` rather than `0` for an unmeasured time so it cannot be mistaken for a fast one.
 
-<a id="std3-6"></a>**STD3.6** `std:io` names the program's two standard streams as values of `Stream`, a
+<a id="std3-6"></a>**STD3.6** `std:io` names the program's standard output and error as values of `Stream`, a
 `new i32` ([functions.md §T10.2](functions.md#t10-2)): `stdout`, the stream `print` writes, and
 `stderr`, the stream for what is not the program's output (a diagnostic, a refusal or progress).
 `s.write(v)` writes `v`'s text and nothing after it; `s.writeLine(v)` writes the text and a
@@ -394,7 +394,7 @@ made to it, and everything written to `stdout`, by `print` too, is out before an
 `print` is unchanged, and `stdout.writeLine` is a second spelling of it for a string, a number or
 a `boolean`, chosen so that a function can take its destination as a value; `print` stays the
 ambient one-line form. A write to `stderr` that cannot be made is dropped: it never traps and
-answers nothing. When a write to `stdout` fails, by `print` or a `stdout` write, the program
+answers nothing; so is a write to `stdin` ([STD3.7](#std3-7)) or to a forged stream. When a write to `stdout` fails, by `print` or a `stdout` write, the program
 ends: quietly with exit 141 when its reader has gone (a closed pipe), and otherwise (a full
 device) with the reason on standard error and exit 1 ([diagnostics.md §D5.1](diagnostics.md#d5-1)).
 **[planned]** A `Stream` is made only by `std:io`; `7 as Stream` outside it is refused.
@@ -452,18 +452,23 @@ exits 1.
 > script that reads 141 from `$?` or `PIPESTATUS`, or relies on `| head` ending the producer,
 > depends on them.
 
-<a id="std3-7"></a>**STD3.7** `std:io`'s `stdin` is the `Stream` the program reads: what a pipe or a redirect
-gives it, and nothing otherwise. `s.readAll()` answers everything left on `s` until the end of
-input, and `""` at the end. `s.readLine()` answers the next line without its ending, `\n` or
-`\r\n` (a `\r` elsewhere is kept), and `null` at the end; a last line with no `\n` is still a
-line, so `null` and an empty line `""` are different answers. Both keep the input's bytes as given,
-those that are not UTF-8 included, so an answer's `length` counts the bytes read
-([types.md §T1.7](types.md#t1-7)); both read from one position, so a `readLine` then a `readAll`
-answer the input in order. A read never traps and answers no error: one that fails answers what
-it read before the failure, as at the end of input, and `stdout`, `stderr` and a forged `Stream`
-read as already at their end. Under `vl test` and `vl run --batch`, and under
-`vl run` when the program's own source came on standard input, every read is at the end; the JS
-loader reads its `stdin` option, empty unless given.
+<a id="std3-7"></a>**STD3.7** `std:io`'s `stdin` is the `Stream` the program reads: its standard input, whether
+a pipe, a redirect or a terminal; a read waits until input or its end arrives. `s.readAll()`
+answers everything left on `s` until the end of input, and `""` at the end. `s.readLine()`
+answers the next line without its ending, `\n` or `\r\n` (a `\r` elsewhere is kept), and `null`
+at the end; a last line with no `\n` is still a line, so `null` and an empty line `""` are
+different answers. Both keep the input's bytes as given, those that are not UTF-8 included, so an
+answer's `length` counts the bytes read ([types.md §T1.7](types.md#t1-7)); both read from one
+position, so a `readLine` then a `readAll` answer the input in order. A read never traps or
+answers an error: a read that fails ends the program with the reason on standard error and
+exit 1, as a failed `stdout` write does ([STD3.6](#std3-6),
+[diagnostics.md §D5.1](diagnostics.md#d5-1)). `stdout`, `stderr` and a forged `Stream` read as
+already at their end, and a write to `stdin` is dropped. Under `vl test` and `vl run --batch`,
+and under `vl run` when the program's own source came on standard input, every read is at the
+end; the JS loader reads its `stdin` option, empty unless given. The signatures, the line ending,
+the kept bytes and one `Stream` type for both directions are one-way: an error arm breaks
+`const l: string | null = stdin.readLine()`, and a reader type of its own breaks
+`stdout.readAll()`.
 
 ```vl
 import { readAll, readLine, stdin, stdout } from "std:io"
@@ -495,7 +500,10 @@ const t: string = stdin.readLine() // refused: `t`: expected string, got string 
 
 > Why: A script that consumes a pipe needs its input as text, by line or whole, as Rust's
 > `read_line` and `read_to_string`, Go's `bufio.Scanner` and Python's `sys.stdin` give it, and the
-> line form drops `\r\n` as `Scanner` and Rust's `lines` do so a file written on Windows reads the
-> same. `null` marks the end because an empty line is a line, and a failed read is the end rather
-> than an error for the reason a failed `stderr` write is dropped: a filter has no better answer
-> than to stop, and a second error channel on every read would be noise every caller handles alike.
+> line form answers `null` at the end and strips `\n` or `\r\n`, as Swift's `readLine` and Kotlin's
+> `readlnOrNull` do, so an empty line is a line and a file written on Windows reads the same. Bytes
+> are kept rather than checked, as Go's `Scanner` and OCaml's `input_line` keep them, so a filter
+> passes through text it does not decode, unlike `std:fs`'s `readTextFile`, which answers
+> `EILSEQ`. A failed read is reported, as Rust, Go and Python report it, but by stopping, as a
+> failed `stdout` write is: folded into the end of input it would be lost, and an error arm on
+> every read would be handled alike by every caller.
