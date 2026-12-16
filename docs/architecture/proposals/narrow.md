@@ -122,8 +122,9 @@ lands the value on another.
   `compiler/check_match.vl:checkMatchIntArms`, `compiler/check_match.vl:checkMatchStrArms`), and the
   vocabulary the `match` dispatch picks (`compiler/check_match.vl:matchArmVocab`: a narrowed single
   member takes its own literal patterns unless an arm is a type pattern other than `null`,
-  `compiler/check_annot_resolve.vl:matchPatIsTypePat`, a `null` arm there being a dead arm, and an
-  open member takes its un-narrowed route);
+  `compiler/check_annot_resolve.vl:matchPatIsTypePat`, a `null` arm there being a dead arm in the
+  integer and string vocabularies, and an open member with no type or `null` arm takes its
+  un-narrowed route);
   return totality (`compiler/check_node_rules.vl:checkTrailingChainTotal`); the first `pop()`
   (`compiler/check_member_call.vl:memberCallArrayTy`); the dead-`??` reason
   (`compiler/check_coal.vl:coalNonNullWhy`). The emitter has one reader,
