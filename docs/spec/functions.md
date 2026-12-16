@@ -889,9 +889,12 @@ print(g<Meters>(1.0) == null) // prints true
 ```
 
 > Status: partly built (D18835). A type match or type test over an unbounded type parameter is
-> built, with `refuse`, at a call and through a generic that passes its type parameter on. Not built:
-> an `infer` pattern other than a match's `(infer U) | null` (whose `U` is not yet a written type
-> argument, D19684, or a value test's type, D19688), a bounded subject ([T9.13](#t9-13)), a shape function or a passer that holds a
+> built, with `refuse`, at a call and through a generic that passes its type parameter on, and a
+> match's `infer` patterns with it; in a list `infer` or `string` arm a value of `T` is read
+> through the pattern. A map or set arm's reads go through the instance only. Not built: an
+> `infer` pattern in a type test, an `infer` name as a written type argument (D19684) or a value
+> test's type (D19688), a list, map or set `infer` name bound to a sub-word integer (D19711), a
+> loop over `T` in an arm a call does not take (D19712), a bounded subject ([T9.13](#t9-13)), a shape function or a passer that holds a
 > lambda or nested function, a call whose vector a hole parameter or a hole-typed lambda leaves
 > open, and a shape function as a value at a reference where the check records no vector for it
 > (among them an open use, a callback whose result type is the callee's own type parameter,

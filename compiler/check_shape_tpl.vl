@@ -30,7 +30,7 @@ import { mkTyVarSlot } from "./check_subst"
 import { cstrOwnerTop } from "./check_cstr_rows"
 import { bndArmPop, bndArmPush } from "./check_iface"
 import { elabCapKey, elabCapLive } from "./check_elab_cap"
-import { i32ListHas } from "./listutil"
+import { i32ListHas, strListHas } from "./listutil"
 import { tErr } from "./check_relate_core"
 import {
   shapeArmAt,
@@ -42,8 +42,21 @@ import {
   shapeInferVarSet,
   shapeLinkMatchOf,
   shapeLinkPatOf,
+  shapePatTyOf,
 } from "./check_shape_record"
-import { TY_BOOL } from "./check_types"
+import {
+  TY_BOOL,
+  TY_STR,
+  TyArray,
+  TyMap,
+  TyVar,
+  mkArrayViewTy,
+  tyAt,
+  tyElemOf,
+  tyKeyOf,
+  tyMentionsTyVarNamed,
+  tyValOf,
+} from "./check_types"
 
 // A type test `T is X` at node `ix`: a `boolean`, with its subject left unread. At an instance's
 // re-check the branch the discharge recorded is always taken, the other dead.
@@ -85,12 +98,12 @@ export function shapeArmEnter(test: i32, body: i32, isThen: boolean): boolean {
 // subject's type and `U`, the template's variable or the type the discharge recorded at the
 // instance's key.
 function armFramePush(mark: i32, pat: i32, test: i32) {
-  let subj = -1
+  const infer = pat >= 0 && shapeInferRows(pat).length > 0
+  const mr = shapeRowOf(test, SHAPE_MATCH)
+  const sr = if mr >= 0 { mr } else { shapeRowOf(test, SHAPE_TEST) }
+  const subj = if pat >= 0 && sr >= 0 { tpEnvTyOfName(shapeRowSubj[sr]) } else { -1 }
   let u = -1
-  if pat >= 0 && shapeNullInferPat(pat) {
-    const mr = shapeRowOf(test, SHAPE_MATCH)
-    const sr = if mr >= 0 { mr } else { shapeRowOf(test, SHAPE_TEST) }
-    subj = if sr >= 0 { tpEnvTyOfName(shapeRowSubj[sr]) } else { -1 }
+  if infer && shapeNullInferPat(pat) {
     const rows = shapeInferRows(pat)
     if elabCapLive() {
       const got = shapeInferAt(pat, shapeElabKeyFn(elabCapKey, test))
@@ -99,7 +112,19 @@ function armFramePush(mark: i32, pat: i32, test: i32) {
       u = if rows.length == 1 { shapeInferVarAt(rows[0]) } else { -1 }
     }
   }
-  return shapeArmFramePush(mark, subj, u)
+  return shapeArmFramePush(mark, subj, u, armViewOf(pat, infer))
+}
+
+// The type a receiver of the arm's subject is read as (T9.11's upper bound): a list `infer`
+// pattern read-only, or `string`; -1 for another pattern, whose reads stay the arm's obligations.
+function armViewOf(pat: i32, infer: boolean): i32 {
+  if pat < 0 || elabCapLive() { return -1 }
+  const pt = shapePatTyOf(pat)
+  if pt < 0 { return -1 }
+  if pt == TY_STR { return pt }
+  const t = tyAt(pt)
+  if infer && t is TyArray { return mkArrayViewTy(tyElemOf(t)) }
+  return -1
 }
 
 export function shapeArmLeave(entered: boolean) {
@@ -123,6 +148,43 @@ function armPatOf(t: i32, body: i32): i32 {
     a = a + 1
   }
   return -1
+}
+
+// Refuses a pattern with `infer` names that is not one of T9.11's four: `(infer U) | null`, or a
+// list, map or set whose own element, key or value is one of its `infer` names or names none.
+export function shapeInferPatCheck(pat: i32) {
+  const rows = shapeInferRows(pat)
+  if rows.length == 0 || shapeNullInferPat(pat) { return 0 }
+  const pt = shapePatTyOf(pat)
+  if pt < 0 { return 0 }
+  const names: string[] = []
+  for r in rows { names.push(shapeRowTy[r]) }
+  const t = tyAt(pt)
+  const parts: i32[] = []
+  if t is TyArray { parts.push(tyElemOf(t)) }
+  if t is TyMap {
+    parts.push(tyKeyOf(t))
+    if t.mSet == 0 { parts.push(tyValOf(t)) }
+  }
+  let ok = parts.length > 0
+  for q in parts {
+    const qt = tyAt(q)
+    const own = qt is TyVar && strListHas(names, qt.tvName)
+    if !own && inferNamed(q, names) { ok = false }
+  }
+  if ok { return 0 }
+  return tErr(
+    "an `infer` pattern is `(infer U) | null`, or a list, map or set whose own element, key, value or member is the `infer` name",
+    pat,
+  )
+}
+
+// Whether type `q` names any of the `infer` names `names`.
+function inferNamed(q: i32, names: string[]): boolean {
+  for nm in names {
+    if tyMentionsTyVarNamed(q, nm) { return true }
+  }
+  return false
 }
 
 // Binds the `infer` names pattern `pat` of type match or link `test` names, in the type-name

@@ -8,7 +8,9 @@ construction over a closed record type is checked (slice 1b) and lowered by the 
 1b-2). A shape function whose own constructs are type matches and type tests over an unbounded
 type parameter, a match's arms including `(infer U) | null`, is checked at its template,
 discharged at each closed call, and built per instance, the re-check and the IR builder reading
-the arm, and the `infer` binding, the discharge records (slice 1c-1).
+the arm, and the `infer` binding, the discharge records (slice 1c-1). A list `infer` or `string`
+arm reads its subject through the pattern, and a map or set `infer` arm dispatches (the arm
+bound).
 Such a function named as a value is discharged at the vector its delivery binds, and the shape
 calls in its body follow as a call's do. The rest is refused as not built yet. The staging paths, and the slice that
 removes each, are under [Staging](#staging).
@@ -48,6 +50,10 @@ Complete programs, their output, the refusals and what each call compiles to:
   (`compiler/check_shape_tpl.vl:shapeArmsAbove`), and a reader of the body at a call's bindings
   skips the function's own type arms (`compiler/check_relate_core.vl:ownTypeArms`), so no
   relation at an instance reads a returned value's join over arms that instance does not take.
+- **A read inside an arm typed differently from the instance's read of it.** The arm's receiver
+  is read as `readonly E[]` or `string`, a supertype of every `T` that takes the arm, so a read is
+  the instance's read with the `infer` names bound (a sub-word element is refused), and no write
+  passes.
 
 ## Interface
 
@@ -255,6 +261,9 @@ Complete programs, their output, the refusals and what each call compiles to:
 - `compiler/check_shape_tpl.vl`: a type match and a type test checked at the template
   (`checkShapeTest`), and each arm entered as the owner of its obligations
   (`shapeArmEnter`); the arm loop itself is the match's own (`check_match.vl:checkShapeMatchArms`).
+- `compiler/check_shape_record.vl:shapeArmViewOf`: the type a receiver of an arm's subject is
+  read as, which `compiler/check_cstr_rows.vl:tpGradualRecv` answers for a bare type-variable
+  receiver.
 - `compiler/check_shape_tpl.vl:shapeArmsAbove`: the type arms above a value leaf, which a
   returned value's per-leaf delivery enters (`shapeArmsEnterAll`).
 - `compiler/check_cstr_rows.vl:bndOwnerNow`: the owner of a deferred row, a function or an arm.
@@ -279,10 +288,10 @@ Complete programs, their output, the refusals and what each call compiles to:
 
 Slice 1a builds the declaration half only. Each path below exists so that no later pass meets a
 construct it cannot build, and each goes with the slice named:
-- **The detach**, for a shape function with a walk, an `infer` pattern other than
-  `(infer U) | null` in a match, or a bounded subject of its own, removed by 1c-2 and the T9.13
-  PR; one whose own constructs are type matches and tests over an unbounded type parameter, with
-  `(infer U) | null` arms, is checked at its template (1c-1):
+- **The detach**, for a shape function with a walk, an `infer` pattern in a type test, or a
+  bounded subject of its own, removed by 1c-2 and the T9.13 PR; one whose own constructs are type
+  matches and tests over an unbounded type parameter, with `infer` arms in its matches, is
+  checked at its template (1c-1):
   - such a function keeps a stub body, so no pass reads its own;
   - a result it leaves out stands in as its first type parameter, so a call adds no refusal of
     its own;
@@ -298,9 +307,6 @@ construct it cannot build, and each goes with the slice named:
   substitutes a key's own bindings only. The same call without type arguments runs. Removed with
   I3. A type test or cast whose written type names an `infer` name is refused beside it: the
   discharge records no test-at-key fact for it yet.
-- **One fit per `infer` pattern.** The discharge's fit (`fits`) and the bindings a taken arm makes
-  (`armStep`) both read `nullInferU`, the one built pattern's; the slice that builds a second
-  pattern makes them one function returning the fit and its bindings.
 - **The "not built yet" refusals**, removed by 1c-2, the T9.13 PR and the value slice: each
   reference to a shape function whose body is detached, and a detached one nothing references; a
   shape function or passer that holds a lambda or nested function
@@ -346,7 +352,11 @@ construct it cannot build, and each goes with the slice named:
   delivery, are not reported until 1c-2 checks the template.
 - **No arm bound yet.** Inside an arm a tested `T` stays unbounded, so a member or operator
   on `x: T` there is a hole demand the arm owns, an obligation, rather than resolved through the
-  pattern as T9.11's upper bound; the discharge asks it at the arm a call takes. The
+  pattern as T9.11's upper bound; the discharge asks it at the arm a call takes. Removed by the
+  arm bound (How it would be built): a list `infer` arm and a `string` arm read their subject
+  through the pattern. A map, set, union or closed pattern's reads, and an operator on the
+  subject, are still the arm's obligations; a spread or `?.` on the subject, and a narrowing
+  place, are refused until they ask `tpGradualRecv`. The
   `(infer U) | null` arm is the exception T9.11 states: a value of `T` a test against `null`
   narrows is a `U`. A match or test whose subject is no type parameter of the function (an `infer`
   or walk name) still detaches. A type match's
@@ -378,6 +388,35 @@ construct it cannot build, and each goes with the slice named:
   adds none of its own, unlike `compiler/check_pins.vl:pinDeepIs`, which costs a whole re-check.
   A type argument solved from the result needs the `tyArg` pin round that solving it already
   costs.
+- **The arm bound.** T9.11 gives `T` the upper bound `X` inside an arm or branch. It is one
+  fact in the arm frame and one step of the receiver function.
+  - *The fact.* Entering an arm, the arm frame (`compiler/check_shape_record.vl:shapeArmFramePush`)
+    records the subject's type and the type a receiver of it is read as: `readonly E[]` for a
+    list `infer` pattern, `string` for `string`, from the pattern's banked type
+    (`compiler/check_shape_tpl.vl:armViewOf`), and nothing at an instance's re-check, where `T` is
+    concrete. The `(infer U) | null` arm's `U` sits in the same frame.
+  - *The reader.* `compiler/check_cstr_rows.vl:tpGradualRecv` answers the frame's type for a
+    bare type-variable receiver of the subject, with no `noteMemCstr` row. A member read, an index
+    read, an index write, a member call and a `for … in` ask it of a type-variable receiver; the
+    read then dispatches on a declared type, and T4.9's read-only rule refuses every store and
+    every writing member. Deliveries and relations read `tpGradualView`, so `x` itself is a `T`.
+  - *Which X.* A map or set pattern, a union and a closed pattern answer nothing: there is no
+    read-only map or set, so their reads stay the arm's obligations, asked at the arm a call
+    takes. Any relation over the `E` a read yields stays an obligation too.
+  - *Sub-word elements.* `(infer E)[]` at `u8[]` binds `E` to the element type while the instance
+    reads an `i32`, so the discharge refuses a call that binds an `infer` name to a sub-word
+    integer, by that contract (`compiler/check_shape_discharge.vl:subWordRefuse`).
+  - *Instances.* The re-check at each key substitutes `T` and each `infer` name
+    (`shapeInferPush`); emit substitutes a key's own bindings only, so a narrowed local typed by
+    an `infer` name waits for INST I3.
+  - *Patterns.* The discharge's fit and its bindings are one function over the pattern's banked
+    type (`compiler/check_shape_discharge.vl:inferPatBind`), read by `fits`, `armStep` and
+    `untakenInferSet`. A pattern holding an `infer` name that is not one of T9.11's four (a
+    union other than `| null`, a record, a nested `infer` name) is refused where the pattern is
+    banked (`compiler/check_shape_tpl.vl:shapeInferPatCheck`), so no pattern is read as one no
+    type fits.
+  - *The null arm.* `shapeNullArmOf` reads the innermost frame over the subject that binds a
+    `U`, so an inner arm over the same subject does not hide it.
 - **Emit side.** It reads the discharge's record in `elabRun` and in the IR builder, and adds the
   `$walk` entry with the slot and call-row keying inside a walk body.
 - **Size.** About 800 to 1,400 lines specific to this design: the discharge and its record 300

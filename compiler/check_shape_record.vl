@@ -57,6 +57,7 @@ export function shapeRecordReset() {
   sdInfer = Map()
   sdInferVar = Map()
   armTpMark = []
+  armView = []
   nullArmSubj = []
   nullArmU = []
   sdRefused = Map()
@@ -260,17 +261,20 @@ export function shapeInferVarSet(r: i32, v: i32): i32 {
   return v
 }
 
-// The type arms being checked, innermost last: each arm's type-name scope mark, and for an
-// `(infer U) | null` arm its subject's type and the `U` it binds (-1 for another arm), which a
-// test against `null` narrows a value of the subject to.
+// The type arms being checked, innermost last: each arm's type-name scope mark, its subject's
+// type, the `U` an `(infer U) | null` arm binds (-1 for another arm), which a test against `null`
+// narrows a value of the subject to, and the read-only pattern type a receiver of the subject is
+// read as (-1 for none).
 let armTpMark: i32[] = []
+let armView: i32[] = []
 let nullArmSubj: i32[] = []
 let nullArmU: i32[] = []
 
 // The arm's obligation owner is `check_iface.vl`'s own stack (`bndArmPush`), which imports no
 // shape module; both are reset from `initChecker`.
-export function shapeArmFramePush(tpMark: i32, subj: i32, u: i32) {
+export function shapeArmFramePush(tpMark: i32, subj: i32, u: i32, view: i32) {
   armTpMark.push(tpMark)
+  armView.push(view)
   nullArmSubj.push(subj)
   nullArmU.push(u)
   return 0
@@ -278,9 +282,23 @@ export function shapeArmFramePush(tpMark: i32, subj: i32, u: i32) {
 
 // Pops the innermost arm, answering its type-name scope mark (`dflt` where none is open).
 export function shapeArmFramePop(dflt: i32): i32 {
+  armView.pop()
   nullArmSubj.pop()
   nullArmU.pop()
   return armTpMark.pop() ?? dflt
+}
+
+// The read-only pattern type the innermost arm over subject `t` reads a receiver of `t` as, or -1.
+export function shapeArmViewOf(t: i32): i32 {
+  let i = nullArmSubj.length - 1
+  while i >= 0 {
+    const sj = nullArmSubj[i]
+    if sj == t || sj >= 0 && t >= 0 && tyCanonBranded(sj) == tyCanonBranded(t) {
+      return armView[i]
+    }
+    i = i - 1
+  }
+  return -1
 }
 
 // The `U` the innermost `(infer U) | null` arm over subject `t` binds, or -1 outside every one.
@@ -288,9 +306,9 @@ export function shapeNullArmOf(t: i32): i32 {
   let i = nullArmSubj.length - 1
   while i >= 0 {
     const sj = nullArmSubj[i]
-    if sj == t || sj >= 0 && t >= 0 && tyCanonBranded(sj) == tyCanonBranded(t) {
-      return nullArmU[i]
-    }
+    const same = sj == t
+      || sj >= 0 && t >= 0 && tyCanonBranded(sj) == tyCanonBranded(t)
+    if same && nullArmU[i] >= 0 { return nullArmU[i] }
     i = i - 1
   }
   return -1
