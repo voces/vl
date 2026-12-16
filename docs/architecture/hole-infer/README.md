@@ -323,7 +323,9 @@ number at one type parameter bound by which argument came last, rather than by T
 free call's structured parameter at a body hole bound by a later argument rather than at the
 hole's parts. An operator's or `??`'s
 result over a number literal operand computed at a pin at another width than the literal takes
-beside the pinned operand, as the direct spelling computes it. A join of arms over a parameter,
+beside the pinned operand, as the direct spelling computes it. A float intrinsic's result over a
+hole operand, beside a hole, a literal or a concrete operand, computed at a pin at another width
+than the direct spelling computes it at those operands. A join of arms over a parameter,
 in any join form, typed at an instance otherwise than the concrete join of its arms' types at that
 pin.
 

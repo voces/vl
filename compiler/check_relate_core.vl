@@ -9,7 +9,7 @@ import {
 } from "./check_rollback"
 import { openListJoin } from "./check_open_join"
 import { OP_SHIFTFIT } from "./check_leaf_steps"
-import { OP_INTKIND, cexCountBelow } from "./check_num_lits"
+import { OP_INTKIND, cexCountBelow, floatIntrWidth } from "./check_num_lits"
 import { numLexFitsI32 } from "./emit_bignum"
 import { udMemberTyAt, udMemberTySet } from "./check_canon_raw"
 
@@ -190,7 +190,6 @@ import {
   isOpenMemberOf,
   listElemUnbound,
   mapKeyUnsupportedMsg,
-  floatPinOk,
   minMaxPinOk,
   negInAnnotationMsg,
   njApart,
@@ -617,6 +616,7 @@ import {
   TDiag,
   TY_BOOL,
   TY_ERR,
+  TY_F32,
   TY_F64,
   TY_I32,
   TY_I64,
@@ -6397,6 +6397,14 @@ export function eqNonNullMutual(lt: i32, rt: i32): boolean {
   return assignable(ln, rn) || assignable(rn, ln)
 }
 
+// The pin half of a float-only intrinsic a generic body deferred: the direct spelling's rule,
+// each operand numeric and assignable at the width `floatIntrWidth` gives the pair.
+function floatIntrPinOk(lt: i32, rt: i32): boolean {
+  if !isNumeric(lt) || !isNumeric(rt) { return false }
+  const w = floatIntrWidth([false, false], [lt, rt])
+  return assignable(lt, w) && assignable(rt, w)
+}
+
 // Whether the emitter can lower `lt op rt` for two concrete operand types — the soundness
 // criterion a generic call site checks after substituting a hole to its argument type. A
 // still-unresolved operand defers (true — the outer call validates it). Mirrors
@@ -6412,7 +6420,7 @@ export function binOpDefinedFor(op: string, lt0: i32, rt0: i32, site: i32) {
   }
   if tyHasHole(lt) || tyHasHole(rt) { return true }
   if op == "min" || op == "max" || op == "abs" { return minMaxPinOk(lt, rt) }
-  if floatOnlyIntr(op) { return floatPinOk(lt, rt) }
+  if floatOnlyIntr(op) { return floatIntrPinOk(lt, rt) }
   if op == OP_NEG { return isNumeric(lt) || tyIsNumUnion(lt) }
   if op == OP_BNOT { return isNumeric(lt) && !binFloatOperandPair(lt, lt) }
   if op == OP_AS { return asPinHolds(lt0, rt0) || numUnionAsConverts(lt0, rt0) }
@@ -12856,7 +12864,8 @@ function substHoleTyReal(tyIx: i32, bNames: string[], bTys: i32[]) {
     }
     // The other operand still open: the answer is its pin beside this one's.
     if tyIsHole(bAlt) && hdInner[row] == hdBase[row] {
-      if innerB == TY_I32 || innerB == TY_I64 || innerB == TY_F64 {
+      const fw = innerB == TY_F32 && floatOnlyIntr(hdField[row])
+      if innerB == TY_I32 || innerB == TY_I64 || innerB == TY_F64 || fw {
         let w = innerB
         if w == TY_I32 { w = -1 }
         const rw = mkBinOpHole(hdField[row], bAlt, w, bAlt)
