@@ -331,7 +331,7 @@ correct**, exactly as published. A zero in a silent column is worth nothing unti
 has been made to fire on demand.
 
     python3 scripts/silent-sweep/gen.py       <cells>            # --scopes fn,mod (default); since deleted
-    bash    scripts/silent-sweep/sweep.sh     <cells> <res>      # still xargs -P4
+    vl run  scripts/silent-sweep/sweep.vl  -- <cells> <res>      # still xargs -P4
     vl run  scripts/silent-sweep/grade.vl  -- <cells> <res> --csv scope.csv
     python3 scripts/silent-sweep/pairscope.py scope.csv   # since deleted
 
