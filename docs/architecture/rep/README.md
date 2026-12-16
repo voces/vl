@@ -93,6 +93,7 @@ and read everywhere a value is built, moved or declared.
 
 A value written at one valtype and declared or read at another, which surfaces as an invalid
 module or a silent re-read on the way. A reader of a hash-consed record node answering another type's heap.
+A `null` unit written at another null than its destination's.
 
 ## Status and gaps
 

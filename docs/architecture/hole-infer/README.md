@@ -220,8 +220,8 @@ of its holes.
    a binding no write can reach, a `const` whose initializer is no narrowed read
    (`compiler/check_fit_rules.vl:constBindsNull`), is `null` where it is declared and closed there
    (`compiler/check_null_holes.vl:noteNullConst`), at the module hoist and in the body alike; any
-   other closes at scope end, at its fill or at `null`. A `const` cannot be assigned; a narrowed
-   read keeps the storage it was narrowed out of, an open hole a later write fills or a nullable.
+   other closes at scope end, at its fill or at `null`. A `const` cannot be assigned. The rule covers
+   the `const` temporaries a lowering mints (a `?.` or `??` operand's) as it covers a written one.
 
 A hole function parameter's **type** (its arrow bounds and the solved instantiation) is this
 mechanism's; its **storage** (tag, closure, bundle) is not, and belongs to
@@ -336,6 +336,9 @@ hole operand, beside a hole, a literal or a concrete operand, computed at a pin 
 than the direct spelling computes it at those operands. A join of arms over a parameter,
 in any join form, typed at an instance otherwise than the concrete join of its arms' types at that
 pin.
+
+An un-annotated binding no write can reach typed otherwise than its annotated `null` twin, by the
+spelling of its `null`.
 
 ## Status and gaps
 
@@ -571,6 +574,10 @@ still answer part of a hole's type.
   delivered type.
 - Function-holding places (slots, fields, re-pointed bindings, captured cells) are judged
   position by position, with no check-time class joining them by moves.
+- A `const` copy of a narrowed read keeps an A-infer-null hole rather than `null`: the emitter
+  cannot yet read a narrowed nullable reference at the `null` unit (`print` of the copy is
+  refused). The step that removes it is that emit read; then `constBindsNull` drops its
+  narrowed-read exclusion.
 
 ## Open questions
 
