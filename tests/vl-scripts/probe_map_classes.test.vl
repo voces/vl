@@ -1,0 +1,221 @@
+// Every module-level keyed map a quiet probe can reach is classified in
+// `scripts/probe-map-classes.tsv` (ARCHITECTURE §4.3), and the `undo` rows are exactly the maps
+// the undo log replays. The seed-driving half of the rollback assertion's suite is
+// tests/vl-instruments/probe_rollback.test.vl.
+// Preflight: yes
+
+import { fail, it } from "std:test"
+import { IoError, listDir, readFile } from "std:fs"
+import { decodeUtf8Lossy } from "std:utf8"
+import { dirname } from "std:path"
+import { endsWith, indexOfFrom, join, split, startsWith } from "std:str"
+import { env, readOrFail } from "../vl/support/harness"
+import { sortStrings } from "../../scripts/lib/corpus"
+
+// The checkout root: the parent of `$VL_STD`.
+function root(): string { return dirname(env("VL_STD")) }
+
+// The keyed maps the undo log replays (`check_map_undo`); tests/vl-instruments/probe_rollback.test.vl
+// holds a program to none of them grown.
+const KEYED_MAPS: string[] = ["dJoinRelayed"]
+
+// The reach is the import closure of the probe sites, the modules that call `prbEnter()` or open
+// a `quietRunOpen()`; a map can also be a field of a lifetime record a module-level `let` holds.
+const CLASSES: string[] = [
+  "undo",
+  "node-column",
+  "table-index",
+  "type-column",
+  "memo",
+  "rewrite",
+  "probe-result",
+  "held",
+  "unwritten",
+]
+
+function isIdent(b: i32): boolean {
+  return (b >= 65 && b <= 90)
+    || (b >= 97 && b <= 122)
+    || (b >= 48 && b <= 57)
+    || b == 95
+}
+
+// The end of the identifier starting at `at` in `s` (`at` itself when none starts there).
+function identEnd(s: string, at: i32): i32 {
+  let e = at
+  while e < s.length && isIdent(s[e]) { e = e + 1 }
+  return e
+}
+
+// `l` without a leading `export `.
+function unexported(l: string): string {
+  if startsWith(l, "export ") { return l.slice(7, l.length) }
+  return l
+}
+
+// The map a line declares, `[export] let|const NAME[: {[…|Map<…] = Map()`, or "".
+function mapDecl(line: string): string {
+  let l = unexported(line)
+  if startsWith(l, "let ") { l = l.slice(4, l.length) }
+  else if startsWith(l, "const ") { l = l.slice(6, l.length) }
+  else { return "" }
+  const e = identEnd(l, 0)
+  if e == 0 { return "" }
+  const rest = l.slice(e, l.length)
+  if startsWith(rest, " = Map()") { return l.slice(0, e) }
+  if !startsWith(rest, ": {[") && !startsWith(rest, ": Map<") { return "" }
+  const eq = rest.indexOf("=")
+  if eq < 1
+    || rest[eq - 1] != 32
+    || !startsWith(rest.slice(eq - 1, rest.length), " = Map()") {
+    return ""
+  }
+  return l.slice(0, e)
+}
+
+// The record type a line opens, `[export] type NAME = {`, or "".
+function typeOpen(line: string): string {
+  const l = unexported(line)
+  if !startsWith(l, "type ") { return "" }
+  const e = identEnd(l, 5)
+  if e == 5 || l.slice(e, l.length) != " = {" { return "" }
+  return l.slice(5, e)
+}
+
+// The type a line holds a module binding at, `[export] let NAME: TYPE = `, or "".
+function heldType(line: string): string {
+  const l = unexported(line)
+  if !startsWith(l, "let ") { return "" }
+  const e = identEnd(l, 4)
+  if e == 4 || !startsWith(l.slice(e, l.length), ": ") { return "" }
+  const t = identEnd(l, e + 2)
+  if t == e + 2 || !startsWith(l.slice(t, l.length), " = ") { return "" }
+  return l.slice(e + 2, t)
+}
+
+// The map field a record line declares, `  NAME: {[…},` or `  NAME: Map<…>,`, or "".
+function mapField(l: string): string {
+  let s = 0
+  while s < l.length && (l[s] == 32 || l[s] == 9) { s = s + 1 }
+  if s == 0 { return "" }
+  const e = identEnd(l, s)
+  if e == s || !startsWith(l.slice(e, l.length), ": ") { return "" }
+  const ty = l.slice(e + 2, l.length)
+  if (startsWith(ty, "{[") && endsWith(ty, "},"))
+    || (startsWith(ty, "Map<") && endsWith(ty, ">,")) {
+    return l.slice(s, e)
+  }
+  return ""
+}
+
+// Each `from "./NAME"` import of `src`.
+function localImports(src: string): string[] {
+  const out: string[] = []
+  let at = indexOfFrom(src, "from \"./", 0)
+  while at >= 0 {
+    const s = at + 8
+    const e = identEnd(src, s)
+    if e > s && e < src.length && src[e] == 34 { out.push(src.slice(s, e)) }
+    at = indexOfFrom(src, "from \"./", s)
+  }
+  return out
+}
+
+function probeReachMaps(): string[] {
+  const dir = root() + "/compiler/"
+  const names = listDir(dir)
+  if names is IoError { fail("cannot list " + dir + ": " + names.msg) }
+  const todo: string[] = []
+  for n in names {
+    if endsWith(n, ".vl") {
+      const src = readOrFail(dir + n)
+      if src.indexOf("prbEnter()") >= 0 || src.indexOf("quietRunOpen()") >= 0 {
+        todo.push(n.slice(0, n.length - 3))
+      }
+    }
+  }
+  const seen: Map<string, string> = Map()
+  const order: string[] = []
+  while todo.length > 0 {
+    const m = todo.pop()
+    if seen.has(m) { continue }
+    const b = readFile(dir + m + ".vl")
+    if b is IoError { continue }
+    const src = decodeUtf8Lossy(b)
+    seen[m] = src
+    order.push(m)
+    for x in localImports(src) { todo.push(x) }
+  }
+  const out: string[] = []
+  // A map can also be a field of a lifetime record (a `type T = { f: {[…]: …}, … }` that a
+  // module-level `let x: T` holds), keyed `module:T.f`, so a table moved into one stays classified.
+  for m in order {
+    const src = seen[m]
+    if src == null { continue }
+    const lines = split(src, "\n")
+    const held: string[] = []
+    for l in lines {
+      const h = heldType(l)
+      if h != "" { held.push(h) }
+    }
+    let rec = ""
+    for l in lines {
+      const d = mapDecl(l)
+      if d != "" { out.push(m + ":" + d) }
+      const t = typeOpen(l)
+      if t != "" {
+        rec = ""
+        for h in held {
+          if h == t { rec = t }
+        }
+      } else if rec != "" && startsWith(l, "}") {
+        rec = ""
+      } else if rec != "" {
+        const f = mapField(l)
+        if f != "" { out.push(m + ":" + rec + "." + f) }
+      }
+    }
+  }
+  return sortStrings(out)
+}
+
+it("probe rollback: every map a probe reaches is classified", () => {
+  const classOf: Map<string, string> = Map()
+  const bad: string[] = []
+  const tsv = readOrFail(root() + "/scripts/probe-map-classes.tsv")
+  for l in split(tsv, "\n") {
+    if l == "" || startsWith(l, "#") { continue }
+    const cols = split(l, "\t")
+    const k = cols[0]
+    let c = ""
+    if cols.length > 1 { c = cols[1] }
+    let known = false
+    for x in CLASSES {
+      if x == c { known = true }
+    }
+    if !known { bad.push("\{k}: unknown class \{c}") }
+    if cols.length < 3 || cols[2] == "" { bad.push("\{k}: no reason") }
+    if classOf.has(k) { bad.push("\{k}: classified twice") }
+    classOf[k] = c
+  }
+  const reach = probeReachMaps()
+  const inReach: Map<string, boolean> = Map()
+  for k in reach {
+    inReach[k] = true
+    if !classOf.has(k) { bad.push("\{k}: unclassified (add a row)") }
+  }
+  const undo: string[] = []
+  for k in classOf.keys() {
+    if !inReach.has(k) { bad.push("\{k}: stale row (no such map in reach)") }
+    if classOf[k] == "undo" {
+      const parts = split(k, ":")
+      if parts.length > 1 { undo.push(parts[1]) }
+    }
+  }
+  const got = join(sortStrings(undo), ",")
+  const want = join(sortStrings(KEYED_MAPS), ",")
+  if got != want { bad.push("undo rows: want \{want}, got \{got}") }
+  if bad.length > 0 {
+    fail("want every reached map classified, got:\n  " + join(bad, "\n  "))
+  }
+})

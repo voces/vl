@@ -56,7 +56,7 @@ under [Rules](#rules).
 | [`findings`](proposals/findings.md) | [M3.6](../spec/modules.md#m3-6), [D1.1](../spec/diagnostics.md#d1-1), [D1.2](../spec/diagnostics.md#d1-2), [D1.3](../spec/diagnostics.md#d1-3), [D3.1](../spec/diagnostics.md#d3-1), [D3.2](../spec/diagnostics.md#d3-2), [D3.3](../spec/diagnostics.md#d3-3), [D4.2](../spec/diagnostics.md#d4-2), [D4.3](../spec/diagnostics.md#d4-3), [D4.4](../spec/diagnostics.md#d4-4), [D4.5](../spec/diagnostics.md#d4-5), [D4.6](../spec/diagnostics.md#d4-6), [D7.1](../spec/diagnostics.md#d7-1), [STD2.6](../spec/std.md#std2-6) |
 | [`fnrep`](fnrep/README.md) | [E14.1](../spec/expressions.md#e14-1) |
 | [`hole-infer`](hole-infer/README.md) | [T9.5](../spec/functions.md#t9-5), [T9.6](../spec/functions.md#t9-6), [T9.7](../spec/functions.md#t9-7), [T9.8](../spec/functions.md#t9-8), [T9.9](../spec/functions.md#t9-9), [T9.10](../spec/functions.md#t9-10) |
-| [`host-floor`](host-floor.md) | [STD3.5](../spec/std.md#std3-5), [STD3.6](../spec/std.md#std3-6), [STD3.7](../spec/std.md#std3-7) |
+| [`host-floor`](host-floor.md) | [STD2.7](../spec/std.md#std2-7), [STD3.5](../spec/std.md#std3-5), [STD3.6](../spec/std.md#std3-6), [STD3.7](../spec/std.md#std3-7) |
 | [`inst`](inst/README.md) | [T9.1](../spec/functions.md#t9-1), [N2.7](../spec/narrowing.md#n2-7) |
 | [`ir-closed`](ir-closed/README.md) | [T1.2](../spec/types.md#t1-2), [E2.3](../spec/expressions.md#e2-3), [E2.4](../spec/expressions.md#e2-4), [E7.1](../spec/expressions.md#e7-1), [S4.1](../spec/statements.md#s4-1), [S5.1](../spec/statements.md#s5-1), [S5.2](../spec/statements.md#s5-2), [S6.1](../spec/statements.md#s6-1), [S6.2](../spec/statements.md#s6-2), [S6.3](../spec/statements.md#s6-3), [S7.1](../spec/statements.md#s7-1), [S8.1](../spec/statements.md#s8-1), [D6.1](../spec/diagnostics.md#d6-1), [D6.2](../spec/diagnostics.md#d6-2), [D6.3](../spec/diagnostics.md#d6-3) |
 | [`is-width`](proposals/is-width.md) | [S7.4](../spec/statements.md#s7-4), [N2.2](../spec/narrowing.md#n2-2), [N2.4](../spec/narrowing.md#n2-4) |
@@ -84,6 +84,7 @@ under [Rules](#rules).
 | [`ty-canon`](ty-canon.md) | [T3.5](../spec/types.md#t3-5), [T8.1](../spec/functions.md#t8-1), [T9.4](../spec/functions.md#t9-4), [T10.1](../spec/functions.md#t10-1), [T10.2](../spec/functions.md#t10-2) |
 | [`union-arms`](union-arms/README.md) | [T3.1](../spec/types.md#t3-1), [T3.2](../spec/types.md#t3-2), [T3.3](../spec/types.md#t3-3), [T3.4](../spec/types.md#t3-4), [T5.1](../spec/records.md#t5-1), [E8.6](../spec/expressions.md#e8-6) |
 | [`value-join`](proposals/value-join.md) | [T3.6](../spec/types.md#t3-6), [T5.2](../spec/records.md#t5-2), [E5.1](../spec/expressions.md#e5-1), [E13.1](../spec/expressions.md#e13-1), [E13.2](../spec/expressions.md#e13-2), [E13.3](../spec/expressions.md#e13-3), [E13.4](../spec/expressions.md#e13-4), [S6.4](../spec/statements.md#s6-4) |
+| [`wasm-embed`](proposals/wasm-embed.md) | [STD3.8](../spec/std.md#std3-8) |
 
 ## <a id="rules"></a>Rules
 
@@ -363,6 +364,7 @@ By rule, in spec order.
 | [STD2.4](../spec/std.md#std2-4) | [std review](../internals/std-api-review.md) | review |
 | [STD2.5](../spec/std.md#std2-5) | [std review](../internals/std-api-review.md) | review |
 | [STD2.6](../spec/std.md#std2-6) | [`findings`](proposals/findings.md) | planned |
+| [STD2.7](../spec/std.md#std2-7) | [`host-floor`](host-floor.md) | partial |
 | [STD3.1](../spec/std.md#std3-1) | [`scope`](proposals/scope.md) | planned |
 | [STD3.2](../spec/std.md#std3-2) | `modules` ([to propose](#to-propose)) | unowned |
 | [STD3.3](../spec/std.md#std3-3) | [std review](../internals/std-api-review.md) | review |
@@ -370,3 +372,4 @@ By rule, in spec order.
 | [STD3.5](../spec/std.md#std3-5) | [`host-floor`](host-floor.md) | partial |
 | [STD3.6](../spec/std.md#std3-6) | [`host-floor`](host-floor.md) | partial |
 | [STD3.7](../spec/std.md#std3-7) | [`host-floor`](host-floor.md) | partial |
+| [STD3.8](../spec/std.md#std3-8) | [`wasm-embed`](proposals/wasm-embed.md) | planned |
