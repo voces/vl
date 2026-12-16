@@ -60,6 +60,10 @@ import {
   dgMarkLossless,
   dgMarkSpanEnd,
   mkDeclNameTok,
+  patFields,
+  patGenerated,
+  patKw,
+  patNames,
   stmtBraceNodes,
   stmtBraceTails,
 } from "./ast"
@@ -2848,9 +2852,133 @@ export function parseExpr() {
 // ── statements ───────────────────────────────────────────────────────────────
 
 // `("let" | "const") IDENT (":" type)? ("=" expr)?`
+// The bindings a record pattern generated, waiting to follow the statement that holds it.
+let patPending: i32[] = []
+// The bindings a `for` pattern generated, waiting to open the loop's body.
+let patBodyHead: i32[] = []
+let patSerial = 0
+
+// A pattern's fields and the names they bind, with each name's token.
+type PatParse = { fields: string[], names: string[], toks: i32[] }
+
+// `{ a, b: n }` from its `{`: each field, the name it binds and that name's token. A `[` is
+// refused once and its bracketed names skipped, so the rest of the declaration still parses.
+function parsePatternFields(): PatParse {
+  const out: PatParse = { fields: [], names: [], toks: [] }
+  if peekKind() == "LBRACK" {
+    patListRefusal()
+    let depth = 0
+    let going = true
+    while going && peekKind() != "EOF" {
+      const k = advance().kind
+      if k == "LBRACK" { depth = depth + 1 }
+      if k == "RBRACK" {
+        depth = depth - 1
+        if depth == 0 { going = false }
+      }
+    }
+    return out
+  }
+  expect("LBRACE")
+  let going = peekKind() != "RBRACE"
+  while going {
+    const ft = bindNameTok("a pattern field")
+    if ft < 0 {
+      going = false
+    } else {
+      let nt = ft
+      if accept("COLON") { nt = bindNameTok("a pattern name") }
+      if nt >= 0 {
+        out.fields.push(textAt(ft))
+        out.names.push(textAt(nt))
+        out.toks.push(nt)
+      }
+      going = accept("COMMA") && peekKind() != "RBRACE"
+    }
+  }
+  expectClose("RBRACE")
+  return out
+}
+
+// The unnameable temporary a pattern binds, spelled as the pattern so a message about it reads as
+// written: braces and blanks are no identifier characters, so no source name resolves to it. A
+// serial keeps two equal patterns in one scope apart.
+function patTempName(pp: PatParse): string {
+  patSerial = patSerial + 1
+  let t = "{"
+  let i = 0
+  while i < pp.fields.length {
+    if i > 0 { t = t + "," }
+    t = t + " " + pp.fields[i]
+    if pp.names[i] != pp.fields[i] { t = t + ": " + pp.names[i] }
+    i = i + 1
+  }
+  if patSerial > 1 { return t + " }#" + i32ToStr(patSerial) }
+  return t + " }"
+}
+
+// One binding per pattern name, `kw name = temp.field`, anchored at the name's token.
+function patBindings(kw: string, temp: string, pp: PatParse): i32[] {
+  const out: i32[] = []
+  let i = 0
+  while i < pp.names.length {
+    const at = P.toks[pp.toks[i]].start
+    const rd = mkMember(mkIdent(temp, at), pp.fields[i], at)
+    const li = mkLet(kw, pp.names[i], -1, rd, at)
+    mkDeclNameTok(li, pp.toks[i])
+    patGenerated[li] = true
+    out.push(li)
+    i = i + 1
+  }
+  return out
+}
+
+// `const { a, b: n }[: T] = e`: the temporary `const` holding `e`, its bindings queued to follow.
+function parseLetPattern(kw: string, p0: i32): i32 {
+  const pp = parsePatternFields()
+  let ty = -1
+  if accept("COLON") { ty = parseType() }
+  let init = -1
+  if accept("EQUAL") {
+    init = parseExpr()
+  } else {
+    P.diags.push(
+      { msg: "a record pattern needs a value: `" + kw + " { … } = v`", at: P.pos },
+    )
+  }
+  const temp = patTempName(pp)
+  const ix = mkLet("const", temp, ty, init, p0)
+  patKw[ix] = kw
+  patFields[ix] = pp.fields
+  patNames[ix] = pp.names
+  for b in patBindings(kw, temp, pp) { patPending.push(b) }
+  return ix
+}
+
+// A `[` where a binding's name goes: there are no list patterns.
+function patListRefusal() {
+  P.diags.push(
+    {
+      msg: "there are no list patterns; a list's length is not part of its type — bind the list and index it",
+      at: P.pos,
+    },
+  )
+}
+
+// `stmts` with `s` and then every binding a pattern in `s` generated.
+function pushStmt(stmts: i32[], s: i32) {
+  stmts.push(s)
+  for b in patPending { stmts.push(b) }
+  patPending = []
+  return 0
+}
+
 function parseLet() {
   const p0 = peekTok().start // the `let`/`const` keyword
   const kw = advance().text  // "let" or "const"
+  if peekKind() == "LBRACE" || peekKind() == "LBRACK" {
+    return parseLetPattern(kw, p0)
+  }
   let name = ""
   let role = "a variable"
   if kw == "const" { role = "a constant" }
@@ -4350,9 +4478,11 @@ function oneStmtBlock(): i32 {
   const one: i32[] = []
   const oneSink = brkValSink
   brkValSink = one
+  for b in patBodyHead { one.push(b) }
+  patBodyHead = []
   const ps = parseStmt()
   brkValSink = oneSink
-  one.push(ps)
+  pushStmt(one, ps)
   btDepth = btDepth - 1
   btTrimTo(btSaved)
   btBlockFloor = floorSaved
@@ -4978,8 +5108,17 @@ function parseFor(label: string) {
   advance()                  // "for"
   const kwSaved = kwBoundNames.length
   let v = ""
-  const vTok = bindNameTok("a loop variable")
-  if vTok >= 0 { v = textAt(vTok) }
+  let vTok = -1
+  let pat: PatParse = { fields: [], names: [], toks: [] }
+  let patted = false
+  if peekKind() == "LBRACE" || peekKind() == "LBRACK" {
+    pat = parsePatternFields()
+    patted = true
+    v = patTempName(pat)
+  } else {
+    vTok = bindNameTok("a loop variable")
+    if vTok >= 0 { v = textAt(vTok) }
+  }
   // The optional SECOND binding (`for v, i in xs`). A comma has no other meaning in a
   // for-head, so it is unambiguous here and needs no lookahead.
   let v2 = ""
@@ -5042,16 +5181,31 @@ function parseFor(label: string) {
         },
       )
     }
+    if patted {
+      P.diags.push(
+        {
+          msg: "a `for` range binds an integer, which has no fields to unpack",
+          at: P.pos,
+        },
+      )
+    }
     const frix = mkForRange(v, first, to, step, excl, rbody, label, p0)
     mkDeclNameTok(frix, vTok)
     kwTrimTo(kwSaved)
     return frix
   }
+  if patted { patBodyHead = patBindings("let", v, pat) }
   const ibody = parseBracedBody(
     "a `for` body requires braces: `for v in … { … }`",
   )
+  patBodyHead = []
   lblPop()
   const fiix = mkForIn(v, v2, first, ibody, label, p0)
+  if patted {
+    patKw[fiix] = "for"
+    patFields[fiix] = pat.fields
+    patNames[fiix] = pat.names
+  }
   mkDeclNameTok(fiix, vTok)
   if fiix >= 0 && fiix < P.nodes.length {
     const fin = nodeAt(fiix)
@@ -5321,6 +5475,8 @@ function parseBlock() {
   const brSavedB = brDepth
   brDepth = 0
   const stmts: i32[] = []
+  for b in patBodyHead { stmts.push(b) }
+  patBodyHead = []
   const blkSink = brkValSink
   brkValSink = stmts
   let going = true
@@ -5335,7 +5491,7 @@ function parseBlock() {
       // every other token opens a statement
       "" | "IDENT" | "LABEL" | "NUMBER" | "STRING" | "CHAR" | "TEMPLATE" | "TEMPLATE_HEAD" | "TEMPLATE_MID" | "TEMPLATE_TAIL" | "ERROR" | "IF" | "IS" | "IMPORT" | "FUNCTION" | "FOR" | "FALSE" | "CONST" | "CONTINUE" | "ELSE" | "EXPORT" | "EXTERN" | "TYPE" | "TRUE" | "RETURN" | "LET" | "WHILE" | "AWAIT" | "BREAK" | "MATCH" | "NULL" | "LPAREN" | "RPAREN" | "LBRACE" | "LBRACK" | "RBRACK" | "COMMA" | "DOT" | "COLON" | "QUESTION" | "TILDE" | "PLUS" | "MINUS" | "STAR" | "SLASH" | "PERCENT" | "CARET" | "EQUAL" | "BANG" | "GT" | "LT" | "PIPE" | "AMPERSAND" | "PLUSPLUS" | "MINUSMINUS" | "PLUSEQ" | "MINUSEQ" | "STAREQ" | "SLASHEQ" | "PERCENTEQ" | "AMPEQ" | "PIPEEQ" | "CARETEQ" | "SHLEQ" | "SHREQ" | "USHREQ" | "SHL" | "AND" | "OR" | "QUESTION_DOT" | "QUESTION_QUESTION" | "EQ" | "NE" | "GE" | "LE" | "SHR" | "USHR" | "ELLIPSIS" => {
         const d0 = P.diags.length
-        stmts.push(parseStmt())
+        pushStmt(stmts, parseStmt())
         expectStmtSep(d0)
       }
     }
@@ -5674,7 +5830,11 @@ export function parseStmt() {
     if getterFollowsAt(P.pos) { return parseGetter(true) }
     if peekKind() == "FUNCTION" { return exportDeclAdd(parseFunc()) }
     if peekKind() == "LET" || peekKind() == "CONST" {
-      return exportDeclAdd(parseLet())
+      const lx = parseLet()
+      // A pattern exports the names it binds, never its temporary.
+      if (patKw[lx] ?? "") == "" { return exportDeclAdd(lx) }
+      for b in patPending { exportDeclAdd(b) }
+      return lx
     }
   }
   const k = peekKind()
@@ -6067,7 +6227,7 @@ export function parseProgram() {
       advance()
     } else if kwUseAt(P.pos) {
       const d0 = P.diags.length
-      stmts.push(parseStmt())
+      pushStmt(stmts, parseStmt())
       expectStmtSep(d0)
     } else if k == "IMPORT" {
       const d0 = P.diags.length
@@ -6087,7 +6247,7 @@ export function parseProgram() {
       expectStmtSep(d0)
     } else {
       const d0 = P.diags.length
-      stmts.push(parseStmt())
+      pushStmt(stmts, parseStmt())
       expectStmtSep(d0)
     }
   }
