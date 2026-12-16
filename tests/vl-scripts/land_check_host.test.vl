@@ -1,10 +1,12 @@
-// `scripts/land-check.sh` refuses a host whose source stamp is not this tree's, naming the fix,
-// instead of letting the stale host surface later as a bare backtrace on a distilled run.
+// `scripts/land-check.vl` refuses a host whose source stamp is not this tree's, naming the fix,
+// instead of letting the stale host surface later as a bare backtrace on a distilled run; a host
+// that cannot load the merged compiler is named by its error line.
 
 import { fail, it } from "std:test"
 import { decodeUtf8Lossy } from "std:utf8"
 import { startsWith } from "std:str"
 import { env, runIn, scratchDir } from "../vl/support/harness"
+import { landFixture, landRun, landWasm } from "./support/land_fixture"
 
 // A git repo with a stub `gh` (the check past the stamp must not poll GitHub), a stub host stamped `$1`, a seed, and a fetch-host.sh that prints hash `tree`.
 function setup(stamp: string): string {
@@ -16,23 +18,23 @@ function setup(stamp: string): string {
     + ": > build/vl-compiler.wasm\nprintf '#!/bin/sh\\necho masterhash\\n' > scripts/fetch-host.sh\nchmod 755 scripts/fetch-host.sh\n"
     + "git add scripts/fetch-host.sh\ngit -c user.name=t -c user.email=t@t commit -qm host\ngit update-ref refs/remotes/origin/master HEAD\n"
     + "printf '#!/bin/sh\\necho treehash\\n' > scripts/fetch-host.sh\n"
-    + "mkdir -p bin lib\nprintf '#!/bin/sh\\nexit 1\\n' > bin/gh\nchmod 755 bin/gh\ncp \"$1\" land-check.sh\ncp \"$(dirname \"$1\")/lib/host-stamp.sh\" lib/\n"
+    + "mkdir -p bin\nprintf '#!/bin/sh\\nexit 1\\n' > bin/gh\nchmod 755 bin/gh\n"
 }
 
 function landCheck(name: string, stamp: string): string {
-  const s = env("VL_STD")
-  const script = s.slice(0, s.length - 4) + "/scripts/land-check.sh"
   const dir = scratchDir("land-check-host-" + name)
-  const r = runIn(dir, ["sh", "-c", setup(stamp), "setup", script])
+  const r = runIn(dir, ["sh", "-c", setup(stamp), "setup"])
   if r.code != 0 { fail("fixture setup failed:\n" + decodeUtf8Lossy(r.stderr)) }
   const out = runIn(
     dir,
     [
-      "bash",
-      "-c",
-      "PATH=\"$1/bin:$PATH\" exec bash \"$1/land-check.sh\" 1",
-      "x",
-      dir,
+      "env",
+      "PATH=" + dir + "/bin:" + env("PATH"),
+      env("VL_BIN"),
+      "run",
+      landWasm("host"),
+      "--",
+      "1",
     ],
   )
   return "rc \{out.code}: " + decodeUtf8Lossy(out.stdout)
@@ -62,40 +64,40 @@ it(
   },
 )
 
-// `host_load_error` over a log: its first host-error line, or rc 1 when the log has none.
-function loadError(log: string): string {
-  const s = env("VL_STD")
-  const lib = s.slice(0, s.length - 4) + "/scripts/lib/host-stamp.sh"
-  const dir = scratchDir("land-check-load-error")
-  const r = runIn(
-    dir,
-    [
-      "bash",
-      "-c",
-      ". \"$1\"; printf '%s' \"$2\" > log; host_load_error log; echo rc=$?",
-      "x",
-      lib,
-      log,
-    ],
-  )
-  return decodeUtf8Lossy(r.stdout)
-}
-
+// Master's compiler/ moved, so the merged tree's compiler is built: a build that fails with a
+// host load error after a backtrace line is named by the error line.
 it("land-check: a host load error is named, ahead of the backtrace", () => {
-  const got = loadError(
-    "Error: unknown import __proc_spawn__\nStack backtrace:\n   0: capture\n",
+  const got = landRun(
+    landFixture("land-check-load-error", true, ""),
+    "build-error",
+    landWasm("host"),
   )
-  if (
-    !got.startsWith("Error: unknown import __proc_spawn__")
-    || !got.includes("rc=0")
-  ) {
-    fail("want the Error line first, got " + got)
+  const want = "LAND-NO: the host could not build the merged tree's compiler (a host older than this tree's? run scripts/fetch-host.sh): Error: unknown import __proc_spawn__\n"
+  if got.code != 1 || !got.out.includes(want) {
+    fail(
+      "want exit 1 and the Error line named, got exit \{got.code}: " + got.out,
+    )
   }
 })
 
+// A distilled run that fails with no host error line is graded as the PR's loss.
 it("land-check: a log with no host error yields none", () => {
-  const got = loadError("REGRESSION d1\n  3: frame\n")
-  if got != "rc=1\n" { fail("want rc=1 and nothing printed, got " + got) }
+  const got = landRun(
+    landFixture("land-check-no-load-error", true, ""),
+    "",
+    landWasm("host"),
+  )
+  if (
+    got.code != 1
+    || got.out.includes("could not run")
+    || !got.out.includes(
+      "LAND-NO: the merged tree's compiler loses a distilled run:\n  REGRESSION d1\n",
+    )
+  ) {
+    fail(
+      "want the distilled loss, no host error, got exit \{got.code}: " + got.out,
+    )
+  }
 })
 
 it(

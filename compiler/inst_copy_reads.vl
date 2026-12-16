@@ -1,0 +1,178 @@
+// `inst_copy_reads.vl` — the elaboration's readers of a call's copies of a built value's holes
+// (`inst_copy_table.vl`): each reads the minting call off the copy table and demands the value's
+// member under that call's instance. Installed into the elaboration's hooks before each run.
+
+import { nodeContains } from "./ast"
+import {
+  T,
+  TyArray,
+  TyErr,
+  TyFunc,
+  TyLit,
+  TyMap,
+  TyNeg,
+  TyNullable,
+  TyObj,
+  TyPrim,
+  TyUnion,
+  TyVar,
+  tyAt,
+  tyElemOf,
+  tyKeyOf,
+  tyValOf,
+} from "./check_types"
+import { nodeTyIxOf } from "./check_node_tys"
+import { parenPeelIx } from "./check_places"
+import { bindOf } from "./check_leaf_steps"
+import {
+  elabEnclOf,
+  elabHoleDeclOf,
+  elabHoleRowDecl,
+  elabHoleRowN,
+  elabHoleRowT,
+} from "./check_elab_cap"
+import {
+  instCopyEntryOf,
+  instCopySiteOf,
+  instValueHoleCopy,
+} from "./check_relate_core"
+import {
+  copyTableEntry,
+  copyTableIsHole,
+  copyTableNamed,
+  instCopiesBindHook,
+  instCopyBindHook,
+  instCopyRows,
+  instCopyRowsReplayHook,
+} from "./inst_copy_table"
+import {
+  ekDecl,
+  ekParent,
+  elabCallKeyAt,
+  elabEnqueue,
+  elabReachNote,
+  elabSettle,
+  elabSrcDecl,
+} from "./emit_elab"
+import { i32ListHas, strListHas } from "./listutil"
+
+// Installs the readers into the elaboration; the driver's credit install calls it before each run.
+export function instCopyReadsInstall() {
+  instCopyBindHook = instCopyBindAt
+  instCopiesBindHook = instCopiesBind
+  instCopyRowsReplayHook = instCopyRowsReplay
+  return 0
+}
+
+// `names` onto `out` with each call's copy of `decl`'s own hole read as the hole it copies
+// (`instCopyEntryOf`); the instance the copies' minting call reaches from `from`'s chain, -1 where
+// that call is not keyed yet, -2 where `names` names no copy of `decl`'s hole.
+function instCopyBindAt(
+  decl: i32,
+  names: string[],
+  from: i32,
+  out: string[],
+): i32 {
+  const d = elabSrcDecl(decl)
+  let mint = -2
+  for nm in names {
+    const c = copyTableNamed(nm)
+    const hn = if c >= 0 { instCopyEntryOf(c) } else { "" }
+    if hn != "" && elabHoleDeclOf(hn) == d {
+      out.push(hn)
+      const site = instCopySiteOf(c)
+      let k = from
+      while k >= 0 && !nodeContains(ekDecl[k], site) { k = ekParent[k] }
+      const r = if site >= 0 { elabCallKeyAt(site, k) } else { -1 }
+      if r >= 0 { mint = r } else if mint == -2 { mint = -1 }
+    } else {
+      out.push(nm)
+    }
+  }
+  return mint
+}
+
+// The instance of the call that built value `a`, read off a call's copy of its member's hole its
+// type names (`instCopySiteOf`), reached from instance `k`'s chain; -1 where that call has none,
+// -2 where the type names no copy.
+export function instValueSiteKey(a: i32, k: i32): i32 {
+  const q = instValueHoleCopy(nodeTyIxOf(parenPeelIx(a)))
+  if q < 0 { return -2 }
+  const site = instCopySiteOf(q)
+  let kk = k
+  while kk >= 0 && !nodeContains(ekDecl[kk], site) { kk = ekParent[kk] }
+  return if site >= 0 { elabCallKeyAt(site, kk) } else { -1 }
+}
+
+function instCopiesBind(t: i32, names: string[], tys: i32[]): i32 {
+  return instCopiesBindIn(t, names, tys, [])
+}
+
+// Onto `names`/`tys`, each call's copy of a member's hole `t` names, bound as that hole is: the
+// copy table names the hole each copy copies (`instFreshOf`).
+function instCopiesBindIn(t: i32, names: string[], tys: i32[], seen: i32[]) {
+  if t < 0 || t >= T.tys.length || i32ListHas(seen, t) { return 0 }
+  seen.push(t)
+  const x = tyAt(t)
+  if x is TyVar {
+    const b = if copyTableIsHole(t) { bindOf(names, tys, copyTableEntry(t)) } else { -1 }
+    if b >= 0 && !strListHas(names, x.tvName) {
+      names.push(x.tvName)
+      tys.push(b)
+    }
+    return 0
+  }
+  match x {
+    TyArray => {
+      instCopiesBindIn(tyElemOf(x), names, tys, seen)
+    }
+    TyNullable => {
+      instCopiesBindIn(x.nInner, names, tys, seen)
+    }
+    TyMap => {
+      instCopiesBindIn(tyKeyOf(x), names, tys, seen)
+      instCopiesBindIn(tyValOf(x), names, tys, seen)
+    }
+    TyObj => {
+      for ft in x.objFieldTypes { instCopiesBindIn(ft, names, tys, seen) }
+    }
+    TyFunc => {
+      for pt in x.fnParamTypes { instCopiesBindIn(pt, names, tys, seen) }
+      instCopiesBindIn(x.fnRet, names, tys, seen)
+    }
+    TyUnion => {
+      for m in x.uMembers { instCopiesBindIn(m, names, tys, seen) }
+    }
+    TyPrim | TyErr | TyLit | TyNeg => {}
+  }
+  return 0
+}
+
+// Each copy row's pins, read as the holes they copy, under each instance of the lambda's encloser
+// that holds no instance of it once every demand has run, as a template row is under each.
+function instCopyRowsReplay(): i32 {
+  const n0 = ekDecl.length
+  for r in instCopyRows {
+    const d = elabHoleRowDecl[r]
+    const e = elabEnclOf(d)
+    const hn: string[] = []
+    instCopyBindHook(d, elabHoleRowN[r], -1, hn)
+    const held: {[i32]: boolean} = Map()
+    for kd, kk in ekDecl {
+      if elabSrcDecl(kd) == elabSrcDecl(d) && kk < ekParent.length {
+        held[ekParent[kk]] = true
+      }
+    }
+    for bd, b in ekDecl {
+      if bd == e && !(held[b] ?? false) {
+        elabReachNote(
+          b,
+          elabEnqueue(d, hn, elabHoleRowT[r], b, elabHoleRowT[r]),
+          -1,
+        )
+      }
+    }
+  }
+  if ekDecl.length > n0 { elabSettle(n0) }
+  return 0
+}
