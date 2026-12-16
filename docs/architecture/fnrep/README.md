@@ -924,8 +924,12 @@ Partial: the decision runs over whole-program IR, but owns only the classes it c
   `.map` or `.filter` loop stores its callback's result as it stands, and a call or move the walk
   did not record may reach the class, `unseenCallClasses`). A class is judged first against the
   classes decided before it, so one whose calls go through a Tag class decided later is held.
-  Removed by FNREP R4-1b (rest): an entry that carries the frame its members capture in, and the
-  loop's conversion.
+  Removed by FNREP R4-1b (rest): an entry that carries the frame its members capture in
+  ([`entry-env`](../proposals/entry-env.md)), and the loop's conversion. Entry-env's step 1 is
+  parked on branch `claude/r4b-entry-env` until R4-6: alone it fails three corpus cases (a unit
+  with an env returning a member that carries an env, whose closure only that frame makes), and
+  holding those classes leaves it no run gained. Next: re-take it once R4-6 makes FNREP the
+  storage's producer, holding only a member whose env provenance is not the entry's.
 - A class holding a maker instance's result and a lambda the maker makes is held
   (`held-result-maker`): no leaf is read per instance for a member made in an instance body.
   Removed by FNREP R3-3b.
