@@ -413,6 +413,7 @@ function matchArmCond(
     }
     if cond < 0 { cond = term } else { cond = mkBinary("||", cond, term, pos) }
   }
+  if cond < 0 { return mkBool(0, pos) }
   return cond
 }
 
@@ -490,18 +491,10 @@ export function desugarMatchAt(ix: i32, links: i32[], dead: i32[]): i32 {
     if nArms > 0 {
       const elseArm = matchElseArmOf(pats, armStart, armCount, dead)
       const elseBinds = matchArmBindsOf(n, elseArm)
-      let live = 0
-      let ai = 0
-      while ai < nArms {
-        if ai == elseArm || matchArmLive(pats, armStart, armCount, ai, dead) {
-          live = live + 1
-        }
-        ai = ai + 1
-      }
       // A lone arm tests nothing, so its body is the value itself (D5711). A block has no
       // value form of its own, so it becomes `if true { body } else { __trap__() }` (D5713);
       // a lone type-match arm is `if` its test, which the instance decides.
-      if live == 1 {
+      if nArms == 1 {
         const b = nodeAt(bodies[elseArm])
         if elseBinds < 0 && !(b is Block) && links.length == 0 {
           arenaReplaceNode(ix, mkParen(bodies[elseArm], mpos))
@@ -527,7 +520,7 @@ export function desugarMatchAt(ix: i32, links: i32[], dead: i32[]): i32 {
       let chain = matchArmBlockOf(bodies[elseArm], elseBinds)
       let k = nArms - 1
       while k >= 0 {
-        if k != elseArm && matchArmLive(pats, armStart, armCount, k, dead) {
+        if k != elseArm {
           const cond = if links.length > 0 { links[k] } else { matchArmCond(scrut, pats, armStart, armCount, k, mpos, dead) }
           const thenB = matchArmBlockOf(bodies[k], matchArmBindsOf(n, k))
           chain = mkIf(cond, thenB, chain, mpos)
@@ -655,6 +648,18 @@ export function matchConstPatWhy(nm: string, patIx: i32) {
     return ""
   }
   return lead + "is not a `const`"
+}
+
+// The literal a `const` named by the bare-name pattern `patIx` holds, read before the arm check
+// resolves the name (`resolveMatchConstPats`); -1 when it names no literal `const`.
+export function matchConstPatLitPeek(patIx: i32) {
+  const banked = matchConstPatLitAt(patIx)
+  if banked >= 0 { return banked }
+  const d = identConstDeclOf(patIx)
+  if d < 0 { return -1 }
+  const dn = nodeAt(d)
+  if dn is LetDecl { return matchConstLitOf(dn.letInit) }
+  return -1
 }
 
 // The literal node a `const` arm pattern reads its value from, or -1 when `patIx` is not one.

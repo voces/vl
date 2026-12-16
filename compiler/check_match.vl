@@ -45,7 +45,9 @@ import {
   unwrapParen,
 } from "./ast"
 import {
+  matchPatIsBareName,
   matchPatIsTypePat,
+  matchPatNameIsType,
   recPartFitBuild,
   resolveMatchConstPats,
 } from "./check_annot_resolve"
@@ -114,6 +116,7 @@ import {
   matchArmBindsOf,
   matchArmsAreIntLits,
   matchConstPatLitAt,
+  matchConstPatLitPeek,
   matchElseArmOf,
   matchPatIsWild,
   matchPatLabel,
@@ -136,7 +139,6 @@ import {
   narKeysNowTys,
   operandDeclaredTy,
   popScope,
-  tyMembersMeet,
 } from "./check_narrow_flow"
 import {
   matchArmJoins,
@@ -1371,13 +1373,13 @@ function matchExcludedPats(n: MatchExpr, st: i32): i32[] {
   return dead
 }
 
-// Whether pattern `patIx` tests only what a narrowing excluded: its type meets the declared union
-// `matchFlowStore` and its test can never hold over `st` (narrowing.md N1.2). Warns it dead, and
-// its arm when it is the arm's `lone` pattern.
+// Whether pattern `patIx` tests only what a narrowing excluded: its test may hold over the declared
+// union `matchFlowStore` and never over `st` (narrowing.md N2.3). Warns it dead, and its arm when
+// it is the arm's `lone` pattern.
 function matchPatExcluded(patIx: i32, st: i32, lone: boolean): boolean {
   if matchPatIsWild(patIx) || matchPatWasRefused(patIx) { return false }
   const pt = matchPatTyOf(patIx)
-  if pt < 0 || !tyMembersMeet(matchFlowStore, pt) || !tyTestApart(st, pt) {
+  if pt < 0 || tyTestApart(matchFlowStore, pt) || !tyTestApart(st, pt) {
     return false
   }
   recordDeadTest(
@@ -1391,12 +1393,28 @@ function matchPatExcluded(patIx: i32, st: i32, lone: boolean): boolean {
   return true
 }
 
-// The type pattern `patIx` tests: a type pattern's type, `null`, or a literal's literal type; or -1.
+// The type pattern `patIx` tests, read as its vocabulary's arm check reads it: a type pattern's
+// type, `null`, a literal's or a literal `const`'s literal type (a negative number's too); or -1.
 function matchPatTyOf(patIx: i32): i32 {
-  const pn = nodeAt(patIx)
+  if patIx < 0 || patIx >= P.nodes.length { return -1 }
   if matchPatIsNull(patIx) { return TY_NULL }
-  if pn is IsExpr { return isTypeTy(pn.isVariant, patIx) }
-  return litTyOfExpr(matchPatValNode(patIx))
+  const pn = nodeAt(patIx)
+  if pn is IsExpr {
+    if matchPatIsBareName(patIx) && !matchPatNameIsType(patIx, false) {
+      return matchValPatTyOf(matchConstPatLitPeek(patIx))
+    }
+    return isTypeTy(pn.isVariant, patIx)
+  }
+  return matchValPatTyOf(matchPatValNode(patIx))
+}
+
+// The literal type of literal pattern node `valIx`, through a leading `-`; or -1.
+function matchValPatTyOf(valIx: i32): i32 {
+  if valIx < 0 { return -1 }
+  const numIx = matchPatIntNumOf(valIx)
+  if numIx < 0 || numIx == valIx { return litTyOfExpr(valIx) }
+  if litTyOfExpr(numIx) < 0 { return -1 }
+  return mkLitTy("int", matchIntPatLexeme(numIx, true))
 }
 
 // Pattern `patIx` as a diagnostic names it.
