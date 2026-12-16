@@ -17,6 +17,7 @@
 // banked diagnostic is replayed as well as an empty bank.
 //
 // GATING: needs the seed.
+// Preflight: yes
 
 import { readFileSync } from "node:fs";
 import process from "node:process";
@@ -1311,11 +1312,21 @@ const CASES: Case[] = [
   },
 ];
 
+// A module's source with its top-level `import` lines first, in order: a case's `uses` adds code
+// and imports above a module that opens with its own, and an import below code is refused
+// (modules.md M3.4).
+const importsFirst = (src: string): string => {
+  const lines = src.split("\n");
+  const imports = lines.filter((l) => l.startsWith("import "));
+  const rest = lines.filter((l) => !l.startsWith("import "));
+  return [...imports, ...rest].join("\n");
+};
+
 const graphs = (c: Case, bad: boolean): [Graph, Graph] => {
-  const main = (c.uses ?? "") + MAIN + (bad ? MAIN_BAD : "");
+  const main = importsFirst((c.uses ?? "") + MAIN + (bad ? MAIN_BAD : ""));
   const g: Graph = {
     "main.vl": main,
-    "lib.vl": (c.libUses ?? "") + LIB,
+    "lib.vl": importsFirst((c.libUses ?? "") + LIB),
     "mid.vl": MID,
     ...c.extra,
   };
