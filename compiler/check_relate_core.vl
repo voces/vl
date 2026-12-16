@@ -18,11 +18,7 @@ import {
 import { openListJoin } from "./check_open_join"
 import { OP_SHIFTFIT } from "./check_leaf_steps"
 import { OP_INTKIND, cexCountBelow, floatIntrWidth } from "./check_num_lits"
-import {
-  intLexemeIsExactF32,
-  intLexemeIsExactF64,
-  numLexFitsI32,
-} from "./emit_bignum"
+import { numLexFitsI32, numLexRadixBits } from "./emit_bignum"
 import { udMemberTyAt, udMemberTySet } from "./check_canon_raw"
 
 // The checker's type relation and what it is built from: `assignable`, the joins, type
@@ -610,6 +606,7 @@ import {
   containerElemClassDiffers,
   eqRefusals,
   fvaSlotMayDiffer,
+  intLexHeldBy,
   isWidenNotVariant,
   joinWidensMap,
   listJoinStorageDiffers,
@@ -1743,7 +1740,18 @@ function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
   const nb = litPeekBaseTy(w)
   const cs: i32[] = []
   for m in ms {
-    if numWidens(nb, m) || intLitExactAtFloat(rt, m) { cs.push(m) }
+    if numWidens(nb, m) { cs.push(m) }
+  }
+  // Else a decimal integer literal lands on a float member that holds it exactly (T2.2).
+  if cs.length == 0 && intLitFloatsIn(rt, dcl) {
+    const lt = tyAt(rt)
+    for m in ms {
+      if lt is TyLit
+        && (primNameOf(m) == "f32" || primNameOf(m) == "f64")
+        && intLexHeldBy(litLexDigits(lt.litText), m) {
+        cs.push(m)
+      }
+    }
   }
   const near = numNearestOf(cs)
   if near >= 0 { return near }
@@ -1776,16 +1784,24 @@ function unionMemberOfWrite(dcl: i32, ms: i32[], rt: i32): i32 {
   return dcl
 }
 
-// Whether integer literal type `lt` is a value float member `m` holds exactly (T2.2), so the
-// literal widens to it though its `i32` base does not.
-function intLitExactAtFloat(lt: i32, m: i32): boolean {
+// Whether integer literal type `lt`, written to `dcl`, may land on a float member by its value:
+// a decimal one where `dcl` holds no integer member; a radix one is a bit pattern (T2.3).
+function intLitFloatsIn(lt: i32, dcl: i32): boolean {
   const l = tyAt(lt)
   if !(l is TyLit) || l.litKind != "int" { return false }
-  const s = l.litText
-  const t = if s.length > 1 && s[0] == '-' { s.slice(1, s.length) } else { s }
-  const pn = primNameOf(m)
-  if pn == "f32" { return intLexemeIsExactF32(t) }
-  return pn == "f64" && intLexemeIsExactF64(t)
+  if numLexRadixBits(litLexDigits(l.litText)) >= 0 { return false }
+  const ms: i32[] = []
+  flattenVariantsInto(dcl, ms)
+  for m in ms {
+    const pn = primNameOf(m)
+    if pn == "i32" || pn == "i64" || pn == "u8" { return false }
+  }
+  return true
+}
+
+// Literal text `s` without its sign.
+function litLexDigits(s: string): string {
+  return if s.length > 1 && s[0] == '-' { s.slice(1, s.length) } else { s }
 }
 
 // Whether a write of integer literal type `lt` into `dcl` lands on a member holding the literal
