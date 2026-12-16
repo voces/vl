@@ -913,7 +913,8 @@ print(f(4)) // prints 5
 
 A scrutinee a narrowing left one member of its declared union takes that member's patterns
 ([S7.2](#s7-2), [S7.5](#s7-5)); where an arm is a type pattern, the patterns are its declared union's
-member types, and a member the narrowing excluded never matches (warns).
+member types. In every vocabulary, a pattern that only a member the narrowing excluded could match
+(a type, a literal or `null`) is accepted and never matches (warns).
 
 ```vl
 function f(x: i32 | null): i32 {

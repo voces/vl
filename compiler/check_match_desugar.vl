@@ -88,7 +88,7 @@ import {
   tyToStr,
 } from "./check_types"
 import { numLexIsFloat } from "./emit_bignum"
-import { strListHas } from "./listutil"
+import { i32ListHas, strListHas } from "./listutil"
 import { IDENT_BUILTIN, identSet } from "./symbols"
 
 // The type the write at assignment `atIx` stores, for re-narrowing: a literal's own type when the
@@ -396,11 +396,14 @@ function matchArmCond(
   armCount: i32[],
   k: i32,
   pos: i32,
+  dead: i32[],
 ) {
   let cond = -1
   let pj = 0
   while pj < armCount[k] {
     const pat = pats[armStart[k] + pj]
+    pj = pj + 1
+    if i32ListHas(dead, pat) { continue }
     let term = -1
     const pn = nodeAt(pat)
     if pn is IsExpr {
@@ -409,7 +412,6 @@ function matchArmCond(
       term = mkBinary("==", scrut, pat, pos)
     }
     if cond < 0 { cond = term } else { cond = mkBinary("||", cond, term, pos) }
-    pj = pj + 1
   }
   return cond
 }
@@ -424,14 +426,21 @@ export function matchArmBindsOf(n: MatchExpr, k: i32) {
 }
 
 // The arm that becomes the desugared chain's bare `else`: the `_` wildcard arm when there is
-// one, otherwise the last arm (the match is exhaustive, so it is the only case left). Taken
-// from the pattern columns rather than the node, so the checker can ask the same question
-// before the desugar runs and never drifts from it (`checkMatchTypeArms`).
-export function matchElseArmOf(pats: i32[], armStart: i32[], armCount: i32[]) {
+// one, otherwise the last arm with a pattern not in `dead` (the match is exhaustive, so it is the
+// only case left). Taken from the pattern columns rather than the node, so the checker can ask
+// the same question before the desugar runs and never drifts from it (`checkMatchTypeArms`).
+export function matchElseArmOf(
+  pats: i32[],
+  armStart: i32[],
+  armCount: i32[],
+  dead: i32[],
+) {
   const nArms = armStart.length
   let wildArm = -1
+  let lastLive = -1
   let ai = 0
   while ai < nArms {
+    if matchArmLive(pats, armStart, armCount, ai, dead) { lastLive = ai }
     let pj = 0
     while pj < armCount[ai] {
       if matchPatIsWild(pats[armStart[ai] + pj]) { wildArm = ai }
@@ -440,14 +449,31 @@ export function matchElseArmOf(pats: i32[], armStart: i32[], armCount: i32[]) {
     ai = ai + 1
   }
   if wildArm >= 0 { return wildArm }
-  return nArms - 1
+  return if lastLive >= 0 { lastLive } else { nArms - 1 }
+}
+
+// Whether arm `k` has a pattern not in `dead`, the patterns a narrowing excluded.
+function matchArmLive(
+  pats: i32[],
+  armStart: i32[],
+  armCount: i32[],
+  k: i32,
+  dead: i32[],
+): boolean {
+  let pj = 0
+  while pj < armCount[k] {
+    if !i32ListHas(dead, pats[armStart[k] + pj]) { return true }
+    pj = pj + 1
+  }
+  return false
 }
 
 // Lowers the checked, exhaustive `MatchExpr` at `ix` in place to an if/else chain, so lint and
 // emit see only if-chains; returns the node built that the checker has not seen (a lone block
 // arm's `else` trap), or -1. The wildcard (or last) arm is the bare `else`. `links`, when not
-// empty, is each arm's test (a type match's); a zero-arm `match` is already reported.
-export function desugarMatchAt(ix: i32, links: i32[]): i32 {
+// empty, is each arm's test (a type match's); `dead` holds the patterns a narrowing excluded,
+// which test nothing. A zero-arm `match` is already reported.
+export function desugarMatchAt(ix: i32, links: i32[], dead: i32[]): i32 {
   const n = nodeAt(ix)
   if n is MatchExpr {
     const scrut = n.matchScrut
@@ -463,18 +489,26 @@ export function desugarMatchAt(ix: i32, links: i32[]): i32 {
     const mpos = n.pos
     const nArms = armStart.length
     if nArms > 0 {
-      const elseArm = matchElseArmOf(pats, armStart, armCount)
+      const elseArm = matchElseArmOf(pats, armStart, armCount, dead)
       const elseBinds = matchArmBindsOf(n, elseArm)
+      let live = 0
+      let ai = 0
+      while ai < nArms {
+        if ai == elseArm || matchArmLive(pats, armStart, armCount, ai, dead) {
+          live = live + 1
+        }
+        ai = ai + 1
+      }
       // A lone arm tests nothing, so its body is the value itself (D5711). A block has no
       // value form of its own, so it becomes `if true { body } else { __trap__() }` (D5713);
       // a lone type-match arm is `if` its test, which the instance decides.
-      if nArms == 1 {
-        const b = nodeAt(bodies[0])
+      if live == 1 {
+        const b = nodeAt(bodies[elseArm])
         if elseBinds < 0 && !(b is Block) && links.length == 0 {
-          arenaReplaceNode(ix, mkParen(bodies[0], mpos))
+          arenaReplaceNode(ix, mkParen(bodies[elseArm], mpos))
           return -1
         }
-        const only = matchArmBlockOf(bodies[0], elseBinds)
+        const only = matchArmBlockOf(bodies[elseArm], elseBinds)
         const trapFn = mkIdent("__trap__", mpos)
         identSet(trapFn, IDENT_BUILTIN)
         const trap = mkCall(trapFn, [], mpos)
@@ -483,7 +517,7 @@ export function desugarMatchAt(ix: i32, links: i32[]): i32 {
         arenaReplaceNode(
           ix,
           mkIf(
-            if links.length > 0 { links[0] } else { mkBool(1, mpos) },
+            if links.length > 0 { links[elseArm] } else { mkBool(1, mpos) },
             only,
             mkBlock(tl, mpos),
             mpos,
@@ -494,8 +528,8 @@ export function desugarMatchAt(ix: i32, links: i32[]): i32 {
       let chain = matchArmBlockOf(bodies[elseArm], elseBinds)
       let k = nArms - 1
       while k >= 0 {
-        if k != elseArm {
-          const cond = if links.length > 0 { links[k] } else { matchArmCond(scrut, pats, armStart, armCount, k, mpos) }
+        if k != elseArm && matchArmLive(pats, armStart, armCount, k, dead) {
+          const cond = if links.length > 0 { links[k] } else { matchArmCond(scrut, pats, armStart, armCount, k, mpos, dead) }
           const thenB = matchArmBlockOf(bodies[k], matchArmBindsOf(n, k))
           chain = mkIf(cond, thenB, chain, mpos)
         }
