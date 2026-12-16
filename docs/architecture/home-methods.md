@@ -61,14 +61,16 @@ program it checks.
 
 ## Costs
 
-- Seed: +3,781 bytes (0.046%) for the scan, the arm and the rerun.
+- Seed: +4,553 bytes (0.056%) for the scan, the classifier, the producer and the rerun.
 - A program that calls only a string's built-in `indexOf`: the gate arms and the host fetches
   `std:array` (about 6.5M fuel at `vl check` over a 2M-fuel program); nothing is merged.
 - A program that uses a home method checks twice; the second check costs what the same program
   with the import written costs.
-- Self-compile: +0.068% fuel.
+- Self-compile: +0.098% fuel.
 
 ## Status and gaps
 
 - The first, held check is whole: a large program that uses one home method pays its check
   twice. A check that stops at the first home miss would halve that.
+- `compiler/check_overload.vl:homeStepsAside` repeats the nominal class-disjointness test of
+  `ufcsScopeStepsAside`; one body serving both a named head and a home head removes it.
