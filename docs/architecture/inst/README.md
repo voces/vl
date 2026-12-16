@@ -47,6 +47,21 @@ define an instance.
   (`compiler/emit_elab.vl:elabCanon`): its base's binding decides it, so a binding that repeats
   such a hole keys the same instance. A derived hole's name determines its derivation from its
   base's name, so the hole the name minted last stands for it.
+- **Arm names.** A type match's arm binds names the frame's body reads (T9.11): each `infer` name
+  its pattern binds, and the match's own value. Each is a name of the frame, so the key binds it as
+  an entry, beside its type parameters, and substitution reads it as it reads a type variable's
+  binding: the template types an `infer` name `U` as the frame's type variable `U`
+  (`compiler/check_shape_tpl.vl:inferVarOf`), and a match's value as the frame's type variable
+  `$mv.<match>`, whose bound is the join of its arms. The entry's type is the discharge's record
+  at the key (`compiler/check_shape_record.vl:shapeInferAt`, and the taken arm's leaf type for a
+  match value), read where the key binds its frame's allocations
+  (`compiler/inst_built_row.vl:instKeyAllocs`), the one producer of a key's derived entries. A
+  name is derived from the key's type parameters, so it splits no instance. One mechanism serves
+  every reader of the instance: a written type argument (`label<U>(x)`, which mono clones at the
+  key's bindings), a local typed by the name (`const y: U | null`), and a match value delivered
+  anywhere (`const r: T = match T { … }`, `id(r)`, `() => r`). Where a taken arm leaves the name
+  unbound (an arm whose pattern binds none), the key carries no entry and the template's bound
+  stands.
 - **Allocations.** An empty `[]`, `Map()` or `Set()` the frame allocates with its element still
   open is a new value per call, so each call solves it apart: the call's vector binds it as an
   entry `$al.<node>` to a copy only that call's deliveries pin
