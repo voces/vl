@@ -1044,7 +1044,6 @@ The walk is refused:
 - when its body holds a lambda or a nested function declaration.
 
 ```vl
-// diverges: D18835
 function names<T>(x: T): string {
   let out = ""
   for field f: F in T { out = out + f.name }
@@ -1094,7 +1093,6 @@ print(total({ a: 1, b: 2, s: "x" })) // prints 3
 ```
 
 ```vl
-// diverges: D18835
 function count<T>(x: T): i32 {
   let n = 0
   for field f: F in T { n = n + 1 }
