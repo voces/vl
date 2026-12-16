@@ -294,7 +294,7 @@ run "row fit"                  env VL="$VL" "$VL" run scripts/row-fit-check.vl -
 # The architecture RATCHETS (review P2) and the phase-state census (L5): counts of code the lanes
 # retire, against the same counts at the merge-base; a rise fails unless this change's
 # scripts/ratchet-ledger.d/ entry names it.
-run "arch ratchets"            env VL_BIN="$VL" scripts/arch-ratchets-check.sh --compiler "$SEED"
+run "arch ratchets"            env VL_BIN="$VL" "$VL" run scripts/arch-ratchets-check.vl --compiler "$SEED" -- --compiler "$SEED"
 # No Python anywhere in the tree: a tracked .py file or a python invocation in a script fails.
 run "no-python"                "$VL" run scripts/no-python.vl
 # No `emitter state` row: lane L7's invariant (`emitter-state-audit.vl --check`, 0 never-cleared)

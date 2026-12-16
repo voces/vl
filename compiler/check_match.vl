@@ -44,7 +44,11 @@ import {
   stmtAlwaysExits,
   unwrapParen,
 } from "./ast"
-import { recPartFitBuild, resolveMatchConstPats } from "./check_annot_resolve"
+import {
+  matchPatIsTypePat,
+  recPartFitBuild,
+  resolveMatchConstPats,
+} from "./check_annot_resolve"
 import {
   checkNodeHook,
   matchArmExits,
@@ -1360,7 +1364,7 @@ function checkMatchExprAtScrut(
   if !inferQuiet && tyIsParamHole(st) && matchHasWild(n) {
     matchOpenScrutOf[ix] = true
   }
-  if matchArmVocab(written, st) == MV_MEMBER {
+  if matchArmVocab(written, st, matchSpellsType(n)) == MV_MEMBER {
     return checkMatchUnionScrut(n, ix, st, true)
   }
   const strSet = matchLitSetTys(st, "str").length > 0
@@ -1940,24 +1944,39 @@ function matchDeclaredFlows(fst: i32): boolean {
 }
 
 // The vocabulary the dispatch checks a `match` over `st` in: a single member a narrowing (`written`)
-// left of a declared union is matched by member types (`MV_MEMBER`), else `st`'s own.
-function matchArmVocab(written: boolean, st: i32): i32 {
+// left of a declared union is matched by member types (`MV_MEMBER`) where its arms spell a type
+// (`typed`) or it has no literal vocabulary, else by `st`'s own literals (narrowing.md N1.2).
+function matchArmVocab(written: boolean, st: i32, typed: boolean): i32 {
+  const v = matchLitVocab(st)
   if (
     written
     && tyMemberCount(st) == 1
     && matchLitSetTys(st, "str").length == 0
     && matchLitSetTys(st, "int").length == 0
+    && (typed || v == MV_NONE)
   ) {
     return MV_MEMBER
   }
-  return matchLitVocab(st)
+  return v
+}
+
+// Whether a pattern of `n` names a type or `null`, so a narrowed member's arms are member types.
+function matchSpellsType(n: MatchExpr): boolean {
+  for p in n.matchPats {
+    if matchPatIsTypePat(p) { return true }
+  }
+  return false
 }
 
 // Whether the literal `lit`, compared with the scrutinee `scrut` of checked type `st`, is a pattern
 // the arm check of the vocabulary the dispatch picks admits: an integer literal that fits (or a
 // member of an integer set), or a string literal over a string (or a member of a string set).
 function matchLitPatAdmits(scrut: i32, st: i32, lit: i32): boolean {
-  const v = matchArmVocab(matchDeclaredFlows(operandDeclaredTy(scrut)), st)
+  const v = matchArmVocab(
+    matchDeclaredFlows(operandDeclaredTy(scrut)),
+    st,
+    false,
+  )
   const ix = if lit >= 0 && lit < P.nodes.length { unwrapParen(lit) } else { -1 }
   if ix < 0 || v == MV_NONE || v == MV_MEMBER { return false }
   const n = nodeAt(ix)

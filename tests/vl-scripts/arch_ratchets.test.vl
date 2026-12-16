@@ -3,7 +3,7 @@
 // `scripts/arch-ratchets.vl -- --compare` grades two readings with the change's own ledger
 // entries: a fall passes with nothing written, a rise reds unless an entry names it exactly, an
 // entry for a total covers its `<total>:<file>` rows, `legacy-emit-lines` takes no entry, and an
-// entry whose row did not rise reds. `scripts/arch-ratchets-check.sh` picks the entries a change adds
+// entry whose row did not rise reds. `scripts/arch-ratchets-check.vl` picks the entries a change adds
 // over its base (on a master push, its first parent, so a rise two merges make together reds; on a
 // stacked PR, its parent branch), and its cleanup removes only the directory it made.
 
@@ -12,7 +12,14 @@ import { IoError, ensureDir } from "std:fs"
 import { decodeUtf8Lossy } from "std:utf8"
 import { trim } from "std:str"
 import { toString } from "std:fmt"
-import { build, env, runIn, scratchDir, writeIn } from "../vl/support/harness"
+import {
+  build,
+  env,
+  readOrFail,
+  runIn,
+  scratchDir,
+  writeIn,
+} from "../vl/support/harness"
 
 function root(): string {
   const s = env("VL_STD")
@@ -20,6 +27,7 @@ function root(): string {
 }
 
 let built = ""
+let builtCheck = ""
 
 // scripts/arch-ratchets.vl built once from the checkout root, then reused.
 function script(): string {
@@ -31,6 +39,25 @@ function script(): string {
     )
   }
   return built
+}
+
+// scripts/arch-ratchets-check.vl built once, then reused.
+function checkScript(): string {
+  if builtCheck == "" {
+    builtCheck = build(
+      root() + "/scripts/arch-ratchets-check.vl",
+      scratchDir("arch-ratchets-check-script") + "/check.wasm",
+      [],
+    )
+  }
+  return builtCheck
+}
+
+// The argv that runs scripts/arch-ratchets-check.vl with `args`.
+function checkArgv(args: string[]): string[] {
+  const argv = [env("VL_BIN"), "run", checkScript(), "--"]
+  for a in args { argv.push(a) }
+  return argv
 }
 
 type Res = { code: i32, out: string }
@@ -303,14 +330,7 @@ it(
     )
     git(dir, ["add", "-A"])
     git(dir, ["commit", "-qm", "second merge"])
-    const r = run(
-      dir,
-      [
-        root() + "/scripts/arch-ratchets-check.sh",
-        "--entries",
-        "HEAD^1",
-      ],
-    )
+    const r = run(dir, checkArgv(["--entries", "HEAD^1"]))
     want(r.code == 0, "exit 0", r.out)
     want(
       trim(r.out) == "scripts/ratchet-ledger.d/second.txt",
@@ -327,7 +347,8 @@ function headOf(dir: string): string {
 // A stacked PR (child on parent) is graded against its parent branch: the parent's entries and
 // rises are the parent's. Witnesses: #11870 on #11845 (the pair falls, so the parent's entry read
 // stale) and #11862 on #11855 on #11821 (two entries for one row). The base tree has no build/, so
-// the compiler is resolved to an absolute path against this checkout.
+// the compiler is resolved to an absolute path against this checkout. The checkout holds
+// scripts/ci-merge-base.sh, which the base is read from.
 it("arch ratchets: a stacked PR is graded against its base branch", () => {
   const dir = scratchDir("arch-ratchets-stack")
   if ensureDir(dir + "/scripts/ratchet-ledger.d") is IoError {
@@ -335,6 +356,14 @@ it("arch ratchets: a stacked PR is graded against its base branch", () => {
   }
   git(dir, ["init", "-q"])
   writeIn(dir, "scripts/ratchet-ledger.d/README.md", "entries\n")
+  writeIn(
+    dir,
+    "scripts/ci-merge-base.sh",
+    readOrFail(root() + "/scripts/ci-merge-base.sh"),
+  )
+  if runIn(dir, ["chmod", "+x", dir + "/scripts/ci-merge-base.sh"]).code != 0 {
+    fail("chmod")
+  }
   git(dir, ["add", "-A"])
   git(dir, ["commit", "-qm", "master"])
   git(dir, ["update-ref", "refs/remotes/origin/master", headOf(dir)])
@@ -354,19 +383,9 @@ it("arch ratchets: a stacked PR is graded against its base branch", () => {
   )
   git(dir, ["add", "-A"])
   git(dir, ["commit", "-qm", "child"])
-  const sh = root() + "/scripts/arch-ratchets-check.sh"
-
-  const stacked = run(
-    dir,
-    [
-      "env",
-      "-u",
-      "VL_COMPILER_WASM",
-      "RATCHET_BASE_REF=u6a",
-      sh,
-      "--resolve",
-    ],
-  )
+  const stackedArgv = ["env", "-u", "VL_COMPILER_WASM", "RATCHET_BASE_REF=u6a"]
+  for a in checkArgv(["--resolve"]) { stackedArgv.push(a) }
+  const stacked = run(dir, stackedArgv)
   want(stacked.code == 0, "--resolve to exit 0", stacked.out)
   want(
     stacked.out.includes("base " + parent + "\n"),
@@ -378,14 +397,14 @@ it("arch ratchets: a stacked PR is graded against its base branch", () => {
     "the default compiler made absolute against the checkout",
     stacked.out,
   )
-  const own = run(dir, [sh, "--entries", parent])
+  const own = run(dir, checkArgv(["--entries", parent]))
   want(
     trim(own.out) == "scripts/ratchet-ledger.d/child.txt",
     "only the child's entry",
     own.out,
   )
 
-  const flat = run(dir, [sh, "--resolve", "--compiler", "seeds/s.wasm"])
+  const flat = run(dir, checkArgv(["--resolve", "--compiler", "seeds/s.wasm"]))
   want(
     !flat.out.includes("base " + parent),
     "master, not the parent, by default",
@@ -415,13 +434,11 @@ it(
     if ensureDir(bin) is IoError { fail("could not make " + bin) }
     writeIn(bin, "gh", "#!/bin/sh\necho stacked-parent\n")
     if runIn(dir, ["chmod", "+x", bin + "/gh"]).code != 0 { fail("chmod") }
-    const sh = root() + "/scripts/arch-ratchets-check.sh"
     const path = "PATH=" + bin + ":" + env("PATH")
     function ref(extra: string[]): string {
       const argv = ["env", "-u", "RATCHET_BASE_REF", path]
       for e in extra { argv.push(e) }
-      argv.push(sh)
-      argv.push("--base-ref")
+      for a in checkArgv(["--base-ref"]) { argv.push(a) }
       return trim(run(dir, argv).out)
     }
     want(
@@ -446,7 +463,6 @@ it(
     const tmp = env("VL_TEST_TMP")
     const mine = tmp + "/vl-ratchet.abc123"
     if ensureDir(mine) is IoError { fail("could not make " + mine) }
-    const sh = root() + "/scripts/arch-ratchets-check.sh"
     const cases: string[][] = [
       [mine, "0"],
       [tmp, "1"],
@@ -454,7 +470,9 @@ it(
       [tmp + "/other.abc123", "1"],
     ]
     for c in cases {
-      const r = runIn(tmp, ["env", "TMPDIR=" + tmp, sh, "--guard-ok", c[0]])
+      const argv = ["env", "TMPDIR=" + tmp]
+      for a in checkArgv(["--guard-ok", c[0]]) { argv.push(a) }
+      const r = runIn(tmp, argv)
       want(
         r.code.toString() == c[1],
         c[0] + " -> exit " + c[1],

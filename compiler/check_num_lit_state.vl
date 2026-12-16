@@ -603,11 +603,26 @@ let cexKeptRoot: {[i32]: boolean} = Map()
 // whose every literal holds its value at `f32`, so it computes at an `f32` use as it runs there.
 export function cexKeptF32Tree(ix: i32): boolean {
   const p = parenPeelIx(ix)
-  if p < 0 || cexKeptRoot.length == 0 || !(cexKeptRoot[p] ?? false) {
-    return false
-  }
+  if p < 0 || cexKeptRoot.length == 0 || !cexHoldsKeptRoot(p) { return false }
   return cexF32Leaves(p) == 1
 }
+
+// Whether tree `ix` is, or holds under its operators, a root the fold kept whole: a kept tree's
+// copy under a read's own operator (`-INFINITY`) computes at that read's width as the whole would.
+function cexHoldsKeptRoot(ix: i32): boolean {
+  if ix < 0 || ix >= P.nodes.length { return false }
+  if cexKeptRoot[ix] ?? false { return true }
+  const e = nodeAt(ix)
+  if e is Paren { return cexHoldsKeptRoot(e.parInner) }
+  if e is Unary { return cexHoldsKeptRoot(e.unArg) }
+  if e is BinExpr {
+    return cexHoldsKeptRoot(e.binLeft) || cexHoldsKeptRoot(e.binRight)
+  }
+  return cexNoKeptRoot()
+}
+
+// Every other node, a literal or a name among them, is no kept root.
+function cexNoKeptRoot(): boolean { return false }
 
 // 1 when tree `ix` is float arithmetic over literals that hold their value at `f32` (a finite
 // one), one of them a float; 0 when it holds no float literal; -1 when it is no such tree.
@@ -1662,8 +1677,9 @@ export function lbiInlineLit(ix: i32, lit: i32, pos: i32, name: string): i32 {
 }
 
 // The tree an un-annotated `const` declaration `decl` holds when the fold left it whole to its
-// use's width (`cexKeepWhole`), its leaves are literals and one is a radix pattern, so a read can
-// be that tree; else -1. A float tree has one value at every width and stays one read.
+// use's width (`cexKeepWhole`), its leaves are literals, and one is a radix pattern or the tree is
+// a non-finite float one that holds at f32 (`cexKeptF32Tree`, D19657), so a read can be that tree;
+// else -1. A finite float tree folds to one literal, which adopts its use's width itself.
 export function lbiKeptTreeOf(ix: i32, decl: i32): i32 {
   const t = lbiKeptTreeDecl(decl)
   if t < 0 { return -1 }
@@ -1694,7 +1710,7 @@ function lbiKeptTreeDecl(decl: i32): i32 {
   }
   const t = parenPeelIx(d.letInit)
   if t < 0 || cexNotTree.length == 0 || !(cexNotTree[t] ?? false) { return -1 }
-  if !lbiLitTree(t) || !lbiTreeHasRadix(t) { return -1 }
+  if !lbiLitTree(t) || !(lbiTreeHasRadix(t) || cexKeptF32Tree(t)) { return -1 }
   return t
 }
 

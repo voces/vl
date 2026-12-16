@@ -56,6 +56,8 @@ monomorphization. No reader re-derives it from a spelling.
    (`compiler/wasmEmit.vl:atomArmBoxTail`), so a number or `boolean` in a mixed union is one
    allocation. Every other arm (a string, a list, a map, a closure, a `v128`) sits in `$uBoxP`,
    `(sub $uBox (struct i32 anyref))`.
+   Every box heap is immutable, so a box of constants is one module constant
+   ([`ir-closed`](../ir-closed/README.md)).
 6. **`is` reads the tag.** A box test reads field 0 and compares it to the arm's tag (the IR's
    `RTest`); a niche test is a null or sentinel compare; an atom test is an i32 compare. Arms whose
    value sets overlap (a literal set beside `string`) cannot be told apart by one tag, so that
@@ -127,6 +129,8 @@ member, and the union then never holds a value.
   `compiler/emit_bytes.vl:vidHeapStatic` (whether an arm's payload is read statically) and
   `compiler/wasmEmit.vl:boxPayloadAs` (the payload read at an arm heap),
   `compiler/wasmEmit.vl:armSelfBoxed` (the record-variant view of an id-carrying heap),
+  `compiler/const_init.vl:constBoxInitHeap` (whether a box's bytes are a box of constants: an
+  `$uBoxP`, or a value box that carries its tag),
   `compiler/wasmEmit.vl:armElemRowOf` (the arm a per-arm read's element enters, through
   `compiler/ir_union.vl:injectRecArm` for a record),
   `compiler/ir.vl:RTest` (the IR's tag compare).

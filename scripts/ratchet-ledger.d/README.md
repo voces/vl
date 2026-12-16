@@ -1,6 +1,6 @@
 # Ratchet ledger entries, one file per change
 
-`scripts/arch-ratchets-check.sh` grades every architecture and phase-state ratchet against the same count at the
+`scripts/arch-ratchets-check.vl` grades every architecture and phase-state ratchet against the same count at the
 change's base (its merge-base with its base branch: master, or a stacked PR's parent; a master
 push, its first parent). A row that **fell**
 needs nothing. A row that **rose** fails unless a file this change adds here names it:
