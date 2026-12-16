@@ -7930,6 +7930,7 @@ fn opt_pipe_options(
         (set("VL_OPT_MV_DUMP"), 32768),
         (set("VL_OPT_ESCAPE_DUMP"), 65536),
         (engine_wasmtime, 131072),
+        (set("VL_OPT_NO_CHUNK"), 262144),
     ];
     Ok(bits
         .iter()

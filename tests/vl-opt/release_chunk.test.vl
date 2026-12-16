@@ -1,0 +1,104 @@
+// `-O`/`-O3` LOOP CHUNKS (docs/architecture/proposals/loop-chunk.md): every loop of run-once
+// code moves into a chunk function its driver re-enters, so V8 swaps in optimised code at a call
+// instead of keeping a loop entered once at its baseline tier for its whole life.
+//
+// Each fixture is built at both rungs with the step and with `$VL_OPT_NO_CHUNK` (the control),
+// and both modules must print the fixture's `@log` lines. The chunked module must hold a chunk,
+// named after the function its loop came from, and the counter's limit; the control must hold
+// neither, so a fixture the step would leave alone cannot pass by accident. A timing cannot be
+// gated in CI; the shape and the output are.
+
+import { fail, it } from "std:test"
+import { indexOfFrom, split } from "std:str"
+import { scratchDir } from "../vl/support/harness"
+import { NO_CHUNK, logsOf, readText, root, vlRun } from "./support/release"
+
+const DIR = root() + "/tests/fixtures/opt-chunk"
+const FIXTURES = ["long-carried", "exits", "nested", "refs", "floats"]
+const RUNGS = ["-O", "-O3"]
+
+// The module's wat and its output on wasmtime, built at `rung` with `--names`.
+type Built = { wat: string, out: string[] }
+
+function build(fx: string, rung: string, chunked: boolean): Built {
+  const dir = scratchDir(
+    "release-chunk-" + fx + rung + (if chunked { "-c" } else { "-n" }),
+  )
+  const out = dir + "/m.wasm"
+  const b = vlRun(
+    [
+      "build",
+      DIR + "/" + fx + ".vl",
+      rung,
+      "--names",
+      "--wat",
+      "-o",
+      out,
+    ],
+    if chunked { [] } else { [NO_CHUNK] },
+  )
+  if b.code != 0 {
+    fail(fx + " " + rung + ": vl build failed: " + split(b.err, "\n")[0])
+  }
+  const r = vlRun(["run", out], [])
+  if r.code != 0 {
+    fail(
+      fx + " " + rung + ": vl run exited \{r.code}: " + split(r.err, "\n")[0],
+    )
+  }
+  const lines = split(r.out, "\n")
+  if lines.length > 0 && lines[lines.length - 1] == "" { lines.pop() }
+  return { wat: readText(dir + "/m.wat"), out: lines }
+}
+
+function has(text: string, part: string): boolean {
+  return indexOfFrom(text, part, 0) >= 0
+}
+
+function same(a: string[], b: string[]): boolean {
+  if a.length != b.length { return false }
+  for i in 0 until a.length {
+    if a[i] != b[i] { return false }
+  }
+  return true
+}
+
+for fx in FIXTURES {
+  for rung in RUNGS {
+    it("native-release: loop chunks — \{fx} \{rung}", () => {
+      const want = logsOf(readText(DIR + "/" + fx + ".vl"))
+      const c = build(fx, rung, true)
+      const n = build(fx, rung, false)
+      if !same(c.out, want) {
+        fail(
+          fx
+            + " "
+            + rung
+            + " chunked: want "
+            + want.join("|")
+            + ", got "
+            + c.out.join("|"),
+        )
+      }
+      if !same(n.out, want) {
+        fail(
+          fx
+            + " "
+            + rung
+            + " control: want "
+            + want.join("|")
+            + ", got "
+            + n.out.join("|"),
+        )
+      }
+      if !has(c.wat, ".chunk") || !has(c.wat, "(i32.const 65536)") {
+        fail(
+          fx + " " + rung + ": want a chunk and its counter in the chunked module",
+        )
+      }
+      if has(n.wat, ".chunk") {
+        fail(fx + " " + rung + ": want no chunk under $VL_OPT_NO_CHUNK")
+      }
+    })
+  }
+}

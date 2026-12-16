@@ -16,7 +16,13 @@ import {
   wnTable,
   wnWrite,
 } from "./wasm_names"
-import { newScanState, optInBytes, optOutSet, runOnceSet, scanModule } from "./opt_scan"
+import {
+  newScanState,
+  optInBytes,
+  optOutSet,
+  runOnceSet,
+  scanModule,
+} from "./opt_scan"
 
 // Trips a counted call of a chunk runs before it hands control back to its driver.
 export const CHUNK_TRIPS = 65536
@@ -54,6 +60,8 @@ type Region = {
   params: i32[],
   results: i32[],
   readIn: boolean[],
+  // The non-null locals the loop reads before any set of them the validator counts there.
+  unsetRead: boolean[],
   writeIn: boolean[],
   // Each outer label a branch leaves to, as its index from the loop's own position.
   exitJ: i32[],
@@ -145,7 +153,14 @@ function rewriteBody(d: i32, target: i32): boolean {
     k = k + 1
   }
   const nParams = ty.params.length
-  const regions = findRegions(body.src, body.from, body.to, locals, ty.results, target)
+  const regions = findRegions(
+    body.src,
+    body.from,
+    body.to,
+    locals,
+    ty.results,
+    target,
+  )
   let any = false
   for r in regions {
     if r.ok { any = true }
@@ -204,7 +219,14 @@ function rewriteBody(d: i32, target: i32): boolean {
 }
 
 // Records that the op at `at` of body `d`'s code is written at `o`, when it has an origin.
-function pushPair(d: i32, origin: {[i32]: i32}, at: i32, o: i32, ins: i32[], outs: i32[]) {
+function pushPair(
+  d: i32,
+  origin: {[i32]: i32},
+  at: i32,
+  o: i32,
+  ins: i32[],
+  outs: i32[],
+) {
   const src = if d >= nOriginal { origin[at] ?? -1 } else { at }
   if src < 0 { return }
   ins.push(src)
@@ -226,6 +248,8 @@ function findRegions(
   let loopDepth = 0
   let cur = -1
   let base = 0
+  // Per frame open inside the current loop, the non-null locals set in it so far.
+  let inits: i32[][] = []
   const c = wcNew(b, from, to)
   while c.pos < c.end && !c.failed {
     const at = c.pos
@@ -238,6 +262,7 @@ function findRegions(
         params: ft.params,
         results: ft.results,
         readIn: falses(nLocals),
+        unsetRead: falses(nLocals),
         writeIn: falses(nLocals),
         exitJ: [],
         exitTypes: [],
@@ -251,6 +276,7 @@ function findRegions(
       regions.push(r)
       cur = regions.length - 1
       base = frames.length
+      inits = []
     }
     const code = wcOp(c)
     if c.failed {
@@ -258,7 +284,16 @@ function findRegions(
       return regions
     }
     if cur >= 0 {
-      noteRegionOp(regions[cur], b, at, code, frames.length - base, frames, base)
+      noteRegionOp(
+        regions[cur],
+        b,
+        at,
+        code,
+        frames.length - base,
+        frames,
+        base,
+      )
+      noteInit(regions[cur], inits, b, at, op, code, types)
     }
     if op == 0x02 || op == 0x03 || op == 0x04 || op == 0x06 || op == 0x1f {
       const ft = blockFrame(b, at + 1)
@@ -297,7 +332,9 @@ function noteRegionOp(
   const c = wcNew(b, at + 1, b.length)
   if code == 0x20 { r.readIn[wcU32(c)] = true }
   if code == 0x21 || code == 0x22 { r.writeIn[wcU32(c)] = true }
-  if code == 0x0f || code == 0x12 || code == 0x13 || code == 0x15 { r.ret = true }
+  if code == 0x0f || code == 0x12 || code == 0x13 || code == 0x15 {
+    r.ret = true
+  }
   if code == 0x0c || code == 0x0d || code == 0xd5 || code == 0xd6 {
     noteTarget(r, wcU32(c), ctl, frames, base)
   }
@@ -330,6 +367,39 @@ function noteRegionOp(
   if (code == 0x09 || code == 0x18) && wcU32(c) >= ctl { r.ok = false }
 }
 
+// The validator's rule for a non-null local inside the loop: a set counts until its frame ends,
+// and an `if`'s then-arm sets do not reach its `else`.
+function noteInit(
+  r: Region,
+  inits: i32[][],
+  b: u8[],
+  at: i32,
+  op: i32,
+  code: i32,
+  types: i32[],
+) {
+  if op == 0x02 || op == 0x03 || op == 0x04 || op == 0x1f {
+    inits.push([])
+  } else if op == 0x05 && inits.length > 0 {
+    inits[inits.length - 1] = []
+  } else if op == 0x0b && inits.length > 0 {
+    inits.pop()
+  } else if code == 0x20 || code == 0x21 || code == 0x22 {
+    const l = wcU32(wcNew(b, at + 1, b.length))
+    if !isNonNull(types[l]) { return }
+    if code != 0x20 {
+      if inits.length > 0 { inits[inits.length - 1].push(l) }
+      return
+    }
+    for fr in inits {
+      for x in fr {
+        if x == l { return }
+      }
+    }
+    r.unsetRead[l] = true
+  }
+}
+
 function noteTarget(r: Region, d: i32, ctl: i32, frames: Frame[], base: i32) {
   if d < ctl { return }
   const j = d - ctl
@@ -356,7 +426,7 @@ function exitIndex(r: Region, j: i32): i32 {
 
 // The carried locals: those the loop reads that are live at its head, those it writes that are
 // live at its head, after it or at an exit's target (unchanged on paths not writing them), and
-// every non-null local it reads, whose validating set may lie before the loop.
+// each non-null local it reads before a set the validator counts inside it.
 function settleCarried(r: Region, lv: Liveness, types: i32[]) {
   const nLocals = types.length
   if !lv.ok {
@@ -374,7 +444,7 @@ function settleCarried(r: Region, lv: Liveness, types: i32[]) {
   let l = 0
   while l < nLocals {
     const w = r.writeIn[l] && (head[l] || out[l])
-    if w || r.readIn[l] && (head[l] || isNonNull(types[l])) {
+    if w || r.readIn[l] && head[l] || r.unsetRead[l] {
       r.carried.push(l)
       if w { r.carriedW.push(l) }
     }
@@ -389,11 +459,21 @@ function settleCarried(r: Region, lv: Liveness, types: i32[]) {
 
 // Live locals over a structured body: per loop, the set live at its head; per block, loop and
 // `if`, the set live just after its `end`. `ok` is false when the body holds a legacy `try`.
-type Liveness = { ok: boolean, header: {[i32]: boolean[]}, after: {[i32]: boolean[]} }
+type Liveness = {
+  ok: boolean,
+  header: {[i32]: boolean[]},
+  after: {[i32]: boolean[]},
+}
 
 // A frame of the backward walk: its start offset, whether it is a loop, the set live after
 // its end, and for an `if`, the set live at its `else` arm's start.
-type LFrame = { at: i32, loop: boolean, after: boolean[], elseLive: boolean[], hasElse: boolean }
+type LFrame = {
+  at: i32,
+  loop: boolean,
+  after: boolean[],
+  elseLive: boolean[],
+  hasElse: boolean,
+}
 
 // The backward liveness walk, repeated until no loop head's set grows.
 function liveness(b: u8[], from: i32, to: i32, nLocals: i32): Liveness {
@@ -434,7 +514,13 @@ function liveness(b: u8[], from: i32, to: i32, nLocals: i32): Liveness {
     changed = false
     let live = falses(nLocals)
     const stack: LFrame[] = [
-      { at: -1, loop: false, after: falses(nLocals), elseLive: [], hasElse: false },
+      {
+        at: -1,
+        loop: false,
+        after: falses(nLocals),
+        elseLive: [],
+        hasElse: false,
+      },
     ]
     let k = opAt.length - 1
     while k >= 0 {
@@ -446,13 +532,15 @@ function liveness(b: u8[], from: i32, to: i32, nLocals: i32): Liveness {
         const open = opOpen[k]
         if open >= 0 {
           lv.after[open] = copyBools(live)
-          stack.push({
-            at: open,
-            loop: b[open] == 0x03,
-            after: copyBools(live),
-            elseLive: [],
-            hasElse: false,
-          })
+          stack.push(
+            {
+              at: open,
+              loop: b[open] == 0x03,
+              after: copyBools(live),
+              elseLive: [],
+              hasElse: false,
+            },
+          )
         }
       } else if op == 0x05 {
         const f = stack[stack.length - 1]
@@ -461,7 +549,9 @@ function liveness(b: u8[], from: i32, to: i32, nLocals: i32): Liveness {
         live = copyBools(f.after)
       } else if op == 0x02 || op == 0x03 || op == 0x04 || op == 0x1f {
         const f = stack.pop() ?? stack[0]
-        if op == 0x04 { orInto(live, if f.hasElse { f.elseLive } else { f.after }) }
+        if op == 0x04 {
+          orInto(live, if f.hasElse { f.elseLive } else { f.after })
+        }
         if op == 0x03 {
           const old = lv.header[at] ?? falses(nLocals)
           if !sameBools(old, live) {
@@ -519,7 +609,13 @@ function targetLive(stack: LFrame[], lv: Liveness, d: i32, n: i32): boolean[] {
 }
 
 // A `try_table`'s catch clauses branch from its start, to labels read outside its own frame.
-function catchTargets(b: u8[], at: i32, stack: LFrame[], lv: Liveness, live: boolean[]) {
+function catchTargets(
+  b: u8[],
+  at: i32,
+  stack: LFrame[],
+  lv: Liveness,
+  live: boolean[],
+) {
   const c = wcNew(b, at + 1, b.length)
   skipBlockType(c)
   const n = wcU32(c)
@@ -771,10 +867,38 @@ function buildChunk(
   out.push(0x04)
   putBlockType(out, r.results)
   pushLoopParams(out, r)
-  copyLoop(d, origin, r, b, map, nullable, counter, head, slots, true, out, ins, outs)
+  copyLoop(
+    d,
+    origin,
+    r,
+    b,
+    map,
+    nullable,
+    counter,
+    head,
+    slots,
+    true,
+    out,
+    ins,
+    outs,
+  )
   out.push(0x05)
   pushLoopParams(out, r)
-  copyLoop(d, origin, r, b, map, nullable, counter, head, slots, false, out, ins, outs)
+  copyLoop(
+    d,
+    origin,
+    r,
+    b,
+    map,
+    nullable,
+    counter,
+    head,
+    slots,
+    false,
+    out,
+    ins,
+    outs,
+  )
   out.push(0x0b)
   // Each wrapper's end, innermost first, stores its values and returns its status.
   out.push(0x0b)
@@ -927,14 +1051,18 @@ function copyLoop(
       putUleb(out, ctl + retLabel)
     } else if code == 0x12 || code == 0x13 || code == 0x15 {
       // A tail call becomes a call, then a branch to the return wrapper.
-      out.push(if code == 0x12 { 0x10 } else if code == 0x13 { 0x11 } else { 0x14 })
+      out.push(
+        if code == 0x12 { 0x10 } else if code == 0x13 { 0x11 } else { 0x14 },
+      )
       copyBytes(out, b, at + 1, c.pos - at - 1)
       out.push(0x0c)
       putUleb(out, ctl + retLabel)
     } else {
       copyBytes(out, b, at, c.pos - at)
     }
-    if op == 0x02 || op == 0x03 || op == 0x04 || op == 0x06 || op == 0x1f { ctl = ctl + 1 }
+    if op == 0x02 || op == 0x03 || op == 0x04 || op == 0x06 || op == 0x1f {
+      ctl = ctl + 1
+    }
     if op == 0x0b { ctl = ctl - 1 }
     if counted && at == r.at { writeCounter(r, map, counter, head, slots, out) }
   }
@@ -948,7 +1076,14 @@ function relabel(r: Region, d: i32, ctl: i32): i32 {
 }
 
 // `try_table` with each catch clause's label renumbered; its labels are read outside its frame.
-function copyTryTable(r: Region, b: u8[], at: i32, end: i32, ctl: i32, out: u8[]) {
+function copyTryTable(
+  r: Region,
+  b: u8[],
+  at: i32,
+  end: i32,
+  ctl: i32,
+  out: u8[],
+) {
   const c = wcNew(b, at + 1, end)
   const btAt = c.pos
   skipBlockType(c)
@@ -969,7 +1104,14 @@ function copyTryTable(r: Region, b: u8[], at: i32, end: i32, ctl: i32, out: u8[]
 // The counter at the loop head, stepping by one from 0 so equality is exact: the loop's
 // parameters into `head`, then at `CHUNK_TRIPS` trips a return of status 0 carrying them;
 // under the limit they go back on the stack.
-function writeCounter(r: Region, map: i32[], counter: i32, head: i32[], slots: i32[], out: u8[]) {
+function writeCounter(
+  r: Region,
+  map: i32[],
+  counter: i32,
+  head: i32[],
+  slots: i32[],
+  out: u8[],
+) {
   setLocals(out, head, [])
   getLocal(out, counter)
   out.push(0x41)
@@ -1038,13 +1180,9 @@ function skipBlockType(c: WasmCursor) {
 
 // Appends the block type of a block with no parameters and `results`.
 function putBlockType(out: u8[], results: i32[]) {
-  if results.length == 0 {
-    out.push(0x40)
-  } else if results.length == 1 {
-    putValType(out, results[0])
-  } else {
-    putSleb(out, funcTypeIndex([], results))
-  }
+  if results.length == 0 { out.push(0x40) }
+  else if results.length == 1 { putValType(out, results[0]) }
+  else { putSleb(out, funcTypeIndex([], results)) }
 }
 
 // The index of a function type `params -> results`: an existing one in a group of its own,
@@ -1106,7 +1244,13 @@ function packBody(locals: i32[], nParams: i32, code: u8[]): WasmBody {
     }
     i = i + 1
   }
-  return { localCount: counts, localType: types, src: code, from: 0, to: code.length }
+  return {
+    localCount: counts,
+    localType: types,
+    src: code,
+    from: 0,
+    to: code.length,
+  }
 }
 
 // Packed value types: the lead byte low, a reference's heap type above bit 8.
