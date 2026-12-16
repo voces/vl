@@ -62,6 +62,11 @@ A cast of a literal is one note, `compiler/check_operators.vl:litCastHint`, whic
 refusal reads (the numeric-only, the armless-target and the union-member one): it fires where every value the operand yields is a fresh literal
 (`compiler/check_fit_rules.vl:freshLitValue`) and the delivery relation takes it at the target as
 written (`compiler/check_assignable.vl:fitsExprAsWritten`), so its advice to drop the cast holds.
+A cast that does nothing is one refusal, `compiler/check_demands.vl:redundantCastRaise`: the
+operand already has the target's type, or is a record contained in a record target that it
+delivers to as written (`compiler/check_operators.vl:castRecordContained`, reading the same
+`fitsExprAsWritten`); an operand typed by a type parameter is not judged at an instance, and a
+contained record the rule leaves is handed back as itself (`castRecordFitAt`).
 
 **The emitter does not halt.** `compiler/emit_bytes.vl:emitFail` records the first failure,
 resets the current output buffer and returns `-1`; emission continues. So every reader of a table
@@ -170,6 +175,9 @@ carried as data.
   removed when `calleeFnOfDecl` follows an un-annotated `const` alias of a function.
 - A code point that is not a char literal (`s[i]`, `for ch in s`, a list element) carries no
   provenance, so another language's string method on it gets the `std:fmt` import note.
+- A contained record the redundant-cast rule leaves (an instance, or one whose field storage keeps
+  it from delivering as written) is handed back typed as itself, not as the target; removed when
+  `castRecordFitAt` answers the target there.
 - `fitsExprAsWritten` judges a literal's own type before a binding adopts it, so a record literal
   omitting a nullable field (`{ x: 1 } as R`, `R` with `y: i32 | null`) gets no literal-cast note
   though the annotation takes it; removed when the shape-adapter judgement reads the adopted type.

@@ -3497,6 +3497,23 @@ function castLitSetArm(arg: i32, target: i32): i32 {
   return if lits > 0 { target } else { -1 }
 }
 
+// Whether the record operand of cast `n`, of type `arg`, is contained in record `target` and
+// delivers to it as written, so the cast cannot fail (expressions.md E8.7).
+function castRecordContained(n: AsExpr, arg: i32, target: i32): boolean {
+  if arg < 0
+    || target < 0
+    || !(tyAt(arg) is TyObj)
+    || !(tyAt(target) is TyObj) {
+    return false
+  }
+  // `as%` wraps between integer widths, which E8.4 refuses for a record in its own words.
+  if n.asMode == "wrap" || tyHasTyVar(arg) || tyHasTyVar(target) {
+    return false
+  }
+  return isArmSetFit(target, arg) == TT_COVERED
+    && fitsExprAsWritten(n.asObj, arg, target)
+}
+
 // A record `x` cast to record `target` whose arm set holds it or may by its fields' values
 // (`isArmSetFit`), as `castPartFitAt` rewrites one arm: a test of `x` itself (D16322).
 function castRecordFitAt(n: AsExpr, ix: i32, arg: i32, target: i32): i32 {
@@ -3515,7 +3532,8 @@ function castRecordFitAt(n: AsExpr, ix: i32, arg: i32, target: i32): i32 {
   if f == TT_PARTLY && recFitNarrowedFields(arg, target, [], []) < 0 {
     return -1
   }
-  // A contained record always fits: the cast hands the operand back as it is.
+  // A contained record the redundant-cast rule does not refuse (an instance, or one whose field
+  // storage keeps it from delivering as written) is handed back as it is.
   if f == TT_COVERED && (n.asMode == "null" || n.asMode == "trap") {
     if inferQuiet {
       return if n.asMode == "null" { mkNullableTy(arg) } else { arg }
@@ -3643,7 +3661,8 @@ function checkCastScalar(n: AsExpr, ix: i32, arg: i32, target: i32): i32 {
   if !isNumeric(arg) || !targetIsScalar {
     // An instance's re-check converts a pinned parameter: a pin at no number takes the miss
     // the template already typed (D2791), not the direct spelling's refusal.
-    if elabCapLive() && tyHasTyVar(nodeTyIxOf(n.asObj)) && targetIsScalar {
+    const tplOpen = elabCapLive() && tyHasTyVar(nodeTyIxOf(n.asObj))
+    if tplOpen && targetIsScalar {
       // A bare `as` misses at every value of this pin, so its `null` is this instance's result.
       if n.asMode == "prop" && T.curRet >= 0 {
         castMissNullDeliver(ix, T.curRet)
@@ -3652,7 +3671,17 @@ function checkCastScalar(n: AsExpr, ix: i32, arg: i32, target: i32): i32 {
       if tt >= 0 { return tt }
       return target
     }
-    if redundantCastRaise(n, arg, target, ix) { return TY_ERR }
+    // A cast is checked once, against the template (E8.7): an instance raises no redundancy.
+    if !tplOpen
+      && redundantCastRaise(
+        n,
+        arg,
+        target,
+        ix,
+        castRecordContained(n, arg, target),
+      ) {
+      return TY_ERR
+    }
     let rf = castRecordFitAt(n, ix, arg, target)
     if rf == -1 {
       rf = castFitAt(n, ix, arg, castLitSetArm(arg, target), target)
