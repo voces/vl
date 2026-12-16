@@ -54,8 +54,12 @@ monomorphization. No reader re-derives it from a spelling.
    holds a scalar wherever a reference must (`compiler/emit_rep.vl:vbHeapIdxOfKind`), `boolean`
    on its own: its id is its kind's fixed tag, the tag every boxing site pushes ahead of the value
    (`compiler/wasmEmit.vl:atomArmBoxTail`), so a number or `boolean` in a mixed union is one
-   allocation. Every other arm (a string, a list, a map, a closure, a `v128`) sits in `$uBoxP`,
-   `(sub $uBox (struct i32 anyref))`.
+   allocation. And, where a union of the module has a `string` arm, the string heap: its id is
+   the string kind's fixed tag, written by the one place a string is born
+   (`compiler/emit_bytes.vl:fbStrNew`, its constant initializers included), so a string in a
+   mixed union is the string itself; the heap carries the id in every program that has such a
+   union, a field write per string bought back at each boxing. Every other arm (a list, a map, a
+   closure, a `v128`) sits in `$uBoxP`, `(sub $uBox (struct i32 anyref))`.
    Every box heap is immutable, so a box of constants is one module constant
    ([`ir-closed`](../ir-closed/README.md)).
 6. **`is` reads the tag.** A box test reads field 0 and compares it to the arm's tag (the IR's
@@ -204,6 +208,9 @@ the rep, and several conversions between disciplines are missing.
 - A list-union walk's element box (`compiler/wasmEmit.vl:armRowBoxClose`) builds its value box
   itself, its tag and box read by two classifiers that agree; removed by its row carrying the
   element's kind to `atomArmBoxTail`.
+- A list or map arm stays in `$uBoxP`: one list or map heap can hold several arms' values (a ref
+  list per element row is shared across element types), so its id is not one tag; removed by
+  keying list and map heaps by the arm's tag where a union holds them.
 - A `v128` arm stays in `$uBoxP` around its value box; removed by giving its value box its tag
   as the other scalar kinds have.
 - A module-scope union constant a const expression wraps sets `vidConstBoxed`, which turns static
