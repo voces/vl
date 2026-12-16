@@ -62,6 +62,10 @@ A cast of a literal is one note, `compiler/check_operators.vl:litCastHint`, whic
 refusal reads (the numeric-only, the armless-target and the union-member one): it fires where every value the operand yields is a fresh literal
 (`compiler/check_fit_rules.vl:freshLitValue`) and the delivery relation takes it at the target as
 written (`compiler/check_assignable.vl:fitsExprAsWritten`), so its advice to drop the cast holds.
+A cast that does nothing is one refusal, `compiler/check_demands.vl:redundantCastRaise`: the
+operand already has the target's type, or is a record contained in a record target that it
+delivers to as written (`compiler/check_operators.vl:castRecordContained`, reading the same
+`fitsExprAsWritten`); an operand typed by a type parameter is not judged at an instance.
 
 **The emitter does not halt.** `compiler/emit_bytes.vl:emitFail` records the first failure,
 resets the current output buffer and returns `-1`; emission continues. So every reader of a table

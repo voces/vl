@@ -27,7 +27,6 @@ import { openJoinTestNote } from "./check_open_join"
 import { OP_SHIFTFIT } from "./check_leaf_steps"
 import { OP_INTKIND, intKindNote, shiftCountMsg } from "./check_num_lits"
 import {
-  TT_COVERED,
   assignable,
   binCstrPairRefusal,
   binOpDefinedFor,
@@ -40,7 +39,6 @@ import {
   holeBindInstance,
   holeCallResultAt,
   holeSetCallRetOf,
-  isArmSetFit,
   joinAccNew,
   joinTysInto,
   luElemTy,
@@ -5293,26 +5291,19 @@ function castPinWrapCheck(at: i32, target: i32, castIx: i32) {
   return 0
 }
 
-// Whether record `arg` is contained in record `target`, every field of `target` included, so a
-// cast of it cannot fail (expressions.md E8.7).
-function castRecordContained(arg: i32, target: i32): boolean {
-  if !(tyAt(arg) is TyObj) || !(tyAt(target) is TyObj) { return false }
-  if tyHasTyVar(arg) || tyHasTyVar(target) { return false }
-  return isArmSetFit(target, arg) == TT_COVERED
-}
-
 // Raises the redundant-cast refusal when cast `n` at `ix` names the type its operand already has
-// (`t as! string` after `t is string`) or a record it is contained in, with the edit that drops
-// it; false otherwise.
+// (`t as! string` after `t is string`) or, where `contained`, a record its operand as written
+// already fits, with the edit that drops it; false otherwise.
 export function redundantCastRaise(
   n: AsExpr,
   arg: i32,
   target: i32,
   ix: i32,
+  contained: boolean,
 ): boolean {
   if arg < 0 || target < 0 || arg == TY_ERR || target == TY_ERR { return false }
   const same = tyEq(softenLitTy(arg), target)
-  if !same && !castRecordContained(arg, target) { return false }
+  if !same && !contained { return false }
   let what = "this value"
   const on = nodeAt(n.asObj)
   if on is Ident { what = "`" + on.identName + "`" }
@@ -5327,7 +5318,8 @@ export function redundantCastRaise(
   if st >= 0 && ot == st && ot < P.toks.length {
     what = "`" + P.toks[st].text + "`"
   }
-  if st >= 0 && ot >= st && ot < P.toks.length {
+  // Dropping the cast of a contained record would keep its own wider type, so no edit is offered.
+  if same && st >= 0 && ot >= st && ot < P.toks.length {
     const keep = P.toks[ot].start + P.toks[ot].text.length - P.toks[st].start
     if keep > 0 { data = diagDataField("keep", i32ToStr(keep)) }
   }
@@ -5337,7 +5329,8 @@ export function redundantCastRaise(
       + tyToStr(target)
       + "` here, so the `"
       + form
-      + "` cast does nothing — drop it",
+      + "` cast does nothing — "
+      + (if same { "drop it" } else { "deliver it where `" + tyToStr(target) + "` is wanted and drop the cast" }),
     ix,
     CODE_REDUNDANT_CAST,
     data,
