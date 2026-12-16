@@ -156,9 +156,11 @@ member, and the union then never holds a value.
   destination directly, or a list literal its element, takes that type when an arm lands on
   another member than the arms' joined number (`compiler/check_fit_rules.vl:armLandsApart`, read by
   `joinWidensAMember` for `litJoinOf` and `listElemsTakeWant`), so each arm is delivered alone; a
-  join inside it keeps the number its hoisted twin has. The same test keeps such a join from
-  adopting an arm at a float join or reverting an inner `f32` one (`joinArmsDeliveredAlone`,
-  `litArmDeliveredAlone`), so a literal arm keeps its own type, and the box lands it on its literal
+  join inside it keeps the number its hoisted twin has, and a list with a spread reads it as one
+  without. The same test keeps such a join from adopting an arm at a float join or reverting an
+  inner `f32` one (`joinArmsDeliveredAlone`, `litArmDeliveredAlone`), and a `??` default from
+  taking its left side's number (`compiler/check_operators.vl:coalDefaultAlone`), so a literal
+  arm keeps its own type, and the box lands it on its literal
   member only where the checker kept that type. Whether an arm is a number literal is `numLitTailsOnly` over its value
   tails, read alike by `joinWidensAMember`, `armLandsApart` and a list's element delivery
   (`litArmTakesNumber`): a literal beside a typed arm takes the join's number, for a list its own
@@ -238,10 +240,6 @@ the rep, and several conversions between disciplines are missing.
 - A radix literal in an inner join is read at `i32`, not at a wide literal member, since the inner
   join is typed before the root delivers it (a float- or string-joined root alike). Removed when a
   nested join's leaves are read at their hoisted twin's width as one decision.
-- A `??` delivered to a union is lowered as one value at its left side's number, so a literal
-  default is built there, and a list literal with a spread is typed before its destination is
-  read. Removed when the `??` is delivered arm by arm and `listElemsTakeWant` reaches the spread
-  list.
 - The scalar store reads `writeMemberTy` only where it names a number member; a retag between
   union types and a hole's box re-derive the member (`compiler/emit_rep.vl:boxWidenAtomFor`,
   `compiler/ir_build.vl:boxWidenPlanOfRep`, `numNearestOf`), and an integer literal widened to its
