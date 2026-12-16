@@ -468,11 +468,13 @@ the JSON codec, so the first slices close no door it would use.
   the writer computes the count field from `x.[K].length`, so a count field is a type
   (`CountOf<"items">`) the writer fills and the reader checks. A field annotation carries only
   what a type argument can, literals and field names, so every annotation stays invertible for
-  writing; arbitrary expressions over earlier fields stay out.
-- **Field order.** A binary format writes fields in declaration order, and T9.12 walks a flat
-  record in declaration order but a non-flat one in ascending byte order of names. Changing that
-  order later changes the order `toJson` writes fields in. So either a binary codec walks only
-  flat records (T4.8), or the order is decided before the first codec ships.
+  writing; arbitrary expressions over earlier fields stay out. `r.[K]` is a language addition, so building it
+  needs a spec rule and its review.
+- **Field order.** A binary codec walks only flat records (T4.8) (ruled by the coordinator
+  2026-12-16). A structural record's field order is not part of its type (`{ a, b }` is
+  `{ b, a }`), so ascending byte order of names is its only canonical walk, while a wire layout
+  needs declaration order, which only a flat record has. T9.12's order stays as it is, and a
+  non-flat binary need would widen this later.
 - **`f.offset`.** For a flat `T` (T4.8), a field's byte offset as an `i32` literal beside
   `f.index`, read through `std:buffer`'s typed accessors chosen by `match F`. It is a small
   addition: flat layout is a fact the check already has, and nothing here forecloses it.
